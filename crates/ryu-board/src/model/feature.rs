@@ -191,13 +191,45 @@ pub struct FontStroke {
 
 /// A stroke font: each character's strokes in a box `width` by `height`
 /// (its origin at the box's bottom left), and `offset` between characters.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq)]
 pub struct Font {
     pub name: String,
     pub width: Nm,
     pub height: Nm,
     pub offset: Nm,
     pub chars: BTreeMap<char, Vec<FontStroke>>,
+    /// Each character's own width; `None` for a font whose characters all
+    /// advance by its box, as ODB++'s do.
+    pub inked: Option<Inked>,
+}
+
+/// As derived, `inked` only where a font has it: a board's model is hashed
+/// by this text, and one from a file never does.
+impl std::fmt::Debug for Font {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let mut s = f.debug_struct("Font");
+        s.field("name", &self.name)
+            .field("width", &self.width)
+            .field("height", &self.height)
+            .field("offset", &self.offset)
+            .field("chars", &self.chars);
+        if let Some(i) = &self.inked {
+            s.field("inked", i);
+        }
+        s.finish()
+    }
+}
+
+/// How a font whose characters take the room of their ink sets them: each
+/// from its ink's left edge, the next one `Font::offset` after its ink.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Inked {
+    /// Each character's ink: its strokes' least x, and their width.
+    pub ink: BTreeMap<char, (Nm, Nm)>,
+    /// The least width a character advances by, whatever its ink's.
+    pub least: Nm,
+    /// What a character of white space advances by, `offset` included.
+    pub space: Nm,
 }
 
 /// The user symbols and fonts a board's features draw with, and the

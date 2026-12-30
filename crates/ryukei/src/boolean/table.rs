@@ -25,7 +25,7 @@
 //! operands' edges lying in it. Every one of them has a pcurve on it.
 
 use super::{EdgeRef, FaceRef, Fail, VertexRef, face_tolerance};
-use crate::geom::{Box3, Curve, Curve2, Point2, Point3};
+use crate::geom::{Box3, Curve, Curve2, Point2, Point3, Surface};
 use crate::intersect::broad::BoxTree;
 use crate::intersect::{
     CurveHit, FaceMeet, Failure, Place, curve_surface_in, face_box, face_face_in, point_in_face,
@@ -135,6 +135,21 @@ pub(crate) struct Table {
 }
 
 impl Table {
+    /// Whether an edge is where another operand's face meets a cone.
+    pub(crate) fn on_a_cone(&self, ops: &[Body], g: GeId) -> bool {
+        let cone = |f: FaceRef| {
+            let b = &ops[f.op];
+            matches!(b.surfaces[b.faces[f.face].surface], Surface::Cone(_))
+        };
+        self.edges[g].members.iter().any(|m| match *m {
+            Member::Stretch { pair, .. } => {
+                let (a, b) = self.pairs[pair];
+                cone(a) || cone(b)
+            }
+            Member::Edge(_) => false,
+        })
+    }
+
     /// Whether an edge's cut is looked at again: a [`Table::suspect`] one,
     /// or in a second look any where operands meet, since what that builds
     /// stands in for a refusal, this one's perhaps (#2337).
