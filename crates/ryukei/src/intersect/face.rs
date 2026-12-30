@@ -373,6 +373,10 @@ pub(super) fn placed(
     // crosses it, which may lie that far from where the branch passes
     // through the edge's tube (design 299). Exact edges' cuts take none.
     let mut cuts: Vec<(Point3, f64)> = Vec::new();
+    // What a second look keeps past a curve's reach or as short as a touch
+    // (#2504): not beside a cone, at whose tip a pocket within a touch
+    // would then be left out where it had been refused.
+    let round = ![sa, sb].iter().any(|s| matches!(s, Surface::Cone(_)));
     let shared: Vec<EdgeId> = if core::ptr::eq(a.0, b.0) {
         let theirs = edges(b);
         edges(a)
@@ -428,7 +432,7 @@ pub(super) fn placed(
                             })
                             .map(|(d, _)| d)
                             .fold(tube, f64::max);
-                        let known = off > tube && m.may_look_again();
+                        let known = off > tube && round && m.may_look_again();
                         cuts.push((point, if known { off } else { tube }));
                     }
                     CurveHit::On { t } => cuts.extend(t.map(|t| (curve.point(t), tube))),
@@ -514,7 +518,7 @@ pub(super) fn placed(
             };
             if br.curve.point(s0).distance(br.curve.point(s1)) <= short
                 && br.curve.point(mid).distance(br.curve.point(s0)) <= short
-                && !(is_cut(s0) && is_cut(s1) && m.may_look_again())
+                && !(round && is_cut(s0) && is_cut(s1) && m.may_look_again())
             {
                 continue;
             }
