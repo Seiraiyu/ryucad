@@ -95,7 +95,7 @@ pub fn picks(spec: &Value) -> Vec<String> {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Measures {
     pub loaded: bool,
-    /// By ID, as the daemon lists them.
+    /// By name: an ID is random, so an order by it says nothing.
     pub rows: Vec<Row>,
     pub error: Option<Error>,
     /// The IDs failing now, so a toast is raised once when one starts.
@@ -114,6 +114,7 @@ impl Measures {
             .flatten()
             .map(Row::of)
             .collect();
+        self.sort();
         self.failing = self
             .rows
             .iter()
@@ -141,10 +142,7 @@ impl Measures {
             }
             match self.rows.iter_mut().find(|r| r.id == row.id) {
                 Some(r) => *r = row,
-                None => {
-                    self.rows.push(row);
-                    self.rows.sort_by(|a, b| a.id.cmp(&b.id));
-                }
+                None => self.rows.push(row),
             }
         }
         for id in v["removed"]
@@ -156,7 +154,12 @@ impl Measures {
             self.rows.retain(|r| r.id != id);
             self.failing.remove(id);
         }
+        self.sort();
         started
+    }
+
+    fn sort(&mut self) {
+        (self.rows).sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
     }
 }
 
@@ -198,6 +201,22 @@ mod tests {
     fn entry(id: &str, status: &str, value: &str) -> Value {
         json!({"id": id, "name": format!("M {id}"), "status": status, "part": "p",
                "spec": {"picks": ["p/b/1", "p/b/2"]}, "value": {"value": value, "m": 0.001, "exact": true}})
+    }
+
+    #[test]
+    fn measurements_are_listed_by_name() {
+        let named = |id: &str, name: &str| {
+            let mut e = entry(id, "pass", "1 mm");
+            e["name"] = json!(name);
+            e
+        };
+        let mut m = Measures::default();
+        let names = |m: &Measures| m.rows.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+        m.reset(&json!({"measures": [named("a", "wall"), named("b", "gap")]}));
+        assert_eq!(names(&m), ["gap", "wall"]);
+        // One added, and one whose name changed.
+        m.changed(&json!({"measures": [named("0", "pitch"), named("b", "zone")], "removed": []}));
+        assert_eq!(names(&m), ["pitch", "wall", "zone"]);
     }
 
     #[test]
