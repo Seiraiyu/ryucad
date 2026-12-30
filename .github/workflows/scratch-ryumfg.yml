@@ -1,0 +1,24 @@
+name: scratch ryumfg 1a suites
+on:
+  push:
+    branches: [scratch/ryumfg-1a-suites-r3]
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { n: walls, run: "cargo test -p ryucad --release --test mfg_walls --test mfg -- --nocapture" }
+          - { n: golden, run: "cargo test -p ryucad --release --test determinism || (UPDATE_GOLDEN=1 cargo test -p ryucad --release --test determinism; git diff; exit 1)" }
+          - { n: corpus, run: "cargo test -p ryucad --release --test corpus" }
+          - { n: clippy, run: "cargo clippy --workspace --all-targets -- -D warnings && cargo test -p ryumfg -p ryu-doc" }
+          - { n: lib, run: "cargo test -p ryucad --lib --test mfg --test mfg_walls --test manufacture --test skills" }
+    name: ${{ matrix.n }}
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo apt-get update && sudo apt-get install -y libwayland-dev libxkbcommon-dev || true
+      - run: ${{ matrix.run }}
