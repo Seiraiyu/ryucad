@@ -28,7 +28,6 @@ pub fn tint(p: &Palette, t: Tint) -> Color32 {
         Tint::Weak => p.text_weak,
         Tint::Danger => p.danger,
         Tint::Warn => p.warning,
-        Tint::Info => p.info,
         Tint::Ok => p.ok,
     })
 }
@@ -189,8 +188,17 @@ fn text_job(
         .or_else(|| row.text.find(": "))
         .unwrap_or(row.text.len());
     let mut job = LayoutJob::default();
-    // Pieces at the id's end and the match's ends.
+    // What a badge says beside its icon isn't painted twice.
+    let said = row.badges.iter().find_map(|b| {
+        let words = format!(", {}", b.label.as_ref()?);
+        let at = row.text.find(&words)?;
+        Some((at, at + words.len()))
+    });
+    // Pieces at the id's end, the match's ends and what is left out.
     let mut cuts = vec![0, split, row.text.len()];
+    if let Some((a, b)) = said {
+        cuts.extend([a, b]);
+    }
     if let Some((a, b)) = mark {
         cuts.extend([a, b]);
     }
@@ -199,6 +207,9 @@ fn text_job(
     for w in cuts.windows(2) {
         let (a, b) = (w[0], w[1]);
         if a == b || !row.text.is_char_boundary(a) || !row.text.is_char_boundary(b) {
+            continue;
+        }
+        if said.is_some_and(|(x, y)| a >= x && b <= y) {
             continue;
         }
         let in_mark = mark.is_some_and(|(x, y)| a >= x && b <= y);
@@ -309,6 +320,16 @@ fn row_ui(
     let job = text_job(ui, row, shown.mark, colour, weak);
     let galley = ui.painter().layout_job(job);
     let text_w = galley.size().x;
+    let labels: Vec<Option<std::sync::Arc<egui::Galley>>> = row
+        .badges
+        .iter()
+        .map(|b| {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let text = b.label.clone()?;
+            Some(ui.painter().layout_no_wrap(text, font, weak))
+        })
+        .collect();
+    let labels_w: f32 = labels.iter().flatten().map(|g| g.size().x + 4.0).sum();
     // As wide as what it draws, so a long row scrolls rather than being
     // cut at the tile's edge (#387: at 200 % the tree is narrow).
     let needed = 4.0
@@ -319,7 +340,8 @@ fn row_ui(
         + 5.0
         + text_w
         + 5.0
-        + row.badges.len() as f32 * 17.0;
+        + row.badges.len() as f32 * 17.0
+        + labels_w;
     let width = ui.available_width().max(needed).max(120.0);
     let (rect, r) = ui.allocate_exact_size(egui::vec2(width, ROW), Sense::click());
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, chosen, &row.text));
@@ -419,10 +441,26 @@ fn row_ui(
             .galley(egui::pos2(x, mid - galley.size().y / 2.0), galley, colour);
     }
     x += text_w + 5.0;
-    for (k, b) in row.badges.iter().enumerate() {
-        let br = egui::Rect::from_center_size(egui::pos2(x + 7.0, mid), egui::vec2(14.0, 14.0));
+    for (k, (b, label)) in row.badges.iter().zip(labels).enumerate() {
+        let mut br = egui::Rect::from_center_size(egui::pos2(x + 7.0, mid), egui::vec2(14.0, 14.0));
         if visible {
-            icon::paint(ui.painter(), br, icon_named(b.icon), tint(&p, b.tint));
+            // On the chosen row's fill and under the pointer a weak badge
+            // reads as the row's text does.
+            let c = match b.tint {
+                Tint::Weak if chosen || lit => colour,
+                t => tint(&p, t),
+            };
+            icon::paint(ui.painter(), br, icon_named(b.icon), c);
+        }
+        if let Some(g) = label {
+            let w = g.size().x + 4.0;
+            if visible {
+                let at = egui::pos2(br.max.x + 3.0, mid - g.size().y / 2.0);
+                let c = if lit { colour } else { weak };
+                ui.painter().galley_with_override_text_color(at, g, c);
+            }
+            br.max.x += w;
+            x += w;
         }
         ui.interact(
             br,

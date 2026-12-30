@@ -3,7 +3,7 @@
 
 Reads every `[data-look=...][data-theme=...][data-contrast=...]` block of
 app.css and checks, for each: text and weak text at least 4.5:1 on the
-app, raised and frame surfaces; state colours used as text (danger, info,
+app, raised and frame surfaces; state colours used as text (danger,
 ok, warn as row text and badges' labels) at least 4.5:1 on app and raised;
 the accent and the focus ring at least 3:1 on app and raised; selected
 text at least 4.5:1 on its selection; the main button's, the band's, the
@@ -44,7 +44,7 @@ def ratio(a, b):
 
 RULES = [
     (("text", "text-weak"), ("app", "raised", "frame"), 4.5),
-    (("danger", "info", "ok", "warn"), ("app", "raised"), 4.5),
+    (("danger", "ok", "warn"), ("app", "raised"), 4.5),
     (("accent", "focus"), ("app", "raised"), 3.0),
     (("select-fg",), ("select-bg",), 4.5),
     (("on-accent",), ("accent",), 4.5),

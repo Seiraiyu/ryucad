@@ -2396,10 +2396,10 @@ fn the_tree_shows_sketches_and_what_features_read() {
             .is_some_and(|s| s.state == "under")
     });
     h.step();
-    h.get_by_label("s (sketch, under, 1 dof)");
+    h.get_by_label("s (sketch, 1 free)");
     // Choosing the sketch frames it.
     let before = h.state().opened().view.nav.camera.clone();
-    h.get_by_label("s (sketch, under, 1 dof)").click();
+    h.get_by_label("s (sketch, 1 free)").click();
     frames(&mut h, |a| a.opened().view.chosen.is_some());
     assert_ne!(h.state().opened().view.nav.camera, before);
 }

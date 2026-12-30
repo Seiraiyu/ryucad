@@ -93,7 +93,6 @@ const HIGH_LIGHT: Palette = Palette {
     warning: 0x7a4d00,
     danger: 0xb00000,
     ok: 0x006b21,
-    info: 0x0037a6,
     focus: 0x0037a6,
     annotate: 0x005a62,
     direct: 0x9c0000,
@@ -127,7 +126,6 @@ const HIGH_DARK: Palette = Palette {
     warning: 0xffb000,
     danger: 0xff6b6b,
     ok: 0x4cff7a,
-    info: 0x7ab8ff,
     focus: 0xffd400,
     annotate: 0x5ce6ee,
     direct: 0xff8a80,
@@ -177,8 +175,6 @@ pub struct Palette {
     pub danger: u32,
     /// Released, added: green.
     pub ok: u32,
-    /// Under-defined sketches, proposals: blue.
-    pub info: u32,
     /// The keyboard focus ring.
     pub focus: u32,
     /// Annotate's bar and the viewport's frame while annotating: teal.
@@ -207,7 +203,6 @@ struct Greys {
     warning: u32,
     danger: u32,
     ok: u32,
-    info: u32,
     annotate: u32,
     direct: u32,
     field_border: u32,
@@ -282,7 +277,6 @@ impl Pair {
             warning: g.warning,
             danger: g.danger,
             ok: g.ok,
-            info: g.info,
             focus: accent,
             annotate: g.annotate,
             direct: g.direct,
@@ -362,7 +356,6 @@ impl Look {
                 warning: 0x97650a,
                 danger: 0xc93a3a,
                 ok: 0x1f7a3d,
-                info: 0x1f5fc8,
                 focus: 0xc94c08,
                 annotate: 0x0d6b73,
                 direct: 0xb3261e,
@@ -394,7 +387,6 @@ impl Look {
                 warning: 0xe3a63a,
                 danger: 0xf0706b,
                 ok: 0x5cc77f,
-                info: 0x6ea0ff,
                 focus: 0xff7a2f,
                 annotate: 0x4fc8d1,
                 direct: 0xff7a6e,
@@ -414,7 +406,6 @@ impl Look {
                     warning: 0x9b680a,
                     danger: 0xcf3f3f,
                     ok: 0x1f7a3d,
-                    info: 0x1f5fc8,
                     annotate: 0x0d6b73,
                     direct: 0xb3261e,
                     field_border: 0x858b94,
@@ -436,7 +427,6 @@ impl Look {
                     warning: 0xe3a63a,
                     danger: 0xf0706b,
                     ok: 0x5cc77f,
-                    info: 0x6ea0ff,
                     annotate: 0x4fc8d1,
                     direct: 0xff7a6e,
                     field_border: 0x7b8089,
@@ -458,7 +448,6 @@ impl Look {
                     warning: 0x9f6a09,
                     danger: 0xcf3f3f,
                     ok: 0x1f7a3d,
-                    info: 0x1f5fc8,
                     annotate: 0x0d6b73,
                     direct: 0xb3261e,
                     field_border: 0x868b94,
@@ -480,7 +469,6 @@ impl Look {
                     warning: 0xe3a63a,
                     danger: 0xf0706b,
                     ok: 0x5cc77f,
-                    info: 0x6ea0ff,
                     annotate: 0x4fc8d1,
                     direct: 0xff7a6e,
                     field_border: 0x7b8089,
@@ -789,7 +777,6 @@ mod tests {
                     ("ok", p.ok),
                     ("warn", p.warning),
                     ("danger", p.danger),
-                    ("info", p.info),
                 ] {
                     assert_eq!(v, token(t), "{name} {theme} {contrast:?} --{t}");
                 }
@@ -837,7 +824,7 @@ mod tests {
                 let rules: [(&[u32], &[u32], f32); 11] = [
                     (&[p.text, p.text_weak], &[p.app, p.raised, p.frame], 4.5),
                     (
-                        &[p.danger, p.info, p.ok, p.warning, p.annotate, p.direct],
+                        &[p.danger, p.ok, p.warning, p.annotate, p.direct],
                         &[p.app, p.raised],
                         4.5,
                     ),
