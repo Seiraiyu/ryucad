@@ -4,6 +4,7 @@
 //! alone: [`button`] gives every icon button its command's title as its
 //! accesskit name and tooltip.
 
+use crate::style::{Palette, rgb};
 use egui::{Color32, FontFamily, FontId, Pos2, Rect, Vec2};
 
 /// Every icon the window draws.
@@ -125,6 +126,14 @@ phosphor! {
 }
 
 impl Icon {
+    pub const PART: Icon = Icon::Glyph(glyphs::Glyph::Part);
+    pub const SOLID: Icon = Icon::Glyph(glyphs::Glyph::Solid);
+    pub const SKETCH: Icon = Icon::Glyph(glyphs::Glyph::Sketch);
+    pub const SECTION: Icon = Icon::Glyph(glyphs::Glyph::Section);
+    pub const EXPLODE: Icon = Icon::Glyph(glyphs::Glyph::Explode);
+    pub const MEASURE: Icon = Icon::Glyph(glyphs::Glyph::Measure);
+    pub const MARKUP: Icon = Icon::Glyph(glyphs::Glyph::Markup);
+    pub const DRAWING: Icon = Icon::Glyph(glyphs::Glyph::Drawing);
     pub const CONE: Icon = Icon::Glyph(glyphs::Glyph::Cone);
     pub const TORUS: Icon = Icon::Glyph(glyphs::Glyph::Torus);
     pub const EXTRUDE: Icon = Icon::Glyph(glyphs::Glyph::Extrude);
@@ -158,22 +167,40 @@ impl Icon {
     }
 }
 
-/// Paints `icon` filling the square `rect` in `colour`.
-pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, colour: Color32) {
+/// How an icon is drawn. A plain colour is [`Ink::Colour`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ink {
+    /// In the icon's own colours, the look's; one with none of its own
+    /// (Phosphor's), and any in high contrast, in this one.
+    Colour(Color32),
+    /// An outline in this one: what is off, hidden, used up or failed.
+    Flat(Color32),
+}
+
+impl From<Color32> for Ink {
+    fn from(c: Color32) -> Ink {
+        Ink::Colour(c)
+    }
+}
+
+/// Paints `icon` filling the square `rect`.
+pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, p: &Palette, ink: impl Into<Ink>) {
+    let ink = ink.into();
+    let (Ink::Colour(colour) | Ink::Flat(colour)) = ink;
     match icon {
         Icon::Ph(_, cp) => {
             let font = FontId::new(rect.height(), FontFamily::Name(crate::fonts::ICONS.into()));
             painter.text(rect.center(), egui::Align2::CENTER_CENTER, cp, font, colour);
         }
-        Icon::Glyph(g) => glyphs::paint(painter, rect, g, colour),
+        Icon::Glyph(g) => glyphs::paint(painter, rect, g, p, ink),
     }
 }
 
-/// An icon `size` points square, tinted `colour`, as a label.
-pub fn show(ui: &mut egui::Ui, icon: Icon, size: f32, colour: Color32) -> egui::Response {
+/// An icon `size` points square, as a label.
+pub fn show(ui: &mut egui::Ui, icon: Icon, size: f32, ink: impl Into<Ink>) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
     if ui.is_rect_visible(rect) {
-        paint(ui.painter(), rect, icon, colour);
+        paint(ui.painter(), rect, icon, &crate::style::palette(ui), ink);
     }
     r
 }
@@ -211,19 +238,30 @@ pub fn button(
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ok, on, title));
     if ui.is_rect_visible(rect) {
         let v = ui.visuals();
-        let (fill, colour) = if on {
-            (v.selection.bg_fill, v.selection.stroke.color)
+        let (fill, ink) = if on {
+            let c = v.selection.stroke.color;
+            // On and disabled: an outline, readable on the fill.
+            (
+                v.selection.bg_fill,
+                if ok { Ink::Colour(c) } else { Ink::Flat(c) },
+            )
         } else if !ok {
-            (Color32::TRANSPARENT, v.weak_text_color())
+            (Color32::TRANSPARENT, Ink::Flat(v.weak_text_color()))
         } else if r.hovered() {
-            (v.widgets.hovered.bg_fill, v.text_color())
+            (v.widgets.hovered.bg_fill, v.text_color().into())
         } else {
             // The palette's `tool`: what a button is drawn in.
-            (Color32::TRANSPARENT, v.hyperlink_color)
+            (Color32::TRANSPARENT, v.hyperlink_color.into())
         };
         ui.painter()
             .rect_filled(rect, v.widgets.inactive.corner_radius, fill);
-        paint(ui.painter(), rect.shrink2(pad), icon, colour);
+        paint(
+            ui.painter(),
+            rect.shrink2(pad),
+            icon,
+            &crate::style::palette(ui),
+            ink,
+        );
     }
     match enabled {
         Ok(()) => r.on_hover_text(tip),
@@ -238,6 +276,7 @@ pub mod glyphs {
     //! `glyphs.txt`, whose format that script gives, and this reads it.
 
     use super::*;
+    use crate::style::IconColours;
     use std::sync::OnceLock;
 
     const FILE: &str = include_str!("glyphs.txt");
@@ -475,14 +514,52 @@ pub mod glyphs {
         }
     }
 
-    /// Paints `g` filling the square `rect`: each stroke a path with round
-    /// caps and joins (a dot at every point), at Phosphor's weight scaled.
-    pub fn paint(painter: &egui::Painter, rect: Rect, g: Glyph, colour: Color32) {
+    /// A shade in a look's colours; `None` for the one a glyph is given.
+    fn shade(s: Shade, p: &Palette, icon: &IconColours) -> Option<Color32> {
+        Some(rgb(match s {
+            Shade::Given => return None,
+            Shade::First(t) => icon.first[t as usize],
+            Shade::Second(t) => icon.second[t as usize],
+            Shade::Pale(t) => icon.pale[t as usize],
+            Shade::Paper => icon.paper,
+            Shade::Accent => p.accent,
+            Shade::Text => p.text,
+        }))
+    }
+
+    /// Paints `g` filling the square `rect`: its fills, then each stroke
+    /// a path with round caps and joins (a dot at every point), at
+    /// Phosphor's weight scaled, a little lighter over fills.
+    pub fn paint(painter: &egui::Painter, rect: Rect, g: Glyph, p: &Palette, ink: Ink) {
         let k = rect.width() / 256.0;
         let at = |p: [f32; 2]| Pos2::new(rect.left() + p[0] * k, rect.top() + p[1] * k);
-        for (_, s) in &drawing(g).strokes {
+        let d = drawing(g);
+        let (colour, own) = match ink {
+            Ink::Colour(c) => (c, p.icon),
+            Ink::Flat(c) => (c, None),
+        };
+        let of = |s: Shade| own.and_then(|i| shade(s, p, &i));
+        // One mesh: drawn apart, two pieces of a colour show a faint line
+        // where they meet.
+        let mut fills = egui::Mesh::default();
+        for (s, piece) in &d.fills {
+            let Some(c) = of(*s) else { continue };
+            let first = fills.vertices.len() as u32;
+            for q in piece {
+                fills.colored_vertex(at(*q), c);
+            }
+            for i in 2..piece.len() as u32 {
+                fills.add_triangle(first, first + i - 1, first + i);
+            }
+        }
+        if !fills.is_empty() {
+            painter.add(egui::Shape::mesh(fills));
+        }
+        for (shade, s) in &d.strokes {
+            let own = of(*shade);
+            let colour = own.unwrap_or(colour);
             let pts: Vec<Pos2> = points(s).into_iter().map(at).collect();
-            let w = (width(s) * k).max(1.0);
+            let w = (width(s) * k * if own.is_some() { 0.8 } else { 1.0 }).max(1.0);
             if let Stroke::Ellipse(_, _, true) = s {
                 painter.add(egui::Shape::convex_polygon(pts, colour, egui::Stroke::NONE));
                 continue;
@@ -566,6 +643,8 @@ pub mod glyphs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::style::{Contrast, Look};
+    use std::collections::BTreeSet;
 
     #[test]
     fn icons_have_unique_names_and_code_points() {
@@ -578,6 +657,87 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What one frame of `f` draws: every colour of its fills' mesh, and
+    /// of its lines and dots.
+    fn drawn(
+        contrast: Contrast,
+        f: impl Fn(&mut egui::Ui),
+    ) -> (BTreeSet<[u8; 4]>, BTreeSet<[u8; 4]>) {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        crate::style::apply(&ctx, Look::Drafting, contrast);
+        ctx.set_theme(egui::Theme::Light);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| f(ui));
+        out.textures_delta.clear();
+        let (mut fills, mut lines) = (BTreeSet::new(), BTreeSet::new());
+        for s in &out.shapes {
+            match &s.shape {
+                egui::Shape::Mesh(m) => {
+                    fills.extend(m.vertices.iter().map(|v| v.color.to_array()));
+                }
+                egui::Shape::Path(p) => {
+                    let egui::epaint::ColorMode::Solid(c) = p.stroke.color else {
+                        panic!("a line in one colour");
+                    };
+                    lines.insert(c.to_array());
+                }
+                egui::Shape::Circle(c) => {
+                    lines.insert(c.fill.to_array());
+                }
+                egui::Shape::Text(t) => {
+                    let c = t.galley.job.sections[0].format.color;
+                    lines.insert(t.override_text_color.unwrap_or(c).to_array());
+                }
+                _ => {}
+            }
+        }
+        (fills, lines)
+    }
+
+    fn set(c: &[u32]) -> BTreeSet<[u8; 4]> {
+        c.iter().map(|c| rgb(*c).to_array()).collect()
+    }
+
+    const GREEN: Color32 = Color32::from_rgb(0, 200, 0);
+    const IS_GREEN: u32 = 0x00c800;
+
+    #[test]
+    fn an_icon_is_in_the_look_s_colours_or_an_outline_in_one() {
+        let part = |ink: Ink| move |ui: &mut egui::Ui| drop(show(ui, Icon::PART, 32.0, ink));
+        let normal = Contrast::Normal;
+        let icon = Look::Drafting.palette(false).icon.unwrap();
+        let [light, middle, dark, line] = icon.first;
+        assert_eq!(
+            drawn(normal, part(GREEN.into())),
+            (set(&[light, middle, dark]), set(&[line]))
+        );
+        let outline = (set(&[]), set(&[IS_GREEN]));
+        assert_eq!(drawn(normal, part(Ink::Flat(GREEN))), outline);
+        // High contrast never fills.
+        assert_eq!(drawn(Contrast::High, part(GREEN.into())), outline);
+        // Phosphor's, and a glyph with no colours of its own, take the
+        // one they are given.
+        let ring = Icon::Glyph(glyphs::Glyph::UnderDefined);
+        for i in [Icon::COPY, ring] {
+            assert_eq!(drawn(normal, |ui| drop(show(ui, i, 32.0, GREEN))), outline);
+        }
+    }
+
+    #[test]
+    fn a_disabled_button_s_icon_is_a_grey_outline() {
+        let b = |on: bool, enabled: Result<(), &'static str>| {
+            drawn(Contrast::Normal, move |ui| {
+                button(ui, Icon::SECTION, 20.0, "Section", "", on, enabled);
+            })
+        };
+        let p = Look::Drafting.palette(false);
+        assert_eq!(b(false, Err("no")), (set(&[]), set(&[p.text_weak])));
+        assert_eq!(b(true, Err("no")), (set(&[]), set(&[p.select_fg])));
+        assert!(!b(false, Ok(())).0.is_empty());
+        // On, it keeps its colours over the chosen fill.
+        assert_eq!(b(true, Ok(())), b(false, Ok(())));
     }
 
     /// Each Phosphor icon's code point is the one the vendored style
