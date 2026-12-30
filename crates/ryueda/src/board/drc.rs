@@ -2011,8 +2011,10 @@ fn mask_hit(
     // Copper joined to the opening's own is one conductor with it: solder
     // across the gap joins nothing new (#2339). Another island of the net
     // is judged, by its own pieces where an item is on both; so is another
-    // net shorted to the opening's.
-    if o.net.is_none() || net.is_none() || o.net == net {
+    // net shorted to the opening's. A via is judged on its own island too:
+    // solder reaching it wicks into its hole, off the joint.
+    let via = matches!(k, Key::Via(..)) || matches!(o.key, Key::Via(..));
+    if !via && (o.net.is_none() || net.is_none() || o.net == net) {
         let own = islands_of(c, o.key);
         let on_own = |i: u32| {
             c.copper
@@ -2313,7 +2315,8 @@ fn mask_clearance_dirty(
 /// same one. Copper on the opening's own island isn't judged, whether it
 /// touches the pad or comes back past it (#2339, a departure from design
 /// 1360's "both nets"): solder across that gap joins one conductor to
-/// itself. A via too close to its own pad is [`same_net`]'s.
+/// itself. A via is, unless it touches the pad: solder wicks into its
+/// hole, and [`same_net`] may ask nothing (a preset with no mask bridge).
 pub fn mask_clearance(
     c: &Connectivity,
     s: &BoardShapes,
@@ -9070,7 +9073,7 @@ mod tests {
 
     use super::*;
     /// ryueda 16.B (#1567's note): a same-net via near, not on, its pad's
-    /// opening and not joined to it is judged; a track into its own pad isn't; an untented via's
+    /// opening is judged; a track into its own pad isn't; an untented via's
     /// opening is judged against another net's track; a pad with no opening
     /// of its own is copper under the mask.
     #[test]
@@ -9182,35 +9185,56 @@ mod tests {
         assert_eq!(f[0].details["distance_nm"], 50_000);
     }
 
-    /// #2339: a via joined to its SMD pad and 60 µm from it is off the
-    /// mask rule, and still an error by the same-net rule for a via and
-    /// an SMD pad.
+    /// #2339: a via joined to its SMD pad and not touching it is judged,
+    /// since solder wicks into its hole: 60 µm off, where the same-net rule
+    /// says so too, and at 0 µm from the opening on a preset with no mask
+    /// bridge (an Altium import's), where nothing else does.
     #[test]
-    fn a_via_joined_to_its_pad_and_too_close_is_the_same_net_rules_error() {
-        let at = (3 * MM + 300 * UM + 60 * UM + 300 * UM, 5 * MM);
-        let mut s = board(20 * MM, 10 * MM);
-        s.smd(
-            "c1",
-            "1",
-            (3 * MM, 5 * MM),
-            (600 * UM, 600 * UM),
-            Some("gnd"),
-        )
-        .via("near", "gnd", at, 300 * UM, 600 * UM)
-        .track(
-            "leg",
-            "gnd",
-            CopperLayer::Top,
-            200 * UM,
-            &[(3 * MM, 5 * MM), at],
-        );
-        let c = connect::connect("b", &s);
-        assert!(mask_clearance(&c, &s, &preset::JLC_2L, Scope::All).is_empty());
-        let f = same_net(&c, &Rules::plain(&preset::JLC_2L), Scope::All);
-        assert_eq!(codes(&f), [Code::DrcSameNetSpacing], "{f:#?}");
-        assert!(f[0].is_error(), "{f:#?}");
-        assert_eq!(f[0].details["distance_nm"], 60_000);
-        assert!(f[0].refs.contains(&"b:via/near".to_owned()), "{f:#?}");
+    fn a_via_joined_to_its_pad_and_by_its_opening_is_always_an_error() {
+        let found = |margin: i64, gap: i64, preset: &preset::Preset| {
+            let at = (3 * MM + 300 * UM + gap + 300 * UM, 5 * MM);
+            let mut s = board(20 * MM, 10 * MM);
+            s.smd(
+                "c1",
+                "1",
+                (3 * MM, 5 * MM),
+                (600 * UM, 600 * UM),
+                Some("gnd"),
+            )
+            .via("near", "gnd", at, 300 * UM, 600 * UM)
+            .track(
+                "leg",
+                "gnd",
+                CopperLayer::Top,
+                200 * UM,
+                &[(3 * MM, 5 * MM), at],
+            );
+            s.pads[0].mask[0] = Some(std::sync::Arc::new(crate::board::testing::rect(
+                ryu_board::geom::Point::new(3 * MM, 5 * MM),
+                600 * UM + 2 * margin,
+                600 * UM + 2 * margin,
+            )));
+            let c = connect::connect("b", &s);
+            let mask = mask_clearance(&c, &s, preset, Scope::All);
+            let near = same_net(&c, &Rules::plain(preset), Scope::All);
+            (mask, near)
+        };
+        let (mask, near) = found(0, 60 * UM, &preset::JLC_2L);
+        assert_eq!(codes(&mask), [Code::DrcMaskClearance], "{mask:#?}");
+        assert_eq!(codes(&near), [Code::DrcSameNetSpacing], "{near:#?}");
+        assert!(mask[0].is_error() && near[0].is_error());
+        assert_eq!(near[0].details["distance_nm"], 60_000);
+
+        let bare = preset::Preset {
+            mask_bridge_nm: 0,
+            ..preset::JLC_2L
+        };
+        let (mask, near) = found(50 * UM, 50 * UM, &bare);
+        assert!(near.is_empty(), "{near:#?}");
+        assert_eq!(codes(&mask), [Code::DrcMaskClearance], "{mask:#?}");
+        assert!(mask[0].is_error());
+        assert_eq!(mask[0].refs, ["b:c1/1", "b:via/near"]);
+        assert_eq!(mask[0].details["distance_nm"], 0);
     }
 
     /// ryueda 25.B: a track 50 µm off a plated hole's opening is judged,
