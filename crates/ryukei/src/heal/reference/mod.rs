@@ -27,7 +27,7 @@ use super::names::{self, Names};
 use super::pcurves::{self, MaybePcurves};
 use super::{Loop, Shape, Shell, Use, build, orient, pieces, unseam, validate};
 use crate::check::check_topology;
-use crate::geom::{Curve, NurbsSurface, Surface};
+use crate::geom::{Curve, NurbsSurface, Point3, Projection, Surface};
 use crate::name::Derive;
 use crate::name::{Name, OpKey, Role};
 use crate::tol::{LINEAR_RESOLUTION, TOLERANCE_CAP};
@@ -324,19 +324,37 @@ fn tolerate(s: &mut Shape, cap: f64, m: &Meter) {
     }
     let edges: Vec<usize> = (0..s.edges.len()).collect();
     let shape: &Shape = s;
-    let edge_gaps: Vec<f64> = m.par_map(&edges, |m, &g| {
+    // As healing covers a gap, with room for rounding, held to the cap; an
+    // edge's grown for what lies between its samples.
+    let cover = |gap: f64| (gap * 1.0001 + 1e-12).min(cap);
+    let edge_tolerances: Vec<f64> = m.par_map(&edges, |m, &g| {
         // An edge's samples, on each of its faces.
         let _ = m.charge(edge_faces[g].len() as u64);
         let e = &shape.edges[g];
         let curve = &shape.curves[e.curve];
         let at = params(curve, e.interval);
-        edge_faces[g]
-            .iter()
-            .map(|&k| match &shape.surfaces[shape.faces[k].surface] {
-                Surface::Nurbs(n) => spline_gap(n, curve, &at, m),
+        let mut gap: f64 = 0.0;
+        let mut splines = Vec::new();
+        for &k in &edge_faces[g] {
+            gap = gap.max(match &shape.surfaces[shape.faces[k].surface] {
+                Surface::Nurbs(n) => {
+                    let feet: Vec<_> = at.iter().map(|&(t, _)| n.project(curve.point(t))).collect();
+                    let gaps = feet.iter().map(|f| f.distance).collect();
+                    splines.push((n, feet));
+                    worst_of(&at, gaps, false, |t| n.project(curve.point(t)).distance)
+                }
                 surface => worst(&at, false, |t| surface.distance(curve.point(t))),
-            })
-            .fold(0.0, f64::max)
+            });
+        }
+        // What every face's samples and the file make it, before a stray
+        // none of them saw is looked for.
+        let mut tolerance = e.tolerance.max(cover(gap * UNSAMPLED));
+        for (n, feet) in &splines {
+            if let Some(stray) = stray(n, curve, &at, feet, tolerance, m) {
+                tolerance = tolerance.max(cover(stray * UNSAMPLED));
+            }
+        }
+        tolerance
     });
     let vertex_gaps: Vec<f64> = (0..shape.vertices.len())
         .map(|v| {
@@ -355,11 +373,8 @@ fn tolerate(s: &mut Shape, cap: f64, m: &Meter) {
                 .fold(on_faces, f64::max)
         })
         .collect();
-    // As healing covers a gap, with room for rounding, held to the cap; an
-    // edge's grown for what lies between its samples.
-    let cover = |gap: f64| (gap * 1.0001 + 1e-12).min(cap);
-    for (e, gap) in s.edges.iter_mut().zip(edge_gaps) {
-        e.tolerance = e.tolerance.max(cover(gap * UNSAMPLED));
+    for (e, tolerance) in s.edges.iter_mut().zip(edge_tolerances) {
+        e.tolerance = tolerance;
     }
     for (v, gap) in s.vertices.iter_mut().zip(vertex_gaps) {
         v.tolerance = v.tolerance.max(cover(gap));
@@ -452,18 +467,22 @@ fn refined([mut a, mut b]: [f64; 2], mut best: f64, gap: impl Fn(f64) -> f64) ->
     best.max(gc).max(gd)
 }
 
-/// [`worst`] of an edge's gap from a spline surface, or where the edge
-/// strays from it farther than the tolerance that gives between two of
-/// the samples, inside a knot span of the surface neither of them lies
-/// in, the largest found there (#2405: a file's edge on a face whose
-/// spans near its border are shorter than the samples' spacing; #795 is
-/// the same of the edge's own spans). An edge no such span takes past its
-/// tolerance has the gap it had.
-fn spline_gap(n: &NurbsSurface, curve: &Curve, at: &[(f64, bool)], m: &Meter) -> f64 {
-    let feet: Vec<_> = at.iter().map(|&(t, _)| n.project(curve.point(t))).collect();
+/// How far an edge strays from a spline surface between two of its
+/// samples, inside a knot span of the surface neither of them lies in,
+/// where that is past `covered`, its tolerance so far; `None` where it
+/// never is (#2405: a file's edge on a face whose spans near its border
+/// are shorter than the samples' spacing; #795 is the same of the edge's
+/// own spans). `feet` are the samples `at` projected.
+fn stray(
+    n: &NurbsSurface,
+    curve: &Curve,
+    at: &[(f64, bool)],
+    feet: &[Projection<(f64, f64), Point3>],
+    covered: f64,
+    m: &Meter,
+) -> Option<f64> {
     let gap = |t: f64| n.project(curve.point(t)).distance;
-    let base = worst_of(at, feet.iter().map(|f| f.distance).collect(), false, gap);
-    let mut most = base;
+    let mut most = covered;
     let mut inside: Vec<f64> = Vec::new();
     for (w, f) in at.windows(2).zip(feet.windows(2)) {
         inside.clear();
@@ -491,7 +510,7 @@ fn spline_gap(n: &NurbsSurface, curve: &Curve, at: &[(f64, bool)], m: &Meter) ->
         for i in 0..inside.len() {
             let t = inside[i];
             let d = gap(t);
-            if d <= most.max(base * UNSAMPLED) {
+            if d <= most {
                 continue;
             }
             let lo = if i == 0 { w[0].0 } else { inside[i - 1] };
@@ -499,7 +518,7 @@ fn spline_gap(n: &NurbsSurface, curve: &Curve, at: &[(f64, bool)], m: &Meter) ->
             most = refined([lo, hi], d, gap);
         }
     }
-    most
+    (most > covered).then_some(most)
 }
 
 /// Every edge's tolerance grown where one of its pcurves' images lies

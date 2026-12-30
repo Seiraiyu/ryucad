@@ -626,9 +626,10 @@ fn a_file_pcurve_straying_between_samples_is_covered() {
 
 /// #2405: a straight edge on a spline face everywhere but inside one knot
 /// span of the face, shorter than the samples' spacing and between two of
-/// them, where the face dips a micrometre. The 33 even samples all lie on the face; the tolerance is to cover the
-/// stray, as the mesher's samples there find it. The edge runs either way
-/// along the face.
+/// them, where the face dips a micrometre. The 33 even samples all lie on
+/// the face; the tolerance is to cover the stray, as the mesher's samples
+/// there find it. The edge runs either way along the face. Where the
+/// edge's tolerance covers the stray already, it stays as it was.
 #[test]
 fn a_stray_inside_a_short_span_of_the_face_is_covered() {
     use crate::geom::{Curve, KnotVector, Line, NurbsSurface, Point3, Surface, Vector3};
@@ -681,5 +682,12 @@ fn a_stray_inside_a_short_span_of_the_face_is_covered() {
             tolerance >= gap && tolerance <= 2.0 * gap,
             "back {back}: tolerance {tolerance}, gap {gap}"
         );
+        s.edges[0].tolerance = 1.1 * gap;
+        crate::work::run(&work, |m| {
+            tolerate(&mut s, 1e-4, m);
+            Ok(())
+        })
+        .unwrap();
+        assert_eq!(s.edges[0].tolerance, 1.1 * gap, "back {back}");
     }
 }
