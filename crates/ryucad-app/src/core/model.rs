@@ -1091,6 +1091,13 @@ pub struct Model {
     /// The faces of the form place under the pointer in the Properties
     /// tile, painted in the hover colour (#1510).
     pub form_hover: Vec<String>,
+    /// What a tile lights up in the scene, each reference in its colour
+    /// (sRGB), over the selection: instances (`<asm>/<path>`, all they
+    /// place), faces, edges or vertices. The tile that sets it clears it,
+    /// and hands the same list back while nothing changes: it is then
+    /// neither copied nor worked out again. Setting it doesn't move
+    /// [`Model::generation`].
+    pub lit: Arc<Vec<(String, [f32; 3])>>,
     /// How many meshes were fetched: an unchanged body is never fetched
     /// twice.
     pub fetched: u64,

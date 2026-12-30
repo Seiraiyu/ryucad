@@ -1037,6 +1037,8 @@ impl View {
         {
             wanted.extend(me.selection.iter().map(|e| (e.clone(), style::SELECTED)));
         }
+        // What a tile lights up, over the selection.
+        wanted.extend(ws.model.lit.iter().cloned());
         // The pre-highlight: the entity under the pointer, or with whole
         // bodies picked its body.
         let mut hover_body = None;

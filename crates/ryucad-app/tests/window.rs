@@ -9998,3 +9998,68 @@ fn a_slow_frame_leaves_a_line_naming_its_phases() {
         .unwrap_or_else(|| panic!("no viewport figure: {line}"));
     assert!(viewport >= 5, "{line}");
 }
+
+/// The window's colour now over the middle of `frame`'s body `key`.
+fn colour_over(h: &mut Harness<'static, App>, key: &str) -> [u8; 3] {
+    let model = &h.state().opened().ws.model;
+    let picker = ryucad_app::core::pick::Picker::new(model);
+    let (lo, hi) = picker
+        .body_bounds(&("frame".into(), key.into()))
+        .expect("drawn");
+    let at = on_screen(h, [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0));
+    let ppp = h.ctx.pixels_per_point();
+    let img = h.render().unwrap();
+    let c = img.get_pixel((at.x * ppp) as u32, (at.y * ppp) as u32).0;
+    [c[0], c[1], c[2]]
+}
+
+/// Ryucad 61.A: a tile lights any instances, each in its colour, over the
+/// selection, until it takes them back (`Model::lit`).
+#[test]
+fn lit_instances_are_painted_in_their_colour() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    let light = |h: &mut Harness<'static, App>, refs: &[(&str, [f32; 3])]| {
+        let lit = refs.iter().map(|(r, c)| ((*r).to_owned(), *c)).collect();
+        h.state_mut().opened_mut().ws.model.lit = std::sync::Arc::new(lit);
+        h.run_steps(2);
+    };
+    let green = |c: [u8; 3]| c[1] > c[0].saturating_add(40) && c[1] > c[2].saturating_add(40);
+    let red = |c: [u8; 3]| c[0] > c[1].saturating_add(40) && c[0] > c[2].saturating_add(40);
+    let (g, r) = ([0.0, 0.8, 0.0], [0.8, 0.0, 0.0]);
+    let plain = [
+        colour_over(&mut h, "b1/shank"),
+        colour_over(&mut h, "b2/shank"),
+    ];
+    assert!(!green(plain[0]) && !red(plain[0]), "{plain:?}");
+    light(&mut h, &[("frame/b1", g)]);
+    let c = colour_over(&mut h, "b1/shank");
+    assert!(green(c), "b1 lit: {c:?}");
+    assert_eq!(colour_over(&mut h, "b2/shank"), plain[1], "b2 isn't lit");
+    // Each in its own, and over the selection.
+    h.state_mut().opened_mut().ws.select(
+        vec!["frame/b1".into(), "frame/b2".into()],
+        ryucad::live::SelectMode::Replace,
+    );
+    light(&mut h, &[("frame/b1", g), ("frame/b2", r)]);
+    let (a, b) = (
+        colour_over(&mut h, "b1/shank"),
+        colour_over(&mut h, "b2/shank"),
+    );
+    assert!(green(a) && red(b), "{a:?} {b:?}");
+    // Taken back, the selection shows again, then nothing does.
+    light(&mut h, &[]);
+    let c = colour_over(&mut h, "b1/shank");
+    assert!(!green(c) && c != plain[0], "selected: {c:?}");
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .select(Vec::new(), ryucad::live::SelectMode::Replace);
+    h.run_steps(2);
+    assert_eq!(colour_over(&mut h, "b1/shank"), plain[0]);
+}
