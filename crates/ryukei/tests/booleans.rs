@@ -1554,30 +1554,27 @@ fn a_piece_at_a_cones_tip_in_one_tool_is_not_asked_of_another() {
 }
 
 /// A long box with an edge on a slim cone's axis cuts it through the tip
-/// (#2311). What is given meshes at a display's quality, in no more
-/// triangles than its size asks (it took up to two million); what can't be
-/// meshed is refused at the tip, by the faces that meet there; and the
-/// same box a hair farther out, the tip outside it, builds. One of the five
-/// in a debug build, where they take minutes.
+/// (#2311, #2354): a quarter of the cone, however long the edge, and a mesh
+/// at a display's quality in no more triangles than its size asks (it took
+/// up to two million). The search placed the tip lower the longer the edge,
+/// 30 nm a metre, so some of these were refused, and an edge metres long
+/// left nothing in both. The same box a hair farther out, the tip outside
+/// it, builds too. One of the six in a debug build, where they take minutes.
 #[test]
-fn a_slim_cone_cut_through_its_tip_meshes_or_is_refused_there() {
-    let quality = |b: &Body| {
-        let size = b
-            .faces()
-            .map(|f| ryukei::intersect::face_box(b, f))
-            .reduce(|x, y| x.union(&y))
-            .unwrap();
-        MeshParams::new((size.max() - size.min()).length() * 5e-4, PI / 12.0)
-    };
-    let (mut built, mut refused, mut touching) = (0, 0, 0);
+fn a_slim_cone_cut_through_its_tip_by_a_long_edge_is_built_and_meshes() {
     let poses = [
         (0.0025, 0.1, 2.0, 315.0_f64),
         (0.0041, 0.2202, 1.0, 60.7),
         (0.0064, 0.3045, 1.0, 180.7),
         (0.0064, 0.3045, 0.51, 90.7),
         (0.002, 0.05, 2.0, 300.0),
+        (0.0041, 0.2202, 5.0, 45.0),
     ];
-    let some = if cfg!(debug_assertions) { 1 } else { 5 };
+    let some = if cfg!(debug_assertions) {
+        1
+    } else {
+        poses.len()
+    };
     for &(r, h, half, turn) in &poses[..some] {
         let cone = primitive::cone(OpKey(1), r, h, &at(0.0, 0.0, -h))
             .unwrap()
@@ -1585,7 +1582,7 @@ fn a_slim_cone_cut_through_its_tip_meshes_or_is_refused_there() {
         let block = primitive::block(OpKey(2), 0.5, 0.5, 2.0 * half, &Rigid::IDENTITY)
             .unwrap()
             .0;
-        for op in [BooleanOp::Subtract, BooleanOp::Intersect] {
+        for (op, share) in [(BooleanOp::Subtract, 0.75), (BooleanOp::Intersect, 0.25)] {
             for off in [0.0, 1e-6] {
                 let place = Rigid::rotation(UnitVector3::Z, turn.to_radians())
                     .then_after(&at(off, off, -half));
@@ -1595,34 +1592,23 @@ fn a_slim_cone_cut_through_its_tip_meshes_or_is_refused_there() {
                     place,
                 };
                 let what = format!("r {r} h {h} half {half} turn {turn} {op:?} off {off:e}");
-                match boolean(OpKey(9), op, &cone, &[tool]) {
-                    Ok((b, _)) => {
-                        let m = tessellate(&b, &quality(&b)).unwrap();
-                        assert_eq!(m.faults, [], "{what}");
-                        assert!(m.triangles.len() < 50_000, "{what}: {}", m.triangles.len());
-                        built += 1;
-                    }
-                    Err(ryukei::Error::InvalidBoolean(ryukei::BooleanError::AtConeTip {
-                        cone: c,
-                        other,
-                        at,
-                    })) => {
-                        assert_eq!(off, 0.0, "{what}");
-                        assert!(cone.by_name(c).is_some() && block.by_name(other).is_some());
-                        assert!(at.distance(Point3::ORIGIN) < 1e-9, "{what}: {at:?}");
-                        refused += 1;
-                    }
-                    // Refused before as now: pieces that would touch at the tip.
-                    Err(ryukei::Error::InvalidBoolean(ryukei::BooleanError::NonManifold {
-                        ..
-                    })) if off == 0.0 => touching += 1,
-                    Err(e) => panic!("{what}: {e:?}"),
-                }
+                let (b, _) =
+                    boolean(OpKey(9), op, &cone, &[tool]).unwrap_or_else(|e| panic!("{what}: {e}"));
+                let got = coarse_volume(&b) / (PI * r * r * h / 3.0);
+                // `off` moves less than its share of the radius across.
+                let near = 1e-6 + 2.0 * off / r;
+                assert!((got - share).abs() < near, "{what}: {got}");
+                let size = b
+                    .faces()
+                    .map(|f| ryukei::intersect::face_box(&b, f))
+                    .reduce(|x, y| x.union(&y))
+                    .unwrap();
+                let chord = (size.max() - size.min()).length() * 5e-4;
+                let m = tessellate(&b, &MeshParams::new(chord, PI / 12.0)).unwrap();
+                assert_eq!(m.faults, [], "{what}");
+                assert!(m.triangles.len() < 50_000, "{what}: {}", m.triangles.len());
             }
         }
-    }
-    if some == poses.len() {
-        assert_eq!((built, refused, touching), (14, 2, 4));
     }
 }
 

@@ -371,9 +371,10 @@ fn a_sheet_tool_that_misses_is_refused_whatever_is_kept() {
     }
 }
 
-/// A cut exactly through a slim cone's tip that leaves a face no display
-/// can draw is refused with the tool, the tip and what to do (#2311); the
-/// tool a micrometre away, the tip outside it, cuts.
+/// A cut ten nanometres off a slim cone's tip leaves a face no display can
+/// draw, and is refused with the tool, the tip and what to do (#2311). The
+/// tool's edge exactly on the tip cuts (#2354), and so does one a micrometre
+/// away.
 #[test]
 fn a_cut_through_a_cones_tip_says_what_to_do() {
     let cut = |off: f64| {
@@ -384,11 +385,11 @@ fn a_cut_through_a_cones_tip_says_what_to_do() {
                    "placement": {"origin": [0, 0, -100]}}),
         );
         let k = std::f64::consts::FRAC_1_SQRT_2;
-        // The box's corner edge, off by `off` along both its own sides.
+        // The box's corner edge, `off` mm from the cone's axis.
         add(
             &mut s,
-            json!({"type": "box", "id": "slab", "params": {"x": 500, "y": 500, "z": 4000},
-                   "placement": {"origin": [2.0 * k * off, 0, -2000],
+            json!({"type": "box", "id": "slab", "params": {"x": 500, "y": 500, "z": 1000},
+                   "placement": {"origin": [off, 0, -500],
                                  "x": [k, -k, 0], "z": [0, 0, 1]}}),
         );
         add(
@@ -398,7 +399,7 @@ fn a_cut_through_a_cones_tip_says_what_to_do() {
         );
         reported(&mut s, "cut")
     };
-    let r = cut(0.0);
+    let r = cut(1e-5);
     let e = &r["error"];
     assert_eq!(e["code"], "boolean_failed", "{r}");
     let d = &e["details"];
@@ -417,6 +418,8 @@ fn a_cut_through_a_cones_tip_says_what_to_do() {
     for x in d["at"].as_array().unwrap() {
         assert!(x.as_f64().unwrap().abs() < 1e-9, "{r}");
     }
-    let r = cut(0.001);
-    assert!(r["error"].is_null(), "{r}");
+    for off in [0.0, 0.001] {
+        let r = cut(off);
+        assert!(r["error"].is_null(), "{off}: {r}");
+    }
 }

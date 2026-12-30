@@ -119,14 +119,23 @@ The design is document 551 in the Coxswain planning project `ryucad-ryukei`; thi
 - **Testing.** `tests/booleans.rs`' `a_small_box_at_a_cones_tip_is_never_wholly_in_or_lost`: 14 poses, each result held to the cone's own formula at the box's deepest and farthest points. Over 8,638 seeded poses (three booleans each), 92 results in 49 poses are refused, each wrong before, and every other body keeps its bytes.
 - **Left.** Building these cuts instead of refusing them, and cuts lost where the edges' three points don't show it (#2355 stays open).
 
+## A long edge meets a cone's tip at the tip (decided in the v0.13.x burn-down, #2354)
+
+- **The fault.** An edge down a cone's axis touches the cone at its apex, a double root of the implicit form. The search left out the stretch past the apex, on the other nappe, and put the contact at the middle of the rest or at the polynomial's own tangency, whose coefficients over the whole edge round with the square of its length: 10 nm low at 0.4 m each side, 30 nm at 1 m, 151 nm at 5 m. Past a few tolerances the edge left through the cone's side, not its tip, and the cut was refused, or left a cone's face that no display could draw.
+- **The rule.** `cs::at_a_tip`: a line's contact with a cone whose stretch reaches the apex, the line passing the apex within the tolerance, is placed at the apex. Only in a second look (`Meter::may_look_again`), so what the first look builds keeps its bytes; bodies that main's second look built can move by a few tolerances, to the tip itself.
+- **What it gives.** Of 6,912 cuts of eight slim cones by turned and leaning boxes 0.05 to 5 m each side of the tip, 979 more build and mesh, and none is lost; of 7,073 held-out ones, 53 more. Each has the volume an integration apart from the kernel gives, to a display mesh's accuracy. Of 1,296 by upright and leaning boxes up to 10 m each side on nine cones, 361 refused before have that volume to 1e-5.
+- **No proof of emptiness.** Such an edge once left `intersect` empty as a success. #2347 and #2355 refuse those cuts first, and over the recorded, turned and held-out poses no empty result on main leaves out more than 8 millionths of the smaller body, so there is no separate check for it.
+- **Left.** Cones no taller than twice their radius cut by an edge longer than about a hundred times their size (#2343).
+- **Testing.** `tests/booleans.rs`' `a_slim_cone_cut_through_its_tip_by_a_long_edge_is_built_and_meshes`.
+
 ## A cone's face cut at its tip must mesh (decided in the v0.13.x burn-down, #2311)
 
 - **Why.** Ordering cuts at an apex (#2293) let through cuts that were refused before, and some leave the tip's vertex off the apex by more than its tolerance (#2354): every check passes, but the cone's face can't be drawn, and a render lacks it with no word (#2360).
 - **The rule.** `boolean::meshes_at_tips`, at the end of `merged`: a cone's face with an arc of the section ending within the touch rule's reach of the apex must mesh at ryucad's normal quality (`mesh::faces_mesh_in`: that face alone, by the display's own limit, `MeshParams::DEFAULT_MAX_TRIANGLES`). Otherwise `BooleanError::AtConeTip`, with the cone's face, the face that cuts it and the tip. A face an operand already had cut there isn't asked. A face past that limit passes: it has too many triangles, not no mesh, and the display says `MeshTooLarge` itself. No smaller count will do: a needle 300 times as tall as its radius takes 142,506 triangles, a face with 6,422 holes 167,814 (estimated at 325,496). ryucad says `boolean_failed` with `reason: at_cone_tip`, the faces, `at` and a hint: moving the tool a micrometre, so that the tip stays outside it, avoids it.
-- **What it refuses that was built.** Cuts exactly through a slim cone's tip by a tool metres long, such as a cone 5 mm across and 100 mm tall cut by a 4 m box with an edge on its axis. They built in v0.13.5, but never drew.
+- **What it refuses.** Few cuts since #2354: a tool's edge tens of nanometres off the axis, inside the tolerances and not at the tip.
 - **Cost.** Nothing where no cone is cut at its tip. On a plate of 1,591 faces, 1 to 4%.
-- **Testing.** `tests/booleans.rs`' `a_slim_cone_cut_through_its_tip_meshes_or_is_refused_there`, `a_box_cornered_on_a_needles_axis_cuts_a_quarter` and `a_cone_full_of_holes_is_cut_through_its_tip`; `ryucad`'s `a_cut_through_a_cones_tip_says_what_to_do`.
-- **Left.** Building them (#2354). Finer qualities than normal are not asked.
+- **Testing.** `tests/booleans.rs`' `a_box_cornered_on_a_needles_axis_cuts_a_quarter` and `a_cone_full_of_holes_is_cut_through_its_tip`; `ryucad`'s `a_cut_through_a_cones_tip_says_what_to_do`.
+- **Left.** Finer qualities than normal are not asked.
 
 ## Cuts with a curve the samples missed are looked at again (#2344, v0.13.6)
 

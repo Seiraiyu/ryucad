@@ -790,6 +790,33 @@ impl Context<'_> {
         (a + b) / 2.0
     }
 
+    /// Where a contact placed at `mid` is on a line through a cone's apex:
+    /// at the apex, when the line passes it within tolerance and the
+    /// candidate reaches it. The stretch past the apex is left out of the
+    /// candidate (the other nappe), so its middle, and the implicit form's
+    /// tangency, are off the apex, more the longer the line: 30 nm on a
+    /// metre, by which a box's edge down a steep cone's axis left through
+    /// the cone's side instead of its tip (#2354). `None` where `mid` is
+    /// there already, and in a boolean's first look: placing it better
+    /// changes bodies that are right as they are.
+    fn at_a_tip(&self, c: &Candidate, mid: f64) -> Option<f64> {
+        let (Surface::Cone(cone), Curve::Line(line), None) = (self.surface, self.curve, c.simple)
+        else {
+            return None;
+        };
+        let frame = self.surface.frame()?;
+        let apex = frame.origin() + frame.z().get() * cone.apex_v();
+        let t = (apex - line.origin()).dot(line.dir().get());
+        let ([a, b], [t0, t1]) = (c.t, self.range);
+        let reach = (b - a).max(LINEAR_RESOLUTION);
+        let there = (t0..=t1).contains(&t)
+            && (a - reach..=b + reach).contains(&t)
+            && self.curve.point(t).distance(apex) <= self.tolerance;
+        // Nearer than a tenth of the resolution nothing tells them apart.
+        let off = (mid - t).abs() > 0.1 * LINEAR_RESOLUTION;
+        (there && off && self.meter.may_look_again()).then_some(t)
+    }
+
     /// A candidate as a hit. `room` is the parameter range up to the
     /// neighbouring candidates (or the interval's ends), where the curve
     /// is certified off the surface.
@@ -800,6 +827,7 @@ impl Context<'_> {
             |a: f64, b: f64| self.curve.point(a).distance(self.curve.point(b)) <= self.tolerance;
         let [a, b] = c.t;
         let mid = c.tangent.unwrap_or((a + b) / 2.0);
+        let mid = self.at_a_tip(c, mid).unwrap_or(mid);
         // By rule, a contact shorter than the touch rule's reach
         // ([`crate::tol::touch_reach`], 100 tolerances) is a touch:
         // rounding leaves a zone about that long around a tangency, which
