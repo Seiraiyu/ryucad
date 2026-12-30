@@ -23,7 +23,7 @@ use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, e
 use ryukei::topo::{Body, FaceId, Sense};
 use ryumfg::{Holes, Passed};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::{PI, TAU};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -54,8 +54,14 @@ fn cube(s: &mut Session) {
     );
 }
 
+/// What the hole rules say: a turned part is held to no others.
 fn check(s: &mut Session, part: &str) -> Value {
-    must(s, "mfg.check", json!({"part": part, "process": "cnc"}))
+    let ask = json!({"part": part, "process": "cnc", "method": "turned"});
+    let mut v = must(s, "mfg.check", ask);
+    let rules = v["rules"].as_array_mut().unwrap();
+    rules.retain(|r| r["why"].is_null());
+    assert_eq!(rules.len(), 3);
+    v
 }
 
 /// The thread rule's row says how many walls it couldn't tell of.
@@ -727,8 +733,10 @@ fn seeded_bores_are_never_passed_over() {
     assert!(held > seeds * 3 / 4, "{held} of {seeds}");
 }
 
-/// Imports each file and holds its parts to their explanations.
-fn files(dir: &str, some: impl Fn(&str) -> bool) {
+/// Imports each file and holds its parts to their explanations. What the
+/// whole check says of each, a mill's rules too, comes back by file and
+/// part.
+fn files(dir: &str, some: impl Fn(&str) -> bool) -> BTreeMap<String, String> {
     let mut all: Vec<PathBuf> = std::fs::read_dir(occt(dir))
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -738,8 +746,9 @@ fn files(dir: &str, some: impl Fn(&str) -> bool) {
     all.sort();
     assert!(!all.is_empty());
     let next = std::sync::atomic::AtomicUsize::new(0);
+    let said = std::sync::Mutex::new(BTreeMap::new());
     std::thread::scope(|t| {
-        let (all, next) = (&all, &next);
+        let (all, next, said) = (&all, &next, &said);
         for _ in 0..4 {
             t.spawn(move || {
                 while let Some(p) = all.get(next.fetch_add(1, std::sync::atomic::Ordering::Relaxed))
@@ -750,10 +759,19 @@ fn files(dir: &str, some: impl Fn(&str) -> bool) {
                         s.project().parts.keys().map(|p| p.to_string()).collect();
                     let mut solids = 0;
                     for part in parts {
+                        // `project()`'s own part is empty.
+                        if part != "p" {
+                            let ask = json!({"part": part, "process": "cnc", "method": "milled"});
+                            let v = common::call(&mut s, "mfg.check", ask);
+                            let v = v.unwrap_or_else(|e| e.details);
+                            let name = p.file_stem().unwrap().to_string_lossy();
+                            let line = common::mfg::line(&v);
+                            said.lock().unwrap().insert(format!("{name}/{part}"), line);
+                        }
                         let h = explained(&mut s, &part);
                         let whole = h.unsure.iter().any(|u| u.whole);
                         solids += usize::from(!whole || !h.holes.is_empty());
-                        let mut n = std::collections::BTreeMap::new();
+                        let mut n = BTreeMap::new();
                         for x in &h.passed {
                             *n.entry(x.1).or_insert(0) += 1;
                         }
@@ -772,6 +790,7 @@ fn files(dir: &str, some: impl Fn(&str) -> bool) {
             });
         }
     });
+    said.into_inner().unwrap()
 }
 
 #[test]
@@ -783,7 +802,11 @@ fn every_wall_of_the_files_occt_wrote_is_explained() {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
 fn every_wall_of_the_nist_parts_is_explained() {
-    files("corpus", |_| true);
+    let said = files("corpus", |_| true);
+    let table = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/mfg-nist.txt");
+    let update = std::env::var_os("UPDATE_MANIFEST").is_some();
+    let changed = common::mfg::hold(&table, &said, &[], update);
+    assert!(changed.is_empty(), "{}", changed.join("\n"));
 }
 
 /// A closed curve, millimetres, in pieces each smooth over `0..=1`, with

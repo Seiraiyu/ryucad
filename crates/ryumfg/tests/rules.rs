@@ -2,8 +2,8 @@
 
 use ryukei::interval::Interval;
 use ryumfg::{
-    Bound, Entry, Hole, Holes, Level, Limit, Outcome, Passed, Plain, Thread, Unsure, Var, Verdict,
-    fold, rules,
+    Access, Bound, Corner, Corners, Entry, Facts, Gap, Gaps, Hole, Holes, Level, Limit, Outcome,
+    Passed, Plain, Severity, Spared, Thread, Unsure, Var, Verdict, Way, fold, rules,
 };
 
 fn at(x: f64) -> Interval {
@@ -58,6 +58,12 @@ fn limits(rule: &str) -> Vec<Entry> {
             vec![entry(Limit::Length(at(0.0629 * 0.0254)), Bound::Min, None)]
         }
         "hole_depth" => vec![entry(times(10.0), Bound::Max, None)],
+        "inner_corner_radius" => {
+            let fifth = Limit::Times(Var::Depth, at(0.2));
+            let least = Limit::Length(at(1.5875e-3));
+            vec![entry(Limit::Max(vec![fifth, least]), Bound::Min, None)]
+        }
+        "slot_width" => vec![entry(Limit::Length(at(3.175e-3)), Bound::Min, None)],
         _ => vec![
             entry(times(3.0), Bound::Max, Some("length")),
             entry(times(0.5), Bound::Min, Some("plain")),
@@ -65,12 +71,22 @@ fn limits(rule: &str) -> Vec<Entry> {
     }
 }
 
+fn facts(holes: &Holes) -> Facts {
+    Facts {
+        holes: holes.clone(),
+        ..Facts::default()
+    }
+}
+
 fn run_with(rule: &str, holes: &[Hole], limits: &[Entry]) -> Outcome {
-    let part = Holes {
-        holes: holes.to_vec(),
-        unsure: Vec::new(),
-        passed: Vec::new(),
-        counted: Default::default(),
+    let part = Facts {
+        holes: Holes {
+            holes: holes.to_vec(),
+            unsure: Vec::new(),
+            passed: Vec::new(),
+            counted: Default::default(),
+        },
+        ..Facts::default()
     };
     let rule = rules("cnc").iter().find(|r| r.name == rule).unwrap();
     (rule.run)(&part, limits)
@@ -167,7 +183,9 @@ fn a_part_without_holes_is_clear() {
             (o.verdict(), o.idle(), o.judged),
             (Verdict::Clear, false, 0)
         );
-        assert!(r.applies(None) && r.applies(Some("turned")));
+        let mills = ["inner_corner_radius", "slot_width"].contains(&r.name);
+        assert!(r.applies(None) && r.applies(Some("milled")));
+        assert_eq!(r.applies(Some("turned")), !mills, "{}", r.name);
     }
     assert!(rules("print").is_empty() && rules("sheet_metal").is_empty());
 }
@@ -210,16 +228,16 @@ fn what_couldnt_be_measured_is_said_by_the_rules_it_matters_to() {
     };
     let said: Vec<usize> = rules("cnc")
         .iter()
-        .map(|r| (r.run)(&part, &limits(r.name)).raws.len())
+        .map(|r| (r.run)(&facts(&part), &limits(r.name)).raws.len())
         .collect();
-    assert_eq!(said, [2, 2, 1]);
+    assert_eq!(said, [2, 2, 1, 1, 1]);
     // The thread rule counts the lone wall, and isn't clear for it.
     let lone = Holes {
         unsure: vec![u(false)],
         ..Holes::default()
     };
     let r = rules("cnc").iter().find(|r| r.name == "thread_depth");
-    let o = (r.unwrap().run)(&lone, &limits("thread_depth"));
+    let o = (r.unwrap().run)(&facts(&lone), &limits("thread_depth"));
     assert!(
         o.idle() && o.skipped.len() == 1 && o.skipped[0].1 == 1,
         "{o:?}"
@@ -229,8 +247,8 @@ fn what_couldnt_be_measured_is_said_by_the_rules_it_matters_to() {
         counted: [(Passed::Curved, 5), (Passed::Recess, 3)].into(),
         ..Holes::default()
     };
-    for r in rules("cnc") {
-        let o = (r.run)(&dots, &limits(r.name));
+    for r in rules("cnc").iter().filter(|r| !r.by_method) {
+        let o = (r.run)(&facts(&dots), &limits(r.name));
         assert!(
             o.idle() && o.skipped.len() == 1 && o.skipped[0].1 == 3,
             "{o:?}"
@@ -239,4 +257,183 @@ fn what_couldnt_be_measured_is_said_by_the_rules_it_matters_to() {
     // Nor is a rule without a limit clear.
     let o = run_with("hole_depth", &[hole(5.0, 1.0)], &[]);
     assert_eq!(o.verdict(), Verdict::CannotSay);
+}
+
+/// An inner edge, millimetres.
+fn way(n: usize, radius: f64, depth: f64, access: Access) -> Way {
+    Way {
+        features: vec!["pocket".into()],
+        members: vec![format!("p/b/{n:02}")],
+        at: [n as f64, 0.0, 0.0],
+        radius: at(radius / 1e3),
+        depth: at(depth / 1e3),
+        access,
+    }
+}
+
+fn corners(all: Vec<Vec<Way>>, limits: &[Entry]) -> Outcome {
+    let part = Facts {
+        corners: Corners {
+            corners: all.into_iter().map(|ways| Corner { ways }).collect(),
+            ..Corners::default()
+        },
+        ..Facts::default()
+    };
+    let r = rules("cnc")
+        .iter()
+        .find(|r| r.name == "inner_corner_radius");
+    (r.unwrap().run)(&part, limits)
+}
+
+#[test]
+fn an_inner_corner_is_judged_by_its_best_edge() {
+    use Access::{Closed, Open, Unsure as Unknown};
+    use Verdict::{CannotSay, Clear, Fault};
+    let generic = limits("inner_corner_radius");
+    for (ways, want) in [
+        (vec![way(0, 4.0, 20.0, Open)], Clear),
+        (vec![way(0, 4.001, 20.0, Open)], Clear),
+        (vec![way(0, 3.999, 20.0, Open)], Fault),
+        // A shallow one's least is a sixteenth of an inch.
+        (vec![way(0, 1.5875, 5.0, Open)], Clear),
+        (vec![way(0, 1.5865, 5.0, Open)], Fault),
+        (vec![way(0, 1.0, 20.0, Open), way(1, 3.0, 9.0, Open)], Clear),
+        // One a tool can't come along, or may not, settles nothing.
+        (
+            vec![way(0, 1.0, 20.0, Open), way(1, 9.0, 9.0, Closed)],
+            Fault,
+        ),
+        (
+            vec![way(0, 1.0, 20.0, Open), way(1, 9.0, 9.0, Unknown)],
+            CannotSay,
+        ),
+        (
+            vec![way(0, 4.0, 20.0, Open), way(1, 0.0, 9.0, Unknown)],
+            Clear,
+        ),
+        // A cutter with a shank narrower than its head may make this one.
+        (
+            vec![
+                way(0, 2.0, 5.0, Closed),
+                way(1, 0.0, 9.0, Closed),
+                way(2, 0.0, 9.0, Closed),
+            ],
+            CannotSay,
+        ),
+        (vec![way(0, 0.0, 5.0, Closed)], CannotSay),
+    ] {
+        let o = corners(vec![ways.clone()], &generic);
+        assert_eq!((o.verdict(), o.judged), (want, 1), "{ways:?}: {o:?}");
+    }
+    // The edge it is told by is the one that comes closest.
+    let two = vec![way(0, 0.0, 20.0, Open), way(1, 3.0, 20.0, Open)];
+    let f = fold(corners(vec![two], &generic).raws);
+    assert_eq!((f.len(), f[0].members[0].as_str()), (1, "p/b/01"));
+}
+
+#[test]
+fn four_equal_corners_are_one_finding() {
+    let four = (0..4).map(|n| vec![way(n, 1.0, 20.0, Access::Open)]);
+    let f = fold(corners(four.collect(), &limits("inner_corner_radius")).raws);
+    assert_eq!((f.len(), f[0].count), (1, 4), "{f:?}");
+    assert_eq!(f[0].severity, Severity::Warning);
+}
+
+#[test]
+fn a_sharp_corner_closed_all_round_is_an_error_whatever_the_limits() {
+    let shut = |n: usize| {
+        (0..3)
+            .map(|k| way(3 * n + k, 0.0, 5.0, Access::Closed))
+            .collect()
+    };
+    for limits in [limits("inner_corner_radius"), Vec::new()] {
+        let f = fold(corners(vec![shut(0), shut(1)], &limits).raws);
+        assert_eq!(
+            (f.len(), f[0].count, f[0].members.len()),
+            (1, 2, 6),
+            "{f:?}"
+        );
+        assert!(f[0].impossible && f[0].severity == Severity::Error);
+    }
+}
+
+#[test]
+fn slots_at_inside_and_outside_the_limit_are_only_advised() {
+    let slot = |mm: f64| Gap {
+        features: vec!["slot".into()],
+        members: vec!["p/b/x".into(), "p/b/y".into()],
+        at: [0.0; 3],
+        width: at(mm / 1e3),
+    };
+    let rule = rules("cnc")
+        .iter()
+        .find(|r| r.name == "slot_width")
+        .unwrap();
+    let generic = limits("slot_width");
+    assert_eq!(ryumfg::widest_slot(&generic), Some(3.175e-3));
+    for (mm, want) in [
+        (3.175, Verdict::Clear),
+        (3.176, Verdict::Clear),
+        (3.174, Verdict::Fault),
+        (0.01, Verdict::Fault),
+    ] {
+        let part = Facts {
+            gaps: Gaps {
+                gaps: vec![slot(mm)],
+                ..Gaps::default()
+            },
+            ..Facts::default()
+        };
+        let o = (rule.run)(&part, &generic);
+        assert_eq!((o.verdict(), o.judged), (want, 1), "{mm}");
+        let f = fold(o.raws);
+        assert!(f.iter().all(|f| f.severity == Severity::Warning));
+    }
+    // With no limit, nothing was looked for, and it says so.
+    let o = (rule.run)(&Facts::default(), &[]);
+    assert_eq!(o.verdict(), Verdict::CannotSay);
+}
+
+#[test]
+fn edges_in_no_corner_are_counted_and_a_holes_arent() {
+    let part = Facts {
+        corners: Corners {
+            spared: vec![
+                ("a".into(), Spared::Aside),
+                ("b".into(), Spared::Aside),
+                ("c".into(), Spared::Hole),
+            ],
+            ..Corners::default()
+        },
+        ..Facts::default()
+    };
+    let r = rules("cnc")
+        .iter()
+        .find(|r| r.name == "inner_corner_radius");
+    let o = (r.unwrap().run)(&part, &limits("inner_corner_radius"));
+    assert!(
+        o.idle() && o.skipped.len() == 1 && o.skipped[0].1 == 2,
+        "{o:?}"
+    );
+}
+
+/// Edges as near to sound as each other: the same one is told of whatever
+/// order their names put them in, and a hair of rounding between their
+/// sizes changes nothing.
+#[test]
+fn a_tie_goes_by_place_not_by_order() {
+    let limits = limits("inner_corner_radius");
+    for access in [Access::Open, Access::Closed] {
+        let ways = |ns: [usize; 3]| ns.map(|n| way(n, 0.0, 8.0, access)).to_vec();
+        for order in [[1, 2, 3], [3, 1, 2], [2, 3, 1]] {
+            let mut ways = ways(order);
+            if access == Access::Open {
+                ways[0].radius = at(1e-15);
+            }
+            let o = corners(vec![ways], &limits);
+            assert_eq!(o.raws.len(), 1);
+            assert_eq!(o.raws[0].verdict, Verdict::Fault, "{o:?}");
+            assert_eq!(o.raws[0].at, Some([1.0, 0.0, 0.0]), "{order:?}: {o:?}");
+        }
+    }
 }

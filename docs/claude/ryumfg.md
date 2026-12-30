@@ -42,7 +42,7 @@ The design is document 1809 in the Coxswain planning project `ryucad-ryukei`; it
 
 ## Seeded parts and the agent round
 
-- **`crates/ryucad/tests/corpus/mfg-parts`** holds five pairs of parts: each `-bad` one breaks a limit by a known amount, and its `-good` twin has the same features at sound sizes. `mfg_parts.py` builds them through the CLI.
+- **`crates/ryucad/tests/corpus/mfg-parts`** holds eight pairs of parts: each `-bad` one breaks a limit by a known amount, and its `-good` twin has the same features at sound sizes. `mfg_parts.py` builds them through the CLI.
 - **`mfg-parts.truth.json`** gives what each measures. Its numbers must hold for the part itself, not only for the script's sizes: check a new row with `inspect`, `sheet` and `flat`. A `-good` part must have no unlisted fault.
 - **`the_seeded_faults_name_what_the_project_has`** (`cargo test -p ryucad --test corpus the_seeded`) checks that the file names parts and features that exist, that twins carry the same checks, and that every fault is in a `-bad` part.
 - **`scripts/mfg-round`** prepares a folder for one agent session: an empty project, a `ryucad` that logs its calls, the skills and a brief that names the shop and process but never mentions manufacturing limits. Read each transcript before counting its session.
@@ -57,7 +57,7 @@ The design is document 1820, the plan 1823.
 - **A table** says what happens between its rows (`next_up` or `cannot_say`). A `null` row is a gap the page leaves, and the answer there is `cannot_say`.
 - **At a limit is clear,** to the kernel's linear resolution. The answer gives it as `allowance_m`.
 - **A profile replaces its base check by check,** never limit by limit, and each limit remembers which profile it is from. JLCCNC publishes no hole depth and no smallest drill, so those come from `generic`, as warnings that name it.
-- **No finding is an error yet.** JLCCNC words its thread limits as advice, and generic limits are always advice. `request::against` takes a profile of the caller's, which is how the failing path is tested.
+- **Generic limits are always advice.** JLCCNC words its thread limits as advice and its corner radius as the least it makes, so breaking that one fails the command. `request::against` takes a profile of the caller's, which is how other failing paths are tested.
 
 **Holes**
 
@@ -86,3 +86,39 @@ The design is document 1820, the plan 1823.
 
 - **`method`** is `milled` or `turned` for `cnc`, `powder` or `filament` for `print`. A file with one is format 2; a file without stays format 1, byte for byte.
 - **Changing the process** under a method that doesn't fit is refused: clear it, or give both in one request. A merge can still leave a bad pair, which `doctor` and `check` report as `invalid_document`. They say when the file is too new or doesn't parse, too.
+
+## Corners and slots (decided in ryumfg 1.B)
+
+The plan is document 1850.
+
+**What a corner is**
+
+- **An inner edge** is straight and sharp (a concave edge, `measure::edge_bend`) or straight and rounded (an inward cylinder of at most half a turn, smooth with the wall on either side, not a hole's). Pieces on one line with nothing between them are one, and the depth runs over all of them, through to the corner itself where a floor's fillet is in between.
+- **A corner is where three inner edges meet,** or an inner edge of an opening right through. A mill leaves its radius on the edge it moves along, and the two others are made by its end. So one edge has to pass, and a floor's fillet isn't a fault. The spike's rule took every inward partial cylinder for a corner and called 20 to 66 of them faulty on nine of the ten NIST parts.
+- **Access is a line of sight** from the edge's middle out of the part, both ways. It is told from the finished body, so an opening from another feature counts.
+- **An opening right through** is found by cutting the body across the edge: it is one when the edge is on a loop round a hole in the cut.
+- **What is in no corner** (a step's edge, a boss's foot, a curved inner edge) is counted in `not_judged`, and `inner_edge_radius` in `not_covered` says that no rule judges it.
+
+**What it says**
+
+- A corner is told by the edge that came closest. One a tool may or may not reach is `cannot_say` unless another edge passes.
+- **Closed at every end and sharp along all three edges is an error under every profile** (question 2644). No profile's limit is behind it, so `Raw::impossible` carries it. Any rounded edge makes it `cannot_say`: a T-slot cutter is wider than its shank and makes corners no straight tool reaches.
+
+**What a slot is**
+
+- **A gap** is two faces of one body that face each other within 60 degrees of straight on, nearer than the limit (`measure::thin`). Pairs whose sides touch are one gap, told by its narrowest.
+- **The limit departs from design 1820** (question 2643), which gave 2 mm under both profiles. That is the smallest tool in a table on JLCCNC's page, not a slot limit, and the page's own 0.5 mm corner needs a smaller cutter. The generic 3.175 mm is SendCutSend's smallest machined cutout, as advice, and JLCCNC falls back to it. `no_limit_cites_a_page_for_a_tools_size` keeps tool sizes out.
+- **Left out:** a hole's own walls; two walls that close in on one rounded corner, which its radius judges (counted in `not_judged`). A slot's round end joins sides that run alongside each other, so it stays a slot. Walls that meet in a sharp line have no width and are the corner rule's.
+- **A pair `thin` leaves open is let go only by proof** (`gaps::may_face`): on a mesh whose normals turn by a certified angle across each triangle, no two pieces near enough can point at each other. The rest is `cannot_say`. A free-form face is held against itself the same way.
+
+**Both**
+
+- **They are for milled parts.** A turned part is `not_applicable`. A part that says no method is clear when it would be clear milled, else `cannot_say` once for both rules, with the request that says each method.
+- **How many places nobody judged stands beside every verdict:** `not_judged` in the part's row, and in the message.
+- **A session keeps what it measured** (`facts::Cache`), by the solid's body, its name prefix, the slot limit, and what the holes' features say. Nothing in it can go stale, and the oldest of 1,024 goes first. `tests/mfg_bar.rs` holds a first check to 1 s and a repeat to 50 ms.
+
+**Held on real parts**
+
+- **`mfg-nist.txt` and `mfg-switchwire.txt`** (`crates/ryucad/tests/corpus`) record what the whole check says of each part of the NIST files and of the pinned Voron Switchwire: verdicts, counts and reasons, no geometry (the Voron files are GPL-3.0). A changed line fails until the table is written again with `UPDATE_MANIFEST=1` and reviewed.
+- **The Switchwire's check stops after ten minutes** (`RYUCAD_MFG_CAP`, in seconds), because `devcontainer-assemblies` has little time to spare. Parts it didn't reach are named as `not reached`, which is neither a pass nor a change, and they keep their lines.
+- **Many Voron parts are printed or bought.** Judging them as `cnc` holds the geometry code and says nothing about the parts.
