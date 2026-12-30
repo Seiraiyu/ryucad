@@ -440,27 +440,66 @@ pub fn conflicted(v: &Value, at: &str) -> Option<Error> {
 
 pub use ryu_doc::files::without_conflicts;
 
-/// Reads and parses the JSON file at `at` (relative to the root); errors
-/// carry that path. A file with merge conflicts is `merge_conflict`.
-fn read_json(src: &dyn Source, at: &str) -> Result<(Vec<u8>, Value)> {
-    let (bytes, value) = read_raw(src, at)?;
-    match conflicted(&value, at) {
-        Some(e) => Err(e),
-        None => Ok((bytes, value)),
+/// The JSON file at `at` (relative to the root), read once: its bytes, if
+/// it has any, and what they hold or why they can't be read (errors carry
+/// that path; a file with merge conflicts is `merge_conflict`). The two are
+/// of one look, so what is hashed of a file is what its error speaks of,
+/// whatever Git writes there meanwhile (#2199).
+fn look(src: &dyn Source, at: &str) -> (Option<Vec<u8>>, Result<Value>) {
+    match src.read(at) {
+        Ok(Some(bytes)) => {
+            let v = parse(&bytes, at);
+            (Some(bytes), v)
+        }
+        Ok(None) => (None, Err(missing(at))),
+        Err(e) => (None, Err(e.with("path", at))),
     }
 }
 
-/// [`read_json`], conflicts or not.
+/// The JSON `bytes` hold, read from `at`; `merge_conflict` if it lists any.
+fn parse(bytes: &[u8], at: &str) -> Result<Value> {
+    let value = parse_raw(bytes, at)?;
+    conflicted(&value, at).map_or(Ok(value), Err)
+}
+
+/// [`parse`], conflicts or not.
+fn parse_raw(bytes: &[u8], at: &str) -> Result<Value> {
+    let text = std::str::from_utf8(bytes).map_err(|_| {
+        Error::new(Code::InvalidJson, format!("{at} is not UTF-8")).with("path", at)
+    })?;
+    canonical::parse(text).map_err(|e| e.with("path", at))
+}
+
+fn missing(at: &str) -> Error {
+    Error::new(Code::NotFound, format!("{at} is missing")).with("path", at)
+}
+
+/// Reads and parses the JSON file at `at`, conflicts or not.
 fn read_raw(src: &dyn Source, at: &str) -> Result<(Vec<u8>, Value)> {
     let bytes = src
         .read(at)
         .map_err(|e| e.with("path", at))?
-        .ok_or_else(|| Error::new(Code::NotFound, format!("{at} is missing")).with("path", at))?;
-    let text = std::str::from_utf8(&bytes).map_err(|_| {
-        Error::new(Code::InvalidJson, format!("{at} is not UTF-8")).with("path", at)
-    })?;
-    let value = canonical::parse(text).map_err(|e| e.with("path", at))?;
+        .ok_or_else(|| missing(at))?;
+    let value = parse_raw(&bytes, at)?;
     Ok((bytes, value))
+}
+
+/// A file of a part's that can't be read, as its revision hashes it: its
+/// path, and its bytes or why it has none.
+struct Unread {
+    at: String,
+    bytes: Option<Vec<u8>>,
+    why: String,
+}
+
+impl Unread {
+    fn new(at: &str, bytes: Option<Vec<u8>>, e: &Error) -> Unread {
+        Unread {
+            at: at.to_owned(),
+            bytes,
+            why: e.message.clone(),
+        }
+    }
 }
 
 impl Project {
@@ -690,8 +729,8 @@ fn load_scope(src: &dyn Source) -> Result<Scope> {
             standards_bytes,
         });
     };
-    let file = read_json(src, PARAMETERS)
-        .and_then(|(_, v)| ParametersFile::from_json(&v).map_err(|e| e.with("path", PARAMETERS)));
+    let file = parse(&bytes, PARAMETERS)
+        .and_then(|v| ParametersFile::from_json(&v).map_err(|e| e.with("path", PARAMETERS)));
     let env = match &file {
         Ok(f) => f.env(),
         Err(e) => Env::broken(e.clone().with("parameters", PARAMETERS)),
@@ -765,13 +804,10 @@ fn load_templates(
             .and_then(|stem| check_id(stem).ok());
         match id {
             Some(id) if kind == Kind::File => {
-                let read = read_json(src, &at);
-                let bytes: Arc<[u8]> = match &read {
-                    Ok((b, _)) => b.clone().into(),
-                    Err(_) => src.read(&at)?.unwrap_or_default().into(),
-                };
+                let (bytes, read) = look(src, &at);
+                let bytes: Arc<[u8]> = bytes.unwrap_or_default().into();
                 let template = read
-                    .and_then(|(_, v)| Template::from_json(&v))
+                    .and_then(|v| Template::from_json(&v))
                     .map_err(|e| e.with("path", &at));
                 out.insert(id.as_str().to_owned(), TemplateFile { bytes, template });
             }
@@ -928,8 +964,15 @@ fn load_part(
     piece(&mut hasher, manifest_bytes);
     // The files that can't be read, hashed last (#2199).
     let unread = std::cell::RefCell::new(Vec::new());
-    let read_own =
-        |at: &str| read_json(src, at).inspect_err(|_| unread.borrow_mut().push(at.to_owned()));
+    let read_own = |at: &str| -> Result<(Vec<u8>, Value)> {
+        match look(src, at) {
+            (bytes, Ok(v)) => Ok((bytes.unwrap_or_default(), v)),
+            (bytes, Err(e)) => {
+                unread.borrow_mut().push(Unread::new(at, bytes, &e));
+                Err(e)
+            }
+        }
+    };
     let part_at = join(&dir, "part.json");
     let file = read_own(&part_at).and_then(|(bytes, v)| {
         piece(&mut hasher, &bytes);
@@ -974,6 +1017,7 @@ fn load_part(
     let mut uses = BTreeMap::new();
     let mut acts = BTreeMap::new();
     let mut bytes_of = BTreeMap::new();
+    let mut broken = BTreeMap::new();
     let features_dir = join(&dir, "features");
     for (name, kind) in src.list(&features_dir)? {
         let at = join(&features_dir, &name);
@@ -982,8 +1026,17 @@ fn load_part(
             .and_then(|stem| Id::parse(stem, "feature").ok());
         match fid {
             Some(fid) if kind == Kind::File => {
-                let feature = read_json(src, &at).and_then(|(bytes, v)| {
-                    bytes_of.insert(fid.clone(), bytes);
+                let (bytes, read) = look(src, &at);
+                match (&read, bytes) {
+                    (Ok(_), bytes) => {
+                        bytes_of.insert(fid.clone(), bytes.unwrap_or_default());
+                    }
+                    // Hashed below, if the part lists it.
+                    (Err(e), bytes) => {
+                        broken.insert(fid.clone(), Unread::new(&at, bytes, e));
+                    }
+                }
+                let feature = read.and_then(|v| {
                     uses.insert(fid.clone(), super::files::feature_names(&v));
                     Feature::from_json(&v, manifest.default_unit, &env).map_err(|e| {
                         acts.insert(fid.clone(), super::files::feature_acts(&v));
@@ -1005,11 +1058,13 @@ fn load_part(
                 }
                 None => {
                     let at = join(&features_dir, &format!("{fid}.json"));
-                    unread.borrow_mut().push(at.clone());
-                    features.entry(fid.clone()).or_insert_with(|| {
-                        Err(Error::new(Code::NotFound, format!("{at} is missing"))
-                            .with("path", &at))
-                    });
+                    let gone = || Unread::new(&at, None, &missing(&at));
+                    unread
+                        .borrow_mut()
+                        .push(broken.remove(fid).unwrap_or_else(gone));
+                    features
+                        .entry(fid.clone())
+                        .or_insert_with(|| Err(missing(&at)));
                 }
             }
         }
@@ -1309,17 +1364,21 @@ fn load_part(
             }
         }
     }
-    // What can't be read, by its bytes as they are, tagged, so a part with
-    // none hashes as before. A file missing, unreadable and holding merge
+    // What can't be read, by its bytes or why it has none, tagged, so a
+    // part with none hashes as before. A file missing, unreadable and holding merge
     // conflicts are three states of the part: hashed alike, what was built
     // of the first was kept for the others, and a part built while Git had
     // a file away for a moment went on saying it was missing (#2199).
-    for at in unread.into_inner() {
+    // Hashed as its error saw it, never read again.
+    for u in unread.into_inner() {
         piece(&mut hasher, b"unread");
-        piece(&mut hasher, at.as_bytes());
-        match src.read(&at) {
-            Ok(Some(bytes)) => piece(&mut hasher, &bytes),
-            _ => piece(&mut hasher, b"missing"),
+        piece(&mut hasher, u.at.as_bytes());
+        match &u.bytes {
+            Some(bytes) => piece(&mut hasher, bytes),
+            None => {
+                piece(&mut hasher, b"");
+                piece(&mut hasher, u.why.as_bytes());
+            }
         }
     }
     let revision = hasher.finalize().to_hex()[..32].to_owned();
@@ -1774,6 +1833,100 @@ mod tests {
         // An unlisted file doesn't define the part, read or not.
         fs::write(root.join("parts/p/features/z.json"), "{").unwrap();
         assert_eq!(rev(), with_parameters);
+    }
+
+    /// #2199: a file that Git writes back while its part loads, so that a
+    /// folder lists without it, or a second look finds it changed, never
+    /// leaves one state's error under another's revision: each file is
+    /// looked at once.
+    #[test]
+    fn a_file_written_back_while_its_part_loads_hashes_as_its_error_saw_it() {
+        /// The folder, where `at` isn't listed (`unlisted`), or is `first`
+        /// at the first look and as it is on disk after it.
+        struct Moving<'a> {
+            root: &'a Path,
+            at: &'a str,
+            unlisted: bool,
+            first: Option<&'a str>,
+            looks: std::cell::Cell<usize>,
+        }
+        impl Source for Moving<'_> {
+            fn list(&self, dir: &str) -> Result<Vec<(String, Kind)>> {
+                let mut all = Folder(self.root).list(dir)?;
+                all.retain(|(n, _)| !self.unlisted || join(dir, n) != self.at);
+                Ok(all)
+            }
+            fn read(&self, path: &str) -> Result<Option<Vec<u8>>> {
+                if path == self.at {
+                    self.looks.set(self.looks.get() + 1);
+                    if self.looks.get() == 1 && !self.unlisted {
+                        return Ok(self.first.map(|t| t.as_bytes().to_vec()));
+                    }
+                }
+                Folder(self.root).read(path)
+            }
+            fn is_dir(&self, dir: &str) -> Result<bool> {
+                Folder(self.root).is_dir(dir)
+            }
+        }
+        let dir = sample();
+        let root = dir.path();
+        fs::write(root.join("parts/p/parameters.json"), "{}").unwrap();
+        fs::write(root.join(PARAMETERS), "{}").unwrap();
+        let conflict = r#"{"conflicts": {"/params/x": {"ours": 1, "theirs": 2}}}"#;
+        let state = |src: &dyn Source| {
+            let project = Project::load_from(root, src).unwrap();
+            let p = &project.parts[&id("p")];
+            let errors = [
+                p.file.as_ref().err(),
+                p.parameters.as_ref().and_then(|r| r.as_ref().err()),
+                p.features.values().find_map(|f| f.as_ref().err()),
+                project.parameters.as_ref().and_then(|r| r.as_ref().err()),
+            ];
+            let errors = errors.map(|e| e.map(|e| e.message.clone()));
+            (p.revision.clone(), errors)
+        };
+        for at in [
+            "parts/p/features/a.json",
+            "parts/p/part.json",
+            "parts/p/parameters.json",
+        ] {
+            let good = fs::read(root.join(at)).unwrap();
+            fs::write(root.join(at), conflict).unwrap();
+            let now = state(&Folder(root));
+            assert!(
+                now.1.iter().flatten().any(|e| e.contains("conflict")),
+                "{at}"
+            );
+            for (unlisted, first) in [(true, None), (false, None), (false, Some("{"))] {
+                let src = Moving {
+                    root,
+                    at,
+                    unlisted,
+                    first,
+                    looks: Default::default(),
+                };
+                let moving = state(&src);
+                assert!(src.looks.get() <= 1, "{at}: read {} times", src.looks.get());
+                assert_eq!(
+                    moving.0 == now.0,
+                    moving.1 == now.1,
+                    "{at}: {moving:?} {now:?}"
+                );
+            }
+            fs::write(root.join(at), good).unwrap();
+        }
+        // The project's own parameters are looked at once too.
+        fs::write(root.join(PARAMETERS), conflict).unwrap();
+        let src = Moving {
+            root,
+            at: PARAMETERS,
+            unlisted: false,
+            first: Some("{"),
+            looks: Default::default(),
+        };
+        state(&src);
+        assert_eq!(src.looks.get(), 1);
     }
 
     /// Lists an import feature `i` of `imports/bracket.step` as written
