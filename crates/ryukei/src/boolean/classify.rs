@@ -408,7 +408,7 @@ pub(crate) fn contradicted(
     if let Some(f) = beside_loose_ends(ops, table, pieces, classes, keeps, m) {
         return Some(f);
     }
-    let cones = Cones::of(ops);
+    let cones = Cones::of(ops, &table.skipped);
     let own = |i: usize| {
         pieces[i]
             .loops
@@ -602,7 +602,7 @@ struct Cones {
 }
 
 impl Cones {
-    fn of(ops: &[Body]) -> Self {
+    fn of(ops: &[Body], skipped: &[(FaceRef, FaceRef)]) -> Self {
         let mut cones: Vec<(FaceRef, Box3)> = Vec::new();
         for (op, b) in ops.iter().enumerate() {
             for face in b.faces() {
@@ -613,8 +613,8 @@ impl Cones {
                 }
             }
         }
-        // Without a cone nothing is asked of the boxes.
-        if cones.is_empty() {
+        // Without either nothing is asked of the boxes.
+        if cones.is_empty() && skipped.is_empty() {
             return Self::default();
         }
         let boxes: Vec<Option<Box3>> = ops
@@ -631,6 +631,11 @@ impl Cones {
                         partners.entry(a).or_default().entry(b).or_insert(f);
                     }
                 }
+            }
+        }
+        for &(a, b) in skipped {
+            for (x, y) in [(a, b), (b, a)] {
+                partners.entry(x.op).or_default().entry(y.op).or_insert(y);
             }
         }
         Self { boxes, partners }

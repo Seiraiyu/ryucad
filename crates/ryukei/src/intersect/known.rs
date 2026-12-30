@@ -718,6 +718,7 @@ mod tests {
         let FaceMeet::Meet {
             stretches,
             contacts,
+            ..
         } = meet
         else {
             panic!("not coincident")
@@ -826,6 +827,7 @@ mod tests {
         let FaceMeet::Meet {
             stretches,
             contacts,
+            ..
         } = known_seam((&a, only(&a)), (&b, only(&b)), &[seam], &m).unwrap()
         else {
             panic!("not coincident")
@@ -1004,6 +1006,7 @@ mod tests {
         let FaceMeet::Meet {
             stretches,
             contacts,
+            ..
         } = meet
         else {
             panic!("not coincident")
