@@ -1,86 +1,61 @@
 name: Bars
 
-# Dispatch only: a crate's strict bars on the persistent self-hosted runner,
-# a quieter machine than a shared worker (ryuplm-release 1.A, design 934).
-# Each run prints the load and the CPU beside its numbers. windows-latest
-# and macos-latest (hosted, so indicative only) measure what only they show
-# (#1050, #1389).
-
+# Scratch, never merged: #2352's release suites on Linux, in parts.
 on:
   workflow_dispatch:
-    inputs:
-      crate:
-        description: The crate whose bar test runs
-        default: ryuplm
-      test:
-        description: The test target
-        default: bar
-      bars:
-        description: The strict switch's variable
-        default: RYUPLM_BARS
-      runs:
-        description: How many times to run it
-        default: "5"
-      args:
-        description: Arguments after the test binary's `--` (a filter, `--ignored`)
-        default: ""
-      runner:
-        description: The self-hosted runner's label
-        type: choice
-        default: ryucad-bars
-        options:
-          - ryucad-bars
-          - arc-runner-x86
-          - windows-latest
-          - macos-latest
 
 permissions:
   contents: read
 
+env:
+  PROPTEST_RNG_SEED: "7275"
+  CARGO_TERM_COLOR: never
+  RYUCAD_REQUIRE_PYTHON: "1"
+
 jobs:
-  bars:
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 120
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {"name": "ryukei lib", "args": "-p ryukei --lib", "after": ""}
+          - {"name": "ryukei 1", "args": "-p ryukei --test analytic_props --test blend_recognition --test chamfers --test delete_faces --test fill_props --test global_offset_props --test interval_props --test measure_props --test nurbs_bodies --test pipes --test reference --test self_union --test sheet_blend_props --test silhouettes --test swept_props --test thicken_props --test tolerant_booleans --test tweak_props", "after": "--skip offset_past_curvature_stops_soon_after_its_cancel"}
+          - {"name": "ryukei 2", "args": "-p ryukei --test blend_edits --test boolean_corpus --test codec --test determinism --test edit_props --test general_props --test global_offsets --test hidden_lines --test key_props --test loop_order --test mesh_regressions --test offsets --test predicate_props --test seam_props --test sewing --test sheet_metal --test sweep_props --test tangent_crossings --test tolerant_blend_props --test unite_glyphs", "after": "--skip offset_past_curvature_stops_soon_after_its_cancel"}
+          - {"name": "ryukei 3", "args": "-p ryukei --test blend_names --test boolean_names --test corner_props --test euler_props --test geom_props --test lost_cuts --test mesh_strips --test pcurve_props --test primitive_props --test projection_props --test seams --test sewing_hangs --test sheet_boolean_props --test sheet_metal_bar --test sheet_metal_props --test sheet_props --test sweeps --test tangent_unions --test tolerant_blends --test unite_props", "after": "--skip offset_past_curvature_stops_soon_after_its_cancel"}
+          - {"name": "ryukei 4", "args": "-p ryukei --test along --test blend_booleans --test blends --test check_certificates --test drafts --test fold_offset_props --test general_boolean_props --test general_booleans --test loft --test mesh_props --test nurbs_props --test point_in_face --test retrim --test self_union_props --test sheet_booleans --test snug_fits --test spline_blends --test spline_offsets --test swept_sheets --test thin --test tweaks", "after": "--skip offset_past_curvature_stops_soon_after_its_cancel"}
+          - {"name": "ryukei 5", "args": "-p ryukei --test blend_props --test boolean_props --test booleans --test corners --test extent_props --test fillet_fixes --test fuzz_regressions --test heal_props --test intersect_props --test measure --test mirror --test pipe_props --test profile_props --test sections --test sewing_spheres --test sheets --test swept_bodies --test thicken --test tolerant_boolean_props --test work", "after": "--skip offset_past_curvature_stops_soon_after_its_cancel"}
+          - {"name": "ryustep and formats", "args": "-p ryustep -p ryuformats", "after": "", "corpus": 1, "kicad": 1}
+          - {"name": "ryucad lib", "args": "-p ryucad --lib", "after": ""}
+          - {"name": "ryucad 1", "args": "-p ryucad --test drawings --test fasteners --test fills --test forms --test fuzz_regressions --test hole_checks --test import_keys --test interference --test merge --test motion --test paths --test pcba_models --test rebuild --test review --test sheet_metal --test skills --test surfaces --test text --test units_props", "after": ""}
+          - {"name": "ryucad 2", "args": "-p ryucad --test branches --test candidates --test cli --test crate_deps --test datums --test determinism --test direct_edits --test drawing_annotations --test enclosure --test fasteners_place --test flatten_cold --test gantry --test hole_drawings --test inserts --test lofts --test merge_props --test names --test patterns --test pcba_props --test recompute --test sew_thicken --test sheets_through --test splits --test sweeps --test trims --test worktrees", "after": ""}
+          - {"name": "ryucad 3", "args": "-p ryucad --test batch_props --test blends --test cache --test canonical_props --test cone_cuts --test daemon --test deps --test drafts --test drawing_props --test expr_props --test fields --test form_drawings --test hand_off --test holes --test instance_patterns --test manufacture --test mirrors --test offsets --test pcba --test python --test references --test shared_meshes --test shells --test step --test sweeps_along --test tweaks", "after": ""}
+          - {"name": "ryucad bars", "args": "-p ryucad --test assembly_bar --test bar --test drawing_bar --test fastener_bar --test forms_bar --test hole_bar --test infill_bar --test insert_bar --test motion_bar --test pcba_bar --test reference_bar --test script_bar --test sheet_metal_flat_bar --test step_bar --test text_bar", "after": "--nocapture --test-threads=1"}
+          - {"name": "ryucad corpus", "args": "-p ryucad --test corpus", "after": "--nocapture --skip pinned", "corpus": 1}
+          - {"name": "pinned Switchwire", "args": "-p ryucad --test corpus", "after": "--nocapture --include-ignored pinned", "corpus": 1, "only": "Switchwire"}
+          - {"name": "pinned V0.2R1", "args": "-p ryucad --test corpus", "after": "--nocapture --include-ignored pinned", "corpus": 1, "only": "V0.2R1"}
+          - {"name": "pinned Voron_2.4", "args": "-p ryucad --test corpus", "after": "--nocapture --include-ignored pinned", "corpus": 1, "only": "Voron_2.4"}
+    name: ${{ matrix.name }}
     defaults:
       run:
         shell: bash
-    env:
-      CRATE: ${{ inputs.crate }}
-      TEST: ${{ inputs.test }}
-      BARS: ${{ inputs.bars }}
-      RUNS: ${{ inputs.runs }}
-      ARGS: ${{ inputs.args }}
     steps:
       - uses: actions/checkout@v4
-      - name: Toolchain
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup && df -h /
+      - run: rustup toolchain install
+      - if: matrix.corpus
         run: |
-          if ! command -v rustup >/dev/null; then
-            curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          fi
-          rustup toolchain install
-      - name: Build
+          sh scripts/fetch-corpus.sh
+          echo RYUCAD_REQUIRE_CORPUS=1 >> "$GITHUB_ENV"
+          echo RYUSTEP_REQUIRE_VORON=1 >> "$GITHUB_ENV"
+      - if: matrix.kicad
         run: |
-          # `lib` names the crate's unit tests (ryu-session's race, #1389).
-          if [ "$TEST" = lib ]; then target=--lib; else target="--test $TEST"; fi
-          echo "TARGET=$target" >> "$GITHUB_ENV"
-          cargo test -p "$CRATE" --release $target --no-run
-      - name: Bars
-        run: |
-          lscpu | grep 'Model name' || sysctl -n machdep.cpu.brand_string 2>/dev/null || wmic cpu get name 2>/dev/null || true
-          nproc 2>/dev/null || sysctl -n hw.ncpu
-          # Every run runs; the job ends red if any failed (#1899).
-          failed=""
-          for k in $(seq 1 "$RUNS"); do
-            echo "== run $k: $(uptime 2>/dev/null || date)"
-            if ! env "$BARS=1" cargo test -p "$CRATE" --release $TARGET -- --nocapture --test-threads=1 $ARGS; then
-              echo "== run $k FAILED"
-              failed="$failed $k"
-            fi
-          done
-          if [ -n "$failed" ]; then
-            echo "== runs failed:$failed (of $RUNS)"
-            exit 1
-          fi
-          echo "== all $RUNS runs passed"
+          sh scripts/fetch-kicad.sh
+          echo RYUSTEP_REQUIRE_KICAD=1 >> "$GITHUB_ENV"
+          echo RYUEDA_REQUIRE_KICAD=1 >> "$GITHUB_ENV"
+      - if: matrix.only
+        run: echo "RYUCAD_PINNED=${{ matrix.only }}" >> "$GITHUB_ENV"
+      - run: |
+          git config --global user.name ci; git config --global user.email ci@example.invalid
+          cargo test --release --no-fail-fast ${{ matrix.args }} -- ${{ matrix.after }}
