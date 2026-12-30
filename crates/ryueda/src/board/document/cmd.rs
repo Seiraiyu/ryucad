@@ -464,9 +464,103 @@ fn bad_op(i: usize, field: &str, message: impl Into<String>) -> Error {
     invalid(message, "ops").with("pointer", format!("/ops/{i}/{field}"))
 }
 
+/// `set` of one `line` of the note `note`, counted from 1 as the sheet
+/// prints them: its `text`, or `null` to take the line out (#1903). A
+/// template's note takes the template's lines as its own text first, its
+/// `{field}`s kept.
+fn set_line(note: &mut Value, op: &Value, i: usize) -> Result<()> {
+    if note["type"] != "note" {
+        return Err(bad_op(i, "id", "only a note has lines"));
+    }
+    if op.get("fields").is_some() {
+        return Err(bad_op(
+            i,
+            "fields",
+            "set takes a line and its text, or fields: give two ops for both",
+        ));
+    }
+    let text = match note["template"].as_str() {
+        Some(t) => super::notes::template(t)
+            .ok_or_else(|| {
+                bad_op(
+                    i,
+                    "id",
+                    format!("the note's template {t:?} isn't one this ryueda knows"),
+                )
+            })?
+            .to_owned(),
+        None => note["text"].as_str().unwrap_or_default().to_owned(),
+    };
+    let mut lines: Vec<&str> = text.split('\n').collect();
+    let n = op["line"]
+        .as_u64()
+        .and_then(|n| usize::try_from(n).ok())
+        .filter(|n| (1..=lines.len()).contains(n))
+        .ok_or_else(|| {
+            bad_op(
+                i,
+                "line",
+                format!(
+                    "line is a number from 1 to {}, the note's lines as the sheet prints them",
+                    lines.len()
+                ),
+            )
+        })?;
+    match op.get("text") {
+        Some(Value::String(t)) if t.contains(['\n', '\r']) => {
+            return Err(bad_op(
+                i,
+                "text",
+                "one line has no line break: set the note's text field for more",
+            ));
+        }
+        Some(Value::String(t)) => lines[n - 1] = t,
+        Some(Value::Null) if lines.len() == 1 => {
+            return Err(bad_op(
+                i,
+                "text",
+                "the note's only line: remove the note instead",
+            ));
+        }
+        Some(Value::Null) => {
+            lines.remove(n - 1);
+        }
+        _ => {
+            return Err(bad_op(
+                i,
+                "text",
+                "text is the line's new text, or null to take the line out",
+            ));
+        }
+    }
+    note["text"] = json!(lines.join("\n"));
+    if let Some(o) = note.as_object_mut() {
+        o.remove("template");
+    }
+    Ok(())
+}
+
+/// The notes whose lines `ops` set in `doc`, made their own by it: each
+/// followed a template until then.
+fn unfollowed(before: &Document, ops: &[Value]) -> Vec<Value> {
+    let mut seen = std::collections::BTreeSet::new();
+    ops.iter()
+        .filter(|op| op["op"] == "set" && op.get("line").is_some())
+        .filter_map(|op| super::Key::parse(op["id"].as_str()?, super::LETTERS))
+        .filter(|k| seen.insert(*k))
+        .filter_map(|k| {
+            let t = before.annotations.get(&k)?.template.as_deref()?;
+            Some(json!({
+                "annotation": k.to_string(),
+                "message": format!("note {k} now has its own text: it no longer follows the {t} template"),
+            }))
+        })
+        .collect()
+}
+
 /// One op on the document's JSON (ryucad's shapes): `add` a sheet, view
 /// or annotation; `remove` one; `set` fields of one or of the root
-/// (`null` clears); `move` a view or annotation (`at`, or `offset`).
+/// (`null` clears), or one line of a note ([`set_line`]); `move` a view or annotation (`at`, or `offset`).
 fn apply(v: &mut Value, op: &Value, i: usize, unit: crate::units::Unit) -> Result<()> {
     let key = |field: &str| -> Result<super::Key> {
         let t = op[field]
@@ -540,6 +634,11 @@ fn apply(v: &mut Value, op: &Value, i: usize, unit: crate::units::Unit) -> Resul
                 .as_object_mut()
                 .expect("checked")
                 .remove(&k.to_string());
+        }
+        Some("set") if op.get("line").is_some() => {
+            let k = key("id")?;
+            member(v, &k)?;
+            set_line(&mut v[group(&k)][k.to_string()], op, i)?;
         }
         Some("set") => {
             let mut fields = op["fields"].clone();
@@ -656,7 +755,12 @@ pub fn edit(
         &doc,
         &format!("board {bid} document {did}"),
     )?;
-    Ok(answer(session, &bid, &did, summary(&doc, &inp, &built)))
+    let mut v = answer(session, &bid, &did, summary(&doc, &inp, &built));
+    let notices = unfollowed(&before, ops);
+    if !notices.is_empty() {
+        v["notices"] = json!(notices);
+    }
+    Ok(v)
 }
 
 /// `board.document.layout`: every place and chosen scale chosen again;
@@ -947,6 +1051,97 @@ pub(crate) mod tests {
             faults.iter().filter(|f| !f.is_error()).count()
         );
         assert!(check(None).get("documents").is_none(), "nothing was linted");
+    }
+
+    /// #1903: one line of a note is set, the others kept as the template
+    /// has them.
+    #[test]
+    fn one_line_of_a_note_is_set() {
+        let (_dir, mut s) = session_with_board();
+        create(
+            &mut s,
+            "b",
+            &CreateAsk {
+                kind: "fabrication",
+                ..CreateAsk::default()
+            },
+            None,
+        )
+        .unwrap();
+        let note = |s: &mut Session| -> (Option<String>, Option<String>) {
+            let (_, _, doc, _, _) = built(s, "b", "fab").unwrap();
+            let k = super::super::Key::parse("n1", super::super::LETTERS).unwrap();
+            let a = &doc.annotations[&k];
+            (a.text.clone(), a.template.clone())
+        };
+        assert_eq!(note(&mut s).1.as_deref(), Some("fab-notes"));
+        let set =
+            |line: Value, text: Value| json!({"op": "set", "id": "n1", "line": line, "text": text});
+        let v = edit(
+            &mut s,
+            "b",
+            "fab",
+            &[set(json!(4), json!("3. FINISH: ENIG."))],
+            None,
+        )
+        .unwrap();
+        assert_eq!(
+            v["notices"],
+            json!([{"annotation": "n1", "message":
+                "note n1 now has its own text: it no longer follows the fab-notes template"}])
+        );
+        let mut want: Vec<&str> = super::super::notes::FAB_NOTES.split('\n').collect();
+        want[3] = "3. FINISH: ENIG.";
+        assert_eq!(note(&mut s), (Some(want.join("\n")), None));
+        assert!(want[2].contains("{material}"), "the fields stay fields");
+        // A line taken out; said once only.
+        let v = edit(&mut s, "b", "fab", &[set(json!(6), json!(null))], None).unwrap();
+        assert!(v.get("notices").is_none(), "{v}");
+        want.remove(5);
+        assert_eq!(note(&mut s).0, Some(want.join("\n")));
+        // Refusals, each at its pointer.
+        let (_, _, doc, _, _) = built(&mut s, "b", "fab").unwrap();
+        let refused = |op: Value, at: &str| -> String {
+            let e = edited(&doc, &[op], crate::units::Unit::Mm).unwrap_err();
+            assert_eq!(e.code, Code::InvalidParam, "{}", e.message);
+            assert_eq!(
+                e.details["pointer"],
+                format!("/ops/0/{at}"),
+                "{}",
+                e.message
+            );
+            e.message
+        };
+        refused(set(json!(0), json!("X")), "line");
+        refused(set(json!(-1), json!("X")), "line");
+        refused(set(json!("2"), json!("X")), "line");
+        let m = refused(set(json!(7), json!("X")), "line");
+        assert!(m.contains("from 1 to 6"), "{m}");
+        refused(set(json!(1), json!("A\nB")), "text");
+        refused(set(json!(1), json!(3)), "text");
+        refused(json!({"op": "set", "id": "n1", "line": 1}), "text");
+        refused(
+            json!({"op": "set", "id": "n1", "line": 1, "text": "X", "fields": {"at": null}}),
+            "fields",
+        );
+        refused(
+            json!({"op": "set", "id": "v1", "line": 1, "text": "X"}),
+            "id",
+        );
+        refused(
+            json!({"op": "set", "id": "t1", "line": 1, "text": "X"}),
+            "id",
+        );
+        refused(json!({"op": "set", "line": 1, "text": "X"}), "id");
+        // The last line left isn't taken out: the note is.
+        let one = edited(
+            &doc,
+            &[json!({"op": "set", "id": "n1", "fields": {"text": "ONE"}})],
+            crate::units::Unit::Mm,
+        )
+        .unwrap();
+        let e = edited(&one, &[set(json!(1), json!(null))], crate::units::Unit::Mm).unwrap_err();
+        assert_eq!(e.details["pointer"], "/ops/0/text");
     }
 
     #[test]
