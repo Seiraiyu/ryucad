@@ -363,14 +363,23 @@ fn support(way: &[f64; 3], lo: &[f64; 3], hi: &[f64; 3]) -> f64 {
         .sum::<f64>()
 }
 
+/// How many mesh points `body` has.
+fn points_in(body: &Drawn) -> usize {
+    body.mesh.mesh.as_ref().map_or(0, |m| m.positions.len())
+}
+
 /// The half spaces (a unit way, and how far along it) whose common part
 /// some points are known to fill, as the camera sees them: a box within
 /// all of them changes neither the hulls nor the box that set the view.
+/// None of them where there are no points, and that holds nothing.
 struct Reach(Vec<([f64; 3], f64)>);
 
 impl Reach {
     /// Of `points`, along `ways` ([`Round::ways`]).
     fn of(points: &[[f64; 3]], ways: &[[f64; 3]; WAYS]) -> Reach {
+        if points.is_empty() {
+            return Reach(Vec::new());
+        }
         let dot = |a: &[f64; 3], b: &[f64; 3]| a[0] * b[0] + a[1] * b[1] + a[2] * b[2];
         let far = |way: &[f64; 3]| {
             let at = |p: &&[f64; 3]| dot(p, way);
@@ -420,7 +429,7 @@ impl Reach {
     }
 
     fn holds(&self, lo: &[f64; 3], hi: &[f64; 3]) -> bool {
-        self.0.iter().all(|(way, to)| support(way, lo, hi) <= *to)
+        !self.0.is_empty() && self.0.iter().all(|(way, to)| support(way, lo, hi) <= *to)
     }
 }
 
@@ -479,7 +488,12 @@ impl Round {
         while self.reach.is_none() && spent < work {
             if self.next < n {
                 let b = body(self.next);
-                for (way, far) in self.ways.iter().zip(&mut self.furthest) {
+                // One without points draws nothing, wherever it is.
+                let furthest = match points_in(&b) {
+                    0 => &mut [][..],
+                    _ => &mut self.furthest[..],
+                };
+                for (way, far) in self.ways.iter().zip(furthest) {
                     let to = support(way, &b.lo, &b.hi);
                     if to > far.0 {
                         *far = (to, self.next);
@@ -496,20 +510,17 @@ impl Round {
             if n > 0 {
                 spent += self.frame(framers, first.into_iter().map(&body));
             }
-            // Bodies without a point draw nothing.
-            self.reach = Some(match self.points.is_empty() {
-                true => Reach(Vec::new()),
-                false => Reach::of(&self.points, &self.ways),
-            });
+            self.reach = Some(Reach::of(&self.points, &self.ways));
         }
         while let Some(reach) = &self.reach
             && spent < work
             && self.next < n
         {
             let b = body(self.next);
-            if !reach.holds(&b.lo, &b.hi) {
+            let points = points_in(&b);
+            if points > 0 && !reach.holds(&b.lo, &b.hi) {
                 self.chosen.0.push(self.next);
-                self.chosen.1 += b.mesh.mesh.as_ref().map_or(0, |m| m.positions.len());
+                self.chosen.1 += points;
                 spent += PLACING_WORK;
             }
             self.next += 1;
@@ -4491,6 +4502,50 @@ mod tests {
         let none = |_: usize| -> Drawn<'static> { unreachable!() };
         assert!(round.work(&mut framers, 0, none, 100));
         assert!(round.points.is_empty());
+    }
+
+    #[test]
+    fn bodies_that_draw_nothing_leave_no_other_out() {
+        // The furthest 40 bodies, 5 m out, have no points, so they fill
+        // nothing: the 20 within 1 m are still framed (#2465).
+        let mut all = landing_bodies(3, 60);
+        for (_, pose) in &mut all[..20] {
+            pose.origin = pose.origin.map(|x| x / 2.0);
+        }
+        let mut empty = (*all[0].0).clone();
+        empty.mesh.as_mut().expect("a mesh").positions.clear();
+        let empty = Arc::new(empty);
+        for (i, (mesh, pose)) in all.iter_mut().enumerate().skip(20) {
+            *mesh = Arc::clone(&empty);
+            pose.origin = [1, 2, 4].map(|bit| if i & bit == 0 { -5.0 } else { 5.0 });
+        }
+        // As the picker boxes them: at a point.
+        let mut bodies = boxed(&all);
+        for b in &mut bodies[20..] {
+            (b.lo, b.hi) = (b.pose.origin, b.pose.origin);
+        }
+        let from = landing_camera();
+        let want: Vec<[f64; 3]> = all[..20]
+            .iter()
+            .flat_map(|(m, pose)| {
+                let points = crate::core::pick::mesh_points(m);
+                points.into_iter().map(|p| pose.apply(p))
+            })
+            .collect();
+        for work in [1, usize::MAX] {
+            let (mut round, mut framers) = (Round::new(&from), Framers::default());
+            while !round.work(&mut framers, 60, |i| bodies[i], work) {}
+            let (got, want) = (
+                view::refit_points(&from, &round.points, 1.6),
+                view::refit_points(&from, &want, 1.6),
+            );
+            let near = |x: [f64; 3], y: [f64; 3]| (0..3).all(|k| (x[k] - y[k]).abs() < 1e-9);
+            assert!(near(got.eye, want.eye), "{got:?} {want:?}");
+            // And none that draws at all.
+            let mut round = Round::new(&from);
+            while !round.work(&mut framers, 40, |i| bodies[i + 20], work) {}
+            assert!(round.points.is_empty());
+        }
     }
 
     #[test]
