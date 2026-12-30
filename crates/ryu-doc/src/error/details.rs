@@ -2700,6 +2700,11 @@ details! {
         key("why", Str, "Why the source never judged vias in pads, when it didn't."),
         key("waived", Num, "How many vias already in pads were waived, when the source never judged them."),
     ],
+    ImportBlindVias => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "`blind_vias`, the preset's field."),
+        key("count", Num, "How many of the board's vias are blind or buried."),
+    ],
     ImportSymbolDiffers => [
         key("source", Str, "The source file, as the import names it."),
         key("item", Str, "The library item, as `<library> <name>`."),

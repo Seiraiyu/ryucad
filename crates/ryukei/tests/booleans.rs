@@ -1626,6 +1626,84 @@ fn a_slim_cone_cut_through_its_tip_meshes_or_is_refused_there() {
     }
 }
 
+/// A box's corner edge leaning from a cone's tip into the cone: what is in
+/// both keeps the tip as a vertex of its own, and the cut's corner a
+/// fraction of a micron below it. The corner's tolerance reaches round so
+/// slim a cone, but it isn't the tip, and moving it there left the face
+/// with no mesh: the cut was refused, where v0.13.5 built it. Rulings that
+/// reach the corner on opposite sides of the cone asked for samples ever
+/// nearer to it, inside its tolerance, and were refused after seconds (#2397).
+#[test]
+fn a_cone_cut_just_below_the_tip_it_keeps_builds() {
+    let poses = [
+        (0.0125, 0.5, 2.0, 1, -0.9),
+        (0.0025, 0.1, 5.0, 2, -0.9),
+        (0.0041, 0.2202, 5.0, 4, -0.9),
+        (0.0064, 0.3045, 2.0, 8, -0.9),
+        (0.0125, 0.5, 2.0, 5, -0.9),
+        (0.0125, 0.5, 5.0, 7, -0.9),
+        (0.0064, 0.3045, 5.0, 17, 0.0),
+        (0.0064, 0.3045, 5.0, 21, 0.0),
+        (0.0025, 0.1, 2.0, 8, -0.9),
+        (0.0041, 0.2202, 5.0, 8, -0.9),
+        (0.0025, 0.1, 5.0, 38, -0.9),
+        (0.0125, 0.5, 2.0, 41, -0.9),
+        (0.0064, 0.3045, 1.0, 43, -0.9),
+        (0.0025, 0.1, 2.0, 44, -0.9),
+        (0.0025, 0.1, 1.0, 47, -0.9),
+        (0.0125, 0.5, 5.0, 47, -0.9),
+    ];
+    let some = if cfg!(debug_assertions) {
+        7
+    } else {
+        poses.len()
+    };
+    for &(r, h, half, turn, lean) in &poses[..some] {
+        let cone = primitive::cone(OpKey(1), r, h, &at(0.0, 0.0, -h))
+            .unwrap()
+            .0;
+        let w = 4.0 * (r + h);
+        let block = primitive::block(OpKey(2), w, w, 2.0 * half, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let place = Rigid::rotation(UnitVector3::Z, f64::from(turn) * PI / 24.0)
+            .then_after(&Rigid::rotation(
+                UnitVector3::X,
+                lean * ryukei::math::atan2(r, h),
+            ))
+            .then_after(&at(0.0, 0.0, -half));
+        let tool = Tool {
+            key: ToolKey(1),
+            body: &block,
+            place,
+        };
+        let what = format!("r {r} h {h} half {half} turn {turn} lean {lean}");
+        let (b, _) = boolean(OpKey(3), BooleanOp::Intersect, &cone, &[tool])
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(check(&b), [], "{what}");
+        let m = tessellate(&b, &MeshParams::new(h * 5e-4, PI / 12.0)).unwrap();
+        assert_eq!(m.faults, [], "{what}");
+        check_mesh(&b, &m).unwrap();
+        // The same share of the cone whichever way the box is turned, by
+        // slices integrated apart from the kernel.
+        let whole = PI * r * r * h / 3.0;
+        let share = if lean == 0.0 { 0.25 } else { 0.49065 };
+        let got = coarse_volume(&b) / whole;
+        assert!((got - share).abs() < 1e-5, "{what}: {got}");
+        // A mesh inscribed in the cone at 15 degrees falls short by 0.5%.
+        let mut drawn = 0.0;
+        for t in &m.triangles {
+            let [p, q, s] =
+                t.map(|c| m.positions[m.corners[c as usize].position as usize] - Point3::ORIGIN);
+            drawn += p.dot(q.cross(s)) / 6.0;
+        }
+        assert!(
+            (drawn / whole / share - 1.0).abs() < 0.01,
+            "{what}: {drawn}"
+        );
+    }
+}
+
 /// Small boxes at a cone's tip, whose cuts are within the touch rule's
 /// reach (#2355): each boolean is right or refused. `intersect` gave the
 /// whole box and `unite` the bare cone, or `subtract` the whole cone and

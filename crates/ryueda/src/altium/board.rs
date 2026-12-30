@@ -2775,6 +2775,7 @@ pub fn map(
     };
     let refs = net_refs(doc, &occ, &design.rails);
     free_copper(doc, &layers, &refs, &mut b, source, notes, r);
+    crate::import::model::offer_blind_vias(&mut b, source, notes);
     pours(doc, &layers, &refs, &mut b, source, notes, r);
     shapes(doc, &layers, &refs, mech, &mut b, source, notes, r);
     let ring_rule = super::rules::apply(doc, design, &mut b, &refs, source, notes, r);
