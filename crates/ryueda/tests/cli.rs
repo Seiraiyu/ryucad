@@ -16330,7 +16330,7 @@ fn a_pair_takes_a_pad_per_half_at_each_end() {
         "pair.width=0.15mm",
         "--allow-errors",
     ]);
-    let v = p.ok(&[
+    let apart = [
         "--dry-run",
         "board",
         "pair",
@@ -16340,7 +16340,15 @@ fn a_pair_takes_a_pad_per_half_at_each_end() {
         "J2/A6,J2/A7",
         "--to",
         "R5/1,R6/1",
-    ]);
+    ];
+    // An attempt the pair rule alone refuses costs no whole check (a debug
+    // build runs it all the same, and holds the two to each other).
+    let stages = |stage: &str| p.stage_count("board", &apart, stage);
+    let (tried, early) = (stages("route.certify"), stages("route.refused_early"));
+    assert!((1..tried).contains(&early), "{early} of {tried} tries");
+    let skipped = if cfg!(debug_assertions) { 0 } else { early };
+    assert_eq!(stages("route.whole_check"), tried - skipped);
+    let v = p.ok(&apart);
     let added = &v["checks"]["boards"][0]["drc"]["added"];
     assert!(!added.to_string().contains("drc_pair_gap"), "{added}");
     let whys: Vec<&str> = (v["straight"].as_array().unwrap().iter())

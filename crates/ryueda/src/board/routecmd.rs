@@ -2574,26 +2574,62 @@ fn certified(
         None
     };
     let certify = crate::profile::stage("route.certify");
-    let judged = commit(session, what, w).and_then(|()| session.board_check(id));
+    let judged = commit(session, what, w);
+    // The errors of `also` among `found` that weren't there before, in
+    // `also`'s order: named before any other fault, so an attempt says the
+    // same whether or not the whole check was run on it.
+    let old = before.as_deref().unwrap_or(&[]);
+    let also_in = |found: &[super::drc::Finding]| -> Vec<super::drc::Finding> {
+        let mut v: Vec<_> = (found.iter())
+            .filter(|f| f.is_error() && also.contains(&f.code))
+            .filter(|f| !old.iter().any(|o| o.id == f.id))
+            .cloned()
+            .collect();
+        v.sort_by_key(|f| (also.iter().position(|c| *c == f.code), f.refs.clone()));
+        v
+    };
+    // The pair rule alone first: where it refuses, the whole check would,
+    // and this one is a small part of its time (ryueda 27.D).
+    let early = match (&judged, also.is_empty()) {
+        (Ok(()), false) => session
+            .board_pair_findings(id)
+            .ok()
+            .flatten()
+            .map(|f| also_in(&f))
+            .filter(|v| !v.is_empty()),
+        _ => None,
+    };
+    if early.is_some() {
+        drop(crate::profile::stage("route.refused_early"));
+    }
+    let judged = match (&early, judged) {
+        // A debug build holds it to the whole check.
+        (Some(_), Ok(())) if !cfg!(debug_assertions) => Ok(None),
+        (_, j) => {
+            let _whole = crate::profile::stage("route.whole_check");
+            j.and_then(|()| session.board_check(id)).map(Some)
+        }
+    };
     drop(certify);
-    let (voided, violations): (Option<Error>, Vec<super::drc::Finding>) = match &judged {
-        Ok(after) => (
+    let (voided, violations): (Option<Error>, Vec<super::drc::Finding>) = match (&judged, &early) {
+        (Ok(None), Some(v)) => (None, v.clone()),
+        (Ok(Some(after)), _) => (
             voids
                 .then(|| void_refusal(&voids_of(&after.findings, ours, before), ours))
                 .flatten(),
             {
-                let old = before.as_deref().unwrap_or(&[]);
-                let mut errors = added_errors(old, &after.findings, ours);
-                errors.extend(
-                    (after.findings.iter())
-                        .filter(|f| f.is_error() && also.contains(&f.code))
-                        .filter(|f| !old.iter().any(|o| o.id == f.id))
-                        .cloned(),
+                let mut errors = also_in(&after.findings);
+                debug_assert!(
+                    (early.iter()).all(
+                        |v| v.first().map(|f| &f.message) == errors.first().map(|f| &f.message)
+                    ),
+                    "the pair rule alone says {early:?}, the whole check {errors:?}"
                 );
+                errors.extend(added_errors(old, &after.findings, ours));
                 errors
             },
         ),
-        Err(_) => (None, Vec::new()),
+        _ => (None, Vec::new()),
     };
     // Refused: the session as it was. Certified: the dry run is the write
     // (below), its checked state kept rather than built again.

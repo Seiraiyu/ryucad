@@ -104,6 +104,41 @@ impl Live {
         self.whole
     }
 
+    /// What the pair rule (`pairs::judge`) says of `b` as `p` has it now,
+    /// this state as it was: exactly what [`Live::update`]'s check would
+    /// find by it, for a small part of the time (ryueda 27.D). `None`
+    /// where this can't say so: the rules or the pieces' base would be
+    /// built anew (a track can move what an impedance target's gap is
+    /// solved against), or the board sets severities or waives one of them.
+    pub(crate) fn pair_findings(
+        &self,
+        p: &Project,
+        b: &BoardFiles,
+    ) -> Result<Option<Vec<drc::Finding>>> {
+        let _stage = crate::profile::stage("live.pair_findings");
+        let c = self.check();
+        let file = &c.rules.file;
+        if !file.severity.is_empty() || rules_key(p, b) != self.rules_key {
+            return Ok(None);
+        }
+        let pieces = shapes::pieces(p, b, Some(&self.pieces))?;
+        if pieces.base != self.pieces.base {
+            return Ok(None);
+        }
+        let s = shapes::BoardShapes {
+            tracks: (pieces.by.values())
+                .flat_map(|(_, piece)| piece.tracks.iter().cloned())
+                .collect(),
+            copper_layers: c.shapes.copper_layers,
+            net_names: pieces.net_names.clone(),
+            ..Default::default()
+        };
+        let found = super::pairs::judge(&s, b.id.as_ref(), &c.rules);
+        let found = drc::named(found, &s);
+        let waived = found.iter().any(|f| file.waivers.contains_key(&f.id));
+        Ok((!waived).then_some(found))
+    }
+
     /// Carries the state to `b` as `p` has it now.
     pub fn update(&mut self, p: &Project, b: &BoardFiles) -> Result<Update> {
         self.update_keeping(p, b).map(|(u, _)| u)
