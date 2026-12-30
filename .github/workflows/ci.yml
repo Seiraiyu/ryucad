@@ -115,6 +115,12 @@ jobs:
         run: |
           shellcheck scripts/apt-install.sh scripts/test-apt-install.sh
           sh scripts/test-apt-install.sh
+      # What a bars job ends on the shared runner: its own, and only its own.
+      - if: matrix.os == 'ubuntu-latest'
+        name: own-processes.sh ends a job's processes and no others
+        run: |
+          shellcheck scripts/own-processes.sh scripts/test-own-processes.sh
+          bash scripts/test-own-processes.sh
       # ryupdm's core without ryucad's half (design 629): what ryueda builds.
       - run: cargo clippy -p ryupdm --no-default-features --all-targets -- -D warnings
 
