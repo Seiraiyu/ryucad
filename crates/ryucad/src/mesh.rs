@@ -123,7 +123,7 @@ pub struct Meshed {
     pub body: Body,
     pub hash: String,
     pub mesh: Arc<DisplayMesh>,
-    /// A reference's faces its mesh left out ([`unmeshed_warning`]).
+    /// The faces its mesh left out ([`unmeshed_warning`]).
     pub warning: Option<Value>,
     /// For a moved body (an inserted solid, a flattened import's copy):
     /// the hash of the mesh its mesh is moved from and the pose that
@@ -167,19 +167,17 @@ impl Meshed {
     }
 }
 
-/// `reference_faces_unmeshed` for a reference body `b` (solid `solid` of
-/// `part`) whose display `mesh` left faces out: they draw as holes. Each
-/// face by entity reference, its fault and its STEP instance. A solid's
-/// faults are its mesh's (`mesh_faults`), never this.
+/// The warning for a body `b` (solid `solid` of `part`) whose display
+/// `mesh` left faces out, or that has no mesh at all: they draw as holes.
+/// `reference_faces_unmeshed` for a reference and `mesh_faults`, as
+/// `check` calls it, for a solid (#2360). Each face by entity reference,
+/// its fault and its STEP instance.
 pub(crate) fn unmeshed_warning(
     part: &crate::doc::id::Id,
     solid: &crate::doc::id::Id,
     b: &Built,
     mesh: &DisplayMesh,
 ) -> Option<Value> {
-    if !b.reference {
-        return None;
-    }
     let faces: Vec<Value> = match &mesh.mesh {
         Ok(m) => m
             .faults
@@ -199,15 +197,23 @@ pub(crate) fn unmeshed_warning(
     if faces.is_empty() {
         return None;
     }
+    let (code, whose) = match b.reference {
+        true => ("reference_faces_unmeshed", " of the reference"),
+        false => ("mesh_faults", ""),
+    };
+    let message = match &mesh.mesh {
+        Ok(_) => format!(
+            "{part}/{solid}: {} face(s){whose} don't mesh and draw as holes",
+            faces.len()
+        ),
+        Err(e) => format!("{part}/{solid} doesn't mesh and isn't drawn: {}", e.message),
+    };
     Some(json!({
-        "code": "reference_faces_unmeshed",
+        "code": code,
         "part": part,
         "solid": solid,
         "faces": faces,
-        "message": format!(
-            "{part}/{solid}: {} face(s) of the reference don't mesh and draw as holes",
-            faces.len()
-        ),
+        "message": message,
     }))
 }
 
@@ -1251,9 +1257,22 @@ pub(crate) mod tests {
                 .unwrap()
                 .starts_with("p/r/")
         );
-        // A solid's faults stay its mesh's faults: no warning.
+        // A solid's are said as `check` says them (#2360), and so is a
+        // body with no mesh.
         b.reference = false;
-        assert!(unmeshed_warning(&p, &r, &b, &mesh).is_none());
+        assert!(unmeshed_warning(&p, &r, &b, &good).is_none());
+        let w = unmeshed_warning(&p, &r, &b, &mesh).unwrap();
+        assert_eq!(w["code"], "mesh_faults");
+        assert_eq!(w["faces"][0]["kind"], "BadDomain");
+        let none = DisplayMesh {
+            params: good.params,
+            mesh: Err(crate::error::Error::new(
+                crate::error::Code::BooleanFailed,
+                "no mesh",
+            )),
+        };
+        let w = unmeshed_warning(&p, &r, &b, &none).unwrap();
+        assert!(w["message"].as_str().unwrap().contains("isn't drawn"));
     }
 
     #[test]
