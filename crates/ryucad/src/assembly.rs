@@ -1384,6 +1384,13 @@ impl Rebuild<'_> {
         Ok(&pinned.part)
     }
 
+    /// Whether `part` at `rev` is a working part that reads no other
+    /// ([`is_leaf`]): its rebuild is one the budget may let go, and its
+    /// model is kept.
+    pub(crate) fn leaf(&self, part: &Id, rev: &Rev) -> bool {
+        *rev == Rev::Working && is_leaf(self.project, part)
+    }
+
     /// `part` at `rev` as rebuilt, every part it places first: its files,
     /// its rebuild, and for a release label how the label resolved.
     pub fn node(&mut self, part: &Id, rev: &Rev) -> Result<(Part, PartResult, Option<Pin>)> {
