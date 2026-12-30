@@ -13,8 +13,10 @@ use proptest::prelude::*;
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::check::{check, check_intersections};
 use ryukei::geom::{Frame, Point3, Rigid, UnitVector3, Vector3};
+use ryukei::intersect::{Inclusion, point_in_body};
 use ryukei::math;
 use ryukei::measure::{MassOptions, mass};
+use ryukei::mesh::{MeshParams, tessellate};
 use ryukei::name::OpKey;
 use ryukei::primitive;
 use ryukei::topo::Body;
@@ -243,6 +245,265 @@ fn a_corner_cut_off_within_a_touch_is_refused_not_lost() {
     for up in [0.0, 10.0, 200.0, 1000.0] {
         let z = 0.045 + up * 1e-9;
         all_held(0.1, 0.1, [0.0464, 0.0607, 0.045], [-0.0364, -0.0607, z]);
+    }
+}
+
+/// Boxes at a cone's tip that the second look must not settle by what it
+/// asks of a corner a micrometre out (below): refused, or right. Six a few
+/// hundred nanometres wide, cut or refused but never lost, and three more
+/// whose bodies came back with the cone's side crossing the box's, or with
+/// no region of its own at the tip. All are refused so far.
+#[test]
+fn a_tip_is_not_settled_as_a_corner_beside_an_edge_is() {
+    let turned = |x: [f64; 3], y: [f64; 3], o: [f64; 3]| {
+        let [o, x, y] = [o, x, y].map(|[a, b, c]| Vector3::new(a, b, c));
+        let o = Point3::new(o.x, o.y, o.z);
+        Rigid::from_frame(&Frame::new(o, x.cross(y), x).unwrap())
+    };
+    let small = |[turn, lean]: [f64; 2], [x, y, z]: [f64; 3]| {
+        at(x, y, 0.0)
+            .then_after(&Rigid::rotation(UnitVector3::Z, turn))
+            .then_after(&Rigid::rotation(UnitVector3::X, lean))
+            .then_after(&at(0.0, 0.0, z))
+    };
+    // Two came out wrong only where the whole stood turned in space.
+    let stood = [
+        (
+            4,
+            turned(
+                [
+                    0.1676897614850914,
+                    -0.9774511917671074,
+                    -0.12833281578043385,
+                ],
+                [
+                    0.38126820543208206,
+                    0.18434798553486154,
+                    -0.9058975525719442,
+                ],
+                [0.3726873718750301, -0.6467407801208483, 0.1053789194447059],
+            ),
+        ),
+        (
+            5,
+            turned(
+                [0.6730590384191381, -0.7100436982643125, 0.20695283848607457],
+                [
+                    0.2632340720827626,
+                    -0.03151272390582745,
+                    -0.9642171806842907,
+                ],
+                [0.6923470863953897, -0.7010098468725191, 0.6475330698631677],
+            ),
+        ),
+    ];
+    // The cone's radius and height, the box, and its place from the tip.
+    let boxes = [
+        (
+            [0.002120417825740604, 0.002301731940196798],
+            [
+                1.1796074612707969e-7,
+                2.2871488757410314e-7,
+                7.254537745866029e-7,
+            ],
+            small(
+                [1.9797325109601789, -0.47070809655101953],
+                [0.0, 0.0, -3.9859865669985036e-8],
+            ),
+        ),
+        (
+            [0.016016218077036064, 0.46524849662164314],
+            [
+                1.5417751429526648e-7,
+                1.5684784589956463e-7,
+                1.4853925930102645e-6,
+            ],
+            at(0.0, 0.0, -9.890806124522673e-7),
+        ),
+        (
+            [0.006282442409279412, 0.023630922154077954],
+            [
+                3.7390213823553737e-7,
+                2.070301297060569e-6,
+                2.401223014383102e-6,
+            ],
+            small(
+                [4.867188592576136, -0.12480954378229892],
+                [0.0, 0.0, -1.4182858583520625e-6],
+            ),
+        ),
+        (
+            [0.013401399719325677, 0.05252083276707326],
+            [
+                7.399500329809885e-8,
+                2.2238547251161585e-7,
+                2.54680674287508e-7,
+            ],
+            at(
+                -2.710493491348323e-8,
+                -7.774709239722747e-8,
+                -2.1134223187649136e-7,
+            ),
+        ),
+        (
+            [0.07405771792108194, 3.4355378402361927],
+            [
+                0.00011959162026724355,
+                0.00043910948625812174,
+                0.008103986625588628,
+            ],
+            turned(
+                [0.5074104423646705, 0.8617044986416685, 0.0],
+                [-0.8617044986416685, 0.5074104423646705, 0.0],
+                [1.7491676017394346e-8, 0.0, -0.005425438860736366],
+            ),
+        ),
+        (
+            [0.0011070639647856855, 0.0026528836217442225],
+            [
+                0.03693612806429811,
+                3.808566451923825e-5,
+                1.3260778535941164e-5,
+            ],
+            turned(
+                [-0.6487965937440899, 0.6563132793093058, -0.3851179810763598],
+                [-0.7111675163856557, -0.7030225911290889, 0.0],
+                [
+                    5.867183301981078e-6,
+                    -1.6087680379315636e-6,
+                    -1.2625908440396284e-5,
+                ],
+            ),
+        ),
+        (
+            [0.003922999186219812, 0.0016059334296865244],
+            [
+                0.1888812367443461,
+                0.00013782161138261234,
+                0.03349938359576623,
+            ],
+            turned(
+                [0.593778953815999, -0.8046282085567084, 0.0],
+                [0.6996158093309081, 0.5162845882358378, 0.49395135720474537],
+                [
+                    0.005249141589004425,
+                    0.0038736107690707363,
+                    -0.011483422851075925,
+                ],
+            ),
+        ),
+        (
+            [0.002225387126141792, 0.023884879655731335],
+            [
+                4.447522004948859e-7,
+                2.939581446205195e-7,
+                1.1172987922313308e-6,
+            ],
+            small(
+                [2.7957165444067407, -0.08243192901486796],
+                [0.0, 0.0, -8.533687474844399e-7],
+            ),
+        ),
+        (
+            [0.004857790256262432, 0.03939298444682529],
+            [
+                1.4661878905467788e-7,
+                5.157412308981209e-7,
+                5.573322509745915e-7,
+            ],
+            small(
+                [0.3117507702922091, -0.0352628496202932],
+                [0.0, 0.0, -3.362012473337329e-7],
+            ),
+        ),
+    ];
+    for (k, ([r, h], [w, d, l], place)) in boxes.into_iter().enumerate() {
+        let whole = stood
+            .iter()
+            .find(|s| s.0 == k)
+            .map_or(Rigid::IDENTITY, |s| s.1);
+        let place = whole.then_after(&place);
+        let base = whole.then_after(&at(0.0, 0.0, -h));
+        let cone = primitive::cone(OpKey(1), r, h, &base).unwrap().0;
+        let block = primitive::block(OpKey(2), w, d, l, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        for op in [BooleanOp::Subtract, BooleanOp::Intersect, BooleanOp::Unite] {
+            let tool = [Tool {
+                key: ToolKey(1),
+                body: &block,
+                place,
+            }];
+            let Ok((body, _)) = boolean(OpKey(9), op, &cone, &tool) else {
+                continue;
+            };
+            let least = if op == BooleanOp::Intersect { 1 } else { 3 };
+            assert!(body.faces().count() >= least, "{k} {op:?}: lost");
+            assert_eq!(check(&body), [], "{k} {op:?}");
+            assert_eq!(check_intersections(&body), [], "{k} {op:?}");
+            let fine = MeshParams::new(((r + h) * 1e-3).max(1e-7), 0.5);
+            assert_eq!(tessellate(&body, &fine).unwrap().faults, [], "{k} {op:?}");
+        }
+    }
+}
+
+/// Blocks whose lid is as high as their end's plane touches a flat cone, one
+/// corner about a micrometre out of it (#2356): the cone's curve on the end
+/// is tangent to the lid's edge and within tolerance of it at its middle, so
+/// it was taken for the edge's and cut nothing. The corner is cut off, and
+/// what is cut off is as large as it should be. (The cone less such a block
+/// is refused: it touches itself where the lid touches the cone.)
+#[test]
+fn a_corner_a_micron_out_of_a_flat_cone_is_cut_off() {
+    let (cone, _) = cone(0.1, 0.03);
+    for (l, x, z) in [
+        (1.5, 77.2, 4.5),
+        (2.4, 77.2, 3.6),
+        (3.0, 77.2, 3.0),
+        (3.0, 57.2, 9.0),
+        (4.8, 57.2, 7.2),
+        (6.0, 57.2, 6.0),
+        (3.75, 47.2, 11.25),
+        (6.0, 47.2, 9.0),
+        (7.5, 47.2, 7.5),
+    ] {
+        let [w, d, l, x, y, z] = [2.8, 0.8, l, x, -0.16, z].map(|v: f64| v * 1e-3);
+        let (end, top) = (x + w, z + l);
+        // The block above the cone, whose side is `up` below the lid: by
+        // strips across the lid, between the cone's circle on it and the end.
+        let up = |x: f64, y: f64| top - 0.03 * (1.0 - math::hypot(x, y) / 0.1);
+        let n = 500;
+        let mut out = 0.0;
+        for i in 0..n {
+            let y = y + d * (f64::from(i) + 0.5) / f64::from(n);
+            let on = math::sqrt(end * end - y * y);
+            for j in 0..20 {
+                let x = on + (end - on) * (f64::from(j) + 0.5) / 20.0;
+                out += up(x, y) * (end - on) / 20.0 * d / f64::from(n);
+            }
+        }
+        let block = primitive::block(OpKey(2), w, d, l, &at(x, y, z)).unwrap().0;
+        // Halfway from the corner's top to the cone.
+        let (px, py) = (end - 1e-7, y + d - 1e-5);
+        let proud = Point3::new(px, py, top - up(px, py) / 2.0);
+        for (op, held) in [
+            (BooleanOp::Intersect, Inclusion::Outside),
+            (BooleanOp::Unite, Inclusion::Inside),
+        ] {
+            let tool = [Tool {
+                key: ToolKey(1),
+                body: &block,
+                place: Rigid::IDENTITY,
+            }];
+            let (body, _) = boolean(OpKey(9), op, &cone, &tool).unwrap();
+            assert_eq!(check(&body), [], "{x} {z} {op:?}");
+            assert_eq!(check_intersections(&body), [], "{x} {z} {op:?}");
+            assert_eq!(point_in_body(&body, proud), Ok(held), "{x} {z} {op:?}");
+            if op == BooleanOp::Intersect {
+                let off = w * d * l - volume(&body);
+                assert!((off / out - 1.0).abs() < 0.01, "{x} {z}: {off:e}, {out:e}");
+            }
+        }
     }
 }
 

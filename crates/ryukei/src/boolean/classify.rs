@@ -360,6 +360,51 @@ fn group_classes(
                 }
             }
         }
+        // A sliver between curves tangent at one end can be within tolerance
+        // of the other body at its middle, and clear of it near its wide end
+        // (#2356). Only of pieces the other body cut: a box at a cone's tip
+        // that nothing cuts may be too small to tell, and a point of it that
+        // is clear of the cone would lose the pocket (#2337). Nor where the
+        // two bodies meet along an edge known, or ending at its vertex, only
+        // more widely than a touch: the pieces beside it can't be told so
+        // finely. Nor where the group reaches a cone's tip, by the same rule as
+        // a curve's that leaves an edge there.
+        if class.is_none() && m.may_look_again() {
+            let cut = |i: usize| {
+                pieces[i].loops.iter().any(|l| match l {
+                    Boundary::Arcs(arcs) => arcs
+                        .iter()
+                        .any(|&(g, _)| table.edges[g].pcurves.keys().any(|f| f.op == j)),
+                    Boundary::Lone(_) => false,
+                })
+            };
+            let wide = table.edges.iter().any(|e| {
+                let gap = [(e.start, 0), (e.end, 1)]
+                    .map(|(v, k)| {
+                        e.curve
+                            .point(e.interval[k])
+                            .distance(table.vertices[v].point)
+                    })
+                    .into_iter()
+                    .fold(e.tolerance, f64::max);
+                gap > crate::tol::TOUCH_TOLERANCE
+                    && e.pcurves.keys().any(|f| f.op == op)
+                    && e.pcurves.keys().any(|f| f.op == j)
+            });
+            let tip = at_a_tip([&ops[op], &ops[j]], table, pieces, list);
+            class = list
+                .iter()
+                .filter(|&&i| !on[i].contains_key(&j) && cut(i) && !wide && !tip)
+                .flat_map(|&i| (0..4).flat_map(move |arc| [0.875, 0.125].map(|f| (i, arc, f))))
+                .find_map(|(i, arc, part)| {
+                    let (p, _) = inner_point_at(ops, table, &pieces[i], arc, part)?;
+                    match point_in_body_in(&ops[j], p, m) {
+                        Ok(Inclusion::Inside) => Some(Class::In),
+                        Ok(Inclusion::Outside) => Some(Class::Out),
+                        Ok(Inclusion::Boundary) | Err(_) => None,
+                    }
+                });
+        }
         let face = pieces[list[0]].face;
         let other = ops[j]
             .faces()
@@ -509,6 +554,36 @@ impl Cones {
     }
 }
 
+/// Whether an edge of the pieces comes within a touch's reach of the tip of
+/// a cone that one of the bodies has.
+fn at_a_tip(bodies: [&Body; 2], table: &Table, pieces: &[Piece], list: &[usize]) -> bool {
+    let tips: Vec<Point3> = bodies
+        .iter()
+        .flat_map(|b| b.faces().map(|f| &b.surfaces[b.faces[f].surface]))
+        .filter_map(|s| match s {
+            Surface::Cone(c) => Some(s.point(0.0, c.apex_v())),
+            _ => None,
+        })
+        .collect();
+    let near = |g: GeId| {
+        let e = &table.edges[g];
+        let [a, z] = e.interval;
+        let touch = crate::tol::touch_reach(e.tolerance);
+        tips.iter().any(|&tip| {
+            let t = e.curve.project(tip).param.clamp(a, z);
+            [a, t, z]
+                .iter()
+                .any(|&t| e.curve.point(t).distance(tip) <= touch)
+        })
+    };
+    list.iter()
+        .flat_map(|&i| &pieces[i].loops)
+        .any(|l| match l {
+            Boundary::Arcs(arcs) => arcs.iter().any(|&(g, _)| near(g)),
+            Boundary::Lone(_) => false,
+        })
+}
+
 /// The points of an edge piece that [`sides`] asks about: at a quarter,
 /// half and three quarters of it.
 fn samples(e: &Ge) -> [Point3; 3] {
@@ -551,6 +626,17 @@ pub(crate) fn inner_point(
     table: &Table,
     p: &Piece,
     attempt: usize,
+) -> Option<(Point3, Point2)> {
+    inner_point_at(ops, table, p, attempt, 0.5)
+}
+
+/// [`inner_point`], off the arc at the fraction `part` of the way along it.
+fn inner_point_at(
+    ops: &[Body],
+    table: &Table,
+    p: &Piece,
+    attempt: usize,
+    part: f64,
 ) -> Option<(Point3, Point2)> {
     let b = &ops[p.face.op];
     let face = &b.faces[p.face.face];
@@ -603,8 +689,13 @@ pub(crate) fn inner_point(
         Sense::Forward => (s0, s1),
         Sense::Reversed => (s1, s0),
     };
-    let mid = c.point((a + z) / 2.0);
-    let ev = c.eval((a + z) / 2.0);
+    let here = if part == 0.5 {
+        (a + z) / 2.0
+    } else {
+        a + (z - a) * part
+    };
+    let mid = c.point(here);
+    let ev = c.eval(here);
     let dir = if z >= a { 1.0 } else { -1.0 };
     let t = ev.d1 * dir;
     let n = t.length();
@@ -677,8 +768,15 @@ pub(crate) fn inner_point(
     let [i0, i1] = own.interval;
     let along = |k: i32| own.curve.point(i0 + (i1 - i0) * f64::from(k) / 16.0);
     let length: f64 = (0..16).map(|k| along(k).distance(along(k + 1))).sum();
-    let ends = (0..=4)
-        .chain(12..=16)
+    // Of sixteen parts along the edge, which the arc may run back along.
+    let own_part = 16.0
+        * if s == Sense::Forward {
+            part
+        } else {
+            1.0 - part
+        };
+    let ends = (0..=16)
+        .filter(|&k| (f64::from(k) - own_part).abs() >= 4.0)
         .map(|k| along(k).distance(at.point))
         .fold(f64::INFINITY, f64::min);
     // The arc's own edge may bound the piece again from its other side (a

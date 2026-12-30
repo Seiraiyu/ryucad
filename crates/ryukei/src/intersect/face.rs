@@ -475,6 +475,13 @@ pub(super) fn placed(
                 ends.windows(2).map(|w| [w[0], w[1]]).collect()
             }
         };
+        let at_a_tip = |ends: [f64; 2]| {
+            apex([sa, sb]).is_some_and(|(tip, _)| {
+                let touch = crate::tol::touch_reach(br.tolerance);
+                ends.iter()
+                    .any(|&s| br.curve.point(s).distance(tip) <= touch)
+            })
+        };
         for [s0, s1] in pieces {
             // A piece placed in both faces.
             m.charge(1)?;
@@ -511,6 +518,19 @@ pub(super) fn placed(
                 let uv = c2.point(map[0] + map[1] * mid);
                 places[k] =
                     point_in_face_near(faces[k].0, faces[k].1, uv, tolerance + super::SLACK)?;
+                // A ruling isn't asked: it is straight, so it leaves no edge
+                // it is tangent to, and one at a cone's tip has rules of its
+                // own below (#2337). Nor is a curve ending at a tip, within
+                // a touch's reach: which way it leaves can't be told there.
+                if matches!(places[k], Place::OnEdge(_))
+                    && !matches!(br.curve, Curve::Line(_))
+                    && !at_a_tip([s0, s1])
+                    && m.may_look_again()
+                    && !beside_edge(faces[k], &br.curve, [s0, s1], tolerance)
+                    && leaves_its_edge(faces[k], (c2, *map), [s0, s1], tolerance)?
+                {
+                    places[k] = Place::Inside;
+                }
             }
             if places.contains(&Place::Outside) {
                 continue;
@@ -597,6 +617,31 @@ pub(super) fn placed(
         stretches,
         contacts,
     })
+}
+
+/// Whether a stretch whose middle is on an edge of the face runs inside it
+/// all the same: a curve tangent to the edge at one end leaves it by the
+/// square of the way along, so its middle can be within tolerance of the
+/// edge while the rest is clear of it (12 nm and 48 nm, of a cone's curve on
+/// the end of a box whose lid is as high as the curve, #2356). Taken for the
+/// edge's, the stretch cuts nothing. One that is anywhere outside the face
+/// isn't inside it, and is left as its middle has it.
+fn leaves_its_edge(
+    (body, face): (&Body, FaceId),
+    (c2, map): (&Curve2, [f64; 2]),
+    [s0, s1]: [f64; 2],
+    tolerance: f64,
+) -> Result<bool, Failure> {
+    let mut inside = false;
+    for i in [1.0, 3.0, 5.0, 7.0] {
+        let uv = c2.point(map[0] + map[1] * (s0 + (s1 - s0) * i / 8.0));
+        match point_in_face_near(body, face, uv, tolerance + super::SLACK)? {
+            Place::Inside => inside = true,
+            Place::Outside => return Ok(false),
+            Place::OnEdge(_) | Place::OnVertex(_) => {}
+        }
+    }
+    Ok(inside)
 }
 
 /// The cone's apex and half angle, where a plane and a cone meet.
