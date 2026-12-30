@@ -362,11 +362,37 @@ fn group_classes(
         }
         // A sliver between curves tangent at one end can be within tolerance
         // of the other body at its middle, and clear of it near its wide end
-        // (#2356).
+        // (#2356). Only of pieces the other body cut: a box at a cone's tip
+        // that nothing cuts may be too small to tell, and a point of it that
+        // is clear of the cone would lose the pocket (#2337). Nor where the
+        // two bodies meet along an edge known, or ending at its vertex, only
+        // more widely than a touch: the pieces beside it can't be told so
+        // finely.
         if class.is_none() && m.may_look_again() {
+            let cut = |i: usize| {
+                pieces[i].loops.iter().any(|l| match l {
+                    Boundary::Arcs(arcs) => arcs
+                        .iter()
+                        .any(|&(g, _)| table.edges[g].pcurves.keys().any(|f| f.op == j)),
+                    Boundary::Lone(_) => false,
+                })
+            };
+            let wide = table.edges.iter().any(|e| {
+                let gap = [(e.start, 0), (e.end, 1)]
+                    .map(|(v, k)| {
+                        e.curve
+                            .point(e.interval[k])
+                            .distance(table.vertices[v].point)
+                    })
+                    .into_iter()
+                    .fold(e.tolerance, f64::max);
+                gap > crate::tol::TOUCH_TOLERANCE
+                    && e.pcurves.keys().any(|f| f.op == op)
+                    && e.pcurves.keys().any(|f| f.op == j)
+            });
             class = list
                 .iter()
-                .filter(|&&i| !on[i].contains_key(&j))
+                .filter(|&&i| !on[i].contains_key(&j) && cut(i) && !wide)
                 .flat_map(|&i| (0..4).flat_map(move |arc| [0.875, 0.125].map(|f| (i, arc, f))))
                 .find_map(|(i, arc, part)| {
                     let (p, _) = inner_point_at(ops, table, &pieces[i], arc, part)?;

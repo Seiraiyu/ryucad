@@ -475,6 +475,13 @@ pub(super) fn placed(
                 ends.windows(2).map(|w| [w[0], w[1]]).collect()
             }
         };
+        let at_a_tip = |ends: [f64; 2]| {
+            apex([sa, sb]).is_some_and(|(tip, _)| {
+                let touch = crate::tol::touch_reach(br.tolerance);
+                ends.iter()
+                    .any(|&s| br.curve.point(s).distance(tip) <= touch)
+            })
+        };
         for [s0, s1] in pieces {
             // A piece placed in both faces.
             m.charge(1)?;
@@ -511,8 +518,15 @@ pub(super) fn placed(
                 let uv = c2.point(map[0] + map[1] * mid);
                 places[k] =
                     point_in_face_near(faces[k].0, faces[k].1, uv, tolerance + super::SLACK)?;
+                // A ruling isn't asked: it is straight, so it leaves no edge
+                // it is tangent to, and one at a cone's tip has rules of its
+                // own below (#2337). Nor is a curve ending at a tip, within
+                // a touch's reach: which way it leaves can't be told there.
                 if matches!(places[k], Place::OnEdge(_))
+                    && !matches!(br.curve, Curve::Line(_))
+                    && !at_a_tip([s0, s1])
                     && m.may_look_again()
+                    && !beside_edge(faces[k], &br.curve, [s0, s1], tolerance)
                     && leaves_its_edge(faces[k], (c2, *map), [s0, s1], tolerance)?
                 {
                     places[k] = Place::Inside;
