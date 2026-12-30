@@ -4,4 +4,8 @@
 //! per cause. It knows no files, shops or feature types: ryucad reads the
 //! profiles, measures the part and reports.
 
+pub mod limit;
+pub mod verdict;
 
+pub use limit::{Between, Limit, NoLimit, Table, Var, Vars};
+pub use verdict::{ALLOWANCE, Bound, Verdict, judge};
