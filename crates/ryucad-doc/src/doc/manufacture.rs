@@ -15,6 +15,11 @@
 //! }
 //! ```
 //!
+//! `method` says how, where a process has more than one way: `milled` or
+//! `turned` for `cnc`, `powder` or `filament` for `print`. It needs its
+//! process beside it, and a file with one is format 2 (ryumfg 1, design
+//! 1820); a file without stays format 1, byte for byte.
+//!
 //! Every field is optional, non-empty text. `material` is the shop's
 //! words; when absent, the part's PDM `material` is used. Order data
 //! (quantity, service) is never here: it is the command's.
@@ -26,7 +31,7 @@ use serde_json::{Map, Value, json};
 pub const KIND: &str = "ryucad.manufacture";
 
 /// The newest format this build reads.
-pub const FORMAT: u64 = 1;
+pub const FORMAT: u64 = 2;
 
 /// The file, inside its part's folder.
 pub const MANUFACTURE: &str = "manufacture.json";
@@ -34,13 +39,33 @@ pub const MANUFACTURE: &str = "manufacture.json";
 /// The processes a part may be made by.
 pub const PROCESSES: [&str; 3] = ["cnc", "sheet_metal", "print"];
 
+/// The ways each process may be done, for those with more than one.
+pub const METHODS: [(&str, [&str; 2]); 2] = [
+    ("cnc", ["milled", "turned"]),
+    ("print", ["powder", "filament"]),
+];
+
+/// The methods `process` takes: none for one with a single way.
+pub fn methods(process: &str) -> &'static [&'static str] {
+    METHODS
+        .iter()
+        .find(|(p, _)| *p == process)
+        .map_or(&[], |(_, m)| m)
+}
+
+/// The lowest format that holds file `v`: 2 with a `method`, else 1.
+pub fn format_of(v: &Value) -> u64 {
+    if v.get("method").is_some() { 2 } else { 1 }
+}
+
 /// The fields, in the order a summary lists them.
-pub const FIELDS: [&str; 5] = ["process", "material", "finish", "colour", "note"];
+pub const FIELDS: [&str; 6] = ["process", "method", "material", "finish", "colour", "note"];
 
 /// What `manufacture.json` says.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct ManufactureFile {
     pub process: Option<String>,
+    pub method: Option<String>,
     pub material: Option<String>,
     pub finish: Option<String>,
     pub colour: Option<String>,
@@ -56,6 +81,7 @@ impl ManufactureFile {
     fn slot(&mut self, field: &str) -> Option<&mut Option<String>> {
         Some(match field {
             "process" => &mut self.process,
+            "method" => &mut self.method,
             "material" => &mut self.material,
             "finish" => &mut self.finish,
             "colour" => &mut self.colour,
@@ -68,6 +94,7 @@ impl ManufactureFile {
     pub fn get(&self, field: &str) -> Option<&str> {
         match field {
             "process" => self.process.as_deref(),
+            "method" => self.method.as_deref(),
             "material" => self.material.as_deref(),
             "finish" => self.finish.as_deref(),
             "colour" => self.colour.as_deref(),
@@ -105,9 +132,37 @@ impl ManufactureFile {
         Ok(())
     }
 
+    /// Whether `method` is one its process takes: `invalid_param`
+    /// otherwise. Apart from [`set`](Self::set), since one request may
+    /// give both.
+    pub fn check_method(&self) -> Result<()> {
+        let Some(m) = &self.method else {
+            return Ok(());
+        };
+        let known = self.process.as_deref().map_or(&[][..], methods);
+        if known.contains(&m.as_str()) {
+            return Ok(());
+        }
+        let why = match &self.process {
+            None => format!("method {m} needs a process"),
+            Some(p) if known.is_empty() => format!("{p} has no methods, so {m} doesn't fit it"),
+            Some(p) => format!(
+                "method {m} doesn't fit {p}, which is {}",
+                known.join(" or ")
+            ),
+        };
+        Err(Error::new(
+            Code::InvalidParam,
+            format!("{why}. Clear the method (\"\"), or give the two together"),
+        )
+        .with("param", "method")
+        .with("known", known))
+    }
+
     pub fn to_json(&self) -> Value {
         let mut m = Map::new();
-        m.insert("format".into(), json!(FORMAT));
+        let format = if self.method.is_some() { 2 } else { 1 };
+        m.insert("format".into(), json!(format));
         m.insert("kind".into(), json!(KIND));
         for f in FIELDS {
             if let Some(v) = self.get(f) {
@@ -131,6 +186,11 @@ impl ManufactureFile {
                 .map_err(|e| invalid(&at, &e.message))?;
         }
         o.finish()?;
+        out.check_method()
+            .map_err(|e| invalid("/method", &e.message))?;
+        if out.method.is_some() && v["format"] == json!(1) {
+            return Err(invalid("/method", "a method needs format 2"));
+        }
         Ok(out)
     }
 }
@@ -175,7 +235,37 @@ mod tests {
         assert!(
             ManufactureFile::from_json(&json!({"format": 1, "kind": KIND, "quantity": 2})).is_err()
         );
-        assert!(ManufactureFile::from_json(&json!({"format": 2, "kind": KIND})).is_err());
+        assert!(ManufactureFile::from_json(&json!({"format": 3, "kind": KIND})).is_err());
+    }
+
+    #[test]
+    fn a_method_fits_its_process_and_is_format_2() {
+        let file = |format: u64, process: Option<&str>, method: &str| {
+            let mut v = json!({"format": format, "kind": KIND, "method": method});
+            if let Some(p) = process {
+                v["process"] = json!(p);
+            }
+            v
+        };
+        for (p, of) in METHODS {
+            for m in of {
+                let v = file(2, Some(p), m);
+                assert_eq!(ManufactureFile::from_json(&v).unwrap().to_json(), v);
+            }
+        }
+        for v in [
+            file(1, Some("cnc"), "milled"),
+            file(2, Some("cnc"), "powder"),
+            file(2, Some("sheet_metal"), "milled"),
+            file(2, None, "milled"),
+        ] {
+            let e = ManufactureFile::from_json(&v).unwrap_err();
+            assert_eq!(e.details["pointer"], "/method", "{v}");
+        }
+        // Without one the file is format 1, whatever it was read as.
+        let v = json!({"format": 2, "kind": KIND, "process": "cnc"});
+        let f = ManufactureFile::from_json(&v).unwrap();
+        assert_eq!(f.to_json()["format"], 1);
     }
 
     #[test]

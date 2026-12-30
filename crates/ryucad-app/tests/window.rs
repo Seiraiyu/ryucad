@@ -238,7 +238,11 @@ fn an_idle_repaint_builds_no_tile_again() {
     let p = Project::new().with_part();
     let mut h = window(&p);
     frames(&mut h, loaded);
+    // The doctor's report comes 2 s after the project goes quiet, and
+    // builds the tree again.
+    let quiet = |a: &App| a.opened().ws.idle() && !a.opened().ws.doctor_pending();
     show_tab(&mut h, "activity");
+    frames(&mut h, quiet);
     h.run_steps(3);
     let idle = tile_builds(&h);
     h.run_steps(30);
@@ -257,6 +261,7 @@ fn an_idle_repaint_builds_no_tile_again() {
                 .iter()
                 .any(|r| r.text.starts_with("lid"))
     });
+    frames(&mut h, quiet);
     h.run_steps(3);
     let changed = tile_builds(&h);
     assert!(
@@ -443,6 +448,41 @@ fn the_trees_choice_follows_what_is_picked_and_cleared() {
     click(&h, base);
     h.step();
     assert_eq!(chosen(&h), None);
+}
+
+/// #2419: a solid drawn without faces that wouldn't mesh says how many,
+/// in its row and in the status line, until a whole mesh of it comes.
+#[test]
+fn faces_that_would_not_mesh_are_said_beside_the_solid_and_in_the_status_line() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    common::expand_all(&mut h);
+    let (key, whole) = {
+        let m = &h.state().opened().ws.model;
+        let (k, b) = m.meshes.iter().next().expect("a mesh");
+        (k.clone(), (**b).clone())
+    };
+    let row = format!("{} (solid)", key.1);
+    let status = format!("{}/{}: 2 faces missing", key.0, key.1);
+    h.get_by_label(&row);
+    assert!(h.query_by_label(&status).is_none());
+    let mut holed = whole.clone();
+    holed.mesh.as_mut().unwrap().faults = vec![([0; 16], "BadDomain".into()); 2];
+    let model = &mut h.state_mut().opened_mut().ws.model;
+    assert!(model.take_mesh(&key.0, holed));
+    h.run_steps(3);
+    h.get_by_label(&format!("{row}: 2 faces missing"));
+    h.get_by_label(&status);
+    let model = &mut h.state_mut().opened_mut().ws.model;
+    assert!(model.take_mesh(&key.0, whole));
+    h.run_steps(3);
+    h.get_by_label(&row);
+    assert!(h.query_by_label(&status).is_none());
 }
 
 #[test]

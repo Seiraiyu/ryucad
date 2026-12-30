@@ -296,9 +296,38 @@ pub fn row_text(f: &Feature, faults: usize, holes: usize) -> String {
             Some(code) => format!("{text}: failed ({code})"),
             None => format!("{text}: failed"),
         },
-        None if faults > 0 => format!("{text}: {faults} unmeshed"),
+        None if faults > 0 => format!("{text}: {}", missing_text(faults)),
         None => text,
     }
+}
+
+/// How many faces a body draws without: `1 face missing`.
+pub fn missing_text(n: usize) -> String {
+    format!("{n} face{} missing", if n == 1 { "" } else { "s" })
+}
+
+/// Why, for a tooltip.
+pub fn missing_tip(n: usize) -> String {
+    format!(
+        "{}: the kernel couldn't mesh {} at the display quality, so the solid shows a hole there",
+        missing_text(n),
+        if n == 1 { "it" } else { "them" }
+    )
+}
+
+/// What the status line says of the solids drawn with faces missing: the
+/// first by name, and how many more there are.
+pub fn missing_status(solids: &[(&crate::core::model::BodyKey, usize)]) -> Option<String> {
+    let (((part, solid), n), more) = match solids {
+        [] => return None,
+        [first, rest @ ..] => (first, rest.len()),
+    };
+    let text = format!("{part}/{solid}: {}", missing_text(*n));
+    Some(match more {
+        0 => text,
+        1 => format!("{text}, and 1 more solid"),
+        k => format!("{text}, and {k} more solids"),
+    })
 }
 
 /// What an assembly's line adds: ` (assembly)`, and when it has mates
@@ -1295,7 +1324,7 @@ impl Builder<'_> {
         if let Some(failed) = &failure {
             title.push_str(&format!(": {failed}"));
         } else if faults > 0 {
-            title.push_str(&format!(": {faults} unmeshed"));
+            title.push_str(&format!(": {}", missing_text(faults)));
         }
         let reference = format!("{}/{solid}", part.id);
         let hidden = self.src.model.all_hidden(&reference);
@@ -1325,7 +1354,7 @@ impl Builder<'_> {
         if let Some(f) = failure {
             row.fail(&f);
         } else if faults > 0 {
-            let tip = format!("{faults} face(s) couldn't be meshed: the kernel left them out");
+            let tip = missing_tip(faults);
             row.badges
                 .push(Badge::new("warning", Tint::Warn, tip.clone()));
             row.tip = Some(tip);
@@ -2092,6 +2121,24 @@ mod tests {
                     "thread": {"standard": "iso_metric", "size": "M10", "class": "6g"}}))
             .as_deref(),
             Some("M10 6g")
+        );
+    }
+
+    #[test]
+    fn faces_missing_are_counted_and_the_first_solid_named() {
+        assert_eq!(missing_text(1), "1 face missing");
+        let key = |s: &str| ("p".to_owned(), s.to_owned());
+        let (a, b, c) = (key("a"), key("b"), key("c"));
+        assert_eq!(missing_status(&[]), None);
+        let said = |s: &[(&crate::core::model::BodyKey, usize)]| missing_status(s).unwrap();
+        assert_eq!(said(&[(&a, 1)]), "p/a: 1 face missing");
+        assert_eq!(
+            said(&[(&a, 3), (&b, 1)]),
+            "p/a: 3 faces missing, and 1 more solid"
+        );
+        assert_eq!(
+            said(&[(&a, 3), (&b, 1), (&c, 1)]),
+            "p/a: 3 faces missing, and 2 more solids"
         );
     }
 
