@@ -184,6 +184,15 @@ fn properties_link_a_parts_datasheets() {
         ]
     );
     assert!(h.query_by_label("Maker's datasheet").is_some());
+    // A long name still wraps beside its icon (ryucad 59.B), whole within
+    // the window.
+    let long = "Buck converter, 28 V in, 3 A, synchronous, 500 kHz, thermal pad";
+    let w = h.state_mut().opened_mut().unwrap();
+    w.props.as_mut().unwrap().title = Some(long.to_owned());
+    h.run_steps(3);
+    let r = h.get_by_label(long).rect();
+    let width = h.ctx.content_rect().right();
+    assert!(r.right() <= width && r.height() > 25.0, "{r:?} in {width}");
 }
 
 /// #2158: a write to the library runs the tile's search again. #2160: a
