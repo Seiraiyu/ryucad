@@ -30,7 +30,6 @@ use crate::geom::{
     Box3, Circle, Circle2, Curve, Curve2, Ellipse2, Frame, Frame2, Line2, NurbsCurve2, Point2,
     Point3, Surface, Vector2,
 };
-use crate::interval::Interval;
 use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::{Body, EdgeId, FaceId};
 use crate::work::Meter;
@@ -414,7 +413,6 @@ pub(super) fn placed(
     }
     let mut stretches = Vec::new();
     let mut contacts = Vec::new();
-    let mut points = points;
     for br in branches {
         let reach = br.tolerance + slack;
         let [r0, r1] = br.range;
@@ -539,19 +537,6 @@ pub(super) fn placed(
             }) {
                 continue;
             }
-            // A steep cone's ruling leaving a flat face over the edge its
-            // tip is on: the tip's touch of that edge (#2337).
-            let ends = [s0, s1].map(|t| br.curve.point(t));
-            if matches!(br.curve, Curve::Line(_))
-                && let Some(tip) = ends
-                    .into_iter()
-                    .find_map(|far| leaves_at_a_tip(faces, [sa, sb], places, far))
-                && ends.iter().any(|p| p.distance(tip) <= reach)
-                && m.may_look_again()
-            {
-                points.push(tip);
-                continue;
-            }
             // A stretch a few tolerances long at a corner of both faces
             // (its middle on an edge of each) is a sliver: within the
             // tolerances it lies along both faces' edges at once, so it
@@ -588,15 +573,8 @@ pub(super) fn placed(
             places[k] = point_in_face(faces[k].0, faces[k].1, Point2::new(u, v))?;
         }
         if !places.contains(&Place::Outside) {
-            // A sliver's middle: the ruling from the tip through it, twice
-            // as long at least as the sliver. One near enough to be one
-            // vertex with the tip already is.
-            let tip = apex([sa, sb])
-                .filter(|(q, _)| q.distance(p) > 2.0 * slack)
-                .and_then(|(q, _)| leaves_at_a_tip(faces, [sa, sb], places, q + (p - q) * 2.0))
-                .filter(|_| m.may_look_again());
             contacts.push(Contact {
-                point: tip.unwrap_or(p),
+                point: p,
                 places,
                 reach: 0.0,
             });
@@ -606,103 +584,6 @@ pub(super) fn placed(
         stretches,
         contacts,
     })
-}
-
-/// The cone's apex and half angle, where a plane and a cone meet.
-fn apex([sa, sb]: [&Surface; 2]) -> Option<(Point3, f64)> {
-    let (cone, c) = match (sa, sb) {
-        (Surface::Plane(_), Surface::Cone(c)) => (sb, c),
-        (Surface::Cone(c), Surface::Plane(_)) => (sa, c),
-        _ => return None,
-    };
-    let f = cone.frame()?;
-    Some((f.origin() + f.z().get() * c.apex_v(), c.half_angle()))
-}
-
-/// The apex of a cone one of whose rulings, as far as `far`, is proven to
-/// leave a flat face over the straight edge the apex lies on, so that no
-/// point of the ruling is in the face past that edge's tolerance. The
-/// plane of a box's side whose edge is on a cone's axis cuts two opposite
-/// rulings: one runs over the side, the other away from it, and a steep
-/// cone's stays within the edge's tolerance for all the region's slack
-/// holds of it, a stub that is no part of the side (#2337).
-///
-/// The proof, for the plane through the apex and the face's edge `e` that
-/// `places` puts the ruling on:
-/// - every other edge of the face is farther from the apex than the ruling
-///   is long, so in the disc about the apex the ruling ends on, the face
-///   is all of one side of `e`'s line and nothing else;
-/// - and farther than where the cone is as wide as the touch rule's reach:
-///   what the face cuts from a tip narrower than that is itself taken for
-///   a touch, so a cut the stray ruling had refused would lose it unseen;
-/// - `far` lies on the other side of that line by more than [`SLACK`], and
-///   the ruling runs towards that side, both signs certified, so it only
-///   ever leaves the face, from the apex on `e`.
-///
-/// `None` where any of it isn't certified, and for a ruling that is short
-/// but runs over the face: it stays a stretch or a contact.
-///
-/// [`SLACK`]: super::SLACK
-fn leaves_at_a_tip(
-    faces: [(&Body, FaceId); 2],
-    surfaces: [&Surface; 2],
-    places: [Place; 2],
-    far: Point3,
-) -> Option<Point3> {
-    let (tip, half_angle) = apex(surfaces)?;
-    let k = usize::from(matches!(surfaces[1], Surface::Plane(_)));
-    let (body, face) = faces[k];
-    let Place::OnEdge(e) = places[k] else {
-        return None;
-    };
-    let length = tip.distance(far);
-    if length <= super::SLACK || surfaces[k].distance(tip) > LINEAR_RESOLUTION {
-        return None;
-    }
-    let edge = &body.edges[e];
-    if !matches!(body.curves[edge.curve], Curve::Line(_)) {
-        return None;
-    }
-    let from = |e: EdgeId| {
-        let x = &body.edges[e];
-        super::inface::edge_distance(&body.curves[x.curve], x.interval, tip) - x.tolerance.get()
-    };
-    let wide = crate::tol::touch_reach(edge.tolerance.get()) / crate::math::sin(half_angle);
-    let clear = length.max(wide) + super::SLACK;
-    if from(e) > super::SLACK
-        || edges(faces[k])
-            .into_iter()
-            .any(|x| x != e && from(x) <= clear)
-    {
-        return None;
-    }
-    // The one fin of the edge on the face, which lies on its left seen
-    // against its normal.
-    let mut fins = body
-        .edge_fins(e)
-        .filter(|&f| body.loops[body.fins[f].loop_].face == face);
-    let (fin, None) = (fins.next()?, fins.next()) else {
-        return None;
-    };
-    let [a, b] = [body.start_of(fin), body.end_of(fin)].map(|v| body.vertices[v].point);
-    let normal = surfaces[k].frame()?.z().get();
-    let normal = match body.faces[face].sense {
-        crate::topo::Sense::Forward => normal,
-        crate::topo::Sense::Reversed => -normal,
-    };
-    // `(normal × (b - a)) · v`: how far `v` runs into the face, times the
-    // edge's length.
-    let i = |x: f64| Interval::point(x);
-    let d = |p: Point3, q: Point3| [i(q.x) - i(p.x), i(q.y) - i(p.y), i(q.z) - i(p.z)];
-    let (n, t) = ([i(normal.x), i(normal.y), i(normal.z)], d(a, b));
-    let inward = |v: [Interval; 3]| {
-        (n[1] * t[2] - n[2] * t[1]) * v[0]
-            + (n[2] * t[0] - n[0] * t[2]) * v[1]
-            + (n[0] * t[1] - n[1] * t[0]) * v[2]
-    };
-    let past = i(super::SLACK) * i(a.distance(b));
-    let out = |x: Interval| (x + past).hi() < 0.0;
-    (out(inward(d(a, far))) && out(inward(d(tip, far)))).then_some(tip)
 }
 
 /// How far apart two faces' normals may be, at the middle of edges of
