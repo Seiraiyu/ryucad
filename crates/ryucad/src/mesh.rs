@@ -624,6 +624,62 @@ pub struct Pending {
     items: Vec<(Feature, Built)>,
 }
 
+/// As many pools as the machine has threads, each of a few threads: how
+/// many bodies are meshed at once, over every request.
+struct Lanes {
+    count: usize,
+    free: std::sync::Mutex<Vec<rayon::ThreadPool>>,
+    back: std::sync::Condvar,
+}
+
+struct Lane(Option<rayon::ThreadPool>);
+
+fn lanes() -> &'static Lanes {
+    static LANES: std::sync::OnceLock<Lanes> = std::sync::OnceLock::new();
+    LANES.get_or_init(|| {
+        let count = rayon::current_num_threads();
+        let pools = (0..count)
+            .map(|_| {
+                rayon::ThreadPoolBuilder::new()
+                    .num_threads(count.min(4))
+                    .build()
+                    .unwrap()
+            })
+            .collect();
+        Lanes {
+            count,
+            free: std::sync::Mutex::new(pools),
+            back: std::sync::Condvar::new(),
+        }
+    })
+}
+
+impl Lanes {
+    fn take(&self) -> Lane {
+        let mut free = self.free.lock().unwrap();
+        loop {
+            if let Some(p) = free.pop() {
+                return Lane(Some(p));
+            }
+            free = self.back.wait(free).unwrap();
+        }
+    }
+}
+
+impl Lane {
+    fn pool(&self) -> &rayon::ThreadPool {
+        self.0.as_ref().unwrap()
+    }
+}
+
+impl Drop for Lane {
+    fn drop(&mut self) {
+        let l = lanes();
+        l.free.lock().unwrap().push(self.0.take().unwrap());
+        l.back.notify_one();
+    }
+}
+
 /// Meshes [`Pending::make`] made, for [`Cache::put`].
 pub struct Made {
     quality: Quality,
@@ -650,6 +706,42 @@ impl Pending {
                 .map(|(f, b)| (b.hash.as_str(), params(f, b))),
         );
         let stage = job.begin(Phase::Mesh, "bodies", self.items.len());
+        if std::env::var_os("ZZ_LANES").is_some() {
+            // Prototype (#2492): a body is meshed in a lane, a pool of its
+            // own, so no thread that waits inside one body picks up
+            // another's work.
+            let next = std::sync::atomic::AtomicUsize::new(0);
+            let made: std::sync::Mutex<Vec<(usize, (String, Arc<DisplayMesh>))>> =
+                Default::default();
+            let threads = lanes().count.min(self.items.len());
+            std::thread::scope(|s| {
+                for _ in 0..threads {
+                    s.spawn(|| {
+                        loop {
+                            let i = next.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some((f, b)) = self.items.get(i) else {
+                                return;
+                            };
+                            let lane = lanes().take();
+                            if stage.step(|| b.hash.clone()).is_err() {
+                                return;
+                            }
+                            let m = lane.pool().install(|| make_with(disk, b, params(f, b), job));
+                            drop(lane);
+                            if cut_short(&m).is_ok() {
+                                made.lock()
+                                    .unwrap()
+                                    .push((i, (b.hash.clone(), Arc::new(m))));
+                            }
+                        }
+                    });
+                }
+            });
+            let mut made = made.into_inner().unwrap();
+            made.sort_by_key(|(i, _)| *i);
+            let meshes = made.into_iter().map(|(_, m)| m).collect();
+            return Made { quality, meshes };
+        }
         let meshes = self
             .items
             .par_iter()

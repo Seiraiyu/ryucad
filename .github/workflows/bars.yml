@@ -41,7 +41,7 @@ permissions:
 jobs:
   bars:
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 350
     defaults:
       run:
         shell: bash
@@ -81,14 +81,15 @@ jobs:
           esac
           t() { exe=$1; mode=$2; shift 2; env "$@" ZZ_MODE=$mode "$BIN/$exe" --ignored --nocapture --exact zz_real > /tmp/zz-out.txt 2>&1 || { cat /tmp/zz-out.txt; exit 1; }; echo "RUN $exe $mode $*"; grep -E '^(RESULT|SETUP|CAME|LEVELS)' /tmp/zz-out.txt; }
           cold() { rm -rf /tmp/zz/cache/v1/meshes; : > $ZZ_MADE; }
+          bits() { echo "BITS $(find /tmp/zz/cache/v1/meshes -type f | sort | xargs sha256sum | sha256sum | cut -c1-16) $(find /tmp/zz/cache/v1/meshes -type f | wc -l)"; }
+          q=normal
+          case "$ARGS" in scale:*) q=coarse; n=250 ;; *2.4*) n=33 ;; *) n=16 ;; esac
           t zz_main setup ZZ_FILE="$file"
-          case "$ARGS" in scale:*)
-            cold; t zz_main app | grep -v ^CAME
-            for r in 1 2 3; do for m in 1:256 8:250 4:250; do t zz_main conns:$m ZZ_QUALITY=coarse; done; for m in 1:256 8:250 4:250; do echo COLD; cold; t zz_main conns:$m ZZ_QUALITY=coarse; done; done
-            exit 0;; esac
+          cold; t zz_main app | grep -v ^CAME; bits
           for r in $(seq "$RUNS"); do
-            for w in "zz_main app" "zz_main conns:1:256" "zz_main conns:4:16" "zz_main conns:8:16" "zz_main conns:8:32"; do
-              cold; t $w; echo "MADE_COUNT $(wc -l < $ZZ_MADE)"; cat $ZZ_MADE
+            for w in "conns:1:256" "conns:1:256 ZZ_LANES=1" "conns:4:$n ZZ_LANES=1" "conns:8:$n ZZ_LANES=1"; do
+              cold; t zz_main $w ZZ_QUALITY=$q; bits; sed "s/^MADE/MADE $r/" $ZZ_MADE
             done
           done
-          cold; t zz_main conns:1:256 RAYON_NUM_THREADS=1; sed 's/^MADE/ONE/' $ZZ_MADE
+          for w in "conns:1:256" "conns:1:256 ZZ_LANES=1" "conns:8:$n ZZ_LANES=1"; do echo WARM; t zz_main $w ZZ_QUALITY=$q; done
+          cold; t zz_main conns:1:256 ZZ_QUALITY=$q RAYON_NUM_THREADS=1; bits; sed 's/^MADE/ONE/' $ZZ_MADE
