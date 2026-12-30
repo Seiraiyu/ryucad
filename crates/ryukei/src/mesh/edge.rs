@@ -342,30 +342,29 @@ pub(crate) fn discretize_in(
                 continue;
             }
         }
-        let ok =
-            curve_segment_ok(curve, [cur.t, next.t], [cur.p, next.p], targets)
-                && faces.iter().enumerate().all(|(i, &f)| {
-                    let g = geom(f);
-                    let uv = segment_uv(g, cur.uv[i], next.uv[i]);
-                    let reach = [(cur.t == t0, tips[i][0]), (next.t == t1, tips[i][1])]
-                        .into_iter()
-                        .filter_map(|(at, reach)| at.then_some(reach))
-                        .fold(0.0, f64::max);
-                    let wide = (reach > 0.0 && cur.p.distance(next.p) <= reach + targets.waive)
-                        .then(|| Targets {
-                            chord: targets.chord + reach,
-                            waive: targets.waive + reach,
-                            ..*targets
-                        });
-                    face_segment_ok(
-                        g.surface,
-                        g.metric,
-                        g.stretched(),
-                        uv,
-                        [cur.p, next.p],
-                        wide.as_ref().unwrap_or(targets),
-                    )
-                });
+        let ok = curve_segment_ok(curve, [cur.t, next.t], [cur.p, next.p], targets)
+            && faces.iter().enumerate().all(|(i, &f)| {
+                let g = geom(f);
+                let uv = segment_uv(g, cur.uv[i], next.uv[i]);
+                let reach = [(cur.t == t0, tips[i][0]), (next.t == t1, tips[i][1])]
+                    .into_iter()
+                    .filter_map(|(at, reach)| at.then_some(reach))
+                    .fold(0.0, f64::max);
+                let wide = (reach > 0.0 && cur.p.distance(next.p) <= reach + targets.waive)
+                    .then_some(Targets {
+                        chord: targets.chord + reach,
+                        waive: targets.waive + reach,
+                        ..*targets
+                    });
+                face_segment_ok(
+                    g.surface,
+                    g.metric,
+                    g.stretched(),
+                    uv,
+                    [cur.p, next.p],
+                    wide.as_ref().unwrap_or(targets),
+                )
+            });
         let depth = cur.depth.max(next.depth) + 1;
         if ok || depth > MAX_DEPTH {
             stalled |= !ok;
