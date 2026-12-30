@@ -126,11 +126,7 @@ fn edges_meeting_themselves(body: &Body, m: &Meter) -> Vec<Fault> {
         match super::meets_itself(body.curve(x.curve)?, x.interval, x.start == x.end, reach) {
             Ok(at) => at.map(|at| Fault::EdgeMeetsItself { edge: e, at }),
             Err(super::Unsettled) => {
-                let mut faces = body
-                    .edge_fins(e)
-                    .filter_map(|f| Some(body.loop_(body.fin(f)?.loop_)?.face));
-                let a = faces.next()?;
-                let b = faces.next().unwrap_or(a);
+                let [a, b] = super::edge_faces(body, e)?;
                 Some(Fault::CannotCheck { a, b })
             }
         }

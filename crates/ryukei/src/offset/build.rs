@@ -889,6 +889,13 @@ pub(crate) fn judge(body: &Body, meter: &crate::work::Meter) -> Result<(), Error
             faces.sort();
             Err(OffsetError::SelfIntersecting { faces }.into())
         }
+        Some(&Fault::EdgeMeetsItself { edge, .. }) => {
+            let mut faces = crate::check::edge_faces(body, edge)
+                .expect("an edge has a face")
+                .map(name);
+            faces.sort();
+            Err(OffsetError::SelfIntersecting { faces }.into())
+        }
         Some(Fault::CannotCheck { a, .. }) => {
             Err(crate::OffsetError::Uncertain { at: name(*a) }.into())
         }
