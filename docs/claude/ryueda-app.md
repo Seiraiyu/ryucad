@@ -308,3 +308,9 @@ The design is document 1361 in the Coxswain planning project `ryucad-ryukei`; th
 - The window takes `ryu-app`'s band, tabs and buttons: see ryucad-app.md's section of the same name. The band shows `App::open_name` (the project's folder, and a merge in progress), which the title begins with.
 - The People strip has a panel of its own under the band.
 - `buttons::main` is the text dialog's, Rules' and Stackup's Apply. The other panels get theirs in 59.F.
+
+## Icons (decided in ryucad 59.B, design 1835)
+
+- **Eight of its own**, in `design/app/glyphs.js` with ryucad's (`docs/claude/ryucad-app.md`, Icons): `schematic-sheet`, `board`, `board-3d`, `document`, `schematic-component`, `footprint`, `net` and `track`.
+- **Tabs:** the Sheet, Board, 3D and Documents tabs have theirs (`ui::tiles::tab_icon`). The Navigator has none.
+- **Properties:** the selected thing's icon stands before its name, by its `Kind` (`lists::kind_icon`). A pin takes the component's, a pad the footprint's, and a label, port, rail, bus or harness the net's. A region, a note, a hole and other board drawings have none.

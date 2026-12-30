@@ -42,7 +42,7 @@ svg.rg { vertical-align: -3px; }
 .tb { width: 28px; height: 26px; display: inline-flex; align-items: center; justify-content: center;
   border-radius: var(--r); color: var(--tool); }
 .tb .ph { font-size: 20px; vertical-align: 0; }
-.tb svg.rg { vertical-align: 0; }
+.tb svg.rg { display: block; }
 .tb.on { background: var(--select-bg); color: var(--select-fg); }
 .tb.off { color: var(--text-weak); }
 .tb.hover { background: var(--hover); }
@@ -83,7 +83,7 @@ svg.rg { vertical-align: -3px; }
 .row .caret { width: 12px; font-size: 11px; color: var(--text-weak); text-align: center; flex: none; }
 .row .icon { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .row .icon .ph { vertical-align: 0; }
-.row .icon svg.rg { vertical-align: 0; }
+.row .icon svg.rg { display: block; }
 .row .id { color: var(--text); }
 .row .rest { color: var(--text-weak); overflow: hidden; text-overflow: ellipsis; }
 .row .badge .ph { font-size: 14px; vertical-align: -2px; }
@@ -185,6 +185,9 @@ kbd { font-family: "JetBrains Mono", monospace; font-size: 11px; padding: 0 5px;
   --ok: #1f7a3d; --warn: #97650a; --danger: #c93a3a;
   --on-accent: #ffffff; --band: #16305f; --band-text: #ffffff; --band-mark: #ffa26b; --strip: #e6eefb;
   --strip-text: #16305f; --strip-border: #c9d8f0; --tool: #2160bf; --hover: #d9e6fb; --field-border: #8e8a80;
+  --icon-ol: #ffc49c; --icon-om: #ef7a35; --icon-od: #c94c08; --icon-o-line: #6b2a05;
+  --icon-bl: #b3d2ff; --icon-bm: #3d86f0; --icon-bd: #2160bf; --icon-b-line: #123a78;
+  --icon-pl: #e6f0ff; --icon-pm: #c3dbff; --icon-pd: #93bbf5; --icon-paper: #ffffff;
 }
 [data-look="drafting"][data-theme="dark"][data-contrast="normal"] {
   --app: #141412; --viewport: #383b42; --raised: #1d1c1a; --frame: #262522; --frame-hover: #2f2e2a;
@@ -193,6 +196,9 @@ kbd { font-family: "JetBrains Mono", monospace; font-size: 11px; padding: 0 5px;
   --ok: #5cc77f; --warn: #e3a63a; --danger: #f0706b;
   --on-accent: #1c0f05; --band: #1b3566; --band-text: #ffffff; --band-mark: #ffa26b; --strip: #1a2740;
   --strip-text: #c4d8ff; --strip-border: #2a3d61; --tool: #8db8ff; --hover: #22355a; --field-border: #7a776d;
+  --icon-ol: #ffb98c; --icon-om: #e8702a; --icon-od: #a84410; --icon-o-line: #ffd2b3;
+  --icon-bl: #8fbcff; --icon-bm: #3a78d6; --icon-bd: #234f96; --icon-b-line: #b9d4ff;
+  --icon-pl: #41618f; --icon-pm: #2f4c78; --icon-pd: #223a5e; --icon-paper: #1d1c1a;
 }
 [data-look="graphite"][data-theme="light"][data-contrast="normal"] {
   --app: #fafbfc; --viewport: #f1f2f5; --raised: #ffffff; --frame: #eceef1; --frame-hover: #e2e5e9;
@@ -201,6 +207,9 @@ kbd { font-family: "JetBrains Mono", monospace; font-size: 11px; padding: 0 5px;
   --ok: #1f7a3d; --warn: #9b680a; --danger: #cf3f3f;
   --on-accent: #ffffff; --band: #26303d; --band-text: #ffffff; --band-mark: #a2cbdf; --strip: #e9ebee;
   --strip-text: #252d38; --strip-border: #d0d4da; --tool: #4a5a70; --hover: #dee1e5; --field-border: #858b94;
+  --icon-ol: #9dc8de; --icon-om: #3c91bd; --icon-od: #0a6797; --icon-o-line: #05354d;
+  --icon-bl: #bac0c9; --icon-bm: #6b788a; --icon-bd: #414f63; --icon-b-line: #2b3441;
+  --icon-pl: #e9ebee; --icon-pm: #ccd1d7; --icon-pd: #a5adb8; --icon-paper: #ffffff;
 }
 [data-look="graphite"][data-theme="dark"][data-contrast="normal"] {
   --app: #18191c; --viewport: #383b42; --raised: #212327; --frame: #2a2c31; --frame-hover: #33363c;
@@ -209,6 +218,9 @@ kbd { font-family: "JetBrains Mono", monospace; font-size: 11px; padding: 0 5px;
   --ok: #5cc77f; --warn: #e3a63a; --danger: #f0706b;
   --on-accent: #02121a; --band: #333c49; --band-text: #ffffff; --band-mark: #a2cbdf; --strip: #252a32;
   --strip-text: #d7dbe0; --strip-border: #2f3642; --tool: #aeb5bf; --hover: #2c333e; --field-border: #7b8089;
+  --icon-ol: #9dc8de; --icon-om: #378ebb; --icon-od: #085881; --icon-o-line: #c9e1ed;
+  --icon-bl: #aeb5bf; --icon-bm: #606e81; --icon-bd: #384454; --icon-b-line: #d4d7dd;
+  --icon-pl: #394353; --icon-pm: #303844; --icon-pd: #2a303a; --icon-paper: #212327;
 }
 [data-look="studio"][data-theme="light"][data-contrast="normal"] {
   --app: #ffffff; --viewport: #f3f4f6; --raised: #ffffff; --frame: #f0f1f4; --frame-hover: #e7e9ed;
@@ -217,6 +229,9 @@ kbd { font-family: "JetBrains Mono", monospace; font-size: 11px; padding: 0 5px;
   --ok: #1f7a3d; --warn: #9f6a09; --danger: #cf3f3f;
   --on-accent: #ffffff; --band: #232c78; --band-text: #ffffff; --band-mark: #a2cccb; --strip: #e7ebfd;
   --strip-text: #1b2c78; --strip-border: #cad3fb; --tool: #3557f0; --hover: #dbe1fc; --field-border: #868b94;
+  --icon-ol: #9dcac8; --icon-om: #3c9591; --icon-od: #0a6b67; --icon-o-line: #053735;
+  --icon-bl: #b2bff9; --icon-bm: #5975f3; --icon-bd: #2f4dd3; --icon-b-line: #1f328b;
+  --icon-pl: #e7ebfd; --icon-pm: #c6d0fb; --icon-pd: #9aabf8; --icon-paper: #ffffff;
 }
 [data-look="studio"][data-theme="dark"][data-contrast="normal"] {
   --app: #18191c; --viewport: #383b42; --raised: #1f2024; --frame: #26282c; --frame-hover: #2e3035;
@@ -225,6 +240,9 @@ kbd { font-family: "JetBrains Mono", monospace; font-size: 11px; padding: 0 5px;
   --ok: #5cc77f; --warn: #e3a63a; --danger: #f0706b;
   --on-accent: #021212; --band: #303980; --band-text: #ffffff; --band-mark: #a2cccb; --strip: #202953;
   --strip-text: #d3dafc; --strip-border: #25357b; --tool: #a4b3f8; --hover: #243271; --field-border: #7b8089;
+  --icon-ol: #9dcac8; --icon-om: #37928e; --icon-od: #085c58; --icon-o-line: #c9e2e1;
+  --icon-bl: #a4b3f8; --icon-bm: #4d6bf2; --icon-bd: #2841b4; --icon-b-line: #cfd7fb;
+  --icon-pl: #2b41a6; --icon-pm: #263782; --icon-pd: #222f68; --icon-paper: #1f2024;
 }
 
 [data-look][data-theme="light"][data-contrast="high"] {
@@ -243,3 +261,12 @@ kbd { font-family: "JetBrains Mono", monospace; font-size: 11px; padding: 0 5px;
   --on-accent: #000000; --band: #000000; --band-text: #ffffff; --band-mark: #ffd400; --strip: #000000;
   --strip-text: #ffffff; --strip-border: #ffffff; --tool: #ffffff; --hover: #262626; --field-border: #ffffff;
 }
+
+/* The icons (glyphs.js): the look's own accent and text in a few, and in
+   high contrast outlines alone, in the text's colour. */
+[data-look] { --icon-accent: var(--accent); --icon-text: var(--text); }
+[data-contrast="high"] .icon.accent, [data-contrast="high"] .ir .accent { color: var(--text); }
+[data-contrast="high"] .row.chosen .icon, [data-contrast="high"] .row.chosen .badge { color: var(--select-fg); }
+[data-contrast="high"] .rgf { display: none; }
+[data-contrast="high"] .rgl { stroke: currentColor !important; }
+[data-contrast="high"] .rgd { fill: currentColor !important; }

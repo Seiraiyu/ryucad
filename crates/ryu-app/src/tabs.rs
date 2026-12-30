@@ -1,11 +1,14 @@
 //! A tile's tab, drawn the same in every window (ryucad 59.A).
 
+use crate::icon::Icon;
 use crate::style::{Palette, rgb};
 use egui::{Role, Sense, Stroke, TextStyle, Vec2, WidgetInfo, vec2};
 use egui_tiles::{Behavior, TabState, TileId, Tiles};
 
 /// How tall a tab bar is, in points.
 pub const HEIGHT: f32 = 26.0;
+/// How big a tab's icon is, and the room after it.
+const ICON: Vec2 = vec2(14.0, 5.0);
 /// How thick the open tab's line is.
 const LINE: f32 = 3.0;
 
@@ -14,11 +17,20 @@ pub fn bar(visuals: &egui::Visuals) -> egui::Color32 {
     visuals.faint_bg_color
 }
 
+/// What a tab has besides its title.
+#[derive(Clone, Copy, Debug, Default)]
+pub struct Extra<'a> {
+    /// Its name for a screen reader and on hovering, where the title alone
+    /// doesn't say which tile it is.
+    pub spoken: Option<&'a str>,
+    /// Drawn before the title.
+    pub icon: Option<Icon>,
+}
+
 /// A tab: the open one on the tile's own colour with a line along its top
 /// and bold text, the others weak on the bar. Returns its response and
 /// whether its close button closed it. A behaviour's `tab_ui` calls this,
-/// then its own `on_tab_button`. `spoken`, where the title alone doesn't
-/// say which tile it is, is its name for a screen reader and on hovering.
+/// then its own `on_tab_button`.
 ///
 /// From egui_tiles 0.18.0's `src/behavior.rs` (MIT OR Apache-2.0,
 /// Copyright (c) 2023 Rerun Technologies AB), its debug logging left out;
@@ -33,7 +45,7 @@ pub fn tab<Pane>(
     id: egui::Id,
     tile: TileId,
     state: &TabState,
-    spoken: Option<&str>,
+    extra: Extra,
 ) -> (egui::Response, bool) {
     let title = b.tab_title_for_tile(tiles, tile).text().to_owned();
     let close_size = Vec2::splat(b.close_button_outer_size());
@@ -55,7 +67,9 @@ pub fn tab<Pane>(
     };
 
     let margin = b.tab_title_spacing(ui.visuals());
-    let width = wide + 2.0 * margin + f32::from(state.closable) * (close_pad + close_size.x);
+    let before = extra.icon.map_or(0.0, |_| ICON.x + ICON.y);
+    let width =
+        before + wide + 2.0 * margin + f32::from(state.closable) * (close_pad + close_size.x);
     let (_, rect) = ui.allocate_space(vec2(width, ui.available_height()));
     let draggable = b.is_tile_draggable(tiles, tile);
     let r = ui.interact(
@@ -73,10 +87,10 @@ pub fn tab<Pane>(
         r
     };
     r.widget_info(|| {
-        let name = spoken.unwrap_or(&title);
+        let name = extra.spoken.unwrap_or(&title);
         WidgetInfo::selected(Role::Button, ui.is_enabled(), state.active, name)
     });
-    let r = match spoken {
+    let r = match extra.spoken {
         Some(s) => r.on_hover_text(s),
         None => r,
     };
@@ -92,9 +106,17 @@ pub fn tab<Pane>(
         } else if r.hovered() {
             ui.painter().rect_filled(rect, 0.0, rgb(p.hover));
         }
-        let at = egui::Align2::LEFT_CENTER
+        let mut at = egui::Align2::LEFT_CENTER
             .align_size_within_rect(galley.size(), rect.shrink(margin))
             .min;
+        if let Some(icon) = extra.icon {
+            let square = egui::Rect::from_center_size(
+                egui::pos2(at.x + ICON.x / 2.0, rect.center().y),
+                Vec2::splat(ICON.x),
+            );
+            crate::icon::paint(ui.painter(), square, icon, p, colour);
+            at.x += before;
+        }
         if r.hovered() && !state.active {
             ui.painter()
                 .galley_with_override_text_color(at, galley, rgb(p.text));
@@ -139,6 +161,7 @@ mod tests {
 
     struct Two {
         p: Palette,
+        icon: Option<Icon>,
         widths: Vec<(String, bool, f32)>,
     }
 
@@ -166,15 +189,19 @@ mod tests {
             state: &TabState,
         ) -> egui::Response {
             let p = self.p;
-            let (r, _) = tab(self, &p, tiles, ui, id, tile, state, None);
+            let extra = Extra {
+                icon: self.icon,
+                spoken: None,
+            };
+            let (r, _) = tab(self, &p, tiles, ui, id, tile, state, extra);
             let title = self.tab_title_for_tile(tiles, tile).text().to_owned();
             self.widths.push((title, state.active, r.rect.width()));
             r
         }
     }
 
-    #[test]
-    fn a_tab_is_as_wide_open_as_closed() {
+    /// Each tab's width, open and closed, all with `icon`.
+    fn widths(icon: Option<Icon>) -> Vec<(String, bool, f32)> {
         let ctx = egui::Context::default();
         crate::fonts::install(&ctx);
         crate::style::apply(&ctx, Look::Drafting, Contrast::Normal);
@@ -187,6 +214,7 @@ mod tests {
         let mut tree = egui_tiles::Tree::new(egui::Id::unique("tabs"), root, tiles);
         let mut b = Two {
             p: Look::Drafting.palette(false),
+            icon,
             widths: Vec::new(),
         };
         for open in ids {
@@ -194,15 +222,22 @@ mod tests {
             let mut out = ctx.run_ui(egui::RawInput::default(), |ui| tree.ui(&mut b, ui));
             out.textures_delta.clear();
         }
+        b.widths
+    }
+
+    #[test]
+    fn a_tab_is_as_wide_open_as_closed() {
+        let of = |all: &[(String, bool, f32)], name: &str, on: bool| {
+            all.iter().find(|w| w.0 == name && w.1 == on).unwrap().2
+        };
+        let (plain, icon) = (widths(None), widths(Some(Icon::PART)));
         for name in ["Properties", "Annotations"] {
-            let of = |on| {
-                b.widths
-                    .iter()
-                    .find(|w| w.0 == name && w.1 == on)
-                    .unwrap()
-                    .2
-            };
-            assert_eq!(of(true), of(false), "{name}");
+            for all in [&plain, &icon] {
+                assert_eq!(of(all, name, true), of(all, name, false), "{name}");
+            }
+            // Its icon has room of its own.
+            let more = of(&icon, name, true) - of(&plain, name, true);
+            assert!((more - ICON.x - ICON.y).abs() < 0.01, "{name}: {more}");
         }
     }
 }
