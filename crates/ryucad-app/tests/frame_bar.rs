@@ -766,10 +766,13 @@ fn s7_a_motion_and_the_pointer_after_three_rebuilds() {
     p.ok(&["motion", "show", "--off"]);
 }
 
-/// #2428: the window at rest with much of a large assembly selected. It
-/// prints each case and asserts nothing yet.
+/// #2428: the window at rest and turning with much of a large assembly
+/// selected: ryucad 61.A's bars, scenario 2's for the same assembly.
+/// Before 61.A a frame's median was 7 to 15 ms with 2,500 selected and
+/// 43 ms with a hundred instances each named. A mostly idle card may sit
+/// at a low clock and take twice as long, so compare several runs.
 #[test]
-#[ignore = "a measurement for hardware adapters: run with --ignored"]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
 fn s8_a_large_selection_at_rest() {
     if !hardware() {
         return;
@@ -806,7 +809,8 @@ fn s8_a_large_selection_at_rest() {
         ("a hundred instances, each named", at(9)[..100].to_vec()),
     ];
     let camera = h.state().opened().view.nav.camera.clone();
-    for (what, refs) in cases {
+    let mut runs = Vec::new();
+    for ((what, refs), expected) in cases.into_iter().zip([0, 1, 500, 2500, 4500, 100]) {
         let count = (paths.iter())
             .filter(|(a, p)| {
                 let t = format!("{a}/{}", p.join("/"));
@@ -814,6 +818,7 @@ fn s8_a_large_selection_at_rest() {
                     .any(|r| t == *r || t.starts_with(&format!("{r}/")))
             })
             .count();
+        assert_eq!(count, expected, "{what}: {:?}", refs.first());
         let want = refs.clone();
         h.state_mut()
             .opened_mut()
@@ -836,5 +841,11 @@ fn s8_a_large_selection_at_rest() {
         });
         report(&format!("8. {what} selected, turning"), &turning);
         h.state_mut().opened_mut().view.nav.camera = camera.clone();
+        runs.push((format!("{what} selected"), run));
+        runs.push((format!("{what} selected, turning"), turning));
+    }
+    // Every case is printed before any is judged.
+    for (what, run) in &runs {
+        frame_bar(what, run, 6.0, 16.0);
     }
 }
