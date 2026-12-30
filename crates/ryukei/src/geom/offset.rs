@@ -3,13 +3,16 @@
 
 use super::bound2::IVec3;
 use super::jet::{self, JVec, Jet, Num};
-use super::sheet::{Sheet, nearest};
+use super::nurbs::memo::{Enclosures, NONE};
+use super::nurbs::surface::next_id;
+use super::sheet::{Sheet, extruded3, nearest};
 use super::{
-    Box3, Frame, Mirror, ParamFlip, Point3, Projection, Rigid, Surface, SurfaceBound, SurfaceEval,
-    UnitVector3, Vector3,
+    Box3, Frame, Mirror, NurbsSurface, ParamFlip, Point3, Projection, Rigid, Surface, SurfaceBound,
+    SurfaceEval, UnitVector3, Vector3,
 };
 use crate::Error;
 use crate::interval::Interval;
+use crate::work::Meter;
 use std::sync::Arc;
 
 /// The deepest a cell is halved while certifying an offset regular.
@@ -27,8 +30,7 @@ const MAX_CELLS: usize = 1 << 14;
 const MIXED_CELLS: usize = 1 << 12;
 
 /// The most cells a fold's survey ([`Want::Survey`]) or a part's
-/// certificate ([`Want::Part`]) reads. Neither polls a cancel, so this is
-/// their bound. The most read by any that builds is 19,456, a spline
+/// certificate ([`Want::Part`]) reads. The most read by any that builds is 19,456, a spline
 /// ellipsoid's, both ways; `global_offsets` 10,592, the fold census 378
 /// (ryukei 31.D). Out of cells, a face's folds aren't traced and it is
 /// left whole, and a part fails `Degenerate`.
@@ -54,6 +56,53 @@ enum Stop {
     Fold,
     /// Out of cells or depth, at the cell given, or no cell certified.
     Unsettled(Option<Cell>),
+    /// The operation was cancelled or is out of work ([`Watch`]).
+    Halted,
+}
+
+/// The meter a certificate looks at before each cell (ryukei 38.E): with
+/// none, a cell takes a fifth of a millisecond on a spline and a
+/// certificate reads thousands, so neither a cancel nor a budget stopped
+/// one (`global_offset_props`' seed 36 ran 94 s past its deadline).
+#[derive(Clone, Copy)]
+pub(crate) struct Watch<'a, 'w> {
+    meter: &'a Meter<'w>,
+    /// Whether cells are charged, or only the cancel is looked at.
+    charged: bool,
+}
+
+impl<'a, 'w> Watch<'a, 'w> {
+    /// Each enclosure charged as its sheet costs ([`Sheet::cost`]).
+    pub(crate) fn charging(meter: &'a Meter<'w>) -> Self {
+        Self {
+            meter,
+            charged: true,
+        }
+    }
+
+    /// The cancel only.
+    pub(crate) fn polling(meter: &'a Meter<'w>) -> Self {
+        Self {
+            meter,
+            charged: false,
+        }
+    }
+
+    /// No meter: a unit test's.
+    #[cfg(test)]
+    pub(crate) fn of_a_test() -> Watch<'static, 'static> {
+        // unmetered: a unit test
+        Watch::polling(Box::leak(Box::new(Meter::free())))
+    }
+
+    fn look(&self, units: u64) -> Result<(), Stop> {
+        if self.charged {
+            self.meter.charge(units)
+        } else {
+            self.meter.poll()
+        }
+        .map_err(|_| Stop::Halted)
+    }
 }
 
 /// What [`Offset::certify`] asks of the cells.
@@ -116,7 +165,7 @@ type Cell = [[f64; 2]; 2];
 /// built only where it is regular, certified over its whole box (see
 /// [`Offset::new`]): then its natural normal, along `O_u × O_v`, is its
 /// base's.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Offset {
     base: Surface,
     distance: f64,
@@ -135,6 +184,26 @@ pub struct Offset {
     /// of them ([`Offset::part_new`], ryukei 31.D); empty for every other
     /// offset.
     folds: Arc<[fold::Fold]>,
+    /// Tells offsets apart in an operation's table
+    /// ([`super::nurbs::memo`]); clones share it. Nothing about an offset
+    /// changes once its constructor has given it.
+    id: u64,
+}
+
+impl core::fmt::Debug for Offset {
+    // As derived before the id: the same text, which the goldens read.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Offset")
+            .field("base", &self.base)
+            .field("distance", &self.distance)
+            .field("domain", &self.domain)
+            .field("turn", &self.turn)
+            .field("cells", &self.cells)
+            .field("poles", &self.poles)
+            .field("bounds", &self.bounds)
+            .field("folds", &self.folds)
+            .finish()
+    }
 }
 
 impl PartialEq for Offset {
@@ -180,6 +249,42 @@ fn reset_centred_counts() {
 #[cfg(test)]
 fn centred_counts() -> (usize, usize) {
     CENTRED.with(|c| c.get())
+}
+
+/// A surface in a cell's frame, for that cell's enclosures.
+enum Moved<'a> {
+    /// A spline where it stands, and its move: only the patches a cell
+    /// reaches are moved ([`NurbsSurface::jet3_box_moved`]).
+    Patches(&'a NurbsSurface, Rigid),
+    /// Any other surface, moved whole.
+    Whole(Surface),
+}
+
+impl<'a> Moved<'a> {
+    fn of(s: &'a Surface, r: Rigid) -> Self {
+        match s {
+            Surface::Nurbs(n) => Self::Patches(n, r),
+            // A sweep's frame is moved with it, not sampled again per cell.
+            Surface::Sweep(w) => Self::Whole(Surface::Sweep(Arc::new(w.moved(&r)))),
+            s => Self::Whole(s.transformed(&r)),
+        }
+    }
+
+    /// [`Sheet::jet3_box`].
+    fn jet3_box(&self, cell: Cell) -> Option<[IVec3; 10]> {
+        match self {
+            Self::Patches(n, r) => Some(n.jet3_box_moved(cell, r)),
+            Self::Whole(s) => Sheet::of(s).jet3_box(cell),
+        }
+    }
+
+    /// [`Sheet::jets3_at`].
+    fn jets3_at(&self, u: f64, v: f64) -> Option<[[f64; 3]; 10]> {
+        match self {
+            Self::Patches(n, r) => Some(n.jet3_moved(u, v, r).map(Vector3::to_array)),
+            Self::Whole(s) => Sheet::of(s).jets3_at(u, v),
+        }
+    }
 }
 
 /// The base's smooth poles on rows the box `domain` reaches.
@@ -241,11 +346,23 @@ fn meets([c0, c1]: [f64; 2], [a, b]: [f64; 2], period: Option<f64>) -> bool {
 /// `N = (S_u × S_v) / |S_u × S_v|` comes out with its first and second
 /// derivatives. `None` where `S_u × S_v` may vanish.
 pub(crate) fn offset_jets<T: Num>(d: [[T; 3]; 10], distance: f64) -> Option<JVec<T>> {
+    let n = unit_normal(&d)?;
+    Some(moved_along(&d, n, distance))
+}
+
+/// The point's jets, from its derivatives, moved `distance` along `n`.
+fn moved_along<T: Num>(d: &[[T; 3]; 10], n: JVec<T>, distance: f64) -> JVec<T> {
     let p: JVec<T> = core::array::from_fn(|k| Jet {
         v: d[0][k],
         d: [d[1][k], d[2][k]],
         h: [d[3][k], d[4][k], d[5][k]],
     });
+    jet::add(p, n.map(|j| j.scale(distance)))
+}
+
+/// `N` and its derivatives; `None` where `S_u × S_v` may vanish. It reads
+/// no point, so an extrusion's doesn't depend on `v`.
+fn unit_normal<T: Num>(d: &[[T; 3]; 10]) -> Option<JVec<T>> {
     let su: JVec<T> = core::array::from_fn(|k| Jet {
         v: d[1][k],
         d: [d[3][k], d[4][k]],
@@ -256,8 +373,7 @@ pub(crate) fn offset_jets<T: Num>(d: [[T; 3]; 10], distance: f64) -> Option<JVec
         d: [d[4][k], d[5][k]],
         h: [d[7][k], d[8][k], d[9][k]],
     });
-    let n = jet::unit(jet::cross(su, sv))?;
-    Some(jet::add(p, n.map(|j| j.scale(distance))))
+    jet::unit(jet::cross(su, sv))
 }
 
 fn idot(a: IVec3, b: IVec3) -> Interval {
@@ -355,6 +471,11 @@ fn decide(
 }
 
 impl Offset {
+    /// This offset's id, shared by its clones alone.
+    pub(crate) fn id(&self) -> u64 {
+        self.id
+    }
+
     /// The offset of `base` by `distance` along its natural normal over
     /// `domain`, a box of the base's parameters (cut to its domain; a
     /// periodic direction may run past its end and wraps).
@@ -372,7 +493,9 @@ impl Offset {
     /// principal curvatures, so the offset never folds or turns inside
     /// out.
     pub fn new(base: Surface, distance: f64, domain: Cell) -> Result<Self, Error> {
-        Self::build(base, distance, domain, false)
+        // unmetered: a public constructor takes no meter.
+        let free = Meter::free();
+        Self::regular_in(base, distance, domain, Watch::polling(&free))
     }
 
     /// [`Offset::new`], but also where the offset passes its base's focal
@@ -382,12 +505,40 @@ impl Offset {
     /// [`Offset::turned`]. A box where the signs change folds in part,
     /// and fails `Degenerate` as in [`Offset::new`].
     pub(crate) fn inverted_new(base: Surface, distance: f64, domain: Cell) -> Result<Self, Error> {
-        Self::build(base, distance, domain, true)
+        // unmetered: readers of a stored offset take no meter.
+        Self::inverted_in(base, distance, domain, Watch::polling(&Meter::free()))
+    }
+
+    /// [`Offset::inverted_new`] under `watch`. Halted, it fails, and the
+    /// meter says why.
+    pub(crate) fn inverted_in(
+        base: Surface,
+        distance: f64,
+        domain: Cell,
+        watch: Watch,
+    ) -> Result<Self, Error> {
+        Self::build(base, distance, domain, true, watch)
+    }
+
+    /// [`Offset::new`] under `watch`.
+    pub(crate) fn regular_in(
+        base: Surface,
+        distance: f64,
+        domain: Cell,
+        watch: Watch,
+    ) -> Result<Self, Error> {
+        Self::build(base, distance, domain, false, watch)
     }
 
     /// [`Offset::new`] (`any` false: regular only) or
     /// [`Offset::inverted_new`] (`any` true).
-    fn build(base: Surface, distance: f64, domain: Cell, any: bool) -> Result<Self, Error> {
+    fn build(
+        base: Surface,
+        distance: f64,
+        domain: Cell,
+        any: bool,
+        watch: Watch,
+    ) -> Result<Self, Error> {
         if !distance.is_finite() || domain.iter().flatten().any(|x| x.is_nan()) {
             return Err(Error::NonFinite);
         }
@@ -404,7 +555,7 @@ impl Offset {
             } else {
                 o.distance + distance
             };
-            let out = Self::build(o.base.clone(), sum, cut, true)?;
+            let out = Self::build(o.base.clone(), sum, cut, true, watch)?;
             // Regular against the first offset is the first's own turn
             // against the base: the factors multiply.
             if !any && out.turn() != o.turn() {
@@ -414,7 +565,7 @@ impl Offset {
         }
         let s = Self::cut_to(base, distance, domain)?;
         let want = Want::One { any };
-        let read = match s.certify(want, Pass::Plain, None) {
+        let read = match s.certify(want, Pass::Plain, None, watch) {
             Ok(x) => x,
             // The second pass reads first the way down to the cell where
             // the first stopped: where it can't settle that either, it
@@ -422,9 +573,9 @@ impl Offset {
             // order its cells are read in (one way, bounds by min and
             // max), and the first pass's order is its own.
             Err(Stop::Unsettled(at)) => s
-                .certify(want, Pass::Centred, at)
+                .certify(want, Pass::Centred, at, watch)
                 .map_err(|_| Error::Degenerate)?,
-            Err(Stop::Fold) => return Err(Error::Degenerate),
+            Err(Stop::Fold | Stop::Halted) => return Err(Error::Degenerate),
         };
         if !any && read.way != Turn::Regular {
             return Err(Error::Degenerate);
@@ -498,6 +649,7 @@ impl Offset {
             poles,
             bounds: crate::tol::size_box(),
             folds: Arc::from([]),
+            id: next_id(),
         })
     }
 
@@ -544,8 +696,9 @@ impl Offset {
         distance: f64,
         domain: Cell,
         way: Turn,
+        watch: Watch,
     ) -> Result<Self, Error> {
-        match Self::build(base.clone(), distance, domain, true) {
+        match Self::build(base.clone(), distance, domain, true, watch) {
             Ok(o) if o.turn == way => return Ok(o),
             Ok(_) => return Err(Error::Degenerate),
             Err(Error::NonFinite) => return Err(Error::NonFinite),
@@ -556,18 +709,24 @@ impl Offset {
         }
         let mut s = Self::prepared(base, distance, domain)?;
         let survey = s
-            .certify(Want::Survey, Pass::Centred, None)
+            .certify(Want::Survey, Pass::Centred, None, watch)
             .map_err(|_| Error::Degenerate)?;
         if !survey.mixed && survey.unsettled.is_empty() {
             return Err(Error::Degenerate);
         }
-        let folds = fold::trace(&s.base, s.distance, s.domain, &survey.unsettled)?;
+        let folds = fold::trace(
+            &s.base,
+            s.distance,
+            s.domain,
+            &survey.unsettled,
+            watch.meter,
+        )?;
         if folds.is_empty() {
             return Err(Error::Degenerate);
         }
         let want = Want::Part { way, folds: &folds };
         let read = s
-            .certify(want, Pass::Centred, None)
+            .certify(want, Pass::Centred, None, watch)
             .map_err(|_| Error::Degenerate)?;
         s.folds = folds.into();
         Ok(s.finished(read))
@@ -582,16 +741,30 @@ impl Offset {
         distance: f64,
         domain: Cell,
         level: f64,
+        watch: Watch,
     ) -> Result<(Vec<fold::Fold>, Vec<fold::Fold>), Error> {
         let s = Self::prepared(base, distance, domain)?;
         let survey = s
-            .certify(Want::Survey, Pass::Centred, None)
+            .certify(Want::Survey, Pass::Centred, None, watch)
             .map_err(|_| Error::Degenerate)?;
         if !survey.mixed && survey.unsettled.is_empty() {
             return Ok((Vec::new(), Vec::new()));
         }
-        let folds = fold::trace(&s.base, s.distance, s.domain, &survey.unsettled)?;
-        let beside = fold::trace_beside(&s.base, s.distance, s.domain, &survey.unsettled, level)?;
+        let folds = fold::trace(
+            &s.base,
+            s.distance,
+            s.domain,
+            &survey.unsettled,
+            watch.meter,
+        )?;
+        let beside = fold::trace_beside(
+            &s.base,
+            s.distance,
+            s.domain,
+            &survey.unsettled,
+            level,
+            watch.meter,
+        )?;
         Ok((folds, beside))
     }
 
@@ -610,7 +783,7 @@ impl Offset {
     /// Whether `base` offset by `distance` over `domain` folds in part:
     /// certified two ways over its cells, within [`MIXED_CELLS`]. Ask only
     /// where [`Offset::inverted_new`] failed.
-    pub(crate) fn folds_over(base: &Surface, distance: f64, domain: Cell) -> bool {
+    pub(crate) fn folds_over(base: &Surface, distance: f64, domain: Cell, watch: Watch) -> bool {
         let Ok(s) = Self::prepared(base.clone(), distance, domain) else {
             return false;
         };
@@ -618,7 +791,10 @@ impl Offset {
         // ways change would stop a one-way certificate before it saw it.
         // Out of cells, the box is called one way, and its face is left
         // whole (refused as before 31.D).
-        matches!(s.certify(Want::Mixed, Pass::Centred, None), Err(Stop::Fold))
+        matches!(
+            s.certify(Want::Mixed, Pass::Centred, None, watch),
+            Err(Stop::Fold)
+        )
     }
 
     pub fn base(&self) -> &Surface {
@@ -663,8 +839,17 @@ impl Offset {
     /// [`Stop::Fold`]; so is any way but regular unless `any`. Out of
     /// cells or depth, or with no cell certified, it is
     /// [`Stop::Unsettled`], and [`Offset::build`] runs the second pass.
-    /// The cells holding `first`, if any, are read first.
-    fn certify(&self, want: Want, pass: Pass, first: Option<Cell>) -> Result<Read, Stop> {
+    /// The cells holding `first`, if any, are read first. `watch` is
+    /// looked at before every cell, which costs two enclosures of the base
+    /// (its box along the axes and turned to its middle), and two more
+    /// where the centred form is tried ([`Stop::Halted`]).
+    fn certify(
+        &self,
+        want: Want,
+        pass: Pass,
+        first: Option<Cell>,
+        watch: Watch,
+    ) -> Result<Read, Stop> {
         let cap = match (want, pass) {
             (Want::One { .. }, Pass::Plain) => MAX_CELLS,
             (Want::Mixed, _) => MIXED_CELLS,
@@ -678,6 +863,7 @@ impl Offset {
             [pu, pv]
         };
         let sheet = Sheet::of(&self.base);
+        let cost = 2 * sheet.cost();
         let mut stack: Vec<(Cell, u32)> = self.cells.iter().map(|&c| (c, 0)).collect();
         // The stack is read from its end.
         let holds = |c: &Cell, f: &Cell| (0..2).all(|k| c[k][0] <= f[k][0] && f[k][1] <= c[k][1]);
@@ -695,6 +881,7 @@ impl Offset {
             if seen > cap {
                 return Err(Stop::Unsettled(Some(cell)));
             }
+            watch.look(cost)?;
             let pole = self.poles.iter().find(|p| p.touches(cell));
             let d = match pole {
                 // Halving reads `H`'s derivatives here: `S_u` vanishes.
@@ -715,6 +902,7 @@ impl Offset {
                     match plain {
                         Some(Over::Is(t)) => Some(Over::Is(t)),
                         _ if pass == Pass::Centred => {
+                            watch.look(cost)?;
                             let o = match self.centred_pole(cell) {
                                 Some((o, p)) => {
                                     by = Some(p);
@@ -857,7 +1045,7 @@ impl Offset {
         let n = self.base.normal(u, v)?;
         let f = Frame::new(Point3::ORIGIN, n.get(), e.du).ok()?;
         let turn = Rigid::from_frame(&f).inverse();
-        Sheet::of(&p.h.transformed(&turn)).jet3_box(p.local(cell))
+        Moved::of(&p.h, turn).jet3_box(p.local(cell))
     }
 
     /// The point's jets over a cell of a pole, by the base's parameters,
@@ -887,14 +1075,10 @@ impl Offset {
         let n = self.base.normal(u, v)?;
         let f = Frame::new(e.point, n.get(), e.du).ok()?;
         let r = Rigid::from_frame(&f).inverse();
-        let moved = match &self.base {
-            Surface::Sweep(w) => Surface::Sweep(std::sync::Arc::new(w.moved(&r))),
-            b => b.transformed(&r),
-        };
-        let sheet = Sheet::of(&moved);
+        let moved = Moved::of(&self.base, r);
         let o = pole::centred(
-            &sheet.jet3_box(cell)?,
-            &sheet.jets3_at(u, v)?,
+            &moved.jet3_box(cell)?,
+            &moved.jets3_at(u, v)?,
             cell,
             [u, v],
             self.distance,
@@ -920,12 +1104,11 @@ impl Offset {
         let e = p.h.eval(s, r);
         let n = self.base.normal(u, v)?;
         let f = Frame::new(Point3::ORIGIN, n.get(), e.du).ok()?;
-        let h = p.h.transformed(&Rigid::from_frame(&f).inverse());
-        let sheet = Sheet::of(&h);
+        let moved = Moved::of(&p.h, Rigid::from_frame(&f).inverse());
         let local = p.local(cell);
         let o = pole::centred_pole(
-            &sheet.jet3_box(local)?,
-            &sheet.jets3_at(s, r)?,
+            &moved.jet3_box(local)?,
+            &moved.jets3_at(s, r)?,
             local,
             [s, r],
             p.t_at(u, v),
@@ -968,12 +1151,7 @@ impl Offset {
         let n = self.base.normal(u, v)?;
         let f = Frame::new(e.point, n.get(), e.du).ok()?;
         let r = Rigid::from_frame(&f).inverse();
-        // A sweep's frame is moved with it, not sampled again per cell.
-        let moved = match &self.base {
-            Surface::Sweep(w) => Surface::Sweep(std::sync::Arc::new(w.moved(&r))),
-            b => b.transformed(&r),
-        };
-        Sheet::of(&moved).jet3_box(cell)
+        Moved::of(&self.base, r).jet3_box(cell)
     }
 
     /// The hull of the point's enclosures over every cell.
@@ -1034,9 +1212,14 @@ impl Offset {
     /// out (design 484, #599). Where the box meets no cell, over it at
     /// once. `None` where a part has no certified normal.
     pub(crate) fn jet_box(&self, rect: Cell) -> Option<JVec<Interval>> {
-        let parts = self.parts(rect)?;
+        self.jet_box_in(rect, &NONE)
+    }
+
+    /// [`Offset::jet_box`] through an operation's table: the same bits.
+    pub(crate) fn jet_box_in(&self, rect: Cell, table: &Enclosures) -> Option<JVec<Interval>> {
+        let parts = self.parts(rect, table)?;
         if parts.is_empty() {
-            return self.jets_over(rect);
+            return self.jets_over(rect, table);
         }
         let mut out: Option<JVec<Interval>> = None;
         for (_, q) in parts {
@@ -1054,7 +1237,7 @@ impl Offset {
 
     /// The point's jets over a box, from the base's third-order
     /// enclosures there, the point cut to the base's grown by `|d|`.
-    fn jets_over(&self, c: Cell) -> Option<JVec<Interval>> {
+    fn jets_over(&self, c: Cell, table: &Enclosures) -> Option<JVec<Interval>> {
         if let Some(p) = self.pole_over(c) {
             let q = self.pole_jets_over(p, c)?;
             return Some(within_reach(
@@ -1063,8 +1246,24 @@ impl Offset {
                 self.distance,
             ));
         }
-        let d = Sheet::of(&self.base).jet3_box(c)?;
-        let q = offset_jets(d, self.distance)?;
+        let (d, n) = match &self.base {
+            // Its normal depends on `u` alone (#1963, #2073): a trace asks
+            // for the same `u` against hundreds of `v`.
+            Surface::Extrusion(e) if c[0].iter().all(|u| u.is_finite()) => {
+                let v = Interval::new(c[1][0], c[1][1])?;
+                let jets = |curve, v| extruded3(e.dir().get(), curve, v);
+                let (curve, n) = table.wall(e.id(), c[0], || {
+                    let curve = e.curve().jet_box(c[0]);
+                    (curve, unit_normal(&jets(curve, v)))
+                });
+                (jets(curve, v), n?)
+            }
+            base => {
+                let d = Sheet::of(base).jet3_box(c)?;
+                (d, unit_normal(&d)?)
+            }
+        };
+        let q = moved_along(&d, n, self.distance);
         Some(within_reach(q, d[0], self.distance))
     }
 
@@ -1072,7 +1271,7 @@ impl Offset {
     /// each part halved up to [`ENCLOSE_DEPTH`] times where the base's
     /// normal can't be certified over it whole. `None` where a part still
     /// has no certified normal.
-    fn parts(&self, [ru, rv]: Cell) -> Option<Vec<(Cell, JVec<Interval>)>> {
+    fn parts(&self, [ru, rv]: Cell, table: &Enclosures) -> Option<Vec<(Cell, JVec<Interval>)>> {
         let (pu, pv) = self.base.periods();
         let mut out = Vec::new();
         let mut stack: Vec<(Cell, u32)> = Vec::new();
@@ -1090,7 +1289,7 @@ impl Offset {
             }
         }
         while let Some((c, depth)) = stack.pop() {
-            let Some(q) = self.jets_over(c) else {
+            let Some(q) = self.jets_over(c, table) else {
                 if depth == ENCLOSE_DEPTH {
                     return None;
                 }
@@ -1178,6 +1377,7 @@ impl Offset {
             poles: poles_within(&self.base.transformed(r), self.domain),
             bounds: moved_box(&self.bounds, |p| r.apply_point(p)),
             folds: self.folds.clone(),
+            id: next_id(),
         }
     }
 
@@ -1218,6 +1418,7 @@ impl Offset {
                     .collect::<Option<Vec<_>>>()
                     .ok_or(Error::Degenerate)?
                     .into(),
+                id: next_id(),
             },
             flip,
         ))
@@ -1228,7 +1429,7 @@ impl Offset {
     /// [`super::bound2::from_jets`]), a part halved where they let the
     /// normal turn across it by more than [`BOUND_TURN`].
     pub(crate) fn derivative_bound(&self, rect: Cell) -> SurfaceBound {
-        let Some(parts) = self.parts(rect) else {
+        let Some(parts) = self.parts(rect, &NONE) else {
             return super::bound2::INFINITE_BOUND;
         };
         if parts.is_empty() {
@@ -1270,7 +1471,7 @@ impl Offset {
                 let (mut lo, mut hi) = (c, c);
                 lo[k][1] = m;
                 hi[k][0] = m;
-                if let (Some(a), Some(z)) = (self.jets_over(lo), self.jets_over(hi)) {
+                if let (Some(a), Some(z)) = (self.jets_over(lo, &NONE), self.jets_over(hi, &NONE)) {
                     stack.push((lo, a, depth + 1));
                     stack.push((hi, z, depth + 1));
                     continue;
