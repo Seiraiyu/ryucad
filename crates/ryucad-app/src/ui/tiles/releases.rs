@@ -203,7 +203,7 @@ pub fn release_dialogs(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect
                 ui.horizontal(|ui| {
                     let ready = dry["ready"] == true && !t.busy;
                     if ui
-                        .add_enabled(ready, egui::Button::new("Propose"))
+                        .add_enabled(ready, ryu_app::buttons::main(ready, "Propose"))
                         .clicked()
                     {
                         propose = Some((part.clone(), note(&t.note)));
@@ -251,7 +251,7 @@ pub fn release_dialogs(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect
                 };
                 ui.horizontal(|ui| {
                     let can = !t.busy && !(c == Confirm::Sync && to_sync.is_empty());
-                    if ui.add_enabled(can, egui::Button::new(go)).clicked() {
+                    if ui.add_enabled(can, ryu_app::buttons::main(can, go)).clicked() {
                         act = Some((c.clone(), note(&t.note)));
                     }
                     if ui.button("Cancel").clicked() {

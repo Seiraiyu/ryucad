@@ -112,11 +112,9 @@ fn set_page(ui: &mut egui::Ui, w: &mut Window, n: &Node) {
     preview(ui, w, fault.as_deref());
     let faults = fault.is_some();
     ui.horizontal(|ui| {
+        let can = !w.rules.edits.is_empty() && !faults;
         if ui
-            .add_enabled(
-                !w.rules.edits.is_empty() && !faults,
-                egui::Button::new("Apply"),
-            )
+            .add_enabled(can, ryu_app::buttons::main(can, "Apply"))
             .clicked()
         {
             w.apply_rules();
