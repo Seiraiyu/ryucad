@@ -325,12 +325,12 @@ impl Landing {
     }
 
     /// Takes the bodies drawn now, each its mesh and where it is: those
-    /// not framed yet are to do.
+    /// not framed yet are to do. How many are drawn.
     fn drawn<'a>(
         &mut self,
         framers: &mut Framers,
         bodies: impl Iterator<Item = (&'a Arc<WireBody>, crate::core::model::Pose)>,
-    ) {
+    ) -> usize {
         let bodies: Vec<_> = bodies
             .map(|(mesh, pose)| (framer_key(mesh, &pose), mesh, pose))
             .collect();
@@ -349,6 +349,7 @@ impl Landing {
         // Meshes no longer drawn go.
         let used: std::collections::HashSet<&FramerKey> = bodies.iter().map(|(k, ..)| k).collect();
         framers.by_mesh.retain(|k, _| used.contains(k));
+        bodies.len()
     }
 
     /// Frames bodies still to do, in order, until `work` is spent (at
@@ -396,9 +397,13 @@ fn placed_key(k: &FramerKey, pose: &crate::core::model::Pose) -> PlacedKey {
     (*k, pose.origin.map(f64::to_bits))
 }
 
-/// What one frame of a landing may do, in mesh points framed: about 2 ms
-/// on a 2012 Xeon's core (#2465).
-const LANDING_WORK: usize = 32_768;
+/// What one frame of a landing may do, in mesh points framed: about 1 ms
+/// of a core (#2465). The window's thread may wait a few ms more for its
+/// core while the daemon is meshing, so this is well under the 5 ms bar.
+const LANDING_WORK: usize = 16_384;
+
+/// What listing one body drawn costs, in the same measure.
+const LISTING_WORK: usize = 4;
 
 /// What placing one body costs, in the same measure.
 const PLACING_WORK: usize = 28;
@@ -1061,7 +1066,7 @@ impl View {
     /// session hear of the camera.
     fn land(&mut self, ws: &mut Workspace, work: usize) -> bool {
         self.picker(ws);
-        let _p = crate::core::clock::enter("framing");
+        let timed = crate::core::clock::enter("framing");
         let picker = self.picker.as_ref().expect("just made");
         let mut l = match self.landing.take() {
             Some(l) if l.left == self.nav.camera => l,
@@ -1074,13 +1079,14 @@ impl View {
             }
             None => Landing::new(&self.nav.camera),
         };
-        let mut moves = !l.done();
+        let (mut moves, mut left) = (!l.done(), work);
         if l.done() && l.picker != picker.id() {
             l.picker = picker.id();
-            l.drawn(&mut self.framers, picker.body_meshes());
+            let listed = l.drawn(&mut self.framers, picker.body_meshes());
+            left = left.saturating_sub(listed * LISTING_WORK);
             moves = true;
         }
-        l.work(&mut self.framers, work);
+        l.work(&mut self.framers, left);
         let whole = l.done() && l.picker == picker.id();
         if moves && l.done() {
             let mut points = l.points.clone();
@@ -1091,6 +1097,7 @@ impl View {
                 l.left = self.nav.camera.clone();
             }
         }
+        drop(timed);
         if whole && std::mem::take(&mut l.unshared) {
             ws.share_camera(&self.nav.camera);
         }
