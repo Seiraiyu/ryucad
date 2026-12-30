@@ -7,6 +7,7 @@
 //! - Ours untouched (N = R): S is written, or the file deleted when the
 //!   source dropped it; nothing when S = R.
 //! - Ours edited, the source unmoved (S = R, or both gone): ours kept.
+//!   One gone here comes back when `--take source` names its path.
 //! - Both moved alike (N = S): nothing to do.
 //! - Both moved otherwise: `import_conflict`, ours kept unless `--take
 //!   source` covers the path.
@@ -29,7 +30,12 @@ pub enum Take {
 }
 
 impl Take {
-    fn covers(&self, p: &str) -> bool {
+    /// Whether it names `p`, not only every path.
+    fn names(&self, p: &str) -> bool {
+        matches!(self, Take::Paths(s) if s.contains(p))
+    }
+
+    pub(crate) fn covers(&self, p: &str) -> bool {
         match self {
             Take::None => false,
             Take::All => true,
@@ -114,6 +120,11 @@ pub fn outcome_checked(
                     o.writes.push((p.clone(), None));
                 }
             }
+        } else if let (None, true, Some(t)) = (n, source_unmoved && take.names(p), &s) {
+            // Gone here, or left out (`import::areas`), and asked for by
+            // its path (ryueda 27.C).
+            o.added.push(p.clone());
+            o.writes.push((p.clone(), Some(t.clone())));
         } else if source_unmoved || (s.is_none() && n.is_none()) {
             o.kept.push(p.clone());
         } else if n.is_some() && n == sh.as_ref() {

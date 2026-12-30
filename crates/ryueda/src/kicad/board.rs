@@ -239,6 +239,25 @@ fn justified(
     [p.x, p.y]
 }
 
+/// The edge a board text's lines align to (#2191): only one of several
+/// lines has any to align. KiCad's `left` is where a line starts, a
+/// `mirror`ed one too.
+fn lines_justified(g: &super::sexpr::Sexpr) -> Option<crate::footprint::Justify> {
+    use crate::footprint::Justify;
+    if !super::footprint::drawn_text(g.arg(0, "the text").unwrap_or("")).contains('\n') {
+        return None;
+    }
+    g.child("effects")
+        .and_then(|e| e.child("justify"))?
+        .items()
+        .iter()
+        .find_map(|w| match w.text()? {
+            "left" => Some(Justify::Left),
+            "right" => Some(Justify::Right),
+            _ => None,
+        })
+}
+
 /// A field's rotation turned half round when, on a part turned by
 /// `placement` (on the bottom, seen from the bottom), it would read upside
 /// down: its angle as read in (90°, 270°]. `None` when it reads as it is.
@@ -349,6 +368,8 @@ pub fn map(
         pours: BTreeMap::new(),
         keepouts: BTreeMap::new(),
         drawings: BTreeMap::new(),
+        in_pours: BTreeMap::new(),
+        approximate: BTreeMap::new(),
         via_in_pad_from: None,
     };
     // Footprints: bodies by key, distinct ones apart.
@@ -957,6 +978,7 @@ pub fn map(
                         let m = super::footprint::mirror_word(g);
                         (m != fl.layer.ends_with(".bottom")).then_some(m)
                     },
+                    justify: lines_justified(g),
                 },
             })
         } else {
@@ -1741,6 +1763,45 @@ mod tests {
         assert_eq!(said, ["h3:1"]);
     }
 
+    /// #2190: lpddr4-test-board's title block in its copper. KiCad draws
+    /// the three 12.43, 6.52 and 5.75 mm long; at KiCad's own width they
+    /// came in at 19.55, 11.37 and 7.86, the second over the third.
+    #[test]
+    fn board_text_is_about_as_long_as_kicads() {
+        let text = |s: &str, at: &str| {
+            format!(
+                r#"(gr_text "{s}" (at {at} 0) (layer "F.Cu") (uuid "{s}") (effects (font (size 0.85 0.85) (thickness 0.18)) (justify left)))"#
+            )
+        };
+        let want = [
+            ("LPDDR4 Test Board", "195 54", 13_368_186),
+            ("Rev. 1.1.5", "195 55.5", 5_872_729),
+            ("02/2024", "203 55.5", 5_718_183),
+        ];
+        let items: Vec<String> = want
+            .iter()
+            .map(|(s, at, _)| text(s, at))
+            .chain([fp_on("R1", "(path \"/u1\")", 30.0, 0.0, "F.Cu", "", 0.5)])
+            .collect();
+        let (b, _, _, _) = map_items(&one_sheet(), &items.join("\n")).unwrap();
+        let ink = |s: &str| {
+            let key = format!("gr_text:{s}");
+            let (_, g) = b.drawings.iter().find(|(k, _)| k.key == key).unwrap();
+            let Shape::Text { size_nm, .. } = &g.shape else {
+                panic!("{g:?}");
+            };
+            assert_eq!(*size_nm, [618_182, 850_000]);
+            let b = crate::board::drawing::shape(g).unwrap().0.bounds().unwrap();
+            (b.min.x, b.max.x)
+        };
+        for (s, _, long) in want {
+            let (a, z) = ink(s);
+            // Its line's width more, half at either end.
+            assert!((z - a - 180_000 - long).abs() <= 3, "{s}: {}", z - a);
+        }
+        assert!(ink("Rev. 1.1.5").1 + 1_000_000 < ink("02/2024").0);
+    }
+
     #[test]
     fn a_justified_stroke_text_is_set_off_its_place_by_its_line() {
         // lpddr4-test-board's left-justified copper starts 0.18 mm / 1.52
@@ -1780,7 +1841,7 @@ mod tests {
             }
         };
         let place = [10_000_000, -5_000_000];
-        let half = crate::board::text::drawn_size("ABCD", [1_000_000, 1_000_000])[0] / 2;
+        let half = crate::board::text::drawn_size("ABCD", [727_273, 1_000_000])[0] / 2;
         let far = half + 118_421;
         for (n, way) in [[1, 0], [0, 1], [-1, 0], [0, -1]].into_iter().enumerate() {
             for (k, along) in [0, far, -far, -far, far, 0].into_iter().enumerate() {
@@ -1795,6 +1856,47 @@ mod tests {
         assert_eq!(at("face"), [place[0] + half, place[1]]);
         // Every line of several is set off alike, so the block is.
         assert_eq!(at("lines"), [place[0] + far, place[1]]);
+    }
+
+    /// #2191: a text of several lines keeps which edge KiCad aligns them
+    /// to; one of a single line has none to align and never says so.
+    #[test]
+    fn several_lines_keep_the_edge_they_align_to() {
+        use crate::footprint::Justify;
+        let text = |name: &str, string: &str, justify: &str| {
+            format!(
+                r#"(gr_text "{string}" (at 10 5) (layer "F.SilkS") (uuid "{name}") (effects (font (size 1 1) (thickness 0.15)) {justify}))"#
+            )
+        };
+        let two = r"07/2025\nRev. 1.0.1";
+        let items = [
+            text("left", two, "(justify left)"),
+            text("right", two, "(justify right bottom)"),
+            text("back", two, "(justify left mirror)").replace("F.SilkS", "B.SilkS"),
+            text("top", two, "(justify top)"),
+            text("none", two, ""),
+            text("one", "07/2025", "(justify left)"),
+            text("end", r"07/2025\n", "(justify left)"),
+            fp_on("R1", "(path \"/u1\")", 30.0, 0.0, "F.Cu", "", 0.5),
+        ]
+        .join("\n");
+        let (b, _, _, _) = map_items(&one_sheet(), &items).unwrap();
+        for (uuid, want) in [
+            ("left", Some(Justify::Left)),
+            ("right", Some(Justify::Right)),
+            ("back", Some(Justify::Left)),
+            ("top", None),
+            ("none", None),
+            ("one", None),
+            ("end", None),
+        ] {
+            let key = format!("gr_text:{uuid}");
+            let (_, g) = b.drawings.iter().find(|(k, _)| k.key == key).unwrap();
+            let Shape::Text { justify, .. } = &g.shape else {
+                panic!("{g:?}")
+            };
+            assert_eq!(*justify, want, "{uuid}");
+        }
     }
 
     #[test]
@@ -1867,7 +1969,7 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         };
-        let [w, h] = crate::board::text::drawn_size("ABCD", [1_000_000, 1_000_000]);
+        let [w, h] = crate::board::text::drawn_size("ABCD", [727_273, 1_000_000]);
         let c = at("c");
         assert_eq!(c, [10_000_000, -5_000_000]);
         // KiCad sets a justified stroke text off its place by its line's

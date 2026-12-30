@@ -1,6 +1,6 @@
 # ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
 board.lint.rp2040 fdead9966da07749db00ec50d6527443
-board.rp2040.bottom.svg f0e2c85755f3081d3ca7b50ab3b611fd
+board.rp2040.bottom.svg 8ea9f5ccf460ed1a9508e005671cfd69
 board.rp2040.drc e2eed24e2212499b274dc2e084d1cba9
 board.rp2040.export.manifest.json 8e7fc611667af8791a3366d125dbe4a6
 board.rp2040.export.pico-bom-jlc.csv 8e1b15009bb214592862885e05fe1477
@@ -18,8 +18,8 @@ board.rp2040.export.pico-pos-jlc.csv c60227ac1762cff5027686f635af8797
 board.rp2040.export.pico-pos.csv bce1889d9aa4741b55c8f64d99a94c67
 board.rp2040.export.pico-profile.gm1 704c389a09c0106a9a38a51c3ef7f05a
 board.rp2040.export.pico-pth.drl 02cad69261f89ccddbd1b60305c67e3b
-board.rp2040.export.pico-silk-bottom.gbo fcf72b080ff9ebf2da294147213e881e
-board.rp2040.export.pico-silk-top.gto fa3d82d80983de7474d2fe3caf527442
+board.rp2040.export.pico-silk-bottom.gbo d3ea004dff1439f54289b5ca001aa94f
+board.rp2040.export.pico-silk-top.gto afad1e7b9ef1230b2e9b505f29f1d8da
 board.rp2040.in1.svg 0e45cdb4828e3ea0a9f1df792f920827
 board.rp2040.islands 4679d2a490e1b6589a055ef954c7e2be
 board.rp2040.layout 849a1f131223835ac559c12655c1649c
@@ -27,5 +27,5 @@ board.rp2040.length b3778d701a9c45489d9ee8f4a9c4c278
 board.rp2040.pairs 0ea29a56b48b2e13fdb22b88d9c4e280
 board.rp2040.pours ccf3eff5e2b0d56f31b56daf29bf1855
 board.rp2040.rules 3546ff922d4b9b7e167f619b44cd9a15
-board.rp2040.show 4448fb2feed4a503268c696bd66441aa
-board.rp2040.top.png 3c6f80decab48c6c274532fdee51959a
+board.rp2040.show c8dabbace55d70ae0d23d9eea1f59a32
+board.rp2040.top.png e5deb41b218aeaa48629ea79626f0ad9

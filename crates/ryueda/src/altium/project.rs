@@ -767,8 +767,8 @@ pub(crate) mod tests {
         let d = m.design.as_ref().unwrap();
         let c = &d.blocks[&d.root].components[&occ[0]];
         assert_eq!(c.refdes, "R7", "the board's designator");
-        // Tracks on the rails' nets, by their contents; one of no net and
-        // a twin left out, each said.
+        // Tracks on the rails' nets, by their contents; a twin left out and
+        // said, one of no net a copper drawing (#2175).
         use crate::import::model::NetRef;
         assert_eq!(b.tracks.len(), 1);
         let (nr, t) = b.tracks.values().next().unwrap();
@@ -786,7 +786,21 @@ pub(crate) mod tests {
             .filter(|n| n.0.error.details["item"] == "tracks")
             .map(|n| &n.0.error.details["reason"])
             .collect();
-        assert_eq!(reasons, ["duplicate", "no_net"]);
+        assert_eq!(reasons, ["duplicate"]);
+        let copper: Vec<_> = b
+            .drawings
+            .values()
+            .filter(|d| d.layer == "copper.top")
+            .collect();
+        assert_eq!(copper.len(), 1);
+        assert_eq!(
+            copper[0].shape,
+            crate::footprint::Shape::Line {
+                start: [0, 0],
+                end: [0, 2_540_000],
+                width_nm: 254_000,
+            }
+        );
         // Pours: the lower POURINDEX pours first (higher), whatever its
         // size (gbpp's run 42 to 47: ryueda 11.F, round gate-altium-1), the
         // mask's left out.

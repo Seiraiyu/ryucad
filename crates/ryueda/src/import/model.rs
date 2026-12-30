@@ -247,6 +247,14 @@ pub struct Board {
     pub pours: BTreeMap<Key, (NetRef, crate::board::pour::Pour)>,
     pub keepouts: BTreeMap<Key, crate::board::keepout::Keepout>,
     pub drawings: BTreeMap<Key, crate::footprint::Graphic>,
+    /// The copper drawings that lie in the outline of a pour of their own
+    /// net, with that net: planned only where they add to the copper
+    /// there (`import::areas::add_nothing`, ryueda 27.C).
+    pub in_pours: BTreeMap<Key, NetRef>,
+    /// The copper texts whose outline here isn't the source's, and why
+    /// (`truetype`, `barcode`, `special_string`): planned only where they
+    /// lie clear (`import::areas::clear_texts`, ryueda 27.C).
+    pub approximate: BTreeMap<Key, &'static str>,
 }
 
 /// A rule scoped by query as a source said it (ryueda 16.C): its
