@@ -103,6 +103,8 @@ pub struct View {
     /// What the hover last picked, and what that pick read (#1506): a
     /// frame that would read the same picks nothing.
     hovered_at: Option<(HoverAt, Option<Hit>)>,
+    /// Where the last plain click in X-ray was, for one more there.
+    step: Option<Step>,
     /// The point vertex positions are relative to on the GPU.
     reference: Option<[f64; 3]>,
     scene: Option<Scene>,
@@ -216,7 +218,25 @@ struct HoverAt {
     camera: Camera,
     picker: u64,
     filter: crate::core::pick::Filter,
+    /// The body a click again came to ([`Step`]), picked alone.
+    body: Option<BodyKey>,
 }
+
+/// A plain click in X-ray, and the bodies under it: clicking again
+/// without moving takes the next (#2527), round to the first.
+struct Step {
+    px: [f64; 2],
+    size: [f64; 2],
+    camera: Camera,
+    /// [`crate::core::pick::Picker::under`] there.
+    under: Vec<BodyKey>,
+    now: usize,
+    /// What it selected: selecting anything else ends it.
+    entity: String,
+}
+
+/// How far the pointer may drift, in points, and still be where it was.
+const STEP_DRIFT: f64 = 3.0;
 
 /// The points of meshes that frame them from one direction
 /// (`view::framing_points`): a few hundred of a mesh's thousands, in its
@@ -823,6 +843,7 @@ impl View {
             picked_at: (0, true, true),
             trees: Default::default(),
             hovered_at: None,
+            step: None,
             reference: None,
             scene: None,
             asked: None,
@@ -1744,6 +1765,57 @@ impl View {
         self.asked = Some(asked);
     }
 
+    /// The body a click again came to, while the pointer rests where that
+    /// click was, the view hasn't moved and what it took is still selected.
+    fn stepped(&mut self, ws: &Workspace, px: [f64; 2], size: [f64; 2]) -> Option<BodyKey> {
+        let mine = ws.myself().map_or(&[][..], |me| &me.selection);
+        let (chosen, filter, camera) = (&self.chosen, self.filter, &self.nav.camera);
+        let still = |s: &Step| {
+            ws.model.xray
+                && (0..2).all(|k| (s.px[k] - px[k]).abs() <= STEP_DRIFT)
+                && s.size == size
+                && s.camera == *camera
+                && match filter.bodies {
+                    true => chosen.is_some(),
+                    false => *mine == [s.entity.clone()][..],
+                }
+        };
+        self.step = self.step.take().filter(still);
+        self.step.as_ref().map(|s| s.under[s.now].clone())
+    }
+
+    /// A plain click in X-ray at `px`: the hover's body, or where the last
+    /// one was, the next under it that the filter picks anything of.
+    fn click_step(&mut self, ws: &Workspace, pr: &Projector, px: [f64; 2], size: [f64; 2]) {
+        let filter = self.filter;
+        if self.stepped(ws, px, size).is_some() {
+            let mut s = self.step.take().expect("just looked");
+            for _ in 0..s.under.len() {
+                s.now = (s.now + 1) % s.under.len();
+                let hit = (self.picker(ws)).pick_body(pr, size, px, filter, &s.under[s.now]);
+                if let Some(h) = hit {
+                    s.entity.clone_from(&h.entity);
+                    self.hover = Some(h);
+                    break;
+                }
+            }
+            self.step = Some(s);
+            return;
+        }
+        let under = self.picker(ws).under(pr, size, px);
+        // An edge beside the bodies the ray meets begins nothing.
+        self.step = (self.hover.as_ref())
+            .filter(|h| (under.first()).is_some_and(|k| (&k.0, &k.1) == (&h.part, &h.feature)))
+            .map(|h| Step {
+                px,
+                size,
+                camera: self.nav.camera.clone(),
+                entity: h.entity.clone(),
+                under,
+                now: 0,
+            });
+    }
+
     /// What is drawn see-through: worked out again only when the model,
     /// what was made see-through or, in X-ray, what is selected,
     /// highlighted or chosen in the tree changes. This window's own
@@ -2432,6 +2504,7 @@ impl View {
             _ => None,
         };
         let filter = self.filter;
+        let stepped = (response.hover_pos()).and_then(|p| self.stepped(ws, local(p), size));
         self.hover = match response.hover_pos() {
             Some(p) if !response.dragged() && !over_cube => {
                 let _p = crate::core::clock::enter("hover");
@@ -2441,6 +2514,12 @@ impl View {
                     camera: self.nav.camera.clone(),
                     picker: self.picker(ws).id(),
                     filter,
+                    body: stepped,
+                };
+                let pick = |p: &Picker, at: &HoverAt, check: bool| match &at.body {
+                    Some(b) => p.pick_body(&pr, size, at.px, filter, b),
+                    None if check => p.pick_check(&pr, size, at.px, filter),
+                    None => p.pick_with(&pr, size, at.px, filter),
                 };
                 match &self.hovered_at {
                     // Nothing the pick reads has moved: its answer stands.
@@ -2449,13 +2528,13 @@ impl View {
                         // Debug builds (every test) check the cache.
                         #[cfg(debug_assertions)]
                         {
-                            let fresh = self.picker(ws).pick_check(&pr, size, at.px, filter);
+                            let fresh = pick(self.picker(ws), &at, true);
                             debug_assert_eq!(hit, fresh, "the hover's cache is stale");
                         }
                         hit
                     }
                     _ => {
-                        let hit = self.picker(ws).pick_with(&pr, size, at.px, filter);
+                        let hit = pick(self.picker(ws), &at, false);
                         self.hovered_at = Some((at, hit.clone()));
                         hit
                     }
@@ -2803,6 +2882,16 @@ impl View {
         // The Move tool previews its value as it changes.
         if ws.assembly.mover.is_some() {
             ws.preview_move();
+        }
+        // In X-ray a plain click again where the last one was takes the
+        // next body under it.
+        if clicked && !measuring && !ghost {
+            match response.interact_pointer_pos() {
+                Some(p) if ws.model.xray && !modifiers.shift && !modifiers.ctrl => {
+                    self.click_step(ws, &pr, local(p), size);
+                }
+                _ => self.step = None,
+            }
         }
         // With whole bodies picked, a click chooses the solid or the
         // occurrence under it, as its row in the tree does.

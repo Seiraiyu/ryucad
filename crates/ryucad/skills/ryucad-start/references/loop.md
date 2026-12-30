@@ -63,6 +63,8 @@ ryucad render plate --xray --out plate-inside.png
 The person's window has the same: `ryucad xray on` and
 `ryucad see-through <ref>` change what they see, not the project. Turn them
 off when you are done: `ryucad xray off`, `ryucad see-through --all-solid`.
+In X-ray their click takes the nearest part inside the one in front; clicking
+again in the same place takes the next one behind it.
 
 Your render never follows the window's X-ray. When the window has it and you
 didn't ask for it, the answer warns `render_window_xray`.

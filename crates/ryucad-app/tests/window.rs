@@ -11111,7 +11111,7 @@ fn a_part_is_made_see_through_and_solid_again() {
 
 /// Design 1838: with the case made see-through, the pointer finds the peg
 /// inside it, a click selects it and Tab hides it; beside the peg, the
-/// case. In X-ray the nearest part is what is picked, as ever.
+/// case. In X-ray it finds the peg too (#2527).
 #[test]
 fn a_click_goes_through_a_see_through_case() {
     let _one = one_at_a_time();
@@ -11142,9 +11142,10 @@ fn a_click_goes_through_a_see_through_case() {
         let me = ws.myself().map(|m| m.selection.clone()).unwrap_or_default();
         ws.idle() && me.len() == 1 && me[0].starts_with("unit/peg/body/")
     });
-    // X-ray: the wall in front, though it is glass.
+    // X-ray: the peg, being inside.
     hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
-    assert_eq!(hovers(&mut h, middle), "case/body");
+    assert_eq!(hovers(&mut h, middle), "peg/body");
+    assert_eq!(hovers(&mut h, beside), "case/body");
     hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
     assert_eq!(hovers(&mut h, middle), "peg/body");
     hooked(&mut h, egui::Key::Tab, egui::Modifiers::NONE);
@@ -11152,6 +11153,65 @@ fn a_click_goes_through_a_see_through_case() {
         hidden(a) == ["unit/peg"] && a.opened().ws.idle()
     });
     assert_eq!(hovers(&mut h, middle), "case/body");
+}
+
+/// Issue #2527: in X-ray a click takes the peg inside its case; again in
+/// the same place the case, and round. Moving the pointer, turning the
+/// view or selecting something else begins anew, and with X-ray off a
+/// click again takes what it took.
+#[test]
+fn in_x_ray_clicking_again_goes_on_to_the_next_part() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let (_p, mut h) = case_and_peg();
+    let middle = h.state().opened().view.rect.center();
+    let took = |h: &mut Harness<'static, App>, at: egui::Pos2| -> String {
+        click(h, at);
+        h.run_steps(2);
+        frames(h, |a| a.opened().ws.idle());
+        let o = h.state().opened();
+        let me = &o.ws.myself().unwrap().selection;
+        assert_eq!(me.len(), 1, "{me:?}");
+        // What lights up is what was taken, while the pointer rests.
+        assert_eq!(o.view.hover.as_ref().unwrap().entity, me[0]);
+        me[0].split('/').nth(1).unwrap().to_owned()
+    };
+    assert_eq!(
+        [took(&mut h, middle), took(&mut h, middle)],
+        ["case", "case"]
+    );
+    h.key_press(egui::Key::Escape);
+    viewport_pixels(&mut h);
+    hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
+    frames(&mut h, |a| a.opened().ws.idle());
+    let round = [0, 1, 2, 3].map(|_| took(&mut h, middle));
+    assert_eq!(round, ["peg", "case", "peg", "case"]);
+    // Esc, and it begins anew.
+    h.key_press(egui::Key::Escape);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && ws.myself().unwrap().selection.is_empty()
+    });
+    assert_eq!(took(&mut h, middle), "peg");
+    // Moved a little over the peg: the peg again, not the next.
+    assert_eq!(took(&mut h, middle + egui::vec2(8.0, 0.0)), "peg");
+    // Back over the middle, the peg lights up.
+    h.event(egui::Event::PointerMoved(middle));
+    h.run_steps(2);
+    let on = h.state().opened().view.hover.clone().unwrap();
+    assert_eq!(on.feature, "peg/body");
+    // Whole bodies picked, the rows go round too.
+    h.state_mut().opened_mut().view.filter.bodies = true;
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    let mut row = || {
+        click(&h, middle);
+        h.run_steps(3);
+        h.state().opened().view.chosen.clone().unwrap().1
+    };
+    assert_eq!([row(), row(), row()], ["peg", "case", "peg"]);
 }
 
 /// Design 1838: an exploded see-through part is glass where the explode
