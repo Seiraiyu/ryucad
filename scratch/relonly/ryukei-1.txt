@@ -1,0 +1,13 @@
+cargo test -p ryukei --release --test global_offset_props -- --nocapture
+cargo test -p ryukei --release --test sheet_props
+cargo test -p ryukei --release --test sheet_metal_props
+cargo test -p ryukei --release --test sections
+cargo test -p ryukei --release --test fill_props
+cargo test -p ryukei --release --test sheet_metal
+cargo test -p ryukei --release --test mesh_props
+cargo test -p ryukei --release --test sheet_blend_props
+cargo test -p ryukei --release --test blends
+cargo test -p ryukei --release --test seam_props
+cargo test -p ryukei --release --test general_props
+cargo test -p ryukei --release --test tangent_crossings
+cargo test -p ryukei --release --test silhouettes

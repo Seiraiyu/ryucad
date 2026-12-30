@@ -1,0 +1,9 @@
+cargo test -p ryuformats --release --test usd
+cargo test -p ryustep --release --test round_trip_props
+cargo test -p ryustep --release --test write
+cargo test -p ryustep --release --test drill
+cargo test -p ryustep --release --test defeature -- --nocapture
+cargo test -p ryustep --release --test checks
+cargo test -p ryustep --release --test reference
+cargo test -p ryustep --release --test mass
+cargo test -p ryustep --release --test cancel

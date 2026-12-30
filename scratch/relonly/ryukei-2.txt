@@ -1,0 +1,13 @@
+cargo test -p ryukei --release --test sheet_boolean_props
+cargo test -p ryukei --release --test hidden_lines
+cargo test -p ryukei --release --test general_boolean_props
+cargo test -p ryukei --release --test tweak_props -- --nocapture
+cargo test -p ryukei --release --test mesh_regressions
+cargo test -p ryukei --release --test boolean_props
+cargo test -p ryukei --release --test tolerant_blend_props
+cargo test -p ryukei --release --test general_booleans
+cargo test -p ryukei --release --test blend_booleans
+cargo test -p ryukei --release --test work -- --nocapture
+cargo test -p ryukei --release --test extent_props
+cargo test -p ryukei --release --test tangent_unions
+cargo test -p ryukei --release --test blend_props

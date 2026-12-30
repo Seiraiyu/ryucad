@@ -1,0 +1,7 @@
+cargo test -p ryucad --release --test fuzz_regressions -- --nocapture
+cargo test -p ryucad --release --no-fail-fast --test forms --test form_drawings
+cargo test -p ryucad --release --test step
+cargo test -p ryucad --release --test sweeps_along
+cargo test -p ryucad --release --test lofts
+cargo test -p ryucad --features bench --release --test answer_peak -- --nocapture
+cargo test -p ryucad --release --no-fail-fast --lib --test shared_meshes --test direct_edits --test patterns --test rebuild --test import_keys --test cone_cuts

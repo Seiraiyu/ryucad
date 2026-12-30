@@ -1,0 +1,2 @@
+cargo test -p ryukei --release --lib
+cargo test -p ryukei -p ryustep -p ryucad --release --no-fail-fast --test determinism

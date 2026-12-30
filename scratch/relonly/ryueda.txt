@@ -1,0 +1,12 @@
+cargo test -p ryueda --release --test bar -- --nocapture --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar --skip scoped_rules_cost_little --skip a_scale_board_is_checked_and_edited_within_its_bars --skip a_buck_write_answers_its_delta_within_its_bar --skip the_rp2040s_pair_and_route_are_within_their_bars --skip ten_thousand_occurrences_flatten_and_check_within_the_bars
+cargo test -p ryueda --release --test cli the_rp2040_board_is_routed_clean_and_exports
+cargo test -p ryueda --release --test cli the_rp2040s_stackup_solves_its_pairs
+cargo test -p ryueda --release --test design_review
+cargo test -p ryueda --release --test schematic_corpus the_corpus_from_nothing
+cargo test -p ryueda --release --test schematic_corpus -- corpus_branches corpus_board_branches
+cargo test -p ryueda --release --test board_props
+cargo test -p ryueda --release --lib -- seeded_edits_about_pours_check_as_a_rebuild edits_after_a_large_cached_state_walk_only_what_they_change a_pours_first_gaps_are_held
+cargo test -p ryueda --release --test document_corpus
+cargo test -p ryueda --release --test document_props
+cargo test -p ryueda --release --test schematic_corpus -- --skip the_corpus_from_nothing --skip corpus_branches --skip corpus_board_branches
+cargo test -p ryueda --release --test cli the_rp2040s_usb_channels_run_clean_and_find_seeded_faults

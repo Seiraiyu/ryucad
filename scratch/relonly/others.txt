@@ -1,0 +1,16 @@
+cargo test -p ryupdm --release --test api -- --nocapture
+cargo test -p step-hunt --release --no-fail-fast --test hunt --test split -- --nocapture
+cargo test -p ryufield --release
+cargo test -p ryuplm --release --test bar -- --nocapture --test-threads 1
+cargo test -p ryusch --release --test layout_props
+cargo test -p ryusch --release --test seeded_sweep
+cargo test -p ryucad-app --release --test lazy -- --nocapture
+cargo test -p ryucad-app --release --test open_memory -- --nocapture
+cargo test -p ryudfm --release --test bar -- --nocapture
+cargo test -p ryu-spice --release --test bar -- --nocapture
+cargo test -p ryudfm --release --test copper_corpus -- --nocapture
+cargo test -p ryu-copper --release --test index_props
+cargo test -p ryu-copper --release --test poly_props
+cargo test -p ryu-copper --release --test connect_props
+cargo test -p ryu-route --release --no-fail-fast --test shove_props --test pair_props --test search_props
+cargo test -p ryucad-app --release --test script_burst -- --nocapture --exact --skip a_window_costs_a_script_little

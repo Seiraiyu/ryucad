@@ -1,0 +1,25 @@
+name: Scratch release-only list
+on:
+  push:
+    branches: [cox/scratch-13p6-checks]
+permissions:
+  contents: read
+env:
+  PROPTEST_RNG_SEED: "7275"
+jobs:
+  list:
+    name: ${{ matrix.g }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 330
+    strategy:
+      fail-fast: false
+      matrix:
+        g: [ryukei-1, ryukei-2, ryukei-3, ryukei-4, ryukei-lib, step, corpus, ryucad-1, ryucad-2, ryueda, others, bench]
+    steps:
+      - uses: actions/checkout@v4
+      - name: room on the disk
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift /usr/local/share/chromium /opt/microsoft /opt/google /opt/hostedtoolcache/CodeQL
+      - run: rustup toolchain install
+      - if: matrix.g == 'corpus'
+        run: sh scripts/fetch-corpus.sh && sh scripts/fetch-kicad.sh
+      - run: bash scratch/relonly/run.sh scratch/relonly/${{ matrix.g }}.txt

@@ -1,0 +1,13 @@
+cargo test -p ryucad --release --test bar -- --nocapture
+cargo test -p ryucad --release --test sheet_metal_flat_bar -- --nocapture
+cargo test -p ryucad --release --test forms_bar -- --nocapture
+cargo test -p ryucad --release --test drawing_bar -- --nocapture
+cargo test -p ryucad --release --test assembly_bar -- --nocapture
+cargo test -p ryucad --release --test fastener_bar -- --nocapture
+cargo test -p ryucad --release --test motion_bar -- --nocapture
+cargo test -p ryucad --release --test step_bar -- --nocapture --test-threads 1
+cargo test -p ryucad --release --test reference_bar -- --nocapture
+RYUCAD_REQUIRE_PYTHON=1 cargo test -p ryucad --release --test corpus -- --nocapture
+cargo test -p ryucad --release --no-fail-fast --test fields --test infill_bar -- --nocapture
+RYUCAD_SCALE_PARTS=1000 cargo test -p ryucad --features bench --release --test scale_bar -- --ignored --nocapture
+cargo test -p ryucad --release --no-fail-fast --test hole_bar --test script_bar -- --nocapture --test-threads 1

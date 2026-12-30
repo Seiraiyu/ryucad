@@ -1,0 +1,4 @@
+RYUCAD_REQUIRE_CORPUS=1 RYUEDA_REQUIRE_KICAD=1 RYUSTEP_REQUIRE_KICAD=1 RYUSTEP_REQUIRE_VORON=1 cargo test -p ryustep --release --no-fail-fast --test mesh_corpus -- --nocapture
+RYUCAD_REQUIRE_CORPUS=1 RYUEDA_REQUIRE_KICAD=1 RYUSTEP_REQUIRE_KICAD=1 RYUSTEP_REQUIRE_VORON=1 cargo test -p ryustep --release --no-fail-fast --test checks -- --ignored --nocapture --test-threads 1
+RYUCAD_REQUIRE_CORPUS=1 RYUEDA_REQUIRE_KICAD=1 RYUSTEP_REQUIRE_KICAD=1 RYUSTEP_REQUIRE_VORON=1 cargo test -p ryustep --release --no-fail-fast --test write --test defeature --test mass -- --ignored --nocapture --test-threads 1 grown_spline_cylinders pinned_bodies_defeature ctc_02_with_pmi_deletes smolhaj_body_5
+RYUCAD_REQUIRE_CORPUS=1 cargo test -p ryucad --release --test corpus ctc_02 -- --nocapture

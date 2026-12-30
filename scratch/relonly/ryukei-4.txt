@@ -1,0 +1,14 @@
+cargo test -p ryukei --release --test projection_props -- --nocapture
+cargo test -p ryukei --release --test fillet_fixes
+cargo test -p ryukei --release --test global_offsets
+cargo test -p ryukei --release --test heal_props
+cargo test -p ryukei --release --test sheet_metal_bar -- --nocapture
+cargo test -p ryukei --release --no-fail-fast --test mesh_regressions --test sewing --test loop_order --test check_certificates --test seams --test retrim
+cargo test -p ryukei --release --test thicken_props
+cargo test -p ryukei --release --test along
+cargo test -p ryukei --release --test measure_props
+cargo test -p ryukei --release --test booleans
+cargo test -p ryukei --release --test self_union_props
+cargo test -p ryukei --release --test corners
+cargo test -p ryukei --release --test drafts
+cargo test -p ryukei --release --test loft

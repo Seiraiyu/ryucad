@@ -1,0 +1,14 @@
+cargo test -p ryukei --release --test spline_offsets
+cargo test -p ryukei --release --test key_props -- --nocapture
+cargo test -p ryukei --release --test fuzz_regressions -- --exact --skip offset_past_curvature_stops_soon_after_its_cancel
+cargo test -p ryukei --release --test tolerant_boolean_props
+cargo test -p ryukei --release --test spline_blends
+cargo test -p ryukei --release --test lost_cuts
+cargo test -p ryukei --release --test edit_props -- --nocapture
+cargo test -p ryukei --release --test mirror
+cargo test -p ryukei --release --test offsets
+cargo test -p ryukei --release --test corner_props
+cargo test -p ryukei --release --test tolerant_blends
+cargo test -p ryukei --release --test pipe_props
+cargo test -p ryukei --release --test chamfers
+cargo test -p ryukei --release --test snug_fits
