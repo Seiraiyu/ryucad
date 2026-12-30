@@ -12316,7 +12316,12 @@ mod tests {
             assert!(of(sep, &[(0, 1), (2, 3)]).is_empty(), "{sep}");
             assert!(of(sep, &[(2, 3), (0, 1)]).is_empty(), "{sep}");
             // Meeting on one layer, one inside the other, and the same.
-            for spans in [[(0, 1), (1, 3)], [(1, 2), (0, 3)], [(0, 3), (0, 3)]] {
+            for spans in [
+                [(0, 1), (1, 3)],
+                [(1, 2), (2, 3)],
+                [(1, 2), (0, 3)],
+                [(0, 3), (0, 3)],
+            ] {
                 let f = of(sep, &spans);
                 assert_eq!(codes(&f), [Code::DrcHoleSpacing], "{sep} {spans:?}");
             }
