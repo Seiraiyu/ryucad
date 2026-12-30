@@ -1,0 +1,96 @@
+name: scratch ryumfg 1b full
+on:
+  push:
+    branches: [scratch/ryumfg-1b-full]
+defaults:
+  run:
+    shell: bash -o pipefail {0}
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - if: always()
+        run: |
+          cargo fmt --all --check
+      - if: always()
+        run: |
+          cargo clippy --workspace --all-targets -- -D warnings 2>&1 | tail -200
+      - if: always()
+        run: |
+          cargo test -p ryu-doc 2>&1 | grep -vE '^test .* (ok|ignored)$|Compiling' | cut -c1-2500 | tail -300
+  small:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - if: always()
+        run: |
+          cargo test  -p ryumfg -p ryucad-doc --no-fail-fast 2>&1 | grep -vE '^test .* (ok|ignored)$|Compiling' | cut -c1-2500 | tail -300
+      - if: always()
+        run: |
+          cargo test --release -p ryumfg -p ryucad-doc --no-fail-fast 2>&1 | grep -vE '^test .* (ok|ignored)$|Compiling' | cut -c1-2500 | tail -300
+  ryukei-debug:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - if: always()
+        run: |
+          cargo test -p ryukei --no-fail-fast 2>&1 | grep -vE '^test .* (ok|ignored)$|Compiling' | cut -c1-2500 | tail -300
+  ryukei-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - if: always()
+        run: |
+          cargo test -p ryukei --release --no-fail-fast 2>&1 | grep -vE '^test .* (ok|ignored)$|Compiling' | cut -c1-2500 | tail -300
+  ryucad-debug:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - if: always()
+        run: |
+          cargo test -p ryucad --no-fail-fast 2>&1 | grep -vE '^test .* (ok|ignored)$|Compiling' | cut -c1-2500 | tail -300
+  ryucad-release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - if: always()
+        run: |
+          cargo test -p ryucad --release --no-fail-fast 2>&1 | grep -vE '^test .* (ok|ignored)$|Compiling' | cut -c1-2500 | tail -300
+  golden:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - if: always()
+        run: |
+          UPDATE_GOLDEN=1 cargo test -p ryucad --release --test determinism 2>&1 | grep -vE '^test .* (ok|ignored)$|Compiling' | cut -c1-2500 | tail -300
+      - if: always()
+        run: |
+          git diff crates/ryucad/tests/golden
+      - if: always()
+        run: |
+          RYUCAD_BARS=1 cargo test -p ryucad --release --test mfg_bar -- --nocapture 2>&1 | grep -vE '^test .* (ok|ignored)$|Compiling' | cut -c1-2500 | tail -300
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: golden, path: crates/ryucad/tests/golden/rebuild.txt}
