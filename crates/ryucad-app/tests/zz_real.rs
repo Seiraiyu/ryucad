@@ -228,7 +228,7 @@ fn springs(root: &Path, spec: &str) {
     for i in 0..slow + small {
         let long = i % every == every / 2 && i / every < slow;
         let r = 10.0 + 0.01 * i as f64;
-        if long || i % 2 == 0 {
+        if long || i % 4 == 0 {
             let turns = if long { turns } else { 0.5 };
             let (h, k, w) = (format!("h{i}"), format!("k{i}"), format!("w{i}"));
             ops.push(json!({"method": "feature.add", "params": {"part": "p", "type": "helix",

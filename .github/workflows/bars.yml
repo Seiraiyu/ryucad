@@ -41,7 +41,7 @@ permissions:
 jobs:
   bars:
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 85
+    timeout-minutes: 80
     defaults:
       run:
         shell: bash
@@ -62,6 +62,16 @@ jobs:
             export PATH="$HOME/.cargo/bin:$PATH"
           fi
           rustup toolchain install
+      - name: V0.2, from the pinned corpus
+        if: contains(inputs.args, 'V0.2')
+        run: |
+          if ! command -v unzip >/dev/null; then
+            echo "no unzip: python's instead"; mkdir -p target/zz-bin
+            printf '#!/bin/sh\nset -x\nfor a; do case "$a" in -d) d=1;; -*) ;; *) if [ -n "${d-}" ]; then to=$a; else z=$a; fi;; esac; done\nexec python3 -m zipfile -e "$z" "${to:-.}"\n' > target/zz-bin/unzip
+            chmod +x target/zz-bin/unzip; PATH="$PWD/target/zz-bin:$PATH"
+          fi
+          sh scripts/fetch-corpus.sh | tail -3
+          ls -l "target/corpus/voron/V0.2R1 Master Assembly v63.step"
       - name: Build
         run: |
           lscpu | grep 'Model name'; nproc; uptime; free -g | head -2

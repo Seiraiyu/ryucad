@@ -20,7 +20,7 @@ for word in $ARGS; do
   if [ "$name" != "$last" ]; then
     rm -rf "$ZZ_DIR"; mkdir -p "$ZZ_DIR"
     case "$name" in
-      voron/*) (cd ../.. && sh scripts/fetch-corpus.sh > /dev/null); file="$top/target/corpus/$name" ;;
+      V0.2) file="$top/target/corpus/voron/V0.2R1 Master Assembly v63.step"; [ -f "$file" ] ;;
       *) file=$name ;;
     esac
     t setup ZZ_FILE="$file"; cold; t app; bits
