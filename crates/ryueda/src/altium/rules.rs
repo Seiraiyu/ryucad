@@ -450,7 +450,7 @@ pub fn apply(
                         kind: "",
                         q1: q,
                         q2: None,
-                        set: Some(set),
+                        set: Some(*set),
                     }),
                 }
                 continue;
@@ -1180,7 +1180,7 @@ enum New {
     Mapped,
     Nothing,
     Dropped,
-    Scoped(crate::query::Query, RuleSet),
+    Scoped(crate::query::Query, Box<RuleSet>),
 }
 
 /// A rule of one of [`kinds`]' kinds put where its scope says: the
@@ -1259,7 +1259,7 @@ fn new_kind(
                     }
                 }
             }
-            return New::Scoped(q, kinds::halves(tolerance_nm));
+            return New::Scoped(q, Box::new(kinds::halves(tolerance_nm)));
         }
         _ => {}
     }
@@ -1284,7 +1284,7 @@ fn new_kind(
         merge(&mut b.rules, set);
         return New::Mapped;
     }
-    New::Scoped(q, set)
+    New::Scoped(q, Box::new(set))
 }
 
 /// What `into` doesn't set, from `from`.

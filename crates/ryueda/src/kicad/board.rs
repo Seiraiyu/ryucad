@@ -1092,6 +1092,7 @@ pub fn map(
                     ),
                 )
                 .with("parts", over)
+                .with("constraint", "room")
                 .with("reason", "courtyard_room"),
             );
         }
@@ -1267,6 +1268,7 @@ fn by_query(
                         ),
                     )
                     .with("name", &r.name)
+                    .with("constraint", "track_width")
                     .with("reason", "narrower_tracks")
                     .with("kicad_nm", kicad)
                     .with("taken_nm", taken)
@@ -1414,6 +1416,7 @@ fn narrower_tracks(
                     "class {class}'s track width of {kicad} nm is the router's: track {uuid} is {width} nm, so its rule is {taken} nm"
                 ),
             )
+            .with("constraint", "track_width")
             .with("reason", "narrower_tracks")
             .with("class", class)
             .with("kicad_nm", kicad)

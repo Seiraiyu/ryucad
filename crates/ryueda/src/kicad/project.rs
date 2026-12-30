@@ -174,7 +174,8 @@ pub fn apply(pf: &ProjectFile, design: &mut model::Design, notes: &mut Vec<Note>
                     pat,
                     "a regular expression pattern: ryueda matches wildcards only",
                 )
-                .with("condition", pat),
+                .with("condition", pat)
+                .with("reason", "scope"),
             );
         }
     }

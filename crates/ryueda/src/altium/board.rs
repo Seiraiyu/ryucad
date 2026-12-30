@@ -2701,7 +2701,8 @@ pub fn map(
                     b.preset.annular_ring_min_nm
                 ),
             )
-            .with("constraint", "pad ring"),
+            .with("constraint", "pad ring")
+            .with("reason", "not_in_source"),
         );
         b.preset.annular_ring_min_nm = ring;
     }

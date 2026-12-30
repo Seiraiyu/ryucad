@@ -413,6 +413,7 @@ fn plan_boards(
                     id,
                     "a rule naming a net, class or room the design doesn't have: left out",
                 )
+                .with("constraint", "scope")
                 .with("reason", "no_net"),
             );
         }
@@ -1750,7 +1751,7 @@ pub(crate) mod tests {
         let room = derived("demo", "room", "Analog").to_string();
         assert_eq!(
             b.rooms.keys().map(|r| r.to_string()).collect::<Vec<_>>(),
-            [room.clone()]
+            std::slice::from_ref(&room)
         );
         let scoped = &rules.scoped.values().next().unwrap().scope;
         assert!(

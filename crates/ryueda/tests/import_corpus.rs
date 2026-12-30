@@ -114,18 +114,13 @@ fn block_of(name: &str, import: &Value, check: (i64, i64)) -> String {
     // later change starts to drop shows here by name of kind.
     let mut dropped: BTreeMap<String, usize> = BTreeMap::new();
     for n in dropped_rules(import) {
-        let said = |k: &[&str]| {
-            k.iter()
-                .find_map(|k| n["details"][*k].as_str())
-                .unwrap_or("-")
-                .replace(' ', "_")
-        };
+        // A whole rule left out may name neither kind nor constraint; why
+        // is always said.
+        let said = |k: &str| n["details"][k].as_str().map(|v| v.replace(' ', "_"));
+        let what = said("kind").or_else(|| said("constraint"));
+        let why = said("reason").unwrap_or_else(|| panic!("{name}: left out with no reason: {n}"));
         *dropped
-            .entry(format!(
-                "{}:{}",
-                said(&["kind", "constraint"]),
-                said(&["reason"])
-            ))
+            .entry(format!("{}:{why}", what.as_deref().unwrap_or("rule")))
             .or_default() += 1;
     }
     let line = |m: Vec<String>| m.join(" ");
@@ -220,8 +215,8 @@ fn pinned_projects_import_check_and_update_clean() {
     let path = here().join("tests/import/manifest.txt");
     let head = "# ryueda's import corpus (tests/import_corpus.rs): a block per pinned\n\
                 # project, written by `UPDATE_MANIFEST=1`: the files the import wrote\n\
-                # by kind, its notes by code, its dropped\n\
-                # rules by kind and reason, and its board's DRC counts.\n\n";
+                # by kind, its notes by code, the rules it left out by kind\n\
+                # and reason, and its board's DRC counts.\n\n";
     if std::env::var_os("UPDATE_MANIFEST").is_some() {
         std::fs::write(&path, format!("{head}{got}")).unwrap();
     } else {
@@ -445,8 +440,8 @@ fn pinned_altium_projects_import_check_and_update_clean() {
     let head = "# ryueda's Altium project corpus (tests/import_corpus.rs,\n\
                 # pinned_altium_projects_import_check_and_update_clean): a block per\n\
                 # set, written by `UPDATE_MANIFEST=1`: the files the import wrote by\n\
-                # kind, its notes by code, its dropped\n\
-                # rules by kind and reason, and its board's DRC counts.\n\n";
+                # kind, its notes by code, the rules it left out by kind\n\
+                # and reason, and its board's DRC counts.\n\n";
     if std::env::var_os("UPDATE_MANIFEST").is_some() {
         std::fs::write(&path, format!("{head}{got}")).unwrap();
     } else {
@@ -1154,8 +1149,8 @@ fn pinned_ipc2581_boards_import_check_and_update_clean() {
     let head = "# ryueda's IPC-2581 corpus (tests/import_corpus.rs,\n\
                 # pinned_ipc2581_boards_import_check_and_update_clean): a block per\n\
                 # set, written by `UPDATE_MANIFEST=1`: the files the import wrote by\n\
-                # kind, its notes by code, its dropped\n\
-                # rules by kind and reason, and its board's DRC counts.\n\n";
+                # kind, its notes by code, the rules it left out by kind\n\
+                # and reason, and its board's DRC counts.\n\n";
     if only.is_none() {
         if std::env::var_os("UPDATE_MANIFEST").is_some() {
             std::fs::write(&path, format!("{head}{got}")).unwrap();

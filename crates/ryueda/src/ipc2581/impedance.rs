@@ -216,6 +216,8 @@ pub fn apply(
                 b.preset.name
             ),
         )
+        .with("constraint", "every other")
+        .with("reason", "not_in_source")
         .with("impedance_nets", set),
     );
     let mut said = BTreeSet::new();
