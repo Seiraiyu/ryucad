@@ -1054,11 +1054,18 @@ pub fn map(
         defaults.via_in_pad = Some(crate::board::rules::ViaInPad::Filled);
     }
     grown_vias(&custom, &mut defaults, &mut classes, src, notes);
+    // A custom rule's least is what KiCad's DRC asks, over the project's.
+    let floor = |class: Option<&str>| {
+        class
+            .and_then(|c| custom.class_track_min.get(c).copied())
+            .or(custom.track_min)
+            .or_else(|| rules::min_track_width(ctx.pf))
+            .unwrap_or(0)
+    };
     narrower_tracks(
         design,
         &drawn,
-        ctx.pf,
-        &custom,
+        floor,
         &mut defaults,
         &mut classes,
         src,
@@ -1458,28 +1465,19 @@ fn class_of(design: &model::Design) -> BTreeMap<&str, &str> {
 /// ryueda's `track_width_nm` is both the least width and the width a new
 /// track takes, where KiCad's class width is only the router's. A rule set
 /// keeps KiCad's width where no track on its nets is narrower; else it
-/// takes the narrowest such track's width, never below KiCad's
-/// `min_track_width` or a custom rule's least, noted `import_rule_dropped` (`narrower_tracks`).
+/// takes the narrowest such track's width, never below the class's `floor`,
+/// noted `import_rule_dropped` (`narrower_tracks`).
 /// Nets of a class with no width of its own are the defaults'.
 fn narrower_tracks(
     design: &model::Design,
     drawn: &[Drawn],
-    pf: Option<&super::project::ProjectFile>,
-    custom: &dru::Applied,
+    floor: impl Fn(Option<&str>) -> i64,
     defaults: &mut crate::board::rules::RuleSet,
     classes: &mut BTreeMap<String, crate::board::rules::RuleSet>,
     src: &str,
     notes: &mut Vec<Note>,
 ) {
     let class_of = class_of(design);
-    // A custom rule's least is what KiCad's DRC asks, over the project's.
-    let floor = |class: Option<&str>| {
-        class
-            .and_then(|c| custom.class_track_min.get(c).copied())
-            .or(custom.track_min)
-            .or_else(|| rules::min_track_width(pf))
-            .unwrap_or(0)
-    };
     // The narrowest track per rule set: None is the defaults'.
     let mut least: BTreeMap<Option<&str>, (i64, &str)> = BTreeMap::new();
     for Drawn {
