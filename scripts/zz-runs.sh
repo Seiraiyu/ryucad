@@ -8,7 +8,7 @@ cd crates/ryucad-app
 t() {
   mode=$1; shift
   env "$@" ZZ_MODE="$mode" "$ZZ_BIN" --ignored --nocapture --exact zz_real > "$top/target/zz-out.txt" 2>&1 || { tail -c 6000 "$top/target/zz-out.txt"; exit 1; }
-  grep -E '^(RESULT|SETUP|LEVELS)' "$top/target/zz-out.txt" | sed "s/^/$name $* | /"
+  grep -E '^(RESULT|SETUP|LEVELS)' "$top/target/zz-out.txt" | awk -v p="$name ${*##*/} | " '{print p $0}'
 }
 cold() { rm -rf "$ZZ_DIR/cache/v1/meshes"; : > "$ZZ_MADE"; }
 bits() { echo "$name BITS $(cd "$ZZ_DIR/cache/v1/meshes"; find . -type f | sort | xargs sha256sum | sha256sum | cut -c1-16) $(find "$ZZ_DIR/cache/v1/meshes" -type f | wc -l)"; }
