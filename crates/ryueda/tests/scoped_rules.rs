@@ -1050,9 +1050,12 @@ fn field(key: &str) -> Option<&'static str> {
 /// a board's rules, and what it then finds (ryueda 16.J).
 fn seeds() -> Vec<(&'static str, Value, Code)> {
     let d = |v: Value| json!({ "defaults": v });
-    let c = |v: Value| json!({"classes": {"power": v}});
     vec![
-        ("clearance", d(json!({"clearance_nm": MM})), Code::DrcClearance),
+        (
+            "clearance",
+            d(json!({"clearance_nm": MM})),
+            Code::DrcClearance,
+        ),
         (
             "mask.expansion",
             d(json!({"mask": {"expansion_nm": MM / 2}})),
@@ -1072,56 +1075,6 @@ fn seeds() -> Vec<(&'static str, Value, Code)> {
             "courtyard_clearance",
             d(json!({"courtyard_clearance_nm": 3 * MM})),
             Code::DrcCourtyardOverlap,
-        ),
-        (
-            "length.max",
-            c(json!({"length": {"max_nm": 1000}})),
-            Code::DrcLength,
-        ),
-        (
-            "length.min",
-            c(json!({"length": {"min_nm": 900 * MM}})),
-            Code::DrcLength,
-        ),
-        (
-            "length.match",
-            c(json!({"length": {"match_nm": 1}})),
-            Code::DrcLength,
-        ),
-        (
-            "length.delay_max",
-            c(json!({"length": {"delay_max_ps": 1}})),
-            Code::DrcDelay,
-        ),
-        (
-            "length.delay_min",
-            c(json!({"length": {"delay_min_ps": 900_000}})),
-            Code::DrcDelay,
-        ),
-        (
-            "layer.track_width",
-            d(json!({"layers": {"top": {"track_width_nm": 3 * MM}}})),
-            Code::DrcTrackWidth,
-        ),
-        (
-            "layer.pair.width",
-            d(json!({"layers": {"top": {"pair": {"width_nm": 3 * MM}}}})),
-            Code::DrcTrackWidth,
-        ),
-        (
-            "layer.pair.gap",
-            d(json!({"layers": {"top": {"pair": {"gap_nm": MM / 20}}}})),
-            Code::DrcPairGap,
-        ),
-        (
-            "pair.width",
-            d(json!({"pair": {"width_nm": 3 * MM}})),
-            Code::DrcTrackWidth,
-        ),
-        (
-            "pair.gap",
-            d(json!({"pair": {"gap_nm": MM / 20}})),
-            Code::DrcPairGap,
         ),
         (
             "pair.skew_max",
@@ -1202,6 +1155,71 @@ const SEEDED_BY: &[(&str, &str, &str)] = &[
         "keepout_height",
         "tests/cli.rs",
         "a_height_keepout_judges_parts_by_their_footprints_height",
+    ),
+    (
+        "channel.overshoot_max",
+        "src/si/run.rs",
+        "each_limit_is_its_finding_at_its_edge",
+    ),
+    (
+        "channel.undershoot_max",
+        "src/si/run.rs",
+        "each_limit_is_its_finding_at_its_edge",
+    ),
+    (
+        "channel.top_min",
+        "src/si/run.rs",
+        "each_limit_is_its_finding_at_its_edge",
+    ),
+    (
+        "channel.base_max",
+        "src/si/run.rs",
+        "each_limit_is_its_finding_at_its_edge",
+    ),
+    (
+        "channel.flight_max",
+        "src/si/run.rs",
+        "each_limit_is_its_finding_at_its_edge",
+    ),
+    (
+        "channel.slope_min",
+        "src/si/run.rs",
+        "each_limit_is_its_finding_at_its_edge",
+    ),
+    (
+        "length.max",
+        "src/board/length.rs",
+        "under_min_and_over_max",
+    ),
+    (
+        "length.min",
+        "src/board/length.rs",
+        "under_min_and_over_max",
+    ),
+    (
+        "length.match",
+        "src/board/length.rs",
+        "a_class_matched_to_a_millimetre",
+    ),
+    (
+        "length.delay_max",
+        "src/board/length.rs",
+        "a_net_over_its_delay_is_drc_delay",
+    ),
+    (
+        "length.delay_min",
+        "src/board/length.rs",
+        "a_net_over_its_delay_is_drc_delay",
+    ),
+    (
+        "pair.gap",
+        "src/board/pairs.rs",
+        "a_gap_off_its_rule_by_more_than_the_grid_is_a_finding",
+    ),
+    (
+        "layer.pair.gap",
+        "src/board/pairs.rs",
+        "a_layers_own_gap_is_judged_on_that_layer",
     ),
 ];
 

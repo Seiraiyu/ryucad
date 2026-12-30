@@ -123,7 +123,8 @@ ryueda board rules add main rails --scope '{"net":"rail:gnd"}' --priority 30 tes
 ryueda board rules set main 'testpoint_pads={"kind":"via"}'
 ```
 
-- **`rules kinds`.** Every rule kind with its unit, scopes, DRC codes and its Altium, Allegro and KiCad names; `--only altium` for one tool's rule types, each covered or not applicable.
+- **`rules kinds`.** Every rule kind with its unit, scopes, DRC codes and its Altium, Allegro and KiCad names; `--only altium` for one tool's rule types, each covered, not applicable, or not covered yet with its issue.
+- **An imported board's rules** are the source's, at its scopes (`altium-…`, `kicad-…` in `rules show`). The import's answer names each rule it left out (`import_rule_dropped`, with a `reason`), and `checks_off` lists the checks the source had turned off, which `board drc` then doesn't run. Read both before trusting a clean DRC.
 
 ## Net classes and impedance
 

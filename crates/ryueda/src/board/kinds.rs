@@ -1,12 +1,19 @@
 //! The rule catalogue (design 1360, ryueda 16.A; #1577): every rule kind
 //! a board's rules hold, with its unit, scopes, the DRC codes that judge
 //! it and its Altium, Allegro and KiCad names; and Altium's and Allegro's
-//! rule types, each covered or not applicable with a reason. The rows are
-//! #1577's two tables (the owner's, ryueda 0.3.1), Altium's checked
-//! (ryueda 16.J) against its documentation's "PCB Design Rule Types" and
-//! its "Electrical", "Testpoint", "Manufacturing" and "High Speed" pages,
-//! as updated in October and November 2026: 65 types, the edges of the
-//! signal integrity rules counted apart there.
+//! rule types, each covered, not applicable with a reason, or not covered
+//! yet with its issue's number. The rows are #1577's two tables (the
+//! owner's, ryueda 0.3.1), then checked (ryueda 16.J):
+//!
+//! - Altium's against the index of its documentation,
+//!   altium.com/documentation/altium-designer/pcb/design-rule-types (2026-10-13,
+//!   65 types), and its Electrical (2026-11-26), Routing and Testpoint
+//!   (2026-10-13), Manufacturing (2026-10-19) and High Speed (2026-10-25)
+//!   pages. The other categories were read from the index alone.
+//! - Allegro's electrical rows against FlowCAD's application note
+//!   "Electrical Constraining, Setup & Basics", V2.0 (2021-08-09).
+//!   Cadence's own reference wasn't reachable, so the other Allegro rows
+//!   were checked against nothing but #1577's table.
 
 use serde::Serialize;
 
@@ -493,13 +500,14 @@ pub const CATALOGUE: &[Kind] = &[
         &["Differential pair primary gap"],
         &["diff_pair_gap"],
     ),
+    // The router's and the track commands'; no DRC rule judges it (#2385).
     k(
         "pair.width",
         "Pair width",
         "length",
         Single,
-        &["drc_track_width"],
-        Whole,
+        &[],
+        Not,
         &["Differential Pairs Routing"],
         &["Line width"],
         &["track_width"],
@@ -669,13 +677,14 @@ pub const CATALOGUE: &[Kind] = &[
         &["Impedance"],
         &[],
     ),
+    // The router's and the track commands'; no DRC rule judges it (#2385).
     k(
         "layer.track_width",
         "A class's width on a layer",
         "length",
         Class,
-        &["drc_track_width"],
-        PerObject,
+        &[],
+        Not,
         &["Width (layer)"],
         &["Line width by layer"],
         &["track_width"],
@@ -691,13 +700,14 @@ pub const CATALOGUE: &[Kind] = &[
         &[],
         &["diff_pair_gap"],
     ),
+    // The router's and the track commands'; no DRC rule judges it (#2385).
     k(
         "layer.pair.width",
         "A class's pair width on a layer",
         "length",
         Class,
-        &["drc_track_width"],
-        PerObject,
+        &[],
+        Not,
         &["Differential Pairs Routing"],
         &[],
         &["track_width"],
@@ -1203,6 +1213,8 @@ pub const CATALOGUE: &[Kind] = &[
 pub enum Status {
     Covered(&'static [&'static str]),
     NotApplicable(&'static str),
+    /// Not checked yet: the open issue that asks for it.
+    NotYet(u32),
 }
 
 /// Altium Designer's PCB rule types (#1577's table): name, category, status.
@@ -1239,11 +1251,7 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
         "Electrical",
         Status::Covered(&["creepage"]),
     ),
-    (
-        "Width",
-        "Routing",
-        Status::Covered(&["track_width", "layer.track_width"]),
-    ),
+    ("Width", "Routing", Status::Covered(&["track_width"])),
     (
         "Routing Topology",
         "Routing",
@@ -1275,13 +1283,21 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
     (
         "Differential Pairs Routing",
         "Routing",
-        Status::Covered(&["pair.gap", "pair.width", "pair.uncoupled_max"]),
+        Status::Covered(&["pair.gap", "pair.uncoupled_max"]),
     ),
     ("SMD To Corner", "SMT", Status::Covered(&["smd_to_corner"])),
     (
         "SMD To Plane",
         "SMT",
         Status::Covered(&["smd_to_plane_max"]),
+    ),
+    // Three of Altium's index that #1577's table lacks (ryueda 16.J).
+    ("Routing Neck-Down", "Routing", Status::NotYet(2382)),
+    ("Z-Axis Clearance", "Electrical", Status::NotYet(2383)),
+    (
+        "Wire Bonding",
+        "Routing",
+        Status::NotApplicable("a ryueda board holds no bond wires"),
     ),
     ("SMD Neck-Down", "SMT", Status::Covered(&["smd_neck"])),
     ("SMD Entry", "SMT", Status::Covered(&["smd_entry"])),
@@ -1499,7 +1515,8 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
         "Physical",
         Status::Covered(&["track_width"]),
     ),
-    ("Neck width/length", "Physical", Status::Covered(&["neck"])),
+    // `neck` is the router's; no DRC rule judges it (#2382).
+    ("Neck width/length", "Physical", Status::NotYet(2382)),
     (
         "Vias list per class",
         "Physical",
@@ -1576,6 +1593,11 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
         "Max via count",
         "Electrical",
         Status::Covered(&["vias_max"]),
+    ),
+    (
+        "Same via count across nets",
+        "Electrical",
+        Status::NotYet(2384),
     ),
     (
         "Impedance",
@@ -1753,6 +1775,9 @@ pub fn json(only: Option<&str>) -> serde_json::Value {
         }
         Status::NotApplicable(why) => {
             json!({"rule": name, "category": cat, "status": "not_applicable", "reason": why})
+        }
+        Status::NotYet(issue) => {
+            json!({"rule": name, "category": cat, "status": "not_covered_yet", "issue": issue})
         }
     };
     let kinds: Vec<&Kind> = CATALOGUE
@@ -1978,15 +2003,16 @@ mod tests {
                     }
                 }
                 Status::NotApplicable(why) => assert!(!why.is_empty(), "{name}"),
+                Status::NotYet(issue) => assert!(*issue > 0, "{name} names no issue"),
             }
         }
         assert!(ALTIUM.len() >= 50 && ALLEGRO.len() >= 30, "#1577's tables");
         // Altium's documentation's index (2026-10-13), each type its row's
         // but for its spelling, and an edge's its rule's.
         const INDEX: &str = "Clearance; Creepage Distance; Modified Polygon; Short-Circuit; \
-            Un-Connected Pin; Un-Routed Net; Differential Pairs Routing; Fanout Control; \
-            Routing Corners; Routing Layers; Routing Priority; Routing Topology; \
-            Routing Via Style; Width; SMD Entry; SMD Neck-Down; SMD To Corner; SMD To Plane; \
+            Un-Connected Pin; Un-Routed Net; Z-Axis Clearance; Differential Pairs Routing; Fanout Control; \
+            Routing Corners; Routing Layers; Routing Neck-Down; Routing Priority; Routing Topology; \
+            Routing Via Style; Width; Wire Bonding; SMD Entry; SMD Neck-Down; SMD To Corner; SMD To Plane; \
             Paste Mask Expansion; Solder Mask Expansion; Polygon Connect Style; \
             Power Plane Clearance; Power Plane Connect Style; Fabrication Testpoint Style; \
             Fabrication Testpoint Usage; Assembly Testpoint Style; Assembly Testpoint Usage; \
