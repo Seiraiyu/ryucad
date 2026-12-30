@@ -6120,6 +6120,15 @@ fn view_panels_reaches_its_last_tile_unscrolled() {
             "at {ppp} pixels a point, View > Panels cut Assumptions off: its row {row:?}, the window {:?}",
             h.ctx.content_rect()
         );
+        // Saved before the next window puts the default tiles back, or a
+        // late save would open it with Assumptions already there.
+        let saved = || p.ok(&["config", "get", "ui.layout"])["value"].to_string();
+        let t = Instant::now();
+        while !saved().contains("assumptions") {
+            h.step();
+            assert!(t.elapsed() < Duration::from_secs(30), "never saved");
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 }
 
