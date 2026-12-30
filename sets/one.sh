@@ -1,5 +1,7 @@
 S=/tmp/s2344; T=$1; shift; k=$1; shift; o=$S/out; t0=$(date +%s)
 case $k in
+sw) PART=$2 PARTS=12 $S/$1_swallow --nocapture 2>&1 | grep -o "RVC.*\|panicked.*" > $o/sw-$1-$2;;
+mt) PART=$2 PARTS=36 N=90000 $S/$1_mt --nocapture 2>&1 | grep -o "MT[0-9].*\|panicked.*" > $o/mt-$1-$2;;
 meet) PART=$2/18 $S/$1_meet --nocapture > $o/$1mt-$2.log 2>&1;;
 hash) SET=$1 PART=$3/6 $S/$2_hash --nocapture > $o/hs-$1-$2-$3.log 2>&1;;
 tiny) PART=$2 N=18000 $S/$1_tiny --nocapture 2>&1 | grep -o "T[0-9].*\|panicked.*" > $o/ty-$1-$2.log;;

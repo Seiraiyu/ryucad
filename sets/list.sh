@@ -1,3 +1,5 @@
+for p in $(seq 0 35); do for v in $V O; do echo mt $v $p; done; done
+for p in 0 1 2 3 4 5 6 7 8 9 10 11; do for v in $V; do echo sw $v $p; done; done
 # every line: kind and its arguments, one process each
 for v in $V; do
 for p in $(seq 0 34); do echo round $p nr $v; done; for p in $(seq 0 17); do echo corner $p cc $v; echo win $p nw $v; done
