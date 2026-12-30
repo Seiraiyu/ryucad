@@ -38,8 +38,28 @@ pub(crate) struct Unsettled;
 /// where there are none. `Err` past [`MAX_PAIRS`] pairs, where nothing is
 /// said. `closed`: the ends of `range` are one point. Ends apart by more
 /// than the resolution but within `reach`, as a tolerant edge's between
-/// two vertices may be, are where it nearly closes: it is taken as closed.
+/// two vertices may be, are where it nearly closes: what is found there is
+/// asked again of the curve taken as closed, which can only clear it.
 pub(crate) fn meets_itself(
+    curve: &Curve,
+    range: [f64; 2],
+    closed: bool,
+    reach: f64,
+) -> Result<Option<[f64; 2]>, Unsettled> {
+    let found = search(curve, range, closed, reach);
+    if closed || found == Ok(None) {
+        return found;
+    }
+    let ends = curve.point(range[0]).distance(curve.point(range[1]));
+    if crate::tol::LINEAR_RESOLUTION < ends && ends <= reach {
+        search(curve, range, true, reach)
+    } else {
+        found
+    }
+}
+
+/// [`meets_itself`], the curve closing only where `closed` says so.
+fn search(
     curve: &Curve,
     range: [f64; 2],
     closed: bool,
@@ -48,8 +68,6 @@ pub(crate) fn meets_itself(
     let Curve::Nurbs(n) = curve else {
         return Ok(None);
     };
-    let ends = curve.point(range[0]).distance(curve.point(range[1]));
-    let closed = closed || (crate::tol::LINEAR_RESOLUTION < ends && ends <= reach);
     // A closed curve's interval may run past its domain, into the next
     // period.
     let shifts: &[f64] = if curve.period().is_some() {
