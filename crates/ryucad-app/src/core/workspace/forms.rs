@@ -48,17 +48,17 @@ impl Workspace {
         self.forms.dimension_for = None;
         self.forms.form_for.clone_from(&feature);
         if let Some((part, id)) = feature {
-            self.read_form(part, id, None);
+            self.read_form(part, id, false);
         }
     }
 
-    pub(super) fn read_form(&mut self, part: String, id: String, before: Option<Box<Form>>) {
+    pub(super) fn read_form(&mut self, part: String, id: String, conflicted: bool) {
         let req = Request::FeatureShow {
             part: part.clone(),
             id: id.clone(),
             rev: self.form_rev(),
         };
-        self.send(req, Route::Forms(forms::Asked::Form(part, id, before)));
+        self.send(req, Route::Forms(forms::Asked::Form(part, id, conflicted)));
     }
 
     /// Opens the form for a sketch's dimension (or closes it, with
@@ -69,7 +69,7 @@ impl Workspace {
         if let Some((part, sketch, constraint)) = dimension {
             self.forms.form = None;
             self.forms.form_for = None;
-            self.read_dimension(part, sketch, constraint, None);
+            self.read_dimension(part, sketch, constraint, false);
         }
     }
 
@@ -78,7 +78,7 @@ impl Workspace {
         part: String,
         sketch: String,
         constraint: String,
-        before: Option<Box<DimForm>>,
+        conflicted: bool,
     ) {
         let req = Request::SketchGet {
             part: part.clone(),
@@ -88,7 +88,7 @@ impl Workspace {
         };
         self.send(
             req,
-            Route::Forms(forms::Asked::Dim(part, sketch, constraint, before)),
+            Route::Forms(forms::Asked::Dim(part, sketch, constraint, conflicted)),
         );
     }
 
@@ -158,13 +158,14 @@ impl Workspace {
 /// "Typed handles"): `Workspace::answer` routes its answer here.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Asked {
-    /// A feature read for the form: its part and ID; after a conflict,
-    /// with the form as it was when the save failed.
-    Form(String, String, Option<Box<Form>>),
+    /// A feature read for the form: its part and ID, and whether a save
+    /// of the form conflicted. Laid over the form as it is when the answer
+    /// comes, so what was typed meanwhile stays.
+    Form(String, String, bool),
     Save,
     /// A sketch read for a dimension's form: its part, sketch and
-    /// constraint; after a conflict, with the form as it was.
-    Dim(String, String, String, Option<Box<DimForm>>),
+    /// constraint, and whether a save of the form conflicted.
+    Dim(String, String, String, bool),
     DimSave,
     /// A foreign instance's form's labels (`deps.parts`), for this
     /// assembly and instance.
@@ -203,20 +204,30 @@ impl Forms {
                 }
                 Err(e) => fx.fail(e),
             },
-            (Asked::Form(part, id, before), Ok(a)) => {
+            (Asked::Form(part, id, conflicted), Ok(a)) => {
                 // Only the form last asked for opens (a dimension may have
                 // been chosen since); a reload after a conflict only if
                 // that form is still open.
-                let asked = self.form_for.as_ref() == Some(&(part.clone(), id));
-                let wanted = asked
-                    && match (&before, &self.form) {
-                        (Some(b), Some(f)) => b.feature == f.feature && b.part == f.part,
-                        (None, _) => true,
-                        (Some(_), None) => false,
-                    };
-                if wanted {
-                    let mut form = match before {
-                        Some(b) => b.reloaded(&a.result),
+                let asked = self.form_for.as_ref() == Some(&(part.clone(), id.clone()));
+                let open = self
+                    .form
+                    .as_ref()
+                    .filter(|f| f.part == part && f.feature == id);
+                if asked && (open.is_some() || !conflicted) {
+                    let mut again = false;
+                    let mut form = match open {
+                        Some(now) => {
+                            let mut form = now.reloaded(&a.result);
+                            if conflicted && form.dirty() && form.changed.is_empty() {
+                                // Only something beside the feature changed:
+                                // saved again, at the revision just read.
+                                again = form.revision != now.revision && now.reads_as(&form);
+                                if !again {
+                                    form.error = Some(crate::core::edit::not_saved(&id));
+                                }
+                            }
+                            form
+                        }
                         None => Form::from_show_in(&part, &a.result, model.unit()),
                     };
                     if let Some(p) = model.parts.get(&part) {
@@ -253,6 +264,20 @@ impl Forms {
                         );
                     }
                     self.form = Some(form);
+                    if again {
+                        fx.then(Then::SaveForm);
+                    }
+                }
+            }
+            // The feature may be gone: what was typed for it stays.
+            (Asked::Form(part, id, true), Err(e)) => {
+                if let Some(f) = self
+                    .form
+                    .as_mut()
+                    .filter(|f| f.part == part && f.feature == id)
+                {
+                    f.saving = false;
+                    f.error = Some(e);
                 }
             }
             (Asked::FormLabels(part, id), Ok(a)) => {
@@ -270,36 +295,65 @@ impl Forms {
             }
             // Not fetched: the label stays as read; the Dependencies tab says why.
             (Asked::FormLabels(..), Err(_)) => {}
-            (Asked::Dim(part, sketch, constraint, before), Ok(a)) => {
+            (Asked::Dim(part, sketch, constraint, conflicted), Ok(a)) => {
                 // Only the dimension last asked for opens, as for features.
                 let key = (part.clone(), sketch.clone(), constraint.clone());
-                let wanted = self.dimension_for.as_ref() == Some(&key)
-                    && match (&before, &self.dimension) {
-                        (Some(_), Some(_)) | (None, _) => true,
-                        (Some(_), None) => false,
-                    };
-                if wanted {
-                    self.dimension = match before {
-                        Some(b) => b.reloaded(&a.result),
-                        None => DimForm::from_get(&part, &sketch, &constraint, &a.result),
-                    };
+                if self.dimension_for.as_ref() != Some(&key) {
+                    return;
+                }
+                let Some(now) = &mut self.dimension else {
+                    if !conflicted {
+                        self.dimension = DimForm::from_get(&part, &sketch, &constraint, &a.result);
+                    }
+                    return;
+                };
+                let Some(mut f) = now.reloaded(&a.result) else {
+                    // The dimension is gone: what was typed for it stays.
+                    if now.dirty() {
+                        now.saving = false;
+                        now.error = Some(Error::new(
+                            Code::NotFound,
+                            format!("{constraint} is gone from {sketch}, so nothing was saved"),
+                        ));
+                    } else {
+                        self.dimension = None;
+                    }
+                    return;
+                };
+                if conflicted && f.dirty() && f.changed.is_none() {
+                    if f.revision != now.revision {
+                        fx.then(Then::SaveDimension);
+                    } else {
+                        f.error = Some(crate::core::edit::not_saved(&constraint));
+                    }
+                }
+                self.dimension = Some(f);
+            }
+            (Asked::Dim(part, sketch, constraint, true), Err(e)) => {
+                if let Some(f) = self.dimension.as_mut().filter(|f| {
+                    (&f.part, &f.sketch, &f.constraint) == (&part, &sketch, &constraint)
+                }) {
+                    f.saving = false;
+                    f.error = Some(e);
                 }
             }
             (Asked::DimSave, Ok(_)) => {
                 // Read it back as the files now have it.
-                if let Some(f) = &self.dimension {
+                if let Some(f) = &mut self.dimension {
+                    f.value.read = f.value.text.trim().to_owned();
                     let (p, s, c) = (f.part.clone(), f.sketch.clone(), f.constraint.clone());
-                    fx.then(Then::ReadDimension(p, s, c, None));
+                    fx.then(Then::ReadDimension(p, s, c, false));
                 }
             }
             (Asked::DimSave, Err(e)) => {
                 if let Some(f) = &mut self.dimension {
-                    f.saving = false;
                     if e.code == Code::Conflict {
-                        let before = Box::new(f.clone());
+                        // Read it again; still saving until it is known
+                        // whether what was typed can go.
                         let (p, s, c) = (f.part.clone(), f.sketch.clone(), f.constraint.clone());
-                        fx.then(Then::ReadDimension(p, s, c, Some(before)));
+                        fx.then(Then::ReadDimension(p, s, c, true));
                     } else {
+                        f.saving = false;
                         f.error = Some(e);
                     }
                 }
@@ -318,13 +372,13 @@ impl Forms {
                     fx.fail(e.clone());
                 }
                 if let Some(f) = &mut self.form {
-                    f.saving = false;
                     if e.code == Code::Conflict {
-                        // Read it again and show what changed underneath.
+                        // Read it again; still saving until it is known
+                        // whether what was typed can go.
                         let (part, id) = (f.part.clone(), f.feature.clone());
-                        let before = Box::new(f.clone());
-                        fx.then(Then::ReadForm(part, id, Some(before)));
+                        fx.then(Then::ReadForm(part, id, true));
                     } else {
+                        f.saving = false;
                         f.refuse(e);
                     }
                 }
