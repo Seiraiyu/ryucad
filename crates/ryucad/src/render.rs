@@ -34,6 +34,26 @@ const BAND: usize = 32;
 
 pub type Rgb = [f32; 3];
 
+/// X-ray (design 1838), the window's and `render`'s: a glass face's
+/// opacity, before its rim.
+pub const XRAY_FACE: f32 = 0.16;
+/// Times that: `XRAY_RIM[0]` where the face looks at the eye, and
+/// `XRAY_RIM[1]` more where it turns away, by the square of how far. A
+/// shaft's sides have no edges and would vanish without it.
+pub const XRAY_RIM: [f32; 2] = [0.25, 2.75];
+/// The most that every glass face over a point covers together.
+pub const XRAY_COVER: f32 = 0.45;
+/// How opaque a glass face under the pointer is, looked at straight on:
+/// denser glass, in the hover's colour.
+pub const XRAY_HOVER: f32 = 0.35;
+/// How strong a line behind a glass face is, beside one in front: a dark
+/// line, and a light one.
+pub const XRAY_INSIDE: f32 = 0.28;
+pub const XRAY_INSIDE_LIGHT: f32 = 0.25;
+/// Glass's lines over a dark background, linear; over a light one they
+/// are [`EDGE`].
+pub const XRAY_LINE_LIGHT: Rgb = [0.75, 0.80, 0.85];
+
 pub const BACKGROUND: Rgb = [0.961, 0.965, 0.973];
 pub const SURFACE: Rgb = [0.78, 0.80, 0.84];
 pub const EDGE: Rgb = [0.12, 0.13, 0.15];
@@ -53,6 +73,10 @@ pub const GHOST_ALPHA: f32 = 0.35;
 /// How far a ghost is pushed back, as a fraction of its depth, so a face
 /// it shares with the model shows the model.
 const GHOST_PUSH: f32 = 1e-3;
+/// How far behind the nearest glass a line still lies on it, a fraction of
+/// its depth, as the window draws it. Tighter than an opaque line's slack:
+/// what is just inside a glass wall is inside.
+const GLASS_SLACK: f32 = 1e-3;
 /// Sketch colours by solve state: nothing can move, something can, some
 /// constraint is redundant, some constraint can't hold. They stay apart
 /// for colour-blind eyes too (the app's colour-blindness test).
@@ -85,6 +109,14 @@ pub struct Geometry {
     /// Lines on translucent faces, each with its opacity, blended among
     /// them just in front of the faces they lie on.
     pub translucent_lines: Vec<(Line, f32)>,
+    /// See-through bodies' faces (X-ray): glass, thin where it looks at
+    /// the eye, over everything but the lines below, together covering
+    /// at most [`XRAY_COVER`].
+    pub xray: Vec<Glass>,
+    /// See-through bodies' edges, in [`EDGE`] whatever their colour: one
+    /// behind a glass face at [`XRAY_INSIDE`] of its strength, however
+    /// many cross there.
+    pub xray_lines: Vec<Line>,
     /// Section planes: what lies on the side their normals point to is
     /// cut away from everything above (but labels). At most
     /// [`crate::section::MAX_PLANES`].
@@ -184,6 +216,16 @@ pub struct Triangle {
     pub color: Rgb,
 }
 
+/// A triangle of a see-through body.
+#[derive(Clone, Debug)]
+pub struct Glass {
+    pub triangle: Triangle,
+    /// Its appearance's opacity, 1 for most: glass is that much thinner.
+    pub opacity: f32,
+    /// A sheet's, drawn from both sides.
+    pub sheet: bool,
+}
+
 /// A polyline of positions drawn `width` output pixels wide, dashed if
 /// `dash`.
 #[derive(Clone, Debug)]
@@ -267,6 +309,7 @@ pub fn origin_lines(size: f64) -> (Vec<[f64; 3]>, Vec<OriginLine>) {
 pub struct Tally {
     lines: usize,
     translucent_lines: usize,
+    xray_lines: usize,
     labels: usize,
     bytes: usize,
 }
@@ -293,16 +336,22 @@ impl Geometry {
             .iter()
             .map(|(l, _)| line(l) + size_of::<f32>())
             .sum::<usize>();
+        tally.bytes += self.xray_lines[tally.xray_lines.min(self.xray_lines.len())..]
+            .iter()
+            .map(line)
+            .sum::<usize>();
         tally.bytes += self.labels[tally.labels.min(self.labels.len())..]
             .iter()
             .map(|l| size_of::<Label>() + l.text.len())
             .sum::<usize>();
         tally.lines = self.lines.len();
         tally.translucent_lines = self.translucent_lines.len();
+        tally.xray_lines = self.xray_lines.len();
         tally.labels = self.labels.len();
         self.positions.len() * size_of::<[f64; 3]>()
             + (self.triangles.len() + self.sheets.len() + self.ghosts.len()) * size_of::<Triangle>()
             + self.translucent.len() * size_of::<(Triangle, f32)>()
+            + self.xray.len() * size_of::<Glass>()
             + self
                 .overlay
                 .iter()
@@ -894,6 +943,18 @@ impl View {
         (dot(d, self.right) as f32, -dot(d, self.up) as f32)
     }
 
+    /// How opaque glass is at `p`, its normal `n`: thin where it looks at
+    /// the eye, denser where it turns away.
+    fn glass(&self, p: [f64; 3], n: [f32; 3]) -> f32 {
+        let to = if self.perspective {
+            unit(sub(self.eye, p))
+        } else {
+            self.forward.map(|x| -x)
+        };
+        let away = 1.0 - dot(n.map(f64::from), to).abs().min(1.0) as f32;
+        (XRAY_FACE * (XRAY_RIM[0] + XRAY_RIM[1] * away * away)).min(1.0)
+    }
+
     /// The light: from over the viewer's left shoulder, in model space.
     fn light(&self) -> [f32; 3] {
         let l = unit([0, 1, 2].map(|k| -0.4 * self.right[k] + 0.5 * self.up[k] - self.forward[k]));
@@ -927,13 +988,21 @@ struct Band {
     /// there are no ghosts.
     ghost: Vec<Rgb>,
     ghost_depth: Vec<f32>,
-    /// Where translucent samples stop: the model's depth, brought forward
-    /// by the opaque lines drawn over it. Empty when nothing is
-    /// translucent.
+    /// Where translucent and glass samples stop: the model's depth,
+    /// brought forward by the opaque lines drawn over it. Empty when
+    /// nothing is either.
     stop: Vec<f32>,
     /// Each sample's translucent fragments; empty when nothing is
     /// translucent.
     frags: Vec<Vec<Frag>>,
+    /// The glass over each sample ([`Geometry::xray`]): its faces' colours
+    /// by their opacities, added up; the opacities; and how much shows
+    /// through them all. Empty when nothing is glass, as the next two.
+    glass: Vec<[f32; 5]>,
+    /// The nearest glass at each sample.
+    glass_depth: Vec<f32>,
+    /// How strong glass's strongest line is at each sample.
+    ink: Vec<f32>,
     /// The section planes, as caps are lit by them; `None` with none.
     section: Option<Section>,
     /// Whether each sample is a cap; empty with no section planes.
@@ -1023,6 +1092,9 @@ impl Band {
             ghost_depth: Vec::new(),
             stop: Vec::new(),
             frags: Vec::new(),
+            glass: Vec::new(),
+            glass_depth: Vec::new(),
+            ink: Vec::new(),
             section: None,
             cap: Vec::new(),
         }
@@ -1033,16 +1105,33 @@ impl Band {
         !self.cap.is_empty() && self.cap[i]
     }
 
-    /// Calls `put(band, sample, depth, light, front)` for every sample a
-    /// triangle covers that no section plane cuts away, as `facing` says:
-    /// front-facing ones, back-facing ones (`front` false) where a section
-    /// plane cuts, or back-facing ones only.
+    /// [`Band::fill_with`] of the light at each corner.
     fn fill(
         &mut self,
         s: [Screen; 3],
         shade: [f32; 3],
         facing: Facing,
         mut put: impl FnMut(&mut Band, usize, f32, f32, bool, &[f32; PLANES]),
+    ) {
+        self.fill_with(
+            s,
+            shade.map(|x| [x]),
+            facing,
+            |b, i, z, [light], front, d| put(b, i, z, light, front, d),
+        );
+    }
+
+    /// Calls `put(band, sample, depth, values, front)` for every sample a
+    /// triangle covers that no section plane cuts away, as `facing` says:
+    /// front-facing ones, back-facing ones (`front` false) where a section
+    /// plane cuts, or back-facing ones only. The corners' `values` are
+    /// interpolated between them.
+    fn fill_with<const N: usize>(
+        &mut self,
+        s: [Screen; 3],
+        values: [[f32; N]; 3],
+        facing: Facing,
+        mut put: impl FnMut(&mut Band, usize, f32, [f32; N], bool, &[f32; PLANES]),
     ) {
         // Counterclockwise from outside stays counterclockwise on screen,
         // which with y down has negative area: anything else faces away
@@ -1059,10 +1148,10 @@ impl Band {
             return;
         }
         let front = area < 0.0;
-        let (s, shade, area) = if front {
-            ([s[0], s[2], s[1]], [shade[0], shade[2], shade[1]], -area)
+        let (s, values, area) = if front {
+            ([s[0], s[2], s[1]], [values[0], values[2], values[1]], -area)
         } else {
-            (s, shade, area)
+            (s, values, area)
         };
         let min_y = s.iter().map(|v| v.y).fold(f32::INFINITY, f32::min);
         let max_y = s.iter().map(|v| v.y).fold(f32::NEG_INFINITY, f32::max);
@@ -1102,7 +1191,8 @@ impl Band {
                     }
                 }
                 let i = (y - self.y0) * self.width + x;
-                put(self, i, z, lerp(shade), front, &d);
+                let at = std::array::from_fn(|n| lerp(values.map(|v| v[n])));
+                put(self, i, z, at, front, &d);
             }
         }
     }
@@ -1192,6 +1282,50 @@ impl Band {
         }
     }
 
+    /// A see-through body's triangle, the light and the opacity at each
+    /// corner: added to the glass wherever nothing opaque is in front of
+    /// it.
+    fn glass_triangle(
+        &mut self,
+        s: [Screen; 3],
+        light: [f32; 3],
+        alpha: [f32; 3],
+        facing: Facing,
+        color: Rgb,
+    ) {
+        let values = [0, 1, 2].map(|k| [light[k], alpha[k]]);
+        self.fill_with(s, values, facing, |b, i, z, [light, a], _, _| {
+            if z < b.stop[i] && !b.is_cap(i) {
+                let g = &mut b.glass[i];
+                for k in 0..3 {
+                    g[k] += color[k] * light * a;
+                }
+                g[3] += a;
+                g[4] *= 1.0 - a;
+                b.glass_depth[i] = b.glass_depth[i].min(z);
+            }
+        });
+    }
+
+    /// Lays each sample's glass over it, covering at most [`XRAY_COVER`].
+    fn blend_glass(&mut self) {
+        for (c, g) in self.color.iter_mut().zip(&self.glass) {
+            if g[3] > 0.0 {
+                let most = (1.0 - g[4]).min(XRAY_COVER);
+                *c = mix(*c, [0, 1, 2].map(|k| g[k] / g[3]), most);
+            }
+        }
+    }
+
+    /// Lays each sample's strongest glass line over it.
+    fn blend_ink(&mut self) {
+        for (c, a) in self.color.iter_mut().zip(&self.ink) {
+            if *a > 0.0 {
+                *c = mix(*c, EDGE, *a);
+            }
+        }
+    }
+
     /// Mixes each sample's nearest ghost into it.
     fn blend_ghosts(&mut self) {
         for (i, gz) in self.ghost_depth.iter().enumerate() {
@@ -1203,12 +1337,21 @@ impl Band {
     }
 }
 
+/// How a line is drawn.
+#[derive(Clone, Copy)]
+enum Ink {
+    /// Over what it lies on, in its colour.
+    Solid,
+    /// On a translucent face: fragments of this opacity and order.
+    Faint(f32, u32),
+    /// A see-through body's: into [`Band::ink`].
+    Glass,
+}
+
 impl Band {
     /// A line segment `width` samples wide, drawn where it isn't behind a
     /// surface (with a little slack, so lines on a surface show).
-    /// With `alpha`, the opacity and order of a line on a translucent
-    /// face, it leaves translucent fragments instead.
-    fn segment(&mut self, a: Screen, b: Screen, half: f32, color: Rgb, alpha: Option<(f32, u32)>) {
+    fn segment(&mut self, a: Screen, b: Screen, half: f32, color: Rgb, ink: Ink) {
         let lo_y = (a.y.min(b.y) - half).floor().max(self.y0 as f32) as usize;
         let hi_y = ((a.y.max(b.y) + half)
             .ceil()
@@ -1235,7 +1378,8 @@ impl Band {
                 let iw = (1.0 - t) / a.w + t / b.w;
                 let z = ((1.0 - t) * a.z / a.w + t * b.z / b.w) / iw;
                 let i = (y - self.y0) * self.width + x;
-                if z > self.depth[i] + 4e-3 * z.abs() + 1e-9 {
+                let slack = 4e-3 * z.abs() + 1e-9;
+                if z > self.depth[i] + slack {
                     continue;
                 }
                 if let Some(sec) = &self.section {
@@ -1245,20 +1389,25 @@ impl Band {
                         continue;
                     }
                 }
-                match alpha {
-                    None => {
+                match ink {
+                    Ink::Solid => {
                         self.color[i] = color;
                         if !self.stop.is_empty() {
                             self.stop[i] = self.stop[i].min(z);
                         }
                     }
                     // In front of the translucent face it lies on.
-                    Some((alpha, order)) => self.frags[i].push(Frag {
+                    Ink::Faint(alpha, order) => self.frags[i].push(Frag {
                         z: z - 4e-3 * z.abs() - 1e-9,
                         order,
                         color,
                         alpha,
                     }),
+                    Ink::Glass => {
+                        let inside = z > self.glass_depth[i] + GLASS_SLACK * z.abs();
+                        let a = if inside { XRAY_INSIDE } else { 1.0 };
+                        self.ink[i] = self.ink[i].max(a);
+                    }
                 }
             }
         }
@@ -1266,19 +1415,12 @@ impl Band {
 }
 
 impl Band {
-    /// A polyline, dashed or not, on a screen `size` samples big: drawn,
-    /// or with `alpha` left as translucent fragments.
-    fn line(
-        &mut self,
-        l: &Line,
-        screen: &[Option<Screen>],
-        alpha: Option<(f32, u32)>,
-        size: [usize; 2],
-    ) {
+    /// A polyline, dashed or not, on a screen `size` samples big.
+    fn line(&mut self, l: &Line, screen: &[Option<Screen>], ink: Ink, size: [usize; 2]) {
         let half = l.width * SS as f32 / 2.0;
         let pts: Vec<Option<Screen>> = l.points.iter().map(|p| screen[*p as usize]).collect();
         if let [Some(p)] = pts[..] {
-            self.segment(p, p, half, l.color, alpha);
+            self.segment(p, p, half, l.color, ink);
         }
         if l.dash {
             // Each run of points in front of the eye is dashed on its own.
@@ -1287,14 +1429,14 @@ impl Band {
                 let run: Vec<Screen> = run.iter().flatten().copied().collect();
                 let size = [size[0] as f32, size[1] as f32];
                 for (p, q) in dashes(&run, on, off, size, half + 1.0) {
-                    self.segment(p, q, half, l.color, alpha);
+                    self.segment(p, q, half, l.color, ink);
                 }
             }
             return;
         }
         for pair in pts.windows(2) {
             if let [Some(p), Some(q)] = pair {
-                self.segment(*p, *q, half, l.color, alpha);
+                self.segment(*p, *q, half, l.color, ink);
             }
         }
     }
@@ -1564,6 +1706,17 @@ fn shade(n: [f32; 3], light: [f32; 3]) -> f32 {
     AMBIENT + DIFFUSE * d.max(0.0)
 }
 
+/// `a` of `to` over `from`, mixed as light and not as display values, so
+/// glass and its lines are as strong here as in the window (which mixes on
+/// the graphics card). A square root stands in for the display's curve:
+/// within a hundredth or so of it, exact on every platform, and cheap.
+fn mix(from: Rgb, to: Rgb, a: f32) -> Rgb {
+    [0, 1, 2].map(|k| {
+        let (f, t) = (from[k] * from[k], to[k] * to[k]);
+        (f + a * (t - f)).max(0.0).sqrt()
+    })
+}
+
 fn to_u8(c: f32) -> u8 {
     (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
@@ -1672,12 +1825,15 @@ pub fn render(
                 b.blend_ghosts();
             }
             let glass = !geometry.translucent.is_empty() || !geometry.translucent_lines.is_empty();
-            if glass {
+            let xray = !geometry.xray.is_empty() || !geometry.xray_lines.is_empty();
+            if glass || xray {
                 b.stop = b.depth.clone();
+            }
+            if glass {
                 b.frags = vec![Vec::new(); b.color.len()];
             }
             for l in &geometry.lines {
-                b.line(l, &screen, None, [sw, h * SS]);
+                b.line(l, &screen, Ink::Solid, [sw, h * SS]);
             }
             if glass {
                 for (k, (t, alpha)) in geometry.translucent.iter().enumerate() {
@@ -1697,9 +1853,44 @@ pub fn render(
                 }
                 let after = geometry.translucent.len() as u32;
                 for (k, (l, alpha)) in geometry.translucent_lines.iter().enumerate() {
-                    b.line(l, &screen, Some((*alpha, after + k as u32)), [sw, h * SS]);
+                    b.line(
+                        l,
+                        &screen,
+                        Ink::Faint(*alpha, after + k as u32),
+                        [sw, h * SS],
+                    );
                 }
                 b.blend_translucent();
+            }
+            if xray {
+                b.glass = vec![[0.0, 0.0, 0.0, 0.0, 1.0]; b.color.len()];
+                b.glass_depth = vec![f32::INFINITY; b.color.len()];
+                b.ink = vec![0.0; b.color.len()];
+                for g in &geometry.xray {
+                    let t = &g.triangle;
+                    let (Some(a), Some(c), Some(d)) = (
+                        screen[t.p[0] as usize],
+                        screen[t.p[1] as usize],
+                        screen[t.p[2] as usize],
+                    ) else {
+                        continue;
+                    };
+                    let alpha = [0, 1, 2].map(|k| {
+                        let p = geometry.positions[t.p[k] as usize];
+                        view.glass(p, t.n[k]) * g.opacity
+                    });
+                    let lit = t.n.map(|n| shade(n, light));
+                    b.glass_triangle([a, c, d], lit, alpha, Facing::Front, t.color);
+                    if g.sheet {
+                        let lit = t.n.map(|n| shade(n.map(|x| -x), light));
+                        b.glass_triangle([a, c, d], lit, alpha, Facing::Back, t.color);
+                    }
+                }
+                b.blend_glass();
+                for l in &geometry.xray_lines {
+                    b.line(l, &screen, Ink::Glass, [sw, h * SS]);
+                }
+                b.blend_ink();
             }
             for item in &geometry.overlay {
                 b.overlay(item, &screen);
@@ -2611,6 +2802,8 @@ pub(crate) mod tests {
             ghosts: Vec::new(),
             translucent: Vec::new(),
             translucent_lines: Vec::new(),
+            xray: Vec::new(),
+            xray_lines: Vec::new(),
             sections: Vec::new(),
             overlay: Vec::new(),
             notes: Vec::new(),
@@ -2736,6 +2929,235 @@ pub(crate) mod tests {
         let a = one.install(|| render(&g, &c, 200, 150, Options::default()).unwrap());
         let b = many.install(|| render(&g, &c, 200, 150, Options::default()).unwrap());
         assert_eq!(a, b);
+    }
+
+    /// A cube of side `size` about the unit cube's middle, moved by `by`,
+    /// see-through with its edges.
+    fn see_through(g: &mut Geometry, size: f64, by: [f64; 3]) {
+        let base = g.positions.len() as u32;
+        let plain = cube();
+        g.positions.extend(
+            (plain.positions.iter()).map(|p| [0, 1, 2].map(|k| 0.5 + (p[k] - 0.5) * size + by[k])),
+        );
+        g.xray.extend(plain.triangles.iter().map(|t| Glass {
+            triangle: Triangle {
+                p: t.p.map(|i| base + i),
+                n: t.n,
+                color: t.color,
+            },
+            opacity: 1.0,
+            sheet: false,
+        }));
+        for i in 0..8u32 {
+            for bit in [1, 2, 4] {
+                if i & bit == 0 {
+                    g.xray_lines.push(Line {
+                        points: vec![base + i, base + (i | bit)],
+                        color: EDGE,
+                        width: 2.0,
+                        dash: false,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Looking along +y, `size` high, square on to the cubes.
+    fn square_on(height: f64) -> Camera {
+        ortho_at([0.5, -5.0, 0.5], height)
+    }
+
+    fn ortho_at(eye: [f64; 3], height: f64) -> Camera {
+        Camera {
+            projection: Projection::Orthographic { height },
+            ..camera(eye)
+        }
+    }
+
+    /// The darkest red in row `y` between columns `x`.
+    fn darkest(img: &Image, x: core::ops::Range<u32>, y: u32) -> u8 {
+        x.map(|x| at(img, x, y)[0]).min().unwrap()
+    }
+
+    #[test]
+    fn glass_shows_the_lines_inside_it_fainter() {
+        // A cube of side 0.5 in one of side 1, over 2 of height in 200
+        // pixels: their left edges at columns 50 and 75.
+        let mut g = Geometry::default();
+        see_through(&mut g, 1.0, [0.0; 3]);
+        see_through(&mut g, 0.5, [0.0; 3]);
+        let img = render(&g, &square_on(2.0), 200, 200, bare()).unwrap();
+        let glass = at(&img, 85, 100)[0];
+        let (front, inside) = (darkest(&img, 45..55, 100), darkest(&img, 70..80, 100));
+        assert_eq!(front, to_u8(EDGE[0]));
+        // Two pixels wide on a pixel's border: it covers both whole.
+        let want = 255.0 * mix([f32::from(glass) / 255.0; 3], EDGE, XRAY_INSIDE)[0];
+        assert!(
+            (f32::from(inside) - want).abs() < 4.0,
+            "{inside}, not {want}"
+        );
+        // The glass itself hardly shows, and more over the inner cube.
+        let bg = to_u8(BACKGROUND[0]);
+        let outer = at(&img, 60, 100)[0];
+        assert!(
+            glass < outer && outer < bg && bg - glass < 30,
+            "{glass} {outer} {bg}"
+        );
+    }
+
+    /// 12 mm behind a wall 5 m away.
+    #[test]
+    fn a_line_just_inside_glass_is_inside() {
+        let mut g = Geometry::default();
+        see_through(&mut g, 1.0, [0.0; 3]);
+        let base = g.positions.len() as u32;
+        g.positions.extend([[0.5, 0.012, 0.1], [0.5, 0.012, 0.9]]);
+        g.xray_lines.push(Line {
+            points: vec![base, base + 1],
+            color: EDGE,
+            width: 2.0,
+            dash: false,
+        });
+        let img = render(&g, &square_on(2.0), 200, 200, bare()).unwrap();
+        assert!(darkest(&img, 95..105, 100) > 180);
+    }
+
+    #[test]
+    fn ten_inside_lines_are_no_darker_than_one() {
+        let inner = |n: usize| {
+            let mut g = Geometry::default();
+            see_through(&mut g, 1.0, [0.0; 3]);
+            // Ten wires, one behind another, in the cube.
+            for k in 0..n {
+                let base = g.positions.len() as u32;
+                let y = 0.2 + 0.05 * k as f64;
+                g.positions.extend([[0.5, y, 0.1], [0.5, y, 0.9]]);
+                g.xray_lines.push(Line {
+                    points: vec![base, base + 1],
+                    color: [1.0, 0.0, 0.0],
+                    width: 2.0,
+                    dash: false,
+                });
+            }
+            render(&g, &square_on(2.0), 200, 200, bare()).unwrap()
+        };
+        let one = inner(1);
+        assert_eq!(one, inner(10));
+        assert!(darkest(&one, 95..105, 100) < at(&one, 80, 100)[0]);
+    }
+
+    #[test]
+    fn many_glass_walls_cover_at_most_the_cover() {
+        // A dark model behind 60 cubes of white glass.
+        let mut g = cube();
+        for t in &mut g.triangles {
+            t.color = [0.0; 3];
+        }
+        for k in 0..60 {
+            see_through(&mut g, 1.0, [0.0, -1.5 - 0.01 * f64::from(k), 0.0]);
+        }
+        for t in &mut g.xray {
+            t.triangle.color = [1.0; 3];
+        }
+        g.xray_lines.clear();
+        let img = render(&g, &square_on(2.0), 200, 200, bare()).unwrap();
+        // Square on, the light falls the same on every wall.
+        let light = View::new(&square_on(2.0), 200, 200).light();
+        let white = [shade([0.0, -1.0, 0.0], light); 3];
+        let want = to_u8(mix([0.0; 3], white, XRAY_COVER)[0]);
+        assert!(at(&img, 100, 100)[0].abs_diff(want) <= 1);
+    }
+
+    #[test]
+    fn a_solid_keeps_its_place_inside_glass_and_hides_what_is_behind() {
+        let mut g = cube();
+        see_through(&mut g, 1.6, [0.0; 3]);
+        // A see-through cube wholly behind the solid.
+        let plain = render(&g, &square_on(2.0), 200, 200, bare()).unwrap();
+        see_through(&mut g, 0.3, [0.0, 0.65, 0.0]);
+        let img = render(&g, &square_on(2.0), 200, 200, bare()).unwrap();
+        assert_eq!(img, plain);
+        // The solid itself shows through the wall in front, barely paler.
+        let alone = render(&cube(), &square_on(2.0), 200, 200, bare()).unwrap();
+        let (a, b) = (at(&alone, 100, 100)[0], at(&img, 100, 100)[0]);
+        assert!(a.abs_diff(b) < 12, "{a} {b}");
+    }
+
+    #[test]
+    fn glass_is_cut_with_no_cap() {
+        let mut g = Geometry::default();
+        see_through(&mut g, 1.0, [0.0; 3]);
+        g.xray_lines.clear();
+        g.sections = vec![plane([0.5, 0.5, 0.5], [0.0, -1.0, 0.0])];
+        // The front half gone, nothing faces the eye.
+        let img = render(&g, &square_on(2.0), 64, 64, bare()).unwrap();
+        let bg = BACKGROUND.map(to_u8);
+        assert!(img.rgba.chunks(4).all(|p| p[..3] == bg));
+        // A solid beside it keeps its cap, under the glass kept.
+        let solid = Geometry {
+            sections: g.sections.clone(),
+            ..cube()
+        };
+        let capped = render(&solid, &square_on(2.0), 64, 64, bare()).unwrap();
+        g.triangles = cube().triangles;
+        assert_eq!(render(&g, &square_on(2.0), 64, 64, bare()).unwrap(), capped);
+    }
+
+    #[test]
+    fn a_glass_sheet_shows_from_both_sides() {
+        let mut g = Geometry {
+            positions: cube().positions,
+            ..Geometry::default()
+        };
+        for t in &cube().triangles[4..6] {
+            g.xray.push(Glass {
+                triangle: t.clone(),
+                opacity: 1.0,
+                sheet: true,
+            });
+        }
+        let bg = BACKGROUND.map(to_u8);
+        for y in [-5.0, 6.0] {
+            let c = ortho_at([0.5, y, 0.5], 2.0);
+            let both = render(&g, &c, 64, 64, bare()).unwrap();
+            assert_ne!(at(&both, 32, 32)[..3], bg, "from y = {y}");
+        }
+        g.xray.iter_mut().for_each(|t| t.sheet = false);
+        let back = render(&g, &ortho_at([0.5, 6.0, 0.5], 2.0), 64, 64, bare()).unwrap();
+        assert_eq!(at(&back, 32, 32)[..3], bg);
+    }
+
+    #[test]
+    fn glass_is_the_same_on_any_number_of_threads() {
+        let mut g = cube();
+        see_through(&mut g, 1.7, [0.1, 0.0, 0.0]);
+        see_through(&mut g, 0.6, [0.9, -0.4, 0.2]);
+        glass(&mut g, -0.6, [0.2, 0.6, 0.9], 0.4);
+        g.sections = vec![plane([0.9, 0.5, 0.5], [1.0, 0.2, 0.1])];
+        let one = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        let many = rayon::ThreadPoolBuilder::new()
+            .num_threads(7)
+            .build()
+            .unwrap();
+        for c in [camera([2.0, -3.0, 1.5]), ortho_at([2.0, -3.0, 1.5], 3.0)] {
+            let a = one.install(|| render(&g, &c, 200, 150, Options::default()).unwrap());
+            let b = many.install(|| render(&g, &c, 200, 150, Options::default()).unwrap());
+            assert_eq!(a, b);
+        }
+    }
+
+    #[test]
+    fn glass_counts_its_bytes_once() {
+        let mut g = Geometry::default();
+        see_through(&mut g, 1.0, [0.0; 3]);
+        let mut tally = Tally::default();
+        let first = g.bytes_with(&mut tally);
+        assert!(first > g.positions.len() * 24 + 12 * std::mem::size_of::<Glass>());
+        assert_eq!(g.bytes_with(&mut tally), first);
+        assert_eq!(g.bytes(), first);
     }
 
     /// Surfaces only.

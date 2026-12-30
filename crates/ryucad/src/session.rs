@@ -1296,8 +1296,9 @@ impl Session {
 
     /// Runs `f` for `part` at `rev` and for every part and revision it
     /// places, at any depth, each once, all in one rebuild. `f` reads it
-    /// with [`Rebuild::seen`], which copies nothing: a view of thousands of
-    /// parts looks at each this way.
+    /// with [`Rebuild::seen`], which copies nothing, or a leaf with
+    /// [`Rebuild::model`], which fetches no rebuild the budget let go
+    /// (#2422): a view of thousands of parts looks at each this way.
     pub(crate) fn each_node(
         &mut self,
         part: &Id,
@@ -1312,6 +1313,10 @@ impl Session {
             let mut found = BTreeSet::from([(part.clone(), rev.clone())]);
             let mut todo = vec![(part.clone(), rev.clone())];
             while let Some(at) = todo.pop() {
+                if r.leaf(&at.0, &at.1) {
+                    f(r, &at)?;
+                    continue;
+                }
                 let (_, result) = r.seen(&at.0, &at.1)?;
                 // Each part once, however many times it is placed here.
                 let mut placed = BTreeSet::new();

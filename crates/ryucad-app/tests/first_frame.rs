@@ -21,6 +21,8 @@
 //! `RYUCAD_SCALE_KEEP=<folder>` keeps the project and its disk cache
 //! there for the next run, which then skips the cold rebuild (#237).
 //! `RYUCAD_FRAME_PNG=<file>` writes the first full frame there.
+//! `RYUCAD_FRAME_XRAY=1` draws every frame in X-ray (design 1838), under
+//! the same bars.
 //!
 //! ```text
 //! cargo test -p ryucad-app --release --test first_frame -- --ignored --nocapture
@@ -33,7 +35,7 @@ use ryucad::bench::scale::{Spec, race_file, write};
 use ryucad::view::{self, StandardView};
 use ryucad_app::core::lod;
 use ryucad_app::core::nav::Projector;
-use ryucad_app::core::pick::Picker;
+use ryucad_app::core::pick::{MeshTrees, Picker};
 use ryucad_app::core::workspace::Workspace;
 use ryucad_app::ui::scene::{self, DrawList, Scene, theme};
 use std::path::Path;
@@ -193,10 +195,17 @@ fn the_first_full_frame_of_100000_occurrences() {
     // and kept within the GPU budget.
     let picked = Instant::now();
     let picker = Picker::new(&ws.model);
+    let placed = picked.elapsed().as_secs_f64();
+    // With every mesh's trees, as the window's picker has (`View::picker`):
+    // without them the first mesh taken in place built all 10,000 inside a
+    // frame, which the window never does (#2466).
+    let trees = MeshTrees::default();
+    let picker = picker.with_trees(&trees);
     let (lo, hi) = picker.bounds().unwrap();
     println!(
-        "the picker over every occurrence: {:.2} s",
-        picked.elapsed().as_secs_f64()
+        "the picker over every occurrence: {placed:.2} s, and {} meshes' trees: {:.2} s",
+        trees.len(),
+        picked.elapsed().as_secs_f64() - placed
     );
     let centre = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
     let radius = (0..3)
@@ -273,6 +282,13 @@ fn the_first_full_frame_of_100000_occurrences() {
     );
     assert_eq!(drawn.len() + tiny, n, "every occurrence in the first frame");
     let mut scene = Scene::new(&device, &adapter);
+    if std::env::var_os("RYUCAD_FRAME_XRAY").is_some() {
+        println!("in X-ray");
+        scene.set_glass(&Arc::new(ryucad_app::core::glass::Glass {
+            all: true,
+            ..Default::default()
+        }));
+    }
     let list = |pr: &Projector, camera: &ryucad::view::Camera| DrawList {
         reference: centre,
         matrix: pr.matrix(centre),
@@ -327,7 +343,10 @@ fn the_first_full_frame_of_100000_occurrences() {
         };
         ws.pump();
         if ws.model.generation != seen {
-            (picker, seen) = (Picker::new(&ws.model), ws.model.generation);
+            (picker, seen) = (
+                Picker::new(&ws.model).with_trees(&trees),
+                ws.model.generation,
+            );
             pickers += 1;
         } else {
             picker.refresh(&ws.model);
@@ -458,7 +477,10 @@ fn the_first_full_frame_of_100000_occurrences() {
             let begin = Instant::now();
             ws.pump();
             if ws.model.generation != seen {
-                (picker, seen) = (Picker::new(&ws.model), ws.model.generation);
+                (picker, seen) = (
+                    Picker::new(&ws.model).with_trees(&trees),
+                    ws.model.generation,
+                );
                 pickers += 1;
             } else {
                 picker.refresh(&ws.model);

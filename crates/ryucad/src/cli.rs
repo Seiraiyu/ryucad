@@ -344,9 +344,14 @@ enum Command {
         #[command(flatten)]
         rev: RevArg,
     },
-    /// List a part's bodies, faces, edges and vertices by stable name.
+    /// List a part's bodies, faces, edges and vertices by stable name; or
+    /// what an assembly places and where, with each part's bodies summed
+    /// up once (kind, counts, bounds).
     Inspect {
         part: String,
+        /// Only this feature; of an assembly, a place by its path: a part's
+        /// (`a3/s2`) with its faces, edges and vertices, or a subassembly's
+        /// (`a3`) with what is under it.
         feature: Option<String>,
         /// Only this entity: its name, or a full reference <part>/<feature>/<name>.
         #[arg(long)]
@@ -817,6 +822,30 @@ enum Command {
         #[arg(long = "of", value_name = "PARTICIPANT")]
         of: Option<String>,
     },
+    /// Show a participant's window in X-ray (the one human's, else the
+    /// caller's), or stop: everything see-through with its lines showing,
+    /// but what is selected or highlighted.
+    Xray {
+        #[arg(value_enum)]
+        state: OnOff,
+        #[arg(long = "of", value_name = "PARTICIPANT")]
+        of: Option<String>,
+    },
+    /// Make parts, instances at any depth or a part's solids see-through
+    /// in a participant's window (the one human's, else the caller's), or
+    /// solid again.
+    SeeThrough {
+        #[arg(value_name = "REF", required_unless_present_any = ["solid", "all_solid"])]
+        refs: Vec<String>,
+        /// Make this solid again (repeatable).
+        #[arg(long, value_name = "REF")]
+        solid: Vec<String>,
+        /// Make everything solid again first.
+        #[arg(long)]
+        all_solid: bool,
+        #[arg(long = "of", value_name = "PARTICIPANT")]
+        of: Option<String>,
+    },
     /// Cut a participant's window with a section plane (the one human's,
     /// else the caller's; up to three, with --add), take the planes away
     /// with --off, or with no plane say what it cuts with.
@@ -1016,6 +1045,14 @@ enum Command {
         /// says so. `--hidden ''` leaves nothing out.
         #[arg(long = "hidden", value_name = "REF")]
         hidden: Vec<String>,
+        /// Draw everything see-through with its lines showing, but the
+        /// parts --highlight points at; never taken from a window.
+        #[arg(long, conflicts_with = "flat")]
+        xray: bool,
+        /// Draw a part, an occurrence or a solid see-through (repeatable),
+        /// highlighted or not.
+        #[arg(long = "see-through", value_name = "REF", conflicts_with = "flat")]
+        see_through: Vec<String>,
         /// Draw the origin's axes and planes.
         #[arg(long)]
         origin: bool,
@@ -5396,6 +5433,13 @@ fn size(s: &str) -> core::result::Result<(u32, u32), String> {
     Ok((w.parse().map_err(|_| bad())?, h.parse().map_err(|_| bad())?))
 }
 
+/// `xray`'s argument.
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum OnOff {
+    On,
+    Off,
+}
+
 #[derive(Subcommand)]
 enum MeasureCmd {
     /// Take down the measurement this agent shows.
@@ -7440,6 +7484,8 @@ fn request(cmd: &Command) -> Option<Request> {
             frame,
             compare,
             hidden,
+            xray,
+            see_through,
             origin,
             annotations,
             no_appearance,
@@ -7477,6 +7523,8 @@ fn request(cmd: &Command) -> Option<Request> {
             // `--hidden ''` is an empty list: nothing left out.
             hidden: (!hidden.is_empty())
                 .then(|| hidden.iter().filter(|h| !h.is_empty()).cloned().collect()),
+            xray: *xray,
+            see_through: see_through.clone(),
             origin: *origin,
             appearance: Some(!no_appearance),
             section: (!section.is_empty() || *no_section).then(|| section.clone()),
@@ -7552,6 +7600,25 @@ fn request(cmd: &Command) -> Option<Request> {
             show: Vec::new(),
             isolate: refs.clone(),
             all: false,
+            participant: of.clone(),
+        },
+        Command::Xray { state, of } => Request::XraySet {
+            on: Some(*state == OnOff::On),
+            see_through: Vec::new(),
+            solid: Vec::new(),
+            all_solid: false,
+            participant: of.clone(),
+        },
+        Command::SeeThrough {
+            refs,
+            solid,
+            all_solid,
+            of,
+        } => Request::XraySet {
+            on: None,
+            see_through: refs.clone(),
+            solid: solid.clone(),
+            all_solid: *all_solid,
             participant: of.clone(),
         },
         Command::Section {
@@ -9159,6 +9226,8 @@ const HELP_TOPICS: &[(&str, &str)] = &[
     ("batch", "python"),
     ("session", "python"),
     ("render", "start/loop"),
+    ("xray", "start/loop"),
+    ("see-through", "start/loop"),
     ("check", "start/loop"),
     ("rebuild", "start/loop"),
     ("mass", "start/loop"),

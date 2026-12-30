@@ -996,6 +996,9 @@ pub struct Model {
     /// in its part's frame: occurrences of one body share one. Each is at
     /// the level it was fetched at ([`Model::fetch_level`]).
     pub meshes: BTreeMap<BodyKey, Arc<WireBody>>,
+    /// How many faces the mesh of a body (by its hash) left out, for those
+    /// that did: read every frame, so never counted over `meshes`.
+    unmeshed: BTreeMap<String, usize>,
     /// Meshes asked for and not yet answered, by the body hash they were
     /// asked for at: a burst of changes asks for each body once.
     pub asked: BTreeMap<BodyKey, String>,
@@ -1042,6 +1045,12 @@ pub struct Model {
     /// What the window hides, as its participant's hidden set says:
     /// occurrences (`<asm>/<path>`) and solids (`<part>/<solid>`).
     pub hidden: std::collections::BTreeSet<String>,
+    /// Whether the window is in X-ray, and what it draws see-through by
+    /// hand (named as `hidden` is), as its participant says: what is glass
+    /// is [`crate::core::glass::Glass`]. Neither moves
+    /// [`Model::generation`]: the same meshes are drawn.
+    pub xray: bool,
+    pub see_through: std::collections::BTreeSet<String>,
     /// Where the explode drawn moves an assembly's occurrences: its
     /// assembly, and each moved occurrence's offset by path, applied
     /// after its pose ([`Model::pose`]).
@@ -1539,6 +1548,10 @@ impl Model {
         if current != Some(&body.hash) {
             return false;
         }
+        match body.mesh.as_ref().map_or(0, |m| m.faults.len()) {
+            0 => self.unmeshed.remove(&body.hash),
+            n => self.unmeshed.insert(body.hash.clone(), n),
+        };
         let body = Arc::new(body);
         let showing: Vec<BodyKey> = self
             .showing
@@ -1550,6 +1563,21 @@ impl Model {
         }
         self.generation += 1;
         true
+    }
+
+    /// The solids whose meshes left faces out, which draw as holes, and
+    /// how many (#2419): each body once, however many occurrences show it,
+    /// by its own part's solid when that is loaded.
+    pub fn missing_faces(&self) -> Vec<(&BodyKey, usize)> {
+        let mut out: Vec<(&BodyKey, usize)> = (self.unmeshed.iter())
+            .filter_map(|(hash, n)| {
+                let keys = self.showing.get(hash)?;
+                let own = |k: &&BodyKey| self.parts.get(&k.0).is_some_and(|p| !p.assembly);
+                Some((keys.iter().find(own).or_else(|| keys.first())?, *n))
+            })
+            .collect();
+        out.sort();
+        out
     }
 
     /// The mesh `key` is drawn with at the user's display quality: the
@@ -1871,6 +1899,7 @@ impl Model {
     /// Drops every mesh: the display quality changed.
     pub fn clear_meshes(&mut self) -> Vec<BodyKey> {
         self.meshes.clear();
+        self.unmeshed.clear();
         self.asked.clear();
         self.mesh_retries.clear();
         self.levels.clear();
@@ -2012,10 +2041,32 @@ impl Model {
         }
     }
 
+    /// The body `reference` is, or that the face, edge or vertex it names
+    /// is on; `None` for an instance's, and for what has no mesh here.
+    pub fn body_named(&self, reference: &str) -> Option<BodyKey> {
+        let body = |r: &str| {
+            let (part, rest) = r.split_once('/')?;
+            let key = (part.to_owned(), rest.to_owned());
+            self.meshes.contains_key(&key).then_some(key)
+        };
+        body(reference).or_else(|| body(reference.rsplit_once('/')?.0))
+    }
+
     /// Whether everything `reference` reaches is hidden: an assembly's
     /// occurrences under an instance path (`<asm>/<path>`), or a part's
     /// solid (`<part>/<solid>`). `false` when it reaches nothing.
     pub fn all_hidden(&self, reference: &str) -> bool {
+        self.all_among(reference, &self.hidden)
+    }
+
+    /// Whether everything `reference` reaches was made see-through by
+    /// hand; `reference` as [`Model::all_hidden`]'s.
+    pub fn all_see_through(&self, reference: &str) -> bool {
+        self.all_among(reference, &self.see_through)
+    }
+
+    /// Whether every leaf `reference` reaches is in `leaves`.
+    fn all_among(&self, reference: &str, set: &BTreeSet<String>) -> bool {
         let Some((part, rest)) = reference.split_once('/') else {
             return false;
         };
@@ -2023,7 +2074,7 @@ impl Model {
             return false;
         };
         if !p.assembly {
-            return self.hidden.contains(reference);
+            return set.contains(reference);
         }
         let mut leaves = p
             .occurrences
@@ -2031,7 +2082,7 @@ impl Model {
             .filter(|o| o.path == rest || o.path.starts_with(&format!("{rest}/")))
             .map(|o| format!("{part}/{}", o.path))
             .peekable();
-        leaves.peek().is_some() && leaves.all(|l| self.hidden.contains(&l))
+        leaves.peek().is_some() && leaves.all(|l| set.contains(&l))
     }
 
     /// Whether `key`'s body is hidden.
@@ -3042,6 +3093,20 @@ mod tests {
         assert_eq!(pose.turn([1.0, 0.0, 0.0]), [0.0, 1.0, 0.0]);
         assert_eq!(pose.unapply([1.0, 1.5, 0.0]), [1.5, 0.0, 0.0]);
         assert_eq!(m.pose(&key("p", "s")), Pose::IDENTITY);
+        // Faces its mesh left out are said once for all that show it, by a
+        // part's own solid; a whole mesh of it takes that back (#2419).
+        assert!(m.missing_faces().is_empty());
+        let mut holed = wire.clone();
+        holed.mesh.as_mut().unwrap().faults = vec![([0; 16], "BadDomain".into()); 2];
+        assert!(m.take_mesh("frame", holed.clone()));
+        assert_eq!(m.missing_faces(), [(&key("bolt", "s"), 2)]);
+        assert!(m.take_mesh("frame", wire.clone()));
+        assert!(m.missing_faces().is_empty());
+        // So does dropping every mesh.
+        assert!(m.take_mesh("frame", holed.clone()));
+        m.clear_meshes();
+        assert!(m.missing_faces().is_empty());
+        assert!(m.take_mesh("frame", wire.clone()));
         // A stale body is refused.
         let mut stale = wire;
         stale.hash = "0".into();
@@ -3061,6 +3126,17 @@ mod tests {
             m.drawn().map(|(k, ..)| k.1.clone()).collect::<Vec<_>>(),
             ["s"]
         );
+        // The occurrence names a holed body once its part isn't loaded, and
+        // nothing does once nothing shows it.
+        assert!(m.take_mesh("p", {
+            holed.feature = "s".into();
+            holed
+        }));
+        m.remove_part("p");
+        m.remove_part("bolt");
+        assert_eq!(m.missing_faces(), [(&key("frame", "b1/s"), 2)]);
+        m.remove_part("frame");
+        assert!(m.missing_faces().is_empty());
     }
 
     #[test]

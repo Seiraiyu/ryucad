@@ -1384,6 +1384,13 @@ impl Rebuild<'_> {
         Ok(&pinned.part)
     }
 
+    /// Whether `part` at `rev` is a working part that reads no other
+    /// ([`is_leaf`]): its rebuild is one the budget may let go, and its
+    /// model is kept.
+    pub(crate) fn leaf(&self, part: &Id, rev: &Rev) -> bool {
+        *rev == Rev::Working && is_leaf(self.project, part)
+    }
+
     /// `part` at `rev` as rebuilt, every part it places first: its files,
     /// its rebuild, and for a release label how the label resolved.
     pub fn node(&mut self, part: &Id, rev: &Rev) -> Result<(Part, PartResult, Option<Pin>)> {
@@ -2676,6 +2683,20 @@ pub(crate) mod tests {
             })
         );
         assert!(result.warnings(&id("frame")).is_empty());
+        // `inspect` gives each as a part of its own, and doesn't send an
+        // agent from A's to the working bolt.
+        let v = call(&mut s, "inspect", json!({"part": "frame"})).unwrap();
+        let revs: Vec<&Value> = v["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| &p["rev"])
+            .collect();
+        assert_eq!(revs.len(), 2, "{v}");
+        assert!(revs.contains(&&json!({"label": "A"})) && revs.contains(&&json!("working")));
+        let detail = v["detail"].as_str().unwrap();
+        assert!(detail.contains("`ryucad inspect frame old`"), "{detail}");
+        assert!(!detail.contains("inspect bolt"), "{detail}");
         // A's body is the bolt's as it was released.
         let a = crate::release::pinned(&mut s, &id("bolt"), "A").unwrap();
         assert_eq!(a.part.revision.len(), 32);
@@ -3998,11 +4019,12 @@ pub(crate) mod tests {
         let v = call(&mut s, "inspect", json!({"part": "frame"})).unwrap();
         let occ = &v["occurrences"][0];
         assert_eq!((&occ["path"], &occ["part"]), (&json!("b1"), &json!("bolt")));
-        let face = occ["bodies"][0]["faces"][0]["name"]
+        assert_eq!(v["parts"][0]["bodies"][0]["solid"], "shank");
+        let one = call(&mut s, "inspect", json!({"part": "frame", "feature": "b1"})).unwrap();
+        let face = one["occurrences"][0]["bodies"][0]["faces"][0]["name"]
             .as_str()
             .unwrap()
             .to_owned();
-        assert_eq!(occ["bodies"][0]["solid"], "shank");
         let v = call(
             &mut s,
             "inspect",
@@ -4016,6 +4038,83 @@ pub(crate) mod tests {
         // In an assembly an entity is always named in full.
         let e = call(&mut s, "inspect", json!({"part": "frame", "entity": face})).unwrap_err();
         assert_eq!(e.code, Code::InvalidParam);
+    }
+
+    /// #2420: an assembly's `inspect` sums up each place's bodies and says
+    /// how to ask for the rest; one part's place has it, as the part's own
+    /// `inspect` does, and a subassembly's lists the places under it.
+    #[test]
+    fn inspect_of_an_assembly_sums_up_and_one_place_is_whole() {
+        let (dir, mut s) = project();
+        let r = dir.path();
+        call(
+            &mut s,
+            "part.create",
+            json!({"part": "top", "kind": "assembly"}),
+        )
+        .unwrap();
+        place_in(r, "frame", "b1", "bolt", json!("working"), [0.01, 0.0, 0.0]);
+        place_in(r, "frame", "b2", "bolt", json!("working"), [0.02, 0.0, 0.0]);
+        place_in(r, "top", "f", "frame", json!("working"), [0.0; 3]);
+        // A name another's begins with isn't above it.
+        place_in(r, "top", "f2", "bolt", json!("working"), [0.0; 3]);
+        s.refresh().unwrap();
+        let mut ask = |p: Value| call(&mut s, "inspect", p);
+        let paths = |v: &Value| -> Vec<String> {
+            let o = v["occurrences"].as_array().unwrap();
+            o.iter()
+                .map(|o| o["path"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let mut own = ask(json!({"part": "bolt"})).unwrap()["bodies"][0].clone();
+        // An occurrence's body is named by its solid alone.
+        own.as_object_mut().unwrap().remove("feature");
+        assert!(own["faces"].as_array().is_some_and(|f| !f.is_empty()));
+        let all = ask(json!({"part": "top"})).unwrap();
+        assert_eq!(paths(&all), ["f/b1", "f/b2", "f2"]);
+        let under = ask(json!({"part": "top", "feature": "f"})).unwrap();
+        assert_eq!(paths(&under), ["f/b1", "f/b2"]);
+        for (v, places) in [(&all, 3), (&under, 2)] {
+            // The bolt's body once, however many places it has.
+            let parts = v["parts"].as_array().unwrap();
+            assert_eq!(parts.len(), 1, "{v}");
+            assert_eq!(
+                (&parts[0]["part"], &parts[0]["rev"], &parts[0]["places"]),
+                (&json!("bolt"), &json!("working"), &json!(places))
+            );
+            let b = &parts[0]["bodies"][0];
+            for k in ["hash", "counts", "kind", "bounds", "solid"] {
+                assert_eq!(b[k], own[k], "{k}: {b}");
+                assert!(!b[k].is_null(), "{k}: {b}");
+            }
+            for k in ["faces", "edges", "vertices", "inserted"] {
+                assert!(b.get(k).is_none(), "{k}: {b}");
+            }
+            for o in v["occurrences"].as_array().unwrap() {
+                let keys: Vec<&String> = o.as_object().unwrap().keys().collect();
+                assert_eq!(keys, ["part", "path", "pose", "rev"], "{o}");
+            }
+            let detail = v["detail"].as_str().unwrap();
+            assert!(detail.contains("`ryucad inspect top f/b1`"), "{detail}");
+            assert!(detail.contains("`ryucad inspect bolt`"), "{detail}");
+        }
+        for path in ["f/b2", "f2"] {
+            let one = ask(json!({"part": "top", "feature": path})).unwrap();
+            assert_eq!(paths(&one), [path]);
+            assert_eq!(one["occurrences"][0]["bodies"], json!([own]));
+            assert!(one.get("detail").is_none(), "{one}");
+        }
+        let e = ask(json!({"part": "top", "feature": "f/b"})).unwrap_err();
+        assert_eq!(e.code, Code::NotFound);
+        // Asked of a revision, the commands it names look there too.
+        use crate::git::tests::git;
+        git(r, &["init", "-q", "-b", "main"]);
+        git(r, &["add", "."]);
+        git(r, &["commit", "-q", "-m", "one"]);
+        let old = ask(json!({"part": "top", "rev": "HEAD"})).unwrap();
+        assert_eq!(old["parts"], all["parts"]);
+        let detail = old["detail"].as_str().unwrap();
+        assert!(detail.contains("add `--rev HEAD`"), "{detail}");
     }
 
     #[test]

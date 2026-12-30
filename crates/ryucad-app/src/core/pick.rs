@@ -14,6 +14,7 @@
 
 use crate::core::compare::Compare;
 use crate::core::datums::Mark;
+use crate::core::glass::Glass;
 use crate::core::model::{BodyKey, Model, Pose};
 use crate::core::nav::{Projector, Sight};
 use crate::core::sketch::Drawing;
@@ -463,6 +464,7 @@ impl MeshTrees {
         if let Some((_, t)) = kept.get(&key) {
             return t.clone();
         }
+        TREES.with(|n| n.set(n.get() + 1));
         let t = mesh_of(mesh).and_then(MeshTree::new).map(Arc::new);
         kept.insert(key, (Arc::clone(mesh), t.clone()));
         t
@@ -487,6 +489,7 @@ impl MeshTrees {
         if missing.is_empty() {
             return;
         }
+        TREES.with(|n| n.set(n.get() + missing.len() as u64));
         let built: Vec<(Arc<WireBody>, Option<Arc<MeshTree>>)> = missing
             .into_par_iter()
             .map(|m| {
@@ -525,6 +528,8 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 thread_local! {
     /// [`Picker::pick_with`]s run on this thread.
     static PICKS: Cell<u64> = const { Cell::new(0) };
+    /// Meshes this thread asked [`MeshTrees`] to build trees for (#2466).
+    static TREES: Cell<u64> = const { Cell::new(0) };
     /// Triangles tested by `face_along` on this thread (#1514's count).
     static TRIANGLE_TESTS: Cell<u64> = const { Cell::new(0) };
 }
@@ -534,6 +539,12 @@ thread_local! {
 /// nothing).
 pub fn picks() -> u64 {
     PICKS.with(Cell::get)
+}
+
+/// How many meshes' trees this thread has built, or waited for: a frame
+/// of an orbit builds the arriving meshes' alone (#2466).
+pub fn trees_built() -> u64 {
+    TREES.with(Cell::get)
 }
 
 /// How many triangles rays have been tested against on this thread.
@@ -575,6 +586,8 @@ pub struct Picker {
     cut: Vec<ryucad::section::Plane>,
     /// The datums, paths and helices drawn ([`Picker::with_datums`]).
     marks: Vec<Mark>,
+    /// Which bodies are drawn see-through ([`Picker::set_glass`]).
+    glass: Arc<Glass>,
 }
 
 /// A body in view ([`Picker::seen`]): its key, the mesh picking reads
@@ -916,7 +929,27 @@ impl Picker {
             ghost_rev: None,
             cut: Vec::new(),
             marks: Vec::new(),
+            glass: Arc::default(),
         }
+    }
+
+    /// Which bodies are see-through from now on (design 1838). Out of
+    /// X-ray, a pick takes what is behind them first; in X-ray, where all
+    /// is glass, it takes the nearest as ever. Neither hides a pin or a
+    /// label ([`Picker::hidden`]), nor has a section's cap.
+    pub fn set_glass(&mut self, glass: &Arc<Glass>) {
+        if Arc::ptr_eq(&self.glass, glass) {
+            return;
+        }
+        if self.glass != *glass {
+            self.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        }
+        self.glass = Arc::clone(glass);
+    }
+
+    /// Whether a pick looks behind the see-through bodies first.
+    fn picks_through(&self) -> bool {
+        self.glass.any() && !self.glass.all
     }
 
     /// Whether `model` has moved past what it was made from: its
@@ -1361,17 +1394,26 @@ impl Picker {
     /// mesh's triangle tree ([`MeshTree`]) visits only the triangles
     /// whose boxes the ray meets before the nearest hit so far. Among
     /// equal `t`, the first body, face and triangle win, as a scan in
-    /// that order would choose: the trees' order mustn't.
-    fn face_along(&self, o: [f64; 3], d: [f64; 3]) -> Option<(f64, String, BodyKey, bool)> {
+    /// that order would choose: the trees' order mustn't. With `through`,
+    /// the see-through bodies aren't there.
+    fn face_along(
+        &self,
+        o: [f64; 3],
+        d: [f64; 3],
+        through: bool,
+    ) -> Option<(f64, String, BodyKey, bool)> {
         // The nearest: t, body, face, triangle, front.
         let mut face: Option<(f64, usize, usize, usize, bool)> = None;
         let nearest = Cell::new(f64::INFINITY);
         let mut tested = 0u64;
         self.tree.along(o, d, |i| {
             let b = &self.bodies[i];
-            if !ray_box(o, d, b.lo, b.hi) {
+            if !ray_box(o, d, b.lo, b.hi) || (through && self.glass.is(&b.key)) {
                 return;
             }
+            // A sheet has no inside, and glass is cut with no cap: their
+            // backs are no caps.
+            let uncapped = b.sheet || self.glass.is(&b.key);
             let (wo, wd) = (o, d);
             let (o, d) = (b.pose.unapply(o), b.pose.unturn(d));
             let m = b.mesh();
@@ -1386,10 +1428,9 @@ impl Picker {
                 });
                 if nearer && !self.cut_away([0, 1, 2].map(|k| wo[k] + wd[k] * t)) {
                     // Counterclockwise from outside: its normal points
-                    // out, against a ray that meets its front. A sheet
-                    // has no inside: its back is no cap.
+                    // out, against a ray that meets its front.
                     let n = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]));
-                    let front = dot(n, d) < 0.0 || b.sheet;
+                    let front = dot(n, d) < 0.0 || uncapped;
                     face = Some((t, i, j, k, front));
                     nearest.set(t);
                 }
@@ -1454,7 +1495,8 @@ impl Picker {
     }
 
     /// Whether a face hides `p` from the eye (or it is behind the eye):
-    /// judged along its own sight line, as picking judges points.
+    /// judged along its own sight line, as picking judges points. What is
+    /// see-through hides nothing.
     pub fn hidden(&self, pr: &Projector, p: [f64; 3]) -> bool {
         let Some(n) = pr.ndc(p) else {
             return true;
@@ -1462,7 +1504,7 @@ impl Picker {
         let (o, d) = pr.ray(n);
         let (_, _, forward) = pr.camera.basis();
         let depth = |q: [f64; 3]| dot(sub(q, pr.camera.eye), forward);
-        self.face_along(o, d).is_some_and(|(t, ..)| {
+        self.face_along(o, d, true).is_some_and(|(t, ..)| {
             let f = depth([0, 1, 2].map(|k| o[k] + d[k] * t));
             depth(p) > f + 1e-3 * f.abs().max(pr.camera.distance())
         })
@@ -1502,13 +1544,15 @@ impl Picker {
 
     /// The points and curves within reach of `px` that `filter` allows,
     /// each with where on screen it is nearest the mouse: vertices and
-    /// sketch points, then edges and sketch curves. Visible or not.
+    /// sketch points, then edges and sketch curves. Visible or not; with
+    /// `through`, none of the see-through bodies'.
     fn near(
         &self,
         pr: &Projector,
         size: [f64; 2],
         px: [f64; 2],
         filter: Filter,
+        through: bool,
     ) -> (Candidates, Candidates) {
         let screen = |p: [f64; 3]| {
             pr.ndc(p)
@@ -1588,7 +1632,7 @@ impl Picker {
         let mut points: Candidates = Vec::new();
         let mut curves: Candidates = Vec::new();
         for b in &self.bodies {
-            if !Picker::within_reach(b, screen, px) {
+            if !Picker::within_reach(b, screen, px) || (through && self.glass.is(&b.key)) {
                 continue;
             }
             let m = b.mesh();
@@ -1680,7 +1724,8 @@ impl Picker {
     /// a vertex or sketch point wins over an edge or sketch curve, and
     /// those over a face; nothing hidden behind a face is picked, whatever
     /// the filter lets through (faces always hide). With `bodies` on,
-    /// every kind is picked, for its body.
+    /// every kind is picked, for its body. What is behind a body made
+    /// see-through comes before it ([`Picker::set_glass`]).
     pub fn pick_with(
         &self,
         pr: &Projector,
@@ -1701,24 +1746,40 @@ impl Picker {
         px: [f64; 2],
         filter: Filter,
     ) -> Option<Hit> {
+        (self.picks_through())
+            .then(|| self.pick_among(pr, size, px, filter, true))
+            .flatten()
+            .or_else(|| self.pick_among(pr, size, px, filter, false))
+    }
+
+    /// [`Picker::pick_check`] among every body, or with `through` those
+    /// that aren't see-through.
+    fn pick_among(
+        &self,
+        pr: &Projector,
+        size: [f64; 2],
+        px: [f64; 2],
+        filter: Filter,
+        through: bool,
+    ) -> Option<Hit> {
         let filter = filter.effective();
         let to_ndc = |q: [f64; 2]| [2.0 * q[0] / size[0] - 1.0, 1.0 - 2.0 * q[1] / size[1]];
         let (o, d) = pr.ray(to_ndc(px));
         let (_, _, forward) = pr.camera.basis();
         let depth = |p: [f64; 3]| dot(sub(p, pr.camera.eye), forward);
         // The nearest face along the ray.
-        let face = self.face_along(o, d);
+        let face = self.face_along(o, d, through);
         // Is `p`, at screen position `s`, in front of whatever face is
         // there? Judged at its own pixel, not the mouse's: beside an edge
         // the mouse is over a face that may slope well away from it.
         let visible = |p: [f64; 3], s: [f64; 2]| {
             let (o, d) = pr.ray(to_ndc(s));
-            self.face_along(o, d).is_none_or(|(t, ..)| {
+            self.face_along(o, d, through).is_none_or(|(t, ..)| {
                 let f = depth([0, 1, 2].map(|k| o[k] + d[k] * t));
                 depth(p) <= f + 1e-3 * f.abs().max(pr.camera.distance())
             })
         };
-        let (points, curves) = self.near(pr, size, px, filter);
+        let (points, curves) = self.near(pr, size, px, filter, through);
         // Points and curves within reach, nearest first; the first visible
         // one wins.
         // Only the nearest [`VISIBLE_TRIES`] are tried (#1514): past
@@ -1737,9 +1798,11 @@ impl Picker {
             return Some(c.hit(None));
         }
         // Inside a datum plane's square, where no face is under the
-        // pointer: a plane never takes a face's click.
+        // pointer: a plane never takes a face's click, a see-through
+        // one's neither.
         if filter.datums
             && face.is_none()
+            && !(through && self.face_along(o, d, false).is_some())
             && let Some(near) = self.plane_along(o, d)
         {
             return Some(near.hit(None));
@@ -1792,7 +1855,7 @@ impl Picker {
         let (o, d) = pr.ray([2.0 * px[0] / size[0] - 1.0, 1.0 - 2.0 * px[1] / size[1]]);
         let (_, _, forward) = pr.camera.basis();
         let depth = |p: [f64; 3]| dot(sub(p, pr.camera.eye), forward);
-        let (points, curves) = self.near(pr, size, px, filter);
+        let (points, curves) = self.near(pr, size, px, filter, false);
         let mut all: Vec<(f64, usize, Hit)> = Vec::new();
         for (rank, list) in [(0, points), (1, curves)] {
             for (n, _) in list {
@@ -2859,6 +2922,127 @@ mod tests {
         assert_eq!(all, drawn);
     }
 
+    /// A 1 cm cube of named edges and vertices, its corner at `lo` and
+    /// `size` times as big.
+    fn block(lo: f64, size: f32) -> WireMesh {
+        let mut m = cube_mesh();
+        m.origin = [lo; 3];
+        m.positions.iter_mut().flatten().for_each(|x| *x *= size);
+        for a in 0..8u32 {
+            m.vertices.push(([0x40 + a as u8; 16], a));
+            for k in (0..3).filter(|k| a >> k & 1 == 0) {
+                m.edges
+                    .push(([0x80 + (a << 2 | k) as u8; 16], vec![a, a | 1 << k]));
+            }
+        }
+        m
+    }
+
+    /// Design 1838: a peg in a see-through case is picked as if the case
+    /// weren't there, and the case where it is all there is; in X-ray the
+    /// nearest is, as ever.
+    #[test]
+    fn a_pick_goes_through_what_is_see_through() {
+        // A 2 cm case round a 1 cm peg, and the case or the peg alone.
+        let mut both = model_of(block(-0.005, 2.0));
+        let peg = WireBody {
+            feature: "peg".into(),
+            hash: "h".into(),
+            mesh: Ok(block(0.0, 1.0)),
+        };
+        (both.meshes).insert(("p".into(), "peg".into()), Arc::new(peg));
+        let mut alone = model_of(block(-0.005, 2.0));
+        alone.meshes = both.meshes.clone();
+        alone.meshes.remove(&("p".to_owned(), "f".to_owned()));
+        let glass = |through: bool, all: bool| {
+            let mut p = Picker::new(&both);
+            let was = p.id();
+            let case = ("p".to_owned(), "f".to_owned());
+            p.set_glass(&Arc::new(Glass {
+                all,
+                solid: Default::default(),
+                through: through.then_some(case).into_iter().collect(),
+            }));
+            assert_eq!(p.id() != was, through || all, "the hover's kept pick goes");
+            let now = p.id();
+            p.set_glass(&Arc::new((*p.glass).clone()));
+            assert_eq!(p.id(), now, "the same glass is no change");
+            p
+        };
+        let (plain, case, xray) = (glass(false, false), glass(true, false), glass(false, true));
+        let alone = Picker::new(&alone);
+        let size = [400.0, 400.0];
+        let (mut kinds, mut walls) = (std::collections::BTreeSet::new(), 0);
+        for v in [StandardView::Top, StandardView::Iso] {
+            let camera = view::frame([-0.005; 3], [0.015; 3], v, view::DEFAULT_PROJECTION);
+            let pr = Projector::new(&camera, 1.0, [0.005; 3], 0.02);
+            for (i, j) in (0..80).flat_map(|i| (0..80).map(move |j| (i, j))) {
+                let px = [2.5 + 5.0 * f64::from(i), 2.5 + 5.0 * f64::from(j)];
+                for filter in [Filter::default(), Filter::faces()] {
+                    let pick = |p: &Picker| p.pick_with(&pr, size, px, filter);
+                    let got = pick(&case);
+                    let want = pick(&alone);
+                    if let Some(h) = &want {
+                        kinds.insert(format!("{:?}", h.kind));
+                    } else if got.is_some() {
+                        walls += 1;
+                    }
+                    assert_eq!(got, want.or_else(|| pick(&plain)), "{v:?} {px:?}");
+                    assert_eq!(pick(&xray), pick(&plain), "{v:?} {px:?}");
+                }
+                let every = |p: &Picker| p.pick_all(&pr, size, px, Filter::default());
+                assert_eq!(every(&case), every(&plain), "Select other lists all");
+            }
+            // A pin on the peg's top shows through glass; one under the
+            // peg only when the peg is glass too.
+            let (top, under) = ([0.005, 0.005, 0.01], [0.005, 0.005, -0.004]);
+            for (p, want) in [
+                (&plain, [true, true]),
+                (&case, [false, true]),
+                (&xray, [false, false]),
+            ] {
+                assert_eq!([p.hidden(&pr, top), p.hidden(&pr, under)], want, "{v:?}");
+            }
+        }
+        assert_eq!(kinds.len(), 3, "a face, an edge and a vertex: {kinds:?}");
+        assert!(walls > 100, "{walls} picks of the case beside the peg");
+    }
+
+    /// Glass is cut with no cap, so looking in at a cut picks the wall
+    /// behind; a solid part's cap still picks nothing of it.
+    #[test]
+    fn a_see_through_bodys_cut_has_no_cap_to_pick() {
+        let model = model_of(cube_mesh());
+        let camera = view::frame(
+            [0.0; 3],
+            [0.01; 3],
+            StandardView::Top,
+            view::DEFAULT_PROJECTION,
+        );
+        let pr = Projector::new(&camera, 1.0, [0.005; 3], 0.01);
+        let half = ryucad::section::Plane::new([0.0, 0.0, 0.005], [0.0, 0.0, 1.0]).unwrap();
+        let mut p = Picker::new(&model).with_sections(&[half]);
+        let picked = |p: &Picker| p.pick(&pr, [400.0; 2], [200.0; 2]).map(|h| h.entity);
+        assert_eq!(picked(&p), None);
+        let bottom = Some(format!("p/f/{}", "04".repeat(16)));
+        let key = ("p".to_owned(), "f".to_owned());
+        for all in [true, false] {
+            p.set_glass(&Arc::new(Glass {
+                all,
+                solid: Default::default(),
+                through: (!all).then(|| key.clone()).into_iter().collect(),
+            }));
+            assert_eq!(picked(&p), bottom, "X-ray: {all}");
+        }
+        // Selected in X-ray, it is solid, and capped.
+        p.set_glass(&Arc::new(Glass {
+            all: true,
+            solid: [key].into(),
+            through: Default::default(),
+        }));
+        assert_eq!(picked(&p), None);
+    }
+
     /// A plate of `n` × `n` quads in z = 0 over the unit square, one face,
     /// and under its middle, 0.1 below, `k` short edges and `k` vertices
     /// a few millimetres apart: hidden from above.
@@ -2931,7 +3115,7 @@ mod tests {
         let size = [400.0, 400.0];
         let n = pr.ndc([0.5, 0.5, 0.0]).unwrap();
         let px = [(n[0] + 1.0) / 2.0 * size[0], (1.0 - n[1]) / 2.0 * size[1]];
-        let (points, curves) = picker.near(&pr, size, px, Filter::default());
+        let (points, curves) = picker.near(&pr, size, px, Filter::default(), false);
         assert!(
             points.len() > 500 && curves.len() > 500,
             "{} {}",

@@ -984,6 +984,22 @@ pub(crate) fn dispatch(
             all,
             participant,
         } => view::visibility_set(session, live, me, hide, show, isolate, all, participant),
+        Request::XraySet {
+            on,
+            see_through,
+            solid,
+            all_solid,
+            participant,
+        } => {
+            let change = crate::visibility::Change {
+                all: all_solid,
+                show: solid,
+                hide: see_through,
+                doing: crate::visibility::Doing::SeeThrough,
+                ..Default::default()
+            };
+            view::xray_set(session, live, me, on, change, participant)
+        }
         Request::DrawingList { part } => crate::drawing::request::list(session, part.as_deref()),
         Request::DrawingCreate {
             part,
