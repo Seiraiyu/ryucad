@@ -85,6 +85,9 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// The depth target while section planes cut, with a stencil marking
 /// caps.
 const DEPTH_CUT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
+/// How near a section plane, in metres, a body's last face lies in it:
+/// what its positions are rounded to and more (`beyond` in the shader).
+const IN_PLANE: f64 = 1e-7;
 /// The stencil's bit where a cap is; the rest count one solid's faces.
 const CAP: u32 = 0x80;
 
@@ -2105,18 +2108,31 @@ impl Scene {
         self.cut = cut;
     }
 
-    /// Whether a section plane passes through `b`'s box where `at` puts
-    /// it: only such a solid has a cap.
-    fn crosses(&self, b: &GpuBody, at: &Instance) -> bool {
+    /// How far `b`'s box, where `at` puts it, reaches along each section
+    /// plane's normal: its least and greatest, positive cut away.
+    fn reach<'a>(&'a self, b: &'a GpuBody, at: &Instance) -> impl Iterator<Item = [f64; 2]> + 'a {
         let [x, y, z, t] = at.columns.map(|c| [0, 1, 2].map(|k| f64::from(c[k])));
-        self.cut.planes.iter().take(3).any(|p| {
+        self.cut.planes.iter().take(3).map(move |p| {
             let along = |v: [f64; 3]| (0..3).map(|k| v[k] * p.normal[k]).sum::<f64>();
             let axes = [along(x), along(y), along(z)];
-            let from = [0, 1, 2].map(|k| t[k] + self.reference[k] - p.origin_m[k]);
+            let from = along([0, 1, 2].map(|k| t[k] + self.reference[k] - p.origin_m[k]));
             let mid = (0..3).map(|k| axes[k] * f64::from(b.lo[k] + b.hi[k]) / 2.0);
             let half = (0..3).map(|k| axes[k].abs() * f64::from(b.hi[k] - b.lo[k]) / 2.0);
-            (along(from) + mid.sum::<f64>()).abs() <= half.sum::<f64>()
+            let (mid, half) = (from + mid.sum::<f64>(), half.sum::<f64>());
+            [mid - half, mid + half]
         })
+    }
+
+    /// Whether a section plane passes through `b` there: only such a solid
+    /// has a cap.
+    fn crosses(&self, b: &GpuBody, at: &Instance) -> bool {
+        self.reach(b, at).any(|[lo, hi]| lo <= 0.0 && hi >= 0.0)
+    }
+
+    /// Whether the section planes leave nothing of `b` there, but perhaps
+    /// a face lying in one: its edges go too.
+    fn cut_away(&self, b: &GpuBody, at: &Instance) -> bool {
+        self.reach(b, at).any(|[lo, _]| lo > -IN_PLANE)
     }
 
     /// Draws `list` into the scene's texture, `size` pixels big (shrunk
@@ -2207,9 +2223,10 @@ impl Scene {
                 continue;
             };
             let n = all.len() as u32;
-            all.extend_from_slice(&run.instances);
+            let kept = |i: &&Instance| !self.cut_away(b, i);
+            all.extend(run.instances.iter().filter(kept).copied());
             let with_edges = n..all.len() as u32;
-            all.extend_from_slice(&run.plain);
+            all.extend(run.plain.iter().filter(kept).copied());
             if run.see_through {
                 clear.push((b, run, n..all.len() as u32, with_edges));
                 continue;

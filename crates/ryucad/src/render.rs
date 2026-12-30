@@ -1251,11 +1251,11 @@ impl Band {
     /// A triangle of the solid being counted, which section planes cut.
     fn counted_triangle(&mut self, s: [Screen; 3], color: Rgb) {
         self.count(&s);
-        self.fill(s, [1.0; 3], Facing::Cut, |b, i, z, _, front, d| {
+        self.fill(s, [1.0; 3], Facing::Back, |b, i, z, _, _, d| {
             let Some(sec) = b.section.as_ref() else {
                 return;
             };
-            if !front && z < b.inside[i].depth {
+            if z < b.inside[i].depth {
                 let px = [(i % b.width) / SS, (i / b.width + b.y0) / SS];
                 let color = sec.cap(color, d, z, px);
                 (b.inside[i].depth, b.inside[i].color) = (z, color);
@@ -1293,8 +1293,22 @@ impl Band {
         let inv = o.map(|k| 1.0 / f64::from(s[k].w));
         let [columns, rows] = self.around(s.iter().copied());
         for y in rows {
-            for x in columns.clone() {
-                let p = [x as f64 + 0.5, y as f64 + 0.5];
+            // Only between where the row crosses the edges, and a sample
+            // more: a long thin triangle covers little of its box.
+            let row = y as f64 + 0.5;
+            let mut span = [f64::INFINITY, f64::NEG_INFINITY];
+            for (a, b) in ends {
+                if (a[1] < row) != (b[1] < row) {
+                    let x = a[0] + (row - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
+                    span = [span[0].min(x), span[1].max(x)];
+                } else if a[1] == row {
+                    span = [span[0].min(a[0]), span[1].max(a[0])];
+                }
+            }
+            let from = columns.start.max((span[0] - 1.5).max(0.0) as usize);
+            let to = columns.end.min((span[1] + 1.5).max(0.0) as usize);
+            for x in from..to {
+                let p = [x as f64 + 0.5, row];
                 let w = ends.map(|(a, b)| edge(a, b, p));
                 if (0..3).any(|k| w[k] < 0.0 || (w[k] == 0.0 && !mine[k])) {
                     continue;
@@ -1888,6 +1902,45 @@ pub fn first_shown_at([x, y, z]: [f64; 3]) -> [i64; 3] {
     [z, y, x].map(|v| (v * 1e6).round() as i64)
 }
 
+/// `geometry`'s positions on the screen, `ss` samples to a unit, with how
+/// far each is on every plane's cut side. A solid the planes leave nothing
+/// of, but perhaps a face lying in one, is cut away whole, its edges too:
+/// no other body has its positions (#2538).
+fn on_screen(
+    geometry: &Geometry,
+    view: &View,
+    planes: &[crate::section::Plane],
+    ss: f32,
+) -> Vec<Option<Screen>> {
+    let mut screen: Vec<Option<Screen>> = geometry
+        .positions
+        .iter()
+        .map(|p| {
+            let mut s = view.project(*p)?;
+            s.x /= ss;
+            s.y /= ss;
+            for (k, plane) in planes.iter().enumerate() {
+                s.cut[k] = plane.distance(*p) as f32;
+            }
+            Some(s)
+        })
+        .collect();
+    for r in &geometry.solids {
+        let at = || (geometry.triangles[r.clone()].iter()).flat_map(|t| t.p);
+        for (k, plane) in planes.iter().enumerate() {
+            let d = |p: u32| plane.distance(geometry.positions[p as usize]) as f32;
+            if at().all(|p| d(p) >= -IN_PLANE) {
+                for p in at() {
+                    if let Some(s) = &mut screen[p as usize] {
+                        s.cut[k] = 1.0;
+                    }
+                }
+            }
+        }
+    }
+    screen
+}
+
 /// Renders `geometry` seen by `camera` into a `width`×`height` image.
 pub fn render(
     geometry: &Geometry,
@@ -1900,17 +1953,7 @@ pub fn render(
     camera.check()?;
     let view = View::new(camera, width, height);
     let planes = &geometry.sections[..geometry.sections.len().min(PLANES)];
-    let screen: Vec<Option<Screen>> = geometry
-        .positions
-        .iter()
-        .map(|p| {
-            let mut s = view.project(*p)?;
-            for (k, plane) in planes.iter().enumerate() {
-                s.cut[k] = plane.distance(*p) as f32;
-            }
-            Some(s)
-        })
-        .collect();
+    let screen = on_screen(geometry, &view, planes, 1.0);
     let light = view.light();
     let section = (!planes.is_empty()).then(|| Section {
         planes: planes
@@ -1945,6 +1988,34 @@ pub fn render(
                 .map(|t| t.p.map(|p| geometry.positions[p as usize])),
         )
     });
+    // A triangle's corners, unless one is behind the eye or a plane cuts
+    // all three away. A face lying in a plane is its solid's whole outside
+    // there: kept with the solid, or cut away with it.
+    let corners = |t: &Triangle| {
+        let mut s = [
+            screen[t.p[0] as usize]?,
+            screen[t.p[1] as usize]?,
+            screen[t.p[2] as usize]?,
+        ];
+        for (k, plane) in planes.iter().enumerate() {
+            if s.iter().all(|s| s.cut[k].abs() <= IN_PLANE) {
+                if dot(plane.normal, t.n[0].map(f64::from)) < 0.0 {
+                    return None;
+                }
+                s.iter_mut().for_each(|s| s.cut[k] = 0.0);
+            }
+        }
+        let gone = (0..planes.len()).any(|k| s.iter().all(|s| s.cut[k] > 0.0));
+        (!gone).then_some(s)
+    };
+    // What is left of each, once for every band.
+    let crossed: Vec<Vec<([Screen; 3], Rgb)>> = (crossed.into_par_iter())
+        .map(|r| {
+            (geometry.triangles[r].iter())
+                .filter_map(|t| Some((corners(t)?, t.color)))
+                .collect()
+        })
+        .collect();
     let (w, h) = (width as usize, height as usize);
     let sw = w * SS;
     let mut rgba = vec![0u8; w * h * 4];
@@ -1961,35 +2032,18 @@ pub fn render(
                 b.section = Some(sec.clone());
                 b.inside = vec![Inside::NONE; b.color.len()];
             }
-            // A triangle's corners, unless one is behind the eye. A face
-            // lying in a plane is its solid's whole outside there: kept
-            // with the solid, or cut away with it.
-            let corners = |t: &Triangle| {
-                let mut s = [
-                    screen[t.p[0] as usize]?,
-                    screen[t.p[1] as usize]?,
-                    screen[t.p[2] as usize]?,
-                ];
-                for (k, plane) in planes.iter().enumerate() {
-                    if s.iter().all(|s| s.cut[k].abs() <= IN_PLANE) {
-                        if dot(plane.normal, t.n[0].map(f64::from)) < 0.0 {
-                            return None;
-                        }
-                        s.iter_mut().for_each(|s| s.cut[k] = 0.0);
-                    }
-                }
-                Some(s)
-            };
             let lit = |t: &Triangle| t.n.map(|n| shade(n, light));
             // The caps first, a solid at a time, then the solids' fronts.
             for solid in &crossed {
-                let solid = &geometry.triangles[solid.clone()];
-                for t in solid {
-                    if let Some(s) = corners(t) {
-                        b.counted_triangle(s, t.color);
+                let at = b.around(solid.iter().flat_map(|(s, _)| *s));
+                if at[1].is_empty() {
+                    continue;
+                }
+                for (s, color) in solid {
+                    if !b.around(s.iter().copied())[1].is_empty() {
+                        b.counted_triangle(*s, *color);
                     }
                 }
-                let at = b.around(solid.iter().filter_map(corners).flatten());
                 b.cap_solid(at);
             }
             let mut solids = geometry.solids.iter().peekable();
@@ -2315,19 +2369,7 @@ pub fn pick(geometry: &Geometry, camera: &Camera, width: u32, height: u32) -> Re
     let view = View::new(camera, width, height);
     let planes = &geometry.sections[..geometry.sections.len().min(PLANES)];
     let ss = SS as f32;
-    let screen: Vec<Option<Screen>> = geometry
-        .positions
-        .iter()
-        .map(|p| {
-            let mut s = view.project(*p)?;
-            s.x /= ss;
-            s.y /= ss;
-            for (k, plane) in planes.iter().enumerate() {
-                s.cut[k] = plane.distance(*p) as f32;
-            }
-            Some(s)
-        })
-        .collect();
+    let screen = on_screen(geometry, &view, planes, ss);
     let (w, h) = (width as usize, height as usize);
     let empty = Tags::default();
     let tags = geometry.tags.as_ref().unwrap_or(&empty);
@@ -3880,6 +3922,25 @@ pub(crate) mod tests {
                     assert!(cap.iter().any(|c| c == seen), "{eye:?} {x} {z}: {seen:?}");
                 }
             }
+        }
+    }
+
+    /// Issue #2538: a solid all on the cut side leaves nothing, not even
+    /// its face and edges lying in the plane.
+    #[test]
+    fn a_solid_cut_away_to_its_last_face_leaves_nothing() {
+        let mut g = cube();
+        g.lines.push(Line {
+            points: vec![0, 2, 6, 4, 0],
+            color: EDGE,
+            width: 2.0,
+            dash: false,
+        });
+        g.sections = vec![plane([0.0; 3], [1.0, 0.0, 0.0])];
+        for eye in [[4.0, 1.5, 2.0], [-4.0, 1.5, 2.0]] {
+            let img = render(&g, &camera(eye), 64, 64, bare()).unwrap();
+            let bg = BACKGROUND.map(to_u8);
+            assert!(img.rgba.chunks(4).all(|p| p[..3] == bg), "{eye:?}");
         }
     }
 

@@ -1886,7 +1886,9 @@ fn parts_that_touch_are_cut_clean() {
             };
             round("body", r, &[]);
             if part != "shaft" {
-                round("bore", 6, &["--operation", "cut", "--target", "body"]);
+                // The lid's is wider: it meets the housing alone.
+                let bore = if part == "lid" { 8 } else { 6 };
+                round("bore", bore, &["--operation", "cut", "--target", "body"]);
             }
             p.ok(&["colour", part, "--colour", color]);
         }
@@ -1981,4 +1983,55 @@ fn parts_that_touch_are_cut_clean() {
             }
         }
     }
+}
+
+/// Issue #2538: parts all on the cut side leave nothing, not even a face
+/// lying in the plane or its edges.
+#[test]
+fn parts_cut_away_to_their_last_face_leave_nothing() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    // A box standing on xy, and a boss on it.
+    let p = Project::new().with_part();
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    assert!(ws.wait_until(Duration::from_secs(30), |ws| ws.idle()
+        && ws.model.meshes.len() == 2));
+    let picker = Picker::new(&ws.model);
+    let (lo, hi) = picker.bounds().unwrap();
+    let centre = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+    let camera = view::frame(lo, hi, StandardView::Iso, view::DEFAULT_PROJECTION);
+    let pr = Projector::new(&camera, 1.0, centre, 0.02);
+    let mut scene = Scene::new(&device, &adapter);
+    scene.sync(&device, &ws.model, centre);
+    let mut drawn = |planes: &[ryucad::section::Plane]| {
+        scene.cut(scene::Cut::of(planes, &camera));
+        let list = DrawList {
+            reference: centre,
+            matrix: pr.matrix(centre),
+            perspective: pr.line_pull(),
+            light: scene::light(&camera),
+            edges: true,
+            faces: &[],
+            background: theme::BACKGROUND,
+            overlay: &[],
+            glass: &[],
+        };
+        scene.render(&device, &queue, [160, 160], &list);
+        let px = scene.read_pixels(&device, &queue).unwrap().2;
+        (px.chunks(4))
+            .filter(|c| !close(&c[..3], srgb(theme::BACKGROUND), 2))
+            .count()
+    };
+    let foot = |up: f64| ryucad::section::Plane {
+        origin_m: [0.0; 3],
+        normal: [0.0, 0.0, up],
+    };
+    assert_eq!(drawn(&[foot(1.0)]), 0);
+    // The other way round nothing is cut, but for a pixel here and there
+    // of the edges in the plane.
+    let whole = drawn(&[]);
+    assert!(whole > 1000);
+    assert!(drawn(&[foot(-1.0)]) > whole * 99 / 100);
 }
