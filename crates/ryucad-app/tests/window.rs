@@ -8232,8 +8232,30 @@ fn a_forms_place_under_the_pointer_paints_its_faces() {
         let ws = &h.state().opened().ws;
         let want = ws.model.made.as_ref().unwrap().place_faces(place);
         assert!(!want.is_empty(), "{form}: {place} paints nothing");
-        assert_eq!(ws.model.form_hover, want, "{form}");
+        let lit: Vec<&String> = ws.model.lit.iter().map(|(r, _)| r).collect();
+        assert_eq!(lit, want.iter().collect::<Vec<_>>(), "{form}");
     }
+    // Ten frames at rest work nothing out again and keep the same list.
+    let built = h.state().opened().ws.hover.built;
+    let list = std::sync::Arc::clone(&h.state().opened().ws.model.lit);
+    for _ in 0..10 {
+        h.step();
+    }
+    let ws = &h.state().opened().ws;
+    assert_eq!(ws.hover.built, built);
+    assert!(std::sync::Arc::ptr_eq(&ws.model.lit, &list));
+    // Another tab over it: nothing stays lit, the pointer where it was.
+    show_tab(&mut h, "parameters");
+    h.run_steps(2);
+    assert!(h.state().opened().ws.model.lit.is_empty());
+    // Back, it lights again; off the row, it goes out.
+    show_tab(&mut h, "properties");
+    h.run_steps(3);
+    assert_eq!(*h.state().opened().ws.model.lit, *list);
+    let away = h.state().opened().view.rect.center();
+    h.event(egui::Event::PointerMoved(away));
+    h.run_steps(2);
+    assert!(h.state().opened().ws.model.lit.is_empty());
 }
 
 #[test]

@@ -1199,20 +1199,14 @@ impl View {
         let mut lines = Vec::new();
         let mut over_lines = Vec::new();
         // An unfold chosen: its bend lines; a refold: the strips it
-        // folded. A bend under the pointer in the Part tile's table.
+        // folded.
         let sheet = chosen
             .as_ref()
             .map(|k| ws.sheet_paint(k))
             .unwrap_or_default();
-        for (refs, c) in [
-            (sheet.0, style::CHOSEN),
-            (ws.model.sheet_hover.clone(), style::HOVER),
-            (ws.model.form_hover.clone(), style::HOVER),
-        ] {
-            for r in refs {
-                if let Some(Place::Face(k, i)) = picker.place(&r) {
-                    faces.push((k, i, linear(c)));
-                }
+        for r in sheet.0 {
+            if let Some(Place::Face(k, i)) = picker.place(&r) {
+                faces.push((k, i, linear(style::CHOSEN)));
             }
         }
         for r in sheet.1 {

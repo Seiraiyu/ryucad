@@ -379,6 +379,8 @@ pub struct Workspace {
     name: String,
     wake: Wake,
     retry: Option<Retry>,
+    /// The panel row under the pointer (see [`crate::core::hover`]).
+    pub hover: crate::core::hover::PanelHover,
     /// The tree's rows, kept while what they are built from is unchanged
     /// (`ui::tiles::tree::rows`, #1503).
     pub(crate) tree_rows: std::sync::Mutex<crate::core::tree::Cached>,
@@ -432,6 +434,7 @@ impl Workspace {
             name: name.to_owned(),
             wake,
             retry: None,
+            hover: Default::default(),
             tree_rows: Default::default(),
         };
         ws.load();

@@ -671,6 +671,11 @@ impl Opened {
                 }
                 self.tiles = tiles;
             });
+        // The row under a panel's pointer: the viewport may have drawn
+        // before the panel said so.
+        if self.ws.settle_hover(style::HOVER) {
+            ctx.request_repaint();
+        }
         // The windows, menus and dialogs over the tiles (#1507).
         let _dialogs = crate::core::clock::enter("dialogs");
         self.view.focused = self.focus.has("viewport");

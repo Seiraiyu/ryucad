@@ -25,6 +25,7 @@ pub mod focus;
 pub mod geometry;
 pub mod gizmo;
 pub mod glass;
+pub mod hover;
 pub mod inserts;
 pub mod interference;
 pub mod keymap;

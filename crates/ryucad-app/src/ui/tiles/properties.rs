@@ -946,7 +946,6 @@ fn surface_toggle(rows: &mut Rows<'_>, form: &mut crate::core::edit::Form) {
 /// form was read at; Revert (or Esc) puts back what was read. A dimension
 /// chosen by its label shows instead.
 pub fn properties(ui: &mut egui::Ui, ws: &mut Workspace) {
-    ws.model.form_hover.clear();
     if ws.forms.dimension.is_some() {
         dimension(ui, ws);
         return;
@@ -1098,7 +1097,11 @@ pub fn properties(ui: &mut egui::Ui, ws: &mut Workspace) {
             .as_ref()
             .filter(|m| m.feature.0 == form.part && m.feature.1 == form.feature)
     {
-        ws.model.form_hover = m.place_faces(&site);
+        let faces = m.place_faces(&site);
+        ws.hover
+            .point(&ws.model, "properties", faces.join(" "), 0, || {
+                faces.clone()
+            });
     }
     // An insert: what it inserts, which the pin and placement below read.
     if let Some(of) = &form.of {
