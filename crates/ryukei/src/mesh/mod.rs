@@ -376,7 +376,11 @@ fn tessellate_on(
     }) {
         samples[e.index()] = Some(s);
     }
-    let triangles = estimate(body, &faces, &geoms, &samples, params, m);
+    let boxes = boxes(&faces, &geoms, &samples);
+    let mut triangles = estimate(&boxes, params, m);
+    if triangles > params.max_triangles && !m.halted() {
+        triangles = triangles.min(closer_estimate(&boxes, params, m));
+    }
     if m.halted() {
         // `run` says which stop it was.
         return Err(Error::Cancelled);
@@ -793,24 +797,35 @@ pub(crate) fn coincident(b: &Body) -> Option<Vec<VertexId>> {
 /// Cells per direction a face's box is cut into for the estimate.
 const CELLS: usize = 8;
 
-/// A rough count of the triangles a body's mesh will have, from each
-/// face's parameter box (its edges' samples, or its domain when it has
-/// none) and the bounds over it: equilateral triangles at the size the
-/// chord allows (`M R² / 2 = chord`, area `1.3 R²`), the turn the angle
-/// allows, and the edge limit, plus two per boundary sample. It bounds the
-/// box cell by cell (halving cells whose bounds were loose, see
-/// [`cell_estimate`]) and errs high; it is there to refuse a runaway
-/// request before meshing, not to predict exactly.
-fn estimate(
-    b: &Body,
+/// A face to estimate: its parameter box (its edges' samples, or its
+/// domain when it has none) and its boundary's samples.
+struct EstimateBox<'a> {
+    g: &'a FaceGeom<'a>,
+    range: [[f64; 2]; 2],
+    boundary: f64,
+}
+
+impl EstimateBox<'_> {
+    /// The box cut into [`CELLS`] each way. One bound over a whole NURBS
+    /// face can let a derivative's interval reach zero and its turning
+    /// rate blow up.
+    fn cells(&self) -> impl Iterator<Item = [[f64; 2]; 2]> + '_ {
+        let cut = |k: usize, c: usize| {
+            let [a, b] = self.range[k];
+            let at = |c: usize| a + (b - a) * c as f64 / CELLS as f64;
+            [at(c), at(c + 1)]
+        };
+        (0..CELLS * CELLS).map(move |n| [cut(0, n / CELLS), cut(1, n % CELLS)])
+    }
+}
+
+/// Every face's box to estimate; none for a face without a finite one.
+fn boxes<'a>(
     faces: &[FaceId],
-    geoms: &[Option<FaceGeom>],
+    geoms: &'a [Option<FaceGeom<'a>>],
     samples: &[Option<EdgeSamples>],
-    params: &MeshParams,
-    m: &Meter,
-) -> u64 {
-    let _ = b;
-    let mut total: f64 = 0.0;
+) -> Vec<EstimateBox<'a>> {
+    let mut out = Vec::with_capacity(faces.len());
     for &f in faces {
         let g = geoms[f.index()].as_ref().expect("live face");
         let mut lo = [f64::INFINITY; 2];
@@ -835,32 +850,171 @@ fn estimate(
                 [lo[k], hi[k]]
             }
         });
-        if range
-            .iter()
-            .any(|r| !(r[0].is_finite() && r[1].is_finite()))
-        {
-            continue;
+        if range.iter().all(|r| r[0].is_finite() && r[1].is_finite()) {
+            out.push(EstimateBox { g, range, boundary });
         }
-        // Cell by cell: one bound over a whole NURBS face can let a
-        // derivative's interval reach zero and its turning rate blow up.
-        let mut face = 0.0;
-        for i in 0..CELLS {
-            for j in 0..CELLS {
-                let cut = |k: usize, c: usize| {
-                    let [a, b] = range[k];
-                    let at = |c: usize| a + (b - a) * c as f64 / CELLS as f64;
-                    [at(c), at(c + 1)]
-                };
-                face += cell_estimate(g, [cut(0, i), cut(1, j)], params, 0, m);
-            }
-        }
-        total += face + 2.0 * boundary;
     }
+    out
+}
+
+/// A count of triangles from an estimate.
+fn counted(total: f64) -> u64 {
     if total.is_finite() && total < u64::MAX as f64 {
         total as u64
     } else {
         u64::MAX
     }
+}
+
+/// A rough count of the triangles a body's mesh will have, from the
+/// bounds over each face's box: equilateral triangles at the size the
+/// chord allows (`M R² / 2 = chord`, area `1.3 R²`), the turn the angle
+/// allows, and the edge limit, plus two per boundary sample. It bounds the
+/// box cell by cell (halving cells whose bounds were loose, see
+/// [`cell_estimate`]) and errs high; it is there to refuse a runaway
+/// request before meshing, not to predict exactly.
+fn estimate(boxes: &[EstimateBox], params: &MeshParams, m: &Meter) -> u64 {
+    let mut total: f64 = 0.0;
+    for b in boxes {
+        let face: f64 = b
+            .cells()
+            .map(|c| cell_estimate(b.g, c, params, 0, m))
+            .fold(0.0, |a, x| a + x);
+        total += face + 2.0 * b.boundary;
+    }
+    counted(total)
+}
+
+/// Cells [`closer_estimate`] may halve.
+const LOOKS: usize = 4096;
+
+/// How often it may halve one cell of the first cut.
+const LOOK_DEPTH: u32 = 40;
+
+/// A second estimate for a mesh [`estimate`] would refuse (#2459). A
+/// spline fitted on hundreds of knots may bend hard over a hundred
+/// thousandth of its length (a ruled chamfer's rails), and the bounds over
+/// a cell hold the hardest bend anywhere in it, so the first estimate came
+/// to a hundred times the mesh: its quarters, five deep, never set such a
+/// bend apart. Here the cell estimated highest is always the next halved,
+/// in the one direction that lowers its estimate more, while that takes a
+/// quarter off it. It stops once the sum is within the most triangles
+/// allowed, so what it answers then is no closer than it need be.
+///
+/// Only a mesh about to be refused pays for it, and every other is made
+/// and charged as it was. Meshing stops at the most triangles whatever
+/// was estimated.
+fn closer_estimate(boxes: &[EstimateBox], params: &MeshParams, m: &Meter) -> u64 {
+    /// A cell to halve: the highest estimate first, then the earliest.
+    struct Cell {
+        here: f64,
+        order: usize,
+        face: usize,
+        cell: [[f64; 2]; 2],
+        depth: u32,
+    }
+    impl PartialEq for Cell {
+        fn eq(&self, o: &Self) -> bool {
+            self.cmp(o).is_eq()
+        }
+    }
+    impl Eq for Cell {}
+    impl PartialOrd for Cell {
+        fn partial_cmp(&self, o: &Self) -> Option<core::cmp::Ordering> {
+            Some(self.cmp(o))
+        }
+    }
+    impl Ord for Cell {
+        fn cmp(&self, o: &Self) -> core::cmp::Ordering {
+            self.here.total_cmp(&o.here).then(o.order.cmp(&self.order))
+        }
+    }
+    let of = |face: usize, cell| {
+        let _ = m.charge(1);
+        let x = estimate_once(boxes[face].g, cell, params);
+        // Not a number is no estimate: as high as can be.
+        if x.is_nan() { f64::INFINITY } else { x }
+    };
+    // The finite estimates' sum, and how many aren't finite.
+    let mut total: f64 = boxes.iter().map(|b| 2.0 * b.boundary).sum();
+    let mut wild = 0usize;
+    let mut heap = std::collections::BinaryHeap::new();
+    let mut order = 0;
+    for (face, b) in boxes.iter().enumerate() {
+        for cell in b.cells() {
+            let here = of(face, cell);
+            if here.is_finite() {
+                total += here;
+            } else {
+                wild += 1;
+            }
+            heap.push(Cell {
+                here,
+                order,
+                face,
+                cell,
+                depth: 0,
+            });
+            order += 1;
+        }
+    }
+    let within = |total: f64, wild: usize| wild == 0 && counted(total) <= params.max_triangles;
+    for _ in 0..LOOKS {
+        if within(total, wild) || m.halted() {
+            break;
+        }
+        let Some(Cell {
+            here,
+            face,
+            cell,
+            depth,
+            ..
+        }) = heap.pop()
+        else {
+            break;
+        };
+        if depth == LOOK_DEPTH {
+            continue;
+        }
+        // Halved each way: how many of the halves aren't finite, their
+        // sum, and them.
+        let halved = |k: usize| {
+            let mid = (cell[k][0] + cell[k][1]) / 2.0;
+            let half = |r: [f64; 2]| {
+                let mut c = cell;
+                c[k] = r;
+                (of(face, c), c)
+            };
+            let halves = [half([cell[k][0], mid]), half([mid, cell[k][1]])];
+            let wild = halves.iter().filter(|h| !h.0.is_finite()).count();
+            let sum: f64 = halves.iter().map(|h| h.0).filter(|x| x.is_finite()).sum();
+            (wild, sum, halves)
+        };
+        let (u, v) = (halved(0), halved(1));
+        let best = if (v.0, v.1) < (u.0, u.1) { v } else { u };
+        if here.is_finite() && (best.0 > 0 || best.1 > 0.75 * here) {
+            // Its bounds are as close as halving gets them.
+            continue;
+        }
+        if here.is_finite() {
+            total -= here;
+        } else {
+            wild -= 1;
+        }
+        total += best.1;
+        wild += best.0;
+        for (here, cell) in best.2 {
+            heap.push(Cell {
+                here,
+                order,
+                face,
+                cell,
+                depth: depth + 1,
+            });
+            order += 1;
+        }
+    }
+    if wild > 0 { u64::MAX } else { counted(total) }
 }
 
 /// How deep [`cell_estimate`] halves a cell whose estimate is large.
