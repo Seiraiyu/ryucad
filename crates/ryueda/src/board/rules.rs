@@ -1829,7 +1829,7 @@ pub enum Honours {
 /// (`region`, `touching`), then one by a pour (`in_pour`) (#2214). All
 /// but `Yes` warn (`rule_scope_unreliable`): a setting that is fixed, or
 /// shown right, turns `Yes` here. None is `Yes` for a pour: which copper
-/// lies in one is itself wrong at the fill's tile seams (#2209).
+/// lies in one is right (#2209), but no setting has been shown to follow it.
 pub const ROOM_POUR: &[(&str, Honours, Honours)] = {
     use Honours::*;
     &[

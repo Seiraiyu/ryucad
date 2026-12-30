@@ -203,6 +203,7 @@ pub fn build_board(
     let pin_holes = copper::pin_holes(doc, &pin_places);
     copper::tracks(doc, layers, &refs, &mut b, source, notes);
     copper::vias(doc, layers, &refs, &pin_holes, &mut b, source, notes);
+    crate::import::model::offer_blind_vias(&mut b, source, notes);
     copper::shapes(doc, layers, &refs, &mut b, source, notes);
     mixed_planes(&mut b);
     // IPC-4761's filled and capped vias (ryueda 23.C, #1709, plan 1561

@@ -426,7 +426,7 @@ fn kept_regions(
 }
 
 /// A polygon as a region shape: its outer ring and holes as contours.
-fn region(p: &poly::Polygon) -> Option<Shape> {
+pub(crate) fn region(p: &poly::Polygon) -> Option<Shape> {
     region_of(p).map(|r| Shape::regions(Polarity::Positive, [r]))
 }
 

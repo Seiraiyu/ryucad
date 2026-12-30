@@ -18,6 +18,7 @@ The design is document 157 in the Coxswain planning project `ryucad-ryukei`; thi
 ## Agent skills (decided in ryueda 15.F, with ryucad 49)
 
 - **`ryu_doc::skills`.** What every product's skills share, std only, so ryu-doc gains no dependency (the hash is each product's `build.rs`'s): `Shipped`, template variables, frontmatter and `stamp`, `topics` and `topic`, `check`, `install` and `installed` with the `.<product>-skill` marker, `default_dir`, and `testing`'s block and command extractors for the drift tests. ryueda's use of it is in `ryueda-agents.md`, and ryucad's in its own guide.
+- **`ryu_doc::testing`** (the `testing` feature, dev-dependencies only). `write_program` writes a script a test then runs. A test never writes one with `std::fs::write`: Linux refuses to run a file held open for writing ("Text file busy"), and a child another thread starts holds this process's open files until its own `exec`. With six threads starting processes that refused 279 of 4,621 runs; a shell writes the file instead, and none of 1,418 was refused. Product code runs no program it has just written: the Git hooks it installs are run by Git, later.
 
 ## One reader for JSON flags (decided in ryueda 15.C, #1196)
 
@@ -153,7 +154,7 @@ The design is document 1022 in the Coxswain planning project `ryucad-ryukei`; th
   - It uses notify's flags (file events, latency 0, no defer). 39.A also asked for `MarkSelf`, which 39.B dropped (below).
   - Dropping it stops the loop and releases the stream and its handler. Unlike notify, it purges no event history.
   - Every backend hands `Watch` each event with an `Origin` (its ID; zero off macOS).
-  - It reaches FSEvents through `objc2-core-services` and `objc2-core-foundation`, which notify already built (Q1717): no new package. notify now serves only platforms other than Linux and macOS (Windows).
+  - It reaches FSEvents through `objc2-core-services` and `objc2-core-foundation`, which notify already built (Q1717): no new package.
 - **What a daemon reports.** `session.watch` gains three keys:
   - `late`: project events (this process's own included, since 39.B) heard after the barrier they should have come before (an ID at or below the last barrier's marker ID). Only macOS's events carry IDs.
   - `barrier_ms` and `barrier_max_ms`: what `Watch::changes` took, summed and the longest.
@@ -256,6 +257,21 @@ The design is document 1022 in the Coxswain planning project `ryucad-ryukei`; th
   - ryu-session: `where_events_come_late_a_writing_check_checks_every_file`, `a_writing_check_where_events_come_late_waits_for_no_marker` and `a_writing_check_where_events_are_trusted_still_barriers`.
   - The writing race, `a_writing_check_names_every_outside_write`: 200 rounds of an outside write in place or renamed over, then at once a writing check, with `trust_events(false)` on every platform; a miss fails it. Its 30,000-round form, `the_writing_race_at_length`, runs in `full.yml`'s macOS race step.
   - ryueda's session bar prints the split line (`refresh_split`).
+
+## The Windows watcher (decided in ryueda 27.B, #2264, #2312)
+
+- **Why.** Two faults in notify 8.2.1's Windows backend:
+  - **A hang (#2264, #1778).** To stop a watch it cancels the read, closes the folder's handle, then waits for the read's callback. A change completed just before the cancel still runs its callback in that wait, and the callback starts another read on the number just closed. If another thread has opened a folder meanwhile, Windows may have given it that number. The read then waits on the other folder, and that thread's own call on the folder waits behind it. In tests the other thread was `TempDir`'s delete. All 20 stalled processes caught with their handles showed it: the callback inside `stop_watch`'s wait, reading a handle opened with access `0x100001`, which `std::fs::remove_dir_all` asks for and `CreateFileW` never gives.
+  - **Changes lost in silence (#2312).** When more changes than fit arrive between two reads, Windows completes the read with no bytes. notify passes over it, so nothing said that events were missed and edits stayed unseen until the next full check, up to 60 s later.
+- **What.** `fresh/windows.rs` watches with ReadDirectoryChangesW and an event per folder, no callbacks:
+  - One thread waits on the stop event and each folder's. `Folder::drop` cancels its read and waits for it to end before the handle closes, so no read outlives its handle.
+  - An empty read, or `ERROR_NOTIFY_ENUM_DIR`, is `Raw::Overflow`, and every file is checked.
+  - A folder that can't be read again ends the thread with `Raw::Failed`; barriers then time out and every file is checked.
+  - Dropping it waits at most `STOP_WAIT` (5 s) for the thread. One stuck in Windows or in its handler is left behind, so closing a session always ends.
+  - The crate's unsafe Windows watching is all in that file, a reason at each block.
+- **Dependencies.** notify is gone, and with it `notify-types`, `mio`, `kqueue` and `kqueue-sys`. Nothing new came in: `windows-sys` gained features.
+- **Known limit.** A watch follows its folder's handle. If the project's folder is moved away and another put in its place, the moved one is still watched.
+- **Testing.** The file's own tests (a drop has stopped its thread, a stuck handler is left behind, overflow, the folder deleted or moved, long paths, `subst` and network drives, no handle leaked over restarts) and `fresh`'s `a_burst_past_the_buffer_is_never_missed`, which missed 1,999 of 2,000 files on notify.
 
 ## ryucad-doc without the kernel (decided in ryucad 48)
 
