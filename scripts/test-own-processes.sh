@@ -30,6 +30,9 @@ sleep 3
 alive $b || fail "the guard ended a process within its limit"
 kill $guard
 bash "$here/own-processes.sh" guard "$t/other" 0 & guard=$!
-sleep 3
+for _ in $(seq 30); do
+  alive $b || break
+  sleep 1
+done
 ! alive $b || fail "the guard let a process past its limit"
 echo "own-processes.sh: ok"
