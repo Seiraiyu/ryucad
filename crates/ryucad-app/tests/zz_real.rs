@@ -86,7 +86,7 @@ fn zz_real() {
             let mut call = |m: &str, p| ryucad::server::handle(&mut s, Request::from_rpc(m, Some(p)).unwrap());
             let a = call("import", json!({"solid": true, "path": file})).unwrap();
             println!("SETUP parts {}", a["parts"].as_array().map_or(0, Vec::len));
-            call("rebuild", json!({})).unwrap();
+            if let Err(e) = call("rebuild", json!({})) { println!("SETUP rebuild says {:?}", e.code); }
         }
         println!("SETUP {:.0} s", t.elapsed().as_secs_f64());
         return;
@@ -123,6 +123,8 @@ fn zz_real() {
             quiet = if ws.idle() && t0.is_some() { quiet + 1 } else { 0 };
             std::thread::sleep(Duration::from_millis(10));
         }
+        // One row a body: the first key it was asked for by.
+        came.retain(|k, _| order.contains_key(k));
         for ((p, k), t) in &came {
             println!("CAME {t:.2} {} {p} {k}", order.get(&(p.clone(), k.clone())).map_or("-", |h| h));
         }
@@ -135,6 +137,8 @@ fn zz_real() {
         println!("LEVELS {:?} parts {} errors {:?}", ws.model.fetch_level(), ws.model.parts.len(), ws.errors);
         say("app", came.into_values().collect(), ws.model.mesh_requests, from, daemon);
         drop(ws);
+        daemon_gone(daemon, &root);
+        return;
     } else {
         let f: Vec<&str> = mode.split(':').collect();
         let (conns, size): (usize, usize) = (f[1].parse().unwrap(), f[2].parse().unwrap());
@@ -153,8 +157,8 @@ fn zz_real() {
         // The model is built before the clock starts, as a window's is.
         let mut first = exe.connect(&root).unwrap();
         for p in all.iter().map(|x| &x.0).collect::<std::collections::BTreeSet<_>>() {
-            let r = Request::from_rpc("part.show", Some(json!({"part": p}))).unwrap();
-            first.call(&r).unwrap().unwrap();
+            let r = Request::from_rpc("rebuild", Some(json!({"part": p}))).unwrap();
+            if let Err(e) = first.call(&r).unwrap() { println!("LEVELS rebuild says {:?}", e.code); }
         }
         let mut open: Vec<_> = (0..conns).map(|_| exe.connect(&root).unwrap()).collect();
         let daemon = pid(&exe.exe).unwrap();
@@ -182,8 +186,19 @@ fn zz_real() {
             }
         });
         say(&mode, came.into_inner().unwrap(), requests, from, daemon);
+        drop(open);
+        drop(first);
+        daemon_gone(daemon, &root);
     }
-    if std::env::var_os("ZZ_KEEP").is_none() {
-        client::stop(&root).unwrap();
+}
+
+/// The next run's daemon must be the only one.
+fn daemon_gone(pid: u32, root: &Path) {
+    client::stop(root).unwrap();
+    let t = Instant::now();
+    // A zombie has no exe to read.
+    while std::fs::read_link(format!("/proc/{pid}/exe")).is_ok() {
+        assert!(t.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(50));
     }
 }
