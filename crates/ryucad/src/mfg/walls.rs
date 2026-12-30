@@ -335,7 +335,10 @@ pub fn ring(s: &[(Point3, Vector3)], outline: &[Point3]) -> Ring {
         })
         .fold(f64::INFINITY, f64::min);
     let at = centre(&flat);
-    let off = |[x, y, ..]: &[f64; 4]| ((x - at[0]).powi(2) + (y - at[1]).powi(2)).sqrt();
+    let off = |[x, y, ..]: &[f64; 4]| {
+        let (dx, dy) = (x - at[0], y - at[1]);
+        (dx * dx + dy * dy).sqrt()
+    };
     let least = flat.iter().map(off).fold(f64::INFINITY, f64::min);
     let most = flat.iter().map(off).fold(0.0, f64::max);
     // They look at each other, not away.
