@@ -123,7 +123,7 @@ ryueda board rules add main rails --scope '{"net":"rail:gnd"}' --priority 30 tes
 ryueda board rules set main 'testpoint_pads={"kind":"via"}'
 ```
 
-- **`rules kinds`.** Every rule kind with its unit, scopes, DRC codes and its Altium, Allegro and KiCad names; `--only altium` for one tool's rule types, each covered, planned or not applicable.
+- **`rules kinds`.** Every rule kind with its unit, scopes, DRC codes and its Altium, Allegro and KiCad names; `--only altium` for one tool's rule types, each covered or not applicable.
 
 ## Net classes and impedance
 
