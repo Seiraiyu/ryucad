@@ -468,7 +468,15 @@ jobs:
       # and settled by their first repairs, and the buck's board (plan 14.C).
       - if: matrix.part == 2
         run: cargo test -p ryueda --release --test schematic_corpus -- corpus_branches corpus_board_branches
+      # Its orbit test (#2466) drives the real window, so it needs an
+      # adapter: lavapipe on Linux, WARP on Windows. Without one it fails
+      # rather than passing unrun; macOS runners may have none.
+      - if: matrix.part == 2 && runner.os == 'Linux'
+        name: a software graphics adapter (lavapipe) for ryucad-app's lazy test
+        run: sh scripts/apt-install.sh mesa-vulkan-drivers
       - if: matrix.part == 2
+        env:
+          RYUCAD_REQUIRE_GPU: ${{ runner.os != 'macOS' && '1' || '' }}
         run: cargo test -p ryucad-app --release --test lazy -- --nocapture
       # #400: the window's open keeps its daemon within its budget.
       - if: matrix.part == 2

@@ -2044,6 +2044,7 @@ fn every_protocol_method_has_a_command() {
         ("view.focus", &["focus"]),
         ("view.follow", &["follow"]),
         ("visibility.set", &["hide"]),
+        ("xray.set", &["xray"]),
         ("section.get", &["section"]),
         ("drawing.list", &["drawing", "list"]),
         ("drawing.create", &["drawing", "create"]),

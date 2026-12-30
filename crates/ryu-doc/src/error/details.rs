@@ -728,6 +728,12 @@ details! {
         key("assembly", Str, "The assembly `--in` named."),
         key("occurrences", Arr, "Each occurrence (`<asm>/<path>`) and its inserts, `{occurrence, inserts: [{mpn, part, count}]}`."),
     ],
+    MassUncertain => [
+        key("part", Str, "The part."),
+        key("solids", Arr, "Its solids whose volume can't be vouched for (`<part>/<solid>`)."),
+        key("volume_m3", Num, "The volume as measured."),
+        key("bound_m3", Num, "How far off it may be."),
+    ],
     AmlComponentMissing => [
         key("item", Str, "The item whose AML lacks it."),
         key("product", Str, "The product the link is to."),
