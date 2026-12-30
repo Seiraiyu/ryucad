@@ -1,86 +1,87 @@
 name: Bars
 
-# Dispatch only: a crate's strict bars on the persistent self-hosted runner,
-# a quieter machine than a shared worker (ryuplm-release 1.A, design 934).
-# Each run prints the load and the CPU beside its numbers. windows-latest
-# and macos-latest (hosted, so indicative only) measure what only they show
-# (#1050, #1389).
-
+# Scratch, never merged: silk findings on the pinned KiCad boards, KiCad's DRC
+# against ryueda's on main and on 27.C.
 on:
   workflow_dispatch:
-    inputs:
-      crate:
-        description: The crate whose bar test runs
-        default: ryuplm
-      test:
-        description: The test target
-        default: bar
-      bars:
-        description: The strict switch's variable
-        default: RYUPLM_BARS
-      runs:
-        description: How many times to run it
-        default: "5"
-      args:
-        description: Arguments after the test binary's `--` (a filter, `--ignored`)
-        default: ""
-      runner:
-        description: The self-hosted runner's label
-        type: choice
-        default: ryucad-bars
-        options:
-          - ryucad-bars
-          - arc-runner-x86
-          - windows-latest
-          - macos-latest
 
 permissions:
   contents: read
+  actions: read
 
 jobs:
-  bars:
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 120
-    defaults:
-      run:
-        shell: bash
-    env:
-      CRATE: ${{ inputs.crate }}
-      TEST: ${{ inputs.test }}
-      BARS: ${{ inputs.bars }}
-      RUNS: ${{ inputs.runs }}
-      ARGS: ${{ inputs.args }}
+  kicad:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-      - name: Toolchain
+      - if: runner.os == 'Linux'
+        # The app's dependencies (wgpu, egui) fill the runner's small disk.
+        name: room on the disk
+        # The image, its build and the workspace's builds ran a runner out of
+        # disk 20 minutes in (v0.9.0-pre.1, job 130230791872: the runner
+        # died, so no log): more room, and Docker's cached images, none of
+        # which the devcontainer uses.
         run: |
-          if ! command -v rustup >/dev/null; then
-            curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          fi
-          rustup toolchain install
-      - name: Build
-        run: |
-          # `lib` names the crate's unit tests (ryu-session's race, #1389).
-          if [ "$TEST" = lib ]; then target=--lib; else target="--test $TEST"; fi
-          echo "TARGET=$target" >> "$GITHUB_ENV"
-          cargo test -p "$CRATE" --release $target --no-run
-      - name: Bars
-        run: |
-          lscpu | grep 'Model name' || sysctl -n machdep.cpu.brand_string 2>/dev/null || wmic cpu get name 2>/dev/null || true
-          nproc 2>/dev/null || sysctl -n hw.ncpu
-          # Every run runs; the job ends red if any failed (#1899).
-          failed=""
-          for k in $(seq 1 "$RUNS"); do
-            echo "== run $k: $(uptime 2>/dev/null || date)"
-            if ! env "$BARS=1" cargo test -p "$CRATE" --release $TARGET -- --nocapture --test-threads=1 $ARGS; then
-              echo "== run $k FAILED"
-              failed="$failed $k"
-            fi
-          done
-          if [ -n "$failed" ]; then
-            echo "== runs failed:$failed (of $RUNS)"
-            exit 1
-          fi
-          echo "== all $RUNS runs passed"
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift /usr/local/share/chromium /opt/microsoft /opt/google /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/go /opt/hostedtoolcache/node /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/Ruby /opt/hostedtoolcache/Java_* /usr/lib/jvm /usr/local/share/powershell /usr/share/miniconda /usr/lib/google-cloud-sdk /opt/az /usr/local/julia*
+          docker image prune --all --force
+          sudo apt-get clean
+          df -h /
+      # The image's pinned .debs (KiCad's, from snapshot.debian.org) from
+      # an Actions cache keyed by their SHA-256s, fetched with retries
+      # only when the cache lacks them and saved at once, so a run never
+      # waits on the snapshot service answering (#557). main saves it for
+      # every tag (debs.yml); a tag's own save serves only re-runs of that
+      # tag (#677).
+      - id: debs
+        uses: actions/cache/restore@v4
+        with:
+          path: .devcontainer/debs/*.deb
+          key: devcontainer-debs-${{ hashFiles('.devcontainer/debs.txt') }}
+      - if: steps.debs.outputs.cache-hit != 'true'
+        run: sh .devcontainer/fetch-debs.sh .devcontainer/debs amd64
+      - if: steps.debs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .devcontainer/debs/*.deb
+          key: devcontainer-debs-${{ hashFiles('.devcontainer/debs.txt') }}
+      - uses: devcontainers/ci@v0.3
+        with:
+          runCmd: sh scratch/kicad.sh
+          push: never
+      - uses: actions/upload-artifact@v4
+        with: { name: kicad, path: silk-out }
+  ours:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { name: branch, ref: 9feafa2f74fa10eb95481723084acc7515670ff9 }
+          - { name: main, ref: ced742ae5d2b48959f511ff689f97a0eea5a2f05 }
+    name: ours ${{ matrix.name }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: cp -r scratch "$RUNNER_TEMP/scripts"
+      - uses: actions/checkout@v4
+        with: { ref: "${{ matrix.ref }}" }
+      - run: git rev-parse HEAD && rustup toolchain install
+      - run: |
+          set -e
+          sh scripts/fetch-import-corpus.sh --no-kicad & f=$!
+          cargo build --locked --release -p ryueda
+          wait $f
+      - run: bash "$RUNNER_TEMP/scripts/ours.sh" "$RUNNER_TEMP/out"
+      - uses: actions/upload-artifact@v4
+        with: { name: "${{ matrix.name }}", path: "${{ runner.temp }}/out" }
+  compare:
+    needs: [kicad, ours]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: "${{ runner.temp }}/in" }
+      - run: python3 -I scratch/compare.py "$RUNNER_TEMP/in"
