@@ -1,0 +1,39 @@
+# Scratch: which commit moved Smolhaj body 5's mass (#2389). Never merged.
+name: Scratch Smolhaj
+on:
+  push:
+    branches: [scratch/smolhaj-2389]
+permissions:
+  contents: read
+jobs:
+  mass:
+    name: ${{ matrix.ref }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        ref:
+          - 5f5e69564bfb4ac72c0925690e41f2a582dfe695
+          - 37c9f1c3348d0d09e8dc5968867eb14fbfe6c7a9
+          - f3f8e093d1477c26af4c4d478ff738e9dd6795f2
+          - 1c630b5da6b4d31a757c356962e2d8326ecc1242
+          - 5e909fba944c242b15c685a39765b278196a71b5
+          - a4d97f785683e2119894a369f1a4a9fbf4be8828
+          - 8ae5105dbb1e792c45ca61f38c967dad3b334d8c
+          - d5a8486227825ea30c207eca243231256c258036
+          - 895dd39142ab433c056d91349752c8fd22ea6241
+          - dc6abfb2c15dd7f3c5dff2ea45f594566932a636
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc && df -h /
+      - run: git fetch -q --depth 1 origin 86fef38e50ddf7dadea52cf1c2db46237d7450dc && git checkout -q FETCH_HEAD -- scripts/fetch-kicad.sh crates/ryueda/tests/kicad
+      - run: rustup toolchain install
+      - uses: actions/cache/restore@v4
+        with:
+          path: target/kicad/*.tar.gz
+          key: kicad-${{ hashFiles('crates/ryueda/tests/kicad/pinned.txt') }}
+      - run: sh scripts/fetch-kicad.sh
+      - run: cargo test -p ryustep --release --test mass smolhaj -- --include-ignored --nocapture
