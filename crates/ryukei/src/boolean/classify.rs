@@ -414,13 +414,26 @@ pub(crate) fn contradicted(
         let Some(partners) = cones.partners.get(&p.face.op) else {
             continue;
         };
+        let edges: Vec<(GeId, [Point3; 3])> =
+            own(i).map(|g| (g, samples(&table.edges[g]))).collect();
         for (&o, &face) in partners {
             let inside = match class[o] {
                 Some(Class::In) => true,
                 Some(Class::Out) => false,
                 Some(Class::On { .. }) | None => continue,
             };
-            asked.extend(own(i).map(|g| (i, face, inside, (g, o))));
+            // Far from a body the piece is outside of, an edge contradicts
+            // nothing: most, where a plate meets a thousand tools.
+            let near = |g: GeId, at: &[Point3; 3]| {
+                let depth = crate::tol::touch_reach(table.edges[g].tolerance);
+                at.iter().any(|&p| !clear_of(&cones.boxes[o], p, depth))
+            };
+            asked.extend(
+                edges
+                    .iter()
+                    .filter(|(g, at)| inside || near(*g, at))
+                    .map(|&(g, _)| (i, face, inside, (g, o))),
+            );
         }
     }
     // Where each edge piece lies against each body, once.
@@ -496,16 +509,25 @@ impl Cones {
     }
 }
 
+/// The points of an edge piece that [`sides`] asks about: at a quarter,
+/// half and three quarters of it.
+fn samples(e: &Ge) -> [Point3; 3] {
+    let [a, b] = e.interval;
+    [1.0, 2.0, 3.0].map(|k| e.curve.point(a + (b - a) * k / 4.0))
+}
+
+/// Whether a point is farther than `depth` from a body's box: outside it.
+fn clear_of(bx: &Option<Box3>, p: Point3, depth: f64) -> bool {
+    bx.is_none_or(|bx| !bx.grow(depth).intersects(&Box3::from_point(p)))
+}
+
 /// Whether an operand's edge piece is certified to be outside `body`
 /// somewhere, and inside it somewhere, each by more than a touch's reach.
 fn sides(body: &Body, bx: &Option<Box3>, e: &Ge, m: &Meter) -> [bool; 2] {
     let mut out = [false; 2];
     let depth = crate::tol::touch_reach(e.tolerance);
-    for k in 1..4 {
-        let [a, b] = e.interval;
-        let p = e.curve.point(a + (b - a) * f64::from(k) / 4.0);
-        let far_off = bx.is_none_or(|bx| !bx.grow(depth).intersects(&Box3::from_point(p)));
-        let inside = if far_off {
+    for p in samples(e) {
+        let inside = if clear_of(bx, p, depth) {
             Some(false)
         } else {
             // What can't be told contradicts nothing.
