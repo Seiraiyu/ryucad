@@ -981,6 +981,9 @@ cargo test -p ryueda --release --test document_props                  # seeded b
 cd fuzz && cargo +nightly fuzz run board_document                     # document files and edit batches
 RYUEDA_BARS=1 cargo test -p ryueda --release --test bar -- --ignored the_scale_boards_assembly_document --nocapture
 ```
+- **Titles count** (ryueda 27.E, #1905). `tables::size` is the wider of a table's columns and its title, so layout, `dwg_outside` and `dwg_text_overlap` judge the box that is drawn. `dwg_outside`'s fix is rounded inward to the micrometre a place is written to, so applying it once is enough.
+- **One line of a note** (ryueda 27.E, #1903). `{"op":"set","id":"n1","line":3,"text":"…"}` sets a line counted from 1 as the sheet prints them; `text: null` takes it out, but not the only one. It takes no line break and doesn't go with `fields`. A template's note takes the template's lines as its own text, fields kept, and the answer's `notices` (`annotation`, `message`) says it no longer follows the template.
+- **A designator's advice** (#1946) names a turn or a mirror only when the part has one (`drc::frame_words`).
 
 ## Documents' items and dimension text (decided in ryueda 20.F)
 
