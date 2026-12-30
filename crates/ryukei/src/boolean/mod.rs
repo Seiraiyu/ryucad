@@ -454,7 +454,7 @@ fn merged(
 /// the steps from such a cut to a body are not always right (#2352), and a
 /// result that would be wrong is `Uncertain` at the operands' faces it
 /// goes wrong between. A body with no such edge is left alone, at no cost.
-/// A second look's body ([`boolean_neutral_in`]) stands in for a refusal,
+/// A second look's body ([`boolean_scoped_in`]) stands in for a refusal,
 /// this one's perhaps, so its whole section is new: every edge of it is
 /// taken for suspect.
 fn sound_beside(
