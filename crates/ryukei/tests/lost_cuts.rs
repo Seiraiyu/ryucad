@@ -297,6 +297,116 @@ fn an_edge_just_outside_a_round_surface_is_no_lost_cut() {
     }
 }
 
+/// Boxes that took the whole sphere with them (#2504): the subtraction was
+/// the box's six faces alone and the union nothing, both as successes. The
+/// first has a corner 35 nm outside a sphere of 36 mm, the second an edge
+/// along it 0.7 micrometres outside, the third a corner 19 nm outside; the
+/// fourth is a post square to the sphere, its lid's corners half a
+/// micrometre out. The last stands 0.6 mm out of its sphere: a union
+/// dropped it and an intersection gave it back whole.
+#[test]
+fn a_box_near_a_spheres_surface_does_not_lose_the_sphere() {
+    // Radius, size, corner, and the box's x and z.
+    let all = [
+        (
+            0.03584746616503467,
+            [
+                0.002895433158304283,
+                0.0032331036508861373,
+                0.0016910196653428706,
+            ],
+            [
+                -0.021823376556176874,
+                0.011841557357686208,
+                0.02215688856096608,
+            ],
+            [-0.5739145031527818, 0.8168800619000149, 0.05769841887888535],
+            [-0.5945731504613199, -0.4641041959572131, 0.6565744923810317],
+            0,
+        ),
+        (
+            0.033673980995950474,
+            [
+                6.752791803012263e-5,
+                6.964488755109986e-5,
+                4.7254578576428594e-5,
+            ],
+            [
+                0.020169899441691688,
+                2.3668693929355036e-5,
+                0.026915965520360505,
+            ],
+            [0.7427813527082074, -0.3713906763541037, -0.5570860145311556],
+            [0.3496659273183276, -0.49438582299967715, 0.7958117850908882],
+            3,
+        ),
+        (
+            0.04520625046144918,
+            [
+                0.000992972471508986,
+                0.0008901371077347838,
+                0.0013945449924838182,
+            ],
+            [
+                0.023303606747932755,
+                0.019046849815710396,
+                -0.03169888488017535,
+            ],
+            [0.518845338308474, 0.851744989972979, -0.07300675976575999],
+            [
+                0.45397297922602153,
+                -0.3468875182572918,
+                -0.8207177248055186,
+            ],
+            3,
+        ),
+        (
+            0.025637532222718223,
+            [
+                0.0002943000771578012,
+                0.0002105473700274415,
+                0.00031250367143437256,
+            ],
+            [
+                0.002043208806741406,
+                0.008232923991600265,
+                -0.023881953998748408,
+            ],
+            [0.08401344973627856, 0.3309990732569887, -0.9398836916163746],
+            [0.8733259638485523, 0.4297383563414172, 0.22940511318838125],
+            3,
+        ),
+        (
+            0.03571067119428464,
+            [
+                0.003101309577540291,
+                0.0030858244308761967,
+                0.0031287520872868937,
+            ],
+            [
+                0.005199601727731629,
+                -0.027096806210074428,
+                0.016440572216677607,
+            ],
+            [
+                -0.6146731254652787,
+                -0.7833305712626994,
+                -0.09257518542243716,
+            ],
+            [0.7007442435306661, -0.5961755810620653, 0.3918318283446911],
+            3,
+        ),
+    ];
+    for (r, size, [x, y, z], a, c, refusals) in all {
+        let ball = primitive::sphere(OpKey(1), r, &Rigid::IDENTITY).unwrap().0;
+        let inside = move |p: Point3| r - (p - Point3::ORIGIN).length();
+        let v = |[x, y, z]: [f64; 3]| Vector3::new(x, y, z);
+        let place = Rigid::from_frame(&Frame::new(Point3::new(x, y, z), v(c), v(a)).unwrap());
+        let refused = held(&format!("sphere {r}"), &ball, &inside, size, &place);
+        assert_eq!(refused.len(), refusals, "{refused:#?}");
+    }
+}
+
 /// A block one of whose corners a cone's side cuts off within a touch's
 /// reach (#2351): the cuts were taken for touches, one point spoke for the
 /// whole block, and an intersection gave all of it, a unite none, or a
