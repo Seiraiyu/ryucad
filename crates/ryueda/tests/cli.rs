@@ -26676,6 +26676,10 @@ fn board_near_lists_what_lies_round_a_pad_and_a_point() {
         .collect();
     assert!(d.windows(2).all(|w| w[0] <= w[1]), "{d:?}");
     assert!(d.iter().all(|x| *x <= 1_000_000));
+    // A pad's answer has no part's shape to name; a part's does (#1915).
+    assert_eq!(v["by"], Value::Null, "{v}");
+    let part = p.ok(&["board", "near", id, "C4", "--within", "1mm"]);
+    assert_eq!(part["by"], "courtyard", "{part}");
     // A point, one kind.
     let v = p.ok(&[
         "board",
