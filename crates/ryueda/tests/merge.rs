@@ -490,7 +490,6 @@ fn crlf_checkouts_merge_by_value_too() {
 #[cfg(unix)]
 #[test]
 fn ryucads_hook_line_and_ryuedas_share_the_hook() {
-    use std::os::unix::fs::PermissionsExt;
     let dir = tempfile::tempdir().unwrap();
     let run = dir.path().join("run");
     let top = dir.path().join("repo");
@@ -499,27 +498,23 @@ fn ryucads_hook_line_and_ryuedas_share_the_hook() {
     let bin = dir.path().join("bin");
     std::fs::create_dir_all(&bin).unwrap();
     let ryucad = bin.join("ryucad");
-    std::fs::write(
+    ryu_doc::testing::write_program(
         &ryucad,
         "#!/bin/sh\necho ran >> \"$(dirname \"$0\")/ran\"\nexit 0\n",
-    )
-    .unwrap();
-    std::fs::set_permissions(&ryucad, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     git(&top, &["init", "-q"]);
     // ryucad's hook as it wrote it before the shared one (ryu-git takes it in).
     let hooks = top.join(".git/hooks");
     std::fs::create_dir_all(&hooks).unwrap();
     for name in ["pre-merge-commit", "pre-commit"] {
         let p = hooks.join(name);
-        std::fs::write(
+        ryu_doc::testing::write_program(
             &p,
-            format!(
+            &format!(
                 "#!/bin/sh\n# ryucad: refuse a merge commit while a ryucad project's merge is unresolved (`ryucad git install`)\nexec '{}' merge status --hook\n",
                 ryucad.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
     }
     std::fs::create_dir_all(top.join("board")).unwrap();
     ok(&top.join("board"), &run, false, &["init"]);

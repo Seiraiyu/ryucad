@@ -10591,7 +10591,6 @@ fn ctrl_c_cancels_a_long_request_both_ways() {
 #[test]
 fn credential_helpers_are_told_not_to_prompt() {
     use std::io::{Read, Write};
-    use std::os::unix::fs::PermissionsExt;
     // A server that asks every request for credentials.
     let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
     let port = listener.local_addr().unwrap().port();
@@ -10608,8 +10607,7 @@ fn credential_helpers_are_told_not_to_prompt() {
     let t = tempfile::tempdir().unwrap();
     // A credential helper that writes down its environment and knows nothing.
     let helper = t.path().join("git-credential-env");
-    fs::write(&helper, "#!/bin/sh\nenv > \"$0.out\"\nexit 0\n").unwrap();
-    fs::set_permissions(&helper, fs::Permissions::from_mode(0o755)).unwrap();
+    ryu_doc::testing::write_program(&helper, "#!/bin/sh\nenv > \"$0.out\"\nexit 0\n");
     let root = t.path().join("p");
     fs::create_dir(&root).unwrap();
     let path = format!("{}:{}", t.path().display(), std::env::var("PATH").unwrap());
