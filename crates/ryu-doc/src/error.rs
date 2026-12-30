@@ -75,6 +75,9 @@ pub enum Code {
     RepairConflict,
     /// `ryucad open` found no desktop app to start (a CLI-only install).
     AppNotInstalled,
+    /// `ryueda open` started the desktop app and it exited at once with a
+    /// failure: no window came.
+    AppFailed,
     /// An expression names a parameter the part doesn't have.
     UnknownParameter,
     /// An expression mixes what can't be mixed (a length plus an angle),
@@ -2470,6 +2473,7 @@ impl Code {
         Code::ProjectDamaged,
         Code::RepairConflict,
         Code::AppNotInstalled,
+        Code::AppFailed,
         Code::UnknownParameter,
         Code::UnitMismatch,
         Code::ParameterCycle,
@@ -3234,6 +3238,7 @@ impl Code {
             | Code::Daemon
             | Code::Internal
             | Code::AppNotInstalled
+            | Code::AppFailed
             | Code::MesherNotInstalled
             | Code::ReviewUnreachable
             | Code::ReviewGithubUnreachable
@@ -4968,6 +4973,7 @@ mod tests {
         assert_eq!(Code::NoLiveSession.exit_code(), 1);
         assert_eq!(Code::AmbiguousParticipant.exit_code(), 1);
         assert_eq!(Code::AppNotInstalled.exit_code(), 4);
+        assert_eq!(Code::AppFailed.exit_code(), 4);
         assert_eq!(Code::ProjectDamaged.exit_code(), 3);
         assert_eq!(Code::UnknownParameter.exit_code(), 1);
         assert_eq!(Code::UnitMismatch.exit_code(), 1);

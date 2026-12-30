@@ -1566,6 +1566,10 @@ details! {
         key("project", Str, "The project path the model names."),
         key("reason", Str, "`absolute`, `outside` or `missing`."),
     ],
+    AppFailed => [
+        key("path", Str, "The app that was started."),
+        key("exit_code", Num, "What it exited with; absent when a signal ended it."),
+    ],
     MesherNotInstalled => [
         key("model", Str, "The model's BLAKE3 (a STEP file) or `<project>/<part>@<rev>` (a ryucad part)."),
     ],
@@ -3315,6 +3319,7 @@ const TITLES: &[(Code, &str)] = &[
     ),
     (Code::FormatTooNew, "Written by a newer ryucad"),
     (Code::AppNotInstalled, "The app isn't installed"),
+    (Code::AppFailed, "The app didn't open its window"),
     (Code::CopperAntenna, "Track end touching nothing"),
     (Code::CopperAcuteAngle, "Acute copper angle"),
     (Code::CopperSliver, "Copper sliver"),
@@ -3852,6 +3857,7 @@ mod tests {
             Code::BoardEdgeCutOutside,
             Code::McadStale,
             Code::ModelProjectMissing,
+            Code::AppFailed,
             Code::MesherNotInstalled,
             Code::MesherFailed,
             Code::PcbaUnreadable,

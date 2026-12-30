@@ -326,6 +326,84 @@ fn open_starts_the_app_named_by_ryueda_app() {
     assert_eq!(v["error"]["code"], "app_not_installed");
 }
 
+/// #1904: a window that never came is said, in the app's own words; an
+/// app that ends well at once, or stays, is opened.
+#[test]
+fn open_refuses_with_the_apps_own_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    std::fs::create_dir_all(&run).unwrap();
+    let open = |name: &str, unix: &str, windows: &str| {
+        let app = if cfg!(windows) {
+            let p = dir.path().join(format!("{name}.cmd"));
+            std::fs::write(&p, windows).unwrap();
+            p
+        } else {
+            let p = dir.path().join(name);
+            #[cfg(unix)]
+            ryu_doc::testing::write_program(&p, unix);
+            let _ = unix;
+            p
+        };
+        let out = ryueda(&run)
+            .current_dir(dir.path())
+            .env("RYUEDA_APP", &app)
+            .args(["open"])
+            .output()
+            .unwrap();
+        parse(out, dir.path())
+    };
+    let (code, v) = open(
+        "says",
+        "#!/bin/sh\necho 'some warning' >&2\necho \"ryueda-app: No display to open a window on ($RYUEDA_OPENED_BY)\" >&2\nexit 1\n",
+        "@echo some warning 1>&2\r\n@echo ryueda-app: No display to open a window on (%RYUEDA_OPENED_BY%) 1>&2\r\n@exit /b 1\r\n",
+    );
+    assert_eq!(code, 4, "{v}");
+    let e = &v["error"];
+    assert_eq!(e["code"], "app_failed", "{v}");
+    assert_eq!(e["message"], "No display to open a window on (cli)", "{v}");
+    assert_eq!(e["details"]["exit_code"], 1, "{v}");
+    let (code, v) = open("mute", "#!/bin/sh\nexit 7\n", "@exit /b 7\r\n");
+    assert_eq!(code, 4, "{v}");
+    assert_eq!(
+        v["error"]["message"], "ryueda-app exited at once (code 7)",
+        "{v}"
+    );
+    let (code, v) = open("hands-over", "#!/bin/sh\nexit 0\n", "@exit /b 0\r\n");
+    assert_eq!(code, 0, "{v}");
+    // One that stays: opened after the wait, still running, and still
+    // able to write to its stderr.
+    let done = dir.path().join("done");
+    let (code, v) = open(
+        "stays",
+        &format!(
+            "#!/bin/sh\nsleep 4\necho late >&2 && echo yes > '{}'\n",
+            done.display()
+        ),
+        &format!(
+            "@ping -n 5 127.0.0.1 >nul\r\n@echo late 1>&2\r\n@echo yes> \"{}\"\r\n",
+            done.display()
+        ),
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["result"]["opened"], "new");
+    assert!(!done.exists(), "open waited for the app to end");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !done.is_file() {
+        assert!(std::time::Instant::now() < end, "the app was stopped");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    #[cfg(unix)]
+    assert!(
+        std::fs::read_dir(&run).unwrap().all(|f| !f
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("open")),
+        "the app's stderr file is left behind"
+    );
+}
+
 #[test]
 fn version_names_ryueda() {
     let out = Command::cargo_bin("ryueda")
