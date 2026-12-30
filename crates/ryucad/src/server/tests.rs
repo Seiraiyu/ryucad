@@ -431,6 +431,7 @@ fn a_tagged_scene_names_every_face_edge_and_vertex() {
         &ryukei::geom::Rigid::IDENTITY,
         "p/b",
         &BTreeMap::new(),
+        None,
         (None, &BTreeMap::new(), None),
         (false, true, false),
     );
@@ -457,6 +458,7 @@ fn a_tagged_scene_names_every_face_edge_and_vertex() {
         &ryukei::geom::Rigid::IDENTITY,
         "p/b",
         &BTreeMap::new(),
+        None,
         (None, &BTreeMap::from([(name, red)]), None),
         (false, true, true),
     );

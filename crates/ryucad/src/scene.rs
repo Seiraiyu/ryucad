@@ -878,7 +878,11 @@ pub(crate) fn render_scene(
     for e in entity::parse_all(session, &ask.highlight)? {
         marks.insert(e.to_string(), (r::NOTE, None));
     }
-    // What X-ray leaves solid: a body any of its entities is pointed at.
+    // Where the occurrences pointed at are labelled: the sum and count of
+    // the points of every body under each.
+    let mut called: BTreeMap<String, ([f64; 3], usize)> = BTreeMap::new();
+    // What X-ray leaves solid: a body any of its entities is pointed at,
+    // or that an occurrence pointed at places ([`occurrence_mark`]).
     let pointed: std::collections::BTreeSet<String> = match ask.xray {
         true => marks.keys().cloned().collect(),
         false => Default::default(),
@@ -1089,16 +1093,31 @@ pub(crate) fn render_scene(
                         None => (None, BTreeMap::new()),
                     };
                     let body = format!("{part}/{path}/{}", s.founder);
-                    let glass = glass(&format!("{part}/{path}"), &body);
+                    let leaf = format!("{part}/{path}");
+                    let marked = occurrence_mark(&marks, &leaf);
+                    // Asked for by name it is see-through all the same.
+                    let glass = match marked {
+                        Some(_) => ask.see_through.contains(&leaf),
+                        None => glass(&leaf, &body),
+                    };
+                    let first = g.positions.len();
                     draw_body(
                         &mut g,
                         &m,
                         &pose,
                         &body,
                         &marks,
+                        marked.map(|(_, color)| color),
                         (whole, &faces, look(&format!("{path}/{}", s.founder))),
                         (ask.labels, ask.edges, glass),
                     );
+                    if let Some((of, _)) = marked.filter(|_| ask.labels) {
+                        let (sum, n) = called.entry(of.to_owned()).or_default();
+                        for p in &g.positions[first..] {
+                            (0..3).for_each(|k| sum[k] += p[k]);
+                        }
+                        *n += g.positions.len() - first;
+                    }
                     seen_occurrences.insert((part.clone(), key.0, key.1), (o.pose, m));
                 }
             }
@@ -1132,6 +1151,7 @@ pub(crate) fn render_scene(
                 &ryukei::geom::Rigid::IDENTITY,
                 &body,
                 &marks,
+                None,
                 (whole, &faces, look(fid.as_str())),
                 (ask.labels, ask.edges, glass(&body, &body)),
             );
@@ -1199,6 +1219,17 @@ pub(crate) fn render_scene(
                     g.xray_lines.extend(rings);
                 }
             }
+        }
+    }
+    // An occurrence pointed at is labelled once, at the middle of all it
+    // places: by its highlight's label, else its path.
+    for (of, (sum, n)) in called {
+        if n > 0 {
+            let path = of.split_once('/').map_or(of.as_str(), |(_, path)| path);
+            g.labels.push(r::Label {
+                at: sum.map(|v| v / n as f64),
+                text: marks[&of].1.clone().unwrap_or_else(|| path.to_owned()),
+            });
         }
     }
     if let Some((_, (_, theirs))) = &other {
@@ -1396,6 +1427,7 @@ pub(crate) fn render_flat(session: &mut Session, ask: RenderAsk, solid: String) 
         &ryukei::geom::Rigid::IDENTITY,
         &format!("{}/{}", f.part, f.solid),
         &BTreeMap::new(),
+        None,
         (None, &BTreeMap::new(), None),
         (false, ask.edges, false),
     );
@@ -1544,16 +1576,39 @@ pub(crate) fn flat_meshed(f: &crate::sheet_metal::flat::FlatOf) -> mesh::Meshed 
     }
 }
 
+/// The highlight of a whole occurrence that covers the one at `leaf`
+/// (`<asm>/<path>`): its own, else the nearest sub-assembly's, by its
+/// reference, with its colour.
+fn occurrence_mark<'a>(
+    marks: &'a BTreeMap<String, (crate::render::Rgb, Option<String>)>,
+    leaf: &str,
+) -> Option<(&'a str, crate::render::Rgb)> {
+    if marks.is_empty() {
+        return None;
+    }
+    let ends = leaf.rmatch_indices('/').map(|(i, _)| i);
+    std::iter::once(leaf.len())
+        .chain(ends)
+        .map(|end| &leaf[..end])
+        .take_while(|r| r.contains('/'))
+        .find_map(|r| marks.get_key_value(r))
+        .map(|(r, (color, _))| (r.as_str(), *color))
+}
+
 /// Draws one body into a render's geometry where `pose` puts it: its
 /// faces in their marks' or paint's colours, its edges, and its marked
 /// vertices, labelled when asked. Marks are keyed by `prefix/<name>`. As
-/// `glass` it is see-through, but for what is marked or painted.
+/// `glass` it is see-through, but for what is marked or painted. `body`
+/// is the colour of a highlight of the whole body, under its own faces'
+/// marks and over a compare's paint; `glass` with it is that colour.
+#[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_body(
     g: &mut crate::render::Geometry,
     m: &mesh::Meshed,
     pose: &ryukei::geom::Rigid,
     prefix: &str,
     marks: &BTreeMap<String, (crate::render::Rgb, Option<String>)>,
+    body: Option<crate::render::Rgb>,
     (whole, faces, look): (
         Option<crate::render::Rgb>,
         &BTreeMap<String, crate::render::Rgb>,
@@ -1593,8 +1648,9 @@ pub(crate) fn draw_body(
     if let Some(n) = m.field {
         let name = n.to_string();
         let mark = marks.get(&key(name.clone()));
-        let painted = mark.map(|(c, _)| *c).or(whole);
+        let painted = mark.map(|(c, _)| *c).or(body).or(whole);
         let color = painted.unwrap_or(r::SURFACE);
+        let glass = glass && (painted.is_none() || mark.is_none() && body.is_some());
         let start = g.triangles.len();
         for t in &mesh.triangles {
             let c = t.map(|i| mesh.corners[i as usize]);
@@ -1607,7 +1663,7 @@ pub(crate) fn draw_body(
                 }),
                 color,
             };
-            if glass && painted.is_none() {
+            if glass {
                 g.xray.push(Glass {
                     triangle: t,
                     opacity: 1.0,
@@ -1635,6 +1691,7 @@ pub(crate) fn draw_body(
         // over the appearance, opaque.
         let painted = mark
             .map(|(c, _)| *c)
+            .or(body)
             .or(whole)
             .or_else(|| faces.get(&name).copied());
         let seen = look.map(|l| l.face(&name));
@@ -1646,6 +1703,7 @@ pub(crate) fn draw_body(
         if let Some(a) = alpha {
             faint.insert(f.face, a);
         }
+        let clear = glass && (painted.is_none() || mark.is_none() && body.is_some());
         let (start, sheet_start) = (g.triangles.len(), g.sheets.len());
         for t in &mesh.triangles[f.triangles.start as usize..f.triangles.end as usize] {
             let c = t.map(|i| mesh.corners[i as usize]);
@@ -1659,7 +1717,7 @@ pub(crate) fn draw_body(
                 color,
             };
             match alpha {
-                _ if glass && painted.is_none() => g.xray.push(Glass {
+                _ if clear => g.xray.push(Glass {
                     triangle: t,
                     opacity: alpha.unwrap_or(1.0),
                     sheet,
