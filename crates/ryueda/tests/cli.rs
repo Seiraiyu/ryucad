@@ -13337,6 +13337,85 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
     }
 }
 
+/// ryueda 27.D: 85 connections of three states of the RP2040, each routed
+/// alone as `board route` does by itself: laid, and in all no longer and
+/// with no more bends than a little over what they take (361 bends,
+/// 1,160 mm, 10 vias). DRC passes a route that weaves and doubles back
+/// (445 bends and 1,187 mm once), so only the totals show it.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test cli the_rp2040s_connections_route"
+)]
+fn the_rp2040s_connections_route_without_weaving() {
+    let one = |name: &str| {
+        let p = Pair::fixture(name);
+        let run = |args: &[&str]| p.run_in(&p.daemon, "board", args).1;
+        let board = rp2040_board::BOARD;
+        let nets = run(&["board", "ratsnest", board]);
+        let mut seen: std::collections::BTreeMap<String, usize> = Default::default();
+        let mut sum = [0usize; 4];
+        let mut length = 0i64;
+        for c in (nets["result"]["connections"].as_array().unwrap().iter()).take(40) {
+            let net = c["net"].as_str().unwrap();
+            let k = seen.entry(net.to_owned()).or_default();
+            let v = run(&[
+                "board",
+                "route",
+                board,
+                "--connection",
+                &format!("ratsnest:{net}:{k}"),
+                "--width",
+                "0.15",
+                "--dry-run",
+            ]);
+            *k += 1;
+            if v["ok"] != json!(true) {
+                assert_eq!(v["error"]["code"], "route_blocked", "{name} {net}: {v}");
+                continue;
+            }
+            let r = &v["result"];
+            let bends: usize = (r["tracks"].as_array().unwrap().iter())
+                .map(|t| t["track"]["points"].as_array().unwrap().len() - 2)
+                .sum();
+            let long: i64 = (r["length_nm"].as_object().unwrap().values())
+                .map(|l| l.as_i64().unwrap())
+                .sum();
+            let vias = r["vias"].as_array().map_or(0, Vec::len);
+            let acute = r["checks"]["boards"][0]["drc"]["added"]
+                .to_string()
+                .matches("copper_acute_angle")
+                .count();
+            println!("{name} {net}: {bends} bends, {vias} vias, {long} nm, {acute} acute");
+            for (s, n) in sum.iter_mut().zip([1, bends, vias, acute]) {
+                *s += n;
+            }
+            length += long;
+        }
+        (sum, length)
+    };
+    let (mut sum, mut length) = ([0usize; 4], 0i64);
+    std::thread::scope(|s| {
+        let runs = ["rp2040-round", "rp2040-searched-open", "rp2040-tc-placed"]
+            .map(|name| s.spawn(move || one(name)));
+        for r in runs {
+            let (n, l) = r.join().unwrap();
+            for (s, n) in sum.iter_mut().zip(n) {
+                *s += n;
+            }
+            length += l;
+        }
+    });
+    let [laid, bends, vias, acute] = sum;
+    let all = format!("{laid} laid, {bends} bends, {vias} vias, {length} nm, {acute} acute");
+    println!("{all}");
+    assert_eq!(laid, 85, "{all}");
+    assert_eq!(acute, 0, "{all}");
+    assert!(bends <= 420, "{all}");
+    assert!(length <= 1_180_000_000, "{all}");
+    assert!(vias <= 20, "{all}");
+}
+
 /// ryueda 27.D: a route past a connector's row of pins doesn't thread them
 /// one by one and double back; the walk stops there and the search finds
 /// the way (11 bends, 30.7 mm; threaded, it was 33 bends and 37.4 mm).
