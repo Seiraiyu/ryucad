@@ -1019,3 +1019,49 @@ fn a_flattened_imports_sources_come_back_from_the_cache() {
     let r = second.rebuilt(&id("board")).unwrap();
     assert_eq!(r.disk.len(), 3, "every import read from the cache");
 }
+
+/// #2199: what a part says of a file that is missing or can't be read is
+/// never kept on disk: a session opened over the cache of one that built
+/// the part without the file says what the file is now, and built whole
+/// again it is as it was.
+#[test]
+fn what_a_missing_file_failed_with_doesnt_come_back_from_the_cache() {
+    let (dir, cache) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let mut s = project(dir.path(), cache.path());
+    let hash = s.rebuilt(&id("p")).unwrap().hash.clone();
+    let file = dir.path().join("parts/p/features/plate.json");
+    let good = std::fs::read_to_string(&file).unwrap();
+    let mut conflicted: Value = serde_json::from_str(&good).unwrap();
+    conflicted["conflicts"] = json!({"/params/x": {"ours": 0.05, "theirs": 0.06}});
+    let codes = |s: &mut Session| -> Vec<String> {
+        let r = s.rebuilt(&id("p")).unwrap();
+        r.features
+            .iter()
+            .filter_map(|(_, r)| Some(json!(r.as_ref().err()?.code).as_str()?.to_owned()))
+            .collect()
+    };
+    let mut was = vec![];
+    for (text, first) in [
+        (None, "not_found"),
+        (Some(conflicted.to_string()), "merge_conflict"),
+        (Some("{".to_owned()), "invalid_json"),
+        (None, "not_found"),
+    ] {
+        match text {
+            Some(t) => std::fs::write(&file, t).unwrap(),
+            None => std::fs::remove_file(&file).unwrap(),
+        }
+        // The session that has the last state's result, then one started
+        // again over its cache.
+        s.refresh().unwrap();
+        let held = codes(&mut s);
+        assert_eq!(held[0], first, "{held:?}");
+        assert_ne!(held, was);
+        s = open(dir.path(), cache.path());
+        assert_eq!(codes(&mut s), held);
+        was = held;
+    }
+    std::fs::write(&file, good).unwrap();
+    s = open(dir.path(), cache.path());
+    assert_eq!(s.rebuilt(&id("p")).unwrap().hash, hash);
+}
