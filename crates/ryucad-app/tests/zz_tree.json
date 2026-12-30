@@ -1,0 +1,1 @@
+{"node":"intersect","of":[{"node":"sheet","thickness":"1 mm","of":{"node":"tpms","kind":"gyroid","cell":"8 mm"}},{"node":"box","size":["24 mm","24 mm","24 mm"]}]}
