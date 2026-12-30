@@ -1975,6 +1975,10 @@ pub enum Request {
         /// text reads mirrored (#1814).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mirror: Option<bool>,
+        /// The edge the lines of a text of several align to, as it reads:
+        /// `left` or `right`; absent, each is centred (#2191).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        justify: Option<crate::footprint::Justify>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -3413,6 +3417,11 @@ pub enum Request {
         moves: Vec<String>,
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         dry_run: bool,
+        /// Offer the findings' fixes without trying them: the answer, and
+        /// every finding with fixes, then says `fixes_checked: false`.
+        /// What is written and the scores are the same.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        skip_fix_trials: bool,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
         /// A dry run's picture, its bytes after the answer.

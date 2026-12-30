@@ -361,8 +361,11 @@ pub fn design_with(
         super::carried::of_planned(session, &name, &model, &opts, &planned, built)?
     };
     job.check()?;
+    let (findings, footprints) = super::carried::recorded(findings);
     let rec = Record {
         findings,
+        footprints,
+        texts: super::areas::fates(&planned.texts),
         source: model.kind,
         files,
         options: opts,
@@ -426,6 +429,9 @@ pub fn design_with(
         .collect();
     let mut notes = model.clone();
     notes.notes.extend(planned.notes.iter().cloned());
+    notes
+        .notes
+        .extend(super::areas::texts_said(&planned.texts, &BTreeMap::new()));
     Ok(json!({
         "name": name,
         "source": model.kind,
@@ -593,16 +599,17 @@ pub fn update_with(
             now.insert(path, rh.clone());
         }
     }
+    let mut outcome = outcome_checked(&rec_text, &now, &src, &ask.take)?;
+    leave_out_areas(session, &planned, &rec_text, &ask.take, &mut outcome)?;
     let Outcome {
         writes,
-        added,
-        changed,
+        mut added,
+        mut changed,
         deleted,
         mut kept,
         conflicts,
         mut written,
-    } = outcome_checked(&rec_text, &now, &src, &ask.take)?;
-    let (mut added, mut changed) = (added, changed);
+    } = outcome;
     // Models: written where new or ours untouched, by their bytes.
     let mut blobs = Vec::new();
     for (p, b) in &planned.blobs {
@@ -648,18 +655,26 @@ pub fn update_with(
     // record judged them: its findings are kept, unless another ryueda
     // judged them. Up to 0.4.0 a record could hold the user's own findings
     // (#2334), and an update by this one judges them again, once.
-    let findings = if r.findings.is_some()
-        && r.ryueda == env!("CARGO_PKG_VERSION")
-        && as_recorded(&src, &rec_text, &planned.blobs, &r.written)
-    {
-        r.findings.clone()
+    let findings = if let Some(f) = r.findings.as_ref().filter(|_| {
+        r.ryueda == env!("CARGO_PKG_VERSION")
+            && as_recorded(&src, &rec_text, &planned.blobs, &r.written)
+    }) {
+        Some(super::carried::kept(
+            session,
+            f,
+            r.footprints.as_ref(),
+            &planned,
+        )?)
     } else {
         let _s = crate::profile::stage("import.findings");
         super::carried::of_planned(session, &id, &model, &r.options, &planned, built)?
     };
     job.check()?;
+    let (findings, footprints) = super::carried::recorded(findings);
     let rec = Record {
         findings,
+        footprints,
+        texts: super::areas::fates(&planned.texts),
         source: r.source,
         files,
         options: Options {
@@ -677,6 +692,7 @@ pub fn update_with(
     } else {
         super::carried::waived_not_sources(session.project(), &id, (&r, &rec), &planned, &w)?
     };
+    let said = r.texts;
     let rec_path = record::path_of(&id);
     let written_paths: std::collections::BTreeSet<String> =
         w.0.iter()
@@ -721,6 +737,10 @@ pub fn update_with(
     };
     let mut notes = model;
     notes.notes.extend(planned.notes.iter().cloned());
+    // Said once: an update repeats none its record holds (ryueda 27.C).
+    notes
+        .notes
+        .extend(super::areas::texts_said(&planned.texts, &said));
     let mut answer = json!({
         "name": id,
         "dry_run": ask.dry_run,
@@ -742,6 +762,87 @@ pub fn update_with(
         answer["waivers_dropped"] = json!(review.dropped);
     }
     Ok(answer)
+}
+
+/// Takes out of an update's writes the copper drawings new to its record
+/// that don't belong in the project as it is now (`import::areas`), one
+/// `import_conflict` a layer and reason, unless `--take source` covers
+/// them. The next record lists them, so none is judged or said again.
+fn leave_out_areas(
+    session: &Session,
+    planned: &super::write::Planned,
+    rec: &BTreeMap<String, String>,
+    take: &super::update::Take,
+    o: &mut super::update::Outcome,
+) -> Result<()> {
+    use std::collections::BTreeSet;
+    let folder = format!("/{}/", crate::board::file::DRAWINGS);
+    let new: BTreeSet<&str> = o
+        .added
+        .iter()
+        .map(String::as_str)
+        .filter(|p| p.contains(&folder) && !rec.contains_key(*p))
+        .collect();
+    let copper = |t: &str| t.contains("\"copper.");
+    let new: BTreeSet<&str> = o
+        .writes
+        .iter()
+        .filter(|(p, t)| new.contains(p.as_str()) && t.as_deref().is_some_and(copper))
+        .map(|(p, _)| p.as_str())
+        .collect();
+    if new.is_empty() {
+        return Ok(());
+    }
+    let _s = crate::profile::stage("import.areas");
+    let source = super::carried::source_view(session, &planned.writes, &planned.blobs)?;
+    let without = Writes(
+        o.writes
+            .iter()
+            .filter(|(p, _)| !new.contains(p.as_str()))
+            .cloned()
+            .collect(),
+    );
+    let here = crate::write::proposed_with(session, &without, &[])?;
+    let out = super::areas::left_out(&source, &here, &new)?;
+    let mut said: BTreeMap<(String, &str, bool), Vec<String>> = BTreeMap::new();
+    for (p, (layer, why)) in out {
+        let taken = take.covers(&p);
+        if !taken {
+            o.kept.push(p.clone());
+        }
+        said.entry((layer, why, taken)).or_default().push(p);
+    }
+    for ((layer, why, taken), paths) in said {
+        let because = if why == super::areas::SHORT {
+            "it would touch another net's copper here"
+        } else {
+            "the source's copper it joins was edited here"
+        };
+        o.conflicts.push(
+            crate::fault::Fault::warning(
+                Code::ImportConflict,
+                format!(
+                    "{} copper areas on {layer} the source has and this import never wrote: {because}; {}",
+                    paths.len(),
+                    if taken {
+                        "the source's taken"
+                    } else {
+                        "left out (`--take source` with a path brings it in)"
+                    }
+                ),
+            )
+            .with("layer", layer)
+            .with("reason", why)
+            .with("count", paths.len())
+            .with("taken", taken)
+            .with("paths", paths),
+        );
+    }
+    let gone: BTreeSet<&String> = o.kept.iter().collect();
+    o.writes
+        .retain(|(p, _)| rec.contains_key(p) || !gone.contains(p));
+    o.added.retain(|p| rec.contains_key(p) || !gone.contains(p));
+    Ok(())
 }
 
 /// An update's refusal `e`, saying which of the files kept as ours its
@@ -898,7 +999,12 @@ pub fn check_with(session: &Session, name: &str, job: &Job, read: Reader) -> Res
     // cleared, and the findings new since the import; `ok` doesn't judge
     // them (DRC does).
     if let Some(carried) = &r.findings {
-        super::carried::mark_with(carried, &mut here_all);
+        let mut parts = super::carried::PartsNow::new();
+        for b in now.boards.values() {
+            parts.extend(super::carried::parts_now(now, b));
+        }
+        let swapped = super::carried::swapped(carried, r.footprints.as_ref(), &parts, &here_all);
+        super::carried::mark_with(carried, &swapped, &mut here_all);
         let ids = |pred: &dyn Fn(&crate::board::drc::Finding) -> bool| -> Vec<String> {
             let mut v: Vec<String> = here_all
                 .iter()
@@ -913,7 +1019,7 @@ pub fn check_with(session: &Session, name: &str, job: &Job, read: Reader) -> Res
             here_all.iter().map(|f| f.id.as_str()).collect();
         let mut cleared: Vec<String> = carried
             .iter()
-            .filter(|c| !present.contains(c.id.as_str()))
+            .filter(|c| !present.contains(c.id.as_str()) || swapped.contains(&c.id))
             .map(|c| c.id.clone())
             .collect();
         cleared.sort();
@@ -1183,6 +1289,8 @@ mod tests {
         std::fs::write(dir.path().join("src/demo.kicad_pro"), "{}").unwrap();
         let r = Record {
             findings: None,
+            footprints: None,
+            texts: Default::default(),
             source: SourceKind::Kicad,
             files: [(
                 "../src/demo.kicad_pro".to_owned(),
@@ -1364,6 +1472,543 @@ mod tests {
             .unwrap();
         c.value = Some("22k".into());
         Ok((m, vec![path.to_path_buf()]))
+    }
+
+    /// [`reader_board`] with R1's track to its via drawn as Zuken draws one
+    /// (#2118): wide, a neck, wide again, and with [`AREAS`] the tapers
+    /// between them and a fillet on R1's pad 1, as copper drawings.
+    fn reader_tapers(path: &Path, _: &Job) -> Result<(Import, Vec<PathBuf>)> {
+        use crate::board::file::{CopperLayer, Track};
+        use crate::footprint::{Graphic, Shape};
+        use crate::import::model::{Key, NetRef};
+        let mut m = crate::import::write::tests::with_board();
+        let b = m.boards.values_mut().next().unwrap();
+        let r1 = b.placements.keys().next().unwrap().clone();
+        b.tracks.clear();
+        for (id, w, x0, x1) in [
+            ("wide1", 250_000, 5_510_000, 7_000_000),
+            ("neck", 150_000, 7_400_000, 8_600_000),
+            ("wide2", 250_000, 9_000_000, 10_000_000),
+        ] {
+            b.tracks.insert(
+                Key::new("track", id),
+                (
+                    NetRef::Pad(r1.clone(), "2".into()),
+                    Track::straight(
+                        String::new(),
+                        CopperLayer::Top,
+                        w,
+                        vec![[x0, 5_000_000], [x1, 5_000_000]],
+                    ),
+                ),
+            );
+        }
+        if GND_TOP.with(|g| g.get()) {
+            for (_, p) in b.pours.values_mut() {
+                p.layer = CopperLayer::Top;
+                p.islands = crate::board::pour::Islands::Keep;
+            }
+        }
+        if AREAS.with(|a| a.get()) {
+            for (id, x0, x1) in TAPERS {
+                b.drawings.insert(
+                    Key::new("drawing", id),
+                    Graphic {
+                        layer: "copper.top".into(),
+                        shape: Shape::Polygon {
+                            points: vec![
+                                [x0, 4_940_000],
+                                [x1, 4_940_000],
+                                [x1, 5_060_000],
+                                [x0, 5_060_000],
+                            ],
+                            width_nm: 0,
+                            fill: true,
+                        },
+                    },
+                );
+            }
+        }
+        if AREAS.with(|a| a.get()) && LABEL.with(|l| l.get()) {
+            b.drawings.insert(
+                Key::new("drawing", "label"),
+                Graphic {
+                    layer: "copper.top".into(),
+                    shape: Shape::Text {
+                        text: "REV".into(),
+                        at: [7_225_000, 2_500_000],
+                        rotation_mdeg: 0,
+                        size_nm: [1_000_000, 1_000_000],
+                        thickness_nm: 150_000,
+                        hidden: false,
+                        mirrored: None,
+                        justify: None,
+                    },
+                },
+            );
+        }
+        Ok((m, vec![path.to_path_buf()]))
+    }
+
+    const TAPERS: [(&str, i64, i64); 3] = [
+        ("taper1", 7_000_000, 7_400_000),
+        ("taper2", 8_600_000, 9_000_000),
+        ("fillet", 3_000_000, 4_490_000),
+    ];
+
+    thread_local! {
+        /// Whether [`reader_tapers`] reads the small areas: main before
+        /// ryueda 27.C left them out.
+        static AREAS: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Whether its GND pour is on the top, where the tapers lie.
+        static GND_TOP: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+        /// Whether it draws a copper text of no net with its areas, as an
+        /// Altium board does (#2175).
+        static LABEL: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    }
+
+    /// A drawing of [`TAPERS`]'s path in the board's folder.
+    fn taper(b: &crate::id::Id, id: &str) -> String {
+        let name = crate::id::Id::parse("demo", "import").unwrap();
+        let d = crate::import::write::id_of(&name, &crate::import::model::Key::new("drawing", id));
+        crate::board::file::route_path(b, crate::board::file::DRAWINGS, &d)
+    }
+
+    /// [`reader_tapers`] imported without its areas, `edit` committed as
+    /// the user's, and an update that reads them: the tapers that came
+    /// in, by name, the answer, and the session. Every file the user
+    /// wrote keeps its bytes, and a second update writes and says
+    /// nothing.
+    fn tapers_after(
+        edit: impl Fn(&Session, &crate::id::Id) -> Writes,
+    ) -> (Vec<&'static str>, Value, tempfile::TempDir, Session) {
+        AREAS.with(|a| a.set(false));
+        let (dir, mut s, b) = imported_with(reader_tapers);
+        let w = edit(&s, &b);
+        let mine: Vec<(String, String)> =
+            w.0.iter()
+                .filter_map(|(p, t)| Some((p.clone(), t.clone()?)))
+                .collect();
+        if !mine.is_empty() {
+            commit(&mut s, "ours", w).unwrap();
+        }
+        AREAS.with(|a| a.set(true));
+        let up = UpdateAsk {
+            name: "demo".into(),
+            ..UpdateAsk::default()
+        };
+        let a = update_with(&mut s, &up, None, &Job::default(), reader_tapers).unwrap();
+        for (p, t) in &mine {
+            assert_eq!(&std::fs::read_to_string(s.root().join(p)).unwrap(), t);
+        }
+        let came: Vec<&str> = TAPERS
+            .iter()
+            .map(|t| t.0)
+            .filter(|t| s.root().join(taper(&b, t)).exists())
+            .collect();
+        let before = s.project().revision.clone();
+        let again = update_with(&mut s, &up, None, &Job::default(), reader_tapers).unwrap();
+        assert_eq!(again["conflicts"], json!([]), "{again}");
+        assert_eq!(again["added"], json!([]));
+        assert_eq!(s.project().revision, before);
+        (came, a, dir, s)
+    }
+
+    /// A user's file of the board: track `key`'s, changed.
+    fn track_changed(
+        s: &Session,
+        b: &crate::id::Id,
+        key: &str,
+        f: impl Fn(&mut crate::board::file::Track),
+    ) -> Writes {
+        let name = crate::id::Id::parse("demo", "import").unwrap();
+        let id = crate::import::write::id_of(&name, &crate::import::model::Key::new("track", key));
+        let mut t = s.project().boards[b].tracks[&id].item.clone().unwrap();
+        f(&mut t);
+        let mut w = Writes::default();
+        w.0.push((
+            crate::board::file::route_path(b, crate::board::file::TRACKS, &id),
+            Some(crate::canonical::to_string(&crate::board::file::value(
+                &t,
+                crate::board::file::TRACK_KIND,
+            ))),
+        ));
+        w
+    }
+
+    fn shorts(s: &mut Session) -> usize {
+        let b = s.project().boards.keys().next().unwrap().clone();
+        let c = crate::board::drc::check(s.project(), &s.project().boards[&b]).unwrap();
+        c.findings
+            .iter()
+            .filter(|f| f.code == Code::NetShort)
+            .count()
+    }
+
+    /// #2118: small areas an older import left out come in on an update,
+    /// and join the net they were drawn to join.
+    #[test]
+    fn an_update_brings_in_the_areas_an_older_import_left_out() {
+        // Whether R1's track and its via's are one piece of copper.
+        let joined = |s: &Session| {
+            use crate::board::layout::Key as At;
+            let b = s.project().boards.values().next().unwrap();
+            let c = crate::board::drc::check(s.project(), b).unwrap().conn;
+            let name = crate::id::Id::parse("demo", "import").unwrap();
+            let on = |key: &str| {
+                let k = crate::import::model::Key::new("track", key);
+                let id = crate::import::write::id_of(&name, &k);
+                let at = ryu_copper::connect::Node::Piece(At::Track(id.to_string()), 0);
+                c.copper.island_of(&at).unwrap()
+            };
+            on("wide1") == on("wide2")
+        };
+        AREAS.with(|a| a.set(false));
+        let (_d, s, _) = imported_with(reader_tapers);
+        assert!(!joined(&s), "two gaps, as main imports it");
+        let (came, a, _dir, s) = tapers_after(|_, _| Writes::default());
+        assert_eq!(came, ["taper1", "taper2", "fillet"], "{a}");
+        assert_eq!(a["conflicts"], json!([]));
+        assert!(joined(&s));
+    }
+
+    /// The neck between them rerouted: both its tapers stay out.
+    #[test]
+    fn an_update_leaves_out_the_areas_beside_copper_edited_here() {
+        let (came, a, _dir, mut s) = tapers_after(|s, b| {
+            track_changed(s, b, "neck", |t| {
+                for p in &mut t.points {
+                    p[1] += 2_000_000;
+                }
+            })
+        });
+        assert_eq!(came, ["fillet"], "{a}");
+        let c = &a["conflicts"][0]["details"];
+        assert_eq!(a["conflicts"].as_array().unwrap().len(), 1, "{a}");
+        assert_eq!(
+            (&c["reason"], &c["count"], &c["layer"]),
+            (&json!("copper_edited"), &json!(2), &json!("copper.top"))
+        );
+        // One asked for by its path comes in.
+        let one = c["paths"][0].as_str().unwrap().to_owned();
+        let up = UpdateAsk {
+            name: "demo".into(),
+            take: crate::import::update::Take::Paths([one.clone()].into()),
+            ..UpdateAsk::default()
+        };
+        let a = update_with(&mut s, &up, None, &Job::default(), reader_tapers).unwrap();
+        assert_eq!(a["added"], json!([one]), "{a}");
+    }
+
+    /// The user's own track of another net through a taper's place: that
+    /// taper stays out, and nothing is shorted.
+    #[test]
+    fn an_update_leaves_out_an_area_that_would_short_here() {
+        let (came, a, _dir, mut s) = tapers_after(|s, b| {
+            let gnd = s.project().boards[b].pours.values().next().unwrap();
+            let t = crate::board::file::Track::straight(
+                gnd.item.as_ref().unwrap().net.clone(),
+                crate::board::file::CopperLayer::Top,
+                100_000,
+                vec![[7_225_000, 3_000_000], [7_225_000, 7_000_000]],
+            );
+            let mut w = Writes::default();
+            w.put(
+                crate::board::file::route_path(
+                    b,
+                    crate::board::file::TRACKS,
+                    &crate::id::Id::parse("mine", "track").unwrap(),
+                ),
+                &t,
+                crate::board::file::TRACK_KIND,
+            );
+            w
+        });
+        assert_eq!(came, ["taper2", "fillet"], "{a}");
+        let c = &a["conflicts"][0]["details"];
+        assert_eq!(
+            (&c["reason"], &c["count"]),
+            (&json!("would_short"), &json!(1))
+        );
+        assert_eq!(shorts(&mut s), 0);
+    }
+
+    /// A pour of another net: the source's own, which fills where the
+    /// taper will lie until it does, keeps it in; one the user drew there
+    /// keeps it out.
+    #[test]
+    fn an_update_asks_a_pour_of_another_net_whose_it_is() {
+        let on_top = |s: &Session, b: &crate::id::Id| {
+            let l = s.project().boards[b].pours.values().next().unwrap();
+            let mut p = l.item.clone().unwrap();
+            p.layer = crate::board::file::CopperLayer::Top;
+            p.islands = crate::board::pour::Islands::Keep;
+            p
+        };
+        GND_TOP.with(|g| g.set(true));
+        let (came, a, _dir, _s) = tapers_after(|_, _| Writes::default());
+        GND_TOP.with(|g| g.set(false));
+        assert_eq!(came, ["taper1", "taper2", "fillet"], "{a}");
+        let (came, a, _dir, _s) = tapers_after(|s, b| {
+            let mut w = Writes::default();
+            w.put(
+                crate::board::file::route_path(
+                    b,
+                    crate::board::file::POURS,
+                    &crate::id::Id::parse("mine", "pour").unwrap(),
+                ),
+                &on_top(s, b),
+                crate::board::file::POUR_KIND,
+            );
+            w
+        });
+        // The tapers lie within the pour's clearance of their tracks.
+        assert_eq!(came, ["taper1", "taper2"], "{a}");
+        assert_eq!(a["conflicts"][0]["details"]["reason"], "would_short");
+    }
+
+    /// #2175: copper of no net, an Altium board's text, comes in over a
+    /// pour, the source's or the user's, which keeps clear of it; over the
+    /// user's own track it would short, and stays out.
+    #[test]
+    fn an_update_brings_in_a_copper_text_unless_it_lies_on_copper_here() {
+        use crate::board::file as bf;
+        let mine = crate::id::Id::parse("mine", "copper").unwrap();
+        let text_after = |edit: &dyn Fn(&Session, &crate::id::Id) -> Writes| {
+            LABEL.with(|l| l.set(true));
+            let (_, a, _dir, mut s) = tapers_after(edit);
+            LABEL.with(|l| l.set(false));
+            let b = s.project().boards.keys().next().unwrap().clone();
+            let came = s.root().join(taper(&b, "label")).exists();
+            (came, a, shorts(&mut s))
+        };
+        GND_TOP.with(|g| g.set(true));
+        let (came, a, n) = text_after(&|_, _| Writes::default());
+        GND_TOP.with(|g| g.set(false));
+        assert!(came && n == 0, "{a}");
+        let (came, a, n) = text_after(&|s, b| {
+            let l = s.project().boards[b].pours.values().next().unwrap();
+            let mut p = l.item.clone().unwrap();
+            p.layer = bf::CopperLayer::Top;
+            let mut w = Writes::default();
+            w.put(bf::route_path(b, bf::POURS, &mine), &p, bf::POUR_KIND);
+            w
+        });
+        assert!(came && n == 0, "{a}");
+        let (came, a, n) = text_after(&|s, b| {
+            let gnd = s.project().boards[b].pours.values().next().unwrap();
+            let t = bf::Track::straight(
+                gnd.item.as_ref().unwrap().net.clone(),
+                bf::CopperLayer::Top,
+                100_000,
+                vec![[5_000_000, 2_500_000], [9_000_000, 2_500_000]],
+            );
+            let mut w = Writes::default();
+            w.put(bf::route_path(b, bf::TRACKS, &mine), &t, bf::TRACK_KIND);
+            w
+        });
+        assert!(!came && n == 0, "{a}");
+        let c = &a["conflicts"][0]["details"];
+        assert_eq!(
+            (&c["reason"], &c["count"]),
+            (&json!("would_short"), &json!(1))
+        );
+    }
+
+    thread_local! {
+        /// The copper texts [`reader_texts`] draws, by place, each in a font
+        /// its source only names.
+        static TEXTS: std::cell::RefCell<Vec<(&'static str, [i64; 2])>> =
+            const { std::cell::RefCell::new(Vec::new()) };
+        /// Whether its top holds a strip of R1's and R2's net, and whether a
+        /// via joins it to R2's pad.
+        static STRIP: std::cell::Cell<Option<bool>> = const { std::cell::Cell::new(None) };
+    }
+
+    /// [`reader_board`] with [`TEXTS`] on its top copper, 1 mm high.
+    fn reader_texts(path: &Path, _: &Job) -> Result<(Import, Vec<PathBuf>)> {
+        use crate::board::file::{Contour, CopperLayer, Op, Via};
+        use crate::import::model::{Key, NetRef};
+        let mut m = crate::import::write::tests::with_board();
+        let b = m.boards.values_mut().next().unwrap();
+        if let Some(joined) = STRIP.with(|s| s.get()) {
+            // R1's and R2's net joined by the strip alone.
+            let net = NetRef::Pad(b.placements.keys().next().unwrap().clone(), "2".into());
+            b.pours.clear();
+            b.tracks.clear();
+            b.vias.clear();
+            let mut p = crate::board::pour::Pour::whole("", CopperLayer::Top);
+            let to = |x: i64, y: i64| Op::Line { to: [x, y] };
+            p.whole = false;
+            p.contour = Some(Contour {
+                start: [5_300_000, 4_400_000],
+                edges: vec![
+                    to(16_000_000, 4_400_000),
+                    to(16_000_000, 5_600_000),
+                    to(5_300_000, 5_600_000),
+                    to(5_300_000, 4_400_000),
+                ],
+            });
+            b.pours.insert(Key::new("pour", "strip"), (net.clone(), p));
+            if joined {
+                b.vias.insert(
+                    Key::new("via", "j"),
+                    (
+                        net,
+                        Via {
+                            backdrill: None,
+                            layers: Default::default(),
+                            unused: Default::default(),
+                            net: String::new(),
+                            at: [15_000_000, 5_510_000],
+                            drill_nm: 300_000,
+                            diameter_nm: 600_000,
+                            from: None,
+                            to: None,
+                            locked: false,
+                        },
+                    ),
+                );
+            }
+        }
+        for (text, at) in TEXTS.with(|t| t.borrow().clone()) {
+            let k = Key::new("drawing", text);
+            b.approximate.insert(k.clone(), "truetype");
+            b.drawings.insert(
+                k,
+                crate::footprint::Graphic {
+                    layer: "copper.top".into(),
+                    shape: crate::footprint::Shape::Text {
+                        text: text.into(),
+                        at,
+                        rotation_mdeg: 0,
+                        size_nm: [1_000_000, 1_000_000],
+                        thickness_nm: 150_000,
+                        hidden: false,
+                        mirrored: None,
+                        justify: None,
+                    },
+                },
+            );
+        }
+        Ok((m, vec![path.to_path_buf()]))
+    }
+
+    /// The copper texts `a` says were left out, and kept.
+    fn texts_of(a: &Value) -> (Vec<&str>, Vec<&str>) {
+        let of = |code: &str| -> Vec<&str> {
+            let mut t: Vec<&str> = a["notes"]["list"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|n| n["code"] == code && n["details"]["item"] == "copper texts")
+                .flat_map(|n| n["details"]["texts"].as_array().unwrap())
+                .map(|t| t["text"].as_str().unwrap())
+                .collect();
+            t.sort_unstable();
+            t
+        };
+        (of("import_feature_dropped"), of("import_ignored"))
+    }
+
+    /// A copper text in a font the source only names comes in where
+    /// ryueda's outline of it lies clear, and is left out where it touches
+    /// copper or breaks a clearance: an error the source doesn't have. An
+    /// update decides the same, and says only what is new.
+    #[test]
+    fn a_copper_text_of_another_font_comes_in_only_where_it_lies_clear() {
+        let texts = |t: &[(&'static str, [i64; 2])]| TEXTS.with(|x| *x.borrow_mut() = t.to_vec());
+        let mut all = vec![
+            ("CLEAR", [20_000_000, 12_000_000]),
+            // On R1's track, and 50 um above it.
+            ("TOUCH", [8_000_000, 5_000_000]),
+            ("NEAR", [8_000_000, 5_750_000]),
+            // Its end 100 um inside the board, or over it.
+            ("EDGE", [15_000_000, 19_325_000]),
+        ];
+        texts(&all);
+        let (_dir, mut s, src) = empty();
+        let ask = Ask {
+            path: src,
+            ..Ask::default()
+        };
+        let a = design_with(&mut s, &ask, None, &Job::default(), reader_texts).unwrap();
+        assert_eq!(
+            texts_of(&a),
+            (vec!["EDGE", "NEAR", "TOUCH"], vec!["CLEAR"]),
+            "{a}"
+        );
+        let said = a["notes"].to_string();
+        assert!(said.contains("missing from this board's fabrication files"));
+        assert!(said.contains(r#"NEAR\" on copper.top"#), "{said}");
+        assert!(said.contains("drawn in ryueda's own font"));
+        let b = s.project().boards.keys().next().unwrap().clone();
+        assert_eq!(s.project().boards[&b].drawings.len(), 1);
+        assert!(
+            !s.board_check(&b)
+                .unwrap()
+                .findings
+                .iter()
+                .any(|f| f.refs.iter().any(|r| r.contains("drawing/")))
+        );
+        let up = UpdateAsk {
+            name: "demo".into(),
+            ..UpdateAsk::default()
+        };
+        let rev = s.project().revision.clone();
+        let a = update_with(&mut s, &up, None, &Job::default(), reader_texts).unwrap();
+        assert_eq!(s.project().revision, rev, "{a}");
+        assert_eq!(texts_of(&a), (vec![], vec![]), "{a}");
+        assert_eq!(a["kept"], json!([]), "{a}");
+        assert_eq!(a["conflicts"], json!([]), "{a}");
+        // Only the new one is said, and one that has come clear.
+        all.push(("ALSO", [8_000_000, 4_250_000]));
+        all[2].1 = [20_000_000, 9_000_000];
+        texts(&all);
+        let a = update_with(&mut s, &up, None, &Job::default(), reader_texts).unwrap();
+        assert_eq!(texts_of(&a), (vec!["ALSO"], vec!["NEAR"]), "{a}");
+        assert_eq!(s.project().boards[&b].drawings.len(), 2);
+    }
+
+    /// One whose clearance would cut a pour that holds a net together is
+    /// left out; where the pour joins nothing past it, it comes in.
+    #[test]
+    fn a_copper_text_of_another_font_never_cuts_a_net() {
+        TEXTS.with(|x| *x.borrow_mut() = vec![("HHHH", [10_000_000, 5_000_000])]);
+        for joined in [false, true] {
+            STRIP.with(|s| s.set(Some(joined)));
+            let (_dir, mut s, src) = empty();
+            let ask = Ask {
+                path: src,
+                ..Ask::default()
+            };
+            let a = design_with(&mut s, &ask, None, &Job::default(), reader_texts).unwrap();
+            assert_eq!(texts_of(&a).0.len(), usize::from(joined), "{joined}: {a}");
+            assert_eq!(texts_of(&a).1.len(), usize::from(!joined), "{joined}: {a}");
+        }
+    }
+
+    /// A part moved: the areas on its pads stay out.
+    #[test]
+    fn an_update_leaves_out_the_areas_of_a_part_moved_here() {
+        let (came, a, _dir, _s) = tapers_after(|s, b| {
+            let (r, pl) = s.project().boards[b]
+                .placements
+                .iter()
+                .find(|(_, p)| p.item.as_ref().unwrap().rotation_mdeg == 0)
+                .unwrap();
+            let mut pl = pl.item.clone().unwrap();
+            pl.at[1] += 3_000_000;
+            let mut w = Writes::default();
+            w.put(
+                crate::board::file::placement_path(b, r),
+                &pl,
+                crate::board::file::PLACEMENT_KIND,
+            );
+            w
+        });
+        assert_eq!(came, ["taper1", "taper2"], "{a}");
+        assert_eq!(a["conflicts"][0]["details"]["reason"], "copper_edited");
     }
 
     /// An import with a board, its board checked once as a session keeps

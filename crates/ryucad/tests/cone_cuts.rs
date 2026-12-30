@@ -93,9 +93,12 @@ fn buried() -> f64 {
     4.0 * mean(&|x, y| top(x, y) - 10.0, [80.0, 82.0], [-1.0, 1.0])
 }
 
+/// The cut alone in a debug build.
 #[test]
 fn a_box_is_cut_into_a_cones_side_and_joined_to_it() {
-    for (op, want) in [("cut", -buried()), ("join", 4.0 * 30.0 - buried())] {
+    let both = [("cut", -buried()), ("join", 4.0 * 30.0 - buried())];
+    let some = if cfg!(debug_assertions) { 1 } else { 2 };
+    for (op, want) in both.into_iter().take(some) {
         let (_d, mut s) = coned();
         add(
             &mut s,
@@ -107,6 +110,7 @@ fn a_box_is_cut_into_a_cones_side_and_joined_to_it() {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "tens of seconds in a debug build")]
 fn an_extruded_square_is_cut_into_a_cones_side_and_joined_to_it() {
     for (op, want) in [("cut", -buried()), ("join", 4.0 * 30.0 - buried())] {
         let (_d, mut s) = coned();
@@ -124,6 +128,7 @@ fn an_extruded_square_is_cut_into_a_cones_side_and_joined_to_it() {
 /// cone's side cuts: the floor's plane and the ledge's meet the cone in
 /// hyperbolas.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "tens of seconds in a debug build")]
 fn a_hole_and_a_counterbore_reach_a_floor_in_a_cones_side() {
     // The material a bore of radius `r` at `z` = 10 mm takes, down to `x`.
     let bored = |r: f64, floor: f64| {
@@ -177,6 +182,7 @@ fn a_hole_and_a_counterbore_reach_a_floor_in_a_cones_side() {
 /// A section view off the axis is a hyperbola's area, less the notch the
 /// box cut, and nothing is refused.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "tens of seconds in a debug build")]
 fn a_section_view_through_the_cut_is_hatched_less_the_notch() {
     let area = |cut: bool| {
         let (_d, mut s) = coned();

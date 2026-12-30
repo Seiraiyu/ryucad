@@ -261,6 +261,14 @@ pub struct Board {
     pub pours: BTreeMap<Key, (NetRef, crate::board::pour::Pour)>,
     pub keepouts: BTreeMap<Key, crate::board::keepout::Keepout>,
     pub drawings: BTreeMap<Key, crate::footprint::Graphic>,
+    /// The copper drawings that lie in the outline of a pour of their own
+    /// net, with that net: planned only where they add to the copper
+    /// there (`import::areas::add_nothing`, ryueda 27.C).
+    pub in_pours: BTreeMap<Key, NetRef>,
+    /// The copper texts whose outline here isn't the source's, and why
+    /// (`truetype`, `barcode`, `special_string`): planned only where they
+    /// lie clear (`import::areas::clear_texts`, ryueda 27.C).
+    pub approximate: BTreeMap<Key, &'static str>,
 }
 
 #[cfg(test)]
@@ -279,6 +287,8 @@ impl Board {
             rules: Default::default(),
             class_rules: BTreeMap::new(),
             scoped: BTreeMap::new(),
+            in_pours: BTreeMap::new(),
+            approximate: BTreeMap::new(),
             severity: BTreeMap::new(),
             checks_off: Vec::new(),
             part_classes: BTreeMap::new(),
@@ -423,6 +433,33 @@ pub const ONE_SIDE: Lost = (
     "via.tenting",
     "a via of no net tented on one side: ryueda's hole is tented on both",
 );
+
+/// A board with blind or buried vias has a preset that offers them
+/// (#2394), as KiCad's import gives it; the note says so, since its
+/// fabricator must offer them too. A board of through vias keeps its
+/// preset's.
+pub fn offer_blind_vias(b: &mut Board, source: &str, notes: &mut Vec<Note>) {
+    let count = b
+        .vias
+        .values()
+        .filter(|(_, v)| v.from.is_some() || v.to.is_some())
+        .count();
+    if count == 0 || b.preset.blind_vias {
+        return;
+    }
+    b.preset.blind_vias = true;
+    notes.push(
+        Note::warning(
+            Code::ImportBlindVias,
+            source,
+            "blind_vias",
+            &format!(
+                "{count} blind or buried vias: the board's preset offers them, so check that its fabricator does"
+            ),
+        )
+        .with("count", count),
+    );
+}
 
 /// A uniform through via of no net as a plated hole (#2052, ryueda 25.B),
 /// its ring under the mask where the via's was on either side (`tented`:

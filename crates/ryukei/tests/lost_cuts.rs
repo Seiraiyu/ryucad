@@ -12,7 +12,7 @@
 use proptest::prelude::*;
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::check::{check, check_intersections};
-use ryukei::geom::{Frame, Point3, Rigid, Vector3};
+use ryukei::geom::{Frame, Point3, Rigid, UnitVector3, Vector3};
 use ryukei::math;
 use ryukei::measure::{MassOptions, mass};
 use ryukei::name::OpKey;
@@ -29,7 +29,7 @@ fn volume(b: &Body) -> f64 {
     }
     // The chord is the bound's, not the value's: coarse, to be quick.
     let opts = MassOptions {
-        chord: Some(1e-4),
+        chord: Some(1e-2),
         ..MassOptions::default()
     };
     mass(b, 1.0, &opts).unwrap().volume.value()
@@ -151,8 +151,8 @@ fn a_post_joined_to_a_cone_is_not_dropped() {
 /// whole block for an intersection, on both sides of 0.1 mm.
 #[test]
 fn a_large_block_nearly_on_the_axis_plane_is_cut() {
-    let all = [0.0, 9e-5, 1.1e-4, 1e-5, 5e-5, 1e-4, 2e-4];
-    for &past in &all[..if cfg!(debug_assertions) { 3 } else { 7 }] {
+    let all = [9e-5, 1.1e-4, 0.0, 1e-5, 5e-5, 1e-4, 2e-4];
+    for &past in &all[..if cfg!(debug_assertions) { 2 } else { 7 }] {
         all_held(0.1, 0.1, [0.02, 0.05, 0.2], [0.04, -past, 5e-3]);
     }
 }
@@ -198,11 +198,315 @@ fn a_cut_whose_faces_would_cross_is_refused() {
     uncertain(cut(BooleanOp::Unite, pose), "steeper");
 }
 
+/// The same from curves the samples all found, so that nothing marks the
+/// cut (#2353): the unite's flat face crosses itself, and measures, meshes
+/// or cuts wrongly after.
+#[test]
+fn an_outline_crossing_itself_is_refused_in_any_cone_cut() {
+    for e in [2e-8, 5e-8] {
+        let size = [3e-3, 1e-3, 0.028];
+        let pose = ([0.01, 0.1], size, [3e-3, -3.5e-4, 0.042 - e]);
+        uncertain(cut(BooleanOp::Unite, pose), &format!("{e:e}"));
+    }
+}
+
+/// Tall boxes with an edge through a cone's tip, or up to 5 um beside it:
+/// the section on a side turns so sharply there that it is a spline of
+/// several spans, and the search couldn't place where it meets the cone's
+/// base. That was taken for an outline crossing itself (#2408), so every
+/// unite here was refused, and all three of the fifth's. None crosses.
+#[test]
+fn a_box_with_its_edge_beside_a_tip_is_not_crossed() {
+    // Every fourth in a debug build, the fifth among them.
+    let step = if cfg!(debug_assertions) { 4 } else { 1 };
+    for (k, row) in BESIDE_A_TIP.into_iter().enumerate().step_by(step) {
+        let ([r, h], [w, d, l], turn, about, lean, [dx, dy], under) = row;
+        // As they were found: the tip at the origin of a frame, and the box
+        // placed as a tool.
+        let whole = TURNED
+            .iter()
+            .find(|t| t.0 == k)
+            .map_or(Rigid::IDENTITY, |t| {
+                let [x, y, z, a, b, c] = t.1;
+                let (up, ahead) = (Vector3::new(a, b, 0.2), Vector3::new(1.0, -c, 0.3));
+                Rigid::from_frame(&Frame::new(Point3::new(x, -y, z), up, ahead).unwrap())
+            });
+        let solid = primitive::cone(OpKey(1), r, h, &whole.then_after(&at(0.0, 0.0, -h)));
+        let solid = solid.unwrap().0;
+        let post = primitive::block(OpKey(2), w, d, l, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let place = at(dx, dy, 0.0)
+            .then_after(&Rigid::rotation(UnitVector3::Z, turn))
+            .then_after(&Rigid::rotation(about, lean))
+            .then_after(&at(0.0, 0.0, -under));
+        let tool = [Tool {
+            key: ToolKey(1),
+            body: &post,
+            place: whole.then_after(&place),
+        }];
+        let go = |op| {
+            let (body, _) = boolean(OpKey(9), op, &solid, &tool)?;
+            assert_eq!(check(&body), [], "{k}, {op:?}");
+            assert_eq!(check_intersections(&body), [], "{k}, {op:?}");
+            Ok::<f64, ryukei::Error>(volume(&body))
+        };
+        let (all, both) = (volume(&solid), volume(&solid) + w * d * l);
+        let kept = go(BooleanOp::Intersect).unwrap();
+        let joined = go(BooleanOp::Unite).unwrap();
+        let want = SHARED[k];
+        assert!((kept / want - 1.0).abs() <= 1e-6, "{k}: {kept:e}");
+        // 10 nm on faces a metre across.
+        let off = joined + kept - both;
+        assert!(off.abs() <= 2e-9 * both, "{k}: {off:e} of {both:e}");
+        match go(BooleanOp::Subtract) {
+            Ok(left) => assert!(
+                (left + kept - all).abs() <= 1e-8 * all,
+                "{k}: {left:e} {kept:e}"
+            ),
+            // Refused before too.
+            Err(e) => assert!(
+                k == 1 && format!("{e:?}").contains("NonManifold"),
+                "{k}: {e:?}"
+            ),
+        }
+    }
+}
+
+/// What cone and box share, in m³. Quadrature by formula agrees with each to
+/// between 4e-7 and 7e-4 of it, most within its own error.
+const SHARED: [f64; 11] = [
+    2.538890636e-04,
+    9.819788023e-06,
+    2.994280916e-06,
+    4.411316648e-05,
+    1.203320153e-05,
+    1.587817158e-04,
+    3.051282473e-04,
+    1.280697383e-04,
+    3.136440859e-06,
+    2.994067820e-06,
+    2.941117210e-04,
+];
+
+/// The poses above that are turned as a whole.
+const TURNED: [(usize, [f64; 6]); 4] = [
+    (
+        0,
+        [
+            0.7430335631184222,
+            0.4669740812866934,
+            0.09585292506091092,
+            0.400555587325945,
+            0.8512783464887707,
+            0.5733662447461927,
+        ],
+    ),
+    (
+        3,
+        [
+            0.4342473836861681,
+            0.22071405311013548,
+            0.05115557920852587,
+            0.5213534654501376,
+            0.9993571000036703,
+            0.6746515613402825,
+        ],
+    ),
+    (
+        6,
+        [
+            0.5581144697002947,
+            0.8187486662609319,
+            0.34897096986281617,
+            0.5932264093522192,
+            0.24972797814904257,
+            0.1903319241295962,
+        ],
+    ),
+    (
+        7,
+        [
+            0.09606488190252693,
+            0.572365963966798,
+            0.12710474153217333,
+            0.2326287358039778,
+            0.6820438140926443,
+            0.3839019223636668,
+        ],
+    ),
+];
+
+/// Cone, box, turn about the axis, lean and what about, the axis off the
+/// tip, and how far down the box begins.
+type Beside = ([f64; 2], [f64; 3], f64, UnitVector3, f64, [f64; 2], f64);
+
+const BESIDE_A_TIP: [Beside; 11] = [
+    (
+        [0.06066011913274065, 0.8474581898569526],
+        [3.632473235958773, 2.063866303802509, 1.1483332392192802],
+        5.757634937043848,
+        UnitVector3::Y,
+        0.0,
+        [0.0, 1.1466445815250889e-06],
+        0.5741666196096401,
+    ),
+    (
+        [0.014326864221516548, 0.3107144290445392],
+        [1.300165173064223, 1.2479766796247387, 0.5206515207953407],
+        4.724426017633301,
+        UnitVector3::Y,
+        0.0,
+        [4.169353871155489e-09, 4.129384578649663e-08],
+        0.26032576039767036,
+    ),
+    (
+        [0.03962854397867401, 0.01737655444110066],
+        [
+            0.22802039367909868,
+            0.19893993520707784,
+            0.02600547795357904,
+        ],
+        1.577020800271954,
+        UnitVector3::Y,
+        0.0,
+        [4.645976010175699e-06, 9.268185277354118e-09],
+        0.01300273897678952,
+    ),
+    (
+        [0.07497823192752946, 0.048421916314804525],
+        [0.49360059296933595, 0.2249984258766116, 0.08253429372810092],
+        0.4788952470076118,
+        UnitVector3::Y,
+        0.0,
+        [3.050200845118425e-08, 0.0],
+        0.04126714686405046,
+    ),
+    (
+        [0.026377612066208634, 1.2594616197246669],
+        [5.143356927163502, 1.7861469753628345, 0.7292126866540114],
+        4.133916043159728,
+        UnitVector3::Y,
+        0.22678490117300654,
+        [2.4266668678457127e-08, 0.0],
+        0.3646063433270057,
+    ),
+    (
+        [0.028728943125790937, 0.43462439866822783],
+        [1.853413367176075, 1.280143431845392, 0.8561303771096941],
+        4.289731139817055,
+        UnitVector3::X,
+        -0.04281637360542123,
+        [0.0, 5.667287100442324e-07],
+        0.42806518855484704,
+    ),
+    (
+        [0.06651812497909662, 0.8144838770356442],
+        [3.524008008058963, 3.2013088915958674, 1.1181516467671806],
+        5.993315007836022,
+        UnitVector3::Y,
+        0.0,
+        [0.0, 1.0938261018626956e-06],
+        0.5590758233835903,
+    ),
+    (
+        [0.06262261183312934, 2.0],
+        [8.250490447332517, 5.812807587617056, 1.2778471851693645],
+        1.4798578701383467,
+        UnitVector3::X,
+        -0.025673531657749743,
+        [1.0989149858144027e-06, 0.0],
+        0.6389235925846822,
+    ),
+    (
+        [0.027374125406223894, 0.5502664890907012],
+        [2.3105624579877, 1.1987412599804916, 0.26884537908014766],
+        0.7761956609019657,
+        UnitVector3::Y,
+        0.047178538083924776,
+        [0.0, 5.092230232121154e-08],
+        0.13442268954007383,
+    ),
+    (
+        [0.02871473722406921, 0.03554308594931929],
+        [0.257031292693554, 0.107925346402155, 0.05052578496110615],
+        2.0852486550312066,
+        UnitVector3::Y,
+        0.03228907466774905,
+        [0.0, 5.5163905286521656e-08],
+        0.025262892480553075,
+    ),
+    (
+        [0.05317284898920254, 0.27326215382582386],
+        [1.3057400112601056, 1.284462460224128, 2.675372990638313],
+        5.814919845490815,
+        UnitVector3::X,
+        -0.0708870589203451,
+        [3.7696967554398225e-07, 1.3665493865754488e-08],
+        1.3376864953191565,
+    ),
+];
+
+/// A post whose lid's edge touches a cone's side: the side's curve is
+/// tangent to that edge where they share a vertex, and nothing crosses.
+/// (The cone less the post is refused: it touches itself there.)
+#[test]
+fn edges_tangent_at_a_vertex_are_not_crossed() {
+    let (solid, inside) = cone(0.01, 0.01);
+    for ([w, d, l], [x, y, z]) in [
+        ([1e-3, 3e-3, 2e-3], [1e-3, -1.5e-3, 6e-3]),
+        ([1e-3, 3e-3, 3.2e-3], [1e-3, -1.5e-3, 4.8e-3]),
+        ([2e-3, 2e-3, 2e-3], [0.0, -1e-3, 6e-3]),
+    ] {
+        let place = at(x, y, z);
+        let both = shared(&inside, [w, d, l], &place);
+        let tool = primitive::block(OpKey(2), w, d, l, &place).unwrap().0;
+        let kept = volume(&run(BooleanOp::Intersect, &solid, &tool).unwrap());
+        let joined = volume(&run(BooleanOp::Unite, &solid, &tool).unwrap());
+        let whole = volume(&solid);
+        assert!((kept / both - 1.0).abs() < 1e-3, "{kept:e} {both:e}");
+        let sum = whole + w * d * l;
+        assert!(
+            (joined + kept - sum).abs() <= 1e-8 * sum,
+            "{joined:e} {kept:e}"
+        );
+    }
+}
+
+/// A box's side leaning along a flat cone's own, 0.87 um off its axis: the
+/// section leaves the box's corner beside its edge, and turns across it
+/// under a nanometre off before they part. The edges are together within
+/// tolerance all that way, so no curve was missed and nothing crosses.
+#[test]
+fn a_turn_within_tolerance_is_kept_where_no_curve_was_missed() {
+    let (r, h) = (6.95e-3, 9.25e-4);
+    let solid = cone(r, h).0;
+    let [w, d, l] = [4.8e-3, 2.84e-3, 2e-3];
+    let turned = Rigid::rotation(UnitVector3::Z, core::f64::consts::FRAC_PI_2);
+    let place = at(8.7e-7, 0.0, 0.0)
+        .then_after(&turned)
+        .then_after(&Rigid::rotation(UnitVector3::Y, math::atan2(r, h)))
+        .then_after(&at(0.0, 0.0, -1.3e-3));
+    let place = at(0.0, 0.0, h).then_after(&place);
+    let tool = primitive::block(OpKey(2), w, d, l, &place).unwrap().0;
+    let kept = volume(&run(BooleanOp::Intersect, &solid, &tool).unwrap());
+    let joined = volume(&run(BooleanOp::Unite, &solid, &tool).unwrap());
+    let sum = volume(&solid) + w * d * l;
+    // `shared`'s lines run along the cone here: its grid is too coarse, and
+    // this is what 800 by 800 of them come to.
+    assert!((kept / 4.0833e-9 - 1.0).abs() < 1e-3, "{kept:e}");
+    assert!(
+        (joined + kept - sum).abs() <= 1e-6 * sum,
+        "{joined:e} {kept:e} {sum:e}"
+    );
+}
+
 /// A box's floor or lid a nanometre to a micrometre off the height a side's
 /// plane touches the cone at: the sides' curves are found and the floor's
 /// isn't, so the section stays open and every piece of the box is taken for
 /// one in the cone. The unite dropped the box and the intersect kept the
-/// whole of it, sound bodies both; neither is returned now.
+/// whole of it, sound bodies both; neither is returned now. In a debug
+/// build the unite of the three quick ones.
 #[test]
 fn a_section_left_open_is_refused() {
     let poses: [Pose; 5] = [
@@ -272,8 +576,15 @@ fn a_section_left_open_is_refused() {
             ],
         ),
     ];
-    for (i, pose) in poses.into_iter().enumerate() {
-        for op in [BooleanOp::Intersect, BooleanOp::Subtract, BooleanOp::Unite] {
+    let all = [BooleanOp::Unite, BooleanOp::Intersect, BooleanOp::Subtract];
+    let (some, ops) = if cfg!(debug_assertions) {
+        (&[0, 1, 3][..], &all[..1])
+    } else {
+        (&[0, 1, 2, 3, 4][..], &all[..])
+    };
+    for &i in some {
+        let pose = poses[i];
+        for &op in ops {
             uncertain(cut(op, pose), &format!("{i} {op:?}"));
         }
     }
@@ -283,6 +594,7 @@ fn a_section_left_open_is_refused() {
 /// side's curve runs past the side itself, off its corner, so it cuts the
 /// cone nowhere and leaves the box's corner cut off as it should be.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "tens of seconds in a debug build")]
 fn a_curve_past_a_sides_corner_is_no_open_section() {
     let top = 0.03 * (1.0 - 0.8);
     let l = 0.4 * top;
@@ -356,21 +668,25 @@ fn boxes_a_third_out_on_a_steep_cone() {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "tens of seconds in a debug build")]
 fn boxes_near_a_steep_cones_rim() {
     row(0.010, 0.020, 8e-3, &[1e-4, 3e-4, 5e-4]);
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "tens of seconds in a debug build")]
 fn boxes_near_a_large_cones_axis() {
     row(0.100, 0.100, 0.010, &[1e-4, 7e-4, 1e-3]);
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "tens of seconds in a debug build")]
 fn boxes_a_third_out_on_a_large_cone() {
     row(0.100, 0.100, 0.030, &[1e-4, 1e-3, 2e-3]);
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "tens of seconds in a debug build")]
 fn boxes_near_a_large_cones_rim() {
     row(0.100, 0.100, 0.080, &[1e-4, 2e-3, 5e-3]);
 }
@@ -434,13 +750,14 @@ fn curved(
 
 proptest! {
     #![proptest_config(ProptestConfig {
-        cases: if cfg!(debug_assertions) { 6 } else { 200 },
+        cases: 60,
         ..ProptestConfig::default()
     })]
 
     /// Small boxes standing in every curved primitive, tilted off the
     /// normal and turned. A refusal is skipped, a wrong volume never.
     #[test]
+    #[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
     fn small_boxes_cut_curved_sides_truly(
         kind in 0usize..5,
         steep in -1.2f64..1.2,

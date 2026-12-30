@@ -5,8 +5,8 @@ mod feature;
 mod refs;
 
 pub use feature::{
-    AttrValue, Attributes, Barcode, Feature, FeatureKind, Features, Font, FontStroke, Library,
-    Polarity, Symbol, Text, UserSymbol,
+    AttrValue, Attributes, Barcode, Feature, FeatureKind, Features, Font, FontStroke, Inked,
+    Library, Polarity, Symbol, Text, UserSymbol,
 };
 pub use refs::{Ref, RefError};
 

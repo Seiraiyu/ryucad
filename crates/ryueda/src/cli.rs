@@ -512,6 +512,12 @@ enum Command {
         /// Answer the result (its description) and write nothing.
         #[arg(long)]
         dry_run: bool,
+        /// Offer the findings' fixes untested, for a faster answer on a
+        /// large sheet: it and each finding with fixes say fixes_checked:
+        /// false, and a fix may then be refused, change nothing or cost
+        /// more than it saves. What is written and the scores are the same.
+        #[arg(long, conflicts_with = "list")]
+        skip_fix_trials: bool,
         /// Draw the dry run's result into FILE (svg or png, by --format or
         /// its extension), as render draws.
         #[arg(long, value_name = "FILE", requires = "dry_run")]
@@ -4131,6 +4137,11 @@ enum TextCmd {
         /// out, a bottom layer's text reads mirrored, from below (#1814).
         #[arg(long, value_name = "true|false")]
         mirror: Option<bool>,
+        /// Align the lines of a text of several to its left or right edge,
+        /// as it reads; left out, each is centred. --at stays the centre
+        /// of them all (#2191).
+        #[arg(long, value_name = "left|right")]
+        justify: Option<ryueda::footprint::Justify>,
         #[arg(long)]
         id: Option<String>,
         #[command(flatten)]
@@ -8587,6 +8598,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             instructions,
             moves,
             dry_run,
+            skip_fix_trials,
             render,
             format,
             scale,
@@ -8599,6 +8611,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             instructions: instructions.clone(),
             moves: moves.clone(),
             dry_run: *dry_run,
+            skip_fix_trials: *skip_fix_trials,
             expected_revision: expect.expect.clone(),
             render: match render {
                 None => None,
@@ -9604,6 +9617,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             thickness,
             rotation,
             mirror,
+            justify,
             id,
             expect,
         })) => Request::BoardTextAdd {
@@ -9615,6 +9629,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             thickness: thickness.clone(),
             rotation: rotation.clone(),
             mirror: *mirror,
+            justify: *justify,
             id: id.clone(),
             expected_revision: expect.expect.clone(),
         },

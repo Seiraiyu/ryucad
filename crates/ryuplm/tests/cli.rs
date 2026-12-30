@@ -1129,20 +1129,17 @@ fn open_starts_the_app_or_says_it_isnt_installed() {
     );
     #[cfg(unix)]
     {
-        use std::os::unix::fs::PermissionsExt;
         let said = p.run.with_file_name("app-said");
         let app = p.run.with_file_name("fake-app");
-        fs::write(
+        ryu_doc::testing::write_program(
             &app,
             // Written aside and renamed in, so a reader never sees it empty:
             // `>` creates the file before echo fills it (#1227).
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"$1\" > '{0}.tmp' && mv '{0}.tmp' '{0}'\n",
                 said.display()
             ),
-        )
-        .unwrap();
-        fs::set_permissions(&app, fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let mut cmd = ryuplm(&p.run);
         cmd.current_dir(p.direct.join("p"))
             .env("RYUPLM_APP", &app)

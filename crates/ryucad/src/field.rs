@@ -1059,6 +1059,63 @@ pub(crate) mod tests {
         .unwrap();
         (dir, s)
     }
+
+    /// Six parts of one box each, overlapping in a row in the assembly
+    /// `plain`, and in the assembly `a` beside [`gyroid_part`]'s, in a
+    /// session with a budget too small to hold any part's rebuild.
+    pub(crate) fn beside_plain_parts() -> (tempfile::TempDir, crate::session::Session) {
+        let (dir, mut s) = gyroid_part();
+        let place = |of: &str, x: usize| {
+            json!({"type": "instance", "id": format!("i{x}"), "of": of,
+                   "placement": {"origin": [x, 0, 0]}})
+        };
+        let mut adds = Vec::new();
+        for asm in ["a", "plain"] {
+            call(
+                &mut s,
+                "part.create",
+                json!({"part": asm, "kind": "assembly"}),
+            )
+            .unwrap();
+        }
+        for k in 0..6 {
+            let part = format!("q{k}");
+            call(&mut s, "part.create", json!({"part": part})).unwrap();
+            let size = json!({"x": 10, "y": 10, "z": 10 + k});
+            adds.push((
+                part.clone(),
+                json!({"type": "box", "id": "b", "params": size}),
+            ));
+            adds.push(("a".into(), place(&part, 8 * k)));
+            adds.push(("plain".into(), place(&part, 8 * k)));
+        }
+        adds.push(("a".into(), place("p", 100)));
+        for (part, mut feature) in adds {
+            feature["part"] = json!(part);
+            call(&mut s, "feature.add", feature).unwrap();
+        }
+        (dir, s.with_budget(1))
+    }
+
+    /// What `f` answers, asked twice, checking that the second time, with
+    /// every part's rebuild let go, it brings back just `held` of them
+    /// (#2371).
+    pub(crate) fn brings_back<T: PartialEq + std::fmt::Debug>(
+        s: &mut crate::session::Session,
+        held: usize,
+        f: impl Fn(&mut crate::session::Session) -> T,
+    ) -> T {
+        let first = f(s);
+        s.trim();
+        let before = s.budget_status();
+        assert_eq!(before["parts_held"], 0, "{before}");
+        assert_eq!(f(s), first);
+        let after = s.budget_status();
+        assert_eq!(after["parts_held"], held, "{after}");
+        assert_eq!(after["evictions"], before["evictions"], "{after}");
+        s.trim();
+        first
+    }
     use super::*;
     use crate::doc::files::Obj;
     use crate::expr::Env;

@@ -4,6 +4,7 @@
 //! ([`record`]) says what an import wrote and from what bytes.
 
 pub mod account;
+pub mod areas;
 pub mod board_only;
 pub mod carried;
 pub mod check;

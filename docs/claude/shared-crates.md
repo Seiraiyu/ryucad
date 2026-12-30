@@ -18,6 +18,7 @@ The design is document 157 in the Coxswain planning project `ryucad-ryukei`; thi
 ## Agent skills (decided in ryueda 15.F, with ryucad 49)
 
 - **`ryu_doc::skills`.** What every product's skills share, std only, so ryu-doc gains no dependency (the hash is each product's `build.rs`'s): `Shipped`, template variables, frontmatter and `stamp`, `topics` and `topic`, `check`, `install` and `installed` with the `.<product>-skill` marker, `default_dir`, and `testing`'s block and command extractors for the drift tests. ryueda's use of it is in `ryueda-agents.md`, and ryucad's in its own guide.
+- **`ryu_doc::testing`** (the `testing` feature, dev-dependencies only). `write_program` writes a script a test then runs. A test never writes one with `std::fs::write`: Linux refuses to run a file held open for writing ("Text file busy"), and a child another thread starts holds this process's open files until its own `exec`. With six threads starting processes that refused 279 of 4,621 runs; a shell writes the file instead, and none of 1,418 was refused. Product code runs no program it has just written: the Git hooks it installs are run by Git, later.
 
 ## One reader for JSON flags (decided in ryueda 15.C, #1196)
 
