@@ -2390,6 +2390,10 @@ pub(crate) const NOT_LEGALITY: [Code; 10] = [
     // error a write is refused for.
 ];
 
+/// What a pair's own rules find, never legality: a straight way out of
+/// its pads that adds one isn't taken.
+const PAIR_ERRORS: [Code; 3] = [Code::DrcPairGap, Code::DrcPairUncoupled, Code::DrcPairSkew];
+
 /// Connectivity errors a write causes by joining copper: refused when
 /// new, whatever they name (ryueda 8.D).
 pub(crate) const JOINS: [Code; 2] = [Code::NetShort, Code::NetClaimMismatch];
@@ -2515,7 +2519,21 @@ pub(crate) fn certify(
     ours: &BTreeSet<String>,
     before: &Before,
 ) -> Result<()> {
-    certified(session, id, what, w, ours, before, false)
+    certified(session, id, what, w, ours, before, false, &[])
+}
+
+/// [`certify`], refusing too a pair's own errors ([`PAIR_ERRORS`]) that
+/// the write adds: a pair laid straight out of its pads, which has a way
+/// without (ryueda 27.D, #2001).
+pub(crate) fn certify_refusing_pair_errors(
+    session: &mut Session,
+    id: &Id,
+    what: &str,
+    w: Writes,
+    ours: &BTreeSet<String>,
+    before: &Before,
+) -> Result<()> {
+    certified(session, id, what, w, ours, before, false, &PAIR_ERRORS)
 }
 
 /// [`certify`], refusing first the reference voids the write's own vias
@@ -2530,9 +2548,10 @@ pub(crate) fn certify_refusing_voids(
     before: &Before,
 ) -> Result<()> {
     let voids = ours.iter().any(|r| r.contains(":via/"));
-    certified(session, id, what, w, ours, before, voids)
+    certified(session, id, what, w, ours, before, voids, &[])
 }
 
+#[expect(clippy::too_many_arguments)]
 fn certified(
     session: &mut Session,
     id: &Id,
@@ -2541,6 +2560,7 @@ fn certified(
     ours: &BTreeSet<String>,
     before: &Before,
     voids: bool,
+    also: &[Code],
 ) -> Result<()> {
     // The certificate: the would-be write judged by DRC itself.
     // Within a request staged dry (every write is, ryueda 15.A), the
@@ -2561,7 +2581,17 @@ fn certified(
             voids
                 .then(|| void_refusal(&voids_of(&after.findings, ours, before), ours))
                 .flatten(),
-            added_errors(before.as_deref().unwrap_or(&[]), &after.findings, ours),
+            {
+                let old = before.as_deref().unwrap_or(&[]);
+                let mut errors = added_errors(old, &after.findings, ours);
+                errors.extend(
+                    (after.findings.iter())
+                        .filter(|f| f.is_error() && also.contains(&f.code))
+                        .filter(|f| !old.iter().any(|o| o.id == f.id))
+                        .cloned(),
+                );
+                errors
+            },
         ),
         Err(_) => (None, Vec::new()),
     };

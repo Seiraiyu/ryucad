@@ -16170,6 +16170,40 @@ fn a_pair_takes_a_pad_per_half_at_each_end() {
             );
         }
     }
+    // Pads nearer than the pair's gap can't both be left straight and keep
+    // it: the end stays bent and is named, and no gap error is added.
+    for net in ["mitayi/usb_dp", "mitayi/usb_dm"] {
+        p.ok(&["net", "edit", net, "--impedance", "", "--allow-errors"]);
+    }
+    p.ok(&["board", "unroute", "b", "--net", "usb_dp,usb_dm"]);
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        "b",
+        "pair.gap=0.6mm",
+        "pair.width=0.15mm",
+        "--allow-errors",
+    ]);
+    let v = p.ok(&[
+        "--dry-run",
+        "board",
+        "pair",
+        "b",
+        "usb_dp",
+        "--from",
+        "J2/A6,J2/A7",
+        "--to",
+        "R5/1,R6/1",
+    ]);
+    let added = &v["checks"]["boards"][0]["drc"]["added"];
+    assert!(!added.to_string().contains("drc_pair_gap"), "{added}");
+    let whys: Vec<&str> = (v["straight"].as_array().expect(&v.to_string()).iter())
+        .filter(|x| x["pad"].as_str().unwrap().contains("J2/"))
+        .map(|x| x["why"].as_str().unwrap())
+        .collect();
+    assert_eq!(whys.len(), 2, "{v}");
+    assert!(whys[0].contains("apart"), "{whys:?}");
 }
 
 /// 8.C's form, one pad naming its part (`--from C7/1`), answers as the

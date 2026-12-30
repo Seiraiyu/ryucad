@@ -16,7 +16,8 @@ use super::cmd::board_of;
 use super::file::{CopperLayer, TRACK_KIND, TRACKS, VIA_KIND, VIAS, Via, route_path};
 use super::route::{answer, field, named_layer, net_of, nets, positive, start};
 use super::routecmd::{
-    DETOUR_FACTOR, certify, invalid, mode, posture_of, refusal, shoved_writes, steps_of, track_file,
+    DETOUR_FACTOR, certify, certify_refusing_pair_errors, invalid, mode, posture_of, refusal,
+    shoved_writes, steps_of, track_file,
 };
 use super::routeworld::RouteWorld;
 use crate::error::{Code, Error, Result};
@@ -589,7 +590,14 @@ fn pair_by_id(
                 "move the via step, or widen pair.via_pitch (board rules set B pair.via_pitch=…)",
             ));
         }
-        certify(session, &id, &what, laid.w, &laid.ours, &before)?;
+        // A straight way out isn't worth an error of the pair's own rules:
+        // pads nearer than the pair's gap hold the halves too near.
+        let judge = if ways == [None, None] {
+            certify
+        } else {
+            certify_refusing_pair_errors
+        };
+        judge(session, &id, &what, laid.w, &laid.ours, &before)?;
         Ok(laid.made)
     };
     // Both ends straight, else the one that can be, else each as its
