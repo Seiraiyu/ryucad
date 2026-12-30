@@ -11,15 +11,15 @@
 //! is on that operand, with the same or the opposite outward normal, and
 //! needs no ray.
 
-use super::table::{Boundary, GeId, Member, Table};
+use super::table::{Boundary, Ge, GeId, Member, Table};
 use super::{FaceRef, Fail, face_tolerance};
-use crate::geom::{Box3, Point2, Point3, Vector2};
-use crate::intersect::{Inclusion, Place, face_box, point_in_body_in, point_in_face};
+use crate::geom::{Box3, Point2, Point3, Surface, Vector2, Vector3};
+use crate::intersect::{Inclusion, Place, face_box, far_in_body, point_in_body_in, point_in_face};
 use crate::split::Piece;
-use crate::tol::Tolerance;
+use crate::tol::{LINEAR_RESOLUTION, Tolerance};
 use crate::topo::{Body, Sense};
 use crate::work::Meter;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// Where a piece lies against another operand.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -99,7 +99,86 @@ pub(crate) fn classify_with(
         }
         out[i] = c;
     }
+    sides_differ(ops, table, pieces, &out)?;
     Ok(out)
+}
+
+/// The sine of the least angle two faces are taken to cross at in
+/// [`sides_differ`]: under it they may only touch.
+const CROSSING: f64 = 1e-3;
+
+/// Refuses classes a [`Table::watched`] edge contradicts (#2344). Where two
+/// operands' faces cross along an edge inside both, each face goes from out
+/// of the other operand to in it there, so the pieces of it either side
+/// differ. They come out alike where the section isn't closed: a box whose
+/// floor is a nanometre off the height its side touches a cone at has its
+/// sides cut and its floor not, so every piece of the box is joined round
+/// the floor into one group, all in the cone, and a unite drops the box.
+fn sides_differ(
+    ops: &[Body],
+    table: &Table,
+    pieces: &[Piece],
+    classes: &[Vec<Option<Class>>],
+) -> Result<(), Fail> {
+    if table.suspect.is_empty() {
+        return Ok(());
+    }
+    // The pieces either side of each such edge, on each face.
+    let mut sides: BTreeMap<(GeId, FaceRef), Vec<usize>> = BTreeMap::new();
+    for (i, p) in pieces.iter().enumerate() {
+        for l in &p.loops {
+            if let Boundary::Arcs(a) = l {
+                for &(g, _) in a.iter().filter(|a| table.watched(a.0)) {
+                    sides.entry((g, p.face)).or_default().push(i);
+                }
+            }
+        }
+    }
+    for (g, e) in table.edges.iter().enumerate() {
+        // An operand's own edge may touch a face and go no further.
+        if !table.watched(g) || e.members.iter().any(|m| matches!(m, Member::Edge(_))) {
+            continue;
+        }
+        for &member in &e.members {
+            let Member::Stretch { pair, .. } = member else {
+                continue;
+            };
+            let (a, b) = table.pairs[pair];
+            let mid = e.curve.point((e.interval[0] + e.interval[1]) / 2.0);
+            if !cross(ops, a, b, mid) {
+                continue;
+            }
+            // Two uses on a face: the edge is inside it, not its boundary.
+            let either = |f: FaceRef| match sides.get(&(g, f)).map(Vec::as_slice) {
+                Some(&[i, j]) => Some([i, j]),
+                _ => None,
+            };
+            let (Some(on_a), Some(on_b)) = (either(a), either(b)) else {
+                continue;
+            };
+            for ([i, j], other) in [(on_a, b), (on_b, a)] {
+                let of = |i: usize| classes[i][other.op];
+                if of(i).is_some() && of(i) == of(j) {
+                    return Err(Fail::Uncertain(pieces[i].face, other));
+                }
+            }
+        }
+    }
+    Ok(())
+}
+
+/// Whether two faces' surfaces cross at `p`, at an angle past
+/// [`CROSSING`].
+fn cross(ops: &[Body], a: FaceRef, b: FaceRef, p: Point3) -> bool {
+    let normal = |f: FaceRef| {
+        let surface = &ops[f.op].surfaces[ops[f.op].faces[f.face].surface];
+        let (u, v) = surface.project(p).param;
+        surface.normal(u, v)
+    };
+    match (normal(a), normal(b)) {
+        (Some(x), Some(y)) => Vector3::from(x).cross(Vector3::from(y)).length() > CROSSING,
+        _ => false,
+    }
 }
 
 /// Each piece's group, as the least piece index in it.
@@ -288,6 +367,155 @@ fn group_classes(
         out[j] = Some(class.ok_or(Fail::Uncertain(face, other))?);
     }
     Ok(out)
+}
+
+/// Pieces whose class their own edges contradict, where a cone's tip lies
+/// in both bodies' boxes: the first such piece's face, and a face of the
+/// body it was classed against (#2355).
+///
+/// A small box at a tip can meet the cone in cuts within a touch's reach,
+/// which are taken for touches, so nothing cuts the box's faces and one
+/// point, just off the longest edge, speaks for all of the box: it came
+/// back whole from an intersection. Every piece of an edge of the piece's
+/// own body, with nothing of another along it, must lie where the piece
+/// does: one certified on the other side, farther from the boundary than a
+/// touch reaches ([`crate::tol::touch_reach`]), means a cut is missing.
+/// A piece on another body's face is not asked.
+///
+/// Nor does a contradiction matter where the piece lies in another tool,
+/// every one of its own edges certified in it: [`super::select`] settles
+/// such a piece by that tool, whatever its other classes are.
+pub(crate) fn contradicted(
+    ops: &[Body],
+    table: &Table,
+    pieces: &[Piece],
+    classes: &[Vec<Option<Class>>],
+    m: &Meter,
+) -> Option<Fail> {
+    let tips = Tips::of(ops);
+    let own = |i: usize| {
+        pieces[i]
+            .loops
+            .iter()
+            .flat_map(|l| match l {
+                Boundary::Arcs(arcs) => &arcs[..],
+                Boundary::Lone(_) => &[],
+            })
+            .map(|&(g, _)| g)
+            .filter(|&g| matches!(table.edges[g].members[..], [Member::Edge(_)]))
+    };
+    // The pieces to ask about, with each edge piece and the other body:
+    // pieces of the body's own edges, with nothing of another along them.
+    let mut asked: Vec<(usize, FaceRef, bool, (GeId, usize))> = Vec::new();
+    for (i, (p, class)) in pieces.iter().zip(classes).enumerate() {
+        let Some(partners) = tips.partners.get(&p.face.op) else {
+            continue;
+        };
+        for (&o, &face) in partners {
+            let inside = match class[o] {
+                Some(Class::In) => true,
+                Some(Class::Out) => false,
+                Some(Class::On { .. }) | None => continue,
+            };
+            asked.extend(own(i).map(|g| (i, face, inside, (g, o))));
+        }
+    }
+    // Where each edge piece lies against each body, once.
+    let keys: Vec<(GeId, usize)> = asked
+        .iter()
+        .map(|a| a.3)
+        .collect::<BTreeSet<_>>()
+        .into_iter()
+        .collect();
+    let found = m.par_map(&keys, |m, &(g, o)| {
+        sides(&ops[o], &tips.boxes[o], &table.edges[g], m)
+    });
+    asked.into_iter().find_map(|(piece, face, inside, key)| {
+        let [out, into] = found[keys.binary_search(&key).ok()?];
+        let wrong = if inside { out } else { into };
+        let settled = || {
+            let mine = pieces[piece].face.op;
+            (1..ops.len()).any(|t| {
+                t != key.1
+                    && t != mine
+                    && classes[piece][t] == Some(Class::In)
+                    && own(piece).all(|g| {
+                        sides(&ops[t], &tips.boxes[t], &table.edges[g], m) == [false, true]
+                    })
+            })
+        };
+        (wrong && !settled()).then_some(Fail::Uncertain(pieces[piece].face, face))
+    })
+}
+
+/// The bodies' boxes, and which bodies share a cone's tip.
+#[derive(Default)]
+struct Tips {
+    boxes: Vec<Option<Box3>>,
+    /// Each body's partners, in order, with a face whose tip is in, or a
+    /// touch's reach from, the other's box.
+    partners: BTreeMap<usize, BTreeMap<usize, FaceRef>>,
+}
+
+impl Tips {
+    fn of(ops: &[Body]) -> Self {
+        let mut tips: Vec<(FaceRef, Point3)> = Vec::new();
+        for (op, b) in ops.iter().enumerate() {
+            for face in b.faces() {
+                let surface = &b.surfaces[b.faces[face].surface];
+                if let (Surface::Cone(c), Some(f)) = (surface, surface.frame()) {
+                    let tip = f.origin() + f.z().get() * c.apex_v();
+                    let reach = face_box(b, face).grow(face_tolerance(b, face));
+                    if reach.intersects(&Box3::from_point(tip)) {
+                        tips.push((FaceRef { op, face }, tip));
+                    }
+                }
+            }
+        }
+        // Without a tip nothing is asked of the boxes.
+        if tips.is_empty() {
+            return Self::default();
+        }
+        let boxes: Vec<Option<Box3>> = ops
+            .iter()
+            .map(|b| b.faces().map(|f| face_box(b, f)).reduce(|x, y| x.union(&y)))
+            .collect();
+        let near = crate::tol::touch_reach(LINEAR_RESOLUTION);
+        let mut partners: BTreeMap<usize, BTreeMap<usize, FaceRef>> = BTreeMap::new();
+        for (f, tip) in tips {
+            for (o, bx) in boxes.iter().enumerate() {
+                let holds = |b: &Box3| b.grow(near).intersects(&Box3::from_point(tip));
+                if o != f.op && bx.as_ref().is_some_and(holds) {
+                    for (a, b) in [(f.op, o), (o, f.op)] {
+                        partners.entry(a).or_default().entry(b).or_insert(f);
+                    }
+                }
+            }
+        }
+        Self { boxes, partners }
+    }
+}
+
+/// Whether an operand's edge piece is certified to be outside `body`
+/// somewhere, and inside it somewhere, each by more than a touch's reach.
+fn sides(body: &Body, bx: &Option<Box3>, e: &Ge, m: &Meter) -> [bool; 2] {
+    let mut out = [false; 2];
+    let depth = crate::tol::touch_reach(e.tolerance);
+    for k in 1..4 {
+        let [a, b] = e.interval;
+        let p = e.curve.point(a + (b - a) * f64::from(k) / 4.0);
+        let far_off = bx.is_none_or(|bx| !bx.grow(depth).intersects(&Box3::from_point(p)));
+        let inside = if far_off {
+            Some(false)
+        } else {
+            // What can't be told contradicts nothing.
+            far_in_body(body, p, depth, m).unwrap_or(None)
+        };
+        if let Some(inside) = inside {
+            out[usize::from(inside)] = true;
+        }
+    }
+    out
 }
 
 /// A point inside a piece, a little way off one of its boundary arcs to

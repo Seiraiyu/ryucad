@@ -37,8 +37,9 @@ The design is document 417 in the Coxswain planning project `ryucad-ryukei`; thi
 - **Cutting** (`drawing::section::cut_all`). Each solid of the source is cut side by side under the request's cancel (`Phase::Project`, unit `sections`), and an `unsectioned` path leaves its solids whole.
   - A full section goes through `project::section_with`, the plane brought into the body's frame.
   - An offset section goes through `boolean_with`, subtracting a stepped tool. The tool is the polygon of the points seen along the parent's line of sight, run on past both ends by the solids' diagonal, closed round the side cut away, and extruded that far each way. Its caps are the result's faces named from the tool's.
-  - Cut bodies are kept by body hash, pose and cut, in the session and on disk (`Kind::Section`, folder `sections`, this machine only, `ryucad.section.1`: the caps' names, then `encode_body`).
+  - Cut bodies are kept by body hash, pose and cut, in the session and on disk (`Kind::Section`, folder `sections`, this machine only, `ryucad.section.2`: the caps' names, then `encode_body`).
   - A kernel refusal fails that view alone (`drawing_view_failed`).
+  - A cut is checked (`ryukei::check::check`) before it is kept or drawn, as `rebuild::finish` checks a feature's body, since a release build's boolean checks its topology alone (#2316). One that fails is `drawing_view_failed` too, reason `invalid_body`, with the `faults`. The check costs 0.1 to 3 ms a solid on six parts, 1 to 16% of the cut. Cuts kept on disk before it (`ryucad.section.1`) are cut again.
   - Each distinct view is projected once: a detail reuses its parent's projection, cut source and caps.
 - **Drawing.** Caps facing the view are hatched with lines `ryu_draw::hatch` computes, even-odd over their exact boundaries, in thin lines on DXF's `HATCH` layer: no clip groups, no DXF `HATCH` entity.
   - Solids alternate 45° and 135°, every other pair at six tenths the spacing.

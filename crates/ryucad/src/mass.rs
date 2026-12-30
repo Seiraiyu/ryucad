@@ -375,10 +375,10 @@ fn field_skips(
     placed: impl IntoIterator<Item = (Id, crate::doc::assembly::Rev)>,
 ) -> Result<Vec<Value>> {
     let placed: std::collections::BTreeSet<_> = placed.into_iter().collect();
+    let placed: Vec<_> = placed.into_iter().collect();
     let mut out = Vec::new();
-    for (part, rev) in placed {
-        let (p, ..) = s.node(&part, &rev)?;
-        for fid in crate::field::founders(&p) {
+    for ((part, _), founders) in s.field_founders(&placed)? {
+        for fid in founders {
             out.push(json!({
                 "code": "mass_field_skipped",
                 "part": part,
@@ -497,6 +497,22 @@ mod tests {
             json!({"name": "steel", "density": "7850 kg/m^3", "default": true}),
         )
         .unwrap();
+    }
+
+    /// #2371: which parts have a field body is read from their files: no
+    /// part's rebuild the budget let go comes back to say it.
+    #[test]
+    fn the_field_bodies_an_assembly_doesnt_weigh_bring_back_no_part() {
+        let (_d, mut s) = crate::field::tests::beside_plain_parts();
+        for (asm, skipped) in [("plain", 0), ("a", 1)] {
+            let asm = super::Id::parse(asm, "part").unwrap();
+            let out = crate::field::tests::brings_back(&mut s, 0, |s| {
+                let model = s.model(&asm, &crate::doc::assembly::Rev::Working).unwrap();
+                let placed = model.occurrences.iter();
+                super::field_skips(s, placed.map(|o| (o.part.clone(), o.rev.clone()))).unwrap()
+            });
+            assert_eq!(out.len(), skipped, "{out:?}");
+        }
     }
 
     #[test]

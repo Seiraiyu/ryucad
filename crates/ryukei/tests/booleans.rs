@@ -5,7 +5,8 @@
 
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::check::{check, check_intersections};
-use ryukei::geom::{Frame, Point3, Rigid, Vector3};
+use ryukei::geom::{Frame, Point3, Rigid, UnitVector3, Vector3};
+use ryukei::intersect::{Inclusion, point_in_body};
 use ryukei::mesh::{MeshParams, check_mesh, tessellate};
 use ryukei::name::Derive;
 use ryukei::name::OpKey;
@@ -1156,6 +1157,426 @@ fn a_pin_grazing_or_crossing_a_conical_bore_is_cut() {
             seen += 1;
             let got = point_in_body(&r, p).unwrap();
             assert_eq!(got == Inclusion::Inside, want, "bite {bite:e} at {p:?}");
+        }
+    }
+}
+
+/// A sound body's volume from its mass at a coarse chord: its value is
+/// the closed form's to rounding for these, its bound far wider. The
+/// chord sets the bound and the time, not the value.
+fn coarse_volume(b: &Body) -> f64 {
+    let options = ryukei::measure::MassOptions {
+        chord: Some(1e-2),
+        ..Default::default()
+    };
+    ryukei::measure::mass(b, 1.0, &options)
+        .unwrap()
+        .volume
+        .value()
+}
+
+/// What really touches itself at a tip, or along an axis, is still
+/// refused at every height (#2337); the tall ones in release builds only.
+#[test]
+fn a_result_touching_itself_at_a_cones_tip_is_still_refused() {
+    use ryukei::geom::UnitVector3;
+    let r = 0.01;
+    let refused = |what: &str, op: BooleanOp, target: &Body, tools: &[(&Body, Rigid)]| {
+        let tools: Vec<Tool> = tools
+            .iter()
+            .enumerate()
+            .map(|(i, (b, place))| Tool {
+                key: ToolKey(i as u128 + 1),
+                body: b,
+                place: *place,
+            })
+            .collect();
+        match boolean(OpKey(9), op, target, &tools) {
+            Err(ryukei::Error::InvalidBoolean(
+                ryukei::BooleanError::NonManifold { .. } | ryukei::BooleanError::Uncertain { .. },
+            )) => {}
+            other => panic!("{what}: {:?}", other.map(|_| "a body")),
+        }
+    };
+    let ratios = [0.5, 1.8, 5.0, 10.0, 20.0, 300.0];
+    let some = if cfg!(debug_assertions) { 3 } else { 6 };
+    for ratio in &ratios[..some] {
+        let h = r * ratio;
+        let (cone, _) = primitive::cone(OpKey(1), r, h, &Rigid::IDENTITY).unwrap();
+        let (b, _) = primitive::block(OpKey(2), 0.1, 0.1, h + 0.02, &Rigid::IDENTITY).unwrap();
+        let (other, _) = primitive::cone(OpKey(3), r, h, &Rigid::IDENTITY).unwrap();
+        for turn in [0.0, PI / 12.0] {
+            let g = Rigid::rotation(UnitVector3::Z, turn);
+            let down = at(0.0, 0.0, -0.01);
+            let near = g.then_after(&down);
+            let far = g
+                .then_after(&Rigid::rotation(UnitVector3::Z, PI))
+                .then_after(&down);
+            // Two opposite quarters away: the rest meet along the axis.
+            refused(
+                &format!("{ratio}: opposite quarters"),
+                BooleanOp::Subtract,
+                &cone,
+                &[(&b, near), (&b, far)],
+            );
+            // A box standing on the tip by an edge.
+            refused(
+                &format!("{ratio}: a tip on an edge"),
+                BooleanOp::Unite,
+                &cone,
+                &[(
+                    &b,
+                    at(0.0, 0.0, h)
+                        .then_after(&g)
+                        .then_after(&at(-0.05, 0.0, 0.0)),
+                )],
+            );
+        }
+        refused(
+            &format!("{ratio}: a tip on a corner"),
+            BooleanOp::Unite,
+            &cone,
+            &[(&b, at(0.0, 0.0, h))],
+        );
+        let over = at(0.0, 0.0, 2.0 * h).then_after(&Rigid::rotation(UnitVector3::X, PI));
+        refused(
+            &format!("{ratio}: tip to tip"),
+            BooleanOp::Unite,
+            &cone,
+            &[(&other, over)],
+        );
+    }
+}
+
+/// A box so small that its cut at a cone's tip is within the touch rule's
+/// reach may be refused, but where it was, it is never lost unseen: a
+/// ruling leaving the box is dropped only where the cone is wider than
+/// that reach before the box ends (#2337).
+#[test]
+fn a_pocket_too_small_to_tell_at_a_cones_tip_is_not_lost() {
+    let r = 0.01;
+    for (h, w) in [
+        (0.0005, 1e-6),
+        (0.003, 1e-7),
+        (0.003, 3e-7),
+        (0.003, 1e-6),
+        (0.01, 1e-6),
+        (0.1, 3e-7),
+        (1.0, 3e-6),
+    ] {
+        let (cone, _) = primitive::cone(OpKey(1), r, h, &Rigid::IDENTITY).unwrap();
+        // One edge on the axis, its floor under the tip.
+        let place = at(0.0, 0.0, h - 0.9 * w);
+        let (b, _) = primitive::block(OpKey(2), w, w, 1.9 * w, &Rigid::IDENTITY).unwrap();
+        let tool = Tool {
+            key: ToolKey(1),
+            body: &b,
+            place,
+        };
+        if let Ok((cut, _)) = boolean(OpKey(9), BooleanOp::Subtract, &cone, &[tool]) {
+            assert_eq!(check(&cut), []);
+            assert!(cut.faces().count() > 2, "{h} high, {w} wide: lost");
+        }
+    }
+}
+
+/// A piece in one tool is settled whatever it is to another (#2355): a
+/// wide cone lying over a flat one takes the piece at its tip, which a
+/// thin cylinder standing 30 nm over the tip was held to cut badly.
+/// Refused until the piece's place in the wide cone was asked.
+#[test]
+fn a_piece_at_a_cones_tip_in_one_tool_is_not_asked_of_another() {
+    let h = 0.0004202676547932715;
+    let c = primitive::cone(OpKey(1), 0.002702763441603101, h, &at(0.0, 0.0, -h))
+        .unwrap()
+        .0;
+    let wide = primitive::cone(
+        OpKey(2),
+        0.026285109227235315,
+        0.000632327550374174,
+        &Rigid::IDENTITY,
+    )
+    .unwrap()
+    .0;
+    let thin = primitive::cylinder(
+        OpKey(3),
+        0.00043891563982768845,
+        0.00022056360028382634,
+        &Rigid::IDENTITY,
+    )
+    .unwrap()
+    .0;
+    let over = Frame::new(
+        Point3::new(
+            -1.369473996664659e-5,
+            0.0004972044503410099,
+            -0.0003251993869046364,
+        ),
+        Vector3::new(0.0, -0.8368892952587969, 0.5473721836933572),
+        Vector3::new(0.0, -0.5473721836933572, -0.8368892952587969),
+    )
+    .unwrap();
+    let tools = [
+        Tool {
+            key: ToolKey(1),
+            body: &wide,
+            place: Rigid::from_frame(&over),
+        },
+        Tool {
+            key: ToolKey(2),
+            body: &thin,
+            place: at(0.0, -5.370818534995981e-7, 2.9586939876443714e-8),
+        },
+    ];
+    let run = |op, tools: &[Tool]| {
+        let b = boolean(OpKey(9), op, &c, tools).unwrap().0;
+        assert_eq!(check(&b), [], "{op:?}");
+        coarse_volume(&b)
+    };
+    // The cylinder is all outside the flat cone, so with it or without it
+    // the flat cone is cut the same.
+    for op in [BooleanOp::Subtract, BooleanOp::Intersect] {
+        let (one, both) = (run(op, &tools[..1]), run(op, &tools));
+        assert!((one - both).abs() <= 1e-6 * one, "{op:?}: {one} {both}");
+    }
+    run(BooleanOp::Unite, &tools);
+}
+
+/// Small boxes at a cone's tip, whose cuts are within the touch rule's
+/// reach (#2355): each boolean is right or refused. `intersect` gave the
+/// whole box and `unite` the bare cone, or `subtract` the whole cone and
+/// `intersect` nothing, all as successes. Right is told without the
+/// kernel: the box's points deepest in the cone and farthest out of it,
+/// by the cone's own formula, are where each result says. The cones ten
+/// times as tall as their radius and more in release builds only: their
+/// cuts take seconds in a debug build.
+#[test]
+fn a_small_box_at_a_cones_tip_is_never_wholly_in_or_lost() {
+    let axes = [UnitVector3::X, UnitVector3::Y];
+    let mut built = 0;
+    // The cone's radius and its height over that, the box, how far its
+    // floor is under the tip, its turn about the cone's axis in degrees,
+    // its lean over the half angle and about which axis, and its offsets.
+    for (r, ratio, size, under, turn, (lean, axis), (off, slide)) in [
+        // Refused now.
+        (
+            0.0137,
+            31.0,
+            [0.093, 2.5e-5, 0.056],
+            0.028,
+            270.0,
+            (1.0, 1),
+            (0.0, 0.0),
+        ),
+        (
+            0.007,
+            0.7,
+            [0.065, 1.4e-4, 5e-3],
+            3.8e-3,
+            90.0,
+            (0.0, 0),
+            (2.3e-8, 0.0),
+        ),
+        (
+            0.082,
+            0.35,
+            [1.6e-3, 4e-5, 4.8e-3],
+            1e-3,
+            318.0,
+            (1.0, 1),
+            (0.0, 0.0),
+        ),
+        (
+            0.02,
+            0.2,
+            [1.3e-4, 9e-4, 0.054],
+            0.044,
+            180.0,
+            (-0.7, 1),
+            (2.9e-8, 0.0),
+        ),
+        (
+            0.05,
+            0.6,
+            [2.6e-4, 1.4e-4, 2.7e-5],
+            5e-8,
+            180.0,
+            (1.0, 0),
+            (0.0, -1.3e-4),
+        ),
+        (
+            0.077,
+            0.2,
+            [1e-5, 0.26, 0.23],
+            0.15,
+            90.0,
+            (0.0, 0),
+            (0.0, -0.07),
+        ),
+        (
+            0.0024,
+            0.12,
+            [1.2e-4, 1.3e-5, 3.3e-5],
+            2.2e-5,
+            90.0,
+            (1.0, 1),
+            (1.3e-8, -1.2e-5),
+        ),
+        (
+            0.003,
+            20.0,
+            [0.16, 0.061, 0.028],
+            4.5e-3,
+            77.0,
+            (0.0, 0),
+            (1.5e-8, 0.0),
+        ),
+        (
+            0.0077,
+            40.0,
+            [1.2e-4, 0.11, 2.2e-5],
+            2.3e-5,
+            0.0,
+            (1.0, 1),
+            (0.0, 0.0),
+        ),
+        // Built right, and still built.
+        (
+            0.007,
+            0.7,
+            [0.065, 1.4e-4, 5e-3],
+            3.8e-3,
+            90.0,
+            (0.0, 0),
+            (0.0, 0.0),
+        ),
+        (
+            0.0024,
+            0.12,
+            [1.2e-4, 1.3e-5, 3.3e-5],
+            2.2e-5,
+            90.0,
+            (1.0, 0),
+            (1.3e-8, -1.2e-5),
+        ),
+        (
+            0.087,
+            0.2,
+            [8e-4, 1.1e-5, 0.017],
+            7.4e-3,
+            240.0,
+            (1.0, 0),
+            (2.4e-5, -9e-6),
+        ),
+        (
+            0.087,
+            0.2,
+            [8e-4, 1.1e-5, 0.017],
+            7.4e-3,
+            240.0,
+            (1.0, 1),
+            (2.4e-5, -9e-6),
+        ),
+        (
+            0.0012,
+            0.9,
+            [3e-3, 3.3e-5, 0.01],
+            3.6e-3,
+            90.0,
+            (0.7, 0),
+            (1.2e-8, 0.0),
+        ),
+    ] {
+        if cfg!(debug_assertions) && ratio >= 10.0 {
+            continue;
+        }
+        let h = r * ratio;
+        let half = ryukei::math::atan2(1.0, ratio);
+        // The tip at the origin, the cone under it.
+        let (cone, _) = primitive::cone(OpKey(1), r, h, &at(0.0, 0.0, -h)).unwrap();
+        let (b, _) =
+            primitive::block(OpKey(2), size[0], size[1], size[2], &Rigid::IDENTITY).unwrap();
+        let place = at(off, 0.0, 0.0)
+            .then_after(&Rigid::rotation(UnitVector3::Z, turn * PI / 180.0))
+            .then_after(&Rigid::rotation(axes[axis], lean * half))
+            .then_after(&at(0.0, slide, -under));
+        // How deep a point is in the cone, negative outside.
+        let (sin, cos) = ryukei::math::sin_cos(half);
+        let depth = |p: Point3| (-p.z * sin - ryukei::math::hypot(p.x, p.y) * cos).min(p.z + h);
+        let n = 40;
+        let grid = |i: usize, l: f64| (i as f64 + 0.5) / n as f64 * l;
+        let points = (0..n * n * n).map(|i| {
+            place.apply_point(Point3::new(
+                grid(i % n, size[0]),
+                grid(i / n % n, size[1]),
+                grid(i / n / n, size[2]),
+            ))
+        });
+        let mut ends: Vec<Point3> = Vec::new();
+        for sign in [1.0, -1.0] {
+            let far = points
+                .clone()
+                .max_by(|a, b| (sign * depth(*a)).total_cmp(&(sign * depth(*b))))
+                .unwrap();
+            // Nearer than this, either answer is right by tolerance.
+            if sign * depth(far) > 1e-6 {
+                ends.push(far);
+            }
+        }
+        assert!(!ends.is_empty());
+        for op in [BooleanOp::Subtract, BooleanOp::Intersect, BooleanOp::Unite] {
+            let tool = Tool {
+                key: ToolKey(1),
+                body: &b,
+                place,
+            };
+            let Ok((body, _)) = boolean(OpKey(9), op, &cone, &[tool]) else {
+                continue;
+            };
+            built += 1;
+            for &p in &ends {
+                let want = match op {
+                    BooleanOp::Subtract => false,
+                    BooleanOp::Intersect => depth(p) > 0.0,
+                    BooleanOp::Unite => true,
+                };
+                let got = body.faces().next().is_some()
+                    && point_in_body(&body, p).unwrap() == Inclusion::Inside;
+                assert_eq!(got, want, "{op:?} of {size:?} at {r} x {h}, {:e}", depth(p));
+            }
+        }
+    }
+    assert!(built >= 15, "{built} built");
+}
+
+/// A ball and a rod or cone of its radius, end disc through its centre:
+/// the rim is a great circle through both the ball's poles, where no edge
+/// cuts it, and stays whole.
+#[test]
+fn a_rim_through_both_of_a_balls_poles_is_kept() {
+    let r = 0.01;
+    let (ball, _) = primitive::sphere(OpKey(1), r, &Rigid::IDENTITY).unwrap();
+    let half = 2.0 * PI * r * r * r / 3.0;
+    for rim in [0.0, PI / 4.0, PI / 2.0] {
+        for spin in [0.0, 0.3, PI / 2.0] {
+            let ((sr, cr), (ss, cs)) = (ryukei::math::sin_cos(rim), ryukei::math::sin_cos(spin));
+            let axis = Vector3::new(cs, ss, 0.0);
+            // Where the rim's vertex is, from a pole to the equator.
+            let x = Vector3::new(-ss * sr, cs * sr, cr);
+            let place = Rigid::from_frame(&Frame::new(Point3::ORIGIN, axis, x).unwrap());
+            let (rod, _) = primitive::cylinder(OpKey(2), r, 0.03, &Rigid::IDENTITY).unwrap();
+            near(
+                volume(&run(BooleanOp::Subtract, &ball, &[(&rod, place)])),
+                half,
+            );
+            near(
+                volume(&run(BooleanOp::Intersect, &ball, &[(&rod, place)])),
+                half,
+            );
+            let (cone, _) = primitive::cone(OpKey(3), r, 0.03, &Rigid::IDENTITY).unwrap();
+            for op in [BooleanOp::Intersect, BooleanOp::Unite] {
+                assert_eq!(check(&run(op, &ball, &[(&cone, place)])), []);
+            }
         }
     }
 }
