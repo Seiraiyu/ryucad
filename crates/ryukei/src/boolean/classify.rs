@@ -370,14 +370,16 @@ fn group_classes(
     Ok(out)
 }
 
-/// Pieces whose class their own edges contradict, where a cone's tip lies
-/// in both bodies' boxes: the first such piece's face, and a face of the
-/// body it was classed against (#2355).
+/// Pieces whose class their own edges contradict, between bodies where a
+/// cone's face reaches the other's box: the first such piece's face, and a
+/// face of the body it was classed against (#2355, #2351).
 ///
-/// A small box at a tip can meet the cone in cuts within a touch's reach,
-/// which are taken for touches, so nothing cuts the box's faces and one
-/// point, just off the longest edge, speaks for all of the box: it came
-/// back whole from an intersection. Every piece of an edge of the piece's
+/// Cuts within a touch's reach are taken for touches. A small box at a
+/// cone's tip can meet it in nothing else, and so can a corner of any box
+/// that a lid tens of nanometres off a touch cuts from a cone's side. Then
+/// nothing cuts the box's faces and one point, just off the longest edge,
+/// speaks for all of the box: it came back whole from an intersection.
+/// Every piece of an edge of the piece's
 /// own body, with nothing of another along it, must lie where the piece
 /// does: one certified on the other side, farther from the boundary than a
 /// touch reaches ([`crate::tol::touch_reach`]), means a cut is missing.
@@ -393,7 +395,7 @@ pub(crate) fn contradicted(
     classes: &[Vec<Option<Class>>],
     m: &Meter,
 ) -> Option<Fail> {
-    let tips = Tips::of(ops);
+    let cones = Cones::of(ops);
     let own = |i: usize| {
         pieces[i]
             .loops
@@ -409,16 +411,29 @@ pub(crate) fn contradicted(
     // pieces of the body's own edges, with nothing of another along them.
     let mut asked: Vec<(usize, FaceRef, bool, (GeId, usize))> = Vec::new();
     for (i, (p, class)) in pieces.iter().zip(classes).enumerate() {
-        let Some(partners) = tips.partners.get(&p.face.op) else {
+        let Some(partners) = cones.partners.get(&p.face.op) else {
             continue;
         };
+        let edges: Vec<(GeId, [Point3; 3])> =
+            own(i).map(|g| (g, samples(&table.edges[g]))).collect();
         for (&o, &face) in partners {
             let inside = match class[o] {
                 Some(Class::In) => true,
                 Some(Class::Out) => false,
                 Some(Class::On { .. }) | None => continue,
             };
-            asked.extend(own(i).map(|g| (i, face, inside, (g, o))));
+            // Far from a body the piece is outside of, an edge contradicts
+            // nothing: most, where a plate meets a thousand tools.
+            let near = |g: GeId, at: &[Point3; 3]| {
+                let depth = crate::tol::touch_reach(table.edges[g].tolerance);
+                at.iter().any(|&p| !clear_of(&cones.boxes[o], p, depth))
+            };
+            asked.extend(
+                edges
+                    .iter()
+                    .filter(|(g, at)| inside || near(*g, at))
+                    .map(|&(g, _)| (i, face, inside, (g, o))),
+            );
         }
     }
     // Where each edge piece lies against each body, once.
@@ -429,7 +444,7 @@ pub(crate) fn contradicted(
         .into_iter()
         .collect();
     let found = m.par_map(&keys, |m, &(g, o)| {
-        sides(&ops[o], &tips.boxes[o], &table.edges[g], m)
+        sides(&ops[o], &cones.boxes[o], &table.edges[g], m)
     });
     asked.into_iter().find_map(|(piece, face, inside, key)| {
         let [out, into] = found[keys.binary_search(&key).ok()?];
@@ -441,7 +456,7 @@ pub(crate) fn contradicted(
                     && t != mine
                     && classes[piece][t] == Some(Class::In)
                     && own(piece).all(|g| {
-                        sides(&ops[t], &tips.boxes[t], &table.edges[g], m) == [false, true]
+                        sides(&ops[t], &cones.boxes[t], &table.edges[g], m) == [false, true]
                     })
             })
         };
@@ -449,32 +464,29 @@ pub(crate) fn contradicted(
     })
 }
 
-/// The bodies' boxes, and which bodies share a cone's tip.
+/// The bodies' boxes, and which bodies a cone of one brings together.
 #[derive(Default)]
-struct Tips {
+struct Cones {
     boxes: Vec<Option<Box3>>,
-    /// Each body's partners, in order, with a face whose tip is in, or a
-    /// touch's reach from, the other's box.
+    /// Each body's partners, in order, with a cone's face whose box is
+    /// in, or a touch's reach from, the other's box.
     partners: BTreeMap<usize, BTreeMap<usize, FaceRef>>,
 }
 
-impl Tips {
+impl Cones {
     fn of(ops: &[Body]) -> Self {
-        let mut tips: Vec<(FaceRef, Point3)> = Vec::new();
+        let mut cones: Vec<(FaceRef, Box3)> = Vec::new();
         for (op, b) in ops.iter().enumerate() {
             for face in b.faces() {
                 let surface = &b.surfaces[b.faces[face].surface];
-                if let (Surface::Cone(c), Some(f)) = (surface, surface.frame()) {
-                    let tip = f.origin() + f.z().get() * c.apex_v();
+                if matches!(surface, Surface::Cone(_)) {
                     let reach = face_box(b, face).grow(face_tolerance(b, face));
-                    if reach.intersects(&Box3::from_point(tip)) {
-                        tips.push((FaceRef { op, face }, tip));
-                    }
+                    cones.push((FaceRef { op, face }, reach));
                 }
             }
         }
-        // Without a tip nothing is asked of the boxes.
-        if tips.is_empty() {
+        // Without a cone nothing is asked of the boxes.
+        if cones.is_empty() {
             return Self::default();
         }
         let boxes: Vec<Option<Box3>> = ops
@@ -483,10 +495,10 @@ impl Tips {
             .collect();
         let near = crate::tol::touch_reach(LINEAR_RESOLUTION);
         let mut partners: BTreeMap<usize, BTreeMap<usize, FaceRef>> = BTreeMap::new();
-        for (f, tip) in tips {
+        for (f, reach) in cones {
             for (o, bx) in boxes.iter().enumerate() {
-                let holds = |b: &Box3| b.grow(near).intersects(&Box3::from_point(tip));
-                if o != f.op && bx.as_ref().is_some_and(holds) {
+                let meets = |b: &Box3| b.grow(near).intersects(&reach);
+                if o != f.op && bx.as_ref().is_some_and(meets) {
                     for (a, b) in [(f.op, o), (o, f.op)] {
                         partners.entry(a).or_default().entry(b).or_insert(f);
                     }
@@ -497,16 +509,25 @@ impl Tips {
     }
 }
 
+/// The points of an edge piece that [`sides`] asks about: at a quarter,
+/// half and three quarters of it.
+fn samples(e: &Ge) -> [Point3; 3] {
+    let [a, b] = e.interval;
+    [1.0, 2.0, 3.0].map(|k| e.curve.point(a + (b - a) * k / 4.0))
+}
+
+/// Whether a point is farther than `depth` from a body's box: outside it.
+fn clear_of(bx: &Option<Box3>, p: Point3, depth: f64) -> bool {
+    bx.is_none_or(|bx| !bx.grow(depth).intersects(&Box3::from_point(p)))
+}
+
 /// Whether an operand's edge piece is certified to be outside `body`
 /// somewhere, and inside it somewhere, each by more than a touch's reach.
 fn sides(body: &Body, bx: &Option<Box3>, e: &Ge, m: &Meter) -> [bool; 2] {
     let mut out = [false; 2];
     let depth = crate::tol::touch_reach(e.tolerance);
-    for k in 1..4 {
-        let [a, b] = e.interval;
-        let p = e.curve.point(a + (b - a) * f64::from(k) / 4.0);
-        let far_off = bx.is_none_or(|bx| !bx.grow(depth).intersects(&Box3::from_point(p)));
-        let inside = if far_off {
+    for p in samples(e) {
+        let inside = if clear_of(bx, p, depth) {
             Some(false)
         } else {
             // What can't be told contradicts nothing.

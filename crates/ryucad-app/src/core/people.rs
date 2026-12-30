@@ -20,6 +20,10 @@ pub struct CadView {
     /// What their window hides: occurrences (`<asm>/<path>`) and solids
     /// (`<part>/<solid>`).
     pub hidden: Vec<String>,
+    /// Whether their window is in X-ray, and what it draws see-through by
+    /// hand, as `hidden` names it.
+    pub xray: bool,
+    pub see_through: Vec<String>,
     /// What their window cuts away.
     pub sections: Vec<ryucad::section::Plane>,
     /// The exploded view their window shows.
@@ -44,6 +48,8 @@ impl ryu_app::people::View for CadView {
             compare: v["compare"]["rev"].as_str().map(str::to_owned),
             focus: v["focus"].as_str().map(str::to_owned),
             hidden: strings(&v["hidden"]),
+            xray: v["xray"].as_bool().unwrap_or_default(),
+            see_through: strings(&v["see_through"]),
             sections: sections(&v["sections"]),
             mode: serde_json::from_value(v["mode"].clone()).unwrap_or_default(),
             explode: crate::core::explode::Shown::from_json(&v["explode"]),
