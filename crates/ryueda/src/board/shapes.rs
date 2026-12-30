@@ -2334,9 +2334,9 @@ fn carried(
         let Some(k) = obj_of(&rel) else { continue };
         let file = b.hashes.get(rel.as_str()).copied().unwrap_or_default();
         // ryueda 16.B: the rules openings are built through, read once and
-        // only when a placement or a via changed and the rules say anything
-        // of openings.
-        if matches!(k, Obj::Placement(_) | Obj::Via(_)) && open.is_none() {
+        // only when a placement, a via or a hole changed and the rules say
+        // anything of openings.
+        if matches!(k, Obj::Placement(_) | Obj::Via(_) | Obj::Hole(_)) && open.is_none() {
             let file_rules = b.rules.as_ref().and_then(|l| l.item.as_ref().ok());
             open = Some(match file_rules.filter(|f| super::rules::has_openings(f)) {
                 Some(f) => {
