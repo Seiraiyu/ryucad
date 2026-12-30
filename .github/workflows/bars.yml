@@ -1,6 +1,6 @@
 name: Bars
 
-# Scratch, never merged: what #2504's check costs on hole patterns.
+# Scratch, never merged: which commit of main added work to hole patterns.
 on:
   workflow_dispatch:
 
@@ -11,66 +11,40 @@ env:
   CARGO_TERM_COLOR: never
 
 jobs:
-  build:
-    name: build ${{ matrix.v }}
+  bisect:
+    name: at ${{ matrix.ref }}
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 60
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { v: V136, ref: fdb1c0a4977a34e928c33f8f1c06a75cb7f5b289 }
-          - { v: R013, ref: d85789c14a6d77e1628329ae970af0412f740131 }
-          - { v: N013, ref: 108e6f5144530f2813180b5aa81da14fd0b77cd3 }
-          - { v: OFF, ref: 108e6f5144530f2813180b5aa81da14fd0b77cd3, off: 1 }
-          - { v: MAIN, ref: cbb25adfed68d1973afe93e3f452ed5e4fe19bed }
-          - { v: NEW, ref: c1364bc3be697fcc06adab3fd65781176d322739 }
+        ref:
+          - 0a23ff14b86be02f97b806d5303860f3a0c37132
+          - 01ce3b0ce78307c64845e717c9f2485ba94e8262
+          - 55b8b1f38eb4a1729749ed8b5d3df030a5a17831
+          - 569e5041462814583d743bf96a071d742dded89c
+          - f0b7636f367d29a2152ed65f4b133831915ee77a
+          - 62531c57a24fba070689795e75571783ae3efd1d
+          - fee8af58036ac26731302fe3cfc2b208e7465dca
+          - 2c878866f6054d465107c48632bcd60cb58f5349
+          - 769abf3d9ab8fd29bc15cccf2456a88b8a4c3b20
+          - 12ea7e5f17b6253c7372031940b3eea2ee32b9b2
+          - f15f1712589ed804d6ed650f79fb064e5d5263fd
+          - 8b83a5af08775976b555aa99be6b795267a101da
+          - a274ded62df81a7ce2534d8f40140ac4c9ee6948
+          - 4edb93b5d133112879655856477c2f63195d364d
+          - 0c686ebc42cef7f1a171e86469b53944c6d6fafe
+          - 124ea8d00baf036f04bf2fc15479eb5f924803e4
+          - 216d439b685b1c190f3b7579f4fedfd188ad3b80
+          - 0852dd04d1dd068be452449614727d786be8e228
+          - cbb25adfed68d1973afe93e3f452ed5e4fe19bed
     steps:
       - uses: actions/checkout@v4
         with: { path: s }
       - uses: actions/checkout@v4
         with: { path: k, ref: "${{ matrix.ref }}" }
-      - if: matrix.off
-        run: |
-          cd k; sed -i 's/^    if let Some(f) = beside_loose_ends(/    if std::hint::black_box(false) \&\& let Some(f) = beside_loose_ends(/' crates/ryukei/src/boolean/classify.rs
-          git diff --stat | grep "1 file changed, 1 insertion"
       - run: |
-          cp s/sets/zz_pat.rs k/crates/ryukei/tests/; cd k; rustup toolchain install; mkdir ../b
-          cargo test -p ryukei --release --test zz_pat --no-run; cp $(ls -t target/release/deps/zz_pat-* | grep -v '\.d$' | head -1) ../b/${{ matrix.v }}
-          CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_TARGET_DIR=dbg cargo test -p ryukei --release --test zz_pat --no-run; cp $(ls -t dbg/release/deps/zz_pat-* | grep -v '\.d$' | head -1) ../b/${{ matrix.v }}.dbg
-      - uses: actions/upload-artifact@v4
-        with: { name: "pat-${{ matrix.v }}", path: b, retention-days: 3 }
-
-  count:
-    name: count ${{ matrix.v }}
-    needs: build
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix: { v: [V136, R013, N013, "OFF", MAIN, NEW] }
-    steps:
-      - uses: actions/download-artifact@v4
-        with: { name: "pat-${{ matrix.v }}", path: b }
-      - run: |
-          sudo apt-get update -qq; sudo apt-get install -y -qq valgrind; chmod +x b/*
-          for n in 100 400 1000; do REPS=1 N=$n valgrind --tool=callgrind --callgrind-out-file=cg.$n b/${{ matrix.v }}.dbg --nocapture 2>&1 | grep "PAT\|Collected"; done
-          for n in 400 1000; do echo "== $n"; callgrind_annotate --auto=no cg.$n | grep -v "^--\|^$" | head -45 | cut -c1-230; done
-          echo "== inclusive 1000"; callgrind_annotate --inclusive=yes --auto=no cg.1000 | grep "boolean\|loose\|contradict\|select\|classif\|divide\|build" | head -45 | cut -c1-230
-
-  time:
-    name: time ${{ matrix.k }}
-    needs: build
-    if: ${{ !cancelled() }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    strategy:
-      fail-fast: false
-      matrix: { k: [1, 2, 3] }
-    steps:
-      - uses: actions/download-artifact@v4
-        with: { pattern: "pat-*", merge-multiple: true, path: b }
-      - run: |
-          chmod +x b/*; lscpu | grep Model; nproc
-          for round in 1 2 3 4 5 6 7; do for c in "holes 100" "holes 400" "holes 1000" "sinks 1000" "pockets 1000"; do set -- $c; for t in 1 0; do for v in V136 R013 N013 OFF MAIN NEW; do echo "$v $(CASE=$1 N=$2 THREADS=$t REPS=5 b/$v --nocapture | grep PAT)"; done; done; done; done
+          sudo apt-get update -qq; sudo apt-get install -y -qq valgrind; cp s/sets/zz_pat.rs k/crates/ryukei/tests/; cd k; rustup toolchain install
+          CARGO_PROFILE_RELEASE_DEBUG=1 cargo test -p ryukei --release --test zz_pat --no-run; b=$(ls -t target/release/deps/zz_pat-* | grep -v '\.d$' | head -1)
+          for c in "holes 100" "holes 400" "sinks 100"; do set -- $c; CASE=$1 N=$2 REPS=1 valgrind --tool=callgrind --callgrind-out-file=cg.$1$2 $b --nocapture 2>&1 | grep "Collected" | sed "s/.*:/COUNT $1 $2/"; done
+          callgrind_annotate --auto=no --tree=none cg.holes400 | grep "%)" | head -60 | cut -c1-200
