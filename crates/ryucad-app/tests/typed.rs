@@ -212,6 +212,7 @@ fn a_deleted_parameter_is_said_and_keep_mine_offers_it_again() {
     let panel = ws.parameters.params.as_mut().unwrap();
     let changed: Vec<_> = panel.changed.iter().map(listed).collect();
     assert_eq!(changed, [("tall", "(deleted)", "8 mm")]);
+    assert!(!panel.changed[0].gone, "it can be added again");
     panel.keep_mine();
     assert_eq!((&*panel.new_name, &*panel.new_value), ("tall", "8 mm"));
 }
@@ -382,6 +383,31 @@ fn a_new_project_parameter_is_added_after_a_dependency_is() {
     settled(&mut ws);
     assert!(!ws.parameters.equations.as_ref().unwrap().dirty());
     assert_eq!(parameter(&p, "--project", "gap"), "1 mm");
+}
+
+/// The row typed in is gone: listed with what was typed, and marked so
+/// that the banner offers no Keep mine, which would do nothing.
+#[test]
+fn a_deleted_row_is_listed_as_gone() {
+    let p = Project::new().with_part();
+    p.ok(&["param", "set", "--project", "wall=4 mm"]);
+    let mut ws = equations_open(&p);
+    let i = type_row(&mut ws, "4 mm", "6 mm");
+    ws.deaf = true;
+    p.ok(&["param", "delete", "--project", "wall"]);
+    ws.save_equation(i);
+    settled(&mut ws);
+    assert_eq!(parameter(&p, "--project", "wall"), Value::Null);
+    let e = ws.parameters.equations.as_mut().unwrap();
+    let row = Changed {
+        name: "project wall".into(),
+        theirs: "(deleted)".into(),
+        yours: "6 mm".into(),
+        gone: true,
+    };
+    assert_eq!(e.changed, [row]);
+    e.keep_mine();
+    assert_eq!(e.changed.len(), 1, "what was typed isn't dropped");
 }
 
 /// The window hears of someone's change to the very row being typed: the

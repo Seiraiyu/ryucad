@@ -155,6 +155,7 @@ impl Params {
                 name: mine.field.name.clone(),
                 theirs,
                 yours: yours.to_owned(),
+                gone: false,
             });
         }
         // Someone added one by the name being typed: saving would write
@@ -170,6 +171,7 @@ impl Params {
                     name: name.to_owned(),
                     theirs,
                     yours: self.new_value.trim().to_owned(),
+                    gone: false,
                 });
             }
             fresh.new_name.clear();
@@ -282,7 +284,8 @@ mod tests {
             [Changed {
                 name: "width".into(),
                 theirs: "30 mm".into(),
-                yours: "25 mm".into()
+                yours: "25 mm".into(),
+                gone: false,
             }]
         );
         assert_eq!(again.new_name, " depth ");

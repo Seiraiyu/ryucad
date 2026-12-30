@@ -379,7 +379,9 @@ impl Equations {
         };
         for mine in self.rows.iter().filter(|r| r.field.dirty()) {
             let yours = mine.field.text.trim();
-            let theirs = match fresh.rows.iter_mut().find(|r| r.place == mine.place) {
+            let now = fresh.rows.iter_mut().find(|r| r.place == mine.place);
+            let gone = now.is_none();
+            let theirs = match now {
                 Some(r) if r.field.read == mine.field.read => {
                     // Not written yet: what was typed stays.
                     r.field.text.clone_from(&mine.field.text);
@@ -393,6 +395,7 @@ impl Equations {
                 name: mine.place.whole(),
                 theirs,
                 yours: yours.to_owned(),
+                gone,
             });
         }
         // Someone added one by the name being typed: adding it would write
@@ -409,6 +412,7 @@ impl Equations {
                 name: new.whole(),
                 theirs: r.field.read,
                 yours: self.new_value.trim().to_owned(),
+                gone: false,
             });
             fresh.new_name.clear();
             fresh.new_value.clear();
@@ -571,7 +575,8 @@ mod tests {
             [Changed {
                 name: "project wall".into(),
                 theirs: "6 mm".into(),
-                yours: "5 mm".into()
+                yours: "5 mm".into(),
+                gone: false,
             }]
         );
         assert_eq!(again.rows[0].field.text, "6 mm");
