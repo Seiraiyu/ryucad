@@ -86,6 +86,12 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
     }
 
     fn tab_title_for_pane(&mut self, pane: &Pane) -> egui::WidgetText {
+        // The viewport's tab names what it shows (#2403).
+        if *pane == "viewport"
+            && let Some(open) = self.o.ws.model.open_name()
+        {
+            return open.into();
+        }
         layout::title(pane).unwrap_or(pane).into()
     }
 
@@ -93,7 +99,9 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
     /// button, which is named for screen readers as `Close <tab>` rather
     /// than `Close` (#389). Copied from egui_tiles 0.18.0's
     /// `src/behavior.rs` (MIT OR Apache-2.0, Copyright (c) 2023 Rerun
-    /// Technologies AB), its debug logging left out.
+    /// Technologies AB), its debug logging left out. The viewport's tab,
+    /// named after what it shows, says it is the viewport to a screen
+    /// reader and on hovering (#2403).
     fn tab_ui(
         &mut self,
         tiles: &mut Tiles<Pane>,
@@ -105,6 +113,12 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
         use egui::{Role, Sense, Stroke, TextStyle, Vec2, WidgetInfo, vec2};
         let text = self.tab_title_for_tile(tiles, tile_id);
         let title = text.text().to_owned();
+        let spoken = match tiles.get(tile_id) {
+            Some(Tile::Pane(p)) if *p == "viewport" && layout::title(p) != Some(&title) => {
+                Some(format!("Viewport: {title}"))
+            }
+            _ => None,
+        };
         let close_btn_size = Vec2::splat(self.close_button_outer_size());
         let close_btn_left_padding = 4.0;
         let font_id = TextStyle::Button.resolve(ui.style());
@@ -130,8 +144,13 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
             tab_response
         };
         tab_response.widget_info(|| {
-            WidgetInfo::selected(Role::Button, ui.is_enabled(), state.active, galley.text())
+            let label = spoken.as_deref().unwrap_or(galley.text());
+            WidgetInfo::selected(Role::Button, ui.is_enabled(), state.active, label)
         });
+        let tab_response = match &spoken {
+            Some(s) => tab_response.on_hover_text(s),
+            None => tab_response,
+        };
 
         if ui.is_rect_visible(tab_rect) && !state.is_being_dragged {
             let bg_color = self.tab_bg_color(ui.visuals(), tiles, tile_id, state);

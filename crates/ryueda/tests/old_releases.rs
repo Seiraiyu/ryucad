@@ -581,3 +581,50 @@ fn a_proposal_passes_only_as_it_would_once_official() {
     // 0.3 held other presets; a design without a board hashes the same.
     assert_eq!(refused, ["two 0.3.0-pre.1", "two 0.3.2"]);
 }
+
+/// #2190: the board font changed after 0.4.0, and its releases stand. Of
+/// the package 0.4.0 made of `two` (`0.4.0-two.package.txt`: each file's
+/// SHA-256 with ryueda's version taken out), this one's differs only in
+/// the files that draw text.
+#[test]
+fn a_released_boards_package_differs_only_in_its_text() {
+    use sha2::{Digest, Sha256};
+    let d = tempfile::tempdir().unwrap();
+    let top = cloned(d.path(), "0.4.0", &[]);
+    let brd = top.join("brd");
+    let run = d.path().join("run");
+    assert_eq!(state(&top, "brd", "two"), "released");
+    let (code, v) = ryueda(&brd, &run, false, &["release", "check", "--results"]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["result"]["errors"], 0, "{v}");
+    let out = d.path().join("package");
+    let args = ["board", "export", "two", "--out", out.to_str().unwrap()];
+    let both = ["--format", "gerber", "--format", "ipc2581"];
+    let (code, v) = ryueda(&brd, &run, false, &[&args[..], &both[..]].concat());
+    assert_eq!(code, 0, "{v}");
+    let version = env!("CARGO_PKG_VERSION");
+    let was = include_str!("data/old-releases/0.4.0-two.package.txt");
+    let mut moved = Vec::new();
+    let mut names = std::collections::BTreeSet::from(["manifest.json".to_owned()]);
+    for line in was.lines() {
+        let (hash, name) = line.split_once(' ').unwrap();
+        let text = std::fs::read_to_string(out.join(name)).unwrap();
+        let text = text
+            .replace(&format!(",ryueda,{version}*"), ",ryueda,VERSION*")
+            .replace(&format!("revision=\"{version}\""), "revision=\"VERSION\"");
+        let now: String = Sha256::digest(text.as_bytes())
+            .iter()
+            .map(|b| format!("{b:02x}"))
+            .collect();
+        if now != hash {
+            moved.push(name);
+        }
+        names.insert(name.to_owned());
+    }
+    assert_eq!(moved, ["two-silk-top.gto", "two.ipc2581.xml"]);
+    let written: std::collections::BTreeSet<String> = std::fs::read_dir(&out)
+        .unwrap()
+        .map(|f| f.unwrap().file_name().into_string().unwrap())
+        .collect();
+    assert_eq!(written, names);
+}

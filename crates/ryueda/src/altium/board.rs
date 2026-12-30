@@ -1453,6 +1453,9 @@ impl Left {
                 "no_pad" => "on a net no placed pad or rail is on",
                 "duplicate" => "the same as another",
                 "layer" => "on a copper layer the board's stack lacks",
+                "plane" => "on an internal plane, which copper drawn there splits",
+                "multi_layer" => "on every copper layer at once",
+                "undrawable" => "ryueda can't draw",
                 "mask_polygon" => "on a layer that isn't copper (a mask's)",
                 "polygon_type" => "of a polygon type ryueda doesn't pour",
                 "degenerate" if what == "tracks" => "of no length",
@@ -1587,11 +1590,14 @@ fn free_copper(
                 if *layer == 56 || pre.flags & 0x200 != 0 {
                     continue;
                 }
-                let Some(l) = layers.copper.get(layer) else {
+                // One of no net is a copper drawing (`shapes`, #2175).
+                let Some(n) = pre.net else {
                     continue;
                 };
-                let Some(n) = pre.net else {
-                    tracks.add("no_net");
+                let Some(l) = layers.copper.get(layer) else {
+                    if is_copper(*layer) {
+                        tracks.add("layer");
+                    }
                     continue;
                 };
                 let Some(nr) = refs.get(&n) else {
@@ -1630,11 +1636,14 @@ fn free_copper(
                 if *layer == 56 || pre.flags & 0x200 != 0 {
                     continue;
                 }
-                let Some(l) = layers.copper.get(layer) else {
+                // One of no net is a copper drawing (`shapes`, #2175).
+                let Some(n) = pre.net else {
                     continue;
                 };
-                let Some(n) = pre.net else {
-                    tracks.add("no_net");
+                let Some(l) = layers.copper.get(layer) else {
+                    if is_copper(*layer) {
+                        tracks.add("layer");
+                    }
                     continue;
                 };
                 let Some(nr) = refs.get(&n) else {
@@ -2078,12 +2087,54 @@ fn region_contour(
     }
 }
 
+/// Whether an Altium layer id is a copper layer's: 1 to 32, the top, the
+/// mid layers and the bottom, or 39 to 54, the internal planes.
+fn is_copper(id: u8) -> bool {
+    matches!(id, 1..=32 | 39..=54)
+}
+
+/// The layer copper of no net on Altium's layer `id` is drawn on, or why
+/// it stays out; `None` for a layer that isn't copper. What is drawn on an
+/// internal plane is its split, not copper.
+fn drawn_on(layers: &Layers, id: u8) -> Option<Result<String, &'static str>> {
+    if id == 74 {
+        return Some(Err("multi_layer"));
+    }
+    if !is_copper(id) {
+        return None;
+    }
+    Some(match layers.copper.get(&id) {
+        _ if layers.planes.contains_key(&id) => Err("plane"),
+        Some(l) => Ok(format!("copper.{}", l.short())),
+        None => Err("layer"),
+    })
+}
+
+/// Why a text's outline as ryueda draws it isn't the source's: its font is
+/// one the file only names, or it is a special string (`.Print_Date`),
+/// whose value the source draws; `None` for a text in Altium's strokes.
+fn drawn_here(font: u8, shape: &crate::footprint::Shape) -> Option<&'static str> {
+    let crate::footprint::Shape::Text { text, .. } = shape else {
+        return None;
+    };
+    match font {
+        0 => {}
+        2 => return Some("barcode"),
+        _ => return Some("truetype"),
+    }
+    let name = text.trim().strip_prefix('.')?;
+    (name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_alphanumeric() || c == '_'))
+    .then_some("special_string")
+}
+
 /// The board's free shapes: copper fills and regions with a net as
 /// pours of it (above every polygon, islands kept, noted
 /// `import_shape_as_pour`), keep-outs (copper flagged 0x200 on its layer;
 /// anything on the keep-out layer, 56, on every layer, its lines chained
 /// into closed outlines), polygon cutouts as keepouts of pours, and
-/// drawings on silk, mask and mechanical layers.
+/// drawings on silk, mask and mechanical layers. Copper texts, and tracks
+/// and arcs of no net, are copper drawings (#2175).
 #[allow(clippy::too_many_arguments)]
 fn shapes(
     doc: &PcbDoc,
@@ -2100,6 +2151,22 @@ fn shapes(
     use crate::board::keepout::Keepout;
     use crate::footprint::{Graphic, Keep, Shape};
     let mut left = Left::default();
+    // Copper of no net: drawn as copper, or said with why not.
+    let mut undrawn = Left::default();
+    let mut draw = |b: &mut crate::import::model::Board, id: u8, key: String, shape: Shape| {
+        let layer = match drawn_on(layers, id) {
+            Some(Ok(l)) => l,
+            Some(Err(why)) => return undrawn.add(why),
+            None => return,
+        };
+        if crate::footprint::undrawable(&shape).is_some() {
+            return undrawn.add("undrawable");
+        }
+        let key = Key::new("drawing", key);
+        if b.drawings.insert(key, Graphic { layer, shape }).is_some() {
+            undrawn.add("duplicate");
+        }
+    };
     let top = b.pours.values().map(|p| p.1.priority).max().unwrap_or(0) + 1;
     let nm = |v: i32, r: &mut Rounding| units::nm(i64::from(v), r);
     let short = |id: u8| layers.copper.get(&id).map(|l| l.short());
@@ -2241,8 +2308,18 @@ fn shapes(
                             keepout(b, format!("track:{i}"), c, l, vec![Keep::Copper]);
                         }
                     }
-                } else if !layers.copper.contains_key(layer)
-                    && let (Some(l), _) = super::pcblib::layer_of(*layer, true, mech)
+                } else if drawn_on(layers, *layer).is_some() {
+                    if pre.net.is_none() {
+                        let shape = Shape::Line {
+                            start: pa,
+                            end: pb,
+                            width_nm: nm(*width, r),
+                        };
+                        let key =
+                            format!("track:{layer}:{},{}:{},{}:{width}", a[0], a[1], e[0], e[1]);
+                        draw(b, *layer, key, shape);
+                    }
+                } else if let (Some(l), _) = super::pcblib::layer_of(*layer, true, mech)
                     && crate::board::drawing::layer_ok(&l)
                 {
                     b.drawings.insert(
@@ -2283,11 +2360,7 @@ fn shapes(
                         at(start + span, r),
                         Some(at(start + span / 2.0, r)),
                     ));
-                } else if !keepout_flag
-                    && !layers.copper.contains_key(layer)
-                    && let (Some(l), _) = super::pcblib::layer_of(*layer, true, mech)
-                    && crate::board::drawing::layer_ok(&l)
-                {
+                } else if !keepout_flag {
                     let shape = if span >= 360.0 {
                         Shape::Circle {
                             center: [nm(c[0], r), nm(c[1], r)],
@@ -2303,13 +2376,33 @@ fn shapes(
                             width_nm: nm(*width, r),
                         }
                     };
-                    b.drawings.insert(
-                        Key::new(
-                            "drawing",
-                            format!("arc:{layer}:{},{}:{radius}:{start}:{end}", c[0], c[1]),
-                        ),
-                        Graphic { layer: l, shape },
-                    );
+                    let key = format!("arc:{layer}:{},{}:{radius}:{start}:{end}", c[0], c[1]);
+                    if drawn_on(layers, *layer).is_some() {
+                        if pre.net.is_none() {
+                            // Too short to bend at nm: a line.
+                            let shape = match shape {
+                                Shape::Arc {
+                                    start,
+                                    end,
+                                    width_nm,
+                                    ..
+                                } if crate::footprint::undrawable(&shape).is_some() => {
+                                    Shape::Line {
+                                        start,
+                                        end,
+                                        width_nm,
+                                    }
+                                }
+                                s => s,
+                            };
+                            draw(b, *layer, format!("{key}:{width}"), shape);
+                        }
+                    } else if let (Some(l), _) = super::pcblib::layer_of(*layer, true, mech)
+                        && crate::board::drawing::layer_ok(&l)
+                    {
+                        b.drawings
+                            .insert(Key::new("drawing", key), Graphic { layer: l, shape });
+                    }
                 }
             }
             Prim::Text {
@@ -2321,6 +2414,7 @@ fn shapes(
                 text,
                 wide,
                 mirrored,
+                font,
                 ..
             } => {
                 let t = u32::try_from(*wide)
@@ -2328,12 +2422,18 @@ fn shapes(
                     .and_then(|w| doc.wide.get(&w))
                     .cloned()
                     .unwrap_or_else(|| text.clone());
-                if t.trim().is_empty() || layers.copper.contains_key(layer) {
+                if t.trim().is_empty() {
                     continue;
                 }
-                if let (Some(l), _) = super::pcblib::layer_of(*layer, true, mech)
-                    && crate::board::drawing::layer_ok(&l)
-                {
+                // On copper as on silk (#2175).
+                let on = drawn_on(layers, *layer);
+                let l = match &on {
+                    Some(l) => Some(l.clone().unwrap_or_default()),
+                    None => super::pcblib::layer_of(*layer, true, mech)
+                        .0
+                        .filter(|l| crate::board::drawing::layer_ok(l)),
+                };
+                if let Some(l) = l {
                     let h = nm(*height, r);
                     let stroke = nm(*stroke, r);
                     // Altium's height is the box's outer height; ryueda's
@@ -2349,21 +2449,26 @@ fn shapes(
                     // its layer's way (bottom silk reads mirrored, #1814).
                     let drawn = drawn_rotation(rot, *mirrored);
                     let own = (*mirrored != l.ends_with(".bottom")).then_some(*mirrored);
-                    b.drawings.insert(
-                        Key::new("drawing", format!("text:{layer}:{},{}:{t}", at[0], at[1])),
-                        Graphic {
-                            layer: l,
-                            shape: Shape::Text {
-                                text: t,
-                                at: centre,
-                                rotation_mdeg: drawn,
-                                size_nm: [s, s],
-                                thickness_nm: stroke,
-                                hidden: false,
-                                mirrored: own,
-                            },
-                        },
-                    );
+                    let key = format!("text:{layer}:{},{}:{t}", at[0], at[1]);
+                    let shape = Shape::Text {
+                        text: t,
+                        at: centre,
+                        rotation_mdeg: drawn,
+                        size_nm: [s, s],
+                        thickness_nm: stroke,
+                        hidden: false,
+                        mirrored: own,
+                        justify: None,
+                    };
+                    if on.is_some() {
+                        if let Some(why) = drawn_here(*font, &shape) {
+                            b.approximate.insert(Key::new("drawing", key.clone()), why);
+                        }
+                        draw(b, *layer, key, shape);
+                    } else {
+                        b.drawings
+                            .insert(Key::new("drawing", key), Graphic { layer: l, shape });
+                    }
                 }
             }
             _ => {}
@@ -2433,6 +2538,7 @@ fn shapes(
         );
     }
     left.notes(source, "shapes", notes);
+    undrawn.notes(source, "copper drawings", notes);
 }
 
 /// A pour of free copper: its shape, above every polygon, islands kept,
@@ -2663,10 +2769,13 @@ pub fn map(
         pours: BTreeMap::new(),
         keepouts: BTreeMap::new(),
         drawings: BTreeMap::new(),
+        in_pours: BTreeMap::new(),
+        approximate: BTreeMap::new(),
         via_in_pad_from: None,
     };
     let refs = net_refs(doc, &occ, &design.rails);
     free_copper(doc, &layers, &refs, &mut b, source, notes, r);
+    crate::import::model::offer_blind_vias(&mut b, source, notes);
     pours(doc, &layers, &refs, &mut b, source, notes, r);
     shapes(doc, &layers, &refs, mech, &mut b, source, notes, r);
     let ring_rule = super::rules::apply(doc, design, &mut b, &refs, source, notes, r);
@@ -3110,6 +3219,7 @@ mod tests {
                     thickness_nm: 150_000,
                     hidden: false,
                     mirrored: None,
+                    justify: None,
                 },
             };
             let (shape, _) = crate::board::drawing::shape(&g).unwrap();
@@ -3168,6 +3278,7 @@ mod tests {
             comment: false,
             designator,
             flipped,
+            font: 0,
         };
         for (mirrored, flipped, want) in [
             (true, false, Some(true)),
@@ -3253,6 +3364,7 @@ mod tests {
                 comment: false,
                 designator: false,
                 flipped: false,
+                font: 0,
             };
             let raw = Raw {
                 name: "X".into(),
@@ -3337,6 +3449,7 @@ mod tests {
                     comment: false,
                     designator: true,
                     flipped: false,
+                    font: 0,
                 };
                 let raw = Raw {
                     name: "X".into(),
@@ -3688,6 +3801,160 @@ mod tests {
         );
     }
 
+    /// A string's outline is the source's only in Altium's own strokes,
+    /// and only where its characters are what is drawn (ryueda 27.C).
+    #[test]
+    fn a_string_in_another_font_or_of_a_value_is_drawn_otherwise() {
+        let of = |text: &str, font: u8| {
+            drawn_here(
+                font,
+                &crate::footprint::Shape::Text {
+                    text: text.into(),
+                    at: [0, 0],
+                    rotation_mdeg: 0,
+                    size_nm: [1, 1],
+                    thickness_nm: 1,
+                    hidden: false,
+                    mirrored: None,
+                    justify: None,
+                },
+            )
+        };
+        assert_eq!(of("Titan", 0), None);
+        assert_eq!(of("Titan", 1), Some("truetype"));
+        assert_eq!(of("Titan", 2), Some("barcode"));
+        assert_eq!(of(".PCBNumberMiromico", 0), Some("special_string"));
+        assert_eq!(of(".Layer_Name", 0), Some("special_string"));
+        assert_eq!(of(".5 mm", 0), None);
+        assert_eq!(of("...", 0), None);
+        assert_eq!(of("v.Next", 0), None);
+    }
+
+    /// #2175: copper of no net is a copper drawing: texts placed and
+    /// mirrored as silk's are, tracks lines, arcs arcs, circles or, too
+    /// short to bend, lines. What is on a plane, on a layer the stack
+    /// lacks or on every layer stays out, and what is on a net or kept
+    /// out is no drawing.
+    #[test]
+    fn copper_of_no_net_is_drawn() {
+        use crate::altium::pcblib::{Prefix, Prim};
+        use crate::footprint::Shape;
+        let text = |layer: u8, mirrored: bool| Prim::Text {
+            layer,
+            at: [100_000, 100_000],
+            height: 600_000,
+            rotation: 90.0,
+            stroke: 100_000,
+            wide: -1,
+            text: "REV A".into(),
+            mirrored,
+            comment: false,
+            designator: false,
+            flipped: false,
+            font: 0,
+        };
+        let track = |layer: u8, x: i32| Prim::Track {
+            layer,
+            a: [0, 0],
+            b: [x, 0],
+            width: 10_000,
+        };
+        let arc = |start: f64, end: f64, radius: i32| Prim::Arc {
+            layer: 1,
+            c: [0, 0],
+            radius,
+            start,
+            end,
+            width: 10_000,
+        };
+        let layers = Layers {
+            copper: [
+                (1, CopperLayer::Top),
+                (39, CopperLayer::Inner(1)),
+                (32, CopperLayer::Bottom),
+            ]
+            .into(),
+            planes: [(39, (Some("GND".into()), 0))].into(),
+            ..Layers::default()
+        };
+        let drawn = |prims: Vec<(Option<u16>, u16, Prim)>| {
+            let prims = prims.into_iter().enumerate().map(|(i, (net, flags, p))| {
+                let prefix = Prefix {
+                    flags,
+                    net,
+                    ..Prefix::default()
+                };
+                ("Prims", i, prefix, p)
+            });
+            let doc = PcbDoc {
+                prims: prims.collect(),
+                ..PcbDoc::default()
+            };
+            let (mut b, mut notes) = (empty_board(), Vec::new());
+            shapes(
+                &doc,
+                &layers,
+                &BTreeMap::new(),
+                &BTreeMap::new(),
+                &mut b,
+                "b",
+                &mut notes,
+                &mut Rounding::default(),
+            );
+            let said: Vec<(String, u64)> = notes
+                .iter()
+                .map(|n| {
+                    let d = &n.0.error.details;
+                    assert_eq!(d["item"], "copper drawings");
+                    (
+                        d["reason"].as_str().unwrap().to_owned(),
+                        d["count"].as_u64().unwrap(),
+                    )
+                })
+                .collect();
+            (b.drawings.into_values().collect::<Vec<_>>(), said)
+        };
+        // Texts where silk's land.
+        for (copper, silk, mirrored) in [(1, 33, false), (1, 33, true), (32, 34, true)] {
+            let (c, said) = drawn(vec![(None, 0x0C, text(copper, mirrored))]);
+            let (s, _) = drawn(vec![(None, 0x0C, text(silk, mirrored))]);
+            assert_eq!((c.len(), s.len()), (1, 1));
+            assert_eq!(c[0].shape, s[0].shape);
+            assert_eq!(c[0].layer.replace("copper", "silk"), s[0].layer);
+            assert!(said.is_empty(), "{said:?}");
+        }
+        let one = |p: Prim| {
+            let (d, said) = drawn(vec![(None, 0x0C, p)]);
+            assert_eq!((d.len(), said.len()), (1, 0));
+            assert_eq!(d[0].layer, "copper.top");
+            d[0].shape.clone()
+        };
+        assert!(matches!(one(track(1, 100_000)), Shape::Line { .. }));
+        assert!(matches!(one(arc(0.0, 90.0, 100_000)), Shape::Arc { .. }));
+        assert!(matches!(
+            one(arc(0.0, 360.0, 100_000)),
+            Shape::Circle { .. }
+        ));
+        assert!(matches!(one(arc(0.0, 0.01, 1_000)), Shape::Line { .. }));
+        let (d, said) = drawn(vec![
+            (None, 0x0C, text(39, false)),
+            (None, 0x0C, track(39, 100_000)),
+            (None, 0x0C, text(5, false)),
+            (None, 0x0C, text(74, false)),
+            (Some(0), 0x0C, track(1, 100_000)),
+            (None, 0x20C, arc(0.0, 90.0, 100_000)),
+        ]);
+        assert!(d.is_empty(), "{d:?}");
+        assert_eq!(
+            said,
+            [
+                ("layer".to_owned(), 1),
+                ("multi_layer".to_owned(), 1),
+                ("plane".to_owned(), 2)
+            ]
+        );
+    }
+
     /// #1814: board text keeps its own mirror. An unmirrored string on
     /// the bottom overlay says `mirrored: false` and is stored at its own
     /// turn; a mirrored one there says nothing (its layer's way) and is
@@ -3716,6 +3983,7 @@ mod tests {
             comment: false,
             designator: false,
             flipped: false,
+            font: 0,
         };
         let doc = PcbDoc {
             prims: vec![
@@ -3789,6 +4057,8 @@ mod tests {
             pours: BTreeMap::new(),
             keepouts: BTreeMap::new(),
             drawings: BTreeMap::new(),
+            in_pours: BTreeMap::new(),
+            approximate: BTreeMap::new(),
             via_in_pad_from: None,
         }
     }

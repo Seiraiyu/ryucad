@@ -1003,13 +1003,13 @@ fn copper_at(c: &Connectivity, items: &[Key], pour_first: bool) -> Option<ryu_bo
 /// view's claims, never a map of every island.
 type IslandMemo = HashMap<IslandId<Key>, Option<std::rc::Rc<BTreeSet<String>>>>;
 
-struct IslandNets<'a> {
+pub(crate) struct IslandNets<'a> {
     c: &'a Connectivity,
     memo: std::cell::RefCell<IslandMemo>,
 }
 
 impl<'a> IslandNets<'a> {
-    fn new(c: &'a Connectivity) -> IslandNets<'a> {
+    pub(crate) fn new(c: &'a Connectivity) -> IslandNets<'a> {
         IslandNets {
             c,
             memo: Default::default(),
@@ -1036,6 +1036,15 @@ impl<'a> IslandNets<'a> {
         });
         self.memo.borrow_mut().insert(id.clone(), n.clone());
         n
+    }
+
+    /// The nets of the islands an item's pieces are on.
+    pub(crate) fn on(&self, k: &Key) -> BTreeSet<String> {
+        (0..self.c.copper.pieces(k))
+            .filter_map(|i| self.c.copper.island_of(&Node::Piece(k.clone(), i)))
+            .filter_map(|id| self.get(&id))
+            .flat_map(|n| n.iter().cloned().collect::<Vec<_>>())
+            .collect()
     }
 }
 
@@ -3064,6 +3073,9 @@ impl Clusters {
 /// and holes of one cluster aren't judged again as pairs, so thousands of
 /// overlapping holes make one finding, never a list of their million
 /// pairs. Two that overlap alone are the pair's finding, as before.
+/// Only holes whose spans share a copper layer are judged together
+/// (#2392): one blind via's drill never reaches another's stacked on it
+/// from the far side.
 pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope) -> Vec<Finding> {
     let wide = preset.hole_spacing_nm.max(preset.via_hole_spacing_nm);
     let is_via = |h: &super::shapes::HoleInfo| matches!(h.of, super::shapes::HoleOf::Via(_));
@@ -3078,6 +3090,10 @@ pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope)
             .collect(),
         opts,
     );
+    let meet = |i: usize, j: usize| {
+        let (a, b) = (s.holes[i].span, s.holes[j].span);
+        a.0 <= b.1 && b.0 <= a.1
+    };
     let pair = |a: &super::shapes::HoleInfo,
                 b: &super::shapes::HoleInfo,
                 rule: Nm,
@@ -3105,7 +3121,10 @@ pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope)
                 let ba = s.holes[i].shape.body();
                 for near in index.near(&i, 1) {
                     let j = near.key;
-                    if j > i && measure::closer(&ba, &s.holes[j].shape.body(), 1) == Verdict::Yes {
+                    if j > i
+                        && meet(i, j)
+                        && measure::closer(&ba, &s.holes[j].shape.body(), 1) == Verdict::Yes
+                    {
                         sets.union(i, j);
                     }
                 }
@@ -3124,7 +3143,7 @@ pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope)
             index
                 .near(&i, wide)
                 .into_iter()
-                .filter(|near| near.key > i && root[near.key] != root[i])
+                .filter(|near| near.key > i && root[near.key] != root[i] && meet(i, near.key))
                 .filter_map(|near| {
                     let b = &s.holes[near.key];
                     if !scope.reference(&a.owner) && !scope.reference(&b.owner) {
@@ -8016,7 +8035,7 @@ fn check_by(
     };
     let ctxs = crate::profile::stage("check.ctx");
     let (netlist, occs) = occ::occurrences(p, &file.design)?;
-    let stackup = super::stackup::of(&p.presets, file);
+    let stackup = super::stackup::on(&p.presets, b, file);
     // The preset and rules of the last check while `live::rules_key`
     // held, which hashes all they are made of (ryueda 21.C).
     let (preset, mut rules, read) = match held {
@@ -8455,7 +8474,7 @@ pub fn via_in_pad_of(p: &Project, b: &BoardFiles, shapes: &BoardShapes) -> Resul
     let file = b.board.item.as_ref().map_err(Clone::clone)?;
     let conn = connect::connect(b.id.as_str(), shapes);
     let (netlist, occs) = occ::occurrences(p, &file.design)?;
-    let stackup = super::stackup::of(&p.presets, file);
+    let stackup = super::stackup::on(&p.presets, b, file);
     let (_, rules) = rules_of(p, b, &netlist, &occs, &stackup)?;
     let mut out = via_in_pad(&conn, shapes, &rules, Scope::All);
     sort(&mut out);
@@ -8463,6 +8482,63 @@ pub fn via_in_pad_of(p: &Project, b: &BoardFiles, shapes: &BoardShapes) -> Resul
     super::rules::apply_severity(&mut out, &rules.file.severity);
     let _unused = super::rules::apply_waivers(&mut out, &rules.file.waivers, b.id.as_str());
     out.retain(|f| f.code == Code::DrcViaInPad);
+    Ok(out)
+}
+
+/// Which of `drawings`, on copper, would touch another object's copper
+/// here or break a clearance, a mask opening's or the edge's (ryueda 27.C:
+/// an import's texts drawn otherwise than the source's), without running
+/// any other rule. A pour keeps its own clearance from a drawing.
+pub(crate) fn crowding(
+    p: &Project,
+    b: &BoardFiles,
+    s: &BoardShapes,
+    c: &Connectivity,
+    drawings: &BTreeSet<&crate::id::Id>,
+) -> Result<BTreeSet<crate::id::Id>> {
+    let file = b.board.item.as_ref().map_err(Clone::clone)?;
+    let (netlist, occs) = occ::occurrences(p, &file.design)?;
+    let stackup = super::stackup::on(&p.presets, b, file);
+    let (preset, rules) = rules_of(p, b, &netlist, &occs, &stackup)?;
+    let mut d = Dirty::default();
+    let mut of: BTreeMap<String, &crate::id::Id> = BTreeMap::new();
+    let mut out = BTreeSet::new();
+    let nets = IslandNets::new(c);
+    let bodies = c.copper.bodies();
+    for (k, it) in c.copper.items() {
+        let Key::Drawing { id, .. } = k else { continue };
+        let Some(id) = drawings.iter().copied().find(|x| x.as_str() == id) else {
+            continue;
+        };
+        let touching = bodies.body(k).is_some_and(|body| {
+            bodies.near_body(it.layer, body, 1).into_iter().any(|h| {
+                !matches!(h.key, Key::Pour { .. } | Key::Drawing { .. })
+                    && bodies
+                        .body(&h.key)
+                        .is_some_and(|x| measure::touches(x, body) != Verdict::No)
+            })
+        });
+        if touching || !nets.on(k).is_empty() {
+            out.insert(id.clone());
+        }
+        let r = c.built.reference(k);
+        d.keys.insert(k.clone());
+        d.objs.insert(super::shapes::Obj::Drawing(id.clone()));
+        d.refs.insert(r.clone());
+        of.insert(r, id);
+    }
+    let scope = Scope::Dirty(&d);
+    for f in clearance(c, &rules, scope)
+        .into_iter()
+        .chain(edges(c, s, &rules, scope))
+        .chain(mask_clearance(c, s, &preset, scope))
+    {
+        out.extend(
+            f.refs
+                .iter()
+                .filter_map(|r| of.get(r).map(|x| (*x).clone())),
+        );
+    }
     Ok(out)
 }
 
@@ -12091,6 +12167,48 @@ mod tests {
         assert_eq!(f[0].refs, ["b:drawing/d1"]);
     }
 
+    /// ryueda 27.C (#2118): a drawing holds no net, but it is on the net
+    /// it touches: beside a via of that net its hole says nothing, and
+    /// beside another net's it does.
+    #[test]
+    fn a_copper_drawing_beside_a_via_of_its_own_net_is_clear_of_its_hole() {
+        let run = |net: &str| {
+            let mut s = board(20 * MM, 10 * MM);
+            // A track from a pad round to the via, and a drawing on the
+            // track 150 um from the via's hole.
+            s.smd("r1", "1", (2 * MM, 5 * MM), (600 * UM, 600 * UM), Some("a"))
+                .smd(
+                    "r2",
+                    "1",
+                    (12 * MM, 5 * MM),
+                    (600 * UM, 600 * UM),
+                    Some("b"),
+                )
+                .copper_drawing("d1", 0, (3 * MM, 5 * MM), (1600 * UM, 200 * UM));
+            let end = if net == "a" { 2 * MM } else { 12 * MM };
+            s.via("v1", net, (4_050 * UM, 5 * MM), 200 * UM, 300 * UM)
+                .track(
+                    "t1",
+                    net,
+                    CopperLayer::Top,
+                    100 * UM,
+                    &[
+                        (4_050 * UM, 5 * MM),
+                        (4_050 * UM, 8 * MM),
+                        (end, 8 * MM),
+                        (end, 5 * MM),
+                    ],
+                );
+            let c = connect::connect("b", &s);
+            hole_clearance(&c, &s, &Rules::plain(P), Scope::All)
+                .into_iter()
+                .filter(|f| f.refs.contains(&"b:drawing/d1".to_owned()))
+                .count()
+        };
+        assert_eq!(run("a"), 0);
+        assert_eq!(run("b"), 1);
+    }
+
     /// Q2527: a drawing touching one net joins it with nothing said; one
     /// bridging two is a short that names it.
     #[test]
@@ -12282,6 +12400,44 @@ mod tests {
         let f = vias(300 * UM + P.via_hole_spacing_nm - 1);
         assert_eq!(codes(&f), [Code::DrcHoleSpacing]);
         assert_eq!(f[0].details["rule_nm"], json!(P.via_hole_spacing_nm));
+    }
+
+    /// #2392: holes are judged together only where their spans share a
+    /// copper layer.
+    #[test]
+    fn hole_spacing_is_judged_where_spans_share_a_layer() {
+        // Vias' drills `sep` apart in a row, each with its span.
+        let of = |sep: i64, spans: &[(usize, usize)]| {
+            let mut s = board(20 * MM, 10 * MM);
+            for (k, _) in spans.iter().enumerate() {
+                let x = 5 * MM + sep * k as i64;
+                s.via(&format!("v{k}"), "a", (x, 5 * MM), 300 * UM, 600 * UM);
+            }
+            for (h, span) in s.holes.iter_mut().zip(spans) {
+                h.span = *span;
+            }
+            hole_spacing(&s, "b", P, super::Scope::All)
+        };
+        let near = 300 * UM + P.via_hole_spacing_nm - 1;
+        for sep in [0, near] {
+            // Stacked from either side, no layer shared.
+            assert!(of(sep, &[(0, 1), (2, 3)]).is_empty(), "{sep}");
+            assert!(of(sep, &[(2, 3), (0, 1)]).is_empty(), "{sep}");
+            // Meeting on one layer, one inside the other, and the same.
+            for spans in [
+                [(0, 1), (1, 3)],
+                [(1, 2), (2, 3)],
+                [(1, 2), (0, 3)],
+                [(0, 3), (0, 3)],
+            ] {
+                let f = of(sep, &spans);
+                assert_eq!(codes(&f), [Code::DrcHoleSpacing], "{sep} {spans:?}");
+            }
+        }
+        // A through hole over two that share no layer joins all three.
+        let f = of(0, &[(0, 1), (2, 3), (0, 3)]);
+        assert_eq!(codes(&f), [Code::DrcHoleSpacing]);
+        assert_eq!(f[0].details["overlapping"], json!(3));
     }
 
     #[test]
