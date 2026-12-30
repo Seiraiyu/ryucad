@@ -45,17 +45,17 @@ project ipc2581 testcase9
   board-check errors 4 warnings 124
 project ipc2581 testcase11
   written blocks/*=1 blocks/*/components=78 blocks/*/nets=114 boards/*=1 boards/*/drawings=1160 boards/*/placements=78 boards/*/pours=12 boards/*/tracks=1965 boards/*/vias=170 designs=1 library/components=13 library/footprints=13 library/symbols=13 presets=1
-  notes import_dropped=3 import_feature_dropped=1 import_ignored=1 import_rounded=1 import_rule_dropped=1 import_shape_as_pour=6 import_via_in_pad=1
-  board-check errors 160 warnings 309
+  notes import_blind_vias=1 import_dropped=3 import_feature_dropped=1 import_ignored=1 import_rounded=1 import_rule_dropped=1 import_shape_as_pour=6 import_via_in_pad=1
+  board-check errors 70 warnings 309
 project ipc2581 testcase12
   written blocks/*=1 blocks/*/components=60 blocks/*/nets=79 boards/*=2 boards/*/drawings=2 boards/*/holes=8 boards/*/placements=60 boards/*/pours=7 boards/*/tracks=2527 boards/*/vias=143 designs=1 library/components=15 library/footprints=15 library/symbols=15 presets=1
-  notes import_dropped=2 import_feature_dropped=2 import_ignored=1 import_rounded=1 import_rule_dropped=1 import_shape_as_pour=3 import_via_in_pad=1
-  board-check errors 62 warnings 784
+  notes import_blind_vias=1 import_dropped=2 import_feature_dropped=2 import_ignored=1 import_rounded=1 import_rule_dropped=1 import_shape_as_pour=3 import_via_in_pad=1
+  board-check errors 25 warnings 784
 project ipc2581 parallella
   written blocks/*=1 blocks/*/components=552 blocks/*/nets=638 boards/*=2 boards/*/drawings=76744 boards/*/placements=552 boards/*/pours=68 boards/*/tracks=16238 boards/*/vias=1845 designs=1 library/components=42 library/footprints=42 library/symbols=42 presets=1
   notes import_dropped=4 import_feature_dropped=2 import_ignored=2 import_rounded=1 import_rule_dropped=1 import_shape_as_pour=12 import_via_in_pad=1
   board-check errors 1212 warnings 6673
 project ipc2581 zuken-t4
   written blocks/*=1 blocks/*/components=720 blocks/*/nets=1549 boards/*=2 boards/*/drawings=4919 boards/*/holes=3 boards/*/placements=720 boards/*/pours=73 boards/*/tracks=6759 boards/*/vias=1726 designs=1 library/components=20 library/footprints=28 library/symbols=20 presets=1
-  notes import_dropped=6 import_feature_dropped=4 import_ignored=10 import_rule_dropped=1 import_shape_as_pour=6 import_stackup_guessed=1 import_via_in_pad=1 import_via_net_inferred=1
-  board-check errors 11629 warnings 1876
+  notes import_blind_vias=1 import_dropped=6 import_feature_dropped=4 import_ignored=10 import_rule_dropped=1 import_shape_as_pour=6 import_stackup_guessed=1 import_via_in_pad=1 import_via_net_inferred=1
+  board-check errors 9941 warnings 1876
