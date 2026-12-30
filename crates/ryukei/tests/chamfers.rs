@@ -232,6 +232,87 @@ fn slanted() -> Body {
         .0
 }
 
+/// Issue #2459: a chamfer nearly as large as the rim's tightest bend,
+/// 150.5 mm of 153.8. The faces' intersection was fitted again for the
+/// sections to follow, within the resolution of the rim but bending 139 mm
+/// tight beside a knot, so the rail ran back along itself there for half a
+/// micrometre, and every check passed. On the rim's own curve it doesn't.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_rail_just_inside_its_edges_bend_doesnt_fold() {
+    let b = ryukei_testkit::race::blend_body(267).expect("seed 267 blends");
+    assert_eq!(check(&b), []);
+    assert_eq!(check_intersections(&b), []);
+    // Each rail is on its face as far as any other is: within its edge's
+    // tolerance, which is still the resolution.
+    for e in b.edges() {
+        let x = b.edge(e).unwrap();
+        assert_eq!(x.tolerance.get(), ryukei::tol::LINEAR_RESOLUTION);
+        let c = b.curve(x.curve).unwrap();
+        for f in b.edge_fins(e) {
+            let face = b.loop_(b.fin(f).unwrap().loop_).unwrap().face;
+            let s = b.surface(b.face(face).unwrap().surface).unwrap();
+            for k in 0..=2000 {
+                let t = x.interval[0] + (x.interval[1] - x.interval[0]) * f64::from(k) / 2000.0;
+                let d = s.project(c.point(t)).distance;
+                assert!(d <= x.tolerance.get(), "{e:?} {face:?} {t}: {d}");
+            }
+        }
+    }
+}
+
+/// Past the edge's bend a rail really does fold, and the chamfer is
+/// refused, naming the edge (#2459).
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "slow in a debug build: CI runs it in release"
+)]
+fn a_chamfer_past_its_edges_bend_is_refused() {
+    use ryukei::geom::{Curve2, Ellipse2, Frame, Frame2, Point2, Vector2};
+    use ryukei::sweep::{Loop, LoopKey, Profile, Segment, SegmentKey, ValidProfile, extrude};
+    // An ellipse of 10 mm by 4 mm bends 1.6 mm tight at its ends; as
+    // itself, and as the spline a file would hold.
+    let f = Frame2::new(Point2::ORIGIN, Vector2::new(1.0, 0.0), true).unwrap();
+    let ellipse = Curve2::Ellipse2(Ellipse2::new(f, 10e-3, 4e-3).unwrap());
+    let (spline, _) = ellipse.to_nurbs([0.0, 2.0 * PI]).unwrap();
+    let spline = Curve2::Nurbs2(std::sync::Arc::new(spline));
+    for curve in [ellipse, spline] {
+        let [t0, t1] = curve.domain();
+        let profile = ValidProfile::new(Profile {
+            frame: Frame::WORLD,
+            loops: vec![Loop {
+                key: LoopKey(1),
+                segments: vec![Segment {
+                    key: SegmentKey(1),
+                    curve,
+                    t0,
+                    t1,
+                }],
+            }],
+        })
+        .unwrap();
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        let (b, _) = extrude(OpKey(1), &profile, up, 0.0, 10e-3).unwrap();
+        let rim = b
+            .edges()
+            .map(|e| b.edge(e).unwrap())
+            .find(|e| e.start == e.end && b.vertex(e.start).unwrap().point.z > 5e-3)
+            .unwrap()
+            .name;
+        let (r, _) = blend(K, &b, &[equal(rim, 1.5e-3)]).unwrap();
+        assert_eq!(check(&r), []);
+        assert_eq!(check_intersections(&r), []);
+        assert_eq!(
+            blend(K, &b, &[equal(rim, 2e-3)]).unwrap_err(),
+            Error::InvalidBlend(BlendError::RadiusTooLarge { edge: rim })
+        );
+    }
+}
+
 #[test]
 #[cfg_attr(
     debug_assertions,

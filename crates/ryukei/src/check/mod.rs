@@ -15,11 +15,13 @@
 //! every walk is bounded. Faults come out in a fixed order: by check, then
 //! by entity in array order.
 
+mod edge_self;
 mod geometry;
 mod intersect;
 mod marked;
 mod topology;
 
+pub(crate) use edge_self::{Unsettled, meets_itself};
 pub(crate) use geometry::{curved_orientation, outside_size_box};
 pub use intersect::{check_intersections, check_intersections_with, check_overlaps};
 pub(crate) use intersect::{
@@ -125,6 +127,10 @@ pub enum Fault {
     /// Two faces on one surface overlap in an area. From
     /// [`check_intersections`].
     FacesOverlap { a: FaceId, b: FaceId },
+    /// An edge meets itself where it doesn't close: it crosses itself or
+    /// runs back along itself, near the parameters `at`. From
+    /// [`check_intersections`].
+    EdgeMeetsItself { edge: EdgeId, at: [f64; 2] },
     /// Two faces that may meet could not be checked: a surface with no
     /// implicit form not certified apart, or an intersection that stayed
     /// uncertain. From [`check_intersections`].

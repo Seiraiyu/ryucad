@@ -33,11 +33,12 @@ use ryu_session::job::Phase;
 use serde_json::{Value, json};
 
 /// Every finding's code and severity: `doctor`'s issues keep their own.
-pub const CODES: [(&str, &str); 41] = [
+pub const CODES: [(&str, &str); 42] = [
     ("feature_failed", "error"),
     ("assembly_unsolved", "error"),
     ("mate_out_of_limits", "error"),
     ("faces_intersect", "error"),
+    ("edges_self_intersect", "error"),
     ("faces_too_close", "warning"),
     ("cannot_check", "warning"),
     ("mesh_faults", "error"),
@@ -236,7 +237,7 @@ fn body_findings(
     }
     use ryukei::check::Fault;
     let name = |f| b.body.face(f).expect("live").name.to_string();
-    let (mut crossing, mut unchecked) = (Vec::new(), Vec::new());
+    let (mut crossing, mut unchecked, mut folded) = (Vec::new(), Vec::new(), Vec::new());
     // A cancel stops the check inside the kernel: the request answers
     // `cancelled` (plan 15.A).
     let found =
@@ -253,6 +254,9 @@ fn body_findings(
                 crossing.push(json!({"kind": "overlap", "faces": [name(a), name(b)]}));
             }
             Fault::CannotCheck { a, b } => unchecked.push(json!([name(a), name(b)])),
+            Fault::EdgeMeetsItself { edge, .. } => {
+                folded.push(json!(b.body.edge(edge).expect("live").name.to_string()));
+            }
             other => crossing.push(json!({"kind": format!("{other:?}")})),
         }
     }
@@ -268,6 +272,19 @@ fn body_findings(
             ),
         );
         f["faults"] = json!(crossing);
+        out.push(f);
+    }
+    if !folded.is_empty() {
+        let mut f = finding(
+            "edges_self_intersect",
+            part,
+            feature,
+            format!(
+                "{part}/{feature}: {} edge(s) cross or run back along themselves",
+                folded.len()
+            ),
+        );
+        f["edges"] = json!(folded);
         out.push(f);
     }
     if !unchecked.is_empty() {
