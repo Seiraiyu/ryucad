@@ -15,9 +15,9 @@ use ryu_board::geom::{Nm, Point, orient};
 use ryu_copper::measure::{self, Body, Verdict};
 
 use crate::leg::{Corners, Posture, leg};
-use crate::route::{FixedOnly, Mode, Run, Step};
+use crate::route::{FixedOnly, Mode, Run, Step, edges_clear};
 use crate::shove::{Caps, Pusher};
-use crate::walk::{Refusal, seg_len, walk};
+use crate::walk::{Refusal, Turns, seg_len, walk};
 use crate::world::{Clearances, Item, Movable, Obstacles, Placing, stroke_body};
 
 #[derive(Clone, Debug)]
@@ -27,6 +27,10 @@ pub struct PairAsk {
     /// Each half's pad at the start and at the end, in `nets`' order.
     pub from: [Point; 2],
     pub to: [Point; 2],
+    /// How the two pads are left at the start, and at the end; `None`
+    /// lets each fan-out leg leave its pad as it will.
+    pub leave: Option<Exit>,
+    pub arrive: Option<Exit>,
     pub layer: usize,
     /// Waypoints and vias on the centreline (a via `near` is refused:
     /// two vias are placed, not one).
@@ -45,6 +49,117 @@ pub struct PairAsk {
     pub detour_factor: i64,
     pub mode: Mode,
     pub caps: Caps,
+}
+
+/// A straight way out of both pads at one end (#1925): each half runs
+/// along `dir` for at least its `reach` from the pad's centre before it
+/// first bends, and the pair comes together beyond the farther of them.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Exit {
+    /// Out of the pads: one of the eight directions, each part -1, 0 or 1.
+    pub dir: (i64, i64),
+    /// Each half's run along `dir` from its pad's centre, in `nets`'
+    /// order, nanometres.
+    pub reach: [Nm; 2],
+}
+
+/// More than the nanometres rounding and the gap's growth may take from a
+/// straight run.
+const SLACK: Nm = 16;
+
+impl Exit {
+    /// `p` moved `k` steps of `dir`.
+    fn at(&self, p: Point, k: i64) -> Point {
+        Point::new(p.x + self.dir.0 * k, p.y + self.dir.1 * k)
+    }
+
+    /// Whether `q` lies no farther back along `dir` than `p`.
+    fn ahead(&self, p: Point, q: Point) -> bool {
+        (q.x - p.x) * self.dir.0 + (q.y - p.y) * self.dir.1 >= 0
+    }
+
+    /// The steps of `dir` that cover `d` nanometres.
+    fn steps(&self, d: Nm) -> i64 {
+        if self.dir.0 != 0 && self.dir.1 != 0 {
+            // A diagonal step is √2 long.
+            (d as f64 * core::f64::consts::FRAC_1_SQRT_2) as i64 + 1
+        } else {
+            d
+        }
+    }
+
+    /// Where the pair comes together before its two pads, `off` either
+    /// side of its centreline, and a point on from there, far enough that
+    /// the centreline may turn by a right angle at it.
+    fn joined(&self, pads: [Point; 2], off: Nm, corners: Corners) -> [Point; 2] {
+        let (dx, dy) = self.dir;
+        let d2 = dx * dx + dy * dy;
+        let c = mid(pads[0], pads[1]);
+        // How far each pad lies ahead of their middle, in steps, and how
+        // far to its side, in nanometres.
+        let ahead = |p: Point| ((p.x - c.x) * dx + (p.y - c.y) * dy).div_euclid(d2) + 1;
+        let aside = |p: Point| {
+            let a = ((p.y - c.y) * dx - (p.x - c.x) * dy).abs();
+            if d2 == 2 {
+                (a as f64 * core::f64::consts::FRAC_1_SQRT_2) as i64 + 1
+            } else {
+                a
+            }
+        };
+        let step = if corners == Corners::Deg90 {
+            0
+        } else {
+            (0..2)
+                .map(|h| (aside(pads[h]) - off).abs())
+                .max()
+                .unwrap_or(0)
+        };
+        let level = (0..2)
+            .map(|h| ahead(pads[h]) + self.steps(self.reach[h]))
+            .max()
+            .unwrap_or(0);
+        let start = self.at(c, level + self.steps(step + SLACK));
+        [start, self.at(start, self.steps(2 * off + SLACK))]
+    }
+
+    /// The half's way from its pad to `q`, where the pair has come
+    /// together: straight along `dir`, then one leg at 45 degrees (or
+    /// across, under right angles). `None` where that leaves less than
+    /// `reach` straight.
+    fn way(&self, h: usize, pad: Point, q: Point, corners: Corners) -> Option<Vec<Point>> {
+        let (dx, dy) = self.dir;
+        let v = (q.x - pad.x, q.y - pad.y);
+        let k = if dx != 0 && dy != 0 {
+            (v.0 * dx).min(v.1 * dy)
+        } else {
+            let along = v.0 * dx + v.1 * dy;
+            let aside = (v.1 * dx - v.0 * dy).abs();
+            if corners == Corners::Deg90 {
+                along
+            } else {
+                along - aside
+            }
+        };
+        if k < self.steps(self.reach[h]) {
+            return None;
+        }
+        let mut out = vec![pad, self.at(pad, k)];
+        if out[1] != q {
+            out.push(q);
+        }
+        Some(out)
+    }
+
+    /// Whether `path`, from the pad out, still runs straight along `dir`
+    /// for `reach`.
+    fn kept(&self, h: usize, path: &[Point]) -> bool {
+        let [a, b, ..] = path else {
+            return false;
+        };
+        let v = (b.x - a.x, b.y - a.y);
+        let k = (v.0 * self.dir.0).max(v.1 * self.dir.1);
+        *b == self.at(*a, k) && k >= self.steps(self.reach[h])
+    }
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -134,6 +249,17 @@ struct Stretch {
     pts: Vec<Point>,
 }
 
+/// How much of its sides a corner's arc may take.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Arcs {
+    /// All the corner before left.
+    Whole,
+    /// Half of each.
+    Halves,
+    /// No arc at all.
+    Sharp,
+}
+
 /// Points and their corners' radii, kept in step: a point equal to the
 /// one before is dropped with its radius.
 #[derive(Default)]
@@ -177,23 +303,68 @@ pub fn route_pair<K: Clone + Ord>(
         dx * dx + dy * dy > 16 * pitch * pitch
     };
     let mut steps: Vec<Step> = ask.steps.clone();
+    let off_on = |l: usize| (w_at(l) + g_at(l)) / 2 + 1;
     let mut start = mid(ask.from[0], ask.from[1]);
+    // A way out of the pads joined here is met by the centreline; with a
+    // waypoint as its start, each pad's is its own.
+    let mut out: Option<Point> = None;
     if spread(ask.from[0], ask.from[1])
         && let Some(Step::Through { at, .. }) = steps.first()
     {
         start = *at;
         steps.remove(0);
+    } else if let Some(x) = &ask.leave {
+        let [a, b] = x.joined(ask.from, off_on(ask.layer), ask.corners);
+        start = a;
+        out = Some(b);
     }
     let mut end = mid(ask.to[0], ask.to[1]);
+    let mut into: Option<Point> = None;
+    let last_layer = steps
+        .iter()
+        .rev()
+        .find_map(|s| match s {
+            Step::Via { layer, .. } => Some(*layer),
+            Step::Through { .. } => None,
+        })
+        .unwrap_or(ask.layer);
     if spread(ask.to[0], ask.to[1])
         && let Some(Step::Through { at, .. }) = steps.last()
     {
         end = *at;
         steps.pop();
+    } else if let Some(x) = &ask.arrive {
+        let [a, b] = x.joined(ask.to, off_on(last_layer), ask.corners);
+        end = a;
+        into = Some(b);
+    }
+    // Where the pair has come together, its next point lies on ahead.
+    let at_of = |s: &Step| match s {
+        Step::Through { at, .. } | Step::Via { at, .. } => *at,
+    };
+    for (exit, met, pad, next) in [
+        (
+            &ask.leave,
+            out,
+            ask.from[0],
+            steps.first().map_or(end, at_of),
+        ),
+        (
+            &ask.arrive,
+            into,
+            ask.to[0],
+            steps.last().map_or(start, at_of),
+        ),
+    ] {
+        if let (Some(x), Some(p)) = (exit, met)
+            && !x.ahead(p, next)
+        {
+            return Err(Refusal::NoExit { at: pad });
+        }
     }
     let mut stretches = vec![Stretch {
         layer: ask.layer,
-        pts: vec![start],
+        pts: core::iter::once(start).chain(out).collect(),
     }];
     let mut via_at: Vec<(Point, usize, usize)> = Vec::new();
     let add = |s: &mut Stretch, to: Point, posture: Posture| {
@@ -223,7 +394,11 @@ pub fn route_pair<K: Clone + Ord>(
             }
         }
     }
-    add(stretches.last_mut().expect("a stretch"), end, ask.posture);
+    let tail = stretches.last_mut().expect("a stretch");
+    add(tail, into.unwrap_or(end), ask.posture);
+    if into.is_some() {
+        tail.pts.push(end);
+    }
     // Each stretch walked as one track of the pair's whole width.
     let mut walked: Vec<Stretch> = Vec::new();
     for s in &stretches {
@@ -245,6 +420,7 @@ pub fn route_pair<K: Clone + Ord>(
                 &both,
                 cap,
                 &mut std::iter::empty(),
+                Turns::of(ask.corners),
             )?,
             Mode::Walkaround => walk(
                 &s.pts,
@@ -255,6 +431,7 @@ pub fn route_pair<K: Clone + Ord>(
                 &both,
                 cap,
                 &mut std::iter::empty(),
+                Turns::of(ask.corners),
             )?,
             Mode::Strict => {
                 for seg in s.pts.windows(2) {
@@ -268,10 +445,9 @@ pub fn route_pair<K: Clone + Ord>(
                                 != Verdict::No
                         })
                     {
-                        return Err(Refusal::Blocked {
-                            by: it.key,
-                            narrowest: None,
-                        });
+                        // The pair walks as one track of its whole width,
+                        // whose room is no figure of either half's.
+                        return Err(Refusal::blocked(it.key));
                     }
                 }
                 s.pts.clone()
@@ -303,10 +479,31 @@ pub fn route_pair<K: Clone + Ord>(
     if s1[0] != s0[0] {
         return Err(Refusal::Crossed { at: mid(ea, eb) });
     }
+    // A half's way from its pad to the pair: a leg, or straight out first,
+    // to where the pair is joined (`met`) or by a leg of its own.
+    let fan = |exit: &Option<Exit>, met: bool, h: usize, pad: Point, q: Point| {
+        let Some(x) = exit else {
+            return Ok(leg(pad, q, ask.posture, ask.corners));
+        };
+        if met {
+            return x
+                .way(h, pad, q, ask.corners)
+                .ok_or(Refusal::NoExit { at: pad });
+        }
+        // The pair begins at a waypoint nearer than the straight run
+        // reaches: the leg would double back.
+        let bend = x.at(pad, x.steps(x.reach[h]));
+        if !x.ahead(bend, q) {
+            return Err(Refusal::NoExit { at: pad });
+        }
+        let mut f = vec![pad];
+        f.extend(leg(bend, q, ask.posture, ask.corners));
+        Ok(f)
+    };
     // The halves at an offset of half the pitch plus `extra` nanometres:
     // their runs, vias and uncoupled lengths.
     type Built = ([Vec<Run>; 2], [Vec<(Point, usize, usize)>; 2], [f64; 2]);
-    let build = |extra: i64| -> Result<Built, Refusal<K>> {
+    let build = |extra: i64, arcs: Arcs| -> Result<Built, Refusal<K>> {
         let mut offs = Vec::new();
         for s in &walked {
             let off = (w_at(s.layer) + g_at(s.layer)) as f64 / 2.0 + extra as f64;
@@ -332,7 +529,7 @@ pub fn route_pair<K: Clone + Ord>(
                 // the via before by a stub.
                 match prev_via {
                     None => {
-                        let f = leg(ask.from[h], pts[0], ask.posture, ask.corners);
+                        let f = fan(&ask.leave, out.is_some(), h, ask.from[h], pts[0])?;
                         let fw = if f.len() > 1 {
                             let cap = (length(&f) * 3.0) as Nm + 1;
                             walk(
@@ -344,10 +541,14 @@ pub fn route_pair<K: Clone + Ord>(
                                 clearances,
                                 cap,
                                 &mut std::iter::empty(),
+                                Turns::of(ask.corners),
                             )?
                         } else {
                             f
                         };
+                        if ask.leave.is_some_and(|x| !x.kept(h, &fw)) {
+                            return Err(Refusal::NoExit { at: ask.from[h] });
+                        }
                         uncoupled[h] += length(&fw);
                         for p in fw {
                             path.push(p, ask.radius);
@@ -381,7 +582,14 @@ pub fn route_pair<K: Clone + Ord>(
                     prev_via = Some(v);
                 } else {
                     let from = *path.pts.last().expect("points");
-                    let f = leg(from, ask.to[h], ask.posture, ask.corners);
+                    let f = match &ask.arrive {
+                        None => leg(from, ask.to[h], ask.posture, ask.corners),
+                        some => {
+                            let mut f = fan(some, into.is_some(), h, ask.to[h], from)?;
+                            f.reverse();
+                            f
+                        }
+                    };
                     let fw = if f.len() > 1 {
                         let cap = (length(&f) * 3.0) as Nm + 1;
                         walk(
@@ -393,19 +601,28 @@ pub fn route_pair<K: Clone + Ord>(
                             clearances,
                             cap,
                             &mut std::iter::empty(),
+                            Turns::of(ask.corners),
                         )?
                     } else {
                         f
                     };
+                    if let Some(x) = ask.arrive {
+                        let back: Vec<Point> = fw.iter().rev().copied().collect();
+                        if !x.kept(h, &back) {
+                            return Err(Refusal::NoExit { at: ask.to[h] });
+                        }
+                    }
                     uncoupled[h] += length(&fw);
                     for p in fw {
                         path.push(p, ask.radius);
                     }
                 }
-                let ops = if ask.corners == Corners::Arc {
-                    crate::corner::rounded_ops_by(&path.pts, |i| {
-                        path.radii.get(i).copied().unwrap_or(ask.radius)
-                    })
+                let ops = if ask.corners == Corners::Arc && arcs != Arcs::Sharp {
+                    crate::corner::rounded_ops_within(
+                        &path.pts,
+                        |i| path.radii.get(i).copied().unwrap_or(ask.radius),
+                        arcs == Arcs::Halves,
+                    )
                 } else {
                     crate::corner::lines(&path.pts)
                 };
@@ -434,13 +651,48 @@ pub fn route_pair<K: Clone + Ord>(
             })
         })
     };
-    let mut extra = 0;
-    let (halves, vias, uncoupled) = loop {
-        let b = build(extra)?;
-        if extra >= 4 || apart(&b.0) {
-            break b;
+    let drawn = |arcs: Arcs| -> Result<Built, Refusal<K>> {
+        let mut extra = 0;
+        loop {
+            let b = build(extra, arcs)?;
+            if extra >= 4 || apart(&b.0) {
+                return Ok(b);
+            }
+            extra += 1;
         }
-        extra += 1;
+    };
+    // An arc cuts inside its corner, so it can come nearer an obstacle than
+    // the corner the walk cleared (ryueda 27.D): then no arc takes more
+    // than half a side, then none is laid. As first drawn where not even
+    // sharp corners clear, for the caller's own check to judge.
+    let clear = |b: &Built| {
+        (0..2).all(|h| {
+            b.0[h].iter().all(|r| {
+                if ask.mode == Mode::Shove {
+                    let fixed = FixedOnly(obstacles);
+                    edges_clear(&r.edges, r.layer, ask.nets[h], r.width, &fixed, clearances)
+                } else {
+                    edges_clear(
+                        &r.edges,
+                        r.layer,
+                        ask.nets[h],
+                        r.width,
+                        obstacles,
+                        clearances,
+                    )
+                }
+            })
+        })
+    };
+    let first = drawn(Arcs::Whole)?;
+    let (halves, vias, uncoupled) = if ask.corners != Corners::Arc || clear(&first) {
+        first
+    } else {
+        [Arcs::Halves, Arcs::Sharp]
+            .into_iter()
+            .filter_map(|a| drawn(a).ok())
+            .find(clear)
+            .unwrap_or(first)
     };
     // Shove: both halves and their vias push as one placed set.
     let mut shoved = Vec::new();
@@ -494,6 +746,8 @@ mod tests {
             nets: [1, 2],
             from,
             to,
+            leave: None,
+            arrive: None,
             layer: 0,
             steps,
             corners,
@@ -714,6 +968,8 @@ mod tests {
                 P::new(1_100_000, 5_500_000 + half),
                 P::new(1_100_000, 5_500_000 - half),
             ],
+            leave: None,
+            arrive: None,
             layer: 0,
             steps: vec![],
             corners: Corners::Arc,
@@ -762,5 +1018,115 @@ mod tests {
             "went below the pad: {:?}",
             r.centreline
         );
+    }
+
+    /// #2001: asked for ways out, each half runs straight out of its pad
+    /// for the reach, whether the pads stand wider than the pair or
+    /// closer, level or not, and the gap still holds.
+    #[test]
+    fn a_pair_leaves_its_pads_straight() {
+        let (w, c) = (Pads(vec![]), Flat(100_000));
+        for corners in [Corners::Deg45, Corners::Arc, Corners::Deg90] {
+            for (a, b) in [
+                (600_000, -600_000),
+                (100_000, -100_000),
+                (175_000, -175_000),
+            ] {
+                for slant in [0, 90_001] {
+                    // Out along x at the start, down along y at the end.
+                    let from = [P::new(slant, a), P::new(0, b)];
+                    let to = [
+                        P::new(9_000_000 + a, 7_000_000),
+                        P::new(9_000_000 + b, 7_000_000 + slant),
+                    ];
+                    let mut k = ask(from, to, vec![], corners);
+                    k.radius = 600_000;
+                    let (leave, arrive) = (
+                        Exit {
+                            dir: (1, 0),
+                            reach: [500_000, 450_000],
+                        },
+                        Exit {
+                            dir: (0, -1),
+                            reach: [400_000; 2],
+                        },
+                    );
+                    (k.leave, k.arrive) = (Some(leave), Some(arrive));
+                    // The half left of the way out is right of the way in.
+                    k.to.swap(0, 1);
+                    let r = match route_pair(&k, &w, &c) {
+                        Err(Refusal::Crossed { .. }) => {
+                            k.to.swap(0, 1);
+                            route_pair(&k, &w, &c)
+                        }
+                        r => r,
+                    }
+                    .unwrap_or_else(|e| panic!("{corners:?} {a} {slant}: {e:?}"));
+                    // Pads nearer than the pitch hold their own tracks
+                    // nearer, straight or not.
+                    if a >= 175_000 {
+                        halves_apart(&r, 150_000);
+                    }
+                    for h in 0..2 {
+                        let pts = &r.halves[h][0].pts;
+                        let out = pts[1];
+                        assert_eq!(out.y, from[h].y, "{corners:?} {pts:?}");
+                        assert!(out.x - from[h].x >= leave.reach[h], "{corners:?} {pts:?}");
+                        let into = pts[pts.len() - 2];
+                        assert_eq!(into.x, k.to[h].x, "{corners:?} {pts:?}");
+                        assert!(k.to[h].y - into.y >= 400_000, "{corners:?} {pts:?}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Pads turned 45 degrees are left along their own axis.
+    #[test]
+    fn a_pair_leaves_turned_pads_along_their_axis() {
+        let (w, c) = (Pads(vec![]), Flat(100_000));
+        let from = [P::new(-300_001, 300_000), P::new(300_000, -300_000)];
+        let to = [P::new(6_000_000, 8_000_000), P::new(6_600_000, 7_400_000)];
+        let mut k = ask(from, to, vec![], Corners::Deg45);
+        k.leave = Some(Exit {
+            dir: (1, 1),
+            reach: [500_000; 2],
+        });
+        k.arrive = Some(Exit {
+            dir: (-1, -1),
+            reach: [500_000; 2],
+        });
+        let r = route_pair(&k, &w, &c).unwrap();
+        halves_apart(&r, 150_000);
+        for h in 0..2 {
+            let pts = &r.halves[h][0].pts;
+            let v = (pts[1].x - from[h].x, pts[1].y - from[h].y);
+            assert!(v.0 == v.1 && v.0 >= 353_553, "{pts:?}");
+            let q = pts[pts.len() - 2];
+            let v = (to[h].x - q.x, to[h].y - q.y);
+            assert!(v.0 == v.1 && v.0 >= 353_553, "{pts:?}");
+        }
+    }
+
+    /// A pad of another net where one half would run straight: refused
+    /// here, so the caller lays it as it would be without.
+    #[test]
+    fn a_blocked_way_out_is_refused() {
+        let (from, to) = straight();
+        let mut block = pad(7, 500_000, 0);
+        block.body = Body::stroke(P::new(500_000, 700_000), P::new(500_000, 700_000), 600_000);
+        let (w, c) = (Pads(vec![block]), Flat(100_000));
+        let mut k = ask(
+            [P::new(0, 600_000), P::new(0, -600_000)],
+            to,
+            vec![],
+            Corners::Deg45,
+        );
+        assert_ne!(k.from, from);
+        k.leave = Some(Exit {
+            dir: (1, 0),
+            reach: [900_000; 2],
+        });
+        assert!(route_pair(&k, &w, &c).is_err());
     }
 }

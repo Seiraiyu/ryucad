@@ -14449,11 +14449,21 @@ fn a_route_necks_between_pins_by_the_rule() {
         "--layer",
         "top",
         "--width",
-        "0.4",
+        "0.5",
         "--search",
         "off",
     ];
-    p.fails(&ask, "route_blocked", 1);
+    // #1999: one pad in the way: what its copper asks, by which rule, and
+    // what the route had: U3's 0.4 mm pitch less half a pad and half of it.
+    let e = p.fails(&ask, "route_blocked", 1);
+    let short = &e["details"]["shortfall"];
+    assert_eq!(short["what"], "copper", "{e}");
+    assert_eq!(
+        (&short["had_nm"], &short["needed_nm"], &short["short_nm"]),
+        (&json!(50_000), &json!(90_000), &json!(40_000)),
+        "{e}"
+    );
+    assert_eq!(short["clearance"]["source"], "preset", "{e}");
     p.ok(&["board", "rules", "set", id, "neck=width=0.15,length=3"]);
     let v = p.ok(&ask);
     let t = v["tracks"].as_array().unwrap();
@@ -14461,19 +14471,115 @@ fn a_route_necks_between_pins_by_the_rule() {
         .iter()
         .map(|x| x["track"]["width_nm"].as_i64().unwrap())
         .collect();
-    assert_eq!(widths, [400_000, 150_000, 400_000], "{v}");
-    let narrow = t[1]["length_nm"].as_i64().unwrap();
+    // Narrow out of U3's row, and once more between J5's pins.
+    assert_eq!(widths, [150_000, 500_000, 150_000, 500_000], "{v}");
+    let narrow = (t.iter())
+        .filter(|x| x["track"]["width_nm"] == 150_000)
+        .map(|x| x["length_nm"].as_i64().unwrap())
+        .sum::<i64>();
     assert!(narrow > 0 && narrow <= 3_000_000, "{v}");
     // A neck shorter than the stretch the full width can't pass: refused.
     p.ok(&["board", "rules", "set", id, "neck=width=0.15,length=0.5"]);
     p.fails(&ask, "route_blocked", 1);
 }
 
+/// #1999: a track refused beside one unplated hole on an inner layer
+/// says the hole clearance it was held to, by which rule, and the room it
+/// had, both as `board measure` gives them; at the figure it is laid. (The
+/// router held it to a plated hole's 0.3 mm.)
+#[test]
+fn a_track_refused_beside_a_hole_says_what_it_needs() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let route = |x: &str| -> (String, String) { (format!("{x},10"), format!("{x},12.5")) };
+    let ask = |ends: &(String, String), mode: &'static str| -> Vec<String> {
+        [
+            "--dry-run",
+            "board",
+            "route",
+            id,
+            "--net",
+            "swdio",
+            "--from",
+            &ends.0,
+            "--to",
+            &ends.1,
+            "--layer",
+            "in2",
+            "--width",
+            "0.15",
+            "--search",
+            "off",
+            "--mode",
+            mode,
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    };
+    let refused = |x: &str| -> Value {
+        let a = ask(&route(x), "strict");
+        let a: Vec<&str> = a.iter().map(String::as_str).collect();
+        p.fails(&a, "route_blocked", 1)
+    };
+    let e = refused("14.8");
+    let hole = format!("{id}:J11/@p3#hole");
+    let short = &e["details"]["shortfall"];
+    assert_eq!(short["between"], json!(["the route", hole]), "{e}");
+    assert_eq!(
+        (&short["what"], &short["layer"]),
+        (&json!("hole"), &json!("in2")),
+        "{e}"
+    );
+    assert_eq!(
+        (&short["had_nm"], &short["needed_nm"], &short["short_nm"]),
+        (&json!(77_500), &json!(200_000), &json!(122_500)),
+        "{e}"
+    );
+    assert_eq!(
+        short["clearance"],
+        json!({"value_nm": 200_000, "source": "preset", "id": "jlc-4l"}),
+        "{e}"
+    );
+    let said = e["message"].as_str().unwrap();
+    assert!(
+        said.contains("needs 0.2 mm from its hole on in2 (preset jlc-4l), has 0.0775 mm"),
+        "{said}"
+    );
+    // A micrometre short, and at the figure.
+    let near = refused("14.9215");
+    assert_eq!(near["details"]["shortfall"]["short_nm"], 1_000, "{near}");
+    for mode in ["strict", "walkaround"] {
+        let a = ask(&route("14.9225"), mode);
+        p.ok(&a.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    // The room it had is what `board measure` gives.
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        id,
+        "--net",
+        "swdio",
+        "--layer",
+        "in2",
+        "--width",
+        "0.15",
+        "--path",
+        "14.8,10",
+        "14.8,12.5",
+        "--id",
+        "near",
+        "--allow-errors",
+    ]);
+    let m = p.ok(&["board", "measure", id, "track/near", "J11/@p3#hole"]);
+    let closest = &m["closest"];
+    assert_eq!(closest["distance_nm"], 77_500, "{m}");
+    assert_eq!(closest["clearance"]["value"], 200_000, "{m}");
+}
+
 /// ryueda 16.F: with no --corners the router takes the net's corners
 /// rule's style: the rule's 90 lays what `--corners 90` lays, not what
-/// 45 lays, and `--corners` wins over the rule. (That 90 lays no
-/// diagonal is #2100's: smoothing still chamfers its L-legs, on every
-/// route of this round; `corners_of_90_lay_no_diagonal` pins it.)
+/// 45 lays, and `--corners` wins over the rule.
 #[test]
 fn the_router_takes_the_rules_corner_style() {
     let p = searched_round_start();
@@ -14523,11 +14629,9 @@ fn the_router_takes_the_rules_corner_style() {
     );
 }
 
-/// #2100: with corners of 90 the route lays no diagonal, its first track
-/// or any other. It doesn't yet: smoothing cuts the L-legs' right angles
-/// with 45° chords whatever the corners. Unignore with the fix.
+/// #2100, #2002: with corners of 90 the route lays no diagonal, its first
+/// track or any other, round an obstacle too.
 #[test]
-#[ignore = "#2100: corners=90 still chamfers"]
 fn corners_of_90_lay_no_diagonal() {
     let p = searched_round_start();
     let id = rp2040_board::BOARD;
@@ -14554,6 +14658,11 @@ fn corners_of_90_lay_no_diagonal() {
             "axis-parallel only: {v}"
         );
     }
+    let codes = &v["checks"]["boards"][0]["drc"]["added"];
+    assert!(
+        (codes.as_array().unwrap().iter()).all(|f| f["code"] != "route_corner"),
+        "{v}"
+    );
 }
 
 /// ryueda 16.F: `board route` and `board via add` take `--via-style`,
@@ -16019,6 +16128,48 @@ fn a_pair_takes_a_pad_per_half_at_each_end() {
         std::collections::BTreeSet::from(["usb_dp", "usb_dm"]),
         "{v}"
     );
+    // #2001: its own tracks leave the four pads straight, or it names the
+    // pad where they don't.
+    let bent: Vec<&str> = v["straight"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|x| {
+            assert_eq!(x["laid"], false, "{v}");
+            assert!(!x["why"].as_str().unwrap().is_empty(), "{v}");
+            x["pad"].as_str().unwrap()
+        })
+        .collect();
+    assert!(bent.len() < 4, "{v}");
+    p.ok(&[
+        "board",
+        "pair",
+        "b",
+        "usb_dp",
+        "--from",
+        "J2/A6,J2/A7",
+        "--to",
+        "R5/1,R6/1",
+    ]);
+    let drc = p.fails(&["board", "drc", "b"], "check_failed", 1)["details"]["report"].clone();
+    for f in drc["findings"].as_array().unwrap() {
+        let code = f["code"].as_str().unwrap();
+        if code != "smd_entry" && code != "smd_to_corner" {
+            continue;
+        }
+        let refs: Vec<&str> = f["refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r.as_str().unwrap())
+            .collect();
+        for pad in ["b:J2/A6", "b:J2/A7", "b:R5/1", "b:R6/1"] {
+            assert!(
+                !refs.contains(&pad) || bent.contains(&pad),
+                "{pad} left bent and not named: {f}"
+            );
+        }
+    }
 }
 
 /// 8.C's form, one pad naming its part (`--from C7/1`), answers as the

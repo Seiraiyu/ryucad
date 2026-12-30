@@ -1930,7 +1930,7 @@ details! {
         key("at", Arr, "Where the route can't be made, [x, y] nm."),
         key("fix", Str, "What would let the route through."),
         key("searched", Obj, "When the search ran and found nothing: how far, `{tried, expanded, windows, repairs, layers, pitch_nm}`, with `best` (`{steps, blocked_by, shortfall?}`, the refused guide that got nearest) when it tried guides, else `enclosed` (`{at, layer, distance_nm, blocked_by}`, where it got nearest the end) (ryueda 24.A)."),
-        key("shortfall", Obj, "The narrowest gap the route couldn't use (ryueda 23.D): `{between: [A, B], had_nm, needed_nm, width_nm, clearances_nm: [a, b], short_nm}`, A and B by board reference, a drill as its owner's `#hole`."),
+        key("shortfall", Obj, "The narrowest gap the route couldn't use (ryueda 23.D): `{between: [A, B], had_nm, needed_nm, width_nm, clearances_nm: [a, b], short_nm}`, A and B by board reference, a drill as its owner's `#hole`. Beside one obstacle (ryueda 27.D): `{between: [\"the route\", A], had_nm, needed_nm, width_nm, short_nm, layer, what, clearance}`, `needed_nm` the clearance it asks, `what` its `hole`, `copper`, `edge`, `keepout` or `courtyard`, and `clearance` where that comes from."),
         key("vias", Arr, "The write's own vias that void another net's reference, when that refused it (ryueda 23.D), by board reference."),
         key("net", Str, "The lane's net, when `board lanes` was refused (ryueda 24.B)."),
         key("part", Str, "Which part of that lane: `entry`, `band` or `exit` (ryueda 24.B)."),
