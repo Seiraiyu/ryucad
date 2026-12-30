@@ -235,6 +235,7 @@ pub(crate) fn dispatch(
         Request::ManufactureSet {
             part,
             process,
+            method,
             material,
             finish,
             colour,
@@ -245,6 +246,7 @@ pub(crate) fn dispatch(
             &part,
             [
                 ("process", process),
+                ("method", method),
                 ("material", material),
                 ("finish", finish),
                 ("colour", colour),
@@ -252,6 +254,25 @@ pub(crate) fn dispatch(
             ],
             expected_revision.as_deref(),
         ),
+        Request::MfgCheck {
+            part,
+            process,
+            method,
+            profile,
+            all,
+            rev,
+        } => crate::mfg::request::check(
+            session,
+            &crate::mfg::request::Ask {
+                part,
+                process,
+                method,
+                profile,
+                all,
+                rev,
+            },
+        ),
+        Request::MfgProfiles { name } => crate::mfg::request::profiles(name.as_deref()),
         Request::ParamList { part, scope, rev } => feature::param_list(session, part, scope, rev),
         Request::ParamSet {
             part,

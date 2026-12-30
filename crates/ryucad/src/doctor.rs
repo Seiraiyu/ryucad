@@ -1614,6 +1614,7 @@ fn diagnose_part(
     diagnose_views(root, &dir, issues);
     diagnose_drawings(root, &dir, issues);
     diagnose_appearance(builds, part, issues);
+    diagnose_manufacture(root, &dir, issues);
     diagnose_explodes(builds, part, issues);
     diagnose_motions(builds, part, issues);
     let params = format!("{dir}/parameters.json");
@@ -1872,6 +1873,23 @@ fn diagnose_drawings(root: &Path, dir: &str, issues: &mut Vec<Issue>) {
     use crate::doc::drawing::{DRAWINGS, DrawingFile, check_id};
     let ddir = format!("{dir}/{DRAWINGS}");
     json_files(root, &ddir, check_id, DrawingFile::from_json, issues);
+}
+
+/// How a part is made: a file that doesn't read is `invalid_json`,
+/// `invalid_document` or `format_too_new`, one not written canonically
+/// `non_canonical`. Nothing builds from it, so nothing else would say.
+fn diagnose_manufacture(root: &Path, dir: &str, issues: &mut Vec<Issue>) {
+    use crate::doc::manufacture::{MANUFACTURE, ManufactureFile};
+    let rel = format!("{dir}/{MANUFACTURE}");
+    match read(root, &rel) {
+        Read::Missing => {}
+        Read::Bad(i) => issues.push(i),
+        Read::Json(v, canonical) => match ManufactureFile::from_json(&v) {
+            Ok(_) if canonical => {}
+            Ok(_) => issues.push(non_canonical(&rel)),
+            Err(e) => issues.push(document_issue(&rel, &e)),
+        },
+    }
 }
 
 /// The project's drawing templates, as a part's drawings: `invalid_document`,

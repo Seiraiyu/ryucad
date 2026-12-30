@@ -34,6 +34,7 @@ pub mod manufacture;
 pub mod mate;
 pub mod materials;
 pub mod measure;
+pub mod mfg_profile;
 pub mod motion;
 pub mod path;
 pub mod pattern;

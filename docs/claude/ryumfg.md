@@ -46,3 +46,35 @@ The design is document 1809 in the Coxswain planning project `ryucad-ryukei`; it
 - **`mfg-parts.truth.json`** gives what each measures. Its numbers must hold for the part itself, not only for the script's sizes: check a new row with `inspect`, `sheet` and `flat`. A `-good` part must have no unlisted fault.
 - **`the_seeded_faults_name_what_the_project_has`** (`cargo test -p ryucad --test corpus the_seeded`) checks that the file names parts and features that exist, that twins carry the same checks, and that every fault is in a `-bad` part.
 - **`scripts/mfg-round`** prepares a folder for one agent session: an empty project, a `ryucad` that logs its calls, the skills and a brief that names the shop and process but never mentions manufacturing limits. Read each transcript before counting its session.
+
+## Limits, verdicts and hole rules (decided in ryumfg 1.A)
+
+The design is document 1820, the plan 1823.
+
+- **Who does what.** `ryumfg` holds limits (`limit`), verdicts (`verdict`), plain facts (`hole`), rules by process (`rules`) and folding (`fold`). ryucad's `mfg` holds the rest: `formula` lowers a profile's text to a limit, `profile` reads and overlays profiles, `facts` measures the part, `request` answers `mfg.check` and `mfg.profiles`. ryumfg names no shop.
+- **The catalogue** (`crates/ryumfg/catalogue.json`) is the 42 checks with each published limit, its page and the day it was read. Nothing reads it at run time. `no_limit_ships_without_its_catalogue_row` holds every built-in limit to its row, so a changed limit changes both. It calls the depth rule `hole_depth_ratio`.
+- **Formulas are bounded, so they are restricted:** sums, `min`, `max` and a multiple of a variable, in which a larger variable never lowers the limit. Anything else is `invalid_document` when the profile is read. `Expr::root` gives the tree without exposing the parser's own types.
+- **A table** says what happens between its rows (`next_up` or `cannot_say`). A `null` row is a gap the page leaves, and the answer there is `cannot_say`.
+- **At a limit is clear,** to the kernel's linear resolution. The answer gives it as `allowance_m`.
+- **A profile replaces its base check by check,** never limit by limit, and each limit remembers which profile it is from. JLCCNC publishes no hole depth and no smallest drill, so those come from `generic`, as warnings that name it.
+- **No finding is an error yet.** JLCCNC words its thread limits as advice, and generic limits are always advice. `request::against` takes a profile of the caller's, which is how the failing path is tested.
+
+**Holes**
+
+- **Depth is measured on the finished body,** from where the drilled wall begins to where it ends along its axis, with its edges' tolerance. `holes::list` gives the depth from where the hole was placed, which is too long once a later cut takes its top. A hole crossed by another keeps its whole depth.
+- **A thread runs from the top of the wall that is left to its depth.** The plain length below it is judged only when there is material past the drill's point.
+- **A hole no feature made** (an import's, a circle cut) is a group of touching inward cylinders on one axis, one circuit of whose outline goes right round it. Its thread is unknown, and the answer counts such holes instead of judging them.
+- **More than half a turn but not all the way** is `cannot_say`; half or less is a corner or a slot's end.
+- **Walls of one size in line with nothing between them** may be one drilling or several. Each one's depth then runs from its own length to the whole span, so it is `cannot_say` only where that matters. This is only for walls no feature made.
+- **A solid missing what a failing feature makes** is `cannot_say`, naming the feature, and none of its holes are judged. So are sheet bodies and field bodies.
+
+**Findings**
+
+- **Faults fold** by rule, features, limit and measured values, each place held to its group's first place, so a chain of tiny steps can't join two sizes. `cannot_say` folds by rule and reason.
+- **An ID** covers the code, part and names, and the length judged where a hole has two (thread and plain). For `cannot_say` it covers the rule and reason as well.
+- **A part that states no process** gets `mfg_intent_missing`, whose fixes are requests to send as they are. A part that reads as a bent sheet is offered `sheet_metal` first; the test is `manufacture::bent`, the one `manufacture package` uses. Nothing is assumed.
+
+**`manufacture.json`**
+
+- **`method`** is `milled` or `turned` for `cnc`, `powder` or `filament` for `print`. A file with one is format 2; a file without stays format 1, byte for byte.
+- **Changing the process** under a method that doesn't fit is refused: clear it, or give both in one request. A merge can still leave a bad pair, which `doctor` and `check` report as `invalid_document`. They say when the file is too new or doesn't parse, too.

@@ -38,6 +38,7 @@ ryufield = { path = "../ryufield" }
 ryuformats = { path = "../ryuformats" }
 ryukei = { path = "../ryukei" }
 ryumate = { path = "../ryumate" }
+ryumfg = { path = "../ryumfg" }
 ryupdm = { path = "../ryupdm" }
 ryustep = { path = "../ryustep" }
 # The PCBA document ryueda writes (ryueda 9.B).

@@ -228,6 +228,10 @@ enum Command {
     /// metal) and JLC3DP (print), with a quote-ready summary.
     #[command(subcommand)]
     Manufacture(ManufactureCmd),
+    /// Whether a part can be made by its process: its holes against published limits,
+    /// each with its page and date.
+    #[command(subcommand)]
+    Mfg(MfgCmd),
     /// Propose a part's next revision, or make its latest one obsolete. Records are files
     /// under releases/, official once the release branch holds them.
     #[command(subcommand)]
@@ -3261,14 +3265,17 @@ enum PropsCmd {
 
 #[derive(Subcommand)]
 enum ManufactureCmd {
-    /// Set how a part is made (parts/<part>/manufacture.json): its process, the shop's words
-    /// for its material, its finish, colour and a note. "" clears one; the file goes when
+    /// Set how a part is made (parts/<part>/manufacture.json): its process and
+    /// method, the shop's words for its material, its finish, colour and a note. "" clears one; the file goes when
     /// none is left.
     Set {
         part: String,
         /// cnc, sheet_metal or print.
         #[arg(long)]
         process: Option<String>,
+        /// milled or turned for cnc, powder or filament for print.
+        #[arg(long)]
+        method: Option<String>,
         /// The shop's words, such as "Aluminum 6061-T6"; the PDM material when left out.
         #[arg(long)]
         material: Option<String>,
@@ -3307,6 +3314,33 @@ enum ManufactureCmd {
         #[arg(long, value_name = "FILE.zip|DIR")]
         out: Option<PathBuf>,
     },
+}
+
+#[derive(Subcommand)]
+enum MfgCmd {
+    /// Judge a part, or every part that states a process, against a profile's limits. It
+    /// says fault, clear or cannot_say, never a guess, and writes nothing; an error makes it
+    /// fail with check_failed.
+    Check {
+        part: Option<String>,
+        /// Try a process (cnc, sheet_metal, print) without saving it.
+        #[arg(long, requires = "part")]
+        process: Option<String>,
+        /// Try a method (milled, turned, powder, filament) without saving it.
+        #[arg(long, requires = "part")]
+        method: Option<String>,
+        /// Whose limits: see `ryucad mfg profiles`; generic if left out.
+        #[arg(long)]
+        profile: Option<String>,
+        /// List every face and hole of each finding, not the first ten.
+        #[arg(long)]
+        all: bool,
+        #[command(flatten)]
+        rev: RevArg,
+    },
+    /// List the profiles, or show one with every limit it judges by, its page and the day it
+    /// was read.
+    Profiles { name: Option<String> },
 }
 
 #[derive(Subcommand)]
@@ -6719,6 +6753,7 @@ fn request(cmd: &Command) -> Option<Request> {
         Command::Manufacture(ManufactureCmd::Set {
             part,
             process,
+            method,
             material,
             finish,
             colour,
@@ -6727,12 +6762,29 @@ fn request(cmd: &Command) -> Option<Request> {
         }) => Request::ManufactureSet {
             part: part.clone(),
             process: process.clone(),
+            method: method.clone(),
             material: material.clone(),
             finish: finish.clone(),
             colour: colour.clone(),
             note: note.clone(),
             expected_revision: expect.revision.clone(),
         },
+        Command::Mfg(MfgCmd::Check {
+            part,
+            process,
+            method,
+            profile,
+            all,
+            rev,
+        }) => Request::MfgCheck {
+            part: part.clone(),
+            process: process.clone(),
+            method: method.clone(),
+            profile: profile.clone(),
+            all: *all,
+            rev: rev.rev.clone(),
+        },
+        Command::Mfg(MfgCmd::Profiles { name }) => Request::MfgProfiles { name: name.clone() },
         Command::Manufacture(ManufactureCmd::Package {
             part,
             service,
@@ -9131,6 +9183,7 @@ const HELP_TOPICS: &[(&str, &str)] = &[
     ("pdm", "deliver/git-and-releases"),
     ("props", "deliver/git-and-releases"),
     ("manufacture", "deliver/manufacture"),
+    ("mfg", "deliver/manufacture"),
     ("diff", "deliver/git-and-releases"),
     ("merge", "deliver/git-and-releases"),
     ("git", "deliver/git-and-releases"),
