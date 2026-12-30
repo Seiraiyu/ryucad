@@ -374,6 +374,33 @@ pub const ONE_SIDE: Lost = (
     "a via of no net tented on one side: ryueda's hole is tented on both",
 );
 
+/// A board with blind or buried vias has a preset that offers them
+/// (#2394), as KiCad's import gives it; the note says so, since its
+/// fabricator must offer them too. A board of through vias keeps its
+/// preset's.
+pub fn offer_blind_vias(b: &mut Board, source: &str, notes: &mut Vec<Note>) {
+    let count = b
+        .vias
+        .values()
+        .filter(|(_, v)| v.from.is_some() || v.to.is_some())
+        .count();
+    if count == 0 || b.preset.blind_vias {
+        return;
+    }
+    b.preset.blind_vias = true;
+    notes.push(
+        Note::warning(
+            Code::ImportBlindVias,
+            source,
+            "blind_vias",
+            &format!(
+                "{count} blind or buried vias: the board's preset offers them, so check that its fabricator does"
+            ),
+        )
+        .with("count", count),
+    );
+}
+
 /// A uniform through via of no net as a plated hole (#2052, ryueda 25.B),
 /// its ring under the mask where the via's was on either side (`tented`:
 /// front, back), and what it loses. One no wider than its drill leaves no

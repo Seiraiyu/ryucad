@@ -3617,6 +3617,40 @@ fn choosing_a_subassembly_frames_everything_it_places() {
     assert!(t[1].abs() < 0.01, "{t:?}");
 }
 
+/// The open part or assembly is named on the viewport's tab and in the
+/// window's title, whoever opened it (#2403).
+#[test]
+fn the_viewports_tab_and_the_title_name_what_is_open() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    let project = p.root.file_name().unwrap().to_str().unwrap().to_owned();
+    // `name` is the tab's text and in its spoken name; the title has both.
+    let named = |h: &Harness<'static, App>, name: &str| {
+        h.get_by_role_and_label(egui::accesskit::Role::Button, &format!("Viewport: {name}"));
+        assert_eq!(h.state().title(), format!("{name} — {project} — ryucad"));
+    };
+    // The project's root assembly, with nothing opened by hand.
+    named(&h, "frame");
+    // An agent opens a part in this window, then the project again.
+    p.ok(&["focus", "bolt"]);
+    frames(&mut h, |a| a.opened().ws.model.shown() == ["bolt"]);
+    h.step();
+    named(&h, "bolt");
+    p.ok(&["focus", "--project"]);
+    frames(&mut h, |a| a.opened().ws.model.shown() == ["frame"]);
+    h.step();
+    named(&h, "frame");
+    // Another tab in front of it hides neither.
+    menu(&mut h, "Help", "Keyboard shortcuts");
+    h.run_steps(3);
+    named(&h, "frame");
+}
+
 #[test]
 fn find_in_tree_goes_to_the_deepest_instance_clicked() {
     let _one = one_at_a_time();
@@ -6055,7 +6089,7 @@ fn context_menus_follow_what_was_right_clicked() {
     context_item(&mut h, "Close");
     frames(&mut h, |a| !shell::is_open(&a.opened().tiles, "history"));
     // ...but not the viewport's.
-    h.get_by_role_and_label(egui::accesskit::Role::Button, "Viewport")
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Viewport: p")
         .click_secondary();
     for _ in 0..10 {
         h.step();
@@ -6113,7 +6147,7 @@ fn the_tree_expands_and_collapses_all_and_below_a_row() {
 }
 
 #[test]
-fn a_part_or_instance_row_shows_its_part_as_view_show_does() {
+fn a_part_or_instance_row_opens_its_part_as_view_show_does() {
     let _one = one_at_a_time();
     if !gpu() {
         return;
@@ -6122,12 +6156,12 @@ fn a_part_or_instance_row_shows_its_part_as_view_show_does() {
     let mut h = window(&p);
     both_bolts(&mut h);
     let focus = |a: &App| a.opened().ws.model.focus.clone();
-    // An instance's row shows the part it places.
+    // An instance's row opens the part it places.
     h.get_by_label("b1 (bolt @ working, fixed)")
         .click_secondary();
-    context_item(&mut h, "Show");
+    context_item(&mut h, "Open");
     frames(&mut h, |a| focus(a).as_deref() == Some("bolt"));
-    // A solid's visibility is Hide and Unhide, so Show means one thing.
+    // A solid's visibility is Hide and Unhide; opening is a part's.
     h.get_all_by_label("shank (solid)")
         .next()
         .unwrap()
@@ -6140,17 +6174,104 @@ fn a_part_or_instance_row_shows_its_part_as_view_show_does() {
         .last()
         .unwrap();
     assert!(solid.query_by_label("Hide").is_some());
-    assert!(solid.query_by_label("Show").is_none());
+    assert!(solid.query_by_label("Open").is_none());
     h.key_press(egui::Key::Escape);
     h.run_steps(2);
-    // A part's row shows that part.
+    // A part's row opens that part.
     h.get_by(|n| {
         n.label()
             .is_some_and(|l| l.starts_with("frame") && l.ends_with("(assembly)"))
     })
     .click_secondary();
-    context_item(&mut h, "Show");
+    context_item(&mut h, "Open");
     frames(&mut h, |a| focus(a).as_deref() == Some("frame"));
+}
+
+/// Right-clicks the view at `pos`, and waits for its menu.
+fn right_click(h: &mut Harness<'static, App>, pos: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(pos));
+    h.step();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    for _ in 0..10 {
+        h.step();
+        if h.query_all_by_role(egui::accesskit::Role::Menu).count() > 0 {
+            // It is sized on one frame and drawn on the next.
+            h.run_steps(2);
+            return;
+        }
+    }
+    panic!("no menu opened");
+}
+
+/// What is right-clicked on the model opens, hides, isolates, and is
+/// looked at squarely, as its row and the keys do.
+#[test]
+fn the_models_menu_opens_hides_isolates_and_looks_normal() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    let offers = |h: &Harness<'static, App>, item: &str| {
+        h.get_all_by_role(egui::accesskit::Role::Menu)
+            .last()
+            .unwrap()
+            .query_by_label(item)
+            .is_some()
+    };
+    // Hide takes the occurrence, as Tab over it does.
+    let at = over_body(&mut h, "b2/shank");
+    right_click(&mut h, at);
+    context_item(&mut h, "Hide");
+    frames(&mut h, |a| hidden(a) == ["frame/b2"]);
+    // The view's background brings it back.
+    let empty = h.state().opened().view.rect.left_top() + egui::vec2(12.0, 12.0);
+    right_click(&mut h, empty);
+    for item in ["Open", "Hide", "Isolate", "Normal to N"] {
+        assert!(!offers(&h, item), "{item} needs something under it");
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .set_visibility(Vec::new(), Vec::new(), Vec::new(), true);
+    frames(&mut h, |a| hidden(a).is_empty());
+    // Isolate hides every other occurrence.
+    let at = over_body(&mut h, "b2/shank");
+    right_click(&mut h, at);
+    context_item(&mut h, "Isolate");
+    frames(&mut h, |a| hidden(a) == ["frame/b1"]);
+    // Normal to looks square to the face clicked, with nothing selected:
+    // a bolt's cap or, along its axis, its shank.
+    let at = over_body(&mut h, "b2/shank");
+    right_click(&mut h, at);
+    // (The menu names the key beside it.)
+    context_item(&mut h, "Normal to N");
+    frames(&mut h, |a| {
+        let (_, _, forward) = a.opened().view.nav.camera.basis();
+        forward[2].abs() > 0.9999
+    });
+    // Open shows the part the occurrence places, alone.
+    let at = over_body(&mut h, "b2/shank");
+    right_click(&mut h, at);
+    context_item(&mut h, "Open");
+    frames(&mut h, |a| {
+        a.opened().ws.model.shown() == ["bolt"] && a.opened().ws.idle()
+    });
+    // It is open already: its own faces don't offer to open it.
+    let at = over_body(&mut h, "shank");
+    right_click(&mut h, at);
+    assert!(offers(&h, "Hide") && !offers(&h, "Open"));
 }
 
 /// Presses or lets go of the primary button at `pos`.
@@ -9997,4 +10118,193 @@ fn a_slow_frame_leaves_a_line_naming_its_phases() {
         .and_then(|n| n.parse().ok())
         .unwrap_or_else(|| panic!("no viewport figure: {line}"));
     assert!(viewport >= 5, "{line}");
+}
+
+/// The window's colour now over the middle of `frame`'s body `key`.
+fn colour_over(h: &mut Harness<'static, App>, key: &str) -> [u8; 3] {
+    let model = &h.state().opened().ws.model;
+    let picker = ryucad_app::core::pick::Picker::new(model);
+    let (lo, hi) = picker
+        .body_bounds(&("frame".into(), key.into()))
+        .expect("drawn");
+    let at = on_screen(h, [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0));
+    let ppp = h.ctx.pixels_per_point();
+    let img = h.render().unwrap();
+    let c = img.get_pixel((at.x * ppp) as u32, (at.y * ppp) as u32).0;
+    [c[0], c[1], c[2]]
+}
+
+/// Ryucad 61.A: a tile lights any instances, each in its colour, over the
+/// selection, until it takes them back (`Model::lit`).
+#[test]
+fn lit_instances_are_painted_in_their_colour() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    let light = |h: &mut Harness<'static, App>, refs: &[(&str, [f32; 3])]| {
+        let lit = refs.iter().map(|(r, c)| ((*r).to_owned(), *c)).collect();
+        h.state_mut().opened_mut().ws.model.lit = std::sync::Arc::new(lit);
+        h.run_steps(2);
+    };
+    let green = |c: [u8; 3]| c[1] > c[0].saturating_add(40) && c[1] > c[2].saturating_add(40);
+    let red = |c: [u8; 3]| c[0] > c[1].saturating_add(40) && c[0] > c[2].saturating_add(40);
+    let (g, r) = ([0.0, 0.8, 0.0], [0.8, 0.0, 0.0]);
+    let plain = [
+        colour_over(&mut h, "b1/shank"),
+        colour_over(&mut h, "b2/shank"),
+    ];
+    assert!(!green(plain[0]) && !red(plain[0]), "{plain:?}");
+    light(&mut h, &[("frame/b1", g)]);
+    let c = colour_over(&mut h, "b1/shank");
+    assert!(green(c), "b1 lit: {c:?}");
+    assert_eq!(colour_over(&mut h, "b2/shank"), plain[1], "b2 isn't lit");
+    // Each in its own, and over the selection.
+    h.state_mut().opened_mut().ws.select(
+        vec!["frame/b1".into(), "frame/b2".into()],
+        ryucad::live::SelectMode::Replace,
+    );
+    light(&mut h, &[("frame/b1", g), ("frame/b2", r)]);
+    let (a, b) = (
+        colour_over(&mut h, "b1/shank"),
+        colour_over(&mut h, "b2/shank"),
+    );
+    assert!(green(a) && red(b), "{a:?} {b:?}");
+    // Taken back, the selection shows again, then nothing does.
+    light(&mut h, &[]);
+    let c = colour_over(&mut h, "b1/shank");
+    assert!(!green(c) && c != plain[0], "selected: {c:?}");
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .select(Vec::new(), ryucad::live::SelectMode::Replace);
+    h.run_steps(2);
+    assert_eq!(colour_over(&mut h, "b1/shank"), plain[0]);
+}
+
+/// #2428: a selected instance's bodies are found and uploaded once, not
+/// every frame, however the pointer moves; again when the selection
+/// changes.
+#[test]
+fn a_selection_is_found_and_painted_once() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    let select = |h: &mut Harness<'static, App>, refs: &[&str]| {
+        h.state_mut().opened_mut().ws.select(
+            refs.iter().map(|r| (*r).to_owned()).collect(),
+            ryucad::live::SelectMode::Replace,
+        );
+        h.run_steps(3);
+        // The daemon's answers are in, so nothing else moves the model.
+        frames(h, |a| a.opened().ws.idle());
+        h.run_steps(2);
+    };
+    let counts = |h: &Harness<'static, App>| h.state().opened().view.paint_counts();
+    select(&mut h, &["frame/b1", "frame/b2"]);
+    let was = counts(&h);
+    assert!(was.0 > 0 && was.1 > 0, "{was:?}");
+    h.run_steps(20);
+    assert_eq!(counts(&h), was, "at rest");
+    // The camera turning finds nothing again, nor does the pointer.
+    let c = h.state().opened().view.nav.camera.clone();
+    for i in 0..10 {
+        let o = h.state_mut().opened_mut();
+        o.view.nav.camera = ryucad::view::orbit(&c, c.target, 0.02 * f64::from(i), 0.0);
+        h.step();
+    }
+    assert_eq!(counts(&h).0, was.0, "turning");
+    let rect = h.state().opened().view.rect;
+    for i in 0..10 {
+        h.hover_at(rect.center() + egui::vec2(20.0 * i as f32 - 100.0, 0.0));
+        h.step();
+    }
+    assert_eq!(counts(&h).0, was.0, "the pointer moving");
+    // A tile's list handed back is as still.
+    let lit = std::sync::Arc::new(vec![("frame/b1".to_owned(), [0.0, 0.8, 0.0])]);
+    h.state_mut().opened_mut().ws.model.lit = lit.clone();
+    h.run_steps(2);
+    let was = counts(&h);
+    for _ in 0..10 {
+        h.state_mut().opened_mut().ws.model.lit = lit.clone();
+        h.step();
+    }
+    assert_eq!(counts(&h), was, "the same list again");
+    h.state_mut().opened_mut().ws.model.lit = Default::default();
+    select(&mut h, &["frame/b1"]);
+    assert!(counts(&h).0 > was.0, "another selection");
+}
+
+/// The last paint wins, whole instance or face.
+#[test]
+fn the_last_paint_wins_whole_or_face() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    // The face of b1 in the middle of its picture.
+    let face = {
+        let o = h.state().opened();
+        let mesh = o.ws.model.meshes[&("frame".to_owned(), "b1/shank".to_owned())]
+            .mesh
+            .as_ref()
+            .unwrap();
+        let picker = ryucad_app::core::pick::Picker::new(&o.ws.model);
+        let (lo, hi) = picker
+            .body_bounds(&("frame".into(), "b1/shank".into()))
+            .unwrap();
+        let mid = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+        let rect = o.view.rect;
+        let aspect = f64::from(rect.width() / rect.height());
+        let pr = ryucad_app::core::nav::Projector::new(&o.view.nav.camera, aspect, mid, 0.05);
+        let at = on_screen(&h, mid) - rect.min;
+        let hit = picker
+            .pick(
+                &pr,
+                [f64::from(rect.width()), f64::from(rect.height())],
+                [f64::from(at.x), f64::from(at.y)],
+            )
+            .expect("b1 is there");
+        let name = hit.entity.rsplit('/').next().unwrap().to_owned();
+        assert!(
+            (mesh.faces.iter()).any(|f| ryucad::mesh::name_hex(&f.name) == name),
+            "a face: {}",
+            hit.entity
+        );
+        hit.entity.clone()
+    };
+    let paint = |h: &mut Harness<'static, App>, refs: &[(&str, [f32; 3])]| {
+        let lit = refs.iter().map(|(r, c)| ((*r).to_owned(), *c)).collect();
+        h.state_mut().opened_mut().ws.model.lit = std::sync::Arc::new(lit);
+        h.run_steps(2);
+        colour_over(h, "b1/shank")
+    };
+    let green = |c: [u8; 3]| c[1] > c[0].saturating_add(40) && c[1] > c[2].saturating_add(40);
+    let red = |c: [u8; 3]| c[0] > c[1].saturating_add(40) && c[0] > c[2].saturating_add(40);
+    let (g, r) = ([0.0, 0.8, 0.0], [0.8, 0.0, 0.0]);
+    let c = paint(&mut h, &[(&face, g)]);
+    assert!(green(c), "the face alone: {c:?}");
+    let c = paint(&mut h, &[(&face, g), ("frame/b1", r)]);
+    assert!(red(c), "then the whole bolt: {c:?}");
+    let c = paint(&mut h, &[("frame/b1", r), (&face, g)]);
+    assert!(green(c), "the bolt, then the face: {c:?}");
+    let c = paint(&mut h, &[("frame/b1", r), ("frame/b1", g)]);
+    assert!(green(c), "the bolt twice: {c:?}");
+    // A selected face under a lit bolt, and over a chosen feature's.
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .select(vec![face.clone()], ryucad::live::SelectMode::Replace);
+    let c = paint(&mut h, &[("frame/b1", r)]);
+    assert!(red(c), "lit over the selection: {c:?}");
 }

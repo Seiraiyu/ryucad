@@ -2003,11 +2003,51 @@ fn mask_hit(
     {
         return None;
     }
-    let v = measure::closer(body, obody, rule);
+    let mut v = measure::closer(body, obody, rule);
     if v == Verdict::No {
         return None;
     }
-    let d = measure::distance(body, obody);
+    let mut d = measure::distance(body, obody);
+    // Copper joined to the opening's own is one conductor with it: solder
+    // across the gap joins nothing new (#2339). Another island of the net
+    // is judged, by its own pieces where an item is on both; so is another
+    // net shorted to the opening's. A via, or a plated hole's pad under
+    // mask, is judged on its own island too: solder reaching it wicks into
+    // its hole, off the joint.
+    let drilled = match k {
+        Key::Via(..) => true,
+        Key::Pad { occ, pad, .. } => c.built.layout.holes.contains_key(&Key::PadDrill {
+            occ: occ.clone(),
+            pad: pad.clone(),
+        }),
+        _ => false,
+    };
+    let hole = drilled || matches!(o.key, Key::Via(..));
+    if !hole && (o.net.is_none() || net.is_none() || o.net == net) {
+        let own = islands_of(c, o.key);
+        let on_own = |i: u32| {
+            c.copper
+                .island_of(&Node::Piece(k.clone(), i))
+                .is_some_and(|id| own.contains(&id))
+        };
+        let n = c.copper.pieces(k);
+        let shared = (0..n).filter(|&i| on_own(i)).count() as u32;
+        if n > 0 && shared == n {
+            return None;
+        }
+        if shared > 0 {
+            let near = c
+                .copper
+                .piece_bodies(k)
+                .into_iter()
+                .filter(|(i, _)| !on_own(*i))
+                .map(|(_, b)| (measure::closer(&b, obody, rule), b))
+                .filter(|(v, _)| *v != Verdict::No)
+                .min_by_key(|(_, b)| measure::distance(b, obody).map(|d| d.nm))?;
+            v = near.0;
+            d = measure::distance(&near.1, obody);
+        }
+    }
     let what = match k {
         Key::Track(id) => format!("track {id}"),
         Key::Via(id, _) => format!("via {id}"),
@@ -2280,8 +2320,14 @@ fn mask_clearance_dirty(
 /// Copper under the mask closer than the preset's mask rule to an
 /// opening on its side (ryueda 16.B, #1567): tracks, tented vias, pours,
 /// copper graphics and pads without an opening there, against pads' and
-/// untented vias' openings, of either net. An item touching the
-/// opening's owner's copper is its own connection and isn't judged.
+/// untented vias' openings, of another net or of another island of the
+/// same one. Copper on the opening's own island isn't judged, whether it
+/// touches the pad or comes back past it (#2339, a departure from design
+/// 1360's "both nets"): solder across that gap joins one conductor to
+/// itself. A via, or a plated hole's pad with no opening of its own (a
+/// thermal hole), is, unless it touches the pad: solder wicks into its
+/// hole, and [`same_net`] may ask no more than the opening's own margin
+/// (a preset with no mask bridge).
 pub fn mask_clearance(
     c: &Connectivity,
     s: &BoardShapes,
@@ -3073,6 +3119,9 @@ impl Clusters {
 /// and holes of one cluster aren't judged again as pairs, so thousands of
 /// overlapping holes make one finding, never a list of their million
 /// pairs. Two that overlap alone are the pair's finding, as before.
+/// Only holes whose spans share a copper layer are judged together
+/// (#2392): one blind via's drill never reaches another's stacked on it
+/// from the far side.
 pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope) -> Vec<Finding> {
     let wide = preset.hole_spacing_nm.max(preset.via_hole_spacing_nm);
     let is_via = |h: &super::shapes::HoleInfo| matches!(h.of, super::shapes::HoleOf::Via(_));
@@ -3087,6 +3136,10 @@ pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope)
             .collect(),
         opts,
     );
+    let meet = |i: usize, j: usize| {
+        let (a, b) = (s.holes[i].span, s.holes[j].span);
+        a.0 <= b.1 && b.0 <= a.1
+    };
     let pair = |a: &super::shapes::HoleInfo,
                 b: &super::shapes::HoleInfo,
                 rule: Nm,
@@ -3114,7 +3167,10 @@ pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope)
                 let ba = s.holes[i].shape.body();
                 for near in index.near(&i, 1) {
                     let j = near.key;
-                    if j > i && measure::closer(&ba, &s.holes[j].shape.body(), 1) == Verdict::Yes {
+                    if j > i
+                        && meet(i, j)
+                        && measure::closer(&ba, &s.holes[j].shape.body(), 1) == Verdict::Yes
+                    {
                         sets.union(i, j);
                     }
                 }
@@ -3133,7 +3189,7 @@ pub fn hole_spacing(s: &BoardShapes, board: &str, preset: &Preset, scope: Scope)
             index
                 .near(&i, wide)
                 .into_iter()
-                .filter(|near| near.key > i && root[near.key] != root[i])
+                .filter(|near| near.key > i && root[near.key] != root[i] && meet(i, near.key))
                 .filter_map(|near| {
                     let b = &s.holes[near.key];
                     if !scope.reference(&a.owner) && !scope.reference(&b.owner) {
@@ -8025,7 +8081,7 @@ fn check_by(
     };
     let ctxs = crate::profile::stage("check.ctx");
     let (netlist, occs) = occ::occurrences(p, &file.design)?;
-    let stackup = super::stackup::of(&p.presets, file);
+    let stackup = super::stackup::on(&p.presets, b, file);
     // The preset and rules of the last check while `live::rules_key`
     // held, which hashes all they are made of (ryueda 21.C).
     let (preset, mut rules, read) = match held {
@@ -8464,7 +8520,7 @@ pub fn via_in_pad_of(p: &Project, b: &BoardFiles, shapes: &BoardShapes) -> Resul
     let file = b.board.item.as_ref().map_err(Clone::clone)?;
     let conn = connect::connect(b.id.as_str(), shapes);
     let (netlist, occs) = occ::occurrences(p, &file.design)?;
-    let stackup = super::stackup::of(&p.presets, file);
+    let stackup = super::stackup::on(&p.presets, b, file);
     let (_, rules) = rules_of(p, b, &netlist, &occs, &stackup)?;
     let mut out = via_in_pad(&conn, shapes, &rules, Scope::All);
     sort(&mut out);
@@ -8488,7 +8544,7 @@ pub(crate) fn crowding(
 ) -> Result<BTreeSet<crate::id::Id>> {
     let file = b.board.item.as_ref().map_err(Clone::clone)?;
     let (netlist, occs) = occ::occurrences(p, &file.design)?;
-    let stackup = super::stackup::of(&p.presets, file);
+    let stackup = super::stackup::on(&p.presets, b, file);
     let (preset, rules) = rules_of(p, b, &netlist, &occs, &stackup)?;
     let mut d = Dirty::default();
     let mut of: BTreeMap<String, &crate::id::Id> = BTreeMap::new();
@@ -9101,6 +9157,142 @@ mod tests {
             ],
             "{f:#?}"
         );
+    }
+
+    /// #2339: copper on the opening's own island is one conductor with its
+    /// pad, so solder across the gap joins nothing new: a track leaving the
+    /// pad and coming back 50 µm past its opening isn't judged. The same
+    /// copper cut off the pad is another island of the net, and is.
+    #[test]
+    fn mask_clearance_judges_another_island_of_the_net_and_not_the_openings_own() {
+        let x = 3 * MM + 300 * UM + 50 * UM + 100 * UM;
+        let found = |joined: bool| {
+            let mut s = board(20 * MM, 10 * MM);
+            s.smd(
+                "c1",
+                "1",
+                (3 * MM, 5 * MM),
+                (600 * UM, 600 * UM),
+                Some("gnd"),
+            )
+            .track(
+                "back",
+                "gnd",
+                CopperLayer::Top,
+                200 * UM,
+                &[(x, 8 * MM), (x, 3 * MM)],
+            );
+            if joined {
+                s.track(
+                    "out",
+                    "gnd",
+                    CopperLayer::Top,
+                    200 * UM,
+                    &[(3 * MM, 5 * MM), (3 * MM, 8 * MM), (x, 8 * MM)],
+                );
+            }
+            let c = connect::connect("b", &s);
+            // An edit of the pad says what the whole check does.
+            let d = dirty_named(&c, &["b:c1/1"]);
+            let whole = mask_clearance(&c, &s, &preset::JLC_2L, Scope::All);
+            let edit = mask_clearance(&c, &s, &preset::JLC_2L, Scope::Dirty(&d));
+            assert_eq!(whole, edit);
+            whole
+        };
+        assert!(found(true).is_empty(), "{:#?}", found(true));
+        let f = found(false);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].refs, ["b:c1/1", "b:track/back"]);
+        assert_eq!(f[0].details["distance_nm"], 50_000);
+    }
+
+    /// #2339: a via joined to its SMD pad and not touching it is judged,
+    /// since solder wicks into its hole: 60 µm off, where the same-net rule
+    /// says so too, and at 0 µm from the opening on a preset with no mask
+    /// bridge (an Altium import's may have none), where nothing else does.
+    #[test]
+    fn a_via_joined_to_its_pad_and_by_its_opening_is_always_an_error() {
+        let found = |margin: i64, gap: i64, preset: &preset::Preset| {
+            let at = (3 * MM + 300 * UM + gap + 300 * UM, 5 * MM);
+            let mut s = board(20 * MM, 10 * MM);
+            s.smd(
+                "c1",
+                "1",
+                (3 * MM, 5 * MM),
+                (600 * UM, 600 * UM),
+                Some("gnd"),
+            )
+            .via("near", "gnd", at, 300 * UM, 600 * UM)
+            .track(
+                "leg",
+                "gnd",
+                CopperLayer::Top,
+                200 * UM,
+                &[(3 * MM, 5 * MM), at],
+            );
+            s.pads[0].mask[0] = Some(std::sync::Arc::new(crate::board::testing::rect(
+                ryu_board::geom::Point::new(3 * MM, 5 * MM),
+                600 * UM + 2 * margin,
+                600 * UM + 2 * margin,
+            )));
+            let c = connect::connect("b", &s);
+            let mask = mask_clearance(&c, &s, preset, Scope::All);
+            let near = same_net(&c, &Rules::plain(preset), Scope::All);
+            (mask, near)
+        };
+        let (mask, near) = found(0, 60 * UM, &preset::JLC_2L);
+        assert_eq!(codes(&mask), [Code::DrcMaskClearance], "{mask:#?}");
+        assert_eq!(codes(&near), [Code::DrcSameNetSpacing], "{near:#?}");
+        assert!(mask[0].is_error() && near[0].is_error());
+        assert_eq!(near[0].details["distance_nm"], 60_000);
+
+        let bare = preset::Preset {
+            mask_bridge_nm: 0,
+            ..preset::JLC_2L
+        };
+        let (mask, near) = found(50 * UM, 50 * UM, &bare);
+        assert!(near.is_empty(), "{near:#?}");
+        assert_eq!(codes(&mask), [Code::DrcMaskClearance], "{mask:#?}");
+        assert!(mask[0].is_error());
+        assert_eq!(mask[0].refs, ["b:c1/1", "b:via/near"]);
+        assert_eq!(mask[0].details["distance_nm"], 0);
+    }
+
+    /// #2339: a plated hole's pad under mask (a thermal hole a footprint
+    /// draws as a pad) is judged as a via is, beside the opening of a pad
+    /// it is joined to: 57 of them on two pinned Altium boards.
+    #[test]
+    fn a_covered_plated_hole_by_the_opening_it_is_joined_to_is_an_error() {
+        let found = |tented: bool| {
+            let mut s = board(20 * MM, 10 * MM);
+            let at = (3 * MM + 300 * UM + 60 * UM + 400 * UM, 5 * MM);
+            s.smd(
+                "c1",
+                "1",
+                (3 * MM, 5 * MM),
+                (600 * UM, 600 * UM),
+                Some("gnd"),
+            )
+            .through("c1", "1@p2", at, 800 * UM, 400 * UM, Some("gnd"))
+            .track(
+                "leg",
+                "gnd",
+                CopperLayer::Top,
+                200 * UM,
+                &[(3 * MM, 5 * MM), at],
+            );
+            if tented {
+                s.pads[1].mask = [None, None];
+            }
+            let c = connect::connect("b", &s);
+            mask_clearance(&c, &s, &preset::JLC_2L, Scope::All)
+        };
+        let f = found(true);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].refs, ["b:c1/1", "b:c1/1@p2"]);
+        assert_eq!(f[0].details["distance_nm"], 60_000);
+        // With its own opening it is soldered itself: the sliver rule's.
+        assert!(found(false).is_empty());
     }
 
     /// ryueda 25.B: a track 50 µm off a plated hole's opening is judged,
@@ -12390,6 +12582,44 @@ mod tests {
         let f = vias(300 * UM + P.via_hole_spacing_nm - 1);
         assert_eq!(codes(&f), [Code::DrcHoleSpacing]);
         assert_eq!(f[0].details["rule_nm"], json!(P.via_hole_spacing_nm));
+    }
+
+    /// #2392: holes are judged together only where their spans share a
+    /// copper layer.
+    #[test]
+    fn hole_spacing_is_judged_where_spans_share_a_layer() {
+        // Vias' drills `sep` apart in a row, each with its span.
+        let of = |sep: i64, spans: &[(usize, usize)]| {
+            let mut s = board(20 * MM, 10 * MM);
+            for (k, _) in spans.iter().enumerate() {
+                let x = 5 * MM + sep * k as i64;
+                s.via(&format!("v{k}"), "a", (x, 5 * MM), 300 * UM, 600 * UM);
+            }
+            for (h, span) in s.holes.iter_mut().zip(spans) {
+                h.span = *span;
+            }
+            hole_spacing(&s, "b", P, super::Scope::All)
+        };
+        let near = 300 * UM + P.via_hole_spacing_nm - 1;
+        for sep in [0, near] {
+            // Stacked from either side, no layer shared.
+            assert!(of(sep, &[(0, 1), (2, 3)]).is_empty(), "{sep}");
+            assert!(of(sep, &[(2, 3), (0, 1)]).is_empty(), "{sep}");
+            // Meeting on one layer, one inside the other, and the same.
+            for spans in [
+                [(0, 1), (1, 3)],
+                [(1, 2), (2, 3)],
+                [(1, 2), (0, 3)],
+                [(0, 3), (0, 3)],
+            ] {
+                let f = of(sep, &spans);
+                assert_eq!(codes(&f), [Code::DrcHoleSpacing], "{sep} {spans:?}");
+            }
+        }
+        // A through hole over two that share no layer joins all three.
+        let f = of(0, &[(0, 1), (2, 3), (0, 3)]);
+        assert_eq!(codes(&f), [Code::DrcHoleSpacing]);
+        assert_eq!(f[0].details["overlapping"], json!(3));
     }
 
     #[test]

@@ -24,7 +24,7 @@ board.rp2040.in1.svg 0e45cdb4828e3ea0a9f1df792f920827
 board.rp2040.islands 4679d2a490e1b6589a055ef954c7e2be
 board.rp2040.layout 849a1f131223835ac559c12655c1649c
 board.rp2040.length b3778d701a9c45489d9ee8f4a9c4c278
-board.rp2040.pairs 0ea29a56b48b2e13fdb22b88d9c4e280
+board.rp2040.pairs fea8fdce3e33f2038e8f90f7efd3eee2
 board.rp2040.pours ccf3eff5e2b0d56f31b56daf29bf1855
 board.rp2040.rules 3546ff922d4b9b7e167f619b44cd9a15
 board.rp2040.show c8dabbace55d70ae0d23d9eea1f59a32

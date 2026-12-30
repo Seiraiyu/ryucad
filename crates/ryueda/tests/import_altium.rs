@@ -304,10 +304,11 @@ fn the_owners_altium_projects_import() {
     let c = ryueda(&root, &["import", "check", name]);
     assert_eq!(c["result"]["ok"], true, "{c}");
     // ryueda 16.B (the coxswain's ruling, Task 25): the board's own silk
-    // and mask faults, which the source carried, are `check`'s only
-    // errors. One designator sits on a pad (FD4's on its fiducial, as
-    // Altium's own ODB++ export of the board draws it), and a track runs
-    // 82 µm from its own net's R1/2 opening. Named by code and count, so
+    // fault, which the source carried, is `check`'s only error: one
+    // designator sits on a pad (FD4's on its fiducial, as Altium's own
+    // ODB++ export of the board draws it). A track 82 µm from R1/2's
+    // opening is on that pad's own island, no fault since #2339. Named by
+    // code and count, so
     // a new finding breaks this. (Until ryueda 23.B, #1685, every
     // designator was centred on its box's corner, and twelve sat on pads.)
     let k = ryueda(&root, &["check"]);
@@ -324,15 +325,7 @@ fn the_owners_altium_projects_import() {
             .entry(f["code"].as_str().unwrap().to_owned())
             .or_default() += 1;
     }
-    assert_eq!(
-        errors,
-        [
-            ("drc_mask_clearance".to_owned(), 1),
-            ("silk_over_pad".to_owned(), 1)
-        ]
-        .into(),
-        "{k}"
-    );
+    assert_eq!(errors, [("silk_over_pad".to_owned(), 1)].into(), "{k}");
     let over: Vec<&serde_json::Value> = boards
         .iter()
         .flat_map(|b| b["findings"].as_array().unwrap())
