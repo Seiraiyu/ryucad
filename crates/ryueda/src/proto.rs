@@ -1975,6 +1975,10 @@ pub enum Request {
         /// text reads mirrored (#1814).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mirror: Option<bool>,
+        /// The edge the lines of a text of several align to, as it reads:
+        /// `left` or `right`; absent, each is centred (#2191).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        justify: Option<crate::footprint::Justify>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

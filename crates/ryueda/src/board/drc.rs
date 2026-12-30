@@ -1003,13 +1003,13 @@ fn copper_at(c: &Connectivity, items: &[Key], pour_first: bool) -> Option<ryu_bo
 /// view's claims, never a map of every island.
 type IslandMemo = HashMap<IslandId<Key>, Option<std::rc::Rc<BTreeSet<String>>>>;
 
-struct IslandNets<'a> {
+pub(crate) struct IslandNets<'a> {
     c: &'a Connectivity,
     memo: std::cell::RefCell<IslandMemo>,
 }
 
 impl<'a> IslandNets<'a> {
-    fn new(c: &'a Connectivity) -> IslandNets<'a> {
+    pub(crate) fn new(c: &'a Connectivity) -> IslandNets<'a> {
         IslandNets {
             c,
             memo: Default::default(),
@@ -1036,6 +1036,15 @@ impl<'a> IslandNets<'a> {
         });
         self.memo.borrow_mut().insert(id.clone(), n.clone());
         n
+    }
+
+    /// The nets of the islands an item's pieces are on.
+    pub(crate) fn on(&self, k: &Key) -> BTreeSet<String> {
+        (0..self.c.copper.pieces(k))
+            .filter_map(|i| self.c.copper.island_of(&Node::Piece(k.clone(), i)))
+            .filter_map(|id| self.get(&id))
+            .flat_map(|n| n.iter().cloned().collect::<Vec<_>>())
+            .collect()
     }
 }
 
@@ -8466,6 +8475,63 @@ pub fn via_in_pad_of(p: &Project, b: &BoardFiles, shapes: &BoardShapes) -> Resul
     Ok(out)
 }
 
+/// Which of `drawings`, on copper, would touch another object's copper
+/// here or break a clearance, a mask opening's or the edge's (ryueda 27.C:
+/// an import's texts drawn otherwise than the source's), without running
+/// any other rule. A pour keeps its own clearance from a drawing.
+pub(crate) fn crowding(
+    p: &Project,
+    b: &BoardFiles,
+    s: &BoardShapes,
+    c: &Connectivity,
+    drawings: &BTreeSet<&crate::id::Id>,
+) -> Result<BTreeSet<crate::id::Id>> {
+    let file = b.board.item.as_ref().map_err(Clone::clone)?;
+    let (netlist, occs) = occ::occurrences(p, &file.design)?;
+    let stackup = super::stackup::on(&p.presets, b, file);
+    let (preset, rules) = rules_of(p, b, &netlist, &occs, &stackup)?;
+    let mut d = Dirty::default();
+    let mut of: BTreeMap<String, &crate::id::Id> = BTreeMap::new();
+    let mut out = BTreeSet::new();
+    let nets = IslandNets::new(c);
+    let bodies = c.copper.bodies();
+    for (k, it) in c.copper.items() {
+        let Key::Drawing { id, .. } = k else { continue };
+        let Some(id) = drawings.iter().copied().find(|x| x.as_str() == id) else {
+            continue;
+        };
+        let touching = bodies.body(k).is_some_and(|body| {
+            bodies.near_body(it.layer, body, 1).into_iter().any(|h| {
+                !matches!(h.key, Key::Pour { .. } | Key::Drawing { .. })
+                    && bodies
+                        .body(&h.key)
+                        .is_some_and(|x| measure::touches(x, body) != Verdict::No)
+            })
+        });
+        if touching || !nets.on(k).is_empty() {
+            out.insert(id.clone());
+        }
+        let r = c.built.reference(k);
+        d.keys.insert(k.clone());
+        d.objs.insert(super::shapes::Obj::Drawing(id.clone()));
+        d.refs.insert(r.clone());
+        of.insert(r, id);
+    }
+    let scope = Scope::Dirty(&d);
+    for f in clearance(c, &rules, scope)
+        .into_iter()
+        .chain(edges(c, s, &rules, scope))
+        .chain(mask_clearance(c, s, &preset, scope))
+    {
+        out.extend(
+            f.refs
+                .iter()
+                .filter_map(|r| of.get(r).map(|x| (*x).clone())),
+        );
+    }
+    Ok(out)
+}
+
 /// [`via_in_pad_of`] from a check of the same shapes, which holds their
 /// connectivity and rules already (ryueda 23.E: an import update's
 /// carried check), with `file`'s severities and waivers: the check's
@@ -12089,6 +12155,48 @@ mod tests {
         let f = edges(&connect::connect("b", &s), &s, &Rules::plain(P), Scope::All);
         assert_eq!(codes(&f), [Code::DrcEdgeClearance], "{f:?}");
         assert_eq!(f[0].refs, ["b:drawing/d1"]);
+    }
+
+    /// ryueda 27.C (#2118): a drawing holds no net, but it is on the net
+    /// it touches: beside a via of that net its hole says nothing, and
+    /// beside another net's it does.
+    #[test]
+    fn a_copper_drawing_beside_a_via_of_its_own_net_is_clear_of_its_hole() {
+        let run = |net: &str| {
+            let mut s = board(20 * MM, 10 * MM);
+            // A track from a pad round to the via, and a drawing on the
+            // track 150 um from the via's hole.
+            s.smd("r1", "1", (2 * MM, 5 * MM), (600 * UM, 600 * UM), Some("a"))
+                .smd(
+                    "r2",
+                    "1",
+                    (12 * MM, 5 * MM),
+                    (600 * UM, 600 * UM),
+                    Some("b"),
+                )
+                .copper_drawing("d1", 0, (3 * MM, 5 * MM), (1600 * UM, 200 * UM));
+            let end = if net == "a" { 2 * MM } else { 12 * MM };
+            s.via("v1", net, (4_050 * UM, 5 * MM), 200 * UM, 300 * UM)
+                .track(
+                    "t1",
+                    net,
+                    CopperLayer::Top,
+                    100 * UM,
+                    &[
+                        (4_050 * UM, 5 * MM),
+                        (4_050 * UM, 8 * MM),
+                        (end, 8 * MM),
+                        (end, 5 * MM),
+                    ],
+                );
+            let c = connect::connect("b", &s);
+            hole_clearance(&c, &s, &Rules::plain(P), Scope::All)
+                .into_iter()
+                .filter(|f| f.refs.contains(&"b:drawing/d1".to_owned()))
+                .count()
+        };
+        assert_eq!(run("a"), 0);
+        assert_eq!(run("b"), 1);
     }
 
     /// Q2527: a drawing touching one net joins it with nothing said; one

@@ -92,6 +92,7 @@ pub fn font(name: &str, text: &str) -> Result<(Font, usize), Bad> {
         height: need(h, "YSIZE")?,
         offset: need(offset, "OFFSET")?,
         chars,
+        inked: None,
     };
     Ok((font, negative))
 }

@@ -1414,3 +1414,10 @@ Design 1791, plan 1816. #1853, #2124, #2192.
 - **Not moved by it:** `controlled::reference_layers`, the split check's and board lint's layers, which stay the ones beside.
 - **Imports.** An IPC-2581 `PLANE` layer takes the role `plane`, or `mixed` when it carries tracks. KiCad's and Altium's planes are pours, which say it themselves.
 - **Checked against** a field solution (Laplace's equation by finite differences): 47.2 Ω for the stripline above, 74.0 for the microstrip (bare); the closed forms give 48.5 and 74.6, within the 3 % they state. An inner line with a plane on one side only has no model here: it is judged as if the layer on the other side were one.
+
+## Text lengths and alignment (decided in ryueda 27.C)
+
+- **The built-in font advances by ink** (#2190): a glyph starts at its ink's left edge and advances by its ink's width, at least 2 units, plus a gap of 3; a space is 6 (`ryu-board`'s `Font.inked`). A font without `inked`, as ODB++'s are, is drawn as before, so ryudfm's results don't move.
+- **One function places characters**: `ryu_board::shape::char_places`. `text_shape`, `centred`, overbars, `drawn_width` and `drawn_size` all read it, so a text's length and its ink can't disagree.
+- **What it changes.** Text on every board is narrower, so an unchanged design's silk, and copper texts, differ in its fabrication files. A released revision stays valid; `release check --results` may give `release_result_changed`. `old_releases.rs` holds a 0.4.0 bundle to that: only the files that draw text differ.
+- **`justify`** (`left` or `right`, #2191) aligns the lines of a drawing's text to an edge of its block, as the text reads, so a mirrored text needs no case of its own. `at` stays the block's centre; only shorter lines move (`text::aligned`). Absent, each line is centred. A drawing with it is format 3 and every other keeps its bytes; 0.4.0 refuses one as too new. `board text add --justify` and `--ops` set it, `null` clears it. Asking it of one line is `invalid_param`, and an edit down to one line takes it off. A footprint's text, or a custom pad's, is refused with it.

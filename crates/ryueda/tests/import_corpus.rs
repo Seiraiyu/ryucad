@@ -3362,6 +3362,18 @@ fn the_gate_rounds_replay() {
         for args in &script {
             let args: Vec<String> = args.iter().map(|a| a.replace("{source}", src)).collect();
             let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            // The KiCad round waived the source's silk over pads. Text as
+            // wide as KiCad's own (ryueda 27.C) lies over none, so the
+            // command, kept as the round gave it, has nothing to waive.
+            if name == "gate-kicad" && args.starts_with(&["board", "waive"]) {
+                let (code, e) = ryueda(&root, &args);
+                assert_eq!(
+                    (code, &e["error"]["code"]),
+                    (1, &serde_json::json!("finding_not_found")),
+                    "{name}: {e}"
+                );
+                continue;
+            }
             ok(&root, &args);
         }
         let imports = ok(&root, &["import", "list"]);
@@ -3621,6 +3633,27 @@ fn pinned_gbpp_text_sits_where_altium_draws_it() {
                     .collect::<Vec<_>>()
                     .join(", ")
             );
+            // The same with ryueda's string fitted to Altium's first, since
+            // the two fonts' widths differ: the best over one range of
+            // scales and shifts along the string, for each way it can read.
+            let fitted = |mirrored: bool| -> f64 {
+                let turn = deg.to_radians();
+                let dir = [ryu_math::cos(turn), ryu_math::sin(turn)];
+                let mut best = f64::MIN;
+                for scale in 0..=10 {
+                    let wide = half[0] * (0.8 + 0.04 * f64::from(scale));
+                    for shift in -8..=8 {
+                        let by = 0.05 * f64::from(shift);
+                        let mid = [at[0] + by * dir[0], at[1] + by * dir[1]];
+                        let rr = strokes::raster(&r, mid, deg, [wide, half[1]], cols, rows);
+                        let rr = strokes::flipped(&rr, cols, rows, mirrored, false);
+                        best = best.max(strokes::correlation(&ra, &rr));
+                    }
+                }
+                best
+            };
+            let (as_drawn, turned) = (fitted(false), fitted(true));
+            println!("  fitted: as drawn {as_drawn:.2}, mirrored along {turned:.2}");
             assert!(
                 across < 0.1,
                 "{layer} {text}: {across:.3} mm across from Altium's"
@@ -3629,17 +3662,20 @@ fn pinned_gbpp_text_sits_where_altium_draws_it() {
                 along < 0.35,
                 "{layer} {text}: {along:.3} mm along from Altium's"
             );
-            // #1814: the glyphs run Altium's way, held only where the
-            // profiles say so clearly: a margin of 0.1 between the two
-            // correlations (the bottom four measured 0.14 to 0.47 at
-            // ad06ebace). The top two are left out: SYS's profile is
-            // as like itself reversed (0.23 and 0.23), and CHG5V's
-            // correlates with neither (-0.18 and -0.10), so a font
-            // change could flip either without anything being wrong.
+            // #1814: the glyphs run Altium's way. Every string fits as drawn
+            // better than turned (0.09 to 0.33 at ryueda 27.C), the top two
+            // included, whose profiles couldn't tell. The bottom four also
+            // clear 0.1 by the fit or by the profile: narrower text (27.C)
+            // took VBAT+'s profile to 0.05, where its fit has 0.33.
+            assert!(
+                as_drawn - turned >= 0.05,
+                "{layer} {text}: fitted as drawn {as_drawn:.2}, turned {turned:.2}"
+            );
             if layer == "silk.bottom" && ORDERED.contains(&text) {
                 assert!(
-                    same - other >= 0.1,
-                    "{layer} {text}: glyphs same way {same:.2}, reversed {other:.2}"
+                    (same - other).max(as_drawn - turned) >= 0.1,
+                    "{layer} {text}: glyphs same way {same:.2}, reversed {other:.2}; \
+                     fitted as drawn {as_drawn:.2}, turned {turned:.2}"
                 );
                 ordered += 1;
             }
