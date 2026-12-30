@@ -445,6 +445,26 @@ fn direction(d: UnitVector3) -> Value {
     json!([d.x, d.y, d.z])
 }
 
+/// Warns `mass_uncertain` when the volume or the area `v` answers for
+/// `of` may be off by as much as it is (#2424).
+fn doubt(v: &mut Value, of: &str, field: bool) {
+    let unsure: Vec<&str> = [("volume", Kind::Volume), ("area", Kind::Area)]
+        .into_iter()
+        .filter(|(name, kind)| {
+            let q = &v[*name];
+            q.is_object()
+                && crate::mass::meaningless(Measured::Bounded {
+                    value: q[kind.key()].as_f64().unwrap_or(f64::NAN),
+                    bound: q[format!("bound_{}", kind.key())].as_f64().unwrap_or(0.0),
+                })
+        })
+        .map(|(name, _)| name)
+        .collect();
+    if !unsure.is_empty() {
+        v["warnings"] = json!([crate::mass::uncertain(of, &unsure, field)]);
+    }
+}
+
 /// An entity's properties, placed by `pose`.
 fn properties(l: &Located, unit: Unit) -> Result<Value> {
     let body = &l.built.body;
@@ -1104,6 +1124,7 @@ pub fn run(
             v["commit"] = json!(c);
         }
         v["unit"] = json!(unit.as_str());
+        doubt(&mut v, r, true);
         if let Some(p) = args.precision {
             restyle(&mut v, unit, p as usize);
         }
@@ -1498,6 +1519,7 @@ fn legacy(s: &mut Session, entities: &[String], unit: Unit, preview: bool) -> Re
             v["entity"] = json!(refs[0]);
             v["kind"] = json!(kind);
             v["solids"] = json!(one.len());
+            doubt(&mut v, refs[0], false);
             v
         }
         [a, b] => {
