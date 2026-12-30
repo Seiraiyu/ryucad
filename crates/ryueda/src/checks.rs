@@ -104,7 +104,7 @@ fn lint(session: &mut Session, id: &crate::id::Id) -> Value {
     let Ok(c) = session.board_check(id) else {
         return Value::Null;
     };
-    let prefs = crate::board::lint::prefs(&session.project().boards[id]);
+    let prefs = crate::board::lint::prefs(session.project(), &session.project().boards[id]);
     let now = crate::board::lint::Sums::of(&c, &prefs);
     // A board only documents were written under lints as it did.
     now.since(Some(session.dry_lint(id).unwrap_or(&now)), session.brief)

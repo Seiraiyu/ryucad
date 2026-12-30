@@ -684,7 +684,7 @@ pub fn reply(
     let _s = crate::profile::stage("scene.assemble");
     let tokens = session.board_scene_tokens(board);
     let a = assemble(board, &check, &owners, ask, revision, tokens);
-    let prefs = super::lint::prefs(&session.project().boards[board]);
+    let prefs = super::lint::prefs(session.project(), &session.project().boards[board]);
     Ok(with_lint(a, &check, &prefs))
 }
 
@@ -693,7 +693,7 @@ pub fn reply(
 pub(crate) fn with_lint(
     mut a: ryu_session::rpc::Answer,
     c: &super::drc::BoardCheck,
-    prefs: &super::lint::Prefs,
+    prefs: &super::lint::Lints,
 ) -> ryu_session::rpc::Answer {
     let _s = crate::profile::stage("scene.lint");
     let sums = super::lint::Sums::of(c, prefs);
@@ -1014,7 +1014,7 @@ pub fn reply_compare(
     let revision = session.project().boards[board].revision.clone();
     let tokens = session.board_scene_tokens(board);
     let a = assemble_compared(board, &c, &owners, ask, revision, tokens, Some(&against));
-    let prefs = super::lint::prefs(&session.project().boards[board]);
+    let prefs = super::lint::prefs(session.project(), &session.project().boards[board]);
     Ok(with_lint(a, &c, &prefs))
 }
 

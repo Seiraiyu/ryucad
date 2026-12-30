@@ -2224,7 +2224,7 @@ fn via_style_faults(r: &RulesFile, copper: usize) -> Vec<Fault> {
 /// The faults of one query at `at` (ryueda 16.A): its own, and names
 /// the rules or the board lack (a part class, via style, net class or
 /// layer).
-fn query_faults(
+pub(super) fn query_faults(
     q: &crate::query::Query,
     at: &str,
     r: &RulesFile,
@@ -2558,6 +2558,14 @@ pub struct Rules {
     /// 16.F's topology): set by each check from the netlist, and only
     /// when some level sets a topology.
     pub roles: std::sync::Arc<super::topology::Roles>,
+    /// Whether board lint's scopes ask `in_pour`, and `via_style` (ryueda
+    /// 16.I): set by each check, beside what the rules' own ask.
+    pub lint_asks: (bool, bool),
+    /// Board lint's mandatory rules, each with the layer that says so
+    /// (ryueda 16.I): set by each check, likewise.
+    pub lint_mandatory: Vec<(Code, super::lint::Layer)>,
+    /// The user board rules whose findings are DRC errors too, by full ID.
+    pub lint_must: Vec<String>,
 }
 
 /// What binds copper to a creepage (ryueda 27.A): its own level's, and the
@@ -2743,6 +2751,9 @@ impl Rules {
             rooms: Default::default(),
             facts: Default::default(),
             roles: Default::default(),
+            lint_asks: (false, false),
+            lint_mandatory: Vec::new(),
+            lint_must: Vec::new(),
         }
     }
 
@@ -3801,6 +3812,9 @@ impl Rules {
             rooms: Default::default(),
             facts: Default::default(),
             roles: Default::default(),
+            lint_asks: (false, false),
+            lint_mandatory: Vec::new(),
+            lint_must: Vec::new(),
             ..self.clone()
         }
     }
@@ -5015,6 +5029,17 @@ pub fn measurement(code: Code, details: &serde_json::Value) -> Option<(i64, bool
             "size" | "spacing" | "to_edge" | "to_part" => Some((get("measured_nm")?, false)),
             _ => None,
         },
+        // ryueda 16.I: as its rule's. Clear space, a track's width and a
+        // jog's length are worse smaller; every other measure larger.
+        Code::LintMandatory => {
+            if let Some(from) = super::lint::priced_from(details["code"].as_str()?) {
+                return measurement(from, &details["finding"]["drc_details"]);
+            }
+            let smaller = ["pcb_access_blocked", "pcb_width_for_current", "pcb_jog"]
+                .contains(&details["code"].as_str()?)
+                || details["finding"]["least"] == true;
+            Some((get("measured")?, !smaller))
+        }
         Code::CopperSliver => Some((get("width_nm")?, false)),
         Code::SmdToCorner => Some((get("length_nm")?, false)),
         Code::SmdNeck => Some((get("share_ppm")?, true)),

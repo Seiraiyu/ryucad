@@ -154,6 +154,11 @@ fuzz_target!(|data: &[u8]| {
                 detour_factor: 4,
                 mode: [Mode::Shove, Mode::Walkaround, Mode::Strict][(b.next() % 3) as usize],
                 caps: Caps::DEFAULT,
+                // ryueda 16.I: the sides asked for of even obstacles, from
+                // the last byte, so older inputs draw as they did.
+                sides: (0..data.last().map_or(0, |n| n % 4))
+                    .map(|k| data[data.len() - 1] >> (4 + k) & 1 == 1)
+                    .collect(),
             };
             let clear = |got: &ryu_route::route::Routed<u32>| {
                 // The new copper is clear of every fixed item.

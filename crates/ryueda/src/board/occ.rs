@@ -23,6 +23,9 @@ pub struct OccData {
     pub value: Option<String>,
     /// `lib/<alias>/footprint/<id>`, when it has one.
     pub footprint_ref: Option<String>,
+    /// The libraries its component and its footprint came from: whose
+    /// board rules judge it (ryueda 16.I).
+    pub libraries: Vec<String>,
     /// Why its footprint can't be read, when it names one.
     pub footprint_error: Option<Error>,
     /// Each pad number's net, as the board names nets.
@@ -133,6 +136,22 @@ fn footprint_key(p: &Project, o: &Occurrence) -> Option<(LibRef, LibRef)> {
     Some((c.of.clone(), chosen.footprint.clone()))
 }
 
+/// The libraries an occurrence's component and footprint came from.
+fn libraries(p: &Project, o: &Occurrence) -> Vec<String> {
+    let component = (|| {
+        let b = p.conn.blocks.get(&o.block)?;
+        let c = b.components.get(&o.component)?.item.as_ref().ok()?;
+        c.of.library.as_ref().map(|l| l.to_string())
+    })();
+    let footprint = (o.footprint.as_deref())
+        .and_then(|f| f.strip_prefix("lib/")?.split('/').next())
+        .map(str::to_owned);
+    let mut out: Vec<String> = component.into_iter().chain(footprint).collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
 /// A design's occurrences as [`occurrences`] reads them, kept in the
 /// project's memo while the project holds the design (ryueda 21.C): each
 /// one's data, and the index of its footprint among `keys`.
@@ -179,6 +198,7 @@ impl Held {
                 refdes: o.refdes.clone(),
                 value: o.value.clone(),
                 footprint_ref: o.footprint.clone(),
+                libraries: libraries(p, o),
                 footprint_error: fp.and_then(|i| errors[i].clone()),
                 nets,
                 dnp: crate::conn::dnp(p, o),

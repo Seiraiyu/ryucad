@@ -11,6 +11,11 @@ pub struct Row {
     /// Its full ID (`project:led_left`), or a built-in rule's code.
     pub full: String,
     pub what: String,
+    /// Why it matters, and what to do; empty for a built-in one here.
+    pub why: String,
+    pub fix: String,
+    /// Whether it judges boards (ryueda 16.I), not sheets.
+    pub board: bool,
     pub severity: String,
     pub weight: i64,
     /// `on`, `off`, `overridden`, `locked` or `mandatory`.
@@ -26,6 +31,9 @@ impl Row {
         Row {
             full: s("full"),
             what: s("what"),
+            why: s("why"),
+            fix: s("fix"),
+            board: v["of"] == "board",
             severity: s("severity"),
             weight: v["weight"].as_i64().unwrap_or(0),
             state: s("state"),
@@ -117,6 +125,13 @@ impl LintRules {
             .iter()
             .flat_map(|l| &l.rules)
             .find(|r| r.full == full)
+    }
+
+    /// What, why and fix of user rule `full`, in its own words; `None`
+    /// for a built-in rule, or before the list is read.
+    pub fn words(&self, full: &str) -> Option<[&str; 3]> {
+        let r = self.get(full).filter(|_| full.contains(':'))?;
+        Some([&r.what, &r.why, &r.fix])
     }
 
     /// The write that turns rule `full` off, or (off) back to what its
@@ -221,6 +236,29 @@ mod tests {
         assert_eq!(me.params["set"]["severity"], "off");
         let w = t.set_weight("sch_crossings", 5).unwrap();
         assert_eq!(w.params, json!({"weights": {"sch_crossings": 5}}));
+    }
+
+    /// Ryueda 16.I: a board rule is listed beside the sheets', says so and
+    /// keeps its words, and its switch is the same write as theirs.
+    #[test]
+    fn a_board_rule_is_listed_and_switched_as_the_others() {
+        let mut t = LintRules::default();
+        t.set(
+            &json!({"faults": [], "layers": [{"layer": "project", "rules": [
+                {"full": "project:upper", "what": "U", "of": "schematic", "severity": "warning",
+                 "state": "on", "weight": 1, "findings": 0},
+                {"full": "project:passives", "what": "W", "why": "Y", "fix": "F", "of": "board",
+                 "severity": "warning", "state": "on", "weight": 3, "findings": 2},
+            ]}]}),
+        );
+        let rows = &t.layers[0].rules;
+        assert_eq!((rows[0].board, rows[1].board), (false, true));
+        assert_eq!(rows[1].findings, 2);
+        assert_eq!(t.words("project:passives"), Some(["W", "Y", "F"]));
+        assert_eq!(t.words("pcb_jog"), None);
+        let ask = t.toggle("project:passives").unwrap();
+        assert_eq!(ask.method, "lint.configure");
+        assert_eq!(ask.params, json!({"severity": {"project:passives": "off"}}));
     }
 
     #[test]

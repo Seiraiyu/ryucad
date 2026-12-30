@@ -909,6 +909,37 @@ fuzz_target!(|data: &[u8]| {
         let v = lint_prefs(&mut b);
         put(&mut files, "boards/f/lint.json", ryueda::board::lint::KIND, v);
     }
+    // ryueda 16.I: preferences by scope, the project's own and what it
+    // makes mandatory, and a board rule, drawn after 16.H's so older
+    // inputs read as they did.
+    if b.next() % 2 == 0 {
+        let path = "boards/f/lint.json";
+        let mut v = read(&files, path).unwrap_or_else(|| json!({}));
+        if let Some(o) = v.as_object_mut() {
+            o.remove("format");
+            o.remove("kind");
+        }
+        scoped_prefs(&mut b, &mut v);
+        put(&mut files, path, ryueda::board::lint::KIND, v);
+    }
+    if b.next() % 3 == 0 {
+        let mut v = lint_prefs(&mut b);
+        scoped_prefs(&mut b, &mut v);
+        if b.next() % 2 == 0 {
+            let r = &ryueda::board::lint::RULES[b.next() % ryueda::board::lint::RULES.len()];
+            v["mandatory"] = json!([r.code()]);
+        }
+        let v = json!({"kind": "ryueda.lint", "format": 2, "board": v});
+        files.insert("lint.json".into(), ryueda::canonical::to_string(&v).into_bytes());
+    }
+    for i in 0..b.next() % 3 {
+        let bytes: Vec<u8> = (0..12).map(|_| b.next() as u8).collect();
+        let mut v = ryueda::rulelang::fuzz::board_rule(&bytes);
+        v["id"] = json!(format!("u{i}"));
+        v["kind"] = json!("ryueda.rule");
+        v["format"] = json!(2);
+        files.insert(format!("rules/u{i}.json"), ryueda::canonical::to_string(&v).into_bytes());
+    }
     let p = load(&files);
     let _ = p.faults();
     let (one, eight) = pools();
@@ -1000,7 +1031,7 @@ fuzz_target!(|data: &[u8]| {
                     let queries = format!("{near}{over}{described}{walked:?}");
                     // Its lint under the drawn preferences (ryueda 16.H):
                     // a score of 100 at most, and every finding named once.
-                    let prefs = ryueda::board::lint::prefs(board);
+                    let prefs = ryueda::board::lint::prefs(&p, board);
                     let regions = ryueda::board::lint::Regions::of(&c);
                     let l = ryueda::board::lint::lint(&c, &prefs, &regions);
                     assert!(l.score.value <= 100, "{:?}", l.score);
@@ -1088,6 +1119,55 @@ fn lint_prefs(b: &mut Bytes) -> Value {
     let text = ryueda::doc::to_string(&prefs, KIND, FORMAT);
     assert_eq!(ryueda::board::lint::read(text.as_bytes(), "lint.json").expect("preferences written read"), prefs);
     v
+}
+
+/// Up to four preferences by scope (ryueda 16.I) added to `v`: each a
+/// threshold, a weight or a severity of a rule, in a scope its subject
+/// may answer; one that can't stand is left out, and what is left reads
+/// back as it was written.
+fn scoped_prefs(b: &mut Bytes, v: &mut Value) {
+    use ryueda::board::lint::{FORMAT, KIND, Prefs, RULES};
+    const SCOPES: usize = 12;
+    let scope = |k: usize| match k % SCOPES {
+        0 => json!({"net": "N*"}),
+        1 => json!({"class": "power"}),
+        2 => json!({"layer": ["top"]}),
+        3 => json!({"side": "top"}),
+        4 => json!({"part": "R*"}),
+        5 => json!({"footprint": "r_0402"}),
+        6 => json!({"region": "room0"}),
+        7 => json!({"touching": "room1"}),
+        8 => json!({"in_pour": true}),
+        9 => json!({"via_style": "std"}),
+        10 => json!({"kind": "via"}),
+        _ => json!({"region": "nope"}),
+    };
+    for i in 0..b.next() % 5 {
+        let r = &RULES[b.next() % RULES.len()];
+        let mut q = scope(b.next());
+        match b.next() % 4 {
+            0 => q = json!({"not": q}),
+            1 => q = json!({"all": [q, scope(b.next())]}),
+            _ => {}
+        }
+        let mut one = json!({"priority": 1 + i, "rule": r.code(), "scope": q});
+        match (b.next() % 3, r.params.get(b.next() % r.params.len().max(1))) {
+            (0, _) => one["weight"] = json!(b.next() % 101),
+            (1, _) | (_, None) => one["severity"] = json!(["error", "warning", "off"][b.next() % 3]),
+            (_, Some(p)) => {
+                let n = p.min + ((p.max - p.min) >> (b.next() % 12));
+                one["params"][p.name] = json!(n);
+            }
+        }
+        let mut with = v.clone();
+        with["scoped"][format!("s{i}")] = one;
+        let prefs: Prefs = serde_json::from_value(with.clone()).expect("drawn preferences read");
+        if prefs.check("lint.json").is_empty() {
+            let text = ryueda::doc::to_string(&prefs, KIND, FORMAT);
+            assert_eq!(ryueda::board::lint::read(text.as_bytes(), "lint.json").expect("preferences written read"), prefs);
+            *v = with;
+        }
+    }
 }
 
 /// The board's diff and compare between two edits' files (ryueda 14.B):

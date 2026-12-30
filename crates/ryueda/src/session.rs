@@ -1029,7 +1029,7 @@ impl Session {
             let prefs = base
                 .boards
                 .get(id)
-                .map(crate::board::lint::prefs)
+                .map(|b| crate::board::lint::prefs(base, b))
                 .unwrap_or_default();
             crate::board::lint::Sums::of(l.check(), &prefs)
         };
@@ -1357,6 +1357,12 @@ fn board_key_of(p: &Project, board: &crate::id::Id) -> Option<String> {
             crate::design::piece(&mut h, k.as_bytes());
             crate::design::piece(&mut h, v.to_string().as_bytes());
         }
+    }
+    // The organisation's board lint (ryueda 16.I), which no revision above
+    // covers: what of it changes the check.
+    let org = crate::board::lint::Lints::under(p, Default::default()).key();
+    if !org.is_empty() {
+        crate::design::piece(&mut h, org.as_bytes());
     }
     Some(h.finalize().to_hex().to_string())
 }

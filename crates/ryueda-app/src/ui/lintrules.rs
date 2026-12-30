@@ -101,6 +101,10 @@ fn row(ui: &mut egui::Ui, w: &mut Window, r: &Row, copy: &mut Option<String>) {
         };
         ui.label(found);
         ui.label(egui::RichText::new(&r.full).monospace());
+        if r.board {
+            ui.weak("boards")
+                .on_hover_text("Judges the project's boards, not its sheets");
+        }
         if r.full.contains(':') {
             let hover = match &r.path {
                 Some(p) if !r.personal() => format!("Copy the edit command ({p})"),

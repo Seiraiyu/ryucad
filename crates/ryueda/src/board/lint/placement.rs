@@ -96,8 +96,8 @@ fn alignment(c: &Ctx, placed: &[(rows::Part, &Occ)]) -> Vec<Finding> {
     let mut out = Vec::new();
     // Both rules' rows are `pcb_rotation_mixed`'s: the row is one thing.
     let n = super::name(Code::PcbRotationMixed);
-    let (tolerance, _) = c.lint.param(&n, "row_tolerance_nm");
-    let (gap, _) = c.lint.param(&n, "row_gap_nm");
+    let tolerance = c.lint.param(&n, "row_tolerance_nm").whole().value;
+    let gap = c.lint.param(&n, "row_gap_nm").whole().value;
     let all = rows::rows(&parts, tolerance, gap);
     for code in [Code::PcbRotationMixed, Code::PcbOutOfLine] {
         let mut judged = vec![false; parts.len()];
@@ -180,17 +180,21 @@ fn alignment(c: &Ctx, placed: &[(rows::Part, &Occ)]) -> Vec<Finding> {
 /// `imported` is 1.
 fn off_grid(c: &Ctx, placed: &[(rows::Part, &Occ)]) -> Vec<Finding> {
     let grid = c.rules.placement_grid().value;
-    let every = c.lint.param(&super::name(Code::PcbOffGrid), "imported").0 != 0;
+    let code = super::name(Code::PcbOffGrid);
+    let every = c.lint.param(&code, "imported");
     let mut out = Vec::new();
     for (p, o) in placed {
         let off = rows::off_grid(p.at, grid);
-        if off == 0 || (!every && c.imported.contains(&o.reference)) {
+        let me = format!("{}:{}", c.board, p.label);
+        if off == 0
+            || (c.imported.contains(&o.reference) && every.value(|| c.subjects.part(&me)) == 0)
+        {
             continue;
         }
         out.push(super::found(
             c,
             Code::PcbOffGrid,
-            vec![format!("{}:{}", c.board, p.label)],
+            vec![me],
             format!(
                 "{} is {:.6} mm off the {} mm placement grid",
                 p.label,
@@ -400,13 +404,15 @@ fn half(
 fn decap_far(c: &Ctx, pads: &Pads) -> Vec<Finding> {
     let code = super::name(Code::PcbDecapFar);
     let me = |s: &Served| format!("{}:{}", c.board, label(c, &s.part));
-    let (limit, _) = c.lint.param(&code, "loop_max_nm");
+    let limits = c.lint.param(&code, "loop_max_nm");
     struct Loop<'a> {
         cap: &'a str,
         pin: &'a PadInfo,
         cs: &'a PadInfo,
         cg: &'a PadInfo,
         w: i64,
+        /// The longest loop without points, for this capacitor.
+        limit: i64,
         refs: Vec<String>,
         reach: i64,
         /// Whether the edit's scope holds it.
@@ -435,6 +441,8 @@ fn decap_far(c: &Ctx, pads: &Pads) -> Vec<Finding> {
             continue;
         };
         let Some(skey) = supply else { continue };
+        let owner = me(s);
+        let limit = limits.value(|| c.subjects.part(&owner));
         let w = limit.max(c.rules.pi_of(skey).decoupling_loop_max_nm).max(0);
         let window = grown(Rect::new(pin.at, cs.at), w / 2 + OFF_NM)
             .union(grown(Rect::of_point(cg.at), w + OFF_NM));
@@ -457,6 +465,7 @@ fn decap_far(c: &Ctx, pads: &Pads) -> Vec<Finding> {
             cs,
             cg,
             w,
+            limit,
             refs,
             reach,
             scoped,
@@ -537,6 +546,7 @@ fn decap_far(c: &Ctx, pads: &Pads) -> Vec<Finding> {
             cs,
             cg,
             w,
+            limit,
             reach,
             ..
         } = *l;
@@ -612,8 +622,8 @@ fn decap_far(c: &Ctx, pads: &Pads) -> Vec<Finding> {
 /// (any of the crystal's).
 fn idiom_apart(c: &Ctx, pads: &Pads) -> Vec<Finding> {
     let code = super::name(Code::PcbIdiomApart);
-    let (reach, _) = c.lint.param(&code, "reach_nm");
-    let (crystal, _) = c.lint.param(&code, "crystal_reach_nm");
+    let reach = c.lint.param(&code, "reach_nm");
+    let crystal = c.lint.param(&code, "crystal_reach_nm");
     let kinds = [
         IdiomKind::PullUp,
         IdiomKind::PullDown,
@@ -654,10 +664,11 @@ fn idiom_apart(c: &Ctx, pads: &Pads) -> Vec<Finding> {
         }
         c.scope.judging();
         let limit = if s.kind == IdiomKind::Crystal {
-            crystal
+            &crystal
         } else {
-            reach
-        };
+            &reach
+        }
+        .value(|| c.subjects.part(&refs[0]));
         if d <= limit {
             continue;
         }

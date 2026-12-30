@@ -253,6 +253,7 @@ mod tests {
             via_diameter: 600_000,
             grid: 50_000,
             via_search: 2 * MM,
+            sides: Vec::new(),
             detour_factor: 3,
             mode: Mode::Strict,
             caps: crate::shove::Caps::DEFAULT,
