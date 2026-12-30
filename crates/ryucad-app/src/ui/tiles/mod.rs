@@ -26,6 +26,12 @@ use crate::ui::icon::Icon;
 use crate::ui::panels;
 use eframe::egui;
 
+/// The lines the tiles' tables keep between frames.
+#[derive(Debug, Default)]
+pub struct Kept {
+    pub explode: explode::Steps,
+}
+
 /// Draws tile `id`'s contents.
 pub fn show(
     ui: &mut egui::Ui,
@@ -54,6 +60,11 @@ pub fn show(
             .id_salt(("tile", ui.scope_id()))
             .auto_shrink(false)
             .show(ui, |ui| add(ui));
+    };
+    // On the shared pieces: a strip runs across the tile, and what a
+    // section holds fits it.
+    let panel = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
+        scroll(ui, &mut |ui| ryu_app::panel::stack(ui, &mut *add));
     };
     match id {
         "viewport" => {
@@ -112,7 +123,9 @@ pub fn show(
         "deps" => scroll(ui, &mut |ui| deps::deps(ui, &mut o.ws)),
         "shortcuts" => crate::ui::shortcuts::show(ui, o),
         "section" => scroll_both(ui, &mut |ui| section::section(ui, &mut o.ws, &mut o.view)),
-        "explode" => scroll_both(ui, &mut |ui| explode::explode(ui, &mut o.ws)),
+        "explode" => panel(ui, &mut |ui| {
+            explode::explode(ui, &mut o.ws, &mut o.kept.explode)
+        }),
         "motion" => scroll_both(ui, &mut |ui| motion::motion(ui, &mut o.ws, &mut o.view)),
         "equations" => scroll(ui, &mut |ui| equations::equations(ui, &mut o.ws)),
         "drawings" => drawings::drawings(ui, &mut o.ws, &mut o.view),

@@ -57,6 +57,7 @@ pub mod sample;
 pub mod section;
 pub mod settings;
 pub mod sheet;
+pub mod short;
 pub mod sketch;
 pub mod spacemouse;
 pub mod start;

@@ -6642,6 +6642,119 @@ fn an_explode_is_chosen_and_played_from_its_tile() {
     });
 }
 
+/// The panel over `frame`'s explode `apart`: two steps, the first naming
+/// `gone` too, which `frame` doesn't place.
+fn exploded_bolts(p: &Project) {
+    p.ok(&[
+        "explode",
+        "save",
+        "frame",
+        "apart",
+        "--steps",
+        r#"[{"instances": ["b2", "gone"], "translate": [0, 0, 30]},
+            {"instances": ["b1", "b2"], "translate": [0, "-5 mm", 0]}]"#,
+    ]);
+}
+
+/// What the panels light up, and whether the last frames changed it.
+fn lit(h: &Harness<'static, App>) -> Vec<String> {
+    let ws = &h.state().opened().ws;
+    ws.model.lit.iter().map(|(r, _)| r.clone()).collect()
+}
+
+/// Every control's name in the window now.
+fn named(h: &Harness<'static, App>, label: &str) -> bool {
+    h.query_by_label(label).is_some()
+}
+
+/// ryucad 59.C: a step's row says what it moves in short, lights up
+/// exactly that, marks what its assembly no longer places, and is taken
+/// out by its own button.
+#[test]
+fn a_step_lights_what_it_moves_and_is_taken_out_from_its_row() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    exploded_bolts(&p);
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    menu(&mut h, "View", "Exploded view");
+    frames(&mut h, |a| a.opened().ws.assembly.explodes.list.len() == 1);
+    shown(&mut h, "apart");
+    h.get_by_label("apart").click();
+    shown(&mut h, "1, b2, gone, 1, Z +30");
+    h.get_by_label("1, b2, gone, 1, Z +30").hover();
+    h.run_steps(3);
+    assert_eq!(lit(&h), ["frame/b2"]);
+    h.get_by_label("2, b1, b2, 2, Y −5").hover();
+    h.run_steps(3);
+    assert_eq!(lit(&h), ["frame/b1", "frame/b2"]);
+    h.get_by_label("Remove step 1").click();
+    frames(&mut h, |a| {
+        let x = &a.opened().ws.assembly.explodes;
+        a.opened().ws.idle() && x.list[0].resolved.len() == 1
+    });
+    shown(&mut h, "1, b1, b2, 2, Y −5");
+    let left = &h.state().opened().ws.assembly.explodes.list[0];
+    assert!(left.warnings.is_empty(), "{:?}", left.warnings);
+    let away = h.state().opened().view.rect.center();
+    h.event(egui::Event::PointerMoved(away));
+    h.run_steps(2);
+    assert!(lit(&h).is_empty());
+}
+
+/// ryucad 59.C: in View the Explode tile plays and lights, and has no
+/// control that edits, not a greyed one; Direct edit has them all.
+#[test]
+fn the_explode_tile_edits_only_where_the_mode_allows() {
+    use egui_kittest::kittest::NodeT;
+    use ryucad_app::core::modes::Mode;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    exploded_bolts(&p);
+    let mut h = viewing(&p);
+    both_bolts(&mut h);
+    menu(&mut h, "View", "Exploded view");
+    frames(&mut h, |a| a.opened().ws.assembly.explodes.list.len() == 1);
+    shown(&mut h, "apart");
+    const EDITS: [&str; 2] = ["Add step from selection", "new explode's name"];
+    for e in EDITS {
+        assert!(!named(&h, e), "{e} in View");
+    }
+    h.get_by_label("apart").click();
+    shown(&mut h, "Collapse");
+    assert!(!named(&h, "Remove step 1") && !named(&h, EDITS[0]));
+    h.get_by_label("2, b1, b2, 2, Y −5").hover();
+    h.run_steps(3);
+    assert_eq!(lit(&h).len(), 2, "View lights parts too");
+    for mode in [Mode::Annotate, Mode::Edit] {
+        h.state_mut().opened_mut().ws.set_mode(mode);
+        frames(&mut h, |a| a.opened().ws.session.mode == mode);
+        shown(&mut h, "Remove step 2");
+        // Allowed, but nothing is selected.
+        let add =
+            |h: &Harness<'static, App>| h.get_by_label(EDITS[0]).accesskit_node().is_disabled();
+        assert!(add(&h), "{mode:?}");
+    }
+    // A bolt selected, it can be pressed, and Cancel takes it back.
+    (h.state_mut().opened_mut().ws)
+        .select(vec!["frame/b1".into()], ryucad::live::SelectMode::Replace);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && ws.myself().is_some_and(|m| m.selection.len() == 1)
+    });
+    h.run_steps(2);
+    h.get_by_label(EDITS[0]).click();
+    shown(&mut h, "Cancel step");
+    h.get_by_label("Cancel step").click();
+    shown(&mut h, EDITS[0]);
+}
+
 /// #1027: the Motion list follows the shown part: an assembly's motions,
 /// then, a plain part shown, none, never the assembly it listed last.
 #[test]

@@ -40,8 +40,28 @@ pub struct Entry {
     pub steps: Value,
     /// As they resolve now.
     pub resolved: Vec<Step>,
-    pub warnings: Vec<String>,
+    pub warnings: Vec<Warning>,
     pub error: Option<String>,
+}
+
+/// Something a listed explode's file says that no longer holds.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Warning {
+    pub message: String,
+    /// The step at fault (from 0), where the daemon names one.
+    pub step: Option<usize>,
+}
+
+impl Warning {
+    fn from_json(v: &Value) -> Option<Warning> {
+        // `/steps/<k>/instances/<i>`.
+        let mut at = v["pointer"].as_str().unwrap_or_default().split('/').skip(1);
+        let step = (at.next() == Some("steps")).then(|| at.next()?.parse().ok());
+        Some(Warning {
+            message: v["message"].as_str()?.to_owned(),
+            step: step.flatten(),
+        })
+    }
 }
 
 /// A step being made: the occurrences it moves (instance paths), the
@@ -63,6 +83,8 @@ pub struct Explodes {
     pub part: Option<String>,
     pub revision: Option<String>,
     pub list: Vec<Entry>,
+    /// Counts the times `list` was set: what the tile keeps by.
+    pub rev: u64,
     /// What the participant shows.
     pub shown: Option<Shown>,
     /// A fraction the slider holds until the session says it.
@@ -78,6 +100,7 @@ impl Explodes {
     pub fn listed(&mut self, part: &str, v: &Value) {
         self.part = Some(part.to_owned());
         self.revision = v["revisions"][part].as_str().map(str::to_owned);
+        self.rev += 1;
         self.list = v["explodes"]
             .as_array()
             .into_iter()
@@ -95,7 +118,7 @@ impl Explodes {
                     .as_array()
                     .into_iter()
                     .flatten()
-                    .filter_map(|w| w["message"].as_str().map(str::to_owned))
+                    .filter_map(Warning::from_json)
                     .collect(),
                 error: e["error"]["message"].as_str().map(str::to_owned),
             })
@@ -254,7 +277,8 @@ mod tests {
                  "steps": [{"instances": ["p1"], "translate": ["0 mm", "0 mm", "20 mm"]}],
                  "resolved": [{"occurrences": ["p1/a", "p1/b"], "translate_m": [0.0, 0.0, 0.02],
                                "centre_m": [0.0, 0.0, 0.0]}],
-                 "warnings": [{"code": "explode_unresolved", "message": "step 1 names gone"}]},
+                 "warnings": [{"code": "explode_unresolved", "message": "step 1 names gone",
+                               "pointer": "/steps/0/instances/1"}]},
                 {"part": "frame", "explode": "broken", "error": {"code": "invalid_document",
                                                                  "message": "bad"}}
             ]}),
@@ -266,7 +290,8 @@ mod tests {
     fn the_shown_explode_moves_occurrences_as_far_as_the_slider() {
         let mut x = listed();
         assert_eq!(x.revision.as_deref(), Some("r1"));
-        assert_eq!(x.list[0].warnings, ["step 1 names gone"]);
+        let w = &x.list[0].warnings[0];
+        assert_eq!((w.message.as_str(), w.step), ("step 1 names gone", Some(0)));
         assert_eq!(x.list[1].error.as_deref(), Some("bad"));
         assert!(x.offsets("frame").is_empty(), "nothing shown");
         x.shown = Shown::from_json(&json!({"part": "frame", "explode": "apart", "fraction": 1.0}));

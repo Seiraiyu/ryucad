@@ -95,6 +95,12 @@ pub fn strip(ui: &mut Ui, icon: Option<Icon>, title: &str, right: &str) -> Respo
     if short { r.on_hover_text(said) } else { r }
 }
 
+/// Strips and sections one under another, with nothing between them.
+pub fn stack<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
+    ui.spacing_mut().item_spacing.y = 0.0;
+    add(ui)
+}
+
 /// What a section holds between its strip and the next: `add`, with room
 /// round it.
 pub fn section<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
@@ -102,6 +108,8 @@ pub fn section<R>(ui: &mut Ui, add: impl FnOnce(&mut Ui) -> R) -> R {
         .inner_margin(egui::Margin::symmetric(SIDE as i8, 8))
         .show(ui, |ui| {
             ui.set_width(ui.available_width());
+            // The look's own spacing again, inside a [`stack`].
+            ui.spacing_mut().item_spacing = ui.ctx().global_style().spacing.item_spacing;
             add(ui)
         })
         .inner
