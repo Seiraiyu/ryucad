@@ -18,6 +18,7 @@ use ryukei::interval::Interval;
 use ryukei::measure::{Entity, ExtentOptions, extent_with};
 use ryukei::tol::LINEAR_RESOLUTION;
 use ryukei::topo::{BodyKind, FaceId, FinId, Sense, VertexId};
+use ryukei::work::Work;
 use ryumfg::{Hole, Holes, Plain, Thread, Unsure};
 use std::collections::{BTreeMap, BTreeSet};
 
@@ -425,6 +426,9 @@ impl At<'_> {
     fn span(&self, faces: &[FaceId], axis: UnitVector3) -> Result<Option<[Interval; 2]>> {
         let body = &self.b.body;
         let work = crate::work::work(self.job);
+        if let Some(ends) = self.ends(faces, axis, &work) {
+            return Ok(Some(ends));
+        }
         let mut out: Option<[Interval; 2]> = None;
         for &f in faces {
             let at = (body, Entity::Face(f), &Rigid::IDENTITY);
@@ -452,6 +456,63 @@ impl At<'_> {
             });
         }
         Ok(out)
+    }
+
+    /// Where a cylinder's `faces` begin and end along its `axis` when edges
+    /// with closed forms decide it. Their extremes lie on their edges, so
+    /// a curve another cut left in the middle (it may part the wall in
+    /// two), known only within a bound, says nothing of them once a box
+    /// around it lies between. None when such a curve may reach an end.
+    fn ends(&self, faces: &[FaceId], axis: UnitVector3, work: &Work) -> Option<[Interval; 2]> {
+        let body = &self.b.body;
+        for &f in faces {
+            if !matches!(body.surface(body.face(f)?.surface)?, Surface::Cylinder(_)) {
+                return None;
+            }
+        }
+        let closed = ExtentOptions {
+            closed_only: true,
+            ..ExtentOptions::default()
+        };
+        let mut ends: Option<[Interval; 2]> = None;
+        let mut between: Vec<Interval> = Vec::new();
+        let fins = faces
+            .iter()
+            .flat_map(|f| body.face_loops(*f))
+            .flat_map(|l| body.loop_fins(l));
+        for fin in fins {
+            let id = body.fin(fin)?.edge;
+            let edge = body.edge(id)?;
+            let t = edge.tolerance.get();
+            let loose = if t > LINEAR_RESOLUTION { t } else { 0.0 };
+            let at = (body, Entity::Edge(id), &Rigid::IDENTITY);
+            if let Ok(e) = extent_with(at, axis, &closed, work) {
+                let within = |v: ryukei::measure::Value| {
+                    let r = v.bound() + loose;
+                    Interval::point(v.value()) + Interval::point(-r).hull(Interval::point(r))
+                };
+                let (lo, hi) = (within(e.min), within(e.max));
+                ends = Some(match ends {
+                    None => [lo, hi],
+                    Some([a, b]) => [a.min(lo), b.max(hi)],
+                });
+                continue;
+            }
+            let around = body.curve(edge.curve)?.bounds(edge.interval);
+            let (a, b, u) = (around.min(), around.max(), axis.get());
+            let along = [(a.x, b.x, u.x), (a.y, b.y, u.y), (a.z, b.z, u.z)]
+                .into_iter()
+                .map(|(lo, hi, u)| {
+                    Interval::point(lo).hull(Interval::point(hi)) * Interval::point(u)
+                })
+                .fold(Interval::point(0.0), |s, x| s + x);
+            between.push(along + Interval::point(-t).hull(Interval::point(t)));
+        }
+        let [lo, hi] = ends?;
+        between
+            .iter()
+            .all(|x| x.lo() > lo.hi() && x.hi() < hi.lo())
+            .then_some([lo, hi])
     }
 
     /// How deep a drill making `bores[i]` would have gone, had it made
