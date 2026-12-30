@@ -1094,8 +1094,9 @@ fn a_first_framing_over_many_frames_moves_once_and_is_shared_once_whole() {
 }
 
 /// #2465: the outermost body hidden or deleted part of the way through a
-/// first framing: it ends at the view of what is left, bodies looked at
-/// and left out before included.
+/// first framing, another moved past it or back, or the model then seen
+/// from another side in a parallel projection: it ends at the view of what
+/// is there, bodies looked at and left out before included.
 #[test]
 fn a_first_framing_begins_again_when_the_outermost_body_goes() {
     let _one = one_at_a_time();
@@ -1103,8 +1104,13 @@ fn a_first_framing_begins_again_when_the_outermost_body_goes() {
         return;
     }
     let p = spread();
+    let edit = |id, to| ["feature", "edit", "p", id, "--origin", to];
     for (how, args) in [
         ("hidden", &["hide", "p/b39"][..]),
+        // One left out before, now the outermost, and then back inside.
+        ("moved out", &edit("b20", "900,300,0")[..]),
+        ("moved in", &edit("b20", "300,0,0")[..]),
+        ("from another side", &edit("b38", "480,-200,50")[..]),
         ("deleted", &["feature", "delete", "p", "b38"][..]),
     ] {
         let mut h = mid_landing(&p);
@@ -1113,6 +1119,12 @@ fn a_first_framing_begins_again_when_the_outermost_body_goes() {
             h.step();
         }
         assert!(h.state().opened().view.landing(), "{how}: framed too soon");
+        if how == "from another side" {
+            let o = h.state_mut().opened_mut();
+            let flat = ryucad::view::Projection::Orthographic { height: 1.0 };
+            let side = ryucad::view::StandardView::Top;
+            o.view.nav.camera = ryucad::view::frame([0.0; 3], [0.1; 3], side, flat);
+        }
         let before = h.state().opened().ws.model.generation;
         p.ok(args);
         frames(&mut h, |a| {
