@@ -30,7 +30,9 @@ use crate::geom::{
 };
 use crate::interval::Interval;
 use crate::math;
-use crate::tol::{ANGULAR_RESOLUTION, LINEAR_RESOLUTION, SIZE_BOX_HALF, in_size_box};
+use crate::tol::{
+    ANGULAR_RESOLUTION, LINEAR_RESOLUTION, SIZE_BOX_HALF, TOUCH_TOLERANCE, in_size_box, touch_reach,
+};
 use core::f64::consts::{FRAC_PI_4, PI, TAU};
 use std::sync::Arc;
 
@@ -218,7 +220,10 @@ impl Out {
     }
 
     fn closed(&mut self, curve: Curve, tangent: bool, gap: f64) {
-        if curve.bounds([0.0, TAU]).intersects(&self.region) {
+        let near = self
+            .region
+            .grow(tolerance(gap) + touch_reach(TOUCH_TOLERANCE));
+        if curve.bounds([0.0, TAU]).intersects(&self.region) && may_enter(&curve, &near) {
             self.branches.push(Raw {
                 curve,
                 range: [0.0, TAU],
@@ -235,6 +240,45 @@ impl Out {
             Err(_) => self.lost = true,
         }
     }
+}
+
+/// How many times [`may_enter`] halves a closed curve: arcs of a 512th of
+/// a turn, whose boxes stand off them by 2e-5 of its larger radius.
+const ARC_DEPTH: u32 = 9;
+
+/// Whether a circle or an ellipse may enter `near`: false only where
+/// arcs covering all of it have boxes that miss it (#2414). One round a
+/// small region, metres off all the way, is boxed over it: its pcurves
+/// were fitted to full tolerance and then no part of it kept.
+fn may_enter(curve: &Curve, near: &Box3) -> bool {
+    let radius = match curve {
+        Curve::Circle(c) => c.radius(),
+        Curve::Ellipse(e) => e.major().max(e.minor()),
+        _ => return true,
+    };
+    // An arc lies within `max |p''| h² / 2` of its chord, `h` its half
+    // angle; the rest is the rounding of its ends.
+    let meets = |lo: f64, hi: f64| {
+        let half = 0.5 * (hi - lo);
+        let (p, q) = (curve.point(lo), curve.point(hi));
+        let rounding = 1e-14 * (radius + p.to_vector().length());
+        Box3::new(p, q)
+            .grow(radius * half * half * 0.5 * (1.0 + 1e-12) + rounding)
+            .intersects(near)
+    };
+    let mut arcs = vec![(0.0, TAU, 0)];
+    while let Some((lo, hi, depth)) = arcs.pop() {
+        if !meets(lo, hi) {
+            continue;
+        }
+        if depth == ARC_DEPTH {
+            return true;
+        }
+        let mid = 0.5 * (lo + hi);
+        arcs.push((mid, hi, depth + 1));
+        arcs.push((lo, mid, depth + 1));
+    }
+    false
 }
 
 /// An axis both surfaces turn about, as a frame whose `z` is the axis,
@@ -1302,6 +1346,47 @@ mod tests {
                 (k, b.tangent)
             })
             .collect()
+    }
+
+    /// #2414: a closed curve round a region is left out only when all of
+    /// it is proven clear of it, and one that enters by a hair, or passes
+    /// within the touch rule's reach of it, never is.
+    #[test]
+    fn a_curve_round_a_region_that_never_enters_it_is_left_out() {
+        let f = frame((0.3, -0.2, 0.1), (0.2, -0.5, 1.0));
+        let round = |a: f64, b: f64| match a == b {
+            true => Curve::Circle(Circle::new(f, a).unwrap()),
+            false => Curve::Ellipse(Ellipse::new(f, a, b).unwrap()),
+        };
+        for (a, b) in [(7.0, 7.0), (7.0, 5.0), (7.0, 0.8), (0.02, 0.01)] {
+            let c = round(a, b);
+            for k in 0..64 {
+                let t = TAU * f64::from(k) / 64.0;
+                let p = c.point(t);
+                let size = 0.01 * a;
+                // A small box with the curve through its middle, its
+                // corner, and its side.
+                for d in [0.0, size] {
+                    let o = p + Vector3::new(d, -d, d);
+                    let bx = Box3::new(o, o).grow(size);
+                    assert!(may_enter(&c, &bx), "{a} {b} {k} {d}");
+                }
+                // Moved in towards the middle, well off the curve.
+                let o = p.lerp(f.origin(), 0.5);
+                let bx = Box3::new(o, o).grow(1e-3 * b);
+                assert!(!may_enter(&c, &bx), "{a} {b} {k}");
+                let mut out = Out::new(&bx);
+                assert!(c.bounds([0.0, TAU]).intersects(&bx));
+                out.closed(c.clone(), false, 0.0);
+                assert!(out.branches.is_empty(), "{a} {b} {k}");
+            }
+            // 1e-6 off the region's side, inside the touch rule's reach.
+            let e = c.point(0.0);
+            let e = e + Vector3::new(1e-6, 0.0, 0.0);
+            let mut out = Out::new(&Box3::new(e, e).grow(1e-9));
+            out.closed(c.clone(), false, 0.0);
+            assert_eq!(out.branches.len(), 1, "{a} {b}");
+        }
     }
 
     #[test]
