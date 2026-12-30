@@ -5313,6 +5313,16 @@ dependencies = [
 ]
 
 [[package]]
+name = "ryumfg"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "rayon",
+ "ryukei",
+ "serde_json",
+]
+
+[[package]]
 name = "ryupdm"
 version = "0.0.0"
 dependencies = [
