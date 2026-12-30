@@ -1049,9 +1049,10 @@ fn a_volume_that_says_nothing_is_warned_of_and_never_packaged() {
 }
 
 /// #2424's own body: a cone united with a block whose face is 1e-7 rad
-/// off the cone's side. Its volume is 70.07 cm³, or is warned of.
+/// off the cone's side. Its volume, once minus a litre, is 70.2003 cm³ to
+/// every digit given, so nothing is warned of and it is packaged.
 #[test]
-fn a_cut_near_a_parabola_is_weighed_right_or_warned_of() {
+fn a_cut_near_a_parabola_is_weighed_and_packaged() {
     let (_dir, mut s) = project();
     must(&mut s, "part.create", json!({"part": "p"}));
     add(
@@ -1073,9 +1074,9 @@ fn a_cut_near_a_parabola_is_weighed_right_or_warned_of() {
         json!({"type": "boolean", "id": "both", "op": "unite", "target": "cone", "tools": ["box"]}),
     );
     let m = must(&mut s, "mass", json!({"of": "p"}));
-    let warned = m["warnings"][0]["code"] == "mass_uncertain";
+    assert_eq!(m["warnings"][0]["code"], "material_missing", "{m}");
+    assert_eq!(m["warnings"].as_array().unwrap().len(), 1, "{m}");
     let v = m["volume"]["m3"].as_f64().unwrap();
-    assert!(warned || (v - 70.07e-6).abs() < 0.01e-6, "{m}");
-    let e = ryucad::manufacture::build(&mut s, &ask("p", "jlccnc"), "0.0.0");
-    assert_eq!(e.is_err(), warned, "{e:?}");
+    assert!((v - 70.200276e-6).abs() < 1e-12, "{m}");
+    ryucad::manufacture::build(&mut s, &ask("p", "jlccnc"), "0.0.0").unwrap();
 }
