@@ -2382,7 +2382,9 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         rev: Option<String>,
     },
-    /// A part's or an assembly's shape as far as it built, with a
+    /// A part's or an assembly's shape as far as it built (an assembly's
+    /// bodies summed up, unless `feature` is one part's path in it: its
+    /// `detail` says how to ask), with a
     /// `feature_failed` warning for each feature that fails for its own
     /// reason (`dependents`: how many fail because of it), and
     /// `part_failed` for a part that can't be read. `sheet`, `render` and
@@ -3325,6 +3327,16 @@ pub enum Request {
         /// hidden set by default, else the caller's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hidden: Option<Vec<String>>,
+        /// Draw everything see-through with its lines showing, but what is
+        /// highlighted (default false). Never taken from a window: a
+        /// render that asks for neither this nor `see_through` warns
+        /// `render_window_xray` where the participant's window has it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        xray: bool,
+        /// Draw these see-through (parts, occurrences, solids), whatever
+        /// `xray` and `highlight` say.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        see_through: Vec<String>,
         /// Draw the origin's axes and planes (default false).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         origin: bool,

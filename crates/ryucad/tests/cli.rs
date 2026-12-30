@@ -2614,6 +2614,26 @@ fn renders_are_the_same_both_ways() {
         "--no-edges",
     ]);
     assert_eq!(r["camera"]["up"], serde_json::json!([0.0, 1.0, 0.0]));
+    // In X-ray, whole or by name: the same picture, not the plain one.
+    let mut seen = Vec::new();
+    for (out, args) in [
+        ("plain.png", &[][..]),
+        ("xray.png", &["--xray"][..]),
+        ("through.png", &["--see-through", "p/c"][..]),
+    ] {
+        let mut all = vec!["render", "p", "--size", "160x120", "--out", out];
+        all.extend(args);
+        p.ok(&all);
+        seen.push(pixels(&p.direct.join(out)));
+        assert_eq!(seen.last(), Some(&pixels(&p.daemon.join(out))), "{out}");
+    }
+    assert_ne!(seen[0], seen[1]);
+    assert_eq!(seen[1], seen[2]);
+    p.fails(
+        &["render", "--out", "x.png", "--see-through", "p/nope"],
+        "not_found",
+        1,
+    );
     p.fails(
         &["render", "--out", "x.png", "--size", "5000x10"],
         "render_too_large",

@@ -36,7 +36,7 @@ use ryu_doc::error::Result;
 use ryu_doc::id::{Id, ProjectId};
 use ryu_doc::source::Source;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The version of the findings' shape.
 pub const SCHEMA: u64 = 1;
@@ -533,15 +533,32 @@ pub fn run_for<P: Product>(
                     more: std::cell::OnceCell::new(),
                 };
                 let Rebuilt { bodies, failed } = res.bodies(&at, &part, c)?;
+                // A feature that fails is named with why, and never hides
+                // one that rebuilt to another body.
+                let differ: BTreeSet<&String> = bodies
+                    .keys()
+                    .chain(r.results.keys())
+                    .filter(|f| !failed.contains_key(*f) && bodies.get(*f) != r.results.get(*f))
+                    .collect();
+                let changed = differ
+                    .iter()
+                    .map(|f| f.as_str())
+                    .collect::<Vec<_>>()
+                    .join(", ");
                 if !failed.is_empty() {
-                    let names: Vec<&String> = failed.keys().collect();
+                    let names: BTreeSet<&String> = failed.keys().chain(differ).collect();
+                    let beside = if changed.is_empty() {
+                        String::new()
+                    } else {
+                        format!("; and rebuilds {changed} to other bodies")
+                    };
                     out.push(
                         Finding::new(
                             "release_result_changed",
                             &part,
                             Some(&e.label),
                             format!(
-                                "this build can't rebuild {part} {}, which {} did: {}",
+                                "this build can't rebuild {part} {}, which {} did: {}{beside}",
                                 e.label,
                                 r.built_with.ryucad,
                                 failed
@@ -555,28 +572,15 @@ pub fn run_for<P: Product>(
                         .with("failed", &failed)
                         .with("built_with", &r.built_with.ryucad),
                     );
-                } else if bodies != r.results {
-                    let differ: Vec<&String> = bodies
-                        .keys()
-                        .chain(r.results.keys())
-                        .filter(|f| bodies.get(*f) != r.results.get(*f))
-                        .collect::<std::collections::BTreeSet<_>>()
-                        .into_iter()
-                        .collect();
+                } else if !differ.is_empty() {
                     out.push(
                         Finding::new(
                             "release_result_changed",
                             &part,
                             Some(&e.label),
                             format!(
-                                "this build rebuilds {part} {} to other bodies than {} did ({})",
-                                e.label,
-                                r.built_with.ryucad,
-                                differ
-                                    .iter()
-                                    .map(|f| f.as_str())
-                                    .collect::<Vec<_>>()
-                                    .join(", ")
+                                "this build rebuilds {part} {} to other bodies than {} did ({changed})",
+                                e.label, r.built_with.ryucad,
                             ),
                         )
                         .with("features", &differ)
@@ -622,8 +626,7 @@ pub fn run_for<P: Product>(
         }
         // An official record the working files no longer hold: deleted
         // in the checkout, not (yet) on the branch (#1165).
-        let held: std::collections::BTreeSet<&str> =
-            records.entries.iter().map(|e| e.path.as_str()).collect();
+        let held: BTreeSet<&str> = records.entries.iter().map(|e| e.path.as_str()).collect();
         for (path, o) in &releases.official {
             if held.contains(path.as_str()) || releases.modified.contains_key(path) {
                 continue;
@@ -968,9 +971,9 @@ pub fn staged_for<P: Product>(repo: &gix::Repository, prefix: &str) -> Result<Ve
         Err(_) => BTreeMap::new(),
     };
     let changed = |p: &String| index.get(p) != head.get(p);
-    let paths: std::collections::BTreeSet<&String> = index.keys().chain(head.keys()).collect();
+    let paths: BTreeSet<&String> = index.keys().chain(head.keys()).collect();
     let mut records_changed: Vec<String> = Vec::new();
-    let mut parts_touched: std::collections::BTreeSet<Id> = Default::default();
+    let mut parts_touched: BTreeSet<Id> = Default::default();
     let mut touch_all = false;
     for p in paths {
         if !changed(p) {
@@ -1393,6 +1396,32 @@ mod tests {
             json!({"a": "its file is missing"})
         );
         assert!(found[0].message.contains("its file is missing"));
+        assert_eq!(found[0].details["features"], json!(["a"]));
+        // One that changed beside it is named too, not only once the
+        // failure is mended.
+        struct Both;
+        impl Results for Both {
+            fn bodies(&mut self, _: &dyn Source, _: &Id, _: &str) -> Result<Rebuilt> {
+                Ok(Rebuilt {
+                    failed: [("a".to_owned(), "its file is missing".to_owned())].into(),
+                    bodies: [("b".to_owned(), "h".repeat(64))].into(),
+                })
+            }
+        }
+        let found = run(&src, Some(h()), Some(&mut Both)).unwrap();
+        assert_eq!(codes(&found), [("release_result_changed", "A".into())]);
+        assert_eq!(found[0].details["features"], json!(["a", "b"]));
+        assert_eq!(
+            found[0].details["failed"],
+            json!({"a": "its file is missing"})
+        );
+        assert!(
+            found[0]
+                .message
+                .ends_with("; and rebuilds b to other bodies"),
+            "{}",
+            found[0].message
+        );
     }
 
     /// Stages everything in `dir` and runs the guard.

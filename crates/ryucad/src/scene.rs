@@ -331,6 +331,14 @@ pub(crate) struct RenderAsk {
     /// The participant whose window `hidden` came from (id, name), when
     /// the request gave none: a render says what that left out (#1457).
     pub(crate) hidden_from: Option<(String, String)>,
+    /// Draw everything see-through but what a highlight points at.
+    pub(crate) xray: bool,
+    /// Drawn see-through whatever `xray` and the highlights say:
+    /// occurrences and solids, at the leaves as `hidden`.
+    pub(crate) see_through: std::collections::BTreeSet<String>,
+    /// The window this render would follow, when it asks for neither: a
+    /// render never takes its X-ray, and says so (design 1838).
+    pub(crate) xray_from: Option<WindowXray>,
     /// Draw the origin's axes and planes.
     pub(crate) origin: bool,
     /// Draw each face in its appearance, else the fixed theme.
@@ -384,6 +392,9 @@ impl RenderAsk {
             compare: None,
             hidden,
             hidden_from: None,
+            xray: false,
+            see_through: Default::default(),
+            xray_from: None,
             origin: false,
             appearance: false,
             sections,
@@ -602,8 +613,85 @@ fn render_parts(session: &Session, part: Option<&str>) -> Result<Vec<Id>> {
     })
 }
 
-/// The most hidden references `render_window_hides` names.
+/// The most references `render_window_hides` and `render_window_xray`
+/// name.
 const HIDES_NAMED: usize = 20;
+
+/// What of a set of leaves lies in `parts`: the first [`HIDES_NAMED`],
+/// how many more, and all of it as a message says it. `None` for nothing.
+fn named_in<'a>(
+    leaves: &'a std::collections::BTreeSet<String>,
+    parts: &[Id],
+) -> Option<(Vec<&'a str>, usize, String)> {
+    let prefixes: Vec<String> = parts.iter().map(|p| format!("{p}/")).collect();
+    let mut refs: Vec<&str> = leaves
+        .iter()
+        .filter(|r| prefixes.iter().any(|p| r.starts_with(p.as_str())))
+        .map(String::as_str)
+        .collect();
+    if refs.is_empty() {
+        return None;
+    }
+    let more = refs.len().saturating_sub(HIDES_NAMED);
+    refs.truncate(HIDES_NAMED);
+    let mut list = refs.join(", ");
+    if more > 0 {
+        list.push_str(&format!(" and {more} more"));
+    }
+    Some((refs, more, list))
+}
+
+/// A window's X-ray: whose, whether it is on, and what is see-through by
+/// hand.
+pub(crate) struct WindowXray {
+    id: String,
+    name: String,
+    on: bool,
+    see_through: std::collections::BTreeSet<String>,
+}
+
+impl WindowXray {
+    /// Participant `p`'s, by its ID.
+    pub(crate) fn of(p: &live::Participant, id: &str) -> WindowXray {
+        WindowXray {
+            id: id.to_owned(),
+            name: p.name.clone(),
+            on: p.view.xray,
+            see_through: p.view.see_through.clone(),
+        }
+    }
+}
+
+/// `render_window_xray` (design 1838): that `w` shows `parts` see-through
+/// and this render doesn't. `None` where it shows them solid.
+pub(crate) fn window_xray(w: &WindowXray, parts: &[Id]) -> Option<Value> {
+    let through = named_in(&w.see_through, parts);
+    let name = &w.name;
+    let message = match &through {
+        _ if w.on => format!(
+            "{name}'s window is in X-ray and this picture isn't; render with --xray to draw it \
+             that way"
+        ),
+        Some((_, _, list)) => format!(
+            "{name}'s window shows these see-through and this picture doesn't: {list}; name \
+             them with --see-through to draw them that way"
+        ),
+        None => return None,
+    };
+    let mut v = json!({
+        "code": "render_window_xray",
+        "participant": w.id,
+        "xray": w.on,
+        "message": message,
+    });
+    if let Some((refs, more, _)) = through {
+        v["refs"] = json!(refs);
+        if more > 0 {
+            v["more"] = json!(more);
+        }
+    }
+    Some(v)
+}
 
 /// `render_window_hides` (#1457): what of `parts` the window of
 /// participant `id` (`name`) hides, when a render took its hidden set
@@ -615,21 +703,7 @@ pub(crate) fn window_hides(
     id: &str,
     name: &str,
 ) -> Option<Value> {
-    let prefixes: Vec<String> = parts.iter().map(|p| format!("{p}/")).collect();
-    let refs: Vec<&str> = hidden
-        .iter()
-        .filter(|r| prefixes.iter().any(|p| r.starts_with(p.as_str())))
-        .map(String::as_str)
-        .collect();
-    if refs.is_empty() {
-        return None;
-    }
-    let named = &refs[..refs.len().min(HIDES_NAMED)];
-    let more = refs.len() - named.len();
-    let mut list = named.join(", ");
-    if more > 0 {
-        list.push_str(&format!(" and {more} more"));
-    }
+    let (named, more, list) = named_in(hidden, parts)?;
     let mut w = json!({
         "code": "render_window_hides",
         "participant": id,
@@ -684,6 +758,9 @@ pub(crate) fn render_for_package(session: &mut Session, part: &Id, commit: &str)
         compare: None,
         hidden: Default::default(),
         hidden_from: None,
+        xray: false,
+        see_through: Default::default(),
+        xray_from: None,
         origin: false,
         appearance: true,
         sections: Vec::new(),
@@ -801,6 +878,20 @@ pub(crate) fn render_scene(
     for e in entity::parse_all(session, &ask.highlight)? {
         marks.insert(e.to_string(), (r::NOTE, None));
     }
+    // What X-ray leaves solid: a body any of its entities is pointed at.
+    let pointed: std::collections::BTreeSet<String> = match ask.xray {
+        true => marks.keys().cloned().collect(),
+        false => Default::default(),
+    };
+    // Whether the body whose names start with `body` is glass, `leaf` the
+    // occurrence or solid it is drawn for.
+    let glass = |leaf: &str, body: &str| {
+        ask.see_through.contains(leaf)
+            || ask.xray && {
+                let under = format!("{body}/");
+                !(pointed.range(under.clone()..).next()).is_some_and(|n| n.starts_with(&under))
+            }
+    };
     let mut g = Geometry::default();
     if ask.pick {
         g.tags = Some(Default::default());
@@ -825,6 +916,9 @@ pub(crate) fn render_scene(
     // of it (#1457).
     if let Some((id, name)) = &ask.hidden_from {
         warnings.extend(window_hides(&ask.hidden, &parts, id, name));
+    }
+    if let Some(w) = &ask.xray_from {
+        warnings.extend(window_xray(w, &parts));
     }
     // A model is drawn as far as it built: what the image is missing is
     // said (#2255).
@@ -994,14 +1088,16 @@ pub(crate) fn render_scene(
                         Some(theirs) => compare_paint(theirs.get(&key).map(|(_, t)| t), &m),
                         None => (None, BTreeMap::new()),
                     };
+                    let body = format!("{part}/{path}/{}", s.founder);
+                    let glass = glass(&format!("{part}/{path}"), &body);
                     draw_body(
                         &mut g,
                         &m,
                         &pose,
-                        &format!("{part}/{path}/{}", s.founder),
+                        &body,
                         &marks,
                         (whole, &faces, look(&format!("{path}/{}", s.founder))),
-                        (ask.labels, ask.edges),
+                        (ask.labels, ask.edges, glass),
                     );
                     seen_occurrences.insert((part.clone(), key.0, key.1), (o.pose, m));
                 }
@@ -1029,14 +1125,15 @@ pub(crate) fn render_scene(
                 }
                 None => (None, BTreeMap::new()),
             };
+            let body = format!("{part}/{fid}");
             draw_body(
                 &mut g,
                 &m,
                 &ryukei::geom::Rigid::IDENTITY,
-                &format!("{part}/{fid}"),
+                &body,
                 &marks,
                 (whole, &faces, look(fid.as_str())),
-                (ask.labels, ask.edges),
+                (ask.labels, ask.edges, glass(&body, &body)),
             );
             let bytes = g.bytes_with(&mut tally) + session.caches().meshes().noted_bytes();
             if bytes > budget {
@@ -1088,8 +1185,18 @@ pub(crate) fn render_scene(
                 if solid.is_some_and(|s| ask.hidden.contains(&format!("{part}/{s}"))) {
                     continue;
                 }
+                // A see-through one's rings are lines of its glass.
+                let clear = solid.is_some_and(|s| {
+                    let body = format!("{part}/{s}");
+                    glass(&body, &body)
+                });
+                let before = g.lines.len();
                 for centre in [t.mouth, t.end] {
                     g.add_ring(centre, t.axis, t.ring_diameter() / 2.0, None);
+                }
+                if clear {
+                    let rings = g.lines.drain(before..);
+                    g.xray_lines.extend(rings);
                 }
             }
         }
@@ -1250,6 +1357,8 @@ pub(crate) fn render_flat(session: &mut Session, ask: RenderAsk, solid: String) 
         ("compare", ask.compare.is_some()),
         ("frame", !ask.frame.is_empty()),
         ("view", ask.view.is_some()),
+        ("xray", ask.xray),
+        ("see_through", !ask.see_through.is_empty()),
     ] {
         if given {
             return Err(Error::new(
@@ -1288,7 +1397,7 @@ pub(crate) fn render_flat(session: &mut Session, ask: RenderAsk, solid: String) 
         &format!("{}/{}", f.part, f.solid),
         &BTreeMap::new(),
         (None, &BTreeMap::new(), None),
-        (false, ask.edges),
+        (false, ask.edges, false),
     );
     let fr = &p.frame;
     let lift = |q: ryukei::geom::Point2| {
@@ -1437,7 +1546,8 @@ pub(crate) fn flat_meshed(f: &crate::sheet_metal::flat::FlatOf) -> mesh::Meshed 
 
 /// Draws one body into a render's geometry where `pose` puts it: its
 /// faces in their marks' or paint's colours, its edges, and its marked
-/// vertices, labelled when asked. Marks are keyed by `prefix/<name>`.
+/// vertices, labelled when asked. Marks are keyed by `prefix/<name>`. As
+/// `glass` it is see-through, but for what is marked or painted.
 pub(crate) fn draw_body(
     g: &mut crate::render::Geometry,
     m: &mesh::Meshed,
@@ -1449,9 +1559,9 @@ pub(crate) fn draw_body(
         &BTreeMap<String, crate::render::Rgb>,
         Option<&crate::appearance::SolidLook>,
     ),
-    (labels, edges): (bool, bool),
+    (labels, edges, glass): (bool, bool, bool),
 ) {
-    use crate::render::{self as r, Label, Line, Triangle};
+    use crate::render::{self as r, Glass, Label, Line, Triangle};
     let Ok(mesh) = &m.mesh.mesh else { return };
     // A part's own bodies stay exactly as meshed.
     let moved = *pose != ryukei::geom::Rigid::IDENTITY;
@@ -1483,11 +1593,12 @@ pub(crate) fn draw_body(
     if let Some(n) = m.field {
         let name = n.to_string();
         let mark = marks.get(&key(name.clone()));
-        let color = mark.map(|(c, _)| *c).or(whole).unwrap_or(r::SURFACE);
+        let painted = mark.map(|(c, _)| *c).or(whole);
+        let color = painted.unwrap_or(r::SURFACE);
         let start = g.triangles.len();
         for t in &mesh.triangles {
             let c = t.map(|i| mesh.corners[i as usize]);
-            g.triangles.push(Triangle {
+            let t = Triangle {
                 p: c.map(|c| base + c.position),
                 n: c.map(|c| {
                     let n = c.normal.get();
@@ -1495,7 +1606,16 @@ pub(crate) fn draw_body(
                     [n.x as f32, n.y as f32, n.z as f32]
                 }),
                 color,
-            });
+            };
+            if glass && painted.is_none() {
+                g.xray.push(Glass {
+                    triangle: t,
+                    opacity: 1.0,
+                    sheet: false,
+                });
+            } else {
+                g.triangles.push(t);
+            }
         }
         if let Some(t) = g.tags.as_mut() {
             let id = t.name(&key(name.clone()));
@@ -1505,7 +1625,7 @@ pub(crate) fn draw_body(
     }
     // Translucent faces by ID, with their opacities: their edges fade
     // with them.
-    let mut glass: BTreeMap<ryukei::topo::FaceId, f32> = BTreeMap::new();
+    let mut faint: BTreeMap<ryukei::topo::FaceId, f32> = BTreeMap::new();
     // A sheet's faces are drawn from both sides (ryucad 18).
     let sheet = m.body.kind() == ryukei::topo::BodyKind::Sheet;
     for f in &mesh.faces {
@@ -1524,7 +1644,7 @@ pub(crate) fn draw_body(
             _ => None,
         };
         if let Some(a) = alpha {
-            glass.insert(f.face, a);
+            faint.insert(f.face, a);
         }
         let (start, sheet_start) = (g.triangles.len(), g.sheets.len());
         for t in &mesh.triangles[f.triangles.start as usize..f.triangles.end as usize] {
@@ -1539,6 +1659,11 @@ pub(crate) fn draw_body(
                 color,
             };
             match alpha {
+                _ if glass && painted.is_none() => g.xray.push(Glass {
+                    triangle: t,
+                    opacity: alpha.unwrap_or(1.0),
+                    sheet,
+                }),
                 Some(a) => g.translucent.push((t, a)),
                 None if sheet => g.sheets.push(t),
                 None => g.triangles.push(t),
@@ -1585,12 +1710,16 @@ pub(crate) fn draw_body(
                     width: 1.0,
                     dash: false,
                 };
+                if glass {
+                    g.xray_lines.push(line);
+                    continue;
+                }
                 // As opaque as the most opaque face it bounds.
                 let alpha = m
                     .body
                     .edge_fins(e.edge)
                     .filter_map(|fin| m.body.loop_(m.body.fin(fin)?.loop_))
-                    .map(|l| glass.get(&l.face).copied().unwrap_or(1.0))
+                    .map(|l| faint.get(&l.face).copied().unwrap_or(1.0))
                     .fold(0.0f32, f32::max);
                 if alpha > 0.0 && alpha < 1.0 {
                     g.translucent_lines.push((line, alpha));

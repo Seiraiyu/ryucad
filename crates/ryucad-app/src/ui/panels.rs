@@ -306,6 +306,21 @@ fn model_state(ui: &mut egui::Ui, ws: &Workspace) {
     if failed > 0 {
         ui.colored_label(ui.visuals().error_fg_color, format!("{failed} failed"));
     }
+    // Solids drawn with holes where faces wouldn't mesh (#2419).
+    let missing = m.missing_faces();
+    if let Some(text) = crate::core::tree::missing_status(&missing) {
+        let r = ui.colored_label(ui.visuals().warn_fg_color, text);
+        // A big import can have many: the tree marks each.
+        const LISTED: usize = 20;
+        r.on_hover_ui(|ui| {
+            for (key, n) in missing.iter().take(LISTED) {
+                ui.label(crate::core::tree::missing_status(&[(*key, *n)]).unwrap_or_default());
+            }
+            if missing.len() > LISTED {
+                ui.label(format!("and {} more", missing.len() - LISTED));
+            }
+        });
+    }
     if !ws.idle() {
         ui.spinner();
     }
