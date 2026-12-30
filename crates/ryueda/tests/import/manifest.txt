@@ -17,4 +17,4 @@ project osm-l-bmc-som
 project lpddr4-test-board
   written blocks/*=18 blocks/*/components=469 blocks/*/instances=8 blocks/*/nets=502 boards/*=2 boards/*/drawings=182 boards/*/holes=11 boards/*/keepouts=1 boards/*/placements=469 boards/*/pours=78 boards/*/tracks=5712 boards/*/vias=1207 classes=4 designs=1 library/components=95 library/footprints=109 library/symbols=95 presets=1 rails=1
   notes import_dropped=3 import_ignored=12 import_part_moved=46 import_renamed=1 import_rounded=1 import_symbol_differs=56 import_via_in_pad=1
-  board-check errors 1109 warnings 2167
+  board-check errors 683 warnings 2041

@@ -8,7 +8,7 @@
 //! the copper KiCad drew.
 
 use super::footprint::{OnBoard, Read};
-use crate::footprint::{Corner, Footprint, PadShape, Shape};
+use crate::footprint::{Corner, Field, Footprint, PadShape, Shape};
 use crate::symbol::Point;
 
 /// An angle in [0°, 360°), millidegrees.
@@ -18,6 +18,14 @@ fn norm(a: i64) -> i64 {
 
 fn flip_point(p: &mut Point) {
     p[1] = -p[1];
+}
+
+/// A text's angle through the flip: a mirror about the x axis is the
+/// text's own mirror (about its upright axis) and half a turn (#2398).
+/// KiCad's flipped texts are at the part's angle plus 180°, and so at 0°
+/// in the footprint, as the top's are.
+fn flip_text(a: i64) -> i64 {
+    norm(180_000 - a)
 }
 
 fn flip_shape(s: &mut Shape) {
@@ -30,7 +38,7 @@ fn flip_shape(s: &mut Shape) {
         ..
     } = s
     {
-        *rotation_mdeg = norm(-*rotation_mdeg);
+        *rotation_mdeg = flip_text(*rotation_mdeg);
         *mirrored = unflipped(*mirrored);
     }
 }
@@ -92,11 +100,15 @@ fn flip(f: &mut Footprint) {
         .into_iter()
         .flatten()
     {
-        flip_point(&mut fl.at);
-        fl.rotation_mdeg = norm(-fl.rotation_mdeg);
-        fl.layer = swap_side(&fl.layer);
-        fl.mirrored = unflipped(fl.mirrored);
+        flip_field(fl);
     }
+}
+
+fn flip_field(fl: &mut Field) {
+    flip_point(&mut fl.at);
+    fl.rotation_mdeg = flip_text(fl.rotation_mdeg);
+    fl.layer = swap_side(&fl.layer);
+    fl.mirrored = unflipped(fl.mirrored);
 }
 
 /// A bottom part's text's own mirror in its footprint's front form
@@ -111,10 +123,13 @@ fn unflipped(m: Option<bool>) -> Option<bool> {
 }
 
 /// The library form of a board's footprint copy, and where the board
-/// places it: its place, and the angle ryueda's placement takes (KiCad's,
-/// plus 180° on the bottom).
+/// places it: its place, the angle ryueda's placement takes (KiCad's,
+/// plus 180° on the bottom), and its fields as this part shows them. A
+/// user text on silkscreen or copper is turned upright as KiCad draws it,
+/// which can make a footprint of its own; one on another layer isn't
+/// (#2398).
 pub fn library_form(r: &Read) -> (Footprint, OnBoard, i64) {
-    let b = r.board.clone().unwrap_or_default();
+    let mut b = r.board.clone().unwrap_or_default();
     let mut f = r.footprint.clone();
     if let Some((_, n)) = f.name.split_once(':') {
         f.name = n.to_owned();
@@ -122,17 +137,23 @@ pub fn library_form(r: &Read) -> (Footprint, OnBoard, i64) {
     for p in f.pads.values_mut() {
         p.rotation_mdeg = norm(p.rotation_mdeg - b.angle_mdeg);
     }
-    for g in f.graphics.values_mut() {
-        if let Shape::Text { rotation_mdeg, .. } = &mut g.shape {
-            *rotation_mdeg = norm(*rotation_mdeg - b.angle_mdeg);
+    b.shown = f.fields.clone();
+    for (fl, a, text) in [
+        (&mut b.shown.reference, &b.anchors.reference, &b.reference),
+        (&mut b.shown.value, &b.anchors.value, &b.value),
+    ] {
+        if let Some(fl) = fl {
+            fl.rotation_mdeg = norm(a.drawn(fl.rotation_mdeg) - b.angle_mdeg);
+            super::footprint::hang(fl, a, text);
+            if b.bottom {
+                flip_field(fl);
+            }
         }
     }
-    for fl in [&mut f.fields.reference, &mut f.fields.value]
-        .into_iter()
-        .flatten()
-    {
-        fl.rotation_mdeg = norm(fl.rotation_mdeg - b.angle_mdeg);
-    }
+    let anchors = std::mem::take(&mut b.anchors);
+    anchors.centre(&mut f, |a, file, made| {
+        norm(if made { a.drawn(file) } else { file } - b.angle_mdeg)
+    });
     let rotation = if b.bottom {
         flip(&mut f);
         norm(b.angle_mdeg + 180_000)
