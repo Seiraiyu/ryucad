@@ -1107,6 +1107,10 @@ pub struct Model {
     pub(crate) drawn: (Option<String>, Vec<String>),
 }
 
+/// What the window calls the project's model: every part a project with no
+/// single root assembly shows.
+pub const PROJECTS_MODEL: &str = "The project's model";
+
 impl Model {
     /// The project's default unit, as forms show it (millimetres when
     /// it doesn't parse).
@@ -1896,6 +1900,17 @@ impl Model {
         }
     }
 
+    /// What the window has open, by name (#2403): the one part or assembly
+    /// it shows, or the project's model when that is several parts. `None`
+    /// while there are no parts.
+    pub fn open_name(&self) -> Option<&str> {
+        match self.shown().as_slice() {
+            [] => None,
+            [one] => Some(one),
+            _ => Some(PROJECTS_MODEL),
+        }
+    }
+
     /// The drawings of the sketches the window shows: those of the parts
     /// it shows. An assembly holds none, so its view shows none, as a
     /// render of it doesn't (issue #95).
@@ -2179,6 +2194,26 @@ mod tests {
         // Nothing focused, so the choice wins (#741), whatever is shown.
         let b = ("bolt".to_owned(), "b".to_owned());
         assert_eq!(m.followed_part(Some(&b)).as_deref(), Some("bolt"));
+    }
+
+    /// #2403: the tab and the title name what is drawn, never a part that
+    /// isn't there.
+    #[test]
+    fn what_is_open_has_a_name() {
+        let mut m = Model::default();
+        assert_eq!(m.open_name(), None);
+        m.apply_part(&json!({"part": "bolt", "revision": "r", "features": []}));
+        assert_eq!(m.open_name(), Some("bolt"), "the only part");
+        m.apply_part(&json!({"part": "nut", "revision": "r", "features": []}));
+        assert_eq!(m.open_name(), Some("The project's model"));
+        m.focus = Some("nut".into());
+        assert_eq!(m.open_name(), Some("nut"));
+        // A focus on a part that is gone shows the project's model.
+        m.focus = Some("gone".into());
+        assert_eq!(m.open_name(), Some("The project's model"));
+        m.focus = None;
+        m.apply_part(&json!({"part": "rig", "kind": "assembly", "revision": "r", "features": []}));
+        assert_eq!(m.open_name(), Some("rig"), "the root assembly");
     }
 
     /// #1027: the Properties tile's form is hidden while another part is
