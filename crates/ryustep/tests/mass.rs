@@ -99,7 +99,9 @@ fn the_corpus_weighs_in_under_the_mark() {
 /// v0.9.1 the bound mesh is at 0.15 rad with each triangle's certified
 /// turn in the area bound (#308, the owner's decision): the same values,
 /// bounds a little wider, under step-hunt's 30 s mark with
-/// `RYUKEI_BARS=1`, else ten times looser.
+/// `RYUKEI_BARS=1`, else ten times looser. Recorded again on 2026-12-30:
+/// it ran nowhere, and four changes to the order and the number of the
+/// triangles had moved it by a few parts in a billion (#2389).
 #[test]
 #[ignore = "needs the pinned KiCad corpus: sh scripts/fetch-kicad.sh"]
 fn smolhaj_body_5_weighs_in_bit_for_bit() {
@@ -142,15 +144,15 @@ fn smolhaj_body_5_weighs_in_bit_for_bit() {
     assert_eq!(
         bits(m.volume),
         (
-            2.1423404921823934e-6f64.to_bits(),
-            3.834075368398429e-8f64.to_bits()
+            2.1423405016392635e-6f64.to_bits(),
+            3.834078574632155e-8f64.to_bits()
         )
     );
     assert_eq!(
         bits(m.area),
         (
-            0.0021604480982536293f64.to_bits(),
-            5.226259438657934e-5f64.to_bits()
+            0.002160448098669884f64.to_bits(),
+            5.225891872790982e-5f64.to_bits()
         )
     );
     assert!(s <= bar, "{s:.1} s, past {bar} s");

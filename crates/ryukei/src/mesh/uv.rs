@@ -486,6 +486,9 @@ impl<'a> FaceGeom<'a> {
     /// (issue #348). So is one whose tolerance reaches the whole circle
     /// round a cone there, however far down a slim cone from its apex
     /// that is: which way round the vertex lies means nothing (#2311).
+    /// Not where the face keeps the apex as another vertex of its own: a
+    /// cut's corner just below it is a second point, and with two on one
+    /// row the face can have no domain (#2397).
     pub(crate) fn on_row(&self, b: &Body, v: crate::topo::VertexId, uv: Point2) -> Point2 {
         if !self.tube_rows {
             return uv;
@@ -500,13 +503,26 @@ impl<'a> FaceGeom<'a> {
                 let mut x = [uv.x, uv.y];
                 x[k] = self.domain[k][end];
                 let row = self.surface.point(x[0], x[1]);
-                if row.distance(vertex.point) <= reach || self.around(vertex.point, uv, k) <= reach
+                if row.distance(vertex.point) <= reach
+                    || (self.around(vertex.point, uv, k) <= reach && !self.keeps(b, v, row))
                 {
                     return Point2::new(x[0], x[1]);
                 }
             }
         }
         uv
+    }
+
+    /// Whether the face has a vertex other than `v` alone in a loop at
+    /// `row`, the point of a collapsed row.
+    fn keeps(&self, b: &Body, v: crate::topo::VertexId, row: Point3) -> bool {
+        b.face_loops(self.face)
+            .filter_map(|l| b.loops[l].vertex)
+            .filter(|&x| self.canon(x) != self.canon(v))
+            .any(|x| {
+                let x = &b.vertices[x];
+                row.distance(x.point) <= x.tolerance.get() + LINEAR_RESOLUTION
+            })
     }
 
     /// The farthest point of a cone's circle through `uv` from `p`, where
