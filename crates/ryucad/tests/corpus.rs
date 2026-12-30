@@ -25,7 +25,11 @@ use ryucad::proto::Request;
 use ryucad::server::handle;
 use ryucad::session::Session;
 use serde_json::{Map, Value, json};
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+
+#[path = "common/mfg.rs"]
+mod mfg;
 
 fn corpus() -> PathBuf {
     Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus")
@@ -439,6 +443,9 @@ fn check_pinned(files: Vec<(usize, String)>) {
         if built.len() > at_least {
             println!("  more than pinned.txt's {at_least}: raise its count");
         }
+        if file == SWITCHWIRE {
+            faults.extend(mfg_lines(&mut s, &built));
+        }
         // Every part that builds, through STEP and back.
         let out = tempfile::tempdir().unwrap();
         let again = tempfile::tempdir().unwrap();
@@ -502,9 +509,93 @@ fn check_pinned(files: Vec<(usize, String)>) {
     assert!(faults.is_empty(), "{faults:#?}");
 }
 
+/// The smallest pinned assembly, whose parts `mfg check` is held on.
+const SWITCHWIRE: &str = "voron/Switchwire_Assembly_v1_STEP.step";
+
+/// How many seconds its check may take: the job it runs in has little to
+/// spare. `RYUCAD_MFG_CAP` is another, to write the whole table.
+const MFG_CAP: u64 = 600;
+
+/// `mfg check` on each of `parts` in order, until [`MFG_CAP`] is spent,
+/// which stops the part being checked: each reached is held to its line of
+/// `mfg-switchwire.txt`, and the rest are named. The faults come back.
+fn mfg_lines(s: &mut Session, parts: &[String]) -> Vec<String> {
+    use ryu_session::job::Job;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    use std::sync::{Arc, mpsc};
+    let late = Arc::new(AtomicBool::new(false));
+    let (done, ended) = mpsc::channel::<()>();
+    let cap = std::env::var("RYUCAD_MFG_CAP").map_or(MFG_CAP, |s| s.parse().unwrap());
+    let flag = late.clone();
+    let clock = std::thread::spawn(move || {
+        if ended
+            .recv_timeout(std::time::Duration::from_secs(cap))
+            .is_err()
+        {
+            flag.store(true, Ordering::SeqCst);
+        }
+    });
+    let t = std::time::Instant::now();
+    s.set_job(Job::new("mfg", "corpus", "mfg.check", late.clone()));
+    let mut parts: Vec<String> = parts.to_vec();
+    parts.sort();
+    let mut lines = BTreeMap::new();
+    let mut faults = Vec::new();
+    let mut reached = parts.len();
+    for (k, part) in parts.iter().enumerate() {
+        let ask = json!({"part": part, "process": "cnc", "method": "milled"});
+        let answer = call(s, "mfg.check", ask);
+        if late.load(Ordering::SeqCst) {
+            reached = k;
+            break;
+        }
+        match answer {
+            Ok(v) => _ = lines.insert(part.clone(), mfg::line(&v)),
+            Err(e) if json!(e.code) == "check_failed" => {
+                lines.insert(part.clone(), mfg::line(&e.details));
+            }
+            Err(e) => faults.push(format!("mfg check {part}: {e:?}")),
+        }
+    }
+    s.set_job(Job::default());
+    _ = done.send(());
+    clock.join().unwrap();
+    for p in &parts[reached..] {
+        println!("  mfg check: {p}: not reached");
+    }
+    let table = corpus().join("mfg-switchwire.txt");
+    let update = std::env::var_os("UPDATE_MANIFEST").is_some();
+    faults.extend(mfg::hold(&table, &lines, &parts[reached..], update));
+    if reached == 0 {
+        faults.push("mfg check reached no part".into());
+    }
+    println!(
+        "  mfg check reached {reached} of {} parts in {:.0} s",
+        parts.len(),
+        t.elapsed().as_secs_f64()
+    );
+    faults
+}
+
+/// [`mfg_lines`] alone, without the assembly's trip through STEP: what
+/// writes its table.
+#[test]
+#[ignore = "run by name, after the fetch"]
+fn the_switchwires_parts_are_judged_as_recorded() {
+    let path = fetched().join(SWITCHWIRE);
+    assert!(path.exists(), "run scripts/fetch-corpus.sh");
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut s = Session::open(dir.path()).unwrap();
+    call(&mut s, "import", json!({"solid": true, "path": path})).unwrap();
+    let built = built_parts(&mut s);
+    let faults = mfg_lines(&mut s, &built);
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}
+
 /// Every file under `root`, by its path relative to it, with its bytes.
-fn files(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
-    let mut out = std::collections::BTreeMap::new();
+fn files(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = BTreeMap::new();
     let mut todo = vec![root.to_path_buf()];
     while let Some(dir) = todo.pop() {
         for e in std::fs::read_dir(&dir).unwrap() {
@@ -618,6 +709,8 @@ fn judged(row: &Value) -> Option<(&str, String, Option<&str>)> {
         "drill_diameter" => ("mfg_drill_diameter", "diameter_m".into(), None),
         "hole_depth_ratio" => ("mfg_hole_depth", "depth_m".into(), Some("diameter_m")),
         "thread_depth" => ("mfg_thread_depth", what(row), None),
+        "inner_corner_radius" => ("mfg_inner_corner_radius", "radius_m".into(), None),
+        "slot_width" => ("mfg_slot_width", "width_m".into(), None),
         _ => return None,
     })
 }
@@ -640,9 +733,13 @@ fn the_seeded_faults_are_found_at_their_values_and_no_others() {
         let v = call(
             &mut s,
             "mfg.check",
-            json!({"part": part, "process": process}),
-        )
-        .unwrap();
+            match process {
+                "cnc" => json!({"part": part, "process": process, "method": "milled"}),
+                _ => json!({"part": part, "process": process}),
+            },
+        );
+        // A corner no tool can make is an error: the report is its details.
+        let v = v.unwrap_or_else(|e| e.details);
         let mut faults: Vec<&Value> = v["findings"]
             .as_array()
             .unwrap()
@@ -653,26 +750,121 @@ fn the_seeded_faults_are_found_at_their_values_and_no_others() {
             let Some((code, key, over)) = judged(r).filter(|_| process == "cnc") else {
                 continue;
             };
-            let at = faults.iter().position(|f| {
-                f["code"] == code
-                    && f["features"] == json!([r["feature"]])
-                    && f["measured"].get(&key).is_some()
-            });
-            assert_eq!(at.is_some(), r["fault"] == true, "{part}: {r}: {v}");
-            let Some(at) = at else { continue };
-            let m = &faults.remove(at)["measured"];
-            let mm = |k: &str| m[k].as_f64().unwrap() * 1e3;
-            // A ratio's value is its depth over its diameter.
-            let want = r["value"].as_f64().unwrap() * over.map_or(1.0, mm);
-            assert!((mm(&key) - want).abs() < 1e-3, "{part}: {r}: {m}");
-            assert!(m.get(key.replace("_m", "_bounds_m")).is_none(), "{m}");
-            found += 1;
+            // A place's features take in what it lies against, so a rounded
+            // corner names its pocket and its fillet.
+            let is = |f: &&Value| {
+                let of = f["features"].as_array().unwrap();
+                f["code"] == code && of.contains(&r["feature"]) && f["measured"].get(&key).is_some()
+            };
+            let (own, rest): (Vec<&Value>, Vec<&Value>) = faults.into_iter().partition(is);
+            faults = rest;
+            assert_eq!(!own.is_empty(), r["fault"] == true, "{part}: {r}: {v}");
+            for f in &own {
+                let m = &f["measured"];
+                let mm = |k: &str| m[k].as_f64().unwrap() * 1e3;
+                // A ratio's value is its depth over its diameter.
+                let want = r["value"].as_f64().unwrap() * over.map_or(1.0, mm);
+                assert!((mm(&key) - want).abs() < 1e-4, "{part}: {r}: {m}");
+                assert!(m.get(key.replace("_m", "_bounds_m")).is_none(), "{m}");
+            }
+            found += usize::from(!own.is_empty());
         }
         assert!(faults.is_empty(), "{part}: {faults:?}");
         let sure = process != "cnc" || v["cannot_say"] == 0;
         assert!(sure, "{part}: {v}");
     }
-    assert_eq!(found, 6);
+    assert_eq!(found, 6 + 1 + 3 + 4 + 5);
+}
+
+/// The rules' answers for each place of `part`, clear ones too, against
+/// `profile`: where it is, how wide or round, and its verdict.
+fn places(
+    s: &mut Session,
+    part: &str,
+    rule: &str,
+    profile: &str,
+) -> Vec<(f64, [f64; 3], ryumfg::Verdict)> {
+    let profile = ryucad::mfg::profile::resolve(profile).unwrap();
+    let limits = ryucad::mfg::request::limits(&profile, "cnc", rule);
+    let slot = (rule == "slot_width").then(|| ryumfg::widest_slot(&limits).unwrap());
+    let part = ryucad::doc::id::Id::parse(part, "part").unwrap();
+    let facts = ryucad::mfg::facts::measure(s, &part, slot).unwrap();
+    let r = ryumfg::rules("cnc")
+        .iter()
+        .find(|r| r.name == rule)
+        .unwrap();
+    (r.run)(&facts, &limits)
+        .raws
+        .iter()
+        .map(|r| {
+            let size = r.measured.first().map_or(f64::NAN, |m| m.1.lo());
+            (size, r.at.unwrap_or([f64::NAN; 3]), r.verdict)
+        })
+        .collect()
+}
+
+/// Every seeded part through STEP: each corner and each slot is still
+/// there, and what was clear is no fault, nor a fault clear.
+#[test]
+fn the_seeded_parts_through_step_get_no_contrary_verdict() {
+    use ryumfg::Verdict::CannotSay;
+    let mut s = Session::open(&corpus().join("mfg-parts")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut back = Session::open(dir.path()).unwrap();
+    let parts: Vec<String> = s.project().parts.keys().map(|p| p.to_string()).collect();
+    let (mut seen, mut lost) = (0, 0);
+    for part in &parts {
+        let file = dir.path().join(format!("{part}.step"));
+        call(&mut s, "export", json!({"part": part, "out": file})).unwrap();
+        let ask = json!({"path": file, "part": part, "solid": true});
+        call(&mut back, "import", ask).unwrap();
+        for rule in ["inner_corner_radius", "slot_width"] {
+            for profile in ["generic", "jlccnc"] {
+                let was = places(&mut s, part, rule, profile);
+                let mut now = places(&mut back, part, rule, profile);
+                assert_eq!(was.len(), now.len(), "{part} {rule}: {was:?} {now:?}");
+                for (size, at, verdict) in was {
+                    let off = |n: &(f64, [f64; 3], _)| {
+                        (0..3).map(|k| (n.1[k] - at[k]).abs()).fold(0.0, f64::max)
+                    };
+                    // Sides that run alongside are as near anywhere along
+                    // them, so a slot is told by its width.
+                    let same = |n: &(f64, [f64; 3], _)| {
+                        (n.0 - size).abs() < 1e-7 && (rule == "slot_width" || off(n) < 1e-6)
+                    };
+                    let k = now.iter().position(same);
+                    let k = k.unwrap_or_else(|| panic!("{part} {rule}: {size} at {at:?}: {now:?}"));
+                    let is = now.remove(k).2;
+                    assert!(is == verdict || is == CannotSay, "{part} {rule} at {at:?}");
+                    seen += 1;
+                    lost += usize::from(is != verdict);
+                }
+            }
+        }
+    }
+    println!("{seen} answers, {lost} can't be said after STEP");
+    assert!(seen > 40, "{seen}");
+}
+
+/// The gearbox housing is sharp in every corner of its cavity, and a
+/// turned part is held to no slot.
+#[test]
+fn a_real_housings_sharp_corners_are_found() {
+    let ask = |part: &str, method: &str| json!({"part": part, "process": "cnc", "method": method});
+    let mut s = Session::open(&corpus().join("gearbox")).unwrap();
+    let v = call(&mut s, "mfg.check", ask("housing", "milled")).unwrap_or_else(|e| e.details);
+    let found = v["findings"].as_array().unwrap();
+    let sharp = found
+        .iter()
+        .filter(|f| f["code"] == "mfg_inner_corner_radius");
+    let sharp: Vec<_> = sharp.filter(|f| f["measured"]["radius_m"] == 0.0).collect();
+    assert!(!sharp.is_empty(), "{v}");
+    let mut s = Session::open(&corpus().join("radial-engine")).unwrap();
+    let v = call(&mut s, "mfg.check", ask("cyl-1", "turned")).unwrap();
+    let rows = v["rules"].as_array().unwrap();
+    let slot = rows.iter().find(|r| r["rule"] == "slot_width").unwrap();
+    assert_eq!(slot["verdict"], "not_applicable");
 }
 
 /// The same parts through STEP, where no hole says what made it: what was

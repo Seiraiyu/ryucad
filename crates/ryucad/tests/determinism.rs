@@ -7128,10 +7128,21 @@ fn mfg_section(golden: &mut Golden) {
             .unwrap();
         let mut s = ryucad::session::Session::open(&root).unwrap();
         let mut out = Vec::new();
-        for part in ["block-bad", "holes-bad", "holes-good"] {
+        for part in [
+            "block-bad",
+            "holes-bad",
+            "holes-good",
+            "corners-bad",
+            "limits-good",
+        ] {
             for profile in ["generic", "jlccnc"] {
-                let ask = json!({"part": part, "process": "cnc", "profile": profile, "all": true});
-                let v = pool.install(|| hole_call(&mut s, "mfg.check", ask));
+                let ask = json!({"part": part, "process": "cnc", "method": "milled",
+                    "profile": profile, "all": true});
+                let req = ryucad::proto::Request::from_rpc("mfg.check", Some(ask)).unwrap();
+                // One with an error answers with the report in its details.
+                let v = pool
+                    .install(|| ryucad::server::handle(&mut s, req))
+                    .unwrap_or_else(|e| e.details);
                 out.push(ryucad::doc::canonical::to_string(&v));
             }
         }

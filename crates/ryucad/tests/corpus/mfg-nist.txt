@@ -1,0 +1,3 @@
+# What `mfg check --process cnc --method milled` says of NIST's parts
+# (ryustep's tests/corpus), a line a part. After a deliberate change:
+# UPDATE_MANIFEST=1 cargo test -p ryucad --release --test mfg_walls nist

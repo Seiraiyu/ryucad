@@ -55,6 +55,8 @@ pub struct Caches {
     blends: crate::blends::Cache,
     /// Distances between placed solids, for `clearance`.
     clearance: crate::clearance::Cache,
+    /// What the manufacturing rules read of solids, for `mfg.check`.
+    mfg: crate::mfg::facts::Cache,
     /// The last sweeps' answers (`assembly.sweep`), by what they swept.
     sweeps: crate::motion::Cache,
     /// The last merge status, by the key of what it was computed from.
@@ -98,6 +100,7 @@ impl Caches {
             mass: self.mass.clone(),
             blends: self.blends.clone(),
             clearance: self.clearance.clone(),
+            mfg: self.mfg.clone(),
             sweeps: self.sweeps.clone(),
             merge_status: None,
             merge_scanned: None,
@@ -140,10 +143,13 @@ impl Caches {
     }
 
     /// How many verdicts are kept (interference, clearance, mass,
-    /// blends), which the budget's `Fixed` counts.
+    /// blends, manufacturing facts), which the budget's `Fixed` counts.
     pub(crate) fn verdicts(&self) -> u64 {
-        (self.interference.len() + self.clearance.len() + self.mass.len() + self.blends.len())
-            as u64
+        (self.interference.len()
+            + self.clearance.len()
+            + self.mass.len()
+            + self.blends.len()
+            + self.mfg.len()) as u64
     }
 
     pub fn meshes(&self) -> &crate::mesh::Cache {
@@ -196,6 +202,14 @@ impl Caches {
 
     pub fn clearance_mut(&mut self) -> &mut crate::clearance::Cache {
         &mut self.clearance
+    }
+
+    pub fn mfg(&self) -> &crate::mfg::facts::Cache {
+        &self.mfg
+    }
+
+    pub fn mfg_mut(&mut self) -> &mut crate::mfg::facts::Cache {
+        &mut self.mfg
     }
 
     pub fn sweeps(&self) -> &crate::motion::Cache {

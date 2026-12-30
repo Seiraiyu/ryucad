@@ -1,0 +1,39 @@
+name: scratch ryumfg 1b census
+on:
+  push:
+    branches: [scratch/ryumfg-1b-census]
+defaults:
+  run:
+    shell: bash -o pipefail {0}
+jobs:
+  census:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - run: cargo build --release -p ryucad
+      - run: |
+          mkdir -p /tmp/w /tmp/out && cp target/release/ryucad /tmp/w/ryucad
+          git archive origin/scratch/ryumfg-0a probes/repros/block-1 | tar -x -C /tmp/w
+          cp scratch-census.py /tmp/w/census.py
+          python3 -I -B /tmp/w/census.py /tmp/w/ryucad /tmp/out block $PWD
+      - if: always()
+        run: python3 -I -B /tmp/w/census.py /tmp/w/ryucad /tmp/out nist $PWD
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: census, path: /tmp/out}
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - run: cargo test -p ryumfg --release --no-fail-fast 2>&1 | grep -v "^PROBE" | tail -150
+      - if: always()
+        run: cargo test -p ryucad --release --no-fail-fast --test mfg_corners --test mfg 2>&1 | grep -v "^PROBE" | cut -c1-2000 | tail -200
+      - if: always()
+        run: cargo test -p ryucad --release --no-fail-fast --test corpus -- seeded turns_over housings 2>&1 | grep -v "^PROBE" | cut -c1-3000 | tail -120
