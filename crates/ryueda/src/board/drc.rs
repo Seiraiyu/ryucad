@@ -2003,11 +2003,40 @@ fn mask_hit(
     {
         return None;
     }
-    let v = measure::closer(body, obody, rule);
+    let mut v = measure::closer(body, obody, rule);
     if v == Verdict::No {
         return None;
     }
-    let d = measure::distance(body, obody);
+    let mut d = measure::distance(body, obody);
+    // Copper joined to the opening's own is one conductor with it: solder
+    // across the gap joins nothing new (#2339). Another island of the net
+    // is judged, by its own pieces where an item is on both; so is another
+    // net shorted to the opening's.
+    if o.net.is_none() || net.is_none() || o.net == net {
+        let own = islands_of(c, o.key);
+        let on_own = |i: u32| {
+            c.copper
+                .island_of(&Node::Piece(k.clone(), i))
+                .is_some_and(|id| own.contains(&id))
+        };
+        let n = c.copper.pieces(k);
+        let shared = (0..n).filter(|&i| on_own(i)).count() as u32;
+        if n > 0 && shared == n {
+            return None;
+        }
+        if shared > 0 {
+            let near = c
+                .copper
+                .piece_bodies(k)
+                .into_iter()
+                .filter(|(i, _)| !on_own(*i))
+                .map(|(_, b)| (measure::closer(&b, obody, rule), b))
+                .filter(|(v, _)| *v != Verdict::No)
+                .min_by_key(|(_, b)| measure::distance(b, obody).map(|d| d.nm))?;
+            v = near.0;
+            d = measure::distance(&near.1, obody);
+        }
+    }
     let what = match k {
         Key::Track(id) => format!("track {id}"),
         Key::Via(id, _) => format!("via {id}"),
@@ -2280,8 +2309,11 @@ fn mask_clearance_dirty(
 /// Copper under the mask closer than the preset's mask rule to an
 /// opening on its side (ryueda 16.B, #1567): tracks, tented vias, pours,
 /// copper graphics and pads without an opening there, against pads' and
-/// untented vias' openings, of either net. An item touching the
-/// opening's owner's copper is its own connection and isn't judged.
+/// untented vias' openings, of another net or of another island of the
+/// same one. Copper on the opening's own island isn't judged, whether it
+/// touches the pad or comes back past it (#2339, a departure from design
+/// 1360's "both nets"): solder across that gap joins one conductor to
+/// itself. A via too close to its own pad is [`same_net`]'s.
 pub fn mask_clearance(
     c: &Connectivity,
     s: &BoardShapes,
@@ -9038,7 +9070,7 @@ mod tests {
 
     use super::*;
     /// ryueda 16.B (#1567's note): a same-net via near, not on, its pad's
-    /// opening is judged; a track into its own pad isn't; an untented via's
+    /// opening and not joined to it is judged; a track into its own pad isn't; an untented via's
     /// opening is judged against another net's track; a pad with no opening
     /// of its own is copper under the mask.
     #[test]
@@ -9101,6 +9133,84 @@ mod tests {
             ],
             "{f:#?}"
         );
+    }
+
+    /// #2339: copper on the opening's own island is one conductor with its
+    /// pad, so solder across the gap joins nothing new: a track leaving the
+    /// pad and coming back 50 µm past its opening isn't judged. The same
+    /// copper cut off the pad is another island of the net, and is.
+    #[test]
+    fn mask_clearance_judges_another_island_of_the_net_and_not_the_openings_own() {
+        let x = 3 * MM + 300 * UM + 50 * UM + 100 * UM;
+        let found = |joined: bool| {
+            let mut s = board(20 * MM, 10 * MM);
+            s.smd(
+                "c1",
+                "1",
+                (3 * MM, 5 * MM),
+                (600 * UM, 600 * UM),
+                Some("gnd"),
+            )
+            .track(
+                "back",
+                "gnd",
+                CopperLayer::Top,
+                200 * UM,
+                &[(x, 8 * MM), (x, 3 * MM)],
+            );
+            if joined {
+                s.track(
+                    "out",
+                    "gnd",
+                    CopperLayer::Top,
+                    200 * UM,
+                    &[(3 * MM, 5 * MM), (3 * MM, 8 * MM), (x, 8 * MM)],
+                );
+            }
+            let c = connect::connect("b", &s);
+            // An edit of the pad says what the whole check does.
+            let d = dirty_named(&c, &["b:c1/1"]);
+            let whole = mask_clearance(&c, &s, &preset::JLC_2L, Scope::All);
+            let edit = mask_clearance(&c, &s, &preset::JLC_2L, Scope::Dirty(&d));
+            assert_eq!(whole, edit);
+            whole
+        };
+        assert!(found(true).is_empty(), "{:#?}", found(true));
+        let f = found(false);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].refs, ["b:c1/1", "b:track/back"]);
+        assert_eq!(f[0].details["distance_nm"], 50_000);
+    }
+
+    /// #2339: a via joined to its SMD pad and 60 µm from it is off the
+    /// mask rule, and still an error by the same-net rule for a via and
+    /// an SMD pad.
+    #[test]
+    fn a_via_joined_to_its_pad_and_too_close_is_the_same_net_rules_error() {
+        let at = (3 * MM + 300 * UM + 60 * UM + 300 * UM, 5 * MM);
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd(
+            "c1",
+            "1",
+            (3 * MM, 5 * MM),
+            (600 * UM, 600 * UM),
+            Some("gnd"),
+        )
+        .via("near", "gnd", at, 300 * UM, 600 * UM)
+        .track(
+            "leg",
+            "gnd",
+            CopperLayer::Top,
+            200 * UM,
+            &[(3 * MM, 5 * MM), at],
+        );
+        let c = connect::connect("b", &s);
+        assert!(mask_clearance(&c, &s, &preset::JLC_2L, Scope::All).is_empty());
+        let f = same_net(&c, &Rules::plain(&preset::JLC_2L), Scope::All);
+        assert_eq!(codes(&f), [Code::DrcSameNetSpacing], "{f:#?}");
+        assert!(f[0].is_error(), "{f:#?}");
+        assert_eq!(f[0].details["distance_nm"], 60_000);
+        assert!(f[0].refs.contains(&"b:via/near".to_owned()), "{f:#?}");
     }
 
     /// ryueda 25.B: a track 50 µm off a plated hole's opening is judged,

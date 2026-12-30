@@ -241,8 +241,8 @@ fn lint_faults_give_exactly_their_findings() {
 }
 
 /// Spacing faults give exactly their findings (ryueda 16.A): a via 60 µm
-/// from its own pad is one `drc_same_net_spacing` (and, since 16.B, one
-/// `drc_mask_clearance`), and one on its pad's
+/// from its own pad, joined to it, is one `drc_same_net_spacing` alone
+/// (#2339: its copper is the opening's own island), and one on its pad's
 /// centre one `drc_via_in_pad` (jlc-2l), on one thread and eight, with and without inert scoped rules; the clean board under
 /// those rules is still clean.
 #[test]
@@ -268,13 +268,11 @@ fn spacing_faults_give_exactly_their_findings() {
             let Some(n) = (0..spec.count() - 1).find(|&n| spec.by_vias(n)) else {
                 continue;
             };
-            // ryueda 16.B (#1567's note): a same-net via 60 µm off its pad
-            // is also under the mask rule from the pad's opening.
             for (fault, code, all) in [
                 (
                     Fault::ViaAtPad(n),
                     Code::DrcSameNetSpacing,
-                    &[Code::DrcMaskClearance, Code::DrcSameNetSpacing][..],
+                    &[Code::DrcSameNetSpacing][..],
                 ),
                 (
                     Fault::ViaInPad(n),
