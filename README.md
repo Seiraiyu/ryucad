@@ -10,10 +10,10 @@
 **CAD for AI agents to drive.** Agents model through a CLI and a JSON-RPC session, and people watch, point and judge in a live viewer. Underneath is **ryukei**, a B-rep kernel written from scratch in Rust for large assemblies and identical results on every platform. **[ryueda](#ryueda-electronics)** does the same for circuit boards.
 
 <p align="center">
-  <img src="assets/hero.gif" alt="An agent works on a two-stage gearbox through the ryucad CLI: it reads the mates, gives the gears bronze, weighs the assembly, cuts and explodes it, rounds the housing's corners, compares the change with Git's HEAD, and exports STEP, 3MF and USDZ. Every model frame is a ryucad render">
+  <img src="assets/ryucad-motion.gif" alt="A five-cylinder radial engine, cut open, turning: the crank drives five rods and pistons; every frame is a ryucad render">
 </p>
 
-An agent works on a gearbox in the GIF above. Every step is a CLI command, and every model frame is `ryucad render`.
+The animations on this page are renders by the released ryucad and ryueda, apart from the app's window, and the caption in each frame is the command behind it. Frames are rendered one by one, and ryucad's are put on a dark background afterwards; playback isn't real time.
 
 ## Why ryucad
 
@@ -73,7 +73,9 @@ Run `ryucad daemon stop --all` and delete `~/.ryucad` (`%USERPROFILE%\.ryucad` o
 
 ## ryucad: parts and assemblies
 
-<!-- ryucad animations (ryueda-27): motion, explode, section -->
+<p align="center">
+  <img src="assets/ryucad-section.gif" alt="A cutting plane sweeping through the running engine and out again; every frame is a ryucad render">
+</p>
 
 ### A first session
 
@@ -103,13 +105,17 @@ Every command prints one JSON document, `{"ok", "result" | "error", "warnings"}`
 - **Git:** any revision is rebuilt, `ryucad diff --model` compares face by face, and merges go by value. `ryucad worktree add` gives each agent its own branch and daemon.
 - **PDM:** part numbers, revisions, releases, BOMs and where-used, kept in the same repository. Hosted review is at [review.seiraiyu.com](https://review.seiraiyu.com), the paid service.
 
+<p align="center">
+  <img src="assets/ryucad-explode.gif" alt="The engine coming apart and going back together; every frame is a ryucad render">
+</p>
+
 ### The app
 
 <p align="center">
-  <img src="assets/app.gif" alt="The ryucad-app window on macOS following the same agent: the gearbox in its tiles, cut by the agent's section plane, exploded, and the housing's change compared with HEAD, with toasts and an activity feed that name the agent and offer Undo">
+  <img src="assets/app.gif" alt="The ryucad-app window on macOS following an agent: a gearbox in its tiles, cut by the agent's section plane, exploded, and the housing's change compared with HEAD, with toasts and an activity feed that name the agent and offer Undo">
 </p>
 
-`ryucad-app` is a viewer that follows the agent. Above, it follows the same session on a Mac, and nobody touches it. People select, measure, comment and undo there. Everything the app does is also a command, and the app writes nothing of its own.
+`ryucad-app` is a viewer that follows the agent. Above, it follows an agent working on a gearbox, on a Mac, and nobody touches it. People select, measure, comment and undo there. Everything the app does is also a command, and the app writes nothing of its own.
 
 ## ryueda: electronics
 
@@ -200,8 +206,6 @@ An agent rarely draws a resistor: `ryueda import kicad` and `ryueda import altiu
 <p align="center">
   <img src="assets/ryueda-enclosure.gif" alt="The same board in its enclosure in ryucad: the lid and the board lift out, the whole turns once, and it closes again. Every frame is a ryucad render">
 </p>
-
-Frames are rendered one by one; playback isn't real time.
 
 ## Also in this repo
 
