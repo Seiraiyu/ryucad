@@ -209,6 +209,12 @@ An agent rarely draws a resistor: `ryueda import kicad` and `ryueda import altiu
 
 Here a script reads each part's place from the file `ryueda board mcad` writes, and sets the enclosure's parameters in ryucad from it. The board follows CIRCUITSTATE's Mitayi-Pico-D1 (MIT). The parts' 3D models are from KiCad's library (CC-BY-SA 4.0 with its exception), except the micro-USB connector, which is ours, as the enclosure is.
 
+<p align="center">
+  <img src="assets/ryueda-enclosure-move.gif" alt="The board above its base, with the lid lifted off. The red LED moves across the board, then its opening in the lid and its light pipe slide over to it.">
+</p>
+
+Move the red LED on the board, and its opening and light pipe follow. ryueda and ryucad don't link by themselves: a script carries the LED's position from ryueda's board file to the enclosure's parameters.
+
 ## Also in this repo
 
 - **ryuplm** is product lifecycle management beside PDM. It covers catalogues of items in Git, part numbers, approved makers, BOMs across ryucad and ryueda, engineering changes, compliance and cost, and imports from any spreadsheet.

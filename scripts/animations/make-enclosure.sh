@@ -1,5 +1,5 @@
 #!/bin/sh
-# Makes ryueda-enclosure.gif: make-enclosure.sh <ryucad> <ryueda> <KiCad 9.0.9 libraries> <new folder>.
+# Makes ryueda-enclosure.gif and ryueda-enclosure-move.gif: make-enclosure.sh <ryucad> <ryueda> <KiCad 9.0.9 libraries> <new folder>.
 # Run it inside a checkout of this repository. Made with ryucad v0.13.5, ryueda
 # v0.4.1, Python 3 with NumPy and Pillow, DejaVu Sans Mono.
 #
@@ -13,6 +13,11 @@
 # enclosure_board.py makes the board, enclosure_case.py reads each part's place
 # from the file `ryueda board mcad` writes and builds the enclosure around it,
 # enclosure_film.py renders each frame with one `ryucad render`.
+#
+# The second loop: enclosure_move.py removes the red LED's tracks, places it at
+# the board's top edge and routes it again, with no DRC error. In
+# enclosure_move_film.py the LED's jump is a cross-fade between the two boards;
+# the opening's slide is a rebuild per frame, the script setting D3's place.
 set -eu
 here=$(cd "$(dirname "$0")" && pwd); repo=$(git rev-parse --show-toplevel)
 ryucad=$(realpath "$1"); ryueda=$(realpath "$2"); kicad=$(realpath "$3"); mkdir -p "$4"; out=$(realpath "$4")
@@ -30,4 +35,7 @@ python3 "$here/enclosure_board.py" "$ryueda" "$board" "$kicad"
 "$ryueda" -C "$board" board mcad pico --out "$out/mcad" > /dev/null; "$ryueda" -C "$board" daemon stop
 python3 "$here/enclosure_case.py" "$ryucad" "$out/product" "$out/mcad/pico.pcba.json" > /dev/null
 python3 "$here/enclosure_film.py" "$ryucad" "$out/product" "$out/ryueda-enclosure.gif"
+cp -r "$board" "$out/moved"; python3 "$here/enclosure_move.py" "$ryueda" "$out/moved"
+"$ryueda" -C "$out/moved" board mcad pico --out "$out/mcad-moved" > /dev/null; "$ryueda" -C "$out/moved" daemon stop
+python3 "$here/enclosure_move_film.py" "$ryucad" "$out/product" "$out/mcad-moved/pico.pcba.json" 40,23.1 "$out/ryueda-enclosure-move.gif"
 "$ryucad" -C "$out/product" daemon stop
