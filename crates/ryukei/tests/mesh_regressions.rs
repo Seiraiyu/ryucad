@@ -548,17 +548,18 @@ fn walls_as_tall_as_the_chord_mesh_in_thousands() {
 
 /// #2405: two faces sharing an edge that ends beside the tip of one of
 /// them (a spline patch with a side collapsed to a point), within the
-/// edge's tolerance of the tip but not on it. The edge's vertex projects to one side of the patch's
-/// parameter plane and the edge's curve beside it to the other, a jump no
-/// bisection closes: the edge ran to its depth limit and both faces were
-/// `RefinementStalled` at every quality. `second` puts another vertex on
-/// the tip itself, a short edge running from it to the first.
+/// edge's tolerance of the tip but not on it. The edge's vertex projects
+/// to one side of the patch's parameter plane and the edge's curve beside
+/// it to the other, a jump no bisection closes: the edge ran to its depth
+/// limit and both faces were `RefinementStalled` at every quality.
+/// `second` puts another vertex on the tip itself, a short edge running
+/// from it to the first.
 fn beside_a_tip(second: bool, turned: f64, lean: f64) -> ryukei::topo::Body {
     use ryukei::geom::{Curve, Frame, KnotVector, Line, NurbsSurface, Plane, Point3, Surface};
     use ryukei::heal::{Edge, Face, Loop, ReferenceOptions, Shape, Shell, Use, Vertex, reference};
     use ryukei::name::OpKey;
     use ryukei::topo::Sense;
-    let l = 1e-2;
+    let (l, bow) = (1e-2, 2e-3);
     let at = |a: f64, r: f64, z: f64| {
         let a = a + turned;
         Point3::new(r * ryukei::math::cos(a), r * ryukei::math::sin(a), z)
@@ -568,7 +569,7 @@ fn beside_a_tip(second: bool, turned: f64, lean: f64) -> ryukei::topo::Body {
     // sector's opening.
     let k = |d: usize| KnotVector::clamped(d, &[0.0, 1.0], &[d + 1, d + 1]).unwrap();
     let mut points = Vec::new();
-    for (a, z) in [(0.0, 0.0), (0.5 * open, 2e-3), (open, 0.0)] {
+    for (a, z) in [(0.0, 0.0), (0.5 * open, bow), (open, 0.0)] {
         points.extend([tip, at(a, l, z)]);
     }
     let patch = NurbsSurface::new([k(2), k(1)], points, None).unwrap();
@@ -592,7 +593,7 @@ fn beside_a_tip(second: bool, turned: f64, lean: f64) -> ryukei::topo::Body {
     let row = {
         let c = ryukei::geom::NurbsCurve::new(
             k(2),
-            vec![corners[0], at(0.5 * open, l, 2e-3), corners[1]],
+            vec![corners[0], at(0.5 * open, l, bow), corners[1]],
             None,
         )
         .unwrap();
@@ -705,10 +706,17 @@ fn meshes_beside_a_tip(second: bool, turned: f64, lean: f64, chord: f64, angle: 
     for f in &m.faces {
         let s = body.surface(body.face(f.face).unwrap().surface).unwrap();
         for t in &m.triangles[f.triangles.start as usize..f.triangles.end as usize] {
-            let p = t.map(|c| m.positions[m.corners[c as usize].position as usize]);
+            let c = t.map(|c| m.corners[c as usize]);
+            let p = c.map(|c| m.positions[c.position as usize]);
             let mid = p[0] + ((p[1] - p[0]) + (p[2] - p[0])) / 3.0;
-            let d = s.distance(mid);
-            assert!(d <= chord + loosest, "{at}: {d}");
+            // A point of the face near enough says so without a
+            // projection, which is slow over a fine mesh's triangles.
+            let of = |x: fn(&ryukei::mesh::Corner) -> f64| c.iter().map(x).sum::<f64>() / 3.0;
+            let near = s.point(of(|c| c.uv.x), of(|c| c.uv.y));
+            if near.distance(mid) > chord + loosest {
+                let d = s.distance(mid);
+                assert!(d <= chord + loosest, "{at}: {d}");
+            }
         }
     }
 }
@@ -727,11 +735,16 @@ fn an_edge_ending_beside_a_tip_within_its_tolerance_meshes() {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "slow in a debug build: run it in release")]
 fn an_edge_ending_beside_a_tip_meshes_at_every_quality() {
-    for second in [false, true] {
-        for (turned, lean) in [(0.0, -1.2), (0.7, -1.2), (0.0, -0.6), (2.9, -1.4)] {
-            for (chord, angle) in [(1.5e-4, 45f64), (7e-6, 15.0), (1.8e-6, 8.0)] {
-                meshes_beside_a_tip(second, turned, lean, chord, angle);
-            }
+    let poses = [(0.0, -1.2), (0.7, -1.2), (0.0, -0.6), (2.9, -1.4)];
+    std::thread::scope(|s| {
+        for (turned, lean) in poses {
+            s.spawn(move || {
+                for second in [false, true] {
+                    for (chord, angle) in [(1.5e-4, 45f64), (7e-6, 15.0), (1.8e-6, 8.0)] {
+                        meshes_beside_a_tip(second, turned, lean, chord, angle);
+                    }
+                }
+            });
         }
-    }
+    });
 }
