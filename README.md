@@ -7,7 +7,7 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Downloads](https://img.shields.io/github/downloads/Seiraiyu/ryucad/total)](https://github.com/Seiraiyu/ryucad/releases)
 
-**CAD for AI agents to drive.** Agents model through a CLI and a JSON-RPC session, and people watch, point and judge in a live viewer. Underneath is **ryukei**, a B-rep kernel written from scratch in Rust for large assemblies and identical results on every platform. **[ryueda](#ryueda-electronics)** does the same for circuit boards.
+**CAD for AI agents to drive.** Agents model through a CLI and a JSON-RPC session, and people review, point and judge in a live viewer. Underneath is **ryukei**, a B-rep kernel written from scratch in Rust for large assemblies and identical results on every platform. **[ryueda](#ryueda-electronics)** does the same for circuit boards.
 
 <p align="center">
   <img src="assets/ryucad-motion.gif" alt="A five-cylinder radial engine, cut open, turning: the crank drives five rods and pistons; every frame is a ryucad render">
@@ -17,13 +17,13 @@ The animations on this page are renders by the released ryucad and ryueda, apart
 
 ## Why ryucad
 
-- **Agents model, people watch.** Every operation is a command or a JSON-RPC request with structured errors and stable codes.
+- **Agents model, people review.** Every operation is a command or a JSON-RPC request with structured errors and stable codes.
 - **A model is a folder of text files in Git.** Each feature is one JSON file, and ryucad's drivers diff and merge them by value.
 - **References survive edits.** Faces and edges have stable names, so a rebuild never moves a reference to the wrong edge.
 - **Built for scale and agreement.** ryukei keeps topology in flat arrays, runs in parallel, and gives bit-identical results on every OS and CPU.
 - **Built because OCCT wasn't enough.** FreeCAD's kernel couldn't handle large assemblies, so ryukei is tested head to head against OCCT and NVIDIA's SMLib.
 
-## Try it with your agent
+## Prompt for your agent
 
 Paste this into Claude Code, Codex or any agent that can run commands, in an empty folder:
 
@@ -119,7 +119,7 @@ Every command prints one JSON document, `{"ok", "result" | "error", "warnings"}`
 
 ## ryueda: electronics
 
-**Circuit boards, driven the same way.** An agent captures the schematic, places and routes the board, runs the checks and writes the files a board house needs, all by command. The project is text in Git, and people watch it in `ryueda-app`.
+**Circuit boards, driven the same way.** An agent captures the schematic, places and routes the board, runs the checks and writes the files a board house needs, all by command. The project is text in Git, and people review it in `ryueda-app`.
 
 <p align="center">
   <img src="assets/ryueda-board.gif" alt="A buck converter's schematic becomes a board: 20 parts are placed one by one, tracks and vias replace the thin lines of unrouted nets, and copper pours fill it. Every frame is a ryueda render">

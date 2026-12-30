@@ -46,7 +46,9 @@ Read the file, then paste it into a [new bug report](https://github.com/Seiraiyu
 
 Issues labelled [`agent-ready`](https://github.com/Seiraiyu/ryucad/issues?q=is%3Aissue+is%3Aopen+label%3Aagent-ready) are small, can be tested on a laptop, and need no private files. Each one holds a prompt that says what to change, which files to read, how to prove it works, and when to stop.
 
-1. Comment on the issue that you're taking it, so nobody does it twice.
+These issues aren't held open for outside contributors. Anyone may take one, our own agents included, and it's first come, first served. New ones are added regularly, as we sort through the open issues.
+
+1. Check that nobody has commented that they're taking it, and that no open pull request fixes it. Then comment that you're taking it, before you start.
 2. Fork and clone the repo, start your agent in it, and paste the issue's prompt.
 3. Read what it did. You don't have to follow every line, but the tests it says it ran should have their output in the pull request.
 4. Open the pull request from your fork. The template asks what was run, what wasn't, and which agent you used.
@@ -61,7 +63,7 @@ For a new feature, a new file format or a change to how something works, [open a
 
 ## What you get back
 
-- **A first answer within a day or so.**
+- **An answer.** We aim to answer within a few days.
 - **A review that says exactly what to change**, in words you can paste to your agent. If we close a pull request, we say why and what would be accepted instead.
 - **Credit in the release notes** of the version your change ships in.
 
