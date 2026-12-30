@@ -1231,6 +1231,53 @@ fn a_box_cornered_on_a_cones_axis_cuts_a_quarter() {
     }
 }
 
+/// A needle's face takes many triangles at a display's quality, 142,506 at
+/// 300 times, and is no face that can't be meshed (#2311).
+#[test]
+fn a_box_cornered_on_a_needles_axis_cuts_a_quarter() {
+    for (r, ratio) in [
+        (0.01, 270.0),
+        (0.01, 300.0),
+        (0.01, 1000.0),
+        (0.001, 3000.0),
+    ] {
+        let h = r * ratio;
+        let (cone, _) = primitive::cone(OpKey(1), r, h, &Rigid::IDENTITY).unwrap();
+        let cut = quarter(BooleanOp::Subtract, &cone, 0.0, &Rigid::IDENTITY, h)
+            .unwrap_or_else(|e| panic!("{ratio} times: {e}"));
+        assert_eq!(check(&cut), [], "{ratio} times");
+    }
+}
+
+/// Nor is a cone's face with 1,604 holes cut in half through the tip.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "slow in a debug build")]
+fn a_cone_full_of_holes_is_cut_through_its_tip() {
+    let cone = primitive::cone(OpKey(1), 0.05, 0.05, &at(0.0, 0.0, -0.05))
+        .unwrap()
+        .0;
+    let pitch = 0.045 / 32.0;
+    let pin = primitive::cylinder(OpKey(2), 0.3 * pitch, 0.2, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let holes: Vec<(&Body, Rigid)> = (-32..=32)
+        .flat_map(|i| (0..=32).map(move |j| (f64::from(i) * pitch, (f64::from(j) + 0.5) * pitch)))
+        .filter(|(x, y)| x * x + y * y < 0.045 * 0.045)
+        .map(|(x, y)| (&pin, at(x, y, -0.1)))
+        .collect();
+    assert_eq!(holes.len(), 1604);
+    let holed = run(BooleanOp::Subtract, &cone, &holes);
+    let block = primitive::block(OpKey(3), 0.5, 0.5, 0.4, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let half = run(
+        BooleanOp::Subtract,
+        &holed,
+        &[(&block, at(-0.25, -0.5, -0.2))],
+    );
+    assert_eq!(half.faces().count(), 1607);
+}
+
 /// The same at every five degrees, three radii, twelve heights, and moved
 /// and turned as a whole.
 #[test]

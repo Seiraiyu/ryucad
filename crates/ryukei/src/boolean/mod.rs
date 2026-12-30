@@ -636,8 +636,10 @@ fn meshes_at_tips(
     let ids: Vec<FaceId> = faces.iter().map(|f| f.0).collect();
     let meshed = match crate::mesh::faces_mesh_in(body, &ids, &params, m) {
         Ok(ok) => ok,
-        // `work::run` reports a cancel or a spent budget.
-        Err(Error::Cancelled) => return Ok(()),
+        // `work::run` reports a cancel or a spent budget. A face of more
+        // triangles than a display takes isn't one that can't be meshed
+        // (holes by the thousand ask for as many), and the display says so.
+        Err(Error::Cancelled | Error::MeshTooLarge { .. }) => return Ok(()),
         Err(_) => vec![false; ids.len()],
     };
     match faces.into_iter().zip(meshed).find(|(_, ok)| !ok) {

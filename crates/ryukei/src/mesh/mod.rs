@@ -288,30 +288,22 @@ pub(crate) fn tessellate_faces_in(
 }
 
 /// Whether each of `faces` meshes on its own, in the order given, by
-/// the rounds and second tries the body's mesh gives it, in at most
-/// [`FACE_TRIANGLES`] triangles a face. For a boolean that must not give
-/// a face no display can draw (#2311).
+/// the rounds, second tries and limit the body's mesh gives it. For a
+/// boolean that must not give a face no display can draw (#2311). Fails
+/// with [`Error::MeshTooLarge`] as the body's mesh would, which says
+/// nothing of whether the faces mesh.
 pub(crate) fn faces_mesh_in(
     body: &Body,
     faces: &[FaceId],
     params: &MeshParams,
     m: &Meter,
 ) -> Result<Vec<bool>, Error> {
-    let params = MeshParams {
-        max_triangles: FACE_TRIANGLES * faces.len() as u64,
-        ..*params
-    };
-    let (mesh, _) = tessellate_on(body, &params, Some(faces), [ROUNDS, LOCAL_ROUNDS], m)?;
+    let (mesh, _) = tessellate_on(body, params, Some(faces), [ROUNDS, LOCAL_ROUNDS], m)?;
     Ok(faces
         .iter()
         .map(|&f| mesh.faults.iter().all(|x| x.face != f))
         .collect())
 }
-
-/// The triangles [`faces_mesh_in`] allows a face. One that meshes takes
-/// about ten thousand; one that never settles is halved into millions,
-/// gigabytes and many seconds, which this ends.
-const FACE_TRIANGLES: u64 = 1 << 17;
 
 /// The rounds of boundary requests [`tessellate_faces_in`] allows: three
 /// past the first halving all along. Three left 160 pairs of two
