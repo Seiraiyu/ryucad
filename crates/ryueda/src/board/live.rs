@@ -3658,8 +3658,8 @@ pub(crate) mod tests {
     /// there, so a small pour far off, given another clearance or net,
     /// changes which vias a controlled track's void names; so does a via
     /// moved within that hole's reach of the track, well past the reference
-    /// planes' distance. (Main's seeded session property covers this too;
-    /// this branch doesn't have it.)
+    /// planes' distance. The unit test in `controlled` passes without that
+    /// reach, and the seeded session property meets it only by chance.
     #[test]
     fn a_voids_vias_follow_a_far_pours_terms_and_a_vias_move_as_a_rebuild() {
         use crate::board::file::{Contour, CopperLayer, Op, POUR_KIND};
