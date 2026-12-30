@@ -26743,6 +26743,102 @@ fn board_swap_keeps_what_still_reaches_and_answers_the_rest_as_ratsnest() {
     assert!(c.to_string().contains("c_0_1uf"), "{c}");
 }
 
+/// #1916: each track or via an unroute keeps names the commands that take
+/// it off the board, and run as written they do, whatever held it.
+#[test]
+fn unroute_names_the_commands_that_remove_what_it_kept() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        id,
+        "--ops",
+        r#"[{"net":"ss","layer":"top","width":"0.1mm","path":[["8.8mm","6.2mm"],["8.8mm","5.0mm"]],"id":"stubsabcde"}]"#,
+    ]);
+    p.ok(&["board", "track", "edit", id, "stubsabcde", "--lock"]);
+    let mut seen = std::collections::BTreeSet::new();
+    for part in ["C4", "C1", "C2", "U1", "L1"] {
+        let v = p.ok(&["board", "unroute", id, part, "--dry-run"]);
+        for k in v["kept"].as_array().unwrap() {
+            if !seen.insert(k["why"].as_str().unwrap().to_owned()) {
+                continue;
+            }
+            let item = k["ref"].as_str().unwrap().split_once(':').unwrap().1;
+            let (kind, name) = item.split_once('/').unwrap();
+            let run: Vec<Vec<&str>> = k["run"]
+                .as_array()
+                .unwrap_or_else(|| panic!("no run: {k}"))
+                .iter()
+                .map(|c| c.as_str().unwrap().split(' ').skip(1).collect())
+                .collect();
+            assert_eq!(run.len(), if k["why"] == "locked" { 2 } else { 1 }, "{k}");
+            for (i, c) in run.iter().enumerate() {
+                let mut c = c.clone();
+                c.push("--allow-errors");
+                let done = p.ok(&c);
+                assert!(done["drc"].is_object(), "{i}: {done}");
+            }
+            let gone = p.fails(&["board", kind, "delete", id, name], "not_found", 1);
+            assert!(gone.to_string().contains(name), "{gone}");
+        }
+    }
+    assert!(seen.contains("locked") && seen.contains("pour"), "{seen:?}");
+}
+
+/// #1917: a swap says which files it wrote, those that differ and no
+/// other, and that the board's own didn't change when none did.
+#[test]
+fn board_swap_says_which_files_it_wrote() {
+    fn files(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+        fixture_files(root)
+            .into_iter()
+            .filter(|(k, _)| k.ends_with(".json"))
+            .collect()
+    }
+    let id = buck_board::BOARD;
+    // With a stub that goes, and without: the board changes only with it.
+    for stub in [false, true] {
+        let p = Pair::buck_board();
+        if stub {
+            p.ok(&[
+                "board",
+                "track",
+                "add",
+                id,
+                "--ops",
+                r#"[{"net":"ss","layer":"top","width":"0.1mm","path":[["8.8mm","6.2mm"],["8.8mm","5.0mm"]],"id":"stubsabcde"}]"#,
+            ]);
+        }
+        let root = p.direct.join("board");
+        let before = files(&root);
+        let revision = p.ok(&["board", "show", id])["revision"].clone();
+        let v = p.ok(&[
+            "board",
+            "swap",
+            id,
+            "C4",
+            "--of",
+            "c_47uf",
+            "--allow-errors",
+        ]);
+        let after = files(&root);
+        let differs: Vec<&String> = before
+            .keys()
+            .chain(after.keys())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter(|k| before.get(*k) != after.get(*k))
+            .collect();
+        assert_eq!(v["wrote"], json!(differs), "{v}");
+        let track = format!("boards/{id}/tracks/stubsabcde.json");
+        assert_eq!(differs.contains(&&track), stub, "{v}");
+        assert_eq!(v["board_changed"], stub, "{v}");
+        assert_eq!(v["revision"] != revision, stub, "{v}");
+    }
+}
+
 #[test]
 fn board_swap_refuses_a_part_the_board_doesnt_place() {
     let p = Pair::buck_board();
@@ -26867,11 +26963,15 @@ fn board_swap_keeps_locked_copper_and_names_it_stranded() {
     assert_eq!(
         v["stranded_why"],
         json!([
-            {"ref": stub, "why": "locked"},
+            {"ref": stub, "why": "locked", "run": [
+                format!("ryueda board track edit {id} stubsabcde --unlock"),
+                format!("ryueda board track delete {id} stubsabcde"),
+            ]},
             {
                 "ref": format!("{id}:via/c4padvia"),
                 "why": "pour",
                 "by": [format!("{id}:pour/gnd_in1"), format!("{id}:pour/gnd_top")],
+                "run": [format!("ryueda board via delete {id} c4padvia")],
             },
         ]),
         "{v}"
