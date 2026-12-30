@@ -42,7 +42,7 @@ svg.rg { vertical-align: -3px; }
 .tb { width: 28px; height: 26px; display: inline-flex; align-items: center; justify-content: center;
   border-radius: var(--r); color: var(--tool); }
 .tb .ph { font-size: 20px; vertical-align: 0; }
-.tb svg.rg { vertical-align: 0; }
+.tb svg.rg { display: block; }
 .tb.on { background: var(--select-bg); color: var(--select-fg); }
 .tb.off { color: var(--text-weak); }
 .tb.hover { background: var(--hover); }
@@ -83,7 +83,7 @@ svg.rg { vertical-align: -3px; }
 .row .caret { width: 12px; font-size: 11px; color: var(--text-weak); text-align: center; flex: none; }
 .row .icon { width: 16px; height: 16px; display: inline-flex; align-items: center; justify-content: center; flex: none; }
 .row .icon .ph { vertical-align: 0; }
-.row .icon svg.rg { vertical-align: 0; }
+.row .icon svg.rg { display: block; }
 .row .id { color: var(--text); }
 .row .rest { color: var(--text-weak); overflow: hidden; text-overflow: ellipsis; }
 .row .badge .ph { font-size: 14px; vertical-align: -2px; }
@@ -265,6 +265,8 @@ kbd { font-family: "JetBrains Mono", monospace; font-size: 11px; padding: 0 5px;
 /* The icons (glyphs.js): the look's own accent and text in a few, and in
    high contrast outlines alone, in the text's colour. */
 [data-look] { --icon-accent: var(--accent); --icon-text: var(--text); }
+[data-contrast="high"] .icon.accent, [data-contrast="high"] .ir .accent { color: var(--text); }
+[data-contrast="high"] .row.chosen .icon, [data-contrast="high"] .row.chosen .badge { color: var(--select-fg); }
 [data-contrast="high"] .rgf { display: none; }
 [data-contrast="high"] .rgl { stroke: currentColor !important; }
 [data-contrast="high"] .rgd { fill: currentColor !important; }

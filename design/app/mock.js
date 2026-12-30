@@ -8,39 +8,42 @@
 const Q = new URLSearchParams(location.search);
 const VARIANT = { look: Q.get("look") || "drafting", theme: Q.get("theme") || "light", contrast: Q.get("contrast") || "normal" };
 
-// An icon by name: a ryucad glyph if glyphs.js has it, else Phosphor.
-function icon(name, px = 16, cls = "") {
-  if (GLYPHS[name]) return `<span class="${cls}">${glyphSvg(name, px)}</span>`;
+// An icon by name: a glyph of ours if glyphs.js has it, in its colours or,
+// `flat`, an outline; else Phosphor.
+function icon(name, px = 16, cls = "", flat = false) {
+  if (GLYPHS[name]) return `<span class="${cls}">${glyphSvg(name, px, flat)}</span>`;
   return `<i class="ph ph-${name} ${cls}" style="font-size:${px}px"></i>`;
 }
 
+// Whether a tint is a state's: an icon in it is an outline (`tree::ink`).
+const isState = (tint) => !!tint && tint !== "accent";
 const TINT = { red: "danger", amber: "warn", green: "ok", weak: "weak", accent: "accent" };
 
 // The sample tree: a part, an assembly with mates, a pattern and an import.
 // [depth, open, icon, tint, id, rest, badge, badgeTint, flags]
 const TREE = [
-  [0, true, "cube", "accent", "bracket", "(B released)", "seal-check", "green"],
-  [1, true, "cube-focus", "", "base", "(solid)"],
-  [2, true, "pencil-simple-line", "", "s1", "(sketch, well)"],
+  [0, true, "part", "accent", "bracket", "(B released)", "seal-check", "green"],
+  [1, true, "solid", "", "base", "(solid)"],
+  [2, true, "sketch", "", "s1", "(sketch, well)"],
   [3, false, "link-simple", "weak", "", "uses s1", null, null, "weakrow"],
   [2, false, "extrude", "", "e1", "(extrude, new)"],
-  [2, false, "pencil-simple-line", "", "s2", "(sketch)", "under-defined", "weak", "", "2 free"],
+  [2, false, "sketch", "", "s2", "(sketch)", "under-defined", "weak", "", "2 free"],
   [2, false, "hole", "", "h1", "(hole, cut)"],
   [2, false, "pattern-linear", "", "p1", "(pattern, cut)"],
   [2, false, "fillet", "red", "f1", "(fillet): failed (blend_failed)", "x-circle", "red", "failed"],
   [2, false, "chamfer", "", "c1", "(chamfer) [changed]", "note-pencil", "amber"],
-  [1, false, "cube-focus", "weak", "tool", "(solid, consumed by u1)", "arrow-elbow-down-right", "weak", "weakrow"],
+  [1, false, "solid", "weak", "tool", "(solid, consumed by u1)", "arrow-elbow-down-right", "weak", "weakrow"],
   [0, true, "assembly", "accent", "frame", "(assembly, under, 1 dof)", "arrows-clockwise", "amber"],
-  [1, false, "cube", "", "plate", "(bracket @ label B, fixed)", "push-pin", ""],
-  [1, false, "cube", "", "pin", "(pin @ working, 1 dof)"],
-  [1, true, "paperclip", "weak", "Mates", ""],
-  [2, false, "lock-simple", "", "m1", "(fastened: plate → base)"],
-  [2, false, "arrow-counter-clockwise", "", "m2", "(revolute: base → pin)"],
+  [1, false, "part", "", "plate", "(bracket @ label B, fixed)", "push-pin", ""],
+  [1, false, "part", "", "pin", "(pin @ working, 1 dof)"],
+  [1, true, "mates", "", "Mates", ""],
+  [2, false, "mate-fastened", "", "m1", "(fastened: plate → base)"],
+  [2, false, "mate-revolute", "", "m2", "(revolute: base → pin)"],
   [2, false, "mate-cylindrical", "", "m3", "(cylindrical: pin → sleeve, redundant)", "warning-circle", "amber"],
   [1, true, "pattern-circular", "", "ring", "(instance_pattern, 6 copies)"],
-  [2, false, "cube", "weak", "ring:1/pin", "", "eye-slash", "weak", "weakrow"],
-  [0, true, "cube", "accent", "imported", "(C proposed)", "seal-question", ""],
-  [1, false, "file-arrow-down", "", "body", "(import: bracket.step / BRK-100)"],
+  [2, false, "part", "weak", "ring:1/pin", "", "eye-slash", "weak", "weakrow"],
+  [0, true, "part", "accent", "imported", "(C proposed)", "seal-question", ""],
+  [1, false, "import", "", "body", "(import: bracket.step / BRK-100)"],
 ];
 
 function treeRow(r, mark, chosen) {
@@ -49,10 +52,10 @@ function treeRow(r, mark, chosen) {
   const hasKids = open !== null && TREE.some((x, i, a) => a[i - 1] === r && x[0] > depth);
   const caret = hasKids ? icon(open ? "caret-down" : "caret-right", 11) : "";
   const hl = (s) => (mark ? s.replace(new RegExp(`(${mark})`, "gi"), "<mark>$1</mark>") : s);
-  const b = badge ? `<span class="badge ${TINT[btint] || ""}" title="${rest}">${icon(badge, 14)}${said ? ` ${said}` : ""}</span>` : "";
+  const b = badge ? `<span class="badge ${TINT[btint] || ""}" title="${rest}">${icon(badge, 14, "", isState(btint))}${said ? ` ${said}` : ""}</span>` : "";
   return `<div class="row ${flags || ""}" style="padding-left:${6 + depth * 16}px">
     <span class="caret">${caret}</span>
-    <span class="icon ${TINT[tint] || ""}">${icon(ic, 16)}</span>
+    <span class="icon ${TINT[tint] || ""}">${icon(ic, 16, "", isState(tint))}</span>
     <span class="id">${hl(id)}</span><span class="rest">${hl(rest)}</span>${b}</div>`;
 }
 
@@ -95,8 +98,8 @@ function toolbar(opts = {}) {
     <span class="chip"><span class="dot" style="background:var(--accent)"></span>david (you)</span>
     <span class="btn" style="height:22px">Follow agent</span>`;
   return `<div class="toolbar">${tb("arrow-u-up-left")}${tb("arrow-u-up-right")}<span class="sep"></span>
-    ${tb("cube")}${icon("caret-down", 10)}${tb("arrows-out")}${tb("selection")}<span class="sep"></span>
-    ${tb("square", "on")}${tb("line-segment", "on")}${tb("dot-outline", "on")}${tb("cube-focus", "off")}${tb("pencil-simple-line", "on")}<span class="sep"></span>
+    ${tb("part")}${icon("caret-down", 10)}${tb("arrows-out")}${tb("selection")}<span class="sep"></span>
+    ${tb("square", "on")}${tb("line-segment", "on")}${tb("dot-outline", "on")}${tb("solid", "off")}${tb("sketch", "on")}<span class="sep"></span>
     ${tb("git-diff")}${tb("intersect-square")}<span class="sep"></span>${tb("command", opts.paletteOpen ? "on" : "")}
     ${opts.noPeople ? "" : `<span class="people">${people}</span>`}</div>`;
 }
