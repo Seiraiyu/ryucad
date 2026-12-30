@@ -249,7 +249,7 @@ fn a_corner_cut_off_within_a_touch_is_refused_not_lost() {
 }
 
 /// Boxes at a cone's tip that the second look must not settle by what it
-/// asks of a corner a micrometre out (below): refused, or right. Four a few
+/// asks of a corner a micrometre out (below): refused, or right. Six a few
 /// hundred nanometres wide, cut or refused but never lost, and three more
 /// whose bodies came back with the cone's side crossing the box's, or with
 /// no region of its own at the tip. All are refused so far.
@@ -390,6 +390,30 @@ fn a_tip_is_not_settled_as_a_corner_beside_an_edge_is() {
                     0.0038736107690707363,
                     -0.011483422851075925,
                 ],
+            ),
+        ),
+        (
+            [0.002225387126141792, 0.023884879655731335],
+            [
+                4.447522004948859e-7,
+                2.939581446205195e-7,
+                1.1172987922313308e-6,
+            ],
+            small(
+                [2.7957165444067407, -0.08243192901486796],
+                [0.0, 0.0, -8.533687474844399e-7],
+            ),
+        ),
+        (
+            [0.004857790256262432, 0.03939298444682529],
+            [
+                1.4661878905467788e-7,
+                5.157412308981209e-7,
+                5.573322509745915e-7,
+            ],
+            small(
+                [0.3117507702922091, -0.0352628496202932],
+                [0.0, 0.0, -3.362012473337329e-7],
             ),
         ),
     ];

@@ -367,7 +367,8 @@ fn group_classes(
         // is clear of the cone would lose the pocket (#2337). Nor where the
         // two bodies meet along an edge known, or ending at its vertex, only
         // more widely than a touch: the pieces beside it can't be told so
-        // finely.
+        // finely. Nor where the group reaches a cone's tip, by the same rule as
+        // a curve's that leaves an edge there.
         if class.is_none() && m.may_look_again() {
             let cut = |i: usize| {
                 pieces[i].loops.iter().any(|l| match l {
@@ -390,9 +391,10 @@ fn group_classes(
                     && e.pcurves.keys().any(|f| f.op == op)
                     && e.pcurves.keys().any(|f| f.op == j)
             });
+            let tip = at_a_tip([&ops[op], &ops[j]], table, pieces, list);
             class = list
                 .iter()
-                .filter(|&&i| !on[i].contains_key(&j) && cut(i) && !wide)
+                .filter(|&&i| !on[i].contains_key(&j) && cut(i) && !wide && !tip)
                 .flat_map(|&i| (0..4).flat_map(move |arc| [0.875, 0.125].map(|f| (i, arc, f))))
                 .find_map(|(i, arc, part)| {
                     let (p, _) = inner_point_at(ops, table, &pieces[i], arc, part)?;
@@ -550,6 +552,36 @@ impl Cones {
         }
         Self { boxes, partners }
     }
+}
+
+/// Whether an edge of the pieces comes within a touch's reach of the tip of
+/// a cone that one of the bodies has.
+fn at_a_tip(bodies: [&Body; 2], table: &Table, pieces: &[Piece], list: &[usize]) -> bool {
+    let tips: Vec<Point3> = bodies
+        .iter()
+        .flat_map(|b| b.faces().map(|f| &b.surfaces[b.faces[f].surface]))
+        .filter_map(|s| match s {
+            Surface::Cone(c) => Some(s.point(0.0, c.apex_v())),
+            _ => None,
+        })
+        .collect();
+    let near = |g: GeId| {
+        let e = &table.edges[g];
+        let [a, z] = e.interval;
+        let touch = crate::tol::touch_reach(e.tolerance);
+        tips.iter().any(|&tip| {
+            let t = e.curve.project(tip).param.clamp(a, z);
+            [a, t, z]
+                .iter()
+                .any(|&t| e.curve.point(t).distance(tip) <= touch)
+        })
+    };
+    list.iter()
+        .flat_map(|&i| &pieces[i].loops)
+        .any(|l| match l {
+            Boundary::Arcs(arcs) => arcs.iter().any(|&(g, _)| near(g)),
+            Boundary::Lone(_) => false,
+        })
 }
 
 /// The points of an edge piece that [`sides`] asks about: at a quarter,
