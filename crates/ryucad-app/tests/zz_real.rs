@@ -77,6 +77,8 @@ fn zz_real() {
             use ryucad::bench::scale::{Spec, write};
             let spec = Spec { races: false, ..Spec::parts(n.parse().unwrap()) };
             println!("SETUP {:?}", write(&root, &spec, b""));
+        } else if let Some(spec) = file.strip_prefix("springs:") {
+            springs(&root, spec);
         } else if Path::new(&file).is_dir() {
             copy(Path::new(&file), &root);
         } else {
@@ -205,4 +207,44 @@ fn daemon_gone(pid: u32, root: &Path) {
         assert!(t.elapsed() < Duration::from_secs(60));
         std::thread::sleep(Duration::from_millis(50));
     }
+}
+
+/// `<slow>:<small>:<turns>`: one part of long springs, each a body slow to
+/// mesh, spread evenly among short ones and cylinders. No two bodies are
+/// alike.
+fn springs(root: &Path, spec: &str) {
+    let f: Vec<f64> = spec.split(':').map(|x| x.parse().unwrap()).collect();
+    let (slow, small, turns) = (f[0] as usize, f[1] as usize, f[2]);
+    std::fs::create_dir_all(root).unwrap();
+    ryucad::server::init(root, None).unwrap();
+    let mut s = ryucad::session::Session::open(root).unwrap();
+    let mut call = |m: &str, p| {
+        ryucad::server::handle(&mut s, Request::from_rpc(m, Some(p)).unwrap())
+            .unwrap_or_else(|e| panic!("{m}: {e} {}", e.details))
+    };
+    call("part.create", json!({"part": "p"}));
+    let every = (slow + small) / slow;
+    let mut ops = Vec::new();
+    for i in 0..slow + small {
+        let long = i % every == every / 2 && i / every < slow;
+        let r = 10.0 + 0.01 * i as f64;
+        if long || i % 2 == 0 {
+            let turns = if long { turns } else { 0.5 };
+            let (h, k, w) = (format!("h{i}"), format!("k{i}"), format!("w{i}"));
+            ops.push(json!({"method": "feature.add", "params": {"part": "p", "type": "helix",
+                "id": h, "axis": "z", "radius": format!("{r} mm"), "pitch": "4 mm", "turns": turns}}));
+            ops.push(json!({"method": "feature.add", "params": {"part": "p", "type": "sketch",
+                "id": k, "plane": "zx"}}));
+            ops.push(json!({"method": "sketch.edit", "params": {"part": "p", "sketch": k, "ops": [
+                {"op": "add", "id": "c", "type": "point", "at": [0.0, r]},
+                {"op": "add", "id": "ci", "type": "circle", "center": "c", "r": 1.0}]}}));
+            ops.push(json!({"method": "feature.add", "params": {"part": "p", "type": "sweep",
+                "id": w, "sketch": k, "path": h}}));
+        } else {
+            ops.push(json!({"method": "feature.add", "params": {"part": "p", "type": "cylinder",
+                "id": format!("w{i}"), "params": {"radius": r, "height": 20}}}));
+        }
+    }
+    call("batch", json!({"ops": ops}));
+    call("rebuild", json!({}));
 }

@@ -638,10 +638,11 @@ fn lanes() -> &'static Lanes {
     static LANES: std::sync::OnceLock<Lanes> = std::sync::OnceLock::new();
     LANES.get_or_init(|| {
         let count = rayon::current_num_threads();
+        let cap = std::env::var("ZZ_CAP").map_or(4, |c| c.parse().unwrap());
         let pools = (0..count)
             .map(|_| {
                 rayon::ThreadPoolBuilder::new()
-                    .num_threads(count.min(4))
+                    .num_threads(count.min(cap))
                     .build()
                     .unwrap()
             })

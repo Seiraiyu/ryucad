@@ -41,55 +41,46 @@ permissions:
 jobs:
   bars:
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 350
+    timeout-minutes: 85
     defaults:
       run:
         shell: bash
     env:
-      CRATE: ${{ inputs.crate }}
-      TEST: ${{ inputs.test }}
-      BARS: ${{ inputs.bars }}
       RUNS: ${{ inputs.runs }}
       ARGS: ${{ inputs.args }}
+      ZZ_DIR: ${{ github.workspace }}/target/zz
+      ZZ_MADE: ${{ github.workspace }}/target/zz-made.txt
     steps:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
-      - run: rustup toolchain install
-      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - name: Toolchain
+        run: |
+          if ! command -v rustup >/dev/null; then
+            curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
+            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
+            export PATH="$HOME/.cargo/bin:$PATH"
+          fi
+          rustup toolchain install
       - name: Build
         run: |
-          lscpu | grep 'Model name'; nproc
-          one() { cargo test -p ryucad-app --release --test zz_real --no-run --message-format=json | jq -r 'select(.executable != null and .target.name == "zz_real") | .executable'; }
-          new=$(one); cp "$new" "$(dirname "$new")/zz_new"
-          rm -rf crates/ryucad-app/src
+          lscpu | grep 'Model name'; nproc; uptime; free -g | head -2
+          cat /sys/fs/cgroup/memory.max || true
+          j=$(nproc); [ "$j" -le 12 ] || j=12
           git checkout 9b0b4ab94 -- crates/ryucad-app/src
-          old=$(one); cp "$old" "$(dirname "$old")/zz_main"
-          echo "BIN=$(realpath "$(dirname "$old")")" >> "$GITHUB_ENV"
-          cargo build -p ryucad-app --release --example ryucad-test
+          rm -f target/release/deps/zz_real-*
+          cargo test -j "$j" -p ryucad-app --release --test zz_real --no-run
+          cargo build -j "$j" -p ryucad-app --release --example ryucad-test
           rm -f target/release/ryucad; cp target/release/examples/ryucad-test target/release/ryucad
           target/release/ryucad version
+          echo "ZZ_BIN=$(find "$PWD/target/release/deps" -name 'zz_real-*' -type f -perm -u+x ! -name '*.*')" >> "$GITHUB_ENV"
           echo RYUCAD_TEST_PREBUILT=1 >> "$GITHUB_ENV"
       - name: Runs
+        run: bash scripts/zz-runs.sh
+      - name: No daemon left
+        if: always()
         run: |
-          export ZZ_DIR=/tmp/zz ZZ_MADE=/tmp/zz-made.txt
-          cd crates/ryucad-app
-          case "$ARGS" in
-            voron/*) (cd ../.. && sh scripts/fetch-corpus.sh); file="$PWD/../../target/corpus/$ARGS" ;;
-            scale:*) file="$ARGS" ;;
-            *) file="$PWD/../ryucad/tests/corpus/$ARGS" ;;
-          esac
-          t() { exe=$1; mode=$2; shift 2; env "$@" ZZ_MODE=$mode "$BIN/$exe" --ignored --nocapture --exact zz_real > /tmp/zz-out.txt 2>&1 || { cat /tmp/zz-out.txt; exit 1; }; echo "RUN $exe $mode $*"; grep -E '^(RESULT|SETUP|CAME|LEVELS)' /tmp/zz-out.txt; }
-          cold() { rm -rf /tmp/zz/cache/v1/meshes; : > $ZZ_MADE; }
-          bits() { echo "BITS $(find /tmp/zz/cache/v1/meshes -type f | sort | xargs sha256sum | sha256sum | cut -c1-16) $(find /tmp/zz/cache/v1/meshes -type f | wc -l)"; }
-          q=normal
-          case "$ARGS" in scale:*) q=coarse; n=250 ;; *2.4*) n=33 ;; *) n=16 ;; esac
-          t zz_main setup ZZ_FILE="$file"
-          cold; t zz_main app | grep -v ^CAME; bits
-          for r in $(seq "$RUNS"); do
-            for w in "conns:1:256" "conns:1:256 ZZ_LANES=1" "conns:4:$n ZZ_LANES=1" "conns:8:$n ZZ_LANES=1"; do
-              cold; t zz_main $w ZZ_QUALITY=$q; bits; sed "s/^MADE/MADE $r/" $ZZ_MADE
-            done
+          for p in /proc/[0-9]*; do
+            [ "$(readlink "$p/exe")" != "$PWD/target/release/ryucad" ] || kill -9 "${p#/proc/}"
           done
-          for w in "conns:1:256" "conns:1:256 ZZ_LANES=1" "conns:8:$n ZZ_LANES=1"; do echo WARM; t zz_main $w ZZ_QUALITY=$q; done
-          cold; t zz_main conns:1:256 ZZ_QUALITY=$q RAYON_NUM_THREADS=1; bits; sed 's/^MADE/ONE/' $ZZ_MADE
+          rm -rf "$ZZ_DIR"
