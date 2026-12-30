@@ -1464,7 +1464,7 @@ impl View {
         if let Some(kept) = &self.glass {
             debug_assert_eq!(
                 *glass,
-                Glass::of(&ws.model, &kept.chosen),
+                Glass::of(&ws.model, &kept.chosen, kept.row.as_ref()),
                 "what is see-through changed with no new `Model::generation`"
             );
         }
@@ -1745,9 +1745,10 @@ impl View {
     }
 
     /// What is drawn see-through: worked out again only when the model,
-    /// what was made see-through or, in X-ray, what is selected or
-    /// highlighted changes. This window's own selection counts, and
-    /// anyone's highlights; the pointer and `Model::lit` don't.
+    /// what was made see-through or, in X-ray, what is selected,
+    /// highlighted or chosen in the tree changes. This window's own
+    /// selection counts, its tree's chosen row (#2518), and anyone's
+    /// highlights; the pointer and `Model::lit` don't.
     pub fn glass(&mut self, ws: &Workspace) -> Arc<Glass> {
         let m = &ws.model;
         // Compared in place: picking asks many times a frame.
@@ -1756,9 +1757,11 @@ impl View {
             let all = ws.session.people.all.values().flat_map(|p| &p.highlights);
             (mine.chain(all.flat_map(|h| &h.entities))).filter(|_| m.xray)
         };
+        let row = self.chosen.as_ref().filter(|_| m.xray);
         let kept = self.glass.take().filter(|g| {
             g.generation == m.generation
                 && g.glass.all == m.xray
+                && g.row.as_ref() == row
                 && g.chosen.iter().eq(chosen())
                 && g.see_through == m.see_through
         });
@@ -1767,8 +1770,9 @@ impl View {
             GlassFor {
                 generation: m.generation,
                 see_through: m.see_through.clone(),
-                glass: Arc::new(Glass::of(m, &chosen)),
+                glass: Arc::new(Glass::of(m, &chosen, row)),
                 chosen,
+                row: row.cloned(),
             }
         });
         Arc::clone(&self.glass.insert(kept).glass)
@@ -4139,6 +4143,8 @@ struct GlassFor {
     see_through: std::collections::BTreeSet<String>,
     /// What is selected or highlighted, in X-ray.
     chosen: Vec<String>,
+    /// The row chosen in the tree, in X-ray.
+    row: Option<BodyKey>,
     glass: Arc<Glass>,
 }
 
