@@ -462,6 +462,7 @@ mod tests {
             // Both ways along the line, so that no meeting is past its end.
             let run = [-10.0, 10.0];
             let tol = LINEAR_RESOLUTION;
+            // unmetered: a test.
             let meets = crossings_in((&curve, range), (&line, run), tol, &Meter::free());
             let elsewhere = |m: &Meet2| match m {
                 Meet2::Point { at, .. } => (*at - start.to_vector()).length() > 1e-4,
