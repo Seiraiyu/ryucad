@@ -2011,10 +2011,19 @@ fn mask_hit(
     // Copper joined to the opening's own is one conductor with it: solder
     // across the gap joins nothing new (#2339). Another island of the net
     // is judged, by its own pieces where an item is on both; so is another
-    // net shorted to the opening's. A via is judged on its own island too:
-    // solder reaching it wicks into its hole, off the joint.
-    let via = matches!(k, Key::Via(..)) || matches!(o.key, Key::Via(..));
-    if !via && (o.net.is_none() || net.is_none() || o.net == net) {
+    // net shorted to the opening's. A via, or a plated hole's pad under
+    // mask, is judged on its own island too: solder reaching it wicks into
+    // its hole, off the joint.
+    let drilled = match k {
+        Key::Via(..) => true,
+        Key::Pad { occ, pad, .. } => c.built.layout.holes.contains_key(&Key::PadDrill {
+            occ: occ.clone(),
+            pad: pad.clone(),
+        }),
+        _ => false,
+    };
+    let hole = drilled || matches!(o.key, Key::Via(..));
+    if !hole && (o.net.is_none() || net.is_none() || o.net == net) {
         let own = islands_of(c, o.key);
         let on_own = |i: u32| {
             c.copper
@@ -2315,7 +2324,8 @@ fn mask_clearance_dirty(
 /// same one. Copper on the opening's own island isn't judged, whether it
 /// touches the pad or comes back past it (#2339, a departure from design
 /// 1360's "both nets"): solder across that gap joins one conductor to
-/// itself. A via is, unless it touches the pad: solder wicks into its
+/// itself. A via, or a plated hole's pad with no opening of its own (a
+/// thermal hole), is, unless it touches the pad: solder wicks into its
 /// hole, and [`same_net`] may ask no more than the opening's own margin
 /// (a preset with no mask bridge).
 pub fn mask_clearance(
@@ -9236,6 +9246,43 @@ mod tests {
         assert!(mask[0].is_error());
         assert_eq!(mask[0].refs, ["b:c1/1", "b:via/near"]);
         assert_eq!(mask[0].details["distance_nm"], 0);
+    }
+
+    /// #2339: a plated hole's pad under mask (a thermal hole a footprint
+    /// draws as a pad) is judged as a via is, beside the opening of a pad
+    /// it is joined to: 57 of them on two pinned Altium boards.
+    #[test]
+    fn a_covered_plated_hole_by_the_opening_it_is_joined_to_is_an_error() {
+        let found = |tented: bool| {
+            let mut s = board(20 * MM, 10 * MM);
+            let at = (3 * MM + 300 * UM + 60 * UM + 400 * UM, 5 * MM);
+            s.smd(
+                "c1",
+                "1",
+                (3 * MM, 5 * MM),
+                (600 * UM, 600 * UM),
+                Some("gnd"),
+            )
+            .through("c1", "1@p2", at, 800 * UM, 400 * UM, Some("gnd"))
+            .track(
+                "leg",
+                "gnd",
+                CopperLayer::Top,
+                200 * UM,
+                &[(3 * MM, 5 * MM), at],
+            );
+            if tented {
+                s.pads[1].mask = [None, None];
+            }
+            let c = connect::connect("b", &s);
+            mask_clearance(&c, &s, &preset::JLC_2L, Scope::All)
+        };
+        let f = found(true);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(f[0].refs, ["b:c1/1", "b:c1/1@p2"]);
+        assert_eq!(f[0].details["distance_nm"], 60_000);
+        // With its own opening it is soldered itself: the sliver rule's.
+        assert!(found(false).is_empty());
     }
 
     /// ryueda 25.B: a track 50 µm off a plated hole's opening is judged,
