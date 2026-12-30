@@ -2676,6 +2676,20 @@ pub(crate) mod tests {
             })
         );
         assert!(result.warnings(&id("frame")).is_empty());
+        // `inspect` gives each as a part of its own, and doesn't send an
+        // agent from A's to the working bolt.
+        let v = call(&mut s, "inspect", json!({"part": "frame"})).unwrap();
+        let revs: Vec<&Value> = v["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|p| &p["rev"])
+            .collect();
+        assert_eq!(revs.len(), 2, "{v}");
+        assert!(revs.contains(&&json!({"label": "A"})) && revs.contains(&&json!("working")));
+        let detail = v["detail"].as_str().unwrap();
+        assert!(detail.contains("`ryucad inspect frame old`"), "{detail}");
+        assert!(!detail.contains("inspect bolt"), "{detail}");
         // A's body is the bolt's as it was released.
         let a = crate::release::pinned(&mut s, &id("bolt"), "A").unwrap();
         assert_eq!(a.part.revision.len(), 32);
@@ -4085,44 +4099,15 @@ pub(crate) mod tests {
         }
         let e = ask(json!({"part": "top", "feature": "f/b"})).unwrap_err();
         assert_eq!(e.code, Code::NotFound);
-    }
-
-    /// Nothing reshapes one instance of a part yet, so the odd place is
-    /// made by hand: it keeps its own bodies, and the answer says so.
-    #[test]
-    fn a_place_unlike_its_part_keeps_its_own_bodies() {
-        let (dir, mut s) = project();
-        let r = dir.path();
-        place_in(r, "frame", "b1", "bolt", json!("working"), [0.0; 3]);
-        place_in(r, "frame", "b2", "bolt", json!("working"), [0.02, 0.0, 0.0]);
-        place_in(r, "frame", "pl", "plate", json!("working"), [0.0; 3]);
-        s.refresh().unwrap();
-        let frame = Id::parse("frame", "part").unwrap();
-        let model = s.model(&frame, &Rev::Working).unwrap();
-        let mut places = model.occurrences.clone();
-        let at = |k: &str| places.iter().position(|o| path_text(&o.path) == k).unwrap();
-        let (odd, plate) = (at("b2"), at("pl"));
-        let sum = |places: &[Occurrence]| {
-            crate::server::view::summed_up(&frame, &places.iter().collect::<Vec<_>>())
-        };
-        let same = sum(&places);
-        places[odd].solids = places[plate].solids.clone();
-        let v = sum(&places);
-        assert_eq!(v["parts"], same["parts"], "the part's own are as they were");
-        let own = &v["occurrences"][odd];
-        let hash = |b: &Value| b[0]["hash"].clone();
-        let of = |part: &str| {
-            let parts = v["parts"].as_array().unwrap();
-            parts.iter().find(|p| p["part"] == part).unwrap()["bodies"].clone()
-        };
-        assert_eq!(own["bodies"], of("plate"), "{own}");
-        assert_ne!(hash(&own["bodies"]), hash(&of("bolt")));
-        for (k, o) in v["occurrences"].as_array().unwrap().iter().enumerate() {
-            assert_eq!(o.get("bodies").is_some(), k == odd, "{o}");
-        }
-        let says = "1 of the occurrences have bodies unlike their part's";
-        let detail = |v: &Value| v["detail"].as_str().unwrap().contains(says);
-        assert!(detail(&v) && !detail(&same), "{v}");
+        // Asked of a revision, the commands it names look there too.
+        use crate::git::tests::git;
+        git(r, &["init", "-q", "-b", "main"]);
+        git(r, &["add", "."]);
+        git(r, &["commit", "-q", "-m", "one"]);
+        let old = ask(json!({"part": "top", "rev": "HEAD"})).unwrap();
+        assert_eq!(old["parts"], all["parts"]);
+        let detail = old["detail"].as_str().unwrap();
+        assert!(detail.contains("add `--rev HEAD`"), "{detail}");
     }
 
     #[test]

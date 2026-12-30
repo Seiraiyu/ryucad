@@ -614,7 +614,7 @@ fn inspect_assembly(
 /// An assembly's places, each part's bodies given once, however many
 /// places it has (#2420). No instance reshapes its part today; one that
 /// did would keep its own bodies, and `detail` would say so.
-pub(crate) fn summed_up(pid: &Id, chosen: &[&crate::assembly::Occurrence]) -> Value {
+pub(super) fn summed_up(pid: &Id, chosen: &[&crate::assembly::Occurrence]) -> Value {
     let hashes = |o: &crate::assembly::Occurrence| -> Vec<(Id, String)> {
         let solids = o.solids.iter();
         solids
@@ -659,11 +659,13 @@ pub(crate) fn summed_up(pid: &Id, chosen: &[&crate::assembly::Occurrence]) -> Va
     if let Some(o) = chosen.first() {
         let mut detail = format!(
             "`parts` has each occurrence's bodies, by its part and rev; their faces, edges and \
-             vertices are given for one place at a time, by its path: `ryucad inspect {pid} {}`; \
-             or of the part itself: `ryucad inspect {}`",
+             vertices are given for one place at a time, by its path: `ryucad inspect {pid} {}`",
             crate::assembly::path_text(&o.path),
-            o.part
         );
+        // A release's part isn't what its files hold now.
+        if o.rev == crate::doc::assembly::Rev::Working {
+            detail += &format!("; or of the part itself: `ryucad inspect {}`", o.part);
+        }
         if differ > 0 {
             detail += &format!(
                 "; {differ} of the occurrences have bodies unlike their part's, given in their \
@@ -1112,7 +1114,13 @@ pub(crate) fn inspect_request(
             "a query looks at the whole part: leave out the feature and --entity (say solid=<founder> to narrow it)",
         )),
         Some((kind, q)) => inspect_query(s, &part, kind, &q),
-        None => inspect(s, &part, feature.as_deref(), entity.as_deref()),
+        None => inspect(s, &part, feature.as_deref(), entity.as_deref()).map(|mut v| {
+            // The commands it names look where this one did.
+            if let (Some(rev), Some(d)) = (rev.filter(|r| r != "working"), v["detail"].as_str()) {
+                v["detail"] = json!(format!("{d}; add `--rev {rev}`, as this answer was asked"));
+            }
+            v
+        }),
     };
     versioned(noted(answer, commit))
 }

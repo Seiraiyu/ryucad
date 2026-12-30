@@ -7059,3 +7059,43 @@ fn no_effect_cuts_booleans_and_patterns_alike() {
                "direction": "x", "spacing": 30, "count": 2}),
     );
 }
+
+/// Nothing reshapes one instance of a part yet, so the odd place is
+/// made by hand: it keeps its own bodies, and the answer says so.
+#[test]
+fn a_place_unlike_its_part_keeps_its_own_bodies() {
+    use crate::assembly::tests::{place_in, project};
+    use crate::assembly::{Occurrence, path_text};
+    use crate::doc::assembly::Rev;
+    let (dir, mut s) = project();
+    let r = dir.path();
+    place_in(r, "frame", "b1", "bolt", json!("working"), [0.0; 3]);
+    place_in(r, "frame", "b2", "bolt", json!("working"), [0.02, 0.0, 0.0]);
+    place_in(r, "frame", "pl", "plate", json!("working"), [0.0; 3]);
+    s.refresh().unwrap();
+    let frame = Id::parse("frame", "part").unwrap();
+    let model = s.model(&frame, &Rev::Working).unwrap();
+    let mut places = model.occurrences.clone();
+    let at = |k: &str| places.iter().position(|o| path_text(&o.path) == k).unwrap();
+    let (odd, plate) = (at("b2"), at("pl"));
+    let sum =
+        |places: &[Occurrence]| super::view::summed_up(&frame, &places.iter().collect::<Vec<_>>());
+    let same = sum(&places);
+    places[odd].solids = places[plate].solids.clone();
+    let v = sum(&places);
+    assert_eq!(v["parts"], same["parts"], "the part's own are as they were");
+    let own = &v["occurrences"][odd];
+    let hash = |b: &Value| b[0]["hash"].clone();
+    let of = |part: &str| {
+        let parts = v["parts"].as_array().unwrap();
+        parts.iter().find(|p| p["part"] == part).unwrap()["bodies"].clone()
+    };
+    assert_eq!(own["bodies"], of("plate"), "{own}");
+    assert_ne!(hash(&own["bodies"]), hash(&of("bolt")));
+    for (k, o) in v["occurrences"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(o.get("bodies").is_some(), k == odd, "{o}");
+    }
+    let says = "1 of the occurrences have bodies unlike their part's";
+    let detail = |v: &Value| v["detail"].as_str().unwrap().contains(says);
+    assert!(detail(&v) && !detail(&same), "{v}");
+}
