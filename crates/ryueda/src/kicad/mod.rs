@@ -4,6 +4,7 @@
 //! floating point); what ryueda has no place for is reported once per
 //! file, never guessed at.
 
+pub mod anchor;
 pub mod board;
 pub mod cond;
 pub mod connect;

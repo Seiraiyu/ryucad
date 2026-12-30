@@ -174,71 +174,6 @@ fn path_to(ctx: &Ctx, target: &str) -> Option<Vec<Key>> {
     walk(ctx, &ctx.files.root, target, &mut path, 0).then_some(path)
 }
 
-/// A board text's centre, as ryueda places text, from KiCad's place and
-/// `(justify …)`: `left` starts the text at its place, `right` ends it
-/// there (the other way for a `mirror`ed one), `top` and `bottom` put its top or bottom edge there; the centre
-/// moves by half the drawn size along the text's own axes (ryueda 11.F:
-/// GB-CART256K-A's left-justified silk was centred on its place). A stroke
-/// text justified left or right also stands off its place by its line's
-/// width over 1.52, every line of it alike, the way it reads: KiCad's own
-/// Gerber of lpddr4-test-board shows it (ryueda 25.B).
-fn justified(
-    g: &super::sexpr::Sexpr,
-    at: [i64; 2],
-    rotation_mdeg: i64,
-    size_nm: [i64; 2],
-    thickness_nm: i64,
-) -> [i64; 2] {
-    let words: Vec<&str> = g
-        .child("effects")
-        .and_then(|e| e.child("justify"))
-        .map(|j| {
-            j.items()
-                .iter()
-                .filter_map(super::sexpr::Sexpr::text)
-                .collect()
-        })
-        .unwrap_or_default();
-    if words.is_empty() {
-        return at;
-    }
-    let [w, h] = crate::board::text::drawn_size(
-        super::footprint::drawn_text(g.arg(0, "the text").unwrap_or("")),
-        size_nm,
-    );
-    let outline = g
-        .child("effects")
-        .and_then(|e| e.child("font"))
-        .is_some_and(|f| f.child("face").is_some());
-    let off = if outline { 0 } else { thickness_nm * 25 / 38 };
-    let dx = if words.contains(&"left") {
-        w / 2 + off
-    } else if words.contains(&"right") {
-        -w / 2 - off
-    } else {
-        0
-    };
-    // A mirrored text (back silk) runs the other way from its place: its
-    // left justification extends leftward, its right rightward (review
-    // of PR #1598).
-    let dx = if words.contains(&"mirror") { -dx } else { dx };
-    let dy = if words.contains(&"top") {
-        -h / 2
-    } else if words.contains(&"bottom") {
-        h / 2
-    } else {
-        0
-    };
-    let p = ryu_board::geom::Place {
-        at: ryu_board::geom::Point::new(at[0], at[1]),
-        rot: ryu_board::geom::Mdeg::new(rotation_mdeg),
-        mirror: false,
-        scale: None,
-    }
-    .point(ryu_board::geom::Point::new(dx, dy));
-    [p.x, p.y]
-}
-
 /// The edge a board text's lines align to (#2191): only one of several
 /// lines has any to align. KiCad's `left` is where a line starts, a
 /// `mirror`ed one too.
@@ -256,19 +191,6 @@ fn lines_justified(g: &super::sexpr::Sexpr) -> Option<crate::footprint::Justify>
             "right" => Some(Justify::Right),
             _ => None,
         })
-}
-
-/// A field's rotation turned half round when, on a part turned by
-/// `placement` (on the bottom, seen from the bottom), it would read upside
-/// down: its angle as read in (90°, 270°]. `None` when it reads as it is.
-fn readable(field: i64, placement: i64, bottom: bool) -> Option<i64> {
-    let read = if bottom {
-        field - placement
-    } else {
-        field + placement
-    }
-    .rem_euclid(360_000);
-    (90_000 < read && read <= 270_000).then(|| (field + 180_000).rem_euclid(360_000))
 }
 
 fn field_place(f: &Option<crate::footprint::Field>) -> Option<FieldPlace> {
@@ -523,6 +445,11 @@ pub fn map(
         }
         let fp_name = node.arg(0, "the footprint's name").unwrap_or("").to_owned();
         let base = item_key(&fp_name);
+        // The footprint's own fields, and what this part shows: KiCad
+        // draws footprint text readable (the designer's Gerbers show
+        // GB-CART256K-A's C4 upright, ryueda 11.F) and by its anchor
+        // (#2398), so a part says where its designator goes when that
+        // isn't where the footprint has it.
         let fields = std::mem::take(&mut f.fields);
         let list = bodies.entry(base.clone()).or_default();
         let idx = match list.iter().position(|x| {
@@ -545,27 +472,11 @@ pub fn map(
         };
         let held = &list[idx].fields;
         let mut pf = PartFields::default();
-        if held.reference != fields.reference {
-            pf.reference = field_place(&fields.reference);
+        if held.reference != ob.shown.reference {
+            pf.reference = field_place(&ob.shown.reference);
         }
-        if held.value != fields.value {
-            pf.value = field_place(&fields.value);
-        }
-        // KiCad draws footprint text readable (the designer's Gerbers
-        // show GB-CART256K-A's C4 upright, its reference at 180° on a part
-        // at 180°): a field that would read upside down is turned half
-        // round about its centre (ryueda 11.F, round gate-kicad-1).
-        for (slot, f) in [
-            (&mut pf.reference, &fields.reference),
-            (&mut pf.value, &fields.value),
-        ] {
-            if let Some(fl) = f
-                && let Some(turned) = readable(fl.rotation_mdeg, rotation, ob.bottom)
-            {
-                let mut place = field_place(f).expect("a field");
-                place.rotation_mdeg = Some(turned);
-                *slot = Some(place);
-            }
+        if held.value != ob.shown.value {
+            pf.value = field_place(&ob.shown.value);
         }
         let occ = ob
             .path
@@ -988,7 +899,13 @@ pub fn map(
                 shape: Shape::Text {
                     text: super::footprint::drawn_text(g.arg(0, "the text").unwrap_or(""))
                         .to_owned(),
-                    at: justified(g, fl.at, fl.rotation_mdeg, fl.size_nm, fl.thickness_nm),
+                    at: super::anchor::Hang::read(g).centre(
+                        g.arg(0, "the text").unwrap_or(""),
+                        fl.at,
+                        fl.rotation_mdeg,
+                        fl.size_nm,
+                        fl.thickness_nm,
+                    ),
                     rotation_mdeg: fl.rotation_mdeg,
                     size_nm: fl.size_nm,
                     thickness_nm: fl.thickness_nm,
@@ -2045,7 +1962,8 @@ mod tests {
         };
         let place = [10_000_000, -5_000_000];
         let half = crate::board::text::drawn_size("ABCD", [727_273, 1_000_000])[0] / 2;
-        let far = half + 118_421;
+        // And KiCad's gap before a character, 4/21 of its 1 mm (#2398).
+        let far = half + 118_421 + 190_476;
         for (n, way) in [[1, 0], [0, 1], [-1, 0], [0, -1]].into_iter().enumerate() {
             for (k, along) in [0, far, -far, -far, far, 0].into_iter().enumerate() {
                 assert_eq!(
@@ -2177,13 +2095,15 @@ mod tests {
         assert_eq!(c, [10_000_000, -5_000_000]);
         // KiCad sets a justified stroke text off its place by its line's
         // width over 1.52: 0.15 mm / 1.52.
-        let off = 98_684;
+        // And its gap before a character, 4/21 of 1 mm (#2398).
+        let off = 98_684 + 190_476;
         assert_eq!(at("l"), [c[0] + w / 2 + off, c[1]]);
         assert_eq!(at("r"), [c[0] - w / 2 - off, c[1]]);
         // Turned 90°: its direction is up the board.
         assert_eq!(at("u"), [c[0], c[1] + w / 2 + off]);
-        // Top: the place is its top edge; its centre half a height below.
-        assert_eq!(at("t"), [c[0], c[1] - h / 2]);
+        // Top: its centre is 0.585 of a height below its place, as
+        // kicad-cli draws it (#2398; 25.B had half a height).
+        assert_eq!(at("t"), [c[0], c[1] - h / 2 - 85_000]);
         // Mirrored: left runs leftward from its place, right rightward.
         assert_eq!(at("m"), [c[0] - w / 2 - off, c[1]]);
         assert_eq!(at("n"), [c[0] + w / 2 + off, c[1]]);
@@ -2398,20 +2318,6 @@ mod tests {
     }
 
     #[test]
-    fn readable_turns_only_upside_down_text() {
-        // Top: read at field + placement.
-        assert_eq!(readable(0, 180_000, false), Some(180_000));
-        assert_eq!(readable(0, 90_000, false), None);
-        assert_eq!(readable(90_000, 90_000, false), Some(270_000));
-        // Down the page (270°) reads from below: turned to 90°.
-        assert_eq!(readable(-90_000, 0, false), Some(90_000));
-        // Bottom: mirrored, seen from the bottom: field − placement.
-        assert_eq!(readable(0, 180_000, true), Some(180_000));
-        assert_eq!(readable(0, 0, true), None);
-        assert_eq!(readable(0, 270_000, true), None);
-    }
-
-    #[test]
     fn a_turned_parts_designator_stays_readable() {
         // GB-CART256K-A's C4: the footprint at 180°, its reference at 180°
         // as KiCad writes it (the board's frame). KiCad draws footprint
@@ -2442,6 +2348,63 @@ mod tests {
                     k
                 );
             }
+        }
+    }
+
+    /// #2398: parts of one footprint keep one footprint however their
+    /// designators are called and turned; each part says where its own
+    /// goes. A user text on silkscreen that KiCad turns upright does make
+    /// a footprint of its own, and one on the Fab layer doesn't: it stays
+    /// as the footprint has it.
+    #[test]
+    fn justified_designators_split_no_footprint() {
+        let part = |r: &str, path: &str, x: f64, turn: f64, layer: &str| {
+            fp_on(r, &format!("(path \"{path}\")"), x, turn, "F.Cu", "", 0.5).replace(
+                "(attr smd",
+                &format!(
+                    "(fp_text user \"T\" (at 0 2 {turn}) (layer \"{layer}\") (uuid \"x{r}\") (effects (font (size 1 1) (thickness 0.15)) (justify left))) (attr smd"
+                ),
+            )
+            .replace("(at 0 -1 0)", &format!("(at 0 -1 {turn})"))
+            .replace("0.5 0) (size", &format!("0.5 0 {turn}) (size"))
+            .replacen(
+                "(effects (font (size 1 1) (thickness 0.15)))",
+                "(effects (font (size 1 1) (thickness 0.15)) (justify left bottom))",
+                1,
+            )
+        };
+        for (layer, footprints) in [("F.Fab", 1), ("F.SilkS", 2)] {
+            let items = [
+                part("R10", "/sa/u10", 10.0, 0.0, layer),
+                part("R11111", "/sb/u10", 20.0, 180.0, layer),
+            ]
+            .join("\n");
+            let (b, _, library, _) = map_items(&crate::kicad::hier::tests::demo(), &items).unwrap();
+            let n = library
+                .footprints
+                .keys()
+                .filter(|k| k.starts_with("Lib R"))
+                .count();
+            assert_eq!(n, footprints, "{layer}: {:?}", library.footprints.keys());
+            let at: Vec<_> = b
+                .placements
+                .values()
+                .map(|p| {
+                    let r = p.fields.reference.as_ref().unwrap();
+                    (p.rotation_mdeg, r.rotation_mdeg.unwrap(), r.at.unwrap())
+                })
+                .collect();
+            let long = |t: &str| {
+                crate::board::text::drawn_width(t, kfp::char_width(1_000_000)) / 2
+                    + 98_684
+                    + 190_476
+            };
+            // Both read rightward from their places on the board.
+            assert!(at.contains(&(0, 0, [long("R10"), 1_585_000])), "{at:?}");
+            assert!(
+                at.contains(&(180_000, 180_000, [-long("R11111"), 1_000_000 - 585_000])),
+                "{at:?}"
+            );
         }
     }
 
