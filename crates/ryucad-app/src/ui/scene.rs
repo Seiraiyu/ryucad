@@ -467,6 +467,10 @@ fn shader() -> String {
         .replace("XRAY_TURNED", &format!("{:?}", ryucad::render::XRAY_RIM[1]))
 }
 
+/// PROTOTYPE (#2528, never to ship): how crowded glass lines are drawn: 0 as
+/// today, 1 averaged pixel by pixel, 2 averaged from a quarter-size copy.
+pub static CROWD: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(0);
+
 /// Composites the translucent faces' targets over the scene.
 const COMPOSITE: &str = r#"
 @group(0) @binding(0) var accum_t: texture_2d<f32>;
@@ -500,6 +504,56 @@ fn over(p: vec4<f32>, most: f32) -> vec4<f32> {
 // Glass's lines, premultiplied already.
 @fragment fn fs_xray_lines(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
     return textureLoad(accum_t, vec2<i32>(p.xy), 0);
+}
+
+@fragment fn fs_crowd_near(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let at = vec2<i32>(p.xy);
+    let c = textureLoad(accum_t, at, 0);
+    if c.a <= 0.0 {
+        discard;
+    }
+    var sum = 0.0;
+    let top = vec2<i32>(textureDimensions(accum_t)) - 1;
+    for (var y = -6; y <= 6; y++) {
+        for (var x = -6; x <= 6; x++) {
+            sum += textureLoad(accum_t, clamp(at + vec2<i32>(x, y), vec2<i32>(0), top), 0).a;
+        }
+    }
+    return c * min(1.0, 0.22 * 169.0 / sum);
+}
+
+@fragment fn fs_crowd_down(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let at = vec2<i32>(p.xy) * 4;
+    var sum = 0.0;
+    for (var y = 0; y < 4; y++) {
+        for (var x = 0; x < 4; x++) {
+            sum += textureLoad(accum_t, at + vec2<i32>(x, y), 0).a;
+        }
+    }
+    return vec4<f32>(sum / 16.0);
+}
+
+// `reveal_t` is the quarter-size copy here.
+@fragment fn fs_crowd_far(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let c = textureLoad(accum_t, vec2<i32>(p.xy), 0);
+    if c.a <= 0.0 {
+        discard;
+    }
+    let top = vec2<i32>(textureDimensions(reveal_t)) - 1;
+    let q = p.xy / 4.0 - 0.5;
+    let b = vec2<i32>(floor(q));
+    let f = fract(q);
+    var sum = 0.0;
+    var total = 0.0;
+    for (var y = -1; y <= 2; y++) {
+        for (var x = -1; x <= 2; x++) {
+            let d = abs(vec2<f32>(f32(x), f32(y)) - f);
+            let w = clamp(2.125 - d.x, 0.0, 1.0) * clamp(2.125 - d.y, 0.0, 1.0);
+            sum += w * textureLoad(reveal_t, clamp(b + vec2<i32>(x, y), vec2<i32>(0), top), 0).r;
+            total += w;
+        }
+    }
+    return c * min(1.0, 0.22 * total / max(sum, 1e-6));
 }
 "#;
 
@@ -671,6 +725,8 @@ struct Target {
     reveal: Option<wgpu::TextureView>,
     reveal_resolved: wgpu::TextureView,
     composite: wgpu::BindGroup,
+    small: wgpu::TextureView,
+    crowded: wgpu::BindGroup,
 }
 
 /// A face painted over the model: its body, its index in the body's mesh,
@@ -770,6 +826,7 @@ pub struct Scene {
     /// `ryucad::render::XRAY_COVER`, and their lines over the scene.
     xray_faces: wgpu::RenderPipeline,
     xray_lines: wgpu::RenderPipeline,
+    crowd: [wgpu::RenderPipeline; 3],
     composite_layout: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
     bind: wgpu::BindGroup,
@@ -1328,7 +1385,7 @@ impl Scene {
                 bind_group_layouts: &[Some(&composite_layout)],
                 immediate_size: 0,
             });
-        let laid_over = |entry: &str, blend| {
+        let laid_to = |entry: &str, blend: Option<wgpu::BlendState>, format| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&composite_pipeline_layout),
@@ -1346,8 +1403,8 @@ impl Scene {
                     entry_point: Some(entry),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: FORMAT,
-                        blend: Some(blend),
+                        format,
+                        blend,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -1355,12 +1412,18 @@ impl Scene {
                 cache: None,
             })
         };
+        let laid_over = |entry: &str, blend| laid_to(entry, Some(blend), FORMAT);
         let composite = laid_over("fs_composite", wgpu::BlendState::ALPHA_BLENDING);
         let xray_faces = laid_over("fs_xray_faces", wgpu::BlendState::ALPHA_BLENDING);
         let xray_lines = laid_over(
             "fs_xray_lines",
             wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
         );
+        let crowd = [
+            laid_over("fs_crowd_near", wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+            laid_to("fs_crowd_down", None, wgpu::TextureFormat::R16Float),
+            laid_over("fs_crowd_far", wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+        ];
         // While planes cut: faces both ways round, a back face nearest
         // marking the stencil (1, a cap) and a front face clearing it;
         // everything after drawn only where it is clear.
@@ -1546,6 +1609,7 @@ impl Scene {
             composite,
             xray_faces,
             xray_lines,
+            crowd,
             composite_layout,
             uniforms,
             bind,
@@ -1933,7 +1997,39 @@ impl Scene {
                     },
                 ],
             });
+            let small = device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("crowd"),
+                    size: wgpu::Extent3d {
+                        width: size[0].div_ceil(4),
+                        height: size[1].div_ceil(4),
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: wgpu::TextureFormat::R16Float,
+                    usage: read,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default());
+            let crowded = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("crowd"),
+                layout: &self.composite_layout,
+                entries: &[
+                    wgpu::BindGroupEntry {
+                        binding: 0,
+                        resource: wgpu::BindingResource::TextureView(&accum_resolved),
+                    },
+                    wgpu::BindGroupEntry {
+                        binding: 1,
+                        resource: wgpu::BindingResource::TextureView(&small),
+                    },
+                ],
+            });
             self.target = Some(Target {
+                small,
+                crowded,
                 size,
                 color,
                 view: resolved.create_view(&Default::default()),
@@ -2452,7 +2548,14 @@ impl Scene {
                 }
                 lines(&mut pass, &x.front);
                 drop(pass);
-                lay_over(&mut enc, t, &self.xray_lines);
+                match CROWD.load(std::sync::atomic::Ordering::Relaxed) {
+                    0 => lay_over(&mut enc, t, &self.xray_lines),
+                    1 => lay_over(&mut enc, t, &self.crowd[0]),
+                    _ => {
+                        lay_to(&mut enc, &t.small, &t.composite, &self.crowd[1]);
+                        lay_to(&mut enc, &t.view, &t.crowded, &self.crowd[2]);
+                    }
+                }
             }
         }
         queue.submit([enc.finish()]);
@@ -2508,10 +2611,19 @@ impl Scene {
 
 /// Lays what the transparency targets hold over the scene with `pipe`.
 fn lay_over(enc: &mut wgpu::CommandEncoder, t: &Target, pipe: &wgpu::RenderPipeline) {
+    lay_to(enc, &t.view, &t.composite, pipe);
+}
+
+fn lay_to(
+    enc: &mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    from: &wgpu::BindGroup,
+    pipe: &wgpu::RenderPipeline,
+) {
     let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("composite"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &t.view,
+            view,
             depth_slice: None,
             resolve_target: None,
             ops: wgpu::Operations {
@@ -2525,7 +2637,7 @@ fn lay_over(enc: &mut wgpu::CommandEncoder, t: &Target, pipe: &wgpu::RenderPipel
         multiview_mask: None,
     });
     pass.set_pipeline(pipe);
-    pass.set_bind_group(0, &t.composite, &[]);
+    pass.set_bind_group(0, from, &[]);
     pass.draw(0..3, 0..1);
 }
 
