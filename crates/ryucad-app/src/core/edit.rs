@@ -58,6 +58,9 @@ pub struct Field {
     pub value: Option<String>,
     /// Why the daemon refused it, placed on it by its pointer.
     pub error: Option<String>,
+    /// What the file holds, where `read` shows it rounded (an instance's
+    /// pose): what tells whether someone changed it.
+    pub exact: Option<String>,
 }
 
 impl Field {
@@ -68,7 +71,14 @@ impl Field {
             read,
             value: None,
             error: None,
+            exact: None,
         }
+    }
+
+    /// The same, `read` being `v` rounded.
+    fn rounding(mut self, v: &Value) -> Field {
+        self.exact = Some(v.to_string());
+        self
     }
 
     /// The same, with the daemon's value beside it.
@@ -310,6 +320,8 @@ pub struct Form {
     pub revision: String,
     /// The unit origins are shown in: the project's default.
     pub unit: Unit,
+    /// The feature as its file has it, to tell whether someone changed it.
+    stored: Value,
     pub params: Vec<Field>,
     /// The origin's three quantities, then the z and x axes' six numbers.
     pub origin: [Field; 3],
@@ -427,6 +439,28 @@ fn triple(names: [&str; 3], v: &Value) -> [Field; 3] {
     [0, 1, 2].map(|i| Field::new(names[i], text(&v[i])))
 }
 
+/// A `feature.show` answer as the file has it: without the part's
+/// revision, or what its quantities come to (`{"value", "m"}`), which a
+/// parameter's change moves with nobody touching the feature.
+fn as_stored(v: &Value) -> Value {
+    fn strip(v: &mut Value) {
+        match v {
+            Value::Object(o) if o.get("value").is_some_and(Value::is_string) => {
+                *v = o["value"].clone();
+            }
+            Value::Object(o) => o.values_mut().for_each(strip),
+            Value::Array(a) => a.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let mut v = v.clone();
+    if let Some(o) = v.as_object_mut() {
+        o.remove("revision");
+    }
+    strip(&mut v);
+    v
+}
+
 impl Form {
     /// The form for a `feature.show` answer, origins in meters.
     pub fn from_show(part: &str, v: &Value) -> Form {
@@ -476,6 +510,18 @@ impl Form {
             None if insert && !v["placement"].is_object() => &identity,
             None => &v["placement"],
         };
+        // A pose is shown rounded; what it is stays beside it.
+        let placed = |names, key: &str, stored: &str| -> [Field; 3] {
+            let fields = triple(names, &p[key]);
+            if !instance {
+                return fields;
+            }
+            let mut i = 0;
+            fields.map(|f| {
+                i += 1;
+                f.rounding(&v["pose"][stored][i - 1])
+            })
+        };
         let strings =
             |v: &Value| -> Vec<String> { v.as_array().into_iter().flatten().map(text).collect() };
         let acts = matches!(
@@ -519,10 +565,11 @@ impl Form {
             feature: text(&v["id"]),
             revision: text(&v["revision"]),
             unit,
+            stored: as_stored(v),
             params,
-            origin: triple(["origin x", "origin y", "origin z"], &p["origin"]),
-            z: triple(["z x", "z y", "z z"], &p["z"]),
-            x: triple(["x x", "x y", "x z"], &p["x"]),
+            origin: placed(["origin x", "origin y", "origin z"], "origin", "origin_m"),
+            z: placed(["z x", "z y", "z z"], "z", "z"),
+            x: placed(["x x", "x y", "x z"], "x", "x"),
             operation,
             targets,
             extent,
@@ -971,19 +1018,11 @@ impl Form {
         fresh
     }
 
-    /// Whether `other` reads the same feature the same way, whatever was
-    /// typed into either: nobody changed it between the two readings.
+    /// Whether `other` was read from the same feature, as its file has it:
+    /// nobody changed it between the two readings, not even by less than
+    /// the form shows, or in something it doesn't show.
     pub fn reads_as(&self, other: &Form) -> bool {
-        let plain = |f: &Form| {
-            let mut f = f.clone();
-            f.slots().iter_mut().for_each(Slot::plain);
-            f.revision.clear();
-            f.changed.clear();
-            f.error = None;
-            f.saving = false;
-            f
-        };
-        plain(self) == plain(other)
+        self.stored == other.stored
     }
 }
 
@@ -2460,6 +2499,49 @@ mod tests {
         assert!(!f.dirty());
         // Read again after a conflict, it stays in millimetres.
         assert_eq!(read(&f.reloaded(&v).origin), ["50 mm", "8 mm", "-12.5 mm"]);
+    }
+
+    /// What someone else changed is told by the file, not by the rounded
+    /// text the form shows (#2540).
+    #[test]
+    fn a_change_too_small_to_show_is_still_a_change() {
+        use ryucad::units::Unit;
+        let at = |x: f64, rev: &str| {
+            json!({"id": "b1", "type": "instance", "revision": rev, "part": "bolt",
+                   "rev": "working",
+                   "pose": {"origin_m": [x, 0, 0], "z": [0, 0, 1], "x": [1, 0, 0]}})
+        };
+        let mut f = Form::from_show_in("frame", &at(0.008, "r1"), Unit::Mm);
+        f.origin[0].text = "9 mm".into();
+        // Only the part's revision moved: nobody changed the instance.
+        let same = f.reloaded(&at(0.008, "r2"));
+        assert!(f.reads_as(&same) && same.changed.is_empty());
+        assert_eq!(same.origin[0].text, "9 mm");
+        // Someone moved it by less than the form shows.
+        let moved = f.reloaded(&at(0.008000000000003199, "r2"));
+        assert_eq!(moved.origin[0].read, "8 mm");
+        assert!(!f.reads_as(&moved));
+        assert_eq!(moved.changed.len(), 1);
+        assert_eq!(moved.changed[0].yours, "9 mm");
+    }
+
+    /// `10 mm` written as `1 cm` is someone's change; a parameter's new
+    /// value under an untouched `wall * 2` isn't one (#2540).
+    #[test]
+    fn a_change_is_told_by_the_text_as_written() {
+        let show = |x: Value, rev: &str| json!({"id": "b", "type": "box", "revision": rev, "params": {"x": x}});
+        let mut f = Form::from_show("p", &show(json!({"value": "10 mm", "m": 0.01}), "r1"));
+        f.params[0].text = "12 mm".into();
+        let again = f.reloaded(&show(json!({"value": "1 cm", "m": 0.01}), "r2"));
+        assert!(!f.reads_as(&again));
+        assert_eq!(again.changed[0].theirs, "1 cm");
+        let wall =
+            |m: f64, rev: &str| show(json!({"value": "wall * 2", "m": m, "expr": true}), rev);
+        let mut f = Form::from_show("p", &wall(0.008, "r1"));
+        f.params[0].text = "wall * 3".into();
+        let again = f.reloaded(&wall(0.01, "r2"));
+        assert!(f.reads_as(&again) && again.changed.is_empty());
+        assert_eq!(again.params[0].text, "wall * 3");
     }
 
     /// The older spellings come with `param` beside them (design 698), and
