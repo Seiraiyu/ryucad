@@ -13,7 +13,7 @@ use ryu_session::job::Phase;
 use ryukei::interval::Interval;
 use ryumfg::{ALLOWANCE, Finding, Judged, Severity, Verdict};
 use serde_json::{Value, json};
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// How many of a finding's names are listed unless all are asked for.
 const LISTED: usize = 10;
@@ -22,8 +22,7 @@ const LISTED: usize = 10;
 const NOT_COVERED: [(&str, &[&str]); 1] = [(
     "cnc",
     &[
-        "inner_corner_radius",
-        "slot_width",
+        "inner_edge_radius",
         "wall_thickness",
         "slot_depth",
         "tool_reach",
@@ -50,6 +49,8 @@ struct Judgement {
     rules: Vec<Value>,
     findings: Vec<Value>,
     verdict: Verdict,
+    /// How many places no rule judged.
+    unjudged: usize,
 }
 
 /// `mfg.check`: `check_failed` with the report when a finding is an error.
@@ -68,6 +69,7 @@ pub fn against(session: &mut Session, ask: &Ask, profile: &Profile) -> Result<Va
     let (mut rows, mut rules, mut findings) = (Vec::new(), Vec::new(), Vec::new());
     let mut not_covered: BTreeSet<&str> = BTreeSet::new();
     let mut worst: Option<Verdict> = None;
+    let mut unjudged = 0;
     for (id, file) in &parts {
         stage.step(|| id.to_string())?;
         let j = judge(s, id, file, profile, ask.all, unit)?;
@@ -76,6 +78,7 @@ pub fn against(session: &mut Session, ask: &Ask, profile: &Profile) -> Result<Va
             not_covered.extend(of.into_iter().flat_map(|(_, w)| w.iter()));
         }
         worst = Some(worst.map_or(j.verdict, |w| w.min(j.verdict)));
+        unjudged += j.unjudged;
         rows.push(j.row);
         rules.extend(j.rules);
         findings.extend(j.findings);
@@ -88,7 +91,7 @@ pub fn against(session: &mut Session, ask: &Ask, profile: &Profile) -> Result<Va
         "warnings": count("severity", "warning"),
         "cannot_say": count("verdict", "cannot_say"),
         "verdict": worst.map(word),
-        "message": summary(worst, parts.len()),
+        "message": summary(worst, parts.len(), unjudged),
         "profile": profile.name,
         "allowance_m": ALLOWANCE,
         "parts": rows,
@@ -193,6 +196,23 @@ fn placed(s: &mut Session, id: &Id) -> Result<Vec<Id>> {
     Ok(ids.into_iter().filter(made).collect())
 }
 
+/// What `profile` holds `rule` to, as the rules read it.
+pub fn limits(profile: &Profile, process: &str, rule: &str) -> Vec<ryumfg::Entry> {
+    use crate::doc::mfg_profile::Level;
+    entries(profile, process, rule)
+        .iter()
+        .map(|e| ryumfg::Entry {
+            limit: e.limit.clone(),
+            level: match e.file.level {
+                Level::Least => ryumfg::Level::Least,
+                Level::Advised => ryumfg::Level::Advised,
+            },
+            bound: profile::bound(e.file.bound),
+            what: e.file.what.clone(),
+        })
+        .collect()
+}
+
 /// One part against its process's rules.
 fn judge(
     s: &mut Session,
@@ -207,6 +227,7 @@ fn judge(
         rules: Vec::new(),
         findings: Vec::new(),
         verdict: Verdict::Clear,
+        unjudged: 0,
     };
     let method = file.method.as_deref();
     let Some(process) = file.process.as_deref() else {
@@ -230,9 +251,18 @@ fn judge(
         j.finish(Verdict::CannotSay);
         return Ok(j);
     }
-    let facts = super::facts::holes(s, part)?;
+    let limits = |rule: &str| limits(profile, process, rule);
+    // Gaps are only looked for as wide as a rule asks about.
+    let slot = rules
+        .iter()
+        .find(|r| r.name == "slot_width" && r.applies(method))
+        .and_then(|r| ryumfg::widest_slot(&limits(r.name)));
+    let facts = super::facts::measure(s, part, slot)?;
     let mut raws = Vec::new();
     let mut verdict = Verdict::Clear;
+    // Places no rule judges, each reason's once however many rules say it.
+    let mut unjudged: BTreeMap<&str, usize> = BTreeMap::new();
+    let mut by_method = Vec::new();
     for r in rules {
         let mut row = json!({"part": part, "rule": r.name});
         if !r.applies(method) {
@@ -244,34 +274,42 @@ fn judge(
             j.rules.push(row);
             continue;
         }
-        let limits: Vec<ryumfg::Entry> = entries(profile, process, r.name)
-            .iter()
-            .map(|e| ryumfg::Entry {
-                limit: e.limit.clone(),
-                level: match e.file.level {
-                    crate::doc::mfg_profile::Level::Least => ryumfg::Level::Least,
-                    crate::doc::mfg_profile::Level::Advised => ryumfg::Level::Advised,
-                },
-                bound: profile::bound(e.file.bound),
-                what: e.file.what.clone(),
-            })
-            .collect();
-        let out = (r.run)(&facts, &limits);
+        let out = (r.run)(&facts, &limits(r.name));
         row["judged"] = json!(out.judged);
+        // A part that is clear of it is clear however it is made.
+        let open = r.by_method && method.is_none() && out.verdict() != Verdict::Clear;
         if out.idle() {
             row["verdict"] = json!("not_applicable");
+        } else if open {
+            row["verdict"] = json!("cannot_say");
+            verdict = verdict.min(Verdict::CannotSay);
         } else {
             row["verdict"] = json!(word(out.verdict()));
             verdict = verdict.min(out.verdict());
         }
         if !out.skipped.is_empty() {
+            for (why, n) in &out.skipped {
+                let most = unjudged.entry(why).or_default();
+                *most = (*most).max(*n);
+            }
             let rows = out.skipped.iter();
             row["not_judged"] = rows
                 .map(|(why, n)| json!({"why": why, "count": n}))
                 .collect();
         }
         j.rules.push(row);
-        raws.extend(out.raws);
+        match open {
+            true => by_method.push(r.name),
+            false => raws.extend(out.raws),
+        }
+    }
+    if !by_method.is_empty() {
+        j.findings.push(method_missing(part, process, &by_method));
+    }
+    let unjudged: usize = unjudged.values().sum();
+    if unjudged > 0 {
+        j.row["not_judged"] = json!(unjudged);
+        j.unjudged = unjudged;
     }
     for f in ryumfg::fold(raws) {
         j.findings.push(finding(
@@ -307,7 +345,7 @@ fn word(v: Verdict) -> &'static str {
     }
 }
 
-fn summary(v: Option<Verdict>, parts: usize) -> String {
+fn summary(v: Option<Verdict>, parts: usize, unjudged: usize) -> String {
     let what = match v {
         None => return "no part states a process, so nothing was checked".into(),
         Some(Verdict::Clear) => {
@@ -316,9 +354,15 @@ fn summary(v: Option<Verdict>, parts: usize) -> String {
         Some(Verdict::Fault) => "past a limit: see `findings`",
         Some(Verdict::CannotSay) => "nothing past a limit, but some can't be said: see `findings`",
     };
+    // A count of what was let go stands beside every verdict.
+    let left = match unjudged {
+        0 => String::new(),
+        1 => "; 1 place isn't judged: see `not_judged` in `rules`".to_owned(),
+        n => format!("; {n} places aren't judged: see `not_judged` in `rules`"),
+    };
     match parts {
-        1 => what.to_owned(),
-        n => format!("{n} parts: {what}"),
+        1 => format!("{what}{left}"),
+        n => format!("{n} parts: {what}{left}"),
     }
 }
 
@@ -411,11 +455,15 @@ fn message(f: &Finding, limit: Option<(Judged, &Entry)>, unit: Unit) -> String {
         text.and_then(|t| t.as_str().map(str::to_owned))
             .unwrap_or_default()
     };
+    let noun = match f.rule {
+        "inner_corner_radius" => ("an inner corner", "inner corners"),
+        "slot_width" => ("a gap", "gaps"),
+        _ => ("a hole", "holes"),
+    };
     let whose = match (f.features.as_slice(), f.count) {
         ([], _) => String::new(),
-        ([one], 1) => format!("a hole of {one}"),
-        ([one], n) => format!("{n} holes of {one}"),
-        (some, n) => format!("{n} holes of {}", some.join(", ")),
+        (some, 1) => format!("{} of {}", noun.0, some.join(", ")),
+        (some, n) => format!("{n} {} of {}", noun.1, some.join(", ")),
     };
     if f.verdict == Verdict::CannotSay {
         // Which faces, so it can be seen what they are: a letter's, say.
@@ -435,10 +483,26 @@ fn message(f: &Finding, limit: Option<(Judged, &Entry)>, unit: Unit) -> String {
         let of = f.measured.iter().find(|(n, _)| *n == k);
         of.map_or_else(String::new, |(_, x)| length(mid(*x)))
     };
+    let sharp = f.measured.first().is_some_and(|(_, x)| x.hi() <= 0.0);
     let is = if f.count == 1 { "is" } else { "are" };
     let has = if f.count == 1 { "has" } else { "have" };
     let what = limit.and_then(|(_, e)| e.file.what.as_deref());
     let found = match (f.rule, what) {
+        ("inner_corner_radius", _) if f.impossible => {
+            return format!(
+                "{whose} {is} sharp along every edge, with the part in the way of a tool along \
+                 each: no milling tool can make that; round it or open it to one side, or have it \
+                 made by spark erosion, broaching or filing"
+            );
+        }
+        ("inner_corner_radius", _) => {
+            let radius = match size("radius") {
+                _ if sharp => "no radius".to_owned(),
+                r => format!("a radius of {r}"),
+            };
+            format!("{whose}, {} deep, {has} {radius}", size("depth"))
+        }
+        ("slot_width", _) => format!("{whose} {is} {} wide", size("width")),
         ("drill_diameter", _) => format!("{whose} {is} {} across", size("diameter")),
         ("hole_depth", _) => format!(
             "{whose}, {} across, {is} {} deep, measured right through",
@@ -465,11 +529,37 @@ fn message(f: &Finding, limit: Option<(Judged, &Entry)>, unit: Unit) -> String {
         ryumfg::Bound::Min => "at least",
         ryumfg::Bound::Max => "at most",
     };
+    let page = match f.rule {
+        "inner_corner_radius" | "slot_width" => format!(" ({})", e.file.source),
+        _ => String::new(),
+    };
     format!(
-        "{found}; {} {verb} {side} {}",
+        "{found}; {} {verb} {side} {}{page}",
         e.profile,
         length(mid(l.value))
     )
+}
+
+/// `mfg_cannot_say` for the rules that hold only some methods to their
+/// limits, when the part breaks one and says no method: each it may be is
+/// offered as a request to send as it is.
+fn method_missing(part: &Id, process: &str, rules: &[&str]) -> Value {
+    let why = "how the part is made decides it, and it says no method";
+    let set = |m: &&str| {
+        json!({"method": "manufacture.set",
+            "params": {"part": part, "process": process, "method": m}})
+    };
+    json!({
+        "id": finding_id("mfg_cannot_say", part, &[process, why]),
+        "code": "mfg_cannot_say", "severity": "warning", "verdict": "cannot_say",
+        "part": part, "reason": why, "rules": rules,
+        "message": format!(
+            "{} can't be judged: {part} says {process} but not whether it is {}",
+            rules.join(" and "),
+            methods(process).join(" or ")
+        ),
+        "fixes": methods(process).iter().map(set).collect::<Vec<_>>(),
+    })
 }
 
 /// `mfg_intent_missing`: nothing is assumed, so the ways to say it are

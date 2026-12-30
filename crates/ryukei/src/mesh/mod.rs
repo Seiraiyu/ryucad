@@ -235,6 +235,22 @@ pub fn tessellate_with(body: &Body, params: &MeshParams, work: &Work) -> Result<
     crate::work::run(work, |m| tessellate_in(body, params, m))
 }
 
+/// [`tessellate_with`] of `faces` alone (sorted, no repeats): the same
+/// guarantee and the same rounds, at a cost that goes with them and not
+/// with the body. The mesh holds those faces, their edges and every vertex
+/// of the body, so it is closed only where they are; `faults` names only
+/// those of them that don't mesh.
+pub fn tessellate_faces_with(
+    body: &Body,
+    faces: &[FaceId],
+    params: &MeshParams,
+    work: &Work,
+) -> Result<BodyMesh, Error> {
+    let rounds = [ROUNDS, LOCAL_ROUNDS];
+    let mesh = |m: &Meter| tessellate_on(body, params, Some(faces), rounds, m);
+    crate::work::run(work, |m| mesh(m).map(|(mesh, _)| mesh))
+}
+
 /// [`tessellate`] charging `m`, for healing and measures.
 pub(crate) fn tessellate_in(
     body: &Body,
