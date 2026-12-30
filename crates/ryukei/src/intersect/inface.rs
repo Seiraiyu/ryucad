@@ -24,6 +24,7 @@ use crate::geom::{Box3, Curve, Curve2, Line2, Point2, Point3, Vector2};
 use crate::interval::Interval;
 use crate::predicates::Sign;
 use crate::topo::{Body, EdgeId, FaceId, Sense, VertexId};
+use core::cell::Cell;
 
 /// Where a point lies against a face.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -63,7 +64,7 @@ pub(crate) fn point_in_face_near(
         // Only lone vertices, or no loops at all: the whole surface.
         return Ok(Place::Inside);
     };
-    l.locate(uv, &targets(&l.chains), None)
+    l.locate(uv, &targets(&l.chains), None, &Cell::new(0))
 }
 
 /// Where a tolerant loop turns at a tolerant vertex: the end of one
@@ -156,9 +157,17 @@ struct Loops {
     left_is_inside: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times [`loops`] walked a face's loops on this thread.
+    pub(crate) static LOOPS_WALKED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// The face's loops, read as `point_in_face` always read them; `None`
 /// when no loop has a fin (only lone vertices, or no loops).
 fn loops(body: &Body, face: FaceId) -> Result<Option<Loops>, Failure> {
+    #[cfg(test)]
+    LOOPS_WALKED.with(|n| n.set(n.get() + 1));
     let f = body.face(face).ok_or(Failure::Uncertain)?;
     let surface = body.surface(f.surface).ok_or(Failure::Uncertain)?;
     let (pu, pv) = surface.periods();
@@ -214,6 +223,7 @@ impl Loops {
         uv: Point2,
         targets: &[Point2],
         tree: Option<&BoxTree>,
+        tested: &Cell<u64>,
     ) -> Result<Place, Failure> {
         // A corner holding the point itself is no reason to doubt a ray:
         // every ray would start in it.
@@ -229,6 +239,7 @@ impl Loops {
             corners: &corners,
             periods: self.periods,
             tree,
+            tested,
         };
         for &target in targets {
             if let Some(left) = ray.first_crossing(uv, target) {
@@ -324,6 +335,34 @@ impl FaceIndex {
     /// Where the point at `uv` lies against the face, as
     /// [`point_in_face_near`] says with the same `slack`.
     pub(crate) fn place(&self, body: &Body, uv: Point2, slack: f64) -> Result<Place, Failure> {
+        match self.on_boundary(body, uv, slack)? {
+            Some(near) => Ok(near),
+            None => self.by_loops(uv, &Cell::new(0)),
+        }
+    }
+
+    /// Whether [`FaceIndex::place`] says `Outside` with no slack. The
+    /// loops are asked first: a search leaves out the parts outside the
+    /// face, most of them far from it or inside it, and finding the
+    /// nearest point of each edge costs more than a ray (#2189). `tested`
+    /// counts the boundary pieces the rays read.
+    pub(crate) fn is_outside(&self, body: &Body, uv: Point2, tested: &Cell<u64>) -> bool {
+        matches!(self.by_loops(uv, tested), Ok(Place::Outside))
+            && matches!(self.on_boundary(body, uv, 0.0), Ok(None))
+    }
+
+    /// Where the loops alone put the point at `uv`.
+    fn by_loops(&self, uv: Point2, tested: &Cell<u64>) -> Result<Place, Failure> {
+        match &self.loops {
+            Ok(Some(l)) => l.locate(uv, &self.targets, Some(&self.chain_tree), tested),
+            Ok(None) => Ok(Place::Inside),
+            Err(e) => Err(*e),
+        }
+    }
+
+    /// The vertex or edge of the face within its tolerance (plus `slack`)
+    /// of the point at `uv`, if any.
+    fn on_boundary(&self, body: &Body, uv: Point2, slack: f64) -> Result<Option<Place>, Failure> {
         let f = body.face(self.face).ok_or(Failure::Uncertain)?;
         let surface = body.surface(f.surface).ok_or(Failure::Uncertain)?;
         let p = surface.point(uv.x, uv.y);
@@ -332,7 +371,7 @@ impl FaceIndex {
             .iter()
             .find(|(_, q, tol)| q.distance(p) <= tol + slack)
         {
-            return Ok(Place::OnVertex(v));
+            return Ok(Some(Place::OnVertex(v)));
         }
         let probe = BoxTree::new(vec![(Box3::from_point(p).grow(slack), 0)]);
         for (k, _) in self.edge_tree.pairs_with(&probe) {
@@ -341,14 +380,10 @@ impl FaceIndex {
             if edge_distance(&body.curves[edge.curve], edge.interval, p)
                 <= edge.tolerance.get() + slack
             {
-                return Ok(Place::OnEdge(e));
+                return Ok(Some(Place::OnEdge(e)));
             }
         }
-        match &self.loops {
-            Ok(Some(l)) => l.locate(uv, &self.targets, Some(&self.chain_tree)),
-            Ok(None) => Ok(Place::Inside),
-            Err(e) => Err(*e),
-        }
+        Ok(None)
     }
 }
 
@@ -525,6 +560,54 @@ fn transversal(piece: &crate::geom::chain2::Piece2, s: f64, d: Vector2) -> bool 
     len > 0.0 && d.cross(tau).abs() > MIN_CROSSING * len
 }
 
+/// Below this the products in [`to_one_side`] could underflow by more
+/// than its margin allows, so it never settles there: `2^-400`.
+const SIDE_LEAST: f64 = f64::from_bits((1023 - 400) << 52);
+
+/// Whether a box lies strictly to one side of the line through `p` with
+/// unit normal `n`, by `f64` alone. `false` settles nothing. A piece in
+/// such a box has every control point strictly to that side, so the
+/// interval test in [`Rays::first_crossing`] would skip it too, after
+/// more work: this changes the time a ray takes, never what it answers.
+///
+/// Proof. Let `u = 2^-53` and `M` the largest coordinate of `lo`, `hi`
+/// and `p` in magnitude. With `c` the box's middle less `p` and `h` its
+/// half-width along `n`, every point `x` of the box has `(x - p)·n`
+/// within `h` of `c·n` exactly; the test asks `|c·n| > h + 1e-13 M` of
+/// the rounded values.
+/// - The box holds the control points exactly: its corners are the least
+///   and greatest of the points before the shift by whole periods, and
+///   shifting rounds both alike, which keeps their order.
+/// - `n` is the line's own normal as it stands, so it has no error here;
+///   its length is within `4 u` of one, so its parts are at most
+///   `1 + 4 u` and add to at most `1.415`.
+/// - Each of `c`'s coordinates is at most `2 M` and off by at most
+///   `3 u M` (the halved sum by `u M`, the difference by `2 u M`). So
+///   `c·n` is off by at most `3 × 1.415 u M` through them, `2 × 1.415 u M`
+///   in its two products and `2 × 1.415 u M` in their sum: within
+///   `14 u M`.
+/// - `h` is likewise off by at most `6 u M` (its two widths, their
+///   products and their sum), and the sum `h + 1e-13 M` by `3 u M`.
+/// - Terms in `u²` and `n`'s length add less than `2 u M`, and underflow
+///   at most `2^-1070`, far below `u M` from [`SIDE_LEAST`] on.
+///
+/// In all at most `25 u M`, some `2.8e-15 M`. The margin, `1e-13 M`, is
+/// `900 u M`: 36 times that. So where this holds, `(x - p)·n` has one
+/// strict sign over the whole box, and is at least `875 u M` in size. The
+/// interval test's own widths are a few tens of `u M`, so it finds that
+/// sign at every control point.
+fn to_one_side(lo: Vector2, hi: Vector2, p: Point2, n: Vector2) -> bool {
+    let most = [lo.x, lo.y, hi.x, hi.y, p.x, p.y]
+        .iter()
+        .fold(0.0f64, |m, x| m.max(x.abs()));
+    if most < SIDE_LEAST {
+        return false;
+    }
+    let c = Vector2::new((lo.x + hi.x) * 0.5 - p.x, (lo.y + hi.y) * 0.5 - p.y);
+    let h = 0.5 * ((hi.x - lo.x) * n.x.abs() + (hi.y - lo.y) * n.y.abs());
+    (c.x * n.x + c.y * n.y).abs() > h + 1e-13 * most
+}
+
 struct Rays<'a> {
     chains: &'a [Chain2],
     /// Where consecutive pcurves of a loop within `TOUCH_TOLERANCE` end
@@ -540,6 +623,9 @@ struct Rays<'a> {
     /// A tree over the chains' boxes: on a face with no period, only the
     /// chains whose box meets the ray's are read (plan 17.C).
     tree: Option<&'a BoxTree>,
+    /// Counts the pieces in the ray's box, each read against its line:
+    /// what a ray's time goes by on a long boundary.
+    tested: &'a Cell<u64>,
 }
 
 impl Rays<'_> {
@@ -618,6 +704,10 @@ impl Rays<'_> {
                         continue;
                     }
                     crate::timing::count_ray(crate::timing::Ray::InBox);
+                    self.tested.set(self.tested.get() + 1);
+                    if to_one_side(plo, phi, p, n) {
+                        continue;
+                    }
                     let pt = Interval::point;
                     let at = |k: usize| {
                         let h = piece.pts[k];
@@ -948,6 +1038,7 @@ mod tests {
             corners: &[],
             periods: [Some(2.0 * PI), None],
             tree: None,
+            tested: &Cell::new(0),
         };
         let from = Point2::new(PI, -2e-4);
         assert_eq!(rays.first_crossing(from, Point2::new(PI, 0.0)), None);
@@ -985,6 +1076,7 @@ mod tests {
             corners: &[],
             periods: [None, None],
             tree: None,
+            tested: &Cell::new(0),
         };
         // Through the gap, it meets the bottom from above: read inside.
         assert_eq!(open.first_crossing(from, target), Some(true));
@@ -996,6 +1088,7 @@ mod tests {
             corners: &[],
             periods: [None, None],
             tree: None,
+            tested: &Cell::new(0),
         };
         assert_eq!(rays.first_crossing(from, target), None);
         // Aimed at the right side's middle, it crosses it from outside.
@@ -1034,6 +1127,7 @@ mod tests {
             corners: &[],
             periods: [None, None],
             tree: None,
+            tested: &Cell::new(0),
         };
         // Through the fold, it meets the gap from the face's side: read
         // inside.
@@ -1052,6 +1146,7 @@ mod tests {
             corners: &[corner],
             periods: [None, None],
             tree: None,
+            tested: &Cell::new(0),
         };
         assert_eq!(rays.first_crossing(from, target), None);
         // Aimed at the right side's middle, it crosses it from outside.
@@ -1104,6 +1199,7 @@ mod tests {
             corners: &corners,
             periods,
             tree: None,
+            tested: &Cell::new(0),
         };
         // From outside on the bottom's line, aimed at the middle: it
         // crosses the right side from outside 0.017 up, clear of both
@@ -1117,6 +1213,7 @@ mod tests {
             corners: &[],
             periods,
             tree: None,
+            tested: &Cell::new(0),
         };
         assert_eq!(bare.first_crossing(from, middle), Some(false));
     }
@@ -1196,6 +1293,87 @@ mod tests {
         assert!(placed > 9_900, "{placed}");
     }
 
+    /// [`to_one_side`]'s proof held to exact arithmetic (ryukei 38.E):
+    /// boxes whose nearest corner is a given number of `u M` from a line,
+    /// on either side, along the line and next to its point, at sizes
+    /// from far below a nanometre to the size box and in seeded directions. Where
+    /// it settles, every corner is strictly to one side by its exact
+    /// sign; it settles past the margin and not within it.
+    #[test]
+    fn the_side_filter_agrees_with_exact_signs() {
+        use crate::predicates::Fixed;
+        const U: f64 = 1.0 / (1u64 << 53) as f64;
+        let sign = |q: Vector2, p: Point2, n: Vector2| {
+            let f = Fixed::from_f64;
+            let along = |q: f64, p: f64, n: f64| f(q).sub(&f(p)).mul(&f(n));
+            along(q.x, p.x, n.x).add(&along(q.y, p.y, n.y)).signum()
+        };
+        let mut rng = ryukei_testkit::Lcg::new(0x38e1);
+        let (mut settled, mut left) = (0, 0);
+        for size in [1e-115, 1e-9, 1e-3, 1.0, 500.0] {
+            for _ in 0..40 {
+                let turn = rng.next_f64(0.0, 2.0 * PI);
+                let d = Vector2::new(crate::math::cos(turn), crate::math::sin(turn));
+                let d = d / d.length();
+                let n = Vector2::new(-d.y, d.x);
+                let p = Point2::new(
+                    size * rng.next_f64(-1.0, 1.0),
+                    size * rng.next_f64(-1.0, 1.0),
+                );
+                for off in [0.0, 1.0, 24.0, 26.0, 700.0, 899.0, 901.0, 1100.0, 2000.0] {
+                    for side in [-1.0, 1.0] {
+                        for along in [0.0, 0.3 * size] {
+                            let wide = size * rng.next_f64(0.0, 0.5);
+                            // The corner nearest the line, and the box
+                            // away from it.
+                            let near = p.to_vector() + d * along + n * (side * off * U * size);
+                            let far = near
+                                + Vector2::new(
+                                    wide * (side * n.x).signum(),
+                                    wide * (side * n.y).signum(),
+                                );
+                            let lo = Vector2::new(near.x.min(far.x), near.y.min(far.y));
+                            let hi = Vector2::new(near.x.max(far.x), near.y.max(far.y));
+                            let most = [lo.x, lo.y, hi.x, hi.y, p.x, p.y]
+                                .iter()
+                                .fold(0.0f64, |m, x| m.max(x.abs()));
+                            let got = to_one_side(lo, hi, p, n);
+                            if got {
+                                settled += 1;
+                                for q in
+                                    [lo, hi, Vector2::new(lo.x, hi.y), Vector2::new(hi.x, lo.y)]
+                                {
+                                    assert_eq!(sign(q, p, n), side, "{size} {off} {side} {along}");
+                                }
+                            } else {
+                                left += 1;
+                            }
+                            // Beside `p` the corner's distance is known to
+                            // an ulp: it settles past the margin, not in it.
+                            if along == 0.0 {
+                                let gap = (near - p.to_vector()).dot(n).abs() / (U * most);
+                                assert!(!got || gap > 870.0, "{size} {off}: {gap}");
+                                assert!(got || gap < 930.0, "{size} {off}: {gap}");
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        assert!(
+            settled > 500 && left > 500,
+            "{settled} settled, {left} left"
+        );
+        // Below the least size it never settles.
+        let tiny = SIDE_LEAST * 0.5;
+        assert!(!to_one_side(
+            Vector2::new(tiny * 0.5, 0.0),
+            Vector2::new(tiny, 0.0),
+            Point2::ORIGIN,
+            Vector2::new(1.0, 0.0),
+        ));
+    }
+
     #[test]
     fn a_face_index_places_as_point_in_face() {
         use crate::boolean::{BooleanOp, Tool, ToolKey, boolean};
@@ -1260,6 +1438,11 @@ mod tests {
                 }
             }
             for uv in uvs {
+                assert_eq!(
+                    index.is_outside(&plate, uv, &Cell::new(0)),
+                    index.place(&plate, uv, 0.0) == Ok(Place::Outside),
+                    "face {f:?} at {uv:?}"
+                );
                 for slack in [0.0, 1e-7] {
                     tried += 1;
                     assert_eq!(

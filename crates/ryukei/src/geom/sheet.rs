@@ -79,7 +79,8 @@ impl<'a> Sheet<'a> {
     /// where a pipe's frame can't be certified over it, or where a box of
     /// a line's parameter isn't finite.
     /// [`Sheet::jet_box`] through an operation's table of enclosures
-    /// (plan 15.C): the same bits, a NURBS's patches cut once per box.
+    /// (plan 15.C): the same bits, a NURBS's patches cut once per box, an
+    /// extrusion's offset and a pipe read once along the curve or spine.
     pub(crate) fn jet_box_in(
         &self,
         b: [[f64; 2]; 2],
@@ -87,6 +88,8 @@ impl<'a> Sheet<'a> {
     ) -> Option<JVec<Interval>> {
         match self {
             Self::Nurbs(n) => Some(from_parts(table.jet_box(n, b))),
+            Self::Offset(o) => o.jet_box_in(b, table),
+            Self::Pipe(p) => p.jet_box_in(b, table).map(|[p, _]| p),
             _ => self.jet_box(b),
         }
     }
@@ -325,7 +328,7 @@ fn torus_normal<T: Num>(f: &super::Frame, (cu, su): (T, T), (cv, sv): (T, T)) ->
 /// An extrusion's derivatives up to third order from its curve's point
 /// and first three derivatives at `u`: `S = C + v d`, `Sv = d`, and every
 /// other derivative along `v` zero.
-fn extruded3<T: Num>(d: Vector3, c: [[T; 3]; 4], v: T) -> [[T; 3]; 10] {
+pub(crate) fn extruded3<T: Num>(d: Vector3, c: [[T; 3]; 4], v: T) -> [[T; 3]; 10] {
     let zero = [T::of(0.0); 3];
     let d = d.to_array().map(T::of);
     let p = core::array::from_fn(|k| c[0][k] + v * d[k]);

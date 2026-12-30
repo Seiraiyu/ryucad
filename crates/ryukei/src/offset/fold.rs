@@ -27,8 +27,8 @@ use crate::euler::{
     Corner, mef, mekr, mvr, semv, set_edge_tolerance, set_pcurve, set_vertex_tolerance,
 };
 use crate::geom::intersect2::{Meet2, crossings_in};
-use crate::geom::offset::Turn;
 use crate::geom::offset::fold::Fold;
+use crate::geom::offset::{Turn, Watch};
 use crate::geom::{Curve, Curve2, NurbsCurve2, Offset, Point2, Surface};
 use crate::intersect::{Place, face_rect, point_in_face};
 use crate::name::{Derive, Journal, Name, OffsetRole, OpKey, Role};
@@ -86,11 +86,16 @@ pub(crate) fn split(key: OpKey, body: &Body, d: f64, m: &Meter) -> Result<Option
         if rect.iter().flatten().any(|x| !x.is_finite()) {
             continue;
         }
-        if Offset::inverted_new(s.clone(), dn, rect).is_ok() {
+        // Each certificate charges the cells it reads and stops with the
+        // meter (ryukei 38.E); `charge` then says why.
+        let watch = Watch::charging(m);
+        if Offset::inverted_in(s.clone(), dn, rect, watch).is_ok() {
             continue;
         }
         charge(m, 1)?;
-        if !Offset::folds_over(s, dn, rect) {
+        let folds_over = Offset::folds_over(s, dn, rect, watch);
+        charge(m, 0)?;
+        if !folds_over {
             continue;
         }
         let name = face.name;
@@ -99,7 +104,9 @@ pub(crate) fn split(key: OpKey, body: &Body, d: f64, m: &Meter) -> Result<Option
         // before, `FaceCollapses` where its offset passes its focal
         // surface in part (a spline cone's, whose fold runs into its
         // apex).
-        let Ok((folds, beside)) = Offset::trace_folds_beside(s.clone(), dn, rect, BESIDE) else {
+        let traced = Offset::trace_folds_beside(s.clone(), dn, rect, BESIDE, watch);
+        charge(m, 0)?;
+        let Ok((folds, beside)) = traced else {
             continue;
         };
         if folds.is_empty() || beside.is_empty() {
@@ -656,14 +663,20 @@ pub(crate) mod tests {
         let (n, _) = c.to_nurbs([[0.0, PI], [0.0, 1.0]]).unwrap();
         let n = Surface::Nurbs(Arc::new(n));
         let rect = [[0.0, PI], [0.0, 1.0]];
-        let (folds, _) = Offset::trace_folds_beside(n.clone(), -1.15, rect, BESIDE).unwrap();
+        let (folds, _) =
+            Offset::trace_folds_beside(n.clone(), -1.15, rect, BESIDE, Watch::of_a_test()).unwrap();
         assert!(!folds.is_empty());
         assert!(folds.iter().all(|g| collapses(&n, -1.15, g)));
         // The elliptic tube's folds are lines, which don't.
         let t = crate::geom::offset::fold::tests::elliptic_tube();
-        let (folds, _) =
-            Offset::trace_folds_beside(t.clone(), -0.45, [[0.0, 2.0 * PI], [0.0, 1.0]], BESIDE)
-                .unwrap();
+        let (folds, _) = Offset::trace_folds_beside(
+            t.clone(),
+            -0.45,
+            [[0.0, 2.0 * PI], [0.0, 1.0]],
+            BESIDE,
+            Watch::of_a_test(),
+        )
+        .unwrap();
         assert_eq!(folds.len(), 4);
         assert!(folds.iter().all(|g| !collapses(&t, -0.45, g)));
     }

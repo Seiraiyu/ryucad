@@ -989,3 +989,295 @@ fn a_stopped_delete_is_bounded() {
         "the bent rod's delete: {spent} units"
     );
 }
+
+/// What a call gives, as text: a body's dump and its journal, or the
+/// error; and the units it spent.
+fn outcome(built: Result<(Body, ryukei::name::Journal), Error>, w: &Work) -> (String, u64) {
+    let text = match built {
+        Ok((b, j)) => format!("{}\n{j:?}", b.dump()),
+        Err(e) => format!("{e:?}"),
+    };
+    (text, w.spent())
+}
+
+/// Ryukei 38.E: an operation remembers enclosures (#1963, #2073), and
+/// nothing it gives may depend on that. A wall shrunk past its folds, a
+/// shell of rail pipes, an offset built whole and a tilted rim's check
+/// give the same body, journal, error and units with the tables and
+/// without, on one thread and on four. The first two stop at a budget:
+/// they take minutes to finish without the tables.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+fn remembering_changes_nothing() {
+    use ryukei::blend::{BlendKind, EdgeBlend, blend};
+    use ryukei::check::check_intersections_with;
+    use ryukei::offset::{OffsetSpec, offset_body_with, shell_with};
+    use ryukei_testkit::offset_bytes::{Op, offset_case, offset_case_past};
+    let whole = |distance: f64| OffsetSpec {
+        distance,
+        faces: Vec::new(),
+    };
+    let fold = ryukei_testkit::folds::fold_prism(OpKey(0xf0), 2, 2.0).unwrap();
+    let past = fold.min_radius + 0.3 * (fold.inradius - fold.min_radius);
+    let shelled = offset_case_past(&[0x83, 0xfb, 0x83]).unwrap();
+    let Op::Shell(shell) = &shelled.op else {
+        panic!("a shell");
+    };
+    // `global_offset_props`' seed 47, which builds.
+    let mut rng = ryukei_testkit::Lcg::new(0x14d);
+    let seeded = (0..48)
+        .map(|_| {
+            let bytes: Vec<u8> = (0..64).map(|_| (rng.next_u64() >> 56) as u8).collect();
+            offset_case(&bytes)
+        })
+        .last()
+        .flatten()
+        .unwrap();
+    let Op::Shell(seeded_by) = &seeded.op else {
+        panic!("a shell");
+    };
+    let axis = Vector3::new(0.3, -0.5, 0.8).normalize().unwrap();
+    let place = Rigid::rotation(axis, 1.1);
+    let prism = ryukei_testkit::blend_bytes::elliptic_prism(2.0, 1.2, 1.5, &place).unwrap();
+    let rim = prism
+        .edges()
+        .find(|&e| {
+            let x = prism.edge(e).unwrap();
+            let top = |v| {
+                let p = prism.vertex(v).unwrap().point;
+                place.inverse().apply_point(p).z > 1.0
+            };
+            top(x.start) && top(x.end)
+        })
+        .unwrap();
+    let fillet = EdgeBlend {
+        edge: prism.edge(rim).unwrap().name,
+        kind: BlendKind::Fillet { radius: 0.2 },
+    };
+    let rounded = blend(OpKey(0xb1), &prism, &[fillet]).unwrap().0;
+
+    type Call<'a> = Box<dyn Fn(&Work) -> (String, u64) + Sync + 'a>;
+    let calls: [(&str, u64, Call); 4] = [
+        (
+            "a wall past its folds",
+            20_000_000,
+            Box::new(|w| {
+                outcome(
+                    offset_body_with(OpKey(0xf1), &fold.body, &whole(-past), w),
+                    w,
+                )
+            }),
+        ),
+        (
+            "a shell of rail pipes",
+            300_000,
+            Box::new(|w| outcome(shell_with(OpKey(0x5e1), &shelled.body, shell, w), w)),
+        ),
+        (
+            "an offset built",
+            u64::MAX,
+            Box::new(|w| {
+                let spec = whole(-seeded_by.thickness);
+                outcome(offset_body_with(OpKey(0x14ff), &seeded.body, &spec, w), w)
+            }),
+        ),
+        (
+            "a tilted rim's check",
+            u64::MAX,
+            Box::new(|w| {
+                let found = check_intersections_with(&rounded, w);
+                (format!("{found:?}"), w.spent())
+            }),
+        ),
+    ];
+    for (name, budget, call) in &calls {
+        let work = || Work::unlimited().with_budget(*budget);
+        let started = std::time::Instant::now();
+        let want = pool(4).install(|| call(&work().remembering_nothing()));
+        let without = started.elapsed();
+        for threads in [1, 4] {
+            let started = std::time::Instant::now();
+            let got = pool(threads).install(|| call(&work()));
+            eprintln!(
+                "{name}: {} units, {:.2?} on {threads} threads, {without:.2?} without tables on 4",
+                got.1,
+                started.elapsed(),
+            );
+            assert_eq!(got.1, want.1, "{name} on {threads} threads");
+            assert!(got.0 == want.0, "{name} on {threads} threads: {}", got.0);
+        }
+    }
+}
+
+/// The fifth of the elliptic prisms ryukei 34.A tilted (#1835), its top
+/// rim filleted, upright or tilted: a plane fillet's boundary is
+/// thousands of pieces long once it lies across the parameter lines.
+fn a_filleted_rim(tilted: bool) -> Body {
+    use ryukei::blend::{BlendKind, EdgeBlend, blend};
+    let mut g = ryukei_testkit::Lcg::new(0x3441_7069_7065);
+    let mut rim = || {
+        let mut part =
+            |r: f64| Vector3::new(g.next_f64(-r, r), g.next_f64(-r, r), g.next_f64(-r, r));
+        let axis = loop {
+            let v = part(1.0);
+            if v.length() > 0.2 {
+                break v.normalize().unwrap();
+            }
+        };
+        let to = part(3.0);
+        let turn = Rigid::rotation(axis, g.next_f64(0.0, core::f64::consts::PI));
+        let a = g.next_f64(1.5, 3.0);
+        let b = a * g.next_f64(0.4, 0.8);
+        let h = g.next_f64(1.0, 2.0);
+        g.next_f64(0.5, 0.9);
+        (a, b, h, Rigid::translation(to).then_after(&turn))
+    };
+    let (a, b, h, place) = (0..5).map(|_| rim()).last().unwrap();
+    let place = if tilted { place } else { Rigid::IDENTITY };
+    let prism = ryukei_testkit::blend_bytes::elliptic_prism(a, b, h, &place).unwrap();
+    let top = prism
+        .edges()
+        .find(|&e| {
+            let x = prism.edge(e).unwrap();
+            [x.start, x.end].iter().all(|&v| {
+                let p = prism.vertex(v).unwrap().point;
+                (place.inverse().apply_point(p).z - h).abs() < 1e-9
+            })
+        })
+        .unwrap();
+    let fillet = EdgeBlend {
+        edge: prism.edge(top).unwrap().name,
+        kind: BlendKind::Fillet {
+            radius: b * b / a * 0.3,
+        },
+    };
+    blend(OpKey(0xb1), &prism, &[fillet]).unwrap().0
+}
+
+/// Ryukei 38.E (#1954, #2189): a check's units follow the boundary pieces
+/// its rays read, so a tilted rim, which takes several times an upright
+/// one's time, charges at least twice its units (1.07 times before).
+#[test]
+#[cfg_attr(debug_assertions, ignore = "a minute in a debug build")]
+fn a_long_boundary_is_charged() {
+    use ryukei::check::check_intersections_with;
+    let upright = Work::unlimited();
+    let faults = check_intersections_with(&a_filleted_rim(false), &upright).unwrap();
+    assert!(faults.is_empty(), "{faults:?}");
+    let twice = Work::unlimited().with_budget(2 * upright.spent());
+    let got = check_intersections_with(&a_filleted_rim(true), &twice);
+    assert!(
+        matches!(got, Err(Error::BudgetExceeded { .. })),
+        "{} units upright, {} tilted: {got:?}",
+        upright.spent(),
+        twice.spent()
+    );
+}
+
+/// `global_offset_props`' body and offset for `seed`.
+fn seeded_offset(seed: usize) -> (Body, ryukei::offset::OffsetSpec) {
+    use ryukei_testkit::offset_bytes::{Op, offset_case};
+    let mut rng = ryukei_testkit::Lcg::new(0x14d);
+    let case = (0..=seed)
+        .map(|_| {
+            let bytes: Vec<u8> = (0..64).map(|_| (rng.next_u64() >> 56) as u8).collect();
+            offset_case(&bytes)
+        })
+        .last()
+        .flatten()
+        .unwrap();
+    let distance = match &case.op {
+        Op::Offset(s) => s.distance,
+        Op::Shell(s) => -s.thickness,
+    };
+    let spec = ryukei::offset::OffsetSpec {
+        distance,
+        faces: Vec::new(),
+    };
+    (case.body, spec)
+}
+
+/// Ryukei 38.E (#1980): a spline face's offset past its focal surface in
+/// part reads thousands of cells to find its folds, several seconds in
+/// which nothing looked at the cancel: `global_offset_props`' seed 36 ran
+/// 94 s past its deadline and still answered. Cancelled before it starts
+/// or partway, it stops within a second. And those cells are charged, so
+/// a budget stops it too.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "timed, release builds only")]
+fn a_fold_stops_when_cancelled() {
+    use ryukei::offset::offset_body_with;
+    use std::sync::atomic::Ordering;
+    use std::time::{Duration, Instant};
+    let (body, spec) = seeded_offset(36);
+    let run = |w: &Work| offset_body_with(OpKey(0x14d0 + 36), &body, &spec, w).map(|_| ());
+    for after in [0, 50, 200, 400].map(Duration::from_millis) {
+        let flag = AtomicBool::new(after.is_zero());
+        let (got, late) = std::thread::scope(|s| {
+            let cancelled = s.spawn(|| {
+                std::thread::sleep(after);
+                flag.store(true, Ordering::Relaxed);
+                Instant::now()
+            });
+            let got = run(&Work::unlimited().with_cancel(&flag));
+            let ended = Instant::now();
+            (
+                got,
+                ended.saturating_duration_since(cancelled.join().unwrap()),
+            )
+        });
+        assert!(
+            matches!(got, Err(Error::Cancelled)),
+            "cancelled after {after:?}: {got:?}"
+        );
+        assert!(
+            late < Duration::from_secs(1),
+            "cancelled after {after:?}, it ran {late:?} more"
+        );
+    }
+    let short = Work::unlimited().with_budget(5_000);
+    let got = run(&short);
+    assert!(matches!(got, Err(Error::BudgetExceeded { .. })), "{got:?}");
+}
+
+/// Ryukei 38.E: fitting a closing edge solves each span's middle, which
+/// may project onto two offsets, a second or more each, and nothing
+/// looked at the cancel between them (`global_offset_props`' seed 3 ran
+/// 40 s past its deadline). Cancelled there, only the solve in hand is
+/// finished.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+fn a_closing_edges_fit_stops_between_projections() {
+    use ryukei::offset::offset_body_with;
+    use std::sync::atomic::Ordering;
+    let (body, spec) = seeded_offset(3);
+    // Before the poll, 18 more projections followed a cancel at 45 or 80.
+    let cancelled = |from: u64| {
+        let flag = AtomicBool::new(false);
+        let w = Work::unlimited().with_cancel(&flag);
+        std::thread::scope(|s| {
+            let at = s.spawn(|| {
+                while w.projections() < from {
+                    std::thread::sleep(std::time::Duration::from_millis(1));
+                }
+                flag.store(true, Ordering::Relaxed);
+                w.projections()
+            });
+            let got = pool(1).install(|| offset_body_with(OpKey(0x14d0 + 3), &body, &spec, &w));
+            let at = at.join().unwrap();
+            (got.map(|_| ()), at, w.projections() - at)
+        })
+    };
+    let cancelled = &cancelled;
+    std::thread::scope(|s| {
+        let runs = [1, 45, 80].map(|from| s.spawn(move || cancelled(from)));
+        for run in runs {
+            let (got, at, more) = run.join().unwrap();
+            assert!(matches!(got, Err(Error::Cancelled)), "{got:?}");
+            assert!(
+                more <= 2,
+                "cancelled at {at} projections, it made {more} more"
+            );
+        }
+    });
+}

@@ -51,6 +51,8 @@ pub struct Work<'a> {
     budget: u64,
     spent: AtomicU64,
     projections: AtomicU64,
+    /// Whether a call keeps the enclosures it works out ([`Enclosures`]).
+    remembers: bool,
 }
 
 impl Default for Work<'_> {
@@ -67,6 +69,7 @@ impl<'a> Work<'a> {
             budget: u64::MAX,
             spent: AtomicU64::new(0),
             projections: AtomicU64::new(0),
+            remembers: true,
         }
     }
 
@@ -80,6 +83,23 @@ impl<'a> Work<'a> {
     pub fn with_budget(mut self, units: u64) -> Self {
         self.budget = units;
         self
+    }
+
+    /// A call that keeps nothing it works out, to test that no result, no
+    /// fault and no count depends on what is kept: only slower.
+    #[doc(hidden)]
+    pub fn remembering_nothing(mut self) -> Self {
+        self.remembers = false;
+        self
+    }
+
+    /// The table for one call.
+    fn table(&self) -> Enclosures {
+        if self.remembers {
+            Enclosures::new()
+        } else {
+            Enclosures::none()
+        }
     }
 
     /// The budget, if there is one.
@@ -206,6 +226,11 @@ impl Scope {
 /// enclosures now cost 8). Plan 15.A's were trace 2,866,615, search
 /// 65,515, fit 1,005,613 and beside 191,434, under caps of `1 << 26`,
 /// `1 << 21`, `1 << 24` and `1 << 23`.
+///
+/// The fold census's largest trace that ends certified spends 45,436,795
+/// units (star seed 4 at 0.9). The rule would raise the cap 16 times over
+/// it, and every trace that fails would run that much longer; it stays
+/// where that trace still fits (question 2592, ryukei 38.E).
 const TRACE: u64 = 1 << 26;
 const SEARCH: u64 = 1 << 23;
 const FIT: u64 = 1 << 25;
@@ -319,6 +344,11 @@ impl<'a> Meter<'a> {
         }
     }
 
+    /// The operation's bounds, for a meter of another thread's own.
+    pub(crate) fn work(&self) -> &'a Work<'a> {
+        self.work
+    }
+
     /// The operation's table of enclosures: what it gives is what
     /// computing again gives, so no result depends on it.
     pub(crate) fn enclosures(&self) -> &'a Enclosures {
@@ -346,6 +376,14 @@ impl<'a> Meter<'a> {
     /// where the innermost cap is its gap's). Never under no cap.
     pub(crate) fn exhausted(&self) -> bool {
         self.spent.get() > self.cap.get()
+    }
+
+    /// Whether `units` more pass neither the budget nor any cap: charging
+    /// them at once then leaves this meter where charging them one by one
+    /// would (ryukei 38.E).
+    pub(crate) fn has_room(&self, units: u64) -> bool {
+        let s = self.spent.get().saturating_add(units);
+        !self.halted.get() && s <= self.work.budget && s <= self.cap.get()
     }
 
     /// What halted this meter (plan 23.C): `None` while it runs; the
@@ -624,7 +662,7 @@ pub(crate) fn run<T>(
     work: &Work<'_>,
     f: impl FnOnce(&Meter<'_>) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let table = Enclosures::new();
+    let table = work.table();
     let m = Meter::with_enclosures(work, &table);
     let r = f(&m);
     let spent = m.spent.get();
@@ -654,7 +692,7 @@ pub(crate) fn run_keeping<T>(
     work: &Work<'_>,
     f: impl FnOnce(&Meter<'_>) -> Result<T, Error>,
 ) -> Result<T, Error> {
-    let table = Enclosures::new();
+    let table = work.table();
     let m = Meter::with_enclosures(work, &table);
     let r = f(&m);
     let spent = m.spent.get();
