@@ -263,6 +263,7 @@ fn an_idle_repaint_builds_no_tile_again() {
         changed.0 > idle.0 && changed.1 > idle.1 && changed.2 > idle.2,
         "a change built {changed:?}, from {idle:?}"
     );
+    std::thread::sleep(Duration::from_millis(2500));
     h.run_steps(30);
     assert_eq!(tile_builds(&h), changed, "an idle repaint built a tile");
 }
