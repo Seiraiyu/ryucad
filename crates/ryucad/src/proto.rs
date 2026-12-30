@@ -2701,6 +2701,24 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         participant: Option<String>,
     },
+    /// Sets what a participant's window sees through (`participant`, else
+    /// the one human, else the caller): X-ray `on` or off (as it was when
+    /// not given), and parts made see-through by hand: every one solid
+    /// first with `all_solid`, then those in `solid`, then those in
+    /// `see_through` made see-through. References are `visibility.set`'s.
+    #[serde(rename = "xray.set")]
+    XraySet {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        on: Option<bool>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        see_through: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        solid: Vec<String>,
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all_solid: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        participant: Option<String>,
+    },
     /// The exploded views of assembly `part`, or of every assembly: each
     /// one's steps as written and as they resolve now, with warnings, and
     /// each listed assembly's revision.

@@ -817,6 +817,30 @@ enum Command {
         #[arg(long = "of", value_name = "PARTICIPANT")]
         of: Option<String>,
     },
+    /// Show a participant's window in X-ray (the one human's, else the
+    /// caller's), or stop: everything see-through with its lines showing,
+    /// but what is selected or highlighted.
+    Xray {
+        #[arg(value_enum)]
+        state: OnOff,
+        #[arg(long = "of", value_name = "PARTICIPANT")]
+        of: Option<String>,
+    },
+    /// Make parts, instances at any depth or a part's solids see-through
+    /// in a participant's window (the one human's, else the caller's), or
+    /// solid again.
+    SeeThrough {
+        #[arg(value_name = "REF", required_unless_present_any = ["solid", "all_solid"])]
+        refs: Vec<String>,
+        /// Make this solid again (repeatable).
+        #[arg(long, value_name = "REF")]
+        solid: Vec<String>,
+        /// Make everything solid again first.
+        #[arg(long)]
+        all_solid: bool,
+        #[arg(long = "of", value_name = "PARTICIPANT")]
+        of: Option<String>,
+    },
     /// Cut a participant's window with a section plane (the one human's,
     /// else the caller's; up to three, with --add), take the planes away
     /// with --off, or with no plane say what it cuts with.
@@ -5396,6 +5420,13 @@ fn size(s: &str) -> core::result::Result<(u32, u32), String> {
     Ok((w.parse().map_err(|_| bad())?, h.parse().map_err(|_| bad())?))
 }
 
+/// `xray`'s argument.
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum OnOff {
+    On,
+    Off,
+}
+
 #[derive(Subcommand)]
 enum MeasureCmd {
     /// Take down the measurement this agent shows.
@@ -7552,6 +7583,25 @@ fn request(cmd: &Command) -> Option<Request> {
             show: Vec::new(),
             isolate: refs.clone(),
             all: false,
+            participant: of.clone(),
+        },
+        Command::Xray { state, of } => Request::XraySet {
+            on: Some(*state == OnOff::On),
+            see_through: Vec::new(),
+            solid: Vec::new(),
+            all_solid: false,
+            participant: of.clone(),
+        },
+        Command::SeeThrough {
+            refs,
+            solid,
+            all_solid,
+            of,
+        } => Request::XraySet {
+            on: None,
+            see_through: refs.clone(),
+            solid: solid.clone(),
+            all_solid: *all_solid,
             participant: of.clone(),
         },
         Command::Section {
