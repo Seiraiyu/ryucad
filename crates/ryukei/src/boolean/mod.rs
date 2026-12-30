@@ -372,11 +372,17 @@ fn boolean_look_in(
         // tools: no ray is cast into the sheet.
         let classes =
             classify::classify_with(&ops, &table, &pieces, &|op, _| op == 0, m).map_err(named)?;
+        if let Some(f) = classify::contradicted(&ops, &table, &pieces, &classes, m) {
+            return Err(named(f));
+        }
         let kept = select::select_sheet(op, &pieces, &classes);
         let built = build::build_sheet(&ops, &table, &kept, key).map_err(named)?;
         (kept, built)
     } else {
         let classes = classify::classify(&ops, &table, &pieces, m).map_err(named)?;
+        if let Some(f) = classify::contradicted(&ops, &table, &pieces, &classes, m) {
+            return Err(named(f));
+        }
         let kept = select::select(op, &pieces, &classes);
         let kept = build::enclosing_something(&ops, &table, kept);
         let built = build::build(&ops, &table, &kept, key, m).map_err(named)?;
