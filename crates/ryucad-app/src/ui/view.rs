@@ -2799,14 +2799,26 @@ impl View {
                         (None, _) => Context::Entity(Pick::Sketch),
                     };
                     let hole = crate::core::threads::hole(&ws.model, &h.entity).is_some();
+                    let key = (h.part.clone(), h.feature.clone());
+                    let opens = ws.model.opens(&key);
                     crate::ui::commands::context_menu_where(
                         ui,
                         &self.commands,
                         what,
                         Some(&h.entity),
                         None,
-                        |id| crate::core::command::on_hole(id, hole),
+                        |id| {
+                            crate::core::command::on_hole(id, hole)
+                                && (id != "view.show_row" || opens.is_some())
+                        },
                     )
+                    // What acts on the whole body takes its part, or what
+                    // Tab over it hides, not the entity.
+                    .map(|(id, entity)| match id {
+                        "view.show_row" => (id, opens),
+                        "view.hide_picked" | "view.isolate" => (id, Some(ws.model.leaf(&key))),
+                        _ => (id, entity),
+                    })
                 }
                 None => crate::ui::commands::context_menu(
                     ui,

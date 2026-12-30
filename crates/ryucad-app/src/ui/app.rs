@@ -5,6 +5,7 @@
 use crate::core::doctor::Offline;
 use crate::core::geometry::{self, Geometry, Tracker};
 use crate::core::link::Wake;
+use crate::core::model::PROJECTS_MODEL;
 use crate::core::nav::Navigation;
 use crate::core::workspace::Workspace;
 use crate::ui::start::{self, Start};
@@ -369,7 +370,7 @@ impl App {
         }
     }
 
-    /// The window's title: the project, and a merge in progress.
+    /// The window's title: what is open (#2403), as the band says it.
     pub fn title(&self) -> String {
         let name = |root: &Path| {
             root.file_name().map_or_else(
@@ -379,10 +380,7 @@ impl App {
         };
         match &self.screen {
             Screen::Start(_) => "ryucad".to_owned(),
-            Screen::Opened(o) => match &o.ws.branches.merge {
-                Some(m) => format!("{} ({} in progress) — ryucad", name(&o.ws.root), m.step()),
-                None => format!("{} — ryucad", name(&o.ws.root)),
-            },
+            Screen::Opened(o) => format!("{} — ryucad", o.whats_open()),
             Screen::Damaged(d) if d.0.openable() => {
                 format!("{} (repaired) — ryucad", name(&d.0.root))
             }
@@ -484,7 +482,7 @@ impl Opened {
     /// What is open, as the band says it: `bezel, in shell_concept`, the
     /// part or assembly shown and the project's folder, and a merge in
     /// progress; the folder alone while several parts are shown.
-    pub fn open_name(&self) -> String {
+    pub fn whats_open(&self) -> String {
         let root = &self.ws.root;
         let project = root.file_name().map_or_else(
             || root.display().to_string(),
@@ -494,8 +492,8 @@ impl Opened {
             Some(m) => format!(" ({} in progress)", m.step()),
             None => String::new(),
         };
-        match self.ws.model.shown().as_slice() {
-            [one] => format!("{one}, in {project}{merge}"),
+        match self.ws.model.open_name() {
+            Some(one) if one != PROJECTS_MODEL => format!("{one}, in {project}{merge}"),
             _ => format!("{project}{merge}"),
         }
     }

@@ -35,7 +35,7 @@ pub enum Action {
 pub fn bar(ui: &mut egui::Ui, o: &mut Opened) -> Option<Action> {
     let mut action = None;
     let shown = commands::shown(o, ui.ctx());
-    let (look, open) = ((o.view.look, o.view.contrast), o.open_name());
+    let (look, open) = ((o.view.look, o.view.contrast), o.whats_open());
     ryu_app::band::show(ui, look, "ryucad", &open, |ui| {
         // Room below the bar, not below the menu's cursor: a menu that
         // changed size is drawn a frame where it was, so its cursor moves.

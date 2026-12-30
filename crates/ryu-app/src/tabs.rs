@@ -17,12 +17,14 @@ pub fn bar(visuals: &egui::Visuals) -> egui::Color32 {
 /// A tab: the open one on the tile's own colour with a line along its top
 /// and bold text, the others weak on the bar. Returns its response and
 /// whether its close button closed it. A behaviour's `tab_ui` calls this,
-/// then its own `on_tab_button`.
+/// then its own `on_tab_button`. `spoken`, where the title alone doesn't
+/// say which tile it is, is its name for a screen reader and on hovering.
 ///
 /// From egui_tiles 0.18.0's `src/behavior.rs` (MIT OR Apache-2.0,
 /// Copyright (c) 2023 Rerun Technologies AB), its debug logging left out;
 /// the close button is named for screen readers as `Close <tab>` rather
 /// than `Close` (#389).
+#[allow(clippy::too_many_arguments)] // `tab_ui`'s own, and ours.
 pub fn tab<Pane>(
     b: &mut impl Behavior<Pane>,
     p: &Palette,
@@ -31,6 +33,7 @@ pub fn tab<Pane>(
     id: egui::Id,
     tile: TileId,
     state: &TabState,
+    spoken: Option<&str>,
 ) -> (egui::Response, bool) {
     let title = b.tab_title_for_tile(tiles, tile).text().to_owned();
     let close_size = Vec2::splat(b.close_button_outer_size());
@@ -69,7 +72,14 @@ pub fn tab<Pane>(
     } else {
         r
     };
-    r.widget_info(|| WidgetInfo::selected(Role::Button, ui.is_enabled(), state.active, &title));
+    r.widget_info(|| {
+        let name = spoken.unwrap_or(&title);
+        WidgetInfo::selected(Role::Button, ui.is_enabled(), state.active, name)
+    });
+    let r = match spoken {
+        Some(s) => r.on_hover_text(s),
+        None => r,
+    };
 
     let mut closed = false;
     if ui.is_rect_visible(rect) && !state.is_being_dragged {
@@ -156,7 +166,7 @@ mod tests {
             state: &TabState,
         ) -> egui::Response {
             let p = self.p;
-            let (r, _) = tab(self, &p, tiles, ui, id, tile, state);
+            let (r, _) = tab(self, &p, tiles, ui, id, tile, state, None);
             let title = self.tab_title_for_tile(tiles, tile).text().to_owned();
             self.widths.push((title, state.active, r.rect.width()));
             r

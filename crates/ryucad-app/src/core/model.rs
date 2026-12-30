@@ -549,6 +549,8 @@ impl Pose {
 pub struct Occurrence {
     pub path: String,
     pub part: String,
+    /// Another project's ID, for a dependency's part.
+    pub project: Option<String>,
     pub solids: Vec<(String, String)>,
     /// Those of its solids that are sheets (ryucad 18), by founder.
     pub sheets: Vec<String>,
@@ -635,6 +637,7 @@ impl Occurrence {
         Occurrence {
             path: text(&v["path"]),
             part: text(&v["part"]),
+            project: v["rev"]["project"].as_str().map(str::to_owned),
             solids: v["solids"]
                 .as_array()
                 .into_iter()
@@ -1107,6 +1110,10 @@ pub struct Model {
     pub(crate) drawn: (Option<String>, Vec<String>),
 }
 
+/// What the window calls the project's model: every part a project with no
+/// single root assembly shows.
+pub const PROJECTS_MODEL: &str = "The project's model";
+
 impl Model {
     /// The project's default unit, as forms show it (millimetres when
     /// it doesn't parse).
@@ -1126,6 +1133,18 @@ impl Model {
                 placed.project.is_none().then(|| placed.part.clone())
             }
         }
+    }
+
+    /// The part that opening the body `key` opens: the one its occurrence
+    /// places when it is this project's, or a part's own unless it is
+    /// already all the window shows.
+    pub fn opens(&self, key: &BodyKey) -> Option<String> {
+        let p = self.parts.get(&key.0)?;
+        if p.assembly {
+            let (o, _) = p.split_key(&key.1)?;
+            return o.project.is_none().then(|| o.part.clone());
+        }
+        (self.shown() != [key.0.as_str()]).then(|| key.0.clone())
     }
 
     /// Takes a part's report. Returns the bodies whose meshes are now
@@ -1896,6 +1915,17 @@ impl Model {
         }
     }
 
+    /// What the window has open, by name (#2403): the one part or assembly
+    /// it shows, or the project's model when that is several parts. `None`
+    /// while there are no parts.
+    pub fn open_name(&self) -> Option<&str> {
+        match self.shown().as_slice() {
+            [] => None,
+            [one] => Some(one),
+            _ => Some(PROJECTS_MODEL),
+        }
+    }
+
     /// The drawings of the sketches the window shows: those of the parts
     /// it shows. An assembly holds none, so its view shows none, as a
     /// render of it doesn't (issue #95).
@@ -2179,6 +2209,26 @@ mod tests {
         // Nothing focused, so the choice wins (#741), whatever is shown.
         let b = ("bolt".to_owned(), "b".to_owned());
         assert_eq!(m.followed_part(Some(&b)).as_deref(), Some("bolt"));
+    }
+
+    /// #2403: the tab and the title name what is drawn, never a part that
+    /// isn't there.
+    #[test]
+    fn what_is_open_has_a_name() {
+        let mut m = Model::default();
+        assert_eq!(m.open_name(), None);
+        m.apply_part(&json!({"part": "bolt", "revision": "r", "features": []}));
+        assert_eq!(m.open_name(), Some("bolt"), "the only part");
+        m.apply_part(&json!({"part": "nut", "revision": "r", "features": []}));
+        assert_eq!(m.open_name(), Some("The project's model"));
+        m.focus = Some("nut".into());
+        assert_eq!(m.open_name(), Some("nut"));
+        // A focus on a part that is gone shows the project's model.
+        m.focus = Some("gone".into());
+        assert_eq!(m.open_name(), Some("The project's model"));
+        m.focus = None;
+        m.apply_part(&json!({"part": "rig", "kind": "assembly", "revision": "r", "features": []}));
+        assert_eq!(m.open_name(), Some("rig"), "the root assembly");
     }
 
     /// #1027: the Properties tile's form is hidden while another part is
@@ -2518,6 +2568,31 @@ mod tests {
         assert_eq!(m.part_of_row("frame/b1"), None);
         assert_eq!(m.part_of_row("nothing"), None);
         assert_eq!(m.part_of_row("frame/nothing"), None);
+    }
+
+    #[test]
+    fn a_body_opens_its_part_unless_it_is_open_or_another_projects() {
+        let mut m = Model::default();
+        let solid = |id: &str| json!([{"solid": id, "hash": id}]);
+        m.apply_part(&json!({
+            "part": "frame", "revision": "r1", "kind": "assembly", "features": [],
+            "occurrences": [
+                {"path": "s1/pin", "part": "p", "rev": "working", "solids": solid("b")},
+                {"path": "bolt", "part": "p", "rev": {"label": "B", "project": "aa"},
+                 "solids": solid("b")}],
+        }));
+        m.apply_part(&report(&[("b", Some("1"))]));
+        let key = |p: &str, s: &str| (p.to_owned(), s.to_owned());
+        assert_eq!(m.opens(&key("frame", "s1/pin/b")).as_deref(), Some("p"));
+        // Another project's part of the same name isn't this one's.
+        assert_eq!(m.opens(&key("frame", "bolt/b")), None);
+        // A part's own body opens it from a view of several, not of itself.
+        m.focus = Some("p".into());
+        assert_eq!(m.opens(&key("p", "b")), None);
+        m.focus = None;
+        m.model_parts = vec!["p".into(), "q".into()];
+        assert_eq!(m.opens(&key("p", "b")).as_deref(), Some("p"));
+        assert_eq!(m.opens(&key("gone", "b")), None);
     }
 
     #[test]

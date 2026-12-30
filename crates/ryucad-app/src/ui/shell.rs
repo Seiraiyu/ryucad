@@ -86,6 +86,12 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
     }
 
     fn tab_title_for_pane(&mut self, pane: &Pane) -> egui::WidgetText {
+        // The viewport's tab names what it shows (#2403).
+        if *pane == "viewport"
+            && let Some(open) = self.o.ws.model.open_name()
+        {
+            return open.into();
+        }
         layout::title(pane).unwrap_or(pane).into()
     }
 
@@ -93,6 +99,8 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
         ryu_app::tabs::bar(visuals)
     }
 
+    /// [`ryu_app::tabs`]'s tab. The viewport's, named after what it shows,
+    /// says it is the viewport to a screen reader and on hovering (#2403).
     fn tab_ui(
         &mut self,
         tiles: &mut Tiles<Pane>,
@@ -102,7 +110,15 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
         state: &egui_tiles::TabState,
     ) -> egui::Response {
         let p = self.o.view.palette(ui.visuals().dark_mode);
-        let (r, closed) = ryu_app::tabs::tab(self, &p, tiles, ui, id, tile_id, state);
+        let title = self.tab_title_for_tile(tiles, tile_id).text().to_owned();
+        let spoken = match tiles.get(tile_id) {
+            Some(Tile::Pane(p)) if *p == "viewport" && layout::title(p) != Some(&title) => {
+                Some(format!("Viewport: {title}"))
+            }
+            _ => None,
+        };
+        let (r, closed) =
+            ryu_app::tabs::tab(self, &p, tiles, ui, id, tile_id, state, spoken.as_deref());
         // egui_tiles says nothing of a close (no `on_edit`): the layout is
         // saved all the same (#409).
         self.edited |= closed;

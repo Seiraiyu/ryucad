@@ -124,7 +124,7 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
         state: &egui_tiles::TabState,
     ) -> egui::Response {
         let p = self.look.0.colours(ui.visuals().dark_mode, self.look.1);
-        let (r, _) = ryu_app::tabs::tab(self, &p, tiles, ui, id, tile, state);
+        let (r, _) = ryu_app::tabs::tab(self, &p, tiles, ui, id, tile, state, None);
         self.on_tab_button(tiles, tile, r)
     }
 
