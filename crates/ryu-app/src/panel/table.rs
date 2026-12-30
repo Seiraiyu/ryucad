@@ -464,6 +464,10 @@ impl<'a> Table<'a> {
                 let b = egui::UiBuilder::new().scope_id(id.with((k, "action", n)));
                 let r = ui
                     .scope_builder(b.max_rect(at), |ui| {
+                        if on {
+                            // In the row's own ink, on the row's fill.
+                            ui.visuals_mut().hyperlink_color = rgb(p.select_fg);
+                        }
                         icon::button(ui, a.icon, ACTION, &name, &tip, false, Ok(()))
                     })
                     .inner;

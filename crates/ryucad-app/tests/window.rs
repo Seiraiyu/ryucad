@@ -192,6 +192,20 @@ fn shown(h: &mut Harness<'static, App>, label: &str) {
     panic!("{label} never showed");
 }
 
+/// [`shown`], for what the daemon has to answer first.
+#[track_caller]
+fn shown_soon(h: &mut Harness<'static, App>, label: &str) {
+    let t = Instant::now();
+    while h.query_by_label(label).is_none() {
+        assert!(
+            t.elapsed() < Duration::from_secs(30),
+            "{label} never showed"
+        );
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn click(h: &Harness<'static, App>, pos: egui::Pos2) {
     h.event(egui::Event::PointerMoved(pos));
     for pressed in [true, false] {
@@ -10180,6 +10194,29 @@ fn a_saved_measurement_is_listed_and_its_failing_is_said() {
     });
     shown(&mut h, "Clear above fails its range");
     shown(&mut h, "Clear above, 22 mm, × at least 24");
+    // A range typed waits while another row is chosen (59.C).
+    // The tile opens in the short row at the window's foot.
+    h.set_size(egui::vec2(1600.0, 2000.0));
+    let other = ["measures", "save", "p/base", "@15,5,40", "--name", "Other"];
+    p.ok(&other);
+    shown_soon(&mut h, "Other, 32 mm, none");
+    h.get_by_label("Clear above, 22 mm, × at least 24").click();
+    shown(&mut h, "at least");
+    h.get_by_label("at least").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("21".into()));
+    h.run_steps(2);
+    let typed = |h: &Harness<'static, App>| h.get_by_label("at least").value();
+    assert_eq!(typed(&h).as_deref(), Some("21"));
+    h.get_by_label("Other, 32 mm, none").click();
+    h.run_steps(3);
+    assert_ne!(typed(&h).as_deref(), Some("21"));
+    h.get_by_label("Clear above, 22 mm, × at least 24").click();
+    h.run_steps(3);
+    assert_eq!(typed(&h).as_deref(), Some("21"));
+    h.get_by_label("Set range").click();
+    shown_soon(&mut h, "Clear above, 22 mm, ✓ at least 21");
 }
 
 /// #1366: in View the Measure window's Save is disabled, and the Measures
