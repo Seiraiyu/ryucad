@@ -280,16 +280,13 @@ fn open_starts_the_app_named_by_ryueda_app() {
     #[cfg(unix)]
     let app = {
         let p = dir.path().join("fake-app");
-        std::fs::write(
+        ryu_doc::testing::write_program(
             &p,
-            format!(
+            &format!(
                 "#!/bin/sh\necho \"$1\" > '{}'\n",
                 dir.path().join("opened").display()
             ),
-        )
-        .unwrap();
-        use std::os::unix::fs::PermissionsExt;
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         p
     };
     #[cfg(windows)]

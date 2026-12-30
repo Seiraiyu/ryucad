@@ -3653,4 +3653,116 @@ pub(crate) mod tests {
         );
         assert_eq!(said(live.check()), said(&fresh));
     }
+
+    /// ryueda #2323: how wide a hole a via cuts in a layer is by every pour
+    /// there, so a small pour far off, given another clearance or net,
+    /// changes which vias a controlled track's void names; so does a via
+    /// moved within that hole's reach of the track, well past the reference
+    /// planes' distance. The unit test in `controlled` passes without that
+    /// reach, and the seeded session property meets it only by chance.
+    #[test]
+    fn a_voids_vias_follow_a_far_pours_terms_and_a_vias_move_as_a_rebuild() {
+        use crate::board::file::{Contour, CopperLayer, Op, POUR_KIND};
+        use crate::board::pour::{Islands, Pour};
+        // GND controlled, so a track of it needs its reference plane.
+        let project = || {
+            crate::netlist::tests::project(&[(
+                "rails/gnd.json",
+                serde_json::json!({"format": 1, "kind": "ryueda.rail", "name": "GND",
+                                   "impedance": "50 Ohm"}),
+            )])
+        };
+        let (_d, p) = project();
+        let design = crate::netlist::one_design(&p, None).unwrap();
+        let nets: std::collections::BTreeSet<String> = crate::board::occ::occurrences(&p, &design)
+            .unwrap()
+            .1
+            .iter()
+            .flat_map(|o| o.nets.values().cloned())
+            .collect();
+        let (gnd, others): (Vec<String>, Vec<String>) =
+            nets.into_iter().partition(|n| n.contains("gnd"));
+        let [gnd, a, b] = [&gnd[0], &others[0], &others[1]];
+        // The track's layer below holds only a pour some 28 mm off, and a
+        // via 3 mm from the track or 10 mm.
+        let board = |net: &str, clearance: i64, y: i64| {
+            let mut pour = Pour::whole(net, CopperLayer::Inner(1));
+            pour.whole = false;
+            pour.contour = Some(Contour {
+                start: [43_000_000, 43_000_000],
+                edges: [
+                    [46_000_000, 43_000_000],
+                    [46_000_000, 46_000_000],
+                    [43_000_000, 46_000_000],
+                    [43_000_000, 43_000_000],
+                ]
+                .map(|to| Op::Line { to })
+                .to_vec(),
+            });
+            pour.islands = Islands::Keep;
+            pour.clearance_nm = Some(clearance);
+            let files = [
+                (
+                    "boards/b/pours/far.json".to_owned(),
+                    crate::doc::to_string(&pour, POUR_KIND, 1),
+                ),
+                (
+                    "boards/b/tracks/t.json".to_owned(),
+                    format!(
+                        r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{gnd}","points":[[5000000,30000000],[15000000,30000000]],"width_nm":300000}}"#
+                    ),
+                ),
+                (
+                    "boards/b/vias/v.json".to_owned(),
+                    format!(
+                        r#"{{"format":1,"kind":"ryueda.via","net":"{a}","at":[10000000,{y}],"drill_nm":300000,"diameter_nm":600000}}"#
+                    ),
+                ),
+            ];
+            let (dir, p) = project();
+            let (dir, mut p, id) = crate::board::shapes::tests::placed_in(dir, p, 4, &files);
+            // A stackup whose dielectrics say their permittivity.
+            let b = p.boards.get_mut(&id).unwrap();
+            b.board.item.as_mut().unwrap().stackup = Some(crate::board::preset::jlc_4l_stackup());
+            (dir, p, id)
+        };
+        let by = |c: &drc::BoardCheck| -> Vec<serde_json::Value> {
+            (c.findings.iter())
+                .filter(|f| f.code == crate::error::Code::DrcReferenceVoid)
+                .map(|f| f.details["by"].clone())
+                .collect()
+        };
+        let (named, none) = (serde_json::json!(["b:via/v"]), serde_json::json!([]));
+        let (_d, p, id) = board(b, 200_000, 33_000_000);
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        assert_eq!(
+            by(live.check()),
+            std::slice::from_ref(&none),
+            "too far for this pour"
+        );
+        for (what, net, clearance, y, want) in [
+            ("a wider clearance", b, 5_000_000, 33_000_000, &named),
+            ("the via's own net", a, 5_000_000, 33_000_000, &none),
+            ("another net again", b, 5_000_000, 33_000_000, &named),
+            ("the via moved off", b, 5_000_000, 40_000_000, &none),
+            ("the via moved back", b, 5_000_000, 33_000_000, &named),
+            ("a narrower clearance", b, 200_000, 33_000_000, &none),
+        ] {
+            let (_d, p, _) = board(net, clearance, y);
+            let update = live.update(&p, &p.boards[&id]).unwrap();
+            assert_eq!(update, Update::Edited, "{what}");
+            let fresh = drc::check(&p, &p.boards[&id]).unwrap();
+            assert_eq!(
+                by(&fresh),
+                std::slice::from_ref(want),
+                "{what}: a fresh check"
+            );
+            assert_eq!(
+                by(live.check()),
+                std::slice::from_ref(want),
+                "{what}: a warm one"
+            );
+            assert_eq!(said(live.check()), said(&fresh), "{what}");
+        }
+    }
 }

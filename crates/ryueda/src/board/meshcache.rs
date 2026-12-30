@@ -434,12 +434,10 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn a_ryucad_too_old_is_said_once_and_an_upgraded_one_meshes() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let exe = dir.path().join("ryucad");
         let write = |body: &str| {
-            std::fs::write(&exe, format!("#!/bin/sh\n{body}\n")).unwrap();
-            std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+            ryu_doc::testing::write_program(&exe, &format!("#!/bin/sh\n{body}\n"));
         };
         write(
             r#"if [ "$1" = --version ]; then echo '{"ok":true,"result":{"ryucad":"0.13.2"}}'; exit; fi
@@ -484,22 +482,19 @@ echo '{"ok":false,"error":{"code":"usage","message":"unexpected argument --step"
     #[cfg(unix)]
     #[test]
     fn a_model_asked_twice_is_meshed_once_and_told() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let fixture = dir.path().join("fixture.mesh");
         std::fs::write(&fixture, mesh_bytes()).unwrap();
         let count = dir.path().join("count");
         let exe = dir.path().join("ryucad");
-        std::fs::write(
+        ryu_doc::testing::write_program(
             &exe,
-            format!(
+            &format!(
                 "#!/bin/sh\necho x >> {}\nwhile [ \"$1\" != \"--out\" ]; do shift; done\ncp {} \"$2\"\necho '{{\"ok\":true,\"result\":{{\"looks\":[]}}}}'\n",
                 count.display(),
                 fixture.display()
             ),
-        )
-        .unwrap();
-        std::fs::set_permissions(&exe, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let m = Models::new(Cache::at(dir.path().join("cache"), MAX_BYTES), Some(exe));
         assert_eq!(m.state(&wanted("k")), MeshState::Pending);
         m.queue(&[wanted("k"), wanted("k")]);
