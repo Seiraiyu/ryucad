@@ -282,7 +282,7 @@ jobs:
       - if: matrix.part == 1
         run: cargo test -p ryukei --release --test loft
       - if: matrix.part == 1
-        run: cargo test -p ryukei --release --no-fail-fast --test measure_props --test measure
+        run: cargo test -p ryukei --release --no-fail-fast --test measure_props --test measure --test edge_bend
       - if: matrix.part == 1
         run: cargo test -p ryukei --release --test extent_props
       - if: matrix.part == 1

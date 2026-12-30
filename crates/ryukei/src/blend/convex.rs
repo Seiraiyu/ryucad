@@ -71,30 +71,7 @@ pub(crate) fn bend(body: &Body, edge: EdgeId) -> Result<Bend, BendFail> {
             return Ok(Bend::Smooth);
         }
     }
-    // A tolerant edge (design 299) lies anywhere in its tube, and its
-    // pcurves' feet with it: where its faces are tangent along a curve in
-    // the tube, their normals at the feet differ by up to the tolerance
-    // times their curvatures, so it is smooth if they are that close at
-    // every sample. An exact edge lies within the resolution of where its
-    // faces meet, so the same holds with the resolution for its tolerance
-    // (issue #265: a STEP file's plane running on tangentially from a
-    // cylinder, written to twelve digits, met it 1.2e-10 rad apart).
-    let tol = e.tolerance.get();
-    let tol = if tol > crate::tol::TOUCH_TOLERANCE {
-        tol
-    } else {
-        LINEAR_RESOLUTION
-    };
-    let smooth = (0..SAMPLES).all(|i| {
-        let t = t0 + (t1 - t0) * i as f64 / (SAMPLES - 1) as f64;
-        let slack = 2.0 * tol * (sides[0].curvature(t) + sides[1].curvature(t));
-        within(
-            sides[0].normal(t),
-            sides[1].normal(t),
-            ANGULAR_RESOLUTION + slack,
-        )
-    });
-    if smooth {
+    if smooth_sides(&sides, e.interval, e.tolerance.get()) {
         return Ok(Bend::Smooth);
     }
     let mut stack: Vec<([f64; 2], u32)> = (0..PIECES)
@@ -139,6 +116,42 @@ pub(crate) fn bend(body: &Body, edge: EdgeId) -> Result<Bend, BendFail> {
         }
     }
     Ok(if convex { Bend::Convex } else { Bend::Concave })
+}
+
+/// Whether an edge's faces are tangent at every sample of `[t0, t1]`.
+///
+/// A tolerant edge (design 299) lies anywhere in its tube, and its
+/// pcurves' feet with it: where its faces are tangent along a curve in the
+/// tube, their normals at the feet differ by up to the tolerance times
+/// their curvatures, so it is smooth if they are that close at every
+/// sample. An exact edge lies within the resolution of where its faces
+/// meet, so the same holds with the resolution for its tolerance (issue
+/// #265: a STEP file's plane running on tangentially from a cylinder,
+/// written to twelve digits, met it 1.2e-10 rad apart).
+fn smooth_sides(sides: &[Side<'_>; 2], [t0, t1]: [f64; 2], tol: f64) -> bool {
+    let tol = if tol > TOUCH_TOLERANCE {
+        tol
+    } else {
+        LINEAR_RESOLUTION
+    };
+    (0..SAMPLES).all(|i| {
+        let t = t0 + (t1 - t0) * i as f64 / (SAMPLES - 1) as f64;
+        let slack = 2.0 * tol * (sides[0].curvature(t) + sides[1].curvature(t));
+        within(
+            sides[0].normal(t),
+            sides[1].normal(t),
+            ANGULAR_RESOLUTION + slack,
+        )
+    })
+}
+
+/// [`smooth_sides`] of `body`'s edge, whose two fins must have pcurves:
+/// [`bend`] says smooth of an edge tangent at one sample.
+pub(crate) fn smooth_along(body: &Body, edge: EdgeId) -> bool {
+    let e = &body.edges[edge];
+    let sides: Vec<Side<'_>> = body.edge_fins(edge).map(|f| Side::of(body, f)).collect();
+    <&[Side<'_>; 2]>::try_from(sides.as_slice())
+        .is_ok_and(|s| smooth_sides(s, e.interval, e.tolerance.get()))
 }
 
 /// Whether `body`'s edge has its faces tangent all along it, within
