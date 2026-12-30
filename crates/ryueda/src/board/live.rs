@@ -3735,7 +3735,11 @@ pub(crate) mod tests {
         let (named, none) = (serde_json::json!(["b:via/v"]), serde_json::json!([]));
         let (_d, p, id) = board(b, 200_000, 33_000_000);
         let mut live = Live::build(&p, &p.boards[&id]).unwrap();
-        assert_eq!(by(live.check()), [none.clone()], "too far for this pour");
+        assert_eq!(
+            by(live.check()),
+            std::slice::from_ref(&none),
+            "too far for this pour"
+        );
         for (what, net, clearance, y, want) in [
             ("a wider clearance", b, 5_000_000, 33_000_000, &named),
             ("the via's own net", a, 5_000_000, 33_000_000, &none),
@@ -3748,8 +3752,16 @@ pub(crate) mod tests {
             let update = live.update(&p, &p.boards[&id]).unwrap();
             assert_eq!(update, Update::Edited, "{what}");
             let fresh = drc::check(&p, &p.boards[&id]).unwrap();
-            assert_eq!(by(&fresh), [want.clone()], "{what}: a fresh check");
-            assert_eq!(by(live.check()), [want.clone()], "{what}: a warm one");
+            assert_eq!(
+                by(&fresh),
+                std::slice::from_ref(want),
+                "{what}: a fresh check"
+            );
+            assert_eq!(
+                by(live.check()),
+                std::slice::from_ref(want),
+                "{what}: a warm one"
+            );
             assert_eq!(said(live.check()), said(&fresh), "{what}");
         }
     }
