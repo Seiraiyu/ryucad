@@ -35,7 +35,7 @@ fn fields(f: &ManufactureFile) -> Value {
 pub fn set(
     session: &mut Session,
     part: &str,
-    given: [(&str, Option<String>); 5],
+    given: [(&str, Option<String>); 6],
     expected: Option<&str>,
 ) -> Result<Value> {
     let id = part_id(part)?;
@@ -43,7 +43,7 @@ pub fn set(
     if given.iter().all(|(_, v)| v.is_none()) {
         return Err(Error::new(
             Code::Usage,
-            "give at least one of --process, --material, --finish, --colour, --note (\"\" clears one)",
+            "give at least one of --process, --method, --material, --finish, --colour, --note (\"\" clears one)",
         ));
     }
     let mut file = current(session, &id)?;
@@ -52,6 +52,7 @@ pub fn set(
             file.set(field, Some(v))?;
         }
     }
+    file.check_method()?;
     let at = part_dir(session.root(), &id).join(MANUFACTURE);
     if file.is_empty() {
         if at.exists() {
@@ -380,7 +381,16 @@ pub fn sheet_read(
     part: &Id,
     rev: &Revision,
 ) -> Result<std::result::Result<Value, Error>> {
-    match crate::sheet_metal::report::get(session, part.as_str(), None, rev.rev()) {
+    sheet_at(session, part, rev.rev())
+}
+
+/// [`sheet_read`] at any revision.
+pub(crate) fn sheet_at(
+    session: &mut Session,
+    part: &Id,
+    rev: Option<&str>,
+) -> Result<std::result::Result<Value, Error>> {
+    match crate::sheet_metal::report::get(session, part.as_str(), None, rev) {
         Ok(v) => Ok(Ok(v)),
         Err(e) if e.code == Code::SheetMetalFailed => Ok(Err(e)),
         Err(e)
@@ -664,6 +674,10 @@ pub fn build(session: &mut Session, ask: &Ask, version: &str) -> Result<Built> {
     summary["format"] = json!(SUMMARY_FORMAT);
     summary["service"] = json!(service.name);
     summary["process"] = json!(process.name);
+    // The method is the file's process's: another one asked for has none.
+    if file.process.as_deref() == Some(process.name) {
+        summary["method"] = json!(file.method);
+    }
     summary["quantity"] = json!(ask.quantity.unwrap_or(1));
     if process.name == "sheet_metal" {
         summary["sheet"] = json!(sheet(session, &part, &rev)?);
@@ -844,7 +858,7 @@ pub fn text(s: &Value) -> String {
         out.push_str(&v);
         out.push('\n');
     };
-    for k in ["service", "process", "quantity", "number", "name"] {
+    for k in ["service", "process", "method", "quantity", "number", "name"] {
         if !s[k].is_null() {
             line(k, num(&s[k]));
         }

@@ -213,6 +213,13 @@ impl Implicit {
     /// the least weight, a lower bound on `W`. The curve's `f` at local
     /// parameter `s` is the polynomial's value over `W(s)^d`.
     pub(crate) fn on_piece(&self, piece: &Piece3) -> (Bernstein, f64) {
+        let w_min = piece.pts.iter().map(|h| h.w).fold(f64::INFINITY, f64::min);
+        (self.composed(&self.coordinates(piece)), w_min)
+    }
+
+    /// A rational piece's local coordinates times its weight, `W x`, `W y`
+    /// and `W z`, and `W`, each a polynomial in its local parameter.
+    pub(crate) fn coordinates(&self, piece: &Piece3) -> [Bernstein; 4] {
         let mut xs = Vec::with_capacity(piece.pts.len());
         let mut ys = Vec::with_capacity(piece.pts.len());
         let mut zs = Vec::with_capacity(piece.pts.len());
@@ -225,32 +232,34 @@ impl Implicit {
             zs.push(z * w);
             ws.push(w);
         }
-        let w_min = piece.pts.iter().map(|h| h.w).fold(f64::INFINITY, f64::min);
-        let (x, y, z, w) = (
+        [
             Bernstein::new(xs),
             Bernstein::new(ys),
             Bernstein::new(zs),
             Bernstein::new(ws),
-        );
-        let rho2 = || x.mul(&x).add(&y.mul(&y));
-        let poly = match self.kind {
-            Kind::Plane => z,
-            Kind::Cylinder { r } => rho2().sub(&w.mul(&w).scale(p(r).square())),
+        ]
+    }
+
+    /// `W^d f` of [`Implicit::coordinates`], or of a part of them.
+    pub(crate) fn composed(&self, [x, y, z, w]: &[Bernstein; 4]) -> Bernstein {
+        let rho2 = || x.mul(x).add(&y.mul(y));
+        match self.kind {
+            Kind::Plane => z.clone(),
+            Kind::Cylinder { r } => rho2().sub(&w.mul(w).scale(p(r).square())),
             Kind::Cone { r, sin, cos } => {
                 let q = w.scale(p(r)).add(&z.scale(tan(sin, cos)));
                 rho2().sub(&q.mul(&q))
             }
-            Kind::Sphere { r } => rho2().add(&z.mul(&z)).sub(&w.mul(&w).scale(p(r).square())),
+            Kind::Sphere { r } => rho2().add(&z.mul(z)).sub(&w.mul(w).scale(p(r).square())),
             Kind::Torus { major, minor } => {
-                let w2 = w.mul(&w);
+                let w2 = w.mul(w);
                 let s = rho2()
-                    .add(&z.mul(&z))
+                    .add(&z.mul(z))
                     .add(&w2.scale(p(major).square() - p(minor).square()));
                 s.mul(&s)
                     .sub(&w2.mul(&rho2()).scale(p(4.0) * p(major).square()))
             }
-        };
-        (poly, w_min)
+        }
     }
 
     /// `W^d f(A / W)` for a rational patch `A / W`, as a polynomial in the

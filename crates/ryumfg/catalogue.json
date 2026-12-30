@@ -1,0 +1,1575 @@
+{
+  "checks": [
+    {
+      "check": "bend_radius",
+      "class": "rule",
+      "first_set": true,
+      "intent": "material",
+      "limits": [
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "generic",
+          "read": "2026-12-28",
+          "source": "https://www.hubs.com/guides/sheet-metal-fabrication/",
+          "value": "thickness"
+        },
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "jlccnc",
+          "read": "2026-12-28",
+          "source": "https://jlccnc.com/help/article/sheet-metal-fabrication-guidelines",
+          "value": {
+            "between": "cannot_say",
+            "by": "thickness",
+            "rows": [
+              [
+                "0.5 mm",
+                "0.7 mm"
+              ],
+              [
+                "0.8 mm",
+                null
+              ],
+              [
+                "1 mm",
+                "0.8 mm"
+              ],
+              [
+                "1.2 mm",
+                "0.8 mm"
+              ],
+              [
+                "1.5 mm",
+                "1.25 mm"
+              ],
+              [
+                "2 mm",
+                "1.7 mm"
+              ],
+              [
+                "2.5 mm",
+                "2.5 mm"
+              ],
+              [
+                "3 mm",
+                "3 mm"
+              ],
+              [
+                "4 mm",
+                "4 mm"
+              ],
+              [
+                "5 mm",
+                "5 mm"
+              ],
+              [
+                "6 mm",
+                "6 mm"
+              ]
+            ]
+          }
+        }
+      ],
+      "measures": "inner radius of each bend",
+      "note": "JLC bends at its own radius whatever the model says; a different radius changes the part's size",
+      "process": "sheet_metal",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "JLCCNC",
+          "url": "https://jlccnc.com/help/article/sheet-metal-fabrication-guidelines",
+          "value": "outer radius fixed by thickness (1.8 mm at 1, 3.7 at 2, 6 at 3); inner radius is that less T"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Xometry",
+          "url": "https://xometry.pro/en/articles/sheet-metal-bending-design-tips/",
+          "value": "1 T ductile, 1.5 T harder"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Hubs",
+          "url": "https://www.hubs.com/guides/sheet-metal-fabrication/",
+          "value": "1 T"
+        }
+      ]
+    },
+    {
+      "check": "flange_length",
+      "class": "rule",
+      "first_set": true,
+      "limits": [
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "generic",
+          "read": "2026-12-28",
+          "source": "https://www.protolabs.com/services/sheet-metal-fabrication/design-guidelines/",
+          "value": "4 * thickness"
+        },
+        {
+          "bound": "min",
+          "level": "least",
+          "profile": "jlccnc",
+          "read": "2026-12-28",
+          "source": "https://rs.jlccnc.com/static/image/help-center/sheet-metal/Bending-Design-Constraints.png",
+          "value": {
+            "between": "cannot_say",
+            "by": "thickness",
+            "rows": [
+              [
+                "0.5 mm",
+                "3.5 mm"
+              ],
+              [
+                "0.8 mm",
+                "3.8 mm"
+              ],
+              [
+                "1 mm",
+                "3.8 mm"
+              ],
+              [
+                "1.2 mm",
+                "5 mm"
+              ],
+              [
+                "1.5 mm",
+                "6 mm"
+              ],
+              [
+                "2 mm",
+                "8 mm"
+              ],
+              [
+                "2.5 mm",
+                "10 mm"
+              ],
+              [
+                "3 mm",
+                "13 mm"
+              ],
+              [
+                "4 mm",
+                "18 mm"
+              ],
+              [
+                "5 mm",
+                "23 mm"
+              ],
+              [
+                "6 mm",
+                "28 mm"
+              ]
+            ]
+          }
+        }
+      ],
+      "measures": "outer length of the flat beyond a bend",
+      "note": "JLC's table doesn't say where the length is measured from; taken as the outer length",
+      "process": "sheet_metal",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "JLCCNC",
+          "url": "https://rs.jlccnc.com/static/image/help-center/sheet-metal/Bending-Design-Constraints.png",
+          "value": "8 mm at T 2 (table)"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Protolabs",
+          "url": "https://www.protolabs.com/services/sheet-metal-fabrication/design-guidelines/",
+          "value": "4 T"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Xometry",
+          "url": "https://xometry.pro/en/articles/sheet-metal-bending-design-tips/",
+          "value": "4 T air bending"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Hubs",
+          "url": "https://www.hubs.com/guides/sheet-metal-fabrication/",
+          "value": "2 T + R"
+        }
+      ]
+    },
+    {
+      "check": "flange_between_bends",
+      "class": "rule",
+      "first_set": true,
+      "limits": [
+        {
+          "bound": "min",
+          "level": "least",
+          "profile": "jlccnc",
+          "read": "2026-12-28",
+          "source": "https://rs.jlccnc.com/static/image/help-center/sheet-metal/Bending-Design-Constraints.png",
+          "value": {
+            "between": "cannot_say",
+            "by": "thickness",
+            "rows": [
+              [
+                "0.5 mm",
+                "4.5 mm"
+              ],
+              [
+                "0.8 mm",
+                "5 mm"
+              ],
+              [
+                "1 mm",
+                "5.5 mm"
+              ],
+              [
+                "1.2 mm",
+                "6.5 mm"
+              ],
+              [
+                "1.5 mm",
+                "8.5 mm"
+              ],
+              [
+                "2 mm",
+                "10 mm"
+              ],
+              [
+                "2.5 mm",
+                "12 mm"
+              ],
+              [
+                "3 mm",
+                "19 mm"
+              ],
+              [
+                "4 mm",
+                "26 mm"
+              ],
+              [
+                "5 mm",
+                "33 mm"
+              ],
+              [
+                "6 mm",
+                "40 mm"
+              ]
+            ]
+          }
+        }
+      ],
+      "measures": "outer length of the flat between two bends",
+      "process": "sheet_metal",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "JLCCNC",
+          "url": "https://rs.jlccnc.com/static/image/help-center/sheet-metal/Bending-Design-Constraints.png",
+          "value": "10 mm at T 2 (table, second bend)"
+        }
+      ]
+    },
+    {
+      "check": "hole_to_bend",
+      "class": "rule",
+      "first_set": true,
+      "limits": [
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "generic",
+          "read": "2026-12-28",
+          "source": "https://www.hubs.com/guides/sheet-metal-fabrication/",
+          "value": "2 * thickness"
+        },
+        {
+          "bound": "min",
+          "level": "least",
+          "profile": "jlccnc",
+          "read": "2026-12-28",
+          "source": "https://rs.jlccnc.com/static/image/help-center/sheet-metal/Bending-Design-Constraints.png",
+          "value": {
+            "between": "cannot_say",
+            "by": "thickness",
+            "rows": [
+              [
+                "0.5 mm",
+                "2.6 mm"
+              ],
+              [
+                "0.8 mm",
+                "3.3 mm"
+              ],
+              [
+                "1 mm",
+                "3.3 mm"
+              ],
+              [
+                "1.2 mm",
+                "3.6 mm"
+              ],
+              [
+                "1.5 mm",
+                "4.5 mm"
+              ],
+              [
+                "2 mm",
+                "6 mm"
+              ],
+              [
+                "2.5 mm",
+                "7.5 mm"
+              ],
+              [
+                "3 mm",
+                "9 mm"
+              ],
+              [
+                "4 mm",
+                "12 mm"
+              ],
+              [
+                "5 mm",
+                "15 mm"
+              ],
+              [
+                "6 mm",
+                "18 mm"
+              ]
+            ]
+          }
+        }
+      ],
+      "measures": "edge of a round hole to the bend's tangent line",
+      "process": "sheet_metal",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "JLCCNC",
+          "url": "https://rs.jlccnc.com/static/image/help-center/sheet-metal/Bending-Design-Constraints.png",
+          "value": "6 mm at T 2 (table)"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Xometry",
+          "url": "https://xometry.pro/en/articles/sheet-metal-bending-design-tips/",
+          "value": "2.5 T"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Hubs",
+          "url": "https://www.hubs.com/guides/sheet-metal-fabrication/",
+          "value": "2 T from the bend's start"
+        }
+      ]
+    },
+    {
+      "check": "cutout_to_bend",
+      "class": "rule",
+      "first_set": true,
+      "limits": [
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "generic",
+          "read": "2026-12-28",
+          "source": "https://www.hubs.com/guides/sheet-metal-fabrication/",
+          "value": "2 * thickness"
+        },
+        {
+          "bound": "min",
+          "level": "least",
+          "profile": "jlccnc",
+          "read": "2026-12-28",
+          "source": "https://rs.jlccnc.com/static/image/help-center/sheet-metal/Bending-Design-Constraints.png",
+          "value": {
+            "between": "cannot_say",
+            "by": "thickness",
+            "rows": [
+              [
+                "0.5 mm",
+                "3.5 mm"
+              ],
+              [
+                "0.8 mm",
+                "3.8 mm"
+              ],
+              [
+                "1 mm",
+                "3.8 mm"
+              ],
+              [
+                "1.2 mm",
+                "5 mm"
+              ],
+              [
+                "1.5 mm",
+                "6 mm"
+              ],
+              [
+                "2 mm",
+                "8 mm"
+              ],
+              [
+                "2.5 mm",
+                "10 mm"
+              ],
+              [
+                "3 mm",
+                "13 mm"
+              ],
+              [
+                "4 mm",
+                "18 mm"
+              ],
+              [
+                "5 mm",
+                "23 mm"
+              ],
+              [
+                "6 mm",
+                "28 mm"
+              ]
+            ]
+          }
+        }
+      ],
+      "measures": "edge of any other opening to the bend's tangent line",
+      "process": "sheet_metal",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "JLCCNC",
+          "url": "https://rs.jlccnc.com/static/image/help-center/sheet-metal/Bending-Design-Constraints.png",
+          "value": "8 mm at T 2 (table, square hole)"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Xometry",
+          "url": "https://xometry.pro/en/articles/sheet-metal-bending-design-tips/",
+          "value": "4 T for slots"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Hubs",
+          "url": "https://www.hubs.com/guides/sheet-metal-fabrication/",
+          "value": "2 T for features"
+        }
+      ]
+    },
+    {
+      "check": "hole_diameter",
+      "class": "rule",
+      "first_set": true,
+      "limits": [
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "generic",
+          "read": "2026-12-28",
+          "source": "https://www.protolabs.com/services/sheet-metal-fabrication/design-guidelines/",
+          "value": "thickness"
+        },
+        {
+          "bound": "min",
+          "level": "least",
+          "profile": "jlccnc",
+          "read": "2026-12-28",
+          "source": "https://jlccnc.com/help/article/sheet-metal-fabrication-guidelines",
+          "value": "max(0.5 * thickness, 1 mm)"
+        }
+      ],
+      "measures": "smallest round hole",
+      "process": "sheet_metal",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "JLCCNC",
+          "url": "https://jlccnc.com/help/article/sheet-metal-fabrication-guidelines",
+          "value": "0.5 T and 1 mm"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Protolabs",
+          "url": "https://www.protolabs.com/services/sheet-metal-fabrication/design-guidelines/",
+          "value": "1 T"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Hubs",
+          "url": "https://www.hubs.com/guides/sheet-metal-fabrication/",
+          "value": "1 T"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "SendCutSend",
+          "url": "https://sendcutsend.com/guidelines/sheet-cutting/",
+          "value": "0.5 T laser"
+        }
+      ]
+    },
+    {
+      "check": "hole_spacing",
+      "class": "rule",
+      "first_set": true,
+      "limits": [
+        {
+          "bound": "min",
+          "level": "least",
+          "profile": "jlccnc",
+          "read": "2026-12-28",
+          "source": "https://jlccnc.com/help/article/sheet-metal-fabrication-guidelines",
+          "value": "1 mm"
+        }
+      ],
+      "measures": "between the edges of two openings",
+      "process": "sheet_metal",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "JLCCNC",
+          "url": "https://jlccnc.com/help/article/sheet-metal-fabrication-guidelines",
+          "value": "1 mm"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Hubs",
+          "url": "https://www.hubs.com/guides/sheet-metal-fabrication/",
+          "value": "2 T"
+        }
+      ]
+    },
+    {
+      "check": "hole_to_edge",
+      "class": "rule",
+      "first_set": true,
+      "limits": [
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "generic",
+          "read": "2026-12-28",
+          "source": "https://www.hubs.com/guides/sheet-metal-fabrication/",
+          "value": "thickness"
+        }
+      ],
+      "measures": "opening to the outline",
+      "process": "sheet_metal",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "Xometry",
+          "url": "https://xometry.pro/en/articles/sheet-metal-bending-design-tips/",
+          "value": "1.5 T"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Hubs",
+          "url": "https://www.hubs.com/guides/sheet-metal-fabrication/",
+          "value": "1 T"
+        }
+      ]
+    },
+    {
+      "check": "relief",
+      "class": "rule",
+      "first_set": true,
+      "limits": [
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "generic",
+          "read": "2026-12-28",
+          "source": "https://xometry.pro/en/articles/sheet-metal-bending-design-tips/",
+          "value": "thickness",
+          "what": "width"
+        },
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "generic",
+          "read": "2026-12-28",
+          "source": "https://xometry.pro/en/articles/sheet-metal-bending-design-tips/",
+          "value": "radius + 0.5 * thickness",
+          "what": "depth"
+        }
+      ],
+      "measures": "width and depth of the notch at a bend's end",
+      "note": "needs the notch recognized on the outline",
+      "process": "sheet_metal",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "Xometry",
+          "url": "https://xometry.pro/en/articles/sheet-metal-bending-design-tips/",
+          "value": "width 1 T, depth R + 0.5 T"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Hubs",
+          "url": "https://www.hubs.com/guides/sheet-metal-fabrication/",
+          "value": "width 1 T"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "SendCutSend",
+          "url": "https://sendcutsend.com/blog/guide-to-designing-bend-reliefs/",
+          "value": "width 0.5 T, depth T + R + 0.5 mm"
+        }
+      ]
+    },
+    {
+      "check": "channel_width",
+      "class": "rule",
+      "first_set": true,
+      "limits": [
+        {
+          "bound": "min",
+          "level": "least",
+          "profile": "jlccnc",
+          "read": "2026-12-28",
+          "source": "https://jlccnc.com/help/article/sheet-metal-fabrication-guidelines",
+          "value": {
+            "between": "cannot_say",
+            "by": "thickness",
+            "rows": [
+              [
+                "1 mm",
+                "12 mm"
+              ],
+              [
+                "2 mm",
+                "12 mm"
+              ],
+              [
+                "3 mm",
+                "18 mm"
+              ],
+              [
+                "4 mm",
+                "20 mm"
+              ],
+              [
+                "5 mm",
+                "23 mm"
+              ],
+              [
+                "6 mm",
+                "25 mm"
+              ]
+            ]
+          }
+        }
+      ],
+      "measures": "inner width of a U",
+      "process": "sheet_metal",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "JLCCNC",
+          "url": "https://jlccnc.com/help/article/sheet-metal-fabrication-guidelines",
+          "value": "12 mm at T 1 and 2, 18 at 3"
+        }
+      ]
+    },
+    {
+      "check": "sheet_stock",
+      "class": "rule",
+      "first_set": true,
+      "intent": "material",
+      "limits": [
+        {
+          "bound": "one_of",
+          "level": "least",
+          "profile": "jlccnc",
+          "read": "2026-12-28",
+          "source": "https://jlccnc.com/sheet-metal-fabrication",
+          "value": [
+            "0.5 mm",
+            "0.8 mm",
+            "1 mm",
+            "1.2 mm",
+            "1.5 mm",
+            "2 mm",
+            "2.5 mm",
+            "3 mm",
+            "4 mm",
+            "5 mm",
+            "6 mm"
+          ],
+          "what": "thickness"
+        },
+        {
+          "bound": "max",
+          "level": "least",
+          "profile": "jlccnc",
+          "read": "2026-12-28",
+          "source": "https://jlccnc.com/sheet-metal-fabrication",
+          "value": "800 mm",
+          "what": "longest_side"
+        }
+      ],
+      "measures": "thickness is one the shop holds; longest side of the flat",
+      "process": "sheet_metal",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "JLCCNC",
+          "url": "https://jlccnc.com/sheet-metal-fabrication",
+          "value": "0.5 to 6 mm in 11 sizes; 800 mm"
+        }
+      ]
+    },
+    {
+      "check": "form_distance",
+      "class": "rule",
+      "first_set": false,
+      "limits": [],
+      "measures": "a form to a bend, edge, hole or form",
+      "note": "measured today; no source found",
+      "process": "sheet_metal",
+      "sources": []
+    },
+    {
+      "check": "flat_overlap",
+      "class": "now",
+      "first_set": true,
+      "limits": [],
+      "measures": "the flat overlaps itself",
+      "note": "geometry, no threshold",
+      "process": "sheet_metal",
+      "sources": []
+    },
+    {
+      "check": "inner_corner_radius",
+      "class": "rule",
+      "first_set": true,
+      "limits": [
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "generic",
+          "read": "2026-12-29",
+          "source": "https://sendcutsend.com/guidelines/cnc-machining/",
+          "value": "depth / 5"
+        },
+        {
+          "bound": "min",
+          "level": "least",
+          "profile": "jlccnc",
+          "read": "2026-12-29",
+          "source": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
+          "value": {
+            "above": "depth / 10 + 0.5 mm",
+            "between": "next_up",
+            "by": "depth",
+            "rows": [
+              [
+                "3 mm",
+                "0.5 mm"
+              ]
+            ]
+          }
+        }
+      ],
+      "measures": "radius of an upright inner corner against its depth",
+      "note": "a sharp corner whose floor is also a wall's end is a fault from any direction; a sharp corner of a through opening needs tool access to judge",
+      "process": "cnc",
+      "sources": [
+        {
+          "read": "2026-12-29",
+          "shop": "JLCCNC",
+          "url": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
+          "value": "H/10 + 0.5 mm; 0.5 mm up to 3 mm deep"
+        },
+        {
+          "read": "2026-12-29",
+          "shop": "SendCutSend",
+          "url": "https://sendcutsend.com/guidelines/cnc-machining/",
+          "value": "H/5, at least 0.0625 in (1.5875 mm)"
+        },
+        {
+          "read": "2026-12-29",
+          "shop": "Hubs",
+          "url": "https://www.hubs.com/knowledge-base/how-design-parts-cnc-machining/",
+          "value": "H/3 recommended"
+        }
+      ]
+    },
+    {
+      "check": "hole_depth_ratio",
+      "class": "rule",
+      "first_set": true,
+      "limits": [
+        {
+          "bound": "max",
+          "level": "advised",
+          "profile": "generic",
+          "read": "2026-12-29",
+          "source": "https://www.hubs.com/knowledge-base/how-design-parts-cnc-machining/",
+          "value": "10 * diameter"
+        }
+      ],
+      "measures": "drilled depth against diameter",
+      "process": "cnc",
+      "sources": [
+        {
+          "read": "2026-12-29",
+          "shop": "Hubs",
+          "url": "https://www.hubs.com/knowledge-base/how-design-parts-cnc-machining/",
+          "value": "4 D recommended, 10 D typical, 40 D feasible"
+        },
+        {
+          "read": "2026-12-29",
+          "shop": "SendCutSend",
+          "url": "https://sendcutsend.com/guidelines/cnc-machining/",
+          "value": "8 D up to 0.5 in across, typically 4 D above"
+        }
+      ]
+    },
+    {
+      "check": "hole_bottom_angle",
+      "class": "rule",
+      "first_set": false,
+      "limits": [],
+      "measures": "a blind hole with a flat bottom",
+      "note": "a cost, not a fault: an end mill makes it",
+      "process": "cnc",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "Hubs",
+          "url": "https://www.hubs.com/knowledge-base/how-design-parts-cnc-machining/",
+          "value": "drilled holes end in a cone; flat ones are milled"
+        }
+      ]
+    },
+    {
+      "check": "drill_diameter",
+      "class": "rule",
+      "first_set": true,
+      "limits": [
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "generic",
+          "read": "2026-12-29",
+          "source": "https://sendcutsend.com/guidelines/cnc-machining/",
+          "value": "0.0629 in"
+        }
+      ],
+      "measures": "smallest hole",
+      "process": "cnc",
+      "sources": [
+        {
+          "read": "2026-12-29",
+          "shop": "SendCutSend",
+          "url": "https://sendcutsend.com/guidelines/cnc-machining/",
+          "value": "0.0629 in (1.598 mm); a checklist on the same page says 0.125 in (3.175 mm)"
+        },
+        {
+          "read": "2026-12-29",
+          "shop": "Hubs",
+          "url": "https://www.hubs.com/knowledge-base/how-design-parts-cnc-machining/",
+          "value": "2.5 mm recommended; feasible above 1 mm"
+        }
+      ]
+    },
+    {
+      "check": "thread_depth",
+      "class": "rule",
+      "first_set": true,
+      "limits": [
+        {
+          "bound": "max",
+          "level": "advised",
+          "profile": "generic",
+          "read": "2026-12-29",
+          "source": "https://www.hubs.com/knowledge-base/how-design-parts-cnc-machining/",
+          "value": "3 * diameter",
+          "what": "length"
+        },
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "generic",
+          "read": "2026-12-29",
+          "source": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
+          "value": "0.5 * diameter",
+          "what": "plain"
+        },
+        {
+          "bound": "max",
+          "level": "advised",
+          "profile": "jlccnc",
+          "read": "2026-12-29",
+          "source": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
+          "value": "3 * diameter",
+          "what": "length"
+        },
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "jlccnc",
+          "read": "2026-12-29",
+          "source": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
+          "value": "0.5 * diameter",
+          "what": "plain"
+        }
+      ],
+      "measures": "thread length, and plain hole left below it",
+      "process": "cnc",
+      "sources": [
+        {
+          "read": "2026-12-29",
+          "shop": "JLCCNC",
+          "url": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
+          "value": "at most 3 D recommended; at least 0.5 D plain below it recommended; \"hole diameter\", not said which"
+        },
+        {
+          "read": "2026-12-29",
+          "shop": "Hubs",
+          "url": "https://www.hubs.com/knowledge-base/how-design-parts-cnc-machining/",
+          "value": "3 D recommended, 1.5 D least; 1.5 D plain below a tapped thread under M6"
+        }
+      ]
+    },
+    {
+      "check": "slot_width",
+      "class": "rule",
+      "first_set": true,
+      "limits": [
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "generic",
+          "read": "2026-12-28",
+          "source": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
+          "value": "2 mm"
+        },
+        {
+          "bound": "min",
+          "level": "least",
+          "profile": "jlccnc",
+          "read": "2026-12-28",
+          "source": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
+          "value": "2 mm"
+        }
+      ],
+      "measures": "narrowest gap between walls",
+      "process": "cnc",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "JLCCNC",
+          "url": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
+          "value": "smallest listed tool 2 mm"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "SendCutSend",
+          "url": "https://sendcutsend.com/guidelines/cnc-machining/",
+          "value": "3.2 mm"
+        }
+      ]
+    },
+    {
+      "check": "slot_depth_ratio",
+      "class": "query",
+      "first_set": true,
+      "limits": [
+        {
+          "bound": "max",
+          "level": "advised",
+          "profile": "jlccnc",
+          "read": "2026-12-28",
+          "source": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
+          "value": "5 * diameter"
+        }
+      ],
+      "measures": "depth against width",
+      "process": "cnc",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "JLCCNC",
+          "url": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
+          "value": "5 x tool diameter"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Hubs",
+          "url": "https://www.hubs.com/knowledge-base/how-design-parts-cnc-machining/",
+          "value": "4 x width advised"
+        }
+      ]
+    },
+    {
+      "check": "wall_thickness",
+      "class": "query",
+      "first_set": true,
+      "intent": "material",
+      "limits": [
+        {
+          "bound": "min",
+          "level": "least",
+          "profile": "jlccnc",
+          "read": "2026-12-28",
+          "source": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
+          "value": "0.5 mm",
+          "when": "metal"
+        },
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "jlccnc",
+          "read": "2026-12-28",
+          "source": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
+          "value": "0.8 mm",
+          "when": "metal"
+        },
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "generic",
+          "read": "2026-12-28",
+          "source": "https://www.hubs.com/knowledge-base/how-design-parts-cnc-machining/",
+          "value": "0.8 mm",
+          "when": "metal"
+        },
+        {
+          "bound": "min",
+          "level": "least",
+          "profile": "jlccnc",
+          "read": "2026-12-28",
+          "source": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
+          "value": "1 mm",
+          "when": "plastic"
+        },
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "jlccnc",
+          "read": "2026-12-28",
+          "source": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
+          "value": "1.5 mm",
+          "when": "plastic"
+        }
+      ],
+      "measures": "thinnest wall",
+      "process": "cnc",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "JLCCNC",
+          "url": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
+          "value": "metal 0.8 advised, 0.5 least; plastic 1.5, 1"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Hubs",
+          "url": "https://www.hubs.com/knowledge-base/how-design-parts-cnc-machining/",
+          "value": "the same"
+        }
+      ]
+    },
+    {
+      "check": "tool_reach",
+      "class": "query",
+      "first_set": true,
+      "intent": "setups",
+      "limits": [
+        {
+          "bound": "max",
+          "level": "least",
+          "profile": "jlccnc",
+          "read": "2026-12-28",
+          "source": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
+          "value": {
+            "between": "cannot_say",
+            "by": "diameter",
+            "rows": [
+              [
+                "2 mm",
+                "10 mm"
+              ],
+              [
+                "3 mm",
+                "15 mm"
+              ],
+              [
+                "4 mm",
+                "20 mm"
+              ],
+              [
+                "6 mm",
+                "30 mm"
+              ],
+              [
+                "8 mm",
+                "40 mm"
+              ],
+              [
+                "10 mm",
+                "50 mm"
+              ],
+              [
+                "12 mm",
+                "60 mm"
+              ]
+            ]
+          }
+        }
+      ],
+      "measures": "faces no tool reaches from the setups",
+      "process": "cnc",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "JLCCNC",
+          "url": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
+          "value": "greatest length per tool diameter"
+        }
+      ]
+    },
+    {
+      "check": "wall_thickness",
+      "class": "query",
+      "first_set": true,
+      "intent": "material",
+      "limits": [
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "generic",
+          "read": "2026-12-28",
+          "source": "https://xometry.pro/en/3d-printing-design-guide/quick-guide/",
+          "value": "0.7 mm"
+        },
+        {
+          "bound": "min",
+          "level": "least",
+          "profile": "jlc3dp",
+          "read": "2026-12-28",
+          "source": "https://jlc3dp.com/help/article/3D-Printing-Design-Guideline",
+          "value": {
+            "between": "cannot_say",
+            "by": "size",
+            "rows": [
+              [
+                "5 mm",
+                "1 mm"
+              ],
+              [
+                "10 mm",
+                "1.2 mm"
+              ],
+              [
+                "50 mm",
+                "1.5 mm"
+              ],
+              [
+                "100 mm",
+                "2 mm"
+              ],
+              [
+                "200 mm",
+                "2 mm"
+              ]
+            ]
+          }
+        }
+      ],
+      "measures": "thinnest wall, against the part's size",
+      "process": "print",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "JLC3DP",
+          "url": "https://jlc3dp.com/help/article/3D-Printing-Design-Guideline",
+          "value": "PA12 MJF 1 to 2 mm by size"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Xometry",
+          "url": "https://xometry.pro/en/3d-printing-design-guide/quick-guide/",
+          "value": "0.7 mm, 1.5 advised"
+        }
+      ]
+    },
+    {
+      "check": "pin_diameter",
+      "class": "rule",
+      "first_set": true,
+      "limits": [
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "generic",
+          "read": "2026-12-28",
+          "source": "https://www.hubs.com/knowledge-base/how-design-parts-sls-3d-printing/",
+          "value": "0.8 mm"
+        },
+        {
+          "bound": "min",
+          "level": "least",
+          "profile": "jlc3dp",
+          "read": "2026-12-28",
+          "source": "https://jlc3dp.com/help/article/3D-Printing-Design-Guideline",
+          "value": "2 mm"
+        }
+      ],
+      "measures": "thinnest free-standing column",
+      "process": "print",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "JLC3DP",
+          "url": "https://jlc3dp.com/help/article/3D-Printing-Design-Guideline",
+          "value": "2 mm"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Hubs",
+          "url": "https://www.hubs.com/knowledge-base/how-design-parts-sls-3d-printing/",
+          "value": "0.8 mm"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Xometry",
+          "url": "https://xometry.pro/en/3d-printing-design-guide/quick-guide/",
+          "value": "0.5 mm, 1.5 advised"
+        }
+      ]
+    },
+    {
+      "check": "snap_thickness",
+      "class": "query",
+      "first_set": true,
+      "limits": [
+        {
+          "bound": "min",
+          "level": "least",
+          "profile": "jlc3dp",
+          "read": "2026-12-28",
+          "source": "https://jlc3dp.com/help/article/3D-Printing-Design-Guideline",
+          "value": "1.5 mm"
+        }
+      ],
+      "measures": "hooks and other projections",
+      "process": "print",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "JLC3DP",
+          "url": "https://jlc3dp.com/help/article/3D-Printing-Design-Guideline",
+          "value": "over 1.5 mm"
+        }
+      ]
+    },
+    {
+      "check": "hole_diameter",
+      "class": "rule",
+      "first_set": true,
+      "limits": [
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "generic",
+          "read": "2026-12-28",
+          "source": "https://xometry.pro/en/3d-printing-design-guide/quick-guide/",
+          "value": "0.8 mm"
+        },
+        {
+          "bound": "min",
+          "level": "least",
+          "profile": "jlc3dp",
+          "read": "2026-12-28",
+          "source": "https://jlc3dp.com/help/article/3D-Printing-Design-Guideline",
+          "value": "1.5 mm"
+        }
+      ],
+      "measures": "smallest hole",
+      "process": "print",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "JLC3DP",
+          "url": "https://jlc3dp.com/help/article/3D-Printing-Design-Guideline",
+          "value": "1.5 mm"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Hubs",
+          "url": "https://www.hubs.com/knowledge-base/how-design-parts-sls-3d-printing/",
+          "value": "1.5 mm"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Xometry",
+          "url": "https://xometry.pro/en/3d-printing-design-guide/quick-guide/",
+          "value": "0.8 mm, 1.5 advised"
+        }
+      ]
+    },
+    {
+      "check": "closed_cavities",
+      "class": "rule",
+      "first_set": true,
+      "limits": [
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "generic",
+          "read": "2026-12-28",
+          "source": "https://www.hubs.com/knowledge-base/how-design-parts-sls-3d-printing/",
+          "value": "3.5 mm",
+          "what": "escape_hole"
+        },
+        {
+          "bound": "min",
+          "level": "least",
+          "profile": "jlc3dp",
+          "read": "2026-12-28",
+          "source": "https://jlc3dp.com/capabilities/3d-printing-service/multi-jet-fusion",
+          "value": "3 mm",
+          "what": "escape_hole"
+        },
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "jlc3dp",
+          "read": "2026-12-28",
+          "source": "https://jlc3dp.com/capabilities/3d-printing-service/multi-jet-fusion",
+          "value": "5 mm",
+          "what": "escape_hole"
+        }
+      ],
+      "measures": "voids with no way out for powder",
+      "process": "print",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "JLC3DP",
+          "url": "https://jlc3dp.com/capabilities/3d-printing-service/multi-jet-fusion",
+          "value": "3 mm, 5 advised"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Hubs",
+          "url": "https://www.hubs.com/knowledge-base/how-design-parts-sls-3d-printing/",
+          "value": "3.5 mm"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Xometry",
+          "url": "https://xometry.pro/en/articles/mjf-design-guidelines/",
+          "value": "two of 5 mm"
+        }
+      ]
+    },
+    {
+      "check": "fit_clearance",
+      "class": "rule",
+      "first_set": true,
+      "intent": "which pairs move",
+      "limits": [
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "jlc3dp",
+          "read": "2026-12-28",
+          "source": "https://jlc3dp.com/help/article/3D-Printing-Design-Guideline",
+          "value": "0.2 mm",
+          "what": "assembled"
+        },
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "jlc3dp",
+          "read": "2026-12-28",
+          "source": "https://jlc3dp.com/help/article/3D-Printing-Design-Guideline",
+          "value": "0.6 mm",
+          "what": "moving"
+        }
+      ],
+      "measures": "gap between parts printed apart, or moving",
+      "process": "print",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "JLC3DP",
+          "url": "https://jlc3dp.com/help/article/3D-Printing-Design-Guideline",
+          "value": "0.2 to 0.4 assembled, 0.6 moving"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Xometry",
+          "url": "https://xometry.pro/en/3d-printing-design-guide/quick-guide/",
+          "value": "0.4 assembled, 0.7 moving"
+        }
+      ]
+    },
+    {
+      "check": "printed_thread",
+      "class": "rule",
+      "first_set": true,
+      "limits": [
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "jlc3dp",
+          "read": "2026-12-28",
+          "source": "https://jlc3dp.com/help/article/3D-Printing-Design-Guideline",
+          "value": "6 mm",
+          "what": "nominal_size"
+        }
+      ],
+      "measures": "smallest printed thread",
+      "process": "print",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "JLC3DP",
+          "url": "https://jlc3dp.com/help/article/3D-Printing-Design-Guideline",
+          "value": "M6"
+        }
+      ]
+    },
+    {
+      "check": "overhang_angle",
+      "class": "rule",
+      "first_set": true,
+      "intent": "build direction, process",
+      "limits": [
+        {
+          "bound": "min",
+          "level": "advised",
+          "profile": "generic",
+          "read": "2026-12-28",
+          "source": "https://www.hubs.com/knowledge-base/how-design-parts-fdm-3d-printing/",
+          "value": "45 deg",
+          "when": "filament"
+        }
+      ],
+      "measures": "a face's angle from horizontal, facing down",
+      "note": "powder processes such as PA12 MJF need no support: JLC says so",
+      "process": "print",
+      "sources": [
+        {
+          "read": "2026-12-28",
+          "shop": "Hubs",
+          "url": "https://www.hubs.com/knowledge-base/how-design-parts-fdm-3d-printing/",
+          "value": "45 degrees"
+        },
+        {
+          "read": "2026-12-28",
+          "shop": "Xometry",
+          "url": "https://xometry.pro/en/3d-printing-design-guide/quick-guide/",
+          "value": "45 degrees"
+        }
+      ]
+    },
+    {
+      "check": "draft",
+      "class": "rule",
+      "first_set": false,
+      "limits": [],
+      "process": "molding",
+      "sources": []
+    },
+    {
+      "check": "wall_uniformity",
+      "class": "query",
+      "first_set": false,
+      "limits": [],
+      "process": "molding",
+      "sources": []
+    },
+    {
+      "check": "undercut",
+      "class": "query",
+      "first_set": false,
+      "limits": [],
+      "process": "molding",
+      "sources": []
+    },
+    {
+      "check": "rib_ratio",
+      "class": "query",
+      "first_set": false,
+      "limits": [],
+      "process": "molding",
+      "sources": []
+    },
+    {
+      "check": "boss_wall",
+      "class": "query",
+      "first_set": false,
+      "limits": [],
+      "process": "molding",
+      "sources": []
+    },
+    {
+      "check": "inner_corner",
+      "class": "rule",
+      "first_set": false,
+      "limits": [],
+      "process": "molding",
+      "sources": []
+    },
+    {
+      "check": "parting_line",
+      "class": "query",
+      "first_set": false,
+      "limits": [],
+      "process": "molding",
+      "sources": []
+    },
+    {
+      "check": "part_count",
+      "class": "now",
+      "first_set": false,
+      "limits": [],
+      "process": "assembly",
+      "sources": []
+    },
+    {
+      "check": "fastener_variety",
+      "class": "now",
+      "first_set": false,
+      "limits": [],
+      "process": "assembly",
+      "sources": []
+    },
+    {
+      "check": "insertion_direction",
+      "class": "query",
+      "first_set": false,
+      "limits": [],
+      "process": "assembly",
+      "sources": []
+    },
+    {
+      "check": "fastener_tool_access",
+      "class": "query",
+      "first_set": false,
+      "limits": [],
+      "process": "assembly",
+      "sources": []
+    },
+    {
+      "check": "symmetry",
+      "class": "query",
+      "first_set": false,
+      "limits": [],
+      "process": "assembly",
+      "sources": []
+    }
+  ],
+  "format": 1,
+  "kind": "ryumfg.catalogue",
+  "note": "Checks named by the research spike (ryumfg 0), with what shops publish: facts with their page and the day it was read. A record for developers; nothing reads it at run time. D is a diameter, T a thickness, H a depth, R a radius."
+}

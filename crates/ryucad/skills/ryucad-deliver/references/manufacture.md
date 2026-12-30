@@ -19,7 +19,8 @@ ryucad manufacture package housing --for jlc3dp --quantity 5
 | `jlc3dp` | `print` | `<number>.step`, `<number>.stl` (binary) |
 
 - `manufacture set <part>` writes `parts/<part>/manufacture.json`: `--process`,
-  `--material` (the shop's words; the PDM material when left out), `--finish`,
+  `--method` (`milled` or `turned` for `cnc`, `powder` or `filament` for
+  `print`; change it with the process), `--material` (the shop's words; the PDM material when left out), `--finish`,
   `--colour`, `--note`. `""` clears one. It counts in the part's content hash,
   so a released part that gains it reads modified.
 - The process is `--process`, else the file's, else `sheet_metal` for a part
