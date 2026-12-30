@@ -31,6 +31,8 @@ const FLATTEN_NM: i64 = 1_000;
 /// component its set names, found by place.
 pub(crate) struct Holes {
     pub list: Vec<(Point, i64, bool, Option<String>)>,
+    /// Each hole's net, by its index in `list`.
+    nets: Vec<Option<String>>,
     cells: HashMap<(i64, i64), Vec<usize>>,
 }
 
@@ -43,6 +45,7 @@ impl Holes {
             .map(|l| l.name.as_str())
             .collect();
         let mut list = Vec::new();
+        let mut nets = Vec::new();
         for f in &doc.step.features {
             if !drills.contains(f.layer.as_str()) {
                 continue;
@@ -55,19 +58,21 @@ impl Holes {
                         h.plating != "NONPLATED",
                         s.component.clone(),
                     ));
+                    nets.push(s.net.clone());
                 }
             }
         }
         for s in &doc.step.stacks {
             if let Some(h) = &s.hole {
                 list.push((h.at, h.diameter, h.plating != "NONPLATED", None));
+                nets.push(s.net.clone());
             }
         }
         let mut cells: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
         for (i, h) in list.iter().enumerate() {
             cells.entry(Self::cell(h.0)).or_default().push(i);
         }
-        Holes { list, cells }
+        Holes { list, nets, cells }
     }
 
     fn cell(p: Point) -> (i64, i64) {
@@ -84,8 +89,33 @@ impl Holes {
     /// The index of the hole nearest `p` within [`NEAR`], a hole of
     /// `component`'s first.
     pub(crate) fn index_at(&self, p: Point, component: &str) -> Option<usize> {
+        self.nearest(p, |i| {
+            u8::from(self.list[i].3.as_deref() != Some(component))
+        })
+    }
+
+    /// The index of the hole nearest `p` within [`NEAR`] for a via on
+    /// `net` (none when empty): a hole of its own net first, then one of
+    /// no net, then any. Blind vias of two nets stack at one place, each
+    /// with its own hole (#2381).
+    pub(crate) fn index_on(&self, p: Point, net: &str) -> Option<usize> {
+        self.nearest(p, |i| match self.net(i) {
+            n if n == net => 0,
+            "" => 1,
+            _ => 2,
+        })
+    }
+
+    /// The net of hole `i`, empty when it has none.
+    pub(crate) fn net(&self, i: usize) -> &str {
+        self.nets[i].as_deref().unwrap_or("")
+    }
+
+    /// The index of the hole within [`NEAR`] of `p` that `class` puts
+    /// first (the lowest), the nearest of those.
+    fn nearest(&self, p: Point, class: impl Fn(usize) -> u8) -> Option<usize> {
         let (cx, cy) = Self::cell(p);
-        let mut best: Option<(bool, i128, usize)> = None;
+        let mut best: Option<(u8, i128, usize)> = None;
         for dx in -1..=1 {
             for dy in -1..=1 {
                 for &i in self.cells.get(&(cx + dx, cy + dy)).into_iter().flatten() {
@@ -95,8 +125,7 @@ impl Holes {
                     if d2 > i128::from(NEAR) * i128::from(NEAR) {
                         continue;
                     }
-                    let other = self.list[i].3.as_deref() != Some(component);
-                    let key = (other, d2, i);
+                    let key = (class(i), d2, i);
                     if best.is_none_or(|b| key < b) {
                         best = Some(key);
                     }
