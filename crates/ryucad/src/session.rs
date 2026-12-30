@@ -1305,7 +1305,10 @@ impl Session {
     /// models, which are kept where the budget lets a part's rebuild go, so
     /// none is built again for them (#2294). A part no model is made of is
     /// passed over.
-    pub(crate) fn failing_of(&mut self, parts: &[Id]) -> Result<Vec<(Id, Vec<(Id, Error)>)>> {
+    pub(crate) fn failing_of(
+        &mut self,
+        parts: &[Id],
+    ) -> Result<Vec<(Id, crate::assembly::Failing)>> {
         let mut out = Vec::new();
         self.rebuild(|r| {
             for id in parts {

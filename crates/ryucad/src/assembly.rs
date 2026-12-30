@@ -60,6 +60,9 @@ pub struct Solid {
     pub lineage: Arc<crate::reference::Lineage>,
 }
 
+/// A part's failed features, in its list order, and why each did.
+pub type Failing = Vec<(Id, Error)>;
+
 /// What an instance of a part places: its occurrences in order, a hash
 /// of them (equal hashes, equal models), and for a part read at a release
 /// label, how the label resolved.
@@ -73,7 +76,7 @@ pub struct Model {
     /// what the `rebuild` and `check` of an assembly over it fail with
     /// (#2294), without its rebuild, which the budget may have let go. Not
     /// in the hash.
-    pub failing: Option<Vec<(Id, Error)>>,
+    pub failing: Option<Failing>,
     /// Whether it is an assembly's model, which nothing inserts.
     pub assembly: bool,
     /// Over its occurrences' places: what an assembly with a following
@@ -297,8 +300,8 @@ impl Model {
 }
 
 /// [`Model::failing`] of a part rebuilt as `result`.
-fn failing_in(result: &PartResult) -> Option<Vec<(Id, Error)>> {
-    let failing: Vec<(Id, Error)> = result
+fn failing_in(result: &PartResult) -> Option<Failing> {
+    let failing: Failing = result
         .features
         .iter()
         .filter_map(|(id, r)| Some((id.clone(), r.as_ref().err()?.clone())))
