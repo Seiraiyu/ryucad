@@ -13959,7 +13959,7 @@ fn the_rounds_usage_is_taken_or_explained() {
         .filter(|s| s["legal"] == true)
         .map(|s| {
             let d = |i: usize, c: i64| (s["at"][i].as_i64().unwrap() - c) as f64;
-            let nm = d(0, 28_400_000).hypot(d(1, 12_800_000)).round() as i64;
+            let nm = ryu_math::hypot(d(0, 28_400_000), d(1, 12_800_000)).round() as i64;
             assert_eq!(s["distance_nm"], nm, "{s}");
             nm
         })
@@ -16198,7 +16198,7 @@ fn a_pair_takes_a_pad_per_half_at_each_end() {
     ]);
     let added = &v["checks"]["boards"][0]["drc"]["added"];
     assert!(!added.to_string().contains("drc_pair_gap"), "{added}");
-    let whys: Vec<&str> = (v["straight"].as_array().expect(&v.to_string()).iter())
+    let whys: Vec<&str> = (v["straight"].as_array().unwrap().iter())
         .filter(|x| x["pad"].as_str().unwrap().contains("J2/"))
         .map(|x| x["why"].as_str().unwrap())
         .collect();

@@ -1067,11 +1067,11 @@ mod tests {
                     if a >= 175_000 {
                         halves_apart(&r, 150_000);
                     }
-                    for h in 0..2 {
+                    for (h, start) in from.iter().enumerate() {
                         let pts = &r.halves[h][0].pts;
                         let out = pts[1];
-                        assert_eq!(out.y, from[h].y, "{corners:?} {pts:?}");
-                        assert!(out.x - from[h].x >= leave.reach[h], "{corners:?} {pts:?}");
+                        assert_eq!(out.y, start.y, "{corners:?} {pts:?}");
+                        assert!(out.x - start.x >= leave.reach[h], "{corners:?} {pts:?}");
                         let into = pts[pts.len() - 2];
                         assert_eq!(into.x, k.to[h].x, "{corners:?} {pts:?}");
                         assert!(k.to[h].y - into.y >= 400_000, "{corners:?} {pts:?}");
