@@ -83,10 +83,9 @@ pub(crate) fn split(ops: &[Body], table: &Table, f: FaceRef) -> Result<Vec<Piece
     let uncertain = || Fail::Uncertain(f, f);
     let mut darts: Vec<Dart> = Vec::new();
     let mut lone: Vec<GvId> = work.nodes.clone();
-    let mut own: Vec<GvId> = Vec::new();
     for l in &work.loops {
         match l {
-            Boundary::Lone(g) => own.push(*g),
+            Boundary::Lone(g) => lone.push(*g),
             Boundary::Arcs(arcs) => {
                 for &(ge, sense) in arcs {
                     darts.push(Dart::new(table, f, ge, sense, None));
@@ -108,19 +107,6 @@ pub(crate) fn split(ops: &[Body], table: &Table, f: FaceRef) -> Result<Vec<Piece
         size: (corners.max() - corners.min()).length(),
         far: false,
     };
-    // The face's own lone loop at a pole an arc ends at is on that arc,
-    // though a tolerant body's apex vertex lies off the surface's apex and
-    // the arc ends at another vertex (#2293): vertices at one row are at
-    // one pole, as in `Node::Pole`. (One vertex for both, `table` drops.)
-    let row = |g: GvId| match arr.node(g) {
-        Node::Pole { row, .. } => Some(row),
-        Node::Point => None,
-    };
-    own.retain(|&g| {
-        let at = row(g);
-        at.is_none() || !darts.iter().any(|d| row(d.from) == at || row(d.to) == at)
-    });
-    lone.extend(own);
     let near = arr.walk();
     if let Some(pieces) = near.as_ref().and_then(|c| arr.group(f, c, &lone, false)) {
         return Ok(pieces);
@@ -355,70 +341,53 @@ impl Arrangement<'_> {
     }
 
     /// The outward normal turns are measured about at collapsed row
-    /// `(k, e)`: the surface's own there where it is one all round (a
-    /// pole), else (an apex) the mean of the normals round it, a little
-    /// inside where the surface has none on the row.
+    /// `(k, e)`: the surface's limit normal there, else (at an apex) the
+    /// mean of the normals a little inside it.
     fn pole_normal(&self, k: usize, e: usize) -> Option<Vector3> {
         let domain = self.surface.domain();
         let free = 1 - k;
         let [f0, f1] = domain[free];
-        let round = |x: f64| -> Option<Vec<Vector3>> {
-            (0..4)
-                .map(|i| {
-                    let f = f0 + (f1 - f0) * f64::from(i) / 4.0;
-                    let (u, v) = if k == 1 { (f, x) } else { (x, f) };
-                    Some(self.surface.normal(u, v)?.get())
-                })
-                .collect()
-        };
+        let uv = |f: f64, x: f64| if k == 1 { (f, x) } else { (x, f) };
         let edge = domain[k][e];
-        let inside = edge + (domain[k][1 - e] - edge) * 1e-3;
-        let normals = round(edge).or_else(|| round(inside))?;
-        let first = normals[0];
-        if normals
-            .iter()
-            .all(|n| first.cross(*n).length() <= SAME_DIRECTION)
-        {
-            return Some(first * self.sigma);
+        let (u, v) = uv(f0, edge);
+        if let Some(n) = self.surface.normal(u, v) {
+            return Some(n.get() * self.sigma);
         }
-        let sum = normals.into_iter().fold(Vector3::ZERO, |s, n| s + n);
+        let inside = edge + (domain[k][1 - e] - edge) * 1e-3;
+        let mut sum = Vector3::ZERO;
+        for i in 0..4 {
+            let (u, v) = uv(f0 + (f1 - f0) * f64::from(i) / 4.0, inside);
+            sum += self.surface.normal(u, v)?.get();
+        }
         sum.normalize().map(|n| n.get() * self.sigma)
     }
 
     /// The normal turns are measured about at a dart's end: the face's
-    /// outward normal, or at a pole or an apex the one all round it
-    /// ([`Arrangement::pole_normal`]; a cone's axis outwards). An apex has
-    /// a normal on each ruling, and about one of them the ruling opposite
-    /// is turned the wrong way where the cone is steeper than 45°
-    /// (#2293).
+    /// outward normal, or at an apex the cone's axis outwards.
     fn normal(&self, d: &Dart, end: usize) -> Option<Vector3> {
         let g = if end == 0 { d.from } else { d.to };
         let uv = d.uv(end);
-        let apex = match self.surface {
-            Surface::Cone(_) => match self.node(g) {
-                Node::Pole { .. } => Some(self.surface.frame()?.z().get() * -self.sigma),
-                Node::Point => None,
-            },
-            Surface::Nurbs(_) | Surface::Revolution(_) => match self.node(g) {
-                Node::Pole {
-                    free, row: [k, e], ..
-                } => {
-                    // The row the dart ends on, not only near.
-                    let edge = self.surface.domain()[k][e];
-                    let x = if free == 0 { uv.y } else { uv.x };
-                    let other = self.surface.domain()[k][1 - e];
-                    ((x - edge).abs() <= (x - other).abs())
-                        .then(|| self.pole_normal(k, e))
-                        .flatten()
-                }
-                Node::Point => None,
-            },
+        if let Some(n) = self.surface.normal(uv.x, uv.y) {
+            return Some(n.get() * self.sigma);
+        }
+        match (self.node(g), self.surface) {
+            (Node::Pole { .. }, Surface::Cone(_)) => {
+                Some(self.surface.frame()?.z().get() * -self.sigma)
+            }
+            (Node::Pole { free, .. }, Surface::Nurbs(_) | Surface::Revolution(_)) => {
+                let rows = crate::mesh::uv::collapsed_rows(self.surface);
+                let k = 1 - free;
+                let domain = self.surface.domain();
+                let x = if free == 0 { uv.y } else { uv.x };
+                let e = if (x - domain[k][0]).abs() <= (x - domain[k][1]).abs() {
+                    0
+                } else {
+                    1
+                };
+                rows[k][e].then(|| self.pole_normal(k, e)).flatten()
+            }
             _ => None,
-        };
-        apex.or_else(|| {
-            let n = self.surface.normal(uv.x, uv.y)?;
-            Some(n.get() * self.sigma)
-        })
+        }
     }
 
     /// The direction a dart leaves (`end` 0) or arrives back along (`end`

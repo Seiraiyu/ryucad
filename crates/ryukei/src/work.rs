@@ -292,10 +292,6 @@ pub(crate) struct Meter<'a> {
     /// after a failed trace there, so every body built today keeps its
     /// first build's answer.
     first_build: Cell<bool>,
-    /// Inside a refused boolean's second look ([`Meter::second_look`]).
-    second_look: Cell<bool>,
-    /// Whether a second look could answer more than what ran did.
-    could_answer: Cell<bool>,
 }
 
 impl<'a> Meter<'a> {
@@ -314,8 +310,6 @@ impl<'a> Meter<'a> {
             scope: Cell::new(None),
             enclosures,
             first_build: Cell::new(false),
-            second_look: Cell::new(false),
-            could_answer: Cell::new(false),
         }
     }
 
@@ -414,39 +408,6 @@ impl<'a> Meter<'a> {
         self.first_build.get()
     }
 
-    /// Runs `f` as a refused boolean's second look: rules that would
-    /// change what a boolean already builds are asked for only here, so
-    /// every body the first look builds keeps its bytes (#2337).
-    pub(crate) fn second_look<R>(&self, f: impl FnOnce() -> R) -> R {
-        let outer = self.second_look.replace(true);
-        let r = f();
-        self.second_look.set(outer);
-        r
-    }
-
-    /// Whether this is inside a refused boolean's second look.
-    pub(crate) fn in_second_look(&self) -> bool {
-        self.second_look.get()
-    }
-
-    /// Whether a rule kept for the second look may answer. In a first
-    /// look it may not, and that it would have is noted.
-    pub(crate) fn may_look_again(&self) -> bool {
-        if !self.second_look.get() {
-            self.could_answer.set(true);
-        }
-        self.second_look.get()
-    }
-
-    /// Runs `f`, and says whether a second look could answer more.
-    pub(crate) fn noting<R>(&self, f: impl FnOnce() -> R) -> (R, bool) {
-        let outer = self.could_answer.replace(false);
-        let r = f();
-        let noted = self.could_answer.replace(outer);
-        self.could_answer.set(outer || noted);
-        (r, noted)
-    }
-
     /// Runs `f` under `scope`'s cap: once it has spent the scope's units,
     /// charges answer `Capped` until it returns.
     pub(crate) fn capped<R>(&self, scope: Scope, f: impl FnOnce() -> R) -> R {
@@ -496,7 +457,6 @@ impl<'a> Meter<'a> {
         let scope = self.scope.get();
         let cap = self.cap.get();
         let first_build = self.first_build.get();
-        let second_look = self.second_look.get();
         // Whether the caller records names (plan 25.C): each task is then
         // recorded where it runs, and what it saw merged here in order.
         let recorded = crate::name::record::active();
@@ -508,25 +468,22 @@ impl<'a> Meter<'a> {
             m.cap.set(room);
             m.scope.set(scope);
             m.first_build.set(first_build);
-            m.second_look.set(second_look);
             let r = if recorded {
                 let (r, seen) = crate::name::record::recording(|| f(&m, t));
                 (r, Some(seen))
             } else {
                 (f(&m, t), None)
             };
-            ((r, m.could_answer.get()), m.spent.get(), m.halted.get())
+            (r, m.spent.get(), m.halted.get())
         };
-        let done: Vec<Task<(R, Option<crate::name::record::Derivations>)>> = if cap == u64::MAX {
-            items.par_iter().map(|t| one(t, u64::MAX)).collect()
-        } else {
-            in_order(items, cap.saturating_sub(self.spent.get()), scope, &one)
-        };
+        let done: Vec<((R, Option<crate::name::record::Derivations>), u64, bool)> =
+            if cap == u64::MAX {
+                items.par_iter().map(|t| one(t, u64::MAX)).collect()
+            } else {
+                in_order(items, cap.saturating_sub(self.spent.get()), scope, &one)
+            };
         let mut out = Vec::with_capacity(done.len());
-        for (((r, seen), noted), s, h) in done {
-            if noted {
-                self.could_answer.set(true);
-            }
+        for ((r, seen), s, h) in done {
             if let Some(seen) = seen {
                 crate::name::record::merge(seen);
             }
@@ -542,10 +499,6 @@ impl<'a> Meter<'a> {
         out
     }
 }
-
-/// A parallel task's result and whether it noted a second look, its count
-/// and halt.
-type Task<R> = ((R, bool), u64, bool);
 
 /// A capped parallel map's tasks as running them one after another in
 /// item order would give them (design 669): task `i`'s room is `room`

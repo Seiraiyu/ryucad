@@ -99,7 +99,7 @@ pub(crate) fn classify_with(
         }
         out[i] = c;
     }
-    sides_differ(ops, table, pieces, &out, m)?;
+    sides_differ(ops, table, pieces, &out)?;
     Ok(out)
 }
 
@@ -119,9 +119,8 @@ fn sides_differ(
     table: &Table,
     pieces: &[Piece],
     classes: &[Vec<Option<Class>>],
-    m: &Meter,
 ) -> Result<(), Fail> {
-    if table.suspect.is_empty() && !m.in_second_look() {
+    if table.suspect.is_empty() {
         return Ok(());
     }
     // The pieces either side of each such edge, on each face.
@@ -129,7 +128,7 @@ fn sides_differ(
     for (i, p) in pieces.iter().enumerate() {
         for l in &p.loops {
             if let Boundary::Arcs(a) = l {
-                for &(g, _) in a.iter().filter(|a| table.watched(a.0, m)) {
+                for &(g, _) in a.iter().filter(|a| table.watched(a.0)) {
                     sides.entry((g, p.face)).or_default().push(i);
                 }
             }
@@ -137,7 +136,7 @@ fn sides_differ(
     }
     for (g, e) in table.edges.iter().enumerate() {
         // An operand's own edge may touch a face and go no further.
-        if !table.watched(g, m) || e.members.iter().any(|m| matches!(m, Member::Edge(_))) {
+        if !table.watched(g) || e.members.iter().any(|m| matches!(m, Member::Edge(_))) {
             continue;
         }
         for &member in &e.members {
