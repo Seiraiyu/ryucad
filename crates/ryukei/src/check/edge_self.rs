@@ -37,9 +37,11 @@ pub(crate) struct Unsettled;
 /// `reach` of each other though the curve goes away between them; `None`
 /// where there are none. `Err` past [`MAX_PAIRS`] pairs, where nothing is
 /// said. `closed`: the ends of `range` are one point. Ends apart by more
-/// than the resolution but within `reach`, as a tolerant edge's between
-/// two vertices may be, are where it nearly closes: what is found there is
-/// asked again of the curve taken as closed, which can only clear it.
+/// than the resolution but within three of `reach`, as a tolerant edge's
+/// between two vertices may be, are where it nearly closes: what is found
+/// there is asked again of the curve taken as closed, which can only
+/// clear it. Three, since two bits up to a `reach` long, a `reach` apart,
+/// count as near each other.
 pub(crate) fn meets_itself(
     curve: &Curve,
     range: [f64; 2],
@@ -51,7 +53,7 @@ pub(crate) fn meets_itself(
         return found;
     }
     let ends = curve.point(range[0]).distance(curve.point(range[1]));
-    if crate::tol::LINEAR_RESOLUTION < ends && ends <= reach {
+    if crate::tol::LINEAR_RESOLUTION < ends && ends <= 3.0 * reach {
         search(curve, range, true, reach)
     } else {
         found
@@ -628,23 +630,36 @@ mod tests {
 
     /// #2484's review, two bodies of Voron's V0.2R1: an open edge whose
     /// ends, two vertices, are 1.39 um apart on a tolerance of 1.69. That
-    /// is where it nearly closes, whatever the angle it does so at; ends
-    /// at one place on an edge that isn't closed still count.
+    /// is where it nearly closes, whatever the angle it does so at; so are
+    /// ends a little farther apart (#2498), where bits of the two sides
+    /// still count as near. The section is turned off the axes, so that the
+    /// bits' boxes reach across the gap. Ends at one place on an edge that
+    /// isn't closed still count.
     #[test]
-    fn ends_within_the_tolerance_arent() {
-        let (gap, reach) = (1.39e-6, 1.69e-6);
-        for size in [0.005, 1.0] {
+    fn ends_near_the_tolerance_arent() {
+        let reach = 1.69e-6;
+        for (size, times) in [0.005, 1.0]
+            .into_iter()
+            .flat_map(|s| [0.82, 1.01, 1.3, 1.6, 2.0, 2.5, 3.0].map(|t| (s, t)))
+        {
+            let gap = times * reach;
             for angle in [2e-3, 0.05, 0.3, 1.5] {
                 for cusp in [false, true] {
                     for degree in [2, 3] {
-                        let mut pts = section(angle, size, cusp);
-                        let half = pts.len() / 2;
-                        for (k, p) in pts.iter_mut().enumerate() {
-                            p[1] += if k < half { gap / 2.0 } else { -gap / 2.0 };
+                        for turned in [false, true] {
+                            let mut pts = section(angle, size, cusp);
+                            let half = pts.len() / 2;
+                            for (k, p) in pts.iter_mut().enumerate() {
+                                p[1] += if k < half { gap / 2.0 } else { -gap / 2.0 };
+                                if turned {
+                                    let [x, y, _] = *p;
+                                    *p = [0.8 * x - 0.6 * y, 0.6 * x + 0.8 * y, 0.0];
+                                }
+                            }
+                            let (c, r) = curve(degree, &pts);
+                            let what = format!("{size} {times} {angle} {cusp} {degree} {turned}");
+                            assert_eq!(meets_itself(&c, r, false, reach), Ok(None), "{what}");
                         }
-                        let (c, r) = curve(degree, &pts);
-                        let what = format!("{size} {angle} {cusp} {degree}");
-                        assert_eq!(meets_itself(&c, r, false, reach), Ok(None), "{what}");
                     }
                 }
             }

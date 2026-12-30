@@ -16,17 +16,17 @@
 //! by entity in array order.
 
 mod edge_self;
+mod folded;
 mod geometry;
 mod intersect;
 mod marked;
 mod topology;
 
 pub(crate) use edge_self::{Unsettled, meets_itself};
+pub(crate) use folded::newly_folded;
 pub(crate) use geometry::{curved_orientation, outside_size_box};
+pub(crate) use intersect::{check_faces_in, check_overlaps_in, check_pairs_in, first_fault_in};
 pub use intersect::{check_intersections, check_intersections_with, check_overlaps};
-pub(crate) use intersect::{
-    check_intersections_in, check_overlaps_in, check_pairs_in, first_fault_in,
-};
 
 pub(crate) use marked::{first_fault_beside, first_outline_fault};
 

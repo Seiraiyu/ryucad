@@ -56,8 +56,9 @@ use crate::work::{Meter, Work};
 
 /// Edges that meet themselves, in edge order, then faces that cross,
 /// overlap or can't be checked, by pair in face order.
-/// For a body that passes [`super::check`]. With none of these, also `NotOutward` for a solid with a curved face
-/// wound inside out, which `check` can't decide (#692).
+/// For a body that passes [`super::check`]. With none of these, also
+/// `NotOutward` for a solid with a curved face wound inside out, which
+/// `check` can't decide (#692).
 pub fn check_intersections(body: &Body) -> Vec<Fault> {
     match check_intersections_with(body, &Work::unlimited()) {
         Ok(faults) => faults,
@@ -71,15 +72,27 @@ pub fn check_intersections_with(body: &Body, work: &Work) -> Result<Vec<Fault>, 
     crate::work::run(work, |m| Ok(check_intersections_in(body, m)))
 }
 
-/// [`check_intersections`] with a meter, for the operations that check
-/// what they build (sweeps along paths, lofts, offsets).
-pub(crate) fn check_intersections_in(body: &Body, m: &Meter) -> Vec<Fault> {
+/// [`check_intersections`] with a meter.
+fn check_intersections_in(body: &Body, m: &Meter) -> Vec<Fault> {
     let mut faults = edges_meeting_themselves(body, m);
-    faults.extend(check_pairs_in(body, m, |_, _| true));
+    let folded = !faults.is_empty();
+    faults.extend(if folded {
+        check_pairs_in(body, m, |_, _| true)
+    } else {
+        check_faces_in(body, m)
+    });
+    faults
+}
+
+/// [`check_intersections_in`] but for the edges that meet themselves: for
+/// the offsets, which ask whether they made one ([`super::newly_folded`]),
+/// and the self-union, which doesn't mend one.
+pub(crate) fn check_faces_in(body: &Body, m: &Meter) -> Vec<Fault> {
+    let faults = check_pairs_in(body, m, |_, _| true);
     // With no face crossing or overlapping another, a winding number
     // decides a curved solid's orientation (#692).
     if faults.is_empty() {
-        faults = super::geometry::curved_orientation(body);
+        return super::geometry::curved_orientation(body);
     }
     faults
 }
