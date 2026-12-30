@@ -33,7 +33,7 @@ pub use sheet_metal::{
     AllowanceForm, BaseFlangeForm, EndForm, FlangeForm, FormForm, OverrideForm, RefoldForm,
     ReliefForm, SheetMetalForm, UnfoldForm, form_sizes, unless_given,
 };
-pub use slots::{Slot, carry, put_back, slots, still_listed};
+pub use slots::{Slot, carry, put_back, since, slots, still_listed};
 pub use sweep::SweepForm;
 mod surface;
 pub use surface::{ExtractForm, FillForm, FillSide, SewForm, SideGroup, SurfaceForm, ThickenForm};
@@ -996,18 +996,7 @@ impl Form {
     /// The form read again: the new values, with what was typed kept where
     /// nobody changed the value under it, and listed where someone did.
     pub fn reloaded(&self, v: &Value) -> Form {
-        let mut fresh = Form::from_show_in(&self.part, v, self.unit);
-        // What was offered stays offered.
-        let offered: Vec<String> = [&self.targets, &self.tools]
-            .into_iter()
-            .flatten()
-            .flat_map(|p| p.options.clone())
-            .chain(self.target.iter().flat_map(|t| t.options.clone()))
-            .collect();
-        fresh.offer(&offered);
-        if let Some(r) = &self.rev {
-            fresh.offer_revs(&r.options);
-        }
+        let mut fresh = self.read_again(v);
         let mut mine = self.clone();
         let mut changed = carry(&mine.slots(), &mut fresh.slots());
         still_listed(&self.changed, &mut changed, &fresh.slots());
@@ -1018,12 +1007,73 @@ impl Form {
         fresh
     }
 
+    /// The form once `sent`, what Apply sent of it, is saved (`v`, the
+    /// feature as it is now): what was typed since stays typed, and what
+    /// was listed and not sent stays listed.
+    pub fn saved(&self, sent: &Form, v: &Value) -> Form {
+        let mut fresh = self.read_again(v);
+        let (mut sent, mut mine) = (sent.clone(), self.clone());
+        let sent = sent.slots();
+        let mut changed = since(&sent, &mine.slots(), &mut fresh.slots());
+        let mut before = self.changed.clone();
+        before.retain(|c| !sent.iter().any(|s| s.dirty() && s.name() == c.name));
+        still_listed(&before, &mut changed, &fresh.slots());
+        fresh.changed = changed;
+        fresh
+    }
+
+    /// For what Apply sent and a conflict refused, with the feature read
+    /// again (`v`): the same to send once more, where nobody changed the
+    /// feature; else what clashes, if anything typed does.
+    pub fn again(&self, v: &Value) -> Again<Form> {
+        let mut sent = self.clone();
+        sent.changed.clear();
+        let laid = sent.reloaded(v);
+        if !laid.changed.is_empty() {
+            Again::Changed(laid.changed)
+        } else if !laid.dirty() {
+            Again::Done
+        } else if laid.revision != self.revision && self.reads_as(&laid) {
+            Again::Send(Box::new(laid))
+        } else {
+            Again::Changed(Vec::new())
+        }
+    }
+
+    /// A new reading of the form's feature, offering what it offered.
+    fn read_again(&self, v: &Value) -> Form {
+        let mut fresh = Form::from_show_in(&self.part, v, self.unit);
+        let offered: Vec<String> = [&self.targets, &self.tools]
+            .into_iter()
+            .flatten()
+            .flat_map(|p| p.options.clone())
+            .chain(self.target.iter().flat_map(|t| t.options.clone()))
+            .collect();
+        fresh.offer(&offered);
+        if let Some(r) = &self.rev {
+            fresh.offer_revs(&r.options);
+        }
+        fresh
+    }
+
     /// Whether `other` was read from the same feature, as its file has it:
     /// nobody changed it between the two readings, not even by less than
     /// the form shows, or in something it doesn't show.
     pub fn reads_as(&self, other: &Form) -> bool {
         self.stored == other.stored
     }
+}
+
+/// What becomes of a save a conflict refused, once what it writes is read
+/// again (#2540).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Again<T> {
+    /// Nobody changed it: this, no more than was applied, goes again.
+    Send(Box<T>),
+    /// Someone set it to just that.
+    Done,
+    /// Someone changed it: the values typed over that clash, if any does.
+    Changed(Vec<Changed>),
 }
 
 /// Why a save someone else's change got in the way of wasn't made, when
@@ -1106,6 +1156,41 @@ impl DimForm {
             fresh.error.clone_from(&self.error);
         }
         Some(fresh)
+    }
+
+    /// The form once `sent`, what Apply sent of it, is saved and the
+    /// dimension read back: what was typed since stays typed.
+    pub fn saved(&self, sent: &DimForm, v: &Value) -> Option<DimForm> {
+        let mut fresh = DimForm::from_get(&self.part, &self.sketch, &self.constraint, v)?;
+        let (typed, applied) = (self.value.text.trim(), sent.value.text.trim());
+        if fresh.revision != sent.revision {
+            // Someone changed the part since, the value perhaps.
+            let mut now = self.clone();
+            now.value.read = applied.to_owned();
+            now.changed = None;
+            return now.reloaded(v);
+        }
+        if typed != applied {
+            fresh.value.text = typed.to_owned();
+        }
+        Some(fresh)
+    }
+
+    /// For what Apply sent and a conflict refused, with the sketch read
+    /// again (`v`), as [`Form::again`]; `None` if the dimension is gone.
+    pub fn again(&self, v: &Value) -> Option<Again<DimForm>> {
+        let mut sent = self.clone();
+        sent.changed = None;
+        let laid = sent.reloaded(v)?;
+        Some(if let Some(c) = laid.changed {
+            Again::Changed(vec![c])
+        } else if !laid.dirty() {
+            Again::Done
+        } else if laid.revision != self.revision {
+            Again::Send(Box::new(laid))
+        } else {
+            Again::Changed(Vec::new())
+        })
     }
 }
 

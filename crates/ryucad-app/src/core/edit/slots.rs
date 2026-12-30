@@ -42,7 +42,7 @@ pub fn slots<'a, T: Into<Slot<'a>>>(items: impl IntoIterator<Item = T>) -> Vec<S
 }
 
 impl Slot<'_> {
-    fn name(&self) -> &str {
+    pub(super) fn name(&self) -> &str {
         match self {
             Slot::Field(f) => &f.name,
             Slot::Choice(c) => &c.name,
@@ -51,7 +51,7 @@ impl Slot<'_> {
         }
     }
 
-    fn dirty(&self) -> bool {
+    pub(super) fn dirty(&self) -> bool {
         match self {
             Slot::Field(f) => f.dirty(),
             Slot::Choice(c) => c.dirty(),
@@ -146,6 +146,37 @@ pub fn carry(mine: &[Slot], theirs: &mut [Slot]) -> Vec<Changed> {
             theirs: listed,
             yours: typed,
         });
+    }
+    changed
+}
+
+/// After a save of `sent` that worked, puts what was typed in `mine` since
+/// into `theirs`, the form as it was saved: it stays typed, still to be
+/// saved. What has no place any more is listed.
+pub fn since(sent: &[Slot], mine: &[Slot], theirs: &mut [Slot]) -> Vec<Changed> {
+    let same = mine
+        .iter()
+        .map(Slot::name)
+        .eq(theirs.iter().map(Slot::name));
+    let mut changed = Vec::new();
+    // Both are the one form, so their slots are the same.
+    for (i, (s, m)) in sent.iter().zip(mine).enumerate() {
+        let typed = m.typed();
+        if typed == s.typed() {
+            continue;
+        }
+        let now = match same {
+            true => theirs.get_mut(i),
+            false => theirs.iter_mut().find(|t| t.name() == m.name()),
+        };
+        match now {
+            Some(t) => t.put(&typed),
+            None => changed.push(Changed {
+                name: m.name().to_owned(),
+                theirs: "(gone)".to_owned(),
+                yours: typed,
+            }),
+        }
     }
     changed
 }

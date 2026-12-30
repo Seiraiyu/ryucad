@@ -152,6 +152,106 @@ fn a_clash_lists_its_value_and_keeps_the_others() {
     );
 }
 
+/// Only what Apply sent is saved when it is sent again: a value half typed
+/// since stays in its field.
+#[test]
+fn what_is_typed_after_apply_isnt_saved_with_it() {
+    let p = Project::new().with_part();
+    let mut ws = form_open(&p);
+    param(&mut ws, "radius").text = "4 mm".into();
+    let _lib = dependency_added(&p, &mut ws);
+    ws.save_form();
+    param(&mut ws, "height").text = "1".into();
+    settled(&mut ws);
+    assert_eq!(
+        (boss(&p, "radius"), boss(&p, "height")),
+        ("4 mm".into(), "8 mm".into())
+    );
+    assert_eq!(param(&mut ws, "height").text, "1");
+    let f = form(&ws);
+    assert!(f.dirty() && !f.saving && f.changed.is_empty(), "{f:?}");
+}
+
+/// The same while a save that works is on its way, a value typed over
+/// since among them.
+#[test]
+fn what_is_typed_during_a_save_stays_typed() {
+    let p = Project::new().with_part();
+    let mut ws = form_open(&p);
+    param(&mut ws, "radius").text = "4".into();
+    ws.save_form();
+    param(&mut ws, "height").text = "12 mm".into();
+    settled(&mut ws);
+    assert_eq!(
+        (boss(&p, "radius"), boss(&p, "height")),
+        ("4 mm".into(), "8 mm".into())
+    );
+    assert_eq!(param(&mut ws, "height").text, "12 mm");
+    // What was sent reads as the file wrote it, and isn't typed any more.
+    assert!(!param(&mut ws, "radius").dirty());
+    ws.save_form();
+    param(&mut ws, "height").text = "13 mm".into();
+    settled(&mut ws);
+    assert_eq!(boss(&p, "height"), "12 mm");
+    assert_eq!(param(&mut ws, "height").text, "13 mm");
+}
+
+/// Applying another value doesn't answer the banner.
+#[test]
+fn a_banner_stays_when_another_value_is_applied() {
+    let p = Project::new().with_part();
+    let mut ws = form_open(&p);
+    param(&mut ws, "radius").text = "4 mm".into();
+    ws.deaf = true;
+    p.ok(&["feature", "edit", "p", "boss", "--param", "radius=5"]);
+    ws.save_form();
+    settled(&mut ws);
+    assert_eq!(form(&ws).changed.len(), 1);
+    param(&mut ws, "height").text = "7 mm".into();
+    ws.save_form();
+    settled(&mut ws);
+    assert_eq!(
+        (boss(&p, "radius"), boss(&p, "height")),
+        ("5 mm".into(), "7 mm".into())
+    );
+    let changed: Vec<_> = form(&ws).changed.iter().map(listed).collect();
+    assert_eq!(changed, [("radius", "5 mm", "4 mm")]);
+    // Typing over it and applying that does.
+    param(&mut ws, "radius").text = "6 mm".into();
+    ws.save_form();
+    settled(&mut ws);
+    assert_eq!(boss(&p, "radius"), "6 mm");
+    assert_eq!(form(&ws).changed.len(), 0);
+}
+
+/// Another feature chosen right after Apply: what was applied is saved all
+/// the same, or said, and the other's form is left alone.
+#[test]
+fn a_form_closed_before_its_answer_is_saved_or_said() {
+    let p = Project::new().with_part();
+    let mut ws = form_open(&p);
+    param(&mut ws, "radius").text = "4 mm".into();
+    let _lib = dependency_added(&p, &mut ws);
+    ws.save_form();
+    ws.open_form(Some(("p".into(), "base".into())));
+    settled(&mut ws);
+    assert_eq!(boss(&p, "radius"), "4 mm");
+    assert_eq!(form(&ws).feature, "base");
+    assert!(ws.errors.is_empty(), "{:?}", ws.errors);
+    // With someone's change to the feature in the way, it is said.
+    ws.open_form(Some(("p".into(), "boss".into())));
+    settled(&mut ws);
+    param(&mut ws, "radius").text = "6 mm".into();
+    p.ok(&["feature", "edit", "p", "boss", "--param", "radius=5"]);
+    ws.save_form();
+    ws.open_form(Some(("p".into(), "base".into())));
+    settled(&mut ws);
+    assert_eq!(boss(&p, "radius"), "5 mm");
+    let said = &ws.errors.last().expect("said").message;
+    assert!(said.contains("wasn't saved"), "{said}");
+    assert!(form(&ws).feature == "base" && form(&ws).error.is_none());
+}
+
 #[test]
 fn a_deleted_features_form_keeps_what_was_typed_and_says_so() {
     let p = Project::new().with_part();
@@ -210,4 +310,39 @@ fn a_dimension_is_saved_after_a_dependency_is_added() {
     assert!(!f.saving && !f.dirty() && f.error.is_none(), "{f:?}");
     let s = p.ok(&["feature", "show", "p", "s"]);
     assert_eq!(s["constraints"]["d1"]["value"]["value"], "30 mm");
+}
+
+#[test]
+fn what_is_typed_after_a_dimensions_apply_isnt_saved_with_it() {
+    let p = Project::new().with_sketch();
+    let mut ws = open(&p);
+    ws.open_dimension(Some(("p".into(), "s".into(), "d1".into())));
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && ws.forms.dimension.is_some()));
+    let value = |p: &Project| {
+        let s = p.ok(&["feature", "show", "p", "s"]);
+        s["constraints"]["d1"]["value"]["value"].clone()
+    };
+    let text = |ws: &mut Workspace, t: &str| {
+        ws.forms.dimension.as_mut().unwrap().value.text = t.into();
+    };
+    text(&mut ws, "30 mm");
+    let _lib = dependency_added(&p, &mut ws);
+    ws.save_dimension();
+    text(&mut ws, "3");
+    settled(&mut ws);
+    assert_eq!(value(&p), "30 mm");
+    let f = ws.forms.dimension.as_ref().unwrap();
+    assert_eq!(
+        (f.value.read.as_str(), f.value.text.as_str()),
+        ("30 mm", "3")
+    );
+    assert!(!f.saving && f.changed.is_none(), "{f:?}");
+    // And when nothing refuses it.
+    text(&mut ws, "35 mm");
+    ws.save_dimension();
+    text(&mut ws, "36 mm");
+    settled(&mut ws);
+    assert_eq!(value(&p), "35 mm");
+    let f = ws.forms.dimension.as_ref().unwrap();
+    assert_eq!(f.value.text, "36 mm");
 }

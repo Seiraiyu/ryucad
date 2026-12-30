@@ -854,7 +854,7 @@ impl Workspace {
             }
             if let Some(f) = &self.forms.form {
                 let (part, id) = (f.part.clone(), f.feature.clone());
-                self.read_form(part, id, false);
+                self.read_form(part, id, None);
             }
         }
         self.follow_compare();
@@ -1065,7 +1065,7 @@ impl Workspace {
         if let Some((part, id)) = self.forms.form_for.clone()
             && self.forms.form.is_none()
         {
-            self.read_form(part, id, false);
+            self.read_form(part, id, None);
         }
         if let Some(part) = self.pdm.props_part.clone()
             && self.pdm.props.is_none()
@@ -1082,7 +1082,7 @@ impl Workspace {
         if let Some((part, sketch, constraint)) = self.forms.dimension_for.clone()
             && self.forms.dimension.is_none()
         {
-            self.read_dimension(part, sketch, constraint, false);
+            self.read_dimension(part, sketch, constraint, forms::DimWhy::Shown);
         }
     }
 
@@ -1748,7 +1748,7 @@ impl Workspace {
             && !f.saving
         {
             let (part, id) = (f.part.clone(), f.feature.clone());
-            self.read_form(part, id, false);
+            self.read_form(part, id, None);
         }
         // So do the parameters, and a dimension's form.
         if let Some(p) = &self.parameters.params
@@ -1776,7 +1776,7 @@ impl Workspace {
             && !f.saving
         {
             let (p, s, c) = (f.part.clone(), f.sketch.clone(), f.constraint.clone());
-            self.read_dimension(p, s, c, false);
+            self.read_dimension(p, s, c, forms::DimWhy::Shown);
         }
         let wanted = self.model.apply_part(report);
         self.fetch(wanted);
