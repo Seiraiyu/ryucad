@@ -17,7 +17,7 @@ slow() { sort -k5,5nr "$ZZ_MADE" | awk -v n="$1" 'NR <= n {printf "%s ", $5} END
 # from the first's start to the last's end, and the share of that time with
 # each number. On main a body set aside inside another's counts too.
 at_once() {
-  awk 'NR == FNR {slow[$1]; next} $2 in slow {print $4, 1; print $4 + $5, -1}' "$SLOW" "$ZZ_MADE" | sort -k1,1g -k2,2n | awk '
+  awk 'NR == FNR {slow[$1]; next} $2 in slow {printf "%.3f 1\n%.3f -1\n", $4, $4 + $5}' "$SLOW" "$ZZ_MADE" | sort -k1,1g -k2,2n | awk '
     NR > 1 {d = $1 - last; t[n] += d; all += d; area += n * d}
     {n += $2; last = $1; if (n > top) top = n}
     END {printf "   AT ONCE slow mean %.1f most %d span %.1f |", area / all, top, all; for (k = 0; k <= top; k++) printf " %d:%.0f%%", k, 100 * t[k] / all; print ""}'
