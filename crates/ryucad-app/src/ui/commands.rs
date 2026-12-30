@@ -562,6 +562,7 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
         // the camera where it is; again, it closes and its marks go.
         "annotation.markup" if o.ws.annotations.markup.is_some() => o.ws.cancel_markup(),
         "annotation.markup" => {
+            o.view.settle(&mut o.ws);
             let camera = o.view.nav.camera.clone();
             if let Err(why) = o.ws.open_markup(camera) {
                 o.ws.assembly.drag_note = Some(why);

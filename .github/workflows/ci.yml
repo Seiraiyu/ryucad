@@ -27,6 +27,11 @@ name: CI
 # Each pull request's own run tested it before it merged, and a
 # cancelled main run's commits are covered by the newer run, which
 # includes them.
+#
+# A pull request that changes only the pages, animations and issue forms
+# scripts/ci-skip.sh lists runs none of it (the `changes` job). Every job
+# that builds or tests removes those files from its checkout first, so
+# one that comes to need them fails.
 on:
   push:
     branches: [main]
@@ -58,8 +63,43 @@ env:
   PROPTEST_RNG_SEED: ${{ github.event.pull_request.number || '7275' }}
 
 jobs:
+  changes:
+    # A pull request that changes only the paths scripts/ci-skip.sh lists
+    # (the README and other top-level pages, the animations, the issue
+    # forms) runs nothing else. Anything else, and any doubt, runs it
+    # all: this job failing too, which is why the others ask for "not
+    # false". Pushes to main and merge groups always run it all: a push
+    # cancels main's older run, whose code it then stands for.
+    name: what changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      full: ${{ steps.ask.outputs.full }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          # The pull request's own changes need its merge base; no file
+          # contents but the checkout's.
+          fetch-depth: 0
+          filter: blob:none
+      - name: ci-skip.sh skips what it should and nothing else
+        run: |
+          shellcheck scripts/ci-skip.sh scripts/test-ci-skip.sh
+          bash scripts/test-ci-skip.sh
+      - id: ask
+        # Only onto main: one stacked on another branch may be pointed at
+        # main later, which starts no run, and would then keep a skipped
+        # run's green over the other branch's code.
+        if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main'
+        env:
+          BASE: ${{ github.event.pull_request.base.sha }}
+          HEAD: ${{ github.event.pull_request.head.sha }}
+        run: bash scripts/ci-skip.sh full "$BASE" "$HEAD" | tee -a "$GITHUB_OUTPUT"
+
   fmt:
     name: fmt
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.full != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
@@ -70,6 +110,8 @@ jobs:
   clippy:
     # Not macOS: full.yml runs its clippy (see the header).
     name: clippy on ${{ matrix.os }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.full != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -78,6 +120,7 @@ jobs:
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - run: bash scripts/ci-skip.sh hide
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
@@ -132,10 +175,13 @@ jobs:
     # built the same thing (report 1499). Only this job saves Linux
     # x64's cache, and only on main.
     name: build (ubuntu-latest)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.full != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
+      - run: bash scripts/ci-skip.sh hide
       - name: room on the disk
         # The build and its archive, side by side.
         run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup && df -h /
@@ -181,6 +227,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - run: bash scripts/ci-skip.sh hide
       # cargo runs nextest; the tests start git and python3, not cargo.
       - run: rustup toolchain install
       - uses: taiki-e/install-action@v2
@@ -265,6 +312,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - run: bash scripts/ci-skip.sh hide
       - run: rustup toolchain install
       - uses: taiki-e/install-action@v2
         with:
@@ -318,12 +366,15 @@ jobs:
     # code, and the slowest of three builds (26-43 min) set the run's
     # time. Linked with rust-lld (env, above).
     name: build (windows-latest)
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.full != 'false' }}
     runs-on: windows-latest
     # The compile alone took 25 to 42 min on 14 PRs in one day (a cache holds
     # no crate of the workspace), and past 60 once.
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
+      - run: bash scripts/ci-skip.sh hide
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
@@ -358,6 +409,7 @@ jobs:
     timeout-minutes: 25
     steps:
       - uses: actions/checkout@v4
+      - run: bash scripts/ci-skip.sh hide
       - run: rustup toolchain install
       - uses: taiki-e/install-action@v2
         with:
@@ -394,6 +446,8 @@ jobs:
     # an archive would only add a transfer. Its unit tests and golden
     # hashes, as before. macOS's are full.yml's (see the header).
     name: ${{ matrix.os }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.full != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -403,6 +457,7 @@ jobs:
     timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
+      - run: bash scripts/ci-skip.sh hide
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
@@ -426,10 +481,13 @@ jobs:
 
   doc:
     name: doctests
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.full != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 20
     steps:
       - uses: actions/checkout@v4
+      - run: bash scripts/ci-skip.sh hide
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
@@ -452,10 +510,13 @@ jobs:
     # it: the proof that the core never reaches ryucad-doc or the kernel
     # (design 629, plan 10.A). Small: ryupdm and its dependencies only.
     name: ryupdm without cad
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.full != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - run: bash scripts/ci-skip.sh hide
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
@@ -473,10 +534,13 @@ jobs:
     # catalogue reaches neither ryucad's file format nor the kernel, nor
     # any other product (design 734, plan 0.B).
     name: ryuplm without cad
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.full != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
+      - run: bash scripts/ci-skip.sh hide
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
@@ -500,10 +564,13 @@ jobs:
     # cache, beside the PR's slowest job, windows-latest (1/3), at 32 min;
     # warm from main's cache: measured after merge.
     name: fuzz targets build
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.full != 'false' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - run: bash scripts/ci-skip.sh hide
       - run: rustup toolchain install
       - uses: Swatinem/rust-cache@v2
         with:
@@ -526,6 +593,8 @@ jobs:
     # on every platform in full.yml. About a minute beside the Rust jobs;
     # no path filter, so the check always reports.
     name: python ${{ matrix.python }}
+    needs: changes
+    if: ${{ !cancelled() && needs.changes.outputs.full != 'false' }}
     strategy:
       fail-fast: false
       matrix:
@@ -534,6 +603,7 @@ jobs:
     timeout-minutes: 10
     steps:
       - uses: actions/checkout@v4
+      - run: bash scripts/ci-skip.sh hide
       - uses: actions/setup-python@v5
         with:
           python-version: ${{ matrix.python }}

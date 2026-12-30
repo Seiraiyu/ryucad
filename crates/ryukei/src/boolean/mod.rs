@@ -33,6 +33,7 @@ mod glue_tests;
 mod merge;
 mod names;
 mod place;
+mod places;
 mod select;
 #[cfg(test)]
 mod sheet_tests;

@@ -400,7 +400,7 @@ pub fn framing_points_in(
 
 /// The indices of the corners of the convex hull of `points` (Andrew's
 /// monotone chain); points along its sides are left out.
-fn hull2(points: &[[f64; 2]]) -> Vec<usize> {
+pub fn hull2(points: &[[f64; 2]]) -> Vec<usize> {
     hull_among(points, outside_octagon(points))
 }
 

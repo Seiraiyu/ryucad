@@ -427,8 +427,9 @@ jobs:
         run: cargo test -p ryueda --release --test cli the_rp2040s_stackup_solves_its_pairs
       # Plan 24.A: route's search across the RP2040's board, and over a
       # plane --search-layers names (release only, as the board's replay is).
+      # Plan 27.D: 85 connections routed one by one, their bends and length.
       - if: matrix.part == 2
-        run: cargo test -p ryueda --release --test cli -- board_route_searches_across_the_board board_route_search_layers_lets_search_use_a_plane
+        run: cargo test -p ryueda --release --test cli -- board_route_searches_across_the_board board_route_search_layers_lets_search_use_a_plane the_rp2040s_connections_route_without_weaving
       # Plan 24.B: round 2's seven nets as one band of lanes, and two nets
       # laid with their entries and exits across the board.
       - if: matrix.part == 2
