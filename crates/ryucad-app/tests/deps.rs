@@ -111,6 +111,52 @@ fn a_dependency_is_added_placed_marked_and_updated() {
     );
 }
 
+/// #1790: a dependency added, or the assembly changed, just before Place
+/// is pressed moves the assembly's revision (the project's file is part of
+/// every part's) before the window hears of it. The place adds an instance
+/// after whatever is there now, so it is no reason to refuse it.
+#[test]
+fn a_place_goes_through_before_the_window_hears_of_a_change() {
+    let (_lib, url) = library();
+    let (_more, other) = library();
+    let p = Project::new().committed();
+    p.ok(&["part", "create", "frame", "--assembly"]);
+    p.ok(&["deps", "add", &url]);
+    let mut ws = open(&p);
+    ws.set_focus(Some("frame".into()));
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && ws.shown_assembly().is_some()));
+    ws.open_picker();
+    ws.pick_dependency("fasteners");
+    assert!(ws.wait_until(WAIT, |ws| {
+        ws.deps.picker.as_ref().is_some_and(|p| !p.parts.is_empty())
+    }));
+    ws.deps.picker.as_mut().unwrap().choose(0);
+    // An agent's writes, which the window can't have heard of: it hears
+    // only while it is waited on.
+    let read = ws.part("frame").unwrap().revision.clone();
+    p.ok(&["deps", "add", &other, "--name", "more"]);
+    let now = p.ok(&["feature", "list", "frame"])["revision"].clone();
+    assert_ne!(now, read.as_str(), "the project's file moves its parts");
+    let args = ["feature", "add", "frame", "instance", "--id", "theirs"];
+    p.ok(&[&args[..], &["--of", "fasteners:p", "--rev", "A"]].concat());
+    assert_eq!(ws.part("frame").unwrap().revision, read);
+    ws.place_picked();
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()
+        && ws.deps.picker.as_ref().is_none_or(|p| p.error.is_some())));
+    let refused = ws.deps.picker.as_ref().map(|p| &p.error);
+    assert!(refused.is_none(), "{refused:?}");
+    let ids = |ws: &Workspace| -> Vec<String> {
+        let f = ws.part("frame").map(|f| &f.features[..]).unwrap_or(&[]);
+        f.iter().map(|f| f.id.clone()).collect()
+    };
+    assert!(
+        ws.wait_until(WAIT, |ws| ids(ws).len() == 2),
+        "{:?}",
+        ids(&ws)
+    );
+    assert_eq!(ids(&ws)[0], "theirs", "after what is there");
+}
+
 #[test]
 fn a_fetch_waits_aside_and_says_how_it_went() {
     let (_lib, url) = library();
