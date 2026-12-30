@@ -670,6 +670,85 @@ mod tests {
         assert!(g.triangles.iter().all(|t| t.color == crate::render::NOTE));
     }
 
+    /// A whole occurrence pointed at is painted, X-ray or not, and solid
+    /// in X-ray; a sub-assembly's reference is all it places.
+    #[test]
+    fn a_highlight_of_an_occurrence_paints_it_and_keeps_it_solid() {
+        use crate::render::{CHANGED, Geometry, NOTE, Rgb};
+        let (_dir, mut s) = project();
+        let face = {
+            let ask = json!({"part": "bolt", "feature": "shank"});
+            let v = call(&mut s, "inspect", ask).unwrap();
+            let name = v["bodies"][0]["faces"][0]["name"].as_str().unwrap();
+            format!("frame/p1/left/shank/{name}")
+        };
+        let camera = crate::view::frame(
+            [0.0; 3],
+            [1.0; 3],
+            crate::view::StandardView::Iso,
+            crate::view::DEFAULT_PROJECTION,
+        );
+        let mut scene =
+            |xray: bool, through: &[&str], highlight: &[&str], shown: &[&str]| -> Geometry {
+                let mut ask = crate::scene::RenderAsk::pick(
+                    "frame",
+                    camera.clone(),
+                    Vec::new(),
+                    Default::default(),
+                );
+                (ask.pick, ask.xray, ask.labels) = (false, xray, true);
+                ask.see_through = set(through);
+                ask.highlight = highlight.iter().map(|h| h.to_string()).collect();
+                let shown = (shown.iter())
+                    .map(|e| crate::live::Highlight {
+                        entities: vec![crate::entity::EntityRef::parse(e).unwrap()],
+                        style: crate::live::Style::Changed,
+                        label: Some("new".into()),
+                    })
+                    .collect();
+                crate::scene::render_scene(&mut s, None, shown, ask)
+                    .unwrap()
+                    .g
+            };
+        let painted = |g: &Geometry, c: Rgb| g.triangles.iter().filter(|t| t.color == c).count();
+        let all = scene(false, &[], &[], &[]);
+        let faces = all.triangles.len();
+        assert_eq!(painted(&all, NOTE), 0);
+        let one = scene(false, &["frame/p1/left"], &[], &[]).xray.len();
+        let both = scene(false, &["frame/p1/left", "frame/p1/right"], &[], &[])
+            .xray
+            .len();
+        assert!(one > 0 && both == 2 * one && both < faces);
+        // Painted whole, the rest as ever, and labelled once.
+        let g = scene(false, &[], &["frame/p1/left"], &[]);
+        assert_eq!((painted(&g, NOTE), g.triangles.len()), (one, faces));
+        assert_eq!(g.lines.len(), all.lines.len());
+        assert_eq!(g.labels.len(), 1);
+        assert_eq!(g.labels[0].text, "p1/left");
+        // In X-ray it alone is solid, its lines too.
+        let g = scene(true, &[], &["frame/p1/left"], &[]);
+        assert_eq!((painted(&g, NOTE), g.triangles.len()), (one, one));
+        assert_eq!(g.xray.len(), faces - one);
+        assert!(!g.lines.is_empty() && !g.xray_lines.is_empty());
+        // A sub-assembly's reference: all under it, labelled once.
+        let g = scene(true, &[], &["frame/p1"], &[]);
+        assert_eq!((painted(&g, NOTE), g.triangles.len()), (both, both));
+        assert_eq!(g.labels.len(), 1);
+        // A participant's, with its style and label; the nearer wins.
+        let g = scene(true, &[], &["frame/p1"], &["frame/p1/left"]);
+        assert_eq!((painted(&g, NOTE), painted(&g, CHANGED)), (one, one));
+        assert!(g.labels.iter().any(|l| l.text == "new"));
+        // A face's own mark goes over it.
+        let g = scene(true, &[], &["frame/p1/left"], &[&face]);
+        let on = painted(&g, CHANGED);
+        assert!(on > 0 && painted(&g, NOTE) + on == one);
+        // Asked for by name it is see-through all the same, in its colour.
+        let g = scene(true, &["frame/p1/left"], &["frame/p1/left"], &[]);
+        assert!(g.triangles.is_empty());
+        let clear = |t: &&crate::render::Glass| t.triangle.color == NOTE;
+        assert_eq!(g.xray.iter().filter(clear).count(), one);
+    }
+
     /// A tapped hole's rings and a hidden solid follow their body.
     #[test]
     fn rings_go_with_their_glass_and_hides_stay_hidden() {
