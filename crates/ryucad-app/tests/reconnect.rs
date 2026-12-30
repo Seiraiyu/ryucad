@@ -149,3 +149,26 @@ fn a_reconnected_window_keeps_its_focus() {
     assert_eq!(ws.model.focus.as_deref(), Some("p"));
     assert_eq!(p.ok(&["focus"])["focus"], "p");
 }
+
+#[test]
+fn meshes_asked_for_as_the_daemon_went_are_asked_for_again() {
+    // #2281: the new daemon lists the part at the revision the window has
+    // loaded, so nothing asked for its meshes again: blank for good.
+    let p = Project::new().with_sketch();
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    let drawn = |ws: &Workspace| (ws.model.meshes.len(), ws.model.sketches.len());
+    frames(&mut ws, |ws| ws.idle() && ws.model.meshes.len() == 1);
+    let before = drawn(&ws);
+    assert!(before.1 > 0);
+    // Another display quality: the window drops what it draws and asks for
+    // it all again, of a daemon that is gone by then.
+    p.ok(&["config", "set", "display.quality", "fine"]);
+    p.ok(&["part", "list"]);
+    p.ok(&["daemon", "stop"]);
+    frames(&mut ws, |ws| ws.lost);
+    assert!(ws.part("p").is_some());
+    assert_eq!(drawn(&ws), (0, 0), "the requests were answered after all");
+    frames(&mut ws, |ws| !ws.lost && ws.idle());
+    assert_eq!(drawn(&ws), before);
+    assert!(ws.model.asked.is_empty());
+}

@@ -14,6 +14,7 @@ use ryucad::mesh::{Quality, WireBody};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// A feature as the last rebuild left it.
 #[derive(Clone, Debug, PartialEq)]
@@ -970,6 +971,10 @@ impl Listed {
     }
 }
 
+/// How long after each failure a body's mesh is asked for again, when the
+/// failure may pass; after the last, the failure is said.
+pub const MESH_RETRIES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(5)];
+
 /// The model as the window knows it.
 #[derive(Debug, Default)]
 pub struct Model {
@@ -991,6 +996,12 @@ pub struct Model {
     /// Meshes asked for and not yet answered, by the body hash they were
     /// asked for at: a burst of changes asks for each body once.
     pub asked: BTreeMap<BodyKey, String>,
+    /// Bodies whose mesh failed in a way that may pass: how often it was
+    /// tried again, and when it is due next ([`Model::retry_mesh`]).
+    pub(crate) mesh_retries: BTreeMap<BodyKey, (usize, Option<Instant>)>,
+    /// The daemon went with requests unanswered: the next part list has
+    /// every loaded part ask for what it lacks (#2281).
+    pub(crate) lost_answers: bool,
     /// The user's display quality: the level `meshes` are fetched at,
     /// but in a large view.
     pub base: Quality,
@@ -1282,6 +1293,47 @@ impl Model {
         }
     }
 
+    /// The bodies the loaded part `id` shows whose meshes aren't here.
+    pub fn lacking(&self, id: &str) -> Vec<BodyKey> {
+        let solids = self.parts.get(id).into_iter().flat_map(|p| &p.solids);
+        solids
+            .filter(|s| s.hash.is_some())
+            .map(|s| (id.to_owned(), s.id.clone()))
+            .filter(|k| !self.meshes.contains_key(k))
+            .collect()
+    }
+
+    /// Notes that `key`'s mesh failed at `now`, to be asked for again
+    /// after the next of [`MESH_RETRIES`]; false, and forgotten, once it
+    /// has been tried that often.
+    pub fn retry_mesh(&mut self, key: &BodyKey, now: Instant) -> bool {
+        let tries = self.mesh_retries.get(key).map_or(0, |(n, _)| *n);
+        let Some(after) = MESH_RETRIES.get(tries) else {
+            self.mesh_retries.remove(key);
+            return false;
+        };
+        let due = Some(now + *after);
+        self.mesh_retries.insert(key.clone(), (tries + 1, due));
+        true
+    }
+
+    /// The bodies whose meshes are due to be asked for again at `now`.
+    pub fn take_mesh_retries(&mut self, now: Instant) -> Vec<BodyKey> {
+        let mut out = Vec::new();
+        for (key, (_, due)) in &mut self.mesh_retries {
+            if due.is_some_and(|d| d <= now) {
+                *due = None;
+                out.push(key.clone());
+            }
+        }
+        out
+    }
+
+    /// When the next mesh is due to be asked for again.
+    pub fn mesh_retry_at(&self) -> Option<Instant> {
+        self.mesh_retries.values().filter_map(|(_, due)| *due).min()
+    }
+
     /// The sketches of `part` whose drawings are missing or older than
     /// the part, not already asked for at its revision, with that
     /// revision, now noted as asked for.
@@ -1438,6 +1490,7 @@ impl Model {
         self.parts.remove(id);
         self.listed.remove(id);
         self.meshes.retain(|(p, _), _| p != id);
+        self.mesh_retries.retain(|(p, _), _| p != id);
         self.asked.retain(|(p, _), _| p != id);
         self.sketches.retain(|(p, _), _| p != id);
         self.sketches_asked.retain(|(p, _), _| p != id);
@@ -1793,6 +1846,7 @@ impl Model {
     pub fn clear_meshes(&mut self) -> Vec<BodyKey> {
         self.meshes.clear();
         self.asked.clear();
+        self.mesh_retries.clear();
         self.levels.clear();
         self.levels_asked.clear();
         self.reindexed.clear();
