@@ -28,6 +28,9 @@ pub struct Session {
     /// any is, the session's notifications don't move `following`, since
     /// an echo of an older request would undo a newer click (#812).
     pub(super) following_asked: u32,
+    /// This window's own `xray.set` requests not yet answered: while any
+    /// is, what the session says is older than the last press.
+    pub(super) xray_asked: u32,
     pub settings: Settings,
     /// The last doctor report, once asked for.
     pub doctor: Option<Value>,
@@ -253,6 +256,59 @@ impl Workspace {
         self.send(req, Route::Session(session::Asked::Hidden));
     }
 
+    /// Turns X-ray on or off (`xray.set`): at once here, and held by the
+    /// session, so an agent sees it and can do the same (design 1838).
+    pub fn set_xray(&mut self, on: bool) {
+        self.model.xray = on;
+        self.ask_xray(Some(on), Vec::new(), Vec::new(), false);
+    }
+
+    /// Makes what `reference` names see-through, or with `solid` solid
+    /// again: a solid, an occurrence, everything under a sub-assembly.
+    /// Drawn once the daemon has answered with the parts it came to.
+    pub fn set_see_through(&mut self, reference: &str, solid: bool) {
+        let part = vec![reference.to_owned()];
+        match solid {
+            false => self.ask_xray(None, part, Vec::new(), false),
+            true => self.ask_xray(None, Vec::new(), part, false),
+        }
+    }
+
+    /// Makes solid everything made see-through by hand; X-ray stays.
+    pub fn make_all_solid(&mut self) {
+        self.ask_xray(None, Vec::new(), Vec::new(), true);
+    }
+
+    fn ask_xray(
+        &mut self,
+        on: Option<bool>,
+        see_through: Vec<String>,
+        solid: Vec<String>,
+        all_solid: bool,
+    ) {
+        let req = Request::XraySet {
+            on,
+            see_through,
+            solid,
+            all_solid,
+            participant: Some(self.link.participant.clone()),
+        };
+        self.session.xray_asked += 1;
+        self.send(req, Route::Session(session::Asked::Xray));
+    }
+
+    /// Sees through what the session says this window does. Not while a
+    /// request of its own is on its way: its answer says.
+    pub(super) fn follow_xray(&mut self) {
+        if self.session.xray_asked > 0 {
+            return;
+        }
+        (self.model.xray, self.model.see_through) = self
+            .myself()
+            .map(|m| (m.xray, m.see_through.iter().cloned().collect()))
+            .unwrap_or_default();
+    }
+
     /// Puts the window in `mode`: at once here, and for the daemon, which
     /// refuses a human's writes their mode doesn't allow. Sent on the
     /// request connection, so every request after it is judged in it.
@@ -350,6 +406,8 @@ pub(crate) enum Asked {
     People,
     /// This window's own `visibility.set`.
     Hidden,
+    /// This window's own `xray.set`.
+    Xray,
     Config,
     Doctor,
     /// What the disk cache holds (`cache.stats` or `cache.clear`).
@@ -414,6 +472,23 @@ impl Session {
                         .filter_map(|s| s.as_str().map(str::to_owned))
                         .collect();
                     self.people.generation += 1;
+                }
+                fx.then(Then::FollowFocus);
+            }
+            // The last one's answer is what the window now shows; refused,
+            // it shows what the session has.
+            (Asked::Xray, a) => {
+                self.xray_asked = self.xray_asked.saturating_sub(1);
+                match a {
+                    Ok(a) => {
+                        if let Some(p) = self.people.all.get_mut(me) {
+                            p.xray = a.result["xray"] == true;
+                            p.see_through = serde_json::from_value(a.result["see_through"].clone())
+                                .unwrap_or_default();
+                            self.people.generation += 1;
+                        }
+                    }
+                    Err(e) => fx.fail(e),
                 }
                 fx.then(Then::FollowFocus);
             }

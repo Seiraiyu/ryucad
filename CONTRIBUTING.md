@@ -44,7 +44,7 @@ Read the file, then paste it into a [new bug report](https://github.com/Seiraiyu
 
 ## 2. Take an issue that is ready for an agent
 
-Issues labelled [`agent-ready`](https://github.com/Seiraiyu/ryucad/issues?q=is%3Aissue+is%3Aopen+label%3Aagent-ready) are small, can be tested on a laptop, and need no private files. Each one holds a prompt that says what to change, which files to read, how to prove it works, and when to stop.
+Issues labelled [`agent-ready`](https://github.com/Seiraiyu/ryucad/issues?q=is%3Aissue+is%3Aopen+label%3Aagent-ready) can be tested on a laptop and need no private files, and most are small. Each one has a prompt, in a comment, that says what to change, which files to read, how to prove it works, and when to stop.
 
 These issues aren't held open for outside contributors. Anyone may take one, our own agents included, and it's first come, first served. New ones are added regularly, as we sort through the open issues.
 
@@ -55,7 +55,7 @@ These issues aren't held open for outside contributors. Anyone may take one, our
 
 If your agent gets stuck, say where in the issue. A clear account of what didn't work is useful, and somebody can pick it up from there.
 
-You need [Rust](https://rustup.rs) and Git. The repo picks its own Rust version. The first build of a large crate's tests took about nine minutes on four cores of an old server; after that, a change takes much less. [AGENTS.md](AGENTS.md) tells your agent what to run and what to leave alone.
+You need [Rust](https://rustup.rs) and Git. The repo picks its own Rust version. The first build can take 20 minutes with little output; run it in the background; a timeout is not a failure. Clippy, the lint check, is a second long wait the first time, because it checks every dependency afresh. After that, a change takes much less. Allow about 7 GB of disk for one crate. [AGENTS.md](AGENTS.md) tells your agent what to run and what to leave alone.
 
 ## 3. Something bigger
 

@@ -4,6 +4,7 @@
 
 use crate::core::compare::FaceMark;
 use crate::core::cube::{Cube, Hit as CubeHit};
+use crate::core::glass::Glass;
 use crate::core::model::BodyKey;
 use crate::core::nav::{Buttons, Gesture, Modifiers, Nav, Projector};
 use crate::core::pick::{Hit, Picker, Place};
@@ -108,6 +109,8 @@ pub struct View {
     /// What the selections, highlights and lit lists paint, as last
     /// worked out ([`View::ask`]).
     asked: Option<Asked>,
+    /// What is drawn see-through, as last worked out ([`View::glass`]).
+    glass: Option<GlassFor>,
     /// How many times the painted instances' bodies were found.
     paint_finds: u64,
     texture: Option<egui::TextureId>,
@@ -491,6 +494,7 @@ impl View {
             reference: None,
             scene: None,
             asked: None,
+            glass: None,
             paint_finds: 0,
             texture: None,
             framed: false,
@@ -656,6 +660,7 @@ impl View {
     /// when either changes or sketches are shown or hidden; meshes at the
     /// display quality that came since are taken in place.
     pub fn picker(&mut self, ws: &Workspace) -> &Picker {
+        let glass = self.glass(ws);
         let wanted = (ws.model.generation, self.sketches, self.datums);
         if let Some(p) = &mut self.picker
             && self.picked_at == wanted
@@ -680,7 +685,9 @@ impl View {
             // The old picker is gone: trees of meshes nothing holds go.
             self.trees.prune();
         }
-        self.picker.as_ref().expect("just made")
+        let picker = self.picker.as_mut().expect("just made");
+        picker.set_glass(&glass);
+        picker
     }
 
     /// How many times the painted instances' bodies were found, and how
@@ -689,6 +696,11 @@ impl View {
     pub fn paint_counts(&self) -> (u64, u64) {
         let uploads = self.scene.as_ref().map_or(0, Scene::paint_uploads);
         (self.paint_finds, uploads)
+    }
+
+    /// How many bodies the scene uploaded so far ([`Scene::uploads`]).
+    pub fn uploads(&self) -> u64 {
+        self.scene.as_ref().map_or(0, Scene::uploads)
     }
 
     /// The box around the model, if it has any meshes.
@@ -1052,6 +1064,15 @@ impl View {
         {
             wanted.extend(me.selection.iter().map(|e| (e.clone(), style::SELECTED)));
         }
+        let glass = self.glass(ws);
+        // Here alone, once a frame: picking asks for the glass many times.
+        if let Some(kept) = &self.glass {
+            debug_assert_eq!(
+                *glass,
+                Glass::of(&ws.model, &kept.chosen),
+                "what is see-through changed with no new `Model::generation`"
+            );
+        }
         // What a tile lights up goes over those (`Model::lit`).
         self.ask(ws, wanted);
         // The pre-highlight, over all of them: the entity under the
@@ -1217,20 +1238,29 @@ impl View {
             let c = style::CHOSEN;
             lines.extend(m.lines.iter().map(|(ps, _)| (Place::Edge(ps.clone()), c)));
         }
+        // The face under the pointer stays glass where its body is.
+        let under = |k: &BodyKey| {
+            let mut c = linear(style::HOVER);
+            if glass.is(k) {
+                c[3] = ryucad::render::XRAY_HOVER;
+            }
+            c
+        };
         if let Some(k) = hover_body {
-            let c = linear(style::HOVER);
-            faces.extend((0..picker.faces(&k)).map(|i| (k.clone(), i, c)));
+            faces.extend((0..picker.faces(&k)).map(|i| (k.clone(), i, under(&k))));
         }
-        let c = linear(style::HOVER);
         let mut over = Vec::new();
         if let Some(e) = hovered {
             match picker.place(&e) {
-                Some(Place::Face(k, i)) => over.push((k, i, c)),
+                Some(Place::Face(k, i)) => {
+                    let c = under(&k);
+                    over.push((k, i, c));
+                }
                 // Every contour of a text, else the one place.
                 Some(_) => over_lines.extend(picker.places(&e)),
                 None => {
                     for k in ws.model.occurrence_bodies(&e) {
-                        over.extend((0..picker.faces(&k)).map(|i| (k.clone(), i, c)));
+                        over.extend((0..picker.faces(&k)).map(|i| (k.clone(), i, under(&k))));
                     }
                 }
             }
@@ -1252,6 +1282,7 @@ impl View {
         Painted {
             faces,
             bodies: Arc::clone(&asked.bodies),
+            glass,
             lines,
             over: frame_lines,
         }
@@ -1316,6 +1347,36 @@ impl View {
             None => {}
         }
         self.asked = Some(asked);
+    }
+
+    /// What is drawn see-through: worked out again only when the model,
+    /// what was made see-through or, in X-ray, what is selected or
+    /// highlighted changes. This window's own selection counts, and
+    /// anyone's highlights; the pointer and `Model::lit` don't.
+    pub fn glass(&mut self, ws: &Workspace) -> Arc<Glass> {
+        let m = &ws.model;
+        // Compared in place: picking asks many times a frame.
+        let chosen = || {
+            let mine = ws.myself().into_iter().flat_map(|me| &me.selection);
+            let all = ws.session.people.all.values().flat_map(|p| &p.highlights);
+            (mine.chain(all.flat_map(|h| &h.entities))).filter(|_| m.xray)
+        };
+        let kept = self.glass.take().filter(|g| {
+            g.generation == m.generation
+                && g.glass.all == m.xray
+                && g.chosen.iter().eq(chosen())
+                && g.see_through == m.see_through
+        });
+        let kept = kept.unwrap_or_else(|| {
+            let chosen: Vec<String> = chosen().cloned().collect();
+            GlassFor {
+                generation: m.generation,
+                see_through: m.see_through.clone(),
+                glass: Arc::new(Glass::of(m, &chosen)),
+                chosen,
+            }
+        });
+        Arc::clone(&self.glass.insert(kept).glass)
     }
 
     /// What a shell, offset, mirror or split chosen in the tree adds to
@@ -2427,6 +2488,9 @@ impl View {
         if tabs.contains(&"view.compare_swap") {
             ws.swap_compare();
         }
+        if tabs.contains(&"view.xray") {
+            ws.set_xray(!ws.model.xray);
+        }
         self.hovered = response.hovered();
         if response.hovered() && !ui.ctx().text_edit_focused() {
             let all = tabs.contains(&"view.show_all");
@@ -2896,6 +2960,8 @@ impl View {
                     let hole = crate::core::threads::hole(&ws.model, &h.entity).is_some();
                     let key = (h.part.clone(), h.feature.clone());
                     let opens = ws.model.opens(&key);
+                    let part = ws.model.leaf(&key);
+                    let through = ws.model.all_see_through(&part);
                     crate::ui::commands::context_menu_where(
                         ui,
                         &self.commands,
@@ -2903,7 +2969,9 @@ impl View {
                         Some(&h.entity),
                         None,
                         |id| {
-                            crate::core::command::on_hole(id, hole)
+                            use crate::core::command::{offered_through, on_hole};
+                            on_hole(id, hole)
+                                && offered_through(id, through)
                                 && (id != "view.show_row" || opens.is_some())
                         },
                     )
@@ -2911,7 +2979,8 @@ impl View {
                     // Tab over it hides, not the entity.
                     .map(|(id, entity)| match id {
                         "view.show_row" => (id, opens),
-                        "view.hide_picked" | "view.isolate" => (id, Some(ws.model.leaf(&key))),
+                        "view.hide_picked" | "view.isolate" | "view.see_through"
+                        | "view.make_solid" => (id, Some(part)),
                         _ => (id, entity),
                     })
                 }
@@ -3524,6 +3593,7 @@ impl View {
             let _p = crate::core::clock::enter("uploads");
             scene.set_looks(&ws.model.looks);
             scene.paint_bodies(&painted.bodies);
+            scene.set_glass(&painted.glass);
             scene.sync_drawn(&rs.device, drawn, reference);
             scene.sync_ghosts(&rs.device, ws.painted(), &ws.model.shown());
             let chosen = self.chosen.clone();
@@ -3664,6 +3734,15 @@ impl View {
     }
 }
 
+/// What is drawn see-through, and what it was worked out from.
+struct GlassFor {
+    generation: u64,
+    see_through: std::collections::BTreeSet<String>,
+    /// What is selected or highlighted, in X-ray.
+    chosen: Vec<String>,
+    glass: Arc<Glass>,
+}
+
 /// What was asked to be painted, reference by reference, and what that
 /// is on the model.
 struct Asked {
@@ -3698,6 +3777,8 @@ struct Painted {
     faces: Vec<PaintedFace>,
     /// Bodies painted whole, under `faces`.
     bodies: Arc<PaintedBodies>,
+    /// Which bodies are see-through.
+    glass: Arc<Glass>,
     /// Edges and vertices, drawn in the scene with depth.
     lines: Vec<(Place, Rgb)>,
     /// Lines drawn over the model, hidden or not: a mate's frames.

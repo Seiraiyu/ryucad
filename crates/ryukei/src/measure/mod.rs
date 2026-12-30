@@ -34,7 +34,24 @@ pub use props::{DEFAULT_TOLERANCE, EdgeShape, FaceShape, Properties, properties}
 pub use thin::{THIN_CAP, Thin, ThinKind, ThinOptions, ThinReport, thin, thin_with, thin_with_cap};
 
 use crate::geom::Curve;
-use crate::topo::{EdgeId, FaceId, VertexId};
+use crate::mesh::FaceFault;
+use crate::topo::{Body, EdgeId, FaceId, VertexId};
+use crate::{Error, MeasureError};
+
+/// The refusal of a measure whose mesh was refused: a mesh too large by
+/// its own reason, never "geometry no measure covers" (#2459).
+fn unmeshed(e: Error) -> Error {
+    match e {
+        Error::MeshTooLarge { triangles } => MeasureError::MeshTooLarge { triangles }.into(),
+        e => e,
+    }
+}
+
+/// The refusal of a measure whose mesh left a face out, naming it.
+fn face_unmeshed(body: &Body, f: &FaceFault) -> Error {
+    let face = body.face(f.face).expect("a fault's face is live").name;
+    MeasureError::FaceUnmeshed { face, kind: f.kind }.into()
+}
 
 /// The length of `curve` over `range`: exact for a line or a circle, else
 /// certified, its bound about `rel` times the length or less. `None` for

@@ -12,6 +12,9 @@
 //! bolts leaves the rest of it hidden. A part's datums, paths and helices
 //! that built are leaves too (`<part>/<datum>`), as its solids are. Faces, edges and
 //! vertices can't be hidden on their own.
+//!
+//! What a window draws see-through by hand is kept the same way, from the
+//! same references ([`Doing::SeeThrough`]).
 
 use crate::doc::assembly::Rev;
 use crate::doc::files::PartKind;
@@ -53,9 +56,49 @@ pub fn leaves(session: &mut Session, part: &Id) -> Result<Vec<String>> {
         .collect())
 }
 
+/// What a set of leaves is for, as refusals say it.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Doing {
+    #[default]
+    Hide,
+    SeeThrough,
+}
+
+impl Doing {
+    /// The refusal of a face, edge or vertex.
+    fn whole(self, reference: &str) -> Error {
+        let instead = match self {
+            Doing::Hide => "hide occurrences or solids",
+            Doing::SeeThrough => "make occurrences or solids see-through",
+        };
+        Error::new(
+            Code::InvalidParam,
+            format!("{reference} is a face, edge or vertex; {instead}"),
+        )
+        .with("entity", reference)
+    }
+
+    /// The refusal of a reference that reaches nothing.
+    fn nothing(self, reference: &str) -> Error {
+        let can = match self {
+            Doing::Hide => "be hidden",
+            Doing::SeeThrough => "be made see-through",
+        };
+        Error::new(
+            Code::NotFound,
+            format!("{reference} reaches nothing that can {can}"),
+        )
+        .with("entity", reference)
+    }
+}
+
 /// What `reference` reaches at the leaves; `not_found` if nothing, and
 /// `invalid_param` for a face, edge or vertex.
 pub fn reach(session: &mut Session, reference: &str) -> Result<Vec<String>> {
+    reach_for(session, reference, Doing::Hide)
+}
+
+fn reach_for(session: &mut Session, reference: &str, doing: Doing) -> Result<Vec<String>> {
     let (part, rest) = match reference.split_once('/') {
         Some((p, r)) => (Id::parse(p, "part")?, Some(r)),
         None => (Id::parse(reference, "part")?, None),
@@ -68,20 +111,12 @@ pub fn reach(session: &mut Session, reference: &str) -> Result<Vec<String>> {
     let prefix = if assembly {
         let r = EntityRef::parse(reference)?.in_assembly();
         if !r.is_occurrence() {
-            return Err(Error::new(
-                Code::InvalidParam,
-                format!("{reference} is a face, edge or vertex; hide occurrences or solids"),
-            )
-            .with("entity", reference));
+            return Err(doing.whole(reference));
         }
         format!("{part}/{}", crate::assembly::path_text(&r.path))
     } else {
         if rest.contains('/') {
-            return Err(Error::new(
-                Code::InvalidParam,
-                format!("{reference} is a face, edge or vertex; hide occurrences or solids"),
-            )
-            .with("entity", reference));
+            return Err(doing.whole(reference));
         }
         format!("{part}/{rest}")
     };
@@ -90,20 +125,24 @@ pub fn reach(session: &mut Session, reference: &str) -> Result<Vec<String>> {
         .filter(|l| *l == prefix || l.starts_with(&format!("{prefix}/")))
         .collect();
     if reached.is_empty() {
-        return Err(Error::new(
-            Code::NotFound,
-            format!("{reference} reaches nothing that can be hidden"),
-        )
-        .with("entity", reference));
+        return Err(doing.nothing(reference));
     }
     Ok(reached)
 }
 
 /// What every reference reaches, together.
 pub fn reach_all(session: &mut Session, references: &[String]) -> Result<BTreeSet<String>> {
+    reach_all_for(session, references, Doing::Hide)
+}
+
+fn reach_all_for(
+    session: &mut Session,
+    references: &[String],
+    doing: Doing,
+) -> Result<BTreeSet<String>> {
     let mut out = BTreeSet::new();
     for r in references {
-        out.extend(reach(session, r)?);
+        out.extend(reach_for(session, r, doing)?);
     }
     Ok(out)
 }
@@ -117,6 +156,8 @@ pub struct Change {
     pub isolate: Vec<String>,
     pub show: Vec<String>,
     pub hide: Vec<String>,
+    /// What the set is for.
+    pub doing: Doing,
 }
 
 /// `hidden` after `change`. Nothing changes unless every reference
@@ -126,9 +167,9 @@ pub fn apply(
     hidden: &BTreeSet<String>,
     change: &Change,
 ) -> Result<BTreeSet<String>> {
-    let isolated = reach_all(session, &change.isolate)?;
-    let shown = reach_all(session, &change.show)?;
-    let hide = reach_all(session, &change.hide)?;
+    let isolated = reach_all_for(session, &change.isolate, change.doing)?;
+    let shown = reach_all_for(session, &change.show, change.doing)?;
+    let hide = reach_all_for(session, &change.hide, change.doing)?;
     let mut out = if change.all {
         BTreeSet::new()
     } else {
@@ -263,6 +304,7 @@ mod tests {
             isolate: isolate.iter().map(|x| x.to_string()).collect(),
             show: show.iter().map(|x| x.to_string()).collect(),
             hide: hide.iter().map(|x| x.to_string()).collect(),
+            ..Change::default()
         };
         let h = apply(
             &mut s,
@@ -338,6 +380,102 @@ mod tests {
         assert_eq!(e.code, Code::NotFound);
         let e = call(&mut s, "visibility.set", json!({"hide": ["frame/p1"]})).unwrap_err();
         assert_eq!(e.code, Code::NoLiveSession);
+    }
+
+    /// Design 1838: X-ray and see-through parts are a window's, kept as
+    /// its hidden set is, and references mean what they mean to Hide.
+    #[test]
+    fn a_window_is_see_through_where_it_is_told() {
+        use crate::live::{Kind, Live};
+        use crate::testing::call_live;
+        let (_dir, mut s) = project();
+        let mut live = Live::new();
+        let xray = |s: &mut Session, live: &mut Live, v: serde_json::Value| {
+            call_live(s, live, None, "xray.set", v)
+        };
+        // With no human, the caller's own window; asked nothing, it says
+        // what is so.
+        let v = xray(&mut s, &mut live, json!({})).unwrap();
+        assert_eq!((&v["xray"], &v["see_through"]), (&json!(false), &json!([])));
+        let agent = v["participant"].as_str().unwrap().to_owned();
+        let human = live.hello(Kind::Human, Some("ann"), None).unwrap();
+        let v = xray(&mut s, &mut live, json!({"on": true})).unwrap();
+        assert_eq!(v["participant"], json!(human));
+        assert_eq!(v["xray"], json!(true));
+        // A subassembly reaches all under it, and leaves X-ray as it was.
+        let v = xray(&mut s, &mut live, json!({"see_through": ["frame/p1"]})).unwrap();
+        assert_eq!(v["see_through"], json!(["frame/p1/left", "frame/p1/right"]));
+        assert_eq!(v["xray"], json!(true));
+        let v = xray(&mut s, &mut live, json!({"solid": ["frame/p1/left"]})).unwrap();
+        assert_eq!(v["see_through"], json!(["frame/p1/right"]));
+        let told = live.get(&human).unwrap().to_json();
+        assert_eq!(told["xray"], json!(true));
+        assert_eq!(told["see_through"], json!(["frame/p1/right"]));
+        assert_eq!(told["hidden"], json!([]));
+        // Nothing changes unless every reference reaches something.
+        for (bad, code) in [
+            ("frame/nothing", Code::NotFound),
+            ("plate/boss/0123456789abcdef", Code::InvalidParam),
+        ] {
+            let e = xray(
+                &mut s,
+                &mut live,
+                json!({"on": false, "all_solid": true, "see_through": ["frame/p2", bad]}),
+            )
+            .unwrap_err();
+            assert_eq!(e.code, code, "{e:?}");
+            assert!(!e.message.contains("hid"), "{e:?}");
+            assert_eq!(live.get(&human).unwrap().to_json(), told);
+        }
+        // The agent's own window, when it is named; another's stays.
+        let v = xray(
+            &mut s,
+            &mut live,
+            json!({"see_through": ["frame/base"], "participant": agent}),
+        )
+        .unwrap();
+        assert_eq!(v["see_through"], json!(["frame/base"]));
+        assert_eq!(live.get(&human).unwrap().to_json(), told);
+        // Everything solid, then what is named: X-ray is its own switch.
+        let v = xray(
+            &mut s,
+            &mut live,
+            json!({"all_solid": true, "see_through": ["frame/base"]}),
+        )
+        .unwrap();
+        assert_eq!(v["see_through"], json!(["frame/base"]));
+        assert_eq!(v["xray"], json!(true));
+        let e = call(&mut s, "xray.set", json!({"on": true})).unwrap_err();
+        assert_eq!(e.code, Code::NoLiveSession);
+    }
+
+    /// A see-through part that is deleted stays in the set and does
+    /// nothing: others still change, and it goes with everything solid.
+    #[test]
+    fn a_deleted_part_stays_see_through_and_does_nothing() {
+        use crate::live::Live;
+        use crate::testing::call_live;
+        let (_dir, mut s) = project();
+        let mut live = Live::new();
+        let mut ask = |s: &mut Session, method: &str, v: serde_json::Value| {
+            call_live(s, &mut live, None, method, v).unwrap()
+        };
+        ask(&mut s, "xray.set", json!({"see_through": ["frame/base"]}));
+        ask(
+            &mut s,
+            "feature.delete",
+            json!({"part": "frame", "id": "base"}),
+        );
+        let v = ask(
+            &mut s,
+            "xray.set",
+            json!({"see_through": ["frame/p2/left"]}),
+        );
+        assert_eq!(v["see_through"], json!(["frame/base", "frame/p2/left"]));
+        let v = ask(&mut s, "xray.set", json!({"solid": ["frame/p2"]}));
+        assert_eq!(v["see_through"], json!(["frame/base"]));
+        let v = ask(&mut s, "xray.set", json!({"all_solid": true}));
+        assert_eq!(v["see_through"], json!([]));
     }
 
     #[test]
