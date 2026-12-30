@@ -422,10 +422,8 @@ mod tests {
     /// A fake ryucad: a shell script in a folder of its own.
     #[cfg(unix)]
     fn fake(dir: &Path, body: &str) -> PathBuf {
-        use std::os::unix::fs::PermissionsExt;
         let p = dir.join("ryucad");
-        std::fs::write(&p, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ryu_doc::testing::write_program(&p, &format!("#!/bin/sh\n{body}\n"));
         p
     }
 
@@ -477,20 +475,17 @@ mod tests {
     #[cfg(unix)]
     #[test]
     fn open_in_ryucad_makes_the_project_once_and_imports_again_after() {
-        use std::os::unix::fs::PermissionsExt;
         let dir = tempfile::tempdir().unwrap();
         let log = dir.path().join("argv.log");
         let script = |name: &str, answer: &str| {
             let p = dir.path().join(name);
-            std::fs::write(
+            ryu_doc::testing::write_program(
                 &p,
-                format!(
+                &format!(
                     "#!/bin/sh\necho \"{name} $*\" >> {}\necho '{{\"ok\":true,\"result\":{answer}}}'\n",
                     log.display()
                 ),
-            )
-            .unwrap();
-            std::fs::set_permissions(&p, std::fs::Permissions::from_mode(0o755)).unwrap();
+            );
             p
         };
         let ryueda = script("ryueda", r#"{"file_name":"main.pcba.json"}"#);
@@ -533,12 +528,10 @@ mod tests {
         );
         // A refusal is ryueda's own error.
         let bad = dir.path().join("bad");
-        std::fs::write(
+        ryu_doc::testing::write_program(
             &bad,
             "#!/bin/sh\necho '{\"ok\":false,\"error\":{\"code\":\"not_found\",\"message\":\"no board x\"}}'\nexit 1\n",
-        )
-        .unwrap();
-        std::fs::set_permissions(&bad, std::fs::Permissions::from_mode(0o755)).unwrap();
+        );
         let e = open_in_ryucad(&bad, &ryucad, project, "x", &out).unwrap_err();
         assert_eq!(e.code, Code::NotFound);
     }
