@@ -101,6 +101,44 @@ fn rotated(i: &[[f64; 3]; 3], r: &[[f64; 3]; 3]) -> [[f64; 3]; 3] {
     out
 }
 
+/// Weighs each of `wanted` (its key, itself, its density) `cache` doesn't
+/// hold, each body once. One that can't be weighed fails the whole answer,
+/// named, but costs none of the others their answers (#2458): they are
+/// kept, so asking again weighs only what was refused.
+fn weigh(cache: &mut Cache, wanted: &[(String, &Located, f64)], opts: &MassOptions) -> Result<()> {
+    use rayon::prelude::*;
+    let mut missing: Vec<&(String, &Located, f64)> = wanted
+        .iter()
+        .filter(|(k, _, _)| !cache.found.contains_key(k))
+        .collect();
+    missing.sort_by(|a, b| a.0.cmp(&b.0));
+    missing.dedup_by(|a, b| a.0 == b.0);
+    let made: Vec<(&String, Result<MassProperties>)> = missing
+        .par_iter()
+        .map(|(k, l, d)| {
+            let solid = format!("{}/{}", l.part, l.solid);
+            // A reference is weighed from its mesh, when it closes.
+            let m = if l.built.reference {
+                reference::weigh(&l.built, *d, &solid)
+            } else {
+                kernel::mass(&l.built.body, *d, opts).map_err(|e| failed(e, &[&solid]))
+            };
+            (k, m)
+        })
+        .collect();
+    let mut refused = Ok(());
+    for (k, m) in made {
+        match m {
+            Ok(m) => {
+                cache.found.insert(k.clone(), Arc::new(m));
+            }
+            Err(e) if refused.is_ok() => refused = Err(e),
+            Err(_) => {}
+        }
+    }
+    refused
+}
+
 /// `mass` itself: `of` is a part or assembly ID, a solid
 /// (`<part>/<solid>`) or an occurrence (`<asm>/<path>`).
 pub fn run(
@@ -251,35 +289,11 @@ pub fn run(
             (key(&l.built.hash, d, tolerance), l, d)
         })
         .collect();
-    let mut missing: Vec<&(String, &Located, f64)> = wanted
-        .iter()
-        .filter(|(k, _, _)| !s.caches_mut().mass_mut().found.contains_key(k))
-        .collect();
-    missing.sort_by(|a, b| a.0.cmp(&b.0));
-    missing.dedup_by(|a, b| a.0 == b.0);
     let opts = MassOptions {
         tolerance,
         ..MassOptions::default()
     };
-    let refs = [of];
-    let made: Vec<(String, Result<MassProperties>)> = {
-        use rayon::prelude::*;
-        missing
-            .par_iter()
-            .map(|(k, l, d)| {
-                // A reference is weighed from its mesh, when it closes.
-                let m = if l.built.reference {
-                    reference::weigh(&l.built, *d, &format!("{}/{}", l.part, l.solid))
-                } else {
-                    kernel::mass(&l.built.body, *d, &opts).map_err(|e| failed(e, &refs))
-                };
-                (k.clone(), m)
-            })
-            .collect()
-    };
-    for (k, r) in made {
-        s.caches_mut().mass_mut().found.insert(k, Arc::new(r?));
-    }
+    weigh(s.caches_mut().mass_mut(), &wanted, &opts).map_err(|e| e.with("of", of))?;
     let references: std::collections::BTreeSet<&Id> = located
         .iter()
         .filter(|l| l.built.reference)
@@ -518,6 +532,35 @@ mod tests {
             });
             assert_eq!(out.len(), skipped, "{out:?}");
         }
+    }
+
+    /// #2458: a body that can't be weighed is named, and the ones after it
+    /// are kept.
+    #[test]
+    fn a_body_that_cant_be_weighed_is_named_and_the_others_are_kept() {
+        let (_dir, mut s) = project();
+        let sketch = json!({"part": "plate", "type": "sketch", "id": "s", "plane": "xy"});
+        call(&mut s, "feature.add", sketch).unwrap();
+        let ops = crate::sketch::tests::rectangle_ops();
+        let edit = json!({"part": "plate", "sketch": "s", "ops": ops});
+        call(&mut s, "sketch.edit", edit).unwrap();
+        let sheet = json!({"part": "plate", "type": "planar", "id": "w", "sketch": "s"});
+        call(&mut s, "feature.add", sheet).unwrap();
+        let (sheet, slab) = (
+            crate::measure::locate(&mut s, "plate/w").unwrap(),
+            crate::measure::locate(&mut s, "plate/slab").unwrap(),
+        );
+        // The kernel weighs no sheet, and `run` never asks it to.
+        let wanted = [
+            ("a".to_owned(), &sheet[0], 1.0),
+            ("b".to_owned(), &slab[0], 1.0),
+        ];
+        let mut cache = super::Cache::default();
+        let e = super::weigh(&mut cache, &wanted, &Default::default()).unwrap_err();
+        assert_eq!(e.code, Code::MeasureFailed);
+        assert_eq!(e.details["entities"], json!(["plate/w"]), "{e:?}");
+        assert!(cache.found.contains_key("b"), "the slab's is kept");
+        assert_eq!(cache.len(), 1);
     }
 
     /// #1950: a part with a failing feature is weighed as the last shape
