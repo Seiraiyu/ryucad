@@ -410,7 +410,7 @@ mod tests {
             raw[0].message
         );
         assert_eq!(raw[0].details[0].1.as_array().unwrap().len(), 12);
-        i.bom.truncate(0);
+        i.bom.clear();
         assert!(found(&asm("assembly", "bom"), &i).is_empty());
     }
 
