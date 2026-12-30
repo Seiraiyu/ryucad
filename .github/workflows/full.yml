@@ -158,6 +158,8 @@ jobs:
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test booleans
       - if: matrix.part != 2
+        run: cargo test -p ryukei --release --test lost_cuts
+      - if: matrix.part != 2
         run: cargo test -p ryukei --release --test general_booleans
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test general_boolean_props
@@ -465,7 +467,7 @@ jobs:
       - if: ${{ !cancelled() }}
         run: cargo test -p ryu-route --release --no-fail-fast --test shove_props --test pair_props --test search_props
       - if: ${{ !cancelled() }}
-        run: cargo test -p ryucad --release --no-fail-fast --lib --test shared_meshes --test direct_edits --test patterns --test rebuild --test import_keys
+        run: cargo test -p ryucad --release --no-fail-fast --lib --test shared_meshes --test direct_edits --test patterns --test rebuild --test import_keys --test cone_cuts
       # Design 533's and 603's bars, ten times looser without RYUCAD_BARS;
       # one test at a time, as each times one operation.
       - if: ${{ !cancelled() }}

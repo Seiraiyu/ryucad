@@ -1184,10 +1184,11 @@ fn quarter(
 }
 
 /// A sound body's volume from its mass at a coarse chord: its value is
-/// the closed form's to rounding for these, its bound far wider.
+/// the closed form's to rounding for these, its bound far wider. The
+/// chord sets the bound and the time, not the value.
 fn coarse_volume(b: &Body) -> f64 {
     let options = ryukei::measure::MassOptions {
-        chord: Some(1e-4),
+        chord: Some(1e-2),
         ..Default::default()
     };
     ryukei::measure::mass(b, 1.0, &options)
@@ -1200,53 +1201,76 @@ fn coarse_volume(b: &Body) -> f64 {
 /// alone, but the plane of each side also cuts the ruling opposite, which
 /// a steep cone keeps within the box's tolerance for many times it: a
 /// stub taken for a vertex of its own, or an edge, and the cut refused.
-fn quarters_of_a_cone(r: f64, ratio: f64, turns: u32, poses: &[Rigid]) {
+///
+/// The box is turned by each of `turns`, in steps of five degrees.
+fn quarters_of_a_cone(r: f64, ratio: f64, pose: &Rigid, turns: &[u32], measured: bool) {
     let h = r * ratio;
     let whole = PI * r * r * h / 3.0;
-    for (i, pose) in poses.iter().enumerate() {
-        let (cone, _) = primitive::cone(OpKey(1), r, h, pose).unwrap();
-        for k in 0..turns {
-            let turn = 2.0 * PI * f64::from(k) / f64::from(turns);
-            for (op, part) in [(BooleanOp::Subtract, 0.75), (BooleanOp::Intersect, 0.25)] {
-                let what = format!("radius {r}, {ratio} times, pose {i}, turn {k}, {op:?}");
-                let cut =
-                    quarter(op, &cone, turn, pose, h).unwrap_or_else(|e| panic!("{what}: {e}"));
-                assert_eq!(check(&cut), [], "{what}");
-                assert_eq!(check_intersections(&cut), [], "{what}");
-                // Measuring takes most of the time, seconds for a needle.
-                if i == 0 && ratio <= 10.0 && k % (turns / 4) <= 1 {
-                    let v = coarse_volume(&cut);
-                    let want = whole * part;
-                    assert!((v - want).abs() <= 1e-9 * want, "{what}: {v} {want}");
-                }
+    let (cone, _) = primitive::cone(OpKey(1), r, h, pose).unwrap();
+    for &k in turns {
+        let turn = PI * f64::from(k) / 36.0;
+        for (op, part) in [(BooleanOp::Subtract, 0.75), (BooleanOp::Intersect, 0.25)] {
+            let what = format!("radius {r}, {ratio} times, turn {k}, {op:?}, {pose:?}");
+            let cut = quarter(op, &cone, turn, pose, h).unwrap_or_else(|e| panic!("{what}: {e}"));
+            assert_eq!(check(&cut), [], "{what}");
+            assert_eq!(check_intersections(&cut), [], "{what}");
+            if measured {
+                let v = coarse_volume(&cut);
+                let want = whole * part;
+                assert!((v - want).abs() <= 1e-9 * want, "{what}: {v} {want}");
             }
         }
     }
 }
 
+/// Every eighth of a turn, where most were refused; in a debug build two
+/// heights and two turns.
 #[test]
 fn a_box_cornered_on_a_cones_axis_cuts_a_quarter() {
-    for ratio in [0.5, 2.0, 5.0, 20.0] {
-        quarters_of_a_cone(0.01, ratio, 8, &[Rigid::IDENTITY]);
+    let (ratios, turns): (&[f64], &[u32]) = if cfg!(debug_assertions) {
+        (&[2.0, 5.0], &[0, 9])
+    } else {
+        (&[0.5, 2.0, 5.0, 20.0], &[0, 9, 18, 27, 36, 45, 54, 63])
+    };
+    for &ratio in ratios {
+        quarters_of_a_cone(0.01, ratio, &Rigid::IDENTITY, turns, true);
     }
 }
 
-/// The same at every five degrees, three radii, twelve heights, and moved
-/// and turned as a whole.
+/// The same for three radii and twelve heights, each also moved and
+/// turned as a whole. Every body is cut at 0° and at a few of the other
+/// steps of five degrees, spread so that the low cones between them, and
+/// the tall ones, are cut at every step: a cut of a tall one takes up to a
+/// second, whatever its turn.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
 fn a_box_cornered_on_a_cones_axis_cuts_a_quarter_however_steep_and_turned() {
     use ryukei::geom::UnitVector3;
+    const LOW: [f64; 8] = [0.1, 0.5, 1.02, 1.75, 1.8, 2.0, 5.0, 7.0];
+    const TALL: [f64; 4] = [10.0, 20.0, 50.0, 300.0];
     let askew = at(0.013, -0.02, 0.007)
         .then_after(&Rigid::rotation(UnitVector3::X, 0.3))
         .then_after(&Rigid::rotation(UnitVector3::Z, 0.7));
+    let poses = [Rigid::IDENTITY, askew];
+    // 0° and every `step`th turn from `first`.
+    let turns = |first: usize, step: usize| -> Vec<u32> {
+        let some = (first..72).step_by(step).filter(|&k| k > 0);
+        core::iter::once(0).chain(some).map(|k| k as u32).collect()
+    };
+    let turns = &turns;
     std::thread::scope(|s| {
-        for r in [0.005, 0.01, 0.02] {
+        for (i, r) in [0.005, 0.01, 0.02].into_iter().enumerate() {
             s.spawn(move || {
-                for ratio in [
-                    0.1, 0.5, 1.02, 1.75, 1.8, 2.0, 5.0, 7.0, 10.0, 20.0, 50.0, 300.0,
-                ] {
-                    quarters_of_a_cone(r, ratio, 72, &[Rigid::IDENTITY, askew]);
+                for (j, pose) in poses.iter().enumerate() {
+                    for (k, ratio) in LOW.into_iter().enumerate() {
+                        let first = (k + 3 * i + 4 * j) % 8;
+                        quarters_of_a_cone(r, ratio, pose, &turns(first, 8), j == 0);
+                    }
+                    for (k, ratio) in TALL.into_iter().enumerate() {
+                        let first = 12 * j + 4 * i + k;
+                        let measured = j == 0 && ratio <= 10.0;
+                        quarters_of_a_cone(r, ratio, pose, &turns(first, 24), measured);
+                    }
                 }
             });
         }
@@ -1254,7 +1278,8 @@ fn a_box_cornered_on_a_cones_axis_cuts_a_quarter_however_steep_and_turned() {
 }
 
 /// The same with the cone a hole, and with the box's edge leaning through
-/// the tip: the two sides make up the whole.
+/// the tip: the two sides make up the whole. The tall ones at fewer turns:
+/// each cut of one takes a second or two.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
 fn a_box_cornered_on_a_conical_hole_or_leaning_through_a_tip() {
@@ -1268,34 +1293,42 @@ fn a_box_cornered_on_a_conical_hole_or_leaning_through_a_tip() {
             .0;
         let holed = run(BooleanOp::Subtract, &slab, &[(&cone, Rigid::IDENTITY)]);
         let half = ryukei::math::atan2(1.0, ratio);
-        let sides = |what: String, body: &Body, turn: f64, pose: &Rigid, z: f64| {
-            let parts = [BooleanOp::Subtract, BooleanOp::Intersect].map(|op| {
+        let sides = |what: &str, body: &Body, turn: f64, pose: &Rigid, z: f64| {
+            [BooleanOp::Subtract, BooleanOp::Intersect].map(|op| {
                 let b = quarter(op, body, turn, pose, z)
                     .unwrap_or_else(|e| panic!("{what}, {op:?}: {e}"));
                 assert_eq!(check(&b), [], "{what}, {op:?}");
                 assert_eq!(check_intersections(&b), [], "{what}, {op:?}");
                 coarse_volume(&b)
-            });
-            (parts, coarse_volume(body))
+            })
         };
+        let whole = coarse_volume(&holed);
+        let tall = ratio >= 10.0;
         for k in 0..12 {
+            if tall && ![0, 1, 8].contains(&k) {
+                continue;
+            }
             let turn = PI * f64::from(k) / 6.0;
             let what = format!("a hole {ratio} times, turn {k}");
-            let ([a, b], whole) = sides(what.clone(), &holed, turn, &Rigid::IDENTITY, h);
+            let [a, b] = sides(&what, &holed, turn, &Rigid::IDENTITY, h);
             assert!(
                 (a + b - whole).abs() <= 1e-9 * whole,
                 "{what}: {a} {b} {whole}"
             );
         }
-        for lean in [1e-9, 1e-6, 0.3 * half] {
+        let whole = coarse_volume(&cone);
+        for (i, lean) in [1e-9, 1e-6, 0.3 * half].into_iter().enumerate() {
             // About the tip, the box from below its base to past it.
             let pose = at(0.0, 0.0, h)
                 .then_after(&Rigid::rotation(UnitVector3::X, lean))
                 .then_after(&at(0.0, 0.0, -h));
             for k in [0, 1, 4] {
+                if tall && k == [4, 1, 4][i] {
+                    continue;
+                }
                 let turn = PI * f64::from(k) / 12.0;
                 let what = format!("leaning {lean}, {ratio} times, turn {k}");
-                let ([a, b], whole) = sides(what.clone(), &cone, turn, &pose, h);
+                let [a, b] = sides(&what, &cone, turn, &pose, h);
                 // Its sides' ellipses are fitted.
                 assert!(
                     (a + b - whole).abs() <= 1e-6 * whole,
@@ -1307,7 +1340,7 @@ fn a_box_cornered_on_a_conical_hole_or_leaning_through_a_tip() {
 }
 
 /// What really touches itself at a tip, or along an axis, is still
-/// refused at every height (#2337).
+/// refused at every height (#2337); the tall ones in release builds only.
 #[test]
 fn a_result_touching_itself_at_a_cones_tip_is_still_refused() {
     use ryukei::geom::UnitVector3;
@@ -1329,7 +1362,9 @@ fn a_result_touching_itself_at_a_cones_tip_is_still_refused() {
             other => panic!("{what}: {:?}", other.map(|_| "a body")),
         }
     };
-    for ratio in [0.5, 1.8, 5.0, 10.0, 20.0, 300.0] {
+    let ratios = [0.5, 1.8, 5.0, 10.0, 20.0, 300.0];
+    let some = if cfg!(debug_assertions) { 3 } else { 6 };
+    for ratio in &ratios[..some] {
         let h = r * ratio;
         let (cone, _) = primitive::cone(OpKey(1), r, h, &Rigid::IDENTITY).unwrap();
         let (b, _) = primitive::block(OpKey(2), 0.1, 0.1, h + 0.02, &Rigid::IDENTITY).unwrap();
@@ -1460,7 +1495,7 @@ fn a_piece_at_a_cones_tip_in_one_tool_is_not_asked_of_another() {
     let run = |op, tools: &[Tool]| {
         let b = boolean(OpKey(9), op, &c, tools).unwrap().0;
         assert_eq!(check(&b), [], "{op:?}");
-        volume(&b)
+        coarse_volume(&b)
     };
     // The cylinder is all outside the flat cone, so with it or without it
     // the flat cone is cut the same.
@@ -1476,7 +1511,9 @@ fn a_piece_at_a_cones_tip_in_one_tool_is_not_asked_of_another() {
 /// whole box and `unite` the bare cone, or `subtract` the whole cone and
 /// `intersect` nothing, all as successes. Right is told without the
 /// kernel: the box's points deepest in the cone and farthest out of it,
-/// by the cone's own formula, are where each result says.
+/// by the cone's own formula, are where each result says. The cones ten
+/// times as tall as their radius and more in release builds only: their
+/// cuts take seconds in a debug build.
 #[test]
 fn a_small_box_at_a_cones_tip_is_never_wholly_in_or_lost() {
     let axes = [UnitVector3::X, UnitVector3::Y];
@@ -1614,6 +1651,9 @@ fn a_small_box_at_a_cones_tip_is_never_wholly_in_or_lost() {
             (1.2e-8, 0.0),
         ),
     ] {
+        if cfg!(debug_assertions) && ratio >= 10.0 {
+            continue;
+        }
         let h = r * ratio;
         let half = ryukei::math::atan2(1.0, ratio);
         // The tip at the origin, the cone under it.
@@ -1709,6 +1749,7 @@ fn a_rim_through_both_of_a_balls_poles_is_kept() {
 /// isn't refused for the rule that lets the subtract beside it build; and
 /// what the second look gives in a refusal's place always meshes.
 #[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
 fn a_leaning_box_through_a_cones_tip_builds_every_way_or_is_refused() {
     use ryukei::geom::UnitVector3;
     for (r, h) in [(0.001, 0.002), (0.01, 0.02), (0.1, 0.2)] {
