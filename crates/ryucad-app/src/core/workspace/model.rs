@@ -437,6 +437,16 @@ impl Workspace {
         }
     }
 
+    /// Fetches what the loaded part `id` is drawn with and lacks: what a
+    /// lost daemon never answered (#2281).
+    pub(super) fn fetch_lacking(&mut self, id: &str) {
+        let lacking = self.model.lacking(id);
+        if !lacking.is_empty() {
+            self.fetch(lacking);
+        }
+        self.fetch_sketches(id);
+    }
+
     /// Each of a failed batch's bodies asked for again in a request of
     /// its own, at the display quality.
     pub(super) fn fetch_alone(&mut self, asked: Vec<(BodyKey, String)>) {
@@ -728,13 +738,20 @@ impl Model {
                         }
                         // One loaded at the listed revision is current
                         // (#849: a burst's part lists asked every part).
-                        None if self.parts.get(id).is_some_and(|p| p.revision == l.revision) => {}
+                        None if self.parts.get(id).is_some_and(|p| p.revision == l.revision) => {
+                            // What it lacks went unanswered with the last
+                            // daemon: nothing else asks for it (#2281).
+                            if self.lost_answers {
+                                fx.then(Then::FetchLacking(id.clone()));
+                            }
+                        }
                         None if whole || shown.contains(id) || self.parts.contains_key(id) => {
                             fx.then(Then::AskPart(id.clone()));
                         }
                         None => {}
                     }
                 }
+                self.lost_answers = false;
                 self.listed = listed;
                 self.generation += 1;
             }
@@ -1000,16 +1017,54 @@ impl Model {
         };
         match decoded {
             Ok(Some(Ok(bodies))) => {
+                for (key, _) in &asked {
+                    self.mesh_retries.remove(key);
+                }
+                // A body that couldn't be meshed draws nothing: said
+                // once an answer, however many there are.
+                let mut unmeshed: Vec<Error> = Vec::new();
                 for b in bodies {
-                    self.take_mesh(&part, b);
+                    let failed = b.mesh.as_ref().err().map(|e| {
+                        serde_json::from_value(e.clone())
+                            .unwrap_or_else(|_| Error::new(Code::MeshFailed, "a body has no mesh"))
+                    });
+                    // One the session couldn't give at all has no hash.
+                    let unmade = b.hash.is_empty();
+                    if self.take_mesh(&part, b) || unmade {
+                        unmeshed.extend(failed);
+                    }
+                }
+                let more = unmeshed.len().saturating_sub(1);
+                if let Some(mut e) = unmeshed.into_iter().next() {
+                    if more > 0 {
+                        e.message += &format!(" (and {more} more in {part})");
+                    }
+                    fx.fail(e);
                 }
             }
             // A batch that failed is asked again a body at a time: one
             // body the daemon refuses fails alone (#1661).
             Err(_) if asked.len() > 1 => fx.then(Then::FetchAlone(asked)),
-            Ok(Some(Err(e))) | Err(e) => fx.fail(e),
-            Ok(None) => {
-                fx.fail(Error::new(Code::Daemon, "a mesh came without its bytes"));
+            other => {
+                let e = match other {
+                    Ok(Some(Err(e))) | Err(e) => e,
+                    _ => Error::new(Code::Daemon, "a mesh came without its bytes"),
+                };
+                // Nothing else asks for it again: a failure that may pass
+                // is tried again after a while, a few times, then said.
+                let passing = matches!(e.code, Code::Daemon | Code::Io | Code::Internal);
+                let now = Instant::now();
+                let mut said = !passing;
+                for (key, _) in &asked {
+                    if !passing {
+                        self.mesh_retries.remove(key);
+                    } else if !self.retry_mesh(key, now) {
+                        said = true;
+                    }
+                }
+                if said {
+                    fx.fail(e);
+                }
             }
         }
     }
@@ -1038,8 +1093,12 @@ impl Model {
 impl Model {
     /// What was asked for may never be answered: ask again.
     pub(super) fn on_lost(&mut self) {
+        self.lost_answers = true;
         self.asked.clear();
+        self.mesh_retries.clear();
+        self.levels_asked.clear();
         self.sketches_asked.clear();
+        self.paths_asked.clear();
         self.holes_asked.clear();
         self.holes_again.clear();
     }
