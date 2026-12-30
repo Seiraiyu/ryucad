@@ -16,6 +16,7 @@ use ryukei::name::Derive;
 use ryukei::name::{FaceRole, Name, OpKey, Role};
 use ryukei::primitive;
 use ryukei::topo::Body;
+use ryukei::{Error, MeasureError};
 use ryukei_testkit::Lcg;
 use std::f64::consts::PI;
 
@@ -434,4 +435,22 @@ fn a_cones_cut_near_a_parabola_is_weighed() {
             "{off:e}: {u:?} {i:?}"
         );
     }
+}
+
+/// #2459: a measure whose mesh would be too large says so, and by how
+/// much, rather than that its geometry isn't covered.
+#[test]
+fn a_mesh_too_large_to_measure_by_is_said() {
+    let (torus, _) = primitive::torus(OpKey(1), 2.0, 0.5, &Rigid::IDENTITY).unwrap();
+    let opts = MassOptions {
+        chord: Some(1e-7),
+        ..MassOptions::default()
+    };
+    let e = mass(&torus, 1.0, &opts).unwrap_err();
+    let Error::InvalidMeasure(MeasureError::MeshTooLarge { triangles }) = e else {
+        panic!("{e:?}");
+    };
+    assert!(triangles > 50_000_000, "{triangles}");
+    let said = e.to_string();
+    assert!(said.contains(&format!("{triangles} triangles")), "{said}");
 }

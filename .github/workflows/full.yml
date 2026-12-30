@@ -361,6 +361,10 @@ jobs:
         run: cargo test -p ryucad --release --test reference_bar -- --nocapture
       - if: matrix.part == 2
         run: cargo test -p ryucad --release --test step
+      # Every round wall of the committed NIST parts judged, said not to
+      # be, or passed over by a named rule (ryumfg 1.A).
+      - if: matrix.part == 2
+        run: cargo test -p ryucad --release --test mfg_walls -- --nocapture
       # Sweeps along paths: the spring, the twisted square and the thread
       # take minutes in a debug build (plan 14.A).
       - if: matrix.part == 2
@@ -423,8 +427,9 @@ jobs:
         run: cargo test -p ryueda --release --test cli the_rp2040s_stackup_solves_its_pairs
       # Plan 24.A: route's search across the RP2040's board, and over a
       # plane --search-layers names (release only, as the board's replay is).
+      # Plan 27.D: 85 connections routed one by one, their bends and length.
       - if: matrix.part == 2
-        run: cargo test -p ryueda --release --test cli -- board_route_searches_across_the_board board_route_search_layers_lets_search_use_a_plane
+        run: cargo test -p ryueda --release --test cli -- board_route_searches_across_the_board board_route_search_layers_lets_search_use_a_plane the_rp2040s_connections_route_without_weaving
       # Plan 24.B: round 2's seven nets as one band of lanes, and two nets
       # laid with their entries and exits across the board.
       - if: matrix.part == 2
@@ -468,7 +473,15 @@ jobs:
       # and settled by their first repairs, and the buck's board (plan 14.C).
       - if: matrix.part == 2
         run: cargo test -p ryueda --release --test schematic_corpus -- corpus_branches corpus_board_branches
+      # Its orbit test (#2466) drives the real window, so it needs an
+      # adapter: lavapipe on Linux, WARP on Windows. Without one it fails
+      # rather than passing unrun; macOS runners may have none.
+      - if: matrix.part == 2 && runner.os == 'Linux'
+        name: a software graphics adapter (lavapipe) for ryucad-app's lazy test
+        run: sh scripts/apt-install.sh mesa-vulkan-drivers
       - if: matrix.part == 2
+        env:
+          RYUCAD_REQUIRE_GPU: ${{ runner.os != 'macOS' && '1' || '' }}
         run: cargo test -p ryucad-app --release --test lazy -- --nocapture
       # #400: the window's open keeps its daemon within its budget.
       - if: matrix.part == 2

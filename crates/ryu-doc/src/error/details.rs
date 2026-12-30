@@ -728,6 +728,12 @@ details! {
         key("assembly", Str, "The assembly `--in` named."),
         key("occurrences", Arr, "Each occurrence (`<asm>/<path>`) and its inserts, `{occurrence, inserts: [{mpn, part, count}]}`."),
     ],
+    MassUncertain => [
+        key("part", Str, "The part."),
+        key("solids", Arr, "Its solids whose volume can't be vouched for (`<part>/<solid>`)."),
+        key("volume_m3", Num, "The volume as measured."),
+        key("bound_m3", Num, "How far off it may be."),
+    ],
     AmlComponentMissing => [
         key("item", Str, "The item whose AML lacks it."),
         key("product", Str, "The product the link is to."),
@@ -1681,8 +1687,9 @@ details! {
     ],
     SiteNone => [
         key("searched_nm", Num, "How far round its target the search went."),
-        key("tried", Num, "How many candidate places it judged."),
-        key("blocked_by", Arr, "What blocked the nearest candidate, by board reference, when known."),
+        key("tried", Num, "How many candidate places it turned down."),
+        key("blocked", Arr, "What stopped them, most frequent first: {code, count, refs}, each place counted once, with up to three references."),
+        key("blocked_by", Arr, "The references in `blocked`, in its order."),
     ],
     FanoutNone => [
         key("considered", Num, "How many pads the request named, before those already on a via or track were set aside."),
@@ -1929,7 +1936,7 @@ details! {
         key("at", Arr, "Where the route can't be made, [x, y] nm."),
         key("fix", Str, "What would let the route through."),
         key("searched", Obj, "When the search ran and found nothing: how far, `{tried, expanded, windows, repairs, layers, pitch_nm}`, with `best` (`{steps, blocked_by, shortfall?}`, the refused guide that got nearest) when it tried guides, else `enclosed` (`{at, layer, distance_nm, blocked_by}`, where it got nearest the end) (ryueda 24.A)."),
-        key("shortfall", Obj, "The narrowest gap the route couldn't use (ryueda 23.D): `{between: [A, B], had_nm, needed_nm, width_nm, clearances_nm: [a, b], short_nm}`, A and B by board reference, a drill as its owner's `#hole`."),
+        key("shortfall", Obj, "The narrowest gap the route couldn't use (ryueda 23.D): `{between: [A, B], had_nm, needed_nm, width_nm, clearances_nm: [a, b], short_nm}`, A and B by board reference, a drill as its owner's `#hole`. Beside one obstacle (ryueda 27.D): `{between: [\"the route\", A], had_nm, needed_nm, width_nm, short_nm, layer, what, clearance}`, `needed_nm` the clearance it asks, `what` its `hole`, `copper`, `edge`, `keepout` or `courtyard`, and `clearance` where that comes from."),
         key("vias", Arr, "The write's own vias that void another net's reference, when that refused it (ryueda 23.D), by board reference."),
         key("net", Str, "The lane's net, when `board lanes` was refused (ryueda 24.B)."),
         key("part", Str, "Which part of that lane: `entry`, `band` or `exit` (ryueda 24.B)."),

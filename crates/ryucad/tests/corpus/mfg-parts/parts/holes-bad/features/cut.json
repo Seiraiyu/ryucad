@@ -1,0 +1,17 @@
+{
+  "depth": {
+    "blind": "29 mm"
+  },
+  "diameter": "2 mm",
+  "form": "simple",
+  "format": 3,
+  "kind": "ryucad.feature",
+  "points": [
+    "p1"
+  ],
+  "sketch": "cut-at",
+  "targets": [
+    "body"
+  ],
+  "type": "hole"
+}

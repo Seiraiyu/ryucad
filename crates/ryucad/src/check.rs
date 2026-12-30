@@ -561,7 +561,7 @@ pub fn run(
     .map(|id| format!("parts/{id}/part.json"))
     .collect();
     let job = session.job().clone();
-    let mut findings: Vec<Value> = crate::doctor::diagnose_for(session.root(), &job)
+    let mut findings: Vec<Value> = crate::doctor::diagnose_with(session, part.map(|_| &ids[..]))
         .into_iter()
         // Item numbers are the BOM's findings below, with their parts, and
         // the dependencies and lock are `deps`'s.
@@ -1969,6 +1969,74 @@ mod tests {
         assert_eq!(codes(&v), ["sketch_stale"]);
         assert_eq!(v["findings"][0]["severity"], "warning");
         assert_eq!(v["findings"][0]["source"], "doctor");
+    }
+
+    /// Issues #2451 and #2452: doctor's look at one part rebuilds that part
+    /// in the session, where the rest of the check finds it, and no other,
+    /// though both are coloured, one names an edge and an assembly places it.
+    #[test]
+    fn a_parts_check_rebuilds_no_other_part() {
+        use crate::doctor::diagnose_with;
+        let (dir, mut s) = project();
+        // An assembly, whose mates doctor judges, and a part that names an
+        // edge a later feature might split.
+        let v = call(&mut s, "inspect", json!({"part": "p"})).unwrap();
+        let edge = v["bodies"][0]["edges"][0]["name"].as_str().unwrap();
+        let round = json!({"part": "p", "type": "fillet", "id": "f", "radius": 0.5, "edges": [format!("p/b/{edge}")]});
+        call(&mut s, "feature.add", round).unwrap();
+        call(
+            &mut s,
+            "part.create",
+            json!({"part": "a", "kind": "assembly"}),
+        )
+        .unwrap();
+        let placed = json!({"part": "a", "type": "instance", "id": "i", "of": "p"});
+        call(&mut s, "feature.add", placed).unwrap();
+        for part in ["p", "q"] {
+            let colours = json!({"format": 1, "kind": "ryucad.appearance", "solids": {"gone": {"colour": "#ff0000"}}});
+            let path = dir.path().join(format!("parts/{part}/appearance.json"));
+            crate::doc::project::write_json(&path, &colours).unwrap();
+        }
+        s.reload().unwrap();
+        let mut s = s.with_budget(1);
+        let ids = ["p", "q"].map(|p| Id::parse(p, "part").unwrap());
+        for (only, held) in [(Some(&ids[..1]), 1), (Some(&ids[1..]), 1), (None, 2)] {
+            let found = crate::field::tests::brings_back(&mut s, held, |s| {
+                diagnose_with(s, only)
+                    .iter()
+                    .filter(|i| i.code == "appearance_unresolved")
+                    .map(|i| i.files[0].clone())
+                    .collect::<Vec<_>>()
+            });
+            let asked = only.unwrap_or(&ids);
+            let files: Vec<_> = asked
+                .iter()
+                .map(|p| format!("parts/{p}/appearance.json"))
+                .collect();
+            assert_eq!(found, files);
+        }
+    }
+
+    /// A stale sketch is its own part's, though the project's parameters,
+    /// everyone's file, are part of why: another part's check doesn't say it.
+    #[test]
+    fn a_stale_sketch_is_its_own_parts() {
+        let (dir, mut s) = project();
+        let path = dir.path().join("parts/p/features/s.json");
+        let text = std::fs::read_to_string(&path).unwrap();
+        let mut v: Value = serde_json::from_str(&text).unwrap();
+        v["entities"]["p3"]["m"] = json!([0.5, 0.5]);
+        crate::doc::project::write_json(&path, &v).unwrap();
+        call(
+            &mut s,
+            "param.set",
+            json!({"scope": "project", "parameters": {"wall": "3 mm"}}),
+        )
+        .unwrap();
+        for (part, stale) in [(json!("p"), true), (json!("q"), false), (json!(null), true)] {
+            let v = call(&mut s, "check", json!({"part": part})).unwrap();
+            assert_eq!(codes(&v).contains(&"sketch_stale".into()), stale, "{v}");
+        }
     }
 
     #[test]

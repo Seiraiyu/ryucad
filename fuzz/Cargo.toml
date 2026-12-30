@@ -41,6 +41,7 @@ ryukei-testkit = { path = "../crates/ryukei-testkit" }
 # Fonts read and text laid out (the `font` target, ryucad 55.A).
 ryu-draw = { path = "../crates/ryu-draw" }
 ryumate = { path = "../crates/ryumate" }
+ryumfg = { path = "../crates/ryumfg" }
 ryupdm = { path = "../crates/ryupdm" }
 ryusketch = { path = "../crates/ryusketch" }
 ryustep = { path = "../crates/ryustep" }
@@ -449,6 +450,13 @@ bench = false
 [[bin]]
 name = "title_block"
 path = "fuzz_targets/title_block.rs"
+test = false
+doc = false
+bench = false
+
+[[bin]]
+name = "mfg_profile"
+path = "fuzz_targets/mfg_profile.rs"
 test = false
 doc = false
 bench = false

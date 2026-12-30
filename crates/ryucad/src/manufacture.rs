@@ -35,7 +35,7 @@ fn fields(f: &ManufactureFile) -> Value {
 pub fn set(
     session: &mut Session,
     part: &str,
-    given: [(&str, Option<String>); 5],
+    given: [(&str, Option<String>); 6],
     expected: Option<&str>,
 ) -> Result<Value> {
     let id = part_id(part)?;
@@ -43,7 +43,7 @@ pub fn set(
     if given.iter().all(|(_, v)| v.is_none()) {
         return Err(Error::new(
             Code::Usage,
-            "give at least one of --process, --material, --finish, --colour, --note (\"\" clears one)",
+            "give at least one of --process, --method, --material, --finish, --colour, --note (\"\" clears one)",
         ));
     }
     let mut file = current(session, &id)?;
@@ -52,6 +52,7 @@ pub fn set(
             file.set(field, Some(v))?;
         }
     }
+    file.check_method()?;
     let at = part_dir(session.root(), &id).join(MANUFACTURE);
     if file.is_empty() {
         if at.exists() {
@@ -316,7 +317,8 @@ fn prop(session: &mut Session, part: &Id, rev: Option<&str>, key: &str) -> Resul
 
 /// What is ordered and what it is: the part, number and name; the
 /// material (the file's words, else the PDM material), finish, colour
-/// and note; the box; volume and mass with their bounds (`mass`).
+/// and note; the box; volume and mass with their bounds (`mass`). A shop
+/// is never given a volume that says nothing: `mass_uncertain` (#2424).
 pub fn what(session: &mut Session, part: &Id, rev: &Revision) -> Result<Value> {
     let at = rev.rev();
     let file = {
@@ -330,6 +332,27 @@ pub fn what(session: &mut Session, part: &Id, rev: &Revision) -> Result<Value> {
         None => prop(session, part, at, "material")?,
     };
     let m = crate::mass::run(session, part.as_str(), None, at)?;
+    let (volume, bound) = (&m["volume"]["m3"], &m["volume"]["bound_m3"]);
+    if crate::mass::meaningless(ryukei::measure::Value::Bounded {
+        value: volume.as_f64().unwrap_or(f64::NAN),
+        bound: bound.as_f64().unwrap_or(0.0),
+    }) {
+        let solids: Vec<&Value> = m["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|w| w["code"] == json!(Code::MassUncertain))
+            .map(|w| &w["of"])
+            .collect();
+        return Err(Error::new(
+            Code::MassUncertain,
+            format!("{part} isn't packaged: ryucad can't vouch for its volume and mass, whose error may be as large as they are, and a shop quotes from them (`ryucad mass {part}`)"),
+        )
+        .with("part", part)
+        .with("solids", solids)
+        .with("volume_m3", volume)
+        .with("bound_m3", bound));
+    }
     let mut v = json!({
         "part": part,
         "number": number,
@@ -358,7 +381,16 @@ pub fn sheet_read(
     part: &Id,
     rev: &Revision,
 ) -> Result<std::result::Result<Value, Error>> {
-    match crate::sheet_metal::report::get(session, part.as_str(), None, rev.rev()) {
+    sheet_at(session, part, rev.rev())
+}
+
+/// [`sheet_read`] at any revision.
+pub(crate) fn sheet_at(
+    session: &mut Session,
+    part: &Id,
+    rev: Option<&str>,
+) -> Result<std::result::Result<Value, Error>> {
+    match crate::sheet_metal::report::get(session, part.as_str(), None, rev) {
         Ok(v) => Ok(Ok(v)),
         Err(e) if e.code == Code::SheetMetalFailed => Ok(Err(e)),
         Err(e)
@@ -642,6 +674,10 @@ pub fn build(session: &mut Session, ask: &Ask, version: &str) -> Result<Built> {
     summary["format"] = json!(SUMMARY_FORMAT);
     summary["service"] = json!(service.name);
     summary["process"] = json!(process.name);
+    // The method is the file's process's: another one asked for has none.
+    if file.process.as_deref() == Some(process.name) {
+        summary["method"] = json!(file.method);
+    }
     summary["quantity"] = json!(ask.quantity.unwrap_or(1));
     if process.name == "sheet_metal" {
         summary["sheet"] = json!(sheet(session, &part, &rev)?);
@@ -792,6 +828,26 @@ fn num(v: &Value) -> String {
     }
 }
 
+/// ` (within 1.2 mm^3)`: the bound of a volume or a mass `q`, in the unit
+/// its text `shown` is in, when it is over a thousandth of the value: a
+/// reader would else take every digit as right.
+fn within(q: &Value, shown: &str) -> String {
+    let of = |k: [&str; 2]| k.iter().find_map(|k| q[*k].as_f64());
+    let (Some(v), Some(b)) = (of(["m3", "kg"]), of(["bound_m3", "bound_kg"])) else {
+        return String::new();
+    };
+    match shown.split_once(' ') {
+        Some((n, unit)) if b > 1e-3 * v.abs() => {
+            let n: f64 = n.parse().unwrap_or(f64::NAN);
+            let b: f64 = format!("{:.1e}", n.abs() * (b / v.abs()))
+                .parse()
+                .unwrap_or(f64::NAN);
+            format!(" (within {} {unit})", crate::measure::number(b))
+        }
+        _ => String::new(),
+    }
+}
+
 /// `summary.txt`: the summary one line a field, for a person pasting it
 /// into an order form. Fields the part doesn't have are left out.
 pub fn text(s: &Value) -> String {
@@ -802,7 +858,7 @@ pub fn text(s: &Value) -> String {
         out.push_str(&v);
         out.push('\n');
     };
-    for k in ["service", "process", "quantity", "number", "name"] {
+    for k in ["service", "process", "method", "quantity", "number", "name"] {
         if !s[k].is_null() {
             line(k, num(&s[k]));
         }
@@ -834,7 +890,7 @@ pub fn text(s: &Value) -> String {
     }
     for k in ["volume", "mass"] {
         if let Some(v) = s[k]["value"].as_str() {
-            line(k, v.to_owned());
+            line(k, format!("{v}{}", within(&s[k], v)));
         }
     }
     let sh = &s["sheet"];
@@ -1044,6 +1100,16 @@ mod tests {
         // A filed process the service doesn't take is refused as asked.
         let e = choose(service("jlc3dp").unwrap(), "p", None, &filed("cnc"), &sheet).unwrap_err();
         assert_eq!(e.code, Code::InvalidParam);
+    }
+
+    #[test]
+    fn a_bound_over_a_thousandth_is_said_in_the_values_unit() {
+        let q = |bound: f64| json!({"value": "4380 mm^3", "m3": 4.38e-6, "bound_m3": bound});
+        assert_eq!(within(&q(1e-9), "4380 mm^3"), "");
+        assert_eq!(within(&q(1.234e-7), "4380 mm^3"), " (within 120 mm^3)");
+        let kg = json!({"value": "0.5 kg", "kg": 0.5, "bound_kg": 0.02});
+        assert_eq!(within(&kg, "0.5 kg"), " (within 0.02 kg)");
+        assert_eq!(within(&json!({"m3": 1e-6, "exact": true}), "1000 mm^3"), "");
     }
 
     #[test]

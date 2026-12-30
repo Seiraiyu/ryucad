@@ -16,17 +16,17 @@
 //! by entity in array order.
 
 mod edge_self;
+mod folded;
 mod geometry;
 mod intersect;
 mod marked;
 mod topology;
 
 pub(crate) use edge_self::{Unsettled, meets_itself};
+pub(crate) use folded::newly_folded;
 pub(crate) use geometry::{curved_orientation, outside_size_box};
+pub(crate) use intersect::{check_faces_in, check_overlaps_in, check_pairs_in, first_fault_in};
 pub use intersect::{check_intersections, check_intersections_with, check_overlaps};
-pub(crate) use intersect::{
-    check_intersections_in, check_overlaps_in, check_pairs_in, first_fault_in,
-};
 
 pub(crate) use marked::{first_fault_beside, first_outline_fault};
 
@@ -169,6 +169,16 @@ pub fn check_topology(body: &Body) -> Vec<Fault> {
 /// normal, or a region whose shells don't enclose it outward.
 pub(crate) fn inside_out(f: &Fault) -> bool {
     matches!(f, Fault::NotOutward { .. } | Fault::FaceInsideOut { .. })
+}
+
+/// The two faces of an edge, for a refusal that names faces: one twice
+/// for a laminar edge or a seam, none for an edge without fins.
+pub(crate) fn edge_faces(body: &Body, edge: EdgeId) -> Option<[FaceId; 2]> {
+    let mut faces = body
+        .edge_fins(edge)
+        .filter_map(|f| Some(body.loop_(body.fin(f)?.loop_)?.face));
+    let a = faces.next()?;
+    Some([a, faces.next().unwrap_or(a)])
 }
 
 #[cfg(test)]
@@ -826,14 +836,4 @@ mod tests {
         );
         assert_eq!(check_intersections(&c), []);
     }
-}
-
-/// The two faces of an edge, for a refusal that names faces: one twice
-/// for a laminar edge or a seam, none for an edge without fins.
-pub(crate) fn edge_faces(body: &Body, edge: EdgeId) -> Option<[FaceId; 2]> {
-    let mut faces = body
-        .edge_fins(edge)
-        .filter_map(|f| Some(body.loop_(body.fin(f)?.loop_)?.face));
-    let a = faces.next()?;
-    Some([a, faces.next().unwrap_or(a)])
 }

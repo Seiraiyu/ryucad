@@ -291,9 +291,17 @@ pub enum MeasureError {
     /// measure doesn't apply to it (an angle of a point, an axis of a
     /// plane).
     NotAnEntity,
-    /// Geometry no measure covers: a face that doesn't mesh, a pair with
-    /// no closed form and no mesh.
+    /// Geometry no measure covers: a pair with no closed form and no
+    /// mesh.
     Unsupported,
+    /// The mesh the measure reads would be past the triangle limit:
+    /// `triangles` is the mesher's estimate, which errs high (#2459).
+    MeshTooLarge { triangles: u64 },
+    /// `face` doesn't mesh as finely as the measure needs.
+    FaceUnmeshed {
+        face: crate::name::Name,
+        kind: crate::mesh::MeshFaultKind,
+    },
     /// An intersection or a bound that stayed uncertain: refused rather
     /// than guessed.
     Uncertain,
@@ -1390,6 +1398,23 @@ impl fmt::Display for MeasureError {
         f.write_str(match self {
             Self::NotAnEntity => "not an entity this measure applies to",
             Self::Unsupported => "geometry no measure covers",
+            Self::MeshTooLarge { triangles } => {
+                return write!(
+                    f,
+                    "the mesh it needs is estimated at {triangles} triangles, past the limit"
+                );
+            }
+            Self::FaceUnmeshed { face, kind } => {
+                use crate::mesh::MeshFaultKind as K;
+                let why = match kind {
+                    K::EdgeOffSurface { .. } => "an edge of it lies off its surface",
+                    K::BadDomain => "its edges don't bound a region: they may cross",
+                    K::RefinementStalled | K::BoundaryNotResolved { .. } => {
+                        "refining it doesn't converge"
+                    }
+                };
+                return write!(f, "face {face} doesn't mesh finely enough: {why}");
+            }
             Self::Uncertain => "the result could not be certified",
         })
     }

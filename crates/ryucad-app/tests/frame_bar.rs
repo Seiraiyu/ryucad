@@ -7,7 +7,8 @@
 //! (Zoom to fit), 3 (framing), 4 and 5, 44.C scenarios 1, 2 (idle) and
 //! 3 (Activity), on the frame outside the viewport, and 44.D the whole
 //! frame in 1 and 2, one occurrence moving every frame in 2, the motion
-//! in 6 and #1514's repro in 7: design 1384's bars, under `RYUCAD_BARS=1`
+//! in 6 and #1514's repro in 7: design 1384's bars. Scenario 8 is a large
+//! selection (#2428) and 9 X-ray (design 1838). The bars are under `RYUCAD_BARS=1`
 //! (ten times looser without; a software adapter is refused). Ignored by
 //! default: it means something only on hardware.
 //!
@@ -848,4 +849,77 @@ fn s8_a_large_selection_at_rest() {
     for (what, run) in &runs {
         frame_bar(what, run, 6.0, 16.0);
     }
+}
+
+/// Design 1838: 4,500 instances in X-ray at rest and turning, with nothing
+/// and with a subassembly of 500 selected, and X pressed ten times:
+/// 61.B's bars. Pressing X uploads nothing.
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s9_x_ray() {
+    if !hardware() {
+        return;
+    }
+    let p = Project::named("frame-bar-xray");
+    let summary = generate_into(&p);
+    let mut h = window(&p);
+    until(&mut h, "4,500 occurrences drawn", |a| listed(a, &summary));
+    let sub = {
+        let m = &h.state().opened().ws.model;
+        let (name, a) = (m.parts.iter())
+            .filter(|(_, p)| p.assembly)
+            .max_by_key(|(_, p)| p.occurrences.len())
+            .expect("the generator's assembly");
+        let first = (a.occurrences.iter().map(|o| o.path.as_str()).min()).expect("one");
+        let of: Vec<&str> = first.split('/').take(2).collect();
+        let sub = format!("{name}/{}", of.join("/"));
+        let under = m.occurrence_bodies(&sub).len();
+        assert!((500..1000).contains(&under), "{under} bodies in {sub}");
+        sub
+    };
+    let camera = h.state().opened().view.nav.camera.clone();
+    let mut runs = Vec::new();
+    let mut both = |h: &mut Harness<'static, App>, what: &str| {
+        measure(h, 10, |_, _| {});
+        let rest = measure(h, 120, |_, _| {});
+        report(&format!("9. {what}"), &rest);
+        let turning = measure(h, 120, |h, _| {
+            let nav = &mut h.state_mut().opened_mut().view.nav;
+            let c = nav.camera.clone();
+            nav.camera = ryucad::view::orbit(&c, c.target, 0.02, 0.0);
+        });
+        report(&format!("9. {what}, turning"), &turning);
+        h.state_mut().opened_mut().view.nav.camera = camera.clone();
+        runs.push((what.to_owned(), rest));
+        runs.push((format!("{what}, turning"), turning));
+    };
+    both(&mut h, "X-ray off, nothing selected");
+    // The turn's own levels are in before the uploads are counted.
+    until(&mut h, "the levels turning asked for", |_| true);
+    let was = h.state().opened().view.uploads();
+    // On, off, on...: each press's frame and the five after it.
+    let presses = measure(&mut h, 60, |h, i| {
+        if i % 6 == 0 {
+            let ws = &mut h.state_mut().opened_mut().ws;
+            let on = !ws.model.xray;
+            ws.set_xray(on);
+        }
+    });
+    report("9. X pressed ten times", &presses);
+    assert_eq!(h.state().opened().view.uploads(), was, "X uploads nothing");
+    h.state_mut().opened_mut().ws.set_xray(true);
+    wait_for(&mut h, "X-ray", |a| a.opened().ws.idle());
+    both(&mut h, "X-ray, nothing selected");
+    let one = vec![sub];
+    (h.state_mut().opened_mut().ws).select(one.clone(), ryucad::live::SelectMode::Replace);
+    wait_for(&mut h, "500 selected", move |a| {
+        (a.opened().ws.myself()).is_some_and(|m| m.selection == one)
+    });
+    both(&mut h, "X-ray, 500 selected");
+    assert!(h.state().opened().ws.model.xray);
+    // Every case is printed before any is judged.
+    for (what, run) in &runs {
+        frame_bar(what, run, 6.0, 16.0);
+    }
+    frame_bar("X pressed", &presses, 16.0, 16.0);
 }

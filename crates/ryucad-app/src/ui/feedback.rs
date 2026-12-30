@@ -32,11 +32,10 @@ pub fn chip(ui: &mut egui::Ui, text: &str) -> egui::Response {
         .inner
 }
 
-/// A link in the accent colour, named for screen readers.
+/// A link in the buttons' colour, named for screen readers.
 fn link(ui: &mut egui::Ui, text: &str, p: &Palette) -> egui::Response {
     ui.add(
-        egui::Label::new(RichText::new(text).color(style::rgb(p.accent)))
-            .sense(egui::Sense::click()),
+        egui::Label::new(RichText::new(text).color(style::rgb(p.tool))).sense(egui::Sense::click()),
     )
     .on_hover_cursor(egui::CursorIcon::PointingHand)
 }

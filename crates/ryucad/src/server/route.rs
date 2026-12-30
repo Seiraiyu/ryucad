@@ -235,6 +235,7 @@ pub(crate) fn dispatch(
         Request::ManufactureSet {
             part,
             process,
+            method,
             material,
             finish,
             colour,
@@ -245,6 +246,7 @@ pub(crate) fn dispatch(
             &part,
             [
                 ("process", process),
+                ("method", method),
                 ("material", material),
                 ("finish", finish),
                 ("colour", colour),
@@ -252,6 +254,25 @@ pub(crate) fn dispatch(
             ],
             expected_revision.as_deref(),
         ),
+        Request::MfgCheck {
+            part,
+            process,
+            method,
+            profile,
+            all,
+            rev,
+        } => crate::mfg::request::check(
+            session,
+            &crate::mfg::request::Ask {
+                part,
+                process,
+                method,
+                profile,
+                all,
+                rev,
+            },
+        ),
+        Request::MfgProfiles { name } => crate::mfg::request::profiles(name.as_deref()),
         Request::ParamList { part, scope, rev } => feature::param_list(session, part, scope, rev),
         Request::ParamSet {
             part,
@@ -984,6 +1005,22 @@ pub(crate) fn dispatch(
             all,
             participant,
         } => view::visibility_set(session, live, me, hide, show, isolate, all, participant),
+        Request::XraySet {
+            on,
+            see_through,
+            solid,
+            all_solid,
+            participant,
+        } => {
+            let change = crate::visibility::Change {
+                all: all_solid,
+                show: solid,
+                hide: see_through,
+                doing: crate::visibility::Doing::SeeThrough,
+                ..Default::default()
+            };
+            view::xray_set(session, live, me, on, change, participant)
+        }
         Request::DrawingList { part } => crate::drawing::request::list(session, part.as_deref()),
         Request::DrawingCreate {
             part,

@@ -239,3 +239,35 @@ fn unnamed(h: &Harness<'static, App>) -> usize {
     })
     .count()
 }
+
+/// ryucad 59.A's visual review: the seeded catalogue in every look, light
+/// and dark, and in high contrast, each as `look-<look>-<theme>.png` in
+/// `RYUPLM_REVIEW_DIR`.
+#[test]
+#[ignore = "review pictures: RYUPLM_REVIEW_DIR=<dir>"]
+fn looks_review_pictures() {
+    let _one = one_at_a_time();
+    assert!(gpu(), "the review needs an adapter");
+    let dir =
+        std::path::PathBuf::from(std::env::var("RYUPLM_REVIEW_DIR").expect("RYUPLM_REVIEW_DIR"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = catalogue("review-looks", 300);
+    let set = |key: &str, value: &str| ryuplm_app::core::prefs::set(key, value.into()).unwrap();
+    for (look, contrast, name) in [
+        ("drafting", "normal", "drafting"),
+        ("graphite", "normal", "graphite"),
+        ("studio", "normal", "studio"),
+        ("drafting", "high", "high"),
+    ] {
+        set("ui.style", look);
+        set("ui.contrast", contrast);
+        for (dark, theme) in [(false, "light"), (true, "dark")] {
+            let mut h = loaded(&root, dark, None);
+            let img = h.render().unwrap();
+            img.save(dir.join(format!("look-{name}-{theme}.png")))
+                .unwrap();
+        }
+    }
+    set("ui.style", "drafting");
+    set("ui.contrast", "normal");
+}
