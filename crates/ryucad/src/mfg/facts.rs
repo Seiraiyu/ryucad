@@ -8,6 +8,7 @@
 use crate::doc::id::Id;
 use crate::error::Result;
 use crate::holes::Row;
+use crate::mfg::walls::{self, Fitted, Kind, SAME, Wall};
 use crate::rebuild::Built;
 use crate::session::Session;
 use crate::solid::Solids;
@@ -16,18 +17,12 @@ use ryukei::geom::{Curve, Point3, Rigid, Surface, UnitVector3, Vector3};
 use ryukei::intersect::{Inclusion, point_in_body};
 use ryukei::interval::Interval;
 use ryukei::measure::{Entity, ExtentOptions, extent_with};
+use ryukei::mesh::MeshParams;
 use ryukei::tol::LINEAR_RESOLUTION;
 use ryukei::topo::{BodyKind, FaceId, FinId, Sense, VertexId};
 use ryukei::work::Work;
-use ryumfg::{Hole, Holes, Plain, Thread, Unsure};
+use ryumfg::{Hole, Holes, Passed, Plain, Thread, Unsure};
 use std::collections::{BTreeMap, BTreeSet};
-
-/// How far apart two walls of one hole may lie, in place and in radius,
-/// metres: a file's rounding, far below any drill's.
-const SAME: f64 = 1e-7;
-
-/// The most two such walls' unit axes may differ.
-const ALONG: f64 = 1e-9;
 
 /// The holes of `part` as `s` has it (a session at the revision asked).
 /// It stops when the request is cancelled.
@@ -112,39 +107,11 @@ struct At<'a> {
     prefix: String,
 }
 
-/// An inward cylinder face.
-struct Wall {
-    face: FaceId,
-    name: String,
-    origin: Point3,
-    axis: UnitVector3,
-    radius: f64,
-}
-
 /// Walls that touch, on one axis.
 struct Bore {
     walls: Vec<Wall>,
     /// Along its first wall's axis, from the model's origin.
     span: [Interval; 2],
-}
-
-impl Wall {
-    /// How far along its axis `p` is.
-    fn along(&self, p: Point3) -> f64 {
-        (p - Point3::ORIGIN).dot(self.axis.get())
-    }
-
-    /// The point of its axis that `t` along it is.
-    fn at(&self, t: f64) -> Point3 {
-        self.origin + self.axis.get() * (t - self.along(self.origin))
-    }
-
-    fn coaxial(&self, o: &Wall) -> bool {
-        let (d, u) = (o.origin - self.origin, self.axis.get());
-        (self.radius - o.radius).abs() <= SAME
-            && u.cross(o.axis.get()).length() <= ALONG
-            && (d - u * d.dot(u)).length() <= SAME
-    }
 }
 
 impl At<'_> {
@@ -238,34 +205,22 @@ impl At<'_> {
             .map(String::as_str)
             .collect();
         let mut bores = Vec::new();
-        for walls in self.touching(&taken) {
+        let mut open = Vec::new();
+        for walls in self.touching(self.candidates(&taken, solid, out)?) {
             self.job.check()?;
             let faces: Vec<FaceId> = walls.iter().map(|w| w.face).collect();
-            let unsure = |why: &str| Unsure {
-                reason: why.into(),
-                features: self.features(&walls, solid),
-                members: self.names(&walls),
-                at: Some(array(walls[0].at(walls[0].along(self.middle(&faces))))),
-                whole: false,
-            };
-            match self.round(&faces, &walls[0]) {
-                Round::Closed => {}
-                // Half a turn or less is a rounded corner, or a slot's end.
-                Round::Open(turn) => {
-                    let slack = 4.0 * SAME / walls[0].radius;
-                    if turn > core::f64::consts::PI + slack {
-                        out.unsure.push(unsure(
-                            "a round wall is cut open along its length, so it may be a hole or not",
-                        ));
-                    }
-                    continue;
-                }
+            if !(walls[0].plain && self.trace(&faces, &walls[0]).closed) {
+                open.push(walls);
+                continue;
             }
             match self.span(&faces, walls[0].axis)? {
                 Some(span) => bores.push(Bore { walls, span }),
-                None => out.unsure.push(unsure("its wall can't be measured")),
+                None => out
+                    .unsure
+                    .push(self.unsure(&walls, solid, "its wall can't be measured")),
             }
         }
+        self.opened(open, &bores, solid, out)?;
         for (i, b) in bores.iter().enumerate() {
             let [lo, hi] = b.span;
             let own = positive(hi - lo);
@@ -285,46 +240,233 @@ impl At<'_> {
         Ok(())
     }
 
-    /// Inward cylinder faces not in `taken`, joined where they touch on
-    /// one axis, in the body's face order.
-    fn touching(&self, taken: &BTreeSet<&str>) -> Vec<Vec<Wall>> {
-        let body = &self.b.body;
-        let mut left: BTreeMap<usize, Wall> = BTreeMap::new();
-        let mut index: BTreeMap<FaceId, usize> = BTreeMap::new();
-        for (i, f) in body.faces().enumerate() {
-            let face = body.face(f).expect("a face of the body");
-            let name = face.name.to_string();
-            // A cylinder's own normal points away from its axis: a face
-            // of the same sense is a stud.
-            if face.sense == Sense::Forward || taken.contains(name.as_str()) {
-                continue;
-            }
-            let surface = body.surface(face.surface);
-            let (Some(Surface::Cylinder(k)), Some(frame)) =
-                (surface, surface.and_then(Surface::frame))
-            else {
+    /// `walls` as something that can't be judged.
+    fn unsure(&self, walls: &[Wall], solid: &Id, why: &str) -> Unsure {
+        let faces: Vec<FaceId> = walls.iter().map(|w| w.face).collect();
+        Unsure {
+            reason: why.into(),
+            features: self.features(walls, solid),
+            members: self.names(walls),
+            at: Some(array(walls[0].at(walls[0].along(self.middle(&faces))))),
+            whole: false,
+        }
+    }
+
+    /// The walls that don't go right round alone. Those on one axis are
+    /// taken together: a bore cut open on two sides is two arcs, each less
+    /// than half a turn. What fits in half a turn is a corner or a slot's
+    /// end; the rest may be a hole.
+    fn opened(
+        &self,
+        groups: Vec<Vec<Wall>>,
+        bores: &[Bore],
+        solid: &Id,
+        out: &mut Holes,
+    ) -> Result<()> {
+        let mut left: Vec<Option<Vec<Wall>>> = groups.into_iter().map(Some).collect();
+        for i in 0..left.len() {
+            self.job.check()?;
+            let Some(first) = left[i].take() else {
                 continue;
             };
-            index.insert(f, i);
-            left.insert(
-                i,
-                Wall {
+            let mut line = vec![first];
+            let mut next = 0;
+            while next < line.len() {
+                for o in &mut left[i + 1..] {
+                    if o.as_ref().is_some_and(|o| line[next][0].aligned(&o[0])) {
+                        line.extend(o.take());
+                    }
+                }
+                next += 1;
+            }
+            let beside = |l: &[Vec<Wall>]| {
+                l.iter()
+                    .any(|g| g[0].plain && bores.iter().any(|b| b.walls[0].coaxial(&g[0])))
+            };
+            if self.past_half(&line) || beside(&line) {
+                let (curved, rest): (Vec<_>, Vec<_>) =
+                    line.into_iter().partition(|g| self.blocked(g));
+                for g in curved {
+                    out.passed
+                        .extend(self.names(&g).into_iter().map(|n| (n, Passed::Curved)));
+                }
+                line = rest;
+                if self.past_half(&line) || beside(&line) {
+                    let why = match line.iter().all(|g| g[0].plain) {
+                        true => {
+                            "a round wall is cut open along its length, so it may be a hole or not"
+                        }
+                        false => "a tapered or free-form wall may be a hole's, and isn't measured",
+                    };
+                    let walls: Vec<Wall> = line.into_iter().flatten().collect();
+                    out.unsure.push(self.unsure(&walls, solid, why));
+                    continue;
+                }
+            }
+            for g in line {
+                out.passed
+                    .extend(self.names(&g).into_iter().map(|n| (n, Passed::HalfTurn)));
+            }
+        }
+        Ok(())
+    }
+
+    /// Whether `line`, walls on one axis, don't fit in half a turn about
+    /// it.
+    fn past_half(&self, line: &[Vec<Wall>]) -> bool {
+        let Some(on) = line.first().map(|g| &g[0]) else {
+            return false;
+        };
+        let mut arcs = Vec::new();
+        for g in line {
+            let faces: Vec<FaceId> = g.iter().map(|w| w.face).collect();
+            let t = self.trace(&faces, on);
+            if t.closed {
+                return true;
+            }
+            arcs.extend(t.arcs);
+        }
+        let slack = match line.iter().all(|g| g[0].plain) {
+            true => 4.0 * SAME / on.radius,
+            false => 1e-2,
+        };
+        walls::past_half(&arcs, slack)
+    }
+
+    /// Whether there is material between a plain wall and its axis
+    /// wherever it is looked at: it is a curved slot's side, not a hole's.
+    fn blocked(&self, group: &[Wall]) -> bool {
+        let on = &group[0];
+        if !on.plain {
+            return false;
+        }
+        let faces: Vec<FaceId> = group.iter().map(|w| w.face).collect();
+        let t = self.trace(&faces, on);
+        let ([x, y], [lo, hi]) = (on.across(), t.along);
+        let inside = |h: f64, d: Vector3, r: f64| {
+            let p = on.at(h) + d * r;
+            matches!(point_in_body(&self.b.body, p), Ok(Inclusion::Inside))
+        };
+        let mut seen = false;
+        for [a, b] in t.arcs {
+            for (i, j) in (1..8).flat_map(|i| (1..8).map(move |j| (i, j))) {
+                let part = |a: f64, b: f64, n: i32| a + (b - a) * f64::from(n) / 8.0;
+                let (sin, cos) = ryukei::math::sin_cos(part(a, b, i));
+                let (h, d, r) = (part(lo, hi, j), x * cos + y * sin, on.radius);
+                // Only where the wall itself is.
+                if inside(h, d, r * 0.999) || !inside(h, d, r * 1.001) {
+                    continue;
+                }
+                seen = true;
+                if ![0.9, 0.7, 0.5, 0.3, 0.1]
+                    .iter()
+                    .any(|k| inside(h, d, r * k))
+                {
+                    return false;
+                }
+            }
+        }
+        seen
+    }
+
+    /// The inward curved faces that may be holes' walls, in the body's face
+    /// order; why each other one isn't goes to `out`.
+    fn candidates(&self, taken: &BTreeSet<&str>, solid: &Id, out: &mut Holes) -> Result<Vec<Wall>> {
+        let body = &self.b.body;
+        let mut walls = Vec::new();
+        let mut free: Vec<(FaceId, String)> = Vec::new();
+        let mut put = |face, name: String, k: Kind, out: &mut Holes| match k {
+            Kind::Outward | Kind::Free => {}
+            Kind::Passed(why) => out.passed.push((format!("{}/{name}", self.prefix), why)),
+            Kind::Wall(origin, axis, radius, plain) => walls.push(Wall {
+                face,
+                name,
+                origin,
+                axis,
+                radius,
+                plain,
+            }),
+        };
+        for f in body.faces() {
+            let face = body.face(f).expect("a face of the body");
+            let name = face.name.to_string();
+            let surface = body.surface(face.surface).expect("a face has a surface");
+            match walls::kind(surface, face.sense) {
+                Kind::Outward => {}
+                _ if taken.contains(name.as_str()) => {
+                    put(f, name, Kind::Passed(Passed::Feature), out);
+                }
+                Kind::Free => free.push((f, name)),
+                k => put(f, name, k, out),
+            }
+        }
+        if !free.is_empty() {
+            let seen = self.sampled()?;
+            for (f, name) in free {
+                let wall = |name| Wall {
                     face: f,
                     name,
-                    origin: frame.origin(),
-                    axis: frame.z(),
-                    radius: k.radius(),
-                },
-            );
+                    origin: self.middle(&[f]),
+                    axis: UnitVector3::Z,
+                    radius: 0.0,
+                    plain: false,
+                };
+                let why = match seen.get(&f).map(|s| walls::fitted(s)) {
+                    Some(Fitted::Is(k)) => {
+                        put(f, name, k, out);
+                        continue;
+                    }
+                    Some(Fitted::Odd) => {
+                        "a free-form wall goes most of the way round, so it may be a hole's"
+                    }
+                    None => "a free-form wall can't be measured, so it may be a hole's",
+                };
+                out.unsure.push(self.unsure(&[wall(name)], solid, why));
+            }
         }
+        // Fitted ones came last.
+        walls.sort_by_key(|w| w.face);
+        Ok(walls)
+    }
+
+    /// Points on each face with its outward normals there, from a coarse
+    /// mesh; a face it can't mesh is left out.
+    fn sampled(&self) -> Result<BTreeMap<FaceId, Vec<(Point3, Vector3)>>> {
+        let body = &self.b.body;
+        let work = crate::work::work(self.job);
+        let mesh = match ryukei::mesh::tessellate_with(body, &MeshParams::new(1e-4, 0.1), &work) {
+            Ok(m) => m,
+            Err(e) => match crate::work::stopped(&e, self.job) {
+                Some(e) => return Err(e),
+                None => return Ok(BTreeMap::new()),
+            },
+        };
+        let points = |r: &std::ops::Range<u32>| {
+            mesh.corners[r.start as usize..r.end as usize]
+                .iter()
+                .map(|c| (mesh.positions[c.position as usize], c.normal.get()))
+                .collect()
+        };
+        Ok(mesh
+            .faces
+            .iter()
+            .map(|f| (f.face, points(&f.corners)))
+            .collect())
+    }
+
+    /// `walls`, joined where cylinders touch on one axis.
+    fn touching(&self, walls: Vec<Wall>) -> Vec<Vec<Wall>> {
+        let index: BTreeMap<FaceId, usize> =
+            walls.iter().enumerate().map(|(i, w)| (w.face, i)).collect();
+        let mut left: BTreeMap<usize, Wall> = walls.into_iter().enumerate().collect();
         let mut out = Vec::new();
         while let Some((_, first)) = left.pop_first() {
             let mut group = vec![first];
             let mut next = 0;
-            while next < group.len() {
-                for f in crate::holes::neighbours(body, group[next].face) {
+            while next < group.len() && group[0].plain {
+                for f in crate::holes::neighbours(&self.b.body, group[next].face) {
                     let Some(i) = index.get(&f) else { continue };
-                    if left.get(i).is_some_and(|w| group[0].coaxial(w)) {
+                    if left.get(i).is_some_and(|w| w.plain && group[0].coaxial(w)) {
                         group.extend(left.remove(i));
                     }
                 }
@@ -335,9 +477,9 @@ impl At<'_> {
         out
     }
 
-    /// Whether `faces`, on the cylinder of `on`, go all the way round: a
-    /// circuit of their outline does. Else how far round they go.
-    fn round(&self, faces: &[FaceId], on: &Wall) -> Round {
+    /// How `faces` go round `on`'s axis: all the way when a circuit of
+    /// their outline does.
+    fn trace(&self, faces: &[FaceId], on: &Wall) -> Trace {
         let body = &self.b.body;
         let own: BTreeSet<FaceId> = faces.iter().copied().collect();
         let of = |fin: FinId| {
@@ -358,16 +500,38 @@ impl At<'_> {
                 }
             }
         }
-        let mut open: f64 = 0.0;
+        let mut out = Trace {
+            closed: false,
+            arcs: Vec::new(),
+            along: [f64::INFINITY, f64::NEG_INFINITY],
+        };
+        let ([x, y], u) = (on.across(), on.axis.get());
         while let Some(mut fins) = outline.first_entry() {
             let mut next = fins.get_mut().pop();
             if fins.get().is_empty() {
                 fins.remove();
             }
-            let (mut t, mut lo, mut hi) = (0.0, 0.0f64, 0.0f64);
+            let (mut from, mut t, mut lo, mut hi) = (None, 0.0, 0.0f64, 0.0f64);
             while let Some(fin) = next {
-                for d in self.swept(fin, on) {
-                    t += d;
+                let points = self.points(fin);
+                for p in &points {
+                    let h = on.along(*p);
+                    out.along = [out.along[0].min(h), out.along[1].max(h)];
+                }
+                let round: Vec<Vector3> = points
+                    .iter()
+                    .map(|p| {
+                        let d = *p - on.origin;
+                        d - u * d.dot(u)
+                    })
+                    .collect();
+                if let (None, Some(d)) = (from, round.first()) {
+                    from = Some(ryukei::math::atan2(d.dot(y), d.dot(x)));
+                }
+                // Every step is far below half a turn, so their sum is the
+                // whole angle.
+                for d in round.windows(2) {
+                    t += ryukei::math::atan2(d[0].cross(d[1]).dot(u), d[0].dot(d[1]));
                     lo = lo.min(t);
                     hi = hi.max(t);
                 }
@@ -380,17 +544,16 @@ impl At<'_> {
                     fin
                 });
             }
-            if t.abs() > core::f64::consts::PI {
-                return Round::Closed;
+            out.closed |= t.abs() > core::f64::consts::PI;
+            if let Some(from) = from {
+                out.arcs.push([from + lo, from + hi]);
             }
-            open = open.max(hi - lo);
         }
-        Round::Open(open)
+        out
     }
 
-    /// The turns about `on`'s axis a fin's edge makes, step by step. Every
-    /// step is far below half a turn, so their sum is the whole angle.
-    fn swept(&self, fin: FinId, on: &Wall) -> Vec<f64> {
+    /// Points along a fin's edge, its way: a line's ends, or 65.
+    fn points(&self, fin: FinId) -> Vec<Point3> {
         let body = &self.b.body;
         let Some((sense, edge)) = body
             .fin(fin)
@@ -407,16 +570,10 @@ impl At<'_> {
             64
         };
         let [t0, t1] = edge.interval;
-        let u = on.axis.get();
-        let from = |i: usize| -> Vector3 {
-            let k = if sense == Sense::Forward { i } else { n - i };
-            let d = curve.point(t0 + (t1 - t0) * (k as f64 / n as f64)) - on.origin;
-            d - u * d.dot(u)
-        };
-        (0..n)
+        (0..=n)
             .map(|i| {
-                let (a, b) = (from(i), from(i + 1));
-                ryukei::math::atan2(a.cross(b).dot(u), a.dot(b))
+                let k = if sense == Sense::Forward { i } else { n - i };
+                curve.point(t0 + (t1 - t0) * (k as f64 / n as f64))
             })
             .collect()
     }
@@ -585,10 +742,14 @@ impl At<'_> {
     }
 }
 
-enum Round {
-    Closed,
-    /// Radians, the most any circuit of the outline spans.
-    Open(f64),
+/// How some faces lie round an axis.
+struct Trace {
+    closed: bool,
+    /// Radians from the axis's first direction across, one a circuit of
+    /// the outline.
+    arcs: Vec<[f64; 2]>,
+    /// From the lowest to the highest of the outline.
+    along: [f64; 2],
 }
 
 fn array(p: Point3) -> [f64; 3] {

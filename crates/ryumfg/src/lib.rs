@@ -13,7 +13,7 @@ pub mod verdict;
 
 pub use finding::{Finding, Judged, Level, Raw, Severity};
 pub use fold::fold;
-pub use hole::{Hole, Holes, Plain, Thread, Unsure};
+pub use hole::{Hole, Holes, Passed, Plain, Thread, Unsure};
 pub use limit::{Between, Limit, NoLimit, Table, Var, Vars};
 pub use rules::{Entry, Outcome, Rule, rules};
 pub use verdict::{ALLOWANCE, Bound, Verdict, judge};

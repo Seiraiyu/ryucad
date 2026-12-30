@@ -61,9 +61,33 @@ pub struct Unsure {
     pub whole: bool,
 }
 
+/// Why an inward curved wall isn't taken for a hole's. A wall that is none
+/// of these is a hole's or [`Unsure`], so no check says clear over one
+/// nobody looked at.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Passed {
+    /// A hole feature made it, and its hole is judged by its size.
+    Feature,
+    /// A cone of 60 degrees or more: a drill's point, a countersink or a
+    /// chamfer.
+    Point,
+    /// It isn't straight along any line: a ball, a ring, a fillet.
+    NotStraight,
+    /// It hardly turns.
+    Flat,
+    /// It and the walls on its axis fit in half a turn: a rounded corner,
+    /// or a slot's end.
+    HalfTurn,
+    /// There is material between it and its axis: a curved slot's side.
+    Curved,
+}
+
 /// A part's holes.
 #[derive(Clone, Debug, Default)]
 pub struct Holes {
     pub holes: Vec<Hole>,
     pub unsure: Vec<Unsure>,
+    /// The inward curved walls that aren't holes', each with the rule that
+    /// says so.
+    pub passed: Vec<(String, Passed)>,
 }

@@ -144,12 +144,17 @@ fn thread_depth(part: &Holes, limits: &[Entry]) -> Outcome {
             out.skipped.push((why, n));
         }
     }
+    let lone = part.unsure.iter().filter(|u| !u.whole).count();
+    if lone > 0 {
+        let why = "the thread isn't known: the wall may be a hole's or not";
+        out.skipped.push((why, lone));
+    }
     out
 }
 
 /// Each hole through `f`, which says whether it judged it, and then what
 /// couldn't be measured: whole solids for every rule, and lone walls for
-/// all but the thread's, which knows nothing of theirs.
+/// all but the thread's, which counts them.
 fn each(
     rule: &'static str,
     part: &Holes,

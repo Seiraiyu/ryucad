@@ -6,3 +6,4 @@ pub mod facts;
 pub mod formula;
 pub mod profile;
 pub mod request;
+mod walls;

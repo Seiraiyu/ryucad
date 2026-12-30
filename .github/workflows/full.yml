@@ -361,6 +361,10 @@ jobs:
         run: cargo test -p ryucad --release --test reference_bar -- --nocapture
       - if: matrix.part == 2
         run: cargo test -p ryucad --release --test step
+      # Every round wall of the committed NIST parts judged, said not to
+      # be, or passed over by a named rule (ryumfg 1.A).
+      - if: matrix.part == 2
+        run: cargo test -p ryucad --release --test mfg_walls -- --nocapture
       # Sweeps along paths: the spring, the twisted square and the thread
       # take minutes in a debug build (plan 14.A).
       - if: matrix.part == 2

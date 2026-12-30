@@ -69,6 +69,7 @@ fn run_with(rule: &str, holes: &[Hole], limits: &[Entry]) -> Outcome {
     let part = Holes {
         holes: holes.to_vec(),
         unsure: Vec::new(),
+        passed: Vec::new(),
     };
     let rule = rules("cnc").iter().find(|r| r.name == rule).unwrap();
     (rule.run)(&part, limits)
@@ -203,12 +204,24 @@ fn what_couldnt_be_measured_is_said_by_the_rules_it_matters_to() {
     let part = Holes {
         holes: Vec::new(),
         unsure: vec![u(true), u(false)],
+        passed: Vec::new(),
     };
     let said: Vec<usize> = rules("cnc")
         .iter()
         .map(|r| (r.run)(&part, &limits(r.name)).raws.len())
         .collect();
     assert_eq!(said, [2, 2, 1]);
+    // The thread rule counts the lone wall, and isn't clear for it.
+    let lone = Holes {
+        unsure: vec![u(false)],
+        ..Holes::default()
+    };
+    let r = rules("cnc").iter().find(|r| r.name == "thread_depth");
+    let o = (r.unwrap().run)(&lone, &limits("thread_depth"));
+    assert!(
+        o.idle() && o.skipped.len() == 1 && o.skipped[0].1 == 1,
+        "{o:?}"
+    );
     // Nor is a rule without a limit clear.
     let o = run_with("hole_depth", &[hole(5.0, 1.0)], &[]);
     assert_eq!(o.verdict(), Verdict::CannotSay);
