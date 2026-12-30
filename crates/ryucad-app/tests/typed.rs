@@ -167,6 +167,86 @@ fn a_deleted_features_form_keeps_what_was_typed_and_says_so() {
     assert!(f.error.is_some() && !f.saving);
 }
 
+/// A parameter someone renamed: what was typed over it is listed, never
+/// written under the old name. The feature reading it changed with it.
+#[test]
+fn a_renamed_parameter_is_said_in_the_panel_and_in_a_form() {
+    let p = Project::new().with_part();
+    p.ok(&["param", "set", "p", "r=3 mm"]);
+    p.ok(&["feature", "edit", "p", "boss", "--param", "radius=r"]);
+    let mut ws = form_open(&p);
+    ws.show_params(Some("p"));
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && ws.parameters.params.is_some()));
+    param(&mut ws, "radius").text = "r * 2".into();
+    ws.parameters.params.as_mut().unwrap().params[0].field.text = "5 mm".into();
+    ws.deaf = true;
+    p.ok(&["param", "rename", "p", "r", "rad"]);
+    ws.save_params();
+    settled(&mut ws);
+    let changed = &ws.parameters.params.as_ref().unwrap().changed;
+    let changed: Vec<_> = changed.iter().map(listed).collect();
+    assert_eq!(changed, [("r", "(deleted)", "5 mm")]);
+    assert_eq!(parameter(&p, "p", "r"), Value::Null);
+    assert_eq!(parameter(&p, "p", "rad"), "3 mm");
+    ws.save_form();
+    settled(&mut ws);
+    let changed: Vec<_> = form(&ws).changed.iter().map(listed).collect();
+    assert_eq!(changed, [("radius", "rad", "r * 2")]);
+    assert_eq!(boss(&p, "radius"), "rad");
+}
+
+#[test]
+fn a_deleted_parameter_is_said_and_keep_mine_offers_it_again() {
+    let p = Project::new().with_sketch();
+    p.ok(&["param", "set", "p", "tall=9 mm"]);
+    let mut ws = params_open(&p);
+    {
+        let panel = ws.parameters.params.as_mut().unwrap();
+        let tall = panel.params.iter_mut().find(|r| r.field.name == "tall");
+        tall.unwrap().field.text = "8 mm".into();
+    }
+    ws.deaf = true;
+    p.ok(&["param", "delete", "p", "tall"]);
+    ws.save_params();
+    settled(&mut ws);
+    assert_eq!(parameter(&p, "p", "tall"), Value::Null);
+    let panel = ws.parameters.params.as_mut().unwrap();
+    let changed: Vec<_> = panel.changed.iter().map(listed).collect();
+    assert_eq!(changed, [("tall", "(deleted)", "8 mm")]);
+    panel.keep_mine();
+    assert_eq!((&*panel.new_name, &*panel.new_value), ("tall", "8 mm"));
+}
+
+/// Someone moved the instance by less than the form shows: said, and not
+/// written over until it is applied again.
+#[test]
+fn a_move_too_small_to_show_isnt_written_over_unsaid() {
+    let p = common::two_bolts();
+    let mut ws = open(&p);
+    ws.open_form(Some(("frame".into(), "b2".into())));
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && ws.forms.form.is_some()));
+    ws.forms.form.as_mut().unwrap().origin[0].text = "50 mm".into();
+    ws.deaf = true;
+    p.ok(&[
+        "feature",
+        "edit",
+        "frame",
+        "b2",
+        "--origin",
+        "40.00000000001,0,0",
+    ]);
+    let x = |p: &Project| {
+        let b2 = p.ok(&["feature", "show", "frame", "b2"]);
+        b2["pose"]["origin_m"][0].as_f64().unwrap()
+    };
+    let theirs = x(&p);
+    assert_ne!(theirs, 0.04);
+    ws.save_form();
+    settled(&mut ws);
+    assert_eq!(x(&p), theirs);
+    assert_eq!(form(&ws).changed.len(), 1);
+}
+
 #[test]
 fn a_dimension_is_saved_after_a_dependency_is_added() {
     let p = Project::new().with_sketch();

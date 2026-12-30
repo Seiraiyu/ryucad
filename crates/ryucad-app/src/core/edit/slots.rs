@@ -70,6 +70,14 @@ impl Slot<'_> {
         }
     }
 
+    /// What the file holds under it, rounded nowhere.
+    fn stored(&self) -> String {
+        match self {
+            Slot::Field(Field { exact: Some(x), .. }) => x.clone(),
+            _ => self.read(),
+        }
+    }
+
     /// As typed or chosen.
     fn typed(&self) -> String {
         match self {
@@ -105,27 +113,6 @@ impl Slot<'_> {
             }
         }
     }
-
-    /// As it was read, with nothing said beside it and nothing offered:
-    /// what two readings of one feature are compared by.
-    pub(super) fn plain(&mut self) {
-        match self {
-            Slot::Field(f) => {
-                f.text.clone_from(&f.read);
-                f.value = None;
-                f.error = None;
-            }
-            Slot::Choice(c) => {
-                c.chosen.clone_from(&c.read);
-                c.options.clear();
-            }
-            Slot::Flag(f) => f.chosen = f.read,
-            Slot::Picks(p) => {
-                p.chosen.clone_from(&p.read);
-                p.options.clear();
-            }
-        }
-    }
 }
 
 /// Lays what was typed into `mine` over `theirs`, the same form read
@@ -146,7 +133,7 @@ pub fn carry(mine: &[Slot], theirs: &mut [Slot]) -> Vec<Changed> {
         };
         let typed = m.typed();
         let listed = match now {
-            Some(t) if same && t.read() == m.read() => {
+            Some(t) if same && t.stored() == m.stored() => {
                 t.put(&typed);
                 continue;
             }
