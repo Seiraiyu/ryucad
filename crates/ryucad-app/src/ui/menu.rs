@@ -210,9 +210,9 @@ fn group_of(id: &str) -> u8 {
         "file.import_step" | "file.update_import" | "file.export" => 1,
         "file.close" | "file.quit" => 2,
         "edit.preferences" => 1,
-        "view.fit" | "view.fit_selection" | "view.quality" | "view.edges" | "view.sketches"
-        | "view.datums" | "view.threads" | "view.nav_cube" | "view.triad" | "view.origin"
-        | "view.show" | "view.orbit_axis" | "view.show_all" => 1,
+        "view.fit" | "view.fit_selection" | "view.quality" | "view.edges" | "view.xray"
+        | "view.sketches" | "view.datums" | "view.threads" | "view.nav_cube" | "view.triad"
+        | "view.origin" | "view.show" | "view.orbit_axis" | "view.show_all" => 1,
         "view.compare_head"
         | "view.compare_with"
         | "view.compare_stop"

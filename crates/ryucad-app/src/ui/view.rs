@@ -2465,6 +2465,9 @@ impl View {
         if tabs.contains(&"view.compare_swap") {
             ws.swap_compare();
         }
+        if tabs.contains(&"view.xray") {
+            ws.set_xray(!ws.model.xray);
+        }
         self.hovered = response.hovered();
         if response.hovered() && !ui.ctx().text_edit_focused() {
             let all = tabs.contains(&"view.show_all");

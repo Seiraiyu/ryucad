@@ -149,3 +149,20 @@ fn a_reconnected_window_keeps_its_focus() {
     assert_eq!(ws.model.focus.as_deref(), Some("p"));
     assert_eq!(p.ok(&["focus"])["focus"], "p");
 }
+
+/// Design 1838: a window in X-ray is still when its daemon comes back,
+/// and the new session knows.
+#[test]
+fn a_reconnected_window_stays_in_xray() {
+    let p = Project::new().with_part();
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    frames(&mut ws, |ws| ws.idle());
+    ws.set_xray(true);
+    frames(&mut ws, |ws| ws.idle());
+    p.ok(&["daemon", "stop"]);
+    frames(&mut ws, |ws| ws.lost);
+    frames(&mut ws, |ws| {
+        !ws.lost && ws.idle() && ws.session.people.get(ws.me()).is_some_and(|m| m.xray)
+    });
+    assert!(ws.model.xray);
+}

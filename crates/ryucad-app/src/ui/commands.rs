@@ -38,6 +38,7 @@ pub fn state(o: &mut Opened) -> State {
             .map(|c| c.named().to_owned()),
         blink: o.ws.comparing.blink.clone(),
         edges: o.view.edges,
+        xray: o.ws.model.xray,
         sketches: o.view.sketches,
         datums: o.view.datums,
         threads: o.view.threads,
@@ -393,6 +394,7 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
                     .unwrap_or_default();
             o.view.fit_entities(&mut o.ws, &selection);
         }
+        "view.xray" => o.ws.set_xray(!o.ws.model.xray),
         "view.edges" => toggle(o, "display.edges", o.view.edges),
         "view.sketches" => toggle(o, "display.sketches", o.view.sketches),
         "view.datums" => toggle(o, "display.datums", o.view.datums),

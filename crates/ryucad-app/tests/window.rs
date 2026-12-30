@@ -10121,6 +10121,179 @@ fn a_selection_is_found_and_painted_once() {
     assert!(counts(&h).0 > was.0, "another selection");
 }
 
+/// A 40 mm case round a 12 mm peg, as assembly `unit`, loaded.
+fn case_and_peg() -> (Project, Harness<'static, App>) {
+    let p = Project::named("case-and-peg");
+    for (part, kind, params, origin) in [
+        ("case", "box", &["x=40", "y=40", "z=40"][..], "-20,-20,-20"),
+        ("peg", "cylinder", &["radius=6", "height=12"], "0,0,-6"),
+    ] {
+        p.ok(&["part", "create", part]);
+        let mut args = vec!["feature", "add", part, kind, "--id", "body"];
+        params.iter().for_each(|x| args.extend(["--param", x]));
+        args.extend(["--origin", origin]);
+        p.ok(&args);
+    }
+    p.ok(&["part", "create", "unit", "--assembly"]);
+    for part in ["case", "peg"] {
+        p.ok(&[
+            "feature", "add", "unit", "instance", "--id", part, "--of", part,
+        ]);
+    }
+    let mut h = window(&p);
+    frames(&mut h, |a| match &a.screen {
+        ryucad_app::ui::app::Screen::Opened(o) => o.ws.idle() && o.ws.model.drawn().count() == 2,
+        _ => false,
+    });
+    h.step();
+    (p, h)
+}
+
+/// The viewport's pixels, the pointer resting over its corner, where
+/// nothing is, once the window is still.
+fn viewport_pixels(h: &mut Harness<'static, App>) -> Vec<[u8; 4]> {
+    let rect = h.state().opened().view.rect;
+    h.event(egui::Event::PointerMoved(
+        rect.left_bottom() + egui::vec2(8.0, -8.0),
+    ));
+    frames(h, |a| a.opened().ws.idle());
+    h.run_steps(3);
+    let ppp = h.ctx.pixels_per_point();
+    let mid = egui::Rect::from_center_size(rect.center(), rect.size() * 0.5) * ppp;
+    let img = h.render().unwrap();
+    let mut out = Vec::new();
+    for y in mid.min.y as u32..mid.max.y as u32 {
+        for x in mid.min.x as u32..mid.max.x as u32 {
+            out.push(img.get_pixel(x, y).0);
+        }
+    }
+    out
+}
+
+/// Whether the status line says the window is in X-ray.
+fn says_xray(h: &Harness<'static, App>) -> bool {
+    use egui_kittest::kittest::NodeT;
+    h.query_all_by_role(egui::accesskit::Role::Label)
+        .any(|n| NodeT::accesskit_node(&n).value().as_deref() == Some("X-ray"))
+}
+
+/// Design 1838: X over the view shows the peg inside its case and says
+/// so; X again puts back the picture that was there. The menu does it
+/// too, and an agent.
+#[test]
+fn x_shows_the_inside() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let (p, mut h) = case_and_peg();
+    let on = |h: &Harness<'static, App>| h.state().opened().ws.model.xray;
+    let plain = viewport_pixels(&mut h);
+    assert!(!says_xray(&h));
+    hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
+    assert!(on(&h), "at once, before the daemon answers");
+    let xray = viewport_pixels(&mut h);
+    assert!(says_xray(&h));
+    let changed = plain.iter().zip(&xray).filter(|(a, b)| a != b).count();
+    assert!(changed > plain.len() / 20, "{changed} of {}", plain.len());
+    // The peg is what a case with nothing in it wouldn't show.
+    p.ok(&["hide", "unit/peg"]);
+    frames(&mut h, |a| a.opened().ws.model.hidden.len() == 1);
+    let empty = viewport_pixels(&mut h);
+    let peg = empty.iter().zip(&xray).filter(|(a, b)| a != b).count();
+    assert!(peg > 100, "{peg} pixels of the peg");
+    p.ok(&["show", "--all"]);
+    frames(&mut h, |a| a.opened().ws.model.hidden.is_empty());
+    let me = h.state().opened().ws.me().to_owned();
+    let told = |p: &Project| {
+        let all = p.ok(&["participants"])["participants"].clone();
+        (all.as_array().unwrap().iter())
+            .find(|x| x["id"] == me.as_str())
+            .unwrap()["xray"]
+            .clone()
+    };
+    assert_eq!(told(&p), true);
+    hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
+    assert!(
+        viewport_pixels(&mut h) == plain,
+        "the picture that was there"
+    );
+    assert!(!says_xray(&h));
+    assert_eq!(told(&p), false);
+    menu(&mut h, "View", "X-ray");
+    frames(&mut h, |a| a.opened().ws.model.xray && a.opened().ws.idle());
+    p.ok(&["xray", "off"]);
+    frames(&mut h, |a| !a.opened().ws.model.xray);
+    p.ok(&["xray", "on"]);
+    frames(&mut h, |a| a.opened().ws.model.xray);
+}
+
+/// X-ray lasts: Esc clears the selection, not X-ray, and another part
+/// opens in it. X works in the Markup bar, two quick presses end where
+/// they began, and an x typed in a field is an x.
+#[test]
+fn x_ray_stays_until_x_again() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let (p, mut h) = case_and_peg();
+    let on = |h: &Harness<'static, App>| h.state().opened().ws.model.xray;
+    viewport_pixels(&mut h);
+    hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
+    hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
+    assert!(!on(&h));
+    // Never on again, whatever comes back from the first.
+    let t = Instant::now();
+    while !h.state().opened().ws.idle() || t.elapsed() < Duration::from_millis(300) {
+        h.step();
+        assert!(!on(&h), "an older answer undid the last press");
+        std::thread::sleep(Duration::from_millis(2));
+    }
+    hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
+    frames(&mut h, |a| a.opened().ws.idle());
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .select(vec!["unit/peg".into()], ryucad::live::SelectMode::Replace);
+    h.run_steps(2);
+    h.key_press(egui::Key::Escape);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && ws.myself().is_some_and(|m| m.selection.is_empty())
+    });
+    assert!(on(&h), "Esc left X-ray");
+    p.ok(&["focus", "case"]);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.model.focus.as_deref() == Some("case") && ws.idle()
+    });
+    assert!(on(&h), "another part");
+    // Typed in the tree's search, it is a letter.
+    h.get_by_label("Search tree").focus();
+    h.run_steps(2);
+    hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
+    h.event(egui::Event::Text("x".into()));
+    h.run_steps(2);
+    assert!(on(&h), "typing turned it off");
+    assert_eq!(h.state().opened().view.tree.query, "x");
+    // And while marking up, X looks inside as ever.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.ctx.memory_mut(|m| {
+        if let Some(f) = m.focused() {
+            m.surrender_focus(f);
+        }
+    });
+    h.get_by_label("Markup").click();
+    waited(&mut h, "the bar", |a| {
+        a.opened().ws.annotations.markup.is_some()
+    });
+    viewport_pixels(&mut h);
+    hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
+    assert!(!on(&h), "X in the Markup bar");
+}
+
 /// Design 1838: what is see-through follows the session, and what is
 /// selected or highlighted stays solid in X-ray; the pointer and what a
 /// tile lights up change nothing.

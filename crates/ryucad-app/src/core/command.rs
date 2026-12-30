@@ -296,6 +296,14 @@ pub const COMMANDS: &[Command] = &[
         .icon("arrows-out")
         .context(&ROWS)
         .hidden(),
+    // Everything see-through but what is selected (design 1838): the
+    // window's own look, so in every mode and while marking up.
+    cmd("view.xray", "X-ray", View)
+        .icon("xray")
+        .toolbar()
+        .keys(&["X"])
+        .viewport()
+        .toggle(),
     // View > Show for the part a row is or places, so "Show" means the
     // window's focus everywhere (#541).
     cmd("view.show_row", "Show", View)
@@ -655,6 +663,8 @@ pub struct State {
     pub blink: crate::core::compare::Blink,
     /// Display toggles and the Measure tool, as they stand.
     pub edges: bool,
+    /// The window is in X-ray.
+    pub xray: bool,
     pub sketches: bool,
     pub datums: bool,
     pub threads: bool,
@@ -912,6 +922,7 @@ pub fn offered(id: &str, import: Option<bool>) -> bool {
 pub fn checked(id: &str, s: &State) -> Option<bool> {
     Some(match id {
         "view.edges" => s.edges,
+        "view.xray" => s.xray,
         "view.sketches" => s.sketches,
         "view.datums" => s.datums,
         "view.threads" => s.threads,
