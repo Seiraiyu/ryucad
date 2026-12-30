@@ -283,8 +283,9 @@ fn impedance_specs_are_the_nets_targets() {
     let v = run(&["import", "design", xml.to_str().unwrap()]);
     assert_eq!(v["ok"], true, "{v}");
     let board = v["result"]["boards"][0].as_str().unwrap();
-    let z = run(&["board", "impedance", board]);
-    assert_eq!(z["ok"], true, "{z}");
-    let said = z.to_string();
-    assert!(said.contains("50000") && said.contains("60400"), "{z}");
+    for (net, mohm) in [("n0", 50_000), ("n1", 60_400)] {
+        let z = run(&["board", "impedance", board, "--net", net]);
+        assert_eq!(z["ok"], true, "{z}");
+        assert!(z.to_string().contains(&mohm.to_string()), "{z}");
+    }
 }
