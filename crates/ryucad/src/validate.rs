@@ -2711,6 +2711,35 @@ pub(crate) mod tests {
         assert_eq!(c[0]["error"]["details"]["removed_by"], "skim");
     }
 
+    /// #2199: Git takes a file away and writes it back while it merges. A
+    /// session that built the part in between doesn't go on saying that
+    /// the file is missing once it holds a conflict.
+    #[test]
+    fn a_file_read_as_missing_during_a_merge_is_read_again() {
+        let mut m = boxed();
+        both_edit(&mut m, json!({"x": 15}), json!({"x": 12}));
+        let file = m.dir.path().join("parts/p/features/b.json");
+        m.merge("theirs");
+        let merged = std::fs::read(&file).unwrap();
+        std::fs::remove_file(&file).unwrap();
+        m.session.reload().unwrap();
+        let e = m.call("rebuild", json!({"part": "p"})).unwrap_err();
+        assert_eq!(
+            e.details["parts"][0]["features"][0]["error"]["code"],
+            "not_found"
+        );
+        std::fs::write(&file, merged).unwrap();
+        m.session.reload().unwrap();
+        let v = m.call("merge.status", json!({})).unwrap();
+        let ids: Vec<&Value> = v["conflicts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|c| &c["id"])
+            .collect();
+        assert_eq!(ids, ["parts/p/features/b.json#/params/x"], "{v}");
+    }
+
     /// Issue #87: a parameter conflict fails a feature of a solid's chain
     /// (its founder, or a join on it); what follows it in the chain fails
     /// through it, and the conflict is the only thing to settle.

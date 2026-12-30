@@ -337,7 +337,8 @@ enum Command {
         #[arg(long, value_name = "REV")]
         rev: Option<String>,
     },
-    /// Rebuild one part, or all of them.
+    /// Rebuild one part, or all of them. Exits 1 when a feature fails; an
+    /// assembly's takes in every part it places at `working`, at any depth.
     Rebuild {
         part: Option<String>,
         #[command(flatten)]
@@ -370,7 +371,8 @@ enum Command {
     /// current, bodies don't intersect themselves and mesh cleanly. Exits
     /// 1 when anything fails. Interference only with --interference.
     Check {
-        /// Only this part (and the project's own issues).
+        /// Only this part (and the project's own issues), with the failing
+        /// features of every part an assembly places at `working`, at any depth.
         part: Option<String>,
         /// Also report what changed from this revision (main, HEAD~1),
         /// bodies included, as `diff --model` does.

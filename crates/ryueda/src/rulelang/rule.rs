@@ -1,4 +1,5 @@
-//! `rules/<id>.json`, kind `ryueda.rule`, format 1 (ryueda 18.D).
+//! `rules/<id>.json`, kind `ryueda.rule` (ryueda 18.D): format 1, and 2
+//! for a rule about a board, or one with evidence (ryueda 16.I).
 
 use super::require::Require;
 use crate::error::{Code, Result};
@@ -11,7 +12,8 @@ use serde::{Deserialize, Serialize};
 use std::collections::BTreeMap;
 
 pub const KIND: &str = "ryueda.rule";
-pub const FORMAT: u64 = 1;
+/// The newest format; [`format_of`] gives the lowest that holds a rule.
+pub const FORMAT: u64 = 2;
 /// The folder rules live in, in a project and in a library project.
 pub const DIR: &str = "rules";
 /// The suffix of a rule's folder of test cases beside it:
@@ -75,6 +77,30 @@ pub struct Rule {
     pub require: Require,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub examples: Vec<String>,
+    /// What it was made from: a review comment (`comment/<id>`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub evidence: Vec<String>,
+}
+
+impl Rule {
+    /// Whether it is about a board: its kind is a board's, or it is `net`
+    /// and what it requires is judged on a board.
+    pub fn board(&self) -> bool {
+        match kind_of(&self.select) {
+            Some(Kind::Net) | None => self.require.board().is_some(),
+            Some(k) => super::require::BOARD.contains(&k),
+        }
+    }
+}
+
+/// The lowest format that holds `r`: schematic rules stay at 1, so an older
+/// ryueda reads them; it says a board rule's file is too new.
+pub fn format_of(r: &Rule) -> u64 {
+    if r.board() || !r.evidence.is_empty() {
+        2
+    } else {
+        1
+    }
 }
 
 fn one() -> i64 {
@@ -83,6 +109,20 @@ fn one() -> i64 {
 
 fn a_unit() -> String {
     "a subject".into()
+}
+
+/// Whether a rule file's value needs format 2; one that doesn't read as a
+/// rule is said by its keys.
+pub fn needs_2(v: &serde_json::Value) -> bool {
+    let mut own = v.clone();
+    if let Some(o) = own.as_object_mut() {
+        o.remove("kind");
+        o.remove("format");
+    }
+    match serde_json::from_value::<Rule>(own) {
+        Ok(r) => format_of(&r) == 2,
+        Err(_) => v.get("evidence").is_some(),
+    }
 }
 
 /// A fault in a rule file, at its JSON pointer.
@@ -130,20 +170,32 @@ pub fn judge(r: &Rule) -> Vec<Fault> {
             "preference is a personal rule's level, set by its layer".into(),
         );
     }
-    if let Some((at, m)) = r.select.schematic_fault() {
+    let kind = kind_of(&r.select);
+    let why = match kind.filter(|_| r.board()) {
+        Some(k) => super::require::board_fault(&r.select, k),
+        None if r.board() => None,
+        None => r.select.schematic_fault(),
+    };
+    if let Some((at, m)) = why {
         fault(&format!("/select{at}"), m);
     }
-    let Some(kind) = kind_of(&r.select) else {
+    if r.board() && r.when == When::Review {
+        fault(
+            "/when",
+            "a board rule is judged whenever its board is, not only in review".into(),
+        );
+    }
+    let Some(kind) = kind else {
         fault(
             "/select",
             "a rule's select names exactly one kind, at its top or under all".into(),
         );
         return out;
     };
-    if !kind.schematic() {
+    if !kind.schematic() && !r.board() {
         fault(
             "/select",
-            format!("{} isn't a schematic kind", kind.as_str()),
+            format!("{} isn't a kind a rule selects", kind.as_str()),
         );
     }
     out.extend(r.require.faults(kind).into_iter().map(|(at, m)| Fault {
@@ -246,7 +298,7 @@ pub fn load(src: &dyn Source, dir: &str) -> Result<(Rules, Vec<Found>, Option<bl
 #[cfg(test)]
 mod tests {
     use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
 
     fn rule(v: serde_json::Value) -> Rule {
         serde_json::from_value(v).unwrap()
@@ -262,6 +314,196 @@ mod tests {
         assert_eq!(r.severity, Severity::Warning);
         assert_eq!((r.weight, r.when, r.mandatory), (1, When::Design, false));
         assert!(judge(&r).is_empty(), "{:?}", judge(&r));
+    }
+
+    /// Every board requirement on every kind (ryueda 16.I): taken or
+    /// refused by what the plan's table says it judges.
+    #[test]
+    fn a_board_requirement_takes_its_kinds() {
+        let shaped = [
+            "part", "track", "via", "pad", "smd_pad", "th_pad", "pour", "plane",
+        ];
+        let table: Vec<(Value, &[&str])> = vec![
+            (
+                json!({"distance": {"of": {"part": "U1"}, "min": "1mm", "by": "edge"}}),
+                &shaped,
+            ),
+            (
+                json!({"board_edge": {"max": "2mm", "edge": "left"}}),
+                &shaped,
+            ),
+            (json!({"rotation": [0, 90, "22.5"]}), &["part"]),
+            (json!({"on_side": "top"}), &["part", "silk", "text"]),
+            (
+                json!({"on_side": {"same_as": {"category": "ic"}}}),
+                &["part", "silk", "text"],
+            ),
+            (
+                json!({"lined_up": {"with": {"part": "R*"}, "axis": "x", "within": "0.1mm"}}),
+                &["part", "via"],
+            ),
+            (
+                json!({"on_layers": ["top"]}),
+                &["track", "via", "pour", "plane", "net"],
+            ),
+            (json!({"vias": {"max": 2}}), &["net"]),
+            (json!({"length_ratio": {"max": 1500}}), &["net"]),
+            (json!({"corners": {"max": 4}}), &["net"]),
+            (json!({"reads": "across"}), &["silk", "text"]),
+            (json!({"reads": ["bottom", "right"]}), &["silk", "text"]),
+            (json!({"text_height": {"min": "0.8mm"}}), &["silk", "text"]),
+        ];
+        for (require, kinds) in table {
+            for k in Kind::ALL {
+                let r = rule(json!({"id": "x", "what": "w", "select": {"kind": k},
+                                    "require": require.clone()}));
+                let ok = judge(&r).is_empty();
+                assert_eq!(
+                    ok,
+                    kinds.contains(&k.as_str()),
+                    "{require} on {k:?}: {:?}",
+                    judge(&r)
+                );
+                if ok {
+                    assert!(r.board());
+                    assert_eq!(format_of(&r), 2);
+                    let text = crate::doc::to_string(&r, KIND, format_of(&r));
+                    let (back, f) = read(text.as_bytes(), "rules/x.json").unwrap();
+                    assert!(f.is_empty() && back == r, "{text}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn a_board_rules_faults_name_their_pointer() {
+        let told = |select: Value, require: Value| {
+            let r = rule(json!({"id": "x", "what": "w", "select": select, "require": require}));
+            let f = judge(&r);
+            assert!(!f.is_empty(), "{r:?}");
+            (f[0].pointer.clone(), f[0].message.clone())
+        };
+        let part = || json!({"kind": "part"});
+        for (select, require, at, says) in [
+            (part(), json!({"name": "*"}), "/require/name", "part"),
+            (
+                json!({"kind": "component"}),
+                json!({"rotation": [0]}),
+                "/require/rotation",
+                "judges part, not component",
+            ),
+            (
+                json!({"all": [{"kind": "part"}, {"net": "GND"}]}),
+                json!({"rotation": [0]}),
+                "/select/all/1",
+                "doesn't answer net",
+            ),
+            (
+                json!({"kind": "track"}),
+                json!({"rotation": [0]}),
+                "/require/rotation",
+                "not track",
+            ),
+            (
+                part(),
+                json!({"rotation": []}),
+                "/require/rotation",
+                "list the angles",
+            ),
+            (
+                part(),
+                json!({"rotation": [0, 360]}),
+                "/require/rotation/1",
+                "under 360",
+            ),
+            (
+                part(),
+                json!({"rotation": ["x"]}),
+                "/require/rotation/0",
+                "degrees",
+            ),
+            (
+                part(),
+                json!({"distance": {"of": {"part": "U1"}, "by": "edge"}}),
+                "/require/distance",
+                "min, max or both",
+            ),
+            (
+                part(),
+                json!({"distance": {"of": {"kind": "net"}, "min": "1mm", "by": "edge"}}),
+                "/require/distance/of",
+                "not net",
+            ),
+            (
+                part(),
+                json!({"distance": {"of": {"pin_name": "A"}, "min": "1mm", "by": "edge"}}),
+                "/require/distance/of",
+                "answer pin_name",
+            ),
+            (
+                part(),
+                json!({"distance": {"of": {"part": "U1"}, "min": "3mm", "max": "2mm", "by": "edge"}}),
+                "/require/distance/min",
+                "more than max",
+            ),
+            (
+                part(),
+                json!({"board_edge": {"min": "far"}}),
+                "/require/board_edge/min",
+                "length",
+            ),
+            (
+                part(),
+                json!({"on_side": {"same_as": {"kind": "via"}}}),
+                "/require/on_side/same_as",
+                "selects part",
+            ),
+            (
+                part(),
+                json!({"lined_up": {"with": {"part": "R*"}, "axis": "x", "within": "-1mm"}}),
+                "/require/lined_up/within",
+                "0 or more",
+            ),
+            (
+                json!({"kind": "net"}),
+                json!({"length_ratio": {"max": 900}}),
+                "/require/length_ratio/max",
+                "1000",
+            ),
+            (
+                json!({"kind": "net"}),
+                json!({"on_layers": []}),
+                "/require/on_layers",
+                "name the layers",
+            ),
+            (
+                json!({"kind": "silk"}),
+                json!({"reads": []}),
+                "/require/reads",
+                "sides",
+            ),
+        ] {
+            let (p, m) = told(select, require);
+            assert!(p == at && m.contains(says), "{p}: {m}, not {at}: {says}");
+        }
+        let r = rule(
+            json!({"id": "x", "what": "w", "when": "review", "select": {"kind": "part"},
+                            "require": {"rotation": [0]}}),
+        );
+        assert_eq!(judge(&r)[0].pointer, "/when");
+    }
+
+    /// A schematic rule keeps format 1; evidence alone makes it 2.
+    #[test]
+    fn schematic_rules_stay_at_format_1() {
+        let mut r = rule(
+            json!({"id": "x", "what": "w", "select": {"kind": "net"}, "require": {"name": "*"}}),
+        );
+        assert!(!r.board());
+        assert_eq!(format_of(&r), 1);
+        assert!(!crate::doc::to_string(&r, KIND, 1).contains("evidence"));
+        r.evidence.push("comment/c1".into());
+        assert_eq!(format_of(&r), 2);
     }
 
     #[test]

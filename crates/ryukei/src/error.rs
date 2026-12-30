@@ -378,6 +378,11 @@ pub enum BooleanError {
     /// An intersection, an ordering or a classification that stayed
     /// uncertain: refused rather than guessed.
     Uncertain { a: Name, b: Name },
+    /// `other` cuts the cone's face `cone` through the cone's tip, at
+    /// `at`, and what it leaves of that face can't be meshed: the cut's
+    /// ends don't reach the tip closely enough (#2311). Moving the cut
+    /// off the tip avoids it.
+    AtConeTip { cone: Name, other: Name, at: Point3 },
     /// The result would hold an edge or vertex whose tolerance is past
     /// [`crate::tol::TOLERANCE_CAP`] (design 299): `at` the entity with the
     /// largest, `needed` its tolerance.
@@ -1287,6 +1292,11 @@ impl fmt::Display for BooleanError {
             Self::Uncertain { a, b } => {
                 write!(f, "where faces {a} and {b} meet could not be certified")
             }
+            Self::AtConeTip { cone, other, at } => write!(
+                f,
+                "face {other} cuts cone {cone} through its tip at ({}, {}, {}), and what is left of the cone can't be meshed",
+                at.x, at.y, at.z
+            ),
             Self::ToleranceTooLarge { at, needed } => write!(
                 f,
                 "the result's {at} would need a tolerance of {needed} m, past the cap"
@@ -1944,6 +1954,11 @@ impl BooleanError {
                 faces: faces.into_iter().map(f).collect(),
             },
             B::Uncertain { a, b } => B::Uncertain { a: f(a), b: f(b) },
+            B::AtConeTip { cone, other, at } => B::AtConeTip {
+                cone: f(cone),
+                other: f(other),
+                at,
+            },
             B::ToleranceTooLarge { at, needed } => B::ToleranceTooLarge { at: f(at), needed },
             B::ToolDoesNotDivide { face } => B::ToolDoesNotDivide { face: f(face) },
             e => e,
@@ -2120,6 +2135,19 @@ mod renamed_tests {
             Error::InvalidBoolean(BooleanError::Uncertain { a: fb, b: fa })
         );
         let at = crate::geom::Point3::new(0.0, 0.0, 0.0);
+        assert_eq!(
+            Error::InvalidBoolean(BooleanError::AtConeTip {
+                cone: a,
+                other: b,
+                at
+            })
+            .renamed(&f),
+            Error::InvalidBoolean(BooleanError::AtConeTip {
+                cone: fa,
+                other: fb,
+                at
+            })
+        );
         assert_eq!(
             Error::InvalidBoolean(BooleanError::NonManifold {
                 at,
