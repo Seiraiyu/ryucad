@@ -8,7 +8,7 @@ use std::collections::BTreeMap;
 use std::sync::OnceLock;
 
 use crate::geom::{Pen, Point};
-use crate::model::{Font, FontStroke};
+use crate::model::{Font, FontStroke, Inked};
 
 /// The font's name, as a [`crate::model::Text`] names it.
 pub const BUILTIN_FONT: &str = "ryu-stroke";
@@ -138,18 +138,33 @@ fn strokes(spec: &str) -> Vec<FontStroke> {
     out
 }
 
-/// The built-in font: a box 8 × 12 units, 3 units between characters.
+/// The built-in font: a box 8 × 12 units, 3 units after each character's
+/// ink, which counts for 2 at least; a space is 6 (ryueda 27.C, #2190:
+/// `1` took as much room as `W`).
 pub fn builtin_font() -> &'static Font {
     static FONT: OnceLock<Font> = OnceLock::new();
-    FONT.get_or_init(|| Font {
-        name: BUILTIN_FONT.into(),
-        width: 8 * UNIT,
-        height: 12 * UNIT,
-        offset: 3 * UNIT,
-        chars: GLYPHS
+    FONT.get_or_init(|| {
+        let chars: BTreeMap<_, _> = GLYPHS.iter().map(|(c, s)| (*c, strokes(s))).collect();
+        let ink = chars
             .iter()
-            .map(|(c, s)| (*c, strokes(s)))
-            .collect::<BTreeMap<_, _>>(),
+            .map(|(c, s)| {
+                let xs = || s.iter().flat_map(|s| [s.a.x, s.b.x]);
+                let left = xs().min().unwrap_or(0);
+                (*c, (left, xs().max().unwrap_or(0) - left))
+            })
+            .collect();
+        Font {
+            name: BUILTIN_FONT.into(),
+            width: 8 * UNIT,
+            height: 12 * UNIT,
+            offset: 3 * UNIT,
+            chars,
+            inked: Some(Inked {
+                ink,
+                least: 2 * UNIT,
+                space: 6 * UNIT,
+            }),
+        }
     })
 }
 
@@ -158,7 +173,7 @@ mod tests {
     use super::*;
     use crate::geom::Place;
     use crate::model::Text;
-    use crate::shape::text_shape;
+    use crate::shape::{char_places, text_shape};
 
     #[test]
     fn every_printable_character_but_space_has_strokes() {
@@ -191,6 +206,44 @@ mod tests {
                 panic!("{c:?} draws as {other:?}");
             }
         }
+    }
+
+    /// #2190: no character takes more room than its whole box did, and
+    /// every pair's ink lies one gap apart at least, drawn where
+    /// `char_places` says.
+    #[test]
+    fn characters_take_the_room_of_their_ink() {
+        let f = builtin_font();
+        let w = 800_000;
+        let unit = w / 8;
+        let old = 11 * unit;
+        for a in ' '..='~' {
+            for b in '!'..='~' {
+                let s: String = [a, b].into_iter().collect();
+                let at = char_places(&s, f, w);
+                assert!(at[1].left <= old, "{s:?}: {at:?}");
+                assert!(at[1].left - at[0].right >= 3 * unit, "{s:?}: {at:?}");
+                let t = Text {
+                    font: BUILTIN_FONT.into(),
+                    place: Place::IDENTITY,
+                    width: w,
+                    height: 1_200_000,
+                    line_width: 100,
+                    string: s.clone(),
+                };
+                let ink = text_shape(&t, f).unwrap().bounds().unwrap();
+                assert!((ink.max.x - 50 - at[1].right).abs() <= 1, "{s:?}: {ink:?}");
+                let first = if a == ' ' { at[1].left } else { 0 };
+                assert!((ink.min.x + 50 - first).abs() <= 1, "{s:?}: {ink:?}");
+            }
+        }
+        let l = |s: &str| char_places(s, f, w).last().unwrap().right / unit;
+        assert_eq!(
+            (l("W"), l("1"), l("."), l("1.5"), l("1 1")),
+            (8, 4, 0, 20, 17)
+        );
+        // One it lacks takes a whole box.
+        assert_eq!(l("Ω1"), 15);
     }
 
     #[test]

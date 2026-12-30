@@ -4137,6 +4137,11 @@ enum TextCmd {
         /// out, a bottom layer's text reads mirrored, from below (#1814).
         #[arg(long, value_name = "true|false")]
         mirror: Option<bool>,
+        /// Align the lines of a text of several to its left or right edge,
+        /// as it reads; left out, each is centred. --at stays the centre
+        /// of them all (#2191).
+        #[arg(long, value_name = "left|right")]
+        justify: Option<ryueda::footprint::Justify>,
         #[arg(long)]
         id: Option<String>,
         #[command(flatten)]
@@ -9612,6 +9617,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             thickness,
             rotation,
             mirror,
+            justify,
             id,
             expect,
         })) => Request::BoardTextAdd {
@@ -9623,6 +9629,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             thickness: thickness.clone(),
             rotation: rotation.clone(),
             mirror: *mirror,
+            justify: *justify,
             id: id.clone(),
             expected_revision: expect.expect.clone(),
         },

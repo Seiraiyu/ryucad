@@ -5519,8 +5519,9 @@ pub fn script() -> Vec<Vec<String>> {
             "place",
             "pico",
             "C16",
+            // 27.C: up 0.125 mm, off gc14 (its characters stand closer now).
             "--ref-at",
-            "-3.060001,-1.235001",
+            "-3.060001,-1.11",
             "--ref-rotation",
             "0",
         ],
