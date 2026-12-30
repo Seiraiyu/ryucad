@@ -151,6 +151,14 @@ fn a_render_says_which_faces_it_left_out() {
         got[0]["faces"],
         json!([{"entity": format!("plate/{solid}/{name}"), "kind": "BadDomain"}])
     );
+    // As the command line prints it: the message alone (#2417).
+    let printed = crate::cli::lifted(
+        &["ryucad", "render", "plate", "--out", "x.png"],
+        json!({"warnings": got}),
+    );
+    assert_eq!(printed.len(), 1);
+    let named = format!("plate/{solid}/{name} (BadDomain)");
+    assert!(printed[0].contains(&named), "{printed:?}");
     assert_eq!(render(&mut s, "frame", &[]), got, "an assembly's");
     let all = call(&mut s, "mesh.get", json!({"part": "plate"})).unwrap();
     assert_eq!(all["warnings"], json!(got), "a mesh answer");

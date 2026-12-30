@@ -8527,6 +8527,14 @@ fn lift(cmd: &Command, mut result: Value, warnings: &mut Vec<String>) -> Value {
     result
 }
 
+/// Tests only: the warnings the command line `args` prints of `result`.
+#[cfg(test)]
+pub(crate) fn lifted(args: &[&str], result: Value) -> Vec<String> {
+    let mut warnings = Vec::new();
+    lift(&Cli::parse_from(args).command, result, &mut warnings);
+    warnings
+}
+
 /// The result to print; bytes the answer carries go to the command's
 /// `--out` file.
 fn deliver(cmd: &Command, a: Answer) -> Result<Value> {
