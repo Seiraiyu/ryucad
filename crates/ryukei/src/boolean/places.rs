@@ -199,6 +199,7 @@ mod tests {
             let ops = place::operands(target, &tools(&rod, 6)).unwrap();
             one.install(|| {
                 let before = LOOPS_WALKED.with(|n| n.get());
+                // unmetered: a test, its fixtures small and bounded
                 build_capped(&ops, Scope::Operands, None, None, None, &Meter::free()).unwrap();
                 LOOPS_WALKED.with(|n| n.get()) - before
             })
