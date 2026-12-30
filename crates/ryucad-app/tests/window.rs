@@ -6147,7 +6147,7 @@ fn the_tree_expands_and_collapses_all_and_below_a_row() {
 }
 
 #[test]
-fn a_part_or_instance_row_shows_its_part_as_view_show_does() {
+fn a_part_or_instance_row_opens_its_part_as_view_show_does() {
     let _one = one_at_a_time();
     if !gpu() {
         return;
@@ -6156,12 +6156,12 @@ fn a_part_or_instance_row_shows_its_part_as_view_show_does() {
     let mut h = window(&p);
     both_bolts(&mut h);
     let focus = |a: &App| a.opened().ws.model.focus.clone();
-    // An instance's row shows the part it places.
+    // An instance's row opens the part it places.
     h.get_by_label("b1 (bolt @ working, fixed)")
         .click_secondary();
-    context_item(&mut h, "Show");
+    context_item(&mut h, "Open");
     frames(&mut h, |a| focus(a).as_deref() == Some("bolt"));
-    // A solid's visibility is Hide and Unhide, so Show means one thing.
+    // A solid's visibility is Hide and Unhide; opening is a part's.
     h.get_all_by_label("shank (solid)")
         .next()
         .unwrap()
@@ -6174,17 +6174,104 @@ fn a_part_or_instance_row_shows_its_part_as_view_show_does() {
         .last()
         .unwrap();
     assert!(solid.query_by_label("Hide").is_some());
-    assert!(solid.query_by_label("Show").is_none());
+    assert!(solid.query_by_label("Open").is_none());
     h.key_press(egui::Key::Escape);
     h.run_steps(2);
-    // A part's row shows that part.
+    // A part's row opens that part.
     h.get_by(|n| {
         n.label()
             .is_some_and(|l| l.starts_with("frame") && l.ends_with("(assembly)"))
     })
     .click_secondary();
-    context_item(&mut h, "Show");
+    context_item(&mut h, "Open");
     frames(&mut h, |a| focus(a).as_deref() == Some("frame"));
+}
+
+/// Right-clicks the view at `pos`, and waits for its menu.
+fn right_click(h: &mut Harness<'static, App>, pos: egui::Pos2) {
+    h.event(egui::Event::PointerMoved(pos));
+    h.step();
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton {
+            pos,
+            button: egui::PointerButton::Secondary,
+            pressed,
+            modifiers: egui::Modifiers::NONE,
+        });
+    }
+    for _ in 0..10 {
+        h.step();
+        if h.query_all_by_role(egui::accesskit::Role::Menu).count() > 0 {
+            // It is sized on one frame and drawn on the next.
+            h.run_steps(2);
+            return;
+        }
+    }
+    panic!("no menu opened");
+}
+
+/// What is right-clicked on the model opens, hides, isolates, and is
+/// looked at squarely, as its row and the keys do.
+#[test]
+fn the_models_menu_opens_hides_isolates_and_looks_normal() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    let offers = |h: &Harness<'static, App>, item: &str| {
+        h.get_all_by_role(egui::accesskit::Role::Menu)
+            .last()
+            .unwrap()
+            .query_by_label(item)
+            .is_some()
+    };
+    // Hide takes the occurrence, as Tab over it does.
+    let at = over_body(&mut h, "b2/shank");
+    right_click(&mut h, at);
+    context_item(&mut h, "Hide");
+    frames(&mut h, |a| hidden(a) == ["frame/b2"]);
+    // The view's background brings it back.
+    let empty = h.state().opened().view.rect.left_top() + egui::vec2(12.0, 12.0);
+    right_click(&mut h, empty);
+    for item in ["Open", "Hide", "Isolate", "Normal to N"] {
+        assert!(!offers(&h, item), "{item} needs something under it");
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .set_visibility(Vec::new(), Vec::new(), Vec::new(), true);
+    frames(&mut h, |a| hidden(a).is_empty());
+    // Isolate hides every other occurrence.
+    let at = over_body(&mut h, "b2/shank");
+    right_click(&mut h, at);
+    context_item(&mut h, "Isolate");
+    frames(&mut h, |a| hidden(a) == ["frame/b1"]);
+    // Normal to looks square to the face clicked, with nothing selected:
+    // a bolt's cap or, along its axis, its shank.
+    let at = over_body(&mut h, "b2/shank");
+    right_click(&mut h, at);
+    // (The menu names the key beside it.)
+    context_item(&mut h, "Normal to N");
+    frames(&mut h, |a| {
+        let (_, _, forward) = a.opened().view.nav.camera.basis();
+        forward[2].abs() > 0.9999
+    });
+    // Open shows the part the occurrence places, alone.
+    let at = over_body(&mut h, "b2/shank");
+    right_click(&mut h, at);
+    context_item(&mut h, "Open");
+    frames(&mut h, |a| {
+        a.opened().ws.model.shown() == ["bolt"] && a.opened().ws.idle()
+    });
+    // It is open already: its own faces don't offer to open it.
+    let at = over_body(&mut h, "shank");
+    right_click(&mut h, at);
+    assert!(offers(&h, "Hide") && !offers(&h, "Open"));
 }
 
 /// Presses or lets go of the primary button at `pos`.
