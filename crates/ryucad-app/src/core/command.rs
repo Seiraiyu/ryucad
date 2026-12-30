@@ -107,7 +107,7 @@ const ENTITIES: [Context; 5] = [
     Context::Entity(Pick::Datum),
 ];
 
-/// A face alone: what a hole is picked by.
+/// A face alone: what a hole is picked by, and what is looked at squarely.
 const FACE: [Context; 1] = [Context::Entity(Pick::Face)];
 
 /// What can be annotated: every row and entity (a ghost is gone).
@@ -186,15 +186,25 @@ const TREE: [Context; 9] = [
     Context::Tree,
 ];
 
-/// The rows that show a part: a part's, and an instance's for the part
-/// it places (#541).
-const SHOWABLE: [Context; 2] = [Context::Row(Row::Part), Context::Row(Row::Instance)];
+/// What opens a part: its row, an instance's row for the part it places
+/// (#541), and in the view the body a face, edge or vertex is of.
+const OPENABLE: [Context; 5] = [
+    Context::Row(Row::Part),
+    Context::Row(Row::Instance),
+    Context::Entity(Pick::Face),
+    Context::Entity(Pick::Edge),
+    Context::Entity(Pick::Vertex),
+];
 
-/// The rows that can be hidden: a solid, an instance, a copy.
-const HIDEABLE: [Context; 3] = [
+/// What can be hidden: the rows of a solid, an instance and a copy, and
+/// in the view the body a face, edge or vertex is of.
+const HIDEABLE: [Context; 6] = [
     Context::Row(Row::Solid),
     Context::Row(Row::Instance),
     Context::Row(Row::Copy),
+    Context::Entity(Pick::Face),
+    Context::Entity(Pick::Edge),
+    Context::Entity(Pick::Vertex),
 ];
 
 /// The rows an import's mode changes from: its feature's, and the solid
@@ -285,7 +295,7 @@ pub const COMMANDS: &[Command] = &[
     cmd("view.front_top_right", "Isometric", View),
     cmd("view.dimetric", "Dimetric", View),
     cmd("view.trimetric", "Trimetric", View),
-    cmd("view.normal_to", "Normal to", View),
+    cmd("view.normal_to", "Normal to", View).context(&FACE),
     cmd("view.named", "Named views", View).choices(),
     cmd("view.selector", "View selector", View),
     cmd("view.fit", "Zoom to fit", View)
@@ -296,11 +306,19 @@ pub const COMMANDS: &[Command] = &[
         .icon("arrows-out")
         .context(&ROWS)
         .hidden(),
-    // View > Show for the part a row is or places, so "Show" means the
-    // window's focus everywhere (#541).
-    cmd("view.show_row", "Show", View)
+    // Everything see-through but what is selected (design 1838): the
+    // window's own look, so in every mode and while marking up.
+    cmd("view.xray", "X-ray", View)
+        .icon("xray")
+        .toolbar()
+        .keys(&["X"])
+        .viewport()
+        .toggle(),
+    // The part a row is or places, or a body in the view is of, opened as
+    // View > Show opens it (#541).
+    cmd("view.show_row", "Open", View)
         .icon("eye")
-        .context(&SHOWABLE)
+        .context(&OPENABLE)
         .hidden(),
     // A row and everything under it opened or closed (#540), offered on
     // rows with rows under them.
@@ -361,8 +379,24 @@ pub const COMMANDS: &[Command] = &[
     cmd("tree.collapse_all", "Collapse all", Edit)
         .icon("caret-right")
         .context(&TREE),
+    // What was right-clicked in the view, as Tab over it does. (A row has
+    // its Hide or Unhide by its own state.)
+    cmd("view.hide_picked", "Hide", View)
+        .icon("eye-slash")
+        .context(&PLACED)
+        .hidden(),
     cmd("view.isolate", "Isolate", View)
         .icon("eye")
+        .context(&HIDEABLE)
+        .hidden(),
+    // One part made see-through, or solid again (design 1838): a menu
+    // lists the one that would change something ([`offered_through`]).
+    cmd("view.see_through", "Make see-through", View)
+        .icon("xray")
+        .context(&HIDEABLE)
+        .hidden(),
+    cmd("view.make_solid", "Make solid", View)
+        .icon("cube")
         .context(&HIDEABLE)
         .hidden(),
     cmd("view.hide_under", "Hide what is under the pointer", View)
@@ -389,6 +423,8 @@ pub const COMMANDS: &[Command] = &[
             Context::Row(Row::Copy),
             Context::Viewport,
         ]),
+    // Listed only while something is see-through ([`listed`]).
+    cmd("view.all_solid", "Make everything solid", View).context(&[Context::Viewport]),
     cmd("view.compare_head", "Compare with HEAD", View)
         .icon("git-diff")
         .toolbar(),
@@ -655,6 +691,10 @@ pub struct State {
     pub blink: crate::core::compare::Blink,
     /// Display toggles and the Measure tool, as they stand.
     pub edges: bool,
+    /// The window is in X-ray.
+    pub xray: bool,
+    /// A part in the model was made see-through by hand.
+    pub see_through: bool,
     pub sketches: bool,
     pub datums: bool,
     pub threads: bool,
@@ -760,6 +800,9 @@ pub fn mode_allows(id: &str, s: &State) -> Result<(), &'static str> {
     if s.blink.draws_rev() && WRITES.contains(&id) {
         return Err(crate::core::compare::SWAPPED);
     }
+    if s.marking.is_some() && CAMERA.contains(&id) {
+        return Err("The Markup bar locks the camera: Post or Cancel first.");
+    }
     let need = |ok: bool, why: &'static str| if ok { Ok(()) } else { Err(why) };
     match id {
         "annotation.add" | "annotation.here" => need(
@@ -788,9 +831,6 @@ pub fn mode_allows(id: &str, s: &State) -> Result<(), &'static str> {
 pub fn enabled(id: &str, s: &State) -> Result<(), &'static str> {
     mode_allows(id, s)?;
     let need = |ok: bool, why: &'static str| if ok { Ok(()) } else { Err(why) };
-    if s.marking.is_some() && CAMERA.contains(&id) {
-        return Err("The Markup bar locks the camera: Post or Cancel first.");
-    }
     match id {
         "file.update_import" if !s.chosen_import => {
             Err("Choose an imported feature in the tree first.")
@@ -815,6 +855,7 @@ pub fn enabled(id: &str, s: &State) -> Result<(), &'static str> {
                 || s.marking.is_some(),
             "Nothing is selected or chosen.",
         ),
+        "view.all_solid" => need(s.see_through, "Nothing is see-through."),
         "view.normal_to" => need(s.planar_face, "Select a planar face first."),
         "view.flat" => need(
             s.flat || s.flattenable,
@@ -880,6 +921,23 @@ pub fn enabled_on(id: &str, target: &str) -> Result<(), &'static str> {
     }
 }
 
+/// Whether the menus list `id` as things stand: Make everything solid
+/// only while something is see-through, every other command always.
+pub fn listed(id: &str, s: &State) -> bool {
+    id != "view.all_solid" || s.see_through
+}
+
+/// Whether a context menu lists `id` for a part that is see-through
+/// already, all of it (`through`): the one of Make see-through and Make
+/// solid that changes something, every other command always.
+pub fn offered_through(id: &str, through: bool) -> bool {
+    match id {
+        "view.see_through" => !through,
+        "view.make_solid" => through,
+        _ => true,
+    }
+}
+
 /// Whether a face's context menu lists `id`: Select hole and Select
 /// siblings only on a face a listed hole has (`hole`), every other
 /// command always.
@@ -912,6 +970,7 @@ pub fn offered(id: &str, import: Option<bool>) -> bool {
 pub fn checked(id: &str, s: &State) -> Option<bool> {
     Some(match id {
         "view.edges" => s.edges,
+        "view.xray" => s.xray,
         "view.sketches" => s.sketches,
         "view.datums" => s.datums,
         "view.threads" => s.threads,
@@ -1302,6 +1361,7 @@ mod tests {
             one_shown: true,
             assembly_shown: true,
             planar_face: true,
+            see_through: true,
             weighable: true,
             comparing: Some("main".into()),
             blink: crate::core::compare::Blink {
@@ -1457,6 +1517,8 @@ mod tests {
             let hideable = matches!(r, Row::Solid | Row::Instance | Row::Copy);
             assert_eq!(got.contains(&"view.isolate"), hideable, "{r:?}");
             assert_eq!(got.contains(&"view.show_all"), hideable, "{r:?}");
+            assert_eq!(got.contains(&"view.see_through"), hideable, "{r:?}");
+            assert_eq!(got.contains(&"view.make_solid"), hideable, "{r:?}");
         }
         assert_eq!(
             ids(Context::Row(Row::Part)),
@@ -1500,6 +1562,20 @@ mod tests {
             if matches!(k, Pick::Face | Pick::Edge | Pick::Vertex | Pick::Datum) {
                 want.push("view.rotate_about");
             }
+            // A face is looked at squarely; the body any of them is of is
+            // opened, hidden and isolated.
+            if k == Pick::Face {
+                want.push("view.normal_to");
+            }
+            if matches!(k, Pick::Face | Pick::Edge | Pick::Vertex) {
+                want.extend([
+                    "view.show_row",
+                    "view.hide_picked",
+                    "view.isolate",
+                    "view.see_through",
+                    "view.make_solid",
+                ]);
+            }
             want.push("annotation.add");
             if matches!(k, Pick::Face | Pick::Edge | Pick::Vertex) {
                 want.extend(["edit.move", "edit.mate"]);
@@ -1517,11 +1593,49 @@ mod tests {
         );
         assert_eq!(
             ids(Context::Viewport),
-            ["view.fit", "view.show_all", "annotation.here"]
+            [
+                "view.fit",
+                "view.show_all",
+                "view.all_solid",
+                "annotation.here"
+            ]
         );
+        assert_eq!(get("view.show_row").unwrap().title, "Open");
         assert_eq!(ids(Context::Tab), ["view.close_tile", "view.reset_layout"]);
         assert!(enabled_on("view.close_tile", "viewport").is_err());
         assert_eq!(enabled_on("view.close_tile", "history"), Ok(()));
+    }
+
+    /// A menu lists the one that changes something (design 1838).
+    #[test]
+    fn see_through_is_offered_where_it_changes_something() {
+        let one = |through| {
+            ["view.see_through", "view.make_solid", "view.isolate"]
+                .map(|id| offered_through(id, through))
+        };
+        assert_eq!(one(false), [true, false, true]);
+        assert_eq!(one(true), [false, true, true]);
+        let mut s = State::default();
+        assert!(!listed("view.all_solid", &s) && listed("view.show_all", &s));
+        assert!(enabled("view.all_solid", &s).is_err());
+        s.see_through = true;
+        assert!(listed("view.all_solid", &s));
+        assert_eq!(enabled("view.all_solid", &s), Ok(()));
+    }
+
+    /// A menu's entries act on what was right-clicked, so only
+    /// [`mode_allows`] gates them: the Markup bar's lock is part of it.
+    #[test]
+    fn the_markup_bar_locks_the_menus_camera_too() {
+        let s = State {
+            marking: Some(crate::core::markup::Tool::Pen),
+            ..State::default()
+        };
+        for id in ["view.normal_to", "view.show_row", "view.fit_row"] {
+            assert!(mode_allows(id, &s).is_err(), "{id}");
+            assert_eq!(mode_allows(id, &State::default()), Ok(()), "{id}");
+        }
+        assert_eq!(mode_allows("view.hide_picked", &s), Ok(()));
     }
 
     #[test]

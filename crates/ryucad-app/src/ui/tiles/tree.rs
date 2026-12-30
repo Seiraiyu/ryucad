@@ -426,12 +426,12 @@ fn row_ui(
         None => r,
     };
     did.clicked = r.clicked();
-    // A part's row shown by a double click, as View > Show does (#541).
+    // A part's row opened by a double click, as View > Show does (#541).
     if r.double_clicked() && row.menu == Some(crate::core::command::Row::Part) {
         did.run = row.reference.clone().map(|t| ("view.show_row", t));
     }
     // The registry's commands for the row, and a solid's Hide or Unhide
-    // ("Show" is View > Show's: the window's focus, #541).
+    // ("Open" is View > Show's: the window's focus, #541).
     // A menu the keyboard opened stays that popup until it closes (a
     // context menu is another popup, so it would never show).
     let keyed = view.tree_menu.as_deref() == Some(row.id.as_str());
@@ -456,7 +456,8 @@ fn row_ui(
                 }
             }
             if let Some(kind) = row.menu {
-                use crate::core::command::Context;
+                use crate::core::command::{Context, offered_through};
+                let through = ws.model.all_see_through(&reference);
                 // Expand and Collapse below only where rows come under it.
                 if let Some((id, _)) = crate::ui::commands::context_menu_where(
                     ui,
@@ -464,7 +465,10 @@ fn row_ui(
                     Context::Row(kind),
                     Some(&reference),
                     row.import,
-                    |id| row.children || !crate::core::command::below(id),
+                    |id| {
+                        (row.children || !crate::core::command::below(id))
+                            && offered_through(id, through)
+                    },
                 ) {
                     // The tree's own commands act on the row by its id.
                     let target = if id.starts_with("tree.") {
@@ -480,7 +484,6 @@ fn row_ui(
             did.keyed = Some(shown.is_some());
         }
     }
-    let _ = ws;
     did
 }
 

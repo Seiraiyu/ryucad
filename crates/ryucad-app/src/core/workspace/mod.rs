@@ -660,6 +660,7 @@ impl Workspace {
             self.model.hidden = hidden;
             self.model.generation += 1;
         }
+        self.follow_xray();
     }
 
     /// Sends `req`, as the window's mode allows: as it is, as a proposed
@@ -780,12 +781,17 @@ impl Workspace {
     }
 
     /// When something feedback shows is due to change: a long request's
-    /// bar to show, a toast to go.
+    /// bar to show, a toast to go, a failed mesh to ask for again.
     pub fn feedback_due(&self, now: Instant) -> Option<Duration> {
-        match (self.progress.due(now), self.toasts.due(now)) {
-            (Some(a), Some(b)) => Some(a.min(b)),
-            (a, b) => a.or(b),
-        }
+        let retry = self.model.mesh_retry_at();
+        [
+            self.progress.due(now),
+            self.toasts.due(now),
+            retry.map(|at| at.saturating_duration_since(now)),
+        ]
+        .into_iter()
+        .flatten()
+        .min()
     }
 
     /// This window's participant ID.
@@ -918,6 +924,10 @@ impl Workspace {
             self.reconnect(now);
             return;
         }
+        let again = self.model.take_mesh_retries(now);
+        if !again.is_empty() {
+            self.fetch(again);
+        }
         self.follow_views();
         // What others show in Measure (35.D).
         self.others_measured();
@@ -1002,6 +1012,9 @@ impl Workspace {
             self.camera_due = self.camera_last.clone();
         }
         self.camera_sent = None;
+        // …nor that it is in X-ray: told once the rest is, below.
+        let xray = self.model.xray;
+        self.session.xray_asked = 0;
         if self
             .session
             .following
@@ -1033,6 +1046,9 @@ impl Workspace {
         }
         if let Some(part) = self.model.focus.clone() {
             self.set_focus(Some(part));
+        }
+        if xray {
+            self.set_xray(true);
         }
         // A new daemon may see damage, and commits, the old one didn't.
         self.rediagnose();

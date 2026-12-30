@@ -706,7 +706,7 @@ impl Round {
 /// triangles are as close to it as the whole body's are, and the cost no
 /// longer grows with the body. The whole body is meshed for a body, for an
 /// edge, and for a face that doesn't mesh whole alone. A mesh that would
-/// be too large or leaves faces out is `Unsupported`.
+/// be too large or leaves the entity's faces out is refused, saying which.
 pub(super) fn mesh_of(s: &Side<'_>, chord: f64, meter: &Meter) -> Result<Option<BodyMesh>, Error> {
     if matches!(s.entity, Entity::Vertex(_)) {
         return Ok(None);
@@ -721,13 +721,14 @@ pub(super) fn mesh_of(s: &Side<'_>, chord: f64, meter: &Meter) -> Result<Option<
     {
         return Ok(Some(m));
     }
-    let m = tessellate_in(s.body, &params, meter).map_err(|_| MeasureError::Unsupported)?;
+    let m = tessellate_in(s.body, &params, meter).map_err(super::unmeshed)?;
     let faces = s.faces();
-    if m.faults
+    if let Some(f) = m
+        .faults
         .iter()
-        .any(|f| faces.contains(&f.face) || faces.is_empty())
+        .find(|f| faces.contains(&f.face) || faces.is_empty())
     {
-        return Err(MeasureError::Unsupported.into());
+        return Err(super::face_unmeshed(s.body, f));
     }
     Ok(Some(m))
 }

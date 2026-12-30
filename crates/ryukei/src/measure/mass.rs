@@ -26,7 +26,7 @@ use super::gauss;
 use super::props::{FaceShape, Properties};
 use crate::Error;
 use crate::MeasureError;
-use crate::geom::{Curve, Point2, Point3, Surface, UnitVector3, Vector2, Vector3};
+use crate::geom::{Box3, Curve, Point2, Point3, Surface, UnitVector3, Vector2, Vector3};
 use crate::intersect::face_box;
 use crate::math;
 use crate::mesh::{BodyMesh, FaceMesh, MeshParams, tessellate_turns_in};
@@ -152,6 +152,47 @@ impl Moments {
 /// parameters at both.
 type Sides = HashMap<(u32, u32), Vec<(EdgeId, f64, f64)>>;
 
+/// The coarse mesh of `body` the quadrature runs over, at a thousandth of
+/// its size, and a box that holds it.
+///
+/// `loose` is its faces' boxes, which hold an arc's whole circle or
+/// ellipse: a gently curved body reads far larger than it is (a cone's
+/// cut near a parabola, 17 mm as 260 m), and meshes sized by that are as
+/// much too coarse (#2424). The body is within the chord and its
+/// tolerances of its mesh, faces and all, so the mesh's box grown by them
+/// holds it: where that is under half as large, the body is meshed again
+/// to it. The size halves at least each time, so this ends, and a body
+/// that never read twice too large keeps its first mesh and its box.
+fn coarse_mesh(
+    body: &Body,
+    loose: Box3,
+    mut mesh: impl FnMut(MeshParams) -> Result<BodyMesh, Error>,
+) -> Result<(BodyMesh, Box3), Error> {
+    let size = |b: &Box3| (b.max() - b.min()).length();
+    let mut held = loose;
+    loop {
+        let chord = (size(&held) * 1e-3).max(10.0 * LINEAR_RESOLUTION);
+        let coarse = mesh(MeshParams::new(chord, COARSE_ANGLE))?;
+        let tight = coarse
+            .positions
+            .iter()
+            .map(|&p| Box3::new(p, p))
+            .reduce(|a, b| a.union(&b))
+            .map(|b| b.grow(chord + widest(body)));
+        match tight {
+            Some(b) if size(&b) < 0.5 * size(&held) => held = b,
+            _ => return Ok((coarse, held)),
+        }
+    }
+}
+
+/// The largest edge or vertex tolerance of `body`.
+fn widest(body: &Body) -> f64 {
+    let edges = body.edges().map(|e| body.edges[e].tolerance.get());
+    let vertices = body.vertices().map(|v| body.vertices[v].tolerance.get());
+    edges.chain(vertices).fold(0.0, f64::max)
+}
+
 /// A body's meshes, ready for integration: a coarse one whose parameter
 /// triangles the quadrature runs over, and the fine certified one the
 /// bound comes from.
@@ -177,23 +218,18 @@ impl<'a> Meshed<'a> {
             .map(|f| face_box(body, f))
             .reduce(|a, b| a.union(&b))
             .ok_or(MeasureError::NotAnEntity)?;
-        let size = (bbox.max() - bbox.min()).length();
-        let chord = chord.unwrap_or(size * 1e-5).max(10.0 * LINEAR_RESOLUTION);
         let meshed = |params: MeshParams| -> Result<(BodyMesh, Vec<f64>), Error> {
-            let (mesh, turns) = tessellate_turns_in(body, &params, meter).map_err(|e| match e {
-                Error::MeshTooLarge { .. } => Error::from(MeasureError::Unsupported),
-                e => e,
-            })?;
-            if !mesh.faults.is_empty() {
-                return Err(MeasureError::Unsupported.into());
+            let (mesh, turns) =
+                tessellate_turns_in(body, &params, meter).map_err(super::unmeshed)?;
+            if let Some(f) = mesh.faults.first() {
+                return Err(super::face_unmeshed(body, f));
             }
             Ok((mesh, turns))
         };
+        let (coarse, bbox) = coarse_mesh(body, bbox, |params| Ok(meshed(params)?.0))?;
+        let size = (bbox.max() - bbox.min()).length();
+        let chord = chord.unwrap_or(size * 1e-5).max(10.0 * LINEAR_RESOLUTION);
         let (mesh, turns) = meshed(MeshParams::new(chord, ANGLE))?;
-        let (coarse, _) = meshed(MeshParams::new(
-            (size * 1e-3).max(10.0 * LINEAR_RESOLUTION),
-            COARSE_ANGLE,
-        ))?;
         let mid = bbox.min().lerp(bbox.max(), 0.5);
         let origin = Point3::new(mid.x, mid.y, mid.z);
         let reach = mesh
@@ -226,10 +262,7 @@ impl<'a> Meshed<'a> {
     /// The most a mesh point is from the exact geometry: the chord and
     /// the largest edge or vertex tolerance.
     fn slack(&self) -> f64 {
-        let b = self.body;
-        let edges = b.edges().map(|e| b.edges[e].tolerance.get());
-        let vertices = b.vertices().map(|v| b.vertices[v].tolerance.get());
-        self.chord + edges.chain(vertices).fold(0.0, f64::max)
+        self.chord + widest(self.body)
     }
 
     /// One face's moments at a rule of `n` points a side over the coarse
@@ -953,6 +986,88 @@ mod tests {
                 turn >= 0.0 && turn.is_finite() && turn < area,
                 "{turn} of {area}"
             );
+        }
+    }
+
+    /// `a` and `b` at `place`, together.
+    fn both(a: &Body, b: &Body, place: Rigid) -> Body {
+        use crate::boolean::{BooleanOp, Tool, ToolKey, boolean};
+        let key = ToolKey(1);
+        let tools = [Tool {
+            key,
+            body: b,
+            place,
+        }];
+        boolean(OpKey(9), BooleanOp::Intersect, a, &tools)
+            .unwrap()
+            .0
+    }
+
+    /// #2424: gently curved bodies cut from cylinders, balls and rings of
+    /// 0.2 to 200 m, whose faces' boxes are the whole curve's. The box
+    /// each is sized by holds the whole of it, faces and all, sampled
+    /// finely, and is at most twice as large as that; and its volume's
+    /// bound is under a fiftieth, where it was up to many times the volume.
+    /// A debug build takes one radius: each is ten seconds there.
+    #[test]
+    fn a_gently_curved_body_is_sized_by_itself() {
+        for (k, r) in [0.2, 0.7, 5.0, 33.0, 200.0].into_iter().enumerate() {
+            if cfg!(debug_assertions) && r != 5.0 {
+                continue;
+            }
+            let down = Rigid::translation(Vector3::new(0.0, 0.0, -r));
+            let curved = [
+                primitive::cylinder(OpKey(1), r, 0.2, &Rigid::IDENTITY),
+                primitive::sphere(OpKey(2), r, &down),
+                primitive::torus(OpKey(3), r, r / 3.0, &Rigid::IDENTITY),
+            ];
+            // Each cut to the block's corner at its outermost point.
+            let t = 0.003 + 0.002 * k as f64;
+            let at = [
+                Vector3::new(r - t, -0.04, 0.05),
+                Vector3::new(-0.05, -0.04, -t),
+                Vector3::new(4.0 / 3.0 * r - t, -0.04, -0.03),
+            ];
+            let size = [[0.02, 0.08, 0.1], [0.1, 0.08, 0.02], [0.02, 0.08, 0.06]];
+            for ((c, at), [x, y, z]) in curved.into_iter().zip(at).zip(size) {
+                let block = primitive::block(OpKey(4), x, y, z, &Rigid::translation(at));
+                let b = both(&block.unwrap().0, &c.unwrap().0, Rigid::IDENTITY);
+                let loose = b
+                    .faces()
+                    .map(|f| face_box(&b, f))
+                    .reduce(|a, b| a.union(&b))
+                    .unwrap();
+                let mesh = |p| crate::mesh::tessellate(&b, &p);
+                let (_, held) = coarse_mesh(&b, loose, mesh).unwrap();
+                let fine = mesh(MeshParams::new(1e-5, 0.1)).unwrap();
+                let mut seen: Option<Box3> = None;
+                let mut see = |p: Point3| {
+                    let q = Box3::new(p, p);
+                    assert!(held.union(&q) == held, "R{r}: {p:?} outside {held:?}");
+                    seen = Some(seen.map_or(q, |s| s.union(&q)));
+                };
+                for fm in &fine.faces {
+                    let s = &b.surfaces[b.faces[fm.face].surface];
+                    for t in &fine.triangles[fm.triangles.start as usize..fm.triangles.end as usize]
+                    {
+                        let [p, q, w] = t.map(|c| fine.corners[c as usize].uv);
+                        for i in 0..=4 {
+                            for j in 0..=4 - i {
+                                let (i, j) = (f64::from(i) / 4.0, f64::from(j) / 4.0);
+                                let uv = p + (q - p) * i + (w - p) * j;
+                                see(s.point(uv.x, uv.y));
+                            }
+                        }
+                    }
+                }
+                let across = |b: &Box3| (b.max() - b.min()).length();
+                let (got, true_) = (across(&held), across(&seen.unwrap()));
+                assert!(got <= 2.0 * true_ * 1.01, "R{r}: {got} for {true_}");
+                let m = mass(&b, 1.0, &MassOptions::default()).unwrap();
+                let v = m.volume;
+                assert!(v.bound() < 2e-2 * v.value(), "R{r}: {v:?}");
+                assert!(m.centre_bound < 0.1 * true_, "R{r}: {}", m.centre_bound);
+            }
         }
     }
 

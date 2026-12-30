@@ -214,6 +214,7 @@ pub(crate) const COVERED: &[(&str, &str)] = &[
     ("view.follow", "src/server/tests.rs"),
     ("participant.mode", "src/release.rs"),
     ("visibility.set", "src/visibility.rs"),
+    ("xray.set", "src/visibility.rs"),
     ("explode.save", "src/annotation/propose.rs"),
     ("explode.delete", "src/annotation/propose.rs"),
     ("motion.list", "src/motion.rs"),

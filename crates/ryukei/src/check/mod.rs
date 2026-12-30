@@ -26,7 +26,7 @@ pub(crate) use intersect::{
     check_intersections_in, check_overlaps_in, check_pairs_in, first_fault_in,
 };
 
-pub(crate) use marked::first_fault_beside;
+pub(crate) use marked::{first_fault_beside, first_outline_fault};
 
 use crate::name::Name;
 use crate::topo::{Body, EdgeId, EntityId, FaceId, FinId, LoopId, RegionId, ShellId, VertexId};

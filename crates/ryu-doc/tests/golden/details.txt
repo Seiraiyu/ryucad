@@ -479,6 +479,11 @@ import_via_in_pad exit 1 "Import via in pad"
   why str Why the source never judged vias in pads, when it didn't.
   waived num How many vias already in pads were waived, when the source never judged them.
 
+import_blind_vias exit 1 "Import blind vias"
+  source str The source file, as the import names it.
+  item str `blind_vias`, the preset's field.
+  count num How many of the board's vias are blind or buried.
+
 import_symbol_differs exit 1 "Import symbol differs"
   source str The source file, as the import names it.
   item str The library item, as `<library> <name>`.
@@ -2917,6 +2922,12 @@ manufacture_inserts_differ exit 1 "Manufacture inserts differ"
   part str The part.
   assembly str The assembly `--in` named.
   occurrences arr Each occurrence (`<asm>/<path>`) and its inserts, `{occurrence, inserts: [{mpn, part, count}]}`.
+
+mass_uncertain exit 1 "Mass uncertain"
+  part str The part.
+  solids arr Its solids whose volume can't be vouched for (`<part>/<solid>`).
+  volume_m3 num The volume as measured.
+  bound_m3 num How far off it may be.
 
 font_missing exit 1 "Font missing"
   font str The font asked for: a bundled name or ID, or a project file's path.

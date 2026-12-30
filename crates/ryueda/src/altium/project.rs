@@ -749,6 +749,32 @@ pub(crate) mod tests {
         assert_eq!(v.unused, crate::footprint::Unused::RemoveKeepEnds);
     }
 
+    /// A four-layer board with a via from top to in1 has a preset that
+    /// offers blind vias, said once; one of through vias keeps its
+    /// preset's (#2394).
+    #[test]
+    fn a_board_with_blind_vias_has_a_preset_that_offers_them() {
+        use crate::altium::pcb::tests::{board6, via};
+        let four = board6(2000, 1000)
+            .replace("|LAYER1NEXT=32", "|LAYER1NEXT=2|LAYER2NEXT=3|LAYER3NEXT=32");
+        for (span, blind) in [([1, 2], true), ([1, 32], false)] {
+            let dir = tempfile::tempdir().unwrap();
+            let v = via(1, [500_000, 500_000], 240_000, 120_000, span);
+            let p = with_board_vias(dir.path(), "R7", "\\RU", &four, &v);
+            let (m, _) = read(&p, &Job::default()).unwrap();
+            let b = &m.boards[&Key::new("board", "PCB/b.PcbDoc")];
+            assert_eq!(b.vias.len(), 1);
+            assert_eq!(b.preset.blind_vias, blind, "{span:?}");
+            let said: Vec<_> = m
+                .notes
+                .iter()
+                .filter(|n| n.0.error.code == Code::ImportBlindVias)
+                .map(|n| n.0.error.details["count"].clone())
+                .collect();
+            assert_eq!(said, vec![serde_json::json!(1); usize::from(blind)]);
+        }
+    }
+
     #[test]
     fn a_board_places_its_components_by_their_schematic_parts() {
         let dir = tempfile::tempdir().unwrap();
@@ -767,8 +793,8 @@ pub(crate) mod tests {
         let d = m.design.as_ref().unwrap();
         let c = &d.blocks[&d.root].components[&occ[0]];
         assert_eq!(c.refdes, "R7", "the board's designator");
-        // Tracks on the rails' nets, by their contents; one of no net and
-        // a twin left out, each said.
+        // Tracks on the rails' nets, by their contents; a twin left out and
+        // said, one of no net a copper drawing (#2175).
         use crate::import::model::NetRef;
         assert_eq!(b.tracks.len(), 1);
         let (nr, t) = b.tracks.values().next().unwrap();
@@ -786,7 +812,21 @@ pub(crate) mod tests {
             .filter(|n| n.0.error.details["item"] == "tracks")
             .map(|n| &n.0.error.details["reason"])
             .collect();
-        assert_eq!(reasons, ["duplicate", "no_net"]);
+        assert_eq!(reasons, ["duplicate"]);
+        let copper: Vec<_> = b
+            .drawings
+            .values()
+            .filter(|d| d.layer == "copper.top")
+            .collect();
+        assert_eq!(copper.len(), 1);
+        assert_eq!(
+            copper[0].shape,
+            crate::footprint::Shape::Line {
+                start: [0, 0],
+                end: [0, 2_540_000],
+                width_nm: 254_000,
+            }
+        );
         // Pours: the lower POURINDEX pours first (higher), whatever its
         // size (gbpp's run 42 to 47: ryueda 11.F, round gate-altium-1), the
         // mask's left out.

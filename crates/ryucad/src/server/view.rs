@@ -326,7 +326,7 @@ fn assembly_meshes(
         .into_iter()
         .zip(made)
         .map(|((label, part, s), mesh)| {
-            // A reference's holes are warned of, as a part's are (#676).
+            // Its holes are warned of, as a part's are (#676, #2360).
             let warning = mesh::unmeshed_warning(part, &s.founder, &s.built, &mesh);
             let m = mesh::Meshed {
                 field: None,
@@ -351,8 +351,8 @@ fn is_assembly(session: &Session, part: &str) -> bool {
         == Some(PartKind::Assembly)
 }
 
-/// The warnings bodies' meshes carry (a reference's unmeshed faces), in
-/// body order.
+/// The warnings bodies' meshes carry (their unmeshed faces), in body
+/// order.
 fn mesh_warnings<K>(bodies: &[(K, Result<mesh::Meshed>)]) -> Vec<Value> {
     bodies
         .iter()
@@ -515,7 +515,7 @@ pub(crate) fn mesh_get(
         })
         .collect();
     // Each body is a solid, by its founder (`feature`, as entity
-    // references name it); a reference's holes are warned of.
+    // references name it); its holes are warned of.
     let mut v = json!({"part": pid, "quality": quality.as_str(), "bodies": bodies});
     with_warnings(&mut v, warnings);
     Ok(v)
@@ -1382,10 +1382,30 @@ pub(crate) fn visibility_set(
         isolate,
         show,
         hide,
+        ..Default::default()
     };
     let hidden = crate::visibility::apply(session, &live.get(&id)?.view.hidden, &change)?;
     live.set_hidden(&id, hidden)?;
     Ok(json!({"participant": id, "hidden": live.get(&id)?.view.hidden}))
+}
+
+/// `xray.set`.
+pub(crate) fn xray_set(
+    session: &mut Session,
+    live: Option<&mut Live>,
+    me: Option<&str>,
+    on: Option<bool>,
+    change: crate::visibility::Change,
+    participant: Option<String>,
+) -> Result<Value> {
+    let live = live.ok_or_else(|| live::no_live_session("xray.set"))?;
+    let id = live.compare_target(participant.as_deref(), me)?;
+    let view = &live.get(&id)?.view;
+    let on = on.unwrap_or(view.xray);
+    let through = crate::visibility::apply(session, &view.see_through, &change)?;
+    live.set_xray(&id, on, through)?;
+    let view = &live.get(&id)?.view;
+    Ok(json!({"participant": id, "xray": view.xray, "see_through": view.see_through}))
 }
 
 /// `section.get`.

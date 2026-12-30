@@ -38,6 +38,8 @@ pub fn state(o: &mut Opened) -> State {
             .map(|c| c.named().to_owned()),
         blink: o.ws.comparing.blink.clone(),
         edges: o.view.edges,
+        xray: o.ws.model.xray,
+        see_through: !o.view.glass(&o.ws).through.is_empty(),
         sketches: o.view.sketches,
         datums: o.view.datums,
         threads: o.view.threads,
@@ -160,7 +162,11 @@ pub fn choices(o: &Opened, id: &str) -> Vec<Choice> {
         }
         "view.show" => {
             let focus = o.ws.model.focus.as_deref();
-            let mut out = vec![choice("", "The project's model", focus.is_none())];
+            let mut out = vec![choice(
+                "",
+                crate::core::model::PROJECTS_MODEL,
+                focus.is_none(),
+            )];
             out.extend(o.ws.model.parts.values().map(|p| {
                 let label = if p.assembly {
                     format!("{} (assembly)", p.id)
@@ -378,7 +384,11 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
             o.dialogs.preferences = true;
             o.ws.read_cache();
         }
-        "view.normal_to" => o.view.normal_to(&mut o.ws),
+        // A right-clicked face, else the selected one.
+        "view.normal_to" => match target {
+            Some(face) => o.ws.look_normal_to(face),
+            None => o.view.normal_to(&mut o.ws),
+        },
         // At the pointer over the viewport, else its middle; again closes it.
         "view.selector" => {
             let at = ctx.input(|i| i.pointer.latest_pos());
@@ -393,6 +403,7 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
                     .unwrap_or_default();
             o.view.fit_entities(&mut o.ws, &selection);
         }
+        "view.xray" => o.ws.set_xray(!o.ws.model.xray),
         "view.edges" => toggle(o, "display.edges", o.view.edges),
         "view.sketches" => toggle(o, "display.sketches", o.view.sketches),
         "view.datums" => toggle(o, "display.datums", o.view.datums),
@@ -468,11 +479,22 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
                 o.layout_dirty = true;
             }
         }
+        "view.hide_picked" => {
+            if let Some(t) = target {
+                o.ws.set_visibility(vec![t.to_owned()], Vec::new(), Vec::new(), false);
+            }
+        }
         "view.isolate" => {
             if let Some(t) = target {
                 o.ws.set_visibility(Vec::new(), Vec::new(), vec![t.to_owned()], false);
             }
         }
+        "view.see_through" | "view.make_solid" => {
+            if let Some(t) = target {
+                o.ws.set_see_through(t, id == "view.make_solid");
+            }
+        }
+        "view.all_solid" => o.ws.make_all_solid(),
         "view.show_all" => {
             o.ws.set_visibility(Vec::new(), Vec::new(), Vec::new(), true)
         }
@@ -820,7 +842,9 @@ pub fn context_menu_where(
     offer: impl Fn(&str) -> bool,
 ) -> Option<(&'static str, Option<String>)> {
     let mut chosen = None;
-    for c in command::context(what).filter(|c| command::offered(c.id, import) && offer(c.id)) {
+    for c in command::context(what).filter(|c| {
+        command::offered(c.id, import) && command::listed(c.id, &shown.state) && offer(c.id)
+    }) {
         let mut b = egui::Button::new(c.title);
         if let Some(k) = shown.keys.get(c.id) {
             b = b.shortcut_text(k.as_str());

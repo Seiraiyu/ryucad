@@ -36,14 +36,19 @@ pub fn show(session: &mut Session, board: &str, proposed: Option<&Value>) -> Res
     let unit = p.manifest.default_unit;
     let file = super::cmd::board_of(&p.boards[&id])?;
     let preset = check.rules.preset.clone();
-    let s = match proposed {
-        None => super::stackup::of(&p.presets, file),
+    let own = super::stackup::on(&p.presets, &p.boards[&id], file);
+    let mut s = match proposed {
+        None => own.clone(),
         Some(v) => match v.as_str().and_then(|t| t.strip_prefix("template:")) {
-            Some(t) => super::cmd::template(&preset, t, &super::stackup::of(&p.presets, file))?,
+            Some(t) => super::cmd::template(&preset, t, &own)?,
             None => super::cmd::stackup_from(v, unit)?,
         },
     };
     let n = s.copper();
+    // A proposed stackup is read with what the board draws on its layers.
+    if own.copper() == n {
+        s.drawn = own.drawn;
+    }
     let rules = check.rules.clone().with_stackup(&s);
     let board_ref = id.to_string();
     let warnings: Vec<Value> = if proposed.is_none() {

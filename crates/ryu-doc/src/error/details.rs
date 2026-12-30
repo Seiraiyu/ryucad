@@ -728,6 +728,12 @@ details! {
         key("assembly", Str, "The assembly `--in` named."),
         key("occurrences", Arr, "Each occurrence (`<asm>/<path>`) and its inserts, `{occurrence, inserts: [{mpn, part, count}]}`."),
     ],
+    MassUncertain => [
+        key("part", Str, "The part."),
+        key("solids", Arr, "Its solids whose volume can't be vouched for (`<part>/<solid>`)."),
+        key("volume_m3", Num, "The volume as measured."),
+        key("bound_m3", Num, "How far off it may be."),
+    ],
     AmlComponentMissing => [
         key("item", Str, "The item whose AML lacks it."),
         key("product", Str, "The product the link is to."),
@@ -2699,6 +2705,11 @@ details! {
         key("from", Str, "What in the source said it: a rule's name, or the vias' protection."),
         key("why", Str, "Why the source never judged vias in pads, when it didn't."),
         key("waived", Num, "How many vias already in pads were waived, when the source never judged them."),
+    ],
+    ImportBlindVias => [
+        key("source", Str, "The source file, as the import names it."),
+        key("item", Str, "`blind_vias`, the preset's field."),
+        key("count", Num, "How many of the board's vias are blind or buried."),
     ],
     ImportSymbolDiffers => [
         key("source", Str, "The source file, as the import names it."),

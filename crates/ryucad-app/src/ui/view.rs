@@ -4,12 +4,13 @@
 
 use crate::core::compare::FaceMark;
 use crate::core::cube::{Cube, Hit as CubeHit};
+use crate::core::glass::Glass;
 use crate::core::model::BodyKey;
 use crate::core::nav::{Buttons, Gesture, Modifiers, Nav, Projector};
 use crate::core::pick::{Hit, Picker, Place};
 use crate::core::workspace::Workspace;
 use crate::ui::icon::Icon;
-use crate::ui::scene::{self, DrawList, PaintedFace, Scene, linear};
+use crate::ui::scene::{self, DrawList, PaintedBodies, PaintedFace, Scene, linear};
 use crate::ui::style::{self, Rgb};
 use eframe::egui::{self, PointerButton, Sense};
 use eframe::{egui_wgpu, wgpu};
@@ -105,6 +106,13 @@ pub struct View {
     /// The point vertex positions are relative to on the GPU.
     reference: Option<[f64; 3]>,
     scene: Option<Scene>,
+    /// What the selections, highlights and lit lists paint, as last
+    /// worked out ([`View::ask`]).
+    asked: Option<Asked>,
+    /// What is drawn see-through, as last worked out ([`View::glass`]).
+    glass: Option<GlassFor>,
+    /// How many times the painted instances' bodies were found.
+    paint_finds: u64,
     texture: Option<egui::TextureId>,
     /// The camera has framed the whole model once: loading finished, or
     /// the person moved the camera first.
@@ -485,6 +493,9 @@ impl View {
             hovered_at: None,
             reference: None,
             scene: None,
+            asked: None,
+            glass: None,
+            paint_finds: 0,
             texture: None,
             framed: false,
             framing: None,
@@ -649,6 +660,7 @@ impl View {
     /// when either changes or sketches are shown or hidden; meshes at the
     /// display quality that came since are taken in place.
     pub fn picker(&mut self, ws: &Workspace) -> &Picker {
+        let glass = self.glass(ws);
         let wanted = (ws.model.generation, self.sketches, self.datums);
         if let Some(p) = &mut self.picker
             && self.picked_at == wanted
@@ -673,7 +685,22 @@ impl View {
             // The old picker is gone: trees of meshes nothing holds go.
             self.trees.prune();
         }
-        self.picker.as_ref().expect("just made")
+        let picker = self.picker.as_mut().expect("just made");
+        picker.set_glass(&glass);
+        picker
+    }
+
+    /// How many times the painted instances' bodies were found, and how
+    /// many times they were uploaded: neither moves while what is painted
+    /// and drawn stays the same (#2428).
+    pub fn paint_counts(&self) -> (u64, u64) {
+        let uploads = self.scene.as_ref().map_or(0, Scene::paint_uploads);
+        (self.paint_finds, uploads)
+    }
+
+    /// How many bodies the scene uploaded so far ([`Scene::uploads`]).
+    pub fn uploads(&self) -> u64 {
+        self.scene.as_ref().map_or(0, Scene::uploads)
     }
 
     /// The box around the model, if it has any meshes.
@@ -1037,14 +1064,26 @@ impl View {
         {
             wanted.extend(me.selection.iter().map(|e| (e.clone(), style::SELECTED)));
         }
-        // The pre-highlight: the entity under the pointer, or with whole
-        // bodies picked its body.
+        let glass = self.glass(ws);
+        // Here alone, once a frame: picking asks for the glass many times.
+        if let Some(kept) = &self.glass {
+            debug_assert_eq!(
+                *glass,
+                Glass::of(&ws.model, &kept.chosen),
+                "what is see-through changed with no new `Model::generation`"
+            );
+        }
+        // What a tile lights up goes over those (`Model::lit`).
+        self.ask(ws, wanted);
+        // The pre-highlight, over all of them: the entity under the
+        // pointer, or with whole bodies picked its body.
         let mut hover_body = None;
+        let mut hovered = None;
         if let Some(h) = &self.hover {
             if self.filter.bodies && h.rev.is_none() {
                 hover_body = Some((h.part.clone(), h.feature.clone()));
             } else {
-                wanted.push((h.entity.clone(), style::HOVER));
+                hovered = Some(h.entity.clone());
             }
         }
         // A mate chosen in the tree: its connectors' frames.
@@ -1158,6 +1197,7 @@ impl View {
             }
         }
         let mut lines = Vec::new();
+        let mut over_lines = Vec::new();
         // An unfold chosen: its bend lines; a refold: the strips it
         // folded. A bend under the pointer in the Part tile's table.
         let sheet = chosen
@@ -1198,28 +1238,145 @@ impl View {
             let c = style::CHOSEN;
             lines.extend(m.lines.iter().map(|(ps, _)| (Place::Edge(ps.clone()), c)));
         }
+        // The face under the pointer stays glass where its body is.
+        let under = |k: &BodyKey| {
+            let mut c = linear(style::HOVER);
+            if glass.is(k) {
+                c[3] = ryucad::render::XRAY_HOVER;
+            }
+            c
+        };
         if let Some(k) = hover_body {
-            let c = linear(style::HOVER);
-            faces.extend((0..picker.faces(&k)).map(|i| (k.clone(), i, c)));
+            faces.extend((0..picker.faces(&k)).map(|i| (k.clone(), i, under(&k))));
         }
-        for (e, c) in wanted {
+        let mut over = Vec::new();
+        if let Some(e) = hovered {
             match picker.place(&e) {
-                Some(Place::Face(k, i)) => faces.push((k, i, linear(c))),
+                Some(Place::Face(k, i)) => {
+                    let c = under(&k);
+                    over.push((k, i, c));
+                }
                 // Every contour of a text, else the one place.
-                Some(_) => lines.extend(picker.places(&e).into_iter().map(|p| (p, c))),
-                // An occurrence: every face of what it places.
+                Some(_) => over_lines.extend(picker.places(&e)),
                 None => {
-                    for key in ws.model.occurrence_bodies(&e) {
-                        faces.extend((0..picker.faces(&key)).map(|i| (key.clone(), i, linear(c))));
+                    for k in ws.model.occurrence_bodies(&e) {
+                        over.extend((0..picker.faces(&k)).map(|i| (k.clone(), i, under(&k))));
                     }
                 }
             }
         }
+        // Whole bodies are drawn under every face, so the faces a body's
+        // paint came after go.
+        let asked = self.asked.as_ref().expect("asked above");
+        if !asked.last.is_empty() {
+            faces.retain(|(k, ..)| !asked.last.contains_key(k));
+        }
+        faces.extend(
+            (asked.faces.iter())
+                .filter(|((k, ..), at)| asked.last.get(k).is_none_or(|last| last < at))
+                .map(|(f, _)| f.clone()),
+        );
+        faces.extend(over);
+        lines.extend(asked.lines.iter().cloned());
+        lines.extend(over_lines.into_iter().map(|p| (p, style::HOVER)));
         Painted {
             faces,
+            bodies: Arc::clone(&asked.bodies),
+            glass,
             lines,
             over: frame_lines,
         }
+    }
+
+    /// Works out what `refs`, then what a tile lights up, paint: again
+    /// only when they, or the model or the picker they are found in,
+    /// change (#2428). A pose moving moves the picker alone, so a playing
+    /// motion doesn't find the bodies again.
+    fn ask(&mut self, ws: &Workspace, refs: Vec<(String, Rgb)>) {
+        let picker = self.picker(ws).id();
+        let old = self.asked.take().filter(|a| {
+            a.generation == ws.model.generation
+                && Arc::ptr_eq(&a.lit, &ws.model.lit)
+                && a.refs == refs
+        });
+        if let Some(a) = &old {
+            debug_assert!(
+                a.same_bodies(&ws.model),
+                "the painted bodies changed with no new `Model::generation`"
+            );
+        }
+        if old.as_ref().is_some_and(|a| a.picker == picker) {
+            self.asked = old;
+            return;
+        }
+        let mut asked = Asked {
+            refs,
+            lit: Arc::clone(&ws.model.lit),
+            generation: ws.model.generation,
+            picker,
+            faces: Vec::new(),
+            lines: Vec::new(),
+            last: Default::default(),
+            bodies: Default::default(),
+        };
+        let mut whole = Vec::new();
+        let p = self.picker(ws);
+        for (at, (e, c)) in asked.refs.iter().chain(asked.lit.iter()).enumerate() {
+            match p.place(e) {
+                Some(Place::Face(k, i)) => asked.faces.push(((k, i, linear(*c)), at)),
+                // Every contour of a text, else the one place.
+                Some(_) => (asked.lines).extend(p.places(e).into_iter().map(|p| (p, *c))),
+                None => whole.push((e.as_str(), *c, at)),
+            }
+        }
+        match old {
+            Some(a) => (asked.last, asked.bodies) = (a.last, a.bodies),
+            // The occurrences: every body they place, the last paint
+            // winning.
+            None if !whole.is_empty() => {
+                let refs: Vec<&str> = whole.iter().map(|(e, ..)| *e).collect();
+                let mut bodies = PaintedBodies::new();
+                for (key, i) in ws.model.bodies_among(&refs) {
+                    let (_, c, at) = whole[i];
+                    bodies.insert(key.clone(), linear(c));
+                    asked.last.insert(key, at);
+                }
+                asked.bodies = Arc::new(bodies);
+                self.paint_finds += 1;
+            }
+            None => {}
+        }
+        self.asked = Some(asked);
+    }
+
+    /// What is drawn see-through: worked out again only when the model,
+    /// what was made see-through or, in X-ray, what is selected or
+    /// highlighted changes. This window's own selection counts, and
+    /// anyone's highlights; the pointer and `Model::lit` don't.
+    pub fn glass(&mut self, ws: &Workspace) -> Arc<Glass> {
+        let m = &ws.model;
+        // Compared in place: picking asks many times a frame.
+        let chosen = || {
+            let mine = ws.myself().into_iter().flat_map(|me| &me.selection);
+            let all = ws.session.people.all.values().flat_map(|p| &p.highlights);
+            (mine.chain(all.flat_map(|h| &h.entities))).filter(|_| m.xray)
+        };
+        let kept = self.glass.take().filter(|g| {
+            g.generation == m.generation
+                && g.glass.all == m.xray
+                && g.chosen.iter().eq(chosen())
+                && g.see_through == m.see_through
+        });
+        let kept = kept.unwrap_or_else(|| {
+            let chosen: Vec<String> = chosen().cloned().collect();
+            GlassFor {
+                generation: m.generation,
+                see_through: m.see_through.clone(),
+                glass: Arc::new(Glass::of(m, &chosen)),
+                chosen,
+            }
+        });
+        Arc::clone(&self.glass.insert(kept).glass)
     }
 
     /// What a shell, offset, mirror or split chosen in the tree adds to
@@ -2331,6 +2488,9 @@ impl View {
         if tabs.contains(&"view.compare_swap") {
             ws.swap_compare();
         }
+        if tabs.contains(&"view.xray") {
+            ws.set_xray(!ws.model.xray);
+        }
         self.hovered = response.hovered();
         if response.hovered() && !ui.ctx().text_edit_focused() {
             let all = tabs.contains(&"view.show_all");
@@ -2367,7 +2527,7 @@ impl View {
         }
         // Drawing: what is in view, each at its level of detail, the
         // levels not here yet fetched nearest first.
-        let Painted { faces, lines, over } = self.painted(ws);
+        let painted = self.painted(ws);
         let height = f64::from(rect.height() * ui.ctx().pixels_per_point());
         let (drawn, wanted) = {
             let _p = crate::core::clock::enter("levels");
@@ -2383,7 +2543,7 @@ impl View {
         };
         ws.fetch_levels(wanted);
         match gpu {
-            Some(rs) => self.draw(ui, ws, rs, rect, &pr, (&faces, &lines, &drawn)),
+            Some(rs) => self.draw(ui, ws, rs, rect, &pr, (&painted, &drawn)),
             None => {
                 ui.painter().text(
                     rect.center(),
@@ -2409,7 +2569,7 @@ impl View {
                 )
             })
         };
-        for (place, c) in &over {
+        for (place, c) in &painted.over {
             let width = 3.0;
             let stroke = egui::Stroke::new(width, style::color32(*c));
             match place {
@@ -2798,14 +2958,31 @@ impl View {
                         (None, _) => Context::Entity(Pick::Sketch),
                     };
                     let hole = crate::core::threads::hole(&ws.model, &h.entity).is_some();
+                    let key = (h.part.clone(), h.feature.clone());
+                    let opens = ws.model.opens(&key);
+                    let part = ws.model.leaf(&key);
+                    let through = ws.model.all_see_through(&part);
                     crate::ui::commands::context_menu_where(
                         ui,
                         &self.commands,
                         what,
                         Some(&h.entity),
                         None,
-                        |id| crate::core::command::on_hole(id, hole),
+                        |id| {
+                            use crate::core::command::{offered_through, on_hole};
+                            on_hole(id, hole)
+                                && offered_through(id, through)
+                                && (id != "view.show_row" || opens.is_some())
+                        },
                     )
+                    // What acts on the whole body takes its part, or what
+                    // Tab over it hides, not the entity.
+                    .map(|(id, entity)| match id {
+                        "view.show_row" => (id, opens),
+                        "view.hide_picked" | "view.isolate" | "view.see_through"
+                        | "view.make_solid" => (id, Some(part)),
+                        _ => (id, entity),
+                    })
                 }
                 None => crate::ui::commands::context_menu(
                     ui,
@@ -3375,7 +3552,7 @@ impl View {
         rs: &egui_wgpu::RenderState,
         rect: egui::Rect,
         pr: &Projector,
-        (faces, lines, drawn): (&[PaintedFace], &[(Place, Rgb)], &[crate::core::lod::Drawn]),
+        (painted, drawn): (&Painted, &[crate::core::lod::Drawn]),
     ) {
         let ppp = ui.ctx().pixels_per_point();
         let px = [
@@ -3415,6 +3592,8 @@ impl View {
         {
             let _p = crate::core::clock::enter("uploads");
             scene.set_looks(&ws.model.looks);
+            scene.paint_bodies(&painted.bodies);
+            scene.set_glass(&painted.glass);
             scene.sync_drawn(&rs.device, drawn, reference);
             scene.sync_ghosts(&rs.device, ws.painted(), &ws.model.shown());
             let chosen = self.chosen.clone();
@@ -3450,7 +3629,10 @@ impl View {
         // Painted edges and vertices, depth-tested so they show only where
         // the entity does (#504); the pre-highlighted one stands out.
         overlay.extend(crate::core::sketch::painted(
-            lines.iter().map(|(p, c)| (p, *c, painted_width(*c))),
+            painted
+                .lines
+                .iter()
+                .map(|(p, c)| (p, *c, painted_width(*c))),
             pr,
             size,
             f64::from(ppp),
@@ -3521,7 +3703,7 @@ impl View {
             perspective: pr.line_pull(),
             light: scene::light(&pr.camera),
             edges: self.edges,
-            faces,
+            faces: &painted.faces,
             background: self
                 .look
                 .viewport_background(ui.visuals().dark_mode, self.contrast),
@@ -3552,9 +3734,51 @@ impl View {
     }
 }
 
+/// What is drawn see-through, and what it was worked out from.
+struct GlassFor {
+    generation: u64,
+    see_through: std::collections::BTreeSet<String>,
+    /// What is selected or highlighted, in X-ray.
+    chosen: Vec<String>,
+    glass: Arc<Glass>,
+}
+
+/// What was asked to be painted, reference by reference, and what that
+/// is on the model.
+struct Asked {
+    refs: Vec<(String, Rgb)>,
+    /// A tile's, after `refs`: counted on from them.
+    lit: Arc<Vec<(String, Rgb)>>,
+    generation: u64,
+    picker: u64,
+    /// Each face with its reference's index.
+    faces: Vec<(PaintedFace, usize)>,
+    lines: Vec<(Place, Rgb)>,
+    /// Each body painted whole, with the index of the reference it is
+    /// painted for: the last one covering it.
+    last: std::collections::HashMap<BodyKey, usize>,
+    bodies: Arc<PaintedBodies>,
+}
+
+impl Asked {
+    /// Whether `model` still answers with these bodies, found again (the
+    /// debug check of what [`View::ask`] keeps).
+    fn same_bodies(&self, model: &crate::core::model::Model) -> bool {
+        let refs: Vec<&str> = (self.refs.iter().chain(self.lit.iter()))
+            .map(|(e, _)| e.as_str())
+            .collect();
+        let found = model.bodies_among(&refs);
+        found.len() == self.last.len() && found.iter().all(|(k, i)| self.last.get(k) == Some(i))
+    }
+}
+
 /// What [`View::painted`] paints this frame.
 struct Painted {
     faces: Vec<PaintedFace>,
+    /// Bodies painted whole, under `faces`.
+    bodies: Arc<PaintedBodies>,
+    /// Which bodies are see-through.
+    glass: Arc<Glass>,
     /// Edges and vertices, drawn in the scene with depth.
     lines: Vec<(Place, Rgb)>,
     /// Lines drawn over the model, hidden or not: a mate's frames.

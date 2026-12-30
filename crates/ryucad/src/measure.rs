@@ -203,17 +203,28 @@ pub fn failed(e: ryukei::Error, entities: &[&str]) -> Error {
         ryukei::Error::InvalidMeasure(m) => match m {
             ryukei::MeasureError::NotAnEntity => "not_an_entity",
             ryukei::MeasureError::Unsupported => "unsupported",
+            ryukei::MeasureError::MeshTooLarge { .. } => "mesh_too_large",
+            ryukei::MeasureError::FaceUnmeshed { .. } => "face_unmeshed",
             ryukei::MeasureError::Uncertain => "uncertain",
         },
         _ => "unsupported",
     };
-    Error::new(
+    let out = Error::new(
         Code::MeasureFailed,
         format!("can't measure {}: {e}", entities.join(" and ")),
     )
     .with("reason", reason)
     .with("kernel", e.to_string())
-    .with("entities", entities)
+    .with("entities", entities);
+    match e {
+        ryukei::Error::InvalidMeasure(ryukei::MeasureError::MeshTooLarge { triangles }) => {
+            out.with("triangles", triangles)
+        }
+        ryukei::Error::InvalidMeasure(ryukei::MeasureError::FaceUnmeshed { face, .. }) => {
+            out.with("face", face.to_string())
+        }
+        _ => out,
+    }
 }
 
 /// A number as output writes it in the default unit: ten significant
@@ -443,6 +454,26 @@ pub fn length_text(x: &Value, unit: Unit) -> Option<Value> {
 fn direction(d: UnitVector3) -> Value {
     let d = d.get();
     json!([d.x, d.y, d.z])
+}
+
+/// Warns `mass_uncertain` when the volume or the area `v` answers for
+/// `of` may be off by as much as it is (#2424).
+fn doubt(v: &mut Value, of: &str, field: bool) {
+    let unsure: Vec<&str> = [("volume", Kind::Volume), ("area", Kind::Area)]
+        .into_iter()
+        .filter(|(name, kind)| {
+            let q = &v[*name];
+            q.is_object()
+                && crate::mass::meaningless(Measured::Bounded {
+                    value: q[kind.key()].as_f64().unwrap_or(f64::NAN),
+                    bound: q[format!("bound_{}", kind.key())].as_f64().unwrap_or(0.0),
+                })
+        })
+        .map(|(name, _)| name)
+        .collect();
+    if !unsure.is_empty() {
+        v["warnings"] = json!([crate::mass::uncertain(of, &unsure, field)]);
+    }
 }
 
 /// An entity's properties, placed by `pose`.
@@ -1104,6 +1135,7 @@ pub fn run(
             v["commit"] = json!(c);
         }
         v["unit"] = json!(unit.as_str());
+        doubt(&mut v, r, true);
         if let Some(p) = args.precision {
             restyle(&mut v, unit, p as usize);
         }
@@ -1498,6 +1530,7 @@ fn legacy(s: &mut Session, entities: &[String], unit: Unit, preview: bool) -> Re
             v["entity"] = json!(refs[0]);
             v["kind"] = json!(kind);
             v["solids"] = json!(one.len());
+            doubt(&mut v, refs[0], false);
             v
         }
         [a, b] => {
@@ -1544,6 +1577,23 @@ fn legacy(s: &mut Session, entities: &[String], unit: Unit, preview: bool) -> Re
 #[cfg(test)]
 mod tests {
     use super::number;
+
+    /// #2459: a kernel refusal says its true reason, with the number or
+    /// the face an agent needs.
+    #[test]
+    fn a_measure_its_mesh_refused_says_why() {
+        use ryukei::MeasureError as M;
+        let face = ryukei::name::Name::from_u128(7);
+        let kind = ryukei::mesh::MeshFaultKind::BadDomain;
+        let e = super::failed(M::FaceUnmeshed { face, kind }.into(), &["p/s"]);
+        assert_eq!(e.details["reason"], "face_unmeshed");
+        assert_eq!(e.details["face"], face.to_string());
+        assert!(e.message.contains("they may cross"), "{}", e.message);
+        let e = super::failed(M::MeshTooLarge { triangles: 9 }.into(), &["p/s"]);
+        assert_eq!(e.details["reason"], "mesh_too_large");
+        assert_eq!(e.details["triangles"], 9);
+        assert!(e.message.contains("9 triangles"), "{}", e.message);
+    }
 
     #[test]
     fn every_length_gets_its_sibling_in_the_unit() {

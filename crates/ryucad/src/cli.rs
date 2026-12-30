@@ -821,6 +821,30 @@ enum Command {
         #[arg(long = "of", value_name = "PARTICIPANT")]
         of: Option<String>,
     },
+    /// Show a participant's window in X-ray (the one human's, else the
+    /// caller's), or stop: everything see-through with its lines showing,
+    /// but what is selected or highlighted.
+    Xray {
+        #[arg(value_enum)]
+        state: OnOff,
+        #[arg(long = "of", value_name = "PARTICIPANT")]
+        of: Option<String>,
+    },
+    /// Make parts, instances at any depth or a part's solids see-through
+    /// in a participant's window (the one human's, else the caller's), or
+    /// solid again.
+    SeeThrough {
+        #[arg(value_name = "REF", required_unless_present_any = ["solid", "all_solid"])]
+        refs: Vec<String>,
+        /// Make this solid again (repeatable).
+        #[arg(long, value_name = "REF")]
+        solid: Vec<String>,
+        /// Make everything solid again first.
+        #[arg(long)]
+        all_solid: bool,
+        #[arg(long = "of", value_name = "PARTICIPANT")]
+        of: Option<String>,
+    },
     /// Cut a participant's window with a section plane (the one human's,
     /// else the caller's; up to three, with --add), take the planes away
     /// with --off, or with no plane say what it cuts with.
@@ -5430,6 +5454,13 @@ fn size(s: &str) -> core::result::Result<(u32, u32), String> {
     Ok((w.parse().map_err(|_| bad())?, h.parse().map_err(|_| bad())?))
 }
 
+/// `xray`'s argument.
+#[derive(Clone, Copy, PartialEq, Eq, clap::ValueEnum)]
+enum OnOff {
+    On,
+    Off,
+}
+
 #[derive(Subcommand)]
 enum MeasureCmd {
     /// Take down the measurement this agent shows.
@@ -7606,6 +7637,25 @@ fn request(cmd: &Command) -> Option<Request> {
             all: false,
             participant: of.clone(),
         },
+        Command::Xray { state, of } => Request::XraySet {
+            on: Some(*state == OnOff::On),
+            see_through: Vec::new(),
+            solid: Vec::new(),
+            all_solid: false,
+            participant: of.clone(),
+        },
+        Command::SeeThrough {
+            refs,
+            solid,
+            all_solid,
+            of,
+        } => Request::XraySet {
+            on: None,
+            see_through: refs.clone(),
+            solid: solid.clone(),
+            all_solid: *all_solid,
+            participant: of.clone(),
+        },
         Command::Section {
             plane,
             origin,
@@ -8577,6 +8627,25 @@ fn lift(cmd: &Command, mut result: Value, warnings: &mut Vec<String>) -> Value {
         }));
     }
     result
+}
+
+/// Tests only: the warnings the command line `args` prints of `result`.
+/// On a stack the size of the CLI's own thread, as clap needs in a debug
+/// build.
+#[cfg(test)]
+pub(crate) fn lifted(args: &[&str], result: Value) -> Vec<String> {
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(crate::process::STACK)
+            .spawn_scoped(s, || {
+                let mut warnings = Vec::new();
+                lift(&Cli::parse_from(args).command, result, &mut warnings);
+                warnings
+            })
+            .expect("a thread")
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
 }
 
 /// The result to print; bytes the answer carries go to the command's

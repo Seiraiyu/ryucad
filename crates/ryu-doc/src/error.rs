@@ -536,6 +536,9 @@ pub enum Code {
     /// its source said, or the vias already in pads waived where the
     /// source's DRC never judged them (a warning; ryueda 23.C, #1709).
     ImportViaInPad,
+    /// Import: the board has blind or buried vias, so its preset was made
+    /// one that offers them (a warning: the fabricator must; #2394).
+    ImportBlindVias,
     /// Import: an embedded symbol or footprint that differs from the one
     /// the library holds under its name, imported under its own ID (a
     /// warning).
@@ -2395,6 +2398,11 @@ pub enum Code {
     /// ryucad `manufacture package` warning: occurrences of the part in
     /// `--in` carry different inserts; the summary takes the first's.
     ManufactureInsertsDiffer,
+    /// ryucad: a volume, an area, a mass, a centre or an inertia whose
+    /// bound is as large as it is, so it says nothing (#2424): a warning
+    /// of `mass` and `measure`, and `manufacture package`'s refusal, a
+    /// shop never being given such a number.
+    MassUncertain,
     /// ryucad: a text's font that isn't there: a bundled name or ID ryucad
     /// doesn't know, or a project font file that doesn't exist. The IDs
     /// that exist are in the details, and the hint says to copy the file
@@ -2623,6 +2631,7 @@ impl Code {
         Code::ImportDropped,
         Code::ImportRuleDropped,
         Code::ImportViaInPad,
+        Code::ImportBlindVias,
         Code::ImportSymbolDiffers,
         Code::ImportSimModelDropped,
         Code::ImportPartMoved,
@@ -3205,6 +3214,7 @@ impl Code {
         Code::ManufactureUnreleased,
         Code::ManufactureNoMaterial,
         Code::ManufactureInsertsDiffer,
+        Code::MassUncertain,
         Code::FontMissing,
         Code::FontMismatch,
         Code::FontUnsupported,
@@ -3380,6 +3390,7 @@ mod tests {
             (Code::ManufactureUnreleased, "manufacture_unreleased"),
             (Code::ManufactureNoMaterial, "manufacture_no_material"),
             (Code::ManufactureInsertsDiffer, "manufacture_inserts_differ"),
+            (Code::MassUncertain, "mass_uncertain"),
         ] {
             assert_eq!(json!(c), json!(name));
             assert_eq!(c.exit_code(), 1);
@@ -4868,6 +4879,7 @@ mod tests {
             (Code::ImportDropped, "import_dropped"),
             (Code::ImportRuleDropped, "import_rule_dropped"),
             (Code::ImportViaInPad, "import_via_in_pad"),
+            (Code::ImportBlindVias, "import_blind_vias"),
             (Code::ImportSymbolDiffers, "import_symbol_differs"),
             (Code::ImportSimModelDropped, "import_sim_model_dropped"),
             (Code::ImportPartMoved, "import_part_moved"),

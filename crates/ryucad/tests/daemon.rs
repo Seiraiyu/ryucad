@@ -779,6 +779,33 @@ fn an_agent_hides_and_shows_what_the_human_sees() {
     assert_eq!(r["error"]["code"], "usage");
     let r = cli(&f, &["--no-daemon", "hide", "pair/a"]);
     assert_eq!(r["error"]["code"], "no_live_session");
+    // X-ray, and one part see-through (design 1838).
+    let told = |key: &str, want: &Value| {
+        while w.next("participant.changed")["participant"][key] != *want {}
+    };
+    let r = cli(&f, &["xray", "on"]);
+    assert_eq!(r["result"]["participant"], w.me.as_str(), "{r}");
+    assert_eq!(r["result"]["xray"], true);
+    told("xray", &serde_json::json!(true));
+    let r = cli(&f, &["see-through", "pair"]);
+    let both = serde_json::json!(["pair/a", "pair/b"]);
+    assert_eq!(r["result"]["see_through"], both, "{r}");
+    told("see_through", &both);
+    let r = cli(&f, &["see-through", "--solid", "pair/a"]);
+    assert_eq!(r["result"]["see_through"], serde_json::json!(["pair/b"]));
+    let r = cli(&f, &["see-through", "--all-solid", "pair/a"]);
+    assert_eq!(r["result"]["see_through"], serde_json::json!(["pair/a"]));
+    let r = cli(&f, &["xray", "off"]);
+    assert_eq!(r["result"]["xray"], false);
+    assert_eq!(r["result"]["see_through"], serde_json::json!(["pair/a"]));
+    let r = cli(&f, &["see-through"]);
+    assert_eq!(r["error"]["code"], "usage");
+    let r = cli(&f, &["--no-daemon", "xray", "on"]);
+    assert_eq!(r["error"]["code"], "no_live_session");
+    // Nobody's undo holds it.
+    let log = cli(&f, &["activity"]);
+    assert_eq!(log["ok"], true, "{log}");
+    assert!(!log.to_string().contains("xray"), "{log}");
     // A render can leave things out without anyone's window.
     let out = f.run.with_file_name("hidden.png");
     let out = out.to_str().unwrap();

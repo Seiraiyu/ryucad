@@ -10979,6 +10979,46 @@ fn boards_render_to_png_and_svg() {
     );
 }
 
+/// `--layer a,b` draws what `--layer a --layer b` draws (#2033).
+#[test]
+fn board_render_layers_come_by_commas_or_repeats() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "U1", "--at", "10,10"]);
+    let repeated = p.ok(&[
+        "board",
+        "render",
+        "main",
+        "--out",
+        "repeated.svg",
+        "--layer",
+        "copper.top",
+        "--layer",
+        "outline",
+    ]);
+    assert_eq!(repeated["layers"], json!(["copper.top", "outline"]));
+    let commas = p.ok(&[
+        "board",
+        "render",
+        "main",
+        "--out",
+        "commas.svg",
+        "--layer",
+        "copper.top,outline",
+    ]);
+    assert_eq!(commas["layers"], repeated["layers"]);
+    for top in [&p.direct, &p.daemon] {
+        let read = |name: &str| fs::read(top.join("board").join(name)).unwrap();
+        assert!(
+            read("commas.svg") == read("repeated.svg"),
+            "the two renders differ in {}",
+            top.display()
+        );
+    }
+}
+
 #[test]
 fn routes_are_added_edited_and_deleted_from_the_cli() {
     let p = Pair::breakout();
@@ -16062,6 +16102,7 @@ fn board_impedance_answers_a_nets_lines_and_the_calculator() {
     assert_eq!(c["single"]["model"], "coated-microstrip", "{c}");
     assert_eq!(c["single"]["impedance_mohm"], 65_889, "{c}");
     assert_eq!(c["inputs"]["h_nm"], 210_400, "{c}");
+    assert_eq!(c["references"], json!(["in1"]), "{c}");
     assert_eq!(c["inputs"]["mask"]["thickness_nm"], 25_400, "{c}");
     let c = p.ok(&[
         "board",
@@ -18897,6 +18938,71 @@ fn a_legalised_place_passes_the_guard() {
         }),
         "{d}"
     );
+}
+
+/// #2191: a text of several lines aligns them to an edge (`--justify`, a
+/// drawing's `--ops` too), at format 3; one line has none to align, and an
+/// edit down to one takes the alignment off. A footprint's text refuses it.
+#[test]
+fn a_drawings_lines_align_left_or_right() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+    ]);
+    let two = "07/2025\nRev. 1.0.1";
+    let add = |text: &str| {
+        vec![
+            "board".to_owned(),
+            "text".into(),
+            "add".into(),
+            "main".into(),
+            "--layer".into(),
+            "silk.top".into(),
+            "--at".into(),
+            "10,5".into(),
+            "--text".into(),
+            text.into(),
+            "--justify".into(),
+            "left".into(),
+            "--id".into(),
+            "rev".into(),
+        ]
+    };
+    let args = add("07/2025");
+    let e = p.fails(
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["param"], "justify", "{e}");
+    let args = add(two);
+    let t = p.ok(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    let d = &t["drawings"][0]["drawing"];
+    assert_eq!(
+        (&d["justify"], &d["format"]),
+        (&json!("left"), &json!(3)),
+        "{t}"
+    );
+    let edit = |ops: &str| {
+        let t = p.ok(&["board", "drawing", "edit", "main", "rev", "--ops", ops]);
+        t["drawings"][0]["drawing"].clone()
+    };
+    assert_eq!(edit(r#"{"justify": "right"}"#)["justify"], "right");
+    let d = edit(r#"{"justify": null}"#);
+    assert!(d.get("justify").is_none(), "{d}");
+    assert_eq!(d["format"], 1, "{d}");
+    assert_eq!(edit(r#"{"justify": "left"}"#)["format"], 3);
+    let d = edit(r#"{"text": "07/2025"}"#);
+    assert!(d.get("justify").is_none(), "{d}");
+    let t = p.ok(&[
+        "board",
+        "drawing",
+        "add",
+        "main",
+        "--ops",
+        r#"{"layer": "copper.top", "type": "text", "text": "A\nBCD", "at": ["3", "3"], "size_nm": ["1", "1"], "justify": "right"}"#,
+    ]);
+    assert_eq!(t["drawings"][0]["drawing"]["justify"], "right", "{t}");
 }
 
 /// #1814: board text says whether it reads mirrored (`--mirror`), a
@@ -28053,7 +28159,7 @@ fn record_of(p: &Pair, name: &str) -> Value {
 }
 
 /// #1552: an import records the DRC findings its source's board carries
-/// (ryueda 22.C): format 3, sorted by ID, each its code, references and
+/// (ryueda 22.C): sorted by ID, each its code, references and
 /// measurement; a clean board's record says so with an empty list.
 #[test]
 fn an_import_records_the_findings_its_source_carried() {
@@ -28061,7 +28167,11 @@ fn an_import_records_the_findings_its_source_carried() {
     let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
     let name = a["name"].as_str().unwrap().to_owned();
     let rec = record_of(&p, &name);
-    assert_eq!(rec["format"], 3, "{rec}");
+    assert_eq!(rec["format"], 4, "{rec}");
+    // The parts they name, each with its footprint (ryueda 27.C).
+    let parts = rec["footprints"].as_object().unwrap();
+    let r3 = parts.keys().find(|k| k.ends_with(":R3")).unwrap();
+    assert_eq!(parts[r3], "lib/self/footprint/ryu_test_r_0402", "{rec}");
     let f = rec["findings"].as_array().unwrap();
     assert!(
         f.iter()
@@ -28266,6 +28376,240 @@ fn import_check_says_what_the_source_carried_and_what_is_new() {
         .collect();
     assert_eq!(c["findings"]["carried"], json!(ids), "{c}");
     assert_eq!(c["findings"]["new"], json!([]), "{c}");
+}
+
+/// #1918: a part's footprint swapped, a finding on it has the same ID (its
+/// code and references), but isn't the source's any longer: `board drc`
+/// doesn't mark it, `import check` says it is new, and `--from-import`
+/// leaves it. An update keeps the swap, and swapped back it is the
+/// source's again.
+#[test]
+fn a_finding_on_a_swapped_footprint_isnt_the_sources() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let board = only_board(&p);
+    let root = p.direct.join("board");
+    // TP1's own silk lies over its pad, in the source and on a wider twin
+    // of its footprint.
+    let over_pad = |p: &Pair| -> Value {
+        let r = report_of(p, &["board", "drc", &board]);
+        let f = r["findings"].as_array().unwrap().iter();
+        let f = f.clone().find(|f| f["code"] == "silk_over_pad").unwrap();
+        json!([f["id"], f["from_source"], r["from_source"][&name]])
+    };
+    let was = over_pad(&p);
+    assert_eq!(was[1], true, "{was}");
+    let read = |path: &str| -> Value {
+        serde_json::from_str(&fs::read_to_string(root.join(path)).unwrap()).unwrap()
+    };
+    let mut big = read("library/footprints/ryu_test_tp.json");
+    big["name"] = json!("TP big");
+    big["pads"]["p1"]["size"] = json!([1_100_000, 1_100_000]);
+    let of = "library/components/ryu_test_tp_generated.json";
+    let mut tp = read(of);
+    tp["footprints"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"footprint": {"id": "tp_big"}}));
+    p.write(
+        "board/library/footprints/tp_big.json",
+        &ryueda::canonical::to_string(&big),
+    );
+    p.write(&format!("board/{of}"), &ryueda::canonical::to_string(&tp));
+    let part = {
+        let at = |k: &str| root.join("blocks").join(k);
+        let mut found = Vec::new();
+        for b in fs::read_dir(at("")).unwrap() {
+            let b = b.unwrap().file_name().into_string().unwrap();
+            for c in fs::read_dir(at(&b).join("components"))
+                .into_iter()
+                .flatten()
+            {
+                let c = c.unwrap().path();
+                if fs::read_to_string(&c).unwrap().contains("\"TP1\"") {
+                    let id = c.file_stem().unwrap().to_str().unwrap().to_owned();
+                    found.push(format!("{b}/{id}"));
+                }
+            }
+        }
+        assert_eq!(found.len(), 1);
+        found.remove(0)
+    };
+    p.ok(&["component", "edit", &part, "--footprint", "tp_big"]);
+    let now = over_pad(&p);
+    assert_eq!(now[0], was[0], "its ID is its code and references");
+    assert_eq!(now[1], Value::Null, "{now}");
+    // Both of TP1's findings are cleared for the import.
+    assert_eq!(now[2]["cleared"], 2, "{now}");
+    assert_eq!(now[2]["count"], 2, "{now}");
+    let c = report_of(&p, &["import", "check", &name]);
+    for k in ["cleared", "new"] {
+        let ids = c["findings"][k].as_array().unwrap();
+        assert!(ids.contains(&was[0]), "{k}: {c}");
+    }
+    assert!(
+        !c["findings"]["carried"]
+            .as_array()
+            .unwrap()
+            .contains(&was[0])
+    );
+    let w = p.ok(&["board", "waive", &board, "--from-import", &name]);
+    let waived = w["waived"].as_array().unwrap();
+    assert!(!waived.is_empty() && !waived.contains(&was[0]), "{w}");
+    // An update keeps the user's part, and what the record says it had.
+    let u = p.ok(&["import", "update", &name]);
+    assert_eq!(u["changed"], json!([]), "{u}");
+    assert_eq!(over_pad(&p)[1], Value::Null);
+    p.ok(&["component", "edit", &part, "--footprint", "ryu_test_tp"]);
+    let back = over_pad(&p);
+    assert_eq!((&back[0], &back[1]), (&was[0], &was[1]));
+}
+
+/// #2190: KiCad's texts come in at 8/11 of its character width. An update
+/// of a board imported before that takes the new width, but for a text
+/// edited since, which stays as it is with a conflict.
+#[test]
+fn an_update_takes_the_narrower_text_where_it_wasnt_edited() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let rec = record_of(&p, &name);
+    let path = rec["written"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .find(|k| k.contains("/drawings/"))
+        .unwrap()
+        .clone();
+    let read = |p: &Pair| -> Value {
+        serde_json::from_str(&fs::read_to_string(p.direct.join("board").join(&path)).unwrap())
+            .unwrap()
+    };
+    let new = read(&p);
+    assert_eq!(new["size_nm"], json!([727_273, 1_000_000]), "{new}");
+    // As ryueda 0.4 imported it.
+    let mut old = new.clone();
+    old["size_nm"] = json!([1_000_000, 1_000_000]);
+    let was = ryueda::canonical::to_string(&old);
+    let mut rec = rec;
+    rec["written"][&path] = json!(blake3::hash(was.as_bytes()).to_hex().to_string());
+    let rec = ryueda::canonical::to_string(&rec);
+    let older = |text: &str| {
+        p.write(&format!("board/{path}"), text);
+        p.write(&format!("board/imports/{name}.json"), &rec);
+    };
+    older(&was);
+    let u = p.ok(&["import", "update", &name]);
+    assert_eq!(u["changed"], json!([path]), "{u}");
+    assert_eq!(read(&p), new);
+    let mut mine = old;
+    mine["at"][0] = json!(131_000_000);
+    older(&ryueda::canonical::to_string(&mine));
+    let u = p.ok(&["import", "update", &name]);
+    assert_eq!(u["changed"], json!([]), "{u}");
+    assert_eq!(u["conflicts"][0]["code"], "import_conflict", "{u}");
+    assert_eq!(read(&p), mine);
+}
+
+/// #2398: a designator that hangs from its corner in KiCad came in centred
+/// there. An update of a board imported then moves it to where KiCad has
+/// it; one moved here since stays where it was put, with a conflict.
+#[test]
+fn an_update_hangs_a_designator_as_kicad_does_unless_it_was_moved() {
+    let p = with_kicad_demo();
+    let plain = "(effects (font (size 1 1) (thickness 0.15)))";
+    for uuid in [
+        "a6cff6a3-5519-586c-95cf-72d987371979",
+        "071a3b2f-35d7-5212-b1d4-d75653dcfc3c",
+    ] {
+        let at = format!("(uuid \"{uuid}\") {plain}");
+        let to = at.replace("0.15)))", "0.15)) (justify left bottom))");
+        edit_src(&p, "ryu_demo.kicad_pcb", &at, &to);
+    }
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let mut rec = record_of(&p, &name);
+    let read = |path: &str| -> Value {
+        serde_json::from_str(&fs::read_to_string(p.direct.join("board").join(path)).unwrap())
+            .unwrap()
+    };
+    // R3's and R12's placements, by where their parts are.
+    let placed = |x: i64, y: i64| -> String {
+        rec["written"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|k| k.contains("/placements/"))
+            .find(|k| read(k)["at"] == json!([x, y]))
+            .unwrap_or_else(|| panic!("no part at {x} {y}"))
+            .clone()
+    };
+    let (r3, r12) = (
+        placed(133_000_000, -110_000_000),
+        placed(137_500_000, -114_000_000),
+    );
+    let (new3, new12) = (read(&r3), read(&r12));
+    for new in [&new3, &new12] {
+        // Its place is (0, 1.17 mm): the centre is up it by 0.585 mm, and
+        // along it by half its length.
+        let at = &new["fields"]["reference"]["at"];
+        assert_eq!(at[1], 1_755_000, "{new}");
+        assert!(at[0].as_i64().unwrap() > 900_000, "{new}");
+    }
+    // As ryueda 0.4 imported them: nothing said, so the footprint's place.
+    for (path, new) in [(&r3, &new3), (&r12, &new12)] {
+        let mut old = new.clone();
+        old["fields"].as_object_mut().unwrap().remove("reference");
+        if old["fields"] == json!({}) {
+            old.as_object_mut().unwrap().remove("fields");
+        }
+        let was = ryueda::canonical::to_string(&old);
+        rec["written"][path] = json!(blake3::hash(was.as_bytes()).to_hex().to_string());
+        if path == &r12 {
+            // Moved here since.
+            old["fields"]["reference"]["at"] = json!([0, -2_000_000]);
+        }
+        p.write(
+            &format!("board/{path}"),
+            &ryueda::canonical::to_string(&old),
+        );
+    }
+    p.write(
+        &format!("board/imports/{name}.json"),
+        &ryueda::canonical::to_string(&rec),
+    );
+    let mine = read(&r12);
+    let u = p.ok(&["import", "update", &name]);
+    assert_eq!(u["changed"], json!([r3]), "{u}");
+    assert_eq!(read(&r3), new3);
+    let c = u["conflicts"].as_array().unwrap();
+    assert_eq!(c.len(), 1, "{u}");
+    assert_eq!(c[0]["code"], "import_conflict");
+    assert_eq!(c[0]["details"]["path"], json!(r12), "{u}");
+    assert_eq!(read(&r12), mine);
+}
+
+/// A record from before ryueda 27.C holds no footprints: it marks as it
+/// did, and the next update writes them, its findings kept.
+#[test]
+fn an_older_record_gains_its_footprints_on_update() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let rec = record_of(&p, &name);
+    let mut old = rec.clone();
+    old["format"] = json!(3);
+    old.as_object_mut().unwrap().remove("footprints").unwrap();
+    p.write(
+        &format!("board/imports/{name}.json"),
+        &ryueda::canonical::to_string(&old),
+    );
+    let drc = report_of(&p, &["board", "drc", &only_board(&p)]);
+    assert_eq!(drc["from_source"][&name]["count"], 4, "{drc}");
+    let u = p.ok(&["import", "update", &name]);
+    assert_eq!(u["changed"], json!([]), "{u}");
+    assert_eq!(record_of(&p, &name), rec);
 }
 
 /// #1552, question 1928: `board waive --from-import` waives what the

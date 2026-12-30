@@ -46,4 +46,5 @@ ryucad manufacture package housing --for jlc3dp --quantity 5
 | `manufacture_no_material` | `ryucad manufacture set <part> --material <TEXT>`, or `ryucad props set <part> material=<NAME>` |
 | `manufacture_unreleased` | Order a release: `--rev <label>` |
 | `manufacture_inserts_differ` | Occurrences carry different hardware; the first's is listed |
+| `mass_uncertain` | Refused: ryucad can't vouch for the part's volume and mass (`ryucad mass <part>` shows the bound), and a shop would quote from them |
 | `manufacture_not_sheet` | `ryucad sheet` reads no sheet at all: package it as `--process cnc`, or make it sheet metal |

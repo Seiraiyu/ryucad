@@ -31,6 +31,8 @@ const FLATTEN_NM: i64 = 1_000;
 /// component its set names, found by place.
 pub(crate) struct Holes {
     pub list: Vec<(Point, i64, bool, Option<String>)>,
+    /// Each hole's net, by its index in `list`.
+    nets: Vec<Option<String>>,
     cells: HashMap<(i64, i64), Vec<usize>>,
 }
 
@@ -43,6 +45,7 @@ impl Holes {
             .map(|l| l.name.as_str())
             .collect();
         let mut list = Vec::new();
+        let mut nets = Vec::new();
         for f in &doc.step.features {
             if !drills.contains(f.layer.as_str()) {
                 continue;
@@ -55,19 +58,21 @@ impl Holes {
                         h.plating != "NONPLATED",
                         s.component.clone(),
                     ));
+                    nets.push(s.net.clone());
                 }
             }
         }
         for s in &doc.step.stacks {
             if let Some(h) = &s.hole {
                 list.push((h.at, h.diameter, h.plating != "NONPLATED", None));
+                nets.push(s.net.clone());
             }
         }
         let mut cells: HashMap<(i64, i64), Vec<usize>> = HashMap::new();
         for (i, h) in list.iter().enumerate() {
             cells.entry(Self::cell(h.0)).or_default().push(i);
         }
-        Holes { list, cells }
+        Holes { list, nets, cells }
     }
 
     fn cell(p: Point) -> (i64, i64) {
@@ -84,8 +89,33 @@ impl Holes {
     /// The index of the hole nearest `p` within [`NEAR`], a hole of
     /// `component`'s first.
     pub(crate) fn index_at(&self, p: Point, component: &str) -> Option<usize> {
+        self.nearest(p, |i| {
+            u8::from(self.list[i].3.as_deref() != Some(component))
+        })
+    }
+
+    /// The index of the hole nearest `p` within [`NEAR`] for a via on
+    /// `net` (none when empty): a hole of its own net first, then one of
+    /// no net, then any. Blind vias of two nets stack at one place, each
+    /// with its own hole (#2381).
+    pub(crate) fn index_on(&self, p: Point, net: &str) -> Option<usize> {
+        self.nearest(p, |i| match self.net(i) {
+            n if n == net => 0,
+            "" => 1,
+            _ => 2,
+        })
+    }
+
+    /// The net of hole `i`, empty when it has none.
+    pub(crate) fn net(&self, i: usize) -> &str {
+        self.nets[i].as_deref().unwrap_or("")
+    }
+
+    /// The index of the hole within [`NEAR`] of `p` that `class` puts
+    /// first (the lowest), the nearest of those.
+    fn nearest(&self, p: Point, class: impl Fn(usize) -> u8) -> Option<usize> {
         let (cx, cy) = Self::cell(p);
-        let mut best: Option<(bool, i128, usize)> = None;
+        let mut best: Option<(u8, i128, usize)> = None;
         for dx in -1..=1 {
             for dy in -1..=1 {
                 for &i in self.cells.get(&(cx + dx, cy + dy)).into_iter().flatten() {
@@ -95,8 +125,7 @@ impl Holes {
                     if d2 > i128::from(NEAR) * i128::from(NEAR) {
                         continue;
                     }
-                    let other = self.list[i].3.as_deref() != Some(component);
-                    let key = (other, d2, i);
+                    let key = (class(i), d2, i);
                     if best.is_none_or(|b| key < b) {
                         best = Some(key);
                     }
@@ -419,7 +448,14 @@ fn shape_of_contour(c: &Contour, drill: i64, holes: &mut usize) -> Option<(PadSh
 /// pad is, so the pad goes there and not on the package's origin.
 fn outline_centre(c: &Contour) -> Point {
     let o = &c.outer;
-    let mut centres = o.steps.iter().map(|s| match *s {
+    // A line to where it already is draws nothing (Zuken ends each full
+    // arc with one, #2118); an arc to its own start is a whole circle.
+    let mut from = o.start;
+    let drawn = o.steps.iter().filter(|s| {
+        let here = std::mem::replace(&mut from, s.to());
+        !matches!(s, Step::Line(to) if *to == here)
+    });
+    let mut centres = drawn.map(|s| match *s {
         Step::Arc { center, .. } => Some(center),
         Step::Line(_) => None,
     });
@@ -1081,5 +1117,65 @@ mod tests {
             let r = (r2 as u128).isqrt() as i64;
             (r - 787_400).abs() <= 1_000
         }));
+    }
+
+    /// Pin 2 of J1 drawn by this outline alone, its land pad away: its
+    /// pad's place and its custom outline's points.
+    fn outlined(outline: &str) -> (Point, Vec<Point>) {
+        let doc = samples::step_doc()
+            .replace(
+                r#"<LandPattern><Pad><PinRef pin="2"/><Xform rotation="180.000"/><Location x="0.4" y="0.0"/><StandardPrimitiveRef id="RECTCENTER_1"/></Pad></LandPattern>"#,
+                "",
+            )
+            .replace(
+                r#"<Pin number="2" type="THRU" electricalType="ELECTRICAL"><Location x="0.4" y="0.0"/><StandardPrimitiveRef id="CIRCLE_3"/></Pin>"#,
+                &format!(
+                    r#"<Pin number="2" type="SURFACE" electricalType="ELECTRICAL"><Location x="0" y="0"/><Outline><Polygon>{outline}</Polygon><LineDesc lineEnd="ROUND" lineWidth="0"/></Outline></Pin>"#
+                ),
+            );
+        let (f, _) = fps(&parse(&doc).unwrap());
+        let p2 = f["ELECTROMECH"]
+            .footprint
+            .pads
+            .values()
+            .find(|p| p.number.as_deref() == Some("2"))
+            .unwrap();
+        let PadShape::Custom { primitives, .. } = &p2.shape else {
+            panic!("{:?}", p2.shape)
+        };
+        let Shape::Polygon { points, .. } = &primitives[0] else {
+            panic!()
+        };
+        (p2.at, points.clone())
+    }
+
+    #[test]
+    fn a_line_of_no_length_doesnt_move_a_round_pad_to_its_rim() {
+        // Zuken's T4 closes each ball's one full arc with a line to the
+        // point it is already at (#2118): 2,194 pads sat a radius off,
+        // their anchor circles over the rim.
+        let (at, points) = outlined(
+            r#"<PolyBegin x="0.431" y="0"/><PolyStepCurve x="0.431" y="0" centerX="0.4" centerY="0" clockwise="true"/><PolyStepSegment x="0.431" y="0"/>"#,
+        );
+        assert_eq!(at, [10_160_000, 0], "the arc's centre");
+        // One radius (0.031 in) each way, and no further.
+        for axis in 0..2 {
+            let far = |s: i64| points.iter().map(|p| s * p[axis]).max().unwrap();
+            assert!((far(1) - 787_400).abs() <= 1_000, "{points:?}");
+            assert!((far(-1) - 787_400).abs() <= 1_000, "{points:?}");
+        }
+    }
+
+    #[test]
+    fn an_outline_of_straight_edges_is_a_pad_at_its_middle() {
+        let (at, points) = outlined(
+            r#"<PolyBegin x="0.4" y="0"/><PolyStepSegment x="0.5" y="0"/><PolyStepSegment x="0.5" y="0.2"/><PolyStepSegment x="0.4" y="0.2"/><PolyStepSegment x="0.4" y="0"/><PolyStepSegment x="0.4" y="0"/>"#,
+        );
+        assert_eq!(at, [11_430_000, 2_540_000]);
+        assert!(
+            points
+                .iter()
+                .all(|p| p[0].abs() <= 1_270_000 && p[1].abs() <= 2_540_000)
+        );
     }
 }

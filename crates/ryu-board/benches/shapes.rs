@@ -52,6 +52,7 @@ fn text_100_chars(bencher: divan::Bencher) {
         height: 2000,
         offset: 200,
         chars,
+        inked: None,
     };
     let text = Text {
         font: "standard".into(),
