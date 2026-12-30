@@ -31,6 +31,7 @@ use eframe::egui;
 pub struct Kept {
     pub explode: explode::Steps,
     pub section: section::Planes,
+    pub motion: motion::Lines,
 }
 
 /// Draws tile `id`'s contents.
@@ -56,12 +57,6 @@ pub fn show(
     };
     // Tiles whose rows are wider than a narrow tile: they scroll across
     // too, rather than cut their controls off (#426).
-    let scroll_both = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
-        egui::ScrollArea::both()
-            .id_salt(("tile", ui.scope_id()))
-            .auto_shrink(false)
-            .show(ui, |ui| add(ui));
-    };
     // On the shared pieces: a strip runs across the tile, and what a
     // section holds fits it.
     let panel = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
@@ -129,7 +124,9 @@ pub fn show(
         "explode" => panel(ui, &mut |ui| {
             explode::explode(ui, &mut o.ws, &mut o.kept.explode)
         }),
-        "motion" => scroll_both(ui, &mut |ui| motion::motion(ui, &mut o.ws, &mut o.view)),
+        "motion" => panel(ui, &mut |ui| {
+            motion::motion(ui, &mut o.ws, &mut o.view, &mut o.kept.motion)
+        }),
         "equations" => scroll(ui, &mut |ui| equations::equations(ui, &mut o.ws)),
         "drawings" => drawings::drawings(ui, &mut o.ws, &mut o.view),
         "annotations" => scroll(ui, &mut |ui| {

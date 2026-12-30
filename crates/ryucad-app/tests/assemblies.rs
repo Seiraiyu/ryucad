@@ -346,16 +346,10 @@ fn the_window_shows_plays_and_follows_a_participants_motion() {
     p.ok(&["motion", "show", "lift", "--part", "frame"]);
     assert!(ws.wait_until(WAIT, |ws| ws.idle()
         && ws.assembly.motions.current("frame").is_some()));
-    ws.assembly.motions.editing = Some((
-        "lift".into(),
-        vec![ryucad_app::core::motion::Range {
-            drive: 0,
-            key: "translate",
-            from: "0 mm".into(),
-            to: "50 mm".into(),
-        }],
-        "6".into(),
-    ));
+    let entry = ws.assembly.motions.current("frame").unwrap().clone();
+    let typed = ws.assembly.motions.edit(&entry);
+    typed.ranges[0].to = "50 mm".into();
+    typed.steps = "6".into();
     ws.save_motion();
     let file = p.root.join("parts/frame/motions/lift.json");
     assert!(ws.wait_until(WAIT, |ws| ws.idle()

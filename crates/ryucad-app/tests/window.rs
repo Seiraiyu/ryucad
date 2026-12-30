@@ -6832,7 +6832,7 @@ fn the_motion_list_follows_the_shown_part() {
     both_bolts(&mut h);
     menu(&mut h, "View", "Motion");
     frames(&mut h, |a| a.opened().ws.assembly.motions.list.len() == 1);
-    shown(&mut h, "Motions of frame");
+    shown(&mut h, "slam");
     p.ok(&["focus", "bolt"]);
     frames(&mut h, |a| {
         a.opened().ws.idle() && a.opened().ws.model.focus.as_deref() == Some("bolt")
@@ -6841,12 +6841,12 @@ fn the_motion_list_follows_the_shown_part() {
         &mut h,
         "Show an assembly to play its motions (View > Show).",
     );
-    assert!(h.query_by_label("Motions of frame").is_none());
+    assert!(!named(&h, "slam"));
     p.ok(&["focus", "frame"]);
     frames(&mut h, |a| {
         a.opened().ws.idle() && a.opened().ws.model.focus.as_deref() == Some("frame")
     });
-    shown(&mut h, "Motions of frame");
+    shown(&mut h, "slam");
 }
 
 #[test]
@@ -6929,6 +6929,11 @@ fn the_motion_tile_scrubs_plays_sweeps_and_shows_a_collision() {
             .abs()
             < 1e-9
     });
+    // The session has it too: said later, it would stop a play begun.
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && (ws.assembly.motions.shown.as_ref()).is_some_and(|s| s.fraction == 1.0)
+    });
     // Play, then Pause (the button says Pause from the next frame).
     shown(&mut h, "Play");
     h.get_by_label("Play").click();
@@ -6949,8 +6954,9 @@ fn the_motion_tile_scrubs_plays_sweeps_and_shows_a_collision() {
                 .as_ref()
                 .is_some_and(|w| w.loaded)
     });
-    shown(&mut h, "Show");
-    h.get_by_label("Show").click();
+    shown(&mut h, "Show b1/shank and b2/shank colliding");
+    h.get_by_label("Show b1/shank and b2/shank colliding")
+        .click();
     frames(&mut h, |a| a.opened().ws.idle());
     let f = h
         .state()
@@ -6962,6 +6968,86 @@ fn the_motion_tile_scrubs_plays_sweeps_and_shows_a_collision() {
         .unwrap();
     assert!((f - 0.85).abs() < 0.02, "{f}");
     assert!(x(&h) < rest - 0.03, "drawn at the contact");
+}
+
+/// ryucad 59.C: a drive's range is fields where the mode lets it be saved
+/// and the file's own text in View, where what was typed waits; its Now
+/// follows the slider; and a collision lights its two parts and no more.
+#[test]
+fn a_motion_s_ranges_are_fields_only_where_they_can_be_saved() {
+    use ryucad_app::core::modes::Mode;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    p.ok(&[
+        "motion",
+        "save",
+        "frame",
+        "slam",
+        "--steps",
+        "11",
+        "--drives",
+        r#"[{"instances": ["b2"], "translate": {"direction": [-1, 0, 0], "from": "0 mm", "to": "40 mm"}}]"#,
+    ]);
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    menu(&mut h, "View", "Motion");
+    frames(&mut h, |a| a.opened().ws.assembly.motions.list.len() == 1);
+    shown(&mut h, "slam");
+    h.get_by_label("slam").click();
+    frames(&mut h, |a| a.opened().ws.assembly.motions.frames_current());
+    const TO: &str = "drive 1 translate to";
+    shown(&mut h, TO);
+    h.get_by_label(TO).click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("55 mm".into()));
+    h.run_steps(2);
+    let typed = |h: &Harness<'static, App>| {
+        let e = h.state().opened().ws.assembly.motions.editing.clone();
+        e.map(|e| e.ranges[0].to.clone())
+    };
+    assert_eq!(typed(&h).as_deref(), Some("55 mm"));
+    h.state_mut().opened_mut().ws.set_mode(Mode::View);
+    frames(&mut h, |a| a.opened().ws.session.mode == Mode::View);
+    shown(&mut h, "b2, translate, 0 mm, 40 mm, 0 mm");
+    assert!(!named(&h, TO) && !named(&h, "Save motion") && !named(&h, "motion steps"));
+    // Its value now is the slider's.
+    h.state_mut().opened_mut().ws.jump_motion(1.0);
+    shown(&mut h, "b2, translate, 0 mm, 40 mm, 40 mm");
+    // Sweep is a read: View has it.
+    h.get_by_label("Sweep").click();
+    frames(&mut h, |a| {
+        let w = a.opened().ws.assembly.motions.sweep.as_ref();
+        a.opened().ws.idle() && w.is_some_and(|w| w.loaded)
+    });
+    shown(&mut h, "Sweep again");
+    let row = {
+        let w = h
+            .state()
+            .opened()
+            .ws
+            .assembly
+            .motions
+            .sweep
+            .clone()
+            .unwrap();
+        assert_eq!(w.pairs.len(), 1);
+        format!("b1/shank and b2/shank, {:.1}%", w.pairs[0].t * 100.0)
+    };
+    h.get_by_label(&row).hover();
+    h.run_steps(3);
+    assert_eq!(lit(&h), ["frame/b1/shank", "frame/b2/shank"]);
+    h.state_mut().opened_mut().ws.set_mode(Mode::Edit);
+    frames(&mut h, |a| a.opened().ws.session.mode == Mode::Edit);
+    shown(&mut h, TO);
+    assert_eq!(
+        typed(&h).as_deref(),
+        Some("55 mm"),
+        "typed text is still there"
+    );
 }
 
 #[test]

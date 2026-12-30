@@ -102,29 +102,6 @@ impl Frames {
             .filter_map(|p| Some((p.to_owned(), *f.offset_of(p)?)))
             .collect()
     }
-
-    /// Each drive's value at the frame nearest `fraction`, as the tile
-    /// lists it: `hinge: 4.00°`, `drives/1: 12.5 mm`.
-    pub fn values_text(&self, fraction: f64) -> Vec<String> {
-        let Some(f) = self.at(fraction) else {
-            return Vec::new();
-        };
-        f.values
-            .as_object()
-            .into_iter()
-            .flatten()
-            .map(|(k, v)| {
-                let mut parts = Vec::new();
-                if let Some(a) = v["angle_deg"].as_f64() {
-                    parts.push(format!("{a:.2}°"));
-                }
-                if let Some(d) = v["distance"].as_str() {
-                    parts.push(d.to_owned());
-                }
-                format!("{k}: {}", parts.join(", "))
-            })
-            .collect()
-    }
 }
 
 /// Where Play is, `elapsed` after it started from `start`: forward to the
@@ -284,6 +261,38 @@ pub struct Range {
     pub to: String,
 }
 
+impl Range {
+    /// Where it is at `f`, a frame of the motion with `drives`: `55°`,
+    /// `12.5 mm`.
+    pub fn now(&self, drives: &Value, f: &Frame) -> Option<String> {
+        let own = format!("drives/{}", self.drive);
+        let v = &f.values[drives[self.drive]["mate"].as_str().unwrap_or(&own)];
+        let round = |x: f64| (x * 100.0).round() / 100.0 + 0.0;
+        if matches!(self.key, "angle" | "rotate") {
+            return Some(format!("{}°", round(v["angle_deg"].as_f64()?)));
+        }
+        let d = v["distance"].as_str()?;
+        Some(match d.split_once(' ') {
+            Some((x, unit)) => match x.parse() {
+                Ok(x) => format!("{} {unit}", round(x)),
+                Err(_) => d.to_owned(),
+            },
+            None => d.to_owned(),
+        })
+    }
+}
+
+/// What a drive moves, in short and in full: its mate, or the instances it
+/// moves.
+pub fn drive_name(drive: &Value) -> (String, String) {
+    if let Some(m) = drive["mate"].as_str() {
+        return (m.to_owned(), m.to_owned());
+    }
+    let all = drive["instances"].as_array().into_iter().flatten();
+    let all: Vec<&str> = all.filter_map(Value::as_str).collect();
+    (crate::core::short::names(&all), all.join(", "))
+}
+
 /// Every range of `drives` (as a motion file writes them), in order.
 pub fn ranges(drives: &Value) -> Vec<Range> {
     let text = |v: &Value| match v {
@@ -354,14 +363,51 @@ pub struct Motions {
     pub started: Option<(std::time::Instant, f64)>,
     /// The last sweep.
     pub sweep: Option<Sweep>,
-    /// The shown motion's ranges and steps as typed, and which motion
-    /// they are of.
-    pub editing: Option<(String, Vec<Range>, String)>,
+    /// The shown motion's ranges and steps as typed.
+    pub editing: Option<Editing>,
+    /// Moves on with every listing.
+    pub rev: u64,
+    /// Moves on with every sweep asked for and answered.
+    pub sweeps: u64,
+}
+
+/// A motion's ranges and steps as typed, and as the file had them when
+/// typing began.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Editing {
+    pub motion: String,
+    pub ranges: Vec<Range>,
+    pub steps: String,
+    from: (Vec<Range>, String),
+}
+
+impl Editing {
+    pub fn of(e: &Entry) -> Editing {
+        let (ranges, steps) = (ranges(&e.drives), e.steps.to_string());
+        Editing {
+            motion: e.id.clone(),
+            from: (ranges.clone(), steps.clone()),
+            ranges,
+            steps,
+        }
+    }
+
+    /// Whether it still fits `e`: its motion with the same drives, and as
+    /// the file has it unless something is typed.
+    fn fits(&self, e: &Entry) -> bool {
+        let now = Editing::of(e);
+        let keys = |r: &[Range]| r.iter().map(|r| (r.drive, r.key)).collect::<Vec<_>>();
+        let typed = (&self.ranges, &self.steps) != (&self.from.0, &self.from.1);
+        self.motion == e.id
+            && keys(&self.ranges) == keys(&now.ranges)
+            && (typed || self.from == now.from)
+    }
 }
 
 impl Motions {
     /// Takes a `motion.list` answer for `part`.
     pub fn listed(&mut self, part: &str, v: &Value) {
+        self.rev += 1;
         self.part = Some(part.to_owned());
         self.revision = v["revisions"][part].as_str().map(str::to_owned);
         self.list = v["motions"]
@@ -387,6 +433,22 @@ impl Motions {
     pub fn current(&self, part: &str) -> Option<&Entry> {
         let s = self.shown.as_ref().filter(|s| s.part == part)?;
         self.list.iter().find(|e| e.id == s.motion)
+    }
+
+    /// What is typed over motion `e`, begun from its file when nothing is.
+    pub fn edit(&mut self, e: &Entry) -> &mut Editing {
+        if self.editing.as_ref().is_some_and(|x| !x.fits(e)) {
+            self.editing = None;
+        }
+        self.editing.get_or_insert_with(|| Editing::of(e))
+    }
+
+    /// The frame drawn at `now` and which it is, once the shown motion's
+    /// are here.
+    pub fn frame(&self, now: std::time::Instant) -> Option<(usize, &Frame)> {
+        let f = self.frames.as_ref().filter(|_| self.frames_current())?;
+        let k = f.index_at(self.fraction(now)?);
+        Some((k, f.frames.get(k)?))
     }
 
     /// The fraction drawn now at `now`: Play's, else the slider's, else
@@ -485,7 +547,49 @@ mod tests {
         assert_eq!(at["two/inner/deep"].apply([0.0; 3]), [0.0, 0.0, 0.01]);
         assert!(f.offsets(0.0, paths.iter().copied()).is_empty());
         assert!(!f.at(1.0).unwrap().holds);
-        assert_eq!(f.values_text(0.4), ["drives/0: 10 mm"]);
+    }
+
+    #[test]
+    fn a_drive_s_value_is_its_own_row_s() {
+        let drives = json!([
+            {"mate": "hinge", "angle": {"from": "0 deg", "to": "110 deg"}},
+            {"instances": ["b1", "b2", "b3"],
+             "rotate": {"from": "0 deg", "to": "9 deg"},
+             "translate": {"from": "0 mm", "to": "40 mm"}}]);
+        let f = Frame::from_json(
+            &json!({"index": 0, "t": 0.5, "state": "holds", "offsets": {},
+            "values": {"hinge": {"angle_deg": 55.00000000000001},
+                       "drives/1": {"angle_deg": 4.5, "distance": "20.000000000000004 mm"}}}),
+        )
+        .unwrap();
+        let now: Vec<_> = (ranges(&drives).iter())
+            .map(|r| (r.key, r.now(&drives, &f).unwrap()))
+            .collect();
+        let is = [("angle", "55°"), ("rotate", "4.5°"), ("translate", "20 mm")];
+        assert_eq!(now, is.map(|(k, v)| (k, v.to_owned())));
+        assert_eq!(drive_name(&drives[0]).0, "hinge");
+        let moved = ("b1–b3".to_owned(), "b1, b2, b3".to_owned());
+        assert_eq!(drive_name(&drives[1]), moved);
+    }
+
+    #[test]
+    fn typed_text_stays_until_the_motion_s_drives_are_others() {
+        let entry = |to: &str, key: &str| Entry {
+            id: "lift".into(),
+            drives: json!([{"mate": "m1", key: {"from": "0 mm", "to": to}}]),
+            steps: 11,
+            warnings: vec![],
+            error: None,
+        };
+        let mut m = Motions::default();
+        assert_eq!(m.edit(&entry("30 mm", "distance")).ranges[0].to, "30 mm");
+        // Nothing typed: the file's new range.
+        assert_eq!(m.edit(&entry("35 mm", "distance")).ranges[0].to, "35 mm");
+        m.edit(&entry("35 mm", "distance")).ranges[0].to = "50 mm".into();
+        assert_eq!(m.edit(&entry("35 mm", "distance")).ranges[0].to, "50 mm");
+        assert_eq!(m.edit(&entry("20 mm", "distance")).ranges[0].to, "50 mm");
+        // Another drive: what was typed is of nothing now.
+        assert_eq!(m.edit(&entry("1 mm", "angle")).ranges[0].to, "1 mm");
     }
 
     #[test]

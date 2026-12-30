@@ -9,7 +9,7 @@ use std::path::Path;
 
 /// Panels not moved yet: the file, how many times text is clickable in
 /// it, and the plan that moves it. 59.F leaves none.
-const YET: [(&str, usize, &str); 18] = [
+const YET: [(&str, usize, &str); 17] = [
     ("ryucad-app/src/ui/bom.rs", 1, "59.E"),
     ("ryucad-app/src/ui/tiles/activity.rs", 1, "59.E"),
     ("ryucad-app/src/ui/tiles/annotations.rs", 1, "59.D"),
@@ -17,7 +17,6 @@ const YET: [(&str, usize, &str); 18] = [
     ("ryucad-app/src/ui/tiles/branches.rs", 3, "59.E"),
     ("ryucad-app/src/ui/tiles/drawings.rs", 2, "59.E"),
     ("ryucad-app/src/ui/tiles/history.rs", 1, "59.E"),
-    ("ryucad-app/src/ui/tiles/motion.rs", 1, "59.C"),
     ("ryucad-app/src/ui/tiles/part.rs", 1, "59.D"),
     ("ryueda-app/src/ui/board_tile.rs", 4, "59.F"),
     ("ryueda-app/src/ui/comments.rs", 1, "59.F"),
