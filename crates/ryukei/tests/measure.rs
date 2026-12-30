@@ -389,3 +389,49 @@ fn a_lens_whose_cap_holds_both_poles() {
         assert!((got - want).abs() <= 1e-7 * want, "{got} against {want}");
     }
 }
+
+/// #2424: a cone's cut 1e-7 to 1e-5 rad off its side is an ellipse tens of
+/// metres long. The body is 17 mm, and was weighed as if it were 260 m:
+/// a volume of minus a litre. A debug build weighs what the cone keeps at
+/// the reported angle alone: all of it is a minute there.
+#[test]
+fn a_cones_cut_near_a_parabola_is_weighed() {
+    /// What the cone keeps of the cut along its side, in cubic metres:
+    /// its slices' circular segments, integrated.
+    const KEPT: f64 = 2.764_512e-10;
+    let (r, h) = (0.01, 0.0095);
+    let half = ryukei::math::atan2(r, h);
+    let cone = primitive::cone(OpKey(1), r, h, &Rigid::IDENTITY).unwrap().0;
+    let block = primitive::block(OpKey(2), 0.03, 0.03, 0.078, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let whole = PI * r * r * h / 3.0 + 0.03 * 0.03 * 0.078;
+    for off in [1e-7, 0.0, 1e-6, 1e-5] {
+        let (s, c) = ryukei::math::sin_cos(half + off);
+        let corner = Point3::new(-0.028257073112180112, -0.015, -0.01738007617423931);
+        let (z, x) = (Vector3::new(s, 0.0, c), Vector3::new(c, 0.0, -s));
+        let place = Rigid::from_frame(&ryukei::geom::Frame::new(corner, z, x).unwrap());
+        let less = weigh(&run(BooleanOp::Subtract, &cone, &[(&block, place)]));
+        // A sliver of a third of a cubic millimetre, growing by 1,772
+        // times the angle.
+        let v = less.volume;
+        assert!(v.bound() < 0.1 * v.value(), "{off:e}: {v:?}");
+        assert!(less.centre_bound < 5e-3, "{off:e}: {}", less.centre_bound);
+        let grown = (v.value() - KEPT) / KEPT;
+        assert!(
+            (grown - 1.772e3 * off).abs() <= 10.0 * off + 2e-6,
+            "{off:e}: {grown:e}"
+        );
+        if cfg!(debug_assertions) {
+            return;
+        }
+        let both = weigh(&run(BooleanOp::Unite, &cone, &[(&block, place)]));
+        let shared = weigh(&run(BooleanOp::Intersect, &cone, &[(&block, place)]));
+        assert!(both.centre_bound < 1e-6, "{off:e}: {}", both.centre_bound);
+        let (u, i) = (both.volume, shared.volume);
+        assert!(
+            (u.value() + i.value() - whole).abs() <= 1e-8 * whole,
+            "{off:e}: {u:?} {i:?}"
+        );
+    }
+}
