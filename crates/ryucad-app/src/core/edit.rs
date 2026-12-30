@@ -303,6 +303,8 @@ pub struct Changed {
     pub theirs: String,
     /// What this window tried to save.
     pub yours: String,
+    /// What it was is gone (a group, a row), so nothing can be put back.
+    pub gone: bool,
 }
 
 /// Strings of a list as `feature.show` gives them.
@@ -1521,7 +1523,8 @@ mod tests {
             Some(Changed {
                 name: "d1".into(),
                 theirs: "25 mm".into(),
-                yours: "2 * width".into()
+                yours: "2 * width".into(),
+                gone: false,
             })
         );
     }
@@ -1689,7 +1692,8 @@ mod tests {
             [Changed {
                 name: "radius".into(),
                 theirs: "2.5 mm".into(),
-                yours: "3 mm".into()
+                yours: "3 mm".into(),
+                gone: false,
             }]
         );
     }
@@ -1905,7 +1909,8 @@ mod tests {
             [Changed {
                 name: "radius".into(),
                 theirs: "5 mm".into(),
-                yours: "4 mm".into()
+                yours: "4 mm".into(),
+                gone: false,
             }]
         );
     }

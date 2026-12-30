@@ -195,6 +195,7 @@ impl PartProps {
                 .props
                 .iter_mut()
                 .find(|p| p.field.name == mine.field.name);
+            let gone = now.is_none();
             let theirs = match now {
                 Some(p) if p.field.read == mine.field.read => {
                     p.field.text.clone_from(&mine.field.text);
@@ -208,6 +209,7 @@ impl PartProps {
                 name: mine.field.name.clone(),
                 theirs,
                 yours: yours.to_owned(),
+                gone,
             });
         }
         for c in &self.changed {
@@ -340,7 +342,8 @@ mod tests {
             [Changed {
                 name: "number".into(),
                 theirs: "200".into(),
-                yours: "101".into()
+                yours: "101".into(),
+                gone: false,
             }]
         );
         assert_eq!(again.props[0].field.text, "200");
