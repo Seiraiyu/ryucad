@@ -545,3 +545,206 @@ fn walls_as_tall_as_the_chord_mesh_in_thousands() {
         assert!(spent <= units, "{sides} sides, {height} m: {spent} units");
     }
 }
+
+/// #2405: two faces sharing an edge that ends beside the tip of one of
+/// them (a spline patch with a side collapsed to a point), within the
+/// edge's tolerance of the tip but not on it. The edge's vertex projects
+/// to one side of the patch's parameter plane and the edge's curve beside
+/// it to the other, a jump no bisection closes: the edge ran to its depth
+/// limit and both faces were `RefinementStalled` at every quality.
+/// `second` puts another vertex on the tip itself, a short edge running
+/// from it to the first.
+fn beside_a_tip(second: bool, turned: f64, lean: f64) -> ryukei::topo::Body {
+    use ryukei::geom::{Curve, Frame, KnotVector, Line, NurbsSurface, Plane, Point3, Surface};
+    use ryukei::heal::{Edge, Face, Loop, ReferenceOptions, Shape, Shell, Use, Vertex, reference};
+    use ryukei::name::OpKey;
+    use ryukei::topo::Sense;
+    let (l, bow) = (1e-2, 2e-3);
+    let at = |a: f64, r: f64, z: f64| {
+        let a = a + turned;
+        Point3::new(r * ryukei::math::cos(a), r * ryukei::math::sin(a), z)
+    };
+    let (tip, open) = (Point3::ORIGIN, 1.2);
+    // The tip's patch: v = 0 is the tip, v = 1 a bowed row across the
+    // sector's opening.
+    let k = |d: usize| KnotVector::clamped(d, &[0.0, 1.0], &[d + 1, d + 1]).unwrap();
+    let mut points = Vec::new();
+    for (a, z) in [(0.0, 0.0), (0.5 * open, bow), (open, 0.0)] {
+        points.extend([tip, at(a, l, z)]);
+    }
+    let patch = NurbsSurface::new([k(2), k(1)], points, None).unwrap();
+    // Its neighbour over the edge at `open`: flat.
+    let far = [at(open + 0.8, l, 0.0), at(open + 0.8, 0.2 * l, 0.0)];
+    // The first vertex, past the tip and nearest the patch's far side
+    // (u = 0), and where the shared edge's curve ends, on its own (u = 1).
+    let vertex = at(lean, 2.5e-6, 0.0);
+    let corners = [at(0.0, l, 0.0), at(open, l, 0.0)];
+    let end = at(open, 1.8e-6, 0.0);
+    let line = |p: Point3, q: Point3| {
+        let d = q - p;
+        // A spline, as files write every edge.
+        let c = Curve::Line(Line::new(p, d / d.length()).unwrap());
+        let (n, r) = c.to_nurbs([0.0, d.length()]).unwrap();
+        let ends = [0.0, d.length()].map(|t| r.to_nurbs(t));
+        (Curve::Nurbs(std::sync::Arc::new(n)), ends)
+    };
+    let mut vertices = vec![vertex, corners[0], corners[1], far[0], far[1]];
+    // Curve, start and end: the shared edge is edge 0, 3 µm loose.
+    let row = {
+        let c = ryukei::geom::NurbsCurve::new(
+            k(2),
+            vec![corners[0], at(0.5 * open, l, bow), corners[1]],
+            None,
+        )
+        .unwrap();
+        (Curve::Nurbs(std::sync::Arc::new(c)), [0.0, 1.0])
+    };
+    // Its parameter runs unevenly, so no pcurve on the patch is exact.
+    let shared = {
+        let points = vec![end, end + (corners[1] - end) * 0.3, corners[1]];
+        let c = ryukei::geom::NurbsCurve::new(k(2), points, None).unwrap();
+        (Curve::Nurbs(std::sync::Arc::new(c)), [0.0, 1.0])
+    };
+    let mut edges = vec![
+        (shared, 0, 2),
+        (row, 1, 2),
+        (line(corners[1], far[0]), 2, 3),
+        (line(far[0], far[1]), 3, 4),
+        (line(far[1], vertex), 4, 0),
+    ];
+    // The patch's loop: out along u = 0, along the row, back to the tip.
+    let mut uses = vec![(1, Sense::Forward), (0, Sense::Reversed)];
+    if second {
+        vertices.push(tip);
+        edges.push((line(vertex, tip), 0, 5));
+        edges.push((line(tip, corners[0]), 5, 1));
+        uses.extend([(5, Sense::Forward), (6, Sense::Forward)]);
+    } else {
+        edges.push((line(vertex, corners[0]), 0, 1));
+        uses.push((5, Sense::Forward));
+    }
+    let used = |uses: Vec<(usize, Sense)>| {
+        vec![Loop::Edges(
+            uses.into_iter()
+                .map(|(edge, sense)| Use {
+                    edge,
+                    sense,
+                    pcurve: None,
+                })
+                .collect(),
+        )]
+    };
+    let mut shape = Shape {
+        surfaces: vec![
+            Surface::Nurbs(std::sync::Arc::new(patch)),
+            Surface::Plane(Plane::new(Frame::WORLD)),
+        ],
+        vertices: vertices
+            .iter()
+            .map(|&point| Vertex {
+                point,
+                tolerance: 0.0,
+                seam: false,
+            })
+            .collect(),
+        shells: vec![Shell {
+            faces: vec![0, 1],
+            closed: false,
+        }],
+        sheets: vec![0],
+        ..Shape::default()
+    };
+    for (i, ((curve, interval), start, end)) in edges.into_iter().enumerate() {
+        shape.curves.push(curve);
+        shape.edges.push(Edge {
+            curve: i,
+            interval,
+            start,
+            end,
+            tolerance: if i == 0 { 3e-6 } else { 0.0 },
+        });
+    }
+    let faces = [
+        used(uses),
+        used([0, 2, 3, 4].map(|e| (e, Sense::Forward)).to_vec()),
+    ];
+    for (surface, loops) in faces.into_iter().enumerate() {
+        shape.faces.push(Face {
+            surface,
+            sense: Sense::Forward,
+            loops,
+            tolerance: 0.0,
+        });
+    }
+    let (body, report) = reference(
+        OpKey(4),
+        &shape,
+        &ReferenceOptions {
+            tolerance_cap: 1e-4,
+        },
+    )
+    .unwrap();
+    assert_eq!(report.dropped_faces, []);
+    body
+}
+
+/// [`beside_a_tip`]'s body at `chord` (its triangles' turn `angle`
+/// degrees): every face meshed, watertight, and each triangle's middle
+/// within the chord and the shared edge's tolerance of its face.
+fn meshes_beside_a_tip(second: bool, turned: f64, lean: f64, chord: f64, angle: f64) {
+    let at = format!("second {second} turned {turned} lean {lean} chord {chord}");
+    let body = beside_a_tip(second, turned, lean);
+    let m = tessellate(&body, &MeshParams::new(chord, angle.to_radians())).unwrap();
+    assert_eq!(m.faults, [], "{at}");
+    assert_eq!(m.faces.len(), 2, "{at}");
+    check_mesh(&body, &m).unwrap_or_else(|e| panic!("{at}: {e:?}"));
+    let loosest = body
+        .edges()
+        .map(|e| body.edge(e).unwrap().tolerance.get())
+        .fold(0.0, f64::max);
+    assert!(loosest < 1e-5, "{at}: {loosest}");
+    for f in &m.faces {
+        let s = body.surface(body.face(f.face).unwrap().surface).unwrap();
+        for t in &m.triangles[f.triangles.start as usize..f.triangles.end as usize] {
+            let c = t.map(|c| m.corners[c as usize]);
+            let p = c.map(|c| m.positions[c.position as usize]);
+            let mid = p[0] + ((p[1] - p[0]) + (p[2] - p[0])) / 3.0;
+            // A point of the face near enough says so without a
+            // projection, which is slow over a fine mesh's triangles.
+            let of = |x: fn(&ryukei::mesh::Corner) -> f64| c.iter().map(x).sum::<f64>() / 3.0;
+            let near = s.point(of(|c| c.uv.x), of(|c| c.uv.y));
+            if near.distance(mid) > chord + loosest {
+                let d = s.distance(mid);
+                assert!(d <= chord + loosest, "{at}: {d}");
+            }
+        }
+    }
+}
+
+#[test]
+fn an_edge_ending_beside_a_tip_within_its_tolerance_meshes() {
+    for second in [false, true] {
+        meshes_beside_a_tip(second, 0.7, -1.2, 1.5e-4, 45.0);
+    }
+}
+
+/// [`an_edge_ending_beside_a_tip_within_its_tolerance_meshes`] at
+/// ryucad's coarse, normal and fine qualities for a body this size, the
+/// body turned and the vertex round the tip. At fine the chord is under
+/// the gap between the vertex and the edge's curve.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "slow in a debug build: run it in release")]
+fn an_edge_ending_beside_a_tip_meshes_at_every_quality() {
+    let poses = [(0.0, -1.2), (0.7, -1.2), (0.0, -0.6), (2.9, -1.4)];
+    std::thread::scope(|s| {
+        for (turned, lean) in poses {
+            s.spawn(move || {
+                for second in [false, true] {
+                    for (chord, angle) in [(1.5e-4, 45f64), (7e-6, 15.0), (1.8e-6, 8.0)] {
+                        meshes_beside_a_tip(second, turned, lean, chord, angle);
+                    }
+                }
+            });
+        }
+    });
+}
