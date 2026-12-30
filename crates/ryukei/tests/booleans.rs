@@ -1557,7 +1557,8 @@ fn a_piece_at_a_cones_tip_in_one_tool_is_not_asked_of_another() {
 /// (#2311). What is given meshes at a display's quality, in no more
 /// triangles than its size asks (it took up to two million); what can't be
 /// meshed is refused at the tip, by the faces that meet there; and the
-/// same box a hair farther out, the tip outside it, builds.
+/// same box a hair farther out, the tip outside it, builds. One of the five
+/// in a debug build, where they take minutes.
 #[test]
 fn a_slim_cone_cut_through_its_tip_meshes_or_is_refused_there() {
     let quality = |b: &Body| {
@@ -1569,13 +1570,15 @@ fn a_slim_cone_cut_through_its_tip_meshes_or_is_refused_there() {
         MeshParams::new((size.max() - size.min()).length() * 5e-4, PI / 12.0)
     };
     let (mut built, mut refused, mut touching) = (0, 0, 0);
-    for (r, h, half, turn) in [
-        (0.0041, 0.2202, 1.0, 60.7_f64),
+    let poses = [
+        (0.0025, 0.1, 2.0, 315.0_f64),
+        (0.0041, 0.2202, 1.0, 60.7),
         (0.0064, 0.3045, 1.0, 180.7),
         (0.0064, 0.3045, 0.51, 90.7),
-        (0.0025, 0.1, 2.0, 315.0),
         (0.002, 0.05, 2.0, 300.0),
-    ] {
+    ];
+    let some = if cfg!(debug_assertions) { 1 } else { 5 };
+    for &(r, h, half, turn) in &poses[..some] {
         let cone = primitive::cone(OpKey(1), r, h, &at(0.0, 0.0, -h))
             .unwrap()
             .0;
@@ -1618,7 +1621,9 @@ fn a_slim_cone_cut_through_its_tip_meshes_or_is_refused_there() {
             }
         }
     }
-    assert_eq!((built, refused, touching), (14, 2, 4));
+    if some == poses.len() {
+        assert_eq!((built, refused, touching), (14, 2, 4));
+    }
 }
 
 /// Small boxes at a cone's tip, whose cuts are within the touch rule's
