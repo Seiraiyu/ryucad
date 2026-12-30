@@ -446,6 +446,21 @@ impl Session {
         Ok(())
     }
 
+    /// The pair rule's findings of the board as it is now, from its kept
+    /// state, which stays as it was ([`crate::board::live::Live::pair_findings`]).
+    pub(crate) fn board_pair_findings(
+        &self,
+        board: &crate::id::Id,
+    ) -> Result<Option<Vec<crate::board::drc::Finding>>> {
+        match (
+            self.lives.iter().find(|(id, _, _)| id == board),
+            self.project.boards.get(board),
+        ) {
+            (Some((_, _, live)), Some(b)) => live.pair_findings(&self.project, b),
+            _ => Ok(None),
+        }
+    }
+
     /// [`Session::board_check`] itself.
     fn board_check_kept(
         &mut self,

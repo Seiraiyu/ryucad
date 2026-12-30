@@ -9,14 +9,14 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
+use ryu_board::geom::Edge;
 use ryu_board::geom::{Nm, Point as P};
 use ryu_copper::measure::{self, Body, Verdict};
-use ryu_route::leg::{Corners, Posture};
-use ryu_board::geom::Edge;
 use ryu_route::lanes;
+use ryu_route::leg::{Corners, Posture};
 use ryu_route::length;
 use ryu_route::meander::{Side, Tune, fit};
-use ryu_route::pair::{PairAsk, route_pair};
+use ryu_route::pair::{Exit, PairAsk, route_pair};
 use ryu_route::route::{Ask, Mode, Step, route};
 use ryu_route::shove::{Caps, move_with, pushers_of, shove};
 use ryu_route::trial::Trial;
@@ -44,11 +44,7 @@ struct W {
 
 impl Obstacles<u32> for W {
     fn near(&self, l: usize, b: &Body, d: Nm) -> Vec<Item<u32>> {
-        let mut out: Vec<Item<u32>> = self
-            .movable
-            .iter()
-            .flat_map(|m| self.items_of(m))
-            .collect();
+        let mut out: Vec<Item<u32>> = self.movable.iter().flat_map(|m| self.items_of(m)).collect();
         out.extend(self.pads.iter().cloned());
         out.retain(|i| i.layer == l && measure::within(b, &i.body, d) != Verdict::No);
         out.sort_by_key(|i| i.key);
@@ -191,7 +187,10 @@ fuzz_target!(|data: &[u8]| {
                         via_span: Some((0, 1)),
                         pitch: 400_000,
                         shove: ask.mode == Mode::Shove,
-                        bounds: ryu_board::geom::Rect::new(P::new(-1_000_000, -1_000_000), P::new(21_000_000, 21_000_000)),
+                        bounds: ryu_board::geom::Rect::new(
+                            P::new(-1_000_000, -1_000_000),
+                            P::new(21_000_000, 21_000_000),
+                        ),
                         candidates: 2,
                         corners: ask.corners,
                         posture: ask.posture,
@@ -257,6 +256,8 @@ fuzz_target!(|data: &[u8]| {
                 nets: [1, 40],
                 from: [P::new(x0, y0 + half), P::new(x0, y0 - half)],
                 to: [P::new(x1, y1 + half), P::new(x1, y1 - half)],
+                leave: None,
+                arrive: None,
                 layer: 0,
                 steps,
                 corners: [Corners::Deg45, Corners::Arc][(b.next() % 2) as usize],
@@ -269,6 +270,28 @@ fuzz_target!(|data: &[u8]| {
                 detour_factor: 3,
                 mode: [Mode::Shove, Mode::Walkaround, Mode::Strict][(b.next() % 3) as usize],
                 caps: Caps::DEFAULT,
+            };
+            // Its pads left straight, or not (ryueda 27.D).
+            let exit = |b: &mut Bytes| {
+                const DIRS: [(i64, i64); 8] = [
+                    (1, 0),
+                    (1, 1),
+                    (0, 1),
+                    (-1, 1),
+                    (-1, 0),
+                    (-1, -1),
+                    (0, -1),
+                    (1, -1),
+                ];
+                (b.next() % 2 == 1).then(|| Exit {
+                    dir: DIRS[(b.next() % 8) as usize],
+                    reach: [b.next() * 10_000, b.next() * 10_000],
+                })
+            };
+            let ask = PairAsk {
+                leave: exit(&mut b),
+                arrive: exit(&mut b),
+                ..ask
             };
             if let Ok(r) = route_pair(&ask, &w, &F) {
                 // Each half clear of every fixed item by its clearance.
@@ -331,20 +354,31 @@ fuzz_target!(|data: &[u8]| {
                 .movable
                 .iter()
                 .filter(|m| {
-                    from.iter().chain(&to).zip(nets.iter().chain(&nets)).any(|(&at, &net)| {
-                        m.net() == net
-                            && (0..2).any(|l| {
-                                m.body(l).is_some_and(|b| {
-                                    measure::within(&Body::point(at), &b, 0) != Verdict::No
+                    from.iter()
+                        .chain(&to)
+                        .zip(nets.iter().chain(&nets))
+                        .any(|(&at, &net)| {
+                            m.net() == net
+                                && (0..2).any(|l| {
+                                    m.body(l).is_some_and(|b| {
+                                        measure::within(&Body::point(at), &b, 0) != Verdict::No
+                                    })
                                 })
-                            })
-                    })
+                        })
                 })
                 .map(|m| *m.key())
                 .collect();
-            if let Ok(got) =
-                lanes::lay(&paths, &nets, &widths, 0, mode, Caps::DEFAULT, &holds, &w, &F)
-            {
+            if let Ok(got) = lanes::lay(
+                &paths,
+                &nets,
+                &widths,
+                0,
+                mode,
+                Caps::DEFAULT,
+                &holds,
+                &w,
+                &F,
+            ) {
                 assert!(mode == Mode::Shove || got.shoved.is_empty());
                 for (was, _) in &got.shoved {
                     assert!(!holds.contains(was.key()), "{was:?}");

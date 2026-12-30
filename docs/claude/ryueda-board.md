@@ -682,7 +682,7 @@ The design is document 1358 in the Coxswain planning project `ryucad-ryukei`; th
   - **Searched only where the route would be** (the review of #1607): never in strict mode, with `--search off`, or over waypoints or vias the agent gave. Then the answer is at most the route as asked, `searched` all zeros (`board_route_candidates_never_search_where_route_would_not`).
   - **Judged** by the certificate's rule through `routecmd::as_if`: the session's dry mode, put back; or the proposed project checked whole when the session is already dry (the global `--dry-run`).
   - **Answered** by vias then length, each with `ops` that write it (`search: off`). Nothing written.
-- **`board find-site`** (`sitecmd`). `site_none` (`searched_nm`, `tried`, `blocked_by`) when nothing passes. At most `SITE_TRIES` (64) candidates are judged.
+- **`board find-site`** (`sitecmd`). `site_none` (`searched_nm`, `tried`, `blocked`, `blocked_by`) when nothing passes ("Sites, routes and pairs" below). At most `SITE_TRIES` (64) candidates are judged.
   - **`--via --net N (--for PAD | --near X,Y) [--to-layer L] [--within D]`.**
     - Candidates from `ryu_route::via::via_sites`, the legaliser's grid order (`place_via` is its first).
     - The caller's own rule: off every pad's copper (until stage 16's `via_in_pad`), and drills `drc::hole_spacing` apart whatever their net. Before the hole rule, the buck's seven nearest sites for C4/1 were each refused by `drc_hole_spacing` against a GND via.
@@ -1417,6 +1417,26 @@ Design 1791, plan 1816. #1853, #2124, #2192.
 - **Not moved by it:** `controlled::reference_layers`, the split check's and board lint's layers, which stay the ones beside.
 - **Imports.** An IPC-2581 `PLANE` layer takes the role `plane`, or `mixed` when it carries tracks. KiCad's and Altium's planes are pours, which say it themselves.
 - **Checked against** a field solution (Laplace's equation by finite differences): 47.2 Ω for the stripline above, 74.0 for the microstrip (bare); the closed forms give 48.5 and 74.6, within the 3 % they state. An inner line with a plane on one side only has no model here: it is judged as if the layer on the other side were one.
+
+## Sites, routes and pairs that pass their own checks (decided in ryueda 27.D)
+
+Design 1791, plan 1843. #1914, #1915, #1916, #1917, #1922, #1998, #1999, #2000, #2001, #2002, #2100, #2172, #2215.
+
+- **A part's site is judged by what it adds** (#1914): against the board without the part, so an error already on its net is no site's fault. Via sites ask the same guards route and fanout do (`void_guards`, #1998).
+- **`site_none` counts what stopped it** (`tally::Tally`): `blocked` is each finding's code, how many places it stopped and its references. An answer that offers only the part's current place carries `tried` and `blocked` too. A part with no legal place is `site_none`; `placement_no_room` stays `board place`'s.
+- **`near` and `measure` take a part by its pads** where it has no courtyard, and drawings (#1915). `by` says which body was measured.
+- **`drc.added_errors` and `drc.export`** (#2000): the errors a write adds, and whether the whole board could be exported after it. `ok` keeps its meaning.
+- **A ring goes round what an obstacle is** (`hull::round`, #1999). The octagon stood round the obstacle's box, so a disc was kept off by up to 8 % of its radius more at 45° than it needs. A disc, or a stroke along an axis or at 45°, now has the octagon of its own circle; anything else its box's. An end inside a ring that clears every member all the same takes the shortest legal leg out (`walk::way_out`). Routes at any corners may move by this, and some are laid that were refused.
+- **The router holds an unplated pad's drill to the unplated clearance** (`routeworld::kind_of`, #1999), as DRC does. It had held it to a plated hole's, 0.3 mm for 0.2 mm on `jlc-4l`.
+- **`ryu_copper`'s `distance` finds a nearest point where an outline begins.** Due east of a circle it answered none, so `board near` missed what was there. DRC measures by it too, so it had missed errors there: 10 on `zuken-t4` and 4 on `limesdr-usb`.
+- **A pair's arcs are held to the walk's clearance.** An arc cuts inside its corner, so one with a radius over the ring's came too near and DRC refused the pair. Now no arc takes over half of a side it shares, and where that isn't enough the pair keeps sharp corners.
+- **A refusal beside one obstacle has a figure** (`walk::Beside`, #1999): `shortfall` with `between: ["the route", X]`, `what`, `layer` and `clearance`, the rule. In a walk the distance is from the point that can't be left (an end, a waypoint or a leg's corner); in strict mode from the whole route.
+- **Under `corners: 90` everything turns at right angles** (`walk::Turns`, #2002, #2100): the ring is the box round the hull, and `smooth::square` takes out jogs and cuts no corner. Every new 90° route changes, on an empty board too. A route that only a 45° cut lets through is refused (question 2639). Neighbours it shoves may still bend at 45°.
+- **A shoved route holds what it ends on** (`held::Held`, shared with lanes, #2172): the vias and tracks its two ends and its steps stand on don't move. Of #2172's 152,920 random routes, 67 are refused now: the 67 whose end via used to move away from the route.
+- **A pair leaves its pads straight** (`pair::Exit`, #2001). `paircmd::way_out` takes the direction both pads of an end share, nearest the way to the pair's next point, for the pad's half side and its `smd_to_corner`; the pair comes together beyond it by one 45° step a half. None is asked at a through-hole pad, one with a hole in it, or one whose `smd_entry` takes any angle. Refused by the router or by DRC, it is tried with one end straight, then neither, and `straight` names the pads that aren't. Each try is judged by the pair rule alone first (`Live::pair_findings`), which reads only the tracks; a try it refuses costs no whole check. It says exactly what the whole check would of the pair, which debug builds assert, so it never changes the pair that is laid. Without an exit `route_pair` lays what it did.
+- **`smd_entry` measures a round pad at its circle** (#2215): the crossing and the angle, in integers, where the pad's box gave 43.7° for 72.9°. Ovals keep the box.
+- **A plated hole's ring follows the mask rules** (#1922): `mask.expansion` and `mask.none` for the hole's own subject (`{"kind": "hole"}`), its own `tented` over both. On a board with such rules and such a hole, `release check --results` may give `release_result_changed`.
+- **`unroute`'s `kept` carries `run`**, the commands that take each item off (#1916), and `swap` says which files it wrote (#1917).
 
 ## Text lengths and alignment (decided in ryueda 27.C)
 
