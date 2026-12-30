@@ -1,2 +1,0 @@
-polygons 98b9e5ad64ae26f5
-slots 07a4832f68633518

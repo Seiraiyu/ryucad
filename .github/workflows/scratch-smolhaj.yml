@@ -14,7 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         ref:
-          - 8d95ab191e36c52ad319131c17c5e71e7b2d9780
+          - 9092e2c65b87a91cca8f76b2686c5e70c541e48b
     steps:
       - uses: actions/checkout@v4
         with:
@@ -27,4 +27,15 @@ jobs:
           path: target/kicad/*.tar.gz
           key: kicad-${{ hashFiles('crates/ryueda/tests/kicad/pinned.txt') }}
       - run: sh scripts/fetch-kicad.sh
-      - run: cargo test -p ryustep --release --test mass smolhaj -- --include-ignored --nocapture
+      - run: sh scripts/fetch-corpus.sh
+      - name: ryustep over the KiCad and pinned files
+        run: |
+          s=0
+          cargo test -p ryustep --release --test checks -- --include-ignored --nocapture || s=1
+          cargo test -p ryustep --release --test mass smolhaj -- --include-ignored --nocapture || s=1
+          exit $s
+        env:
+          RYUEDA_REQUIRE_KICAD: '1'
+          RYUSTEP_REQUIRE_KICAD: '1'
+          RYUSTEP_REQUIRE_VORON: '1'
+          RYUCAD_REQUIRE_CORPUS: '1'
