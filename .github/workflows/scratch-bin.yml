@@ -1,0 +1,19 @@
+name: Scratch binary
+on:
+  push:
+    branches: [cox/scratch-13p6-bin]
+permissions:
+  contents: read
+jobs:
+  bin:
+    runs-on: ubuntu-22.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo build -p ryucad --release --locked
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ryucad
+          path: target/release/ryucad
+          retention-days: 3
