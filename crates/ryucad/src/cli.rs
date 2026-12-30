@@ -344,9 +344,14 @@ enum Command {
         #[command(flatten)]
         rev: RevArg,
     },
-    /// List a part's bodies, faces, edges and vertices by stable name.
+    /// List a part's bodies, faces, edges and vertices by stable name; or
+    /// what an assembly places and where, each body summed up (kind,
+    /// counts, bounds).
     Inspect {
         part: String,
+        /// Only this feature; of an assembly, a place by its path: a part's
+        /// (`a3/s2`) with its faces, edges and vertices, or a subassembly's
+        /// (`a3`) with what is under it.
         feature: Option<String>,
         /// Only this entity: its name, or a full reference <part>/<feature>/<name>.
         #[arg(long)]

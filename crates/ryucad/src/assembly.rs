@@ -3998,11 +3998,12 @@ pub(crate) mod tests {
         let v = call(&mut s, "inspect", json!({"part": "frame"})).unwrap();
         let occ = &v["occurrences"][0];
         assert_eq!((&occ["path"], &occ["part"]), (&json!("b1"), &json!("bolt")));
-        let face = occ["bodies"][0]["faces"][0]["name"]
+        assert_eq!(occ["bodies"][0]["solid"], "shank");
+        let one = call(&mut s, "inspect", json!({"part": "frame", "feature": "b1"})).unwrap();
+        let face = one["occurrences"][0]["bodies"][0]["faces"][0]["name"]
             .as_str()
             .unwrap()
             .to_owned();
-        assert_eq!(occ["bodies"][0]["solid"], "shank");
         let v = call(
             &mut s,
             "inspect",
@@ -4016,6 +4017,65 @@ pub(crate) mod tests {
         // In an assembly an entity is always named in full.
         let e = call(&mut s, "inspect", json!({"part": "frame", "entity": face})).unwrap_err();
         assert_eq!(e.code, Code::InvalidParam);
+    }
+
+    /// #2420: an assembly's `inspect` sums up each place's bodies and says
+    /// how to ask for the rest; one part's place has it, as the part's own
+    /// `inspect` does, and a subassembly's lists the places under it.
+    #[test]
+    fn inspect_of_an_assembly_sums_up_and_one_place_is_whole() {
+        let (dir, mut s) = project();
+        let r = dir.path();
+        call(
+            &mut s,
+            "part.create",
+            json!({"part": "top", "kind": "assembly"}),
+        )
+        .unwrap();
+        place_in(r, "frame", "b1", "bolt", json!("working"), [0.01, 0.0, 0.0]);
+        place_in(r, "frame", "b2", "bolt", json!("working"), [0.02, 0.0, 0.0]);
+        place_in(r, "top", "f", "frame", json!("working"), [0.0; 3]);
+        // A name another's begins with isn't above it.
+        place_in(r, "top", "f2", "bolt", json!("working"), [0.0; 3]);
+        s.refresh().unwrap();
+        let mut ask = |p: Value| call(&mut s, "inspect", p);
+        let paths = |v: &Value| -> Vec<String> {
+            let o = v["occurrences"].as_array().unwrap();
+            o.iter()
+                .map(|o| o["path"].as_str().unwrap().to_owned())
+                .collect()
+        };
+        let mut own = ask(json!({"part": "bolt"})).unwrap()["bodies"][0].clone();
+        // An occurrence's body is named by its solid alone.
+        own.as_object_mut().unwrap().remove("feature");
+        assert!(own["faces"].as_array().is_some_and(|f| !f.is_empty()));
+        let all = ask(json!({"part": "top"})).unwrap();
+        assert_eq!(paths(&all), ["f/b1", "f/b2", "f2"]);
+        let under = ask(json!({"part": "top", "feature": "f"})).unwrap();
+        assert_eq!(paths(&under), ["f/b1", "f/b2"]);
+        for v in [&all, &under] {
+            for o in v["occurrences"].as_array().unwrap() {
+                let b = &o["bodies"][0];
+                for k in ["hash", "counts", "kind", "bounds", "solid"] {
+                    assert_eq!(b[k], own[k], "{k}: {b}");
+                    assert!(!b[k].is_null(), "{k}: {b}");
+                }
+                for k in ["faces", "edges", "vertices", "inserted"] {
+                    assert!(b.get(k).is_none(), "{k}: {b}");
+                }
+            }
+            let detail = v["detail"].as_str().unwrap();
+            assert!(detail.contains("`ryucad inspect top f/b1`"), "{detail}");
+            assert!(detail.contains("`ryucad inspect bolt`"), "{detail}");
+        }
+        for path in ["f/b2", "f2"] {
+            let one = ask(json!({"part": "top", "feature": path})).unwrap();
+            assert_eq!(paths(&one), [path]);
+            assert_eq!(one["occurrences"][0]["bodies"], json!([own]));
+            assert!(one.get("detail").is_none(), "{one}");
+        }
+        let e = ask(json!({"part": "top", "feature": "f/b"})).unwrap_err();
+        assert_eq!(e.code, Code::NotFound);
     }
 
     #[test]

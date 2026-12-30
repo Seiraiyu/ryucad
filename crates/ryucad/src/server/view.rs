@@ -521,9 +521,13 @@ pub(crate) fn mesh_get(
     Ok(v)
 }
 
-/// `inspect` of an assembly: each occurrence (or the one at path `only`)
-/// with its part, revision and pose and each solid's body by stable name;
-/// with `entity`, a full reference, just that entity.
+/// `inspect` of an assembly: each occurrence with its part, revision and
+/// pose and a summary of each solid's body (#2420: listing the entities of
+/// every place filled a machine's memory at 10,000 parts), and `detail`,
+/// how to ask for the rest. `only` is one part's place, whose bodies come
+/// with every face, edge and vertex by stable name, or a subassembly's,
+/// which lists the places under it as the whole assembly's are. With
+/// `entity`, a full reference, just that entity.
 fn inspect_assembly(
     session: &mut Session,
     pid: &Id,
@@ -534,8 +538,16 @@ fn inspect_assembly(
     let chosen: Vec<&crate::assembly::Occurrence> = model
         .occurrences
         .iter()
-        .filter(|o| only.is_none_or(|p| crate::assembly::path_text(&o.path) == p))
+        .filter(|o| {
+            only.is_none_or(|p| {
+                crate::assembly::path_text(&o.path)
+                    .strip_prefix(p)
+                    .is_some_and(|under| under.is_empty() || under.starts_with('/'))
+            })
+        })
         .collect();
+    let whole = matches!((only, chosen.as_slice()),
+        (Some(p), [o]) if crate::assembly::path_text(&o.path) == p);
     if let Some(p) = only
         && chosen.is_empty()
     {
@@ -581,6 +593,8 @@ fn inspect_assembly(
         )
         .with("entity", given));
     }
+    // A body placed many times is summed up once.
+    let mut summed: BTreeMap<*const crate::rebuild::Built, Value> = BTreeMap::new();
     let occurrences: Vec<Value> = chosen
         .iter()
         .map(|o| {
@@ -588,7 +602,13 @@ fn inspect_assembly(
                 .solids
                 .iter()
                 .map(|sd| {
-                    let mut v = crate::inspect::body(&sd.feature, &sd.built);
+                    let mut v = match whole {
+                        true => crate::inspect::body(&sd.feature, &sd.built),
+                        false => summed
+                            .entry(std::sync::Arc::as_ptr(&sd.built))
+                            .or_insert_with(|| crate::inspect::summary(&sd.feature, &sd.built))
+                            .clone(),
+                    };
                     v["solid"] = json!(sd.founder);
                     v
                 })
@@ -598,7 +618,16 @@ fn inspect_assembly(
             v
         })
         .collect();
-    Ok(json!({"part": pid, "occurrences": occurrences}))
+    let mut v = json!({"part": pid, "occurrences": occurrences});
+    if let (false, Some(o)) = (whole, chosen.first()) {
+        v["detail"] = json!(format!(
+            "each body's faces, edges and vertices are given for one place at a time, by its path: \
+             `ryucad inspect {pid} {}`; or of the part itself: `ryucad inspect {}`",
+            crate::assembly::path_text(&o.path),
+            o.part
+        ));
+    }
+    Ok(v)
 }
 
 /// The keys of `inspect` that hold metres under a plain name (#1637):
