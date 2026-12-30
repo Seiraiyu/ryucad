@@ -14,18 +14,16 @@ jobs:
       fail-fast: false
       matrix:
         ref:
-          - f72ecf5d4a32945395c36e13a8db2457d338b696
-          - 1780f9a2617bca2dfb811d83f900434c906b44bd
-          - 67c1077ea8bb3c30951f75285c83ac11bd6f2026
-          - 732108e54a769e3766726b5d4ba3384042d034d7
-          - 4b32eee3fc90ea6fb6b29b2d7d40de16a30cf908
-          - e513141b13e947f3cc169a900ab0724cac637d4d
-          - 46bff11ab9044f10c0ca096a45578369c4a54785
-          - fd5b5a41cf74be008c1884d89024d2971a3a2aa0
-          - ede4537146af9647368f2d2a73264f371551e51f
-          - ffafb0bd4da38cc422a2efcaba5a641df4e1d9b4
-          - 8d3807dd4ff2827bd3d43521bee26c8d91112608
-          - 6ea38b48247f407f48d944552f7da885cf276c9b
+          - a274ded62df81a7ce2534d8f40140ac4c9ee6948
+          - 0523e9e17f35c27002ce0ca51ab4119689651725
+          - 83621b07bcca4f7ca2ffdf76b3ceedfca178f1fb
+          - 6c13c033ee519290f38ce9453825e81704f9a70d
+          - 328de8342b076bb36dde6b60e10d6a305429ef18
+          - e018fbc93255835b688e195612547890568f5596
+          - 82c6c7e25cbd67a045108a6ca8585385eeaad3be
+          - 4bbe9bd80b8e85fc80744729c16d619ec09ad413
+          - a4d97f785683e2119894a369f1a4a9fbf4be8828
+          - 67fd3ec681ce271620ca51067fc340dd4db2b296
     steps:
       - uses: actions/checkout@v4
         with:
