@@ -10119,3 +10119,192 @@ fn a_slow_frame_leaves_a_line_naming_its_phases() {
         .unwrap_or_else(|| panic!("no viewport figure: {line}"));
     assert!(viewport >= 5, "{line}");
 }
+
+/// The window's colour now over the middle of `frame`'s body `key`.
+fn colour_over(h: &mut Harness<'static, App>, key: &str) -> [u8; 3] {
+    let model = &h.state().opened().ws.model;
+    let picker = ryucad_app::core::pick::Picker::new(model);
+    let (lo, hi) = picker
+        .body_bounds(&("frame".into(), key.into()))
+        .expect("drawn");
+    let at = on_screen(h, [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0));
+    let ppp = h.ctx.pixels_per_point();
+    let img = h.render().unwrap();
+    let c = img.get_pixel((at.x * ppp) as u32, (at.y * ppp) as u32).0;
+    [c[0], c[1], c[2]]
+}
+
+/// Ryucad 61.A: a tile lights any instances, each in its colour, over the
+/// selection, until it takes them back (`Model::lit`).
+#[test]
+fn lit_instances_are_painted_in_their_colour() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    let light = |h: &mut Harness<'static, App>, refs: &[(&str, [f32; 3])]| {
+        let lit = refs.iter().map(|(r, c)| ((*r).to_owned(), *c)).collect();
+        h.state_mut().opened_mut().ws.model.lit = std::sync::Arc::new(lit);
+        h.run_steps(2);
+    };
+    let green = |c: [u8; 3]| c[1] > c[0].saturating_add(40) && c[1] > c[2].saturating_add(40);
+    let red = |c: [u8; 3]| c[0] > c[1].saturating_add(40) && c[0] > c[2].saturating_add(40);
+    let (g, r) = ([0.0, 0.8, 0.0], [0.8, 0.0, 0.0]);
+    let plain = [
+        colour_over(&mut h, "b1/shank"),
+        colour_over(&mut h, "b2/shank"),
+    ];
+    assert!(!green(plain[0]) && !red(plain[0]), "{plain:?}");
+    light(&mut h, &[("frame/b1", g)]);
+    let c = colour_over(&mut h, "b1/shank");
+    assert!(green(c), "b1 lit: {c:?}");
+    assert_eq!(colour_over(&mut h, "b2/shank"), plain[1], "b2 isn't lit");
+    // Each in its own, and over the selection.
+    h.state_mut().opened_mut().ws.select(
+        vec!["frame/b1".into(), "frame/b2".into()],
+        ryucad::live::SelectMode::Replace,
+    );
+    light(&mut h, &[("frame/b1", g), ("frame/b2", r)]);
+    let (a, b) = (
+        colour_over(&mut h, "b1/shank"),
+        colour_over(&mut h, "b2/shank"),
+    );
+    assert!(green(a) && red(b), "{a:?} {b:?}");
+    // Taken back, the selection shows again, then nothing does.
+    light(&mut h, &[]);
+    let c = colour_over(&mut h, "b1/shank");
+    assert!(!green(c) && c != plain[0], "selected: {c:?}");
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .select(Vec::new(), ryucad::live::SelectMode::Replace);
+    h.run_steps(2);
+    assert_eq!(colour_over(&mut h, "b1/shank"), plain[0]);
+}
+
+/// #2428: a selected instance's bodies are found and uploaded once, not
+/// every frame, however the pointer moves; again when the selection
+/// changes.
+#[test]
+fn a_selection_is_found_and_painted_once() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    let select = |h: &mut Harness<'static, App>, refs: &[&str]| {
+        h.state_mut().opened_mut().ws.select(
+            refs.iter().map(|r| (*r).to_owned()).collect(),
+            ryucad::live::SelectMode::Replace,
+        );
+        h.run_steps(3);
+        // The daemon's answers are in, so nothing else moves the model.
+        frames(h, |a| a.opened().ws.idle());
+        h.run_steps(2);
+    };
+    let counts = |h: &Harness<'static, App>| h.state().opened().view.paint_counts();
+    select(&mut h, &["frame/b1", "frame/b2"]);
+    let was = counts(&h);
+    assert!(was.0 > 0 && was.1 > 0, "{was:?}");
+    h.run_steps(20);
+    assert_eq!(counts(&h), was, "at rest");
+    // The camera turning finds nothing again, nor does the pointer.
+    let c = h.state().opened().view.nav.camera.clone();
+    for i in 0..10 {
+        let o = h.state_mut().opened_mut();
+        o.view.nav.camera = ryucad::view::orbit(&c, c.target, 0.02 * f64::from(i), 0.0);
+        h.step();
+    }
+    assert_eq!(counts(&h).0, was.0, "turning");
+    let rect = h.state().opened().view.rect;
+    for i in 0..10 {
+        h.hover_at(rect.center() + egui::vec2(20.0 * i as f32 - 100.0, 0.0));
+        h.step();
+    }
+    assert_eq!(counts(&h).0, was.0, "the pointer moving");
+    // A tile's list handed back is as still.
+    let lit = std::sync::Arc::new(vec![("frame/b1".to_owned(), [0.0, 0.8, 0.0])]);
+    h.state_mut().opened_mut().ws.model.lit = lit.clone();
+    h.run_steps(2);
+    let was = counts(&h);
+    for _ in 0..10 {
+        h.state_mut().opened_mut().ws.model.lit = lit.clone();
+        h.step();
+    }
+    assert_eq!(counts(&h), was, "the same list again");
+    h.state_mut().opened_mut().ws.model.lit = Default::default();
+    select(&mut h, &["frame/b1"]);
+    assert!(counts(&h).0 > was.0, "another selection");
+}
+
+/// The last paint wins, whole instance or face.
+#[test]
+fn the_last_paint_wins_whole_or_face() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    // The face of b1 in the middle of its picture.
+    let face = {
+        let o = h.state().opened();
+        let mesh = o.ws.model.meshes[&("frame".to_owned(), "b1/shank".to_owned())]
+            .mesh
+            .as_ref()
+            .unwrap();
+        let picker = ryucad_app::core::pick::Picker::new(&o.ws.model);
+        let (lo, hi) = picker
+            .body_bounds(&("frame".into(), "b1/shank".into()))
+            .unwrap();
+        let mid = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+        let rect = o.view.rect;
+        let aspect = f64::from(rect.width() / rect.height());
+        let pr = ryucad_app::core::nav::Projector::new(&o.view.nav.camera, aspect, mid, 0.05);
+        let at = on_screen(&h, mid) - rect.min;
+        let hit = picker
+            .pick(
+                &pr,
+                [f64::from(rect.width()), f64::from(rect.height())],
+                [f64::from(at.x), f64::from(at.y)],
+            )
+            .expect("b1 is there");
+        let name = hit.entity.rsplit('/').next().unwrap().to_owned();
+        assert!(
+            (mesh.faces.iter()).any(|f| ryucad::mesh::name_hex(&f.name) == name),
+            "a face: {}",
+            hit.entity
+        );
+        hit.entity.clone()
+    };
+    let paint = |h: &mut Harness<'static, App>, refs: &[(&str, [f32; 3])]| {
+        let lit = refs.iter().map(|(r, c)| ((*r).to_owned(), *c)).collect();
+        h.state_mut().opened_mut().ws.model.lit = std::sync::Arc::new(lit);
+        h.run_steps(2);
+        colour_over(h, "b1/shank")
+    };
+    let green = |c: [u8; 3]| c[1] > c[0].saturating_add(40) && c[1] > c[2].saturating_add(40);
+    let red = |c: [u8; 3]| c[0] > c[1].saturating_add(40) && c[0] > c[2].saturating_add(40);
+    let (g, r) = ([0.0, 0.8, 0.0], [0.8, 0.0, 0.0]);
+    let c = paint(&mut h, &[(&face, g)]);
+    assert!(green(c), "the face alone: {c:?}");
+    let c = paint(&mut h, &[(&face, g), ("frame/b1", r)]);
+    assert!(red(c), "then the whole bolt: {c:?}");
+    let c = paint(&mut h, &[("frame/b1", r), (&face, g)]);
+    assert!(green(c), "the bolt, then the face: {c:?}");
+    let c = paint(&mut h, &[("frame/b1", r), ("frame/b1", g)]);
+    assert!(green(c), "the bolt twice: {c:?}");
+    // A selected face under a lit bolt, and over a chosen feature's.
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .select(vec![face.clone()], ryucad::live::SelectMode::Replace);
+    let c = paint(&mut h, &[("frame/b1", r)]);
+    assert!(red(c), "lit over the selection: {c:?}");
+}
