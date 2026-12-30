@@ -22,8 +22,9 @@
 
 use super::Fault;
 use super::intersect::{pair, pair_over, slack};
+use crate::geom::chain2::Chain2;
 use crate::geom::intersect2::{Meet2, crossings_in};
-use crate::geom::{Box3, Curve2, Surface, Vector2};
+use crate::geom::{Box3, Curve2, Point2, Surface, Vector2};
 use crate::intersect::broad::BoxTree;
 use crate::intersect::face_box;
 use crate::tol::{LINEAR_RESOLUTION, TOUCH_TOLERANCE};
@@ -257,6 +258,12 @@ fn sides_cross(body: &Body, f: FaceId, (a, b): (&Side, &Side), pinches: bool, m:
     {
         return false;
     }
+    if [(a, b), (b, a)]
+        .into_iter()
+        .any(|pair| kept_apart(body, f, &shared, pair, tol))
+    {
+        return false;
+    }
     let meets = crossings_in((&a.curve, a.range), (&b.curve, b.range), tol, m).or_else(|| {
         // Edges tangent where they leave a vertex they share are too close
         // there to be told: that stretch is `pinched`'s to settle, and the
@@ -354,6 +361,83 @@ fn leaves((a, [t0, t1]): (&Curve2, [f64; 2]), (b, line): (&Curve2, [f64; 2]), to
     out * end > 0.0 && out.abs() > LEAVES && end.abs() > PARTED * tol
 }
 
+/// Whether the straight edge `b` and the edge `a` are proven to meet only
+/// at the vertices they share, by [`past_a_line`]: what the search can't
+/// always tell of a cone cut beside its tip, a spline of several spans.
+fn kept_apart(
+    body: &Body,
+    f: FaceId,
+    shared: &[VertexId],
+    (a, b): (&Side, &Side),
+    tol: f64,
+) -> bool {
+    if !matches!(b.curve, Curve2::Line2(_)) || shared.is_empty() || a.range[0] == a.range[1] {
+        return false;
+    }
+    let surface = &body.surfaces[body.faces[f].surface];
+    // An end is excused only where it is the shared vertex.
+    let is_there = |s: &Side, v: VertexId| {
+        let p = s.curve.point(s.from(body, v)[0]);
+        let reach = body.vertices[v].tolerance.get().max(tol);
+        surface.point(p.x, p.y).distance(body.vertices[v].point) <= reach
+    };
+    if !shared.iter().all(|&v| is_there(a, v) && is_there(b, v)) {
+        return false;
+    }
+    let excused = a
+        .range
+        .map(|t| shared.iter().any(|&v| a.from(body, v)[0] == t));
+    let clear = shared
+        .iter()
+        .map(|&v| body.vertices[v].tolerance.get())
+        .fold(tol, f64::max)
+        * PARTED;
+    let segment = b.from(body, shared[0]).map(|t| b.curve.point(t));
+    past_a_line((&a.curve, a.range), excused, segment, clear)
+}
+
+/// Whether some line through a segment's first end has the segment on it or
+/// on one side, and the curve more than `clear` past it on the other, but
+/// for the ends of the curve that are `excused`, which leave the line at an
+/// angle. With both excused they are the segment's two ends. A curve lies
+/// in the hull of its control points where their weights are positive, so
+/// they settle it for a spline of any number of spans.
+fn past_a_line(
+    (curve, range): (&Curve2, [f64; 2]),
+    excused: [bool; 2],
+    [near, far]: [Point2; 2],
+    clear: f64,
+) -> bool {
+    let along = far - near;
+    if along.length() <= clear {
+        return false;
+    }
+    let along = along / along.length();
+    let chain = Chain2::new(curve, range[0], range[1]);
+    let points: Vec<_> = chain.pieces.iter().flat_map(|p| &p.pts).collect();
+    let free = usize::from(excused[0])..points.len() - usize::from(excused[1]);
+    let Some(free) = points.get(free).filter(|f| !f.is_empty()) else {
+        return false;
+    };
+    if points.iter().any(|h| h.w <= 0.0) {
+        return false;
+    }
+    let ahead = (range[1] - range[0]).signum();
+    let past = |n: Vector2| {
+        let leaves = |t: f64, way: f64| {
+            let u = curve.tangent(t).unwrap_or(Vector2::ZERO);
+            u.dot(n) * way > LEAVES * u.length()
+        };
+        free.iter().all(|h| (h.p - near.to_vector()).dot(n) > clear)
+            && (!excused[0] || leaves(range[0], ahead))
+            && (!excused[1] || leaves(range[1], -ahead))
+    };
+    let across = Vector2::new(-along.y, along.x);
+    // Either side of the segment's own line, or behind it, across the end
+    // they share if that is the only one.
+    past(across) || past(-across) || (excused != [true, true] && past(-along))
+}
+
 /// The least sine between a line and a conic that leaves it: any less, and
 /// they may run together within their tolerances.
 const LEAVES: f64 = 1e-3;
@@ -427,7 +511,7 @@ const FIRST_STEP: f64 = 1e-9;
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::geom::{Ellipse2, Frame2, KnotVector, Line2, NurbsCurve2, Point2};
+    use crate::geom::{Ellipse2, Frame2, KnotVector, Line2, NurbsCurve2};
     use crate::math;
     use ryukei_testkit::Lcg;
 
@@ -475,5 +559,75 @@ mod tests {
             alone += usize::from(only);
         }
         assert!(left > 100 && left * 10 > alone * 9, "{left} of {alone}");
+    }
+
+    /// A spline of several spans taken to keep past a segment but for the
+    /// end they share meets it nowhere else: by the search, where it can
+    /// tell, and by its points. One that comes back to it isn't taken.
+    #[test]
+    fn a_spline_past_a_line_meets_it_only_at_their_corner() {
+        let (tol, clear) = (LINEAR_RESOLUTION, PARTED * LINEAR_RESOLUTION);
+        let (mut found, mut told) = (0, 0);
+        for seed in 0..600 {
+            let mut g = Lcg::new(seed * 7919 + 29);
+            let mut u = |lo: f64, hi: f64| g.next_f64(lo, hi);
+            let size = if seed % 3 == 0 { 1.0 } else { 0.3 };
+            let mut points = vec![Point2::new(0.0, 0.0)];
+            points.extend((0..5).map(|_| Point2::new(u(-1.0, 1.0), u(-size, 1.0))));
+            let mut weights = vec![1.0];
+            weights.extend((0..5).map(|_| u(0.2, 4.0)));
+            let knots = KnotVector::clamped(2, &[0.0, 0.3, 0.6, 1.0], &[3, 2, 1, 3]);
+            let n = NurbsCurve2::new(knots.unwrap(), points.clone(), Some(weights));
+            let curve = Curve2::Nurbs2(n.unwrap().into());
+            let turn = u(0.0, 6.3);
+            let far = Point2::new(3.0 * math::cos(turn), 3.0 * math::sin(turn));
+            // Run either way.
+            let (range, excused) = if seed % 2 == 0 {
+                ([0.0, 1.0], [true, false])
+            } else {
+                ([1.0, 0.0], [false, true])
+            };
+            let near = points[0];
+            if !past_a_line((&curve, range), excused, [near, far], clear) {
+                continue;
+            }
+            found += 1;
+            for k in 1..=200 {
+                let p = curve.point(f64::from(k) / 200.0);
+                let t = (p.to_vector().dot(far - near) / 9.0).clamp(0.0, 1.0);
+                assert!(
+                    (p - (near + (far - near) * t)).length() > tol,
+                    "seed {seed}, {k}"
+                );
+            }
+            let line = Curve2::Line2(Line2::through(near, far).unwrap());
+            // unmetered: a test.
+            let m = &Meter::free();
+            if let Some(meets) = crossings_in((&curve, range), (&line, [0.0, 3.0]), tol, m) {
+                told += 1;
+                let corner = |m: &Meet2| match m {
+                    Meet2::Point { at, .. } => at.length() <= 1e-6,
+                    Meet2::Overlap { .. } => false,
+                };
+                assert!(meets.iter().all(corner), "seed {seed}: {meets:?}");
+            }
+            // Its far end put on the segment, or not excused at its corner.
+            let mut back = points;
+            back[5] = near + (far - near) * 0.5;
+            let knots = KnotVector::clamped(2, &[0.0, 0.3, 0.6, 1.0], &[3, 2, 1, 3]);
+            let n = NurbsCurve2::new(knots.unwrap(), back, None).unwrap();
+            let back = Curve2::Nurbs2(n.into());
+            assert!(!past_a_line((&back, range), excused, [near, far], clear));
+            assert!(!past_a_line(
+                (&curve, range),
+                [false; 2],
+                [near, far],
+                clear
+            ));
+        }
+        assert!(
+            found > 60 && told > 60,
+            "{found} taken, {told} by the search"
+        );
     }
 }

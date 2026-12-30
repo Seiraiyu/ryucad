@@ -536,6 +536,9 @@ pub enum Code {
     /// its source said, or the vias already in pads waived where the
     /// source's DRC never judged them (a warning; ryueda 23.C, #1709).
     ImportViaInPad,
+    /// Import: the board has blind or buried vias, so its preset was made
+    /// one that offers them (a warning: the fabricator must; #2394).
+    ImportBlindVias,
     /// Import: an embedded symbol or footprint that differs from the one
     /// the library holds under its name, imported under its own ID (a
     /// warning).
@@ -2628,6 +2631,7 @@ impl Code {
         Code::ImportDropped,
         Code::ImportRuleDropped,
         Code::ImportViaInPad,
+        Code::ImportBlindVias,
         Code::ImportSymbolDiffers,
         Code::ImportSimModelDropped,
         Code::ImportPartMoved,
@@ -4875,6 +4879,7 @@ mod tests {
             (Code::ImportDropped, "import_dropped"),
             (Code::ImportRuleDropped, "import_rule_dropped"),
             (Code::ImportViaInPad, "import_via_in_pad"),
+            (Code::ImportBlindVias, "import_blind_vias"),
             (Code::ImportSymbolDiffers, "import_symbol_differs"),
             (Code::ImportSimModelDropped, "import_sim_model_dropped"),
             (Code::ImportPartMoved, "import_part_moved"),
