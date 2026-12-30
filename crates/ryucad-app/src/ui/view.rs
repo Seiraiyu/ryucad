@@ -1527,7 +1527,7 @@ impl View {
                         b.fill(egui::Color32::TRANSPARENT)
                             .stroke(egui::Stroke::new(1.5, colour))
                     } else {
-                        b.fill(colour)
+                        b.fill(colour).stroke(egui::Stroke::NONE)
                     };
                     if picked {
                         b = b.stroke(egui::Stroke::new(2.0, style::color32(style::SELECTED)));
@@ -1606,7 +1606,8 @@ impl View {
                         .small()
                         .corner_radius(3.0)
                         .wrap_mode(egui::TextWrapMode::Extend)
-                        .fill(style::color32(style::ASSUMPTION));
+                        .fill(style::color32(style::ASSUMPTION))
+                        .stroke(egui::Stroke::NONE);
                     if picked {
                         b = b.stroke(egui::Stroke::new(2.0, style::color32(style::SELECTED)));
                     }

@@ -2404,6 +2404,60 @@ fn the_tree_shows_sketches_and_what_features_read() {
     assert_ne!(h.state().opened().view.nav.camera, before);
 }
 
+/// The colours `text` is painted in this frame, a piece at a time.
+fn painted(h: &Harness<'static, App>, text: &str) -> Vec<egui::Color32> {
+    let mut out = Vec::new();
+    for s in &h.output().shapes {
+        if let egui::Shape::Text(t) = &s.shape
+            && t.galley.text() == text
+        {
+            out = t
+                .galley
+                .job
+                .sections
+                .iter()
+                .map(|s| s.format.color)
+                .collect();
+        }
+    }
+    out
+}
+
+/// Weak text on the pointed row's fill is under 4.5:1, so the whole row
+/// reads in the text colour there (ryucad 59.A).
+#[test]
+fn a_hovered_row_reads() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, |a| {
+        a.opened().ws.idle() && !a.opened().ws.model.meshes.is_empty()
+    });
+    common::expand_all(&mut h);
+    h.step();
+    let row = "base (box)";
+    let look = h
+        .state()
+        .opened()
+        .view
+        .palette(h.ctx.theme() == egui::Theme::Dark);
+    let (text, weak) = (
+        ryucad_app::ui::style::rgb(look.text),
+        ryucad_app::ui::style::rgb(look.text_weak),
+    );
+    h.event(egui::Event::PointerGone);
+    h.step();
+    assert_eq!(painted(&h, row), [text, weak]);
+    h.get_by_label(row).hover();
+    h.step();
+    h.step();
+    // One piece now: what is drawn in one colour is laid out as one.
+    assert_eq!(painted(&h, row), [text]);
+}
+
 #[test]
 fn a_parameter_is_edited_in_its_panel() {
     let _one = one_at_a_time();

@@ -8,6 +8,7 @@
 //! own code keeps its paths.
 
 pub mod about;
+pub mod buttons;
 pub mod canvas;
 pub mod command;
 pub mod fonts;

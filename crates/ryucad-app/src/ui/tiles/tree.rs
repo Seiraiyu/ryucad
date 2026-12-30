@@ -323,6 +323,17 @@ fn row_ui(
     let width = ui.available_width().max(needed).max(120.0);
     let (rect, r) = ui.allocate_exact_size(egui::vec2(width, ROW), Sense::click());
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, chosen, &row.text));
+    // Under the pointer weak text is too faint on the row's fill, so it
+    // reads as the rest does.
+    let lit = r.hovered() && !chosen;
+    let (galley, colour) = if lit && !row.failed && row.colour.is_none() {
+        let text = style::rgb(p.text);
+        let colour = if row.weak { text } else { colour };
+        let job = text_job(ui, row, shown.mark, colour, text);
+        (ui.painter().layout_job(job), colour)
+    } else {
+        (galley, colour)
+    };
     let visible = ui.is_rect_visible(rect);
     let painter = ui.painter_at(rect.expand2(egui::vec2(0.0, 1.0)));
     if visible {
@@ -395,7 +406,7 @@ fn row_ui(
     let icon_rect =
         egui::Rect::from_center_size(egui::pos2(x + ICON / 2.0, mid), egui::vec2(ICON, ICON));
     if visible {
-        let t = if row.weak && row.tint == Tint::Plain {
+        let t = if row.weak && row.tint == Tint::Plain && !lit {
             tint(&p, Tint::Weak)
         } else {
             tint(&p, row.tint)

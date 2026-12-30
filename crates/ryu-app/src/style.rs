@@ -548,9 +548,10 @@ impl Look {
         v.menu_corner_radius = CornerRadius::same(m.window_rounding);
         v.faint_bg_color = c(p.frame);
         v.extreme_bg_color = c(p.frame);
+        v.text_edit_bg_color = Some(c(p.raised));
         v.code_bg_color = c(p.frame);
         v.weak_text_color = Some(c(p.text_weak));
-        v.hyperlink_color = c(p.accent);
+        v.hyperlink_color = c(p.tool);
         v.warn_fg_color = c(p.warning);
         v.error_fg_color = c(p.danger);
         v.selection.bg_fill = c(p.select_bg);
@@ -563,7 +564,7 @@ impl Look {
         w.noninteractive.fg_stroke.color = c(p.text);
         for (state, fill) in [
             (&mut w.inactive, p.frame),
-            (&mut w.hovered, p.frame_hover),
+            (&mut w.hovered, p.hover),
             (&mut w.active, p.frame_active),
             (&mut w.open, p.frame_active),
         ] {
@@ -574,11 +575,14 @@ impl Look {
             state.corner_radius = CornerRadius::same(m.frame_rounding);
             state.expansion = 0.0;
         }
+        // A field and a list that drops down look like something to type in
+        // or open (plain buttons are `buttons::Style`'s).
+        w.inactive.weak_bg_fill = c(p.raised);
+        w.inactive.bg_stroke = Stroke::new(1.0, c(p.field_border));
         // Keyboard focus and hover still show: an accent hairline.
         w.hovered.bg_stroke = Stroke::new(1.0, c(p.border_strong));
         w.active.bg_stroke = Stroke::new(1.0, c(p.accent));
         if contrast == Contrast::High {
-            w.inactive.bg_stroke = Stroke::new(1.0, c(p.border_strong));
             w.hovered.bg_stroke = Stroke::new(1.0, c(p.focus));
             w.open.bg_stroke = Stroke::new(1.0, c(p.focus));
         }
@@ -618,6 +622,7 @@ pub const DARK_VIEWPORT: Rgb = [0.22, 0.23, 0.26];
 pub fn apply(ctx: &egui::Context, look: Look, contrast: Contrast) {
     ctx.set_style_of(egui::Theme::Light, look.style_with(false, contrast));
     ctx.set_style_of(egui::Theme::Dark, look.style_with(true, contrast));
+    crate::buttons::apply(ctx, look, contrast);
 }
 
 /// Simulated colour vision and CIEDE2000, for apps' colour tests.

@@ -225,7 +225,8 @@ pub fn button(
         } else if r.hovered() {
             (v.widgets.hovered.bg_fill, v.text_color())
         } else {
-            (Color32::TRANSPARENT, v.text_color())
+            // The palette's `tool`: what a button is drawn in.
+            (Color32::TRANSPARENT, v.hyperlink_color)
         };
         ui.painter()
             .rect_filled(rect, v.widgets.inactive.corner_radius, fill);
