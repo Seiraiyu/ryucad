@@ -14,7 +14,9 @@
 use super::table::{Boundary, Ge, GeId, Member, Table};
 use super::{FaceRef, Fail, face_tolerance};
 use crate::geom::{Box3, Point2, Point3, Surface, Vector2, Vector3};
-use crate::intersect::{Inclusion, Place, face_box, far_in_body, point_in_body_in, point_in_face};
+use crate::intersect::{
+    Inclusion, Place, edge_distance, face_box, far_in_body, point_in_body_in, point_in_face,
+};
 use crate::split::Piece;
 use crate::tol::{LINEAR_RESOLUTION, Tolerance};
 use crate::topo::{Body, Sense};
@@ -392,6 +394,9 @@ pub(crate) fn contradicted(
     classes: &[Vec<Option<Class>>],
     m: &Meter,
 ) -> Option<Fail> {
+    if let Some(f) = beside_loose_ends(ops, table, pieces, classes, m) {
+        return Some(f);
+    }
     let tips = Tips::of(ops);
     let own = |i: usize| {
         pieces[i]
@@ -446,6 +451,94 @@ pub(crate) fn contradicted(
         };
         (wrong && !settled()).then_some(Fail::Uncertain(pieces[piece].face, face))
     })
+}
+
+/// The refusal where a cut ends inside a piece's face and the piece lies on
+/// both sides of the body that made the cut: some of the cut is missing,
+/// and one point speaks for all of the piece (#2504). A box's edge 10 nm
+/// off a sphere left the sphere's face with such a cut, and the whole
+/// sphere came back, or none of it. A loose end contradicts nothing by
+/// itself: right bodies have them, where what is missing is a sliver.
+fn beside_loose_ends(
+    ops: &[Body],
+    table: &Table,
+    pieces: &[Piece],
+    classes: &[Vec<Option<Class>>],
+    m: &Meter,
+) -> Option<Fail> {
+    super::divide::loose_ends(table, pieces)
+        .into_iter()
+        .find_map(|(i, g, by)| {
+            let inside = match classes[i][by.op] {
+                Some(Class::In) => true,
+                Some(Class::Out) => false,
+                Some(Class::On { .. }) | None => return None,
+            };
+            let depth = crate::tol::touch_reach(table.edges[g].tolerance);
+            let wrong = either_side(ops, table, &pieces[i], g).into_iter().any(|x| {
+                // What can't be told contradicts nothing.
+                let found = far_in_body(&ops[by.op], x, depth, m).unwrap_or(None);
+                found.is_some_and(|found| found != inside)
+            });
+            wrong.then_some(Fail::Uncertain(pieces[i].face, by))
+        })
+}
+
+/// The points of an edge piece that [`sides`] asks about: at a quarter,
+/// half and three quarters of it.
+fn samples(e: &Ge) -> [Point3; 3] {
+    let [a, b] = e.interval;
+    [1.0, 2.0, 3.0].map(|k| e.curve.point(a + (b - a) * k / 4.0))
+}
+
+/// Points of a piece either side of the cut `g` that ends inside it, at a
+/// quarter, half and three quarters of the cut and nearer it than anything
+/// else on the piece's boundary; and points all over a closed face that
+/// only such cuts are on, which is all one piece.
+fn either_side(ops: &[Body], table: &Table, p: &Piece, g: GeId) -> Vec<Point3> {
+    let e = &table.edges[g];
+    let b = &ops[p.face.op];
+    let surface = &b.surfaces[b.faces[p.face.face].surface];
+    let mut out = Vec::new();
+    let mut uses: BTreeMap<GeId, usize> = BTreeMap::new();
+    for l in &p.loops {
+        if let Boundary::Arcs(arcs) = l {
+            for &(h, _) in arcs {
+                *uses.entry(h).or_default() += 1;
+            }
+        }
+    }
+    // The slit may be too narrow to tell its sides apart.
+    let [[u0, u1], [v0, v1]] = surface.domain();
+    if uses.values().all(|&n| n == 2) && [u0, u1, v0, v1].iter().all(|x| x.is_finite()) {
+        for [a, c] in [[0.37, 0.41], [0.63, 0.23], [0.13, 0.71], [0.87, 0.59]] {
+            out.push(surface.point(u0 + a * (u1 - u0), v0 + c * (v1 - v0)));
+        }
+    }
+    let ends = e.interval.map(|t| e.curve.point(t));
+    for x in samples(e) {
+        let t = e.curve.project(x).param;
+        let (u, v) = surface.project(x).param;
+        let s = surface.eval(u, v);
+        let across = s.du.cross(s.dv).cross(e.curve.eval(t).d1);
+        let length = across.length();
+        if length == 0.0 || !length.is_finite() {
+            continue;
+        }
+        let room = uses
+            .keys()
+            .filter(|&&h| h != g)
+            .map(|&h| edge_distance(&table.edges[h].curve, table.edges[h].interval, x))
+            .chain(ends.map(|q| q.distance(x)))
+            .fold(f64::INFINITY, f64::min)
+            / 2.0;
+        for side in [1.0, -1.0] {
+            let q = x + across * (side * room / length);
+            let (u, v) = surface.project(q).param;
+            out.push(surface.point(u, v));
+        }
+    }
+    out
 }
 
 /// The bodies' boxes, and which bodies share a cone's tip.
