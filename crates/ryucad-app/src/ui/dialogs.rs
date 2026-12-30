@@ -201,7 +201,10 @@ fn shared_cache(ui: &mut egui::Ui, ws: &mut Workspace) {
             }
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(!token.trim().is_empty(), egui::Button::new("Save token"))
+                    .add_enabled(
+                        !token.trim().is_empty(),
+                        ryu_app::buttons::main(!token.trim().is_empty(), "Save token"),
+                    )
                     .clicked()
                 {
                     ws.login_cache(&token);

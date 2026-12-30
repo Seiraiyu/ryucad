@@ -7114,6 +7114,36 @@ fn hole_exchange_section(golden: &mut Golden) {
     }
 }
 
+/// ryumfg's seeded parts that a mill makes (ryumfg 1.A), judged by each
+/// built-in profile: the canonical answer of `mfg.check`, the same on one
+/// thread and on four.
+fn mfg_section(golden: &mut Golden) {
+    use serde_json::json;
+    let mut g = golden.section("mfg");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/mfg-parts");
+    let run = |threads: usize| -> Vec<String> {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let mut s = ryucad::session::Session::open(&root).unwrap();
+        let mut out = Vec::new();
+        for part in ["block-bad", "holes-bad", "holes-good"] {
+            for profile in ["generic", "jlccnc"] {
+                let ask = json!({"part": part, "process": "cnc", "profile": profile, "all": true});
+                let v = pool.install(|| hole_call(&mut s, "mfg.check", ask));
+                out.push(ryucad::doc::canonical::to_string(&v));
+            }
+        }
+        out
+    };
+    let one = run(1);
+    assert_eq!(one, run(4));
+    for v in one {
+        g.str(&v);
+    }
+}
+
 /// Part `hc` (ryucad 28.B): one of each hole check's findings in a 60 x
 /// 40 x 12 mm plate; the canonical answer of `holes.check`.
 fn hole_checks_section(golden: &mut Golden) {
@@ -9109,6 +9139,7 @@ sections! {
     hole_specs => hole_specs_section(&mut golden),
     hole_geometry => hole_geometry_section(&mut golden),
     hole_checks => hole_checks_section(&mut golden),
+    mfg => mfg_section(&mut golden),
     hole_places => hole_places_section(&mut golden),
     hole_exchange => hole_exchange_section(&mut golden),
     sketch_drawing => sketch_drawing_section(&mut golden),

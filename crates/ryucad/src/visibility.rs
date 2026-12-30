@@ -742,6 +742,41 @@ mod tests {
         assert!(v["message"].as_str().unwrap().contains(" and 5 more; name"));
     }
 
+    /// With two people about, whose window a render means isn't known: it
+    /// draws, and says nothing until one is named.
+    #[test]
+    fn a_plain_render_with_two_people_says_nothing_of_x_ray() {
+        use crate::live::{CadLive, Kind, Live};
+        let (dir, s) = project();
+        let r = dir.path();
+        drop(s);
+        let mut live = Live::new();
+        let ann = live.hello(Kind::Human, Some("ann"), None).unwrap();
+        live.hello(Kind::Human, Some("bob"), None).unwrap();
+        live.set_xray(&ann, true, BTreeSet::new()).unwrap();
+        let mut slot = Some(Session::open(r).unwrap());
+        let mut ask = |me: Option<&str>, m: &str, v: serde_json::Value| {
+            let req = crate::proto::Request::from_rpc(m, Some(v)).unwrap();
+            crate::server::handle_safely(&mut slot, Some(&mut live), me, r, req).unwrap()
+        };
+        let small = json!({"part": "frame", "width": 64, "height": 48});
+        let plain = ask(None, "render", small.clone());
+        assert!(plain.result["warnings"].is_null(), "{}", plain.result);
+        assert!(plain.binary.is_some_and(|b| !b.is_empty()));
+        // Named, a render is from that person's camera.
+        ask(
+            Some(&ann),
+            "camera.set",
+            json!({"view": "iso", "part": "frame"}),
+        );
+        let mut named = small;
+        named["participant"] = json!(ann);
+        let named = ask(None, "render", named);
+        let w = &named.result["warnings"];
+        assert_eq!(w[0]["code"], "render_window_xray", "{w}");
+        assert_eq!(w[0]["participant"], ann.as_str());
+    }
+
     #[test]
     fn a_plain_render_says_the_window_is_in_x_ray() {
         use crate::live::{Kind, Live};

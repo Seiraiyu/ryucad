@@ -1295,6 +1295,10 @@ pub enum Request {
         part: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         process: Option<String>,
+        /// `milled` or `turned` for `cnc`, `powder` or `filament` for
+        /// `print`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        method: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         material: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1305,6 +1309,32 @@ pub enum Request {
         note: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
+    },
+    /// Judges a part, or every part that states a process, against what
+    /// its process can make (ryumfg 1): limits from a profile, each with
+    /// its page and date.
+    #[serde(rename = "mfg.check")]
+    MfgCheck {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<String>,
+        /// Tried in place of `manufacture.json`'s, saved nowhere.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        process: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        method: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+        /// Every face and hole of each finding, not the first ten.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
+    /// The manufacturing profiles, or one with every limit it judges by.
+    #[serde(rename = "mfg.profiles")]
+    MfgProfiles {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     /// Writes the record of a part's next revision, as a proposal.
     #[serde(rename = "release.propose")]
@@ -3997,6 +4027,7 @@ mod tests {
             Request::ManufactureSet {
                 part: "p".into(),
                 process: Some("cnc".into()),
+                method: None,
                 material: Some(String::new()),
                 finish: None,
                 colour: None,

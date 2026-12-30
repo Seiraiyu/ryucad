@@ -1093,3 +1093,35 @@ fn library_review_pictures() {
     }
     sheet.save(dir.join("review-19e.png")).unwrap();
 }
+
+/// ryucad 59.A's visual review: the breakout's sheet in every look, light
+/// and dark, and in high contrast, each as `look-<look>-<theme>.png` in
+/// `RYUEDA_REVIEW_DIR`.
+#[test]
+#[ignore = "review pictures: RYUEDA_REVIEW_DIR=<dir>"]
+fn looks_review_pictures() {
+    let _one = one_at_a_time();
+    assert!(gpu(), "the review needs an adapter");
+    let dir =
+        std::path::PathBuf::from(std::env::var("RYUEDA_REVIEW_DIR").expect("RYUEDA_REVIEW_DIR"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = breakout("review-looks");
+    let set = |key: &str, value: &str| ryueda_app::core::prefs::set(key, value.into()).unwrap();
+    for (look, contrast, name) in [
+        ("drafting", "normal", "drafting"),
+        ("graphite", "normal", "graphite"),
+        ("studio", "normal", "studio"),
+        ("drafting", "high", "high"),
+    ] {
+        set("ui.style", look);
+        set("ui.contrast", contrast);
+        for (dark, theme) in [(false, "light"), (true, "dark")] {
+            let mut h = loaded(&root, dark);
+            let img = h.render().unwrap();
+            img.save(dir.join(format!("look-{name}-{theme}.png")))
+                .unwrap();
+        }
+    }
+    set("ui.style", "drafting");
+    set("ui.contrast", "normal");
+}

@@ -267,11 +267,9 @@ fn page(ui: &mut egui::Ui, w: &mut Window) {
         w.stackup_edited(now);
     }
     ui.horizontal(|ui| {
+        let can = w.stackup.dirty() && w.stackup.fault.is_none();
         if ui
-            .add_enabled(
-                w.stackup.dirty() && w.stackup.fault.is_none(),
-                egui::Button::new("Apply"),
-            )
+            .add_enabled(can, ryu_app::buttons::main(can, "Apply"))
             .clicked()
         {
             w.apply_stackup();

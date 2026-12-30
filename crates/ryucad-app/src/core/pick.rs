@@ -841,6 +841,16 @@ fn bounds(points: impl IntoIterator<Item = [f64; 3]>) -> Option<([f64; 3], [f64;
     (lo[0] <= hi[0]).then_some((lo, hi))
 }
 
+/// A body drawn: its mesh, where it is, and its box there (which may be a
+/// little larger than its points').
+#[derive(Clone, Copy)]
+pub struct Drawn<'a> {
+    pub mesh: &'a Arc<WireBody>,
+    pub pose: Pose,
+    pub lo: [f64; 3],
+    pub hi: [f64; 3],
+}
+
 impl Picker {
     /// The model's meshes and sketches.
     pub fn new(model: &Model) -> Picker {
@@ -1279,6 +1289,27 @@ impl Picker {
     /// asking the model again for 4,500 poses and meshes.
     pub fn body_meshes(&self) -> impl Iterator<Item = (&Arc<WireBody>, Pose)> {
         self.bodies.iter().map(|b| (&b.mesh, b.pose))
+    }
+
+    /// How many bodies [`Picker::drawn`] gives.
+    pub fn len(&self) -> usize {
+        self.bodies.len()
+    }
+
+    /// Whether it holds no body.
+    pub fn is_empty(&self) -> bool {
+        self.bodies.is_empty()
+    }
+
+    /// The `i`th of [`Picker::body_meshes`], with its box where it is.
+    pub fn drawn(&self, i: usize) -> Drawn<'_> {
+        let b = &self.bodies[i];
+        Drawn {
+            mesh: &b.mesh,
+            pose: b.pose,
+            lo: b.lo,
+            hi: b.hi,
+        }
     }
 
     /// The mesh points of one body, or the points of one sketch, or of
