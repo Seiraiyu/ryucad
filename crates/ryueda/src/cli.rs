@@ -1433,8 +1433,9 @@ enum FootprintCmd {
         out: PathBuf,
         /// Layers bottom first: copper.top, mask.top, paste.top, silk.top,
         /// fab.top, courtyard.top, their .bottom, keepout, drill, and any
-        /// layer the footprint draws on.
-        #[arg(long = "layer")]
+        /// layer the footprint draws on. Several by commas
+        /// (copper.top,mask.top), or repeat --layer.
+        #[arg(long = "layer", value_delimiter = ',')]
         layers: Vec<String>,
         /// top (the default) or bottom, seen from below.
         #[arg(long)]
@@ -2931,8 +2932,9 @@ enum BoardCmd {
         /// eco.2, user.N). Each copper layer draws over itself, unasked: with
         /// --net the net's copper (<layer>:net), then the holes that span it
         /// (<layer>:holes), then its pads' and vias' edges (<layer>:edge), so a
-        /// via in its own net's pour shows as its ring and its hole.
-        #[arg(long = "layer")]
+        /// via in its own net's pour shows as its ring and its hole. Several by
+        /// commas (copper.top,outline), or repeat --layer.
+        #[arg(long = "layer", value_delimiter = ',')]
         layers: Vec<String>,
         /// top (the default) or bottom, seen from below.
         #[arg(long)]
@@ -3024,8 +3026,8 @@ enum BoardCmd {
         /// The board's ID; the project's only board when left out.
         board: Option<String>,
         /// Only these layers (`copper.top`, `mask.bottom`); every layer by
-        /// default.
-        #[arg(long = "layer")]
+        /// default. Several by commas, or repeat --layer.
+        #[arg(long = "layer", value_delimiter = ',')]
         layers: Vec<String>,
         /// Owner hashes already held: those owners come without polygons.
         #[arg(long = "have")]
@@ -3567,7 +3569,8 @@ enum BoardCmd {
         within: String,
         #[arg(long = "kind")]
         kinds: Vec<String>,
-        #[arg(long = "layer")]
+        /// Only on these layers. Several by commas, or repeat --layer.
+        #[arg(long = "layer", value_delimiter = ',')]
         layers: Vec<String>,
         #[arg(long = "net")]
         nets: Vec<String>,
@@ -4735,7 +4738,9 @@ enum KeepoutCmd {
         contour: Option<String>,
         #[arg(long, value_name = "X0,Y0,X1,Y1", allow_hyphen_values = true)]
         rect: Option<String>,
-        #[arg(long = "layer")]
+        /// The layers it keeps clear: top, in1 …, bottom, or all (the default).
+        /// Several by commas, or repeat --layer.
+        #[arg(long = "layer", value_delimiter = ',')]
         layers: Vec<String>,
         #[arg(long = "keep")]
         keeps: Vec<String>,
@@ -4769,7 +4774,9 @@ enum KeepoutCmd {
         contour: Option<String>,
         #[arg(long, value_name = "X0,Y0,X1,Y1", allow_hyphen_values = true)]
         rect: Option<String>,
-        #[arg(long = "layer")]
+        /// The layers it keeps clear, in place of those it has: top, in1 …,
+        /// bottom, or all. Several by commas, or repeat --layer.
+        #[arg(long = "layer", value_delimiter = ',')]
         layers: Vec<String>,
         #[arg(long = "keep")]
         keeps: Vec<String>,

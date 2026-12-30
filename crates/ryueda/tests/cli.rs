@@ -10979,6 +10979,46 @@ fn boards_render_to_png_and_svg() {
     );
 }
 
+/// `--layer a,b` draws what `--layer a --layer b` draws (#2033).
+#[test]
+fn board_render_layers_come_by_commas_or_repeats() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "U1", "--at", "10,10"]);
+    let repeated = p.ok(&[
+        "board",
+        "render",
+        "main",
+        "--out",
+        "repeated.svg",
+        "--layer",
+        "copper.top",
+        "--layer",
+        "outline",
+    ]);
+    assert_eq!(repeated["layers"], json!(["copper.top", "outline"]));
+    let commas = p.ok(&[
+        "board",
+        "render",
+        "main",
+        "--out",
+        "commas.svg",
+        "--layer",
+        "copper.top,outline",
+    ]);
+    assert_eq!(commas["layers"], repeated["layers"]);
+    for top in [&p.direct, &p.daemon] {
+        let read = |name: &str| fs::read(top.join("board").join(name)).unwrap();
+        assert!(
+            read("commas.svg") == read("repeated.svg"),
+            "the two renders differ in {}",
+            top.display()
+        );
+    }
+}
+
 #[test]
 fn routes_are_added_edited_and_deleted_from_the_cli() {
     let p = Pair::breakout();
