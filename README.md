@@ -209,11 +209,11 @@ An agent rarely draws a resistor: `ryueda import kicad` and `ryueda import altiu
 - **ryudfm** is design for manufacturing for boards. It reads ODB++ exactly and inspects it. It hasn't been released yet.
 
 ```sh
-curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.1/install-ryuplm.sh | sh   # Linux, macOS and WSL
+curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.2/install-ryuplm.sh | sh   # Linux, macOS and WSL
 ```
 
 ```powershell
-irm https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.1/install-ryuplm.ps1 | iex        # Windows
+irm https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.2/install-ryuplm.ps1 | iex        # Windows
 ```
 
 ## Releases
