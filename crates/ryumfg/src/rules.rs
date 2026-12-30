@@ -1,8 +1,9 @@
 //! The rules, by process. Each judges a part's facts against a profile's
 //! limits and says how it went; phase 6 adds sheet metal's.
 
+use crate::corner::{Access, Corner, Way};
 use crate::finding::{Judged, Level, Raw};
-use crate::hole::{Hole, Holes, Plain, Thread};
+use crate::hole::{Facts, Hole, Plain, Thread, Unsure};
 use crate::limit::{Limit, NoLimit, Var, Vars};
 use crate::verdict::{Bound, Verdict, judge};
 use ryukei::interval::Interval;
@@ -34,24 +35,45 @@ pub struct Rule {
     pub name: &'static str,
     /// The methods it is for; none is every one.
     pub methods: &'static [&'static str],
-    pub run: fn(&Holes, &[Entry]) -> Outcome,
+    /// A part that says no method can't be held to it: one of its faults
+    /// may be sound by another method.
+    pub by_method: bool,
+    pub run: fn(&Facts, &[Entry]) -> Outcome,
 }
 
-const CNC: [Rule; 3] = [
+const INNER_CORNER: &str = "inner_corner_radius";
+const SLOT_WIDTH: &str = "slot_width";
+
+const CNC: [Rule; 5] = [
     Rule {
         name: "drill_diameter",
         methods: &[],
+        by_method: false,
         run: drill_diameter,
     },
     Rule {
         name: "hole_depth",
         methods: &[],
+        by_method: false,
         run: hole_depth,
     },
     Rule {
         name: "thread_depth",
         methods: &[],
+        by_method: false,
         run: thread_depth,
+    },
+    Rule {
+        name: INNER_CORNER,
+        methods: &["milled"],
+        by_method: true,
+        run: inner_corner_radius,
+    },
+    Rule {
+        name: SLOT_WIDTH,
+        methods: &["milled"],
+        by_method: true,
+        run: slot_width,
     },
 ];
 
@@ -87,26 +109,27 @@ impl Outcome {
 }
 
 /// The least drill: a tapped hole's is its tap drill.
-fn drill_diameter(part: &Holes, limits: &[Entry]) -> Outcome {
+fn drill_diameter(part: &Facts, limits: &[Entry]) -> Outcome {
     each("drill_diameter", part, |h, out| {
         let size = ("diameter", h.diameter);
-        place("drill_diameter", h, None, &[size], h.diameter, limits, out);
+        let spot = h.spot(h.diameter);
+        place("drill_diameter", &spot, None, &[size], limits, out);
         true
     })
 }
 
 /// The wall's length against the drill's diameter.
-fn hole_depth(part: &Holes, limits: &[Entry]) -> Outcome {
+fn hole_depth(part: &Facts, limits: &[Entry]) -> Outcome {
     each("hole_depth", part, |h, out| {
         let sizes = [("depth", h.depth), ("diameter", h.diameter)];
-        place("hole_depth", h, None, &sizes, h.diameter, limits, out);
+        place("hole_depth", &h.spot(h.diameter), None, &sizes, limits, out);
         true
     })
 }
 
 /// The thread's length, and a blind hole's plain wall below it, against
 /// the nominal diameter.
-fn thread_depth(part: &Holes, limits: &[Entry]) -> Outcome {
+fn thread_depth(part: &Facts, limits: &[Entry]) -> Outcome {
     const RULE: &str = "thread_depth";
     let mut out = each(RULE, part, |h, out| {
         let Thread::Known {
@@ -119,7 +142,7 @@ fn thread_depth(part: &Holes, limits: &[Entry]) -> Outcome {
         };
         let mut judge = |what: &'static str, x: Interval| {
             let sizes = [(what, x), ("diameter", nominal)];
-            place(RULE, h, Some(what), &sizes, nominal, limits, out);
+            place(RULE, &h.spot(nominal), Some(what), &sizes, limits, out);
         };
         judge("length", length);
         match plain {
@@ -139,12 +162,12 @@ fn thread_depth(part: &Holes, limits: &[Entry]) -> Outcome {
         ),
         ("taper pipe threads aren't covered", Thread::NotCovered),
     ] {
-        let n = part.holes.iter().filter(|h| h.thread == of).count();
+        let n = part.holes.holes.iter().filter(|h| h.thread == of).count();
         if n > 0 {
             out.skipped.push((why, n));
         }
     }
-    let lone = part.unsure.iter().filter(|u| !u.whole).count();
+    let lone = part.holes.unsure.iter().filter(|u| !u.whole).count();
     if lone > 0 {
         let why = "the thread isn't known: the wall may be a hole's or not";
         out.skipped.push((why, lone));
@@ -157,19 +180,17 @@ fn thread_depth(part: &Holes, limits: &[Entry]) -> Outcome {
 /// all but the thread's, which counts them.
 fn each(
     rule: &'static str,
-    part: &Holes,
+    part: &Facts,
     mut f: impl FnMut(&Hole, &mut Vec<Raw>) -> bool,
 ) -> Outcome {
+    let part = &part.holes;
     let mut raws = Vec::new();
     let judged = part.holes.iter().filter(|h| f(h, &mut raws)).count();
     let known = part
         .unsure
         .iter()
         .filter(|u| u.whole || rule != "thread_depth");
-    raws.extend(known.map(|u| Raw {
-        reason: u.reason.clone(),
-        ..blank(rule, &u.features, &u.members, u.at)
-    }));
+    raws.extend(known.map(|u| doubt(rule, u)));
     let counted = part.counted.iter();
     let skipped = counted.filter_map(|(p, n)| Some((p.said()?, *n))).collect();
     Outcome {
@@ -189,27 +210,207 @@ fn blank(rule: &'static str, features: &[String], members: &[String], at: Option
         members: members.to_vec(),
         measured: Vec::new(),
         limit: None,
+        impossible: false,
         at,
     }
 }
 
-/// One measurement of a hole against each limit there is for it. `sizes`
-/// is the one judged, then what else the message shows; `diameter` is the
-/// one the limits mean. A place past a shop's least value isn't said to be
+/// What couldn't be measured, as a result.
+fn doubt(rule: &'static str, u: &Unsure) -> Raw {
+    Raw {
+        reason: u.reason.clone(),
+        ..blank(rule, &u.features, &u.members, u.at)
+    }
+}
+
+/// Each inner corner by the edge that comes closest to letting a tool make
+/// it: a tool needs to come along only one of them.
+fn inner_corner_radius(part: &Facts, limits: &[Entry]) -> Outcome {
+    let mut raws: Vec<Raw> = part
+        .corners
+        .corners
+        .iter()
+        .flat_map(|c| corner(c, limits))
+        .collect();
+    let whole = part.holes.unsure.iter().filter(|u| u.whole);
+    let unsure = whole.chain(&part.corners.unsure);
+    raws.extend(unsure.map(|u| doubt(INNER_CORNER, u)));
+    let counted = part.corners.counted();
+    Outcome {
+        raws,
+        judged: part.corners.corners.len(),
+        skipped: counted
+            .into_iter()
+            .filter_map(|(why, n)| Some((why.said()?, n)))
+            .collect(),
+    }
+}
+
+fn corner(c: &Corner, limits: &[Entry]) -> Vec<Raw> {
+    let cannot = |w: &Way, why: &str| {
+        vec![Raw {
+            reason: why.into(),
+            measured: vec![("radius", w.radius), ("depth", w.depth)],
+            ..blank(INNER_CORNER, &w.features, &w.members, Some(w.at))
+        }]
+    };
+    let mut best: Option<Vec<Raw>> = None;
+    for w in &c.ways {
+        let own = match w.access {
+            Access::Closed => continue,
+            Access::Unsure => cannot(w, "whether a tool can come along an edge can't be told"),
+            Access::Open => {
+                let mut own = Vec::new();
+                let spot = Spot {
+                    features: &w.features,
+                    members: &w.members,
+                    at: w.at,
+                    doubt: None,
+                    vars: Vars::default()
+                        .with(Var::Radius, w.radius)
+                        .with(Var::Depth, w.depth),
+                };
+                let sizes = [("radius", w.radius), ("depth", w.depth)];
+                place(INNER_CORNER, &spot, None, &sizes, limits, &mut own);
+                own
+            }
+        };
+        if best.as_ref().is_none_or(|b| better(&own, b)) {
+            best = Some(own);
+        }
+    }
+    if let Some(best) = best {
+        return best;
+    }
+    // The part is in the way along every edge.
+    let Some(first) = c.ways.first() else {
+        return Vec::new();
+    };
+    let sharp = c.ways.iter().all(|w| w.radius.hi() <= 0.0);
+    if !sharp || c.ways.len() < 3 {
+        let why = "the part is in the way of a straight tool along every edge of it";
+        return cannot(first, why);
+    }
+    // A cutter that turns leaves its radius on one of the three.
+    let all = |of: fn(&Way) -> &Vec<String>| -> Vec<String> {
+        c.ways.iter().flat_map(of).cloned().collect()
+    };
+    vec![Raw {
+        verdict: Verdict::Fault,
+        measured: vec![("radius", first.radius)],
+        impossible: true,
+        ..blank(
+            INNER_CORNER,
+            &all(|w| &w.features),
+            &all(|w| &w.members),
+            Some(first.at),
+        )
+    }]
+}
+
+/// Whether one edge's results are nearer to sound than another's.
+fn better(a: &[Raw], b: &[Raw]) -> bool {
+    // The worst of an edge's results: its verdict, an error before a
+    // warning, and how far past the limit.
+    let worst = |rs: &[Raw]| {
+        let of = |r: &Raw| {
+            let level = r.limit.map_or(Level::Advised, |l| l.level);
+            (r.verdict, level, -crate::fold::short(r).max(0.0))
+        };
+        let mut all: Vec<_> = rs.iter().map(of).collect();
+        all.sort_by(|x, y| {
+            let by = x.0.cmp(&y.0).then(x.1.cmp(&y.1));
+            by.then(x.2.total_cmp(&y.2))
+        });
+        all.first().copied()
+    };
+    match (worst(a), worst(b)) {
+        (Some(x), Some(y)) => {
+            let by = x.0.cmp(&y.0).then(x.1.cmp(&y.1));
+            by.then(x.2.total_cmp(&y.2)).is_gt()
+        }
+        _ => false,
+    }
+}
+
+/// Each narrow gap's width.
+fn slot_width(part: &Facts, limits: &[Entry]) -> Outcome {
+    let mut raws = Vec::new();
+    if limits.is_empty() || limits.iter().any(|l| l.limit.at(&Vars::default()).is_err()) {
+        raws.push(Raw {
+            reason: "the profile gives no one width to look for".into(),
+            ..blank(SLOT_WIDTH, &[], &[], None)
+        });
+    }
+    for g in &part.gaps.gaps {
+        let spot = Spot {
+            features: &g.features,
+            members: &g.members,
+            at: g.at,
+            doubt: None,
+            vars: Vars::default(),
+        };
+        let sizes = [("width", g.width)];
+        place(SLOT_WIDTH, &spot, None, &sizes, limits, &mut raws);
+    }
+    let whole = part.holes.unsure.iter().filter(|u| u.whole);
+    let unsure = whole.chain(&part.gaps.unsure);
+    raws.extend(unsure.map(|u| doubt(SLOT_WIDTH, u)));
+    Outcome {
+        raws,
+        judged: part.gaps.gaps.len(),
+        skipped: part.gaps.passed.iter().map(|(w, n)| (*w, *n)).collect(),
+    }
+}
+
+/// The widest gap any of `limits` asks about, metres; none when one can't
+/// be read without a size.
+pub fn widest_slot(limits: &[Entry]) -> Option<f64> {
+    let all: Option<Vec<f64>> = limits
+        .iter()
+        .map(|l| Some(l.limit.at(&Vars::default()).ok()?.hi()))
+        .collect();
+    all?.into_iter().reduce(f64::max)
+}
+
+/// Somewhere that is judged.
+struct Spot<'a> {
+    features: &'a [String],
+    members: &'a [String],
+    at: [f64; 3],
+    /// Why its bounds are far apart, when they are.
+    doubt: Option<&'static str>,
+    /// What the limits read.
+    vars: Vars,
+}
+
+impl Hole {
+    /// `diameter` is the one the limits mean.
+    fn spot(&self, diameter: Interval) -> Spot<'_> {
+        Spot {
+            features: &self.features,
+            members: &self.members,
+            at: self.at,
+            doubt: self.doubt,
+            vars: Vars::default()
+                .with(Var::Diameter, diameter)
+                .with(Var::Depth, self.depth),
+        }
+    }
+}
+
+/// One measurement of a place against each limit there is for it. `sizes`
+/// is the one judged, then what else the message shows. A place past a shop's least value isn't said to be
 /// past its advised one too.
 fn place(
     rule: &'static str,
-    h: &Hole,
+    h: &Spot<'_>,
     what: Option<&str>,
     sizes: &[(&'static str, Interval)],
-    diameter: Interval,
     limits: &[Entry],
     out: &mut Vec<Raw>,
 ) {
     let measured = sizes[0].1;
-    let vars = Vars::default()
-        .with(Var::Diameter, diameter)
-        .with(Var::Depth, h.depth);
     let mut own: Vec<Raw> = Vec::new();
     let of = limits
         .iter()
@@ -218,9 +419,9 @@ fn place(
     for (index, l) in of {
         let mut raw = Raw {
             measured: sizes.to_vec(),
-            ..blank(rule, &h.features, &h.members, Some(h.at))
+            ..blank(rule, h.features, h.members, Some(h.at))
         };
-        match l.limit.at(&vars) {
+        match l.limit.at(&h.vars) {
             Ok(value) => {
                 raw.verdict = judge(measured, value, l.bound);
                 raw.limit = Some(Judged {
@@ -246,7 +447,7 @@ fn place(
     if own.is_empty() {
         own.push(Raw {
             reason: "the profile has no limit for it".into(),
-            ..blank(rule, &h.features, &h.members, Some(h.at))
+            ..blank(rule, h.features, h.members, Some(h.at))
         });
     }
     let fault =

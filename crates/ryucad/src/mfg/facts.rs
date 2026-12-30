@@ -23,13 +23,19 @@ use ryukei::mesh::MeshParams;
 use ryukei::tol::LINEAR_RESOLUTION;
 use ryukei::topo::{BodyKind, FaceId, FinId, Sense, VertexId};
 use ryukei::work::Work;
-use ryumfg::{Hole, Holes, Passed, Plain, Thread, Unsure};
-use std::cell::OnceCell;
+use ryumfg::{Corners, Facts, Gaps, Hole, Holes, Passed, Plain, Thread, Unsure};
 use std::collections::{BTreeMap, BTreeSet};
+use std::sync::OnceLock;
 
-/// The holes of `part` as `s` has it (a session at the revision asked).
-/// It stops when the request is cancelled.
+/// The holes of `part`, as [`measure`] finds them.
 pub fn holes(s: &mut Session, part: &Id) -> Result<Holes> {
+    Ok(measure(s, part, None)?.holes)
+}
+
+/// What the rules read of `part` as `s` has it (a session at the revision
+/// asked), its gaps those narrower than `slot`, metres, if given. It stops
+/// when the request is cancelled.
+pub fn measure(s: &mut Session, part: &Id, slot: Option<f64>) -> Result<Facts> {
     let job = s.job().clone();
     let listed = crate::holes::list(s, part, None)?;
     let p = s.project().part(part)?.clone();
@@ -37,6 +43,7 @@ pub fn holes(s: &mut Session, part: &Id) -> Result<Holes> {
     let result = s.rebuilt(part)?.clone();
     let founders = crate::field::founders(&p);
     let mut out = Holes::default();
+    let (mut corners, mut gaps) = (Corners::default(), Gaps::default());
     let whole = |reason: String, features: Vec<String>| Unsure {
         reason,
         features,
@@ -95,22 +102,33 @@ pub fn holes(s: &mut Session, part: &Id) -> Result<Holes> {
             b,
             job: &job,
             prefix: format!("{part}/{}", solid.solid),
-            boxes: OnceCell::new(),
+            boxes: OnceLock::new(),
         };
-        body.featured(&rows, &mut out)?;
-        body.found(&rows, solid.solid, &mut out)?;
+        // Its own part of `out`, to know its walls by.
+        let mut own = Holes::default();
+        body.featured(&rows, &mut own)?;
+        body.found(&rows, solid.solid, &mut own)?;
+        let seen = body.corners(&rows, &own, solid.solid, &mut corners)?;
+        if let Some(limit) = slot {
+            body.gaps(limit, &seen, solid.solid, &mut gaps)?;
+        }
+        out.join(own);
     }
-    Ok(out)
+    Ok(Facts {
+        holes: out,
+        corners,
+        gaps,
+    })
 }
 
 /// One solid.
-struct At<'a> {
-    b: &'a Built,
-    job: &'a Job,
+pub(super) struct At<'a> {
+    pub b: &'a Built,
+    pub job: &'a Job,
     /// Its faces' references begin with it.
-    prefix: String,
+    pub prefix: String,
     /// Its faces' boxes, once a line is held against them.
-    boxes: OnceCell<Vec<(FaceId, Box3)>>,
+    boxes: OnceLock<Vec<(FaceId, Box3)>>,
 }
 
 /// A wall no rule alone takes for a hole's, or proves isn't one.
@@ -258,7 +276,7 @@ impl At<'_> {
     }
 
     /// `walls` as something that can't be judged.
-    fn unsure(&self, walls: &[Wall], solid: &Id, why: &str) -> Unsure {
+    pub(super) fn unsure(&self, walls: &[Wall], solid: &Id, why: &str) -> Unsure {
         let faces: Vec<FaceId> = walls.iter().map(|w| w.face).collect();
         Unsure {
             reason: why.into(),
@@ -526,37 +544,55 @@ impl At<'_> {
 
     /// Whether the line from `a` to `b` certainly crosses the body's skin.
     fn crossed(&self, a: Point3, b: Point3) -> bool {
+        self.sight(a, b) == Some(false)
+    }
+
+    /// Whether the line from `a`, in the open, to `b` certainly meets
+    /// nothing of the body; `Some(false)` when it certainly crosses its
+    /// skin.
+    pub(super) fn sight(&self, a: Point3, b: Point3) -> Option<bool> {
         let body = &self.b.body;
-        let (Some(way), length) = ((b - a).normalize(), (b - a).length()) else {
-            return false;
-        };
-        let Ok(line) = Line::new(a, way.get()).map(Curve::Line) else {
-            return false;
-        };
-        let around = Box3::new(a, b);
-        let boxes = self
-            .boxes
-            .get_or_init(|| body.faces().map(|f| (f, face_box(body, f))).collect());
-        boxes.iter().any(|(f, b)| {
-            let f = *f;
-            let surface = body.face(f).and_then(|x| body.surface(x.surface));
-            let Some(surface) = surface.filter(|_| b.intersects(&around)) else {
-                return false;
+        let (way, length) = ((b - a).normalize()?, (b - a).length());
+        let line = Line::new(a, way.get()).map(Curve::Line).ok()?;
+        let boxes = self.boxes.get_or_init(|| {
+            let edges = |f| body.face_loops(f).flat_map(|l| body.loop_fins(l)).count();
+            let mut all: Vec<_> = body.faces().map(|f| (f, face_box(body, f))).collect();
+            // A face with few edges is soon asked, and may settle it.
+            all.sort_by_cached_key(|(f, _)| (edges(*f), *f));
+            all
+        });
+        let mut clear = Some(true);
+        for (f, _) in boxes.iter().filter(|(_, x)| meets(x, a, b)) {
+            let surface = body.surface(body.face(*f)?.surface)?;
+            let Ok(hits) = curve_surface(&line, [0.0, length], surface, LINEAR_RESOLUTION) else {
+                clear = None;
+                continue;
             };
-            let hits = curve_surface(&line, [0.0, length], surface, LINEAR_RESOLUTION);
-            hits.unwrap_or_default().iter().any(|h| match h {
-                CurveHit::Point {
+            for h in hits {
+                // Along the surface: beside the face, for all that is asked.
+                let CurveHit::Point {
                     point,
                     before,
                     after,
                     ..
-                } if before != after && *before != Side::Beyond && *after != Side::Beyond => {
-                    let (u, v) = surface.project(*point).param;
-                    matches!(point_in_face(body, f, Point2::new(u, v)), Ok(Place::Inside))
+                } = h
+                else {
+                    clear = None;
+                    continue;
+                };
+                let (u, v) = surface.project(point).param;
+                match point_in_face(body, *f, Point2::new(u, v)) {
+                    Ok(Place::Outside) => {}
+                    Ok(Place::Inside)
+                        if before != after && before != Side::Beyond && after != Side::Beyond =>
+                    {
+                        return Some(false);
+                    }
+                    _ => clear = None,
                 }
-                _ => false,
-            })
-        })
+            }
+        }
+        clear
     }
 
     /// Whether `line` is one whole round pocket of free-form walls with a
@@ -743,7 +779,7 @@ impl At<'_> {
     }
 
     /// `walls`, joined where they touch on one axis.
-    fn touching(&self, walls: Vec<Wall>) -> Vec<Vec<Wall>> {
+    pub(super) fn touching(&self, walls: Vec<Wall>) -> Vec<Vec<Wall>> {
         let index: BTreeMap<FaceId, usize> =
             walls.iter().enumerate().map(|(i, w)| (w.face, i)).collect();
         let mut left: BTreeMap<usize, Wall> = walls.into_iter().enumerate().collect();
@@ -767,7 +803,7 @@ impl At<'_> {
 
     /// How `faces` go round `on`'s axis: all the way when a circuit of
     /// their outline does.
-    fn trace(&self, faces: &[FaceId], on: &Wall) -> Trace {
+    pub(super) fn trace(&self, faces: &[FaceId], on: &Wall) -> Trace {
         let body = &self.b.body;
         let own: BTreeSet<FaceId> = faces.iter().copied().collect();
         let of = |fin: FinId| {
@@ -841,7 +877,7 @@ impl At<'_> {
     }
 
     /// Points along a fin's edge, its way: a line's ends, or 65.
-    fn points(&self, fin: FinId) -> Vec<Point3> {
+    pub(super) fn points(&self, fin: FinId) -> Vec<Point3> {
         let body = &self.b.body;
         let Some((sense, edge)) = body
             .fin(fin)
@@ -993,7 +1029,7 @@ impl At<'_> {
         positive(line[last][1] - line[first][0])
     }
 
-    fn names(&self, walls: &[Wall]) -> Vec<String> {
+    pub(super) fn names(&self, walls: &[Wall]) -> Vec<String> {
         walls
             .iter()
             .map(|w| format!("{}/{}", self.prefix, w.name))
@@ -1002,20 +1038,32 @@ impl At<'_> {
 
     /// The features whose faces they are; the solid's founder for one
     /// with no origin.
-    fn features(&self, walls: &[Wall], solid: &Id) -> Vec<String> {
-        let of = |w: &Wall| {
-            let f = self.b.origins.get(&w.name)?.get("feature")?.as_str()?;
+    pub(super) fn features(&self, walls: &[Wall], solid: &Id) -> Vec<String> {
+        self.whose(walls.iter().map(|w| w.face), solid)
+    }
+
+    /// [`At::features`] of any faces.
+    pub(super) fn whose(&self, faces: impl IntoIterator<Item = FaceId>, solid: &Id) -> Vec<String> {
+        let of = |f: FaceId| {
+            let name = self.b.body.face(f)?.name.to_string();
+            let f = self.b.origins.get(&name)?.get("feature")?.as_str()?;
             Some(f.to_owned())
         };
-        let all: BTreeSet<String> = walls
-            .iter()
-            .map(|w| of(w).unwrap_or_else(|| solid.to_string()))
+        let all: BTreeSet<String> = faces
+            .into_iter()
+            .map(|f| of(f).unwrap_or_else(|| solid.to_string()))
             .collect();
         all.into_iter().collect()
     }
 
+    /// The faces' references.
+    pub(super) fn faces_named(&self, faces: impl IntoIterator<Item = FaceId>) -> Vec<String> {
+        let name = |f: FaceId| Some(format!("{}/{}", self.prefix, self.b.body.face(f)?.name));
+        faces.into_iter().filter_map(name).collect()
+    }
+
     /// The middle of the faces' corners.
-    fn middle(&self, faces: &[FaceId]) -> Point3 {
+    pub(super) fn middle(&self, faces: &[FaceId]) -> Point3 {
         let body = &self.b.body;
         let points: Vec<Point3> = faces
             .iter()
@@ -1030,7 +1078,32 @@ impl At<'_> {
     }
 }
 
-fn wall(face: FaceId, name: String, r: Round) -> Wall {
+/// Whether the line from `a` to `b` may come into `x`, a little over.
+fn meets(x: &Box3, a: Point3, b: Point3) -> bool {
+    let (lo, hi) = (x.min(), x.max());
+    let (mut from, mut to) = (0.0f64, 1.0f64);
+    for (a, b, lo, hi) in [
+        (a.x, b.x, lo.x, hi.x),
+        (a.y, b.y, lo.y, hi.y),
+        (a.z, b.z, lo.z, hi.z),
+    ] {
+        let (lo, hi, d) = (lo - 1e-7, hi + 1e-7, b - a);
+        // Along the slab, or as good as.
+        if d.abs() < 1e-7 {
+            if a.max(b) < lo || a.min(b) > hi {
+                return false;
+            }
+            continue;
+        }
+        let (s, t) = ((lo - a) / d, (hi - a) / d);
+        from = from.max(s.min(t));
+        to = to.min(s.max(t));
+    }
+    // Room for rounding.
+    from <= to + 1e-9
+}
+
+pub(super) fn wall(face: FaceId, name: String, r: Round) -> Wall {
     Wall {
         face,
         name,
@@ -1043,16 +1116,16 @@ fn wall(face: FaceId, name: String, r: Round) -> Wall {
 }
 
 /// How some faces lie round an axis.
-struct Trace {
-    closed: bool,
+pub(super) struct Trace {
+    pub closed: bool,
     /// Radians from the axis's first direction across, one a circuit of
     /// the outline.
-    arcs: Vec<[f64; 2]>,
+    pub arcs: Vec<[f64; 2]>,
     /// From the lowest to the highest of the outline.
-    along: [f64; 2],
+    pub along: [f64; 2],
 }
 
-fn array(p: Point3) -> [f64; 3] {
+pub(super) fn array(p: Point3) -> [f64; 3] {
     [p.x, p.y, p.z]
 }
 
