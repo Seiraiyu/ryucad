@@ -296,7 +296,8 @@ fn tree_node(ui: &mut egui::Ui, w: &mut Window, n: &crate::core::nav::Node) {
                         .rsplit_once("region:")
                         .map_or(r.as_str(), |(_, x)| x)
                         .to_owned();
-                    if ui.small_button(format!("  {label}")).clicked() {
+                    let row = egui::Button::selectable(false, format!("  {label}")).small();
+                    if ui.add(row).clicked() {
                         w.go_to(&r);
                     }
                 }

@@ -7753,6 +7753,8 @@ fn looks_review_pictures() {
             });
             menu(&mut h, "File", "Export…");
             shown(&mut h, "Save as");
+            // Something to export to, so the main button is on.
+            type_into(&mut h, "Save as", "/tmp/bracket-demo.step");
             picture(&mut h, &format!("export-{look}-{theme}"));
             h.key_press(egui::Key::Escape);
             h.run_steps(3);
