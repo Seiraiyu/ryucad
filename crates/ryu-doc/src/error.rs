@@ -2395,6 +2395,11 @@ pub enum Code {
     /// ryucad `manufacture package` warning: occurrences of the part in
     /// `--in` carry different inserts; the summary takes the first's.
     ManufactureInsertsDiffer,
+    /// ryucad: a volume, an area, a mass, a centre or an inertia whose
+    /// bound is as large as it is, so it says nothing (#2424): a warning
+    /// of `mass` and `measure`, and `manufacture package`'s refusal, a
+    /// shop never being given such a number.
+    MassUncertain,
     /// ryucad: a text's font that isn't there: a bundled name or ID ryucad
     /// doesn't know, or a project font file that doesn't exist. The IDs
     /// that exist are in the details, and the hint says to copy the file
@@ -3205,6 +3210,7 @@ impl Code {
         Code::ManufactureUnreleased,
         Code::ManufactureNoMaterial,
         Code::ManufactureInsertsDiffer,
+        Code::MassUncertain,
         Code::FontMissing,
         Code::FontMismatch,
         Code::FontUnsupported,
@@ -3380,6 +3386,7 @@ mod tests {
             (Code::ManufactureUnreleased, "manufacture_unreleased"),
             (Code::ManufactureNoMaterial, "manufacture_no_material"),
             (Code::ManufactureInsertsDiffer, "manufacture_inserts_differ"),
+            (Code::MassUncertain, "mass_uncertain"),
         ] {
             assert_eq!(json!(c), json!(name));
             assert_eq!(c.exit_code(), 1);

@@ -52,13 +52,74 @@ fn key(hash: &str, density: f64, tolerance: f64) -> String {
 /// The tolerance `mass` uses when none is given.
 pub const DEFAULT_TOLERANCE: f64 = 1e-9;
 
+/// Whether a volume, an area or a mass says nothing: its bound reaches
+/// zero, so it is off by as much as it is, or more (#2424).
+pub(crate) fn meaningless(v: Measured) -> bool {
+    // `!` of the good case, so a value that is no number says nothing.
+    !(v.value() > v.bound() && v.value().is_finite())
+}
+
+/// The words of `what` as a list: `volume, mass and centre`.
+fn listed(what: &[&str]) -> String {
+    match what {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// `mass_uncertain`: `what` of `of` (a volume, an area, a mass, a centre,
+/// an inertia) may be off by as much as it is.
+pub(crate) fn uncertain(of: &str, what: &[&str]) -> Value {
+    json!({
+        "code": Code::MassUncertain,
+        "of": of,
+        "uncertain": what,
+        "message": format!(
+            "{of}: don't use its {}: ryucad can't vouch for a single digit, the error may be as large as the value or larger",
+            listed(what)
+        ),
+    })
+}
+
 /// One solid's share: its part, its properties at the density (1 where
 /// it has none), and where it is.
 struct Share {
+    /// The solid, `<part>/<solid>`.
+    of: String,
+    /// The diagonal of the solid's box, where that is known.
+    size: Option<f64>,
     part: Id,
     density: Option<f64>,
     props: Arc<MassProperties>,
     pose: ryukei::geom::Rigid,
+}
+
+impl Share {
+    /// Which of its numbers say nothing (#2424).
+    fn uncertain(&self) -> Vec<&'static str> {
+        let p = &self.props;
+        let dense = self.density.is_some();
+        let mut out = Vec::new();
+        if meaningless(p.volume) {
+            out.push("volume");
+            if dense {
+                out.push("mass");
+            }
+        }
+        if meaningless(p.area) {
+            out.push("area");
+        }
+        // A centre anywhere in the solid's box is no centre.
+        if !p.centre_bound.is_finite() || self.size.is_some_and(|s| p.centre_bound >= s) {
+            out.push("centre");
+        }
+        let [least, _, most] = p.principal_moments;
+        if dense && !(least > 0.0 && most > p.inertia_bound) {
+            out.push("inertia");
+        }
+        out
+    }
 }
 
 /// Each part's material by name, and its density where the library has
@@ -127,13 +188,19 @@ pub fn run(
         let job = s.job().clone();
         let props = crate::field::mass(&fid, &b, dens[&pid].1.unwrap_or(1.0), &job)?;
         let share = Share {
+            of: of.to_owned(),
+            size: None,
             part: pid.clone(),
             density: dens[&pid].1,
             props: Arc::new(props),
             pose: ryukei::geom::Rigid::IDENTITY,
         };
+        let unsure = share.uncertain();
         let mut v = combine(&[share], unit);
         v["of"] = json!(of);
+        if !unsure.is_empty() {
+            v["warnings"] = json!([uncertain(of, &unsure)]);
+        }
         v["kind"] = json!("field");
         v["solids"] = json!(1);
         if let Some(c) = commit {
@@ -288,6 +355,11 @@ pub fn run(
     let mut shares: Vec<Share> = wanted
         .iter()
         .map(|(k, l, _)| Share {
+            of: format!("{}/{}", l.part, l.solid),
+            size: crate::inspect::body_extent(&l.built.body).map(|(lo, hi)| {
+                let d = [0, 1, 2].map(|k| hi[k] - lo[k]);
+                Vector3::new(d[0], d[1], d[2]).length()
+            }),
             part: l.part.clone(),
             density: dens[&l.part].1,
             props: s.caches_mut().mass_mut().found[k].clone(),
@@ -298,6 +370,8 @@ pub fn run(
     for (part, fid, b) in &fields {
         let d = dens[part].1;
         shares.push(Share {
+            of: format!("{part}/{fid}"),
+            size: None,
             part: part.clone(),
             density: d,
             props: Arc::new(crate::field::mass(fid, b, d.unwrap_or(1.0), &job)?),
@@ -330,6 +404,13 @@ pub fn run(
             "message": format!("{}/{} is a sheet: it holds no volume, so it adds nothing", l.part, l.solid),
         }));
     }
+    // Each solid whose numbers say nothing, once however often placed.
+    let unsure: BTreeMap<&str, Vec<&str>> = shares
+        .iter()
+        .map(|sh| (sh.of.as_str(), sh.uncertain()))
+        .filter(|(_, what)| !what.is_empty())
+        .collect();
+    warnings.extend(unsure.iter().map(|(of, what)| uncertain(of, what)));
     v["parts"] = rows
         .into_iter()
         .map(|(p, (n, vol, m))| {

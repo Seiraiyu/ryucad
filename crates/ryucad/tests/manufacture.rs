@@ -987,3 +987,95 @@ fn a_sheet_package_refuses_a_failing_flange_in_every_file() {
         ]
     );
 }
+
+/// A tube 200 mm across and long, 5 µm thick: its volume is right, but
+/// its bound, a hundred-thousandth of its size over its whole skin, is
+/// larger than it is.
+fn foil(s: &mut Session) {
+    must(s, "part.create", json!({"part": "foil"}));
+    for (id, r, op) in [("tube", "100 mm", "new"), ("bore", "99.995 mm", "cut")] {
+        let mut f = json!({"type": "cylinder", "id": id, "params": {"radius": r, "height": 200},
+                           "operation": op});
+        if op == "cut" {
+            f["targets"] = json!(["tube"]);
+        }
+        add(s, "foil", f);
+    }
+}
+
+/// #2424: a volume whose bound is as large as it is isn't given out
+/// unsaid. `mass` and `measure` warn, and a shop gets no package.
+#[test]
+fn a_volume_that_says_nothing_is_warned_of_and_never_packaged() {
+    let (_dir, mut s) = project();
+    must(
+        &mut s,
+        "materials.set",
+        json!({"name": "al", "density": "2700 kg/m^3", "default": true}),
+    );
+    foil(&mut s);
+    let m = must(&mut s, "mass", json!({"of": "foil"}));
+    let v = &m["volume"];
+    assert!(v["bound_m3"].as_f64() >= v["m3"].as_f64(), "{m}");
+    assert_eq!(codes(m["warnings"].as_array().unwrap()), ["mass_uncertain"]);
+    let w = &m["warnings"][0];
+    assert_eq!(w["of"], "foil/tube");
+    assert_eq!(
+        w["uncertain"],
+        json!(["volume", "mass", "centre", "inertia"])
+    );
+    assert!(
+        w["message"]
+            .as_str()
+            .unwrap()
+            .starts_with("foil/tube: don't use its volume, mass, centre and inertia"),
+        "{w}"
+    );
+    let m = must(&mut s, "measure", json!({"entities": ["foil/tube"]}));
+    assert_eq!(codes(m["warnings"].as_array().unwrap()), ["mass_uncertain"]);
+    assert_eq!(m["warnings"][0]["uncertain"], json!(["volume"]));
+    let e = ryucad::manufacture::build(&mut s, &ask("foil", "jlc3dp"), "0.0.0").unwrap_err();
+    assert_eq!(json!(e.code), "mass_uncertain", "{e:?}");
+    assert_eq!(e.details["solids"], json!(["foil/tube"]));
+    // A block says nothing of the kind.
+    block(&mut s);
+    for (method, ask) in [
+        ("mass", json!({"of": "block"})),
+        ("measure", json!({"entities": ["block/b"]})),
+    ] {
+        let m = must(&mut s, method, ask);
+        assert!(m.get("warnings").is_none(), "{m}");
+    }
+}
+
+/// #2424's own body: a cone united with a block whose face is 1e-7 rad
+/// off the cone's side. Its volume is 70.07 cm³, or is warned of.
+#[test]
+fn a_cut_near_a_parabola_is_weighed_right_or_warned_of() {
+    let (_dir, mut s) = project();
+    must(&mut s, "part.create", json!({"part": "p"}));
+    add(
+        &mut s,
+        "p",
+        json!({"type": "cone", "id": "cone", "params": {"radius": 10, "height": 9.5}}),
+    );
+    add(
+        &mut s,
+        "p",
+        json!({"type": "box", "id": "box", "params": {"x": 30, "y": 30, "z": 78},
+               "placement": {"origin": [-28.257073112180112, -15, -17.38007617423931],
+                             "z": [0.7249995024693563, 0, 0.6887493894147463],
+                             "x": [0.6887493894147463, 0, -0.7249995024693563]}}),
+    );
+    add(
+        &mut s,
+        "p",
+        json!({"type": "boolean", "id": "both", "op": "unite", "target": "cone", "tools": ["box"]}),
+    );
+    let m = must(&mut s, "mass", json!({"of": "p"}));
+    let warned = m["warnings"][0]["code"] == "mass_uncertain";
+    let v = m["volume"]["m3"].as_f64().unwrap();
+    assert!(warned || (v - 70.07e-6).abs() < 0.01e-6, "{m}");
+    let e = ryucad::manufacture::build(&mut s, &ask("p", "jlccnc"), "0.0.0");
+    assert_eq!(e.is_err(), warned, "{e:?}");
+}

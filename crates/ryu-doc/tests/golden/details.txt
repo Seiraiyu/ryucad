@@ -2918,6 +2918,12 @@ manufacture_inserts_differ exit 1 "Manufacture inserts differ"
   assembly str The assembly `--in` named.
   occurrences arr Each occurrence (`<asm>/<path>`) and its inserts, `{occurrence, inserts: [{mpn, part, count}]}`.
 
+mass_uncertain exit 1 "Mass uncertain"
+  part str The part.
+  solids arr Its solids whose volume can't be vouched for (`<part>/<solid>`).
+  volume_m3 num The volume as measured.
+  bound_m3 num How far off it may be.
+
 font_missing exit 1 "Font missing"
   font str The font asked for: a bundled name or ID, or a project file's path.
   bundled arr The bundled font IDs there are.
