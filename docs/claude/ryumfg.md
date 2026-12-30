@@ -61,7 +61,7 @@ The design is document 1820, the plan 1823.
 
 **Holes**
 
-- **Depth is measured on the finished body,** from where the drilled wall begins to where it ends along its axis, with its edges' tolerance. `holes::list` gives the depth from where the hole was placed, which is too long once a later cut takes its top. A hole crossed by another keeps its whole depth.
+- **Depth is measured on the finished body,** from where the drilled wall begins to where it ends along its axis, with its edges' tolerance. `holes::list` gives the depth from where the hole was placed, which is too long once a later cut takes its top. A hole crossed by another keeps its whole depth. Its ends come from its exact edges when every curve known only within a bound lies between them (`facts::ends`): the wall's own extent is good to 1e-4 of its size, about a micrometre, which left a crossed hole exactly at a limit unsaid.
 - **A thread runs from the top of the wall that is left to its depth.** The plain length below it is judged only when there is material past the drill's point.
 - **A hole no feature made** (an import's, a circle cut) is a group of touching inward cylinders on one axis, one circuit of whose outline goes right round it. Its thread is unknown, and the answer counts such holes instead of judging them.
 - **More than half a turn but not all the way** is `cannot_say`; half or less is a corner or a slot's end.
