@@ -788,7 +788,8 @@ fn every_wall_of_the_nist_parts_is_explained() {
 
 /// A closed curve, millimetres, in pieces each smooth over `0..=1`, with
 /// its derivative.
-type Pieces = Vec<Box<dyn Fn(f64) -> ([f64; 2], [f64; 2])>>;
+type Piece = Box<dyn Fn(f64) -> ([f64; 2], [f64; 2])>;
+type Pieces = Vec<Piece>;
 
 /// `r` round with `lobes` lobes `off` of it high.
 fn lobed(r: f64, lobes: u32, off: f64, pieces: u32) -> Pieces {
@@ -807,7 +808,7 @@ fn lobed(r: f64, lobes: u32, off: f64, pieces: u32) -> Pieces {
                     [q * cos, q * sin],
                     [dq * cos - q * sin * span, dq * sin + q * cos * span],
                 )
-            }) as Box<dyn Fn(f64) -> _>
+            }) as Piece
         })
         .collect()
 }
@@ -825,7 +826,7 @@ fn merged(r: f64, apart: f64) -> Pieces {
                     [x + r * cos, r * sin],
                     [-r * sin * 2.0 * open, r * cos * 2.0 * open],
                 )
-            }) as Box<dyn Fn(f64) -> _>
+            }) as Piece
         })
         .collect()
 }
@@ -841,11 +842,7 @@ enum As {
 
 /// A cubic spline through `pieces`, 24 spans each: closed when there is
 /// `closed`, and then with a corner between two pieces.
-fn spline(
-    pieces: &[Box<dyn Fn(f64) -> ([f64; 2], [f64; 2])>],
-    at: [f64; 2],
-    closed: bool,
-) -> Curve2 {
+fn spline(pieces: &[Piece], at: [f64; 2], closed: bool) -> Curve2 {
     const N: usize = 24;
     let place = |[x, y]: [f64; 2]| Point2::new((at[0] + x) * 1e-3, (at[1] + y) * 1e-3);
     let corner = if pieces.len() > 1 { 3 } else { 2 };
@@ -900,7 +897,7 @@ fn drawn(pieces: &Pieces, at: [f64; 2], how: As) -> Vec<(Curve2, f64, f64)> {
 /// each other.
 fn arcs(a: f64, b: f64, at: [f64; 2]) -> Vec<(Curve2, f64, f64)> {
     let r = 0.8 * b;
-    let big = ((a - r).powi(2) + b * b - r * r) / (2.0 * (b - r));
+    let big = ((a - r) * (a - r) + b * b - r * r) / (2.0 * (b - r));
     let (m, k) = (a - r, big - b);
     // Where the right end's arc meets the top's, seen from its centre.
     let t = math::atan2(k, m);
