@@ -12,7 +12,50 @@ use ryusch::lint::{LocalNets, Prefs, ResistorStyle, Severity};
 use serde_json::{Map, Value, json};
 
 pub const KIND: &str = "ryueda.lint";
-pub const FORMAT: u64 = 1;
+/// The newest format: 2 holds the project's board lint, `board` (ryueda
+/// 16.I); a file without it stays at 1.
+pub const FORMAT: u64 = 2;
+/// `lint.json`'s key for what every board of the project is linted under.
+pub const BOARD: &str = "board";
+
+/// `lint.json` read: the schematics' preferences, and the boards'.
+pub fn read(bytes: &[u8]) -> Result<(Prefs, crate::board::lint::Prefs)> {
+    use crate::project::LINT;
+    let at = |e: Error| e.with("path", LINT);
+    let text = std::str::from_utf8(bytes).map_err(|_| {
+        at(Error::new(
+            Code::InvalidJson,
+            format!("{LINT} is not UTF-8"),
+        ))
+    })?;
+    let mut v = crate::canonical::parse(text).map_err(at)?;
+    let board = v.as_object_mut().and_then(|o| o.remove(BOARD));
+    let own = crate::doc::from_value::<Prefs>(v, LINT, KIND, FORMAT)?;
+    let board = match board {
+        None => crate::board::lint::Prefs::default(),
+        Some(b) => serde_json::from_value(b).map_err(|e| {
+            at(Error::new(
+                Code::InvalidDocument,
+                format!("{LINT}: board: {e}"),
+            ))
+            .with("pointer", format!("/{BOARD}"))
+        })?,
+    };
+    Ok((own, board))
+}
+
+/// `lint.json`'s text: `None` when both hold nothing, and there is no file.
+pub fn text(prefs: &Prefs, board: &crate::board::lint::Prefs) -> Option<String> {
+    if *prefs == Prefs::default() && board.is_empty() {
+        return None;
+    }
+    let format = if board.is_empty() { 1 } else { FORMAT };
+    let mut v = crate::doc::to_value(prefs, KIND, format);
+    if !board.is_empty() {
+        v[BOARD] = json!(board);
+    }
+    Some(crate::canonical::to_string(&v))
+}
 
 /// A rule's code as files and requests may name it: the old
 /// `sch_resistor_style` is `sym_shape`.
@@ -161,17 +204,14 @@ fn merged(p: &Project, own: Prefs) -> Prefs {
     out
 }
 
-/// Writes `prefs` as `lint.json`, or deletes it when it holds nothing.
+/// Writes `prefs` as `lint.json` beside the boards' preferences it holds,
+/// or deletes it when it holds nothing.
 fn save(session: &mut crate::session::Session, prefs: &Prefs) -> Result<()> {
     let mut w = crate::write::Writes::default();
-    if prefs == &Prefs::default() {
-        w.delete(crate::project::LINT.to_owned());
-    } else {
-        w.0.push((
-            crate::project::LINT.to_owned(),
-            Some(crate::doc::to_string(prefs, KIND, FORMAT)),
-        ));
-    }
+    w.0.push((
+        crate::project::LINT.to_owned(),
+        text(prefs, &session.project().lint_board),
+    ));
     crate::write::commit(session, "lint.json", w)
 }
 
@@ -488,6 +528,32 @@ fn tried(p: &Project, prefs: &Prefs) -> Value {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// ryueda 16.I: the boards' section is what format 2 is for; a file
+    /// without one keeps format 1 and its bytes.
+    #[test]
+    fn the_boards_section_alone_makes_format_2() {
+        let one = "{\n  \"format\": 1,\n  \"kind\": \"ryueda.lint\",\n  \"weights\": {\n    \"sch_jog\": 5\n  }\n}\n";
+        let (own, mut board) = read(one.as_bytes()).unwrap();
+        assert!(board.is_empty());
+        // As ryueda has always written it, byte for byte.
+        let one = crate::doc::to_string(&own, KIND, 1);
+        assert_eq!(text(&own, &board).as_deref(), Some(one.as_str()));
+        board.weights.insert("pcb_jog".into(), 3);
+        let two = text(&own, &board).unwrap();
+        assert!(two.contains("\"format\": 2"), "{two}");
+        assert_eq!(read(two.as_bytes()).unwrap(), (own.clone(), board.clone()));
+        // The section alone is a file, and nothing at all is none.
+        assert!(text(&Prefs::default(), &board).is_some());
+        assert_eq!(text(&Prefs::default(), &Default::default()), None);
+        assert_eq!(text(&own, &Default::default()), Some(one));
+        let bad = r#"{"kind": "ryueda.lint", "format": 2, "board": {"nope": 1}}"#;
+        let e = read(bad.as_bytes()).unwrap_err();
+        assert_eq!(e.details["pointer"], "/board");
+        assert_eq!(e.details["path"], "lint.json");
+        let new = r#"{"kind": "ryueda.lint", "format": 3}"#;
+        assert_eq!(read(new.as_bytes()).unwrap_err().code, Code::FormatTooNew);
+    }
 
     #[test]
     fn the_drawing_rules_are_lint_rules() {

@@ -123,8 +123,25 @@ pub(crate) struct Table {
     /// Each vertex put on a face its tolerance may not reach: where it
     /// bounds what is kept of that face, `build` widens it to.
     pub(crate) off: Vec<(GvId, FaceRef)>,
+    /// The edges where a tool meets another operand, any of whose such
+    /// curves the samples along its section missed
+    /// ([`crate::intersect::Stretch`]'s `unsampled`), whatever else the
+    /// edges stand for. All of the tool's, not that curve's alone: without
+    /// it the tool's cut failed or came out wrong, so with it the whole cut
+    /// is new, and where it goes wrong may be on an edge of any of them.
+    pub(crate) suspect: BTreeSet<GeId>,
     /// Built for one body's listed pairs (a self-union), not operands.
     pub(crate) one: bool,
+}
+
+impl Table {
+    /// Whether an edge's cut is looked at again: a [`Table::suspect`] one,
+    /// or in a second look any where operands meet, since what that builds
+    /// stands in for a refusal, this one's perhaps (#2337).
+    pub(crate) fn watched(&self, g: GeId, m: &Meter) -> bool {
+        let met = |m: &Member| matches!(m, Member::Stretch { .. });
+        self.suspect.contains(&g) || (m.in_second_look() && self.edges[g].members.iter().any(met))
+    }
 }
 
 /// Two faces' meeting, as [`face_face`] gave it.
@@ -871,6 +888,7 @@ pub(crate) fn build_capped(
     let (piece_ge, gaps) = identify(&pieces, &carriers, &related, &wide, &table.vertices);
     let ge_count = piece_ge.iter().copied().max().map_or(0, |m| m + 1);
     let mut ges: Vec<Option<Ge>> = vec![None; ge_count];
+    let suspects = suspects(&pairs);
     // Members in carrier order, so each edge's first member is the
     // lowest: carriers are made edges first, operand by operand.
     for (pi, piece) in pieces.iter().enumerate() {
@@ -886,6 +904,13 @@ pub(crate) fn build_capped(
         });
         ge.tolerance = ge.tolerance.max(c.tolerance);
         ge.members.push(c.member);
+        if let Member::Stretch { pair, .. } = c.member
+            && [pairs[pair].a.op, pairs[pair].b.op]
+                .iter()
+                .any(|op| suspects.contains(op))
+        {
+            table.suspect.insert(piece_ge[pi]);
+        }
     }
     for (g, gap) in gaps {
         if let Some(ge) = &mut ges[g] {
@@ -1644,6 +1669,22 @@ fn add_point(c: &mut Carrier, p: Point3, g: GvId, gvs: &[Gv]) {
     if let Some(t) = param_on(c, p, reach) {
         c.points.push((t, g));
     }
+}
+
+/// The operands any of whose meetings with another holds a stretch the
+/// samples along its section missed: the tools, or the one body whose own
+/// faces are met.
+fn suspects(pairs: &[Pair]) -> BTreeSet<usize> {
+    pairs
+        .iter()
+        .filter(|p| match &p.meet {
+            FaceMeet::Meet { stretches, .. } => stretches.iter().any(|s| s.unsampled),
+            FaceMeet::Coincident { .. } => false,
+        })
+        .flat_map(|p| [p.a.op, p.b.op].map(|op| (op, p.a.op == p.b.op)))
+        .filter(|&(op, own)| op > 0 || own)
+        .map(|(op, _)| op)
+        .collect()
 }
 
 /// Stretches on one face that run along one curve: two coincident faces

@@ -351,6 +351,7 @@ impl Live {
                     &reflashed,
                     changed,
                 );
+                dirty.planes = planes(&old_shapes.pours) != planes(&s.pours);
                 // The scoped rules find the dirty objects in the pieces
                 // where the shapes are theirs (ryueda 21.C, #1127).
                 dirty.pieces = (!flashing(&s)).then(|| pieces.clone());
@@ -387,6 +388,13 @@ impl Live {
             }
         }
     }
+}
+
+/// Each layer's pours as a via's hole there is cut by them.
+fn planes(pours: &[super::pour::PourInfo]) -> std::collections::BTreeSet<(usize, &str, i64)> {
+    (pours.iter())
+        .map(|p| (p.layer, p.net.as_str(), p.rules.clearance.value))
+        .collect()
 }
 
 /// The dirty set of an update: the copper's changes, every object whose
@@ -554,11 +562,12 @@ fn rules_key(p: &Project, b: &BoardFiles) -> [u8; 32] {
     }
     // Board lint's thresholds (ryueda 16.H): they change what its rules
     // find; its weights and severities only price the findings.
-    if let Some(Ok(l)) = b.lint.as_ref().map(|l| l.item.as_ref())
-        && !l.params.is_empty()
-    {
+    // Those of the project and the organisation too, and what any of their
+    // scopes ask of the board (ryueda 16.I).
+    let lint = super::lint::prefs(p, b).key();
+    if !lint.is_empty() {
         h.update(b"lint");
-        h.update(l.params_key().as_bytes());
+        h.update(lint.as_bytes());
     }
     if let Ok(f) = &b.board.item {
         h.update(serde_json::to_string(f).unwrap_or_default().as_bytes());
@@ -584,8 +593,8 @@ fn rules_key(p: &Project, b: &BoardFiles) -> [u8; 32] {
                     .or_insert_with(|| o.footprint.and_then(super::under::footprint_pitch));
                 h.update(
                     format!(
-                        "{}={:?}/{:?}/{:?};",
-                        o.reference, o.refdes, o.footprint_ref, pitch
+                        "{}={:?}/{:?}/{:?}/{:?};",
+                        o.reference, o.refdes, o.footprint_ref, pitch, o.libraries
                     )
                     .as_bytes(),
                 );
@@ -917,6 +926,34 @@ pub(crate) mod tests {
             .or_default()
             .insert("jog_max_nm".into(), 100_000);
         assert_ne!(with(weighted), none);
+        // ryueda 16.I: a scoped weight only prices; its threshold, and what
+        // its scope asks of the board, are the check's.
+        let scoped = |v: serde_json::Value| {
+            let mut l = crate::board::lint::Prefs::default();
+            let v = serde_json::from_value(v).unwrap();
+            l.scoped.insert(crate::id::Id::parse("s", "id").unwrap(), v);
+            with(l)
+        };
+        use serde_json::json;
+        assert_eq!(
+            scoped(json!({"priority": 1, "rule": "pcb_jog", "scope": {"net": "A"}, "weight": 3})),
+            none
+        );
+        assert_ne!(
+            scoped(
+                json!({"priority": 1, "rule": "pcb_jog", "scope": {"net": "A"},
+                          "params": {"jog_max_nm": 1}})
+            ),
+            none
+        );
+        // The project's and the organisation's thresholds, likewise, and
+        // what they make mandatory: DRC's findings are of it.
+        let mut q = p.clone();
+        q.lint_board.mandatory.insert("pcb_jog".into());
+        assert_ne!(rules_key(&q, &q.boards[&id]), none);
+        let mut q = p.clone();
+        q.lint_board.weights.insert("pcb_jog".into(), 9);
+        assert_eq!(rules_key(&q, &q.boards[&id]), none);
     }
 
     /// ryueda 25.A: an edit's pours are filled under the last check's

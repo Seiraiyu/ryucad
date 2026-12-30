@@ -37,6 +37,8 @@ mod select;
 #[cfg(test)]
 mod sheet_tests;
 pub(crate) mod table;
+#[cfg(test)]
+mod unsampled_tests;
 
 pub use crate::name::ToolKey;
 pub(crate) use divide::divide_in;
@@ -370,11 +372,17 @@ fn boolean_look_in(
         // tools: no ray is cast into the sheet.
         let classes =
             classify::classify_with(&ops, &table, &pieces, &|op, _| op == 0, m).map_err(named)?;
+        if let Some(f) = classify::contradicted(&ops, &table, &pieces, &classes, m) {
+            return Err(named(f));
+        }
         let kept = select::select_sheet(op, &pieces, &classes);
         let built = build::build_sheet(&ops, &table, &kept, key).map_err(named)?;
         (kept, built)
     } else {
         let classes = classify::classify(&ops, &table, &pieces, m).map_err(named)?;
+        if let Some(f) = classify::contradicted(&ops, &table, &pieces, &classes, m) {
+            return Err(named(f));
+        }
         let kept = select::select(op, &pieces, &classes);
         let kept = build::enclosing_something(&ops, &table, kept);
         let built = build::build(&ops, &table, &kept, key, m).map_err(named)?;
@@ -508,7 +516,49 @@ fn merged(
         &mut keys,
         m,
     )?;
+    sound_beside(table, kept, &body, &sources, m)?;
     Ok((body, sources))
+}
+
+/// Refuses a body whose faces cross, or whose flat faces' outlines cross
+/// themselves, beside the edges of a tool's cut that holds a curve the
+/// samples along its section missed ([`table::Table::suspect`], #2344):
+/// the steps from such a cut to a body are not always right (#2352), and a
+/// result that would be wrong is `Uncertain` at the operands' faces it
+/// goes wrong between. A body with no such edge is left alone, at no cost.
+/// A second look's body ([`boolean_neutral_in`]) stands in for a refusal,
+/// this one's perhaps, so its whole section is new: every edge of it is
+/// taken for suspect.
+fn sound_beside(
+    table: &table::Table,
+    kept: &[build::Kept],
+    body: &Body,
+    sources: &merge::Sources,
+    m: &Meter,
+) -> Result<(), Fail> {
+    if table.suspect.is_empty() && !m.in_second_look() {
+        return Ok(());
+    }
+    let edges = watched_edges(table, sources, m);
+    // A body of broken topology is refused for that after.
+    if edges.is_empty() || !crate::check::check_topology(body).is_empty() {
+        return Ok(());
+    }
+    let from = |f: FaceId| kept[sources.faces[&f][0]].piece.face;
+    match crate::check::first_fault_beside(body, &edges, m) {
+        None => Ok(()),
+        Some((a, b)) => Err(Fail::Uncertain(from(a), from(b))),
+    }
+}
+
+/// The body's edges any part of which is [`table::Table::watched`].
+fn watched_edges(table: &table::Table, sources: &merge::Sources, m: &Meter) -> Vec<EdgeId> {
+    sources
+        .edges
+        .iter()
+        .filter(|(_, from)| from.iter().any(|&g| table.watched(g, m)))
+        .map(|(&e, _)| e)
+        .collect()
 }
 
 /// The entity whose tolerance is furthest past the cap, if any is

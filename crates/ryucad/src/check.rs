@@ -529,6 +529,15 @@ pub fn run(
         }
         None => session.project().parts.keys().cloned().collect(),
     };
+    // One assembly's check takes in the parts it places, at any depth,
+    // whose own file can't be read: it shows nothing of them (#2278).
+    let unread: Vec<String> = match part {
+        Some(_) => crate::assembly::placed_unread(session.project(), &ids[0]),
+        None => Vec::new(),
+    }
+    .iter()
+    .map(|id| format!("parts/{id}/part.json"))
+    .collect();
     let job = session.job().clone();
     let mut findings: Vec<Value> = crate::doctor::diagnose_for(session.root(), &job)
         .into_iter()
@@ -539,6 +548,7 @@ pub fn run(
         .filter(|i| {
             // A part's issues belong to it; the project's to everyone.
             i.files.is_empty()
+                || i.files.iter().any(|f| unread.contains(f))
                 || i.files.iter().any(|f| {
                     let mut seg = f.split('/');
                     seg.next() != Some("parts")
@@ -1422,6 +1432,59 @@ mod tests {
         assert_eq!(p["parts"].as_array().unwrap().len(), 1);
         let e = call(&mut s, "check", json!({"part": "nope"})).unwrap_err();
         assert_eq!(e.code, Code::NotFound);
+    }
+
+    /// #2278: an assembly's own check and rebuild name a part it places, at
+    /// any depth, whose file can't be read, as the whole project's do; a
+    /// part that doesn't place it is still clean.
+    #[test]
+    fn an_assembly_placing_a_part_that_cant_be_read_fails() {
+        use crate::assembly::tests::{place_in, project};
+        let (dir, mut s) = project();
+        let root = dir.path();
+        call(
+            &mut s,
+            "part.create",
+            json!({"part": "top", "kind": "assembly"}),
+        )
+        .unwrap();
+        for (asm, at, part) in [
+            ("frame", "one", "plate"),
+            ("frame", "two", "plate"),
+            ("frame", "pin", "bolt"),
+            ("top", "sub", "frame"),
+        ] {
+            place_in(root, asm, at, part, json!("working"), [0.0, 0.0, 0.0]);
+        }
+        s.reload().unwrap();
+        for part in ["frame", "top"] {
+            call(&mut s, "check", json!({"part": part})).unwrap();
+            call(&mut s, "rebuild", json!({"part": part})).unwrap();
+        }
+        let file = root.join("parts/plate/part.json");
+        for bad in [Some("{"), Some("{}"), None] {
+            match bad {
+                Some(text) => std::fs::write(&file, text).unwrap(),
+                None => std::fs::remove_file(&file).unwrap(),
+            }
+            s.reload().unwrap();
+            let whole = call(&mut s, "check", json!({})).unwrap_err();
+            let rebuilt = call(&mut s, "rebuild", json!({})).unwrap_err();
+            let said = |e: &crate::error::Error| -> Vec<Value> {
+                let all = e.details["findings"].as_array().unwrap().iter();
+                all.filter(|f| f["severity"] == "error").cloned().collect()
+            };
+            assert_eq!(said(&whole).len(), 1, "{bad:?}: {whole:?}");
+            for part in ["frame", "top"] {
+                let e = call(&mut s, "check", json!({"part": part})).unwrap_err();
+                assert_eq!(e.code, Code::CheckFailed);
+                assert_eq!(said(&e), said(&whole), "{bad:?} {part}");
+                let e = call(&mut s, "rebuild", json!({"part": part})).unwrap_err();
+                assert_eq!(json!(e), json!(rebuilt), "{bad:?} {part}");
+            }
+            call(&mut s, "check", json!({"part": "bolt"})).unwrap();
+            call(&mut s, "rebuild", json!({"part": "bolt"})).unwrap();
+        }
     }
 
     #[test]

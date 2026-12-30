@@ -2321,6 +2321,100 @@ fn stages(path: &Path) -> BTreeMap<String, Vec<Duration>> {
     ignore = "release only: cargo test -p ryueda --release --test bar"
 )]
 fn lint_at_scale_under_its_bars() {
+    lint_bars("Spec::bar()", |_| {});
+}
+
+/// The same bars (ryueda 16.I) with 64 preferences by scope and 20 rules
+/// of the project's own, every requirement a board rule makes among them;
+/// each rule finds something, or is timed finding nothing.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn customised_lint_at_scale_under_its_bars() {
+    lint_bars(
+        "Spec::bar() with 64 scoped preferences and 20 rules",
+        customise,
+    );
+}
+
+/// 64 scoped preferences and 20 board rules written into a board's
+/// project.
+fn customise(board: &Path) {
+    use ryueda::board::lint::RULES;
+    use serde_json::json;
+    let scopes = |k: usize| match k % 4 {
+        0 => json!({"part": format!("R{}*", k % 9 + 1)}),
+        1 => json!({"not": {"part": format!("R{}*", k % 9 + 1)}}),
+        2 => json!({"side": "top"}),
+        _ => json!({"all": [{"side": "top"}, {"part": "R*"}]}),
+    };
+    let mut scoped = serde_json::Map::new();
+    let each = RULES
+        .iter()
+        .flat_map(|r| r.params.iter().map(move |p| (r, p)));
+    for (k, (r, p)) in each.cycle().enumerate().take(4_000) {
+        if scoped.len() == 64 {
+            break;
+        }
+        // Weights by scope, and thresholds at their defaults: as much to
+        // decide, with the findings the plain bar has.
+        let mut one = json!({"priority": scoped.len() + 1, "rule": r.code(), "scope": scopes(k)});
+        if k % 2 == 0 {
+            one["params"][p.name] = json!(p.default);
+        } else {
+            one["weight"] = json!(r.rule.weight);
+        }
+        let prefs = json!({"scoped": {"s": one}});
+        let prefs: ryueda::board::lint::Prefs = serde_json::from_value(prefs).unwrap();
+        if prefs.check("lint.json").is_empty() {
+            scoped.insert(format!("s{k}"), one);
+        }
+    }
+    assert_eq!(scoped.len(), 64);
+    let v = json!({"kind": ryueda::board::lint::KIND, "format": ryueda::board::lint::FORMAT,
+                   "scoped": scoped});
+    let path = board.join("boards/main/lint.json");
+    std::fs::write(path, ryueda::canonical::to_string(&v)).unwrap();
+    let (part, net, silk) = (
+        json!({"all": [{"kind": "part"}, {"part": "R*"}]}),
+        json!({"kind": "net"}),
+        json!({"kind": "silk"}),
+    );
+    let near = json!({"part": "R1"});
+    let forms = [
+        (
+            &part,
+            json!({"distance": {"of": near, "max": "20mm", "by": "edge"}}),
+        ),
+        (
+            &part,
+            json!({"distance": {"of": {"part": "R1*"}, "min": "1mm", "by": "centre"}}),
+        ),
+        (&part, json!({"rotation": [0, 180]})),
+        (&part, json!({"on_side": "top"})),
+        (
+            &part,
+            json!({"lined_up": {"with": near, "axis": "x", "within": "5mm"}}),
+        ),
+        (&part, json!({"board_edge": {"min": "3mm"}})),
+        (&net, json!({"vias": {"max": 0}})),
+        (&net, json!({"length_ratio": {"max": 1300}})),
+        (&net, json!({"corners": {"max": 2}})),
+        (&silk, json!({"text_height": {"min": "1mm"}})),
+    ];
+    std::fs::create_dir_all(board.join("rules")).unwrap();
+    for (k, (select, require)) in forms.iter().cycle().take(20).enumerate() {
+        let v = json!({"kind": "ryueda.rule", "format": 2, "id": format!("u{k}"),
+            "what": "A bar's rule", "select": select, "require": require});
+        let path = board.join(format!("rules/u{k}.json"));
+        std::fs::write(path, ryueda::canonical::to_string(&v)).unwrap();
+    }
+}
+
+/// `name`'s board, `set` up, linted cold and after a track's write.
+fn lint_bars(name: &str, set: fn(&Path)) {
     let dir = tempfile::tempdir().unwrap();
     let board = dir.path().join("board");
     std::fs::create_dir_all(&board).unwrap();
@@ -2332,6 +2426,7 @@ fn lint_at_scale_under_its_bars() {
         ..board_gen::Spec::bar()
     };
     board_gen::write(&board, &spec);
+    set(&board);
     board_gen::age(&board);
     git(&board, &["init", "-q"]);
     let profile = dir.path().join("profile.txt");
@@ -2365,8 +2460,13 @@ fn lint_at_scale_under_its_bars() {
     let l = ryueda(&["board", "lint", "main"]);
     let (cold, by) = spent();
     let found = l["findings"].as_array().unwrap().len();
-    println!("Spec::bar() linted cold: {cold:?} of lint, {found} findings ({by:?})");
+    println!("{name} linted cold: {cold:?} of lint, {found} findings ({by:?})");
     assert!(found > 0, "lint found nothing to time: {l}");
+    if board.join("rules").is_dir() {
+        let own = l["findings"].as_array().unwrap().iter();
+        let own = own.filter(|f| f["code"] == "lint_rule").count();
+        assert!(own > 100, "the rules found {own}");
+    }
     assert!(cold < bar(Duration::from_millis(250)), "{cold:?}: {by:?}");
     let net = ryueda(&["board", "show", "main", "--pads"])["pads"][0]["net"]
         .as_str()
@@ -2400,7 +2500,7 @@ fn lint_at_scale_under_its_bars() {
     }
     ryueda(&["daemon", "stop"]);
     let write = judged(&rounds, strict());
-    println!("a track write's lint: {write:?} (rounds {rounds:?}; the last {last:?})");
+    println!("{name}, a track write's lint: {write:?} (rounds {rounds:?}; the last {last:?})");
     assert!(
         write < bar(Duration::from_millis(10)),
         "{rounds:?}: {last:?}"
@@ -4222,6 +4322,30 @@ fn the_bucks_search_and_sites_are_within_their_bars() {
     ]);
     let des = time(&["board", "find-site", id, "--designator", "C4"]);
     let part = time(&["board", "find-site", id, "--part", "C4", "--near", "U1"]);
+    // A place compared by lint (ryueda 16.I): `nearest` is what 16.H did,
+    // so its time is the yardstick; recorded, for the plan's 1.5 times.
+    let place = |prefer: &str| {
+        time(&[
+            "--dry-run",
+            "--allow-errors",
+            "board",
+            "place",
+            id,
+            "C8",
+            "--near",
+            "U1",
+            "--within",
+            "20mm",
+            "--prefer",
+            prefer,
+        ])
+    };
+    let [near, tied, lint] = ["nearest", "tied", "lint"].map(place);
+    println!(
+        "buck place, worst of five: nearest {near:?}, tied {tied:?} ({:.2} times), lint {lint:?} ({:.2} times)",
+        tied.as_secs_f64() / near.as_secs_f64(),
+        lint.as_secs_f64() / near.as_secs_f64()
+    );
     println!(
         "buck search {search:?}, candidates {cands:?}, via site {via:?} (C4/1 beside its in-pad via, recorded: {via_in_pad:?}), designator {des:?}, part {part:?}, worst of five"
     );
@@ -4535,6 +4659,7 @@ fn the_router_alone_is_within_its_bar() {
         via_diameter: spec.via.1,
         grid: ROUTING_GRID_NM,
         via_search: VIA_SEARCH_NM,
+        sides: Vec::new(),
         via_prefer: None,
         detour_factor: DETOUR_FACTOR,
         mode: ryu_route::route::Mode::Walkaround,

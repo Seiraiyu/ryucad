@@ -4,7 +4,7 @@
 
 use super::NurbsSurface;
 use super::bezier::BezierPatch;
-use crate::geom::Vector3;
+use crate::geom::{Rigid, Vector3};
 
 /// The orders `(i, j)` (`i` along `u`, `j` along `v`) of the derivatives
 /// up to third order, in the order they are given: `S`, `Su`, `Sv`,
@@ -110,21 +110,25 @@ impl NurbsSurface {
     /// rule. Periodic directions wrap; clamped ones extrapolate their end
     /// patches.
     pub(crate) fn jet3(&self, u: f64, v: f64) -> [Vector3; 10] {
+        self.jet3_of(u, v, None)
+    }
+
+    /// [`Self::jet3`] of the surface moved by `r`, moving the one patch
+    /// read ([`NurbsSurface::jet3_box_moved`]).
+    pub(crate) fn jet3_moved(&self, u: f64, v: f64, r: &Rigid) -> [Vector3; 10] {
+        self.jet3_of(u, v, Some(r))
+    }
+
+    fn jet3_of(&self, u: f64, v: f64, r: Option<&Rigid>) -> [Vector3; 10] {
         let (u, v) = (self.knots()[0].wrap(u), self.knots()[1].wrap(v));
-        let patches = self.patches();
-        let across = patches
-            .iter()
-            .take_while(|p| p.range[0] == patches[0].range[0])
-            .count();
-        let along = patches.len() / across;
-        let a = (0..along)
-            .position(|k| patches[k * across].range[0][1] > u)
-            .unwrap_or(along - 1);
-        let b = (0..across)
-            .position(|k| patches[k].range[1][1] > v)
-            .unwrap_or(across - 1);
-        let patch = &patches[a * across + b];
-        let (a, w) = patch_derivatives(patch, u, v);
+        let [su, sv] = self.patch_spans();
+        // The first span ending after `x`, or the last.
+        let at = |spans: &[[f64; 2]], x: f64| {
+            let k = spans.partition_point(|s| s[1] <= x);
+            k.min(spans.len() - 1)
+        };
+        let patch = self.patches()[at(su, u) * sv.len() + at(sv, v)].placed(r);
+        let (a, w) = patch_derivatives(&patch, u, v);
         let a = a.map(|x| Vector3::new(x[0], x[1], x[2]));
         quotient(a, w, |s, w, c| s * (w * c), |s, w| s / w)
     }

@@ -10,6 +10,8 @@
 - **A drive's impedance replaces `from`'s termination** (16.G): give one or the other; a channel with both is refused at `/from/termination`.
 - **Board lint doesn't fail `check`** (16.H): its findings are warnings, so `check` passes a board that scores 20; read `boards[].lint.score`, or make a rule count with `board lint configure main --severity CODE=error`.
 - **`pcb_off_grid` skips parts an import placed** (16.H): an imported board can be wholly off the grid with nothing said; `board lint configure main --param pcb_off_grid.imported=1` judges them too.
+- **`board place` may take the other of two equally near places** (16.I): it breaks a tie by the lower lint score, so a script that goes on with fixed coordinates should read the answer's `at`, or pass `--prefer nearest`, which always gives the lower x, then y; `legalised.preferred.instead_of.at` names that place.
+- **A lint scope takes only what the rule's subject answers** (16.I): a rule about a part or its designator can't be scoped by `net`, nor one about a net by `side` or `region`; scope it by the part, or split the net's rule by class.
 - **`find-site` offers places a write then refuses** (#1998): a `--via` site can cut another net's reference plane (`drc_reference_void`), and a `--part` site can overlap a courtyard (`drc_courtyard_overlap`); try the site with `--dry-run` before you count on it.
 - **A route refused by one obstacle gives no figure** (#1999): "nothing legal goes round" a lone hole or pad doesn't say what clearance was used; read the rule with `ryueda board rules explain`, and move the path away a little at a time.
 - **A dry run mixes errors with warnings** (#2000): a route's `drc.added` lists both, and only errors stop `board export`; look at each finding's `severity`.

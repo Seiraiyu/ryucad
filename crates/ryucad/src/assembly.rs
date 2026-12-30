@@ -1483,6 +1483,28 @@ pub fn shown_parts(project: &Project) -> Vec<Id> {
     }
 }
 
+/// The parts `part` places at `working`, at any depth, whose own file
+/// can't be read, in ID order: an instance of one builds, and holds
+/// nothing (#2278).
+pub(crate) fn placed_unread(project: &Project, part: &Id) -> Vec<Id> {
+    let mut over = placed_assemblies(project, part);
+    over.push(part.clone());
+    let placed: BTreeSet<&Id> = over
+        .iter()
+        .filter_map(|a| project.parts.get(a))
+        .flat_map(|p| p.order().iter().filter_map(|f| p.features.get(f)))
+        .filter_map(|f| match f {
+            Ok(Feature::Instance(i)) if i.rev == Rev::Working => Some(&i.part),
+            _ => None,
+        })
+        .collect();
+    placed
+        .into_iter()
+        .filter(|id| project.parts.get(*id).is_some_and(|p| p.file.is_err()))
+        .cloned()
+        .collect()
+}
+
 /// The assemblies assembly `part` places at `working`, at any depth,
 /// each once, as a depth-first walk of the instances in list order meets
 /// them. Instances at a label are left out: a release was rebuilt clean
