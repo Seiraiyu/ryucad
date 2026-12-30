@@ -827,3 +827,13 @@ mod tests {
         assert_eq!(check_intersections(&c), []);
     }
 }
+
+/// The two faces of an edge, for a refusal that names faces: one twice
+/// for a laminar edge or a seam, none for an edge without fins.
+pub(crate) fn edge_faces(body: &Body, edge: EdgeId) -> Option<[FaceId; 2]> {
+    let mut faces = body
+        .edge_fins(edge)
+        .filter_map(|f| Some(body.loop_(body.fin(f)?.loop_)?.face));
+    let a = faces.next()?;
+    Some([a, faces.next().unwrap_or(a)])
+}
