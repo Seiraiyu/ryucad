@@ -12,6 +12,9 @@ ryucad interference two
 
 - `interference` answers `interferences` (pairs sharing volume, with its
   estimate), `touching` and `clear`. Here the two boxes overlap by half.
+- To look at a clash, `ryucad render two --xray --highlight <face>
+  --out clash.png`, with a face of one of the pair: that part is solid and
+  the rest glass (`ryucad docs start/loop`).
 - `assembly sweep` steps a motion and reports where it collides.
 - `check --interference` runs it with the rest of `check`.
 - `rebuild <asm>` and `check <asm>` exit 1 when a part it places at

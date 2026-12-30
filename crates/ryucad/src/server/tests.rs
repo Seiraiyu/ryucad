@@ -432,7 +432,7 @@ fn a_tagged_scene_names_every_face_edge_and_vertex() {
         "p/b",
         &BTreeMap::new(),
         (None, &BTreeMap::new(), None),
-        (false, true),
+        (false, true, false),
     );
     let t = g.tags.unwrap();
     assert_eq!(t.triangles.len(), 6, "a run of triangles per face");
@@ -447,6 +447,22 @@ fn a_tagged_scene_names_every_face_edge_and_vertex() {
             .iter()
             .all(|n| n.starts_with("p/b/") && n.len() == 4 + 32)
     );
+    // See-through, a face a compare paints stays opaque; the rest is
+    // glass, its edges with it.
+    let (name, red) = (t.names[0]["p/b/".len()..].to_owned(), [1.0, 0.0, 0.0]);
+    let mut g = crate::render::Geometry::default();
+    draw_body(
+        &mut g,
+        &m,
+        &ryukei::geom::Rigid::IDENTITY,
+        "p/b",
+        &BTreeMap::new(),
+        (None, &BTreeMap::from([(name, red)]), None),
+        (false, true, true),
+    );
+    assert_eq!((g.triangles.len(), g.xray.len()), (2, 10));
+    assert!(g.triangles.iter().all(|t| t.color == red));
+    assert_eq!((g.lines.len(), g.xray_lines.len()), (0, 12));
 }
 
 #[test]
