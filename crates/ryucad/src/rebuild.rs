@@ -581,30 +581,6 @@ pub struct Shown<'a> {
     pub error: Option<&'a Error>,
 }
 
-/// `feature_failed`: feature `feature` of `part` failed with `error`. The
-/// message says `how`, and that `written` is written all the same.
-pub(crate) fn failed_warning(
-    part: &serde_json::Value,
-    feature: &serde_json::Value,
-    error: &serde_json::Value,
-    how: &str,
-    written: &str,
-) -> serde_json::Value {
-    let text = |v: &serde_json::Value| v.as_str().unwrap_or_default().to_owned();
-    serde_json::json!({
-        "code": "feature_failed",
-        "part": part,
-        "feature": feature,
-        "error": error,
-        "message": format!(
-            "part {}: feature {} {how}: {} ({written} is written)",
-            text(part),
-            text(feature),
-            text(&error["message"]),
-        ),
-    })
-}
-
 impl PartResult {
     /// The part's solids, not consumed, by founder, as the model shows
     /// them.
@@ -2038,6 +2014,12 @@ pub(crate) fn boolean_error(
             vec![face(a), face(b)],
             None,
         ),
+        ryukei::Error::InvalidBoolean(BooleanError::AtConeTip { cone, other, at }) => (
+            "a tool cuts a cone exactly through its tip, and what is left of the cone can't be meshed"
+                .to_owned(),
+            vec![face(cone), face(other)],
+            Some([at.x, at.y, at.z]),
+        ),
         ryukei::Error::InvalidBoolean(BooleanError::NonManifold { at, faces }) => (
             "the result would touch itself along an edge or at a point".to_owned(),
             faces.iter().map(face).collect(),
@@ -2069,6 +2051,12 @@ pub(crate) fn boolean_error(
     }
     if let Some(at) = at {
         err = err.with("at", at);
+    }
+    if let ryukei::Error::InvalidBoolean(BooleanError::AtConeTip { .. }) = &e {
+        err = err.with("reason", "at_cone_tip").with(
+            "hint",
+"the cut runs through the cone's tip at `at`: move the tool a little (0.001 mm is enough) so that the tip stays outside it",
+        );
     }
     if let ryukei::Error::InvalidBoolean(BooleanError::ToolDoesNotDivide { .. }) = &e {
         err = err.with("reason", "tool_does_not_divide").with(

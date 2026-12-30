@@ -1095,3 +1095,77 @@ fn local_rounds_that_dont_settle_leave_no_trace() {
     assert!(settled.faults.is_empty() && spent < alone);
     assert!(settled.triangles.len() * 10 < halved.triangles.len());
 }
+
+/// Half a cone whose two rulings stop short of the apex their vertex is
+/// at, inside that vertex's tolerance, as a cut placed to rounding leaves
+/// them (#2311's cuts): nearer than the resolution a sample is on the
+/// apex's row; farther, the face had no region (`BadDomain`) until its
+/// second try took the edge's end to the row its vertex is on. Farther
+/// than the edge's own tolerance allows, the fault still says so.
+#[test]
+fn rulings_that_stop_short_of_their_apex_mesh() {
+    use crate::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    use crate::tol::{LINEAR_RESOLUTION, Tolerance};
+
+    let (r, h) = (0.01, 0.1);
+    let (cone, _) = primitive::cone(OpKey(1), r, h, &Rigid::IDENTITY).unwrap();
+    let (block, _) = primitive::block(OpKey(2), 0.1, 0.1, 0.4, &Rigid::IDENTITY).unwrap();
+    let tool = Tool {
+        key: ToolKey(1),
+        body: &block,
+        place: Rigid::translation(Vector3::new(0.0, -0.05, -0.1)),
+    };
+    let (half, _) = boolean(OpKey(3), BooleanOp::Subtract, &cone, &[tool]).unwrap();
+    let apex = crate::geom::Point3::new(0.0, 0.0, h);
+    let tip = half
+        .vertices()
+        .find(|&v| half.vertices[v].point.distance(apex) < 1e-6)
+        .unwrap();
+    let tolerance = 1e-6;
+    let short = |gap: f64| {
+        let mut b = half.clone();
+        b.vertices[tip].point = apex;
+        b.vertices[tip].tolerance = Tolerance::new(tolerance).unwrap();
+        let edges: Vec<EdgeId> = b.edges().collect();
+        let mut moved = 0;
+        for e in edges {
+            for end in [0, 1] {
+                let v = [b.edges[e].start, b.edges[e].end][end];
+                if v != tip {
+                    continue;
+                }
+                // Along the ruling, by its own unit direction.
+                let c = b.curves[b.edges[e].curve].clone();
+                let [t0, t1] = b.edges[e].interval;
+                let (at, way) = if end == 0 { (t0, 1.0) } else { (t1, -1.0) };
+                let on = at - way * c.point(at).distance(apex);
+                assert!(c.point(on).distance(apex) < 1e-12);
+                b.edges[e].interval[end] = on + way * gap;
+                moved += 1;
+            }
+        }
+        assert_eq!(moved, 2);
+        assert_eq!(crate::check::check(&b), []);
+        b
+    };
+    let volume = PI * r * r * h / 6.0;
+    for gap in [0.0, 0.5, 0.9, 0.99, 1.01, 1.1, 1.5].map(|k| k * LINEAR_RESOLUTION) {
+        for chord in [1e-3, 1e-5] {
+            let b = short(gap);
+            let m = tessellate(&b, &MeshParams::new(chord, 0.3)).unwrap();
+            assert_eq!(m.faults, [], "{gap:e} short");
+            check_mesh(&b, &m).unwrap();
+            let got = volume_and_area(&m).0;
+            assert!((got - volume).abs() < 0.02 * volume, "{gap:e}: {got}");
+        }
+    }
+    let m = tessellate(&short(5e-7), &MeshParams::new(1e-3, 0.3)).unwrap();
+    let kinds: Vec<_> = m.faults.iter().map(|f| &f.kind).collect();
+    assert!(
+        !kinds.is_empty()
+            && kinds
+                .iter()
+                .all(|k| matches!(k, MeshFaultKind::EdgeOffSurface { .. })),
+        "{kinds:?}"
+    );
+}

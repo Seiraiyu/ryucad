@@ -29,7 +29,7 @@ use crate::rebuild::PartResult;
 use ryu_session::fresh::{Bytes, Fresh, Stamps, read_dir};
 use ryu_session::job::Job;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1218,6 +1218,44 @@ impl Session {
         self.rebuild(|r| r.build_parts(parts))
     }
 
+    /// Those of `parts` with a field body, in their order, each with the
+    /// features that found one: read from the parts' files, no rebuild
+    /// fetched. Fetching every part's brought back, and held until the
+    /// request answered, all the budget had let go (#2371).
+    pub(crate) fn field_founders(
+        &mut self,
+        parts: &[crate::assembly::Node],
+    ) -> Result<Vec<(crate::assembly::Node, BTreeSet<Id>)>> {
+        let mut out = Vec::new();
+        let labels = parts.iter().filter(|(_, rev)| *rev != Rev::Working);
+        self.rebuild_with(labels.cloned().collect(), |r| {
+            for at in parts {
+                let founders = crate::field::founders(r.files(&at.0, &at.1)?);
+                if !founders.is_empty() {
+                    out.push((at.clone(), founders));
+                }
+            }
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    /// The field bodies of `parts`, in their order: each one's part and the
+    /// feature that found it, built or failed. Only the parts with one
+    /// ([`Session::field_founders`]) have their rebuilds fetched.
+    pub(crate) fn field_bodies(
+        &mut self,
+        parts: &[crate::assembly::Node],
+    ) -> Result<Vec<(Id, Id)>> {
+        let mut out = Vec::new();
+        for ((part, rev), founders) in self.field_founders(parts)? {
+            let (_, result, _) = self.node(&part, &rev)?;
+            let bodies = crate::field::bodies(&founders, &result);
+            out.extend(bodies.iter().map(|(f, _)| (part.clone(), (*f).clone())));
+        }
+        Ok(out)
+    }
+
     /// `part` at `rev` as rebuilt, every part it places first: its files,
     /// its rebuild, and for a release label how the label resolved. A
     /// label no instance places is looked up too.
@@ -1248,35 +1286,83 @@ impl Session {
         part: &Id,
         rev: &Rev,
     ) -> Result<BTreeMap<(Id, Rev), (Part, PartResult, Option<crate::assembly::Pin>)>> {
+        let mut out = BTreeMap::new();
+        self.each_node(part, rev, |r, at| {
+            out.insert(at.clone(), r.node(&at.0, &at.1)?);
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    /// Runs `f` for `part` at `rev` and for every part and revision it
+    /// places, at any depth, each once, all in one rebuild. `f` reads it
+    /// with [`Rebuild::seen`], which copies nothing: a view of thousands of
+    /// parts looks at each this way.
+    pub(crate) fn each_node(
+        &mut self,
+        part: &Id,
+        rev: &Rev,
+        mut f: impl FnMut(&mut Rebuild, &crate::assembly::Node) -> Result<()>,
+    ) -> Result<()> {
         let extra = match rev {
             Rev::Working => Vec::new(),
             rev => vec![(part.clone(), rev.clone())],
         };
-        let mut out = BTreeMap::new();
         self.rebuild_with(extra, |r| {
+            let mut found = BTreeSet::from([(part.clone(), rev.clone())]);
             let mut todo = vec![(part.clone(), rev.clone())];
             while let Some(at) = todo.pop() {
-                if out.contains_key(&at) {
-                    continue;
-                }
-                let node = r.node(&at.0, &at.1)?;
-                for (_, f) in &node.1.features {
-                    match f {
+                let (_, result) = r.seen(&at.0, &at.1)?;
+                // Each part once, however many times it is placed here.
+                let mut placed = BTreeSet::new();
+                for (_, o) in &result.features {
+                    match o {
                         Ok(crate::rebuild::Output::Instance(p)) => {
-                            todo.push((p.part.clone(), p.rev.clone()));
+                            placed.insert((&p.part, &p.rev));
                         }
-                        Ok(crate::rebuild::Output::Copies(c)) => todo.extend(
-                            c.copies
-                                .iter()
-                                .map(|c| (c.placed.part.clone(), c.placed.rev.clone())),
-                        ),
+                        Ok(crate::rebuild::Output::Copies(c)) => {
+                            placed.extend(c.copies.iter().map(|c| (&c.placed.part, &c.placed.rev)));
+                        }
                         _ => {}
                     }
                 }
-                out.insert(at, node);
+                for (p, rev) in placed {
+                    let to = (p.clone(), rev.clone());
+                    if found.insert(to.clone()) {
+                        todo.push(to);
+                    }
+                }
+                f(r, &at)?;
+            }
+            Ok(())
+        })
+    }
+
+    /// The failing features of each of `parts` that has any, each part's in
+    /// its list order, all in one rebuild. They are read from the parts'
+    /// models, which are kept where the budget lets a part's rebuild go, so
+    /// none is built again for them (#2294). A part no model is made of is
+    /// passed over.
+    pub(crate) fn failing_of(
+        &mut self,
+        parts: &[Id],
+    ) -> Result<Vec<(Id, crate::assembly::Failing)>> {
+        let mut out = Vec::new();
+        self.rebuild(|r| {
+            for id in parts {
+                match r.model(id, &Rev::Working) {
+                    Ok(m) => out.extend(m.failing.clone().map(|f| (id.clone(), f))),
+                    Err(e) if e.code == crate::error::Code::Cancelled => return Err(e),
+                    Err(_) => {}
+                }
             }
             Ok(())
         })?;
+        for (id, failing) in &mut out {
+            for (_, e) in failing {
+                *e = self.explain(id, e.clone());
+            }
+        }
         Ok(out)
     }
 

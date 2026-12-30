@@ -497,6 +497,7 @@ fn runaway_finds_end_under_the_caps() {
                 e,
                 Error::InvalidBoolean(
                     BooleanError::Uncertain { .. }
+                        | BooleanError::AtConeTip { .. }
                         | BooleanError::Unsupported { .. }
                         | BooleanError::NonManifold { .. }
                 )

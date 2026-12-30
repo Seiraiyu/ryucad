@@ -69,6 +69,21 @@ class Reports(unittest.TestCase):
         self.assertEqual(e.exception.report.failed, 1)
         self.assertEqual(e.exception.report.check["passed"], False)
 
+    def test_what_fails_because_of_another_is_counted(self):
+        # The part's rebuild can't be read: the batch's warnings count.
+        warnings = [
+            {"code": "feature_failed", "part": "p", "feature": "fillet1", "message": "too big",
+             "dependents": {"count": 3, "first": ["a", "b", "c"]}},
+            {"code": "feature_failed", "part": "p", "feature": "box1", "message": "no"},
+            {"code": "feature_failed", "part": "q", "feature": "box1", "message": "no",
+             "dependents": {"count": 7, "first": []}},
+        ]
+        answer = {**ANSWER, "rebuild": None, "warnings": warnings}
+        gone = ryucad.RyucadError("io", "no")
+        with self.assertRaises(BuildFailed) as e:
+            build(answer, gone, MASS, INSPECT, CHECK)
+        self.assertEqual(e.exception.report.failed, 5)
+
     def test_a_refusal_names_its_script_line(self):
         refusal = ryucad.RyucadError("reference_query_ambiguous", "two match",
                                      {"pointer": "/ops/0/params/features/1/groups/0/edges/0"})

@@ -761,8 +761,8 @@ fn findings(ui: &mut egui::Ui, w: &mut Window) {
                                 ui.strong(head);
                                 ui.label(&f.message);
                             });
-                            if let Some([what, why, fix]) = crate::core::lists::board_words(&f.code)
-                            {
+                            let words = crate::core::lists::board_words(f, &w.lint_rules);
+                            if let Some([what, why, fix]) = words {
                                 ui.collapsing("What, why, fix", |ui| {
                                     ui.label(what);
                                     ui.label(why);

@@ -507,12 +507,15 @@
       "rules": [
         {
           "findings": 0,
+          "fix": "",
           "full": "org:upper",
+          "of": "schematic",
           "path": "../passives/library/rules/upper.json",
           "severity": "warning",
           "state": "locked",
           "weight": 1,
-          "what": "Nets are in capitals"
+          "what": "Nets are in capitals",
+          "why": ""
         }
       ]
     },
@@ -521,12 +524,15 @@
       "rules": [
         {
           "findings": 0,
+          "fix": "",
           "full": "project:r1_left",
+          "of": "schematic",
           "path": "rules/r1_left.json",
           "severity": "warning",
           "state": "on",
           "weight": 1,
-          "what": "R1 left of J1"
+          "what": "R1 left of J1",
+          "why": ""
         }
       ]
     },
@@ -535,12 +541,15 @@
       "rules": [
         {
           "findings": 0,
+          "fix": "",
           "full": "me:bus_straight",
+          "of": "schematic",
           "path": "preferences:lint.rules.bus_straight",
           "severity": "preference",
           "state": "on",
           "weight": 1,
-          "what": "Buses drawn straight"
+          "what": "Buses drawn straight",
+          "why": ""
         }
       ]
     }

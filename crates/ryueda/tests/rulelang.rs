@@ -59,7 +59,7 @@ fn a_rule_that_doesnt_judge_is_left_out_with_its_pointer() {
             )
         })
         .collect();
-    assert!(at.contains(&("/select", "rules/bad.json")), "{at:?}");
+    assert!(at.contains(&("/require/name", "rules/bad.json")), "{at:?}");
     assert!(at.contains(&("/id", "rules/bad.json")), "{at:?}");
     assert!(
         l.faults
@@ -513,6 +513,25 @@ fn rule_bytes_judge_or_refuse_the_same_twice() {
         judged += usize::from(a.starts_with('{'));
     }
     assert!(judged > 0, "some drawn rules judge");
+    // And a board's (ryueda 16.I): those that stand find something of the
+    // buck, some of them.
+    let (mut stood, mut found) = (0, 0);
+    for seed in 0u32..200 {
+        let mut x = seed.wrapping_mul(0x9E37_79B9) | 1;
+        let mut bytes = vec![0xffu8];
+        bytes.extend((0..12).map(|_| {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            (x >> 8) as u8
+        }));
+        let a = ryueda::rulelang::fuzz::rule_bytes(&bytes);
+        assert_eq!(a, ryueda::rulelang::fuzz::rule_bytes(&bytes));
+        assert_ne!(a, "no fixture");
+        stood += usize::from(a.starts_with('['));
+        found += usize::from(a.starts_with("[{") || a.starts_with("[\n"));
+    }
+    assert!(stood > 20 && found > 5, "{stood} stood, {found} found");
     let json = br#"{"id": "x", "what": "w", "select": {"kind": "net"}, "require": {"name": "*"}}"#;
     assert!(ryueda::rulelang::fuzz::rule_bytes(json).starts_with('{'));
 }

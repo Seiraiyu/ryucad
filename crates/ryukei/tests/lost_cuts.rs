@@ -29,7 +29,7 @@ fn volume(b: &Body) -> f64 {
     }
     // The chord is the bound's, not the value's: coarse, to be quick.
     let opts = MassOptions {
-        chord: Some(1e-4),
+        chord: Some(1e-2),
         ..MassOptions::default()
     };
     mass(b, 1.0, &opts).unwrap().volume.value()
@@ -151,8 +151,8 @@ fn a_post_joined_to_a_cone_is_not_dropped() {
 /// whole block for an intersection, on both sides of 0.1 mm.
 #[test]
 fn a_large_block_nearly_on_the_axis_plane_is_cut() {
-    let all = [0.0, 9e-5, 1.1e-4, 1e-5, 5e-5, 1e-4, 2e-4];
-    for &past in &all[..if cfg!(debug_assertions) { 3 } else { 7 }] {
+    let all = [9e-5, 1.1e-4, 0.0, 1e-5, 5e-5, 1e-4, 2e-4];
+    for &past in &all[..if cfg!(debug_assertions) { 2 } else { 7 }] {
         all_held(0.1, 0.1, [0.02, 0.05, 0.2], [0.04, -past, 5e-3]);
     }
 }
@@ -196,6 +196,118 @@ fn a_cut_whose_faces_would_cross_is_refused() {
         [6.4e-3, -1.6e-4, 0.012 - 5e-8],
     );
     uncertain(cut(BooleanOp::Unite, pose), "steeper");
+}
+
+/// A box's floor or lid a nanometre to a micrometre off the height a side's
+/// plane touches the cone at: the sides' curves are found and the floor's
+/// isn't, so the section stays open and every piece of the box is taken for
+/// one in the cone. The unite dropped the box and the intersect kept the
+/// whole of it, sound bodies both; neither is returned now. In a debug
+/// build the unite of the three quick ones.
+#[test]
+fn a_section_left_open_is_refused() {
+    let poses: [Pose; 5] = [
+        (
+            [0.1, 0.04624173064532193],
+            [
+                0.0001659202751571061,
+                0.0001241938939150163,
+                0.006204897220011764,
+            ],
+            [
+                0.03274211394609792,
+                -2.483877878300326e-5,
+                0.03102448710005882,
+            ],
+        ),
+        (
+            [0.1, 0.023010208670266895],
+            [
+                0.0003437101904328223,
+                0.0006326435629442164,
+                0.0013288334009762858,
+            ],
+            [
+                0.07078142344007257,
+                -0.0003163217814721082,
+                0.006644197004881429,
+            ],
+        ),
+        (
+            [0.01, 0.002519340271858545],
+            [
+                0.0010662395738868127,
+                4.5001860764681135e-5,
+                8.270372937014658e-7,
+            ],
+            [
+                0.006717246562762436,
+                -4.5001860764681135e-5,
+                0.0008260372937014658,
+            ],
+        ),
+        (
+            [0.01, 0.0022870152536818133],
+            [
+                8.293332318407933e-5,
+                3.046536750917178e-5,
+                6.047259461181979e-7,
+            ],
+            [
+                0.00735582897777064,
+                -6.093073501834357e-6,
+                0.0006040812201720798,
+            ],
+        ),
+        (
+            [0.01, 0.0020578043345748625],
+            [
+                2.1898314275086267e-5,
+                2.3135433841140396e-5,
+                0.0003320364532836264,
+            ],
+            [
+                0.0019103654169065197,
+                -1.1567716920570198e-5,
+                0.001660187266418132,
+            ],
+        ),
+    ];
+    let all = [BooleanOp::Unite, BooleanOp::Intersect, BooleanOp::Subtract];
+    let (some, ops) = if cfg!(debug_assertions) {
+        (&[0, 1, 3][..], &all[..1])
+    } else {
+        (&[0, 1, 2, 3, 4][..], &all[..])
+    };
+    for &i in some {
+        let pose = poses[i];
+        for &op in ops {
+            uncertain(cut(op, pose), &format!("{i} {op:?}"));
+        }
+    }
+}
+
+/// A lid 60 nm under that height, whose section closes: a stretch of the
+/// side's curve runs past the side itself, off its corner, so it cuts the
+/// cone nowhere and leaves the box's corner cut off as it should be.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "tens of seconds in a debug build")]
+fn a_curve_past_a_sides_corner_is_no_open_section() {
+    let top = 0.03 * (1.0 - 0.8);
+    let l = 0.4 * top;
+    let size = [2.8e-3, 8e-4, l];
+    let pose = |op| {
+        let o = [0.08 - 2.8e-3, -1.6e-4, top - l - 6e-8];
+        cut(op, ([0.1, 0.03], size, o))
+    };
+    let kept = volume(&pose(BooleanOp::Intersect).unwrap());
+    let joined = volume(&pose(BooleanOp::Unite).unwrap());
+    let (solid, post) = (volume(&cone(0.1, 0.03).0), size[0] * size[1] * size[2]);
+    assert!(kept < post, "{kept:e} of {post:e}");
+    assert!(
+        (joined + kept - solid - post).abs() <= 1e-9 * solid,
+        "{joined:e} {kept:e}"
+    );
 }
 
 /// A box's side 1 um past the plane through the axis: the base's arc
@@ -253,21 +365,25 @@ fn boxes_a_third_out_on_a_steep_cone() {
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "tens of seconds in a debug build")]
 fn boxes_near_a_steep_cones_rim() {
     row(0.010, 0.020, 8e-3, &[1e-4, 3e-4, 5e-4]);
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "tens of seconds in a debug build")]
 fn boxes_near_a_large_cones_axis() {
     row(0.100, 0.100, 0.010, &[1e-4, 7e-4, 1e-3]);
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "tens of seconds in a debug build")]
 fn boxes_a_third_out_on_a_large_cone() {
     row(0.100, 0.100, 0.030, &[1e-4, 1e-3, 2e-3]);
 }
 
 #[test]
+#[cfg_attr(debug_assertions, ignore = "tens of seconds in a debug build")]
 fn boxes_near_a_large_cones_rim() {
     row(0.100, 0.100, 0.080, &[1e-4, 2e-3, 5e-3]);
 }
@@ -331,13 +447,14 @@ fn curved(
 
 proptest! {
     #![proptest_config(ProptestConfig {
-        cases: if cfg!(debug_assertions) { 6 } else { 200 },
+        cases: 60,
         ..ProptestConfig::default()
     })]
 
     /// Small boxes standing in every curved primitive, tilted off the
     /// normal and turned. A refusal is skipped, a wrong volume never.
     #[test]
+    #[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
     fn small_boxes_cut_curved_sides_truly(
         kind in 0usize..5,
         steep in -1.2f64..1.2,

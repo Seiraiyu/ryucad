@@ -370,3 +370,53 @@ fn a_sheet_tool_that_misses_is_refused_whatever_is_kept() {
         assert_eq!(r["error"]["details"]["target"], "h", "{keep}: {r}");
     }
 }
+
+/// A cut exactly through a slim cone's tip that leaves a face no display
+/// can draw is refused with the tool, the tip and what to do (#2311); the
+/// tool a micrometre away, the tip outside it, cuts.
+#[test]
+fn a_cut_through_a_cones_tip_says_what_to_do() {
+    let cut = |off: f64| {
+        let (_dir, mut s) = project();
+        add(
+            &mut s,
+            json!({"type": "cone", "id": "spike", "params": {"radius": 2.5, "height": 100},
+                   "placement": {"origin": [0, 0, -100]}}),
+        );
+        let k = std::f64::consts::FRAC_1_SQRT_2;
+        // The box's corner edge, off by `off` along both its own sides.
+        add(
+            &mut s,
+            json!({"type": "box", "id": "slab", "params": {"x": 500, "y": 500, "z": 4000},
+                   "placement": {"origin": [2.0 * k * off, 0, -2000],
+                                 "x": [k, -k, 0], "z": [0, 0, 1]}}),
+        );
+        add(
+            &mut s,
+            json!({"type": "boolean", "id": "cut", "op": "subtract",
+                   "target": "spike", "tools": ["slab"]}),
+        );
+        reported(&mut s, "cut")
+    };
+    let r = cut(0.0);
+    let e = &r["error"];
+    assert_eq!(e["code"], "boolean_failed", "{r}");
+    let d = &e["details"];
+    assert_eq!(d["reason"], "at_cone_tip", "{r}");
+    assert!(d["hint"].as_str().unwrap().contains("move the tool"), "{r}");
+    assert_eq!(d["target"], "spike", "{r}");
+    let faces = d["faces"].as_array().unwrap();
+    assert!(
+        faces[0]["reference"]
+            .as_str()
+            .unwrap()
+            .starts_with("p/spike/"),
+        "{r}"
+    );
+    assert_eq!(faces[1]["tool"], "slab", "{r}");
+    for x in d["at"].as_array().unwrap() {
+        assert!(x.as_f64().unwrap().abs() < 1e-9, "{r}");
+    }
+    let r = cut(0.001);
+    assert!(r["error"].is_null(), "{r}");
+}

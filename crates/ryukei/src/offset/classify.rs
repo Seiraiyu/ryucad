@@ -6,7 +6,7 @@ use super::OffsetSpec;
 use super::edges::moved_point;
 use super::inverted::{Inversion, inverted};
 use crate::blend::convex::{Bend, BendFail, bend};
-use crate::geom::offset::Turn;
+use crate::geom::offset::{Turn, Watch};
 use crate::geom::{Point3, Surface, Vector3};
 use crate::intersect::face_rect;
 use crate::name::Name;
@@ -14,6 +14,7 @@ use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::{Body, EdgeId, FaceId, FinId, Sense};
 use crate::tweak::Motion;
 use crate::tweak::motion::on_both_planes;
+use crate::work::Meter;
 use crate::{Error, OffsetCase, OffsetError};
 use rayon::prelude::*;
 use std::collections::{BTreeMap, BTreeSet};
@@ -104,27 +105,24 @@ impl<'a> Plan<'a> {
     /// The plan for `spec`: fails with `BadDistance`, `NoSuchFace` (a name
     /// that isn't a face's, or one named twice), `FaceCollapses`, and for
     /// edges `Unsupported` (`PartlySmooth`) or `Uncertain`.
-    pub(crate) fn new(body: &'a Body, spec: &OffsetSpec) -> Result<Self, Error> {
-        Self::with_mode(body, spec, Mode::Local)
+    pub(crate) fn new(body: &'a Body, spec: &OffsetSpec, m: &Meter) -> Result<Self, Error> {
+        Self::with_ways(body, spec, Mode::Local, &BTreeMap::new(), m)
     }
 
-    /// The plan in `mode`: an envelope's fails as a local plan does but
-    /// where its rules differ (see [`Mode::Envelope`]).
-    pub(crate) fn with_mode(body: &'a Body, spec: &OffsetSpec, mode: Mode) -> Result<Self, Error> {
-        Self::with_ways(body, spec, mode, &BTreeMap::new())
-    }
-
-    /// [`Self::with_mode`] where some faces are parts of a face split
+    /// The plan in `mode` (an envelope's fails as a local plan does but
+    /// where its rules differ, see [`Mode::Envelope`]), where some faces are parts of a face split
     /// along its offset's folds, each with its way
     /// ([`super::fold::split`], ryukei 31.D): a part is offset one way up
     /// to its folds ([`crate::geom::Offset::part_new`]), and in an
     /// envelope a part past a fold is kept as a face past its focal
-    /// surface whole is.
+    /// surface whole is. Certifying the faces' offsets charges nothing,
+    /// and stops with `m`.
     pub(crate) fn with_ways(
         body: &'a Body,
         spec: &OffsetSpec,
         mode: Mode,
         ways: &BTreeMap<FaceId, Turn>,
+        m: &Meter,
     ) -> Result<Self, Error> {
         let mut faces: Vec<FaceId> = body.faces().collect();
         if faces.is_empty() {
@@ -147,7 +145,7 @@ impl<'a> Plan<'a> {
         if !distance.values().all(|&d| usable(d)) || distance.values().all(|&d| d == 0.0) {
             return Err(OffsetError::BadDistance.into());
         }
-        Self::with_distances_in(body, distance, mode, ways)
+        Self::with_distances_in(body, distance, mode, ways, m)
     }
 
     /// The plan for each face's own distance, every one usable (checked
@@ -156,8 +154,9 @@ impl<'a> Plan<'a> {
     pub(crate) fn with_distances(
         body: &'a Body,
         distance: BTreeMap<FaceId, f64>,
+        m: &Meter,
     ) -> Result<Self, Error> {
-        Self::with_distances_in(body, distance, Mode::Local, &BTreeMap::new())
+        Self::with_distances_in(body, distance, Mode::Local, &BTreeMap::new(), m)
     }
 
     /// A tweak's plan: each changed face's motion and every face's new
@@ -206,16 +205,28 @@ impl<'a> Plan<'a> {
         distance: BTreeMap<FaceId, f64>,
         mode: Mode,
         ways: &BTreeMap<FaceId, Turn>,
+        m: &Meter,
     ) -> Result<Self, Error> {
         let mut faces: Vec<FaceId> = body.faces().collect();
         faces.sort_by_key(|&f| body.faces[f].name);
-        let found: Vec<(FaceId, Surface, Option<Inversion>)> = faces
+        // A meter for each face, which only looks at the cancel.
+        let work = m.work();
+        let found: Result<Vec<(FaceId, Surface, Option<Inversion>)>, Error> = faces
             .par_iter()
-            .map(|&f| match ways.get(&f) {
-                Some(&way) => part_surface(body, f, distance[&f], way).map(|(s, i)| (f, s, i)),
-                None => envelope_surface(body, f, distance[&f], mode).map(|(s, i)| (f, s, i)),
+            .map(|&f| {
+                let m = Meter::new(work);
+                let watch = Watch::polling(&m);
+                match ways.get(&f) {
+                    Some(&way) => part_surface(body, f, distance[&f], way, watch),
+                    None => envelope_surface(body, f, distance[&f], mode, watch),
+                }
+                .map(|(s, i)| (f, s, i))
             })
-            .collect::<Result<_, Error>>()?;
+            .collect();
+        // Stopped, a face reads as one that collapses: say why instead.
+        m.poll()
+            .map_err(|_| m.stop_cause().unwrap_or(Error::Cancelled))?;
+        let found = found?;
         let mut surface: BTreeMap<FaceId, Surface> = BTreeMap::new();
         let mut inversions: BTreeMap<FaceId, Inversion> = BTreeMap::new();
         for (f, s, i) in found {
@@ -374,14 +385,25 @@ pub(crate) fn normal(body: &Body, fin: FinId, t: f64) -> Vector3 {
 /// the surface itself at distance zero, an analytic surface or a pipe of
 /// its own kind, any other an [`crate::geom::Offset`] over the face's box
 /// grown by [`MARGIN`] each way (or the box alone, where that folds).
-pub(crate) fn offset_surface(body: &Body, f: FaceId, d: f64) -> Result<Surface, Error> {
-    offset_surface_in(body, f, d, false)
+pub(crate) fn offset_surface(
+    body: &Body,
+    f: FaceId,
+    d: f64,
+    watch: Watch,
+) -> Result<Surface, Error> {
+    offset_surface_in(body, f, d, false, watch)
 }
 
 /// [`offset_surface`]; with `through`, a spline, swept or bent face's
 /// offset may pass its focal surface over the whole box
 /// ([`crate::geom::Offset::inverted_new`], design 484).
-fn offset_surface_in(body: &Body, f: FaceId, d: f64, through: bool) -> Result<Surface, Error> {
+fn offset_surface_in(
+    body: &Body,
+    f: FaceId,
+    d: f64,
+    through: bool,
+    watch: Watch,
+) -> Result<Surface, Error> {
     let face = &body.faces[f];
     let s = &body.surfaces[face.surface];
     if d == 0.0 {
@@ -421,10 +443,10 @@ fn offset_surface_in(body: &Body, f: FaceId, d: f64, through: bool) -> Result<Su
     });
     let within = |r: [[f64; 2]; 2]| -> Result<Surface, Error> {
         if through {
-            crate::geom::Offset::inverted_new(s.clone(), d, r)
+            crate::geom::Offset::inverted_in(s.clone(), d, r, watch)
                 .map(|o| Surface::Offset(std::sync::Arc::new(o)))
         } else {
-            s.offset_within(d, r).ok_or(Error::Degenerate)?
+            s.offset_watched(d, r, watch).ok_or(Error::Degenerate)?
         }
     };
     within(grown).or_else(|_| within(rect).map_err(|_| collapses()))
@@ -442,6 +464,7 @@ fn envelope_surface(
     f: FaceId,
     d: f64,
     mode: Mode,
+    watch: Watch,
 ) -> Result<(Surface, Option<Inversion>), Error> {
     let face = &body.faces[f];
     let s = &body.surfaces[face.surface];
@@ -459,7 +482,7 @@ fn envelope_surface(
         // cell by cell alike), doubling the cost of every face that
         // collapses (plan 17.A's bars: `global_offset_props`' seed 36).
         if inverts(s) {
-            let o = offset_surface_in(body, f, d, true)?;
+            let o = offset_surface_in(body, f, d, true, watch)?;
             let passes = matches!(&o, Surface::Offset(x) if x.passes_focal());
             let inversion = passes.then_some(Inversion {
                 map: None,
@@ -468,7 +491,7 @@ fn envelope_surface(
             return Ok((o, inversion));
         }
     }
-    offset_surface(body, f, d).map(|s| (s, None))
+    offset_surface(body, f, d, watch).map(|s| (s, None))
 }
 
 /// A part's offset ([`Plan::with_ways`]): one way up to its folds, over
@@ -479,6 +502,7 @@ fn part_surface(
     f: FaceId,
     d: f64,
     way: Turn,
+    watch: Watch,
 ) -> Result<(Surface, Option<Inversion>), Error> {
     let face = &body.faces[f];
     let s = &body.surfaces[face.surface];
@@ -490,9 +514,9 @@ fn part_surface(
         .unwrap_or_else(|| s.domain());
     // Past a fold, either way past it: the part is dropped untested.
     let o = match way {
-        Turn::Regular => crate::geom::Offset::part_new(s.clone(), dn, rect, way),
-        _ => crate::geom::Offset::part_new(s.clone(), dn, rect, Turn::Turned)
-            .or_else(|_| crate::geom::Offset::part_new(s.clone(), dn, rect, Turn::Inverted)),
+        Turn::Regular => crate::geom::Offset::part_new(s.clone(), dn, rect, way, watch),
+        _ => crate::geom::Offset::part_new(s.clone(), dn, rect, Turn::Turned, watch)
+            .or_else(|_| crate::geom::Offset::part_new(s.clone(), dn, rect, Turn::Inverted, watch)),
     }
     .map_err(|_| collapses())?;
     let inversion = (way != Turn::Regular).then_some(Inversion {

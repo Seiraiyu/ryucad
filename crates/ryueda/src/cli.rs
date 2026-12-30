@@ -512,6 +512,12 @@ enum Command {
         /// Answer the result (its description) and write nothing.
         #[arg(long)]
         dry_run: bool,
+        /// Offer the findings' fixes untested, for a faster answer on a
+        /// large sheet: it and each finding with fixes say fixes_checked:
+        /// false, and a fix may then be refused, change nothing or cost
+        /// more than it saves. What is written and the scores are the same.
+        #[arg(long, conflicts_with = "list")]
+        skip_fix_trials: bool,
         /// Draw the dry run's result into FILE (svg or png, by --format or
         /// its extension), as render draws.
         #[arg(long, value_name = "FILE", requires = "dry_run")]
@@ -2901,6 +2907,14 @@ enum BoardCmd {
         /// @FILE reads it from FILE, - from stdin.
         #[arg(long, value_name = "JSON", conflicts_with_all = ["ref", "at", "rotation", "side", "near", "edge", "within", "hold_side", "unconstrain", "group", "ungroup", "ref_at", "ref_at_board", "ref_rotation", "ref_hide", "ref_show", "ref_mirror"])]
         ops: Option<String>,
+        /// Where --near or --edge finds several places as near: the one
+        /// that leaves the fewer lint points (tied, the default), always
+        /// the first (nearest), or the fewest lint points of up to 8 no
+        /// more than 1 mm farther (lint). The answer's
+        /// legalised.preferred says when lint moved it, and from where.
+        #[arg(long, value_name = "HOW", default_value = "tied",
+              value_parser = ryueda::board::cmd::Prefer::parse)]
+        prefer: ryueda::board::cmd::Prefer,
         #[command(flatten)]
         expect: Expect,
     },
@@ -3136,11 +3150,18 @@ enum BoardCmd {
         /// `layers_allowed` rule still holds.
         #[arg(long = "search-layers", value_name = "L,…")]
         search_layers: Option<String>,
+        /// Where both ways round an obstacle are as short, or several
+        /// places for a near: via are as near: the one that leaves the
+        /// fewer lint points (tied, the default; the answer's preferred
+        /// says so), or no choice (nearest): the sides are refused as
+        /// route_ambiguous and the via takes the first place.
+        #[arg(long, value_name = "HOW", value_parser = ryueda::board::cmd::Prefer::parse)]
+        prefer: Option<ryueda::board::cmd::Prefer>,
         /// JSON: one ask {net, from, to | connection, layer?, steps?, width?, corners?,
-        /// radius?, posture?, mode?, id?, search?, candidates?, via_style?, search_layers?}; integers are nanometres, strings lengths.
+        /// radius?, posture?, mode?, id?, search?, candidates?, via_style?, search_layers?, prefer?}; integers are nanometres, strings lengths.
         /// A list of exactly one is taken too; a second is refused (`ryueda batch` runs several).
         /// @FILE reads it from FILE, - from stdin.
-        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id", "search", "candidates", "via_style", "search_layers"])]
+        #[arg(long, value_name = "JSON", conflicts_with_all = ["net", "from", "to", "connection", "layer", "through", "via", "to_layer", "width", "corners", "radius", "posture", "mode", "id", "search", "candidates", "via_style", "search_layers", "prefer"])]
         ops: Option<String>,
         #[command(flatten)]
         expect: Expect,
@@ -3445,9 +3466,13 @@ enum BoardCmd {
         #[arg(long = "code")]
         codes: Vec<String>,
         /// One rule: its words, weight and unit, and each parameter's
-        /// default and this board's value.
+        /// default and this board's value, with where each came from.
         #[arg(long, value_name = "CODE")]
         explain: Option<String>,
+        /// With --explain, an object of the board (R1, R1/2, net:GND,
+        /// track/<id>): every value offered for it, and which won.
+        #[arg(long = "ref", value_name = "REF", requires = "explain")]
+        reference: Option<String>,
         #[command(subcommand)]
         action: Option<BoardLintCmd>,
     },
@@ -5027,6 +5052,26 @@ fn with_step_order(mut cli: Cli, m: &clap::ArgMatches) -> Cli {
     cli
 }
 
+/// `board lint rule add|edit|remove` read as `lint rule`'s own (ryueda
+/// 16.I), so a rule is written one way.
+fn as_lint_rule(mut cli: Cli) -> Cli {
+    if let Command::Board(BoardCmd::Lint { action, .. }) = &mut cli.command {
+        match action.take() {
+            Some(BoardLintCmd::Rule(cmd)) => match cmd.into_lint() {
+                Ok(c) => {
+                    cli.command = Command::Lint {
+                        explain: None,
+                        action: Some(LintCmd::Rule(Box::new(c))),
+                    }
+                }
+                Err(c) => *action = Some(BoardLintCmd::Rule(c)),
+            },
+            other => *action = other,
+        }
+    }
+    cli
+}
+
 /// The command line read: clap's parse, the route's step order, and the
 /// board commands whose board may be left out before more than one
 /// positional (ryueda 15.D: `board measure [BOARD] A B`, `board document
@@ -5035,7 +5080,7 @@ fn parse_cli(args: &[String]) -> std::result::Result<Cli, clap::Error> {
     use clap::FromArgMatches;
     let mut cmd = command();
     let m = cmd.try_get_matches_from_mut(args)?;
-    let cli = with_step_order(Cli::from_arg_matches(&m)?, &m);
+    let cli = as_lint_rule(with_step_order(Cli::from_arg_matches(&m)?, &m));
     split_board_words(cli).map_err(|e| cmd.error(clap::error::ErrorKind::WrongNumberOfValues, e))
 }
 
@@ -5745,16 +5790,8 @@ enum StandardsCmd {
     },
 }
 
-/// `board lint configure --scope`, which comes with ryueda 16.I.
-fn no_lint_scope(_: &str) -> std::result::Result<String, String> {
-    Err(
-        "board lint preferences are the whole board's; a scope (a region's own \
-         preferences) comes with ryueda 16.I"
-            .to_owned(),
-    )
-}
-
 #[derive(Subcommand)]
+#[allow(clippy::large_enum_variant)]
 enum BoardLintCmd {
     /// Set the board's lint preferences (boards/<board>/lint.json): rules'
     /// weights, severities and thresholds, and the score's normaliser;
@@ -5778,12 +5815,114 @@ enum BoardLintCmd {
         /// The parts the score's points are spread over, at the least.
         #[arg(long, value_name = "N", group = "what")]
         normalise_per: Option<String>,
-        /// Refused until ryueda 16.I: a board has one set of preferences.
-        #[arg(long, value_parser = no_lint_scope, hide = true, group = "what")]
+        /// The scoped preference these settings are of (ryueda 16.I): one
+        /// rule's, where --scope holds. Highest --priority wins, setting
+        /// by setting, and any beats the board's own.
+        #[arg(long, group = "what", conflicts_with = "normalise_per")]
+        id: Option<String>,
+        /// Where it holds: a JSON query ('{"region": "power"}'), @FILE, or
+        /// - for stdin; a rule takes the terms its subject answers.
+        #[arg(long, value_name = "JSON", requires = "id")]
         scope: Option<String>,
+        /// One above the highest when left out of a new one.
+        #[arg(long, requires = "id", value_name = "N")]
+        priority: Option<i64>,
+        #[arg(long, requires = "id", value_name = "TEXT")]
+        label: Option<String>,
+        /// Take a scoped preference out, by its ID; repeat for more.
+        #[arg(long, value_name = "ID", group = "what")]
+        remove: Vec<String>,
+        /// A rule whose findings are DRC errors (lint_mandatory), which no
+        /// layer below turns off, weighs or loosens: with --project or --org.
+        #[arg(long, value_name = "CODE", group = "what")]
+        mandatory: Vec<String>,
+        /// Make a mandatory rule an ordinary one again.
+        #[arg(long, value_name = "CODE", group = "what")]
+        not_mandatory: Vec<String>,
+        /// Every board's of the project, in its lint.json.
+        #[arg(long, conflicts_with_all = ["org", "board"])]
+        project: bool,
+        /// Every board's of the organisation, in its style.json (the
+        /// library schematic.style_from names, or this one).
+        #[arg(long, conflicts_with = "board")]
+        org: bool,
         #[command(flatten)]
         expect: Expect,
     },
+    /// Rules of your own for boards (ryueda 16.I): written as `lint rule`
+    /// writes them, listed and tried on a board.
+    #[command(subcommand)]
+    Rule(Box<BoardRuleCmd>),
+}
+
+#[derive(Subcommand)]
+enum BoardRuleCmd {
+    /// Add a rule, as `lint rule add` does: --json '{…}'|@FILE|-, or its
+    /// fields as flags. With --dry-run, each board's score before and
+    /// after, and nothing written.
+    Add {
+        #[command(flatten)]
+        layer: RuleLayer,
+        /// Start from a comment (comment/ID) or a recorded review finding
+        /// (FINDING or REVIEW/FINDING): its words as what, what it is
+        /// pinned to or names as select; give --require.
+        #[arg(long, value_name = "FROM")]
+        from_comment: Option<String>,
+        #[command(flatten)]
+        body: RuleBody,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Set fields of a rule by its full ID, as `lint rule edit` does.
+    Edit {
+        full: String,
+        #[command(flatten)]
+        body: RuleBody,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// Remove a rule by its full ID, as `lint rule remove` does.
+    Remove {
+        full: String,
+        #[command(flatten)]
+        expect: Expect,
+    },
+    /// The board rules by layer (built-in, org, each library's, project,
+    /// me), with their state and findings on a board.
+    List {
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
+    },
+    /// One rule judged on a board, saving nothing: its findings and the
+    /// score it would give. By its full ID, or as JSON ('{…}', @FILE or
+    /// -), taken as a project rule.
+    Test {
+        rule: String,
+        /// The board's ID; the project's only board when left out.
+        board: Option<String>,
+    },
+}
+
+impl BoardRuleCmd {
+    /// Where a rule is written is `lint rule`'s to say: one way for both.
+    fn into_lint(self) -> std::result::Result<LintRuleCmd, Box<BoardRuleCmd>> {
+        Ok(match self {
+            BoardRuleCmd::Add {
+                layer,
+                from_comment,
+                body,
+                expect,
+            } => LintRuleCmd::Add {
+                layer,
+                from_comment,
+                body,
+                expect,
+            },
+            BoardRuleCmd::Edit { full, body, expect } => LintRuleCmd::Edit { full, body, expect },
+            BoardRuleCmd::Remove { full, expect } => LintRuleCmd::Remove { full, expect },
+            other => return Err(Box::new(other)),
+        })
+    }
 }
 
 #[derive(Subcommand)]
@@ -5934,9 +6073,10 @@ enum LintRuleCmd {
         #[command(flatten)]
         layer: RuleLayer,
         /// Start from a recorded review finding (FINDING or
-        /// REVIEW/FINDING): its message as what, an ID from it, what it
-        /// names as select; give --require.
-        #[arg(long, value_name = "FINDING")]
+        /// REVIEW/FINDING) or a comment (comment/ID): its words as what, an
+        /// ID from them, what it names or is pinned to as select; give
+        /// --require.
+        #[arg(long, value_name = "FROM")]
         from_comment: Option<String>,
         #[command(flatten)]
         body: RuleBody,
@@ -8453,6 +8593,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             instructions,
             moves,
             dry_run,
+            skip_fix_trials,
             render,
             format,
             scale,
@@ -8465,6 +8606,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             instructions: instructions.clone(),
             moves: moves.clone(),
             dry_run: *dry_run,
+            skip_fix_trials: *skip_fix_trials,
             expected_revision: expect.expect.clone(),
             render: match render {
                 None => None,
@@ -8850,6 +8992,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             ref_show,
             ref_mirror,
             ops,
+            prefer,
             expect,
         }) => Request::BoardPlace {
             board: board.clone().into(),
@@ -8880,6 +9023,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 .as_deref()
                 .map(|o| json_typed("--ops", "/ops", o))
                 .transpose()?,
+            prefer: *prefer,
             expected_revision: expect.expect.clone(),
         },
         Command::Board(BoardCmd::Render {
@@ -8959,7 +9103,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             rev: rev.rev.clone(),
         },
         Command::Board(BoardCmd::Route {
-            board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, search, candidates, via_style, search_layers, ops, expect, order,
+            board, net, from, to, connection, layer, through, via, to_layer, width, corners, radius, posture, mode, id, search, candidates, via_style, search_layers, prefer, ops, expect, order,
         }) => {
             use ryueda::board::asks;
             use ryueda::input::{Length, One};
@@ -8984,6 +9128,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                         id: id.clone(),
                         search: search.as_deref().map(|s| word_arg("--search", s)).transpose()?,
                         candidates: *candidates,
+                        prefer: *prefer,
                         via_style: via_style.clone(),
                         search_layers: search_layers
                             .as_deref()
@@ -9199,7 +9344,15 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                     severity,
                     param,
                     normalise_per,
-                    scope: _,
+                    id,
+                    scope,
+                    priority,
+                    label,
+                    remove,
+                    mandatory,
+                    not_mandatory,
+                    project,
+                    org,
                     expect,
                 }),
             ..
@@ -9217,21 +9370,56 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                 severity: map(severity),
                 params: map(param),
                 normalise_per: normalise_per.as_deref().map(value),
+                layer: match (project, org) {
+                    (true, _) => ryueda::board::asks::LintLayer::Project,
+                    (_, true) => ryueda::board::asks::LintLayer::Org,
+                    _ => ryueda::board::asks::LintLayer::Board,
+                },
+                id: id.clone(),
+                scope: scope
+                    .as_deref()
+                    .map(|q| json_typed("--scope", "/scope", q))
+                    .transpose()?,
+                priority: *priority,
+                label: label.clone(),
+                remove: remove.clone(),
+                mandatory: (mandatory.iter().map(|c| (c.clone(), json!(true))))
+                    .chain(not_mandatory.iter().map(|c| (c.clone(), json!(false))))
+                    .collect(),
                 expected_revision: expect.expect.clone(),
             }
         }
+        Command::Board(BoardCmd::Lint {
+            action: Some(BoardLintCmd::Rule(cmd)),
+            ..
+        }) => match &**cmd {
+            BoardRuleCmd::List { board } => Request::BoardLintRuleList {
+                board: board.clone().into(),
+            },
+            BoardRuleCmd::Test { rule, board } => Request::BoardLintRuleTest {
+                rule: if ryueda::rulelang::layers::is_full(rule) {
+                    json!(rule)
+                } else {
+                    json_arg("rule", rule)?
+                },
+                board: board.clone().into(),
+            },
+            _ => unreachable!("read as `lint rule` before"),
+        },
         Command::Board(BoardCmd::Lint {
             action: None,
             board,
             region,
             codes,
             explain,
+            reference,
         }) => Request::BoardLint {
             brief: false,
             board: board.clone().into(),
             region: region.clone(),
             codes: codes.clone(),
             explain: explain.clone(),
+            reference: reference.clone(),
         },
         Command::Board(BoardCmd::Drc {
             board,

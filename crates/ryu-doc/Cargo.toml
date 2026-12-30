@@ -6,6 +6,10 @@ edition.workspace = true
 repository.workspace = true
 license.workspace = true
 
+[features]
+# Helpers for the products' tests. Never in a build that ships.
+testing = []
+
 [dependencies]
 ryu-math = { path = "../ryu-math" }
 serde = { version = "1", features = ["derive"] }

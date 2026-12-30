@@ -1026,8 +1026,16 @@ impl<'a> Reader<'a> {
                         _ => return Err(invalid("an unknown offset way")),
                     };
                     let base = r.surface()?;
-                    let o = Offset::part_new(base, d, [[x[0], x[1]], [x[2], x[3]]], way)
-                        .map_err(bad)?;
+                    // unmetered: a decoder takes no meter.
+                    let free = crate::work::Meter::free();
+                    let o = Offset::part_new(
+                        base,
+                        d,
+                        [[x[0], x[1]], [x[2], x[3]]],
+                        way,
+                        crate::geom::offset::Watch::polling(&free),
+                    )
+                    .map_err(bad)?;
                     if !o.has_folds() {
                         return Err(invalid("an offset with no fold under tag 15"));
                     }

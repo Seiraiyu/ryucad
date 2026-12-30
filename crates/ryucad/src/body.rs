@@ -379,6 +379,13 @@ pub(crate) fn kernel_error(
                     "where the wall's faces meet stays uncertain",
                     vec![entity("a", a), entity("b", b)],
                 ),
+                B::AtConeTip { cone, other, .. } => (
+                    "boolean",
+                    "at_cone_tip",
+                    None,
+                    "the wall's faces cut a cone exactly through its tip, and what is left of it can't be meshed",
+                    vec![entity("a", cone), entity("b", other)],
+                ),
                 B::NonManifold { faces, .. } => (
                     "boolean",
                     "non_manifold",

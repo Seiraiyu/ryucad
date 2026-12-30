@@ -338,6 +338,7 @@ static EMPTY_STYLE: Style = Style {
     lint: crate::style::LintLayer {
         weights: BTreeMap::new(),
         severity: BTreeMap::new(),
+        board: crate::board::lint::Prefs::EMPTY,
     },
     drawing_standard: None,
 };

@@ -4,6 +4,7 @@
 
 use super::bound2::CurveBound;
 use super::bound2::SLACK;
+use super::nurbs::surface::next_id;
 use super::{
     Box3, Circle, Curve, Frame, NurbsCurve, Point3, Projection, Reparam, Rigid, SurfaceBound,
     SurfaceEval, UnitVector3, Vector3, polar_angle,
@@ -26,7 +27,7 @@ use std::sync::Arc;
 /// `(p - C(u)) · d`, so projecting onto the surface is projecting onto the
 /// curve as seen along `d`. That view is built once, at construction; it
 /// takes no part in equality.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct Extrusion {
     curve: Curve,
     dir: UnitVector3,
@@ -34,6 +35,22 @@ pub struct Extrusion {
     /// `|d · n|`: the sine of the angle between `d` and the curve's plane.
     lean: f64,
     flat: Flat,
+    /// Tells extrusions apart in an operation's table
+    /// ([`super::nurbs::memo`]); clones share it.
+    id: u64,
+}
+
+impl core::fmt::Debug for Extrusion {
+    // As derived before the id: the same text, which the goldens read.
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_struct("Extrusion")
+            .field("curve", &self.curve)
+            .field("dir", &self.dir)
+            .field("normal", &self.normal)
+            .field("lean", &self.lean)
+            .field("flat", &self.flat)
+            .finish()
+    }
 }
 
 /// The curve as seen along the direction, for projection.
@@ -211,7 +228,13 @@ impl Extrusion {
             normal,
             lean,
             flat,
+            id: next_id(),
         })
+    }
+
+    /// This extrusion's id, shared by its clones alone.
+    pub(crate) fn id(&self) -> u64 {
+        self.id
     }
 
     pub fn curve(&self) -> &Curve {
@@ -334,6 +357,7 @@ impl Extrusion {
             normal,
             lean: dir.dot(normal).abs(),
             flat,
+            id: next_id(),
         }
     }
 }

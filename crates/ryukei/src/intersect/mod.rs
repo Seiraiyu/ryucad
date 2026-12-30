@@ -73,7 +73,7 @@ pub(crate) use seam::{reseamed, reseamed_clear};
 pub(crate) use solid::face_tolerance;
 pub(crate) use solid::point_in_faces;
 pub use solid::{Inclusion, point_in_body};
-pub(crate) use solid::{deep_in_body, point_in_body_in};
+pub(crate) use solid::{far_in_body, point_in_body_in};
 pub(crate) use ss::carried_by;
 pub(crate) use ss::extended_curve;
 pub use ss::{Branch, SurfaceHit, pipe_surface, surface_surface};

@@ -410,13 +410,76 @@ fn apart_within_capped(
 /// their four parameters. Fails with `Uncertain` where a crossing, a
 /// tangency or a pairing can't be certified (a tangency along a curve
 /// among them).
+///
+/// A trace that failed is not run again in the same operation (#2073: a
+/// fold's pairs were traced up to four times each, to the same end).
+/// What one depends on, and why the key is enough:
+/// - the two surfaces, in order: by their ids, which only clones share. A
+///   surface with none (an analytic one, a revolution, a sweep) isn't
+///   remembered;
+/// - the region: by its bounds' bits;
+/// - its own cap: the same for every trace;
+/// - the budget, the cancel and the outer caps: one that any of them
+///   stopped isn't remembered, and one that any would stop now runs;
+/// - the operation's enclosures: the same bits held or not;
+/// - constants of this module.
+///
+/// The repeat charges what the first spent, so units, budgets and the
+/// scopes' census don't tell them apart.
 pub(crate) fn trace(
     a: &Surface,
     b: &Surface,
     region: &Box3,
     m: &Meter,
 ) -> Result<Topology, Failure> {
-    m.capped(Scope::Trace, || {
+    trace_within(a, b, region, Scope::Trace.limit(), m)
+}
+
+/// [`trace`] under a cap of `limit` units, for the tests: every other
+/// caller's is the scope's own, so the table's key leaves it out.
+fn trace_within(
+    a: &Surface,
+    b: &Surface,
+    region: &Box3,
+    limit: u64,
+    m: &Meter,
+) -> Result<Topology, Failure> {
+    let key = a.id().zip(b.id()).map(|(a, b)| {
+        let (lo, hi) = (region.min(), region.max());
+        let bounds = [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z].map(f64::to_bits);
+        ([a, b], bounds)
+    });
+    if let Some(units) = key.and_then(|k| m.enclosures().failed(&k))
+        && m.has_room(units)
+    {
+        // Past the trace's own cap this answers `Capped`, as the first
+        // run's last charge did.
+        let _ = m.capped_with(Scope::Trace, limit, || m.charge(units));
+        return Err(Failure::Uncertain);
+    }
+    let before = m.spent();
+    let r = trace_afresh(a, b, region, limit, m);
+    // With room left nothing but its own cap can have stopped it: charges
+    // only add up, so no outer limit was passed on the way either.
+    if let (Some(k), Err(Failure::Uncertain)) = (key, &r)
+        && m.has_room(0)
+    {
+        m.enclosures().note_failed(k, m.spent() - before);
+    }
+    r
+}
+
+/// [`trace_within`], run.
+fn trace_afresh(
+    a: &Surface,
+    b: &Surface,
+    region: &Box3,
+    limit: u64,
+    m: &Meter,
+) -> Result<Topology, Failure> {
+    #[cfg(test)]
+    TRACED.with(|n| n.set(n.get() + 1));
+    m.capped_with(Scope::Trace, limit, || {
         for (attempt, split) in SPLITS.into_iter().enumerate() {
             let mut tracer = Tracer::new([a, b], region, split, m);
             tracer.shift = CELL_SHIFTS[attempt];
@@ -2268,6 +2331,12 @@ fn krawczyk4(at: [Iv; 4], jac: [[Iv; 4]; 4], cell: [[f64; 2]; 4]) -> Option<bool
     } else {
         None
     }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many traces ran on this thread.
+    static TRACED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
 #[cfg(test)]

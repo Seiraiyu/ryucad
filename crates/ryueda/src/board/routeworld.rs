@@ -894,6 +894,7 @@ mod tests {
             via_diameter: 600_000,
             grid: super::super::routecmd::ROUTING_GRID_NM,
             via_search: super::super::routecmd::VIA_SEARCH_NM,
+            sides: Vec::new(),
             detour_factor: super::super::routecmd::DETOUR_FACTOR,
             mode: ryu_route::route::Mode::Walkaround,
             caps: ryu_route::shove::Caps::DEFAULT,

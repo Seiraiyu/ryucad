@@ -71,7 +71,7 @@ pub(crate) fn target(s: &BoardShapes, board: &str, r: &str) -> Option<(String, S
 
 /// How far a box lies inside the outline's box from `side`, measured
 /// perpendicular to it.
-fn from_side(outline: Rect, b: Rect, side: EdgeSide) -> i64 {
+pub(crate) fn from_side(outline: Rect, b: Rect, side: EdgeSide) -> i64 {
     match side {
         EdgeSide::Left => b.min.x - outline.min.x,
         EdgeSide::Right => outline.max.x - b.max.x,
@@ -565,7 +565,7 @@ pub fn legalise(
     preset: &Preset,
     ask: &Ask,
 ) -> Result<Value> {
-    let (sites, searched) = legal_sites(board, s, rules, preset, ask, 1)?;
+    let (sites, searched) = legal_sites(board, s, rules, preset, ask, Take::First(1))?;
     let (p, tried, moved) = &sites[0];
     let mut v = json!({"at": [p.x, p.y], "searched_nm": searched, "tried": tried});
     if let Some(site) = moved {
@@ -583,7 +583,37 @@ pub fn designator_json(site: &super::refsite::Site) -> Value {
 /// reach it, and the site its designator moved to, if it moved.
 pub type LegalSite = (Point, usize, Option<super::refsite::Site>);
 
-/// Up to `count` places the legaliser takes (ryueda 17.B's site finder),
+/// How many of the legaliser's places are asked for.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Take {
+    /// The first so many.
+    First(usize),
+    /// At most so many, none farther from the target than the first by
+    /// more than this (ryueda 16.I): 0 takes those as near as it.
+    Near(usize, i64),
+}
+
+impl Take {
+    fn count(self) -> usize {
+        match self {
+            Take::First(n) | Take::Near(n, _) => n,
+        }
+    }
+
+    /// Whether a place at `d2` (squared) from the target is still asked
+    /// for, the first being at `first`.
+    fn wants(self, first: i128, d2: i128) -> bool {
+        let Take::Near(_, by) = self else {
+            return true;
+        };
+        // d <= first + by, squared twice: exact.
+        let by = i128::from(by);
+        let over = d2 - first - by * by;
+        over <= 0 || over * over <= 4 * first * by * by
+    }
+}
+
+/// The places `take` asks for (ryueda 17.B's site finder),
 /// in its order, each with how many candidates were tried to reach it
 /// and the site its designator moved to, if it moved; and how far it
 /// searched; `placement_no_room` when there is none. A place is taken
@@ -595,8 +625,9 @@ pub fn legal_sites(
     rules: &Rules,
     preset: &Preset,
     ask: &Ask,
-    count: usize,
+    take: Take,
 ) -> Result<(Vec<LegalSite>, i64)> {
+    let count = take.count();
     let o = ask.occ;
     let f = o.footprint.ok_or_else(|| {
         Error::new(
@@ -719,10 +750,11 @@ pub fn legal_sites(
             cands.push(Point::new(tx + i * g, ty + j * g));
         }
     }
-    cands.sort_by_key(|p| {
+    let from = |p: &Point| {
         let (dx, dy) = (i128::from(p.x - t.x), i128::from(p.y - t.y));
-        (dx * dx + dy * dy, p.x, p.y)
-    });
+        dx * dx + dy * dy
+    };
+    cands.sort_by_key(|p| (from(p), p.x, p.y));
     let others = others(board, s, &o.reference, &opts);
     let mut first_block: Option<String> = None;
     let mut found: Vec<LegalSite> = Vec::new();
@@ -740,6 +772,9 @@ pub fn legal_sites(
         .collect();
     let mut silk_block: Option<String> = None;
     for (tried, p) in cands.iter().enumerate() {
+        if (found.first()).is_some_and(|(f, ..)| !take.wants(from(f), from(p))) {
+            break;
+        }
         // Strict, its openings clear of other parts' silk first (#1813):
         // the part drawn once at the origin, its openings moved here, so
         // the spots under another's designator aren't drawn at all.
@@ -844,6 +879,7 @@ mod tests {
                 refdes: Some("R9".into()),
                 value: None,
                 footprint_ref: Some("lib/x/footprint/r".into()),
+                libraries: Vec::new(),
                 footprint_error: None,
                 nets: [
                     ("1".to_owned(), "a".to_owned()),
@@ -922,6 +958,42 @@ mod tests {
         assert_eq!(legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap(), v);
     }
 
+    /// ryueda 16.I: `Near(n, by)` stops at the first place past the first
+    /// one's distance and `by`, to the nanometre.
+    #[test]
+    fn places_as_near_are_those_within_the_reach() {
+        let take = Take::Near(8, 0);
+        let (three, four) = (3 * MM as i128, 4 * MM as i128);
+        let five = 25 * MM as i128 * MM as i128;
+        assert!(take.wants(three * three + four * four, five));
+        assert!(!take.wants(five, five + 1));
+        let take = Take::Near(8, MM);
+        let six = 6 * MM as i128;
+        assert!(take.wants(five, six * six) && !take.wants(five, six * six + 1));
+        assert!(Take::First(8).wants(0, i128::MAX));
+        // Places round a pad that is on the grid: two or more are as near.
+        let fp = crate::footprint::tests::r0402();
+        let o = r(&fp);
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("u1", "7", (10 * MM, 5 * MM), (MM, MM), Some("a"))
+            .courtyard("u1", (10 * MM, 5 * MM), (2 * MM, 2 * MM), false);
+        let (c, fields) = (near_u1(), PartFields::default());
+        let ask = top_ask(&o, &c, &fields);
+        let get = |take| {
+            legal_sites("b", &s, &rules(), &JLC_2L, &ask, take)
+                .unwrap()
+                .0
+        };
+        let d2 = |p: &Point| (p.x - 10 * MM).pow(2) + (p.y - 5 * MM).pow(2);
+        let (tied, all) = (get(Take::Near(8, 0)), get(Take::First(40)));
+        assert!(tied.len() >= 2, "{tied:?}");
+        assert!(tied.iter().all(|x| d2(&x.0) == d2(&tied[0].0)));
+        assert_eq!(tied, all[..tied.len()]);
+        assert!(d2(&all[tied.len()].0) > d2(&tied[0].0) || tied.len() == 8);
+        let near = get(Take::Near(8, MM));
+        assert!(near.len() > tied.len(), "{near:?}");
+    }
+
     #[test]
     fn legal_sites_are_the_legalisers_places_in_its_order() {
         let fp = crate::footprint::tests::r0402();
@@ -942,7 +1014,7 @@ mod tests {
             fields: &NO_FIELDS,
             strict: true,
         };
-        let (sites, _) = legal_sites("b", &s, &rules(), &JLC_2L, &ask, 3).unwrap();
+        let (sites, _) = legal_sites("b", &s, &rules(), &JLC_2L, &ask, Take::First(3)).unwrap();
         assert_eq!(sites.len(), 3);
         let first = legalise("b", &s, &rules(), &JLC_2L, &ask).unwrap();
         assert_eq!(first["at"], json!([sites[0].0.x, sites[0].0.y]));
@@ -1535,11 +1607,29 @@ mod tests {
             fields: &NO_FIELDS,
             strict: true,
         };
-        let e = legal_sites("b", &s, &rules, &JLC_2L, &ask(PlacementSide::Bottom), 1).unwrap_err();
+        let e = legal_sites(
+            "b",
+            &s,
+            &rules,
+            &JLC_2L,
+            &ask(PlacementSide::Bottom),
+            Take::First(1),
+        )
+        .unwrap_err();
         assert_eq!(e.code, Code::InvalidParam);
         assert_eq!(e.details["param"], "side");
         assert_eq!(e.details["rule"], "rule:top-only");
-        assert!(legal_sites("b", &s, &rules, &JLC_2L, &ask(PlacementSide::Top), 1).is_ok());
+        assert!(
+            legal_sites(
+                "b",
+                &s,
+                &rules,
+                &JLC_2L,
+                &ask(PlacementSide::Top),
+                Take::First(1)
+            )
+            .is_ok()
+        );
     }
 
     #[test]
