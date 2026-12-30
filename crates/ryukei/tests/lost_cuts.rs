@@ -177,6 +177,202 @@ fn uncertain(got: Result<Body, ryukei::Error>, what: &str) {
     );
 }
 
+/// The place of a box whose edge starts `off` metres outside a surface at
+/// `p`, whose normal is `n`, and runs along the tangent `t`: its two sides
+/// there are `phi` and a right angle less `phi` from the tangent plane.
+fn grazing([w, l, h]: [f64; 3], p: Point3, n: Vector3, t: Vector3, phi: f64, off: f64) -> Rigid {
+    let u = n.cross(t);
+    let x = n * math::cos(phi) + u * math::sin(phi);
+    let z = n * math::sin(phi) - u * math::cos(phi);
+    let corner = p + n * off - x * w - z * h;
+    // The box's own y runs along the edge, one way or the other.
+    let back = z.cross(x).dot(t) < 0.0;
+    let corner = if back { corner + t * l } else { corner };
+    Rigid::from_frame(&Frame::new(corner, z, x).unwrap())
+}
+
+/// A box's edge about 10 nm outside a sphere, cylinder or torus (#2504).
+/// The corner where it touches cuts the surface too far from the curves
+/// that pass it, or a piece of curve tens of nanometres long was left out:
+/// a cut ended inside a face, and an intersection gave the whole box, a
+/// unite the bare solid or nothing, a subtraction the solid or nothing.
+#[test]
+fn an_edge_just_outside_a_round_surface_is_no_lost_cut() {
+    let r = 0.05;
+    let ball = primitive::sphere(OpKey(1), r, &Rigid::IDENTITY).unwrap().0;
+    let in_ball = move |p: Point3| r - (p - Point3::ORIGIN).length();
+    // The first report's box, its corner on the sphere.
+    let size = [
+        0.0008828718524182529,
+        0.011058141616068901,
+        0.006331813019263405,
+    ];
+    let mut refused = Vec::new();
+    for nm in [8.0, 10.0, 11.0, 15.0] {
+        let place = at(0.011617128147581748, 0.0, -0.04841229182759271 - nm * 1e-9);
+        refused.extend(held(
+            &format!("sphere {nm} nm"),
+            &ball,
+            &in_ball,
+            size,
+            &place,
+        ));
+    }
+    let h = 0.2;
+    let rod = primitive::cylinder(OpKey(1), r, h, &at(0.0, 0.0, -h / 2.0))
+        .unwrap()
+        .0;
+    let in_rod = move |p: Point3| (r - math::hypot(p.x, p.y)).min(h / 2.0 - p.z.abs());
+    let ring = primitive::torus(OpKey(1), r, 0.015, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let in_ring = move |p: Point3| 0.015 - math::hypot(math::hypot(p.x, p.y) - r, p.z);
+    let (c, s) = (math::cos(0.3), math::sin(0.3));
+    let (out, round) = (Vector3::new(c, s, 0.0), Vector3::new(-s, c, 0.0));
+    let up = Vector3::new(0.0, 0.0, 1.0);
+    let slim = [0.0009, 0.011, 0.0065];
+    for nm in [7.0, 13.0, 20.0] {
+        let place = grazing(slim, Point3::ORIGIN + out * r, out, round, 0.3, nm * 1e-9);
+        refused.extend(held(
+            &format!("cylinder {nm} nm"),
+            &rod,
+            &in_rod,
+            slim,
+            &place,
+        ));
+        // The torus's outer side, and up its tube.
+        let n = out * math::cos(0.4) + up * math::sin(0.4);
+        let p = Point3::ORIGIN + out * r + n * 0.015;
+        let place = grazing(slim, p, n, n.cross(round), 0.3, nm * 1e-9);
+        refused.extend(held(
+            &format!("torus {nm} nm"),
+            &ring,
+            &in_ring,
+            slim,
+            &place,
+        ));
+    }
+    // Round the torus's hole, where the box takes a sliver 50 micrometres
+    // long and nothing else cuts the torus.
+    let n = out * math::cos(2.6) + up * math::sin(2.6);
+    let p = Point3::ORIGIN + out * r + n * 0.015;
+    let place = grazing(slim, p, n, round, 0.9, 30e-9);
+    refused.extend(held("torus's hole", &ring, &in_ring, slim, &place));
+    // 0.13 has no second look, which builds most of these on main: here
+    // every one is refused.
+    assert_eq!(refused.len(), 33, "{refused:#?}");
+}
+
+/// Boxes that took the whole sphere with them (#2504): the subtraction was
+/// the box's six faces alone and the union nothing, both as successes. The
+/// first has a corner 35 nm outside a sphere of 36 mm, the second an edge
+/// along it 0.7 micrometres outside, the third a corner 19 nm outside; the
+/// fourth is a post square to the sphere, its lid's corners half a
+/// micrometre out. The last stands 0.6 mm out of its sphere: a union
+/// dropped it and an intersection gave it back whole.
+#[test]
+fn a_box_near_a_spheres_surface_does_not_lose_the_sphere() {
+    // Radius, size, corner, and the box's x and z.
+    let all = [
+        (
+            0.03584746616503467,
+            [
+                0.002895433158304283,
+                0.0032331036508861373,
+                0.0016910196653428706,
+            ],
+            [
+                -0.021823376556176874,
+                0.011841557357686208,
+                0.02215688856096608,
+            ],
+            [-0.5739145031527818, 0.8168800619000149, 0.05769841887888535],
+            [-0.5945731504613199, -0.4641041959572131, 0.6565744923810317],
+            3,
+        ),
+        (
+            0.033673980995950474,
+            [
+                6.752791803012263e-5,
+                6.964488755109986e-5,
+                4.7254578576428594e-5,
+            ],
+            [
+                0.020169899441691688,
+                2.3668693929355036e-5,
+                0.026915965520360505,
+            ],
+            [0.7427813527082074, -0.3713906763541037, -0.5570860145311556],
+            [0.3496659273183276, -0.49438582299967715, 0.7958117850908882],
+            3,
+        ),
+        (
+            0.04520625046144918,
+            [
+                0.000992972471508986,
+                0.0008901371077347838,
+                0.0013945449924838182,
+            ],
+            [
+                0.023303606747932755,
+                0.019046849815710396,
+                -0.03169888488017535,
+            ],
+            [0.518845338308474, 0.851744989972979, -0.07300675976575999],
+            [
+                0.45397297922602153,
+                -0.3468875182572918,
+                -0.8207177248055186,
+            ],
+            3,
+        ),
+        (
+            0.025637532222718223,
+            [
+                0.0002943000771578012,
+                0.0002105473700274415,
+                0.00031250367143437256,
+            ],
+            [
+                0.002043208806741406,
+                0.008232923991600265,
+                -0.023881953998748408,
+            ],
+            [0.08401344973627856, 0.3309990732569887, -0.9398836916163746],
+            [0.8733259638485523, 0.4297383563414172, 0.22940511318838125],
+            3,
+        ),
+        (
+            0.03571067119428464,
+            [
+                0.003101309577540291,
+                0.0030858244308761967,
+                0.0031287520872868937,
+            ],
+            [
+                0.005199601727731629,
+                -0.027096806210074428,
+                0.016440572216677607,
+            ],
+            [
+                -0.6146731254652787,
+                -0.7833305712626994,
+                -0.09257518542243716,
+            ],
+            [0.7007442435306661, -0.5961755810620653, 0.3918318283446911],
+            3,
+        ),
+    ];
+    for (r, size, [x, y, z], a, c, refusals) in all {
+        let ball = primitive::sphere(OpKey(1), r, &Rigid::IDENTITY).unwrap().0;
+        let inside = move |p: Point3| r - (p - Point3::ORIGIN).length();
+        let v = |[x, y, z]: [f64; 3]| Vector3::new(x, y, z);
+        let place = Rigid::from_frame(&Frame::new(Point3::new(x, y, z), v(c), v(a)).unwrap());
+        let refused = held(&format!("sphere {r}"), &ball, &inside, size, &place);
+        assert_eq!(refused.len(), refusals, "{refused:#?}");
+    }
+}
+
 /// A lid tens of nanometres under the height its side's plane touches the
 /// cone at (#2352): the body the steps after the cut would make has two
 /// flat faces crossing, or a flat face whose outline crosses itself, which
