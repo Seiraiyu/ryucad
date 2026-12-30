@@ -990,16 +990,10 @@ fn a_trackpad_pans_orbits_and_pinches() {
     );
 }
 
-#[test]
-fn the_first_view_frames_the_whole_model() {
-    let _one = one_at_a_time();
-    if !gpu() {
-        return;
-    }
+/// A part of 41 bodies, a small one first and the rest well away from it.
+fn spread() -> Project {
     let p = Project::new();
     p.ok(&["part", "create", "p"]);
-    // A tiny first body, then many well away from it: their meshes arrive
-    // over many frames.
     p.ok(&[
         "feature",
         "add",
@@ -1017,6 +1011,247 @@ fn the_first_view_frames_the_whole_model() {
             "--param", "z=10", "--origin", &origin,
         ]);
     }
+    p
+}
+
+/// `p`'s window with all its meshes in, framing them again from a camera
+/// elsewhere, a body a frame, and part of the way there.
+fn mid_landing(p: &Project) -> Harness<'static, App> {
+    let mut h = window(p);
+    frames(&mut h, |a| {
+        let o = a.opened();
+        o.ws.idle() && o.ws.model.meshes.len() == 41 && !o.view.landing()
+    });
+    // Past the last mesh's frame, and the camera's last share.
+    frames(&mut h, |a| !a.opened().ws.camera_due());
+    let o = h.state_mut().opened_mut();
+    o.view.landing_work = 1;
+    o.view.nav.camera = ryucad::view::pan(&o.view.nav.camera, 3.0, 1.0);
+    o.ws.view.refocused = true;
+    for _ in 0..5 {
+        h.step();
+    }
+    assert!(h.state().opened().view.landing(), "framed too soon");
+    h
+}
+
+/// The camera that frames every point of the model from `c`'s side.
+fn whole_fit(h: &Harness<'static, App>, c: &ryucad::view::Camera) -> ryucad::view::Camera {
+    let o = h.state().opened();
+    let points = ryucad_app::core::pick::Picker::new(&o.ws.model).points(None);
+    let aspect = f64::from(o.view.rect.width() / o.view.rect.height());
+    ryucad::view::refit_points(c, &points, aspect)
+}
+
+fn same_camera(a: &ryucad::view::Camera, b: &ryucad::view::Camera) -> bool {
+    let near = |x: [f64; 3], y: [f64; 3]| (0..3).all(|k| (x[k] - y[k]).abs() < 1e-9);
+    near(a.eye, b.eye) && near(a.target, b.target) && a.projection == b.projection
+}
+
+/// #2465: a model framed over many frames ends at the view one fit gives,
+/// in one move, and the session hears only of that view.
+#[test]
+fn a_first_framing_over_many_frames_moves_once_and_is_shared_once_whole() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = spread();
+    let mut h = mid_landing(&p);
+    let heard = || p.ok(&["camera"])["camera"].clone();
+    let before = heard();
+    let camera = |h: &Harness<'static, App>| h.state().opened().view.nav.camera.clone();
+    let (mut at, mut moves, mut steps) = (camera(&h), 0, 0);
+    while h.state().opened().view.landing() {
+        h.step();
+        let now = camera(&h);
+        if now != at {
+            (at, moves) = (now, moves + 1);
+        }
+        steps += 1;
+        if steps == 10 {
+            assert!(h.state().opened().view.landing());
+            assert_eq!(heard(), before, "a camera part of the way was shared");
+        }
+        assert!(steps < 200, "it never ended");
+    }
+    assert!(steps > 10, "{steps} frames");
+    assert_eq!(moves, 1, "it moved part of the way");
+    let c = h.state().opened().view.nav.camera.clone();
+    assert!(same_camera(&c, &whole_fit(&h, &c)), "{c:?}");
+    let t = Instant::now();
+    loop {
+        h.step();
+        let now = heard();
+        if now != before {
+            let now: ryucad::view::Camera = serde_json::from_value(now).unwrap();
+            assert!(same_camera(&now, &c), "{now:?} {c:?}");
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(20), "never shared");
+        std::thread::sleep(Duration::from_millis(50));
+    }
+}
+
+/// #2465: the outermost body hidden or deleted part of the way through a
+/// first framing, another moved past it or back, or the model then seen
+/// from another side in a parallel projection: it ends at the view of what
+/// is there, bodies looked at and left out before included.
+#[test]
+fn a_first_framing_begins_again_when_the_outermost_body_goes() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = spread();
+    let edit = |id, to| ["feature", "edit", "p", id, "--origin", to];
+    for (how, args) in [
+        ("hidden", &["hide", "p/b39"][..]),
+        // One left out before, now the outermost, and then back inside.
+        ("moved out", &edit("b20", "900,300,0")[..]),
+        ("moved in", &edit("b20", "300,0,0")[..]),
+        ("from another side", &edit("b38", "480,-200,50")[..]),
+        ("deleted", &["feature", "delete", "p", "b38"][..]),
+    ] {
+        let mut h = mid_landing(&p);
+        // Into the second pass, past what the first settled.
+        for _ in 0..45 {
+            h.step();
+        }
+        assert!(h.state().opened().view.landing(), "{how}: framed too soon");
+        if how == "from another side" {
+            let o = h.state_mut().opened_mut();
+            let flat = ryucad::view::Projection::Orthographic { height: 1.0 };
+            let side = ryucad::view::StandardView::Top;
+            o.view.nav.camera = ryucad::view::frame([0.0; 3], [0.1; 3], side, flat);
+        }
+        let before = h.state().opened().ws.model.generation;
+        p.ok(args);
+        frames(&mut h, |a| {
+            let o = a.opened();
+            o.ws.model.generation != before && o.ws.idle() && !o.view.landing()
+        });
+        let c = h.state().opened().view.nav.camera.clone();
+        assert!(same_camera(&c, &whole_fit(&h, &c)), "{how}: {c:?}");
+    }
+}
+
+/// #2465: a load of 1,000 bodies whose framing never keeps up with what
+/// arrives ends, however it went, at the view of every point of them all.
+#[test]
+fn a_load_ends_at_the_view_of_everything_however_it_arrives() {
+    use ryucad::bench::scale::{Spec, write};
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::named("framed-load");
+    let spec = Spec {
+        races: false,
+        ..Spec::parts(100)
+    };
+    let stage = tempfile::tempdir().unwrap();
+    write(stage.path(), &spec, &[]);
+    common::copy_project(stage.path(), &p.root);
+    for work in [20, 16_384] {
+        let mut h = window(&p);
+        h.state_mut().opened_mut().view.landing_work = work;
+        let from = h.state().opened().view.nav.camera.clone();
+        let t = Instant::now();
+        loop {
+            h.step();
+            let o = h.state().opened();
+            let root = o.ws.part("root").map_or(0, |r| r.solids.len());
+            if root >= 1000 && o.ws.model.meshes.len() >= root && o.ws.idle() && !o.view.landing() {
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(120), "timed out");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let c = h.state().opened().view.nav.camera.clone();
+        assert!(c != from, "never framed");
+        assert!(same_camera(&c, &whole_fit(&h, &c)), "{work} a frame: {c:?}");
+    }
+}
+
+/// #2496: a camera someone else set part of the way there (one followed,
+/// and let go) is where the framing begins again.
+#[test]
+fn a_first_framing_goes_on_from_a_camera_let_go() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = spread();
+    let mut h = mid_landing(&p);
+    let nav = &mut h.state_mut().opened_mut().view.nav;
+    let let_go = ryucad::view::orbit(&nav.camera, nav.camera.target, 0.7, 0.3);
+    nav.camera = let_go.clone();
+    let want = whole_fit(&h, &let_go);
+    frames(&mut h, |a| !a.opened().view.landing());
+    let c = h.state().opened().view.nav.camera.clone();
+    assert!(same_camera(&c, &want), "{c:?} {want:?}");
+}
+
+/// #2465: a hand on the camera ends the first framing, and what keeps or
+/// turns the camera takes the whole framing, not part of it.
+#[test]
+fn a_first_framing_gives_way_to_a_hand_and_is_whole_for_what_keeps_it() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = spread();
+    let mut h = mid_landing(&p);
+    let start = h.state().opened().view.rect.center();
+    let button = |pos, pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(start));
+    h.event(button(start, true));
+    for i in 1..6 {
+        h.event(egui::Event::PointerMoved(
+            start + egui::vec2(25.0 * i as f32, 0.0),
+        ));
+        h.step();
+    }
+    assert!(!h.state().opened().view.landing(), "still framing");
+    let d = h.state().opened().view.nav.camera.distance();
+    // Held still, then let go: nothing else moves it.
+    let held = h.state().opened().view.nav.camera.clone();
+    for _ in 0..5 {
+        h.step();
+        assert!(same_camera(&h.state().opened().view.nav.camera, &held));
+    }
+    h.event(button(start + egui::vec2(125.0, 0.0), false));
+    for _ in 0..10 {
+        h.step();
+    }
+    let after = h.state().opened().view.nav.camera.distance();
+    assert!((after - d).abs() < 1e-9 * d, "{after} was {d}");
+    drop(h);
+
+    // The Markup bar, opened part of the way there.
+    let mut h = mid_landing(&p);
+    let ctx = h.ctx.clone();
+    ryucad_app::ui::commands::run(h.state_mut().opened_mut(), &ctx, "annotation.markup", None);
+    let m = h.state().opened().ws.annotations.markup.as_ref();
+    let kept = m.expect("the bar is open").camera.clone();
+    assert!(same_camera(&kept, &whole_fit(&h, &kept)), "{kept:?}");
+}
+
+#[test]
+fn the_first_view_frames_the_whole_model() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    // A tiny first body, then many well away from it: their meshes arrive
+    // over many frames.
+    let p = spread();
     let mut h = window(&p);
     frames(&mut h, |a| match &a.screen {
         ryucad_app::ui::app::Screen::Opened(o) => o.ws.idle() && o.ws.model.meshes.len() == 41,

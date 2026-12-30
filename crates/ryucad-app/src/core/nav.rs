@@ -622,6 +622,16 @@ impl Nav {
         self.camera = view::refit_points(&self.camera, points, aspect);
     }
 
+    /// `from`'s direction, framing `points` (not empty), at once: what
+    /// `from` framed doesn't matter, so fits of a growing model from one
+    /// camera end where a single fit does.
+    pub fn fit_from(&mut self, from: &Camera, points: &[[f64; 3]], aspect: f64) {
+        if self.locked {
+            return;
+        }
+        self.camera = view::refit_points(from, points, aspect);
+    }
+
     /// The same, turning there from `now`: the direction a turn under
     /// way is going to, kept.
     pub fn fit_to(&mut self, points: &[[f64; 3]], aspect: f64, now: f64) {
