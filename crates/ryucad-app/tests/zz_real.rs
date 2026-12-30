@@ -45,8 +45,18 @@ fn memory(pid: u32) -> (f64, f64) {
     (of("VmRSS:"), of("VmHWM:"))
 }
 
-/// The peak is counted from here.
+/// Seconds of processor the daemon has used.
+fn cpu(pid: u32) -> f64 {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let f: Vec<&str> = s.rsplit_once(')').unwrap().1.split_whitespace().collect();
+    (f[11].parse::<f64>().unwrap() + f[12].parse::<f64>().unwrap()) / 100.0
+}
+
+static CPU: Mutex<f64> = Mutex::new(0.0);
+
+/// The peak, and the processor's time, are counted from here.
 fn mark(pid: u32) -> f64 {
+    *CPU.lock().unwrap() = cpu(pid);
     std::fs::write(format!("/proc/{pid}/clear_refs"), "5").unwrap();
     memory(pid).0
 }
@@ -55,8 +65,8 @@ fn say(mode: &str, mut came: Vec<f64>, requests: u64, from: f64, daemon: u32) {
     came.sort_by(f64::total_cmp);
     let at = |q: f64| came[((came.len() - 1) as f64 * q) as usize];
     println!(
-        "RESULT {mode} n {} t50 {:.2} t90 {:.2} last {:.2} requests {requests} rss_before {from:.0} peak {:.0}",
-        came.len(), at(0.5), at(0.9), at(1.0), memory(daemon).1
+        "RESULT {mode} n {} t50 {:.2} t90 {:.2} last {:.2} requests {requests} rss_before {from:.0} peak {:.0} busy {:.1}",
+        came.len(), at(0.5), at(0.9), at(1.0), memory(daemon).1, (cpu(daemon) - *CPU.lock().unwrap()) / at(1.0)
     );
 }
 

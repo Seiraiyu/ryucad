@@ -41,7 +41,7 @@ permissions:
 jobs:
   bars:
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 80
+    timeout-minutes: 34
     defaults:
       run:
         shell: bash
@@ -51,6 +51,7 @@ jobs:
       ZZ_DIR: ${{ github.workspace }}/target/zz
       ZZ_MADE: ${{ github.workspace }}/target/zz-made.txt
     steps:
+      - run: echo "DEADLINE=$(( $(date +%s) + 60 * 28 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
