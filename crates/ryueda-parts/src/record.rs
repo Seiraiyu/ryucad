@@ -143,14 +143,13 @@ impl Record {
         }
     }
 
-    /// The key as commands take it and the guides spell it: `lcsc:C1525`
-    /// for a part of JLC's catalogue, whose keys are LCSC's numbers
-    /// (`jlc:` reads too), else `<source>:<key>` (#1902).
+    /// The key as commands take it and the guides spell it: a catalogue's
+    /// by its first supplier, whose numbers its keys are (`lcsc:C1525`;
+    /// the catalogue's own name reads too), else `<source>:<key>` (#1902).
     pub fn key_text(&self) -> String {
-        let source = match self.source.as_str() {
-            crate::jlc::NAME => "lcsc",
-            s => s,
-        };
+        let source = crate::catalogue::connector(&self.source)
+            .and_then(|c| c.suppliers.first().copied())
+            .unwrap_or(&self.source);
         format!("{source}:{}", self.key)
     }
 
