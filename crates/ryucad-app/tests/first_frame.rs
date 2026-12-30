@@ -130,7 +130,17 @@ fn open(root: &Path) -> (Workspace, f64, f64, usize) {
                 })
         })
     };
-    assert!(ws.wait_until(WAIT, |ws| ws.idle() && all(ws)));
+    // Scratch: as the window runs, `tick` each 50 ms, so stalls are judged.
+    let begun = Instant::now();
+    while !(ws.idle() && all(&ws)) {
+        assert!(begun.elapsed() < WAIT);
+        ws.wait_until(Duration::from_millis(50), |ws| ws.idle() && all(ws));
+        ws.tick(Instant::now());
+    }
+    println!(
+        "{} mesh requests, {} for levels, errors {:?}",
+        ws.model.mesh_requests, ws.model.level_requests, ws.errors
+    );
     let n = ws.part("root").unwrap().solids.len();
     (ws, report, t.elapsed().as_secs_f64(), n)
 }
