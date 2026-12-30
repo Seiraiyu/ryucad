@@ -770,3 +770,53 @@ proptest! {
         held(&format!("kind {kind}"), &body, &inside, [w, d, h], &place);
     }
 }
+
+/// A small box whose edge stands 20 nm out of a sphere, and a cube that
+/// holds the box whole: the box can't matter, so the result is the cube's
+/// own, whichever tool comes first (#2504).
+#[test]
+fn a_grazing_box_inside_another_tool_is_not_refused() {
+    let (r, w) = (0.05f64, 0.03);
+    let (s, c) = (math::sin(0.3), math::cos(0.3));
+    let (out, t) = (Vector3::new(c, s, 0.0), Vector3::new(-s, c, 0.0));
+    let up = Vector3::new(0.0, 0.0, 1.0);
+    let n = out * math::cos(0.4) + up * math::sin(0.4);
+    let u = n.cross(t);
+    let i = &Rigid::IDENTITY;
+    let sphere = primitive::sphere(OpKey(1), r, i).unwrap().0;
+    let (x, z) = (n * c + u * s, n * s - u * c);
+    let slim = [0.0009, 0.011, 0.0065];
+    let square = [0.004, 0.004, 0.004];
+    for size in [slim, square] {
+        let near = Point3::ORIGIN + n * r;
+        let mut corner = near + n * 20e-9 - x * size[0] - z * size[2];
+        if z.cross(x).dot(t) < 0.0 {
+            corner += t * size[1];
+        }
+        let at = Rigid::from_frame(&Frame::new(corner, z, x).unwrap());
+        let small = primitive::block(OpKey(2), size[0], size[1], size[2], &at);
+        let small = small.unwrap().0;
+        let from = near + t * (size[1] / 2.0 - w / 2.0) - (n + u) * (w / 2.0);
+        let at = Rigid::from_frame(&Frame::new(from, u, n).unwrap());
+        let cube = primitive::block(OpKey(3), w, w, w, &at).unwrap().0;
+        let cut = |op, bodies: &[&Body]| {
+            let tools: Vec<Tool> = bodies
+                .iter()
+                .enumerate()
+                .map(|(k, body)| Tool {
+                    key: ToolKey(k as u128 + 1),
+                    body,
+                    place: Rigid::IDENTITY,
+                })
+                .collect();
+            volume(&boolean(OpKey(9), op, &sphere, &tools).unwrap().0)
+        };
+        for op in [BooleanOp::Subtract, BooleanOp::Unite, BooleanOp::Intersect] {
+            let want = cut(op, &[&cube]);
+            for both in [[&small, &cube], [&cube, &small]] {
+                let got = cut(op, &both);
+                assert!((got - want).abs() < 1e-9 * want, "{op:?}: {got:e}");
+            }
+        }
+    }
+}
