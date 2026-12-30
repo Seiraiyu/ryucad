@@ -58,15 +58,8 @@ pub(crate) fn first_fault_beside(
         .map(|&(_, j)| faces[j])
         .filter(|&f| matches!(body.surfaces[body.faces[f].surface], Surface::Plane(_)))
         .collect();
-    let flat: Vec<FaceId> = flat.into_iter().collect();
-    let crossed = m
-        .par_map(&flat, |m, &f| outline_crosses(body, f, m).map(|e| (f, e)))
-        .into_iter()
-        .flatten()
-        .next();
-    if let Some((f, e)) = crossed {
-        let other = faces_of(body, e).into_iter().find(|&g| g != f);
-        return Some((f, other.unwrap_or(f)));
+    if let Some(at) = first_crossed(body, &flat, m) {
+        return Some(at);
     }
     let index = |f: FaceId| faces.binary_search(&f).ok();
     let pairs: BTreeSet<(usize, usize)> = near
@@ -102,6 +95,34 @@ pub(crate) fn first_fault_beside(
         // `pair` answers no other.
         _ => Some((faces[0], faces[0])),
     }
+}
+
+/// The first flat face with an edge in `edges` whose outline meets itself
+/// off its edges' shared vertices ([`outline_crosses`]), and the face over
+/// the edge it meets at.
+pub(crate) fn first_outline_fault(
+    body: &Body,
+    edges: &[EdgeId],
+    m: &Meter,
+) -> Option<(FaceId, FaceId)> {
+    let flat = edges
+        .iter()
+        .flat_map(|&e| faces_of(body, e))
+        .filter(|&f| matches!(body.surfaces[body.faces[f].surface], Surface::Plane(_)))
+        .collect();
+    first_crossed(body, &flat, m)
+}
+
+/// The first of the flat faces `flat` whose outline crosses itself.
+fn first_crossed(body: &Body, flat: &BTreeSet<FaceId>, m: &Meter) -> Option<(FaceId, FaceId)> {
+    let flat: Vec<FaceId> = flat.iter().copied().collect();
+    let (f, e) = m
+        .par_map(&flat, |m, &f| outline_crosses(body, f, m).map(|e| (f, e)))
+        .into_iter()
+        .flatten()
+        .next()?;
+    let other = faces_of(body, e).into_iter().find(|&g| g != f);
+    Some((f, other.unwrap_or(f)))
 }
 
 /// The faces with a fin of `e`.
@@ -220,7 +241,24 @@ fn sides_cross(body: &Body, f: FaceId, a: &Side, b: &Side, m: &Meter) -> bool {
     if shared.iter().any(|&v| pinched(body, v, a, b, tol)) {
         return true;
     }
-    let Some(meets) = crossings_in((&a.curve, a.range), (&b.curve, b.range), tol, m) else {
+    let meets = crossings_in((&a.curve, a.range), (&b.curve, b.range), tol, m).or_else(|| {
+        // Edges tangent where they leave a vertex they share are too close
+        // there to be told: `pinched` has settled that stretch, and the
+        // rest of `a`, from where they have parted, is met alone.
+        let rest = shared.iter().fold(a.range, |r, &v| {
+            let start = usize::from(x.start != v);
+            match parting(body, v, a, b, tol) {
+                Some(t) if start == 0 => [t, r[1]],
+                Some(t) => [r[0], t],
+                None => r,
+            }
+        });
+        let ahead = (rest[1] - rest[0]) * (a.range[1] - a.range[0]) > 0.0;
+        (ahead && rest != a.range)
+            .then(|| crossings_in((&a.curve, rest), (&b.curve, b.range), tol, m))
+            .flatten()
+    });
+    let Some(meets) = meets else {
         return true;
     };
     let surface = &body.surfaces[body.faces[f].surface];
@@ -288,43 +326,58 @@ fn sine(a: &Side, b: &Side, t: f64, sense: f64) -> f64 {
     sense * (u.x * w.y - u.y * w.x) / size
 }
 
-/// Whether two edges leaving the vertex `v` the same way close on each
-/// other, touch and open again within their tolerance: found by stepping
-/// from the vertex, doubling, until they are apart, and comparing which
-/// side of `b` the edge `a` turns to at the vertex and there.
-fn pinched(body: &Body, v: VertexId, a: &Side, b: &Side, tol: f64) -> bool {
+/// Where along `a` two edges leaving the vertex `v` the same way have
+/// parted, by more than twice their tolerance: found by stepping from the
+/// vertex, doubling. `None` where they leave it different ways, or don't
+/// part before one of them ends.
+fn parting(body: &Body, v: VertexId, a: &Side, b: &Side, tol: f64) -> Option<f64> {
     let ([a0, a1], [b0, b1]) = (a.from(body, v), b.from(body, v));
-    let (da, db) = ((a1 - a0).signum(), (b1 - b0).signum());
     let along = |s: &Side, t: f64, d: f64| s.curve.tangent(t).unwrap_or(Vector2::ZERO) * d;
-    let (ua, ub) = (along(a, a0, da), along(b, b0, db));
+    let (ua, ub) = (
+        along(a, a0, (a1 - a0).signum()),
+        along(b, b0, (b1 - b0).signum()),
+    );
     if ua.x * ub.x + ua.y * ub.y <= 0.0 {
-        return false;
+        return None;
     }
     let start = a.curve.point(a0);
-    let run = |t: f64| (a.curve.point(t) - start).length();
-    let gap = |t: f64| b.curve.project(a.curve.point(t)).distance;
     let length = (b.curve.point(b1) - start).length();
-    let s0 = sine(a, b, a0, da * db);
     let mut part = FIRST_STEP;
     while part < 1.0 {
         let t = a0 + (a1 - a0) * part;
-        if run(t) > length {
-            return false;
+        let p = a.curve.point(t);
+        if (p - start).length() > length {
+            return None;
         }
-        if gap(t) > 2.0 * tol {
-            let s1 = sine(a, b, t, da * db);
-            // Where the edges run alongside, their directions turning
-            // evenly between.
-            let at = s0.abs() / (s0.abs() + s1.abs()).max(f64::MIN_POSITIVE);
-            return s0 * s1 < 0.0
-                && run(t) * at > body.vertices[v].tolerance.get()
-                && gap(a0 + (t - a0) * at) < gap(a0);
+        if b.curve.project(p).distance > 2.0 * tol {
+            return Some(t);
         }
         part *= 2.0;
     }
-    false
+    None
 }
 
-/// The first step [`pinched`] takes from the vertex, as a part of the
+/// Whether two edges leaving the vertex `v` the same way close on each
+/// other, touch and open again within their tolerance: by which side of
+/// `b` the edge `a` turns to at the vertex and where they have parted
+/// ([`parting`]).
+fn pinched(body: &Body, v: VertexId, a: &Side, b: &Side, tol: f64) -> bool {
+    let Some(t) = parting(body, v, a, b, tol) else {
+        return false;
+    };
+    let ([a0, a1], [b0, b1]) = (a.from(body, v), b.from(body, v));
+    let sense = (a1 - a0).signum() * (b1 - b0).signum();
+    let (s0, s1) = (sine(a, b, a0, sense), sine(a, b, t, sense));
+    let run = (a.curve.point(t) - a.curve.point(a0)).length();
+    let gap = |t: f64| b.curve.project(a.curve.point(t)).distance;
+    // Where the edges run alongside, their directions turning evenly
+    // between.
+    let at = s0.abs() / (s0.abs() + s1.abs()).max(f64::MIN_POSITIVE);
+    s0 * s1 < 0.0
+        && run * at > body.vertices[v].tolerance.get()
+        && gap(a0 + (t - a0) * at) < gap(a0)
+}
+
+/// The first step [`parting`] takes from the vertex, as a part of the
 /// edge.
 const FIRST_STEP: f64 = 1e-9;

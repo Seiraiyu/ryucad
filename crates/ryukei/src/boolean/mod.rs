@@ -510,7 +510,7 @@ fn merged(
         &mut keys,
         m,
     )?;
-    sound_beside(table, kept, &body, &sources, m)?;
+    sound_beside(ops, table, kept, &body, &sources, m)?;
     Ok((body, sources))
 }
 
@@ -523,34 +523,48 @@ fn merged(
 /// A second look's body ([`boolean_neutral_in`]) stands in for a refusal,
 /// this one's perhaps, so its whole section is new: every edge of it is
 /// taken for suspect.
+///
+/// Any other body is looked at along its cone sections only
+/// ([`table::Table::on_a_cone`]), and only for flat faces beside them whose
+/// outline crosses itself (#2353): a lid within its tolerance of the height
+/// a side touches a cone at can still come out so from curves the samples
+/// all saw.
 fn sound_beside(
+    ops: &[Body],
     table: &table::Table,
     kept: &[build::Kept],
     body: &Body,
     sources: &merge::Sources,
     m: &Meter,
 ) -> Result<(), Fail> {
-    if table.suspect.is_empty() && !m.in_second_look() {
-        return Ok(());
-    }
-    let edges = watched_edges(table, sources, m);
+    let from = |f: FaceId| kept[sources.faces[&f][0]].piece.face;
+    let whole = !table.suspect.is_empty() || m.in_second_look();
+    let edges = if whole {
+        edges_from(sources, |g| table.watched(g, m))
+    } else {
+        edges_from(sources, |g| table.on_a_cone(ops, g))
+    };
     // A body of broken topology is refused for that after.
     if edges.is_empty() || !crate::check::check_topology(body).is_empty() {
         return Ok(());
     }
-    let from = |f: FaceId| kept[sources.faces[&f][0]].piece.face;
-    match crate::check::first_fault_beside(body, &edges, m) {
+    let fault = if whole {
+        crate::check::first_fault_beside(body, &edges, m)
+    } else {
+        crate::check::first_outline_fault(body, &edges, m)
+    };
+    match fault {
         None => Ok(()),
         Some((a, b)) => Err(Fail::Uncertain(from(a), from(b))),
     }
 }
 
-/// The body's edges any part of which is [`table::Table::watched`].
-fn watched_edges(table: &table::Table, sources: &merge::Sources, m: &Meter) -> Vec<EdgeId> {
+/// The body's edges any part of which is a global edge `wanted` takes.
+fn edges_from(sources: &merge::Sources, wanted: impl Fn(table::GeId) -> bool) -> Vec<EdgeId> {
     sources
         .edges
         .iter()
-        .filter(|(_, from)| from.iter().any(|&g| table.watched(g, m)))
+        .filter(|(_, from)| from.iter().any(|&g| wanted(g)))
         .map(|(&e, _)| e)
         .collect()
 }

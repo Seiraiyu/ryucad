@@ -198,6 +198,44 @@ fn a_cut_whose_faces_would_cross_is_refused() {
     uncertain(cut(BooleanOp::Unite, pose), "steeper");
 }
 
+/// The same from curves the samples all found, so that nothing marks the
+/// cut (#2353): the unite's flat face crosses itself, and measures, meshes
+/// or cuts wrongly after.
+#[test]
+fn an_outline_crossing_itself_is_refused_in_any_cone_cut() {
+    for e in [2e-8, 5e-8] {
+        let size = [3e-3, 1e-3, 0.028];
+        let pose = ([0.01, 0.1], size, [3e-3, -3.5e-4, 0.042 - e]);
+        uncertain(cut(BooleanOp::Unite, pose), &format!("{e:e}"));
+    }
+}
+
+/// A post whose lid's edge touches a cone's side: the side's curve is
+/// tangent to that edge where they share a vertex, and nothing crosses.
+/// (The cone less the post is refused: it touches itself there.)
+#[test]
+fn edges_tangent_at_a_vertex_are_not_crossed() {
+    let (solid, inside) = cone(0.01, 0.01);
+    for ([w, d, l], [x, y, z]) in [
+        ([1e-3, 3e-3, 2e-3], [1e-3, -1.5e-3, 6e-3]),
+        ([1e-3, 3e-3, 3.2e-3], [1e-3, -1.5e-3, 4.8e-3]),
+        ([2e-3, 2e-3, 2e-3], [0.0, -1e-3, 6e-3]),
+    ] {
+        let place = at(x, y, z);
+        let both = shared(&inside, [w, d, l], &place);
+        let tool = primitive::block(OpKey(2), w, d, l, &place).unwrap().0;
+        let kept = volume(&run(BooleanOp::Intersect, &solid, &tool).unwrap());
+        let joined = volume(&run(BooleanOp::Unite, &solid, &tool).unwrap());
+        let whole = volume(&solid);
+        assert!((kept / both - 1.0).abs() < 1e-3, "{kept:e} {both:e}");
+        let sum = whole + w * d * l;
+        assert!(
+            (joined + kept - sum).abs() <= 1e-8 * sum,
+            "{joined:e} {kept:e}"
+        );
+    }
+}
+
 /// A box's floor or lid a nanometre to a micrometre off the height a side's
 /// plane touches the cone at: the sides' curves are found and the floor's
 /// isn't, so the section stays open and every piece of the box is taken for
