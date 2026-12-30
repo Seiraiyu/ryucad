@@ -23,7 +23,7 @@ ryucad assembly solve drive
 
 - The connectors' names come from `ryucad inspect housing` and `ryucad inspect
   shaft`: the bore's cylindrical face (radius 0.015) and the rod's. `ryucad
-  inspect drive` only sums up what is where; `ryucad inspect drive h` gives
+  inspect drive` only sums up what is where (`occurrences`, and each part once in `parts`); `ryucad inspect drive h` gives
   one instance's faces, edges and vertices.
 - Forms: `fastened`, `revolute`, `slider`, `cylindrical`, `planar`, `ball`.
   `--a-offset` and `--b-offset` shift a connector, and `--angle-min`… set

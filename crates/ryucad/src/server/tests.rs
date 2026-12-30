@@ -5974,9 +5974,9 @@ fn nested_inserts_occurrences_are_named_by_instance_path() {
         json!({"part": "d", "type": "instance", "id": "c1", "of": "c"}),
     );
     let d = must("inspect", json!({"part": "d"}));
-    let o = &d["occurrences"][0];
+    let (o, c) = (&d["occurrences"][0], &d["parts"][0]);
     assert_eq!(
-        (o["path"].as_str(), o["solids"][0]["solid"].as_str()),
+        (o["path"].as_str(), c["bodies"][0]["solid"].as_str()),
         (Some("c1"), Some("ib/ia/blk")),
         "{d}"
     );

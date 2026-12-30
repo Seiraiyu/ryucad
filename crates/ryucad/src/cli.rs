@@ -345,8 +345,8 @@ enum Command {
         rev: RevArg,
     },
     /// List a part's bodies, faces, edges and vertices by stable name; or
-    /// what an assembly places and where, each body summed up (kind,
-    /// counts, bounds).
+    /// what an assembly places and where, with each part's bodies summed
+    /// up once (kind, counts, bounds).
     Inspect {
         part: String,
         /// Only this feature; of an assembly, a place by its path: a part's

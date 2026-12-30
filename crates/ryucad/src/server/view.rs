@@ -522,9 +522,9 @@ pub(crate) fn mesh_get(
 }
 
 /// `inspect` of an assembly: each occurrence with its part, revision and
-/// pose and a summary of each solid's body (#2420: listing the entities of
-/// every place filled a machine's memory at 10,000 parts), and `detail`,
-/// how to ask for the rest. `only` is one part's place, whose bodies come
+/// pose; each part it places, once, with a summary of each solid's body
+/// (#2420: listing the entities of every place filled a machine's memory
+/// at 10,000 parts); and `detail`, how to ask for the rest. `only` is one part's place, whose bodies come
 /// with every face, edge and vertex by stable name, or a subassembly's,
 /// which lists the places under it as the whole assembly's are. With
 /// `entity`, a full reference, just that entity.
@@ -593,36 +593,66 @@ fn inspect_assembly(
         )
         .with("entity", given));
     }
-    // A body placed many times is summed up once.
-    let mut summed: BTreeMap<*const crate::rebuild::Built, Value> = BTreeMap::new();
-    let occurrences: Vec<Value> = chosen
-        .iter()
-        .map(|o| {
-            let bodies: Vec<Value> = o
-                .solids
-                .iter()
-                .map(|sd| {
-                    let mut v = match whole {
-                        true => crate::inspect::body(&sd.feature, &sd.built),
-                        false => summed
-                            .entry(std::sync::Arc::as_ptr(&sd.built))
-                            .or_insert_with(|| crate::inspect::summary(&sd.feature, &sd.built))
-                            .clone(),
-                    };
-                    v["solid"] = json!(sd.founder);
-                    v
-                })
-                .collect();
-            let mut v = o.to_json();
-            v["bodies"] = json!(bodies);
-            v
+    if whole {
+        let o = chosen[0];
+        let bodies: Vec<Value> = o
+            .solids
+            .iter()
+            .map(|sd| {
+                let mut v = crate::inspect::body(&sd.feature, &sd.built);
+                v["solid"] = json!(sd.founder);
+                v
+            })
+            .collect();
+        let mut v = o.to_json();
+        v["bodies"] = json!(bodies);
+        return Ok(json!({"part": pid, "occurrences": [v]}));
+    }
+    // A part's bodies once, however many places it has.
+    let hashes = |o: &crate::assembly::Occurrence| -> Vec<(Id, String)> {
+        let solids = o.solids.iter();
+        solids
+            .map(|sd| (sd.founder.clone(), sd.built.hash.clone()))
+            .collect()
+    };
+    let summed = |o: &crate::assembly::Occurrence| -> Vec<Value> {
+        let solids = o.solids.iter();
+        solids
+            .map(|sd| {
+                let mut v = crate::inspect::summary(&sd.feature, &sd.built);
+                v["solid"] = json!(sd.founder);
+                v
+            })
+            .collect()
+    };
+    let mut parts: BTreeMap<_, (&crate::assembly::Occurrence, _, usize)> = BTreeMap::new();
+    let mut occurrences = Vec::with_capacity(chosen.len());
+    for o in &chosen {
+        let first = parts
+            .entry((&o.part, &o.rev))
+            .or_insert_with(|| (o, hashes(o), 0));
+        first.2 += 1;
+        let mut v = o.to_json();
+        // Its solids are its part's, unless they aren't: then its own.
+        if first.1 == hashes(o) {
+            v.as_object_mut().expect("an object").remove("solids");
+        } else {
+            v["bodies"] = json!(summed(o));
+        }
+        occurrences.push(v);
+    }
+    let parts: Vec<Value> = parts
+        .into_iter()
+        .map(|((part, rev), (o, _, places))| {
+            json!({"part": part, "rev": rev.to_json(), "places": places, "bodies": summed(o)})
         })
         .collect();
-    let mut v = json!({"part": pid, "occurrences": occurrences});
-    if let (false, Some(o)) = (whole, chosen.first()) {
+    let mut v = json!({"part": pid, "occurrences": occurrences, "parts": parts});
+    if let Some(o) = chosen.first() {
         v["detail"] = json!(format!(
-            "each body's faces, edges and vertices are given for one place at a time, by its path: \
-             `ryucad inspect {pid} {}`; or of the part itself: `ryucad inspect {}`",
+            "`parts` has each occurrence's bodies, by its part and rev; their faces, edges and \
+             vertices are given for one place at a time, by its path: `ryucad inspect {pid} {}`; \
+             or of the part itself: `ryucad inspect {}`",
             crate::assembly::path_text(&o.path),
             o.part
         ));

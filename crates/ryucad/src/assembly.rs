@@ -3998,7 +3998,7 @@ pub(crate) mod tests {
         let v = call(&mut s, "inspect", json!({"part": "frame"})).unwrap();
         let occ = &v["occurrences"][0];
         assert_eq!((&occ["path"], &occ["part"]), (&json!("b1"), &json!("bolt")));
-        assert_eq!(occ["bodies"][0]["solid"], "shank");
+        assert_eq!(v["parts"][0]["bodies"][0]["solid"], "shank");
         let one = call(&mut s, "inspect", json!({"part": "frame", "feature": "b1"})).unwrap();
         let face = one["occurrences"][0]["bodies"][0]["faces"][0]["name"]
             .as_str()
@@ -4053,16 +4053,25 @@ pub(crate) mod tests {
         assert_eq!(paths(&all), ["f/b1", "f/b2", "f2"]);
         let under = ask(json!({"part": "top", "feature": "f"})).unwrap();
         assert_eq!(paths(&under), ["f/b1", "f/b2"]);
-        for v in [&all, &under] {
+        for (v, places) in [(&all, 3), (&under, 2)] {
+            // The bolt's body once, however many places it has.
+            let parts = v["parts"].as_array().unwrap();
+            assert_eq!(parts.len(), 1, "{v}");
+            assert_eq!(
+                (&parts[0]["part"], &parts[0]["rev"], &parts[0]["places"]),
+                (&json!("bolt"), &json!("working"), &json!(places))
+            );
+            let b = &parts[0]["bodies"][0];
+            for k in ["hash", "counts", "kind", "bounds", "solid"] {
+                assert_eq!(b[k], own[k], "{k}: {b}");
+                assert!(!b[k].is_null(), "{k}: {b}");
+            }
+            for k in ["faces", "edges", "vertices", "inserted"] {
+                assert!(b.get(k).is_none(), "{k}: {b}");
+            }
             for o in v["occurrences"].as_array().unwrap() {
-                let b = &o["bodies"][0];
-                for k in ["hash", "counts", "kind", "bounds", "solid"] {
-                    assert_eq!(b[k], own[k], "{k}: {b}");
-                    assert!(!b[k].is_null(), "{k}: {b}");
-                }
-                for k in ["faces", "edges", "vertices", "inserted"] {
-                    assert!(b.get(k).is_none(), "{k}: {b}");
-                }
+                let keys: Vec<&String> = o.as_object().unwrap().keys().collect();
+                assert_eq!(keys, ["part", "path", "pose", "rev"], "{o}");
             }
             let detail = v["detail"].as_str().unwrap();
             assert!(detail.contains("`ryucad inspect top f/b1`"), "{detail}");
