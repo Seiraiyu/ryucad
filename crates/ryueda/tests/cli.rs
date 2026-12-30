@@ -20061,6 +20061,24 @@ fn a_designator_is_placed_in_board_coordinates() {
         "usage",
         2,
     );
+    // #1946: a batch says so of its own op.
+    let ops = json!([{"ref": "R2", "ref_at": ["1", "1"], "ref_at_board": ["1", "1"]}]).to_string();
+    let e = p.fails(
+        &["board", "place", "main", "--ops", &ops],
+        "invalid_param",
+        1,
+    );
+    assert!(e.to_string().contains("ref_at_board"), "{e}");
+    // On the bottom, turned: a quarter turn of the mirrored part.
+    let ops = json!([{"ref": "R2", "side": "bottom", "rotation": "90",
+                      "ref_at_board": ["20", "15"]}])
+    .to_string();
+    let v = p.ok(&["board", "place", "main", "--ops", &ops]);
+    assert_eq!(
+        v["placed"][0]["fields"]["reference"]["at"],
+        json!([-5_000_000, -6_000_000]),
+        "{v}"
+    );
 }
 
 /// Groups from the CLI (ryueda 7.C): listed, moved, turned and flipped
