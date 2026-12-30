@@ -417,6 +417,13 @@ pub fn design_with(
         let (added, reused) = planned.tally.get(k).cloned().unwrap_or_default();
         json!({"added": added, "reused": reused})
     };
+    // The checks the source had turned off, by board (ryueda 16.J).
+    let checks_off: BTreeMap<&Id, &Vec<String>> = boards
+        .iter()
+        .zip(model.boards.values())
+        .filter(|(_, b)| !b.checks_off.is_empty())
+        .map(|(id, b)| (id, &b.checks_off))
+        .collect();
     let mut notes = model.clone();
     notes.notes.extend(planned.notes.iter().cloned());
     Ok(json!({
@@ -426,6 +433,7 @@ pub fn design_with(
         "revision": session.project().revision,
         "design": design,
         "boards": boards,
+        "checks_off": checks_off,
         "record": rec_path,
         "files": rec.files.keys().collect::<Vec<_>>(),
         "written": written.keys().collect::<Vec<_>>(),
