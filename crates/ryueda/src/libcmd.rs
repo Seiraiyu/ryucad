@@ -1631,6 +1631,31 @@ pub fn record_from(
     let (mut recs, warnings, mut searched) = crate::parts::records_of(p, from, cats)?;
     let library = ryueda_parts::library::Library::NAME;
     recs.retain(|r| r.source != library);
+    // By part number, only the number asked for makes a part: a source
+    // compares letters and digits alone, and what it drops may be what
+    // tells two parts apart (#1902, question 2646).
+    let k = ryueda_parts::source::Key::parse(from)?;
+    if k.is_mpn() && !recs.is_empty() {
+        let (exact, near): (Vec<_>, Vec<_>) = recs.into_iter().partition(|r| r.is_mpn(&k.key));
+        if exact.is_empty() {
+            let near: Vec<Value> = near
+                .iter()
+                .map(|r| json!({"key": r.key_text(), "mpn": r.mpn}))
+                .collect();
+            return Err(Error::new(
+                Code::PartsNotFound,
+                format!(
+                    "no source here has a part numbered exactly {}; {} near it: name one by its key if it is the part",
+                    k.key,
+                    near.len()
+                ),
+            )
+            .with("key", from)
+            .with("near", near)
+            .with("warnings", warnings));
+        }
+        recs = exact;
+    }
     searched.retain(|n| *n != library);
     // A distributor's records are fetched by `parts show` (with the
     // daemon's lock released) and kept a day; a write reads only those.
@@ -1662,9 +1687,7 @@ pub fn record_from(
         .with("param", "from")
         .with(
             "keys",
-            recs.iter()
-                .map(|r| format!("{}:{}", r.source, r.key))
-                .collect::<Vec<_>>(),
+            recs.iter().map(|r| r.key_text()).collect::<Vec<_>>(),
         )),
     }
 }
@@ -1778,13 +1801,18 @@ fn proposed(
 
 /// What `libcomp create --from` and `edit --from` answer of the record.
 fn from_json(r: &ryueda_parts::record::Record) -> Value {
-    json!({
-        "key": format!("{}:{}", r.source, r.key),
+    let mut v = json!({
+        "key": r.key_text(),
         "source": r.source,
         "parameters": r.parameters,
         "attribution": r.attribution,
         "fetched_at": r.fetched_at,
-    })
+    });
+    if !r.parameters.is_empty() {
+        v["note"] =
+            json!("the record's parameters aren't copied: give those you want with --param");
+    }
+    v
 }
 
 /// `libcomp.create`: a library component, its ID made from `name` unless
@@ -2936,7 +2964,14 @@ pub(crate) mod part_data_tests {
             "they are listed for the agent"
         );
         assert_eq!(v["from"]["attribution"], ryueda_parts::jlc::ATTRIBUTION);
-        assert_eq!(v["from"]["key"], "jlc:C1525");
+        assert_eq!(v["from"]["key"], "lcsc:C1525");
+        assert!(
+            v["from"]["note"]
+                .as_str()
+                .unwrap()
+                .contains("aren't copied"),
+            "{v}"
+        );
         assert_eq!(v["chose"]["symbol"]["reference"], "lib/self/symbol/r");
         assert_eq!(v["chose"]["symbol"]["uses"], 1);
         assert_eq!(
@@ -2978,6 +3013,30 @@ pub(crate) mod part_data_tests {
         // Without --from a symbol is still needed.
         let e = libcomp_create(&mut s, "y", None, &CompFields::default(), None, &cats).unwrap_err();
         assert_eq!(e.details["param"], "symbol");
+    }
+
+    /// #1902: only the part number asked for makes a part.
+    #[test]
+    fn a_near_part_number_makes_nothing() {
+        let c = tempfile::tempdir().unwrap();
+        let root = c.path().join("jlc");
+        let female = ("C49661", "2.54-1*2P母", 5, false);
+        ryueda_parts::jlc::testing::catalogue_of(&root, &[female], 5_000);
+        let cats = crate::parts::Catalogues::at(c.path(), 5_000, crate::parts::MAX_AGE);
+        let (_d, mut s) = session_with_capacitor();
+        let f = fields(json!({"from": "mpn:2.54-1*2P针", "symbol": "r", "prefix": "J"}));
+        let e = libcomp_create(&mut s, "h", None, &f, None, &cats).unwrap_err();
+        assert_eq!(e.code, Code::PartsNotFound);
+        assert_eq!(
+            e.details["near"],
+            json!([{"key": "lcsc:C49661", "mpn": "2.54-1*2P母"}])
+        );
+        // With the exact one there too, it is taken, no longer one of two.
+        let male = ("C49662", "2.54-1*2P针", 5, false);
+        ryueda_parts::jlc::testing::catalogue_of(&root, &[female, male], 5_000);
+        let cats = crate::parts::Catalogues::at(c.path(), 5_000, crate::parts::MAX_AGE);
+        let v = libcomp_create(&mut s, "h", None, &f, None, &cats).unwrap();
+        assert_eq!(v["from"]["key"], "lcsc:C49662", "{v}");
     }
 
     #[test]

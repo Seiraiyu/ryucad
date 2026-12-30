@@ -142,6 +142,24 @@ impl Record {
             attribution: String::new(),
         }
     }
+
+    /// The key as commands take it and the guides spell it: `lcsc:C1525`
+    /// for a part of JLC's catalogue, whose keys are LCSC's numbers
+    /// (`jlc:` reads too), else `<source>:<key>` (#1902).
+    pub fn key_text(&self) -> String {
+        let source = match self.source.as_str() {
+            crate::jlc::NAME => "lcsc",
+            s => s,
+        };
+        format!("{source}:{}", self.key)
+    }
+
+    /// Whether its part number is `asked`, case and outer spaces aside.
+    /// Sources find parts by [`squash`], which drops every other
+    /// character, so what they find may not be (#1902).
+    pub fn is_mpn(&self, asked: &str) -> bool {
+        self.mpn.trim().to_lowercase() == asked.trim().to_lowercase()
+    }
 }
 
 /// Letters and digits, lower case: how part numbers compare.
@@ -167,6 +185,23 @@ fn tidied<'de, D: serde::Deserializer<'de>>(d: D) -> Result<BTreeMap<String, Str
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn a_jlc_records_key_is_spelled_lcsc() {
+        assert_eq!(Record::new("jlc", "C1525").key_text(), "lcsc:C1525");
+        assert_eq!(Record::new("digikey", "1-ND").key_text(), "digikey:1-ND");
+        let k = crate::source::Key::parse("lcsc:C1525").unwrap();
+        assert_eq!(k.key, "C1525");
+    }
+
+    #[test]
+    fn a_part_number_is_the_one_asked_for_or_not() {
+        let mut r = Record::new("jlc", "C1");
+        r.mpn = "2.54-1*2P母".into();
+        assert!(r.is_mpn(" 2.54-1*2p母"));
+        assert!(!r.is_mpn("2.54-1*2P针"));
+        assert_eq!(squash(&r.mpn), squash("2.54-1*2P针"), "yet found by it");
+    }
 
     /// #1485: a cached record holding a float's error reads tidied.
     #[test]

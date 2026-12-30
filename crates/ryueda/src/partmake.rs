@@ -299,8 +299,8 @@ pub fn decide(r: &Record, ask: &Ask, libs: &Libraries) -> Result<Decision> {
                         r.mpn
                     ),
                     Some(format!(
-                        "ryueda libcomp create <name> --from {}:{} --pins FILE",
-                        r.source, r.key
+                        "ryueda libcomp create <name> --from {} --pins FILE",
+                        r.key_text()
                     )),
                 ));
                 SymbolPlan::None
