@@ -517,7 +517,7 @@ fn xray_looks_as_it_did() {
         / 2.0;
     let pr = Projector::new(&camera, f64::from(W) / f64::from(H), centre, radius);
     ws.model.xray = true;
-    let glass = ryucad_app::core::glass::Glass::of(&ws.model, &["gearbox/w2".into()]);
+    let glass = ryucad_app::core::glass::Glass::of(&ws.model, &["gearbox/w2".into()], None);
     let selected = ryucad_app::ui::scene::linear(ryucad_app::ui::style::SELECTED);
     let mut scene = Scene::new(&device, &adapter);
     scene.set_glass(&Arc::new(glass));

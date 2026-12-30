@@ -10832,6 +10832,133 @@ fn x_ray_stays_until_x_again() {
     assert!(!on(&h), "X in the Markup bar");
 }
 
+/// Issue #2518: in X-ray the part whose row is chosen in the tree is
+/// solid, as a selected one is, until another row or nothing is chosen.
+/// The row stays the window's own: nobody's selection changes, and with
+/// X-ray off it draws nothing it didn't.
+#[test]
+fn in_x_ray_a_row_chosen_in_the_tree_is_solid() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let (p, mut h) = case_and_peg();
+    // A sub-assembly's row covers all under it.
+    p.ok(&["part", "create", "rig", "--assembly"]);
+    for (id, of) in [("inner", "unit"), ("post", "peg")] {
+        p.ok(&["feature", "add", "rig", "instance", "--id", id, "--of", of]);
+    }
+    p.ok(&["focus", "rig"]);
+    frames(&mut h, |a| {
+        let o = a.opened();
+        o.ws.idle() && o.ws.model.focus.as_deref() == Some("rig") && o.ws.model.drawn().count() == 3
+    });
+    h.run_steps(3);
+    let opening = h.state().opened().view.nav.camera.clone();
+    let (case, peg, post) = ("inner/case/body", "inner/peg/body", "post/body");
+    let glass = |h: &mut Harness<'static, App>| -> Vec<String> {
+        let o = h.state_mut().opened_mut();
+        let g = o.view.glass(&o.ws);
+        let mut out: Vec<String> = (o.ws.model.drawn())
+            .filter(|(k, ..)| g.is(k))
+            .map(|(k, ..)| k.1.clone())
+            .collect();
+        out.sort();
+        out
+    };
+    let row = |h: &mut Harness<'static, App>, id: &str| {
+        h.get_by(|n| n.label().is_some_and(|l| l.starts_with(&format!("{id} ("))))
+            .click();
+        let want = Some(("rig".to_owned(), id.to_owned()));
+        frames(h, |a| {
+            a.opened().view.chosen == want && a.opened().ws.idle()
+        });
+        h.run_steps(2);
+    };
+    let x = |h: &mut Harness<'static, App>, on: bool| {
+        viewport_pixels(h);
+        hooked(h, egui::Key::X, egui::Modifiers::NONE);
+        frames(h, |a| {
+            a.opened().ws.model.xray == on && a.opened().ws.idle()
+        });
+    };
+
+    // Chosen before X-ray comes on: solid at once. Nothing is glass, or
+    // worked out for a row, before.
+    row(&mut h, "inner");
+    assert_eq!(glass(&mut h), [""; 0]);
+    viewport_pixels(&mut h);
+    hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
+    assert_eq!(glass(&mut h), [post], "at once");
+    frames(&mut h, |a| a.opened().ws.idle());
+
+    // Kept, not worked out each frame.
+    let kept = |h: &mut Harness<'static, App>| {
+        let o = h.state_mut().opened_mut();
+        o.view.glass(&o.ws)
+    };
+    let was = kept(&mut h);
+    h.run_steps(5);
+    assert!(std::sync::Arc::ptr_eq(&was, &kept(&mut h)));
+
+    // Another row: the first is glass again. Nobody's selection changed.
+    row(&mut h, "post");
+    assert_eq!(glass(&mut h), [case, peg]);
+    let all = p.ok(&["participants"])["participants"].clone();
+    for who in all.as_array().unwrap() {
+        let selected = who["selection"].as_array().map_or(0, Vec::len);
+        assert_eq!(selected, 0, "{who}");
+    }
+
+    // A selection elsewhere: both are solid.
+    let select = |h: &mut Harness<'static, App>, r: &str| {
+        (h.state_mut().opened_mut().ws).select(vec![r.into()], ryucad::live::SelectMode::Replace);
+        frames(h, |a| a.opened().ws.idle());
+        h.run_steps(2);
+    };
+    select(&mut h, "rig/inner/peg");
+    assert_eq!(glass(&mut h), [case]);
+    // Esc lets go of both.
+    h.key_press(egui::Key::Escape);
+    frames(&mut h, |a| {
+        let o = a.opened();
+        o.view.chosen.is_none() && o.ws.idle() && o.ws.myself().unwrap().selection.is_empty()
+    });
+    assert_eq!(glass(&mut h), [case, peg, post]);
+    // So does a click where nothing is, seen from where the whole rig is in
+    // view: choosing a row framed it.
+    row(&mut h, "post");
+    h.state_mut().opened_mut().view.nav.camera = opening;
+    h.run_steps(2);
+    assert_eq!(glass(&mut h), [case, peg]);
+    let space = h.state().opened().view.rect.left_bottom() + egui::vec2(8.0, -8.0);
+    click(&h, space);
+    frames(&mut h, |a| a.opened().view.chosen.is_none());
+    assert_eq!(glass(&mut h), [case, peg, post]);
+
+    // Drawn so: a solid part where a see-through one was. The camera is
+    // held, since choosing a row frames it.
+    let camera = h.state().opened().view.nav.camera.clone();
+    let all_glass = viewport_pixels(&mut h);
+    h.state_mut().opened_mut().view.chosen = Some(("rig".into(), "inner".into()));
+    let solid = viewport_pixels(&mut h);
+    assert_eq!(h.state().opened().view.nav.camera, camera);
+    let changed = all_glass.iter().zip(&solid).filter(|(a, b)| a != b).count();
+    assert!(changed > solid.len() / 20, "{changed} of {}", solid.len());
+
+    // A hidden part's row doesn't show it.
+    p.ok(&["hide", "rig/post"]);
+    frames(&mut h, |a| a.opened().ws.model.hidden.len() == 1);
+    row(&mut h, "post");
+    assert_eq!(h.state().opened().ws.model.hidden.len(), 1);
+    assert_eq!(h.state().opened().ws.model.drawn().count(), 2);
+    assert_eq!(glass(&mut h), [case, peg]);
+
+    // X-ray off, a chosen row makes nothing glass.
+    x(&mut h, false);
+    assert_eq!(glass(&mut h), [""; 0]);
+}
+
 /// The items of the menu opened by a right click at `at`, or on the
 /// tree's `row`; the menu stays open.
 fn menu_items(h: &mut Harness<'static, App>, on: Result<egui::Pos2, &str>) -> Vec<String> {
