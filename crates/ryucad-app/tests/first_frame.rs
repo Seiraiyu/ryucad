@@ -21,6 +21,8 @@
 //! `RYUCAD_SCALE_KEEP=<folder>` keeps the project and its disk cache
 //! there for the next run, which then skips the cold rebuild (#237).
 //! `RYUCAD_FRAME_PNG=<file>` writes the first full frame there.
+//! `RYUCAD_FRAME_XRAY=1` draws every frame in X-ray (design 1838), under
+//! the same bars.
 //!
 //! ```text
 //! cargo test -p ryucad-app --release --test first_frame -- --ignored --nocapture
@@ -273,6 +275,13 @@ fn the_first_full_frame_of_100000_occurrences() {
     );
     assert_eq!(drawn.len() + tiny, n, "every occurrence in the first frame");
     let mut scene = Scene::new(&device, &adapter);
+    if std::env::var_os("RYUCAD_FRAME_XRAY").is_some() {
+        println!("in X-ray");
+        scene.set_glass(&Arc::new(ryucad_app::core::glass::Glass {
+            all: true,
+            ..Default::default()
+        }));
+    }
     let list = |pr: &Projector, camera: &ryucad::view::Camera| DrawList {
         reference: centre,
         matrix: pr.matrix(centre),

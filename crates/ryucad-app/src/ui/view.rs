@@ -698,6 +698,11 @@ impl View {
         (self.paint_finds, uploads)
     }
 
+    /// How many bodies the scene uploaded so far ([`Scene::uploads`]).
+    pub fn uploads(&self) -> u64 {
+        self.scene.as_ref().map_or(0, Scene::uploads)
+    }
+
     /// The box around the model, if it has any meshes.
     pub fn bounds(&mut self, ws: &Workspace) -> Option<([f64; 3], [f64; 3])> {
         self.picker(ws).bounds()
@@ -1060,6 +1065,14 @@ impl View {
             wanted.extend(me.selection.iter().map(|e| (e.clone(), style::SELECTED)));
         }
         let glass = self.glass(ws);
+        // Here alone, once a frame: picking asks for the glass many times.
+        if let Some(kept) = &self.glass {
+            debug_assert_eq!(
+                *glass,
+                Glass::of(&ws.model, &kept.chosen),
+                "what is see-through changed with no new `Model::generation`"
+            );
+        }
         // What a tile lights up goes over those (`Model::lit`).
         self.ask(ws, wanted);
         // The pre-highlight, over all of them: the entity under the
@@ -1363,11 +1376,6 @@ impl View {
                 chosen,
             }
         });
-        debug_assert_eq!(
-            *kept.glass,
-            Glass::of(m, &kept.chosen),
-            "what is see-through changed with no new `Model::generation`"
-        );
         Arc::clone(&self.glass.insert(kept).glass)
     }
 
