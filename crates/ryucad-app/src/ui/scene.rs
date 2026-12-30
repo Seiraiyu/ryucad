@@ -232,20 +232,34 @@ fn placed(v: VIn) -> vec4<f32> {
 fn turned(v: VIn) -> vec3<f32> {
     return (mat4x4<f32>(v.m0, v.m1, v.m2, v.m3) * vec4<f32>(v.normal, 0.0)).xyz;
 }
+// The same position from every vertex entry, to the bit: paint is drawn
+// where its depth equals the face's own.
 struct VOut {
-    @builtin(position) clip: vec4<f32>,
+    @builtin(position) @invariant clip: vec4<f32>,
     @location(0) normal: vec3<f32>,
     @location(1) color: vec4<f32>,
     @location(2) world: vec3<f32>,
 }
 
-@vertex fn vs_face(v: VIn) -> VOut {
+fn vs_face_at(v: VIn) -> VOut {
     var o: VOut;
     let p = placed(v);
     o.clip = u.matrix * p;
     o.normal = turned(v);
     o.color = v.color;
     o.world = p.xyz;
+    return o;
+}
+
+@vertex fn vs_face(v: VIn) -> VOut {
+    return vs_face_at(v);
+}
+
+// A whole body painted: its faces as `vs_face` places them, in its
+// occurrence's paint.
+@vertex fn vs_whole(v: VIn, @location(7) paint: vec4<f32>) -> VOut {
+    var o = vs_face_at(v);
+    o.color = paint;
     return o;
 }
 
@@ -442,6 +456,13 @@ struct Run {
     plain: Vec<Instance>,
 }
 
+impl Run {
+    /// How many occurrences it draws.
+    fn len(&self) -> usize {
+        self.instances.len() + self.plain.len()
+    }
+}
+
 /// A body on the GPU: its mesh in its part's frame, relative to the
 /// mesh's own origin. A model's body is a vertex per corner and its
 /// triangles as indices (`indices`, and how many): each corner once,
@@ -458,6 +479,23 @@ struct GpuBody {
     edges: Pieces,
     /// Its translucent faces, and the edges only they bound.
     glass: Option<Glass>,
+}
+
+impl GpuBody {
+    /// Its faces (the opaque ones, if it has translucent ones too) at
+    /// the instances `at`.
+    fn draw_faces(&self, pass: &mut wgpu::RenderPass<'_>, at: core::ops::Range<u32>) {
+        match &self.indices {
+            Some(ix) => {
+                pass.set_vertex_buffer(0, self.faces.0[0].0.slice(..));
+                for (ix, n) in ix.iter().filter(|(_, n)| *n > 0) {
+                    pass.set_index_buffer(ix.slice(..), wgpu::IndexFormat::Uint32);
+                    pass.draw_indexed(0..*n, 0, at.clone());
+                }
+            }
+            None => self.faces.draw(pass, at),
+        }
+    }
 }
 
 /// A body's translucent faces and their edges, each vertex's alpha its
@@ -558,6 +596,22 @@ struct Target {
 /// and a linear colour.
 pub type PaintedFace = (BodyKey, usize, [f32; 4]);
 
+/// Bodies painted whole, each in a linear colour: [`Scene::paint_bodies`].
+pub type PaintedBodies = std::collections::HashMap<BodyKey, [f32; 4]>;
+
+/// The painted bodies on the GPU: kept while the same bodies are painted
+/// and nothing drawn changes.
+struct Whole {
+    of: Arc<PaintedBodies>,
+    /// The runs they were found in, and how many occurrences each has.
+    runs: Vec<(Upload, usize)>,
+    /// Which run's body to draw, at which of the instances.
+    draws: Vec<(usize, core::ops::Range<u32>)>,
+    /// Where each painted occurrence is, and its colour.
+    at: wgpu::Buffer,
+    colours: wgpu::Buffer,
+}
+
 /// What to draw this frame.
 pub struct DrawList<'a> {
     /// The point positions are relative to: see [`crate::core::nav`].
@@ -590,6 +644,9 @@ struct Pipes {
     sheets: wgpu::RenderPipeline,
     /// Paint over a sheet's faces, from either side.
     sheet_paint: wgpu::RenderPipeline,
+    /// The same two over whole bodies, coloured by the occurrence.
+    whole: wgpu::RenderPipeline,
+    sheet_whole: wgpu::RenderPipeline,
     lines: wgpu::RenderPipeline,
     /// Flat triangles pulled towards the eye as lines are: sketches.
     marks: wgpu::RenderPipeline,
@@ -637,6 +694,10 @@ pub struct Scene {
     deleted: BTreeMap<BodyKey, GpuBody>,
     deleted_at: Option<(BodyKey, u64)>,
     ghosts_over: Vec<String>,
+    /// Bodies painted whole, and what is on the GPU for them.
+    painted: Arc<PaintedBodies>,
+    whole: Option<Whole>,
+    paint_uploads: u64,
     target: Option<Target>,
     /// The most bytes one buffer holds: the device's `max_buffer_size`,
     /// or less for tests ([`Scene::set_max_buffer`]).
@@ -800,6 +861,44 @@ fn instances(device: &wgpu::Device, label: &str, v: &[Instance]) -> wgpu::Buffer
     })
 }
 
+/// The occurrences of `placed` that `painted` paints, run by run.
+fn gather(
+    device: &wgpu::Device,
+    painted: &Arc<PaintedBodies>,
+    placed: &[Placed],
+    runs: &[Run],
+) -> Whole {
+    let mut by_run: BTreeMap<usize, (Vec<Instance>, Vec<[f32; 4]>)> = BTreeMap::new();
+    for (key, run, at, _) in placed {
+        if let Some(c) = painted.get(&**key) {
+            let (ats, colours) = by_run.entry(*run).or_default();
+            ats.push(*at);
+            colours.push(*c);
+        }
+    }
+    let (mut at, mut colours, mut draws) = (Vec::new(), Vec::new(), Vec::new());
+    for (run, (a, c)) in by_run {
+        let start = at.len() as u32;
+        at.extend(a);
+        colours.extend(c);
+        draws.push((run, start..at.len() as u32));
+    }
+    if colours.is_empty() {
+        colours.push([0.0; 4]);
+    }
+    Whole {
+        of: Arc::clone(painted),
+        runs: runs.iter().map(|r| (r.at.clone(), r.len())).collect(),
+        draws,
+        at: instances(device, "painted whole at", &at),
+        colours: device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+            label: Some("whole paint"),
+            contents: bytemuck::cast_slice(&colours),
+            usage: wgpu::BufferUsages::VERTEX,
+        }),
+    }
+}
+
 /// From a mesh's origin to the scene's reference point.
 fn offset(m: &WireMesh, reference: [f64; 3]) -> [f32; 3] {
     [0, 1, 2].map(|k| (m.origin[k] - reference[k]) as f32)
@@ -901,6 +1000,24 @@ impl Scene {
             bind_group_layouts: &[Some(&layout)],
             immediate_size: 0,
         });
+        // A body's vertices, its occurrences, and those occurrences' paint.
+        let buffers = [
+            Some(wgpu::VertexBufferLayout {
+                array_stride: size_of::<Vertex>() as u64,
+                step_mode: wgpu::VertexStepMode::Vertex,
+                attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4],
+            }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: size_of::<Instance>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4],
+            }),
+            Some(wgpu::VertexBufferLayout {
+                array_stride: size_of::<[f32; 4]>() as u64,
+                step_mode: wgpu::VertexStepMode::Instance,
+                attributes: &wgpu::vertex_attr_array![7 => Float32x4],
+            }),
+        ];
         let pipeline =
             |entry: (&str, &str),
              topology,
@@ -909,55 +1026,48 @@ impl Scene {
              blend: Option<wgpu::BlendState>,
              (depth, stencil): (wgpu::TextureFormat, wgpu::StencilState)| {
                 device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-                label: Some(entry.0),
-                layout: Some(&pipeline_layout),
-                vertex: wgpu::VertexState {
-                    module: &shader,
-                    entry_point: Some(entry.0),
-                    compilation_options: Default::default(),
-                    buffers: &[
-                        Some(wgpu::VertexBufferLayout {
-                            array_stride: size_of::<Vertex>() as u64,
-                            step_mode: wgpu::VertexStepMode::Vertex,
-                            attributes: &wgpu::vertex_attr_array![0 => Float32x3, 1 => Float32x3, 2 => Float32x4],
-                        }),
-                        Some(wgpu::VertexBufferLayout {
-                            array_stride: size_of::<Instance>() as u64,
-                            step_mode: wgpu::VertexStepMode::Instance,
-                            attributes: &wgpu::vertex_attr_array![3 => Float32x4, 4 => Float32x4, 5 => Float32x4, 6 => Float32x4],
-                        }),
-                    ],
-                },
-                primitive: wgpu::PrimitiveState {
-                    topology,
-                    cull_mode: cull,
-                    ..Default::default()
-                },
-                depth_stencil: Some(wgpu::DepthStencilState {
-                    format: depth,
-                    // Translucent faces hide nothing.
-                    depth_write_enabled: Some(blend.is_none()),
-                    depth_compare: Some(compare),
-                    stencil,
-                    bias: Default::default(),
-                }),
-                multisample: wgpu::MultisampleState {
-                    count: samples,
-                    ..Default::default()
-                },
-                fragment: Some(wgpu::FragmentState {
-                    module: &shader,
-                    entry_point: Some(entry.1),
-                    compilation_options: Default::default(),
-                    targets: &[Some(wgpu::ColorTargetState {
-                        format: FORMAT,
-                        blend,
-                        write_mask: wgpu::ColorWrites::ALL,
-                    })],
-                }),
-                multiview_mask: None,
-                cache: None,
-            })
+                    label: Some(entry.0),
+                    layout: Some(&pipeline_layout),
+                    vertex: wgpu::VertexState {
+                        module: &shader,
+                        entry_point: Some(entry.0),
+                        compilation_options: Default::default(),
+                        // The paint's colours only for the entry that reads them.
+                        buffers: match entry.0 {
+                            "vs_whole" => &buffers,
+                            _ => &buffers[..2],
+                        },
+                    },
+                    primitive: wgpu::PrimitiveState {
+                        topology,
+                        cull_mode: cull,
+                        ..Default::default()
+                    },
+                    depth_stencil: Some(wgpu::DepthStencilState {
+                        format: depth,
+                        // Translucent faces hide nothing.
+                        depth_write_enabled: Some(blend.is_none()),
+                        depth_compare: Some(compare),
+                        stencil,
+                        bias: Default::default(),
+                    }),
+                    multisample: wgpu::MultisampleState {
+                        count: samples,
+                        ..Default::default()
+                    },
+                    fragment: Some(wgpu::FragmentState {
+                        module: &shader,
+                        entry_point: Some(entry.1),
+                        compilation_options: Default::default(),
+                        targets: &[Some(wgpu::ColorTargetState {
+                            format: FORMAT,
+                            blend,
+                            write_mask: wgpu::ColorWrites::ALL,
+                        })],
+                    }),
+                    multiview_mask: None,
+                    cache: None,
+                })
             };
         let tri = wgpu::PrimitiveTopology::TriangleList;
         let back = Some(wgpu::Face::Back);
@@ -1188,6 +1298,22 @@ impl Scene {
                     None,
                     (depth, others.clone()),
                 ),
+                sheet_whole: pipeline(
+                    ("vs_whole", "fs_two_sided"),
+                    tri,
+                    wgpu::CompareFunction::LessEqual,
+                    None,
+                    None,
+                    (depth, others.clone()),
+                ),
+                whole: pipeline(
+                    ("vs_whole", "fs_face"),
+                    tri,
+                    wgpu::CompareFunction::LessEqual,
+                    back,
+                    None,
+                    (depth, others.clone()),
+                ),
                 lines: pipeline(
                     ("vs_line", "fs_line"),
                     wgpu::PrimitiveTopology::LineList,
@@ -1237,6 +1363,9 @@ impl Scene {
             deleted: BTreeMap::new(),
             deleted_at: None,
             ghosts_over: Vec::new(),
+            painted: Arc::default(),
+            whole: None,
+            paint_uploads: 0,
             target: None,
             max_buffer: device.limits().max_buffer_size,
         }
@@ -1291,6 +1420,20 @@ impl Scene {
         if !Arc::ptr_eq(&self.looks, looks) {
             self.looks = Arc::clone(looks);
         }
+    }
+
+    /// Paints `bodies` whole from now on, over their own colours and
+    /// under the frame's painted faces ([`DrawList::faces`]). The same
+    /// `Arc` again costs nothing while nothing drawn changes.
+    pub fn paint_bodies(&mut self, bodies: &Arc<PaintedBodies>) {
+        if !Arc::ptr_eq(&self.painted, bodies) {
+            self.painted = Arc::clone(bodies);
+        }
+    }
+
+    /// How many times painted bodies were gathered and uploaded.
+    pub fn paint_uploads(&self) -> u64 {
+        self.paint_uploads
     }
 
     /// Uploads the bodies of `drawn` (at their levels and looks) that
@@ -1670,9 +1813,24 @@ impl Scene {
             all.extend_from_slice(&run.plain);
             runs.push((b, n..all.len() as u32, run.sheet));
         }
-        if self.instances.as_ref().is_none_or(|(was, _)| *was != all) {
+        let moved = self.instances.as_ref().is_none_or(|(was, _)| *was != all);
+        if moved {
             let buffer = instances(device, "occurrences", &all);
             self.instances = Some((all, buffer));
+        }
+        // The bodies painted whole: gathered again only when they, or what
+        // is drawn and where, change (#2428).
+        if self.painted.is_empty() {
+            self.whole = None;
+        } else if moved
+            || self.whole.as_ref().is_none_or(|w| {
+                !Arc::ptr_eq(&w.of, &self.painted)
+                    || !(w.runs.iter().map(|(at, n)| (at, *n)))
+                        .eq(self.runs.iter().map(|r| (&r.at, r.len())))
+            })
+        {
+            self.whole = Some(gather(device, &self.painted, &self.placed, &self.runs));
+            self.paint_uploads += 1;
         }
         let glassy = runs.iter().any(|(b, ..)| b.glass.is_some()) || !list.glass.is_empty();
         let placed = &self.instances.as_ref().expect("made above").1;
@@ -1819,19 +1977,29 @@ impl Scene {
             for (pipe, sheets) in [(&pipes.faces, false), (&pipes.sheets, true)] {
                 pass.set_pipeline(pipe);
                 for (b, r, _) in runs.iter().filter(|(.., s)| *s == sheets) {
-                    match &b.indices {
-                        Some(ix) => {
-                            pass.set_vertex_buffer(0, b.faces.0[0].0.slice(..));
-                            for (ix, n) in ix.iter().filter(|(_, n)| *n > 0) {
-                                pass.set_index_buffer(ix.slice(..), wgpu::IndexFormat::Uint32);
-                                pass.draw_indexed(0..*n, 0, r.clone());
-                            }
-                        }
-                        None => b.faces.draw(&mut pass, r.clone()),
-                    }
+                    b.draw_faces(&mut pass, r.clone());
                 }
             }
             pass.set_stencil_reference(0);
+            // Whole bodies painted, translucent faces too: paint is opaque.
+            if let Some(w) = &self.whole {
+                pass.set_vertex_buffer(1, w.at.slice(..));
+                pass.set_vertex_buffer(2, w.colours.slice(..));
+                for (pipe, sheets) in [(&pipes.whole, false), (&pipes.sheet_whole, true)] {
+                    pass.set_pipeline(pipe);
+                    for (i, at) in &w.draws {
+                        let run = &self.runs[*i];
+                        let Some(b) = self.bodies.get(&run.at).filter(|_| run.sheet == sheets)
+                        else {
+                            continue;
+                        };
+                        b.draw_faces(&mut pass, at.clone());
+                        if let Some(g) = &b.glass {
+                            g.faces.draw(&mut pass, at.clone());
+                        }
+                    }
+                }
+            }
             if let Some((ps, at)) = &paint {
                 pass.set_vertex_buffer(1, at.slice(..));
                 for (pipe, sheets) in [(&pipes.paint, false), (&pipes.sheet_paint, true)] {
