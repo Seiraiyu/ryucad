@@ -29,7 +29,7 @@ use crate::rebuild::PartResult;
 use ryu_session::fresh::{Bytes, Fresh, Stamps, read_dir};
 use ryu_session::job::Job;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
@@ -1175,6 +1175,44 @@ impl Session {
     /// heals their bodies in parallel.
     pub fn rebuild_parts(&mut self, parts: &[Id]) -> Result<()> {
         self.rebuild(|r| r.build_parts(parts))
+    }
+
+    /// Those of `parts` with a field body, in their order, each with the
+    /// features that found one: read from the parts' files, no rebuild
+    /// fetched. Fetching every part's brought back, and held until the
+    /// request answered, all the budget had let go (#2371).
+    pub(crate) fn field_founders(
+        &mut self,
+        parts: &[crate::assembly::Node],
+    ) -> Result<Vec<(crate::assembly::Node, BTreeSet<Id>)>> {
+        let mut out = Vec::new();
+        let labels = parts.iter().filter(|(_, rev)| *rev != Rev::Working);
+        self.rebuild_with(labels.cloned().collect(), |r| {
+            for at in parts {
+                let founders = crate::field::founders(r.files(&at.0, &at.1)?);
+                if !founders.is_empty() {
+                    out.push((at.clone(), founders));
+                }
+            }
+            Ok(())
+        })?;
+        Ok(out)
+    }
+
+    /// The field bodies of `parts`, in their order: each one's part and the
+    /// feature that found it, built or failed. Only the parts with one
+    /// ([`Session::field_founders`]) have their rebuilds fetched.
+    pub(crate) fn field_bodies(
+        &mut self,
+        parts: &[crate::assembly::Node],
+    ) -> Result<Vec<(Id, Id)>> {
+        let mut out = Vec::new();
+        for ((part, rev), founders) in self.field_founders(parts)? {
+            let (_, result, _) = self.node(&part, &rev)?;
+            let bodies = crate::field::bodies(&founders, &result);
+            out.extend(bodies.iter().map(|(f, _)| (part.clone(), (*f).clone())));
+        }
+        Ok(out)
     }
 
     /// `part` at `rev` as rebuilt, every part it places first: its files,
