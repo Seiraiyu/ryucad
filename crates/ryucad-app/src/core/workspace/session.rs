@@ -263,6 +263,22 @@ impl Workspace {
         self.ask_xray(Some(on), Vec::new(), Vec::new(), false);
     }
 
+    /// Makes what `reference` names see-through, or with `solid` solid
+    /// again: a face's part, everything under a sub-assembly. Drawn once
+    /// the daemon has answered with the parts it came to.
+    pub fn set_see_through(&mut self, reference: &str, solid: bool) {
+        let part = vec![self.model.part_meant(reference)];
+        match solid {
+            false => self.ask_xray(None, part, Vec::new(), false),
+            true => self.ask_xray(None, Vec::new(), part, false),
+        }
+    }
+
+    /// Makes solid everything made see-through by hand; X-ray stays.
+    pub fn make_all_solid(&mut self) {
+        self.ask_xray(None, Vec::new(), Vec::new(), true);
+    }
+
     fn ask_xray(
         &mut self,
         on: Option<bool>,

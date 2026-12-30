@@ -456,7 +456,8 @@ fn row_ui(
                 }
             }
             if let Some(kind) = row.menu {
-                use crate::core::command::Context;
+                use crate::core::command::{Context, offered_through};
+                let through = ws.model.all_see_through(&reference);
                 // Expand and Collapse below only where rows come under it.
                 if let Some((id, _)) = crate::ui::commands::context_menu_where(
                     ui,
@@ -464,7 +465,10 @@ fn row_ui(
                     Context::Row(kind),
                     Some(&reference),
                     row.import,
-                    |id| row.children || !crate::core::command::below(id),
+                    |id| {
+                        (row.children || !crate::core::command::below(id))
+                            && offered_through(id, through)
+                    },
                 ) {
                     // The tree's own commands act on the row by its id.
                     let target = if id.starts_with("tree.") {
@@ -480,7 +484,6 @@ fn row_ui(
             did.keyed = Some(shown.is_some());
         }
     }
-    let _ = ws;
     did
 }
 

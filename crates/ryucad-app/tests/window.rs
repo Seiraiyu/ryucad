@@ -10294,6 +10294,166 @@ fn x_ray_stays_until_x_again() {
     assert!(!on(&h), "X in the Markup bar");
 }
 
+/// The items of the menu opened by a right click at `at`, or on the
+/// tree's `row`; the menu stays open.
+fn right_click(h: &mut Harness<'static, App>, on: Result<egui::Pos2, &str>) -> Vec<String> {
+    use egui_kittest::kittest::NodeT;
+    match on {
+        Ok(pos) => {
+            h.event(egui::Event::PointerMoved(pos));
+            h.run_steps(2);
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos,
+                    button: egui::PointerButton::Secondary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+                h.step();
+            }
+        }
+        Err(row) => h.get_by_label(row).click_secondary(),
+    }
+    h.run_steps(5);
+    let menu = (h.query_all_by_role(egui::accesskit::Role::Menu).last()).expect("a menu");
+    (menu.query_all_by_role(egui::accesskit::Role::Button))
+        .filter_map(|n| NodeT::accesskit_node(&n).label())
+        .collect()
+}
+
+/// Design 1838: a part is made see-through, and solid again, from its row
+/// and from the model; the menu lists the one that changes something, and
+/// Make everything solid only while there is something to make so.
+#[test]
+fn a_part_is_made_see_through_and_solid_again() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    const THROUGH: &str = "Make see-through";
+    const SOLID: &str = "Make solid";
+    const ALL: &str = "Make everything solid";
+    let (p, mut h) = case_and_peg();
+    let has = |items: &[String], want: &str| items.iter().any(|i| i.starts_with(want));
+    let through = |h: &mut Harness<'static, App>, want: &[&str]| {
+        let t = Instant::now();
+        while !h.state().opened().ws.idle()
+            || !(h.state().opened().ws.model.see_through.iter()).eq(want)
+        {
+            assert!(t.elapsed() < Duration::from_secs(30), "never {want:?}");
+            h.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        h.run_steps(2);
+    };
+    let close = |h: &mut Harness<'static, App>| {
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+    };
+    // A corner of the view, where nothing is, and a face of the case away
+    // from the peg behind it.
+    let rect = h.state().opened().view.rect;
+    let space = rect.left_bottom() + egui::vec2(8.0, -8.0);
+    let plain = viewport_pixels(&mut h);
+    let face = on_screen(&h, [0.017, -0.02, 0.017]);
+
+    let items = right_click(&mut h, Ok(space));
+    assert!(
+        has(&items, "Show everything") && !has(&items, ALL),
+        "{items:?}"
+    );
+    close(&mut h);
+    // From the model: the face clicked means its part.
+    let items = right_click(&mut h, Ok(face));
+    assert!(has(&items, THROUGH) && !has(&items, SOLID), "{items:?}");
+    context_item(&mut h, THROUGH);
+    through(&mut h, &["unit/case"]);
+    let glass = viewport_pixels(&mut h);
+    let changed = plain.iter().zip(&glass).filter(|(a, b)| a != b).count();
+    assert!(changed > plain.len() / 20, "{changed} of {}", plain.len());
+    p.ok(&["hide", "unit/peg"]);
+    frames(&mut h, |a| a.opened().ws.model.hidden.len() == 1);
+    let empty = viewport_pixels(&mut h);
+    let peg = empty.iter().zip(&glass).filter(|(a, b)| a != b).count();
+    assert!(peg > 100, "{peg} pixels of the peg");
+    p.ok(&["show", "--all"]);
+    frames(&mut h, |a| a.opened().ws.model.hidden.is_empty());
+    // Selected, it stays see-through, and turns the selection's colour.
+    (h.state_mut().opened_mut().ws)
+        .select(vec!["unit/case".into()], ryucad::live::SelectMode::Replace);
+    let chosen = viewport_pixels(&mut h);
+    let blue = |px: &[[u8; 4]]| {
+        let sum = |k: usize| px.iter().map(|c| i64::from(c[k])).sum::<i64>();
+        sum(2) - sum(0)
+    };
+    assert!(blue(&chosen) > blue(&glass), "tinted blue");
+    let peg = chosen.iter().zip(&plain).filter(|(a, b)| a != b).count();
+    assert!(peg > plain.len() / 20, "still see-through");
+    (h.state_mut().opened_mut().ws).select(Vec::new(), ryucad::live::SelectMode::Replace);
+    assert!(viewport_pixels(&mut h) == glass);
+    // Again from the model, it is made solid.
+    let items = right_click(&mut h, Ok(face));
+    assert!(!has(&items, THROUGH) && has(&items, SOLID), "{items:?}");
+    context_item(&mut h, SOLID);
+    through(&mut h, &[]);
+    assert!(viewport_pixels(&mut h) == plain);
+
+    // From the tree, a sub-assembly's row means all of it.
+    p.ok(&["part", "create", "pair", "--assembly"]);
+    for (id, x) in [("u1", "0,0,0"), ("u2", "60,0,0")] {
+        p.ok(&[
+            "feature", "add", "pair", "instance", "--id", id, "--of", "unit", "--origin", x,
+        ]);
+    }
+    p.ok(&["focus", "pair"]);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.model.focus.as_deref() == Some("pair") && ws.idle() && ws.model.drawn().count() == 4
+    });
+    common::expand_all(&mut h);
+    let row = "u1 (unit @ working)";
+    let items = right_click(&mut h, Err(row));
+    assert!(has(&items, THROUGH) && !has(&items, SOLID), "{items:?}");
+    context_item(&mut h, THROUGH);
+    through(&mut h, &["pair/u1/case", "pair/u1/peg"]);
+    let items = right_click(&mut h, Err(row));
+    assert!(!has(&items, THROUGH) && has(&items, SOLID), "{items:?}");
+    close(&mut h);
+    // One of its parts solid again: some of it is still to be made so.
+    p.ok(&["see-through", "--solid", "pair/u1/peg"]);
+    through(&mut h, &["pair/u1/case"]);
+    let items = right_click(&mut h, Err(row));
+    assert!(has(&items, THROUGH) && !has(&items, SOLID), "{items:?}");
+    close(&mut h);
+    // Everything solid, from the space round the model and the View menu.
+    let items = right_click(&mut h, Ok(space));
+    assert!(has(&items, ALL), "{items:?}");
+    context_item(&mut h, ALL);
+    through(&mut h, &[]);
+    p.ok(&["see-through", "pair/u2"]);
+    through(&mut h, &["pair/u2/case", "pair/u2/peg"]);
+    menu(&mut h, "View", ALL);
+    through(&mut h, &[]);
+
+    // The only see-through part deleted: nothing to make solid.
+    p.ok(&["focus", "unit"]);
+    p.ok(&["see-through", "unit/case"]);
+    through(&mut h, &["unit/case"]);
+    p.ok(&["feature", "delete", "unit", "case"]);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.model.focus.as_deref() == Some("unit") && ws.idle() && ws.model.drawn().count() == 1
+    });
+    assert_eq!(h.state().opened().ws.model.see_through.len(), 1);
+    let items = right_click(&mut h, Ok(space));
+    assert!(!has(&items, ALL), "{items:?}");
+    close(&mut h);
+    let left = viewport_pixels(&mut h);
+    p.ok(&["see-through", "--all-solid"]);
+    through(&mut h, &[]);
+    assert!(viewport_pixels(&mut h) == left, "the ordinary picture");
+}
+
 /// Design 1838: what is see-through follows the session, and what is
 /// selected or highlighted stays solid in X-ray; the pointer and what a
 /// tile lights up change nothing.

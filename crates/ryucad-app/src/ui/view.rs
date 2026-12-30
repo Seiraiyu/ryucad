@@ -2935,13 +2935,18 @@ impl View {
                         (None, _) => Context::Entity(Pick::Sketch),
                     };
                     let hole = crate::core::threads::hole(&ws.model, &h.entity).is_some();
+                    let part = ws.model.part_meant(&h.entity);
+                    let through = ws.model.all_see_through(&part);
                     crate::ui::commands::context_menu_where(
                         ui,
                         &self.commands,
                         what,
                         Some(&h.entity),
                         None,
-                        |id| crate::core::command::on_hole(id, hole),
+                        |id| {
+                            use crate::core::command::{offered_through, on_hole};
+                            on_hole(id, hole) && offered_through(id, through)
+                        },
                     )
                 }
                 None => crate::ui::commands::context_menu(

@@ -41,14 +41,9 @@ impl Glass {
         };
         let mut solid = HashSet::new();
         if model.xray {
-            let body = |r: &str| {
-                let (part, rest) = r.split_once('/')?;
-                let key = (part.to_owned(), rest.to_owned());
-                model.meshes.contains_key(&key).then_some(key)
-            };
             let mut placed = Vec::new();
             for r in chosen {
-                match body(r).or_else(|| body(r.rsplit_once('/')?.0)) {
+                match model.body_named(r) {
                     Some(k) => drop(solid.insert(k)),
                     None => placed.push(r.as_str()),
                 }
