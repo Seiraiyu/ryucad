@@ -417,9 +417,9 @@ pub(crate) enum Asked {
     WhereUsed(String),
     /// The BOM tab's `bom.diff` from the compared revision.
     BomDiff,
-    /// A part's properties for the Part section; after a conflict, with
-    /// the form as it was.
-    Props(String, Option<Box<PartProps>>),
+    /// A part's properties for the Part section, and whether a save of
+    /// them conflicted. Laid over the form as it is when the answer comes.
+    Props(String, bool),
     PropsSave,
 }
 
