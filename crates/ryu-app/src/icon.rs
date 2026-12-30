@@ -1,5 +1,5 @@
 //! Icons (design 199, Fonts and icons): Phosphor Regular's glyphs by code
-//! point, and ryucad's 43 CAD glyphs (ryu-app's first table; ryueda's
+//! point, and ryucad's 44 CAD glyphs (ryu-app's first table; ryueda's
 //! join it in 3.D) as stroke tables
 //! ([`glyphs`], ported stroke for stroke from `design/app/glyphs.js`),
 //! drawn alike at any size and tinted by state. An icon never stands
@@ -292,10 +292,11 @@ pub mod glyphs {
         DeleteFace,
         DeleteBlend,
         ResizeBlend,
+        Xray,
     }
 
     impl Glyph {
-        pub const ALL: [Glyph; 43] = [
+        pub const ALL: [Glyph; 44] = [
             Glyph::Cone,
             Glyph::Torus,
             Glyph::Extrude,
@@ -339,6 +340,7 @@ pub mod glyphs {
             Glyph::DeleteFace,
             Glyph::DeleteBlend,
             Glyph::ResizeBlend,
+            Glyph::Xray,
         ];
 
         /// The glyph's name in `glyphs.js`.
@@ -387,6 +389,7 @@ pub mod glyphs {
                 Glyph::DeleteFace => "delete-face",
                 Glyph::DeleteBlend => "delete-blend",
                 Glyph::ResizeBlend => "resize-blend",
+                Glyph::Xray => "xray",
             }
         }
     }
@@ -900,6 +903,24 @@ pub mod glyphs {
                 s.push(thin(&[[232.0, 120.0], [232.0, 160.0]], 10.0));
                 s.push(Stroke::Arc([176.0, 120.0, 56.0, 56.0], 270.0, 360.0, 10.0));
                 s.push(thin(&[[136.0, 160.0], [204.0, 92.0]], 10.0));
+            }
+            Glyph::Xray => {
+                // A box, and a round part seen inside it.
+                s.push(line(&[
+                    [24.0, 88.0],
+                    [184.0, 88.0],
+                    [184.0, 232.0],
+                    [24.0, 232.0],
+                    [24.0, 88.0],
+                ]));
+                s.push(line(&[
+                    [24.0, 88.0],
+                    [72.0, 40.0],
+                    [232.0, 40.0],
+                    [184.0, 88.0],
+                ]));
+                s.push(line(&[[232.0, 40.0], [232.0, 184.0], [184.0, 232.0]]));
+                s.push(ellipse([104.0, 160.0, 36.0, 36.0]));
             }
         }
         s

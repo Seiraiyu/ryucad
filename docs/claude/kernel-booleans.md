@@ -126,7 +126,7 @@ The design is document 551 in the Coxswain planning project `ryucad-ryukei`; thi
 - **The rule.** `cs::at_a_tip`: a line's contact with a cone whose stretch reaches the apex, the line passing the apex within the tolerance, is placed at the apex. Only in a second look (`Meter::may_look_again`), so what the first look builds keeps its bytes; bodies that main's second look built can move by a few tolerances, to the tip itself.
 - **What it gives.** Of 6,912 cuts of eight slim cones by turned and leaning boxes 0.05 to 5 m each side of the tip, 979 more build and mesh, and none is lost; of 7,073 held-out ones, 53 more. Each has the volume an integration apart from the kernel gives, to a display mesh's accuracy. Of 1,296 by upright and leaning boxes up to 10 m each side on nine cones, 361 refused before have that volume to 1e-5.
 - **No proof of emptiness.** Such an edge once left `intersect` empty as a success. #2347 and #2355 refuse those cuts first, and over the recorded, turned and held-out poses no empty result on main leaves out more than 8 millionths of the smaller body, so there is no separate check for it.
-- **Left.** Cones no taller than twice their radius cut by an edge longer than about a hundred times their size (#2343).
+- **Left.** Cones no taller than twice their radius cut by an edge longer than about a hundred times their size: the search gives no answer there, and #2343 gives it one (`kernel-intersections.md`, "A long edge's double root").
 - **Testing.** `tests/booleans.rs`' `a_slim_cone_cut_through_its_tip_by_a_long_edge_is_built_and_meshes`.
 
 ## A cone's face cut at its tip must mesh (decided in the v0.13.x burn-down, #2311)
