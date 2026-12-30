@@ -3,7 +3,7 @@
 //!
 //! Faces of different operands whose boxes overlap are intersected
 //! ([`face_face`]), every edge is cut with every other operand's face it
-//! may meet ([`curve_surface`], placed by [`point_in_face`]), and every
+//! may meet ([`curve_surface`], placed by [`Places`]), and every
 //! vertex is placed on the faces it may touch. The points these give
 //! (edge hits, the ends of the stretches where faces meet, the starts of
 //! closed stretches, the rims of coincident faces, touching points, the
@@ -24,11 +24,12 @@
 //! global edges that lie inside it: the stretches inside it, and other
 //! operands' edges lying in it. Every one of them has a pcurve on it.
 
+use super::places::Places;
 use super::{EdgeRef, FaceRef, Fail, VertexRef, face_tolerance};
 use crate::geom::{Box3, Curve, Curve2, Point2, Point3, Surface};
 use crate::intersect::broad::BoxTree;
 use crate::intersect::{
-    CurveHit, FaceMeet, Failure, Place, curve_surface_in, face_box, face_face_in, point_in_face,
+    CurveHit, FaceMeet, Failure, Place, curve_surface_in, face_box, face_face_by,
 };
 use crate::intersect::{Glued, Seams};
 use crate::tol::LINEAR_RESOLUTION;
@@ -390,12 +391,18 @@ pub(crate) fn build_capped(
         .into_iter()
         .filter(|&(i, j)| scope.faces(faces[i], faces[j]))
         .collect();
+    let places = Places::new(ops, &faces);
+    let place = |f: [FaceRef; 2]| {
+        let places = &places;
+        move |k: usize, uv: Point2, slack: f64| places.place(f[k], uv, slack)
+    };
     // Every pair's meeting, in pair order.
     let pairs: Vec<Pair> = m
         .par_map(&face_pairs, |m, &(i, j)| {
             let (a, b) = (faces[i], faces[j]);
             let meet = |m: &Meter| -> Result<FaceMeet, Failure> {
-                let trace = |m: &Meter| face_face_in((&ops[a.op], a.face), (&ops[b.op], b.face), m);
+                let trace =
+                    |m: &Meter| face_face_by(places.face(a), places.face(b), &place([a, b]), m);
                 if a.op != b.op {
                     let ka = (a.op, a.face);
                     let kb = (b.op, b.face);
@@ -410,10 +417,11 @@ pub(crate) fn build_capped(
                         // (design 1739, Decision 3); traced whole where
                         // withheld, never refused for being smooth
                         // (Decision 4).
-                        return match crate::intersect::known_seam(
-                            (&ops[x.op], x.face),
-                            (&ops[y.op], y.face),
+                        return match crate::intersect::known_seam_by(
+                            places.face(x),
+                            places.face(y),
                             known,
+                            &place([x, y]),
                             m,
                         ) {
                             Ok(meet) if !flip => Ok(meet),
@@ -435,10 +443,11 @@ pub(crate) fn build_capped(
                     return Ok(meet);
                 }
                 let (x, y) = if a.face == key.0 { (a, b) } else { (b, a) };
-                match crate::intersect::known_seam(
-                    (&ops[x.op], x.face),
-                    (&ops[y.op], y.face),
+                match crate::intersect::known_seam_by(
+                    places.face(x),
+                    places.face(y),
                     known,
+                    &place([x, y]),
                     m,
                 ) {
                     Ok(meet) if x.face == a.face => Ok(meet),
@@ -495,7 +504,7 @@ pub(crate) fn build_capped(
         .collect();
     let found: Vec<(Vec<Hit>, Vec<OnHit>)> = m
         .par_map(&edge_faces, |m, &(i, j)| {
-            edge_hits(ops, edges[i], faces[j], m)
+            edge_hits(ops, edges[i], faces[j], &places, m)
         })
         // The first failure in order, not the first a thread found.
         .into_iter()
@@ -533,7 +542,9 @@ pub(crate) fn build_capped(
         })
         .collect();
     let touches: Vec<Touch> = m
-        .par_map(&vert_faces, |_, &(i, j)| touch(ops, verts[i], faces[j]))
+        .par_map(&vert_faces, |_, &(i, j)| {
+            touch(ops, verts[i], faces[j], &places)
+        })
         // The first failure in order, not the first a thread found.
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?
@@ -542,7 +553,7 @@ pub(crate) fn build_capped(
         .collect();
     // Stretches crossing a third operand's faces.
     let triples = if ops.len() >= 3 || matches!(scope, Scope::Pairs(_)) {
-        triple_points(ops, &pairs, &faces, &tree, scope, m)?
+        triple_points(ops, &pairs, &faces, (&tree, &places), scope, m)?
     } else {
         Vec::new()
     };
@@ -1081,7 +1092,9 @@ pub(crate) fn build_capped(
                 Member::Edge(e) => face_of_edge(ops, e),
                 Member::Stretch { pair, .. } => pairs[pair].a,
             };
-            point_in_face(fb, f.face, Point2::new(u, v)).map_err(|e| fail(e, own, f))
+            places
+                .place(f, Point2::new(u, v), 0.0)
+                .map_err(|e| fail(e, own, f))
         })
         // The first failure in order, not the first a thread found.
         .into_iter()
@@ -1172,6 +1185,7 @@ fn edge_hits(
     ops: &[Body],
     e: EdgeRef,
     f: FaceRef,
+    places: &Places,
     m: &Meter,
 ) -> Result<(Vec<Hit>, Vec<OnHit>), Fail> {
     let (eb, fb) = (&ops[e.op], &ops[f.op]);
@@ -1188,7 +1202,7 @@ fn edge_hits(
     let found = curve_surface_in(curve, x.interval, surface, tol, m).map_err(fail_here)?;
     let place_of = |p: Point3| -> Result<Place, Fail> {
         let (u, v) = surface.project(p).param;
-        point_in_face(fb, f.face, Point2::new(u, v)).map_err(fail_here)
+        places.place(f, Point2::new(u, v), 0.0).map_err(fail_here)
     };
     let mut hits = Vec::new();
     let mut ons = Vec::new();
@@ -1263,7 +1277,7 @@ fn edge_hits(
 }
 
 /// Vertex `v` on face `f` of another operand, if it lies on the face.
-fn touch(ops: &[Body], v: VertexRef, f: FaceRef) -> Result<Option<Touch>, Fail> {
+fn touch(ops: &[Body], v: VertexRef, f: FaceRef, places: &Places) -> Result<Option<Touch>, Fail> {
     let (vb, fb) = (&ops[v.op], &ops[f.op]);
     let x = &vb.vertices[v.vertex];
     let surface = &fb.surfaces[fb.faces[f.face].surface];
@@ -1277,7 +1291,9 @@ fn touch(ops: &[Body], v: VertexRef, f: FaceRef) -> Result<Option<Touch>, Fail> 
         .and_then(|vx| vx.edge)
         .map(|e| face_of_edge(ops, EdgeRef { op: v.op, edge: e }))
         .unwrap_or(f);
-    let place = point_in_face(fb, f.face, Point2::new(u, w)).map_err(|e| fail(e, mine, f))?;
+    let place = places
+        .place(f, Point2::new(u, w), 0.0)
+        .map_err(|e| fail(e, mine, f))?;
     Ok((place != Place::Outside).then_some(Touch {
         vertex: v,
         face: f,
@@ -1291,7 +1307,7 @@ fn triple_points(
     ops: &[Body],
     pairs: &[Pair],
     faces: &[FaceRef],
-    tree: &BoxTree,
+    (tree, places): (&BoxTree, &Places),
     scope: Scope,
     m: &Meter,
 ) -> Result<Vec<Triple>, Fail> {
@@ -1343,7 +1359,8 @@ fn triple_points(
                 };
                 for point in points {
                     let (u, v) = surface.project(point).param;
-                    let place = point_in_face(fb, f.face, Point2::new(u, v))
+                    let place = places
+                        .place(f, Point2::new(u, v), 0.0)
                         .map_err(|e| fail(e, p.a, f))?;
                     if place != Place::Outside {
                         out.push(Triple {
