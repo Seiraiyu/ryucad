@@ -1621,8 +1621,12 @@ pub(crate) fn draw_body(
             let id = t.name(&key(name.clone()));
             t.triangles.push((start..g.triangles.len(), id));
         }
+        if g.triangles.len() > start && mesh.faults.is_empty() {
+            g.solids.push(start..g.triangles.len());
+        }
         return;
     }
+    let first = g.triangles.len();
     // Translucent faces by ID, with their opacities: their edges fade
     // with them.
     let mut faint: BTreeMap<ryukei::topo::FaceId, f32> = BTreeMap::new();
@@ -1685,6 +1689,10 @@ pub(crate) fn draw_body(
                 .collect();
             label(g, &name, text, &pts);
         }
+    }
+    // All of its faces, solid: a section plane finds its inside.
+    if g.triangles.len() - first == mesh.triangles.len() && mesh.faults.is_empty() {
+        g.solids.push(first..g.triangles.len());
     }
     for e in &mesh.edges {
         let name = m.body.edge(e.edge).expect("live").name.to_string();

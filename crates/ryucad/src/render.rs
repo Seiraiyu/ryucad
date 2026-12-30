@@ -92,6 +92,11 @@ const DIFFUSE: f32 = 0.7;
 pub struct Geometry {
     pub positions: Vec<[f64; 3]>,
     pub triangles: Vec<Triangle>,
+    /// The runs of `triangles` that each bound a solid by themselves, in
+    /// order: what a section plane cuts through of one is counted. A body
+    /// with a face that has no mesh, or is drawn otherwise, isn't here:
+    /// where its back is nearest is a cap.
+    pub solids: Vec<core::ops::Range<usize>>,
     /// Sheets' triangles: drawn from both sides, the back lit with its
     /// normal flipped and tinted towards [`SHEET_BACK`], never a cap.
     pub sheets: Vec<Triangle>,
@@ -1007,6 +1012,29 @@ struct Band {
     section: Option<Section>,
     /// Whether each sample is a cap; empty with no section planes.
     cap: Vec<bool>,
+    /// What a section plane cuts of the solid being counted.
+    inside: Vec<Inside>,
+}
+
+/// One solid at a sample while it is counted: the backs of its faces the
+/// sight line meets on the kept side, less their fronts. More backs, and
+/// the kept side begins inside it. Counted a solid at a time and never
+/// judged by the nearest face of all: where two solids touch, one's back
+/// lies on the other's front and neither is nearer (#2538).
+#[derive(Clone, Copy, Debug)]
+struct Inside {
+    count: i32,
+    /// Its nearest back, and its cap there.
+    depth: f32,
+    color: Rgb,
+}
+
+impl Inside {
+    const NONE: Inside = Inside {
+        count: 0,
+        depth: f32::INFINITY,
+        color: BACKGROUND,
+    };
 }
 
 /// What a band needs of the section planes to draw caps.
@@ -1070,6 +1098,10 @@ impl Section {
 pub const HATCH: usize = 8;
 pub const HATCH_SHADE: f32 = 0.8;
 
+/// How near a section plane, in metres, a face's corners all are when the
+/// face lies in it: rounding, a tenth of the kernel's resolution.
+const IN_PLANE: f32 = 1e-9;
+
 /// A translucent sample: its depth, the order its triangle or line was
 /// given in, its colour and its opacity.
 #[derive(Clone, Copy, Debug)]
@@ -1097,6 +1129,7 @@ impl Band {
             ink: Vec::new(),
             section: None,
             cap: Vec::new(),
+            inside: Vec::new(),
         }
     }
 
@@ -1213,6 +1246,113 @@ impl Band {
                 }
             }
         });
+    }
+
+    /// A triangle of the solid being counted, which section planes cut.
+    fn counted_triangle(&mut self, s: [Screen; 3], color: Rgb) {
+        self.count(&s);
+        self.fill(s, [1.0; 3], Facing::Cut, |b, i, z, _, front, d| {
+            let Some(sec) = b.section.as_ref() else {
+                return;
+            };
+            if !front && z < b.inside[i].depth {
+                let px = [(i % b.width) / SS, (i / b.width + b.y0) / SS];
+                let color = sec.cap(color, d, z, px);
+                (b.inside[i].depth, b.inside[i].color) = (z, color);
+            }
+        });
+    }
+
+    /// Counts a triangle at each sample it covers on the kept side. A
+    /// sample on an edge is its triangle's by the edge's direction, so it
+    /// is counted once of the two that share the edge, however rounded.
+    fn count(&mut self, s: &[Screen; 3]) {
+        let Some(sec) = &self.section else { return };
+        let planes = sec.planes.len();
+        let at = s.map(|v| [f64::from(v.x), f64::from(v.y)]);
+        let side = |a: [f64; 2], b: [f64; 2], p: [f64; 2]| {
+            (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+        };
+        // The same number from both sides of the edge, but for its sign.
+        let edge = |a: [f64; 2], b: [f64; 2], p: [f64; 2]| match a <= b {
+            true => side(a, b, p),
+            false => -side(b, a, p),
+        };
+        let area = side(at[0], at[1], at[2]);
+        if area == 0.0 {
+            return;
+        }
+        // As in `fill_with`: a front has negative area.
+        let (o, by) = match area < 0.0 {
+            true => ([0, 2, 1], -1),
+            false => ([0, 1, 2], 1),
+        };
+        let (q, area) = (o.map(|k| at[k]), area.abs());
+        let ends = [(q[1], q[2]), (q[2], q[0]), (q[0], q[1])];
+        let mine = ends.map(|(a, b)| a < b);
+        let inv = o.map(|k| 1.0 / f64::from(s[k].w));
+        let [columns, rows] = self.around(s.iter().copied());
+        for y in rows {
+            for x in columns.clone() {
+                let p = [x as f64 + 0.5, y as f64 + 0.5];
+                let w = ends.map(|(a, b)| edge(a, b, p));
+                if (0..3).any(|k| w[k] < 0.0 || (w[k] == 0.0 && !mine[k])) {
+                    continue;
+                }
+                let b = [0, 1, 2].map(|k| w[k] / area * inv[k]);
+                let iw = b[0] + b[1] + b[2];
+                let gone = (0..planes).any(|k| {
+                    let d = (0..3).map(|c| b[c] * f64::from(s[o[c]].cut[k]));
+                    d.sum::<f64>() / iw > 0.0
+                });
+                if !gone {
+                    self.inside[(y - self.y0) * self.width + x].count += by;
+                }
+            }
+        }
+    }
+
+    /// Draws the cap of the solid counted, all of it on the columns and
+    /// rows `at`, and forgets it for the next.
+    fn cap_solid(&mut self, at: [core::ops::Range<usize>; 2]) {
+        for y in at[1].clone() {
+            for i in at[0].clone().map(|x| (y - self.y0) * self.width + x) {
+                let c = std::mem::replace(&mut self.inside[i], Inside::NONE);
+                // Solids that overlap: the one that ends first.
+                if c.count > 0 && c.depth < self.depth[i] {
+                    (self.depth[i], self.color[i], self.cap[i]) = (c.depth, c.color, true);
+                }
+            }
+        }
+    }
+
+    /// A solid's front, once every cap is drawn: a cap is all there is to
+    /// see where it is.
+    fn front_triangle(&mut self, s: [Screen; 3], shade: [f32; 3], color: Rgb) {
+        self.fill(s, shade, Facing::Front, |b, i, z, light, _, _| {
+            if z < b.depth[i] && !b.cap[i] {
+                b.depth[i] = z;
+                b.color[i] = color.map(|c| c * light);
+            }
+        });
+    }
+
+    /// The columns and rows of this band that `corners` lie between.
+    fn around(&self, corners: impl Iterator<Item = Screen>) -> [core::ops::Range<usize>; 2] {
+        let mut b = [[f32::INFINITY, f32::NEG_INFINITY]; 2];
+        for c in corners {
+            for (b, x) in b.iter_mut().zip([c.x, c.y]) {
+                *b = [b[0].min(x), b[1].max(x)];
+            }
+        }
+        let range = |[lo, hi]: [f32; 2], from: usize, to: usize| {
+            let from = lo.floor().max(from as f32) as usize;
+            from..(hi.ceil().min(to as f32).max(0.0) as usize).max(from)
+        };
+        [
+            range(b[0], 0, self.width),
+            range(b[1], self.y0, self.y0 + self.rows),
+        ]
     }
 
     /// A sheet's triangle: its front lit as a solid's, its back lit by
@@ -1757,6 +1897,19 @@ pub fn render(
         perspective: view.perspective,
         light,
     });
+    // The solids a plane passes through: only they have caps.
+    let crossed: Vec<_> = (geometry.solids.iter())
+        .filter(|r| {
+            (0..planes.len()).any(|k| {
+                let cut = || {
+                    (geometry.triangles[(*r).clone()].iter().flat_map(|t| t.p))
+                        .map(|p| planes[k].distance(geometry.positions[p as usize]) as f32)
+                };
+                cut().any(|d| d > IN_PLANE) && cut().any(|d| d < -IN_PLANE)
+            })
+        })
+        .cloned()
+        .collect();
     let (w, h) = (width as usize, height as usize);
     let sw = w * SS;
     let mut rgba = vec![0u8; w * h * 4];
@@ -1771,21 +1924,49 @@ pub fn render(
             if let Some(sec) = &section {
                 b.cap = vec![false; b.color.len()];
                 b.section = Some(sec.clone());
+                b.inside = vec![Inside::NONE; b.color.len()];
             }
-            for t in &geometry.triangles {
-                let (Some(a), Some(c), Some(d)) = (
-                    screen[t.p[0] as usize],
-                    screen[t.p[1] as usize],
-                    screen[t.p[2] as usize],
-                ) else {
-                    continue;
-                };
-                let s = [
-                    shade(t.n[0], light),
-                    shade(t.n[1], light),
-                    shade(t.n[2], light),
+            // A triangle's corners, unless one is behind the eye. A face
+            // lying in a plane is its solid's whole outside there: kept
+            // with the solid, or cut away with it.
+            let corners = |t: &Triangle| {
+                let mut s = [
+                    screen[t.p[0] as usize]?,
+                    screen[t.p[1] as usize]?,
+                    screen[t.p[2] as usize]?,
                 ];
-                b.triangle([a, c, d], s, t.color);
+                for (k, plane) in planes.iter().enumerate() {
+                    if s.iter().all(|s| s.cut[k].abs() <= IN_PLANE) {
+                        if dot(plane.normal, t.n[0].map(f64::from)) < 0.0 {
+                            return None;
+                        }
+                        s.iter_mut().for_each(|s| s.cut[k] = 0.0);
+                    }
+                }
+                Some(s)
+            };
+            let lit = |t: &Triangle| t.n.map(|n| shade(n, light));
+            // The caps first, a solid at a time, then the solids' fronts.
+            for solid in &crossed {
+                let solid = &geometry.triangles[solid.clone()];
+                for t in solid {
+                    if let Some(s) = corners(t) {
+                        b.counted_triangle(s, t.color);
+                    }
+                }
+                let at = b.around(solid.iter().filter_map(corners).flatten());
+                b.cap_solid(at);
+            }
+            let mut solids = geometry.solids.iter().peekable();
+            for (i, t) in geometry.triangles.iter().enumerate() {
+                while solids.next_if(|r| r.end <= i).is_some() {}
+                let whole = solids.peek().is_some_and(|r| r.contains(&i));
+                if let Some(s) = corners(t) {
+                    match section.is_some() && whole {
+                        true => b.front_triangle(s, lit(t), t.color),
+                        false => b.triangle(s, lit(t), t.color),
+                    }
+                }
             }
             for t in &geometry.sheets {
                 let (Some(a), Some(c), Some(d)) = (
@@ -2796,6 +2977,7 @@ pub(crate) mod tests {
         Geometry {
             positions,
             triangles,
+            solids: vec![0..12],
             sheets: Vec::new(),
             lines: Vec::new(),
             labels: Vec::new(),
@@ -3491,6 +3673,160 @@ pub(crate) mod tests {
         g.sections.clear();
         let whole = render(&g, &c, 64, 64, bare()).unwrap();
         assert_eq!(&at(&whole, 32, 33)[..3], &lit.map(to_u8));
+    }
+
+    /// A round bar of `n` sides about z, `radii` outside and, for a
+    /// tube, inside, its first corner turned by `turn` of a side.
+    pub(crate) fn round(
+        g: &mut Geometry,
+        (outer, inner): (f64, Option<f64>),
+        (z0, z1): (f64, f64),
+        (n, turn): (u32, f64),
+        color: Rgb,
+    ) {
+        let (base, first) = (g.positions.len() as u32, g.triangles.len());
+        for r in [outer, inner.unwrap_or(0.0)] {
+            for z in [z0, z1] {
+                g.positions.extend((0..n).map(|k| {
+                    let a = (f64::from(k) + turn) * std::f64::consts::TAU / f64::from(n);
+                    let (sin, cos) = (ryukei::math::sin(a), ryukei::math::cos(a));
+                    [r * cos, r * sin, z]
+                }));
+            }
+        }
+        let mut quad = |q: [u32; 4]| {
+            for p in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+                let at = p.map(|i| g.positions[i as usize]);
+                let normal = cross(sub(at[1], at[0]), sub(at[2], at[0]));
+                let long = dot(normal, normal).sqrt();
+                if long > 1e-12 {
+                    let n = [normal.map(|x| (x / long) as f32); 3];
+                    g.triangles.push(Triangle { p, n, color });
+                }
+            }
+        };
+        for k in 0..n {
+            let j = (k + 1) % n;
+            let at = |ring: u32, k: u32| base + ring * n + k;
+            quad([at(0, k), at(0, j), at(1, j), at(1, k)]);
+            quad([at(1, k), at(1, j), at(3, j), at(3, k)]);
+            quad([at(0, j), at(0, k), at(2, k), at(2, j)]);
+            if inner.is_some() {
+                quad([at(2, j), at(2, k), at(3, k), at(3, j)]);
+            }
+        }
+        g.solids.push(first..g.triangles.len());
+    }
+
+    /// Issue #2538: a shaft in a bore of its own size, cut along both.
+    /// Their faces lie on each other, so neither is nearer: every pixel
+    /// of each part's cut shows that part's cut face, whichever is drawn
+    /// first and however their meshes meet.
+    #[test]
+    fn a_shaft_in_a_bore_of_its_size_is_cut_clean() {
+        let (red, blue) = ([0.8, 0.2, 0.2], [0.2, 0.3, 0.8]);
+        let shaft = |g: &mut Geometry, m| round(g, (0.3, None), (-1.0, 1.0), m, red);
+        let housing = |g: &mut Geometry, m| round(g, (0.8, Some(0.3)), (-1.0, 1.0), m, blue);
+        let cameras = [
+            ([0.0, -6.0, 0.0], Projection::Orthographic { height: 2.4 }),
+            ([0.0, -6.0, 0.0], Projection::Perspective { fov_deg: 25.0 }),
+            ([2.5, -5.0, 2.0], Projection::Perspective { fov_deg: 25.0 }),
+        ];
+        // The same corners, corners half a side apart, and other corners.
+        for bore in [(48, 0.0), (48, 0.5), (60, 0.25)] {
+            for swap in [false, true] {
+                let mut g = Geometry::default();
+                if swap {
+                    housing(&mut g, bore);
+                    shaft(&mut g, (48, 0.0));
+                } else {
+                    shaft(&mut g, (48, 0.0));
+                    housing(&mut g, bore);
+                }
+                g.sections = vec![plane([0.0; 3], [0.0, -1.0, 0.0])];
+                for (eye, projection) in cameras {
+                    let c = Camera {
+                        eye,
+                        target: [0.0; 3],
+                        up: [0.0, 0.0, 1.0],
+                        projection,
+                    };
+                    let img = render(&g, &c, 320, 320, bare()).unwrap();
+                    let view = View::new(&c, 320, 320);
+                    let light = shade([0.0, -1.0, 0.0], view.light());
+                    let mut wrong = 0;
+                    for (lo, hi, color) in
+                        [(-0.27, 0.27, red), (0.33, 0.77, blue), (-0.77, -0.33, blue)]
+                    {
+                        let lit = color.map(|x| x * light);
+                        let cap = [lit, lit.map(|x| x * HATCH_SHADE)].map(|c| c.map(to_u8));
+                        for i in 0..=200 {
+                            for k in 0..=200 {
+                                let x = lo + (hi - lo) * f64::from(i) / 200.0;
+                                let z = 0.95 * (f64::from(k) / 100.0 - 1.0);
+                                let (px, py) = view.pixel([x, 0.0, z]).unwrap();
+                                let seen = &at(&img, px as u32, py as u32)[..3];
+                                wrong += usize::from(!cap.iter().any(|c| c == seen));
+                            }
+                        }
+                    }
+                    assert_eq!(wrong, 0, "bore {bore:?}, housing first {swap}, {c:?}");
+                }
+            }
+        }
+    }
+
+    /// Issue #2538: where two parts touch at the plane itself, the one
+    /// kept shows its face there, and nothing of the one cut away.
+    #[test]
+    fn a_plane_where_two_parts_touch_shows_the_one_kept() {
+        let (red, blue) = ([0.8, 0.2, 0.2], [0.2, 0.3, 0.8]);
+        for swap in [false, true] {
+            let mut g = Geometry::default();
+            // The tenth of a metre no float holds exactly.
+            let top = 0.1 + 0.2;
+            let mut parts = [((-1.0, top), blue), ((0.3, 1.0), red)];
+            if swap {
+                parts.reverse();
+            }
+            for (z, color) in parts {
+                round(&mut g, (0.8, None), z, (48, 0.0), color);
+            }
+            g.sections = vec![plane([0.0, 0.0, 0.3], [0.0, 0.0, 1.0])];
+            let c = Camera {
+                eye: [0.0, -2.0, 6.0],
+                target: [0.0, 0.0, 0.3],
+                up: [0.0, 1.0, 0.0],
+                projection: Projection::Orthographic { height: 2.4 },
+            };
+            let img = render(&g, &c, 200, 200, bare()).unwrap();
+            let lit = shade([0.0, 0.0, 1.0], View::new(&c, 200, 200).light());
+            let face = blue.map(|x| to_u8(x * lit));
+            for (x, y) in (60..140).flat_map(|x| (60..140).map(move |y| (x, y))) {
+                assert_eq!(&at(&img, x, y)[..3], &face, "({x}, {y}), swapped {swap}");
+            }
+        }
+    }
+
+    /// Issue #2538: samples lying exactly on the edge two triangles share
+    /// are counted once, so a plane that cuts nothing changes nothing.
+    #[test]
+    fn a_sample_on_a_shared_edge_counts_once() {
+        let mut g = cube();
+        for size in [32, 48, 64, 100] {
+            for eye in [[0.5, -5.0, 0.5], [0.5, 0.5, 6.0], [5.0, 0.5, 0.5]] {
+                let c = Camera {
+                    eye,
+                    target: [0.5; 3],
+                    up: [0.0, if eye[2] > 5.0 { 1.0 } else { 0.0 }, 1.0],
+                    projection: Projection::Orthographic { height: 2.0 },
+                };
+                g.sections.clear();
+                let whole = render(&g, &c, size, size, bare()).unwrap();
+                g.sections = vec![plane([0.5, 0.5, 9.0], [0.0, 0.0, 1.0])];
+                assert_eq!(render(&g, &c, size, size, bare()).unwrap(), whole);
+            }
+        }
     }
 
     #[test]

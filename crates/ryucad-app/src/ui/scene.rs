@@ -19,11 +19,15 @@
 //!
 //! Section planes ([`Scene::cut`]) cut everything away on their far side,
 //! fragment by fragment. While they cut, the scene draws with a second
-//! set of pipelines and a depth target with a stencil: faces are drawn
-//! both ways round, and a back face nearest the eye is a cap, lit as the
-//! plane the view enters the kept side through and hatched, as `ryucad
-//! render` draws it; it marks the stencil, and nothing drawn after (edges,
-//! sketches, highlights, ghosts, translucent faces) is drawn over a cap.
+//! set of pipelines and a depth target with a stencil. Each solid a plane
+//! passes through is counted into it by itself, its backs less its fronts:
+//! where that isn't 0 the kept side begins inside it, and its nearest back
+//! there is a cap, lit as the plane the view enters the kept side through
+//! and hatched, as `ryucad render` draws it. The cap marks the stencil
+//! ([`CAP`]), and nothing drawn after (solids' fronts, edges, sketches,
+//! highlights, ghosts, translucent faces) is drawn over it. Which face is
+//! nearest alone can't tell: two parts that touch have a back and a front
+//! at one depth (#2538).
 //! A frame with no planes draws as before.
 //!
 //! A sheet (ryucad 18) has no inside, so its back is seen: its faces are
@@ -81,6 +85,8 @@ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// The depth target while section planes cut, with a stencil marking
 /// caps.
 const DEPTH_CUT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
+/// The stencil's bit where a cap is; the rest count one solid's faces.
+const CAP: u32 = 0x80;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -197,6 +203,24 @@ fn cut(p: vec3<f32>) -> bool {
     return false;
 }
 
+// How far a face's corner at `p`, its normal `n` there, is on each plane's
+// cut side. A face lying in a plane goes with its solid: kept where the
+// solid is on the kept side, however its corners were rounded (#2538).
+// Said at the corners: a pixel beside a thin triangle is rounded worse.
+fn beyond(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let near = 1e-7 + 1e-6 * length(p);
+    var d = vec3<f32>(-1.0);
+    let planes = i32(u.eye.w);
+    for (var k = 0; k < planes; k++) {
+        let along = dot(u.planes[k].xyz, normalize(n));
+        d[k] = dot(u.planes[k].xyz, p) + u.planes[k].w;
+        if abs(d[k]) < near && abs(along) > 0.9999 {
+            d[k] = -near * sign(along);
+        }
+    }
+    return d;
+}
+
 // The normal of the plane the sight line to `p` enters the kept side
 // through last: what a cap at `p` is lit as.
 fn entry(p: vec3<f32>) -> vec3<f32> {
@@ -245,6 +269,9 @@ struct VOut {
     @location(0) normal: vec3<f32>,
     @location(1) color: vec4<f32>,
     @location(2) world: vec3<f32>,
+    // Where the face covers the pixel: beyond its edge it may be cut and
+    // the face not, or the face and it not.
+    @location(3) @interpolate(perspective, centroid) beyond: vec3<f32>,
 }
 
 fn vs_face_at(v: VIn) -> VOut {
@@ -254,6 +281,7 @@ fn vs_face_at(v: VIn) -> VOut {
     o.normal = turned(v);
     o.color = v.color;
     o.world = p.xyz;
+    o.beyond = beyond(o.world, o.normal);
     return o;
 }
 
@@ -269,11 +297,18 @@ fn vs_face_at(v: VIn) -> VOut {
     return o;
 }
 
+// A solid's faces on the kept side, for the stencil alone to count.
+@fragment fn fs_count(i: VOut) {
+    if any(i.beyond > vec3<f32>(0.0)) {
+        discard;
+    }
+}
+
 // Faces both ways round while planes cut: a back face is a cap, lit as
 // its entry plane and hatched (`ryucad::render::HATCH` pixels apart,
 // `HATCH_SHADE` as bright).
 @fragment fn fs_cut_face(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    if cut(i.world) {
+    if any(i.beyond > vec3<f32>(0.0)) {
         discard;
     }
     var n = normalize(i.normal);
@@ -320,7 +355,7 @@ fn vs_face_at(v: VIn) -> VOut {
 }
 
 @fragment fn fs_face(i: VOut) -> @location(0) vec4<f32> {
-    if cut(i.world) {
+    if any(i.beyond > vec3<f32>(0.0)) {
         discard;
     }
     let n = normalize(i.normal);
@@ -444,6 +479,7 @@ fn oit(c: vec4<f32>, z: f32) -> Oit {
     }
     o.normal = turned(v);
     o.color = v.color;
+    o.beyond = beyond(o.world, o.normal);
     return o;
 }
 "#;
@@ -550,6 +586,12 @@ struct GpuBody {
     edges: Pieces,
     /// Its translucent faces, and the edges only they bound.
     glass: Option<Glass>,
+    /// Its opaque faces alone bound no solid: a face of it has no mesh,
+    /// or is translucent.
+    open: bool,
+    /// The box of its mesh's positions.
+    lo: [f32; 3],
+    hi: [f32; 3],
 }
 
 impl GpuBody {
@@ -720,6 +762,8 @@ pub struct DrawList<'a> {
 /// planes cut (its depth target with a stencil).
 struct Pipes {
     faces: wgpu::RenderPipeline,
+    /// Only while planes cut.
+    cut: Option<CutPipes>,
     paint: wgpu::RenderPipeline,
     /// A sheet's faces both ways round, its back tinted; while planes cut
     /// they clear the stencil either way (never a cap).
@@ -740,6 +784,16 @@ struct Pipes {
     /// Translucent marks, unlit: datum planes.
     glass_marks: wgpu::RenderPipeline,
     xray: XrayPipes,
+}
+
+/// What draws caps: a solid's faces counted, its backs where the count
+/// isn't 0, and the count cleared; and the faces of a body that isn't
+/// closed ([`GpuBody::open`]), both ways round.
+struct CutPipes {
+    count: wgpu::RenderPipeline,
+    caps: wgpu::RenderPipeline,
+    forget: wgpu::RenderPipeline,
+    open: wgpu::RenderPipeline,
 }
 
 /// What draws see-through bodies (design 1838): their faces, a sheet's
@@ -1146,8 +1200,8 @@ impl Scene {
                     },
                     depth_stencil: Some(wgpu::DepthStencilState {
                         format: depth,
-                        // Translucent faces hide nothing.
-                        depth_write_enabled: Some(blend.is_none()),
+                        // Translucent faces hide nothing, nor counted ones.
+                        depth_write_enabled: Some(blend.is_none() && entry.1 != "fs_count"),
                         depth_compare: Some(compare),
                         stencil,
                         bias: Default::default(),
@@ -1163,7 +1217,10 @@ impl Scene {
                         targets: &[Some(wgpu::ColorTargetState {
                             format: FORMAT,
                             blend,
-                            write_mask: wgpu::ColorWrites::ALL,
+                            write_mask: match entry.1 {
+                                "fs_count" => wgpu::ColorWrites::empty(),
+                                _ => wgpu::ColorWrites::ALL,
+                            },
                         })],
                     }),
                     multiview_mask: None,
@@ -1361,9 +1418,14 @@ impl Scene {
             "fs_xray_lines",
             wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
         );
-        // While planes cut: faces both ways round, a back face nearest
-        // marking the stencil (1, a cap) and a front face clearing it;
-        // everything after drawn only where it is clear.
+        // While planes cut, a solid they pass through is drawn three times
+        // over: its faces counted in the stencil's low bits, a back one
+        // more and a front one less; its backs where that isn't 0, the
+        // nearest a cap marked with `CAP`; and its backs again, which
+        // cover all that was counted, to clear the count. What bounds no
+        // solid by itself is a cap where its back is nearest, and none
+        // where its front is. Everything after is drawn only where the
+        // stencil is 0.
         let edge = |pass_op| wgpu::StencilFaceState {
             compare: wgpu::CompareFunction::Always,
             fail_op: wgpu::StencilOperation::Keep,
@@ -1376,9 +1438,31 @@ impl Scene {
             read_mask: 0xff,
             write_mask: 0xff,
         };
+        let counting = |front, back| wgpu::StencilState {
+            front: edge(front),
+            back: edge(back),
+            read_mask: 0xff,
+            write_mask: !CAP,
+        };
+        let count = counting(
+            wgpu::StencilOperation::DecrementWrap,
+            wgpu::StencilOperation::IncrementWrap,
+        );
+        let forget = counting(wgpu::StencilOperation::Zero, wgpu::StencilOperation::Zero);
         let clear = wgpu::StencilFaceState {
             compare: wgpu::CompareFunction::Equal,
             ..wgpu::StencilFaceState::IGNORE
+        };
+        // The count alone is compared, and `CAP` alone written.
+        let caps = wgpu::StencilState {
+            front: wgpu::StencilFaceState::IGNORE,
+            back: wgpu::StencilFaceState {
+                compare: wgpu::CompareFunction::NotEqual,
+                pass_op: wgpu::StencilOperation::Replace,
+                ..wgpu::StencilFaceState::IGNORE
+            },
+            read_mask: !CAP,
+            write_mask: CAP,
         };
         let off_caps = wgpu::StencilState {
             front: clear,
@@ -1395,7 +1479,12 @@ impl Scene {
         };
         let pipes = |cutting: bool| {
             let (depth, faces, others, sheets) = if cutting {
-                (DEPTH_CUT, mark.clone(), off_caps.clone(), uncapped.clone())
+                (
+                    DEPTH_CUT,
+                    off_caps.clone(),
+                    off_caps.clone(),
+                    uncapped.clone(),
+                )
             } else {
                 (
                     DEPTH,
@@ -1463,13 +1552,27 @@ impl Scene {
                     (depth, others.clone()),
                 ),
                 faces: pipeline(
-                    ("vs_face", if cutting { "fs_cut_face" } else { "fs_face" }),
+                    ("vs_face", "fs_face"),
                     tri,
                     wgpu::CompareFunction::Less,
-                    if cutting { None } else { back },
+                    back,
                     None,
                     (depth, faces),
                 ),
+                cut: cutting.then(|| {
+                    let always = wgpu::CompareFunction::Always;
+                    let front = Some(wgpu::Face::Front);
+                    let face = |entry, compare, cull, stencil: &wgpu::StencilState| {
+                        let to = (depth, stencil.clone());
+                        pipeline(("vs_face", entry), tri, compare, cull, None, to)
+                    };
+                    CutPipes {
+                        count: face("fs_count", always, None, &count),
+                        caps: face("fs_cut_face", less, front, &caps),
+                        forget: face("fs_count", always, None, &forget),
+                        open: face("fs_cut_face", less, None, &mark),
+                    }
+                }),
                 sheets: pipeline(
                     ("vs_face", "fs_sheet"),
                     tri,
@@ -1755,6 +1858,12 @@ impl Scene {
                 }
             };
             self.uploads += 1;
+            let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+            for p in &m.positions {
+                for k in 0..3 {
+                    (lo[k], hi[k]) = (lo[k].min(p[k]), hi[k].max(p[k]));
+                }
+            }
             self.bodies.insert(
                 at,
                 GpuBody {
@@ -1762,6 +1871,9 @@ impl Scene {
                     faces,
                     indices,
                     edges: Pieces::new(device, "edges", &edges, 2, max),
+                    open: glass.is_some() || !m.faults.is_empty(),
+                    lo,
+                    hi,
                     glass,
                 },
             );
@@ -1835,6 +1947,9 @@ impl Scene {
                     indices: None,
                     edges: Pieces::new(device, "ghost edges", &[], 2, self.max_buffer),
                     glass: None,
+                    open: true,
+                    lo: [0.0; 3],
+                    hi: [0.0; 3],
                 },
             );
         }
@@ -1868,6 +1983,9 @@ impl Scene {
                     indices: None,
                     edges: Pieces::new(device, "deleted edges", &[], 2, self.max_buffer),
                     glass: None,
+                    open: true,
+                    lo: [0.0; 3],
+                    hi: [0.0; 3],
                 },
             );
         }
@@ -1958,6 +2076,20 @@ impl Scene {
     /// ever).
     pub fn cut(&mut self, cut: Cut) {
         self.cut = cut;
+    }
+
+    /// Whether a section plane passes through `b`'s box where `at` puts
+    /// it: only such a solid has a cap.
+    fn crosses(&self, b: &GpuBody, at: &Instance) -> bool {
+        let [x, y, z, t] = at.columns.map(|c| [0, 1, 2].map(|k| f64::from(c[k])));
+        self.cut.planes.iter().take(3).any(|p| {
+            let along = |v: [f64; 3]| (0..3).map(|k| v[k] * p.normal[k]).sum::<f64>();
+            let axes = [along(x), along(y), along(z)];
+            let from = [0, 1, 2].map(|k| t[k] + self.reference[k] - p.origin_m[k]);
+            let mid = (0..3).map(|k| axes[k] * f64::from(b.lo[k] + b.hi[k]) / 2.0);
+            let half = (0..3).map(|k| axes[k].abs() * f64::from(b.hi[k] - b.lo[k]) / 2.0);
+            (along(from) + mid.sum::<f64>()).abs() <= half.sum::<f64>()
+        })
     }
 
     /// Draws `list` into the scene's texture, `size` pixels big (shrunk
@@ -2063,6 +2195,7 @@ impl Scene {
             let buffer = instances(device, "occurrences", &all);
             self.instances = Some((all, buffer));
         }
+        let all = &self.instances.as_ref().expect("made above").0;
         // The bodies painted whole: gathered again only when they, or what
         // is drawn and where, change (#2428).
         if self.painted.is_empty() {
@@ -2226,18 +2359,39 @@ impl Scene {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.bind, &[]);
-            // A back face nearest marks its cap with 1; the rest are drawn
-            // where it is 0.
-            pass.set_stencil_reference(1);
             pass.set_vertex_buffer(1, placed.slice(..));
-            // Solids' faces, then sheets' both ways round.
+            if let Some(cut) = &pipes.cut {
+                // The caps, a solid at a time.
+                pass.set_stencil_reference(CAP);
+                for (b, r, _) in runs.iter().filter(|(b, _, sheet)| !sheet && !b.open) {
+                    for i in r.clone().filter(|i| self.crosses(b, &all[*i as usize])) {
+                        for pipe in [&cut.count, &cut.caps, &cut.forget] {
+                            pass.set_pipeline(pipe);
+                            b.draw_faces(&mut pass, i..i + 1);
+                        }
+                    }
+                }
+            }
+            // Solids' faces, then sheets' both ways round; while planes
+            // cut, those of bodies that aren't closed by themselves.
+            pass.set_stencil_reference(0);
+            let cutting = pipes.cut.is_some();
             for (pipe, sheets) in [(&pipes.faces, false), (&pipes.sheets, true)] {
                 pass.set_pipeline(pipe);
                 for (b, r, _) in runs.iter().filter(|(.., s)| *s == sheets) {
-                    b.draw_faces(&mut pass, r.clone());
+                    if sheets || !cutting || !b.open {
+                        b.draw_faces(&mut pass, r.clone());
+                    }
                 }
             }
-            pass.set_stencil_reference(0);
+            if let Some(cut) = &pipes.cut {
+                pass.set_pipeline(&cut.open);
+                pass.set_stencil_reference(CAP);
+                for (b, r, _) in runs.iter().filter(|(b, _, sheet)| !sheet && b.open) {
+                    b.draw_faces(&mut pass, r.clone());
+                }
+                pass.set_stencil_reference(0);
+            }
             // Whole bodies painted, translucent faces too: paint is opaque.
             if let Some(w) = &self.whole {
                 pass.set_vertex_buffer(1, w.at.slice(..));

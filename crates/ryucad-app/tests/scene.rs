@@ -370,6 +370,15 @@ fn a_compare_ghosts_what_is_gone() {
     // about 29 since 11.E moved the compare colours apart for
     // colour-blind eyes.
     assert!(red(&ghosted) > red(&plain) + 20, "{plain:?} {ghosted:?}");
+    // A section plane cuts it as it cuts the model.
+    let off = ryucad::section::Plane {
+        origin_m: [-1.0, 0.0, 0.0],
+        normal: [1.0, 0.0, 0.0],
+    };
+    scene.cut(scene::Cut::of(&[off], &camera));
+    let cut = at(&draw(&mut scene));
+    assert!(close(&cut, srgb(theme::BACKGROUND), 2), "{cut:?}");
+    scene.cut(scene::Cut::default());
     // Out of the compare, the ghost goes.
     scene.sync_ghosts(&device, None, &[]);
     assert_eq!(at(&draw(&mut scene)), plain);
@@ -1842,4 +1851,131 @@ fn glass_draws_without_smoothing() {
         seen.windows(2).all(|w| (w[0] - w[1]).abs() > 0.01),
         "{seen:?}"
     );
+}
+
+/// Issue #2538: a shaft in a bore of its own size and a lid on the
+/// housing, cut along the shaft and at the lid's seat. The parts' faces
+/// lie on each other there, so neither is nearer: every pixel of a part's
+/// cut shows that part, whichever is drawn first.
+#[test]
+fn parts_that_touch_are_cut_clean() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    for first in ["housing", "shaft"] {
+        let p = Project::new();
+        for (part, r, h, z, color) in [
+            ("housing", 16, 40, -20, "#3050d0"),
+            ("shaft", 6, 60, -30, "#d03030"),
+            ("lid", 16, 4, 20, "#30b030"),
+        ] {
+            p.ok(&["part", "create", part]);
+            let round = |id: &str, r: i32, more: &[&str]| {
+                let (r, h, at) = (
+                    format!("radius={r}"),
+                    format!("height={h}"),
+                    format!("0,0,{z}"),
+                );
+                let mut args = vec!["feature", "add", part, "cylinder", "--id", id];
+                args.extend(["--param", &r, "--param", &h, "--origin", &at]);
+                args.extend(more);
+                p.ok(&args);
+            };
+            round("body", r, &[]);
+            if part != "shaft" {
+                round("bore", 6, &["--operation", "cut", "--target", "body"]);
+            }
+            p.ok(&["colour", part, "--colour", color]);
+        }
+        p.ok(&["part", "create", "unit", "--assembly"]);
+        let second = if first == "shaft" { "housing" } else { "shaft" };
+        for of in [first, second, "lid"] {
+            p.ok(&["feature", "add", "unit", "instance", "--id", of, "--of", of]);
+        }
+        let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+        assert!(ws.wait_until(Duration::from_secs(30), |ws| ws.idle()
+            && ws.model.drawn().count() == 3
+            && ws.model.looks.len() == 3));
+        let picker = Picker::new(&ws.model);
+        let (lo, hi) = picker.bounds().unwrap();
+        let centre = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+        let mut scene = Scene::new(&device, &adapter);
+        scene.sync(&device, &ws.model, centre);
+        let size = 400u32;
+        // Regions of the cut (x, y, z, in millimetres), and what is there.
+        type Region = ([f64; 3], [f64; 3], usize);
+        let along: &[Region] = &[
+            ([-5.5, 0.0, -29.0], [5.5, 0.0, 29.0], 0),
+            ([6.5, 0.0, -19.0], [15.5, 0.0, 19.0], 2),
+            ([-15.5, 0.0, -19.0], [-6.5, 0.0, 19.0], 2),
+        ];
+        let seat: &[Region] = &[
+            ([-3.5, -3.5, 20.0], [3.5, 3.5, 20.0], 0),
+            ([7.0, -7.0, 20.0], [13.0, 7.0, 20.0], 2),
+        ];
+        for (origin_m, normal, regions) in [
+            ([0.0; 3], [0.0, -1.0, 0.0], along),
+            ([0.0, 0.0, 0.02], [0.0, 0.0, 1.0], seat),
+        ] {
+            let plane = ryucad::section::Plane { origin_m, normal };
+            for (view, projection) in [
+                (StandardView::Front, view::DEFAULT_PROJECTION),
+                (StandardView::Top, view::DEFAULT_PROJECTION),
+                (StandardView::Iso, view::DEFAULT_PROJECTION),
+                (
+                    StandardView::Iso,
+                    view::Projection::Orthographic { height: 0.09 },
+                ),
+            ] {
+                let camera = view::frame(lo, hi, view, projection);
+                // Only where the cut is seen from the side cut away.
+                let (_, _, forward) = camera.basis();
+                if (0..3).map(|k| forward[k] * normal[k]).sum::<f64>() > -0.1 {
+                    continue;
+                }
+                let pr = Projector::new(&camera, 1.0, centre, 0.04);
+                scene.cut(scene::Cut::of(std::slice::from_ref(&plane), &camera));
+                let list = DrawList {
+                    reference: centre,
+                    matrix: pr.matrix(centre),
+                    perspective: pr.line_pull(),
+                    light: scene::light(&camera),
+                    edges: false,
+                    faces: &[],
+                    background: theme::BACKGROUND,
+                    overlay: &[],
+                    glass: &[],
+                };
+                scene.render(&device, &queue, [size, size], &list);
+                let px = scene.read_pixels(&device, &queue).unwrap().2;
+                let mut wrong = 0;
+                for (a, b, main) in regions {
+                    for (i, j) in (0..=150).flat_map(|i| (0..=150).map(move |j| (i, j))) {
+                        // The second runs along the region's last side.
+                        let t = [f64::from(i) / 150.0, f64::from(j) / 150.0];
+                        let t = [t[0], t[1], if a[2] == b[2] { 0.0 } else { t[1] }];
+                        let m = [0, 1, 2].map(|k| (a[k] + (b[k] - a[k]) * t[k]) / 1000.0);
+                        let n = pr.ndc(m).unwrap();
+                        let s = f64::from(size);
+                        let x = ((n[0] + 1.0) / 2.0 * s) as usize;
+                        let y = ((1.0 - n[1]) / 2.0 * s) as usize;
+                        let c = &px[(y * size as usize + x) * 4..][..3];
+                        let others = (0..3).filter(|k| k != main).map(|k| c[k]).max();
+                        wrong += usize::from(u32::from(c[*main]) < 2 * u32::from(others.unwrap()));
+                    }
+                }
+                // The lid is cut away at its seat: nothing green is left.
+                if normal[2] == 1.0 {
+                    wrong += (px.chunks(4))
+                        .filter(|c| u32::from(c[1]) * 4 > u32::from(c[0].max(c[2])) * 5)
+                        .count();
+                }
+                assert_eq!(
+                    wrong, 0,
+                    "{first} first, {view:?} {projection:?}, {normal:?}"
+                );
+            }
+        }
+    }
 }
