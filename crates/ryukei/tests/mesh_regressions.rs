@@ -1,5 +1,6 @@
 //! Meshes that once took far longer than they should.
 
+use ryukei::Error;
 use ryukei::mesh::{MeshParams, check_mesh, tessellate};
 
 /// Issue #288: one of the race's bodies (three faces, healed from the
@@ -107,6 +108,42 @@ fn a_ruled_chamfer_is_estimated_as_it_meshes() {
     let m = tessellate(&b, &params).unwrap();
     assert!(m.faults.is_empty(), "{:?}", m.faults);
     assert!(m.triangles.len() < 10_000, "{}", m.triangles.len());
+}
+
+/// Issue #2459: the same chamfer at finer chords, whose rails bend hard
+/// over a hundred thousandth of their length. The first estimate said 180
+/// million triangles at 0.14 mm and the mesh was refused; it has 400
+/// thousand. So its mass was refused too.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "slow in a debug build: run it in release")]
+fn a_ruled_chamfer_meshes_finely_and_is_weighed() {
+    let b = ryukei_testkit::race::blend_body(267).expect("seed 267 blends");
+    let m = tessellate(&b, &MeshParams::new(1.4e-4, 0.15)).unwrap();
+    assert!(m.faults.is_empty(), "{:?}", m.faults);
+    assert!(m.triangles.len() < 1_000_000, "{}", m.triangles.len());
+    // A mesh that really is past the most allowed is still refused, by a
+    // count near the mesh's.
+    let few = MeshParams {
+        max_triangles: 10_000,
+        ..MeshParams::new(1.4e-4, 0.15)
+    };
+    match tessellate(&b, &few) {
+        Err(Error::MeshTooLarge { triangles }) => {
+            assert!((100_000..1_000_000).contains(&triangles), "{triangles}");
+        }
+        r => panic!("{:?}", r.map(|m| m.triangles.len())),
+    }
+    let case =
+        ryukei_testkit::blend_bytes::blend_case(&ryukei_testkit::race::seed_bytes(267)).unwrap();
+    let opts = ryukei::measure::MassOptions::default();
+    let whole = ryukei::measure::mass(&case.body, 1.0, &opts)
+        .unwrap()
+        .volume;
+    let cut = ryukei::measure::mass(&b, 1.0, &opts).unwrap().volume;
+    assert!(
+        cut.value() + cut.bound() < whole.value() - whole.bound(),
+        "{cut:?} of {whole:?}"
+    );
 }
 
 /// Issue #552: race body 482 (blend seed 267's, written to STEP in
