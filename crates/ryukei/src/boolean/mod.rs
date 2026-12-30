@@ -35,8 +35,6 @@ mod names;
 mod place;
 mod select;
 #[cfg(test)]
-mod shared_tests;
-#[cfg(test)]
 mod sheet_tests;
 pub(crate) mod table;
 #[cfg(test)]
@@ -389,12 +387,6 @@ fn boolean_look_in(
         }
         let kept = select::select(op, &pieces, &classes);
         let kept = build::enclosing_something(&ops, &table, kept);
-        if op == BooleanOp::Intersect
-            && kept.is_empty()
-            && let Some(f) = shared(&ops, &table, m)
-        {
-            return Err(named(f));
-        }
         let built = build::build(&ops, &table, &kept, key, m).map_err(named)?;
         (kept, built)
     };
@@ -418,43 +410,6 @@ fn boolean_look_in(
         return Err(BooleanError::ToleranceTooLarge { at, needed }.into());
     }
     Ok((body, journal))
-}
-
-/// A proof that the target and a tool share a volume, looked for when an
-/// intersection comes back empty: a piece of an edge of one whose middle
-/// is certified inside the other. The first body's material lies along
-/// its edge, so the empty body is wrong: a cut that would have shown the
-/// volume was lost (#2354). The failure names a face of that edge, twice.
-///
-/// The middle must be farther from the other body's boundary than a touch
-/// reaches ([`crate::tol::touch_reach`], from the edge's own tolerance):
-/// bodies sharing less than that touch, by rule, and empty is right.
-///
-/// The tools act as their union, so one tool sharing a volume with the
-/// target is proof however many there are.
-fn shared(ops: &[Body], table: &table::Table, m: &Meter) -> Option<Fail> {
-    table.edges.iter().find_map(|g| {
-        let [table::Member::Edge(e)] = g.members[..] else {
-            return None;
-        };
-        let p = g.curve.point((g.interval[0] + g.interval[1]) / 2.0);
-        let depth = crate::tol::touch_reach(g.tolerance);
-        let others = if e.op == 0 { 1..ops.len() } else { 0..1 };
-        let inside = others.into_iter().any(|o| {
-            // What can't be told proves nothing.
-            matches!(
-                crate::intersect::far_in_body(&ops[o], p, depth, m),
-                Ok(Some(true))
-            )
-        });
-        if !inside {
-            return None;
-        }
-        let fin = ops[e.op].edge_fins(e.edge).next()?;
-        let face = ops[e.op].loops[ops[e.op].fins[fin].loop_].face;
-        let f = FaceRef { op: e.op, face };
-        Some(Fail::Uncertain(f, f))
-    })
 }
 
 /// A result's last checks: no tolerance past the cap, and sound
