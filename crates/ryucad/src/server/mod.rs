@@ -33,7 +33,7 @@ mod part;
 mod pdm;
 mod route;
 mod session;
-mod view;
+pub(crate) mod view;
 
 use part::rebuild;
 pub(crate) use route::dispatch;

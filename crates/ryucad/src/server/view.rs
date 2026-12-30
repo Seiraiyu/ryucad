@@ -608,7 +608,13 @@ fn inspect_assembly(
         v["bodies"] = json!(bodies);
         return Ok(json!({"part": pid, "occurrences": [v]}));
     }
-    // A part's bodies once, however many places it has.
+    Ok(summed_up(pid, &chosen))
+}
+
+/// An assembly's places, each part's bodies given once, however many
+/// places it has (#2420). No instance reshapes its part today; one that
+/// did would keep its own bodies, and `detail` would say so.
+pub(crate) fn summed_up(pid: &Id, chosen: &[&crate::assembly::Occurrence]) -> Value {
     let hashes = |o: &crate::assembly::Occurrence| -> Vec<(Id, String)> {
         let solids = o.solids.iter();
         solids
@@ -627,7 +633,8 @@ fn inspect_assembly(
     };
     let mut parts: BTreeMap<_, (&crate::assembly::Occurrence, _, usize)> = BTreeMap::new();
     let mut occurrences = Vec::with_capacity(chosen.len());
-    for o in &chosen {
+    let mut differ = 0;
+    for o in chosen {
         let first = parts
             .entry((&o.part, &o.rev))
             .or_insert_with(|| (o, hashes(o), 0));
@@ -638,6 +645,7 @@ fn inspect_assembly(
             v.as_object_mut().expect("an object").remove("solids");
         } else {
             v["bodies"] = json!(summed(o));
+            differ += 1;
         }
         occurrences.push(v);
     }
@@ -649,15 +657,22 @@ fn inspect_assembly(
         .collect();
     let mut v = json!({"part": pid, "occurrences": occurrences, "parts": parts});
     if let Some(o) = chosen.first() {
-        v["detail"] = json!(format!(
+        let mut detail = format!(
             "`parts` has each occurrence's bodies, by its part and rev; their faces, edges and \
              vertices are given for one place at a time, by its path: `ryucad inspect {pid} {}`; \
              or of the part itself: `ryucad inspect {}`",
             crate::assembly::path_text(&o.path),
             o.part
-        ));
+        );
+        if differ > 0 {
+            detail += &format!(
+                "; {differ} of the occurrences have bodies unlike their part's, given in their \
+                 own `bodies`"
+            );
+        }
+        v["detail"] = json!(detail);
     }
-    Ok(v)
+    v
 }
 
 /// The keys of `inspect` that hold metres under a plain name (#1637):
