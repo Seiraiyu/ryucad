@@ -14,12 +14,7 @@ jobs:
       fail-fast: false
       matrix:
         ref:
-          - c842d1dab35fdbacecba5f668c681e07f7994c14
-          - 8e650443ae03da3bc98ba7b7d1c49d168faeed65
-          - 72c353c79d649b86f41c5578c43ccf9485055c2d
-          - f9b2dd31b7e9f69dfc2f3bedbe9ebd4c5d6eaf6f
-          - 4c2240d71daa69401ee5617678ba205b59a5ad8c
-          - 37c9f1c3348d0d09e8dc5968867eb14fbfe6c7a9
+          - e72369b229af419a95421e5375af90283e32e3d5
     steps:
       - uses: actions/checkout@v4
         with:
