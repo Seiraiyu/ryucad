@@ -238,7 +238,11 @@ fn an_idle_repaint_builds_no_tile_again() {
     let p = Project::new().with_part();
     let mut h = window(&p);
     frames(&mut h, loaded);
+    // The doctor's report comes 2 s after the project goes quiet, and
+    // builds the tree again.
+    let quiet = |a: &App| a.opened().ws.idle() && !a.opened().ws.doctor_pending();
     show_tab(&mut h, "activity");
+    frames(&mut h, quiet);
     h.run_steps(3);
     let idle = tile_builds(&h);
     h.run_steps(30);
@@ -257,6 +261,7 @@ fn an_idle_repaint_builds_no_tile_again() {
                 .iter()
                 .any(|r| r.text.starts_with("lid"))
     });
+    frames(&mut h, quiet);
     h.run_steps(3);
     let changed = tile_builds(&h);
     assert!(
