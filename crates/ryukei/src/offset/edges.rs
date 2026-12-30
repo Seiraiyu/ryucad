@@ -828,6 +828,11 @@ fn traced(
     }
     let uv = |k: usize, t: f64| body.fin_uv(fins[k], t.clamp(t0, t1)).map(|p| [p.x, p.y]);
     let solve = |t: f64| -> Option<(Point3, Vector3, [[f64; 2]; 2])> {
+        // A fit asks for each span's middle too, which it doesn't charge,
+        // and a projection below may take seconds: between them nothing
+        // looked at the cancel for 40 s (`global_offset_props`' seed 3,
+        // ryukei 38.E).
+        meter.poll().ok()?;
         let c = curve.eval(t);
         let tan = c.d1.normalize()?.get();
         let tan_d = (c.d2 - tan * c.d2.dot(tan)) / c.d1.length();

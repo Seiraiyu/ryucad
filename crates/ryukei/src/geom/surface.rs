@@ -1,4 +1,5 @@
 use super::curve::{check_length, ring_box};
+use super::offset::Watch;
 use super::{Bent, Curve2, Extrusion, NurbsSurface, Offset, Pipe, Revolution, Sweep};
 use super::{
     Box3, Frame, Mirror, Point2, Point3, PrincipalCurvatures, Projection, Rigid, SurfaceEval,
@@ -7,6 +8,7 @@ use super::{
 use crate::Error;
 use crate::math;
 use crate::tol::ANGULAR_RESOLUTION;
+use crate::work::Meter;
 use core::f64::consts::{FRAC_PI_2, TAU};
 use std::sync::Arc;
 
@@ -215,6 +217,18 @@ impl Torus {
 }
 
 impl Surface {
+    /// The id of a surface that has one, for an operation's tables
+    /// ([`super::nurbs::memo`]): two surfaces of one id are clones.
+    pub(crate) fn id(&self) -> Option<u64> {
+        match self {
+            Self::Nurbs(s) => Some(s.id()),
+            Self::Extrusion(s) => Some(s.id()),
+            Self::Offset(s) => Some(s.id()),
+            Self::Pipe(s) => Some(s.id()),
+            _ => None,
+        }
+    }
+
     /// The frame an analytic surface sits in; a NURBS or a swept surface
     /// has none.
     pub fn frame(&self) -> Option<&Frame> {
@@ -600,6 +614,18 @@ impl Surface {
     /// the surface's parameters (an analytic surface or a pipe ignores
     /// it): a face's, which may be regular where the whole surface isn't.
     pub fn offset_within(&self, d: f64, domain: [[f64; 2]; 2]) -> Option<Result<Self, Error>> {
+        // unmetered: a public function that takes no meter.
+        self.offset_watched(d, domain, Watch::polling(&Meter::free()))
+    }
+
+    /// [`Surface::offset_within`] under `watch`, which an [`Offset`]'s
+    /// certificate looks at.
+    pub(crate) fn offset_watched(
+        &self,
+        d: f64,
+        domain: [[f64; 2]; 2],
+        watch: Watch,
+    ) -> Option<Result<Self, Error>> {
         if !d.is_finite() {
             return Some(Err(Error::NonFinite));
         }
@@ -624,9 +650,8 @@ impl Surface {
             | Self::Revolution(_)
             | Self::Sweep(_)
             | Self::Offset(_)
-            | Self::Bent(_) => {
-                Offset::new(self.clone(), d, domain).map(|o| Self::Offset(Arc::new(o)))
-            }
+            | Self::Bent(_) => Offset::regular_in(self.clone(), d, domain, watch)
+                .map(|o| Self::Offset(Arc::new(o))),
         })
     }
 
@@ -658,6 +683,8 @@ impl Surface {
                             d,
                             self.domain(),
                             super::offset::Turn::Regular,
+                            // unmetered: STEP's reader takes no meter.
+                            Watch::polling(&Meter::free()),
                         )
                     })
                     .map(|o| Self::Offset(Arc::new(o))),

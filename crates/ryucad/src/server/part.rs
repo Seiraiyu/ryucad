@@ -202,6 +202,13 @@ pub(crate) fn rebuild(
         Some(p) => vec![part_id(p)?],
         None => session.project().parts.keys().cloned().collect(),
     };
+    // A part it places whose list can't be read refuses it, as it does the
+    // whole project's (#2278).
+    if part.is_some() {
+        for id in crate::assembly::placed_unread(session.project(), &ids[0]) {
+            order(session.project().part(&id)?)?;
+        }
+    }
     // Members in their sorted order, as a `Value`'s map writes them.
     let mut text = String::from("{");
     if let Some(c) = commit {
