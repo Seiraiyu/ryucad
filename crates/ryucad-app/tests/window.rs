@@ -7756,8 +7756,9 @@ fn looks_review_pictures() {
             // Something to export to, so the main button is on.
             type_into(&mut h, "Save as", "/tmp/bracket-demo.step");
             picture(&mut h, &format!("export-{look}-{theme}"));
-            h.key_press(egui::Key::Escape);
+            h.state_mut().opened_mut().ws.exchange.export = None;
             h.run_steps(3);
+            assert!(h.query_by_label("Save as").is_none(), "the dialog closed");
             if look == "studio" {
                 h.state_mut()
                     .opened_mut()
