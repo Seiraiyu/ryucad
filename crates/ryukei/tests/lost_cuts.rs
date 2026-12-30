@@ -208,6 +208,95 @@ fn a_lid_just_under_a_touch_is_cut_and_joined() {
     }
 }
 
+/// The place of a box whose edge starts `off` metres outside a surface at
+/// `p`, whose normal is `n`, and runs along the tangent `t`: its two sides
+/// there are `phi` and a right angle less `phi` from the tangent plane.
+fn grazing([w, l, h]: [f64; 3], p: Point3, n: Vector3, t: Vector3, phi: f64, off: f64) -> Rigid {
+    let u = n.cross(t);
+    let x = n * math::cos(phi) + u * math::sin(phi);
+    let z = n * math::sin(phi) - u * math::cos(phi);
+    let corner = p + n * off - x * w - z * h;
+    // The box's own y runs along the edge, one way or the other.
+    let back = z.cross(x).dot(t) < 0.0;
+    let corner = if back { corner + t * l } else { corner };
+    Rigid::from_frame(&Frame::new(corner, z, x).unwrap())
+}
+
+/// A box's edge about 10 nm outside a sphere, cylinder or torus (#2504).
+/// The corner where it touches cuts the surface too far from the curves
+/// that pass it, or a piece of curve tens of nanometres long was left out:
+/// a cut ended inside a face, and an intersection gave the whole box, a
+/// unite the bare solid or nothing, a subtraction the solid or nothing.
+#[test]
+fn an_edge_just_outside_a_round_surface_is_no_lost_cut() {
+    let r = 0.05;
+    let ball = primitive::sphere(OpKey(1), r, &Rigid::IDENTITY).unwrap().0;
+    let in_ball = move |p: Point3| r - (p - Point3::ORIGIN).length();
+    // The first report's box, its corner on the sphere.
+    let size = [
+        0.0008828718524182529,
+        0.011058141616068901,
+        0.006331813019263405,
+    ];
+    let mut refused = Vec::new();
+    for nm in [8.0, 10.0, 11.0, 15.0] {
+        let place = at(0.011617128147581748, 0.0, -0.04841229182759271 - nm * 1e-9);
+        refused.extend(held(
+            &format!("sphere {nm} nm"),
+            &ball,
+            &in_ball,
+            size,
+            &place,
+        ));
+    }
+    let h = 0.2;
+    let rod = primitive::cylinder(OpKey(1), r, h, &at(0.0, 0.0, -h / 2.0))
+        .unwrap()
+        .0;
+    let in_rod = move |p: Point3| (r - math::hypot(p.x, p.y)).min(h / 2.0 - p.z.abs());
+    let ring = primitive::torus(OpKey(1), r, 0.015, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let in_ring = move |p: Point3| 0.015 - math::hypot(math::hypot(p.x, p.y) - r, p.z);
+    let (c, s) = (math::cos(0.3), math::sin(0.3));
+    let (out, round) = (Vector3::new(c, s, 0.0), Vector3::new(-s, c, 0.0));
+    let up = Vector3::new(0.0, 0.0, 1.0);
+    let slim = [0.0009, 0.011, 0.0065];
+    for nm in [7.0, 13.0, 20.0] {
+        let place = grazing(slim, Point3::ORIGIN + out * r, out, round, 0.3, nm * 1e-9);
+        refused.extend(held(
+            &format!("cylinder {nm} nm"),
+            &rod,
+            &in_rod,
+            slim,
+            &place,
+        ));
+        // The torus's outer side, and up its tube.
+        let n = out * math::cos(0.4) + up * math::sin(0.4);
+        let p = Point3::ORIGIN + out * r + n * 0.015;
+        let place = grazing(slim, p, n, n.cross(round), 0.3, nm * 1e-9);
+        refused.extend(held(
+            &format!("torus {nm} nm"),
+            &ring,
+            &in_ring,
+            slim,
+            &place,
+        ));
+    }
+    // Round the torus's hole, where the box takes a sliver 50 micrometres
+    // long and nothing else cuts the torus.
+    let n = out * math::cos(2.6) + up * math::sin(2.6);
+    let p = Point3::ORIGIN + out * r + n * 0.015;
+    let place = grazing(slim, p, n, round, 0.9, 30e-9);
+    refused.extend(held("torus's hole", &ring, &in_ring, slim, &place));
+    // Refused, all three operations: the most outside, and the sliver.
+    let want = ["cylinder 20 nm", "torus 20 nm", "torus's hole"];
+    assert_eq!(refused.len(), 9, "{refused:#?}");
+    for w in want {
+        assert_eq!(refused.iter().filter(|r| r.starts_with(w)).count(), 3);
+    }
+}
+
 /// A block one of whose corners a cone's side cuts off within a touch's
 /// reach (#2351): the cuts were taken for touches, one point spoke for the
 /// whole block, and an intersection gave all of it, a unite none, or a

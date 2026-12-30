@@ -300,19 +300,30 @@ impl From<Fail> for Refusal {
 /// A target piece that runs a cut both ways: the cut ends inside its
 /// face.
 fn dangling(table: &Table, pieces: &[Piece]) -> Option<FaceRef> {
-    for p in pieces.iter().filter(|p| p.face.op == 0) {
+    loose_ends(table, pieces)
+        .into_iter()
+        .map(|(piece, ..)| pieces[piece].face)
+        .find(|f| f.op == 0)
+}
+
+/// Every cut a piece runs both ways, so that it ends inside the piece's
+/// face: the piece, the cut, and a face of another operand that made it.
+pub(super) fn loose_ends(table: &Table, pieces: &[Piece]) -> Vec<(usize, GeId, FaceRef)> {
+    let mut out = Vec::new();
+    for (i, p) in pieces.iter().enumerate() {
         let mut seen: BTreeMap<GeId, Sense> = BTreeMap::new();
         for l in &p.loops {
             let Boundary::Arcs(a) = l else { continue };
             for &(g, s) in a {
-                let cut = table.edges[g].pcurves.keys().any(|f| f.op > 0);
-                if seen.insert(g, s).is_some_and(|t| t != s) && cut {
-                    return Some(p.face);
+                if seen.insert(g, s).is_some_and(|t| t != s)
+                    && let Some(&f) = table.edges[g].pcurves.keys().find(|f| f.op != p.face.op)
+                {
+                    out.push((i, g, f));
                 }
             }
         }
     }
-    None
+    out
 }
 
 /// Tools crossing inside a solid target: an edge more than two of the

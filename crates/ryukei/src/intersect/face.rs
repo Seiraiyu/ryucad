@@ -20,7 +20,7 @@
 //! apart without a trace.
 
 use super::Failure;
-use super::cs::{CurveHit, curve_surface_in};
+use super::cs::{CurveHit, Side, curve_surface_in};
 use super::fit::fit_pcurve;
 use super::implicit::Implicit;
 use super::inface::{Place, point_in_face, point_in_face_near};
@@ -406,7 +406,31 @@ pub(super) fn placed(
                 .unwrap_or(0.0);
             for hit in curve_surface_in(curve, edge.interval, other, edge.tolerance.get(), m)? {
                 match hit {
-                    CurveHit::Point { point, .. } => cuts.push((point, tube)),
+                    CurveHit::Point {
+                        point,
+                        before,
+                        after,
+                        ..
+                    } => {
+                        // An end of the edge within tolerance of the surface
+                        // stands for a crossing close by, and the branch may
+                        // pass the end further off than its reach: a corner
+                        // 8 nm off a sphere, 31 nm from the circle its face
+                        // cuts, which stayed whole (#2504). The cut is known
+                        // as far as the branch, up to a touch's reach.
+                        let end = [before, after].contains(&Side::Beyond);
+                        let off = branches
+                            .iter()
+                            .map(|br| (br.curve.distance(point), br.tolerance + slack))
+                            .filter(|&(d, reach)| {
+                                end && d > reach
+                                    && d <= crate::tol::touch_reach(edge.tolerance.get())
+                            })
+                            .map(|(d, _)| d)
+                            .fold(tube, f64::max);
+                        let known = off > tube && m.may_look_again();
+                        cuts.push((point, if known { off } else { tube }));
+                    }
                     CurveHit::On { t } => cuts.extend(t.map(|t| (curve.point(t), tube))),
                 }
             }
@@ -481,9 +505,16 @@ pub(super) fn placed(
             let mid = (s0 + s1) / 2.0;
             // A piece a few tolerances long, at a cut or where the region
             // clips the branch, is no stretch.
+            // Between two cuts it is one, however short: left out, the
+            // curves either side of it no longer meet (#2504).
             let short = 4.0 * reach;
+            let is_cut = |s: f64| {
+                at.iter()
+                    .any(|&t| t == s || period.is_some_and(|p| t + p == s))
+            };
             if br.curve.point(s0).distance(br.curve.point(s1)) <= short
                 && br.curve.point(mid).distance(br.curve.point(s0)) <= short
+                && !(is_cut(s0) && is_cut(s1) && m.may_look_again())
             {
                 continue;
             }
