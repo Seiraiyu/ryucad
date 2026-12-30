@@ -407,6 +407,93 @@ fn a_box_near_a_spheres_surface_does_not_lose_the_sphere() {
     }
 }
 
+/// Several overlapping tools at once. Where two of them touch along a line,
+/// or one's lid runs along the torus's top, a piece of a tool's face has a
+/// cut ending inside it and lies on both sides of another body. That piece
+/// is inside a third tool, or outside the result either way, so the cut is
+/// right and isn't refused (#2504). The volumes are what a count of points
+/// gives, to a hundredth.
+#[test]
+fn a_cut_by_overlapping_tools_is_not_refused() {
+    let block = |x, y, z| {
+        primitive::block(OpKey(2), x, y, z, &Rigid::IDENTITY)
+            .unwrap()
+            .0
+    };
+    let rod = |r, h| {
+        primitive::cylinder(OpKey(2), r, h, &Rigid::IDENTITY)
+            .unwrap()
+            .0
+    };
+    let turned = |quarters: f64, x, y, z| {
+        let turn = quarters * core::f64::consts::FRAC_PI_2;
+        Rigid::rotation(UnitVector3::Z, turn).then_after(&at(x, y, z))
+    };
+    let i = &Rigid::IDENTITY;
+    let all = [
+        (
+            primitive::cylinder(OpKey(1), 0.0125, 0.025, i).unwrap().0,
+            vec![
+                (
+                    block(0.025, 0.010000000000000002, 0.0075),
+                    at(-0.0125, -0.005000000000000001, -0.00375),
+                ),
+                (
+                    rod(0.018750000000000003, 0.015625),
+                    at(0.009375000000000001, 0.0, -0.00625),
+                ),
+                (
+                    block(0.0012500000000000002, 0.018750000000000003, 0.0125),
+                    at(-0.009375000000000001, -0.009375000000000001, -0.0125),
+                ),
+            ],
+            4.225e-6,
+            8.047e-6,
+        ),
+        (
+            primitive::frustum(OpKey(1), 0.02, 0.01, 0.02, i).unwrap().0,
+            vec![
+                (block(0.005, 0.02, 0.025), turned(1.0, -0.0025, 0.012, 0.0)),
+                (block(0.002, 0.01, 0.012), turned(2.0, -0.001, -0.01, 0.012)),
+                (rod(0.012, 0.03), turned(0.5, 0.015, 0.0, -0.01)),
+            ],
+            4.203e-6,
+            1.0458e-5,
+        ),
+        (
+            primitive::torus(OpKey(1), 0.002, 0.0005, i).unwrap().0,
+            vec![
+                (
+                    block(0.0002, 0.0025, 0.0025),
+                    at(-0.0002, -0.00125, -0.0005),
+                ),
+                (rod(0.0015, 0.0015), at(0.0015, 0.0, -0.001)),
+                (block(0.004, 0.0016, 0.004), at(-0.002, 0.0, -0.002)),
+            ],
+            3.936e-9,
+            5.934e-9,
+        ),
+    ];
+    for (solid, tools, common, rest) in &all {
+        let tools: Vec<Tool> = tools
+            .iter()
+            .enumerate()
+            .map(|(k, (body, place))| Tool {
+                key: ToolKey(k as u128 + 1),
+                body,
+                place: *place,
+            })
+            .collect();
+        for (op, want) in [(BooleanOp::Intersect, common), (BooleanOp::Subtract, rest)] {
+            let got = volume(&boolean(OpKey(9), op, solid, &tools).unwrap().0);
+            assert!(
+                (got - want).abs() < 1e-3 * want,
+                "{op:?}: {got:e} against {want:e}"
+            );
+        }
+    }
+}
+
 /// A block one of whose corners a cone's side cuts off within a touch's
 /// reach (#2351): the cuts were taken for touches, one point spoke for the
 /// whole block, and an intersection gave all of it, a unite none, or a
@@ -1023,5 +1110,55 @@ proptest! {
         let o = o - g.x().get() * (w * off.0) - g.y().get() * (d * off.1);
         let place = Rigid::from_frame(&Frame::new(o, up, x).unwrap());
         held(&format!("kind {kind}"), &body, &inside, [w, d, h], &place);
+    }
+}
+
+/// A small box whose edge stands 20 nm out of a sphere, and a cube that
+/// holds the box whole: the box can't matter, so the result is the cube's
+/// own, whichever tool comes first (#2504).
+#[test]
+fn a_grazing_box_inside_another_tool_is_not_refused() {
+    let (r, w) = (0.05f64, 0.03);
+    let (s, c) = (math::sin(0.3), math::cos(0.3));
+    let (out, t) = (Vector3::new(c, s, 0.0), Vector3::new(-s, c, 0.0));
+    let up = Vector3::new(0.0, 0.0, 1.0);
+    let n = out * math::cos(0.4) + up * math::sin(0.4);
+    let u = n.cross(t);
+    let i = &Rigid::IDENTITY;
+    let sphere = primitive::sphere(OpKey(1), r, i).unwrap().0;
+    let (x, z) = (n * c + u * s, n * s - u * c);
+    let slim = [0.0009, 0.011, 0.0065];
+    let square = [0.004, 0.004, 0.004];
+    for size in [slim, square] {
+        let near = Point3::ORIGIN + n * r;
+        let mut corner = near + n * 20e-9 - x * size[0] - z * size[2];
+        if z.cross(x).dot(t) < 0.0 {
+            corner += t * size[1];
+        }
+        let at = Rigid::from_frame(&Frame::new(corner, z, x).unwrap());
+        let small = primitive::block(OpKey(2), size[0], size[1], size[2], &at);
+        let small = small.unwrap().0;
+        let from = near + t * (size[1] / 2.0 - w / 2.0) - (n + u) * (w / 2.0);
+        let at = Rigid::from_frame(&Frame::new(from, u, n).unwrap());
+        let cube = primitive::block(OpKey(3), w, w, w, &at).unwrap().0;
+        let cut = |op, bodies: &[&Body]| {
+            let tools: Vec<Tool> = bodies
+                .iter()
+                .enumerate()
+                .map(|(k, body)| Tool {
+                    key: ToolKey(k as u128 + 1),
+                    body,
+                    place: Rigid::IDENTITY,
+                })
+                .collect();
+            volume(&boolean(OpKey(9), op, &sphere, &tools).unwrap().0)
+        };
+        for op in [BooleanOp::Subtract, BooleanOp::Unite, BooleanOp::Intersect] {
+            let want = cut(op, &[&cube]);
+            for both in [[&small, &cube], [&cube, &small]] {
+                let got = cut(op, &both);
+                assert!((got - want).abs() < 1e-9 * want, "{op:?}: {got:e}");
+            }
+        }
     }
 }
