@@ -2436,12 +2436,87 @@ fn the_tree_shows_sketches_and_what_features_read() {
             .is_some_and(|s| s.state == "under")
     });
     h.step();
-    h.get_by_label("s (sketch, under, 1 dof)");
+    h.get_by_label("s (sketch, 1 free)");
     // Choosing the sketch frames it.
     let before = h.state().opened().view.nav.camera.clone();
-    h.get_by_label("s (sketch, under, 1 dof)").click();
+    h.get_by_label("s (sketch, 1 free)").click();
     frames(&mut h, |a| a.opened().view.chosen.is_some());
     assert_ne!(h.state().opened().view.nav.camera, before);
+}
+
+/// The band says what is open, at the window's right (ryucad 59.A).
+#[test]
+fn the_band_names_what_is_open() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    p.ok(&["part", "create", "q"]);
+    let project = p.root.file_name().unwrap().to_string_lossy().into_owned();
+    let mut h = window(&p);
+    frames(&mut h, |a| a.opened().ws.idle());
+    h.step();
+    h.get_by_label(&project);
+    for part in ["p", "q"] {
+        h.state_mut().opened_mut().ws.model.focus = Some(part.into());
+        h.step();
+        h.get_by_label(&format!("{part}, in {project}"));
+    }
+}
+
+/// The colours `text` is painted in this frame, a piece at a time.
+fn painted(h: &Harness<'static, App>, text: &str) -> Vec<egui::Color32> {
+    let mut out = Vec::new();
+    for s in &h.output().shapes {
+        if let egui::Shape::Text(t) = &s.shape
+            && t.galley.text() == text
+        {
+            out = t
+                .galley
+                .job
+                .sections
+                .iter()
+                .map(|s| s.format.color)
+                .collect();
+        }
+    }
+    out
+}
+
+/// Weak text on the pointed row's fill is under 4.5:1, so the whole row
+/// reads in the text colour there (ryucad 59.A).
+#[test]
+fn a_hovered_row_reads() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, |a| {
+        a.opened().ws.idle() && !a.opened().ws.model.meshes.is_empty()
+    });
+    common::expand_all(&mut h);
+    h.step();
+    let row = "base (box)";
+    let look = h
+        .state()
+        .opened()
+        .view
+        .palette(h.ctx.theme() == egui::Theme::Dark);
+    let (text, weak) = (
+        ryucad_app::ui::style::rgb(look.text),
+        ryucad_app::ui::style::rgb(look.text_weak),
+    );
+    h.event(egui::Event::PointerGone);
+    h.step();
+    assert_eq!(painted(&h, row), [text, weak]);
+    h.get_by_label(row).hover();
+    h.step();
+    h.step();
+    // One piece now: what is drawn in one colour is laid out as one.
+    assert_eq!(painted(&h, row), [text]);
 }
 
 #[test]
@@ -2849,6 +2924,7 @@ fn a_merge_conflict_is_settled_from_its_panel() {
     });
     h.step();
     assert!(h.state().title().contains("(merge in progress)"));
+    h.get_by_label_contains(" (merge in progress)");
     // The Conflicts tile opened, the first of the right tabs, showing.
     assert!(ryucad_app::ui::shell::is_open(
         &h.state().opened().tiles,
@@ -3672,7 +3748,7 @@ fn the_viewports_tab_and_the_title_name_what_is_open() {
     // `name` is the tab's text and in its spoken name; the title has both.
     let named = |h: &Harness<'static, App>, name: &str| {
         h.get_by_role_and_label(egui::accesskit::Role::Button, &format!("Viewport: {name}"));
-        assert_eq!(h.state().title(), format!("{name} — {project} — ryucad"));
+        assert_eq!(h.state().title(), format!("{name}, in {project} — ryucad"));
     };
     // The project's root assembly, with nothing opened by hand.
     named(&h, "frame");
@@ -6084,6 +6160,15 @@ fn view_panels_reaches_its_last_tile_unscrolled() {
             "at {ppp} pixels a point, View > Panels cut Assumptions off: its row {row:?}, the window {:?}",
             h.ctx.content_rect()
         );
+        // Saved before the next window puts the default tiles back, or a
+        // late save would open it with Assumptions already there.
+        let saved = || p.ok(&["config", "get", "ui.layout"])["value"].to_string();
+        let t = Instant::now();
+        while !saved().contains("assumptions") {
+            h.step();
+            assert!(t.elapsed() < Duration::from_secs(30), "never saved");
+            std::thread::sleep(Duration::from_millis(100));
+        }
     }
 }
 
@@ -7675,6 +7760,63 @@ fn start_pictures() {
     let out = std::path::Path::new(env!("CARGO_TARGET_TMPDIR")).join("../start");
     std::fs::create_dir_all(&out).unwrap();
     h.render().unwrap().save(out.join("start.png")).unwrap();
+}
+
+/// ryucad 59.A's visual review: the Export dialog and the start window in
+/// every look, light and dark, and Annotate in Studio, whose accent is
+/// nearest Annotate's colour; into `RYUCAD_REVIEW_DIR`. The window itself
+/// in every look is `looks.rs`'s.
+#[test]
+#[ignore = "review pictures: RYUCAD_REVIEW_DIR=<dir>"]
+fn looks_review_pictures() {
+    let _one = one_at_a_time();
+    assert!(gpu(), "the review needs an adapter");
+    let dir =
+        std::path::PathBuf::from(std::env::var("RYUCAD_REVIEW_DIR").expect("RYUCAD_REVIEW_DIR"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = Project::named("bracket-demo").with_part();
+    let picture = |h: &mut Harness<'static, App>, name: &str| {
+        h.event(egui::Event::PointerGone);
+        h.run_steps(5);
+        h.render()
+            .unwrap()
+            .save(dir.join(format!("{name}.png")))
+            .unwrap();
+    };
+    for look in ["drafting", "graphite", "studio"] {
+        for theme in ["light", "dark"] {
+            p.ok(&["config", "set", "ui.style", look]);
+            p.ok(&["config", "set", "ui.theme", theme]);
+            let mut h = window(&p);
+            frames(&mut h, |a| {
+                loaded(a) && a.opened().ws.session.settings.text("ui.style", "") == look
+            });
+            menu(&mut h, "File", "Export…");
+            shown(&mut h, "Save as");
+            // Something to export to, so the main button is on.
+            type_into(&mut h, "Save as", "/tmp/bracket-demo.step");
+            picture(&mut h, &format!("export-{look}-{theme}"));
+            h.state_mut().opened_mut().ws.exchange.export = None;
+            h.run_steps(3);
+            assert!(h.query_by_label("Save as").is_none(), "the dialog closed");
+            if look == "studio" {
+                h.state_mut()
+                    .opened_mut()
+                    .ws
+                    .set_mode(ryucad_app::core::modes::Mode::Annotate);
+                h.run_steps(3);
+                frames(&mut h, |a| a.opened().ws.idle());
+                picture(&mut h, &format!("annotate-{look}-{theme}"));
+            }
+            menu(&mut h, "File", "Close");
+            frames(&mut h, |a| {
+                matches!(a.screen, ryucad_app::ui::app::Screen::Start(_))
+            });
+            picture(&mut h, &format!("start-{look}-{theme}"));
+        }
+    }
+    p.ok(&["config", "set", "ui.style", "drafting"]);
+    p.ok(&["config", "set", "ui.theme", "system"]);
 }
 
 /// The project `with_part` makes, with a datum plane `d1` 3 mm above the
@@ -10689,11 +10831,12 @@ fn exploded_glass_is_drawn_where_it_moved() {
         last = now;
         assert!(t.elapsed() < Duration::from_secs(30), "never still");
     }
-    // The colour where the case went, and where the peg stayed.
+    // The colour where the case went, and where the peg stayed: on their
+    // front faces, clear of the explode's dashed trail between them.
     let look = |h: &mut Harness<'static, App>| {
         viewport_pixels(h);
         let ppp = h.ctx.pixels_per_point();
-        let at = [[0.0, 0.0, 0.06], [0.0; 3]].map(|q| on_screen(h, q) * ppp);
+        let at = [[0.0, -0.02, 0.06], [0.0, -0.006, 0.0]].map(|q| on_screen(h, q) * ppp);
         let img = h.render().unwrap();
         at.map(|p| img.get_pixel(p.x as u32, p.y as u32).0)
     };

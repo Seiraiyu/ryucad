@@ -139,8 +139,10 @@ pub fn import(
             };
             ui.checkbox(&mut i.solid, label).on_hover_text(tip);
             let typed = !i.path.trim().is_empty();
+            // The next step is the solid one: Plan, then what it planned.
+            let can = typed && !i.waiting;
             ask |= ui
-                .add_enabled(typed && !i.waiting, egui::Button::new("Plan"))
+                .add_enabled(can, ryu_app::buttons::main(can && i.current().is_none(), "Plan"))
                 .on_hover_text("What it would make, without writing anything")
                 .clicked();
             if i.waiting {
@@ -158,8 +160,8 @@ pub fn import(
                 } else {
                     "Import"
                 };
-                go = crate::ui::modes::gated_if(ui, &gate, !i.waiting, egui::Button::new(verb))
-                    .clicked();
+                let can = !i.waiting && !matches!(gate, crate::core::modes::Gate::Refuse(_));
+                go = crate::ui::modes::gated_if(ui, &gate, !i.waiting, ryu_app::buttons::main(can, verb)).clicked();
             }
         });
     if ask {

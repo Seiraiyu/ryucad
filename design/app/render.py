@@ -59,14 +59,14 @@ VARIANTS = [
 
 # (crop name, page, x, y, w, h): details at 2x, Drafting light.
 CROPS = [
-    ("toolbar", "layout", 0, 0, 800, 56),
-    ("tree", "layout", 0, 56, 250, 560),
+    ("toolbar", "layout", 0, 0, 800, 60),
+    ("tree", "layout", 0, 60, 250, 560),
     ("palette", "palette", 480, 50, 640, 340),
     ("error-card", "feedback", 0, 560, 560, 440),
     ("toasts", "feedback", 1240, 700, 360, 300),
     ("progress", "progress", 0, 940, 900, 60),
-    ("form", "form", 1330, 56, 270, 600),
-    ("tree-search", "tree", 0, 56, 250, 420),
+    ("form", "form", 1330, 60, 270, 600),
+    ("tree-search", "tree", 0, 60, 250, 420),
     ("icons-16", "icons", 0, 0, 800, 900),
 ]
 

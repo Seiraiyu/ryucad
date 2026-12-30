@@ -37,12 +37,12 @@ pub fn color32(c: Rgb) -> Color32 {
 /// differ.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Look {
-    /// Warm paper neutrals, one orange accent, square corners, dense.
+    /// Warm paper neutrals, orange and blue, square corners, dense.
     #[default]
     Drafting,
-    /// Cool greys, a blue accent.
+    /// Cool greys, sky blue and slate.
     Graphite,
-    /// White and roomier, an indigo accent, round corners.
+    /// White and roomier, teal and indigo, round corners.
     Studio,
 }
 
@@ -78,12 +78,21 @@ const HIGH_LIGHT: Palette = Palette {
     text: 0x000000,
     text_weak: 0x333333,
     accent: 0x0037a6,
+    on_accent: 0xffffff,
+    band: 0x000000,
+    band_text: 0xffffff,
+    band_mark: 0xffffff,
+    strip: 0xffffff,
+    strip_text: 0x000000,
+    strip_border: 0x000000,
+    tool: 0x000000,
+    hover: 0xe6e6e6,
+    field_border: 0x000000,
     select_bg: 0x0037a6,
     select_fg: 0xffffff,
     warning: 0x7a4d00,
     danger: 0xb00000,
     ok: 0x006b21,
-    info: 0x0037a6,
     focus: 0x0037a6,
     annotate: 0x005a62,
     direct: 0x9c0000,
@@ -102,12 +111,21 @@ const HIGH_DARK: Palette = Palette {
     text: 0xffffff,
     text_weak: 0xd6d6d6,
     accent: 0xffd400,
+    on_accent: 0x000000,
+    band: 0x000000,
+    band_text: 0xffffff,
+    band_mark: 0xffd400,
+    strip: 0x000000,
+    strip_text: 0xffffff,
+    strip_border: 0xffffff,
+    tool: 0xffffff,
+    hover: 0x262626,
+    field_border: 0xffffff,
     select_bg: 0xffd400,
     select_fg: 0x000000,
     warning: 0xffb000,
     danger: 0xff6b6b,
     ok: 0x4cff7a,
-    info: 0x7ab8ff,
     focus: 0xffd400,
     annotate: 0x5ce6ee,
     direct: 0xff8a80,
@@ -128,7 +146,27 @@ pub struct Palette {
     pub border_strong: u32,
     pub text: u32,
     pub text_weak: u32,
+    /// The look's first colour: parts, the main button, what is chosen
+    /// or changed, the open tab's line.
     pub accent: u32,
+    /// The text on the main button.
+    pub on_accent: u32,
+    /// The strip across the window's top, which holds the menus.
+    pub band: u32,
+    pub band_text: u32,
+    /// The app's name on the band.
+    pub band_mark: u32,
+    /// A panel's section heading.
+    pub strip: u32,
+    pub strip_text: u32,
+    pub strip_border: u32,
+    /// The look's second colour: button outlines, links, tools, sketches
+    /// and planes.
+    pub tool: u32,
+    /// A row or a button under the pointer.
+    pub hover: u32,
+    /// Round a typed field and a list that drops down.
+    pub field_border: u32,
     pub select_bg: u32,
     pub select_fg: u32,
     /// Stale, redundant, modified: amber.
@@ -137,15 +175,113 @@ pub struct Palette {
     pub danger: u32,
     /// Released, added: green.
     pub ok: u32,
-    /// Under-defined sketches, proposals: blue.
-    pub info: u32,
     /// The keyboard focus ring.
     pub focus: u32,
     /// Annotate's bar and the viewport's frame while annotating: teal.
+    /// Studio's `accent` is close to it (7.8 apart, fewer for colour-blind
+    /// eyes), so the bar never rests on its colour: its icon, its
+    /// `Annotating:` and the frame say what it is.
     pub annotate: u32,
     /// Direct edit's bar and frame: red, apart from `annotate` for every
     /// simulated vision.
     pub direct: u32,
+}
+
+/// A look's own surfaces, text and status colours: what stays when its
+/// two colours change.
+struct Greys {
+    app: u32,
+    viewport: u32,
+    raised: u32,
+    frame: u32,
+    frame_hover: u32,
+    frame_active: u32,
+    border: u32,
+    border_strong: u32,
+    text: u32,
+    text_weak: u32,
+    warning: u32,
+    danger: u32,
+    ok: u32,
+    annotate: u32,
+    direct: u32,
+    field_border: u32,
+}
+
+/// The two colours a look is made from, and its band: the first marks
+/// parts, what is chosen and the main button; the second is headings,
+/// buttons, sketches and tools.
+struct Pair {
+    first: u32,
+    second: u32,
+    band: u32,
+}
+
+const GRAPHITE: Pair = Pair {
+    first: 0x0b75ac,
+    second: 0x4a5a70,
+    band: 0x26303d,
+};
+const STUDIO: Pair = Pair {
+    first: 0x0b7a75,
+    second: 0x3557f0,
+    band: 0x232c78,
+};
+
+/// `a` with `t` of the way to `b`, a channel at a time.
+fn mix(a: u32, b: u32, t: f64) -> u32 {
+    [16, 8, 0].iter().fold(0, |x, s| {
+        let c = |v: u32| f64::from((v >> s) & 0xff);
+        (x << 8) | (c(a) * (1.0 - t) + c(b) * t).round() as u32
+    })
+}
+
+impl Pair {
+    /// The whole palette, from the pair and the look's greys: lighter and
+    /// darker shades toward white, black or the window's background
+    /// (design 1835, Graphite and Studio).
+    fn palette(&self, g: Greys, dark: bool) -> Palette {
+        const WHITE: u32 = 0xffffff;
+        const BLACK: u32 = 0;
+        let (one, two, app) = (self.first, self.second, g.app);
+        let accent = if dark { mix(one, WHITE, 0.38) } else { one };
+        // In a light theme, then in a dark one.
+        let by = |light: (u32, u32, f64), deep: (u32, u32, f64)| {
+            let (a, b, t) = if dark { deep } else { light };
+            mix(a, b, t)
+        };
+        Palette {
+            app,
+            viewport: g.viewport,
+            raised: g.raised,
+            frame: g.frame,
+            frame_hover: g.frame_hover,
+            frame_active: g.frame_active,
+            border: g.border,
+            border_strong: g.border_strong,
+            text: g.text,
+            text_weak: g.text_weak,
+            accent,
+            on_accent: by((WHITE, WHITE, 0.0), (one, BLACK, 0.85)),
+            band: by((self.band, WHITE, 0.0), (self.band, WHITE, 0.06)),
+            band_text: WHITE,
+            band_mark: mix(one, WHITE, 0.62),
+            strip: by((two, WHITE, 0.88), (two, app, 0.74)),
+            strip_text: by((two, BLACK, 0.5), (two, WHITE, 0.78)),
+            strip_border: by((two, WHITE, 0.74), (two, app, 0.55)),
+            tool: by((two, WHITE, 0.0), (two, WHITE, 0.55)),
+            hover: by((two, WHITE, 0.82), (two, app, 0.6)),
+            field_border: g.field_border,
+            select_bg: by((one, WHITE, 0.84), (one, app, 0.68)),
+            select_fg: by((one, BLACK, 0.38), (one, WHITE, 0.72)),
+            warning: g.warning,
+            danger: g.danger,
+            ok: g.ok,
+            focus: accent,
+            annotate: g.annotate,
+            direct: g.direct,
+        }
+    }
 }
 
 /// A palette colour as egui's.
@@ -204,14 +340,23 @@ impl Look {
                 border_strong: 0xcdc9bf,
                 text: 0x1c1b18,
                 text_weak: 0x6a675f,
-                accent: 0xd4530c,
+                accent: 0xc94c08,
+                on_accent: 0xffffff,
+                band: 0x16305f,
+                band_text: 0xffffff,
+                band_mark: 0xffa26b,
+                strip: 0xe6eefb,
+                strip_text: 0x16305f,
+                strip_border: 0xc9d8f0,
+                tool: 0x2160bf,
+                hover: 0xd9e6fb,
+                field_border: 0x8e8a80,
                 select_bg: 0xfae2d2,
                 select_fg: 0x8c3504,
                 warning: 0x97650a,
                 danger: 0xc93a3a,
                 ok: 0x1f7a3d,
-                info: 0x1f5fc8,
-                focus: 0xd4530c,
+                focus: 0xc94c08,
                 annotate: 0x0d6b73,
                 direct: 0xb3261e,
             },
@@ -227,104 +372,109 @@ impl Look {
                 text: 0xebe8e1,
                 text_weak: 0x908d83,
                 accent: 0xff7a2f,
+                on_accent: 0x1c0f05,
+                band: 0x1b3566,
+                band_text: 0xffffff,
+                band_mark: 0xffa26b,
+                strip: 0x1a2740,
+                strip_text: 0xc4d8ff,
+                strip_border: 0x2a3d61,
+                tool: 0x8db8ff,
+                hover: 0x22355a,
+                field_border: 0x7a776d,
                 select_bg: 0x3d2414,
                 select_fg: 0xffc7a3,
                 warning: 0xe3a63a,
                 danger: 0xf0706b,
                 ok: 0x5cc77f,
-                info: 0x6ea0ff,
                 focus: 0xff7a2f,
                 annotate: 0x4fc8d1,
                 direct: 0xff7a6e,
             },
-            (Look::Graphite, false) => Palette {
-                app: 0xfafbfc,
-                viewport: 0xf1f2f5,
-                raised: 0xffffff,
-                frame: 0xeceef1,
-                frame_hover: 0xe2e5e9,
-                frame_active: 0xd6dae0,
-                border: 0xe3e6ea,
-                border_strong: 0xc8cdd4,
-                text: 0x1b1d21,
-                text_weak: 0x656b73,
-                accent: 0x0c82bf,
-                select_bg: 0xdcedf8,
-                select_fg: 0x075a84,
-                warning: 0x9b680a,
-                danger: 0xcf3f3f,
-                ok: 0x1f7a3d,
-                info: 0x1f5fc8,
-                focus: 0x0c82bf,
-                annotate: 0x0d6b73,
-                direct: 0xb3261e,
-            },
-            (Look::Graphite, true) => Palette {
-                app: 0x18191c,
-                viewport: 0x2f3238,
-                raised: 0x212327,
-                frame: 0x2a2c31,
-                frame_hover: 0x33363c,
-                frame_active: 0x3d4047,
-                border: 0x2b2d32,
-                border_strong: 0x3b3e45,
-                text: 0xe4e6e9,
-                text_weak: 0x91959c,
-                accent: 0x38a3dc,
-                select_bg: 0x133a50,
-                select_fg: 0xbfe3ff,
-                warning: 0xe3a63a,
-                danger: 0xf0706b,
-                ok: 0x5cc77f,
-                info: 0x6ea0ff,
-                focus: 0x38a3dc,
-                annotate: 0x4fc8d1,
-                direct: 0xff7a6e,
-            },
-            (Look::Studio, false) => Palette {
-                app: 0xffffff,
-                viewport: 0xf3f4f6,
-                raised: 0xffffff,
-                frame: 0xf0f1f4,
-                frame_hover: 0xe7e9ed,
-                frame_active: 0xdde0e5,
-                border: 0xe6e8ec,
-                border_strong: 0xd3d7dd,
-                text: 0x15171a,
-                text_weak: 0x686d74,
-                accent: 0x3557f0,
-                select_bg: 0x3557f0,
-                select_fg: 0xffffff,
-                warning: 0x9f6a09,
-                danger: 0xcf3f3f,
-                ok: 0x1f7a3d,
-                info: 0x1f5fc8,
-                focus: 0x3557f0,
-                annotate: 0x0d6b73,
-                direct: 0xb3261e,
-            },
-            (Look::Studio, true) => Palette {
-                app: 0x18191c,
-                viewport: 0x25272b,
-                raised: 0x1f2024,
-                frame: 0x26282c,
-                frame_hover: 0x2e3035,
-                frame_active: 0x373a40,
-                border: 0x26282c,
-                border_strong: 0x34373d,
-                text: 0xecedef,
-                text_weak: 0x8c9096,
-                accent: 0x6f88ff,
-                select_bg: 0x6f88ff,
-                select_fg: 0x0a0f2a,
-                warning: 0xe3a63a,
-                danger: 0xf0706b,
-                ok: 0x5cc77f,
-                info: 0x6ea0ff,
-                focus: 0x6f88ff,
-                annotate: 0x4fc8d1,
-                direct: 0xff7a6e,
-            },
+            (Look::Graphite, false) => GRAPHITE.palette(
+                Greys {
+                    app: 0xfafbfc,
+                    viewport: 0xf1f2f5,
+                    raised: 0xffffff,
+                    frame: 0xeceef1,
+                    frame_hover: 0xe2e5e9,
+                    frame_active: 0xd6dae0,
+                    border: 0xe3e6ea,
+                    border_strong: 0xc8cdd4,
+                    text: 0x1b1d21,
+                    text_weak: 0x656b73,
+                    warning: 0x9b680a,
+                    danger: 0xcf3f3f,
+                    ok: 0x1f7a3d,
+                    annotate: 0x0d6b73,
+                    direct: 0xb3261e,
+                    field_border: 0x858b94,
+                },
+                false,
+            ),
+            (Look::Graphite, true) => GRAPHITE.palette(
+                Greys {
+                    app: 0x18191c,
+                    viewport: 0x2f3238,
+                    raised: 0x212327,
+                    frame: 0x2a2c31,
+                    frame_hover: 0x33363c,
+                    frame_active: 0x3d4047,
+                    border: 0x2b2d32,
+                    border_strong: 0x3b3e45,
+                    text: 0xe4e6e9,
+                    text_weak: 0x91959c,
+                    warning: 0xe3a63a,
+                    danger: 0xf0706b,
+                    ok: 0x5cc77f,
+                    annotate: 0x4fc8d1,
+                    direct: 0xff7a6e,
+                    field_border: 0x7b8089,
+                },
+                true,
+            ),
+            (Look::Studio, false) => STUDIO.palette(
+                Greys {
+                    app: 0xffffff,
+                    viewport: 0xf3f4f6,
+                    raised: 0xffffff,
+                    frame: 0xf0f1f4,
+                    frame_hover: 0xe7e9ed,
+                    frame_active: 0xdde0e5,
+                    border: 0xe6e8ec,
+                    border_strong: 0xd3d7dd,
+                    text: 0x15171a,
+                    text_weak: 0x686d74,
+                    warning: 0x9f6a09,
+                    danger: 0xcf3f3f,
+                    ok: 0x1f7a3d,
+                    annotate: 0x0d6b73,
+                    direct: 0xb3261e,
+                    field_border: 0x868b94,
+                },
+                false,
+            ),
+            (Look::Studio, true) => STUDIO.palette(
+                Greys {
+                    app: 0x18191c,
+                    viewport: 0x25272b,
+                    raised: 0x1f2024,
+                    frame: 0x26282c,
+                    frame_hover: 0x2e3035,
+                    frame_active: 0x373a40,
+                    border: 0x26282c,
+                    border_strong: 0x34373d,
+                    text: 0xecedef,
+                    text_weak: 0x8c9096,
+                    warning: 0xe3a63a,
+                    danger: 0xf0706b,
+                    ok: 0x5cc77f,
+                    annotate: 0x4fc8d1,
+                    direct: 0xff7a6e,
+                    field_border: 0x7b8089,
+                },
+                true,
+            ),
         }
     }
 
@@ -386,9 +536,10 @@ impl Look {
         v.menu_corner_radius = CornerRadius::same(m.window_rounding);
         v.faint_bg_color = c(p.frame);
         v.extreme_bg_color = c(p.frame);
+        v.text_edit_bg_color = Some(c(p.raised));
         v.code_bg_color = c(p.frame);
         v.weak_text_color = Some(c(p.text_weak));
-        v.hyperlink_color = c(p.accent);
+        v.hyperlink_color = c(p.tool);
         v.warn_fg_color = c(p.warning);
         v.error_fg_color = c(p.danger);
         v.selection.bg_fill = c(p.select_bg);
@@ -401,7 +552,7 @@ impl Look {
         w.noninteractive.fg_stroke.color = c(p.text);
         for (state, fill) in [
             (&mut w.inactive, p.frame),
-            (&mut w.hovered, p.frame_hover),
+            (&mut w.hovered, p.hover),
             (&mut w.active, p.frame_active),
             (&mut w.open, p.frame_active),
         ] {
@@ -412,11 +563,14 @@ impl Look {
             state.corner_radius = CornerRadius::same(m.frame_rounding);
             state.expansion = 0.0;
         }
+        // A field and a list that drops down look like something to type in
+        // or open (plain buttons are `buttons::Style`'s).
+        w.inactive.weak_bg_fill = c(p.raised);
+        w.inactive.bg_stroke = Stroke::new(1.0, c(p.field_border));
         // Keyboard focus and hover still show: an accent hairline.
         w.hovered.bg_stroke = Stroke::new(1.0, c(p.border_strong));
         w.active.bg_stroke = Stroke::new(1.0, c(p.accent));
         if contrast == Contrast::High {
-            w.inactive.bg_stroke = Stroke::new(1.0, c(p.border_strong));
             w.hovered.bg_stroke = Stroke::new(1.0, c(p.focus));
             w.open.bg_stroke = Stroke::new(1.0, c(p.focus));
         }
@@ -456,6 +610,7 @@ pub const DARK_VIEWPORT: Rgb = [0.22, 0.23, 0.26];
 pub fn apply(ctx: &egui::Context, look: Look, contrast: Contrast) {
     ctx.set_style_of(egui::Theme::Light, look.style_with(false, contrast));
     ctx.set_style_of(egui::Theme::Dark, look.style_with(true, contrast));
+    crate::buttons::apply(ctx, look, contrast);
 }
 
 /// Simulated colour vision and CIEDE2000, for apps' colour tests.
@@ -533,6 +688,26 @@ mod tests {
         assert!(fails.is_empty(), "{}", fails.join("\n"));
     }
 
+    /// A look's first colour and its second apart for every simulated
+    /// vision. High contrast has one accent and rests on no colour.
+    #[test]
+    fn the_two_colours_stay_apart() {
+        let rgb = |x: u32| -> Rgb {
+            [(x >> 16) & 0xff, (x >> 8) & 0xff, x & 0xff].map(|c| c as f32 / 255.0)
+        };
+        let mut fails = Vec::new();
+        for (look, dark) in LOOKS.iter().flat_map(|l| [(l, false), (l, true)]) {
+            let p = look.palette(dark);
+            for (vision, m) in vision::VISIONS {
+                let d = vision::apart(rgb(p.accent), rgb(p.tool), &m);
+                if d < 10.0 {
+                    fails.push(format!("{look:?} dark={dark} {vision}: {d:.1}"));
+                }
+            }
+        }
+        assert!(fails.is_empty(), "{}", fails.join("\n"));
+    }
+
     #[test]
     fn every_style_the_preference_allows_is_a_look() {
         assert_eq!(Look::parse("graphite"), Look::Graphite);
@@ -584,6 +759,16 @@ mod tests {
                     ("text", p.text),
                     ("text-weak", p.text_weak),
                     ("accent", p.accent),
+                    ("on-accent", p.on_accent),
+                    ("band", p.band),
+                    ("band-text", p.band_text),
+                    ("band-mark", p.band_mark),
+                    ("strip", p.strip),
+                    ("strip-text", p.strip_text),
+                    ("strip-border", p.strip_border),
+                    ("tool", p.tool),
+                    ("hover", p.hover),
+                    ("field-border", p.field_border),
                     ("select-bg", p.select_bg),
                     ("select-fg", p.select_fg),
                     ("focus", p.focus),
@@ -592,7 +777,6 @@ mod tests {
                     ("ok", p.ok),
                     ("warn", p.warning),
                     ("danger", p.danger),
-                    ("info", p.info),
                 ] {
                     assert_eq!(v, token(t), "{name} {theme} {contrast:?} --{t}");
                 }
@@ -637,16 +821,22 @@ mod tests {
                 let viewport = v
                     .iter()
                     .fold(0, |x, c| (x << 8) | (c * 255.0).round() as u32);
-                let rules: [(&[u32], &[u32], f32); 5] = [
+                let rules: [(&[u32], &[u32], f32); 11] = [
                     (&[p.text, p.text_weak], &[p.app, p.raised, p.frame], 4.5),
                     (
-                        &[p.danger, p.info, p.ok, p.warning, p.annotate, p.direct],
+                        &[p.danger, p.ok, p.warning, p.annotate, p.direct],
                         &[p.app, p.raised],
                         4.5,
                     ),
                     (&[p.accent, p.focus], &[p.app, p.raised], 3.0),
                     (&[p.select_fg], &[p.select_bg], 4.5),
                     (&[p.focus], &[p.app, p.raised, viewport], 3.0),
+                    (&[p.on_accent], &[p.accent], 4.5),
+                    (&[p.band_text, p.band_mark], &[p.band], 4.5),
+                    (&[p.strip_text], &[p.strip, p.hover], 4.5),
+                    (&[p.tool], &[p.app, p.raised, p.frame], 4.5),
+                    (&[p.text], &[p.hover], 4.5),
+                    (&[p.field_border], &[p.app, p.raised], 3.0),
                 ];
                 for (fgs, bgs, need) in rules {
                     for &fg in fgs {

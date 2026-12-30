@@ -91,12 +91,11 @@ pub fn bar(
                     r.widget_info(|| {
                         egui::WidgetInfo::labeled(egui::Role::TextInput, true, "Comment")
                     });
-                    let post = modes::gated_if(
-                        ui,
-                        &gate,
-                        !posting && !comment.trim().is_empty(),
-                        egui::Button::new(if editing { "Save" } else { "Post" }),
-                    );
+                    let can = !posting && !comment.trim().is_empty();
+                    let solid = can && !matches!(gate, crate::core::modes::Gate::Refuse(_));
+                    let title = if editing { "Save" } else { "Post" };
+                    let post =
+                        modes::gated_if(ui, &gate, can, ryu_app::buttons::main(solid, title));
                     if post.clicked()
                         || (r.lost_focus() && ui.input(|i| i.key_pressed(egui::Key::Enter)))
                     {

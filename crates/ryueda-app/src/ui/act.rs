@@ -30,7 +30,10 @@ pub fn show(ctx: &egui::Context, w: &mut Window) {
             });
             ui.horizontal(|ui| {
                 if ui
-                    .add_enabled(!text.trim().is_empty(), egui::Button::new("Apply"))
+                    .add_enabled(
+                        !text.trim().is_empty(),
+                        ryu_app::buttons::main(!text.trim().is_empty(), "Apply"),
+                    )
                     .clicked()
                 {
                     apply = true;

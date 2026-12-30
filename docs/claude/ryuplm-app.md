@@ -80,3 +80,8 @@ The design is document 938 in the Coxswain planning project `ryucad-ryukei` (pha
 
 - **Help › About ryuplm** (`help.about`, `core::help`) is `ryu_app::about`'s window: ryuplm's version, commit, target, protocol and output schema, the daemon's build when it differs, the catalogue and the preferences folder, links to the docs and the release notes, and Copy. The participant palette re-picked for colour-blind eyes (#921) moved `ecos-light` and `ecos-dark`.
 
+
+## Colours, band and buttons (decided in ryucad 59.A, design 1835)
+
+- The window takes `ryu-app`'s band, tabs and buttons: see ryucad-app.md's section of the same name. The band shows `App::open_name` (the catalogue's folder), which the title begins with.
+- The People strip has a panel of its own under the band. No button here is a group's main one yet.

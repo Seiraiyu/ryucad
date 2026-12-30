@@ -62,6 +62,22 @@ fn click_at(h: &mut Harness<'static, App>, at: egui::Pos2) {
     h.step();
 }
 
+/// The band says what is open, at the window's right (ryucad 59.A).
+#[test]
+fn the_band_names_what_is_open() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = breakout("band");
+    let mut h = window(&root);
+    frames(&mut h, |a| shown(a).is_some());
+    h.step();
+    let name = root.file_name().unwrap().to_string_lossy();
+    h.get_by_label(&name);
+    assert_eq!(h.state().title(), format!("{name} — ryueda"));
+}
+
 #[test]
 fn a_sheet_opens_from_the_navigator() {
     let _one = one_at_a_time();

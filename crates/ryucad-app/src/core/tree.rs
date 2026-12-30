@@ -28,18 +28,19 @@ pub enum Tint {
     Danger,
     /// Stale, unmeshed, redundant, modified, changed: amber.
     Warn,
-    /// Under-defined, proposed: blue.
-    Info,
     /// Released, added: green.
     Ok,
 }
 
-/// A state after a row's text: an icon and what it says on hover. A badge
-/// never says anything the row's text doesn't.
+/// A state after a row's text: an icon, a word or two for some, and what
+/// it says on hover. A badge never says anything the row's text doesn't.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Badge {
     pub icon: &'static str,
     pub tint: Tint,
+    /// Words painted beside the icon. The row's text has them too, for
+    /// search and screen readers, and leaves them out where it is painted.
+    pub label: Option<String>,
     pub tip: String,
 }
 
@@ -48,6 +49,7 @@ impl Badge {
         Badge {
             icon,
             tint,
+            label: None,
             tip: tip.into(),
         }
     }
@@ -268,7 +270,7 @@ pub fn row_text(f: &Feature, faults: usize, holes: usize) -> String {
         (None, _, None) => "?".to_owned(),
     };
     let kind = match &f.sketch {
-        Some(s) if s.state == "under" => format!("{ty}, under, {} dof", s.dof),
+        Some(s) if s.state == "under" => format!("{ty}, {}", free(s.dof)),
         Some(s) => format!("{ty}, {}", s.state),
         None => ty,
     };
@@ -382,9 +384,25 @@ pub fn mark_colour(m: &Mark) -> Rgb {
 /// reference, and the hidden set and datums don't use the word.
 pub const REFERENCE_TIP: &str = "reference import: the file's geometry, shown, measured and mated, never modelled on; Convert to solid in its menu heals it";
 
+/// How much of an under-defined sketch can still move: `2 free`.
+fn free(dof: impl std::fmt::Display) -> String {
+    format!("{dof} free")
+}
+
+/// An under-defined sketch's badge: a ring still open, and what is free.
+fn under_badge(dof: impl std::fmt::Display + Copy) -> Badge {
+    let one = dof.to_string() == "1";
+    let s = if one { "" } else { "s" };
+    let tip = format!("Under-defined: {dof} degree{s} of freedom left");
+    Badge {
+        label: Some(free(dof)),
+        ..Badge::new("under-defined", Tint::Weak, tip)
+    }
+}
+
 /// A reference import's badge.
 fn reference_badge() -> Badge {
-    Badge::new("file-lock", Tint::Info, REFERENCE_TIP)
+    Badge::new("file-lock", Tint::Weak, REFERENCE_TIP)
 }
 
 /// A compare's badges for a feature: added, changed, moved.
@@ -656,7 +674,7 @@ pub const SHEET: &[(&str, &[SheetEntry])] = &[
             ("Failed", "x-circle", Tint::Danger),
             ("Unmeshed faces", "warning", Tint::Warn),
             ("Stale (sketch, assembly)", "arrows-clockwise", Tint::Warn),
-            ("Sketch under-defined", "pencil-simple-line", Tint::Info),
+            ("Sketch under-defined", "under-defined", Tint::Weak),
             (
                 "Sketch over-defined or failing",
                 "pencil-simple-line",
@@ -668,20 +686,20 @@ pub const SHEET: &[(&str, &[SheetEntry])] = &[
                 "arrow-elbow-down-right",
                 Tint::Weak,
             ),
-            ("Reference import", "file-lock", Tint::Info),
+            ("Reference import", "file-lock", Tint::Weak),
             (
                 "Insert behind its source\u{2019}s newest release",
                 "warning-circle",
                 Tint::Warn,
             ),
-            ("Surface: a sweep that makes a sheet", "sheet", Tint::Info),
+            ("Surface: a sweep that makes a sheet", "sheet", Tint::Accent),
             ("Instance fixed", "push-pin", Tint::Plain),
             ("Mate redundant", "warning-circle", Tint::Warn),
             ("Mate conflicting", "x-circle", Tint::Danger),
             ("Merge conflict", "git-merge", Tint::Danger),
             ("Released", "seal-check", Tint::Ok),
             ("Modified since its release", "seal-warning", Tint::Warn),
-            ("Proposed", "seal-question", Tint::Info),
+            ("Proposed", "seal-question", Tint::Plain),
             ("Obsolete", "prohibit", Tint::Weak),
             ("Compare: added", "plus-circle", Tint::Ok),
             ("Compare: changed", "note-pencil", Tint::Warn),
@@ -822,7 +840,7 @@ fn release_badges(state: &Value, text: &str) -> (Vec<Badge>, bool) {
         _ => {}
     }
     if state["proposed"]["label"].is_string() {
-        out.push(Badge::new("seal-question", Tint::Info, text));
+        out.push(Badge::new("seal-question", Tint::Plain, text));
     }
     (out, weak)
 }
@@ -922,7 +940,7 @@ impl Builder<'_> {
         }
         if surface(part, f) {
             row.badges
-                .push(Badge::new("sheet", Tint::Info, SURFACE_TIP));
+                .push(Badge::new("sheet", Tint::Accent, SURFACE_TIP));
         }
         if let Some((t, colour, badges)) = mark {
             text.push_str(&t);
@@ -941,13 +959,17 @@ impl Builder<'_> {
         row.choose = Some(key.clone());
         row.reference = Some(reference.clone());
         row.menu = Some(row_of(f));
-        // A sketch is tinted by how defined it is.
+        // A sketch's pencil is red over-defined or failing; under-defined,
+        // which is no fault, it says how much is free.
         if let Some(s) = &f.sketch {
             row.tint = match s.state.as_str() {
-                "under" => Tint::Info,
                 "over" | "failing" => Tint::Danger,
                 _ => Tint::Plain,
             };
+            if s.state == "under" {
+                row.badges.push(under_badge(s.dof));
+                row.words.push("under-defined".into());
+            }
             if s.stale {
                 row.badges
                     .push(Badge::new("arrows-clockwise", Tint::Warn, "stale"));
@@ -2565,7 +2587,7 @@ mod tests {
                 "    e1 (extrude, cut)",
                 "      uses s1",
                 "    f1 (fillet): failed (blend_failed)",
-                "  s1 (sketch, under, 2 dof, stale)",
+                "  s1 (sketch, 2 free, stale)",
                 "frame (assembly, under, 1 dof, stale)",
                 "  plate (bracket @ working, fixed)",
                 "  Mates",
@@ -2621,10 +2643,28 @@ mod tests {
             icons("feature:bracket/s1"),
             (
                 "pencil-simple-line",
-                Tint::Info,
-                vec![("arrows-clockwise", Tint::Warn)]
+                Tint::Plain,
+                vec![
+                    ("under-defined", Tint::Weak),
+                    ("arrows-clockwise", Tint::Warn)
+                ]
             )
         );
+        let under = &row("feature:bracket/s1").badges[0];
+        assert_eq!(under.label.as_deref(), Some("2 free"));
+        assert_eq!(under.tip, "Under-defined: 2 degrees of freedom left");
+        assert!(under_badge(1).tip.ends_with("1 degree of freedom left"));
+        // Searched for by its old word still.
+        let search = Tree {
+            query: "under".into(),
+            ..Default::default()
+        };
+        let found: Vec<&str> = search
+            .shown(&rows, &|_, _| false)
+            .iter()
+            .map(|s| rows[s.index].id.as_str())
+            .collect();
+        assert!(found.contains(&"feature:bracket/s1"), "{found:?}");
         assert_eq!(
             icons("feature:frame/plate"),
             ("cube", Tint::Plain, vec![("push-pin", Tint::Plain)])
