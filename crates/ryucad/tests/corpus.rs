@@ -610,6 +610,109 @@ fn the_seeded_faults_name_what_the_project_has() {
     }
 }
 
+/// The truth's rows a rule judges so far, and the finding each one is:
+/// its code, and the measurement (over another, for a ratio).
+fn judged(row: &Value) -> Option<(&str, String, Option<&str>)> {
+    let what = |r: &Value| format!("{}_m", r["what"].as_str().unwrap());
+    Some(match row["check"].as_str()? {
+        "drill_diameter" => ("mfg_drill_diameter", "diameter_m".into(), None),
+        "hole_depth_ratio" => ("mfg_hole_depth", "depth_m".into(), Some("diameter_m")),
+        "thread_depth" => ("mfg_thread_depth", what(row), None),
+        _ => return None,
+    })
+}
+
+/// ryumfg's rules (1.A) against the seeded parts: each fault the truth
+/// has a rule for is found at its value, nothing else is, and a `-good`
+/// part has none. A new rule adds its checks to [`judged`].
+#[test]
+fn the_seeded_faults_are_found_at_their_values_and_no_others() {
+    let text = std::fs::read_to_string(corpus().join("mfg-parts.truth.json")).unwrap();
+    let truth: Value = serde_json::from_str(&text).unwrap();
+    let mut s = Session::open(&corpus().join("mfg-parts")).unwrap();
+    let mut found = 0;
+    for (part, rows) in truth["parts"].as_object().unwrap() {
+        let process = match part.split('-').next().unwrap() {
+            "sheet" => "sheet_metal",
+            "print" => "print",
+            _ => "cnc",
+        };
+        let v = call(
+            &mut s,
+            "mfg.check",
+            json!({"part": part, "process": process}),
+        )
+        .unwrap();
+        let mut faults: Vec<&Value> = v["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["verdict"] == "fault")
+            .collect();
+        for r in rows.as_array().unwrap() {
+            let Some((code, key, over)) = judged(r).filter(|_| process == "cnc") else {
+                continue;
+            };
+            let at = faults.iter().position(|f| {
+                f["code"] == code
+                    && f["features"] == json!([r["feature"]])
+                    && f["measured"].get(&key).is_some()
+            });
+            assert_eq!(at.is_some(), r["fault"] == true, "{part}: {r}: {v}");
+            let Some(at) = at else { continue };
+            let m = &faults.remove(at)["measured"];
+            let mm = |k: &str| m[k].as_f64().unwrap() * 1e3;
+            // A ratio's value is its depth over its diameter.
+            let want = r["value"].as_f64().unwrap() * over.map_or(1.0, mm);
+            assert!((mm(&key) - want).abs() < 1e-3, "{part}: {r}: {m}");
+            assert!(m.get(key.replace("_m", "_bounds_m")).is_none(), "{m}");
+            found += 1;
+        }
+        assert!(faults.is_empty(), "{part}: {faults:?}");
+        let sure = process != "cnc" || v["cannot_say"] == 0;
+        assert!(sure, "{part}: {v}");
+    }
+    assert_eq!(found, 6);
+}
+
+/// The same parts through STEP, where no hole says what made it: what was
+/// clear isn't a fault, and what was a fault isn't clear.
+#[test]
+fn a_verdict_never_turns_over_through_step() {
+    let mut s = Session::open(&corpus().join("mfg-parts")).unwrap();
+    let dir = tempfile::tempdir().unwrap();
+    ryucad::server::init(dir.path(), None).unwrap();
+    let mut back = Session::open(dir.path()).unwrap();
+    for part in ["block-bad", "block-good", "holes-bad", "holes-good"] {
+        let file = dir.path().join(format!("{part}.step"));
+        call(&mut s, "export", json!({"part": part, "out": file})).unwrap();
+        call(
+            &mut back,
+            "import",
+            json!({"path": file, "part": part, "solid": true}),
+        )
+        .unwrap();
+        let ask = json!({"part": part, "process": "cnc"});
+        let (a, b) = (
+            call(&mut s, "mfg.check", ask.clone()).unwrap(),
+            call(&mut back, "mfg.check", ask).unwrap(),
+        );
+        for rule in ["hole_depth", "drill_diameter"] {
+            let row = |v: &Value| {
+                let rows = v["rules"].as_array().unwrap();
+                rows.iter().find(|r| r["rule"] == rule).unwrap().clone()
+            };
+            let (a, b) = (row(&a), row(&b));
+            let turned = [&a["verdict"], &b["verdict"]];
+            assert!(
+                turned != ["clear", "fault"] && turned != ["fault", "clear"],
+                "{part} {rule}: {turned:?}"
+            );
+            assert_eq!(a["judged"], b["judged"], "{part} {rule}");
+        }
+    }
+}
+
 /// Every committed project's feature files, written by older builds, write
 /// back byte for byte: a file without inserts or deletes keeps its format
 /// and its bytes (ryucad 25).

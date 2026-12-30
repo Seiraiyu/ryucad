@@ -5039,6 +5039,7 @@ dependencies = [
  "ryukei",
  "ryukei-testkit",
  "ryumate",
+ "ryumfg",
  "ryupdm",
  "ryusketch",
  "ryustep",
@@ -5310,6 +5311,16 @@ dependencies = [
  "ryukei",
  "ryukei-testkit",
  "ryusketch",
+]
+
+[[package]]
+name = "ryumfg"
+version = "0.0.0"
+dependencies = [
+ "proptest",
+ "rayon",
+ "ryukei",
+ "serde_json",
 ]
 
 [[package]]

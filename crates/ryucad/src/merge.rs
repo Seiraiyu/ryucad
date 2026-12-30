@@ -162,6 +162,7 @@ pub fn merge(base: Option<&Value>, ours: &Value, theirs: &Value) -> Merged {
         crate::doc::files::PART_KIND => json!(crate::doc::files::part_format(&value)),
         crate::doc::appearance::KIND => json!(crate::doc::appearance::format_of(&value)),
         crate::doc::hole_standards::KIND => json!(crate::doc::hole_standards::format_of(&value)),
+        crate::doc::manufacture::KIND => json!(crate::doc::manufacture::format_of(&value)),
         _ => {
             let f = |v: &Value| v["format"].as_u64().unwrap_or(1);
             json!(f(ours).max(f(theirs)))
@@ -3565,8 +3566,21 @@ mod tests {
         let b = file(json!({"process": "sheet_metal"}));
         let (_, o) = bytes(&canonical(&base), &canonical(&a), &canonical(&b));
         assert_eq!(o, Outcome::Conflicts(1));
+        // A method makes the file format 2 (ryumfg 1), whichever side
+        // brings it; two methods are one conflict.
+        let made = |method: &str| json!({"format": 2, "kind": "ryucad.manufacture", "method": method, "process": "cnc"});
+        let (milled, turned) = (made("milled"), made("turned"));
+        let (out, o) = bytes(&canonical(&base), &canonical(&milled), &canonical(&theirs));
+        let mut both = milled.clone();
+        both["material"] = json!("Aluminum 6061-T6");
+        assert_eq!((out, o), (canonical(&both), Outcome::Clean));
+        let (_, o) = bytes(&canonical(&base), &canonical(&milled), &canonical(&turned));
+        assert_eq!(o, Outcome::Conflicts(1));
+        // Cleared again, it is format 1.
+        let (out, o) = bytes(&canonical(&milled), &canonical(&base), &canonical(&milled));
+        assert_eq!((out, o), (canonical(&base), Outcome::Clean));
         // A newer format than this build reads is merged as text.
-        let newer = json!({"format": 2, "kind": "ryucad.manufacture"});
+        let newer = json!({"format": 3, "kind": "ryucad.manufacture"});
         assert!(matches!(
             bytes(&canonical(&base), &canonical(&newer), &canonical(&theirs)).1,
             Outcome::Text(_)

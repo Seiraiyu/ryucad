@@ -1,0 +1,73 @@
+{
+  "format": 1,
+  "kind": "ryucad.mfg_profile",
+  "limits": {
+    "cnc": {
+      "drill_diameter": [
+        {
+          "bound": "min",
+          "level": "advised",
+          "read": "2026-12-29",
+          "source": "https://sendcutsend.com/guidelines/cnc-machining/",
+          "value": "0.0629 in"
+        }
+      ],
+      "hole_depth": [
+        {
+          "bound": "max",
+          "level": "advised",
+          "read": "2026-12-29",
+          "source": "https://www.hubs.com/knowledge-base/how-design-parts-cnc-machining/",
+          "value": "max(0.5 mm, 0.5 * diameter)"
+        },
+        {
+          "bound": "max",
+          "level": "advised",
+          "read": "2026-12-29",
+          "source": "https://www.hubs.com/knowledge-base/how-design-parts-cnc-machining/",
+          "value": "min(2 * thickness, 3 * radius + 1 mm)"
+        },
+        {
+          "bound": "max",
+          "level": "advised",
+          "read": "2026-12-29",
+          "source": "https://www.hubs.com/knowledge-base/how-design-parts-cnc-machining/",
+          "value": "depth / 4"
+        },
+        {
+          "bound": "max",
+          "level": "advised",
+          "read": "2026-12-29",
+          "source": "https://www.hubs.com/knowledge-base/how-design-parts-cnc-machining/",
+          "value": "-depth"
+        },
+        {
+          "bound": "max",
+          "level": "advised",
+          "read": "2026-12-29",
+          "source": "https://www.hubs.com/knowledge-base/how-design-parts-cnc-machining/",
+          "value": "1 mm / diameter"
+        }
+      ],
+      "thread_depth": [
+        {
+          "bound": "max",
+          "level": "advised",
+          "read": "2026-12-29",
+          "source": "https://www.hubs.com/knowledge-base/how-design-parts-cnc-machining/",
+          "value": "3 * diameter",
+          "what": "length"
+        },
+        {
+          "bound": "min",
+          "level": "advised",
+          "read": "2026-12-29",
+          "source": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
+          "value": "0.5 * diameter",
+          "what": "plain"
+        }
+      ]
+    }
+  },
+  "name": "generic"
+}

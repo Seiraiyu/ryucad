@@ -1986,6 +1986,8 @@ fn every_protocol_method_has_a_command() {
         ("holes.list", &["holes"]),
         ("forms.list", &["forms"]),
         ("holes.check", &["holes"]),
+        ("mfg.check", &["mfg", "check"]),
+        ("mfg.profiles", &["mfg", "profiles"]),
         ("fasteners.list", &["fasteners"]),
         ("fasteners.check", &["fasteners", "check"]),
         ("fasteners.place", &["fasteners", "place"]),
@@ -3418,6 +3420,18 @@ fn manufacture_set_from_the_cli_and_undone() {
     assert_eq!(code, 0, "{u}");
     let text = fs::read_to_string(p.daemon.join("parts/p/manufacture.json")).unwrap();
     assert!(text.contains("\"finish\": \"anodized\""), "{text}");
+    // A method undoes as any field does.
+    let (code, v) = p.run_in(
+        &p.daemon,
+        "",
+        &["manufacture", "set", "p", "--method", "turned"],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["result"]["manufacture"]["method"], "turned");
+    let (code, u) = p.run_in(&p.daemon, "", &["undo"]);
+    assert_eq!(code, 0, "{u}");
+    let back = fs::read_to_string(p.daemon.join("parts/p/manufacture.json")).unwrap();
+    assert_eq!(back, text);
 }
 
 #[test]
@@ -11963,6 +11977,38 @@ fn holes_check_from_the_cli() {
     assert_eq!(v["checked"], 1);
     // The options only with --check.
     p.fails(&["holes", "p", "--edge-factor", "2"], "usage", 2);
+}
+
+#[test]
+fn mfg_check_and_profiles_from_the_cli_both_ways() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.ok(&["part", "create", "p"]);
+    p.ok(&[
+        "feature", "add", "p", "box", "--id", "b", "--param", "x=20", "--param", "y=10", "--param",
+        "z=5",
+    ]);
+    let v = p.ok(&["mfg", "check", "p"]);
+    assert_eq!(v["findings"][0]["code"], "mfg_intent_missing");
+    let v = p.ok(&[
+        "mfg",
+        "check",
+        "p",
+        "--process",
+        "cnc",
+        "--profile",
+        "jlccnc",
+    ]);
+    assert_eq!(v["verdict"], "clear", "{v}");
+    assert_eq!(p.ok(&["mfg", "check"])["unstated"]["count"], 1);
+    p.fails(&["mfg", "check", "--process", "cnc"], "usage", 2);
+    p.fails(
+        &["mfg", "check", "p", "--profile", "acme"],
+        "invalid_param",
+        1,
+    );
+    let v = p.ok(&["mfg", "profiles", "jlccnc"]);
+    assert_eq!(v["file"]["name"], "jlccnc");
 }
 
 #[test]
