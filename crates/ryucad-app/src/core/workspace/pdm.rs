@@ -55,16 +55,16 @@ impl Workspace {
         self.pdm.props_part = part.map(str::to_owned);
         self.pdm.props = None;
         if let Some(p) = part {
-            self.read_props(p.to_owned(), None);
+            self.read_props(p.to_owned(), false);
         }
     }
 
-    pub(super) fn read_props(&mut self, part: String, before: Option<Box<PartProps>>) {
+    pub(super) fn read_props(&mut self, part: String, conflicted: bool) {
         let req = Request::PropsGet {
             part: part.clone(),
             rev: self.form_rev(),
         };
-        self.send(req, Route::Pdm(pdm::Asked::Props(part, before)));
+        self.send(req, Route::Pdm(pdm::Asked::Props(part, conflicted)));
     }
 
     /// Saves what was typed into the Part section.
@@ -413,9 +413,9 @@ pub(crate) enum Asked {
     WhereUsed(String),
     /// The BOM tab's `bom.diff` from the compared revision.
     BomDiff,
-    /// A part's properties for the Part section; after a conflict, with
-    /// the form as it was.
-    Props(String, Option<Box<PartProps>>),
+    /// A part's properties for the Part section, and whether a save of
+    /// them conflicted. Laid over the form as it is when the answer comes.
+    Props(String, bool),
     PropsSave,
 }
 
@@ -537,34 +537,53 @@ impl Pdm {
                     && self.ready()
                     && let Some(part) = self.props_part.clone()
                 {
-                    fx.then(Then::ReadProps(part, None));
+                    fx.then(Then::ReadProps(part, false));
                 }
             }
-            (Asked::Props(part, before), Ok(a)) => {
-                if self.props_part.as_deref() == Some(part.as_str()) {
-                    self.props = Some(match (before, &self.props) {
-                        (Some(b), _) => b.reloaded(&a.result),
-                        // Read again under someone typing (after Set up
-                        // PDM): what they typed stays.
-                        (None, Some(p)) if p.part == part => p.refreshed(&a.result),
-                        (None, _) => PartProps::from_get(&a.result),
-                    });
+            (Asked::Props(part, conflicted), Ok(a)) => {
+                if self.props_part.as_deref() != Some(part.as_str()) {
+                    return;
+                }
+                let Some(now) = self.props.as_ref().filter(|p| p.part == part) else {
+                    self.props = Some(PartProps::from_get(&a.result));
+                    return;
+                };
+                // Read again under someone typing: what they typed stays.
+                let mut p = now.refreshed(&a.result);
+                if conflicted && p.dirty() && p.changed.is_empty() {
+                    if p.revision != now.revision {
+                        fx.then(Then::SaveProps);
+                    } else {
+                        p.error = Some(crate::core::edit::not_saved(&part));
+                    }
+                }
+                self.props = Some(p);
+            }
+            (Asked::Props(_, true), Err(e)) => {
+                if let Some(p) = &mut self.props {
+                    p.saving = false;
+                    p.error = Some(e);
                 }
             }
             (Asked::PropsSave, Ok(_)) => {
-                if let Some(p) = &self.props {
+                if let Some(p) = &mut self.props {
+                    // What was written reads back as written.
+                    for x in &mut p.props {
+                        x.field.read = x.field.text.trim().to_owned();
+                    }
                     let part = p.part.clone();
-                    fx.then(Then::ReadProps(part, None));
+                    fx.then(Then::ReadProps(part, false));
                 }
             }
             (Asked::PropsSave, Err(e)) => {
                 if let Some(p) = &mut self.props {
-                    p.saving = false;
                     if e.code == Code::Conflict {
-                        let before = Box::new(p.clone());
+                        // Read it again; still saving until it is known
+                        // whether what was typed can go.
                         let part = p.part.clone();
-                        fx.then(Then::ReadProps(part, Some(before)));
+                        fx.then(Then::ReadProps(part, true));
                     } else {
+                        p.saving = false;
                         p.error = Some(e);
                     }
                 }

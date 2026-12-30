@@ -237,7 +237,7 @@ fn an_answer_for_a_closed_sub_state_is_dropped() {
     let mut parameters = parameters::Parameters::default();
     let mut fx = Effects::default();
     parameters.answer(
-        parameters::Asked::Params("p".to_owned(), None),
+        parameters::Asked::Params("p".to_owned(), false),
         answered(json!({"parameters": []})),
         "mm",
         &mut fx,

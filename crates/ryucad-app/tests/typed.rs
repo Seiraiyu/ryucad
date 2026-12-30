@@ -166,6 +166,56 @@ fn a_deleted_features_form_keeps_what_was_typed_and_says_so() {
     assert!(f.error.is_some() && !f.saving);
 }
 
+/// A parameter someone renamed: what was typed over it is listed, never
+/// written under the old name. The feature reading it changed with it.
+#[test]
+fn a_renamed_parameter_is_said_in_the_panel_and_in_a_form() {
+    let p = Project::new().with_part();
+    p.ok(&["param", "set", "p", "r=3 mm"]);
+    p.ok(&["feature", "edit", "p", "boss", "--param", "radius=r"]);
+    let mut ws = form_open(&p);
+    ws.show_params(Some("p"));
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && ws.parameters.params.is_some()));
+    param(&mut ws, "radius").text = "r * 2".into();
+    ws.parameters.params.as_mut().unwrap().params[0].field.text = "5 mm".into();
+    ws.deaf = true;
+    p.ok(&["param", "rename", "p", "r", "half"]);
+    ws.save_params();
+    settled(&mut ws);
+    let changed = &ws.parameters.params.as_ref().unwrap().changed;
+    let changed: Vec<_> = changed.iter().map(listed).collect();
+    assert_eq!(changed, [("r", "(deleted)", "5 mm")]);
+    assert_eq!(parameter(&p, "p", "r"), Value::Null);
+    assert_eq!(parameter(&p, "p", "half"), "3 mm");
+    ws.save_form();
+    settled(&mut ws);
+    let changed: Vec<_> = form(&ws).changed.iter().map(listed).collect();
+    assert_eq!(changed, [("radius", "half", "r * 2")]);
+    assert_eq!(boss(&p, "radius"), "half");
+}
+
+#[test]
+fn a_deleted_parameter_is_said_and_keep_mine_offers_it_again() {
+    let p = Project::new().with_sketch();
+    p.ok(&["param", "set", "p", "tall=9 mm"]);
+    let mut ws = params_open(&p);
+    {
+        let panel = ws.parameters.params.as_mut().unwrap();
+        let tall = panel.params.iter_mut().find(|r| r.field.name == "tall");
+        tall.unwrap().field.text = "8 mm".into();
+    }
+    ws.deaf = true;
+    p.ok(&["param", "delete", "p", "tall"]);
+    ws.save_params();
+    settled(&mut ws);
+    assert_eq!(parameter(&p, "p", "tall"), Value::Null);
+    let panel = ws.parameters.params.as_mut().unwrap();
+    let changed: Vec<_> = panel.changed.iter().map(listed).collect();
+    assert_eq!(changed, [("tall", "(deleted)", "8 mm")]);
+    panel.keep_mine();
+    assert_eq!((&*panel.new_name, &*panel.new_value), ("tall", "8 mm"));
+}
+
 /// Someone moved the instance by less than the form shows: said, and not
 /// written over until it is applied again.
 #[test]
@@ -210,4 +260,175 @@ fn a_dimension_is_saved_after_a_dependency_is_added() {
     assert!(!f.saving && !f.dirty() && f.error.is_none(), "{f:?}");
     let s = p.ok(&["feature", "show", "p", "s"]);
     assert_eq!(s["constraints"]["d1"]["value"]["value"], "30 mm");
+}
+
+/// `width`'s expression in part `p`, or the project's `wall`.
+fn parameter(p: &Project, scope: &str, name: &str) -> Value {
+    let list = p.ok(&["param", "list", scope]);
+    let rows = list["parameters"].as_array().unwrap();
+    let row = rows.iter().find(|r| r["name"] == name);
+    row.map_or(Value::Null, |r| r["value"].clone())
+}
+
+fn params_open(p: &Project) -> Workspace {
+    let mut ws = open(p);
+    ws.show_params(Some("p"));
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && ws.parameters.params.is_some()));
+    ws
+}
+
+fn width(ws: &mut Workspace) -> &mut Field {
+    let p = ws.parameters.params.as_mut().unwrap();
+    let mut fields = p.params.iter_mut().map(|r| &mut r.field);
+    fields.find(|f| f.name == "width").unwrap()
+}
+
+#[test]
+fn parameters_are_saved_after_a_dependency_is_added() {
+    let p = Project::new().with_sketch();
+    let mut ws = params_open(&p);
+    width(&mut ws).text = "30 mm".into();
+    {
+        let panel = ws.parameters.params.as_mut().unwrap();
+        panel.new_name = "depth".into();
+        panel.new_value = "5 mm".into();
+    }
+    let _lib = dependency_added(&p, &mut ws);
+    ws.save_params();
+    settled(&mut ws);
+    let panel = ws.parameters.params.as_ref().unwrap();
+    assert!(!panel.saving && !panel.dirty() && panel.error.is_none());
+    assert_eq!(parameter(&p, "p", "width"), "30 mm");
+    assert_eq!(parameter(&p, "p", "depth"), "5 mm");
+}
+
+/// Two parameters typed, one changed by someone else, and a third being
+/// added by a name someone took: only what clashes is listed.
+#[test]
+fn a_parameter_clash_keeps_the_others_and_never_writes_over_a_new_one() {
+    let p = Project::new().with_sketch();
+    p.ok(&["param", "set", "p", "tall=9 mm"]);
+    let mut ws = params_open(&p);
+    width(&mut ws).text = "30 mm".into();
+    {
+        let panel = ws.parameters.params.as_mut().unwrap();
+        let tall = panel.params.iter_mut().find(|r| r.field.name == "tall");
+        tall.unwrap().field.text = "8 mm".into();
+        panel.new_name = "depth".into();
+        panel.new_value = "5 mm".into();
+    }
+    ws.deaf = true;
+    p.ok(&["param", "set", "p", "width=25 mm", "depth=6 mm"]);
+    ws.save_params();
+    settled(&mut ws);
+    assert_eq!(parameter(&p, "p", "width"), "25 mm");
+    assert_eq!(parameter(&p, "p", "depth"), "6 mm");
+    let panel = ws.parameters.params.as_ref().unwrap();
+    let changed: Vec<_> = panel.changed.iter().map(listed).collect();
+    assert_eq!(
+        changed,
+        [("width", "25 mm", "30 mm"), ("depth", "6 mm", "5 mm")]
+    );
+    let tall = panel
+        .params
+        .iter()
+        .find(|r| r.field.name == "tall")
+        .unwrap();
+    assert_eq!(tall.field.text, "8 mm");
+}
+
+fn equations_open(p: &Project) -> Workspace {
+    let mut ws = open(p);
+    ws.show_equations();
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && ws.parameters.equations.is_some()));
+    ws
+}
+
+/// Types `text` into the table's row reading `read`: its index.
+fn type_row(ws: &mut Workspace, read: &str, text: &str) -> usize {
+    let e = ws.parameters.equations.as_mut().unwrap();
+    let i = e.rows.iter().position(|r| r.field.read == read).unwrap();
+    e.rows[i].field.text = text.into();
+    i
+}
+
+#[test]
+fn an_equation_is_written_after_a_dependency_is_added() {
+    let p = Project::new().with_part();
+    p.ok(&["param", "set", "--project", "wall=4 mm"]);
+    p.ok(&["feature", "edit", "p", "base", "--param", "x=wall * 3"]);
+    let mut ws = equations_open(&p);
+    let i = type_row(&mut ws, "wall * 3", "wall * 2");
+    let _lib = dependency_added(&p, &mut ws);
+    ws.save_equation(i);
+    settled(&mut ws);
+    let e = ws.parameters.equations.as_ref().unwrap();
+    assert!(e.saving.is_none() && !e.dirty() && e.error.is_none());
+    let base = p.ok(&["feature", "show", "p", "base"]);
+    assert_eq!(base["params"]["x"]["value"], "wall * 2");
+}
+
+#[test]
+fn a_new_project_parameter_is_added_after_a_dependency_is() {
+    let p = Project::new().with_part();
+    let mut ws = equations_open(&p);
+    {
+        let e = ws.parameters.equations.as_mut().unwrap();
+        e.new_name = "gap".into();
+        e.new_value = "1 mm".into();
+    }
+    let _lib = dependency_added(&p, &mut ws);
+    ws.add_equation();
+    settled(&mut ws);
+    assert!(!ws.parameters.equations.as_ref().unwrap().dirty());
+    assert_eq!(parameter(&p, "--project", "gap"), "1 mm");
+}
+
+/// The window hears of someone's change to the very row being typed: the
+/// table follows, so it must say so, or the next Apply writes over it.
+#[test]
+fn a_row_changed_while_it_is_typed_is_said_before_it_can_be_written() {
+    let p = Project::new().with_part();
+    p.ok(&["param", "set", "--project", "wall=4 mm"]);
+    let mut ws = equations_open(&p);
+    type_row(&mut ws, "4 mm", "6 mm");
+    p.ok(&["param", "set", "--project", "wall=5 mm"]);
+    let follows = |ws: &Workspace| {
+        let e = ws.parameters.equations.as_ref().unwrap();
+        ws.idle() && e.rows[0].field.read == "5 mm"
+    };
+    assert!(ws.wait_until(WAIT, follows));
+    let e = ws.parameters.equations.as_ref().unwrap();
+    assert_eq!(
+        (e.changed.len(), e.rows[0].field.text.as_str()),
+        (1, "5 mm")
+    );
+    assert_eq!(
+        (e.changed[0].theirs.as_str(), e.changed[0].yours.as_str()),
+        ("5 mm", "6 mm")
+    );
+}
+
+#[test]
+fn a_property_is_saved_after_a_dependency_is_added() {
+    let p = Project::new().with_part();
+    p.ok(&["pdm", "init"]);
+    p.ok(&["props", "set", "p", "number=100"]);
+    let mut ws = open(&p);
+    ws.show_props(Some("p"));
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && ws.pdm.props.is_some()));
+    {
+        let props = ws.pdm.props.as_mut().unwrap();
+        let number = props.props.iter_mut().find(|x| x.field.name == "number");
+        number.unwrap().field.text = "101".into();
+    }
+    let _lib = dependency_added(&p, &mut ws);
+    ws.save_props();
+    settled(&mut ws);
+    let props = ws.pdm.props.as_ref().unwrap();
+    assert!(!props.saving && !props.dirty() && props.error.is_none());
+    assert_eq!(
+        p.ok(&["props", "show", "p"])["properties"][0]["value"],
+        "101"
+    );
 }

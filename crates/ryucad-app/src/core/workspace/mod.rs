@@ -1057,10 +1057,10 @@ impl Workspace {
         if let Some(part) = self.parameters.params_part.clone()
             && self.parameters.params.is_none()
         {
-            self.read_params(part, None);
+            self.read_params(part, false);
         }
         if self.parameters.equations_open && self.parameters.equations.is_none() {
-            self.read_equations(false);
+            self.read_equations(None);
         }
         if let Some((part, id)) = self.forms.form_for.clone()
             && self.forms.form.is_none()
@@ -1070,7 +1070,7 @@ impl Workspace {
         if let Some(part) = self.pdm.props_part.clone()
             && self.pdm.props.is_none()
         {
-            self.read_props(part, None);
+            self.read_props(part, false);
         }
         if self.pdm.releases_open {
             self.load_releases();
@@ -1758,7 +1758,7 @@ impl Workspace {
             && !p.saving
         {
             let part = p.part.clone();
-            self.read_params(part, None);
+            self.read_params(part, false);
         }
         if let Some(p) = &self.pdm.props
             && report["part"] == p.part.as_str()
@@ -1767,7 +1767,7 @@ impl Workspace {
             && !p.saving
         {
             let part = p.part.clone();
-            self.read_props(part, None);
+            self.read_props(part, false);
         }
         if let Some(f) = &self.forms.dimension
             && report["part"] == f.part.as_str()
