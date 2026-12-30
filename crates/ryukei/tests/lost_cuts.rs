@@ -12,7 +12,7 @@
 use proptest::prelude::*;
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::check::{check, check_intersections};
-use ryukei::geom::{Frame, Point3, Rigid, Vector3};
+use ryukei::geom::{Frame, Point3, Rigid, UnitVector3, Vector3};
 use ryukei::math;
 use ryukei::measure::{MassOptions, mass};
 use ryukei::name::OpKey;
@@ -370,6 +370,93 @@ fn a_box_near_a_spheres_surface_does_not_lose_the_sphere() {
         let place = Rigid::from_frame(&Frame::new(Point3::new(x, y, z), v(c), v(a)).unwrap());
         let refused = held(&format!("sphere {r}"), &ball, &inside, size, &place);
         assert_eq!(refused.len(), refusals, "{refused:#?}");
+    }
+}
+
+/// Several overlapping tools at once. Where two of them touch along a line,
+/// or one's lid runs along the torus's top, a piece of a tool's face has a
+/// cut ending inside it and lies on both sides of another body. That piece
+/// is inside a third tool, or outside the result either way, so the cut is
+/// right and isn't refused (#2504). The volumes are what a count of points
+/// gives, to a hundredth.
+#[test]
+fn a_cut_by_overlapping_tools_is_not_refused() {
+    let block = |x, y, z| {
+        primitive::block(OpKey(2), x, y, z, &Rigid::IDENTITY)
+            .unwrap()
+            .0
+    };
+    let rod = |r, h| {
+        primitive::cylinder(OpKey(2), r, h, &Rigid::IDENTITY)
+            .unwrap()
+            .0
+    };
+    let turned = |quarters: f64, x, y, z| {
+        let turn = quarters * core::f64::consts::FRAC_PI_2;
+        Rigid::rotation(UnitVector3::Z, turn).then_after(&at(x, y, z))
+    };
+    let i = &Rigid::IDENTITY;
+    let all = [
+        (
+            primitive::cylinder(OpKey(1), 0.0125, 0.025, i).unwrap().0,
+            vec![
+                (
+                    block(0.025, 0.010000000000000002, 0.0075),
+                    at(-0.0125, -0.005000000000000001, -0.00375),
+                ),
+                (
+                    rod(0.018750000000000003, 0.015625),
+                    at(0.009375000000000001, 0.0, -0.00625),
+                ),
+                (
+                    block(0.0012500000000000002, 0.018750000000000003, 0.0125),
+                    at(-0.009375000000000001, -0.009375000000000001, -0.0125),
+                ),
+            ],
+            4.225e-6,
+            8.047e-6,
+        ),
+        (
+            primitive::frustum(OpKey(1), 0.02, 0.01, 0.02, i).unwrap().0,
+            vec![
+                (block(0.005, 0.02, 0.025), turned(1.0, -0.0025, 0.012, 0.0)),
+                (block(0.002, 0.01, 0.012), turned(2.0, -0.001, -0.01, 0.012)),
+                (rod(0.012, 0.03), turned(0.5, 0.015, 0.0, -0.01)),
+            ],
+            4.203e-6,
+            1.0458e-5,
+        ),
+        (
+            primitive::torus(OpKey(1), 0.002, 0.0005, i).unwrap().0,
+            vec![
+                (
+                    block(0.0002, 0.0025, 0.0025),
+                    at(-0.0002, -0.00125, -0.0005),
+                ),
+                (rod(0.0015, 0.0015), at(0.0015, 0.0, -0.001)),
+                (block(0.004, 0.0016, 0.004), at(-0.002, 0.0, -0.002)),
+            ],
+            3.936e-9,
+            5.934e-9,
+        ),
+    ];
+    for (solid, tools, common, rest) in &all {
+        let tools: Vec<Tool> = tools
+            .iter()
+            .enumerate()
+            .map(|(k, (body, place))| Tool {
+                key: ToolKey(k as u128 + 1),
+                body,
+                place: *place,
+            })
+            .collect();
+        for (op, want) in [(BooleanOp::Intersect, common), (BooleanOp::Subtract, rest)] {
+            let got = volume(&boolean(OpKey(9), op, solid, &tools).unwrap().0);
+            assert!(
+                (got - want).abs() < 1e-3 * want,
+                "{op:?}: {got:e} against {want:e}"
+            );
+        }
     }
 }
 
