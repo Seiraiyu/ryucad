@@ -203,10 +203,6 @@ An agent rarely draws a resistor: `ryueda import kicad` and `ryueda import altiu
 - **From other tools:** KiCad and Altium projects, and Cadence designs through IPC-2581 and EDIF.
 - **With ryucad:** `ryueda board mcad` writes the board with its parts, and `ryucad import` makes it an assembly. The enclosure's outline, holes and keepouts come back the other way.
 
-<p align="center">
-  <img src="assets/ryueda-enclosure.gif" alt="The same board in its enclosure in ryucad: the lid and the board lift out, the whole turns once, and it closes again. Every frame is a ryucad render">
-</p>
-
 ## Also in this repo
 
 - **ryuplm** is product lifecycle management beside PDM. It covers catalogues of items in Git, part numbers, approved makers, BOMs across ryucad and ryueda, engineering changes, compliance and cost, and imports from any spreadsheet.

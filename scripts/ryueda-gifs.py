@@ -1,20 +1,14 @@
 #!/usr/bin/env python3
-"""Makes the README's two ryueda animations from commands.
+"""Makes assets/ryueda-board.gif from commands: our buck converter, from its
+schematic to a placed, routed and poured board.
 
-  assets/ryueda-board.gif      our buck converter, from its schematic to a
-                               placed, routed and poured board
-  assets/ryueda-enclosure.gif  the same board, imported into ryucad, in its
-                               enclosure
+Made with ryueda 0.4.1. Needs ryueda on PATH (or RYUEDA_EXE), Pillow, and
+DejaVu Sans Mono:
 
-Made with ryueda 0.4.1 and ryucad 0.13.5. Needs both on PATH (or RYUEDA_EXE
-and RYUCAD_EXE), Pillow, and DejaVu Sans Mono:
+  python3 scripts/ryueda-gifs.py
 
-  python3 scripts/ryueda-gifs.py [board|enclosure]
-
-Every frame is one render by ryueda or ryucad; the captions are drawn here.
-In the enclosure's frames the renderer's light backdrop is replaced by a dark
-one and its axes are left out; the model's own pixels aren't changed. The
-frames are rendered one by one, so playback isn't real time. The commands are
+Every frame is one render by ryueda; the captions are drawn here. The frames
+are rendered one by one, so playback isn't real time. The commands are
 in ryueda-gifs/buck.jsonl: each `run` is a ryueda command line, and each one
 with a `caption` gets a frame.
 
@@ -25,24 +19,20 @@ symbols, the part bodies, the board and its enclosure are ours.
 """
 
 import json
-import math
 import os
 import shutil
 import subprocess
 import sys
 import tempfile
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 
-from PIL import Image, ImageChops, ImageDraw, ImageFont
+from PIL import Image, ImageDraw, ImageFont
 
 ROOT = Path(__file__).resolve().parent.parent
 DATA = ROOT / "crates/ryueda/tests/data"
-RYUCAD = ROOT / "crates/ryucad/tests"
 RYUEDA_EXE = os.environ.get("RYUEDA_EXE", "ryueda")
-RYUCAD_EXE = os.environ.get("RYUCAD_EXE", "ryucad")
 W, H = 960, 540
-DARK, TEXT = (30, 32, 36), (214, 218, 224)
+TEXT = (214, 218, 224)
 FONT = ImageFont.truetype("DejaVuSansMono.ttf", 16)
 
 
@@ -127,60 +117,6 @@ def board(work):
     save("ryueda-board.gif", frames, [ms for _, ms in shown])
 
 
-COLOURS = {"base": "#7d8a98", "lid": "#7d8a98", "buck-board": "#1f6b45", "hsop8_ep": "#2b2d31",
-           "l_srn6045": "#4a4d54", "d_sma": "#2b2d31", "c_0603": "#b98d5a", "c_0805": "#b98d5a",
-           "c_1206": "#b98d5a", "r_0603": "#33363c", "pinheader_1x02": "#d3a93f"}
-OPEN = [{"instances": ["lid"], "translate": [0, 0, "34 mm"]},
-        {"instances": ["board"], "translate": [0, 0, "15 mm"]}]
-
-
-def enclosure(work):
-    run(RYUEDA_EXE, build(work), "board", "mcad", "buck", "--out", str(work / "pcba"))
-    case = work / "enclosure"
-    shutil.copytree(RYUCAD / "corpus/enclosure", case)
-    cad = lambda *a: run(RYUCAD_EXE, case, *a)
-    cad("import", str(work / "pcba/buck.pcba.json"))
-    cad("feature", "delete", "enclosure", "board")  # the blank that kept the board's place
-    cad("feature", "add", "enclosure", "instance", "--id", "board", "--of", "buck",
-        "--origin", "4mm,4mm,6mm", "--z", "0,0,1", "--x", "1,0,0", "--fixed", "true")
-    if cad("interference", "enclosure")["interferences"]:
-        sys.exit("the board doesn't fit its enclosure")
-    for part, colour in COLOURS.items():
-        cad("colour", part, "--colour", colour)
-    cad("explode", "save", "enclosure", "open", "--steps", json.dumps(OPEN))
-
-    count = 150
-    ease = lambda t: (lambda t: t * t * (3 - 2 * t))(min(1, max(0, t)))
-
-    def frame(i):
-        t = i / count
-        open_ = ease((t - 0.08) / 0.27) if t < 0.6 else 1 - ease((t - 0.68) / 0.24)
-        turn, z = math.radians(360 * t - 55), 14 + 17 * open_
-        png = work / f"e{i}.png"
-        cad("render", "enclosure", "--size", "1920x1080", "--no-datums", "--fov", "30",
-            "--explode", "open", "--fraction", f"{open_:.4f}", "--up=0,0,1",
-            f"--eye={20 + 150 * math.cos(turn):.3f},{17 + 150 * math.sin(turn):.3f},{z + 80:.3f}",
-            f"--target=20,17,{z - 3:.3f}", "--out", str(png))
-        im = Image.open(png).convert("RGB")
-        png.unlink()
-        light = im.getpixel((W, 5))
-        ImageDraw.Draw(im).rectangle((0, 1000, 90, 1080), fill=light)
-        model = ImageChops.difference(im, Image.new("RGB", im.size, light)).convert("L").point(
-            lambda v: 255 if v > 60 else 0)
-        out = Image.new("RGB", im.size, DARK)
-        out.paste(im, (0, 0), model)
-        return caption(out.resize((W, H), Image.LANCZOS),
-                       f"ryucad render enclosure --explode open --fraction {open_:.2f}")
-
-    with ThreadPoolExecutor(4) as pool:
-        shown = list(pool.map(frame, range(count)))
-    pal = palette([shown[0], shown[60], shown[82]], 96)
-    save("ryueda-enclosure.gif",
-         [f.quantize(palette=pal, dither=Image.Dither.NONE) for f in shown], 50)
-
-
 if __name__ == "__main__":
-    makers = {"board": board, "enclosure": enclosure}
-    for name in sys.argv[1:] or makers:
-        with tempfile.TemporaryDirectory() as tmp:
-            makers[name](Path(tmp))
+    with tempfile.TemporaryDirectory() as tmp:
+        board(Path(tmp))
