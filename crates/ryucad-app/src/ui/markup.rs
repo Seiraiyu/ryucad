@@ -57,7 +57,7 @@ pub fn bar(
                         let icon = c
                             .icon
                             .and_then(crate::ui::toolbar::icon_of)
-                            .unwrap_or(Icon::PENCIL_LINE);
+                            .unwrap_or(Icon::MARKUP);
                         if icon::button(ui, icon, ICON, c.title, &tip, tool == t, Ok(())).clicked()
                         {
                             ran.push(c.id);

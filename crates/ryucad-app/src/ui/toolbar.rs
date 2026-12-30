@@ -78,7 +78,7 @@ pub fn bar(ui: &mut egui::Ui, o: &mut Opened) -> Option<Action> {
 fn views(ui: &mut egui::Ui, o: &mut Opened, shown: &commands::Shown) {
     let r = icon::button(
         ui,
-        Icon::CUBE,
+        Icon::PART,
         ICON,
         "Standard views",
         "Standard views",
