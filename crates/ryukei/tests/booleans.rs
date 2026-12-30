@@ -1931,18 +1931,43 @@ fn a_long_box_edge_through_a_cones_tip_cuts_as_a_short_one() {
                     primitive::block(OpKey(2), wide, wide, 2.0 * long, &at(0.0, 0.0, -long))
                         .unwrap();
                 let place = at(off, 0.0, 0.0).then_after(&Rigid::rotation(UnitVector3::X, lean));
-                let parts = [BooleanOp::Subtract, BooleanOp::Intersect].map(|op| {
+                let mut parts = [0.0; 2];
+                let mut refused = 0;
+                for (part, op) in parts
+                    .iter_mut()
+                    .zip([BooleanOp::Subtract, BooleanOp::Intersect])
+                {
                     let tool = Tool {
                         key: ToolKey(1),
                         body: &b,
                         place,
                     };
-                    let (cut, _) = boolean(OpKey(9), op, &cone, &[tool])
-                        .unwrap_or_else(|e| panic!("{what}, {op:?}: {e}"));
+                    let cut = match boolean(OpKey(9), op, &cone, &[tool]) {
+                        Ok((cut, _)) => cut,
+                        // A crossing within the touch rule's reach of the
+                        // tip may be refused (#2355), never lost.
+                        Err(ryukei::Error::InvalidBoolean(ryukei::BooleanError::Uncertain {
+                            ..
+                        })) if off == 1e-7 => {
+                            refused += 1;
+                            continue;
+                        }
+                        Err(e) => panic!("{what}, {op:?}: {e}"),
+                    };
                     assert_eq!(check(&cut), [], "{what}, {op:?}");
                     assert_eq!(check_intersections(&cut), [], "{what}, {op:?}");
-                    coarse_volume(&cut)
-                });
+                    if cut.faces().next().is_none() {
+                        // Only a box leaning past the cone's side, which
+                        // touches the tip and shares nothing.
+                        assert!(op == BooleanOp::Intersect && lean > half, "{what}, {op:?}");
+                        continue;
+                    }
+                    *part = coarse_volume(&cut);
+                }
+                if refused > 0 {
+                    assert_eq!(refused, 2, "{what}: one refused, the other built");
+                    continue;
+                }
                 assert!(
                     (parts[0] + parts[1] - whole).abs() <= 1e-6 * whole,
                     "{what}: {parts:?} {whole}"

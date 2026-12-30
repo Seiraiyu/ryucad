@@ -1000,7 +1000,16 @@ mod tests {
         let m = Meter::free(); // unmetered: a test
         let again = m.second_look(|| curve_surface_in(c, range, s, TOL, &m));
         let (first, noted) = m.noting(|| curve_surface_in(c, range, s, TOL, &m));
-        assert!(first == again || (first == Err(Failure::Uncertain) && noted));
+        // But for a contact at a cone's tip, which it moves there (#2354).
+        let moved = || match (first.as_deref(), again.as_deref()) {
+            (Ok([CurveHit::Point { point: p, .. }]), Ok([CurveHit::Point { point: q, .. }])) => {
+                noted
+                    && matches!(s, Surface::Cone(_))
+                    && p.distance(*q) <= crate::tol::touch_reach(TOL)
+            }
+            _ => false,
+        };
+        assert!(first == again || (first == Err(Failure::Uncertain) && noted) || moved());
         again
     }
 
