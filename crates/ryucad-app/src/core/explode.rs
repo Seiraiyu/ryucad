@@ -7,11 +7,12 @@
 //! occurrences along an axis.
 
 use crate::core::gizmo::Arrow;
+use crate::core::model::Model;
 use crate::core::nav::Projector;
 use ryucad::explode::{Offset, Step};
 use ryucad::proto::Request;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashMap};
 
 /// The explode a participant shows: an assembly's, and how far through.
 #[derive(Clone, Debug, PartialEq)]
@@ -150,19 +151,101 @@ impl Explodes {
         }
         out
     }
+}
 
-    /// The lines from where each moved occurrence of `part` is to where
-    /// it is drawn, from their middles (`middles`, by path).
-    pub fn trails(&self, part: &str, middles: &BTreeMap<String, [f64; 3]>) -> Vec<Vec<[f64; 3]>> {
-        let Some((e, f)) = self.current(part) else {
-            return Vec::new();
+/// The lines from where each moved occurrence is to where the explode
+/// drawn puts it, kept between frames: the occurrences' middles until the
+/// model changes, the lines until the explode, how far through it is or
+/// the model does. Debug builds work both out each frame and compare.
+#[derive(Clone, Debug, Default)]
+pub struct Trails {
+    /// The model's generation and the assembly `middles` are of.
+    of: Option<(u64, String)>,
+    middles: BTreeMap<String, [f64; 3]>,
+    /// The listing's counter, the explode and its fraction's bits.
+    at: Option<(u64, String, u64)>,
+    lines: Vec<Vec<[f64; 3]>>,
+    /// How often the middles and the lines were worked out.
+    pub built: (u64, u64),
+}
+
+impl Trails {
+    /// The lines of the explode `x` draws of `part`; none for none.
+    pub fn lines(&mut self, x: &Explodes, part: &str, model: &Model) -> &[Vec<[f64; 3]>] {
+        let Some((e, f)) = x.current(part) else {
+            return &[];
         };
-        middles
-            .iter()
-            .map(|(path, start)| ryucad::explode::trail(&e.resolved, path, *start, f))
-            .filter(|t| t.len() > 1)
-            .collect()
+        let of = (model.generation, part.to_owned());
+        if self.of.as_ref() != Some(&of) {
+            self.middles = model.middles(part);
+            (self.of, self.at) = (Some(of), None);
+            self.built.0 += 1;
+        } else if cfg!(debug_assertions) {
+            assert!(
+                self.middles == model.middles(part),
+                "the model changed with no new generation"
+            );
+        }
+        let at = (x.rev, e.id.clone(), f.to_bits());
+        if self.at.as_ref() != Some(&at) {
+            self.lines = trails(&e.resolved, &self.middles, f);
+            self.at = Some(at);
+            self.built.1 += 1;
+        } else if cfg!(debug_assertions) {
+            assert!(
+                self.lines == trails(&e.resolved, &self.middles, f),
+                "the explode changed with no new counter"
+            );
+        }
+        &self.lines
     }
+}
+
+/// [`ryucad::explode::trail`] of every occurrence of `middles` that
+/// `steps` move by `fraction`, in one pass over the steps.
+fn trails(
+    steps: &[Step],
+    middles: &BTreeMap<String, [f64; 3]>,
+    fraction: f64,
+) -> Vec<Vec<[f64; 3]>> {
+    /// One occurrence's line so far, and the last step that moved it: a
+    /// step naming it twice moves it once.
+    struct Line {
+        at: Offset,
+        points: Vec<[f64; 3]>,
+        last: Option<usize>,
+    }
+    let mut lines: Vec<Line> = (middles.values())
+        .map(|start| Line {
+            at: Offset::NONE,
+            points: vec![*start],
+            last: None,
+        })
+        .collect();
+    let place: HashMap<&str, usize> = (middles.keys().map(String::as_str)).zip(0..).collect();
+    let amounts = ryucad::explode::amounts(steps.len(), fraction);
+    for (k, (s, u)) in steps.iter().zip(amounts).enumerate() {
+        if u == 0.0 {
+            continue;
+        }
+        let motion = s.motion(u);
+        for o in &s.occurrences {
+            let Some(i) = place.get(o.as_str()) else {
+                continue;
+            };
+            let line = &mut lines[*i];
+            if line.last == Some(k) {
+                continue;
+            }
+            line.last = Some(k);
+            line.at = Offset(motion.then_after(&line.at.0));
+            let to = line.at.apply(line.points[0]);
+            line.points.push(to);
+        }
+    }
+    (lines.into_iter().map(|l| l.points))
+        .filter(|p| p.len() > 1)
+        .collect()
 }
 
 impl Adding {
@@ -305,9 +388,66 @@ mod tests {
             ("base".to_owned(), [0.0; 3]),
         ]);
         assert_eq!(
-            x.trails("frame", &middles),
+            trails(&x.list[0].resolved, &middles, 0.5),
             [vec![[1.0, 0.0, 0.0], [1.0, 0.0, 0.01]]]
         );
+    }
+
+    /// Made-up explodes, turned and moved, whose steps overlap, name one
+    /// twice and name one that isn't there: the one pass gives each
+    /// occurrence's own trail, to the bit.
+    #[test]
+    fn one_pass_gives_every_occurrence_its_own_trail() {
+        let mut seed = 7u64;
+        let mut next = |n: u64| {
+            seed = seed
+                .wrapping_mul(6364136223846793005)
+                .wrapping_add(1442695040888963407);
+            (seed >> 33) % n
+        };
+        let middles: BTreeMap<String, [f64; 3]> = (0..40)
+            .map(|k| (format!("p{k}"), [0, 1, 2].map(|_| next(1000) as f64 * 1e-4)))
+            .collect();
+        for _ in 0..20 {
+            let steps: Vec<Step> = (0..next(9))
+                .map(|_| Step {
+                    occurrences: (0..next(60)).map(|_| format!("p{}", next(44))).collect(),
+                    translate_m: [0, 1, 2].map(|_| next(100) as f64 * 1e-3 - 0.05),
+                    rotate: (next(2) == 0).then(|| ([0.6, 0.0, 0.8], next(628) as f64 * 0.01)),
+                    centre_m: [0, 1, 2].map(|_| next(100) as f64 * 1e-3),
+                })
+                .collect();
+            for f in [0.0, 0.2, 0.5, 0.77, 1.0, f64::NAN] {
+                let each: Vec<_> = (middles.iter())
+                    .map(|(p, m)| ryucad::explode::trail(&steps, p, *m, f))
+                    .filter(|t| t.len() > 1)
+                    .collect();
+                assert_eq!(trails(&steps, &middles, f), each);
+            }
+        }
+    }
+
+    #[test]
+    fn lines_are_worked_out_again_only_for_what_changed() {
+        let mut x = listed();
+        let mut model = Model::default();
+        let mut t = Trails::default();
+        assert!(t.lines(&x, "frame", &model).is_empty());
+        assert_eq!(t.built, (0, 0), "nothing shown");
+        x.shown = Shown::from_json(&json!({"part": "frame", "explode": "apart", "fraction": 1.0}));
+        for _ in 0..3 {
+            t.lines(&x, "frame", &model);
+        }
+        assert_eq!(t.built, (1, 1));
+        x.sliding = Some(0.5);
+        t.lines(&x, "frame", &model);
+        assert_eq!(t.built, (1, 2), "the slider moves no middle");
+        model.generation += 1;
+        t.lines(&x, "frame", &model);
+        assert_eq!(t.built, (2, 3));
+        x.rev += 1;
+        t.lines(&x, "frame", &model);
+        assert_eq!(t.built, (2, 4));
     }
 
     #[test]
