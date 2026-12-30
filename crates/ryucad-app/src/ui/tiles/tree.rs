@@ -7,7 +7,7 @@ use crate::core::model::BodyKey;
 use crate::core::tree::{Act, Inputs, Key, Row, Shown, Source, Tint};
 pub use crate::core::tree::{assembly_text, mark_text, part_text, row_of, row_text};
 use crate::core::workspace::Workspace;
-use crate::ui::icon::{self, Icon};
+use crate::ui::icon::{self, Icon, Ink};
 use crate::ui::style::{self, Palette};
 use crate::ui::view::View;
 use eframe::egui::{self, Color32, Sense, text::LayoutJob};
@@ -30,6 +30,23 @@ pub fn tint(p: &Palette, t: Tint) -> Color32 {
         Tint::Warn => p.warning,
         Tint::Ok => p.ok,
     })
+}
+
+/// How a row's or a badge's icon is drawn: in the look's colours, but an
+/// outline when its tint says it is used up, hidden, failed or stale. On
+/// the chosen row and under the pointer (`lit`) weak grey is too faint, so
+/// it reads as the row's text does. In high contrast nothing rests on
+/// colour: it is the text's, on the chosen row too.
+pub fn ink(p: &Palette, t: Tint, chosen: bool, lit: bool) -> Ink {
+    let high = p.icon.is_none();
+    match t {
+        _ if chosen && high => Ink::Flat(style::rgb(p.select_fg)),
+        Tint::Accent if high => Ink::Flat(style::rgb(p.text)),
+        Tint::Plain | Tint::Accent => Ink::Colour(tint(p, t)),
+        Tint::Weak if chosen => Ink::Flat(style::rgb(p.select_fg)),
+        Tint::Weak if lit => Ink::Flat(style::rgb(p.text)),
+        _ => Ink::Flat(tint(p, t)),
+    }
 }
 
 /// An icon by its name, else a question mark.
@@ -55,7 +72,7 @@ pub fn sheet(ui: &mut egui::Ui, p: &Palette) {
     };
     let entry = |ui: &mut egui::Ui, (label, name, t): &crate::core::tree::SheetEntry| {
         ui.horizontal(|ui| {
-            let c = tint(p, *t);
+            let c = ink(p, *t, false, false);
             let glyph = icon_named(name);
             icon::show(ui, glyph, 28.0, c);
             ui.add_space(4.0);
@@ -391,6 +408,7 @@ fn row_ui(
                 ui.painter(),
                 egui::Rect::from_center_size(c.center(), egui::vec2(11.0, 11.0)),
                 i,
+                &p,
                 style::rgb(p.text_weak),
             );
         }
@@ -428,12 +446,8 @@ fn row_ui(
     let icon_rect =
         egui::Rect::from_center_size(egui::pos2(x + ICON / 2.0, mid), egui::vec2(ICON, ICON));
     if visible {
-        let t = if row.weak && row.tint == Tint::Plain && !lit {
-            tint(&p, Tint::Weak)
-        } else {
-            tint(&p, row.tint)
-        };
-        icon::paint(ui.painter(), icon_rect, icon_named(row.icon), t);
+        let ink = ink(&p, row.tint, chosen, lit);
+        icon::paint(ui.painter(), icon_rect, icon_named(row.icon), &p, ink);
     }
     x += ICON + 5.0;
     if visible {
@@ -444,13 +458,8 @@ fn row_ui(
     for (k, (b, label)) in row.badges.iter().zip(labels).enumerate() {
         let mut br = egui::Rect::from_center_size(egui::pos2(x + 7.0, mid), egui::vec2(14.0, 14.0));
         if visible {
-            // On the chosen row's fill and under the pointer a weak badge
-            // reads as the row's text does.
-            let c = match b.tint {
-                Tint::Weak if chosen || lit => colour,
-                t => tint(&p, t),
-            };
-            icon::paint(ui.painter(), br, icon_named(b.icon), c);
+            let ink = ink(&p, b.tint, chosen, lit);
+            icon::paint(ui.painter(), br, icon_named(b.icon), &p, ink);
         }
         if let Some(g) = label {
             let w = g.size().x + 4.0;
@@ -641,7 +650,7 @@ pub fn tree(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
     if ws.model.parts.is_empty() && ws.model.listed.is_empty() {
         crate::ui::tiles::empty(
             ui,
-            crate::ui::icon::Icon::CUBE,
+            crate::ui::icon::Icon::PART,
             "No parts yet",
             "An agent makes one through the CLI, and it shows here as it is built:",
             Some("ryucad part create bracket"),
@@ -843,5 +852,37 @@ pub(crate) fn mark_colours(
         (visuals.selection.stroke.color, visuals.selection.bg_fill)
     } else {
         (colour, Color32::TRANSPARENT)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::style::{Contrast, Look};
+
+    #[test]
+    fn a_row_s_icon_is_in_colour_unless_its_state_says_otherwise() {
+        let flat = |x: u32| Ink::Flat(style::rgb(x));
+        for dark in [false, true] {
+            let p = Look::Drafting.palette(dark);
+            for (chosen, lit) in [(false, false), (true, false), (false, true)] {
+                for t in [Tint::Plain, Tint::Accent] {
+                    assert!(matches!(ink(&p, t, chosen, lit), Ink::Colour(_)));
+                }
+                assert_eq!(ink(&p, Tint::Danger, chosen, lit), flat(p.danger));
+            }
+            assert_eq!(ink(&p, Tint::Weak, false, false), flat(p.text_weak));
+            assert_eq!(ink(&p, Tint::Weak, true, false), flat(p.select_fg));
+            assert_eq!(ink(&p, Tint::Weak, false, true), flat(p.text));
+            // In high contrast, the text's own colour, chosen or not.
+            let p = Look::Drafting.colours(dark, Contrast::High);
+            for t in [Tint::Plain, Tint::Accent, Tint::Weak, Tint::Danger] {
+                assert_eq!(ink(&p, t, true, false), flat(p.select_fg));
+            }
+            for t in [Tint::Plain, Tint::Accent] {
+                let (Ink::Colour(c) | Ink::Flat(c)) = ink(&p, t, false, false);
+                assert_eq!(c, style::rgb(p.text));
+            }
+        }
     }
 }

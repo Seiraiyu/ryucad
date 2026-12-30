@@ -6,6 +6,7 @@
 
 use crate::core::activity::{can_redo, can_undo};
 use crate::core::scene::Finding as SheetFinding;
+use ryu_app::icon::{Icon, glyphs::Glyph};
 use ryu_app::people::strings;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -33,6 +34,17 @@ pub enum Subject {
     },
     /// Nothing more than the reference and the instructions naming it.
     Other,
+}
+
+/// The icon of a kind of thing on a sheet or a board (ryucad 59.B).
+fn kind_icon(kind: &str) -> Option<Icon> {
+    Some(Icon::Glyph(match kind {
+        "component" | "pin" => Glyph::SchematicComponent,
+        "part" | "pad" => Glyph::Footprint,
+        "net" | "bus" | "label" | "port" | "rail" | "harness" => Glyph::Net,
+        "track" | "via" => Glyph::Track,
+        _ => return None,
+    }))
 }
 
 /// The subject of `reference`, an owner of `kind` (or `pin`).
@@ -103,6 +115,12 @@ impl Properties {
             reference: reference.to_owned(),
             ..Default::default()
         }
+    }
+
+    /// The icon of what is selected, by its kind.
+    pub fn icon(&self) -> Option<Icon> {
+        let (_, kind) = self.rows.iter().find(|(k, _)| k == "Kind")?;
+        kind_icon(kind)
     }
 
     fn row(&mut self, k: &str, v: &Value) {
@@ -713,6 +731,30 @@ mod tests {
 
     /// #1218: a component's connections in Properties name what each pin
     /// meets; an older daemon's answer falls back to the references.
+    /// Every kind a sheet's scene gives (`ryueda::scene`'s `kind_of`), a
+    /// pin, and every one [`board_kind`] does.
+    #[test]
+    fn what_is_selected_has_its_kind_s_icon() {
+        let mut p = Properties::new("div/r1");
+        assert_eq!(p.icon(), None);
+        p.rows.push(("Kind".into(), "component".into()));
+        assert_eq!(p.icon().unwrap().name(), "schematic-component");
+        for (kinds, icon) in [
+            ("component pin", Some("schematic-component")),
+            ("part pad", Some("footprint")),
+            ("net bus label port rail harness", Some("net")),
+            ("track via", Some("track")),
+            (
+                "instance region note hole pour drawing keepout outline",
+                None,
+            ),
+        ] {
+            for kind in kinds.split(' ') {
+                assert_eq!(kind_icon(kind).map(Icon::name), icon, "{kind}");
+            }
+        }
+    }
+
     #[test]
     fn a_components_pins_are_named() {
         let mut p = Properties::new("div/r1");

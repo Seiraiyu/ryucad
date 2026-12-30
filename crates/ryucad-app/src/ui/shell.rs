@@ -117,8 +117,15 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
             }
             _ => None,
         };
-        let (r, closed) =
-            ryu_app::tabs::tab(self, &p, tiles, ui, id, tile_id, state, spoken.as_deref());
+        let icon = match tiles.get(tile_id) {
+            Some(Tile::Pane(p)) if *p == "viewport" => self.o.ws.model.open_icon(),
+            _ => None,
+        };
+        let extra = ryu_app::tabs::Extra {
+            spoken: spoken.as_deref(),
+            icon: icon.and_then(crate::ui::toolbar::icon_of),
+        };
+        let (r, closed) = ryu_app::tabs::tab(self, &p, tiles, ui, id, tile_id, state, extra);
         // egui_tiles says nothing of a close (no `on_edit`): the layout is
         // saved all the same (#409).
         self.edited |= closed;

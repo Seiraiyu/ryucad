@@ -341,7 +341,7 @@ fn labelled(
             egui::pos2(rect.left() + pad.x + 7.0, rect.center().y),
             egui::Vec2::splat(14.0),
         );
-        icon::paint(ui.painter(), icon, glyph, fg);
+        icon::paint(ui.painter(), icon, glyph, p, fg);
         let at = egui::pos2(icon.right() + 6.0, rect.center().y - galley.size().y / 2.0);
         ui.painter().galley_with_override_text_color(at, galley, fg);
         if r.has_focus() {
