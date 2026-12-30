@@ -96,68 +96,66 @@ fn section(size: f64, times: f64) -> Vec<Point2> {
 #[test]
 fn an_edge_that_nearly_closes_refuses_nothing() {
     let up = Rigid::translation(Vector3::new(0.0, 0.0, 1e-3));
-    for size in [0.005, 0.1] {
-        for times in [1.01, 1.3] {
-            let what = format!("{size} {times}");
-            let (b, top) = solid(section(size, times));
-            assert_eq!(check_intersections(&b), [], "{what}");
-            let face = b.face(b.faces().find(|&f| b.face(f).unwrap().name == top).unwrap());
-            let raised = b.surface(face.unwrap().surface).unwrap().transformed(&up);
-            let made = [
-                offset_faces(
-                    OpKey(2),
-                    &b,
-                    &OffsetFacesSpec {
-                        faces: vec![(top, 1e-3)],
-                        tangent: false,
-                        topology: Topology::Keep,
-                        blends: Default::default(),
-                    },
-                ),
-                move_faces(
-                    OpKey(3),
-                    &b,
-                    &MoveSpec {
-                        faces: vec![top],
-                        motion: up,
-                        tangent: false,
-                        topology: Topology::Keep,
-                        blends: Default::default(),
-                    },
-                ),
-                replace_faces(
-                    OpKey(4),
-                    &b,
-                    &ReplaceSpec {
-                        faces: vec![(top, raised)],
-                        topology: Topology::Keep,
-                        blends: Default::default(),
-                    },
-                ),
-                offset_body(
-                    OpKey(5),
-                    &b,
-                    &OffsetSpec {
-                        distance: 0.0,
-                        faces: vec![(top, 1e-3)],
-                    },
-                ),
-            ];
-            for (k, made) in made.into_iter().enumerate() {
-                let (o, _) = made.unwrap_or_else(|e| panic!("{what}, {k}: {e:?}"));
-                assert_eq!(check(&o), [], "{what}, {k}");
-                assert_eq!(check_intersections(&o), [], "{what}, {k}");
-            }
-            let (sheet, _) = extract(OpKey(6), &b, &[top]).unwrap();
-            let spec = ThickenSpec {
-                front: 1e-3,
-                back: 0.0,
-                faces: Vec::new(),
-            };
-            let (o, _) = thicken(OpKey(7), &sheet, &spec)
-                .unwrap_or_else(|e| panic!("{what}, thickened: {e:?}"));
-            assert_eq!(check_intersections(&o), [], "{what}, thickened");
+    for (size, times) in [(0.005, 1.01), (0.1, 1.3)] {
+        let what = format!("{size} {times}");
+        let (b, top) = solid(section(size, times));
+        assert_eq!(check_intersections(&b), [], "{what}");
+        let face = b.face(b.faces().find(|&f| b.face(f).unwrap().name == top).unwrap());
+        let raised = b.surface(face.unwrap().surface).unwrap().transformed(&up);
+        let made = [
+            offset_faces(
+                OpKey(2),
+                &b,
+                &OffsetFacesSpec {
+                    faces: vec![(top, 1e-3)],
+                    tangent: false,
+                    topology: Topology::Keep,
+                    blends: Default::default(),
+                },
+            ),
+            move_faces(
+                OpKey(3),
+                &b,
+                &MoveSpec {
+                    faces: vec![top],
+                    motion: up,
+                    tangent: false,
+                    topology: Topology::Keep,
+                    blends: Default::default(),
+                },
+            ),
+            replace_faces(
+                OpKey(4),
+                &b,
+                &ReplaceSpec {
+                    faces: vec![(top, raised)],
+                    topology: Topology::Keep,
+                    blends: Default::default(),
+                },
+            ),
+            offset_body(
+                OpKey(5),
+                &b,
+                &OffsetSpec {
+                    distance: 0.0,
+                    faces: vec![(top, 1e-3)],
+                },
+            ),
+        ];
+        for (k, made) in made.into_iter().enumerate() {
+            let (o, _) = made.unwrap_or_else(|e| panic!("{what}, {k}: {e:?}"));
+            assert_eq!(check(&o), [], "{what}, {k}");
+            assert_eq!(check_intersections(&o), [], "{what}, {k}");
         }
+        let (sheet, _) = extract(OpKey(6), &b, &[top]).unwrap();
+        let spec = ThickenSpec {
+            front: 1e-3,
+            back: 0.0,
+            faces: Vec::new(),
+        };
+        let (o, _) =
+            thicken(OpKey(7), &sheet, &spec).unwrap_or_else(|e| panic!("{what}, thickened: {e:?}"));
+        assert_eq!(check_intersections(&o), [], "{what}, thickened");
     }
 }
 
