@@ -54,10 +54,11 @@ use crate::intersect::{
 use crate::topo::{Body, EdgeId, FaceId, VertexId};
 use crate::work::{Meter, Work};
 
-/// Faces that cross, overlap or can't be checked, by pair in face order.
-/// For a body that passes [`super::check`]. Once no faces cross, overlap
-/// or go unchecked, also `NotOutward` for a solid with a curved face
-/// wound inside out, which `check` can't decide (#692).
+/// Edges that meet themselves, in edge order, then faces that cross,
+/// overlap or can't be checked, by pair in face order.
+/// For a body that passes [`super::check`]. With none of these, also
+/// `NotOutward` for a solid with a curved face wound inside out, which
+/// `check` can't decide (#692).
 pub fn check_intersections(body: &Body) -> Vec<Fault> {
     match check_intersections_with(body, &Work::unlimited()) {
         Ok(faults) => faults,
@@ -71,14 +72,27 @@ pub fn check_intersections_with(body: &Body, work: &Work) -> Result<Vec<Fault>, 
     crate::work::run(work, |m| Ok(check_intersections_in(body, m)))
 }
 
-/// [`check_intersections`] with a meter, for the operations that check
-/// what they build (sweeps along paths, lofts, offsets).
-pub(crate) fn check_intersections_in(body: &Body, m: &Meter) -> Vec<Fault> {
-    let mut faults = check_pairs_in(body, m, |_, _| true);
+/// [`check_intersections`] with a meter.
+fn check_intersections_in(body: &Body, m: &Meter) -> Vec<Fault> {
+    let mut faults = edges_meeting_themselves(body, m);
+    let folded = !faults.is_empty();
+    faults.extend(if folded {
+        check_pairs_in(body, m, |_, _| true)
+    } else {
+        check_faces_in(body, m)
+    });
+    faults
+}
+
+/// [`check_intersections_in`] but for the edges that meet themselves: for
+/// the offsets, which ask whether they made one ([`super::newly_folded`]),
+/// and the self-union, which doesn't mend one.
+pub(crate) fn check_faces_in(body: &Body, m: &Meter) -> Vec<Fault> {
+    let faults = check_pairs_in(body, m, |_, _| true);
     // With no face crossing or overlapping another, a winding number
     // decides a curved solid's orientation (#692).
     if faults.is_empty() {
-        faults = super::geometry::curved_orientation(body);
+        return super::geometry::curved_orientation(body);
     }
     faults
 }
@@ -93,6 +107,9 @@ pub(crate) fn check_intersections_in(body: &Body, m: &Meter) -> Vec<Fault> {
 /// a loft refused for faces crossing in its first pairs checked a pair
 /// far down the list for 12.6 s of its 15.7 s).
 pub(crate) fn first_fault_in(body: &Body, m: &Meter) -> Option<Fault> {
+    if let Some(fault) = edges_meeting_themselves(body, m).into_iter().next() {
+        return Some(fault);
+    }
     let pairs = candidate_pairs(body, |_, _| true);
     let faces: Vec<FaceId> = body.faces().collect();
     let (mut at, mut size) = (0, 4);
@@ -110,6 +127,26 @@ pub(crate) fn first_fault_in(body: &Body, m: &Meter) -> Option<Fault> {
         size *= 2;
     }
     super::geometry::curved_orientation(body).into_iter().next()
+}
+
+/// Edges that meet themselves ([`super::meets_itself`]), in edge order;
+/// one that can't be settled is `CannotCheck` of its faces.
+fn edges_meeting_themselves(body: &Body, m: &Meter) -> Vec<Fault> {
+    let edges: Vec<EdgeId> = body.edges().collect();
+    m.par_map(&edges, |_, &e| {
+        let x = body.edge(e)?;
+        let reach = x.tolerance.get().max(crate::tol::LINEAR_RESOLUTION);
+        match super::meets_itself(body.curve(x.curve)?, x.interval, x.start == x.end, reach) {
+            Ok(at) => at.map(|at| Fault::EdgeMeetsItself { edge: e, at }),
+            Err(super::Unsettled) => {
+                let [a, b] = super::edge_faces(body, e)?;
+                Some(Fault::CannotCheck { a, b })
+            }
+        }
+    })
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// The pairs of faces whose boxes meet that `wanted` keeps, as indices

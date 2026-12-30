@@ -1041,6 +1041,13 @@ fn attempt_capped(
             _ => {}
         }
     }
+    if let Some(e) = crate::check::newly_folded(&out, body, m)
+        && let Some(faces) = crate::check::edge_faces(&out, e)
+    {
+        let mut faces = faces.map(|f| out.faces[f].name);
+        faces.sort();
+        return Rung::Next(TweakError::SelfIntersecting { faces }.into());
+    }
     if let Some((at, needed)) = past_cap(&out) {
         // Held seams past the cap (plan 24.D): built once more with them
         // certified to it, inside this rung's cap.
