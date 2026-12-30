@@ -265,7 +265,9 @@ jobs:
     # time. Linked with rust-lld (env, above).
     name: build (windows-latest)
     runs-on: windows-latest
-    timeout-minutes: 60
+    # The compile alone took 25 to 42 min on 14 PRs in one day (a cache holds
+    # no crate of the workspace), and past 60 once.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install

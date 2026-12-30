@@ -647,6 +647,12 @@ details! {
         key("size", Str, "The thread a nut must take."),
         key("series", Arr, "The hex nut series components.json or the cache holds in that size."),
     ],
+    MassUncertain => [
+        key("part", Str, "The part."),
+        key("solids", Arr, "Its solids whose volume can't be vouched for (`<part>/<solid>`)."),
+        key("volume_m3", Num, "The volume as measured."),
+        key("bound_m3", Num, "How far off it may be."),
+    ],
     AmlComponentMissing => [
         key("item", Str, "The item whose AML lacks it."),
         key("product", Str, "The product the link is to."),

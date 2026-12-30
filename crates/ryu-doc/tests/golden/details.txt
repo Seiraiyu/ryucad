@@ -2138,3 +2138,9 @@ export_field_unsupported exit 1 "Export field unsupported"
 ensure_empties_part exit 1 "Ensure empties part"
   part str The part the ensure names.
   features num How many features it holds, which the ensure would delete.
+
+mass_uncertain exit 1 "Mass uncertain"
+  part str The part.
+  solids arr Its solids whose volume can't be vouched for (`<part>/<solid>`).
+  volume_m3 num The volume as measured.
+  bound_m3 num How far off it may be.

@@ -155,9 +155,17 @@ struct Loops {
     left_is_inside: bool,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times [`loops`] walked a face's loops on this thread.
+    pub(crate) static LOOPS_WALKED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
 /// The face's loops, read as `point_in_face` always read them; `None`
 /// when no loop has a fin (only lone vertices, or no loops).
 fn loops(body: &Body, face: FaceId) -> Result<Option<Loops>, Failure> {
+    #[cfg(test)]
+    LOOPS_WALKED.with(|n| n.set(n.get() + 1));
     let f = body.face(face).ok_or(Failure::Uncertain)?;
     let surface = body.surface(f.surface).ok_or(Failure::Uncertain)?;
     let (pu, pv) = surface.periods();

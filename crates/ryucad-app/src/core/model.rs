@@ -14,6 +14,7 @@ use ryucad::mesh::{Quality, WireBody};
 use serde_json::Value;
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::sync::Arc;
+use std::time::{Duration, Instant};
 
 /// A feature as the last rebuild left it.
 #[derive(Clone, Debug, PartialEq)]
@@ -970,6 +971,10 @@ impl Listed {
     }
 }
 
+/// How long after each failure a body's mesh is asked for again, when the
+/// failure may pass; after the last, the failure is said.
+pub const MESH_RETRIES: [Duration; 2] = [Duration::from_secs(1), Duration::from_secs(5)];
+
 /// The model as the window knows it.
 #[derive(Debug, Default)]
 pub struct Model {
@@ -988,9 +993,18 @@ pub struct Model {
     /// in its part's frame: occurrences of one body share one. Each is at
     /// the level it was fetched at ([`Model::fetch_level`]).
     pub meshes: BTreeMap<BodyKey, Arc<WireBody>>,
+    /// How many faces the mesh of a body (by its hash) left out, for those
+    /// that did: read every frame, so never counted over `meshes`.
+    unmeshed: BTreeMap<String, usize>,
     /// Meshes asked for and not yet answered, by the body hash they were
     /// asked for at: a burst of changes asks for each body once.
     pub asked: BTreeMap<BodyKey, String>,
+    /// Bodies whose mesh failed in a way that may pass: how often it was
+    /// tried again, and when it is due next ([`Model::retry_mesh`]).
+    pub(crate) mesh_retries: BTreeMap<BodyKey, (usize, Option<Instant>)>,
+    /// The daemon went with requests unanswered: the next part list has
+    /// every loaded part ask for what it lacks (#2281).
+    pub(crate) lost_answers: bool,
     /// The user's display quality: the level `meshes` are fetched at,
     /// but in a large view.
     pub base: Quality,
@@ -1282,6 +1296,47 @@ impl Model {
         }
     }
 
+    /// The bodies the loaded part `id` shows whose meshes aren't here.
+    pub fn lacking(&self, id: &str) -> Vec<BodyKey> {
+        let solids = self.parts.get(id).into_iter().flat_map(|p| &p.solids);
+        solids
+            .filter(|s| s.hash.is_some())
+            .map(|s| (id.to_owned(), s.id.clone()))
+            .filter(|k| !self.meshes.contains_key(k))
+            .collect()
+    }
+
+    /// Notes that `key`'s mesh failed at `now`, to be asked for again
+    /// after the next of [`MESH_RETRIES`]; false, and forgotten, once it
+    /// has been tried that often.
+    pub fn retry_mesh(&mut self, key: &BodyKey, now: Instant) -> bool {
+        let tries = self.mesh_retries.get(key).map_or(0, |(n, _)| *n);
+        let Some(after) = MESH_RETRIES.get(tries) else {
+            self.mesh_retries.remove(key);
+            return false;
+        };
+        let due = Some(now + *after);
+        self.mesh_retries.insert(key.clone(), (tries + 1, due));
+        true
+    }
+
+    /// The bodies whose meshes are due to be asked for again at `now`.
+    pub fn take_mesh_retries(&mut self, now: Instant) -> Vec<BodyKey> {
+        let mut out = Vec::new();
+        for (key, (_, due)) in &mut self.mesh_retries {
+            if due.is_some_and(|d| d <= now) {
+                *due = None;
+                out.push(key.clone());
+            }
+        }
+        out
+    }
+
+    /// When the next mesh is due to be asked for again.
+    pub fn mesh_retry_at(&self) -> Option<Instant> {
+        self.mesh_retries.values().filter_map(|(_, due)| *due).min()
+    }
+
     /// The sketches of `part` whose drawings are missing or older than
     /// the part, not already asked for at its revision, with that
     /// revision, now noted as asked for.
@@ -1438,6 +1493,7 @@ impl Model {
         self.parts.remove(id);
         self.listed.remove(id);
         self.meshes.retain(|(p, _), _| p != id);
+        self.mesh_retries.retain(|(p, _), _| p != id);
         self.asked.retain(|(p, _), _| p != id);
         self.sketches.retain(|(p, _), _| p != id);
         self.sketches_asked.retain(|(p, _), _| p != id);
@@ -1460,6 +1516,10 @@ impl Model {
         if current != Some(&body.hash) {
             return false;
         }
+        match body.mesh.as_ref().map_or(0, |m| m.faults.len()) {
+            0 => self.unmeshed.remove(&body.hash),
+            n => self.unmeshed.insert(body.hash.clone(), n),
+        };
         let body = Arc::new(body);
         let showing: Vec<BodyKey> = self
             .showing
@@ -1471,6 +1531,21 @@ impl Model {
         }
         self.generation += 1;
         true
+    }
+
+    /// The solids whose meshes left faces out, which draw as holes, and
+    /// how many (#2419): each body once, however many occurrences show it,
+    /// by its own part's solid when that is loaded.
+    pub fn missing_faces(&self) -> Vec<(&BodyKey, usize)> {
+        let mut out: Vec<(&BodyKey, usize)> = (self.unmeshed.iter())
+            .filter_map(|(hash, n)| {
+                let keys = self.showing.get(hash)?;
+                let own = |k: &&BodyKey| self.parts.get(&k.0).is_some_and(|p| !p.assembly);
+                Some((keys.iter().find(own).or_else(|| keys.first())?, *n))
+            })
+            .collect();
+        out.sort();
+        out
     }
 
     /// The mesh `key` is drawn with at the user's display quality: the
@@ -1792,7 +1867,9 @@ impl Model {
     /// Drops every mesh: the display quality changed.
     pub fn clear_meshes(&mut self) -> Vec<BodyKey> {
         self.meshes.clear();
+        self.unmeshed.clear();
         self.asked.clear();
+        self.mesh_retries.clear();
         self.levels.clear();
         self.levels_asked.clear();
         self.reindexed.clear();
@@ -2819,6 +2896,20 @@ mod tests {
         assert_eq!(pose.turn([1.0, 0.0, 0.0]), [0.0, 1.0, 0.0]);
         assert_eq!(pose.unapply([1.0, 1.5, 0.0]), [1.5, 0.0, 0.0]);
         assert_eq!(m.pose(&key("p", "s")), Pose::IDENTITY);
+        // Faces its mesh left out are said once for all that show it, by a
+        // part's own solid; a whole mesh of it takes that back (#2419).
+        assert!(m.missing_faces().is_empty());
+        let mut holed = wire.clone();
+        holed.mesh.as_mut().unwrap().faults = vec![([0; 16], "BadDomain".into()); 2];
+        assert!(m.take_mesh("frame", holed.clone()));
+        assert_eq!(m.missing_faces(), [(&key("bolt", "s"), 2)]);
+        assert!(m.take_mesh("frame", wire.clone()));
+        assert!(m.missing_faces().is_empty());
+        // So does dropping every mesh.
+        assert!(m.take_mesh("frame", holed.clone()));
+        m.clear_meshes();
+        assert!(m.missing_faces().is_empty());
+        assert!(m.take_mesh("frame", wire.clone()));
         // A stale body is refused.
         let mut stale = wire;
         stale.hash = "0".into();
@@ -2838,6 +2929,17 @@ mod tests {
             m.drawn().map(|(k, ..)| k.1.clone()).collect::<Vec<_>>(),
             ["s"]
         );
+        // The occurrence names a holed body once its part isn't loaded, and
+        // nothing does once nothing shows it.
+        assert!(m.take_mesh("p", {
+            holed.feature = "s".into();
+            holed
+        }));
+        m.remove_part("p");
+        m.remove_part("bolt");
+        assert_eq!(m.missing_faces(), [(&key("frame", "b1/s"), 2)]);
+        m.remove_part("frame");
+        assert!(m.missing_faces().is_empty());
     }
 
     #[test]

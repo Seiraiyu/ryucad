@@ -28,7 +28,22 @@ pub(crate) mod reference;
 /// tolerance.
 #[derive(Clone, Debug, Default)]
 pub struct Cache {
-    found: BTreeMap<String, Arc<MassProperties>>,
+    found: BTreeMap<String, Weighed>,
+}
+
+/// One body's mass properties, and the diagonal of its box, which says
+/// whether they say anything: kept together, so a body placed a thousand
+/// times is boxed once, and not again when it is asked for again.
+#[derive(Clone, Debug)]
+struct Weighed {
+    props: Arc<MassProperties>,
+    size: Option<f64>,
+}
+
+/// The diagonal of `body`'s box.
+fn size_of(body: &ryukei::topo::Body) -> Option<f64> {
+    let (lo, hi) = crate::inspect::body_extent(body)?;
+    Some(Vector3::new(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]).length())
 }
 
 impl Cache {
@@ -52,13 +67,84 @@ fn key(hash: &str, density: f64, tolerance: f64) -> String {
 /// The tolerance `mass` uses when none is given.
 pub const DEFAULT_TOLERANCE: f64 = 1e-9;
 
+/// Whether a volume, an area or a mass says nothing: its bound reaches
+/// zero, so it is off by as much as it is, or more (#2424).
+pub(crate) fn meaningless(v: Measured) -> bool {
+    // `!` of the good case, so a value that is no number says nothing.
+    !(v.value() > v.bound() && v.value().is_finite())
+}
+
+/// The words of `what` as a list: `volume, mass and centre`.
+fn listed(what: &[&str]) -> String {
+    match what {
+        [] => String::new(),
+        [one] => (*one).to_owned(),
+        [first @ .., last] => format!("{} and {last}", first.join(", ")),
+    }
+}
+
+/// `mass_uncertain`: `what` of `of` (a volume, an area, a mass, a centre,
+/// an inertia) may be off by as much as it is. A `field` body's cells are
+/// too coarse for it, which its author can mend.
+pub(crate) fn uncertain(of: &str, what: &[&str], field: bool) -> Value {
+    let mend = if field {
+        "; give the field a finer resolution, at most half its thinnest wall"
+    } else {
+        ""
+    };
+    json!({
+        "code": Code::MassUncertain,
+        "of": of,
+        "uncertain": what,
+        "message": format!(
+            "{of}: don't use its {}: ryucad can't vouch for a single digit, the error may be as large as the value or larger{mend}",
+            listed(what)
+        ),
+    })
+}
+
 /// One solid's share: its part, its properties at the density (1 where
 /// it has none), and where it is.
-struct Share {
+struct Share<'a> {
     part: Id,
+    solid: &'a Id,
+    /// The diagonal of the solid's box. A field body has none: the bounds
+    /// of its centre and inertia are a whole cell's diagonal over all its
+    /// skin, far wider than their errors (#2456), so they aren't judged.
+    size: Option<f64>,
     density: Option<f64>,
     props: Arc<MassProperties>,
     pose: ryukei::geom::Rigid,
+}
+
+impl Share<'_> {
+    /// Which of its numbers say nothing (#2424).
+    fn uncertain(&self) -> Vec<&'static str> {
+        let p = &self.props;
+        let dense = self.density.is_some();
+        let mut out = Vec::new();
+        if meaningless(p.volume) {
+            out.push("volume");
+            if dense {
+                out.push("mass");
+            }
+        }
+        if meaningless(p.area) {
+            out.push("area");
+        }
+        let Some(size) = self.size else {
+            return out;
+        };
+        // A centre anywhere in the solid's box is no centre.
+        if !p.centre_bound.is_finite() || p.centre_bound >= size {
+            out.push("centre");
+        }
+        let [least, _, most] = p.principal_moments;
+        if dense && !(least > 0.0 && most > p.inertia_bound) {
+            out.push("inertia");
+        }
+        out
+    }
 }
 
 /// Each part's material by name, and its density where the library has
@@ -128,12 +214,18 @@ pub fn run(
         let props = crate::field::mass(&fid, &b, dens[&pid].1.unwrap_or(1.0), &job)?;
         let share = Share {
             part: pid.clone(),
+            solid: &fid,
+            size: None,
             density: dens[&pid].1,
             props: Arc::new(props),
             pose: ryukei::geom::Rigid::IDENTITY,
         };
+        let unsure = share.uncertain();
         let mut v = combine(&[share], unit);
         v["of"] = json!(of);
+        if !unsure.is_empty() {
+            v["warnings"] = json!([uncertain(of, &unsure, true)]);
+        }
         v["kind"] = json!("field");
         v["solids"] = json!(1);
         if let Some(c) = commit {
@@ -262,7 +354,7 @@ pub fn run(
         ..MassOptions::default()
     };
     let refs = [of];
-    let made: Vec<(String, Result<MassProperties>)> = {
+    let made: Vec<(String, Result<Weighed>)> = {
         use rayon::prelude::*;
         missing
             .par_iter()
@@ -273,12 +365,14 @@ pub fn run(
                 } else {
                     kernel::mass(&l.built.body, *d, &opts).map_err(|e| failed(e, &refs))
                 };
-                (k.clone(), m)
+                let size = size_of(&l.built.body);
+                let props = m.map(Arc::new);
+                (k.clone(), props.map(|props| Weighed { props, size }))
             })
             .collect()
     };
     for (k, r) in made {
-        s.caches_mut().mass_mut().found.insert(k, Arc::new(r?));
+        s.caches_mut().mass_mut().found.insert(k, r?);
     }
     let references: std::collections::BTreeSet<&Id> = located
         .iter()
@@ -287,11 +381,16 @@ pub fn run(
         .collect();
     let mut shares: Vec<Share> = wanted
         .iter()
-        .map(|(k, l, _)| Share {
-            part: l.part.clone(),
-            density: dens[&l.part].1,
-            props: s.caches_mut().mass_mut().found[k].clone(),
-            pose: l.pose,
+        .map(|(k, l, _)| {
+            let Weighed { props, size } = s.caches_mut().mass_mut().found[k].clone();
+            Share {
+                part: l.part.clone(),
+                solid: &l.solid,
+                size,
+                density: dens[&l.part].1,
+                props,
+                pose: l.pose,
+            }
         })
         .collect();
     let job = s.job().clone();
@@ -299,6 +398,8 @@ pub fn run(
         let d = dens[part].1;
         shares.push(Share {
             part: part.clone(),
+            solid: fid,
+            size: None,
             density: d,
             props: Arc::new(crate::field::mass(fid, b, d.unwrap_or(1.0), &job)?),
             pose: ryukei::geom::Rigid::IDENTITY,
@@ -330,6 +431,23 @@ pub fn run(
             "message": format!("{}/{} is a sheet: it holds no volume, so it adds nothing", l.part, l.solid),
         }));
     }
+    // Each solid whose numbers say nothing, once however often placed.
+    let unsure: BTreeMap<String, (Vec<&str>, bool)> = shares
+        .iter()
+        .map(|sh| (sh, sh.uncertain()))
+        .filter(|(_, what)| !what.is_empty())
+        .map(|(sh, what)| {
+            (
+                format!("{}/{}", sh.part, sh.solid),
+                (what, sh.size.is_none()),
+            )
+        })
+        .collect();
+    warnings.extend(
+        unsure
+            .iter()
+            .map(|(of, (what, field))| uncertain(of, what, *field)),
+    );
     v["parts"] = rows
         .into_iter()
         .map(|(p, (n, vol, m))| {
@@ -497,6 +615,35 @@ mod tests {
             json!({"name": "steel", "density": "7850 kg/m^3", "default": true}),
         )
         .unwrap();
+    }
+
+    /// #2453: a body's size is worked out once, with its mass, however
+    /// often it is placed and asked for: an assembly of 3,000 copies
+    /// answers a second time from what the first kept.
+    #[test]
+    fn a_bodys_size_is_kept_with_its_mass() {
+        let (dir, mut s) = project();
+        steel(&mut s);
+        for (at, x) in [("one", 0.0), ("two", 1.0)] {
+            let at_x = [x, 0.0, 0.0];
+            place_in(dir.path(), "frame", at, "plate", json!("working"), at_x);
+        }
+        s.reload().unwrap();
+        let ask = |s: &mut _| call(s, "mass", json!({"of": "frame"})).unwrap();
+        assert!(ask(&mut s).get("warnings").is_none());
+        // A size only the cache could give: were any body boxed again,
+        // its centre would be sure.
+        let kept = &mut s.caches_mut().mass_mut().found;
+        assert_eq!(kept.len(), 1);
+        for w in kept.values_mut() {
+            assert!(w.size.unwrap() > 0.0);
+            w.size = Some(0.0);
+        }
+        let v = ask(&mut s);
+        let warned = v["warnings"].as_array().unwrap();
+        assert_eq!(warned.len(), 1, "{v}");
+        assert_eq!(warned[0]["of"], "plate/slab", "{v}");
+        assert_eq!(warned[0]["uncertain"], json!(["centre"]), "{v}");
     }
 
     /// #2371: which parts have a field body is read from their files: no

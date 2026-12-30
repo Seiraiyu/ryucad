@@ -375,23 +375,21 @@ pub(crate) struct Builds<'a> {
     deps: Option<ryupdm::deps::Cache>,
     /// The request's job, for a session opened here.
     job: Job,
+    /// The parts asked about, when not every one: no other is rebuilt
+    /// (#2452), so what only its rebuild says isn't said.
+    only: Option<Vec<Id>>,
 }
 
 impl<'a> Builds<'a> {
     /// Rebuilds from a session opened on `root` when one is needed.
     pub(crate) fn cold(root: &'a Path) -> Self {
-        Self::cold_for(root, &Job::default())
-    }
-
-    /// [`Builds::cold`] for a request's `job`, which the session it opens
-    /// rebuilds under.
-    pub(crate) fn cold_for(root: &'a Path, job: &Job) -> Self {
         Self {
             root,
             live: None,
             opened: None,
             deps: None,
-            job: job.clone(),
+            job: Job::default(),
+            only: None,
         }
     }
 
@@ -418,6 +416,7 @@ impl<'a> Builds<'a> {
             opened: None,
             deps: None,
             job: Job::default(),
+            only: None,
         }
     }
 
@@ -439,6 +438,14 @@ impl<'a> Builds<'a> {
             .as_mut()
     }
 
+    /// Whether `part` is one of those asked about.
+    fn asked(&self, part: &str) -> bool {
+        match &self.only {
+            Some(ids) => ids.iter().any(|id| id.as_str() == part),
+            None => true,
+        }
+    }
+
     /// Part `part` as loaded and its rebuild, if the project loads.
     fn rebuilt(&mut self, part: &str) -> Option<(crate::doc::project::Part, PartResult)> {
         let id = Id::parse(part, "part").ok()?;
@@ -454,11 +461,15 @@ pub fn diagnose(root: &Path) -> Vec<Issue> {
     diagnose_in(&mut Builds::cold(root))
 }
 
-/// [`diagnose`] for a request's `job` (`check`'s): each part it judges is
-/// a boundary, and a cancel stops it there (the request answers
-/// `cancelled`).
-pub(crate) fn diagnose_for(root: &Path, job: &Job) -> Vec<Issue> {
-    diagnose_in(&mut Builds::cold_for(root, job))
+/// [`diagnose`] from `session`'s own rebuilds (#2451), for its request
+/// (`check`'s): each part it judges is a boundary, and a cancel stops it
+/// there (the request answers `cancelled`). Given `only`, no other part is
+/// rebuilt (#2452): the others' issues are what their files alone say.
+pub(crate) fn diagnose_with(session: &mut Session, only: Option<&[Id]>) -> Vec<Issue> {
+    let root = session.root().to_owned();
+    let mut builds = Builds::live(&root, session);
+    builds.only = only.map(<[Id]>::to_vec);
+    diagnose_in(&mut builds)
 }
 
 /// Every issue, rebuilding through `builds`.
@@ -529,9 +540,14 @@ fn diagnose_in(builds: &mut Builds) -> Vec<Issue> {
         diagnose_part(builds, part, unit, &project, &mut issues);
     }
     drop(stage);
-    diagnose_assemblies(builds, &part_ids, &mut issues);
+    let asked: Vec<&str> = part_ids
+        .iter()
+        .copied()
+        .filter(|p| builds.asked(p))
+        .collect();
+    diagnose_assemblies(builds, &asked, &mut issues);
     diagnose_inserts(builds, &mut issues);
-    diagnose_followed(builds, &part_ids, &mut issues);
+    diagnose_followed(builds, &asked, &mut issues);
     diagnose_unused(root, &mut issues);
     diagnose_items(&mut issues, root);
     diagnose_imports(root, &part_ids, unit, &mut issues);
@@ -1483,9 +1499,11 @@ fn diagnose_part(
     );
     diagnose_views(root, &dir, issues);
     diagnose_drawings(root, &dir, issues);
-    diagnose_appearance(builds, part, issues);
-    diagnose_explodes(builds, part, issues);
-    diagnose_motions(builds, part, issues);
+    if builds.asked(part) {
+        diagnose_appearance(builds, part, issues);
+        diagnose_explodes(builds, part, issues);
+        diagnose_motions(builds, part, issues);
+    }
     let params = format!("{dir}/parameters.json");
     // Features are checked against the parameters; when those can't be
     // read, that is reported once, not again for every feature.
@@ -1557,7 +1575,9 @@ fn diagnose_part(
                     let reads = feature
                         .sketch()
                         .is_some_and(crate::doc::sketch::Sketch::reads_others);
-                    let stale = if reads {
+                    let stale = if !builds.asked(part) {
+                        None
+                    } else if reads {
                         let in_part = in_part.get_or_insert_with(|| stale_in_part(builds, part));
                         in_part.get(*f).cloned()
                     } else {

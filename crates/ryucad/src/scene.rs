@@ -914,6 +914,8 @@ pub(crate) fn render_scene(
             }
         }
     };
+    // Bodies whose missing faces are said already.
+    let mut holed = std::collections::BTreeSet::new();
     // Renders don't follow anyone's display quality, so they compare
     // across machines.
     for part in &parts {
@@ -967,6 +969,11 @@ pub(crate) fn render_scene(
                 let solids: Vec<&crate::assembly::Solid> = o.solids.iter().collect();
                 let made = occurrence_meshes(session, &solids, mesh::Quality::Normal)?;
                 for (s, m) in solids.iter().zip(made) {
+                    // The faces the picture lacks are said (#2360), once
+                    // for the occurrences that share a body.
+                    if holed.insert(s.built.hash.clone()) {
+                        warnings.extend(mesh::unmeshed_warning(&o.part, &s.founder, &s.built, &m));
+                    }
                     let m = mesh::Meshed {
                         field: None,
                         body: s.built.body.clone(),
@@ -1001,7 +1008,11 @@ pub(crate) fn render_scene(
         let first = g.positions.len();
         for (fid, m) in meshes(session, part, None, mesh::Quality::Normal)? {
             let Ok(m) = m else { continue };
-            if m.mesh.mesh.is_err() || ask.hidden.contains(&format!("{part}/{fid}")) {
+            if ask.hidden.contains(&format!("{part}/{fid}")) {
+                continue;
+            }
+            warnings.extend(m.warning.clone());
+            if m.mesh.mesh.is_err() {
                 continue;
             }
             seen.insert((part.clone(), fid.clone()), m.clone());

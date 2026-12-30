@@ -5,7 +5,7 @@
 //! either face meets the other face's surface ([`curve_surface`], each
 //! edge once per pair), since only there can it cross a face's boundary;
 //! each stretch between cuts is then inside, on the boundary of, or
-//! outside each face, as its middle is ([`point_in_face`]). Stretches
+//! outside each face, as its middle is ([`super::point_in_face`]). Stretches
 //! outside either face are dropped, as are touching points outside one.
 //!
 //! Faces on one surface (by the coincidence rule) overlap where their
@@ -23,7 +23,7 @@ use super::Failure;
 use super::cs::{CurveHit, curve_surface_in};
 use super::fit::fit_pcurve;
 use super::implicit::Implicit;
-use super::inface::{Place, point_in_face, point_in_face_near};
+use super::inface::{Place, point_in_face_near};
 use super::ss::SurfaceHit;
 use crate::geom::intersect2::{Meet2, crossings_in};
 use crate::geom::{
@@ -33,6 +33,7 @@ use crate::geom::{
 use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::{Body, EdgeId, FaceId};
 use crate::work::Meter;
+use std::collections::HashSet;
 use std::sync::Arc;
 
 /// A stretch of the curve where two faces meet.
@@ -165,6 +166,22 @@ pub(crate) fn face_face_in(
     face_face_within(a, b, 0.0, m)
 }
 
+/// Where a point lies on the first (`0`) or second (`1`) of two faces,
+/// as [`point_in_face_near`] says with the slack given. A caller meeting
+/// one face with many others answers from a [`super::FaceIndex`] of it,
+/// which reads its loops once (#2450).
+pub(crate) type Placer<'p> = &'p dyn Fn(usize, Point2, f64) -> Result<Place, Failure>;
+
+/// [`face_face_in`], placing points by `place`.
+pub(crate) fn face_face_by(
+    a: (&Body, FaceId),
+    b: (&Body, FaceId),
+    place: Placer,
+    m: &Meter,
+) -> Result<FaceMeet, Failure> {
+    within_by(a, b, 0.0, place, m)
+}
+
 /// [`face_face`] with both faces' boxes grown by `margin` more before
 /// they are overlapped into the region the surfaces are intersected in.
 /// Faces touching at a vertex they share touch at a corner of both boxes,
@@ -178,13 +195,31 @@ pub(crate) fn face_face_within(
     margin: f64,
     m: &Meter,
 ) -> Result<FaceMeet, Failure> {
+    within_by(a, b, margin, &by_loops([a, b]), m)
+}
+
+/// The [`Placer`] that reads a face's loops for every point.
+pub(super) fn by_loops(
+    faces: [(&Body, FaceId); 2],
+) -> impl Fn(usize, Point2, f64) -> Result<Place, Failure> {
+    move |k, uv, slack| point_in_face_near(faces[k].0, faces[k].1, uv, slack)
+}
+
+/// [`face_face_within`], placing points by `place`.
+fn within_by(
+    a: (&Body, FaceId),
+    b: (&Body, FaceId),
+    margin: f64,
+    place: Placer,
+    m: &Meter,
+) -> Result<FaceMeet, Failure> {
     m.charge(1)?;
     let slack = max_tolerance(a).max(max_tolerance(b));
     let (ba, bb) = (face_box(a.0, a.1), face_box(b.0, b.1));
     let Some(region) = overlap(&ba, &bb, slack + margin) else {
         return Ok(FaceMeet::apart());
     };
-    face_face_over(a, b, &region, m)
+    over_by(a, b, &region, place, m)
 }
 
 /// The boxes `region` holds outside cubes of half side `half` round
@@ -254,6 +289,17 @@ pub(crate) fn face_face_over(
     region: &Box3,
     m: &Meter,
 ) -> Result<FaceMeet, Failure> {
+    over_by(a, b, region, &by_loops([a, b]), m)
+}
+
+/// [`face_face_over`], placing points by `place`.
+fn over_by(
+    a: (&Body, FaceId),
+    b: (&Body, FaceId),
+    region: &Box3,
+    place: Placer,
+    m: &Meter,
+) -> Result<FaceMeet, Failure> {
     let region = *region;
     let faces = [a, b];
     let sa = surface_of(a)?;
@@ -264,7 +310,7 @@ pub(crate) fn face_face_over(
     // issue #436) meet as coincident faces there, not in a line the
     // faces cross at an angle no trace can certify.
     if let Some(same) = super::coincide::planes_within(sa, sb, &region) {
-        return coincident(faces, [sa, sb], same, m);
+        return coincident(faces, [sa, sb], same, place, m);
     }
     // A NURBS or swept face certified apart from an analytic surface by
     // the signs of its patches is apart at once, without a trace.
@@ -309,7 +355,7 @@ pub(crate) fn face_face_over(
             if super::beside::faces_apart(a, b, FACES_APART, m) {
                 return Ok(FaceMeet::apart());
             }
-            if let Some(meet) = along_rims(a, b, sa, sb, m)? {
+            if let Some(meet) = along_rims(a, b, sa, sb, place, m)? {
                 return Ok(meet);
             }
             if sharing(a, b) && !ends_together(sa, sb) {
@@ -340,10 +386,10 @@ pub(crate) fn face_face_over(
         other => other?,
     };
     let (branches, points) = match hit {
-        SurfaceHit::Coincident { same } => return coincident(faces, [sa, sb], same, m),
+        SurfaceHit::Coincident { same } => return coincident(faces, [sa, sb], same, place, m),
         SurfaceHit::Meet { branches, points } => (branches, points),
     };
-    placed(faces, [sa, sb], branches, points, slack, m)
+    placed(faces, [sa, sb], branches, points, slack, place, m)
 }
 
 /// Branches and points where two faces' surfaces meet, cut wherever an
@@ -358,6 +404,7 @@ pub(super) fn placed(
     branches: Vec<super::ss::Branch>,
     points: Vec<Point3>,
     slack: f64,
+    place: Placer,
     m: &Meter,
 ) -> Result<FaceMeet, Failure> {
     let [a, b] = faces;
@@ -516,8 +563,7 @@ pub(super) fn placed(
             for k in 0..2 {
                 let (c2, map) = &pcurves[k];
                 let uv = c2.point(map[0] + map[1] * mid);
-                places[k] =
-                    point_in_face_near(faces[k].0, faces[k].1, uv, tolerance + super::SLACK)?;
+                places[k] = place(k, uv, tolerance + super::SLACK)?;
             }
             if places.contains(&Place::Outside) {
                 continue;
@@ -570,7 +616,7 @@ pub(super) fn placed(
         let mut places = [Place::Outside; 2];
         for (k, s) in [sa, sb].into_iter().enumerate() {
             let (u, v) = s.project(p).param;
-            places[k] = point_in_face(faces[k].0, faces[k].1, Point2::new(u, v))?;
+            places[k] = place(k, Point2::new(u, v), 0.0)?;
         }
         if !places.contains(&Place::Outside) {
             contacts.push(Contact {
@@ -612,6 +658,7 @@ fn along_rims(
     b: (&Body, FaceId),
     sa: &Surface,
     sb: &Surface,
+    place: Placer,
     m: &Meter,
 ) -> Result<Option<FaceMeet>, Failure> {
     if core::ptr::eq(a.0, b.0) {
@@ -700,10 +747,9 @@ fn along_rims(
         let pcurves = [pa, pb];
         let mid = 0.5 * (range[0] + range[1]);
         let mut places = [Place::Outside; 2];
-        for (k, f) in [a, b].into_iter().enumerate() {
-            let (c2, map) = &pcurves[k];
+        for (k, (c2, map)) in pcurves.iter().enumerate() {
             let uv = c2.point(map[0] + map[1] * mid);
-            places[k] = point_in_face_near(f.0, f.1, uv, tolerance + super::SLACK)?;
+            places[k] = place(k, uv, tolerance + super::SLACK)?;
         }
         if !places
             .iter()
@@ -914,12 +960,14 @@ pub(super) fn surface_of((body, face): (&Body, FaceId)) -> Result<&Surface, Fail
 /// The largest tolerance of a face's edges and vertices.
 pub(crate) fn max_tolerance((body, face): (&Body, FaceId)) -> f64 {
     let mut t = LINEAR_RESOLUTION;
-    for e in edges((body, face)) {
-        let edge = &body.edges[e];
-        t = t
-            .max(edge.tolerance.get())
-            .max(body.vertices[edge.start].tolerance.get())
-            .max(body.vertices[edge.end].tolerance.get());
+    for l in body.face_loops(face) {
+        for fin in body.loop_fins(l) {
+            let edge = &body.edges[body.fins[fin].edge];
+            t = t
+                .max(edge.tolerance.get())
+                .max(body.vertices[edge.start].tolerance.get())
+                .max(body.vertices[edge.end].tolerance.get());
+        }
     }
     t
 }
@@ -1050,11 +1098,25 @@ fn sharing(a: (&Body, FaceId), b: (&Body, FaceId)) -> bool {
 
 /// A face's edges, each once, in loop order.
 pub(super) fn edges((body, face): (&Body, FaceId)) -> Vec<EdgeId> {
+    // Past a few edges those listed are looked up, not searched: a plate
+    // with 400 honeycomb holes has 2,400, and every tool wall meeting it
+    // lists them several times (#2450).
+    const FEW: usize = 32;
     let mut out: Vec<EdgeId> = Vec::new();
+    let mut listed: HashSet<EdgeId> = HashSet::new();
     for l in body.face_loops(face) {
         for fin in body.loop_fins(l) {
             let e = body.fins[fin].edge;
-            if !out.contains(&e) {
+            if out.len() < FEW {
+                if !out.contains(&e) {
+                    out.push(e);
+                }
+                continue;
+            }
+            if listed.is_empty() {
+                listed.extend(&out);
+            }
+            if listed.insert(e) {
                 out.push(e);
             }
         }
@@ -1387,6 +1449,7 @@ fn coincident(
     faces: [(&Body, FaceId); 2],
     surfaces: [&Surface; 2],
     same: bool,
+    place: Placer,
     m: &Meter,
 ) -> Result<FaceMeet, Failure> {
     // The faces' own pcurves first, which they hold exactly (ctc_05: two
@@ -1394,8 +1457,8 @@ fn coincident(
     // to 35 s); where the rims those give can't be certified, the rims
     // from exact pcurves and fits, as before (stc_07's AP242 edition: a
     // file's spline pcurves on a cylinder `crossings` couldn't settle).
-    coincident_by(faces, surfaces, same, true, m)
-        .or_else(|_| coincident_by(faces, surfaces, same, false, m))
+    coincident_by(faces, surfaces, same, true, place, m)
+        .or_else(|_| coincident_by(faces, surfaces, same, false, place, m))
 }
 
 /// [`coincident`], taking each fin's own pcurve first when `own_first`,
@@ -1405,6 +1468,7 @@ fn coincident_by(
     surfaces: [&Surface; 2],
     same: bool,
     own_first: bool,
+    place_in: Placer,
     m: &Meter,
 ) -> Result<FaceMeet, Failure> {
     let loopless =
@@ -1515,7 +1579,7 @@ fn coincident_by(
                     continue;
                 }
                 let (u, v) = surfaces[other].project(mid).param;
-                let place = point_in_face(faces[other].0, faces[other].1, Point2::new(u, v))?;
+                let place = place_in(other, Point2::new(u, v), 0.0)?;
                 if place != Place::Outside {
                     rims.push(Rim {
                         of: k,
@@ -1698,6 +1762,69 @@ mod tests {
 
     fn faces_of(b: &Body) -> Vec<FaceId> {
         b.faces().collect()
+    }
+
+    /// A face's edges are listed once each, in loop order, however many
+    /// it has: a plate with 48 holes, a closed edge each (#2450), and the
+    /// same with some of the top's edges met again past the first 32, as
+    /// an edge a face meets on both sides is.
+    #[test]
+    fn a_faces_edges_are_listed_once_in_order() {
+        let mut body = primitive::block(OpKey(1), 8.0, 6.0, 0.5, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let rod = primitive::cylinder(OpKey(2), 0.3, 1.0, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let tools: Vec<crate::boolean::Tool> = (0..48)
+            .map(|k| crate::boolean::Tool {
+                key: crate::boolean::ToolKey(k + 1),
+                body: &rod,
+                place: Rigid::translation(Vector3::new(
+                    (k % 8) as f64 + 0.5,
+                    (k / 8) as f64 + 0.5,
+                    -0.25,
+                )),
+            })
+            .collect();
+        body =
+            crate::boolean::boolean(OpKey(3), crate::boolean::BooleanOp::Subtract, &body, &tools)
+                .unwrap()
+                .0;
+        let check = |body: &Body| {
+            let mut most = 0;
+            for f in body.faces() {
+                let fins: Vec<EdgeId> = body
+                    .face_loops(f)
+                    .flat_map(|l| body.loop_fins(l).map(|fin| body.fins[fin].edge))
+                    .collect();
+                let mut once: Vec<EdgeId> = Vec::new();
+                for &e in &fins {
+                    if !once.contains(&e) {
+                        once.push(e);
+                    }
+                }
+                assert_eq!(edges((body, f)), once);
+                most = most.max(once.len());
+            }
+            most
+        };
+        assert_eq!(check(&body), 52);
+        // The top's last twelve fins moved onto edges already listed.
+        let top = body
+            .faces()
+            .find(|&f| body.face_loops(f).count() == 49)
+            .unwrap();
+        let fins: Vec<_> = body
+            .face_loops(top)
+            .flat_map(|l| body.loop_fins(l).collect::<Vec<_>>())
+            .collect();
+        let of: Vec<EdgeId> = fins.iter().map(|&fin| body.fins[fin].edge).collect();
+        for (k, &fin) in fins.iter().enumerate() {
+            body.fins[fin].edge = of[if k < 40 { k } else { k - 37 }];
+        }
+        assert_eq!(edges((&body, top)), of[..40]);
+        check(&body);
     }
 
     /// A cylinder's rim: its own fin's pcurve and the exact one give the

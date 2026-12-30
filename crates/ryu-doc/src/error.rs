@@ -2139,6 +2139,10 @@ pub enum Code {
     /// some, which would delete them all (#1639); `empty: true` says it is
     /// meant.
     EnsureEmptiesPart,
+    /// ryucad: a volume, an area, a mass, a centre or an inertia whose
+    /// bound is as large as it is, so it says nothing (#2424): a warning
+    /// of `mass` and `measure`.
+    MassUncertain,
 }
 
 impl Code {
@@ -2839,6 +2843,7 @@ impl Code {
         Code::FieldTooLarge,
         Code::ExportFieldUnsupported,
         Code::EnsureEmptiesPart,
+        Code::MassUncertain,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
