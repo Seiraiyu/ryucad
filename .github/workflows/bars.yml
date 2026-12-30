@@ -84,7 +84,7 @@ jobs:
           t zz_main setup ZZ_FILE="$file"
           case "$ARGS" in scale:*)
             cold; t zz_main app | grep -v ^CAME
-            for r in 1 2; do for m in 1:256 1:16 8:16 8:32; do t zz_main conns:$m ZZ_QUALITY=coarse; done; done
+            for r in 1 2 3; do for m in 1:256 8:250 4:250; do t zz_main conns:$m ZZ_QUALITY=coarse; done; for m in 1:256 8:250 4:250; do echo COLD; cold; t zz_main conns:$m ZZ_QUALITY=coarse; done; done
             exit 0;; esac
           for r in $(seq "$RUNS"); do
             for w in "zz_main app" "zz_new app" "zz_main conns:1:256" "zz_main conns:4:16" "zz_main conns:8:16" "zz_main conns:8:32"; do
