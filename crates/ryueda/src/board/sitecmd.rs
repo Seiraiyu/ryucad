@@ -19,7 +19,7 @@ use super::file::{
 };
 use super::route::{Before, field, named_layer, net_of, nets, start};
 use super::routecmd::{
-    Ctx, ROUTING_GRID_NM, VIA_SEARCH_NM, added_errors, as_if, build, judged, steps_json,
+    Ctx, ROUTING_GRID_NM, VIA_SEARCH_NM, added_errors, as_if, as_if_in, build, judged, steps_json,
 };
 use super::routeworld::RouteWorld;
 use crate::coord;
@@ -491,6 +491,8 @@ struct Judged {
     errors: Vec<super::drc::Finding>,
     shown: Value,
     ratsnest_nm: i64,
+    /// The board's lint points with the part there (ryueda 16.I).
+    lint_points: i64,
 }
 
 /// The errors a part's site would have (ryueda 17.D): judged as if the
@@ -507,6 +509,7 @@ fn part_judged(
     w: Writes,
     label: &str,
     before: &Before,
+    points: &super::lint::Points,
 ) -> Result<Judged> {
     let me = format!("{id}:{label}");
     let mine = |r: &str| {
@@ -521,7 +524,7 @@ fn part_judged(
         .cloned()
         .collect();
     let pads = format!("{me}/");
-    as_if(session, id, w, |after| {
+    as_if_in(session, id, w, |p, after| {
         let ours: BTreeSet<String> = after
             .findings
             .iter()
@@ -538,12 +541,13 @@ fn part_judged(
             .map(|f| json!({"code": f.code, "message": f.message, "refs": f.refs}))
             .collect();
         let ratsnest_nm = part_ratsnest(after, &pads);
-        Judged {
+        Ok(Judged {
             errors,
             shown: Value::Array(shown),
             ratsnest_nm,
-        }
-    })
+            lint_points: points.on(p, &p.boards[id], after)?,
+        })
+    })?
 }
 
 /// The open connections with an end on a pad under `pads` (`{id}:{label}/`),
@@ -578,7 +582,8 @@ fn part_ratsnest(after: &super::drc::BoardCheck, pads: &str) -> i64 {
 /// legaliser's order; each judged by DRC. The part's current place is
 /// answered too, marked `current` and judged the same, legal or not
 /// (ryueda 23.D, #1684). Answered legal first, then by the ratsnest each
-/// would leave, the pours counted (23.D).
+/// would leave, the pours counted (23.D), then the lint points the board
+/// would have (16.I).
 fn parts(
     session: &mut Session,
     id: &Id,
@@ -691,7 +696,7 @@ fn parts(
             &check.rules,
             &check.preset,
             &a,
-            count * 4,
+            super::place::Take::First(count * 4),
         ) {
             Ok((sites, _)) => {
                 for (at, tried, moved) in sites {
@@ -702,6 +707,7 @@ fn parts(
         }
     }
     let (label, reference) = (o.label().to_owned(), o.reference.clone());
+    let points = super::lint::Points::of(p, b);
     drop(check);
     cands.sort_by_key(|c| (c.0, c.1, c.2, c.3));
     let mut out = Vec::new();
@@ -723,7 +729,7 @@ fn parts(
         }
         let mut w = Writes::default();
         w.put(placement_path(id, &reference), &pl, PLACEMENT_KIND);
-        let j = part_judged(session, id, w, &label, before)?;
+        let j = part_judged(session, id, w, &label, before, &points)?;
         if !j.errors.is_empty() {
             continue;
         }
@@ -739,6 +745,7 @@ fn parts(
             "rotation_mdeg": rot,
             "side": if side == PlacementSide::Bottom { "bottom" } else { "top" },
             "ratsnest_nm": j.ratsnest_nm,
+            "lint_points": j.lint_points,
             "legal": true,
             "command": "board place",
             "ops": [op],
@@ -759,12 +766,13 @@ fn parts(
         if !found {
             let mut w = Writes::default();
             w.put(placement_path(id, &reference), pl0, PLACEMENT_KIND);
-            let j = part_judged(session, id, w, &label, before)?;
+            let j = part_judged(session, id, w, &label, before, &points)?;
             out.push(json!({
                 "at": pl0.at,
                 "rotation_mdeg": pl0.rotation_mdeg,
                 "side": if pl0.side == PlacementSide::Bottom { "bottom" } else { "top" },
                 "ratsnest_nm": j.ratsnest_nm,
+            "lint_points": j.lint_points,
                 "current": true,
                 "legal": j.errors.is_empty(),
                 "findings": j.shown,
@@ -773,7 +781,13 @@ fn parts(
             }));
         }
     }
-    out.sort_by_key(|v| (v["legal"] == false, v["ratsnest_nm"].as_i64()));
+    out.sort_by_key(|v| {
+        (
+            v["legal"] == false,
+            v["ratsnest_nm"].as_i64(),
+            v["lint_points"].as_i64(),
+        )
+    });
     if out.is_empty() {
         return Err(match last_err {
             Some(e) if cands.is_empty() => e,

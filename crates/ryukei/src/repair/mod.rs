@@ -210,7 +210,11 @@ pub(crate) fn resolve_seamed(
 /// A table failure as a repair's refusal, naming `body`'s faces.
 pub(crate) fn refusal(body: &Body, f: Fail) -> RepairError {
     match f {
-        Fail::Uncertain(a, b) | Fail::Unsupported(a, b) => uncertain(body, &[a.face, b.face]),
+        Fail::Uncertain(a, b)
+        | Fail::Unsupported(a, b)
+        | Fail::AtConeTip {
+            cone: a, other: b, ..
+        } => uncertain(body, &[a.face, b.face]),
         Fail::NonManifold { at, faces } => {
             let mut faces: Vec<Name> = faces.iter().map(|f| body.faces[f.face].name).collect();
             faces.sort();

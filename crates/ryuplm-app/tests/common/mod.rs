@@ -214,21 +214,18 @@ pub fn released(name: &str) -> (PathBuf, String, String) {
 /// the returned file: Unix only, as the opener test's.
 #[cfg(unix)]
 pub fn fake_opener() -> PathBuf {
-    use std::os::unix::fs::PermissionsExt;
     let said = shared().join("opened");
     let _ = std::fs::remove_file(&said);
     let opener = shared().join("opener");
-    std::fs::write(
+    ryu_doc::testing::write_program(
         &opener,
         // Written aside and renamed in, so a reader never sees it empty
         // (#1227).
-        format!(
+        &format!(
             "#!/bin/sh\necho \"$1\" > '{0}.tmp' && mv '{0}.tmp' '{0}'\n",
             said.display()
         ),
-    )
-    .unwrap();
-    std::fs::set_permissions(&opener, std::fs::Permissions::from_mode(0o755)).unwrap();
+    );
     // SAFETY: one test at a time; the window reads it when it opens bytes.
     unsafe { std::env::set_var("RYUPLM_OPENER", &opener) };
     said

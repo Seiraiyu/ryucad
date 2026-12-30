@@ -42,6 +42,7 @@ invalid_param exit 1 "Invalid param"
   expected any An older spelling of `wanted`, carried beside it.
   known arr The names accepted.
   accepts arr An older spelling of `known`, carried beside it.
+  terms arr The query terms a scope or a board rule may ask of its subject (ryueda 16.I).
   blocks arr The other blocks that use it (`rail delete --reassign` onto a net, ryueda 15.B).
   feature str The feature at fault.
   part str The part at fault.
@@ -701,7 +702,7 @@ pcb_decap_far exit 1 "Decoupling capacitor far from its pin"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   capacitor str The capacitor, by designator.
   pin str The pin it serves, `<refdes>/<pin>`.
   loop_nm num The loop: the supply half plus the return half, in nanometres.
@@ -718,7 +719,7 @@ pcb_idiom_apart exit 1 "Idiom part far from its pin"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   part str The idiom's part, by designator.
   kind str The idiom: `pull_up`, `pull_down`, `series_termination` or `crystal`.
   serves str The pad it serves.
@@ -732,7 +733,7 @@ pcb_rotation_mixed exit 1 "Row turned unevenly"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   row arr The row's parts, by designator.
   rotation_mdeg num This part's rotation.
   most_mdeg num The row's most common rotation.
@@ -745,7 +746,7 @@ pcb_pin1_inconsistent exit 1 "Pin 1 turned unlike its kind"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   footprint str The footprint.
   quadrant str Where its marked pad lies in the part frame.
   most str Where most parts of the footprint have theirs.
@@ -758,7 +759,7 @@ pcb_off_grid exit 1 "Part off the placement grid"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   at arr The placement, in nanometres.
   grid_nm num The placement grid.
   off_nm num How far off the grid, the larger axis.
@@ -771,7 +772,7 @@ pcb_out_of_line exit 1 "Part out of its row's line"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   row arr The row's parts, by designator.
   off_nm num How far off the row's median line.
   grid_nm num The placement grid.
@@ -784,7 +785,7 @@ pcb_connector_inward exit 1 "Connector not at the edge facing out"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   edge_nm num From its courtyard to the nearest edge.
   facing str `out`, `in` or `none` (no mating side).
 
@@ -796,7 +797,7 @@ pcb_crowded exit 1 "Crowded cell"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   cell arr The cell's box, in nanometres.
   side str `top` or `bottom`.
   per_mille num The courtyards' share of the cell.
@@ -810,7 +811,7 @@ pcb_access_blocked exit 1 "Access keepout crowded"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   part str The part whose access keepout it is.
   keepout str The keepout.
   by str The other part.
@@ -824,7 +825,7 @@ pcb_detour exit 1 "Connection detours"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   net str The net.
   from str One pad.
   to str The other pad.
@@ -840,7 +841,7 @@ pcb_bends exit 1 "Track run bends too often"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   net str The net.
   turns num Its turns.
   bends_max num The most lint allows without points.
@@ -853,7 +854,7 @@ pcb_jog exit 1 "Track jogs"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   net str The net.
   at arr The short segment's middle.
   length_nm num The short segment's length.
@@ -866,7 +867,7 @@ pcb_right_angle exit 1 "Track turns a right angle"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   net str The net.
   at arr The first corner.
 
@@ -878,7 +879,7 @@ pcb_offaxis_entry exit 1 "Track enters a pad off-axis"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   net str The net.
   pad str The pad.
   side str The side it enters by.
@@ -892,7 +893,7 @@ pcb_under_part exit 1 "Track under a part"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   drc str The DRC finding's ID.
   drc_details obj The DRC finding's details.
 
@@ -904,7 +905,7 @@ pcb_vias_per_net exit 1 "Net with many vias"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   net str The net.
   vias num Its vias.
   allowed num What lint allows without points.
@@ -917,7 +918,7 @@ pcb_split_crossing exit 1 "Track crosses a split"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   drc str The DRC finding's ID.
   drc_details obj The DRC finding's details.
 
@@ -929,7 +930,7 @@ pcb_unreferenced exit 1 "Track without a reference"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   drc str The DRC finding's ID, when priced from one.
   drc_details obj The DRC finding's details, when priced from one.
   net str The net.
@@ -944,7 +945,7 @@ pcb_width_for_current exit 1 "Track narrow for its current"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   net str The rail's net.
   width_nm num The track's width.
   needed_nm num IPC-2221's width, with the margin.
@@ -958,7 +959,7 @@ pcb_plane_fragmented exit 1 "Plane in pieces"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   pour str The pour.
   layer str Its layer.
   fragments num Its fill's pieces past the first.
@@ -972,7 +973,7 @@ pcb_swiss_cheese exit 1 "Plane full of holes"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   pour str The pour.
   layer str Its layer.
   void_per_mille num Its voids' share of its drawn area.
@@ -985,7 +986,7 @@ pcb_copper_imbalance exit 1 "Copper unbalanced"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   layers arr The two layers.
   area_nm2 arr Each layer's copper area, estimated.
   ratio_per_mille num The larger over the smaller.
@@ -999,7 +1000,7 @@ pcb_stitching_sparse exit 1 "Sparse stitching"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   via str The fast net's via, when that's the finding.
   pour str The ground pour, when its edge is.
   gap_nm num The distance to a ground via, or the gap along the edge.
@@ -1012,7 +1013,7 @@ pcb_designator_far exit 1 "Designator far from its part"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   refdes str The designator.
   gap_nm num From its text to its part's courtyard.
 
@@ -1024,7 +1025,7 @@ pcb_designator_style exit 1 "Designator size unlike the rest"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   refdes str The designator.
   height_nm num Its text height.
   most_nm num Its side's most common height.
@@ -1037,7 +1038,7 @@ pcb_polarity_mark_missing exit 1 "Polarity mark missing"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   footprint str The footprint.
   mark str What it needs: `pin1`, `cathode` or `plus`.
   pad str The pad to mark.
@@ -1050,7 +1051,7 @@ pcb_board_text_missing exit 1 "Board text missing"
   measured num What was measured, in `unit`.
   limit num The parameter it was judged against, in `unit`.
   unit str `nm`, `per_mille`, `mdeg` or `count`.
-  params obj The parameters that judged it, each with its value and source (`default` or `lint.json`).
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
   missing str `name` or `revision`.
 
 sym_pin_inward exit 1 "Sym pin inward"
@@ -1070,16 +1071,44 @@ lint_rule exit 1 "Lint rule"
   layer str The rule's layer: `org`, `lib/<alias>` or `project`.
   code str The finding's lint code, `user_<id>`.
   refs arr What the finding names, by key.
-  block str The block it was judged in.
-  sheet str The sheet it is bound to.
+  block str The block it was judged in, for a schematic's rule.
+  sheet str The sheet it is bound to, for a schematic's rule.
+  board str The board, for a board's rule (ryueda 16.I).
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: the rule's weight.
+  units num Always 1: a user rule costs its weight once a subject.
+  measured num What was measured, in `unit`.
+  limit num The rule's limit, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  least bool True when `limit` is the least allowed, not the most.
+  selects_nothing str The requirement's own selector that nothing on the board is.
+  allowed_mdeg arr The rotations allowed.
+  side str The side it is on.
+  wanted str The side it should be on.
+  nearest any What it was measured from; null where they share no layer.
+  uncertain bool True when the limit falls within the measure's own error.
+  edge any The board edge measured to; null for the nearest.
+  layers arr The layers it is on that aren't allowed.
+  allowed arr The layers allowed.
+  net str The net.
+  from str The pad its longest connection leaves.
+  to str The pad that connection reaches.
+  routed_nm num That connection's routed length.
+  direct_nm num The straight distance it joins.
+  at arr Where its run with the most bends is.
+  reads any What the text may read from: `across`, or the sides.
 
 lint_mandatory exit 1 "Lint mandatory"
-  rule str The rule's full layered ID.
-  layer str The rule's layer: `org` or `lib/<alias>`.
-  code str The finding's lint code, `user_<id>`.
+  rule str The rule's full layered ID; a built-in board rule's code (ryueda 16.I).
+  layer str The layer that makes it mandatory: `org`, `lib/<alias>` or `project`.
+  code str The finding's lint code: `user_<id>`, or the built-in board rule's (`pcb_decap_far`).
   refs arr What the finding names, by key.
-  block str The block it was judged in.
-  sheet str The sheet it is bound to.
+  block str The block it was judged in, for a schematic's rule.
+  sheet str The sheet it is bound to, for a schematic's rule.
+  measured num What a built-in board rule measured, in `unit`.
+  limit num The threshold it was judged by, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg`, `count` or `celsius`.
+  finding obj The board lint finding's own details.
 
 rule_invalid exit 1 "Rule invalid"
   rule str The rule's full layered ID, when its file names one.

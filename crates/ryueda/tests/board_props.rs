@@ -117,7 +117,7 @@ fn linted(spec: &Spec) -> Vec<drc::Finding> {
             .unwrap()
             .install(|| {
                 let c = drc::check(&p, b).unwrap();
-                lint::lint(&c, &lint::prefs(b), &lint::Regions::of(&c))
+                lint::lint(&c, &lint::prefs(&p, b), &lint::Regions::of(&c))
             })
     };
     let (one, eight) = (on(1), on(8));
@@ -167,7 +167,7 @@ fn drcs_findings_are_priced_by_lint() {
             });
             let b = &p.boards[&ryueda::id::Id::parse("main", "board").unwrap()];
             let c = drc::check(&p, b).unwrap();
-            let l = lint::lint(&c, &lint::prefs(b), &lint::Regions::of(&c));
+            let l = lint::lint(&c, &lint::prefs(&p, b), &lint::Regions::of(&c));
             let mine: Vec<&drc::Finding> = l.findings.iter().filter(|f| f.code == to).collect();
             assert!(!mine.is_empty(), "{fault:?} off {off}: {:?}", l.findings);
             let drcs: Vec<&str> = c
@@ -4316,6 +4316,11 @@ enum Turn {
     /// The stackup's core, thicker or of a material nobody states.
     Stackup,
     Lint,
+    /// The project's board lint or its organisation's, with a lock, and
+    /// the codes either makes mandatory (ryueda 16.I).
+    Layers,
+    /// A board rule of the project's or its organisation's (ryueda 16.I).
+    User,
     Undo,
     Redo,
     /// A request that writes nothing.
@@ -4389,9 +4394,14 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
         }
         Turn::Footprint => {
             let all = of(files, "library/footprints/");
-            let path = all[at(all.len(), r)].clone();
+            let which = at(6, r);
+            // One footprint's paste, so that what forbids it goes again.
+            let path = match which {
+                2 => "library/footprints/r_0603.json".to_owned(),
+                _ => all[at(all.len(), r)].clone(),
+            };
             let mut v = bare(files, &path);
-            match at(6, r) {
+            match which {
                 // No courtyard at all, then one that isn't closed.
                 0 => uncourt(&mut v),
                 1 => {
@@ -4399,7 +4409,11 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
                         "start": [-MM, MM], "end": [MM, -MM], "width_nm": 50_000});
                 }
                 2 => {
-                    let use_ = ["forbidden", "none"][at(2, r)];
+                    let mut pads = v["pads"].as_object().unwrap().values();
+                    let use_ = match pads.any(|p| p["paste"] == "forbidden") {
+                        true => "none",
+                        false => "forbidden",
+                    };
                     for pad in v["pads"].as_object_mut().unwrap().values_mut() {
                         pad["paste"] = json!(use_);
                     }
@@ -4422,6 +4436,12 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
                         }
                     }
                 }
+            }
+            // The other library's of the same name, alike: either half of
+            // the parts may be of it.
+            let twin = format!("parts/{path}");
+            if files.contains_key(&twin) {
+                put(files, twin, "ryueda.footprint", v.clone());
             }
             put(files, path, "ryueda.footprint", v);
         }
@@ -4550,7 +4570,7 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
             put(files, path, "ryueda.keepout", v);
         }
         Turn::Track => {
-            let askew = at(2, r) == 0;
+            let askew = at(3, r) == 0;
             let path = format!("{b}/tracks/{}.json", if askew { "askew" } else { "long" });
             if files.remove(&path).is_some() {
                 return;
@@ -4560,7 +4580,7 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
                     "points": [[14_775_000, 12_300_000], [16_500_000, 12_800_000]]})
             } else {
                 // From C5's pad to C6's, the long way.
-                let wide = [250_000, 6 * MM][at(2, r)];
+                let wide = [250_000, 14 * MM, 14 * MM][at(3, r)];
                 let mut points = vec![[21_625_000, 7_300_000], [21_625_000, MM]];
                 // In teeth, sometimes.
                 if at(2, r) == 0 {
@@ -4581,6 +4601,18 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
                     let mut v = bare(files, &net);
                     v["impedance"] = json!("50 Ohm");
                     put(files, net, "ryueda.net", v);
+                    // Over 0.5 mm of dielectric with an εr: with none, no
+                    // model asks, and one holds to 20 times its height.
+                    let board = format!("{b}/board.json");
+                    let mut v = bare(files, &board);
+                    let st = ryueda::board::stackup::even(&ryueda::board::preset::JLC_2L, 4);
+                    v["stackup"] = serde_json::to_value(st.unwrap()).unwrap();
+                    for l in v["stackup"]["layers"].as_array_mut().unwrap() {
+                        if l["kind"] == "dielectric" {
+                            l["er_ppm"] = json!(4_400_000);
+                        }
+                    }
+                    put(files, board, "ryueda.board", v);
                 }
                 json!({"layer": "top", "net": "comp",
                     "width_nm": wide,
@@ -4608,6 +4640,132 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
             }
             put(files, path, "ryueda.board", v);
         }
+        Turn::Layers => {
+            // What any board can answer, on one rule; another's threshold
+            // everywhere.
+            let scope = [
+                json!({"part": "C*"}),
+                json!({"not": {"part": "R*"}}),
+                json!({"category": "capacitor"}),
+                json!({"side": "top"}),
+            ][at(4, r)]
+            .clone();
+            let far = |n: usize| json!(n as i64 * MM);
+            let of = [
+                ("pcb_designator_far", "reach_nm", far(at(3, r))),
+                ("pcb_idiom_apart", "reach_nm", far(1 + at(4, r))),
+                ("pcb_decap_far", "loop_max_nm", far(1 + at(9, r))),
+            ];
+            let n = at(3, r);
+            let (all, some) = (&of[n], &of[(n + 1) % 3]);
+            let mut set = json!({
+                "params": {all.0: {all.1: all.2}},
+                "weights": {"pcb_decap_far": 1 + at(5, r)},
+                "scoped": {"near": {"priority": 1, "rule": some.0, "scope": scope,
+                                    "params": {some.1: some.2}}},
+            });
+            let must = [
+                "pcb_decap_far",
+                "pcb_designator_far",
+                "pcb_idiom_apart",
+                "pcb_offaxis_entry",
+            ];
+            let n = at(2 * must.len(), r);
+            if let Some(code) = must.get(n) {
+                set["mandatory"] = json!([code]);
+            }
+            let (path, v) = if at(2, r) == 0 {
+                (
+                    "lint.json",
+                    json!({"kind": "ryueda.lint", "format": 2, "board": set}),
+                )
+            } else {
+                let mut v = json!({"kind": "ryueda.style", "format": 2, "lint": {"board": set}});
+                if at(2, r) == 0 {
+                    v["locks"] = json!([format!("lint.board.params.{}.{}", all.0, all.1)]);
+                }
+                ("org/style.json", v)
+            };
+            files.insert(
+                path.to_owned(),
+                ryueda::canonical::to_string(&v).into_bytes(),
+            );
+        }
+        // What it requires is of the part and of others: near one, in a
+        // room, off the edge, turned, on a layer; and of a net's copper.
+        Turn::User => {
+            let (id, dir) = [
+                ("u1", "rules"),
+                ("u2", "rules"),
+                ("u3", "org/library/rules"),
+                ("u4", "parts/library/rules"),
+            ][at(4, r)];
+            let path = format!("{dir}/{id}.json");
+            if files.contains_key(&path) && at(4, r) == 0 {
+                files.remove(&path);
+                return;
+            }
+            let far = format!("{}mm", 1 + at(8, r));
+            let (select, require) = [
+                (
+                    json!({"all": [{"kind": "part"}, {"category": "capacitor"}]}),
+                    json!({"distance": {"of": {"part": "U*"}, "max": far, "by": "edge"}}),
+                ),
+                (
+                    json!({"all": [{"kind": "part"}, {"region": "a"}]}),
+                    json!({"rotation": [90, 180]}),
+                ),
+                (json!({"kind": "part"}), json!({"board_edge": {"min": far}})),
+                (
+                    json!({"all": [{"kind": "track"}, {"not": {"in_pour": true}}]}),
+                    json!({"on_layers": ["top"]}),
+                ),
+                (json!({"kind": "net"}), json!({"vias": {"max": at(4, r)}})),
+                (
+                    json!({"kind": "net"}),
+                    json!({"corners": {"max": 1 + at(4, r)}}),
+                ),
+                (
+                    json!({"kind": "net"}),
+                    json!({"length_ratio": {"max": 1_000 + 200 * at(4, r)}}),
+                ),
+                (
+                    json!({"kind": "silk"}),
+                    json!({"text_height": {"min": far}}),
+                ),
+                // Measured to what moves, asked by where it is.
+                (
+                    json!({"kind": "part"}),
+                    json!({"on_side": {"same_as": {"side": "top"}}}),
+                ),
+                (
+                    json!({"kind": "part"}),
+                    json!({"lined_up": {"with": {"region": "a"}, "axis": "x", "within": "0.1mm"}}),
+                ),
+                (
+                    json!({"kind": "via"}),
+                    json!({"distance": {"of": {"kind": "track"}, "min": far, "by": "edge"}}),
+                ),
+                (
+                    json!({"kind": "track"}),
+                    json!({"distance": {"of": {"kind": "smd_pad"}, "max": "1mm", "by": "centre"}}),
+                ),
+                (
+                    json!({"kind": "part"}),
+                    json!({"distance": {"of": {"kind": "pour"}, "max": "0.5mm", "by": "edge"}}),
+                ),
+            ][at(13, r)]
+            .clone();
+            let mut v = json!({"id": id, "what": format!("A drawn {} rule", form(&require)), "select": select,
+                "require": require, "weight": at(4, r)});
+            if at(3, r) == 0 {
+                v["mandatory"] = json!(true);
+            }
+            v["severity"] = json!(["warning", "error", "off"][at(3, r)]);
+            v["format"] = json!(2);
+            v["kind"] = json!("ryueda.rule");
+            files.insert(path, ryueda::canonical::to_string(&v).into_bytes());
+        }
         Turn::Lint => {
             let v = json!({"params": {
                 "pcb_idiom_apart": {"reach_nm": (1 + at(4, r) as i64) * MM / 2, "crystal_reach_nm": MM / 2},
@@ -4616,6 +4774,45 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
                 "pcb_designator_far": {"reach_nm": at(3, r) as i64 * MM},
             }});
             let mut v = v;
+            // Each now and then left to the layers under it.
+            let codes: Vec<String> = (v["params"].as_object().unwrap().keys()).cloned().collect();
+            for code in codes {
+                if at(3, r) == 0 {
+                    v["params"].as_object_mut().unwrap().remove(&code);
+                }
+            }
+            // And by scope (ryueda 16.I): what a kept finding's threshold
+            // is moves with its part's room and its copper's pour.
+            let scopes = [
+                json!({"region": "a"}),
+                json!({"not": {"region": "a"}}),
+                json!({"category": "capacitor"}),
+                json!({"side": "top"}),
+            ];
+            let mut scoped = json!({});
+            for (n, (rule, params)) in [
+                (
+                    "pcb_idiom_apart",
+                    json!({"reach_nm": (1 + at(9, r) as i64) * MM}),
+                ),
+                (
+                    "pcb_decap_far",
+                    json!({"loop_max_nm": (1 + at(9, r) as i64) * MM}),
+                ),
+                (
+                    "pcb_designator_far",
+                    json!({"reach_nm": at(6, r) as i64 * MM}),
+                ),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                if at(2, r) == 0 {
+                    scoped[format!("s{n}")] = json!({"priority": n + 1, "rule": rule,
+                        "scope": scopes[at(4, r)], "params": params});
+                }
+            }
+            v["scoped"] = scoped;
             v["format"] = json!(ryueda::board::lint::FORMAT);
             v["kind"] = json!(ryueda::board::lint::KIND);
             files.insert(
@@ -4732,8 +4929,7 @@ fn uncovered(
     seen: &std::collections::BTreeMap<String, [usize; 3]>,
     turns: &std::collections::BTreeMap<Turn, usize>,
 ) -> Vec<String> {
-    let mut out: Vec<String> = (drc::kept_codes().iter())
-        .map(|c| format!("{c:?}"))
+    let mut out: Vec<String> = (reached().into_iter())
         .filter(|c| seen.get(c).is_none_or(|n| n.contains(&0)))
         .map(|c| format!("{c} came, went, stayed: {:?}", seen.get(&c)))
         .collect();
@@ -4750,7 +4946,7 @@ fn uncovered(
             "Pours" | "Islands" | "InPour" => &[Pour],
             "NetCopper" => &[Board, Track, Design],
             "Rooms" => &[Room],
-            "Rules" => &[Rules, Lint, Stackup, Named],
+            "Rules" => &[Rules, Lint, Layers, Stackup, Named],
             "Served" => &[Design],
             other => panic!("which steps change {other}?"),
         }
@@ -4760,26 +4956,112 @@ fn uncovered(
             out.push(format!("{input} by {t:?}: {:?} steps", turns.get(t)));
         }
     }
-    for t in [Undo, Dry, Written, Missing].iter().filter(|t| few(t)) {
+    for t in [Undo, Dry, Written, Missing, User]
+        .iter()
+        .filter(|t| few(t))
+    {
         out.push(format!("{t:?}: {:?} steps", turns.get(t)));
     }
     out
+}
+
+/// What [`uncovered`] wants found: every kept rule's code, a user's board
+/// rule and a mandatory one, and a finding judged by a value of each layer
+/// (ryueda 16.I), `by <layer>` or `by <layer>:scoped`.
+fn reached() -> Vec<String> {
+    let sources = [
+        "lint.json",
+        "scoped",
+        "project",
+        "project:scoped",
+        "org",
+        "org:scoped",
+    ];
+    (drc::kept_codes().iter())
+        .map(|c| format!("{c:?}"))
+        .chain(["LintMandatory".to_owned()])
+        .chain(sources.map(|s| format!("by {s}")))
+        .chain(FORMS.map(|f| format!("a drawn {f} rule")))
+        .chain(["org", "lib", "project"].map(|l| format!("a rule of {l}")))
+        .collect()
+}
+
+/// What the property's user rules require (ryueda 16.I), as [`form`] names
+/// each.
+const FORMS: [&str; 13] = [
+    "distance of part",
+    "rotation",
+    "board_edge",
+    "on_layers",
+    "vias",
+    "corners",
+    "length_ratio",
+    "text_height",
+    "on_side of top",
+    "lined_up of a",
+    "distance of track",
+    "distance of smd_pad",
+    "distance of pour",
+];
+
+/// What a drawn rule requires, and of what other thing.
+fn form(require: &serde_json::Value) -> String {
+    let (key, v) = require.as_object().unwrap().iter().next().unwrap();
+    let of = ["of", "with", "same_as"].iter().find_map(|k| v.get(k));
+    match of {
+        Some(q) => {
+            let mut q = (q.as_object().unwrap().iter()).map(|(k, v)| {
+                if k == "part" {
+                    "part"
+                } else {
+                    v.as_str().unwrap()
+                }
+            });
+            format!("{key} of {}", q.next_back().unwrap())
+        }
+        None => key.clone(),
+    }
+}
+
+/// The layers a finding's thresholds came from, as [`reached`] names them.
+fn sources(f: &drc::Finding) -> std::collections::BTreeSet<String> {
+    let of = |v: &serde_json::Value| {
+        let s = v["source"].as_str()?;
+        let layer = s.split_once("scoped:").map_or(s, |(l, _)| match l {
+            "project:" => "project:scoped",
+            "org:" => "org:scoped",
+            _ => "scoped",
+        });
+        Some(format!("by {layer}"))
+    };
+    (f.details["params"].as_object().into_iter())
+        .flat_map(|p| p.values().filter_map(of))
+        .filter(|s| s != "by default")
+        .chain(
+            (f.code == ryueda::error::Code::LintRule)
+                .then(|| f.message.split_once(": "))
+                .flatten()
+                .map(|(what, _)| what.to_lowercase()),
+        )
+        .chain(
+            (f.code == ryueda::error::Code::LintRule)
+                .then(|| format!("a rule of {}", f.details["layer"].as_str().unwrap_or(""))),
+        )
+        .collect()
 }
 
 /// [`uncovered`] names a kept code that never came, or never went, and a
 /// step that was seldom made; and nothing when all are there.
 #[test]
 fn a_rule_the_property_never_reached_is_named() {
-    let codes: Vec<String> = (drc::kept_codes().iter())
-        .map(|c| format!("{c:?}"))
-        .collect();
-    assert!(!codes.is_empty());
+    let codes = reached();
+    assert!(codes.len() > 8);
     let seen: std::collections::BTreeMap<String, [usize; 3]> =
         codes.iter().map(|c| (c.clone(), [1, 1, 1])).collect();
     use Turn::*;
     let turns: std::collections::BTreeMap<Turn, usize> = [
         Board, Via, Track, Footprint, Turned, Joint, Keepout, Pour, Design, Room, Rules, Lint,
-        Stackup, Named, Undo, Dry, Written, Missing,
+        Stackup, Named, Undo, Dry, Written, Missing, Layers, User,
     ]
     .into_iter()
     .map(|t| (t, 5))
@@ -4849,8 +5131,11 @@ fn session_run(seed: u64, steps: u32) -> Ran {
                 let all = c.findings.iter().chain(c.lint.iter().map(|f| &**f));
                 (
                     said(&c),
-                    all.map(|f| (f.id.clone(), format!("{:?}", f.code)))
-                        .collect(),
+                    all.flat_map(|f| {
+                        let by = sources(f).into_iter().map(|s| (format!("{} {s}", f.id), s));
+                        by.chain([(f.id.clone(), format!("{:?}", f.code))])
+                    })
+                    .collect(),
                 )
             }
             Err(e) => (format!("{:?}: {}", e.code, e.message), Default::default()),
@@ -4862,6 +5147,48 @@ fn session_run(seed: u64, steps: u32) -> Ran {
     turn(&mut files, Turn::Rules, &mut r);
     turn(&mut files, Turn::Room, &mut r);
     turn(&mut files, Turn::Lint, &mut r);
+    // An organisation (ryueda 16.I): a library of the project's own, in
+    // its folder so that its files are edited as the rest are.
+    let mut m: serde_json::Value = serde_json::from_slice(&files["ryueda.json"]).unwrap();
+    m["libraries"]["org"] = serde_json::json!({"path": "org"});
+    m["libraries"]["parts"] = serde_json::json!({"path": "parts"});
+    m["schematic"] = serde_json::json!({"style_from": "org"});
+    files.insert(
+        "ryueda.json".into(),
+        ryueda::canonical::to_string(&m).into_bytes(),
+    );
+    let org = serde_json::json!({"default_unit": "mm", "format": 1, "kind": "ryueda.project",
+        "project": "74e9231df4f6068d7bf2ad26a17a5994", "project_kind": "library"});
+    files.insert(
+        "org/ryueda.json".into(),
+        ryueda::canonical::to_string(&org).into_bytes(),
+    );
+    // Another library, which half the parts are of: its rules judge those
+    // alone.
+    let parts: Vec<(String, Vec<u8>)> = (files.iter())
+        .filter(|(k, _)| k.starts_with("library/"))
+        .map(|(k, v)| (format!("parts/{k}"), v.clone()))
+        .collect();
+    files.extend(parts);
+    let lib = serde_json::json!({"default_unit": "mm", "format": 1, "kind": "ryueda.project",
+        "project": "74e9231df4f6068d7bf2ad26a17a5995", "project_kind": "library"});
+    files.insert(
+        "parts/ryueda.json".into(),
+        ryueda::canonical::to_string(&lib).into_bytes(),
+    );
+    let of = files
+        .iter_mut()
+        .filter(|(k, _)| k.starts_with("blocks/buck/components/"));
+    for (_, v) in of.step_by(2) {
+        let mut c: serde_json::Value = serde_json::from_slice(v).unwrap();
+        assert!(c["of"].is_object(), "{c}");
+        c["of"]["library"] = serde_json::json!("parts");
+        *v = ryueda::canonical::to_string(&c).into_bytes();
+    }
+    turn(&mut files, Turn::Layers, &mut r);
+    for _ in 0..4 {
+        turn(&mut files, Turn::User, &mut r);
+    }
     // Every track of the fans, so that one between two others can go at
     // once (#2183): built a step at a time, three seldom met.
     for n in 0..8 {
@@ -4889,12 +5216,13 @@ fn session_run(seed: u64, steps: u32) -> Ran {
     let mut log = Vec::new();
     for step in 0..steps {
         use Turn::*;
-        const TURNS: [Turn; 36] = [
+        const TURNS: [Turn; 42] = [
             Board, Board, Board, Board, Design, Design, Room, Room, Rules, Rules, Footprint,
             Footprint, Joint, Joint, Joint, Pour, Pour, Pour, Turned, Turned, Named, Named, Named,
             Lint, Undo, Undo, Redo, Dry, Dry, Written, Missing, Via, Via, Keepout, Track, Stackup,
+            Layers, Layers, User, User, Track, Track,
         ];
-        let t = TURNS[(board_gen::next(&mut r) % 36) as usize];
+        let t = TURNS[(board_gen::next(&mut r) % 42) as usize];
         log.push(t);
         let old = files.clone();
         let ask = |s: &mut Session, r: &mut u64, dry: bool| {
@@ -4947,7 +5275,10 @@ fn session_run(seed: u64, steps: u32) -> Ran {
                 }
             }
             _ => {
-                turn(&mut files, t, &mut r);
+                // Three rules at a step: there are many forms to reach.
+                for _ in 0..if t == Turn::User { 3 } else { 1 } {
+                    turn(&mut files, t, &mut r);
+                }
                 if files != old {
                     undo.push(old.clone());
                     redo.clear();

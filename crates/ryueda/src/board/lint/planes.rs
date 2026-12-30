@@ -5,8 +5,8 @@
 
 use super::super::drc::{BoardCheck, Ctx, Finding};
 use super::super::pi;
-use super::Prefs;
 use super::routing::far;
+use super::{Lints, scoped};
 use crate::error::Code;
 use crate::query::Kind;
 use rayon::prelude::*;
@@ -87,13 +87,15 @@ pub(crate) type Necks = BTreeMap<String, (String, String, Vec<Point>)>;
 
 /// The board's [`Necks`]: a morphological opening of every fill, so slow
 /// (seconds on a dense plane), and kept by the check that holds the fills.
-pub(crate) fn necks(c: &BoardCheck, prefs: &Prefs) -> Necks {
-    let (least, _) = prefs.param(&super::name(Code::PcbPlaneFragmented), "neck_min_nm");
-    if least <= 0 {
+pub(crate) fn necks(c: &BoardCheck, lints: &Lints) -> Necks {
+    let code = super::name(Code::PcbPlaneFragmented);
+    let least = lints.param(&code, "neck_min_nm");
+    if least.most() <= 0 {
         return Necks::new();
     }
     let s = &c.shapes;
     let n = s.n();
+    let subjects = scoped::Subjects::new(&c.rules, s, &s.id);
     s.pours
         .par_iter()
         .filter(|p| {
@@ -104,16 +106,16 @@ pub(crate) fn necks(c: &BoardCheck, prefs: &Prefs) -> Necks {
             c.rules.plane_neck_min_of(&subject).is_none()
         })
         .filter_map(|p| {
+            let me = format!("{}:pour/{}", s.id, p.id);
+            let least = least.value(|| subjects.object(&me).unwrap_or_default());
+            if least <= 0 {
+                return None;
+            }
             let at: Vec<Point> = ryu_copper::fill::necks(&p.polygons, least)
                 .into_iter()
                 .map(|k| k.at)
                 .collect();
-            (!at.is_empty()).then(|| {
-                (
-                    format!("{}:pour/{}", s.id, p.id),
-                    (layer(p.layer, n), p.net.clone(), at),
-                )
-            })
+            (!at.is_empty()).then(|| (me, (layer(p.layer, n), p.net.clone(), at)))
         })
         .collect()
 }
@@ -121,7 +123,7 @@ pub(crate) fn necks(c: &BoardCheck, prefs: &Prefs) -> Necks {
 /// `pcb_swiss_cheese`: a pour whose voids take more than `share_max` of
 /// what was drawn.
 fn cheese(c: &Ctx, fills: &[i128]) -> Vec<Finding> {
-    let (most, _) = c
+    let shares = c
         .lint
         .param(&super::name(Code::PcbSwissCheese), "share_max");
     let n = c.shapes.n();
@@ -132,6 +134,8 @@ fn cheese(c: &Ctx, fills: &[i128]) -> Vec<Finding> {
         .filter_map(|(p, &fill)| {
             let drawn = p.drawn.area2();
             let void = drawn - fill;
+            let me = format!("{}:pour/{}", c.board, p.id);
+            let most = shares.value(|| c.subjects.object(&me).unwrap_or_default());
             if drawn <= 0 || void * 1000 <= drawn * i128::from(most) {
                 return None;
             }
@@ -139,7 +143,7 @@ fn cheese(c: &Ctx, fills: &[i128]) -> Vec<Finding> {
             Some(super::found(
                 c,
                 Code::PcbSwissCheese,
-                vec![format!("{}:pour/{}", c.board, p.id)],
+                vec![me],
                 format!(
                     "voids take {:.0} % of pour {} of {} on {}, past lint's {:.0} %",
                     per as f64 / 10.0,
@@ -234,9 +238,11 @@ fn imbalance(c: &Ctx, fills: &[i128]) -> Vec<Finding> {
     if n < 2 {
         return Vec::new();
     }
-    let (most, _) = c
+    let most = c
         .lint
-        .param(&super::name(Code::PcbCopperImbalance), "ratio_max");
+        .param(&super::name(Code::PcbCopperImbalance), "ratio_max")
+        .whole()
+        .value;
     let area = areas(c, fills);
     (0..n / 2)
         .filter_map(|l| {
@@ -327,8 +333,8 @@ fn stitching(c: &Ctx) -> Vec<Finding> {
         return Vec::new();
     }
     let code = super::name(Code::PcbStitchingSparse);
-    let (reach, _) = c.lint.param(&code, "reach_nm");
-    let (pitch, _) = c.lint.param(&code, "pitch_nm");
+    let reaches = c.lint.param(&code, "reach_nm");
+    let pitches = c.lint.param(&code, "pitch_nm");
     // Every barrel of a ground net: a via's, and a through pad's.
     let mut barrels: BTreeMap<&str, Vec<Point>> = BTreeMap::new();
     for v in s.vias.iter().filter(|v| c.grounds.contains(&v.net)) {
@@ -367,6 +373,8 @@ fn stitching(c: &Ctx) -> Vec<Finding> {
                 .map(|g| far(*g, v.at))
                 .min_by(f64::total_cmp)
                 .map(|d| (d + 0.5) as i64);
+            let me = format!("{}:via/{}", c.board, v.id);
+            let reach = reaches.value(|| c.subjects.object(&me).unwrap_or_default());
             if near.is_some_and(|d| d <= reach) {
                 continue;
             }
@@ -384,7 +392,7 @@ fn stitching(c: &Ctx) -> Vec<Finding> {
             out.push(super::found(
                 c,
                 Code::PcbStitchingSparse,
-                vec![format!("{}:via/{}", c.board, v.id)],
+                vec![me],
                 format!(
                     "net {}'s via {} {what}, past lint's {:.2} mm",
                     v.net,
@@ -404,18 +412,20 @@ fn stitching(c: &Ctx) -> Vec<Finding> {
     for p in s.pours.iter().filter(|p| c.grounds.contains(&p.net)) {
         layers.entry(&p.net).or_default().insert(p.layer);
     }
-    let mut judged: BTreeSet<(&str, &[Point])> = BTreeSet::new();
+    let mut judged: BTreeSet<(&str, &[Point], i64)> = BTreeSet::new();
     for p in &s.pours {
         if layers.get(p.net.as_str()).is_none_or(|l| l.len() < 2) {
             continue;
         }
+        let me = format!("{}:pour/{}", c.board, p.id);
+        let pitch = pitches.value(|| c.subjects.object(&me).unwrap_or_default());
         let none = Vec::new();
         let vias = barrels.get(p.net.as_str()).unwrap_or(&none);
         let gaps: Vec<f64> = p
             .drawn
             .polygons
             .iter()
-            .filter(|q| judged.insert((p.net.as_str(), &q.outer)))
+            .filter(|q| judged.insert((p.net.as_str(), &q.outer, pitch)))
             .flat_map(|q| unstitched(&q.outer, vias, pitch))
             .collect();
         let Some(worst) = gaps.iter().copied().max_by(f64::total_cmp) else {
@@ -601,7 +611,7 @@ mod tests {
     fn a_pour_that_narrows() {
         let (_d, p, id) = placed_on(4, &[]);
         let base = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
-        let judge = |link: i64, apart: bool, prefs: &Prefs| {
+        let judge = |link: i64, apart: bool, prefs: &super::super::Prefs| {
             // Two halves joined by a bridge `link` tenths of a millimetre
             // wide, and a third apart from them.
             let mut parts = vec![
@@ -622,7 +632,7 @@ mod tests {
             let conn = std::sync::Arc::new(crate::board::connect::connect("b", &s));
             let b = &p.boards[&id];
             let c = crate::board::drc::check_with(&p, b, s.into(), conn, None, None, None).unwrap();
-            super::super::lint(&c, prefs, &Default::default())
+            super::super::lint(&c, &prefs.clone().into(), &Default::default())
                 .findings
                 .iter()
                 .filter(|f| f.code == Code::PcbPlaneFragmented)
@@ -635,11 +645,11 @@ mod tests {
                 })
                 .collect::<Vec<_>>()
         };
-        let d = Prefs::default();
+        let d = super::super::Prefs::default();
         assert_eq!(judge(4, false, &d), [(0, 1, 2)]);
         assert!(judge(6, false, &d).is_empty());
         assert_eq!(judge(4, true, &d), [(1, 1, 4)]);
-        let mut off = Prefs::default();
+        let mut off = super::super::Prefs::default();
         off.params
             .entry("pcb_plane_fragmented".into())
             .or_default()

@@ -403,6 +403,7 @@ fn lanes_by_id(
             },
             prefix: None,
             blind: check.preset.blind_vias,
+            sides: Vec::new(),
             rule_layers: rule_layers(rules, net, n).map(|(m, _, s)| (m, s)),
             search_layers: search_layers_of(ask, rules, net, n, mode != Mode::Strict)?,
         };

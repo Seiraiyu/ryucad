@@ -9,7 +9,7 @@ use crate::error::{Code, Error, Result};
 use crate::id::Id;
 use crate::project::Project;
 use crate::proto::Answer;
-use crate::schem::{self, Laid};
+use crate::schem::{self, Fixes, Laid};
 use crate::server::check_revision;
 use crate::session::Session;
 use crate::vocab::{Names, Released, Said};
@@ -315,12 +315,14 @@ fn distinct(fixes: &mut Vec<Vec<String>>) {
 
 /// `layout.place`: a batch of instructions (lasting, by text), moves
 /// (applied once, their results held) and releases, all or nothing.
+#[allow(clippy::too_many_arguments)]
 pub fn place(
     session: &mut Session,
     block: &str,
     instructions: &[String],
     moves: &[String],
     dry_run: bool,
+    tries: Fixes,
     expected: Option<&str>,
     render: Option<RenderAsk>,
 ) -> Result<Answer> {
@@ -609,7 +611,7 @@ pub fn place(
             let s0 = crate::rulelang::scored(l0, &r0);
             Some((f0, r0, s0))
         },
-        || Judged::of(p, b, &laid, &prefs, personal.as_ref()),
+        || Judged::of(p, b, &laid, &prefs, personal.as_ref(), tries),
     );
     if let Some((f0, r0, s0)) = before {
         let (f1, r1, s1) = (&judged.linted, &judged.rules, &judged.scores);
@@ -676,6 +678,9 @@ pub fn place(
         "notes": notes,
         "dry_run": dry_run,
     });
+    if tries == Fixes::Untried {
+        v["fixes_checked"] = json!(false);
+    }
     // One shape with describe's: the block's description and its scores,
     // written or not.
     let mut description = described(p, b, &laid, None, drawn, judged)?;
@@ -856,12 +861,14 @@ fn block_description(
     let drawn = show_layer(p, b, laid, None)?;
     let prefs = crate::lint::prefs(p);
     let personal = crate::rulelang::layers::personal();
-    let judged = Judged::of(p, b, laid, &prefs, personal.as_ref());
+    let judged = Judged::of(p, b, laid, &prefs, personal.as_ref(), Fixes::Tried);
     described(p, b, laid, sheet, drawn, judged)
 }
 
-/// A laid out block's findings and scores, every fix tried.
+/// A laid out block's findings and scores, their fixes tried or not
+/// (`tries`).
 struct Judged {
+    tries: Fixes,
     /// The lint's findings, their fixes untried.
     linted: Vec<ryusch::lint::Finding>,
     /// The rules' findings (ryueda 18.D).
@@ -882,13 +889,17 @@ impl Judged {
         laid: &Laid,
         prefs: &ryusch::lint::Prefs,
         personal: Option<&Value>,
+        tries: Fixes,
     ) -> Judged {
         let rules = crate::rulelang::block_findings(p, b, laid, personal);
-        // Every fix tried by a dry run first: those that don't hold aren't
-        // offered. One lint gives the findings and the scores (#1892).
+        // Every fix tried by a dry run first, unless asked not to: those
+        // that don't hold aren't offered. One lint gives the findings and
+        // the scores (#1892).
         let (linted, scores) = crate::schem::lint(laid, prefs);
-        let (findings, checked, withheld) = schem::checked_findings_of(laid, prefs, linted.clone());
+        let (findings, checked, withheld) =
+            schem::checked_findings_of(laid, prefs, linted.clone(), tries);
         Judged {
+            tries,
             scores: crate::rulelang::scored(scores, &rules),
             linted,
             rules,
@@ -910,6 +921,7 @@ fn described(
     judged: Judged,
 ) -> Result<Value> {
     let Judged {
+        tries,
         rules,
         scores,
         findings,
@@ -973,7 +985,10 @@ fn described(
                     let past = unchecked.iter().any(|(code, sheet, refs)| {
                         f["code"] == *code && *sheet == sid && f["refs"] == json!(refs)
                     });
-                    if past {
+                    // Untried fixes all say so, a rule's too.
+                    let untried = tries == Fixes::Untried
+                        && f["fixes"].as_array().is_some_and(|x| !x.is_empty());
+                    if past || untried {
                         f["fixes_checked"] = json!(false);
                     }
                     names.fixes_in(f);

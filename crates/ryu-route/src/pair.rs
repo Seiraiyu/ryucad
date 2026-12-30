@@ -244,8 +244,18 @@ pub fn route_pair<K: Clone + Ord>(
                 &FixedOnly(&without),
                 &both,
                 cap,
+                &mut std::iter::empty(),
             )?,
-            Mode::Walkaround => walk(&s.pts, s.layer, ask.nets[0], whole, &without, &both, cap)?,
+            Mode::Walkaround => walk(
+                &s.pts,
+                s.layer,
+                ask.nets[0],
+                whole,
+                &without,
+                &both,
+                cap,
+                &mut std::iter::empty(),
+            )?,
             Mode::Strict => {
                 for seg in s.pts.windows(2) {
                     let body = Body::stroke(seg[0], seg[1], whole);
@@ -325,7 +335,16 @@ pub fn route_pair<K: Clone + Ord>(
                         let f = leg(ask.from[h], pts[0], ask.posture, ask.corners);
                         let fw = if f.len() > 1 {
                             let cap = (length(&f) * 3.0) as Nm + 1;
-                            walk(&f, s.layer, ask.nets[h], w, obstacles, clearances, cap)?
+                            walk(
+                                &f,
+                                s.layer,
+                                ask.nets[h],
+                                w,
+                                obstacles,
+                                clearances,
+                                cap,
+                                &mut std::iter::empty(),
+                            )?
                         } else {
                             f
                         };
@@ -365,7 +384,16 @@ pub fn route_pair<K: Clone + Ord>(
                     let f = leg(from, ask.to[h], ask.posture, ask.corners);
                     let fw = if f.len() > 1 {
                         let cap = (length(&f) * 3.0) as Nm + 1;
-                        walk(&f, s.layer, ask.nets[h], w, obstacles, clearances, cap)?
+                        walk(
+                            &f,
+                            s.layer,
+                            ask.nets[h],
+                            w,
+                            obstacles,
+                            clearances,
+                            cap,
+                            &mut std::iter::empty(),
+                        )?
                     } else {
                         f
                     };

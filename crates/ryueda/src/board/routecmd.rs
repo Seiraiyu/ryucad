@@ -756,6 +756,7 @@ fn route_by_id(
         mode,
         prefix: field(ask, "id").and_then(Value::as_str).map(str::to_owned),
         blind: check.preset.blind_vias,
+        sides: Vec::new(),
         rule_layers: limit.as_ref().map(|(m, _, s)| (m.clone(), s.clone())),
         search_layers: wide,
     };
@@ -792,7 +793,7 @@ fn route_by_id(
     // The route as asked, unless its end is on another layer.
     let err = match off_layer {
         Some(e) => e,
-        None => match attempt(session, &ctx, steps, &before) {
+        None => match attempt_best(session, &ctx, steps, &before, prefer_of(ask)?) {
             Ok(made) => return Ok(answer(session, &id, made, before)),
             Err(e) if search && !given_steps && SEARCHED.contains(&e.code) => e,
             Err(e) => return Err(e),
@@ -1101,6 +1102,8 @@ pub(crate) struct Ctx {
     /// The layers the agent let a search use (`--search-layers`, ryueda
     /// 24.A), by index; `None` for 17.D's rule (no plane layers).
     pub(crate) search_layers: Option<Vec<usize>>,
+    /// The sides taken where both are as short ([`Ask::sides`]).
+    pub(crate) sides: Vec<bool>,
 }
 
 /// `--search-layers` (ryueda 24.A): each name a copper layer of the
@@ -1298,15 +1301,40 @@ pub(crate) fn as_if<T>(
     w: Writes,
     f: impl FnOnce(&super::drc::BoardCheck) -> T,
 ) -> Result<T> {
+    as_if_in(session, id, w, |_, after| f(after))
+}
+
+/// [`as_if`], given the project as `w` would leave it too.
+pub(crate) fn as_if_in<T>(
+    session: &mut Session,
+    id: &Id,
+    w: Writes,
+    f: impl FnOnce(&crate::project::Project, &super::drc::BoardCheck) -> T,
+) -> Result<T> {
     if session.is_dry() {
         let q = crate::write::proposed(session, &w)?;
         let after = super::drc::check(&q, &q.boards[id])?;
-        return Ok(f(&after));
+        return Ok(f(&q, &after));
     }
     session.begin_dry();
     let got = commit(session, "judged", w).and_then(|()| session.board_check(id));
-    let out = got.map(|after| f(&after));
+    let out = got.map(|after| f(session.project(), &after));
     session.end_dry();
+    out
+}
+
+/// [`as_if_in`] inside a write's own staging (ryueda 16.I), which carries
+/// on as it was: the check is updated in place there too.
+pub(crate) fn as_if_nested<T>(
+    session: &mut Session,
+    id: &Id,
+    w: Writes,
+    f: impl FnOnce(&crate::project::Project, &super::drc::BoardCheck) -> T,
+) -> Result<T> {
+    let outer = session.nest_dry();
+    let got = commit(session, "judged", w).and_then(|()| session.board_check(id));
+    let out = got.map(|after| f(session.project(), &after));
+    session.unnest_dry(outer, false);
     out
 }
 
@@ -1339,7 +1367,12 @@ fn candidates(
     search: bool,
     before: &Before,
 ) -> Result<Value> {
-    let mut out: Vec<(usize, i64, Value)> = Vec::new();
+    let mut out: Vec<(usize, i64, i64, Value)> = Vec::new();
+    let points = {
+        let p = session.project();
+        super::lint::Points::of(p, &p.boards[&ctx.id])
+    };
+    let old = before.clone().unwrap_or_default();
     let mut seen: BTreeSet<String> = BTreeSet::new();
     let (mut expanded, mut windows, mut last) = (0usize, 0usize, 0i64);
     // Why the route as asked failed, for an empty answer (ryueda 17.D's
@@ -1424,7 +1457,10 @@ fn candidates(
                 continue;
             }
         };
-        let errors = judged(session, &ctx.id, w, &ours, before)?;
+        let (errors, lint_points) = as_if_in(session, &ctx.id, w, |p, after| {
+            let errors = added_errors(&old, &after.findings, &ours);
+            points.on(p, &p.boards[&ctx.id], after).map(|n| (errors, n))
+        })??;
         if let Some(f) = errors.first() {
             if first {
                 let by = f.refs.iter().find(|r| !ours.contains(*r)).cloned();
@@ -1456,20 +1492,22 @@ fn candidates(
         out.push((
             vias,
             length,
+            lint_points,
             json!({
                 "length_nm": length,
                 "vias": vias,
+                "lint_points": lint_points,
                 "layers": layers,
                 "shoved": made.get("shoved").and_then(Value::as_array).map_or(0, Vec::len),
                 "ops": ops,
             }),
         ));
     }
-    out.sort_by_key(|x| (x.0, x.1));
+    out.sort_by_key(|x| (x.0, x.1, x.2));
     let list: Vec<Value> = out
         .into_iter()
         .enumerate()
-        .map(|(rank, (_, _, mut v))| {
+        .map(|(rank, (_, _, _, mut v))| {
             v["rank"] = json!(rank);
             v
         })
@@ -1549,6 +1587,7 @@ impl Ctx {
             mode: Mode::Walkaround,
             prefix: None,
             blind: check.preset.blind_vias,
+            sides: Vec::new(),
             rule_layers: rule_layers(&check.rules, net, n).map(|(m, _, s)| (m, s)),
             search_layers: None,
         }
@@ -1788,6 +1827,142 @@ pub(crate) fn attempt(
     Ok(made)
 }
 
+/// `--prefer` as a route's ask gives it.
+fn prefer_of(ask: &Value) -> Result<super::cmd::Prefer> {
+    match field(ask, "prefer").and_then(Value::as_str) {
+        None => Ok(super::cmd::Prefer::default()),
+        Some(t) => super::cmd::Prefer::parse(t).map_err(|e| invalid(e, "prefer")),
+    }
+}
+
+/// The most obstacles one after another whose sides are tried both ways.
+const SIDES_MOST: usize = 3;
+
+/// [`attempt`], choosing by lint between ways as short (ryueda 16.I): both
+/// sides of an obstacle whose sides are as short, and a `near` via's
+/// places as near. Those DRC refuses are dropped; what is left with the
+/// fewest lint points is taken, the first via place when they are the
+/// same, and two sides with the same are still ambiguous. A side that is
+/// shorter, and a via place that is nearer, are taken without asking.
+fn attempt_best(
+    session: &mut Session,
+    ctx: &Ctx,
+    steps: Vec<Step>,
+    before: &Before,
+    prefer: super::cmd::Prefer,
+) -> Result<Value> {
+    struct Tried {
+        built: Built,
+        sides: Vec<bool>,
+        /// The place its via was moved to.
+        moved: bool,
+    }
+    if prefer == super::cmd::Prefer::Nearest {
+        return attempt(session, ctx, steps, before);
+    }
+    let mut ambiguous: Option<Error> = None;
+    let mut failed: Option<Error> = None;
+    let mut tries = vec![(ctx.clone(), steps, false)];
+    let mut done: Vec<Tried> = Vec::new();
+    while let Some((c, steps, moved)) = tries.pop() {
+        match build_over(session, &c, steps.clone(), &[], &Taken::default()) {
+            Ok(built) => {
+                if let (Some((k, places)), false) = (&built.ties, moved) {
+                    for at in places.iter().rev() {
+                        let mut steps = steps.clone();
+                        if let Step::Via { at: a, near, .. } = &mut steps[*k] {
+                            (*a, *near) = (*at, false);
+                        }
+                        tries.push((c.clone(), steps, true));
+                    }
+                }
+                done.push(Tried {
+                    built,
+                    sides: c.sides,
+                    moved,
+                });
+            }
+            Err(e) if e.code == Code::RouteAmbiguous && !e.details["sides"].is_null() => {
+                if c.sides.len() < SIDES_MOST {
+                    for side in [false, true] {
+                        let mut c = c.clone();
+                        c.sides.push(side);
+                        tries.push((c, steps.clone(), moved));
+                    }
+                }
+                ambiguous.get_or_insert(e);
+            }
+            Err(e) => _ = failed.get_or_insert(e),
+        }
+    }
+    if done.is_empty() {
+        return Err(ambiguous.or(failed).expect("each try is built or refused"));
+    }
+    if done.len() == 1 && ambiguous.is_none() {
+        let b = done.remove(0).built;
+        certify_refusing_voids(session, &ctx.id, &b.what, b.w, &b.ours, before)?;
+        return Ok(b.made);
+    }
+    // Each as DRC and lint judge it, in order.
+    let old = before.clone().unwrap_or_default();
+    let points = {
+        let p = session.project();
+        super::lint::Points::of(p, &p.boards[&ctx.id])
+    };
+    let mut judged: Vec<(i64, usize)> = Vec::new();
+    for (i, t) in done.iter().enumerate() {
+        let (ok, n) = as_if_nested(session, &ctx.id, t.built.w.clone(), |p, after| {
+            let ok = added_errors(&old, &after.findings, &t.built.ours).is_empty();
+            points.on(p, &p.boards[&ctx.id], after).map(|n| (ok, n))
+        })??;
+        if ok {
+            judged.push((n, i));
+        }
+    }
+    let Some(&(least, best)) = judged.iter().min() else {
+        // None passes: refused as the first is.
+        if let Some(e) = ambiguous {
+            return Err(e);
+        }
+        let b = done.remove(0).built;
+        certify_refusing_voids(session, &ctx.id, &b.what, b.w, &b.ours, before)?;
+        return Ok(b.made);
+    };
+    let other = judged
+        .iter()
+        .filter(|(_, i)| done[*i].sides != done[best].sides)
+        .min()
+        .copied();
+    if let (Some(e), Some((n, _))) = (ambiguous.as_ref(), other)
+        && n == least
+    {
+        return Err(e.clone());
+    }
+    // Why it isn't what the first try would have been.
+    let why = if ambiguous.is_some() {
+        Some(match other {
+            Some((n, i)) => json!({"by": "lint", "points": least,
+                "instead_of": {"points": n, "tracks": done[i].built.made["tracks"]}}),
+            None => json!({"by": "drc", "points": least}),
+        })
+    } else if done[best].moved {
+        Some(match judged.iter().find(|(_, i)| !done[*i].moved) {
+            Some((n, _)) => json!({"by": "lint", "points": least, "instead_of": {
+                "points": n, "at": done[0].built.made["vias"].as_array()
+                    .map(|v| v.iter().map(|v| v["via"]["at"].clone()).collect::<Vec<_>>())}}),
+            None => json!({"by": "drc", "points": least}),
+        })
+    } else {
+        None
+    };
+    let mut b = done.swap_remove(best).built;
+    certify_refusing_voids(session, &ctx.id, &b.what, b.w, &b.ours, before)?;
+    if let Some(why) = why {
+        b.made["preferred"] = why;
+    }
+    Ok(b.made)
+}
+
 /// A write's own reference voids refused (ryueda 23.D, #1710): route and
 /// fanout refuse them in the certificate ([`certify_refusing_voids`]),
 /// judged on the check it builds anyway, as `board pair` does. `voided`
@@ -1849,6 +2024,9 @@ pub(crate) struct Built {
     /// Each track on its layer, each via's disc and drill on its span.
     pub(crate) items: Vec<ryu_route::world::Item<RouteKey>>,
     pub(crate) taken: Taken,
+    /// Its first via with places as near as the one it took: the step,
+    /// and those places (ryueda 16.I).
+    pub(crate) ties: Option<(usize, Vec<Point>)>,
 }
 
 /// [`build`] over the board's kept check with `added` (earlier tries'
@@ -1916,6 +2094,7 @@ pub(crate) fn build_over(
         mode: ctx.mode,
         caps: Caps::DEFAULT,
         via_prefer,
+        sides: ctx.sides.clone(),
     };
     // ryueda 16.F: the net's neck rule, which the router may neck by
     // where its full width is refused.
@@ -1936,6 +2115,7 @@ pub(crate) fn build_over(
     };
     let (base, routed, crossed) = two_pass(base, || world_of(false), go, rnet)?;
     drop(route_stage);
+    let ties = via_ties(&ask, &routed, &base, &seen);
     // The files.
     let taken_t: BTreeSet<String> = b.tracks.keys().map(ToString::to_string).collect();
     let taken_v: BTreeSet<String> = b.vias.keys().map(ToString::to_string).collect();
@@ -2021,7 +2201,56 @@ pub(crate) fn build_over(
             tracks: made_t,
             vias: made_v,
         },
+        ties,
     })
+}
+
+/// The first `near` via's other legal places as near as the one it took,
+/// and as clear of silk where that one is: its step and them.
+fn via_ties(
+    ask: &Ask,
+    routed: &ryu_route::route::Routed<RouteKey>,
+    base: &RouteWorld,
+    seen: &[ryu_route::world::Item<RouteKey>],
+) -> Option<(usize, Vec<Point>)> {
+    let mut vias = routed.vias.iter();
+    for (k, step) in ask.steps.iter().enumerate() {
+        let Step::Via { at, near, .. } = step else {
+            continue;
+        };
+        let &(taken, lo, hi) = vias.next()?;
+        if !near || taken == *at {
+            continue;
+        }
+        let d2 = |p: Point| {
+            let (dx, dy) = (i128::from(p.x - at.x), i128::from(p.y - at.y));
+            dx * dx + dy * dy
+        };
+        let span: Vec<usize> = (lo..=hi).collect();
+        let world = ryu_route::world::Overlay { base, added: seen };
+        let (sites, _) = ryu_route::via::via_sites(
+            *at,
+            ask.grid,
+            ask.via_search,
+            ask.via_diameter,
+            &span,
+            ask.net,
+            &world,
+            base,
+            ryu_route::via::VIA_PREFER_SITES,
+            &|_| true,
+        );
+        let clear = |p: Point| ask.via_prefer.as_ref().is_none_or(|f| (f.0)(p, lo, hi));
+        let as_clear = clear(taken);
+        let ties: Vec<Point> = (sites.into_iter())
+            .filter(|p| *p != taken && d2(*p) == d2(taken) && clear(*p) == as_clear)
+            .take(super::cmd::Prefer::MOST - 1)
+            .collect();
+        if !ties.is_empty() {
+            return Some((k, ties));
+        }
+    }
+    None
 }
 
 /// A route in `first`, the world with every courtyard it keeps out;

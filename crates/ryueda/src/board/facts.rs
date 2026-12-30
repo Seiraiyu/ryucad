@@ -250,6 +250,10 @@ pub(crate) fn after(
 ) -> (ItemFacts, BTreeSet<String>) {
     let mut changed = BTreeSet::new();
     let (asks_in_pour, asks_via_style) = asks(&rules.file);
+    let (asks_in_pour, asks_via_style) = (
+        asks_in_pour || rules.lint_asks.0,
+        asks_via_style || rules.lint_asks.1,
+    );
     let mut out = ItemFacts {
         asks_in_pour,
         asks_via_style,

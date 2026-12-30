@@ -265,11 +265,12 @@ pub fn assembly_error(id: &Id, of: &Id) -> Error {
 /// inserts each solid as the source shows it, naming the failed features.
 fn failing_warning(part: &Part, id: &Id, ins: &Insert, model: &Model) -> Option<serde_json::Value> {
     let failing = model.failing.as_ref()?;
-    (!failing.is_empty()).then(|| {
+    let failing: Vec<&str> = failing.iter().map(|(f, _)| f.as_str()).collect();
+    Some(
         serde_json::json!({"code": "insert_source_failed", "part": part.id, "feature": id,
             "of": ins.part, "rev": ins.rev.to_json(), "failing": failing,
-            "message": format!("{id} inserts {}, which failed to rebuild ({}): each solid as it shows", ins.part, failing.join(", "))})
-    })
+            "message": format!("{id} inserts {}, which failed to rebuild ({}): each solid as it shows", ins.part, failing.join(", "))}),
+    )
 }
 
 /// `insert_obsolete`: pinned to a label an obsolete record names.

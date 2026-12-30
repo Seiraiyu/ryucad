@@ -44,7 +44,7 @@ pub use crate::name::ToolKey;
 pub(crate) use divide::divide_in;
 pub use divide::{Divided, Sides, divide, divide_sides_with, divide_with};
 
-use crate::geom::{Point3, Rigid};
+use crate::geom::{Point3, Rigid, Surface};
 use crate::name::Derive;
 use crate::name::{Journal, Name, OpKey};
 use crate::topo::{Body, BodyKind, EdgeId, FaceId, VertexId};
@@ -249,7 +249,7 @@ fn splits_in_name_order(journal: &Journal) -> Journal {
 
 /// [`boolean_scoped_in`]'s work, on neutral names under the neutral key.
 ///
-/// A boolean refused as uncertain or not manifold is looked at again with
+/// A boolean refused as uncertain, at a cone's tip or not manifold is looked at again with
 /// the rules kept for that ([`Meter::may_look_again`]), where one of them
 /// would have answered: so what the first look builds is what it always
 /// built, and only a refusal can change. Where the second look gives no
@@ -268,7 +268,9 @@ fn boolean_neutral_in(
     let refused = matches!(
         first,
         Err(Error::InvalidBoolean(
-            BooleanError::Uncertain { .. } | BooleanError::NonManifold { .. }
+            BooleanError::Uncertain { .. }
+                | BooleanError::NonManifold { .. }
+                | BooleanError::AtConeTip { .. }
         ))
     );
     if !(refused && more) || m.in_first_build() || m.poll().is_err() {
@@ -372,11 +374,17 @@ fn boolean_look_in(
         // tools: no ray is cast into the sheet.
         let classes =
             classify::classify_with(&ops, &table, &pieces, &|op, _| op == 0, m).map_err(named)?;
+        if let Some(f) = classify::contradicted(&ops, &table, &pieces, &classes, m) {
+            return Err(named(f));
+        }
         let kept = select::select_sheet(op, &pieces, &classes);
         let built = build::build_sheet(&ops, &table, &kept, key).map_err(named)?;
         (kept, built)
     } else {
         let classes = classify::classify(&ops, &table, &pieces, m).map_err(named)?;
+        if let Some(f) = classify::contradicted(&ops, &table, &pieces, &classes, m) {
+            return Err(named(f));
+        }
         let kept = select::select(op, &pieces, &classes);
         let kept = build::enclosing_something(&ops, &table, kept);
         let built = build::build(&ops, &table, &kept, key, m).map_err(named)?;
@@ -511,6 +519,7 @@ fn merged(
         m,
     )?;
     sound_beside(table, kept, &body, &sources, m)?;
+    meshes_at_tips(ops, table, kept, &body, &sources, m)?;
     Ok((body, sources))
 }
 
@@ -553,6 +562,90 @@ fn watched_edges(table: &table::Table, sources: &merge::Sources, m: &Meter) -> V
         .filter(|(_, from)| from.iter().any(|&g| table.watched(g, m)))
         .map(|(&e, _)| e)
         .collect()
+}
+
+/// Refuses a body with a cone's face, cut by this boolean at the cone's
+/// tip, that doesn't mesh at a display's quality (#2311). Such a cut was
+/// refused before its rulings could be ordered at the tip, and can leave
+/// the tip's vertex off the apex by more than its tolerance: every check
+/// passes, but the face can't be drawn, and a picture lacks it. Only those
+/// faces are meshed; a face the operand already had cut there is not
+/// asked.
+fn meshes_at_tips(
+    ops: &[Body],
+    table: &table::Table,
+    kept: &[build::Kept],
+    body: &Body,
+    sources: &merge::Sources,
+    m: &Meter,
+) -> Result<(), Fail> {
+    // The tip a kept piece of a cone is cut at, and the face that cuts it.
+    let cut = |k: usize| -> Option<Fail> {
+        let p = &kept[k].piece;
+        let b = &ops[p.face.op];
+        let surface = &b.surfaces[b.faces[p.face.face].surface];
+        let (Surface::Cone(c), Some(f)) = (surface, surface.frame()) else {
+            return None;
+        };
+        let tip = f.origin() + f.z().get() * c.apex_v();
+        let near = |v: table::GvId| {
+            table.vertices[v].point.distance(tip)
+                <= crate::tol::touch_reach(crate::tol::LINEAR_RESOLUTION)
+        };
+        let arcs = p.loops.iter().flat_map(|l| match l {
+            table::Boundary::Arcs(arcs) => arcs.as_slice(),
+            table::Boundary::Lone(_) => &[],
+        });
+        arcs.map(|&(g, _)| &table.edges[g])
+            .filter(|e| near(e.start) || near(e.end))
+            .flat_map(|e| &e.members)
+            .find_map(|x| match *x {
+                table::Member::Stretch { pair, .. } => {
+                    let (a, b) = table.pairs[pair];
+                    let other = if a == p.face { b } else { a };
+                    Some(Fail::AtConeTip {
+                        cone: p.face,
+                        other,
+                        at: tip,
+                    })
+                }
+                table::Member::Edge(_) => None,
+            })
+    };
+    let faces: Vec<(FaceId, Fail)> = sources
+        .faces
+        .iter()
+        .filter_map(|(&f, ks)| Some((f, ks.iter().find_map(|&k| cut(k))?)))
+        .collect();
+    if faces.is_empty() {
+        return Ok(());
+    }
+    let Some(bbox) = body
+        .faces()
+        .map(|f| crate::intersect::face_box(body, f))
+        .reduce(|a, b| a.union(&b))
+    else {
+        return Ok(());
+    };
+    // ryucad's normal quality: a two-thousandth of the diagonal, 15°.
+    let chord = (bbox.max() - bbox.min()).length() * 5e-4;
+    let params = crate::mesh::MeshParams::new(
+        chord.max(10.0 * crate::tol::LINEAR_RESOLUTION),
+        core::f64::consts::PI / 12.0,
+    );
+    let ids: Vec<FaceId> = faces.iter().map(|f| f.0).collect();
+    let meshed = match crate::mesh::faces_mesh_in(body, &ids, &params, m) {
+        Ok(ok) => ok,
+        // `work::run` reports a cancel or a spent budget. A face of more
+        // triangles than a display takes isn't one that can't be meshed
+        // (holes by the thousand ask for as many), and the display says so.
+        Err(Error::Cancelled | Error::MeshTooLarge { .. }) => return Ok(()),
+        Err(_) => vec![false; ids.len()],
+    };
+    match faces.into_iter().zip(meshed).find(|(_, ok)| !ok) {
+        Some(((_, f), _)) => Err(f),
+        None => Ok(()),
+    }
 }
 
 /// The entity whose tolerance is furthest past the cap, if any is
@@ -645,6 +738,12 @@ fn error(ops: &[Body], f: Fail) -> Error {
             b: name(b),
         }
         .into(),
+        Fail::AtConeTip { cone, other, at } => BooleanError::AtConeTip {
+            cone: name(cone),
+            other: name(other),
+            at,
+        }
+        .into(),
         Fail::NonManifold { at, faces } => BooleanError::NonManifold {
             at,
             faces: faces.into_iter().map(name).collect::<Vec<Name>>(),
@@ -684,6 +783,13 @@ pub(crate) enum Fail {
     Unsupported(FaceRef, FaceRef),
     /// An intersection, ordering or classification that stayed uncertain.
     Uncertain(FaceRef, FaceRef),
+    /// A cone's face cut at the cone's tip `at` by `other`, which leaves a
+    /// face that doesn't mesh.
+    AtConeTip {
+        cone: FaceRef,
+        other: FaceRef,
+        at: Point3,
+    },
     /// Kept faces that would meet at an edge or a point only.
     NonManifold { at: Point3, faces: Vec<FaceRef> },
     /// The kept pieces could not be built into a body: a kernel bug.

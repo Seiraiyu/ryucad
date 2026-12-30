@@ -18,7 +18,7 @@
 use super::Failure;
 use super::fit::first_bound;
 use super::implicit::Implicit;
-use super::inface::{Place, point_in_face};
+use super::inface::{FaceIndex, Place, point_in_face};
 use super::pipe::{Cell, Field, Form, signed};
 use crate::geom::chain2::Chain2;
 use crate::geom::jet::{JVec, Jet};
@@ -28,7 +28,8 @@ use crate::interval::Interval;
 use crate::predicates::Sign;
 use crate::topo::{Body, EdgeId, FaceId, Pcurve, VertexId};
 use crate::work::{Meter, Scope};
-use std::collections::VecDeque;
+use core::cell::{OnceCell, RefCell};
+use std::collections::{HashMap, VecDeque};
 
 /// The most cells [`beside`] may examine.
 pub(crate) const CELLS: usize = 1 << 15;
@@ -234,6 +235,7 @@ pub(crate) fn face_beside_skipping(
         }
         boundary.push(c);
     }
+    let boundary = Rim::new(boundary);
     if rails.is_empty() && vertices.is_empty() {
         return Err(Failure::Uncertain);
     }
@@ -246,7 +248,7 @@ pub(crate) fn face_beside_skipping(
                 .jet_box_in(c, m.enclosures())
                 .is_some_and(|j| skip.iter().any(|s| within(&image_box(&j), s)))
     };
-    let keep = |c: Cell| !skipped(c) && !outside(body, face, &boundary, (pu, pv), c);
+    let keep = |c: Cell| !skipped(c) && !outside(body, face, &boundary, (pu, pv), c, m);
     run(
         surface,
         other,
@@ -285,7 +287,7 @@ pub(crate) fn face_keeps_off(
     let surface = &body.surfaces[body.faces[face].surface];
     let boundary = boundary_of(body, face).ok_or(Failure::Uncertain)?;
     let periods = surface.periods();
-    let keep = |c: Cell| !outside(body, face, &boundary, periods, c);
+    let keep = |c: Cell| !outside(body, face, &boundary, periods, c, m);
     run(
         surface,
         other,
@@ -373,7 +375,7 @@ fn rails_in(
             (0..3).all(|k| p[k].v.lo() <= hi[k] && p[k].v.hi() >= lo[k])
         })
     };
-    let keep = |c: Cell| reaches(c) && !outside(body, face, &boundary, periods, c);
+    let keep = |c: Cell| reaches(c) && !outside(body, face, &boundary, periods, c, m);
     run(
         surface,
         other,
@@ -482,7 +484,7 @@ pub(crate) fn face_off_ball(
     .map_err(|_| Failure::Uncertain)?;
     let ball = Surface::Sphere(crate::geom::Sphere::new(frame, r).map_err(|_| Failure::Uncertain)?);
     let periods = surface.periods();
-    let keep = |c: Cell| !outside(body, face, &boundary, periods, c);
+    let keep = |c: Cell| !outside(body, face, &boundary, periods, c, m);
     let [negative, _] = run(
         surface,
         &ball,
@@ -565,7 +567,7 @@ pub(crate) fn face_boxes(body: &Body, face: FaceId, m: &Meter) -> Option<Vec<Box
                 [at(u0, u1, i), at(u0, u1, i + 1)],
                 [at(v0, v1, j), at(v0, v1, j + 1)],
             ];
-            if outside(body, face, &boundary, periods, c) {
+            if outside(body, face, &boundary, periods, c, m) {
                 continue;
             }
             out.push(image_box(&sheet.jet_box_in(c, m.enclosures())?));
@@ -692,7 +694,7 @@ pub(crate) fn normal_cones(
                     .into_iter()
                     .filter(|&i| bx.intersects(&nears[i]))
                     .collect();
-                if near.is_empty() || outside(body, face, &boundary, periods, c) {
+                if near.is_empty() || outside(body, face, &boundary, periods, c, m) {
                     continue;
                 }
                 let finest = near.iter().map(|&i| fine[i]).fold(f64::INFINITY, f64::min);
@@ -785,22 +787,38 @@ pub(crate) fn sine_apart(a: &[Interval; 3], b: &[Interval; 3]) -> f64 {
     sum.sqrt().map_or(0.0, |r| r.lo().max(0.0))
 }
 
+/// How many boundary pieces a ray reads for one unit (#1954, #2189): a
+/// tilted rim's plane fillets have loops of thousands, whose rays took
+/// most of its check's time and counted nothing. A face of few pieces
+/// charges nothing, as before 38.E.
+const PIECES_A_UNIT: u64 = 64;
+
 /// Whether a part of a face's parameter plane is certified outside the
-/// face: its boundary (`boundary`, each fin's pcurve over its range)
-/// doesn't pass through the part, and the part's middle is outside it.
+/// face: its boundary doesn't pass through the part, and the part's
+/// middle is outside it. A unit is charged for every [`PIECES_A_UNIT`]
+/// boundary pieces the rays read; past the budget the answer stands, and
+/// the search's own next charge stops it.
 fn outside(
     body: &Body,
     face: FaceId,
-    boundary: &[(&Curve2, [f64; 2])],
+    boundary: &Rim<'_>,
     periods: (Option<f64>, Option<f64>),
     c: Cell,
+    m: &Meter,
 ) -> bool {
-    let crossed = boundary
-        .iter()
-        .any(|&(curve, range)| meets(curve, range, c, periods, BOUNDARY_DEPTH));
+    let crossed = (0..boundary.curves.len()).any(|k| boundary.meets(k, c, periods));
     let [[u0, u1], [v0, v1]] = c;
     let middle = Point2::new((u0 + u1) / 2.0, (v0 + v1) / 2.0);
-    !crossed && matches!(point_in_face(body, face, middle), Ok(Place::Outside))
+    if crossed {
+        return false;
+    }
+    let tested = core::cell::Cell::new(0);
+    let out = boundary
+        .index
+        .get_or_init(|| FaceIndex::new(body, face))
+        .is_outside(body, middle, &tested);
+    let _ = m.charge(tested.get() / PIECES_A_UNIT);
+    out
 }
 
 /// The most parts [`box_off_face`] examines over one search's calls: a
@@ -865,7 +883,7 @@ pub(crate) fn box_off_face(
         // its spine) is quartered like one that meets the box.
         let p = sheet.jet_box_in(c, m.enclosures());
         if p.is_some_and(|p| !image_box(&p).intersects(bx))
-            || outside(body, face, &boundary, periods, c)
+            || outside(body, face, &boundary, periods, c, m)
         {
             continue;
         }
@@ -896,7 +914,7 @@ pub(crate) fn box_off_face(
 
 /// The boundary of a face for [`outside`]: each fin's pcurve over its
 /// range; `None` where a fin has none.
-fn boundary_of(body: &Body, face: FaceId) -> Option<Vec<(&Curve2, [f64; 2])>> {
+fn boundary_of(body: &Body, face: FaceId) -> Option<Rim<'_>> {
     let mut out = Vec::new();
     for l in body.face_loops(face) {
         for fin in body.loop_fins(l) {
@@ -907,7 +925,72 @@ fn boundary_of(body: &Body, face: FaceId) -> Option<Vec<(&Curve2, [f64; 2])>> {
             out.push((&body.curves2[pc.curve], [s0.min(s1), s0.max(s1)]));
         }
     }
-    Some(out)
+    Some(Rim::new(out))
+}
+
+/// The most boxes of halved pieces a [`Rim`] keeps: past it they are
+/// found again. 65,536 take about 4 MB.
+const RIM_BOXES: usize = 1 << 16;
+
+/// A face's boundary for one search's calls of [`outside`]: each fin's
+/// pcurve over its range, the boxes of their halves found so far, and the
+/// face's index, made when first asked. Each call cut the pcurves and
+/// walked the face's loops again, thousands of times a search (#1954,
+/// #2189). What it answers doesn't depend on what it keeps.
+struct Rim<'a> {
+    curves: Vec<(&'a Curve2, [f64; 2])>,
+    /// By the curve's index and the half's place in the tree of halves:
+    /// the whole is 1, and the halves of `n` are `2 n` and `2 n + 1`.
+    boxes: RefCell<HashMap<(usize, u32), Box2>>,
+    index: OnceCell<FaceIndex>,
+}
+
+impl<'a> Rim<'a> {
+    fn new(curves: Vec<(&'a Curve2, [f64; 2])>) -> Self {
+        Self {
+            curves,
+            boxes: RefCell::default(),
+            index: OnceCell::new(),
+        }
+    }
+
+    /// Whether curve `k` may meet `cell`, moved by any whole number of
+    /// periods: its box over its range does, and so does the box of a
+    /// half of it, down to [`BOUNDARY_DEPTH`] halvings.
+    fn meets(&self, k: usize, cell: Cell, periods: (Option<f64>, Option<f64>)) -> bool {
+        self.half_meets((k, 1), self.curves[k].1, cell, periods, BOUNDARY_DEPTH)
+    }
+
+    /// [`Rim::meets`] for the half at `(k, node)`, over `[r0, r1]`.
+    fn half_meets(
+        &self,
+        (k, node): (usize, u32),
+        [r0, r1]: [f64; 2],
+        cell: Cell,
+        periods: (Option<f64>, Option<f64>),
+        depth: u32,
+    ) -> bool {
+        let met = box_meets(&self.half_box((k, node), [r0, r1]), cell, periods);
+        if !met || depth == 0 {
+            return met;
+        }
+        let m = (r0 + r1) / 2.0;
+        self.half_meets((k, 2 * node), [r0, m], cell, periods, depth - 1)
+            || self.half_meets((k, 2 * node + 1), [m, r1], cell, periods, depth - 1)
+    }
+
+    /// The half's box, kept.
+    fn half_box(&self, at: (usize, u32), range: [f64; 2]) -> Box2 {
+        if let Some(b) = self.boxes.borrow().get(&at) {
+            return *b;
+        }
+        let b = piece_box(self.curves[at.0].0, range);
+        let mut boxes = self.boxes.borrow_mut();
+        if boxes.len() < RIM_BOXES {
+            boxes.insert(at, b);
+        }
+        b
+    }
 }
 
 /// Whether two faces are certified apart: the first's surface over its
@@ -952,8 +1035,8 @@ pub(crate) fn faces_apart(
             _ => false,
         };
     }
-    let skip_a = |c: Cell| outside(ba, fa, &wa, sa.periods(), c);
-    let skip_b = |c: Cell| outside(bb, fb, &wb, sb.periods(), c);
+    let skip_a = |c: Cell| outside(ba, fa, &wa, sa.periods(), c, m);
+    let skip_b = |c: Cell| outside(bb, fb, &wb, sb.periods(), c, m);
     super::general::apart_within(sa, ra, sb, Some(rb), &skip_a, &skip_b, budget, m) == Some(true)
 }
 
@@ -1166,6 +1249,8 @@ fn circular_hull(ranges: &[[f64; 2]], period: Option<f64>) -> [f64; 2] {
 /// grown by `1e-12` of its size so that the boxes of neighbouring ranges,
 /// whose hulls are rounded apart, meet.
 fn piece_box(c: &Curve2, [a, b]: [f64; 2]) -> Box2 {
+    #[cfg(test)]
+    BOXED.with(|n| n.set(n.get() + 1));
     let (lo, hi) = if a == b {
         let p = c.point(a).to_vector();
         (p, p)
@@ -1182,29 +1267,15 @@ fn piece_box(c: &Curve2, [a, b]: [f64; 2]) -> Box2 {
 /// find whether it meets a part of the box.
 const BOUNDARY_DEPTH: u32 = 16;
 
-/// Whether `curve` over `range` may meet `cell`, moved by any whole
-/// number of periods: its box over the range does, and so does the box
-/// of a half of it, down to `depth` halvings.
-fn meets(
-    curve: &Curve2,
-    [r0, r1]: [f64; 2],
-    cell: Cell,
-    (pu, pv): (Option<f64>, Option<f64>),
-    depth: u32,
-) -> bool {
-    let b = piece_box(curve, [r0, r1]);
+/// Whether a box of parameters meets `cell`, moved by some whole number
+/// of periods.
+fn box_meets(b: &Box2, cell: Cell, (pu, pv): (Option<f64>, Option<f64>)) -> bool {
     let hit = |p: Option<f64>, [lo, hi]: [f64; 2], [c0, c1]: [f64; 2]| match p {
         None => hi >= c0 && lo <= c1,
         // Some whole number of periods brings [lo, hi] onto [c0, c1].
         Some(p) => ((c0 - hi) / p).ceil() <= ((c1 - lo) / p).floor(),
     };
-    let met = hit(pu, [b.min().x, b.max().x], cell[0]) && hit(pv, [b.min().y, b.max().y], cell[1]);
-    if !met || depth == 0 {
-        return met;
-    }
-    let m = (r0 + r1) / 2.0;
-    meets(curve, [r0, m], cell, (pu, pv), depth - 1)
-        || meets(curve, [m, r1], cell, (pu, pv), depth - 1)
+    hit(pu, [b.min().x, b.max().x], cell[0]) && hit(pv, [b.min().y, b.max().y], cell[1])
 }
 
 /// The boxes of `n` pieces of each curve over its range, each halved
@@ -1708,7 +1779,7 @@ pub(crate) fn face_cover(
             cover.apart += 1;
             continue;
         }
-        if outside(body, a, &boundary, periods, c) {
+        if outside(body, a, &boundary, periods, c, m) {
             cover.outside_a += 1;
             continue;
         }
@@ -2785,5 +2856,119 @@ mod rails_tests {
             face_beside_rails_near(&b, f, &plane, &[near], &rails, strip, CELLS, &m).ok(),
             Some([true, false])
         );
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many stretches of pcurves [`piece_box`] cut on this thread.
+    static BOXED: core::cell::Cell<usize> = const { core::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod rim_tests {
+    use super::*;
+    use crate::blend::{BlendKind, EdgeBlend, blend};
+    use crate::geom::{Rigid, UnitVector3, Vector3};
+    use crate::intersect::inface::LOOPS_WALKED;
+    use crate::name::OpKey;
+
+    /// [`outside`] as it was before [`Rim`], nothing kept: the reference.
+    fn outside_afresh(
+        body: &Body,
+        face: FaceId,
+        periods: (Option<f64>, Option<f64>),
+        c: Cell,
+    ) -> bool {
+        fn meets(
+            curve: &Curve2,
+            [r0, r1]: [f64; 2],
+            cell: Cell,
+            periods: (Option<f64>, Option<f64>),
+            depth: u32,
+        ) -> bool {
+            let met = box_meets(&piece_box(curve, [r0, r1]), cell, periods);
+            if !met || depth == 0 {
+                return met;
+            }
+            let m = (r0 + r1) / 2.0;
+            meets(curve, [r0, m], cell, periods, depth - 1)
+                || meets(curve, [m, r1], cell, periods, depth - 1)
+        }
+        let boundary = boundary_of(body, face).unwrap();
+        let crossed = boundary
+            .curves
+            .iter()
+            .any(|&(curve, range)| meets(curve, range, c, periods, BOUNDARY_DEPTH));
+        let [[u0, u1], [v0, v1]] = c;
+        let middle = Point2::new((u0 + u1) / 2.0, (v0 + v1) / 2.0);
+        !crossed && matches!(point_in_face(body, face, middle), Ok(Place::Outside))
+    }
+
+    /// An elliptic prism with a filleted rim, tilted: its rim's pcurves
+    /// are splines on the plane, the wall and the pipe.
+    fn tilted_rim() -> Body {
+        let b = crate::blend::tests::elliptic();
+        let rim = b
+            .edges()
+            .find(|&e| {
+                let x = b.edge(e).unwrap();
+                b.curve(x.curve).unwrap().is_closed() && b.vertex(x.start).unwrap().point.z > 0.5
+            })
+            .unwrap();
+        let fillet = EdgeBlend {
+            edge: b.edge(rim).unwrap().name,
+            kind: BlendKind::Fillet { radius: 0.15 },
+        };
+        let axis = UnitVector3::new_unchecked(Vector3::new(0.6, 0.0, 0.8));
+        blend(OpKey(2), &b, &[fillet])
+            .unwrap()
+            .0
+            .transformed(&Rigid::rotation(axis, 0.7))
+            .unwrap()
+    }
+
+    /// Ryukei 38.E (#1954, #2189): a search's cells are left out as they
+    /// were when each read the boundary again, on every face of a tilted
+    /// rim. The face's loops are walked once, not once for each cell the
+    /// boundary doesn't cross, and its pcurves are cut for less than half
+    /// the boxes.
+    #[test]
+    fn a_boundary_read_once_answers_the_same() {
+        let b = tilted_rim();
+        let mut rng = ryukei_testkit::Lcg::new(0x38e0);
+        let count = || [BOXED.with(|n| n.get()), LOOPS_WALKED.with(|n| n.get())];
+        let (mut once, mut afresh) = ([0; 2], [0; 2]);
+        let (mut left_out, mut kept) = (0, 0);
+        for f in b.faces().collect::<Vec<_>>() {
+            let periods = b.surfaces[b.faces[f].surface].periods();
+            let whole = face_cell(&b, f).unwrap();
+            let rim = boundary_of(&b, f).unwrap();
+            for i in 0..200 {
+                // Sizes from the whole box down to a thousandth of it,
+                // some past its edges.
+                let part = crate::math::exp(-7.0 * f64::from(i) / 200.0);
+                let c: Cell = whole.map(|[lo, hi]| {
+                    let w = (hi - lo) * part;
+                    let a = lo + (hi - lo) * rng.next_f64(-0.1, 1.1) - 0.5 * w;
+                    [a, a + w]
+                });
+                let n = count();
+                // unmetered: a unit test
+                let got = outside(&b, f, &rim, periods, c, &Meter::free());
+                let m = count();
+                assert_eq!(got, outside_afresh(&b, f, periods, c), "{f:?} {c:?}");
+                let after = count();
+                for k in 0..2 {
+                    once[k] += m[k] - n[k];
+                    afresh[k] += after[k] - m[k];
+                }
+                *(if got { &mut left_out } else { &mut kept }) += 1;
+            }
+        }
+        assert!(left_out > 50 && kept > 50, "{left_out} out, {kept} kept");
+        assert!(2 * once[0] < afresh[0], "{once:?} against {afresh:?}");
+        assert_eq!(once[1], b.faces().count());
+        assert!(20 * once[1] < afresh[1], "{once:?} against {afresh:?}");
     }
 }

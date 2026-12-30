@@ -1444,6 +1444,17 @@ pub fn fill_notes(
 /// most points first): each is a layout of the block.
 pub const FIX_CHECKS: usize = 24;
 
+/// Whether a description's fixes are tried before they are offered.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Fixes {
+    /// The first [`FIX_CHECKS`] of them, those that don't hold left out.
+    Tried,
+    /// None (`place --skip-fix-trials`, #2227: a window's drop, which
+    /// reads none): each is offered as the lint suggests it, and marked
+    /// `fixes_checked: false`.
+    Untried,
+}
+
 /// A fix withheld for its cost (plan 3.A): the batch, and why.
 pub type Withheld = (Vec<ryusch::layout::Instruction>, String);
 
@@ -1457,7 +1468,7 @@ pub fn checked_findings(
     prefs: &ryusch::lint::Prefs,
 ) -> (Vec<ryusch::lint::Finding>, Vec<bool>, Vec<Vec<Withheld>>) {
     let (found, _) = crate::schem::lint(laid, prefs);
-    checked_findings_of(laid, prefs, found)
+    checked_findings_of(laid, prefs, found, Fixes::Tried)
 }
 
 /// [`checked_findings`] of findings the caller's own `lint_with` gave
@@ -1466,8 +1477,14 @@ pub fn checked_findings_of(
     laid: &Laid,
     prefs: &ryusch::lint::Prefs,
     mut found: Vec<ryusch::lint::Finding>,
+    fixes: Fixes,
 ) -> (Vec<ryusch::lint::Finding>, Vec<bool>, Vec<Vec<Withheld>>) {
     use rayon::prelude::*;
+    if fixes == Fixes::Untried {
+        let checked = found.iter().map(|f| f.fixes.is_empty()).collect();
+        let withheld = vec![Vec::new(); found.len()];
+        return (found, checked, withheld);
+    }
     let before = found.clone();
     let mut order: Vec<usize> = (0..found.len())
         .filter(|i| !found[*i].fixes.is_empty())
