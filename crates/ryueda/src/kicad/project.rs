@@ -393,7 +393,6 @@ pub fn read_project(
             Some(super::dru::read(
                 &read_text(&dru_path)?,
                 &format!("{stem}.kicad_dru"),
-                &mut notes,
             )?)
         } else {
             None
@@ -445,7 +444,13 @@ pub fn read_project(
             pf: pro.as_ref(),
             dru: dru.as_ref(),
         };
-        let board = super::board::map(&pcb, &ctx, &mut m.library, &mut design, &mut notes)?;
+        let mut board = super::board::map(&pcb, &ctx, &mut m.library, &mut design, &mut notes)?;
+        super::severity::apply(
+            pro.as_ref(),
+            &mut board,
+            &format!("{stem}.kicad_pro"),
+            &mut notes,
+        );
         m.notes.extend(notes);
         m.design = Some(design);
         m.boards.insert(model::Key::new("board", source), board);

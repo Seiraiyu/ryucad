@@ -5,6 +5,7 @@
 //! file, never guessed at.
 
 pub mod board;
+pub mod cond;
 pub mod connect;
 pub mod dru;
 pub mod embedded;
@@ -13,12 +14,14 @@ pub mod hier;
 pub mod import;
 pub mod libgroup;
 pub mod names;
+pub mod onboard;
 pub mod outline;
 pub mod pcb;
 pub mod place;
 pub mod project;
 pub mod rules;
 pub mod sch;
+pub mod severity;
 pub mod sexpr;
 pub mod sim;
 pub mod spice;

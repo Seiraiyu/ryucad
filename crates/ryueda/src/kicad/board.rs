@@ -50,7 +50,7 @@ pub fn copper(name: &str, n: usize) -> Option<CopperLayer> {
     }
 }
 
-fn pts_contour(points: &[(Point, Option<Point>)]) -> Option<Contour> {
+pub(super) fn pts_contour(points: &[(Point, Option<Point>)]) -> Option<Contour> {
     let mut pts: Vec<(Point, Option<Point>)> = points.to_vec();
     if pts.len() < 3 {
         return None;
@@ -282,6 +282,8 @@ pub fn map(
     // board's own, and those the outline takes leave the footprint.
     let mut edge_owners: Vec<(String, crate::id::Id)> = Vec::new();
     let mut extras: Vec<super::outline::Extra> = Vec::new();
+    // The parts as the custom rules name them.
+    let mut parts: Vec<super::onboard::Part> = Vec::new();
     for node in &b.footprints {
         let r = kfp::read_node(node, &mut Notes::default(), true)?;
         let (f, ob, rotation) = library_form(&r);
@@ -295,6 +297,15 @@ pub fn map(
             let q = place.point(ryu_board::geom::Point::new(p[0], p[1]));
             [q.x, q.y]
         };
+        if ctx.dru.is_some() {
+            parts.push(super::onboard::Part::new(
+                node,
+                &ob.uuid,
+                &ob.reference,
+                &f,
+                &pt,
+            ));
+        }
         for (gid, g) in &f.graphics {
             if g.layer != "edge" {
                 continue;
@@ -342,6 +353,11 @@ pub fn map(
         rules: Default::default(),
         class_rules: BTreeMap::new(),
         scoped: BTreeMap::new(),
+        severity: BTreeMap::new(),
+        checks_off: Vec::new(),
+        part_classes: BTreeMap::new(),
+        match_groups: BTreeMap::new(),
+        rooms: BTreeMap::new(),
         placements: BTreeMap::new(),
         tracks: BTreeMap::new(),
         vias: BTreeMap::new(),
@@ -745,7 +761,7 @@ pub fn map(
         }
     }
     // Each kept track's net, width and UUID, for the rule sets' widths.
-    let mut drawn: Vec<(String, i64, String)> = Vec::new();
+    let mut drawn: Vec<Drawn> = Vec::new();
     for s in &b.segments {
         let Some(layer) = copper(&s.layer, n) else {
             return Err(Error::new(
@@ -794,7 +810,12 @@ pub fn map(
             },
             None => Track::straight(String::new(), layer, s.width, vec![s.start, s.end]),
         };
-        drawn.push((name.clone(), s.width, s.uuid.clone()));
+        drawn.push(Drawn {
+            net: name.clone(),
+            layer: layer.short(),
+            width: s.width,
+            uuid: s.uuid.clone(),
+        });
         board
             .tracks
             .insert(Key::new("track", s.uuid.clone()), (r, t));
@@ -1033,13 +1054,49 @@ pub fn map(
     }
     // Rules and the preset.
     let (mut defaults, mut classes) = rules::rules(ctx.pf);
+    let mut custom = dru::Applied::default();
     if let Some(d) = ctx.dru {
-        defaults = dru::over(&defaults, &d.defaults);
-        for (c, r) in &d.classes {
+        let on = super::onboard::OnBoard {
+            pcb: b,
+            n,
+            classes: classes
+                .keys()
+                .chain(design.classes.keys())
+                .cloned()
+                .collect(),
+            nets: b
+                .nets
+                .values()
+                .chain(net_pads.keys())
+                .filter_map(|name| Some((name.clone(), net_ref(name)?)))
+                .collect(),
+            parts,
+        };
+        custom = dru::apply(d, &on, notes);
+        defaults = dru::over(&defaults, &custom.defaults);
+        for (c, r) in &custom.classes {
             let merged = dru::over(classes.get(c).unwrap_or(&Default::default()), r);
             classes.insert(c.clone(), merged);
             design.classes.entry(c.clone()).or_default();
         }
+        let (rooms, over) = on.rooms(&custom.scoped);
+        if !over.is_empty() {
+            notes.push(
+                Note::warning(
+                    Code::ImportRuleDropped,
+                    &d.source,
+                    "rooms",
+                    &format!(
+                        "rules inside the courtyards of {} apply to rooms drawn where those stand: a room doesn't move with its part",
+                        over.join(", ")
+                    ),
+                )
+                .with("parts", over)
+                .with("reason", "courtyard_room"),
+            );
+        }
+        board.rooms = rooms;
+        by_query(&custom, d, &on, design, &drawn, ctx.pf, &mut board, notes);
     }
     // Via protection (ryueda 23.C, #1709, plan 1561 Decision 4, Q2219):
     // the setup's, or every via's own, filling and capping lets filled
@@ -1082,9 +1139,17 @@ pub fn map(
     for r in classes.values() {
         written.of_rules(r);
     }
+    for s in board.scoped.values() {
+        written.of_rules(&s.rule.set);
+    }
     let mut preset = rules::preset(b, ctx.pf, stackup.as_ref(), &written);
-    if let Some(h) = ctx.dru.and_then(|d| d.hole_min) {
+    if let Some(h) = custom.hole_min {
         preset.drill_min_nm = preset.drill_min_nm.min(h);
+    }
+    if let Some(r) = custom.ring_min {
+        // The board's own floor, which no scope of ryueda's raises.
+        preset.annular_ring_min_nm = r;
+        preset.via_annular_ring_min_nm = r;
     }
     // Filled and capped vias (ryueda 23.C): the board's fabricator fills
     // them, so its preset offers it, as `filled` needs.
@@ -1095,10 +1160,7 @@ pub fn map(
     // said is KiCad's own default, which never judges a via in a pad of
     // its net (Q2217, option 0, the coxswain).
     board.via_in_pad_from = Some(
-        match (
-            ctx.dru.and_then(|d| d.via_in_pad_rule.clone()),
-            defaults.via_in_pad,
-        ) {
+        match (custom.via_in_pad_rule.clone(), defaults.via_in_pad) {
             (Some(rule), _) => ViaInPadFrom::Rule {
                 source: src.to_owned(),
                 said: format!(".kicad_dru rule {rule}"),
@@ -1156,6 +1218,146 @@ pub(crate) fn tidy(points: &[Point]) -> Vec<Point> {
     }
 }
 
+/// A track as drawn, for the rule sets' widths.
+struct Drawn {
+    net: String,
+    layer: String,
+    width: i64,
+    uuid: String,
+}
+
+/// The rules by query, the last highest. A width that is only KiCad's
+/// router's (`opt`) is taken as narrow as the narrowest track it may be
+/// for, as a class's is ([`narrower_tracks`]).
+#[allow(clippy::too_many_arguments)]
+fn by_query(
+    custom: &dru::Applied,
+    d: &dru::Dru,
+    on: &super::onboard::OnBoard,
+    design: &model::Design,
+    drawn: &[Drawn],
+    pf: Option<&super::project::ProjectFile>,
+    board: &mut model::Board,
+    notes: &mut Vec<Note>,
+) {
+    let class_of = class_of(design);
+    let floor = rules::min_track_width(pf).unwrap_or(0);
+    let n = i64::try_from(custom.scoped.len()).unwrap_or(i64::MAX);
+    let top = n.max(1_000);
+    for (k, r) in (0..n).zip(&custom.scoped) {
+        let mut set = r.set.clone();
+        if r.wished
+            && let Some(kicad) = set.track_width_nm
+        {
+            let least = drawn
+                .iter()
+                .filter(|t| may_match(&r.scope, t, &class_of))
+                .min_by_key(|t| (t.width, &t.uuid));
+            if let Some(t) = least.filter(|t| t.width < kicad) {
+                let taken = t.width.max(floor);
+                set.track_width_nm = Some(taken);
+                notes.push(
+                    Note::warning(
+                        Code::ImportRuleDropped,
+                        &d.source,
+                        &r.name,
+                        &format!(
+                            "rule {}'s track width of {kicad} nm is the router's: track {} is {} nm, so its rule is {taken} nm",
+                            r.name, t.uuid, t.width
+                        ),
+                    )
+                    .with("name", &r.name)
+                    .with("reason", "narrower_tracks")
+                    .with("kicad_nm", kicad)
+                    .with("taken_nm", taken)
+                    .with("track", &t.uuid),
+                );
+            }
+        }
+        let mut id = String::from("kicad");
+        for w in r
+            .name
+            .to_ascii_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+        {
+            id.push('-');
+            id.push_str(w);
+        }
+        let id = (1..)
+            .map(|k| {
+                if k == 1 {
+                    id.clone()
+                } else {
+                    format!("{id}-{k}")
+                }
+            })
+            .find(|id| !board.scoped.contains_key(id))
+            .expect("some number is free");
+        board.scoped.insert(
+            id,
+            model::ScopedRule {
+                rule: crate::board::rules::Scoped {
+                    priority: top - (n - 1 - k),
+                    scope: r.scope.clone(),
+                    scope2: r.scope2.clone(),
+                    set,
+                    label: Some(format!("KiCad {}", r.name)),
+                },
+                nets: on.nets_of(r),
+            },
+        );
+    }
+}
+
+/// Whether a track may be what `q` asks for: what isn't known of one here
+/// (its pair, its room) may be.
+fn may_match(q: &crate::query::Query, t: &Drawn, class_of: &BTreeMap<&str, &str>) -> bool {
+    use crate::query::{Kind, Query};
+    // `None`: it isn't known.
+    fn is(q: &Query, t: &Drawn, class_of: &BTreeMap<&str, &str>) -> Option<bool> {
+        match q {
+            Query::Net(n) => Some(*n == t.net),
+            Query::Class(c) => Some(class_of.get(t.net.as_str()) == Some(&c.as_str())),
+            Query::Layer(l) => Some(l.contains(&t.layer)),
+            Query::Kind(k) => match k {
+                Kind::Track | Kind::Arc => None,
+                _ => Some(false),
+            },
+            Query::Everything(e) => Some(*e),
+            Query::Not(q) => is(q, t, class_of).map(|v| !v),
+            Query::All(v) => {
+                let v: Vec<_> = v.iter().map(|q| is(q, t, class_of)).collect();
+                if v.contains(&Some(false)) {
+                    Some(false)
+                } else {
+                    v.into_iter().collect::<Option<Vec<_>>>().map(|_| true)
+                }
+            }
+            Query::Any(v) => {
+                let v: Vec<_> = v.iter().map(|q| is(q, t, class_of)).collect();
+                if v.contains(&Some(true)) {
+                    Some(true)
+                } else {
+                    v.into_iter().collect::<Option<Vec<_>>>().map(|_| false)
+                }
+            }
+            _ => None,
+        }
+    }
+    is(q, t, class_of) != Some(false)
+}
+
+/// Each net's class, by the net's name.
+fn class_of(design: &model::Design) -> BTreeMap<&str, &str> {
+    design
+        .blocks
+        .values()
+        .flat_map(|b| b.nets.values())
+        .filter_map(|n| Some((n.name.as_str(), n.class.as_deref()?)))
+        .collect()
+}
+
 /// A rule set's track width as KiCad's DRC judges it (question 1661):
 /// ryueda's `track_width_nm` is both the least width and the width a new
 /// track takes, where KiCad's class width is only the router's. A rule set
@@ -1165,23 +1367,21 @@ pub(crate) fn tidy(points: &[Point]) -> Vec<Point> {
 /// Nets of a class with no width of its own are the defaults'.
 fn narrower_tracks(
     design: &model::Design,
-    drawn: &[(String, i64, String)],
+    drawn: &[Drawn],
     pf: Option<&super::project::ProjectFile>,
     defaults: &mut crate::board::rules::RuleSet,
     classes: &mut BTreeMap<String, crate::board::rules::RuleSet>,
     src: &str,
     notes: &mut Vec<Note>,
 ) {
-    let class_of: BTreeMap<&str, &str> = design
-        .blocks
-        .values()
-        .flat_map(|b| b.nets.values())
-        .filter_map(|n| Some((n.name.as_str(), n.class.as_deref()?)))
-        .collect();
+    let class_of = class_of(design);
     let floor = rules::min_track_width(pf).unwrap_or(0);
     // The narrowest track per rule set: None is the defaults'.
     let mut least: BTreeMap<Option<&str>, (i64, &str)> = BTreeMap::new();
-    for (net, width, uuid) in drawn {
+    for Drawn {
+        net, width, uuid, ..
+    } in drawn
+    {
         let set = class_of
             .get(net.as_str())
             .copied()
