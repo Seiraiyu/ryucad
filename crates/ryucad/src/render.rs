@@ -3054,7 +3054,7 @@ pub(crate) mod tests {
         Geometry {
             positions,
             triangles,
-            solids: vec![0..12],
+            solids: std::iter::once(0..12).collect(),
             sheets: Vec::new(),
             lines: Vec::new(),
             labels: Vec::new(),
