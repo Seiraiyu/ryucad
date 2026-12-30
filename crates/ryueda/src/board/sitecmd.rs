@@ -698,22 +698,39 @@ fn part_ratsnest(after: &super::drc::BoardCheck, pads: &str) -> i64 {
         .sum()
 }
 
-/// Part sites: the legaliser's places at each quarter turn on the part's
-/// side, near `--near` (a part, a pad or a point; near a point, the
-/// nearest first), tried in order of the sum of each pad's distance
-/// to the nearest pad of its net elsewhere, then the turn, then the
-/// legaliser's order; each judged by DRC. The part's current place is
-/// answered too, marked `current` and judged the same, legal or not
-/// (ryueda 23.D, #1684). Answered legal first, then by the ratsnest each
-/// would leave, the pours counted (23.D), then the lint points the board
-/// would have (16.I).
-fn parts(
+/// The places a part's site is chosen from, best first, and what judging
+/// them needs.
+struct PartPlaces {
+    /// The turn, the place, and the designator's where it moved.
+    places: Vec<(i64, Point, Option<super::refsite::Site>)>,
+    label: String,
+    reference: String,
+    side: PlacementSide,
+    now: Option<Placement>,
+    points: super::lint::Points,
+    within: i64,
+    /// The point asked near, if one was.
+    point: Option<Point>,
+}
+
+/// How far a place is from the point asked, which ranks before its
+/// ratsnest; nothing from a part or pad.
+fn off(point: Option<Point>, at: Point) -> Option<i64> {
+    let q = point?;
+    let (dx, dy) = ((q.x - at.x) as f64, (q.y - at.y) as f64);
+    Some(ryu_math::sqrt(dx * dx + dy * dy).round() as i64)
+}
+
+/// [`parts`]' places. `stopped` counts what turned down the others: each
+/// place's copper is made to count it, so it is asked for only once no
+/// site was found.
+fn part_places(
     session: &mut Session,
     id: &Id,
     ask: &Value,
     count: usize,
-    before: &Before,
-) -> Result<Found> {
+    mut stopped: Option<&mut Tally>,
+) -> Result<PartPlaces> {
     let check = session.board_check(id)?;
     let p = session.project();
     let unit = p.manifest.default_unit;
@@ -772,14 +789,6 @@ fn parts(
         ),
         Near::At(at) => (Vec::new(), Some(at)),
     };
-    // How far a place is from the point asked, which ranks before its
-    // ratsnest; nothing from a part or pad.
-    let off = |at: Point| -> Option<i64> {
-        let q = point?;
-        let (dx, dy) = ((q.x - at.x) as f64, (q.y - at.y) as f64);
-        Some(ryu_math::sqrt(dx * dx + dy * dy).round() as i64)
-    };
-    let mut stopped = Tally::default();
     // Each pad's partners: the other parts' pads of its net.
     let others: Vec<(String, Point)> = check
         .shapes
@@ -834,26 +843,66 @@ fn parts(
             &a,
             super::place::Take::First(count * 4),
             point.map(|at| (at, within)),
-            Some(&mut stopped),
+            stopped.as_deref_mut(),
         ) {
             Ok((sites, _)) => {
                 for (at, tried, moved) in sites {
                     cands.push((score_at(at, rot), rot, tried, at, moved));
                 }
             }
-            // This turn has none; what stopped it is counted.
+            // This turn has none.
             Err(e) if e.code == Code::PlacementNoRoom => {}
             Err(e) => return Err(e),
         }
     }
     let (label, reference) = (o.label().to_owned(), o.reference.clone());
     let points = super::lint::Points::of(p, b);
-    drop(check);
-    cands.sort_by_key(|c| (off(c.3), c.0, c.1, c.2, c.3));
+    cands.sort_by_key(|c| (off(point, c.3), c.0, c.1, c.2, c.3));
+    Ok(PartPlaces {
+        places: (cands.into_iter())
+            .map(|(_, rot, _, at, moved)| (rot, at, moved))
+            .collect(),
+        label,
+        reference,
+        side,
+        now,
+        points,
+        within,
+        point,
+    })
+}
+
+/// Part sites: the legaliser's places at each quarter turn on the part's
+/// side, near `--near` (a part, a pad or a point; near a point, the
+/// nearest first), tried in order of the sum of each pad's distance
+/// to the nearest pad of its net elsewhere, then the turn, then the
+/// legaliser's order; each judged by DRC. The part's current place is
+/// answered too, marked `current` and judged the same, legal or not
+/// (ryueda 23.D, #1684). Answered legal first, then by the ratsnest each
+/// would leave, the pours counted (23.D), then the lint points the board
+/// would have (16.I).
+fn parts(
+    session: &mut Session,
+    id: &Id,
+    ask: &Value,
+    count: usize,
+    before: &Before,
+) -> Result<Found> {
+    let PartPlaces {
+        places,
+        label,
+        reference,
+        side,
+        now,
+        points,
+        within,
+        point,
+    } = part_places(session, id, ask, count, None)?;
+    let mut stopped = Tally::default();
     let base = without_part(session, id, &label, &reference, before)?;
     let me = format!("{id}:{label}");
     let mut out = Vec::new();
-    for (_, rot, _, at, moved) in &cands {
+    for (rot, at, moved) in &places {
         if out.len() >= count {
             break;
         }
@@ -897,6 +946,10 @@ fn parts(
             out.last_mut().unwrap()["designator"] = d;
         }
     }
+    // None: what stopped the places never judged is counted too.
+    if out.is_empty() {
+        part_places(session, id, ask, count, Some(&mut stopped))?;
+    }
     // ryueda 23.D (#1684): where the part is now, judged as the others.
     if let Some(pl0) = now.as_ref() {
         let mut found = false;
@@ -930,7 +983,7 @@ fn parts(
                 v["at"][0].as_i64().expect("a place"),
                 v["at"][1].as_i64().expect("a place"),
             );
-            v["distance_nm"] = json!(off(at));
+            v["distance_nm"] = json!(off(point, at));
         }
     }
     out.sort_by_key(|v| {
