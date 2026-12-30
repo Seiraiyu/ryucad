@@ -28,6 +28,10 @@ pub struct Ask {
     /// `<lib>:<name>`, from `--footprint kicad:<lib>:<name>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footprint_name: Option<String>,
+    /// Whether the caller names its symbol itself (`--symbol`): then
+    /// nothing is said of one KiCad lacks. Never on the wire.
+    #[serde(skip)]
+    pub has_symbol: bool,
 }
 
 fn yes() -> bool {
@@ -42,6 +46,7 @@ impl Default for Ask {
             model: true,
             pins: None,
             footprint_name: None,
+            has_symbol: false,
         }
     }
 }
@@ -179,6 +184,44 @@ fn review(
     }
 }
 
+/// `package`'s refusal: the candidates `found`, other makers' names for
+/// it, and what else the part lacks, so one more command can answer it
+/// all (#1901). No candidate is suggested: only the datasheet's exposed
+/// pad tells them apart.
+fn ambiguous(package: &str, found: &[String], index: &[String], reviews: &[Review]) -> Error {
+    let named = |l: &[String]| -> Vec<String> { l.iter().map(|n| format!("kicad:{n}")).collect() };
+    let others = named(&ryueda_parts::package::others(package, found, index));
+    let mut message = format!(
+        "package {package} is {} KiCad footprints: pick one with --footprint, by the datasheet's land pattern",
+        found.len()
+    );
+    if !others.is_empty() {
+        message += &format!(" (or one of {} under other names)", others.len());
+    }
+    let no_symbol = reviews.iter().any(|r| r.reason == "no_pin_source");
+    if no_symbol {
+        message += "; KiCad has no symbol for it either: give its pins with --pins";
+    }
+    let mut e = Error::new(Code::PartsFootprintAmbiguous, message)
+        .with("package", package)
+        .with(
+            "fix",
+            if no_symbol {
+                "--footprint kicad:<LIB>:<NAME> --pins FILE"
+            } else {
+                "--footprint kicad:<LIB>:<NAME>"
+            },
+        )
+        .with("candidates", named(found));
+    if !others.is_empty() {
+        e = e.with("others", others);
+    }
+    if !reviews.is_empty() {
+        e = e.with("needs_review", reviews);
+    }
+    e
+}
+
 /// Decides what to make of `r` for `ask` from `libs`. A package of
 /// several footprints, none chosen, is `parts_footprint_ambiguous` with
 /// the candidates.
@@ -201,7 +244,7 @@ pub fn decide(r: &Record, ask: &Ask, libs: &Libraries) -> Result<Decision> {
     } else {
         match crate::kicadpins::find(libs, &r.mpn)? {
             Some(f) => {
-                if f.how == crate::kicadpins::How::Family {
+                if f.how == crate::kicadpins::How::Family && !ask.has_symbol {
                     reviews.push(review(
                         "symbol",
                         "pins_from_family",
@@ -223,6 +266,7 @@ pub fn decide(r: &Record, ask: &Ask, libs: &Libraries) -> Result<Decision> {
                     pins: f.pins,
                 }
             }
+            None if ask.has_symbol => SymbolPlan::None,
             None => {
                 reviews.push(review(
                     "symbol",
@@ -253,18 +297,7 @@ pub fn decide(r: &Record, ask: &Ask, libs: &Libraries) -> Result<Decision> {
                         // KiCad's own symbol names one of them.
                         Some(k) => Some(k),
                         None => {
-                            let cands: Vec<String> =
-                                c.iter().map(|n| format!("kicad:{n}")).collect();
-                            return Err(Error::new(
-                            Code::PartsFootprintAmbiguous,
-                            format!(
-                                "package {package} is {} KiCad footprints: pick one with --footprint",
-                                c.len()
-                            ),
-                        )
-                        .with("package", &package)
-                        .with("fix", format!("--footprint {}", cands[0]))
-                        .with("candidates", cands));
+                            return Err(ambiguous(&package, &c, &index, &reviews));
                         }
                     }
                 }
@@ -423,6 +456,49 @@ mod tests {
             d.footprint.as_ref().map(|f| f.name.as_str()),
             Some("C_0402_1005Metric")
         );
+    }
+
+    /// #1901: one refusal names every candidate, under any maker's name,
+    /// and the symbol that is missing too.
+    #[test]
+    fn an_ambiguous_footprint_names_the_missing_symbol_too() {
+        let d = tempfile::tempdir().unwrap();
+        let so = d.path().join("footprints/Package_SO.pretty");
+        std::fs::create_dir_all(&so).unwrap();
+        std::fs::create_dir_all(d.path().join("symbols")).unwrap();
+        for n in [
+            "SOIC-8-1EP_3.9x4.9mm_P1.27mm_EP2.29x3mm",
+            "SOIC-8-1EP_3.9x4.9mm_P1.27mm_EP2.62x3.51mm",
+            "TI_SO-PowerPAD-8",
+        ] {
+            std::fs::write(so.join(format!("{n}.kicad_mod")), "(footprint)").unwrap();
+        }
+        let fixture = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/kicad-lib/symbols/Ryu_Parts.kicad_sym");
+        std::fs::copy(fixture, d.path().join("symbols/Ryu_Parts.kicad_sym")).unwrap();
+        let l = Libraries::find(&|_: &str| None, &[d.path().to_path_buf()], None).unwrap();
+        let r = rec("TPS54331DDAR", C::Regulator, "SOIC-8-EP");
+        let e = decide(&r, &Ask::default(), &l).unwrap_err();
+        assert_eq!(e.code, Code::PartsFootprintAmbiguous);
+        assert_eq!(e.details["candidates"].as_array().unwrap().len(), 2);
+        assert_eq!(
+            e.details["others"],
+            serde_json::json!(["kicad:Package_SO:TI_SO-PowerPAD-8"])
+        );
+        assert_eq!(
+            e.details["fix"],
+            "--footprint kicad:<LIB>:<NAME> --pins FILE"
+        );
+        assert_eq!(e.details["needs_review"][0]["reason"], "no_pin_source");
+        assert!(e.message.contains("--pins"), "{e:?}");
+        // The caller's own symbol: nothing more to say of one.
+        let ask = Ask {
+            has_symbol: true,
+            ..Ask::default()
+        };
+        let e = decide(&r, &ask, &l).unwrap_err();
+        assert!(e.details.get("needs_review").is_none(), "{e:?}");
+        assert_eq!(e.details["fix"], "--footprint kicad:<LIB>:<NAME>");
     }
 
     #[test]

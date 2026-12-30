@@ -7462,6 +7462,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                         model: w.iter().any(|x| x == "model"),
                         pins: pin_table,
                         footprint_name: kicad_fp,
+                        has_symbol: false,
                     },
                     allow_findings: *allow_findings,
                     dry_run: *dry_run,

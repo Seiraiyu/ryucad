@@ -1960,7 +1960,11 @@ pub fn libcomp_create_made(
     if let Some(m) = &fields.mpn {
         r.mpn = m.clone();
     }
-    let d = crate::partmake::decide(&r, &make.ask, libs)?;
+    let ask = crate::partmake::Ask {
+        has_symbol: fields.symbol.is_some(),
+        ..make.ask.clone()
+    };
+    let d = crate::partmake::decide(&r, &ask, libs)?;
     let review = serde_json::to_value(&d.needs_review).expect("reviews serialize");
     let mut f = from_record(fields, &r);
     let mut made = serde_json::Map::new();

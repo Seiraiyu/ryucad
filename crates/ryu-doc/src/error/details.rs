@@ -1654,7 +1654,9 @@ details! {
     PartsFootprintAmbiguous => [
         key("package", Str, "The record's package, as it gives it."),
         key("candidates", Arr, "The KiCad footprints it maps to, `kicad:<lib>:<name>`, sorted."),
-        key("fix", Str, "The `--footprint kicad:…` to give, naming the first candidate."),
+        key("others", Arr, "Other makers' names for the same exposed-pad package, `kicad:<lib>:<name>`, sorted."),
+        key("needs_review", Arr, "What else the part lacks, each with its `reason`: `no_pin_source` where KiCad has no symbol for it."),
+        key("fix", Str, "The flags to give, with no candidate named: only the datasheet's land pattern tells them apart."),
     ],
     PartsPackageUnmapped => [
         key("package", Str, "The record's package, as it gives it."),
