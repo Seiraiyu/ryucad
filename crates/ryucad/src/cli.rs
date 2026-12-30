@@ -8180,6 +8180,25 @@ fn lift(cmd: &Command, mut result: Value, warnings: &mut Vec<String>) -> Value {
     result
 }
 
+/// Tests only: the warnings the command line `args` prints of `result`.
+/// On a stack the size of the CLI's own thread, as clap needs in a debug
+/// build.
+#[cfg(test)]
+pub(crate) fn lifted(args: &[&str], result: Value) -> Vec<String> {
+    std::thread::scope(|s| {
+        std::thread::Builder::new()
+            .stack_size(crate::process::STACK)
+            .spawn_scoped(s, || {
+                let mut warnings = Vec::new();
+                lift(&Cli::parse_from(args).command, result, &mut warnings);
+                warnings
+            })
+            .expect("a thread")
+            .join()
+            .unwrap_or_else(|panic| std::panic::resume_unwind(panic))
+    })
+}
+
 /// The result to print; bytes the answer carries go to the command's
 /// `--out` file.
 fn deliver(cmd: &Command, a: Answer) -> Result<Value> {
