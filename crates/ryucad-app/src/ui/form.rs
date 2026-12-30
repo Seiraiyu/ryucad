@@ -446,13 +446,9 @@ pub fn foot(
             .add_enabled(ok, egui::Button::new(names.1))
             .on_hover_text("Esc in a field")
             .clicked();
-        let apply = egui::Button::new(names.0);
-        let apply = if ok {
-            apply.fill(ui.visuals().selection.bg_fill)
-        } else {
-            apply
-        };
         use crate::core::modes::Gate;
+        let solid = ok && !matches!(gate, Gate::Refuse(_));
+        let apply = ryu_app::buttons::main(solid, names.0);
         let r = match gate {
             Gate::Refuse(why) => ui.add_enabled(false, apply).on_disabled_hover_text(*why),
             Gate::Propose => ui

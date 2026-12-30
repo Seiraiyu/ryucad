@@ -879,6 +879,12 @@ pub fn near(
     if total > NEAR_MAX_ITEMS {
         v["truncated"] = json!(total);
     }
+    // Which of a part's shapes it was measured from (ryueda 27.D, #1915).
+    if let From::Ref(r) = &from
+        && let Some(by) = super::measure::target(&c.conn, &c.shapes, r)?.by()
+    {
+        v["by"] = json!(by);
+    }
     Ok(v)
 }
 

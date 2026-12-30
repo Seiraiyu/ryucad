@@ -111,6 +111,108 @@ fn a_dependency_is_added_placed_marked_and_updated() {
     );
 }
 
+/// #1790: a dependency added, or the assembly changed, just before Place
+/// is pressed moves the assembly's revision (the project's file is part of
+/// every part's) before the window hears of it. The place adds an instance
+/// after whatever is there now, so it is no reason to refuse it.
+#[test]
+fn a_place_goes_through_before_the_window_hears_of_a_change() {
+    let (_lib, url) = library();
+    let (_more, other) = library();
+    let p = Project::new().committed();
+    p.ok(&["part", "create", "frame", "--assembly"]);
+    p.ok(&["deps", "add", &url]);
+    let mut ws = open(&p);
+    ws.set_focus(Some("frame".into()));
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && ws.shown_assembly().is_some()));
+    ws.open_picker();
+    ws.pick_dependency("fasteners");
+    assert!(ws.wait_until(WAIT, |ws| {
+        ws.deps.picker.as_ref().is_some_and(|p| !p.parts.is_empty())
+    }));
+    ws.deps.picker.as_mut().unwrap().choose(0);
+    // An agent's writes, which the window can't have heard of: it hears
+    // only while it is waited on.
+    let read = ws.part("frame").unwrap().revision.clone();
+    p.ok(&["deps", "add", &other, "--name", "more"]);
+    let now = p.ok(&["feature", "list", "frame"])["revision"].clone();
+    assert_ne!(now, read.as_str(), "the project's file moves its parts");
+    let args = ["feature", "add", "frame", "instance", "--id", "theirs"];
+    p.ok(&[&args[..], &["--of", "fasteners:p", "--rev", "A"]].concat());
+    assert_eq!(ws.part("frame").unwrap().revision, read);
+    ws.place_picked();
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()
+        && ws.deps.picker.as_ref().is_none_or(|p| p.error.is_some())));
+    let refused = ws.deps.picker.as_ref().map(|p| &p.error);
+    assert!(refused.is_none(), "{refused:?}");
+    let ids = |ws: &Workspace| -> Vec<String> {
+        let f = ws.part("frame").map(|f| &f.features[..]).unwrap_or(&[]);
+        f.iter().map(|f| f.id.clone()).collect()
+    };
+    assert!(
+        ws.wait_until(WAIT, |ws| ids(ws).len() == 2),
+        "{:?}",
+        ids(&ws)
+    );
+    assert_eq!(ids(&ws)[0], "theirs", "after what is there");
+}
+
+/// Place pressed after an agent changed what the picker names, which the
+/// window can't have heard of: refused with why, and nothing placed.
+#[test]
+fn a_place_into_or_of_what_is_gone_is_refused() {
+    let (_lib, url) = library();
+    let (_more, other) = library();
+    let p = Project::new().committed();
+    p.ok(&["part", "create", "frame", "--assembly"]);
+    p.ok(&["deps", "add", &url]);
+    let mut ws = open(&p);
+    let mut place_after = |change: &dyn Fn()| {
+        ws.set_focus(Some("frame".into()));
+        assert!(ws.wait_until(WAIT, |ws| ws.idle()
+            && ws.shown_assembly().is_some()
+            && ws.deps.row("fasteners").is_some()));
+        ws.open_picker();
+        ws.pick_dependency("fasteners");
+        assert!(ws.wait_until(WAIT, |ws| {
+            ws.deps.picker.as_ref().is_some_and(|p| !p.parts.is_empty())
+        }));
+        ws.deps.picker.as_mut().unwrap().choose(0);
+        change();
+        ws.place_picked();
+        assert!(ws.wait_until(WAIT, |ws| ws.idle()
+            && ws.deps.picker.as_ref().is_none_or(|p| p.error.is_some())));
+        let e = ws.deps.picker.take().and_then(|p| p.error);
+        let e = e.expect("refused");
+        eprintln!("{:?}: {}", e.code, e.message);
+        e.code
+    };
+    let features = || p.ok(&["feature", "list", "frame"])["features"].clone();
+    let none = serde_json::json!([]);
+    use ryucad::error::Code;
+    // The assembly deleted.
+    let gone = place_after(&|| drop(p.ok(&["part", "delete", "frame"])));
+    assert_eq!(gone, Code::NotFound);
+    // Deleted, and a part made by its name.
+    p.ok(&["part", "create", "frame", "--assembly"]);
+    let part = place_after(&|| {
+        p.ok(&["part", "delete", "frame"]);
+        p.ok(&["part", "create", "frame"]);
+    });
+    assert_eq!(part, Code::WrongPartKind);
+    assert_eq!(features(), none);
+    // The dependency's name given to another project, with a part and a
+    // label by the same names.
+    p.ok(&["part", "delete", "frame"]);
+    p.ok(&["part", "create", "frame", "--assembly"]);
+    let swapped = place_after(&|| {
+        p.ok(&["deps", "remove", "fasteners"]);
+        p.ok(&["deps", "add", &other, "--name", "fasteners"]);
+    });
+    assert_eq!(swapped, Code::NotFound);
+    assert_eq!(features(), none, "never another project's part");
+}
+
 #[test]
 fn a_fetch_waits_aside_and_says_how_it_went() {
     let (_lib, url) = library();

@@ -28,18 +28,19 @@ pub enum Tint {
     Danger,
     /// Stale, unmeshed, redundant, modified, changed: amber.
     Warn,
-    /// Under-defined, proposed: blue.
-    Info,
     /// Released, added: green.
     Ok,
 }
 
-/// A state after a row's text: an icon and what it says on hover. A badge
-/// never says anything the row's text doesn't.
+/// A state after a row's text: an icon, a word or two for some, and what
+/// it says on hover. A badge never says anything the row's text doesn't.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Badge {
     pub icon: &'static str,
     pub tint: Tint,
+    /// Words painted beside the icon. The row's text has them too, for
+    /// search and screen readers, and leaves them out where it is painted.
+    pub label: Option<String>,
     pub tip: String,
 }
 
@@ -48,6 +49,7 @@ impl Badge {
         Badge {
             icon,
             tint,
+            label: None,
             tip: tip.into(),
         }
     }
@@ -146,6 +148,17 @@ impl Row {
             import: None,
             drawing: None,
         }
+    }
+
+    /// Hidden: weak text, its icon a grey outline (a failed one stays
+    /// red), and a badge.
+    fn hide(&mut self) {
+        self.weak = true;
+        if self.tint == Tint::Plain {
+            self.tint = Tint::Weak;
+        }
+        self.badges
+            .push(Badge::new("eye-slash", Tint::Weak, "hidden"));
     }
 
     /// Failed: a red badge, and its icon and text red.
@@ -268,7 +281,7 @@ pub fn row_text(f: &Feature, faults: usize, holes: usize) -> String {
         (None, _, None) => "?".to_owned(),
     };
     let kind = match &f.sketch {
-        Some(s) if s.state == "under" => format!("{ty}, under, {} dof", s.dof),
+        Some(s) if s.state == "under" => format!("{ty}, {}", free(s.dof)),
         Some(s) => format!("{ty}, {}", s.state),
         None => ty,
     };
@@ -382,9 +395,25 @@ pub fn mark_colour(m: &Mark) -> Rgb {
 /// reference, and the hidden set and datums don't use the word.
 pub const REFERENCE_TIP: &str = "reference import: the file's geometry, shown, measured and mated, never modelled on; Convert to solid in its menu heals it";
 
+/// How much of an under-defined sketch can still move: `2 free`.
+fn free(dof: impl std::fmt::Display) -> String {
+    format!("{dof} free")
+}
+
+/// An under-defined sketch's badge: a ring still open, and what is free.
+fn under_badge(dof: impl std::fmt::Display + Copy) -> Badge {
+    let one = dof.to_string() == "1";
+    let s = if one { "" } else { "s" };
+    let tip = format!("Under-defined: {dof} degree{s} of freedom left");
+    Badge {
+        label: Some(free(dof)),
+        ..Badge::new("under-defined", Tint::Weak, tip)
+    }
+}
+
 /// A reference import's badge.
 fn reference_badge() -> Badge {
-    Badge::new("file-lock", Tint::Info, REFERENCE_TIP)
+    Badge::new("file-lock", Tint::Weak, REFERENCE_TIP)
 }
 
 /// A compare's badges for a feature: added, changed, moved.
@@ -432,19 +461,19 @@ pub fn type_icon(ty: &str, op: Option<&str>, form: Option<&str>) -> &'static str
         return icon;
     }
     match ty {
-        "box" => "cube-transparent",
+        "box" => "box",
         "cylinder" => "cylinder",
         "cone" => "cone",
         "sphere" => "sphere",
         "torus" => "torus",
-        "sketch" => "pencil-simple-line",
+        "sketch" => "sketch",
         "boolean" => match op {
             Some("subtract") => "subtract",
             Some("intersect") => "intersect",
             _ => "unite",
         },
-        "import" => "file-arrow-down",
-        "instance" => "cube",
+        "import" => "import",
+        "instance" => "part",
         "planar" => "planar-face",
         "insert" => "arrow-square-in",
         "delete_body" => "trash",
@@ -465,7 +494,7 @@ pub fn feature_icon(f: &Feature, assembly: impl Fn(&str) -> bool) -> (&'static s
             if assembly(&i.part) {
                 "assembly"
             } else {
-                "cube"
+                "part"
             },
             false,
         );
@@ -474,7 +503,7 @@ pub fn feature_icon(f: &Feature, assembly: impl Fn(&str) -> bool) -> (&'static s
         return (mate_icon(&m.form), false);
     }
     if f.import.is_some() {
-        return ("file-arrow-down", false);
+        return ("import", false);
     }
     let op = f.operation.as_deref();
     let icon = type_icon(f.ty.as_deref().unwrap_or_default(), op, f.form.as_deref());
@@ -523,13 +552,13 @@ pub fn sheet_text(boundaries: Option<u64>) -> String {
 /// A mate's icon by its form.
 pub fn mate_icon(form: &str) -> &'static str {
     match form {
-        "fastened" => "lock-simple",
-        "revolute" => "arrow-counter-clockwise",
-        "slider" => "arrows-left-right",
+        "fastened" => "mate-fastened",
+        "revolute" => "mate-revolute",
+        "slider" => "mate-slider",
         "cylindrical" => "mate-cylindrical",
         "planar" => "mate-planar",
         "ball" => "mate-ball",
-        _ => "paperclip",
+        _ => "mates",
     }
 }
 
@@ -545,10 +574,10 @@ pub const SHEET: &[(&str, &[SheetEntry])] = &[
     (
         "Structure",
         &[
-            ("Part", "cube", Tint::Accent),
+            ("Part", "part", Tint::Accent),
             ("Assembly", "assembly", Tint::Accent),
-            ("Solid", "cube-focus", Tint::Plain),
-            ("Tool solid, consumed", "cube-focus", Tint::Weak),
+            ("Solid", "solid", Tint::Plain),
+            ("Tool solid, consumed", "solid", Tint::Weak),
             ("Sheet", "sheet", Tint::Plain),
             ("Sheet, consumed (sewn, thickened)", "sheet", Tint::Weak),
             (
@@ -557,7 +586,7 @@ pub const SHEET: &[(&str, &[SheetEntry])] = &[
                 Tint::Plain,
             ),
             ("A flattened file\u{2019}s product", "package", Tint::Plain),
-            ("Sketch", "pencil-simple-line", Tint::Plain),
+            ("Sketch", "sketch", Tint::Plain),
             ("Drawing", "drawing", Tint::Plain),
             (
                 "A feature\u{2019}s \u{201c}uses\u{201d} line",
@@ -569,7 +598,7 @@ pub const SHEET: &[(&str, &[SheetEntry])] = &[
     (
         "Primitives",
         &[
-            ("Box", "cube-transparent", Tint::Plain),
+            ("Box", "box", Tint::Plain),
             ("Cylinder", "cylinder", Tint::Plain),
             ("Cone", "cone", Tint::Plain),
             ("Sphere", "sphere", Tint::Plain),
@@ -615,7 +644,7 @@ pub const SHEET: &[(&str, &[SheetEntry])] = &[
             ("Linear pattern", "pattern-linear", Tint::Plain),
             ("Circular pattern", "pattern-circular", Tint::Plain),
             ("Mirror pattern", "flip-horizontal", Tint::Plain),
-            ("Import", "file-arrow-down", Tint::Plain),
+            ("Import", "import", Tint::Plain),
             (
                 "Insert (another part\u{2019}s solids)",
                 "arrow-square-in",
@@ -631,23 +660,33 @@ pub const SHEET: &[(&str, &[SheetEntry])] = &[
             ("Datum plane", "datum-plane", Tint::Plain),
             ("Datum axis", "datum-axis", Tint::Plain),
             ("Datum point", "datum-point", Tint::Plain),
-            ("Coordinate system", "crosshair", Tint::Plain),
+            ("Coordinate system", "coordinate-system", Tint::Plain),
             ("Path or helix", "path", Tint::Plain),
         ],
     ),
     (
         "Assembly",
         &[
-            ("Instance of a part", "cube", Tint::Plain),
+            ("Instance of a part", "part", Tint::Plain),
             ("Instance of a subassembly", "assembly", Tint::Plain),
-            ("Pattern copy", "cube", Tint::Weak),
-            ("Mates (the group row)", "paperclip", Tint::Plain),
-            ("Mate: fastened", "lock-simple", Tint::Plain),
-            ("Mate: revolute", "arrow-counter-clockwise", Tint::Plain),
-            ("Mate: slider", "arrows-left-right", Tint::Plain),
+            ("Pattern copy", "part", Tint::Weak),
+            ("Mates (the group row)", "mates", Tint::Plain),
+            ("Mate: fastened", "mate-fastened", Tint::Plain),
+            ("Mate: revolute", "mate-revolute", Tint::Plain),
+            ("Mate: slider", "mate-slider", Tint::Plain),
             ("Mate: cylindrical", "mate-cylindrical", Tint::Plain),
             ("Mate: planar", "mate-planar", Tint::Plain),
             ("Mate: ball", "mate-ball", Tint::Plain),
+        ],
+    ),
+    (
+        "Tools",
+        &[
+            ("Section view", "section", Tint::Plain),
+            ("Exploded view", "explode", Tint::Plain),
+            ("Measure", "measure", Tint::Plain),
+            ("Markup", "markup", Tint::Plain),
+            ("X-ray", "xray", Tint::Plain),
         ],
     ),
     (
@@ -656,32 +695,28 @@ pub const SHEET: &[(&str, &[SheetEntry])] = &[
             ("Failed", "x-circle", Tint::Danger),
             ("Unmeshed faces", "warning", Tint::Warn),
             ("Stale (sketch, assembly)", "arrows-clockwise", Tint::Warn),
-            ("Sketch under-defined", "pencil-simple-line", Tint::Info),
-            (
-                "Sketch over-defined or failing",
-                "pencil-simple-line",
-                Tint::Danger,
-            ),
+            ("Sketch under-defined", "under-defined", Tint::Weak),
+            ("Sketch over-defined or failing", "sketch", Tint::Danger),
             ("Hidden", "eye-slash", Tint::Weak),
             (
                 "Consumed by a boolean",
                 "arrow-elbow-down-right",
                 Tint::Weak,
             ),
-            ("Reference import", "file-lock", Tint::Info),
+            ("Reference import", "file-lock", Tint::Weak),
             (
                 "Insert behind its source\u{2019}s newest release",
                 "warning-circle",
                 Tint::Warn,
             ),
-            ("Surface: a sweep that makes a sheet", "sheet", Tint::Info),
+            ("Surface: a sweep that makes a sheet", "sheet", Tint::Accent),
             ("Instance fixed", "push-pin", Tint::Plain),
             ("Mate redundant", "warning-circle", Tint::Warn),
             ("Mate conflicting", "x-circle", Tint::Danger),
             ("Merge conflict", "git-merge", Tint::Danger),
             ("Released", "seal-check", Tint::Ok),
             ("Modified since its release", "seal-warning", Tint::Warn),
-            ("Proposed", "seal-question", Tint::Info),
+            ("Proposed", "seal-question", Tint::Plain),
             ("Obsolete", "prohibit", Tint::Weak),
             ("Compare: added", "plus-circle", Tint::Ok),
             ("Compare: changed", "note-pencil", Tint::Warn),
@@ -822,7 +857,7 @@ fn release_badges(state: &Value, text: &str) -> (Vec<Badge>, bool) {
         _ => {}
     }
     if state["proposed"]["label"].is_string() {
-        out.push(Badge::new("seal-question", Tint::Info, text));
+        out.push(Badge::new("seal-question", Tint::Plain, text));
     }
     (out, weak)
 }
@@ -922,7 +957,7 @@ impl Builder<'_> {
         }
         if surface(part, f) {
             row.badges
-                .push(Badge::new("sheet", Tint::Info, SURFACE_TIP));
+                .push(Badge::new("sheet", Tint::Accent, SURFACE_TIP));
         }
         if let Some((t, colour, badges)) = mark {
             text.push_str(&t);
@@ -941,13 +976,17 @@ impl Builder<'_> {
         row.choose = Some(key.clone());
         row.reference = Some(reference.clone());
         row.menu = Some(row_of(f));
-        // A sketch is tinted by how defined it is.
+        // A sketch's pencil is red over-defined or failing; under-defined,
+        // which is no fault, it says how much is free.
         if let Some(s) = &f.sketch {
             row.tint = match s.state.as_str() {
-                "under" => Tint::Info,
                 "over" | "failing" => Tint::Danger,
                 _ => Tint::Plain,
             };
+            if s.state == "under" {
+                row.badges.push(under_badge(s.dof));
+                row.words.push("under-defined".into());
+            }
             if s.stale {
                 row.badges
                     .push(Badge::new("arrows-clockwise", Tint::Warn, "stale"));
@@ -1002,9 +1041,7 @@ impl Builder<'_> {
                 row.hideable = true;
                 row.hidden = self.src.model.all_hidden(&reference);
                 if row.hidden {
-                    row.weak = true;
-                    row.badges
-                        .push(Badge::new("eye-slash", Tint::Weak, "hidden"));
+                    row.hide();
                 }
             }
         }
@@ -1019,9 +1056,7 @@ impl Builder<'_> {
             row.hideable = true;
             row.hidden = self.src.model.all_hidden(&reference);
             if row.hidden {
-                row.weak = true;
-                row.badges
-                    .push(Badge::new("eye-slash", Tint::Weak, "hidden"));
+                row.hide();
             }
         }
         if let Some(m) = &f.mate {
@@ -1099,7 +1134,7 @@ impl Builder<'_> {
                 .map(|i| i.part.clone());
             let icon = match seed_part {
                 Some(p) if self.is_assembly(&p) => "assembly",
-                _ => "cube",
+                _ => "part",
             };
             let mut r = Row::new(format!("copy:{copy_ref}"), depth + 1, icon, c.clone());
             r.tint = Tint::Weak;
@@ -1212,7 +1247,6 @@ impl Builder<'_> {
                 format!("{id} (assembly)"),
             );
             r.weak = true;
-            r.tint = Tint::Weak;
             r.load = Some(id.to_owned());
             let me = self.push(r, Some(parent));
             let mut l = Row::new(
@@ -1239,7 +1273,6 @@ impl Builder<'_> {
             let holes = model.holes.get(&sub.id).map_or(0, |t| t.count(&f.id));
             let mut r = Row::new(format!("placed:{path}"), depth, icon, row_text(f, 0, holes));
             r.weak = true;
-            r.tint = Tint::Weak;
             let me = self.push(r, Some(parent));
             if let Some(i) = &f.instance {
                 self.placed(&i.part, &path, depth + 1, me, level + 1);
@@ -1298,7 +1331,7 @@ impl Builder<'_> {
         if hidden {
             title.push_str(" (hidden)");
         }
-        let icon = if sheet { "sheet" } else { "cube-focus" };
+        let icon = if sheet { "sheet" } else { "solid" };
         let mut row = Row::new(format!("solid:{reference}"), depth, icon, title);
         row.strong = !tool;
         row.body = Some(key);
@@ -1328,9 +1361,7 @@ impl Builder<'_> {
         }
         if hidden {
             row.hidden = true;
-            row.weak = true;
-            row.badges
-                .push(Badge::new("eye-slash", Tint::Weak, "hidden"));
+            row.hide();
         }
         let me = self.push(row, parent);
         // A split that founded this solid is listed in its target's chain,
@@ -1366,7 +1397,7 @@ impl Builder<'_> {
         if part.assembly {
             text.push_str(&assembly_text(part.solve.as_ref()));
         }
-        let icon = if part.assembly { "assembly" } else { "cube" };
+        let icon = if part.assembly { "assembly" } else { "part" };
         let mut row = Row::new(format!("part:{}", part.id), 0, icon, String::new());
         row.tint = Tint::Accent;
         row.open = src.shown.contains(&part.id);
@@ -1413,13 +1444,7 @@ impl Builder<'_> {
             if part.assembly && f.mate.is_some() {
                 if !grouped {
                     grouped = true;
-                    let mut r = Row::new(
-                        format!("mates:{}", part.id),
-                        1,
-                        "paperclip",
-                        "Mates".to_owned(),
-                    );
-                    r.tint = Tint::Weak;
+                    let r = Row::new(format!("mates:{}", part.id), 1, "mates", "Mates".to_owned());
                     let g = self.push(r, Some(me));
                     for m in part.features.iter().filter(|m| m.mate.is_some()) {
                         self.feature(part, m, 2, Some(g));
@@ -1542,7 +1567,7 @@ pub fn rows(src: &Source<'_>) -> Vec<Row> {
         if let Some(n) = l.failed.filter(|n| *n > 0) {
             text.push_str(&format!(" ({n} failed)"));
         }
-        let icon = if l.assembly { "assembly" } else { "cube" };
+        let icon = if l.assembly { "assembly" } else { "part" };
         let mut r = Row::new(format!("part:{id}"), 0, icon, text);
         r.tint = Tint::Accent;
         r.load = Some(id.clone());
@@ -2565,7 +2590,7 @@ mod tests {
                 "    e1 (extrude, cut)",
                 "      uses s1",
                 "    f1 (fillet): failed (blend_failed)",
-                "  s1 (sketch, under, 2 dof, stale)",
+                "  s1 (sketch, 2 free, stale)",
                 "frame (assembly, under, 1 dof, stale)",
                 "  plate (bracket @ working, fixed)",
                 "  Mates",
@@ -2588,7 +2613,7 @@ mod tests {
                     .collect::<Vec<_>>(),
             )
         };
-        assert_eq!(icons("part:bracket"), ("cube", Tint::Accent, vec![]));
+        assert_eq!(icons("part:bracket"), ("part", Tint::Accent, vec![]));
         assert_eq!(
             icons("part:frame"),
             (
@@ -2599,12 +2624,9 @@ mod tests {
         );
         assert_eq!(
             icons("solid:bracket/base"),
-            ("cube-focus", Tint::Danger, vec![("x-circle", Tint::Danger)])
+            ("solid", Tint::Danger, vec![("x-circle", Tint::Danger)])
         );
-        assert_eq!(
-            icons("feature:bracket/base"),
-            ("cube-transparent", Tint::Plain, vec![])
-        );
+        assert_eq!(icons("feature:bracket/base"), ("box", Tint::Plain, vec![]));
         assert_eq!(
             icons("feature:bracket/e1"),
             ("extrude-cut", Tint::Plain, vec![])
@@ -2620,19 +2642,37 @@ mod tests {
         assert_eq!(
             icons("feature:bracket/s1"),
             (
-                "pencil-simple-line",
-                Tint::Info,
-                vec![("arrows-clockwise", Tint::Warn)]
+                "sketch",
+                Tint::Plain,
+                vec![
+                    ("under-defined", Tint::Weak),
+                    ("arrows-clockwise", Tint::Warn)
+                ]
             )
         );
+        let under = &row("feature:bracket/s1").badges[0];
+        assert_eq!(under.label.as_deref(), Some("2 free"));
+        assert_eq!(under.tip, "Under-defined: 2 degrees of freedom left");
+        assert!(under_badge(1).tip.ends_with("1 degree of freedom left"));
+        // Searched for by its old word still.
+        let search = Tree {
+            query: "under".into(),
+            ..Default::default()
+        };
+        let found: Vec<&str> = search
+            .shown(&rows, &|_, _| false)
+            .iter()
+            .map(|s| rows[s.index].id.as_str())
+            .collect();
+        assert!(found.contains(&"feature:bracket/s1"), "{found:?}");
         assert_eq!(
             icons("feature:frame/plate"),
-            ("cube", Tint::Plain, vec![("push-pin", Tint::Plain)])
+            ("part", Tint::Plain, vec![("push-pin", Tint::Plain)])
         );
-        assert_eq!(icons("mates:frame"), ("paperclip", Tint::Weak, vec![]));
+        assert_eq!(icons("mates:frame"), ("mates", Tint::Plain, vec![]));
         assert_eq!(
             icons("feature:frame/m1"),
-            ("lock-simple", Tint::Plain, vec![])
+            ("mate-fastened", Tint::Plain, vec![])
         );
         assert_eq!(
             icons("feature:frame/m2"),
@@ -2646,7 +2686,7 @@ mod tests {
             icons("feature:frame/ring"),
             ("pattern-circular", Tint::Plain, vec![])
         );
-        assert_eq!(icons("copy:frame/ring:1/pin"), ("cube", Tint::Weak, vec![]));
+        assert_eq!(icons("copy:frame/ring:1/pin"), ("part", Tint::Weak, vec![]));
         // What rows choose, hide and offer.
         assert_eq!(
             row("feature:bracket/e1").choose,
@@ -2751,6 +2791,8 @@ mod tests {
         let a1 = row("feature:p/a1");
         assert!(a1.hideable && a1.hidden && a1.weak);
         assert!(a1.badges.iter().any(|b| b.icon == "eye-slash"));
+        // Hidden, its icon is a grey outline.
+        assert!(a1.weak && a1.tint == Tint::Weak);
         let bad = row("feature:p/bad");
         assert!(bad.failed && bad.tint == Tint::Danger && !bad.hideable);
         assert_eq!(row("feature:p/h").reference.as_deref(), Some("p/h"));
@@ -3070,7 +3112,7 @@ mod tests {
         assert_eq!(row("solid:p/sw").text, "sw (sheet, closed)");
         // A new sew founds its body: listed where it is, as `sew` alone.
         assert_eq!(row("feature:p/sw").text, "sw (sew)");
-        assert_eq!(row("solid:p/t").icon, "cube-focus");
+        assert_eq!(row("solid:p/t").icon, "solid");
         // An intersecting thicken takes the intersect badge, as an extrude.
         assert!(
             row("feature:p/t2")
@@ -3257,10 +3299,10 @@ mod tests {
             cases.push(mate_icon(form));
         }
         cases.extend([
-            "cube",
+            "part",
             "assembly",
-            "cube-focus",
-            "paperclip",
+            "solid",
+            "mates",
             "minus-circle",
             "stethoscope",
             "spinner-gap",
@@ -3666,7 +3708,7 @@ mod tests {
     #[should_panic(expected = "the tree's kept rows are stale")]
     fn kept_rows_that_differ_from_fresh_ones_fail_in_debug_builds() {
         let mut c = Cached::default();
-        let row = |t: &str| Row::new("part:p".into(), 0, "cube", t.into());
+        let row = |t: &str| Row::new("part:p".into(), 0, "part", t.into());
         c.rows(Inputs::default(), || vec![row("p")]);
         // An input changed without its counter.
         c.rows(Inputs::default(), || vec![row("p (1 failed)")]);

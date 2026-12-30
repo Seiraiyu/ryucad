@@ -1011,7 +1011,7 @@ enum Command {
         /// The image size, WIDTHxHEIGHT.
         #[arg(long, value_name = "WxH", value_parser = size, default_value = "800x600")]
         size: (u32, u32),
-        /// Point out an entity.
+        /// Point out an entity, or a whole instance.
         #[arg(long = "highlight", value_name = "REF")]
         highlight: Vec<String>,
         /// Label highlighted entities and sketches' dimensions.

@@ -199,6 +199,48 @@ pub(crate) fn shortfall_json(w: &RouteWorld, g: &ryu_route::walk::Gap<RouteKey>)
     })
 }
 
+/// `route_blocked` beside one obstacle (ryueda 27.D, #1999): what its
+/// clearance asks, by which rule, and what the route had, as a gap's
+/// `shortfall` says it.
+fn beside_one(w: &RouteWorld, by: &RouteKey, b: &ryu_route::walk::Beside) -> Error {
+    let mm = crate::textconv::mm;
+    let layer = CopperLayer::at(b.layer, w.check.shapes.n()).short();
+    let it = w.side(by);
+    let what = match by {
+        RouteKey::Copper(Key::PadDrill { .. } | Key::ViaDrill(_) | Key::Hole(_)) => "hole",
+        RouteKey::Copper(_) => "copper",
+        RouteKey::Edge => "edge",
+        RouteKey::Keepout(_) => "keepout",
+        RouteKey::Courtyard(_) => "courtyard",
+    };
+    let clearance = super::drc::clearance_json(&w.need_by(b.net, by, b.layer, b.need_nm));
+    let from = match clearance["id"].as_str() {
+        Some(id) => format!("{} {id}", clearance["source"].as_str().unwrap_or("")),
+        None => clearance["source"].as_str().unwrap_or("").to_owned(),
+    };
+    Error::new(
+        Code::RouteBlocked,
+        format!(
+            "nothing legal goes round {it}: needs {} from its {what} on {layer} ({from}), has {}",
+            mm(b.need_nm),
+            mm(b.had_nm)
+        ),
+    )
+    .with(
+        "shortfall",
+        json!({
+            "between": ["the route", it],
+            "had_nm": b.had_nm,
+            "needed_nm": b.need_nm,
+            "width_nm": b.width_nm,
+            "short_nm": b.short_nm(),
+            "layer": layer,
+            "what": what,
+            "clearance": clearance,
+        }),
+    )
+}
+
 /// The closer of two shortfalls (ryueda 23.D): the smaller short, then
 /// the smaller room had.
 pub(crate) fn narrower(best: Option<Value>, e: &Error) -> Option<Value> {
@@ -219,7 +261,11 @@ pub(crate) fn narrower(best: Option<Value>, e: &Error) -> Option<Value> {
 
 pub(crate) fn refusal(w: &RouteWorld, r: Refusal<RouteKey>) -> Error {
     match r {
-        Refusal::Blocked { by, narrowest } => {
+        Refusal::Blocked {
+            by,
+            narrowest,
+            beside,
+        } => {
             let r = w.reference(&by);
             let (board, item) = r.split_once(':').unwrap_or(("<board>", r.as_str()));
             // A via on another net's controlled reference (ryueda 23.D).
@@ -236,6 +282,23 @@ pub(crate) fn refusal(w: &RouteWorld, r: Refusal<RouteKey>) -> Error {
                 );
             }
             let near = format!("`ryueda board near {board} {item} --within 1mm` shows what crowds it");
+            if let (None, Some(b)) = (&narrowest, &beside) {
+                return beside_one(w, &by, b).with("by", r.as_str()).with(
+                    "fix",
+                    format!(
+                        "give a waypoint farther from it, or move the route's end or {} {} farther off{}; {near}",
+                        w.side(&by),
+                        crate::textconv::mm(b.short_nm()),
+                        match b.width_nm - 2 * b.short_nm() {
+                            n if n > 0 => format!(
+                                ", or route narrower (--width {} or less)",
+                                crate::textconv::mm(n)
+                            ),
+                            _ => String::new(),
+                        }
+                    ),
+                );
+            }
             let Some(g) = narrowest else {
                 return Error::new(Code::RouteBlocked, format!("nothing legal goes round {r}"))
                     .with("by", r.as_str())
@@ -334,6 +397,13 @@ pub(crate) fn refusal(w: &RouteWorld, r: Refusal<RouteKey>) -> Error {
             "fix",
             "give a waypoint (--through) that turns the pair off the line of its pads; give pair vias as X,Y",
         ),
+        Refusal::NoExit { at } => Error::new(
+            Code::RouteBlocked,
+            "the pair's way leaves no room to run straight out of its pads first",
+        )
+        .with("by", "")
+        .with("at", [at.x, at.y])
+        .with("fix", "move the nearest waypoint farther from the pads"),
         Refusal::NoTurn { at } => Error::new(
             Code::RouteBlocked,
             "the pair's inside half has no room to turn here",
@@ -2320,9 +2390,13 @@ pub(crate) const NOT_LEGALITY: [Code; 10] = [
     // error a write is refused for.
 ];
 
+/// What a pair's own rules find, never legality: a straight way out of
+/// its pads that adds one isn't taken.
+const PAIR_ERRORS: [Code; 3] = [Code::DrcPairGap, Code::DrcPairUncoupled, Code::DrcPairSkew];
+
 /// Connectivity errors a write causes by joining copper: refused when
 /// new, whatever they name (ryueda 8.D).
-const JOINS: [Code; 2] = [Code::NetShort, Code::NetClaimMismatch];
+pub(crate) const JOINS: [Code; 2] = [Code::NetShort, Code::NetClaimMismatch];
 
 /// The errors a write adds: errors not there before, naming what it
 /// wrote; or copper joined to another net's, whose finding names the
@@ -2445,7 +2519,21 @@ pub(crate) fn certify(
     ours: &BTreeSet<String>,
     before: &Before,
 ) -> Result<()> {
-    certified(session, id, what, w, ours, before, false)
+    certified(session, id, what, w, ours, before, false, &[])
+}
+
+/// [`certify`], refusing too a pair's own errors ([`PAIR_ERRORS`]) that
+/// the write adds: a pair laid straight out of its pads, which has a way
+/// without (ryueda 27.D, #2001).
+pub(crate) fn certify_refusing_pair_errors(
+    session: &mut Session,
+    id: &Id,
+    what: &str,
+    w: Writes,
+    ours: &BTreeSet<String>,
+    before: &Before,
+) -> Result<()> {
+    certified(session, id, what, w, ours, before, false, &PAIR_ERRORS)
 }
 
 /// [`certify`], refusing first the reference voids the write's own vias
@@ -2460,9 +2548,10 @@ pub(crate) fn certify_refusing_voids(
     before: &Before,
 ) -> Result<()> {
     let voids = ours.iter().any(|r| r.contains(":via/"));
-    certified(session, id, what, w, ours, before, voids)
+    certified(session, id, what, w, ours, before, voids, &[])
 }
 
+#[expect(clippy::too_many_arguments)]
 fn certified(
     session: &mut Session,
     id: &Id,
@@ -2471,6 +2560,7 @@ fn certified(
     ours: &BTreeSet<String>,
     before: &Before,
     voids: bool,
+    also: &[Code],
 ) -> Result<()> {
     // The certificate: the would-be write judged by DRC itself.
     // Within a request staged dry (every write is, ryueda 15.A), the
@@ -2484,16 +2574,62 @@ fn certified(
         None
     };
     let certify = crate::profile::stage("route.certify");
-    let judged = commit(session, what, w).and_then(|()| session.board_check(id));
+    let judged = commit(session, what, w);
+    // The errors of `also` among `found` that weren't there before, in
+    // `also`'s order: named before any other fault, so an attempt says the
+    // same whether or not the whole check was run on it.
+    let old = before.as_deref().unwrap_or(&[]);
+    let also_in = |found: &[super::drc::Finding]| -> Vec<super::drc::Finding> {
+        let mut v: Vec<_> = (found.iter())
+            .filter(|f| f.is_error() && also.contains(&f.code))
+            .filter(|f| !old.iter().any(|o| o.id == f.id))
+            .cloned()
+            .collect();
+        v.sort_by_key(|f| (also.iter().position(|c| *c == f.code), f.refs.clone()));
+        v
+    };
+    // The pair rule alone first: where it refuses, the whole check would,
+    // and this one is a small part of its time (ryueda 27.D).
+    let early = match (&judged, also.is_empty()) {
+        (Ok(()), false) => session
+            .board_pair_findings(id)
+            .ok()
+            .flatten()
+            .map(|f| also_in(&f))
+            .filter(|v| !v.is_empty()),
+        _ => None,
+    };
+    if early.is_some() {
+        drop(crate::profile::stage("route.refused_early"));
+    }
+    let judged = match (&early, judged) {
+        // A debug build holds it to the whole check.
+        (Some(_), Ok(())) if !cfg!(debug_assertions) => Ok(None),
+        (_, j) => {
+            let _whole = crate::profile::stage("route.whole_check");
+            j.and_then(|()| session.board_check(id)).map(Some)
+        }
+    };
     drop(certify);
-    let (voided, violations): (Option<Error>, Vec<super::drc::Finding>) = match &judged {
-        Ok(after) => (
+    let (voided, violations): (Option<Error>, Vec<super::drc::Finding>) = match (&judged, &early) {
+        (Ok(None), Some(v)) => (None, v.clone()),
+        (Ok(Some(after)), _) => (
             voids
                 .then(|| void_refusal(&voids_of(&after.findings, ours, before), ours))
                 .flatten(),
-            added_errors(before.as_deref().unwrap_or(&[]), &after.findings, ours),
+            {
+                let mut errors = also_in(&after.findings);
+                debug_assert!(
+                    (early.iter()).all(
+                        |v| v.first().map(|f| &f.message) == errors.first().map(|f| &f.message)
+                    ),
+                    "the pair rule alone says {early:?}, the whole check {errors:?}"
+                );
+                errors.extend(added_errors(old, &after.findings, ours));
+                errors
+            },
         ),
-        Err(_) => (None, Vec::new()),
+        _ => (None, Vec::new()),
     };
     // Refused: the session as it was. Certified: the dry run is the write
     // (below), its checked state kept rather than built again.
@@ -2970,6 +3106,7 @@ mod shortfall_tests {
             &w,
             Refusal::Blocked {
                 by: a.clone(),
+                beside: None,
                 narrowest: Some(Gap {
                     a: a.clone(),
                     b: b.clone(),
@@ -2991,13 +3128,7 @@ mod shortfall_tests {
         assert!(fix.contains("--width 0.14 mm"), "{fix}");
         assert!(!fix.starts_with("give a waypoint"), "{fix}");
         // Without a gap, the fix is as before.
-        let e = refusal(
-            &w,
-            Refusal::Blocked {
-                by: a,
-                narrowest: None,
-            },
-        );
+        let e = refusal(&w, Refusal::blocked(a));
         assert!(
             e.details["fix"]
                 .as_str()

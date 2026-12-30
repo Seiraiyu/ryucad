@@ -244,6 +244,48 @@ impl Body {
         )
     }
 
+    /// The segment this body is, drawn with a round pen: its two ends
+    /// (one point twice for a disc) and the pen's width; `None` for any
+    /// other body, and for one that isn't exact (ryueda 27.D, #1999).
+    /// A disc drawn as a region has its width rounded up.
+    pub fn pen_stroke(&self) -> Option<(Point, Point, Nm)> {
+        let [solid] = &self.solids[..] else {
+            return None;
+        };
+        if self.bound != 0 || self.negatives != 0 {
+            return None;
+        }
+        match solid {
+            Solid::Thick {
+                core: Core::Seg(s),
+                w,
+            } => {
+                let [core::Pt::At(a), core::Pt::At(b)] = s.ends() else {
+                    return None;
+                };
+                Some((a, b, *w))
+            }
+            // A closed outline of one circle's arcs alone is its disc.
+            Solid::Region(s) => {
+                let mut round = s.cores.iter().map(|c| match c {
+                    Core::Arc(a) => Some((a.arc.centre, a.r2)),
+                    Core::Seg(_) => None,
+                });
+                let (c, r2) = round.next()??;
+                if !round.all(|x| x == Some((c, r2))) {
+                    return None;
+                }
+                // The least w with (w / 2)² ≥ r².
+                let mut w = ryu_math::sqrt(4.0 * r2 as f64) as i64;
+                while i128::from(w) * i128::from(w) < 4 * r2 {
+                    w += 1;
+                }
+                Some((c, c, w))
+            }
+            Solid::Thick { .. } => None,
+        }
+    }
+
     /// The box holding every solid, or `None` for an empty body.
     pub fn bounds(&self) -> Option<Rect> {
         self.boxes.iter().copied().reduce(Rect::union)

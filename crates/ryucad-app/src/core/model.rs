@@ -2016,6 +2016,18 @@ impl Model {
         }
     }
 
+    /// The icon of what [`Model::open_name`] names: a part's or an
+    /// assembly's; none for several parts.
+    pub fn open_icon(&self) -> Option<&'static str> {
+        let shown = self.shown();
+        let [one] = shown.as_slice() else { return None };
+        let assembly = match self.parts.get(*one) {
+            Some(p) => p.assembly,
+            None => self.listed.get(*one).is_some_and(|l| l.assembly),
+        };
+        Some(if assembly { "assembly" } else { "part" })
+    }
+
     /// The drawings of the sketches the window shows: those of the parts
     /// it shows. An assembly holds none, so its view shows none, as a
     /// render of it doesn't (issue #95).
@@ -2418,8 +2430,10 @@ mod tests {
         assert_eq!(m.open_name(), None);
         m.apply_part(&json!({"part": "bolt", "revision": "r", "features": []}));
         assert_eq!(m.open_name(), Some("bolt"), "the only part");
+        assert_eq!(m.open_icon(), Some("part"));
         m.apply_part(&json!({"part": "nut", "revision": "r", "features": []}));
         assert_eq!(m.open_name(), Some("The project's model"));
+        assert_eq!(m.open_icon(), None);
         m.focus = Some("nut".into());
         assert_eq!(m.open_name(), Some("nut"));
         // A focus on a part that is gone shows the project's model.
@@ -2428,6 +2442,7 @@ mod tests {
         m.focus = None;
         m.apply_part(&json!({"part": "rig", "kind": "assembly", "revision": "r", "features": []}));
         assert_eq!(m.open_name(), Some("rig"), "the root assembly");
+        assert_eq!(m.open_icon(), Some("assembly"));
     }
 
     /// #1027: the Properties tile's form is hidden while another part is

@@ -13,7 +13,7 @@
   // on driving ryucad from an agent.
   const card = (name, path, when, thumb) => `<div class="pcard"><div class="thumb">${thumb ? `<img src="model/thumb.png">` : name[0].toUpperCase()}</div>
     <div class="meta"><b>${name}</b><div class="mono weak" style="font-size:11px">${path}</div><div class="weak" style="font-size:12px">opened ${when}</div></div></div>`;
-  mock(`<div class="window" style="grid-template-rows:24px 1fr 22px">${menubar()}
+  mock(`<div class="window" style="grid-template-rows:28px 1fr 22px">${menubar(null, "")}
     <div class="start"><div>
       <h1>ryucad</h1><div class="weak">CAD an agent drives, and you watch, point, judge and nudge.</div>
       <div style="display:flex;gap:8px;margin-top:20px"><span class="btn primary">${icon("folder-open", 14)} Open…</span><span class="btn">${icon("folder-simple-plus", 14)} New project…</span><span class="btn">${icon("package", 14)} Open sample…</span></div>

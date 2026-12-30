@@ -71,6 +71,53 @@ pub fn smooth(pts: &[Point], keep: &[usize], legal: impl Fn(&[Point]) -> bool) -
     pts
 }
 
+/// [`smooth`] for a route of right angles (ryueda 27.D, #2002): corners
+/// stay square, and a jog goes where it isn't needed: three segments
+/// become two, turning at one of their box's other corners, where that is
+/// legal and doesn't double back. In path order, the first legal one
+/// taken, until none is left.
+pub fn square(pts: &[Point], keep: &[usize], legal: impl Fn(&[Point]) -> bool) -> Vec<Point> {
+    let kept: Vec<Point> = keep.iter().map(|&i| pts[i]).collect();
+    // Collinear points that aren't kept go, as `smooth` drops them.
+    let tidy = |pts: Vec<Point>| {
+        let mut out: Vec<Point> = Vec::with_capacity(pts.len());
+        for p in pts {
+            if out.last() == Some(&p) {
+                continue;
+            }
+            while let [.., a, m] = out[..]
+                && !kept.contains(&m)
+                && between(a, m, p)
+            {
+                out.pop();
+            }
+            out.push(p);
+        }
+        out
+    };
+    let back = |a: Point, m: Point, b: Point| orient(a, m, b) == 0 && !between(a, m, b);
+    let mut out = tidy(pts.to_vec());
+    'again: loop {
+        for i in 0..out.len().saturating_sub(3) {
+            let (a, b) = (out[i], out[i + 3]);
+            if kept.contains(&out[i + 1]) || kept.contains(&out[i + 2]) {
+                continue;
+            }
+            for m in [Point::new(b.x, a.y), Point::new(a.x, b.y)] {
+                let doubles = (i > 0 && back(out[i - 1], a, m))
+                    || (i + 4 < out.len() && back(m, b, out[i + 4]));
+                if doubles || !legal(&[a, m, b]) {
+                    continue;
+                }
+                out.splice(i + 1..i + 3, [m]);
+                out = tidy(out);
+                continue 'again;
+            }
+        }
+        return out;
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -92,7 +139,34 @@ mod tests {
         );
         let kept = smooth(&pts, &[2], |_| true);
         assert!(kept.contains(&P::new(10, 0)));
+        // Of right angles, the corner stays (ryueda 27.D).
+        let corner = [P::new(0, 0), P::new(10, 0), P::new(10, 10)];
+        assert_eq!(square(&pts, &[], |_| true), corner);
         let none = smooth(&pts, &[], |_| false);
         assert_eq!(none, [P::new(0, 0), P::new(10, 0), P::new(10, 10)]);
+    }
+    /// ryueda 27.D (#2002): a needless jog goes where the turn that takes
+    /// its place is legal, a kept point's never, and nothing doubles back.
+    #[test]
+    fn a_needless_jog_goes_and_every_corner_stays_square() {
+        let jog = [P::new(0, 0), P::new(4, 0), P::new(4, 3), P::new(10, 3)];
+        let one = [P::new(0, 0), P::new(10, 0), P::new(10, 3)];
+        assert_eq!(square(&jog, &[], |_| true), one);
+        let other = [P::new(0, 0), P::new(0, 3), P::new(10, 3)];
+        let low = |w: &[P]| w[1].x == 0;
+        assert_eq!(square(&jog, &[], low), other);
+        assert_eq!(square(&jog, &[2], |_| true), jog);
+        assert_eq!(square(&jog, &[], |_| false), jog);
+        // Round three sides of a box: its last corner would double back on
+        // the way in, and going straight isn't legal.
+        let round = [
+            P::new(0, 0),
+            P::new(0, 5),
+            P::new(8, 5),
+            P::new(8, 0),
+            P::new(12, 0),
+        ];
+        let blocked = |w: &[P]| w.iter().all(|p| p.y >= 5);
+        assert_eq!(square(&round, &[], blocked), round);
     }
 }

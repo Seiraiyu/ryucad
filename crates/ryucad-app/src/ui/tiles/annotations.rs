@@ -124,8 +124,7 @@ fn one(
             } else {
                 format!("{marks} marks")
             };
-            crate::ui::icon::show(ui, Icon::PENCIL_LINE, 14.0, colour)
-                .on_hover_text("Redline marks");
+            crate::ui::icon::show(ui, Icon::MARKUP, 14.0, colour).on_hover_text("Redline marks");
             ui.label(RichText::new(text).color(colour))
                 .on_hover_text("Choosing it restores its view and draws its marks.");
         }

@@ -425,7 +425,7 @@ impl BoardShapes {
             change_nm: 0,
             source: format!("preset:{}", super::preset::DEFAULT.name),
         };
-        let (hole, ring, layers) = shapes::board_hole("b", &id(hid, "hole"), &h, &mask, n);
+        let (hole, ring, layers) = shapes::board_hole("b", &id(hid, "hole"), &h, Some(&mask), n);
         self.holes.push(hole);
         self.pads.extend(ring);
         for (l, owner, s) in layers {

@@ -172,6 +172,29 @@ mod tests {
         );
     }
 
+    /// Where an outline begins (a circle's due east, a square's corner)
+    /// may be its nearest point: `None` before ryueda 27.D.
+    #[test]
+    fn the_point_an_outline_begins_at_may_be_the_nearest() {
+        let c = disc(p(0, 0), 1_000);
+        for (x, y) in [(1_500, 0), (0, 1_500), (-1_500, 0), (0, -1_500)] {
+            let d = distance(&Body::point(p(x, y)), &c).unwrap();
+            assert_eq!((d.nm, d.exact), (500, true), "{x},{y}");
+        }
+        // Two discs, one's start facing the other's: turned about.
+        for x in [-2_500, 2_500] {
+            let d = distance(&c, &disc(p(x, 0), 1_000)).unwrap();
+            assert_eq!((d.nm, d.exact), (500, true), "{x}");
+        }
+        let a = square(0, 0, 100, 100);
+        for (x, y) in [(-30, -40), (130, -40), (130, 140), (-30, 140)] {
+            let d = distance(&a, &Body::point(p(x, y))).unwrap();
+            assert_eq!((d.nm, d.exact), (50, true), "{x},{y}");
+            let e = distance(&a, &square(x, y, x + 1, y + 1)).unwrap();
+            assert!(e.nm <= 50, "{x},{y}");
+        }
+    }
+
     #[test]
     fn irrational_distances_round_to_the_nanometre() {
         // From (0, 0) to (1, 1): √2 = 1.414, rounds to 1, not exact.

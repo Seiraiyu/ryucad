@@ -56,11 +56,11 @@ board.lint.rules a797ea88ed37fa3cdbd2d0d31a21e611
 board.lint.scoped ed186c99d8c7187bc1f1099863bed20d
 board.near 5ef20f472b07463a18d0200c0f9149fa
 board.overlaps 1b75db80ce3e592b14c5b4f7025b8ce2
-board.place.prefer 51115464b64dd72a7a94a519492f60e3
-board.route.candidates 7750841cf3e276766daa5237df78092c
-board.route.search 3c77b3d2ffad80d77ca0afe0970d4988
-board.swap 8feca8c370913543447e4168259dbcb1
-board.unroute de31570d58b09bdad6b9098eb648be4d
+board.place.prefer 6c9ccee2e4329b01713eff4b4d2b5938
+board.route.candidates ccdbb0ec31b03917326e00c6faf67192
+board.route.search c7db783ee27f46220df1ac191f277595
+board.swap 96f961352c102c627f692bed7f42dd8f
+board.unroute 92343e28cc9060ae4e13a96b0927c5df
 library.buck.footprint.scene.hsop8_ep 96756ef7623c3357fb3a89cc4904c249
 library.buck.footprint.scene.r_0603 94341e2929524abda365a0188cf9587c
 library.buck.symbol.render.tps54331.svg 83a529c269e3085a843ec339147e92c4

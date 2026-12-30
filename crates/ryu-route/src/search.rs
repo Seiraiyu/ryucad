@@ -280,10 +280,10 @@ impl<K: Clone, O: Obstacles<K>, C: Clearances<K>> Grid<'_, K, O, C> {
             // the walk grows it (`walk::walk`): a leg ending inside one is
             // refused there, though its exact clearance holds.
             let in_hull = what == Placing::Track
-                && i.body.bounds().is_some_and(|b| {
-                    let ring = crate::hull::hull(b, need + d / 2 + d % 2 + 1);
-                    (0..ring.len()).all(|k| orient(ring[k], ring[(k + 1) % ring.len()], p) >= 0)
-                });
+                && (crate::walk::Turns::of(s.corners).round(&i.body, need + d / 2 + d % 2 + 1))
+                    .is_some_and(|ring| {
+                        (0..ring.len()).all(|k| orient(ring[k], ring[(k + 1) % ring.len()], p) >= 0)
+                    });
             if !in_hull && measure::closer(&disc, &i.body, need) == Verdict::No {
                 continue;
             }

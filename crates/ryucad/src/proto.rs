@@ -3320,7 +3320,7 @@ pub enum Request {
         width: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         height: Option<u32>,
-        /// Entities to point out, drawn as notes.
+        /// Entities or whole occurrences to point out, drawn as notes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         highlight: Vec<String>,
         /// Draw edges and silhouettes (default true).

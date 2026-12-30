@@ -6,6 +6,7 @@ use crate::ui::board_tile;
 use crate::ui::canvas::{self, Kept};
 use eframe::egui;
 use egui_tiles::TileId;
+use ryu_app::icon::{Icon, glyphs::Glyph};
 use ryu_app::layout::{Dir, Home, Node, Spec, tabs};
 use ryu_app::shell::Pane;
 use std::time::Instant;
@@ -40,6 +41,17 @@ fn home(id: &str) -> Home {
         "properties" | "conflicts" | "comments" | "rules" | "stackup" => Home::Right,
         _ => Home::Bottom,
     }
+}
+
+/// The icon on a centre tile's tab; the others have none.
+fn tab_icon(id: &str) -> Option<Icon> {
+    Some(match id {
+        "canvas" => Icon::Glyph(Glyph::SchematicSheet),
+        "board" => Icon::Glyph(Glyph::Board),
+        "board3d" => Icon::Glyph(Glyph::Board3d),
+        "documents" => Icon::Glyph(Glyph::Document),
+        _ => return None,
+    })
 }
 
 fn default() -> Node {
@@ -95,6 +107,7 @@ pub struct Behavior<'a> {
     pub copy: &'a mut Option<String>,
     /// The window's wgpu state, which the Board tile draws with.
     pub gpu: Option<&'a eframe::egui_wgpu::RenderState>,
+    pub look: (ryu_app::style::Look, ryu_app::style::Contrast),
 }
 
 impl egui_tiles::Behavior<Pane> for Behavior<'_> {
@@ -147,6 +160,32 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
             _ => return,
         };
         crate::ui::filter::strip(ui, self.w, canvas);
+    }
+
+    fn tab_bar_color(&self, visuals: &egui::Visuals) -> egui::Color32 {
+        ryu_app::tabs::bar(visuals)
+    }
+
+    fn tab_bar_height(&self, _: &egui::Style) -> f32 {
+        ryu_app::tabs::HEIGHT
+    }
+
+    fn tab_ui(
+        &mut self,
+        tiles: &mut egui_tiles::Tiles<Pane>,
+        ui: &mut egui::Ui,
+        id: egui::Id,
+        tile: TileId,
+        state: &egui_tiles::TabState,
+    ) -> egui::Response {
+        let p = self.look.0.colours(ui.visuals().dark_mode, self.look.1);
+        let icon = match tiles.get(tile) {
+            Some(egui_tiles::Tile::Pane(p)) => tab_icon(p),
+            _ => None,
+        };
+        let extra = ryu_app::tabs::Extra { icon, spoken: None };
+        let (r, _) = ryu_app::tabs::tab(self, &p, tiles, ui, id, tile, state, extra);
+        self.on_tab_button(tiles, tile, r)
     }
 
     fn tab_title_for_pane(&mut self, pane: &Pane) -> egui::WidgetText {
@@ -274,7 +313,8 @@ fn tree_node(ui: &mut egui::Ui, w: &mut Window, n: &crate::core::nav::Node) {
                         .rsplit_once("region:")
                         .map_or(r.as_str(), |(_, x)| x)
                         .to_owned();
-                    if ui.small_button(format!("  {label}")).clicked() {
+                    let row = egui::Button::selectable(false, format!("  {label}")).small();
+                    if ui.add(row).clicked() {
                         w.go_to(&r);
                     }
                 }
@@ -459,18 +499,24 @@ fn properties(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
     // The reference wraps, and its button sits under it, so neither is
     // cut off in a narrow tile.
     // A name people read heads it, its reference under it (#1218).
-    match &p.title {
-        Some(t) => {
-            ui.add(egui::Label::new(egui::RichText::new(t).strong()).wrap());
-            ui.add(
-                egui::Label::new(egui::RichText::new(&p.reference).monospace().small().weak())
-                    .wrap(),
-            );
+    // What it is, before it.
+    ui.horizontal_top(|ui| {
+        if let Some(icon) = p.icon() {
+            ryu_app::icon::show(ui, icon, 18.0, ui.visuals().text_color());
         }
-        None => {
-            ui.add(egui::Label::new(egui::RichText::new(&p.reference).monospace()).wrap());
-        }
-    }
+        ui.vertical(|ui| match &p.title {
+            Some(t) => {
+                ui.add(egui::Label::new(egui::RichText::new(t).strong()).wrap());
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&p.reference).monospace().small().weak())
+                        .wrap(),
+                );
+            }
+            None => {
+                ui.add(egui::Label::new(egui::RichText::new(&p.reference).monospace()).wrap());
+            }
+        });
+    });
     if ui.button("Copy reference").clicked() {
         *copy = Some(p.reference.clone());
     }
