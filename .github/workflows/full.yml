@@ -206,7 +206,7 @@ jobs:
         run: cargo test -p ryukei --release --test work -- --nocapture
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test silhouettes
-      # Cuts along a cone's axis, minutes in debug (#2293).
+      # Cuts through a tolerant cone's tip, minutes in debug (#2314).
       - if: matrix.part != 2
         run: cargo test -p ryukei --release --test sections
       - if: matrix.part != 2
