@@ -31,6 +31,7 @@ on:
         options:
           - ryucad-bars
           - arc-runner-x86
+          - ubuntu-latest
           - windows-latest
           - macos-latest
 
@@ -60,12 +61,14 @@ jobs:
             export PATH="$HOME/.cargo/bin:$PATH"
           fi
           rustup toolchain install
+      - if: inputs.runner == 'ubuntu-latest'
+        run: sh scripts/apt-install.sh mesa-vulkan-drivers
       - name: Build
         run: |
           # `lib` names the crate's unit tests (ryu-session's race, #1389).
           if [ "$TEST" = lib ]; then target=--lib; else target="--test $TEST"; fi
           echo "TARGET=$target" >> "$GITHUB_ENV"
-          cargo test -p "$CRATE" --release $target --no-run
+          cargo test -p "$CRATE" $target --no-run
       - name: Bars
         run: |
           lscpu | grep 'Model name' || sysctl -n machdep.cpu.brand_string 2>/dev/null || wmic cpu get name 2>/dev/null || true
@@ -74,7 +77,7 @@ jobs:
           failed=""
           for k in $(seq 1 "$RUNS"); do
             echo "== run $k: $(uptime 2>/dev/null || date)"
-            if ! env "$BARS=1" cargo test -p "$CRATE" --release $TARGET -- --nocapture --test-threads=1 $ARGS; then
+            if ! env "$BARS=1" cargo test -p "$CRATE" $TARGET -- --nocapture --test-threads=1 $ARGS; then
               echo "== run $k FAILED"
               failed="$failed $k"
             fi
