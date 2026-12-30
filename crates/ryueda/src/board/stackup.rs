@@ -879,13 +879,94 @@ mod tests {
         assert_eq!(references(&s, 1), [Some(0), Some(2)]);
     }
 
+    /// A line's impedance by a field solution, the closed forms' reference
+    /// (#2393): Laplace's equation over the cross-section by finite
+    /// differences on a square grid of `n` cells a mil (successive
+    /// over-relaxation), the energy in the field giving the capacitance.
+    /// The strip, `w` by 0.6 mil, lies `h` over a ground at the bottom in
+    /// εr 3.97, which reaches the lid `up` over the strip (a plane), or
+    /// stops at the strip's foot with air above it. All in mils.
+    fn field(w: f64, h: f64, up: f64, air: bool, n: f64) -> f64 {
+        let at = |x: f64| (x * n).round() as usize;
+        let (y0, y1, rows) = (at(h), at(h + 0.6), at(h + 0.6 + up));
+        let (x0, x1) = (3 * rows, 3 * rows + at(w));
+        let cols = x0 + x1;
+        // The permittivity of the cells above row `y`.
+        let er = |y: usize, e: f64| if air && y >= y0 { 1.0 } else { e };
+        let solve = |e: f64| {
+            let k = |y: usize, x: usize| y * (cols + 1) + x;
+            let strip = |y: usize, x: usize| (y0..=y1).contains(&y) && (x0..=x1).contains(&x);
+            let mut v = vec![0.0f64; (rows + 1) * (cols + 1)];
+            for y in y0..=y1 {
+                for x in x0..=x1 {
+                    v[k(y, x)] = 1.0;
+                }
+            }
+            let over = 2.0 / (1.0 + ryu_math::sin(core::f64::consts::PI / rows as f64));
+            loop {
+                let mut most = 0.0f64;
+                for y in 1..rows {
+                    let (a, b) = (er(y, e), er(y - 1, e));
+                    let side = (a + b) / 2.0;
+                    for x in 1..cols {
+                        if strip(y, x) {
+                            continue;
+                        }
+                        let i = k(y, x);
+                        let sum = side * (v[i - 1] + v[i + 1])
+                            + a * v[i + cols + 1]
+                            + b * v[i - cols - 1];
+                        let d = over * (sum / (2.0 * (a + b)) - v[i]);
+                        v[i] += d;
+                        most = most.max(d.abs());
+                    }
+                }
+                if most < 1e-7 {
+                    break;
+                }
+            }
+            let mut c = 0.0;
+            for y in 0..rows {
+                for x in 0..cols {
+                    let (dy, dx) = (v[k(y + 1, x)] - v[k(y, x)], v[k(y, x + 1)] - v[k(y, x)]);
+                    let below = if y == 0 { 0.0 } else { er(y - 1, e) };
+                    c += er(y, e) * dy * dy + (er(y, e) + below) / 2.0 * dx * dx;
+                }
+            }
+            c
+        };
+        const ETA0: f64 = 376.730_313_668;
+        ETA0 / ryu_math::sqrt(solve(3.97) * solve(1.0))
+    }
+
+    /// The field solver on its own: a strip midway between planes, against
+    /// Cohn's exact answer with Wheeler's thickness (`stripline`), and the
+    /// figures the test below holds the lines to, which it gave on finer
+    /// grids (20 cells a mil for the striplines, 10 for the microstrip, in
+    /// a box of 10 heights).
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "slow in debug builds")]
+    fn the_field_solution_gives_the_figures_the_lines_are_held_to() {
+        let close = |got: f64, want: f64, by: f64| {
+            assert!((got / want - 1.0).abs() < by, "{got} against {want}");
+        };
+        let cohn = ryu_board::impedance::stripline(4.0, 8.6, 0.6, 3.97).z0;
+        close(field(4.0, 4.0, 4.0, false, 10.0), cohn, 0.01);
+        close(field(4.0, 3.0, 5.0, false, 10.0), 43.5, 0.01);
+        close(field(4.0, 3.0, 8.6, false, 10.0), FIELD_DUAL, 0.01);
+        close(field(200.0 / 25.4, 8.6, 51.6, true, 5.0), FIELD_OUTER, 0.01);
+    }
+
+    /// Ohms from [`field`]: 4 mil between planes 3 and 8.6 mil away.
+    const FIELD_DUAL: f64 = 47.2;
+    /// 0.2 mm over a plane 8.6 mil away, no mask.
+    const FIELD_OUTER: f64 = 74.0;
+
     /// The heights a line has past a signal layer, and its impedance
-    /// against a field solution: Laplace's equation over the cross-section
-    /// by finite differences (the stripline at 20 cells a mil, 0.2 % from
-    /// 10; the microstrip at 5 and 10 in boxes of 6 and 10 heights, all
-    /// within 1.4 %). The closed forms state about 3 %; against the neighbouring layer they were 8 % off the
-    /// true line, and 25 % on an outer layer. Under jlc-4l's mask the same
-    /// outer line is 72.3 Ω, where v0.4.1 answers 54.4.
+    /// against the field solution's. The closed forms state about 3 %;
+    /// against the neighbouring layer they were 8 % off the true line, and
+    /// 25 % on an outer layer. Under jlc-4l's mask the same outer line is
+    /// 72.3 Ω, where v0.4.1 answers 54.4.
     #[test]
     fn a_line_past_a_signal_layer_agrees_with_a_field_solution() {
         use ryu_board::impedance::Geometry;
@@ -901,7 +982,7 @@ mod tests {
         assert!((er - 3.97).abs() < 1e-12, "{er}");
         let z = g.single(4.0 * MIL).1;
         assert!(near(z, 48.54), "{z}");
-        assert!((z / 47.15 - 1.0).abs() < 0.03, "{z} against 47.15");
+        assert!((z / FIELD_DUAL - 1.0).abs() < 0.03, "{z}");
         // The other layer of the pair is its mirror.
         let Ok(m) = line(&s, 2, None) else { panic!() };
         assert!((m.single(4.0 * MIL).1 - z).abs() < 1e-9);
@@ -913,7 +994,7 @@ mod tests {
         assert_eq!(h, 8.6 * MIL);
         let z = g.single(200_000.0).1;
         assert!(near(z, 74.63), "{z}");
-        assert!((z / 74.0 - 1.0).abs() < 0.03, "{z}");
+        assert!((z / FIELD_OUTER - 1.0).abs() < 0.03, "{z}");
         let mask = crate::board::preset::JLC_4L.solder_mask;
         let z = line(&s, 0, mask).unwrap().single(200_000.0).1;
         assert!((z - 72.3).abs() < 0.05, "{z}");

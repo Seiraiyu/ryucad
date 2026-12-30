@@ -113,8 +113,8 @@ board.pour.show 82c146c9905575f2377409f1125e4b19
 board.route.arcs bfedae31c16a5e1dcac9c1bcc0ee81ef
 board.route.copper-top.gbr 6b3b637fbab53a40d7c5bc294fce3dd9
 board.route.drag be2902b83f59d407c3a7cad9692f570c
-board.route.impedance ad9a124e586be344f87733fc32662b38
-board.route.impedance.calc 328835f1212080067b783659114e4a44
+board.route.impedance d7b713d80f54401a0bf1ad19d1202367
+board.route.impedance.calc 020b5280b0577163f7cc59ba357a1a15
 board.route.length 811b6dcde6674e94802e800185e361ee
 board.route.pair 2db57ffc950af437c3d33e4c22f90c96
 board.route.pair.copper-top.gbr da5ef5a35003e1231130e7aa1b6450e9
