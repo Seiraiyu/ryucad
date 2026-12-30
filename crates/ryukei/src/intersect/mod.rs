@@ -56,8 +56,8 @@ pub(crate) use contour::fit_contour;
 pub(crate) use cs::curve_surface_in;
 pub use cs::{CurveHit, Side, curve_surface};
 pub(crate) use face::coarse_box;
-pub(crate) use face::{Placer, face_face_by, face_face_in};
 pub use face::{Contact, FaceMeet, Rim, Stretch, face_box, face_face};
+pub(crate) use face::{Placer, face_face_by, face_face_in};
 pub(crate) use face::{
     face_face_over, face_face_within, face_rect, max_tolerance, region_outside,
     region_outside_boxes, shifted, shifts,
