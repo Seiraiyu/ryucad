@@ -117,6 +117,8 @@ pub struct OnBoard<'a> {
     pub classes: BTreeSet<String>,
     pub nets: BTreeMap<String, NetRef>,
     pub parts: Vec<Part>,
+    /// The project's least hole, and its vias' least ring.
+    pub least: (i64, i64),
 }
 
 /// A room's name for a part's courtyard, and for a rule area's outline.
@@ -271,6 +273,16 @@ impl Names for OnBoard<'_> {
             .iter()
             .any(|p| p.reference == part && p.courtyard.is_some())
             .then(|| format!("{COURTYARD}{part}"))
+    }
+
+    /// Half of it, or the project's least hole where its ring fits.
+    fn drill_of(&self, d: i64) -> i64 {
+        let (hole, ring) = self.least;
+        if d / 2 < hole && d - hole >= 2 * ring.max(1) {
+            hole
+        } else {
+            d / 2
+        }
     }
 
     fn part_of(&self, room: &str) -> Option<String> {

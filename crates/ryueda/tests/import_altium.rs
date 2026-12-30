@@ -1118,3 +1118,51 @@ fn the_import_reads_what_board_drc_judges() {
     assert!(found.contains("route_layer"), "{drc}");
     assert!(found.contains("altium-offthetop"), "{drc}");
 }
+
+/// One rule at a time (the review of #2386): none stops the import, and a
+/// least the preset doesn't hold the board to is said with the value it
+/// does (`preset_floor`).
+#[test]
+fn a_rule_under_or_over_the_preset_stops_no_import() {
+    use serde_json::json;
+    for (rule, said) in [
+        (
+            "|RULEKIND=Clearance|NAME=One|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|GAP=8mil|OBJECTCLEARANCES=ClearanceObj_Track-ClearanceObj_Hole:20000",
+            None,
+        ),
+        (
+            "|RULEKIND=RoutingVias|NAME=One|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=InNet('GND')|HOLEWIDTH=4mil|WIDTH=6mil",
+            None,
+        ),
+        (
+            "|RULEKIND=HoleSize|NAME=One|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|MINLIMIT=30mil|MAXLIMIT=300mil|ABSOLUTEVALUES=TRUE",
+            Some((762_000, 150_000)),
+        ),
+        (
+            "|RULEKIND=MinimumAnnularRing|NAME=One|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|MINIMUMRING=30mil",
+            Some((762_000, 50_000)),
+        ),
+        (
+            "|RULEKIND=HoleToHoleClearance|NAME=One|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|GAP=60mil",
+            Some((1_524_000, 200_000)),
+        ),
+    ] {
+        let (_dir, root) = project();
+        let src = tempfile::tempdir().unwrap();
+        let p = altium_project::ruled(src.path(), &FIXTURE, &[rule]);
+        let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+        assert_eq!(v["ok"], true, "{rule}: {v}");
+        let floors: Vec<_> = v["result"]["notes"]["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| &n["details"])
+            .filter(|d| d["name"] == "One" && d["reason"] == "preset_floor")
+            .map(|d| (d["altium_nm"].clone(), d["taken_nm"].clone()))
+            .collect();
+        let want: Vec<_> = said.iter().map(|(a, t)| (json!(a), json!(t))).collect();
+        assert_eq!(floors, want, "{rule}");
+        // Nor is anything taken out for want of a floor.
+        assert!(!v.to_string().contains("not_held"), "{rule}: {v}");
+    }
+}

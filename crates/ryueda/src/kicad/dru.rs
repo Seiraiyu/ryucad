@@ -19,7 +19,7 @@ use crate::error::{Code, Result};
 use crate::import::account::Account;
 use crate::import::model::Note;
 use crate::query::{Kind, Query};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The file's rules as it writes them, in its order.
 #[derive(Clone, Debug, Default, PartialEq)]
@@ -54,13 +54,29 @@ pub struct Applied {
     pub classes: BTreeMap<String, RuleSet>,
     /// By query, the least important first.
     pub scoped: Vec<ByQuery>,
-    /// The least hole size it asks.
-    pub hole_min: Option<i64>,
+    /// The least hole size it asks of the whole board.
+    pub hole_min: Option<Least>,
     /// The least annular ring it asks of the whole board.
-    pub ring_min: Option<i64>,
+    pub ring_min: Option<Least>,
+    /// The least via it asks of the whole board.
+    pub via_min: Option<Least>,
+    /// The least track width it asks of the whole board, and of a class,
+    /// which its tracks' own widths never lower.
+    pub track_min: Option<i64>,
+    pub class_track_min: BTreeMap<String, i64>,
+    /// The constraints for the whole board that only say what KiCad's
+    /// router prefers.
+    pub wished: BTreeSet<String>,
     /// The last rule that set `via_in_pad` (ryueda 23.C), by its name,
     /// for the import's note.
     pub via_in_pad_rule: Option<String>,
+}
+
+/// A least size of the whole board's, and the rule that asks it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Least {
+    pub nm: i64,
+    pub rule: String,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -143,8 +159,10 @@ enum Take {
         left: Vec<String>,
         wished: bool,
     },
-    Hole(i64),
-    Ring(i64),
+    /// The least hole or ring, and which of its parts ryueda has no
+    /// setting for.
+    Hole(i64, Vec<String>),
+    Ring(i64, Vec<String>),
     /// It asks no more than ryueda always does.
     Nothing,
     /// Not one of ryueda's: what of it.
@@ -157,6 +175,8 @@ struct Where<'a> {
     b: Option<Query>,
     /// It names layers, which `a` holds.
     layered: bool,
+    /// Its rule sizes vias, so its hole is a via's drill.
+    via: bool,
     names: &'a dyn Names,
 }
 
@@ -203,14 +223,74 @@ fn take(c: &Constraint, at: &Where, n: &mut Notes) -> Take {
         read.insert(k, got);
     }
     let [min, opt, max] = ["min", "opt", "max"].map(|k| read.get(k).copied());
-    let set = |set: RuleSet, used: &[&str]| Take::Set {
-        set: Box::new(set),
-        left: read
+    let kind = c.kind.as_str();
+    // Only what KiCad aims at: its DRC asks nothing by it, and an earlier
+    // rule's least still holds (kicad-cli 9.0.8). Its router's settings
+    // are ryueda's too; the rest say nothing.
+    let wished = opt.is_some() && min.is_none() && max.is_none();
+    if wished
+        && !matches!(
+            kind,
+            "track_width"
+                | "via_diameter"
+                | "diff_pair_gap"
+                | "thermal_relief_gap"
+                | "thermal_spoke_width"
+        )
+    {
+        return Take::Drop("constraint", "opt".to_owned());
+    }
+    // What no setting of ryueda's holds: a size of nothing, a longest
+    // under it, a least over the longest. KiCad takes each.
+    let bad = |k: &str| {
+        Take::Drop(
+            "value",
+            format!("{k} {}", c.values.get(k).map_or("", String::as_str)),
+        )
+    };
+    for (k, v) in &read {
+        let sized = matches!(kind, "track_width" | "via_diameter" | "diff_pair_gap");
+        let no_less = sized
+            || matches!(
+                kind,
+                "text_height" | "text_thickness" | "thermal_relief_gap" | "thermal_spoke_width"
+            );
+        if *k != "max" && (sized && *v == 0 || no_less && *v < 0)
+            || *k == "max" && *v < 0
+            || kind == "length" && (*v < 0 || *k == "max" && *v == 0)
+        {
+            return bad(k);
+        }
+    }
+    if kind == "length" && matches!((min, max), (Some(a), Some(b)) if a > b) {
+        return bad("min");
+    }
+    let left = |used: &[&str]| -> Vec<String> {
+        let mut left: Vec<String> = read
             .keys()
             .filter(|k| !used.contains(k))
             .map(|k| (*k).to_owned())
-            .collect(),
-        wished: false,
+            .collect();
+        // Less than touching: ryueda asks no less than touching.
+        if used.iter().any(|k| read.get(k).is_some_and(|v| *v < 0)) {
+            left.push("under 0".to_owned());
+        }
+        // What of it ryueda has no check for.
+        left.extend(
+            match kind {
+                "silk_clearance" => Some("silk to copper under the mask"),
+                "text_height" | "text_thickness" => Some("text off the silkscreen"),
+                "skew" => Some("nets that are no pair"),
+                _ => None,
+            }
+            .map(str::to_owned),
+        );
+        left
+    };
+    let set = |set: RuleSet, used: &[&str]| Take::Set {
+        set: Box::new(set),
+        left: left(used),
+        wished,
     };
     let base = RuleSet::default;
     // The least it may be, or what KiCad aims at where it says no least.
@@ -219,6 +299,8 @@ fn take(c: &Constraint, at: &Where, n: &mut Notes) -> Take {
     } else {
         (opt, ["opt"])
     };
+    // A distance is never under touching.
+    let low = low.map(|v| v.max(0));
     let (high, high_by) = if max.is_some() {
         (max, ["max"])
     } else {
@@ -290,32 +372,25 @@ fn take(c: &Constraint, at: &Where, n: &mut Notes) -> Take {
         ("courtyard_clearance" | "annular_width", Some(_), _) if !at.everywhere() => {
             Take::Drop("scope", "the whole board's in ryueda".to_owned())
         }
-        ("annular_width", Some(v), _) if max.is_none() => Take::Ring(v),
-        ("track_width", Some(v), _) => match set(
+        ("annular_width", Some(v), _) => Take::Ring(v, left(&low_by)),
+        ("track_width", v @ Some(_), _) => set(
             RuleSet {
-                track_width_nm: Some(v),
+                track_width_nm: v,
                 ..base()
             },
             &low_by,
-        ) {
-            Take::Set { set, left, .. } => Take::Set {
-                set,
-                left,
-                wished: min.is_none(),
-            },
-            t => t,
-        },
+        ),
         ("via_diameter", Some(d), _) => set(
             RuleSet {
                 via: Some(ViaRule {
-                    drill_nm: d / 2,
+                    drill_nm: at.names.drill_of(d),
                     diameter_nm: d,
                 }),
                 ..base()
             },
             &low_by,
         ),
-        ("hole_size", Some(v), _) => Take::Hole(v),
+        ("hole_size", Some(v), _) => Take::Hole(v, left(&low_by)),
         ("text_height", Some(v), _) => set(
             RuleSet {
                 silk_text: Some(SilkTextRule {
@@ -469,6 +544,68 @@ fn disallow(c: &Constraint, at: &Where) -> Take {
     }
 }
 
+/// Where a constraint applies, once the kinds of item it can only be of
+/// are taken from its scope, or why ryueda's setting doesn't follow it: a
+/// net's length, pairs and vias are the whole net's, silk's clearance its
+/// silk's, and creepage an outside face's (ryueda 16.J).
+fn reach(c: &Constraint, at: &Where) -> Result<(Option<Query>, Option<Query>), String> {
+    let net = match c.kind.as_str() {
+        "via_diameter" | "via_count" => Some([Kind::Via, Kind::Via]),
+        "hole_size" if at.via => Some([Kind::Via, Kind::Via]),
+        "disallow" if c.words == ["via"] && at.under().is_none() => Some([Kind::Via, Kind::Via]),
+        "diff_pair_gap" | "diff_pair_uncoupled" | "skew" => Some([Kind::Track, Kind::Arc]),
+        _ => None,
+    };
+    let (mut a, mut b) = (at.a.clone(), at.b.clone());
+    if let Some(of) = net {
+        let rest = |q: Option<Query>| match q {
+            Some(Query::Kind(k)) if of.contains(&k) => None,
+            Some(Query::All(v)) => {
+                let mut v: Vec<Query> = v
+                    .into_iter()
+                    .filter(|q| !matches!(q, Query::Kind(k) if of.contains(k)))
+                    .collect();
+                if v.len() == 1 {
+                    v.pop()
+                } else {
+                    Some(Query::All(v))
+                }
+            }
+            q => q,
+        };
+        (a, b) = (rest(a), rest(b));
+        if a.is_none() {
+            (a, b) = (b, None);
+        }
+    }
+    let mut wrong = None;
+    for q in [&a, &b].into_iter().flatten() {
+        q.walk("", &mut |_, t| {
+            let named = matches!(t, Query::Net(_) | Query::Class(_) | Query::DiffPair(_));
+            let joins = matches!(
+                t,
+                Query::All(_) | Query::Any(_) | Query::Not(_) | Query::Everything(_)
+            );
+            let not = if net.is_some() && !named && !joins {
+                Some("a whole net's in ryueda")
+            } else if c.kind == "silk_clearance" && named {
+                Some("the silk's in ryueda, not a net's")
+            } else if c.kind == "creepage"
+                && matches!(t, Query::Layer(l) if !l.iter().any(|l| l == "top" || l == "bottom"))
+            {
+                Some("along the board's outside in ryueda")
+            } else {
+                None
+            };
+            wrong = wrong.or(not);
+        });
+    }
+    match wrong {
+        Some(why) => Err(why.to_owned()),
+        None => Ok((a, b)),
+    }
+}
+
 /// Whether two items' queries are a via and a pad (ryueda 23.C, #1709).
 fn via_and_pad(s: &Scopes) -> bool {
     fn pad(q: &Query) -> bool {
@@ -594,10 +731,11 @@ pub fn apply(d: &Dru, names: &dyn Names, notes: &mut Vec<Note>) -> Applied {
             }
             a = cond::both(a, Some(Query::Layer(on)));
         }
-        let at = Where {
+        let of_rule = Where {
             a,
             b,
             layered: rule.layer.is_some(),
+            via: rule.constraints.iter().any(|c| c.kind == "via_diameter"),
             names,
         };
         let mut parts: BTreeMap<String, (RuleSet, bool, To)> = BTreeMap::new();
@@ -610,6 +748,23 @@ pub fn apply(d: &Dru, names: &dyn Names, notes: &mut Vec<Note>) -> Applied {
                 .with("constraint", &c.kind)
                 .with("left", what)
             };
+            let at = match reach(c, &of_rule) {
+                Ok((a, b)) => Where { a, b, ..of_rule },
+                Err(why) => {
+                    account.dropped(opened, drop("scope", &why), notes);
+                    continue;
+                }
+            };
+            let partial = |left: &Vec<String>| {
+                (!left.is_empty()).then(|| {
+                    note(
+                        "partial",
+                        &format!("part of its {} isn't one ryueda's rules hold", c.kind),
+                    )
+                    .with("constraint", &c.kind)
+                    .with("left", left)
+                })
+            };
             let pairwise = matches!(
                 c.kind.as_str(),
                 "clearance"
@@ -621,14 +776,9 @@ pub fn apply(d: &Dru, names: &dyn Names, notes: &mut Vec<Note>) -> Applied {
             );
             let (set, left, wished) = match take(c, &at, &mut n) {
                 Take::Set { set, left, wished } => (*set, left, wished),
-                Take::Hole(v) => {
-                    // With a via's diameter, the drill of its size; else
-                    // the least the board's fabricator drills.
-                    if let Some((s, ..)) = parts.get_mut("via_diameter")
-                        && let Some(via) = &mut s.via
-                    {
-                        via.drill_nm = v;
-                    } else if rule.constraints.iter().any(|c| c.kind == "via_diameter") {
+                Take::Hole(v, left) => {
+                    // With a via's diameter, the drill of its size.
+                    if of_rule.via {
                         parts.insert(
                             "hole_size".into(),
                             (
@@ -643,18 +793,29 @@ pub fn apply(d: &Dru, names: &dyn Names, notes: &mut Vec<Note>) -> Applied {
                                 To::Board,
                             ),
                         );
-                    } else if !matches!(&at.a, None | Some(Query::Class(_))) || at.b.is_some() {
-                        account.dropped(opened, drop("scope", "min"), notes);
+                    } else if !at.everywhere() {
+                        let what = "the whole board's in ryueda";
+                        account.dropped(opened, drop("scope", what), notes);
                         continue;
                     }
-                    if matches!(&at.a, None | Some(Query::Class(_))) {
-                        out.hole_min = Some(out.hole_min.map_or(v, |h: i64| h.min(v)));
+                    // Else, and for every via, the least the board's
+                    // fabricator drills.
+                    if at.everywhere() {
+                        out.hole_min = Some(Least {
+                            nm: v,
+                            rule: rule.name.clone(),
+                        });
                     }
+                    notes.extend(partial(&left));
                     account.mapped(opened);
                     continue;
                 }
-                Take::Ring(v) => {
-                    out.ring_min = Some(v);
+                Take::Ring(v, left) => {
+                    out.ring_min = Some(Least {
+                        nm: v,
+                        rule: rule.name.clone(),
+                    });
+                    notes.extend(partial(&left));
                     account.mapped(opened);
                     continue;
                 }
@@ -698,16 +859,12 @@ pub fn apply(d: &Dru, names: &dyn Names, notes: &mut Vec<Note>) -> Applied {
                 account.dropped(opened, drop("scope", "a class's in ryueda"), notes);
                 continue;
             }
-            if !left.is_empty() {
-                notes.push(
-                    note(
-                        "partial",
-                        &format!("part of its {} isn't one ryueda's rules hold", c.kind),
-                    )
-                    .with("constraint", &c.kind)
-                    .with("left", left),
-                );
+            let mut left = left;
+            if set.via.is_some() && to != To::Board && !wished {
+                // DRC holds a via to the board's least alone.
+                left.push("the least of these vias alone".to_owned());
             }
+            notes.extend(partial(&left));
             parts.insert(c.kind.clone(), (set, wished, to));
         }
         // A drill that came before its diameter.
@@ -718,6 +875,25 @@ pub fn apply(d: &Dru, names: &dyn Names, notes: &mut Vec<Note>) -> Applied {
             via.drill_nm = from.drill_nm;
         }
         for (kind, (set, wished, to)) in parts {
+            // A least stands under a later rule that only prefers.
+            if wished
+                && let Some(k) = kept
+                    .iter()
+                    .find(|k| k.parts.get(&kind).is_some_and(|(_, wished)| !wished))
+            {
+                let by = &d.rules[k.rule].name;
+                notes.push(
+                    note(
+                        "partial",
+                        &format!("its {kind} is only what KiCad prefers, and rule {by:?} asks a least: the least is kept"),
+                    )
+                    .with("constraint", &kind)
+                    .with("by", by)
+                    .with("left", ["opt"]),
+                );
+                account.said(opened);
+                continue;
+            }
             // KiCad takes the last rule that matches.
             let mut over: Vec<usize> = Vec::new();
             let mut ranked = false;
@@ -773,9 +949,28 @@ pub fn apply(d: &Dru, names: &dyn Names, notes: &mut Vec<Note>) -> Applied {
         }
         let mut set = RuleSet::default();
         let mut wished = false;
-        for (s, w) in k.parts.values() {
+        for (kind, (s, w)) in &k.parts {
             set = over(&set, s);
-            wished |= w;
+            // A track's alone is lowered to what is drawn.
+            wished |= *w && kind == "track_width";
+            match (&k.to, *w) {
+                (To::Board, true) => _ = out.wished.insert(kind.clone()),
+                (To::Board, false) => {
+                    out.track_min = s.track_width_nm.or(out.track_min);
+                    if let Some(v) = s.via {
+                        out.via_min = Some(Least {
+                            nm: v.diameter_nm,
+                            rule: d.rules[k.rule].name.clone(),
+                        });
+                    }
+                }
+                (To::Class(c), false) => {
+                    if let Some(w) = s.track_width_nm {
+                        out.class_track_min.insert(c.clone(), w);
+                    }
+                }
+                _ => {}
+            }
         }
         let name = &d.rules[k.rule].name;
         match k.to {
@@ -882,7 +1077,7 @@ mod tests {
         assert_eq!(d.classes["HV"].clearance_nm, Some(200_000));
         assert_eq!(d.classes["HV"].pair.unwrap().gap_nm, Some(150_000));
         assert_eq!(d.classes.len(), 1);
-        assert_eq!(d.hole_min, Some(300_000));
+        assert_eq!(d.hole_min.unwrap().nm, 300_000);
         // Since 16.J: a layer's rule is by query, and spokes are ryueda's.
         assert_eq!(d.scoped.len(), 1);
         assert_eq!(
@@ -1013,7 +1208,16 @@ mod tests {
             match want {
                 Ok(v) => {
                     assert_eq!(set, v, "{text}");
-                    assert!(dropped(&notes).is_empty(), "{text}: {notes:?}");
+                    // What KiCad judges past ryueda's check is said.
+                    let part = ["silk_", "text_", "skew"]
+                        .iter()
+                        .any(|k| text.starts_with(k));
+                    let said: &[_] = if part {
+                        &[("r".to_owned(), "partial".to_owned())]
+                    } else {
+                        &[]
+                    };
+                    assert_eq!(dropped(&notes), said, "{text}");
                 }
                 Err(why) => {
                     assert_eq!(set, json!({}), "{text}");
@@ -1022,7 +1226,7 @@ mod tests {
             }
         }
         let (d, _) = on(r#"(rule "r" (constraint annular_width (min 0.1mm)))"#);
-        assert_eq!(d.ring_min, Some(100_000));
+        assert_eq!(d.ring_min.unwrap().nm, 100_000);
         // What a setting can't hold beside what it does is said.
         let (d, notes) =
             on(r#"(rule "r" (constraint track_width (min 0.1mm) (opt 0.2mm) (max 1mm)))"#);
@@ -1036,7 +1240,11 @@ mod tests {
             let (d, _) = on(&format!(
                 r#"(rule "r" (condition "A.Type == 'Via'") {text})"#
             ));
-            let via = d.scoped[0].set.via.unwrap();
+            // Every via's: the board's, whose least is the rule's.
+            assert!(d.scoped.is_empty());
+            let least = (d.hole_min.unwrap().nm, d.via_min.unwrap().nm);
+            assert_eq!(least, (200_000, 500_000), "{text}");
+            let via = d.defaults.via.unwrap();
             assert_eq!(
                 (via.drill_nm, via.diameter_nm),
                 (200_000, 500_000),
@@ -1093,7 +1301,7 @@ mod tests {
             (constraint clearance (min 0.1mm)) (constraint diff_pair_gap (opt 0.1mm)))"#);
         assert_eq!(d.scoped[0].set.clearance_nm, Some(100_000));
         assert_eq!(d.scoped[0].set.pair, None);
-        assert_eq!(dropped(&notes), [("r".into(), "scope_not_honoured".into())]);
+        assert_eq!(dropped(&notes), [("r".into(), "scope".into())]);
 
         // A layer that isn't copper, an ignored rule, one with a severity.
         let (d, notes) = on(r#"
@@ -1140,6 +1348,96 @@ mod tests {
         let names: Vec<&str> = d.scoped.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["layer", "class"]);
         assert_eq!(d.scoped[1].scope, Query::Class("HV".into()));
+    }
+
+    /// What kicad-cli 9.0.8 does with them: a preferred value is asked of
+    /// nothing, and an earlier rule's least stands under it.
+    #[test]
+    fn a_preferred_value_is_no_least() {
+        let (d, notes) = on(r#"(rule "c" (constraint clearance (opt 0.1mm)))"#);
+        assert_eq!(d.defaults, RuleSet::default());
+        assert_eq!(dropped(&notes), [("c".into(), "constraint".into())]);
+        let (d, notes) = on(r#"
+          (rule "a" (constraint track_width (min 0.9mm)))
+          (rule "b" (condition "A.NetClass == 'HV'") (constraint track_width (opt 0.1mm)))"#);
+        assert_eq!(d.defaults.track_width_nm, Some(900_000));
+        assert_eq!(d.track_min, Some(900_000));
+        assert!(d.classes.is_empty() && d.scoped.is_empty());
+        assert_eq!(notes[0].0.error.details["by"], "a");
+        assert_eq!(dropped(&notes), [("b".into(), "partial".into())]);
+        // The other way round, the least is the later rule's.
+        let (d, _) = on(r#"
+          (rule "b" (constraint track_width (opt 0.1mm)))
+          (rule "a" (constraint track_width (min 0.9mm)))"#);
+        assert_eq!(d.track_min, Some(900_000));
+        assert!(d.wished.is_empty());
+    }
+
+    /// A value no setting holds is named, or taken as touching.
+    #[test]
+    fn a_value_ryueda_cant_hold_is_said() {
+        for text in [
+            "track_width (min 0mm)",
+            "via_diameter (min 0mm)",
+            "diff_pair_gap (min 0mm)",
+            "text_height (min -1mm)",
+            "thermal_relief_gap (min -1mm)",
+            "thermal_spoke_width (min -1mm)",
+            "skew (max -1mm)",
+            "diff_pair_uncoupled (max -1mm)",
+            "via_count (max -1)",
+        ] {
+            let (d, notes) = on(&format!("(rule \"r\" (constraint {text}))"));
+            assert_eq!(d.defaults, RuleSet::default(), "{text}");
+            assert_eq!(dropped(&notes), [("r".into(), "value".into())], "{text}");
+        }
+        let (d, notes) = on(
+            r#"(rule "r" (condition "A.NetClass == 'HV'") (constraint length (min 5mm) (max 1mm)))"#,
+        );
+        assert!(d.classes.is_empty());
+        assert_eq!(dropped(&notes), [("r".into(), "value".into())]);
+        for kind in ["clearance", "hole_clearance", "edge_clearance", "creepage"] {
+            let (d, notes) = on(&format!("(rule \"r\" (constraint {kind} (min -1mm)))"));
+            let set = serde_json::to_value(&d.defaults).unwrap();
+            assert_eq!(set, serde_json::json!({format!("{kind}_nm"): 0}));
+            assert_eq!(
+                notes[0].0.error.details["left"],
+                serde_json::json!(["under 0"])
+            );
+        }
+    }
+
+    /// A setting that is a whole net's, the silk's or the outside's doesn't
+    /// follow a rule's layers or nets: the rule is dropped, not written to
+    /// do nothing.
+    #[test]
+    fn a_scope_its_setting_doesnt_follow_is_said() {
+        for (scope, text) in [
+            ("(layer outer)", "skew (max 0.1mm)"),
+            ("(layer outer)", "diff_pair_uncoupled (max 1mm)"),
+            ("(layer outer)", "diff_pair_gap (min 0.2mm)"),
+            ("(layer outer)", "via_count (max 0)"),
+            ("(layer outer)", "via_diameter (min 0.9mm)"),
+            ("(layer inner)", "creepage (min 3mm)"),
+            ("(layer inner)", "hole_size (min 1mm)"),
+            ("(condition \"A.NetClass == 'HV'\")", "hole_size (min 1mm)"),
+            (
+                "(condition \"A.NetClass == 'HV'\")",
+                "silk_clearance (min 1mm)",
+            ),
+        ] {
+            let (d, notes) = on(&format!("(rule \"r\" {scope} (constraint {text}))"));
+            assert!(d.scoped.is_empty() && d.classes.is_empty(), "{text}");
+            assert_eq!(dropped(&notes), [("r".into(), "scope".into())], "{text}");
+        }
+        // A class's vias are the size of its new ones: DRC's is the
+        // board's, and said.
+        let (d, notes) = on(
+            r#"(rule "r" (condition "A.NetClass == 'HV'") (constraint via_diameter (min 0.9mm)))"#,
+        );
+        assert_eq!(d.classes["HV"].via.unwrap().diameter_nm, 900_000);
+        assert_eq!(d.via_min, None);
+        assert_eq!(dropped(&notes), [("r".into(), "partial".into())]);
     }
 
     #[test]

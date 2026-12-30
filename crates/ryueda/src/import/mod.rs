@@ -8,6 +8,7 @@ pub mod areas;
 pub mod board_only;
 pub mod carried;
 pub mod check;
+pub mod floors;
 pub mod ident;
 pub mod model;
 pub mod record;

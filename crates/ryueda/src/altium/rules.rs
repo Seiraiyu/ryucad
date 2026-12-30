@@ -752,6 +752,9 @@ pub fn apply(
                     if let Some(v) = len(p, "MAXLIMIT", r) {
                         b.preset.drill_max_nm = b.preset.drill_max_nm.max(v);
                     }
+                } else {
+                    // Shares of a pad, which ryueda's drills aren't.
+                    drop(p, notes, "constraint");
                 }
             }
             "SolderMaskExpansion" if all => {
@@ -769,6 +772,7 @@ pub fn apply(
             "MinimumAnnularRing" if all => match len(p, "MINIMUMRING", r) {
                 Some(v) => {
                     b.preset.annular_ring_min_nm = v;
+                    b.preset.via_annular_ring_min_nm = b.preset.via_annular_ring_min_nm.min(v);
                     ring_rule = true;
                 }
                 None => drop(p, notes, "constraint"),
@@ -823,6 +827,7 @@ pub fn apply(
     scoped(compound, b, &by_name, &mut took, source, notes, r);
     b.part_classes.extend(words.used.into_inner());
     preset(b, r);
+    floors_kept(b, &chosen, source, notes);
     settle(doc, account, &took, notes);
     ring_rule
 }
@@ -1870,37 +1875,81 @@ fn pours(
     }
 }
 
+/// Says where the preset asks less than a rule for the whole board does:
+/// a preset's holes, rings and spacings are only lowered by Altium's
+/// rules, never raised, so a stricter one is named with what DRC holds the
+/// board to (ryueda 16.J).
+fn floors_kept(
+    b: &Board,
+    chosen: &BTreeMap<(String, Scope, Option<Scope>), &Props>,
+    source: &str,
+    notes: &mut Vec<Note>,
+) {
+    let q = &b.preset;
+    let mut r = Rounding::default();
+    for ((kind, s1, _), p) in chosen {
+        if *s1 != Scope::All {
+            continue;
+        }
+        let over = p
+            .get("ABSOLUTEVALUES")
+            .is_some_and(|v| v.eq_ignore_ascii_case("FALSE"));
+        let of: Vec<(&str, &str, i64, bool)> = match kind.as_str() {
+            "HoleSize" if !over => vec![
+                ("MINLIMIT", "holes at least", q.drill_min_nm, false),
+                ("MAXLIMIT", "holes at most", q.drill_max_nm, true),
+            ],
+            "MinimumAnnularRing" => vec![(
+                "MINIMUMRING",
+                "vias' rings at least",
+                q.via_annular_ring_min_nm,
+                false,
+            )],
+            "HoleToHoleClearance" => vec![(
+                "GAP",
+                "vias' holes apart by at least",
+                q.via_hole_spacing_nm.min(q.hole_spacing_nm),
+                false,
+            )],
+            _ => continue,
+        };
+        for (key, what, kept, most) in of {
+            let Some(asked) = len(p, key, &mut r) else {
+                continue;
+            };
+            if asked == kept || (asked < kept) != most {
+                continue;
+            }
+            notes.push(
+                Note::warning(
+                    Code::ImportRuleDropped,
+                    source,
+                    p.get("NAME").unwrap_or(""),
+                    &format!(
+                        "its {asked} nm isn't enforced: DRC holds {what} {kept} nm, the preset's"
+                    ),
+                )
+                .with("name", p.get("NAME").unwrap_or(""))
+                .with("kind", kind)
+                .with("constraint", key)
+                .with("reason", "preset_floor")
+                .with("altium_nm", asked)
+                .with("taken_nm", kept),
+            );
+        }
+    }
+}
+
 /// The preset no stricter than the board as drawn and its rules (as
 /// 11.A's KiCad preset is): clearances, widths, drills and vias.
 fn preset(b: &mut Board, _r: &mut Rounding) {
     let p = &mut b.preset;
-    let sets: Vec<&RuleSet> = std::iter::once(&b.rules)
+    for s in std::iter::once(&b.rules)
         .chain(b.class_rules.values())
         .chain(b.scoped.values().map(|x| &x.rule.set))
-        .collect();
-    for s in &sets {
-        if let Some(c) = s.clearance_nm {
-            p.clearance_nm = p.clearance_nm.min(c);
-        }
-        for c in s.clearance_by.values() {
-            p.clearance_nm = p.clearance_nm.min(*c);
-        }
-        if let Some(w) = s.track_width_nm {
-            p.track_width_min_nm = p.track_width_min_nm.min(w);
-        }
-        if let Some(v) = &s.via {
-            p.drill_min_nm = p.drill_min_nm.min(v.drill_nm);
-            p.via_diameter_min_nm = p.via_diameter_min_nm.min(v.diameter_nm);
-        }
+    {
         if let Some(h) = s.hole_clearance_nm {
             p.hole_spacing_nm = p.hole_spacing_nm.min(h);
-        }
-        if let Some(e) = s.edge_clearance_nm {
-            p.edge_clearance_nm = p.edge_clearance_nm.min(e);
-        }
-        // The source's mask sliver rule (ryueda 23.C, #1763): gbpp's is 0.
-        if let Some(m) = s.mask_sliver_min_nm {
-            p.mask_bridge_nm = p.mask_bridge_nm.min(m);
         }
     }
     for (_, t) in b.tracks.values() {
@@ -1918,16 +1967,6 @@ fn preset(b: &mut Board, _r: &mut Rounding) {
             p.track_width_min_nm = p.track_width_min_nm.min(t.spoke_nm);
         }
     }
-    for s in &sets {
-        if let Some(pr) = &s.pour {
-            if let Some(g) = pr.thermal_gap_nm {
-                p.clearance_nm = p.clearance_nm.min(g);
-            }
-            if let Some(w) = pr.thermal_spoke_nm {
-                p.track_width_min_nm = p.track_width_min_nm.min(w);
-            }
-        }
-    }
     for (_, h) in b.holes.values() {
         p.drill_min_nm = p.drill_min_nm.min(h.drill_nm);
         p.drill_max_nm = p.drill_max_nm.max(h.drill_nm);
@@ -1943,6 +1982,8 @@ fn preset(b: &mut Board, _r: &mut Rounding) {
     if let Some(s) = &b.stackup {
         p.board_thickness_nm = s.thickness();
     }
+    // Then its rules', a floor lowered for one loosening nothing else.
+    crate::import::floors::fit(b);
 }
 
 /// `Classes6`' net classes (kind 0, not a superclass): each a class of
@@ -2910,9 +2951,9 @@ mod tests {
                 )]);
                 let at = format!("{kind} at {s1}, {s2}: {notes:?}");
                 let holds = |s: &RuleSet| !serde_json::to_value(s).unwrap()[field].is_null();
-                let dropped = reasons(&notes)
-                    .iter()
-                    .any(|(r, _)| !matches!(r.as_str(), "field" | "narrower_tracks"));
+                let dropped = reasons(&notes).iter().any(|(r, _)| {
+                    !matches!(r.as_str(), "field" | "narrower_tracks" | "preset_floor")
+                });
                 match want {
                     "defaults" => assert!(holds(&b.rules), "{at}"),
                     "class" => assert!(holds(&b.class_rules["PWR"]), "{at}"),

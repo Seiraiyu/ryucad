@@ -29,6 +29,10 @@ pub trait Names {
     fn part_of(&self, room: &str) -> Option<String>;
     /// The rooms of the areas of a name, each with its copper layers.
     fn area(&self, name: &str) -> Vec<(String, Vec<String>)>;
+    /// The drill of a via of diameter `d` whose rule says none.
+    fn drill_of(&self, d: i64) -> i64 {
+        d / 2
+    }
 }
 
 /// What a condition picks parts by.

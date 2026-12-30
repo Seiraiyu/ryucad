@@ -352,7 +352,7 @@ fn plan_boards(
             .keys()
             .map(|k| (k.key.as_str(), id_of(name, k)))
             .collect();
-        let rules = RulesFile {
+        let mut rules = RulesFile {
             defaults: b.rules.clone(),
             classes: b
                 .class_rules
@@ -426,6 +426,16 @@ fn plan_boards(
                 .with("reason", "no_net"),
             );
         }
+        super::floors::settle(
+            &mut rules,
+            &pr,
+            &after.conn.classes.keys().cloned().collect(),
+            b.stackup
+                .as_ref()
+                .map_or_else(|| pr.stackup().copper(), |s| s.copper()),
+            &bk.key,
+            &mut out.notes,
+        );
         if rules != RulesFile::default() {
             out.writes.put(
                 join(&bf::board_dir(&bid), bf::RULES_FILE),
