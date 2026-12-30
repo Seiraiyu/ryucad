@@ -3325,6 +3325,16 @@ pub enum Request {
         /// hidden set by default, else the caller's.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         hidden: Option<Vec<String>>,
+        /// Draw everything see-through with its lines showing, but what is
+        /// highlighted (default false). Never taken from a window: a
+        /// render that asks for neither this nor `see_through` warns
+        /// `render_window_xray` where the participant's window has it.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        xray: bool,
+        /// Draw these see-through (parts, occurrences, solids), whatever
+        /// `xray` and `highlight` say.
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        see_through: Vec<String>,
         /// Draw the origin's axes and planes (default false).
         #[serde(default, skip_serializing_if = "std::ops::Not::not")]
         origin: bool,

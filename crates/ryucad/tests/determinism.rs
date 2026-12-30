@@ -9,7 +9,7 @@
 //! imported STEP files, the bytes of exported STEP, STL, 3MF and USD
 //! files, cameras:
 //! the cube's views, named views and views normal to faces, renders
-//! in colour, translucent, with an assembly's overrides, and the disk
+//! in colour, translucent, in X-ray, with an assembly's overrides, and the disk
 //! cache's keys and entries under a release's identity (what lets a
 //! release on one platform read what another wrote), and datum planes,
 //! axes and points with what is built on them. After
@@ -624,6 +624,40 @@ fn sections_section(golden: &mut Golden) {
                                           "up": [0, 0, 1],
                                           "projection": {"orthographic": {"height": 140}}}}),
             serde_json::json!({"part": "show", "view": "cut"}),
+        ],
+    );
+}
+
+/// The showcase see-through (design 1838): all of it, all but the solid
+/// a highlight points at, one solid among the rest, and cut.
+fn xray_section(golden: &mut Golden) {
+    let mut s = golden.section("xray");
+    let (dir, mut session) = showcase();
+    let v = ryucad::server::handle(
+        &mut session,
+        ryucad::proto::Request::from_rpc(
+            "inspect",
+            Some(serde_json::json!({"part": "show", "feature": "cylinder"})),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let name = v["bodies"][0]["faces"][0]["name"].as_str().unwrap();
+    let face = format!("show/cylinder/{name}");
+    renders(
+        &mut s,
+        dir.path(),
+        session,
+        vec![
+            serde_json::json!({"part": "show", "xray": true}),
+            serde_json::json!({"part": "show", "view": "front_top_left", "xray": true,
+                               "highlight": [face]}),
+            serde_json::json!({"part": "show", "see_through": ["show/box"]}),
+            serde_json::json!({"part": "show", "xray": true, "see_through": ["show/sphere"],
+                               "section": [{"plane": "xy", "offset": 12}],
+                               "camera": {"eye": [200, -150, 120], "target": [30, 20, 10],
+                                          "up": [0, 0, 1],
+                                          "projection": {"orthographic": {"height": 140}}}}),
         ],
     );
 }
@@ -9108,6 +9142,7 @@ sections! {
     views => views_section(&mut golden),
     appearance => appearance_section(&mut golden),
     sections => sections_section(&mut golden),
+    xray => xray_section(&mut golden),
     explodes => explodes_section(&mut golden),
     cache => cache_section(&mut golden),
     deps => deps_section(&mut golden),

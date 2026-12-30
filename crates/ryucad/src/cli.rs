@@ -1040,6 +1040,14 @@ enum Command {
         /// says so. `--hidden ''` leaves nothing out.
         #[arg(long = "hidden", value_name = "REF")]
         hidden: Vec<String>,
+        /// Draw everything see-through with its lines showing, but the
+        /// parts --highlight points at; never taken from a window.
+        #[arg(long, conflicts_with = "flat")]
+        xray: bool,
+        /// Draw a part, an occurrence or a solid see-through (repeatable),
+        /// highlighted or not.
+        #[arg(long = "see-through", value_name = "REF", conflicts_with = "flat")]
+        see_through: Vec<String>,
         /// Draw the origin's axes and planes.
         #[arg(long)]
         origin: bool,
@@ -7471,6 +7479,8 @@ fn request(cmd: &Command) -> Option<Request> {
             frame,
             compare,
             hidden,
+            xray,
+            see_through,
             origin,
             annotations,
             no_appearance,
@@ -7508,6 +7518,8 @@ fn request(cmd: &Command) -> Option<Request> {
             // `--hidden ''` is an empty list: nothing left out.
             hidden: (!hidden.is_empty())
                 .then(|| hidden.iter().filter(|h| !h.is_empty()).cloned().collect()),
+            xray: *xray,
+            see_through: see_through.clone(),
             origin: *origin,
             appearance: Some(!no_appearance),
             section: (!section.is_empty() || *no_section).then(|| section.clone()),
@@ -9209,6 +9221,8 @@ const HELP_TOPICS: &[(&str, &str)] = &[
     ("batch", "python"),
     ("session", "python"),
     ("render", "start/loop"),
+    ("xray", "start/loop"),
+    ("see-through", "start/loop"),
     ("check", "start/loop"),
     ("rebuild", "start/loop"),
     ("mass", "start/loop"),
