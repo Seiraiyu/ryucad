@@ -791,7 +791,21 @@ fn make_with(
     }
     let work = crate::work::work(job);
     KERNEL_MESHES.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-    let mesh = ryukei::mesh::tessellate_with(&built.body, &params, &work).map_err(|e| {
+    let begun = std::time::SystemTime::now();
+    let mesh = ryukei::mesh::tessellate_with(&built.body, &params, &work);
+    if let Some(f) = std::env::var_os("ZZ_MADE") {
+        use std::io::Write;
+        let at = begun.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
+        let line = format!(
+            "MADE {} {} {at:.3} {:.6}\n",
+            built.hash,
+            built.body.faces().count(),
+            begun.elapsed().unwrap().as_secs_f64()
+        );
+        let mut f = std::fs::OpenOptions::new().create(true).append(true).open(f).unwrap();
+        f.write_all(line.as_bytes()).unwrap();
+    }
+    let mesh = mesh.map_err(|e| {
         if let Some(stopped) = crate::work::stopped(&e, job) {
             return stopped;
         }
