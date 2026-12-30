@@ -2316,7 +2316,8 @@ fn mask_clearance_dirty(
 /// touches the pad or comes back past it (#2339, a departure from design
 /// 1360's "both nets"): solder across that gap joins one conductor to
 /// itself. A via is, unless it touches the pad: solder wicks into its
-/// hole, and [`same_net`] may ask nothing (a preset with no mask bridge).
+/// hole, and [`same_net`] may ask no more than the opening's own margin
+/// (a preset with no mask bridge).
 pub fn mask_clearance(
     c: &Connectivity,
     s: &BoardShapes,
@@ -9188,7 +9189,7 @@ mod tests {
     /// #2339: a via joined to its SMD pad and not touching it is judged,
     /// since solder wicks into its hole: 60 µm off, where the same-net rule
     /// says so too, and at 0 µm from the opening on a preset with no mask
-    /// bridge (an Altium import's), where nothing else does.
+    /// bridge (an Altium import's may have none), where nothing else does.
     #[test]
     fn a_via_joined_to_its_pad_and_by_its_opening_is_always_an_error() {
         let found = |margin: i64, gap: i64, preset: &preset::Preset| {
