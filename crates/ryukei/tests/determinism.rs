@@ -951,6 +951,7 @@ fn intersections_section(golden: &mut Golden) {
                 Ok(FaceMeet::Meet {
                     stretches,
                     contacts,
+                    ..
                 }) => {
                     s.u64(stretches.len() as u64 * 16 + contacts.len() as u64);
                     for st in stretches {

@@ -131,6 +131,10 @@ pub(crate) struct Table {
     /// it the tool's cut failed or came out wrong, so with it the whole cut
     /// is new, and where it goes wrong may be on an edge of any of them.
     pub(crate) suspect: BTreeSet<GeId>,
+    /// The faces of different operands where a curve they cross along was
+    /// taken for a touch ([`FaceMeet::Meet`]'s `skipped`): the pieces there
+    /// are held to their own edges ([`super::classify::contradicted`]).
+    pub(crate) skipped: Vec<(FaceRef, FaceRef)>,
     /// Built for one body's listed pairs (a self-union), not operands.
     pub(crate) one: bool,
 }
@@ -958,6 +962,11 @@ pub(crate) fn build_capped(
     let ge_count = piece_ge.iter().copied().max().map_or(0, |m| m + 1);
     let mut ges: Vec<Option<Ge>> = vec![None; ge_count];
     let suspects = suspects(&pairs);
+    table.skipped = pairs
+        .iter()
+        .filter(|p| p.a.op != p.b.op && matches!(p.meet, FaceMeet::Meet { skipped: true, .. }))
+        .map(|p| (p.a, p.b))
+        .collect();
     // Members in carrier order, so each edge's first member is the
     // lowest: carriers are made edges first, operand by operand.
     for (pi, piece) in pieces.iter().enumerate() {
@@ -1015,6 +1024,7 @@ pub(crate) fn build_capped(
             FaceMeet::Meet {
                 stretches,
                 contacts,
+                ..
             } => {
                 for (k, s) in stretches.iter().enumerate() {
                     let c = stretch_carrier[&(pi, k)];
@@ -1551,6 +1561,7 @@ fn candidates(
             FaceMeet::Meet {
                 stretches,
                 contacts,
+                ..
             } => {
                 for (k, s) in stretches.iter().enumerate() {
                     let r = s.tolerance + SLACK;

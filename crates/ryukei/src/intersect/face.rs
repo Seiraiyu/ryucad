@@ -102,6 +102,10 @@ pub enum FaceMeet {
     Meet {
         stretches: Vec<Stretch>,
         contacts: Vec<Contact>,
+        /// A curve along which the faces cross at a clear angle was taken
+        /// for a touch along an edge it runs beside: the section may be
+        /// left open there (#2522).
+        skipped: bool,
     },
 }
 
@@ -110,6 +114,7 @@ impl FaceMeet {
         Self::Meet {
             stretches: Vec::new(),
             contacts: Vec::new(),
+            skipped: false,
         }
     }
 
@@ -120,6 +125,7 @@ impl FaceMeet {
             FaceMeet::Meet {
                 stretches,
                 contacts,
+                skipped,
             } => FaceMeet::Meet {
                 stretches: stretches
                     .into_iter()
@@ -136,6 +142,7 @@ impl FaceMeet {
                         c
                     })
                     .collect(),
+                skipped,
             },
             FaceMeet::Coincident { same, rims, whole } => FaceMeet::Coincident {
                 same,
@@ -489,6 +496,7 @@ pub(super) fn placed(
     }
     let mut stretches = Vec::new();
     let mut contacts = Vec::new();
+    let mut skipped = false;
     let mut points = points;
     for br in branches {
         let reach = br.tolerance + slack;
@@ -604,12 +612,18 @@ pub(super) fn placed(
             // 2e-11 m deep in an arc 4e-8 m beside the edge (#436), which
             // splitting can't order against the edge. The edge's other
             // face, on the plane's surface, already meets it as coincident
-            // faces there.
+            // faces there. Where the surfaces cross at a clear angle it is a
+            // cut across a face no wider than that reach: a second look
+            // keeps it, a first notes it (#2522).
             if (0..2).any(|k| {
                 !matches!(places[k], Place::OnEdge(_) | Place::OnVertex(_))
                     && beside_edge(faces[k], &br.curve, [s0, s1], tolerance)
             }) {
-                continue;
+                let clear = round && !br.tangent && cross_clearly([sa, sb], br.curve.point(mid));
+                skipped |= clear;
+                if !(clear && m.may_look_again()) {
+                    continue;
+                }
             }
             // A steep cone's ruling leaving a flat face over the edge its
             // tip is on: the tip's touch of that edge (#2337).
@@ -677,6 +691,7 @@ pub(super) fn placed(
     Ok(FaceMeet::Meet {
         stretches,
         contacts,
+        skipped,
     })
 }
 
@@ -927,6 +942,7 @@ fn along_rims(
     Ok(Some(FaceMeet::Meet {
         stretches,
         contacts: Vec::new(),
+        skipped: false,
     }))
 }
 
@@ -1044,6 +1060,16 @@ pub(super) fn edges_together(
         }
         r *= 4.0;
     }
+}
+
+/// Whether two surfaces cross at `p` at more than a thousandth of a
+/// radian, so that neither is taken to touch the other there.
+fn cross_clearly(surfaces: [&Surface; 2], p: Point3) -> bool {
+    let [x, y] = surfaces.map(|s| {
+        let (u, v) = s.project(p).param;
+        s.normal(u, v).map(crate::geom::Vector3::from)
+    });
+    matches!((x, y), (Some(x), Some(y)) if x.cross(y).length() > 1e-3)
 }
 
 /// Whether `curve` over `range` runs beside an edge of the face: its ends
@@ -2215,6 +2241,7 @@ mod tests {
                     FaceMeet::Meet {
                         stretches,
                         contacts,
+                        ..
                     } => {
                         assert!(contacts.is_empty());
                         if shared.is_empty() {
@@ -2456,6 +2483,7 @@ mod tests {
                     let FaceMeet::Meet {
                         stretches,
                         contacts,
+                        ..
                     } = face_face((b, f), (b, g)).unwrap()
                     else {
                         panic!("coincident")
@@ -2762,6 +2790,7 @@ mod tests {
         let FaceMeet::Meet {
             stretches,
             contacts,
+            ..
         } = met
         else {
             panic!("coincident")
@@ -2925,6 +2954,7 @@ mod tests {
         let Ok(FaceMeet::Meet {
             stretches,
             contacts,
+            ..
         }) = &ab
         else {
             panic!("{ab:?}")
@@ -2969,6 +2999,7 @@ mod swap_tests {
         let FaceMeet::Meet {
             stretches,
             contacts,
+            ..
         } = &s
         else {
             unreachable!()

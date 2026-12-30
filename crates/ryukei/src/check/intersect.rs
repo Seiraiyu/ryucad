@@ -612,6 +612,7 @@ fn trace_boxes(body: &Body, a: FaceId, b: FaceId, boxes: Vec<Box3>, m: &Meter) -
         let Ok(FaceMeet::Meet {
             stretches: s,
             contacts: c,
+            ..
         }) = traced
         else {
             return None;
@@ -622,6 +623,7 @@ fn trace_boxes(body: &Body, a: FaceId, b: FaceId, boxes: Vec<Box3>, m: &Meter) -
     Some(FaceMeet::Meet {
         stretches,
         contacts,
+        skipped: false,
     })
 }
 
@@ -645,6 +647,7 @@ fn trace_boxes_keeping(
             Ok(FaceMeet::Meet {
                 stretches: s,
                 contacts: c,
+                ..
             }) => {
                 stretches.extend(s);
                 contacts.extend(c);
@@ -658,6 +661,7 @@ fn trace_boxes_keeping(
         FaceMeet::Meet {
             stretches,
             contacts,
+            skipped: false,
         },
         failed,
     ))
@@ -1401,6 +1405,7 @@ fn prune(body: &Body, a: FaceId, b: FaceId, meet: FaceMeet) -> FaceMeet {
     let FaceMeet::Meet {
         stretches,
         contacts,
+        ..
     } = meet
     else {
         return meet;
@@ -1499,6 +1504,7 @@ fn prune(body: &Body, a: FaceId, b: FaceId, meet: FaceMeet) -> FaceMeet {
     FaceMeet::Meet {
         stretches,
         contacts,
+        skipped: false,
     }
 }
 
@@ -1605,6 +1611,7 @@ fn fault(a: FaceId, b: FaceId, meet: &FaceMeet) -> Option<Fault> {
         FaceMeet::Meet {
             stretches,
             contacts,
+            ..
         } => {
             let shared_edge =
                 |p: [Place; 2]| matches!(p, [Place::OnEdge(x), Place::OnEdge(y)] if x == y);

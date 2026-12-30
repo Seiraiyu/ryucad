@@ -862,6 +862,7 @@ fn meets(
                         FaceMeet::Meet {
                             stretches,
                             contacts,
+                            ..
                         } => stretches
                             .first()
                             .map(|s| s.curve.point(0.5 * (s.range[0] + s.range[1])))
