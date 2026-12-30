@@ -44,7 +44,7 @@ pub fn impedance(session: &mut Session, board: &str, ask: &Value) -> Result<Valu
     let p = session.project();
     let unit = p.manifest.default_unit;
     let file = super::cmd::board_of(&p.boards[&id])?;
-    let stackup = super::stackup::of(&p.presets, file);
+    let stackup = super::stackup::on(&p.presets, &p.boards[&id], file);
     let n = super::stackup::copper_count(&p.presets, file);
     let field = |k: &str| super::route::field(ask, k).filter(|v| !v.is_null());
     let layer_of = |v: &Value| -> Result<usize> {
@@ -68,6 +68,13 @@ pub fn impedance(session: &mut Session, board: &str, ask: &Value) -> Result<Valu
             .with("pointer", format!("/stackup/layers/{}", e.entry))
         })
     };
+    let references = |l: usize| -> Vec<String> {
+        super::stackup::references(&stackup, l)
+            .into_iter()
+            .flatten()
+            .map(|r| super::file::CopperLayer::at(r, n).short())
+            .collect()
+    };
     if field("calc").and_then(Value::as_bool) == Some(true) {
         let l = layer_of(field("layer").ok_or_else(|| invalid("--calc needs --layer", "layer"))?)?;
         let w = super::route::positive(
@@ -81,6 +88,7 @@ pub fn impedance(session: &mut Session, board: &str, ask: &Value) -> Result<Valu
             "board": format!("board/{id}"),
             "layer": super::file::CopperLayer::at(l, n).short(),
             "inputs": line_json(&g),
+            "references": references(l),
             "width_nm": w,
             "single": model_json(m, json!({"impedance_mohm": z::mohm(ohms), "in_range": g.in_range(w as f64, None)})),
             "note": NOTE,
@@ -116,6 +124,7 @@ pub fn impedance(session: &mut Session, board: &str, ask: &Value) -> Result<Valu
         match super::stackup::line(&stackup, l, mask) {
             Ok(g) => {
                 row["inputs"] = line_json(&g);
+                row["references"] = json!(references(l));
                 if let Some(x) = rules.solved.get(&(net.clone(), l)) {
                     row["solved"] = x.to_json();
                 }

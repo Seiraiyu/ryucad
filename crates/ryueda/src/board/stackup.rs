@@ -164,6 +164,22 @@ pub struct Stackup {
     /// The finished board's thickness tolerance, millionths.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub thickness_tolerance_ppm: Option<i64>,
+    /// What the board draws on each copper layer, top to bottom ([`on`]):
+    /// never written, and empty for a stackup read apart from a board.
+    #[serde(skip)]
+    pub drawn: Vec<Drawn>,
+}
+
+/// What a board draws on a copper layer, as a line's reference asks (#2393).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Drawn {
+    /// Neither tracks nor a pour over half of the board: not yet decided.
+    #[default]
+    Bare,
+    /// Tracks, and no pour over half of the board.
+    Tracks,
+    /// Pours over at least half of the board: a plane, whatever its role.
+    Poured,
 }
 
 impl StackLayer {
@@ -465,20 +481,208 @@ pub struct NoData {
     pub entry: usize,
 }
 
+/// A board's stackup ([`of`]) with what the board draws on each copper
+/// layer, which decides the layers its lines are referenced to (#2393).
+/// Everything that reads [`line`], [`loss`] or [`references`] for a board
+/// takes this one.
+pub fn on(
+    presets: &super::preset::Presets,
+    b: &super::load::BoardFiles,
+    file: &super::file::Board,
+) -> Stackup {
+    let mut s = of(presets, file);
+    s.drawn = drawn(b, file, s.copper());
+    s
+}
+
+/// What the board draws on each of its `n` copper layers. A board of two
+/// layers has one reference to choose, so none is looked for.
+fn drawn(b: &super::load::BoardFiles, file: &super::file::Board, n: usize) -> Vec<Drawn> {
+    use ryu_copper::poly::Polygons;
+    if n < 3 {
+        return Vec::new();
+    }
+    let mut out = vec![Drawn::Bare; n];
+    for t in b.tracks.values().filter_map(|t| t.item.as_ref().ok()) {
+        if let Some(l) = t.layer.index(n).filter(|l| *l < n) {
+            out[l] = Drawn::Tracks;
+        }
+    }
+    let mut pours: Vec<Vec<&super::pour::Pour>> = vec![Vec::new(); n];
+    for p in b.pours.values().filter_map(|p| p.item.as_ref().ok()) {
+        if let Some(l) = p.layer.index(n).filter(|l| *l < n) {
+            pours[l].push(p);
+        }
+    }
+    let outline = super::pour::flat(&super::shapes::outline_of_file(file).0);
+    let half = |a: i128| a > 0 && a * 2 >= outline.area2();
+    for (l, ps) in pours.iter().enumerate() {
+        if ps.iter().any(|p| p.whole) {
+            out[l] = Drawn::Poured;
+            continue;
+        }
+        let areas: Vec<Polygons> = ps
+            .iter()
+            .map(|p| super::pour::boundary(p, &outline))
+            .collect();
+        // Their union only where neither one alone nor all together say.
+        if areas.iter().any(|a| half(a.area2()))
+            || (half(areas.iter().map(Polygons::area2).sum())
+                && half(ryu_copper::fill::union_all(&areas).area2()))
+        {
+            out[l] = Drawn::Poured;
+        }
+    }
+    out
+}
+
+/// The copper entries of a stackup, by their index in `layers`.
+fn copper_at(s: &Stackup) -> Vec<usize> {
+    s.layers
+        .iter()
+        .enumerate()
+        .filter(|(_, l)| matches!(l, StackLayer::Copper { .. }))
+        .map(|(i, _)| i)
+        .collect()
+}
+
+/// The copper layer a line on `layer` is referenced to above it and below
+/// it (#2393), as positions: the nearest that isn't a signal layer, or the
+/// neighbour where none past it is. A layer is passed over as a signal
+/// layer when its role says so in a stackup that gives any layer a role,
+/// or when the board draws tracks on it, and in either case no pours over
+/// half of the board ([`Drawn`]). One with nothing on it yet and no role
+/// anywhere stays the reference: a plane may be still to draw.
+pub fn references(s: &Stackup, layer: usize) -> [Option<usize>; 2] {
+    let roles: Vec<Role> = s
+        .layers
+        .iter()
+        .filter_map(|l| match l {
+            StackLayer::Copper { role, .. } => Some(*role),
+            StackLayer::Dielectric { .. } => None,
+        })
+        .collect();
+    let given = roles.iter().any(|r| !r.is_signal());
+    let signal = |k: usize| {
+        roles[k].is_signal()
+            && match s.drawn.get(k).copied().unwrap_or_default() {
+                Drawn::Poured => false,
+                Drawn::Tracks => true,
+                Drawn::Bare => given,
+            }
+    };
+    let above = layer
+        .checked_sub(1)
+        .map(|near| (0..layer).rev().find(|k| !signal(*k)).unwrap_or(near));
+    let below = (layer + 1 < roles.len()).then(|| {
+        (layer + 1..roles.len())
+            .find(|k| !signal(*k))
+            .unwrap_or(layer + 1)
+    });
+    [above, below]
+}
+
+/// What lies between two copper entries of `layers`: how far apart they
+/// are, the copper between them counted, with the mean εr of the
+/// dielectrics there by thickness (an approximation, stated: resin fills
+/// between a passed layer's tracks).
+fn between(s: &Stackup, a: usize, b: usize) -> std::result::Result<(f64, f64), NoData> {
+    let (lo, hi) = (a.min(b), a.max(b));
+    let one = |i: usize| match &s.layers[i] {
+        StackLayer::Dielectric {
+            thickness_nm,
+            er_ppm: Some(er),
+            ..
+        } => Ok((*thickness_nm as f64, *er as f64 / 1_000_000.0)),
+        _ => Err(NoData { entry: i }),
+    };
+    if hi - lo == 2 {
+        return one(lo + 1);
+    }
+    let (mut h, mut d, mut er_d) = (0.0, 0.0, 0.0);
+    for i in lo + 1..hi {
+        if let StackLayer::Copper { thickness_nm, .. } = &s.layers[i] {
+            h += *thickness_nm as f64;
+        } else {
+            let (t, er) = one(i)?;
+            h += t;
+            d += t;
+            er_d += t * er;
+        }
+    }
+    Ok((h, er_d / d))
+}
+
 /// The line a track on copper layer `layer` makes (design 1036, ryueda
-/// 8.C): an outer layer is microstrip over its neighbouring copper across
-/// the one dielectric between them; an inner layer is stripline between
-/// its two neighbours, its εr the thickness-weighted mean of the two
-/// dielectrics (an approximation, stated). Outer layers are coated
-/// microstrip under `mask` when the preset has one (#1246). Thicknesses in nanometres.
+/// 8.C): an outer layer is microstrip over its reference ([`references`]);
+/// an inner layer is stripline between its two, its εr the
+/// thickness-weighted mean of what is on each side (an approximation,
+/// stated). Outer layers are coated microstrip under `mask` when the
+/// preset has one (#1246). Thicknesses in nanometres.
 /// The stackup must be valid ([`judge`]) and hold `layer`.
 pub fn line(
     s: &Stackup,
     layer: usize,
     mask: Option<super::preset::SolderMask>,
 ) -> std::result::Result<ryu_board::impedance::Geometry, NoData> {
+    use ryu_board::impedance::Geometry;
+    let copper = copper_at(s);
+    let t = copper_nm(s, copper[layer]);
+    match references(s, layer) {
+        [Some(a), Some(b)] => {
+            let (h1, e1) = between(s, copper[layer], copper[a])?;
+            let (h2, e2) = between(s, copper[layer], copper[b])?;
+            Ok(Geometry::Stripline {
+                h1,
+                h2,
+                t,
+                er: (h1 * e1 + h2 * e2) / (h1 + h2),
+            })
+        }
+        [Some(r), None] | [None, Some(r)] => {
+            let (h, er) = between(s, copper[layer], copper[r])?;
+            Ok(microstrip(h, t, er, mask))
+        }
+        [None, None] => Err(NoData {
+            entry: copper[layer],
+        }),
+    }
+}
+
+/// An outer layer's line where its reference has a void: against the next
+/// plane past the reference, or the next copper where none is; `None` on
+/// an inner layer, with no copper past it or no εr on the way.
+pub fn far_line(
+    s: &Stackup,
+    layer: usize,
+    mask: Option<super::preset::SolderMask>,
+) -> Option<ryu_board::impedance::Geometry> {
+    let copper = copper_at(s);
+    let past = match references(s, layer) {
+        [None, Some(r)] => references(s, r)[1],
+        [Some(r), None] => references(s, r)[0],
+        _ => None,
+    }?;
+    let (h, er) = between(s, copper[layer], copper[past]).ok()?;
+    Some(microstrip(h, copper_nm(s, copper[layer]), er, mask))
+}
+
+fn copper_nm(s: &Stackup, entry: usize) -> f64 {
+    match s.layers[entry] {
+        StackLayer::Copper { thickness_nm, .. } | StackLayer::Dielectric { thickness_nm, .. } => {
+            thickness_nm as f64
+        }
+    }
+}
+
+fn microstrip(
+    h: f64,
+    t: f64,
+    er: f64,
+    mask: Option<super::preset::SolderMask>,
+) -> ryu_board::impedance::Geometry {
     use ryu_board::impedance::{Geometry, Mask};
-    let outer = |h: f64, t: f64, er: f64| match mask {
+    match mask {
         Some(m) => Geometry::CoatedMicrostrip {
             h,
             t,
@@ -489,69 +693,22 @@ pub fn line(
             },
         },
         None => Geometry::Microstrip { h, t, er },
-    };
-    let copper: Vec<usize> = s
-        .layers
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| matches!(l, StackLayer::Copper { .. }))
-        .map(|(i, _)| i)
-        .collect();
-    let at = copper[layer];
-    let t = match s.layers[at] {
-        StackLayer::Copper { thickness_nm, .. } => thickness_nm as f64,
-        StackLayer::Dielectric { .. } => unreachable!("a copper entry"),
-    };
-    let di = |i: usize| -> std::result::Result<(f64, f64), NoData> {
-        match &s.layers[i] {
-            StackLayer::Dielectric {
-                thickness_nm,
-                er_ppm: Some(er),
-                ..
-            } => Ok((*thickness_nm as f64, *er as f64 / 1_000_000.0)),
-            _ => Err(NoData { entry: i }),
-        }
-    };
-    if layer == 0 {
-        let (h, er) = di(at + 1)?;
-        Ok(outer(h, t, er))
-    } else if layer + 1 == copper.len() {
-        let (h, er) = di(at - 1)?;
-        Ok(outer(h, t, er))
-    } else {
-        let (h1, e1) = di(at - 1)?;
-        let (h2, e2) = di(at + 1)?;
-        Ok(Geometry::Stripline {
-            h1,
-            h2,
-            t,
-            er: (h1 * e1 + h2 * e2) / (h1 + h2),
-        })
     }
 }
 
 /// What a track on copper layer `layer` loses (ryueda 12.D): copper's
 /// conductivity and the stackup's roughness; the loss tangent of the
-/// dielectric under an outer layer, or the thickness-weighted mean of the
-/// two around an inner one (as [`line`] takes εr); and the frequency the
+/// dielectric between the layer and what it is referenced to, their
+/// thickness-weighted mean (as [`line`] takes εr); and the frequency the
 /// first of them was measured at, when it says. A dielectric with no
 /// `loss_ppm` is lossless. The stackup must be valid and hold `layer`.
 pub fn loss(s: &Stackup, layer: usize) -> ryu_board::impedance::Loss {
-    let copper: Vec<usize> = s
-        .layers
-        .iter()
-        .enumerate()
-        .filter(|(_, l)| matches!(l, StackLayer::Copper { .. }))
-        .map(|(i, _)| i)
-        .collect();
+    let copper = copper_at(s);
     let at = copper[layer];
-    let near: Vec<usize> = if layer == 0 {
-        vec![at + 1]
-    } else if layer + 1 == copper.len() {
-        vec![at - 1]
-    } else {
-        vec![at - 1, at + 1]
-    };
+    let near = references(s, layer)
+        .into_iter()
+        .flatten()
+        .flat_map(|r| at.min(copper[r]) + 1..at.max(copper[r]));
     let (mut t_sum, mut h_sum, mut at_hz) = (0.0, 0.0, None);
     for i in near {
         if let StackLayer::Dielectric {
@@ -642,6 +799,148 @@ mod tests {
             &|t| t.spans.as_mut().unwrap()[1].drill_nm = Some(0),
             "positive span drills",
         );
+    }
+
+    /// Copper 0.6 mil thick, a letter a layer (`s` signal, `p` plane,
+    /// `m` mixed), with these dielectrics between, in mils, of εr 3.97.
+    fn stack(roles: &str, mils: &[i64]) -> Stackup {
+        let mut layers = Vec::new();
+        for (i, r) in roles.chars().enumerate() {
+            if i > 0 {
+                layers.push(StackLayer::dielectric(
+                    mils[i - 1] * 25_400,
+                    None,
+                    Some(3_970_000),
+                ));
+            }
+            layers.push(StackLayer::Copper {
+                thickness_nm: 15_240,
+                role: match r {
+                    'p' => Role::Plane,
+                    'm' => Role::Mixed,
+                    _ => Role::Signal,
+                },
+                nets: Vec::new(),
+            });
+        }
+        let s = Stackup {
+            layers,
+            ..Stackup::default()
+        };
+        assert!(judge(&s).is_empty(), "{:?}", judge(&s));
+        s
+    }
+
+    /// #2393: a line is referenced to the planes, past any signal layer
+    /// between, on outer layers and inner ones.
+    #[test]
+    fn a_line_is_referenced_to_the_planes_not_the_layers_beside_it() {
+        // Every signal layer beside planes: the neighbours, as before.
+        let s = stack("spps", &[3, 5, 3]);
+        assert_eq!(references(&s, 0), [None, Some(1)]);
+        assert_eq!(references(&s, 3), [Some(2), None]);
+        // Dual stripline.
+        let s = stack("pssp", &[3, 5, 3]);
+        assert_eq!(references(&s, 1), [Some(0), Some(3)]);
+        assert_eq!(references(&s, 2), [Some(0), Some(3)]);
+        // An outer layer over a signal layer, either way up.
+        let s = stack("ssps", &[5, 3, 5]);
+        assert_eq!(references(&s, 0), [None, Some(2)]);
+        assert_eq!(references(&s, 3), [Some(2), None]);
+        assert_eq!(references(&stack("spss", &[5, 3, 5]), 3), [Some(1), None]);
+        // No plane on one side: the neighbour there.
+        assert_eq!(references(&s, 1), [Some(0), Some(2)]);
+        // A mixed layer is a plane too.
+        let s = stack("smssps", &[3; 5]);
+        assert_eq!(references(&s, 3), [Some(1), Some(4)]);
+        // Two layers: one reference to choose.
+        assert_eq!(references(&stack("ss", &[60]), 0), [None, Some(1)]);
+    }
+
+    /// Where no layer has a role, the board's own copper says: tracks and
+    /// no pour make a signal layer, a pour a plane, and a layer with
+    /// nothing on it yet is still taken for one.
+    #[test]
+    fn a_stackup_with_no_roles_asks_what_the_board_draws() {
+        let mut s = stack("ssssss", &[3; 5]);
+        assert_eq!(references(&s, 2), [Some(1), Some(3)], "nothing known");
+        s.drawn = vec![Drawn::Bare; 6];
+        assert_eq!(references(&s, 2), [Some(1), Some(3)], "nothing drawn");
+        s.drawn[1] = Drawn::Poured;
+        s.drawn[2] = Drawn::Tracks;
+        s.drawn[3] = Drawn::Tracks;
+        assert_eq!(references(&s, 2), [Some(1), Some(4)], "in4 is yet to pour");
+        assert_eq!(references(&s, 3), [Some(1), Some(4)]);
+        s.drawn[3] = Drawn::Poured;
+        assert_eq!(references(&s, 2), [Some(1), Some(3)]);
+        // A pour over a layer of the signal role is still a plane.
+        let mut s = stack("pssp", &[3, 5, 3]);
+        s.drawn = vec![Drawn::Bare, Drawn::Tracks, Drawn::Poured, Drawn::Bare];
+        assert_eq!(references(&s, 1), [Some(0), Some(2)]);
+    }
+
+    /// The heights a line has past a signal layer, and its impedance
+    /// against a field solution: Laplace's equation over the cross-section
+    /// by finite differences (the stripline at 20 cells a mil, 0.2 % from
+    /// 10; the microstrip at 5 and 10 in boxes of 6 and 10 heights, all
+    /// within 1.4 %). The closed forms state about 3 %; against the neighbouring layer they were 8 % off the
+    /// true line, and 25 % on an outer layer. Under jlc-4l's mask the same
+    /// outer line is 72.3 Ω, where v0.4.1 answers 54.4.
+    #[test]
+    fn a_line_past_a_signal_layer_agrees_with_a_field_solution() {
+        use ryu_board::impedance::Geometry;
+        const MIL: f64 = 25_400.0;
+        let near = |got: f64, want: f64| (got - want).abs() < 0.01;
+        let s = stack("pssp", &[3, 5, 3]);
+        let Ok(g @ Geometry::Stripline { h1, h2, t, er }) = line(&s, 1, None) else {
+            panic!("a stripline")
+        };
+        // Up to the plane beside it; down past 5 mil, the signal layer's
+        // own 0.6 mil and 3 mil more.
+        assert_eq!((h1, h2, t), (3.0 * MIL, 8.6 * MIL, 0.6 * MIL));
+        assert!((er - 3.97).abs() < 1e-12, "{er}");
+        let z = g.single(4.0 * MIL).1;
+        assert!(near(z, 48.54), "{z}");
+        assert!((z / 47.15 - 1.0).abs() < 0.03, "{z} against 47.15");
+        // The other layer of the pair is its mirror.
+        let Ok(m) = line(&s, 2, None) else { panic!() };
+        assert!((m.single(4.0 * MIL).1 - z).abs() < 1e-9);
+        // An outer layer: 5 mil, 0.6 mil of copper and 3 mil to the plane.
+        let s = stack("ssps", &[5, 3, 5]);
+        let Ok(g @ Geometry::Microstrip { h, .. }) = line(&s, 0, None) else {
+            panic!("a microstrip")
+        };
+        assert_eq!(h, 8.6 * MIL);
+        let z = g.single(200_000.0).1;
+        assert!(near(z, 74.63), "{z}");
+        assert!((z / 74.0 - 1.0).abs() < 0.03, "{z}");
+        let mask = crate::board::preset::JLC_4L.solder_mask;
+        let z = line(&s, 0, mask).unwrap().single(200_000.0).1;
+        assert!((z - 72.3).abs() < 0.05, "{z}");
+        // Over a void it runs against the next copper past the reference.
+        assert!(matches!(
+            far_line(&s, 0, None),
+            Some(Geometry::Microstrip { h, .. }) if h == 14.2 * MIL
+        ));
+        assert_eq!(far_line(&stack("ss", &[60]), 0, None), None);
+        assert_eq!(far_line(&stack("ppp", &[3, 3]), 1, None), None);
+        // The dielectrics on the way mix by thickness, a missing εr named.
+        let mut s = stack("ssps", &[5, 3, 5]);
+        if let StackLayer::Dielectric {
+            er_ppm, loss_ppm, ..
+        } = &mut s.layers[3]
+        {
+            (*er_ppm, *loss_ppm) = (Some(3_170_000), Some(16_000));
+        }
+        let Ok(Geometry::Microstrip { er, .. }) = line(&s, 0, None) else {
+            panic!()
+        };
+        assert!((er - (5.0 * 3.97 + 3.0 * 3.17) / 8.0).abs() < 1e-12, "{er}");
+        assert!((loss(&s, 0).tan_d - 0.006).abs() < 1e-12);
+        if let StackLayer::Dielectric { er_ppm, .. } = &mut s.layers[3] {
+            *er_ppm = None;
+        }
+        assert_eq!(line(&s, 0, None), Err(NoData { entry: 3 }));
     }
 
     fn jlc4() -> Stackup {

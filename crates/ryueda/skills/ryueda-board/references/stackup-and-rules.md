@@ -36,6 +36,7 @@ ryueda preset stackups jlc-4l
 ryueda board stackup main
 ```
 
+- **A line's reference planes.** Impedance, solved widths, delays and `drc_reference_void` take the nearest plane on each side of a track's layer. Give planes their `role` (`plane` or `mixed`) in the stackup. In a stackup with no such role, a layer with tracks and no pour over half of the board is passed over as a signal layer. `board impedance B --calc --layer in2 --width 0.1mm` names the layers in `references`: check them before you trust a width.
 - **`board stackup B`** prints the stackup as a table: each copper layer's weight in ounces, role and plane nets; the total against the preset's thickness; the spans; the fab build it matches (`template`) and those the preset offers (`offered`); each impedance class's solved width per signal layer; and its warnings.
 - **`--stackup JSON|template:ID`** on `board stackup` answers the same for a stackup you propose, written nowhere: try a plane layer or a different build before writing it.
 - **`board edit B --stackup template:ID`** takes one of the preset's builds.

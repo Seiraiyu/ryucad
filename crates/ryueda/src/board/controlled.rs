@@ -25,14 +25,19 @@ use super::shapes::{BoardShapes, TrackInfo};
 use crate::error::Code;
 use crate::fault::Severity;
 
-/// The layers a track on `l` of `n` is referenced to, with the
-/// dielectric's thickness to each.
-fn references(g: &z::Geometry, l: usize, n: usize) -> Vec<(usize, f64)> {
+/// The layers a track on `l` is referenced to (`stackup::references`, its
+/// rules' [`Rules::refs`]), with how far off each is.
+fn references(rules: &Rules, g: &z::Geometry, l: usize) -> Vec<(usize, f64)> {
+    let [above, below] = rules.refs[l];
     match *g {
         z::Geometry::Microstrip { h, .. } | z::Geometry::CoatedMicrostrip { h, .. } => {
-            vec![(if l == 0 { 1 } else { n - 2 }, h)]
+            above.or(below).map(|r| (r, h)).into_iter().collect()
         }
-        z::Geometry::Stripline { h1, h2, .. } => vec![(l - 1, h1), (l + 1, h2)],
+        z::Geometry::Stripline { h1, h2, .. } => above
+            .map(|r| (r, h1))
+            .into_iter()
+            .chain(below.map(|r| (r, h2)))
+            .collect(),
     }
 }
 
@@ -239,7 +244,7 @@ pub(crate) fn void_guards(
             let Ok(g) = &rules.lines[l] else {
                 continue;
             };
-            for (r, h) in references(g, l, n) {
+            for (r, h) in references(rules, g, l) {
                 let poured: Vec<&super::pour::PourInfo> =
                     s.pours.iter().filter(|p| p.layer == r).collect();
                 if poured.iter().any(|p| p.net == net) {
@@ -1025,7 +1030,7 @@ fn judge_with(
                 ));
             }
             // Its reference copper.
-            for (r, h) in references(&g, l, n) {
+            for (r, h) in references(rules, &g, l) {
                 // Each piece judged; the track's verdict is its worst.
                 let mut v = Verdict::Yes;
                 for region in grown(t, h) {
