@@ -337,7 +337,10 @@ fn exact_for(a: &Body, b: &Body, rel: Rigid, job: &Job) -> Result<Exact> {
                 // The one refusal interference answers on meshes (#436).
                 if matches!(
                     e,
-                    ryukei::Error::InvalidBoolean(ryukei::BooleanError::Uncertain { .. })
+                    ryukei::Error::InvalidBoolean(
+                        ryukei::BooleanError::Uncertain { .. }
+                            | ryukei::BooleanError::AtConeTip { .. }
+                    )
                 ) {
                     return Ok(Exact::Uncertain(kernel));
                 }
