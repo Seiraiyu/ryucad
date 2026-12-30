@@ -379,6 +379,8 @@ pub(crate) struct Builds<'a> {
     deps: Option<ryupdm::deps::Cache>,
     /// The request's job, for a session opened here.
     job: Job,
+    /// How many parts' rebuilds were asked for.
+    asked: usize,
 }
 
 impl<'a> Builds<'a> {
@@ -396,6 +398,7 @@ impl<'a> Builds<'a> {
             opened: None,
             deps: None,
             job: job.clone(),
+            asked: 0,
         }
     }
 
@@ -422,6 +425,7 @@ impl<'a> Builds<'a> {
             opened: None,
             deps: None,
             job: Job::default(),
+            asked: 0,
         }
     }
 
@@ -449,6 +453,11 @@ impl<'a> Builds<'a> {
         let s = self.session()?;
         let p = s.project().parts.get(&id)?.clone();
         let r = s.rebuilt(&id).ok()?.clone();
+        // Asked of thousands of parts, their rebuilds may go as it goes.
+        self.asked += 1;
+        if self.asked.is_multiple_of(64) {
+            self.session()?.trim();
+        }
         Some((p, r))
     }
 }
@@ -458,11 +467,12 @@ pub fn diagnose(root: &Path) -> Vec<Issue> {
     diagnose_in(&mut Builds::cold(root))
 }
 
-/// [`diagnose`] for a request's `job` (`check`'s): each part it judges is
-/// a boundary, and a cancel stops it there (the request answers
-/// `cancelled`).
-pub(crate) fn diagnose_for(root: &Path, job: &Job) -> Vec<Issue> {
-    diagnose_in(&mut Builds::cold_for(root, job))
+/// [`diagnose`] from `session`'s rebuilds, for its request (`check`'s):
+/// each part it judges is a boundary, and a cancel stops it there (the
+/// request answers `cancelled`).
+pub(crate) fn diagnose_with(session: &mut Session) -> Vec<Issue> {
+    let root = session.root().to_owned();
+    diagnose_in(&mut Builds::live(&root, session))
 }
 
 /// Every issue, rebuilding through `builds`.

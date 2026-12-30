@@ -31,6 +31,7 @@ use crate::session::Session;
 use rayon::prelude::*;
 use ryu_session::job::Phase;
 use serde_json::{Value, json};
+use std::collections::BTreeMap;
 
 /// Every finding's code and severity: `doctor`'s issues keep their own.
 pub const CODES: [(&str, &str); 41] = [
@@ -451,12 +452,11 @@ fn reference_findings(
 /// can't hold are the assembly's finding ([`unsolved`]), once. A body is
 /// checked as its solid shows, and a stale sketch is doctor's to report,
 /// with its repair.
-fn failed(session: &Session, id: &Id, fid: &Id, r: &Result<Output>) -> Option<Value> {
-    let e = r.as_ref().err()?;
+fn failed(session: &Session, id: &Id, fid: &Id, e: Error) -> Option<Value> {
     if e.code == Code::MergeConflict || e.code == Code::AssemblyUnsolved {
         return None;
     }
-    Some(feature_failed(session, id, fid, e.clone()))
+    Some(feature_failed(session, id, fid, e))
 }
 
 /// `feature_failed` for feature `fid` of part `id`, which fails with `e`.
@@ -493,6 +493,470 @@ fn result(r: &Result<Output>) -> Value {
     }
 }
 
+/// What `check` made of a part rebuilt from nothing, its bodies let go:
+/// what is left to do is compare it with the session's own rebuild, and
+/// explain its failures with what the session knows.
+struct Judged {
+    hash: String,
+    /// Each feature's result as the check reports it, and why it fails.
+    features: Vec<(Id, Value, Option<Error>)>,
+    /// The part's own findings but its features': those before what the
+    /// session's checks find (holes, fasteners), and those after.
+    before: Vec<Value>,
+    after: Vec<Value>,
+    /// What fails in each part it places, and that part's findings.
+    below: Vec<Below>,
+    solids: Vec<Value>,
+}
+
+/// What fails in a part an assembly places: its features, and the part's
+/// other findings.
+struct Below {
+    part: Id,
+    failed: Vec<(Id, Error)>,
+    found: Vec<Value>,
+}
+
+/// How many parts are rebuilt side by side before their rebuilds may go.
+const ABREAST: usize = 64;
+
+/// Every part of `ids` rebuilt from nothing (no cache, so the files alone
+/// decide) and judged. A project is held here once, and only what its
+/// assemblies place of it: a part that places nothing goes first, and its
+/// rebuild goes once judged, its model kept where something places it. All
+/// of it is let go before the session rebuilds the same parts (#2401: the
+/// two were held together, about 11 GiB at 10,000 parts).
+fn from_nothing(
+    session: &mut Session,
+    part: Option<&str>,
+    ids: &[Id],
+    interference: bool,
+) -> Result<BTreeMap<Id, Judged>> {
+    let job = session.job().clone();
+    let project = session.project().clone();
+    let pins = session.pins()?;
+    let unit = project.manifest.default_unit;
+    let mut from_nothing = Rebuild::new(&project, &pins, Store::default());
+    from_nothing.job = job.clone();
+    from_nothing.heal_budget = session.heal_budget();
+    from_nothing.edit_budget = session.edit_budget();
+    let stage = job.begin(Phase::Check, "parts", ids.len());
+    let memo = ThinMemo::default();
+    let placed = crate::assembly::placed_anywhere(&project);
+    let mut out = BTreeMap::new();
+    let (leaves, others): (Vec<Id>, Vec<Id>) = ids
+        .iter()
+        .cloned()
+        .partition(|id| crate::assembly::is_leaf(&project, id));
+    for at_once in leaves.chunks(ABREAST).chain(others.chunks(1)) {
+        from_nothing.build_parts(at_once)?;
+        for id in at_once {
+            stage.step(|| id.to_string())?;
+            let p = project.part(id)?.clone();
+            let fresh = from_nothing.result(id)?.clone();
+            let features = fresh
+                .features
+                .iter()
+                .map(|(fid, r)| (fid.clone(), result(r), r.as_ref().err().cloned()))
+                .collect();
+            let mut findings: Vec<Value> = unsolved(id, &fresh).into_iter().collect();
+            findings.extend(limit_findings(id, &p));
+            findings.extend(fastener_part_findings(&project, id, &p));
+            if let Some((fid, c)) = crate::components::component_of(&p)
+                && c.supplier.is_none()
+            {
+                findings.push(finding(
+                    "component_unsourced",
+                    id,
+                    fid,
+                    format!(
+                        "{id} is a {} with no supplier part number: its BOM row says nothing to buy by; place it by its part number, or give its feature a supplier",
+                        c.family
+                    ),
+                ));
+            }
+            let before = std::mem::take(&mut findings);
+            // A part's check takes in what fails in every part and assembly it
+            // places, at any depth, once each: it holds nothing of what they
+            // would make (#2294), and its occurrences aren't where the
+            // assemblies' mates say (#158). The whole project's has them
+            // already.
+            let mut below = Vec::new();
+            if part.is_some() {
+                for a in crate::assembly::placed_parts(&project, id) {
+                    let ap = project.part(&a)?;
+                    let failed: Vec<(Id, Error)> = from_nothing
+                        .model(&a, &crate::doc::assembly::Rev::Working)
+                        .ok()
+                        .and_then(|m| m.failing.clone())
+                        .into_iter()
+                        .flatten()
+                        // Mates that can't hold are one finding, below. A
+                        // conflict is said here: doctor's issue is of the part's
+                        // own check.
+                        .filter(|(_, e)| e.code != Code::AssemblyUnsolved)
+                        .collect();
+                    let mut found = Vec::new();
+                    if crate::part::part_kind(ap) == crate::doc::files::PartKind::Assembly
+                        && let Ok(placed) = from_nothing.result(&a)
+                    {
+                        let placed = placed.clone();
+                        found.extend(unsolved(&a, &placed));
+                        found.extend(limit_findings(&a, ap));
+                        if !ap.motions.is_empty()
+                            && let Ok(model) =
+                                from_nothing.model(&a, &crate::doc::assembly::Rev::Working)
+                        {
+                            let input = crate::motion::Input {
+                                asm: &a,
+                                part: ap,
+                                result: &placed,
+                                model: &model,
+                                unit,
+                            };
+                            let (mut i, mut c) = (Default::default(), Default::default());
+                            let caches = crate::motion::Caches {
+                                interference: &mut i,
+                                clearance: &mut c,
+                            };
+                            for mut f in
+                                crate::motion::check_findings(&input, interference, caches, &job)?
+                            {
+                                f["severity"] =
+                                    json!(severity(f["code"].as_str().unwrap_or_default()));
+                                found.push(f);
+                            }
+                        }
+                    }
+                    below.push(Below {
+                        part: a,
+                        failed,
+                        found,
+                    });
+                }
+            }
+            let mut bodies = Vec::new();
+            // An instance of an obsolete release still builds; it is worth a
+            // look.
+            for w in fresh.warnings(id) {
+                if w["code"] == "instance_obsolete"
+                    && let Some(fid) = w["feature"]
+                        .as_str()
+                        .and_then(|f| Id::parse(f, "feature").ok())
+                {
+                    let mut f = finding(
+                        "instance_obsolete",
+                        id,
+                        &fid,
+                        w["message"].as_str().unwrap_or_default().to_owned(),
+                    );
+                    f["rev"] = w["rev"].clone();
+                    findings.push(f);
+                }
+                // An insert's warnings (design 521): its source failed, or its
+                // label is obsolete.
+                if let Some(code @ ("insert_obsolete" | "insert_source_failed")) =
+                    w["code"].as_str()
+                    && let Some(fid) = w["feature"]
+                        .as_str()
+                        .and_then(|f| Id::parse(f, "feature").ok())
+                {
+                    let message = w["message"].as_str().unwrap_or_default().to_owned();
+                    let mut f = finding(code, id, &fid, message);
+                    for k in ["of", "rev", "failing"] {
+                        if let Some(x) = w.get(k) {
+                            f[k] = x.clone();
+                        }
+                    }
+                    findings.push(f);
+                }
+                // A tool that changed nothing, skipped (#816).
+                if w["code"] == "feature_no_effect"
+                    && let Some(fid) = w["feature"]
+                        .as_str()
+                        .and_then(|f| Id::parse(f, "feature").ok())
+                {
+                    let message = w["message"].as_str().unwrap_or_default().to_owned();
+                    let mut f = finding("feature_no_effect", id, &fid, message);
+                    for k in ["target", "operation", "tool", "point", "seed", "instance"] {
+                        if let Some(x) = w.get(k) {
+                            f[k] = x.clone();
+                        }
+                    }
+                    findings.push(f);
+                }
+                // A cut's text counters left as islands (ryucad 55.B).
+                if w["code"] == "text_islands"
+                    && let Some(fid) = w["feature"]
+                        .as_str()
+                        .and_then(|f| Id::parse(f, "feature").ok())
+                {
+                    let message = w["message"].as_str().unwrap_or_default().to_owned();
+                    let mut f = finding("text_islands", id, &fid, message);
+                    for k in ["target", "entities", "lumps_before", "lumps_after"] {
+                        if let Some(x) = w.get(k) {
+                            f[k] = x.clone();
+                        }
+                    }
+                    findings.push(f);
+                }
+                // What a reference's import couldn't lay out or orient.
+                if let Some(code) = w["code"].as_str()
+                    && code.starts_with("reference_")
+                    && let Some(fid) = w["feature"]
+                        .as_str()
+                        .and_then(|f| Id::parse(f, "feature").ok())
+                {
+                    let message = w["message"].as_str().unwrap_or_default().to_owned();
+                    let mut f = finding(code, id, &fid, message);
+                    f["faces"] = w["faces"].clone();
+                    findings.push(f);
+                }
+            }
+            // Instances that share a volume, only when asked (design 525): a
+            // warning, since a press fit is meant; pairs ryukei can't
+            // intersect can't be checked.
+            let assembly = crate::part::part_kind(&p) == crate::doc::files::PartKind::Assembly;
+            if assembly && !interference {
+                let mut f = interference_not_checked(id);
+                let n = p.motions.len();
+                if n > 0 {
+                    let m = f["message"].as_str().unwrap_or_default().to_owned();
+                    f["message"] = json!(format!(
+                        "{m} (and sweeps its {n} saved motion(s) with interference)"
+                    ));
+                    f["motions"] = json!(n);
+                }
+                findings.push(f);
+            }
+            if assembly
+                && interference
+                && let Ok(model) = from_nothing.model(id, &crate::doc::assembly::Rev::Working)
+            {
+                let mut cache = crate::interference::Cache::default();
+                let found = crate::interference::find_for(id, &model, &[], &mut cache, &job)?;
+                for i in found["interferences"].as_array().into_iter().flatten() {
+                    let (a, b) = (
+                        i["a"].as_str().unwrap_or_default(),
+                        i["b"].as_str().unwrap_or_default(),
+                    );
+                    let message = match i["volume_m3"].as_f64() {
+                        Some(v) => format!("{a} and {b} share about {v:.3e} m³"),
+                        None => format!(
+                            "{a} and {b} share a volume, judged on their meshes (a reference import)"
+                        ),
+                    };
+                    let mut f = json!({
+                        "code": "instances_interfere", "severity": severity("instances_interfere"),
+                        "part": id, "a": i["a"], "b": i["b"], "volume_m3": i["volume_m3"],
+                        "box": i["box"], "message": message,
+                    });
+                    if i["approximate"] == true {
+                        f["approximate"] = json!(true);
+                    }
+                    findings.push(f);
+                }
+                let unchecked = found["unchecked"].as_array().cloned().unwrap_or_default();
+                if !unchecked.is_empty() {
+                    findings.push(json!({
+                        "code": "cannot_check", "severity": severity("cannot_check"), "part": id,
+                        "pairs": unchecked,
+                        "message": format!("{id}: {} pair(s) of instances could not be checked for interference", unchecked.len()),
+                    }));
+                }
+            }
+            // Each saved motion swept from nothing (plan 26.B): solve-only,
+            // and with interference only under --interference.
+            if crate::part::part_kind(&p) == crate::doc::files::PartKind::Assembly
+                && !p.motions.is_empty()
+                && let Ok(model) = from_nothing.model(id, &crate::doc::assembly::Rev::Working)
+            {
+                let input = crate::motion::Input {
+                    asm: id,
+                    part: &p,
+                    result: &fresh,
+                    model: &model,
+                    unit,
+                };
+                let (mut i, mut c) = (Default::default(), Default::default());
+                let caches = crate::motion::Caches {
+                    interference: &mut i,
+                    clearance: &mut c,
+                };
+                for mut f in crate::motion::check_findings(&input, interference, caches, &job)? {
+                    f["severity"] = json!(severity(f["code"].as_str().unwrap_or_default()));
+                    findings.push(f);
+                }
+            }
+            // Each solid as the model shows it, by founder, and the feature
+            // that left it so (which sizes its mesh).
+            let solids = crate::solid::Solids::of(&p);
+            for shown in fresh.shown(&solids) {
+                if let Some((f, b)) = shown.state {
+                    // An inserted solid nothing here acted on is its source's,
+                    // checked in the source: a board of hundreds of bodies
+                    // isn't checked again in every part inserting it.
+                    if shown.solid.is_path() && f.as_str() == shown.solid.founder_str() {
+                        continue;
+                    }
+                    bodies.push((shown.solid.clone(), f.clone(), b.clone()));
+                }
+            }
+            let loaded: Vec<crate::doc::files::Feature> = bodies
+                .iter()
+                .map(|(_, f, _)| p.features[f].as_ref().expect("built, so loaded").clone())
+                .collect();
+            let items: Vec<(&crate::doc::files::Feature, &Built)> = bodies
+                .iter()
+                .zip(&loaded)
+                .map(|((_, _, b), f)| (f, b.as_ref()))
+                .collect();
+            let meshes = crate::mesh::Cache::default().get_all_for(
+                &items,
+                crate::mesh::Quality::Normal,
+                usize::MAX,
+                &job,
+            )?;
+            let thin = project.manifest.thin_wall();
+            let found: Vec<Result<Vec<Value>>> = bodies
+                .par_iter()
+                .zip(&meshes)
+                .map(|((solid, _, b), m)| body_findings(id, solid, b, m, thin, &memo, &job))
+                .collect();
+            for f in found {
+                findings.extend(f?);
+            }
+            let checked: Vec<Value> = bodies
+                .iter()
+                .map(|(solid, f, _)| json!({"solid": solid, "shown": f}))
+                .collect();
+            out.insert(
+                id.clone(),
+                Judged {
+                    hash: fresh.hash.clone(),
+                    features,
+                    before,
+                    after: findings,
+                    below,
+                    solids: checked,
+                },
+            );
+        }
+        from_nothing.let_go(&placed)?;
+    }
+    Ok(out)
+}
+
+/// Each part of `judged` compared with the session's own rebuild of it,
+/// which a cache may have answered, and its findings, by part.
+fn against_session(
+    session: &mut Session,
+    ids: &[Id],
+    mut judged: BTreeMap<Id, Judged>,
+    holes: Option<crate::hole::check::Options>,
+    fasteners: Option<crate::fasteners::Options>,
+) -> Result<BTreeMap<Id, (Vec<Value>, Value)>> {
+    let job = session.job().clone();
+    let stage = job.begin(Phase::Check, "parts", ids.len());
+    // What the session already holds goes first, before a budget may let
+    // go of it unseen: a rebuild that is wrong is found here or nowhere.
+    let (held, others): (Vec<Id>, Vec<Id>) = ids
+        .iter()
+        .cloned()
+        .partition(|id| session.cached(id).is_some());
+    let (leaves, others): (Vec<Id>, Vec<Id>) = others
+        .into_iter()
+        .partition(|id| crate::assembly::is_leaf(session.project(), id));
+    let mut held = held;
+    held.sort_by_key(|id| !crate::assembly::is_leaf(session.project(), id));
+    let mut out = BTreeMap::new();
+    for (at_once, seen) in std::iter::once((&held[..], true))
+        .chain(leaves.chunks(ABREAST).map(|c| (c, false)))
+        .chain(others.chunks(1).map(|c| (c, false)))
+    {
+        if !seen {
+            session.rebuild_parts(at_once)?;
+        }
+        for id in at_once {
+            stage.step(|| id.to_string())?;
+            let fresh = judged.remove(id).expect("every part was judged");
+            let p = session.project().part(id)?.clone();
+            let cached: BTreeMap<Id, Value> = session
+                .rebuilt(id)?
+                .features
+                .iter()
+                .map(|(f, r)| (f.clone(), result(r)))
+                .collect();
+            let mut findings = Vec::new();
+            let mut features = Vec::new();
+            for (fid, r, failed) in fresh.features {
+                let mut v = r.clone();
+                v["id"] = json!(fid);
+                features.push(v);
+                let was = cached.get(&fid);
+                if was != Some(&r) {
+                    let mut f = finding(
+                        "cache_mismatch",
+                        id,
+                        &fid,
+                        format!(
+                            "{id}/{fid}: the session's result differs from a rebuild from nothing (a ryucad bug)"
+                        ),
+                    );
+                    f["fresh"] = r;
+                    f["cached"] = was.cloned().unwrap_or(Value::Null);
+                    findings.push(f);
+                }
+                findings.extend(failed.and_then(|e| self::failed(session, id, &fid, e)));
+            }
+            findings.extend(fresh.before);
+            // The hole checks, only when asked (`--holes`), as interference.
+            if let Some(opts) = holes {
+                let (found, _) = crate::hole::check::check(session, id, None, opts, None)?;
+                for f in found {
+                    let mut v = f.to_json();
+                    v["part"] = json!(id);
+                    v["source"] = json!("holes");
+                    findings.push(v);
+                }
+            }
+            // The fastener checks, only when asked (`--fasteners`), on
+            // assemblies.
+            if let Some(opts) = fasteners
+                && crate::part::part_kind(&p) == crate::doc::files::PartKind::Assembly
+            {
+                for f in crate::fasteners::check::run(session, id, None, opts)? {
+                    let mut v = f.to_json();
+                    v["part"] = json!(id);
+                    v["source"] = json!("fasteners");
+                    findings.push(v);
+                }
+            }
+            for b in fresh.below {
+                let failed = b
+                    .failed
+                    .into_iter()
+                    .map(|(fid, e)| feature_failed(session, &b.part, &fid, e));
+                for mut f in failed.chain(b.found) {
+                    f["in"] = json!(id);
+                    findings.push(f);
+                }
+            }
+            findings.extend(fresh.after);
+            let part = json!({"part": id, "hash": fresh.hash, "features": features,
+                              "solids": fresh.solids});
+            out.insert(id.clone(), (findings, part));
+        }
+        session.trim();
+    }
+    Ok(out)
+}
+
+/// How much of parts' rebuilds a session with no budget of its own (no
+/// daemon) holds while it is checked: hosted review checks 10,000 parts in
+/// 6 GiB (#2401).
+const HOLDS: u64 = 1 << 30;
+
 /// `check`: the whole project, or one part (with the project's own
 /// issues). With `against`, the report adds what changed from that
 /// revision to the working files, the model included (a pull request's
@@ -507,6 +971,31 @@ fn result(r: &Result<Output>) -> Value {
 pub(crate) const CHECK_LENGTHS: &[&str] = &["at"];
 
 pub fn run(
+    session: &mut Session,
+    part: Option<&str>,
+    against: Option<&str>,
+    results: bool,
+    interference: bool,
+    holes: Option<crate::hole::check::Options>,
+    fasteners: Option<crate::fasteners::Options>,
+) -> Result<Value> {
+    let ours = session.hold_within(HOLDS);
+    let report = report(
+        session,
+        part,
+        against,
+        results,
+        interference,
+        holes,
+        fasteners,
+    );
+    if ours {
+        session.hold_everything();
+    }
+    report
+}
+
+fn report(
     session: &mut Session,
     part: Option<&str>,
     against: Option<&str>,
@@ -543,8 +1032,11 @@ pub fn run(
     .iter()
     .map(|id| format!("parts/{id}/part.json"))
     .collect();
-    let job = session.job().clone();
-    let mut findings: Vec<Value> = crate::doctor::diagnose_for(session.root(), &job)
+    // The project is rebuilt twice, from nothing and by the session, never
+    // held twice; everything after reads the session's rebuilds.
+    let judged = from_nothing(session, part, &ids, interference)?;
+    let judged = against_session(session, &ids, judged, holes, fasteners)?;
+    let mut findings: Vec<Value> = crate::doctor::diagnose_with(session)
         .into_iter()
         // Item numbers are the BOM's findings below, with their parts, and
         // the dependencies and lock are `deps`'s.
@@ -625,338 +1117,9 @@ pub fn run(
         findings.extend(crate::drawing::request::findings(session, id));
     }
     let mut parts = Vec::new();
-    // From nothing: no cache, so the files alone decide.
-    let project = session.project().clone();
-    let pins = session.pins()?;
-    let unit = project.manifest.default_unit;
-    let mut from_nothing = Rebuild::new(&project, &pins, Store::default());
-    from_nothing.job = job.clone();
-    from_nothing.heal_budget = session.heal_budget();
-    from_nothing.edit_budget = session.edit_budget();
-    let stage = job.begin(Phase::Check, "parts", ids.len());
-    let memo = ThinMemo::default();
-    for id in &ids {
-        stage.step(|| id.to_string())?;
-        let p = project.part(id)?.clone();
-        let fresh = from_nothing.result(id)?.clone();
-        let cached = session.rebuilt(id)?.clone();
-        let mut features = Vec::new();
-        let mut bodies = Vec::new();
-        for (fid, r) in &fresh.features {
-            features.push({
-                let mut v = result(r);
-                v["id"] = json!(fid);
-                v
-            });
-            let was = cached
-                .features
-                .iter()
-                .find(|(c, _)| c == fid)
-                .map(|(_, r)| r);
-            if was.map(result) != Some(result(r)) {
-                let mut f = finding(
-                    "cache_mismatch",
-                    id,
-                    fid,
-                    format!(
-                        "{id}/{fid}: the session's result differs from a rebuild from nothing (a ryucad bug)"
-                    ),
-                );
-                f["fresh"] = result(r);
-                f["cached"] = was.map_or(Value::Null, result);
-                findings.push(f);
-            }
-            findings.extend(failed(session, id, fid, r));
-        }
-        findings.extend(unsolved(id, &fresh));
-        findings.extend(limit_findings(id, &p));
-        findings.extend(fastener_part_findings(session.project(), id, &p));
-        if let Some((fid, c)) = crate::components::component_of(&p)
-            && c.supplier.is_none()
-        {
-            findings.push(finding(
-                "component_unsourced",
-                id,
-                fid,
-                format!(
-                    "{id} is a {} with no supplier part number: its BOM row says nothing to buy by; place it by its part number, or give its feature a supplier",
-                    c.family
-                ),
-            ));
-        }
-        // The hole checks, only when asked (`--holes`), as interference.
-        if let Some(opts) = holes {
-            let (found, _) = crate::hole::check::check(session, id, None, opts, None)?;
-            for f in found {
-                let mut v = f.to_json();
-                v["part"] = json!(id);
-                v["source"] = json!("holes");
-                findings.push(v);
-            }
-        }
-        // The fastener checks, only when asked (`--fasteners`), on
-        // assemblies.
-        if let Some(opts) = fasteners
-            && crate::part::part_kind(&p) == crate::doc::files::PartKind::Assembly
-        {
-            for f in crate::fasteners::check::run(session, id, None, opts)? {
-                let mut v = f.to_json();
-                v["part"] = json!(id);
-                v["source"] = json!("fasteners");
-                findings.push(v);
-            }
-        }
-        // A part's check takes in what fails in every part and assembly it
-        // places, at any depth, once each: it holds nothing of what they
-        // would make (#2294), and its occurrences aren't where the
-        // assemblies' mates say (#158). The whole project's has them
-        // already.
-        if part.is_some() {
-            for a in crate::assembly::placed_parts(&project, id) {
-                let ap = project.part(&a)?;
-                let mut found: Vec<Value> = from_nothing
-                    .model(&a, &crate::doc::assembly::Rev::Working)
-                    .ok()
-                    .and_then(|m| m.failing.clone())
-                    .into_iter()
-                    .flatten()
-                    // Mates that can't hold are one finding, below. A
-                    // conflict is said here: doctor's issue is of the part's
-                    // own check.
-                    .filter(|(_, e)| e.code != Code::AssemblyUnsolved)
-                    .map(|(fid, e)| feature_failed(session, &a, &fid, e))
-                    .collect();
-                if crate::part::part_kind(ap) == crate::doc::files::PartKind::Assembly
-                    && let Ok(placed) = from_nothing.result(&a)
-                {
-                    let placed = placed.clone();
-                    found.extend(unsolved(&a, &placed));
-                    found.extend(limit_findings(&a, ap));
-                    if !ap.motions.is_empty()
-                        && let Ok(model) =
-                            from_nothing.model(&a, &crate::doc::assembly::Rev::Working)
-                    {
-                        let input = crate::motion::Input {
-                            asm: &a,
-                            part: ap,
-                            result: &placed,
-                            model: &model,
-                            unit,
-                        };
-                        let (mut i, mut c) = (Default::default(), Default::default());
-                        let caches = crate::motion::Caches {
-                            interference: &mut i,
-                            clearance: &mut c,
-                        };
-                        for mut f in
-                            crate::motion::check_findings(&input, interference, caches, &job)?
-                        {
-                            f["severity"] = json!(severity(f["code"].as_str().unwrap_or_default()));
-                            found.push(f);
-                        }
-                    }
-                }
-                for mut f in found {
-                    f["in"] = json!(id);
-                    findings.push(f);
-                }
-            }
-        }
-        // An instance of an obsolete release still builds; it is worth a
-        // look.
-        for w in fresh.warnings(id) {
-            if w["code"] == "instance_obsolete"
-                && let Some(fid) = w["feature"]
-                    .as_str()
-                    .and_then(|f| Id::parse(f, "feature").ok())
-            {
-                let mut f = finding(
-                    "instance_obsolete",
-                    id,
-                    &fid,
-                    w["message"].as_str().unwrap_or_default().to_owned(),
-                );
-                f["rev"] = w["rev"].clone();
-                findings.push(f);
-            }
-            // An insert's warnings (design 521): its source failed, or its
-            // label is obsolete.
-            if let Some(code @ ("insert_obsolete" | "insert_source_failed")) = w["code"].as_str()
-                && let Some(fid) = w["feature"]
-                    .as_str()
-                    .and_then(|f| Id::parse(f, "feature").ok())
-            {
-                let message = w["message"].as_str().unwrap_or_default().to_owned();
-                let mut f = finding(code, id, &fid, message);
-                for k in ["of", "rev", "failing"] {
-                    if let Some(x) = w.get(k) {
-                        f[k] = x.clone();
-                    }
-                }
-                findings.push(f);
-            }
-            // A tool that changed nothing, skipped (#816).
-            if w["code"] == "feature_no_effect"
-                && let Some(fid) = w["feature"]
-                    .as_str()
-                    .and_then(|f| Id::parse(f, "feature").ok())
-            {
-                let message = w["message"].as_str().unwrap_or_default().to_owned();
-                let mut f = finding("feature_no_effect", id, &fid, message);
-                for k in ["target", "operation", "tool", "point", "seed", "instance"] {
-                    if let Some(x) = w.get(k) {
-                        f[k] = x.clone();
-                    }
-                }
-                findings.push(f);
-            }
-            // A cut's text counters left as islands (ryucad 55.B).
-            if w["code"] == "text_islands"
-                && let Some(fid) = w["feature"]
-                    .as_str()
-                    .and_then(|f| Id::parse(f, "feature").ok())
-            {
-                let message = w["message"].as_str().unwrap_or_default().to_owned();
-                let mut f = finding("text_islands", id, &fid, message);
-                for k in ["target", "entities", "lumps_before", "lumps_after"] {
-                    if let Some(x) = w.get(k) {
-                        f[k] = x.clone();
-                    }
-                }
-                findings.push(f);
-            }
-            // What a reference's import couldn't lay out or orient.
-            if let Some(code) = w["code"].as_str()
-                && code.starts_with("reference_")
-                && let Some(fid) = w["feature"]
-                    .as_str()
-                    .and_then(|f| Id::parse(f, "feature").ok())
-            {
-                let message = w["message"].as_str().unwrap_or_default().to_owned();
-                let mut f = finding(code, id, &fid, message);
-                f["faces"] = w["faces"].clone();
-                findings.push(f);
-            }
-        }
-        // Instances that share a volume, only when asked (design 525): a
-        // warning, since a press fit is meant; pairs ryukei can't
-        // intersect can't be checked.
-        let assembly = crate::part::part_kind(&p) == crate::doc::files::PartKind::Assembly;
-        if assembly && !interference {
-            let mut f = interference_not_checked(id);
-            let n = p.motions.len();
-            if n > 0 {
-                let m = f["message"].as_str().unwrap_or_default().to_owned();
-                f["message"] = json!(format!(
-                    "{m} (and sweeps its {n} saved motion(s) with interference)"
-                ));
-                f["motions"] = json!(n);
-            }
-            findings.push(f);
-        }
-        if assembly
-            && interference
-            && let Ok(model) = from_nothing.model(id, &crate::doc::assembly::Rev::Working)
-        {
-            let mut cache = crate::interference::Cache::default();
-            let found = crate::interference::find_for(id, &model, &[], &mut cache, &job)?;
-            for i in found["interferences"].as_array().into_iter().flatten() {
-                let (a, b) = (
-                    i["a"].as_str().unwrap_or_default(),
-                    i["b"].as_str().unwrap_or_default(),
-                );
-                let message = match i["volume_m3"].as_f64() {
-                    Some(v) => format!("{a} and {b} share about {v:.3e} m³"),
-                    None => format!(
-                        "{a} and {b} share a volume, judged on their meshes (a reference import)"
-                    ),
-                };
-                let mut f = json!({
-                    "code": "instances_interfere", "severity": severity("instances_interfere"),
-                    "part": id, "a": i["a"], "b": i["b"], "volume_m3": i["volume_m3"],
-                    "box": i["box"], "message": message,
-                });
-                if i["approximate"] == true {
-                    f["approximate"] = json!(true);
-                }
-                findings.push(f);
-            }
-            let unchecked = found["unchecked"].as_array().cloned().unwrap_or_default();
-            if !unchecked.is_empty() {
-                findings.push(json!({
-                    "code": "cannot_check", "severity": severity("cannot_check"), "part": id,
-                    "pairs": unchecked,
-                    "message": format!("{id}: {} pair(s) of instances could not be checked for interference", unchecked.len()),
-                }));
-            }
-        }
-        // Each saved motion swept from nothing (plan 26.B): solve-only,
-        // and with interference only under --interference.
-        if crate::part::part_kind(&p) == crate::doc::files::PartKind::Assembly
-            && !p.motions.is_empty()
-            && let Ok(model) = from_nothing.model(id, &crate::doc::assembly::Rev::Working)
-        {
-            let input = crate::motion::Input {
-                asm: id,
-                part: &p,
-                result: &fresh,
-                model: &model,
-                unit,
-            };
-            let (mut i, mut c) = (Default::default(), Default::default());
-            let caches = crate::motion::Caches {
-                interference: &mut i,
-                clearance: &mut c,
-            };
-            for mut f in crate::motion::check_findings(&input, interference, caches, &job)? {
-                f["severity"] = json!(severity(f["code"].as_str().unwrap_or_default()));
-                findings.push(f);
-            }
-        }
-        // Each solid as the model shows it, by founder, and the feature
-        // that left it so (which sizes its mesh).
-        let solids = crate::solid::Solids::of(&p);
-        for shown in fresh.shown(&solids) {
-            if let Some((f, b)) = shown.state {
-                // An inserted solid nothing here acted on is its source's,
-                // checked in the source: a board of hundreds of bodies
-                // isn't checked again in every part inserting it.
-                if shown.solid.is_path() && f.as_str() == shown.solid.founder_str() {
-                    continue;
-                }
-                bodies.push((shown.solid.clone(), f.clone(), b.clone()));
-            }
-        }
-        let loaded: Vec<crate::doc::files::Feature> = bodies
-            .iter()
-            .map(|(_, f, _)| p.features[f].as_ref().expect("built, so loaded").clone())
-            .collect();
-        let items: Vec<(&crate::doc::files::Feature, &Built)> = bodies
-            .iter()
-            .zip(&loaded)
-            .map(|((_, _, b), f)| (f, b.as_ref()))
-            .collect();
-        let meshes = crate::mesh::Cache::default().get_all_for(
-            &items,
-            crate::mesh::Quality::Normal,
-            usize::MAX,
-            &job,
-        )?;
-        let thin = session.project().manifest.thin_wall();
-        let found: Vec<Result<Vec<Value>>> = bodies
-            .par_iter()
-            .zip(&meshes)
-            .map(|((solid, _, b), m)| body_findings(id, solid, b, m, thin, &memo, &job))
-            .collect();
-        for f in found {
-            findings.extend(f?);
-        }
-        let checked: Vec<Value> = bodies
-            .iter()
-            .map(|(solid, f, _)| json!({"solid": solid, "shown": f}))
-            .collect();
-        parts.push(json!({"part": id, "hash": fresh.hash, "features": features,
-                          "solids": checked}));
+    for (found, part) in judged.into_values() {
+        findings.extend(found);
+        parts.push(part);
     }
     let count = |s: &str| findings.iter().filter(|f| f["severity"] == s).count();
     let (errors, warnings) = (count("error"), count("warning"));
@@ -2008,6 +2171,107 @@ mod tests {
         let e = call(&mut s, "check", json!({})).unwrap_err();
         assert_eq!(codes(&e.details), ["cache_mismatch c"]);
         assert_eq!(e.details["findings"][0]["cached"]["error"], "internal");
+    }
+
+    /// #2401: `check` never holds the project's two rebuilds together, and
+    /// lets go of what it has compared; every difference a cache's wrong
+    /// entry makes, in a part and in the assemblies over it, shows as it
+    /// did, whatever the session may hold.
+    #[test]
+    fn a_wrong_entry_in_the_disk_cache_is_found_whatever_is_held() {
+        let (dir, _s) = crate::field::tests::beside_plain_parts();
+        let cache = tempfile::tempdir().unwrap();
+        let opened = || {
+            let disk = crate::cache::Disk::open(cache.path(), [7; 32]);
+            Session::open(dir.path())
+                .unwrap()
+                .with_disk(Some(std::sync::Arc::new(disk)))
+        };
+        let report = |v: Result<Value>| v.unwrap_or_else(|e| e.details);
+        let sound = report(call(&mut opened(), "check", json!({"interference": true})));
+        assert!(!sound.to_string().contains("cache_mismatch"), "{sound}");
+        // Each body's entry given another's bytes: sound, but wrong.
+        let mut entries = Vec::new();
+        let mut dirs = vec![cache.path().to_owned()];
+        while let Some(d) = dirs.pop() {
+            for e in std::fs::read_dir(d).unwrap() {
+                let path = e.unwrap().path();
+                if path.is_dir() {
+                    dirs.push(path);
+                } else if path.components().any(|c| c.as_os_str() == "features") {
+                    entries.push(path);
+                }
+            }
+        }
+        entries.sort();
+        assert!(entries.len() >= 6, "{entries:?}");
+        let mut bytes: Vec<Vec<u8>> = entries.iter().map(|p| std::fs::read(p).unwrap()).collect();
+        bytes.rotate_left(1);
+        let plant = || {
+            for (path, bytes) in entries.iter().zip(&bytes) {
+                std::fs::write(path, bytes).unwrap();
+            }
+        };
+        let mut found = Vec::new();
+        for budget in [0, 1, 1 << 40] {
+            plant();
+            let mut s = opened().with_budget(budget);
+            // Asked twice: the second time of a session that holds what
+            // its budget lets it.
+            for _ in 0..2 {
+                let e = call(&mut s, "check", json!({"interference": true})).unwrap_err();
+                assert_eq!(e.code, Code::CheckFailed);
+                found.push(e.details);
+            }
+        }
+        for f in &found[1..] {
+            assert_eq!(f, &found[0]);
+        }
+        let differ: Vec<String> = found[0]["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "cache_mismatch")
+            .map(|f| {
+                format!(
+                    "{}/{}",
+                    f["part"].as_str().unwrap(),
+                    f["feature"].as_str().unwrap()
+                )
+            })
+            .collect();
+        for k in 0..6 {
+            assert!(differ.contains(&format!("q{k}/b")), "{differ:?}");
+        }
+        // What was built from nothing is right all the same.
+        assert_eq!(found[0]["parts"], sound["parts"]);
+        let rest = |v: &Value| -> Vec<Value> {
+            let all = v["findings"].as_array().unwrap().iter();
+            all.filter(|f| f["code"] != "cache_mismatch")
+                .cloned()
+                .collect()
+        };
+        assert_eq!(rest(&found[0]), rest(&sound));
+    }
+
+    /// A rebuild the session holds and has wrong is compared before the
+    /// budget may let go of it.
+    #[test]
+    fn a_wrong_rebuild_is_found_before_a_budget_lets_it_go() {
+        let (_dir, mut s) = crate::field::tests::beside_plain_parts();
+        for k in 0..6 {
+            s.rebuilt(&id(&format!("q{k}"))).unwrap();
+        }
+        for k in 0..6 {
+            let wrong = Error::new(Code::Internal, "not what the files say");
+            s.cached_mut(&id(&format!("q{k}"))).unwrap().features[0].1 = Err(wrong);
+        }
+        let e = call(&mut s, "check", json!({})).unwrap_err();
+        let n = codes(&e.details)
+            .iter()
+            .filter(|c| *c == "cache_mismatch b")
+            .count();
+        assert_eq!(n, 6, "{}", e.details);
     }
 
     #[test]

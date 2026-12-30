@@ -984,6 +984,16 @@ pub(crate) fn is_leaf(project: &Project, id: &Id) -> bool {
     project.parts.get(id).is_some_and(|p| !reads_parts(p))
 }
 
+/// Every part some part of the project places or inserts as it is now.
+pub(crate) fn placed_anywhere(project: &Project) -> BTreeSet<Id> {
+    let features = project.parts.values().flat_map(|p| p.features.values());
+    features
+        .filter_map(|f| reads_node(f.as_ref().ok()?))
+        .filter(|(_, rev)| *rev == Rev::Working)
+        .map(|(part, _)| part)
+        .collect()
+}
+
 /// Rebuilds parts and the assemblies over them, a part before every
 /// assembly that places it, reusing what its [`Store`] holds. `fresh`
 /// lists, in order, the parts at `working` it rebuilt.
@@ -1081,6 +1091,27 @@ impl<'p> Rebuild<'p> {
             self.store.results.remove(id);
             self.store.caches.remove(id);
         }
+    }
+
+    /// Lets go of the rebuilds of parts that place nothing, keeping the
+    /// models of those in `placed`: what the assemblies over them read.
+    pub(crate) fn let_go(&mut self, placed: &BTreeSet<Id>) -> Result<()> {
+        let held: Vec<Id> = self
+            .store
+            .results
+            .keys()
+            .filter(|id| is_leaf(self.project, id))
+            .cloned()
+            .collect();
+        for id in held {
+            if placed.contains(&id) {
+                self.model(&id, &Rev::Working)?;
+            }
+            self.store.results.remove(&id);
+            self.store.caches.remove(&id);
+        }
+        self.fresh.clear();
+        Ok(())
     }
 
     /// The project being rebuilt.
@@ -1961,6 +1992,33 @@ pub(crate) mod tests {
     use crate::testing::{call, fresh};
     use serde_json::{Value, json};
     use std::path::Path;
+
+    /// #2401: a rebuild from nothing lets go of the parts an assembly
+    /// places, not of what it places of them.
+    #[test]
+    fn parts_let_go_are_placed_without_being_built_again() {
+        let (_dir, mut s) = crate::field::tests::beside_plain_parts();
+        let (project, pins) = (s.project().clone(), s.pins().unwrap());
+        let placed = placed_anywhere(&project);
+        assert_eq!(placed.len(), 7, "{placed:?}");
+        let (leaves, over): (Vec<Id>, Vec<Id>) = project
+            .parts
+            .keys()
+            .cloned()
+            .partition(|id| is_leaf(&project, id));
+        let mut whole = Rebuild::new(&project, &pins, Store::default());
+        let mut r = Rebuild::new(&project, &pins, Store::default());
+        for some in leaves.chunks(3) {
+            r.build_parts(some).unwrap();
+            r.let_go(&placed).unwrap();
+            assert!(r.store.results.is_empty() && r.store.caches.is_empty());
+        }
+        for asm in &over {
+            let hash = r.result(asm).unwrap().hash.clone();
+            assert_eq!(hash, whole.result(asm).unwrap().hash);
+        }
+        assert_eq!(r.fresh, over);
+    }
 
     #[test]
     fn a_subassembly_moved_with_its_contents_moved_back_changes_the_hash() {
