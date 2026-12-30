@@ -257,12 +257,18 @@ fn an_idle_repaint_builds_no_tile_again() {
                 .iter()
                 .any(|r| r.text.starts_with("lid"))
     });
+    // The doctor's report comes 2 s after a change, and may change the tree.
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && !ws.doctor_pending()
+    });
     h.run_steps(3);
     let changed = tile_builds(&h);
     assert!(
         changed.0 > idle.0 && changed.1 > idle.1 && changed.2 > idle.2,
         "a change built {changed:?}, from {idle:?}"
     );
+    std::thread::sleep(Duration::from_millis(2500));
     h.run_steps(30);
     assert_eq!(tile_builds(&h), changed, "an idle repaint built a tile");
 }
