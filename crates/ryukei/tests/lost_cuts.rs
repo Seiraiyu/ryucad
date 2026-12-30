@@ -178,35 +178,33 @@ fn uncertain(got: Result<Body, ryukei::Error>, what: &str) {
 }
 
 /// A lid tens of nanometres under the height its side's plane touches the
-/// cone at (#2352): the body the steps after the cut would make has two
-/// flat faces crossing, or a flat face whose outline crosses itself, which
-/// `check` and `check_intersections` pass (#2353). Refused, not returned.
+/// cone at (#2352): the curve of the box's side passes the touch further
+/// off than it was cut at, and the body had two flat faces crossing, or a
+/// flat face whose outline crosses itself (#2353). The touch is on the
+/// curve, and the cut is right. The last two cones less the box are refused.
 #[test]
-fn a_cut_whose_faces_would_cross_is_refused() {
-    let steep = |e: f64| -> Pose {
-        let (size, z) = ([1.6e-3, 8e-4, 4e-3], 6e-3 + e);
-        ([0.01, 0.05], size, [6.4e-3, -1.6e-4, z])
-    };
-    for op in [BooleanOp::Intersect, BooleanOp::Subtract, BooleanOp::Unite] {
-        uncertain(cut(op, steep(-3e-8)), &format!("{op:?}"));
-    }
-    let pose = (
-        [0.01, 0.1],
-        [1.6e-3, 8e-4, 8e-3],
-        [6.4e-3, -1.6e-4, 0.012 - 5e-8],
-    );
-    uncertain(cut(BooleanOp::Unite, pose), "steeper");
-}
-
-/// The same from curves the samples all found, so that nothing marks the
-/// cut (#2353): the unite's flat face crosses itself, and measures, meshes
-/// or cuts wrongly after.
-#[test]
-fn an_outline_crossing_itself_is_refused_in_any_cone_cut() {
-    for e in [2e-8, 5e-8] {
-        let size = [3e-3, 1e-3, 0.028];
-        let pose = ([0.01, 0.1], size, [3e-3, -3.5e-4, 0.042 - e]);
-        uncertain(cut(BooleanOp::Unite, pose), &format!("{e:e}"));
+fn a_lid_just_under_a_touch_is_cut_and_joined() {
+    let all = [
+        ([50.0, 100.0], [2.8, 0.8, 4.0], [40.0, -0.16, 16.0], 20.0),
+        ([10.0, 100.0], [3.0, 1.0, 28.0], [3.0, -0.35, 42.0], 20.0),
+        ([10.0, 100.0], [3.0, 1.0, 28.0], [3.0, -0.35, 42.0], 50.0),
+        ([10.0, 100.0], [2.8, 0.8, 8.0], [8.0, -0.16, 12.0], 50.0),
+        ([10.0, 50.0], [1.6, 0.8, 4.0], [6.4, -0.16, 6.0], 30.0),
+        ([10.0, 100.0], [1.6, 0.8, 8.0], [6.4, -0.16, 12.0], 50.0),
+    ];
+    for (i, ([r, h], size, [x, y, z], under)) in all.into_iter().enumerate() {
+        let (body, inside) = cone(r * 1e-3, h * 1e-3);
+        let place = at(x * 1e-3, y * 1e-3, z * 1e-3 - under * 1e-9);
+        let what = format!("r {r} h {h}, {under} nm under");
+        let refused = held(&what, &body, &inside, size.map(|v| v * 1e-3), &place);
+        if i < 4 {
+            assert_eq!(refused, Vec::<String>::new());
+        } else {
+            assert!(
+                refused.len() == 1 && refused[0].contains("Subtract"),
+                "{refused:?}"
+            );
+        }
     }
 }
 
