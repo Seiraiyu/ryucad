@@ -1028,6 +1028,12 @@ pub struct Model {
     /// What the window hides, as its participant's hidden set says:
     /// occurrences (`<asm>/<path>`) and solids (`<part>/<solid>`).
     pub hidden: std::collections::BTreeSet<String>,
+    /// Whether the window is in X-ray, and what it draws see-through by
+    /// hand (named as `hidden` is), as its participant says: what is glass
+    /// is [`crate::core::glass::Glass`]. Neither moves
+    /// [`Model::generation`]: the same meshes are drawn.
+    pub xray: bool,
+    pub see_through: std::collections::BTreeSet<String>,
     /// Where the explode drawn moves an assembly's occurrences: its
     /// assembly, and each moved occurrence's offset by path, applied
     /// after its pose ([`Model::pose`]).

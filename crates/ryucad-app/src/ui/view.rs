@@ -4,6 +4,7 @@
 
 use crate::core::compare::FaceMark;
 use crate::core::cube::{Cube, Hit as CubeHit};
+use crate::core::glass::Glass;
 use crate::core::model::BodyKey;
 use crate::core::nav::{Buttons, Gesture, Modifiers, Nav, Projector};
 use crate::core::pick::{Hit, Picker, Place};
@@ -108,6 +109,8 @@ pub struct View {
     /// What the selections, highlights and lit lists paint, as last
     /// worked out ([`View::ask`]).
     asked: Option<Asked>,
+    /// What is drawn see-through, as last worked out ([`View::glass`]).
+    glass: Option<GlassFor>,
     /// How many times the painted instances' bodies were found.
     paint_finds: u64,
     texture: Option<egui::TextureId>,
@@ -491,6 +494,7 @@ impl View {
             reference: None,
             scene: None,
             asked: None,
+            glass: None,
             paint_finds: 0,
             texture: None,
             framed: false,
@@ -1316,6 +1320,38 @@ impl View {
             None => {}
         }
         self.asked = Some(asked);
+    }
+
+    /// What is drawn see-through: worked out again only when the model,
+    /// what was made see-through or, in X-ray, what is selected or
+    /// highlighted changes. This window's own selection counts, and
+    /// anyone's highlights; the pointer and `Model::lit` don't.
+    pub fn glass(&mut self, ws: &Workspace) -> Arc<Glass> {
+        let m = &ws.model;
+        let mut chosen: Vec<String> = Vec::new();
+        if m.xray {
+            chosen.extend(ws.myself().into_iter().flat_map(|me| me.selection.clone()));
+            let all = ws.session.people.all.values().flat_map(|p| &p.highlights);
+            chosen.extend(all.flat_map(|h| h.entities.iter().cloned()));
+        }
+        let kept = self.glass.take().filter(|g| {
+            g.generation == m.generation
+                && g.glass.all == m.xray
+                && g.chosen == chosen
+                && g.see_through == m.see_through
+        });
+        let kept = kept.unwrap_or_else(|| GlassFor {
+            generation: m.generation,
+            see_through: m.see_through.clone(),
+            glass: Arc::new(Glass::of(m, &chosen)),
+            chosen,
+        });
+        debug_assert_eq!(
+            *kept.glass,
+            Glass::of(m, &kept.chosen),
+            "what is see-through changed with no new `Model::generation`"
+        );
+        Arc::clone(&self.glass.insert(kept).glass)
     }
 
     /// What a shell, offset, mirror or split chosen in the tree adds to
@@ -3650,6 +3686,15 @@ impl View {
         let uv = egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0));
         ui.painter().image(id, rect, uv, egui::Color32::WHITE);
     }
+}
+
+/// What is drawn see-through, and what it was worked out from.
+struct GlassFor {
+    generation: u64,
+    see_through: std::collections::BTreeSet<String>,
+    /// What is selected or highlighted, in X-ray.
+    chosen: Vec<String>,
+    glass: Arc<Glass>,
 }
 
 /// What was asked to be painted, reference by reference, and what that

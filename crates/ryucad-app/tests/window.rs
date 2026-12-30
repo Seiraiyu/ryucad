@@ -10121,6 +10121,62 @@ fn a_selection_is_found_and_painted_once() {
     assert!(counts(&h).0 > was.0, "another selection");
 }
 
+/// Design 1838: what is see-through follows the session, and what is
+/// selected or highlighted stays solid in X-ray; the pointer and what a
+/// tile lights up change nothing.
+#[test]
+fn what_is_glass_follows_the_session() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    // Whether each bolt is glass now.
+    let glass = |h: &mut Harness<'static, App>| {
+        let o = h.state_mut().opened_mut();
+        let g = o.view.glass(&o.ws);
+        ["b1/shank", "b2/shank"].map(|b| g.is(&("frame".into(), b.into())))
+    };
+    let until = |h: &mut Harness<'static, App>, want: [bool; 2]| {
+        let t = Instant::now();
+        while glass(h) != want {
+            assert!(t.elapsed() < Duration::from_secs(30), "never {want:?}");
+            h.step();
+            std::thread::sleep(Duration::from_millis(5));
+        }
+    };
+    assert_eq!(glass(&mut h), [false; 2]);
+    let made = h.state().opened().ws.model.generation;
+    p.ok(&["xray", "on"]);
+    until(&mut h, [true; 2]);
+    // The pointer over a bolt, and one lit by a tile: still glass.
+    over_body(&mut h, "b2/shank");
+    let lit = vec![("frame/b1".to_owned(), [0.0, 0.8, 0.0])];
+    h.state_mut().opened_mut().ws.model.lit = std::sync::Arc::new(lit);
+    h.run_steps(2);
+    assert_eq!(glass(&mut h), [true; 2]);
+    p.ok(&["highlight", "frame/b2"]);
+    until(&mut h, [true, false]);
+    p.ok(&["highlight", "--clear"]);
+    until(&mut h, [true; 2]);
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .select(vec!["frame/b1".into()], ryucad::live::SelectMode::Replace);
+    until(&mut h, [false, true]);
+    // See-through by hand: glass though it is selected, and out of X-ray.
+    p.ok(&["see-through", "frame/b1"]);
+    until(&mut h, [true; 2]);
+    p.ok(&["xray", "off"]);
+    until(&mut h, [true, false]);
+    p.ok(&["see-through", "--all-solid"]);
+    until(&mut h, [false; 2]);
+    // The same meshes throughout: nothing was built or fetched again.
+    assert_eq!(h.state().opened().ws.model.generation, made);
+}
+
 /// The last paint wins, whole instance or face.
 #[test]
 fn the_last_paint_wins_whole_or_face() {

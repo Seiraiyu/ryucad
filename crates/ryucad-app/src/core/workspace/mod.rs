@@ -660,6 +660,12 @@ impl Workspace {
             self.model.hidden = hidden;
             self.model.generation += 1;
         }
+        let (xray, see_through) = self
+            .myself()
+            .map(|m| (m.xray, m.see_through.iter().cloned().collect()))
+            .unwrap_or_default();
+        self.model.xray = xray;
+        self.model.see_through = see_through;
     }
 
     /// Sends `req`, as the window's mode allows: as it is, as a proposed
