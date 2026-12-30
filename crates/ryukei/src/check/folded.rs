@@ -165,6 +165,7 @@ mod tests {
     }
 
     fn new(out: &Body, input: &Body) -> Option<EdgeId> {
+        // unmetered: a test of a block
         newly_folded(out, input, &Meter::free())
     }
 
@@ -213,8 +214,9 @@ mod tests {
     /// As the offsets and tweaks ask it, of a body sound but for its fold.
     #[test]
     fn a_result_with_a_new_fold_is_refused() {
-        let judge =
-            |out: &Body, input: &Body| crate::offset::build::judge(out, input, &Meter::free());
+        // unmetered: a test of a block
+        let m = Meter::free();
+        let judge = |out: &Body, input: &Body| crate::offset::build::judge(out, input, &m);
         let [clean, folded, longer] = [0.0, 1e-5, 1e-3].map(|back| block(1, back).0);
         for b in [&clean, &folded, &longer] {
             assert_eq!(crate::check::check(b), []);
