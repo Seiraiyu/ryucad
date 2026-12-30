@@ -7,6 +7,8 @@
 //! thousand bolts are one mesh. Selections, highlights and hover paint
 //! over faces from a small buffer built every frame, drawn at their
 //! occurrences' poses, so moving the mouse never uploads the model again.
+//! Whole bodies are painted from the buffers they already have, one draw
+//! a run at the painted occurrences ([`Scene::paint_bodies`]).
 //! A body is uploaded once per look too ([`crate::core::appearance`]):
 //! occurrences drawn alike share it, and a colour change uploads vertices
 //! again but fetches no mesh. Translucent faces, and the edges they bound,

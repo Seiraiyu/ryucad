@@ -1,6 +1,6 @@
 //! Design 1384's frame bar (ryucad 44): the real window (`App`, through
 //! `egui_kittest` on the hardware adapter) against real daemons, each
-//! frame timed by its phases (`core::clock`), in the six scenarios behind
+//! frame timed by its phases (`core::clock`), in the scenarios behind
 //! #1503-#1506, #1514 and #1515. It prints each phase's median, 95th
 //! percentile and worst per scenario; a frame past `STALL` stops its
 //! scenario as stalled. 44.A asserted no time; 44.B asserts scenarios 2

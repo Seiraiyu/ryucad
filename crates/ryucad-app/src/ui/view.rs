@@ -1268,6 +1268,12 @@ impl View {
                 && Arc::ptr_eq(&a.lit, &ws.model.lit)
                 && a.refs == refs
         });
+        if let Some(a) = &old {
+            debug_assert!(
+                a.same_bodies(&ws.model),
+                "the painted bodies changed with no new `Model::generation`"
+            );
+        }
         if old.as_ref().is_some_and(|a| a.picker == picker) {
             self.asked = old;
             return;
@@ -3661,6 +3667,18 @@ struct Asked {
     /// painted for: the last one covering it.
     last: std::collections::HashMap<BodyKey, usize>,
     bodies: Arc<PaintedBodies>,
+}
+
+impl Asked {
+    /// Whether `model` still answers with these bodies, found again (the
+    /// debug check of what [`View::ask`] keeps).
+    fn same_bodies(&self, model: &crate::core::model::Model) -> bool {
+        let refs: Vec<&str> = (self.refs.iter().chain(self.lit.iter()))
+            .map(|(e, _)| e.as_str())
+            .collect();
+        let found = model.bodies_among(&refs);
+        found.len() == self.last.len() && found.iter().all(|(k, i)| self.last.get(k) == Some(i))
+    }
 }
 
 /// What [`View::painted`] paints this frame.
