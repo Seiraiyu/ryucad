@@ -1,0 +1,43 @@
+# Scratch: ryustep's checks and mass with KiCad's 3D models, on main with
+# #2369 and on the commit before it. Never merged.
+name: Scratch KiCad checks
+on:
+  push:
+    branches: [scratch/kicad-checks-2369]
+permissions:
+  contents: read
+jobs:
+  steps:
+    name: ${{ matrix.test }} at ${{ matrix.at }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    strategy:
+      fail-fast: false
+      matrix:
+        test: [checks, mass]
+        at: [with-2369, before-2369]
+        include:
+          - at: with-2369
+            ref: a274ded62df81a7ce2534d8f40140ac4c9ee6948
+          - at: before-2369
+            ref: 86fef38e50ddf7dadea52cf1c2db46237d7450dc
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+      - name: room on the disk
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL && df -h /
+      - run: rustup toolchain install
+      - uses: actions/cache/restore@v4
+        with:
+          path: target/kicad/*.tar.gz
+          key: kicad-${{ hashFiles('crates/ryueda/tests/kicad/pinned.txt') }}
+      - run: sh scripts/fetch-kicad.sh
+      - run: sh scripts/fetch-corpus.sh
+      - run: df -h /
+      - run: cargo test -p ryustep --release --test ${{ matrix.test }} -- --include-ignored --nocapture
+        env:
+          RYUEDA_REQUIRE_KICAD: '1'
+          RYUSTEP_REQUIRE_KICAD: '1'
+          RYUSTEP_REQUIRE_VORON: '1'
+          RYUCAD_REQUIRE_CORPUS: '1'
