@@ -3594,9 +3594,10 @@ enum BoardCmd {
     /// via sites off every pad, with --for each with its stub from the pad,
     /// shortest stub first; --designator REF: places round the part, 0°
     /// then 90°, clear of pads' mask, other silk and the outline; --part
-    /// REF --near T [--within D]: the legaliser's places at each quarter
-    /// turn, shortest routing to its nets' other pads first. --count K
-    /// (1 to 8, 3 by default).
+    /// REF --near (REF | PAD | X,Y) [--within D]: the legaliser's places at
+    /// each quarter turn, shortest routing to its nets' other pads first,
+    /// nearest first for a point. Where there is none, `blocked` counts
+    /// what stopped the places tried. --count K (1 to 8, 3 by default).
     FindSite {
         /// The board's ID; the project's only board when left out.
         board: Option<String>,

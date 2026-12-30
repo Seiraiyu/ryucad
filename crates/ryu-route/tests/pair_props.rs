@@ -6,7 +6,7 @@
 use ryu_board::geom::Point as P;
 use ryu_copper::measure::{self, Body, Verdict};
 use ryu_route::leg::{Corners, Posture};
-use ryu_route::pair::{PairAsk, route_pair};
+use ryu_route::pair::{Exit, PairAsk, route_pair};
 use ryu_route::route::{Mode, Step};
 use ryu_route::shove::Caps;
 use ryu_route::world::*;
@@ -20,6 +20,9 @@ fn rng(seed: u64) -> impl FnMut() -> u64 {
         s
     }
 }
+
+/// How far a straight way out runs.
+const REACH: i64 = 600_000;
 
 struct W(Vec<Item<u32>>);
 
@@ -66,7 +69,8 @@ fn world(seed: u64) -> W {
         .collect())
 }
 
-fn run(seed: u64) -> String {
+/// The pair of `seed`, its pads left straight along x when `straight`.
+fn run(seed: u64, straight: bool) -> String {
     let w = world(seed);
     let mut r = rng(seed ^ 0x5A5A);
     let half = (W_NM + GAP) / 2;
@@ -97,6 +101,14 @@ fn run(seed: u64) -> String {
         nets: [1, 2],
         from,
         to,
+        leave: straight.then_some(Exit {
+            dir: (1, 0),
+            reach: [REACH; 2],
+        }),
+        arrive: straight.then_some(Exit {
+            dir: (-1, 0),
+            reach: [REACH; 2],
+        }),
         layer: 0,
         steps,
         corners: if r().is_multiple_of(2) {
@@ -134,6 +146,18 @@ fn run(seed: u64) -> String {
                     }
                 }
             }
+            if straight {
+                for (h, half) in p.halves.iter().enumerate() {
+                    let pts = &half[0].pts;
+                    let n = pts.len();
+                    let (a, b) = (pts[1], pts[n - 2]);
+                    assert!(a.y == from[h].y && a.x >= REACH, "seed {seed} {pts:?}");
+                    assert!(
+                        b.y == to[h].y && b.x <= to[h].x - REACH,
+                        "seed {seed} {pts:?}"
+                    );
+                }
+            }
             for h in &p.halves {
                 for run in h {
                     let b = stroke_body(&run.edges, run.width);
@@ -141,8 +165,12 @@ fn run(seed: u64) -> String {
                         assert_eq!(
                             measure::closer(&b, &it.body, 150_000),
                             Verdict::No,
-                            "seed {seed} item {}",
-                            it.key
+                            "seed {seed} straight {straight} {:?} item {} at {:?}: {:?} {:?}",
+                            ask.corners,
+                            it.key,
+                            it.body.bounds(),
+                            run.pts,
+                            run.edges.len()
                         );
                     }
                 }
@@ -165,9 +193,14 @@ fn pairs_are_clear_or_refused_and_alike_on_any_thread_count() {
             .build()
             .unwrap()
     };
-    let one: Vec<String> = pool(1).install(|| (0..64).map(run).collect());
-    let eight: Vec<String> = pool(8).install(|| (0..64).map(run).collect());
-    assert_eq!(one, eight);
+    // Then the same pairs leaving their pads straight.
+    let all = || -> Vec<String> { (0..128).map(|s: u64| run(s % 64, s >= 64)).collect() };
+    let mut one = pool(1).install(all);
+    assert_eq!(one, pool(8).install(all));
+    let straight = one.split_off(64);
+    let laid = straight.iter().filter(|s| s.starts_with("Routed")).count();
+    println!("leaving straight: {laid} of 64 routed");
+    assert!(laid >= 16, "{straight:?}");
     let count = |p: &str| one.iter().filter(|s| s.starts_with(p)).count();
     println!(
         "pairs: {} routed, {} fan-outs meeting, {} refused",

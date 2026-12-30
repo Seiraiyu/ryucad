@@ -858,7 +858,7 @@ pub(crate) fn dimension(ui: &mut egui::Ui, ws: &mut Workspace) {
     let Some(f) = &mut ws.forms.dimension else {
         return;
     };
-    form::heading(ui, Some(Icon::RULER), &f.constraint, f.dirty());
+    form::heading(ui, Some(Icon::MEASURE), &f.constraint, f.dirty());
     ui.label(format!(
         "{} in sketch {} of part {}",
         f.ty, f.sketch, f.part

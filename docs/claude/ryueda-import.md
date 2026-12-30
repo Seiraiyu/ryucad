@@ -317,7 +317,7 @@ Plan 1826, under design 1360: a source's rules become the board's, at the scope 
 - **No rule stops an import, and none is loosened unsaid** (the coxswain's two standards for the review of #2386).
   - `import::floors::fit` lowers the preset's floors to every rule set's values, scoped ones too. A setting the board's defaults don't state takes the floor it had, so one scoped rule loosens nothing else.
   - `import::floors::settle` judges the rules file before it is written. What ryueda still can't hold is taken out a setting at a time and named (`not_held`). It stands behind every importer; a reader's own note is better, so a new mapping shouldn't rely on it.
-  - `tests/import_rules.rs` imports the committed project with one custom rule at a time (395 of them, `tests/kicad/one-rule.txt`). The table has kicad-cli 9.0.8's findings beside ryueda's. Each rule KiCad finds something by, ryueda finds too or names.
+  - `tests/import_rules.rs` imports the committed project with one custom rule at a time (400 boards, `tests/kicad/one-rule.txt`). The table has kicad-cli 9.0.8's findings beside ryueda's. Each rule KiCad finds something by, ryueda finds too or names.
 - **Altium** (`altium::rules`, `altium::kinds`).
   - Scopes: inner layers by their own names or `Mid…`, part classes (`altium-<class>`), rooms, pairs and pair classes, footprints, lists and wildcards. A computed word (`IsBGA`, `AsMils(ViaSize) <= 21`) drops the rule, naming the word.
   - `Clearance`'s object table is `clearance_by`. `HoleToHoleClearance`, `HoleSize` and `MinimumAnnularRing` stay the preset's floors, so only `All` maps. They only ever lower the preset's: a stricter one is named with the value DRC holds instead (`preset_floor`), and `MinimumAnnularRing` is still the pads' in full.

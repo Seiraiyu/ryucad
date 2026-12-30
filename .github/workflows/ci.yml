@@ -115,6 +115,12 @@ jobs:
         run: |
           shellcheck scripts/apt-install.sh scripts/test-apt-install.sh
           sh scripts/test-apt-install.sh
+      # What a bars job ends on the shared runner: its own, and only its own.
+      - if: matrix.os == 'ubuntu-latest'
+        name: own-processes.sh ends a job's processes and no others
+        run: |
+          shellcheck scripts/own-processes.sh scripts/test-own-processes.sh
+          bash scripts/test-own-processes.sh
       # ryupdm's core without ryucad's half (design 629): what ryueda builds.
       - run: cargo clippy -p ryupdm --no-default-features --all-targets -- -D warnings
 
@@ -313,7 +319,9 @@ jobs:
     # time. Linked with rust-lld (env, above).
     name: build (windows-latest)
     runs-on: windows-latest
-    timeout-minutes: 60
+    # The compile alone took 25 to 42 min on 14 PRs in one day (a cache holds
+    # no crate of the workspace), and past 60 once.
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install

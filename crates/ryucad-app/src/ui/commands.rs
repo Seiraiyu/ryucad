@@ -38,6 +38,8 @@ pub fn state(o: &mut Opened) -> State {
             .map(|c| c.named().to_owned()),
         blink: o.ws.comparing.blink.clone(),
         edges: o.view.edges,
+        xray: o.ws.model.xray,
+        see_through: !o.view.glass(&o.ws).through.is_empty(),
         sketches: o.view.sketches,
         datums: o.view.datums,
         threads: o.view.threads,
@@ -401,6 +403,7 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
                     .unwrap_or_default();
             o.view.fit_entities(&mut o.ws, &selection);
         }
+        "view.xray" => o.ws.set_xray(!o.ws.model.xray),
         "view.edges" => toggle(o, "display.edges", o.view.edges),
         "view.sketches" => toggle(o, "display.sketches", o.view.sketches),
         "view.datums" => toggle(o, "display.datums", o.view.datums),
@@ -486,6 +489,12 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
                 o.ws.set_visibility(Vec::new(), Vec::new(), vec![t.to_owned()], false);
             }
         }
+        "view.see_through" | "view.make_solid" => {
+            if let Some(t) = target {
+                o.ws.set_see_through(t, id == "view.make_solid");
+            }
+        }
+        "view.all_solid" => o.ws.make_all_solid(),
         "view.show_all" => {
             o.ws.set_visibility(Vec::new(), Vec::new(), Vec::new(), true)
         }
@@ -553,6 +562,7 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
         // the camera where it is; again, it closes and its marks go.
         "annotation.markup" if o.ws.annotations.markup.is_some() => o.ws.cancel_markup(),
         "annotation.markup" => {
+            o.view.settle(&mut o.ws);
             let camera = o.view.nav.camera.clone();
             if let Err(why) = o.ws.open_markup(camera) {
                 o.ws.assembly.drag_note = Some(why);
@@ -833,7 +843,9 @@ pub fn context_menu_where(
     offer: impl Fn(&str) -> bool,
 ) -> Option<(&'static str, Option<String>)> {
     let mut chosen = None;
-    for c in command::context(what).filter(|c| command::offered(c.id, import) && offer(c.id)) {
+    for c in command::context(what).filter(|c| {
+        command::offered(c.id, import) && command::listed(c.id, &shown.state) && offer(c.id)
+    }) {
         let mut b = egui::Button::new(c.title);
         if let Some(k) = shown.keys.get(c.id) {
             b = b.shortcut_text(k.as_str());

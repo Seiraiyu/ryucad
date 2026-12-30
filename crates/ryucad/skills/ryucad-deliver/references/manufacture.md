@@ -19,7 +19,8 @@ ryucad manufacture package housing --for jlc3dp --quantity 5
 | `jlc3dp` | `print` | `<number>.step`, `<number>.stl` (binary) |
 
 - `manufacture set <part>` writes `parts/<part>/manufacture.json`: `--process`,
-  `--material` (the shop's words; the PDM material when left out), `--finish`,
+  `--method` (`milled` or `turned` for `cnc`, `powder` or `filament` for
+  `print`; change it with the process), `--material` (the shop's words; the PDM material when left out), `--finish`,
   `--colour`, `--note`. `""` clears one. It counts in the part's content hash,
   so a released part that gains it reads modified.
 - The process is `--process`, else the file's, else `sheet_metal` for a part
@@ -45,4 +46,5 @@ ryucad manufacture package housing --for jlc3dp --quantity 5
 | `manufacture_no_material` | `ryucad manufacture set <part> --material <TEXT>`, or `ryucad props set <part> material=<NAME>` |
 | `manufacture_unreleased` | Order a release: `--rev <label>` |
 | `manufacture_inserts_differ` | Occurrences carry different hardware; the first's is listed |
+| `mass_uncertain` | Refused: ryucad can't vouch for the part's volume and mass (`ryucad mass <part>` shows the bound), and a shop would quote from them |
 | `manufacture_not_sheet` | `ryucad sheet` reads no sheet at all: package it as `--process cnc`, or make it sheet metal |

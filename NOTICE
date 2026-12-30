@@ -34,7 +34,8 @@ Third-party material kept under its own licence:
   crates/ryueda/tests/support/rp2040_parts.rs, each footprint naming its
   library and file, and the first of them again in
   scripts/ryueda-gifs/buck.jsonl. No KiCad file is committed.
-- assets/ryueda-enclosure.gif shows a board that follows CIRCUITSTATE's
+- assets/ryueda-enclosure.gif and assets/ryueda-enclosure-move.gif show a
+  board that follows CIRCUITSTATE's
   Mitayi-Pico-D1 (MIT), with parts drawn from KiCad 9.0.9's 3D model
   library (CC-BY-SA 4.0 with the KiCad library exception).
   scripts/animations/make-enclosure.sh reads them from where

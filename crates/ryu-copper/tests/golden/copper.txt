@@ -24,8 +24,8 @@ fill.tiled.4 5bd24d09b5daf859
 fill.tiled.5 20dbf8f218decdc6
 fill.tiled.6 943195b220995411
 fill.tiled.7 c55f4e44987a9fac
-index.nearest.1 be58bcc90f3e40e3
-index.nearest.8 be58bcc90f3e40e3
+index.nearest.1 22aa57a0c23e8c25
+index.nearest.8 22aa57a0c23e8c25
 index.pairs.1 6edd87113e8db6e9
 index.pairs.8 6edd87113e8db6e9
 netlist.compare.1 44ef1cdc5716ca0f
@@ -38,4 +38,4 @@ poly.layers.1 95731bc6e79fb9c8
 poly.layers.8 95731bc6e79fb9c8
 poly.offsets 3f939ed2016fee80
 shapes.contains 137cdc16a8572bd9
-shapes.distance 0718ec1e5028fd52
+shapes.distance 615488693b433ffc

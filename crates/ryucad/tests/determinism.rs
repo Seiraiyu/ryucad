@@ -9,7 +9,7 @@
 //! imported STEP files, the bytes of exported STEP, STL, 3MF and USD
 //! files, cameras:
 //! the cube's views, named views and views normal to faces, renders
-//! in colour, translucent, with an assembly's overrides, and the disk
+//! in colour, translucent, in X-ray, with an assembly's overrides, and the disk
 //! cache's keys and entries under a release's identity (what lets a
 //! release on one platform read what another wrote), and datum planes,
 //! axes and points with what is built on them. After
@@ -624,6 +624,40 @@ fn sections_section(golden: &mut Golden) {
                                           "up": [0, 0, 1],
                                           "projection": {"orthographic": {"height": 140}}}}),
             serde_json::json!({"part": "show", "view": "cut"}),
+        ],
+    );
+}
+
+/// The showcase see-through (design 1838): all of it, all but the solid
+/// a highlight points at, one solid among the rest, and cut.
+fn xray_section(golden: &mut Golden) {
+    let mut s = golden.section("xray");
+    let (dir, mut session) = showcase();
+    let v = ryucad::server::handle(
+        &mut session,
+        ryucad::proto::Request::from_rpc(
+            "inspect",
+            Some(serde_json::json!({"part": "show", "feature": "cylinder"})),
+        )
+        .unwrap(),
+    )
+    .unwrap();
+    let name = v["bodies"][0]["faces"][0]["name"].as_str().unwrap();
+    let face = format!("show/cylinder/{name}");
+    renders(
+        &mut s,
+        dir.path(),
+        session,
+        vec![
+            serde_json::json!({"part": "show", "xray": true}),
+            serde_json::json!({"part": "show", "view": "front_top_left", "xray": true,
+                               "highlight": [face]}),
+            serde_json::json!({"part": "show", "see_through": ["show/box"]}),
+            serde_json::json!({"part": "show", "xray": true, "see_through": ["show/sphere"],
+                               "section": [{"plane": "xy", "offset": 12}],
+                               "camera": {"eye": [200, -150, 120], "target": [30, 20, 10],
+                                          "up": [0, 0, 1],
+                                          "projection": {"orthographic": {"height": 140}}}}),
         ],
     );
 }
@@ -7080,6 +7114,36 @@ fn hole_exchange_section(golden: &mut Golden) {
     }
 }
 
+/// ryumfg's seeded parts that a mill makes (ryumfg 1.A), judged by each
+/// built-in profile: the canonical answer of `mfg.check`, the same on one
+/// thread and on four.
+fn mfg_section(golden: &mut Golden) {
+    use serde_json::json;
+    let mut g = golden.section("mfg");
+    let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/mfg-parts");
+    let run = |threads: usize| -> Vec<String> {
+        let pool = rayon::ThreadPoolBuilder::new()
+            .num_threads(threads)
+            .build()
+            .unwrap();
+        let mut s = ryucad::session::Session::open(&root).unwrap();
+        let mut out = Vec::new();
+        for part in ["block-bad", "holes-bad", "holes-good"] {
+            for profile in ["generic", "jlccnc"] {
+                let ask = json!({"part": part, "process": "cnc", "profile": profile, "all": true});
+                let v = pool.install(|| hole_call(&mut s, "mfg.check", ask));
+                out.push(ryucad::doc::canonical::to_string(&v));
+            }
+        }
+        out
+    };
+    let one = run(1);
+    assert_eq!(one, run(4));
+    for v in one {
+        g.str(&v);
+    }
+}
+
 /// Part `hc` (ryucad 28.B): one of each hole check's findings in a 60 x
 /// 40 x 12 mm plate; the canonical answer of `holes.check`.
 fn hole_checks_section(golden: &mut Golden) {
@@ -9075,6 +9139,7 @@ sections! {
     hole_specs => hole_specs_section(&mut golden),
     hole_geometry => hole_geometry_section(&mut golden),
     hole_checks => hole_checks_section(&mut golden),
+    mfg => mfg_section(&mut golden),
     hole_places => hole_places_section(&mut golden),
     hole_exchange => hole_exchange_section(&mut golden),
     sketch_drawing => sketch_drawing_section(&mut golden),
@@ -9108,6 +9173,7 @@ sections! {
     views => views_section(&mut golden),
     appearance => appearance_section(&mut golden),
     sections => sections_section(&mut golden),
+    xray => xray_section(&mut golden),
     explodes => explodes_section(&mut golden),
     cache => cache_section(&mut golden),
     deps => deps_section(&mut golden),

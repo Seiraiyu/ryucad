@@ -2590,6 +2590,7 @@ dependencies = [
  "ryuformats",
  "ryukei",
  "ryumate",
+ "ryumfg",
  "ryupdm",
  "ryusketch",
  "ryustep",
@@ -2750,6 +2751,7 @@ dependencies = [
  "ryukei",
  "ryukei-testkit",
  "ryumate",
+ "ryumfg",
  "ryupdm",
  "ryuplm",
  "ryusch",
@@ -2777,6 +2779,13 @@ version = "0.0.0"
 dependencies = [
  "ryukei",
  "ryusketch",
+]
+
+[[package]]
+name = "ryumfg"
+version = "0.0.0"
+dependencies = [
+ "ryukei",
 ]
 
 [[package]]
