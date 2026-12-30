@@ -1056,6 +1056,7 @@ impl View {
         {
             wanted.extend(me.selection.iter().map(|e| (e.clone(), style::SELECTED)));
         }
+        let glass = self.glass(ws);
         // What a tile lights up goes over those (`Model::lit`).
         self.ask(ws, wanted);
         // The pre-highlight, over all of them: the entity under the
@@ -1256,6 +1257,7 @@ impl View {
         Painted {
             faces,
             bodies: Arc::clone(&asked.bodies),
+            glass,
             lines,
             over: frame_lines,
         }
@@ -3548,6 +3550,7 @@ impl View {
             let _p = crate::core::clock::enter("uploads");
             scene.set_looks(&ws.model.looks);
             scene.paint_bodies(&painted.bodies);
+            scene.set_glass(&painted.glass);
             scene.sync_drawn(&rs.device, drawn, reference);
             scene.sync_ghosts(&rs.device, ws.painted(), &ws.model.shown());
             let chosen = self.chosen.clone();
@@ -3731,6 +3734,8 @@ struct Painted {
     faces: Vec<PaintedFace>,
     /// Bodies painted whole, under `faces`.
     bodies: Arc<PaintedBodies>,
+    /// Which bodies are see-through.
+    glass: Arc<Glass>,
     /// Edges and vertices, drawn in the scene with depth.
     lines: Vec<(Place, Rgb)>,
     /// Lines drawn over the model, hidden or not: a mate's frames.

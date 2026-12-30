@@ -4,6 +4,7 @@
 mod common;
 
 use common::{Project, gpu, ryucad};
+use eframe::wgpu;
 use ryucad::view::{self, StandardView};
 use ryucad_app::core::nav::Projector;
 use ryucad_app::core::pick::Picker;
@@ -1245,4 +1246,407 @@ fn painted_bodies_are_uploaded_once() {
     assert_eq!(n, 4);
     assert!(looked == moved, "paint hides the look");
     assert!(frame(&model, &none).1 != looked);
+}
+
+/// Cubes seen from straight above in an orthographic view, 40 mm across:
+/// what design 1838's glass is tried on.
+struct Boxes {
+    model: ryucad_app::core::model::Model,
+    scene: Scene,
+    size: u32,
+    background: [f32; 3],
+    edges: bool,
+    glass: ryucad_app::core::glass::Glass,
+    whole: scene::PaintedBodies,
+}
+
+impl Boxes {
+    /// A cube (`c0/s`, `c1/s`…) for each middle and side in millimetres,
+    /// with its twelve edges, drawn with `scene`.
+    fn new(scene: Scene, cubes: &[([f64; 3], f64)]) -> Boxes {
+        use serde_json::json;
+        let occurrences: Vec<serde_json::Value> = (cubes.iter().enumerate())
+            .map(|(i, (mid, side))| {
+                let low = mid.map(|x| (x - side / 2.0) * 1e-3);
+                json!({"path": format!("c{i}"), "part": format!("p{i}"),
+                       "solids": [{"solid": "s", "hash": format!("h{i}")}],
+                       "pose": {"origin_m": low, "z": [0, 0, 1], "x": [1, 0, 0]}})
+            })
+            .collect();
+        let mut model = ryucad_app::core::model::Model::default();
+        let want = model.apply_part(&json!({"part": "row", "revision": "r", "kind": "assembly",
+            "features": [], "solids": [], "occurrences": occurrences}));
+        model.ask(want);
+        for (i, (_, side)) in cubes.iter().enumerate() {
+            let mut mesh = cube((side * 1e-3) as f32);
+            for a in 0..8usize {
+                for b in (0..3).map(|k| a | 1 << k).filter(|b| *b != a) {
+                    let ends = vec![a as u32, b as u32];
+                    let name = [16 + mesh.edges.len() as u8; 16];
+                    mesh.edges.push((name, ends));
+                }
+            }
+            assert_eq!(mesh.edges.len(), 12);
+            let body = ryucad::mesh::WireBody {
+                feature: format!("c{i}/s"),
+                hash: format!("h{i}"),
+                mesh: Ok(mesh),
+            };
+            assert!(model.take_mesh("row", body));
+        }
+        Boxes {
+            model,
+            scene,
+            size: 200,
+            background: theme::BACKGROUND,
+            edges: true,
+            glass: Default::default(),
+            whole: Default::default(),
+        }
+    }
+
+    /// Turns X-ray on with cubes `solid` solid.
+    fn xray(&mut self, solid: &[usize]) {
+        self.glass.all = true;
+        self.glass.solid = solid.iter().map(|i| key(*i)).collect();
+    }
+
+    /// The frame, as linear colours.
+    fn draw(&mut self, device: &wgpu::Device, queue: &wgpu::Queue) -> Vec<[f32; 3]> {
+        let camera = view::Camera {
+            eye: [0.0, 0.0, 0.1],
+            target: [0.0; 3],
+            up: [0.0, 1.0, 0.0],
+            projection: view::Projection::Orthographic { height: 0.04 },
+        };
+        let pr = Projector::new(&camera, 1.0, [0.0; 3], 0.05);
+        self.scene.set_glass(&Arc::new(self.glass.clone()));
+        self.scene.paint_bodies(&Arc::new(self.whole.clone()));
+        self.scene.sync(device, &self.model, [0.0; 3]);
+        self.scene.cut(scene::Cut::of(&[], &camera));
+        let list = DrawList {
+            reference: [0.0; 3],
+            matrix: pr.matrix([0.0; 3]),
+            perspective: pr.line_pull(),
+            light: scene::light(&camera),
+            edges: self.edges,
+            faces: &[],
+            background: self.background,
+            overlay: &[],
+            glass: &[],
+        };
+        (self.scene).render(device, queue, [self.size; 2], &list);
+        let px = self.scene.read_pixels(device, queue).unwrap().2;
+        px.chunks(4)
+            .map(|c| {
+                let l = linear([c[0], c[1], c[2]].map(|x| f32::from(x) / 255.0));
+                [l[0], l[1], l[2]]
+            })
+            .collect()
+    }
+
+    /// The colour in `px` over `x`, `y` millimetres from the middle.
+    fn at(&self, px: &[[f32; 3]], x: f64, y: f64) -> [f32; 3] {
+        let n = f64::from(self.size);
+        let (i, j) = ((x / 40.0 + 0.5) * n, (0.5 - y / 40.0) * n);
+        px[(j as u32 * self.size + i as u32) as usize]
+    }
+
+    /// How strong the line through `x`, `y` is: the most that drawing the
+    /// edges changes green within a pixel or two along x.
+    fn line(&mut self, device: &wgpu::Device, queue: &wgpu::Queue, x: f64, y: f64) -> f32 {
+        self.edges = false;
+        let without = self.draw(device, queue);
+        self.edges = true;
+        let with = self.draw(device, queue);
+        (-2..=2)
+            .map(|k| x + f64::from(k) * 0.2)
+            .map(|x| (self.at(&with, x, y)[1] - self.at(&without, x, y)[1]).abs())
+            .fold(0.0, f32::max)
+    }
+}
+
+/// The dark theme's background.
+fn night() -> [f32; 3] {
+    ryucad_app::ui::style::Look::default()
+        .viewport_background(true, ryucad_app::ui::style::Contrast::Normal)
+}
+
+/// Design 1838: with nothing see-through, every pixel is as ever, before
+/// X-ray and after it, whatever the bodies' looks.
+#[test]
+fn nothing_see_through_draws_as_before() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    let model = four_cubes(false);
+    let (lo, hi) = Picker::new(&model).bounds().unwrap();
+    let centre = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+    let camera = view::frame(lo, hi, StandardView::Iso, view::DEFAULT_PROJECTION);
+    let pr = Projector::new(&camera, 1.0, centre, 0.05);
+    let mut scene = Scene::new(&device, &adapter);
+    scene.cut(scene::Cut::of(&[], &camera));
+    let size = 160u32;
+    let mut draw = |glass: Option<ryucad_app::core::glass::Glass>| {
+        if let Some(g) = glass {
+            scene.set_glass(&Arc::new(g));
+        }
+        scene.sync(&device, &model, centre);
+        let list = DrawList {
+            reference: centre,
+            matrix: pr.matrix(centre),
+            perspective: pr.line_pull(),
+            light: scene::light(&camera),
+            edges: true,
+            faces: &[],
+            background: theme::BACKGROUND,
+            overlay: &[],
+            glass: &[],
+        };
+        scene.render(&device, &queue, [size, size], &list);
+        scene.read_pixels(&device, &queue).unwrap().2
+    };
+    use ryucad_app::core::glass::Glass;
+    let xray = |solid: &[usize]| Glass {
+        all: true,
+        solid: solid.iter().map(|i| key(*i)).collect(),
+        ..Default::default()
+    };
+    let before = draw(None);
+    assert!(draw(Some(Glass::default())) == before);
+    assert!(draw(Some(xray(&[]))) != before);
+    assert!(draw(Some(xray(&[0, 1, 2, 3]))) == before, "all solid");
+    assert!(draw(Some(Glass::default())) == before, "X-ray off again");
+    // One see-through: the pixels away from it are as before, those of the
+    // bodies Appearance makes translucent too.
+    let one = draw(Some(Glass {
+        through: [key(0)].into(),
+        ..Default::default()
+    }));
+    let changed: Vec<u32> = (0..size * size)
+        .filter(|i| one[(i * 4) as usize..][..4] != before[(i * 4) as usize..][..4])
+        .map(|i| i % size)
+        .collect();
+    let edge = {
+        let end = pr.ndc([0.0105, 0.0, 0.0]).unwrap()[0];
+        let other = pr.ndc([0.0105, 0.01, 0.0]).unwrap()[0];
+        ((end.max(other) + 1.0) / 2.0 * f64::from(size)) as u32 + 2
+    };
+    assert!(changed.len() > 100, "{} pixels changed", changed.len());
+    assert!(
+        changed.iter().all(|x| *x <= edge),
+        "past {edge}: {changed:?}"
+    );
+}
+
+/// A line behind glass is about a quarter as strong as one in front of
+/// it: dark on a light background, light on a dark one.
+#[test]
+fn inside_lines_are_fainter_than_front_ones() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    for background in [theme::BACKGROUND, night()] {
+        // A 30 mm box round one of 10 mm.
+        let boxes = [([0.0; 3], 30.0), ([0.0; 3], 10.0)];
+        let mut b = Boxes::new(Scene::new(&device, &adapter), &boxes);
+        b.background = background;
+        b.xray(&[]);
+        let front = b.line(&device, &queue, 15.0, 1.0);
+        let inside = b.line(&device, &queue, 5.0, 1.0);
+        assert!(front > 0.2, "front {front} on {background:?}");
+        assert!(
+            inside > 0.1 * front && inside < 0.5 * front,
+            "{inside} inside, {front} in front, on {background:?}"
+        );
+        // Which way: a dark line darkens, a light one lightens.
+        b.edges = false;
+        let without = b.draw(&device, &queue);
+        b.edges = true;
+        let with = b.draw(&device, &queue);
+        let lighter = |x: f64| {
+            let row = (-2..=2).map(|k| x + f64::from(k) * 0.2);
+            row.map(|x| b.at(&with, x, 1.0)[1] - b.at(&without, x, 1.0)[1])
+                .sum::<f32>()
+                > 0.0
+        };
+        let dark = background == night();
+        assert_eq!([lighter(15.0), lighter(5.0)], [dark; 2]);
+    }
+}
+
+/// However many lines cross behind glass, they are as strong as one: what
+/// keeps a dense assembly readable.
+#[test]
+fn crossing_inside_lines_are_no_darker_than_one() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    // Inside a 38 mm box, one or ten flat rows of the same edges behind
+    // one another.
+    let inside = |n: usize| {
+        let mut boxes = vec![([0.0; 3], 38.0)];
+        boxes.extend((0..n).map(|i| ([0.0, 0.0, i as f64 - 5.0], 10.0)));
+        let mut b = Boxes::new(Scene::new(&device, &adapter), &boxes);
+        b.xray(&[]);
+        b.line(&device, &queue, 5.0, 1.0)
+    };
+    let (one, ten) = (inside(1), inside(10));
+    assert!(one > 0.03, "{one}");
+    assert!(ten <= one * 1.1, "ten lines {ten}, one {one}");
+}
+
+/// Glass together covers at most `XRAY_COVER`: a solid part keeps its
+/// colour through ten walls of it, and so does the background.
+#[test]
+fn glass_never_covers_more_than_its_limit() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    // A 6 mm box, red, in ten larger ones.
+    let mut boxes = vec![([0.0; 3], 6.0)];
+    boxes.extend((0..10).map(|i| ([0.0; 3], 12.0 + 2.0 * f64::from(i))));
+    let mut b = Boxes::new(Scene::new(&device, &adapter), &boxes);
+    b.edges = false;
+    b.background = [1.0; 3];
+    b.model.looks = Arc::new([(key(0), Arc::new(look(1, [1.0, 0.0, 0.0], &[])))].into());
+    let hidden = |m: &mut ryucad_app::core::model::Model, on: bool| {
+        m.hidden = match on {
+            true => (1..=10).map(|i| format!("row/c{i}")).collect(),
+            false => Default::default(),
+        };
+    };
+    b.xray(&[0]);
+    hidden(&mut b.model, true);
+    let px = b.draw(&device, &queue);
+    let (alone, paper) = (b.at(&px, 0.0, 0.0), b.at(&px, 10.0, 0.0));
+    assert!(alone[0] > 5.0 * alone[1], "red: {alone:?}");
+    hidden(&mut b.model, false);
+    let px = b.draw(&device, &queue);
+    let (through, over) = (b.at(&px, 0.0, 0.0), b.at(&px, 4.5, 0.0));
+    let left = 1.0 - ryucad::render::XRAY_COVER;
+    assert!(
+        through[0] >= left * alone[0] - 0.02,
+        "{through:?} of {alone:?}"
+    );
+    assert!(through[0] > 1.4 * through[1], "still red: {through:?}");
+    assert!(over[1] >= left * paper[1] - 0.02, "{over:?} of {paper:?}");
+    assert!(over[1] < 0.95 * paper[1], "there is glass: {over:?}");
+    // One wall alone covers less than ten.
+    b.model.hidden = (2..=10).map(|i| format!("row/c{i}")).collect();
+    let px = b.draw(&device, &queue);
+    assert!(b.at(&px, 4.5, 0.0)[1] > over[1] + 0.05);
+}
+
+/// A solid hides what is behind it as ever: no line of a see-through part
+/// shows through it.
+#[test]
+fn a_solid_hides_the_glass_behind_it() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    // A solid 20 mm box over a see-through one of 8 mm.
+    let boxes = [([0.0; 3], 20.0), ([0.0, 0.0, -20.0], 8.0)];
+    let mut b = Boxes::new(Scene::new(&device, &adapter), &boxes);
+    b.xray(&[0]);
+    let with = b.draw(&device, &queue);
+    b.model.hidden = ["row/c1".to_owned()].into();
+    let without = b.draw(&device, &queue);
+    assert!(with == without, "glass shows through a solid");
+    b.model.hidden.clear();
+    b.xray(&[]);
+    assert!(b.draw(&device, &queue) != with);
+}
+
+/// Turning X-ray on and off, and choosing another part to stay solid,
+/// draws from the buffers that are there.
+#[test]
+fn turning_xray_on_uploads_nothing() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    let boxes = [([0.0; 3], 30.0), ([0.0; 3], 10.0)];
+    let mut b = Boxes::new(Scene::new(&device, &adapter), &boxes);
+    let plain = b.draw(&device, &queue);
+    let was = b.scene.uploads();
+    assert_eq!(was, 2);
+    let mut seen = vec![plain];
+    for solid in [&[][..], &[1]] {
+        b.xray(solid);
+        let px = b.draw(&device, &queue);
+        assert!(!seen.contains(&px), "{solid:?} draws nothing new");
+        seen.push(px);
+    }
+    // The box round the other solid hides it, as with X-ray off.
+    b.xray(&[0]);
+    assert!(b.draw(&device, &queue) == seen[0]);
+    b.glass = Default::default();
+    assert!(b.draw(&device, &queue) == seen[0]);
+    assert_eq!(b.scene.uploads(), was);
+}
+
+/// A see-through body painted whole is glass in the paint's colour.
+#[test]
+fn a_painted_see_through_body_is_tinted_glass() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    let boxes = [([0.0; 3], 30.0), ([0.0; 3], 10.0)];
+    let mut b = Boxes::new(Scene::new(&device, &adapter), &boxes);
+    b.glass.through = [key(0)].into();
+    let clear = b.draw(&device, &queue);
+    b.whole = [(key(0), linear([0.0, 0.0, 1.0]))].into();
+    let tinted = b.draw(&device, &queue);
+    let blue = |c: [f32; 3]| c[2] - c[0];
+    let (was, now) = (b.at(&clear, 10.0, 1.0), b.at(&tinted, 10.0, 1.0));
+    assert!(blue(now) > blue(was) + 0.01, "{was:?} then {now:?}");
+    // The solid box inside still shows: it differs from beside it.
+    let inner = b.at(&tinted, 0.0, 1.0);
+    assert!((inner[1] - now[1]).abs() > 0.05, "{inner:?} beside {now:?}");
+    // Solid again, it is painted opaque.
+    b.glass = Default::default();
+    let px = b.draw(&device, &queue);
+    let opaque = b.at(&px, 0.0, 1.0);
+    assert!(opaque[2] > 5.0 * opaque[0], "{opaque:?}");
+}
+
+/// Where the card can't smooth, glass is drawn all the same: the same
+/// colours away from edges, inside lines fainter than front ones.
+#[test]
+fn glass_draws_without_smoothing() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    let boxes = [([0.0; 3], 30.0), ([0.0; 3], 10.0), ([10.0, 0.0, 0.0], 4.0)];
+    let mut b = Boxes::new(Scene::with_samples(&device, 1), &boxes);
+    b.xray(&[2]);
+    let front = b.line(&device, &queue, -15.0, 1.0);
+    let inside = b.line(&device, &queue, -5.0, 1.0);
+    assert!(front > 0.2, "{front}");
+    assert!(
+        inside > 0.1 * front && inside < 0.5 * front,
+        "{inside}, {front}"
+    );
+    let rough = b.draw(&device, &queue);
+    b.scene = Scene::new(&device, &adapter);
+    let smooth = b.draw(&device, &queue);
+    // Outside, glass, two boxes deep, and the solid one through it.
+    let mut seen = Vec::new();
+    for x in [-18.0, -10.0, 2.0, 10.0] {
+        let (r, s) = (b.at(&rough, x, 1.0), b.at(&smooth, x, 1.0));
+        assert!((r[1] - s[1]).abs() < 0.01, "at {x}: {r:?}, smoothed {s:?}");
+        seen.push(r[1]);
+    }
+    assert!(
+        seen.windows(2).all(|w| (w[0] - w[1]).abs() > 0.01),
+        "{seen:?}"
+    );
 }
