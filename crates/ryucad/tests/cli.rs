@@ -3400,8 +3400,13 @@ fn manufacture_set_from_the_cli_and_undone() {
     let text = fs::read_to_string(p.daemon.join("parts/p/manufacture.json")).unwrap();
     assert!(text.contains("\"finish\": \"anodized\""), "{text}");
     // A method undoes as any field does.
-    let v = p.ok(&["manufacture", "set", "p", "--method", "turned"]);
-    assert_eq!(v["manufacture"]["method"], "turned");
+    let (code, v) = p.run_in(
+        &p.daemon,
+        "",
+        &["manufacture", "set", "p", "--method", "turned"],
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["result"]["manufacture"]["method"], "turned");
     let (code, u) = p.run_in(&p.daemon, "", &["undo"]);
     assert_eq!(code, 0, "{u}");
     let back = fs::read_to_string(p.daemon.join("parts/p/manufacture.json")).unwrap();

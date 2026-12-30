@@ -62,6 +62,23 @@ fn id(p: &str) -> Id {
     Id::parse(p, "part").unwrap()
 }
 
+/// Every file under `root`, with its bytes.
+fn tree(root: &std::path::Path) -> std::collections::BTreeMap<std::path::PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut left = vec![root.to_path_buf()];
+    while let Some(dir) = left.pop() {
+        for e in std::fs::read_dir(dir).unwrap() {
+            let path = e.unwrap().path();
+            if path.is_dir() {
+                left.push(path);
+            } else {
+                out.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    out
+}
+
 fn holes(s: &mut Session, part: &str) -> Holes {
     facts::holes(s, &id(part)).unwrap()
 }
@@ -213,7 +230,7 @@ fn a_crossed_hole_is_one_hole_and_a_slanted_end_counts_whole() {
         "p",
         json!({"type": "cylinder", "id": "x", "operation": "cut", "targets": ["b"],
         "params": {"radius": 4, "height": 40},
-        "placement": {"origin": [30, 40, 15], "axis": [1, 0, 0], "angle": "90 deg"}}),
+        "placement": {"origin": [30, 40, 15], "z": [1, 0, 0]}}),
     );
     let h = holes(&mut s, "p");
     assert!(h.unsure.is_empty(), "{h:?}");
@@ -430,13 +447,16 @@ fn half_a_part_is_never_judged() {
         holes(&mut s, "empty")
     };
     assert_eq!((empty.unsure.len(), empty.unsure[0].whole), (1, true));
-    // A fillet of an edge there isn't.
-    let edge = format!("p/b/{}", "0".repeat(32));
-    let _ = call(
+    // A fillet far larger than the block.
+    let b = must(&mut s, "inspect", json!({"part": "p", "feature": "b"}));
+    let edge = format!(
+        "p/b/{}",
+        b["bodies"][0]["edges"][0]["name"].as_str().unwrap()
+    );
+    add(
         &mut s,
-        "feature.add",
-        json!({"part": "p", "type": "fillet", "id": "bad",
-        "edges": [edge], "radius": 1}),
+        "p",
+        json!({"type": "fillet", "id": "bad", "radius": 500, "edges": [edge]}),
     );
     let h = holes(&mut s, "p");
     assert!(h.holes.is_empty(), "{h:?}");
@@ -505,7 +525,7 @@ fn a_check_says_what_is_past_which_limit_and_where_it_is_from() {
         "manufacture.set",
         json!({"part": "p", "process": "cnc", "method": "milled"}),
     );
-    let before = must(&mut s, "part.list", json!({}));
+    let before = tree(dir.path());
     let v = must(
         &mut s,
         "mfg.check",
@@ -567,7 +587,7 @@ fn a_check_says_what_is_past_which_limit_and_where_it_is_from() {
     );
     // The same after an unrelated edit and in a new session, and nothing
     // was written.
-    assert_eq!(must(&mut s, "part.list", json!({})), before);
+    assert_eq!(tree(dir.path()), before);
     add(
         &mut s,
         "p",
@@ -896,7 +916,7 @@ fn an_older_revision_is_judged_as_it_was() {
     );
     let now = must(&mut s, "mfg.check", json!({"part": "p"}));
     assert!(!codes(&now).contains(&"mfg_hole_depth"), "{now}");
-    let then = must(&mut s, "mfg.check", json!({"part": "p", "rev": "label:A"}));
+    let then = must(&mut s, "mfg.check", json!({"part": "p", "rev": "HEAD"}));
     assert!(codes(&then).contains(&"mfg_hole_depth"), "{then}");
     assert!(then["commit"].is_string());
 }
