@@ -208,6 +208,44 @@ fn a_lid_just_under_a_touch_is_cut_and_joined() {
     }
 }
 
+/// A block one of whose corners a cone's side cuts off within a touch's
+/// reach (#2351): the cuts were taken for touches, one point spoke for the
+/// whole block, and an intersection gave all of it, a unite none, or a
+/// subtraction the whole cone, as successes. No operation may lose a corner
+/// silently: here all three are refused, and a little further off, right.
+#[test]
+fn a_corner_cut_off_within_a_touch_is_refused_not_lost() {
+    // Cone, block and its corner in millimetres, and nanometres up.
+    let all = [
+        (
+            [100.0, 100.0],
+            [46.4, 60.7, 45.0],
+            [-36.4, -60.7, 45.0],
+            50.0,
+        ),
+        ([10.0, 10.0], [0.1, 1.2, 4.0], [1.9, 0.0, 4.0], 40.0),
+        ([100.0, 50.0], [13.4, 10.2, 23.8], [-8.4, -10.2, 23.7], 15.0),
+        ([100.0, 50.0], [9.7, 94.4, 3.0], [60.3, 0.0, 12.0], 15.0),
+        ([10.0, 10.0], [0.9, 7.2, 4.0], [1.1, -7.2, 4.0], 40.0),
+        ([20.0, 10.0], [0.3, 9.0, 1.6], [3.7, 0.0, 6.4], 15.0),
+        ([100.0, 100.0], [26.1, 27.7, 20.0], [33.9, 0.0, 20.0], 40.0),
+    ];
+    for ([r, h], size, [x, y, z], up) in all {
+        let pose = (
+            [r * 1e-3, h * 1e-3],
+            size.map(|v| v * 1e-3),
+            [x * 1e-3, y * 1e-3, z * 1e-3 + up * 1e-9],
+        );
+        for op in [BooleanOp::Subtract, BooleanOp::Intersect, BooleanOp::Unite] {
+            uncertain(cut(op, pose), &format!("r {r} h {h}, {up} nm up, {op:?}"));
+        }
+    }
+    for up in [0.0, 10.0, 200.0, 1000.0] {
+        let z = 0.045 + up * 1e-9;
+        all_held(0.1, 0.1, [0.0464, 0.0607, 0.045], [-0.0364, -0.0607, z]);
+    }
+}
+
 /// A post whose lid's edge touches a cone's side: the side's curve is
 /// tangent to that edge where they share a vertex, and nothing crosses.
 /// (The cone less the post is refused: it touches itself there.)
