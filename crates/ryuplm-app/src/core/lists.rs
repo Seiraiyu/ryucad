@@ -364,6 +364,29 @@ pub fn cost_sum(v: &Value) -> Option<CostSum> {
     })
 }
 
+/// Why a BOM, a BOM diff, a where-used or an ECO's impact isn't whole
+/// (#2550): the message of each finding or problem saying a file or a
+/// representation couldn't be read, each once.
+pub fn incomplete(v: &Value) -> Vec<String> {
+    let affected = v["affected"].as_array().into_iter().flatten();
+    let mut out: Vec<String> = Vec::new();
+    for f in std::iter::once(v)
+        .chain(affected)
+        .flat_map(|x| [&x["findings"], &x["problems"]])
+        .filter_map(Value::as_array)
+        .flatten()
+    {
+        let code = f["code"].as_str().unwrap_or("");
+        if matches!(code, "bom_unread" | "item_link_unresolved")
+            && let Some(m) = text(&f["message"])
+            && !out.contains(&m)
+        {
+            out.push(m);
+        }
+    }
+    out
+}
+
 pub fn bom(v: &Value) -> Vec<BomLine> {
     let mut out: Vec<BomLine> = v["lines"]
         .as_array()
@@ -509,6 +532,8 @@ pub fn changes(diff: &Value, bom_diff: Option<&Value>) -> Vec<Change> {
             ("added", n("added")),
             ("removed", n("removed")),
             ("changed", n("changed")),
+            // Lines nobody can judge: never said removed (#2550).
+            ("couldn't be read", n("unread")),
         ]
         .into_iter()
         .filter(|(_, k)| *k > 0)
@@ -880,6 +905,26 @@ mod tests {
         assert_eq!(c[1].lines, ["- name = Bracket", "+ name = Bracket kit"]);
         assert_eq!(c[1].bom.as_deref(), Some("BOM: 1 added, 2 changed"));
         assert_eq!(c[1].reference(), "item/k3v9q2m8x4c1p");
+    }
+
+    #[test]
+    fn what_couldnt_be_read_is_said() {
+        let unread =
+            json!({"code": "bom_unread", "severity": "error", "message": "b.json has format 99"});
+        let gone = json!({"code": "item_link_unresolved", "message": "no folder holds it"});
+        let bom = json!({"findings": [unread, {"code": "bom_unlinked", "message": "x"}]});
+        assert_eq!(incomplete(&bom), ["b.json has format 99"]);
+        assert_eq!(
+            incomplete(&json!({"problems": [unread, gone, unread]})),
+            ["b.json has format 99", "no folder holds it"]
+        );
+        let impact = json!({"affected": [{"problems": [gone]}, {"problems": [gone]}]});
+        assert_eq!(incomplete(&impact), ["no folder holds it"]);
+        assert!(incomplete(&json!({"lines": []})).is_empty());
+        let bd = json!({"items": [{"item": "k3v9q2m8x4c1p", "number": "100-0042",
+            "added": [], "removed": [], "changed": [], "unread": [{}]}]});
+        let c = changes(&json!({}), Some(&bd));
+        assert_eq!(c[0].bom.as_deref(), Some("BOM: 1 couldn't be read"));
     }
 
     #[test]
