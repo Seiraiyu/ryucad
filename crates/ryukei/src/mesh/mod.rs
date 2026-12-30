@@ -257,7 +257,7 @@ pub(crate) fn tessellate_turns_in(
     params: &MeshParams,
     m: &Meter,
 ) -> Result<(BodyMesh, Vec<f64>), Error> {
-    tessellate_on(body, params, None, [ROUNDS, LOCAL_ROUNDS], m)
+    tessellate_on(body, params, None, [ROUNDS, LOCAL_ROUNDS], true, m)
 }
 
 /// [`tessellate_in`] of `faces` alone (sorted, no repeats), for a measure
@@ -284,6 +284,7 @@ pub(crate) fn tessellate_faces_in(
         params,
         Some(faces),
         [FACE_ROUNDS, FACE_LOCAL_ROUNDS],
+        true,
         m,
     )
     .map(|(mesh, _)| mesh)
@@ -292,15 +293,17 @@ pub(crate) fn tessellate_faces_in(
 /// Whether each of `faces` meshes on its own, in the order given, by
 /// the rounds, second tries and limit the body's mesh gives it. For a
 /// boolean that must not give a face no display can draw (#2311). Fails
-/// with [`Error::MeshTooLarge`] as the body's mesh would, which says
-/// nothing of whether the faces mesh.
+/// with [`Error::MeshTooLarge`] by the first estimate alone, which says
+/// nothing of whether the faces mesh: the boolean passes over them, and
+/// the closer estimate would have it mesh them, slowly, and refuse what it
+/// built before (#2459).
 pub(crate) fn faces_mesh_in(
     body: &Body,
     faces: &[FaceId],
     params: &MeshParams,
     m: &Meter,
 ) -> Result<Vec<bool>, Error> {
-    let (mesh, _) = tessellate_on(body, params, Some(faces), [ROUNDS, LOCAL_ROUNDS], m)?;
+    let (mesh, _) = tessellate_on(body, params, Some(faces), [ROUNDS, LOCAL_ROUNDS], false, m)?;
     Ok(faces
         .iter()
         .map(|&f| mesh.faults.iter().all(|x| x.face != f))
@@ -315,12 +318,14 @@ const FACE_ROUNDS: usize = 6;
 
 /// [`tessellate_turns_in`] of every face, or of `only`'s, in at most
 /// `rounds` rounds of boundary requests, and `local` local ones
-/// ([`LOCAL_ROUNDS`]) besides.
+/// ([`LOCAL_ROUNDS`]) besides. A mesh too large by its estimate is
+/// estimated again if `closer` ([`closer_estimate`]).
 fn tessellate_on(
     body: &Body,
     params: &MeshParams,
     only: Option<&[FaceId]>,
     [rounds, local]: [usize; 2],
+    closer: bool,
     m: &Meter,
 ) -> Result<(BodyMesh, Vec<f64>), Error> {
     let targets = params.targets()?;
@@ -380,7 +385,7 @@ fn tessellate_on(
     }
     let boxes = boxes(&faces, &geoms, &samples);
     let mut triangles = estimate(&boxes, params, m);
-    if triangles > params.max_triangles && !m.halted() {
+    if closer && triangles > params.max_triangles && !m.halted() {
         triangles = triangles.min(closer_estimate(&boxes, params, m));
     }
     if m.halted() {
