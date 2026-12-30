@@ -23,7 +23,5 @@ jobs:
       - if: always()
         run: python3 -I -B /tmp/w/census.py /tmp/w/ryucad /tmp/out nist $PWD
       - if: always()
-      - if: always()
         uses: actions/upload-artifact@v4
         with: {name: census, path: /tmp/out}
-
