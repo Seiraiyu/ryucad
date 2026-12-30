@@ -61,6 +61,33 @@ fn everywhere(p: &Props) -> bool {
     })
 }
 
+/// The kinds [`read`] knows, in lower case.
+#[cfg(test)]
+pub const READ: [&str; 22] = [
+    "unroutednet",
+    "unpouredpolygon",
+    "unconnectedpin",
+    "silktoboardregionclearance",
+    "shortcircuit",
+    "netantennae",
+    "routingtopology",
+    "routingpriority",
+    "routinglayers",
+    "layerpairs",
+    "routingcorners",
+    "fanoutcontrol",
+    "smdneckdown",
+    "length",
+    "matchedlengths",
+    "returnpath",
+    "height",
+    "fabricationtestpoint",
+    "assemblytestpoint",
+    "fabricationtestpointusage",
+    "assemblytestpointusage",
+    "roomdefinition",
+];
+
 /// Reads `p`, a rule of `kind`. `layers` is each Altium copper layer's
 /// ryueda layer; `pairs` the board's drill layer pairs.
 pub fn read(

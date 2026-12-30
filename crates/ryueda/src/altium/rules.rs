@@ -325,6 +325,29 @@ fn len(p: &Props, key: &str, r: &mut Rounding) -> Option<i64> {
         .filter(|v| *v >= 0)
 }
 
+/// The kinds read here; the rest are [`kinds::read`]'s.
+const KINDS: [&str; 18] = [
+    "Clearance",
+    "Width",
+    "RoutingVias",
+    "HoleToHoleClearance",
+    "BoardOutlineClearance",
+    "ComponentClearance",
+    "PolygonConnect",
+    "PlaneConnect",
+    "PlaneClearance",
+    "DiffPairsRouting",
+    "HoleSize",
+    "SolderMaskExpansion",
+    "PasteMaskExpansion",
+    "MinimumAnnularRing",
+    "ViasUnderSMD",
+    // ryueda 23.C (#1763).
+    "SilkToSilkClearance",
+    "MinimumSolderMaskSliver",
+    "SilkToSolderMaskClearance",
+];
+
 /// The rules mapped onto `b` (its rule sets, preset and pours) and the
 /// classes and pairs onto `design`.
 pub fn apply(
@@ -380,27 +403,6 @@ pub fn apply(
             *at = (*at).min(p.int("PRIORITY"));
         }
     }
-    const KINDS: [&str; 18] = [
-        "Clearance",
-        "Width",
-        "RoutingVias",
-        "HoleToHoleClearance",
-        "BoardOutlineClearance",
-        "ComponentClearance",
-        "PolygonConnect",
-        "PlaneConnect",
-        "PlaneClearance",
-        "DiffPairsRouting",
-        "HoleSize",
-        "SolderMaskExpansion",
-        "PasteMaskExpansion",
-        "MinimumAnnularRing",
-        "ViasUnderSMD",
-        // ryueda 23.C (#1763).
-        "SilkToSilkClearance",
-        "MinimumSolderMaskSliver",
-        "SilkToSolderMaskClearance",
-    ];
     // Silk to silk and the mask sliver are judged between two objects
     // too (ryueda 23.C review): a rule scoped on its second is that
     // scope's, never the board's.
@@ -562,6 +564,7 @@ pub fn apply(
                 *k,
                 "BoardOutlineClearance"
                     | "ComponentClearance"
+                    | "PlaneClearance"
                     | "SolderMaskExpansion"
                     | "PasteMaskExpansion"
             );
@@ -1749,8 +1752,13 @@ fn rule_note(p: &Props, source: &str, reason: &str) -> Note {
         source,
         p.get("NAME").unwrap_or(""),
         &format!(
-            "a {} rule ryueda's rules can't say ({}{})",
+            "a {} rule {} ({}{})",
             p.get("RULEKIND").unwrap_or(""),
+            if reason == "lower_priority" {
+                "another of its kind outranks wherever it applies"
+            } else {
+                "ryueda's rules can't say"
+            },
             p.get("SCOPE1EXPRESSION").unwrap_or(""),
             p.get("SCOPE2EXPRESSION")
                 .map(|s| format!(", {s}"))
@@ -2798,6 +2806,49 @@ mod tests {
         }
     }
 
+    /// #1577 (ryueda 16.J): every kind an import maps has a case, in these
+    /// tests or the generated project's: written as a rule's record, or as
+    /// a table's row.
+    #[test]
+    fn every_mapped_kind_has_a_case() {
+        let tests = |text: &str| {
+            text.split_once("mod tests {")
+                .map_or("", |t| t.1)
+                .to_ascii_lowercase()
+        };
+        let text = [
+            tests(include_str!("rules.rs")),
+            tests(include_str!("kinds.rs")),
+            include_str!("../../tests/support/altium_project.rs").to_ascii_lowercase(),
+        ]
+        .concat();
+        let none: Vec<String> = KINDS
+            .iter()
+            .chain(&kinds::READ)
+            .map(|k| k.to_ascii_lowercase())
+            .filter(|k| {
+                !text.contains(&format!("rulekind={k}|")) && !text.contains(&format!("\"{k}\""))
+            })
+            .collect();
+        assert!(none.is_empty(), "no case for {none:?}");
+    }
+
+    /// [`kinds::READ`] is what `kinds::read` knows, neither more nor less.
+    #[test]
+    fn the_kinds_listed_are_the_kinds_read() {
+        let read = |k: &str| {
+            let p = Props(Default::default());
+            let r = kinds::read(k, &p, &Default::default(), &[], &mut Rounding::default());
+            !matches!(r, Read::Other)
+        };
+        for k in kinds::READ {
+            assert!(read(k), "{k} isn't read");
+        }
+        for k in KINDS {
+            assert!(!read(k), "{k} is read twice");
+        }
+    }
+
     #[test]
     fn each_read_kind_at_each_scope() {
         // Kind, its value, and what each scope gives: the setting's name in
@@ -2901,6 +2952,21 @@ mod tests {
     }
 
     #[test]
+    fn a_hole_size_widens_the_presets_drills() {
+        let preset = read_all(&[]).0.preset;
+        let limits = |scope: &str| {
+            let (b, notes) = read_all(&[&format!(
+                "|RULEKIND=HoleSize|NAME=H|PRIORITY=1|SCOPE1EXPRESSION={scope}|MINLIMIT=1mil|MAXLIMIT=900mil"
+            )]);
+            ((b.preset.drill_min_nm, b.preset.drill_max_nm), notes)
+        };
+        assert_eq!(limits("All").0, (25_400, 22_860_000));
+        let (kept, notes) = limits("InNetClass('PWR')");
+        assert_eq!(kept, (preset.drill_min_nm, preset.drill_max_nm));
+        assert_eq!(reasons(&notes)[0].0, "scope");
+    }
+
+    #[test]
     fn a_rule_ranked_below_one_for_everything_applies_to_nothing() {
         let (b, notes) = read_all(&[
             "|RULEKIND=Clearance|NAME=All|PRIORITY=1|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|GAP=10mil",
@@ -2916,7 +2982,7 @@ mod tests {
         // Kind, scope, its fields, and the setting (with the note a field
         // left out gives), "-" for one that restricts nothing, or `!` and
         // the reason.
-        let rows: [(&str, &str, &str, &str); 34] = [
+        let rows: [(&str, &str, &str, &str); 37] = [
             ("RoutingTopology", "All", "TOPOLOGY=Shortest", "-"),
             (
                 "RoutingTopology",
@@ -3038,6 +3104,19 @@ mod tests {
                 "InNetClass('PWR')",
                 "VALID=0|ALLOWMULTIPLE=FALSE",
                 "testpoint_required",
+            ),
+            ("UnConnectedPin", "All", "", "-"),
+            (
+                "AssemblyTestPointUsage",
+                "InNet('VCC')",
+                "VALID=0|ALLOWMULTIPLE=TRUE",
+                "testpoint_required",
+            ),
+            (
+                "PlaneClearance",
+                "InNetClass('PWR')",
+                "CLEARANCE=20mil",
+                "plane_clearance_nm",
             ),
             ("Creepage", "All", "GAP=100mil", "!kind"),
             ("SupplyNets", "InNet('VCC')", "VOLTAGE=5", "!kind"),

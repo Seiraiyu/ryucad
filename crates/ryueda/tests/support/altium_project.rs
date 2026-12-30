@@ -389,10 +389,10 @@ fn ruled_board(spec: &Spec, step: &[u8], rules: Option<&[&str]>) -> Vec<u8> {
     let extra = rules.unwrap_or_default();
     let mut rules = Vec::new();
     for r in [
-        "|RULEKIND=Clearance|NAME=Clearance|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|GAP=6mil",
+        "|RULEKIND=Clearance|NAME=Clearance|PRIORITY=5|ENABLED=TRUE|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|GAP=6mil",
         "|RULEKIND=Width|NAME=Width|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|MINLIMIT=8mil|PREFEREDWIDTH=10mil|MAXLIMIT=40mil",
         "|RULEKIND=RoutingVias|NAME=RoutingVias|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|WIDTH=24mil|HOLEWIDTH=12mil",
-        "|RULEKIND=PolygonConnect|NAME=PolygonConnect|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|CONNECTSTYLE=Relief|AIRGAPWIDTH=10mil|RELIEFCONDUCTORWIDTH=10mil|RELIEFENTRIES=4|POLYGONRELIEFANGLE=45 Degree",
+        "|RULEKIND=PolygonConnect|NAME=PolygonConnect|PRIORITY=5|ENABLED=TRUE|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|CONNECTSTYLE=Relief|AIRGAPWIDTH=10mil|RELIEFCONDUCTORWIDTH=10mil|RELIEFENTRIES=4|POLYGONRELIEFANGLE=45 Degree",
         "|RULEKIND=PlaneConnect|NAME=PlaneConnect|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|PLANECONNECTSTYLE=Relief|RELIEFAIRGAP=10mil|RELIEFCONDUCTORWIDTH=10mil|RELIEFENTRIES=2",
         // ryueda 16.C (#1549): rules whose scopes only a query says.
         "|RULEKIND=Clearance|NAME=GndViaClear|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=InNet('GND') and IsVia|SCOPE2EXPRESSION=All|GAP=12mil",
@@ -485,9 +485,10 @@ pub fn write_shaped(
 #[allow(dead_code)]
 pub fn ruled(dir: &Path, spec: &Spec, rules: &[&str]) -> PathBuf {
     let (p, _) = write(dir, spec);
-    let step =
-        std::fs::read(Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/models/box_1x2x3.step"))
-            .unwrap();
+    let step = std::fs::read(
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/models/box_1x2x3.step"),
+    )
+    .unwrap();
     std::fs::write(
         dir.join("gen.PcbDoc"),
         ruled_board(spec, &step, Some(rules)),
