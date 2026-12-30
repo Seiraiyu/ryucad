@@ -188,15 +188,40 @@ pub(crate) fn discretize_in(
             .collect();
         Sample { t, p, uv, depth }
     };
-    // An end within its vertex's tolerance of a seam is on it (#905).
+    // An end within its vertex's tolerance of a seam is on it (#905), and
+    // on a face's second try for a stalled edge, one within the edges'
+    // tolerance of a collapsed row on that (#2405).
     let seamed = |mut s: Sample, v| {
         for (i, &f) in faces.iter().enumerate() {
-            s.uv[i] = geom(f).on_seam(b, v, s.uv[i]);
+            let g = geom(f);
+            s.uv[i] = g.on_seam(b, v, s.uv[i]);
+            if g.tube_ends {
+                s.uv[i] = g.on_row(b, v, s.uv[i]);
+            }
         }
         s
     };
     let start = seamed(sample(t0, b.vertices[edge.start].point, 0), edge.start);
     let end = seamed(sample(t1, b.vertices[edge.end].point, 0), edge.end);
+    // How far each end, put on a face's tip, may lie from the edge beside
+    // it: a segment no longer than that (and the waiver) is held to the
+    // chord plus it there, as a triangle is (`refine`'s `in_tube`). No
+    // bisection shortens it below the gap between the vertex and the
+    // curve's end.
+    let tips: Vec<[f64; 2]> = faces
+        .iter()
+        .enumerate()
+        .map(|(i, &f)| {
+            let g = geom(f);
+            [(&start, edge.start), (&end, edge.end)].map(|(s, v)| {
+                if g.tube_ends && g.pole(s.uv[i]).is_some() {
+                    g.reach(b, v)
+                } else {
+                    0.0
+                }
+            })
+        })
+        .collect();
     // The right ends still to reach, nearest last.
     let mut stack = vec![end];
     let mut seeds: Vec<f64> = extra
@@ -317,19 +342,30 @@ pub(crate) fn discretize_in(
                 continue;
             }
         }
-        let ok = curve_segment_ok(curve, [cur.t, next.t], [cur.p, next.p], targets)
-            && faces.iter().enumerate().all(|(i, &f)| {
-                let g = geom(f);
-                let uv = segment_uv(g, cur.uv[i], next.uv[i]);
-                face_segment_ok(
-                    g.surface,
-                    g.metric,
-                    g.stretched(),
-                    uv,
-                    [cur.p, next.p],
-                    targets,
-                )
-            });
+        let ok =
+            curve_segment_ok(curve, [cur.t, next.t], [cur.p, next.p], targets)
+                && faces.iter().enumerate().all(|(i, &f)| {
+                    let g = geom(f);
+                    let uv = segment_uv(g, cur.uv[i], next.uv[i]);
+                    let reach = [(cur.t == t0, tips[i][0]), (next.t == t1, tips[i][1])]
+                        .into_iter()
+                        .filter_map(|(at, reach)| at.then_some(reach))
+                        .fold(0.0, f64::max);
+                    let wide = (reach > 0.0 && cur.p.distance(next.p) <= reach + targets.waive)
+                        .then(|| Targets {
+                            chord: targets.chord + reach,
+                            waive: targets.waive + reach,
+                            ..*targets
+                        });
+                    face_segment_ok(
+                        g.surface,
+                        g.metric,
+                        g.stretched(),
+                        uv,
+                        [cur.p, next.p],
+                        wide.as_ref().unwrap_or(targets),
+                    )
+                });
         let depth = cur.depth.max(next.depth) + 1;
         if ok || depth > MAX_DEPTH {
             stalled |= !ok;

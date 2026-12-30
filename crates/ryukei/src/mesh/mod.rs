@@ -174,6 +174,8 @@ struct FaceWork {
     /// A face narrower than the chord drawn as a strip ([`strip`]).
     strip: Option<strip::Strip>,
     fault: Option<MeshFaultKind>,
+    /// Whether the fault is an edge whose samples stalled.
+    stalled_edge: bool,
     requests: Vec<(EdgeId, f64)>,
     /// Edges asked for samples matched across a cusp (see
     /// `domain::cusp_requests`): never halved all along, which would
@@ -466,6 +468,21 @@ fn tessellate_on(
                         .flat_map(|l| body.loop_fins(l).map(|fin| body.fins[fin].edge)),
                 );
                 last = ROUNDS + SECOND_TRY_ROUNDS;
+            } else if w.stalled_edge
+                && !reseamed[f.index()]
+                && round < last
+                && let Some(g) = geoms[f.index()].as_ref().and_then(|g| g.at_tips(body))
+            {
+                // An edge that runs to its depth limit beside a tip of the
+                // face it ends within its tolerance of: once, it ends on
+                // the tip (#2405). Every edge that is sampled whole is
+                // sampled as it was.
+                reseamed[f.index()] = true;
+                let old = geoms[f.index()].replace(g);
+                if let Some(s) = &mut saved {
+                    s.geoms.entry(f.index()).or_insert(old);
+                }
+                moved.extend(face_edges(body, f));
             }
             let old = work[f.index()].replace(w);
             if let Some(s) = &mut saved {
@@ -985,6 +1002,7 @@ fn mesh_face(
         domain: None,
         strip: None,
         fault: None,
+        stalled_edge: false,
         requests: Vec::new(),
         cusp: Vec::new(),
         too_large: false,
@@ -1004,6 +1022,7 @@ fn mesh_face(
             return w;
         }
         if s.stalled {
+            w.stalled_edge = true;
             w.fault = Some(MeshFaultKind::RefinementStalled);
             return w;
         }
