@@ -78,7 +78,13 @@ fn lines_diff(
 /// `{schema, summary: {added, removed, changed}, items: [{item, number,
 /// added, removed, changed}]}`, items with no change left out. A line's
 /// own text (an own line) or count (a representation's) is compared as
-/// written; keys never move, so a reordered list is no change.
+/// written; keys never move, so a reordered list is no change. A side
+/// whose BOMs couldn't be read whole says so in `findings`, only then
+/// there: each finding [`crate::bom::incomplete`] names, with its `side`
+/// (`from`, `to`) (#2550). A line of a representation read short on the
+/// side the line is missing from, or counted fewer times on, isn't said
+/// added, removed or changed, since nobody knows: the item has it under
+/// `unread` and the summary counts it there, both only then there.
 pub fn between(
     a: &Catalogue,
     at_a: &At,
@@ -129,14 +135,37 @@ pub fn between_with(
         (lines.iter().map(Joined::key).zip(lc).collect(), s)
     }
     let mut items = Vec::new();
-    let (mut na, mut nr, mut nc) = (0, 0, 0);
+    let mut short: Vec<Value> = Vec::new();
+    // The findings that make a side short, and the starts of the keys
+    // (`Joined::key`) of the lines they are about.
+    let mut note = |side: &str, faults: Vec<crate::fault::Fault>| -> BTreeSet<String> {
+        let mut of = BTreeSet::new();
+        for f in faults.into_iter().filter(crate::bom::incomplete) {
+            let d = |k: &str| f.error.details[k].as_str().unwrap_or("");
+            of.insert(format!("{}:{}:{}:", d("product"), d("project"), d("part")));
+            let mut v = f.into_json();
+            v["side"] = json!(side);
+            short.push(v);
+        }
+        of
+    };
+    let (mut na, mut nr, mut nc, mut nu) = (0, 0, 0, 0);
     for id in ids {
+        let (mut short_a, mut short_b) = (BTreeSet::new(), BTreeSet::new());
         let x = match a.items.contains_key(id) {
-            true => of(a, &la, id, reps, at_a).0,
+            true => {
+                let (l, f) = of(a, &la, id, reps, at_a);
+                short_a = note("from", f);
+                l
+            }
             false => Vec::new(),
         };
         let y = match b.items.contains_key(id) {
-            true => of(b, &lb, id, reps, at_b).0,
+            true => {
+                let (l, f) = of(b, &lb, id, reps, at_b);
+                short_b = note("to", f);
+                l
+            }
             false => Vec::new(),
         };
         let (mut added, mut removed, changed) = lines_diff(a, &x, b, &y);
@@ -174,6 +203,23 @@ pub fn between_with(
         if quiet && sums.as_ref().is_none_or(|(sa, sb)| sa == sb) {
             continue;
         }
+        let about = |s: &BTreeSet<String>, k: &str| s.iter().any(|p| k.starts_with(p));
+        let mut unread: Vec<Keyed> = Vec::new();
+        if !short_a.is_empty() || !short_b.is_empty() {
+            unread.extend(added.extract_if(.., |(k, _)| about(&short_a, k)));
+            unread.extend(removed.extract_if(.., |(k, _)| about(&short_b, k)));
+            // A count is unknown on a short side; what else changed isn't.
+            let counts: Vec<String> = changed
+                .iter()
+                .filter(|(k, v)| {
+                    v["quantity"].is_object() && (about(&short_a, k) || about(&short_b, k))
+                })
+                .map(|(k, _)| k.clone())
+                .collect();
+            unread.extend(counts.into_iter().filter_map(|k| changed.remove_entry(&k)));
+            unread.sort_by(|x, y| x.0.cmp(&y.0));
+        }
+        nu += unread.len();
         na += added.len();
         nr += removed.len();
         nc += changed.len();
@@ -188,16 +234,26 @@ pub fn between_with(
             "added": rows(added), "removed": rows(removed),
             "changed": changed.into_values().collect::<Vec<_>>(),
         });
+        if !unread.is_empty() {
+            item["unread"] = json!(rows(unread));
+        }
         if let Some((sa, sb)) = &sums {
             item["sum"] = json!({"from": sa.to_json(), "to": sb.to_json()});
         }
         items.push(item);
     }
-    json!({
+    let mut v = json!({
         "schema": SCHEMA,
         "summary": {"added": na, "removed": nr, "changed": nc},
         "items": items,
-    })
+    });
+    if !short.is_empty() {
+        v["findings"] = json!(short);
+    }
+    if nu > 0 {
+        v["summary"]["unread"] = json!(nu);
+    }
+    v
 }
 
 /// The keys (`Joined::key`) of the rows that differ, per item of `ids`,
