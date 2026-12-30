@@ -511,6 +511,12 @@ pub(super) fn placed(
                 let uv = c2.point(map[0] + map[1] * mid);
                 places[k] =
                     point_in_face_near(faces[k].0, faces[k].1, uv, tolerance + super::SLACK)?;
+                if matches!(places[k], Place::OnEdge(_))
+                    && m.may_look_again()
+                    && leaves_its_edge(faces[k], (c2, *map), [s0, s1], tolerance)?
+                {
+                    places[k] = Place::Inside;
+                }
             }
             if places.contains(&Place::Outside) {
                 continue;
@@ -597,6 +603,31 @@ pub(super) fn placed(
         stretches,
         contacts,
     })
+}
+
+/// Whether a stretch whose middle is on an edge of the face runs inside it
+/// all the same: a curve tangent to the edge at one end leaves it by the
+/// square of the way along, so its middle can be within tolerance of the
+/// edge while the rest is clear of it (12 nm and 48 nm, of a cone's curve on
+/// the end of a box whose lid is as high as the curve, #2356). Taken for the
+/// edge's, the stretch cuts nothing. One that is anywhere outside the face
+/// isn't inside it, and is left as its middle has it.
+fn leaves_its_edge(
+    (body, face): (&Body, FaceId),
+    (c2, map): (&Curve2, [f64; 2]),
+    [s0, s1]: [f64; 2],
+    tolerance: f64,
+) -> Result<bool, Failure> {
+    let mut inside = false;
+    for i in [1.0, 3.0, 5.0, 7.0] {
+        let uv = c2.point(map[0] + map[1] * (s0 + (s1 - s0) * i / 8.0));
+        match point_in_face_near(body, face, uv, tolerance + super::SLACK)? {
+            Place::Inside => inside = true,
+            Place::Outside => return Ok(false),
+            Place::OnEdge(_) | Place::OnVertex(_) => {}
+        }
+    }
+    Ok(inside)
 }
 
 /// The cone's apex and half angle, where a plane and a cone meet.

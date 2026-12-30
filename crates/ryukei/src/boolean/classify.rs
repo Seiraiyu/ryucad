@@ -360,6 +360,23 @@ fn group_classes(
                 }
             }
         }
+        // A sliver between curves tangent at one end can be within tolerance
+        // of the other body at its middle, and clear of it near its wide end
+        // (#2356).
+        if class.is_none() && m.may_look_again() {
+            class = list
+                .iter()
+                .filter(|&&i| !on[i].contains_key(&j))
+                .flat_map(|&i| (0..4).flat_map(move |arc| [0.875, 0.125].map(|f| (i, arc, f))))
+                .find_map(|(i, arc, part)| {
+                    let (p, _) = inner_point_at(ops, table, &pieces[i], arc, part)?;
+                    match point_in_body_in(&ops[j], p, m) {
+                        Ok(Inclusion::Inside) => Some(Class::In),
+                        Ok(Inclusion::Outside) => Some(Class::Out),
+                        Ok(Inclusion::Boundary) | Err(_) => None,
+                    }
+                });
+        }
         let face = pieces[list[0]].face;
         let other = ops[j]
             .faces()
@@ -552,6 +569,17 @@ pub(crate) fn inner_point(
     p: &Piece,
     attempt: usize,
 ) -> Option<(Point3, Point2)> {
+    inner_point_at(ops, table, p, attempt, 0.5)
+}
+
+/// [`inner_point`], off the arc at the fraction `part` of the way along it.
+fn inner_point_at(
+    ops: &[Body],
+    table: &Table,
+    p: &Piece,
+    attempt: usize,
+    part: f64,
+) -> Option<(Point3, Point2)> {
     let b = &ops[p.face.op];
     let face = &b.faces[p.face.face];
     let surface = &b.surfaces[face.surface];
@@ -603,8 +631,13 @@ pub(crate) fn inner_point(
         Sense::Forward => (s0, s1),
         Sense::Reversed => (s1, s0),
     };
-    let mid = c.point((a + z) / 2.0);
-    let ev = c.eval((a + z) / 2.0);
+    let here = if part == 0.5 {
+        (a + z) / 2.0
+    } else {
+        a + (z - a) * part
+    };
+    let mid = c.point(here);
+    let ev = c.eval(here);
     let dir = if z >= a { 1.0 } else { -1.0 };
     let t = ev.d1 * dir;
     let n = t.length();
@@ -677,8 +710,15 @@ pub(crate) fn inner_point(
     let [i0, i1] = own.interval;
     let along = |k: i32| own.curve.point(i0 + (i1 - i0) * f64::from(k) / 16.0);
     let length: f64 = (0..16).map(|k| along(k).distance(along(k + 1))).sum();
-    let ends = (0..=4)
-        .chain(12..=16)
+    // Of sixteen parts along the edge, which the arc may run back along.
+    let own_part = 16.0
+        * if s == Sense::Forward {
+            part
+        } else {
+            1.0 - part
+        };
+    let ends = (0..=16)
+        .filter(|&k| (f64::from(k) - own_part).abs() >= 4.0)
         .map(|k| along(k).distance(at.point))
         .fold(f64::INFINITY, f64::min);
     // The arc's own edge may bound the piece again from its other side (a

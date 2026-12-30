@@ -13,6 +13,7 @@ use proptest::prelude::*;
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::check::{check, check_intersections};
 use ryukei::geom::{Frame, Point3, Rigid, UnitVector3, Vector3};
+use ryukei::intersect::{Inclusion, point_in_body};
 use ryukei::math;
 use ryukei::measure::{MassOptions, mass};
 use ryukei::name::OpKey;
@@ -243,6 +244,66 @@ fn a_corner_cut_off_within_a_touch_is_refused_not_lost() {
     for up in [0.0, 10.0, 200.0, 1000.0] {
         let z = 0.045 + up * 1e-9;
         all_held(0.1, 0.1, [0.0464, 0.0607, 0.045], [-0.0364, -0.0607, z]);
+    }
+}
+
+/// Blocks whose lid is as high as their end's plane touches a flat cone, one
+/// corner about a micrometre out of it (#2356): the cone's curve on the end
+/// is tangent to the lid's edge and within tolerance of it at its middle, so
+/// it was taken for the edge's and cut nothing. The corner is cut off, and
+/// what is cut off is as large as it should be. (The cone less such a block
+/// is refused: it touches itself where the lid touches the cone.)
+#[test]
+fn a_corner_a_micron_out_of_a_flat_cone_is_cut_off() {
+    let (cone, _) = cone(0.1, 0.03);
+    for (l, x, z) in [
+        (1.5, 77.2, 4.5),
+        (2.4, 77.2, 3.6),
+        (3.0, 77.2, 3.0),
+        (3.0, 57.2, 9.0),
+        (4.8, 57.2, 7.2),
+        (6.0, 57.2, 6.0),
+        (3.75, 47.2, 11.25),
+        (6.0, 47.2, 9.0),
+        (7.5, 47.2, 7.5),
+    ] {
+        let [w, d, l, x, y, z] = [2.8, 0.8, l, x, -0.16, z].map(|v: f64| v * 1e-3);
+        let (end, top) = (x + w, z + l);
+        // The block above the cone, whose side is `up` below the lid: by
+        // strips across the lid, between the cone's circle on it and the end.
+        let up = |x: f64, y: f64| top - 0.03 * (1.0 - math::hypot(x, y) / 0.1);
+        let n = 500;
+        let mut out = 0.0;
+        for i in 0..n {
+            let y = y + d * (f64::from(i) + 0.5) / f64::from(n);
+            let on = math::sqrt(end * end - y * y);
+            for j in 0..20 {
+                let x = on + (end - on) * (f64::from(j) + 0.5) / 20.0;
+                out += up(x, y) * (end - on) / 20.0 * d / f64::from(n);
+            }
+        }
+        let block = primitive::block(OpKey(2), w, d, l, &at(x, y, z)).unwrap().0;
+        // Halfway from the corner's top to the cone.
+        let (px, py) = (end - 1e-7, y + d - 1e-5);
+        let proud = Point3::new(px, py, top - up(px, py) / 2.0);
+        for (op, held) in [
+            (BooleanOp::Intersect, Inclusion::Outside),
+            (BooleanOp::Unite, Inclusion::Inside),
+        ] {
+            let tool = [Tool {
+                key: ToolKey(1),
+                body: &block,
+                place: Rigid::IDENTITY,
+            }];
+            let (body, _) = boolean(OpKey(9), op, &cone, &tool).unwrap();
+            assert_eq!(check(&body), [], "{x} {z} {op:?}");
+            assert_eq!(check_intersections(&body), [], "{x} {z} {op:?}");
+            assert_eq!(point_in_body(&body, proud), Ok(held), "{x} {z} {op:?}");
+            if op == BooleanOp::Intersect {
+                let off = w * d * l - volume(&body);
+                assert!((off / out - 1.0).abs() < 0.01, "{x} {z}: {off:e}, {out:e}");
+            }
+        }
     }
 }
 
