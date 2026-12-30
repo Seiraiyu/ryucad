@@ -1,0 +1,86 @@
+name: scratch ryumfg 1b all
+on:
+  push:
+    branches: [scratch/ryumfg-1b-all]
+defaults:
+  run:
+    shell: bash -o pipefail {0}
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - run: cargo fmt --all --check
+      - if: always()
+        run: cargo clippy -p ryumfg -p ryucad -p ryukei --all-targets -- -D warnings 2>&1 | tail -200
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - run: cargo test -p ryucad --release --no-fail-fast --test mfg_corners --test mfg 2>&1 | cut -c1-2500 | tail -200
+      - if: always()
+        run: cargo test -p ryucad --release --lib mfg 2>&1 | cut -c1-2500 | tail -200
+      - if: always()
+        run: RYUCAD_BARS=1 cargo test -p ryucad --release --test mfg_bar -- --nocapture 2>&1 | cut -c1-2500 | tail -200
+      - if: always()
+        run: cargo test -p ryucad --release --no-fail-fast --test corpus -- seeded turns_over housings 2>&1 | cut -c1-2500 | tail -200
+      - if: always()
+        run: cargo test -p ryumfg --release 2>&1 | cut -c1-2500 | tail -200
+  golden:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - run: UPDATE_GOLDEN=1 cargo test -p ryucad --release --test determinism 2>&1 | cut -c1-2500 | tail -200
+      - if: always()
+        run: git diff crates/ryucad/tests/golden
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: golden, path: crates/ryucad/tests/golden/rebuild.txt}
+  committed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - run: cargo test -p ryucad --release --test corpus the_ -- --nocapture 2>&1 | cut -c1-2500 | tail -200
+  walls:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - run: cargo test -p ryucad --release --no-fail-fast --test mfg_walls 2>&1 | cut -c1-2500 | tail -200
+  debug:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - run: cargo test -p ryumfg 2>&1 | cut -c1-2500 | tail -200
+      - if: always()
+        run: cargo test -p ryucad --no-fail-fast --test mfg_corners --test mfg --test corpus --lib mfg 2>&1 | cut -c1-2500 | tail -200
+  switchwire:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - run: sh scripts/fetch-corpus.sh
+      - if: always()
+        run: RYUCAD_MFG_CAP=5400 UPDATE_MANIFEST=1 cargo test -p ryucad --release --test corpus the_switchwires -- --ignored --nocapture 2>&1 | cut -c1-2500 | tail -450
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: switchwire, path: crates/ryucad/tests/corpus/mfg-switchwire.txt}

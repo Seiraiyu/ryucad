@@ -1,6 +1,6 @@
 //! Meshes that once took far longer than they should.
 
-use ryukei::mesh::{MeshParams, check_mesh, tessellate};
+use ryukei::mesh::{MeshParams, check_mesh, tessellate, tessellate_faces_with};
 
 /// Issue #288: one of the race's bodies (three faces, healed from the
 /// race's STEP file) took 112 s and 1,423,372 triangles at a chord of 1 mm
@@ -544,4 +544,34 @@ fn walls_as_tall_as_the_chord_mesh_in_thousands() {
         let spent = work.spent();
         assert!(spent <= units, "{sides} sides, {height} m: {spent} units");
     }
+}
+
+/// Some faces meshed alone: those and no others, each on the surface it
+/// is of, within the chord.
+#[test]
+fn some_faces_are_meshed_alone() {
+    let bytes = std::fs::read(
+        std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/refolded-bent-wall.body"),
+    )
+    .unwrap();
+    let body = ryukei::codec::decode_body(&bytes).unwrap();
+    let params = MeshParams::new(1e-4, 0.3);
+    let work = ryukei::work::Work::unlimited();
+    let all: Vec<_> = body.faces().collect();
+    for faces in [&all[..1], &all[1..3], &all[..]] {
+        let m = tessellate_faces_with(&body, faces, &params, &work).unwrap();
+        assert!(m.faults.is_empty(), "{:?}", m.faults);
+        let got: Vec<_> = m.faces.iter().map(|f| f.face).collect();
+        assert_eq!(got, faces);
+        for f in &m.faces {
+            assert!(!f.triangles.is_empty());
+            let surface = body.surface(body.face(f.face).unwrap().surface).unwrap();
+            for c in &m.corners[f.corners.start as usize..f.corners.end as usize] {
+                let off = surface.project(m.positions[c.position as usize]).distance;
+                assert!(off <= 1e-4, "{off}");
+            }
+        }
+    }
+    let none = tessellate_faces_with(&body, &[], &params, &work).unwrap();
+    assert!(none.faces.is_empty() && none.triangles.is_empty());
 }
