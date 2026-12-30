@@ -1,0 +1,701 @@
+//! A body's inner corners (ryumfg 1.B): its inner edges, sharp or rounded,
+//! where three of them meet, and those that run round an opening right
+//! through. A tool leaves its own radius along the inner edge it moves
+//! beside, so each corner is told by the edges a tool could come along.
+
+use crate::doc::id::Id;
+use crate::error::Result;
+use crate::holes::Row;
+use crate::mfg::facts::{At, array, wall};
+use crate::mfg::walls::{self, Kind, Wall};
+use rayon::prelude::*;
+use ryukei::geom::{Curve, Frame, Plane, Point3, UnitVector3, Vector3};
+use ryukei::intersect::face_box;
+use ryukei::interval::Interval;
+use ryukei::measure::{BendRefusal, EdgeBend, edge_bend};
+use ryukei::name::OpKey;
+use ryukei::project::section_with;
+use ryukei::tol::LINEAR_RESOLUTION;
+use ryukei::topo::{Body, EdgeId, FaceId, FinId, Sense, VertexId};
+use ryumfg::{Access, Corner, Corners, Holes, Passed, Spared, Unsure, Way};
+use std::collections::{BTreeMap, BTreeSet};
+use std::f64::consts::TAU;
+
+/// How far from a sharp edge's walls a tool with no width is held to run,
+/// metres: past a file's rounding, and thinner than any gap a cutter fits.
+const ASIDE: f64 = 2e-5;
+
+/// Two directions along one line differ by no more than this.
+const ALONG: f64 = 1e-9;
+
+/// A straight inner edge: sharp, or rounded by a cylinder.
+struct Inner {
+    /// 0 for a sharp one.
+    radius: f64,
+    faces: Vec<FaceId>,
+    edges: Vec<EdgeId>,
+    /// The faces beside it.
+    beside: BTreeSet<FaceId>,
+    axis: UnitVector3,
+    /// On the line a tool's middle runs along.
+    on: Point3,
+    /// From its middle on that line to the wall itself.
+    wall: Vector3,
+    /// Along the axis, from the model's origin.
+    span: [f64; 2],
+    /// How far off its edges may be.
+    loose: f64,
+    /// Its corners at either end.
+    ends: [BTreeSet<VertexId>; 2],
+}
+
+impl Inner {
+    fn along(&self, p: Point3) -> f64 {
+        (p - Point3::ORIGIN).dot(self.axis.get())
+    }
+
+    /// The point at `h` along the axis on the tool's line.
+    fn at(&self, h: f64) -> Point3 {
+        self.on + self.axis.get() * (h - self.along(self.on))
+    }
+
+    /// Whether `o` is a piece of the same inner edge, on one line.
+    fn runs_on(&self, o: &Inner) -> bool {
+        let (u, d) = (self.axis.get(), o.on - self.on);
+        (self.radius - o.radius).abs() <= walls::SAME
+            && u.cross(o.axis.get()).length() <= ALONG
+            && (d - u * d.dot(u)).length() <= walls::SAME
+            && self.wall.dot(o.wall) > 0.0
+    }
+}
+
+/// Vertices joined into the places inner edges end at.
+#[derive(Default)]
+struct Joined(BTreeMap<VertexId, VertexId>);
+
+impl Joined {
+    fn root(&self, mut v: VertexId) -> VertexId {
+        while let Some(&up) = self.0.get(&v).filter(|up| **up != v) {
+            v = up;
+        }
+        v
+    }
+
+    fn join(&mut self, a: VertexId, b: VertexId) {
+        let (a, b) = (self.root(a), self.root(b));
+        self.0.insert(a.max(b), a.min(b));
+    }
+}
+
+/// What ends at one such place.
+#[derive(Default)]
+struct Meet {
+    /// Straight inner edges, by their whole run.
+    straight: BTreeSet<usize>,
+    /// Curved ones, and curved walls, that go on from it.
+    curved: BTreeSet<Curved>,
+    /// Edges whose bend can't be told.
+    open: usize,
+    vertices: BTreeSet<VertexId>,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Curved {
+    Edge(EdgeId),
+    Face(FaceId),
+}
+
+impl At<'_> {
+    /// The inner corners of this solid, whose hole rows are `rows` and
+    /// whose holes are `holes`.
+    pub(super) fn corners(
+        &self,
+        rows: &[&Row],
+        holes: &Holes,
+        solid: &Id,
+        out: &mut Corners,
+    ) -> Result<()> {
+        let body = &self.b.body;
+        let name = |f: FaceId| body.face(f).map(|f| f.name.to_string()).unwrap_or_default();
+        // The holes' own walls, and every other wall that curves inwards.
+        let mut drilled: BTreeSet<String> = rows
+            .iter()
+            .flat_map(|r| r.faces.values().flatten())
+            .map(|n| format!("{}/{n}", self.prefix))
+            .collect();
+        drilled.extend(holes.holes.iter().flat_map(|h| h.members.iter().cloned()));
+        drilled.extend(holes.unsure.iter().flat_map(|u| u.members.iter().cloned()));
+        let hollow: BTreeMap<&str, Passed> = holes
+            .passed
+            .iter()
+            .filter(|(_, why)| !matches!(why, Passed::Feature | Passed::Flat))
+            .map(|(n, why)| (n.as_str(), *why))
+            .collect();
+        let (mut hole, mut inward) = (BTreeSet::new(), BTreeSet::new());
+        for f in body.faces() {
+            let n = format!("{}/{}", self.prefix, name(f));
+            if drilled.contains(&n) {
+                hole.insert(f);
+            } else if hollow.contains_key(n.as_str()) {
+                inward.insert(f);
+            }
+        }
+        for &f in &hole {
+            out.spared
+                .push((format!("{}/{}", self.prefix, name(f)), Spared::Hole));
+        }
+        self.job.check()?;
+        let edges: Vec<EdgeId> = body.edges().collect();
+        let bends: BTreeMap<EdgeId, std::result::Result<EdgeBend, BendRefusal>> = edges
+            .par_iter()
+            .map(|&e| { let t=std::time::Instant::now(); let b=edge_bend(body, e); if t.elapsed().as_millis()>20 { eprintln!("TIME bend {e:?} {b:?} {:?} {:?}", t.elapsed(), sides(body,e).iter().map(|f| format!("{:?}", body.surface(body.face(*f).unwrap().surface).unwrap()).chars().take(20).collect::<String>()).collect::<Vec<_>>()); } (e, b) })
+            .collect::<Vec<_>>()
+            .into_iter()
+            .collect();
+        self.job.check()?;
+
+        let t0=std::time::Instant::now(); eprintln!("TIME edges {}", edges.len());
+        let mut inner = self.rounded(&inward, &bends);
+        let round: BTreeSet<FaceId> = inner.iter().flat_map(|i| i.faces.iter().copied()).collect();
+        // Curved inner edges, and those that can't be told, by their ends.
+        let (mut bent, mut open) = (Vec::new(), Vec::new());
+        for (&e, bend) in &bends {
+            let faces = sides(body, e);
+            if faces.iter().any(|f| hole.contains(f)) {
+                continue;
+            }
+            match bend {
+                Ok(EdgeBend::Concave) => match self.sharp(e) {
+                    Some(i) => inner.push(i),
+                    None => bent.push(e),
+                },
+                Err(BendRefusal::Changes | BendRefusal::Uncertain | BendRefusal::NoPcurve) => {
+                    open.push(e);
+                }
+                _ => {}
+            }
+        }
+
+        // The places they end at.
+        let mut joined = Joined::default();
+        for v in inner.iter().flat_map(|i| &i.ends) {
+            let mut v = v.iter();
+            if let Some(&first) = v.next() {
+                v.for_each(|&o| joined.join(first, o));
+            }
+        }
+        let run = self.runs(&inner);
+        let mut meets: BTreeMap<VertexId, Meet> = BTreeMap::new();
+        for (k, i) in inner.iter().enumerate() {
+            for v in i.ends.iter().flatten() {
+                let m = meets.entry(joined.root(*v)).or_default();
+                m.straight.insert(run[k]);
+                m.vertices.insert(*v);
+            }
+        }
+        // One that both starts and ends there is the corner's own.
+        let mut leave = |ends: Vec<VertexId>, what: Option<Curved>| {
+            let roots: BTreeSet<VertexId> = ends.into_iter().map(|v| joined.root(v)).collect();
+            if roots.len() > 1 {
+                for r in roots {
+                    if let Some(m) = meets.get_mut(&r) {
+                        match what {
+                            Some(c) => _ = m.curved.insert(c),
+                            None => m.open += 1,
+                        }
+                    }
+                }
+            }
+        };
+        let ends = |e: EdgeId| body.edge(e).map_or(Vec::new(), |e| vec![e.start, e.end]);
+        for &e in &bent {
+            leave(ends(e), Some(Curved::Edge(e)));
+        }
+        for &e in &open {
+            leave(ends(e), None);
+        }
+        for &f in inward.difference(&round) {
+            let side: Vec<EdgeId> = around(body, f).collect();
+            let roots: Vec<[VertexId; 2]> = side
+                .iter()
+                .filter_map(|e| body.edge(*e))
+                .map(|e| [joined.root(e.start), joined.root(e.end)])
+                .collect();
+            let all: BTreeSet<VertexId> = roots.iter().flatten().copied().collect();
+            // It goes on from a place it has a whole side in.
+            for [a, b] in roots {
+                if a == b
+                    && all.len() > 1
+                    && let Some(m) = meets.get_mut(&a)
+                {
+                    m.curved.insert(Curved::Face(f));
+                }
+            }
+        }
+
+        eprintln!("TIME meets {:?} inner {}", t0.elapsed(), inner.len());
+        let whole = |k: usize| -> Vec<&Inner> {
+            inner
+                .iter()
+                .zip(&run)
+                .filter(|(_, r)| **r == k)
+                .map(|(i, _)| i)
+                .collect()
+        };
+        let far = self.far();
+        let mut judged: BTreeSet<usize> = BTreeSet::new();
+        for m in meets.values() {
+            self.job.check()?;
+            let n = m.straight.len() + m.curved.len();
+            if n + m.open < 3 {
+                continue;
+            }
+            judged.extend(&m.straight);
+            let ways: Vec<Way> = m
+                .straight
+                .iter()
+                .map(|&k| self.way(&whole(k), &m.vertices, solid, far))
+                .collect();
+            if n < 3 {
+                let why = "how an edge at an inner corner bends can't be told";
+                out.unsure.push(doubt(ways, why));
+                continue;
+            }
+            out.corners.push(Corner { ways });
+        }
+
+        eprintln!("TIME ways {:?}", t0.elapsed());
+        let mut cuts = Vec::new();
+        for k in run.iter().copied().collect::<BTreeSet<usize>>() {
+            if judged.contains(&k) {
+                continue;
+            }
+            self.job.check()?;
+            let pieces = whole(k);
+            let round = pieces
+                .iter()
+                .map(|i| self.enclosed(i, far, &mut cuts))
+                .collect::<Result<Vec<_>>>()?;
+            let way = || self.way(&pieces, &BTreeSet::new(), solid, far);
+            if round.contains(&Some(true)) {
+                out.corners.push(Corner { ways: vec![way()] });
+            } else if round.contains(&None) {
+                let why = "whether an opening goes all round an inner edge can't be told";
+                out.unsure.push(doubt(vec![way()], why));
+            } else {
+                out.spared
+                    .extend(way().members.into_iter().map(|n| (n, Spared::Aside)));
+            }
+        }
+        eprintln!("TIME end {:?}", t0.elapsed());
+        for &f in inward.difference(&round) {
+            out.spared
+                .push((format!("{}/{}", self.prefix, name(f)), Spared::Curved));
+        }
+        Ok(())
+    }
+
+    /// How far a line has to go to leave the body for certain.
+    fn far(&self) -> f64 {
+        let body = &self.b.body;
+        let all = body
+            .faces()
+            .map(|f| face_box(body, f))
+            .reduce(|a, b| a.union(&b));
+        all.map_or(0.0, |b| 2.0 * (b.max() - b.min()).length() + 1e-3)
+    }
+
+    /// The straight rounded inner edges among `inward`: cylinders of half a
+    /// turn or less that run on smoothly into the wall on either side.
+    fn rounded(
+        &self,
+        inward: &BTreeSet<FaceId>,
+        bends: &BTreeMap<EdgeId, std::result::Result<EdgeBend, BendRefusal>>,
+    ) -> Vec<Inner> {
+        let body = &self.b.body;
+        let cylinders: Vec<Wall> = inward
+            .iter()
+            .filter_map(|&f| {
+                let face = body.face(f)?;
+                // A cylinder is known without its span.
+                match walls::kind(body.surface(face.surface)?, face.sense, || 0.0) {
+                    Kind::Wall(r) if r.plain => Some(wall(f, face.name.to_string(), r)),
+                    _ => None,
+                }
+            })
+            .collect();
+        let round = |g: Vec<Wall>| {
+            let on = &g[0];
+            let faces: Vec<FaceId> = g.iter().map(|w| w.face).collect();
+            let t = self.trace(&faces, on);
+            if t.closed || walls::past_half(&t.arcs, 4.0 * walls::SAME / on.radius) {
+                return None;
+            }
+            // The arc's middle, then each edge's angle from it.
+            let ([x, y], u) = (on.across(), on.axis.get());
+            let turn = |a: f64| {
+                let (sin, cos) = ryukei::math::sin_cos(a);
+                x * cos + y * sin
+            };
+            let out: Vec<Vector3> = t.arcs.iter().flatten().map(|a| turn(*a)).collect();
+            let sum = t
+                .arcs
+                .iter()
+                .fold(Vector3::ZERO, |s, [a, b]| s + turn((a + b) / 2.0));
+            let middle = sum.normalize()?.get();
+            let left = u.cross(middle);
+            let angle = |d: Vector3| ryukei::math::atan2(d.dot(left), d.dot(middle));
+            let lo = out.iter().map(|d| angle(*d)).fold(f64::INFINITY, f64::min);
+            let hi = out
+                .iter()
+                .map(|d| angle(*d))
+                .fold(f64::NEG_INFINITY, f64::max);
+            let mut one = Inner {
+                radius: on.radius,
+                faces: faces.clone(),
+                edges: Vec::new(),
+                beside: BTreeSet::new(),
+                axis: on.axis,
+                on: on.origin,
+                wall: middle * on.radius,
+                span: t.along,
+                loose: 0.0,
+                ends: Default::default(),
+            };
+            let halfway = (t.along[0] + t.along[1]) / 2.0;
+            let mut smooth = [false; 2];
+            for &f in &faces {
+                for fin in body.face_loops(f).flat_map(|l| body.loop_fins(l)) {
+                    let e = body.fin(fin)?.edge;
+                    let edge = body.edge(e)?;
+                    let others: Vec<FaceId> =
+                        sides(body, e).into_iter().filter(|g| *g != f).collect();
+                    if others.iter().all(|g| faces.contains(g)) {
+                        continue;
+                    }
+                    one.loose = one.loose.max(edge.tolerance.get());
+                    let p = [edge.start, edge.end].map(|v| body.vertex(v).map(|v| v.point));
+                    let [a, b] = [p[0]?, p[1]?];
+                    let level = |p: Point3| {
+                        let d = p - on.origin;
+                        angle(d - u * d.dot(u))
+                    };
+                    let slack = (edge.tolerance.get() + 1e-7) / on.radius + 1e-9;
+                    let side = [lo, hi].iter().position(|k| {
+                        (level(a) - k).abs() <= slack
+                            && (level(b) - k).abs() <= slack
+                            && (on.along(a) - on.along(b)).abs() > slack * on.radius
+                    });
+                    if let Some(k) = side {
+                        if bends.get(&e) != Some(&Ok(EdgeBend::Smooth)) {
+                            return None;
+                        }
+                        smooth[k] = true;
+                        one.beside.extend(others);
+                        continue;
+                    }
+                    let up = usize::from((on.along(a) + on.along(b)) / 2.0 > halfway);
+                    one.ends[up].extend([edge.start, edge.end]);
+                }
+            }
+            smooth.iter().all(|s| *s).then_some(one)
+        };
+        self.touching(cylinders)
+            .into_iter()
+            .filter_map(round)
+            .collect()
+    }
+
+    /// The concave edge `e` as a sharp inner edge, when it is straight.
+    fn sharp(&self, e: EdgeId) -> Option<Inner> {
+        let body = &self.b.body;
+        let edge = body.edge(e)?;
+        let fins: Vec<FinId> = body.edge_fins(e).collect();
+        let points = self.points(fins[0]);
+        let [a, b] = [edge.start, edge.end].map(|v| body.vertex(v).map(|v| v.point));
+        let (a, b) = (a?, b?);
+        let axis = (b - a).normalize()?;
+        let u = axis.get();
+        let off = |p: &Point3| {
+            let d = *p - a;
+            (d - u * d.dot(u)).length()
+        };
+        let straight = matches!(body.curve(edge.curve)?, Curve::Line(_))
+            || points.iter().all(|p| off(p) <= walls::SAME);
+        if !straight {
+            return None;
+        }
+        // Away from both walls.
+        let t = (edge.interval[0] + edge.interval[1]) / 2.0;
+        let mut away = Vector3::ZERO;
+        for f in &fins {
+            let face = body.face(body.loop_(body.fin(*f)?.loop_)?.face)?;
+            let uv = body.fin_uv(*f, t)?;
+            let n = body.surface(face.surface)?.normal(uv.x, uv.y)?.get();
+            away += if face.sense == Sense::Forward { n } else { -n };
+        }
+        let away = (away - u * away.dot(u)).normalize()?.get() * ASIDE;
+        let along = |p: Point3| (p - Point3::ORIGIN).dot(u);
+        Some(Inner {
+            radius: 0.0,
+            faces: Vec::new(),
+            edges: vec![e],
+            beside: sides(body, e).into_iter().collect(),
+            axis,
+            on: a + away,
+            wall: -away,
+            span: [along(a), along(b)],
+            loose: edge.tolerance.get(),
+            ends: [BTreeSet::from([edge.start]), BTreeSet::from([edge.end])],
+        })
+    }
+
+    /// Which whole run each piece of `inner` is part of: pieces on one line
+    /// with nothing in the way between them are one, cut by a step.
+    fn runs(&self, inner: &[Inner]) -> Vec<usize> {
+        let mut run: Vec<usize> = (0..inner.len()).collect();
+        for k in 0..inner.len() {
+            for o in 0..k {
+                if run[o] == run[k] || !inner[o].runs_on(&inner[k]) {
+                    continue;
+                }
+                let middle = |i: &Inner| i.at((i.span[0] + i.span[1]) / 2.0);
+                let to = middle(&inner[k]);
+                let to = inner[o].at(inner[o].along(to));
+                if self.sight(middle(&inner[o]), to) == Some(true) {
+                    let (a, b) = (run[o].min(run[k]), run[o].max(run[k]));
+                    run.iter_mut().filter(|r| **r == b).for_each(|r| *r = a);
+                }
+            }
+        }
+        run
+    }
+
+    /// One inner edge, all its pieces, as a way into the corner whose
+    /// vertices are `at`.
+    fn way(&self, pieces: &[&Inner], at: &BTreeSet<VertexId>, solid: &Id, far: f64) -> Way {
+        let body = &self.b.body;
+        let on = pieces[0];
+        // Every piece's span along the first one's axis.
+        let (mut lo, mut hi) = (f64::INFINITY, f64::NEG_INFINITY);
+        let mut take = |p: Point3| {
+            let h = on.along(p);
+            (lo, hi) = (lo.min(h), hi.max(h));
+        };
+        for i in pieces {
+            i.span.iter().for_each(|h| take(i.at(*h)));
+        }
+        // A floor's fillet is part of the depth.
+        at.iter()
+            .filter_map(|v| body.vertex(*v))
+            .for_each(|v| take(v.point));
+        let middle = on.at((on.span[0] + on.span[1]) / 2.0);
+        let u = on.axis.get();
+        let sights = [1.0, -1.0].map(|s| self.sight(middle, middle + u * (s * far)));
+        let access = match sights {
+            s if s.contains(&Some(true)) => Access::Open,
+            [Some(false), Some(false)] => Access::Closed,
+            _ => Access::Unsure,
+        };
+        let loose = pieces.iter().map(|i| i.loose).fold(0.0, f64::max);
+        let loose = 2.0
+            * if loose > LINEAR_RESOLUTION {
+                loose
+            } else {
+                0.0
+            };
+        let depth = Interval::point(hi) - Interval::point(lo);
+        let depth = depth + Interval::point(-loose).hull(Interval::point(loose));
+        let mut members = BTreeSet::new();
+        let mut faces: BTreeSet<FaceId> = BTreeSet::new();
+        for i in pieces {
+            faces.extend(i.faces.iter().chain(&i.beside));
+            let named = i.faces.iter().filter_map(|f| body.face(*f)).map(|f| f.name);
+            let named = named.chain(i.edges.iter().filter_map(|e| body.edge(*e)).map(|e| e.name));
+            members.extend(named.map(|n| format!("{}/{n}", self.prefix)));
+        }
+        let beside: Vec<Wall> = faces
+            .into_iter()
+            .filter_map(|f| {
+                let r = walls::Round {
+                    origin: on.on,
+                    axis: on.axis,
+                    radius: 0.0,
+                    plain: false,
+                    seen: Vec::new(),
+                };
+                Some(wall(f, body.face(f)?.name.to_string(), r))
+            })
+            .collect();
+        Way {
+            features: self.features(&beside, solid),
+            members: members.into_iter().collect(),
+            at: array(middle + on.wall),
+            radius: Interval::point(on.radius),
+            depth: depth.max(Interval::point(0.0)),
+            access,
+        }
+    }
+
+    /// Whether a closed ring of walls goes round `i` at some height: an
+    /// opening it is a corner of. A line sideways that leaves the body
+    /// settles that none does; else the body is cut there, and `i` is on an
+    /// inner loop or not.
+    fn enclosed(&self, i: &Inner, far: f64, cuts: &mut Vec<Cut>) -> Result<Option<bool>> {
+        let u = i.axis.get();
+        let side = i.wall.normalize().map_or(Vector3::ZERO, |w| w.get());
+        let up = u.cross(side);
+        let mut unsure = false;
+        for k in [0.5, 0.23, 0.81] {
+            let h = i.span[0] + (i.span[1] - i.span[0]) * k;
+            let from = i.at(h);
+            let escapes = (0..24).any(|n| {
+                let (sin, cos) = ryukei::math::sin_cos(TAU * (f64::from(n) + 0.31) / 24.0);
+                self.sight(from, from + (side * cos + up * sin) * far) == Some(true)
+            });
+            if escapes {
+                continue;
+            }
+            let cut = match cuts.iter().position(|c| c.holds(i.axis, from)) {
+                Some(c) => c,
+                None => {
+                    cuts.push(self.cut(i.axis, from)?);
+                    cuts.len() - 1
+                }
+            };
+            match cuts[cut].inner(from + i.wall) {
+                Some(true) => return Ok(Some(true)),
+                Some(false) => {}
+                None => unsure = true,
+            }
+        }
+        Ok((!unsure).then_some(false))
+    }
+
+    /// The body cut across `axis` through `p`.
+    fn cut(&self, axis: UnitVector3, p: Point3) -> Result<Cut> {
+        let u = axis.get();
+        let least = match u.x.abs() < 0.9 {
+            true => Vector3::new(1.0, 0.0, 0.0),
+            false => Vector3::new(0.0, 1.0, 0.0),
+        };
+        let mut out = Cut {
+            axis,
+            at: (p - Point3::ORIGIN).dot(u),
+            loops: None,
+        };
+        let Ok(frame) = Frame::new(p, u, least) else {
+            return Ok(out);
+        };
+        let work = crate::work::work(self.job);
+        let made = section_with(OpKey(0x6d66_6700), &self.b.body, &Plane::new(frame), &work);
+        let s = match made {
+            Ok(s) => s,
+            Err(e) => match crate::work::stopped(&e, self.job) {
+                Some(e) => return Err(e),
+                None => return Ok(out),
+            },
+        };
+        let mut loops = Vec::new();
+        for l in s.faces.iter().flat_map(|f| s.body.face_loops(*f)) {
+            let mut turn = Vector3::ZERO;
+            let mut curves = Vec::new();
+            let mut last: Option<Point3> = None;
+            for fin in s.body.loop_fins(l) {
+                let Some((sense, edge)) = s
+                    .body
+                    .fin(fin)
+                    .and_then(|x| Some((x.sense, s.body.edge(x.edge)?)))
+                else {
+                    continue;
+                };
+                let Some(curve) = s.body.curve(edge.curve) else {
+                    continue;
+                };
+                let [t0, t1] = edge.interval;
+                let points: Vec<Point3> = (0..=32)
+                    .map(|i| {
+                        let i = if sense == Sense::Forward { i } else { 32 - i };
+                        curve.point(t0 + (t1 - t0) * f64::from(i) / 32.0)
+                    })
+                    .collect();
+                for q in &points {
+                    if let Some(l) = last {
+                        turn += (l - p).cross(*q - p);
+                    }
+                    last = Some(*q);
+                }
+                curves.push((curve.clone(), points));
+            }
+            loops.push((turn.dot(u) < 0.0, curves));
+        }
+        out.loops = Some(loops);
+        Ok(out)
+    }
+}
+
+/// A loop's curves, each with points along it.
+type Curves = Vec<(Curve, Vec<Point3>)>;
+
+/// The body cut across an axis.
+struct Cut {
+    axis: UnitVector3,
+    at: f64,
+    /// Each loop of the faces the cut made, and whether it is round a hole
+    /// in one: it runs the other way. None when it couldn't be cut.
+    loops: Option<Vec<(bool, Curves)>>,
+}
+
+impl Cut {
+    fn holds(&self, axis: UnitVector3, p: Point3) -> bool {
+        self.axis.get().cross(axis.get()).length() <= ALONG
+            && ((p - Point3::ORIGIN).dot(self.axis.get()) - self.at).abs() <= LINEAR_RESOLUTION
+    }
+
+    /// Whether `p`, on the body's skin, is on a loop round a hole.
+    fn inner(&self, p: Point3) -> Option<bool> {
+        let near = |(c, points): &(Curve, Vec<Point3>)| {
+            // Between two of the points, and on the curve itself.
+            let between = points
+                .windows(2)
+                .any(|w| w[0].distance(p) + w[1].distance(p) <= 1.01 * w[0].distance(w[1]) + 1e-6);
+            between && c.project(p).distance <= 1e-6
+        };
+        let mut on = self
+            .loops
+            .as_ref()?
+            .iter()
+            .filter(|(_, l)| l.iter().any(near));
+        let first = on.next()?.0;
+        on.all(|l| l.0 == first).then_some(first)
+    }
+}
+
+/// A corner nobody can judge, for `why`.
+fn doubt(ways: Vec<Way>, why: &str) -> Unsure {
+    let all = |of: fn(&Way) -> &Vec<String>| {
+        let all: BTreeSet<String> = ways.iter().flat_map(|w| of(w).iter().cloned()).collect();
+        all.into_iter().collect()
+    };
+    Unsure {
+        reason: why.into(),
+        features: all(|w| &w.features),
+        members: all(|w| &w.members),
+        at: ways.first().map(|w| w.at),
+        whole: false,
+    }
+}
+
+/// The faces an edge lies between.
+fn sides(body: &Body, e: EdgeId) -> Vec<FaceId> {
+    body.edge_fins(e)
+        .filter_map(|f| Some(body.loop_(body.fin(f)?.loop_)?.face))
+        .collect()
+}
+
+/// A face's edges.
+fn around(body: &Body, f: FaceId) -> impl Iterator<Item = EdgeId> + '_ {
+    body.face_loops(f)
+        .flat_map(|l| body.loop_fins(l))
+        .filter_map(|x| Some(body.fin(x)?.edge))
+}

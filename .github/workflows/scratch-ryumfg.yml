@@ -1,0 +1,21 @@
+name: scratch ryumfg 1b
+on:
+  push:
+    branches: [scratch/ryumfg-1b-time]
+jobs:
+  t:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test -p ryucad --release --test mfg_walls --test mfg --test mfg_corners --no-run
+      - run: timeout 600 cargo test -p ryucad --release --test mfg_corners --test mfg 2>&1 | grep -v TIME
+      - if: always()
+        run: |
+          for t in engraved_text_isnt raised_text_isnt every_wall_of_the_files seeded_bores_are; do
+            echo "== $t"; timeout 240 cargo test -p ryucad --release --test mfg_walls $t -- --nocapture > o.txt 2>&1 || true
+            grep "test result" o.txt || true; grep -c "TIME bend" o.txt || true; grep TIME o.txt | head -60
+          done
+      - if: always()
+        run: timeout 900 cargo test -p ryucad --release --test mfg_walls 2>&1 | grep -v TIME

@@ -230,7 +230,7 @@ fn judge(
         j.finish(Verdict::CannotSay);
         return Ok(j);
     }
-    let facts = super::facts::holes(s, part)?;
+    let facts = super::facts::measure(s, part)?.holes;
     let mut raws = Vec::new();
     let mut verdict = Verdict::Clear;
     for r in rules {

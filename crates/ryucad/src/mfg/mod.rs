@@ -2,6 +2,7 @@
 //! judged against, what is measured of it, and the requests. The limits,
 //! verdicts and rules are `ryumfg`'s.
 
+mod corners;
 pub mod facts;
 pub mod formula;
 pub mod profile;

@@ -134,3 +134,22 @@ pub struct Holes {
     /// that touch taken as one.
     pub counted: BTreeMap<Passed, usize>,
 }
+
+impl Holes {
+    /// Another solid's added to these.
+    pub fn join(&mut self, o: Holes) {
+        self.holes.extend(o.holes);
+        self.unsure.extend(o.unsure);
+        self.passed.extend(o.passed);
+        for (why, n) in o.counted {
+            *self.counted.entry(why).or_default() += n;
+        }
+    }
+}
+
+/// Everything a part's rules read.
+#[derive(Clone, Debug, Default)]
+pub struct Facts {
+    pub holes: Holes,
+    pub corners: crate::corner::Corners,
+}
