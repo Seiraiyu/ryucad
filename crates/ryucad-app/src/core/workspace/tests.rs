@@ -153,7 +153,7 @@ fn a_form_answer_reaches_the_forms_that_asked() {
     let show = json!({"id": "f1", "type": "box", "revision": "1", "params": {"width": "10 mm"}});
     let mut fx = Effects::default();
     forms.answer(
-        forms::Asked::Form("p".to_owned(), "f1".to_owned(), None),
+        forms::Asked::Form("p".to_owned(), "f1".to_owned(), false),
         answered(show),
         &Model::default(),
         &crate::core::pdm::States::default(),
@@ -225,7 +225,7 @@ fn an_answer_for_a_closed_sub_state_is_dropped() {
     let show = json!({"id": "f1", "type": "box", "revision": "1"});
     let mut fx = Effects::default();
     forms.answer(
-        forms::Asked::Form("p".to_owned(), "f1".to_owned(), None),
+        forms::Asked::Form("p".to_owned(), "f1".to_owned(), false),
         answered(show),
         &Model::default(),
         &crate::core::pdm::States::default(),
@@ -237,7 +237,7 @@ fn an_answer_for_a_closed_sub_state_is_dropped() {
     let mut parameters = parameters::Parameters::default();
     let mut fx = Effects::default();
     parameters.answer(
-        parameters::Asked::Params("p".to_owned(), None),
+        parameters::Asked::Params("p".to_owned(), false),
         answered(json!({"parameters": []})),
         "mm",
         &mut fx,

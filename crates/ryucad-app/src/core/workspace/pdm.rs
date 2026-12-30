@@ -55,16 +55,16 @@ impl Workspace {
         self.pdm.props_part = part.map(str::to_owned);
         self.pdm.props = None;
         if let Some(p) = part {
-            self.read_props(p.to_owned(), None);
+            self.read_props(p.to_owned(), false);
         }
     }
 
-    pub(super) fn read_props(&mut self, part: String, before: Option<Box<PartProps>>) {
+    pub(super) fn read_props(&mut self, part: String, conflicted: bool) {
         let req = Request::PropsGet {
             part: part.clone(),
             rev: self.form_rev(),
         };
-        self.send(req, Route::Pdm(pdm::Asked::Props(part, before)));
+        self.send(req, Route::Pdm(pdm::Asked::Props(part, conflicted)));
     }
 
     /// Saves what was typed into the Part section.
@@ -341,6 +341,9 @@ impl Workspace {
     /// against the revision of its assembly the window last saw. Text
     /// that isn't an item number is refused here, and kept.
     pub fn save_item(&mut self) {
+        if self.pdm.bom.saving {
+            return;
+        }
         let Some(e) = self.pdm.bom.editing.clone() else {
             return;
         };
@@ -355,13 +358,14 @@ impl Workspace {
             self.pdm.bom.editing = None;
             return;
         }
+        let again = self.pdm.bom.again.take();
         let mut items = serde_json::Map::new();
         items.insert(e.part.clone(), json!(n));
         let req = Request::BomRenumber {
             part: e.parent.clone(),
             items,
             compact: false,
-            expected_revision: self.part(&e.parent).map(|p| p.revision.clone()),
+            expected_revision: again.or_else(|| self.revision_of(&e.parent)),
         };
         self.pdm.bom.saving = true;
         self.pdm.bom.edit_error = None;
@@ -458,7 +462,11 @@ impl Pdm {
             }
             (Asked::Bom { flat }, r) => {
                 match r {
-                    Ok(a) => self.bom.take(&a.result),
+                    Ok(a) => {
+                        if self.bom.take(&a.result) {
+                            fx.then(Then::SaveItem);
+                        }
+                    }
                     Err(e) => self.bom.failed(e),
                 }
                 // The flat BOM follows the indented one, whose lines give
@@ -519,11 +527,13 @@ impl Pdm {
                 self.bom.saving = false;
                 match r {
                     Ok(_) => self.bom.editing = None,
-                    // Someone renumbered first: read again, and say what
-                    // changed.
+                    // The assembly changed first: read again, and set again
+                    // at the revision the refusal names if the number
+                    // didn't, or say what it is now.
                     Err(e) if e.code == Code::Conflict => {
-                        self.bom.editing = None;
+                        self.bom.saving = true;
                         self.bom.conflict = Some(edit);
+                        self.bom.again = e.details["actual"].as_str().map(str::to_owned);
                     }
                     Err(e) => self.bom.edit_error = Some(e.message),
                 }
@@ -537,34 +547,53 @@ impl Pdm {
                     && self.ready()
                     && let Some(part) = self.props_part.clone()
                 {
-                    fx.then(Then::ReadProps(part, None));
+                    fx.then(Then::ReadProps(part, false));
                 }
             }
-            (Asked::Props(part, before), Ok(a)) => {
-                if self.props_part.as_deref() == Some(part.as_str()) {
-                    self.props = Some(match (before, &self.props) {
-                        (Some(b), _) => b.reloaded(&a.result),
-                        // Read again under someone typing (after Set up
-                        // PDM): what they typed stays.
-                        (None, Some(p)) if p.part == part => p.refreshed(&a.result),
-                        (None, _) => PartProps::from_get(&a.result),
-                    });
+            (Asked::Props(part, conflicted), Ok(a)) => {
+                if self.props_part.as_deref() != Some(part.as_str()) {
+                    return;
+                }
+                let Some(now) = self.props.as_ref().filter(|p| p.part == part) else {
+                    self.props = Some(PartProps::from_get(&a.result));
+                    return;
+                };
+                // Read again under someone typing: what they typed stays.
+                let mut p = now.refreshed(&a.result);
+                if conflicted && p.dirty() && p.changed.is_empty() {
+                    if p.revision != now.revision {
+                        fx.then(Then::SaveProps);
+                    } else {
+                        p.error = Some(crate::core::edit::not_saved(&part));
+                    }
+                }
+                self.props = Some(p);
+            }
+            (Asked::Props(_, true), Err(e)) => {
+                if let Some(p) = &mut self.props {
+                    p.saving = false;
+                    p.error = Some(e);
                 }
             }
             (Asked::PropsSave, Ok(_)) => {
-                if let Some(p) = &self.props {
+                if let Some(p) = &mut self.props {
+                    // What was written reads back as written.
+                    for x in &mut p.props {
+                        x.field.read = x.field.text.trim().to_owned();
+                    }
                     let part = p.part.clone();
-                    fx.then(Then::ReadProps(part, None));
+                    fx.then(Then::ReadProps(part, false));
                 }
             }
             (Asked::PropsSave, Err(e)) => {
                 if let Some(p) = &mut self.props {
-                    p.saving = false;
                     if e.code == Code::Conflict {
-                        let before = Box::new(p.clone());
+                        // Read it again; still saving until it is known
+                        // whether what was typed can go.
                         let part = p.part.clone();
-                        fx.then(Then::ReadProps(part, Some(before)));
+                        fx.then(Then::ReadProps(part, true));
                     } else {
+                        p.saving = false;
                         p.error = Some(e);
                     }
                 }

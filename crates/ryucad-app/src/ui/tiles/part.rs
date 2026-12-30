@@ -191,13 +191,7 @@ pub fn part_section(ui: &mut egui::Ui, ws: &mut Workspace, view: &View) {
     }
     match form::banner(ui, &format!("{}'s properties", p.part), &p.changed) {
         Some(Banner::Reload) => p.changed.clear(),
-        Some(Banner::KeepMine) => {
-            for c in std::mem::take(&mut p.changed) {
-                if let Some(prop) = p.props.iter_mut().find(|x| x.field.name == c.name) {
-                    prop.field.text = c.yours;
-                }
-            }
-        }
+        Some(Banner::KeepMine) => p.keep_mine(),
         None => {}
     }
     if let Some(e) = &p.error {

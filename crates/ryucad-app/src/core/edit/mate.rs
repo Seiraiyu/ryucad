@@ -294,6 +294,17 @@ impl FeatureForm for MateForm {
     fn kind_dirty(&self) -> bool {
         self.dirty()
     }
+    fn kind_slots(&mut self) -> Vec<Slot<'_>> {
+        let mut out = slots([&mut self.form, &mut self.axis]);
+        out.extend(slots([&mut self.angle, &mut self.distance]));
+        out.extend(slots(&mut self.limits));
+        for o in [&mut self.a, &mut self.b] {
+            out.extend(slots(&mut o.origin));
+            out.extend(slots(&mut o.turns));
+            out.push((&mut o.flip).into());
+        }
+        out
+    }
     fn kind_revert(&mut self) {
         self.revert();
     }
