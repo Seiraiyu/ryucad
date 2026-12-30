@@ -475,6 +475,8 @@ impl<'a> Table<'a> {
                 }
             }
         }
+        // The rows' own controls moved it to where the last of them is.
+        ui.advance_cursor_after_rect(all);
         seen
     }
 }

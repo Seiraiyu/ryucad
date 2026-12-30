@@ -6477,6 +6477,60 @@ fn a_section_plane_is_dragged_by_its_arrow_and_written_once() {
     }
 }
 
+/// ryucad 59.C: planes are chosen, flipped and removed by their rows, and
+/// the chosen one's offset is typed below; all of it in View too, since a
+/// section changes only what this window shows.
+#[test]
+fn section_planes_are_worked_from_their_rows_in_view_too() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = viewing(&p);
+    frames(&mut h, loaded);
+    menu(&mut h, "View", "Section view");
+    shown(&mut h, "No section planes: the model is drawn whole.");
+    for (k, name) in ["XY", "YZ"].into_iter().enumerate() {
+        shown(&mut h, name);
+        h.get_all_by_label(name).last().unwrap().click();
+        frames(&mut h, |a| {
+            let ws = &a.opened().ws;
+            ws.idle() && ws.view.sections.planes.len() == k + 1
+        });
+    }
+    let planes = |h: &Harness<'static, App>| h.state().opened().ws.view.sections.planes.clone();
+    // The second is chosen; its row chooses the first.
+    shown(&mut h, "Plane 1");
+    h.get_by_label("Plane 1").click();
+    shown(&mut h, "plane 1 offset");
+    // Typed: the first moves and the second doesn't.
+    let second = planes(&h)[1];
+    h.get_by_label("plane 1 offset").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("2.5".into()));
+    h.key_press(egui::Key::Enter);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && (ws.view.sections.planes[0].offset() - 0.0025).abs() < 1e-9
+    });
+    assert_eq!(planes(&h)[1], second);
+    // Flipped from its row: the same plane, cutting the other side away.
+    let up = planes(&h)[0].normal[2];
+    h.get_by_label("Flip plane 1").click();
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && ws.view.sections.planes[0].normal[2] * up < 0.0
+    });
+    h.get_by_label("Remove plane 1").click();
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && ws.view.sections.planes.len() == 1
+    });
+    assert_eq!(planes(&h)[0], second);
+}
+
 /// The window's own participant, as the session reports it.
 fn human(p: &Project) -> serde_json::Value {
     p.ok(&["participants"])["participants"]

@@ -252,6 +252,7 @@ impl Pairs {
             let g = line(ui, label, false, rgb(p.text_weak), rect.right() - x);
             let short = g.elided;
             put(ui, rect, x, g);
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label));
             if short {
                 r.on_hover_text(label);
             }

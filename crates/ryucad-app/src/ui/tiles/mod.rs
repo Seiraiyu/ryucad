@@ -30,6 +30,7 @@ use eframe::egui;
 #[derive(Debug, Default)]
 pub struct Kept {
     pub explode: explode::Steps,
+    pub section: section::Planes,
 }
 
 /// Draws tile `id`'s contents.
@@ -122,7 +123,9 @@ pub fn show(
         }
         "deps" => scroll(ui, &mut |ui| deps::deps(ui, &mut o.ws)),
         "shortcuts" => crate::ui::shortcuts::show(ui, o),
-        "section" => scroll_both(ui, &mut |ui| section::section(ui, &mut o.ws, &mut o.view)),
+        "section" => panel(ui, &mut |ui| {
+            section::section(ui, &mut o.ws, &mut o.view, &mut o.kept.section)
+        }),
         "explode" => panel(ui, &mut |ui| {
             explode::explode(ui, &mut o.ws, &mut o.kept.explode)
         }),

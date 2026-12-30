@@ -342,6 +342,26 @@ fn ten_thousand_rows_draw_only_those_in_view() {
 }
 
 #[test]
+fn what_follows_a_table_is_under_its_last_row() {
+    let mut w = Panel::new(300.0, Contrast::Normal);
+    for n in [3, 1000] {
+        let mut kept = Kept::default();
+        kept.keep(1, || steps(n));
+        let mut room = 0.0;
+        w.frame(vec![], |ui| {
+            super::stack(ui, |ui| {
+                let top = ui.cursor().top();
+                Table::new("steps", &STEPS)
+                    .actions(&REMOVE)
+                    .show(ui, &mut kept);
+                room = ui.cursor().top() - top;
+            });
+        });
+        assert_eq!(room, super::ROW * (n + 1) as f32);
+    }
+}
+
+#[test]
 fn a_narrow_table_shortens_names_and_nothing_else() {
     for width in [460.0, 260.0, 220.0] {
         let mut w = Panel::new(width, Contrast::Normal);
