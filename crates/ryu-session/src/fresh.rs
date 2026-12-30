@@ -479,8 +479,8 @@ impl Trace {
     }
 }
 
-/// File events for a project folder (inotify and FSEvents directly,
-/// ReadDirectoryChangesW through the `notify` crate), so a request checks
+/// File events for a project folder (inotify, FSEvents and
+/// ReadDirectoryChangesW, each directly), so a request checks
 /// only the paths they name. Events come on a thread of their own and may
 /// lag the writes they report, so before a request takes them the watch
 /// marks the moment it started: it makes a file in a folder of its own,
@@ -820,41 +820,20 @@ fn watch_folders(
     Watcher::start(&[project, markers], on)
 }
 
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
-type Watcher = notify::RecommendedWatcher;
+#[cfg(windows)]
+mod windows;
+#[cfg(windows)]
+use windows::Watcher;
 
 /// Watches the project folder recursively and the markers' folder alone,
-/// through notify (ReadDirectoryChangesW).
-#[cfg(not(any(target_os = "linux", target_os = "macos")))]
+/// through ReadDirectoryChangesW (`windows`, #2264).
+#[cfg(windows)]
 fn watch_folders(
     project: &Path,
     markers: &Path,
-    mut on: impl FnMut(Raw, Origin) + Send + 'static,
+    on: impl FnMut(Raw, Origin) + Send + 'static,
 ) -> std::result::Result<Watcher, String> {
-    use notify::Watcher as _;
-    let handler = move |res: notify::Result<notify::Event>| match res {
-        Err(_) => on(Raw::Failed, Origin::default()),
-        Ok(ev) => {
-            if ev.need_rescan() {
-                on(Raw::Overflow, Origin::default());
-            }
-            // Opening and reading change nothing, and the session's own
-            // reads would come back as events.
-            if !matches!(ev.kind, notify::EventKind::Access(_)) {
-                for p in &ev.paths {
-                    on(Raw::Path(p), Origin::default());
-                }
-            }
-        }
-    };
-    let mut watcher = notify::recommended_watcher(handler).map_err(|e| e.to_string())?;
-    watcher
-        .watch(project, notify::RecursiveMode::Recursive)
-        .map_err(|e| e.to_string())?;
-    watcher
-        .watch(markers, notify::RecursiveMode::NonRecursive)
-        .map_err(|e| e.to_string())?;
-    Ok(watcher)
+    Watcher::start(&[(project, true), (markers, false)], on)
 }
 
 /// A watch's own markers' folder name, unique to this process and watch:
@@ -1763,7 +1742,7 @@ mod tests {
     /// kernel's queue (`max_queued_events`, 16,384 by default) at 20,000
     /// folders, two events a folder: every full check caused the next.
     /// Reading the project must raise no event at all.
-    // Linux's own watcher (`linux`); notify's elsewhere.
+    // Linux's own watcher (`linux`); macOS's and Windows's own elsewhere.
     #[cfg(target_os = "linux")]
     #[test]
     fn listing_and_reading_every_folder_raises_no_event() {
@@ -1801,7 +1780,7 @@ mod tests {
 
     /// A folder made, moved within the project, and written into in its
     /// new place is still heard, and its old place not taken for it.
-    // Linux's own watcher (`linux`); notify's elsewhere.
+    // Linux's own watcher (`linux`); macOS's and Windows's own elsewhere.
     #[cfg(target_os = "linux")]
     #[test]
     fn a_folder_moved_inside_the_project_is_watched_where_it_went() {
@@ -1832,6 +1811,36 @@ mod tests {
         assert!(paths(w.changes()).contains("parts/b"));
         fs::write(dir.path().join("away/features/h.json"), "3").unwrap();
         assert!(paths(w.changes()).is_empty());
+    }
+
+    /// Far more changes than Windows holds between two reads (64 KB), made
+    /// while the event thread is held up: each is named, or every file is
+    /// checked. Under notify they were lost without a word on Windows.
+    #[test]
+    fn a_burst_past_the_buffer_is_never_missed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("p");
+        fs::create_dir_all(&root).unwrap();
+        let mut w = Watch::start(&root, &dir.path().join("marks"), keep_all).unwrap();
+        assert_eq!(w.changes(), Changes::All("the watch started"));
+        let seen = Arc::clone(&w.seen);
+        let held = seen.0.lock().unwrap();
+        let names: Vec<String> = (0..2000)
+            .map(|k| format!("{}{k}.json", "n".repeat(80)))
+            .collect();
+        for n in &names {
+            fs::write(root.join(n), "1").unwrap();
+        }
+        drop(held);
+        if let Changes::Paths(p) = w.changes() {
+            let missed = names.iter().filter(|n| !p.contains(*n)).count();
+            assert_eq!(missed, 0, "of {} files", names.len());
+        }
+        // And it goes on naming single changes.
+        fs::write(root.join("after.json"), "1").unwrap();
+        if let Changes::Paths(p) = w.changes() {
+            assert!(p.contains("after.json"), "{p:?}");
+        }
     }
 
     #[test]
