@@ -11215,3 +11215,41 @@ fn the_last_paint_wins_whole_or_face() {
     let c = paint(&mut h, &[("frame/b1", r)]);
     assert!(red(c), "lit over the selection: {c:?}");
 }
+
+/// Scratch, #2540: pictures of a form whose save someone else's change
+/// refused.
+#[test]
+fn zz_pictures_2540() {
+    if !gpu() {
+        return;
+    }
+    let _one = one_at_a_time();
+    let out = std::path::PathBuf::from(std::env::var("ZZ_OUT").unwrap_or("/tmp".into()));
+    std::fs::create_dir_all(&out).unwrap();
+    for (name, edit) in [("clash", "radius=5"), ("elsewhere", "height=9")] {
+        let p = Project::new().with_part();
+        let mut h = window(&p);
+        frames(&mut h, |a| a.opened().ws.idle());
+        show_tab(&mut h, "properties");
+        h.state_mut()
+            .opened_mut()
+            .ws
+            .open_form(Some(("p".into(), "boss".into())));
+        frames(&mut h, |a| {
+            a.opened().ws.idle() && a.opened().ws.forms.form.is_some()
+        });
+        let ws = &mut h.state_mut().opened_mut().ws;
+        let form = ws.forms.form.as_mut().unwrap();
+        let field = form.params.iter_mut().find(|f| f.name == "radius");
+        field.unwrap().text = "4 mm".into();
+        ws.deaf = true;
+        p.ok(&["feature", "edit", "p", "boss", "--param", edit]);
+        h.state_mut().opened_mut().ws.save_form();
+        frames(&mut h, |a| a.opened().ws.idle());
+        h.run_steps(5);
+        h.render()
+            .unwrap()
+            .save(out.join(format!("2540-{name}.png")))
+            .unwrap();
+    }
+}

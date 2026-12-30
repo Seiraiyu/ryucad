@@ -89,4 +89,10 @@ jobs:
           fetch-depth: 0
       - run: rustup toolchain install
       - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - run: ZZ_OUT=$PWD/pics cargo test -p ryucad-app --test window zz_pictures
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: pics
+          path: pics
       - run: cargo test -p ryucad-app --no-fail-fast --test window --test looks --test annotations --test solids --test sheet_metal --test surfaces --test tweaks --test inserts
