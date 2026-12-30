@@ -208,7 +208,6 @@ fn the_3d_tile_alone_draws_the_boards_faces() {
 #[cfg(unix)]
 #[test]
 fn a_ryucad_too_old_says_so_and_an_updated_one_draws_the_models() {
-    use std::os::unix::fs::PermissionsExt;
     let _one = one_at_a_time();
     if !gpu() {
         return;
@@ -216,8 +215,7 @@ fn a_ryucad_too_old_says_so_and_an_updated_one_draws_the_models() {
     let exe = shared().join("old-ryucad");
     let write = |body: &str| {
         let new = exe.with_extension("new");
-        std::fs::write(&new, format!("#!/bin/sh\n{body}\n")).unwrap();
-        std::fs::set_permissions(&new, std::fs::Permissions::from_mode(0o755)).unwrap();
+        ryu_doc::testing::write_program(&new, &format!("#!/bin/sh\n{body}\n"));
         std::fs::rename(&new, &exe).unwrap();
     };
     write(
