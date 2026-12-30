@@ -98,6 +98,24 @@ pub fn frame(ui: &egui::Ui, ws: &Workspace, rect: egui::Rect, p: &Palette) {
     }
 }
 
+/// Whether the window's mode lets a control be there at all: a panel
+/// leaves out what it doesn't, and shows a field as plain text (design
+/// 1835). [`gated`] is for the panels not on `ryu_app::panel` yet.
+pub fn allowed(gate: &Gate) -> bool {
+    !matches!(gate, Gate::Refuse(_))
+}
+
+/// What a control's tooltip adds in its mode: that it only suggests, in
+/// Annotate.
+pub fn note(gate: &Gate) -> &'static str {
+    match gate {
+        Gate::Propose => SUGGESTS,
+        _ => "",
+    }
+}
+
+const SUGGESTS: &str = "Sent to the agent as a suggestion (Annotate)";
+
 /// A button for a control that writes by `method`: disabled where the
 /// window's mode doesn't allow it, its tooltip saying which mode would,
 /// and saying in Annotate that it suggests.
@@ -114,9 +132,7 @@ pub fn button(
 pub fn gated(ui: &mut egui::Ui, gate: &Gate, widget: impl egui::Widget) -> egui::Response {
     match gate {
         Gate::Send => ui.add(widget),
-        Gate::Propose => ui
-            .add(widget)
-            .on_hover_text("Sent to the agent as a suggestion (Annotate)"),
+        Gate::Propose => ui.add(widget).on_hover_text(SUGGESTS),
         Gate::Refuse(why) => ui.add_enabled(false, widget).on_disabled_hover_text(*why),
     }
 }
@@ -130,9 +146,7 @@ pub fn gated_if(
 ) -> egui::Response {
     match gate {
         Gate::Refuse(why) => ui.add_enabled(false, widget).on_disabled_hover_text(*why),
-        Gate::Propose => ui
-            .add_enabled(enabled, widget)
-            .on_hover_text("Sent to the agent as a suggestion (Annotate)"),
+        Gate::Propose => ui.add_enabled(enabled, widget).on_hover_text(SUGGESTS),
         Gate::Send => ui.add_enabled(enabled, widget),
     }
 }
@@ -140,6 +154,25 @@ pub fn gated_if(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_panel_leaves_out_what_the_mode_refuses() {
+        use crate::core::modes::control;
+        for (method, view, annotate) in [
+            ("explode.save", false, true),
+            ("motion.save", false, true),
+            ("measure.edit", false, true),
+            ("drawing.edit", false, true),
+        ] {
+            assert_eq!(allowed(&control(Mode::View, method)), view, "{method}");
+            let g = control(Mode::Annotate, method);
+            assert_eq!(allowed(&g), annotate, "{method}");
+            // A saved measurement is Annotate's own to write.
+            assert_eq!(note(&g).is_empty(), method == "measure.edit", "{method}");
+            let g = control(Mode::Edit, method);
+            assert!(allowed(&g) && note(&g).is_empty(), "{method}");
+        }
+    }
 
     #[test]
     fn each_mode_has_its_words_and_colour() {
