@@ -1318,8 +1318,8 @@ impl Band {
         for y in at[1].clone() {
             for i in at[0].clone().map(|x| (y - self.y0) * self.width + x) {
                 let c = std::mem::replace(&mut self.inside[i], Inside::NONE);
-                // Solids that overlap: the one that ends first.
-                if c.count > 0 && c.depth < self.depth[i] {
+                // Where solids overlap, the first of them ([`first_shown`]).
+                if c.count > 0 && c.depth.is_finite() && !self.cap[i] {
                     (self.depth[i], self.color[i], self.cap[i]) = (c.depth, c.color, true);
                 }
             }
@@ -1861,6 +1861,33 @@ fn to_u8(c: f32) -> u8 {
     (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
 }
 
+/// Where solids overlap, a section shows the one of the least surface: a
+/// pin pressed into a hole too small for it is seen whole. Of two as
+/// large, the one whose first corner is lower, then farther back, then
+/// farther left. Never the nearer, which would change over the overlap and
+/// with the view, nor the order they are drawn in. The least of these keys
+/// shows; `triangles` are a solid's, each by its corners.
+pub fn first_shown(triangles: impl Iterator<Item = [[f64; 3]; 3]>) -> (u32, [i64; 3]) {
+    let mut area = 0.0;
+    let mut first = None;
+    for [a, b, c] in triangles {
+        first.get_or_insert(a);
+        let n = cross(sub(b, a), sub(c, a));
+        area += dot(n, n).sqrt();
+    }
+    // A positive float's bits are in its order.
+    (
+        (area as f32).to_bits(),
+        first_shown_at(first.unwrap_or_default()),
+    )
+}
+
+/// The rest of [`first_shown`]'s key, of a solid's first corner: to the
+/// nearest micrometre.
+pub fn first_shown_at([x, y, z]: [f64; 3]) -> [i64; 3] {
+    [z, y, x].map(|v| (v * 1e6).round() as i64)
+}
+
 /// Renders `geometry` seen by `camera` into a `width`×`height` image.
 pub fn render(
     geometry: &Geometry,
@@ -1897,8 +1924,9 @@ pub fn render(
         perspective: view.perspective,
         light,
     });
-    // The solids a plane passes through: only they have caps.
-    let crossed: Vec<_> = (geometry.solids.iter())
+    // The solids a plane passes through: only they have caps. In the order
+    // they show where they overlap.
+    let mut crossed: Vec<_> = (geometry.solids.iter())
         .filter(|r| {
             (0..planes.len()).any(|k| {
                 let cut = || {
@@ -1910,6 +1938,13 @@ pub fn render(
         })
         .cloned()
         .collect();
+    crossed.sort_by_cached_key(|r| {
+        let t = &geometry.triangles[r.clone()];
+        first_shown(
+            t.iter()
+                .map(|t| t.p.map(|p| geometry.positions[p as usize])),
+        )
+    });
     let (w, h) = (width as usize, height as usize);
     let sw = w * SS;
     let mut rgba = vec![0u8; w * h * 4];
@@ -3804,6 +3839,46 @@ pub(crate) mod tests {
             let face = blue.map(|x| to_u8(x * lit));
             for (x, y) in (60..140).flat_map(|x| (60..140).map(move |y| (x, y))) {
                 assert_eq!(&at(&img, x, y)[..3], &face, "({x}, {y}), swapped {swap}");
+            }
+        }
+    }
+
+    /// Issue #2538: where two solids overlap, the smaller shows all over
+    /// the overlap, from anywhere and whichever is drawn first.
+    #[test]
+    fn where_solids_overlap_the_smaller_is_shown() {
+        let (red, blue) = ([0.8, 0.2, 0.2], [0.2, 0.3, 0.8]);
+        for swap in [false, true] {
+            let mut g = Geometry::default();
+            // The bar half in the block, which ends nearer on one side.
+            let mut parts = [
+                ((0.9, None), (-1.0, 0.4), blue),
+                ((0.4, None), (-0.2, 1.0), red),
+            ];
+            if swap {
+                parts.reverse();
+            }
+            for (radii, z, color) in parts {
+                round(&mut g, radii, z, (48, 0.0), color);
+            }
+            g.sections = vec![plane([0.0; 3], [0.0, -1.0, 0.0])];
+            for eye in [[0.0, -6.0, 0.0], [4.0, -3.0, 3.0], [-3.0, -2.0, -5.0]] {
+                let c = Camera {
+                    eye,
+                    target: [0.0; 3],
+                    up: [0.0, 0.0, 1.0],
+                    projection: Projection::Perspective { fov_deg: 25.0 },
+                };
+                let img = render(&g, &c, 240, 240, bare()).unwrap();
+                let view = View::new(&c, 240, 240);
+                let lit = red.map(|x| x * shade([0.0, -1.0, 0.0], view.light()));
+                let cap = [lit, lit.map(|x| x * HATCH_SHADE)].map(|c| c.map(to_u8));
+                for (i, k) in (0..=60).flat_map(|i| (0..=60).map(move |k| (i, k))) {
+                    let (x, z) = (f64::from(i) / 60.0 - 0.5, f64::from(k) / 60.0);
+                    let (px, py) = view.pixel([x * 0.6, 0.0, z * 1.05 - 0.13]).unwrap();
+                    let seen = &at(&img, px as u32, py as u32)[..3];
+                    assert!(cap.iter().any(|c| c == seen), "{eye:?} {x} {z}: {seen:?}");
+                }
             }
         }
     }

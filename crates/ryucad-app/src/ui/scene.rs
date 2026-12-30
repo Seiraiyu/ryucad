@@ -592,6 +592,10 @@ struct GpuBody {
     /// The box of its mesh's positions.
     lo: [f32; 3],
     hi: [f32; 3],
+    /// Its surface and its first corner: which of two solids shows where
+    /// they overlap in a section (`ryucad::render::first_shown`).
+    area: u32,
+    first: [f32; 3],
 }
 
 impl GpuBody {
@@ -1438,17 +1442,29 @@ impl Scene {
             read_mask: 0xff,
             write_mask: 0xff,
         };
-        let counting = |front, back| wgpu::StencilState {
-            front: edge(front),
-            back: edge(back),
-            read_mask: 0xff,
-            write_mask: !CAP,
+        // Nothing is counted where a cap already is.
+        let counting = |front, back| {
+            let off_caps = |op| wgpu::StencilFaceState {
+                compare: wgpu::CompareFunction::Equal,
+                ..edge(op)
+            };
+            wgpu::StencilState {
+                front: off_caps(front),
+                back: off_caps(back),
+                read_mask: CAP,
+                write_mask: !CAP,
+            }
         };
         let count = counting(
             wgpu::StencilOperation::DecrementWrap,
             wgpu::StencilOperation::IncrementWrap,
         );
-        let forget = counting(wgpu::StencilOperation::Zero, wgpu::StencilOperation::Zero);
+        let forget = wgpu::StencilState {
+            front: edge(wgpu::StencilOperation::Zero),
+            back: edge(wgpu::StencilOperation::Zero),
+            read_mask: 0xff,
+            write_mask: !CAP,
+        };
         let clear = wgpu::StencilFaceState {
             compare: wgpu::CompareFunction::Equal,
             ..wgpu::StencilFaceState::IGNORE
@@ -1864,6 +1880,11 @@ impl Scene {
                     (lo[k], hi[k]) = (lo[k].min(p[k]), hi[k].max(p[k]));
                 }
             }
+            let corner = |c: u32| m.positions[m.corners[c as usize].0 as usize];
+            let (area, _) = ryucad::render::first_shown(
+                (m.triangles.iter()).map(|t| t.map(|c| corner(c).map(f64::from))),
+            );
+            let first = m.triangles.first().map_or([0.0; 3], |t| corner(t[0]));
             self.bodies.insert(
                 at,
                 GpuBody {
@@ -1874,6 +1895,8 @@ impl Scene {
                     open: glass.is_some() || !m.faults.is_empty(),
                     lo,
                     hi,
+                    area,
+                    first,
                     glass,
                 },
             );
@@ -1950,6 +1973,8 @@ impl Scene {
                     open: true,
                     lo: [0.0; 3],
                     hi: [0.0; 3],
+                    area: 0,
+                    first: [0.0; 3],
                 },
             );
         }
@@ -1986,6 +2011,8 @@ impl Scene {
                     open: true,
                     lo: [0.0; 3],
                     hi: [0.0; 3],
+                    area: 0,
+                    first: [0.0; 3],
                 },
             );
         }
@@ -2361,14 +2388,27 @@ impl Scene {
             pass.set_bind_group(0, &self.bind, &[]);
             pass.set_vertex_buffer(1, placed.slice(..));
             if let Some(cut) = &pipes.cut {
-                // The caps, a solid at a time.
-                pass.set_stencil_reference(CAP);
-                for (b, r, _) in runs.iter().filter(|(b, _, sheet)| !sheet && !b.open) {
-                    for i in r.clone().filter(|i| self.crosses(b, &all[*i as usize])) {
-                        for pipe in [&cut.count, &cut.caps, &cut.forget] {
-                            pass.set_pipeline(pipe);
-                            b.draw_faces(&mut pass, i..i + 1);
-                        }
+                // The caps, a solid at a time, in the order they show where
+                // they overlap.
+                let mut crossed: Vec<_> = (runs.iter())
+                    .filter(|(b, _, sheet)| !sheet && !b.open)
+                    .flat_map(|(b, r, _)| r.clone().map(move |i| (*b, i)))
+                    .filter(|(b, i)| self.crosses(b, &all[*i as usize]))
+                    .collect();
+                crossed.sort_by_cached_key(|(b, i)| {
+                    let at = all[*i as usize].columns;
+                    let first = [0, 1, 2].map(|k| {
+                        let turned = (0..3).map(|c| f64::from(at[c][k] * b.first[c]));
+                        f64::from(at[3][k]) + self.reference[k] + turned.sum::<f64>()
+                    });
+                    (b.area, ryucad::render::first_shown_at(first))
+                });
+                for (b, i) in crossed {
+                    let of = [(&cut.count, 0), (&cut.caps, CAP), (&cut.forget, 0)];
+                    for (pipe, reference) in of {
+                        pass.set_pipeline(pipe);
+                        pass.set_stencil_reference(reference);
+                        b.draw_faces(&mut pass, i..i + 1);
                     }
                 }
             }

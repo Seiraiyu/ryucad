@@ -1863,11 +1863,13 @@ fn parts_that_touch_are_cut_clean() {
     let Some((adapter, device, queue)) = gpu() else {
         return;
     };
-    for first in ["housing", "shaft"] {
+    // The last too big for its bore: where they overlap, the shaft shows,
+    // being the smaller.
+    for (first, shaft) in [("housing", 6), ("shaft", 6), ("housing", 7), ("shaft", 7)] {
         let p = Project::new();
         for (part, r, h, z, color) in [
             ("housing", 16, 40, -20, "#3050d0"),
-            ("shaft", 6, 60, -30, "#d03030"),
+            ("shaft", shaft, 60, -30, "#d03030"),
             ("lid", 16, 4, 20, "#30b030"),
         ] {
             p.ok(&["part", "create", part]);
@@ -1905,14 +1907,15 @@ fn parts_that_touch_are_cut_clean() {
         let size = 400u32;
         // Regions of the cut (x, y, z, in millimetres), and what is there.
         type Region = ([f64; 3], [f64; 3], usize);
+        let (inside, outside) = (f64::from(shaft) - 0.5, f64::from(shaft) + 0.5);
         let along: &[Region] = &[
-            ([-5.5, 0.0, -29.0], [5.5, 0.0, 29.0], 0),
-            ([6.5, 0.0, -19.0], [15.5, 0.0, 19.0], 2),
-            ([-15.5, 0.0, -19.0], [-6.5, 0.0, 19.0], 2),
+            ([-inside, 0.0, -29.0], [inside, 0.0, 29.0], 0),
+            ([outside, 0.0, -19.0], [15.5, 0.0, 19.0], 2),
+            ([-15.5, 0.0, -19.0], [-outside, 0.0, 19.0], 2),
         ];
         let seat: &[Region] = &[
             ([-3.5, -3.5, 20.0], [3.5, 3.5, 20.0], 0),
-            ([7.0, -7.0, 20.0], [13.0, 7.0, 20.0], 2),
+            ([outside + 0.5, -7.0, 20.0], [13.0, 7.0, 20.0], 2),
         ];
         for (origin_m, normal, regions) in [
             ([0.0; 3], [0.0, -1.0, 0.0], along),
@@ -1973,7 +1976,7 @@ fn parts_that_touch_are_cut_clean() {
                 }
                 assert_eq!(
                     wrong, 0,
-                    "{first} first, {view:?} {projection:?}, {normal:?}"
+                    "{first} first, {shaft} mm, {view:?} {projection:?}, {normal:?}"
                 );
             }
         }
