@@ -1,6 +1,6 @@
 //! The pieces a side panel is built from (design 1835, The shared panel
 //! pieces): a section's heading ([`strip`]), one of a list ([`choice`]),
-//! labels and values ([`Pairs`]), a [`slider`] with its ends named, the
+//! labels and values ([`Pairs`]), a [`table`], a [`slider`] with its ends named, the
 //! [`buttons`] at a section's foot, and what an [`empty`] panel says.
 //! They hold the design's rules: plain text is never clickable, text too
 //! long for its place ends in `…` and shows in full on hover, and every
@@ -14,6 +14,8 @@ use egui::{
     Color32, FontId, Galley, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, vec2,
 };
 use std::sync::Arc;
+
+pub mod table;
 
 /// How high every row is, in points.
 pub const ROW: f32 = 24.0;

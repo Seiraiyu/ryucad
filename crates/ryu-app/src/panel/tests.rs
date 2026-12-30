@@ -267,3 +267,216 @@ fn a_changed_field_has_its_dot_and_edge_and_text_is_no_field() {
         );
     }
 }
+
+use super::table::{Action, Cell, Column, Kept, Kind, Line, Seen, Table, Tone};
+
+const STEPS: [Column; 3] = [
+    Column {
+        title: "Moves",
+        kind: Kind::Name,
+    },
+    Column {
+        title: "Parts",
+        kind: Kind::Number,
+    },
+    Column {
+        title: "By (mm)",
+        kind: Kind::Number,
+    },
+];
+
+fn steps(n: usize) -> Vec<Line> {
+    (0..n)
+        .map(|k| {
+            Line::new([
+                format!("bracket_number_{k}, clip_left, clip_right"),
+                format!("{}", k + 1),
+                format!("Y −120  Z +{k}"),
+            ])
+        })
+        .collect()
+}
+
+fn remove(k: usize) -> String {
+    format!("Remove step {}", k + 1)
+}
+
+const REMOVE: [Action; 1] = [Action {
+    icon: Icon::X,
+    name: &remove,
+    note: "",
+}];
+
+#[test]
+fn ten_thousand_rows_draw_only_those_in_view() {
+    let mut w = Panel::new(300.0, Contrast::Normal);
+    let mut kept = Kept::default();
+    kept.keep(1, || steps(10_000));
+    let mut draw = |ui: &mut Ui| {
+        egui::ScrollArea::vertical()
+            .auto_shrink(false)
+            .show(ui, |ui| {
+                Table::new("steps", &STEPS)
+                    .actions(&REMOVE)
+                    .show(ui, &mut kept);
+            });
+    };
+    w.frame(vec![], &mut draw);
+    let drawn = |w: &Panel| w.nodes.iter().filter(|n| n.role() == Role::Row).count();
+    assert!((20..=26).contains(&drawn(&w)), "{}", drawn(&w));
+    // Scrolled far down it is others, as many.
+    w.frame(vec![Event::PointerMoved(pos2(100.0, 200.0))], &mut draw);
+    let e = Event::MouseWheel {
+        source: egui::MouseWheelSource::Wheel,
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(0.0, -120_000.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+    };
+    w.frame(vec![e], &mut draw);
+    for _ in 0..20 {
+        w.frame(vec![], &mut draw);
+    }
+    assert!((20..=27).contains(&drawn(&w)), "{}", drawn(&w));
+    assert!(!w.texts().iter().any(|t| t.0.contains("number_3,")));
+}
+
+#[test]
+fn a_narrow_table_shortens_names_and_nothing_else() {
+    for width in [460.0, 260.0, 220.0] {
+        let mut w = Panel::new(width, Contrast::Normal);
+        let mut kept = Kept::default();
+        kept.keep(1, || steps(3));
+        w.frame(vec![], |ui| {
+            Table::new("steps", &STEPS)
+                .actions(&REMOVE)
+                .show(ui, &mut kept);
+        });
+        let t = w.texts();
+        let of = |s: &str| t.iter().find(|t| t.0 == s).unwrap_or_else(|| panic!("{s}"));
+        let name = of("bracket_number_2, clip_left, clip_right");
+        let (parts, by) = (of("3"), of("Y −120  Z +2"));
+        assert_eq!(name.1, width < 400.0, "{width}");
+        assert!(!parts.1 && !by.1);
+        // In order, apart, and clear of the action.
+        let b = w.node(Role::Button, "Remove step 3").bounds().unwrap();
+        assert!(name.2.right() < parts.2.left(), "{width}");
+        assert!(parts.2.right() < by.2.left(), "{width}");
+        assert!(
+            by.2.right() < b.x0 as f32 && b.x1 as f32 <= width,
+            "{width}"
+        );
+        // Numbers end together.
+        assert!((of("Y −120  Z +0").2.right() - by.2.right()).abs() < 0.6);
+    }
+}
+
+#[test]
+fn lines_are_built_when_their_counter_moves() {
+    let mut kept = Kept::default();
+    for _ in 0..5 {
+        kept.keep(1, || steps(4));
+    }
+    assert_eq!((kept.built, kept.lines().len()), (1, 4));
+    kept.keep(2, || steps(5));
+    assert_eq!((kept.built, kept.lines().len()), (2, 5));
+}
+
+#[test]
+#[cfg(debug_assertions)]
+#[should_panic(expected = "row 4 changed without its counter")]
+fn a_line_changed_without_its_counter_fails() {
+    let mut kept = Kept::default();
+    kept.keep(1, || steps(4));
+    kept.keep(1, || steps(5));
+}
+
+#[test]
+fn a_table_says_what_is_pointed_at_picked_and_pressed() {
+    let mut w = Panel::new(300.0, Contrast::Normal);
+    let mut kept = Kept::default();
+    kept.keep(1, || steps(3));
+    let mut seen: Vec<Seen> = Vec::new();
+    // The heading is the first row's height.
+    let at = |k: usize| pos2(60.0, ROW * (k as f32 + 1.5));
+    let mut draw = |ui: &mut Ui| {
+        seen.push(
+            Table::new("steps", &STEPS)
+                .actions(&REMOVE)
+                .pick(Some(0))
+                .show(ui, &mut kept),
+        );
+    };
+    w.click(at(1), &mut draw);
+    let x = w.node(Role::Button, "Remove step 3").bounds().unwrap();
+    let x = pos2(((x.x0 + x.x1) / 2.0) as f32, ((x.y0 + x.y1) / 2.0) as f32);
+    w.click(x, &mut draw);
+    w.frame(vec![Event::PointerGone], &mut draw);
+    // The keyboard: the first row, then its action.
+    for _ in 0..2 {
+        w.key(Key::Tab, &mut draw);
+        w.frame(vec![], &mut draw);
+    }
+    let picked: Vec<_> = seen.iter().filter_map(|s| s.picked).collect();
+    let pressed: Vec<_> = seen.iter().filter_map(|s| s.action).collect();
+    assert_eq!((picked, pressed), (vec![1], vec![(2, 0)]));
+    assert_eq!(seen[2].pointed, Some(1));
+    assert_eq!(seen[5].pointed, Some(2), "over its action too");
+    assert!(seen.last().unwrap().pointed.is_some(), "the keyboard's row");
+}
+
+#[test]
+fn a_marked_line_says_why_and_a_greyed_one_has_no_action() {
+    let p = Look::Drafting.palette(false);
+    let mut lines = steps(2);
+    lines[0].mark = Some((
+        Tone::Warning,
+        "names gone, which rig no longer places".into(),
+    ));
+    lines[0].cells[0] = Cell::from("gone, b1").full("gone, b1 by (0 mm, 0 mm, 5 mm)");
+    lines[1].greyed = true;
+    let mut w = Panel::new(400.0, Contrast::Normal);
+    let mut kept = Kept::default();
+    kept.keep(1, || lines.clone());
+    let mut draw = |ui: &mut Ui| {
+        Table::new("steps", &STEPS)
+            .actions(&REMOVE)
+            .show(ui, &mut kept);
+    };
+    w.frame(vec![Event::PointerMoved(pos2(60.0, ROW * 1.5))], &mut draw);
+    let inks: Vec<Color32> = (w.shapes.iter())
+        .filter_map(|s| match s {
+            Shape::Text(t) => Some(t.galley.job.sections[0].format.color),
+            _ => None,
+        })
+        .collect();
+    assert!(inks.contains(&rgb(p.warning)), "{inks:?}");
+    let removes = |n: &&Node| n.role() == Role::Button;
+    assert_eq!(w.nodes.iter().filter(removes).count(), 1);
+    for _ in 0..8 {
+        w.frame(vec![], &mut draw);
+    }
+    let tip = "gone, b1 by (0 mm, 0 mm, 5 mm)\nnames gone, which rig no longer places";
+    assert!(w.texts().iter().any(|t| t.0 == tip), "{:?}", w.texts());
+}
+
+#[test]
+fn a_field_cell_is_the_caller_s() {
+    let columns = [
+        Column::new("Drive", Kind::Name),
+        Column::new("From", Kind::Field(60.0)),
+    ];
+    let mut w = Panel::new(300.0, Contrast::Normal);
+    let mut kept = Kept::default();
+    kept.keep(1, || vec![Line::new(["hinge", ""])]);
+    let mut asked = Vec::new();
+    w.frame(vec![], |ui| {
+        Table::new("drives", &columns)
+            .fields(&mut |ui, k, c| {
+                asked.push((k, c, ui.available_width()));
+                ui.add(egui::TextEdit::singleline(&mut "0°".to_owned()));
+            })
+            .show(ui, &mut kept);
+    });
+    assert_eq!(asked, [(0, 1, 60.0)]);
+}
