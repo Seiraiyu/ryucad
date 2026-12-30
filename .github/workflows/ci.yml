@@ -87,7 +87,10 @@ jobs:
           shellcheck scripts/ci-skip.sh scripts/test-ci-skip.sh
           bash scripts/test-ci-skip.sh
       - id: ask
-        if: github.event_name == 'pull_request'
+        # Only onto main: one stacked on another branch may be pointed at
+        # main later, which starts no run, and would then keep a skipped
+        # run's green over the other branch's code.
+        if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main'
         env:
           BASE: ${{ github.event.pull_request.base.sha }}
           HEAD: ${{ github.event.pull_request.head.sha }}

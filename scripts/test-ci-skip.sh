@@ -65,6 +65,16 @@ git reset -q --hard "$base"
 left=$(git ls-files -d | sort | tr '\n' ' ')
 [ "$left" = ".github/ISSUE_TEMPLATE/bug.yml CLAUDE.md README.md assets/app.gif " ] || { echo "hid: $left" >&2; exit 1; }
 
+# Each listed path is there: one renamed or deleted leaves the list too, and
+# a release copies the README (release.yml), which no CI run would miss.
+while IFS= read -r p; do
+  [ -e "$here/../$p" ] || { echo "$p is on the list but isn't in the repository" >&2; exit 1; }
+done < <(bash "$here/ci-skip.sh" list)
+
+# The question is asked only of a pull request onto main.
+grep -q "if: github.event_name == 'pull_request' && github.event.pull_request.base.ref == 'main'$" \
+  "$here/../.github/workflows/ci.yml" || { echo "ci.yml may skip a pull request that isn't onto main" >&2; exit 1; }
+
 # Every job but these waits for the answer, and hides the paths first if it
 # checks out: a job added without either is caught here. (A test job whose
 # build was skipped is skipped with it.)
