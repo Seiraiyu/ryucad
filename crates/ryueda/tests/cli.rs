@@ -11997,6 +11997,70 @@ fn brief_answers_count_by_code_and_show_five() {
     assert_eq!(short["counts"], full["counts"]);
 }
 
+/// #2000: a write says which of the findings it added are errors, by code,
+/// and whether an export would refuse the board it leaves; `board export`
+/// then does as it said. The dry run's `ok` stays true either way.
+#[test]
+fn a_write_counts_the_errors_it_adds_and_says_what_export_would_do() {
+    let p = Pair::buck_board();
+    let board = p.ok(&["board", "list"])["boards"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let show = p.ok(&["board", "show", &board]);
+    let u1 = show["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["refdes"] == "U1")
+        .unwrap()["placement"]["at"]
+        .clone();
+    let mm = |i: usize| u1[i].as_i64().unwrap() as f64 / 1e6;
+    let onto = format!("{},{}", mm(0), mm(1));
+    // The board as it is: nothing added, and it exports.
+    let d = p.ok(&["board", "edit", &board, "--name", "Other", "--dry-run"])["drc"].clone();
+    assert_eq!(d["added_errors"]["count"], 0, "{d}");
+    assert_eq!(d["export"], "ok", "{d}");
+    p.ok(&["board", "export", &board, "--out", "fab"]);
+    // C1 put where U1 is: errors, and the counts are the list's own.
+    for brief in [false, true] {
+        let mut args = vec!["board", "place", &board, "C1", "--at", &onto, "--dry-run"];
+        if brief {
+            args.push("--brief");
+        }
+        let d = p.ok(&args)["drc"].clone();
+        let n = d["added_errors"]["count"].as_u64().unwrap();
+        assert!(n > 0, "{d}");
+        let codes = d["added_errors"]["codes"].as_object().unwrap();
+        assert_eq!(codes.values().map(|v| v.as_u64().unwrap()).sum::<u64>(), n);
+        assert_eq!(d["export"], "refused", "{d}");
+        if !brief {
+            let listed = d["added"].as_array().unwrap();
+            let errors = listed.iter().filter(|f| f["severity"] == "error").count();
+            assert_eq!(errors as u64, n, "{d}");
+        }
+    }
+    p.ok(&[
+        "board",
+        "place",
+        &board,
+        "C1",
+        "--at",
+        &onto,
+        "--allow-errors",
+    ]);
+    p.fails(
+        &["board", "export", &board, "--out", "fab"],
+        "drc_failed",
+        1,
+    );
+    // A write that adds none, on a board that still has them: no added
+    // error, and an export is refused all the same.
+    let d = p.ok(&["board", "edit", &board, "--name", "Other"])["drc"].clone();
+    assert_eq!(d["added_errors"], json!({"count": 0, "codes": {}}), "{d}");
+    assert_eq!(d["export"], "refused", "{d}");
+}
+
 /// #1363: a brief write's `by_code` counts every finding its totals count,
 /// those it didn't add too (`board_unplaced` while parts wait), and a
 /// failed `board drc`'s report carries `by_code`, brief or not.
