@@ -958,8 +958,11 @@ fn closer_estimate(boxes: &[EstimateBox], params: &MeshParams, m: &Meter) -> u64
         if x.is_nan() { f64::INFINITY } else { x }
     };
     // The finite estimates' sum, and how many aren't finite.
-    let mut total: f64 = boxes.iter().map(|b| 2.0 * b.boundary).sum();
+    let boundary: f64 = boxes.iter().map(|b| 2.0 * b.boundary).sum();
+    let mut total = boundary;
     let mut wild = 0usize;
+    // The finite estimates of cells no longer in the heap.
+    let mut settled = 0.0f64;
     let mut heap = std::collections::BinaryHeap::new();
     let mut order = 0;
     for (face, b) in boxes.iter().enumerate() {
@@ -980,10 +983,22 @@ fn closer_estimate(boxes: &[EstimateBox], params: &MeshParams, m: &Meter) -> u64
             order += 1;
         }
     }
+    let sum = |heap: &std::collections::BinaryHeap<Cell>, rest: f64| {
+        let finite = heap.iter().map(|c| c.here).filter(|x| x.is_finite());
+        finite.fold(rest, |a, x| a + x)
+    };
     let within = |total: f64, wild: usize| wild == 0 && counted(total) <= params.max_triangles;
     for _ in 0..LOOKS {
-        if within(total, wild) || m.halted() {
+        if m.halted() {
             break;
+        }
+        if within(total, wild) {
+            // Added up afresh: what a huge cell's estimate rounded off the
+            // running sum doesn't come back when the cell is halved.
+            total = sum(&heap, boundary + settled);
+            if within(total, wild) {
+                break;
+            }
         }
         let Some(Cell {
             here,
@@ -995,7 +1010,13 @@ fn closer_estimate(boxes: &[EstimateBox], params: &MeshParams, m: &Meter) -> u64
         else {
             break;
         };
+        let mut settle = || {
+            if here.is_finite() {
+                settled += here;
+            }
+        };
         if depth == LOOK_DEPTH {
+            settle();
             continue;
         }
         // Halved each way: how many of the halves aren't finite, their
@@ -1016,6 +1037,7 @@ fn closer_estimate(boxes: &[EstimateBox], params: &MeshParams, m: &Meter) -> u64
         let best = if (v.0, v.1) < (u.0, u.1) { v } else { u };
         if here.is_finite() && (best.0 > 0 || best.1 > 0.75 * here) {
             // Its bounds are as close as halving gets them.
+            settle();
             continue;
         }
         if here.is_finite() {
@@ -1036,7 +1058,11 @@ fn closer_estimate(boxes: &[EstimateBox], params: &MeshParams, m: &Meter) -> u64
             order += 1;
         }
     }
-    if wild > 0 { u64::MAX } else { counted(total) }
+    if wild > 0 {
+        u64::MAX
+    } else {
+        counted(sum(&heap, boundary + settled))
+    }
 }
 
 /// How deep [`cell_estimate`] halves a cell whose estimate is large.
