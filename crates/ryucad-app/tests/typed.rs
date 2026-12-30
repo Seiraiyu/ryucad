@@ -180,19 +180,19 @@ fn a_renamed_parameter_is_said_in_the_panel_and_in_a_form() {
     param(&mut ws, "radius").text = "r * 2".into();
     ws.parameters.params.as_mut().unwrap().params[0].field.text = "5 mm".into();
     ws.deaf = true;
-    p.ok(&["param", "rename", "p", "r", "rad"]);
+    p.ok(&["param", "rename", "p", "r", "half"]);
     ws.save_params();
     settled(&mut ws);
     let changed = &ws.parameters.params.as_ref().unwrap().changed;
     let changed: Vec<_> = changed.iter().map(listed).collect();
     assert_eq!(changed, [("r", "(deleted)", "5 mm")]);
     assert_eq!(parameter(&p, "p", "r"), Value::Null);
-    assert_eq!(parameter(&p, "p", "rad"), "3 mm");
+    assert_eq!(parameter(&p, "p", "half"), "3 mm");
     ws.save_form();
     settled(&mut ws);
     let changed: Vec<_> = form(&ws).changed.iter().map(listed).collect();
-    assert_eq!(changed, [("radius", "rad", "r * 2")]);
-    assert_eq!(boss(&p, "radius"), "rad");
+    assert_eq!(changed, [("radius", "half", "r * 2")]);
+    assert_eq!(boss(&p, "radius"), "half");
 }
 
 #[test]
