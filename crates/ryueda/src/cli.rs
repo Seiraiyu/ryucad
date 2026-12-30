@@ -1457,9 +1457,10 @@ struct CompArgs {
     /// parameters. Fields given win.
     #[arg(long, value_name = "SOURCE:KEY")]
     from: Option<String>,
-    /// <id>, or lib/<alias>/symbol/<id>. With --from, the one the
-    /// library's components of the record's category and package use most
-    /// when left out.
+    /// <id>, or lib/<alias>/symbol/<id>. With create --from, also
+    /// kicad:<lib>:<name>, KiCad's symbol redrawn to the project's
+    /// standards; and the one the library's components of the record's
+    /// category and package use most when left out.
     #[arg(long)]
     symbol: Option<String>,
     /// The reference designator's letters: R, C, U.
@@ -7432,6 +7433,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             if kicad_fp.is_some() {
                 fields.footprints = None;
             }
+            // `--symbol kicad:<lib>:<name>` likewise its symbol, redrawn
+            // to the project's standards (#1901).
+            let kicad_sym = fields
+                .symbol
+                .take_if(|s| s.starts_with("kicad:"))
+                .map(|s| s["kicad:".len()..].to_owned());
             let w = with
                 .clone()
                 .unwrap_or_else(|| vec!["symbol".into(), "footprint".into(), "model".into()]);
@@ -7462,6 +7469,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                         model: w.iter().any(|x| x == "model"),
                         pins: pin_table,
                         footprint_name: kicad_fp,
+                        symbol_name: kicad_sym,
                         has_symbol: false,
                     },
                     allow_findings: *allow_findings,
@@ -7473,6 +7481,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                     "a kicad: footprint is made with --from",
                 )
                 .with("param", "footprint"));
+            } else if kicad_sym.is_some() {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    "a kicad: symbol is made with --from",
+                )
+                .with("param", "symbol"));
             } else {
                 None
             };

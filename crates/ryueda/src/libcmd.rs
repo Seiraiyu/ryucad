@@ -17,7 +17,7 @@ use crate::session::{Session, path_of};
 use crate::symbol::{self, Symbol};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The library and ID a request names an object of `kind` by: `<id>` in
 /// this project's library, or `lib/<alias>/<kind>/<id>`.
@@ -1376,6 +1376,13 @@ fn lib_ref(text: &str, kind: ObjKind) -> Result<crate::libcomp::LibRef> {
 /// `c` with `f`'s fields written over it.
 fn fill(c: &mut crate::libcomp::LibComp, f: &CompFields) -> Result<()> {
     if let Some(s) = &f.symbol {
+        if s.starts_with("kicad:") {
+            return Err(Error::new(
+                Code::InvalidParam,
+                "a kicad: symbol is made by libcomp create --from: name one of a library here",
+            )
+            .with("param", "symbol"));
+        }
         c.symbol = lib_ref(s, ObjKind::Symbol).map_err(|e| e.with("param", "symbol"))?;
     }
     for (field, into) in [
@@ -2106,15 +2113,33 @@ pub fn libcomp_create_made(
         } => {
             let s = crate::template::from_pins(sname, *class, pins, &st)?;
             let lib = session.project().library(SELF)?;
-            let sid = name::free(sname, |x| lib.has(ObjKind::Symbol, x));
+            // A named symbol the library drew before is that one: a second
+            // header doesn't bring a second `conn_01x02`.
+            let first = name::free(sname, |_| false);
+            let have = make.ask.symbol_name.is_some()
+                && lib
+                    .symbols
+                    .get(&first)
+                    .is_some_and(|l| l.item.as_ref().is_ok_and(|x| *x == s));
+            let sid = if have {
+                first
+            } else {
+                name::free(sname, |x| lib.has(ObjKind::Symbol, x))
+            };
             let mut v = serde_json::to_value(pins_from).expect("serializes");
+            if have {
+                v = json!({"from": "library"});
+            }
             v["name"] = json!(sname);
             v["reference"] = json!(ref_text(SELF, ObjKind::Symbol, &sid));
             made.insert("symbol".into(), v);
             f.symbol = Some(sid.to_string());
-            new_symbol = Some((sid, s));
+            if !have {
+                new_symbol = Some((sid, s));
+            }
         }
     }
+    let mut noted = Vec::new();
     // The new symbol's lint, before anything is written.
     if let Some((sid, s)) = &new_symbol {
         let prefs = crate::lint::prefs(session.project());
@@ -2123,7 +2148,20 @@ pub fn libcomp_create_made(
             prefs: &prefs,
             from: &from,
         };
-        let findings = crate::symlint::lint(s, s.class, &cx);
+        // A side the pin table gives is the caller's: what the lint says
+        // of it alone is answered, never a refusal (#1901).
+        let sided: BTreeSet<&str> = (make.ask.pins.iter().flatten())
+            .filter(|p| p.side.is_some())
+            .map(|p| p.number.as_str())
+            .collect();
+        let (kept, findings): (Vec<_>, Vec<_>) = crate::symlint::lint(s, s.class, &cx)
+            .into_iter()
+            .partition(|x| {
+                x.code == "sym_pin_side"
+                    && !x.pins.is_empty()
+                    && x.pins.iter().all(|n| sided.contains(n.as_str()))
+            });
+        noted = kept;
         if !findings.is_empty() && !make.allow_findings {
             return Err(Error::new(
                 Code::InvalidParam,
@@ -2192,6 +2230,9 @@ pub fn libcomp_create_made(
     v["from"] = from_json(&r);
     v["made"] = Value::Object(made);
     v["needs_review"] = review;
+    if !noted.is_empty() {
+        v["findings"] = json!(noted);
+    }
     v["dry_run"] = json!(make.dry_run);
     v["files"] = written["files"].clone();
     v["faults"] = written["faults"].clone();
@@ -2787,6 +2828,87 @@ pub(crate) mod part_data_tests {
         let v =
             libcomp_create_made(&mut s, "x", None, &f, None, &cats, &m, &kicad_fixture()).unwrap();
         assert_eq!(v["made"]["symbol"]["from"], "pin_table", "{v}");
+        assert!(v.get("findings").is_none(), "{v}");
+    }
+
+    /// #1901: a side the pin table gives is kept, what the lint says of it
+    /// answered; any other finding still refuses.
+    #[test]
+    fn a_side_the_pin_table_gives_is_a_warning() {
+        let (_c, cats) = synced_catalogue();
+        let (_d, mut s) = session_with_capacitor();
+        let f = fields(json!({"from": "lcsc:C5446", "mpn": "ZZTOP1234"}));
+        let mut made = |name: &str, table: &str| {
+            let mut m = make();
+            m.ask.pins = Some(crate::pintable::read(table).unwrap());
+            libcomp_create_made(&mut s, name, None, &f, None, &cats, &m, &kicad_fixture())
+        };
+        let v = made(
+            "x",
+            "number,name,type,side\n1,IN,pwr,bottom\n2,GND,pwr,\n3,EN,in,\n4,NC,nc,\n5,OUT,power_out,\n",
+        )
+        .unwrap();
+        let l = v["findings"].as_array().unwrap();
+        assert_eq!(l.len(), 1, "{v}");
+        assert_eq!(
+            (l[0]["code"].as_str(), l[0]["pins"].clone()),
+            (Some("sym_pin_side"), json!(["1"]))
+        );
+        // A finding no side explains: an active-low name written another way.
+        let e = made(
+            "y",
+            "number,name,type,side\n1,IN,pwr,bottom\n2,GND,pwr,\n3,EN#,in,\n4,NC,nc,\n5,OUT,power_out,\n",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["param"], "allow_findings");
+        let codes: Vec<&str> = e.details["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["code"].as_str().unwrap())
+            .collect();
+        assert!(
+            !codes.is_empty() && !codes.contains(&"sym_pin_side"),
+            "{codes:?}"
+        );
+    }
+
+    /// #1901: `--symbol kicad:<lib>:<name>` draws KiCad's symbol, once.
+    #[test]
+    fn a_part_takes_kicads_symbol_by_name() {
+        let (_c, cats) = synced_catalogue();
+        let (_d, mut s) = session_with_capacitor();
+        let f = fields(json!({"from": "lcsc:C5446", "mpn": "ZZTOP1234"}));
+        let mut m = make();
+        m.ask.symbol_name = Some("Ryu_Parts:LMV358".into());
+        m.allow_findings = true;
+        let v =
+            libcomp_create_made(&mut s, "a", None, &f, None, &cats, &m, &kicad_fixture()).unwrap();
+        assert_eq!(v["made"]["symbol"]["how"], "named", "{v}");
+        assert_eq!(v["made"]["symbol"]["reference"], "lib/self/symbol/lmv358");
+        // Again: the library's own, not a second one.
+        let v =
+            libcomp_create_made(&mut s, "b", None, &f, None, &cats, &m, &kicad_fixture()).unwrap();
+        assert_eq!(v["made"]["symbol"]["from"], "library", "{v}");
+        assert_eq!(v["made"]["symbol"]["reference"], "lib/self/symbol/lmv358");
+        // One source of pins.
+        m.ask.pins = Some(crate::pintable::read("number,name,type\n1,A,in\n").unwrap());
+        let e = libcomp_create_made(&mut s, "c", None, &f, None, &cats, &m, &kicad_fixture())
+            .unwrap_err();
+        assert_eq!(e.details["param"], "pins");
+        // Only `create --from` makes one.
+        let e = libcomp_edit(
+            &mut s,
+            "a",
+            &fields(json!({"symbol": "kicad:Ryu_Parts:LMV358"})),
+            None,
+            &cats,
+        )
+        .unwrap_err();
+        assert_eq!(
+            (e.code, &e.details["param"]),
+            (Code::InvalidParam, &json!("symbol"))
+        );
     }
 
     #[test]

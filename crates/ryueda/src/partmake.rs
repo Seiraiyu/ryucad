@@ -28,6 +28,9 @@ pub struct Ask {
     /// `<lib>:<name>`, from `--footprint kicad:<lib>:<name>`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub footprint_name: Option<String>,
+    /// `<lib>:<name>`, from `--symbol kicad:<lib>:<name>` (#1901).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub symbol_name: Option<String>,
     /// Whether the caller names its symbol itself (`--symbol`): then
     /// nothing is said of one KiCad lacks. Never on the wire.
     #[serde(skip)]
@@ -46,6 +49,7 @@ impl Default for Ask {
             model: true,
             pins: None,
             footprint_name: None,
+            symbol_name: None,
             has_symbol: false,
         }
     }
@@ -230,7 +234,26 @@ pub fn decide(r: &Record, ask: &Ask, libs: &Libraries) -> Result<Decision> {
     let package = r.parameters.get("package").cloned().unwrap_or_default();
     // The symbol.
     let mut kicad_fp = None;
-    let symbol = if !ask.symbol {
+    let symbol = if let Some(n) = &ask.symbol_name {
+        if ask.pins.is_some() {
+            return Err(Error::new(
+                Code::InvalidParam,
+                "the pins come from KiCad's symbol or from --pins, not both",
+            )
+            .with("param", "pins"));
+        }
+        let f = crate::kicadpins::named(libs, n)?;
+        kicad_fp = f.footprint;
+        SymbolPlan::Pins {
+            name: f.name,
+            class: box_class(r.category),
+            from: PinsFrom::Kicad {
+                how: f.how,
+                library: f.library,
+            },
+            pins: f.pins,
+        }
+    } else if !ask.symbol {
         SymbolPlan::None
     } else if let Some(pins) = &ask.pins {
         SymbolPlan::Pins {

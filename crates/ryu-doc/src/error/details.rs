@@ -326,6 +326,7 @@ details! {
         key("at", Arr, "The corner a band can't turn, [x, y] nm (ryueda 24.B)."),
     ],
     NotFound => [
+        key("near", Arr, "The names nearest the one asked for (KiCad's symbols and libraries), nearest first."),
         key("part", Str, "The part asked for."),
         key("pad", Str, "The footprint pad asked for, by ID."),
         key("feature", Str, "The feature asked for."),
