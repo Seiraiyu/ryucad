@@ -577,3 +577,50 @@ fn change_preset_moves_a_four_layer_jlc_2l_board_to_jlc_4l() {
         agent(&root, "board.stackup", json!({"board": b}))["preset"] == json!("jlc-4l")
     });
 }
+
+/// Ryueda 16.I: a board rule another participant writes is listed in the
+/// Lint rules tile with its findings, the Findings tile says them in its
+/// words, and its switch turns it off in the project's `lint.json`.
+#[test]
+fn a_board_rule_is_listed_found_and_switched_off() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("rules-lint");
+    let mut h = opened(&root);
+    agent(
+        &root,
+        "lint.rule.add",
+        json!({"layer": "project", "rule": {
+            "id": "passives", "what": "Passives lie along the board",
+            "why": "One pass of the placer", "fix": "Turn it a quarter turn",
+            "select": {"all": [{"kind": "part"}, {"category": "capacitor"}]},
+            "require": {"rotation": [45]}}}),
+    );
+    let full = "project:passives";
+    let row = |a: &App| -> Option<(bool, String, u64)> {
+        let r = a.opened()?.lint_rules.get(full)?;
+        Some((r.board, r.severity.clone(), r.findings))
+    };
+    // Whether the board's lint, once read, has the rule's findings.
+    let found = |a: &App| {
+        let w = a.opened()?;
+        let l = w.board.as_ref()?.scene.as_ref()?.lint.as_ref()?;
+        Some(l.findings.iter().any(|f| f.rule == Some(json!(full))))
+    };
+    frames_to(&mut h, "the rule's findings", |a| {
+        row(a).is_some_and(|r| r.0 && r.2 > 0) && found(a) == Some(true)
+    });
+    let ask = h.state().opened().unwrap().lint_rules.toggle(full).unwrap();
+    h.state_mut().opened_mut().unwrap().lint_rule_write(ask);
+    // Off, the list still counts what it would find; the board doesn't.
+    frames_to(&mut h, "the rule off", |a| {
+        row(a).is_some_and(|r| r.1 == "off" && r.2 > 0) && found(a) == Some(false)
+    });
+    let list = agent(&root, "lint.rule.list", json!({}));
+    let project = (list["layers"].as_array().unwrap().iter())
+        .find(|l| l["layer"] == "project")
+        .unwrap();
+    assert_eq!(project["rules"][0]["state"], "off");
+}

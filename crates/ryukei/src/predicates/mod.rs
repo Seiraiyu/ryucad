@@ -25,7 +25,8 @@ mod bigint;
 pub(crate) mod expansion;
 
 use crate::geom::{Point2, Point3, Vector3};
-use bigint::{Fixed, expansion_safe, rescale, scale2};
+pub(crate) use bigint::Fixed;
+use bigint::{expansion_safe, rescale, scale2};
 use expansion::Expansion;
 
 /// Exact real arithmetic, so each determinant is written once and

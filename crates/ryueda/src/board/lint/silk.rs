@@ -57,7 +57,7 @@ fn corner(s: &Shape, b: &Rect) -> Option<i64> {
 /// `pcb_designator_far` (scoped): a designator whose text's box stands
 /// more than `reach_nm` from its part's courtyard.
 fn far(c: &Ctx) -> Vec<Finding> {
-    let (reach, _) = c
+    let reaches = c
         .lint
         .param(&super::name(Code::PcbDesignatorFar), "reach_nm");
     let opts = BodyOptions::default();
@@ -84,6 +84,7 @@ fn far(c: &Ctx) -> Vec<Finding> {
         if b.min.x <= y.max.x && y.min.x <= b.max.x && b.min.y <= y.max.y && y.min.y <= b.max.y {
             continue;
         }
+        let reach = reaches.value(|| c.subjects.part(&d.owner));
         // A corner of the courtyard's near enough settles it unmeasured.
         if corner(yard, &b).is_some_and(|near| near + CORNER_SLACK_NM <= reach) {
             continue;
@@ -210,7 +211,7 @@ pub(crate) fn marked(f: &Footprint, number: &str) -> Option<i64> {
 /// `pcb_polarity_mark_missing`: a part with a pin 1, cathode or plus to
 /// tell, whose footprint has no mark of it within `reach_nm` of the pad.
 fn unmarked(c: &Ctx) -> Vec<Finding> {
-    let (reach, _) = c
+    let reaches = c
         .lint
         .param(&super::name(Code::PcbPolarityMarkMissing), "reach_nm");
     let mut out = Vec::new();
@@ -219,7 +220,10 @@ fn unmarked(c: &Ctx) -> Vec<Finding> {
             continue;
         };
         if !c.files.placements.contains_key(&o.reference)
-            || c.marks.drawn.get(&o.reference).is_some_and(|d| *d <= reach)
+            || (c.marks.drawn.get(&o.reference)).is_some_and(|d| {
+                let me = format!("{}:{}", c.board, o.label());
+                *d <= reaches.value(|| c.subjects.part(&me))
+            })
         {
             continue;
         }

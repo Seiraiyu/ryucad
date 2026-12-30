@@ -316,7 +316,9 @@ pub(crate) fn detour(a: Point, b: Point, ring: &[Point]) -> Option<[Vec<Point>; 
     Some([ccw, cw])
 }
 
-/// `pts` with every segment's obstacles walked round, or why not.
+/// `pts` with every segment's obstacles walked round, or why not. Where
+/// both sides of one are as short, `sides` says which is taken, each in
+/// turn (counterclockwise when true); past them it is ambiguous.
 #[allow(clippy::too_many_arguments)]
 pub fn walk<K: Clone + Ord>(
     pts: &[Point],
@@ -326,6 +328,7 @@ pub fn walk<K: Clone + Ord>(
     obstacles: &impl Obstacles<K>,
     clearances: &impl Clearances<K>,
     detour_max: Nm,
+    sides: &mut dyn Iterator<Item = bool>,
 ) -> Result<Vec<Point>, Refusal<K>> {
     let mut out = vec![pts[0]];
     let mut todo: Vec<Point> = pts[1..].iter().rev().copied().collect();
@@ -376,13 +379,18 @@ pub fn walk<K: Clone + Ord>(
             return Err(Refusal::Blocked { by, narrowest });
         };
         let (lc, lw) = (path_len(&ccw), path_len(&cw));
-        if (lc - lw).abs() < 1.0 {
-            return Err(Refusal::Ambiguous {
-                by,
-                sides: [ccw, cw],
-            });
-        }
-        let side = if lc < lw { ccw } else { cw };
+        let left = if (lc - lw).abs() < 1.0 {
+            let Some(asked) = sides.next() else {
+                return Err(Refusal::Ambiguous {
+                    by,
+                    sides: [ccw, cw],
+                });
+            };
+            asked
+        } else {
+            lc < lw
+        };
+        let side = if left { ccw } else { cw };
         splices += 1;
         // The whole path as it would now be: what is done, the detour, and
         // what is still to go.
@@ -488,6 +496,7 @@ mod tests {
             &w,
             &Flat(0),
             i64::MAX,
+            &mut std::iter::empty(),
         )
         .unwrap();
         assert_eq!(pts.len(), 2, "{pts:?}");
@@ -504,6 +513,7 @@ mod tests {
             &w,
             &Flat(150_000),
             i64::MAX,
+            &mut std::iter::empty(),
         )
         .unwrap();
         assert!(pts.len() > 2, "{pts:?}");
@@ -523,6 +533,7 @@ mod tests {
             &w,
             &Flat(150_000),
             i64::MAX,
+            &mut std::iter::empty(),
         );
         assert!(matches!(r, Err(Refusal::Ambiguous { by: 1, .. })), "{r:?}");
     }
@@ -538,6 +549,7 @@ mod tests {
             &w,
             &Flat(150_000),
             i64::MAX,
+            &mut std::iter::empty(),
         );
         assert!(matches!(r, Err(Refusal::Blocked { by: 1, .. })), "{r:?}");
     }
@@ -553,6 +565,7 @@ mod tests {
             &w,
             &Flat(150_000),
             i64::MAX,
+            &mut std::iter::empty(),
         )
         .unwrap();
         clear(&pts, &w.0);
@@ -571,6 +584,7 @@ mod tests {
             &w,
             &Flat(150_000),
             i64::MAX,
+            &mut std::iter::empty(),
         )
         .unwrap();
         assert_eq!(pts.len(), 2);
@@ -587,6 +601,7 @@ mod tests {
             &w,
             &Flat(150_000),
             10_000_000,
+            &mut std::iter::empty(),
         );
         assert!(matches!(r, Err(Refusal::Blocked { by: 1, .. })), "{r:?}");
     }
@@ -608,6 +623,7 @@ mod tests {
             &w,
             &Flat(150_000),
             10_100_000,
+            &mut std::iter::empty(),
         );
         let Err(Refusal::Blocked {
             narrowest: Some(g), ..
@@ -641,6 +657,7 @@ mod tests {
             &w,
             &Flat(150_000),
             10_100_000,
+            &mut std::iter::empty(),
         );
         assert!(
             matches!(

@@ -111,6 +111,23 @@ The design is document 551 in the Coxswain planning project `ryucad-ryukei`; thi
 - **What touches itself** (opposite quarters cut away, a box standing on a tip, two tips) is still refused.
 - **Testing.** `tests/booleans.rs`: `a_box_cornered_on_a_cones_axis_cuts_a_quarter` and its release matrix (every 5°, three radii, 0.1 to 300 times as tall, posed) against the closed form, `a_box_cornered_on_a_conical_hole_or_leaning_through_a_tip`, `a_result_touching_itself_at_a_cones_tip_is_still_refused`, `a_pocket_too_small_to_tell_at_a_cones_tip_is_not_lost` and `a_rim_through_both_of_a_balls_poles_is_kept`.
 
+## A piece's own edges must agree with its class (decided in the v0.13.x burn-down, #2355)
+
+- **The fault.** A small box at a cone's tip can meet the cone only in cuts within the touch rule's reach, all taken for touches, so nothing cuts its faces and they form one group. One point, just off the longest edge, then speaks for the whole box: `intersect` gave the box back whole and `unite` the bare cone, or `subtract` the whole cone and `intersect` nothing, as successes that pass `check`.
+- **The rule.** `classify::contradicted`, after classification: every piece of an edge of the piece's own body, with nothing of another body along it, must lie where the piece does. One whose point (at a quarter, half or three quarters) is certified on the other side, farther from that body's boundary than `touch_reach` of the edge's tolerance, means a cut is missing: `Uncertain`. Nothing is built differently. Pieces lying on another body's face are not asked. Nor is a piece whose own edges are all certified in another tool: selection settles it by that tool, whatever its other classes are.
+- **Where.** Only between bodies where a cone's tip, on its own face, is in the other's box (`Tips`): elsewhere nothing is computed but the cones' tips.
+- **Testing.** `tests/booleans.rs`' `a_small_box_at_a_cones_tip_is_never_wholly_in_or_lost`: 14 poses, each result held to the cone's own formula at the box's deepest and farthest points. Over 8,638 seeded poses (three booleans each), 92 results in 49 poses are refused, each wrong before, and every other body keeps its bytes.
+- **Left.** Building these cuts instead of refusing them, and cuts lost where the edges' three points don't show it (#2355 stays open).
+
+## A cone's face cut at its tip must mesh (decided in the v0.13.x burn-down, #2311)
+
+- **Why.** Ordering cuts at an apex (#2293) let through cuts that were refused before, and some leave the tip's vertex off the apex by more than its tolerance (#2354): every check passes, but the cone's face can't be drawn, and a render lacks it with no word (#2360).
+- **The rule.** `boolean::meshes_at_tips`, at the end of `merged`: a cone's face with an arc of the section ending within the touch rule's reach of the apex must mesh at ryucad's normal quality (`mesh::faces_mesh_in`: that face alone, by the display's own limit, `MeshParams::DEFAULT_MAX_TRIANGLES`). Otherwise `BooleanError::AtConeTip`, with the cone's face, the face that cuts it and the tip. A face an operand already had cut there isn't asked. A face past that limit passes: it has too many triangles, not no mesh, and the display says `MeshTooLarge` itself. No smaller count will do: a needle 300 times as tall as its radius takes 142,506 triangles, a face with 6,422 holes 167,814 (estimated at 325,496). ryucad says `boolean_failed` with `reason: at_cone_tip`, the faces, `at` and a hint: moving the tool a micrometre, so that the tip stays outside it, avoids it.
+- **What it refuses that was built.** Cuts exactly through a slim cone's tip by a tool metres long, such as a cone 5 mm across and 100 mm tall cut by a 4 m box with an edge on its axis. They built in v0.13.5, but never drew.
+- **Cost.** Nothing where no cone is cut at its tip. On a plate of 1,591 faces, 1 to 4%.
+- **Testing.** `tests/booleans.rs`' `a_slim_cone_cut_through_its_tip_meshes_or_is_refused_there`, `a_box_cornered_on_a_needles_axis_cuts_a_quarter` and `a_cone_full_of_holes_is_cut_through_its_tip`; `ryucad`'s `a_cut_through_a_cones_tip_says_what_to_do`.
+- **Left.** Building them (#2354). Finer qualities than normal are not asked.
+
 ## Cuts with a curve the samples missed are looked at again (#2344, v0.13.6)
 
 - **Why.** Finding the section curves #2344's samples missed lets cuts through that main refused or got wrong, and the steps after don't always join such a cut rightly: with a box's lid tens of nanometres under the height its side's plane touches a cone at, an edge crosses the lid with no vertex (#2352). The body passes `check` and, where a flat face's outline crosses itself, `check_intersections` too (#2353).

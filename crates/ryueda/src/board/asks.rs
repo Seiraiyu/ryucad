@@ -28,6 +28,30 @@ pub fn list<T: Serialize>(ops: Option<Ops<T>>) -> Option<Value> {
     ops.map(|o| Value::Array(crate::input::values(&o.0)))
 }
 
+/// Whose board lint preferences `board lint configure` sets (ryueda 16.I).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum LintLayer {
+    #[default]
+    Board,
+    Project,
+    Org,
+}
+
+impl LintLayer {
+    pub fn is_board(&self) -> bool {
+        *self == LintLayer::Board
+    }
+
+    pub fn layer(self) -> crate::board::lint::Layer {
+        match self {
+            LintLayer::Board => crate::board::lint::Layer::Board,
+            LintLayer::Project => crate::board::lint::Layer::Project,
+            LintLayer::Org => crate::board::lint::Layer::Org,
+        }
+    }
+}
+
 /// A hole (`board hole add --ops`): unplated, or plated with its ring.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
@@ -948,6 +972,11 @@ pub struct RouteAsk {
     /// the start's layer and an end's are always searched.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub search_layers: Option<Vec<String>>,
+    /// Between ways as short (ryueda 16.I): `tied`, the default, and
+    /// `lint` take the one with the fewer lint points, `nearest` refuses
+    /// two sides as short and takes the first via place, unasked.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub prefer: Option<crate::board::cmd::Prefer>,
 }
 
 /// What a band's lanes end on (ryueda 24.B): their nets' pads (or what

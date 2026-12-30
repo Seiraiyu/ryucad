@@ -222,6 +222,140 @@ fn a_trace_halts_at_its_budget_and_charges_alike_on_any_thread_count() {
     assert!(!m.halted());
 }
 
+/// How many traces ran, over `f`.
+fn traced<T>(f: impl FnOnce() -> T) -> (T, usize) {
+    let before = TRACED.with(|n| n.get());
+    let r = f();
+    (r, TRACED.with(|n| n.get()) - before)
+}
+
+/// Ryukei 38.E (#2073): a trace that fails of itself runs once in an
+/// operation. Its repeat gives the same error for the same units; without
+/// a table it runs again to the same count.
+#[test]
+fn a_failed_trace_runs_once() {
+    use crate::work::Work;
+    let (a, b, region) = crossing_splines();
+    let limit = 50;
+    let table = Enclosures::new();
+    let w = Work::unlimited();
+    let m = Meter::with_enclosures(&w, &table);
+    let run = |m: &Meter| {
+        let before = m.spent();
+        let (r, n) = traced(|| super::trace_within(&a, &b, &region, limit, m).err());
+        (r, m.spent() - before, n)
+    };
+    let (r, units, n) = run(&m);
+    assert_eq!((r, n), (Some(Failure::Uncertain), 1));
+    assert!(units > limit);
+    assert_eq!(run(&m), (Some(Failure::Uncertain), units, 0));
+    assert_eq!(run(&Meter::new(&w)), (Some(Failure::Uncertain), units, 1));
+    assert!(!m.halted() && !m.exhausted());
+    // One that ends well is traced each time: only failures are kept.
+    let (r, n) = traced(|| {
+        let first = super::trace(&b, &a, &region, &m).is_ok();
+        first && super::trace(&b, &a, &region, &m).is_ok()
+    });
+    assert_eq!((r, n), (true, 2));
+}
+
+/// A trace stopped by a budget, an outer cap or a cancel says nothing of
+/// the next, which runs.
+#[test]
+fn a_stopped_trace_is_not_remembered() {
+    use crate::work::Work;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let (a, b, region) = crossing_splines();
+    let table = Enclosures::new();
+    let go = |m: &Meter| traced(|| super::trace(&a, &b, &region, m).is_ok());
+    let w = Work::unlimited().with_budget(50);
+    assert_eq!(go(&Meter::with_enclosures(&w, &table)), (false, 1));
+    let flag = AtomicBool::new(true);
+    let w = Work::unlimited().with_cancel(&flag);
+    assert_eq!(go(&Meter::with_enclosures(&w, &table)), (false, 1));
+    flag.store(false, Ordering::Relaxed);
+    let w = Work::unlimited();
+    let m = Meter::with_enclosures(&w, &table);
+    assert_eq!(m.capped_by(50, || go(&m)), (false, 1));
+    assert_eq!(go(&m), (true, 1));
+}
+
+/// A failure stands for its own surfaces, order and region alone: any
+/// one of them changed, the trace runs.
+#[test]
+fn another_trace_is_not_the_same_failure() {
+    use crate::work::Work;
+    let (a, b, region) = crossing_splines();
+    let limit = 50;
+    let table = Enclosures::new();
+    let w = Work::unlimited();
+    let m = Meter::with_enclosures(&w, &table);
+    let ran = |a: &Surface, b: &Surface, region: &Box3| {
+        let (r, n) = traced(|| super::trace_within(a, b, region, limit, &m).err());
+        assert_eq!(r, Some(Failure::Uncertain));
+        n
+    };
+    assert_eq!(ran(&a, &b, &region), 1);
+    assert_eq!(ran(&a.clone(), &b.clone(), &region), 0);
+    assert_eq!(ran(&b, &a, &region), 1);
+    let (lo, hi) = (region.min(), region.max());
+    for k in 0..6 {
+        let mut x = [lo.x, lo.y, lo.z, hi.x, hi.y, hi.z];
+        x[k] = x[k].next_up();
+        let moved = Box3::new(Point3::new(x[0], x[1], x[2]), Point3::new(x[3], x[4], x[5]));
+        assert_eq!(ran(&a, &b, &moved), 1, "bound {k}");
+    }
+    // Equal surfaces, made anew.
+    let (a2, b2, _) = crossing_splines();
+    assert_eq!((&a2, &b2), (&a, &b));
+    assert_eq!(ran(&a2, &b, &region), 1);
+    assert_eq!(ran(&a, &b2, &region), 1);
+    assert_eq!(ran(&a, &b, &region), 0);
+    // Surfaces with no id are never remembered.
+    let plane = Surface::Plane(Plane::new(frame((0.0, 0.0, 0.2), (0.3, 0.1, 1.0))));
+    assert_eq!(ran(&a, &plane, &region), 1);
+    assert_eq!(ran(&a, &plane, &region), 1);
+}
+
+/// A repeat that would pass a budget or an outer cap runs, so where it
+/// stops, what it reports and what follows are as they were with nothing
+/// remembered: at a limit one unit short of the repeat's end, at it, and
+/// one past it.
+#[test]
+fn a_repeat_stops_where_a_run_would() {
+    use crate::work::Work;
+    let (a, b, region) = crossing_splines();
+    let limit = 50;
+    let w = Work::unlimited();
+    let m = Meter::new(&w);
+    let _ = super::trace_within(&a, &b, &region, limit, &m);
+    let units = m.spent();
+    for room in [2 * units - 1, 2 * units, 2 * units + 1] {
+        for budget in [true, false] {
+            let twice = |table: &Enclosures| {
+                let w = match budget {
+                    true => Work::unlimited().with_budget(room),
+                    false => Work::unlimited(),
+                };
+                let m = Meter::with_enclosures(&w, table);
+                let go = || {
+                    let r = [(); 2].map(|()| super::trace_within(&a, &b, &region, limit, &m).err());
+                    (r, m.spent(), m.halted(), m.exhausted(), m.charge(0).is_ok())
+                };
+                let (got, n) = traced(|| match budget {
+                    true => go(),
+                    false => m.capped_by(room, go),
+                });
+                (format!("{got:?} {:?}", m.stop_cause()), n)
+            };
+            let (want, _) = twice(&Enclosures::none());
+            let (got, ran) = twice(&Enclosures::new());
+            assert_eq!(got, want, "{room} of {units} twice, a budget: {budget}");
+            assert_eq!(ran, if room < 2 * units { 2 } else { 1 });
+        }
+    }
+}
+
 #[test]
 fn apart_within_gives_up_when_halted() {
     use crate::work::Work;

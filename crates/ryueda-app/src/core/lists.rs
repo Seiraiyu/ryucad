@@ -582,14 +582,32 @@ impl Findings {
     }
 }
 
-/// A board lint rule's what, why and fix; none for another code.
-pub fn board_words(code: &str) -> Option<[&'static str; 3]> {
-    ryueda::board::lint::rule(code).map(|r| [r.rule.what, r.rule.why, r.rule.fix])
+/// The lint rule that found `f`: a mandatory one's (which is DRC's error)
+/// or a user rule's by its full ID, else `f`'s own code.
+pub fn lint_rule_of(f: &crate::core::board::Finding) -> &str {
+    (f.rule.as_ref())
+        .and_then(Value::as_str)
+        .filter(|_| matches!(f.code.as_str(), "lint_rule" | "lint_mandatory"))
+        .unwrap_or(&f.code)
+}
+
+/// The what, why and fix of the lint rule that found `f`: a built-in one's
+/// words, or a user rule's own from `rules`; none for DRC's.
+pub fn board_words<'a>(
+    f: &crate::core::board::Finding,
+    rules: &'a crate::core::lintrules::LintRules,
+) -> Option<[&'a str; 3]> {
+    let of = lint_rule_of(f);
+    match ryueda::board::lint::rule(of) {
+        Some(r) => Some([r.rule.what, r.rule.why, r.rule.fix]),
+        None => rules.words(of),
+    }
 }
 
 /// The Findings tab's group of the shown board: its title, and each
 /// finding with the words its row leads with (severity, code, and
-/// "waived"), its DRC's and then its lint's, which lead with `lint`.
+/// "waived"), its DRC's, a mandatory lint rule's among them by its rule's
+/// name, and then its lint's, which lead with `lint`.
 pub fn board_group(
     b: &crate::core::board::Board,
 ) -> (String, Vec<(String, crate::core::board::Finding)>) {
@@ -598,18 +616,21 @@ pub fn board_group(
         .findings
         .iter()
         .map(|f| {
-            let mut head = format!("{} {}", f.severity, f.code);
+            let mut head = format!("{} {}", f.severity, lint_rule_of(f));
+            if f.code == "lint_mandatory" {
+                head.push_str(" mandatory");
+            }
             if f.waived {
                 head.push_str(" waived");
             }
             (head, f.clone())
         })
-        .chain(
-            b.lint
-                .iter()
-                .flat_map(|l| &l.findings)
-                .map(|f| (format!("lint {} {}", f.severity, f.code), f.clone())),
-        )
+        .chain(b.lint.iter().flat_map(|l| &l.findings).map(|f| {
+            (
+                format!("lint {} {}", f.severity, lint_rule_of(f)),
+                f.clone(),
+            )
+        }))
         .collect();
     (format!("Board {name}"), rows)
 }
@@ -996,8 +1017,43 @@ mod tests {
         let (_, rows) = board_group(&linted);
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[3].0, "lint error pcb_jog");
-        assert!(board_words("pcb_jog").is_some_and(|w| w.iter().all(|x| !x.is_empty())));
-        assert_eq!(board_words("drc_clearance"), None);
+        // A user rule's leads with its name and a mandatory one's says so
+        // among DRC's, both in the rule's own words (16.I).
+        let mut rules = crate::core::lintrules::LintRules::default();
+        rules.set(&json!({"layers": [{"layer": "project", "rules": [
+            {"full": "project:passives", "what": "W", "why": "Y", "fix": "F", "of": "board"}]}]}));
+        let words = |f: &crate::core::board::Finding| board_words(f, &rules);
+        assert!(words(&rows[3].1).is_some_and(|w| w.iter().all(|x| !x.is_empty())));
+        assert_eq!(words(&rows[0].1), None);
+        let by = |id: &str, code: &str, rule: &str| crate::core::board::Finding {
+            rule: Some(json!(rule)),
+            ..finding(id, code, &["b:R1"], false)
+        };
+        let mut ruled = linted.clone();
+        ruled.findings = vec![
+            by("m1", "lint_mandatory", "pcb_jog"),
+            by("m2", "lint_mandatory", "project:passives"),
+            by("d1", "drc_clearance", "class:power"),
+        ];
+        ruled.lint.as_mut().unwrap().findings = vec![by("u1", "lint_rule", "project:passives")];
+        let (_, rows) = board_group(&ruled);
+        let heads: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
+        assert_eq!(
+            heads,
+            [
+                "error pcb_jog mandatory",
+                "error project:passives mandatory",
+                "error drc_clearance",
+                "lint error project:passives"
+            ]
+        );
+        assert_eq!(
+            words(&rows[0].1),
+            board_words(&linted.lint.unwrap().findings[0], &rules)
+        );
+        assert_eq!(words(&rows[1].1), Some(["W", "Y", "F"]));
+        assert_eq!(words(&rows[2].1), None);
+        assert_eq!(words(&rows[3].1), Some(["W", "Y", "F"]));
         let (title, rows) = board_group(&b);
         assert_eq!(title, "Board buck");
         assert_eq!(rows[0].0, "error drc_clearance");

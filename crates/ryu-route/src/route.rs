@@ -74,6 +74,10 @@ pub struct Ask {
     pub caps: Caps,
     /// Which via sites the legaliser prefers (ryueda 23.D), if any.
     pub via_prefer: Option<Prefer>,
+    /// Which side of each obstacle whose sides are as short to go round,
+    /// in turn: counterclockwise when true (ryueda 16.I). One past them is
+    /// refused, naming both.
+    pub sides: Vec<bool>,
 }
 
 /// A via site preference (ryueda 23.D): of the legaliser's nearest legal
@@ -240,6 +244,7 @@ fn runs<K: Clone + Ord>(
 ) -> Result<Vec<Run>, Refusal<K>> {
     let width = |l: usize| ask.width.get(l).copied().unwrap_or(ask.width[0]);
     let mut runs = Vec::new();
+    let mut sides = ask.sides.iter().copied();
     for r in legs {
         let w = width(r.layer);
         let pts = if ask.mode == Mode::Strict {
@@ -259,7 +264,9 @@ fn runs<K: Clone + Ord>(
         } else {
             let straight: f64 = r.pts.windows(2).map(|s| seg_len(s[0], s[1])).sum();
             let cap = (straight * ask.detour_factor.max(1) as f64) as Nm + 1;
-            walk(&r.pts, r.layer, ask.net, w, obstacles, clearances, cap)?
+            walk(
+                &r.pts, r.layer, ask.net, w, obstacles, clearances, cap, &mut sides,
+            )?
         };
         // Waypoints keep their places: find them again in the walked path.
         let kept: Vec<usize> = pts
@@ -383,6 +390,7 @@ mod tests {
             via_diameter: 600_000,
             grid: 50_000,
             via_search: 2_000_000,
+            sides: Vec::new(),
             via_prefer: None,
             detour_factor: 3,
             mode: if strict {
@@ -414,6 +422,40 @@ mod tests {
         let far = Pads(vec![pad(3, 2_000_000, 5_000_000)]);
         assert_eq!(edges_blocker(&e, 0, 1, 200_000, &far, &Flat(150_000)), None);
         assert!(edges_clear(&e, 0, 1, 200_000, &far, &Flat(150_000)));
+    }
+
+    /// An obstacle square on the line is as short round either side: named
+    /// both, and each taken when asked.
+    #[test]
+    fn a_side_asked_for_is_taken_where_both_are_as_short() {
+        let w = Pads(vec![pad(3, 4_000_000, 0)]);
+        let mut a = ask(false, Vec::new(), P::new(8_000_000, 0));
+        let go = |a: &Ask| route(a, &w, &Flat(150_000));
+        assert!(matches!(go(&a), Err(Refusal::Ambiguous { by: 3, .. })));
+        let mut ys = Vec::new();
+        for side in [true, false] {
+            a.sides = vec![side];
+            let r = go(&a).unwrap();
+            ys.push(
+                r.runs[0]
+                    .pts
+                    .iter()
+                    .map(|p| p.y)
+                    .fold(0, |m, y| if y.abs() > i64::abs(m) { y } else { m }),
+            );
+        }
+        assert_eq!(ys[0], -ys[1]);
+        assert_ne!(ys[0], 0);
+        // Two in a row take one each.
+        let w = Pads(vec![pad(3, 4_000_000, 0), pad(4, 12_000_000, 0)]);
+        let mut a = ask(false, Vec::new(), P::new(16_000_000, 0));
+        a.sides = vec![true];
+        assert!(matches!(
+            route(&a, &w, &Flat(150_000)),
+            Err(Refusal::Ambiguous { by: 4, .. })
+        ));
+        a.sides.push(false);
+        assert!(route(&a, &w, &Flat(150_000)).is_ok());
     }
 
     #[test]

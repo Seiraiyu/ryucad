@@ -14,6 +14,11 @@ ryucad interference two
   estimate), `touching` and `clear`. Here the two boxes overlap by half.
 - `assembly sweep` steps a motion and reports where it collides.
 - `check --interference` runs it with the rest of `check`.
+- `rebuild <asm>` and `check <asm>` exit 1 when a part it places at
+  `working`, at any depth, has a failing feature. `rebuild` lists each such
+  part once under `placed` (in the error's `details`), with its failing
+  `features`; `check` lists a `feature_failed` finding for each, with its
+  `part` and the assembly as `in`. Mend the part, not the assembly.
 
 ## Fasteners
 

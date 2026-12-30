@@ -1348,6 +1348,96 @@ fn buck_search(golden: &mut Golden, at: &Path) {
     golden.json("board.find-site.part", &v["part"]);
 }
 
+/// ryueda 16.I on the buck: its lint under preferences by scope, under the
+/// project's and its organisation's, with a rule of the project's own and
+/// with one made mandatory (as DRC says it), and a part placed by what
+/// lints better: each the same on one thread and eight.
+fn buck_custom_lint(golden: &mut Golden, at: &Path) {
+    let id = buck_board::BOARD;
+    let mut first: Option<Value> = None;
+    for threads in [1, 8] {
+        let board = at.join(format!("custom{threads}")).join("board");
+        buck_copy(at, &board);
+        let run = |args: &[&str]| {
+            let mut v = ryueda(&board, threads, args);
+            if let Some(o) = v.as_object_mut() {
+                o.remove("revision");
+            }
+            v
+        };
+        let configure = |more: &[&str]| {
+            run(&[&["board", "lint", "configure"], more].concat());
+        };
+        let lint = || run(&["board", "lint", id]);
+        configure(&[
+            id,
+            "--id",
+            "caps",
+            "--scope",
+            r#"{"part": "C*"}"#,
+            "--param",
+            "pcb_decap_far.loop_max=2mm",
+            "--weight",
+            "pcb_decap_far=7",
+        ]);
+        let scoped = lint();
+        configure(&["--project", "--weight", "pcb_jog=9"]);
+        configure(&["--project", "--param", "pcb_designator_far.reach=0.5mm"]);
+        let layers = lint();
+        run(&[
+            "board",
+            "lint",
+            "rule",
+            "add",
+            "--json",
+            r#"{"id": "caps_level", "what": "Capacitors lie level",
+                "select": {"all": [{"kind": "part"}, {"part": "C*"}]}, "require": {"rotation": [0, 180]},
+                "weight": 3}"#,
+        ]);
+        let rules = lint();
+        let place = run(&[
+            "--dry-run",
+            "--allow-errors",
+            "board",
+            "place",
+            id,
+            "C8",
+            "--near",
+            "U1",
+            "--within",
+            "20mm",
+            "--prefer",
+            "lint",
+        ]);
+        configure(&["--project", "--mandatory", "pcb_designator_far"]);
+        // A failing check's report is in its error.
+        let mandatory = ryueda_out(&board, threads, &["board", "drc", id], &[]);
+        let mandatory = mandatory["error"]["details"]["report"]["findings"].clone();
+        let got = serde_json::json!({"scoped": scoped, "layers": layers, "rules": rules,
+                                     "mandatory": mandatory, "place": place});
+        match &first {
+            None => first = Some(got),
+            Some(one) => assert_eq!(&got, one, "one thread and eight"),
+        }
+    }
+    let v = first.unwrap();
+    let found = |k: &str, what: &str| {
+        assert!(
+            v[k].to_string().contains(what),
+            "{k} has no {what}: {}",
+            v[k]
+        );
+    };
+    found("scoped", "scoped:caps");
+    found("layers", "\"project\"");
+    found("rules", "project:caps_level");
+    found("mandatory", "lint_mandatory");
+    for k in ["scoped", "layers", "rules", "mandatory"] {
+        golden.json(&format!("board.lint.{k}"), &v[k]);
+    }
+    golden.json("board.place.prefer", &v["place"]);
+}
+
 /// ryueda 20.D: the buck's default fabrication document, its show and its
 /// PDF, SVG, DXF and PNG, alike on one thread and eight, as
 /// `board.buck.documents.*`.
@@ -5042,6 +5132,7 @@ fn the_buck_board_is_bit_exact() {
     buck_envelope(&mut golden, &dir.path().join("buck"));
     buck_queries(&mut golden, &dir.path().join("buck"));
     buck_search(&mut golden, &dir.path().join("buck"));
+    buck_custom_lint(&mut golden, &dir.path().join("buck"));
     buck_documents(&mut golden, &dir.path().join("buck"));
     buck_library(&mut golden, &dir.path().join("buck"));
     golden.finish();

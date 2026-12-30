@@ -80,6 +80,17 @@ pub struct Effective {
 }
 
 impl Effective {
+    /// Whether it is mandatory: a person's word binds nobody. A project's
+    /// own may be, as its board lint's may (ryueda 16.I).
+    pub fn mandatory(&self) -> bool {
+        self.rule.mandatory && self.layer != Layer::Person
+    }
+
+    /// Whether it says anything of a board (ryueda 16.I).
+    pub fn board(&self) -> bool {
+        self.rule.board()
+    }
+
     /// A project rule as its file sets it: a test's, or a dry run's.
     pub fn project(rule: Rule) -> Effective {
         Effective {
@@ -163,7 +174,7 @@ impl Layers {
 
     /// The settings over each rule's own: the organisation's style's lint
     /// and then the project's `lint.json`, by full ID. A mandatory
-    /// organisation or library rule, or a lock `lint.rules.<full>`, keeps
+    /// rule (but a person's), or a lock `lint.rules.<full>`, keeps
     /// the rule's own; `lint.weights.<full>` or `lint.severity.<full>`
     /// keeps the organisation's (or the rule's own when it sets none).
     /// Each setting `lint.json` can't make is a fault: a rule not in
@@ -179,7 +190,7 @@ impl Layers {
         let lock_path = styles.org_path().unwrap_or_default().to_owned();
         let mut faults = Vec::new();
         for r in &mut self.rules {
-            let mandatory = r.rule.mandatory && matches!(r.layer, Layer::Org | Layer::Library(_));
+            let mandatory = r.mandatory();
             let whole = mandatory || styles.locked(&format!("lint.rules.{}", r.full));
             r.locked = whole;
             for field in ["weights", "severity"] {
@@ -293,6 +304,26 @@ impl Layers {
                     l.faults
                         .iter()
                         .map(|f| f.clone().with("path", &path).with("layer", layer.name())),
+                );
+                continue;
+            }
+            // A library's board rule judges its own parts, so it selects them.
+            if let (Layer::Library(_), true, Some(k)) =
+                (&layer, r.board(), rule::kind_of(&r.select))
+                && !super::require::OF_PARTS.contains(&k)
+            {
+                self.faults.push(
+                    Fault::error(
+                        Code::RuleInvalid,
+                        format!(
+                            "a library's board rule judges its own parts: select part, pad or silk, not {}",
+                            k.as_str()
+                        ),
+                    )
+                    .with("path", &path)
+                    .with("layer", layer.name())
+                    .with("pointer", "/select")
+                    .with("rule", &r.id),
                 );
                 continue;
             }

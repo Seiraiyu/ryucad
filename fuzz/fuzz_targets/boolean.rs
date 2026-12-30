@@ -32,6 +32,7 @@ fuzz_target!(|data: &[u8]| {
         Ok((body, _)) => body,
         Err(Error::InvalidBoolean(
             BooleanError::Uncertain { .. }
+            | BooleanError::AtConeTip { .. }
             | BooleanError::Unsupported { .. }
             | BooleanError::NonManifold { .. }
             | BooleanError::ToleranceTooLarge { .. },

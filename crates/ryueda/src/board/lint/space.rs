@@ -104,7 +104,7 @@ fn connectors(c: &Ctx) -> Vec<Finding> {
     if edge.is_empty() {
         return Vec::new();
     }
-    let (max, _) = c
+    let far = c
         .lint
         .param(&super::name(Code::PcbConnectorInward), "edge_max_nm");
     // How far inside the board a point is; negative outside it.
@@ -139,6 +139,7 @@ fn connectors(c: &Ctx) -> Vec<Finding> {
             Some((mate, back)) if depth(mate) > depth(back) => "in",
             Some(_) => "out",
         };
+        let max = far.value(|| c.subjects.part(&x.owner));
         if d.nm <= max && facing != "in" {
             continue;
         }
@@ -228,8 +229,8 @@ fn full_cells(s: &BoardShapes, cell: i64, share: i64) -> Vec<Cell<'_>> {
 /// courtyards cover more than `share_max` of it.
 fn crowded(c: &Ctx) -> Vec<Finding> {
     let code = super::name(Code::PcbCrowded);
-    let (cell, _) = c.lint.param(&code, "cell_nm");
-    let (share, _) = c.lint.param(&code, "share_max");
+    let cell = c.lint.param(&code, "cell_nm").whole().value;
+    let share = c.lint.param(&code, "share_max").whole().value;
     full_cells(c.shapes, cell, share)
         .into_iter()
         .map(|(r, bottom, per, of)| {
@@ -274,7 +275,7 @@ fn crowded(c: &Ctx) -> Vec<Finding> {
 /// to a footprint's own keepout on parts, short of touching it, which DRC
 /// reports.
 fn access(c: &Ctx) -> Vec<Finding> {
-    let (clear, _) = c
+    let room = c
         .lint
         .param(&super::name(Code::PcbAccessBlocked), "clear_nm");
     let s = c.shapes;
@@ -286,6 +287,10 @@ fn access(c: &Ctx) -> Vec<Finding> {
         let (true, Some(b)) = (k.keeps.contains(&Keep::Placements), k.shape.bounds()) else {
             continue;
         };
+        let owner = (s.courtyards.iter())
+            .find(|y| &y.occurrence == part)
+            .map_or_else(|| format!("{}:{part}", c.board), |y| y.owner.clone());
+        let clear = room.value(|| c.subjects.part(&owner));
         let mut area = None;
         for x in &s.courtyards {
             let layer = if x.bottom { last } else { 0 };
@@ -305,11 +310,7 @@ fn access(c: &Ctx) -> Vec<Finding> {
             if d.nm <= 0 || d.nm >= clear {
                 continue;
             }
-            let own = s
-                .courtyards
-                .iter()
-                .find(|y| &y.occurrence == part)
-                .map_or(part.as_str(), |y| label(&y.owner));
+            let own = label(&owner);
             let by = label(&x.owner);
             out.push(super::found(
                 c,
