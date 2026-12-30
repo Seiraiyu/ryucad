@@ -42,6 +42,14 @@ use std::sync::Arc;
 
 /// The carrier, rails and setbacks of the chamfer segment of `edges`
 /// (chain positions).
+///
+/// A rail folds where its setback is more than the edge's radius of
+/// curvature: it runs backwards there and crosses itself, and bounds no
+/// face (#2459). A fitted edge's carrier is within the resolution of the
+/// edge, but its curvature may be off by a tenth beside a jump in the
+/// edge's, so a rail that folds on it is made again on the edge's own
+/// curve (a closed edge's: an open one's stops at its ends, and rails run
+/// on past them). One that still folds is `RadiusTooLarge`.
 pub(crate) fn partial(
     body: &Body,
     specs: &[Spec],
@@ -49,6 +57,75 @@ pub(crate) fn partial(
     edges: Vec<usize>,
     chamfer: &Chamfer,
     closed: bool,
+    meter: &crate::work::Meter,
+) -> Result<Partial, Error> {
+    let spec = &specs[chain.edges[edges[0]].0];
+    let made = |own: bool| {
+        partial_on(
+            body,
+            specs,
+            chain,
+            edges.clone(),
+            chamfer,
+            closed,
+            own,
+            meter,
+        )
+    };
+    let first = made(false)?;
+    if !folds(body, specs, chain, &first) {
+        return Ok(first);
+    }
+    let e = &body.edges[spec.edge];
+    let ring = closed && edges.len() == 1 && e.start == e.end;
+    if ring && matches!(body.curves[e.curve], Curve::Nurbs(_)) {
+        let again = made(true)?;
+        if !folds(body, specs, chain, &again) {
+            return Ok(again);
+        }
+    }
+    Err(BlendError::RadiusTooLarge { edge: spec.name }.into())
+}
+
+/// Whether a fitted rail of `part` meets itself along its edges' own
+/// stretch. One that can't be settled is left to the body's check.
+fn folds(body: &Body, specs: &[Spec], chain: &Chain, part: &Partial) -> bool {
+    let Some(rails) = &part.ruled else {
+        return false;
+    };
+    let range = if part.closed {
+        part.span
+    } else {
+        let mut range = [f64::INFINITY, f64::NEG_INFINITY];
+        for &i in &part.edges {
+            let e = &body.edges[specs[chain.edges[i].0].edge];
+            for v in [e.start, e.end] {
+                let t = nearest(&part.carrier, part.span, body.vertices[v].point).0;
+                range = [range[0].min(t), range[1].max(t)];
+            }
+        }
+        range
+    };
+    rails.iter().any(|r| {
+        let r = Curve::Nurbs(Arc::new(r.clone()));
+        matches!(
+            crate::check::meets_itself(&r, range, part.closed, LINEAR_RESOLUTION),
+            Ok(Some(_))
+        )
+    })
+}
+
+/// [`partial`] with the edge's `own` curve for its carrier, or the one
+/// [`carrier`] finds.
+#[allow(clippy::too_many_arguments)] // one call's state, passed on
+fn partial_on(
+    body: &Body,
+    specs: &[Spec],
+    chain: &Chain,
+    edges: Vec<usize>,
+    chamfer: &Chamfer,
+    closed: bool,
+    own: bool,
     meter: &crate::work::Meter,
 ) -> Result<Partial, Error> {
     let (k, forward) = chain.edges[edges[0]];
@@ -69,7 +146,18 @@ pub(crate) fn partial(
     // rails and carriers run on past the faces' ends.
     let carried = supports(body, spec);
     let surfaces = sides.map(|i| carried[i].clone());
-    let (carrier, span) = carrier(body, spec, &carried, forward, closed, meter)?;
+    let (carrier, span) = if own {
+        let e = &body.edges[spec.edge];
+        let (c, [a, b]) = (&body.curves[e.curve], e.interval);
+        if forward {
+            (c.clone(), [a, b])
+        } else {
+            let (c, k) = c.reversed();
+            (c, [k - b, k - a])
+        }
+    } else {
+        carrier(body, spec, &carried, forward, closed, meter)?
+    };
     let setbacks = setbacks(body, spec, faces, chamfer, &carrier)?;
     let reach = 2.0 * setbacks[0].max(setbacks[1]);
     let span = match &carrier {

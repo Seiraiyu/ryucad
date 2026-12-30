@@ -5,8 +5,6 @@
 //! would break it): it is laid where it lies, or pushes other nets'
 //! movable copper as one placed set, or is refused.
 
-use std::collections::BTreeSet;
-
 use ryu_board::geom::{Nm, Point, orient};
 use ryu_copper::measure::{self, Body, Verdict};
 
@@ -14,7 +12,7 @@ use crate::leg::{Corners, Posture, leg};
 use crate::route::{FixedOnly, Mode, Run};
 use crate::shove::{Caps, Pusher};
 use crate::walk::{Refusal, collisions};
-use crate::world::{Clearances, Item, Movable, Obstacles, Placing, stroke_body};
+use crate::world::{Clearances, Movable, Obstacles, Placing, stroke_body};
 
 /// The most lanes one band may have.
 pub const LANES_MAX: usize = 32;
@@ -176,65 +174,6 @@ pub struct Laid<K> {
     pub shoved: Vec<(Movable<K>, Movable<K>)>,
 }
 
-/// A world whose objects of `keys` don't move.
-struct Held<'a, K, O> {
-    base: &'a O,
-    keys: BTreeSet<K>,
-}
-
-impl<'a, K: Clone + Ord, O: Obstacles<K>> Held<'a, K, O> {
-    /// `base` with the objects of `holds` held, and the vias a held track
-    /// ends on, which would take its end with them.
-    fn new(base: &'a O, holds: &[K]) -> Self {
-        let mut keys = BTreeSet::new();
-        // One the world doesn't move anyway (a pad, or locked) needs none.
-        for m in holds.iter().filter_map(|k| base.movable(k)) {
-            if let Movable::Track { net, layer, .. } = &m {
-                for end in m.ends() {
-                    // Joined by their one point, exactly, as a via's move
-                    // finds the tracks it takes along.
-                    keys.extend(
-                        base.near(*layer, &Body::point(end), 0)
-                            .iter()
-                            .filter(|it| it.net == Some(*net))
-                            .filter_map(|it| base.movable(&it.key))
-                            .filter(|v| matches!(v, Movable::Via { at, .. } if *at == end))
-                            .map(|v| v.key().clone()),
-                    );
-                }
-            }
-            keys.insert(m.key().clone());
-        }
-        Held { base, keys }
-    }
-}
-
-impl<K: Clone + Ord, O: Obstacles<K>> Obstacles<K> for Held<'_, K, O> {
-    fn near(&self, layer: usize, body: &Body, d: Nm) -> Vec<Item<K>> {
-        let mut out = self.base.near(layer, body, d);
-        if !self.keys.is_empty() {
-            for it in out.iter_mut().filter(|it| !it.fixed) {
-                it.fixed = self.movable(&it.key).is_none();
-            }
-        }
-        out
-    }
-
-    fn movable(&self, key: &K) -> Option<Movable<K>> {
-        self.base
-            .movable(key)
-            .filter(|m| !self.keys.contains(m.key()))
-    }
-
-    fn attached(&self, net: u32, at: Point, span: (usize, usize)) -> Vec<Movable<K>> {
-        self.base.attached(net, at, span)
-    }
-
-    fn items_of(&self, m: &Movable<K>) -> Vec<Item<K>> {
-        self.base.items_of(m)
-    }
-}
-
 /// `lanes` laid on `layer` as they lie, or the first lane that can't be
 /// and why. In shove mode other nets' movable copper is pushed out of the
 /// way by the whole band at once, but for the objects of `holds` (what the
@@ -253,7 +192,7 @@ pub fn lay<K: Clone + Ord>(
     clearances: &impl Clearances<K>,
 ) -> Result<Laid<K>, (usize, Refusal<K>)> {
     let shoving = mode == Mode::Shove;
-    let obstacles = &Held::new(obstacles, if shoving { holds } else { &[] });
+    let obstacles = &crate::held::Held::new(obstacles, if shoving { holds } else { &[] });
     for (k, l) in lanes.iter().enumerate() {
         for s in l.windows(2) {
             let hit = if shoving {
@@ -263,13 +202,7 @@ pub fn lay<K: Clone + Ord>(
                 collisions(s[0], s[1], layer, nets[k], widths[k], obstacles, clearances)
             };
             if let Some((it, _)) = hit.into_iter().next() {
-                return Err((
-                    k,
-                    Refusal::Blocked {
-                        by: it.key,
-                        narrowest: None,
-                    },
-                ));
+                return Err((k, Refusal::blocked(it.key)));
             }
         }
     }

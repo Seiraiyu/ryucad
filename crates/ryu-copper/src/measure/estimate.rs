@@ -107,8 +107,10 @@ fn solid_estimate(a: &Solid, b: &Solid, limit: f64) -> Best {
                 let p = pf(core.probe());
                 return Some((0.0, p, p));
             }
-            // The probes' distance is an outline-to-piece distance.
-            let u = far(pf(s.probe), pf(core.probe())).min(limit + *w as f64 / 2.0);
+            // The probes' distance is an outline-to-piece distance: a
+            // little past it, since only what is nearer is kept and the
+            // probes may be the nearest points themselves.
+            let u = (far(pf(s.probe), pf(core.probe())) + 1.0).min(limit + *w as f64 / 2.0);
             region_core(s, core, u, &mut best, flip);
             best.map(|(g, p, q)| {
                 if flip {
@@ -127,7 +129,7 @@ fn solid_estimate(a: &Solid, b: &Solid, limit: f64) -> Best {
             }
             // Pairs of pieces nearest first, while their boxes come within
             // the best so far.
-            let u = far(pf(s.probe), pf(t.probe)).min(limit);
+            let u = (far(pf(s.probe), pf(t.probe)) + 1.0).min(limit);
             s.tree.nearest_pairs(
                 &t.tree,
                 u,

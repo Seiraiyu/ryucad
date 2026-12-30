@@ -8652,6 +8652,8 @@ pub fn delta_json(after: &BoardCheck, added: &[Finding], removed: &[&str], cut: 
         "removed": removed,
         "errors": after.errors(),
         "warnings": after.warnings(),
+        "added_errors": added_errors(added),
+        "export": if after.errors() > 0 { "refused" } else { "ok" },
     });
     // ryueda 8.A (#1170): counts and the first five, when asked. By code,
     // every finding the totals count, not only those this write added: a
@@ -8663,6 +8665,19 @@ pub fn delta_json(after: &BoardCheck, added: &[Finding], removed: &[&str], cut: 
     } else {
         v
     }
+}
+
+/// The errors among the findings a write added, by code (#2000): a waived
+/// one stops nothing, so it isn't counted, as [`BoardCheck::errors`]
+/// doesn't.
+fn added_errors(added: &[Finding]) -> Value {
+    let mut codes = std::collections::BTreeMap::<String, usize>::new();
+    for f in added.iter().filter(|f| f.is_error()) {
+        *codes
+            .entry(json!(f.code).as_str().unwrap_or_default().to_owned())
+            .or_default() += 1;
+    }
+    json!({"count": codes.values().sum::<usize>(), "codes": codes})
 }
 
 /// A delta or report cut to counts by code and its first five findings
@@ -8721,6 +8736,12 @@ pub fn brief(full: &Value) -> Value {
                 .unwrap_or_default()
         );
         out["removed_count"] = count("removed");
+        // #2000: what an export would say, which counts alone don't.
+        for k in ["added_errors", "export"] {
+            if let Some(x) = full.get(k) {
+                out[k] = x.clone();
+            }
+        }
     } else {
         out["findings"] = pick(&full["findings"]);
         out["findings_count"] = count("findings");
