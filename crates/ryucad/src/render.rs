@@ -34,6 +34,26 @@ const BAND: usize = 32;
 
 pub type Rgb = [f32; 3];
 
+/// X-ray (design 1838), the window's and `render`'s: a glass face's
+/// opacity, before its rim.
+pub const XRAY_FACE: f32 = 0.16;
+/// Times that: `XRAY_RIM[0]` where the face looks at the eye, and
+/// `XRAY_RIM[1]` more where it turns away, by the square of how far. A
+/// shaft's sides have no edges and would vanish without it.
+pub const XRAY_RIM: [f32; 2] = [0.25, 2.75];
+/// The most that every glass face over a point covers together.
+pub const XRAY_COVER: f32 = 0.45;
+/// How opaque a glass face under the pointer is, looked at straight on:
+/// denser glass, in the hover's colour.
+pub const XRAY_HOVER: f32 = 0.35;
+/// How strong a line behind a glass face is, beside one in front: a dark
+/// line, and a light one.
+pub const XRAY_INSIDE: f32 = 0.28;
+pub const XRAY_INSIDE_LIGHT: f32 = 0.25;
+/// Glass's lines over a dark background, linear; over a light one they
+/// are [`EDGE`].
+pub const XRAY_LINE_LIGHT: Rgb = [0.75, 0.80, 0.85];
+
 pub const BACKGROUND: Rgb = [0.961, 0.965, 0.973];
 pub const SURFACE: Rgb = [0.78, 0.80, 0.84];
 pub const EDGE: Rgb = [0.12, 0.13, 0.15];

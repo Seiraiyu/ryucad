@@ -121,3 +121,9 @@ Design 698's phases 1-3, plan 33.A (#849): an open window made a script's ~1,000
 
 - `render`'s `sketches` unset draws only the sketches no feature consumes (`scene::Sketches::Free`; `scene::consumed` reads every feature's profiles and sweeps' sketch paths); `true` draws every one, `false` none. The CLI's `--sketches` and `--no-sketches` send them; neither sends nothing. A release package's render and a pick pass take the same default.
 - Golden sections whose renders drew consumed sketches moved (`coordinate_systems`, `datums`, `lofts`, `surfaces`, `sweeps_along`); `sketch_drawing` draws its sketch on purpose and passes `sketches: true`.
+
+## X-ray (ryucad 61.B, design 1838)
+
+- **`xray.set {on?, see_through, solid, all_solid, participant?}`** answers `{participant, xray, see_through}`: X-ray on or off (left out, unchanged), then `all_solid` clears what was made see-through by hand, then `solid`, then `see_through`. References are resolved as `visibility.set`'s are, down to occurrences and solids, by the same code (`visibility::Doing` says which in its errors). It acts on `participant`, else the one human, else the caller, writes no file and needs no mode.
+- `live::View` holds `xray` and `see_through`, both in every participant's JSON and announced in `participant.changed`. Neither outlives the daemon.
+- **CLI:** `ryucad xray on|off [--of]`; `ryucad see-through [<ref>…] [--solid <ref>]… [--all-solid] [--of]`.
