@@ -797,10 +797,11 @@ fn make_with(
         use std::io::Write;
         let at = begun.duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64();
         let line = format!(
-            "MADE {} {} {at:.3} {:.6}\n",
+            "MADE {} {} {at:.3} {:.6} {:?}\n",
             built.hash,
             built.body.faces().count(),
-            begun.elapsed().unwrap().as_secs_f64()
+            begun.elapsed().unwrap().as_secs_f64(),
+            rayon::current_thread_index()
         );
         let mut f = std::fs::OpenOptions::new().create(true).append(true).open(f).unwrap();
         f.write_all(line.as_bytes()).unwrap();

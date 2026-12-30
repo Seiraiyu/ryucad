@@ -128,7 +128,10 @@ fn zz_real() {
         for ((p, k), t) in &came {
             println!("CAME {t:.2} {} {p} {k}", order.get(&(p.clone(), k.clone())).map_or("-", |h| h));
         }
-        let text: String = came.keys().map(|(p, k)| {
+        let mut by: Vec<_> = came.iter().collect();
+        by.sort_by(|a, b| a.0.0.cmp(&b.0.0).then(a.1.total_cmp(b.1)));
+        // In the order the window's batches came, so batches agree.
+        let text: String = by.into_iter().map(|((p, k), _)| {
             let part = &ws.model.parts[p];
             let l = if part.assembly { part.path_of(k).unwrap() } else { k.as_str() };
             format!("{p}\t{l}\n")
@@ -164,6 +167,7 @@ fn zz_real() {
         let daemon = pid(&exe.exe).unwrap();
         let from = mark(daemon);
         let (jobs, came) = (Mutex::new(jobs), Mutex::new(Vec::new()));
+        println!("CAME T0 {:.3}", std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap().as_secs_f64());
         let t0 = Instant::now();
         std::thread::scope(|s| {
             for c in &mut open {
