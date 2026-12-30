@@ -1,6 +1,6 @@
 name: Bars
 
-# Scratch, never merged: #2504 on main and its refusing half on 0.13, suites and comparisons.
+# Scratch, never merged: what #2504's check costs on hole patterns.
 on:
   workflow_dispatch:
 
@@ -8,179 +8,69 @@ permissions:
   contents: read
 
 env:
-  PROPTEST_RNG_SEED: "7275"
   CARGO_TERM_COLOR: never
-  RYUCAD_REQUIRE_PYTHON: "1"
 
 jobs:
-  release:
+  build:
+    name: build ${{ matrix.v }}
     runs-on: ubuntu-latest
-    timeout-minutes: 240
+    timeout-minutes: 40
     strategy:
       fail-fast: false
       matrix:
         include:
-          - {"name": "ryukei lib", "args": "-p ryukei --lib", "after": "", "ref": "992717050b30d012da97a705080814ec86b5d3c9", "line": "main"}
-          - {"name": "ryukei 1", "args": "-p ryukei --test analytic_props --test blend_recognition --test chamfers --test delete_faces --test fill_props --test global_offset_props --test interval_props --test measure_props --test nurbs_bodies --test pipes --test reference --test self_union --test sheet_blend_props --test silhouettes --test swept_props --test thicken_props --test tolerant_booleans --test tweak_props", "after": "--skip offset_past_curvature_stops_soon_after_its_cancel", "ref": "992717050b30d012da97a705080814ec86b5d3c9", "line": "main"}
-          - {"name": "ryukei 2", "args": "-p ryukei --test blend_edits --test boolean_corpus --test codec --test determinism --test edit_props --test general_props --test global_offsets --test hidden_lines --test key_props --test loop_order --test mesh_regressions --test offsets --test predicate_props --test seam_props --test sewing --test sheet_metal --test sweep_props --test tangent_crossings --test tolerant_blend_props --test unite_glyphs", "after": "--skip offset_past_curvature_stops_soon_after_its_cancel", "ref": "992717050b30d012da97a705080814ec86b5d3c9", "line": "main"}
-          - {"name": "ryukei 3", "args": "-p ryukei --test blend_names --test boolean_names --test corner_props --test euler_props --test geom_props --test lost_cuts --test mesh_strips --test pcurve_props --test primitive_props --test projection_props --test seams --test sewing_hangs --test sheet_boolean_props --test sheet_metal_bar --test sheet_metal_props --test sheet_props --test sweeps --test tangent_unions --test tolerant_blends --test unite_props", "after": "--skip offset_past_curvature_stops_soon_after_its_cancel", "ref": "992717050b30d012da97a705080814ec86b5d3c9", "line": "main"}
-          - {"name": "ryukei 4", "args": "-p ryukei --test along --test blend_booleans --test blends --test check_certificates --test drafts --test fold_offset_props --test general_boolean_props --test general_booleans --test loft --test mesh_props --test nurbs_props --test point_in_face --test retrim --test self_union_props --test sheet_booleans --test snug_fits --test spline_blends --test spline_offsets --test swept_sheets --test thin --test tweaks", "after": "--skip offset_past_curvature_stops_soon_after_its_cancel", "ref": "992717050b30d012da97a705080814ec86b5d3c9", "line": "main"}
-          - {"name": "ryukei 5", "args": "-p ryukei --test blend_props --test boolean_props --test booleans --test corners --test extent_props --test fillet_fixes --test fuzz_regressions --test heal_props --test intersect_props --test measure --test mirror --test pipe_props --test profile_props --test sections --test sewing_spheres --test sheets --test swept_bodies --test thicken --test tolerant_boolean_props --test work", "after": "--skip offset_past_curvature_stops_soon_after_its_cancel", "ref": "992717050b30d012da97a705080814ec86b5d3c9", "line": "main"}
-          - {"name": "ryustep and formats", "args": "-p ryustep -p ryuformats", "after": "", "corpus": 1, "kicad": 1, "ref": "992717050b30d012da97a705080814ec86b5d3c9", "line": "main"}
-          - {"name": "ryucad lib", "args": "-p ryucad --lib", "after": "", "ref": "992717050b30d012da97a705080814ec86b5d3c9", "line": "main"}
-          - {"name": "0.13 ryucad lib", "args": "-p ryucad --lib", "after": "", "ref": "13bd9bb23ad3d992ff419a95d1d8986645094a0b", "line": "0.13"}
-          - {"name": "ryucad 1", "args": "-p ryucad --test drawings --test fasteners --test fills --test forms --test fuzz_regressions --test hole_checks --test import_keys --test interference --test merge --test motion --test paths --test pcba_models --test rebuild --test review --test sheet_metal --test skills --test surfaces --test text --test units_props --test mfg --test mfg_walls", "after": "", "ref": "992717050b30d012da97a705080814ec86b5d3c9", "line": "main"}
-          - {"name": "ryucad 2", "args": "-p ryucad --test branches --test candidates --test cli --test crate_deps --test datums --test determinism --test direct_edits --test drawing_annotations --test enclosure --test fasteners_place --test flatten_cold --test gantry --test hole_drawings --test inserts --test lofts --test merge_props --test names --test patterns --test pcba_props --test recompute --test sew_thicken --test sheets_through --test splits --test sweeps --test trims --test worktrees", "after": "", "ref": "992717050b30d012da97a705080814ec86b5d3c9", "line": "main"}
-          - {"name": "ryucad 3", "args": "-p ryucad --test batch_props --test blends --test cache --test canonical_props --test cone_cuts --test daemon --test deps --test drafts --test drawing_props --test expr_props --test fields --test form_drawings --test hand_off --test holes --test instance_patterns --test manufacture --test mirrors --test offsets --test pcba --test python --test references --test shared_meshes --test shells --test step --test sweeps_along --test tweaks", "after": "", "ref": "992717050b30d012da97a705080814ec86b5d3c9", "line": "main"}
-          - {"name": "ryucad bars", "args": "-p ryucad --test assembly_bar --test bar --test drawing_bar --test fastener_bar --test forms_bar --test hole_bar --test infill_bar --test insert_bar --test motion_bar --test pcba_bar --test reference_bar --test script_bar --test sheet_metal_flat_bar --test step_bar --test text_bar", "after": "--nocapture --test-threads=1", "ref": "992717050b30d012da97a705080814ec86b5d3c9", "line": "main"}
-          - {"name": "ryucad corpus", "args": "-p ryucad --test corpus", "after": "--nocapture --skip pinned", "corpus": 1, "ref": "992717050b30d012da97a705080814ec86b5d3c9", "line": "main"}
-          - {"name": "pinned Switchwire", "args": "-p ryucad --test corpus", "after": "--nocapture --include-ignored pinned", "corpus": 1, "only": "Switchwire", "ref": "992717050b30d012da97a705080814ec86b5d3c9", "line": "main"}
-          - {"name": "pinned V0.2R1", "args": "-p ryucad --test corpus", "after": "--nocapture --include-ignored pinned", "corpus": 1, "only": "V0.2R1", "ref": "992717050b30d012da97a705080814ec86b5d3c9", "line": "main"}
-          - {"name": "pinned Voron_2.4", "args": "-p ryucad --test corpus", "after": "--nocapture --include-ignored pinned", "corpus": 1, "only": "Voron_2.4", "ref": "992717050b30d012da97a705080814ec86b5d3c9", "line": "main"}
-          - {"name": "0.13 ryukei lib", "args": "-p ryukei --lib", "after": "", "ref": "13bd9bb23ad3d992ff419a95d1d8986645094a0b", "line": "0.13"}
-          - {"name": "0.13 ryukei 1", "args": "-p ryukei --test analytic_props --test blend_recognition --test chamfers --test delete_faces --test fill_props --test global_offset_props --test interval_props --test measure_props --test nurbs_bodies --test pipes --test reference --test self_union --test sheet_blend_props --test silhouettes --test swept_props --test thicken_props --test tolerant_booleans --test tweak_props", "after": "--skip offset_past_curvature_stops_soon_after_its_cancel", "ref": "13bd9bb23ad3d992ff419a95d1d8986645094a0b", "line": "0.13"}
-          - {"name": "0.13 ryukei 2", "args": "-p ryukei --test blend_edits --test boolean_corpus --test codec --test determinism --test edit_props --test general_props --test global_offsets --test hidden_lines --test key_props --test loop_order --test mesh_regressions --test offsets --test predicate_props --test seam_props --test sewing --test sheet_metal --test sweep_props --test tangent_crossings --test tolerant_blend_props --test unite_glyphs", "after": "--skip offset_past_curvature_stops_soon_after_its_cancel", "ref": "13bd9bb23ad3d992ff419a95d1d8986645094a0b", "line": "0.13"}
-          - {"name": "0.13 ryukei 3", "args": "-p ryukei --test blend_names --test boolean_names --test corner_props --test euler_props --test geom_props --test lost_cuts --test mesh_strips --test pcurve_props --test primitive_props --test projection_props --test seams --test sewing_hangs --test sheet_boolean_props --test sheet_metal_bar --test sheet_metal_props --test sheet_props --test sweeps --test tangent_unions --test tolerant_blends --test unite_props", "after": "--skip offset_past_curvature_stops_soon_after_its_cancel", "ref": "13bd9bb23ad3d992ff419a95d1d8986645094a0b", "line": "0.13"}
-          - {"name": "0.13 ryukei 4", "args": "-p ryukei --test along --test blend_booleans --test blends --test check_certificates --test drafts --test general_boolean_props --test general_booleans --test loft --test mesh_props --test nurbs_props --test point_in_face --test retrim --test self_union_props --test sheet_booleans --test snug_fits --test spline_blends --test spline_offsets --test swept_sheets --test thin --test tweaks", "after": "--skip offset_past_curvature_stops_soon_after_its_cancel", "ref": "13bd9bb23ad3d992ff419a95d1d8986645094a0b", "line": "0.13"}
-          - {"name": "0.13 ryukei 5", "args": "-p ryukei --test blend_props --test boolean_props --test booleans --test corners --test extent_props --test fillet_fixes --test fuzz_regressions --test heal_props --test intersect_props --test measure --test mirror --test pipe_props --test profile_props --test sections --test sewing_spheres --test sheets --test swept_bodies --test thicken --test tolerant_boolean_props --test work", "after": "--skip offset_past_curvature_stops_soon_after_its_cancel", "ref": "13bd9bb23ad3d992ff419a95d1d8986645094a0b", "line": "0.13"}
-          - {"name": "0.13 ryustep and formats", "args": "-p ryustep -p ryuformats", "after": "", "corpus": 1, "kicad": 1, "ref": "13bd9bb23ad3d992ff419a95d1d8986645094a0b", "line": "0.13"}
-    name: ${{ matrix.name }}
-    defaults:
-      run:
-        shell: bash
-    steps:
-      - uses: actions/checkout@v4
-        with: { ref: "${{ matrix.ref }}" }
-      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup && df -h /
-      - run: rustup toolchain install
-      - if: matrix.corpus
-        run: |
-          sh scripts/fetch-corpus.sh
-          echo RYUCAD_REQUIRE_CORPUS=1 >> "$GITHUB_ENV"
-          echo RYUSTEP_REQUIRE_VORON=1 >> "$GITHUB_ENV"
-      - if: matrix.kicad
-        run: |
-          sh scripts/fetch-kicad.sh
-          echo RYUSTEP_REQUIRE_KICAD=1 >> "$GITHUB_ENV"
-          echo RYUEDA_REQUIRE_KICAD=1 >> "$GITHUB_ENV"
-      - if: matrix.only
-        run: echo "RYUCAD_PINNED=${{ matrix.only }}" >> "$GITHUB_ENV"
-      - run: |
-          git config --global user.name ci; git config --global user.email ci@example.invalid
-          cargo test --release --no-fail-fast ${{ matrix.args }} -- ${{ matrix.after }}
-
-  kernels:
-    name: kernel ${{ matrix.v }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 60
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { v: B, ref: cbb25adfed68d1973afe93e3f452ed5e4fe19bed }
-          - { v: L, ref: 992717050b30d012da97a705080814ec86b5d3c9 }
-          - { v: O, ref: 909e6289831792f8bc7cadb4903c16a5aeb32935, only: zz_mt }
-          - { v: Q, ref: 98f7895cc83cc1e8011c758a0897551051348aba }
-          - { v: P, ref: 13bd9bb23ad3d992ff419a95d1d8986645094a0b }
+          - { v: V136, ref: fdb1c0a4977a34e928c33f8f1c06a75cb7f5b289 }
+          - { v: R013, ref: d85789c14a6d77e1628329ae970af0412f740131 }
+          - { v: N013, ref: 108e6f5144530f2813180b5aa81da14fd0b77cd3 }
+          - { v: OFF, ref: 108e6f5144530f2813180b5aa81da14fd0b77cd3, off: 1 }
+          - { v: MAIN, ref: cbb25adfed68d1973afe93e3f452ed5e4fe19bed }
+          - { v: NEW, ref: c1364bc3be697fcc06adab3fd65781176d322739 }
     steps:
       - uses: actions/checkout@v4
         with: { path: s }
       - uses: actions/checkout@v4
         with: { path: k, ref: "${{ matrix.ref }}" }
+      - if: matrix.off
+        run: |
+          cd k; sed -i 's/^    if let Some(f) = beside_loose_ends(/    if std::hint::black_box(false) \&\& let Some(f) = beside_loose_ends(/' crates/ryukei/src/boolean/classify.rs
+          git diff --stat | grep "1 file changed, 1 insertion"
       - run: |
-          cp s/sets/*.rs k/crates/ryukei/tests/; mv k/crates/ryukei/tests/zz_ord.rs k/crates/ryustep/tests/; cd k; rustup toolchain install
-          mkdir -p ../bins
-          [ -n "${{ matrix.only }}" ] && (cd crates/ryukei/tests; mkdir /tmp/x; mv zz_*.rs rv44.rs /tmp/x; mv /tmp/x/zz_mt.rs .; touch rv44.rs; echo 'fn main(){}' > rv44.rs)
-          for t in $(cd crates/ryukei/tests; ls zz_*.rs rv44.rs | sed 's/.rs$//'); do cargo test -p ryukei --release --test $t --no-run 2>$t.log || { tail -40 $t.log; echo "NO $t"; continue; }; n=${t#zz_}; [ $t = rv44 ] && n=rv; cp $(ls -t target/release/deps/$t-* | grep -v '\.d$' | head -1) ../bins/${{ matrix.v }}_$n; done
-          cargo test -p ryustep --release --test zz_ord --no-run && cp $(ls -t target/release/deps/zz_ord-* | grep -v '\.d$' | head -1) ../bins/${{ matrix.v }}_ord
-          ls -la ../bins; test $(ls ../bins | wc -l) -ge 2
+          cp s/sets/zz_pat.rs k/crates/ryukei/tests/; cd k; rustup toolchain install; mkdir ../b
+          cargo test -p ryukei --release --test zz_pat --no-run; cp $(ls -t target/release/deps/zz_pat-* | grep -v '\.d$' | head -1) ../b/${{ matrix.v }}
+          CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_TARGET_DIR=dbg cargo test -p ryukei --release --test zz_pat --no-run; cp $(ls -t dbg/release/deps/zz_pat-* | grep -v '\.d$' | head -1) ../b/${{ matrix.v }}.dbg
       - uses: actions/upload-artifact@v4
-        with: { name: "bins-${{ matrix.v }}", path: bins, retention-days: 3 }
+        with: { name: "pat-${{ matrix.v }}", path: b, retention-days: 3 }
 
-  sets:
-    name: sets ${{ matrix.part }}
-    needs: kernels
+  count:
+    name: count ${{ matrix.v }}
+    needs: build
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 300
+    timeout-minutes: 90
     strategy:
       fail-fast: false
-      matrix: { part: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23] }
+      matrix: { v: [V136, R013, N013, "OFF", MAIN, NEW] }
     steps:
-      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { pattern: "bins-*", merge-multiple: true, path: /tmp/s2344 }
+        with: { name: "pat-${{ matrix.v }}", path: b }
       - run: |
-          chmod +x /tmp/s2344/*_*; mkdir -p /tmp/s2344/out; T=$PWD/crates/ryustep/tests; R=$PWD/sets; cd crates/ryukei; export RAYON_NUM_THREADS=1
-          V="B L Q P" bash $R/list.sh $T | awk "NR % 24 == ${{ matrix.part }}" | xargs -P4 -L1 sh $R/one.sh $T
-      - if: always()
-        uses: actions/upload-artifact@v4
-        with: { name: "out-${{ matrix.part }}", path: /tmp/s2344/out, retention-days: 7 }
+          sudo apt-get update -qq; sudo apt-get install -y -qq valgrind; chmod +x b/*
+          for n in 100 400 1000; do REPS=1 N=$n valgrind --tool=callgrind --callgrind-out-file=cg.$n b/${{ matrix.v }}.dbg --nocapture 2>&1 | grep "PAT\|Collected"; done
+          for n in 400 1000; do echo "== $n"; callgrind_annotate --auto=no cg.$n | grep -v "^--\|^$" | head -45 | cut -c1-230; done
+          echo "== inclusive 1000"; callgrind_annotate --inclusive=yes --auto=no cg.1000 | grep "boolean\|loose\|contradict\|select\|classif\|divide\|build" | head -45 | cut -c1-230
 
-  timing:
-    needs: kernels
+  time:
+    name: time ${{ matrix.k }}
+    needs: build
     if: ${{ !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: { k: [1, 2, 3] }
     steps:
       - uses: actions/download-artifact@v4
-        with: { pattern: "bins-*", merge-multiple: true, path: /tmp/s2344 }
+        with: { pattern: "pat-*", merge-multiple: true, path: b }
       - run: |
-          cd /tmp/s2344; chmod +x *_*; lscpu | grep Model; for k in 1 2 3 4 5 6 7; do for v in B L Q P; do for t in cost cost2; do ./${v}_$t --nocapture | grep TIME | sed "s/^/$v /"; done; done; done
-
-  occt-race:
-    # The OCCT, SMLib, lib3mf, USD and ngspice comparisons, apart from the
-    # devcontainer's own tests. Together they ran 5 h 46 min (release
-    # 10.A's dry run 46190509117) and 5 h 50 min (10.B's 46326438408) of
-    # GitHub's 6 h, the references alone 1 h 32 min. This runner builds
-    # the image from Docker's cache and ryukei-bench from nothing
-    # (release 10.B, plan 1040 Task 4; question 1409).
-    name: OCCT race
-    runs-on: ubuntu-latest
-    timeout-minutes: 150
-    steps:
-      - uses: actions/checkout@v4
-      - if: runner.os == 'Linux'
-        # The app's dependencies (wgpu, egui) fill the runner's small disk.
-        name: room on the disk
-        # The image, its build and the workspace's builds ran a runner out of
-        # disk 20 minutes in (v0.9.0-pre.1, job 130230791872: the runner
-        # died, so no log): more room, and Docker's cached images, none of
-        # which the devcontainer uses.
-        run: |
-          df -h /
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift /usr/local/share/chromium /opt/microsoft /opt/google /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/go /opt/hostedtoolcache/node /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/Ruby /opt/hostedtoolcache/Java_* /usr/lib/jvm /usr/local/share/powershell /usr/share/miniconda /usr/lib/google-cloud-sdk /opt/az /usr/local/julia*
-          docker image prune --all --force
-          sudo apt-get clean
-          df -h /
-      # The image's pinned .debs (KiCad's, from snapshot.debian.org) from
-      # an Actions cache keyed by their SHA-256s, fetched with retries
-      # only when the cache lacks them and saved at once, so a run never
-      # waits on the snapshot service answering (#557). main saves it for
-      # every tag (debs.yml); a tag's own save serves only re-runs of that
-      # tag (#677).
-      - id: debs
-        uses: actions/cache/restore@v4
-        with:
-          path: .devcontainer/debs/*.deb
-          key: devcontainer-debs-${{ hashFiles('.devcontainer/debs.txt') }}
-      - if: steps.debs.outputs.cache-hit != 'true'
-        run: sh .devcontainer/fetch-debs.sh .devcontainer/debs amd64
-      - if: steps.debs.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: .devcontainer/debs/*.deb
-          key: devcontainer-debs-${{ hashFiles('.devcontainer/debs.txt') }}
-      - name: the OCCT, SMLib, lib3mf, USD, ngspice and scikit-rf references
-        uses: devcontainers/ci@v0.3
-        with:
-          # The references, which only the devcontainer (with all of them
-          # installed) builds.
-          runCmd: |
-            set -e
-            export PROPTEST_RNG_SEED=7275 CARGO_BUILD_JOBS=2
-            t="cargo test -p ryukei-bench --features occt,smlib --release --test booleans -- --nocapture --test-threads=1"
-            echo "RACE loose-cuts"; $t
-            mv crates/ryukei/src /tmp/mine; mv kernel.main crates/ryukei/src; echo "RACE main"; $t; $t
-            mv crates/ryukei/src kernel.main; mv /tmp/mine crates/ryukei/src; echo "RACE loose-cuts again"; $t
-          push: never
+          chmod +x b/*; lscpu | grep Model; nproc
+          for round in 1 2 3 4 5 6 7; do for c in "holes 100" "holes 400" "holes 1000" "sinks 1000" "pockets 1000"; do set -- $c; for t in 1 0; do for v in V136 R013 N013 OFF MAIN NEW; do echo "$v $(CASE=$1 N=$2 THREADS=$t REPS=5 b/$v --nocapture | grep PAT)"; done; done; done; done
