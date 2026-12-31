@@ -127,8 +127,8 @@ jobs:
           a=trees_are_built_by_another_thread_and_a_pick_needs_none_ready
           t $a; t trees_outlive_pickers_and_go_with_their_meshes
           m() { sed -i "$2" $f; ! git diff --quiet $f; if t $1; then echo "SURVIVED: $2"; exit 1; fi; grep -q 'panicked' t.txt; git checkout $f; echo "CAUGHT: $2"; }
-          m $a 's/let _ = kept.ahead.get_or_insert_with(tree_thread).send(job);/grown(m, \&job.1);/'
-          m $a 's/^    let _ = std::thread::Builder::new()/    let _ = std::thread::Builder::new()/; s/^                grown(&m, &cell);/                let _ = (\&m, \&cell);/'
+          m $a 's/if ahead.send(job).is_err() {/if { grown(m, \&job.1); ahead.send(job).is_err() } {/'
+          m $a 's/^                grown(&m, &cell);/                let _ = (\&m, \&cell);/'
       - run: cargo clippy -p ryucad-app --all-targets -- -D warnings
         if: always()
       - run: RYUCAD_REQUIRE_GPU=1 cargo test -p ryucad-app --release --test lazy no_frame -- --nocapture
