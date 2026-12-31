@@ -2563,4 +2563,3 @@ ref_spelling exit 1 "Ref spelling"
 
 busy exit 4 "Busy"
   pid num The process writing to the project.
-  method str The request it is answering, such as `import.design`.

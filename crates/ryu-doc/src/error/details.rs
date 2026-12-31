@@ -1363,7 +1363,6 @@ details! {
     ],
     Busy => [
         key("pid", Num, "The process writing to the project."),
-        key("method", Str, "The request it is answering, such as `import.design`."),
     ],
     RefSpelling => [
         key("given", Str, "The reference as given."),
