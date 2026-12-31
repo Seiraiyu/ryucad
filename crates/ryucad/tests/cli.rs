@@ -50,6 +50,10 @@ impl Pair {
 
     /// The command `run_in` runs, to spawn and read as it goes.
     fn spawned(&self, root: &Path, args: &[&str]) -> std::process::Child {
+        self.piped(root, args).spawn().unwrap()
+    }
+
+    fn piped(&self, root: &Path, args: &[&str]) -> std::process::Command {
         let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("ryucad"));
         // No repository above the test's folder is found (#1004).
         cmd.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
@@ -69,7 +73,7 @@ impl Pair {
         if root == self.direct {
             cmd.env("RYUCAD_NO_DAEMON", "1");
         }
-        cmd.spawn().unwrap()
+        cmd
     }
 
     fn run_in(&self, root: &Path, sub: &str, args: &[&str]) -> (i32, Value) {
@@ -10142,9 +10146,10 @@ fn progress_goes_to_stderr_both_ways() {
     assert_eq!(r, json!({"cancelled": false, "token": "nothing-runs"}));
 }
 
-/// Ctrl+C stops a long request at its next boundary, both ways: the
-/// envelope says `cancelled` with its counts and the CLI exits 4; asked
-/// again, the request answers as one never cancelled.
+/// Ctrl+C stops a long request at its next boundary, both ways, and where
+/// it ran here because no daemon could be reached (#2587): the envelope
+/// says `cancelled` with its counts and the CLI exits 4; asked again, the
+/// request answers as one never cancelled.
 #[cfg(unix)]
 #[test]
 fn ctrl_c_cancels_a_long_request_both_ways() {
@@ -10152,8 +10157,13 @@ fn ctrl_c_cancels_a_long_request_both_ways() {
     let p = Pair::new();
     many_parts(&p, 24);
     let expected = p.ok(&["check"]);
-    for root in [&p.direct, &p.daemon] {
-        let mut child = p.spawned(root, &["--progress", "check"]);
+    for (root, reached) in [(&p.direct, true), (&p.daemon, true), (&p.daemon, false)] {
+        let mut cmd = p.piped(root, &["--progress", "check"]);
+        if !reached {
+            // A runtime folder that can't be created: no daemon is possible.
+            cmd.env("RYUCAD_RUNTIME_DIR", root.join("ryucad.json").join("run"));
+        }
+        let mut child = cmd.spawn().unwrap();
         // Its first progress line: it is running, with its handler in.
         let mut err = std::io::BufReader::new(child.stderr.take().unwrap());
         let mut line = String::new();
@@ -10165,7 +10175,7 @@ fn ctrl_c_cancels_a_long_request_both_ways() {
         // SAFETY: a signal to a child this test spawned.
         assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
         let out = child.wait_with_output().unwrap();
-        assert_eq!(out.status.code(), Some(4), "{root:?}");
+        assert_eq!(out.status.code(), Some(4), "{root:?} {reached}");
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(doc["error"]["code"], "cancelled", "{doc}");
         assert!(doc["error"]["details"]["total"].as_u64().is_some(), "{doc}");
@@ -10173,6 +10183,148 @@ fn ctrl_c_cancels_a_long_request_both_ways() {
         assert_eq!(code, 0);
         assert_eq!(again["result"], expected, "{root:?}");
     }
+}
+
+/// A command held at a point of its request (`ryu_session`'s
+/// `TEST_PAUSE_VAR`), and what its stderr says from there.
+#[cfg(unix)]
+struct Held {
+    child: std::process::Child,
+    err: std::io::BufReader<std::process::ChildStderr>,
+    hold: PathBuf,
+}
+
+#[cfg(unix)]
+impl Held {
+    /// `cmd` once it is `at` (`check`, its first boundary, or `write`).
+    fn at(at: &str, mut cmd: std::process::Command, hold: PathBuf) -> Held {
+        cmd.env("RYU_SESSION_TEST_PAUSE", format!("{at}:{}", hold.display()));
+        if at == "write" {
+            // The wait for a cancel is over long before the write is.
+            cmd.env("RYU_SESSION_TEST_CANCEL_WAIT", "1");
+        }
+        let mut child = cmd
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        while !hold.exists() {
+            assert!(child.try_wait().unwrap().is_none(), "it never got to {at}");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let err = std::io::BufReader::new(child.stderr.take().unwrap());
+        Held { child, err, hold }
+    }
+
+    fn interrupt(&self) {
+        // SAFETY: a signal to a child this test spawned.
+        let sent = unsafe { libc::kill(i32::try_from(self.child.id()).unwrap(), libc::SIGINT) };
+        assert_eq!(sent, 0);
+    }
+
+    /// Reads stderr up to a line with `text`.
+    fn says(&mut self, text: &str) {
+        use std::io::BufRead;
+        let mut all = String::new();
+        while !all.contains(text) {
+            assert!(
+                self.err.read_line(&mut all).unwrap() > 0,
+                "no {text:?} in {all:?}"
+            );
+        }
+    }
+
+    /// Its exit code and answer, let go.
+    fn ends(self) -> (i32, Value) {
+        let _ = fs::remove_file(&self.hold);
+        let out = self.child.wait_with_output().unwrap();
+        let v = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        (out.status.code().unwrap(), v)
+    }
+}
+
+/// #2587: Ctrl+C on a batch run in the CLI's own process, asked for with
+/// `--no-daemon` or because no daemon could be reached. Before it writes it
+/// is cancelled and the project is as it was; once it writes it is waited
+/// for and finishes whole; a second Ctrl+C stops it.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_on_a_batch_run_in_process() {
+    for fell_back in [false, true] {
+        let p = Pair::new();
+        p.ok(&["init"]);
+        let ops = json!([
+            {"method": "part.create", "params": {"part": "a"}},
+            {"method": "part.create", "params": {"part": "b"}},
+        ]);
+        p.write("ops.json", &ops.to_string());
+        let before = files(&p.direct);
+        let hold = p.run.with_file_name("hold");
+        let held = |at: &str| {
+            let mut cmd = p.piped(&p.direct, &["batch", "ops.json"]);
+            if fell_back {
+                // A runtime folder that can't be created.
+                cmd.env_remove("RYUCAD_NO_DAEMON")
+                    .env("RYUCAD_RUNTIME_DIR", p.direct.join("ryucad.json/run"));
+            }
+            Held::at(at, cmd, hold.clone())
+        };
+        let h = held("check");
+        h.interrupt();
+        // It goes on by itself once cancelled.
+        let out = h.child.wait_with_output().unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            (out.status.code(), &v["error"]["code"]),
+            (Some(4), &json!("cancelled"))
+        );
+        assert_eq!(files(&p.direct), before);
+        fs::remove_file(&hold).unwrap();
+
+        let mut h = held("write");
+        h.interrupt();
+        h.says("waiting for it to finish");
+        h.interrupt();
+        h.says("some files may have been changed; `ryucad doctor`");
+        assert_eq!(h.child.wait().unwrap().code(), Some(130));
+        fs::remove_file(&hold).unwrap();
+
+        let mut h = held("write");
+        h.interrupt();
+        h.says("waiting for it to finish");
+        let (code, v) = h.ends();
+        assert_eq!((code, &v["ok"]), (0, &json!(true)), "{v}");
+        assert_eq!(
+            v["warnings"].as_array().unwrap().len(),
+            usize::from(fell_back),
+            "{v}"
+        );
+        // What the same batch leaves when nothing interrupts it.
+        assert_eq!(p.run_in(&p.daemon, "", &["batch", "ops.json"]).0, 0);
+        assert_eq!(files(&p.direct), files(&p.daemon));
+        assert_ne!(files(&p.direct), before);
+    }
+}
+
+/// Every file under `root`, by its path.
+#[cfg(unix)]
+fn files(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.insert(
+                    p.strip_prefix(root).unwrap().to_owned(),
+                    fs::read(&p).unwrap(),
+                );
+            }
+        }
+    }
+    out
 }
 
 /// #382: Git's credential helpers, which gix runs as children of ryucad,
