@@ -1096,6 +1096,51 @@ fn watchers_see_the_model_change_however_it_changes() {
     cli(&f, &["daemon", "stop"]);
 }
 
+/// #2366: while the manifest is half written every request is refused, a
+/// second as the first, never answered from the project before it; a part
+/// changed meanwhile is told to watchers once the manifest reads again,
+/// with nobody asking. A half-written feature fails alone, as it did.
+#[test]
+fn a_half_written_manifest_refuses_every_request_until_it_reads() {
+    let f = fixture();
+    cli(&f, &["part", "create", "p"]);
+    let add = ["feature", "add", "p", "sphere", "--id", "s", "--param"];
+    cli(&f, &[&add[..], &["radius=5"]].concat());
+    let w = Watch::new(&f, &["model"]);
+    let manifest = f.root.join("ryucad.json");
+    let feature = f.root.join("parts/p/features/s.json");
+    let (whole, sphere) = (
+        std::fs::read_to_string(&manifest).unwrap(),
+        std::fs::read_to_string(&feature).unwrap(),
+    );
+    let conn = f.connect().unwrap();
+    let rebuild = || Request::from_rpc("rebuild", None).unwrap();
+    let hash = |v: &Value| v["parts"][0]["features"][0]["hash"].clone();
+    let before = hash(&ask(&conn, &rebuild()).unwrap());
+
+    write_atomic(&manifest, &whole[..whole.len() / 2]).unwrap();
+    write_atomic(&feature, sphere.replace("5 mm", "6 mm")).unwrap();
+    for _ in 0..3 {
+        let e = ask(&conn, &rebuild()).unwrap_err();
+        assert_eq!(e.code, ryucad::error::Code::InvalidJson, "{e}");
+    }
+    write_atomic(&manifest, &whole).unwrap();
+    let told = w.next("model.changed");
+    assert_ne!(hash(&told), before);
+    assert_eq!(hash(&ask(&conn, &rebuild()).unwrap()), hash(&told));
+
+    write_atomic(&feature, &sphere[..sphere.len() / 2]).unwrap();
+    for _ in 0..2 {
+        let e = ask(&conn, &rebuild()).unwrap_err();
+        assert_eq!(e.code, ryucad::error::Code::RebuildFailed, "{e}");
+        let failed = &e.details["parts"][0]["features"][0];
+        assert_eq!(failed["error"]["code"], "invalid_json", "{failed}");
+    }
+    write_atomic(&feature, &sphere).unwrap();
+    assert_eq!(hash(&ask(&conn, &rebuild()).unwrap()), before);
+    cli(&f, &["daemon", "stop"]);
+}
+
 #[test]
 fn an_agent_waits_for_the_human_to_select() {
     let f = fixture();
