@@ -1093,23 +1093,26 @@ struct Band {
 }
 
 /// One solid at a sample while it is counted: the backs of its faces the
-/// sight line meets on the kept side, less their fronts. More backs, and
-/// the kept side begins inside it. Counted a solid at a time and never
+/// sight line meets once it has entered the kept side, less their fronts,
+/// those another plane cuts away further on too. More backs, and it
+/// enters the kept side inside the solid. Counted a solid at a time and never
 /// judged by the nearest face of all: where two solids touch, one's back
 /// lies on the other's front and neither is nearer (#2538).
 #[derive(Clone, Copy, Debug)]
 struct Inside {
     count: i32,
-    /// Its nearest back, and the plane its cap there lies in.
-    depth: f32,
-    plane: u32,
+    /// Its nearest back counted.
+    back: f32,
+    /// Where the sight line enters the kept side, if it does there: the
+    /// cap's depth, and the plane it lies in.
+    entry: Option<(f32, usize)>,
 }
 
 impl Inside {
     const NONE: Inside = Inside {
         count: 0,
-        depth: f32::INFINITY,
-        plane: 0,
+        back: f32::INFINITY,
+        entry: None,
     };
 }
 
@@ -1140,28 +1143,41 @@ impl Section {
         d[..self.planes.len()].iter().any(|x| *x > 0.0)
     }
 
-    /// The plane the cap at a sample of depth `z` and plane distances `d`
-    /// lies in: the last that the sight line from the eye enters the kept
-    /// side through.
-    fn entry(&self, d: &[f32; PLANES], z: f32) -> u32 {
+    /// How far on plane `k`'s cut side the sight line starts, through a
+    /// sample `d` from it at depth `z`: from the eye, or in orthographic
+    /// from the foot of the sample on the eye's plane.
+    fn start(&self, k: usize, d: f32, z: f32) -> f32 {
+        let p = &self.planes[k];
+        if self.perspective {
+            p.eye
+        } else {
+            d - z * p.along
+        }
+    }
+
+    /// Where the sight line through a sample of depth `z` and plane
+    /// distances `d` enters the kept side, before the sample: its depth
+    /// and the last plane it crosses into it. `None` when it starts there,
+    /// or another plane has cut away where it would enter.
+    fn entry(&self, d: &[f32; PLANES], z: f32) -> Option<(f32, usize)> {
+        let from: [f32; PLANES] = std::array::from_fn(|k| match self.planes.get(k) {
+            Some(_) => self.start(k, d[k], z),
+            None => -1.0,
+        });
         let mut best: Option<(f32, usize)> = None;
-        for (k, p) in self.planes.iter().enumerate() {
-            // Where the sight line starts: the eye, or in orthographic the
-            // foot of the sample on the eye's plane.
-            let from = if self.perspective {
-                p.eye
-            } else {
-                d[k] - z * p.along
-            };
-            if from <= 0.0 || from <= d[k] {
+        for k in 0..self.planes.len() {
+            if from[k] <= 0.0 || from[k] <= d[k] {
                 continue;
             }
-            let s = from / (from - d[k]);
+            let s = from[k] / (from[k] - d[k]);
             if best.is_none_or(|(b, _)| s > b) {
                 best = Some((s, k));
             }
         }
-        best.map_or(0, |(_, k)| k as u32)
+        let (s, k) = best?;
+        let gone =
+            (0..self.planes.len()).any(|j| from[j] <= 0.0 && from[j] + s * (d[j] - from[j]) > 0.0);
+        (!gone).then_some((s * z, k))
     }
 }
 
@@ -1309,29 +1325,18 @@ impl Band {
                         b.cap[i] = 0;
                     }
                 } else if let Some(sec) = &b.section {
-                    b.cap[i] = cap + sec.entry(d, z);
+                    b.cap[i] = cap + sec.entry(d, z).map_or(0, |(_, k)| k as u32);
                     b.color[i] = cut;
                 }
             }
         });
     }
 
-    /// A triangle of the solid being counted, which section planes cut.
-    fn counted_triangle(&mut self, s: [Screen; 3]) {
-        self.count(&s);
-        self.fill(s, [1.0; 3], Facing::Back, |b, i, z, _, _, d| {
-            let Some(sec) = b.section.as_ref() else {
-                return;
-            };
-            if z < b.inside[i].depth {
-                (b.inside[i].depth, b.inside[i].plane) = (z, sec.entry(d, z));
-            }
-        });
-    }
-
-    /// Counts a triangle at each sample it covers on the kept side. A
-    /// sample on an edge is its triangle's by the edge's direction, so it
-    /// is counted once of the two that share the edge, however rounded.
+    /// Counts a triangle at each sample it covers past where
+    /// the sight line enters the kept side: past every plane it starts on
+    /// the cut side of. A sample on an edge is its triangle's by the edge's
+    /// direction, so it is counted once of the two that share the edge,
+    /// however rounded.
     fn count(&mut self, s: &[Screen; 3]) {
         let Some(sec) = &self.section else { return };
         let planes = sec.planes.len();
@@ -1381,12 +1386,21 @@ impl Band {
                 }
                 let b = [0, 1, 2].map(|k| w[k] / area * inv[k]);
                 let iw = b[0] + b[1] + b[2];
-                let gone = (0..planes).any(|k| {
-                    let d = (0..3).map(|c| b[c] * f64::from(s[o[c]].cut[k]));
-                    d.sum::<f64>() / iw > 0.0
-                });
-                if !gone {
-                    self.inside[(y - self.y0) * self.width + x].count += by;
+                let lerp = |of: &dyn Fn(&Screen) -> f32| {
+                    ((0..3).map(|c| b[c] * f64::from(of(&s[o[c]]))).sum::<f64>() / iw) as f32
+                };
+                let z = lerp(&|v| v.z);
+                let mut d = [-1.0; PLANES];
+                for (k, d) in d.iter_mut().enumerate().take(planes) {
+                    *d = lerp(&|v| v.cut[k]);
+                }
+                if (0..planes).any(|k| d[k] > 0.0 && sec.start(k, d[k], z) > 0.0) {
+                    continue;
+                }
+                let c = &mut self.inside[(y - self.y0) * self.width + x];
+                c.count += by;
+                if by > 0 && z < c.back {
+                    (c.back, c.entry) = (z, sec.entry(&d, z));
                 }
             }
         }
@@ -1400,8 +1414,9 @@ impl Band {
             for i in at[0].clone().map(|x| (y - self.y0) * self.width + x) {
                 let c = std::mem::replace(&mut self.inside[i], Inside::NONE);
                 // Where solids overlap, the first of them ([`first_shown`]).
-                if c.count > 0 && c.depth.is_finite() && self.cap[i] == 0 {
-                    (self.depth[i], self.color[i], self.cap[i]) = (c.depth, cut, cap + c.plane);
+                if let (Some((z, plane)), true, 0) = (c.entry, c.count > 0, self.cap[i]) {
+                    (self.depth[i], self.color[i]) = (z, cut);
+                    self.cap[i] = cap + plane as u32;
                 }
             }
         }
@@ -2055,19 +2070,21 @@ pub fn render(
             .collect(),
         perspective: view.perspective,
     });
-    // The solids a plane passes through: only they have caps. In the order
-    // they show where they overlap.
+    // The solids a plane passes through and none cuts away whole: only
+    // they have caps. In the order they show where they overlap.
     let mut crossed: Vec<_> = (geometry.solids.iter().enumerate())
         .filter(|(_, r)| r.closed)
         .filter(|(_, r)| {
             let r = &r.triangles;
-            (0..planes.len()).any(|k| {
+            let side = |k: usize| {
                 let cut = || {
                     (geometry.triangles[r.clone()].iter().flat_map(|t| t.p))
                         .map(|p| planes[k].distance(geometry.positions[p as usize]) as f32)
                 };
-                cut().any(|d| d > IN_PLANE) && cut().any(|d| d < -IN_PLANE)
-            })
+                [cut().any(|d| d > IN_PLANE), cut().any(|d| d < -IN_PLANE)]
+            };
+            let sides: Vec<_> = (0..planes.len()).map(side).collect();
+            sides.contains(&[true; 2]) && sides.iter().all(|[_, kept]| *kept)
         })
         .collect();
     crossed.sort_by_cached_key(|(_, r)| {
@@ -2097,11 +2114,37 @@ pub fn render(
         let gone = (0..planes.len()).any(|k| s.iter().all(|s| s.cut[k] > 0.0));
         (!gone).then_some(s)
     };
-    // What is left of each, once for every band.
+    // The same for counting: a plane cuts a triangle away only where every
+    // sight line to it starts on its cut side. Past one they leave the
+    // kept side through, it still says what they are inside of.
+    let counted = |t: &Triangle| {
+        let mut s = [
+            screen[t.p[0] as usize]?,
+            screen[t.p[1] as usize]?,
+            screen[t.p[2] as usize]?,
+        ];
+        let sec = section.as_ref()?;
+        for (k, plane) in planes.iter().enumerate() {
+            if s.iter().any(|s| sec.start(k, s.cut[k], s.z) <= 0.0) {
+                continue;
+            }
+            if s.iter().all(|s| s.cut[k].abs() <= IN_PLANE) {
+                if dot(plane.normal, t.n[0].map(f64::from)) < 0.0 {
+                    return None;
+                }
+                s.iter_mut().for_each(|s| s.cut[k] = 0.0);
+            }
+            if s.iter().all(|s| s.cut[k] > 0.0) {
+                return None;
+            }
+        }
+        Some(s)
+    };
+    // What is counted of each, once for every band.
     let crossed: Vec<(Vec<[Screen; 3]>, (u32, Rgb))> = (crossed.into_par_iter())
         .map(|(i, r)| {
             let t = geometry.triangles[r.triangles.clone()].iter();
-            (t.filter_map(corners).collect(), (cap_of(i), r.cut))
+            (t.filter_map(counted).collect(), (cap_of(i), r.cut))
         })
         .collect();
     let (w, h) = (width as usize, height as usize);
@@ -2131,7 +2174,7 @@ pub fn render(
                 }
                 for s in solid {
                     if !b.around(s.iter().copied())[1].is_empty() {
-                        b.counted_triangle(*s);
+                        b.count(s);
                     }
                 }
                 b.cap_solid(at, *cap);
@@ -4007,6 +4050,51 @@ pub(crate) mod tests {
                     }
                     assert_eq!(wrong, 0, "bore {bore:?}, housing first {swap}, {c:?}");
                 }
+            }
+        }
+    }
+
+    /// A solid that fills the slice two planes keep has no face in it, and
+    /// is still cut where they pass: from either side, and through a third
+    /// plane; nothing is where a plane has cut away what another shows.
+    #[test]
+    fn a_solid_that_fills_the_slice_between_planes_is_capped() {
+        let mut g = cube();
+        let slice = [
+            plane([0.6, 0.0, 0.0], [1.0, 0.0, 0.0]),
+            plane([0.4, 0.0, 0.0], [-1.0, 0.0, 0.0]),
+        ];
+        for projection in [
+            Projection::Orthographic { height: 1.6 },
+            Projection::Perspective { fov_deg: 25.0 },
+        ] {
+            for side in [1.0, -1.0] {
+                let c = Camera {
+                    eye: [0.5 + 4.0 * side, 0.5, 0.5],
+                    target: [0.5; 3],
+                    up: [0.0, 0.0, 1.0],
+                    projection,
+                };
+                let view = View::new(&c, 160, 160);
+                let mut see = |planes: &[crate::section::Plane], y: f64, z: f64| {
+                    g.sections = planes.to_vec();
+                    let (px, py) = view.pixel([0.5 + 0.1 * side, y, z]).unwrap();
+                    let img = render(&g, &c, 160, 160, bare()).unwrap();
+                    at(&img, px as u32, py as u32)[..3].to_vec()
+                };
+                let cap = CUT_TINTS[0].map(to_u8).to_vec();
+                for (y, z) in [(0.1, 0.2), (0.5, 0.5), (0.9, 0.8)] {
+                    assert_eq!(see(&slice, y, z), cap, "{side} {y} {z}");
+                }
+                // A third plane takes the upper half.
+                let mut three = slice.to_vec();
+                three.push(plane([0.0, 0.0, 0.5], [0.0, 0.0, 1.0]));
+                assert_eq!(see(&three, 0.5, 0.3), cap);
+                let bg = BACKGROUND.map(to_u8).to_vec();
+                assert_eq!(see(&three, 0.5, 0.8), bg);
+                // Planes that keep nothing leave nothing.
+                let none = [slice[0], plane([0.7, 0.0, 0.0], [-1.0, 0.0, 0.0])];
+                assert_eq!(see(&none, 0.5, 0.5), bg);
             }
         }
     }
