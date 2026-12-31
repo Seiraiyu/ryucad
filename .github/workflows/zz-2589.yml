@@ -1,0 +1,42 @@
+name: Scratch 2589 names in pairs
+on:
+  push:
+    branches: [scratch/ryueda-2589-pairs]
+permissions:
+  contents: read
+jobs:
+  pairs:
+    name: pairs ${{ matrix.n }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        n: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/ci-skip.sh hide
+      - run: rustup toolchain install
+      - run: |
+          grep -m1 'model name' /proc/cpuinfo; cat /sys/devices/system/clocksource/clocksource0/current_clocksource; nproc
+          pick() { ls -t target/ci/deps/ryueda-* | grep -v '\.' | while read f; do [ -x $f ] && $f --list 2>/dev/null | grep -q a_ryucad_too_old_is_said_once && echo $f && break; done; }
+          cargo test --profile ci --no-run -p ryueda --lib; cp $(pick) /tmp/old
+          cp zz-mesher.rs crates/ryueda/src/mesher.rs
+          cargo test --profile ci --no-run -p ryueda --lib; cp $(pick) /tmp/new
+          sha256sum /tmp/old /tmp/new; ! cmp -s /tmp/old /tmp/new
+      - name: old and new names in turn, neither tries again
+        run: |
+          end=$(( $(date +%s) + 2700 ))
+          one() {
+            i=0
+            while [ $(date +%s) -lt $end ]; do
+              i=$((i+1))
+              for v in old new; do
+                (cd crates/ryueda; /tmp/$v --exact board::meshcache::tests::a_ryucad_too_old_is_said_once_and_an_upgraded_one_meshes board::meshcache::tests::a_model_asked_twice_is_meshed_once_and_told > /tmp/log-$1 2>&1) || { echo "HIT $v worker $1 run $i $(grep -oE '"cause": String\("[^"]*"' /tmp/log-$1 | head -1)"; }
+              done
+            done
+            echo "PAIRS worker $1: $i"
+          }
+          for w in 1 2 3 4; do one $w & done
+          (while [ $(date +%s) -lt $end ]; do (cd crates/ryueda; timeout 600 /tmp/old --test-threads=2 board:: > /tmp/load 2>&1) || true; done) &
+          wait
