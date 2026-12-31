@@ -1,0 +1,2232 @@
+//! Faces beside each other: which side of a surface a face lies on, or
+//! that it keeps off it, away from the curves where the two touch.
+//!
+//! Where two faces meet tangentially along an edge they share (a fillet
+//! and the face it rolls on, along its rail; two blends across a section)
+//! their surfaces' intersection is singular all along it, and no trace
+//! can follow it. What the self-intersection check needs instead is that
+//! the faces meet nowhere else: that one face, parameterized by a
+//! [`Sheet`], has one certified sign in the other's implicit form `f`
+//! everywhere except a strip round the touching curves. `F = f ∘ P` is
+//! enclosed over cells of the face's parameter box (see
+//! [`super::pipe::Field`]), halved where it can't be signed, and a cell
+//! wholly within the strip is left out. A surface with no implicit form
+//! has no side to be on: each cell is certified apart from it instead,
+//! every cell of it near the face's cell excluded from that cell as pairs
+//! are in a trace ([`super::general::apart`]).
+
+use super::Failure;
+use super::fit::first_bound;
+use super::implicit::Implicit;
+use super::inface::{Place, point_in_face};
+use super::pipe::{Cell, Field, Form, signed};
+use crate::geom::chain2::Chain2;
+use crate::geom::jet::{JVec, Jet};
+use crate::geom::sheet::Sheet;
+use crate::geom::{Box2, Box3, Curve2, Point2, Point3, Surface, Vector2};
+use crate::interval::Interval;
+use crate::predicates::Sign;
+use crate::topo::{Body, EdgeId, FaceId, Pcurve, VertexId};
+use crate::work::{Meter, Scope};
+use std::collections::VecDeque;
+
+/// The most cells [`beside`] may examine.
+pub(crate) const CELLS: usize = 1 << 15;
+
+/// The most cells of another surface with no implicit form [`beside`] may
+/// examine, in all, while certifying parts apart from it.
+const APART_CELLS: usize = 1 << 20;
+
+/// The deepest [`beside`] halves a cell, one parameter at a time.
+const DEPTH: u32 = 64;
+
+/// How many pieces each touching curve's pcurve is cut into first.
+const PIECES: u32 = 256;
+
+/// How many times each first piece may be halved, where it lies across
+/// both parameters wider than half the strip.
+const PIECE_DEPTH: u32 = 8;
+
+/// Which side of the surface `other` a face of `surface` lies on, away
+/// from curves where the two touch.
+///
+/// `cell` is the face's box in `surface`'s parameter plane, and each of
+/// `rails` a touching curve's pcurve on `surface` over its parameter
+/// range. Every part of the box lying wholly within `strip` (a length in
+/// model space) of a rail is left out; on the rest, `F = f ∘ P` must have
+/// one certified sign. With `Lu` and `Lv` bounds on `|P_u|` and `|P_v|`
+/// over the box (closed forms, a pipe's from its frame along the spine),
+/// a part is within the strip when the rail's pieces (256 of them, each
+/// halved while its box is wider across both parameters than half the
+/// strip there, by their boxes) whose every `v` lies within `strip / Lv` of
+/// every `v` of the part cover its `u` range between them: at every `u`
+/// of the part a rail passes (each piece is continuous) at a `v` the
+/// part's points are within `Lv |Δv| ≤ strip` of; or the same with `u`
+/// and `v` exchanged. A periodic direction's pieces count moved by whole
+/// periods too, since pcurves unwrap across seams. The parts are halved along
+/// whichever parameter adds more to `F`'s enclosure, so the strip needs
+/// narrow parts across it only.
+///
+/// `Ok(Some(sign))` is that sign (`Positive` on the side `other`'s
+/// implicit form is positive: outside a cylinder, sphere or torus), or
+/// `Zero` when the whole box is within the strip, or when `other` has no
+/// implicit form and every part is certified apart from it; `Ok(None)`
+/// when parts of both signs are certified, so the face crosses `other`
+/// away from the strip. Fails with `Uncertain` where a part can't be
+/// signed or certified apart.
+pub fn beside(
+    surface: &Surface,
+    other: &Surface,
+    cell: Cell,
+    rails: &[(&Curve2, [f64; 2])],
+    strip: f64,
+) -> Result<Option<Sign>, Failure> {
+    // unmetered: the public function takes no work
+    beside_in(surface, other, cell, rails, strip, &Meter::free())
+}
+
+/// [`beside`] charging `m`, under the Beside cap.
+pub(crate) fn beside_in(
+    surface: &Surface,
+    other: &Surface,
+    cell: Cell,
+    rails: &[(&Curve2, [f64; 2])],
+    strip: f64,
+    m: &Meter,
+) -> Result<Option<Sign>, Failure> {
+    Ok(
+        match run(
+            surface,
+            other,
+            cell,
+            (rails, &[]),
+            strip,
+            &|_| true,
+            true,
+            CELLS,
+            1,
+            m,
+        )? {
+            [false, true] => Some(Sign::Positive),
+            [true, false] => Some(Sign::Negative),
+            [false, false] => Some(Sign::Zero),
+            [true, true] => None,
+        },
+    )
+}
+
+/// [`beside`] for a face of a body, touching `other` along `edges` of
+/// its own and at `vertices` (the strip round a vertex is the ball of its
+/// radius): the box is the face's in its surface's parameter plane, the
+/// rails are the edges' pcurves on it, and parts of the box certified
+/// outside the face are left out too. A part is outside when the face's
+/// boundary doesn't pass through it (each fin's pcurve, by the boxes of
+/// its halves down to where they miss the part, moved by whole periods)
+/// and its middle is outside the face ([`point_in_face`]).
+///
+/// Every other part is signed, so `Ok` certifies that the face meets
+/// `other` nowhere outside the strip; it gives which signs were seen
+/// (`[negative, positive]`), each part's sign holding over all of it,
+/// though a part across the boundary may lie partly outside the face.
+/// Fails with `Uncertain` where a fin has no pcurve or a part can't be
+/// signed.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn face_beside(
+    body: &Body,
+    face: FaceId,
+    other: &Surface,
+    edges: &[EdgeId],
+    vertices: &[VertexId],
+    strip: f64,
+    cells: usize,
+    m: &Meter,
+) -> Result<[bool; 2], Failure> {
+    face_beside_skipping(body, face, other, edges, vertices, &[], strip, cells, m)
+}
+
+/// [`face_beside`] leaving out, too, every part whose certified box lies
+/// inside one of `skip`: regions the caller has certified some other way
+/// (the crossing certificate's pieces, each grown by half its own strip,
+/// #303). `Ok` then certifies that the face meets `other` nowhere outside
+/// the strip and the boxes.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn face_beside_skipping(
+    body: &Body,
+    face: FaceId,
+    other: &Surface,
+    edges: &[EdgeId],
+    vertices: &[VertexId],
+    skip: &[Box3],
+    strip: f64,
+    cells: usize,
+    m: &Meter,
+) -> Result<[bool; 2], Failure> {
+    // `cells` bounds the parts examined (at most [`CELLS`]): a search that
+    // ends within a smaller bound gives what it gives under a larger one.
+    let surface = &body.surfaces[body.faces[face].surface];
+    let fins: Vec<(EdgeId, Option<Pcurve>)> = body
+        .face_loops(face)
+        .flat_map(|l| {
+            body.loop_fins(l)
+                .map(|fin| (body.fins[fin].edge, body.fins[fin].pcurve))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let mut rails = Vec::new();
+    let mut boundary = Vec::new();
+    for &(e, pc) in &fins {
+        let pc = pc.ok_or(Failure::Uncertain)?;
+        let [s0, s1] = body.edges[e].interval.map(|t| pc.param(t));
+        let c = (&body.curves2[pc.curve], [s0.min(s1), s0.max(s1)]);
+        if edges.contains(&e) {
+            rails.push(c);
+        }
+        boundary.push(c);
+    }
+    if rails.is_empty() && vertices.is_empty() {
+        return Err(Failure::Uncertain);
+    }
+    let points: Vec<Point3> = vertices.iter().map(|&v| body.vertices[v].point).collect();
+    let (pu, pv) = surface.periods();
+    let sheet = Sheet::of(surface);
+    let skipped = |c: Cell| {
+        !skip.is_empty()
+            && sheet
+                .jet_box_in(c, m.enclosures())
+                .is_some_and(|j| skip.iter().any(|s| within(&image_box(&j), s)))
+    };
+    let keep = |c: Cell| !skipped(c) && !outside(body, face, &boundary, (pu, pv), c);
+    run(
+        surface,
+        other,
+        parameter_box(body, face),
+        (&rails, &points),
+        strip,
+        &keep,
+        false,
+        cells.min(CELLS),
+        1,
+        m,
+    )
+}
+
+/// Which signs a face of a body takes in `other`'s implicit form, with
+/// no strip left out: [`face_beside`] with no rails and no vertices, for
+/// faces that share nothing (plan 21.B's certified miss, design 683).
+/// Every part of the face's parameter box is signed but those certified
+/// outside the face ([`outside`]), so the parts a plane stop or a near
+/// box left outside a working face's loops have no say. The search stops
+/// once both signs are seen.
+///
+/// `Ok` with one sign, or with none (`other` has no implicit form and
+/// every part is certified apart from it), certifies that the face
+/// never meets `other`; `Ok([true, true])` that it crosses it. Fails
+/// with `Uncertain` where a fin has no pcurve or a part can't be signed
+/// within `cells` parts (at most [`CELLS`]).
+pub(crate) fn face_keeps_off(
+    body: &Body,
+    face: FaceId,
+    other: &Surface,
+    cells: usize,
+    m: &Meter,
+) -> Result<[bool; 2], Failure> {
+    let surface = &body.surfaces[body.faces[face].surface];
+    let boundary = boundary_of(body, face).ok_or(Failure::Uncertain)?;
+    let periods = surface.periods();
+    let keep = |c: Cell| !outside(body, face, &boundary, periods, c);
+    run(
+        surface,
+        other,
+        parameter_box(body, face),
+        (&[], &[]),
+        0.0,
+        &keep,
+        true,
+        cells.min(CELLS),
+        1,
+        m,
+    )
+}
+
+/// [`face_beside`] for a face touching `other` along `rails`, pcurves on
+/// its own surface over their parameter ranges that need not be edges of
+/// it: a re-trim's known seam runs across its working face (design 551,
+/// #652). The face's own fins bound it as in [`face_beside`], and `Ok`
+/// certifies the same: the face meets `other` nowhere outside the strip.
+/// Fails with `Uncertain` where there is no rail, a fin has no pcurve,
+/// or a part can't be signed.
+pub(crate) fn face_beside_rails(
+    body: &Body,
+    face: FaceId,
+    other: &Surface,
+    rails: &[(&Curve2, [f64; 2])],
+    strip: f64,
+    cells: usize,
+    m: &Meter,
+) -> Result<[bool; 2], Failure> {
+    rails_in(body, face, other, None, rails, strip, cells, m)
+}
+
+/// [`face_beside_rails`], leaving out every part of the face whose
+/// certified box lies apart from every box of `near` (plan 19.B,
+/// Decision 1): such a part can't meet a face inside them, whichever side
+/// of `other` it lies on. `Ok` certifies that the face meets `other`
+/// nowhere outside the strip within `near`. The section plane's
+/// certificate for a pair with a stopped face, `near` the other face's
+/// boxes ([`face_boxes`]).
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn face_beside_rails_near(
+    body: &Body,
+    face: FaceId,
+    other: &Surface,
+    near: &[Box3],
+    rails: &[(&Curve2, [f64; 2])],
+    strip: f64,
+    cells: usize,
+    m: &Meter,
+) -> Result<[bool; 2], Failure> {
+    rails_in(body, face, other, Some(near), rails, strip, cells, m)
+}
+
+/// [`face_beside_rails`] and [`face_beside_rails_near`]: with `near`
+/// `None`, every part of the face has a say.
+#[allow(clippy::too_many_arguments)]
+fn rails_in(
+    body: &Body,
+    face: FaceId,
+    other: &Surface,
+    near: Option<&[Box3]>,
+    rails: &[(&Curve2, [f64; 2])],
+    strip: f64,
+    cells: usize,
+    m: &Meter,
+) -> Result<[bool; 2], Failure> {
+    if rails.is_empty() {
+        return Err(Failure::Uncertain);
+    }
+    let surface = &body.surfaces[body.faces[face].surface];
+    let boundary = boundary_of(body, face).ok_or(Failure::Uncertain)?;
+    let periods = surface.periods();
+    let sheet = Sheet::of(surface);
+    // A part reaches `near` unless its certified box is apart from each
+    // of its boxes on some axis; a part with no box reaches it.
+    let reaches = |c: Cell| {
+        let Some(near) = near else { return true };
+        let Some(p) = sheet.jet_box_in(c, m.enclosures()) else {
+            return true;
+        };
+        near.iter().any(|n| {
+            let (lo, hi) = (n.min().to_array(), n.max().to_array());
+            (0..3).all(|k| p[k].v.lo() <= hi[k] && p[k].v.hi() >= lo[k])
+        })
+    };
+    let keep = |c: Cell| reaches(c) && !outside(body, face, &boundary, periods, c);
+    run(
+        surface,
+        other,
+        parameter_box(body, face),
+        (rails, &[]),
+        strip,
+        &keep,
+        false,
+        cells.min(CELLS),
+        RAIL_COST,
+        m,
+    )
+}
+
+/// The plane of a planar curve along which two surfaces meet: a circle's
+/// or an ellipse's, or the plane through three of a NURBS's control
+/// points (spread as far apart as they go) when every control point lies
+/// within `tolerance` of it (so the curve does, inside their hull). For a
+/// line, the plane through it square to the surfaces' common tangent
+/// plane at its middle (neighbouring legs of a sweep tangent along a
+/// section, #260): surfaces tangent along the line lie either side of it
+/// where each leaves the line its own way. The plane only separates
+/// faces, each certified on its side by [`face_beside`], so a wrong plane
+/// only fails; the strip round the curve covers how far it lies from it.
+pub(crate) fn section_plane(
+    curve: &crate::geom::Curve,
+    interval: [f64; 2],
+    tolerance: f64,
+    a: &Surface,
+    b: &Surface,
+) -> Option<Surface> {
+    use crate::geom::{Curve, Frame, Plane};
+    let frame = match curve {
+        Curve::Line(l) => {
+            let p = curve.point((interval[0] + interval[1]) / 2.0);
+            let normal = |s: &Surface| {
+                let (u, v) = s.project(p).param;
+                s.normal(u, v)
+            };
+            let n = normal(a)?.get() + normal(b)?.get();
+            let d = l.dir().get();
+            Frame::new(p, d.cross(n), d).ok()?
+        }
+        Curve::Circle(c) => *c.frame(),
+        Curve::Ellipse(c) => *c.frame(),
+        Curve::Nurbs(n) => {
+            let pts: Vec<Point3> = n.control_points().collect();
+            // Three control points spread as far apart as they go: the
+            // first, the farthest from it, and the farthest from the line
+            // through both.
+            let a0 = pts[0];
+            let far = |f: &dyn Fn(Point3) -> f64| {
+                pts.iter()
+                    .copied()
+                    .max_by(|p, q| f(*p).total_cmp(&f(*q)))
+                    .expect("control points")
+            };
+            let b = far(&|p| p.distance(a0));
+            let c = far(&|p| (p - a0).cross(b - a0).length());
+            let frame = Frame::new(a0, (b - a0).cross(c - a0), b - a0).ok()?;
+            let off = |p: Point3| (p - a0).dot(frame.z().get()).abs();
+            if pts.iter().any(|&p| off(p) > tolerance) {
+                return None;
+            }
+            frame
+        }
+    };
+    Some(Surface::Plane(Plane::new(frame)))
+}
+
+/// Whether two faces' sides of a plane (`[negative, positive]` seen, each
+/// from [`face_beside`] or [`face_beside_rails`] against the plane) put
+/// them on opposite sides: each on one side only, on different ones, or
+/// one wholly within the strip. The self-intersection check's rule for
+/// blends across a section, and the re-trim's second certificate for a
+/// held seam (design 642).
+pub(crate) fn opposite_sides(sa: [bool; 2], sb: [bool; 2]) -> bool {
+    let one = |s: [bool; 2]| s != [true, true];
+    one(sa) && one(sb) && (sa[0] && sb[1] || sa[1] && sb[0] || sa == [false; 2] || sb == [false; 2])
+}
+
+/// Whether a face of a body is certified to keep at least `r` from `q`:
+/// every part of its parameter box that isn't certified outside the face
+/// ([`outside`]) has the sphere of radius `r` about `q`'s implicit form
+/// positive all over it. `Ok(false)` where a part is signed negative
+/// (inside the ball: it may lie outside the face, so this certifies
+/// nothing; the search stops once parts of both signs are found),
+/// `Err(Uncertain)` where a part can't be signed first. The global
+/// offset's distance selection (design 299) asks it of every face near a
+/// piece it keeps.
+pub(crate) fn face_off_ball(
+    body: &Body,
+    face: FaceId,
+    q: Point3,
+    r: f64,
+    m: &Meter,
+) -> Result<bool, Failure> {
+    let surface = &body.surfaces[body.faces[face].surface];
+    let boundary = boundary_of(body, face).ok_or(Failure::Uncertain)?;
+    let frame = crate::geom::Frame::new(
+        q,
+        crate::geom::Vector3::new(0.0, 0.0, 1.0),
+        crate::geom::Vector3::new(1.0, 0.0, 0.0),
+    )
+    .map_err(|_| Failure::Uncertain)?;
+    let ball = Surface::Sphere(crate::geom::Sphere::new(frame, r).map_err(|_| Failure::Uncertain)?);
+    let periods = surface.periods();
+    let keep = |c: Cell| !outside(body, face, &boundary, periods, c);
+    let [negative, _] = run(
+        surface,
+        &ball,
+        parameter_box(body, face),
+        (&[], &[]),
+        0.0,
+        &keep,
+        true,
+        CELLS,
+        1,
+        m,
+    )?;
+    Ok(!negative)
+}
+
+/// What a face's surface does near a box: the hull of its unit normals
+/// and a bound on its normal curvature over every part of the face whose
+/// surface's box meets the box ([`normal_cone`]). The check's crossing
+/// certificate (#303) bounds the angle two faces cross at, and how fast
+/// either bends away from its tangent plane, from these.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct Cone {
+    /// Holds `S_u × S_v / |S_u × S_v|` at every such point.
+    pub(crate) n: [Interval; 3],
+    /// At least `|κ_n|`, the normal curvature in any direction, at every
+    /// such point.
+    pub(crate) k: f64,
+}
+
+/// The most parts [`normal_cone`] examines.
+pub(crate) const CONE_PARTS: usize = 1 << 10;
+
+/// The deepest [`normal_cone`] halves a part.
+const CONE_DEPTH: u32 = 24;
+
+fn dot3(a: &[Interval; 3], b: &[Interval; 3]) -> Interval {
+    a[0] * b[0] + a[1] * b[1] + a[2] * b[2]
+}
+
+fn cross3(a: &[Interval; 3], b: &[Interval; 3]) -> [Interval; 3] {
+    [
+        a[1] * b[2] - a[2] * b[1],
+        a[2] * b[0] - a[0] * b[2],
+        a[0] * b[1] - a[1] * b[0],
+    ]
+}
+
+/// The box a part's point enclosure spans in model space.
+fn image_box(j: &JVec<Interval>) -> Box3 {
+    Box3::new(
+        Point3::new(j[0].v.lo(), j[1].v.lo(), j[2].v.lo()),
+        Point3::new(j[0].v.hi(), j[1].v.hi(), j[2].v.hi()),
+    )
+}
+
+/// Parts each way of a face's parameter box [`face_boxes`] takes.
+const TIGHT_PARTS: u32 = 16;
+
+/// Certified boxes holding face `face` between them, tighter than
+/// [`super::face_box`]: its surface's certified box
+/// (`Sheet::jet_box_in`) over each part of a [`TIGHT_PARTS`]-square grid
+/// of its parameter box, leaving out the parts certified outside it
+/// ([`outside`]). `None` where a fin has no pcurve or a kept part has no
+/// box. Plan 19.B's box-apart rule takes them for a stopped pair, where a
+/// curved face's one box holds the whole of a stop past a seam that is
+/// only part of its rim (FTC 07's torus and run).
+pub(crate) fn face_boxes(body: &Body, face: FaceId, m: &Meter) -> Option<Vec<Box3>> {
+    let surface = &body.surfaces[body.faces[face].surface];
+    let boundary = boundary_of(body, face)?;
+    let periods = surface.periods();
+    let sheet = Sheet::of(surface);
+    let [[u0, u1], [v0, v1]] = parameter_box(body, face);
+    let n = f64::from(TIGHT_PARTS);
+    let mut out = Vec::new();
+    for i in 0..TIGHT_PARTS {
+        for j in 0..TIGHT_PARTS {
+            let at = |a: f64, b: f64, k: u32| a + (b - a) * f64::from(k) / n;
+            let c = [
+                [at(u0, u1, i), at(u0, u1, i + 1)],
+                [at(v0, v1, j), at(v0, v1, j + 1)],
+            ];
+            if outside(body, face, &boundary, periods, c) {
+                continue;
+            }
+            out.push(image_box(&sheet.jet_box_in(c, m.enclosures())?));
+        }
+    }
+    Some(out)
+}
+
+/// The cone of one part from its enclosed jets: the unit normal
+/// `n = S_u × S_v / |S_u × S_v|`, and `|κ_n| ≤ ‖II‖_F / λ_min(I)` with
+/// `II = [S_uu·n, S_uv·n; S_uv·n, S_vv·n]` and `I` the first fundamental
+/// form, whose least eigenvalue is `(E + G)/2 - sqrt(((E - G)/2)² + F²)`
+/// and at least `(EG - F²) / (E + G)`, over the part's parameters scaled
+/// by constants making `|S_u|` and `|S_v|` about one.
+/// Every step is outward-rounded interval arithmetic. `None` where the
+/// normal or `λ_min` can't be bounded away from zero.
+fn cell_cone(j: &JVec<Interval>) -> Option<Cone> {
+    let col = |f: &dyn Fn(&Jet<Interval>) -> Interval| -> [Interval; 3] {
+        core::array::from_fn(|i| f(&j[i]))
+    };
+    // Normal curvature doesn't depend on the parameterization, so `u` and
+    // `v` are first scaled by constants making `|S_u|` and `|S_v|` about
+    // one: unscaled, `‖II‖_F / λ_min(I)` overweights the mixed term by
+    // `sqrt(E / G)` where they differ by orders of magnitude (a sweep up a
+    // helix: `E` about 1, `G` about 2e-5, a bound 300 times the bend, #698).
+    let scale = |k: usize| {
+        let len2 = (0..3).map(|i| j[i].d[k].mag()).map(|x| x * x).sum::<f64>();
+        let s = 1.0 / crate::math::sqrt(len2);
+        (s.is_finite() && s > 0.0).then_some(Interval::point(s))
+    };
+    let (a, b) = (scale(0)?, scale(1)?);
+    let times = |v: [Interval; 3], k: Interval| v.map(|x| x * k);
+    let su = times(col(&|x| x.d[0]), a);
+    let sv = times(col(&|x| x.d[1]), b);
+    let (suu, suv, svv) = (
+        times(col(&|x| x.h[0]), a * a),
+        times(col(&|x| x.h[1]), a * b),
+        times(col(&|x| x.h[2]), b * b),
+    );
+    let n = cross3(&su, &sv);
+    let len = dot3(&n, &n).sqrt()?;
+    if len.lo() <= 0.0 {
+        return None;
+    }
+    let unit = [
+        n[0].checked_div(len)?,
+        n[1].checked_div(len)?,
+        n[2].checked_div(len)?,
+    ];
+    let (e, f, g) = (dot3(&su, &su), dot3(&su, &sv), dot3(&sv, &sv));
+    let half = Interval::point(0.5);
+    let closed = half * (e + g) - ((half * (e - g)).square() + f.square()).sqrt()?;
+    // `det I / tr I` is at most the least eigenvalue too, the greater being
+    // at most the trace, and keeps its sign where the closed form cancels.
+    let ratio = dot3(&n, &n).checked_div(e + g)?;
+    let least = closed.lo().max(ratio.lo());
+    if least <= 0.0 {
+        return None;
+    }
+    let (l, mm, nn) = (dot3(&suu, &unit), dot3(&suv, &unit), dot3(&svv, &unit));
+    let top = (l.square() + Interval::point(2.0) * mm.square() + nn.square()).sqrt()?;
+    let k = top.hi() / least;
+    Some(Cone {
+        n: unit,
+        k: if k == 0.0 { 0.0 } else { k.next_up() },
+    })
+}
+
+/// The cone of a face's surface near `near` ([`Cone`]): [`normal_cones`]
+/// of the one box.
+#[cfg(test)]
+pub(crate) fn normal_cone(
+    body: &Body,
+    face: FaceId,
+    near: &Box3,
+    parts: usize,
+    m: &Meter,
+) -> Result<Option<Cone>, Failure> {
+    Ok(normal_cones(body, face, core::slice::from_ref(near), parts, m)?[0])
+}
+
+/// The cone of a face's surface near each of `nears` ([`Cone`]), in one
+/// search: its parameter box, breadth first, each part carrying the boxes
+/// of `nears` its surface's box meets, and halved across its longer side
+/// in model space until its surface's box is no wider than half of the
+/// narrowest of them. Then its cone joins each of theirs. Parts whose box
+/// meets none, or certified outside the face ([`outside`]), are left out.
+/// `None` for a box no part of the face meets, and for a box a part meets
+/// that is still uncertain after [`CONE_DEPTH`] halvings (a face's
+/// parameter square may collapse at a vertex, where it has no normal:
+/// only the boxes reaching there go without a cone, #303).
+/// `Err(Uncertain)` past `parts` parts, or for a face with a fin that has
+/// no pcurve.
+pub(crate) fn normal_cones(
+    body: &Body,
+    face: FaceId,
+    nears: &[Box3],
+    parts: usize,
+    m: &Meter,
+) -> Result<Vec<Option<Cone>>, Failure> {
+    let surface = &body.surfaces[body.faces[face].surface];
+    let boundary = boundary_of(body, face).ok_or(Failure::Uncertain)?;
+    let periods = surface.periods();
+    let sheet = Sheet::of(surface);
+    let fine: Vec<f64> = nears
+        .iter()
+        .map(|n| (n.max() - n.min()).length() / 2.0)
+        .collect();
+    let mut cones: Vec<Option<Cone>> = vec![None; nears.len()];
+    // Boxes a part met that couldn't be bounded: they get no cone.
+    let mut unbounded = vec![false; nears.len()];
+    let mut budget = parts;
+    let all: Vec<usize> = (0..nears.len()).collect();
+    let mut queue = VecDeque::from([(parameter_box(body, face), 0u32, all)]);
+    while let Some((c, depth, near)) = queue.pop_front() {
+        budget = budget.checked_sub(1).ok_or(Failure::Uncertain)?;
+        m.charge(sheet.cost())?;
+        let j = sheet.jet_box_in(c, m.enclosures());
+        let near = match &j {
+            Some(j) => {
+                let bx = image_box(j);
+                let near: Vec<usize> = near
+                    .into_iter()
+                    .filter(|&i| bx.intersects(&nears[i]))
+                    .collect();
+                if near.is_empty() || outside(body, face, &boundary, periods, c) {
+                    continue;
+                }
+                let finest = near.iter().map(|&i| fine[i]).fold(f64::INFINITY, f64::min);
+                if (bx.max() - bx.min()).length() <= finest
+                    && let Some(here) = cell_cone(j)
+                {
+                    for &i in &near {
+                        cones[i] = Some(match cones[i] {
+                            None => here,
+                            Some(k) => Cone {
+                                n: core::array::from_fn(|x| k.n[x].hull(here.n[x])),
+                                k: k.k.max(here.k),
+                            },
+                        });
+                    }
+                    continue;
+                }
+                near
+            }
+            None => near,
+        };
+        if depth == CONE_DEPTH {
+            for &i in &near {
+                unbounded[i] = true;
+            }
+            continue;
+        }
+        let [[u0, u1], [v0, v1]] = c;
+        let across_u = match &j {
+            Some(j) => {
+                let len = |k: usize| (0..3).map(|i| j[i].d[k].mag()).fold(0.0, f64::max);
+                len(0) * (u1 - u0) >= len(1) * (v1 - v0)
+            }
+            None => u1 - u0 >= v1 - v0,
+        };
+        if across_u {
+            let mid = (u0 + u1) / 2.0;
+            queue.push_back(([[u0, mid], [v0, v1]], depth + 1, near.clone()));
+            queue.push_back(([[mid, u1], [v0, v1]], depth + 1, near));
+        } else {
+            let mid = (v0 + v1) / 2.0;
+            queue.push_back(([[u0, u1], [v0, mid]], depth + 1, near.clone()));
+            queue.push_back(([[u0, u1], [mid, v1]], depth + 1, near));
+        }
+    }
+    for (cone, &out) in cones.iter_mut().zip(&unbounded) {
+        if out {
+            *cone = None;
+        }
+    }
+    Ok(cones)
+}
+
+/// Whether `inner` lies inside `outer`.
+fn within(inner: &Box3, outer: &Box3) -> bool {
+    let (a, b) = (inner.min(), inner.max());
+    let (c, d) = (outer.min(), outer.max());
+    a.x >= c.x && a.y >= c.y && a.z >= c.z && b.x <= d.x && b.y <= d.y && b.z <= d.z
+}
+
+/// An upper bound on `|p × q|` over every `p` in `a` and `q` in `b`: for
+/// unit vectors, the sine of the greatest angle between lines along them,
+/// at most one. Each component of the enclosed cross product is at most
+/// its greatest magnitude.
+pub(crate) fn sine_most(a: &[Interval; 3], b: &[Interval; 3]) -> f64 {
+    let most = |x: Interval| x.lo().abs().max(x.hi().abs());
+    let sum = cross3(a, b).iter().fold(Interval::point(0.0), |acc, &x| {
+        acc + Interval::point(most(x)).square()
+    });
+    sum.sqrt().map_or(1.0, |r| r.hi().min(1.0))
+}
+
+/// A lower bound on `|p × q|` over every `p` in `a` and `q` in `b`: for
+/// unit vectors, the sine of the least angle between lines along them.
+/// Each component of the enclosed cross product is at least its least
+/// magnitude, zero where it may vanish.
+pub(crate) fn sine_apart(a: &[Interval; 3], b: &[Interval; 3]) -> f64 {
+    let least = |x: Interval| {
+        if x.lo() > 0.0 {
+            x.lo()
+        } else if x.hi() < 0.0 {
+            -x.hi()
+        } else {
+            0.0
+        }
+    };
+    let sum = cross3(a, b).iter().fold(Interval::point(0.0), |acc, &x| {
+        acc + Interval::point(least(x)).square()
+    });
+    sum.sqrt().map_or(0.0, |r| r.lo().max(0.0))
+}
+
+/// Whether a part of a face's parameter plane is certified outside the
+/// face: its boundary (`boundary`, each fin's pcurve over its range)
+/// doesn't pass through the part, and the part's middle is outside it.
+fn outside(
+    body: &Body,
+    face: FaceId,
+    boundary: &[(&Curve2, [f64; 2])],
+    periods: (Option<f64>, Option<f64>),
+    c: Cell,
+) -> bool {
+    let crossed = boundary
+        .iter()
+        .any(|&(curve, range)| meets(curve, range, c, periods, BOUNDARY_DEPTH));
+    let [[u0, u1], [v0, v1]] = c;
+    let middle = Point2::new((u0 + u1) / 2.0, (v0 + v1) / 2.0);
+    !crossed && matches!(point_in_face(body, face, middle), Ok(Place::Outside))
+}
+
+/// The boundary of a face for [`outside`]: each fin's pcurve over its
+/// range; `None` where a fin has none.
+fn boundary_of(body: &Body, face: FaceId) -> Option<Vec<(&Curve2, [f64; 2])>> {
+    let mut out = Vec::new();
+    for l in body.face_loops(face) {
+        for fin in body.loop_fins(l) {
+            let pc = body.fins[fin].pcurve?;
+            let [s0, s1] = body.edges[body.fins[fin].edge]
+                .interval
+                .map(|t| pc.param(t));
+            out.push((&body.curves2[pc.curve], [s0.min(s1), s0.max(s1)]));
+        }
+    }
+    Some(out)
+}
+
+/// Whether two faces are certified apart: the first's surface over its
+/// face's parameter box against the second's over its own, leaving out
+/// parts of either certified outside its face ([`outside`]). `budget`
+/// pairs of parts at most.
+pub(crate) fn faces_apart(
+    (ba, fa): (&Body, FaceId),
+    (bb, fb): (&Body, FaceId),
+    budget: usize,
+    m: &Meter,
+) -> bool {
+    let (Some(ra), Some(rb)) = (
+        super::face::face_rect(ba, fa),
+        super::face::face_rect(bb, fb),
+    ) else {
+        return false;
+    };
+    let (Some(wa), Some(wb)) = (boundary_of(ba, fa), boundary_of(bb, fb)) else {
+        return false;
+    };
+    let sa = &ba.surfaces[ba.faces[fa].surface];
+    let sb = &bb.surfaces[bb.faces[fb].surface];
+    // Surfaces one within the resolution are one surface, however far
+    // apart their exact forms lie: two planes a few ulps apart are apart
+    // exactly, but their faces overlap (#585: Voron's molex body, its
+    // halves' planes 4e-17 m apart, certified apart here, so the check
+    // never listed their overlap and the self-union never cancelled it).
+    // `face_face_over` takes such planes as coincident (`planes_within`).
+    // On one surface, faces are apart only where their regions are.
+    let slack = super::face::max_tolerance((ba, fa)).max(super::face::max_tolerance((bb, fb)));
+    let one = super::coincide::coincident(sa, sb).is_some()
+        || super::face::overlap(
+            &super::face::face_box(ba, fa),
+            &super::face::face_box(bb, fb),
+            slack,
+        )
+        .is_some_and(|region| super::coincide::planes_within(sa, sb, &region).is_some());
+    if one {
+        return match (plane_rect(ba, fa), plane_rect(bb, fb)) {
+            (Some(ra), Some(rb)) => rects_apart(sa, ra, sb, rb, slack),
+            _ => false,
+        };
+    }
+    let skip_a = |c: Cell| outside(ba, fa, &wa, sa.periods(), c);
+    let skip_b = |c: Cell| outside(bb, fb, &wb, sb.periods(), c);
+    super::general::apart_within(sa, ra, sb, Some(rb), &skip_a, &skip_b, budget, m) == Some(true)
+}
+
+/// A planar face's box in its plane's parameters, tight round its arcs
+/// ([`Curve2::arc_bounds`]): its outer boundary's, which holds the face.
+/// `None` for a face not on a plane, with no loops, with a lone vertex
+/// or with a fin that has no pcurve.
+fn plane_rect(body: &Body, face: FaceId) -> Option<Cell> {
+    if !matches!(body.surfaces[body.faces[face].surface], Surface::Plane(_)) {
+        return None;
+    }
+    let mut out: Option<Box2> = None;
+    for l in body.face_loops(face) {
+        if body.loops[l].vertex.is_some() {
+            return None;
+        }
+        for fin in body.loop_fins(l) {
+            let pc = body.fins[fin].pcurve?;
+            let [s0, s1] = body.edges[body.fins[fin].edge]
+                .interval
+                .map(|t| pc.param(t));
+            let b = body.curves2[pc.curve].arc_bounds([s0.min(s1), s0.max(s1)]);
+            out = Some(out.map_or(b, |o| o.union(&b)));
+        }
+    }
+    let b = out?;
+    Some([[b.min().x, b.max().x], [b.min().y, b.max().y]])
+}
+
+/// Faces on planes one within the resolution are apart where their
+/// parameter rectangles are: the second's carried into the first's plane
+/// by its four corners (planes parallel within the resolution map a
+/// rectangle onto a parallelogram, so the corners' box holds it), and
+/// the two each grown by `slack`, the faces' widest tolerance, missing:
+/// so they must lie more than twice `slack` apart (PR #1674's review).
+/// Each face lies over its rectangle, so faces whose rectangles miss
+/// share no point of the plane (Voron's molex body: two slivers of one
+/// plane 7 mm apart, whose tolerant arcs' boxes overlap, #585).
+fn rects_apart(sa: &Surface, ra: Cell, sb: &Surface, rb: Cell, slack: f64) -> bool {
+    let gap = 2.0 * slack;
+    let (mut lo, mut hi) = ([f64::INFINITY; 2], [f64::NEG_INFINITY; 2]);
+    for (u, v) in [
+        (rb[0][0], rb[1][0]),
+        (rb[0][1], rb[1][0]),
+        (rb[0][0], rb[1][1]),
+        (rb[0][1], rb[1][1]),
+    ] {
+        let (x, y) = sa.project(sb.point(u, v)).param;
+        lo = [lo[0].min(x), lo[1].min(y)];
+        hi = [hi[0].max(x), hi[1].max(y)];
+    }
+    lo[0] - gap > ra[0][1]
+        || hi[0] + gap < ra[0][0]
+        || lo[1] - gap > ra[1][1]
+        || hi[1] + gap < ra[1][0]
+}
+
+/// A face's box in its surface's parameter plane: its pcurves', or the
+/// surface's domain for a face with no loops. Along a periodic direction
+/// it is the shortest stretch holding every pcurve's range moved by whole
+/// periods, so a face across the seam (a quarter of a torus's tube about
+/// `v = 0`) isn't taken round the whole period.
+pub(crate) fn parameter_box(body: &Body, f: FaceId) -> Cell {
+    let surface = &body.surfaces[body.faces[f].surface];
+    let mut ranges: [Vec<[f64; 2]>; 2] = [Vec::new(), Vec::new()];
+    for l in body.face_loops(f) {
+        if let Some(x) = body.loops[l].vertex {
+            let (pu, pv) = surface.project(body.vertices[x].point).param;
+            ranges[0].push([pu, pu]);
+            ranges[1].push([pv, pv]);
+        }
+        for fin in body.loop_fins(l) {
+            if let Some(pc) = body.fins[fin].pcurve {
+                let [s0, s1] = body.edges[body.fins[fin].edge]
+                    .interval
+                    .map(|t| pc.param(t));
+                let b = body.curves2[pc.curve].bounds([s0.min(s1), s0.max(s1)]);
+                ranges[0].push([b.min().x, b.max().x]);
+                ranges[1].push([b.min().y, b.max().y]);
+            }
+        }
+    }
+    if ranges[0].is_empty() {
+        return surface.domain();
+    }
+    let (pu, pv) = surface.periods();
+    [circular_hull(&ranges[0], pu), circular_hull(&ranges[1], pv)]
+}
+
+/// The shortest stretch holding every range, each moved by whole periods
+/// where there is a period.
+fn circular_hull(ranges: &[[f64; 2]], period: Option<f64>) -> [f64; 2] {
+    let plain = ranges
+        .iter()
+        .fold([f64::INFINITY, f64::NEG_INFINITY], |[a, b], r| {
+            [a.min(r[0]), b.max(r[1])]
+        });
+    let Some(p) = period else {
+        return plain;
+    };
+    if ranges.iter().any(|r| r[1] - r[0] >= p) {
+        return plain;
+    }
+    // Each range by its start in [0, p), merged where they overlap; the
+    // hull runs round from the end of the widest gap.
+    let mut arcs: Vec<[f64; 2]> = ranges
+        .iter()
+        .map(|r| {
+            let a = r[0].rem_euclid(p);
+            [a, a + (r[1] - r[0])]
+        })
+        .collect();
+    arcs.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut merged: Vec<[f64; 2]> = Vec::new();
+    for a in arcs {
+        match merged.last_mut() {
+            Some(m) if a[0] <= m[1] => m[1] = m[1].max(a[1]),
+            _ => merged.push(a),
+        }
+    }
+    let n = merged.len();
+    let (mut best, mut start) = (f64::NEG_INFINITY, merged[0][0]);
+    for i in 0..n {
+        let next = if i + 1 < n {
+            merged[i + 1][0]
+        } else {
+            merged[0][0] + p
+        };
+        let gap = next - merged[i][1];
+        if gap > best {
+            best = gap;
+            start = next;
+        }
+    }
+    if best <= 0.0 {
+        return plain;
+    }
+    let lo = start;
+    let hi = start + p - best;
+    // In the period the first range lies in, so the box meets the face's
+    // own pcurves.
+    let shift = ((plain[0] - lo) / p).round() * p;
+    [lo + shift, hi + shift]
+}
+
+/// The box of a plane curve's exact Bézier pieces' control hulls over a
+/// range (not the whole curve's, as [`Curve2::bounds`] gives a circle),
+/// grown by `1e-12` of its size so that the boxes of neighbouring ranges,
+/// whose hulls are rounded apart, meet.
+fn piece_box(c: &Curve2, [a, b]: [f64; 2]) -> Box2 {
+    let (lo, hi) = if a == b {
+        let p = c.point(a).to_vector();
+        (p, p)
+    } else {
+        let chain = Chain2::new(c, a, b);
+        (chain.lo, chain.hi)
+    };
+    let k = 1e-12 * (1.0 + lo.x.abs().max(lo.y.abs()).max(hi.x.abs()).max(hi.y.abs()));
+    let g = Vector2::new(k, k);
+    Box2::new(Point2::ORIGIN + (lo - g), Point2::ORIGIN + (hi + g))
+}
+
+/// How many times a piece of a face's boundary is halved, at most, to
+/// find whether it meets a part of the box.
+const BOUNDARY_DEPTH: u32 = 16;
+
+/// Whether `curve` over `range` may meet `cell`, moved by any whole
+/// number of periods: its box over the range does, and so does the box
+/// of a half of it, down to `depth` halvings.
+fn meets(
+    curve: &Curve2,
+    [r0, r1]: [f64; 2],
+    cell: Cell,
+    (pu, pv): (Option<f64>, Option<f64>),
+    depth: u32,
+) -> bool {
+    let b = piece_box(curve, [r0, r1]);
+    let hit = |p: Option<f64>, [lo, hi]: [f64; 2], [c0, c1]: [f64; 2]| match p {
+        None => hi >= c0 && lo <= c1,
+        // Some whole number of periods brings [lo, hi] onto [c0, c1].
+        Some(p) => ((c0 - hi) / p).ceil() <= ((c1 - lo) / p).floor(),
+    };
+    let met = hit(pu, [b.min().x, b.max().x], cell[0]) && hit(pv, [b.min().y, b.max().y], cell[1]);
+    if !met || depth == 0 {
+        return met;
+    }
+    let m = (r0 + r1) / 2.0;
+    meets(curve, [r0, m], cell, (pu, pv), depth - 1)
+        || meets(curve, [m, r1], cell, (pu, pv), depth - 1)
+}
+
+/// The boxes of `n` pieces of each curve over its range, each halved
+/// while it is wider than half of `w` across both parameters, moved by whole
+/// periods along each periodic direction to every place they meet
+/// `cell` (pcurves unwrap across seams, so a curve may lie any number of
+/// periods from the face's box).
+fn pieces_of(
+    curves: &[(&Curve2, [f64; 2])],
+    n: u32,
+    (pu, pv): (Option<f64>, Option<f64>),
+    cell: Cell,
+    w: [f64; 2],
+) -> Vec<Cell> {
+    let shifts = |p: Option<f64>, [lo, hi]: [f64; 2], [c0, c1]: [f64; 2]| -> Vec<f64> {
+        match p {
+            None => vec![0.0],
+            Some(p) => {
+                let first = ((c0 - hi) / p).floor() as i64;
+                let last = ((c1 - lo) / p).ceil() as i64;
+                (first..=last).map(|k| k as f64 * p).collect()
+            }
+        }
+    };
+    let mut out = Vec::new();
+    for &(c, [r0, r1]) in curves {
+        let mut stack: Vec<([f64; 2], u32)> = (0..n)
+            .rev()
+            .map(|i| {
+                let at = |k: u32| r0 + (r1 - r0) * f64::from(k) / f64::from(n);
+                ([at(i), at(i + 1)], 0)
+            })
+            .collect();
+        while let Some(([a, b], depth)) = stack.pop() {
+            let bx = piece_box(c, [a, b]);
+            let (x, y) = ([bx.min().x, bx.max().x], [bx.min().y, bx.max().y]);
+            // A piece wider across both directions than half the strip
+            // can't cover a part beside it either way: it is halved, up
+            // to [`PIECE_DEPTH`] times.
+            let wide = w[0] > 0.0
+                && w[1] > 0.0
+                && (x[1] - x[0]) > w[0] / 2.0
+                && (y[1] - y[0]) > w[1] / 2.0;
+            let m = (a + b) / 2.0;
+            if wide && depth < PIECE_DEPTH && a < m && m < b {
+                stack.push(([m, b], depth + 1));
+                stack.push(([a, m], depth + 1));
+                continue;
+            }
+            for du in shifts(pu, x, cell[0]) {
+                for dv in shifts(pv, y, cell[1]) {
+                    out.push([[x[0] + du, x[1] + du], [y[0] + dv, y[1] + dv]]);
+                }
+            }
+        }
+    }
+    out
+}
+
+/// The signs `F` takes (`[negative, positive]`) over the parts of `cell`
+/// outside the strip round `rails` and `points` that `keep` doesn't rule
+/// out, every one signed; `stop` returns as soon as both are seen.
+/// `weight` multiplies each part's charge: 1, or [`RAIL_COST`] for a rails
+/// search (plan 26.B).
+#[allow(clippy::too_many_arguments)]
+fn run(
+    surface: &Surface,
+    other: &Surface,
+    cell: Cell,
+    (rails, points): (&[(&Curve2, [f64; 2])], &[Point3]),
+    strip: f64,
+    keep: &dyn Fn(Cell) -> bool,
+    stop: bool,
+    cells: usize,
+    weight: u64,
+    m: &Meter,
+) -> Result<[bool; 2], Failure> {
+    m.capped(Scope::Beside, || {
+        signs(
+            surface,
+            other,
+            cell,
+            (rails, points),
+            strip,
+            keep,
+            stop,
+            cells,
+            weight,
+            m,
+        )
+    })
+}
+
+/// What a part of a rails search costs, in units of its sheet's cost
+/// (design 1213, plan 26.B): the five tests it makes, where a part was
+/// charged for one: its nearness to the rails' ends, its coverage along
+/// each parameter, its place in the face, and the other surface's field
+/// over it. Census XVII found a re-trim's held pairs spending 7.7 µs a
+/// unit here (NIST FTC 07 rd: 681,928 units in 5.23 s on cox-worker-2),
+/// against 0.2 to 5 for every other met pair. Only rails searches take
+/// it ([`face_beside_rails`], [`face_beside_rails_near`], which only
+/// `intersect::known` calls): `face_beside`, `beside` and the offsets'
+/// searches were calibrated on one unit a part and keep it.
+const RAIL_COST: u64 = 5;
+
+/// The most parts [`strip_bound`] halves a parameter box into.
+const STRIP_PARTS: usize = 256;
+
+/// Bounds on `|S_u|` and `|S_v|` over `cell` ([`first_bound`]), for
+/// turning the strip's width into parameters. Where the surface's
+/// enclosure fails over the whole box (a sweep along three turns of a
+/// helix, whose frame can't be enclosed over more than a part of a turn,
+/// #698), the greatest bound over parts of it, each halved along its
+/// longer side, up to [`STRIP_PARTS`] parts: infinite (a strip of no
+/// width) only past that.
+fn strip_bound(surface: &Surface, cell: Cell) -> (f64, f64) {
+    let whole = first_bound(surface, cell);
+    if whole.0.is_finite() && whole.1.is_finite() {
+        return whole;
+    }
+    let (mut lu, mut lv) = (0.0f64, 0.0f64);
+    let mut queue = VecDeque::from([cell]);
+    let mut parts = 1;
+    while let Some(c) = queue.pop_front() {
+        let (bu, bv) = first_bound(surface, c);
+        if bu.is_finite() && bv.is_finite() {
+            lu = lu.max(bu);
+            lv = lv.max(bv);
+            continue;
+        }
+        parts += 1;
+        if parts > STRIP_PARTS {
+            return whole;
+        }
+        let [[u0, u1], [v0, v1]] = c;
+        if u1 - u0 >= v1 - v0 {
+            let m = (u0 + u1) / 2.0;
+            queue.push_back([[u0, m], [v0, v1]]);
+            queue.push_back([[m, u1], [v0, v1]]);
+        } else {
+            let m = (v0 + v1) / 2.0;
+            queue.push_back([[u0, u1], [v0, m]]);
+            queue.push_back([[u0, u1], [m, v1]]);
+        }
+    }
+    (lu, lv)
+}
+
+#[allow(clippy::too_many_arguments)]
+fn signs(
+    surface: &Surface,
+    other: &Surface,
+    cell: Cell,
+    (rails, points): (&[(&Curve2, [f64; 2])], &[Point3]),
+    strip: f64,
+    keep: &dyn Fn(Cell) -> bool,
+    stop: bool,
+    cells: usize,
+    weight: u64,
+    m: &Meter,
+) -> Result<[bool; 2], Failure> {
+    let imp = Implicit::of(other);
+    let sheet = Sheet::of(surface);
+    let field = imp.as_ref().map(|imp| Field {
+        sheet,
+        form: Form::Implicit(imp),
+        table: m.enclosures(),
+    });
+    let (lu, lv) = strip_bound(surface, cell);
+    let w = [strip / lu, strip / lv];
+    let pieces = pieces_of(rails, PIECES, surface.periods(), cell, w);
+    // A part near a rail's end, which coverage along it can't reach.
+    let ends: Vec<Point3> = rails
+        .iter()
+        .flat_map(|&(c, [r0, r1])| [r0, r1].map(|t| surface.point_at(c, t)))
+        .chain(points.iter().copied())
+        .collect();
+    let near_end = |c: Cell| {
+        let Some(p) = sheet.jet_box_in(c, m.enclosures()) else {
+            return false;
+        };
+        ends.iter().any(|q| {
+            let far = |k: usize, x: f64| (p[k].v.lo() - x).abs().max((p[k].v.hi() - x).abs());
+            let q = q.to_array();
+            let d2: f64 = (0..3).map(|k| far(k, q[k]) * far(k, q[k])).sum();
+            d2 <= strip * strip
+        })
+    };
+    let within =
+        |c: Cell| covered(&pieces, c, 0, w[1]) || covered(&pieces, c, 1, w[0]) || near_end(c);
+    // A surface with no implicit form has no side to be on: every part is
+    // certified apart from it instead, under the same share of its own
+    // budget as `cells` is of [`CELLS`] (a search ending within a smaller
+    // budget gives what it gives under a larger one).
+    if field.is_none() {
+        let skip = |c: Cell| within(c) || !keep(c);
+        let budget = APART_CELLS / (CELLS / cells.clamp(1, CELLS));
+        return match super::general::apart(surface, cell, other, &skip, budget, m) {
+            Some(true) => Ok([false, false]),
+            _ => Err(Failure::Uncertain),
+        };
+    }
+    // Breadth first, so that where the face crosses `other`, both signs
+    // turn up at coarse parts, before the parts along the crossing (which
+    // never sign) use up the budget.
+    let mut signs = [false; 2];
+    let mut budget = cells;
+    let mut queue = VecDeque::from([(cell, 0u32)]);
+    while let Some((c, depth)) = queue.pop_front() {
+        budget = budget.checked_sub(1).ok_or(Failure::Uncertain)?;
+        // A part examined (and, where it is outside the face, its
+        // `point_in_face`), weighted by its enclosure's cost, and by what
+        // a rails search's part does besides (`weight`, plan 26.B).
+        m.charge(weight * sheet.cost())?;
+        if within(c) || !keep(c) {
+            continue;
+        }
+        let e = field.as_ref().and_then(|f| f.enclose(c));
+        if let Some(e) = e
+            && signed(e.v)
+        {
+            signs[usize::from(e.v.lo() > 0.0)] = true;
+            if stop && signs == [true, true] {
+                return Ok(signs);
+            }
+            continue;
+        }
+        if depth == DEPTH {
+            return Err(Failure::Uncertain);
+        }
+        let [[u0, u1], [v0, v1]] = c;
+        // A part already narrower than the strip across one direction is
+        // halved along whichever is wider next to the strip, towards the
+        // rails' ends; otherwise along whichever adds more to the
+        // enclosure.
+        let (ru, rv) = ((u1 - u0) / w[0], (v1 - v0) / w[1]);
+        let along_u = if ru <= 1.0 || rv <= 1.0 {
+            ru >= rv
+        } else {
+            match e {
+                Some(e) => e.d[0].mag() * (u1 - u0) >= e.d[1].mag() * (v1 - v0),
+                None => u1 - u0 >= v1 - v0,
+            }
+        };
+        if along_u {
+            let m = (u0 + u1) / 2.0;
+            queue.push_back(([[u0, m], [v0, v1]], depth + 1));
+            queue.push_back(([[m, u1], [v0, v1]], depth + 1));
+        } else {
+            let m = (v0 + v1) / 2.0;
+            queue.push_back(([[u0, u1], [v0, m]], depth + 1));
+            queue.push_back(([[u0, u1], [m, v1]], depth + 1));
+        }
+    }
+    Ok(signs)
+}
+
+/// Whether the pieces lying within `w` across direction `along` of every
+/// point of `cell` (along `v` when `along` is 0) cover its range along
+/// `along` between them.
+fn covered(pieces: &[Cell], cell: Cell, along: usize, w: f64) -> bool {
+    let across = 1 - along;
+    let [a0, a1] = cell[along];
+    let [c0, c1] = cell[across];
+    let mut runs: Vec<[f64; 2]> = pieces
+        .iter()
+        .filter(|p| {
+            p[along][1] >= a0
+                && p[along][0] <= a1
+                && p[across][1] - w <= c0
+                && c1 <= p[across][0] + w
+        })
+        .map(|p| p[along])
+        .collect();
+    runs.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    let mut reach = a0;
+    for [a, b] in runs {
+        if a > reach {
+            break;
+        }
+        reach = reach.max(b);
+    }
+    reach >= a1
+}
+
+/// How many times [`in_tube`] halves an edge's range, at most.
+const TUBE_DEPTH: u32 = 40;
+
+/// Whether the ball of radius `r` about `c` lies within `tol` of some
+/// point of `curve` over `range`, by the boxes of halves of the range
+/// ([`crate::geom::Curve::piece_bounds`]): a piece whose box's farthest
+/// corner is within `tol - r` of `c` holds a point of the curve that
+/// close, so every point of the ball is within `tol` of it. Pieces whose
+/// box is nowhere within `tol - r` of `c` are dropped; the rest are
+/// halved, [`TUBE_DEPTH`] times at most.
+fn in_tube(curve: &crate::geom::Curve, range: [f64; 2], c: Point3, r: f64, tol: f64) -> bool {
+    let room = tol - r;
+    if room <= 0.0 {
+        return false;
+    }
+    let mut stack = vec![(range, 0u32)];
+    while let Some((iv, depth)) = stack.pop() {
+        let bx = curve.piece_bounds(iv);
+        let (q, l, h) = (c.to_array(), bx.min().to_array(), bx.max().to_array());
+        let (mut near, mut far) = (0.0f64, 0.0f64);
+        for k in 0..3 {
+            let below = (l[k] - q[k]).max(0.0) + (q[k] - h[k]).max(0.0);
+            let most = (q[k] - l[k]).abs().max((h[k] - q[k]).abs());
+            near += below * below;
+            far += most * most;
+        }
+        if far <= room * room {
+            return true;
+        }
+        if near > room * room || depth >= TUBE_DEPTH {
+            continue;
+        }
+        let mid = (iv[0] + iv[1]) / 2.0;
+        if !(iv[0] < mid && mid < iv[1]) {
+            continue;
+        }
+        stack.push(([iv[0], mid], depth + 1));
+        stack.push(([mid, iv[1]], depth + 1));
+    }
+    false
+}
+
+/// The most parts [`face_cover`] examines, in all.
+pub(crate) const COVER_CELLS: usize = 1 << 12;
+
+/// The deepest [`face_cover`] halves a part, one parameter at a time.
+const COVER_DEPTH: u32 = 48;
+
+/// What settled the parts of a [`face_cover`], by rule.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(crate) struct Cover {
+    /// Parts examined.
+    pub(crate) parts: usize,
+    /// Parts whose patch misses every box of the region.
+    pub(crate) away: usize,
+    /// Parts whose ball lies within the reach of a shared vertex.
+    pub(crate) reach: usize,
+    /// Rule 1: the other surface's implicit form signed over the part.
+    pub(crate) apart: usize,
+    /// Rule 2: the part certified outside its own face.
+    pub(crate) outside_a: usize,
+    /// Rule 3: the other face certified off the part's ball.
+    pub(crate) outside_b: usize,
+    /// Rule 4: the part's ball within an edge's tolerance tube.
+    pub(crate) tube: usize,
+}
+
+/// The tangent-vertex cover (design 1454): that faces `a` and `b`,
+/// sharing `vertices`, have no common point in `region` (boxes in model
+/// space) but within `reach` of a shared vertex or within the tolerance
+/// tube of an edge of either face at one.
+///
+/// Face `a`'s parameter box is halved breadth first, along whichever
+/// parameter adds more to the enclosure. A part's patch is its certified
+/// box (`Sheet::jet_box_in`), its ball the box's middle and half
+/// diagonal. A part whose patch misses every box of `region`, or whose
+/// ball lies within `reach` of a shared vertex (a touch, by the rule
+/// `prune` applies), is left out; any other is settled by:
+/// 1. `b`'s implicit form signed over the part: `a` keeps off `b`'s
+///    surface there;
+/// 2. the part certified outside face `a` ([`outside`]);
+/// 3. the ball within the tolerance tube of an edge of `a` or `b` at a
+///    shared vertex ([`in_tube`]): a contact there is on that face's
+///    boundary, a touch;
+/// 4. face `b` certified off the ball ([`face_off_ball`]), tried last as
+///    it costs the most.
+///
+/// (The design numbers the tube 4 and `b`'s region 3; the order here is
+/// by cost.) A part none settles is halved, to [`COVER_DEPTH`]. Every
+/// rule is a certified exclusion or a tube the kernel counts as
+/// boundary, so a common point inside both faces, clear of every tube
+/// and reach, settles in no part. `Ok` with the counts where every part
+/// settled; `Err(Uncertain)` where `b`'s surface has no implicit form, a
+/// fin of either face has no pcurve, a patch can't be enclosed, a part
+/// is past [`COVER_DEPTH`] or past `cells` parts, or the meter halts.
+#[allow(clippy::too_many_arguments)]
+pub(crate) fn face_cover(
+    body: &Body,
+    a: FaceId,
+    b: FaceId,
+    region: &[Box3],
+    vertices: &[VertexId],
+    reach: f64,
+    cells: usize,
+    m: &Meter,
+) -> Result<Cover, Failure> {
+    let surface = &body.surfaces[body.faces[a].surface];
+    let other = &body.surfaces[body.faces[b].surface];
+    let imp = Implicit::of(other).ok_or(Failure::Uncertain)?;
+    let sheet = Sheet::of(surface);
+    let field = Field {
+        sheet,
+        form: Form::Implicit(&imp),
+        table: m.enclosures(),
+    };
+    let boundary = boundary_of(body, a).ok_or(Failure::Uncertain)?;
+    if boundary_of(body, b).is_none() {
+        return Err(Failure::Uncertain);
+    }
+    let periods = surface.periods();
+    let points: Vec<Point3> = vertices.iter().map(|&v| body.vertices[v].point).collect();
+    // The edges of either face at a shared vertex: their tubes.
+    let mut tubes: Vec<EdgeId> = [a, b]
+        .iter()
+        .flat_map(|&f| {
+            body.face_loops(f)
+                .flat_map(|l| {
+                    body.loop_fins(l)
+                        .map(|fin| body.fins[fin].edge)
+                        .collect::<Vec<_>>()
+                })
+                .collect::<Vec<_>>()
+        })
+        .filter(|&e| {
+            let x = &body.edges[e];
+            vertices.contains(&x.start) || vertices.contains(&x.end)
+        })
+        .collect();
+    tubes.sort();
+    tubes.dedup();
+    let mut cover = Cover::default();
+    let mut queue = VecDeque::from([(parameter_box(body, a), 0u32)]);
+    while let Some((c, depth)) = queue.pop_front() {
+        cover.parts += 1;
+        if cover.parts > cells {
+            return Err(Failure::Uncertain);
+        }
+        m.charge(sheet.cost())?;
+        let j = sheet
+            .jet_box_in(c, m.enclosures())
+            .ok_or(Failure::Uncertain)?;
+        let bx = image_box(&j);
+        if !region.iter().any(|r| r.intersects(&bx)) {
+            cover.away += 1;
+            continue;
+        }
+        let centre = bx.min() + (bx.max() - bx.min()) * 0.5;
+        let radius = (bx.max() - bx.min()).length() / 2.0;
+        if points.iter().any(|p| p.distance(centre) + radius <= reach) {
+            cover.reach += 1;
+            continue;
+        }
+        let e = field.enclose(c);
+        if e.is_some_and(|e| signed(e.v)) {
+            cover.apart += 1;
+            continue;
+        }
+        if outside(body, a, &boundary, periods, c) {
+            cover.outside_a += 1;
+            continue;
+        }
+        let tube = tubes.iter().any(|&t| {
+            let x = &body.edges[t];
+            in_tube(
+                &body.curves[x.curve],
+                x.interval,
+                centre,
+                radius,
+                x.tolerance.get(),
+            )
+        });
+        if tube {
+            cover.tube += 1;
+            continue;
+        }
+        match face_off_ball(body, b, centre, radius, m) {
+            Ok(true) => {
+                cover.outside_b += 1;
+                continue;
+            }
+            Err(_) if m.halted() => return Err(Failure::Uncertain),
+            _ => {}
+        }
+        if depth >= COVER_DEPTH {
+            return Err(Failure::Uncertain);
+        }
+        let [[u0, u1], [v0, v1]] = c;
+        let along_u = match e {
+            Some(e) => e.d[0].mag() * (u1 - u0) >= e.d[1].mag() * (v1 - v0),
+            None => u1 - u0 >= v1 - v0,
+        };
+        if along_u {
+            let mid = (u0 + u1) / 2.0;
+            queue.push_back(([[u0, mid], [v0, v1]], depth + 1));
+            queue.push_back(([[mid, u1], [v0, v1]], depth + 1));
+        } else {
+            let mid = (v0 + v1) / 2.0;
+            queue.push_back(([[u0, u1], [v0, mid]], depth + 1));
+            queue.push_back(([[u0, u1], [mid, v1]], depth + 1));
+        }
+    }
+    Ok(cover)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::geom::pipe::tests::on_plane;
+    use crate::geom::{Frame, Line2, Plane, Point2, Point3, Vector2, Vector3};
+    use core::f64::consts::PI;
+    use std::sync::Arc;
+
+    /// A ball lies in a line's tolerance tube only when its centre is
+    /// within the tolerance less its radius of some point of the range,
+    /// and never past the range's ends by more than that.
+    #[test]
+    fn a_ball_is_in_a_tube_only_within_the_tolerance() {
+        use crate::geom::{Curve, Line};
+        let line = Curve::Line(
+            Line::new(Point3::new(0.0, 0.0, 0.0), Vector3::new(1.0, 0.0, 0.0)).unwrap(),
+        );
+        let range = [0.0, 1.0];
+        let tol = 1e-5;
+        // Within: 4e-6 off the line, radius 4e-6.
+        assert!(in_tube(
+            &line,
+            range,
+            Point3::new(0.5, 4e-6, 0.0),
+            4e-6,
+            tol
+        ));
+        // Too far: 7e-6 off, radius 4e-6, so the ball reaches 1.1e-5.
+        assert!(!in_tube(
+            &line,
+            range,
+            Point3::new(0.5, 7e-6, 0.0),
+            4e-6,
+            tol
+        ));
+        // A ball as wide as the tube is never in it.
+        assert!(!in_tube(&line, range, Point3::new(0.5, 0.0, 0.0), tol, tol));
+        // Past the range's end by more than the tolerance less the radius.
+        assert!(!in_tube(
+            &line,
+            range,
+            Point3::new(1.0 + 8e-6, 0.0, 0.0),
+            4e-6,
+            tol
+        ));
+        // At the end, inside.
+        assert!(in_tube(
+            &line,
+            range,
+            Point3::new(1.0 + 2e-6, 0.0, 0.0),
+            4e-6,
+            tol
+        ));
+    }
+
+    /// #585: blocks stacked face to face, the upper one's bottom a few
+    /// ulps above the lower one's top (Voron's molex body: 4e-17 m), are
+    /// one plane within the resolution, so their faces are certified apart
+    /// only where their regions are; lifted a micrometre, a hundred
+    /// resolutions, they are apart as surfaces.
+    #[test]
+    fn faces_on_one_plane_are_apart_only_where_their_regions_are() {
+        use crate::geom::Rigid;
+        use crate::name::OpKey;
+        use crate::primitive::block;
+        let lower = block(OpKey(1), 2e-3, 2e-3, 2.55e-3, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let named = |b: &Body, z: f64| {
+            b.faces()
+                .find(|&f| {
+                    let p = b.surfaces[b.faces[f].surface].frame().unwrap().origin();
+                    let n = b.surfaces[b.faces[f].surface].frame().unwrap().z();
+                    n.get().z.abs() == 1.0 && (p.z - z).abs() < 1e-9
+                })
+                .unwrap()
+        };
+        let top = named(&lower, 2.55e-3);
+        // unmetered: a test, its blocks small and bounded
+        let m = Meter::free();
+        // Overlapping, then lifted, then on the plane but 5 mm along it,
+        // then side by side within two tolerances.
+        for (lift, along, apart) in [
+            (4e-17, 1e-3, false),
+            (0.0, 1e-3, false),
+            (1e-6, 1e-3, true),
+            (4e-17, 5e-3, true),
+            // Side by side 1.5e-8 apart, between one and two of the
+            // blocks' 1e-8 tolerances: both rectangles grow by it, so
+            // they meet, and the faces are left to the trace.
+            (4e-17, 2e-3 + 1.5e-8, false),
+        ] {
+            let shift = Rigid::translation(Vector3::new(along, 1e-3, 2.55e-3 + lift));
+            let upper = block(OpKey(2), 2e-3, 2e-3, 1e-3, &shift).unwrap().0;
+            let bottom = named(&upper, 2.55e-3 + lift);
+            assert_eq!(
+                faces_apart((&lower, top), (&upper, bottom), 1 << 12, &m),
+                apart,
+                "lifted {lift:e}, {along:e} along"
+            );
+        }
+    }
+
+    #[test]
+    fn a_pipe_beside_its_rail() {
+        // The tube on the plane z = 0 touches it along the spine's shadow,
+        // the line θ = 0: the rest of the tube is above it.
+        let rail =
+            Curve2::Line2(Line2::new(Point2::new(0.0, 0.0), Vector2::new(1.0, 0.0)).unwrap());
+        let ps = Surface::Pipe(Arc::new(on_plane()));
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let whole = [[0.0, 2.0], [-PI, PI]];
+        let rails = [(&rail, [-0.1, 2.1])];
+        assert_eq!(
+            beside(&ps, &plane, whole, &rails, 1e-3),
+            Ok(Some(Sign::Positive))
+        );
+        // A plane a little above cuts the tube outside the strip.
+        let higher = Surface::Plane(Plane::new(
+            Frame::new(
+                Point3::new(0.0, 0.0, 0.01),
+                Vector3::new(0.0, 0.0, 1.0),
+                Vector3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+        ));
+        assert_eq!(beside(&ps, &higher, whole, &rails, 1e-3), Ok(None));
+        // With no strip to leave out, the touch can't be signed.
+        assert_eq!(
+            beside(&ps, &plane, whole, &rails, 0.0),
+            Err(Failure::Uncertain)
+        );
+    }
+
+    /// A plane beside a tube, which has no implicit form: certified apart
+    /// part by part (slow in a debug build).
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "slow in a debug build: run it in release")]
+    fn a_plane_beside_a_tube() {
+        let rail =
+            Curve2::Line2(Line2::new(Point2::new(0.0, 0.0), Vector2::new(1.0, 0.0)).unwrap());
+        let ps = Surface::Pipe(Arc::new(on_plane()));
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let whole = [[0.0, 2.0], [-PI, PI]];
+        let rails = [(&rail, [-0.1, 2.1])];
+        // A tube along a straight spine keeps the plane off it outside a
+        // strip round its contact line, the plane's line y = 0: the tube
+        // has no side, but every part of the plane away from the strip is
+        // certified apart from it.
+        let straight = crate::geom::NurbsCurve::new(
+            crate::geom::KnotVector::clamped(3, &[0.0, 1.0, 2.0], &[4, 1, 4]).unwrap(),
+            (0..5)
+                .map(|i| Point3::new(f64::from(i), 0.0, crate::geom::pipe::tests::R))
+                .collect(),
+            None,
+        )
+        .unwrap();
+        let tube = Surface::Pipe(Arc::new(
+            crate::geom::Pipe::new(
+                crate::geom::Curve::Nurbs(Arc::new(straight)),
+                crate::geom::pipe::tests::R,
+                plane.clone(),
+            )
+            .unwrap(),
+        ));
+        let line = Curve2::Line2(Line2::new(Point2::ORIGIN, Vector2::new(1.0, 0.0)).unwrap());
+        let face = [[0.2, 3.8], [-1.0, 1.5]];
+        assert_eq!(
+            beside(&plane, &tube, face, &[(&line, [0.0, 4.0])], 1e-2),
+            Ok(Some(Sign::Zero))
+        );
+        // Round the line y = 0, the curved tube's touch outside the strip
+        // can't be.
+        assert_eq!(
+            beside(&plane, &ps, whole, &rails, 1e-3),
+            Err(Failure::Uncertain)
+        );
+    }
+
+    #[test]
+    fn a_cylinder_beside_a_tangent_plane() {
+        use crate::geom::Cylinder;
+        // The cylinder of radius 1 about z touches the plane x = 1 along
+        // the line u = 0; the face of it over u in [-1, 1] lies on the
+        // plane's negative side, and so does the whole cylinder.
+        let cyl = Surface::Cylinder(Cylinder::new(Frame::WORLD, 1.0).unwrap());
+        let plane = Surface::Plane(Plane::new(
+            Frame::new(
+                Point3::new(1.0, 0.0, 0.0),
+                Vector3::new(1.0, 0.0, 0.0),
+                Vector3::new(0.0, 1.0, 0.0),
+            )
+            .unwrap(),
+        ));
+        let rail =
+            Curve2::Line2(Line2::new(Point2::new(0.0, 0.0), Vector2::new(0.0, 1.0)).unwrap());
+        let rails = [(&rail, [0.0, 2.0])];
+        for cell in [[[-1.0, 1.0], [0.0, 2.0]], [[-PI, PI], [0.0, 2.0]]] {
+            assert_eq!(
+                beside(&cyl, &plane, cell, &rails, 1e-4),
+                Ok(Some(Sign::Negative)),
+                "{cell:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn beside_halts_at_its_budget() {
+        use crate::work::Work;
+        let rail =
+            Curve2::Line2(Line2::new(Point2::new(0.0, 0.0), Vector2::new(1.0, 0.0)).unwrap());
+        let ps = Surface::Pipe(Arc::new(on_plane()));
+        let plane = Surface::Plane(Plane::new(Frame::WORLD));
+        let whole = [[0.0, 2.0], [-PI, PI]];
+        let rails = [(&rail, [-0.1, 2.1])];
+        let w = Work::unlimited();
+        let m = Meter::new(&w);
+        assert!(beside_in(&ps, &plane, whole, &rails, 1e-3, &m).is_ok());
+        let spent = m.spent();
+        assert!(spent > 0);
+        let w = Work::unlimited().with_budget(spent / 2);
+        let m = Meter::new(&w);
+        assert_eq!(
+            beside_in(&ps, &plane, whole, &rails, 1e-3, &m).err(),
+            Some(Failure::Uncertain)
+        );
+        assert!(m.halted());
+    }
+
+    /// A box's top keeps off a ball above it, not off a larger one; a
+    /// ball reaching the top's plane only beside the face keeps off it.
+    #[test]
+    fn a_face_keeps_off_a_ball() {
+        use crate::geom::{Point3, Rigid};
+        use crate::name::OpKey;
+        let (b, _) = crate::primitive::block(OpKey(1), 1.0, 1.0, 1.0, &Rigid::IDENTITY).unwrap();
+        let top = b
+            .faces()
+            .find(|&f| crate::intersect::face_box(&b, f).min().z > 0.5)
+            .unwrap();
+        let m = Meter::free(); // unmetered: a test
+        let above = Point3::new(0.5, 0.5, 2.0);
+        assert_eq!(face_off_ball(&b, top, above, 0.9, &m), Ok(true));
+        assert_eq!(face_off_ball(&b, top, above, 1.1, &m), Ok(false));
+        let beside = Point3::new(3.0, 0.5, 1.0);
+        assert_eq!(face_off_ball(&b, top, beside, 1.5, &m), Ok(true));
+    }
+
+    /// Plan 26.B: only a rails search's part is charged `RAIL_COST`. The
+    /// plain searches keep one unit a part: a face all on one side of a
+    /// plane or all outside a ball is signed in one part, for one unit,
+    /// and `beside` spends what it did.
+    #[test]
+    fn plain_searches_charge_one_unit_a_part() {
+        use crate::geom::{Point3, Rigid};
+        use crate::name::OpKey;
+        use crate::work::Work;
+        let (b, _) = crate::primitive::block(OpKey(1), 1.0, 1.0, 1.0, &Rigid::IDENTITY).unwrap();
+        let top = b
+            .faces()
+            .find(|&f| crate::intersect::face_box(&b, f).min().z > 0.5)
+            .unwrap();
+        let spent = |f: &dyn Fn(&Meter)| {
+            let w = Work::unlimited();
+            let m = Meter::new(&w);
+            f(&m);
+            m.spent()
+        };
+        // The top, at z = 1, keeps off the plane z = 0.
+        let ground = Surface::Plane(Plane::new(Frame::WORLD));
+        let off = spent(&|m| {
+            assert!(face_keeps_off(&b, top, &ground, CELLS, m).is_ok());
+        });
+        assert_eq!(off, 1);
+        // And off a ball above it.
+        let ball = spent(&|m| {
+            let above = Point3::new(0.5, 0.5, 2.0);
+            assert_eq!(face_off_ball(&b, top, above, 0.9, m), Ok(true));
+        });
+        assert_eq!(ball, 1);
+        // `beside`, over the pipe of `beside_halts_at_its_budget`.
+        let rail =
+            Curve2::Line2(Line2::new(Point2::new(0.0, 0.0), Vector2::new(1.0, 0.0)).unwrap());
+        let ps = Surface::Pipe(Arc::new(on_plane()));
+        let whole = [[0.0, 2.0], [-PI, PI]];
+        let rails = [(&rail, [-0.1, 2.1])];
+        let pipe = spent(&|m| {
+            assert!(beside_in(&ps, &ground, whole, &rails, 1e-3, m).is_ok());
+        });
+        // Its parts, one unit each (the pipe's sheet costs one).
+        assert_eq!(pipe, 9_459);
+    }
+}
+
+/// How one surface meets another at a point where they are tangent
+/// ([`tangency`]). A diagnostic only, in tests: ryukei 18.A found NIST
+/// CTC 02's tangent cylinder and cone a saddle (#264), so no certificate
+/// of a definite contact is built on it.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) enum Tangency {
+    /// `h = f ∘ S` has a certified definite Hessian over the parameter
+    /// box round the point, and is certified non-zero there outside
+    /// `inner` (in `S`'s parameters scaled by `|S_u|` and `|S_v|` at the
+    /// point: about a length in model space).
+    Definite { inner: f64 },
+    /// The Hessian is certified indefinite: a saddle, which
+    /// `outside_vertices` handles.
+    Saddle,
+    /// Neither: semidefinite (a contact along a ruling) or too wide an
+    /// enclosure to tell.
+    Flat,
+    /// The first surface has no implicit form, or an enclosure failed.
+    Unsure,
+}
+
+/// How `implicit_of`'s surface and `sheet_of`'s meet at `at`, where they
+/// are tangent (#264): `h = f ∘ S`, with `f` the first's implicit form and
+/// `S` the second's parameterization, over the box of `S`'s parameters
+/// `radius / |S_u|` and `radius / |S_v|` round `at`'s foot ([`Field`]).
+/// With the parameters scaled to lengths at the foot, the Hessian's
+/// eigenvalues are `(h_uu + h_vv)/2 ± sqrt(((h_uu - h_vv)/2)² + h_uv²)`
+/// over the box, in intervals. Both of one sign is definite with
+/// `λ₀ = min |λ|`, and then by Taylor's theorem `|h(q)| ≥ λ₀ r²/2 - g r -
+/// |h₀|` at scaled distance `r` with `g = |∇h|` and `h₀ = h` at the foot.
+/// That is positive past `inner = (g + sqrt(g² + 2 λ₀ |h₀|)) / λ₀`.
+/// Certified opposite signs are a saddle; anything else is flat.
+#[cfg(test)]
+pub(crate) fn tangency(
+    implicit_of: &Surface,
+    sheet_of: &Surface,
+    at: Point3,
+    radius: f64,
+    m: &Meter,
+) -> Tangency {
+    let Some(imp) = Implicit::of(implicit_of) else {
+        return Tangency::Unsure;
+    };
+    let sheet = Sheet::of(sheet_of);
+    if m.charge(2 * sheet.cost()).is_err() {
+        return Tangency::Unsure;
+    }
+    let (u0, v0) = sheet_of.project(at).param;
+    let j = sheet.jets_at(u0, v0);
+    let len = |k: usize| crate::math::sqrt(j.iter().map(|c| c.d[k] * c.d[k]).sum::<f64>());
+    let (cu, cv) = (len(0), len(1));
+    if !(cu > 0.0 && cv > 0.0 && radius > 0.0) {
+        return Tangency::Unsure;
+    }
+    let field = Field {
+        sheet,
+        form: Form::Implicit(&imp),
+        table: m.enclosures(),
+    };
+    let cell = [
+        [u0 - radius / cu, u0 + radius / cu],
+        [v0 - radius / cv, v0 + radius / cv],
+    ];
+    let (Some(over), Some(here)) = (field.enclose(cell), field.enclose([[u0, u0], [v0, v0]]))
+    else {
+        return Tangency::Unsure;
+    };
+    classify(&over, &here, cu, cv).unwrap_or(Tangency::Unsure)
+}
+
+/// [`tangency`]'s verdict from `h`'s enclosures over the box and at the
+/// foot, its parameters scaled by `cu` and `cv`.
+#[cfg(test)]
+fn classify(
+    over: &super::pipe::Enclosure,
+    here: &super::pipe::Enclosure,
+    cu: f64,
+    cv: f64,
+) -> Option<Tangency> {
+    let (pu, pv) = (Interval::point(cu), Interval::point(cv));
+    let huu = over.h[0].checked_div(pu * pu)?;
+    let huv = over.h[1].checked_div(pu * pv)?;
+    let hvv = over.h[2].checked_div(pv * pv)?;
+    let half = Interval::point(0.5);
+    let mid = half * (huu + hvv);
+    let spread = ((half * (huu - hvv)).square() + huv.square()).sqrt()?;
+    let (least, most) = (mid - spread, mid + spread);
+    let lambda = if least.lo() > 0.0 {
+        least.lo()
+    } else if most.hi() < 0.0 {
+        -most.hi()
+    } else if least.hi() < 0.0 && most.lo() > 0.0 {
+        return Some(Tangency::Saddle);
+    } else {
+        return Some(Tangency::Flat);
+    };
+    let g = (here.d[0].checked_div(pu)?.square() + here.d[1].checked_div(pv)?.square()).sqrt()?;
+    let l = Interval::point(lambda);
+    let h0 = Interval::point(here.v.mag());
+    let inner = (g + (g.square() + Interval::point(2.0) * l * h0).sqrt()?).checked_div(l)?;
+    Some(Tangency::Definite { inner: inner.hi() })
+}
+
+#[cfg(test)]
+mod cone_tests {
+    use super::*;
+    use crate::geom::{Box3, Rigid};
+    use crate::intersect::face_box;
+    use crate::name::OpKey;
+    use crate::primitive;
+
+    fn cube(c: Point3, half: f64) -> Box3 {
+        Box3::new(
+            Point3::new(c.x - half, c.y - half, c.z - half),
+            Point3::new(c.x + half, c.y + half, c.z + half),
+        )
+    }
+
+    /// `sine_most` bounds the sine of the greatest angle between the
+    /// cones' directions from above, as `sine_apart` bounds the least from
+    /// below.
+    #[test]
+    fn the_sine_most_is_an_upper_bound() {
+        let at =
+            |x: f64, y: f64, z: f64| [Interval::point(x), Interval::point(y), Interval::point(z)];
+        let (x, y) = (at(1.0, 0.0, 0.0), at(0.0, 1.0, 0.0));
+        assert!(sine_most(&x, &x) <= 1e-15);
+        assert!((sine_most(&x, &y) - 1.0).abs() <= 1e-15);
+        let (s, c) = crate::math::sin_cos(0.3);
+        let tilted = at(c, s, 0.0);
+        let hi = sine_most(&x, &tilted);
+        assert!(hi >= s && hi <= s + 1e-12, "{hi}");
+        assert!(sine_apart(&x, &tilted) <= s);
+        // A wide cone reaches square.
+        let wide = [
+            Interval::new(-1.0, 1.0).unwrap(),
+            Interval::new(-1.0, 1.0).unwrap(),
+            Interval::point(0.0),
+        ];
+        assert_eq!(sine_most(&x, &wide), 1.0);
+    }
+
+    /// `face_beside_skipping` leaves out parts inside the skipped boxes
+    /// and signs the rest: skipping nothing it is `face_beside`, and
+    /// skipping the whole face leaves nothing to sign.
+    #[test]
+    fn face_beside_skips_the_boxes_it_is_given() {
+        // unmetered: a test, its fixtures small and bounded
+        let m = Meter::free();
+        let (body, _) = primitive::cylinder(OpKey(1), 1.0, 2.0, &Rigid::IDENTITY).unwrap();
+        let side = body
+            .faces()
+            .find(|&f| matches!(body.surfaces[body.faces[f].surface], Surface::Cylinder(_)))
+            .unwrap();
+        let cap = body.faces().find(|&f| f != side).unwrap();
+        let edges: Vec<EdgeId> = body
+            .face_loops(cap)
+            .flat_map(|l| {
+                body.loop_fins(l)
+                    .map(|fin| body.fins[fin].edge)
+                    .collect::<Vec<_>>()
+            })
+            .collect();
+        let surface = &body.surfaces[body.faces[side].surface];
+        let plain = face_beside(&body, cap, surface, &edges, &[], 0.01, CELLS, &m).unwrap();
+        let none =
+            face_beside_skipping(&body, cap, surface, &edges, &[], &[], 0.01, CELLS, &m).unwrap();
+        assert_eq!(plain, none);
+        let all = Box3::new(Point3::new(-2.0, -2.0, -1.0), Point3::new(2.0, 2.0, 3.0));
+        let skipped =
+            face_beside_skipping(&body, cap, surface, &edges, &[], &[all], 0.01, CELLS, &m)
+                .unwrap();
+        assert_eq!(skipped, [false, false]);
+    }
+
+    /// A sphere's parameter square collapses at its poles, where it has no
+    /// normal: a box round a pole gets no cone, while a box on the equator,
+    /// searched in the same call, still gets its own (#303: only the boxes
+    /// reaching an unbounded part go without).
+    #[test]
+    fn a_box_at_a_pole_gets_no_cone_and_spoils_no_other() {
+        // unmetered: a test, its fixtures small and bounded
+        let m = Meter::free();
+        let (ball, _) = primitive::sphere(OpKey(1), 1.0, &Rigid::IDENTITY).unwrap();
+        let f = ball.faces().next().unwrap();
+        let pole = cube(Point3::new(0.0, 0.0, 1.0), 0.05);
+        let equator = cube(Point3::new(1.0, 0.0, 0.0), 0.05);
+        let cones = normal_cones(&ball, f, &[pole, equator], CONE_PARTS, &m).unwrap();
+        assert!(cones[0].is_none());
+        assert!(cones[1].is_some());
+    }
+
+    /// A block's top: one normal, no bend; a box away from it holds none
+    /// of it. A cylinder's side: normals square to its axis, bent at
+    /// least `1 / r`.
+    #[test]
+    fn normal_cones_hold_normals_and_bound_the_bend() {
+        // unmetered: a test, its fixtures small and bounded
+        let m = Meter::free();
+        let (block, _) = primitive::block(OpKey(1), 1.0, 1.0, 1.0, &Rigid::IDENTITY).unwrap();
+        let top = block
+            .faces()
+            .find(|&f| {
+                matches!(&block.surfaces[block.faces[f].surface], Surface::Plane(_))
+                    && face_box(&block, f).min().z > 0.99
+            })
+            .unwrap();
+        let mid = face_box(&block, top).min()
+            + (face_box(&block, top).max() - face_box(&block, top).min()) * 0.5;
+        let cone = normal_cone(&block, top, &cube(mid, 0.1), CONE_PARTS, &m)
+            .unwrap()
+            .expect("the top meets the box");
+        // A certified bound of an exact zero is `√TINY` at most (#301).
+        assert!(cone.k <= 1e-60, "{}", cone.k);
+        let z = [
+            Interval::point(0.0),
+            Interval::point(0.0),
+            Interval::point(1.0),
+        ];
+        assert_eq!(sine_apart(&cone.n, &z), 0.0);
+        let far = cube(Point3::new(5.0, 5.0, 5.0), 0.1);
+        assert!(
+            normal_cone(&block, top, &far, CONE_PARTS, &m)
+                .unwrap()
+                .is_none()
+        );
+
+        let (rod, _) = primitive::cylinder(OpKey(2), 0.5, 1.0, &Rigid::IDENTITY).unwrap();
+        let side = rod
+            .faces()
+            .find(|&f| matches!(&rod.surfaces[rod.faces[f].surface], Surface::Cylinder(_)))
+            .unwrap();
+        let cone = normal_cone(
+            &rod,
+            side,
+            &cube(Point3::new(0.5, 0.0, 0.5), 0.05),
+            CONE_PARTS,
+            &m,
+        )
+        .unwrap()
+        .expect("the side meets the box");
+        assert!(cone.k >= 2.0 * (1.0 - 1e-9), "{}", cone.k);
+        assert!(cone.k <= 20.0, "{}", cone.k);
+        assert!(sine_apart(&cone.n, &z) > 0.9);
+    }
+
+    /// Parallel lines have no angle between them; square ones a sine of 1.
+    #[test]
+    fn the_sine_apart_is_a_lower_bound() {
+        let p =
+            |x: f64, y: f64, z: f64| [Interval::point(x), Interval::point(y), Interval::point(z)];
+        assert_eq!(sine_apart(&p(0.0, 0.0, 1.0), &p(0.0, 0.0, -1.0)), 0.0);
+        let s = sine_apart(&p(1.0, 0.0, 0.0), &p(0.0, 1.0, 0.0));
+        assert!(s <= 1.0 && s > 1.0 - 1e-12, "{s}");
+        // A cone wide enough to hold the other direction: no bound.
+        let wide = [
+            Interval::new(-0.1, 0.1).unwrap(),
+            Interval::point(0.0),
+            Interval::new(0.99, 1.0).unwrap(),
+        ];
+        assert_eq!(sine_apart(&wide, &p(0.0, 0.0, 1.0)), 0.0);
+    }
+}
+
+#[cfg(test)]
+mod tangency_tests {
+    use super::*;
+    use crate::geom::{Cylinder, Frame, Plane, Sphere, Torus, Vector3};
+
+    fn frame(o: Point3, z: Vector3, x: Vector3) -> Frame {
+        Frame::new(o, z, x).unwrap()
+    }
+
+    /// A sphere of radius 0.5 inside a cylinder of radius 1, touching it
+    /// at (1, 0, 0): curvatures (2, 2) against (1, 0), definite (the
+    /// design's cylinder and cone is ctc_02's cut, Task 13). A plane
+    /// tangent to a torus at the inner equator: a saddle. A plane along a
+    /// cylinder's ruling: flat. A spline's form isn't implicit: unsure.
+    #[test]
+    fn tangencies_are_told_apart() {
+        // unmetered: a test, its fixtures small and bounded
+        let m = Meter::free();
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        let x = Vector3::new(1.0, 0.0, 0.0);
+        let y = Vector3::new(0.0, 1.0, 0.0);
+        let cyl = Surface::Cylinder(Cylinder::new(frame(Point3::ORIGIN, up, x), 1.0).unwrap());
+        let ball =
+            Surface::Sphere(Sphere::new(frame(Point3::new(0.5, 0.0, 0.0), up, x), 0.5).unwrap());
+        let p = Point3::new(1.0, 0.0, 0.0);
+        match tangency(&cyl, &ball, p, 0.1, &m) {
+            Tangency::Definite { inner } => assert!(inner < 1e-6, "{inner}"),
+            t => panic!("{t:?}"),
+        }
+        let torus = Surface::Torus(Torus::new(frame(Point3::ORIGIN, up, x), 2.0, 0.5).unwrap());
+        let wall = Surface::Plane(Plane::new(frame(Point3::new(1.5, 0.0, 0.0), x, y)));
+        assert_eq!(
+            tangency(&wall, &torus, Point3::new(1.5, 0.0, 0.0), 0.05, &m),
+            Tangency::Saddle
+        );
+        let side = Surface::Plane(Plane::new(frame(p, x, y)));
+        assert_eq!(tangency(&cyl, &side, p, 0.1, &m), Tangency::Flat);
+        let (spline, _) = side.to_nurbs([[-1.0, 1.0], [-1.0, 1.0]]).unwrap();
+        let spline = Surface::Nurbs(std::sync::Arc::new(spline));
+        assert_eq!(tangency(&spline, &ball, p, 0.1, &m), Tangency::Unsure);
+    }
+}
+
+#[cfg(test)]
+mod rails_tests {
+    use super::*;
+    use crate::geom::{Cylinder, Frame, Line2, Plane, Vector3};
+    use crate::name::OpKey;
+
+    const MM: f64 = 1e-3;
+
+    /// A plane sheet 4 × 2 mm under a cylinder of radius 1 mm about the x
+    /// axis, the plane `tilt` about the line they share (y = 0, z = -r).
+    fn plane_under(tilt: f64) -> (Body, Surface) {
+        let (s, c) = crate::math::sin_cos(tilt);
+        let frame = Frame::new(
+            Point3::new(0.0, 0.0, -MM),
+            Vector3::new(0.0, -s, c),
+            Vector3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let plane = Surface::Plane(Plane::new(frame));
+        let (b, _) =
+            crate::sheet::from_surface(OpKey(0x18c3), &plane, [[-2.0 * MM, 2.0 * MM], [-MM, MM]])
+                .unwrap();
+        let axis = Frame::new(
+            Point3::ORIGIN,
+            Vector3::new(1.0, 0.0, 0.0),
+            Vector3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap();
+        (b, Surface::Cylinder(Cylinder::new(axis, MM).unwrap()))
+    }
+
+    fn rail() -> Curve2 {
+        Curve2::Line2(Line2::new(Point2::new(0.0, 0.0), Vector2::new(1.0, 0.0)).unwrap())
+    }
+
+    #[test]
+    fn a_plane_tangent_to_a_cylinder_keeps_off_it_beside_a_rail_across_it() {
+        let (b, cyl) = plane_under(0.0);
+        let f = b.faces().next().unwrap();
+        // The line they share, on the plane's parameters: v = 0, u = x.
+        let rail = rail();
+        let strip = 0.05 * MM;
+        let m = Meter::free(); // unmetered: a test
+        let r = face_beside_rails(
+            &b,
+            f,
+            &cyl,
+            &[(&rail, [-2.0 * MM, 2.0 * MM])],
+            strip,
+            CELLS,
+            &m,
+        );
+        // Outside the strip the plane lies outside the cylinder only.
+        assert_eq!(r, Ok([false, true]));
+        // No rail, no strip: refused.
+        assert!(face_beside_rails(&b, f, &cyl, &[], strip, CELLS, &m).is_err());
+    }
+
+    /// Plan 26.B: a part of a rails search is charged for the five things
+    /// it does (`RAIL_COST`), at its sheet's cost. Given one part, the
+    /// search examines the whole face, which the rail crosses, and stops.
+    #[test]
+    fn a_rails_searchs_part_is_charged_its_five_tests() {
+        let (b, cyl) = plane_under(0.0);
+        let f = b.faces().next().unwrap();
+        let rail = rail();
+        let w = crate::work::Work::unlimited();
+        let m = Meter::new(&w);
+        let r = face_beside_rails(
+            &b,
+            f,
+            &cyl,
+            &[(&rail, [-2.0 * MM, 2.0 * MM])],
+            0.05 * MM,
+            1,
+            &m,
+        );
+        assert_eq!(r, Err(Failure::Uncertain));
+        assert_eq!(m.spent(), 5);
+    }
+
+    #[test]
+    fn a_plane_crossing_a_cylinder_away_from_the_rail_is_not_beside() {
+        // Turned 0.3 rad about the line, the plane crosses the cylinder
+        // along a second line too, outside any strip round the first.
+        let (b, cyl) = plane_under(0.3);
+        let f = b.faces().next().unwrap();
+        let rail = rail();
+        let m = Meter::free(); // unmetered: a test
+        let r = face_beside_rails(
+            &b,
+            f,
+            &cyl,
+            &[(&rail, [-2.0 * MM, 2.0 * MM])],
+            0.05 * MM,
+            CELLS,
+            &m,
+        );
+        assert!(r.is_err(), "{r:?}");
+    }
+
+    /// Plan 19.B, Decision 1: a whole-turn tube whose rim lies a hair past
+    /// the plane z = 0 all round, its seam a quarter of that circle. Seen
+    /// whole, the tube crosses the plane outside the seam's strip; near a
+    /// face over that quarter alone, only the tube's part below the plane
+    /// has a say.
+    #[test]
+    fn a_part_apart_from_the_other_face_has_no_side() {
+        use core::f64::consts::{FRAC_PI_2, TAU};
+        let frame = Frame::new(
+            Point3::ORIGIN,
+            Vector3::new(0.0, 0.0, 1.0),
+            Vector3::new(1.0, 0.0, 0.0),
+        )
+        .unwrap();
+        let tube = Surface::Cylinder(Cylinder::new(frame, 1.0).unwrap());
+        let (b, _) =
+            crate::sheet::from_surface(OpKey(0x19b2), &tube, [[0.0, TAU], [-1.0, 0.01]]).unwrap();
+        let f = b.faces().next().unwrap();
+        let plane = Surface::Plane(Plane::new(frame));
+        let rail = rail();
+        let rails = [(&rail, [0.0, FRAC_PI_2])];
+        let m = Meter::free(); // unmetered: a test
+        let strip = 0.05;
+        assert!(face_beside_rails(&b, f, &plane, &rails, strip, CELLS, &m).is_err());
+        // A face over the seam's quarter, reaching below the plane.
+        let near = Box3::new(Point3::new(0.0, 0.0, -1.0), Point3::new(1.0, 1.0, 1.0));
+        assert_eq!(
+            face_beside_rails_near(&b, f, &plane, &[near], &rails, strip, CELLS, &m).ok(),
+            Some([true, false])
+        );
+    }
+}

@@ -1,0 +1,952 @@
+//! Tessellation: a body's faces as triangles certified to lie within a
+//! chord tolerance of the exact geometry.
+//!
+//! [`tessellate`] works in stages. Each edge is sampled once, finely
+//! enough for its curve and for every face it bounds; its samples are
+//! shared by those faces, so the mesh is watertight by index. Each face is
+//! then triangulated in its parameter plane from its edges' samples and
+//! refined until every triangle passes the certified chord and angle
+//! tests. A face that needs a boundary segment split asks its edge for a
+//! sample there, and the faces on that edge are meshed again (at most
+//! three rounds). Last, the pieces are assembled in ID order.
+//!
+//! A face that can't be meshed within the guarantees is left out and
+//! reported as a [`FaceFault`]; every other face is still meshed. A face
+//! narrower than the chord whose loops make no region, after one round of
+//! its requests, is drawn as a strip between its sides instead ([`strip`]).
+//!
+//! Edges, and then faces, are meshed in parallel on the current rayon
+//! pool (a caller picks the threads with `ThreadPool::install`). Each is a
+//! pure function of the body, the parameters and the edges' samples, and
+//! the results are collected in ID order, so the mesh is the same bits on
+//! one thread or many.
+
+mod assemble;
+mod bound;
+mod cdt;
+mod check;
+mod domain;
+mod edge;
+mod params;
+mod refine;
+mod strip;
+pub(crate) mod uv;
+
+pub use check::{MeshCheckFault, check_mesh};
+pub use params::MeshParams;
+
+pub(crate) use bound::triangle_turn;
+
+use crate::Error;
+use crate::geom::{Curve, Point2, Point3, UnitVector3};
+use crate::tol::LINEAR_RESOLUTION;
+use crate::topo::{Body, EdgeId, FaceId, VertexId};
+use crate::work::{Meter, Work};
+use bound::Targets;
+use core::ops::Range;
+use domain::{Anchor, BadDomain, Domain, Loops, gather, gather_at_corners};
+use edge::{EdgeSamples, discretize_in};
+use refine::{Chord, Stop, refine_in};
+use uv::FaceGeom;
+
+/// A body's mesh.
+///
+/// `positions` holds every point once: first the body's live vertices in
+/// `VertexId` order, then each edge's inner samples in `EdgeId` order,
+/// then the points inside faces. A point shared by several faces (a vertex,
+/// an edge sample, a seam point) is one position, so the mesh is
+/// watertight by index. What differs per face, its parameters and its
+/// normal, is in `corners`.
+#[derive(Clone, Debug, PartialEq)]
+pub struct BodyMesh {
+    pub positions: Vec<Point3>,
+    pub corners: Vec<Corner>,
+    /// Indices into `corners`, counterclockwise seen from outside the
+    /// solid.
+    pub triangles: Vec<[u32; 3]>,
+    /// The meshed faces in `FaceId` order: faulted faces are left out.
+    pub faces: Vec<FaceMesh>,
+    /// Every live edge in `EdgeId` order.
+    pub edges: Vec<EdgePolyline>,
+    /// Empty when every guarantee holds.
+    pub faults: Vec<FaceFault>,
+}
+
+/// One face's use of a position.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Corner {
+    pub position: u32,
+    /// The surface parameters, unwrapped into one period: the two sides of
+    /// a seam have different parameters at one position.
+    pub uv: Point2,
+    /// The face's outward unit normal. At a pole or an apex it is the
+    /// surface's limit normal from this corner's side.
+    pub normal: UnitVector3,
+}
+
+/// One face's corners and triangles.
+#[derive(Clone, Debug, PartialEq)]
+pub struct FaceMesh {
+    pub face: FaceId,
+    pub corners: Range<u32>,
+    pub triangles: Range<u32>,
+    /// Drawn as a strip between its sides ([`strip`]), not from a domain:
+    /// [`check_mesh`] excuses this face's inverted slivers, and no other's.
+    pub strip: bool,
+}
+
+/// The positions along an edge, from its start vertex to its end, and
+/// their curve parameters.
+#[derive(Clone, Debug, PartialEq)]
+pub struct EdgePolyline {
+    pub edge: EdgeId,
+    pub positions: Vec<u32>,
+    pub params: Vec<f64>,
+}
+
+/// A face left out of the mesh, and why.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct FaceFault {
+    pub face: FaceId,
+    pub kind: MeshFaultKind,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MeshFaultKind {
+    /// An edge's samples lie farther from the face's surface than the
+    /// edge's tolerance.
+    EdgeOffSurface { edge: EdgeId },
+    /// The face's loops don't make a region of its parameter plane.
+    BadDomain,
+    /// A triangle (or edge segment) fails its tests even at the smallest
+    /// size refinement goes to.
+    RefinementStalled,
+    /// The face still needed a sample on this edge after the last round.
+    BoundaryNotResolved { edge: EdgeId },
+}
+
+impl BodyMesh {
+    /// The triangles as indices into `positions`: welded, for export and
+    /// clash detection.
+    pub fn welded_triangles(&self) -> impl Iterator<Item = [u32; 3]> + '_ {
+        self.triangles
+            .iter()
+            .map(|t| t.map(|c| self.corners[c as usize].position))
+    }
+}
+
+/// The round from which a face narrower than the chord whose loops make
+/// no region is drawn as a strip ([`strip`]): after one round of its
+/// boundary requests, so a face they settle meshes as before (a tolerant
+/// face of the `tolerant_booleans` golden section does), and a coil's
+/// big face beside two wire-end slivers is meshed twice, not twelve times
+/// (#598).
+const STRIP_AFTER: usize = 1;
+
+/// The round after which an edge still asked for samples is halved all
+/// along rather than split where asked.
+const HALVE_AFTER: usize = 3;
+
+/// Rounds of boundary split requests before a face gives up. Most faces
+/// need none or one; a thin tube's band (a slot turned whole) asks for its
+/// boundary circles several times finer than the edge pass gives, and each
+/// round only halves the segments it asks about, so it takes about ten.
+const ROUNDS: usize = 12;
+
+/// Rounds more for a face given its second try after the last round.
+const SECOND_TRY_ROUNDS: usize = 4;
+
+/// One face's state between rounds.
+struct FaceWork {
+    domain: Option<Domain>,
+    /// A face narrower than the chord drawn as a strip ([`strip`]).
+    strip: Option<strip::Strip>,
+    fault: Option<MeshFaultKind>,
+    requests: Vec<(EdgeId, f64)>,
+    /// Edges asked for samples matched across a cusp (see
+    /// `domain::cusp_requests`): never halved all along, which would
+    /// unmatch them.
+    cusp: Vec<EdgeId>,
+    too_large: bool,
+    triangles: u64,
+    /// Refinement's certified turn for each triangle of the domain (see
+    /// `Refined::turns`).
+    turns: Vec<f64>,
+}
+
+/// Meshes a body. See the module documentation.
+///
+/// Fails with `InvalidMeshParams`, or `MeshTooLarge` when the mesh would
+/// pass `params.max_triangles`.
+pub fn tessellate(body: &Body, params: &MeshParams) -> Result<BodyMesh, Error> {
+    tessellate_with(body, params, &Work::unlimited())
+}
+
+/// [`tessellate`] under `work`: `Cancelled` or `BudgetExceeded` when it
+/// stops.
+pub fn tessellate_with(body: &Body, params: &MeshParams, work: &Work) -> Result<BodyMesh, Error> {
+    crate::work::run(work, |m| tessellate_in(body, params, m))
+}
+
+/// [`tessellate`] charging `m`, for healing and measures.
+pub(crate) fn tessellate_in(
+    body: &Body,
+    params: &MeshParams,
+    m: &Meter,
+) -> Result<BodyMesh, Error> {
+    tessellate_turns_in(body, params, m).map(|(mesh, _)| mesh)
+}
+
+/// [`tessellate_in`], with each triangle's certified normal turn in the
+/// mesh's triangle order: the turn the angle test passed it at, which is
+/// [`triangle_turn`]'s for its corners' parameters, bit for bit (NaN for a
+/// triangle refinement never passed, which a sound mesh doesn't have).
+/// Mass's area bound reads it rather than bounding every triangle again
+/// (#308).
+pub(crate) fn tessellate_turns_in(
+    body: &Body,
+    params: &MeshParams,
+    m: &Meter,
+) -> Result<(BodyMesh, Vec<f64>), Error> {
+    tessellate_on(body, params, None, ROUNDS, m)
+}
+
+/// [`tessellate_in`] of `faces` alone (sorted, no repeats), for a measure
+/// that needs a few faces' meshes at a chord finer than the body's
+/// (`measure::thin`, #1498). Their edges are sampled from the geometry
+/// of every face they bound, as the whole body's mesh first samples them,
+/// and only `faces` ask for more samples or are meshed. The mesh holds
+/// those faces, their edges, and every vertex of the body (positions keep
+/// their layout); `faults` names only those faces.
+///
+/// At most [`FACE_ROUNDS`] rounds of boundary requests, and no second try
+/// for a face still asking after them: it is a `BoundaryNotResolved`
+/// fault. Past the third, every edge still asked about is halved all
+/// along each round, and the face's domain is built again from twice the
+/// samples, charged by them ([`charge_domain`]).
+pub(crate) fn tessellate_faces_in(
+    body: &Body,
+    faces: &[FaceId],
+    params: &MeshParams,
+    m: &Meter,
+) -> Result<BodyMesh, Error> {
+    tessellate_on(body, params, Some(faces), FACE_ROUNDS, m).map(|(mesh, _)| mesh)
+}
+
+/// The rounds of boundary requests [`tessellate_faces_in`] allows: three
+/// past the first halving all along. Three left 160 pairs of two
+/// Switchwire bodies unchecked (faces still asking at a 0.3 mm chord),
+/// six 20, at about the same cost (#1498).
+const FACE_ROUNDS: usize = 6;
+
+/// [`tessellate_turns_in`] of every face, or of `only`'s.
+fn tessellate_on(
+    body: &Body,
+    params: &MeshParams,
+    only: Option<&[FaceId]>,
+    rounds: usize,
+    m: &Meter,
+) -> Result<(BodyMesh, Vec<f64>), Error> {
+    let targets = params.targets()?;
+    debug_assert!(crate::check::check_topology(body).is_empty());
+    let faces: Vec<FaceId> = match only {
+        Some(f) => f.to_vec(),
+        None => body.faces().collect(),
+    };
+    // The edges to sample, and every face they bound: an edge's samples
+    // follow the geometry of all its faces.
+    let edges: Vec<EdgeId> = match only {
+        Some(_) => {
+            let mut e: Vec<EdgeId> = faces
+                .iter()
+                .flat_map(|&f| {
+                    body.face_loops(f)
+                        .flat_map(|l| body.loop_fins(l).map(|fin| body.fins[fin].edge))
+                })
+                .collect();
+            e.sort();
+            e.dedup();
+            e
+        }
+        None => body.edges().collect(),
+    };
+    let geom_faces: Vec<FaceId> = match only {
+        Some(_) => {
+            let mut g: Vec<FaceId> = edges
+                .iter()
+                .flat_map(|&e| {
+                    body.edge_fins(e)
+                        .map(|fin| body.loops[body.fins[fin].loop_].face)
+                })
+                .chain(faces.iter().copied())
+                .collect();
+            g.sort();
+            g.dedup();
+            g
+        }
+        None => faces.clone(),
+    };
+    let mut geoms: Vec<Option<FaceGeom>> = vec![None; body.faces.slot_count()];
+    for (f, g) in m.par_map(&geom_faces, |_, &f| (f, FaceGeom::new(body, f, &targets))) {
+        geoms[f.index()] = Some(g);
+    }
+    let weld = coincident(body).map(std::sync::Arc::new);
+    if let Some(w) = &weld {
+        for g in geoms.iter_mut().flatten() {
+            g.weld = Some(w.clone());
+        }
+    }
+    let mut samples: Vec<Option<EdgeSamples>> = vec![None; body.edges.slot_count()];
+    for (e, s) in m.par_map(&edges, |m, &e| {
+        (e, discretize_in(body, e, &geoms, &targets, &[], m))
+    }) {
+        samples[e.index()] = Some(s);
+    }
+    let triangles = estimate(body, &faces, &geoms, &samples, params, m);
+    if m.halted() {
+        // `run` says which stop it was.
+        return Err(Error::Cancelled);
+    }
+    if triangles > params.max_triangles {
+        return Err(Error::MeshTooLarge { triangles });
+    }
+    let mut extras: Vec<Vec<f64>> = vec![Vec::new(); body.edges.slot_count()];
+    let mut work: Vec<Option<FaceWork>> = (0..body.faces.slot_count()).map(|_| None).collect();
+    // Chords between boundary points that faces split (see
+    // `refine::chords`).
+    let mut split: Vec<Chord> = Vec::new();
+    let mut todo: Vec<FaceId> = faces.clone();
+    let mut reseamed: Vec<bool> = vec![false; body.faces.slot_count()];
+    // The last round: past `ROUNDS` only for faces given a second try
+    // there (below).
+    let mut last = rounds;
+    let mut round = 0;
+    while round <= last {
+        if m.halted() {
+            return Err(Error::Cancelled);
+        }
+        let done: Vec<(FaceId, FaceWork)> = m.par_map(&todo, |m, &f| {
+            let g = geoms[f.index()].as_ref().expect("live face");
+            (
+                f,
+                mesh_face(
+                    body,
+                    g,
+                    &samples,
+                    &targets,
+                    params.max_triangles,
+                    &split,
+                    round,
+                    m,
+                ),
+            )
+        });
+        // A face whose loops graze its surface's seam is cut there into
+        // slivers rounding can't settle: once, it takes its seam in a gap
+        // its loops leave, and its edges are sampled again for it (issue
+        // #449). Every face that meshes at its seam meshes as it did.
+        let mut moved: Vec<EdgeId> = Vec::new();
+        for (f, w) in done {
+            if w.fault == Some(MeshFaultKind::BadDomain)
+                && !reseamed[f.index()]
+                && round < last
+                && let Some(g) = geoms[f.index()].as_ref().and_then(|g| g.reseamed(body))
+            {
+                reseamed[f.index()] = true;
+                geoms[f.index()] = Some(g);
+                moved.extend(
+                    body.face_loops(f)
+                        .flat_map(|l| body.loop_fins(l).map(|fin| body.fins[fin].edge)),
+                );
+            } else if w.fault.is_none()
+                && !w.requests.is_empty()
+                && round == ROUNDS
+                && rounds == ROUNDS
+                && !reseamed[f.index()]
+                && let Some(g) = geoms[f.index()].as_ref().and_then(|g| g.reseamed(body))
+            {
+                // A face still asking for boundary samples after the last
+                // round takes the same second try, with a few rounds more:
+                // a tolerant vertex a hair off a sphere's pole, which its
+                // edge runs into, drew requests ever nearer the pole and
+                // never settled (plan 30.D). Every face that settles within
+                // the rounds meshes as it did.
+                reseamed[f.index()] = true;
+                geoms[f.index()] = Some(g);
+                moved.extend(
+                    body.face_loops(f)
+                        .flat_map(|l| body.loop_fins(l).map(|fin| body.fins[fin].edge)),
+                );
+                last = ROUNDS + SECOND_TRY_ROUNDS;
+            }
+            work[f.index()] = Some(w);
+        }
+        moved.sort();
+        moved.dedup();
+        let mut requests: Vec<(EdgeId, f64)> = todo
+            .iter()
+            .flat_map(|f| work[f.index()].as_ref().expect("meshed").requests.clone())
+            .collect();
+        if requests.is_empty() && moved.is_empty() && round < last {
+            // Chords between boundary points drawn by two faces.
+            let shared = shared_chords(body, &faces, &work);
+            if !shared.is_empty() {
+                todo = shared
+                    .iter()
+                    .flat_map(|(_, faces)| faces.iter().copied())
+                    .collect();
+                todo.sort();
+                todo.dedup();
+                split.extend(shared.into_iter().map(|(c, _)| c));
+                split.sort();
+                split.dedup();
+                round += 1;
+                continue;
+            }
+        }
+        if (requests.is_empty() && moved.is_empty()) || round == last {
+            break;
+        }
+        requests.sort_by(|a, b| a.0.cmp(&b.0).then(a.1.total_cmp(&b.1)));
+        requests.dedup();
+        let mut redo: Vec<FaceId> = Vec::new();
+        for &(e, t) in &requests {
+            extras[e.index()].push(t);
+        }
+        // Remeshing a face moves its triangles, and now and then they ask
+        // for boundary samples somewhere new every round. Past the first
+        // few rounds, an edge still asked about is halved all along, so
+        // its samples close in geometrically and the asking stops.
+        if round + 1 >= HALVE_AFTER {
+            let cusp: Vec<EdgeId> = todo
+                .iter()
+                .flat_map(|f| work[f.index()].as_ref().expect("meshed").cusp.clone())
+                .collect();
+            let mut asked: Vec<EdgeId> = requests.iter().map(|r| r.0).collect();
+            asked.dedup();
+            for e in asked.into_iter().filter(|e| !cusp.contains(e)) {
+                let params = &samples[e.index()].as_ref().expect("sampled").params;
+                let mids = params.windows(2).map(|w| 0.5 * (w[0] + w[1]));
+                extras[e.index()].extend(mids);
+            }
+        }
+        let mut split: Vec<EdgeId> = requests.iter().map(|r| r.0).chain(moved).collect();
+        split.sort();
+        split.dedup();
+        let resampled: Vec<(EdgeId, EdgeSamples)> = m.par_map(&split, |m, &e| {
+            (
+                e,
+                discretize_in(body, e, &geoms, &targets, &extras[e.index()], m),
+            )
+        });
+        for (e, s) in resampled {
+            // Only the faces meshed are meshed again.
+            redo.extend(
+                s.faces
+                    .iter()
+                    .map(|(f, _)| *f)
+                    .filter(|f| work[f.index()].is_some()),
+            );
+            samples[e.index()] = Some(s);
+        }
+        redo.sort();
+        redo.dedup();
+        todo = redo;
+        round += 1;
+    }
+    let mut total: u64 = 0;
+    let mut too_large = false;
+    for &f in &faces {
+        let w = work[f.index()].as_mut().expect("meshed");
+        total += w.triangles;
+        too_large |= w.too_large;
+        if w.fault.is_none()
+            && let Some(&(edge, _)) = w.requests.first()
+        {
+            w.fault = Some(MeshFaultKind::BoundaryNotResolved { edge });
+        }
+    }
+    if m.halted() {
+        return Err(Error::Cancelled);
+    }
+    if too_large || total > params.max_triangles {
+        return Err(Error::MeshTooLarge { triangles: total });
+    }
+    Ok(assemble::assemble(
+        body,
+        &geoms,
+        &samples,
+        &work,
+        weld.as_deref().map(|w| &w[..]),
+    ))
+}
+
+/// The body's vertices that coincide, within [`crate::tol::LINEAR_RESOLUTION`],
+/// with a lower one, share no edge with it and are used by one face, each mapped (by slot) to the lowest of its group:
+/// every other vertex to itself. `None` where no two coincide, as in
+/// almost every body. A file can leave two vertices at one point where
+/// a face's loops touch (#1253: a contact's flat face between two
+/// tangent circles, each loop through a vertex of its own there); the
+/// mesh gives them one position and each face's domain one point.
+pub(crate) fn coincident(b: &Body) -> Option<Vec<VertexId>> {
+    use crate::tol::LINEAR_RESOLUTION;
+    let ids: Vec<VertexId> = b.vertices().collect();
+    let mut by_x = ids.clone();
+    by_x.sort_by(|&p, &q| {
+        b.vertices[p]
+            .point
+            .x
+            .total_cmp(&b.vertices[q].point.x)
+            .then(p.cmp(&q))
+    });
+    // Union-find over slots, each root the lowest vertex of its group.
+    let mut parent: Vec<usize> = (0..b.vertices.slot_count()).collect();
+    fn find(parent: &mut [usize], mut x: usize) -> usize {
+        while parent[x] != x {
+            parent[x] = parent[parent[x]];
+            x = parent[x];
+        }
+        x
+    }
+    let mut any = false;
+    for (i, &v) in by_x.iter().enumerate() {
+        let p = b.vertices[v].point;
+        for &w in &by_x[i + 1..] {
+            let q = b.vertices[w].point;
+            if q.x - p.x > LINEAR_RESOLUTION {
+                break;
+            }
+            // Two ends of one edge (a file's edge shorter than the
+            // resolution) aren't a touch: welding them would leave the edge
+            // no length.
+            let joined = || {
+                b.vertex_edges(v).iter().any(|&e| {
+                    let x = &b.edges[e];
+                    (x.start == v && x.end == w) || (x.start == w && x.end == v)
+                })
+            };
+            // Only a face's own loops touching (#1253): vertices no face
+            // uses both of (copies a reference split onto shells of their
+            // own) stay apart, each sheet's mesh its own.
+            let faces = |x: VertexId| -> Vec<FaceId> {
+                let mut f: Vec<FaceId> = b
+                    .vertex_edges(x)
+                    .iter()
+                    .flat_map(|&e| b.edge_fins(e))
+                    .map(|fin| b.loops[b.fins[fin].loop_].face)
+                    .collect();
+                f.sort();
+                f.dedup();
+                f
+            };
+            let shared = || {
+                let fw = faces(w);
+                faces(v).iter().any(|f| fw.contains(f))
+            };
+            if p.distance(q) <= LINEAR_RESOLUTION && !joined() && shared() {
+                let (a, c) = (find(&mut parent, v.index()), find(&mut parent, w.index()));
+                if a != c {
+                    let (lo, hi) = (a.min(c), a.max(c));
+                    parent[hi] = lo;
+                    any = true;
+                }
+            }
+        }
+    }
+    if !any {
+        return None;
+    }
+    let by_slot: std::collections::BTreeMap<usize, VertexId> =
+        ids.iter().map(|&v| (v.index(), v)).collect();
+    let mut out: Vec<VertexId> = Vec::with_capacity(parent.len());
+    for k in 0..parent.len() {
+        let r = find(&mut parent, k);
+        // A dead slot stands for the first live vertex; nothing asks.
+        out.push(
+            by_slot
+                .get(&r)
+                .or(by_slot.get(&k))
+                .copied()
+                .unwrap_or(ids[0]),
+        );
+    }
+    Some(out)
+}
+
+/// Cells per direction a face's box is cut into for the estimate.
+const CELLS: usize = 8;
+
+/// A rough count of the triangles a body's mesh will have, from each
+/// face's parameter box (its edges' samples, or its domain when it has
+/// none) and the bounds over it: equilateral triangles at the size the
+/// chord allows (`M R² / 2 = chord`, area `1.3 R²`), the turn the angle
+/// allows, and the edge limit, plus two per boundary sample. It bounds the
+/// box cell by cell (halving cells whose bounds were loose, see
+/// [`cell_estimate`]) and errs high; it is there to refuse a runaway
+/// request before meshing, not to predict exactly.
+fn estimate(
+    b: &Body,
+    faces: &[FaceId],
+    geoms: &[Option<FaceGeom>],
+    samples: &[Option<EdgeSamples>],
+    params: &MeshParams,
+    m: &Meter,
+) -> u64 {
+    let _ = b;
+    let mut total: f64 = 0.0;
+    for &f in faces {
+        let g = geoms[f.index()].as_ref().expect("live face");
+        let mut lo = [f64::INFINITY; 2];
+        let mut hi = [f64::NEG_INFINITY; 2];
+        let mut boundary = 0.0;
+        for s in samples.iter().flatten() {
+            if let Some(uv) = s.uv_on(f) {
+                boundary += uv.len() as f64;
+                for p in uv {
+                    for (k, x) in [p.x, p.y].into_iter().enumerate() {
+                        lo[k] = lo[k].min(x);
+                        hi[k] = hi[k].max(x);
+                    }
+                }
+            }
+        }
+        let range: [[f64; 2]; 2] = core::array::from_fn(|k| {
+            let [d0, d1] = g.domain[k];
+            if g.periods[k].is_some() || lo[k] > hi[k] {
+                [d0, d1]
+            } else {
+                [lo[k], hi[k]]
+            }
+        });
+        if range
+            .iter()
+            .any(|r| !(r[0].is_finite() && r[1].is_finite()))
+        {
+            continue;
+        }
+        // Cell by cell: one bound over a whole NURBS face can let a
+        // derivative's interval reach zero and its turning rate blow up.
+        let mut face = 0.0;
+        for i in 0..CELLS {
+            for j in 0..CELLS {
+                let cut = |k: usize, c: usize| {
+                    let [a, b] = range[k];
+                    let at = |c: usize| a + (b - a) * c as f64 / CELLS as f64;
+                    [at(c), at(c + 1)]
+                };
+                face += cell_estimate(g, [cut(0, i), cut(1, j)], params, 0, m);
+            }
+        }
+        total += face + 2.0 * boundary;
+    }
+    if total.is_finite() && total < u64::MAX as f64 {
+        total as u64
+    } else {
+        u64::MAX
+    }
+}
+
+/// How deep [`cell_estimate`] halves a cell whose estimate is large.
+const ESTIMATE_DEPTH: u32 = 5;
+
+/// A cell's estimate past which it is halved both ways and estimated
+/// again: bounds over a wide cell can be far looser than over its parts
+/// (a sweep's turning rates, bounded in axes it lies askew to).
+const ESTIMATE_SPLIT: f64 = 4096.0;
+
+/// The triangles [`estimate`] expects over one cell of a face's box: its
+/// own estimate, or where that is past [`ESTIMATE_SPLIT`] and its
+/// quarters' estimates come to less than half of it (the bounds over the
+/// cell were loose), the sum of theirs, each estimated the same way.
+fn cell_estimate(
+    g: &FaceGeom,
+    cell: [[f64; 2]; 2],
+    params: &MeshParams,
+    depth: u32,
+    m: &Meter,
+) -> f64 {
+    // A cell estimated: a halt is read once the estimate is done.
+    let _ = m.charge(1);
+    let here = estimate_once(g, cell, params);
+    if here.is_nan() || here <= ESTIMATE_SPLIT || depth == ESTIMATE_DEPTH {
+        return here;
+    }
+    let mid = |k: usize| (cell[k][0] + cell[k][1]) / 2.0;
+    let (mu, mv) = (mid(0), mid(1));
+    let quarters: Vec<[[f64; 2]; 2]> = [[cell[0][0], mu], [mu, cell[0][1]]]
+        .into_iter()
+        .flat_map(|u| [[cell[1][0], mv], [mv, cell[1][1]]].map(|v| [u, v]))
+        .collect();
+    let parts: f64 = quarters.iter().map(|&q| estimate_once(g, q, params)).sum();
+    if parts.is_nan() || parts >= here / 2.0 {
+        return here.min(parts);
+    }
+    quarters
+        .into_iter()
+        .map(|q| cell_estimate(g, q, params, depth + 1, m))
+        .sum()
+}
+
+/// [`cell_estimate`] from the bounds over the cell alone.
+fn estimate_once(g: &FaceGeom, cell: [[f64; 2]; 2], params: &MeshParams) -> f64 {
+    let (su, sv) = (cell[0][1] - cell[0][0], cell[1][1] - cell[1][0]);
+    let area = su * g.metric.a * sv * g.metric.b;
+    let bound = g.surface.derivative_bound(cell);
+    let m = bound::second_derivative(&bound, g.metric);
+    let chord = area * m / (2.6 * params.chord);
+    let turn = |rate: f64, span: f64| {
+        if rate.is_finite() {
+            (rate * span / params.angle).ceil()
+        } else {
+            1.0
+        }
+    };
+    let angle = 2.0 * turn(bound.turn_u, su) * turn(bound.turn_v, sv);
+    let edge = params.max_edge.map_or(0.0, |e| area / (0.43 * e * e));
+    let mut most = chord.max(angle);
+    // Only a large estimate is worth a jet enclosure to cap.
+    if most > SMALL_PIECES_FROM {
+        most = most.min(small_pieces(g, cell, params));
+    }
+    most.max(edge)
+}
+
+/// A cell's estimate past which [`small_pieces`] caps it.
+const SMALL_PIECES_FROM: f64 = 1024.0;
+
+/// The most triangles refinement can make over a cell before every piece
+/// passes the small-piece test (`bound::small_enough`: its diameter plus
+/// `|S_u| Δu + |S_v| Δv` within the chord), which also clears the angle
+/// test's waiver: pieces whose reach each way is a quarter of the chord
+/// pass, and bisection stops them no smaller than half that, so at most
+/// `8 |S_u| Δu / chord` of them along `u` (likewise `v`), two triangles
+/// each. Where the second derivatives or the normal's turn are bounded
+/// loosely (a ruled chamfer whose rails nearly meet, issue #371) the
+/// estimate is no more than this; infinite where the first derivatives
+/// can't be enclosed.
+fn small_pieces(g: &FaceGeom, cell: [[f64; 2]; 2], params: &MeshParams) -> f64 {
+    let Some(jets) = crate::geom::sheet::Sheet::of(g.surface).jet_box(cell) else {
+        return f64::INFINITY;
+    };
+    let along = |k: usize| {
+        let speed = crate::math::sqrt(
+            (0..3)
+                .map(|c| jets[c].d[k].mag() * jets[c].d[k].mag())
+                .sum(),
+        );
+        let n = (8.0 * speed * (cell[k][1] - cell[k][0]) / params.chord).ceil();
+        if n.is_finite() {
+            n.max(1.0)
+        } else {
+            f64::INFINITY
+        }
+    };
+    2.0 * along(0) * along(1)
+}
+
+/// Meshes one face from its edges' samples.
+/// The chords between boundary points (see [`refine::chords`]) drawn
+/// inside one face and also in another (inside it or as a loop segment),
+/// and the faces they are drawn inside.
+fn shared_chords(
+    body: &Body,
+    faces: &[FaceId],
+    work: &[Option<FaceWork>],
+) -> Vec<(Chord, Vec<FaceId>)> {
+    let _ = body;
+    let mut all: Vec<(Chord, FaceId, bool)> = faces
+        .iter()
+        .copied()
+        .filter_map(|f| work[f.index()].as_ref()?.domain.as_ref().map(|d| (f, d)))
+        .flat_map(|(f, d)| {
+            refine::chords(d)
+                .into_iter()
+                .map(move |(c, fixed)| (c, f, fixed))
+        })
+        .collect();
+    all.sort();
+    let mut out: Vec<(Chord, Vec<FaceId>)> = Vec::new();
+    for group in all.chunk_by(|a, b| a.0 == b.0) {
+        let mut faces: Vec<FaceId> = group.iter().map(|x| x.1).collect();
+        faces.dedup();
+        let inside: Vec<FaceId> = group.iter().filter(|x| !x.2).map(|x| x.1).collect();
+        if !inside.is_empty() && faces.len() > 1 {
+            out.push((group[0].0, inside));
+        }
+    }
+    out
+}
+
+// the round's state, passed as it is
+#[allow(clippy::too_many_arguments)]
+fn mesh_face(
+    b: &Body,
+    g: &FaceGeom,
+    samples: &[Option<EdgeSamples>],
+    t: &Targets,
+    cap: u64,
+    split: &[Chord],
+    round: usize,
+    m: &Meter,
+) -> FaceWork {
+    let strips = round >= STRIP_AFTER;
+    let mut w = FaceWork {
+        domain: None,
+        strip: None,
+        fault: None,
+        requests: Vec::new(),
+        cusp: Vec::new(),
+        too_large: false,
+        triangles: 0,
+        turns: Vec::new(),
+    };
+    let mut edges: Vec<EdgeId> = b
+        .face_loops(g.face)
+        .flat_map(|l| b.loop_fins(l).map(|f| b.fins[f].edge))
+        .collect();
+    edges.sort();
+    edges.dedup();
+    for &e in &edges {
+        let s = samples[e.index()].as_ref().expect("sampled");
+        if s.off.contains(&g.face) {
+            w.fault = Some(MeshFaultKind::EdgeOffSurface { edge: e });
+            return w;
+        }
+        if s.stalled {
+            w.fault = Some(MeshFaultKind::RefinementStalled);
+            return w;
+        }
+    }
+    // Refinement's floor (see `refine::refine_pass`), or an edge's tube.
+    let floor = t.waive / 16.0;
+    let reach = |e: EdgeId| floor.max(2.0 * b.edges[e].tolerance.get());
+    // A face whose loops make no region as gathered tries once more with
+    // its tolerant corners at the arriving edges' ends (#483); every face
+    // that built its region builds it as before.
+    let gathered = gather(b, g, samples);
+    if !charge_domain(m, &gathered, round) {
+        w.fault = Some(MeshFaultKind::RefinementStalled);
+        return w;
+    }
+    let built: Result<Domain, BadDomain> =
+        Domain::with_requests(g, &gathered, &reach, &mut w.requests, &mut w.cusp).or_else(|e| {
+            let loops: Loops = gather_at_corners(b, g, samples).ok_or(e)?;
+            let mut requests = Vec::new();
+            let d = Domain::with_requests(g, &loops, &reach, &mut requests, &mut Vec::new())?;
+            w.requests.clear();
+            Ok(d)
+        });
+    let fixed = |a: Anchor| match a {
+        Anchor::Vertex(v) => b.vertices[v].point,
+        Anchor::Sample(e, k) => samples[e.index()].as_ref().expect("sampled").points[k as usize],
+        Anchor::Free => unreachable!("free points have no fixed position"),
+    };
+    let Ok(mut d) = built else {
+        // A face narrower than the chord whose loops make no region is
+        // drawn as a strip, once a round of its requests hasn't settled
+        // it (#598).
+        if strips && let Some(s) = strip::strip(g, &gathered, &fixed, t) {
+            w.requests.clear();
+            w.triangles = s.triangles.len() as u64;
+            w.strip = Some(s);
+            return w;
+        }
+        // A face of no width bounds nothing: it meshes as no triangles
+        // (no domain and no fault), not as a hole (#796).
+        if !no_width(b, g.face, samples, t) {
+            w.fault = Some(MeshFaultKind::BadDomain);
+        }
+        return w;
+    };
+    // A tolerant boundary point's tube, for the angle test's waiver: an
+    // edge's samples take its tolerance, a vertex its own, each only where
+    // the edge is curved (mass's strips along curved edges cover what lies
+    // in them).
+    let curved = |e: EdgeId| !matches!(b.curves[b.edges[e].curve], Curve::Line(_));
+    let tube = |a: Anchor| match a {
+        Anchor::Sample(e, _) if curved(e) => b.edges[e].tolerance.get(),
+        Anchor::Vertex(v) => edges
+            .iter()
+            .filter(|&&e| {
+                curved(e) && (g.canon(b.edges[e].start) == v || g.canon(b.edges[e].end) == v)
+            })
+            .map(|&e| {
+                b.edges[e]
+                    .tolerance
+                    .get()
+                    .max(b.vertices[v].tolerance.get())
+            })
+            .fold(0.0, f64::max),
+        _ => 0.0,
+    };
+    let r = refine_in(&mut d, g, t, &fixed, &tube, cap, split, m);
+    w.triangles = d.inside.iter().filter(|&&x| x).count() as u64;
+    match r.stop {
+        Some(Stop::TooLarge) => w.too_large = true,
+        Some(Stop::Stalled) => w.fault = Some(MeshFaultKind::RefinementStalled),
+        None => {}
+    }
+    w.requests = r.requests;
+    w.turns = r.turns;
+    w.domain = Some(d);
+    w
+}
+
+/// Charges a face's domain build by its boundary points, from the round
+/// edges start being halved all along ([`HALVE_AFTER`]): each round then
+/// doubles them, and a budget or a cancel stops the round in the build,
+/// not after it (#1602). Earlier rounds stay uncharged, so the units every
+/// other mesh spends (and the goldens that hold them) are as they were.
+/// False once the meter has halted.
+fn charge_domain(m: &Meter, loops: &Loops, round: usize) -> bool {
+    if round < HALVE_AFTER {
+        return true;
+    }
+    let points = loops.rings.iter().map(Vec::len).sum::<usize>() + loops.lone.len();
+    m.charge(points as u64).is_ok()
+}
+
+/// Whether face `f` is a face of no width: one loop of two edges between
+/// the same two vertices, each edge's samples within the edges'
+/// tolerances (and the samples' chord) of the other's, as a file can
+/// leave between two faces that meet along an edge (#796). Its loops make
+/// no region of its parameter plane, and it covers nothing a mesh would
+/// draw. Two arcs of one circle around a disc aren't one: each lies far
+/// from the other's samples.
+fn no_width(b: &Body, f: FaceId, samples: &[Option<EdgeSamples>], t: &Targets) -> bool {
+    let mut loops = b.face_loops(f);
+    let (Some(l), None) = (loops.next(), loops.next()) else {
+        return false;
+    };
+    let fins: Vec<_> = b.loop_fins(l).collect();
+    let [x, y] = fins[..] else {
+        return false;
+    };
+    let (ex, ey) = (b.fins[x].edge, b.fins[y].edge);
+    let (a, c) = (&b.edges[ex], &b.edges[ey]);
+    let ends = |e: &crate::topo::Edge| [e.start.min(e.end), e.start.max(e.end)];
+    if ex == ey || a.start == a.end || ends(a) != ends(c) {
+        return false;
+    }
+    let reach = a.tolerance.get() + c.tolerance.get() + t.chord + LINEAR_RESOLUTION;
+    let points = |e: EdgeId| &samples[e.index()].as_ref().expect("sampled").points;
+    // Every point of `p` within `reach` of the polyline `q`.
+    let near = |p: &[Point3], q: &[Point3]| {
+        p.iter().all(|&o| {
+            q.windows(2).any(|s| {
+                let d = s[1] - s[0];
+                let len2 = d.dot(d);
+                let k = if len2 > 0.0 {
+                    ((o - s[0]).dot(d) / len2).clamp(0.0, 1.0)
+                } else {
+                    0.0
+                };
+                (s[0] + d * k).distance(o) <= reach
+            })
+        })
+    };
+    near(points(ex), points(ey)) && near(points(ey), points(ex))
+}
+
+#[cfg(test)]
+mod tests;
