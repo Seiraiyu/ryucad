@@ -341,20 +341,6 @@ pub(crate) fn before_sending(f: impl FnOnce()) {
     }
 }
 
-/// What a CLI does when its request reached no daemon (`e`): the warning
-/// to give once it has run in this process instead, or the refusal. While
-/// the daemon it started is still alive that one may come up and write
-/// for another client, and nothing locks a project's files between two
-/// processes (#2553), so a request that `writes` is refused.
-pub fn instead(e: Error, writes: bool) -> Result<String> {
-    if !writes || e.details.get("starting") != Some(&json!(true)) {
-        return Ok(format!("{}; ran in process", e.message));
-    }
-    let mut e = e;
-    e.message = format!("{}, so nothing was written; try again", e.message);
-    Err(e)
-}
-
 /// The warning of a CLI whose request reached no daemon (`e`) and which
 /// answered it itself.
 pub fn ran_here(e: &Error) -> String {
@@ -692,7 +678,7 @@ fn alive<P: Serve>(endpoint: &Endpoint<P>) -> Option<u32> {
 
 /// Connects to the daemon started at `at`, waiting until `limit` after
 /// that while `alive` gives its process ID, and [`START_WAIT`] otherwise.
-/// At the limit the error's details say `starting`, for [`instead`].
+/// At the limit the error's details say `starting`, for a session, which asks again.
 fn wait_for<P>(
     endpoint: &Endpoint<P>,
     at: Instant,
@@ -1142,8 +1128,6 @@ mod tests {
         let e = got.map(|_| ()).unwrap_err();
         assert!(at.elapsed() >= START_WAIT && at.elapsed() < Duration::from_secs(30));
         assert!(e.details.get("starting").is_none(), "{e:?}");
-        // Nothing of ours can write any more, so even a write runs here.
-        assert!(instead(e, true).unwrap().ends_with("; ran in process"));
     }
 
     #[test]
@@ -1154,9 +1138,7 @@ mod tests {
         let got = wait_for(&e, Instant::now(), limit, &mut || Some(7));
         let e = got.map(|_| ()).unwrap_err();
         assert_eq!((e.code, &e.details["pid"]), (Code::Daemon, &json!(7)));
-        assert!(instead(e.clone(), false).is_ok());
-        let e = instead(e, true).unwrap_err();
-        assert!(e.message.contains("nothing was written"), "{}", e.message);
+        assert_eq!(e.details["starting"], true, "a session asks again");
     }
 
     fn this_build(dir: &Path) -> Daemon<Test> {
