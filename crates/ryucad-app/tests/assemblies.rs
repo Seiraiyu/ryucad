@@ -5,6 +5,7 @@
 mod common;
 
 use common::{Project, mated, ryucad};
+use ryucad::live::SelectMode;
 use ryucad_app::core::workspace::Workspace;
 use std::sync::Arc;
 use std::time::Duration;
@@ -367,6 +368,125 @@ fn a_late_notification_undoes_nothing_the_window_did_since() {
     // And so is an agent's change to the window.
     p.ok(&["xray", "off"]);
     assert!(ws.wait_until(WAIT, |ws| !ws.model.xray));
+}
+
+/// #2667: a click, a section plane, a slider let go and Play show before
+/// the session answers. A notification of the window as it was, heard before the answer, doesn't
+/// put them back; what the session says after its answer is heard, and a
+/// refused click goes.
+#[test]
+fn a_notification_before_the_answer_undoes_nothing_shown() {
+    let p = with_motions();
+    let steps = r#"[{"instances": ["b2"], "translate": [0, 0, 10]}]"#;
+    p.ok(&["explode", "save", "frame", "apart", "--steps", steps]);
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()));
+    ws.set_focus(Some("frame".into()));
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()
+        && ws.assembly.explodes.part.is_some()
+        && ws.assembly.motions.part.is_some()));
+    let selected = |ws: &Workspace| ws.myself().unwrap().selection.clone();
+    let (b1, b2) = ("frame/b1".to_owned(), "frame/b2".to_owned());
+    let heard = |ws: &mut Workspace, told: &serde_json::Value| {
+        assert!(!ws.idle(), "answered already");
+        ws.hear("participant.changed", told);
+    };
+
+    ws.select(vec![b1.clone()], SelectMode::Replace);
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()));
+    let before = told(&p);
+    assert_eq!(before["participant"]["selection"], serde_json::json!([b1]));
+    // Two clicks, neither answered: nothing pumps the window's link here.
+    ws.select(vec![b2.clone()], SelectMode::Add);
+    heard(&mut ws, &before);
+    assert_eq!(selected(&ws), [b1.clone(), b2.clone()]);
+    ws.select(vec![b1.clone()], SelectMode::Remove);
+    heard(&mut ws, &before);
+    assert_eq!(selected(&ws), [b2.as_str()]);
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()));
+    assert_eq!(selected(&ws), [b2.as_str()]);
+    // One the session refuses goes, back to what it has.
+    ws.select(vec!["frame/none".into()], SelectMode::Replace);
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()));
+    assert_eq!(selected(&ws), [b2.as_str()]);
+
+    let before = told(&p);
+    let plane = ryucad::section::Plane::new([0.0; 3], [0.0, 0.0, 1.0]).unwrap();
+    ws.set_sections(vec![plane]);
+    heard(&mut ws, &before);
+    assert_eq!(ws.view.sections.planes.len(), 1, "the plane went");
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()));
+    assert_eq!(ws.view.sections.planes.len(), 1);
+    // An agent's change to the window comes through as ever.
+    p.ok(&["section", "--off"]);
+    assert!(ws.wait_until(WAIT, |ws| ws.view.sections.planes.is_empty()));
+
+    // The motion's slider and Play, against the motion shown elsewhere.
+    ws.show_motion(Some("lift"), Some(0.75), Some(false), false);
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && ws.assembly.motions.shown.is_some()));
+    let elsewhere = told(&p);
+    ws.show_motion(None, Some(0.25), Some(false), false);
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()));
+    // As the window last heard it, but where the motion was.
+    let mut before = told(&p);
+    before["participant"]["motion"] = elsewhere["participant"]["motion"].clone();
+    let at = |ws: &Workspace| {
+        let m = &ws.assembly.motions;
+        m.fraction(std::time::Instant::now()).unwrap()
+    };
+    ws.jump_motion(0.5);
+    heard(&mut ws, &before);
+    assert_eq!(at(&ws), 0.5, "the motion's slider went back");
+    // Another, let go before the first is answered: the first's answer
+    // doesn't take it back either.
+    ws.jump_motion(1.0);
+    while !ws.idle() {
+        ws.wait_until(Duration::from_millis(1), |_| false);
+        assert_eq!(at(&ws), 1.0, "the first answer took the slider back");
+    }
+    ws.play_motion(true);
+    let started = ws.assembly.motions.started;
+    heard(&mut ws, &before);
+    assert!(ws.assembly.motions.playing());
+    assert_eq!(ws.assembly.motions.started, started, "Play began again");
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()) && ws.assembly.motions.playing());
+    ws.play_motion(false);
+    heard(&mut ws, &before);
+    assert!(!ws.assembly.motions.playing());
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()) && !ws.assembly.motions.playing());
+
+    // The explode's slider.
+    ws.show_explode(Some("apart"), Some(0.25), false);
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && ws.assembly.explodes.shown.is_some()));
+    let mut before = told(&p);
+    before["participant"]["explode"]["fraction"] = serde_json::json!(0.75);
+    ws.slide_explode(0.5);
+    ws.show_explode(None, Some(0.5), false);
+    heard(&mut ws, &before);
+    assert_eq!(
+        ws.assembly.explodes.sliding,
+        Some(0.5),
+        "the explode's slider went back"
+    );
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()));
+    let shown = ws.assembly.explodes.shown.as_ref().unwrap();
+    assert_eq!((shown.fraction, ws.assembly.explodes.sliding), (0.5, None));
+    // Refused, it goes back to what the session has.
+    ws.slide_explode(1.0);
+    ws.show_explode(Some("none"), Some(1.0), false);
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()));
+    assert_eq!(ws.assembly.explodes.sliding, None);
+    assert_eq!(ws.assembly.explodes.shown.as_ref().unwrap().fraction, 0.5);
+
+    // What the session said after its answer, heard before it, is newer.
+    let mut later = told(&p);
+    later["participant"]["seq"] = serde_json::json!(1_000_000);
+    later["participant"]["selection"] = serde_json::json!([]);
+    ws.select(vec![b1.clone()], SelectMode::Replace);
+    heard(&mut ws, &later);
+    assert_eq!(selected(&ws), [b1]);
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()));
+    assert!(selected(&ws).is_empty());
 }
 
 #[test]

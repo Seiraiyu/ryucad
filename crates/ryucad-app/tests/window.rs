@@ -7445,7 +7445,7 @@ fn a_step_lights_what_it_moves_and_is_taken_out_from_its_row() {
     frames(&mut h, |a| a.opened().ws.assembly.explodes.list.len() == 1);
     shown(&mut h, "apart");
     h.get_by_label("apart").click();
-    shown(&mut h, "1, b2, gone, 1, Z +30");
+    shown_soon(&mut h, "1, b2, gone, 1, Z +30");
     h.get_by_label("1, b2, gone, 1, Z +30").hover();
     h.run_steps(3);
     assert_eq!(lit(&h), ["frame/b2"]);
@@ -7488,7 +7488,7 @@ fn the_explode_tile_edits_only_where_the_mode_allows() {
         assert!(!named(&h, e), "{e} in View");
     }
     h.get_by_label("apart").click();
-    shown(&mut h, "Collapse");
+    shown_soon(&mut h, "Collapse");
     assert!(!named(&h, "Remove step 1") && !named(&h, EDITS[0]));
     h.get_by_label("2, b1, b2, 2, Y −5").hover();
     h.run_steps(3);

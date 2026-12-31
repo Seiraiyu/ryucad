@@ -165,8 +165,13 @@ pub struct Disk {
     /// Keys a prefetch found the remote lacks: not asked for again one by
     /// one before they are built here.
     absent: Mutex<BTreeSet<String>>,
+    /// Keys the remote wasn't asked for, or didn't answer for, as it is
+    /// skipped: one then built here counts in `unasked`.
+    skipped: Mutex<BTreeSet<String>>,
     /// Entries of its own (built here, not read) this process has stored.
     stored: AtomicU64,
+    /// Of those, the ones built because the remote was skipped (#2548).
+    unasked: AtomicU64,
 }
 
 /// The OS cache folder for ryucad, or `RYUCAD_CACHE_DIR`.
@@ -326,7 +331,9 @@ impl Disk {
             remote: RwLock::new(None),
             fetched: Mutex::new(BTreeSet::new()),
             absent: Mutex::new(BTreeSet::new()),
+            skipped: Mutex::new(BTreeSet::new()),
             stored: AtomicU64::new(0),
+            unasked: AtomicU64::new(0),
         }
     }
 
@@ -334,6 +341,12 @@ impl Disk {
     /// this process has stored.
     pub fn stored(&self) -> u64 {
         self.stored.load(Ordering::Relaxed)
+    }
+
+    /// How many of those were built because the remote was skipped, not
+    /// because it lacked them.
+    pub fn unasked(&self) -> u64 {
+        self.unasked.load(Ordering::Relaxed)
     }
 
     /// The cache with `remote` behind it.
@@ -415,7 +428,14 @@ impl Disk {
         if !kind.shared() || lock(&self.absent).contains(&key) {
             return None;
         }
-        let entry = self.remote()?.get(kind, &key)?;
+        let entry = match self.remote()?.get(kind, &key) {
+            remote::Answer::Held(entry) => entry,
+            remote::Answer::Lacks => return None,
+            remote::Answer::Skipped => {
+                lock(&self.skipped).insert(key);
+                return None;
+            }
+        };
         self.keep(kind, &key, &entry);
         Some(entry[HEADER_LEN..].to_vec())
     }
@@ -434,7 +454,7 @@ impl Disk {
     /// this cache doesn't hold, and keeps what it has: what a rebuild of a
     /// depth of features, or a batch of meshes, will read next.
     pub fn prefetch(&self, kind: Kind, inputs: &[Vec<u8>]) {
-        let Some(remote) = self.remote().filter(|r| r.available()) else {
+        let Some(remote) = self.remote().filter(|r| r.may_ask()) else {
             return;
         };
         let wanted: Vec<(Kind, String)> = inputs
@@ -449,19 +469,23 @@ impl Disk {
             return;
         }
         let mut lacking: BTreeSet<String> = wanted.into_iter().map(|(_, k)| k).collect();
-        for (kind, key, entry) in remote.fetch(
+        let got = remote.fetch(
             &lacking
                 .iter()
                 .map(|k| (kind, k.clone()))
                 .collect::<Vec<_>>(),
-        ) {
+        );
+        for (kind, key, entry) in got.entries {
             self.keep(kind, &key, &entry);
             lacking.remove(&key);
         }
-        // Unless the remote couldn't be asked at all.
-        if remote.available() {
-            lock(&self.absent).append(&mut lacking);
+        // What it couldn't be asked for it may hold.
+        for name in &got.unasked {
+            if let Some((_, key)) = wire::parse_name(name) {
+                lacking.remove(key);
+            }
         }
+        lock(&self.absent).append(&mut lacking);
     }
 
     /// The whole entry (header and all) of `kind` under `key`, if the cache
@@ -538,9 +562,12 @@ impl Disk {
         }
         let bytes = entry(&self.build, payload_bytes);
         lock(&self.absent).remove(&key);
+        let skipped = lock(&self.skipped).remove(&key);
         match self.put_entry(kind, &key, &bytes) {
             Ok(true) => {
                 self.stored.fetch_add(1, Ordering::Relaxed);
+                self.unasked
+                    .fetch_add(u64::from(skipped), Ordering::Relaxed);
                 if let Some(r) = self.remote().filter(|_| kind.shared()) {
                     r.send_later(kind, key, bytes);
                 }
@@ -706,7 +733,9 @@ impl Disk {
             remote: RwLock::new(None),
             fetched: Mutex::new(BTreeSet::new()),
             absent: Mutex::new(BTreeSet::new()),
+            skipped: Mutex::new(BTreeSet::new()),
             stored: AtomicU64::new(0),
+            unasked: AtomicU64::new(0),
         };
         std::thread::spawn(move || {
             trimmer.trim(trimmer.max_bytes());
@@ -1322,6 +1351,147 @@ mod tests {
             b.get(Kind::Feature, &inputs[35]).as_deref(),
             Some(&b"built on b"[..])
         );
+    }
+
+    /// A cache of forty features the team built, and an empty disk before
+    /// it whose skips never end by themselves unless `backoff` says so:
+    /// nothing here depends on how fast the machine is.
+    fn forty(dir: &Path, backoff: Duration) -> (remote::fake::Fake, Disk, Vec<Vec<u8>>) {
+        use remote::fake::{Fake, READ, WRITE};
+        let fake = Fake::start();
+        let a = remote_disk(&dir.join("a"), &fake, WRITE);
+        let inputs: Vec<Vec<u8>> = (0..40u32).map(|i| i.to_le_bytes().to_vec()).collect();
+        for i in &inputs {
+            a.put(Kind::Feature, i, i);
+        }
+        assert!(a.remote().unwrap().flush(Duration::from_secs(60)));
+        let b = remote_disk(&dir.join("b"), &fake, READ);
+        b.set_remote(Some(remote::Remote::new(remote::Options {
+            write: false,
+            timeout: Duration::from_secs(2),
+            backoff,
+            ..remote::tests::options(&fake, Some(READ))
+        })));
+        (fake, b, inputs)
+    }
+
+    /// Every input read, or built where the cache gives nothing; how many
+    /// were fetched, built, and built because the remote was skipped.
+    fn read_or_build(d: &Disk, inputs: &[Vec<u8>]) -> (usize, u64, u64) {
+        let mut fetched = 0;
+        for i in inputs {
+            match d.get(Kind::Feature, i) {
+                Some(got) => {
+                    assert_eq!(&got, i, "the same bytes, fetched");
+                    fetched += 1;
+                }
+                None => d.put(Kind::Feature, i, i),
+            }
+            assert_eq!(d.get(Kind::Feature, i).as_deref(), Some(&i[..]));
+        }
+        (fetched, d.stored(), d.unasked())
+    }
+
+    const NEVER: Duration = Duration::from_secs(3600);
+
+    /// #2548: one slow answer among many is asked for again, and nothing
+    /// is built for it.
+    #[test]
+    fn one_slow_answer_doesnt_skip_the_remote() {
+        let dir = tempfile::tempdir().unwrap();
+        let (fake, b, inputs) = forty(dir.path(), NEVER);
+        fake.with(|s| s.mute = 10..11);
+        assert_eq!(read_or_build(&b, &inputs), (40, 0, 0));
+        assert_eq!(fake.count("GET", "/v1/"), 41);
+        // In a batch too.
+        let c = remote_disk(&dir.path().join("c"), &fake, remote::fake::READ);
+        c.set_remote(b.remote().map(|_| {
+            remote::Remote::new(remote::Options {
+                timeout: Duration::from_secs(2),
+                backoff: NEVER,
+                ..remote::tests::options(&fake, Some(remote::fake::READ))
+            })
+        }));
+        // `has` is answered, the first `get` isn't.
+        fake.with(|s| s.mute = 42..43);
+        c.prefetch(Kind::Feature, &inputs);
+        assert_eq!(c.stats().entries, 40);
+        assert_eq!(fake.count("POST", "/v1/get"), 2);
+    }
+
+    /// One dead from the start is asked once, as before.
+    #[test]
+    fn a_dead_remote_is_asked_once() {
+        let dir = tempfile::tempdir().unwrap();
+        let (fake, b, inputs) = forty(dir.path(), NEVER);
+        fake.with(|s| s.mute = 0..usize::MAX);
+        b.prefetch(Kind::Feature, &inputs);
+        assert_eq!(read_or_build(&b, &inputs), (0, 40, 40));
+        assert_eq!(fake.count("POST", "/v1/") + fake.count("GET", "/v1/"), 1);
+    }
+
+    /// One that dies halfway is asked once more, then skipped.
+    #[test]
+    fn a_remote_that_dies_halfway_is_asked_once_more() {
+        let dir = tempfile::tempdir().unwrap();
+        let (fake, b, inputs) = forty(dir.path(), NEVER);
+        fake.with(|s| s.mute = 25..usize::MAX);
+        assert_eq!(read_or_build(&b, &inputs), (25, 15, 15));
+        assert_eq!(fake.count("GET", "/v1/"), 27);
+    }
+
+    /// What the remote lacks isn't counted as skipped, and an error it
+    /// answers with is not asked for again.
+    #[test]
+    fn what_a_remote_lacks_is_not_skipped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (fake, b, mut inputs) = forty(dir.path(), NEVER);
+        inputs.truncate(30);
+        inputs.extend((100..105u32).map(|i| i.to_le_bytes().to_vec()));
+        assert_eq!(read_or_build(&b, &inputs), (30, 5, 0));
+        let asked = fake.count("GET", "/v1/");
+        fake.with(|s| s.fail = Some(503));
+        let more = [vec![200], vec![201]];
+        assert_eq!(read_or_build(&b, &more), (0, 7, 2));
+        assert_eq!(fake.count("GET", "/v1/"), asked + 1);
+    }
+
+    /// A patient remote waits out its first skip and asks again; the next
+    /// skip is one, as is any too long to wait for.
+    #[test]
+    fn a_patient_remote_waits_out_one_skip() {
+        let dir = tempfile::tempdir().unwrap();
+        let (fake, b, inputs) = forty(dir.path(), Duration::from_millis(100));
+        fake.with(|s| s.mute = 0..1);
+        let remote = b.remote().unwrap();
+        let patient = remote.patiently();
+        b.prefetch(Kind::Feature, &inputs);
+        assert_eq!(b.stats().entries, 40);
+        assert_eq!(fake.count("POST", "/v1/has"), 2);
+        drop(patient);
+        // Dead for good: asked, waited for, asked again, and left.
+        let e = tempfile::tempdir().unwrap();
+        let (fake, b, inputs) = forty(e.path(), Duration::from_millis(100));
+        fake.with(|s| s.mute = 0..usize::MAX);
+        let remote = b.remote().unwrap();
+        let patient = remote.patiently();
+        b.prefetch(Kind::Feature, &inputs);
+        assert_eq!(b.stats().entries, 0);
+        assert_eq!(fake.count("POST", "/v1/has"), 2);
+        drop(patient);
+        // An hour's skip isn't waited for, nor a refused token's.
+        for (token, mute) in [(remote::fake::READ, 0..usize::MAX), ("nobody's", 0..0)] {
+            let o = remote::Options {
+                backoff: NEVER,
+                ..remote::tests::options(&fake, Some(token))
+            };
+            let r = Arc::new(remote::Remote::new(o));
+            fake.with(|s| s.mute = mute);
+            let _patient = r.patiently();
+            let key = b.key(Kind::Feature, &inputs[0]);
+            assert_eq!(r.get(Kind::Feature, &key), remote::Answer::Skipped);
+            assert!(!r.may_ask());
+        }
     }
 
     #[test]
