@@ -1716,8 +1716,10 @@ fn ftc_07s_run_is_a_quarter_round_the_circle() {
 /// work cut) the pair is `Uncertain` in a first build within a rung's
 /// cap; carried over their near boxes, with every input face but the pair
 /// counted deleted, their working faces' boxes are apart, so the table
-/// never meets them.
-fn apart_over_near_boxes(input: &[u8], work: &[u8]) {
+/// never meets them. One pair (`meets`) does meet over the rung's box, in
+/// a loop of two stretches: its fit ran backwards at the loop's tip and
+/// failed until #2583.
+fn apart_over_near_boxes(input: &[u8], work: &[u8], meets: bool) {
     use crate::codec::decode_body;
     let input = decode_body(input).unwrap();
     let work = decode_body(work).unwrap();
@@ -1731,7 +1733,8 @@ fn apart_over_near_boxes(input: &[u8], work: &[u8]) {
         })
         .collect();
     // Over the rung's box: uncertain in a first build (no tube contact
-    // there), within a rung's cap.
+    // there), within a rung's cap, or met there on both surfaces, never
+    // turning back.
     // unmetered: a unit test.
     let m = crate::work::Meter::free();
     let met = m.first_build(|| {
@@ -1739,7 +1742,31 @@ fn apart_over_near_boxes(input: &[u8], work: &[u8]) {
             crate::intersect::face_face_in((&work, pair[0]), (&work, pair[1]), &m)
         })
     });
-    assert!(met.is_err(), "met over the rung's box: {met:?}");
+    if meets {
+        let Ok(crate::intersect::FaceMeet::Meet {
+            stretches,
+            contacts,
+        }) = met
+        else {
+            panic!("not met over the rung's box: {met:?}");
+        };
+        assert_eq!((stretches.len(), contacts.len()), (2, 0));
+        for s in &stretches {
+            let mut last: Option<Vector3> = None;
+            for k in 0..=2000 {
+                let t = s.range[0] + (s.range[1] - s.range[0]) * f64::from(k) / 2000.0;
+                let c = s.curve.eval(t);
+                for &f in &pair {
+                    let off = work.surfaces[work.faces[f].surface].distance(c.point);
+                    assert!(off <= s.tolerance, "{off} off at {t}");
+                }
+                assert!(last.is_none_or(|l| l.dot(c.d1) > 0.0), "back at {t}");
+                last = Some(c.d1);
+            }
+        }
+    } else {
+        assert!(met.is_err(), "met over the rung's box: {met:?}");
+    }
     // Every other input face is changed.
     let changes = Changes {
         deleted: input.faces().filter(|f| !inputs.contains(f)).collect(),
@@ -1780,6 +1807,7 @@ fn ftc_07s_carried_pair_is_apart_over_near_boxes() {
     apart_over_near_boxes(
         include_bytes!("../../../tests/data/nist_ftc_07_near_input.body"),
         include_bytes!("../../../tests/data/nist_ftc_07_near_work.body"),
+        false,
     );
 }
 
@@ -1795,6 +1823,7 @@ fn ftc_10s_tube_pair_is_apart_over_near_boxes() {
     apart_over_near_boxes(
         include_bytes!("../../../tests/data/nist_ftc_10_near_input.body"),
         include_bytes!("../../../tests/data/nist_ftc_10_near_work.body"),
+        false,
     );
 }
 
@@ -1809,6 +1838,7 @@ fn stc_10s_tube_pair_is_apart_over_near_boxes() {
     apart_over_near_boxes(
         include_bytes!("../../../tests/data/nist_stc_10_near_input.body"),
         include_bytes!("../../../tests/data/nist_stc_10_near_work.body"),
+        false,
     );
 }
 
@@ -1824,6 +1854,7 @@ fn ctc_02s_carried_cylinders_are_apart_over_near_boxes() {
     apart_over_near_boxes(
         include_bytes!("../../../tests/data/nist_ctc_02_near_input.body"),
         include_bytes!("../../../tests/data/nist_ctc_02_near_work.body"),
+        true,
     );
 }
 
