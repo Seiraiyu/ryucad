@@ -322,6 +322,35 @@ mod tests {
             .clone()
     }
 
+    /// #2662: a batch that panics between two files names both, and the
+    /// daemon's `undo` takes the written one back.
+    #[test]
+    fn a_batch_stopped_partway_names_its_files_and_is_undone() {
+        let (dir, mut s, mut live) = project();
+        let root = dir.path().canonicalize().unwrap();
+        let before = on_disk(&root);
+        let ops = json!({"ops": [
+            {"method": "block.create", "params": {"name": "C", "id": "c"}},
+            {"method": "block.create", "params": {"name": "D", "id": "d"}},
+        ]});
+        // The first file it writes, found by a run that is undone.
+        call(&mut s, &mut live, &root, "batch", ops.clone()).unwrap();
+        let made: Vec<String> = on_disk(&root).into_keys().collect();
+        let new = made.iter().find(|p| !before.contains_key(*p)).unwrap();
+        call(&mut s, &mut live, &root, "undo", json!({})).unwrap();
+        assert_eq!(on_disk(&root), before);
+        ryu_doc::testing::panic_after_writing(&new.split('/').fold(root.clone(), |p, s| p.join(s)));
+        let e = call(&mut s, &mut live, &root, "batch", ops).unwrap_err();
+        assert_eq!(e.code, Code::Internal);
+        assert_eq!(e.details["written"], json!([new]));
+        let left = e.details["unwritten"].as_array().unwrap();
+        assert!(!left.is_empty() && !left.contains(&json!(new)), "{left:?}");
+        assert!(e.message.contains("`ryueda undo`"), "{}", e.message);
+        assert_ne!(on_disk(&root), before);
+        call(&mut s, &mut live, &root, "undo", json!({})).unwrap();
+        assert_eq!(on_disk(&root), before);
+    }
+
     #[test]
     fn each_op_sees_what_the_ones_before_it_wrote() {
         let (dir, mut s, mut live) = project();

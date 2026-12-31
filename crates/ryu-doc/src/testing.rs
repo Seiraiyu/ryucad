@@ -25,6 +25,25 @@ pub fn write_program(path: &std::path::Path, text: &str) {
     assert!(done.success(), "{} isn't written: {done}", path.display());
 }
 
+/// The files after whose writing this process panics, once each.
+static STOPS: std::sync::Mutex<Vec<std::path::PathBuf>> = std::sync::Mutex::new(Vec::new());
+
+/// Has the next write of `path` panic once it is written: a request that
+/// stops partway through a write of several files.
+pub fn panic_after_writing(path: &std::path::Path) {
+    let mut stops = STOPS.lock().unwrap_or_else(|p| p.into_inner());
+    stops.push(path.to_path_buf());
+}
+
+pub(crate) fn stop_after(path: &std::path::Path) {
+    let mut stops = STOPS.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(i) = stops.iter().position(|p| p == path) {
+        stops.remove(i);
+        drop(stops);
+        panic!("stopped after writing {}", path.display());
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::write_program;

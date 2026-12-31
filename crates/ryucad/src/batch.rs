@@ -412,6 +412,7 @@ fn write(session: &mut Session, writes: Vec<(String, Option<Bytes>)>) -> Result<
 fn put(session: &mut Session, writes: &[(String, Option<Bytes>)]) -> Result<()> {
     let root = session.root().to_path_buf();
     let path = |rel: &str| rel.split('/').fold(root.clone(), |p, s| p.join(s));
+    crate::doc::source::plan_writes(writes.iter().map(|(rel, _)| path(rel)));
     for (rel, bytes) in writes {
         match bytes {
             Some(b) => session.write_bytes(&path(rel), b)?,

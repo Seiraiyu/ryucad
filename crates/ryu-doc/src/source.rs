@@ -542,6 +542,7 @@ fn take_first(first: &First) -> Option<Error> {
 /// that defers syncs ([`defer_syncs`]) each file is [`write_atomic`]'s,
 /// under [`hold_syncs`], as before.
 pub fn write_batch(files: &[(PathBuf, &[u8])]) -> Result<Batch> {
+    plan_writes(files.iter().map(|(p, _)| p.clone()));
     if SYNCER.get().is_some() {
         let _hold = hold_syncs();
         for (p, b) in files {
@@ -785,13 +786,85 @@ pub fn note_writes() {
 /// Notes that this process wrote or removed `path`, if anything takes the
 /// notes ([`note_writes`]).
 pub fn note_written(path: &Path) {
-    if !NOTING.load(Ordering::Relaxed) {
+    if TRACKS.load(Ordering::Relaxed) {
+        let mut t = TRACKING.lock().unwrap_or_else(|p| p.into_inner());
+        for t in t.iter_mut().filter(|t| path.starts_with(&t.root)) {
+            t.planned.remove(path);
+            t.written.insert(path.to_path_buf());
+        }
+    }
+    if NOTING.load(Ordering::Relaxed) {
+        WRITTEN
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(path.to_path_buf());
+    }
+    #[cfg(any(test, feature = "testing"))]
+    crate::testing::stop_after(path);
+}
+
+/// What one request has written under `root`, and what it still means to.
+struct Tracked {
+    root: PathBuf,
+    written: BTreeSet<PathBuf>,
+    planned: BTreeSet<PathBuf>,
+}
+
+static TRACKING: Mutex<Vec<Tracked>> = Mutex::new(Vec::new());
+/// Whether any request is tracked: other writes pay nothing.
+static TRACKS: AtomicBool = AtomicBool::new(false);
+
+/// Follows what this process writes and removes under a folder while a
+/// request runs, so a panic partway through a write can say which files
+/// were written and which weren't (#2662).
+pub struct Tracking(PathBuf);
+
+impl Tracking {
+    /// Follows `root` until [`Self::end`] or a drop.
+    pub fn begin(root: &Path) -> Tracking {
+        let mut t = TRACKING.lock().unwrap_or_else(|p| p.into_inner());
+        t.push(Tracked {
+            root: root.to_path_buf(),
+            written: BTreeSet::new(),
+            planned: BTreeSet::new(),
+        });
+        TRACKS.store(true, Ordering::Relaxed);
+        Tracking(root.to_path_buf())
+    }
+
+    /// The paths written or removed, and those planned ([`plan_writes`])
+    /// and never reached.
+    pub fn end(self) -> (BTreeSet<PathBuf>, BTreeSet<PathBuf>) {
+        self.take().unwrap_or_default()
+    }
+
+    fn take(&self) -> Option<(BTreeSet<PathBuf>, BTreeSet<PathBuf>)> {
+        let mut t = TRACKING.lock().unwrap_or_else(|p| p.into_inner());
+        let i = t.iter().rposition(|t| t.root == self.0)?;
+        let t0 = t.remove(i);
+        TRACKS.store(!t.is_empty(), Ordering::Relaxed);
+        Some((t0.written, t0.planned))
+    }
+}
+
+impl Drop for Tracking {
+    fn drop(&mut self) {
+        self.take();
+    }
+}
+
+/// Says which files a write of several is about to write or remove, for a
+/// request [`Tracking`] follows: called before the first of them.
+pub fn plan_writes(paths: impl IntoIterator<Item = PathBuf>) {
+    if !TRACKS.load(Ordering::Relaxed) {
         return;
     }
-    WRITTEN
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .insert(path.to_path_buf());
+    let paths: Vec<PathBuf> = paths.into_iter().collect();
+    let mut t = TRACKING.lock().unwrap_or_else(|p| p.into_inner());
+    for t in t.iter_mut() {
+        let here = paths.iter().filter(|p| p.starts_with(&t.root));
+        t.planned.extend(here.cloned());
+    }
 }
 
 /// Takes the noted paths at or under any of `roots`, leaving the rest

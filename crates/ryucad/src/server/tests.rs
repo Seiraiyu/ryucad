@@ -3366,7 +3366,11 @@ fn a_panic_is_an_internal_error_and_drops_the_session() {
     assert!(slot.is_some());
     let prev = std::panic::take_hook();
     std::panic::set_hook(Box::new(|_| {}));
-    let e = guarded::<Value>(&mut slot, dir.path(), false, |_| panic!("boom")).unwrap_err();
+    let stopped = guarded::<Value>(&mut slot, dir.path(), false, |_| panic!("boom"));
+    let e = stopped
+        .err()
+        .expect("it stops")
+        .answer(None::<&mut Live>, None, None);
     std::panic::set_hook(prev);
     assert_eq!(
         (e.code, e.details["panic"].as_str()),
@@ -3374,6 +3378,56 @@ fn a_panic_is_an_internal_error_and_drops_the_session() {
     );
     assert!(slot.is_none());
     assert!(handle_safely(&mut slot, None, None, dir.path(), Request::PartList {}).is_ok());
+}
+
+/// A `batch` creating the parts `a` and `b`, which panics with `a`'s file
+/// written and `b`'s not, and its error (#2662).
+fn stopped_batch(root: &Path, slot: &mut Option<Session>, live: Option<&mut Live>) -> Error {
+    let ops = json!({"ops": [
+        {"method": "part.create", "params": {"part": "a"}},
+        {"method": "part.create", "params": {"part": "b"}},
+    ]});
+    ryu_doc::testing::panic_after_writing(&root.join("parts").join("a").join("part.json"));
+    let req = Request::from_rpc("batch", Some(ops)).unwrap();
+    let e = handle_safely(slot, live, None, root, req).err();
+    let e = e.expect("it stops partway");
+    assert_eq!(e.code, Code::Internal);
+    assert_eq!(e.details["written"], json!(["parts/a/part.json"]));
+    assert_eq!(e.details["unwritten"], json!(["parts/b/part.json"]));
+    for named in ["parts/a/part.json", "but not parts/b/part.json"] {
+        assert!(e.message.contains(named), "{}", e.message);
+    }
+    e
+}
+
+#[test]
+fn a_write_stopped_partway_is_named_and_undone() {
+    let (dir, _) = fresh();
+    let root = dir.path().canonicalize().unwrap();
+    let (mut slot, mut live) = (None, Live::new());
+    let mut ask = |live: &mut Live, slot: &mut Option<Session>, method: &str| {
+        let req = Request::from_rpc(method, Some(json!({}))).unwrap();
+        handle_safely(slot, Some(live), None, &root, req).map(|a| a.result)
+    };
+    ask(&mut live, &mut slot, "part.list").unwrap();
+    let e = stopped_batch(&root, &mut slot, Some(&mut live));
+    assert!(e.message.contains("`ryucad undo`"), "{}", e.message);
+    assert_eq!(live.log.entries().last().unwrap().method, "batch");
+    let parts = ask(&mut live, &mut slot, "part.list").unwrap();
+    assert_eq!(parts["parts"].as_array().unwrap().len(), 1);
+    ask(&mut live, &mut slot, "undo").unwrap();
+    assert!(!root.join("parts/a/part.json").exists());
+    let parts = ask(&mut live, &mut slot, "part.list").unwrap();
+    assert_eq!(parts["parts"], json!([]));
+}
+
+#[test]
+fn a_write_stopped_partway_with_no_daemon_says_what_git_can_do() {
+    let (dir, _) = fresh();
+    let root = dir.path().canonicalize().unwrap();
+    let e = stopped_batch(&root, &mut None, None);
+    assert!(e.message.contains("`git restore <file>`"), "{}", e.message);
+    assert!(!e.message.contains("undo`"), "{}", e.message);
 }
 
 #[test]

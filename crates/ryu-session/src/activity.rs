@@ -518,6 +518,7 @@ fn revert(project: &dyn Project, files: &[FileChange]) -> Result<Vec<FileChange>
     // The files of each step are written side by side: each waits on its
     // disk, and undoing an import writes thousands.
     let root = project.root();
+    ryu_doc::source::plan_writes(files.iter().map(|f| root.join(&f.path)));
     let index: Vec<bool> = files.iter().map(|f| project.is_index(&f.path)).collect();
     for lists in [false, true] {
         use rayon::prelude::*;
