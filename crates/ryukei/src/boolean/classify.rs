@@ -824,6 +824,11 @@ pub(crate) fn inner_point(
             k *= 0.5;
         }
         if let Some(k) = near {
+            // Within resolution of the arc no side can be told: no point
+            // there, rather than one that could speak for either side.
+            if step * k / 4.0 < LINEAR_RESOLUTION {
+                return None;
+            }
             delta *= k / 4.0;
         }
     }
@@ -841,7 +846,7 @@ pub(crate) fn inner_point(
 mod tests {
     use super::*;
     use crate::boolean::table::build;
-    use crate::geom::{Rigid, Surface, Vector3};
+    use crate::geom::{Frame, Point3, Rigid, Surface, Vector3};
     use crate::name::OpKey;
     use crate::primitive;
     use crate::split::split_all;
@@ -868,6 +873,43 @@ mod tests {
             .collect();
         out.sort_by_key(|c| format!("{c:?}"));
         out
+    }
+
+    #[test]
+    fn a_step_shortened_below_resolution_gives_no_point() {
+        // A rod 40 nm across dips into a ball at a slope of 0.01. The cut
+        // is an oval 40 nm wide and 100 times as long, and a step held
+        // short of its far side came to 2.5 nm (#2355's review).
+        let ball = primitive::sphere(OpKey(1), 0.01, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let (r, len) = (2e-8, 1.2e-5);
+        let (sin, cos) = crate::math::sin_cos(0.01);
+        let along = Vector3::new(-sin, 0.0, cos);
+        let outward = Vector3::new(cos, 0.0, sin);
+        let frame = Frame::new(Point3::new(0.01, 0.0, 0.0), along, outward).unwrap();
+        let place = Rigid::from_frame(&frame).then_after(&at(0.0, 0.0, -len / 2.0));
+        let rod = primitive::cylinder(OpKey(2), r, len, &place).unwrap().0;
+        let ops = [ball, rod];
+        let m = Meter::free(); // unmetered: a test
+        let t = build(&ops, &m).unwrap();
+        let pieces = split_all(&ops, &t, &m).unwrap();
+        let mut ovals = 0;
+        for p in &pieces {
+            let [Boundary::Arcs(arcs)] = &p.loops[..] else {
+                continue;
+            };
+            let [(g, _)] = arcs[..] else { continue };
+            if matches!(t.edges[g].curve, Curve::Circle(_)) {
+                continue; // the rod's own ends
+            }
+            ovals += 1;
+            if let Some((q, _)) = inner_point(&ops, &t, p, 0) {
+                let off = t.edges[g].curve.project(q).distance;
+                assert!(off >= LINEAR_RESOLUTION, "a point {off:e} m off its arc");
+            }
+        }
+        assert!(ovals > 0, "no piece is bounded by one closed arc");
     }
 
     #[test]

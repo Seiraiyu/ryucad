@@ -55,6 +55,11 @@ const MAX_ROUNDS: usize = 40;
 /// before a sample goes between them.
 const MAX_TURN: f64 = 0.25;
 
+/// The least sine of the angle between two surfaces' normals at which
+/// the way their cross product runs is told: nearer to parallel it is
+/// rounding.
+const CLEAR: f64 = 1e-6;
+
 /// How many times a span may be halved while bounding it.
 const MAX_HALVINGS: u32 = 12;
 
@@ -76,6 +81,11 @@ struct Sample {
     d: Vector3,
     uv: [Point2; 2],
     duv: [Vector2; 2],
+    /// Whether the tangent runs the way the surfaces' normals' cross
+    /// product does, which is one way along a whole regular branch; none
+    /// where the normals are within [`CLEAR`] of parallel, or at a pole or
+    /// an apex ([`at_pole`]).
+    way: Option<bool>,
 }
 
 /// `x` moved by whole periods to lie within half a period of `near`.
@@ -158,6 +168,18 @@ fn uv_velocity(s: &Surface, uv: Point2, d: Vector3) -> Option<Vector2> {
     }
     let (x, y) = (e.du.dot(d), e.dv.dot(d));
     Some(Vector2::new((c * x - b * y) / det, (a * y - b * x) / det))
+}
+
+/// Whether `s` at `uv` is within resolution of a pole or an apex: a whole
+/// turn of one parameter (or its whole range) goes no farther. The normal
+/// there is any of those round the pole, whichever foot is found.
+fn at_pole(s: &Surface, uv: Point2) -> bool {
+    let e = s.eval(uv.x, uv.y);
+    let ([ru, rv], (pu, pv)) = (s.domain(), s.periods());
+    let round = |d: Vector3, r: [f64; 2], period: Option<f64>| {
+        d.length() * period.unwrap_or(r[1] - r[0]) <= core::f64::consts::TAU * LINEAR_RESOLUTION
+    };
+    round(e.du, ru, pu) || round(e.dv, rv, pv)
 }
 
 /// Bounds on `|S_u|` and `|S_v|` over a parameter box, in closed form;
@@ -850,7 +872,7 @@ fn fit_branch_capped(
     if traced.closed {
         points.push(points[0]);
     }
-    let mut samples = branch.initial(&points)?;
+    let (mut samples, retaken) = branch.initial(&points)?;
     branch.refine_turns(&mut samples)?;
     branch.one_way(&samples)?;
     let mut bounds: Vec<Option<f64>> = vec![None; samples.len() - 1];
@@ -859,17 +881,21 @@ fn fit_branch_capped(
         let mut worst = 0.0f64;
         let mut split = Vec::new();
         for i in 0..samples.len() - 1 {
+            let target = if retaken {
+                branch.target(&samples[i], &samples[i + 1])
+            } else {
+                LINEAR_RESOLUTION
+            };
             let b = match bounds[i] {
                 Some(b) => b,
                 None => {
-                    let b = branch.span_bound(&samples[i], &samples[i + 1]);
+                    let b = branch.span_bound(&samples[i], &samples[i + 1], target);
                     bounds[i] = Some(b);
                     b
                 }
             };
             worst = worst.max(b);
-            if b > LINEAR_RESOLUTION && samples[i].p.distance(samples[i + 1].p) > LINEAR_RESOLUTION
-            {
+            if b > target && samples[i].p.distance(samples[i + 1].p) > LINEAR_RESOLUTION {
                 split.push(i);
             }
         }
@@ -938,7 +964,18 @@ impl Branch<'_> {
     }
 
     /// Samples at the traced points, with tangents along the chain.
-    fn initial(&self, points: &[Point3]) -> Result<Vec<Sample>, Failure> {
+    ///
+    /// Each tangent is turned to agree with the step to the next point.
+    /// Traced points can be so far apart that the branch turns by more
+    /// than a right angle in one step (round the tip of the long oval a
+    /// slanted bore cuts), and then that step points back along the
+    /// tangent and turns it the wrong way: the fit left such a sample
+    /// backwards, within resolution of both surfaces, and the edge kinked
+    /// (issue #2583). The surfaces' normals' cross product tells: where
+    /// the samples don't all run one way along it, or none could be put
+    /// between two, they are taken again, all the way most of the chain
+    /// runs.
+    fn initial(&self, points: &[Point3]) -> Result<(Vec<Sample>, bool), Failure> {
         // Points a hair apart (a crossing on a cell's corner seen from
         // both sides) are one.
         let mut pts: Vec<Point3> = Vec::with_capacity(points.len());
@@ -954,6 +991,46 @@ impl Branch<'_> {
         if n < 2 {
             return Err(Failure::Uncertain);
         }
+        if let Ok(samples) = self.chain(&pts, None) {
+            let mut ways = samples.iter().filter_map(|s| s.way);
+            let one = ways.next();
+            if ways.all(|w| Some(w) == one) {
+                return Ok((samples, false));
+            }
+        }
+        match self.main_way(&pts)? {
+            Some(way) => Ok((self.chain(&pts, Some(way))?, true)),
+            None => Err(Failure::Uncertain),
+        }
+    }
+
+    /// Which way along the surfaces' normals' cross product the steps
+    /// between the points run, taken together: each weighed by how far it
+    /// goes along the branch's tangent at its start, so that a step round
+    /// a tight turn counts for little, and none from a pole or an apex.
+    /// None when they come out even.
+    fn main_way(&self, pts: &[Point3]) -> Result<Option<bool>, Failure> {
+        let mut along = 0.0;
+        for w in pts.windows(2) {
+            // A point's gradients.
+            self.meter.charge(1)?;
+            let (_, ga) = self.imps[0].eval_grad(w[0], None);
+            let (_, gb) = self.imps[1].eval_grad(w[0], None);
+            let cross = ga.cross(gb);
+            let len = cross.length();
+            let pole = (0..2).any(|k| at_pole(self.surfaces[k], self.uv_near(k, w[0], None)));
+            if !pole && len.is_finite() && len > CLEAR * ga.length() * gb.length() {
+                along += cross.dot(w[1] - w[0]) / len;
+            }
+        }
+        Ok((along != 0.0).then_some(along > 0.0))
+    }
+
+    /// Samples at the points in order, more between where two are too far
+    /// apart to unwrap, their tangents running `way` where it is given
+    /// (see [`Branch::initial`]).
+    fn chain(&self, pts: &[Point3], way: Option<bool>) -> Result<Vec<Sample>, Failure> {
+        let n = pts.len();
         // Each sample is unwrapped next to the one before, so no step may
         // turn a periodic parameter by a quarter period or more (traced
         // points can be far apart where a branch circles near an apex):
@@ -976,10 +1053,10 @@ impl Branch<'_> {
             };
             loop {
                 let Some(last) = out.last().copied() else {
-                    out.push(self.sample(pts[i], chord, None, Some(inward))?);
+                    out.push(self.sample(pts[i], chord, None, Some(inward), way)?);
                     break;
                 };
-                let s = self.sample(pts[i], chord, Some(last.uv), Some(inward))?;
+                let s = self.sample(pts[i], chord, Some(last.uv), Some(inward), way)?;
                 if small(&last, &s) || out.len() >= MAX_SAMPLES {
                     out.push(s);
                     break;
@@ -1001,7 +1078,10 @@ impl Branch<'_> {
 
     /// A sample at `p` on both surfaces, its tangent along the surfaces'
     /// normals' cross product, turned to agree with `along`, or `along`
-    /// itself where the normals are parallel (a singular point).
+    /// itself where the normals are parallel (a singular point). Where
+    /// `way` is given the tangent runs that way along the cross product
+    /// instead, whatever `along` says; but not at a pole or an apex, whose
+    /// normal's side is chance (a turned nose cut along its axis, #2583).
     ///
     /// At a pole or an apex, where a surface's parameters have no
     /// derivative, they are read a little way towards `inward` (into the
@@ -1012,6 +1092,7 @@ impl Branch<'_> {
         along: Vector3,
         near: Option<[Point2; 2]>,
         inward: Option<Vector3>,
+        way: Option<bool>,
     ) -> Result<Sample, Failure> {
         // A sample whose feet are found.
         self.meter.charge(1)?;
@@ -1027,20 +1108,21 @@ impl Branch<'_> {
         // fit of the lead's loop doubled back at its tip (issue #417).
         // Where `normalize` gives a direction this is the same bits.
         let len = cross.length();
-        let d = match (len > 0.0 && len.is_finite()).then(|| cross / len) {
+        let mut uv = [0, 1].map(|k| self.uv_near(k, p, near.map(|n| n[k])));
+        let pole = (0..2).any(|k| at_pole(self.surfaces[k], uv[k]));
+        let (d, way) = match (len > 0.0 && len.is_finite()).then(|| cross / len) {
             Some(t) if len > 1e-8 * ga.length() * gb.length() => {
-                if t.dot(along) < 0.0 {
-                    -t
-                } else {
-                    t
-                }
+                let clear = !pole && len > CLEAR * ga.length() * gb.length();
+                let back = match way {
+                    Some(way) if clear => !way,
+                    _ => t.dot(along) < 0.0,
+                };
+                (if back { -t } else { t }, clear.then_some(!back))
             }
-            _ => along.normalize().ok_or(Failure::Uncertain)?.get(),
+            _ => (along.normalize().ok_or(Failure::Uncertain)?.get(), None),
         };
-        let mut uv = [Point2::ORIGIN; 2];
         let mut duv = [Vector2::ZERO; 2];
         for k in 0..2 {
-            uv[k] = self.uv_near(k, p, near.map(|n| n[k]));
             match uv_velocity(self.surfaces[k], uv[k], d) {
                 Some(v) => duv[k] = v,
                 None => {
@@ -1061,6 +1143,7 @@ impl Branch<'_> {
             d,
             uv,
             duv,
+            way,
         })
     }
 
@@ -1116,7 +1199,10 @@ impl Branch<'_> {
         if (0..2).any(|k| self.off(k, x, a.uv[k])) {
             return Err(Failure::Uncertain);
         }
-        self.sample(x, chord, Some(a.uv), None)
+        // The way both ends say; where one says nothing (beside a pole or
+        // an apex, where the normals are parallel), as the chord runs.
+        let way = a.way.and(b.way);
+        self.sample(x, chord, Some(a.uv), None, way)
     }
 
     /// Checks that the samples run along the branch one way: each chord
@@ -1124,15 +1210,16 @@ impl Branch<'_> {
     /// runs at its start (its sense along a regular branch never
     /// changes). Traced points out of order along the curve (a branch
     /// traced there and back), or a sample put on another stretch of a
-    /// curling branch, double back somewhere, and are refused.
+    /// curling branch, double back somewhere, and are refused. So are
+    /// chords that run against the samples' own tangents.
     fn one_way(&self, samples: &[Sample]) -> Result<(), Failure> {
-        let mut way = None;
+        let mut way = samples.iter().find_map(|s| s.way);
         for w in samples.windows(2) {
             let chord = w[1].p - w[0].p;
             let (_, ga) = self.imps[0].eval_grad(w[0].p, Some(w[0].uv[0]));
             let (_, gb) = self.imps[1].eval_grad(w[0].p, Some(w[0].uv[1]));
             let x = ga.cross(gb).dot(chord);
-            if x.abs() <= 1e-6 * ga.length() * gb.length() * chord.length() {
+            if x.abs() <= CLEAR * ga.length() * gb.length() * chord.length() {
                 continue;
             }
             match way {
@@ -1144,8 +1231,24 @@ impl Branch<'_> {
         Ok(())
     }
 
+    /// How near both surfaces a span of samples taken again must keep, for
+    /// the curve itself to be within resolution of where they meet: where
+    /// they cross at a shallow angle, a point that far from both is that
+    /// over the angle's sine from the meeting, and an edge crossing there
+    /// was no longer on the curve (a slanted bore leaving through a cone's
+    /// rim at 6°, #2583). Never under a twentieth of resolution, which the
+    /// bounds' own rounding would reach.
+    fn target(&self, a: &Sample, b: &Sample) -> f64 {
+        let sine = |s: &Sample| {
+            let (_, ga) = self.imps[0].eval_grad(s.p, Some(s.uv[0]));
+            let (_, gb) = self.imps[1].eval_grad(s.p, Some(s.uv[1]));
+            ga.cross(gb).length() / (ga.length() * gb.length())
+        };
+        LINEAR_RESOLUTION * sine(a).min(sine(b)).max(0.05)
+    }
+
     /// The certified bound of the span between two samples.
-    fn span_bound(&self, a: &Sample, b: &Sample) -> f64 {
+    fn span_bound(&self, a: &Sample, b: &Sample, target: f64) -> f64 {
         let h = b.s - a.s;
         let span = piece(
             hermite(a.p.to_vector(), a.d, b.p.to_vector(), b.d, h),
@@ -1154,13 +1257,7 @@ impl Branch<'_> {
         let mut worst = 0.0f64;
         for k in 0..2 {
             if let Side::Implicit(imp) = &self.imps[k] {
-                worst = worst.max(surface_bound(
-                    imp,
-                    &span,
-                    LINEAR_RESOLUTION,
-                    MAX_HALVINGS,
-                    self.meter,
-                ));
+                worst = worst.max(surface_bound(imp, &span, target, MAX_HALVINGS, self.meter));
             }
             let p2 = piece(
                 hermite(
@@ -1173,12 +1270,12 @@ impl Branch<'_> {
                 [a.s, b.s],
             );
             worst = worst.max(match self.imps[k] {
-                Side::Param(s) => sheet_pcurve_bound(s, &p2, &span, LINEAR_RESOLUTION, self.meter),
+                Side::Param(s) => sheet_pcurve_bound(s, &p2, &span, target, self.meter),
                 _ => pcurve_bound(
                     self.surfaces[k],
                     &p2,
                     &SpanTarget(&span),
-                    LINEAR_RESOLUTION,
+                    target,
                     self.meter,
                 ),
             });
@@ -1563,6 +1660,7 @@ fn lifted(
             d,
             uv: [e.point; 2],
             duv: [duv; 2],
+            way: None,
         })
     };
     let mut samples = (0..=n)
