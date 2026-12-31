@@ -80,8 +80,8 @@ fn hardware() -> bool {
 }
 
 thread_local! {
-    /// The device this test's window draws on ([`window`]).
-    static DEVICE: std::cell::RefCell<Option<eframe::wgpu::Device>> =
+    /// The device this test's window draws on ([`window`]), and its queue.
+    static DEVICE: std::cell::RefCell<Option<(eframe::wgpu::Device, eframe::wgpu::Queue)>> =
         const { std::cell::RefCell::new(None) };
 }
 
@@ -96,7 +96,7 @@ fn stepped(h: &mut Harness<'static, App>) -> (Frame, Duration) {
     let t = Instant::now();
     DEVICE.with(|d| {
         let d = d.borrow();
-        let device = d.as_ref().expect("`window` made the window");
+        let (device, _) = d.as_ref().expect("`window` made the window");
         let all = eframe::wgpu::PollType::Wait {
             submission_index: None,
             timeout: Some(Duration::from_secs(30)),
@@ -104,6 +104,30 @@ fn stepped(h: &mut Harness<'static, App>) -> (Frame, Duration) {
         device.poll(all).expect("the card draws the frame");
     });
     (frame, t.elapsed())
+}
+
+/// Work for the graphics card besides the window's: 64 MiB copied from
+/// one buffer to another, `n` times when called.
+fn card_work() -> impl Fn(usize) {
+    use eframe::wgpu;
+    const SIZE: u64 = 64 << 20;
+    let (device, queue) = DEVICE.with(|d| d.borrow().clone().expect("`window` made the window"));
+    let buffer = || {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("card work"),
+            size: SIZE,
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    };
+    let (a, b) = (buffer(), buffer());
+    move |n| {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        for _ in 0..n {
+            encoder.copy_buffer_to_buffer(&a, 0, &b, 0, SIZE);
+        }
+        queue.submit([encoder.finish()]);
+    }
 }
 
 /// The window at the mockups' size on `p`, its tiles the default, on
@@ -127,7 +151,7 @@ fn window(p: &Project) -> Harness<'static, App> {
         );
     }
     eprintln!("window adapter: {} ({:?})", info.name, info.backend);
-    DEVICE.with(|d| *d.borrow_mut() = Some(rs.device.clone()));
+    DEVICE.with(|d| *d.borrow_mut() = Some((rs.device.clone(), rs.queue.clone())));
     Harness::builder()
         .with_size(egui::vec2(1600.0, 1000.0))
         .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
@@ -1040,14 +1064,32 @@ fn s15_a_scene_too_heavy_for_the_card_misses() {
         );
         let size = format!("{:.0}x{:.0}", r.width(), r.height());
         report(&format!("15. X-ray, a viewport of {size}"), &run);
-        let card = stats(run.card.iter().copied().map(ms).collect()).0;
-        if card > bar(16.0) {
-            let e = judged(&run, 6.0, 16.0).expect_err("a scene too heavy passes");
-            eprintln!("   misses, as it should: {e}");
+        if late(&run) {
             return;
         }
     }
-    panic!("this card draws even the heaviest scene here within the bar: make it heavier");
+    // A card that draws even that in time gets more to do with each frame.
+    let work = card_work();
+    for n in (0..14).map(|k| 1 << k) {
+        let run = measure(&mut h, 60, |_, _| work(n));
+        report(&format!("15. the same, and {n} copies of 64 MiB"), &run);
+        if late(&run) {
+            return;
+        }
+    }
+    panic!("nothing here keeps this card busy past the bar: give it more");
+}
+
+/// Whether the card's median alone is past a whole frame's worst; the bar
+/// must then refuse the run.
+fn late(run: &Run) -> bool {
+    let card = stats(run.card.iter().copied().map(ms).collect()).0;
+    if card <= bar(16.0) {
+        return false;
+    }
+    let e = judged(run, 6.0, 16.0).expect_err("a scene too heavy passes");
+    eprintln!("   misses, as it should: {e}");
+    true
 }
 
 /// Design 1835: an explode of 1,000 steps over 4,500 instances shown, the
