@@ -9,6 +9,7 @@ mod common;
 use common::{direction, fixed, free, jostle, mechanism, on, turned};
 use ryukei_testkit::{Golden, Lcg, Section};
 use ryumate::{Kind, Mate, Pose, Solved, solve};
+use ryusketch::core::diagnose::WHOLE_LIMIT;
 
 fn record(s: &mut Section, r: &Solved) {
     for p in r.poses.values() {
@@ -122,6 +123,35 @@ fn chains(golden: &mut Golden) {
     }
 }
 
+/// A free plate of more unknowns than are read whole, 180 bodies on it by
+/// every kind of mate: its freedom is read by its hub.
+fn hub(golden: &mut Golden) {
+    let mut s = golden.section("hub");
+    let mut g = Lcg::new(0x6875_6273);
+    let mut asm = ryumate::Assembly::default();
+    asm.bodies.insert(0, free(common::pose(&mut g, 0.1)));
+    for k in 1..=180 {
+        let (kind, motion) = common::kind(&mut g, 0.02);
+        let (a, b) = (common::pose(&mut g, 0.3), common::pose(&mut g, 0.02));
+        let hub = asm.bodies[&0].pose;
+        let at = hub.then_after(&a).then_after(&motion).then_after(&b.inverse());
+        asm.bodies.insert(k, free(at));
+        asm.mates.insert(
+            k,
+            Mate {
+                kind,
+                a: on(0, a),
+                b: on(k, b),
+                limits: ryumate::Limits::NONE,
+            },
+        );
+    }
+    let (r, by) = ryumate::solve_hubs_past(&asm, WHOLE_LIMIT).unwrap();
+    assert_eq!((by, r.report.iterations), (1, 0));
+    assert_eq!(solve(&asm).unwrap(), r);
+    record(&mut s, &r);
+}
+
 #[test]
 fn determinism() {
     let mut golden = Golden::new(concat!(
@@ -131,5 +161,6 @@ fn determinism() {
     mechanisms(&mut golden);
     chains(&mut golden);
     limits(&mut golden);
+    hub(&mut golden);
     golden.finish();
 }

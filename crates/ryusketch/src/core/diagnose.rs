@@ -24,11 +24,18 @@
 //! ends a million times as strongly as the point, and the whole Jacobian
 //! finds the line's own constraints dependent on the distance.
 //!
+//! A system may name the under part's hubs ([`Equations::hubs`]): the part
+//! is then read block by block between them ([`super::hubs`]) where that
+//! is certain to find the rank the dense reading would, and densely
+//! where it isn't. The motions found span the same space in another
+//! basis.
+//!
 //! Each reading decides a rank once: the left null space has as many
 //! vectors as the rows less the rank the null space was read with, so the
 //! freedom and the dependent sets never disagree about it.
 
 use super::blocks::Blocks;
+use super::hubs;
 use super::linalg::{Mat, qr, qr_against};
 use super::solve::jacobian;
 use super::{Component, Equations};
@@ -65,6 +72,8 @@ pub struct Part {
     pub null: Vec<Vec<f64>>,
     /// Minimal dependent sets of groups, each with whether it conflicts.
     pub sets: Vec<(Vec<u32>, bool)>,
+    /// Whether the under part was read by its hubs.
+    pub by_hubs: bool,
 }
 
 impl Part {
@@ -142,6 +151,7 @@ pub fn whole(sys: &impl Equations, comp: &Component, x: &[f64], ok: bool) -> Par
         vars: comp.vars.clone(),
         null: f.null_space(),
         sets: sets(sys, comp, &jac, &r, ok, f.rank),
+        by_hubs: false,
     }
 }
 
@@ -156,6 +166,7 @@ pub fn by_pieces(
 ) -> Option<Part> {
     let cols = norms(sys, comp, x);
     let factor = |m: &Mat| qr_against(m, RANK_TOL, Some(cols));
+    if std::env::var_os("SHOW").is_some() { eprintln!("PIECE vars {} under {} hubs {}", comp.vars.len(), b.under.vars.len(), sys.hubs(&b.under).len()); } // TEMP
     let mut part = Part::default();
     // Each piece with rows and columns, and the smallest diagonal entry of
     // its `R` that counts for its rank.
@@ -182,7 +193,23 @@ pub fn by_pieces(
             floors.push((blk, f.diagonal(n - 1)));
         }
     }
-    if !b.under.vars.is_empty() {
+    if std::env::var_os("SHOW").is_some() && !sys.hubs(&b.under).is_empty() {
+        // TEMP
+        let f = factor(&jacobian(sys, &b.under, x).0);
+        let m = b.under.eqs.len();
+        eprintln!(
+            "DENSE {:e} rank short {}",
+            f.diagonal(m - 1) / (RANK_TOL * cols),
+            m - f.rank
+        );
+    }
+    if let Some((null, floor)) = by_hubs(sys, &b.under, x, RANK_TOL * cols) {
+        floors.push((&b.under, floor));
+        part.dof = null.len();
+        part.vars = b.under.vars.clone();
+        part.null = null;
+        part.by_hubs = true;
+    } else if !b.under.vars.is_empty() {
         let f = factor(&jacobian(sys, &b.under, x).0);
         let m = b.under.eqs.len();
         if f.rank < m {
@@ -199,6 +226,30 @@ pub fn by_pieces(
         return None;
     }
     Some(part)
+}
+
+/// The null space of the under part by its hubs, if it has any and they
+/// can tell, and a bound below its smallest singular value.
+fn by_hubs(
+    sys: &impl Equations,
+    under: &Component,
+    x: &[f64],
+    floor: f64,
+) -> Option<(Vec<Vec<f64>>, f64)> {
+    let at = |v: &usize| under.vars.binary_search(v).ok();
+    let hubs: Vec<usize> = sys.hubs(under).iter().filter_map(at).collect();
+    if hubs.is_empty() {
+        return None;
+    }
+    let rows: Vec<Vec<(usize, f64)>> = under
+        .eqs
+        .iter()
+        .map(|&e| {
+            let read = sys.partials(e, x).into_iter();
+            read.filter_map(|(v, g)| Some((at(&v)?, g))).collect()
+        })
+        .collect();
+    hubs::read(&rows, under.vars.len(), &hubs, floor)
 }
 
 /// Whether pieces that are each clean stay so together. A piece's rows

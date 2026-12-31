@@ -12,6 +12,7 @@
 
 use crate::assembly::{Assembly, Id};
 use crate::pose::{add, cross, dot, norm, scale as times, sub};
+use crate::solve::How;
 use crate::system::System;
 use ryusketch::core::blocks::decompose;
 use ryusketch::core::diagnose::{Part, SUPPORT_TOL, diagnose as read};
@@ -226,10 +227,17 @@ fn freedom(twists: &[[f64; 6]], origin: [f64; 3], scale: f64) -> Freedom {
     }
 }
 
-/// Diagnoses `asm`, whose bodies are at their solved poses; `staged`
-/// reads components from their pieces where it can.
-pub(crate) fn diagnose(asm: &Assembly, staged: bool, iterations: u32, changed: bool) -> Report {
-    let sys = System::new(asm);
+/// Diagnoses `asm`, whose bodies are at their solved poses, read as `how`
+/// says; and how many components were read by their hubs.
+pub(crate) fn diagnose(
+    asm: &Assembly,
+    how: How,
+    iterations: u32,
+    changed: bool,
+) -> (Report, usize) {
+    let mut sys = System::new(asm);
+    sys.hubs_past = how.hubs_past;
+    let sys = sys;
     let x = vec![0.0; sys.owner.len()];
     let mut redundant = BTreeSet::new();
     let mut conflicting = BTreeSet::new();
@@ -258,7 +266,7 @@ pub(crate) fn diagnose(asm: &Assembly, staged: bool, iterations: u32, changed: b
     for comp in &sys.components {
         let ok = worst(&sys, comp, &x) <= 1.0;
         converged &= ok;
-        let blocks = staged.then(|| decompose(&sys, comp));
+        let blocks = how.staged.then(|| decompose(&sys, comp));
         let part = read(&sys, comp, &x, ok, blocks.as_ref());
         dof += part.dof;
         for (set, conflict) in &part.sets {
@@ -325,15 +333,17 @@ pub(crate) fn diagnose(asm: &Assembly, staged: bool, iterations: u32, changed: b
             .find(|(_, (c, _))| c.vars.binary_search(&first).is_ok())
             .map(|(k, (_, p))| (k, p))
             .expect("every free body is in a component");
+        let at = part.vars.partition_point(|&v| v < first);
         let twists: Vec<[f64; 6]> = part
             .null
             .iter()
             .map(|v| {
                 let mut t = [0.0; 6];
-                for (j, &var) in part.vars.iter().enumerate() {
-                    if (first..first + 6).contains(&var) {
-                        t[var - first] = v[j];
+                for (j, &var) in part.vars.iter().enumerate().skip(at) {
+                    if var >= first + 6 {
+                        break;
                     }
+                    t[var - first] = v[j];
                 }
                 t
             })
@@ -369,7 +379,8 @@ pub(crate) fn diagnose(asm: &Assembly, staged: bool, iterations: u32, changed: b
         .map(|(id, m)| (*id, crate::limits::reported(&sys, &x, m)))
         .filter(|(_, v)| v.angle.is_some() || v.distance.is_some())
         .collect();
-    Report {
+    let by_hubs = parts.iter().filter(|(p, _)| p.by_hubs).count();
+    let report = Report {
         converged,
         iterations,
         changed,
@@ -380,7 +391,8 @@ pub(crate) fn diagnose(asm: &Assembly, staged: bool, iterations: u32, changed: b
         redundant: redundant.into_iter().collect(),
         conflicting: conflicting.into_iter().collect(),
         values,
-    }
+    };
+    (report, by_hubs)
 }
 
 #[cfg(test)]
