@@ -6,7 +6,12 @@
         "board": "board/b",
         "drc": {
           "added": [],
+          "added_errors": {
+            "codes": {},
+            "count": 0
+          },
           "errors": 3,
+          "export": "refused",
           "removed": [],
           "warnings": 1
         },
@@ -272,7 +277,12 @@
         "board": "board/b",
         "drc": {
           "added": [],
+          "added_errors": {
+            "codes": {},
+            "count": 0
+          },
           "errors": 3,
+          "export": "refused",
           "removed": [],
           "warnings": 1
         },
@@ -540,7 +550,12 @@
         "board": "board/b",
         "drc": {
           "added": [],
+          "added_errors": {
+            "codes": {},
+            "count": 0
+          },
           "errors": 3,
+          "export": "refused",
           "removed": [],
           "warnings": 1
         },

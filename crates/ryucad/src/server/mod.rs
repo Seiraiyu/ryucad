@@ -151,6 +151,7 @@ pub fn answer_live(
         _ => None,
     };
     let mut refused = refused;
+    let reads = activity::ReadsOnly::begin(session.root(), mutates || switches);
     let result = match req {
         _ if refused.is_some() => Err(refused.take().expect("checked")),
         Request::MeshGet {
@@ -717,6 +718,7 @@ pub fn answer_live(
     // that is logged too, so `undo` takes it back (design 603). A refused
     // batch wrote nothing, so logs nothing.
     // So is an ensure, which is one batch.
+    reads.end::<crate::Cad>(&method);
     let logged = result.is_ok() || method == "batch" || method == "part.ensure";
     let found = files_before
         .as_ref()

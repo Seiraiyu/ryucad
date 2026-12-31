@@ -4390,6 +4390,21 @@ fn meets(a: &ryu_board::geom::Rect, b: &ryu_board::geom::Rect) -> bool {
     a.min.x <= b.max.x && b.min.x <= a.max.x && a.min.y <= b.max.y && b.min.y <= a.max.y
 }
 
+/// How a part's frame lies on the board, for `--ref-at`'s advice: turned
+/// `mdeg`, mirrored on the bottom; nothing where it does neither (#1946).
+fn frame_words(mdeg: i64, bottom: bool) -> String {
+    let turned = (mdeg != 0).then(|| format!("turned {}°", crate::coord::degrees(mdeg)));
+    let words: Vec<String> = turned
+        .into_iter()
+        .chain(bottom.then(|| "mirrored".to_owned()))
+        .collect();
+    if words.is_empty() {
+        String::new()
+    } else {
+        format!(": {} with it", words.join(" and "))
+    }
+}
+
 /// Silk of two owners on one layer touching, or nearer than the larger of
 /// their `silk_to_silk_nm` (ryueda 16.B; #1095's `silk_ref_overlap`
 /// widened from designators to all silk). An owner's own art and fields
@@ -4511,11 +4526,10 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
                 let fix = match moved {
                     Some(d) => format!(
                         "; move one with `ryueda board place {board} {} --ref-at DX,DY` \
-                         (from the part, in its frame: turned {}° and {}with it), or give \
-                         the board position with `--ref-at-board X,Y`",
+                         (from the part, in its frame{}), or give the board position with \
+                         `--ref-at-board X,Y`",
                         label(b.owner),
-                        crate::coord::degrees(d.part_mdeg),
-                        if d.bottom { "mirrored " } else { "" },
+                        frame_words(d.part_mdeg, d.bottom),
                     ),
                     None => String::new(),
                 };
@@ -8652,6 +8666,8 @@ pub fn delta_json(after: &BoardCheck, added: &[Finding], removed: &[&str], cut: 
         "removed": removed,
         "errors": after.errors(),
         "warnings": after.warnings(),
+        "added_errors": added_errors(added),
+        "export": if after.errors() > 0 { "refused" } else { "ok" },
     });
     // ryueda 8.A (#1170): counts and the first five, when asked. By code,
     // every finding the totals count, not only those this write added: a
@@ -8663,6 +8679,19 @@ pub fn delta_json(after: &BoardCheck, added: &[Finding], removed: &[&str], cut: 
     } else {
         v
     }
+}
+
+/// The errors among the findings a write added, by code (#2000): a waived
+/// one stops nothing, so it isn't counted, as [`BoardCheck::errors`]
+/// doesn't.
+fn added_errors(added: &[Finding]) -> Value {
+    let mut codes = std::collections::BTreeMap::<String, usize>::new();
+    for f in added.iter().filter(|f| f.is_error()) {
+        *codes
+            .entry(json!(f.code).as_str().unwrap_or_default().to_owned())
+            .or_default() += 1;
+    }
+    json!({"count": codes.values().sum::<usize>(), "codes": codes})
 }
 
 /// A delta or report cut to counts by code and its first five findings
@@ -8721,6 +8750,12 @@ pub fn brief(full: &Value) -> Value {
                 .unwrap_or_default()
         );
         out["removed_count"] = count("removed");
+        // #2000: what an export would say, which counts alone don't.
+        for k in ["added_errors", "export"] {
+            if let Some(x) = full.get(k) {
+                out[k] = x.clone();
+            }
+        }
     } else {
         out["findings"] = pick(&full["findings"]);
         out["findings_count"] = count("findings");
@@ -10831,6 +10866,18 @@ mod tests {
         );
     }
 
+    /// #1946: a turn and a mirror are said where there is one.
+    #[test]
+    fn the_parts_frame_is_said_by_what_it_turns_and_mirrors() {
+        assert_eq!(frame_words(0, false), "");
+        assert_eq!(frame_words(90_000, false), ": turned 90° with it");
+        assert_eq!(frame_words(0, true), ": mirrored with it");
+        assert_eq!(
+            frame_words(37_500, true),
+            ": turned 37.5° and mirrored with it"
+        );
+    }
+
     #[test]
     fn designators_overlapping_on_one_layer_are_one_warning() {
         let mut s = board(20 * MM, 10 * MM);
@@ -10846,7 +10893,10 @@ mod tests {
         assert_eq!(f[0].refs, ["b:R1", "b:R2"]);
         assert!(f[0].message.contains("board place b R2 --ref-at"), "{f:?}");
         // #1488: the advice says which frame, and offers the board's.
-        assert!(f[0].message.contains("in its frame: turned 0°"), "{f:?}");
+        assert!(
+            f[0].message.contains("(from the part, in its frame)"),
+            "{f:?}"
+        );
         assert!(f[0].message.contains("--ref-at-board X,Y"), "{f:?}");
         assert_eq!(f[0].details["moved"], "R2");
         assert_eq!(f[0].details["part_rotation_mdeg"], 0);

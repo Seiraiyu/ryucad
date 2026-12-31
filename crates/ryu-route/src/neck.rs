@@ -300,6 +300,8 @@ mod tests {
             nets: [1, 2],
             from: [Point::new(0, 175_000), Point::new(0, -175_000)],
             to: [Point::new(10 * MM, 175_000), Point::new(10 * MM, -175_000)],
+            leave: None,
+            arrive: None,
             layer: 0,
             steps: vec![],
             corners: Corners::Deg45,

@@ -8,7 +8,7 @@ use ryu_copper::measure::{self, Body, Verdict};
 
 use crate::leg::{Corners, Posture, leg};
 use crate::shove::{Caps, Pusher};
-use crate::walk::{Refusal, collisions, seg_len, walk};
+use crate::walk::{Beside, Refusal, Turns, collisions, seg_len, walk};
 use crate::world::{Clearances, Item, Movable, Obstacles, Placing};
 
 /// How other nets' copper is met (design 1036).
@@ -128,6 +128,15 @@ pub fn route<K: Clone + Ord>(
     obstacles: &impl Obstacles<K>,
     clearances: &impl Clearances<K>,
 ) -> Result<Routed<K>, Refusal<K>> {
+    // Shoving, the objects the route stands on stay where they are: its
+    // ends', and a via's at a step (ryueda 27.D, #2172). A push that needs
+    // one fails there.
+    let holds = if ask.mode == Mode::Shove {
+        stands_on(ask, obstacles)
+    } else {
+        Vec::new()
+    };
+    let obstacles = &crate::held::Held::new(obstacles, &holds);
     let mut runs_pts: Vec<Leg> = Vec::new();
     let mut vias = Vec::new();
     let mut cur = Leg {
@@ -233,6 +242,34 @@ pub fn route<K: Clone + Ord>(
     Ok(Routed { runs, vias, shoved })
 }
 
+/// The movable objects of the route's own net its ends stand on, and its
+/// steps, each on the layers it has there.
+fn stands_on<K: Clone + Ord>(ask: &Ask, obstacles: &impl Obstacles<K>) -> Vec<K> {
+    let mut at = vec![(ask.layer, ask.from)];
+    let mut layer = ask.layer;
+    for s in &ask.steps {
+        match s {
+            Step::Through { at: p, .. } => at.push((layer, *p)),
+            Step::Via {
+                at: p, layer: next, ..
+            } => {
+                at.push((layer, *p));
+                at.push((*next, *p));
+                layer = *next;
+            }
+        }
+    }
+    at.push((layer, ask.to));
+    let mut keys: Vec<K> = (at.into_iter())
+        .flat_map(|(l, p)| obstacles.near(l, &Body::point(p), 0))
+        .filter(|i| i.net == Some(ask.net) && !i.fixed)
+        .map(|i| i.key)
+        .collect();
+    keys.sort();
+    keys.dedup();
+    keys
+}
+
 /// Each leg's run: walked round what `view` holds (or refused at it in
 /// strict mode), smoothed, cornered.
 fn runs<K: Clone + Ord>(
@@ -249,12 +286,13 @@ fn runs<K: Clone + Ord>(
         let w = width(r.layer);
         let pts = if ask.mode == Mode::Strict {
             for s in r.pts.windows(2) {
-                if let Some((it, _)) =
+                if let Some((it, need)) =
                     collisions(s[0], s[1], r.layer, ask.net, w, obstacles, clearances)
                         .into_iter()
                         .min_by(|a, b| a.0.key.cmp(&b.0.key))
                 {
                     return Err(Refusal::Blocked {
+                        beside: Beside::of(&r.pts, r.layer, ask.net, w, &it, need),
                         by: it.key,
                         narrowest: None,
                     });
@@ -265,7 +303,15 @@ fn runs<K: Clone + Ord>(
             let straight: f64 = r.pts.windows(2).map(|s| seg_len(s[0], s[1])).sum();
             let cap = (straight * ask.detour_factor.max(1) as f64) as Nm + 1;
             walk(
-                &r.pts, r.layer, ask.net, w, obstacles, clearances, cap, &mut sides,
+                &r.pts,
+                r.layer,
+                ask.net,
+                w,
+                obstacles,
+                clearances,
+                cap,
+                &mut sides,
+                Turns::of(ask.corners),
             )?
         };
         // Waypoints keep their places: find them again in the walked path.
@@ -301,7 +347,10 @@ fn runs<K: Clone + Ord>(
                     && !crosses(s[0], s[1])
             })
         };
-        let pts = crate::smooth::smooth(&pts, &kept, clear);
+        let pts = match Turns::of(ask.corners) {
+            Turns::Eighths => crate::smooth::smooth(&pts, &kept, clear),
+            Turns::Right => crate::smooth::square(&pts, &kept, clear),
+        };
         let straight = crate::corner::lines(&pts);
         let ops = if ask.corners == Corners::Arc {
             let rounded = crate::corner::rounded_ops(&pts, ask.radius);
@@ -594,15 +643,87 @@ mod tests {
             vec![],
         );
         assert_eq!(smoothed(&a, &crossing).len(), 3, "the corner");
-        // Through `route`, as main laid it: corners of 90 make the right
-        // angle, smoothing cuts it, and the V is shoved aside.
+        // Corners of 90 keep the right angle whatever stands by it, where
+        // main cut it at 45° (ryueda 27.D, #2002).
         a.corners = Corners::Deg90;
-        let r = route(&a, &overlapping, &Flat(150_000)).unwrap();
-        assert_eq!(r.runs[0].pts, [a.from, a.to], "the chord");
-        assert_eq!(r.shoved.len(), 1, "the V pushed aside");
-        let r = route(&a, &crossing, &Flat(150_000)).unwrap();
-        assert_eq!(r.runs[0].pts.len(), 3, "the corner: {:?}", r.runs[0].pts);
-        assert!(r.shoved.is_empty());
+        for w in [&overlapping, &crossing] {
+            let r = route(&a, w, &Flat(150_000)).unwrap();
+            assert_eq!(r.runs[0].pts.len(), 3, "the corner: {:?}", r.runs[0].pts);
+            assert!(r.shoved.is_empty());
+        }
+    }
+
+    /// ryueda 27.D (#1999): a 1 mm disc keeps a 0.15 mm track 0.2 mm off
+    /// it and no farther, along the axes and at 45°, at either end: laid
+    /// from 1 µm more than it needs, refused from 1 µm less, saying what
+    /// it needs and has. The octagon round its box refused 0.4 mm at 45°.
+    #[test]
+    fn a_disc_is_kept_off_by_its_circle_all_round() {
+        let disc = Item {
+            body: Body::stroke(P::new(0, 0), P::new(0, 0), 1_000_000),
+            ..pad(1, 0, 0)
+        };
+        let w = Pads(vec![disc]);
+        for (dx, dy) in [
+            (1, 0),
+            (0, 1),
+            (-1, 0),
+            (1, 1),
+            (-1, 1),
+            (1, -1),
+            (12, 5),
+            (5, -12),
+        ] {
+            let l = ryu_math::sqrt((dx * dx + dy * dy) as f64);
+            // The end's centre: the disc's radius, half the track, the gap.
+            let at = |gap: i64, side: i64| {
+                let r = (500_000 + 75_000 + gap) as f64 * side as f64 / l;
+                P::new(
+                    (dx as f64 * r).round() as i64,
+                    (dy as f64 * r).round() as i64,
+                )
+            };
+            for near_end in [false, true] {
+                let go = |gap: i64| {
+                    let mut a = ask(false, vec![], at(3_000_000, -1));
+                    a.from = at(gap, 1);
+                    a.width = vec![150_000; 4];
+                    a.detour_factor = 6;
+                    a.sides = vec![true];
+                    if near_end {
+                        std::mem::swap(&mut a.from, &mut a.to);
+                    }
+                    (route(&a, &w, &Flat(200_000)), a)
+                };
+                let (r, a) = go(201_000);
+                let run = &r
+                    .unwrap_or_else(|e| panic!("({dx},{dy}) {near_end}: {e:?}"))
+                    .runs[0];
+                assert_eq!((run.pts[0], *run.pts.last().unwrap()), (a.from, a.to));
+                assert!(edges_clear(&run.edges, 0, 1, 150_000, &w, &Flat(200_000)));
+                let straight = crate::leg::octilinear(a.from, a.to);
+                assert!(
+                    !straight
+                        || run
+                            .pts
+                            .windows(2)
+                            .all(|s| crate::leg::octilinear(s[0], s[1])),
+                    "{:?}",
+                    run.pts
+                );
+                let (r, _) = go(199_000);
+                let Err(Refusal::Blocked {
+                    by: 1,
+                    beside: Some(b),
+                    ..
+                }) = r
+                else {
+                    panic!("({dx},{dy}) {near_end}: {r:?}");
+                };
+                assert_eq!((b.need_nm, b.width_nm, b.layer), (200_000, 150_000, 0));
+                assert!((b.had_nm - 199_000).abs() <= 1, "{b:?}");
+            }
+        }
     }
 
     #[test]

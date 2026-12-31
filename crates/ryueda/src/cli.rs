@@ -1457,9 +1457,10 @@ struct CompArgs {
     /// parameters. Fields given win.
     #[arg(long, value_name = "SOURCE:KEY")]
     from: Option<String>,
-    /// <id>, or lib/<alias>/symbol/<id>. With --from, the one the
-    /// library's components of the record's category and package use most
-    /// when left out.
+    /// <id>, or lib/<alias>/symbol/<id>. With create --from, also
+    /// kicad:<lib>:<name>, KiCad's symbol redrawn to the project's
+    /// standards; and the one the library's components of the record's
+    /// category and package use most when left out.
     #[arg(long)]
     symbol: Option<String>,
     /// The reference designator's letters: R, C, U.
@@ -2028,7 +2029,9 @@ enum PartsCmd {
     Sources,
     /// Download a catalogue into this machine's parts cache, replacing
     /// the one there once it is whole. A long request: --token names it
-    /// for `ryueda cancel`, --progress prints its progress on stderr.
+    /// for `ryueda cancel`, --progress prints its progress on stderr. The
+    /// cache is `parts` in ryueda's cache folder (`ryueda parts sources`
+    /// answers its path); RYUEDA_CACHE_DIR moves that folder.
     Sync {
         /// The catalogue's name (`ryueda parts sources` lists them).
         source: String,
@@ -2071,7 +2074,9 @@ enum LibcompCmd {
         with: Option<Vec<String>>,
         /// With --from, the part's pins from its datasheet, a JSON or CSV
         /// table (number, name, type, and optional group, side, unit), for
-        /// a part KiCad has no symbol for.
+        /// a part KiCad has no symbol for: `number,name,type,side`, then
+        /// `2,VIN,power_in,left`, a row a pin. `ryueda docs
+        /// ryueda-parts/footprints-and-symbols` shows a whole one.
         #[arg(long, value_name = "FILE", requires = "from")]
         pins: Option<PathBuf>,
         /// Write a part made with --from even with library errors or
@@ -2608,7 +2613,7 @@ enum RulesCmd {
         #[arg(required = true, num_args = 1..=2)]
         refs: Vec<String>,
     },
-    /// Every rule kind with its unit, scopes, DRC codes and Altium, Allegro and KiCad names; and Altium's and Allegro's rule types, each covered, planned or not applicable.
+    /// Every rule kind with its unit, scopes, DRC codes and Altium, Allegro and KiCad names; and Altium's and Allegro's rule types, each covered, not applicable, or not covered yet with its issue.
     Kinds {
         #[arg(long, value_parser = ["altium", "allegro", "kicad"])]
         only: Option<String>,
@@ -3594,9 +3599,10 @@ enum BoardCmd {
     /// via sites off every pad, with --for each with its stub from the pad,
     /// shortest stub first; --designator REF: places round the part, 0°
     /// then 90°, clear of pads' mask, other silk and the outline; --part
-    /// REF --near T [--within D]: the legaliser's places at each quarter
-    /// turn, shortest routing to its nets' other pads first. --count K
-    /// (1 to 8, 3 by default).
+    /// REF --near (REF | PAD | X,Y) [--within D]: the legaliser's places at
+    /// each quarter turn, shortest routing to its nets' other pads first,
+    /// nearest first for a point. Where there is none, `blocked` counts
+    /// what stopped the places tried. --count K (1 to 8, 3 by default).
     FindSite {
         /// The board's ID; the project's only board when left out.
         board: Option<String>,
@@ -7431,6 +7437,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             if kicad_fp.is_some() {
                 fields.footprints = None;
             }
+            // `--symbol kicad:<lib>:<name>` likewise its symbol, redrawn
+            // to the project's standards (#1901).
+            let kicad_sym = fields
+                .symbol
+                .take_if(|s| s.starts_with("kicad:"))
+                .map(|s| s["kicad:".len()..].to_owned());
             let w = with
                 .clone()
                 .unwrap_or_else(|| vec!["symbol".into(), "footprint".into(), "model".into()]);
@@ -7461,6 +7473,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                         model: w.iter().any(|x| x == "model"),
                         pins: pin_table,
                         footprint_name: kicad_fp,
+                        symbol_name: kicad_sym,
+                        has_symbol: false,
                     },
                     allow_findings: *allow_findings,
                     dry_run: *dry_run,
@@ -7471,6 +7485,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                     "a kicad: footprint is made with --from",
                 )
                 .with("param", "footprint"));
+            } else if kicad_sym.is_some() {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    "a kicad: symbol is made with --from",
+                )
+                .with("param", "symbol"));
             } else {
                 None
             };
@@ -10840,7 +10860,9 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             };
             let long = long_ask(cmd);
             let print = long.as_ref().is_some_and(|a| a.progress);
+            let mut fell_back = false;
             if !no_daemon(cli) {
+                ryu_session::client::say_waits();
                 // Ctrl+C sends `request.cancel` on a connection of its own.
                 let _interrupt = long
                     .as_ref()
@@ -10874,8 +10896,11 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 };
                 match sent {
                     Ok(answer) => return answer.and_then(|a: Answer| deliver(cmd, &here, a)),
-                    // Never delivered, so running it here is safe.
-                    Err(e) => warnings.push(format!("{}; ran in process", e.message)),
+                    // Never delivered: run here, unless a daemon may write too.
+                    Err(e) => {
+                        warnings.push(ryu_session::client::instead(e, req.writes())?);
+                        fell_back = true;
+                    }
                 }
             }
             let me = participant(cli);
@@ -10903,6 +10928,13 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 None => ryu_session::job::Job::default(),
             };
             server::handle_call(&mut None, None, me.as_deref(), &root, req, &job)
+                .map_err(|e| {
+                    if fell_back {
+                        ryu_session::client::after_fallback(e)
+                    } else {
+                        e
+                    }
+                })
                 .and_then(|a| deliver(cmd, &here, a))
         }
     }

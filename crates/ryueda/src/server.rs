@@ -404,6 +404,7 @@ pub fn answer(
             .map(|l| format!("{}/", l.base)),
         _ => None,
     };
+    let reads = ryu_session::activity::ReadsOnly::begin(session.root(), writes);
     let result = match req.rev().map(str::to_owned) {
         Some(rev) => match session.at(&rev) {
             Ok((commit, p)) => read_at(session, &p, &commit, req)
@@ -524,6 +525,7 @@ pub fn answer(
         }
         a
     });
+    reads.end::<Eda>(&method);
     // A write's phases (#1050), in the daemon's timings beside the method.
     let phases = session.take_phases();
     if let Some(l) = live.as_deref_mut() {

@@ -716,6 +716,6 @@ fn finish(
         }
     }
     pcurves(&mut out, meter).map_err(|_| uncertain(least))?;
-    judge(&out, meter)?;
+    judge(&out, body, meter)?;
     Ok((out, journal))
 }

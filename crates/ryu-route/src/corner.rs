@@ -68,6 +68,14 @@ pub fn rounded_ops(pts: &[Point], r: i64) -> Vec<Op> {
 /// [`rounded_ops`] with the corner at `pts[i]` taking `radius(i)` (ryueda
 /// 8.C: a pair's halves turn on concentric arcs, the inside one tighter).
 pub fn rounded_ops_by(pts: &[Point], radius: impl Fn(usize) -> i64) -> Vec<Op> {
+    rounded_ops_within(pts, radius, false)
+}
+
+/// [`rounded_ops_by`]; with `halves`, an arc takes at most half of either
+/// side it shares with another corner, the side before a sharp corner's
+/// too (ryueda 27.D). Round an octagon's corner such an arc is no larger
+/// than the circle the octagon stands round, so it keeps off it.
+pub fn rounded_ops_within(pts: &[Point], radius: impl Fn(usize) -> i64, halves: bool) -> Vec<Op> {
     let n = pts.len();
     let mut out = Vec::new();
     if n < 2 {
@@ -95,7 +103,12 @@ pub fn rounded_ops_by(pts: &[Point], radius: impl Fn(usize) -> i64) -> Vec<Op> {
         } else {
             r as f64 * ryu_math::sqrt((1.0 - cos) / (1.0 + cos))
         };
-        let room_in = len(pts[i - 1], c) - used;
+        let whole = len(pts[i - 1], c);
+        let room_in = if halves && i > 1 {
+            whole / 2.0
+        } else {
+            whole - used
+        };
         // The far side keeps half for the next corner, unless it is the end.
         let room_out = if i + 1 == n - 1 {
             len(c, pts[i + 1])

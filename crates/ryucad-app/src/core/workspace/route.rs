@@ -76,11 +76,11 @@ pub(super) enum Then {
     PartChanged(Value),
     ReadAppearance,
     ReadCache,
-    ReadDimension(String, String, String, Option<Box<DimForm>>),
+    ReadDimension(String, String, String, Why<DimForm>),
     ReadDrawingList,
     ReadDrawingSheet,
     ReadDrawn,
-    ReadEquations(bool),
+    ReadEquations(Why<Equations>),
     ReadExplodes,
     ReadForm(String, String, Option<Box<Form>>),
     ReadFrames,
@@ -90,6 +90,14 @@ pub(super) enum Then {
     ReadViews,
     RefreshLooks,
     ReloadHistory,
+    /// What Apply sent, sent again once what refused it proved to be
+    /// someone's change to something else (#2540): never what was typed
+    /// since.
+    SendDimension(Box<DimForm>),
+    SendEquation(Box<Equations>),
+    SendForm(Box<Form>),
+    SendParams(Box<Params>),
+    SendProps(Box<PartProps>),
     /// `show_explode(Some(id), Some(1.0), false)`: a saved explode shown
     /// whole.
     ShowExplode(String),
@@ -201,22 +209,27 @@ impl Workspace {
             Then::PartChanged(report) => self.part_changed(&report),
             Then::ReadAppearance => self.read_appearance(),
             Then::ReadCache => self.read_cache(),
-            Then::ReadDimension(part, sketch, constraint, before) => {
-                self.read_dimension(part, sketch, constraint, before)
+            Then::ReadDimension(part, sketch, constraint, why) => {
+                self.read_dimension(part, sketch, constraint, why)
             }
             Then::ReadDrawingList => self.read_drawing_list(),
             Then::ReadDrawingSheet => self.read_drawing_sheet(),
             Then::ReadDrawn => self.read_drawn(),
-            Then::ReadEquations(conflicted) => self.read_equations(conflicted),
+            Then::ReadEquations(why) => self.read_equations(why),
             Then::ReadExplodes => self.read_explodes(),
-            Then::ReadForm(part, id, before) => self.read_form(part, id, before),
+            Then::ReadForm(part, id, refused) => self.read_form(part, id, refused),
             Then::ReadFrames => self.read_frames(),
             Then::ReadMotions => self.read_motions(),
-            Then::ReadParams(part, before) => self.read_params(part, before),
-            Then::ReadProps(part, before) => self.read_props(part, before),
+            Then::ReadParams(part, refused) => self.read_params(part, refused),
+            Then::ReadProps(part, refused) => self.read_props(part, refused),
             Then::ReadViews => self.read_views(),
             Then::RefreshLooks => self.refresh_looks(),
             Then::ReloadHistory => self.reload_history(),
+            Then::SendDimension(sent) => self.send_dimension(sent),
+            Then::SendEquation(sent) => self.send_equation(sent),
+            Then::SendForm(sent) => self.send_form(sent),
+            Then::SendParams(sent) => self.send_params(sent),
+            Then::SendProps(sent) => self.send_props(sent),
             Then::ShowExplode(id) => self.show_explode(Some(&id), Some(1.0), false),
             Then::SyncExplode => self.sync_explode(),
             Then::SyncMoved => self.sync_moved(),

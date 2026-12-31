@@ -105,8 +105,33 @@ pub fn holds(f: &Frame, q: Point) -> bool {
     inside(f, to_own(f, q))
 }
 
+impl Frame {
+    /// Its diameter where it is a circle, which a track leaves by its
+    /// circle, not its box (ryueda 27.D, #2215); an oval keeps its box.
+    fn circle(&self) -> Option<i64> {
+        (self.round && self.half[0] == self.half[1]).then_some(self.narrow_nm)
+    }
+}
+
 fn inside(f: &Frame, q: Point) -> bool {
+    if let Some(d) = f.circle() {
+        return 4 * V(q.x as i128, q.y as i128).len2() <= i128::from(d) * i128::from(d);
+    }
     q.x.abs() <= f.half[0] && q.y.abs() <= f.half[1]
+}
+
+/// The fraction along `a + t·v`, `a` inside the circle of diameter `d`
+/// round the origin and its end outside, at which it leaves the circle:
+/// `t = (√(b² − ac) − b) / a'` in integers, the root its floor, far finer
+/// than the nanometre the crossing is rounded to.
+fn leaves(a: Point, v: V, d: i64) -> Option<(i128, i128)> {
+    // Doubled, so an odd diameter's radius is whole.
+    let own = V(2 * i128::from(a.x), 2 * i128::from(a.y));
+    let v2 = V(2 * v.0, 2 * v.1);
+    let (vv, b) = (v2.len2(), own.0 * v2.0 + own.1 * v2.1);
+    let c = own.len2() - i128::from(d) * i128::from(d);
+    let root = (b * b - vv * c).checked_isqrt()?;
+    (vv > 0).then_some((root - b, vv))
 }
 
 /// How far to its side a track may stray and still lie on a pad's normal
@@ -164,7 +189,15 @@ pub fn entry(p: &PadInfo, t: &TrackInfo) -> Option<Entry> {
         } else if dy < 0 {
             consider(oa.y as i128 + hy as i128, -dy, 1);
         }
-        let (num, den, axis) = best?;
+        // A bend may lie outside a circle and inside its box, so the box's
+        // crossing isn't asked for.
+        let (num, den, axis) = match f.circle() {
+            Some(d) => {
+                let (num, den) = leaves(oa, V(dx, dy), d)?;
+                (num, den, 0)
+            }
+            None => best?,
+        };
         let round_div = |n: i128, d: i128| -> i64 {
             let q = (2 * n + d.signum() * d) / (2 * d);
             q as i64
@@ -283,6 +316,65 @@ mod tests {
         let pad = &s.pads[0];
         assert!(!entry(pad, &s.tracks[0]).unwrap().corner);
         assert!(entry(pad, &s.tracks[1]).unwrap().corner);
+    }
+
+    /// #2215: titan's three round pads, each entered beside its centre
+    /// by as much as the source's own track is: the angle is the
+    /// circle's, where the box gave 43.705, 43.706 and 8.994 degrees.
+    #[test]
+    fn a_round_pads_entry_is_at_its_circle() {
+        for (d, beside, mdeg) in [
+            (430_000, 205_497, 72_901),
+            (430_000, 205_502, 72_906),
+            (787_400, 76_079, 11_142),
+        ] {
+            let (cx, cy) = (10 * MM, 5 * MM);
+            for turned in [0, 30_000, 90_000] {
+                let mut s = board(20 * MM, 10 * MM);
+                s.round_smd("u1", "1", (cx, cy), d, Some("a")).track(
+                    "t",
+                    "a",
+                    CopperLayer::Top,
+                    100 * UM,
+                    &[(cx, cy + beside), (cx + MM, cy + beside)],
+                );
+                let mut pad = s.pads[0].clone();
+                pad.rotation_mdeg = turned;
+                let e = entry(&pad, &s.tracks[0]).unwrap();
+                assert_eq!(e.side, Side::Round);
+                assert!((e.off_mdeg - mdeg).abs() <= 1, "{turned}: {e:?}");
+                let r = e.crossing.minus(Point::new(cx, cy)).len2();
+                let half = i128::from(d / 2);
+                assert!(
+                    r >= (half - 2) * (half - 2) && r <= (half + 2) * (half + 2),
+                    "{turned}: {e:?}"
+                );
+            }
+        }
+    }
+
+    /// A bend inside the circle leaves by the segment after it; one just
+    /// outside, still in the circle's box, by the segment before.
+    #[test]
+    fn a_bend_by_a_round_pads_edge_is_judged_by_the_segment_that_crosses() {
+        let (cx, cy, r) = (10 * MM, 5 * MM, 215_000);
+        // Out along 45 degrees to a bend `k` each way, then along x.
+        let at = |k: i64| {
+            let mut s = board(20 * MM, 10 * MM);
+            s.round_smd("u1", "1", (cx, cy), 2 * r, Some("a")).track(
+                "t",
+                "a",
+                CopperLayer::Top,
+                100 * UM,
+                &[(cx, cy), (cx + k, cy + k), (cx + MM, cy + k)],
+            );
+            entry(&s.pads[0], &s.tracks[0]).unwrap()
+        };
+        // r / √2 is 152,027.9.
+        let (inside, outside) = (at(152_027), at(152_029));
+        assert_eq!((inside.edge, outside.edge), (1, 0));
+        assert!(inside.off_mdeg > 44_000, "{inside:?}");
+        assert_eq!(outside.off_mdeg, 0, "{outside:?}");
     }
 
     #[test]

@@ -104,6 +104,38 @@ pub fn via_sites<K: Clone>(
     count: usize,
     also: &dyn Fn(Point) -> bool,
 ) -> (Vec<Point>, Option<K>) {
+    via_sites_seen(
+        target,
+        grid,
+        search,
+        diameter,
+        span,
+        net,
+        obstacles,
+        clearances,
+        count,
+        also,
+        &mut |_| {},
+    )
+}
+
+/// [`via_sites`], telling `seen` what blocked each point it passed over
+/// for another net's copper or drill or a keepout, in its order (ryueda
+/// 27.D). A point `also` turned down is `also`'s to tell.
+#[allow(clippy::too_many_arguments)]
+pub fn via_sites_seen<K: Clone>(
+    target: Point,
+    grid: Nm,
+    search: Nm,
+    diameter: Nm,
+    span: &[usize],
+    net: u32,
+    obstacles: &impl Obstacles<K>,
+    clearances: &impl Clearances<K>,
+    count: usize,
+    also: &dyn Fn(Point) -> bool,
+    seen: &mut dyn FnMut(&K),
+) -> (Vec<Point>, Option<K>) {
     let grid = grid.max(1);
     let lo = |v: Nm| (v - search).div_euclid(grid);
     let hi = |v: Nm| (v + search).div_euclid(grid);
@@ -133,8 +165,12 @@ pub fn via_sites<K: Clone>(
                 }
             }
             None => {}
-            Some(k) if n == 0 => nearest_blocked_by = Some(k),
-            Some(_) => {}
+            Some(k) => {
+                seen(&k);
+                if n == 0 {
+                    nearest_blocked_by = Some(k);
+                }
+            }
         }
     }
     (out, nearest_blocked_by)

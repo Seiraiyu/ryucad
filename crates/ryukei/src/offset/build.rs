@@ -4,7 +4,7 @@
 use super::classify::Plan;
 use super::edges::{EdgeGeo, NewCurve};
 use super::vertices::{FillEnd, Part, VUse, VertexGeo};
-use crate::check::{Fault, check, check_intersections_in};
+use crate::check::{Fault, check, check_faces_in, newly_folded};
 use crate::geom::{Curve, Curve2, Surface};
 use crate::layout::{self, Boundary, BuildError, Layout, Use};
 use crate::name::Derive;
@@ -775,7 +775,7 @@ fn finish(
     }
     pcurves(&mut out, meter).map_err(|_| crate::OffsetError::Uncertain { at: first(&all) })?;
     if plan.mode != super::classify::Mode::Envelope {
-        judge(&out, meter)?;
+        judge(&out, body, meter)?;
     }
     Ok((out, journal))
 }
@@ -861,9 +861,10 @@ pub(crate) fn pcurves(body: &mut Body, meter: &crate::work::Meter) -> Result<(),
     Ok(())
 }
 
-/// The result must check: sound, and its faces meeting only where they
-/// share edges.
-pub(crate) fn judge(body: &Body, meter: &crate::work::Meter) -> Result<(), Error> {
+/// The result of an operation on `input` must check: sound, its faces
+/// meeting only where they share edges, and then no edge meeting itself
+/// that didn't in `input` (asked last, so an input's fold changes nothing).
+pub(crate) fn judge(body: &Body, input: &Body, meter: &crate::work::Meter) -> Result<(), Error> {
     let faults = check(body);
     if let Some(f) = faults.first() {
         let at = body
@@ -874,7 +875,7 @@ pub(crate) fn judge(body: &Body, meter: &crate::work::Meter) -> Result<(), Error
         return Err(crate::OffsetError::Uncertain { at }.into());
     }
     let name = |f: FaceId| body.faces[f].name;
-    let mut faults = check_intersections_in(body, meter);
+    let mut faults = check_faces_in(body, meter);
     faults.sort_by_key(|f| match f {
         Fault::FacesCross { a, b } | Fault::FacesOverlap { a, b } | Fault::CannotCheck { a, b } => {
             let (x, y) = (name(*a), name(*b));
@@ -883,7 +884,16 @@ pub(crate) fn judge(body: &Body, meter: &crate::work::Meter) -> Result<(), Error
         _ => (Name::from_u128(0), Name::from_u128(0)),
     });
     match faults.first() {
-        None => Ok(()),
+        None => match newly_folded(body, input, meter) {
+            None => Ok(()),
+            Some(edge) => {
+                let mut faces = crate::check::edge_faces(body, edge)
+                    .expect("an edge has a face")
+                    .map(name);
+                faces.sort();
+                Err(OffsetError::SelfIntersecting { faces }.into())
+            }
+        },
         Some(Fault::FacesCross { a, b } | Fault::FacesOverlap { a, b }) => {
             let mut faces = [name(*a), name(*b)];
             faces.sort();

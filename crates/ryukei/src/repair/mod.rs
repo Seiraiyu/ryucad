@@ -28,7 +28,7 @@ use crate::boolean::build::Kept;
 use crate::boolean::classify::inner_point;
 use crate::boolean::table::{Boundary, GeId, Member, Scope, Table};
 use crate::boolean::{FaceRef, Fail, assemble, past_cap};
-use crate::check::{Fault, check_intersections_in};
+use crate::check::{Fault, check_faces_in};
 use crate::geom::Point2;
 use crate::intersect::{Place, point_in_face, winding_off};
 use crate::name::{Journal, Name, OpKey};
@@ -125,7 +125,7 @@ type FacePair = (FaceId, FaceId);
 fn faulted(body: &Body, m: &Meter) -> (BTreeSet<FacePair>, Vec<FacePair>) {
     let mut pairs = BTreeSet::new();
     let mut cannot = Vec::new();
-    for fault in check_intersections_in(body, m) {
+    for fault in check_faces_in(body, m) {
         match fault {
             Fault::FacesCross { a, b } | Fault::FacesOverlap { a, b } => {
                 pairs.insert((a.min(b), a.max(b)));

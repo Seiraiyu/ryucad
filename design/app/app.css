@@ -168,6 +168,43 @@ kbd { font-family: "JetBrains Mono", monospace; font-size: 11px; padding: 0 5px;
 .table tr.cat td { font-size: 11px; font-weight: 600; text-transform: uppercase; letter-spacing: .04em; color: var(--text-weak); padding-top: 10px; }
 .table tr.editing td { background: var(--select-bg); color: var(--select-fg); }
 
+/* A panel's pieces (ryu_app::panel, ryucad 59.C). */
+.pn { width: 280px; background: var(--app); border: 1px solid var(--border); }
+.pn .strip { display: flex; align-items: center; height: 24px; padding: 0 10px; background: var(--strip); color: var(--strip-text);
+  border-top: 1px solid var(--strip-border); border-bottom: 1px solid var(--strip-border); font-size: 12px; font-weight: 600; }
+.pn .strip span { margin-left: auto; font-weight: 400; }
+.pn .sec { padding: 8px 10px; }
+.pn .acts { display: flex; flex-wrap: wrap; gap: 8px; padding: 8px 10px; }
+.pn .opt { display: flex; align-items: center; gap: 8px; height: 24px; padding: 0 6px; border-radius: var(--r); font-size: 12px; }
+.pn .opt i { width: 14px; height: 14px; border: 1.5px solid var(--text-weak); border-radius: 50%; }
+.pn .opt.on { background: var(--select-bg); color: var(--select-fg); font-weight: 600; }
+.pn .opt.on i { border: 4px solid var(--accent); }
+[data-contrast="high"] .pn .opt.on i { border-color: var(--select-fg); }
+.pn .opt.no { color: var(--text-weak); }
+.pn .pair { display: grid; grid-template-columns: 104px 1fr; align-items: center; height: 26px; font-size: 12px; }
+.pn .pair > :first-child { color: var(--text-weak); }
+.pn .pair .ro { font-family: "JetBrains Mono", monospace; }
+.pn .pair .fd { height: 22px; line-height: 19px; padding: 0 7px; background: var(--raised); border: 1px solid var(--field-border); border-radius: var(--r); }
+.pn .pair.new > :first-child::before { content: ""; display: inline-block; width: 5px; height: 5px; margin: 0 4px 2px 0; border-radius: 50%; background: var(--accent); }
+.pn .pair.new .fd { border: 1.5px solid var(--accent); }
+.pn .slide { display: flex; align-items: center; gap: 8px; height: 24px; font-size: 12px; }
+.pn .slide b { flex: 1; height: 5px; border-radius: 3px; background: var(--tool); position: relative; }
+.pn .slide b u { position: absolute; top: -5px; width: 15px; height: 15px; margin-left: -7px; border-radius: 50%; background: var(--raised); border: 2.5px solid var(--tool); }
+.pn .slide b s { position: absolute; top: -9px; width: 2px; height: 22px; background: var(--danger); }
+.pn table { width: 100%; border-collapse: collapse; font-size: 12px; }
+.pn th { text-align: left; font-weight: 600; color: var(--text-weak); }
+.pn td, .pn th { height: 24px; padding: 0 5px; white-space: nowrap; }
+.pn td:first-child, .pn th:first-child { padding-left: 10px; }
+.pn td:last-child, .pn th:last-child { padding-right: 10px; }
+.pn .num { text-align: right; }
+.pn tr:nth-child(even) td { background: color-mix(in srgb, var(--frame) 35%, var(--app)); }
+.pn tr.at td { background: var(--hover); }
+.pn tr.on td { background: var(--select-bg); color: var(--select-fg); }
+.pn tr.old td { color: var(--text-weak); }
+.pn .act { color: var(--tool); }
+.pn .none { padding: 16px 10px; text-align: center; color: var(--text-weak); }
+.pn .none div { color: var(--text); }
+
 /* The start screen. */
 .start { display: grid; grid-template-columns: 1fr 380px; gap: 32px; padding: 40px 56px; height: 100%; }
 .start h1 { font-size: 22px; font-weight: 600; margin: 0 0 4px; }

@@ -431,7 +431,8 @@ fn a_tagged_scene_names_every_face_edge_and_vertex() {
         &ryukei::geom::Rigid::IDENTITY,
         "p/b",
         &BTreeMap::new(),
-        (None, &BTreeMap::new(), None),
+        None,
+        (None, &BTreeMap::new(), None, "p"),
         (false, true, false),
     );
     let t = g.tags.unwrap();
@@ -457,7 +458,8 @@ fn a_tagged_scene_names_every_face_edge_and_vertex() {
         &ryukei::geom::Rigid::IDENTITY,
         "p/b",
         &BTreeMap::new(),
-        (None, &BTreeMap::from([(name, red)]), None),
+        None,
+        (None, &BTreeMap::from([(name, red)]), None, "p"),
         (false, true, true),
     );
     assert_eq!((g.triangles.len(), g.xray.len()), (2, 10));

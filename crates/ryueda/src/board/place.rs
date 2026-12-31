@@ -362,8 +362,18 @@ fn others(board: &str, s: &BoardShapes, occurrence: &str, opts: &BodyOptions) ->
     out
 }
 
+/// What stopped a candidate, in `placement_no_room`'s words.
+fn said(code: Code, by: &str) -> String {
+    match code {
+        Code::DrcEdgeClearance => "the board's edge".into(),
+        Code::RoomOutside => format!("room {by} holds it"),
+        Code::RoomIntruder => format!("strict room {by}"),
+        _ => by.to_owned(),
+    }
+}
+
 /// What stops a candidate, if anything: the board's edge, another
-/// courtyard, or another net's copper.
+/// courtyard, or another net's copper; with the code DRC has for it.
 #[allow(clippy::too_many_arguments)]
 fn blocked(
     s: &BoardShapes,
@@ -375,7 +385,7 @@ fn blocked(
     others: &[Other],
     rooms: &[PartRoom],
     opts: &BodyOptions,
-) -> Option<String> {
+) -> Option<(Code, String)> {
     let n = s.n();
     let b = Body::of_shape(body, opts);
     let outline = Body::of_shape(&s.outline, opts);
@@ -391,7 +401,10 @@ fn blocked(
         measure::touches(&b, &edges)
     };
     if !inside || near_edge != Verdict::No {
-        return Some("the board's edge".into());
+        return Some((
+            Code::DrcEdgeClearance,
+            format!("{}:edge", owner.split_once(':').map_or(owner, |x| x.0)),
+        ));
     }
     let gap = rules.courtyard_clearance().value;
     let bottom = side == PlacementSide::Bottom;
@@ -407,7 +420,7 @@ fn blocked(
             measure::closer(&b, &theirs, gap)
         };
         if v != Verdict::No {
-            return Some(c.owner.clone());
+            return Some((Code::DrcCourtyardOverlap, c.owner.clone()));
         }
     }
     let outer = if bottom { n - 1 } else { 0 };
@@ -415,17 +428,17 @@ fn blocked(
         k.keeps.contains(&crate::footprint::Keep::Placements) && k.layers.contains(&outer)
     }) {
         if measure::touches(&b, &Body::of_shape(&k.shape, opts)) != Verdict::No {
-            return Some(k.reference.clone());
+            return Some((Code::DrcKeepout, k.reference.clone()));
         }
     }
     // ryueda 16.E: a room's part stays wholly inside it, and a stranger
     // out of a strict one.
     for r in rooms {
         if r.belongs && !r.area.holds(&b) {
-            return Some(format!("room {} holds it", r.reference));
+            return Some((Code::RoomOutside, r.reference.clone()));
         }
         if !r.belongs && r.strict && r.area.touches(&b) {
-            return Some(format!("strict room {}", r.reference));
+            return Some((Code::RoomIntruder, r.reference.clone()));
         }
     }
     for p in pads {
@@ -447,7 +460,7 @@ fn blocked(
                 continue;
             }
             if measure::closer(&mine, &o.body, need) != Verdict::No {
-                return Some(o.reference.clone());
+                return Some((Code::DrcClearance, o.reference.clone()));
             }
         }
     }
@@ -627,6 +640,25 @@ pub fn legal_sites(
     ask: &Ask,
     take: Take,
 ) -> Result<(Vec<LegalSite>, i64)> {
+    legal_sites_near(board, s, rules, preset, ask, take, None, None)
+}
+
+/// [`legal_sites`] near a point too (ryueda 27.D, #1998): `point` is
+/// where, and how far the part's copper may lie from it, a constraint
+/// like the ask's and the search's target. `stopped` counts each place
+/// that kept the constraints and was turned down, by what stopped it
+/// (#1914).
+#[allow(clippy::too_many_arguments)]
+pub fn legal_sites_near(
+    board: &str,
+    s: &BoardShapes,
+    rules: &Rules,
+    preset: &Preset,
+    ask: &Ask,
+    take: Take,
+    point: Option<(Point, i64)>,
+    mut stopped: Option<&mut super::tally::Tally>,
+) -> Result<(Vec<LegalSite>, i64)> {
     let count = take.count();
     let o = ask.occ;
     let f = o.footprint.ok_or_else(|| {
@@ -695,7 +727,8 @@ pub fn legal_sites(
         });
     // Each near constraint's target body, and the search's target and reach.
     let mut targets: Vec<Option<Body>> = Vec::new();
-    let mut aim: Option<(Point, i64)> = None;
+    let mut aim: Option<(Point, i64)> = point.map(|(at, within)| (at, within + r_part));
+    let point = point.map(|(at, within)| (Body::stroke(at, at, 0), within));
     for c in ask.constraints {
         match c {
             Constraint::Near { near, within_nm } => {
@@ -771,6 +804,26 @@ pub fn legal_sites(
         })
         .collect();
     let mut silk_block: Option<String> = None;
+    // The part's copper and its body (its courtyard, else its copper) at
+    // a place, and whether they keep every constraint there.
+    let drawn = |pads: &[PadInfo], court: Option<&super::shapes::CourtyardInfo>| {
+        let copper = union(pads.iter().map(|x| &*x.copper));
+        let body = court.map_or_else(|| copper.clone(), |c| c.shape.clone());
+        (copper, body)
+    };
+    let held = |copper: &Shape, body: &Shape| {
+        let cb = Body::of_shape(copper, &opts);
+        point
+            .as_ref()
+            .is_none_or(|(at, within)| measure::within(&cb, at, *within) == Verdict::Yes)
+            && (ask.constraints.iter().zip(&targets))
+                .all(|(c, tb)| holds(c, &cb, body, ask.side, s, tb.as_ref(), &opts))
+    };
+    let keeps = |p: Point| {
+        let pads: Vec<PadInfo> = pads0.iter().map(|x| x.moved(p)).collect();
+        let (copper, body) = drawn(&pads, court0.as_ref().map(|c| c.moved(p)).as_ref());
+        held(&copper, &body)
+    };
     for (tried, p) in cands.iter().enumerate() {
         if (found.first()).is_some_and(|(f, ..)| !take.wants(from(f), from(p))) {
             break;
@@ -789,24 +842,19 @@ pub fn legal_sites(
                 super::refsite::masks_in_silk(w, &owner, moved.iter().map(|(sd, m)| (*sd, m)))
             {
                 silk_block.get_or_insert_with(|| format!("{them}'s silk"));
+                if let Some(t) = stopped.as_deref_mut()
+                    && keeps(*p)
+                {
+                    t.add(Code::SilkOverPad, [them]);
+                }
                 continue;
             }
         }
         let pads: Vec<PadInfo> = pads0.iter().map(|x| x.moved(*p)).collect();
         let court = court0.as_ref().map(|c| c.moved(*p));
         let designator = designator0.as_ref().map(|d| d.moved(*p));
-        let copper = union(pads.iter().map(|x| &*x.copper));
-        let body = court
-            .as_ref()
-            .map(|c| c.shape.clone())
-            .unwrap_or_else(|| copper.clone());
-        let cb = Body::of_shape(&copper, &opts);
-        let ok = ask
-            .constraints
-            .iter()
-            .zip(&targets)
-            .all(|(c, tb)| holds(c, &cb, &body, ask.side, s, tb.as_ref(), &opts));
-        if !ok {
+        let (copper, body) = drawn(&pads, court.as_ref());
+        if !held(&copper, &body) {
             continue;
         }
         match blocked(
@@ -842,11 +890,17 @@ pub fn legal_sites(
                     }
                     Err(()) => {
                         first_block.get_or_insert_with(|| "its own designator".into());
+                        if let Some(t) = stopped.as_deref_mut() {
+                            t.add(Code::PlacementNoRoom, [format!("{owner}'s designator")]);
+                        }
                     }
                 }
             }
-            Some(b) => {
-                first_block.get_or_insert(b);
+            Some((code, b)) => {
+                if let Some(t) = stopped.as_deref_mut() {
+                    t.add(code, [b.as_str()]);
+                }
+                first_block.get_or_insert_with(|| said(code, &b));
             }
         }
     }

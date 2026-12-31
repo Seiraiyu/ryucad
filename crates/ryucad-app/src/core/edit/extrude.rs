@@ -43,6 +43,13 @@ impl FeatureForm for ExtentForm {
     fn kind_dirty(&self) -> bool {
         self.dirty()
     }
+    fn kind_slots(&mut self) -> Vec<Slot<'_>> {
+        vec![
+            (&mut self.ty).into(),
+            (&mut self.length).into(),
+            (&mut self.both).into(),
+        ]
+    }
     fn kind_revert(&mut self) {
         self.ty.chosen.clone_from(&self.ty.read);
         self.length.text.clone_from(&self.length.read);

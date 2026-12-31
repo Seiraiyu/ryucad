@@ -20,9 +20,11 @@
 //! after one move within 1 s; and the daemon's peak memory
 //! stays within `session.max_memory` and 15% (4,710 MiB at 4 GiB; measured
 //! on Linux only), and with the window open within that, a quarter of the
-//! budget and 256 MiB (5,990 MiB). The
-//! cold rebuild is recorded, not barred. With `RYUCAD_BARS=1` they are
-//! asserted as they are; otherwise ten times looser, which still catches
+//! budget and 256 MiB (5,990 MiB). After those, the root's `mass` within
+//! 180 s, then again within 1 s (#2422), and its `inspect` again within
+//! 3 s (#2420), each the slowest of its repeats. The cold rebuild is
+//! recorded, not barred. With `RYUCAD_BARS=1` they are asserted as they
+//! are; otherwise ten times looser, which still catches
 //! a cost that grows out of hand. Every bar is judged after the run, so
 //! one that fails doesn't hide the others.
 //!
@@ -206,6 +208,58 @@ impl Bars {
         }
         assert!(failed.is_empty(), "bars missed: {failed:?}");
     }
+}
+
+/// The root weighed and inspected, then again (#2422): an answer the
+/// daemon keeps every body's share of rebuilds no part. With a part whose
+/// dome is a small piece of a large ball, which the first `mass` meshes
+/// finely (#2436). After the peak memory's bars: weighing the race bodies
+/// is the kernel's own work.
+fn weighed(run: &Run, bars: &mut Bars) {
+    let ops = [
+        serde_json::json!({"method": "part.create", "params": {"part": "dome"}}),
+        serde_json::json!({"method": "feature.add", "params": {"part": "dome", "type": "box",
+            "id": "block", "params": {"x": 100, "y": 80, "z": 20}}}),
+        serde_json::json!({"method": "feature.add", "params": {"part": "dome", "type": "sphere",
+            "id": "ball", "params": {"radius": 5000}, "placement": {"origin": [50, 40, -4998]}}}),
+        serde_json::json!({"method": "feature.add", "params": {"part": "dome", "type": "boolean",
+            "id": "cap", "op": "intersect", "target": "block", "tools": ["ball"]}}),
+        serde_json::json!({"method": "feature.add", "params": {"part": "root", "type": "instance",
+            "id": "dome", "of": "dome", "placement": {"origin": [0, 0, -1000]}}}),
+    ];
+    let file = run.dir.join("weighed.json");
+    std::fs::write(&file, serde_json::to_vec(&ops).unwrap()).unwrap();
+    run.ok(&["batch", file.to_str().unwrap()]);
+    run.ok(&["rebuild", "root"]);
+    let (dome, _) = run.ok(&["mass", "dome"]);
+    // A refusal is a missed bar, so the others are still judged.
+    let weigh = || {
+        let (t, v) = run.ryucad(&["mass", "root"]);
+        if v["ok"] == true {
+            return (t, v);
+        }
+        say(&format!("the root refused after {t:.1} s: {}", v["error"]));
+        (f64::INFINITY, v)
+    };
+    let (first, v) = weigh();
+    let again: Vec<f64> = (0..3).map(|_| weigh().0).collect();
+    say(&format!(
+        "a domed part weighed: {dome:.2} s; the root weighed ({} solids): {first:.1} s, then \
+         again in {again:.2?} s (peak {:.0} MiB)",
+        v["result"]["solids"],
+        run.peak_mib()
+    ));
+    bars.judge("the root weighed", first, 180.0, "s");
+    let worst = again.iter().copied().fold(0.0, f64::max);
+    bars.judge("the root weighed again", worst, 1.0, "s");
+    // What the root places, summed up, then again (#2420).
+    let asked: Vec<f64> = (0..3).map(|_| run.ok(&["inspect", "root"]).0).collect();
+    say(&format!(
+        "the root inspected: {asked:.2?} s (peak {:.0} MiB)",
+        run.peak_mib()
+    ));
+    let worst = asked[1..].iter().copied().fold(0.0, f64::max);
+    bars.judge("the root inspected again", worst, 3.0, "s");
 }
 
 /// The best of five `req`s on one connection already open, in
@@ -446,6 +500,7 @@ fn the_benchmark_project_measured() {
             "MiB",
         ));
     }
+    weighed(&run, &mut bars);
     let (_, status) = run.ok(&["daemon", "status"]);
     say(&format!(
         "the daemon's session: {}",

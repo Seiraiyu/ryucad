@@ -460,8 +460,14 @@ impl<'a> RouteWorld<'a> {
     fn kind_of(&self, key: &RouteKey) -> Kind {
         match key {
             RouteKey::Copper(Key::ViaDrill(_)) => Kind::ViaHole,
-            RouteKey::Copper(Key::PadDrill { .. }) => Kind::PadHole,
-            RouteKey::Copper(Key::Hole(_)) => Kind::Npth,
+            // An unplated pad's drill keeps its own clearance, as DRC
+            // judges it (ryueda 27.D, #1999).
+            RouteKey::Copper(k @ Key::PadDrill { .. })
+                if (self.check.conn.built.layout.holes.get(k)).is_none_or(|h| h.plated) =>
+            {
+                Kind::PadHole
+            }
+            RouteKey::Copper(Key::PadDrill { .. } | Key::Hole(_)) => Kind::Npth,
             RouteKey::Copper(_) => Kind::Copper,
             RouteKey::Keepout(_) => Kind::Keepout,
             RouteKey::Edge => Kind::Edge,
@@ -476,6 +482,42 @@ impl<'a> RouteWorld<'a> {
             RouteKey::Keepout(r) | RouteKey::Courtyard(r) => r.clone(),
             RouteKey::Edge => format!("{}:edge", self.check.conn.built.board),
         }
+    }
+
+    /// What a track of `net` keeps from `key` on `layer` and where that
+    /// comes from (ryueda 27.D, #1999): `value`, as [`Clearances::need`]
+    /// gave it, by its rule.
+    pub(crate) fn need_by(
+        &self,
+        net: u32,
+        key: &RouteKey,
+        layer: usize,
+        value: Nm,
+    ) -> super::rules::Resolved {
+        use super::preset::HoleKind;
+        let rules = &self.check.rules;
+        let mine = self.name(net);
+        let inner = layer > 0 && layer + 1 < self.copper_layers;
+        let hole = |k: HoleKind| super::drc::hole_need(rules, k, inner, &[rules.subject_net(mine)]);
+        let mut r = match (self.kind_of(key), key) {
+            (Kind::Copper, RouteKey::Copper(k)) => {
+                let mut me = rules.subject_net(mine);
+                me.kind = Some(crate::query::Kind::Track);
+                me.layer = (self.check.conn.built.layer_name(layer)).strip_prefix("copper.");
+                let them = crate::board::drc::subject_of(&self.check.conn, rules, k, layer);
+                rules.pair_need(&me, &them)
+            }
+            (Kind::ViaHole, _) => hole(HoleKind::Via),
+            (Kind::PadHole, _) => hole(HoleKind::Pth),
+            (Kind::Npth, _) => hole(HoleKind::Npth),
+            (Kind::Edge, _) => rules.edge_clearance(mine),
+            _ => super::rules::Resolved {
+                value,
+                source: "ryueda".into(),
+            },
+        };
+        r.value = value;
+        r
     }
 
     /// A side of a gap as a person names it (ryueda 23.D): a drill as its
