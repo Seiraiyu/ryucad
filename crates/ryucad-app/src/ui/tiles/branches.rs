@@ -197,11 +197,12 @@ fn rows(
         _ => Act::No,
     };
     let columns = [
-        Column::new("Branch", Kind::Name),
+        Column::new("Branch", Kind::Text),
         Column::new("Against this one", Kind::Text),
-        Column::new("Tracks", Kind::Text),
+        Column::new("Tracks", Kind::Name),
     ];
     let seen = Table::new("branches", &columns)
+        .readable()
         .pick(on)
         .actions(&actions)
         .acts(&acts)
@@ -288,13 +289,14 @@ fn worktrees(
         _ => conflicts(k).then_some(Icon::LIST_MAGNIFYING_GLASS).into(),
     };
     let columns = [
-        Column::new("Worktree", Kind::Name),
+        Column::new("Worktree", Kind::Text),
         Column::new("Who", Kind::Text),
         Column::new("Against this one", Kind::Text),
         Column::new("Last change", Kind::Text),
-        Column::new("Merging it in", Kind::Text),
+        Column::new("Merging it in", Kind::Name),
     ];
     let seen = Table::new("worktrees", &columns)
+        .readable()
         .marks(4)
         .chosen(on)
         .actions(&actions)

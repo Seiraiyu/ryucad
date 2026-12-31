@@ -20,7 +20,7 @@ use eframe::egui;
 use ryu_app::panel;
 use ryu_app::panel::table::{self, Cell, Column, Kept, Kind, Table, Tone, Typed};
 use ryucad::live::SelectMode;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A line's name for people and accessibility: `BOM line 1.2: bolt`, or in
 /// the flat BOM `BOM line: bolt A`.
@@ -62,8 +62,19 @@ fn rows(t: &BomTab) -> Vec<&Line> {
     top.chain(t.shown()).collect()
 }
 
-/// `line` as the table draws it, its cells in `order`.
-fn drawn(t: &BomTab, line: &Line, order: &[usize]) -> table::Line {
+/// Every line as the table draws it.
+fn all_drawn(t: &BomTab, order: &[usize]) -> Vec<table::Line> {
+    let mut found: BTreeMap<&str, &Finding> = BTreeMap::new();
+    for f in &t.findings {
+        found.entry(&f.part).or_insert(f);
+    }
+    let line = |l: &Line| drawn(t, l, order, found.get(l.part.as_str()).copied());
+    rows(t).into_iter().map(line).collect()
+}
+
+/// `line` as the table draws it, its cells in `order`, and the first
+/// thing found about its part.
+fn drawn(t: &BomTab, line: &Line, order: &[usize], warned: Option<&Finding>) -> table::Line {
     let level = t.columns.iter().position(|c| c == "level");
     let level = level.map_or("", |i| line.cells[i].as_str());
     let top = level == "0";
@@ -108,7 +119,6 @@ fn drawn(t: &BomTab, line: &Line, order: &[usize]) -> table::Line {
     });
     out.level = line.depth;
     out.strong = top;
-    let warned = t.findings.iter().find(|f| f.part == line.part);
     out.mark = match (&line.mark, &line.problem) {
         (Some(Mark::Added), _) => Some((Tone::New, "added since the compared revision".into())),
         (Some(Mark::Removed), _) => {
@@ -144,9 +154,7 @@ pub fn tab(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View, kept: &mut Li
     if !t.columns.is_empty() && root.is_some() {
         let columns = order(&t.columns);
         let key = (t.rev, t.flat);
-        kept.keep(key, || {
-            rows(t).into_iter().map(|l| drawn(t, l, &columns)).collect()
-        });
+        kept.keep(key, || all_drawn(t, &columns));
         let asked = lines(ui, t, &columns, edit, note(&gate), kept);
         let rev = t.rev;
         // From here the lines are the last frame's: read before a write.
@@ -374,19 +382,29 @@ fn item_name(part: &str, parent: &str) -> String {
 /// Under the table: a refused number, each line that can't be read, and
 /// what the BOM's checks found.
 fn foot(ui: &mut egui::Ui, ws: &Workspace) {
-    let t = &ws.pdm.bom;
-    let mut words: Vec<(Tone, String)> = Vec::new();
-    words.extend(t.edit_error.iter().map(|e| (Tone::Bad, e.clone())));
-    for l in rows(t) {
-        let Some(p) = &l.problem else { continue };
-        let word = (Tone::Bad, format!("{}: {p}", l.part));
-        if !words.contains(&word) {
-            words.push(word);
-        }
+    form::words(ui, &said(&ws.pdm.bom));
+}
+
+/// At most so many lines are written under the table; the sign of a line
+/// says its own.
+const SAID: usize = 20;
+
+fn said(t: &BomTab) -> Vec<(Tone, String)> {
+    let mut parts = BTreeSet::new();
+    let problems = (t.top.iter().filter(|_| !t.flat).chain(t.shown()))
+        .filter_map(|l| Some((l.part.as_str(), l.problem.as_deref()?)))
+        .filter(|p| parts.insert(*p))
+        .map(|(part, p)| (Tone::Bad, format!("{part}: {p}")));
+    let found = (t.findings.iter()).map(|f| (finding_tone(f), f.message.clone()));
+    let refused = t.edit_error.iter().map(|e| (Tone::Bad, e.clone()));
+    let mut all = refused.chain(problems).chain(found);
+    let mut words: Vec<(Tone, String)> = all.by_ref().take(SAID).collect();
+    let more = all.count();
+    if more > 0 {
+        let more = format!("and {more} more: each line's sign says its own");
+        words.push((Tone::Weak, more));
     }
-    let found = t.findings.iter();
-    words.extend(found.map(|f| (finding_tone(f), f.message.clone())));
-    form::words(ui, &words);
+    words
 }
 
 /// Export CSV…, while `ws.bom_export` is open: where to write the BOM as
@@ -462,9 +480,7 @@ mod tests {
             .build_ui_state(
                 move |ui, t: &mut BomTab| {
                     let columns = order(&t.columns);
-                    kept.keep((t.rev, t.flat), || {
-                        rows(t).into_iter().map(|l| drawn(t, l, &columns)).collect()
-                    });
+                    kept.keep((t.rev, t.flat), || all_drawn(t, &columns));
                     egui::ScrollArea::vertical().show(ui, |ui| {
                         let asked = lines(ui, t, &columns, true, "", &mut kept);
                         if let Some(k) = asked.back {
@@ -556,5 +572,24 @@ mod tests {
             let f = h.get_by_label(&name);
             assert_eq!(f.accesskit_node().value(), Some(format!("700{k}")));
         }
+    }
+
+    #[test]
+    fn many_findings_are_counted_not_all_written_out() {
+        let finding = |k: usize| Finding {
+            part: format!("p{k}"),
+            error: false,
+            message: format!("p{k} has no part number"),
+        };
+        let mut t = BomTab {
+            findings: (0..SAID).map(finding).collect(),
+            ..BomTab::default()
+        };
+        assert_eq!(said(&t).len(), SAID);
+        t.findings = (0..1_000).map(finding).collect();
+        let words = said(&t);
+        assert_eq!(words.len(), SAID + 1);
+        assert_eq!(words[0].1, "p0 has no part number");
+        assert!(words[SAID].1.starts_with("and 980 more"));
     }
 }

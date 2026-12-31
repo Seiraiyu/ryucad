@@ -361,6 +361,7 @@ pub struct Table<'a> {
     signs: bool,
     least: f32,
     most: bool,
+    room: &'a [f32],
     typed: Option<&'a dyn Fn(usize) -> Typed>,
 }
 
@@ -420,6 +421,7 @@ impl<'a> Table<'a> {
             signs: false,
             least: 0.0,
             most: false,
+            room: &[],
             typed: None,
         }
     }
@@ -470,6 +472,13 @@ impl<'a> Table<'a> {
         self.least(f32::INFINITY)
     }
 
+    /// Each column wants at least so much room: what the tables of one
+    /// panel agree on, so their columns line up.
+    pub fn room(mut self, room: &'a [f32]) -> Table<'a> {
+        self.room = room;
+        self
+    }
+
     /// Marks stand before this column's text, not the first's.
     pub fn marks(mut self, column: usize) -> Table<'a> {
         self.marks = column;
@@ -497,6 +506,9 @@ impl<'a> Table<'a> {
         {
             // Room for a mark that comes with typing, so nothing moves.
             *w += MARK;
+        }
+        for (w, room) in wants.iter_mut().zip(self.room) {
+            *w = w.max(*room);
         }
         if self.most {
             wants.iter_mut().for_each(|w| *w = w.min(MOST));

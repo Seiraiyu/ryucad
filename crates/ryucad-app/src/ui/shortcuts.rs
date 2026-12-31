@@ -169,17 +169,20 @@ fn groups(
             (cat.title(), here)
         })
         .chain([(Scope::Viewport.title(), of(&|c| c.scope == Scope::Viewport))]);
+    let shown: Vec<(&'static str, Vec<Row>)> = list
+        .map(|(title, commands)| {
+            let rows = (commands.into_iter())
+                .map(|c| (c, keys_text(ui.ctx(), keymap, c.id).unwrap_or_default()))
+                .filter(|(c, k)| matches(&state.search, c, k))
+                .collect();
+            (title, rows)
+        })
+        .collect();
+    let wide = widths(ui, shown.iter().flat_map(|(_, rows)| rows));
     let mut asked = None;
-    for (title, commands) in list {
-        let rows: Vec<Row> = (commands.into_iter())
-            .map(|c| (c, keys_text(ui.ctx(), keymap, c.id).unwrap_or_default()))
-            .filter(|(c, k)| matches(&state.search, c, k))
-            .collect();
-        if rows.is_empty() {
-            continue;
-        }
+    for (title, rows) in shown.iter().filter(|(_, rows)| !rows.is_empty()) {
         let kept = kept.entry(title).or_default();
-        asked = group(ui, title, &rows, keymap, state, kept).or(asked);
+        asked = group(ui, title, rows, wide, keymap, state, kept).or(asked);
     }
     asked
 }
@@ -187,12 +190,42 @@ fn groups(
 /// A command and its keys' text.
 type Row = (&'static command::Command, String);
 
+const WAITING: &str = "Press the keys…";
+
+fn keys_font() -> egui::FontId {
+    egui::FontId::monospace(12.0)
+}
+
+/// The room the commands, their names in settings and their keys' buttons
+/// want over every group, so the groups' columns line up.
+fn widths<'a>(ui: &egui::Ui, rows: impl Iterator<Item = &'a Row>) -> [f32; 3] {
+    let text = |text: &str, font: egui::FontId| {
+        let ink = egui::Color32::PLACEHOLDER;
+        let g = ui.painter().layout_no_wrap(text.to_owned(), font, ink);
+        g.size().x.ceil() + 2.0
+    };
+    let pad = 2.0 * ui.spacing().button_padding.x;
+    let mut wide = [0.0, 0.0, text(WAITING, keys_font()) + pad];
+    for (c, keys) in rows {
+        let want = [
+            text(c.title, egui::FontId::proportional(12.0)),
+            text(c.id, keys_font()),
+            text(keys, keys_font()) + pad,
+        ];
+        for (w, want) in wide.iter_mut().zip(want) {
+            *w = w.max(want);
+        }
+    }
+    wide
+}
+
 /// One group: its commands, their keys as buttons, and an arrow that puts
 /// a changed one's usual keys back.
 fn group(
     ui: &mut egui::Ui,
     title: &str,
     rows: &[Row],
+    wide: [f32; 3],
     keymap: &Keymap,
     state: &Shortcuts,
     kept: &mut Kept<Vec<Line>>,
@@ -200,7 +233,7 @@ fn group(
     panel::strip(ui, None, title, &rows.len().to_string());
     let waiting = (rows.iter()).position(|(c, _)| state.capturing == Some(c.id));
     let text = |k: usize| match (waiting == Some(k), rows[k].1.as_str()) {
-        (true, _) => "Press the keys…".to_owned(),
+        (true, _) => WAITING.to_owned(),
         (_, "") => "none".to_owned(),
         (_, keys) => keys.to_owned(),
     };
@@ -211,23 +244,19 @@ fn group(
         })
         .collect();
     kept.keep(lines.clone(), || lines.clone());
-    let font = egui::FontId::monospace(12.0);
-    let wide = (0..rows.len())
-        .map(|k| {
-            let ink = egui::Color32::PLACEHOLDER;
-            let g = ui.painter().layout_no_wrap(text(k), font.clone(), ink);
-            g.size().x + 2.0 * ui.spacing().button_padding.x
-        })
-        .fold(130.0, f32::max);
     let columns = [
-        Column::new("Command", Kind::Name),
+        Column::new("Command", Kind::Text),
         Column::new("Name in settings", Kind::Text),
-        Column::new("Keys", Kind::Field(wide.ceil())),
+        Column::new("Keys", Kind::Field(wide[2])),
+        // The room left in a wide tile, so the others stay together.
+        Column::new("", Kind::Name),
     ];
     let mut capture = None;
     let mut fields = |ui: &mut egui::Ui, k: usize, _: usize| {
-        let label = egui::RichText::new(text(k)).font(font.clone());
-        let r = ui.add(ryu_app::buttons::main(waiting == Some(k), label).small());
+        let label = egui::RichText::new(text(k)).font(keys_font());
+        let button = ryu_app::buttons::main(waiting == Some(k), label).small();
+        let middle = egui::Layout::left_to_right(egui::Align::Center);
+        let r = ui.with_layout(middle, |ui| ui.add(button)).inner;
         let name = format!("Keys of {}", rows[k].0.title);
         r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, &name));
         if r.on_hover_text("Press to give it other keys").clicked() {
@@ -246,6 +275,7 @@ fn group(
     };
     let seen = Table::new(title, &columns)
         .chosen(waiting)
+        .room(&wide)
         .actions(&actions)
         .acts(&acts)
         .fields(&mut fields)
