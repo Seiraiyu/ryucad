@@ -409,6 +409,44 @@ fn a_thin_ring_between_slots_and_a_bore_is_seen() {
     }
 }
 
+/// Another face of the body closes the opening, however near the wall it
+/// is: 0.02 mm of open space, or 5 microns, too near for a point just off
+/// the wall to be in it. Without that ring the same walls may be a hole's.
+#[test]
+fn a_ring_against_a_wall_closes_it() {
+    for ring in [Some(14.98), Some(14.995), None] {
+        let (_dir, mut s) = project();
+        cube(&mut s);
+        let round = |r: f64| json!({"radius": r, "height": 40});
+        cut(&mut s, "slots", "cylinder", round(15.0), [20.0, 20.0, 0.0]);
+        let mut join = |kind: &str, name: &str, params: Value, at: [f64; 3]| {
+            add(
+                &mut s,
+                json!({"type": kind, "id": name, "operation": "join", "targets": ["b"],
+                "params": params, "placement": {"origin": at}}),
+            );
+        };
+        for (name, x) in [("left", 4.0), ("right", 32.0)] {
+            join(
+                "box",
+                name,
+                json!({"x": 4, "y": 2, "z": 40}),
+                [x, 19.0, 0.0],
+            );
+        }
+        if let Some(r) = ring {
+            join("cylinder", "ring", round(r), [20.0, 20.0, 0.0]);
+            cut(&mut s, "bore", "cylinder", round(12.0), [20.0, 20.0, 0.0]);
+        }
+        let h = explained(&mut s, "p");
+        let curved = h.passed.iter().filter(|p| p.1 == Passed::Curved).count();
+        match ring {
+            Some(_) => assert_eq!((curved, h.unsure.len()), (2, 0), "{ring:?}: {h:?}"),
+            None => assert_eq!((curved, h.unsure.len()), (0, 1), "{h:?}"),
+        }
+    }
+}
+
 /// Every digit, the letters whose sides go furthest round, and round dots,
 /// cut into a plate and raised on it, in the default font and one of the
 /// project's: they are let go by their shape, through STEP too, and a slit
