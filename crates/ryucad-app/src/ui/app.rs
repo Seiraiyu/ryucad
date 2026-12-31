@@ -159,6 +159,8 @@ pub struct Opened {
     pub tiles: egui_tiles::Tree<crate::ui::shell::Pane>,
     /// The tiles changed: saved at most once a second (`LAYOUT_EVERY`).
     pub layout_dirty: bool,
+    /// What the tiles' tables keep between frames.
+    pub kept: crate::ui::tiles::Kept,
     layout_saved: Option<Instant>,
     /// The tree's rows opened or closed by hand changed: saved to
     /// `ui.tree`, this project's own preference, at most once a second.
@@ -508,6 +510,7 @@ impl Opened {
             typing: false,
             tiles: egui_tiles::Tree::empty(crate::ui::shell::tree_id()),
             layout_dirty: false,
+            kept: Default::default(),
             layout_saved: None,
             tree_dirty: false,
             tree_saved: None,
@@ -674,6 +677,11 @@ impl Opened {
                 }
                 self.tiles = tiles;
             });
+        // The row under a panel's pointer: the viewport may have drawn
+        // before the panel said so.
+        if self.ws.settle_hover(style::HOVER) {
+            ctx.request_repaint();
+        }
         // The windows, menus and dialogs over the tiles (#1507).
         let _dialogs = crate::core::clock::enter("dialogs");
         self.view.focused = self.focus.has("viewport");

@@ -1,5 +1,6 @@
 //! A KiCad project from bytes (ryueda 11.B): a root sheet placing a child
-//! sheet twice, the child, a board and a `.kicad_pro`, templates of our
+//! sheet twice, the child, a board, a `.kicad_pro` and a `.kicad_dru`
+//! (ryueda 16.J), templates of our
 //! own (not KiCad's files) whose values are tokens the bytes choose, or
 //! one file replaced by the bytes themselves. Written to a folder of the
 //! process's own and read by `kicad::project::read_project`, the design
@@ -79,6 +80,20 @@ const PRO: &str = r#"{"board": {"design_settings": {"rules": {"min_track_width":
     {"name": "@", "track_width": @, "diff_pair_width": @, "diff_pair_gap": @}],
    "netclass_patterns": [{"netclass": "@", "pattern": "@"}]}}"#;
 
+const DRU: &str = r#"(version 1)
+(rule "@" (layer @) (condition "A.@ == '@' && (B.@ != '@' || !A.@('@'))") (severity @)
+  (constraint @ (min @mm) (opt @) (max @mil)))
+(rule plain (constraint clearance (min @mm)) (constraint disallow @ @) (constraint zone_connection @))
+(rule last (condition "@") (constraint via_count (max @)) (constraint assertion "@"))"#;
+
+/// What a rule's text is made of (ryueda 16.J): fields, functions, kinds.
+const RULE_TOKENS: [&str; 32] = [
+    "NetClass", "NetName", "Type", "Pad_Type", "Layer", "Reference", "Via", "Pad", "Track", "Zone",
+    "SMD", "*", "D?", "intersectsCourtyard", "insideArea", "enclosedByArea", "memberOfFootprint",
+    "memberOfGroup", "inDiffPair", "existsOnLayer", "outer", "inner", "F.Cu", "clearance",
+    "track_width", "length", "physical_clearance", "skew", "0.2", "3", "error", "solid",
+];
+
 const TOKENS: [&str; 32] = [
     "0", "1", "-1", "0.5", "1.27", "-2.54", "1e3", "0.0000005", "90", "45", "270", "20250114",
     "20241229", "29999999", "yes", "no", "input", "passive", "bidirectional", "F.Cu", "B.Cu",
@@ -87,7 +102,7 @@ const TOKENS: [&str; 32] = [
 
 /// The template with each `@` replaced by a token the next byte picks, or
 /// by a byte as text when the high bit is set.
-fn fill(template: &str, bytes: &[u8], at: &mut usize) -> String {
+fn fill(template: &str, tokens: &[&str; 32], bytes: &[u8], at: &mut usize) -> String {
     let mut out = String::new();
     for c in template.chars() {
         if c != '@' {
@@ -97,7 +112,7 @@ fn fill(template: &str, bytes: &[u8], at: &mut usize) -> String {
         let b = bytes.get(*at).copied().unwrap_or(0);
         *at += 1;
         if b & 0x80 == 0 {
-            out.push_str(TOKENS[usize::from(b) % TOKENS.len()]);
+            out.push_str(tokens[usize::from(b) % tokens.len()]);
         } else {
             out.push(char::from(b & 0x7f).max(' '));
         }
@@ -115,14 +130,15 @@ fuzz_target!(|data: &[u8]| {
     let lib = |t: &str| t.replace("LIB", LIB);
     let mut at = 0;
     let mut files = [
-        ("demo.kicad_sch", fill(&lib(ROOT), rest, &mut at)),
-        ("chan.kicad_sch", fill(&lib(CHAN), rest, &mut at)),
-        ("demo.kicad_pcb", fill(BOARD, rest, &mut at)),
-        ("demo.kicad_pro", fill(PRO, rest, &mut at)),
+        ("demo.kicad_sch", fill(&lib(ROOT), &TOKENS, rest, &mut at)),
+        ("chan.kicad_sch", fill(&lib(CHAN), &TOKENS, rest, &mut at)),
+        ("demo.kicad_pcb", fill(BOARD, &TOKENS, rest, &mut at)),
+        ("demo.kicad_pro", fill(PRO, &TOKENS, rest, &mut at)),
+        ("demo.kicad_dru", fill(DRU, &RULE_TOKENS, rest, &mut at)),
     ];
     // One file the bytes themselves, now and then.
     if mode & 0x80 != 0 {
-        files[usize::from(mode) % 4].1 = String::from_utf8_lossy(rest).into_owned();
+        files[usize::from(mode) % 5].1 = String::from_utf8_lossy(rest).into_owned();
     }
     for (name, text) in &files {
         std::fs::write(dir.join(name), text).unwrap();

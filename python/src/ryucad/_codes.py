@@ -659,6 +659,8 @@ class Code(str, Enum):
     FASTENER_NEEDS_NUT = "fastener_needs_nut"
     BOM_UNLINKED = "bom_unlinked"
     BOM_LINE_TWICE = "bom_line_twice"
+    BOM_UNREAD = "bom_unread"
+    BOM_UNCOUNTED = "bom_uncounted"
     BOM_CYCLE = "bom_cycle"
     BOM_AMOUNT_MISSING = "bom_amount_missing"
     IMPORT_CONFLICT = "import_conflict"
@@ -1447,6 +1449,8 @@ EXIT: dict[Code, int] = {
     Code.FASTENER_NEEDS_NUT: 1,
     Code.BOM_UNLINKED: 1,
     Code.BOM_LINE_TWICE: 1,
+    Code.BOM_UNREAD: 1,
+    Code.BOM_UNCOUNTED: 1,
     Code.BOM_CYCLE: 1,
     Code.BOM_AMOUNT_MISSING: 1,
     Code.IMPORT_CONFLICT: 1,

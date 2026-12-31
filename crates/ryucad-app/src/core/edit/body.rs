@@ -30,6 +30,15 @@ fn groups_dirty(groups: &[FaceGroup]) -> bool {
     groups.iter().any(|g| g.quantity.dirty() || g.faces.dirty())
 }
 
+fn group_slots(groups: &mut [FaceGroup]) -> Vec<Slot<'_>> {
+    let mut out = Vec::new();
+    for g in groups {
+        out.push((&mut g.quantity).into());
+        out.push((&mut g.faces).into());
+    }
+    out
+}
+
 fn revert_groups(groups: &mut [FaceGroup]) {
     for g in groups {
         g.quantity.text.clone_from(&g.quantity.read);
@@ -270,6 +279,13 @@ impl FeatureForm for ShellForm {
     fn kind_dirty(&self) -> bool {
         self.dirty()
     }
+    fn kind_slots(&mut self) -> Vec<Slot<'_>> {
+        let mut out = slots([&mut self.thickness]);
+        out.push((&mut self.direction).into());
+        out.push((&mut self.open).into());
+        out.extend(group_slots(&mut self.groups));
+        out
+    }
     fn kind_revert(&mut self) {
         self.revert();
     }
@@ -301,6 +317,11 @@ impl FeatureForm for BodyOffsetForm {
     fn kind_dirty(&self) -> bool {
         self.dirty()
     }
+    fn kind_slots(&mut self) -> Vec<Slot<'_>> {
+        let mut out = slots([&mut self.distance]);
+        out.extend(group_slots(&mut self.groups));
+        out
+    }
     fn kind_revert(&mut self) {
         self.revert();
     }
@@ -326,6 +347,9 @@ impl FeatureForm for MirrorForm {
     fn kind_dirty(&self) -> bool {
         self.dirty()
     }
+    fn kind_slots(&mut self) -> Vec<Slot<'_>> {
+        slots([&mut self.keep])
+    }
     fn kind_revert(&mut self) {
         self.revert();
     }
@@ -343,6 +367,9 @@ impl FeatureForm for SplitForm {
     }
     fn kind_dirty(&self) -> bool {
         self.dirty()
+    }
+    fn kind_slots(&mut self) -> Vec<Slot<'_>> {
+        vec![(&mut self.flip).into(), (&mut self.keep).into()]
     }
     fn kind_revert(&mut self) {
         self.revert();

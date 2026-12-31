@@ -2613,7 +2613,7 @@ enum RulesCmd {
         #[arg(required = true, num_args = 1..=2)]
         refs: Vec<String>,
     },
-    /// Every rule kind with its unit, scopes, DRC codes and Altium, Allegro and KiCad names; and Altium's and Allegro's rule types, each covered, planned or not applicable.
+    /// Every rule kind with its unit, scopes, DRC codes and Altium, Allegro and KiCad names; and Altium's and Allegro's rule types, each covered, not applicable, or not covered yet with its issue.
     Kinds {
         #[arg(long, value_parser = ["altium", "allegro", "kicad"])]
         only: Option<String>,
@@ -10860,7 +10860,9 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             };
             let long = long_ask(cmd);
             let print = long.as_ref().is_some_and(|a| a.progress);
+            let mut fell_back = false;
             if !no_daemon(cli) {
+                ryu_session::client::say_waits();
                 // Ctrl+C sends `request.cancel` on a connection of its own.
                 let _interrupt = long
                     .as_ref()
@@ -10894,8 +10896,11 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 };
                 match sent {
                     Ok(answer) => return answer.and_then(|a: Answer| deliver(cmd, &here, a)),
-                    // Never delivered, so running it here is safe.
-                    Err(e) => warnings.push(format!("{}; ran in process", e.message)),
+                    // Never delivered: run here, unless a daemon may write too.
+                    Err(e) => {
+                        warnings.push(ryu_session::client::instead(e, req.writes())?);
+                        fell_back = true;
+                    }
                 }
             }
             let me = participant(cli);
@@ -10923,6 +10928,13 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 None => ryu_session::job::Job::default(),
             };
             server::handle_call(&mut None, None, me.as_deref(), &root, req, &job)
+                .map_err(|e| {
+                    if fell_back {
+                        ryu_session::client::after_fallback(e)
+                    } else {
+                        e
+                    }
+                })
                 .and_then(|a| deliver(cmd, &here, a))
         }
     }

@@ -7,7 +7,7 @@
 //! never added here, as a fillet's edges aren't: that is an agent's work.
 //! A thicken's operation and targets are the form's own, as an extrude's.
 
-use super::{FeatureForm, Field, Flag, Picks, claimed, text, texts};
+use super::{FeatureForm, Field, Flag, Picks, Slot, claimed, slots, text, texts};
 use ryucad::error::Error;
 use ryucad::proto::FeatureFields;
 use serde_json::{Value, json};
@@ -346,6 +346,30 @@ impl FeatureForm for SurfaceForm {
     }
     fn kind_dirty(&self) -> bool {
         self.dirty()
+    }
+    fn kind_slots(&mut self) -> Vec<Slot<'_>> {
+        match self {
+            SurfaceForm::Fill(f) => {
+                let mut out = slots([&mut f.tolerance, &mut f.angle]);
+                out.extend(slots(f.sides.iter_mut().filter_map(|s| s.tangent.as_mut())));
+                out
+            }
+            SurfaceForm::Extract(x) => slots([&mut x.faces]),
+            SurfaceForm::Sew(s) => vec![
+                (&mut s.sheets).into(),
+                (&mut s.tolerance).into(),
+                (&mut s.solid).into(),
+            ],
+            SurfaceForm::Thicken(t) => {
+                let mut out = slots([&mut t.front, &mut t.back]);
+                out.extend(slots(&mut t.faces));
+                for g in &mut t.groups {
+                    out.extend(slots([&mut g.front, &mut g.back]));
+                    out.push((&mut g.faces).into());
+                }
+                out
+            }
+        }
     }
     fn kind_revert(&mut self) {
         self.revert();

@@ -442,6 +442,10 @@ jobs:
       # release only.
       - if: matrix.part == 2
         run: cargo test -p ryueda --release --test scoped_rules
+      # KiCad's custom rules one at a time, against kicad-cli's findings
+      # (ryueda 16.J), release only: about 400 imports.
+      - if: matrix.part == 2
+        run: cargo test -p ryueda --release --test import_rules
       # Design 734's bars: 100,000 items loaded, checked, imported and
       # imported again, and where-used over ten checkouts (ten times looser
       # without RYUPLM_BARS). One test at a time: each bar times one
