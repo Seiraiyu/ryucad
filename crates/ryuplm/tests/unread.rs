@@ -288,7 +288,8 @@ fn ring(f: &Fix, on: Value) {
 fn copies_that_cant_be_counted_here_are_said_and_stop_nothing() {
     for (follows, cause) in [
         ("a fill", "not_found"),
-        ("a label", "dependency_not_fetched"),
+        ("another project's label", "dependency_not_fetched"),
+        ("a label", "label_not_official"),
     ] {
         let f = Fix::new();
         if follows == "a fill" {
@@ -311,8 +312,20 @@ fn copies_that_cant_be_counted_here_are_said_and_stop_nothing() {
         } else {
             let mut v = instance("a");
             v["format"] = json!(8);
-            v["project"] = json!("44444444444444444444444444444444");
             v["rev"] = json!({"label": "A"});
+            if follows == "a label" {
+                // Released, and changed since.
+                f.put(
+                    "releases/a/A.json",
+                    json!({"format": 1, "kind": "ryupdm.release", "label": "A", "part": "a",
+                           "project": PID, "content": "0".repeat(64), "properties": {},
+                           "results": {}, "supersedes": null,
+                           "released_by": {"participant": "person"},
+                           "built_with": {"commit": "c0ffee", "ryucad": "0.6.0", "ryukei": "0.6.0"}}),
+                );
+            } else {
+                v["project"] = json!("44444444444444444444444444444444");
+            }
             f.put("parts/top/features/i1.json", v);
         }
         ring(&f, json!({"instance": ["i1"], "feature": "fl"}));
@@ -337,6 +350,8 @@ fn copies_that_cant_be_counted_here_are_said_and_stop_nothing() {
             m.contains("pattern ring") && m.contains("unknown, not zero"),
             "{m}"
         );
+        // Whether a label is official was never looked up (#2562).
+        assert!(!m.contains("official"), "{m}");
         assert!(
             m.contains("ryucad inspect top") && !m.contains("can't be read"),
             "{m}"

@@ -625,7 +625,17 @@ pub fn cad_lines(
     for e in &tree.problems {
         let feature = e.details["feature"].as_str().unwrap_or_default();
         let at = format!("parts/{part}/features/{feature}.json");
-        lost.push(unread(e, at, lost_by(project, part, feature, e)));
+        let mut u = unread(e, at, lost_by(project, part, feature, e));
+        // The reader was given no releases, so its "isn't official yet"
+        // was never checked (#2562).
+        if e.code == Code::LabelNotOfficial
+            && let (Some(p), Some(l)) = (e.details["part"].as_str(), e.details["label"].as_str())
+        {
+            u.cause.message = format!(
+                "it follows {p} at its release {l}, and ryuplm doesn't look up releases here"
+            );
+        }
+        lost.push(u);
     }
     for c in tree.children.iter().filter(|c| c.rev == Rev::Working) {
         let (e, file) = match &c.node {

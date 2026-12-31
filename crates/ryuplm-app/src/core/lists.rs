@@ -380,8 +380,11 @@ pub fn incomplete(v: &Value) -> Vec<String> {
         if matches!(
             code,
             "bom_unread" | "bom_uncounted" | "item_link_unresolved"
-        ) && let Some(m) = text(&f["message"])
-            && !out.contains(&m)
+        ) && let Some(m) = text(&f["message"]).map(|m| match f["details"]["project"].as_str() {
+            // The project's 32-character hash is never drawn (#1320).
+            Some(p) if !p.is_empty() => m.replace(&format!("{p}:"), ""),
+            _ => m,
+        }) && !out.contains(&m)
         {
             out.push(m);
         }
@@ -923,6 +926,14 @@ mod tests {
         let impact = json!({"affected": [{"problems": [gone]}, {"problems": [gone]}]});
         assert_eq!(incomplete(&impact), ["no folder holds it"]);
         assert!(incomplete(&json!({"lines": []})).is_empty());
+        // The project's hash isn't drawn (#1320).
+        let p = "0123456789abcdef0123456789abcdef";
+        let far = json!({"code": "item_link_unresolved", "details": {"project": p},
+            "message": format!("ryucad {p}:bracket can't be read: no folder holds it")});
+        assert_eq!(
+            incomplete(&json!({"findings": [far]})),
+            ["ryucad bracket can't be read: no folder holds it"]
+        );
         let bd = json!({"items": [{"item": "k3v9q2m8x4c1p", "number": "100-0042",
             "added": [], "removed": [], "changed": [], "unread": [{}]}]});
         let c = changes(&json!({}), Some(&bd));
