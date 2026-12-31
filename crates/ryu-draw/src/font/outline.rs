@@ -457,6 +457,8 @@ fn pair_advance(p: &PairAdjustment<'_>, l: GlyphId, r: GlyphId) -> Option<i16> {
 
 impl Font<'_> {
     /// The kerning between two glyphs in font units (Q2151: pairs only).
+    /// The sums saturate: 65,535 values, the most GPOS lookups there are,
+    /// fit an `i32`, but a `kern` table may claim more subtables than that.
     pub fn kerning(&self, left: u16, right: u16) -> f64 {
         let (l, r) = (GlyphId(left), GlyphId(right));
         if let Some(gpos) = self
@@ -474,7 +476,7 @@ impl Font<'_> {
                     if let PositioningSubtable::Pair(p) = sub
                         && let Some(v) = pair_advance(&p, l, r)
                     {
-                        sum += i32::from(v);
+                        sum = sum.saturating_add(i32::from(v));
                         break;
                     }
                 }
@@ -490,7 +492,7 @@ impl Font<'_> {
             .filter(|s| s.horizontal && !s.variable && !s.has_cross_stream)
             .filter_map(|s| s.glyphs_kerning(l, r))
             .map(i32::from)
-            .sum();
+            .fold(0, i32::saturating_add);
         f64::from(sum)
     }
 }
@@ -660,6 +662,24 @@ mod tests {
         assert!(
             h.iter()
                 .all(|c| c.runs.iter().all(|r| matches!(r, Run::Line(_))))
+        );
+    }
+
+    #[test]
+    fn a_cusp_is_a_corner() {
+        let curve = |a: P, b: P, c: P| Piece::Quad([a, b, c]);
+        let into = curve([0.0, 1.0], [0.0, 0.0], [2.0, 0.0]);
+        // Straight on is a smooth join; straight back is a cusp.
+        let on = curve([2.0, 0.0], [3.0, 0.0], [3.0, 1.0]);
+        let back = curve([2.0, 0.0], [1.0, 0.0], [0.0, 1.0]);
+        assert!(tangent_join(&into, &on) && continues(&into, &on));
+        assert!(!tangent_join(&into, &back) && !continues(&into, &back));
+        // So a contour is cut there: `into` and `back` are runs of their own.
+        let c = runs(&[into.clone(), back.clone()]);
+        assert_eq!(c.runs.len(), 2);
+        assert_eq!(
+            c.runs.iter().map(Run::pieces).collect::<Vec<_>>(),
+            [vec![into], vec![back]]
         );
     }
 

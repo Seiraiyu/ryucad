@@ -110,9 +110,11 @@ pub fn revision(session: &Session) -> String {
 /// Whether `path` (relative to the project) is one of ryupdm's files:
 /// `ryupdm.json`, a properties file or a release record.
 pub fn pdm_file(path: &str) -> bool {
-    path == PDM_CONFIG
-        || path.starts_with(&format!("{PROPERTIES}/"))
-        || path.starts_with(&format!("{RELEASES}/"))
+    let under = |dir| {
+        path.strip_prefix(dir)
+            .is_some_and(|rest: &str| rest.starts_with('/'))
+    };
+    path == PDM_CONFIG || under(PROPERTIES) || under(RELEASES)
 }
 
 /// Refuses a PDM write when `expected` isn't the PDM revision now.

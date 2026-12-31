@@ -68,6 +68,18 @@ fn viewing_sized(p: &Project, height: f32) -> Harness<'static, App> {
 
 /// A window `size` big at `ppp` pixels a point (2 is a Retina display, #1370).
 fn viewing_at(p: &Project, size: egui::Vec2, ppp: f32) -> Harness<'static, App> {
+    viewing_from(p, size, ppp, |_| {})
+}
+
+/// [`viewing_at`], with `start` run on the app before its first frame. The
+/// harness draws frames as it is built, and a small model can be loaded and
+/// framed by the time it returns (#2634).
+fn viewing_from(
+    p: &Project,
+    size: egui::Vec2,
+    ppp: f32,
+    start: impl FnOnce(&mut App) + 'static,
+) -> Harness<'static, App> {
     // Every window test shares the preferences: each window starts from
     // the default tiles, whatever the last one left. Set from a project
     // of its own: `p` may be damaged on purpose, and refuse the CLI.
@@ -84,7 +96,11 @@ fn viewing_at(p: &Project, size: egui::Vec2, ppp: f32) -> Harness<'static, App> 
         .with_size(size)
         .with_pixels_per_point(ppp)
         .wgpu()
-        .build_eframe(move |cc| App::open(&cc.egui_ctx, Some(&root), ryucad()))
+        .build_eframe(move |cc| {
+            let mut app = App::open(&cc.egui_ctx, Some(&root), ryucad());
+            start(&mut app);
+            app
+        })
 }
 
 /// [`viewing_sized`] at the usual height.
@@ -1169,9 +1185,11 @@ fn a_load_ends_at_the_view_of_everything_however_it_arrives() {
     write(stage.path(), &spec, &[]);
     common::copy_project(stage.path(), &p.root);
     for work in [20, 16_384] {
-        let mut h = window(&p);
-        h.state_mut().opened_mut().view.landing_work = work;
-        let from = h.state().opened().view.nav.camera.clone();
+        // In View throughout: Direct edit's bar would make the view shorter,
+        // and a load already framed by then isn't framed again (#2634).
+        let mut h = viewing_from(&p, egui::vec2(1600.0, 1000.0), 1.0, move |a| {
+            a.opened_mut().view.landing_work = work;
+        });
         let t = Instant::now();
         loop {
             h.step();
@@ -1184,7 +1202,6 @@ fn a_load_ends_at_the_view_of_everything_however_it_arrives() {
             std::thread::sleep(Duration::from_millis(2));
         }
         let c = h.state().opened().view.nav.camera.clone();
-        assert!(c != from, "never framed");
         assert!(same_camera(&c, &whole_fit(&h, &c)), "{work} a frame: {c:?}");
     }
 }
@@ -1772,15 +1789,24 @@ fn the_activity_tab_undoes_and_ctrl_z_does_too() {
     let mut h = window(&p);
     frames(&mut h, loaded);
     p.ok(&["feature", "edit", "p", "boss", "--param", "radius=5"]);
-    frames(&mut h, |a| !a.opened().ws.activity.entries.is_empty());
+    // The edit's own entry: the part's making may be listed before it
+    // comes (#2573).
+    frames(&mut h, |a| {
+        a.opened()
+            .ws
+            .activity
+            .entries
+            .iter()
+            .any(|e| e["method"] == "feature.edit")
+    });
     h.step();
     // It names what it changed, as a chip (the part's making has one too).
     assert!(h.get_all_by_label("p/boss").count() >= 2);
     // The agent's toast has an Undo of its own: out of the way.
     h.state_mut().opened_mut().ws.toasts = Default::default();
     h.step();
-    // Newest first: the top Undo is the edit's (past the toolbar's).
-    h.get_all_by_label("Undo").nth(1).unwrap().click();
+    // Its row's arrow undoes it.
+    h.get_by_label("Undo: edited p/boss").click();
     frames(&mut h, |a| {
         a.opened()
             .ws
@@ -3108,8 +3134,14 @@ fn a_compare_marks_the_tree_and_shows_what_changed() {
     h.get_by_label("History").click();
     frames(&mut h, |a| a.opened().ws.activity.history.is_some());
     h.step();
-    h.get_by_label("Compare").click();
+    let commit = {
+        let log = h.state().opened().ws.activity.history.as_ref().unwrap();
+        log["commits"][0]["id"].as_str().unwrap()[..10].to_owned()
+    };
+    h.get_by_label(&format!("Compare with {commit}")).click();
     frames(&mut h, compared);
+    h.step();
+    h.get_by_label(&format!("Stop comparing with {commit}"));
     let head = p.ok(&["compare"])["compare"]["commit"].clone();
     assert_eq!(
         Some(
@@ -3485,14 +3517,15 @@ fn a_release_is_proposed_synced_and_made_obsolete_from_the_releases_tab() {
     let p = p.committed();
     // Taller: the tab's buttons sit under the status line at 1000 under
     // the mode bar.
-    let mut h = sized(&p, 1150.0);
+    let mut h = sized(&p, 1500.0);
     frames(&mut h, loaded);
     h.get_by_label("Releases").click();
     frames(&mut h, |a| {
         a.opened().ws.idle() && a.opened().ws.pdm.releases.list.is_some()
     });
     h.step();
-    h.get_by_label("Releases of p");
+    let heading = egui::accesskit::Role::Heading;
+    h.get_by(|n| n.role() == heading && n.label().is_some_and(|l| l.starts_with("p,")));
     h.get_by_label("No release records yet");
     // Propose: the dialog says the label, then the record is written.
     h.get_by_label("Propose…").click();
@@ -3609,7 +3642,9 @@ fn a_release_approved_by_the_services_tag_says_who_approved_it() {
         a.opened().ws.idle() && a.opened().ws.pdm.releases.list.is_some()
     });
     h.step();
-    shown(&mut h, "Approved by alice");
+    let record = format!("A release, official at {}, tag ok", &commit[..10]);
+    h.get_by_label_contains(&record);
+    h.get_by_label_contains(", Approved by alice");
     // Nothing for Sync tags to do: the tag is the service's.
     frames(&mut h, |a| a.opened().ws.pdm.releases.to_sync().is_empty());
 }
@@ -5372,14 +5407,15 @@ fn bolts_drawn(a: &App) -> bool {
 }
 
 /// Opens the BOM tab of a window on `framed_bolts`, read.
+/// Tall enough for a few more lines: a table draws only those in view.
 fn bom_tab(p: &Project) -> Harness<'static, App> {
-    let mut h = window(p);
+    let mut h = sized(p, 1500.0);
     frames(&mut h, bolts_drawn);
     h.get_by_label("BOM").click();
     frames(&mut h, |a| {
         a.opened().ws.idle() && a.opened().ws.pdm.bom.root.is_some()
     });
-    shown(&mut h, "BOM of frame");
+    shown(&mut h, "BOM line: frame, the assembly itself");
     h
 }
 
@@ -5391,6 +5427,18 @@ fn the_bom_tab_chooses_a_line_and_goes_flat() {
     }
     let p = framed_bolts();
     let mut h = bom_tab(&p);
+    // Pointing at a line lights its occurrences up, and only them.
+    let lit = |h: &Harness<'static, App>| -> Vec<String> {
+        let lit = &h.state().opened().ws.model.lit;
+        lit.iter().map(|(r, _)| r.clone()).collect()
+    };
+    h.get_by_label("BOM line 1: bolt").hover();
+    h.run_steps(2);
+    assert_eq!(lit(&h), ["frame/b1", "frame/b2"]);
+    h.get_by_label("BOM line: frame, the assembly itself")
+        .hover();
+    h.run_steps(2);
+    assert_eq!(lit(&h), ["frame/b1", "frame/b2", "frame/n1"]);
     // Choosing a line selects its occurrences and frames them.
     let before = h.state().opened().view.nav.camera.clone();
     h.get_by_label("BOM line 1: bolt").click();
@@ -5418,19 +5466,54 @@ fn an_item_number_is_set_in_the_bom_tab() {
         return;
     }
     let p = framed_bolts();
+    let csv = |p: &Project| p.ok(&["bom", "frame", "--format", "csv"]).to_string();
+    let before = csv(&p);
     let mut h = bom_tab(&p);
-    h.get_by_label("Item of bolt in frame").click();
-    shown(&mut h, "Set item");
-    h.get_by_label("Item of bolt in frame")
-        .set_text_value_accesskit("7");
-    h.step();
-    h.get_by_label("Set item").click();
-    frames(&mut h, |a| {
-        let t = &a.opened().ws.pdm.bom;
-        a.opened().ws.idle() && t.editing.is_none() && t.tree[0].item == Some(7)
-    });
+    let field = "Item of bolt in frame";
+    assert!(h.query_by_label("Set Item of bolt in frame").is_none());
+    let set = |h: &mut Harness<'static, App>, n: u64| {
+        frames(h, move |a| {
+            let t = &a.opened().ws.pdm.bom;
+            a.opened().ws.idle() && t.editing.is_none() && t.tree[0].item == Some(n)
+        });
+    };
+    // Its row's tick sets it.
+    h.get_by_label(field).set_text_value_accesskit("7");
+    shown(&mut h, "Set Item of bolt in frame");
+    h.get_by_label("Set Item of bolt in frame").click();
+    set(&mut h, 7);
     let bom = p.ok(&["bom", "frame"]);
     assert_eq!(bom["tree"]["children"][0]["item"], 7);
+    // What isn't a number says so and has no tick; Esc puts it back.
+    h.get_by_label(field).click();
+    h.step();
+    h.get_by_label(field).set_text_value_accesskit("0");
+    h.step();
+    h.step();
+    assert!(h.query_by_label("Set Item of bolt in frame").is_none());
+    assert!(h.query_by_label_contains("whole number from 1").is_some());
+    h.key_press(egui::Key::Escape);
+    h.step();
+    h.step();
+    let value = |h: &Harness<'static, App>| h.get_by_label(field).value();
+    assert_eq!(value(&h).as_deref(), Some("7"));
+    // Enter sets it too.
+    h.get_by_label(field).click();
+    h.step();
+    h.get_by_label(field).set_text_value_accesskit("1");
+    h.step();
+    h.key_press(egui::Key::Enter);
+    set(&mut h, 1);
+    assert_eq!(csv(&p), before, "the CSV is as it was");
+    // View has no field, and says the number.
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .set_mode(ryucad_app::core::modes::Mode::View);
+    frames(&mut h, |a| a.opened().ws.idle());
+    h.step();
+    assert!(h.query_by_label(field).is_none());
+    h.get_by_label("BOM line 1: bolt");
     // The flat BOM's numbers aren't edited.
     h.get_by_label("Flat").click();
     frames(&mut h, |a| {
@@ -5582,8 +5665,8 @@ fn a_compare_marks_the_bom_tab() {
     frames(&mut h, |a| {
         compared(a) && a.opened().ws.idle() && a.opened().ws.pdm.bom.diff.is_some()
     });
-    shown(&mut h, "Compared with HEAD: 0 added, 0 removed, 1 changed");
-    shown(&mut h, "3 (was 2)");
+    shown(&mut h, "Compared with HEAD: 0 new, 1 changed, 0 removed");
+    shown(&mut h, "BOM line 1: bolt, Quantity 3 (was 2), changed");
     // A part placed since is added, and a line like any other: chosen,
     // it selects its occurrence, and its item number is set.
     p.ok(&["part", "create", "washer"]);
@@ -5592,21 +5675,20 @@ fn a_compare_marks_the_bom_tab() {
     ]);
     frames(&mut h, |a| {
         let t = &a.opened().ws.pdm.bom;
-        a.opened().ws.idle() && t.summary().as_deref() == Some("1 added, 0 removed, 1 changed")
+        a.opened().ws.idle() && t.summary().as_deref() == Some("1 new, 1 changed, 0 removed")
     });
-    h.get_by_label("BOM line 3: washer").click();
+    shown(&mut h, "BOM line 3: washer, new");
+    h.get_by_label("BOM line 3: washer, new").click();
     frames(&mut h, |a| {
         a.opened()
             .ws
             .myself()
             .is_some_and(|m| m.selection == ["frame/w1"])
     });
-    h.get_by_label("Item of washer in frame").click();
-    shown(&mut h, "Set item");
     h.get_by_label("Item of washer in frame")
         .set_text_value_accesskit("9");
-    h.step();
-    h.get_by_label("Set item").click();
+    shown(&mut h, "Set Item of washer in frame");
+    h.get_by_label("Set Item of washer in frame").click();
     frames(&mut h, |a| {
         let t = &a.opened().ws.pdm.bom;
         a.opened().ws.idle() && t.editing.is_none() && t.tree.iter().any(|l| l.item == Some(9))
@@ -5614,6 +5696,31 @@ fn a_compare_marks_the_bom_tab() {
     let bom = p.ok(&["bom", "frame"]);
     assert_eq!(bom["tree"]["children"][2]["part"], "washer");
     assert_eq!(bom["tree"]["children"][2]["item"], 9);
+    // A changed number is still a field, beside what it was.
+    let field = "Item of bolt in frame";
+    h.get_by_label(field).set_text_value_accesskit("5");
+    shown(&mut h, "Set Item of bolt in frame");
+    h.get_by_label("Set Item of bolt in frame").click();
+    let first = |a: &App| {
+        let t = &a.opened().ws.pdm.bom;
+        t.tree.iter().any(|l| l.part == "bolt" && l.item == Some(5))
+    };
+    frames(&mut h, move |a| a.opened().ws.idle() && first(a));
+    shown(&mut h, "(was 1)");
+    h.get_by_label(field);
+    // A part placed no more is still a line, and does nothing.
+    p.ok(&["feature", "delete", "frame", "n1"]);
+    frames(&mut h, |a| {
+        let t = &a.opened().ws.pdm.bom;
+        a.opened().ws.idle() && t.summary().as_deref() == Some("1 new, 1 changed, 1 removed")
+    });
+    h.step();
+    let was = h.state().opened().ws.myself().unwrap().selection.clone();
+    let gone = "BOM line: nut, removed";
+    h.get_by_label(gone).click();
+    h.run_steps(3);
+    assert_eq!(h.state().opened().ws.myself().unwrap().selection, was);
+    assert!(h.query_by_label("Item of nut in frame").is_none());
 }
 
 /// Runs frames until no turn to a view is under way.
@@ -5863,20 +5970,27 @@ fn the_branches_tab_previews_and_compares_another_worktree() {
         .unwrap();
     assert!(out.status.success());
     p.ok(&["feature", "edit", "p", "base", "--param", "x=12"]);
-    let mut h = window(&p);
+    // Tall enough for both tables' rows.
+    let mut h = sized(&p, 1300.0);
     frames(&mut h, loaded);
     show_tab(&mut h, "branches");
     let arm_s = arm.to_str().unwrap().to_owned();
     frames(&mut h, |a| {
         a.opened().ws.branches.previews.contains_key(&arm_s)
     });
-    shown(&mut h, "1 conflict");
-    h.get_by_label("agent-b (expected)");
-    h.get_by_label("Show preview").click();
-    shown(&mut h, "Merging arm in would leave");
+    shown(&mut h, "Worktree arm");
+    let row = h.get_by_label("Worktree arm");
+    let cells = egui_kittest::kittest::NodeT::accesskit_node(&row)
+        .description()
+        .unwrap_or_default();
+    assert!(cells.contains("agent-b (expected)"), "{cells}");
+    assert!(cells.ends_with("1 conflict"), "{cells}");
+    h.get_by_label("Show what merging arm in would leave")
+        .click();
+    shown(&mut h, "Merging arm in would leave, 1");
     h.get_by_label("value in p/base");
     // Compare puts the window into a compare with arm's working files.
-    h.get_by_label("Compare").click();
+    h.get_by_label("Compare with arm's working files").click();
     frames(&mut h, |a| {
         a.opened()
             .ws
@@ -5900,15 +6014,15 @@ fn a_branch_is_checked_out_from_its_row_and_the_dialog_names_who_is_attached() {
     frames(&mut h, loaded);
     show_tab(&mut h, "branches");
     frames(&mut h, |a| a.opened().ws.branches.branch_list.is_some());
-    shown(&mut h, "main (checked out)");
-    h.get_by_label("Check out").click();
+    shown(&mut h, "Branch main (checked out)");
+    h.get_by_label("Check out arm").click();
     shown(&mut h, "claude-1 is attached and may be writing");
     h.get_by_label("Switch to arm").click();
     frames(&mut h, |a| {
         let b = &a.opened().ws.branches;
         b.checkout.is_none() && b.current_branch() == Some("arm")
     });
-    shown(&mut h, "arm (checked out)");
+    shown(&mut h, "Branch arm (checked out)");
 }
 
 #[test]
@@ -5932,13 +6046,13 @@ fn a_branch_double_clicked_is_checked_out_and_the_status_line_follows() {
     h.get_by_label("main");
     let before = h.state().opened().ws.part("p").map(|p| p.revision.clone());
     show_tab(&mut h, "branches");
-    shown(&mut h, "main (checked out)");
+    shown(&mut h, "Branch main (checked out)");
     // A double-click on arm's row: the Check out dialog.
     // The harness's clock runs 0.75 s between the two clicks, past egui's
     // 0.3 s double-click delay: give the test a longer one.
     h.ctx
         .options_mut(|o| o.input_options.max_double_click_delay = 2.0);
-    let at = h.get_by_label("arm").rect().center();
+    let at = h.get_by_label("Branch arm").rect().center();
     click(&h, at);
     click(&h, at);
     h.step();
@@ -5951,7 +6065,7 @@ fn a_branch_double_clicked_is_checked_out_and_the_status_line_follows() {
             && ws.branches.status_text().as_deref() == Some("arm")
             && ws.part("p").map(|p| p.revision.clone()) != before
     });
-    shown(&mut h, "arm (checked out)");
+    shown(&mut h, "Branch arm (checked out)");
     // The status line's branch lists the others in the palette.
     h.get_by_label("arm").click();
     shown(&mut h, "Search commands");
@@ -5990,6 +6104,92 @@ fn the_status_lines_branch_takes_a_click_while_a_request_starts() {
     h.step();
     shown(&mut h, "Search commands");
 }
+
+/// Presses on the middle of `label`, changes the app by `change`, and
+/// releases there.
+fn click_across(h: &mut Harness<'static, App>, label: &str, change: impl FnOnce(&mut App)) {
+    let pos = h.get_by_label(label).rect().center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(pos));
+    h.step();
+    h.event(button(true));
+    h.step();
+    change(h.state_mut());
+    h.step();
+    h.event(button(false));
+    h.step();
+}
+
+/// #2195: the compare bar's buttons take a click though the diff comes, or
+/// is asked for again, between the press and the release.
+#[test]
+fn the_compare_bars_buttons_take_a_click_as_the_diff_comes() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part().committed();
+    p.ok(&["feature", "edit", "p", "base", "--param", "x=30"]);
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    menu(&mut h, "View", "Compare with HEAD");
+    frames(&mut h, compared);
+    h.run_steps(2);
+    // As it is while the diff is on its way (`false`), and once it came.
+    let diff = |loaded: bool| {
+        move |a: &mut App| {
+            let c = a.opened_mut().ws.comparing.compare.as_mut().unwrap();
+            c.loaded = loaded;
+            c.commit = loaded.then(|| "0123456789abcdef".to_owned());
+        }
+    };
+    diff(false)(h.state_mut());
+    h.run_steps(2);
+    click_across(&mut h, "Only working", diff(true));
+    assert!(h.state().opened().ws.comparing.blink.alone, "Only working");
+    click_across(&mut h, "Both", diff(false));
+    assert!(!h.state().opened().ws.comparing.blink.alone, "Both");
+    click_across(&mut h, "Stop comparing", diff(true));
+    frames(&mut h, |a| a.opened().ws.comparing.compare.is_none());
+}
+
+/// #2195: the Check out dialog's Cancel takes a click though the check-out
+/// starts or ends between the press and the release.
+#[test]
+fn the_check_out_dialogs_cancel_takes_a_click_as_it_starts_and_ends() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part().committed();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    for busy in [true, false] {
+        let dialog = |busy: bool| {
+            move |a: &mut App| {
+                a.opened_mut().ws.branches.checkout = Some(ryucad_app::core::branches::Checkout {
+                    branch: "arm".into(),
+                    standing: "even".into(),
+                    attached: Vec::new(),
+                    expected: None,
+                    busy,
+                    refused: None,
+                });
+            }
+        };
+        dialog(!busy)(h.state_mut());
+        h.run_steps(3);
+        click_across(&mut h, "Cancel", dialog(busy));
+        let open = h.state().opened().ws.branches.checkout.is_some();
+        assert!(!open, "busy at the release: {busy}");
+    }
+}
+
 #[test]
 fn view_show_scrolls_to_every_part() {
     let _one = one_at_a_time();
@@ -6409,11 +6609,14 @@ fn at_twice_the_scale_the_tree_and_dependencies_fit() {
     if !gpu() {
         return;
     }
+    let (_lib, url) = common::library();
     let p = Project::new().with_part();
+    p.ok(&["deps", "add", &url]);
     p.ok(&["config", "set", "ui.scale", "2"]);
     let mut h = window(&p);
     frames(&mut h, loaded);
     show_tab(&mut h, "deps");
+    frames(&mut h, |a| a.opened().ws.deps.row("fasteners").is_some());
     h.run_steps(4);
     let tile =
         |h: &Harness<'static, App>, id: &'static str| h.state().opened().focus.rect(id).unwrap();
@@ -6432,7 +6635,10 @@ fn at_twice_the_scale_the_tree_and_dependencies_fit() {
     for label in ["Failing", "Changed", "Hidden", "Search tree"] {
         inside(&h, "tree", label);
     }
-    for label in ["Git URL", "Folder in the repository"] {
+    // Down to the fields, and sideways to a row's last icon.
+    for label in ["Git URL", "Folder in the repository", "Remove fasteners"] {
+        h.get_by_label(label).scroll_to_me();
+        h.run_steps(30);
         inside(&h, "deps", label);
     }
     p.ok(&["config", "set", "ui.scale", "1"]);
@@ -8149,7 +8355,7 @@ fn a_dependency_is_added_from_its_tab_and_its_part_placed_from_the_picker() {
     let mut h = window(&p);
     frames(&mut h, |a| a.opened().ws.idle());
     show_tab(&mut h, "deps");
-    shown(&mut h, "Add dependency");
+    shown(&mut h, "Add a dependency");
     h.get_by_label("Git URL").click();
     h.run_steps(1);
     h.get_by_label("Git URL").type_text(&url);
@@ -8162,7 +8368,7 @@ fn a_dependency_is_added_from_its_tab_and_its_part_placed_from_the_picker() {
             .row("fasteners")
             .is_some_and(|r| r.fetched)
     });
-    shown(&mut h, "fasteners");
+    shown(&mut h, "Update fasteners");
     // The source said in full in the model; the label may be elided
     // (#1039), so only its start is looked for.
     let source = h
@@ -8173,8 +8379,8 @@ fn a_dependency_is_added_from_its_tab_and_its_part_placed_from_the_picker() {
         .row("fasteners")
         .unwrap()
         .source();
-    assert_eq!(source, format!("from {url}"));
-    h.get_by_label_contains("from file://");
+    assert_eq!(source, url);
+    h.get_by_label_contains("fasteners, file://");
     // Project > Place from dependency…: the dependency, its part, Place.
     menu(&mut h, "Project", "Place from dependency…");
     shown(&mut h, "Place in frame");
@@ -8215,7 +8421,8 @@ fn a_dependency_is_added_from_its_tab_and_its_part_placed_from_the_picker() {
     common::release_again(&lib);
     h.get_by_label("Update all").click();
     frames(&mut h, |a| a.opened().ws.deps.update.is_some());
-    shown(&mut h, "Update would move");
+    shown(&mut h, "Update would move, 1");
+    h.run_steps(30);
     h.get_by_label("Move them").click();
     frames(&mut h, |a| {
         let ryucad_app::ui::app::Screen::Opened(o) = &a.screen else {
@@ -8289,7 +8496,7 @@ fn an_update_that_breaks_a_mate_says_so_before_it_writes() {
     shown(&mut h, "Update all");
     h.get_by_label("Update all").click();
     frames(&mut h, |a| a.opened().ws.deps.update.is_some());
-    shown(&mut h, "Update would move");
+    shown(&mut h, "Update would move, 2");
     let u = h.state().opened().ws.deps.update.clone().unwrap();
     assert_eq!(u.moved.len(), 2, "{u:?}");
     assert!(
@@ -8306,15 +8513,10 @@ fn an_update_that_breaks_a_mate_says_so_before_it_writes() {
     frames(&mut h, |a| a.opened().ws.idle());
     h.get_by_label("Cancel").scroll_to_me();
     let at = |h: &Harness<'static, App>| h.get_by_label("Cancel").rect();
-    let mut row = at(&h);
     for _ in 0..30 {
         h.step();
-        let now = at(&h);
-        if now == row {
-            break;
-        }
-        row = now;
     }
+    let row = at(&h);
     assert!(
         h.ctx.content_rect().contains_rect(row),
         "Cancel is out of the window at {row:?}"
@@ -10036,8 +10238,10 @@ fn a_half_typed_reply_survives_view_and_scrolling() {
     h.state_mut().opened_mut().ws.set_mode(mode);
     h.run_steps(3);
     assert_eq!(typed(&h).as_deref(), Some("Which ed"));
-    // A thousand newer ones: the first is at the end, and not drawn.
-    {
+    // A thousand newer ones: the first is at the end, and not drawn. Its
+    // own ID is drawn at random, so it is kept by name: one starting with
+    // `n` went with the thousand.
+    let first = {
         let a = &mut h.state_mut().opened_mut().ws.annotations;
         let e = a.all.values().next().unwrap().clone();
         for k in 0..1000 {
@@ -10047,13 +10251,14 @@ fn a_half_typed_reply_survives_view_and_scrolling() {
             a.all.insert(e.id.clone(), e);
         }
         a.generation += 1;
-    }
+        e.id
+    };
     h.run_steps(5);
     let drawn = h.state().opened().kept.annotations.entries.drawn;
     assert!((1..20).contains(&drawn), "{drawn} drawn");
     assert!(h.query_by_label("Reply to #1").is_none());
     let a = &mut h.state_mut().opened_mut().ws.annotations;
-    a.all.retain(|id, _| !id.starts_with('n'));
+    a.all.retain(|id, _| *id == first);
     a.generation += 1;
     h.run_steps(5);
     assert_eq!(typed(&h).as_deref(), Some("Which ed"));
@@ -10502,6 +10707,25 @@ fn a_drawing_opens_from_its_row_its_dimension_is_edited_and_a_view_dragged() {
         file["annotations"]["d1"]["tolerance"]["symmetric"],
         "0.2 mm"
     );
+    // Just viewing, its form is plain text with no buttons.
+    use ryucad_app::core::modes::Mode;
+    let field = |h: &Harness<'static, App>| {
+        h.query_by_role_and_label(egui::accesskit::Role::TextInput, "Tolerance value")
+            .is_some()
+    };
+    assert!(field(&h) && h.query_by_label("Revert dimension").is_some());
+    h.state_mut().opened_mut().ws.set_mode(Mode::View);
+    waited(&mut h, "View", |a| {
+        a.opened().ws.control("drawing.edit") != ryucad_app::core::modes::Gate::Send
+    });
+    h.run_steps(2);
+    h.get_by_label_contains("0.2 mm");
+    assert!(!field(&h) && h.query_by_label("Revert dimension").is_none());
+    h.state_mut().opened_mut().ws.set_mode(Mode::Edit);
+    waited(&mut h, "Direct edit", |a| {
+        a.opened().ws.control("drawing.edit") == ryucad_app::core::modes::Gate::Send
+    });
+    h.run_steps(2);
     // A drag of the view, from inside it on no curve, moves it once.
     let v = h.state().opened().ws.drawings.sheet.clone().unwrap().views[0].clone();
     let start = on_sheet(&h, [v.at[0] + 3.0, v.at[1] + 2.0]);
@@ -12342,4 +12566,111 @@ fn the_last_paint_wins_whole_or_face() {
         .select(vec![face.clone()], ryucad::live::SelectMode::Replace);
     let c = paint(&mut h, &[("frame/b1", r)]);
     assert!(red(c), "lit over the selection: {c:?}");
+}
+
+/// The person closes the window: whether it went, or was held.
+fn close(h: &mut Harness<'static, App>) -> bool {
+    let root = h.input_mut().viewports.entry(egui::ViewportId::ROOT);
+    root.or_default().events.push(egui::ViewportEvent::Close);
+    h.step();
+    let root = &h.output().viewport_output[&egui::ViewportId::ROOT];
+    !root.commands.contains(&egui::ViewportCommand::CancelClose)
+}
+
+/// Steps frames until the window closes itself, 30 s at most.
+#[track_caller]
+fn closes_itself(h: &mut Harness<'static, App>) {
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        h.step();
+        let root = &h.output().viewport_output[&egui::ViewportId::ROOT];
+        if root.commands.contains(&egui::ViewportCommand::Close) {
+            assert!(close(h));
+            return;
+        }
+        assert!(Instant::now() < end, "never closed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Steps frames until the person is asked about the unanswered write.
+#[track_caller]
+fn asked(h: &mut Harness<'static, App>) {
+    let end = Instant::now() + Duration::from_secs(30);
+    while h.query_by_label(ryu_app::closing::TITLE).is_none() {
+        assert!(Instant::now() < end, "never asked");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    h.step();
+}
+
+/// A window whose undo of an agent's edit (radius 5 mm) is unanswered,
+/// another process having the project's lock.
+fn unanswered() -> (Project, Harness<'static, App>, ryu_session::lock::Held) {
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    p.ok(&["feature", "edit", "p", "boss", "--param", "radius=5"]);
+    let edit = |a: &App| {
+        let entries = &a.opened().ws.activity.entries;
+        let e = entries.iter().find(|e| e["method"] == "feature.edit");
+        e.and_then(|e| e["seq"].as_u64())
+    };
+    frames(&mut h, |a| edit(a).is_some());
+    let held = ryu_session::lock::try_take::<ryucad::Cad>(&p.root, "import").unwrap();
+    let held = held.expect("nobody else has it");
+    let seq = edit(h.state());
+    h.state_mut().opened_mut().ws.undo(seq);
+    (p, h, held)
+}
+
+/// #2628: an undo sent just before the window closes or leaves its project,
+/// while another process has the project's lock: it says it isn't saved,
+/// and goes once it is, or at once if the person says so.
+#[test]
+fn a_window_waits_for_an_edit_sent_just_before_it_closes() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let radius =
+        |p: &Project| p.ok(&["feature", "show", "p", "boss"])["params"]["radius"]["value"].clone();
+    // It waits, and closes by itself.
+    let (p, mut h, held) = unanswered();
+    assert!(!close(&mut h), "held for the undo");
+    asked(&mut h);
+    drop(held);
+    closes_itself(&mut h);
+    assert_eq!(radius(&p), "3 mm");
+    // Told to close anyway.
+    let (p, mut h, held) = unanswered();
+    assert!(!close(&mut h));
+    asked(&mut h);
+    h.get_by_label(&ryu_app::closing::leave(1)).click();
+    closes_itself(&mut h);
+    assert_eq!(radius(&p), "5 mm", "the lock is still held");
+    drop(held);
+    // Told to stay: it does, and the undo is made.
+    let (p, mut h, held) = unanswered();
+    assert!(!close(&mut h));
+    asked(&mut h);
+    h.get_by_label(ryu_app::closing::STAY).click();
+    h.step();
+    drop(held);
+    frames(&mut h, |a| {
+        let undo = |e: &serde_json::Value| e["kind"] == "undo";
+        a.opened().ws.activity.entries.iter().any(undo)
+    });
+    assert!(h.query_by_label(ryu_app::closing::TITLE).is_none());
+    assert_eq!(radius(&p), "3 mm");
+    // Another project in the same window waits the same.
+    let (p, mut h, held) = unanswered();
+    let other = Project::named("other");
+    h.state_mut().go(&other.root);
+    asked(&mut h);
+    assert_eq!(h.state().opened().ws.root, p.root);
+    drop(held);
+    frames(&mut h, |a| a.opened().ws.root == other.root);
+    assert_eq!(radius(&p), "3 mm");
 }

@@ -1,7 +1,7 @@
 //! NURBS curves in a surface's parameter plane.
 
 use super::KnotVector;
-use super::bezier::BezierCurve;
+use super::bezier::{BezierCurve, PieceRef, Pieces};
 use super::eval::Spline;
 use super::project::nearest;
 use crate::Error;
@@ -13,7 +13,7 @@ use std::sync::OnceLock;
 #[derive(Clone, Debug)]
 pub struct NurbsCurve2 {
     spline: Spline<Vector2>,
-    pieces: OnceLock<Box<[BezierCurve<Vector2>]>>,
+    pieces: OnceLock<Pieces<Vector2>>,
 }
 
 impl PartialEq for NurbsCurve2 {
@@ -142,8 +142,8 @@ impl NurbsCurve2 {
 
     /// The Bézier pieces over the domain, in parameter order, built on
     /// first use.
-    pub(crate) fn pieces(&self) -> &[BezierCurve<Vector2>] {
-        self.pieces.get_or_init(|| self.spline.pieces().into())
+    pub(crate) fn pieces(&self) -> &Pieces<Vector2> {
+        self.pieces.get_or_init(|| self.spline.pieces())
     }
 
     /// See [`super::NurbsCurve::bounds`].
@@ -157,7 +157,7 @@ impl NurbsCurve2 {
             Some(_) => vec![self.domain()],
             None => vec![[t0, t1]],
         };
-        let boxed = |p: &BezierCurve<Vector2>| {
+        let boxed = |p: PieceRef<'_, Vector2>| {
             let (lo, hi) = p.hull();
             Box2::new(Point2::ORIGIN + lo, Point2::ORIGIN + hi)
         };
@@ -175,7 +175,7 @@ impl NurbsCurve2 {
             pieces
                 .iter()
                 .map(boxed)
-                .fold(boxed(&pieces[0]), |x, y| x.union(&y))
+                .fold(boxed(pieces.at(0)), |x, y| x.union(&y))
         })
     }
 
@@ -198,7 +198,7 @@ impl NurbsCurve2 {
         };
         self.pieces()
             .iter()
-            .flat_map(|p| ranges.iter().filter_map(|&r| p.clipped(r)))
+            .flat_map(|p| ranges.iter().filter_map(move |&r| p.clipped(r)))
             .map(|p| boxed(&p))
             .reduce(|x, y| x.union(&y))
             .unwrap_or_else(|| self.bounds([t0, t1]))
@@ -390,7 +390,7 @@ mod tests {
         let circle = Curve2::Circle2(Circle2::new(frame, 3.0).unwrap());
         let (n, _) = circle.to_nurbs([0.0, 0.0]).unwrap();
         let n = n.part([0.5, 5.5]).unwrap();
-        let knot = n.pieces()[0].range[1];
+        let knot = n.pieces().at(0).range[1];
         for range in [[knot - 1e-6, knot], [knot, knot + 1e-6]] {
             let b = n.clipped_bounds(range);
             assert!((b.max() - b.min()).length() < 1e-4, "{range:?}: {b:?}");

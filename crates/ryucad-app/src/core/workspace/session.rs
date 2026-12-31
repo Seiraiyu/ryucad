@@ -436,6 +436,12 @@ impl Session {
         fx: &mut Effects,
     ) {
         let doctor = matches!(why, Asked::Doctor);
+        // Notifications come on another connection: one made after this
+        // answer may be here already, and then says more than it (#2666).
+        let newest = answer
+            .as_ref()
+            .is_ok_and(|a| self.people.answered(&a.result));
+        let mut mine = self.people.all.get_mut(me).filter(|_| newest);
         match (why, answer) {
             (Asked::Mode(_), Ok(_)) => {}
             (Asked::Mode(was), Err(e)) => {
@@ -448,15 +454,19 @@ impl Session {
                 self.following_asked = self.following_asked.saturating_sub(1);
                 match a {
                     Ok(a) => {
-                        if self.following_asked == 0 {
-                            self.following_seen = a.result["following"].as_str().map(str::to_owned);
+                        if let Some(p) = &mut mine {
+                            p.following = a.result["following"].as_str().map(str::to_owned);
+                            if self.following_asked == 0 {
+                                self.following_seen.clone_from(&p.following);
+                            }
                         }
                     }
                     Err(e) => fx.fail(e),
                 }
+                fx.then(Then::FollowFollowing);
             }
             (Asked::People, Ok(a)) => {
-                self.people.reset(&a.result["participants"]);
+                self.people.listed(&a.result["participants"]);
                 fx.then(Then::FollowDraft);
                 fx.then(Then::FollowFocus);
                 fx.then(Then::FollowFollowing);
@@ -464,7 +474,7 @@ impl Session {
             // Drawn as its own request answers, not only when the
             // notification comes (#143).
             (Asked::Hidden, Ok(a)) => {
-                if let Some(p) = self.people.all.get_mut(me) {
+                if let Some(p) = mine {
                     p.hidden = a.result["hidden"]
                         .as_array()
                         .into_iter()
@@ -481,7 +491,7 @@ impl Session {
                 self.xray_asked = self.xray_asked.saturating_sub(1);
                 match a {
                     Ok(a) => {
-                        if let Some(p) = self.people.all.get_mut(me) {
+                        if let Some(p) = mine {
                             p.xray = a.result["xray"] == true;
                             p.see_through = serde_json::from_value(a.result["see_through"].clone())
                                 .unwrap_or_default();
@@ -500,7 +510,7 @@ impl Session {
             // Said beside the field, not only in the status line.
             (Asked::CacheToken, Err(e)) => self.cache_token = Some(json!({"error": e})),
             (Asked::Sections, Ok(a)) => {
-                if let Some(p) = self.people.all.get_mut(me) {
+                if let Some(p) = mine {
                     p.sections =
                         serde_json::from_value(a.result["sections"].clone()).unwrap_or_default();
                     self.people.generation += 1;
@@ -508,7 +518,7 @@ impl Session {
                 fx.then(Then::FollowSections);
             }
             (Asked::ExplodeShown, Ok(a)) => {
-                if let Some(p) = self.people.all.get_mut(me) {
+                if let Some(p) = mine {
                     p.explode = crate::core::explode::Shown::from_json(&a.result["explode"]);
                     if p.explode.is_some() {
                         p.motion = None;
@@ -518,7 +528,7 @@ impl Session {
                 fx.then(Then::ExplodeShown);
             }
             (Asked::MotionShown, Ok(a)) => {
-                if let Some(p) = self.people.all.get_mut(me) {
+                if let Some(p) = mine {
                     p.motion = crate::core::motion::Shown::from_json(&a.result["motion"]);
                     if p.motion.is_some() {
                         p.explode = None;

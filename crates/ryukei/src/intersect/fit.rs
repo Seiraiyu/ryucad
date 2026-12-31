@@ -723,7 +723,7 @@ fn certified(
             }
         }
         Curve2::Nurbs2(n) if n.weights().iter().all(|&w| w == 1.0) && map[1] != 0.0 => {
-            for p in n.pieces() {
+            for p in n.pieces().iter() {
                 // The edge's parameters at the piece's ends, increasing.
                 let [sa, sb] = p.range;
                 let (ta, tb) = ((sa - map[0]) / map[1], (sb - map[0]) / map[1]);
@@ -731,7 +731,7 @@ fn certified(
                 if lo >= hi {
                     continue;
                 }
-                let mut q = p.clone();
+                let mut q = p.owned();
                 let (mut qa, mut qb) = (ta, tb);
                 if tb < ta {
                     q.pts.reverse();

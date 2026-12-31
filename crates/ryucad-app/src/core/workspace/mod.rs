@@ -12,7 +12,7 @@ use crate::core::interference::Interference;
 use crate::core::link::{Event, Link, Wake};
 use crate::core::measure::{Clearance, Mass, Tool};
 use crate::core::merge::Merge;
-use crate::core::model::{BodyKey, Listed, Model, Part};
+use crate::core::model::{BodyKey, Listed, Model, Part, Pose};
 use crate::core::params::Params;
 use crate::core::pdm::States;
 use crate::core::people::{People, Person};
@@ -1392,6 +1392,12 @@ impl Workspace {
                 .note("Suggested: the agent will see it", false, Instant::now());
         }
         self.answer(inner, r);
+    }
+
+    /// Hands the window a notification as if it came now: a test's late one.
+    #[doc(hidden)]
+    pub fn hear(&mut self, method: &str, params: &Value) {
+        self.noted(method, params);
     }
 
     fn noted(&mut self, method: &str, params: &Value) {

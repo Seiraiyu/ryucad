@@ -46,11 +46,27 @@ pub struct Fetched {
     pub before: BTreeMap<String, String>,
 }
 
-/// The URL as the cache keys it: without a trailing `/` or `.git`, and
+/// `url` as Git reads it: a Windows path in its verbatim form,
+/// `\\?\C:\cad\lib` (what `std::fs::canonicalize` gives there), is
+/// `C:\cad\lib`, which Git otherwise takes for a host and a path (#2625).
+/// Any other is as it was.
+pub fn plain(url: &str) -> &str {
+    match url.strip_prefix(r"\\?\") {
+        Some(rest)
+            if matches!(rest.as_bytes(), [drive, b':', b'\\', ..]
+                if drive.is_ascii_alphabetic()) =>
+        {
+            rest
+        }
+        _ => url,
+    }
+}
+
+/// The URL as the cache keys it: [`plain`], without a trailing `/` or `.git`, and
 /// with an `http(s)://` URL's scheme and host in lower case, so the
 /// spellings of one repository share its folder.
 pub fn normalize(url: &str) -> String {
-    let mut u = url.trim().trim_end_matches('/').to_owned();
+    let mut u = plain(url.trim()).trim_end_matches('/').to_owned();
     if let Some(s) = u.strip_suffix(".git") {
         u = s.to_owned();
     }
@@ -309,7 +325,7 @@ fn fetch_into(
         config.commit().map_err(|e| failed(&e))?;
     }
     let remote = repo
-        .remote_at(url)
+        .remote_at(plain(url))
         .map_err(|e| failed(&e))?
         .with_refspecs(
             specs.iter().map(String::as_str),
@@ -397,6 +413,40 @@ pub(crate) mod tests {
             folder("https://github.com/acme/y")
         );
         assert_eq!(folder("file:///srv/x").len(), 36);
+    }
+
+    #[test]
+    fn a_verbatim_windows_path_is_its_plain_one() {
+        assert_eq!(plain(r"\\?\C:\cad\lib"), r"C:\cad\lib");
+        assert_eq!(normalize(r"\\?\C:\cad\lib"), normalize(r"C:\cad\lib"));
+        assert_eq!(folder(r"\\?\C:\cad\lib"), folder(r"C:\cad\lib"));
+        // No drive's path, and nothing else, is read otherwise.
+        for u in [
+            r"\\?\UNC\server\share\lib",
+            r"\\?\C:",
+            r"\\server\share\lib",
+            r"C:\cad\lib",
+            "/srv/git/lib",
+            "https://example.com/lib",
+        ] {
+            assert_eq!(plain(u), u);
+        }
+    }
+
+    /// #2625: what `canonicalize` gives on Windows is fetched.
+    #[cfg(windows)]
+    #[test]
+    fn a_fetch_reads_a_verbatim_windows_path() {
+        let up = tempfile::tempdir().unwrap();
+        upstream(up.path(), "lib", "main");
+        let path = up.path().canonicalize().unwrap();
+        let u = path.to_str().unwrap();
+        assert!(u.starts_with(r"\\?\"), "{u}");
+        let cached = tempfile::tempdir().unwrap();
+        let cache = Cache::new(cached.path());
+        let f = cache.fetch(u, &["lib"]).unwrap();
+        assert_eq!(f.head, git(up.path(), &["rev-parse", "HEAD"]).trim());
+        assert!(cache.open(plain(u)).unwrap().is_some());
     }
 
     #[test]
