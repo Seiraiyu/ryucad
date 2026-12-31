@@ -39,26 +39,16 @@ impl<V: Coords> BezierCurve<V> {
 impl<V: Coords> BezierCurve<V> {
     /// The piece cut to the part of `[a, b]` (curve parameters) inside
     /// its range, `None` if they don't overlap.
-    pub(crate) fn clipped(&self, [a, b]: [f64; 2]) -> Option<Self> {
-        let [r0, r1] = self.range;
-        let (lo, hi) = (a.max(r0), b.min(r1));
-        // A range that only touches the piece at an end touches it at a
-        // point its neighbour holds too: no part of it (a cut there would
-        // keep the whole piece, its local cut being 0 or 1).
-        if lo > hi || r1 <= r0 || (lo == hi && a < b) {
-            return None;
+    pub(crate) fn clipped(&self, range: [f64; 2]) -> Option<Self> {
+        self.view().clipped(range)
+    }
+
+    /// The piece, read where it lies.
+    pub(crate) fn view(&self) -> PieceRef<'_, V> {
+        PieceRef {
+            range: self.range,
+            pts: &self.pts,
         }
-        let mut piece = self.clone();
-        let s0 = (lo - r0) / (r1 - r0);
-        if s0 > 0.0 {
-            piece = piece.split(s0)[1].clone();
-        }
-        let [q0, q1] = piece.range;
-        let s1 = if q1 > q0 { (hi - q0) / (q1 - q0) } else { 1.0 };
-        if s1 < 1.0 && s1 > 0.0 {
-            piece = piece.split(s1)[0].clone();
-        }
-        Some(piece)
     }
 
     /// The two pieces either side of local parameter `u` in `(0, 1)`, by
@@ -119,17 +109,114 @@ pub(crate) fn decompose_line<V: Coords>(
     (distinct, hom)
 }
 
+/// One Bézier piece of a curve's [`Pieces`], read where it lies.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct PieceRef<'a, V> {
+    pub(crate) range: [f64; 2],
+    pub(crate) pts: &'a [Hom<V>],
+}
+
+impl<V: Coords> PieceRef<'_, V> {
+    /// A copy with control points of its own.
+    pub(crate) fn owned(self) -> BezierCurve<V> {
+        BezierCurve {
+            range: self.range,
+            pts: self.pts.to_vec(),
+        }
+    }
+
+    pub(crate) fn hull(self) -> (V, V) {
+        hull(self.pts)
+    }
+
+    /// The piece cut to the part of `[a, b]` (curve parameters) inside
+    /// its range, `None` if they don't overlap.
+    pub(crate) fn clipped(self, [a, b]: [f64; 2]) -> Option<BezierCurve<V>> {
+        let [r0, r1] = self.range;
+        let (lo, hi) = (a.max(r0), b.min(r1));
+        // A range that only touches the piece at an end touches it at a
+        // point its neighbour holds too: no part of it (a cut there would
+        // keep the whole piece, its local cut being 0 or 1).
+        if lo > hi || r1 <= r0 || (lo == hi && a < b) {
+            return None;
+        }
+        let mut piece = self.owned();
+        let s0 = (lo - r0) / (r1 - r0);
+        if s0 > 0.0 {
+            piece = piece.split(s0)[1].clone();
+        }
+        let [q0, q1] = piece.range;
+        let s1 = if q1 > q0 { (hi - q0) / (q1 - q0) } else { 1.0 };
+        if s1 < 1.0 && s1 > 0.0 {
+            piece = piece.split(s1)[0].clone();
+        }
+        Some(piece)
+    }
+}
+
+impl PieceRef<'_, Vector3> {
+    /// The box of the control hull, which holds the piece.
+    pub(crate) fn bounds(self) -> Box3 {
+        hull_box(self.pts)
+    }
+}
+
+/// A curve's Bézier pieces, in parameter order, in two arrays (#2586).
+/// Neighbours share the break and the control point between them, so `n`
+/// pieces of degree `p` are `n + 1` breaks and `n p + 1` points. A large
+/// project keeps millions of pieces, so none has an allocation of its own.
+#[derive(Clone)]
+pub(crate) struct Pieces<V> {
+    degree: usize,
+    breaks: Box<[f64]>,
+    pts: Box<[Hom<V>]>,
+}
+
+/// Each piece with points of its own, the text a curve's kept pieces have
+/// always had: golden hashes read it through [`super::NurbsCurve`]'s.
+impl<V: Coords + core::fmt::Debug> core::fmt::Debug for Pieces<V> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_list()
+            .entries(self.iter().map(PieceRef::owned))
+            .finish()
+    }
+}
+
+impl<V: Coords> Pieces<V> {
+    pub(crate) fn len(&self) -> usize {
+        self.breaks.len() - 1
+    }
+
+    /// Piece `i`, which must be less than [`Self::len`].
+    pub(crate) fn at(&self, i: usize) -> PieceRef<'_, V> {
+        let p = self.degree;
+        PieceRef {
+            range: [self.breaks[i], self.breaks[i + 1]],
+            pts: &self.pts[i * p..=i * p + p],
+        }
+    }
+
+    pub(crate) fn iter(&self) -> impl ExactSizeIterator<Item = PieceRef<'_, V>> + Clone {
+        (0..self.len()).map(|i| self.at(i))
+    }
+
+    /// The piece holding `t`, the later one at a break; the first or the
+    /// last for `t` outside the domain.
+    pub(crate) fn holding(&self, t: f64) -> PieceRef<'_, V> {
+        let ends = &self.breaks[1..];
+        self.at(ends.partition_point(|&b| b <= t).min(ends.len() - 1))
+    }
+}
+
 impl<V: Coords> Spline<V> {
     /// The curve's Bézier pieces, in parameter order.
-    pub(crate) fn pieces(&self) -> Vec<BezierCurve<V>> {
-        let p = self.knots.degree();
-        let (d, hom) = decompose_line(&self.knots, &self.hom());
-        (0..d.len() - 1)
-            .map(|i| BezierCurve {
-                range: [d[i], d[i + 1]],
-                pts: hom[i * p..=i * p + p].to_vec(),
-            })
-            .collect()
+    pub(crate) fn pieces(&self) -> Pieces<V> {
+        let (breaks, pts) = decompose_line(&self.knots, &self.hom());
+        Pieces {
+            degree: self.knots.degree(),
+            breaks: breaks.into(),
+            pts: pts.into(),
+        }
     }
 }
 
@@ -247,7 +334,7 @@ mod tests {
         let pieces = c.pieces();
         let ranges: Vec<_> = pieces.iter().map(|p| p.range).collect();
         assert_eq!(ranges, [[0.0, 0.4], [0.4, 1.0], [1.0, 2.5]]);
-        for piece in pieces {
+        for piece in pieces.iter() {
             assert_eq!(piece.pts.len(), 4);
             let as_curve = NurbsCurve::new(
                 bezier(piece.range, 3),
@@ -263,10 +350,31 @@ mod tests {
         }
     }
 
+    /// A curve's pieces are two arrays, neighbours sharing what is between
+    /// them (#2586): a large project keeps millions.
+    #[test]
+    fn neighbouring_pieces_share_a_break_and_a_point() {
+        let c = wavy();
+        let pieces = c.pieces();
+        let (n, p) = (pieces.len(), 3);
+        assert_eq!(
+            (n, pieces.breaks.len(), pieces.pts.len()),
+            (3, n + 1, n * p + 1)
+        );
+        for i in 1..n {
+            let (a, b) = (pieces.at(i - 1), pieces.at(i));
+            assert_eq!(a.range[1], b.range[0]);
+            assert!(std::ptr::eq(&a.pts[p], &b.pts[0]));
+        }
+        let holding = |t| pieces.holding(t).range[0];
+        assert_eq!([-1.0, 0.0, 0.39].map(holding), [0.0; 3]);
+        assert_eq!([0.4, 1.0, 2.5, 9.0].map(holding), [0.4, 1.0, 1.0, 1.0]);
+    }
+
     #[test]
     fn splitting_a_piece_keeps_the_shape() {
         let c = wavy();
-        let piece = &c.pieces()[1];
+        let piece = c.pieces().at(1).owned();
         let [a, b] = piece.range;
         let [left, right] = piece.split(0.3);
         let m = a + (b - a) * 0.3;
@@ -297,7 +405,7 @@ mod tests {
         ];
         let c = NurbsCurve::new(k, pts, None).unwrap();
         assert_eq!(c.pieces().len(), 4);
-        assert_eq!(c.pieces()[3].range, [3.0, 4.0]);
+        assert_eq!(c.pieces().at(3).range, [3.0, 4.0]);
     }
 
     #[test]
@@ -325,7 +433,7 @@ mod tests {
             }
         }
         // Only the middle piece overlaps [0.5, 0.9].
-        assert_eq!(part, c.pieces()[1].bounds());
+        assert_eq!(part, c.pieces().at(1).bounds());
         // The cache doesn't take part in equality, and survives a clone.
         assert_eq!(c.clone(), wavy());
     }

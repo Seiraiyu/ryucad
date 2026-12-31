@@ -612,10 +612,12 @@ enum Command {
     },
     /// Mass properties of a part or assembly, a solid (<part>/<solid>) or an occurrence
     /// (<assembly>/<instance>/…): volume, area, centre of mass, and where every part has a
-    /// material in materials.json, mass and inertia.
+    /// material in materials.json, mass and inertia. An imported reference is an estimate
+    /// from its mesh (`mass_estimated`); `import convert` heals it for the exact numbers.
     Mass {
         of: String,
-        /// The relative agreement the integration reaches (1e-9).
+        /// The relative agreement the integration reaches (1e-9). An imported reference's
+        /// estimate doesn't change with it.
         #[arg(long, value_name = "REL")]
         tolerance: Option<f64>,
         #[command(flatten)]

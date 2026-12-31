@@ -1,7 +1,7 @@
 //! NURBS curves in model space.
 
 use super::KnotVector;
-use super::bezier::BezierCurve;
+use super::bezier::{PieceRef, Pieces};
 use super::eval::Spline;
 use super::project::nearest;
 use crate::Error;
@@ -16,7 +16,7 @@ use std::sync::OnceLock;
 #[derive(Clone, Debug)]
 pub struct NurbsCurve {
     spline: Spline<Vector3>,
-    pieces: OnceLock<Box<[BezierCurve<Vector3>]>>,
+    pieces: OnceLock<Pieces<Vector3>>,
 }
 
 impl PartialEq for NurbsCurve {
@@ -259,8 +259,8 @@ impl NurbsCurve {
     }
 
     /// The Bézier pieces, in parameter order, built once.
-    pub(crate) fn pieces(&self) -> &[BezierCurve<Vector3>] {
-        self.pieces.get_or_init(|| self.spline.pieces().into())
+    pub(crate) fn pieces(&self) -> &Pieces<Vector3> {
+        self.pieces.get_or_init(|| self.spline.pieces())
     }
 
     /// The box of the control hulls of the pieces over `[t0, t1]`, each
@@ -279,7 +279,7 @@ impl NurbsCurve {
         };
         self.pieces()
             .iter()
-            .flat_map(|p| ranges.iter().filter_map(|&r| p.clipped(r)))
+            .flat_map(|p| ranges.iter().filter_map(move |&r| p.clipped(r)))
             .map(|p| p.bounds())
             .reduce(|x, y| x.union(&y))
             .unwrap_or_else(|| self.bounds([t0, t1]))
@@ -306,13 +306,13 @@ impl NurbsCurve {
                     .iter()
                     .any(|&[a, b]| p.range[0] <= b && p.range[1] >= a)
             })
-            .map(BezierCurve::bounds)
+            .map(PieceRef::bounds)
             .reduce(|x, y| x.union(&y));
         hit.unwrap_or_else(|| {
             pieces
                 .iter()
-                .map(BezierCurve::bounds)
-                .fold(pieces[0].bounds(), |x, y| x.union(&y))
+                .map(PieceRef::bounds)
+                .fold(pieces.at(0).bounds(), |x, y| x.union(&y))
         })
     }
 
@@ -341,11 +341,7 @@ impl NurbsCurve {
     /// fourth.
     pub(crate) fn jet4(&self, t: f64) -> [Vector3; 5] {
         let t = self.spline.knots.wrap(t);
-        let pieces = self.pieces();
-        let k = pieces
-            .partition_point(|p| p.range[1] <= t)
-            .min(pieces.len() - 1);
-        let piece = &pieces[k];
+        let piece = self.pieces().holding(t);
         let [r0, r1] = piece.range;
         let h = r1 - r0;
         let x = (t - r0) / h;
