@@ -28,6 +28,19 @@ pub(crate) struct Apart(BTreeMap<(String, String), (usize, usize)>);
 impl Apart {
     /// How far `a` is ahead of and behind `b`, counted unless known.
     pub(crate) fn count(&mut self, repo: &Repo, a: &str, b: &str) -> Result<(usize, usize)> {
+        self.count_by(repo, a, b, || repo.ahead_behind(a, b))
+    }
+
+    /// [`Apart::count`], counting with `walk`. The count is kept only if
+    /// the clone was shallow neither before nor after it: one completed
+    /// meanwhile was counted over the history it had (#2613).
+    fn count_by(
+        &mut self,
+        repo: &Repo,
+        a: &str,
+        b: &str,
+        walk: impl FnOnce() -> Result<(usize, usize)>,
+    ) -> Result<(usize, usize)> {
         if a == b {
             return Ok((0, 0));
         }
@@ -35,8 +48,9 @@ impl Apart {
         if let Some(n) = self.0.get(&key) {
             return Ok(*n);
         }
-        let n = repo.ahead_behind(a, b)?;
-        if !repo.is_shallow() {
+        let shallow = repo.is_shallow();
+        let n = walk()?;
+        if !shallow && !repo.is_shallow() {
             self.0.insert(key, n);
         }
         Ok(n)
@@ -62,10 +76,27 @@ impl Apart {
     }
 }
 
+/// Names a file in a daemon's environment: while there is one, the
+/// counting `branch.list` does without the lock waits, having made the
+/// file's name with `.reached` after it. For tests; read once.
+pub const TEST_HOLD_VAR: &str = "RYUCAD_TEST_HOLD_COUNTS";
+
+fn test_hold() {
+    static FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    if let Some(file) = FILE.get_or_init(|| std::env::var_os(TEST_HOLD_VAR).map(Into::into)) {
+        // no session: the test's own file, beside the one it named, not the project's.
+        let _ = std::fs::write(file.with_added_extension("reached"), b"");
+        while file.exists() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
 /// What `branch.list` will need counted, counted before it takes the
 /// daemon's lock: every branch against the head, beside what `known`
 /// has. Whatever goes wrong here, `list` meets again and says.
 pub(crate) fn count_ahead(root: &Path, mut known: Apart) -> Apart {
+    test_hold();
     if let Ok(repo) = crate::git::repo(root)
         && let Some(here) = repo.head_commit()
         && let Ok(branches) = repo.branches()
@@ -259,6 +290,7 @@ pub fn switch(
 
 #[cfg(test)]
 mod tests {
+    use super::Apart;
     use crate::error::Code;
     use crate::git::tests::git;
     use crate::session::Session;
@@ -354,6 +386,39 @@ mod tests {
         let v = call(&mut s, "branch.list", json!({})).unwrap();
         assert_eq!(row(&v, "arm")["ahead"], 1);
         assert_eq!(row(&v, "arm")["behind"], 0);
+    }
+
+    /// A count made while the clone's history was being completed isn't
+    /// kept either (#2613): it was made over what was there before.
+    #[test]
+    fn a_count_a_clone_was_completed_under_is_not_kept() {
+        let (dir, _s) = two_branches();
+        for m in ["on", "further"] {
+            git(dir.path(), &["commit", "-q", "--allow-empty", "-m", m]);
+        }
+        let from = format!("file://{}", dir.path().display());
+        let to = tempfile::tempdir().unwrap();
+        let clone = to.path().join("c");
+        let args = ["clone", "-q", "--depth", "1", "--no-single-branch"];
+        git(to.path(), &[&args[..], &[&from, "c"]].concat());
+        let repo = crate::git::repo(&clone).unwrap();
+        let head = repo.head_commit().unwrap();
+        let arm = repo.branches().unwrap().into_iter();
+        let arm = arm.map(|b| b.head).find(|h| *h != head).unwrap();
+        let mut apart = Apart::default();
+        let cut = apart
+            .count_by(&repo, &arm, &head, || {
+                let n = repo.ahead_behind(&arm, &head);
+                git(&clone, &["fetch", "-q", "--unshallow"]);
+                n
+            })
+            .unwrap();
+        assert!(!repo.is_shallow());
+        assert!(apart.0.is_empty(), "kept {cut:?}");
+        let repo = crate::git::repo(&clone).unwrap();
+        assert_eq!(apart.count(&repo, &arm, &head).unwrap(), (1, 2));
+        assert_ne!(cut, (1, 2), "the clone wasn't cut off");
+        assert_eq!(apart.0.len(), 1);
     }
 
     /// The row of `branch.list`'s answer named `name`.
