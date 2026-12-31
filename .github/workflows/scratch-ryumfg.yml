@@ -1,0 +1,45 @@
+name: scratch ryumfg 1b work
+on:
+  push:
+    branches: [scratch/ryumfg-1b-worka]
+defaults:
+  run:
+    shell: bash -o pipefail {0}
+jobs:
+  census:
+    name: work ${{ matrix.id }}
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - {"w": "switchwire", "n": 0, "of": 1, "b": "work", "id": "toolhead", "only": "[\"toolhead-revo-voron-front\"]"}
+          - {"w": "switchwire", "n": 0, "of": 1, "b": "work", "id": "stealth", "only": "[\"stealthburner_body\", \"nema17-black-v3\"]"}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: tools, fetch-depth: 0}
+      - uses: actions/checkout@v4
+        with: {path: src, ref: "d2dbe7d2984a6f1e9890d6d1c709351a56a9406e"}
+      - if: matrix.b == 'work'
+        run: cd src && python3 -I ../tools/scratch-print10.py && git diff --stat
+      - uses: Swatinem/rust-cache@v2
+        with: {workspaces: src, cache-on-failure: true, shared-key: ryumfg-work}
+      - working-directory: src
+        run: cargo build --release -p ryucad
+      - run: |
+          mkdir -p /tmp/w /tmp/out && cp src/target/release/ryucad /tmp/w/ryucad && cp tools/scratch-census.py /tmp/w/census.py
+          sha256sum /tmp/w/ryucad | tee /tmp/out/binary.txt
+          git -C tools archive origin/scratch/ryumfg-0a probes/repros/block-1 | tar -x -C /tmp/w
+      - if: matrix.w == 'small'
+        run: for w in block nist committed; do RYUCAD_NO_DAEMON=1 python3 -I -B /tmp/w/census.py /tmp/w/ryucad /tmp/out $w $PWD/src 2>>/tmp/out/slots-small.txt; done
+      - if: matrix.w == 'switchwire'
+        env:
+          ONLY: ${{ matrix.only }}
+        run: |
+          (cd src && sh scripts/fetch-corpus.sh)
+          RYUCAD_NO_DAEMON=1 python3 -I -B /tmp/w/census.py /tmp/w/ryucad /tmp/out switchwire $PWD/src ${{ matrix.n }} ${{ matrix.of }} 2>/tmp/out/slots-${{ matrix.n }}.txt
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: "work-${{ matrix.id }}", path: /tmp/out}

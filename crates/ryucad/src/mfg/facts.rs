@@ -114,6 +114,8 @@ pub fn measure(s: &mut Session, part: &Id, slot: Option<f64>) -> Result<Facts> {
             Some(kept) => kept,
             None => {
                 let own = Arc::new(body.facts(&rows, solid.solid, slot)?);
+                // What gave up on a cancel told nothing that may be kept.
+                job.check()?;
                 s.caches_mut().mfg_mut().keep(key, own.clone());
                 own
             }
@@ -826,6 +828,10 @@ impl At<'_> {
             let Some(part) = near(f).filter(|_| meets(x, a, b)) else {
                 continue;
             };
+            // Whoever asked looks at the job before believing it.
+            if self.job.check().is_err() {
+                return None;
+            }
             let surface = body.surface(body.face(*f)?.surface)?;
             let Ok(hits) = curve_surface(&line, part, surface, LINEAR_RESOLUTION) else {
                 clear = None;
