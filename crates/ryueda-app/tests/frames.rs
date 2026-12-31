@@ -614,6 +614,9 @@ fn an_agents_board_track_write_is_drawn_within_300ms() {
     let net = p1["net"].as_str().unwrap().to_owned();
     let (x, y) = (p1["at"][0].as_i64().unwrap(), p1["at"][1].as_i64().unwrap());
     let mm = |v: i64| format!("{}mm", v as f64 / 1e6);
+    let was = agent_status(&root);
+    ryueda_app::core::window::PROBE.lock().unwrap().clear();
+    let t0 = Instant::now();
     agent(
         &root,
         "board.track.add",
@@ -637,6 +640,20 @@ fn an_agents_board_track_write_is_drawn_within_300ms() {
         frames += 1;
     }
     let drawn = t.elapsed();
+    println!("PROBE write answered {:.1} ms after it was sent", (t - t0).as_secs_f64() * 1e3);
+    for (w, at) in ryueda_app::core::window::PROBE.lock().unwrap().iter() {
+        let ms = if *at >= t { (*at - t).as_secs_f64() * 1e3 } else { -((t - *at).as_secs_f64() * 1e3) };
+        println!("PROBE {ms:8.1} {w}");
+    }
+    println!("PROBE {:8.1} drawn", drawn.as_secs_f64() * 1e3);
+    let is = agent_status(&root);
+    for (m, v) in is["timings"]["methods"].as_object().unwrap() {
+        let b = &was["timings"]["methods"][m];
+        let d = |k: &str| v[k].as_f64().unwrap_or(0.0) - b[k].as_f64().unwrap_or(0.0);
+        if d("count") + d("publishes") > 0.0 {
+            println!("PROBE daemon {m}: {} times, waited {:.1}, held {:.1}, {} publishes {:.1} ms", d("count"), d("wait_ms"), d("held_ms"), d("publishes"), d("publish_ms"));
+        }
+    }
     let asked = h
         .state()
         .opened()
@@ -975,4 +992,20 @@ fn the_buck_turns_in_3d_with_its_models_at_sixty_frames() {
             1000.0 / median
         );
     }
+}
+
+fn agent_status(root: &Path) -> serde_json::Value {
+    for _ in 0..200 {
+        let v = daemon()
+            .connect(root)
+            .unwrap()
+            .call(&ryueda::proto::Request::DaemonStatus { timings: true })
+            .unwrap()
+            .unwrap();
+        if v["timings"]["methods"].is_object() {
+            return v;
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    panic!("no timings")
 }

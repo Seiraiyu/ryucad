@@ -26,6 +26,11 @@ use std::sync::mpsc::{Receiver, TryRecvError};
 use std::time::{Duration, Instant};
 
 /// How often the selection and the view go to the daemon, at most.
+/// PROBE (#2594), scratch only.
+pub static PROBE: std::sync::Mutex<Vec<(String, Instant)>> = std::sync::Mutex::new(Vec::new());
+pub fn probe(what: impl Into<String>) {
+    PROBE.lock().unwrap().push((what.into(), Instant::now()));
+}
 pub const SELECT_EVERY: Duration = Duration::from_millis(150);
 pub const RETRY_FIRST: Duration = Duration::from_millis(250);
 pub const RETRY_MAX: Duration = Duration::from_secs(5);
@@ -675,6 +680,7 @@ impl Window {
     }
 
     fn send(&mut self, r: Request, why: Why) -> u64 {
+        probe(format!("  sent {}", format!("{:?}", r).split([' ', '{', '(']).next().unwrap_or("")));
         let t = self.link.send(Call::from(r));
         self.pending.insert(t, why);
         t
@@ -1991,9 +1997,11 @@ impl Window {
             .any(|w| matches!(w, Why::Board(i) if *i == id))
         {
             b.due = true;
+            probe("scene wanted, one in flight");
             return;
         }
         b.due = false;
+        probe("scene asked");
         let mut p = json!({"board": id, "planes": "binary"});
         for (k, v) in mode.as_object().into_iter().flatten() {
             p[k] = v.clone();
@@ -2022,6 +2030,7 @@ impl Window {
             return;
         }
         b.noted = revision.map(str::to_owned);
+        probe("note of a moved board");
         self.ask_board();
     }
 
@@ -2033,8 +2042,10 @@ impl Window {
         let Some(b) = self.board.as_mut().filter(|b| b.id == id) else {
             return;
         };
+        probe("scene answered");
         let parsed = a.and_then(Answer::into_json).and_then(|a| {
             let (v, bytes) = (a.result, a.binary);
+            probe(format!("json read, revision {}, {} binary bytes", v["revision"], bytes.as_ref().map_or(0, |b| b.len())));
             match &b.scene {
                 Some(held) => held.merged_with(&v, bytes.as_deref()),
                 None => Board::default().merged_with(&v, bytes.as_deref()),
@@ -2048,6 +2059,7 @@ impl Window {
         });
         match parsed {
             Ok(scene) => {
+                probe("merged");
                 // Cut again on every answer, not only when the revision
                 // (the board folder's hash) moved: a change to the design
                 // alone moves the ratsnest, findings and a pour's fill
@@ -2058,6 +2070,7 @@ impl Window {
                     (Some(cut), Some(held)) => cut.updated(held, &scene),
                     _ => Cut::of(&scene),
                 });
+                probe("cut");
                 // A removed object's Show: its ghost (or owner) framed.
                 if let Some(r) = b.frame_ref.clone() {
                     let ghost = scene
