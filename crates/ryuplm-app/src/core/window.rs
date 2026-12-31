@@ -423,6 +423,11 @@ impl Window {
         Ok(w)
     }
 
+    /// The writes this window has sent.
+    pub fn writes(&self) -> ryu_app::link::Writes {
+        self.link.writes()
+    }
+
     pub fn me(&self) -> &str {
         &self.link.participant
     }

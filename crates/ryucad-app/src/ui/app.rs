@@ -238,6 +238,11 @@ pub struct App {
     spacemouse: Option<crate::ui::spacemouse::Devices>,
     /// A device that can't be read was said.
     spacemouse_said: bool,
+    /// Holds the window's close, and leaving a project for another or for
+    /// the start window, while a write is unanswered (#2628).
+    closing: ryu_app::closing::Closing,
+    /// What waits on `closing`: Close or Open, or with `None` the window.
+    leaving: Option<menu::Action>,
 }
 
 impl App {
@@ -272,6 +277,8 @@ impl App {
             geometry: Tracker::new(saved_geometry()),
             spacemouse,
             spacemouse_said: false,
+            closing: Default::default(),
+            leaving: None,
         };
         if let Some(dir) = dir {
             app.go(dir);
@@ -280,8 +287,52 @@ impl App {
     }
 
     /// Opens the project in or above `dir`: a damaged one to its repairs,
-    /// a folder that isn't one to the offer of a new project.
+    /// a folder that isn't one to the offer of a new project. A project
+    /// already open is left once its writes are answered.
     pub fn go(&mut self, dir: &Path) {
+        if self.closing.ask(self.writes(), Instant::now()) {
+            self.go_now(dir);
+        } else {
+            self.leaving = Some(menu::Action::Open(Some(dir.to_owned())));
+        }
+    }
+
+    /// The writes the open project's window has sent.
+    fn writes(&self) -> Option<ryu_app::link::Writes> {
+        match &self.screen {
+            Screen::Opened(o) => Some(o.ws.link.writes()),
+            _ => None,
+        }
+    }
+
+    /// Holds back a close of the window while a write is unanswered, and
+    /// leaves the project or the window once it can be.
+    fn leave_when_saved(&mut self, ctx: &egui::Context) {
+        let now = Instant::now();
+        if self.closing.hold(ctx, self.writes(), now) {
+            self.leaving = None;
+        }
+        if !self.closing.frame(ctx, now) {
+            return;
+        }
+        match self.leaving.take() {
+            Some(menu::Action::Open(Some(dir))) => self.go_now(&dir),
+            Some(menu::Action::Close) => self.close_project(),
+            _ => self.closing.close(ctx),
+        }
+    }
+
+    /// The open project closed, the start window shown.
+    fn close_project(&mut self) {
+        if let Screen::Opened(o) = &mut self.screen {
+            o.save_layout_before_closing();
+            o.save_tree_before_closing();
+            o.thumbnail_before_closing();
+        }
+        self.screen = Screen::Start(Box::default());
+    }
+
+    fn go_now(&mut self, dir: &Path) {
         // Another project in this window: the open one is left as closing
         // would leave it.
         if let Screen::Opened(o) = &mut self.screen {
@@ -461,12 +512,11 @@ impl App {
             Some(menu::Action::Open(Some(dir))) => self.go(&dir),
             Some(menu::Action::Open(None)) => self.pick = Some(start::Pick::Open),
             Some(menu::Action::Close) => {
-                if let Screen::Opened(o) = &mut self.screen {
-                    o.save_layout_before_closing();
-                    o.save_tree_before_closing();
-                    o.thumbnail_before_closing();
+                if self.closing.ask(self.writes(), Instant::now()) {
+                    self.close_project();
+                } else {
+                    self.leaving = Some(menu::Action::Close);
                 }
-                self.screen = Screen::Start(Box::default());
             }
             Some(menu::Action::Quit) => ctx.send_viewport_cmd(egui::ViewportCommand::Close),
             // With no project open, Close closes the window.
@@ -1115,10 +1165,21 @@ impl eframe::App for App {
         if cfg!(target_os = "macos") {
             crate::ui::platform::ctrl_click_as_secondary(&mut raw.events, &mut self.ctrl_click);
         }
+        // While it waits to close, the keys are its message's.
+        if self.closing.waiting() {
+            return;
+        }
         if let Screen::Opened(o) = &mut self.screen {
             // A tile F6 reached owns Tab, wherever the pointer is.
             o.enter_tile(ctx, &mut raw.events);
             o.view.take_keys(ctx, &mut raw.events);
+        }
+    }
+
+    /// Runs for a hidden window too, which `ui` doesn't.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.closing.logic(ctx, self.writes(), Instant::now()) {
+            self.leaving = None;
         }
     }
 
@@ -1132,7 +1193,9 @@ impl eframe::App for App {
         }
         self.keep_on_screen(ui.ctx());
         let gpu = frame.wgpu_render_state().cloned();
+        self.closing.shield(ui.ctx());
         self.frame(ui, gpu.as_ref());
+        self.leave_when_saved(ui.ctx());
         // What the window showed, for the trace's heartbeat (#799).
         let (listed, loaded, meshes, asked) = match &self.screen {
             Screen::Opened(o) => {
