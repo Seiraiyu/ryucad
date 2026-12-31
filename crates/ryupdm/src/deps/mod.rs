@@ -354,7 +354,7 @@ fn failure(url: &str, e: &(dyn std::error::Error + 'static)) -> Error {
                 .any(|w| c.contains(w))
         });
     let reason = secret::reason(&causes.join(": "), url);
-    let shown = secret::url(url);
+    let shown = ryu_doc::address::guarded(url).0;
     let hint = if sign_in {
         format!(
             "; sign in once with `git ls-remote {shown}` in a terminal, and Git's \

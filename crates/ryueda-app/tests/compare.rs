@@ -180,7 +180,14 @@ fn a_removed_components_change_frames_its_ghost() {
             .is_some_and(|w| w.changes.as_ref().is_some_and(|c| c.loaded()))
     });
     let row = {
-        let c = h.state().opened().unwrap().changes.clone().unwrap();
+        let c = h
+            .state()
+            .opened()
+            .unwrap()
+            .changes
+            .as_ref()
+            .unwrap()
+            .clone();
         c.blocks
             .iter()
             .flat_map(|(_, r)| r)
@@ -469,7 +476,14 @@ fn a_removed_vias_change_frames_its_ghost_on_the_board() {
             .is_some_and(|w| w.changes.as_ref().is_some_and(|c| c.loaded()))
     });
     let row = {
-        let c = h.state().opened().unwrap().changes.clone().unwrap();
+        let c = h
+            .state()
+            .opened()
+            .unwrap()
+            .changes
+            .as_ref()
+            .unwrap()
+            .clone();
         assert_eq!(c.boards.len(), 1, "{:?}", c.boards);
         c.boards[0]
             .1
