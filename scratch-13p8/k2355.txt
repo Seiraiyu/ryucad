@@ -1,0 +1,300 @@
+seed 941 [shared 156.5]
+    cut right 2828855 (want 2828855, off -0.000664) [] stl ok 
+    intersect right 156.5005 (want 156.4998, off 0.000762) [] stl ok 
+    join right 2830258 (want 2830258, off -0.000714) [] stl ok 
+cone r30 h40, hole 2 mm, 0.5 deg off the side, axis 1.0 mm under [shared 151.7]
+    cut right 37547.41 (want 37547.41, off 9.39e-05) [] stl ok 
+    intersect right 151.7021 (want 151.7022, off -9.3e-05) [] stl ok 
+    join right 38050.06 (want 38050.06, off 0.000262) [] stl ok 
+cone r30 h40, hole 2 mm, 0.5 deg off the side, axis 0.0 mm under [shared 75.44]
+    cut right 37623.67 (want 37623.67, off 0.000482) [] stl ok 
+    intersect right 75.44281 (want 75.44329, off -0.000482) [] stl ok 
+    join right 38126.32 (want 38126.32, off 0.000125) [] stl ok 
+cone r30 h40, hole 2 mm, 0.5 deg off the side, axis -0.5 mm under [shared 29.39]
+    cut right 37669.73 (want 37669.72, off 0.000126) [] stl ok 
+    intersect right 29.38678 (want 29.38691, off -0.000126) [] stl ok 
+    join right 38172.38 (want 38172.38, off -0.000202) [] stl ok 
+cone r30 h40, hole 2 mm, 0.5 deg off the side, axis -0.9 mm under [shared 4.246]
+    cut right 37694.87 (want 37694.87, off -4.93e-05) [] stl ok 
+    intersect right 4.245874 (want 4.245741, off 0.000133) [] stl ok 
+    join right 38197.52 (want 38197.52, off -0.00031) [] stl ok 
+cone r30 h40, hole 2 mm, 0.5 deg off the side, axis -0.99 mm under [shared 1.805]
+    cut right 37697.31 (want 37697.31, off -0.000292) [] stl ok 
+    intersect right 1.805054 (want 1.804746, off 0.000307) [] stl ok 
+    join right 38199.96 (want 38199.96, off -0.000319) [] stl ok 
+cone r30 h40, hole 2 mm, 0.5 deg off the side, axis -0.999 mm under [shared 1.626]
+    cut right 37697.49 (want 37697.49, off -9.97e-05) [] stl ok 
+    intersect right 1.626362 (want 1.626159, off 0.000203) [] stl ok 
+    join right 38200.14 (want 38200.14, off -0.000292) [] stl ok 
+cone r30 h40, hole 2 mm, 2 deg off the side, axis 1.0 mm under [shared 140.5]
+    cut right 37558.62 (want 37558.62, off 0.00016) [] stl ok 
+    intersect right 140.4936 (want 140.4937, off -0.000159) [] stl ok 
+    join right 38061.27 (want 38061.27, off 0.000189) [] stl ok 
+cone r30 h40, hole 2 mm, 2 deg off the side, axis 0.0 mm under [shared 75.95]
+    cut right 37623.16 (want 37623.16, off 0.000245) [] stl ok 
+    intersect right 75.94762 (want 75.94786, off -0.000241) [] stl ok 
+    join right 38125.82 (want 38125.82, off 3.43e-05) [] stl ok 
+cone r30 h40, hole 2 mm, 2 deg off the side, axis -0.5 mm under [shared 37.15]
+    cut right 37661.96 (want 37661.96, off 2.27e-05) [] stl ok 
+    intersect right 37.15174 (want 37.15172, off 2.05e-05) [] stl ok 
+    join right 38164.61 (want 38164.61, off -0.000136) [] stl ok 
+cone r30 h40, hole 2 mm, 2 deg off the side, axis -0.9 mm under [shared 16]
+    cut right 37683.11 (want 37683.11, off -0.00013) [] stl ok 
+    intersect right 15.99882 (want 15.99867, off 0.000149) [] stl ok 
+    join right 38185.77 (want 38185.77, off -0.000153) [] stl ok 
+cone r30 h40, hole 2 mm, 2 deg off the side, axis -0.99 mm under [shared 12.55]
+    cut right 37686.57 (want 37686.57, off -8.81e-05) [] stl ok 
+    intersect right 12.54633 (want 12.54622, off 0.000104) [] stl ok 
+    join right 38189.22 (want 38189.22, off -0.000103) [] stl ok 
+cone r30 h40, hole 2 mm, 2 deg off the side, axis -0.999 mm under [shared 12.23]
+    cut right 37686.88 (want 37686.88, off -8.79e-05) [] stl ok 
+    intersect right 12.22706 (want 12.22696, off 0.000104) [] stl ok 
+    join right 38189.54 (want 38189.54, off -0.000102) [] stl ok 
+cone r30 h40, hole 2 mm, 5 deg off the side, axis 1.0 mm under [shared 111.7]
+    cut right 37587.42 (want 37587.42, off -0.000116) [] stl ok 
+    intersect right 111.6905 (want 111.6904, off 0.000111) [] stl ok 
+    join right 38090.08 (want 38090.08, off 6.66e-06) [] stl ok 
+cone r30 h40, hole 2 mm, 5 deg off the side, axis 0.0 mm under [shared 76.38]
+    cut right 37622.74 (want 37622.74, off -0.000121) [] stl ok 
+    intersect right 76.37557 (want 76.37548, off 8.73e-05) [] stl ok 
+    join right 38125.39 (want 38125.39, off 2.35e-05) [] stl ok 
+cone r30 h40, hole 2 mm, 5 deg off the side, axis -0.5 mm under [shared 58.63]
+    cut right 37640.48 (want 37640.48, off -0.000162) [] stl ok 
+    intersect right 58.62875 (want 58.62866, off 9.53e-05) [] stl ok 
+    join right 38143.14 (want 38143.14, off 2.29e-05) [] stl ok 
+cone r30 h40, hole 2 mm, 5 deg off the side, axis -0.9 mm under [shared 44.29]
+    cut right 37654.83 (want 37654.83, off -9.53e-05) [] stl ok 
+    intersect right 44.28647 (want 44.28643, off 4.18e-05) [] stl ok 
+    join right 38157.48 (want 38157.48, off 2.86e-05) [] stl ok 
+cone r30 h40, hole 2 mm, 5 deg off the side, axis -0.99 mm under [shared 41.01]
+    cut right 37658.1 (want 37658.1, off 7.53e-06) [] stl ok 
+    intersect right 41.00971 (want 41.00972, off -1.02e-05) [] stl ok 
+    join right 38160.76 (want 38160.76, off 3.07e-05) [] stl ok 
+cone r30 h40, hole 2 mm, 5 deg off the side, axis -0.999 mm under [shared 40.68]
+    cut right 37658.43 (want 37658.43, off 1.74e-05) [] stl ok 
+    intersect right 40.67982 (want 40.67984, off -1.52e-05) [] stl ok 
+    join right 38161.09 (want 38161.09, off 3.07e-05) [] stl ok 
+cone r30 h40, hole 2 mm, 15 deg off the side, axis 1.0 mm under [shared 86.53]
+    cut right 37612.58 (want 37612.58, off -1.97e-05) [] stl ok 
+    intersect right 86.53333 (want 86.53331, off 1.7e-05) [] stl ok 
+    join right 38115.23 (want 38115.23, off 1.82e-05) [] stl ok 
+cone r30 h40, hole 2 mm, 15 deg off the side, axis 0.0 mm under [shared 75.25]
+    cut right 37623.86 (want 37623.86, off -2.03e-05) [] stl ok 
+    intersect right 75.25364 (want 75.25362, off 1.71e-05) [] stl ok 
+    join right 38126.51 (want 38126.51, off 2.27e-05) [] stl ok 
+cone r30 h40, hole 2 mm, 15 deg off the side, axis -0.5 mm under [shared 69.61]
+    cut right 37629.5 (want 37629.5, off -1.91e-05) [] stl ok 
+    intersect right 69.61115 (want 69.61114, off 1.55e-05) [] stl ok 
+    join right 38132.16 (want 38132.16, off 2.56e-05) [] stl ok 
+cone r30 h40, hole 2 mm, 15 deg off the side, axis -0.9 mm under [shared 65.1]
+    cut right 37634.02 (want 37634.02, off -1.61e-05) [] stl ok 
+    intersect right 65.09547 (want 65.09546, off 1.24e-05) [] stl ok 
+    join right 38136.67 (want 38136.67, off 2.81e-05) [] stl ok 
+cone r30 h40, hole 2 mm, 15 deg off the side, axis -0.99 mm under [shared 64.08]
+    cut right 37635.03 (want 37635.03, off -1.51e-05) [] stl ok 
+    intersect right 64.0792 (want 64.07919, off 1.16e-05) [] stl ok 
+    join right 38137.69 (want 38137.69, off 2.86e-05) [] stl ok 
+cone r30 h40, hole 2 mm, 15 deg off the side, axis -0.999 mm under [shared 63.98]
+    cut right 37635.13 (want 37635.13, off -1.5e-05) [] stl ok 
+    intersect right 63.97757 (want 63.97755, off 1.16e-05) [] stl ok 
+    join right 38137.79 (want 38137.79, off 2.87e-05) [] stl ok 
+cone r50 h50, hole 2 mm, 0.5 deg off the side, axis 1.0 mm under [shared 215.1]
+    cut right 130684.6 (want 130684.6, off 0.000389) [] stl ok 
+    intersect right 215.133 (want 215.1334, off -0.000375) [] stl ok 
+    join right 131312.9 (want 131312.9, off 0.000376) [] stl ok 
+cone r50 h50, hole 2 mm, 0.5 deg off the side, axis 0.0 mm under [shared 108.7]
+    cut right 130791 (want 130791, off 0.000538) [] stl ok 
+    intersect right 108.7143 (want 108.7142, off 9.38e-05) [] stl ok 
+    join right 131419.3 (want 131419.3, off -6.63e-05) [] stl ok 
+cone r50 h50, hole 2 mm, 0.5 deg off the side, axis -0.5 mm under [shared 43.19]
+    cut right 130856.5 (want 130856.5, off 0.00027) [] stl ok 
+    intersect right 43.18835 (want 43.18794, off 0.000405) [] stl ok 
+    join right 131484.8 (want 131484.8, off -0.000386) [] stl ok 
+cone r50 h50, hole 2 mm, 0.5 deg off the side, axis -0.9 mm under [shared 8.187]
+    cut right 130891.5 (want 130891.5, off -0.000262) [] stl ok 
+    intersect right 8.187676 (want 8.18726, off 0.000416) [] stl ok 
+    join right 131519.8 (want 131519.8, off -0.000409) [] stl ok 
+cone r50 h50, hole 2 mm, 0.5 deg off the side, axis -0.99 mm under [shared 4.362]
+    cut right 130895.3 (want 130895.3, off -0.000227) [] stl ok 
+    intersect right 4.362345 (want 4.362032, off 0.000313) [] stl ok 
+    join right 131523.7 (want 131523.7, off -0.000307) [] stl ok 
+cone r50 h50, hole 2 mm, 0.5 deg off the side, axis -0.999 mm under [shared 4.055]
+    cut right 130895.6 (want 130895.6, off -0.000246) [] stl ok 
+    intersect right 4.055777 (want 4.055451, off 0.000327) [] stl ok 
+    join right 131524 (want 131524, off -0.000321) [] stl ok 
+cone r50 h50, hole 2 mm, 2 deg off the side, axis 1.0 mm under [shared 190.3]
+    cut right 130709.3 (want 130709.3, off -0.000119) [] stl ok 
+    intersect right 190.3483 (want 190.3485, off -0.00023) [] stl ok 
+    join right 131337.7 (want 131337.7, off 0.000229) [] stl ok 
+cone r50 h50, hole 2 mm, 2 deg off the side, axis 0.0 mm under [shared 110.4]
+    cut WRONG 130899.7 (want 130789.3, off 110) ['boolean_failed', 'check_failed', 'feature_failed', 'rebuild_failed'] stl fails 
+    intersect WRONG 130899.7 (want 110.3994, off 1.31e+05) ['boolean_failed', 'check_failed', 'feature_failed', 'rebuild_failed'] stl fails 
+    join WRONG 130899.7 (want 131417.6, off -518) ['boolean_failed', 'check_failed', 'feature_failed', 'rebuild_failed'] stl fails 
+cone r50 h50, hole 2 mm, 2 deg off the side, axis -0.5 mm under [shared 65.27]
+    cut right 130834.4 (want 130834.4, off 0.000207) [] stl ok 
+    intersect right 65.26905 (want 65.26897, off 7.91e-05) [] stl ok 
+    join right 131462.7 (want 131462.7, off -7.92e-05) [] stl ok 
+cone r50 h50, hole 2 mm, 2 deg off the side, axis -0.9 mm under [shared 35.56]
+    cut right 130864.1 (want 130864.1, off 0.00014) [] stl ok 
+    intersect right 35.56044 (want 35.5603, off 0.000148) [] stl ok 
+    join right 131492.5 (want 131492.5, off -0.000152) [] stl ok 
+cone r50 h50, hole 2 mm, 2 deg off the side, axis -0.99 mm under [shared 30.09]
+    cut right 130869.6 (want 130869.6, off 0.000127) [] stl ok 
+    intersect right 30.09432 (want 30.09419, off 0.00013) [] stl ok 
+    join right 131497.9 (want 131497.9, off -0.000131) [] stl ok 
+cone r50 h50, hole 2 mm, 2 deg off the side, axis -0.999 mm under [shared 29.57]
+    cut right 130870.1 (want 130870.1, off 0.000123) [] stl ok 
+    intersect right 29.57386 (want 29.57374, off 0.000127) [] stl ok 
+    join right 131498.4 (want 131498.4, off -0.000129) [] stl ok 
+cone r50 h50, hole 2 mm, 5 deg off the side, axis 1.0 mm under [shared 147.3]
+    cut right 130752.3 (want 130752.3, off -0.000152) [] stl ok 
+    intersect right 147.3472 (want 147.3472, off 5.76e-06) [] stl ok 
+    join right 131380.7 (want 131380.7, off 1.46e-05) [] stl ok 
+cone r50 h50, hole 2 mm, 5 deg off the side, axis 0.0 mm under [shared 111.2]
+    cut right 130788.5 (want 130788.5, off -0.000154) [] stl ok 
+    intersect right 111.2362 (want 111.2362, off 2.28e-06) [] stl ok 
+    join right 131416.8 (want 131416.8, off 3.46e-05) [] stl ok 
+cone r50 h50, hole 2 mm, 5 deg off the side, axis -0.5 mm under [shared 93.16]
+    cut right 130806.5 (want 130806.5, off -0.000151) [] stl ok 
+    intersect right 93.16028 (want 93.16029, off -2.21e-06) [] stl ok 
+    join right 131434.9 (want 131434.9, off 4.76e-05) [] stl ok 
+cone r50 h50, hole 2 mm, 5 deg off the side, axis -0.9 mm under [shared 78.68]
+    cut right 130821 (want 130821, off -0.000148) [] stl ok 
+    intersect right 78.6801 (want 78.6801, off -5.63e-06) [] stl ok 
+    join right 131449.3 (want 131449.3, off 5.72e-05) [] stl ok 
+cone r50 h50, hole 2 mm, 5 deg off the side, axis -0.99 mm under [shared 75.42]
+    cut right 130824.3 (want 130824.3, off -0.000182) [] stl ok 
+    intersect right 75.41834 (want 75.41835, off -3.65e-06) [] stl ok 
+    join right 131452.6 (want 131452.6, off 5.88e-05) [] stl ok 
+cone r50 h50, hole 2 mm, 5 deg off the side, axis -0.999 mm under [shared 75.09]
+    cut right 130824.6 (want 130824.6, off -0.000171) [] stl ok 
+    intersect right 75.09207 (want 75.09207, off -4.12e-06) [] stl ok 
+    join right 131452.9 (want 131452.9, off 5.79e-05) [] stl ok 
+cone r50 h50, hole 2 mm, 15 deg off the side, axis 1.0 mm under [shared 127.1]
+    cut right 130772.6 (want 130772.6, off -3.66e-05) [] stl ok 
+    intersect right 127.0507 (want 127.0506, off 3.19e-05) [] stl ok 
+    join right 131401 (want 131401, off 2.65e-05) [] stl ok 
+cone r50 h50, hole 2 mm, 15 deg off the side, axis 0.0 mm under [shared 114.9]
+    cut right 130784.8 (want 130784.8, off -4.14e-05) [] stl ok 
+    intersect right 114.9042 (want 114.9042, off 3.49e-05) [] stl ok 
+    join right 131413.1 (want 131413.1, off 3.12e-05) [] stl ok 
+cone r50 h50, hole 2 mm, 15 deg off the side, axis -0.5 mm under [shared 108.8]
+    cut right 130790.9 (want 130790.9, off -4.01e-05) [] stl ok 
+    intersect right 108.8303 (want 108.8303, off 3.29e-05) [] stl ok 
+    join right 131419.2 (want 131419.2, off 3.4e-05) [] stl ok 
+cone r50 h50, hole 2 mm, 15 deg off the side, axis -0.9 mm under [shared 104]
+    cut right 130795.7 (want 130795.7, off -3.95e-05) [] stl ok 
+    intersect right 103.9708 (want 103.9708, off 3.17e-05) [] stl ok 
+    join right 131424 (want 131424, off 3.62e-05) [] stl ok 
+cone r50 h50, hole 2 mm, 15 deg off the side, axis -0.99 mm under [shared 102.9]
+    cut right 130796.8 (want 130796.8, off -3.93e-05) [] stl ok 
+    intersect right 102.8773 (want 102.8773, off 3.14e-05) [] stl ok 
+    join right 131425.1 (want 131425.1, off 3.67e-05) [] stl ok 
+cone r50 h50, hole 2 mm, 15 deg off the side, axis -0.999 mm under [shared 102.8]
+    cut right 130796.9 (want 130796.9, off -3.92e-05) [] stl ok 
+    intersect right 102.768 (want 102.768, off 3.14e-05) [] stl ok 
+    join right 131425.2 (want 131425.2, off 3.67e-05) [] stl ok 
+cone r20 h60, hole 2 mm, 0.5 deg off the side, axis 1.0 mm under [shared 188.1]
+    cut right 24944.59 (want 24944.59, off 0.000252) [] stl ok 
+    intersect right 188.1463 (want 188.1465, off -0.000252) [] stl ok 
+    join right 25698.58 (want 25698.58, off 0.000241) [] stl ok 
+cone r20 h60, hole 2 mm, 0.5 deg off the side, axis 0.0 mm under [shared 92.58]
+    cut right 25040.17 (want 25040.16, off 0.000745) [] stl ok 
+    intersect right 92.57603 (want 92.57677, off -0.000737) [] stl ok 
+    join right 25794.15 (want 25794.15, off 0.000405) [] stl ok 
+cone r20 h60, hole 2 mm, 0.5 deg off the side, axis -0.5 mm under [shared 35.88]
+    cut right 25096.86 (want 25096.87, off -0.000283) [] stl ok 
+    intersect right 35.87631 (want 35.87602, off 0.000287) [] stl ok 
+    join right 25850.85 (want 25850.85, off -0.000638) [] stl ok 
+cone r20 h60, hole 2 mm, 0.5 deg off the side, axis -0.9 mm under [shared 5.959]
+    cut right 25126.78 (want 25126.78, off -2.31e-05) [] stl ok 
+    intersect right 5.958868 (want 5.958757, off 0.00011) [] stl ok 
+    join right 25880.76 (want 25880.76, off -0.000238) [] stl ok 
+cone r20 h60, hole 2 mm, 0.5 deg off the side, axis -0.99 mm under [shared 2.914]
+    cut right 25129.83 (want 25129.83, off -0.000136) [] stl ok 
+    intersect right 2.914515 (want 2.914363, off 0.000152) [] stl ok 
+    join right 25883.81 (want 25883.81, off -0.000161) [] stl ok 
+cone r20 h60, hole 2 mm, 0.5 deg off the side, axis -0.999 mm under [shared 2.679]
+    cut right 25130.06 (want 25130.06, off -0.000116) [] stl ok 
+    intersect right 2.679336 (want 2.679201, off 0.000135) [] stl ok 
+    join right 25884.04 (want 25884.04, off -0.000147) [] stl ok 
+cone r20 h60, hole 2 mm, 2 deg off the side, axis 1.0 mm under [shared 165.1]
+    cut right 24967.63 (want 24967.63, off -2.89e-05) [] stl ok 
+    intersect right 165.1105 (want 165.1104, off 3.74e-05) [] stl ok 
+    join right 25721.61 (want 25721.61, off 0.000194) [] stl ok 
+cone r20 h60, hole 2 mm, 2 deg off the side, axis 0.0 mm under [shared 92.21]
+    cut right 25040.53 (want 25040.53, off 0.000172) [] stl ok 
+    intersect right 92.21379 (want 92.21395, off -0.00016) [] stl ok 
+    join right 25794.51 (want 25794.51, off 5.54e-05) [] stl ok 
+cone r20 h60, hole 2 mm, 2 deg off the side, axis -0.5 mm under [shared 49.39]
+    cut right 25083.35 (want 25083.35, off 6.78e-05) [] stl ok 
+    intersect right 49.38897 (want 49.38897, off -3.07e-07) [] stl ok 
+    join right 25837.33 (want 25837.33, off -0.000106) [] stl ok 
+cone r20 h60, hole 2 mm, 2 deg off the side, axis -0.9 mm under [shared 24.31]
+    cut right 25108.44 (want 25108.44, off -2.35e-05) [] stl ok 
+    intersect right 24.30627 (want 24.30617, off 0.000102) [] stl ok 
+    join right 25862.42 (want 25862.42, off -0.000161) [] stl ok 
+cone r20 h60, hole 2 mm, 2 deg off the side, axis -0.99 mm under [shared 19.96]
+    cut right 25112.78 (want 25112.78, off -8.69e-05) [] stl ok 
+    intersect right 19.96045 (want 19.9603, off 0.000158) [] stl ok 
+    join right 25866.76 (want 25866.76, off -0.000206) [] stl ok 
+cone r20 h60, hole 2 mm, 2 deg off the side, axis -0.999 mm under [shared 19.55]
+    cut right 25113.19 (want 25113.19, off -7.2e-05) [] stl ok 
+    intersect right 19.5522 (want 19.55204, off 0.000154) [] stl ok 
+    join right 25867.17 (want 25867.17, off -0.000209) [] stl ok 
+cone r20 h60, hole 2 mm, 5 deg off the side, axis 1.0 mm under [shared 120.9]
+    cut right 25011.79 (want 25011.79, off -7.44e-05) [] stl ok 
+    intersect right 120.9487 (want 120.9487, off 6.35e-05) [] stl ok 
+    join right 25765.77 (want 25765.77, off -3.52e-06) [] stl ok 
+cone r20 h60, hole 2 mm, 5 deg off the side, axis 0.0 mm under [shared 88.42]
+    cut right 25044.32 (want 25044.32, off -9.47e-05) [] stl ok 
+    intersect right 88.42361 (want 88.42355, off 6.3e-05) [] stl ok 
+    join right 25798.3 (want 25798.3, off 5.52e-07) [] stl ok 
+cone r20 h60, hole 2 mm, 5 deg off the side, axis -0.5 mm under [shared 72.07]
+    cut right 25060.67 (want 25060.67, off -8.02e-05) [] stl ok 
+    intersect right 72.06886 (want 72.06882, off 4.22e-05) [] stl ok 
+    join right 25814.65 (want 25814.65, off 2.52e-05) [] stl ok 
+cone r20 h60, hole 2 mm, 5 deg off the side, axis -0.9 mm under [shared 58.88]
+    cut right 25073.86 (want 25073.86, off -9.04e-05) [] stl ok 
+    intersect right 58.88284 (want 58.88281, off 3.45e-05) [] stl ok 
+    join right 25827.84 (want 25827.84, off 4.21e-05) [] stl ok 
+cone r20 h60, hole 2 mm, 5 deg off the side, axis -0.99 mm under [shared 55.89]
+    cut right 25076.85 (want 25076.85, off -9.28e-05) [] stl ok 
+    intersect right 55.8937 (want 55.89367, off 3.25e-05) [] stl ok 
+    join right 25830.83 (want 25830.83, off 4.15e-05) [] stl ok 
+cone r20 h60, hole 2 mm, 5 deg off the side, axis -0.999 mm under [shared 55.59]
+    cut right 25077.15 (want 25077.15, off -8.88e-05) [] stl ok 
+    intersect right 55.59415 (want 55.59412, off 2.95e-05) [] stl ok 
+    join right 25831.13 (want 25831.13, off 4.04e-05) [] stl ok 
+cone r20 h60, hole 2 mm, 15 deg off the side, axis 1.0 mm under [shared 84.46]
+    cut right 25048.28 (want 25048.28, off -6.02e-06) [] stl ok 
+    intersect right 84.46199 (want 84.46199, off 6.88e-06) [] stl ok 
+    join right 25802.26 (want 25802.26, off 2.38e-05) [] stl ok 
+cone r20 h60, hole 2 mm, 15 deg off the side, axis 0.0 mm under [shared 75.49]
+    cut right 25057.25 (want 25057.25, off -3.65e-06) [] stl ok 
+    intersect right 75.48796 (want 75.48796, off 5.16e-06) [] stl ok 
+    join right 25811.24 (want 25811.24, off 3.1e-05) [] stl ok 
+cone r20 h60, hole 2 mm, 15 deg off the side, axis -0.5 mm under [shared 71]
+    cut right 25061.74 (want 25061.74, off -3.41e-06) [] stl ok 
+    intersect right 70.99798 (want 70.99798, off 5.43e-06) [] stl ok 
+    join right 25815.73 (want 25815.73, off 2.91e-05) [] stl ok 
+cone r20 h60, hole 2 mm, 15 deg off the side, axis -0.9 mm under [shared 67.4]
+    cut right 25065.34 (want 25065.34, off -2.82e-06) [] stl ok 
+    intersect right 67.4042 (want 67.4042, off 5.22e-06) [] stl ok 
+    join right 25819.32 (want 25819.32, off 3.39e-05) [] stl ok 
+cone r20 h60, hole 2 mm, 15 deg off the side, axis -0.99 mm under [shared 66.6]
+    cut right 25066.15 (want 25066.15, off 7.35e-07) [] stl ok 
+    intersect right 66.59535 (want 66.59535, off 3.31e-06) [] stl ok 
+    join right 25820.13 (want 25820.13, off 3.4e-05) [] stl ok 
+cone r20 h60, hole 2 mm, 15 deg off the side, axis -0.999 mm under [shared 66.51]
+    cut right 25066.23 (want 25066.23, off 9.06e-07) [] stl ok 
+    intersect right 66.51446 (want 66.51446, off 3.23e-06) [] stl ok 
+    join right 25820.21 (want 25820.21, off 3.41e-05) [] stl ok 
+needle 1 [shared 0]
+    cut right 300.4328 (want 300.4328, off 0) ['feature_no_effect'] stl ok 
+    intersect WRONG 300.4328 (want 0, off 300) ['body_emptied', 'check_failed', 'feature_failed', 'rebuild_failed'] stl fails 
+    join WRONG 300.4328 (want 300.441, off -0.00822) ['boolean_failed', 'check_failed', 'feature_failed', 'rebuild_failed'] stl fails 
+needle 2 [shared 0]
+    cut right 282.1925 (want 282.1925, off -5e-12) ['boolean_failed', 'check_failed', 'feature_failed', 'rebuild_failed'] stl fails 
+    intersect WRONG 0.004990266 (want 0, off 0.00499) [] stl ok 
+    join WRONG 282.1991 (want 282.2041, off -0.00499) [] stl ok 
