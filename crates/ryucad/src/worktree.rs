@@ -49,7 +49,7 @@ pub fn list(session: &mut Session, live: Option<&Live>) -> Result<Value> {
             }
         };
         let (ahead, behind) = match (&w.head, &here) {
-            (Some(a), Some(b)) => repo.ahead_behind(a, b)?,
+            (Some(a), Some(b)) => session.caches_mut().apart_mut().count(&repo, a, b)?,
             _ => (0, 0),
         };
         v["ahead"] = json!(ahead);
