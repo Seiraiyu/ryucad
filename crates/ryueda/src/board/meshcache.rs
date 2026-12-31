@@ -187,6 +187,8 @@ pub struct Models {
     scratch: PathBuf,
     /// The wait before each further try.
     waits: Vec<Duration>,
+    /// How long one run may take: [`crate::mesher::CAP`].
+    cap: Duration,
 }
 
 impl std::fmt::Debug for Models {
@@ -217,7 +219,15 @@ impl Models {
             })),
             scratch,
             waits: WAITS.to_vec(),
+            cap: crate::mesher::CAP,
         }
+    }
+
+    /// The same models, each run held to `cap` instead.
+    #[cfg(test)]
+    fn held_to(mut self, cap: Duration) -> Models {
+        self.cap = cap;
+        self
     }
 
     /// The same models tried again after each of `waits` instead.
@@ -358,7 +368,7 @@ impl Models {
                 // Another daemon's, since it was queued.
                 Ok(())
             } else {
-                crate::mesher::mesh(&exe, &w.source, &self.scratch, crate::mesher::CAP)
+                crate::mesher::mesh(&exe, &w.source, &self.scratch, self.cap)
                     .and_then(|m| cache.put(&w.key, &m.bytes, &m.looks))
             };
             let mut i = lock(&self.inner);
@@ -441,7 +451,7 @@ impl Models {
     pub fn longest(&self, n: usize) -> Duration {
         let n = u32::try_from(n).unwrap_or(u32::MAX).max(1);
         let tries = u32::try_from(self.waits.len() + 1).unwrap_or(u32::MAX);
-        crate::mesher::CAP
+        self.cap
             .saturating_mul(tries)
             .saturating_add(self.waits.iter().sum())
             .saturating_mul(n)
@@ -647,6 +657,33 @@ echo '{"ok":false,"error":{"code":"usage","message":"unexpected argument --step"
         assert_eq!(m.state(&wanted("k")), MeshState::Cached);
         assert_eq!(m.take_told(), [json!({"key": "k", "ok": true})]);
         assert_eq!(s.runs(), 3);
+    }
+
+    /// A run past its cap is stopped and tried again: once, then well; or
+    /// every time, then left, saying so.
+    #[cfg(unix)]
+    #[test]
+    fn a_run_past_its_cap_is_stopped_and_tried_again() {
+        let cap = Duration::from_secs(2);
+        // `exec`: the sleep is the process killed, none left behind.
+        let s = Stand::new("[ $n = 1 ] && exec sleep 600\nmesh");
+        let m = s.models(&SOON).held_to(cap);
+        let start = Instant::now();
+        m.queue(&[wanted("k")]);
+        assert!(m.wait(LONG));
+        assert_eq!(m.state(&wanted("k")), MeshState::Cached);
+        assert_eq!(s.runs(), 2);
+        assert!(start.elapsed() >= cap);
+        assert_eq!(m.take_told(), [json!({"key": "k", "ok": true})]);
+        let s = Stand::new("exec sleep 600");
+        let m = s.models(&SOON).held_to(Duration::from_millis(500));
+        m.queue(&[wanted("k")]);
+        assert!(m.wait(LONG));
+        let MeshState::Failed(e) = m.state(&wanted("k")) else {
+            panic!("{:?}", m.state(&wanted("k")));
+        };
+        assert_eq!(e["details"]["reason"], "timeout");
+        assert_eq!(e["details"]["tries"], 4);
     }
 
     /// One that doesn't pass ends: failed after the last try, told once
