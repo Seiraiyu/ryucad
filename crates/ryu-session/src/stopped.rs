@@ -9,10 +9,16 @@ use crate::activity::{EntryKind, FileChange, record};
 use crate::fresh::Tracked;
 use crate::live::Live;
 use ryu_doc::error::{Code, Error};
-use ryu_doc::source::{Made, Tracking, relative, take_found};
+use ryu_doc::source::{Made, Print, Tracking, relative, take_found};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
+
+/// An entry's bytes for a file somebody saved, or removed, after the
+/// request wrote it: what it wrote is gone, and as no file holds these,
+/// `undo` answers `undo_conflict` and leaves the file.
+const SAVED_OVER: &[u8] =
+    b"what a stopped request wrote here was saved over before it was logged\n";
 
 /// A request that panicked: its error, and what it had written.
 pub struct Stopped {
@@ -72,11 +78,19 @@ impl Stopped {
         let mut files: Vec<FileChange> = found
             .into_iter()
             .filter_map(|(p, before)| {
+                let path = relative(&self.root, &p);
+                let made = self.written.get(&p)?;
+                if !P::tracks(&path) {
+                    return None;
+                }
                 // What the request wrote, not what the disk holds: somebody
                 // may have saved the file since, and undo must see that.
-                let after = self.written.get(&p)?.clone();
-                let path = relative(&self.root, &p);
-                (P::tracks(&path) && before != after).then_some(FileChange {
+                let after = made.as_ref().map(|made| {
+                    let now = std::fs::read(&p).ok();
+                    let ours = now.filter(|b| Print::of(b) == *made);
+                    ours.map_or_else(|| SAVED_OVER.into(), Into::into)
+                });
+                (before != after).then_some(FileChange {
                     path,
                     before,
                     after,

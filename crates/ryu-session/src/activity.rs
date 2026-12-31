@@ -157,9 +157,11 @@ impl ReadsOnly {
         };
         let changed: Vec<String> = take_found(&root)
             .into_iter()
-            .filter(|(path, was)| std::fs::read(path).ok().as_deref() != was.as_deref())
-            .map(|(path, _)| ryu_doc::source::relative(&root, &path))
-            .filter(|rel| P::tracks(rel))
+            .map(|(path, was)| (ryu_doc::source::relative(&root, &path), path, was))
+            // Asked before the file is read: another may be of any size.
+            .filter(|(rel, ..)| P::tracks(rel))
+            .filter(|(_, path, was)| std::fs::read(path).ok().as_deref() != was.as_deref())
+            .map(|(rel, ..)| rel)
             .collect();
         assert!(
             changed.is_empty(),
