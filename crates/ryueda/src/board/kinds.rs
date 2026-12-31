@@ -1232,8 +1232,6 @@ pub const CATALOGUE: &[Kind] = &[
 pub enum Status {
     Covered(&'static [&'static str]),
     NotApplicable(&'static str),
-    /// Not checked yet: the open issue that asks for it.
-    NotYet(u32),
 }
 
 /// Altium Designer's PCB rule types (#1577's table): name, category, status.
@@ -1798,9 +1796,6 @@ pub fn json(only: Option<&str>) -> serde_json::Value {
         Status::NotApplicable(why) => {
             json!({"rule": name, "category": cat, "status": "not_applicable", "reason": why})
         }
-        Status::NotYet(issue) => {
-            json!({"rule": name, "category": cat, "status": "not_covered_yet", "issue": issue})
-        }
     };
     let kinds: Vec<&Kind> = CATALOGUE
         .iter()
@@ -2025,7 +2020,6 @@ mod tests {
                     }
                 }
                 Status::NotApplicable(why) => assert!(!why.is_empty(), "{name}"),
-                Status::NotYet(issue) => assert!(*issue > 0, "{name} names no issue"),
             }
         }
         assert!(ALTIUM.len() >= 50 && ALLEGRO.len() >= 30, "#1577's tables");
