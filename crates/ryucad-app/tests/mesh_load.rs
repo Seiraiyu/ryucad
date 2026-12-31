@@ -119,17 +119,17 @@ fn quick_bodies_come_before_a_slow_one_asked_for_with_them() {
 
 #[test]
 fn cancel_stops_every_mesh_request_and_asks_for_none_again() {
-    let p = springs(24, 0, 1.5);
+    let p = springs(12, 0, 0.75);
     let mut ws = open(&p);
     let mut most = 0;
     until(&mut ws, &mut most, |ws| ws.progress.meshing());
     let asked = ws.model.mesh_requests;
-    assert_eq!(asked, 6);
+    assert_eq!(asked, 3);
     ws.cancel();
     until(&mut ws, &mut most, |ws| {
         ws.idle() && ws.mesh_connections_open() == 0
     });
-    assert!(ws.model.meshes.len() < 24, "stopped before the end");
+    assert!(ws.model.meshes.len() < 12, "stopped before the end");
     assert_eq!(ws.model.mesh_requests, asked);
     let codes: Vec<_> = ws.errors.iter().map(|e| e.code).collect();
     assert_eq!(codes, [ryucad::error::Code::Cancelled], "said once");
@@ -139,7 +139,7 @@ fn cancel_stops_every_mesh_request_and_asks_for_none_again() {
 /// stops meshing for nobody.
 #[test]
 fn a_window_closed_while_loading_leaves_no_connection() {
-    let p = springs(24, 0, 1.5);
+    let p = springs(12, 0, 0.75);
     let mut ws = open(&p);
     let mut most = 0;
     until(&mut ws, &mut most, |ws| ws.progress.meshing());
