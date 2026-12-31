@@ -1067,7 +1067,7 @@ impl Gpu3d {
                 },
             }),
         );
-        // The instances: the board's first, then each part's models by
+        // The instances: the board's and the placeholders' first, then each part's models by
         // key, the opaque ones before the ghosts.
         //
         // Each apart for the parts beyond a translucent board, whose glass
@@ -1126,7 +1126,11 @@ impl Gpu3d {
                 }
             }
         }
-        let mut instances = vec![Instance::new(IDENTITY, None, substrate)];
+        // The board's, then the placeholders', which don't fade with it.
+        let mut instances = vec![
+            Instance::new(IDENTITY, None, substrate),
+            Instance::new(IDENTITY, None, 1.0),
+        ];
         let mut runs: Vec<Run> = Vec::new();
         for (when, group, ghost) in [
             (0, &opaque[0], false),
@@ -1308,7 +1312,7 @@ impl Gpu3d {
                 if let Some((p, n)) = &placeholder_buffers[when] {
                     pass.set_pipeline(&self.hatch);
                     pass.set_vertex_buffer(0, p.slice(..));
-                    pass.draw(0..*n, 0..1);
+                    pass.draw(0..*n, 1..2);
                 }
             }
             let under = when == 0;
@@ -2035,5 +2039,17 @@ mod tests {
         let (beyond, before) = (moved(View::Top), moved(View::Bottom));
         assert!(beyond < 0.04, "beyond a board at 0.8: {beyond:.3}");
         assert!(before > 0.1, "before it: {before:.3}");
+        // What it covers doesn't follow the board's opacity: its share of
+        // the pixel, by how far it takes the colour under it to its own.
+        let mut share = |a: f32| {
+            let bare = seen(&mut gpu, on, View::Bottom, a, &[], at);
+            let with = seen(&mut gpu, on, View::Bottom, a, &[1], at);
+            (bare[2] - with[2]) / bare[2]
+        };
+        let (solid, clear) = (share(1.0), share(0.1));
+        assert!(
+            solid > 0.3 && (solid - clear).abs() < 0.05,
+            "its share: {solid:.3} on a solid board, {clear:.3} on a clear one"
+        );
     }
 }
