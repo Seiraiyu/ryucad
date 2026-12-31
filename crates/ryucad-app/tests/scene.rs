@@ -2035,3 +2035,146 @@ fn parts_cut_away_to_their_last_face_leave_nothing() {
     assert!(whole > 1000);
     assert!(drawn(&[foot(-1.0)]) > whole * 99 / 100);
 }
+
+/// A housing (a tube, or a solid bar) in an assembly, the middle at the
+/// origin and the axis upright: what each section `planes` of draws, seen
+/// `views`' ways, given to `check` with the camera's projector.
+fn sections_of_a_housing(
+    bored: bool,
+    views: &[(StandardView, view::Projection)],
+    mut check: impl FnMut(
+        &dyn Fn([f64; 3]) -> usize,
+        [f64; 3],
+        &mut dyn FnMut(&[ryucad::section::Plane]) -> Vec<u8>,
+    ),
+) {
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    let p = Project::new();
+    p.ok(&["part", "create", "housing"]);
+    for (id, r, more) in [
+        ("body", "radius=16", &[][..]),
+        (
+            "bore",
+            "radius=6",
+            &["--operation", "cut", "--target", "body"],
+        ),
+    ] {
+        if id == "bore" && !bored {
+            continue;
+        }
+        let mut args = vec!["feature", "add", "housing", "cylinder", "--id", id];
+        args.extend(["--param", r, "--param", "height=40", "--origin", "0,0,-20"]);
+        args.extend(more);
+        p.ok(&args);
+    }
+    p.ok(&["part", "create", "unit", "--assembly"]);
+    p.ok(&[
+        "feature", "add", "unit", "instance", "--id", "h", "--of", "housing",
+    ]);
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    assert!(ws.wait_until(Duration::from_secs(30), |ws| ws.idle()
+        && ws.model.drawn().count() == 1));
+    let picker = Picker::new(&ws.model);
+    let (lo, hi) = picker.bounds().unwrap();
+    let centre = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+    let mut scene = Scene::new(&device, &adapter);
+    scene.sync(&device, &ws.model, centre);
+    let size = 400u32;
+    for (view, projection) in views {
+        let camera = view::frame(lo, hi, *view, *projection);
+        let (_, _, forward) = camera.basis();
+        let pr = Projector::new(&camera, 1.0, centre, 0.04);
+        let at = |m: [f64; 3]| {
+            let n = pr.ndc(m).unwrap();
+            let s = f64::from(size);
+            let (x, y) = ((n[0] + 1.0) / 2.0 * s, (1.0 - n[1]) / 2.0 * s);
+            (y as usize * size as usize + x as usize) * 4
+        };
+        check(&at, forward, &mut |planes| {
+            scene.cut(scene::Cut::of(planes, &camera));
+            let list = DrawList {
+                reference: centre,
+                matrix: pr.matrix(centre),
+                perspective: pr.line_pull(),
+                light: scene::light(&camera),
+                edges: false,
+                faces: &[],
+                background: theme::BACKGROUND,
+                overlay: &[],
+                glass: &[],
+            };
+            scene.render(&device, &queue, [size, size], &list);
+            scene.read_pixels(&device, &queue).unwrap().2
+        });
+    }
+}
+
+const BOTH: [view::Projection; 2] = [
+    view::DEFAULT_PROJECTION,
+    view::Projection::Orthographic { height: 0.06 },
+];
+
+/// Issue #2538: a tube cut behind its near wall, seen from the side that is
+/// kept. The cut faces away, so what the view meets first is as it was
+/// with no plane, and nothing of the cut is painted over it.
+#[test]
+fn from_the_kept_side_a_cut_tube_looks_whole() {
+    let _one = one_at_a_time();
+    let views = BOTH.map(|p| (StandardView::Front, p));
+    sections_of_a_housing(true, &views, |_, forward, draw| {
+        let whole = draw(&[]);
+        for off in [0.0, 0.003, 0.010, 0.014] {
+            let cut = draw(&[ryucad::section::Plane {
+                origin_m: forward.map(|x| x * off),
+                normal: forward,
+            }]);
+            let differ = (whole.chunks(4).zip(cut.chunks(4)))
+                .filter(|(a, b)| !close(&a[..3], [b[0], b[1], b[2]], 2))
+                .count();
+            // The outline alone may blend anew.
+            assert!(differ < 400, "{off}: {differ} pixels differ");
+        }
+    });
+}
+
+/// Issue #2565: a solid that fills all that two planes keep between them
+/// has no face there, and shows the cut face it would with the nearer
+/// plane alone; planes that keep nothing leave nothing.
+#[test]
+fn a_solid_that_fills_the_slice_between_planes_is_capped() {
+    let _one = one_at_a_time();
+    let views = [StandardView::Front, StandardView::Back]
+        .into_iter()
+        .flat_map(|v| BOTH.map(|p| (v, p)))
+        .collect::<Vec<_>>();
+    sections_of_a_housing(false, &views, |at, forward, draw| {
+        let plane = |off: f64, way: f64| ryucad::section::Plane {
+            origin_m: forward.map(|x| x * off),
+            normal: forward.map(|x| x * way),
+        };
+        let (near, far) = (plane(-0.002, -1.0), plane(0.002, 1.0));
+        let above = ryucad::section::Plane {
+            origin_m: [0.0; 3],
+            normal: [0.0, 0.0, 1.0],
+        };
+        let one = draw(std::slice::from_ref(&near));
+        let bg = srgb(theme::BACKGROUND);
+        let on = |px: &[u8], z: f64| px[at([0.0, 0.0, z])..][..3].to_vec();
+        for planes in [[near.clone(), far.clone()], [far.clone(), near.clone()]] {
+            let slice = draw(&planes);
+            let differ = (one.chunks(4).zip(slice.chunks(4)))
+                .filter(|(a, b)| !close(&a[..3], [b[0], b[1], b[2]], 2))
+                .count();
+            assert!(differ < 400, "{differ} pixels differ");
+            assert!(!close(&on(&slice, 0.01), bg, 20));
+            let [a, b] = planes;
+            let half = draw(&[a, above.clone(), b]);
+            assert_eq!(on(&half, -0.01), on(&one, -0.01));
+            assert!(close(&on(&half, 0.01), bg, 2));
+        }
+        let none = draw(&[near.clone(), plane(-0.004, 1.0)]);
+        assert!(close(&on(&none, 0.01), bg, 2));
+    });
+}
