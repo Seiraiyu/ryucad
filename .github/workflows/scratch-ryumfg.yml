@@ -1,0 +1,47 @@
+name: scratch ryumfg 1b work
+on:
+  push:
+    branches: [scratch/ryumfg-1b-workb]
+defaults:
+  run:
+    shell: bash -o pipefail {0}
+jobs:
+  census:
+    name: work ${{ matrix.id }}
+    strategy:
+      fail-fast: false
+      max-parallel: 4
+      matrix:
+        include:
+          - {"w": "small", "n": 0, "of": 1, "b": "work", "id": "small", "only": ""}
+          - {"w": "switchwire", "n": 0, "of": 1, "b": "work", "id": "r0", "only": "[\"meanwell_lrs-350-24_updated-v1\", \"drive_gear\", \"4010-axial-fan\", \"keyback-v1\", \"motor_plate\", \"f695-zz\", \"m5x40-shcs-2\", \"m5x10-bhcs-4-1\", \"10x11-unfixed-end-v1\"]"}
+          - {"w": "switchwire", "n": 0, "of": 1, "b": "work", "id": "r1", "only": "[\"100uf-35v-6-3x7\", \"v7_wo_fanv7_fitment_cad_wo_fan_1-3\", \"toolhead-revo-voron-rear\", \"door-hinge\", \"m2x10-screw\", \"6020-housing-1\", \"rgbw_led_pcb\", \"2-pin-connector-18\", \"sd\"]"}
+          - {"w": "switchwire", "n": 0, "of": 1, "b": "work", "id": "r2", "only": "[\"mw-rs-25-v1\", \"lcd_board\", \"xz-block-right-body\", \"m3-threaded-insert-v1\", \"f695-2rs-v1-1-1\", \"f695-2rs-v1-1-2\", \"m5x10-bhcs-10\", \"2-pin-connector-25\", \"component6\"]"}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: tools, fetch-depth: 0}
+      - uses: actions/checkout@v4
+        with: {path: src, ref: "d2dbe7d2984a6f1e9890d6d1c709351a56a9406e"}
+      - if: matrix.b == 'work'
+        run: cd src && python3 -I ../tools/scratch-print10.py && git diff --stat
+      - uses: Swatinem/rust-cache@v2
+        with: {workspaces: src, cache-on-failure: true, shared-key: ryumfg-work}
+      - working-directory: src
+        run: cargo build --release -p ryucad
+      - run: |
+          mkdir -p /tmp/w /tmp/out && cp src/target/release/ryucad /tmp/w/ryucad && cp tools/scratch-census.py /tmp/w/census.py
+          sha256sum /tmp/w/ryucad | tee /tmp/out/binary.txt
+          git -C tools archive origin/scratch/ryumfg-0a probes/repros/block-1 | tar -x -C /tmp/w
+      - if: matrix.w == 'small'
+        run: for w in block nist committed; do RYUCAD_NO_DAEMON=1 python3 -I -B /tmp/w/census.py /tmp/w/ryucad /tmp/out $w $PWD/src 2>>/tmp/out/slots-small.txt; done
+      - if: matrix.w == 'switchwire'
+        env:
+          ONLY: ${{ matrix.only }}
+        run: |
+          (cd src && sh scripts/fetch-corpus.sh)
+          RYUCAD_NO_DAEMON=1 python3 -I -B /tmp/w/census.py /tmp/w/ryucad /tmp/out switchwire $PWD/src ${{ matrix.n }} ${{ matrix.of }} 2>/tmp/out/slots-${{ matrix.n }}.txt
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: "work-${{ matrix.id }}", path: /tmp/out}

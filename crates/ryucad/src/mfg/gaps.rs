@@ -19,6 +19,7 @@ use ryukei::topo::{Body, EdgeId, FaceId, Sense, VertexId};
 use ryumfg::{Gap, Gaps, Unsure};
 use std::collections::{BTreeMap, BTreeSet};
 use std::f64::consts::PI;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 /// Two sides face each other when their outward normals are at least 120
 /// degrees apart, as `ryukei::measure::thin` has it: the cosine.
@@ -339,6 +340,10 @@ struct Side<'a> {
     /// The way both faces go straight, when only their cross-section is
     /// asked about: its places have no height along it.
     level: Option<Vector3>,
+    /// The check's cancel. Whatever takes long looks at it at every step and
+    /// gives up with any answer at all, so whoever asks one of these has to
+    /// look at the job before believing it.
+    stop: Option<&'a AtomicBool>,
 }
 
 /// Some of a face's pieces: the box that holds them, and the cone that
@@ -413,7 +418,9 @@ impl At<'_> {
             .par_iter()
             .map(|&(pair, _)| {
                 self.job.check()?;
-                Ok(self.tell(pair, &sides, threshold))
+                let told = self.tell(pair, &sides, threshold);
+                self.job.check()?;
+                Ok(told)
             })
             .collect();
         let (mut undecided, mut rounds) = (Vec::new(), Vec::new());
@@ -466,7 +473,9 @@ impl At<'_> {
                 .par_iter()
                 .map(|t| {
                     self.job.check()?;
-                    Ok(self.between(t, &sides, threshold))
+                    let way = self.between(t, &sides, threshold);
+                    self.job.check()?;
+                    Ok(way)
                 })
                 .collect();
             let (all, mut doubted) = (std::mem::take(found), Vec::new());
@@ -502,7 +511,12 @@ impl At<'_> {
         // The rest where they are nearest, which takes the longest.
         let told: Result<Vec<Told>> = undecided
             .par_iter()
-            .map(|&(pair, _)| self.measured(pair, &sides, threshold))
+            .map(|&(pair, _)| {
+                self.job.check()?;
+                let told = self.measured(pair, &sides, threshold)?;
+                self.job.check()?;
+                Ok(told)
+            })
             .collect();
         let mut left = doubted;
         let mut late = Vec::new();
@@ -576,6 +590,7 @@ impl At<'_> {
             Ok(())
         };
         slots.par_iter_mut().map(fine).collect::<Result<()>>()?;
+        self.job.check()?;
         for slot in slots {
             let least = slot
                 .iter()
@@ -830,7 +845,7 @@ impl At<'_> {
         let mut last = None;
         let (mut all, more) = a.places(b, t.faces[0] == t.faces[1], reach, &FIRST);
         if let Some(skin) = self.skin() {
-            all.retain(|x| !skin.struck(x.points, t.faces, &mut last));
+            all.retain(|x| !a.stopped() && !skin.struck(x.points, t.faces, &mut last));
         }
         let mut shut = first == Some(false);
         let mut found: Option<Across> = None;
@@ -841,6 +856,7 @@ impl At<'_> {
         let mut asked = 0;
         while step < most.next_power_of_two()
             && most > 0
+            && !a.stopped()
             && asked < if found.is_some() { NARROWER } else { ASKED }
         {
             let at = turned(step, most);
@@ -978,6 +994,7 @@ impl At<'_> {
                     (Some(p), Some(q)) => p.may_face(q, a == b, reach),
                     _ => Some(self.middle(&[a])),
                 };
+                self.job.check()?;
                 Ok(at.map(|at| ([a, b], at)))
             })
             .collect();
@@ -1006,10 +1023,13 @@ impl At<'_> {
             .flat_map(|(m, along)| m.faces.iter().map(move |f| (*m, along, f)))
             .filter(|(_, _, f)| want.contains(&f.face))
             .collect();
-        Ok(all
+        let stop = self.job.kernel_cancel();
+        let sides = all
             .into_par_iter()
-            .filter_map(|m| Side::meshed(body, m, (CHORD, TURN)))
-            .collect())
+            .filter_map(|m| Side::meshed(body, m, (CHORD, TURN), stop))
+            .collect();
+        self.job.check()?;
+        Ok(sides)
     }
 }
 
@@ -1053,12 +1073,18 @@ fn held_to(
 }
 
 impl<'a> Side<'a> {
+    /// Whether the check has been cancelled.
+    fn stopped(&self) -> bool {
+        self.stop.is_some_and(|s| s.load(Ordering::Relaxed))
+    }
+
     /// Face `f` as `mesh` has it, whose edges are `along`, meshed to `chord`
     /// and `most` a turn.
     fn meshed(
         body: &'a Body,
         (mesh, along, f): (&BodyMesh, &Alongs, &FaceMesh),
         (chord, most): (f64, f64),
+        stop: Option<&'a AtomicBool>,
     ) -> Option<(FaceId, Self)> {
         let face = body.face(f.face)?;
         let surface = body.surface(face.surface)?;
@@ -1081,6 +1107,7 @@ impl<'a> Side<'a> {
         }
         let pieces: Vec<Piece> = mesh.triangles[range]
             .iter()
+            .take_while(|_| !stop.is_some_and(|s| s.load(Ordering::Relaxed)))
             .map(|t| {
                 let c = t.map(|i| mesh.corners[i as usize]);
                 let points = c.map(|c| mesh.positions[c.position as usize]);
@@ -1134,6 +1161,7 @@ impl<'a> Side<'a> {
         });
         let off = pieces.iter().map(|p| p.off).fold(0.0, f64::max);
         let mut side = Side::new(of, pieces, off, loose);
+        side.stop = stop;
         side.hollow = side.hollows();
         Some((f.face, side))
     }
@@ -1152,6 +1180,7 @@ impl<'a> Side<'a> {
             loose,
             hollow: f64::INFINITY,
             level: None,
+            stop: None,
         }
     }
 
@@ -1228,6 +1257,7 @@ impl<'a> Side<'a> {
         }
         let mut out = Side::new(self.of, pieces, self.off + more, self.loose + more);
         out.level = Some(way);
+        out.stop = self.stop;
         Some(out)
     }
 
@@ -1270,6 +1300,9 @@ impl<'a> Side<'a> {
         let off = self.off + o.off;
         let mut stack = vec![(0, 0)];
         while let Some((i, j)) = stack.pop() {
+            if self.stopped() {
+                return Some(self.pieces[0].points[0]);
+            }
             let (a, b) = (&self.nodes[i], &o.nodes[j]);
             if !a.may_face(b, reach, off) {
                 continue;
@@ -1314,6 +1347,9 @@ impl<'a> Side<'a> {
         let mut maybe = false;
         let mut stack = vec![(0, 0)];
         while let Some((i, j)) = stack.pop() {
+            if self.stopped() {
+                return Pinch::Maybe;
+            }
             let (a, b) = (&self.nodes[i], &o.nodes[j]);
             if !a.may_face(b, ask.reach, off) {
                 continue;
@@ -1361,7 +1397,8 @@ impl<'a> Side<'a> {
         let mut maybe = false;
         let mut stack = vec![(*x, *y)];
         while let Some((x, y)) = stack.pop() {
-            if *left == 0 {
+            if *left == 0 || self.stopped() {
+                *left = 0;
                 return Pinch::Maybe;
             }
             *left -= 1;
@@ -1551,7 +1588,7 @@ impl<'a> Side<'a> {
         let mut pairs = self.facing(o, same, ask);
         let more = pairs.len() >= PAIRS;
         for _ in 0..HALVED {
-            if pairs.is_empty() || pairs.len() >= look.most {
+            if pairs.is_empty() || pairs.len() >= look.most || self.stopped() {
                 break;
             }
             let halves = |(x, y): &(Piece, Piece)| {
@@ -1588,7 +1625,10 @@ impl<'a> Side<'a> {
             let other = from(o, y, self, x).and_then(|(b, a)| place(a, b));
             [one, other].into_iter().flatten()
         };
-        let mut found: Vec<Across> = evenly(&pairs, look.most).flat_map(both).collect();
+        let mut found: Vec<Across> = evenly(&pairs, look.most)
+            .take_while(|_| !self.stopped())
+            .flat_map(both)
+            .collect();
         found.sort_by(|a, b| a.wide.total_cmp(&b.wide));
         (found, more)
     }
@@ -1602,6 +1642,9 @@ impl<'a> Side<'a> {
         let off = self.off + o.off;
         let mut stack = vec![(0, 0)];
         while let Some((i, j)) = stack.pop() {
+            if self.stopped() {
+                break;
+            }
             let (a, b) = (&self.nodes[i], &o.nodes[j]);
             if !a.may_face(b, ask.reach, off) {
                 continue;
@@ -1653,6 +1696,9 @@ impl<'a> Side<'a> {
         let mut best: Option<Across> = None;
         let mut stack = vec![(0, 0)];
         while let Some((i, j)) = stack.pop() {
+            if self.stopped() {
+                break;
+            }
             let (a, b) = (&self.nodes[i], &o.nodes[j]);
             if !a.may_face(b, best.map_or(reach, |x| x.wide), off) {
                 continue;
@@ -2170,6 +2216,48 @@ mod tests {
         assert!(faced > 100 && clear > 100, "{faced} {clear}");
     }
 
+    /// Whatever walks or cuts pieces looks at the cancel first, so once there
+    /// is one none of them takes another step.
+    #[test]
+    fn a_cancel_stops_every_walk_and_cut() {
+        static STOP: AtomicBool = AtomicBool::new(false);
+        let mut seed = 3;
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        let at = |z| Point3::new(0.0, 0.0, z);
+        let mut a = side(&mut seed, at(0.0), 6e-3, up, 0.05);
+        let mut b = side(&mut seed, at(4e-3), 6e-3, up * -1.0, 0.05);
+        (a.stop, b.stop) = (Some(&STOP), Some(&STOP));
+        let ask = Ask {
+            reach: 8e-3,
+            apart: 0.0,
+            nearest: false,
+            cuts: 64,
+        };
+        let cuts = |a: &Side<'_>| {
+            let mut left = ask.cuts;
+            let far = Ask { reach: 1e-9, ..ask };
+            let told = a.pinches(&b, [&a.pieces[0], &b.pieces[0]], far, &mut left);
+            (matches!(told, Pinch::Maybe), left)
+        };
+        let went = |a: &Side<'_>| {
+            let same = [
+                a.faced(&b, false, ask.reach).is_some(),
+                !a.facing(&b, false, ask).is_empty(),
+                matches!(a.pinch(&b, false, ask), Pinch::Here(_)),
+            ];
+            (same, !a.places(&b, false, ask.reach, &FIRST).0.is_empty())
+        };
+        // Pieces of no face have no places on it.
+        assert_eq!(went(&a), ([true; 3], false));
+        assert!(cuts(&a).1 > 0);
+        STOP.store(true, Ordering::SeqCst);
+        assert_eq!(went(&a), ([false; 3], false));
+        // Nothing is let go: it is as if the cuts had run out.
+        assert_eq!(cuts(&a), (true, 0));
+        assert!(matches!(a.pinch(&b, false, ask), Pinch::Maybe));
+        assert!(a.may_face(&b, false, 1e-9).is_some());
+    }
+
     /// Every place on a face is as near one of its pieces as they say, and
     /// its normal within their turn, whole or cut, up to the rim and past
     /// the mesh's sides there.
@@ -2197,7 +2285,7 @@ mod tests {
         let (mut asked, mut past) = (0, 0);
         for f in &mesh.faces {
             let of = (&mesh, &along, f);
-            let (face, side) = Side::meshed(&body, of, (chord, most)).unwrap();
+            let (face, side) = Side::meshed(&body, of, (chord, most), None).unwrap();
             let on = side.of.unwrap();
             let mut pieces = side.pieces.clone();
             for round in 0..4 {
@@ -2305,7 +2393,9 @@ mod tests {
                     let of = |b, m, a, f| {
                         let mesh: &BodyMesh = m;
                         let face = mesh.faces.iter().find(|x| x.face == f).unwrap();
-                        Side::meshed(b, (mesh, a, face), (1e-5, 0.3)).unwrap().1
+                        Side::meshed(b, (mesh, a, face), (1e-5, 0.3), None)
+                            .unwrap()
+                            .1
                     };
                     let (a, b) = (of(&one, &m, &am, f), of(&other, &k, &ak, g));
                     let ask = Ask {
