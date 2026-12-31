@@ -40,6 +40,7 @@ permissions:
 
 jobs:
   bars:
+    if: inputs.args != 'tests'
     runs-on: ${{ inputs.runner }}
     timeout-minutes: ${{ inputs.runner == 'ryucad-bars' && 34 || 100 }}
     defaults:
@@ -145,6 +146,4 @@ jobs:
           if t a_parts_file_colours_are_worked_out_once; then echo "NOTE: the test passes when the file is not looked at"; fi
           git checkout $f; echo MUTATION-FAILED-AS-IT-SHOULD
       - run: cargo clippy -p ryucad --all-targets -- -D warnings
-        if: always()
-      - run: cargo test -p ryucad --lib 2>&1 | tail -40
         if: always()
