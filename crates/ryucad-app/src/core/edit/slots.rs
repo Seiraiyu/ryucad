@@ -132,6 +132,7 @@ pub fn carry(mine: &[Slot], theirs: &mut [Slot]) -> Vec<Changed> {
             false => theirs.iter_mut().find(|t| t.name() == m.name()),
         };
         let typed = m.typed();
+        let gone = now.is_none();
         let listed = match now {
             Some(t) if same && t.stored() == m.stored() => {
                 t.put(&typed);
@@ -145,6 +146,7 @@ pub fn carry(mine: &[Slot], theirs: &mut [Slot]) -> Vec<Changed> {
             name: m.name().to_owned(),
             theirs: listed,
             yours: typed,
+            gone,
         });
     }
     changed
@@ -176,6 +178,7 @@ pub fn since(sent: &[Slot], mine: &[Slot], theirs: &mut [Slot]) -> Vec<Changed> 
                 name: m.name().to_owned(),
                 theirs: "(gone)".to_owned(),
                 yours: typed,
+                gone: true,
             }),
         }
     }

@@ -149,6 +149,8 @@ pub struct Net {
     pub class: Option<String>,
     /// The other half of a pair, and which half this is.
     pub pair: Option<(Key, Polarity)>,
+    /// Its impedance target as ryueda writes one (`50 Ohm`; ryueda 16.J).
+    pub impedance: Option<String>,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -234,6 +236,18 @@ pub struct Board {
     /// Rules scoped by query (ryueda 16.C, #1549: Altium's compound
     /// scopes), by ID; the writer turns their nets and classes into IDs.
     pub scoped: BTreeMap<String, ScopedRule>,
+    /// Severities the source sets, by ryueda's codes (ryueda 16.J).
+    pub severity: BTreeMap<String, crate::board::rules::Level>,
+    /// The source's own checks it had turned off, by its names (ryueda
+    /// 16.J): the import's answer says them.
+    pub checks_off: Vec<String>,
+    /// Classes of parts by ID, each the parts in it (ryueda 16.J).
+    pub part_classes: BTreeMap<String, crate::query::Query>,
+    /// Match groups by ID (ryueda 16.J).
+    pub match_groups: BTreeMap<String, Matched>,
+    /// Rooms; a scoped rule's `region` and `touching` name one by its
+    /// key's text, which the writer turns into its ID (ryueda 16.J).
+    pub rooms: BTreeMap<Key, crate::board::room::Room>,
     /// Where its via-in-pad rule came from (ryueda 23.C); `None` for a
     /// source that doesn't say.
     pub via_in_pad_from: Option<ViaInPadFrom>,
@@ -257,6 +271,41 @@ pub struct Board {
     pub approximate: BTreeMap<Key, &'static str>,
 }
 
+#[cfg(test)]
+impl Board {
+    /// A board of nothing.
+    pub fn empty(name: &str) -> Board {
+        Board {
+            name: name.to_owned(),
+            outline: crate::board::file::Contour {
+                start: [0, 0],
+                edges: Vec::new(),
+            },
+            cutouts: Vec::new(),
+            stackup: None,
+            preset: crate::board::preset::base_for(2),
+            rules: Default::default(),
+            class_rules: BTreeMap::new(),
+            scoped: BTreeMap::new(),
+            in_pours: BTreeMap::new(),
+            approximate: BTreeMap::new(),
+            severity: BTreeMap::new(),
+            checks_off: Vec::new(),
+            part_classes: BTreeMap::new(),
+            match_groups: BTreeMap::new(),
+            rooms: BTreeMap::new(),
+            via_in_pad_from: None,
+            placements: BTreeMap::new(),
+            tracks: BTreeMap::new(),
+            vias: BTreeMap::new(),
+            holes: BTreeMap::new(),
+            pours: BTreeMap::new(),
+            keepouts: BTreeMap::new(),
+            drawings: BTreeMap::new(),
+        }
+    }
+}
+
 /// A rule scoped by query as a source said it (ryueda 16.C): its
 /// queries name nets and classes by the source's names; `nets` gives each
 /// net name's reference, which the writer turns into the net's ID.
@@ -264,6 +313,14 @@ pub struct Board {
 pub struct ScopedRule {
     pub rule: crate::board::rules::Scoped,
     pub nets: BTreeMap<String, NetRef>,
+}
+
+/// Nets, and pairs by either half, matched in length (ryueda 16.J).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Matched {
+    pub nets: Vec<NetRef>,
+    pub pairs: Vec<NetRef>,
+    pub tolerance_nm: i64,
 }
 
 /// Where a board's via-in-pad rule came from (ryueda 23.C, #1709): the
@@ -340,11 +397,14 @@ impl Import {
         self.notes.push(n);
     }
 
-    /// Every note, sorted by source, item and code, and a count by code.
+    /// Every note, sorted by source, item and code, and a count by code;
+    /// one naming the checks a source had turned off comes first (ryueda
+    /// 16.J).
     pub fn notes_json(&self) -> Value {
         let mut list: Vec<Fault> = self.notes.iter().map(|n| n.0.clone()).collect();
         let key = |f: &Fault| {
             (
+                f.error.details.get("reason").and_then(Value::as_str) != Some("checks_off"),
                 f.error.details.get("source").map(Value::to_string),
                 f.error.details.get("item").map(Value::to_string),
                 serde_json::to_string(&f.error.code).unwrap_or_default(),

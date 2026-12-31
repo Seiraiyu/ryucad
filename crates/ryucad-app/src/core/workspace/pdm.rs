@@ -3,6 +3,7 @@
 //! workspace", its `releases`).
 
 use super::*;
+use crate::core::edit::{Again, Changed, closed, not_saved};
 
 /// What the Releases and BOM tabs and the Part section show of ryupdm.
 #[derive(Default)]
@@ -59,12 +60,12 @@ impl Workspace {
         }
     }
 
-    pub(super) fn read_props(&mut self, part: String, before: Option<Box<PartProps>>) {
+    pub(super) fn read_props(&mut self, part: String, refused: Option<Box<PartProps>>) {
         let req = Request::PropsGet {
             part: part.clone(),
             rev: self.form_rev(),
         };
-        self.send(req, Route::Pdm(pdm::Asked::Props(part, before)));
+        self.send(req, Route::Pdm(pdm::Asked::Props(part, refused)));
     }
 
     /// Saves what was typed into the Part section.
@@ -72,8 +73,12 @@ impl Workspace {
         let Some(p) = &mut self.pdm.props else { return };
         p.saving = true;
         p.error = None;
-        let req = p.request();
-        self.send(req, Route::Pdm(pdm::Asked::PropsSave));
+        let sent = Box::new(p.clone());
+        self.send_props(sent);
+    }
+
+    pub(super) fn send_props(&mut self, sent: Box<PartProps>) {
+        self.send(sent.request(), Route::Pdm(pdm::Asked::PropsSave(sent)));
     }
 
     /// Reads the release records the first time the Releases tile shows.
@@ -413,13 +418,18 @@ pub(crate) enum Asked {
     WhereUsed(String),
     /// The BOM tab's `bom.diff` from the compared revision.
     BomDiff,
-    /// A part's properties for the Part section; after a conflict, with
-    /// the form as it was.
+    /// A part's properties for the Part section, and what Apply sent if
+    /// that conflicted. Laid over the form as it is when the answer comes.
     Props(String, Option<Box<PartProps>>),
-    PropsSave,
+    PropsSave(Box<PartProps>),
 }
 
 impl Pdm {
+    /// The Part section's form, if it shows `part`'s.
+    fn open_props(&mut self, part: &str) -> Option<&mut PartProps> {
+        self.props.as_mut().filter(|p| p.part == part)
+    }
+
     /// Takes the answer to one of this sub-state's requests (design
     /// 541, "Typed handles"); what it does elsewhere goes in `fx`.
     pub(super) fn answer(&mut self, why: Asked, answer: Result<Answer>, fx: &mut Effects) {
@@ -540,33 +550,56 @@ impl Pdm {
                     fx.then(Then::ReadProps(part, None));
                 }
             }
-            (Asked::Props(part, before), Ok(a)) => {
+            (Asked::Props(part, refused), Ok(a)) => {
+                let again = refused.map(|sent| sent.again(&a.result));
                 if self.props_part.as_deref() == Some(part.as_str()) {
-                    self.props = Some(match (before, &self.props) {
-                        (Some(b), _) => b.reloaded(&a.result),
-                        // Read again under someone typing (after Set up
-                        // PDM): what they typed stays.
-                        (None, Some(p)) if p.part == part => p.refreshed(&a.result),
-                        (None, _) => PartProps::from_get(&a.result),
-                    });
-                }
-            }
-            (Asked::PropsSave, Ok(_)) => {
-                if let Some(p) = &self.props {
-                    let part = p.part.clone();
-                    fx.then(Then::ReadProps(part, None));
-                }
-            }
-            (Asked::PropsSave, Err(e)) => {
-                if let Some(p) = &mut self.props {
-                    p.saving = false;
-                    if e.code == Code::Conflict {
-                        let before = Box::new(p.clone());
-                        let part = p.part.clone();
-                        fx.then(Then::ReadProps(part, Some(before)));
-                    } else {
-                        p.error = Some(e);
+                    let now = self.props.as_ref().filter(|p| p.part == part);
+                    let mut p = match now {
+                        // Read again under someone typing: that stays.
+                        Some(now) => now.refreshed(&a.result),
+                        None => PartProps::from_get(&a.result),
+                    };
+                    match &again {
+                        Some(Again::Send(_)) => p.saving = true,
+                        Some(Again::Changed(clash)) => {
+                            Changed::list(&mut p.changed, clash);
+                            if clash.is_empty() {
+                                p.error = Some(not_saved(&part));
+                            }
+                        }
+                        Some(Again::Done) | None => {}
                     }
+                    self.props = Some(p);
+                } else if let Some(Again::Changed(_)) = again {
+                    fx.fail(closed(&format!("{part}'s properties")));
+                }
+                if let Some(Again::Send(sent)) = again {
+                    fx.then(Then::SendProps(sent));
+                }
+            }
+            (Asked::Props(part, Some(_)), Err(e)) => match self.open_props(&part) {
+                Some(p) => {
+                    p.saving = false;
+                    p.error = Some(e);
+                }
+                None => fx.fail(e),
+            },
+            // `props.set` answers with the properties as they are now.
+            (Asked::PropsSave(sent), Ok(a)) => {
+                if let Some(p) = self.open_props(&sent.part) {
+                    *p = p.saved(&sent, &a.result);
+                }
+            }
+            (Asked::PropsSave(sent), Err(e)) => {
+                if e.code == Code::Conflict {
+                    // Read it again; still saving until it is known whether
+                    // what was applied can go.
+                    fx.then(Then::ReadProps(sent.part.clone(), Some(sent)));
+                } else if let Some(p) = self.open_props(&sent.part) {
+                    p.saving = false;
+                    p.error = Some(e);
+                } else {
+                    fx.fail(e);
                 }
             }
             (_, Err(e)) => fx.fail(e),

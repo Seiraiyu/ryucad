@@ -6,7 +6,7 @@ use crate::core::bom::BomTab;
 use crate::core::branches::Branches;
 use crate::core::compare::{Blink, Compare, Front};
 use crate::core::deps::{Deps, Picker, Update};
-use crate::core::edit::{DimForm, Form};
+use crate::core::edit::{DimForm, Form, Why};
 use crate::core::equations::Equations;
 use crate::core::interference::Interference;
 use crate::core::link::{Event, Link, Wake};
@@ -1063,7 +1063,7 @@ impl Workspace {
             self.read_params(part, None);
         }
         if self.parameters.equations_open && self.parameters.equations.is_none() {
-            self.read_equations(false);
+            self.read_equations(Why::Shown);
         }
         if let Some((part, id)) = self.forms.form_for.clone()
             && self.forms.form.is_none()
@@ -1085,7 +1085,7 @@ impl Workspace {
         if let Some((part, sketch, constraint)) = self.forms.dimension_for.clone()
             && self.forms.dimension.is_none()
         {
-            self.read_dimension(part, sketch, constraint, forms::DimWhy::Shown);
+            self.read_dimension(part, sketch, constraint, Why::Shown);
         }
     }
 
@@ -1779,7 +1779,7 @@ impl Workspace {
             && !f.saving
         {
             let (p, s, c) = (f.part.clone(), f.sketch.clone(), f.constraint.clone());
-            self.read_dimension(p, s, c, forms::DimWhy::Shown);
+            self.read_dimension(p, s, c, Why::Shown);
         }
         let wanted = self.model.apply_part(report);
         self.fetch(wanted);

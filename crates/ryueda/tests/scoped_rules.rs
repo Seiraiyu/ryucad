@@ -1033,3 +1033,260 @@ fn a_findings_price_follows_its_scope() {
         }
     }
 }
+
+/// A kind's rule set field, by its key: the key itself, or the setting
+/// it is a part of, with its unit.
+fn field(key: &str) -> Option<&'static str> {
+    let head = key.split('.').next().unwrap_or(key);
+    rows().into_iter().map(|(n, _)| n).find(|n| {
+        *n == head
+            || ["_nm", "_mdeg", "_ppm"]
+                .iter()
+                .any(|u| n.strip_suffix(u) == Some(head))
+    })
+}
+
+/// Kinds judged by no scoped rule of [`rows`]: what breaks each, laid over
+/// a board's rules, and what it then finds (ryueda 16.J).
+fn seeds() -> Vec<(&'static str, Value, Code)> {
+    let d = |v: Value| json!({ "defaults": v });
+    vec![
+        (
+            "clearance",
+            d(json!({"clearance_nm": MM})),
+            Code::DrcClearance,
+        ),
+        (
+            "mask.expansion",
+            d(json!({"mask": {"expansion_nm": MM / 2}})),
+            Code::DrcMaskSliver,
+        ),
+        (
+            "paste.margin",
+            d(json!({"paste": {"margin_nm": MM}})),
+            Code::DrcPasteOffPad,
+        ),
+        (
+            "paste.ratio",
+            d(json!({"paste": {"ratio_ppm": 400_000}})),
+            Code::DrcPasteOffPad,
+        ),
+        (
+            "courtyard_clearance",
+            d(json!({"courtyard_clearance_nm": 3 * MM})),
+            Code::DrcCourtyardOverlap,
+        ),
+        (
+            "pair.skew_max",
+            d(json!({"pair": {"skew_max_nm": 1}})),
+            Code::DrcPairSkew,
+        ),
+    ]
+}
+
+/// Judged kinds a test of their own seeds, with the file it is in.
+const SEEDED_BY: &[(&str, &str, &str)] = &[
+    (
+        "paste.none",
+        "src/board/drc.rs",
+        "paste_across_an_open_jumpers_gap_is_forbidden",
+    ),
+    (
+        "connect.style",
+        "src/board/pour.rs",
+        "an_empty_fill_and_a_starved_pad_are_warnings",
+    ),
+    (
+        "connect.spokes",
+        "src/board/pour.rs",
+        "a_starved_thermal_wants_wanted_spokes",
+    ),
+    (
+        "connect.spoke",
+        "src/board/pour.rs",
+        "an_empty_fill_and_a_starved_pad_are_warnings",
+    ),
+    (
+        "connect.gap",
+        "src/board/pour.rs",
+        "an_empty_fill_and_a_starved_pad_are_warnings",
+    ),
+    (
+        "plane_clearance",
+        "src/board/rules.rs",
+        "a_plane_clears_vias_by_its_rule",
+    ),
+    (
+        "pair.neck",
+        "src/board/rulecmd.rs",
+        "pair_neck_and_phase_apply",
+    ),
+    (
+        "pair.phase_max",
+        "src/board/length.rs",
+        "a_pair_out_of_phase_mid_route_but_matched_at_its_ends_is_drc_pair_phase",
+    ),
+    (
+        "match_groups",
+        "src/board/length.rs",
+        "a_match_group_spans_classes",
+    ),
+    (
+        "length.delay_match",
+        "src/board/length.rs",
+        "a_net_over_its_delay_is_drc_delay",
+    ),
+    (
+        "polarised_same",
+        "src/board/place.rs",
+        "polarised_parts_of_a_class_share_one_rotation",
+    ),
+    (
+        "antennae",
+        "tests/cli.rs",
+        "a_stub_left_by_a_deleted_via_is_an_antenna",
+    ),
+    (
+        "rooms",
+        "src/board/room.rs",
+        "a_rooms_part_outside_it_and_a_foreign_part_inside_are_errors",
+    ),
+    (
+        "keepout_height",
+        "tests/cli.rs",
+        "a_height_keepout_judges_parts_by_their_footprints_height",
+    ),
+    (
+        "channel.overshoot_max",
+        "src/si/run.rs",
+        "each_limit_is_its_finding_at_its_edge",
+    ),
+    (
+        "channel.undershoot_max",
+        "src/si/run.rs",
+        "each_limit_is_its_finding_at_its_edge",
+    ),
+    (
+        "channel.top_min",
+        "src/si/run.rs",
+        "each_limit_is_its_finding_at_its_edge",
+    ),
+    (
+        "channel.base_max",
+        "src/si/run.rs",
+        "each_limit_is_its_finding_at_its_edge",
+    ),
+    (
+        "channel.flight_max",
+        "src/si/run.rs",
+        "each_limit_is_its_finding_at_its_edge",
+    ),
+    (
+        "channel.slope_min",
+        "src/si/run.rs",
+        "each_limit_is_its_finding_at_its_edge",
+    ),
+    (
+        "length.max",
+        "src/board/length.rs",
+        "under_min_and_over_max",
+    ),
+    (
+        "length.min",
+        "src/board/length.rs",
+        "under_min_and_over_max",
+    ),
+    (
+        "length.match",
+        "src/board/length.rs",
+        "a_class_matched_to_a_millimetre",
+    ),
+    (
+        "length.delay_max",
+        "src/board/length.rs",
+        "a_net_over_its_delay_is_drc_delay",
+    ),
+    (
+        "length.delay_min",
+        "src/board/length.rs",
+        "a_net_over_its_delay_is_drc_delay",
+    ),
+    (
+        "pair.gap",
+        "src/board/pairs.rs",
+        "a_gap_off_its_rule_by_more_than_the_grid_is_a_finding",
+    ),
+    (
+        "layer.pair.gap",
+        "src/board/pairs.rs",
+        "a_layers_own_gap_is_judged_on_that_layer",
+    ),
+];
+
+/// Every kind the catalogue says a check judges names the code it is
+/// judged by, and a seeded board where breaking it is found (design 1360,
+/// #1577): by [`every_setting_follows_every_scope_its_objects_know`]'s
+/// table, by [`seeds`] here, or by a test of its own.
+#[test]
+fn every_kind_has_a_drc_code_and_a_seeded_fault() {
+    use ryueda::board::kinds::{CATALOGUE, Judged as How};
+    let boards = ["buck-board", RP2040].map(fixture);
+    let base = boards.each_ref().map(|f| f.said(None, &Value::Null));
+    let seeds = seeds();
+    let table = rows();
+    let mut faults: Vec<String> = CATALOGUE
+        .iter()
+        .filter(|k| !matches!(k.judged, How::Not))
+        .filter_map(|k| {
+            if k.codes.is_empty() {
+                return Some(format!("{}: no code", k.key));
+            }
+            if seeds.iter().any(|s| s.0 == k.key) || SEEDED_BY.iter().any(|s| s.0 == k.key) {
+                return None;
+            }
+            // Whole settings only: a part of one is seeded by its own.
+            let row = table.iter().find(|(n, _)| Some(*n) == field(k.key));
+            let shown = matches!(row, Some((_, Row::Judged(code, ..)))
+                if k.codes.iter().any(|c| json!(code) == json!(c)));
+            (!shown).then(|| format!("{}: nothing seeds it", k.key))
+        })
+        .collect();
+    faults.extend(
+        seeds
+            .par_iter()
+            .filter_map(|(key, over, code)| {
+                let found = boards.iter().zip(&base).any(|(f, base)| {
+                    let mut rules = f.rules.clone();
+                    for level in ["defaults", "classes"] {
+                        for (k, v) in over[level].as_object().into_iter().flatten() {
+                            let at = &mut rules[level][k];
+                            match v.as_object() {
+                                Some(o) if at.is_object() => {
+                                    for (k, v) in o {
+                                        at[k] = v.clone();
+                                    }
+                                }
+                                _ => *at = v.clone(),
+                            }
+                        }
+                    }
+                    let mut b = f.board.clone();
+                    b.rules = Some(loaded(serde_json::from_value(rules).unwrap()));
+                    let found = drc::check(&f.project, &b).unwrap().findings;
+                    found
+                        .into_iter()
+                        .any(|f| f.code == *code && !base.contains(&(format!("{code:?}"), f.refs)))
+                });
+                (!found).then(|| format!("{key}: no {code:?} on any board"))
+            })
+            .collect::<Vec<_>>(),
+    );
+    for (key, file, test) in SEEDED_BY {
+        let text =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap();
+        if !text.contains(&format!("fn {test}()")) {
+            faults.push(format!("{key}: {file} has no test {test}"));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
+}

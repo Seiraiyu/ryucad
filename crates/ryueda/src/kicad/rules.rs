@@ -140,6 +140,13 @@ pub fn min_track_width(pf: Option<&ProjectFile>) -> Option<i64> {
     minimum(pf, "min_track_width")
 }
 
+/// KiCad's least hole and its vias' least ring, 0 for one the project
+/// doesn't give.
+pub fn least_hole(pf: Option<&ProjectFile>) -> (i64, i64) {
+    let of = |k: &str| minimum(pf, k).unwrap_or(0);
+    (of("min_through_hole_diameter"), of("min_via_annular_width"))
+}
+
 /// A design rule's value as the project gives it, zero included.
 fn setting(pf: Option<&ProjectFile>, key: &str) -> Option<i64> {
     pf.and_then(|p| mm_value(&p.design_settings["rules"][key]))

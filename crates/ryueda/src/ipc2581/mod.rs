@@ -6,6 +6,7 @@
 pub mod board;
 pub mod copper;
 pub mod footprint;
+pub mod impedance;
 
 use crate::error::{Code, Error, Result};
 use crate::fault::Fault;
@@ -172,6 +173,11 @@ pub fn build_board(
         rules: Default::default(),
         class_rules: BTreeMap::new(),
         scoped: BTreeMap::new(),
+        severity: BTreeMap::new(),
+        checks_off: Vec::new(),
+        part_classes: BTreeMap::new(),
+        match_groups: BTreeMap::new(),
+        rooms: BTreeMap::new(),
         placements: BTreeMap::new(),
         tracks: BTreeMap::new(),
         vias: BTreeMap::new(),
@@ -231,26 +237,6 @@ pub fn build_board(
             why: "an IPC-2581 file carries no via-in-pad rule".to_owned(),
         }
     });
-    // Rules: IPC-2581 carries none ryueda reads; the preset's.
-    notes.push(Note::warning(
-        Code::ImportRuleDropped,
-        source,
-        "rules",
-        &format!(
-            "an IPC-2581 board carries no design rules ryueda reads: the {copper_count}-layer preset's"
-        ),
-    ));
-    for s in doc.stackup.iter().filter(|s| s.impedance) {
-        notes.push(
-            Note::warning(
-                Code::ImportRuleDropped,
-                source,
-                &format!("impedance {}", s.layer),
-                "an impedance spec on a stackup layer: ryueda's controlled impedance is set on its nets' classes",
-            )
-            .with("constraint", "impedance"),
-        );
-    }
     b
 }
 
@@ -321,7 +307,7 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
         .collect();
     let occ_list = add(&parts, &mut design, &mut library, &source, &mut notes);
     let occ: Vec<Option<Vec<Key>>> = occ_list.into_iter().map(Some).collect();
-    let b = build_board(
+    let mut b = build_board(
         &doc,
         &source,
         &stem,
@@ -331,6 +317,15 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
         &placed,
         &occ,
         &design.rails,
+        &mut notes,
+    );
+    impedance::apply(
+        &doc,
+        &layers,
+        &by_refdes(&placed, &occ),
+        &mut design,
+        &mut b,
+        &source,
         &mut notes,
     );
     let mut m = Import::new(SourceKind::Ipc2581);

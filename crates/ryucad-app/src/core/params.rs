@@ -1,10 +1,11 @@
 //! A part's parameters in the parameter panel: each as written, what it
 //! evaluates to and what reads it, editable in place. A save is an
 //! ordinary `param.set` with the revision `param.list` read, so a stale
-//! save fails with `conflict` like an agent's; the panel then reloads and
-//! lists what changed instead of overwriting it.
+//! save fails with `conflict` like an agent's; the panel then reloads,
+//! keeping what was typed: saved again if nobody changed what it changes,
+//! else listed instead of overwriting it.
 
-use crate::core::edit::{Changed, Field};
+use crate::core::edit::{Again, Changed, Field, put_back, settle, slots, still_listed};
 use ryucad::error::Error;
 use ryucad::proto::Request;
 use serde_json::{Map, Value, json};
@@ -128,32 +129,124 @@ impl Params {
         }
     }
 
-    /// The panel read again after a conflict: the new values, with what
-    /// changed under what was typed listed, and the new parameter kept.
+    /// The panel read again: the new values, with what was typed kept
+    /// where nobody changed the value under it and listed where someone
+    /// did, and the new parameter kept unless one by its name came.
     pub fn reloaded(&self, v: &Value, unit: &str) -> Params {
         let mut fresh = Params::from_list(v, unit);
-        fresh.changed = self
-            .params
-            .iter()
-            .filter(|p| p.field.dirty())
-            .filter_map(|mine| {
-                let now = fresh
-                    .params
-                    .iter()
-                    .find(|p| p.field.name == mine.field.name);
-                let theirs = now.map_or("(deleted)".to_owned(), |p| p.field.read.clone());
-                (theirs != mine.field.read).then(|| Changed {
-                    name: mine.field.name.clone(),
-                    theirs,
-                    yours: mine.field.text.trim().to_owned(),
-                })
-            })
-            .collect();
         fresh.new_name.clone_from(&self.new_name);
         fresh.new_value.clone_from(&self.new_value);
+        for mine in self.params.iter().filter(|p| p.field.dirty()) {
+            let yours = mine.field.text.trim();
+            let now = fresh
+                .params
+                .iter_mut()
+                .find(|p| p.field.name == mine.field.name);
+            let theirs = match now {
+                Some(p) if p.field.read == mine.field.read => {
+                    p.field.text.clone_from(&mine.field.text);
+                    continue;
+                }
+                Some(p) if p.field.read == yours => continue,
+                Some(p) => p.field.read.clone(),
+                None => DELETED.to_owned(),
+            };
+            fresh.changed.push(Changed {
+                name: mine.field.name.clone(),
+                theirs,
+                yours: yours.to_owned(),
+                gone: false,
+            });
+        }
+        // Someone added one by the name being typed: saving would write
+        // over it.
+        let name = self.new_name.trim();
+        let of = |p: &Params| {
+            let p = p.params.iter().find(|p| p.field.name == name)?;
+            Some(p.field.read.clone())
+        };
+        if let (None, Some(theirs)) = (of(self), of(&fresh)) {
+            if theirs != self.new_value.trim() {
+                fresh.changed.push(Changed {
+                    name: name.to_owned(),
+                    theirs,
+                    yours: self.new_value.trim().to_owned(),
+                    gone: false,
+                });
+            }
+            fresh.new_name.clear();
+            fresh.new_value.clear();
+        }
+        let fields = slots(fresh.params.iter_mut().map(|p| &mut p.field));
+        still_listed(&self.changed, &mut fresh.changed, &fields);
+        if fresh.dirty() {
+            fresh.error.clone_from(&self.error);
+        }
         fresh
     }
+
+    /// The panel once `sent`, what Apply sent of it, is saved (`v`, the
+    /// parameters as they are now): what was typed since stays typed, and
+    /// what was listed and not sent stays listed.
+    pub fn saved(&self, sent: &Params, v: &Value, unit: &str) -> Params {
+        let read = Params::from_list(v, unit);
+        let field = |of: &Params, name: &str| {
+            let mut all = of.params.iter().map(|p| &p.field);
+            all.find(|f| f.name == name).cloned()
+        };
+        let mut now = self.clone();
+        for p in &mut now.params {
+            let (s, r) = (field(sent, &p.field.name), field(&read, &p.field.name));
+            if let (Some(s), Some(r)) = (s, r) {
+                settle(&mut p.field, &s, Some(&r.read));
+            }
+        }
+        let new = sent.new_name.trim();
+        if now.new_name.trim() == new && now.new_value.trim() == sent.new_value.trim() {
+            now.new_name.clear();
+            now.new_value.clear();
+        }
+        now.changed.retain(|c| {
+            c.name != new
+                && !sent
+                    .params
+                    .iter()
+                    .any(|p| p.field.name == c.name && p.field.dirty())
+        });
+        now.reloaded(v, unit)
+    }
+
+    /// For what Apply sent and a conflict refused, with the parameters
+    /// read again (`v`): the same to send once more, where nobody changed
+    /// them; else what clashes.
+    pub fn again(&self, v: &Value, unit: &str) -> Again<Params> {
+        let mut sent = self.clone();
+        sent.changed.clear();
+        let laid = sent.reloaded(v, unit);
+        let (revision, changed) = (laid.revision.clone(), laid.changed.clone());
+        let dirty = laid.dirty();
+        Again::of(laid, &self.revision, (&revision, dirty), changed)
+    }
+
+    /// What was typed goes back over what it was listed against, to save
+    /// over it on purpose; a deleted parameter's, as one to add. What has
+    /// no place stays listed.
+    pub fn keep_mine(&mut self) {
+        let mut fields = slots(self.params.iter_mut().map(|p| &mut p.field));
+        put_back(&mut fields, &mut self.changed);
+        if self.new_name.trim().is_empty()
+            && self.new_value.trim().is_empty()
+            && let Some(i) = self.changed.iter().position(|c| c.theirs == DELETED)
+        {
+            let c = self.changed.remove(i);
+            self.new_name = c.name;
+            self.new_value = c.yours;
+        }
+    }
 }
+
+/// What a parameter someone deleted is said to read.
+const DELETED: &str = "(deleted)";
 
 #[cfg(test)]
 mod tests {
@@ -234,7 +327,8 @@ mod tests {
             [Changed {
                 name: "width".into(),
                 theirs: "30 mm".into(),
-                yours: "25 mm".into()
+                yours: "25 mm".into(),
+                gone: false,
             }]
         );
         assert_eq!(again.new_name, " depth ");
