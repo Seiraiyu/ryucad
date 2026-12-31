@@ -1530,6 +1530,10 @@ board_stackup_unoffered exit 1 "Board stackup unoffered"
   preset str The board's preset.
   offered arr The builds it offers: `board edit --stackup template:<id>` takes one.
 
+board_outline_mark_stale exit 1 "Board outline mark stale"
+  board str The board, by its ID.
+  outlined_texts bool What its `board.json` should say: whether a drawing of it holds a text's own outline.
+
 stackup_role exit 1 "Stackup role"
   layer str The plane layer.
   nets arr Its plane's nets.

@@ -19925,6 +19925,69 @@ fn a_drawings_lines_align_left_or_right() {
     assert_eq!(t["drawings"][0]["drawing"]["justify"], "right", "{t}");
 }
 
+/// #2331: a merge can leave a board's mark of an outlined text behind its
+/// drawings, either way. `check` says so, and the write it names clears it.
+#[test]
+fn a_boards_stale_outline_mark_is_said_and_cleared() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+    ]);
+    let (board, text) = (
+        "board/boards/main/board.json",
+        "board/boards/main/drawings/rev.json",
+    );
+    let read = |rel: &str| fs::read_to_string(p.direct.join(rel)).unwrap();
+    let plain = read(board);
+    let mut marked: Value = serde_json::from_str(&plain).unwrap();
+    marked["outlined_texts"] = json!(true);
+    marked["format"] = json!(7);
+    let marked = serde_json::to_string_pretty(&marked).unwrap() + "\n";
+    let outlined = json!({"at": [10_000_000, 5_000_000], "format": 4, "kind": "ryueda.board-drawing",
+        "layer": "silk.top", "outline": {"polygons": [[[[0, 0], [600_000, 0], [0, 900_000]]]],
+        "size_nm": [1_000_000, 1_000_000], "text": "REV A", "thickness_nm": 150_000},
+        "rotation_mdeg": 0, "size_nm": [1_000_000, 1_000_000], "text": "REV A",
+        "thickness_nm": 150_000, "type": "text"});
+    let stale = || -> Vec<Value> {
+        fn walk(v: &Value, out: &mut Vec<Value>) {
+            match v {
+                Value::Object(o) if o.get("code") == Some(&json!("board_outline_mark_stale")) => {
+                    out.push(v.clone());
+                }
+                Value::Object(o) => o.values().for_each(|v| walk(v, out)),
+                Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        walk(&p.both_in("board", &["check"]).1, &mut out);
+        out
+    };
+    assert_eq!(stale(), Vec::<Value>::new());
+    // The mark, and no such text.
+    p.write(board, &marked);
+    let said = stale();
+    assert!(!said.is_empty());
+    assert_eq!(said[0]["severity"], "warning", "{said:?}");
+    let message = said[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("board edit main --name \"Main\""),
+        "{message}"
+    );
+    p.ok(&["board", "edit", "main", "--name", "Main"]);
+    assert_eq!(read(board), plain);
+    assert_eq!(stale(), Vec::<Value>::new());
+    // Such a text, and no mark.
+    p.write(
+        text,
+        &(serde_json::to_string_pretty(&outlined).unwrap() + "\n"),
+    );
+    assert!(!stale().is_empty());
+    p.ok(&["board", "edit", "main", "--name", "Main"]);
+    assert_eq!(read(board), marked);
+    assert_eq!(stale(), Vec::<Value>::new());
+}
+
 /// #2331: an imported text's own outline goes with it as it is moved or
 /// turned, and goes away, the answer saying so, once its words or its size
 /// are others: it never shows the old words.

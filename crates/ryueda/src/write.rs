@@ -206,9 +206,7 @@ fn outline_marks(after: &Project, writes: &Writes) -> Writes {
             continue;
         };
         let Ok(file) = &b.board.item else { continue };
-        let outlined = (b.drawings.values())
-            .filter_map(|d| d.item.as_ref().ok())
-            .any(|g| g.shape.has_outline());
+        let outlined = b.outlined();
         if file.outlined_texts != outlined {
             let file = bf::Board {
                 outlined_texts: outlined,

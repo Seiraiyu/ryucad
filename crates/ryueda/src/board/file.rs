@@ -981,7 +981,7 @@ mod tests {
             crate::conn::format_of(KEEPOUT_KIND, &json!({"keeps": []})),
             1
         );
-        assert_eq!(crate::merge::newest(BOARD_KIND), Some(6));
+        assert_eq!(crate::merge::newest(BOARD_KIND), Some(7));
         assert_eq!(crate::merge::newest(HOLE_KIND), Some(HOLE_NEWEST));
         assert_eq!(crate::merge::newest(KEEPOUT_KIND), Some(2));
     }
@@ -1242,7 +1242,12 @@ mod tests {
             crate::conn::format_of(BOARD_KIND, &json!({"name": "b", "mcad": plain})),
             3
         );
-        assert_eq!(BOARD_NEWEST, 6);
+        // An outlined text among its drawings is 7, and only while it is there.
+        assert_eq!(
+            crate::conn::format_of(BOARD_KIND, &json!({"name": "b", "outlined_texts": true})),
+            7
+        );
+        assert_eq!(BOARD_NEWEST, 7);
     }
 
     #[test]
