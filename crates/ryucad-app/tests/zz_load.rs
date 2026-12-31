@@ -31,6 +31,15 @@ fn ticks(pid: u32) -> u64 {
     let f: Vec<&str> = s[s.rfind(')').unwrap()..].split_whitespace().collect();
     f[12].parse::<u64>().unwrap() + f[13].parse::<u64>().unwrap()
 }
+/// Processor time in the program and in the system for it, in seconds.
+fn user_system(pid: u32) -> (f64, f64) {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let f: Vec<&str> = s[s.rfind(')').unwrap()..].split_whitespace().collect();
+    (
+        f[12].parse::<f64>().unwrap() / 100.0,
+        f[13].parse::<f64>().unwrap() / 100.0,
+    )
+}
 fn files(pid: u32) -> usize {
     std::fs::read_dir(format!("/proc/{pid}/fd")).map_or(0, |d| d.count())
 }
@@ -276,6 +285,10 @@ fn zz_load() {
     }
     sent();
     println!(
+        "RESULT {mode} daemon user, system: {:?} s",
+        user_system(daemon)
+    );
+    println!(
         "RESULT {mode} cpu daemon {:.1} s",
         ticks(daemon) as f64 / 100.0
     );
@@ -432,8 +445,8 @@ fn window(root: &Path, _dir: &Path) {
         };
         last = l.to_owned();
     }
-    let d = client::status_with(root, true).unwrap();
-    let daemon = d["pid"].as_u64().unwrap() as u32;
+    let end = Instant::now();
+    let daemon = daemon_pid(root).unwrap();
     println!(
         "RESULT window {} | cpu window {:.1} s daemon {:.1} s | {last}",
         came.say(),
@@ -448,7 +461,15 @@ fn window(root: &Path, _dir: &Path) {
     );
     println!("RESULT window threads {}", by_thread(child.id()));
     println!("RESULT daemon threads {}", by_thread(daemon));
-    for (m, v) in d["timings"]["methods"].as_object().unwrap() {
+    println!("RESULT daemon user, system: {:?} s", user_system(daemon));
+    // A daemon whose session a request holds leaves its timings out.
+    let mut d = client::status_with(root, true).unwrap();
+    while !d["timings"].is_object() && end.elapsed() < Duration::from_secs(60) {
+        std::thread::sleep(Duration::from_millis(50));
+        d = client::status_with(root, true).unwrap();
+    }
+    println!("RESULT timings after {:.1} s", end.elapsed().as_secs_f64());
+    for (m, v) in d["timings"]["methods"].as_object().into_iter().flatten() {
         println!(
             "RESULT window asked {m} {} held {:.0} ms publishes {}",
             v["count"],
