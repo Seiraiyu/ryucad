@@ -195,6 +195,54 @@ fn properties_link_a_parts_datasheets() {
     assert!(r.right() <= width && r.height() > 25.0, "{r:?} in {width}");
 }
 
+/// #2543: what arrives after a component's page is up (its footprint's
+/// facts, its release, a preview's refusal) moves none of its buttons: a
+/// click whose press and release fell either side of it was lost.
+#[test]
+fn a_page_filling_in_moves_no_button() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = library_project("library-still");
+    let mut h = library_open(&root);
+    h.get_by_label("47k").click();
+    frames_to(&mut h, "the page at rest", |a| {
+        a.opened()
+            .is_some_and(|w| w.library.page.footprint.is_some() && w.idle())
+    });
+    // The page as it first comes up, then with all that comes later.
+    let facts = {
+        let p = &mut h.state_mut().opened_mut().unwrap().library.page;
+        p.release = None;
+        p.facts.take().expect("the footprint's facts")
+    };
+    h.run_steps(2);
+    let labels = ["Show R1", "Maker's datasheet", "Distributor's datasheet"];
+    let before = labels.map(|l| h.get_by_label(l).rect());
+    let at = before[0].center();
+    h.hover_at(at);
+    h.drag_at(at);
+    h.step();
+    {
+        let p = &mut h.state_mut().opened_mut().unwrap().library.page;
+        p.facts = Some(facts);
+        p.release = Some("released at B".into());
+        p.error = Some(ryu_doc::error::Error::new(
+            ryu_doc::error::Code::Internal,
+            "the symbol can't be drawn",
+        ));
+    }
+    h.step();
+    assert_eq!(labels.map(|l| h.get_by_label(l).rect()), before);
+    assert!(h.query_by_label("Release: released at B").is_some());
+    h.drop_at(at);
+    frames_to(&mut h, "R1 selected", |a| {
+        a.opened()
+            .is_some_and(|w| w.selection.iter().any(|r| r.ends_with("r1")))
+    });
+}
+
 /// #2158: a write to the library runs the tile's search again. #2160: a
 /// use's Show brings the Sheet tile in front of the Board's.
 #[test]
