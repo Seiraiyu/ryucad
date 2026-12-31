@@ -937,6 +937,23 @@ pub fn prepare_job(
             Box::new(move |s: &mut Session| s.caches_mut().apart_mut().join(got))
         }));
     }
+    if let Request::HistoryLog { part, limit } = req {
+        let session = slot.as_mut()?;
+        let known = session.caches_mut().walks_mut().known();
+        let root = session.root().to_path_buf();
+        let part = part.as_deref().map(crate::part::part_id);
+        let part = part.transpose().ok()?;
+        let limit = limit.unwrap_or(crate::git::HISTORY);
+        return Some(Box::new(move || {
+            let part = part.as_ref().map(Id::as_str);
+            let got = crate::git::walk_ahead(&root, &known, part, limit);
+            Box::new(move |s: &mut Session| {
+                if let Some(walk) = got {
+                    s.caches_mut().walks_mut().put(walk);
+                }
+            })
+        }));
+    }
     let Request::MeshGet {
         part,
         feature,

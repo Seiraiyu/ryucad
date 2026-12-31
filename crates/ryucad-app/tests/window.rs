@@ -68,6 +68,18 @@ fn viewing_sized(p: &Project, height: f32) -> Harness<'static, App> {
 
 /// A window `size` big at `ppp` pixels a point (2 is a Retina display, #1370).
 fn viewing_at(p: &Project, size: egui::Vec2, ppp: f32) -> Harness<'static, App> {
+    viewing_from(p, size, ppp, |_| {})
+}
+
+/// [`viewing_at`], with `start` run on the app before its first frame. The
+/// harness draws frames as it is built, and a small model can be loaded and
+/// framed by the time it returns (#2634).
+fn viewing_from(
+    p: &Project,
+    size: egui::Vec2,
+    ppp: f32,
+    start: impl FnOnce(&mut App) + 'static,
+) -> Harness<'static, App> {
     // Every window test shares the preferences: each window starts from
     // the default tiles, whatever the last one left. Set from a project
     // of its own: `p` may be damaged on purpose, and refuse the CLI.
@@ -84,7 +96,11 @@ fn viewing_at(p: &Project, size: egui::Vec2, ppp: f32) -> Harness<'static, App> 
         .with_size(size)
         .with_pixels_per_point(ppp)
         .wgpu()
-        .build_eframe(move |cc| App::open(&cc.egui_ctx, Some(&root), ryucad()))
+        .build_eframe(move |cc| {
+            let mut app = App::open(&cc.egui_ctx, Some(&root), ryucad());
+            start(&mut app);
+            app
+        })
 }
 
 /// [`viewing_sized`] at the usual height.
@@ -1169,9 +1185,11 @@ fn a_load_ends_at_the_view_of_everything_however_it_arrives() {
     write(stage.path(), &spec, &[]);
     common::copy_project(stage.path(), &p.root);
     for work in [20, 16_384] {
-        let mut h = window(&p);
-        h.state_mut().opened_mut().view.landing_work = work;
-        let from = h.state().opened().view.nav.camera.clone();
+        // In View throughout: Direct edit's bar would make the view shorter,
+        // and a load already framed by then isn't framed again (#2634).
+        let mut h = viewing_from(&p, egui::vec2(1600.0, 1000.0), 1.0, move |a| {
+            a.opened_mut().view.landing_work = work;
+        });
         let t = Instant::now();
         loop {
             h.step();
@@ -1184,7 +1202,6 @@ fn a_load_ends_at_the_view_of_everything_however_it_arrives() {
             std::thread::sleep(Duration::from_millis(2));
         }
         let c = h.state().opened().view.nav.camera.clone();
-        assert!(c != from, "never framed");
         assert!(same_camera(&c, &whole_fit(&h, &c)), "{work} a frame: {c:?}");
     }
 }
@@ -12342,4 +12359,111 @@ fn the_last_paint_wins_whole_or_face() {
         .select(vec![face.clone()], ryucad::live::SelectMode::Replace);
     let c = paint(&mut h, &[("frame/b1", r)]);
     assert!(red(c), "lit over the selection: {c:?}");
+}
+
+/// The person closes the window: whether it went, or was held.
+fn close(h: &mut Harness<'static, App>) -> bool {
+    let root = h.input_mut().viewports.entry(egui::ViewportId::ROOT);
+    root.or_default().events.push(egui::ViewportEvent::Close);
+    h.step();
+    let root = &h.output().viewport_output[&egui::ViewportId::ROOT];
+    !root.commands.contains(&egui::ViewportCommand::CancelClose)
+}
+
+/// Steps frames until the window closes itself, 30 s at most.
+#[track_caller]
+fn closes_itself(h: &mut Harness<'static, App>) {
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        h.step();
+        let root = &h.output().viewport_output[&egui::ViewportId::ROOT];
+        if root.commands.contains(&egui::ViewportCommand::Close) {
+            assert!(close(h));
+            return;
+        }
+        assert!(Instant::now() < end, "never closed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Steps frames until the person is asked about the unanswered write.
+#[track_caller]
+fn asked(h: &mut Harness<'static, App>) {
+    let end = Instant::now() + Duration::from_secs(30);
+    while h.query_by_label(ryu_app::closing::TITLE).is_none() {
+        assert!(Instant::now() < end, "never asked");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    h.step();
+}
+
+/// A window whose undo of an agent's edit (radius 5 mm) is unanswered,
+/// another process having the project's lock.
+fn unanswered() -> (Project, Harness<'static, App>, ryu_session::lock::Held) {
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    p.ok(&["feature", "edit", "p", "boss", "--param", "radius=5"]);
+    let edit = |a: &App| {
+        let entries = &a.opened().ws.activity.entries;
+        let e = entries.iter().find(|e| e["method"] == "feature.edit");
+        e.and_then(|e| e["seq"].as_u64())
+    };
+    frames(&mut h, |a| edit(a).is_some());
+    let held = ryu_session::lock::try_take::<ryucad::Cad>(&p.root, "import").unwrap();
+    let held = held.expect("nobody else has it");
+    let seq = edit(h.state());
+    h.state_mut().opened_mut().ws.undo(seq);
+    (p, h, held)
+}
+
+/// #2628: an undo sent just before the window closes or leaves its project,
+/// while another process has the project's lock: it says it isn't saved,
+/// and goes once it is, or at once if the person says so.
+#[test]
+fn a_window_waits_for_an_edit_sent_just_before_it_closes() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let radius =
+        |p: &Project| p.ok(&["feature", "show", "p", "boss"])["params"]["radius"]["value"].clone();
+    // It waits, and closes by itself.
+    let (p, mut h, held) = unanswered();
+    assert!(!close(&mut h), "held for the undo");
+    asked(&mut h);
+    drop(held);
+    closes_itself(&mut h);
+    assert_eq!(radius(&p), "3 mm");
+    // Told to close anyway.
+    let (p, mut h, held) = unanswered();
+    assert!(!close(&mut h));
+    asked(&mut h);
+    h.get_by_label(&ryu_app::closing::leave(1)).click();
+    closes_itself(&mut h);
+    assert_eq!(radius(&p), "5 mm", "the lock is still held");
+    drop(held);
+    // Told to stay: it does, and the undo is made.
+    let (p, mut h, held) = unanswered();
+    assert!(!close(&mut h));
+    asked(&mut h);
+    h.get_by_label(ryu_app::closing::STAY).click();
+    h.step();
+    drop(held);
+    frames(&mut h, |a| {
+        let undo = |e: &serde_json::Value| e["kind"] == "undo";
+        a.opened().ws.activity.entries.iter().any(undo)
+    });
+    assert!(h.query_by_label(ryu_app::closing::TITLE).is_none());
+    assert_eq!(radius(&p), "3 mm");
+    // Another project in the same window waits the same.
+    let (p, mut h, held) = unanswered();
+    let other = Project::named("other");
+    h.state_mut().go(&other.root);
+    asked(&mut h);
+    assert_eq!(h.state().opened().ws.root, p.root);
+    drop(held);
+    frames(&mut h, |a| a.opened().ws.root == other.root);
+    assert_eq!(radius(&p), "3 mm");
 }

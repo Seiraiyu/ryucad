@@ -124,11 +124,13 @@ pub(crate) fn history_log(
         session.project().part(p)?;
     }
     let files = session.snapshot();
+    let root = session.root().to_path_buf();
     crate::git::history(
-        session.root(),
+        &root,
         &files,
+        session.caches_mut().walks_mut(),
         part.as_ref().map(Id::as_str),
-        limit.unwrap_or(50),
+        limit.unwrap_or(crate::git::HISTORY),
     )
 }
 

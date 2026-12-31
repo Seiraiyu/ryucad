@@ -225,6 +225,38 @@ pub struct Fresh {
     stamps: Stamps,
     /// `None` in process: every check is a full one.
     watching: Option<Watching>,
+    /// Changes the stamps hold and no check has given its session, or
+    /// that the session couldn't load ([`Fresh::owe`]): the next check
+    /// gives them (#2366).
+    owed: Vec<(String, &'static str)>,
+    /// The last check failed, after it took the events that named its
+    /// files: the next checks every file.
+    failed: bool,
+}
+
+/// `path`'s change since a session last loaded it: `owed`, then `now`.
+fn since(owed: &'static str, now: &'static str) -> &'static str {
+    match (owed, now) {
+        ("created", "modified") => "created",
+        ("deleted", "created") => "modified",
+        _ => now,
+    }
+}
+
+/// `owed` and then `found`, one change a path, sorted.
+fn joined(
+    owed: Vec<(String, &'static str)>,
+    found: Vec<(String, &'static str)>,
+) -> Vec<(String, &'static str)> {
+    if owed.is_empty() {
+        return found;
+    }
+    let mut all: std::collections::BTreeMap<_, _> = owed.into_iter().collect();
+    for (path, now) in found {
+        let how = all.get(&path).map_or(now, |owed| since(owed, now));
+        all.insert(path, how);
+    }
+    all.into_iter().collect()
 }
 
 /// Whether a narrowed check may trust events to name every change made
@@ -287,6 +319,8 @@ impl Fresh {
             root: root.to_path_buf(),
             stamps,
             watching: None,
+            owed: Vec::new(),
+            failed: false,
         })
     }
 
@@ -299,6 +333,8 @@ impl Fresh {
             root: root.to_path_buf(),
             stamps: Stamps::frozen(root, files),
             watching: None,
+            owed: Vec::new(),
+            failed: false,
         }
     }
 
@@ -307,12 +343,39 @@ impl Fresh {
     /// than written (ryucad's capture sink).
     pub fn freeze(&mut self, files: Files) {
         self.stamps = Stamps::frozen(&self.root, files);
+        self.owed.clear();
+        self.failed = false;
+    }
+
+    /// Gives back `changes` a check gave that the session couldn't load:
+    /// the next check gives them again, so the session never answers from
+    /// what it read before them as if it were up to date (#2366).
+    pub fn owe(&mut self, changes: Vec<(String, &'static str)>) {
+        self.owed = changes;
+    }
+
+    /// What a check `found`, with what is owed; a failed one is owed a
+    /// full check.
+    fn settled(
+        &mut self,
+        found: Result<Vec<(String, &'static str)>>,
+    ) -> Result<Vec<(String, &'static str)>> {
+        self.failed = found.is_err();
+        // A failed check leaves what is owed as it is.
+        let found = found?;
+        Ok(joined(std::mem::take(&mut self.owed), found))
     }
 
     /// Checks every file, whatever events said, counting nothing: after a
     /// product had another tool write its folder (ryucad's `branch.switch`
     /// through Git) before any event came. Returns what changed, sorted.
     pub fn check_all<T: Tracked>(&mut self) -> Result<Vec<(String, &'static str)>> {
+        let found = self.every::<T>();
+        self.settled(found)
+    }
+
+    /// Every file checked.
+    fn every<T: Tracked>(&mut self) -> Result<Vec<(String, &'static str)>> {
         // Every file is read anyway: drop what this process noted.
         let _ = ryu_doc::source::take_written(std::slice::from_ref(&self.root));
         let listed = T::listed(&self.root)?;
@@ -382,9 +445,23 @@ impl Fresh {
     /// session checks those that events named, and every file when they
     /// can't say, every `every`, or while `outside` (the session also
     /// reads files outside its folder, which the watch can't see). Any
-    /// other session checks every file. Returns what changed, sorted.
+    /// other session checks every file, as does the check after one that
+    /// failed. Returns what changed, sorted.
     pub fn check<T: Tracked>(&mut self, outside: bool) -> Result<Vec<(String, &'static str)>> {
         let writes = WRITES_NEXT.with(|w| w.replace(false));
+        let found = match self.failed {
+            true => self.every::<T>(),
+            false => self.check_named::<T>(outside, writes),
+        };
+        self.settled(found)
+    }
+
+    /// [`Fresh::check`]'s, before what is owed.
+    fn check_named<T: Tracked>(
+        &mut self,
+        outside: bool,
+        writes: bool,
+    ) -> Result<Vec<(String, &'static str)>> {
         let root = self.root.clone();
         let Some(Watching {
             watch: Ok(watch),
@@ -439,7 +516,16 @@ impl Fresh {
             *last_full = Instant::now();
             stats.full += 1;
             stats.last_full = Some("the time came to check every file");
-            let missed = self.stamps.scan(&root, T::listed(&root)?)?;
+            let missed = T::listed(&root).and_then(|l| self.stamps.scan(&root, l));
+            let missed = match missed {
+                Ok(m) => m,
+                Err(e) => {
+                    // The stamps hold what the narrowed check found, and
+                    // what was owed before it still is.
+                    self.owed = joined(std::mem::take(&mut self.owed), changes);
+                    return Err(e);
+                }
+            };
             if !missed.is_empty() {
                 if stats.missed == 0 {
                     eprintln!(
@@ -467,6 +553,16 @@ impl Fresh {
     /// `outside`, every file is. Counts nothing. Returns what changed,
     /// sorted (ryueda's `adopt`, moved).
     pub fn adopt<T: Tracked>(
+        &mut self,
+        written: &[String],
+        outside: bool,
+    ) -> Result<Vec<(String, &'static str)>> {
+        let found = self.adopt_named::<T>(written, outside || self.failed);
+        self.settled(found)
+    }
+
+    /// [`Fresh::adopt`]'s, before what is owed.
+    fn adopt_named<T: Tracked>(
         &mut self,
         written: &[String],
         outside: bool,
@@ -553,6 +649,128 @@ mod tests {
         fs::write(root.join("b.json"), "b").unwrap();
         let marks = d.path().join("m");
         (d, root, marks)
+    }
+
+    std::thread_local! {
+        /// The file [`Vanishing`]'s next listing removes once listed.
+        static VANISHES: std::cell::RefCell<Option<PathBuf>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// The toy, a file of it removed between a listing and its reads.
+    struct Vanishing;
+
+    impl Tracked for Vanishing {
+        const NAME: &'static str = "vanishing";
+        fn listed(root: &Path) -> Result<Vec<(PathBuf, fs::Metadata)>> {
+            let listed = Toy::listed(root);
+            if let Some(p) = VANISHES.with(|v| v.borrow_mut().take()) {
+                fs::remove_file(p).unwrap();
+            }
+            listed
+        }
+        fn tracks(rel: &str) -> bool {
+            Toy::tracks(rel)
+        }
+        fn keep(rel: &str) -> bool {
+            Toy::keep(rel)
+        }
+    }
+
+    /// `a/d/y.json` goes between the next listing and its reads. Its time
+    /// is in the future, so every check reads it.
+    fn vanishes(root: &Path) {
+        let y = root.join("a/d/y.json");
+        let later = std::time::SystemTime::now() + Duration::from_secs(3600);
+        let f = fs::File::options().write(true).open(&y).unwrap();
+        f.set_modified(later).unwrap();
+        VANISHES.with(|v| *v.borrow_mut() = Some(y));
+    }
+
+    fn given(changes: Vec<(String, &'static str)>) -> Vec<String> {
+        let line = |(p, how)| format!("{how} {p}");
+        changes.into_iter().map(line).collect()
+    }
+
+    /// #2366: a check that fails partway loses nothing it had found.
+    #[test]
+    fn a_failed_check_s_changes_are_the_next_one_s() {
+        let (_d, root, _) = project();
+        let mut f = Fresh::open::<Vanishing>(&root).unwrap();
+        fs::write(root.join("a/a.json"), "new").unwrap();
+        fs::write(root.join("a/x.json"), "x, longer").unwrap();
+        vanishes(&root);
+        let before = f.stamps().digest();
+        assert!(f.check::<Vanishing>(false).is_err());
+        assert_eq!(f.stamps().digest(), before, "a failed scan changes nothing");
+        assert_eq!(
+            given(f.check::<Vanishing>(false).unwrap()),
+            [
+                "created a/a.json",
+                "deleted a/d/y.json",
+                "modified a/x.json"
+            ]
+        );
+        assert!(f.check::<Vanishing>(false).unwrap().is_empty());
+    }
+
+    /// The same watched, where the narrowed check takes the change in and
+    /// the full check after it fails.
+    #[test]
+    fn a_change_found_before_a_failed_full_check_is_the_next_one_s() {
+        let (_d, root, marks) = project();
+        let mut f = Fresh::open::<Vanishing>(&root).unwrap();
+        f.watch::<Vanishing>(&marks, Duration::ZERO);
+        f.check::<Vanishing>(false).unwrap();
+        fs::write(root.join("a/x.json"), "x, longer").unwrap();
+        vanishes(&root);
+        assert!(f.check::<Vanishing>(false).is_err());
+        assert_eq!(
+            given(f.check::<Vanishing>(false).unwrap()),
+            ["deleted a/d/y.json", "modified a/x.json"]
+        );
+        assert!(f.check::<Vanishing>(false).unwrap().is_empty());
+    }
+
+    /// What a session couldn't load is still owed after the full check
+    /// that follows fails too.
+    #[test]
+    fn what_is_owed_survives_a_failed_full_check() {
+        let (_d, root, marks) = project();
+        let mut f = Fresh::open::<Vanishing>(&root).unwrap();
+        f.watch::<Vanishing>(&marks, Duration::ZERO);
+        f.check::<Vanishing>(false).unwrap();
+        fs::write(root.join("a/x.json"), "x, longer").unwrap();
+        let first = f.check::<Vanishing>(false).unwrap();
+        f.owe(first);
+        vanishes(&root);
+        assert!(f.check::<Vanishing>(false).is_err());
+        assert_eq!(
+            given(f.check::<Vanishing>(false).unwrap()),
+            ["deleted a/d/y.json", "modified a/x.json"]
+        );
+        assert!(f.check::<Vanishing>(false).unwrap().is_empty());
+    }
+
+    /// What a session couldn't load is given again, as it differs from
+    /// what the session last loaded.
+    #[test]
+    fn owed_changes_join_the_next_check_s() {
+        let (_d, root, _) = project();
+        let mut f = Fresh::open::<Toy>(&root).unwrap();
+        fs::write(root.join("a/n.json"), "n").unwrap();
+        fs::remove_file(root.join("a/x.json")).unwrap();
+        let first = f.check::<Toy>(false).unwrap();
+        assert_eq!(
+            given(first.clone()),
+            ["created a/n.json", "deleted a/x.json"]
+        );
+        f.owe(first);
+        fs::write(root.join("a/n.json"), "n, longer").unwrap();
+        fs::write(root.join("a/x.json"), "x, back").unwrap();
+        let next = f.check::<Toy>(false).unwrap();
+        assert_eq!(given(next), ["created a/n.json", "modified a/x.json"]);
+        assert!(f.check::<Toy>(false).unwrap().is_empty());
     }
 
     fn rels(root: &Path, files: Vec<(PathBuf, fs::Metadata)>) -> Vec<String> {
