@@ -10883,10 +10883,9 @@ fn a_failed_fetch_tells_no_token_and_logs_none() {
     });
     let p = Pair::new();
     p.ok(&["init", "--unit", "mm"]);
-    let url = format!("http://s3cret@127.0.0.1:{port}/lib.git");
-    for root in [&p.direct, &p.daemon] {
+    let deps_add = |root: &Path, url: &str| {
         let out = p
-            .piped(root, &["deps", "add", &url])
+            .piped(root, &["deps", "add", url])
             .env("RYUCAD_DEPS_DIR", root.with_extension("deps"))
             .output()
             .unwrap();
@@ -10895,13 +10894,22 @@ fn a_failed_fetch_tells_no_token_and_logs_none() {
             String::from_utf8_lossy(&out.stdout),
             String::from_utf8_lossy(&out.stderr)
         );
-        assert_eq!(out.status.code(), Some(4), "{said}");
+        assert!(!said.contains("s3cret"), "{said}");
+        (out.status.code(), said)
+    };
+    for root in [&p.direct, &p.daemon] {
+        let host = format!("127.0.0.1:{port}");
+        let (code, said) = deps_add(root, &format!("http://{host}/lib.git?token=s3cret"));
+        assert_eq!(code, Some(4), "{said}");
         assert!(said.contains("the server answered HTTP 503"), "{said}");
         assert!(
-            said.contains(&format!("http://***@127.0.0.1:{port}/lib.git")),
+            said.contains(&format!("http://{host}/lib.git?***")),
             "{said}"
         );
-        assert!(!said.contains("s3cret"), "{said}");
+        // A password is refused before any fetch, and not repeated.
+        let (code, said) = deps_add(root, &format!("http://me:s3cret@{host}/lib.git"));
+        assert_eq!(code, Some(1), "{said}");
+        assert!(said.contains("dependency_invalid"), "{said}");
     }
     // What the daemon keeps beside its socket, its log among it.
     let mut logs = 0;
