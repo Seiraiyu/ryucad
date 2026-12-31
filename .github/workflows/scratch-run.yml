@@ -47,7 +47,7 @@ jobs:
       - if: ${{ !cancelled() && matrix.part == 'extra' }}
         run: cargo test -p ryucad --test daemon --no-fail-fast
       - if: ${{ !cancelled() && matrix.part == 'extra' }}
-        run: cargo test -p ryueda --lib session:: --no-fail-fast
+        run: 'cargo test -p ryueda --lib session:: --no-fail-fast'
       - if: ${{ !cancelled() && matrix.part == 'extra' && runner.os == 'Linux' }}
         run: cargo clippy -p ryu-session -p ryuplm -p ryudfm -p ryueda -p ryucad -p ryucad-app --all-targets -- -D warnings
       - if: ${{ failure() && matrix.part == 'plm' }}
