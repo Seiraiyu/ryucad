@@ -931,7 +931,7 @@ pub fn plain(p: PathBuf) -> PathBuf {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::time::{Duration, Instant};
+    use std::time::Duration;
 
     /// An overlay reads as the files it stands for, copied and changed.
     #[test]
