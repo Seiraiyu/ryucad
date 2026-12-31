@@ -1,0 +1,30 @@
+name: scratch 61 tests
+on:
+  push:
+    branches: [scratch-r61-tests]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+jobs:
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - name: without the files, each ignored test fails
+        run: |
+          cargo test --release -p ryustep --test checks --no-fail-fast -- --ignored > log 2>&1 && { cat log; exit 1; }
+          grep -E "^test |missing|test result" log
+          grep -q "test result: FAILED. 0 passed; 10 failed" log
+      - name: with them, the pinned three pass
+        if: always()
+        run: |
+          sh scripts/fetch-corpus.sh > /dev/null
+          cargo test --release -p ryustep --test checks -- --exact --ignored coincident_halves_sharing_their_meridians_check saddle_tangencies_at_shared_vertices_check ctc_02s_saddle_contact_checks
+      - if: always()
+        run: cargo test -p ryu-doc --test release_only
+      - if: always()
+        run: cargo clippy -p ryustep -p ryucad-app -p ryu-doc --all-targets -- -D warnings
