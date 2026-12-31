@@ -40,10 +40,14 @@ struct Weighed {
     size: Option<f64>,
 }
 
-/// The diagonal of `body`'s box.
-fn size_of(body: &ryukei::topo::Body) -> Option<f64> {
+/// The diagonal of `body`'s box, and the furthest a point of it is from
+/// `p`.
+fn size_of(body: &ryukei::topo::Body, p: Point3) -> Option<(f64, f64)> {
     let (lo, hi) = crate::inspect::body_extent(body)?;
-    Some(Vector3::new(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]).length())
+    let size = Vector3::new(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]).length();
+    let at = [p.x, p.y, p.z];
+    let far = |k: usize| (lo[k] - at[k]).abs().max((hi[k] - at[k]).abs());
+    Some((size, Vector3::new(far(0), far(1), far(2)).length()))
 }
 
 impl Cache {
@@ -109,8 +113,8 @@ struct Share<'a> {
     part: Id,
     solid: &'a Id,
     /// The diagonal of the solid's box. A field body has none: the bounds
-    /// of its centre and inertia are a whole cell's diagonal over all its
-    /// skin, far wider than their errors (#2456), so they aren't judged.
+    /// of its centre and inertia take every cell its skin crosses as wholly
+    /// wrong, far wider than their errors (#2456), so they aren't judged.
     size: Option<f64>,
     density: Option<f64>,
     props: Arc<MassProperties>,
@@ -204,12 +208,21 @@ fn weigh(cache: &mut Cache, wanted: &[(String, &Located, f64)], opts: &MassOptio
         .map(|(k, l, d)| {
             let solid = format!("{}/{}", l.part, l.solid);
             // A reference is weighed from its mesh, when it closes.
-            let m = if l.built.reference {
+            let mut m = if l.built.reference {
                 reference::weigh(&l.built, *d, &solid)
             } else {
                 kernel::mass(&l.built.body, *d, opts).map_err(|e| failed(e, &[&solid]))
             };
-            let size = size_of(&l.built.body);
+            let mut size = None;
+            // The solid's centre is in its box, so none is further off than
+            // the box reaches; one the box's length off still says nothing
+            // (#2456).
+            if let Ok(m) = &mut m
+                && let Some((s, reach)) = size_of(&l.built.body, m.centre)
+            {
+                m.centre_bound = m.centre_bound.min(s.max(reach));
+                size = Some(s);
+            }
             let props = m.map(Arc::new);
             (k, props.map(|props| Weighed { props, size }))
         })
