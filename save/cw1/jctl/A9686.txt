@@ -1,0 +1,1 @@
+J2 A9686 U | LOOK f13 pib-wrong 1/3890 both 0 pib-only 0 mesh-only 0 close 1 chord 7.7e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 288354 | close 0.01291179661177456 0.0019729481770603785 0.03191699210351997 near 4.4e-8

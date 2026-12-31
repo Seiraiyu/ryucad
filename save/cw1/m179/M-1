@@ -1,0 +1,46 @@
+J2 A618 I | refused
+J2 A618 U | refused
+J2 A703 I | refused
+J2 A703 U | refused
+J2 A2152 I | refused
+J2 A2152 U | refused
+J2 A2862 I | refused
+J2 A2862 U | refused
+J2 A3939 I | refused
+J2 A3939 U | refused
+J2 A5270 I | refused
+J2 A5270 U | refused
+J2 A7981 I | refused
+J2 A7981 U | refused
+J2 A10663 I | refused
+J2 A10663 U | refused
+J2 A12384 I | refused
+J2 A12384 U | refused
+J2 A100 I | refused
+J2 A100 U | refused
+J2 A1133 S | RIGHT f11 pib-wrong 0/3886 both 0 pib-only 0 mesh-only 0 close 0 chord 6.2e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 688298 | 
+J2 A1133 I | RIGHT f12 pib-wrong 0/3886 both 0 pib-only 0 mesh-only 0 close 0 chord 6.2e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 348 | 
+J2 A1547 S | refused
+J2 A1547 I | refused
+J2 A1885 S | RIGHT f7 pib-wrong 0/3738 both 0 pib-only 0 mesh-only 0 close 0 chord 2.0e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 869910 | 
+J2 A1885 U | RIGHT f10 pib-wrong 0/3738 both 0 pib-only 0 mesh-only 0 close 0 chord 2.0e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 869912 | 
+J2 A2747 I | refused
+J2 A2747 U | refused
+J2 A3303 I | refused
+J2 A3303 U | refused
+J2 A3725 I | refused
+J2 A3725 U | refused
+J2 A5281 S | refused
+J2 A5281 I | refused
+J2 A5550 S | RIGHT f6 pib-wrong 0/3878 both 0 pib-only 0 mesh-only 0 close 0 chord 5.2e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 530978 | 
+J2 A5550 I | RIGHT f6 pib-wrong 0/3878 both 0 pib-only 0 mesh-only 0 close 0 chord 5.2e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 3864 | 
+J2 A5550 U | RIGHT f12 pib-wrong 0/3878 both 0 pib-only 0 mesh-only 0 close 0 chord 5.2e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 531004 | 
+J2 A7081 I | RIGHT f13 pib-wrong 0/3762 both 0 pib-only 0 mesh-only 0 close 0 chord 2.8e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 162 | 
+J2 A7081 U | refused
+J2 A9116 I | refused
+J2 A9116 U | refused
+J2 A11802 I | refused
+J2 A11802 U | refused
+J2 A12666 I | RIGHT f12 pib-wrong 0/3822 both 0 pib-only 0 mesh-only 0 close 0 chord 3.3e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 10316 | 
+J2 A12666 U | RIGHT f5 pib-wrong 0/3822 both 0 pib-only 0 mesh-only 0 close 0 chord 3.3e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 536506 | 
+J2 A14898 I | RIGHT f14 pib-wrong 0/3572 both 0 pib-only 0 mesh-only 0 close 0 chord 1.0e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 244 | 

@@ -1,0 +1,44 @@
+J2 A637 I | refused
+J2 A637 U | refused
+J2 A1040 I | refused
+J2 A1040 U | refused
+J2 A2370 I | refused
+J2 A2370 U | refused
+J2 A3197 I | refused
+J2 A3197 U | refused
+J2 A4849 I | refused
+J2 A4849 U | refused
+J2 A6193 I | refused
+J2 A6193 U | refused
+J2 A8520 I | refused
+J2 A8520 U | refused
+J2 A12002 I | refused
+J2 A12002 U | refused
+J2 A13664 S | refused
+J2 A13664 I | refused
+J2 A576 S | RIGHT f10 pib-wrong 0/3936 both 0 pib-only 0 mesh-only 0 close 0 chord 1.7e-6 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 145076 | 
+J2 A576 I | RIGHT f12 pib-wrong 0/3936 both 0 pib-only 0 mesh-only 0 close 0 chord 1.7e-6 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 606 | 
+J2 A1441 I | RIGHT f6 pib-wrong 0/3976 both 0 pib-only 0 mesh-only 0 close 0 chord 2.8e-6 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 18326 | 
+J2 A1441 U | RIGHT f9 pib-wrong 0/3976 both 0 pib-only 0 mesh-only 0 close 0 chord 2.8e-6 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 343184 | 
+J2 A1597 S | refused
+J2 A1597 I | refused
+J2 A2409 I | refused
+J2 A2409 U | refused
+J2 A3068 I | refused
+J2 A3068 U | refused
+J2 A3582 I | refused
+J2 A3582 U | refused
+J2 A3816 I | refused
+J2 A3816 U | refused
+J2 A5508 I | RIGHT f12 pib-wrong 0/3702 both 0 pib-only 0 mesh-only 0 close 0 chord 1.5e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 346 | 
+J2 A5508 U | RIGHT f6 pib-wrong 0/3702 both 0 pib-only 0 mesh-only 0 close 0 chord 1.5e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 3392 | 
+J2 A6715 I | RIGHT f20 pib-wrong 0/3808 both 0 pib-only 0 mesh-only 0 close 0 chord 3.6e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 5806 | 
+J2 A6715 U | RIGHT f18 pib-wrong 0/3808 both 0 pib-only 0 mesh-only 0 close 0 chord 3.6e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 275108 | 
+J2 A7922 S | refused
+J2 A7922 I | refused
+J2 A10794 S | refused
+J2 A10794 I | refused
+J2 A12504 I | RIGHT f7 pib-wrong 0/3972 both 0 pib-only 0 mesh-only 0 close 0 chord 2.1e-6 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 15316 | 
+J2 A12504 U | RIGHT f8 pib-wrong 0/3972 both 0 pib-only 0 mesh-only 0 close 0 chord 2.1e-6 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 371046 | 
+J2 A14731 I | refused
+J2 A14731 U | refused

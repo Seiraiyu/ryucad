@@ -1,0 +1,46 @@
+J2 A116 I | refused
+J2 A116 U | refused
+J2 A649 I | refused
+J2 A649 U | refused
+J2 A1058 I | refused
+J2 A1058 U | refused
+J2 A2529 I | refused
+J2 A2529 U | refused
+J2 A3874 S | refused
+J2 A3874 I | refused
+J2 A5071 I | refused
+J2 A5071 U | refused
+J2 A7158 I | refused
+J2 A7158 U | refused
+J2 A8617 I | refused
+J2 A8617 U | refused
+J2 A12318 I | refused
+J2 A12318 U | refused
+J2 A57 S | RIGHT f8 pib-wrong 0/3900 both 0 pib-only 0 mesh-only 0 close 0 chord 6.7e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 513698 | 
+J2 A57 I | RIGHT f9 pib-wrong 0/3900 both 0 pib-only 0 mesh-only 0 close 0 chord 6.7e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 10860 | 
+J2 A680 I | refused
+J2 A680 U | refused
+J2 A1446 I | refused
+J2 A1446 U | refused
+J2 A1648 I | refused
+J2 A1648 U | refused
+J2 A2496 U | refused
+J2 A3107 I | refused
+J2 A3107 U | refused
+J2 A3696 S | RIGHT f4 pib-wrong 0/3793 both 0 pib-only 0 mesh-only 0 close 0 chord 1.0e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 1476908 | 
+J2 A3696 I | RIGHT f4 pib-wrong 0/3793 both 0 pib-only 0 mesh-only 0 close 0 chord 1.0e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 3428 | 
+J2 A3824 I | refused
+J2 A3824 U | refused
+J2 A5534 S | RIGHT f7 pib-wrong 0/3895 both 0 pib-only 0 mesh-only 0 close 0 chord 6.2e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 423682 | 
+J2 A5534 I | RIGHT f7 pib-wrong 0/3895 both 0 pib-only 0 mesh-only 0 close 0 chord 6.2e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 342 | 
+J2 A5534 U | RIGHT f12 pib-wrong 0/3895 both 0 pib-only 0 mesh-only 0 close 0 chord 6.2e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 423704 | 
+J2 A6888 I | refused
+J2 A6888 U | refused
+J2 A8359 S | refused
+J2 A8359 I | refused
+J2 A11154 I | refused
+J2 A11154 U | refused
+J2 A12522 I | RIGHT f20 pib-wrong 0/3899 both 0 pib-only 0 mesh-only 0 close 0 chord 9.0e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 3570 | 
+J2 A12522 U | RIGHT f19 pib-wrong 0/3899 both 0 pib-only 0 mesh-only 0 close 0 chord 9.0e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 307036 | 
+J2 A14828 I | refused
+J2 A14828 U | refused
