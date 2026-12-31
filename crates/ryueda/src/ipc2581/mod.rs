@@ -187,6 +187,7 @@ pub fn build_board(
         drawings: BTreeMap::new(),
         in_pours: BTreeMap::new(),
         approximate: BTreeMap::new(),
+        in_file: Default::default(),
         via_in_pad_from: None,
     };
     // The holes placed pins took.
