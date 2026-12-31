@@ -123,7 +123,7 @@ pub struct Session {
     /// rebuilds, by what it was counted from (the epoch, the names learnt,
     /// the models and verdicts kept, the files kept open): counted again
     /// only when one of them moves.
-    fixed_key: Option<[u64; 7]>,
+    fixed_key: Option<[u64; 8]>,
     /// Where this session's writes go (see [`Sink`]).
     sink: Sink,
 }
@@ -279,6 +279,23 @@ impl Session {
         self
     }
 
+    /// A budget of `max` bytes for a session that has none (no daemon's),
+    /// until [`Session::hold_everything`]; whether it was given one. Passing
+    /// it says nothing: nobody set it.
+    pub(crate) fn hold_within(&mut self, max: u64) -> bool {
+        if self.store.budget.on() {
+            return false;
+        }
+        self.store.budget.max = max;
+        self.store.budget.too_small = true;
+        true
+    }
+
+    /// Takes [`Session::hold_within`]'s budget away.
+    pub(crate) fn hold_everything(&mut self) {
+        self.store.budget = Default::default();
+    }
+
     /// Lets go of what the budget doesn't cover, once a request has
     /// answered: past it, the revisions' sessions let go of their parts'
     /// rebuilds first, then this one of its parts', least recently used
@@ -316,6 +333,7 @@ impl Session {
             self.caches.verdicts(),
             crate::import::opened_bytes(),
             self.store.results.len() as u64,
+            self.caches.file_styles().looks(),
         ];
         if self.fixed_key == Some(key) {
             return;
@@ -339,6 +357,7 @@ impl Session {
             occurrences: self.store.assembly_occurrences(&self.project),
             opened_bytes: key[5],
             verdicts: key[4],
+            file_looks: key[7],
         };
         self.fixed_key = Some(key);
     }
@@ -969,6 +988,8 @@ impl Session {
             .summaries
             .retain(|id, (key, ..)| current(id, key));
         self.store.budget.retain(|id| live.contains_key(id));
+        let styles = self.caches.file_styles_mut();
+        styles.retain(|id| live.contains_key(id));
         self.caches.changed(Moved::Files);
     }
 
