@@ -345,7 +345,9 @@ impl At<'_> {
             .par_iter()
             .map(|&(pair, _)| {
                 self.job.check()?;
-                Ok(self.tell(pair, &sides, threshold))
+                let told = self.tell(pair, &sides, threshold);
+                self.let_go(pair, &sides, threshold, &told);
+                Ok(told)
             })
             .collect();
         let (mut undecided, mut rounds) = (Vec::new(), Vec::new());
@@ -407,7 +409,7 @@ impl At<'_> {
         // The rest where they are nearest, which takes the longest.
         let told: Result<Vec<Told>> = undecided
             .par_iter()
-            .map(|&(pair, _)| self.measured(pair, &sides, threshold))
+            .map(|&(pair, _)| self.measured(pair, &sides, threshold).inspect(|t| self.let_go(pair, &sides, threshold, t)))
             .collect();
         let mut left = Vec::new();
         let mut late = Vec::new();
@@ -539,6 +541,18 @@ impl At<'_> {
             });
         }
         Ok(())
+    }
+
+    fn let_go(&self, pair: [FaceId; 2], sides: &BTreeMap<FaceId, Side<'_>>, reach: f64, told: &Told) {
+        let how = match told { Told::Clear => "width", Told::Round => "hollow", _ => return };
+        let [Some(a), Some(b)] = pair.map(|f| sides.get(&f)) else { return };
+        let ask = Ask { reach, apart: 0.0, nearest: true, cuts: CUTS[0] };
+        if let Pinch::Here(x) = a.pinch(b, pair[0] == pair[1], ask) {
+            let [p, q] = x.points;
+            let (Some(m), Some(n)) = (self.outward(pair[0], p), self.outward(pair[1], q)) else { return };
+            let wide = across([p, q], [m, n]).unwrap_or(f64::NAN);
+            eprintln!("LETGO {how} plain {:.4} width {:.4} hollow {:.3} {:.3} at {:?} {:?}", x.wide * 1e3, wide * 1e3, a.hollow * 1e3, b.hollow * 1e3, array(p), self.faces_named(pair));
+        }
     }
 
     /// What the meshes tell of two faces that may face each other across less
