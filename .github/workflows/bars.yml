@@ -108,18 +108,3 @@ jobs:
             { [ "$(readlink "$p/exe")" != "$PWD/target/release/ryucad" ] && [ "$(readlink "$p/exe")" != "$PWD/target/new/target/release/ryucad" ]; } || kill -9 "${p#/proc/}"
           done
           rm -rf "$ZZ_DIR" target/new
-  tests:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    env:
-      CARGO_PROFILE_DEV_DEBUG: 0
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - run: rustup toolchain install
-      - run: git checkout -q origin/cox/fix-appearance-get
-      - run: cargo fmt --all --check
-      - run: sh scripts/apt-install.sh mesa-vulkan-drivers xvfb libxkbcommon-x11-0
-      - run: cargo test -p ryucad-app --test workspace
-      - run: cargo clippy -p ryucad-app --tests -- -D warnings

@@ -118,57 +118,6 @@ fn zz_load() {
         gone(pid(&exe.exe).unwrap(), &root);
         return;
     }
-    if mode == "looks" {
-        let mut s = ryucad::session::Session::open(&root).unwrap();
-        let get = || Request::from_rpc("appearance.get", Some(json!({}))).unwrap();
-        ryucad::server::handle(&mut s, get()).unwrap();
-        let parts: Vec<_> = s.project().parts.keys().cloned().collect();
-        let time = |what: &str, f: &mut dyn FnMut()| {
-            let t = Instant::now();
-            for _ in 0..20 {
-                f();
-            }
-            println!(
-                "RESULT looks {what} {:.1} ms",
-                t.elapsed().as_secs_f64() * 50.0
-            );
-        };
-        let mut size = 0;
-        time("whole", &mut || {
-            size = ryucad::server::handle(&mut s, get())
-                .unwrap()
-                .to_string()
-                .len();
-        });
-        println!("RESULT looks answer {size} bytes, {} parts", parts.len());
-        let shown = ryucad::assembly::shown_parts(s.project());
-        time("solids' looks", &mut || {
-            for p in &shown {
-                ryucad::appearance::looks(&mut s, p).unwrap();
-            }
-        });
-        time("drawn alone", &mut || {
-            for p in &shown {
-                ryucad::appearance::drawn(&mut s, p).unwrap();
-            }
-        });
-        time("unresolved, every part", &mut || {
-            for p in &parts {
-                ryucad::appearance::unresolved_entries(&mut s, p);
-            }
-        });
-        time("rebuilt, every part", &mut || {
-            for p in &parts {
-                let _ = s.rebuilt(p);
-            }
-        });
-        // For perf: ten seconds of nothing else.
-        let t = Instant::now();
-        while t.elapsed() < Duration::from_secs(10) {
-            ryucad::server::handle(&mut s, get()).unwrap();
-        }
-        return;
-    }
     if mode.starts_with("window") {
         return window(&root, &dir);
     }
@@ -289,7 +238,11 @@ fn zz_load() {
     }
     // What held the daemon's lock longest, by method.
     if mode == "agent" || after {
-        let s = client::status_with(&root, true).unwrap();
+        let mut s = client::status_with(&root, true).unwrap();
+        while !s["timings"].is_object() {
+            std::thread::sleep(Duration::from_millis(50));
+            s = client::status_with(&root, true).unwrap();
+        }
         let mut by: Vec<_> = s["timings"]["methods"]
             .as_object()
             .unwrap()
