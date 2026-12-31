@@ -432,7 +432,7 @@ fn a_tagged_scene_names_every_face_edge_and_vertex() {
         "p/b",
         &BTreeMap::new(),
         None,
-        (None, &BTreeMap::new(), None),
+        (None, &BTreeMap::new(), None, "p"),
         (false, true, false),
     );
     let t = g.tags.unwrap();
@@ -459,7 +459,7 @@ fn a_tagged_scene_names_every_face_edge_and_vertex() {
         "p/b",
         &BTreeMap::new(),
         None,
-        (None, &BTreeMap::from([(name, red)]), None),
+        (None, &BTreeMap::from([(name, red)]), None, "p"),
         (false, true, true),
     );
     assert_eq!((g.triangles.len(), g.xray.len()), (2, 10));

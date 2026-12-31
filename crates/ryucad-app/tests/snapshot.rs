@@ -1119,7 +1119,7 @@ fn a_coloured_translucent_part_looks_as_it_did() {
 
 /// The part cut by two planes an agent gives the window: the box's front
 /// millimetre and half the boss, and the boss's top, taken away, the caps
-/// hatched.
+/// in the part's cut colour, each with a dark line round it.
 #[test]
 fn a_cut_part_looks_as_it_did() {
     let _one = one_at_a_time();
