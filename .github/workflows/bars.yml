@@ -180,13 +180,14 @@ jobs:
         if: ${{ inputs.product == 'ryudfm' }}
         uses: devcontainers/ci@v0.3
         with:
-          runCmd: sh scripts/fetch-dfm-corpus.sh
+          # Not in target/, a volume of the devcontainer's own.
+          runCmd: sh scripts/fetch-dfm-corpus.sh dfm-corpus
           push: never
       - if: ${{ inputs.product == 'ryudfm' }}
         uses: actions/upload-artifact@v4
         with:
           name: dfm-corpus
-          path: target/dfm-corpus/lpddr4-test-board/lpddr4-test-board.zip
+          path: dfm-corpus/lpddr4-test-board/lpddr4-test-board.zip
           if-no-files-found: error
       - name: ryucad's races against OCCT
         if: ${{ inputs.product == 'ryucad' }}
