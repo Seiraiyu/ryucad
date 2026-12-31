@@ -113,10 +113,40 @@ pub fn try_take<P: Product>(root: &Path, method: &str) -> Result<Option<Held>> {
 /// process's own writes, a daemon's, don't count: they come to their end
 /// as any request ahead of this one does.
 pub fn take<P: Product>(root: &Path, method: &str, job: &Job) -> Result<Held> {
-    take_within::<P>(root, method, job, wait())
+    take_while::<P>(root, method, job, &|| false)
 }
 
+/// As [`take`], and `cancelled` once `gone` says that nobody waits for the
+/// write any more (#2620). A write that has the lock isn't asked again.
+pub(crate) fn take_while<P: Product>(
+    root: &Path,
+    method: &str,
+    job: &Job,
+    gone: &dyn Fn() -> bool,
+) -> Result<Held> {
+    waiting::<P>(root, method, job, wait(), gone)
+}
+
+/// What a write whose client has gone comes to; nobody reads it.
+pub(crate) fn dropped(method: &str) -> Error {
+    Error::new(
+        Code::Cancelled,
+        format!("{method} was cancelled: its client went before it wrote anything"),
+    )
+}
+
+#[cfg(test)]
 fn take_within<P: Product>(root: &Path, method: &str, job: &Job, limit: Duration) -> Result<Held> {
+    waiting::<P>(root, method, job, limit, &|| false)
+}
+
+fn waiting<P: Product>(
+    root: &Path,
+    method: &str,
+    job: &Job,
+    limit: Duration,
+    gone: &dyn Fn() -> bool,
+) -> Result<Held> {
     let (mut at, mut waited) = (Instant::now(), Duration::ZERO);
     let mut pause = Duration::from_millis(2);
     let mut said = false;
@@ -158,6 +188,10 @@ fn take_within<P: Product>(root: &Path, method: &str, job: &Job, limit: Duration
         }
         std::thread::sleep(pause);
         pause = (pause * 2).min(Duration::from_millis(50));
+        // Last before the lock is tried again.
+        if gone() {
+            return Err(dropped(method));
+        }
     }
 }
 

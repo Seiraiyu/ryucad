@@ -60,6 +60,9 @@ pub struct Applied {
     pub ring_min: Option<Least>,
     /// The least via it asks of the whole board.
     pub via_min: Option<Least>,
+    /// The project's least microvia drill, where the preset's one drill for
+    /// every via doesn't hold it.
+    pub microvia_min: Option<Least>,
     /// The least track width it asks of the whole board, and of a class,
     /// which its tracks' own widths never lower.
     pub track_min: Option<i64>,
@@ -72,11 +75,13 @@ pub struct Applied {
     pub via_in_pad_rule: Option<String>,
 }
 
-/// A least size of the whole board's, and the rule that asks it.
+/// A least size of the whole board's, and the rule that asks it: a custom
+/// rule's name, or the project's own setting (`min_via_diameter`).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Least {
     pub nm: i64,
     pub rule: String,
+    pub project: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -88,6 +93,20 @@ pub struct ByQuery {
     /// Its track width is only the router's (`opt` and no `min`), which
     /// KiCad's DRC doesn't judge.
     pub wished: bool,
+}
+
+impl Dru {
+    /// Whether a rule asks `kind` of the whole board, by its least: only
+    /// such a rule stands over the project's own minimum everywhere, as in
+    /// KiCad.
+    pub fn asks(&self, kind: &str) -> bool {
+        self.rules
+            .iter()
+            .filter(|r| r.severity.as_deref() != Some("ignore"))
+            .filter(|r| r.condition.is_none() && r.layer.is_none())
+            .flat_map(|r| &r.constraints)
+            .any(|c| c.kind == kind && c.values.contains_key("min"))
+    }
 }
 
 /// Reads a `.kicad_dru`.
@@ -804,6 +823,7 @@ pub fn apply(d: &Dru, names: &dyn Names, notes: &mut Vec<Note>) -> Applied {
                         out.hole_min = Some(Least {
                             nm: v,
                             rule: rule.name.clone(),
+                            project: false,
                         });
                     }
                     notes.extend(partial(&left));
@@ -814,6 +834,7 @@ pub fn apply(d: &Dru, names: &dyn Names, notes: &mut Vec<Note>) -> Applied {
                     out.ring_min = Some(Least {
                         nm: v,
                         rule: rule.name.clone(),
+                        project: false,
                     });
                     notes.extend(partial(&left));
                     account.mapped(opened);
@@ -961,6 +982,7 @@ pub fn apply(d: &Dru, names: &dyn Names, notes: &mut Vec<Note>) -> Applied {
                         out.via_min = Some(Least {
                             nm: v.diameter_nm,
                             rule: d.rules[k.rule].name.clone(),
+                            project: false,
                         });
                     }
                 }

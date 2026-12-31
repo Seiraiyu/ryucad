@@ -30,6 +30,8 @@ pub struct Pdm {
     pub bom_export: Option<crate::core::bom::BomExport>,
     /// Where the Part section's part is used, once read, and its part.
     pub where_used: Option<crate::core::where_used::WhereUsed>,
+    /// Counts each change of `where_used`.
+    pub where_used_rev: u64,
     pub(super) where_used_part: Option<String>,
     /// The review service's organization-wide where-used on its way, for
     /// this part; and one that came before `bom.where_used` answered.
@@ -235,6 +237,7 @@ impl Workspace {
         }
         self.pdm.where_used_part = part.map(str::to_owned);
         self.pdm.where_used = None;
+        self.pdm.where_used_rev += 1;
         self.read_where_used();
     }
 
@@ -306,7 +309,10 @@ impl Workspace {
         self.pdm.org = None;
         let rows = answer.map(|v| crate::core::where_used::WhereUsed::org_rows(&v));
         match self.pdm.where_used.as_mut().filter(|w| w.part == part) {
-            Some(w) => w.org = Some(rows),
+            Some(w) => {
+                w.org = Some(rows);
+                self.pdm.where_used_rev += 1;
+            }
             None => self.pdm.org_early = Some((part, rows)),
         }
     }
@@ -525,6 +531,7 @@ impl Pdm {
                         }
                     }
                     self.where_used = Some(w);
+                    self.where_used_rev += 1;
                 }
             }
             (Asked::BomExport(path), a) => {
