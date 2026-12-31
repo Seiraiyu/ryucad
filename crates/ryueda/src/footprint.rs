@@ -622,7 +622,7 @@ impl Shape {
     }
 
     /// Whether it holds an outline, drawn by it or not.
-    fn has_outline(&self) -> bool {
+    pub fn has_outline(&self) -> bool {
         matches!(
             self,
             Shape::Text {

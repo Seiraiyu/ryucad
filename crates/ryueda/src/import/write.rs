@@ -344,6 +344,7 @@ fn plan_boards(
                 outline: b.outline.clone(),
                 cutouts: b.cutouts.clone(),
                 stackup: b.stackup.clone(),
+                outlined_texts: b.drawings.values().any(|g| g.shape.has_outline()),
             },
             bf::BOARD_KIND,
         );

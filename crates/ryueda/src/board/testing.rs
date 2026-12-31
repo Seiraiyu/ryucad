@@ -51,6 +51,7 @@ pub fn board(w: i64, h: i64) -> BoardShapes {
 /// makes it.
 pub fn cut_board(w: i64, h: i64, cuts: &[(i64, i64, i64, i64)]) -> BoardShapes {
     let file = super::file::Board {
+        outlined_texts: false,
         mcad: None,
         name: "B".into(),
         design: id("d", "design"),

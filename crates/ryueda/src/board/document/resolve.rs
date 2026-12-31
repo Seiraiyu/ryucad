@@ -256,6 +256,7 @@ pub(crate) mod tests {
             ],
         };
         let file = crate::board::file::Board {
+            outlined_texts: false,
             name: "Fixture".into(),
             design: crate::id::Id::parse("d", "design").unwrap(),
             preset: "jlc-2l".into(),

@@ -80,6 +80,10 @@ pub fn format_of(kind: &str, v: &serde_json::Value) -> u64 {
     {
         return FORMAT_3;
     }
+    // A board with a text that holds its own outline (#2331).
+    if kind == crate::board::BOARD_KIND && v.get("outlined_texts").is_some() {
+        return crate::board::file::BOARD_NEWEST;
+    }
     // A text's own outline (#2331).
     if kind == crate::board::file::DRAWING_KIND && v.get("outline").is_some() {
         return crate::board::file::DRAWING_NEWEST;

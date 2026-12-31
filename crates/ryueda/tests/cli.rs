@@ -19934,6 +19934,8 @@ fn a_texts_outline_goes_when_its_words_change() {
     p.ok(&[
         "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
     ]);
+    let board = "board/boards/main/board.json";
+    let plain = std::fs::read_to_string(p.direct.join(board)).unwrap();
     let files = [&p.direct, &p.daemon].map(|d| d.join("board/boards/main/drawings/rev.json"));
     let put = || {
         let j = json!({"at": [10_000_000, 5_000_000], "format": 4, "kind": "ryueda.board-drawing",
@@ -19967,6 +19969,18 @@ fn a_texts_outline_goes_when_its_words_change() {
             "{ops} {d}"
         );
         assert_eq!(d.get("outline_dropped").is_some(), !kept, "{ops} {d}");
+        // The board says it holds one, so an older ryueda refuses it, and
+        // is as it was once none is left.
+        for top in p.tops() {
+            let now = std::fs::read_to_string(top.join(board)).unwrap();
+            let v: Value = serde_json::from_str(&now).unwrap();
+            if kept {
+                assert_eq!(v["format"], 7, "{ops} {now}");
+                assert_eq!(v["outlined_texts"], true, "{ops} {now}");
+            } else {
+                assert_eq!(now, plain, "{ops}");
+            }
+        }
     }
 }
 

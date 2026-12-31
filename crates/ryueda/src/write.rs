@@ -184,6 +184,42 @@ pub fn commit_laying(session: &mut Session, what: &str, writes: Writes) -> Resul
         .collect())
 }
 
+/// The board files whose `outlined_texts` isn't what their drawings are
+/// after `writes`, set right (#2331).
+fn outline_marks(after: &Project, writes: &Writes) -> Writes {
+    use crate::board::file as bf;
+    let touched: std::collections::BTreeSet<&str> = (writes.0.iter())
+        .filter_map(|(p, _)| {
+            let (id, rest) = p
+                .strip_prefix(bf::BOARDS)?
+                .strip_prefix('/')?
+                .split_once('/')?;
+            (rest == bf::BOARD_FILE || rest.starts_with(bf::DRAWINGS)).then_some(id)
+        })
+        .collect();
+    let mut out = Writes::default();
+    for id in touched {
+        let Some(b) = Id::parse(id, "board")
+            .ok()
+            .and_then(|id| after.boards.get(&id))
+        else {
+            continue;
+        };
+        let Ok(file) = &b.board.item else { continue };
+        let outlined = (b.drawings.values())
+            .filter_map(|d| d.item.as_ref().ok())
+            .any(|g| g.shape.has_outline());
+        if file.outlined_texts != outlined {
+            let file = bf::Board {
+                outlined_texts: outlined,
+                ..file.clone()
+            };
+            out.put(bf::board_path(&b.id), &file, bf::BOARD_KIND);
+        }
+    }
+    out
+}
+
 fn commit_judged(
     session: &mut Session,
     what: &str,
@@ -197,6 +233,12 @@ fn commit_judged(
         let _s = crate::profile::stage("proposed");
         proposed_with(session, &writes, &blobs)?
     };
+    // The boards' own marks of an outlined text (#2331), in the same change.
+    let marks = outline_marks(&after, &writes);
+    if !marks.0.is_empty() {
+        writes.0.extend(marks.0);
+        after = proposed_with(session, &writes, &blobs)?;
+    }
     // Blocks laid out whose drawing this changes are laid out again, in
     // the same change, so no agent meets a stale sheet.
     let keeping = crate::profile::stage("keep_current");

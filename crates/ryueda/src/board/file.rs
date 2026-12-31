@@ -33,8 +33,9 @@ pub const DRAWING_NEWEST: u64 = 4;
 /// shape (`mcad`, ryueda 9.C), else as `NEWEST` says; 5 when its envelope
 /// carried a thickness (`mcad.thickness_nm`, ryueda 20.A); 6 when its
 /// stackup holds roles, nets, forms, spans, a finish, colours or a
-/// thickness tolerance (ryueda 19.D).
-pub const BOARD_NEWEST: u64 = 6;
+/// thickness tolerance (ryueda 19.D); 7 while a text of it holds its own
+/// outline (`outlined_texts`, #2331).
+pub const BOARD_NEWEST: u64 = 7;
 /// The newest hole and keepout format read: 2 when an envelope wrote the
 /// item (`mcad`), or a keepout has a height or side (ryueda 9.C).
 pub const NEWEST_ITEM: u64 = 2;
@@ -423,6 +424,12 @@ pub struct Board {
     /// The envelope that set its outline and cutouts (ryueda 9.C).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub mcad: Option<Mcad>,
+    /// Whether a drawing of it holds its own outline (#2331). It says
+    /// nothing the drawings don't: a ryueda that can't read one leaves it out
+    /// of DRC and a package without a word, but refuses a board of a newer
+    /// format. `write::commit` keeps it true.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub outlined_texts: bool,
 }
 
 /// One closed contour: from `start`, each edge to its `to`; closed when
