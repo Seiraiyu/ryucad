@@ -3,12 +3,28 @@
 //! HOLES (default 40), TURNS (24), SEED, POINTS (150), RAYON_NUM_THREADS.
 use rayon::prelude::*;
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
-use ryukei::check::check;
-use ryukei::geom::{Frame, Point3, Rigid, Vector3};
+use ryukei::check::{check, check_intersections};
+use ryukei::geom::{Curve, Frame, Point3, Rigid, Vector3};
 use ryukei::intersect::{Inclusion, point_in_body};
 use ryukei::name::OpKey;
 use ryukei::primitive;
 use ryukei_testkit::Lcg;
+/// Whether a spline edge turns back on itself.
+fn back(b: &ryukei::topo::Body) -> bool {
+    b.edges().any(|e| {
+        let Some(Curve::Nurbs(c)) = b.curve(b.edge(e).unwrap().curve) else { return false };
+        let mut last: Option<Vector3> = None;
+        let mut bad = false;
+        for w in c.knots().flat().windows(2).filter(|w| w[1] > w[0]) {
+            for k in 0..8 {
+                let d = c.eval(w[0] + (w[1] - w[0]) * f64::from(k) / 8.0).d1;
+                bad |= last.is_some_and(|l| l.dot(d) <= 0.0);
+                last = Some(d);
+            }
+        }
+        bad
+    })
+}
 fn env(k: &str, d: u64) -> u64 {
     std::env::var(k).ok().and_then(|v| v.parse().ok()).unwrap_or(d)
 }
@@ -103,7 +119,13 @@ fn leaning() {
                         if wrong > 0 && lost { format!(" LOST:{wrong}") }
                         else if wrong > 0 { format!(" WRONG:{wrong}") }
                         else if !check(&b).is_empty() { " INVALID".into() }
-                        else { " right".into() }
+                        else {
+                            let (k, m) = (back(&b), !check_intersections(&b).is_empty());
+                            match (k, m) {
+                                (false, false) => " right".into(),
+                                _ => format!(" BACK:{}{}", if k { "turns" } else { "" }, if m { "+meets" } else { "" }),
+                            }
+                        }
                     }
                 };
             }
