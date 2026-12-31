@@ -1,0 +1,15 @@
+name: review probe
+on:
+  push:
+    branches: ['scratch/review-*']
+permissions: {contents: read}
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env: {CARGO_INCREMENTAL: 0, CARGO_PROFILE_DEV_DEBUG: 0}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc
+      - run: bash .review/run.sh 2>&1

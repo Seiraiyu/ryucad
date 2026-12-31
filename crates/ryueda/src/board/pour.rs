@@ -2214,6 +2214,29 @@ mod tests {
         assert_eq!(faults, 0);
     }
 
+    #[test]
+    fn zz_review_part_scope_and_a_graphic() {
+        use crate::board::{connect::connect, drc};
+        for part in [json!({"part": "U1"}), json!({"layer": ["top"]}), json!({"kind":"graphic"}), json!({"footprint":"lib:*"})] {
+            let mut s = board(40 * MM, 10 * MM);
+            s.smd("u1", "1", (5 * MM, 5 * MM), (MM, MM), None)
+                .copper_graphic("u1", "g1", 0, (12 * MM, 5 * MM), (MM, MM))
+                .copper_drawing("d1", 0, (25 * MM, 5 * MM), (MM, MM));
+            s.id = "b".into();
+            let mut pour = plane("gnd");
+            pour.islands = Islands::Keep;
+            let pours = vec![(Id::parse("p1", "pour").unwrap(), pour)];
+            let mut r = Rules::from_parts(std::sync::Arc::new(JLC_2L), Some(serde_json::from_value(
+                json!({"scoped": {"x": {"priority": 1, "scope": part, "set": {"clearance_nm": 1_500 * UM}}}})).unwrap()), Default::default());
+            r.parts.insert("u1".into(), crate::board::rules::PartFacts { refdes: Some("U1".into()), footprint: Some("lib:f".into()), ..Default::default() });
+            s.pours = fill_all(&pours, &s, &r, &JLC_2L, &[]);
+            let f = &s.pours[0];
+            let gap = |sh: &Shape| measure::distance(&f.polygons.body(), &Body::of_shape(sh, &BodyOptions::default())).unwrap().nm;
+            println!("{part}: pad {} graphic {} drawing {}", gap(&s.pads[0].copper), gap(&s.copper_graphics[0].shape), gap(&s.copper_graphics[1].shape));
+            for x in drc::clearance(&connect("b", &s), &r, drc::Scope::All) { println!("   DRC {:?} {} rule {} dist {}", x.refs, x.code, x.details["rule_nm"], x.details["distance_nm"]); }
+        }
+    }
+
     /// #2707: a clearance rule reaches copper with no net, in the fill and
     /// in DRC alike: each kept the nets' clearance of it before, so neither
     /// said the rule was broken.
