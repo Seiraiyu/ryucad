@@ -183,6 +183,9 @@ fn sweep(dir: &Path, unused: Duration) {
             .and_then(|m| m.modified().ok()?.elapsed().ok())
             .is_some_and(|t| t >= unused)
     };
+    // Every file is judged before any goes: a folder may list a mesh
+    // before its colours, which would then be judged by their own date.
+    let mut gone = Vec::new();
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let mesh = match (name.strip_suffix(".mesh"), name.strip_suffix(".looks.json")) {
@@ -195,8 +198,11 @@ fn sweep(dir: &Path, unused: Duration) {
             (None, None) => continue,
         };
         if old(&mesh) {
-            let _ = std::fs::remove_file(e.path());
+            gone.push(e.path());
         }
+    }
+    for p in gone {
+        let _ = std::fs::remove_file(p);
     }
     let _ = std::fs::remove_dir(dir);
 }
@@ -610,6 +616,23 @@ mod tests {
         }
         c.put("newer", &mesh_bytes(), &json!([])).unwrap();
         assert!(!v1.exists() && beside.is_file());
+    }
+
+    /// A folder lists its files in any order, a mesh before its colours
+    /// too: with this many, some are in each order on every disk.
+    #[test]
+    fn colours_newer_than_their_unused_mesh_go_with_it() {
+        let root = tempfile::tempdir().unwrap();
+        let v1 = root.path().join("meshes/v1");
+        let old = Cache::at(v1.clone(), MAX_BYTES);
+        for k in 0..32 {
+            let k = format!("k{k}");
+            old.put(&k, &mesh_bytes(), &json!([])).unwrap();
+            aged(&old.path(&k), OLD_UNUSED * 2);
+        }
+        sweep(&v1, OLD_UNUSED);
+        let left = std::fs::read_dir(&v1).map_or(0, Iterator::count);
+        assert!(!v1.exists(), "{left} files left");
     }
 
     #[cfg(unix)]
