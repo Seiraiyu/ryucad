@@ -64,6 +64,7 @@ impl Activity {
         }
         // The history wanted again while this reading was on its way.
         if history {
+            self.history_rev += 1;
             self.history_waiting = false;
             if std::mem::take(&mut self.history_again) {
                 fx.then(Then::LoadHistory);

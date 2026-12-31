@@ -76,15 +76,21 @@ jobs:
         run: |
           lscpu | grep 'Model name' || sysctl -n machdep.cpu.brand_string 2>/dev/null || wmic cpu get name 2>/dev/null || true
           nproc 2>/dev/null || sysctl -n hw.ncpu
-          # Every run runs; the job ends red if any failed (#1899).
+          # Every run runs; the job ends red if any failed (#1899), or ran
+          # no test: a name that matches none, or an ignored one without
+          # `--ignored`, measured nothing (#1848).
           bash scripts/own-processes.sh guard "$GITHUB_WORKSPACE" "$MEMORY_MIB" & guard=$!
           trap 'kill $guard 2>/dev/null || true' EXIT
           failed=""
+          log=$(mktemp)
           for k in $(seq 1 "$RUNS"); do
             echo "== run $k: $(uptime 2>/dev/null || date)"
             free -m 2>/dev/null || true
-            if ! env "$BARS=1" cargo test -p "$CRATE" --release $TARGET -- --nocapture --test-threads=1 $ARGS; then
+            if ! env "$BARS=1" cargo test -p "$CRATE" --release $TARGET -- --nocapture --test-threads=1 $ARGS | tee "$log"; then
               echo "== run $k FAILED"
+              failed="$failed $k"
+            elif ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$log"; then
+              echo "== run $k RAN NO TEST"
               failed="$failed $k"
             fi
           done

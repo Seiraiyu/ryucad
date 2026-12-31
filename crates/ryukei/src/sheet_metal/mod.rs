@@ -36,6 +36,7 @@
 mod bends;
 mod cells;
 pub(crate) mod curve2;
+mod cuts;
 mod flange;
 mod flanges;
 mod form;
@@ -546,11 +547,14 @@ pub struct FormIn {
     /// Its open faces the body has (ryucad 45.A), sorted: part of its
     /// flange, read as that flange's wall.
     pub open: Vec<Name>,
+    /// The walls of the cuts through its flat floor (#2244), sorted: they
+    /// move with it, and the flat pattern draws each cut as a hole.
+    pub cuts: Vec<Name>,
 }
 
-/// As derived, with `open` written only when it holds something, so a
-/// model of closed forms reads as it did before ryucad 45.A (the golden
-/// hashes take a model's `Debug`).
+/// As derived, with `open` and `cuts` written only when they hold
+/// something, so a model of closed, uncut forms reads as it did before
+/// ryucad 45.A (the golden hashes take a model's `Debug`).
 impl core::fmt::Debug for FormIn {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let mut d = f.debug_struct("FormIn");
@@ -559,6 +563,9 @@ impl core::fmt::Debug for FormIn {
             .field("flange", &self.flange);
         if !self.open.is_empty() {
             d.field("open", &self.open);
+        }
+        if !self.cuts.is_empty() {
+            d.field("cuts", &self.cuts);
         }
         d.finish()
     }

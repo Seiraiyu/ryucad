@@ -15,9 +15,11 @@ on:
   # So a workflow on a branch can run it before it reaches main.
   workflow_call:
 
-# A run in progress is never cancelled by the next.
+# A run in progress is never cancelled by the next. One group for each
+# branch: GitHub keeps one waiting run in a group and cancels the one
+# before it, so a run on one branch would take another's place (#2023).
 concurrency:
-  group: nightly
+  group: nightly-${{ github.ref }}
   cancel-in-progress: false
 
 permissions:
