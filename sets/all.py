@@ -37,11 +37,11 @@ def read(v):
     for f in glob.glob(d+'/out-*/**',recursive=True):
         if not os.path.isfile(f): continue
         n=os.path.basename(f); par=os.path.basename(os.path.dirname(f))
-        m=re.match(r'([BLOPQN])(nr|nw|mt|cc)-',n)
+        m=re.match(r'([BLOPQNM])(nr|nw|mt|cc)-',n)
         if m: st,w={'nr':'near','nw':'win','mt':'round','cc':'corner'}[m[2]],m[1]
         elif par in('ord','sph'): st,w=par,n[0]
         else:
-            m=re.match(r'(hs-\w+|zt8|mt|sw|rvl|rt|ty|h2|aim|box)-([BLOPQN])\b',n)
+            m=re.match(r'(hs-\w+|zt8|mt|sw|rvl|rt|ty|h2|aim|box)-([BLOPQNM])\b',n)
             if not m: R.setdefault('unread '+n[:4],{}); continue
             st,w=m[1],m[2]
         if w!=v: continue
