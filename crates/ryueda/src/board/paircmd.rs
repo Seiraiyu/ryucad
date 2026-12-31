@@ -434,7 +434,9 @@ fn pair_by_id(
         let p = session.project();
         let b = &p.boards[&id];
         let world_stage = crate::profile::stage("pair.world");
-        let world = RouteWorld::new(&check).shoving(mode == ryu_route::route::Mode::Shove);
+        let world = RouteWorld::new(&check)
+            .shoving(mode == ryu_route::route::Mode::Shove)
+            .placing_vias(&via);
         drop(world_stage);
         let rnets = [world.net_or_new(&halves[0]), world.net_or_new(&halves[1])];
         let route_stage = crate::profile::stage("pair.route");

@@ -36375,6 +36375,76 @@ fn a_scoped_hole_clearance_finds_what_the_boards_does() {
     }
 }
 
+/// #2676: a via `route` places itself keeps its drill as far from another
+/// net's copper as that net's hole clearance rule asks. It asked only what
+/// the via's copper keeps, so DRC failed the route.
+#[test]
+fn a_routes_new_via_keeps_its_drill_from_a_nets_hole_rule() {
+    let p = Pair::breakout();
+    let top = p.direct.clone();
+    let run = |args: &[&str]| p.run_in(&top, "board", args);
+    let ok = |args: &[&str]| {
+        let (c, v) = run(args);
+        assert_eq!(c, 0, "{args:?}: {v}");
+        v["result"].clone()
+    };
+    ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    ok(&["board", "place", "main", "R1", "--at", "10,10"]);
+    let pads = ok(&["board", "show", "main", "--pads"])["pads"].clone();
+    let net = |pad: &str| {
+        let r = format!("main:{pad}");
+        let x = pads
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|x| x["reference"] == r);
+        x.unwrap()["net"].as_str().unwrap().to_owned()
+    };
+    let (theirs, mine) = (net("R1/1"), net("R1/2"));
+    assert_ne!(theirs, mine);
+    ok(&[
+        "board", "track", "add", "main", "--net", &theirs, "--layer", "bottom", "--path", "4,10",
+        "16,10", "--width", "0.2", "--id", "t1",
+    ]);
+    let scope = json!({ "net": theirs }).to_string();
+    ok(&[
+        "board",
+        "rules",
+        "add",
+        "main",
+        "holes",
+        "--priority",
+        "1",
+        "--scope",
+        &scope,
+        "hole_clearance=1mm",
+    ]);
+    // The nearest place to the pad is close by the track, which runs
+    // under it.
+    let v = ok(&[
+        "--dry-run",
+        "board",
+        "route",
+        "main",
+        "--from",
+        "R1/2",
+        "--to",
+        "18,2",
+        "--layer",
+        "top",
+        "--via",
+        "near:R1/2",
+        "--to-layer",
+        "bottom",
+    ]);
+    assert_eq!(v["vias"].as_array().unwrap().len(), 1, "{v}");
+    for f in v["drc"]["added"].as_array().unwrap() {
+        assert_ne!(f["code"], "drc_hole_clearance", "{v}");
+    }
+}
+
 /// #1913: a part whose footprint draws no courtyard is judged again when
 /// its designator, then the part, moves: a daemon that holds the board
 /// finds what a fresh check finds, and exports only what one exports. It
