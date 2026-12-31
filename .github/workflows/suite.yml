@@ -5,7 +5,7 @@ on:
 permissions:
   contents: read
 env:
-  MAIN: 7e8138da3
+  MAIN: 59a6fb5f32d754f49e588a1d9656df25faf05a1d
   CARGO_PROFILE_DEV_DEBUG: line-tables-only
 jobs:
   run:
@@ -17,9 +17,10 @@ jobs:
       max-parallel: 1
       matrix:
         include:
-          - {name: "all", rev: e7ff2ecb2f189ac047caa0c3ff5bc8f9aa1ff7b3, kind: debug}
-          - {name: "all", rev: e7ff2ecb2f189ac047caa0c3ff5bc8f9aa1ff7b3, kind: release}
-          - {name: "all", rev: e7ff2ecb2f189ac047caa0c3ff5bc8f9aa1ff7b3, kind: census}
+          - {name: "router", rev: 9599c8fa53b68527aaab5b27a086cad8f5ce99ff, kind: release}
+          - {name: "all", rev: 325ec3293963d822a6a14bffeac92efcf32a4609, kind: debug}
+          - {name: "all", rev: 325ec3293963d822a6a14bffeac92efcf32a4609, kind: release}
+          - {name: "all", rev: 325ec3293963d822a6a14bffeac92efcf32a4609, kind: census}
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
@@ -57,6 +58,8 @@ jobs:
           r --test document_props
           r --test schematic_corpus
           r --test determinism
+          UPDATE_GOLDEN=1 cargo test -p ryueda --release --test determinism > /dev/null || true
+          git diff -- crates/ryueda/tests/golden | cat
           r --lib -- seeded_edits_about_pours_check_as_a_rebuild edits_after_a_large_cached_state_walk_only_what_they_change a_pours_first_gaps_are_held the_field_solution_gives_the_figures_the_lines_are_held_to
           r --test cli
           exit $bad
