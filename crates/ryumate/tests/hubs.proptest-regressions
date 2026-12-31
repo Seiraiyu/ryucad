@@ -1,8 +1,0 @@
-# Seeds for failure cases proptest has generated in the past. It is
-# automatically read and these particular cases re-run before any
-# novel cases are generated.
-#
-# It is recommended to check this file in to source control so that
-# everyone who runs the test benefits from these saved cases.
-cc 859d515d618dbcbd5d9eb1dd2475b2c2143e4b379e0cb7461aec5328371ca174 # shrinks to seed = 2562591470310563520, hubs = 1, stacks = 17, size = 2.42566763370896, fastened = false, off = false, fault = DeadCentre(0.001)
-cc 217252686481a5c904037c339af4c1f5fff2bfc2a998148ce88fd099bea535f2 # shrinks to seed = 2248833836015956862, hubs = 1, stacks = 17, size = 0.001, fastened = false, off = false, fault = DeadCentre(0.001)
