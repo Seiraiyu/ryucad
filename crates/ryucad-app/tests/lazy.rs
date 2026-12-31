@@ -5,8 +5,8 @@
 //! window lists every part and loads only the root it shows, with a mesh
 //! for every body its 10,000 occurrences place, fetched coarse first (the
 //! view draws more than `lod::COARSE_FIRST`) and compact; a part's report
-//! comes when its row opens. And orbiting it, as finer meshes come, builds
-//! the picking trees of those meshes alone. Release builds only: the daemon builds every part
+//! comes when its row opens. And loading and orbiting it, as finer meshes
+//! come, its frames build no picking trees. Release builds only: the daemon builds every part
 //! first.
 
 mod common;
@@ -78,13 +78,13 @@ fn a_large_project_loads_what_the_window_shows() {
 }
 
 /// The window itself over 3,000 occurrences (coarse first), orbited and
-/// closed in on until finer meshes come (#2466): it built every mesh's
-/// picking trees as it loaded, and a frame of the orbit builds the
-/// arriving meshes' alone. `RYUCAD_SCALE_KEEP=<folder>` opens the project
+/// closed in on until finer meshes come (#2466): no frame builds a picking
+/// tree, while it loads or after (#2474), and every mesh has its own soon
+/// after it came. `RYUCAD_SCALE_KEEP=<folder>` opens the project
 /// kept there (`tests/first_frame.rs`) instead, to time a larger one.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
-fn an_orbit_builds_the_arriving_meshes_trees_alone() {
+fn no_frame_builds_a_picking_tree() {
     if common::gpu().is_none() {
         return;
     }
@@ -140,15 +140,29 @@ fn an_orbit_builds_the_arriving_meshes_trees_alone() {
     let o = h.state().opened();
     let (coarse, generation) = (o.ws.model.meshes.len(), o.ws.model.generation);
     let built: u64 = loading.iter().map(|f| f.1).sum();
+    let ready = |h: &mut Harness<'static, App>| {
+        let t = Instant::now();
+        loop {
+            let o = h.state_mut().opened_mut();
+            let trees = o.view.picker(&o.ws).trees();
+            if trees.ready() == trees.len() {
+                return (trees.len(), ms(t.elapsed()));
+            }
+            assert!(t.elapsed() < WAIT, "{} of {}", trees.ready(), trees.len());
+            std::thread::sleep(Duration::from_millis(2));
+        }
+    };
+    let (trees, waited) = ready(&mut h);
     loading.sort_by(|a, b| b.0.total_cmp(&a.0));
     println!(
-        "loaded {coarse} bodies in {:.1} s and {} frames: {built} meshes' trees built, the \
-         longest picker steps (ms, trees) {:.1?}",
+        "loaded {coarse} bodies in {:.1} s and {} frames: {trees} meshes' trees ready {waited:.0} \
+         ms later, {built} built in frames, the longest picker steps (ms, trees) {:.1?}",
         t.elapsed().as_secs_f64(),
         loading.len(),
         &loading[..loading.len().min(5)]
     );
-    assert!(built > 0, "the window built its trees as it loaded");
+    assert!(trees > 0, "the window's meshes have their trees");
+    assert_eq!(built, 0, "built in frames as it loaded");
     // An orbit about the whole model, closing in; then in from a distance
     // on bodies across it, where a small one asks for a finer mesh too.
     let (mut taken, mut worst) = (0, (0.0f64, 0));
@@ -176,10 +190,7 @@ fn an_orbit_builds_the_arriving_meshes_trees_alone() {
         let m = &h.state().opened().ws.model;
         assert_eq!(m.generation, generation, "frame {f}: another model");
         let (came, built) = (m.reindexed.len() - came, pick::trees_built() - before);
-        assert!(
-            built <= came as u64,
-            "frame {f} built {built} meshes' trees for {came} that came"
-        );
+        assert_eq!(built, 0, "frame {f} built trees, {came} meshes having come");
         taken += came;
         let picker = ms(clock::last().own("picker"));
         if picker > worst.0 {
@@ -192,4 +203,5 @@ fn an_orbit_builds_the_arriving_meshes_trees_alone() {
         worst.0, worst.1
     );
     assert!(taken > 0, "no finer mesh came while orbiting");
+    ready(&mut h);
 }
