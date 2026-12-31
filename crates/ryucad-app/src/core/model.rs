@@ -497,6 +497,11 @@ impl Pose {
         z: [0.0, 0.0, 1.0],
     };
 
+    /// A pose as the daemon writes one.
+    pub fn from_json(v: &Value) -> Pose {
+        Pose::of(triple(&v["origin_m"]), triple(&v["z"]), triple(&v["x"]))
+    }
+
     /// The pose with its origin at `origin`, its z along `z` and its x
     /// along `x` made perpendicular to it, as the daemon builds poses.
     pub fn of(origin: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Pose {
@@ -701,9 +706,7 @@ impl Part {
                             solve: i.get("solve").map(|s| {
                                 (text(&s["state"]), s["dof"].as_u64().unwrap_or_default())
                             }),
-                            pose: i.get("pose").map(|p| {
-                                Pose::of(triple(&p["origin_m"]), triple(&p["z"]), triple(&p["x"]))
-                            }),
+                            pose: i.get("pose").map(Pose::from_json),
                             project: i["rev"]["project"].as_str().map(str::to_owned),
                             dependency: i["rev"]["project"].as_str().map(str::to_owned),
                             outdated: None,
