@@ -31,15 +31,23 @@ fn scope(name: &str) -> &'static str {
         "class" => r#"(condition "A.NetClass == 'USB'")"#,
         "inner" => "(layer inner)",
         "outer" => "(layer outer)",
+        "net" => r#"(condition "A.NetName == 'GND'")"#,
+        "area" => r#"(condition "A.intersectsArea('nothing here')")"#,
+        "part" => r#"(condition "A.intersectsCourtyard('U1')")"#,
         "two" => r#"(condition "A.NetName == 'SDA' && B.Type == 'Pad'")"#,
         s => panic!("no scope {s}"),
     }
 }
 
+/// An imported board's findings by code, the reasons of the notes that name
+/// a rule, and whether one names the project's minimum.
+type Imported = (BTreeMap<String, i64>, Vec<String>, bool);
+
 /// The board with `rule` alone, or one of the project's minimums and the
 /// rule beside it (`min_via_diameter 0.9 + track_width (min 0.1mm)`): its
-/// findings by code, and the reasons of the notes that name either.
-fn imported(at: &str, rule: &str) -> Result<(BTreeMap<String, i64>, Vec<String>), String> {
+/// findings by code, the reasons of the notes that name either, and whether
+/// one names the minimum.
+fn imported(at: &str, rule: &str) -> Result<Imported, String> {
     let dir = tempfile::tempdir().unwrap();
     let (src, root) = (dir.path().join("kicad"), dir.path().join("ryueda"));
     std::fs::create_dir_all(&src).unwrap();
@@ -55,6 +63,7 @@ fn imported(at: &str, rule: &str) -> Result<(BTreeMap<String, i64>, Vec<String>)
     let on = match (minimum, at) {
         ("", at) => scope(at),
         (_, "usb") => scope("class"),
+        (_, "net" | "area" | "part" | "outer") => scope(at),
         _ => "",
     };
     let text = if rule.is_empty() {
@@ -105,22 +114,29 @@ fn imported(at: &str, rule: &str) -> Result<(BTreeMap<String, i64>, Vec<String>)
     };
     let a = request::design(&mut s, &ask, None, &Job::default())
         .map_err(|e| serde_json::to_string(&e).unwrap())?;
-    let mut said: Vec<String> = a["notes"]["list"]
-        .as_array()
-        .unwrap()
+    let named = |d: &serde_json::Value, n: &str| {
+        d["name"] == n || d["by"].as_array().is_some_and(|b| b.contains(&n.into()))
+    };
+    let notes = a["notes"]["list"].as_array().unwrap();
+    let of_minimum = set.is_some_and(|n| notes.iter().any(|x| named(&x["details"], n)));
+    let mut said: Vec<String> = notes
         .iter()
         .map(|n| &n["details"])
-        .filter(|d| {
-            let named = |n: &str| {
-                d["name"] == n || d["by"].as_array().is_some_and(|b| b.contains(&n.into()))
-            };
-            named("r") || set.is_some_and(named)
-        })
+        .filter(|d| named(d, "r") || set.is_some_and(|n| named(d, n)))
         .map(|d| d["reason"].as_str().unwrap_or("").to_owned())
         .collect();
     said.sort();
     said.dedup();
     let board = s.project().boards.values().next().unwrap();
+    if let ("", Some(mm)) = (rule, minimum.strip_prefix("min_track_width ")) {
+        // No new track, a pair's either, is one the board's DRC refuses.
+        let least = (mm.parse::<f64>().unwrap() * 1e6).round() as i64;
+        let of = board.rules.as_ref().unwrap().item.as_ref().unwrap();
+        let sets = std::iter::once(&of.defaults).chain(of.classes.values());
+        for w in sets.flat_map(|r| [r.track_width_nm, r.pair.and_then(|p| p.width_nm)]) {
+            assert!(w.is_none_or(|w| w >= least), "{minimum}: {w:?}");
+        }
+    }
     let c = ryueda::board::drc::check(s.project(), board).unwrap();
     let mut found = BTreeMap::new();
     for f in &c.findings {
@@ -128,7 +144,7 @@ fn imported(at: &str, rule: &str) -> Result<(BTreeMap<String, i64>, Vec<String>)
             .entry(serde_json::json!(f.code).as_str().unwrap().to_owned())
             .or_insert(0) += 1;
     }
-    Ok((found, said))
+    Ok((found, said, of_minimum))
 }
 
 /// The ryueda codes that say what KiCad's `check` does.
@@ -172,6 +188,16 @@ fn judged(rows: &[&str]) -> Vec<(String, Vec<String>)> {
         .into_iter()
         .map(|at| (at, imported(at, "").unwrap().0))
         .collect();
+    // A finding count beyond `base`'s.
+    let beyond = |found: &BTreeMap<String, i64>, base: &BTreeMap<String, i64>| {
+        (found.keys().chain(base.keys()))
+            .map(|c| {
+                let n = |m: &BTreeMap<String, i64>| m.get(c).copied().unwrap_or(0);
+                (c.clone(), n(found) - n(base))
+            })
+            .filter(|(_, n)| *n != 0)
+            .collect::<BTreeMap<String, i64>>()
+    };
     rows.par_iter()
         .map(|row| {
             let of: Vec<&str> = row.split('|').map(str::trim).collect();
@@ -182,19 +208,8 @@ fn judged(rows: &[&str]) -> Vec<(String, Vec<String>)> {
                 _ => "all",
             }];
             let mut wrong = Vec::new();
-            let (mine, said) = match imported(at, rule) {
-                Ok((found, said)) => {
-                    let mine: BTreeMap<String, i64> = found
-                        .keys()
-                        .chain(base.keys())
-                        .map(|c| {
-                            let n = |m: &BTreeMap<String, i64>| m.get(c).copied().unwrap_or(0);
-                            (c.clone(), n(&found) - n(base))
-                        })
-                        .filter(|(_, n)| *n != 0)
-                        .collect();
-                    (mine, said)
-                }
+            let (mine, (said, named)) = match imported(at, rule) {
+                Ok((found, said, named)) => (beyond(&found, base), (said, named)),
                 Err(e) => {
                     wrong.push(format!("{at} {rule}: the import is refused: {e}"));
                     return (row.to_string(), wrong);
@@ -208,6 +223,27 @@ fn judged(rows: &[&str]) -> Vec<(String, Vec<String>)> {
                     wrong.push(format!(
                         "{at} {rule}: KiCad finds {n} {check}; ryueda finds none and says nothing"
                     ));
+                }
+            }
+            // A rule beside a minimum takes away no more of what the minimum
+            // alone finds than it does in KiCad, or the minimum is named: a
+            // note on the rule says nothing of the minimum (#2601's review).
+            if let Some((minimum, _)) = rule.split_once(" + ")
+                && !named
+            {
+                let on = if at == "class" || at == "micro" { at } else { "all" };
+                let alone = beyond(&imported(on, minimum).unwrap().0, base);
+                for (check, n) in counts(kicad) {
+                    for c in codes(&check) {
+                        let of = |m: &BTreeMap<String, i64>| m.get(*c).copied().unwrap_or(0);
+                        if of(&mine) < of(&alone).min(n) {
+                            wrong.push(format!(
+                                "{at} {rule}: KiCad finds {n} {check} and ryueda {} {c}, {} by the minimum alone, which nothing names",
+                                of(&mine),
+                                of(&alone)
+                            ));
+                        }
+                    }
                 }
             }
             let mine: Vec<String> = mine.iter().map(|(k, v)| format!("{k}={v}")).collect();
@@ -280,13 +316,21 @@ fn every_rule_alone_is_held_or_named() {
 fn a_projects_minimum_is_held_or_named() {
     holds("project-minimums.txt", |l| {
         !cfg!(debug_assertions)
+            || std::env::var_os("UPDATE_MANIFEST").is_some()
             || [
-                "min_through_hole_diameter 0.5",
-                "min_via_diameter 0.9",
-                "min_via_annular_width 0.25",
-                "min_track_width 0.5",
+                "all | min_through_hole_diameter 0.5 |",
+                "all | min_via_diameter 0.9 |",
+                "all | min_via_annular_width 0.25 |",
+                "all | min_track_width 0.5 |",
+                "usb | min_hole_to_hole 3 + hole_to_hole (min 0.1mm) |",
+                "usb | min_hole_to_hole 3 + hole_to_hole (min 3mm) |",
+                "usb | min_via_diameter 0.9 + via_diameter (min 0.2mm) |",
+                "net | min_via_diameter 0.9 + via_diameter (min 0.2mm) |",
+                "net | min_hole_to_hole 3 + hole_to_hole (min 3mm) |",
+                "outer | min_via_annular_width 0.25 + annular_width (min 0.25mm) |",
+                "area | min_through_hole_diameter 0.5 + hole_size (min 0.1mm) |",
             ]
             .iter()
-            .any(|k| l.contains(k))
+            .any(|k| l.starts_with(k))
     });
 }

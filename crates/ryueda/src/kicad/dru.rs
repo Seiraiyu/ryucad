@@ -96,11 +96,14 @@ pub struct ByQuery {
 }
 
 impl Dru {
-    /// Whether a rule asks `kind` of anything, by its least.
+    /// Whether a rule asks `kind` of the whole board, by its least: only
+    /// such a rule stands over the project's own minimum everywhere, as in
+    /// KiCad.
     pub fn asks(&self, kind: &str) -> bool {
         self.rules
             .iter()
             .filter(|r| r.severity.as_deref() != Some("ignore"))
+            .filter(|r| r.condition.is_none() && r.layer.is_none())
             .flat_map(|r| &r.constraints)
             .any(|c| c.kind == kind && c.values.contains_key("min"))
     }
