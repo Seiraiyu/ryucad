@@ -146,3 +146,11 @@ jobs:
           export ZZ_FILES="$(find "$PWD/crates/ryustep/tests/data" "$PWD/crates/ryustep/tests/corpus" -name '*.st*p' -o -name '*.STEP' | sort; echo "$PWD/target/corpus/voron/V0.2R1 Master Assembly v63.step"; find "$PWD/target/corpus/voron" -iname '*switchwire*.st*p' | sed 's/^/ref:/')"
           echo "$ZZ_FILES"
           cd new; CARGO_TARGET_DIR=$PWD/target cargo test -p ryucad --release --test zz_looks -- --ignored --nocapture
+      - name: The new test fails when solids that differ share a look
+        if: always()
+        run: |
+          cd new; f=crates/ryucad/src/appearance.rs; export CARGO_TARGET_DIR=$PWD/target
+          t() { cargo test -p ryucad --release --lib -- --exact appearance::tests::occurrences_alike_are_worked_out_once_and_the_text_is_a_values 2>&1 | tee t.txt | tail -12; grep -q '1 passed' t.txt; }
+          t
+          sed -i 's/same.iter().find(|(above, _)| \*above == d.above)/same.first()/' $f; ! git diff --quiet $f
+          if t; then echo SURVIVED; exit 1; fi; grep -q panicked t.txt; echo CAUGHT
