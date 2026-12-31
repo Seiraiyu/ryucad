@@ -10,7 +10,7 @@ use crate::core::link::{Daemon, Event, Link, Wake};
 use crate::core::lists::{self, BomLine, Card, Change, Entry, Finding, Import, Release, Used};
 use crate::core::opener;
 use crate::core::people::{ItemView, People};
-use crate::core::pointing::{Sent, Throttle};
+use crate::core::pointing::{self, Throttle};
 use crate::core::product::Plm;
 use crate::core::reader::Readers;
 use crate::core::rows::{Ask, Filter, Rows};
@@ -327,8 +327,6 @@ pub struct Window {
     pub flash_on: bool,
     select: Throttle,
     view: Throttle,
-    /// The views this window sent with `view.set`.
-    sent: Sent,
     /// Whom the People strip follows.
     pub following: Option<String>,
     pub follow_shows: bool,
@@ -421,7 +419,6 @@ impl Window {
             flash_on: crate::core::prefs::flag("ui.flash_changes"),
             select: Throttle::ordered(),
             view: Throttle::default(),
-            sent: Sent::default(),
             following: None,
             follow_shows: crate::core::prefs::flag("ui.follow_shows"),
             places: Vec::new(),
@@ -936,9 +933,7 @@ impl Window {
                 self.done(&key);
             }
             Why::GoTo(r) => match a {
-                // The session selected it with the show: the window takes
-                // the same, its view moved or not.
-                Ok(_) => self.selection = vec![r],
+                Ok(v) => self.landed(&r, &v),
                 Err(e) => self.toasts.error("Show", &e, 0, now),
             },
             Why::Write(title) => {
@@ -1128,9 +1123,7 @@ impl Window {
                 let before = self.people.get(&me).map(|p| p.view.clone());
                 self.people.changed(params);
                 if let Some(mine) = self.people.get(&me).map(|p| p.view.clone())
-                    && self
-                        .sent
-                        .adopts(before.as_ref(), &mine, &me, self.follow_shows)
+                    && pointing::adopts(before.as_ref(), &mine, &me, self.follow_shows)
                 {
                     let selection = self
                         .people
@@ -1224,14 +1217,45 @@ impl Window {
     }
 
     /// Go to: the session shows `reference` to this window's participant,
-    /// and the window adopts the show.
+    /// and the window moves to where its answer says ([`Window::landed`]).
     pub fn go_to(&mut self, reference: &str) {
         let me = self.me().to_owned();
-        self.sent.show();
         self.send(
             req("view.show", json!({"ref": reference, "participant": me})),
             Why::GoTo(reference.to_owned()),
         );
+    }
+
+    /// The window's own Go to of `reference` landed: takes the item, ECO
+    /// and tab its answer `v` says the session moved to, and the selection
+    /// the session made with it, moved or not. While it follows someone
+    /// the view stays theirs.
+    fn landed(&mut self, reference: &str, v: &Value) {
+        self.selection = vec![v["ref"].as_str().unwrap_or(reference).to_owned()];
+        if self.following.is_some() {
+            return;
+        }
+        let text = |k: &str| v[k].as_str().map(str::to_owned);
+        if let Some(i) = text("item") {
+            self.set_item(Some(i));
+        }
+        if let Some(e) = text("eco") {
+            self.set_eco(Some(e));
+        }
+        if let Some(t) = text("tab") {
+            self.show_tab(t);
+        }
+        // A view sent before the Go to can reach the session after it:
+        // where the window is now goes last.
+        self.view_due();
+    }
+
+    /// Brings bottom tab `t` forward, unless it is.
+    fn show_tab(&mut self, t: String) {
+        if self.tab.as_ref() != Some(&t) {
+            self.tab = Some(t.clone());
+            self.open_tab = Some(t);
+        }
     }
 
     /// Follows `who` (or stops): their item, tab and filter as they move.
@@ -1253,9 +1277,8 @@ impl Window {
         if v.eco.is_some() {
             self.set_eco(v.eco.clone());
         }
-        if v.tab.is_some() && v.tab != self.tab {
-            self.tab = v.tab.clone();
-            self.open_tab = v.tab.clone();
+        if let Some(t) = v.tab.clone() {
+            self.show_tab(t);
         }
         self.rows.filter(v.list.clone());
     }
@@ -1319,7 +1342,6 @@ impl Window {
             if let Some(t) = &v.tab {
                 p["tab"] = json!(t);
             }
-            self.sent.set(v);
             self.send_aside(req("view.set", p), Why::Quiet);
         }
         let flash = self.flash.due().then_some(Duration::from_millis(33));
