@@ -90,6 +90,45 @@ pub struct Model {
     /// subassembly moved while its contents move back by as much still
     /// changes it.
     pub frames: Vec<(Vec<Id>, Rigid)>,
+    /// Its occurrences by path, made when first asked ([`Model::at_paths`]).
+    by_path: ByPath,
+}
+
+/// A model's occurrences by path: a hash of each one's path and its index,
+/// in order. Eight bytes an occurrence, where the paths' texts would be
+/// tens; what a hash finds is compared with the path itself.
+#[derive(Clone, Debug, Default)]
+struct ByPath(std::sync::OnceLock<Vec<(u32, u32)>>);
+
+/// The bytes of [`path_text`], without the string.
+fn path_bytes(path: &[Id]) -> impl Iterator<Item = u8> + '_ {
+    #[cfg(test)]
+    looked::add();
+    path.iter().enumerate().flat_map(|(i, id)| {
+        let slash = (i > 0).then_some(b'/');
+        slash.into_iter().chain(id.as_str().bytes())
+    })
+}
+
+/// FNV-1a. It never leaves the process, and no answer depends on it.
+fn path_hash(bytes: impl Iterator<Item = u8>) -> u32 {
+    bytes.fold(0x811c_9dc5, |h, b| {
+        (h ^ u32::from(b)).wrapping_mul(0x0100_0193)
+    })
+}
+
+/// How many paths this thread has read, for the tests that hold a request
+/// for a few occurrences to looking at a few.
+#[cfg(test)]
+pub(crate) mod looked {
+    use std::cell::Cell;
+    thread_local!(static PATHS: Cell<usize> = const { Cell::new(0) });
+    pub(super) fn add() {
+        PATHS.with(|n| n.set(n.get() + 1));
+    }
+    pub(crate) fn take() -> usize {
+        PATHS.with(Cell::take)
+    }
 }
 
 /// How a release label resolved: at the commit where its record became
@@ -176,7 +215,38 @@ impl Model {
             assembly: false,
             places_hash,
             frames,
+            by_path: ByPath::default(),
         }
+    }
+
+    /// The occurrences at `paths` (as [`path_text`] writes them), each once
+    /// and in the model's order, or the first of `paths` that places none.
+    /// It looks at those asked for, not at every occurrence: a window asks
+    /// for a large assembly's meshes a few at a time (#2507).
+    pub(crate) fn at_paths<'a>(
+        &self,
+        paths: &'a BTreeSet<String>,
+    ) -> std::result::Result<Vec<&Occurrence>, &'a str> {
+        let by_path = self.by_path.0.get_or_init(|| {
+            let mut all: Vec<(u32, u32)> = (0u32..)
+                .zip(&self.occurrences)
+                .map(|(i, o)| (path_hash(path_bytes(&o.path)), i))
+                .collect();
+            all.sort_unstable();
+            all
+        });
+        let mut at = Vec::with_capacity(paths.len());
+        for p in paths {
+            let h = path_hash(p.bytes());
+            let from = by_path.partition_point(|(k, _)| *k < h);
+            let found = by_path[from..]
+                .iter()
+                .take_while(|(k, _)| *k == h)
+                .find(|(_, i)| path_bytes(&self.occurrences[*i as usize].path).eq(p.bytes()));
+            at.push(found.ok_or(p.as_str())?.1);
+        }
+        at.sort_unstable();
+        Ok(at.iter().map(|i| &self.occurrences[*i as usize]).collect())
     }
 
     /// A part's own model: one occurrence of its solids as they show, at
@@ -352,6 +422,8 @@ pub fn rigid_pose(r: &Rigid) -> Pose {
 
 /// An instance path as references write it: its IDs joined by `/`.
 pub fn path_text(path: &[Id]) -> String {
+    #[cfg(test)]
+    looked::add();
     path.iter().map(Id::as_str).collect::<Vec<_>>().join("/")
 }
 
