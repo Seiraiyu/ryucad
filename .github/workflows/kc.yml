@@ -10,7 +10,7 @@ jobs:
     timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
-        with: {ref: caf09310fd3709191898d6598b03637a62fc38b8}
+        with: {ref: 70996b04534e80d03388b1e209aad5053f710969}
       - run: |
           set -eu
           sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/share/swift
@@ -22,4 +22,4 @@ jobs:
           sed -i "s/^cli .*/cli $v/" crates/ryueda/tests/import/pinned.txt
           rustup toolchain install
           sh scripts/fetch-import-corpus.sh > /tmp/fetch.log 2>&1 || { tail -40 /tmp/fetch.log; exit 1; }
-      - run: RYUEDA_REQUIRE_KICAD_CLI=1 cargo test -p ryueda --release --test import_corpus -- --ignored --nocapture against_kicad
+      - run: RYUEDA_REQUIRE_KICAD_CLI=1 RYUEDA_REQUIRE_GERBV=1 cargo test -p ryueda --release --test import_corpus -- --ignored --nocapture against_kicad
