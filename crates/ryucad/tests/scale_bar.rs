@@ -468,7 +468,15 @@ fn the_benchmark_project_measured() {
     }
     run.ok(&["rebuild", "root"]);
     // Interference, from nothing and after one move.
+    // A pair that couldn't be checked is in `unchecked` of an answer that is
+    // otherwise ok: with one, the time isn't the whole job's.
+    let whole = |v: &Value| {
+        let unchecked = v["result"]["unchecked"].as_array().unwrap();
+        let first: Vec<&Value> = unchecked.iter().take(5).collect();
+        assert!(first.is_empty(), "{} unchecked: {first:?}", unchecked.len());
+    };
     let (interfere, v) = run.ok(&["interference", "root"]);
+    whole(&v);
     say(&format!(
         "interference from nothing: {interfere:.1} s ({} pairs)",
         v["result"]["pairs"]
@@ -476,7 +484,8 @@ fn the_benchmark_project_measured() {
     bars.judge("interference from nothing", interfere, 120.0, "s");
     let sub = ryucad::bench::scale::sub_id(0);
     run.ok(&["assembly", "move", &sub, "n34", "--translate", "0,0,1mm"]);
-    let (again, _) = run.ok(&["interference", "root"]);
+    let (again, v) = run.ok(&["interference", "root"]);
+    whole(&v);
     say(&format!("interference after one move: {again:.1} s"));
     bars.judge("interference after one move", again, 1.0, "s");
     let peak = run.peak_mib();
