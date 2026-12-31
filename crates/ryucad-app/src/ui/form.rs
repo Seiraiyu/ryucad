@@ -12,6 +12,7 @@ use crate::ui::icon::{self, Icon};
 use eframe::egui::{self, Color32, RichText};
 use ryu_app::panel::Pairs;
 use ryu_app::panel::table::{Tone, Typed};
+use ryu_app::style;
 
 /// What the keyboard asked of a form this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -88,9 +89,10 @@ pub fn words(ui: &mut egui::Ui, words: &[(Tone, String)]) {
     });
 }
 
-/// The accent a dirty field's mark and frame take.
+/// The accent a dirty field's mark and frame take: the palette's, since
+/// in high contrast a selection's text is the background's own colour.
 fn accent(ui: &egui::Ui) -> Color32 {
-    ui.visuals().selection.stroke.color
+    style::rgb(style::palette(ui).accent)
 }
 
 fn danger(ui: &egui::Ui) -> Color32 {
@@ -705,6 +707,27 @@ mod tests {
     use super::*;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
+
+    /// In high contrast a changed field had no frame at all.
+    #[test]
+    fn a_changed_fields_frame_is_seen_in_every_look() {
+        use ryu_app::style::{Contrast, Look, contrast};
+        for look in [Look::Drafting, Look::Graphite, Look::Studio] {
+            for high in [Contrast::Normal, Contrast::High] {
+                for theme in [egui::Theme::Light, egui::Theme::Dark] {
+                    let ctx = egui::Context::default();
+                    ryu_app::style::apply(&ctx, look, high);
+                    ctx.set_theme(theme);
+                    let mut seen = 0.0;
+                    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        seen = contrast(accent(ui), ui.visuals().panel_fill);
+                    });
+                    out.textures_delta.clear();
+                    assert!(seen >= 3.0, "{look:?} {high:?} {theme:?}: {seen}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_refusal_no_field_holds_offers_show_and_copy_details() {

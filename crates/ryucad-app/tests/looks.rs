@@ -726,7 +726,9 @@ fn the_eight_edit_panels_look_as_they_did() {
             }
         }
         a.generation += 1;
-        a.chosen_annotation = a.all.keys().next().cloned();
+        // The comment, not the assumption: their IDs are random.
+        let mut all = a.all.iter();
+        a.chosen_annotation = (all.find(|(_, e)| e.assumption.is_none())).map(|(k, _)| k.clone());
     }
     tile_looks_as_it_did(&mut h, "annotations", lavapipe, annotated);
     tile_looks_as_it_did(&mut h, "assumptions", lavapipe, annotated);
