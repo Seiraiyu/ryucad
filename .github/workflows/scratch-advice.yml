@@ -1,0 +1,41 @@
+name: scratch advice
+on:
+  push:
+    branches: ["scratch/advice-windows"]
+permissions:
+  contents: read
+jobs:
+  advice:
+    name: advice ${{ matrix.ref }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [cox/fix-2550-advice-windows, cox/fix-2550-advice-windows-0.2]
+        os: [windows-latest, ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.ref }}
+      - run: rustup toolchain install
+      - run: cargo test -p ryuplm --test advice --test unread --no-fail-fast
+  picks:
+    name: picks table and clippy
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: scratch/ryuplm-0.2.4-picks
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - run: rustup toolchain install
+      - run: cargo test -p ryu-doc --no-fail-fast
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --workspace --all-targets -- -D warnings
