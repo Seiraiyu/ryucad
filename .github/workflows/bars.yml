@@ -38,62 +38,51 @@ permissions:
   contents: read
 
 jobs:
-  bars:
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 120
-    defaults:
-      run:
-        shell: bash
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
     env:
-      CRATE: ${{ inputs.crate }}
-      TEST: ${{ inputs.test }}
-      BARS: ${{ inputs.bars }}
-      RUNS: ${{ inputs.runs }}
-      ARGS: ${{ inputs.args }}
-      # The self-hosted runner's memory is shared with the jobs beside this
-      # one: on 2026-12-30 one job filled it and took every other down.
-      CARGO_BUILD_JOBS: 4
-      MEMORY_MIB: 16384
+      CARGO_PROFILE_DEV_DEBUG: 0
+      RYUCAD_REQUIRE_GPU: 1
     steps:
       - uses: actions/checkout@v4
-      - name: End what an earlier job left
-        run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
-      - name: Toolchain
-        run: |
-          if ! command -v rustup >/dev/null; then
-            curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          fi
-          rustup toolchain install
-      - name: Build
-        run: |
-          # `lib` names the crate's unit tests (ryu-session's race, #1389).
-          if [ "$TEST" = lib ]; then target=--lib; else target="--test $TEST"; fi
-          echo "TARGET=$target" >> "$GITHUB_ENV"
-          cargo test -p "$CRATE" --release $target --no-run
-      - name: Bars
-        run: |
-          lscpu | grep 'Model name' || sysctl -n machdep.cpu.brand_string 2>/dev/null || wmic cpu get name 2>/dev/null || true
-          nproc 2>/dev/null || sysctl -n hw.ncpu
-          # Every run runs; the job ends red if any failed (#1899).
-          bash scripts/own-processes.sh guard "$GITHUB_WORKSPACE" "$MEMORY_MIB" & guard=$!
-          trap 'kill $guard 2>/dev/null || true' EXIT
-          failed=""
-          for k in $(seq 1 "$RUNS"); do
-            echo "== run $k: $(uptime 2>/dev/null || date)"
-            free -m 2>/dev/null || true
-            if ! env "$BARS=1" cargo test -p "$CRATE" --release $TARGET -- --nocapture --test-threads=1 $ARGS; then
-              echo "== run $k FAILED"
-              failed="$failed $k"
-            fi
-          done
-          if [ -n "$failed" ]; then
-            echo "== runs failed:$failed (of $RUNS)"
-            exit 1
-          fi
-          echo "== all $RUNS runs passed"
-      # Tests end their own daemons; a test that failed or was cancelled may not.
-      - name: End what this job started
-        if: always()
-        run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers xvfb libxkbcommon-x11-0
+      - if: always()
+        run: cargo fmt --all --check
+      - if: always()
+        run: cargo clippy -p ryu-git -p ryucad -p ryueda -p ryuplm --all-targets -- -D warnings
+  daemon:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      RYUCAD_REQUIRE_GPU: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers xvfb libxkbcommon-x11-0
+      - if: always()
+        run: cargo test -p ryu-git
+      - if: always()
+        run: "cargo test -p ryucad --no-fail-fast --lib -- branch:: worktree:: git:: session:: server::"
+      - if: always()
+        run: cargo test -p ryucad --no-fail-fast --test branches
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      RYUCAD_REQUIRE_GPU: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers xvfb libxkbcommon-x11-0
+      - if: always()
+        run: cargo test -p ryucad-app --no-fail-fast --test branches --test workspace --test compare
