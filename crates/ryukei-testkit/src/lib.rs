@@ -20,6 +20,8 @@
 //!   the self-union tests and fuzzing.
 //! - [`tolerant_bytes`]: tolerant twins of bodies and booleans from bytes
 //!   (design 299), for the tolerant tests and fuzzing.
+//! - [`right`]: whether a boolean's result is the right shape, by volume
+//!   and by points (#2546).
 //! - [`race`]: the bodies of the large-assembly STEP race.
 //! - [`nurbs_race`]: the bodies of the NURBS race (design 94, plan 8.F).
 //! - [`projection`]: hidden lines judged against a mesh (design 326), for
@@ -223,6 +225,7 @@ pub mod projection;
 pub mod race;
 pub mod rekeyed;
 pub mod released_pin;
+pub mod right;
 pub mod rings;
 pub mod ruled_pin;
 pub mod sheet_bytes;
