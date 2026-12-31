@@ -7,6 +7,7 @@ use common::{catalogue, daemon, ecos, gpu, one_at_a_time, priced};
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use ryu_app::testing::drawn_afresh;
 use ryuplm_app::ui::app::App;
 use std::path::Path;
 use std::time::{Duration, Instant};
@@ -123,7 +124,7 @@ fn the_window_looks_as_it_did_in_both_themes() {
     let root = catalogue("snapshot", 300);
     for (dark, name) in [(false, "window-light"), (true, "window-dark")] {
         let mut h = loaded(&root, dark, None);
-        let img = h.render().unwrap();
+        let img = drawn_afresh(&mut h);
         looks_as_it_did(&img, name);
     }
 }
@@ -137,7 +138,7 @@ fn the_window_with_compliance_and_costs_looks_as_it_did() {
     let root = priced("snapshot-compliance", 60);
     for (dark, name) in [(false, "compliance-light"), (true, "compliance-dark")] {
         let mut h = loaded(&root, dark, Some("2026-06-15"));
-        let img = h.render().unwrap();
+        let img = drawn_afresh(&mut h);
         looks_as_it_did(&img, name);
     }
 }
@@ -182,7 +183,7 @@ fn the_window_with_ecos_looks_as_it_did() {
     let root = ecos("snapshot-ecos", 60, 12);
     for (dark, name) in [(false, "ecos-light"), (true, "ecos-dark")] {
         let mut h = with_an_eco(&root, dark);
-        let img = h.render().unwrap();
+        let img = drawn_afresh(&mut h);
         looks_as_it_did(&img, name);
     }
 }
@@ -263,7 +264,7 @@ fn looks_review_pictures() {
         set("ui.contrast", contrast);
         for (dark, theme) in [(false, "light"), (true, "dark")] {
             let mut h = loaded(&root, dark, None);
-            let img = h.render().unwrap();
+            let img = drawn_afresh(&mut h);
             img.save(dir.join(format!("look-{name}-{theme}.png")))
                 .unwrap();
         }

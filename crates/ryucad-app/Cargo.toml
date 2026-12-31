@@ -72,6 +72,8 @@ objc2-foundation = { version = "0.3", default-features = false, features = ["std
 hidapi = { version = "2.6", default-features = false, features = ["macos-shared-device"] }
 
 [dev-dependencies]
+# Pictures drawn afresh (`ryu_app::testing`).
+ryu-app = { path = "../ryu-app", features = ["testing"] }
 divan = "0.1"
 # The generated projects of `ryucad::bench`, for the window at scale.
 ryucad = { path = "../ryucad", features = ["bench"] }

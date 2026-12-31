@@ -11,6 +11,7 @@ use common::{
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use ryu_app::testing::drawn_afresh;
 use ryueda_app::ui::app::App;
 use serde_json::json;
 use std::path::Path;
@@ -64,7 +65,7 @@ fn the_canvas_looks_as_it_did_in_both_themes() {
     let root = breakout("snapshot");
     for (dark, name) in [(false, "canvas-light"), (true, "canvas-dark")] {
         let mut h = loaded(&root, dark);
-        let img = h.render().unwrap();
+        let img = drawn_afresh(&mut h);
         looks_as_it_did(&img, name);
     }
 }
@@ -129,7 +130,7 @@ fn a_dragged_part_and_its_guides_look_as_they_did() {
             .drag
             .offset([at[0] - 2.4, at[1] + 2.4], cam.zoom, false);
         assert_eq!((o.steps, o.guides.len()), ([-2, 2], 2));
-        let img = h.render().unwrap();
+        let img = drawn_afresh(&mut h);
         looks_as_it_did(&img, name);
     }
 }
@@ -202,7 +203,7 @@ fn board_looks_as_it_did_light() {
     }
     let root = buck_board("snapshot-board-light");
     let mut h = board_loaded(&root, false);
-    let img = h.render().unwrap();
+    let img = drawn_afresh(&mut h);
     looks_as_it_did(&img, "board-light");
 }
 
@@ -214,7 +215,7 @@ fn board_looks_as_it_did_dark() {
     }
     let root = buck_board("snapshot-board-dark");
     let mut h = board_loaded(&root, true);
-    let img = h.render().unwrap();
+    let img = drawn_afresh(&mut h);
     looks_as_it_did(&img, "board-dark");
 }
 
@@ -284,7 +285,7 @@ fn documents_look_as_they_did() {
         })
         .count();
     assert_eq!(unnamed, 0, "unnamed buttons");
-    let img = h.render().unwrap();
+    let img = drawn_afresh(&mut h);
     looks_as_it_did(&img, "documents");
 }
 
@@ -306,7 +307,7 @@ fn board_single_layer_looks_as_it_did_dark() {
         h.step();
     }
     h.get_by_label("Others dimmed");
-    let img = h.render().unwrap();
+    let img = drawn_afresh(&mut h);
     looks_as_it_did(&img, "board-single-layer-dark");
 }
 
@@ -340,7 +341,7 @@ fn board_compare_looks_as_it_did_light() {
     for label in ["Both", "Working", "HEAD", "Stop"] {
         assert!(h.query_by_label(label).is_some(), "nothing named {label}");
     }
-    let img = h.render().unwrap();
+    let img = drawn_afresh(&mut h);
     looks_as_it_did(&img, "board-compare-light");
 }
 
@@ -375,7 +376,7 @@ fn board_find_looks_as_it_did_light() {
             "nothing named {label}"
         );
     }
-    let img = h.render().unwrap();
+    let img = drawn_afresh(&mut h);
     looks_as_it_did(&img, "board-find-light");
 }
 
@@ -518,7 +519,7 @@ fn a_compare_looks_as_it_did_in_both_themes() {
         for _ in 0..4 {
             h.step();
         }
-        let img = h.render().unwrap();
+        let img = drawn_afresh(&mut h);
         failed.extend(differs(&img, name));
         agent(&root, "compare.set", json!({"off": true}));
     }
@@ -539,7 +540,7 @@ fn a_halo_reads_on_white_paper() {
     for _ in 0..4 {
         h.step();
     }
-    let img = h.render().unwrap();
+    let img = drawn_afresh(&mut h);
     looks_as_it_did(&img, "halo-light");
 }
 
@@ -573,7 +574,7 @@ fn the_conflict_panel_looks_as_it_did_and_is_named() {
     for _ in 0..4 {
         h.step();
     }
-    let img = h.render().unwrap();
+    let img = drawn_afresh(&mut h);
     looks_as_it_did(&img, "conflicts-light");
     for label in ["Conflicts", "Renumber (recommended)"] {
         assert!(h.query_by_label(label).is_some(), "nothing named {label}");
@@ -629,7 +630,7 @@ fn review_pictures() {
                     w.idle() && w.scene.as_ref().is_some_and(|s| s.against.is_some())
                 })
             });
-            shots.push(h.render().unwrap());
+            shots.push(drawn_afresh(&mut h));
             agent(&root, "compare.set", json!({"off": true}));
         }
     }
@@ -653,7 +654,7 @@ fn review_pictures() {
                         .is_some_and(|m| m.conflicts().iter().any(|c| c["kind"] == "refdes_clash"))
             })
         });
-        shots.push(h.render().unwrap());
+        shots.push(drawn_afresh(&mut h));
     }
     // Light on the left, dark on the right; a row each.
     let (w, h) = shots[0].dimensions();
@@ -716,7 +717,7 @@ fn comments_look_as_they_did_light() {
     }
     let root = buck_board("snapshot-comments");
     let mut h = comments_loaded(&root);
-    let img = h.render().unwrap();
+    let img = drawn_afresh(&mut h);
     looks_as_it_did(&img, "comments-light");
 }
 
@@ -847,7 +848,7 @@ fn rules_look_as_they_did_light() {
     }
     let root = buck_board("snapshot-rules");
     let mut h = rules_loaded(&root);
-    looks_as_it_did(&h.render().unwrap(), "rules-light");
+    looks_as_it_did(&drawn_afresh(&mut h), "rules-light");
 }
 
 #[test]
@@ -858,7 +859,7 @@ fn stackup_looks_as_it_did_light() {
     }
     let root = buck_board("snapshot-stackup");
     let mut h = stackup_loaded(&root);
-    looks_as_it_did(&h.render().unwrap(), "stackup-light");
+    looks_as_it_did(&drawn_afresh(&mut h), "stackup-light");
 }
 
 /// The Rules and Stackup tiles' controls are named (ryueda 19.D).
@@ -939,7 +940,7 @@ fn rules_and_stackup_review_pictures() {
     let mut shots = Vec::new();
     for dark in [false, true] {
         let mut h = rules_shown(board_loaded_in(&root, dark, pico, size));
-        shots.push(h.render().unwrap());
+        shots.push(drawn_afresh(&mut h));
     }
     stackup_planed(&root, "pico", &[2, 4]);
     for dark in [false, true] {
@@ -960,7 +961,7 @@ fn rules_and_stackup_review_pictures() {
             warned,
             "the RP2040's In2 GND plane has no empty-plane warning"
         );
-        shots.push(h.render().unwrap());
+        shots.push(drawn_afresh(&mut h));
     }
     let (w, h) = shots[0].dimensions();
     let mut sheet = image::RgbaImage::new(w * 2, h * 2);
@@ -1023,7 +1024,7 @@ fn library_looks_as_it_did_light() {
     }
     let root = buck_board("snapshot-library");
     let mut h = library_loaded(&root);
-    looks_as_it_did(&h.render().unwrap(), "library-light");
+    looks_as_it_did(&drawn_afresh(&mut h), "library-light");
 }
 
 /// The Library tile's controls are named (ryueda 19.E).
@@ -1084,7 +1085,7 @@ fn library_review_pictures() {
     let mut shots = Vec::new();
     for dark in [false, true] {
         let mut h = library_shown(board_loaded(&root, dark));
-        shots.push(h.render().unwrap());
+        shots.push(drawn_afresh(&mut h));
     }
     let (w, h) = shots[0].dimensions();
     let mut sheet = image::RgbaImage::new(w * 2, h);
@@ -1117,7 +1118,7 @@ fn looks_review_pictures() {
         set("ui.contrast", contrast);
         for (dark, theme) in [(false, "light"), (true, "dark")] {
             let mut h = loaded(&root, dark);
-            let img = h.render().unwrap();
+            let img = drawn_afresh(&mut h);
             img.save(dir.join(format!("look-{name}-{theme}.png")))
                 .unwrap();
         }

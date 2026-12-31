@@ -26,4 +26,6 @@ pub mod shell;
 pub mod status;
 pub mod style;
 pub mod tabs;
+#[cfg(feature = "testing")]
+pub mod testing;
 pub mod toast;

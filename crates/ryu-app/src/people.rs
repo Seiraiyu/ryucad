@@ -170,11 +170,6 @@ pub fn strip(ui: &mut egui::Ui, lines: &[Line], following: Option<&str>) -> Opti
     ui.horizontal(|ui| {
         ui.style_mut().wrap_mode = Some(egui::TextWrapMode::Truncate);
         for p in lines {
-            let colour = if p.you {
-                style::SELECTED
-            } else {
-                style::participant(&p.id)
-            };
             let kind = if p.agent { " [agent]" } else { "" };
             let you = if p.you { " (you)" } else { "" };
             // A mode goes in its person's own label: the strip runs right
@@ -184,10 +179,7 @@ pub fn strip(ui: &mut egui::Ui, lines: &[Line], following: Option<&str>) -> Opti
                 .as_ref()
                 .map(|m| format!(" · {m}"))
                 .unwrap_or_default();
-            ui.label(
-                egui::RichText::new(format!("{}{kind}{you}{mode}", p.name))
-                    .color(style::color32(colour)),
-            );
+            name(ui, p, format!("{}{kind}{you}{mode}", p.name));
             if let Some(text) = &p.status {
                 ui.weak(text);
             }
@@ -196,7 +188,8 @@ pub fn strip(ui: &mut egui::Ui, lines: &[Line], following: Option<&str>) -> Opti
             }
             if !p.you && p.followable {
                 let on = following == Some(p.id.as_str());
-                if ui.selectable_label(on, "Follow").clicked() {
+                let b = egui::Button::new("Follow").small().selected(on);
+                if ui.add(b).clicked() {
                     follow = Some(if on { None } else { Some(p.id.clone()) });
                 }
             }
@@ -204,6 +197,32 @@ pub fn strip(ui: &mut egui::Ui, lines: &[Line], following: Option<&str>) -> Opti
         }
     });
     follow
+}
+
+/// The dot before a name, and the room it takes.
+const DOT: f32 = 4.0;
+const DOT_ROOM: f32 = 13.0;
+
+/// Someone's name in the text's own colour, which can be read in every
+/// look, with a dot in theirs before it: the colour their marks have, or
+/// for you your selection's (#2460).
+fn name(ui: &mut egui::Ui, p: &Line, text: String) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let format = egui::TextFormat::simple(font, ui.visuals().text_color());
+    let mut job = egui::text::LayoutJob::default();
+    job.append(&text, DOT_ROOM, format);
+    let rect = ui.label(job).rect;
+    let at = egui::pos2(rect.left() + DOT, rect.center().y);
+    ui.painter().circle_filled(at, DOT, dot(ui.visuals(), p));
+}
+
+/// The colour of someone's dot, moved until it is seen on the bar.
+fn dot(v: &egui::Visuals, p: &Line) -> egui::Color32 {
+    let colour = match p.you {
+        true => style::SELECTED,
+        false => style::participant(&p.id),
+    };
+    style::held(style::color32(colour), v.panel_fill, style::ON_BACKGROUND)
 }
 
 #[cfg(test)]
@@ -253,5 +272,76 @@ mod tests {
         let g = p.generation;
         p.changed(&json!({"participant": {"id": "p-2"}, "left": true}));
         assert!(p.get("p-2").is_none() && p.generation > g);
+    }
+
+    fn line(id: &str, you: bool) -> super::Line {
+        super::Line {
+            id: id.into(),
+            name: id.into(),
+            agent: false,
+            you,
+            mark: None,
+            status: None,
+            busy: None,
+            followable: !you,
+        }
+    }
+
+    /// Every colour anyone can have, and yours: the name is the text's own
+    /// colour, 4.5 to 1 or more, and the dot 3 to 1 or more (#2460).
+    #[test]
+    fn a_name_is_read_and_its_dot_seen_in_every_look() {
+        use crate::style::{Contrast, Look, PALETTE, apply, contrast, participant};
+        // Someone of each colour.
+        let mut everyone: BTreeMap<[u32; 3], super::Line> = BTreeMap::new();
+        for i in 0..1000 {
+            let id = format!("p-{i}");
+            let key = participant(&id).map(f32::to_bits);
+            everyone.entry(key).or_insert_with(|| line(&id, false));
+        }
+        assert_eq!(everyone.len(), PALETTE.len());
+        let mut everyone: Vec<super::Line> = everyone.into_values().collect();
+        everyone.push(line("me", true));
+        for look in [Look::Drafting, Look::Graphite, Look::Studio] {
+            for high in [Contrast::Normal, Contrast::High] {
+                for theme in [egui::Theme::Light, egui::Theme::Dark] {
+                    let ctx = egui::Context::default();
+                    apply(&ctx, look, high);
+                    ctx.set_theme(theme);
+                    let input = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(3000.0, 40.0),
+                        )),
+                        ..Default::default()
+                    };
+                    let mut bar = egui::Color32::PLACEHOLDER;
+                    let mut out = ctx.run_ui(input, |ui| {
+                        bar = ui.visuals().panel_fill;
+                        strip(ui, &everyone, None);
+                    });
+                    out.textures_delta.clear();
+                    let at = format!("{look:?} {high:?} {theme:?}");
+                    let (mut dots, mut names) = (0, 0);
+                    for s in &out.shapes {
+                        match &s.shape {
+                            egui::Shape::Circle(c) => {
+                                dots += 1;
+                                let seen = contrast(c.fill, bar);
+                                assert!(seen >= 3.0, "{at}: a dot {:?}, {seen}", c.fill);
+                            }
+                            egui::Shape::Text(t) if t.galley.text() != "Follow" => {
+                                names += 1;
+                                let own = t.galley.job.sections[0].format.color;
+                                let seen = contrast(own, bar);
+                                assert!(seen >= 4.5, "{at}: {}, {seen}", t.galley.text());
+                            }
+                            _ => {}
+                        }
+                    }
+                    assert_eq!((dots, names), (everyone.len(), everyone.len()), "{at}");
+                }
+            }
+        }
     }
 }
