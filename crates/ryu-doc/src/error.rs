@@ -4763,12 +4763,18 @@ mod tests {
             (Code::RuleOverridden, "rule_overridden"),
             (Code::AmbiguousRef, "ambiguous_ref"),
             (Code::RefSpelling, "ref_spelling"),
-            (Code::Busy, "busy"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert!(Code::ALL.contains(&c), "{c:?} isn't in Code::ALL");
             assert_eq!(c.exit_code(), 1);
         }
+    }
+
+    #[test]
+    fn a_busy_project_exits_as_an_unreachable_daemon_does() {
+        assert_eq!(json!(Code::Busy), json!("busy"));
+        assert!(Code::ALL.contains(&Code::Busy));
+        assert_eq!(Code::Busy.exit_code(), Code::Daemon.exit_code());
     }
 
     #[test]
