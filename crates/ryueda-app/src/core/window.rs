@@ -3262,8 +3262,9 @@ impl Window {
                 if self.documents.board.as_deref() == Some(b.as_str())
                     && self.documents.chosen.as_deref() == Some(d.as_str()) =>
             {
-                (self.documents.findings, self.documents.scores) =
-                    crate::core::documents::findings(&v, &d);
+                let (found, scores) = crate::core::documents::findings(&v, &d);
+                self.documents.findings = found.into();
+                self.documents.scores = scores;
             }
             Why::DocEdit(_) => {
                 self.documents.saving = false;

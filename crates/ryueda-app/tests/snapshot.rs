@@ -851,6 +851,50 @@ fn rules_look_as_they_did_light() {
     looks_as_it_did(&drawn_afresh(&mut h), "rules-light");
 }
 
+/// The Rules tile wide enough for its tree beside its page (ryucad 59.F);
+/// in the pictures' usual window the tree is above it.
+#[test]
+fn rules_in_a_wide_window_look_as_they_did() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("snapshot-rules-wide");
+    let size = egui::vec2(1800.0, H);
+    let buck = ("supply", "Board: buck");
+    let mut h = rules_shown(board_loaded_in(&root, false, buck, size));
+    looks_as_it_did(&drawn_afresh(&mut h), "rules-wide-light");
+}
+
+/// The Findings tab with its first finding picked and explained (ryucad
+/// 59.F).
+fn findings_loaded(root: &Path, dark: bool) -> Harness<'static, App> {
+    let mut h = board_loaded(root, dark);
+    h.get_all_by_label("Findings").next().unwrap().click();
+    h.run_steps(4);
+    let row = |h: &Harness<'static, App>| {
+        let mut rows = h.query_all_by_role(egui::accesskit::Role::Row);
+        rows.next().map(|r| r.rect().left_center())
+    };
+    let at = row(&h).expect("the buck has findings") + egui::vec2(60.0, 0.0);
+    h.hover_at(at);
+    h.drag_at(at);
+    h.drop_at(at);
+    h.run_steps(4);
+    h
+}
+
+#[test]
+fn findings_look_as_they_did() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("snapshot-findings");
+    let mut h = findings_loaded(&root, false);
+    looks_as_it_did(&drawn_afresh(&mut h), "findings-light");
+}
+
 #[test]
 fn stackup_looks_as_it_did_light() {
     let _one = one_at_a_time();
@@ -1125,4 +1169,97 @@ fn looks_review_pictures() {
     }
     set("ui.style", "drafting");
     set("ui.contrast", "normal");
+}
+
+/// The Lint rules tile, as a lint finding's rule opens it.
+fn open_lint_rules(w: &mut ryueda_app::core::window::Window) {
+    w.show_rule_of(&ryueda_app::core::board::Finding {
+        id: "l1".into(),
+        code: "lint_rule".into(),
+        severity: "warning".into(),
+        message: String::new(),
+        refs: Vec::new(),
+        at: None,
+        waived: false,
+        rule: Some("project:passives".into()),
+    });
+}
+
+/// ryucad 59.F's visual: ryueda's panels on the buck, light, dark and in
+/// high contrast, each window as `<look>-<panel>.png` in
+/// `RYUEDA_REVIEW_DIR`, and in `strips.txt` where its headings are.
+#[test]
+#[ignore = "review pictures: RYUEDA_REVIEW_DIR=<dir>"]
+fn panels_review_pictures() {
+    use ryueda_app::core::window::Window;
+    let _one = one_at_a_time();
+    assert!(gpu(), "the review needs an adapter");
+    let dir =
+        std::path::PathBuf::from(std::env::var("RYUEDA_REVIEW_DIR").expect("RYUEDA_REVIEW_DIR"));
+    std::fs::create_dir_all(&dir).unwrap();
+    let root = buck_board_in_git("review-59f");
+    let fab = [
+        "board",
+        "document",
+        "create",
+        common::buck_board::BOARD,
+        "--type",
+        "fabrication",
+    ];
+    common::cli(&root, &fab);
+    stackup_planed(&root, "buck", &[2]);
+    drop(comments_loaded(&root));
+    let set = |key: &str, value: &str| ryueda_app::core::prefs::set(key, value.into()).unwrap();
+    let mut strips = String::new();
+    for (name, contrast, dark) in [
+        ("light", "normal", false),
+        ("dark", "normal", true),
+        ("high-light", "high", false),
+        ("high-dark", "high", true),
+    ] {
+        set("ui.contrast", contrast);
+        let size = egui::vec2(1500.0, 900.0);
+        let buck = ("supply", "Board: buck");
+        let mut h = board_loaded_in(&root, dark, buck, size);
+        let mut shot = |h: &mut Harness<'static, App>, panel: &str| {
+            let end = Instant::now() + Duration::from_secs(60);
+            while !h.state().opened().is_some_and(|w| w.idle()) {
+                assert!(Instant::now() < end, "{panel} never settled");
+                h.step();
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            h.run_steps(4);
+            for n in h.query_all_by_role(egui::accesskit::Role::Heading) {
+                strips += &format!("{name}-{panel} {:?}\n", n.rect());
+            }
+            let img = drawn_afresh(h);
+            img.save(dir.join(format!("{name}-{panel}.png"))).unwrap();
+        };
+        h.state_mut().opened_mut().unwrap().go_to("buck:U1");
+        shot(&mut h, "properties");
+        for tab in ["Findings", "Changes", "History", "Activity", "Instructions"] {
+            if tab == "Changes" {
+                let w = h.state_mut().opened_mut().unwrap();
+                w.set_compare(Some("HEAD".into()));
+            }
+            h.get_all_by_label(tab).next().unwrap().click();
+            shot(&mut h, &tab.to_lowercase());
+        }
+        h.state_mut().opened_mut().unwrap().set_compare(None);
+        type Open = fn(&mut Window);
+        let right: [(&str, Open); 5] = [
+            ("comments", Window::open_comments),
+            ("rules", Window::open_rules),
+            ("stackup", Window::open_stackup),
+            ("lint-rules", open_lint_rules),
+            ("documents", Window::open_documents),
+        ];
+        for (panel, open) in right {
+            open(h.state_mut().opened_mut().unwrap());
+            h.run_steps(4);
+            shot(&mut h, panel);
+        }
+    }
+    set("ui.contrast", "normal");
+    std::fs::write(dir.join("strips.txt"), strips).unwrap();
 }

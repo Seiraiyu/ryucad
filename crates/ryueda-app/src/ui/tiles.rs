@@ -102,6 +102,8 @@ pub struct Local {
     pub comments: crate::ui::comments::Lines,
     pub lint_rules: crate::ui::lintrules::Lines,
     pub rules: crate::ui::rules::Lines,
+    pub stackup: crate::ui::stackup::Lines,
+    pub documents: crate::ui::documents::Lines,
 }
 
 pub struct Behavior<'a> {
@@ -133,8 +135,6 @@ impl Behavior<'_> {
             "board" => board_tile::show(ui, self.w, self.gpu, &mut self.local.board),
             "board3d" => crate::ui::view3d::show(ui, self.w, self.gpu, &mut self.local.board3d),
             "navigator" => navigator(ui, self.w, self.local),
-            "stackup" => crate::ui::stackup::show(ui, self.w),
-            "documents" => crate::ui::documents::show(ui, self.w),
             "library" => {
                 let kept = &mut self.local.library;
                 crate::ui::library::show(ui, self.w, self.gpu, kept, self.copy);
@@ -167,6 +167,12 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
             "rules" => panel::stack(ui, |ui| {
                 crate::ui::rules::show(ui, w, &mut self.local.rules);
             }),
+            "stackup" => panel::stack(ui, |ui| {
+                crate::ui::stackup::show(ui, w, &mut self.local.stackup);
+            }),
+            "documents" => panel::stack(ui, |ui| {
+                crate::ui::documents::show(ui, w, &mut self.local.documents);
+            }),
             "lint_rules" => panel::stack(ui, |ui| {
                 crate::ui::lintrules::show(ui, w, &mut self.local.lint_rules, self.copy);
             }),
@@ -187,7 +193,7 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
             _ => {
                 egui::Frame::NONE
                     .inner_margin(4.0)
-                    .show(ui, |ui| self.margined(ui, *pane));
+                    .show(ui, |ui| self.margined(ui, pane));
             }
         }
         egui_tiles::UiResponse::None
@@ -584,5 +590,73 @@ mod tests {
         // The Board tile opens beside the sheet when a board is opened.
         assert_eq!((SPEC.home)("board"), Home::Centre);
         assert_eq!(SPEC.title("board"), Some("Board"));
+    }
+
+    /// Design 1835: a panel's strips run from edge to edge, so nothing
+    /// round a tile takes any of its width.
+    #[test]
+    fn every_strip_runs_from_edge_to_edge() {
+        use egui_kittest::Harness;
+        use egui_kittest::kittest::Queryable;
+        use serde_json::json;
+        let window = || {
+            let mut w = Window::for_test_as("me");
+            w.show_board("b");
+            let one = json!({"id": "a", "kind": "value", "message": "m", "files": [],
+                             "choices": ["ours"], "repairs": []});
+            let status = json!({"step": "merge", "conflicts": [one]});
+            w.merge = Some(crate::core::merge::Merge::of(status)).into();
+            w.props = Some(crate::core::lists::Properties::new("top/r1")).into();
+            let rules = include_str!("../../tests/data/lint_rule_list.json");
+            w.lint_rules.set(&serde_json::from_str(rules).unwrap());
+            w.stackup
+                .read(&json!({"board": "board/b", "thickness_nm": 35000,
+                "layers": [{"kind": "copper", "layer": "top", "thickness_nm": 35000}]}));
+            w
+        };
+        for pane in [
+            "properties",
+            "conflicts",
+            "comments",
+            "rules",
+            "stackup",
+            "lint_rules",
+            "findings",
+            "history",
+            "activity",
+        ] {
+            let mut h = Harness::builder()
+                .with_size(egui::vec2(360.0, 700.0))
+                .with_context_setup(ryu_app::fonts::install)
+                .build_ui_state(
+                    move |ui, (w, local, across): &mut (Window, Local, egui::Rangef)| {
+                        *across = ui.max_rect().x_range();
+                        let mut pane: Pane = pane;
+                        let mut tiles = Behavior {
+                            w,
+                            local,
+                            now: Instant::now(),
+                            copy: &mut None,
+                            gpu: None,
+                            look: Default::default(),
+                        };
+                        let id = egui_tiles::TileId::from_u64(1);
+                        let _ = egui_tiles::Behavior::pane_ui(&mut tiles, ui, id, &mut pane);
+                    },
+                    (window(), Local::default(), egui::Rangef::NOTHING),
+                );
+            h.run_steps(4);
+            let across = h.state().2;
+            let mut strips = 0;
+            for n in h.query_all_by_role(egui::accesskit::Role::Heading) {
+                let r = n.rect().x_range();
+                assert!(
+                    (r.min - across.min).abs() < 0.5 && (r.max - across.max).abs() < 0.5,
+                    "{pane}: a strip at {r:?} of {across:?}"
+                );
+                strips += 1;
+            }
+            assert!(strips > 0, "{pane} has no strip");
+        }
     }
 }
