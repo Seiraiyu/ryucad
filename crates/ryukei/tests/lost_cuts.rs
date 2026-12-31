@@ -493,6 +493,68 @@ fn a_cut_by_overlapping_tools_is_not_refused() {
             );
         }
     }
+
+/// Boxes about a micrometre thick, half in a sphere, a cylinder or a torus
+/// (#2522): the cut across the thin side runs within a touch's reach of
+/// that side's own edge, and was taken for a touch along it. The box came
+/// back whole from an intersection, and a union dropped it.
+#[test]
+fn a_box_a_micron_thick_is_cut_by_a_round_surface() {
+    let ball = |r: f64| primitive::sphere(OpKey(1), r, &Rigid::IDENTITY).unwrap().0;
+    let framed = |at: [f64; 3], z: [f64; 3], x: [f64; 3]| {
+        let v = |[x, y, z]: [f64; 3]| Vector3::new(x, y, z);
+        let at = Point3::new(at[0], at[1], at[2]);
+        Rigid::from_frame(&Frame::new(at, v(z), v(x)).unwrap())
+    };
+    let r = 0.0024631818623543893;
+    let place = framed(
+        [
+            0.0014748039606846885,
+            -1.3832730607973012e-7,
+            0.001965340331834671,
+        ],
+        [
+            -0.033286015467937996,
+            -0.8515051120793252,
+            0.5232887207622996,
+        ],
+        [0.7051373027036365, 0.3510427729705731, 0.6160765828052311],
+    );
+    let size = [
+        6.491028495393833e-6,
+        1.107317485059628e-6,
+        1.596848469372302e-5,
+    ];
+    let inside = move |p: Point3| r - (p - Point3::ORIGIN).length();
+    let mut refused = held("the first", &ball(r), &inside, size, &place);
+    let r = 0.005;
+    let rod = primitive::cylinder(OpKey(1), r, 0.02, &at(0.0, 0.0, -0.01));
+    let ring = primitive::torus(OpKey(1), r, 0.0015, &Rigid::IDENTITY);
+    let (rod, ring) = (rod.unwrap().0, ring.unwrap().0);
+    let in_ball = move |p: Point3| r - (p - Point3::ORIGIN).length();
+    let in_rod = move |p: Point3| r - math::hypot(p.x, p.y);
+    let in_ring = move |p: Point3| 0.0015 - math::hypot(math::hypot(p.x, p.y) - r, p.z);
+    let solids: [(&str, &Body, Inside, f64); 3] = [
+        ("sphere", &ball(r), &in_ball, r),
+        ("cylinder", &rod, &in_rod, r),
+        ("torus", &ring, &in_ring, r + 0.0015),
+    ];
+    let mut n = 0;
+    for (what, solid, inside, top) in solids {
+        for lean in [0.0, 0.1, 0.4] {
+            for deep in [1.5e-6, 4e-6, 9e-6] {
+                // Along the box, out of the surface, leaning up.
+                let out = [math::cos(lean), 0.0, math::sin(lean)];
+                let side = [0.0, math::cos(0.3), math::sin(0.3)];
+                let size = [1.1e-6, 6e-6, 1.4e-5];
+                let start = [top - deep, 2e-6, 1e-6];
+                let what = format!("{what}, leaning {lean}, {deep} deep");
+                refused.extend(held(&what, solid, inside, size, &framed(start, out, side)));
+                n += 1;
+            }
+        }
+    }
+    assert_eq!((n, refused), (27, Vec::<String>::new()));
 }
 
 /// A block one of whose corners a cone's side cuts off within a touch's
