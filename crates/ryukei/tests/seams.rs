@@ -2,8 +2,8 @@
 
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::check::check;
-use ryukei::geom::{Frame, Point3, Rigid, Vector3};
-use ryukei::heal::{HealOptions, heal, seamed};
+use ryukei::geom::{Frame, Point3, Rigid, Surface, Vector3};
+use ryukei::heal::{HealOptions, Loop, heal, seamed};
 use ryukei::name::OpKey;
 use ryukei::primitive;
 use ryukei::topo::Body;
@@ -220,4 +220,117 @@ fn a_long_shallow_holes_wall_is_cut_open_at_every_turn() {
         }
         assert!(made > 0 && refused.is_empty(), "{made} made, {refused:?}");
     }
+}
+
+/// #2706 as well: a hole through a cone's rim, whose edge passes 0.06 to
+/// 0.4 mm from the cone's tip. There it turns nearly half way round the
+/// tip between two samples, so whether the wall goes round the cone was
+/// misread both ways: a seam where none belongs, or none where one does.
+/// With its rim cut open the wall needs one just where it holds the tip.
+#[test]
+fn a_cone_with_its_rim_cut_has_a_seam_just_where_it_holds_its_tip() {
+    let mut seen = [0, 0];
+    for (base, tall, r, o, z, x) in [
+        (
+            0.017366710090985362,
+            0.012113918848472677,
+            0.0009836025910664541,
+            [
+                -0.0004682343399935374,
+                0.006204356660216588,
+                0.007773845016465468,
+            ],
+            [0.02587331646156575, 0.7886024714505394, -0.6143587824043706],
+            [0.35181006882897153, -0.58243211367337, -0.7328045499534819],
+        ),
+        (
+            0.009350325105207929,
+            0.008221705713782383,
+            0.0009881080559239839,
+            [
+                0.004327806325925165,
+                0.0036249337721381454,
+                0.0032577647766194573,
+            ],
+            [0.5621763962131741, 0.3893929072696582, -0.729610076211158],
+            [0.8226961834800779, -0.1732449903234865, 0.5414398978789143],
+        ),
+        (
+            0.06222009034061982,
+            0.0632563260681096,
+            0.00489453684241768,
+            [
+                -0.04524663606411351,
+                -0.02703367295516393,
+                0.009671045443118179,
+            ],
+            [0.6029998302393365, 0.42063072451410466, 0.6778355245382695],
+            [
+                0.7437264926259998,
+                0.010923540466521109,
+                -0.6683947788769039,
+            ],
+        ),
+        (
+            0.010627994986062386,
+            0.01627829303367826,
+            0.0025331829337842007,
+            [
+                -0.0006304523527689387,
+                -0.0033561371475558373,
+                0.011047978836207699,
+            ],
+            [
+                -0.47256841562700963,
+                -0.3385960490032674,
+                -0.8136533710070616,
+            ],
+            [-0.1355892623757641, 0.9401899825587031, -0.3125033577814197],
+        ),
+    ] {
+        let cone = primitive::cone(OpKey(1), base, tall, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let len = 14.0 * base;
+        let middle = Rigid::translation(Vector3::new(0.0, 0.0, -len / 2.0));
+        let rod = primitive::cylinder(OpKey(5), r, len, &middle).unwrap().0;
+        let [z, x] = [z, x].map(|[a, b, c]| Vector3::new(a, b, c));
+        let o = Point3::new(o[0], o[1], o[2]);
+        let place = Rigid::from_frame(&Frame::new(o, z, x).unwrap());
+        let tip = Point3::new(0.0, 0.0, tall) - o;
+        let drilled = (tip - z * tip.dot(z)).length() < r;
+        for (op, holds) in [
+            (BooleanOp::Subtract, !drilled),
+            (BooleanOp::Intersect, drilled),
+        ] {
+            let tool = Tool {
+                key: ToolKey(1),
+                body: &rod,
+                place,
+            };
+            let (cut, _) = boolean(OpKey(9), op, &cone, &[tool]).unwrap();
+            let shape = seamed(&cut, 1e-7).unwrap();
+            let seams = shape
+                .faces
+                .iter()
+                .filter(|f| matches!(shape.surfaces[f.surface], Surface::Cone(_)))
+                .map(|f| {
+                    let mut edges: Vec<usize> = f
+                        .loops
+                        .iter()
+                        .flat_map(|l| match l {
+                            Loop::Edges(uses) => uses.iter().map(|u| u.edge).collect(),
+                            Loop::Vertex(_) => vec![],
+                        })
+                        .collect();
+                    edges.sort_unstable();
+                    edges.windows(2).filter(|w| w[0] == w[1]).count()
+                })
+                .sum::<usize>();
+            assert_eq!(seams, usize::from(holds), "{op:?} with a bore of {r:e}");
+            seen[usize::from(holds)] += 1;
+            comes_back(&format!("{op:?} with a bore of {r:e}"), &cut);
+        }
+    }
+    assert!(seen[0] > 0 && seen[1] > 0, "{seen:?}");
 }
