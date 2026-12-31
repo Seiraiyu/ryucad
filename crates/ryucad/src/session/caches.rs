@@ -75,6 +75,8 @@ pub struct Caches {
     /// How many project files each worktree's working files change from
     /// its head, by the head and a digest of the files.
     worktree_changes: BTreeMap<String, usize>,
+    /// How far apart commits are, for `branch.list` and `worktree.list`.
+    apart: crate::branch::Apart,
     /// The last merge previews, by the key of what each was made from,
     /// most recently made first.
     previews: Vec<(String, serde_json::Value)>,
@@ -106,6 +108,7 @@ impl Caches {
             release_results: BTreeMap::new(),
             structure: self.structure.clone(),
             worktree_changes: BTreeMap::new(),
+            apart: Default::default(),
             previews: Vec::new(),
             rev_warnings: Vec::new(),
         }
@@ -144,6 +147,14 @@ impl Caches {
     pub(crate) fn verdicts(&self) -> u64 {
         (self.interference.len() + self.clearance.len() + self.mass.len() + self.blends.len())
             as u64
+    }
+
+    pub(crate) fn apart(&self) -> &crate::branch::Apart {
+        &self.apart
+    }
+
+    pub(crate) fn apart_mut(&mut self) -> &mut crate::branch::Apart {
+        &mut self.apart
     }
 
     pub fn meshes(&self) -> &crate::mesh::Cache {

@@ -85,6 +85,8 @@ pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Translucent faces' accumulated colour, and how much they let through.
 const ACCUM: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const REVEAL: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+/// How crowded see-through bodies' lines are.
+const CROWD: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// The depth target while section planes cut, with a stencil marking
 /// caps.
@@ -472,7 +474,7 @@ fn capped(cut: vec4<f32>, k: i32) -> vec4<f32> {
     return vec4<f32>(i.color.rgb * lit, i.color.a);
 }
 
-@vertex fn vs_line(v: VIn) -> VOut {
+fn vs_line_at(v: VIn) -> VOut {
     var o: VOut;
     let p = placed(v);
     o.world = p.xyz;
@@ -490,6 +492,17 @@ fn capped(cut: vec4<f32>, k: i32) -> vec4<f32> {
     }
     o.normal = turned(v);
     o.color = v.color;
+    return o;
+}
+
+@vertex fn vs_line(v: VIn) -> VOut {
+    return vs_line_at(v);
+}
+
+// A see-through body's, as strong as the body's size makes it.
+@vertex fn vs_xray_line(v: VIn, @location(7) strength: f32) -> VOut {
+    var o = vs_line_at(v);
+    o.color = vec4<f32>(strength);
     return o;
 }
 
@@ -560,14 +573,14 @@ fn oit(c: vec4<f32>, z: f32) -> Oit {
     if cut(i.world) {
         discard;
     }
-    return vec4<f32>(u.xray_line.rgb, 1.0);
+    return vec4<f32>(u.xray_line.rgb, 1.0) * i.color.a;
 }
 
 @fragment fn fs_xray_inside(i: VOut) -> @location(0) vec4<f32> {
     if cut(i.world) {
         discard;
     }
-    return vec4<f32>(u.xray_line.rgb, 1.0) * u.xray_line.w;
+    return vec4<f32>(u.xray_line.rgb, 1.0) * u.xray_line.w * i.color.a;
 }
 
 @vertex fn vs_ghost(v: VIn) -> VOut {
@@ -641,9 +654,44 @@ fn over(p: vec4<f32>, most: f32) -> vec4<f32> {
     return over(p, XRAY_COVER);
 }
 
-// Glass's lines, premultiplied already.
+// Glass's lines, premultiplied already, are in `accum_t`.
+// How strong they are, averaged over squares of 4 by 4 pixels.
+@fragment fn fs_xray_crowd(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let top = vec2<i32>(textureDimensions(accum_t)) - 1;
+    let at = vec2<i32>(p.xy) * 4;
+    var sum = 0.0;
+    for (var y = 0; y < 4; y++) {
+        for (var x = 0; x < 4; x++) {
+            sum += textureLoad(accum_t, min(at + vec2<i32>(x, y), top), 0).a;
+        }
+    }
+    return vec4<f32>(sum / 16.0);
+}
+
+// The lines over the scene, fading where they crowd together as `ryucad
+// render`'s do. `reveal_t` is what `fs_xray_crowd` made: the four by four
+// of it round a pixel, the outer ones by how near they are, average over
+// about XRAY_REACH pixels to every side for a tenth of the reads.
 @fragment fn fs_xray_lines(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    return textureLoad(accum_t, vec2<i32>(p.xy), 0);
+    let line = textureLoad(accum_t, vec2<i32>(p.xy), 0);
+    if line.a <= 0.0 {
+        discard;
+    }
+    let top = vec2<i32>(textureDimensions(reveal_t)) - 1;
+    let q = p.xy / 4.0 - 0.5;
+    let first = vec2<i32>(floor(q));
+    let f = fract(q);
+    let wx = vec4<f32>(1.0 - f.x, 1.0, 1.0, f.x);
+    let wy = vec4<f32>(1.0 - f.y, 1.0, 1.0, f.y);
+    var sum = 0.0;
+    for (var y = 0; y < 4; y++) {
+        for (var x = 0; x < 4; x++) {
+            let at = clamp(first + vec2<i32>(x - 1, y - 1), vec2<i32>(0), top);
+            sum += wx[x] * wy[y] * textureLoad(reveal_t, at, 0).r;
+        }
+    }
+    let covered = sum / 9.0;
+    return line * min(1.0, XRAY_CROWD / max(covered, 1e-6));
 }
 "#;
 
@@ -905,6 +953,10 @@ struct Target {
     reveal: Option<wgpu::TextureView>,
     reveal_resolved: wgpu::TextureView,
     composite: wgpu::BindGroup,
+    /// How crowded see-through bodies' lines are, a quarter the size each
+    /// way, and what reads it with the lines.
+    crowd: wgpu::TextureView,
+    crowded: wgpu::BindGroup,
 }
 
 /// A face painted over the model: its body, its index in the body's mesh,
@@ -1018,6 +1070,11 @@ pub struct Scene {
     /// `ryucad::render::XRAY_COVER`, and their lines over the scene.
     xray_faces: wgpu::RenderPipeline,
     xray_lines: wgpu::RenderPipeline,
+    /// How crowded those are, into [`Target::crowd`].
+    xray_crowd: wgpu::RenderPipeline,
+    /// The last frame's strengths of the instances' see-through lines, and
+    /// their buffer: written again when one changes.
+    strengths: Option<(Vec<f32>, wgpu::Buffer)>,
     composite_layout: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
     bind: wgpu::BindGroup,
@@ -1418,6 +1475,13 @@ impl Scene {
                 attributes: &wgpu::vertex_attr_array![7 => Float32x4],
             }),
         ];
+        // The occurrences' lines' strengths, in place of their paint.
+        let mut lined = buffers.clone();
+        lined[2] = Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<f32>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![7 => Float32],
+        });
         let pipeline =
             |entry: (&str, &str),
              topology,
@@ -1563,7 +1627,10 @@ impl Scene {
                         module: &shader,
                         entry_point: Some(entry.0),
                         compilation_options: Default::default(),
-                        buffers: &buffers[..2],
+                        buffers: match entry.0 {
+                            "vs_xray_line" => &lined,
+                            _ => &buffers[..2],
+                        },
                     },
                     primitive: wgpu::PrimitiveState {
                         topology,
@@ -1609,6 +1676,7 @@ impl Scene {
             source: wgpu::ShaderSource::Wgsl(
                 COMPOSITE
                     .replace("XRAY_COVER", &format!("{:?}", ryucad::render::XRAY_COVER))
+                    .replace("XRAY_CROWD", &format!("{:?}", ryucad::render::XRAY_CROWD))
                     .into(),
             ),
         });
@@ -1632,7 +1700,7 @@ impl Scene {
                 bind_group_layouts: &[Some(&composite_layout)],
                 immediate_size: 0,
             });
-        let laid_over = |entry: &str, blend| {
+        let laid = |entry: &str, format, blend| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&composite_pipeline_layout),
@@ -1650,8 +1718,8 @@ impl Scene {
                     entry_point: Some(entry),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: FORMAT,
-                        blend: Some(blend),
+                        format,
+                        blend,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -1659,6 +1727,8 @@ impl Scene {
                 cache: None,
             })
         };
+        let laid_over = |entry: &str, blend| laid(entry, FORMAT, Some(blend));
+        let xray_crowd = laid("fs_xray_crowd", CROWD, None);
         let composite = laid_over("fs_composite", wgpu::BlendState::ALPHA_BLENDING);
         let xray_faces = laid_over("fs_xray_faces", wgpu::BlendState::ALPHA_BLENDING);
         let xray_lines = laid_over(
@@ -1750,7 +1820,7 @@ impl Scene {
                     to(),
                 ),
                 inside: xray(
-                    ("vs_line", "fs_xray_inside"),
+                    ("vs_xray_line", "fs_xray_inside"),
                     lines,
                     None,
                     Some(wgpu::BlendState {
@@ -1762,10 +1832,13 @@ impl Scene {
                 depth: xray(("vs_face", "fs_xray_depth"), tri, back, None, to()),
                 sheet_depth: xray(("vs_face", "fs_xray_depth"), tri, None, None, to()),
                 front: xray(
-                    ("vs_line", "fs_xray_front"),
+                    ("vs_xray_line", "fs_xray_front"),
                     lines,
                     None,
-                    Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    Some(wgpu::BlendState {
+                        color: strongest,
+                        alpha: strongest,
+                    }),
                     to(),
                 ),
             };
@@ -1892,6 +1965,7 @@ impl Scene {
             composite,
             xray_faces,
             xray_lines,
+            xray_crowd,
             composite_layout,
             uniforms,
             bind,
@@ -1902,6 +1976,7 @@ impl Scene {
             placed: Vec::new(),
             runs: Vec::new(),
             instances: None,
+            strengths: None,
             identity: instances(device, "identity", &[Instance::IDENTITY]),
             ghosts: BTreeMap::new(),
             ghosts_at: u64::MAX,
@@ -2296,20 +2371,39 @@ impl Scene {
                     tex(label, format, self.samples, attach, &[]).create_view(&Default::default())
                 })
             };
-            let composite = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("composite"),
-                layout: &self.composite_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&accum_resolved),
+            let crowd = device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("crowd"),
+                    size: wgpu::Extent3d {
+                        width: size[0].div_ceil(4),
+                        height: size[1].div_ceil(4),
+                        depth_or_array_layers: 1,
                     },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&reveal_resolved),
-                    },
-                ],
-            });
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: CROWD,
+                    usage: read,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default());
+            let reads = |second: &wgpu::TextureView| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("composite"),
+                    layout: &self.composite_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&accum_resolved),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(second),
+                        },
+                    ],
+                })
+            };
+            let (composite, crowded) = (reads(&reveal_resolved), reads(&crowd));
             self.target = Some(Target {
                 size,
                 color,
@@ -2327,6 +2421,8 @@ impl Scene {
                 reveal: multi("reveal msaa", REVEAL),
                 reveal_resolved,
                 composite,
+                crowd,
+                crowded,
             });
         }
         self.target.as_ref().expect("just made")
@@ -2545,6 +2641,30 @@ impl Scene {
         {
             self.whole = Some(gather(device, &self.painted, &self.placed, &self.runs));
             self.paint_uploads += 1;
+        }
+        // How strong each see-through occurrence's lines are.
+        if !clear.is_empty() && list.edges {
+            let mut own = vec![1.0f32; all.len()];
+            for (b, _, _, at) in &clear {
+                for i in at.clone() {
+                    own[i as usize] = strength(&list.matrix, &all[i as usize], b, size);
+                }
+            }
+            match &self.strengths {
+                Some((was, _)) if *was == own => {}
+                Some((was, buffer)) if was.len() == own.len() => {
+                    queue.write_buffer(buffer, 0, bytemuck::cast_slice(&own));
+                    self.strengths.as_mut().expect("matched").0 = own;
+                }
+                _ => {
+                    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("strengths"),
+                        contents: bytemuck::cast_slice(&own),
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    });
+                    self.strengths = Some((own, buffer));
+                }
+            }
         }
         let glassy = runs.iter().any(|(b, ..)| b.glass.is_some()) || !list.glass.is_empty();
         let placed = &self.instances.as_ref().expect("made above").1;
@@ -2847,7 +2967,7 @@ impl Scene {
                 let all = t.resolved.size();
                 enc.copy_texture_to_texture(t.resolved.as_image_copy(), copy.as_image_copy(), all);
             }
-            lay(&mut enc, t, &self.cut_lines.0, from);
+            lay(&mut enc, &t.view, &self.cut_lines.0, from);
         }
         if glassy {
             // The translucent faces and their edges, accumulated...
@@ -2991,6 +3111,8 @@ impl Scene {
                 pass.set_bind_group(0, &self.bind, &[]);
                 pass.set_stencil_reference(0);
                 pass.set_vertex_buffer(1, placed.slice(..));
+                let strengths = &self.strengths.as_ref().expect("made above").1;
+                pass.set_vertex_buffer(2, strengths.slice(..));
                 let lines = |pass: &mut wgpu::RenderPass<'_>, pipe| {
                     pass.set_pipeline(pipe);
                     for (b, _, _, at) in clear.iter().filter(|(.., at)| !at.is_empty()) {
@@ -3009,7 +3131,8 @@ impl Scene {
                 }
                 lines(&mut pass, &x.front);
                 drop(pass);
-                lay_over(&mut enc, t, &self.xray_lines);
+                lay(&mut enc, &t.crowd, &self.xray_crowd, &t.composite);
+                lay(&mut enc, &t.view, &self.xray_lines, &t.crowded);
             }
         }
         queue.submit([enc.finish()]);
@@ -3065,20 +3188,35 @@ impl Scene {
 
 /// Lays what the transparency targets hold over the scene with `pipe`.
 fn lay_over(enc: &mut wgpu::CommandEncoder, t: &Target, pipe: &wgpu::RenderPipeline) {
-    lay(enc, t, pipe, &t.composite);
+    lay(enc, &t.view, pipe, &t.composite);
 }
 
-/// Lays what `pipe` makes of `from` over the scene.
+/// How strong the lines of see-through `b` at `at` are
+/// ([`ryucad::render::xray_strength`]), in a picture `size` pixels big.
+fn strength(matrix: &[[f32; 4]; 4], at: &Instance, b: &GpuBody, size: [u32; 2]) -> f32 {
+    let times = |m: &[[f32; 4]; 4], p: [f32; 4]| {
+        [0, 1, 2, 3].map(|r| (0..4).map(|c| m[c][r] * p[c]).sum::<f32>())
+    };
+    let corners = std::array::from_fn(|i| {
+        let p = [0, 1, 2].map(|k| if i >> k & 1 == 0 { b.lo[k] } else { b.hi[k] });
+        let c = times(matrix, times(&at.columns, [p[0], p[1], p[2], 1.0]));
+        let pixel = |k: usize| c[k] / c[3] * size[k] as f32 / 2.0;
+        (c[3] > 0.0).then(|| [pixel(0), pixel(1)])
+    });
+    ryucad::render::xray_strength(corners, size[1] as f32)
+}
+
+/// Lays what `pipe` makes of `from` over what `view` holds.
 fn lay(
     enc: &mut wgpu::CommandEncoder,
-    t: &Target,
+    view: &wgpu::TextureView,
     pipe: &wgpu::RenderPipeline,
     from: &wgpu::BindGroup,
 ) {
     let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("composite"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &t.view,
+            view,
             depth_slice: None,
             resolve_target: None,
             ops: wgpu::Operations {
