@@ -352,9 +352,13 @@ impl Window {
 
     pub fn open(root: &Path, daemon: &Daemon, name: &str, wake: Wake) -> Result<Window> {
         let link = Link::open(root, daemon, name, wake.clone())?;
+        Ok(Window::with_link(root, daemon, name, wake, link))
+    }
+
+    fn with_link(root: &Path, daemon: &Daemon, name: &str, wake: Wake, link: Link) -> Window {
         let mut people = People::default();
         people.reset(&link.session["participants"]);
-        let w = Window {
+        Window {
             root: root.to_owned(),
             name: name.to_owned(),
             daemon: daemon.clone(),
@@ -424,8 +428,7 @@ impl Window {
             started: false,
             places_query: None,
             places_out: None,
-        };
-        Ok(w)
+        }
     }
 
     pub fn me(&self) -> &str {
@@ -1383,6 +1386,59 @@ impl Window {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    const A: &str = "aaaaaaaaaaaaa";
+    const B: &str = "bbbbbbbbbbbbb";
+
+    /// A window on no daemon, as the participant `me`.
+    fn alone() -> Window {
+        let (link, _, _) = Link::detached("me");
+        let daemon = Daemon {
+            exe: Default::default(),
+            version: <ryuplm::Plm as ryu_session::Serve>::version(),
+        };
+        let wake: Wake = std::sync::Arc::new(|| {});
+        let mut w = Window::with_link(Path::new("."), &daemon, "me", wake, link);
+        w.follow_shows = true;
+        w
+    }
+
+    /// The session's word that `me`'s view is `item` at `tab`, put there
+    /// by `by`, with `selection`.
+    fn word(w: &mut Window, item: &str, tab: &str, by: &str, selection: &str) {
+        let p = json!({"id": "me", "kind": "human", "name": "me", "highlights": [],
+            "selection": [selection], "item": item, "eco": null, "tab": tab, "list": {},
+            "shown_by": by});
+        w.noted("participant.changed", &json!({"participant": p}));
+    }
+
+    /// The daemon's answer to the window's Go to of `reference`.
+    fn went(w: &mut Window, reference: &str, item: &str, tab: Option<&str>) {
+        let v = json!({"ref": reference, "shown": ["me"], "item": item, "eco": null,
+            "tab": tab, "object": {}});
+        w.answered(Why::GoTo(reference.to_owned()), Ok(v));
+    }
+
+    /// The window opens A and sends that, then goes to B, before the
+    /// session's word of A is back (#2602).
+    fn gone_from_a_to_b() -> Window {
+        let mut w = alone();
+        w.open_item(Some(A.into()));
+        w.tick(Instant::now());
+        w.go_to(&format!("item/{B}"));
+        w
+    }
+
+    #[test]
+    fn a_late_echo_does_not_undo_a_go_to() {
+        let (a, b) = (format!("item/{A}"), format!("item/{B}"));
+        let mut w = gone_from_a_to_b();
+        went(&mut w, &b, B, None);
+        word(&mut w, A, "bom", "me", &a);
+        assert_eq!((w.item.as_deref(), &w.selection), (Some(B), &vec![b.clone()]));
+        word(&mut w, B, "bom", "me", &b);
+        assert_eq!((w.item.as_deref(), &w.selection), (Some(B), &vec![b]));
+    }
 
     #[test]
     fn every_request_the_window_sends_parses() {
