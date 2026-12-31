@@ -648,7 +648,7 @@ pub fn tree(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
     }
     ui.separator();
     if ws.model.parts.is_empty() && ws.model.listed.is_empty() {
-        crate::ui::tiles::empty(
+        ryu_app::panel::empty(
             ui,
             crate::ui::icon::Icon::PART,
             "No parts yet",

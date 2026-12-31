@@ -1,12 +1,31 @@
 //! The Measures tile (design 1087, ryucad 35.E): each saved measurement
-//! with its value and pass/fail badge, Show, its range, Add to drawing…
-//! and Delete, each write gated by the window's mode (#1366).
+//! with its value and how it stands to its range, what it measures lit up
+//! when pointed at and shown by its eye; and the chosen one's range and
+//! its way onto a drawing. What the window's mode refuses isn't drawn
+//! (#1366).
 
+use crate::core::measures::Row;
 use crate::core::workspace::Workspace;
-use crate::ui::modes::{gated, gated_if};
+use crate::ui::icon::Icon;
+use crate::ui::modes::{allowed, gated, gated_if, note};
 use eframe::egui;
+use ryu_app::panel::table::{Action, Cell, Column, Kept, Kind, Line, Table, Tone};
+use ryu_app::panel::{self, Pairs};
+use std::collections::BTreeMap;
 
-pub fn measures(ui: &mut egui::Ui, ws: &mut Workspace) {
+/// The table's lines, kept under the listing's counter, and what is
+/// chosen and typed, by measurement.
+#[derive(Debug, Default)]
+pub struct Lines {
+    table: Kept<u64>,
+    chosen: Option<String>,
+    /// Ranges typed and not what the file says.
+    ranges: BTreeMap<String, (String, String)>,
+    /// Drawings and views typed.
+    drawings: BTreeMap<String, (String, String)>,
+}
+
+pub fn measures(ui: &mut egui::Ui, ws: &mut Workspace, kept: &mut Lines) {
     if !ws.view.measures.loaded {
         ws.list_measures();
         ws.view.measures.loaded = true;
@@ -14,104 +33,214 @@ pub fn measures(ui: &mut egui::Ui, ws: &mut Workspace) {
         return;
     }
     if let Some(e) = &ws.view.measures.error {
-        ui.colored_label(ui.visuals().error_fg_color, &e.message);
+        panel::section(ui, |ui| {
+            ui.colored_label(ui.visuals().error_fg_color, &e.message);
+        });
     }
-    if ws.view.measures.rows.is_empty() {
-        ui.weak("No saved measurements. Measure something, then Save in the Measure window (or ryucad measures save).");
+    let rows = &ws.view.measures.rows;
+    if rows.is_empty() {
+        let how = "Measure something, then Save in the Measure window.";
+        let cli = Some("ryucad measures save");
+        panel::empty(ui, Icon::MEASURE, "No saved measurements", how, cli, |_| {});
         return;
     }
-    enum Do {
-        Show(serde_json::Value),
-        Range(String, String, String),
-        ToDrawing(String, String, String, String),
-        Delete(String),
+    panel::strip(ui, None, "Saved measurements", &rows.len().to_string());
+    table(ui, ws, kept);
+    let rows = &ws.view.measures.rows;
+    let chosen = rows.iter().find(|r| kept.chosen.as_ref() == Some(&r.id));
+    if let Some(row) = chosen.cloned() {
+        panel::strip(ui, None, &row.name, "");
+        range(ui, ws, &row, &mut kept.ranges);
+        drawing(ui, ws, &row, &mut kept.drawings);
     }
-    let mut todo = Vec::new();
-    for row in ws.view.measures.rows.clone() {
-        ui.horizontal(|ui| {
-            let (word, warn) = row.badge();
-            let colour = if warn {
-                ui.visuals().warn_fg_color
-            } else {
-                ui.visuals().weak_text_color()
-            };
-            ui.colored_label(colour, word);
-            ui.strong(&row.name);
-            ui.label(row.value.clone().unwrap_or_default());
-            if ui.small_button("Show").clicked() {
-                todo.push(Do::Show(row.spec.clone()));
-            }
-            if gated(
-                ui,
-                &ws.control("measure.delete"),
-                egui::Button::new("Delete").small(),
-            )
-            .clicked()
-            {
-                todo.push(Do::Delete(row.id.clone()));
-            }
-        });
-        egui::CollapsingHeader::new("Range and drawing")
-            .id_salt(("measure row", &row.id))
-            .show(ui, |ui| {
-                let key = ui.scope_id().with(("range", &row.id));
-                let (mut lo, mut hi) = ui
-                    .data_mut(|d| d.get_temp::<(String, String)>(key))
-                    .unwrap_or(row.range.clone());
-                ui.horizontal(|ui| {
-                    ui.label("Min");
-                    ui.add(egui::TextEdit::singleline(&mut lo).desired_width(70.0));
-                    ui.label("Max");
-                    ui.add(egui::TextEdit::singleline(&mut hi).desired_width(70.0));
-                    if crate::ui::modes::button(ui, ws, "measure.edit", "Set range").clicked() {
-                        todo.push(Do::Range(row.id.clone(), lo.clone(), hi.clone()));
-                    }
-                });
-                ui.data_mut(|d| d.insert_temp(key, (lo, hi)));
-                let dkey = ui.scope_id().with(("drawing", &row.id));
-                let (mut drawing, mut view) = ui
-                    .data_mut(|d| d.get_temp::<(String, String)>(dkey))
-                    .unwrap_or_default();
-                ui.horizontal(|ui| {
-                    ui.label("Drawing");
-                    ui.add(egui::TextEdit::singleline(&mut drawing).desired_width(70.0));
-                    ui.label("View");
-                    ui.add(
-                        egui::TextEdit::singleline(&mut view)
-                            .desired_width(40.0)
-                            .hint_text("v1"),
-                    );
-                    if gated_if(
-                        ui,
-                        &ws.control("drawing.edit"),
-                        !drawing.is_empty() && !view.is_empty(),
-                        egui::Button::new("Add to drawing"),
-                    )
-                    .clicked()
-                    {
-                        todo.push(Do::ToDrawing(
-                            row.part.clone(),
-                            drawing.clone(),
-                            view.clone(),
-                            row.id.clone(),
-                        ));
-                    }
-                });
-                ui.data_mut(|d| d.insert_temp(dkey, (drawing, view)));
-            });
+}
+
+/// Every saved measurement.
+fn table(ui: &mut egui::Ui, ws: &mut Workspace, kept: &mut Lines) {
+    let delete = ws.control("measure.delete");
+    let m = &ws.view.measures;
+    let rows = &m.rows;
+    kept.table.keep(m.rev, || rows.iter().map(line).collect());
+    let columns = [
+        Column::new("Name", Kind::Name),
+        Column::new("Value", Kind::Number),
+        Column::new("Range", Kind::Text),
+    ];
+    let actions = [
+        Action {
+            icon: Icon::EYE,
+            name: &|k| format!("Show {}", rows[k].name),
+            note: "Select what it measures and measure it again",
+        },
+        Action {
+            icon: Icon::X,
+            name: &|k| format!("Delete {}", rows[k].name),
+            note: note(&delete),
+        },
+    ];
+    let actions = &actions[..if allowed(&delete) { 2 } else { 1 }];
+    let chosen = rows
+        .iter()
+        .position(|r| kept.chosen.as_ref() == Some(&r.id));
+    let seen = Table::new("measures", &columns)
+        .actions(actions)
+        .pick(chosen)
+        .show(ui, &mut kept.table);
+    if let Some(k) = seen.pointed {
+        let row = &rows[k];
+        (ws.hover).point(&ws.model, "measures", row.id.as_str(), m.rev, || row.refs());
     }
-    for d in todo {
-        match d {
-            Do::Show(spec) => ws.show_measure(&spec),
-            Do::Range(id, lo, hi) => ws.edit_measure(
-                id,
-                None,
-                Some(Some(crate::core::measures::range_patch(&lo, &hi))),
-            ),
-            Do::ToDrawing(part, drawing, view, id) => {
-                ws.measure_to_drawing(part, drawing, view, id)
-            }
-            Do::Delete(id) => ws.delete_measure(id),
+    if let Some(k) = seen.picked {
+        kept.chosen = (chosen != Some(k)).then(|| rows[k].id.clone());
+    }
+    match seen.action {
+        Some((k, 0)) => {
+            let spec = rows[k].spec.clone();
+            ws.show_measure(&spec);
         }
+        Some((k, _)) => {
+            let id = rows[k].id.clone();
+            ws.delete_measure(id);
+        }
+        None => {}
+    }
+}
+
+/// The chosen one's limits, to type where the mode allows.
+fn range(
+    ui: &mut egui::Ui,
+    ws: &mut Workspace,
+    row: &Row,
+    typed: &mut BTreeMap<String, (String, String)>,
+) {
+    let gate = ws.control("measure.edit");
+    let (lo, hi) = &row.range;
+    if !allowed(&gate) {
+        let said = |s: &str| if s.is_empty() { "none" } else { s }.to_owned();
+        panel::section(ui, |ui| {
+            let pairs = Pairs::new(ui);
+            pairs.text(ui, "At least", &said(lo));
+            pairs.text(ui, "At most", &said(hi));
+        });
+        return;
+    }
+    let (mut a, mut b) = typed.get(&row.id).unwrap_or(&row.range).clone();
+    panel::section(ui, |ui| {
+        let pairs = Pairs::new(ui);
+        field(ui, &pairs, "At least", a != *lo, &mut a, "none");
+        field(ui, &pairs, "At most", b != *hi, &mut b, "none");
+    });
+    panel::buttons(ui, |ui| {
+        if gated(ui, &gate, egui::Button::new("Set range")).clicked() {
+            let patch = crate::core::measures::range_patch(&a, &b);
+            ws.edit_measure(row.id.clone(), None, Some(Some(patch)));
+        }
+    });
+    if (&a, &b) == (lo, hi) {
+        typed.remove(&row.id);
+    } else {
+        typed.insert(row.id.clone(), (a, b));
+    }
+}
+
+/// The chosen one onto a drawing's view.
+fn drawing(
+    ui: &mut egui::Ui,
+    ws: &mut Workspace,
+    row: &Row,
+    typed: &mut BTreeMap<String, (String, String)>,
+) {
+    let gate = ws.control("drawing.edit");
+    if !allowed(&gate) {
+        return;
+    }
+    let (name, view) = typed.entry(row.id.clone()).or_default();
+    panel::section(ui, |ui| {
+        let pairs = Pairs::new(ui);
+        field(ui, &pairs, "Drawing", false, name, "");
+        field(ui, &pairs, "View", false, view, "v1");
+    });
+    panel::buttons(ui, |ui| {
+        let ready = !name.is_empty() && !view.is_empty();
+        if gated_if(ui, &gate, ready, egui::Button::new("Add to drawing")).clicked() {
+            ws.measure_to_drawing(row.part.clone(), name.clone(), view.clone(), row.id.clone());
+        }
+    });
+}
+
+fn field(ui: &mut egui::Ui, pairs: &Pairs, label: &str, new: bool, text: &mut String, hint: &str) {
+    pairs.field(ui, label, new, |ui| {
+        let edit = egui::TextEdit::singleline(text).hint_text(hint);
+        let r = ui.add(edit.desired_width(f32::INFINITY));
+        let said = label.to_lowercase();
+        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, &said));
+        r
+    });
+}
+
+/// A measurement's line: its value in short, and its range with how it
+/// stands to it.
+fn line(row: &Row) -> Line {
+    let told = row.value.clone().unwrap_or_default();
+    let range = row.range_text();
+    let (value, range) = match row.status.as_str() {
+        "pass" => (
+            row.short(),
+            Cell::from(format!("✓ {range}")).tone(Tone::Good),
+        ),
+        "fail" => (
+            row.short(),
+            Cell::from(format!("× {range}")).tone(Tone::Bad),
+        ),
+        "measured" => (row.short(), Cell::from(range).tone(Tone::Weak)),
+        // Why there is no value is its sign's hover.
+        _ => {
+            let mut l = Line::new([
+                Cell::from(row.name.as_str()),
+                Cell::from("—").tone(Tone::Warning),
+                Cell::from(row.status.as_str()).tone(Tone::Warning),
+            ]);
+            l.mark = Some((Tone::Warning, told));
+            return l;
+        }
+    };
+    Line::new([
+        Cell::from(row.name.as_str()),
+        Cell::from(value).full(told),
+        range,
+    ])
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn each_status_is_said_in_words_and_a_mark() {
+        let of = |status: &str, range: serde_json::Value| {
+            let v = json!({"id": "m", "name": "gap", "status": status, "range": range,
+                "value": {"value": "0.12 mm", "exact": true}});
+            let l = line(&Row::of(&v));
+            (l.cells[1].text.clone(), l.cells[2].clone(), l.mark)
+        };
+        let both = json!({"min": "0.1 mm", "max": "0.2 mm"});
+        let (value, range, mark) = of("pass", both);
+        assert_eq!((value.as_str(), mark), ("0.12 mm", None));
+        assert_eq!(
+            (range.text.as_str(), range.tone),
+            ("✓ 0.1 to 0.2", Tone::Good)
+        );
+        let (_, range, _) = of("fail", json!({"min": "0.15 mm"}));
+        assert_eq!(
+            (range.text.as_str(), range.tone),
+            ("× at least 0.15", Tone::Bad)
+        );
+        assert_eq!(of("measured", json!(null)).1.text, "none");
+        let gone = json!({"id": "m", "name": "gap", "status": "outdated",
+            "error": {"message": "p/base/9 is gone"}});
+        let l = line(&Row::of(&gone));
+        assert_eq!(l.cells[2].text, "outdated");
+        assert_eq!(l.mark, Some((Tone::Warning, "p/base/9 is gone".into())));
     }
 }

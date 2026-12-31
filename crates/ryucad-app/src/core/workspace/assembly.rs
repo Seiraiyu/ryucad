@@ -533,6 +533,7 @@ impl Workspace {
         let Some(s) = self.assembly.motions.shown.clone() else {
             return;
         };
+        self.assembly.motions.sweeps += 1;
         self.assembly.motions.sweep = Some(crate::core::motion::Sweep::asked(&s.part, &s.motion));
         let req = Request::AssemblySweep {
             part: s.part.clone(),
@@ -565,7 +566,7 @@ impl Workspace {
     /// Writes the shown motion's ranges and steps as edited
     /// (`motion.save`); a refusal is the daemon's, shown as any.
     pub fn save_motion(&mut self) {
-        let (Some(part), Some((id, ranges, steps))) = (
+        let (Some(part), Some(typed)) = (
             self.assembly.motions.part.clone(),
             self.assembly.motions.editing.clone(),
         ) else {
@@ -576,17 +577,17 @@ impl Workspace {
             .motions
             .list
             .iter()
-            .find(|e| e.id == id)
+            .find(|e| e.id == typed.motion)
             .cloned()
         else {
             return;
         };
         match crate::core::motion::save(
             &part,
-            &id,
+            &typed.motion,
             &entry.drives,
-            &ranges,
-            &steps,
+            &typed.ranges,
+            &typed.steps,
             self.assembly.motions.revision.clone(),
         ) {
             Ok(req) => self.send(req, Route::Assembly(assembly::Asked::MotionSaved(part))),
@@ -775,6 +776,7 @@ impl Assembly {
                 else {
                     return;
                 };
+                self.motions.sweeps += 1;
                 match r {
                     Ok(a) => *w = crate::core::motion::Sweep::from_json(&a.result),
                     Err(e) => {
