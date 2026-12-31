@@ -1526,8 +1526,16 @@ pub struct Sums {
     found: BTreeMap<String, (std::sync::Arc<Finding>, i64, Severity)>,
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times [`Sums::of`] ran here.
+    pub(crate) static SUMMED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Sums {
     pub fn of(c: &BoardCheck, lints: &Lints) -> Sums {
+        #[cfg(test)]
+        SUMMED.with(|n| n.set(n.get() + 1));
         let board = board_of(c);
         let prices = Prices::new(c, lints, &board);
         let mut found = BTreeMap::new();
