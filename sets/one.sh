@@ -1,4 +1,4 @@
-S=/tmp/s2344; T=$1; shift; k=$1; shift; o=$S/out; t0=$(date +%s)
+S=/tmp/s2344; export LOOSE_LOG="$LOOSE_ROOT/$(echo "$*" | tr -c "A-Za-z0-9.\n" _)"; T=$1; shift; k=$1; shift; o=$S/out; t0=$(date +%s)
 case $k in
 sw) PART=$2 PARTS=12 $S/$1_swallow --nocapture 2>&1 | grep -o "RVC.*\|panicked.*" > $o/sw-$1-$2;;
 mt) PART=$2 PARTS=36 N=90000 $S/$1_mt --nocapture 2>&1 | grep -o "MT[0-9].*\|panicked.*" > $o/mt-$1-$2;;
