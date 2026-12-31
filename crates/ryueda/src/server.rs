@@ -514,6 +514,8 @@ pub fn answer(
                 });
                 match r {
                     Ok(a) => {
+                        // Every previewed write's files: a batch's too.
+                        job.writing();
                         crate::write::keep(session).map(|()| batch_revision(session, &method, a))
                     }
                     Err(e) => {
