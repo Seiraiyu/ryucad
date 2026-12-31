@@ -10,7 +10,7 @@
 //! face, or changing what a tweak turns about, is an agent's work. Each
 //! save is one `feature.edit` against the revision read.
 
-use super::{Choice, FeatureForm, Field, Flag, Picks, text, texts};
+use super::{Choice, FeatureForm, Field, Flag, Picks, Slot, slots, text, texts};
 use ryucad::error::Error;
 use ryucad::proto::{FeatureFields, Flip};
 use serde_json::{Value, json};
@@ -182,6 +182,10 @@ pub struct RetrimForm {
 }
 
 impl RetrimForm {
+    fn slots(&mut self) -> Vec<Slot<'_>> {
+        slots([&mut self.topology, &mut self.blends])
+    }
+
     fn from_show(v: &Value) -> RetrimForm {
         RetrimForm {
             topology: flag("topology", v["topology"] == "change"),
@@ -236,6 +240,15 @@ fn groups(v: &Value, key: &str) -> Vec<TweakGroup> {
 
 fn groups_dirty(gs: &[TweakGroup]) -> bool {
     gs.iter().any(|g| g.quantity.dirty() || g.faces.dirty())
+}
+
+fn group_slots(groups: &mut [TweakGroup]) -> Vec<Slot<'_>> {
+    let mut out = Vec::new();
+    for g in groups {
+        out.push((&mut g.quantity).into());
+        out.push((&mut g.faces).into());
+    }
+    out
 }
 
 fn revert_groups(gs: &mut [TweakGroup]) {
@@ -638,6 +651,43 @@ impl FeatureForm for TweakForm {
     }
     fn kind_dirty(&self) -> bool {
         self.dirty()
+    }
+    fn kind_slots(&mut self) -> Vec<Slot<'_>> {
+        let mut out: Vec<Slot> = Vec::new();
+        match self {
+            TweakForm::Draft(d) => {
+                out.push((&mut d.angle).into());
+                out.extend(slots([&mut d.faces, &mut d.flip]));
+                out.extend(slots([&mut d.reverse, &mut d.tangent]));
+                out.extend(group_slots(&mut d.groups));
+                out.extend(d.retrim.slots());
+            }
+            TweakForm::MoveFace(m) => {
+                out.extend(slots(m.distance.iter_mut().chain(&mut m.angle)));
+                out.push((&mut m.faces).into());
+                out.push((&mut m.tangent).into());
+                out.extend(group_slots(&mut m.groups));
+                out.extend(m.retrim.slots());
+            }
+            TweakForm::ReplaceFace(r) => {
+                out.extend(slots(r.groups.iter_mut().map(|g| &mut g.faces)));
+                out.extend(r.retrim.slots());
+            }
+            TweakForm::DeleteFace(x) => {
+                out.extend(slots([&mut x.faces, &mut x.seeds]));
+                out.push((&mut x.heal).into());
+            }
+            TweakForm::DeleteBlend(d) => {
+                out.extend(slots([&mut d.below, &mut d.tolerance]));
+                out.push((&mut d.faces).into());
+            }
+            TweakForm::ResizeBlend(r) => {
+                let sizes = r.groups.iter_mut().flat_map(|g| &mut g.sizes);
+                out.extend(slots(sizes.map(|(_, f)| f)));
+                out.push((&mut r.tolerance).into());
+            }
+        }
+        out
     }
     fn kind_revert(&mut self) {
         self.revert();

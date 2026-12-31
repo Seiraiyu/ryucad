@@ -210,18 +210,13 @@ impl Bars {
     }
 }
 
-/// Race bodies `mass` refuses (#2459), which would refuse the root: taken
-/// out of their subassemblies before it is weighed.
-const UNWEIGHED: [&str; 1] = ["race-09798"];
-
 /// The root weighed and inspected, then again (#2422): an answer the
 /// daemon keeps every body's share of rebuilds no part. With a part whose
 /// dome is a small piece of a large ball, which the first `mass` meshes
 /// finely (#2436). After the peak memory's bars: weighing the race bodies
 /// is the kernel's own work.
 fn weighed(run: &Run, bars: &mut Bars) {
-    use ryucad::bench::scale::{PARTS_PER_SUB, sub_id};
-    let mut ops = vec![
+    let ops = [
         serde_json::json!({"method": "part.create", "params": {"part": "dome"}}),
         serde_json::json!({"method": "feature.add", "params": {"part": "dome", "type": "box",
             "id": "block", "params": {"x": 100, "y": 80, "z": 20}}}),
@@ -232,21 +227,22 @@ fn weighed(run: &Run, bars: &mut Bars) {
         serde_json::json!({"method": "feature.add", "params": {"part": "root", "type": "instance",
             "id": "dome", "of": "dome", "placement": {"origin": [0, 0, -1000]}}}),
     ];
-    for part in UNWEIGHED {
-        let n: usize = part.rsplit('-').next().unwrap().parse().unwrap();
-        let placed = run.root.join(format!("parts/{part}")).is_dir();
-        if placed {
-            ops.push(serde_json::json!({"method": "feature.delete", "params":
-                {"part": sub_id(n / PARTS_PER_SUB), "id": format!("i{}", n % PARTS_PER_SUB)}}));
-        }
-    }
     let file = run.dir.join("weighed.json");
     std::fs::write(&file, serde_json::to_vec(&ops).unwrap()).unwrap();
     run.ok(&["batch", file.to_str().unwrap()]);
     run.ok(&["rebuild", "root"]);
     let (dome, _) = run.ok(&["mass", "dome"]);
-    let (first, v) = run.ok(&["mass", "root"]);
-    let again: Vec<f64> = (0..3).map(|_| run.ok(&["mass", "root"]).0).collect();
+    // A refusal is a missed bar, so the others are still judged.
+    let weigh = || {
+        let (t, v) = run.ryucad(&["mass", "root"]);
+        if v["ok"] == true {
+            return (t, v);
+        }
+        say(&format!("the root refused after {t:.1} s: {}", v["error"]));
+        (f64::INFINITY, v)
+    };
+    let (first, v) = weigh();
+    let again: Vec<f64> = (0..3).map(|_| weigh().0).collect();
     say(&format!(
         "a domed part weighed: {dome:.2} s; the root weighed ({} solids): {first:.1} s, then \
          again in {again:.2?} s (peak {:.0} MiB)",

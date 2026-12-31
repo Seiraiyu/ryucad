@@ -404,6 +404,8 @@ pub struct Workspace {
     name: String,
     wake: Wake,
     retry: Option<Retry>,
+    /// The panel row under the pointer (see [`crate::core::hover`]).
+    pub hover: crate::core::hover::PanelHover,
     /// The tree's rows, kept while what they are built from is unchanged
     /// (`ui::tiles::tree::rows`, #1503).
     pub(crate) tree_rows: std::sync::Mutex<crate::core::tree::Cached>,
@@ -457,6 +459,7 @@ impl Workspace {
             name: name.to_owned(),
             wake,
             retry: None,
+            hover: Default::default(),
             tree_rows: Default::default(),
         };
         ws.load();
@@ -1142,7 +1145,7 @@ impl Workspace {
         if let Some((part, sketch, constraint)) = self.forms.dimension_for.clone()
             && self.forms.dimension.is_none()
         {
-            self.read_dimension(part, sketch, constraint, None);
+            self.read_dimension(part, sketch, constraint, forms::DimWhy::Shown);
         }
     }
 
@@ -1836,7 +1839,7 @@ impl Workspace {
             && !f.saving
         {
             let (p, s, c) = (f.part.clone(), f.sketch.clone(), f.constraint.clone());
-            self.read_dimension(p, s, c, None);
+            self.read_dimension(p, s, c, forms::DimWhy::Shown);
         }
         let wanted = self.model.apply_part(report);
         self.fetch(wanted);

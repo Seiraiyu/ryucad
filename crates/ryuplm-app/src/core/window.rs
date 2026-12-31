@@ -276,6 +276,10 @@ pub struct Window {
     /// Child items' own BOMs, opened a level at a time.
     pub children: BTreeMap<String, Got<Vec<BomLine>>>,
     pub used: Got<Vec<Used>>,
+    /// Why an answer isn't whole ([`lists::incomplete`]), by its reader's
+    /// key (`bom`, `child:<id>`, `used`, `bom_diff`, `impact`): only those
+    /// that aren't (#2550).
+    pub short: BTreeMap<String, Vec<String>>,
     pub findings: Got<Vec<Finding>>,
     /// Whether a check is running (Run check is disabled meanwhile).
     pub checking: bool,
@@ -380,6 +384,7 @@ impl Window {
             bom: Got::default(),
             bom_sum: None,
             children: BTreeMap::new(),
+            short: BTreeMap::new(),
             used: Got::default(),
             findings: Got::default(),
             checking: false,
@@ -629,6 +634,7 @@ impl Window {
         self.eco = id;
         self.eco_card.clear();
         self.impact.clear();
+        self.short.remove("impact");
         if self.eco.is_some() {
             self.eco_front = true;
         }
@@ -653,6 +659,8 @@ impl Window {
         self.bom_sum = None;
         self.used.clear();
         self.children.clear();
+        self.short
+            .retain(|k, _| matches!(k.as_str(), "bom_diff" | "impact"));
         self.doc_cards.clear();
         // A set: the Item tile and the BOM tab both read `bom`, asked once.
         let keys: BTreeSet<&'static str> = ["item", "bom", "where_used", "releases"]
@@ -784,6 +792,7 @@ impl Window {
     pub fn expand(&mut self, id: &str, open: bool) {
         if !open {
             self.children.remove(id);
+            self.short.remove(&format!("child:{id}"));
         } else if !self.children.contains_key(id) {
             self.children.insert(id.to_owned(), Got::default());
             self.want(&format!("child:{id}"));
@@ -953,6 +962,14 @@ impl Window {
 
     fn read(&mut self, key: &str, a: Result<Value>) {
         let bad = || Error::new(Code::Internal, "the daemon's answer didn't read");
+        if matches!(key, "bom" | "used" | "bom_diff" | "impact") || key.starts_with("child:") {
+            let why = a.as_ref().map(lists::incomplete).unwrap_or_default();
+            if why.is_empty() {
+                self.short.remove(key);
+            } else {
+                self.short.insert(key.to_owned(), why);
+            }
+        }
         match key {
             "info" => {
                 if let Ok(v) = &a
