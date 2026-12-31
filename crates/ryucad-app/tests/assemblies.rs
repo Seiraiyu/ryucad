@@ -278,9 +278,12 @@ fn a_late_notification_undoes_nothing_the_window_did_since() {
     p.ok(&["explode", "save", "frame", "apart", "--steps", steps]);
     let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
     let b2 = key("frame", "b2/shank");
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && ws.model.meshes.contains_key(&b2)));
+    // The assembly shown is the one its explodes and motions are of.
+    ws.set_focus(Some("frame".into()));
     assert!(ws.wait_until(WAIT, |ws| ws.idle()
-        && ws.model.meshes.contains_key(&b2)
-        && ws.assembly.explodes.part.is_some()));
+        && ws.assembly.explodes.part.is_some()
+        && ws.assembly.motions.part.is_some()));
     let agent = p.ok(&["participants"])["participants"]
         .as_array()
         .unwrap()
