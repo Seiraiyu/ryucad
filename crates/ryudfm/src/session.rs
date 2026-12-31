@@ -155,7 +155,8 @@ impl Session {
         // from outside its folder.
         let changes = self.fresh.check::<crate::Dfm>(false)?;
         if !changes.is_empty() {
-            self.project = load(&self.root, self.fresh.stamps())?;
+            let loaded = load(&self.root, self.fresh.stamps());
+            self.project = self.fresh.loaded(loaded, &changes)?;
         }
         Ok(changes)
     }
@@ -372,6 +373,30 @@ mod tests {
         assert_eq!(w["watching"], true, "{w}");
         assert_eq!(w["full_checks"], 1, "{w}");
         assert_eq!(w["narrowed_checks"], 2, "{w}");
+    }
+
+    /// #2661: while the manifest is cut short every check is refused, not
+    /// the first alone, and what changed is told once it reads again.
+    #[test]
+    fn a_manifest_cut_short_is_refused_until_it_reads() {
+        let (_d, root, _marks) = bare();
+        let mut s = Session::open(&root).unwrap();
+        let manifest = root.join(MANIFEST);
+        let whole = std::fs::read_to_string(&manifest).unwrap();
+        let attributes = root.join(".gitattributes");
+        std::fs::write(&manifest, &whole[..whole.len() / 2]).unwrap();
+        std::fs::write(&attributes, "# written outside\n").unwrap();
+        for _ in 0..3 {
+            let e = s.refresh_changes().unwrap_err();
+            assert_eq!(e.code, Code::InvalidJson, "{e}");
+        }
+        std::fs::write(&manifest, whole).unwrap();
+        let changed = s.refresh_changes().unwrap();
+        assert!(
+            changed.contains(&(".gitattributes".to_owned(), "modified")),
+            "{changed:?}"
+        );
+        assert!(s.refresh_changes().unwrap().is_empty());
     }
 
     #[test]
