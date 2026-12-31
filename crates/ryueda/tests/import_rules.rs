@@ -6,7 +6,8 @@
 //!
 //! The table's `kicad` column is kicad-cli 9.0.8's (`pcb drc
 //! --severity-all --all-track-errors`, image `kicad/kicad:9.0.8`): what it
-//! finds beyond the board with no rule. The last two are ryueda's findings
+//! finds beyond the board with no rule. `project-minimums.txt` holds the
+//! project's own minimums the same way (#2506). The last two are ryueda's findings
 //! beyond the same, and its notes on the rule by reason;
 //! `UPDATE_MANIFEST=1` writes them after a deliberate change.
 
@@ -22,10 +23,11 @@ fn here() -> &'static Path {
 }
 
 /// A scope's words in a rule, by its name in the table; `project` is the
-/// whole board on a project whose class USB asks 0.3 mm of its own.
+/// whole board on a project whose class USB asks 0.3 mm of its own, as
+/// `class` is in the table of the project's minimums.
 fn scope(name: &str) -> &'static str {
     match name {
-        "all" | "project" => "",
+        "all" | "project" | "micro" => "",
         "class" => r#"(condition "A.NetClass == 'USB'")"#,
         "inner" => "(layer inner)",
         "outer" => "(layer outer)",
@@ -34,8 +36,9 @@ fn scope(name: &str) -> &'static str {
     }
 }
 
-/// The board with `rule` alone: its findings by code, and the reasons of
-/// the notes that name the rule.
+/// The board with `rule` alone, or one of the project's minimums and the
+/// rule beside it (`min_via_diameter 0.9 + track_width (min 0.1mm)`): its
+/// findings by code, and the reasons of the notes that name either.
 fn imported(at: &str, rule: &str) -> Result<(BTreeMap<String, i64>, Vec<String>), String> {
     let dir = tempfile::tempdir().unwrap();
     let (src, root) = (dir.path().join("kicad"), dir.path().join("ryueda"));
@@ -45,21 +48,54 @@ fn imported(at: &str, rule: &str) -> Result<(BTreeMap<String, i64>, Vec<String>)
         let f = f.unwrap();
         std::fs::copy(f.path(), src.join(f.file_name())).unwrap();
     }
+    let (minimum, rule) = match rule.starts_with("min_") {
+        true => rule.split_once(" + ").unwrap_or((rule, "")),
+        false => ("", rule),
+    };
+    let on = match (minimum, at) {
+        ("", at) => scope(at),
+        (_, "usb") => scope("class"),
+        _ => "",
+    };
     let text = if rule.is_empty() {
         "(version 1)\n".to_owned()
     } else {
-        format!(
-            "(version 1)\n(rule \"r\" {} (constraint {rule}))\n",
-            scope(at)
-        )
+        format!("(version 1)\n(rule \"r\" {on} (constraint {rule}))\n")
     };
     std::fs::write(src.join("ryu_demo.kicad_dru"), text).unwrap();
-    if at == "project" {
+    let set = minimum.split_once(' ').map(|(k, v)| {
+        let p = src.join("ryu_demo.kicad_pro");
+        let mut pro: serde_json::Value =
+            serde_json::from_str(&std::fs::read_to_string(&p).unwrap()).unwrap();
+        let rules = &mut pro["board"]["design_settings"]["rules"];
+        assert!(rules.is_object());
+        rules[k] = serde_json::json!(v.parse::<f64>().unwrap());
+        std::fs::write(&p, serde_json::to_string_pretty(&pro).unwrap()).unwrap();
+        k
+    });
+    if at == "micro" {
+        // The table's own way: every via through the whole board.
+        let p = src.join("ryu_demo.kicad_pcb");
+        let text = std::fs::read_to_string(&p).unwrap();
+        let micro: Vec<String> = text
+            .lines()
+            .map(|l| match l.trim_start().starts_with("(via (at") {
+                true => l
+                    .replacen("(via ", "(via micro ", 1)
+                    .replace("\"F.Cu\" \"B.Cu\"", "\"F.Cu\" \"In1.Cu\""),
+                false => l.to_owned(),
+            })
+            .collect();
+        std::fs::write(&p, micro.join("\n") + "\n").unwrap();
+    }
+    if at == "project" || (set.is_some() || rule.is_empty()) && at == "class" {
         let p = src.join("ryu_demo.kicad_pro");
         let text = std::fs::read_to_string(&p).unwrap();
-        let usb = r#""name": "USB", "clearance": 0.2"#;
-        assert!(text.contains(usb));
-        std::fs::write(&p, text.replace(usb, r#""name": "USB", "clearance": 0.3"#)).unwrap();
+        let mut pro: serde_json::Value = serde_json::from_str(&text).unwrap();
+        let usb = &mut pro["net_settings"]["classes"][1];
+        assert_eq!(usb["name"], "USB");
+        usb["clearance"] = serde_json::json!(0.3);
+        std::fs::write(&p, serde_json::to_string_pretty(&pro).unwrap()).unwrap();
     }
     ryueda::server::init(&root, None, false).unwrap();
     let mut s = ryueda::session::Session::open(&root).unwrap();
@@ -74,7 +110,12 @@ fn imported(at: &str, rule: &str) -> Result<(BTreeMap<String, i64>, Vec<String>)
         .unwrap()
         .iter()
         .map(|n| &n["details"])
-        .filter(|d| d["name"] == "r" || d["by"][0] == "r")
+        .filter(|d| {
+            let named = |n: &str| {
+                d["name"] == n || d["by"].as_array().is_some_and(|b| b.contains(&n.into()))
+            };
+            named("r") || set.is_some_and(named)
+        })
         .map(|d| d["reason"].as_str().unwrap_or("").to_owned())
         .collect();
     said.sort();
@@ -96,7 +137,10 @@ fn codes(check: &str) -> &'static [&'static str] {
         "clearance" => &["drc_clearance"],
         "hole_clearance" => &["drc_hole_clearance"],
         "annular_width" => &["drc_annular_ring"],
-        "drill_out_of_range" | "via_diameter" => &["drc_drill"],
+        "drill_out_of_range" | "microvia_drill_out_of_range" | "via_diameter" => &["drc_drill"],
+        "hole_to_hole" => &["drc_hole_spacing"],
+        "copper_edge_clearance" => &["drc_edge_clearance"],
+        "diff_pair_gap_out_of_range" => &["drc_pair_gap"],
         "track_width" => &["drc_track_width"],
         "courtyards_overlap" => &["drc_courtyard_overlap"],
         "silk_overlap" | "silk_over_copper" => &["silk_over_pad", "silk_over_via"],
@@ -118,13 +162,13 @@ fn counts(text: &str) -> BTreeMap<String, i64> {
         .collect()
 }
 
-fn table() -> PathBuf {
-    here().join("tests/kicad/one-rule.txt")
+fn table(name: &str) -> PathBuf {
+    here().join("tests/kicad").join(name)
 }
 
 /// Each row's text made again, and what is wrong with it.
 fn judged(rows: &[&str]) -> Vec<(String, Vec<String>)> {
-    let bare: BTreeMap<&str, _> = ["all", "project"]
+    let bare: BTreeMap<&str, _> = ["all", "project", "class", "micro"]
         .into_iter()
         .map(|at| (at, imported(at, "").unwrap().0))
         .collect();
@@ -132,7 +176,11 @@ fn judged(rows: &[&str]) -> Vec<(String, Vec<String>)> {
         .map(|row| {
             let of: Vec<&str> = row.split('|').map(str::trim).collect();
             let (at, rule, kicad) = (of[0], of[1], of[2]);
-            let base = &bare[if at == "project" { at } else { "all" }];
+            let base = &bare[match at {
+                "project" | "micro" => at,
+                "class" if rule.starts_with("min_") => at,
+                _ => "all",
+            }];
             let mut wrong = Vec::new();
             let (mine, said) = match imported(at, rule) {
                 Ok((found, said)) => {
@@ -173,8 +221,8 @@ fn judged(rows: &[&str]) -> Vec<(String, Vec<String>)> {
         .collect()
 }
 
-fn holds(pick: impl Fn(&str) -> bool) {
-    let text = std::fs::read_to_string(table()).unwrap();
+fn holds(name: &str, pick: impl Fn(&str) -> bool) {
+    let text = std::fs::read_to_string(table(name)).unwrap();
     let rows: Vec<&str> = text
         .lines()
         .filter(|l| !l.is_empty() && !l.starts_with('#') && pick(l))
@@ -188,7 +236,7 @@ fn holds(pick: impl Fn(&str) -> bool) {
         for (was, (now, _)) in rows.iter().zip(&got) {
             new = new.replace(&format!("\n{was}\n"), &format!("\n{now}\n"));
         }
-        std::fs::write(table(), new).unwrap();
+        std::fs::write(table(name), new).unwrap();
         return;
     }
     let moved: Vec<(&&str, &String)> = rows
@@ -202,7 +250,7 @@ fn holds(pick: impl Fn(&str) -> bool) {
 /// The rules that once stopped an import or were lost without a word.
 #[test]
 fn a_rule_stops_no_import_and_is_not_lost() {
-    holds(|l| {
+    holds("one-rule.txt", |l| {
         [
             "min 0mm",
             "min -",
@@ -222,5 +270,23 @@ fn a_rule_stops_no_import_and_is_not_lost() {
     ignore = "about 400 imports: minutes in a debug build"
 )]
 fn every_rule_alone_is_held_or_named() {
-    holds(|_| true);
+    holds("one-rule.txt", |_| true);
+}
+
+/// A project's own minimums, stricter and looser than ryueda's preset, alone
+/// and beside a custom rule for the same limit, which stands over them
+/// (#2506). The strictest of each alone runs in a debug build too.
+#[test]
+fn a_projects_minimum_is_held_or_named() {
+    holds("project-minimums.txt", |l| {
+        !cfg!(debug_assertions)
+            || [
+                "min_through_hole_diameter 0.5",
+                "min_via_diameter 0.9",
+                "min_via_annular_width 0.25",
+                "min_track_width 0.5",
+            ]
+            .iter()
+            .any(|k| l.contains(k))
+    });
 }

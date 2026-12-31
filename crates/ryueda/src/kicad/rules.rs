@@ -147,6 +147,50 @@ pub fn least_hole(pf: Option<&ProjectFile>) -> (i64, i64) {
     (of("min_through_hole_diameter"), of("min_via_annular_width"))
 }
 
+/// The project's own least sizes stricter than its preset's, where no
+/// custom rule for the whole board asks that size: KiCad's custom rule
+/// stands over them, looser or stricter, and one that only prefers (`opt`)
+/// asks none (#2506, kicad-cli 9.0.8's findings).
+pub fn own_leasts(pf: Option<&ProjectFile>, base: &Preset, custom: &mut super::dru::Applied) {
+    for (key, floor, of) in [
+        (
+            "min_through_hole_diameter",
+            base.drill_min_nm,
+            &mut custom.hole_min,
+        ),
+        (
+            "min_via_diameter",
+            base.via_diameter_min_nm,
+            &mut custom.via_min,
+        ),
+        (
+            "min_via_annular_width",
+            base.via_annular_ring_min_nm,
+            &mut custom.ring_min,
+        ),
+    ] {
+        if of.is_none() {
+            *of = minimum(pf, key)
+                .filter(|m| *m > floor)
+                .map(|nm| super::dru::Least {
+                    nm,
+                    rule: key.to_owned(),
+                    project: true,
+                });
+        }
+    }
+}
+
+/// The project's least clearance, which its pairs' gaps keep too.
+pub fn min_clearance(pf: Option<&ProjectFile>) -> Option<i64> {
+    minimum(pf, "min_clearance")
+}
+
+/// The project's least microvia drill.
+pub fn min_microvia_drill(pf: Option<&ProjectFile>) -> Option<i64> {
+    minimum(pf, "min_microvia_drill")
+}
+
 /// A design rule's value as the project gives it, zero included.
 fn setting(pf: Option<&ProjectFile>, key: &str) -> Option<i64> {
     pf.and_then(|p| mm_value(&p.design_settings["rules"][key]))
@@ -172,13 +216,19 @@ pub fn rules(pf: Option<&ProjectFile>) -> (RuleSet, BTreeMap<String, RuleSet>) {
     d.hole_clearance_nm = minimum(pf, "min_hole_clearance");
     d.edge_clearance_nm = minimum(pf, "min_copper_edge_clearance");
     let mut classes = BTreeMap::new();
+    let least = minimum(pf, "min_clearance").unwrap_or(0);
     for c in &p.classes {
         if c.name == "Default" {
             continue;
         }
         let r = class_rules(&c.values);
         let differ = RuleSet {
-            clearance_nm: r.clearance_nm.filter(|v| Some(*v) != default.clearance_nm),
+            // The project's least holds a class's own up.
+            clearance_nm: r
+                .clearance_nm
+                .filter(|v| Some(*v) != default.clearance_nm)
+                .map(|v| v.max(least))
+                .filter(|v| Some(*v) != d.clearance_nm),
             track_width_nm: r
                 .track_width_nm
                 .filter(|v| Some(*v) != default.track_width_nm),
@@ -217,11 +267,23 @@ impl Written {
     }
 }
 
+/// JLC's preset for the board's copper count.
+pub fn base(b: &Pcb, stackup: Option<&Stackup>) -> Preset {
+    base_for(stackup.map_or(b.copper.len().max(2), Stackup::copper))
+}
+
 /// The board's preset: JLC's for its copper count, each floor the least
-/// of JLC's, KiCad's stated minimum and what the import writes.
-pub fn preset(b: &Pcb, pf: Option<&ProjectFile>, stackup: Option<&Stackup>, w: &Written) -> Preset {
-    let copper = stackup.map_or(b.copper.len().max(2), Stackup::copper);
-    let mut p = base_for(copper);
+/// of JLC's, KiCad's stated minimum and what the import writes. A stricter
+/// minimum is a rule's ([`rules`], [`own_leasts`]), or the holes' spacing,
+/// which no rule of ryueda's holds: `spacing` says no custom rule asks it.
+pub fn preset(
+    b: &Pcb,
+    pf: Option<&ProjectFile>,
+    stackup: Option<&Stackup>,
+    w: &Written,
+    spacing: bool,
+) -> Preset {
+    let mut p = base(b, stackup);
     let least = |base: i64, keys: &[&str], more: &mut dyn Iterator<Item = i64>| -> i64 {
         let mut v = base;
         for k in keys {
@@ -273,17 +335,21 @@ pub fn preset(b: &Pcb, pf: Option<&ProjectFile>, stackup: Option<&Stackup>, w: &
         &["min_via_annular_width"],
         &mut std::iter::empty(),
     );
-    let spacing = least(
+    let apart = least(
         p.hole_spacing_nm,
         &["min_hole_to_hole"],
         &mut std::iter::empty(),
     );
-    p.hole_spacing_nm = spacing;
+    p.hole_spacing_nm = apart;
     p.via_hole_spacing_nm = least(
         p.via_hole_spacing_nm,
         &["min_hole_to_hole"],
         &mut std::iter::empty(),
     );
+    if let Some(m) = minimum(pf, "min_hole_to_hole").filter(|_| spacing) {
+        p.hole_spacing_nm = m;
+        p.via_hole_spacing_nm = m;
+    }
     p.edge_clearance_nm = least(
         p.edge_clearance_nm,
         &["min_copper_edge_clearance"],
@@ -350,13 +416,13 @@ mod tests {
             r#"{"board": {"design_settings": {"rules": {"min_silk_clearance": 0.05, "min_text_height": 0.8, "min_text_thickness": 0.12}}}}"#,
         )
         .unwrap();
-        let p = preset(&b, Some(&pf), None, &Written::default());
+        let p = preset(&b, Some(&pf), None, &Written::default(), true);
         assert_eq!(p.silk_to_mask_nm, Some(50_000));
         assert_eq!(p.silk_text_height_min_nm, Some(800_000));
         assert_eq!(p.silk_stroke_min_nm, Some(120_000));
         // Unsaid: KiCad's own defaults are no silk rule, so none is judged
         // but silk touching an opening (0).
-        let p = preset(&b, None, None, &Written::default());
+        let p = preset(&b, None, None, &Written::default(), true);
         assert_eq!(p.silk_to_mask_nm, Some(0));
         assert_eq!(p.silk_text_height_min_nm, None);
         assert_eq!(p.silk_stroke_min_nm, None);
@@ -422,7 +488,7 @@ mod tests {
             w.of_rules(r);
         }
         let b = board("");
-        let p = preset(&b, Some(&pf), None, &w);
+        let p = preset(&b, Some(&pf), None, &w, true);
         assert_eq!(p.clearance_nm, 90_000, "the pair's gap");
         assert_eq!(p.track_width_min_nm, 90_000);
         assert!(p.via_diameter_min_nm <= 300_000);
@@ -438,10 +504,10 @@ mod tests {
         .unwrap();
         let mut w = Written::default();
         w.drills.push(7_200_000);
-        let p = preset(&b, Some(&pf), None, &w);
+        let p = preset(&b, Some(&pf), None, &w, true);
         assert_eq!(p.drill_max_nm, 7_200_000);
         assert_eq!(p.mask_trace_clearance_nm, 0);
-        let p = preset(&b, None, None, &Written::default());
+        let p = preset(&b, None, None, &Written::default(), true);
         assert_eq!(
             p.mask_trace_clearance_nm,
             base_for(4).mask_trace_clearance_nm,
