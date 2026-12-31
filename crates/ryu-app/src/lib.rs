@@ -9,6 +9,7 @@
 
 pub mod about;
 pub mod canvas;
+pub mod closing;
 pub mod command;
 pub mod fonts;
 pub mod icon;
@@ -17,6 +18,7 @@ pub mod layout;
 pub mod link;
 pub mod palette;
 pub mod people;
+mod quit;
 pub mod sheet;
 pub mod shell;
 pub mod status;
