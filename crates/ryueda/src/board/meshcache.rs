@@ -183,6 +183,9 @@ fn sweep(dir: &Path, unused: Duration) {
             .and_then(|m| m.modified().ok()?.elapsed().ok())
             .is_some_and(|t| t >= unused)
     };
+    // Every file is judged before any goes: a folder may list a mesh
+    // before its colours, which would then be judged by their own date.
+    let mut gone = Vec::new();
     for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
         let name = e.file_name().to_string_lossy().into_owned();
         let mesh = match (name.strip_suffix(".mesh"), name.strip_suffix(".looks.json")) {
@@ -195,8 +198,11 @@ fn sweep(dir: &Path, unused: Duration) {
             (None, None) => continue,
         };
         if old(&mesh) {
-            let _ = std::fs::remove_file(e.path());
+            gone.push(e.path());
         }
+    }
+    for p in gone {
+        let _ = std::fs::remove_file(p);
     }
     let _ = std::fs::remove_dir(dir);
 }
