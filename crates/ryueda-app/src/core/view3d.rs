@@ -886,11 +886,16 @@ pub const HOVERED: [u8; 3] = [90, 170, 255];
 impl Controls {
     /// The parts of `b` drawn, each with how: none without components,
     /// DNP ones as the DNP control says, those `selected` or `hovered`
-    /// marked.
+    /// marked, by themselves or by one of their pads (#2015).
     pub fn shown(&self, b: &Board3d, selected: &[String], hovered: Option<&str>) -> Vec<Shown3d> {
         if !self.components {
             return Vec::new();
         }
+        // `b:R1`, or its pad `b:R1/1`; not `b:R10`.
+        let names = |r: &str, part: &str| {
+            r.strip_prefix(part)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
         b.parts
             .iter()
             .enumerate()
@@ -898,9 +903,9 @@ impl Controls {
             .map(|(part, p)| Shown3d {
                 part,
                 ghost: p.dnp && self.dnp == Dnp::Ghost,
-                marked: if selected.contains(&p.reference) {
+                marked: if selected.iter().any(|r| names(r, &p.reference)) {
                     Some(SELECTED)
-                } else if hovered == Some(p.reference.as_str()) {
+                } else if hovered.is_some_and(|r| names(r, &p.reference)) {
                     Some(HOVERED)
                 } else {
                     None
@@ -1840,6 +1845,12 @@ pub(crate) mod tests {
         assert_eq!(s.len(), 2);
         assert_eq!((s[0].ghost, s[0].marked), (false, Some(SELECTED)));
         assert_eq!((s[1].ghost, s[1].marked), (true, Some(HOVERED)));
+        // #2015: a part's pad marks the part, and no part whose name only
+        // starts alike.
+        let s = c.shown(&b, &["b1:R1/2".to_owned()], Some("b1:U1/1"));
+        assert_eq!((s[0].marked, s[1].marked), (Some(SELECTED), Some(HOVERED)));
+        let s = c.shown(&b, &["b1:R10/1".to_owned()], Some("b1:U12"));
+        assert_eq!((s[0].marked, s[1].marked), (None, None));
         c.dnp = Dnp::Hidden;
         let s = c.shown(&b, &[], None);
         assert_eq!(s.iter().map(|x| x.part).collect::<Vec<_>>(), [0]);

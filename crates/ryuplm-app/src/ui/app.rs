@@ -35,6 +35,8 @@ pub struct App {
     titled: Option<String>,
     /// Whether About ryuplm is open (ryueda 19.B).
     pub about: bool,
+    /// Opens a link clicked (#1967); the window tests record it.
+    pub opener: Box<dyn FnMut(&str)>,
 }
 
 /// The tile a `view.tile_<id>` toggle opens and closes.
@@ -81,6 +83,7 @@ impl App {
             recent: Vec::new(),
             titled: None,
             about: false,
+            opener: ryu_app::links::opener("ryuplm-app", "RYUPLM_BROWSER"),
         }
     }
 
@@ -528,6 +531,9 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.frame(ui);
+        for url in ryu_app::links::clicked(ui.ctx()) {
+            (self.opener)(&url);
+        }
     }
 
     fn on_exit(&mut self) {
