@@ -1562,6 +1562,7 @@ mod tests {
                         hidden: false,
                         mirrored: None,
                         justify: None,
+                        outline: None,
                     },
                 },
             );
@@ -1906,6 +1907,7 @@ mod tests {
                         hidden: false,
                         mirrored: None,
                         justify: None,
+                        outline: None,
                     },
                 },
             );

@@ -59,6 +59,19 @@ pub fn judge(g: &Graphic) -> Vec<Fault> {
             "/rotation_mdeg",
         ));
     }
+    if let Drawn::Text {
+        outline: Some(o), ..
+    } = &g.shape
+        && let Some(why) = super::outlined::fault(o)
+    {
+        out.push(
+            Fault::error(
+                Code::InvalidDocument,
+                format!("a text's outline that can't be drawn: {why}"),
+            )
+            .with("pointer", "/outline/polygons"),
+        );
+    }
     if let Some(why) = crate::footprint::undrawable(&g.shape) {
         out.push(
             Fault::error(
@@ -83,6 +96,7 @@ pub fn shape(g: &Graphic) -> Option<(Shape, Vec<char>)> {
             hidden,
             mirrored,
             justify,
+            outline: _,
         } => {
             if *hidden {
                 return None;
@@ -90,9 +104,13 @@ pub fn shape(g: &Graphic) -> Option<(Shape, Vec<char>)> {
             // Read mirrored, in the board's frame: a bottom layer's text
             // unless it says otherwise (#1814). Turned, then mirrored.
             let bottom = mirrored.unwrap_or(g.layer.ends_with(".bottom"));
-            let at0 =
-                super::text::aligned(text, [0, 0], 0, *size_nm, *thickness_nm, false, *justify)
-                    .ok()?;
+            let at0 = match g.shape.outline() {
+                Some(o) => super::outlined::shape(o)?,
+                None => {
+                    super::text::aligned(text, [0, 0], 0, *size_nm, *thickness_nm, false, *justify)
+                        .ok()?
+                }
+            };
             // Reduced before it is turned or negated: a file's may be
             // i64::MIN. Read from its own side, it reads at its own turn.
             let own = i64::from(Mdeg::new(*rotation_mdeg).get());
@@ -128,6 +146,7 @@ mod tests {
                 hidden: false,
                 mirrored: None,
                 justify: None,
+                outline: None,
             },
         }
     }

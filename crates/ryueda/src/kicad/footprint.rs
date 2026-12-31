@@ -733,6 +733,7 @@ pub(crate) fn user_text(node: &Sexpr, notes: &mut Notes) -> Result<Option<Graphi
             hidden: fl.hidden,
             mirrored: fl.mirrored,
             justify: None,
+            outline: None,
         },
     }))
 }
