@@ -403,7 +403,15 @@ fn every_timing_bar_skipped_in_full_yml_is_strict_on_bars_yml() {
     let runs = runs(&workflow("full.yml"));
     let tests = release_only();
     let bars = workflow("bars.yml");
-    for input in ["crate:", "test:", "bars:", "args:", "workflow_dispatch:"] {
+    for input in [
+        "crate:",
+        "test:",
+        "bars:",
+        "args:",
+        "features:",
+        "product:",
+        "workflow_dispatch:",
+    ] {
         assert!(bars.contains(input), "bars.yml takes no {input}");
     }
     for (package, target, name, var) in TIMING_BARS {
@@ -1107,4 +1115,90 @@ fn no_workflow_installs_packages_by_itself() {
         "use scripts/apt-install.sh:\n{}",
         own.join("\n")
     );
+}
+
+/// scripts/release-bars.txt's rows, each its eight columns.
+fn release_bars() -> Vec<Vec<String>> {
+    let text = std::fs::read_to_string(root().join("scripts/release-bars.txt")).unwrap();
+    text.lines()
+        .filter(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(|l| {
+            let row: Vec<String> = l.split('|').map(|c| c.trim().to_owned()).collect();
+            assert_eq!(row.len(), 8, "release-bars.txt: {l}");
+            row
+        })
+        .collect()
+}
+
+/// Every test file that reads a strict switch is among the runs a release
+/// needs (or among those left to a person, with the reason): the gate's
+/// shared runners may only warn about a time, so a file missing there is
+/// judged nowhere. And every row names a test file that reads its switch,
+/// and tests that are in it.
+#[test]
+fn every_strict_switch_is_run_before_a_release() {
+    let rows = release_bars();
+    let bars = workflow("bars.yml");
+    let mut missing = Vec::new();
+    let mut read = 0;
+    for (dir, package) in packages() {
+        let mut files = Vec::new();
+        rust_files(&dir.join("tests"), &mut files);
+        for file in files {
+            let rel = file.strip_prefix(&dir).unwrap();
+            let (Some(Target::Test(target)), _) = target_of(rel) else {
+                continue;
+            };
+            if package == "ryu-doc" {
+                continue;
+            }
+            let text = std::fs::read_to_string(&file).unwrap();
+            for word in text.split('"') {
+                if !(word.starts_with("RYU") && word.ends_with("_BARS")) {
+                    continue;
+                }
+                read += 1;
+                if !rows
+                    .iter()
+                    .any(|r| r[2] == package && r[3] == target && r[4] == word)
+                {
+                    missing.push(format!("  {package} {target} {word}"));
+                }
+            }
+        }
+    }
+    assert!(
+        read >= 40,
+        "only {read} switches found: is the scan broken?"
+    );
+    assert!(
+        missing.is_empty(),
+        "scripts/release-bars.txt lacks these; add a row for each:\n{}",
+        missing.join("\n")
+    );
+    for r in &rows {
+        assert!(
+            ["bars", "devcontainer", "hand"].contains(&r[1].as_str()),
+            "{r:?}"
+        );
+        assert!(bars.contains(&r[0]), "bars.yml takes no product {}", r[0]);
+        let dir = packages().into_iter().find(|p| p.1 == r[2]).unwrap().0;
+        let text = std::fs::read_to_string(dir.join(format!("tests/{}.rs", r[3])))
+            .unwrap_or_else(|e| panic!("{r:?}: {e}"));
+        assert!(
+            text.contains(&format!("\"{}\"", r[4])),
+            "{r:?}: never reads {}",
+            r[4]
+        );
+        if r[1] == "hand" {
+            assert!(!r[7].is_empty(), "{r:?} gives no reason");
+            continue;
+        }
+        for name in r[7].split_whitespace().filter(|w| *w != "--ignored") {
+            assert!(
+                text.contains(&format!("fn {name}")),
+                "{r:?}: no test {name}"
+            );
+        }
+    }
 }

@@ -40,6 +40,13 @@ The design is document 1606 in the Coxswain planning project `ryucad-ryukei`.
   - The release workflows don't call it, and nothing in them waits on it.
 - **Repro scripts.** `scripts/e2e/<product>/<issue>-<slug>.sh` is run as `sh <script> <exe> [<app>]` in an empty directory and exits 0 when the fix holds. A patch adds one for each fixed issue that a CLI command reproduces (Q2304); otherwise it cites the fix PR's regression test. Each script reaches main with the forward PR and stays, as a regression check on every later release. Pipe jq through `tr -d '\r'`, because Windows' jq writes CRLF.
 - **The evidence.** A patch member cites the run URL and the summary's first line, `e2e <product> <tag> at <sha12> — PASS`. The coxswain's "CI e2e is green" means that line says PASS for the pre-release about to be made final. A FAIL is a `bug` in the patch's milestone, then a new pre-release.
+- **The speed tests a release needs (the owner's ruling, 2026-12-31).** On the gate's shared runners a time over its loose limit may only warn: busy machines failed gates on time alone. So every release needs its product's strict run first, on the pre-release's tag:
+
+  ```sh
+  gh workflow run bars.yml --ref <the pre-release's tag> -f product=ryuplm   # or ryucad, ryueda, ryudfm
+  ```
+
+  It runs each row of `scripts/release-bars.txt` for that product at its real limit, on the quiet runner, and in the devcontainer on a hosted one for the races against OCCT and the board only its KiCad exports. Every row runs; a failed one fails the run at its end. The release's report cites the run and each job's last line, `release bars <product> (<where>) at <sha> — PASS`. A FAIL blocks the final tag until the same row passes run alone on the same commit (`-f crate= -f test= -f bars= -f features=`, five runs by default), or is fixed, or the owner accepts it. Rows marked `hand` need what no runner has (a real graphics card), with the reason, and the report says whether they were run. `every_strict_switch_is_run_before_a_release` (ryu-doc's `release_only.rs`) fails while a test file that reads a `RYU…_BARS` switch has no row. A tag cut before this list has no such run: dispatch its tests one by one.
 - **What agent e2e keeps.** Fixes that change what the app's window shows or how it behaves, and drawing on real GPUs. `--smoke` draws one offscreen frame on the runner's lavapipe, paravirtual Metal or WARP, and no more.
 - **Testing.** `crates/ryueda/tests/release.rs` (`e2e_*`) checks the wiring. `scripts/test-e2e-summary.sh` and `scripts/test-e2e-skills.sh`, run in full.yml beside shellcheck, check the summary and the skills rule.
 
