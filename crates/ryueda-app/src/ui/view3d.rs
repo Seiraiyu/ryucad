@@ -1586,7 +1586,13 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
             (r.interact_pointer_pos().and_then(under), add)
         });
         if let Some(rs) = gpu {
-            let shown = v.controls.shown(model, &w.selection, hovered.as_deref());
+            // A schematic component marks the parts it is placed as (#2015).
+            let mut selected = w.selection.clone();
+            let board = model.board.strip_prefix("board/").unwrap_or(&model.board);
+            for r in &w.selection {
+                selected.extend(w.nav.placed_on(board, r));
+            }
+            let shown = v.controls.shown(model, &selected, hovered.as_deref());
             let ppp = ui.ctx().pixels_per_point();
             let size_px = [
                 (rect.width() * ppp).round().max(1.0) as u32,

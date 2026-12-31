@@ -422,6 +422,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
         if let Some(rs) = gpu {
             let marks = board_marks(
                 scene,
+                &w.nav,
                 &me,
                 &w.selection,
                 hovered.as_deref(),
