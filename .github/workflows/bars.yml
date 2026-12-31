@@ -49,6 +49,10 @@ permissions:
 
 jobs:
   bars:
+    # ryudfm's board comes from the job below. Its failure there, or a race
+    # OCCT wins, is that job's: these run all the same.
+    needs: devcontainer
+    if: ${{ !cancelled() }}
     runs-on: ${{ inputs.product && 'ryucad-bars' || inputs.runner }}
     timeout-minutes: ${{ inputs.product && 350 || 120 }}
     defaults:
@@ -85,6 +89,12 @@ jobs:
           if [ "$TEST" = lib ]; then target=--lib; else target="--test $TEST"; fi
           echo "TARGET=$target" >> "$GITHUB_ENV"
           cargo test -p "$CRATE" --release --features "$FEATURES" $target --no-run
+      - name: ryudfm's board
+        if: ${{ inputs.product == 'ryudfm' }}
+        uses: actions/download-artifact@v4
+        with:
+          name: dfm-corpus
+          path: target/dfm-corpus/lpddr4-test-board
       - name: The product's bars
         if: ${{ inputs.product }}
         run: |
@@ -126,9 +136,9 @@ jobs:
         if: always()
         run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
 
-  # The races against OCCT (ryucad's) and the board only the devcontainer's
-  # KiCad exports (ryudfm's): a hosted runner, as full.yml's devcontainer
-  # jobs are.
+  # What needs the devcontainer, on a hosted runner as full.yml's jobs with
+  # it are: ryucad's races against OCCT, and the board KiCad exports for
+  # ryudfm's bars, which run above on the quiet runner.
   devcontainer:
     if: ${{ inputs.product == 'ryucad' || inputs.product == 'ryudfm' }}
     runs-on: ubuntu-latest
@@ -166,11 +176,24 @@ jobs:
         with:
           path: .devcontainer/debs/*.deb
           key: devcontainer-debs-${{ hashFiles('.devcontainer/debs.txt') }}
-      - name: The product's bars in the devcontainer
+      - name: ryudfm's board exported
+        if: ${{ inputs.product == 'ryudfm' }}
+        uses: devcontainers/ci@v0.3
+        with:
+          runCmd: sh scripts/fetch-dfm-corpus.sh
+          push: never
+      - if: ${{ inputs.product == 'ryudfm' }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: dfm-corpus
+          path: target/dfm-corpus/lpddr4-test-board/lpddr4-test-board.zip
+          if-no-files-found: error
+      - name: ryucad's races against OCCT
+        if: ${{ inputs.product == 'ryucad' }}
         uses: devcontainers/ci@v0.3
         with:
           runCmd: |
             set -e
             export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
-            bash scripts/release-bars.sh run ${{ inputs.product }} devcontainer
+            bash scripts/release-bars.sh run ryucad devcontainer
           push: never

@@ -92,7 +92,8 @@ case $cmd in
           require=(RYUEDA_REQUIRE_ALTIUM=1 RYUEDA_REQUIRE_IPC2581=1)
           ;;
         dfm)
-          sh scripts/fetch-dfm-corpus.sh || ok=false
+          # The test fails without it: only the devcontainer's KiCad makes it.
+          ls -l target/dfm-corpus/lpddr4-test-board || true
           require=(RYUDFM_REQUIRE_CORPUS=1)
           ;;
         *) echo "no corpus $corpus" >&2; exit 2 ;;
