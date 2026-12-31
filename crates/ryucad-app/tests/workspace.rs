@@ -933,7 +933,7 @@ fn start_held(p: &Project, held: &std::path::Path) {
     let endpoint = ryucad::endpoint::Endpoint::for_project(&p.root).unwrap();
     // Nothing else has asked this project's daemon anything yet.
     assert!(Connection::connect(&endpoint).is_err());
-    common::ryucad_cmd(&ryucad().exe)
+    let mut daemon = common::ryucad_cmd(&ryucad().exe)
         .arg("-C")
         .arg(&p.root)
         .args(["daemon", "run"])
@@ -944,6 +944,8 @@ fn start_held(p: &Project, held: &std::path::Path) {
         .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
+    // Reaped whenever it goes.
+    std::thread::spawn(move || daemon.wait());
     let t = Instant::now();
     while Connection::connect(&endpoint).is_err() {
         assert!(t.elapsed() < WAIT, "the daemon didn't start");
