@@ -72,6 +72,8 @@ jobs:
           if [ "$TEST" = lib ]; then target=--lib; else target="--test $TEST"; fi
           echo "TARGET=$target" >> "$GITHUB_ENV"
           cargo test -p "$CRATE" --release $target --no-run
+      - name: Fetch
+        run: sh scripts/fetch-corpus.sh
       - name: Bars
         run: |
           lscpu | grep 'Model name' || sysctl -n machdep.cpu.brand_string 2>/dev/null || wmic cpu get name 2>/dev/null || true
