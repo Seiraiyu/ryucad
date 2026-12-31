@@ -1903,13 +1903,17 @@ mod tests {
             let mut h = egui_kittest::Harness::builder()
                 .with_size(egui::vec2(width, 600.0))
                 .build_ui_state(
-                    |ui, (w, k): &mut (Window, Kept)| show(ui, w, None, k),
-                    (w, kept),
+                    |ui, (w, k, tile): &mut (Window, Kept, egui::Rect)| {
+                        *tile = ui.max_rect();
+                        show(ui, w, None, k);
+                    },
+                    (w, kept, egui::Rect::NOTHING),
                 );
             h.run_steps(2);
             h.get_by_label("Top").click();
             h.run_steps(2);
-            let tile = h.ctx.content_rect();
+            let tile = h.state().2;
+            assert!(tile.width() > width - 20.0, "{tile:?}");
             for label in [
                 "Top",
                 "Bottom",
