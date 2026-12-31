@@ -15,8 +15,9 @@
 #                 race OCCT on the same machine, so its noise hits both
 #   hand          not by the command: the reason is in the last column
 #
-# corpus: `import` or `dfm`, fetched first with its script; the test then
-# fails rather than skip what it lacks.
+# corpus: what is fetched first; the test then fails rather than skip what it
+# lacks. `import` is scripts/fetch-import-corpus.sh. `dfm` is the board that
+# KiCad exports in the devcontainer, which bars.yml hands to the quiet runner.
 
 ryucad | bars         | ryukei       | sheet_metal_bar      | RYUKEI_BARS   |       |        |
 ryucad | bars         | ryukei       | corner_props         | RYUKEI_BARS   |       |        | case_6_builds_under_the_trace_cap
@@ -64,8 +65,7 @@ ryueda | bars         | ryu-spice    | bar                  | RYUSPICE_BARS |   
 ryueda | bars         | ryueda       | import_corpus        | RYUEDA_BARS   |       | import | --ignored pinned_judged_writes
 ryueda | hand         | ryueda-app   | frames               | RYUEDA_BARS   |       |        | needs a real graphics card
 
-ryudfm | bars         | ryudfm       | bar                  | RYUDFM_BARS   |       |        |
-ryudfm | devcontainer | ryudfm       | bar                  | RYUDFM_BARS   |       | dfm    |
+ryudfm | bars         | ryudfm       | bar                  | RYUDFM_BARS   |       | dfm    |
 
 ryuplm | bars         | ryuplm       | bar                  | RYUPLM_BARS   |       |        |
 ryuplm | hand         | ryuplm-app   | frames               | RYUPLM_BARS   |       |        | needs a real graphics card
