@@ -1376,7 +1376,7 @@ fn a_window_waits_for_an_edit_sent_just_before_it_closes() {
 
 /// The other choice: the window closes, and the undo isn't made later.
 #[test]
-fn a_window_closed_anyway_loses_what_it_said_it_would() {
+fn a_window_closed_anyway_doesnt_save_later() {
     let _one = one_at_a_time();
     if !gpu() {
         return;

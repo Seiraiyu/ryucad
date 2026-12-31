@@ -22,6 +22,7 @@ pub mod links;
 pub mod palette;
 pub mod panel;
 pub mod people;
+mod quit;
 pub mod sheet;
 pub mod shell;
 pub mod status;

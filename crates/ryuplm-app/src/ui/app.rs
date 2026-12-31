@@ -532,6 +532,12 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Runs for a hidden window too, which `ui` doesn't.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let writes = self.opened().map(|w| w.writes());
+        self.closing.logic(ctx, writes, Instant::now());
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.closing.shield(ui.ctx());
         self.frame(ui);

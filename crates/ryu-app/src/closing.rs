@@ -21,17 +21,18 @@ pub const STAY: &str = "Don't close";
 /// The button that goes without `left` writes, saying what that does.
 pub fn leave(left: usize) -> String {
     match left {
-        1 => "Close anyway: this change is lost".to_owned(),
-        n => format!("Close anyway: these {n} changes are lost"),
+        1 => "Close anyway: this change may be lost".to_owned(),
+        n => format!("Close anyway: these {n} changes may be lost"),
     }
 }
 
-/// What a window waits for before it leaves its project. Each frame a
-/// window calls [`Closing::shield`], draws, then [`Closing::window`].
+/// What a window waits for before it leaves its project. A window calls
+/// [`Closing::logic`] from `App::logic`, and from `App::ui`
+/// [`Closing::shield`], draws, then [`Closing::window`].
 #[derive(Default)]
 pub struct Closing {
     waiting: Option<Waiting>,
-    /// The window's next close goes through: it was waited for or chosen.
+    /// The window closes now: that was waited for or chosen.
     sure: bool,
     /// What the person did this frame, kept from the window.
     kept: Option<(Vec<Event>, egui::PointerState)>,
@@ -67,6 +68,17 @@ impl Closing {
     /// Whether the project is being left: the window takes no input.
     pub fn waiting(&self) -> bool {
         self.waiting.is_some()
+    }
+
+    /// From `App::logic`, all that eframe runs of a window that is minimized
+    /// or covered: holds its close back too, and has it drawn from then on.
+    /// Whether it held one.
+    pub fn logic(&mut self, ctx: &Context, writes: Option<Writes>, now: Instant) -> bool {
+        let held = self.hold(ctx, writes, now);
+        if self.waiting() && ctx.input(|i| i.viewport().visible()) == Some(false) {
+            ctx.send_viewport_cmd(ViewportCommand::RequestPaintWhileHidden);
+        }
+        held
     }
 
     /// Before the window draws: keeps the keyboard and the pointer from it
@@ -140,7 +152,8 @@ impl Closing {
     /// [`Closing::window`]'s first half; whether it held a close back. One
     /// more while it waits changes nothing.
     pub fn hold(&mut self, ctx: &Context, writes: Option<Writes>, now: Instant) -> bool {
-        if !ctx.input(|i| i.viewport().close_requested()) || std::mem::take(&mut self.sure) {
+        crate::quit::watch(ctx, writes.as_ref());
+        if self.sure || !ctx.input(|i| i.viewport().close_requested()) {
             return false;
         }
         let held = !self.ask(writes, now);
@@ -353,10 +366,10 @@ mod tests {
         h.frame(2000, vec![]);
         let said = h.frame(2000, vec![]);
         assert!(said.contains(TITLE), "{said}");
-        assert!(said.contains("these 2 changes are lost"), "{said}");
+        assert!(said.contains("these 2 changes may be lost"), "{said}");
         h.w.answered(2, true);
         let said = h.frame(2100, vec![]);
-        assert!(said.contains("this change is lost"), "{said}");
+        assert!(said.contains("this change may be lost"), "{said}");
         assert!(!h.went);
         h.w.answered(1, true);
         h.frame(2200, vec![]);
@@ -387,6 +400,41 @@ mod tests {
             h.frame(2200, key(Key::Enter));
             assert!(h.went);
         }
+    }
+
+    /// eframe runs no `App::ui` for a minimized or covered window.
+    #[test]
+    fn a_hidden_windows_close_is_held_and_its_message_drawn() {
+        let mut h = Win::new();
+        let root = egui::ViewportInfo {
+            minimized: Some(true),
+            events: vec![egui::ViewportEvent::Close],
+            ..Default::default()
+        };
+        let input = RawInput {
+            viewports: [(egui::ViewportId::ROOT, root)].into_iter().collect(),
+            ..Default::default()
+        };
+        let logic = |h: &mut Win| {
+            let writes = Some(h.w.clone());
+            let out = h.ctx.run_logic(&input, |ctx| {
+                h.c.logic(ctx, writes, h.t);
+            });
+            out.viewport_commands
+                .get(&egui::ViewportId::ROOT)
+                .cloned()
+                .unwrap_or_default()
+        };
+        let said = logic(&mut h);
+        assert!(said.contains(&ViewportCommand::CancelClose), "{said:?}");
+        assert!(said.contains(&ViewportCommand::RequestPaintWhileHidden));
+        h.w.answered(1, true);
+        h.frame(100, vec![]);
+        assert!(h.went);
+        h.c.close(&h.ctx.clone());
+        h.w.sent(2);
+        let said = logic(&mut h);
+        assert!(!said.contains(&ViewportCommand::CancelClose), "{said:?}");
     }
 
     #[test]

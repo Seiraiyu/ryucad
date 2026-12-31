@@ -1202,6 +1202,13 @@ impl eframe::App for App {
         }
     }
 
+    /// Runs for a hidden window too, which `ui` doesn't.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        if self.closing.logic(ctx, self.writes(), Instant::now()) {
+            self.leaving = None;
+        }
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         crate::ui::platform::note_frame();
         // A new window to the front: on Windows it otherwise stays behind
