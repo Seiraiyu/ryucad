@@ -1,6 +1,6 @@
 name: Bars
 
-# Scratch, never merged: two kernels over the comparison sets of #2523. See sets/README.md.
+# Scratch, never merged: two kernels over the comparison sets, for v0.13.9's kernel set (B = release/0.13, P = with #2544, N = with #2646 too). See sets/README.md.
 on:
   workflow_dispatch:
 
@@ -13,6 +13,21 @@ env:
   RYUCAD_REQUIRE_PYTHON: "1"
 
 jobs:
+  own:
+    name: suite ${{ matrix.n }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { n: ryukei, cmd: "cargo test -p ryukei --release --no-fail-fast" }
+          - { n: rest, cmd: "s=0; cargo test -p ryustep --release --no-fail-fast || s=1; cargo test -p ryucad --release --test corpus --test bar -- --nocapture || s=1; exit $s" }
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: 4fcea2380a42fd1d56587cfb4ae60cb1c7412c80 }
+      - run: git rev-parse HEAD; sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup; rustup toolchain install; git config --global user.name ci; git config --global user.email ci@example.invalid
+      - run: ${{ matrix.cmd }}
   kernels:
     name: kernel ${{ matrix.v }}
     runs-on: ubuntu-latest
@@ -21,8 +36,9 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { v: N, ref: PUT-YOUR-FULL-COMMIT-HERE }
-          - { v: B, ref: 420a1f36c214e0bea59362a91c0b9c8b3e97fdf4 }
+          - { v: N, ref: 4fcea2380a42fd1d56587cfb4ae60cb1c7412c80 }
+          - { v: B, ref: 90bd099c0fee24b0daec5f31afc67a216b64fd0d }
+          - { v: P, ref: 3d257d7d4319e6bee5cb0d98258818fd0f84fd92 }
     steps:
       - uses: actions/checkout@v4
         with: { path: s }
@@ -45,7 +61,7 @@ jobs:
     timeout-minutes: 300
     strategy:
       fail-fast: false
-      max-parallel: 6
+      max-parallel: 4
       matrix: { part: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35] }
     steps:
       - uses: actions/checkout@v4
@@ -53,7 +69,8 @@ jobs:
         with: { pattern: "bins-*", merge-multiple: true, path: /tmp/s2344 }
       - run: |
           chmod +x /tmp/s2344/*_*; mkdir -p /tmp/s2344/out; python3 -c 'print("\n".join(f"A{i} {o}" for i in range(15000) for o in "SIU"))' > /tmp/s2344/aim.all; T=$PWD/crates/ryustep/tests; R=$PWD/sets; cd crates/ryukei; export RAYON_NUM_THREADS=1
-          V="B N" bash $R/list.sh $T | awk "NR % 36 == ${{ matrix.part }}" | xargs -P4 -L1 sh $R/one.sh $T
+          V=@ bash $R/list.sh $T | awk "NR % 36 == ${{ matrix.part }}" > items; wc -l items; cat /proc/cpuinfo | grep -m1 "model name"
+          xargs -P4 -d '\n' -I{} sh -c 'for v in '"B P N"'; do sh "$0"/one.sh "$1" $(echo "{}" | sed "s/@/$v/"); done' $R $T < items
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: "out-${{ matrix.part }}", path: /tmp/s2344/out, retention-days: 7 }
