@@ -107,7 +107,11 @@ pub struct Meshed {
 /// `source` meshed by `exe`, each run held to `cap`. The mesh is written
 /// to a file in `scratch` (a folder of the caller's) and read back.
 pub fn mesh(exe: &Path, source: &Source, scratch: &Path, cap: Duration) -> Result<Meshed> {
-    let out = scratch.join(format!("mesh-{}-{}.bin", std::process::id(), nonce()));
+    let out = scratch.join({
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static M: AtomicU64 = AtomicU64::new(0);
+        format!("mesh-{}-{}-{}.bin", std::process::id(), nonce(), M.fetch_add(1, Ordering::Relaxed))
+    });
     let runs = source.runs(&out);
     let mut looks = Value::Null;
     let mut answers = Vec::new();
