@@ -225,22 +225,45 @@ fn a_finding_s_show_frames_its_part() {
     });
     h.step();
     let w = h.state().opened().unwrap();
-    let i = w
+    let message = w
         .findings
         .all()
-        .iter()
-        .position(|f| {
+        .into_iter()
+        .find(|f| {
             f.refs
                 .iter()
                 .any(|r| w.nav.local(r).starts_with("breakout/r9"))
         })
-        .unwrap();
-    // The bottom tile scrolls: bring the row's button into view first.
-    h.get_all_by_label("Show").nth(i).unwrap().scroll_to_me();
-    for _ in 0..4 {
+        .unwrap()
+        .message;
+    // The tile lays out only the rows in sight (#2594): scrolled as a
+    // person would until the row's words are there, then into view.
+    let over = h.get_by_label("Run check").rect().center() + egui::vec2(0.0, 40.0);
+    h.hover_at(over);
+    for _ in 0..200 {
+        if h.query_all_by_label(&message).next().is_some() {
+            break;
+        }
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -40.0),
+            modifiers: egui::Modifiers::NONE,
+            phase: egui::TouchPhase::Move,
+            source: egui::MouseWheelSource::Wheel,
+        });
         h.step();
     }
-    h.get_all_by_label("Show").nth(i).unwrap().click();
+    h.get_all_by_label(&message).next().unwrap().scroll_to_me();
+    for _ in 0..10 {
+        h.step();
+    }
+    let row = h.get_all_by_label(&message).next().unwrap().rect();
+    h.get_all_by_label("Show")
+        .find(|b| {
+            (b.rect().center().y - row.center().y).abs() < 3.0 && b.rect().right() <= row.left()
+        })
+        .expect("the row's Show")
+        .click();
     frames(&mut h, |a| {
         a.opened()
             .is_some_and(|w| w.selection.iter().any(|r| r.starts_with("breakout/r9")))
