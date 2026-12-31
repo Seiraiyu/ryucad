@@ -10903,7 +10903,7 @@ fn a_fetch_sends_the_users_git_header_and_never_tells_it() {
             .unwrap()
     };
     assert!(run(&["init", "--unit", "mm"]).status.success());
-    let out = run(&["deps", "add", &format!("{base}/lib.git"), "--json"]);
+    let out = run(&["deps", "add", &format!("{base}/lib.git")]);
     let said = String::from_utf8_lossy(&out.stdout) + std::str::from_utf8(&out.stderr).unwrap();
     assert_eq!(out.status.code(), Some(4), "{said}");
     assert!(said.contains("the server answered HTTP 503"), "{said}");
