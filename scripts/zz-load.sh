@@ -16,6 +16,7 @@ t() { # build mode
 bits() { echo "$name $1 BITS $(cd "$ZZ_DIR/cache/v1/meshes"; find . -type f -exec sh -c 'for f; do tail -c +88 "$f" | sha256sum; done' _ {} + | sort | sha256sum | cut -c1-16) $(find "$ZZ_DIR/cache/v1/meshes" -type f | wc -l)"; }
 last=
 for word in $ARGS; do
+  [ "$word" != PERF ] || { ALL=1; continue; }
   IFS=@ read -r name cpus modes rounds builds <<< "$word"
   builds=${builds:-main,new}; builds=${builds//,/ }
   pin=; wrap=; [ "$cpus" = full ] || pin="taskset -c 0-$((cpus - 1))"
@@ -35,7 +36,22 @@ for word in $ARGS; do
         wrap=; export ZZ_MADE=$ZZ_DIR/made ZZ_DRAW=; rm -f "$ZZ_MADE"
         case $m in window*) wrap="${XVFB-xvfb-run -a}"; ZZ_DRAW=${m#window} ;; esac
         [ "$m" != looks ] || wrap="${PERF:+sudo -E $PERF record -q -g --call-graph fp -F 299 -o $top/target/perf.data}"
+        rec=
+        if [ -n "${ALL-}" ] && [ -n "$PERF" ]; then
+          f=$top/target/perf-$m-$b.data
+          sudo "$PERF" record -q -a -g --call-graph fp -e cpu-clock -F 199 -o "$f" sleep 900 & rec=1; sleep 1
+        fi
         t "$b" ZZ_MODE="${m/reopen/model}"
+        if [ -n "$rec" ]; then
+          sudo pkill -INT -x sleep || true; wait || true
+          for how in "--no-children --percent-limit 0.4" "--children --percent-limit 1.5"; do
+            echo "== PERF $m $b $how"
+            # shellcheck disable=SC2086
+            sudo "$PERF" report -i "$f" $how --sort dso,symbol -g none --stdio -n --dsos ryucad,[kernel.kallsyms] 2>/dev/null | grep -v '^#' | grep . | cut -c1-230 | head -90
+          done
+          echo "== PERF comms"; sudo "$PERF" report -i "$f" --no-children --sort comm,dso -g none --stdio -n --percent-limit 0.5 2>/dev/null | grep -v '^#' | grep . | head -20
+          sudo rm -f "$f"
+        fi
         [ "$r" != 1 ] || bits "$b $m"
       done
     done

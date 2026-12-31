@@ -49,7 +49,7 @@ jobs:
       RUNS: ${{ inputs.runs }}
       ARGS: ${{ inputs.args }}
       CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
-      RUSTFLAGS: ${{ contains(inputs.args, 'looks') && '-C force-frame-pointers=yes' || '' }}
+      RUSTFLAGS: ${{ (contains(inputs.args, 'looks') || contains(inputs.args, 'PERF')) && '-C force-frame-pointers=yes' || '' }}
       ZZ_DIR: ${{ github.workspace }}/target/zz
       ZZ_MADE: ${{ github.workspace }}/target/zz-made.txt
     steps:
@@ -94,7 +94,7 @@ jobs:
             target/release/ryucad version )
           done
       - name: Perf
-        if: contains(inputs.args, 'looks')
+        if: (contains(inputs.args, 'looks') || contains(inputs.args, 'PERF'))
         run: |
           sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" | tail -2 || true
           p=$(find /usr/lib -path "*linux*tools*" -name perf 2>/dev/null | sort | head -1 || true); echo "perf: $p"

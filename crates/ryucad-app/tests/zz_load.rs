@@ -441,7 +441,7 @@ fn window(root: &Path, _dir: &Path) {
         let text = std::fs::read_to_string(&f).unwrap_or_default();
         let mut by: std::collections::BTreeMap<String, (usize, f64)> = Default::default();
         for l in text.lines() {
-            let (k, ms) = l.rsplit_once(' ').unwrap();
+            let Some((k, ms)) = l.rsplit_once(' ') else { println!("RESULT odd line {l:?}"); continue };
             let e = by.entry(k.to_owned()).or_default();
             e.0 += 1;
             e.1 += ms.parse::<f64>().unwrap();
