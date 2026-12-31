@@ -15,8 +15,9 @@ use crate::doc::import::Via;
 use crate::doc::project::{ImportFile, Part};
 use crate::rebuild::{Output, PartResult};
 use ryustep::Opened;
-use ryustep::styles::{Style, Target};
+use ryustep::styles::{OccurrenceStyle, Style, Target};
 use serde_json::Value;
+use std::collections::BTreeMap;
 
 /// A file's style as an entry: `#rrggbb` and the opacity; `None` for
 /// one that sets neither.
@@ -146,12 +147,12 @@ pub fn of_assembly<'a>(
         let Some(root) = definition_of(&opened, &product) else {
             continue;
         };
+        let mut walk = Walk::new(&opened, &path, parts);
         for o in opened.occurrence_styles() {
             if o.path.first().map(|x| x.0) != Some(root) {
                 continue;
             }
-            let (Some(key), Some(l)) = (key_of(&opened, &path, part, &o, parts), look(&o.style))
-            else {
+            let (Some(key), Some(l)) = (walk.key_of(part, o), look(&o.style)) else {
                 continue;
             };
             out.occurrences.entry(key).or_insert(l);
@@ -188,58 +189,136 @@ pub fn usage_index(
     })
 }
 
-/// The key occurrence style `o` of file `file` takes in assembly `asm`'s
-/// layer, walking its usages down the instances imported from them.
-fn key_of<'a>(
-    opened: &Opened,
-    file: &str,
-    asm: &'a Part,
-    o: &ryustep::styles::OccurrenceStyle,
-    parts: &dyn Fn(&Id) -> Option<&'a Part>,
-) -> Option<String> {
-    let mut at = asm;
-    let mut steps: Vec<Id> = Vec::new();
-    let mut leaf = None;
-    for (step, &(k, n)) in o.path.iter().enumerate() {
-        // Usages are told apart by id and ordinal per child, so the
-        // instance's part must be the usage's child's product too.
-        let child = crate::import::product_of(
+/// The walk from a file's usages down the instances imported from them,
+/// each step worked out once: the styles of a large assembly pass the
+/// same few instances, and looking each up among all of them took most of
+/// an `appearance.get` (issue #2612).
+struct Walk<'a, 'o> {
+    opened: &'o Opened,
+    file: &'o str,
+    parts: &'o dyn Fn(&Id) -> Option<&'a Part>,
+    /// An assembly's instances imported from a definition's usages, by
+    /// the usage's index, in list order.
+    instances: BTreeMap<(&'a Id, usize), BTreeMap<usize, Vec<&'a Id>>>,
+    /// The instance of an assembly a definition's usage stands for, and
+    /// the part it places.
+    steps: BTreeMap<(&'a Id, usize, usize), Option<(&'a Id, &'a Part)>>,
+    /// The import feature of a part that reads a body of the file.
+    founders: BTreeMap<(&'a Id, usize), Option<&'a Id>>,
+}
+
+impl<'a, 'o> Walk<'a, 'o> {
+    fn new(
+        opened: &'o Opened,
+        file: &'o str,
+        parts: &'o dyn Fn(&Id) -> Option<&'a Part>,
+    ) -> Walk<'a, 'o> {
+        Walk {
             opened,
-            opened.products.definitions[k].children[n].definition,
-        );
-        let fid = at.order().iter().find(|fid| {
-            matches!(at.features.get(*fid), Some(Ok(Feature::Instance(i)))
-                if i.import.as_ref().is_some_and(|u| u.file == file
-                    && usage_index(opened, k, u) == Some(n))
-                    && parts(&i.part)
-                        .and_then(crate::export::imported)
-                        .is_none_or(|p| p == child))
-        })?;
-        let Some(Ok(Feature::Instance(i))) = at.features.get(fid) else {
-            return None;
-        };
-        steps.push(fid.clone());
-        let placed = parts(&i.part)?;
-        if step + 1 < o.path.len() {
-            at = placed;
-        } else {
-            leaf = Some(placed);
+            file,
+            parts,
+            instances: BTreeMap::new(),
+            steps: BTreeMap::new(),
+            founders: BTreeMap::new(),
         }
     }
-    let path = crate::assembly::path_text(&steps);
-    match o.target {
-        Target::Product => Some(path),
-        Target::Body(h) => {
-            let leaf = leaf?;
-            let founder = leaf.order().iter().find(|fid| {
+
+    /// The key occurrence style `o` takes in assembly `asm`'s layer.
+    fn key_of(&mut self, asm: &'a Part, o: &OccurrenceStyle) -> Option<String> {
+        let mut at = asm;
+        let mut steps: Vec<Id> = Vec::new();
+        for &(k, n) in &o.path {
+            let (fid, placed) = self.step(at, k, n)?;
+            steps.push(fid.clone());
+            at = placed;
+        }
+        let path = crate::assembly::path_text(&steps);
+        match o.target {
+            Target::Product => Some(path),
+            Target::Body(h) => {
+                let founder = self.founder(at, h).filter(|_| !steps.is_empty())?;
+                Some(format!("{path}/{founder}"))
+            }
+            Target::Face { .. } | Target::Unplaced => None,
+        }
+    }
+
+    /// The instance of `at` that usage `n` of definition `k` stands for,
+    /// and the part it places.
+    fn step(&mut self, at: &'a Part, k: usize, n: usize) -> Option<(&'a Id, &'a Part)> {
+        if let Some(s) = self.steps.get(&(&at.id, k, n)) {
+            return *s;
+        }
+        let (opened, file) = (self.opened, self.file);
+        let instances = self
+            .instances
+            .entry((&at.id, k))
+            .or_insert_with(|| instances_of(opened, file, at, k));
+        let found = instances.get(&n).and_then(|fids| {
+            // Usages are told apart by id and ordinal per child, so the
+            // instance's part must be the usage's child's product too.
+            let child = crate::import::product_of(
+                opened,
+                opened.products.definitions[k].children[n].definition,
+            );
+            fids.iter().find_map(|fid| {
+                let Some(Ok(Feature::Instance(i))) = at.features.get(*fid) else {
+                    return None;
+                };
+                let placed = (self.parts)(&i.part);
+                placed
+                    .and_then(crate::export::imported)
+                    .is_none_or(|p| p == child)
+                    .then_some((*fid, placed))
+            })
+        });
+        let found = found.and_then(|(fid, placed)| Some((fid, placed?)));
+        self.steps.insert((&at.id, k, n), found);
+        found
+    }
+
+    /// The import feature of `leaf` that reads body `h`.
+    fn founder(&mut self, leaf: &'a Part, h: usize) -> Option<&'a Id> {
+        let (opened, file) = (self.opened, self.file);
+        *self.founders.entry((&leaf.id, h)).or_insert_with(|| {
+            leaf.order().iter().find(|fid| {
                 matches!(leaf.features.get(*fid), Some(Ok(Feature::Import(i)))
                     if i.file.path == file
                         && crate::import::select(fid, i, opened).ok() == Some(h))
-            })?;
-            Some(format!("{path}/{founder}"))
-        }
-        Target::Face { .. } | Target::Unplaced => None,
+            })
+        })
     }
+}
+
+/// `at`'s instances imported from the usages of definition `k` of `file`,
+/// by the index of the usage each names ([`usage_index`]), in list order.
+fn instances_of<'a>(
+    opened: &Opened,
+    file: &str,
+    at: &'a Part,
+    k: usize,
+) -> BTreeMap<usize, Vec<&'a Id>> {
+    // Each usage by its id and ordinal, the first where two children
+    // share both.
+    let mut usages: BTreeMap<(&str, u32), usize> = BTreeMap::new();
+    let mut counts: BTreeMap<(&str, usize), u32> = BTreeMap::new();
+    let children = opened.products.definitions.get(k).map(|d| &d.children);
+    for (n, c) in children.into_iter().flatten().enumerate() {
+        let ordinal = counts.entry((&*c.id, c.definition)).or_default();
+        usages.entry((&*c.id, *ordinal)).or_insert(n);
+        *ordinal += 1;
+    }
+    let mut out: BTreeMap<usize, Vec<&'a Id>> = BTreeMap::new();
+    for fid in at.order() {
+        if let Some(Ok(Feature::Instance(i))) = at.features.get(fid)
+            && let Some(u) = i.import.as_ref().filter(|u| u.file == file)
+            && let Some(usage) = u.usage.as_deref()
+            && let Some(&n) = usages.get(&(usage, u.ordinal))
+        {
+            out.entry(n).or_default().push(fid);
+        }
+    }
+    out
 }
 
 /// What an import interprets of a file's styles (design 448): every
@@ -407,6 +486,128 @@ pub(crate) mod tests {
             block.features.get(&Id::parse(founder, "feature").unwrap()),
             Some(Ok(Feature::Import(_)))
         ));
+    }
+
+    /// The occurrence layer of `rack` in `s`'s project.
+    fn occurrences(s: &Session, rack: &Id) -> Vec<(String, Option<String>)> {
+        let project = s.project();
+        let l = of_assembly(
+            project.part(rack).unwrap(),
+            &|id| project.parts.get(id),
+            &|path| project.imports.get(path),
+        );
+        l.occurrences
+            .into_iter()
+            .map(|(k, l)| (k, l.colour))
+            .collect()
+    }
+
+    /// Two instances of one usage (one copied by hand, say): the file's
+    /// colour is the first's in the assembly's list, whichever that is.
+    #[test]
+    fn an_instance_named_twice_colours_the_first_listed() {
+        let (_d, mut s, v) = imported("painted_assembly.stp", json!({}));
+        let rack = part_of(&v, "assembly", 0);
+        let (key, colour) = occurrences(&s, &rack).remove(0);
+        let (instance, founder) = key.split_once('/').unwrap();
+        let dir = s.root().join(format!("parts/{rack}"));
+        let file = |id: &str| dir.join(format!("features/{id}.json"));
+        std::fs::copy(file(instance), file("twin")).unwrap();
+        let list = dir.join("part.json");
+        let was: Value = serde_json::from_slice(&std::fs::read(&list).unwrap()).unwrap();
+        for first in [false, true] {
+            let mut now = was.clone();
+            let features = now["features"].as_array_mut().unwrap();
+            let at = if first { 0 } else { features.len() };
+            features.insert(at, json!("twin"));
+            std::fs::write(&list, crate::doc::canonical::to_string(&now)).unwrap();
+            s.reload().unwrap();
+            let takes = if first { "twin" } else { instance };
+            assert_eq!(
+                occurrences(&s, &rack),
+                [(format!("{takes}/{founder}"), colour.clone())],
+                "twin first: {first}"
+            );
+        }
+    }
+
+    /// A file whose root places two products under one usage id: a
+    /// colour goes to the instance of the product it is on.
+    #[test]
+    fn usages_sharing_an_id_are_told_apart_by_product() {
+        let block = |key: u64, x: f64| {
+            ryukei::primitive::block(
+                ryukei::name::OpKey(key),
+                x,
+                0.02,
+                0.03,
+                &ryukei::geom::Rigid::IDENTITY,
+            )
+            .unwrap()
+            .0
+        };
+        let child = |product: usize, x: f64| ryustep::Child {
+            product,
+            place: ryukei::geom::Rigid::translation(ryukei::geom::Vector3::new(x, 0.0, 0.0)),
+            id: "same".into(),
+        };
+        let leaf = |id: &str, body| ryustep::Product {
+            id: id.into(),
+            name: id.into(),
+            bodies: vec![body],
+            names: vec!["body".into()],
+            ..Default::default()
+        };
+        let model = ryustep::WriteModel {
+            products: vec![
+                ryustep::Product {
+                    id: "rack".into(),
+                    name: "rack".into(),
+                    children: vec![child(1, 0.0), child(2, 0.1)],
+                    ..Default::default()
+                },
+                leaf("long", block(1, 0.04)),
+                leaf("short", block(2, 0.01)),
+            ],
+        };
+        let paints = ryustep::Paints {
+            bodies: Vec::new(),
+            occurrences: vec![ryustep::OccurrencePaint {
+                path: vec![(0, 0)],
+                body: 0,
+                paint: ryustep::Paint {
+                    colour: [0, 255, 0],
+                    opacity: 1.0,
+                },
+            }],
+        };
+        let bytes = ryustep::write_styled(&model, &[], &paints, &Default::default())
+            .unwrap()
+            .bytes;
+        let dir = tempfile::tempdir().unwrap();
+        let path = dir.path().join("rack.stp");
+        std::fs::write(&path, bytes).unwrap();
+        let (_d, mut s) = fresh();
+        let v = call(&mut s, "import", json!({"path": path, "solid": true})).unwrap();
+        let rack = part_of(&v, "assembly", 0);
+        // The other product's instance listed first.
+        let list = s.root().join(format!("parts/{rack}/part.json"));
+        let mut part: Value = serde_json::from_slice(&std::fs::read(&list).unwrap()).unwrap();
+        for _ in 0..2 {
+            let got = occurrences(&s, &rack);
+            assert_eq!(got.len(), 1, "{got:?}");
+            let (instance, _) = got[0].0.split_once('/').unwrap();
+            let p = s.project().part(&rack).unwrap();
+            let Some(Ok(Feature::Instance(i))) =
+                p.features.get(&Id::parse(instance, "feature").unwrap())
+            else {
+                panic!("{got:?}")
+            };
+            assert_eq!(i.part.as_str(), "long");
+            part["features"].as_array_mut().unwrap().reverse();
+            std::fs::write(&list, crate::doc::canonical::to_string(&part)).unwrap();
+            s.reload().unwrap();
+        }
     }
 
     fn appearance(v: &Value) -> Value {

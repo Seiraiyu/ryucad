@@ -778,6 +778,73 @@ fn a_burst_costs_each_reader_about_one_request_per_publish() {
     );
 }
 
+/// A window reads the colours again only when a change can touch what it
+/// shows: not for a part outside the assembly, but for one in it, for a
+/// new part, and for a second assembly that takes the first (#2612).
+#[test]
+fn colours_are_read_again_only_for_what_is_shown() {
+    let p = Project::new();
+    let ball = |part: &str, id: &str, r: u32| {
+        let radius = format!("radius={r}");
+        p.ok(&[
+            "feature", "add", part, "sphere", "--id", id, "--param", &radius,
+        ]);
+    };
+    for part in ["in", "out"] {
+        p.ok(&["part", "create", part]);
+        ball(part, "s", 5);
+    }
+    p.ok(&["part", "create", "top", "--assembly"]);
+    p.ok(&[
+        "feature", "add", "top", "instance", "--id", "one", "--of", "in",
+    ]);
+    let mut ws = open(&p);
+    assert!(ws.wait_until(WAIT, |w| w.idle() && w.model.shown() == ["top"]));
+    let read = || methods(&p)["appearance.get"]["count"].as_u64().unwrap_or(0);
+    // What a change makes the window ask, once its report is in.
+    let mut after = |change: &dyn Fn(), came: &dyn Fn(&Workspace) -> bool| {
+        let before = read();
+        change();
+        assert!(
+            ws.wait_until(WAIT, |w| came(w) && w.idle()),
+            "{}",
+            ws.waiting_on()
+        );
+        read() - before
+    };
+    let features = |part: &'static str, n: usize| {
+        move |w: &Workspace| w.model.listed.get(part).is_some_and(|l| l.features == n)
+    };
+    assert_eq!(after(&|| ball("out", "t", 3), &features("out", 2)), 0);
+    assert!(after(&|| ball("in", "t", 3), &features("in", 2)) > 0);
+    // Coloured from outside: the shown sphere turns.
+    let red = |w: &Workspace| {
+        w.model
+            .looks
+            .values()
+            .any(|l| l.base.colour == Some([1.0, 0.0, 0.0]))
+    };
+    let colour = || {
+        p.ok(&["colour", "in", "--colour", "#ff0000"]);
+    };
+    assert!(after(&colour, &red) > 0);
+    let make = || {
+        p.ok(&["part", "create", "new"]);
+    };
+    assert!(after(&make, &features("new", 0)) > 0);
+    let over = || {
+        p.ok(&["part", "create", "over", "--assembly"]);
+        p.ok(&[
+            "feature", "add", "over", "instance", "--id", "t", "--of", "top",
+        ]);
+    };
+    assert!(after(&over, &|w: &Workspace| w.model.shown() == ["over"]) > 0);
+    // Its solids' colours are read under the assembly now shown.
+    assert!(ws.wait_until(WAIT, |w| {
+        w.idle() && w.model.looks.keys().any(|(part, _)| part == "over")
+    }));
+}
+
 /// Runs `n` box writes (cheap to mesh, #1138) through one `ryucad
 /// session --stdio`, spread over `parts`, while `ws` is polled as a
 /// window's frames poll it; then waits
