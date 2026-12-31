@@ -14,6 +14,18 @@ t() { # build mode
   grep -E '^(RESULT|SETUP)' "$top/target/zz-out.txt" | sed "s/^/$name cpus $cpus $b${w:+:$w:$c} /"
 }
 bits() { echo "$name $1 BITS $(cd "$ZZ_DIR/cache/v1/meshes"; find . -type f -exec sh -c 'for f; do tail -c +88 "$f" | sha256sum; done' _ {} + | sort | sha256sum | cut -c1-16) $(find "$ZZ_DIR/cache/v1/meshes" -type f | wc -l)"; }
+# What a profile says; a failure here is said and no more.
+profile() {
+  sudo pkill -INT -x sleep || true; wait || true
+  echo "== PERF $2"
+  # shellcheck disable=SC2024
+  sudo "$PERF" report -i "$1" --no-children --percent-limit 0.4 --sort dso,symbol -g none --stdio -n --dsos 'ryucad,[kernel.kallsyms]' > "$1.txt" 2> "$1.err" || { head -c 500 "$1.err"; return 1; }
+  awk '!/^#/ && NF && n++ < 90' "$1.txt" | cut -c1-230
+  echo "== PERF comms"
+  sudo "$PERF" report -i "$1" --no-children --sort comm,dso -g none --stdio -n --percent-limit 0.5 > "$1.txt" 2>/dev/null || return 1
+  awk '!/^#/ && NF && n++ < 20' "$1.txt"
+  sudo rm -f "$1"
+}
 last=
 for word in $ARGS; do
   case "$word" in PERF) ALL=1; continue ;; NOPERF) ALL=; continue ;; esac
@@ -26,7 +38,7 @@ for word in $ARGS; do
     save=$pin; pin=; t main ZZ_MODE=setup ZZ_FILE="$file"; t new ZZ_MODE=warm; pin=$save
   fi
   echo "== $word $(date -u +%T) $(uptime)"
-  for r in $(seq "$rounds"); do
+  for r in $(seq $((1 + ${ROUND:-0})) $((rounds + ${ROUND:-0}))); do
     for m in ${modes//,/ }; do
       order=$builds; [ $((r % 2)) = 1 ] || order=$(printf "%s\n" $builds | tac | tr "\n" " ")
       for b in $order; do
@@ -42,16 +54,7 @@ for word in $ARGS; do
           sudo "$PERF" record -q -a -g --call-graph fp -e cpu-clock -F 199 -o "$f" sleep 900 & rec=1; sleep 1
         fi
         t "$b" ZZ_MODE="${m/reopen/model}"
-        if [ -n "$rec" ]; then
-          sudo pkill -INT -x sleep || true; wait || true
-          for how in "--no-children --percent-limit 0.4"; do
-            echo "== PERF $m $b $how"
-            # shellcheck disable=SC2086
-            sudo "$PERF" report -i "$f" $how --sort dso,symbol -g none --stdio -n --dsos ryucad,[kernel.kallsyms] 2>/dev/null | awk '!/^#/ && NF && n++ < 90' | cut -c1-230
-          done
-          echo "== PERF comms"; sudo "$PERF" report -i "$f" --no-children --sort comm,dso -g none --stdio -n --percent-limit 0.5 2>/dev/null | awk '!/^#/ && NF && n++ < 20'
-          sudo rm -f "$f"
-        fi
+        [ -z "$rec" ] || profile "$f" "$m $b" || echo "PROFILE FAILED: $m $b"
         [ "$r" != 1 ] || bits "$b $m"
       done
     done
