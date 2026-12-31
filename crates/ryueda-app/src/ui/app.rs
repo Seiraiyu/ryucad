@@ -683,6 +683,7 @@ impl App {
                     gpu,
                 };
                 self.tree.ui(&mut b, ui);
+                b.local.lint_rules.settle(b.w);
                 if let Some(r) = copy {
                     ctx.copy_text(r);
                 }
