@@ -87,6 +87,12 @@ pub enum Refused {
         cell: String,
         ch: char,
     },
+    /// More than [`MAX_TEXT`] characters in a sheet's cell (`C12`).
+    CellTooLong {
+        sheet: String,
+        cell: String,
+        length: usize,
+    },
     /// A sheet name a spreadsheet doesn't take.
     SheetName(String),
     /// Past what the zip holds.
@@ -100,6 +106,13 @@ impl Refused {
                 "sheet {sheet:?}, cell {cell} holds U+{:04X}, which XML 1.0 doesn't allow",
                 u32::from(*ch)
             ),
+            Refused::CellTooLong {
+                sheet,
+                cell,
+                length,
+            } => format!(
+                "sheet {sheet:?}, cell {cell} holds {length} characters, and a cell takes at most {MAX_TEXT}"
+            ),
             Refused::SheetName(n) => format!("{n:?} isn't a sheet name a spreadsheet takes"),
             Refused::TooLarge(why) => format!("the workbook is too large: {why}"),
         }
@@ -108,6 +121,10 @@ impl Refused {
 
 /// Excel's deepest outline level; deeper lines are clamped to it.
 pub const MAX_OUTLINE: u8 = 7;
+
+/// The most characters Excel takes in a cell, counted as it counts them:
+/// in UTF-16 code units.
+pub const MAX_TEXT: usize = 32_767;
 
 /// The column names whose plain-decimal cells are numbers.
 pub const NUMERIC_COLUMNS: [&str; 5] =
@@ -163,14 +180,27 @@ fn escape(s: &str, out: &mut String) {
 }
 
 fn check(sheet: &str, cell: &str, s: &str) -> Result<(), Refused> {
-    match s.chars().find(|c| !allowed(*c)) {
-        Some(ch) => Err(Refused::Character {
+    if let Some(ch) = s.chars().find(|c| !allowed(*c)) {
+        return Err(Refused::Character {
             sheet: sheet.to_owned(),
             cell: cell.to_owned(),
             ch,
-        }),
-        None => Ok(()),
+        });
     }
+    // Never fewer bytes than UTF-16 units, so most text isn't counted.
+    let length = if s.len() > MAX_TEXT {
+        s.encode_utf16().count()
+    } else {
+        0
+    };
+    if length > MAX_TEXT {
+        return Err(Refused::CellTooLong {
+            sheet: sheet.to_owned(),
+            cell: cell.to_owned(),
+            length,
+        });
+    }
+    Ok(())
 }
 
 fn sheet_name_ok(n: &str) -> bool {

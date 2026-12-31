@@ -702,6 +702,7 @@ pub fn reply(
         let _s = crate::profile::stage("scene.check");
         session.board_check(board)?
     };
+    super::render::known_layers(&ask.layers, &super::render::known(&check.shapes))?;
     let owners = Arc::new(session.board_scene_owners(board)?);
     let revision = session.project().boards[board].revision.clone();
     let _s = crate::profile::stage("scene.assemble");
@@ -1036,6 +1037,14 @@ pub fn reply_compare(
     let c = session.board_check(board)?;
     let owners = Arc::new(session.board_scene_owners(board)?);
     let against = compared(session, board, rev, &owners, !ask.layers.is_empty())?;
+    // A layer only the revision draws on is one too.
+    let mut known = super::render::known(&c.shapes);
+    for l in against.then.iter().flat_map(|o| o.layers.keys()) {
+        if !known.contains(l) {
+            known.push(l.clone());
+        }
+    }
+    super::render::known_layers(&ask.layers, &known)?;
     let revision = session.project().boards[board].revision.clone();
     let tokens = session.board_scene_tokens(board);
     let a = assemble_compared(board, &c, &owners, ask, revision, tokens, Some(&against));
