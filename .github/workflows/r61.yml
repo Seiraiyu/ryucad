@@ -7,6 +7,7 @@ permissions:
 env:
   CARGO_INCREMENTAL: 0
   RYUCAD_REQUIRE_GPU: 1
+  RYUCAD_TEST_PREBUILT: 1
   CARGO_TERM_COLOR: never
 jobs:
   build:
@@ -14,7 +15,7 @@ jobs:
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
-        with: { fetch-depth: 3 }
+        with: { fetch-depth: 4 }
       - run: rustup toolchain install
       - run: cargo build --release -p ryucad --bin ryucad
       - name: both tests, fixed and as main has it
@@ -22,7 +23,7 @@ jobs:
           mkdir -p out
           exe() { cargo test --release -p ryucad-app --test window --no-run --message-format=json | jq -r 'select(.reason=="compiler-artifact" and .target.name=="window" and .executable!=null).executable'; }
           cp "$(exe)" target/release/deps/window-fixed
-          git checkout HEAD~2 -- crates/ryucad-app/tests/window.rs
+          git checkout 7db032e76a2f8043e5dc954820145d14384dc9ef -- crates/ryucad-app/tests/window.rs
           touch crates/ryucad-app/tests/window.rs
           cp "$(exe)" target/release/deps/window-main
           sha256sum target/release/deps/window-fixed target/release/deps/window-main
