@@ -1,7 +1,7 @@
 //! Fixtures for the re-trim's tests.
 
 use crate::boolean::{BooleanOp, Tool, boolean};
-use crate::geom::{Rigid, Vector3};
+use crate::geom::{Box3, Curve, Point3, Rigid, Surface, Vector3};
 use crate::name::Derive;
 use crate::name::{FaceRole, Name, OpKey, Role, ToolKey};
 use crate::primitive;
@@ -1712,6 +1712,159 @@ fn ftc_07s_run_is_a_quarter_round_the_circle() {
     }
 }
 
+/// Two cylinders' patches, each between two lines and two arcs, meet
+/// nowhere but on the stretches: every place where one patch's lines (in
+/// closed form) and arcs (by the sign of the distance to the other
+/// cylinder) cross the other patch is within a micrometre of one.
+fn all_met(b: &Body, pair: &[FaceId], stretches: &[crate::intersect::Stretch]) {
+    use crate::math;
+    use std::f64::consts::{PI, TAU};
+    struct Patch {
+        at: Point3,
+        x: Vector3,
+        y: Vector3,
+        z: Vector3,
+        r: f64,
+        /// The arc's middle angle and half its span, and the heights.
+        mid: f64,
+        half: f64,
+        h: [f64; 2],
+    }
+    impl Patch {
+        fn point(&self, a: f64, h: f64) -> Point3 {
+            let (s, c) = math::sin_cos(a);
+            self.at + self.x * (self.r * c) + self.y * (self.r * s) + self.z * h
+        }
+        fn off(&self, p: Point3) -> f64 {
+            let d = p - self.at;
+            math::hypot(d.dot(self.x), d.dot(self.y)) - self.r
+        }
+        fn holds(&self, p: Point3) -> bool {
+            let d = p - self.at;
+            let a = math::atan2(d.dot(self.y), d.dot(self.x)) - self.mid;
+            let a = a - (a / TAU).round() * TAU;
+            let h = d.dot(self.z);
+            a.abs() <= self.half && self.h[0] <= h && h <= self.h[1]
+        }
+    }
+    let patches: Vec<Patch> = pair
+        .iter()
+        .map(|&f| {
+            let surface = &b.surfaces[b.faces[f].surface];
+            let Surface::Cylinder(c) = surface else {
+                panic!("a cylinder")
+            };
+            let frame = surface.frame().unwrap();
+            let (x, z) = (frame.x().get(), frame.z().get());
+            let mut p = Patch {
+                at: frame.origin(),
+                x,
+                y: z.cross(x),
+                z,
+                r: c.radius(),
+                mid: 0.0,
+                half: 0.0,
+                h: [f64::INFINITY, f64::NEG_INFINITY],
+            };
+            for fin in b.face_loops(f).flat_map(|l| b.loop_fins(l)) {
+                let e = &b.edges[b.fins[fin].edge];
+                let ends = [e.start, e.end].map(|v| b.vertices[v].point);
+                for q in ends {
+                    let h = (q - p.at).dot(p.z);
+                    p.h = [p.h[0].min(h), p.h[1].max(h)];
+                }
+                if matches!(b.curves[e.curve], Curve::Circle(_)) {
+                    let angle = |q: Point3| math::atan2((q - p.at).dot(p.y), (q - p.at).dot(p.x));
+                    let turn = |a: f64| a - (a / TAU).round() * TAU;
+                    let m = b.curves[e.curve].point(0.5 * (e.interval[0] + e.interval[1]));
+                    p.mid = angle(m);
+                    p.half = turn(angle(ends[0]) - p.mid).abs();
+                    assert!((turn(angle(ends[1]) - p.mid).abs() - p.half).abs() < 1e-9);
+                    assert!(p.half < PI);
+                }
+            }
+            p
+        })
+        .collect();
+    // The stretches as points a few micrometres apart, by height along the
+    // first patch in steps of 50 µm.
+    const STEP: f64 = 5e-5;
+    let slot = |p: Point3| ((p - patches[0].at).dot(patches[0].z) / STEP).floor() as i64;
+    let mut near: std::collections::BTreeMap<i64, Vec<[Point3; 2]>> = Default::default();
+    for s in stretches {
+        let at = |k: i32| {
+            s.curve
+                .point(s.range[0] + (s.range[1] - s.range[0]) * f64::from(k) / 40_000.0)
+        };
+        let mut a = at(0);
+        for k in 1..=40_000 {
+            let c = at(k);
+            near.entry(slot(a)).or_default().push([a, c]);
+            a = c;
+        }
+    }
+    let on = |p: Point3| {
+        let i = slot(p);
+        near.range(i - 1..=i + 1)
+            .flat_map(|(_, v)| v)
+            .any(|&[a, c]| {
+                let (d, e) = (c - a, p - a);
+                let t = (e.dot(d) / d.dot(d)).clamp(0.0, 1.0);
+                p.distance(a + d * t) < 1e-6
+            })
+    };
+    let mut found = 0;
+    for (p, q) in [(&patches[0], &patches[1]), (&patches[1], &patches[0])] {
+        // Lines: evenly over the patch, its edges among them.
+        for k in 0..=20_000 {
+            let a = p.mid + p.half * (f64::from(k) / 10_000.0 - 1.0);
+            let o = p.point(a, 0.0);
+            let flat = |v: Vector3| v - q.z * v.dot(q.z);
+            let (w, d) = (flat(o - q.at), flat(p.z));
+            let (aa, bb, cc) = (d.dot(d), w.dot(d), w.dot(w) - q.r * q.r);
+            let disc = bb * bb - aa * cc;
+            if disc < 0.0 {
+                continue;
+            }
+            for sign in [-1.0, 1.0] {
+                let h = (-bb + sign * disc.sqrt()) / aa;
+                let x = o + p.z * h;
+                if h >= p.h[0] && h <= p.h[1] && q.holds(x) {
+                    assert!(on(x), "missed at {x:?}");
+                    found += 1;
+                }
+            }
+        }
+        // Arcs: evenly along the patch, its ends among them.
+        for k in 0..=4000 {
+            let h = p.h[0] + (p.h[1] - p.h[0]) * f64::from(k) / 4000.0;
+            let angle = |i: i32| p.mid + p.half * (f64::from(i) / 1000.0 - 1.0);
+            let mut last = q.off(p.point(angle(0), h));
+            for i in 1..=2000 {
+                let now = q.off(p.point(angle(i), h));
+                if (last < 0.0) != (now < 0.0) {
+                    let (mut lo, mut hi) = (angle(i - 1), angle(i));
+                    for _ in 0..50 {
+                        let m = 0.5 * (lo + hi);
+                        if (q.off(p.point(m, h)) < 0.0) == (last < 0.0) {
+                            lo = m;
+                        } else {
+                            hi = m;
+                        }
+                    }
+                    let x = p.point(lo, h);
+                    if q.holds(x) {
+                        assert!(on(x), "missed at {x:?}");
+                        found += 1;
+                    }
+                }
+                last = now;
+            }
+        }
+    }
+    assert!(found > 10_000, "{found} crossings");
+}
+
 /// A committed cut's pair (plan 20.B): carried over the rung's box (the
 /// work cut) the pair is `Uncertain` in a first build within a rung's
 /// cap; carried over their near boxes, with every input face but the pair
@@ -1764,6 +1917,7 @@ fn apart_over_near_boxes(input: &[u8], work: &[u8], meets: bool) {
                 last = Some(c.d1);
             }
         }
+        all_met(&work, &pair, &stretches);
     } else {
         assert!(met.is_err(), "met over the rung's box: {met:?}");
     }
@@ -1781,18 +1935,22 @@ fn apart_over_near_boxes(input: &[u8], work: &[u8], meets: bool) {
         .map(|k| crate::intersect::face_box(&work, pair[k]))
         .reduce(|a, b| a.union(&b))
         .unwrap();
-    let boxes: Vec<_> = inputs
-        .iter()
-        .map(|&f| {
-            let near = super::near::near_box(&input, &changes, &region, f, &x, 0);
-            let w = super::working::working(&input, f, None, input.faces[f].sense, true, &near)
+    let apart = |over: &dyn Fn(FaceId) -> Box3| {
+        let b = [0, 1].map(|k| {
+            let f = inputs[k];
+            let w = super::working::working(&input, f, None, input.faces[f].sense, true, &over(f))
                 .unwrap();
             let (sheet, _) = crate::sheet::from_surface(K, &w.surface, w.rect).unwrap();
             let sf = sheet.faces().next().unwrap();
             crate::intersect::face_box(&sheet, sf)
-        })
-        .collect();
-    assert!(!boxes[0].intersects(&boxes[1]), "{boxes:?}");
+        });
+        !b[0].intersects(&b[1])
+    };
+    assert!(apart(&|f| super::near::near_box(
+        &input, &changes, &region, f, &x, 0
+    )));
+    // It is the near boxes that part them: over the rung's box they aren't.
+    assert!(!apart(&|_| x));
 }
 
 /// FTC 07 rd's rung-2 pair after 20.A (#652, census IV): cylinder
