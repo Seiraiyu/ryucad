@@ -69,6 +69,10 @@ impl ryu_session::Serve for Cad {
     type Version = VersionInfo;
     const LONG: &'static [&'static str] = &LONG;
 
+    fn writes(req: &Request) -> bool {
+        req.writes()
+    }
+
     fn version() -> VersionInfo {
         VersionInfo::current()
     }

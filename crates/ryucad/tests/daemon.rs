@@ -1713,25 +1713,22 @@ fn a_slow_daemon_is_waited_for_and_only_stderr_says_so() {
     assert_eq!((v["ok"].as_bool(), err.as_str()), (Some(true), ""), "{v}");
 }
 
-/// The daemon may come up and write for another client, and nothing locks
-/// a project between two processes (#2553).
+/// #2553: a write runs here too, the write lock keeping it apart from
+/// what that daemon writes once it is up.
 #[test]
-fn a_write_is_refused_while_the_daemon_is_still_starting() {
+fn a_write_runs_in_process_while_the_daemon_is_still_starting() {
     let p = slow("20000", "300");
-    let (code, v, _) = p.run(&["part", "create", "a"]);
-    assert_ne!(code, 0);
-    assert_eq!(v["error"]["code"], "daemon", "{v}");
-    let text = v["error"]["message"].as_str().unwrap();
-    assert!(text.contains("nothing was written; try again"), "{text}");
-    assert!(!p.f.root.join("parts/a").exists());
-    let (code, v, _) = p.run(&["part", "list"]);
-    assert_eq!(code, 0, "{v}");
-    let warning = v["warnings"][0].as_str().unwrap();
-    assert!(warning.ends_with("; ran in process"), "{warning}");
+    for args in [&["part", "create", "a"][..], &["part", "list"]] {
+        let (code, v, _) = p.run(args);
+        assert_eq!(code, 0, "{v}");
+        let warning = v["warnings"][0].as_str().unwrap();
+        assert!(warning.ends_with("; ran in process"), "{warning}");
+    }
+    assert!(p.f.root.join("parts/a").exists());
 }
 
 #[test]
-fn a_session_refuses_a_write_while_the_daemon_is_still_starting() {
+fn a_session_goes_through_its_daemon_once_that_is_up() {
     let p = slow("3000", "300");
     let mut child = p.cmd(&["session", "--stdio"]).spawn().unwrap();
     let mut out = BufReader::new(child.stdout.take().unwrap());
@@ -1744,23 +1741,19 @@ fn a_session_refuses_a_write_while_the_daemon_is_still_starting() {
         out.read_line(&mut line).unwrap();
         serde_json::from_str(&line).unwrap()
     };
-    let part = serde_json::json!({"part": "a"});
-    let v = ask("part.create", part.clone());
-    assert!(
-        v["error"].to_string().contains("nothing was written"),
-        "{v}"
-    );
-    assert!(!p.f.root.join("parts/a").exists());
-    let v = ask("part.list", serde_json::json!({}));
-    assert!(v["result"].is_object(), "{v}");
-    // Its daemon is up by then, and the session goes through it.
+    // Each answered, here or there; only the daemon can undo one.
     let start = Instant::now();
-    while ask("part.create", part.clone())["result"].is_null() {
+    for k in 0.. {
+        let v = ask("part.create", serde_json::json!({"part": format!("a{k}")}));
+        assert!(v["result"].is_object(), "{v}");
+        if ask("undo", serde_json::json!({}))["result"].is_object() {
+            assert!(k > 0, "the daemon was up at once");
+            break;
+        }
         assert!(start.elapsed() < Duration::from_secs(60));
         std::thread::sleep(Duration::from_millis(100));
     }
-    let v = ask("undo", serde_json::json!({}));
-    assert!(v["result"].is_object(), "undo needs the daemon: {v}");
+    assert!(p.f.root.join("parts/a0").exists());
     drop(to);
     assert!(child.wait().unwrap().success());
 }
@@ -1822,4 +1815,92 @@ fn ctrl_c_while_waiting_stops_at_once() {
             std::thread::sleep(Duration::from_millis(50));
         }
     }
+}
+
+/// #2553: writes waiting in one daemon for another process's lock wait side
+/// by side, not one after another.
+#[test]
+fn writes_kept_waiting_together_are_busy_together() {
+    let f = fixture();
+    let _held = with_env(&f.run, || {
+        ryu_session::lock::try_take::<ryucad::Cad>(&f.root, "import").unwrap()
+    });
+    let limit = Duration::from_secs(2);
+    let ms = limit.as_millis().to_string();
+    let mut d = f.start_with(600, &[(ryu_session::lock::TEST_WAIT_VAR, &ms)]);
+    let start = Instant::now();
+    std::thread::scope(|s| {
+        for k in 0..6 {
+            let f = &f;
+            s.spawn(move || {
+                let v = cli(f, &["part", "create", &format!("a{k}")]);
+                assert_eq!(v["error"]["code"], "busy", "{v}");
+            });
+        }
+    });
+    let took = start.elapsed();
+    assert!(took >= limit && took < limit * 4, "{took:?}");
+    cli(&f, &["daemon", "stop"]);
+    d.wait().unwrap();
+}
+
+/// #2553: 25 features added through the daemon and 25 beside it by
+/// processes working without one: the part lists every one.
+#[test]
+fn two_processes_adding_features_lose_none() {
+    let f = fixture();
+    assert_eq!(cli(&f, &["part", "create", "p"])["ok"], true);
+    let add = |who: &str, extra: &[&str]| {
+        for k in 0..25 {
+            let id = format!("{who}{k}");
+            let mut args = vec!["feature", "add", "p", "box", "--id", &id];
+            args.extend(["--param", "x=1", "--param", "y=1", "--param", "z=1"]);
+            args.extend(extra);
+            let v = cli(&f, &args);
+            assert_eq!(v["ok"], true, "{v}");
+        }
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| add("a", &[]));
+        s.spawn(|| add("b", &["--no-daemon"]));
+    });
+    let v = cli(&f, &["feature", "list", "p"]);
+    assert_eq!(v["result"]["features"].as_array().unwrap().len(), 50, "{v}");
+    cli(&f, &["daemon", "stop"]);
+}
+
+/// #2553: while another process writes, a write waits and then says who is
+/// writing, through the daemon and without one; a read doesn't wait.
+#[test]
+fn a_write_kept_waiting_is_busy_and_a_read_is_not() {
+    let f = fixture();
+    let _held = with_env(&f.run, || {
+        ryu_session::lock::try_take::<ryucad::Cad>(&f.root, "import").unwrap()
+    });
+    let run = |args: &[&str]| {
+        let out = Command::new(cargo_bin("ryucad"))
+            .args(args)
+            .current_dir(&f.root)
+            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+            .env(RUNTIME_DIR_VAR, &f.run)
+            .env("RYUCAD_CONFIG_DIR", f.run.with_file_name("config"))
+            .env("RYUCAD_CACHE_DIR", f.run.with_file_name("cache"))
+            .env("RYUCAD_IDLE_TIMEOUT", "60")
+            .env(ryu_session::lock::TEST_WAIT_VAR, "300")
+            .output()
+            .unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        (out.status.code().unwrap(), v)
+    };
+    for extra in [&[][..], &["--no-daemon"]] {
+        let (code, v) = run(&[&["part", "create", "a"], extra].concat());
+        let e = &v["error"];
+        assert_eq!((code, &e["code"]), (4, &Value::from("busy")), "{v}");
+        assert_eq!(e["details"]["pid"], std::process::id());
+        assert_eq!(e["details"]["method"], "import");
+        assert!(!f.root.join("parts/a").exists());
+        let (code, v) = run(&[&["part", "list"], extra].concat());
+        assert_eq!((code, &v["warnings"]), (0, &serde_json::json!([])), "{v}");
+    }
+    cli(&f, &["daemon", "stop"]);
 }
