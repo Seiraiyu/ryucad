@@ -1740,7 +1740,7 @@ fn issue_2639_an_offset_pressed_over_holes_keeps_them() {
     must(
         &mut s,
         "feature.edit",
-        json!({"part": "p", "feature": "k",
+        json!({"part": "p", "id": "k",
                "placement": {"origin": ["10 mm", "38 mm", "-1 mm"]}}),
     );
     let part = ryucad::doc::id::Id::parse("p", "part").unwrap();
