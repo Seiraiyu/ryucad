@@ -1486,11 +1486,7 @@ fn placeholders(ui: &mut egui::Ui, v: &crate::core::view3d::View3d) {
                             .as_ref()
                             .or_else(|| p.models.iter().find_map(|i| v.mesh_errors.get(&i.key)));
                         if let Some(e) = error {
-                            r.on_hover_text(
-                                e["message"]
-                                    .as_str()
-                                    .map_or_else(|| e.to_string(), str::to_owned),
-                            );
+                            r.on_hover_text(crate::core::view3d::why(e));
                         }
                     }
                 });

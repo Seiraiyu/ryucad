@@ -11,7 +11,9 @@
 //! a queue of models to mesh, and at most [`WORKERS`] threads each
 //! running [`crate::mesher::mesh`]. A model is meshed once a session,
 //! however many boards ask; each one finished is kept for the daemon to
-//! tell (`model3d.meshed`) at its next settle.
+//! tell (`model3d.meshed`) at its next settle. One that fails in a way that
+//! may pass is tried again after each of [`WAITS`], `Pending` meanwhile;
+//! one ryucad refuses isn't, until ryucad changes (#2589).
 
 use super::model3d::{MeshState, Wanted};
 use crate::error::{Error, Result};
@@ -19,6 +21,7 @@ use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard};
+use std::time::{Duration, Instant};
 
 /// The cache's folder below ryueda's cache folder.
 pub const LAYOUT: &str = "meshes/v1";
@@ -26,6 +29,15 @@ pub const LAYOUT: &str = "meshes/v1";
 pub const MAX_BYTES: u64 = 1 << 30;
 /// Meshers at most at once.
 pub const WORKERS: usize = 4;
+/// How long a model waits for each further try after a failure that may
+/// pass ([`crate::mesher::may_pass`]); after the last it is `Failed`.
+pub const WAITS: [Duration; 3] = [
+    Duration::from_millis(500),
+    Duration::from_secs(2),
+    Duration::from_secs(8),
+];
+/// The longest a mesher sleeps before it looks for models again.
+const NAP: Duration = Duration::from_millis(250);
 
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|e| e.into_inner())
@@ -157,7 +169,12 @@ struct Inner {
     /// Meshes made or failed this session, and those queued or meshing.
     states: BTreeMap<String, MeshState>,
     queue: VecDeque<Wanted>,
+    /// Models to try again, each when, and the tries each has had.
+    later: Vec<(Instant, Wanted)>,
+    tries: BTreeMap<String, usize>,
+    /// The meshers running, the one waiting for `later` with them.
     busy: usize,
+    waiting: bool,
     /// Finished since last told: each key and its `ok` or `error`.
     told: Vec<Value>,
 }
@@ -168,6 +185,8 @@ pub struct Models {
     inner: Arc<Mutex<Inner>>,
     /// Where meshers write before the cache takes the bytes.
     scratch: PathBuf,
+    /// The wait before each further try.
+    waits: Vec<Duration>,
 }
 
 impl std::fmt::Debug for Models {
@@ -190,11 +209,22 @@ impl Models {
                 too_old: None,
                 states: BTreeMap::new(),
                 queue: VecDeque::new(),
+                later: Vec::new(),
+                tries: BTreeMap::new(),
                 busy: 0,
+                waiting: false,
                 told: Vec::new(),
             })),
             scratch,
+            waits: WAITS.to_vec(),
         }
+    }
+
+    /// The same models tried again after each of `waits` instead.
+    #[cfg(test)]
+    fn trying_after(mut self, waits: &[Duration]) -> Models {
+        self.waits = waits.to_vec();
+        self
     }
 
     /// The user's cache and the ryucad [`crate::mesher::find`] finds.
@@ -215,6 +245,7 @@ impl Models {
         if i.stamp != now {
             i.stamp = now;
             i.too_old = None;
+            i.tries.clear();
             i.states.retain(|_, s| !matches!(s, MeshState::Failed(_)));
         }
     }
@@ -266,27 +297,74 @@ impl Models {
         };
         for _ in 0..start {
             let me = self.clone();
-            std::thread::spawn(move || me.work());
+            let run = std::thread::Builder::new().spawn(move || me.work());
+            if run.is_err() {
+                // No thread to be had: the models stay queued, and the
+                // next ask starts meshers for them.
+                lock(&self.inner).busy -= 1;
+            }
         }
     }
 
-    /// A mesher's loop: takes queued models until none is left.
-    fn work(&self) {
+    /// The next model to mesh, those due again before the rest; `None`
+    /// when there is nothing for this mesher. One mesher alone waits for
+    /// models to be due, so the others end.
+    fn next(&self) -> Option<Wanted> {
+        let mut waits = false;
         loop {
-            let (w, exe, cache, stamp) = {
+            let nap = {
                 let mut i = lock(&self.inner);
-                let Some(w) = i.queue.pop_front() else {
-                    i.busy -= 1;
-                    return;
-                };
-                (w, i.exe.clone(), i.cache.clone(), i.stamp.clone())
+                if waits {
+                    i.waiting = false;
+                }
+                let now = Instant::now();
+                if let Some(n) = i.later.iter().position(|l| l.0 <= now) {
+                    return Some(i.later.swap_remove(n).1);
+                }
+                if let Some(w) = i.queue.pop_front() {
+                    return Some(w);
+                }
+                let first = i.later.iter().map(|l| l.0).min();
+                match first {
+                    Some(at) if !i.waiting => {
+                        i.waiting = true;
+                        waits = true;
+                        at.saturating_duration_since(now).min(NAP)
+                    }
+                    _ => {
+                        i.busy -= 1;
+                        return None;
+                    }
+                }
+            };
+            std::thread::sleep(nap);
+        }
+    }
+
+    /// A mesher's loop: takes models until none is left.
+    fn work(&self) {
+        while let Some(w) = self.next() {
+            let (exe, cache, stamp) = {
+                let mut i = lock(&self.inner);
+                if i.exe.is_none() {
+                    // ryucad was removed since: asked for again once there
+                    // is one.
+                    i.states.remove(&w.key);
+                }
+                (i.exe.clone(), i.cache.clone(), i.stamp.clone())
             };
             let Some(exe) = exe else { continue };
-            let made = crate::mesher::mesh(&exe, &w.source, &self.scratch, crate::mesher::CAP)
-                .and_then(|m| cache.put(&w.key, &m.bytes, &m.looks));
+            let made = if cache.has(&w.key) {
+                // Another daemon's, since it was queued.
+                Ok(())
+            } else {
+                crate::mesher::mesh(&exe, &w.source, &self.scratch, crate::mesher::CAP)
+                    .and_then(|m| cache.put(&w.key, &m.bytes, &m.looks))
+            };
             let mut i = lock(&self.inner);
             match made {
                 Ok(()) => {
+                    i.tries.remove(&w.key);
                     i.states.insert(w.key.clone(), MeshState::Cached);
                     i.told.push(json!({"key": w.key, "ok": true}));
                 }
@@ -302,13 +380,26 @@ impl Models {
                     for q in std::mem::take(&mut i.queue) {
                         i.states.remove(&q.key);
                     }
+                    for (_, q) in std::mem::take(&mut i.later) {
+                        i.states.remove(&q.key);
+                    }
                     if i.too_old.is_none() {
                         i.told.push(json!({"key": w.key, "ok": false, "error": e}));
                         i.too_old = Some(e);
                     }
                 }
                 Err(e) => {
-                    let e = json!(e);
+                    let tries = i.tries.entry(w.key.clone()).or_default();
+                    *tries += 1;
+                    let tries = *tries;
+                    if crate::mesher::may_pass(&e)
+                        && let Some(wait) = self.waits.get(tries - 1)
+                    {
+                        i.later.push((Instant::now() + *wait, w));
+                        continue;
+                    }
+                    i.tries.remove(&w.key);
+                    let e = json!(if tries > 1 { e.with("tries", tries) } else { e });
                     i.states.insert(w.key.clone(), MeshState::Failed(e.clone()));
                     i.told.push(json!({"key": w.key, "ok": false, "error": e}));
                 }
@@ -346,18 +437,28 @@ impl Models {
         Err(i.states.get(key).cloned())
     }
 
-    /// Waits until nothing is queued or meshing, at most `limit`;
+    /// The longest `n` models can take, every try of each run to its cap.
+    pub fn longest(&self, n: usize) -> Duration {
+        let n = u32::try_from(n).unwrap_or(u32::MAX).max(1);
+        let tries = u32::try_from(self.waits.len() + 1).unwrap_or(u32::MAX);
+        crate::mesher::CAP
+            .saturating_mul(tries)
+            .saturating_add(self.waits.iter().sum())
+            .saturating_mul(n)
+    }
+
+    /// Waits until nothing is queued, meshing or to be tried again, at most `limit`;
     /// whether it got there.
-    pub fn wait(&self, limit: std::time::Duration) -> bool {
-        let start = std::time::Instant::now();
+    pub fn wait(&self, limit: Duration) -> bool {
+        let start = Instant::now();
         while start.elapsed() < limit {
             {
                 let i = lock(&self.inner);
-                if i.busy == 0 && i.queue.is_empty() {
+                if i.busy == 0 && i.queue.is_empty() && i.later.is_empty() {
                     return true;
                 }
             }
-            std::thread::sleep(std::time::Duration::from_millis(10));
+            std::thread::sleep(Duration::from_millis(10));
         }
         false
     }
@@ -394,7 +495,7 @@ mod tests {
         let dir = tempfile::tempdir().unwrap();
         let one = mesh_bytes().len() as u64 + 2;
         let c = Cache::at(dir.path().to_path_buf(), 2 * one);
-        let old = std::time::SystemTime::now() - std::time::Duration::from_secs(100);
+        let old = std::time::SystemTime::now() - Duration::from_secs(100);
         c.put("a", &mesh_bytes(), &json!([])).unwrap();
         std::fs::File::options()
             .append(true)
@@ -424,7 +525,7 @@ mod tests {
         let m = Models::new(Cache::at(dir.path().to_path_buf(), MAX_BYTES), None);
         assert_eq!(m.state(&wanted("k")), MeshState::NoMesher);
         m.queue(&[wanted("k")]);
-        assert!(m.wait(std::time::Duration::from_secs(1)));
+        assert!(m.wait(Duration::from_secs(1)));
         assert!(m.take_told().is_empty());
     }
 
@@ -449,7 +550,7 @@ echo '{"ok":false,"error":{"code":"usage","message":"unexpected argument --step"
         );
         let all: Vec<Wanted> = ["a", "b", "c", "d", "e", "f"].map(wanted).into();
         m.queue(&all);
-        assert!(m.wait(std::time::Duration::from_secs(20)));
+        assert!(m.wait(Duration::from_secs(20)));
         let told = m.take_told();
         assert_eq!(told.len(), 1, "once, not per model: {told:?}");
         for w in &all {
@@ -475,10 +576,207 @@ echo '{"ok":false,"error":{"code":"usage","message":"unexpected argument --step"
         m.refresh();
         assert_eq!(m.state(&all[0]), MeshState::Pending);
         m.queue(&all);
-        assert!(m.wait(std::time::Duration::from_secs(20)));
+        assert!(m.wait(Duration::from_secs(20)));
         // Each model's state on a failure, its error with it (#2589).
         let states: Vec<MeshState> = all.iter().map(|w| m.state(w)).collect();
         assert_eq!(states, vec![MeshState::Cached; all.len()]);
+    }
+
+    /// A stand-in ryucad whose every run adds a line to `count`, then does
+    /// `body`, `$n` the run's number and `$model` the file asked; `mesh`
+    /// in it writes a mesh and answers.
+    #[cfg(unix)]
+    struct Stand {
+        dir: tempfile::TempDir,
+        exe: PathBuf,
+    }
+
+    #[cfg(unix)]
+    impl Stand {
+        fn new(body: &str) -> Stand {
+            let dir = tempfile::tempdir().unwrap();
+            let s = Stand {
+                exe: dir.path().join("ryucad"),
+                dir,
+            };
+            std::fs::write(s.dir.path().join("fixture.mesh"), mesh_bytes()).unwrap();
+            s.write(body);
+            s
+        }
+
+        fn write(&self, body: &str) {
+            let d = self.dir.path().display();
+            ryu_doc::testing::write_program(
+                &self.exe,
+                &format!(
+                    "#!/bin/sh\ncd {d}\necho x >> count\nn=$(wc -l < count)\nmodel=$3\nout=$5\n\
+                     mesh() {{ cp fixture.mesh \"$out\"; echo '{{\"ok\":true,\"result\":{{\"looks\":[]}}}}'; exit; }}\n{body}\n"
+                ),
+            );
+        }
+
+        fn models(&self, waits: &[Duration]) -> Models {
+            Models::new(
+                Cache::at(self.dir.path().join("cache"), MAX_BYTES),
+                Some(self.exe.clone()),
+            )
+            .trying_after(waits)
+        }
+
+        fn runs(&self) -> usize {
+            std::fs::read_to_string(self.dir.path().join("count")).map_or(0, |t| t.lines().count())
+        }
+    }
+
+    /// Short waits for the tests: as many as a session's.
+    #[cfg(unix)]
+    const SOON: [Duration; 3] = [Duration::from_millis(20); 3];
+    #[cfg(unix)]
+    const LONG: Duration = Duration::from_secs(30);
+
+    /// #2589: a failure that passes leaves no model without its mesh, and
+    /// nobody is told of it: the mesher killed, then silent, then well.
+    #[cfg(unix)]
+    #[test]
+    fn a_failure_that_passes_is_tried_again() {
+        let s = Stand::new("[ $n = 1 ] && kill -9 $$\n[ $n = 2 ] && exit 3\nmesh");
+        let m = s.models(&SOON);
+        m.queue(&[wanted("k")]);
+        assert_eq!(m.state(&wanted("k")), MeshState::Pending);
+        assert!(m.wait(LONG));
+        assert_eq!(m.state(&wanted("k")), MeshState::Cached);
+        assert_eq!(m.take_told(), [json!({"key": "k", "ok": true})]);
+        assert_eq!(s.runs(), 3);
+    }
+
+    /// One that doesn't pass ends: failed after the last try, told once
+    /// with its cause and its tries, and not run again when asked.
+    #[cfg(unix)]
+    #[test]
+    fn a_failure_that_stays_is_left_after_its_tries_with_its_cause() {
+        let s = Stand::new("echo half an ans; exit 3");
+        let m = s.models(&SOON);
+        m.queue(&[wanted("k")]);
+        assert!(m.wait(LONG));
+        let MeshState::Failed(e) = m.state(&wanted("k")) else {
+            panic!("{:?}", m.state(&wanted("k")));
+        };
+        assert_eq!(e["details"]["reason"], "output");
+        assert_eq!(e["details"]["tries"], 4);
+        let cause = e["details"]["cause"].as_str().unwrap();
+        assert!(
+            cause.contains("exit status: 3") && cause.contains("half an ans"),
+            "{cause}"
+        );
+        assert_eq!(m.take_told().len(), 1);
+        m.refresh();
+        m.queue(&[wanted("k")]);
+        assert!(m.wait(LONG));
+        assert_eq!(s.runs(), 4);
+        // Another ryucad: tried afresh.
+        s.write("mesh");
+        m.refresh();
+        assert_eq!(m.state(&wanted("k")), MeshState::Pending);
+        m.queue(&[wanted("k")]);
+        assert!(m.wait(LONG));
+        assert_eq!(m.state(&wanted("k")), MeshState::Cached);
+    }
+
+    /// A model ryucad reads and refuses is run once, until ryucad changes;
+    /// a file error of ryucad's own is tried again.
+    #[cfg(unix)]
+    #[test]
+    fn a_model_ryucad_refuses_is_not_tried_again() {
+        let refuse = |code: &str| {
+            format!(r#"echo '{{"ok":false,"error":{{"code":"{code}","message":"no"}}}}'; exit 1"#)
+        };
+        let s = Stand::new(&refuse("step_unreadable"));
+        let m = s.models(&SOON);
+        m.queue(&[wanted("k")]);
+        assert!(m.wait(LONG));
+        let MeshState::Failed(e) = m.state(&wanted("k")) else {
+            panic!("{:?}", m.state(&wanted("k")));
+        };
+        assert_eq!(e["details"]["error"]["code"], "step_unreadable");
+        assert!(e["details"].get("tries").is_none(), "{e}");
+        m.refresh();
+        m.queue(&[wanted("k")]);
+        assert!(m.wait(LONG));
+        assert_eq!(s.runs(), 1);
+        s.write(&format!("[ $n = 2 ] && {{ {}; }}\nmesh", refuse("io")));
+        m.refresh();
+        m.queue(&[wanted("k")]);
+        assert!(m.wait(LONG));
+        assert_eq!(m.state(&wanted("k")), MeshState::Cached);
+        assert_eq!(s.runs(), 3);
+    }
+
+    /// ryucad that can't be started, and a cache that can't be written,
+    /// are tried again as well.
+    #[cfg(unix)]
+    #[test]
+    fn a_start_or_a_disk_that_fails_is_tried_again() {
+        use std::os::unix::fs::PermissionsExt;
+        let s = Stand::new("mesh");
+        std::fs::set_permissions(&s.exe, std::fs::Permissions::from_mode(0o644)).unwrap();
+        let m = s.models(&SOON);
+        m.queue(&[wanted("k")]);
+        assert!(m.wait(LONG));
+        let MeshState::Failed(e) = m.state(&wanted("k")) else {
+            panic!("{:?}", m.state(&wanted("k")));
+        };
+        assert_eq!(e["details"]["reason"], "spawn");
+        assert_eq!(e["details"]["tries"], 4);
+        assert!(
+            e["details"]["cause"].as_str().unwrap().contains("denied"),
+            "{e}"
+        );
+        assert_eq!(s.runs(), 0);
+        // The cache's folder is a file until the second run removes it.
+        let s = Stand::new("[ $n = 2 ] && rm cache\nmesh");
+        std::fs::write(s.dir.path().join("cache"), "").unwrap();
+        let m = s.models(&SOON);
+        m.queue(&[wanted("k")]);
+        assert!(m.wait(LONG));
+        assert_eq!(m.state(&wanted("k")), MeshState::Cached);
+        assert_eq!(s.runs(), 2);
+    }
+
+    /// A model waiting for its next try holds up neither the others nor
+    /// whoever asks.
+    #[cfg(unix)]
+    #[test]
+    fn others_are_meshed_while_one_waits() {
+        let bad = Wanted {
+            key: "bad".into(),
+            source: Source::Step {
+                path: "/bad.step".into(),
+                blake3: "bad".into(),
+            },
+        };
+        let s = Stand::new("[ $model = /bad.step ] && exit 3\nmesh");
+        // Waits longer than the test may take.
+        let m = s.models(&[Duration::from_secs(600)]);
+        m.queue(std::slice::from_ref(&bad));
+        let end = Instant::now() + LONG;
+        while lock(&m.inner).later.is_empty() {
+            assert!(Instant::now() < end, "never put off");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        let all: Vec<Wanted> = ["a", "b", "c", "d", "e", "f"].map(wanted).into();
+        m.queue(&all);
+        while !all.iter().all(|w| m.state(w) == MeshState::Cached) {
+            assert!(Instant::now() < end, "held up");
+            assert_eq!(m.state(&bad), MeshState::Pending);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        // One mesher waits, no more, and asking again starts none.
+        while lock(&m.inner).busy > 1 {
+            assert!(Instant::now() < end, "more than one waits");
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        m.queue(std::slice::from_ref(&bad));
+        assert_eq!(lock(&m.inner).busy, 1);
     }
 
     #[cfg(unix)]
@@ -501,7 +799,7 @@ echo '{"ok":false,"error":{"code":"usage","message":"unexpected argument --step"
         assert_eq!(m.state(&wanted("k")), MeshState::Pending);
         m.queue(&[wanted("k"), wanted("k")]);
         m.queue(&[wanted("k")]);
-        assert!(m.wait(std::time::Duration::from_secs(20)));
+        assert!(m.wait(Duration::from_secs(20)));
         assert_eq!(std::fs::read_to_string(&count).unwrap().lines().count(), 1);
         assert_eq!(m.take_told(), [json!({"key": "k", "ok": true})]);
         assert_eq!(m.state(&wanted("k")), MeshState::Cached);
