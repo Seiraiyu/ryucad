@@ -349,6 +349,67 @@ fn an_appearance_wanted_again_asks_again() {
     );
 }
 
+/// The part list may name a new part before `model.changed` does: its
+/// colours are read all the same, and each time after, if it is shown;
+/// a part known and not shown has none read (#2612).
+#[test]
+fn a_part_listed_before_it_is_named_has_its_colours_read() {
+    let mut model = Model::default();
+    let mut list = |parts: &[(&str, Value)], shown: &[&str]| {
+        let one = |(id, v): &(&str, Value)| ((*id).to_owned(), Listed::from_json(v));
+        model.listed.extend(parts.iter().map(one));
+        model.model_parts = shown.iter().map(|s| (*s).to_owned()).collect();
+        std::mem::take(&mut model)
+    };
+    let first = list(
+        &[
+            ("shown", json!({})),
+            ("other", json!({})),
+            ("unread", json!({"error": {"code": "invalid_file"}})),
+        ],
+        &["shown"],
+    );
+    let mut view = view::View {
+        looks_waiting: true,
+        looks_asked: 1,
+        ..Default::default()
+    };
+    let changed = |part: &str| json!({"parts": [{"part": part, "features": []}], "removed": []});
+    assert!(
+        view.looks_may_change(&changed("other"), &first),
+        "none came yet"
+    );
+    let read = json!({"solids": [], "revisions": {"shown": "r1"}, "warnings": []});
+    view.answer(
+        view::Asked::Appearance(1),
+        answered(read),
+        &mut Effects::default(),
+    );
+    assert!(!view.looks_may_change(&changed("other"), &first));
+    for part in ["shown", "new", "unread"] {
+        assert!(view.looks_may_change(&changed(part), &first), "{part}");
+    }
+    for params in [
+        json!({"parts": [], "removed": ["other"]}),
+        json!({"parts": [{"part": "other", "error": {"code": "invalid_file"}}]}),
+        json!({"parts": [{"part": "other", "kind": "assembly"}]}),
+    ] {
+        assert!(view.looks_may_change(&params, &first), "{params}");
+    }
+    // `late` is listed, and shown, though that reading didn't reach it:
+    // read when it is named, and when it is coloured again.
+    let known = [
+        ("shown", json!({})),
+        ("late", json!({})),
+        ("aside", json!({})),
+    ];
+    let second = list(&known, &["shown", "late"]);
+    for _ in 0..2 {
+        assert!(view.looks_may_change(&changed("late"), &second));
+    }
+    assert!(!view.looks_may_change(&changed("aside"), &second));
+}
+
 /// Every part's drawings, and the tile's list, wanted again while a
 /// reading was on its way, are asked once it comes (#849).
 #[test]
@@ -715,4 +776,21 @@ fn a_forms_faces_are_kept_by_place() {
     assert!(m.place_faces("p9").is_empty());
     // Every face of the form is still what choosing it paints.
     assert_eq!(m.faces[&("p".to_owned(), "plate".to_owned())].len(), 3);
+}
+
+#[test]
+fn a_blends_faces_are_kept_by_edge_and_a_holes_by_point() {
+    let (a, b) = ("a".repeat(32), "b".repeat(32));
+    let v = json!({"bodies": [{"solid": "base", "edges": [], "faces": [
+        {"name": "r1", "origin": {"feature": "round", "replaces": [a]}},
+        {"name": "r2", "origin": {"feature": "round", "replaces": [b]}},
+        {"name": "t", "origin": {"feature": "base"}}]}]});
+    let m = Made::from_inspect(&("p".into(), "round".into()), "r", &v);
+    assert_eq!(m.place_faces(&a), ["p/base/r1"]);
+    assert_eq!(m.place_faces(&b), ["p/base/r2"]);
+    let v = json!({"bodies": [{"solid": "base", "edges": [], "faces": [
+        {"name": "w1", "origin": {"feature": "h", "segment": "wall", "point": "p1"}},
+        {"name": "w2", "origin": {"feature": "h", "segment": "wall", "point": "p2"}}]}]});
+    let m = Made::from_inspect(&("p".into(), "h".into()), "r", &v);
+    assert_eq!(m.place_faces("p2"), ["p/base/w2"]);
 }
