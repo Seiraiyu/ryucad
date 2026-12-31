@@ -180,8 +180,11 @@ fn answer(
         let mute = method != "PUT" && s.mute.contains(&nth);
         (s.delay, s.fail, mute)
     };
-    while mute {
-        std::thread::sleep(Duration::from_secs(3600));
+    if mute {
+        // Until the test's process ends.
+        loop {
+            std::thread::sleep(Duration::from_secs(3600));
+        }
     }
     std::thread::sleep(delay);
     if let Some(code) = fail {
