@@ -14,7 +14,7 @@
 //! is a pair of their points, a bound from below and the value. The chord
 //! is cut by four until the gap is within `DistanceOptions::tolerance`.
 
-use super::distance::{At, ROUNDS, Side, mesh_of};
+use super::distance::{At, ROUNDS, Side, Sized, mesh_of, size_of, sized, smaller};
 use super::extent::edge_points;
 use super::prims::Prim;
 use super::{Distance, DistanceOptions, Entity, Value};
@@ -205,18 +205,39 @@ fn meshed(
     meter: &Meter,
     rounds: &mut usize,
 ) -> Result<Distance, Error> {
-    let all = a.bbox().union(&b.bbox());
-    let size = (all.max() - all.min()).length().max(LINEAR_RESOLUTION);
+    let loose = size_of(&a.bbox().union(&b.bbox()));
+    sized(loose, |size, shrink| {
+        meshed_at(a, b, opts, [size, loose], shrink, meter, rounds)
+    })
+}
+
+/// [`meshed`]'s rounds, its chords and target from `size`; `loose` scales
+/// the rounding allowed for, as for [`super::distance`].
+fn meshed_at(
+    a: &Side<'_>,
+    b: &Side<'_>,
+    opts: &DistanceOptions,
+    [size, loose]: [f64; 2],
+    shrink: bool,
+    meter: &Meter,
+    rounds: &mut usize,
+) -> Result<Sized<Distance>, Error> {
     let target = opts.tolerance * size;
     // The gap is at least both chords, so no coarser round could reach
     // the target: start at a quarter of it.
     let mut chord = (target / 4.0).max(10.0 * LINEAR_RESOLUTION);
     let mut last = None;
-    for _ in 0..ROUNDS {
+    for round in 0..ROUNDS {
         *rounds += 1;
         meter.charge(1).map_err(|_| Error::Cancelled)?;
         let ma = mesh_of(a, chord, meter)?;
         let mb = mesh_of(b, chord, meter)?;
+        if round == 0
+            && shrink
+            && let Some(own) = smaller(&[(a, ma.as_ref()), (b, mb.as_ref())], chord, size)
+        {
+            return Ok(Sized::Smaller(own));
+        }
         let (pa, ha) = a.pieces(ma.as_ref());
         let (pb, hb) = b.pieces(mb.as_ref());
         let xa: Vec<(Point3, u32)> = pa
@@ -238,7 +259,7 @@ fn meshed(
                 chord
             }
         };
-        let upper = far + slack(a) + slack(b) + a.tolerance() + b.tolerance() + 1e-12 * size;
+        let upper = far + slack(a) + slack(b) + a.tolerance() + b.tolerance() + 1e-12 * loose;
         let (mut xa_, mut at_a) = a.lift(qa, ha[ta as usize]);
         let (mut xb_, mut at_b) = b.lift(qb, hb[tb as usize]);
         let mut lower = xa_.distance(xb_);
@@ -254,7 +275,7 @@ fn meshed(
                 && p.distance(xb_) > lower
             {
                 let d = p.distance(xb_);
-                moved |= d - lower > 1e-15 * size;
+                moved |= d - lower > 1e-15 * loose;
                 (xa_, at_a, lower) = (p, at, d);
             }
             if !moved {
@@ -275,7 +296,8 @@ fn meshed(
         }
         chord = next;
     }
-    last.ok_or_else(|| MeasureError::Unsupported.into())
+    last.map(Sized::Done)
+        .ok_or_else(|| MeasureError::Unsupported.into())
 }
 
 /// A box tree's node over a range of points.

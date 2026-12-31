@@ -1115,16 +1115,10 @@ pub struct Model {
     pub sheets: crate::core::sheet::Cache,
     /// The flat view (View > Flat pattern), while on.
     pub flat_view: Option<crate::core::flat::FlatView>,
-    /// The faces of the bend under the pointer in the Part tile's bend
-    /// table, painted in the hover colour.
-    pub sheet_hover: Vec<String>,
-    /// The faces of the form place under the pointer in the Properties
-    /// tile, painted in the hover colour (#1510).
-    pub form_hover: Vec<String>,
     /// What a tile lights up in the scene, each reference in its colour
     /// (sRGB), over the selection: instances (`<asm>/<path>`, all they
-    /// place), faces, edges or vertices. The tile that sets it clears it,
-    /// and hands the same list back while nothing changes: it is then
+    /// place), faces, edges or vertices. The row under a panel's pointer
+    /// sets it ([`crate::core::hover`]), which clears it, and hands the same list back while nothing changes: it is then
     /// neither copied nor worked out again. Setting it doesn't move
     /// [`Model::generation`].
     pub lit: Arc<Vec<(String, [f32; 3])>>,
