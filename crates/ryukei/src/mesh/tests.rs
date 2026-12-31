@@ -1079,7 +1079,7 @@ fn local_rounds_that_dont_settle_leave_no_trace() {
     let run = |local: usize| {
         let work = Work::unlimited();
         let out = crate::work::run(&work, |m| {
-            tessellate_on(&b, &params, None, [ROUNDS, local], m)
+            tessellate_on(&b, &params, None, [ROUNDS, local], true, m)
         });
         (out.unwrap(), work.spent())
     };
@@ -1168,4 +1168,20 @@ fn rulings_that_stop_short_of_their_apex_mesh() {
                 .all(|k| matches!(k, MeshFaultKind::EdgeOffSurface { .. })),
         "{kinds:?}"
     );
+}
+
+/// #2459: a boolean's check that its cones' tips mesh passes over a face
+/// the first estimate calls too large, whatever a closer one says, so it
+/// refuses nothing it built before there was one. Blend seed 267's ruled
+/// face is estimated at a hundred times its triangles at 0.14 mm.
+#[test]
+fn faces_asked_whether_they_mesh_are_estimated_once() {
+    let bytes = include_bytes!("../../tests/data/race-482.body");
+    let b = crate::codec::decode_body(bytes).unwrap();
+    let faces: Vec<FaceId> = b.faces().collect();
+    let params = MeshParams::new(1.4e-4, 0.15);
+    let r = crate::work::run(&Work::unlimited(), |m| {
+        faces_mesh_in(&b, &faces, &params, m)
+    });
+    assert!(matches!(r, Err(Error::MeshTooLarge { .. })), "{r:?}");
 }

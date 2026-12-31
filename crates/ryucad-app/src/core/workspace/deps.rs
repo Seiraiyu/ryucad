@@ -113,7 +113,11 @@ impl Workspace {
         self.send(req, Route::Deps(deps::Asked::DepsParts(name.to_owned())));
     }
 
-    /// Places the picker's part at its label, at the assembly's origin.
+    /// Places the picker's part at its label, at the assembly's origin,
+    /// after whatever the assembly holds by then. No revision is expected:
+    /// nothing written comes from what the window read, and a dependency
+    /// just added moves every part's revision before the window hears of
+    /// it (#1790).
     pub fn place_picked(&mut self) {
         let Some(p) = self.deps.picker.as_ref() else {
             return;
@@ -122,7 +126,6 @@ impl Workspace {
             return;
         };
         let asm = p.assembly.clone();
-        let expected = self.part(&asm).map(|x| x.revision.clone());
         let Some(p) = self.deps.picker.as_mut() else {
             return;
         };
@@ -140,7 +143,7 @@ impl Workspace {
             },
             id: None,
             position: Default::default(),
-            expected_revision: expected,
+            expected_revision: None,
             dry_run: false,
             allow_no_effect: false,
         };
