@@ -2,7 +2,7 @@
 //! supply plane, a microcontroller, a buffer, an LDO, a Tag-Connect and
 //! their passives, made up for this test and laid with the 37 faults of
 //! the kinds #1577 and its sub-issues describe, which DRC once let
-//! through. [`script`] lays the board as it was, [`repairs`] mends it.
+//! through; nine of them, vias 0.1 mm from a pad, are lint's to say. [`script`] lays the board as it was, [`repairs`] mends it.
 
 #![allow(dead_code)]
 
@@ -30,7 +30,6 @@ const LAID: &[&str] = &[
     "place lights J2 --at 39,15",
     "place lights R2 --at 25.4,19.2 --rotation 180 --ref-at-board 28.6,19.6 --ref-rotation 180",
     "place lights R3 --at 25.4,8.6 --rotation 180 --ref-at-board 28.6,8.2 --ref-rotation 180",
-    "rules set lights same_net.smd_pad/via=0.25mm",
     "pour add lights --net rail:gnd --layer in1 --whole --clearance 0.15 --id gnd1",
     r#"pour add lights --net rail:v5v --layer in2 --clearance 0.15 --id p5 --contour '{"start":["11.1","30"],"edges":[{"type":"line","to":["11.1","23.3"]},{"type":"line","to":["24.3","23.3"]},{"type":"line","to":["24.3","0"]},{"type":"line","to":["42","0"]},{"type":"line","to":["42","30"]},{"type":"line","to":["11.1","30"]}]}'"#,
     r#"pour add lights --net rail:v3v3 --layer in2 --clearance 0.15 --id p3 --contour '{"start":["0","0"],"edges":[{"type":"line","to":["24","0"]},{"type":"line","to":["24","23"]},{"type":"line","to":["10.8","23"]},{"type":"line","to":["10.8","30"]},{"type":"line","to":["0","30"]},{"type":"line","to":["0","0"]}]}'"#,
@@ -351,7 +350,7 @@ fn point(p: &str) -> serde_json::Value {
 /// The board with its faults, after `dogfood::script()`. Its errors need
 /// `--allow-errors`, which `dogfood::made` gives.
 pub fn script() -> Vec<Vec<String>> {
-    let mut out: Vec<Vec<String>> = LAID.iter().map(|l| words(l)).collect();
+    let mut out = placed();
     let vias: Vec<_> = (VIAS.iter())
         .map(|(id, net, at)| json!({"id": id, "net": net, "at": point(at)}))
         .collect();
@@ -365,6 +364,11 @@ pub fn script() -> Vec<Vec<String>> {
         out.push(words(&format!("{what} add {BOARD} --ops '{ops}'")));
     }
     out
+}
+
+/// The board with its parts, planes and text and no via or track.
+pub fn placed() -> Vec<Vec<String>> {
+    LAID.iter().map(|l| words(l)).collect()
 }
 
 /// The commands that mend it, none needing `--allow-errors`.

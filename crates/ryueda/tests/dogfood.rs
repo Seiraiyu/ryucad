@@ -1,6 +1,7 @@
 //! The dogfood board (ryueda 16.K, #1577): the 37 faults a script outside
-//! ryueda once found on a board `board drc` called clean, each now a
-//! finding, and the board mended by command.
+//! ryueda once found on a board `board drc` called clean. DRC now finds 28 of
+//! them and lint the other nine, vias near a pad (`pcb_via_near_pad`). And the
+//! board mended by command.
 
 #[path = "support/dogfood.rs"]
 mod dogfood;
@@ -155,9 +156,26 @@ fn said(report: &Value) -> Vec<String> {
     out
 }
 
-/// Each fault of #1577's kinds and the finding that says it. The issues
-/// give the total and the kinds, not a list: these are this board's.
-const FAULTS: [&str; 37] = [
+/// The rest of the 37, lint's: vias 0.1 mm from a surface pad of their net,
+/// under the 0.25 mm of `pcb_via_near_pad.gap_min` (#1564). DRC holds them to
+/// the preset's mask bridge, 0.1 mm, all JLC publishes for tented vias, and
+/// says none.
+const LINT: [&str; 9] = [
+    "pcb_via_near_pad: C5/1 via/v_c5",
+    "pcb_via_near_pad: C5/2 via/g_c5",
+    "pcb_via_near_pad: R1/1 via/g_r1",
+    "pcb_via_near_pad: U1/15 via/g_u1",
+    "pcb_via_near_pad: U2/1 via/g_u2_1",
+    "pcb_via_near_pad: U2/14 via/v_u2_14",
+    "pcb_via_near_pad: U2/4 via/g_u2_4",
+    "pcb_via_near_pad: U2/7 via/g_u2_7",
+    "pcb_via_near_pad: U3/1 via/g_u3",
+];
+
+/// The faults of #1577's kinds DRC finds, and the finding that says each.
+/// The issues give the total, with [`LINT`]'s, and the kinds,
+/// not a list: these are this board's.
+const FAULTS: [&str; 28] = [
     // Vias touching a surface pad (#1564).
     "drc_via_in_pad: C1/1 via/v_c1",
     "drc_via_in_pad: C1/2 via/g_c1",
@@ -167,16 +185,6 @@ const FAULTS: [&str; 37] = [
     "drc_via_in_pad: C6/1 via/v_c6",
     "drc_via_in_pad: C6/2 via/g_c6",
     "drc_via_in_pad: C7/1 via/g_c7",
-    // Vias within the board's 0.25 mm of one (#1564).
-    "drc_same_net_spacing: C5/1 via/v_c5",
-    "drc_same_net_spacing: C5/2 via/g_c5",
-    "drc_same_net_spacing: R1/1 via/g_r1",
-    "drc_same_net_spacing: U1/15 via/g_u1",
-    "drc_same_net_spacing: U2/1 via/g_u2_1",
-    "drc_same_net_spacing: U2/14 via/v_u2_14",
-    "drc_same_net_spacing: U2/4 via/g_u2_4",
-    "drc_same_net_spacing: U2/7 via/g_u2_7",
-    "drc_same_net_spacing: U3/1 via/g_u3",
     // Designators on pads and vias, and upside down (#1175).
     "silk_over_pad: C3 C3/1",
     "silk_over_pad: R1 R1/1",
@@ -204,10 +212,12 @@ const FAULTS: [&str; 37] = [
     "copper_antenna: track/a10#end",
 ];
 
-/// `board drc` gives the 37 faults and nothing else, the same bytes on one
-/// thread and eight, in the process and through a daemon.
+/// `board drc` gives 28 of the 37 faults and nothing else, and lint's
+/// `pcb_via_near_pad` the other nine, each the same bytes on one thread and
+/// eight, in the process and through a daemon. Its distance is lint's
+/// setting, and what DRC is asked to say lint doesn't say again.
 #[test]
-fn the_dogfood_board_gives_its_37_faults() {
+fn drc_finds_28_of_the_dogfood_boards_37_faults_and_lint_the_other_9() {
     let board = faulted();
     let dir = board.dir();
     let one = drc(&dir, 1, false);
@@ -216,6 +226,23 @@ fn the_dogfood_board_gives_its_37_faults() {
     assert_eq!(said(&one), want, "{one}");
     assert_eq!(drc(&dir, 8, false), one, "eight threads");
     assert_eq!(drc(&dir, 8, true), one, "a daemon");
+    let lint = |threads: usize, daemon: bool| {
+        let line = "board lint lights --code pcb_via_near_pad";
+        envelope(&dir, &args(line), threads, daemon)["result"].clone()
+    };
+    let near = lint(1, false);
+    assert_eq!(said(&near), LINT, "{near}");
+    assert_eq!(lint(8, false), near, "eight threads");
+    assert_eq!(lint(8, true), near, "a daemon");
+    let set = |line: &str| {
+        ok(&dir, &line.split(' ').collect::<Vec<_>>());
+    };
+    set("board lint configure lights --param pcb_via_near_pad.gap_min=0.1mm");
+    assert_eq!(said(&lint(8, true)), Vec::<String>::new());
+    set("board lint configure lights --param pcb_via_near_pad.gap_min=default");
+    set("board rules set lights same_net.smd_pad/via=0.25mm");
+    assert_eq!(drc(&dir, 8, true)["findings"].as_array().unwrap().len(), 37);
+    assert_eq!(said(&lint(8, true)), Vec::<String>::new());
 }
 
 /// Mended by command, none forced: no finding, no waiver, and lint's score
@@ -278,8 +305,9 @@ fn outside(python: &str, dir: &Path) -> Vec<String> {
     said
 }
 
-/// The outside check finds the same 37 from the copper and silk alone, and
-/// nothing on the mended board. Skipped without a Python to run it.
+/// The outside check finds the 37 from the copper and silk alone, DRC's 28
+/// and lint's nine, and nothing on the mended
+/// board. Skipped without a Python to run it.
 #[test]
 fn the_outside_check_agrees() {
     let Some(python) = ["python3", "python"].into_iter().find(|p| {
@@ -288,15 +316,104 @@ fn the_outside_check_agrees() {
         eprintln!("skipped: no python3");
         return;
     };
-    let mut want: Vec<String> = (FAULTS.iter())
+    let mut want: Vec<String> = (FAULTS.iter().chain(&LINT))
         .map(|f| {
             f.replace("drc_via_in_pad", "drc_via")
-                .replace("drc_same_net_spacing", "drc_via")
+                .replace("pcb_via_near_pad", "drc_via")
         })
         .collect();
     want.sort();
     assert_eq!(outside(python, &faulted().dir()), want);
     assert_eq!(outside(python, &repaired().dir()), Vec::<String>::new());
+}
+
+/// `board fanout` keeps its vias lint's `pcb_via_near_pad.gap_min` from every
+/// surface pad of their net where there is room (#1564), and takes DRC's own
+/// figure where there isn't, here for want of stub, naming each such pad
+/// under `nearer`. No pad is left either way.
+#[test]
+fn a_fanouts_vias_keep_room_from_their_nets_pads() {
+    let made = Project(tempfile::tempdir().unwrap());
+    let dir = made.dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    ok(&dir, &["init", "--no-agents-md"]);
+    dogfood::footprint_files(&dir);
+    dogfood::batch(&dir, &dogfood::script(), &[], |args| ok(&dir, args));
+    dogfood::batch(
+        &dir,
+        &dogfood_board::placed(),
+        &["--allow-errors"],
+        |args| ok(&dir, args),
+    );
+    // The vias nearer than `gap` to a pad of their net.
+    let near = |gap: &str| {
+        let v = ok(&dir, &["--dry-run", "board", "rules", "set", "lights", gap]);
+        let added = v["checks"]["boards"][0]["drc"]["added"].as_array().unwrap();
+        (added.iter())
+            .filter(|f| f["code"] == "drc_same_net_spacing")
+            .map(|f| f["refs"].to_string())
+            .collect::<Vec<_>>()
+    };
+    let fan = |parts: &[&str]| {
+        let nets = ["--net", "rail:gnd", "--net", "rail:v5v"];
+        let v = ok(
+            &dir,
+            &[&["board", "fanout", "lights"][..], parts, &nets].concat(),
+        );
+        assert_eq!(v["left"], json!([]), "{v}");
+        // None goes under a part, at its room's cost or not.
+        let added = v["drc"]["added"].as_array().unwrap();
+        assert!(added.iter().all(|f| f["code"] != "drc_under_part"), "{v}");
+        v
+    };
+    let nearer = |v: &Value| -> Vec<String> {
+        (v["nearer"].as_array().into_iter().flatten())
+            .map(|x| x["pad"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let v = fan(&[]);
+    assert_eq!(nearer(&v), ["J1/5"], "{v}");
+    let j1 = &v["nearer"][0];
+    assert_eq!(j1["near"], "J1/5", "{v}");
+    assert_eq!(
+        (&j1["room_nm"], &j1["drc_nm"], &j1["source"]),
+        (
+            &json!(250_000),
+            &json!(100_000),
+            &json!("pcb_via_near_pad.gap_min (default)")
+        ),
+        "{v}"
+    );
+    // J1's keepout of vias and its holes, 0.45 mm from any via, leave J1/5
+    // no such site within its 2 mm of stub.
+    let short = near("same_net.smd_pad/via=0.25mm");
+    assert_eq!(short.len(), 1, "{short:?}");
+    assert!(short[0].contains("lights:J1/5"), "{short:?}");
+    ok(&dir, &["undo"]);
+    ok(
+        &dir,
+        &["board", "rules", "set", "lights", "fanout.stub_max=0.9mm"],
+    );
+    // The passives, whose vias 0.25 mm off stand 0.95 mm out or more.
+    let passives = ["C1", "C2", "C3", "C4", "C5", "C6", "C7", "R1"];
+    let v = fan(&passives);
+    let pads = v["fanned"].as_array().unwrap().len();
+    assert_eq!(nearer(&v).len(), pads, "{v}");
+    assert_eq!(near("same_net.smd_pad/via=0.25mm").len(), pads);
+    assert_eq!(near("same_net.smd_pad/via=0.1mm"), Vec::<String>::new());
+    // The figure is lint's: changed there, or the rule off, fanout follows.
+    ok(&dir, &["undo"]);
+    for set in [
+        &["--param", "pcb_via_near_pad.gap_min=0.1mm"][..],
+        &["--severity", "pcb_via_near_pad=off"],
+    ] {
+        let lint = ["board", "lint", "configure", "lights"];
+        ok(&dir, &[&lint[..], set].concat());
+        let v = fan(&passives);
+        assert_eq!(nearer(&v), Vec::<String>::new(), "{v}");
+        ok(&dir, &["undo"]);
+        ok(&dir, &["undo"]);
+    }
 }
 
 /// The dogfood round's project (`scripts/board-round/brief-dogfood.md`):

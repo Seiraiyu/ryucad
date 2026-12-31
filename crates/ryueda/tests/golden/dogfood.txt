@@ -1,5 +1,5 @@
 # ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
-board.dogfood.drc 74db1b4a8c82f0b44021138333b55755
-board.dogfood.mended.drc fce3be205b4e0153b8aa5f6cdf4e2b9d
+board.dogfood.drc 8f87d6c3abc6454e2ea24171357224e9
+board.dogfood.mended.drc efd7965705a634e78a9206312fd91813
 board.dogfood.mended.lint a55a882c67f60da1e57fef0864b026bd
 board.dogfood.mended.show 72162cf316a6a0816f7a71eab3ed6ab8
