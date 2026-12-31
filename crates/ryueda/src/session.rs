@@ -77,6 +77,9 @@ pub struct Session {
     /// used first, each with the key ([`Session::board_key`]) it was last
     /// carried to.
     pub(crate) lives: Vec<(crate::id::Id, String, crate::board::live::Live)>,
+    /// How many times a kept state was built, carried or swapped: with its
+    /// key, which check a board's is ([`Session::board_check_state`]).
+    checks_made: u64,
     /// Whether every board check answered is held to a fresh one
     /// ([`CHECK_KEPT`]).
     pub(crate) check_kept: bool,
@@ -378,6 +381,7 @@ impl Session {
             fetched: None,
             histories: Default::default(),
             lives: Vec::new(),
+            checks_made: 0,
             check_kept: std::env::var_os(CHECK_KEPT).is_some_and(|v| v == "1"),
             held_to_fresh: None,
             differed: Vec::new(),
@@ -421,6 +425,16 @@ impl Session {
             self.hold_to_fresh(board, &c)?;
         }
         Ok(c)
+    }
+
+    /// Which check `board`'s last was: two alike are the same check, so
+    /// what was worked out from it stands. Not the check's own pointer: an
+    /// edit takes its shapes from it in place, which a pointer held here,
+    /// weak or not, would stop.
+    pub(crate) fn board_check_state(&self, board: &crate::id::Id) -> Option<(String, u64)> {
+        (self.lives.iter())
+            .find(|(id, _, _)| id == board)
+            .map(|(_, key, _)| (key.clone(), self.checks_made))
     }
 
     /// Panics where `board`'s kept check isn't what a fresh one says
@@ -480,6 +494,7 @@ impl Session {
             let mut hit = self.lives.remove(i);
             let mut kept = None;
             if hit.1 != key {
+                self.checks_made += 1;
                 if let Some(j) = self
                     .befores
                     .iter()
@@ -511,6 +526,7 @@ impl Session {
         let b = &p.boards[board];
         let _s = crate::profile::stage("live_build");
         let live = crate::board::live::Live::build(p, b)?;
+        self.checks_made += 1;
         let c = live.check().clone();
         self.lives.insert(0, (board.clone(), key, live));
         self.lives.truncate(BOARDS);
