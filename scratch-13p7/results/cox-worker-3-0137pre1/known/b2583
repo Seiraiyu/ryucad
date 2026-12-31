@@ -1,0 +1,10 @@
+cols rebuild {"ok":true,"w":[],"e":[]}
+  check {"ok":false,"f":[["mesh_faults","error"],["cannot_check","warning"]]}
+  mass {"ok":false,"v":null,"e":"measure_failed","m":"can't measure cols: can't measure: face 93f36bbdebc2d613de0260568569af26 doesn't mesh finely enough: its edges don't bound a region: they may cross"}
+  stl {"ok":false,"e":"export_mesh_faults"}
+  render {"ok":true,"w":["cols/ring: 1 face(s) don't mesh and draw as holes: cols/ring/ef89a1c4edb75b4cb3c20bec5a5c763a (BadDomain)"],"e":null}
+rows rebuild {"ok":true,"w":[],"e":[]}
+  check {"ok":true,"f":[]}
+  mass {"ok":true,"v":{"bound_m3":7.731991616769826E-9,"m3":0.00006217084345212602,"value":"62170.84345 mm^3"},"e":null,"m":null}
+  stl {"ok":true,"e":null}
+  render {"ok":true,"w":[],"e":null}

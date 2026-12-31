@@ -1,0 +1,10 @@
+1798713449 41737 ryucad-app 0.13.7-pre.1 started: /home/stonelyd/rel13p7/out137/hole/proj
+1798713449 41737 WARN winit::platform_impl::linux::x11::xdisplay: error setting XSETTINGS; Xft options won't reload automatically
+1798713449 41737 WARN winit::platform_impl::linux::x11::util::randr: XRandR reported that the display's 0mm in size, which is certifiably insane
+1798713449 41737 adapter: llvmpipe (LLVM 22.1.2, 256 bits) (Vulkan)
+1798713449 41737 WARN egui_wgpu: Software rasterizer detected - loss of performance expected. backend: Vulkan, device_type: Cpu, name: "llvmpipe (LLVM 22.1.2, 256 bits)", driver: "llvmpipe", driver_info: "Mesa 26.2.4-1ubuntu1~26.04.1 (LLVM 22.1.2)", vendor: Mesa (0x10005), subgroup_size: 8..=8, transient_saves_memory: Some(false), limit_bucket: None
+1798713450 41737 alive: frames 23 (the last began 0 s ago, still drawing it, in viewport › render for 0 s), parts 1/1, meshes 1, asked 0, memory 240 MiB (peak 240 MiB)
+1798713451 41737 alive: frames 46 (the last began 0 s ago), parts 1/1, meshes 1, asked 0, memory 240 MiB (peak 240 MiB)
+1798713452 41737 alive: frames 50 (the last began 0 s ago), parts 1/1, meshes 1, asked 0, memory 240 MiB (peak 240 MiB)
+1798713453 41737 alive: frames 50 (the last began 1 s ago), parts 1/1, meshes 1, asked 0, memory 240 MiB (peak 240 MiB)
+1798713454 41737 alive: frames 50 (the last began 2 s ago), parts 1/1, meshes 1, asked 0, memory 240 MiB (peak 240 MiB)

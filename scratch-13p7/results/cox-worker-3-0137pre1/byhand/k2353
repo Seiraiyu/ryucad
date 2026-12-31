@@ -1,0 +1,120 @@
+2353 00 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'faces_intersect', 'faces_too_close', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 00 z+0.001            unite     rebuild ok []; mass 5258.564 off -2.41e-06 mm3 (tool 42, overlap 19.4); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 00 z-0.001            unite     rebuild ok []; mass 5258.558 off -2.5e-06 mm3 (tool 42, overlap 19.4); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 01 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'faces_too_close', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 01 z+0.001            unite     rebuild ok []; mass 5258.564 off -2.41e-06 mm3 (tool 42, overlap 19.4); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 01 z-0.001            unite     rebuild ok []; mass 5258.558 off -2.5e-06 mm3 (tool 42, overlap 19.4); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 02 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'faces_too_close', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 02 z+0.001            unite     rebuild ok []; mass 5258.564 off -2.41e-06 mm3 (tool 42, overlap 19.4); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 02 z-0.001            unite     rebuild ok []; mass 5258.558 off -2.5e-06 mm3 (tool 42, overlap 19.4); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 03 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'faces_intersect', 'faces_too_close', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 03 z+0.001            unite     rebuild ok []; mass 5243.689 off -2.22e-06 mm3 (tool 8.96, overlap 1.26); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 03 z-0.001            unite     rebuild ok []; mass 5243.688 off -1.94e-06 mm3 (tool 8.96, overlap 1.26); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 04 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 04 z+0.001            unite     rebuild ok []; mass 5243.689 off -2.22e-06 mm3 (tool 8.96, overlap 1.26); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 04 z-0.001            unite     rebuild ok []; mass 5243.688 off -1.94e-06 mm3 (tool 8.96, overlap 1.26); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 05 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'faces_too_close', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 05 z+0.001            unite     rebuild ok []; mass 5243.689 off -2.22e-06 mm3 (tool 8.96, overlap 1.26); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 05 z-0.001            unite     rebuild ok []; mass 5243.688 off -1.94e-06 mm3 (tool 8.96, overlap 1.26); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 06 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'faces_too_close', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 06 z+0.001            unite     rebuild ok []; mass 5243.689 off -2.22e-06 mm3 (tool 8.96, overlap 1.26); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 06 z-0.001            unite     rebuild ok []; mass 5243.688 off -1.94e-06 mm3 (tool 8.96, overlap 1.26); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 07 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'faces_too_close', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 07 z+0.001            unite     rebuild ok []; mass 5243.689 off -2.22e-06 mm3 (tool 8.96, overlap 1.26); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 07 z-0.001            unite     rebuild ok []; mass 5243.688 off -1.94e-06 mm3 (tool 8.96, overlap 1.26); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 08 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 08 z+0.001            unite     rebuild ok []; mass 5243.689 off -2.22e-06 mm3 (tool 8.96, overlap 1.26); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 08 z-0.001            unite     rebuild ok []; mass 5243.688 off -1.94e-06 mm3 (tool 8.96, overlap 1.26); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 09 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'faces_intersect', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 09 z+0.001            unite     rebuild ok []; mass 10517.12 off -5.78e-06 mm3 (tool 84, overlap 38.9); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 09 z-0.001            unite     rebuild ok []; mass 10517.12 off -5.56e-06 mm3 (tool 84, overlap 38.9); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 10 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'faces_intersect', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 10 z+0.001            unite     rebuild ok []; mass 10517.12 off -5.78e-06 mm3 (tool 84, overlap 38.9); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 10 z-0.001            unite     rebuild ok []; mass 10517.12 off -5.56e-06 mm3 (tool 84, overlap 38.9); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 11 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'faces_too_close', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 11 z+0.001            unite     rebuild ok []; mass 10517.12 off -5.78e-06 mm3 (tool 84, overlap 38.9); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 11 z-0.001            unite     rebuild ok []; mass 10517.12 off -5.57e-06 mm3 (tool 84, overlap 38.9); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 12 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 12 z+0.001            unite     rebuild ok []; mass 10517.12 off -5.78e-06 mm3 (tool 84, overlap 38.9); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 12 z-0.001            unite     rebuild ok []; mass 10517.12 off -5.57e-06 mm3 (tool 84, overlap 38.9); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 13 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 13 z+0.001            unite     rebuild ok []; mass 10517.12 off -5.78e-06 mm3 (tool 84, overlap 38.9); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 13 z-0.001            unite     rebuild ok []; mass 10517.12 off -5.57e-06 mm3 (tool 84, overlap 38.9); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 14 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 14 z+0.001            unite     rebuild ok []; mass 10517.12 off -5.78e-06 mm3 (tool 84, overlap 38.9); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 14 z-0.001            unite     rebuild ok []; mass 10517.12 off -5.57e-06 mm3 (tool 84, overlap 38.9); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 15 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 15 z+0.001            unite     rebuild ok []; mass 10517.12 off -5.79e-06 mm3 (tool 84, overlap 38.9); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 15 z-0.001            unite     rebuild ok []; mass 10517.12 off -5.57e-06 mm3 (tool 84, overlap 38.9); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 16 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 16 z+0.001            unite     rebuild ok []; mass 10517.12 off -5.79e-06 mm3 (tool 84, overlap 38.9); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 16 z-0.001            unite     rebuild ok []; mass 10517.12 off -5.57e-06 mm3 (tool 84, overlap 38.9); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 17 z+0.000            unite     rebuild ok []; mass 10487.38 off -4.13e-06 mm3 (tool 17.9, overlap 2.52); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 17 z+0.001            unite     rebuild ok []; mass 10487.38 off -4.28e-06 mm3 (tool 17.9, overlap 2.52); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 17 z-0.001            unite     rebuild ok []; mass 10487.38 off -4e-06 mm3 (tool 17.9, overlap 2.52); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 18 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'faces_intersect', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 18 z+0.001            unite     rebuild ok []; mass 10487.38 off -4.28e-06 mm3 (tool 17.9, overlap 2.52); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 18 z-0.001            unite     rebuild ok []; mass 10487.38 off -4e-06 mm3 (tool 17.9, overlap 2.52); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 19 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 19 z+0.001            unite     rebuild ok []; mass 10487.38 off -4.28e-06 mm3 (tool 17.9, overlap 2.52); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 19 z-0.001            unite     rebuild ok []; mass 10487.38 off -4e-06 mm3 (tool 17.9, overlap 2.52); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 20 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 20 z+0.001            unite     rebuild ok []; mass 10487.38 off -4.28e-06 mm3 (tool 17.9, overlap 2.52); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 20 z-0.001            unite     rebuild ok []; mass 10487.38 off -4e-06 mm3 (tool 17.9, overlap 2.52); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 21 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 21 z+0.001            unite     rebuild ok []; mass 10487.38 off -4.28e-06 mm3 (tool 17.9, overlap 2.52); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 21 z-0.001            unite     rebuild ok []; mass 10487.38 off -3.99e-06 mm3 (tool 17.9, overlap 2.52); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 22 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 22 z+0.001            unite     rebuild ok []; mass 10487.38 off -4.28e-06 mm3 (tool 17.9, overlap 2.52); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 22 z-0.001            unite     rebuild ok []; mass 10487.38 off -3.99e-06 mm3 (tool 17.9, overlap 2.52); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 23 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 23 z+0.001            unite     rebuild ok []; mass 10487.38 off -4.28e-06 mm3 (tool 17.9, overlap 2.52); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 23 z-0.001            unite     rebuild ok []; mass 10487.38 off -3.99e-06 mm3 (tool 17.9, overlap 2.52); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 24 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 24 z+0.001            unite     rebuild ok []; mass 10487.38 off -4.27e-06 mm3 (tool 17.9, overlap 2.52); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 24 z-0.001            unite     rebuild ok []; mass 10487.38 off -3.99e-06 mm3 (tool 17.9, overlap 2.52); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 25 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 25 z+0.001            unite     rebuild ok []; mass 10487.38 off -4.27e-06 mm3 (tool 17.9, overlap 2.52); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 25 z-0.001            unite     rebuild ok []; mass 10487.38 off -3.99e-06 mm3 (tool 17.9, overlap 2.52); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 26 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 26 z+0.001            unite     rebuild ok []; mass 10487.38 off -4.27e-06 mm3 (tool 17.9, overlap 2.52); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 26 z-0.001            unite     rebuild ok []; mass 10487.38 off -3.99e-06 mm3 (tool 17.9, overlap 2.52); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 27 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 27 z+0.001            unite     rebuild ok []; mass 10487.38 off -4.27e-06 mm3 (tool 17.9, overlap 2.52); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 27 z-0.001            unite     rebuild ok []; mass 10487.38 off -3.99e-06 mm3 (tool 17.9, overlap 2.52); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 28 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 28 z+0.001            unite     rebuild ok []; mass 10487.38 off -4.27e-06 mm3 (tool 17.9, overlap 2.52); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 28 z-0.001            unite     rebuild ok []; mass 10487.38 off -3.99e-06 mm3 (tool 17.9, overlap 2.52); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 29 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 29 z+0.001            unite     rebuild ok []; mass 10487.38 off -4.27e-06 mm3 (tool 17.9, overlap 2.52); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 29 z-0.001            unite     rebuild ok []; mass 10487.38 off -3.99e-06 mm3 (tool 17.9, overlap 2.52); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 30 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 30 z+0.001            unite     rebuild ok []; mass 10487.38 off -4.27e-06 mm3 (tool 17.9, overlap 2.52); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 30 z-0.001            unite     rebuild ok []; mass 10487.38 off -3.99e-06 mm3 (tool 17.9, overlap 2.52); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 31 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 31 z+0.001            unite     rebuild ok []; mass 10487.38 off -4.27e-06 mm3 (tool 17.9, overlap 2.52); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 31 z-0.001            unite     rebuild ok []; mass 10487.38 off -3.99e-06 mm3 (tool 17.9, overlap 2.52); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 32 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 32 z+0.001            unite     rebuild ok []; mass 10487.38 off -4.27e-06 mm3 (tool 17.9, overlap 2.52); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 32 z-0.001            unite     rebuild ok []; mass 10487.38 off -3.99e-06 mm3 (tool 17.9, overlap 2.52); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 33 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'faces_intersect', 'faces_too_close']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 33 z+0.001            unite     rebuild ok []; mass 261808.4 off +1.14e-06 mm3 (tool 84, overlap 75); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 33 z-0.001            unite     rebuild ok []; mass 261808.4 off +1.18e-06 mm3 (tool 84, overlap 75); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 34 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'faces_intersect', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 34 z+0.001            unite     rebuild ok []; mass 2110.27 off -3.49e-06 mm3 (tool 18.5, overlap 2.61); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 34 z-0.001            unite     rebuild ok []; mass 2110.264 off -5.17e-06 mm3 (tool 18.5, overlap 2.61); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 35 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'faces_intersect', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 35 z+0.001            unite     rebuild ok []; mass 10517.12 off -5.78e-06 mm3 (tool 84, overlap 38.9); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 35 z-0.001            unite     rebuild ok []; mass 10517.12 off -5.56e-06 mm3 (tool 84, overlap 38.9); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 36 z+0.000            unite     rebuild ok []; mass 10477.44 off +2.03e-07 mm3 (tool 26.7, overlap 21.3); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 36 z+0.001            unite     rebuild ok []; mass 10477.44 off +2.02e-07 mm3 (tool 26.7, overlap 21.3); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 36 z-0.001            unite     rebuild ok []; mass 10477.44 off +2.05e-07 mm3 (tool 26.7, overlap 21.3); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 37 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 37 z+0.001            unite     rebuild ok []; mass 10487.38 off -4.28e-06 mm3 (tool 17.9, overlap 2.52); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 37 z-0.001            unite     rebuild ok []; mass 10487.38 off -3.99e-06 mm3 (tool 17.9, overlap 2.52); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 38 z+0.000            unite     rebuild ok []; mass FAILS ['measure_failed:face_unmeshed']; check=FAILS exit 1 ['check_failed', 'faces_too_close', 'mesh_faults']; stl=FAILS exit 1 ['export_mesh_faults']; 3mf=FAILS exit 1 ['export_mesh_faults']; step=ok; render=ok 
+2353 38 z+0.001            unite     rebuild ok []; mass 2668614 off -0.00905 mm3 (tool 7.1e+04, overlap 2.04e+04); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 38 z-0.001            unite     rebuild ok []; mass 2668613 off -0.00908 mm3 (tool 7.1e+04, overlap 2.04e+04); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 39 z+0.000            unite     rebuild ok []; mass 1309004 off +0.000563 mm3 (tool 4.83e+03, overlap 4.82e+03); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 39 z+0.001            unite     rebuild ok []; mass 1309004 off +0.00125 mm3 (tool 4.83e+03, overlap 4.82e+03); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2353 39 z-0.001            unite     rebuild ok []; mass 1309004 off +0.000453 mm3 (tool 4.83e+03, overlap 4.82e+03); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 

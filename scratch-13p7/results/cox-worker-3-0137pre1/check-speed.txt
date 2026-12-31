@@ -1,0 +1,12 @@
+check small, old: 1.429 s, 2.309 s of CPU, passed 1
+check small, new: 0.008 s, 0.006 s of CPU, passed 1
+check panel, old: 4.712 s, 8.872 s of CPU, passed 1
+check panel, new: 2.670 s, 3.940 s of CPU, passed 1
+check small, old: 1.414 s, 2.317 s of CPU, passed 1
+check small, new: 0.009 s, 0.005 s of CPU, passed 1
+check panel, old: 4.700 s, 8.967 s of CPU, passed 1
+check panel, new: 2.643 s, 3.840 s of CPU, passed 1
+check small, old: 1.330 s, 2.013 s of CPU, passed 1
+check small, new: 0.008 s, 0.006 s of CPU, passed 1
+check panel, old: 4.691 s, 8.906 s of CPU, passed 1
+check panel, new: 2.662 s, 3.935 s of CPU, passed 1

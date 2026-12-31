@@ -1,0 +1,2 @@
+{"error":{"code":"measure_failed","details":{"entities":["cols"],"face":"93f36bbdebc2d613de0260568569af26","kernel":"can't measure: face 93f36bbdebc2d613de0260568569af26 doesn't mesh finely enough: its edges don't bound a region: they may cross","reason":"face_unmeshed"},"message":"can't measure cols: can't measure: face 93f36bbdebc2d613de0260568569af26 doesn't mesh finely enough: its edges don't bound a region: they may cross"},"ok":false,"warnings":[]}
+exit 1

@@ -1,0 +1,3 @@
+unite adds [True, True, True]; rebuild=True ; check=True ; mass=False ['measure_failed']; stl=False ['export_mesh_faults']; 3mf=False ['export_mesh_faults']; step=True ; render=True 
+subtract adds [True, True, True]; rebuild=True ; check=False ['check_failed', 'mesh_faults']; mass=False ['measure_failed']; stl=False ['export_mesh_faults']; 3mf=False ['export_mesh_faults']; step=True ; render=True 
+intersect adds [True, True, True]; rebuild=True ; check=False ['check_failed', 'mesh_faults']; mass=False ['measure_failed']; stl=False ['export_mesh_faults']; 3mf=False ['export_mesh_faults']; step=True ; render=True 

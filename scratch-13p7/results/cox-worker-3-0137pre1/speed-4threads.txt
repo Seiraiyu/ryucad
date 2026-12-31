@@ -1,0 +1,14 @@
+ 05:38:41 up  1:00,  1 user,  load average: 1.63, 2.17, 1.05
+grid-case old: 3.979 s, 7.418+0.135 CPU
+grid-case new: 3.155 s, 4.093+0.125 CPU
+panel-case old: 1.959 s, 4.668+0.013 CPU
+panel-case new: 0.399 s, 1.335+0.006 CPU
+grid-case old: 3.994 s, 7.464+0.143 CPU
+grid-case new: 3.173 s, 4.115+0.120 CPU
+panel-case old: 1.971 s, 4.684+0.015 CPU
+panel-case new: 0.398 s, 1.357+0.005 CPU
+grid-case old: 4.027 s, 7.494+0.150 CPU
+grid-case new: 3.158 s, 4.104+0.123 CPU
+panel-case old: 1.976 s, 4.668+0.013 CPU
+panel-case new: 0.396 s, 1.343+0.005 CPU
+ 05:39:10 up  1:00,  1 user,  load average: 1.45, 2.08, 1.05
