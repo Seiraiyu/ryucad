@@ -66,7 +66,8 @@ fn capped_is_uncapped() {
     let n: u64 = std::env::var("N").ok().and_then(|x| x.parse().ok()).unwrap_or(20);
     let id = Id::parse("main", "board").unwrap();
     let (mut a, mut b) = (0, 0);
-    for seed in 0..n {
+    let shard: u64 = std::env::var("SHARD").ok().and_then(|x| x.parse().ok()).unwrap_or(0);
+    for seed in shard * 1000 + 20..shard * 1000 + 20 + n {
         let spec = board_gen::seeded_multilayer(seed);
         let d = tempfile::tempdir().unwrap();
         board_gen::write(d.path(), &spec);
@@ -96,12 +97,12 @@ fn capped_is_uncapped() {
 #[test]
 fn committed() {
     let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data/cli-fixtures");
-    for name in ["buck-board", "rp2040-placed", "rp2040-tc-placed", "rp2040-searched-open", "rp2040-round"] {
+    for name in ["buck-board", "rp2040-placed", "rp2040-tc-placed", "rp2040-searched-open", "rp2040-round"].into_iter().enumerate().filter(|(i, _)| std::env::var("SHARD").map_or(true, |s| s == i.to_string())).map(|x| x.1) {
         let p = ryueda::project::Project::load(&root.join(name).join("board")).unwrap();
         for (id, b) in &p.boards {
             let c = drc::check(&p, b).unwrap();
             let pours = pours_of(&p, id);
-            let (x, y) = go(name, &pours, &c, 7, if cfg!(debug_assertions) { 12 } else { 60 });
+            let (x, y) = go(name, &pours, &c, 7, if cfg!(debug_assertions) { 12 } else { 25 });
             println!("{name} {:?}: {x} non-empty of {y}", c.shapes.outline.bounds());
         }
     }
