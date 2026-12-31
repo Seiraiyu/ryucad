@@ -70,6 +70,9 @@ pub struct Session {
     /// What a long request's lock-free fetches got
     /// ([`crate::libdeps::prepare`]), taken by its answer.
     pub(crate) fetched: Option<crate::libdeps::Prefetched>,
+    /// The commits that changed the project, and `history.log`'s work made
+    /// before its lock ([`crate::git::ahead`]).
+    pub(crate) histories: crate::git::Histories,
     /// The last [`BOARDS`] boards' kept states (ryueda 7.E), most recently
     /// used first, each with the key ([`Session::board_key`]) it was last
     /// carried to.
@@ -373,6 +376,7 @@ impl Session {
             pins,
             pins_key,
             fetched: None,
+            histories: Default::default(),
             lives: Vec::new(),
             check_kept: std::env::var_os(CHECK_KEPT).is_some_and(|v| v == "1"),
             held_to_fresh: None,
