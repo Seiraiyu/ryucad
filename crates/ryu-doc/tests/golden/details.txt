@@ -163,6 +163,7 @@ duplicate_id exit 1 "Duplicate ID"
   from str The check finding's ID a review already adopted, under `id` (ryueda 22.F).
 
 not_found exit 1 "Not found"
+  near arr The names nearest the one asked for (KiCad's symbols and libraries), nearest first.
   part str The part asked for.
   pad str The footprint pad asked for, by ID.
   feature str The feature asked for.
@@ -265,6 +266,10 @@ internal exit 4 "Internal error"
   moved any What was moved.
   layer str The layer at fault.
   file str An older spelling of `path`, carried beside it.
+
+app_failed exit 4 "The app didn't open its window"
+  path str The app that was started.
+  exit_code num What it exited with; absent when a signal ended it.
 
 profile_invalid exit 1 "Profile invalid"
   entities arr The sketch entities at fault.
@@ -583,7 +588,9 @@ sch_label_crowded exit 1 "Sch label crowded"
 parts_footprint_ambiguous exit 1 "Parts footprint ambiguous"
   package str The record's package, as it gives it.
   candidates arr The KiCad footprints it maps to, `kicad:<lib>:<name>`, sorted.
-  fix str The `--footprint kicad:…` to give, naming the first candidate.
+  others arr Other makers' names for the same exposed-pad package, `kicad:<lib>:<name>`, sorted.
+  needs_review arr What else the part lacks, each with its `reason`: `no_pin_source` where KiCad has no symbol for it.
+  fix str The flags to give, with no candidate named: only the datasheet's land pattern tells them apart.
 
 parts_package_unmapped exit 1 "Parts package unmapped"
   package str The record's package, as it gives it.
@@ -688,6 +695,15 @@ dwg_bom_missing exit 1 "Dwg BOM missing"
   lint bool Always true: a drawing lint finding.
   points num What the finding takes from its sheet's score.
   fixes arr Op batches for `board document edit` that each fix it.
+
+dwg_part_number_missing exit 1 "Dwg part number missing"
+  board str The board the document is of.
+  document str The board document.
+  sheet str The sheet, by key.
+  parts arr Every fitted part with no part number, by designator.
+  lint bool Always true: a drawing lint finding.
+  points num What the finding takes from its sheet's score.
+  fixes arr Empty: only the designer knows the number.
 
 dwg_field_missing exit 1 "Dwg field missing"
   board str The board the document is of.
@@ -2197,6 +2213,29 @@ bom_line_twice exit 1 "BOM line twice"
   line str The line that names the child.
   child str The item its representation places too.
   first str Two own lines alike: the earlier line (#1164).
+
+bom_unread exit 1 "BOM unread"
+  item str The item whose BOM it is.
+  product str The product of the representation.
+  project str The project ID of the representation.
+  part str The representation's part: the assembly or design read.
+  path str The file that can't be read, in the representation's project.
+  format num The file's format, when it is newer than what is read.
+  supported num The newest format read, when the file's is newer.
+  feature str The assembly's feature the file is.
+  child str The placed part the file is of, when it is a line all the same.
+  rev str What it was read at: `working` or a commit.
+  cause obj The reader's own error.
+
+bom_uncounted exit 1 "BOM uncounted"
+  item str The item whose BOM it is.
+  product str The product of the representation.
+  project str The project ID of the representation.
+  part str The representation's part: the assembly read.
+  path str The pattern's file, in the representation's project.
+  feature str The pattern.
+  rev str What it was read at: `working` or a commit.
+  cause obj Why its copies can't be counted, the reader's own error.
 
 bom_cycle exit 1 "BOM cycle"
   item str The first item of the cycle.

@@ -2068,6 +2068,8 @@ pub enum Request {
         explain: Option<String>,
     },
     /// `ops`: a list of `{op: add|remove|set|move, …}`, all or nothing.
+    /// `{op: set, id, line, text}` sets one line of a note, counted from
+    /// 1 (`text: null` takes it out).
     #[serde(rename = "board.document.edit")]
     BoardDocumentEdit {
         #[serde(default, skip_serializing_if = "BoardArg::is_none")]
@@ -4332,6 +4334,11 @@ pub const OWN_DRY: [&str; 13] = [
 const OWN_BRIEF: [&str; 4] = ["board.drc", "board.lint", "sim.run", "check"];
 
 impl Call {
+    /// Whether it writes the project's files; a dry run doesn't.
+    pub fn writes(&self) -> bool {
+        self.req.mutates() && !self.preview.dry_run
+    }
+
     /// Reads a request and its preview from its method and params.
     pub fn from_rpc(method: &str, params: Option<Value>) -> Result<Call> {
         let mut params = params.unwrap_or_else(|| json!({}));

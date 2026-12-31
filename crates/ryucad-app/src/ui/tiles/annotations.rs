@@ -27,7 +27,7 @@ pub fn annotations(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
         .cloned()
         .collect();
     if shown.is_empty() {
-        super::empty(
+        ryu_app::panel::empty(
             ui,
             Icon::CHAT_CIRCLE_TEXT,
             "No annotations",

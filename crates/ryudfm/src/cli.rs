@@ -759,15 +759,27 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             let Some((root, req)) = request(cmd, &here)? else {
                 return deliver(cmd, &here, by_path(cmd, &here)?);
             };
+            let mut fell_back = false;
             if !no_daemon(cli) {
+                ryu_session::client::say_waits();
                 match client::request(&root, &req, participant(cli).as_deref()) {
                     Ok(answer) => return deliver(cmd, &here, answer?),
-                    // Never delivered, so running it here is safe.
-                    Err(e) => warnings.push(format!("{}; ran in process", e.message)),
+                    // Never delivered: run here, unless a daemon may write too.
+                    Err(e) => {
+                        warnings.push(ryu_session::client::instead(e, req.mutates())?);
+                        fell_back = true;
+                    }
                 }
             }
             let me = participant(cli);
-            let a = server::handle_safely(&mut None, None, me.as_deref(), &root, req)?;
+            let a =
+                server::handle_safely(&mut None, None, me.as_deref(), &root, req).map_err(|e| {
+                    if fell_back {
+                        ryu_session::client::after_fallback(e)
+                    } else {
+                        e
+                    }
+                })?;
             deliver(cmd, &here, a)
         }
     }

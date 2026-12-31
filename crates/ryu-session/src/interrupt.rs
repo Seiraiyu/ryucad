@@ -67,6 +67,15 @@ impl Interrupt {
         if self.count.fetch_add(1, Ordering::SeqCst) > 0 {
             std::process::exit(INTERRUPTED);
         }
+        // Nothing was sent (the daemon is still starting, say): nothing to
+        // cancel, and nothing to wait for.
+        crate::client::before_sending(|| {
+            exit_cancelled(
+                "cancelled before the daemon was reached; nothing was sent",
+                None,
+                pretty,
+            )
+        });
         let writing = match self.cancel.lock().unwrap_or_else(|e| e.into_inner()).take() {
             Some(cancel) => cancel(),
             None => false,
@@ -77,21 +86,29 @@ impl Interrupt {
         }
         std::thread::spawn(move || {
             std::thread::sleep(CANCEL_WAIT);
-            let e = Error::new(
-                Code::Cancelled,
+            exit_cancelled(
                 "cancel sent; the daemon is still finishing a kernel call",
-            )
-            .with("answered", false);
-            let doc = json!({"ok": false, "error": e, "warnings": []});
-            let s = if pretty {
-                serde_json::to_string_pretty(&doc)
-            } else {
-                serde_json::to_string(&doc)
-            };
-            println!("{}", s.expect("JSON values always serialize"));
-            std::process::exit(i32::from(Code::Cancelled.exit_code()));
+                Some(false),
+                pretty,
+            );
         });
     }
+}
+
+/// Prints the `cancelled` answer and exits 4.
+fn exit_cancelled(why: &str, answered: Option<bool>, pretty: bool) -> ! {
+    let mut e = Error::new(Code::Cancelled, why);
+    if let Some(a) = answered {
+        e = e.with("answered", a);
+    }
+    let doc = json!({"ok": false, "error": e, "warnings": []});
+    let s = if pretty {
+        serde_json::to_string_pretty(&doc)
+    } else {
+        serde_json::to_string(&doc)
+    };
+    println!("{}", s.expect("JSON values always serialize"));
+    std::process::exit(i32::from(Code::Cancelled.exit_code()));
 }
 
 /// A flag for a request run in this process, which Ctrl+C sets.

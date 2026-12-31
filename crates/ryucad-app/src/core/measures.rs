@@ -54,35 +54,67 @@ impl Row {
         }
     }
 
-    /// The badge's word, and whether it warns.
-    pub fn badge(&self) -> (&str, bool) {
-        (
-            self.status.as_str(),
-            matches!(self.status.as_str(), "fail" | "failed" | "outdated"),
-        )
+    /// The value without how exactly it is known.
+    pub fn short(&self) -> String {
+        let v = self.value.as_deref().unwrap_or_default();
+        v.rsplit_once(" (").map_or(v, |(v, _)| v).to_owned()
     }
+
+    /// Its range in words, a limit in the value's own unit without it:
+    /// `1.8 to 2.2`, `at least 0.15`, `at most 3`, `none`.
+    pub fn range_text(&self) -> String {
+        let value = self.short();
+        let unit = value.split_once(' ').map(|(_, u)| u);
+        let limit = |s: &String| match s.rsplit_once(' ') {
+            Some((x, u)) if Some(u) == unit => x.trim().to_owned(),
+            _ => s.clone(),
+        };
+        let (lo, hi) = (limit(&self.range.0), limit(&self.range.1));
+        match (lo.is_empty(), hi.is_empty()) {
+            (true, true) => "none".to_owned(),
+            (false, true) => format!("at least {lo}"),
+            (true, false) => format!("at most {hi}"),
+            (false, false) => format!("{lo} to {hi}"),
+        }
+    }
+
+    /// The faces, edges and points it measures.
+    pub fn refs(&self) -> Vec<String> {
+        picks(&self.spec)
+    }
+}
+
+/// The references a measurement's `spec` picks.
+pub fn picks(spec: &Value) -> Vec<String> {
+    let all = spec["picks"].as_array().into_iter().flatten();
+    all.filter_map(|p| p.as_str().or_else(|| p["ref"].as_str()).map(str::to_owned))
+        .collect()
 }
 
 /// The Measures tile's state.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Measures {
     pub loaded: bool,
-    /// By ID, as the daemon lists them.
+    /// By name: an ID is random, so an order by it says nothing.
     pub rows: Vec<Row>,
     pub error: Option<Error>,
     /// The IDs failing now, so a toast is raised once when one starts.
     failing: BTreeSet<String>,
+    /// Moves on whenever a row is another.
+    pub rev: u64,
 }
 
 impl Measures {
     /// A whole listing; nothing is said of those failing already.
     pub fn reset(&mut self, v: &Value) -> Vec<String> {
+        self.rev += 1;
         self.rows = v["measures"]
             .as_array()
             .into_iter()
             .flatten()
             .map(Row::of)
             .collect();
+        self.sort();
         self.failing = self
             .rows
             .iter()
@@ -97,6 +129,7 @@ impl Measures {
     /// `measure.changed`: rows replaced or removed; the names of those that
     /// just started failing their range.
     pub fn changed(&mut self, v: &Value) -> Vec<String> {
+        self.rev += 1;
         let mut started = Vec::new();
         for e in v["measures"].as_array().into_iter().flatten() {
             let row = Row::of(e);
@@ -109,10 +142,7 @@ impl Measures {
             }
             match self.rows.iter_mut().find(|r| r.id == row.id) {
                 Some(r) => *r = row,
-                None => {
-                    self.rows.push(row);
-                    self.rows.sort_by(|a, b| a.id.cmp(&b.id));
-                }
+                None => self.rows.push(row),
             }
         }
         for id in v["removed"]
@@ -124,7 +154,12 @@ impl Measures {
             self.rows.retain(|r| r.id != id);
             self.failing.remove(id);
         }
+        self.sort();
         started
+    }
+
+    fn sort(&mut self) {
+        (self.rows).sort_by(|a, b| (&a.name, &a.id).cmp(&(&b.name, &b.id)));
     }
 }
 
@@ -139,9 +174,49 @@ mod tests {
         assert_eq!(range_patch("", ""), json!({"min": null, "max": null}));
     }
 
+    #[test]
+    fn a_range_drops_the_value_s_own_unit() {
+        let of = |lo: &str, hi: &str| Row {
+            id: "a".into(),
+            name: "gap".into(),
+            status: "pass".into(),
+            value: Some("2 mm (exact)".into()),
+            spec: json!({"picks": ["p/b/1", {"ref": "p/b/2"}, {"at": [0, 0, 0]}]}),
+            part: "p".into(),
+            range: (lo.into(), hi.into()),
+        };
+        assert_eq!(of("", "").short(), "2 mm");
+        assert_eq!(of("", "").refs(), ["p/b/1", "p/b/2"]);
+        for (lo, hi, said) in [
+            ("1.8 mm", "2.2 mm", "1.8 to 2.2"),
+            ("0.15 mm", "", "at least 0.15"),
+            ("", "3", "at most 3"),
+            ("1 in", "", "at least 1 in"),
+            ("", "", "none"),
+        ] {
+            assert_eq!(of(lo, hi).range_text(), said);
+        }
+    }
+
     fn entry(id: &str, status: &str, value: &str) -> Value {
         json!({"id": id, "name": format!("M {id}"), "status": status, "part": "p",
                "spec": {"picks": ["p/b/1", "p/b/2"]}, "value": {"value": value, "m": 0.001, "exact": true}})
+    }
+
+    #[test]
+    fn measurements_are_listed_by_name() {
+        let named = |id: &str, name: &str| {
+            let mut e = entry(id, "pass", "1 mm");
+            e["name"] = json!(name);
+            e
+        };
+        let mut m = Measures::default();
+        let names = |m: &Measures| m.rows.iter().map(|r| r.name.clone()).collect::<Vec<_>>();
+        m.reset(&json!({"measures": [named("a", "wall"), named("b", "gap")]}));
+        assert_eq!(names(&m), ["gap", "wall"]);
+        // One added, and one whose name changed.
+        m.changed(&json!({"measures": [named("0", "pitch"), named("b", "zone")], "removed": []}));
+        assert_eq!(names(&m), ["pitch", "wall", "zone"]);
     }
 
     #[test]
@@ -152,7 +227,7 @@ mod tests {
         // Failing when first read: listed, not toasted.
         assert!(failing.is_empty());
         assert_eq!(m.rows.len(), 2);
-        assert_eq!(m.rows[1].badge(), ("fail", true));
+        assert_eq!(m.rows[1].status, "fail");
         assert_eq!(m.rows[0].value.as_deref(), Some("1 mm (exact)"));
         // a starts failing: said once; b still failing: not again.
         let failing = m.changed(&json!({"measures": [entry("a", "fail", "5 mm"), entry("b", "fail", "9 mm")], "removed": []}));

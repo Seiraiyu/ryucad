@@ -1108,16 +1108,10 @@ pub struct Model {
     pub sheets: crate::core::sheet::Cache,
     /// The flat view (View > Flat pattern), while on.
     pub flat_view: Option<crate::core::flat::FlatView>,
-    /// The faces of the bend under the pointer in the Part tile's bend
-    /// table, painted in the hover colour.
-    pub sheet_hover: Vec<String>,
-    /// The faces of the form place under the pointer in the Properties
-    /// tile, painted in the hover colour (#1510).
-    pub form_hover: Vec<String>,
     /// What a tile lights up in the scene, each reference in its colour
     /// (sRGB), over the selection: instances (`<asm>/<path>`, all they
-    /// place), faces, edges or vertices. The tile that sets it clears it,
-    /// and hands the same list back while nothing changes: it is then
+    /// place), faces, edges or vertices. The row under a panel's pointer
+    /// sets it ([`crate::core::hover`]), which clears it, and hands the same list back while nothing changes: it is then
     /// neither copied nor worked out again. Setting it doesn't move
     /// [`Model::generation`].
     pub lit: Arc<Vec<(String, [f32; 3])>>,
@@ -1182,7 +1176,19 @@ impl Model {
         Self::mark(&self.marks, &mut part);
         let id = part.id.clone();
         // The report says where everything is now.
+        let dragged = self.preview.len();
         self.preview.retain(|(a, _), _| *a != id);
+        // The report the window has already: the daemon tells of an
+        // agent's edits a little after they are made, and the window may
+        // have read them meanwhile. Nothing worked out from the model is
+        // worked out again (#2556); only what it lacks is asked for.
+        if dragged == self.preview.len() && self.parts.get(&id) == Some(&part) {
+            return (part.solids.iter())
+                .filter(|s| s.hash.is_some())
+                .map(|s| (id.clone(), s.id.clone()))
+                .filter(|k| !self.meshes.contains_key(k))
+                .collect();
+        }
         // Meshes of solids that are gone, or changed, go, and other levels
         // of bodies nothing shows any more.
         self.meshes.retain(|(p, s), m| {
@@ -1220,8 +1226,13 @@ impl Model {
     }
 
     /// Marks every loaded instance with its dependency's name and any
-    /// newer label, now and in every report after.
+    /// newer label, now and in every report after. They are read again
+    /// after every change, and seldom differ: the same marks change
+    /// nothing (#2556).
     pub fn set_marks(&mut self, marks: crate::core::deps::Marks) {
+        if self.marks == marks {
+            return;
+        }
         self.marks = marks;
         for part in self.parts.values_mut() {
             Self::mark(&self.marks, part);
@@ -2488,6 +2499,40 @@ mod tests {
         // A new report keeps the marks.
         m.apply_part(&report);
         assert_eq!(placed(&m).dependency.as_deref(), Some("fasteners"));
+    }
+
+    /// #2556: a report or marks the window has already change nothing, so
+    /// nothing worked out from the model is worked out again; what is
+    /// missing is still asked for, and any difference is taken.
+    #[test]
+    fn what_the_window_has_already_changes_nothing() {
+        let mut m = Model::default();
+        let (one, two) = (
+            report(&[("a", Some("h1")), ("b", Some("h2"))]),
+            report(&[("a", Some("h1")), ("b", Some("h3"))]),
+        );
+        let wanted = m.apply_part(&one);
+        let part = wanted[0].0.clone();
+        assert_eq!(wanted.len(), 2);
+        let g = m.generation;
+        assert_eq!(m.apply_part(&one), wanted, "still missing");
+        m.set_marks(crate::core::deps::Marks::default());
+        assert_eq!(m.generation, g);
+
+        // A drag's preview ends with the next report, the same or not.
+        let there = Pose::of([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        m.preview.insert((part.clone(), "a".into()), there);
+        m.apply_part(&one);
+        assert!(m.preview.is_empty() && m.generation > g);
+
+        // A change, and a part that went and came back, are taken.
+        let g = m.generation;
+        m.apply_part(&two);
+        assert!(m.generation > g);
+        m.remove_part(&part);
+        let g = m.generation;
+        assert_eq!(m.apply_part(&two).len(), 2);
+        assert!(m.generation > g);
     }
 
     /// A part of solids, each founded by one feature with its hash, or

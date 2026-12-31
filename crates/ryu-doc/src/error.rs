@@ -75,6 +75,9 @@ pub enum Code {
     RepairConflict,
     /// `ryucad open` found no desktop app to start (a CLI-only install).
     AppNotInstalled,
+    /// `ryueda open` started the desktop app and it exited at once with a
+    /// failure: no window came.
+    AppFailed,
     /// An expression names a parameter the part doesn't have.
     UnknownParameter,
     /// An expression mixes what can't be mixed (a length plus an angle),
@@ -1156,6 +1159,9 @@ pub enum Code {
     DwgBottomViewMissing,
     /// Board drawing lint: an assembly document with no BOM table.
     DwgBomMissing,
+    /// Board drawing lint: an assembly document whose BOM table has parts
+    /// with no part number.
+    DwgPartNumberMissing,
     /// Board drawing lint: a note's `{field}` the document doesn't fill.
     DwgFieldMissing,
     /// Board lint (ryueda 16.H, a warning): A decoupling capacitor's loop to the pin it serves past its lint limit.
@@ -1929,6 +1935,17 @@ pub enum Code {
     /// ryuplm check finding (a warning): an item's own line names an item
     /// its representation places too; remove the line.
     BomLineTwice,
+    /// ryuplm finding: a file an item's representation is read from can't
+    /// be read (`details.path`, with its `format` and the newest one read,
+    /// `supported`, when that is why). An error when what it places is
+    /// missing from the BOM; a warning when the part it is of is a line
+    /// all the same (`child`) (#2550).
+    BomUnread,
+    /// ryuplm finding (a warning): the copies a pattern places can't be
+    /// counted here though its files are sound, so they are missing from
+    /// the BOM: it follows a fill, which only a rebuild knows, or a part
+    /// at a release label (#2550).
+    BomUncounted,
     /// Items whose BOM lines name each other in a loop (an error).
     BomCycle,
     /// ryuplm check finding (a warning): an item counted in anything but
@@ -2470,6 +2487,7 @@ impl Code {
         Code::ProjectDamaged,
         Code::RepairConflict,
         Code::AppNotInstalled,
+        Code::AppFailed,
         Code::UnknownParameter,
         Code::UnitMismatch,
         Code::ParameterCycle,
@@ -2818,6 +2836,7 @@ impl Code {
         Code::DwgStackupMissing,
         Code::DwgBottomViewMissing,
         Code::DwgBomMissing,
+        Code::DwgPartNumberMissing,
         Code::DwgFieldMissing,
         Code::PcbDecapFar,
         Code::PcbIdiomApart,
@@ -3086,6 +3105,8 @@ impl Code {
         Code::FastenerNeedsNut,
         Code::BomUnlinked,
         Code::BomLineTwice,
+        Code::BomUnread,
+        Code::BomUncounted,
         Code::BomCycle,
         Code::BomAmountMissing,
         Code::ImportConflict,
@@ -3234,6 +3255,7 @@ impl Code {
             | Code::Daemon
             | Code::Internal
             | Code::AppNotInstalled
+            | Code::AppFailed
             | Code::MesherNotInstalled
             | Code::ReviewUnreachable
             | Code::ReviewGithubUnreachable
@@ -3721,6 +3743,8 @@ mod tests {
             (Code::AmlComponentMissing, "aml_component_missing"),
             (Code::BomUnlinked, "bom_unlinked"),
             (Code::BomLineTwice, "bom_line_twice"),
+            (Code::BomUnread, "bom_unread"),
+            (Code::BomUncounted, "bom_uncounted"),
             (Code::BomCycle, "bom_cycle"),
             (Code::BomAmountMissing, "bom_amount_missing"),
             (Code::ImportConflict, "import_conflict"),
@@ -4291,6 +4315,7 @@ mod tests {
             (Code::DwgStackupMissing, "dwg_stackup_missing"),
             (Code::DwgBottomViewMissing, "dwg_bottom_view_missing"),
             (Code::DwgBomMissing, "dwg_bom_missing"),
+            (Code::DwgPartNumberMissing, "dwg_part_number_missing"),
             (Code::DwgFieldMissing, "dwg_field_missing"),
         ] {
             assert_eq!(json!(c), json!(name));
@@ -4968,6 +4993,7 @@ mod tests {
         assert_eq!(Code::NoLiveSession.exit_code(), 1);
         assert_eq!(Code::AmbiguousParticipant.exit_code(), 1);
         assert_eq!(Code::AppNotInstalled.exit_code(), 4);
+        assert_eq!(Code::AppFailed.exit_code(), 4);
         assert_eq!(Code::ProjectDamaged.exit_code(), 3);
         assert_eq!(Code::UnknownParameter.exit_code(), 1);
         assert_eq!(Code::UnitMismatch.exit_code(), 1);

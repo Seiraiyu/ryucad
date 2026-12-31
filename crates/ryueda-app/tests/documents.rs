@@ -156,6 +156,8 @@ fn the_bucks_fab_document_opens_from_its_row_and_is_dragged_edited_and_exported(
     h.step();
     // The form's field is there; its text is set as typing would.
     h.get_by_label("Note text");
+    // A template's note shows the template's own text, and says so.
+    h.get_by_label("From the fab-notes template. Your first edit makes this text the note's own.");
     h.state_mut()
         .opened_mut()
         .unwrap()
