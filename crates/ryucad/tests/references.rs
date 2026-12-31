@@ -578,6 +578,98 @@ fn a_references_mass_says_it_is_an_estimate() {
     assert!((volume(&m) - exact).abs() < exact * 1e-8, "{m}");
 }
 
+/// A project whose part `disc` is a modelled cylinder, written as STEP and
+/// imported plainly as each of `parts`; and the cylinder's exact volume.
+fn imported_discs(parts: &[&str]) -> (tempfile::TempDir, Session, f64) {
+    let (dir, mut s) = common::project();
+    must(&mut s, "part.create", json!({"part": "disc"}));
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "disc", "type": "cylinder", "id": "c",
+               "params": {"radius": "12 mm", "height": "14 mm"}}),
+    );
+    let out = s.root().join("disc.step").display().to_string();
+    must(&mut s, "export", json!({"part": "disc", "out": out}));
+    for part in parts {
+        must(&mut s, "import", json!({"path": out, "part": part}));
+    }
+    (dir, s, std::f64::consts::PI * 0.012 * 0.012 * 0.014)
+}
+
+/// The message of `mass`'s one `mass_estimated`, if it warns of it.
+fn estimate(m: &Value) -> Option<String> {
+    let all = m["warnings"].as_array().into_iter().flatten();
+    let mut ours = all.filter(|w| w["code"] == "mass_estimated");
+    let text = ours.next().map(|w| w["message"].as_str().unwrap().into());
+    assert!(ours.next().is_none(), "{m}");
+    text
+}
+
+/// The parts a message says to run `ryucad import convert` on.
+fn to_convert(message: &str) -> Vec<String> {
+    let told = message.split("ryucad import convert ").skip(1);
+    told.map(|rest| {
+        let end = |c: char| !(c.is_ascii_alphanumeric() || c == '-' || c == '_');
+        rest.split(end).next().unwrap().to_owned()
+    })
+    .collect()
+}
+
+/// #1940: the command `mass_estimated` gives works, and gives the exact
+/// numbers: for an imported part, for one that inserts it, and for one that
+/// inserts that.
+#[test]
+fn the_command_an_estimate_gives_makes_it_exact() {
+    for of in ["plain", "holder", "outer"] {
+        let (_dir, mut s, exact) = imported_discs(&["plain"]);
+        for (part, source) in [("holder", "plain"), ("outer", "holder")] {
+            must(&mut s, "part.create", json!({"part": part}));
+            must(
+                &mut s,
+                "feature.add",
+                json!({"part": part, "type": "insert", "id": "i", "of": source,
+                       "rev": "working"}),
+            );
+        }
+        let m = must(&mut s, "mass", json!({"of": of}));
+        let text = estimate(&m).unwrap_or_else(|| panic!("{of}: {m}"));
+        let parts = to_convert(&text);
+        assert_eq!(parts, ["plain"], "{of}: {text}");
+        must(&mut s, "import.convert", json!({"part": parts[0]}));
+        let m = must(&mut s, "mass", json!({"of": of}));
+        assert_eq!(estimate(&m), None, "{of}: {m}");
+        let got = m["volume"]["m3"].as_f64().unwrap();
+        assert!((got - exact).abs() < exact * 1e-8, "{of}: {m}");
+    }
+}
+
+/// #1940: several imports are each named, the first three of many.
+#[test]
+fn an_estimate_of_several_imports_names_each() {
+    let names = ["d1", "d2", "d3", "d4", "d5"];
+    let (_dir, mut s, _) = imported_discs(&names);
+    for (rig, n) in [("two", 2), ("five", 5)] {
+        must(
+            &mut s,
+            "part.create",
+            json!({"part": rig, "kind": "assembly"}),
+        );
+        for d in &names[..n] {
+            must(
+                &mut s,
+                "feature.add",
+                json!({"part": rig, "type": "instance", "id": d, "of": d, "fixed": true}),
+            );
+        }
+        let m = must(&mut s, "mass", json!({"of": rig}));
+        let text = estimate(&m).unwrap_or_else(|| panic!("{m}"));
+        assert!(text.contains("heal each first"), "{text}");
+        assert_eq!(to_convert(&text), names[..n.min(3)], "{text}");
+        assert_eq!(text.contains("and 2 more"), n == 5, "{text}");
+    }
+}
+
 /// The box of a binary STL's points.
 fn stl_box(bytes: &[u8]) -> ([f32; 3], [f32; 3]) {
     let n = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;

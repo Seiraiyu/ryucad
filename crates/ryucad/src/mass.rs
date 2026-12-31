@@ -103,15 +103,67 @@ pub(crate) fn uncertain(of: &str, what: &[&str], field: bool) -> Value {
     })
 }
 
+/// The part whose own import founded `l`, a reference's solid, as the
+/// working files have it: an inserted solid's is its source part's, however
+/// deep. `None` where `ryucad import convert` can't reach it from here: a
+/// part placed or inserted at a label, or from another project.
+fn imported_in(project: &crate::doc::project::Project, l: &Located) -> Option<Id> {
+    use crate::doc::assembly::Rev;
+    use crate::doc::files::Feature;
+    let (mut part, mut rev, mut solid) = (&l.part, &l.rev, l.solid.as_str());
+    loop {
+        if *rev != Rev::Working {
+            return None;
+        }
+        let (feature, rest) = match solid.split_once('/') {
+            Some((f, rest)) => (f, Some(rest)),
+            None => (solid, None),
+        };
+        let features = &project.part(part).ok()?.features;
+        let (_, f) = features.iter().find(|(id, _)| id.as_str() == feature)?;
+        match (f.as_ref().ok()?, rest) {
+            (Feature::Import(_), None) => return Some(part.clone()),
+            (Feature::Insert(i), Some(rest)) => {
+                (part, rev, solid) = (&i.part, &i.rev, rest);
+            }
+            _ => return None,
+        }
+    }
+}
+
 /// `mass_estimated`: the solids of `parts` that are reference imports were
 /// weighed from their display meshes, so `of`'s numbers are off by up to
-/// their bounds, whatever `tolerance` was asked for (#1940).
+/// their bounds, whatever `tolerance` was asked for (#1940). `sources` are
+/// the parts whose imports to heal for the exact ones, and `fixed` whether
+/// some can't be healed from here ([`imported_in`]): no command is given
+/// for those.
 fn estimated(
     of: &str,
     parts: &std::collections::BTreeSet<&Id>,
     solids: usize,
     tolerance: Option<f64>,
+    sources: &std::collections::BTreeSet<Id>,
+    fixed: bool,
 ) -> Value {
+    const NAMED: usize = 3;
+    let mut commands: Vec<String> = sources
+        .iter()
+        .take(NAMED)
+        .map(|p| format!("ryucad import convert {p}"))
+        .collect();
+    if sources.len() > NAMED {
+        commands.push(format!("and {} more", sources.len() - NAMED));
+    }
+    let commands = commands.join("; ");
+    let elsewhere = "at a fixed revision or from another project";
+    let mend = match (sources.len(), fixed) {
+        (0, _) => format!("it is {elsewhere}, so it can't be healed from here"),
+        (1, false) => format!("for the exact numbers heal it first ({commands})"),
+        (_, false) => format!("for the exact numbers heal each first ({commands})"),
+        (_, true) => format!(
+            "heal what is imported here ({commands}); the rest is {elsewhere}, so it stays an estimate"
+        ),
+    };
     let first = parts.first().expect("a reference");
     let whose = match parts.len() {
         1 => format!("{first}'s"),
@@ -127,7 +179,7 @@ fn estimated(
         "parts": parts.len(),
         "solids": solids,
         "message": format!(
-            "{of}: an estimate, off by up to its bound: {whose} imported reference is weighed from its display mesh{asked}; for the exact numbers heal it first (ryucad import convert {first})"
+            "{of}: an estimate, off by up to its bound: {whose} imported reference is weighed from its display mesh{asked}; {mend}"
         ),
     })
 }
@@ -345,6 +397,7 @@ pub fn run(
             .flat_map(|o| {
                 o.solids.iter().map(|sd| Located {
                     part: o.part.clone(),
+                    rev: o.rev.clone(),
                     solid: sd.founder.clone(),
                     built: sd.built.clone(),
                     entity: Entity::Body,
@@ -469,7 +522,18 @@ pub fn run(
     let mut warnings = skipped;
     if !references.is_empty() {
         let solids = located.iter().filter(|l| l.built.reference).count();
-        warnings.push(estimated(of, &references, solids, asked));
+        // At another revision nothing healed now changes the answer.
+        let sources: Vec<Option<Id>> = located
+            .iter()
+            .filter(|l| l.built.reference)
+            .map(|l| match commit {
+                Some(_) => None,
+                None => imported_in(s.project(), l),
+            })
+            .collect();
+        let fixed = sources.iter().any(Option::is_none);
+        let sources = sources.into_iter().flatten().collect();
+        warnings.push(estimated(of, &references, solids, asked, &sources, fixed));
     }
     for l in &sheets {
         warnings.push(json!({
