@@ -1,0 +1,27 @@
+name: zz ryueda 0.4.4 bars, the two misses again
+'on':
+  push:
+    branches:
+    - scratch/ryueda-0.4.4-bars-again
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  bars:
+    runs-on: ryucad-bars
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - name: build
+      run: "set -e\nif ! command -v rustup >/dev/null; then echo \"$HOME/.cargo/bin\" >> \"$GITHUB_PATH\"; export PATH=\"$HOME/.cargo/bin:$PATH\"; fi\nrustup toolchain install\nfor x in v043:5da83df3625709dcda566430b3baa43a9bd5e649 pick:27f7ab68b23407fd4c2ec71e578e8a7eb7cde42e levels:f0e565e5fa0fd8f224102ed4edbd681d85c26811; do\n  n=${x%%:*}; rm -rf \"$RUNNER_TEMP/$n\"; git worktree prune; git worktree add --detach \"$RUNNER_TEMP/$n\" ${x##*:}\n  # main's paired version of the scoped bar, as v0.4.3 was measured with.\n  git show 1038f380259a6a749127e1865eb6ac934a4a2486:crates/ryueda/tests/bar.rs > \"$RUNNER_TEMP/$n/crates/ryueda/tests/bar.rs\"\n  (cd \"$RUNNER_TEMP/$n\" && CARGO_TARGET_DIR=\"$RUNNER_TEMP/$n/target\" cargo test -p ryueda --release --test bar --no-run 2>&1 | tail -2; sha256sum target/release/ryueda) || { echo BUILD FAILED $n; [ $n = levels ]; }\ndone\n"
+    - name: the two missed bars, six rounds in turn
+      run: "lscpu | grep 'Model name'; nproc; uptime\nfor r in 1 2 3 4 5 6; do\n  if [ $((r % 2)) = 1 ]; then o=\"v043 pick levels\"; else o=\"levels pick v043\"; fi\n  for n in $o; do for t in a_scale_board_is_checked_and_edited_within_its_bars ten_thousand_occurrences_flatten_and_check_within_the_bars; do\n    (cd \"$RUNNER_TEMP/$n\" && CARGO_TARGET_DIR=\"$RUNNER_TEMP/$n/target\" RYUEDA_BARS=1 timeout 300 cargo test -q -p ryueda --release --test bar -- --exact $t --nocapture --test-threads=1 2>&1 | sed \"s/^/ROUND $r $n $t /\") || true\n  done; done\ndone; uptime\n"
+    - if: always()
+      name: end what this job started
+      run: "for p in /proc/[0-9]*; do\n  x=$(readlink \"$p/exe\" 2>/dev/null) || continue\n  case $x in \"$RUNNER_TEMP/v043/\"*|\"$RUNNER_TEMP/pick/\"*|\"$RUNNER_TEMP/levels/\"*) kill \"${p#/proc/}\" && echo \"ended $x\" ;; esac\ndone\nfor n in v043 pick levels; do git worktree remove --force \"$RUNNER_TEMP/$n\" || true; done\n"
