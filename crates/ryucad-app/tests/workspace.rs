@@ -975,7 +975,24 @@ fn cancelled_meshes_stay_out_until_asked_for() {
     assert_eq!(toast.text, "Loading p was cancelled");
     let load = ryucad_app::core::toast::Action::Load("p".into());
     assert_eq!(toast.actions, [load]);
+    // Someone's edit loads what it changed, not what was cancelled.
+    p.ok(&[
+        "feature", "add", "p", "box", "--id", "b", "--param", "x=5", "--param", "y=5", "--param",
+        "z=5",
+    ]);
+    assert!(ws.wait_until(wait, |ws| ws.idle() && mesh_hash(ws, "b").is_some()));
+    ws.tick(Instant::now());
+    assert_eq!(ws.model.meshes.len(), 1);
+    let offers = |ws: &Workspace| {
+        ws.toasts
+            .shown()
+            .iter()
+            .any(|t| t.text.starts_with("Loading"))
+    };
+    assert!(offers(&ws));
     // What the toast's link does.
     ws.fetch_lacking("p");
-    assert!(ws.wait_until(wait, |ws| ws.idle() && ws.model.meshes.len() == 6));
+    assert!(ws.wait_until(wait, |ws| ws.idle() && ws.model.meshes.len() == 7));
+    ws.tick(Instant::now());
+    assert!(!offers(&ws), "nothing is left to load");
 }

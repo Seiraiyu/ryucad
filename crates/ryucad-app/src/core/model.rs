@@ -1005,6 +1005,9 @@ pub struct Model {
     /// Bodies whose mesh failed in a way that may pass: how often it was
     /// tried again, and when it is due next ([`Model::retry_mesh`]).
     pub(crate) mesh_retries: BTreeMap<BodyKey, (usize, Option<Instant>)>,
+    /// The bodies a cancel left out, by part and hash: no report asks for
+    /// them, until the person does or they change (#2574).
+    pub(crate) left_out: BTreeSet<(String, String)>,
     /// The daemon went with requests unanswered: the next part list has
     /// every loaded part ask for what it lacks (#2281).
     pub(crate) lost_answers: bool,
@@ -1226,6 +1229,8 @@ impl Model {
                 self.showing.entry(h.clone()).or_default().insert(key);
             }
         }
+        let holds = |h: &String| part.solids.iter().any(|s| s.hash.as_ref() == Some(h));
+        self.left_out.retain(|(p, h)| *p != id || holds(h));
         self.parts.insert(id, part);
         self.generation += 1;
         wanted
@@ -1326,6 +1331,9 @@ impl Model {
             if let Some(m) = here.get(&hash).cloned() {
                 self.meshes.insert(key, m);
                 self.generation += 1;
+                continue;
+            }
+            if !self.left_out.is_empty() && self.left_out.contains(&(key.0.clone(), hash.clone())) {
                 continue;
             }
             if asked.insert(hash.clone()) {
@@ -1543,6 +1551,7 @@ impl Model {
         self.listed.remove(id);
         self.meshes.retain(|(p, _), _| p != id);
         self.mesh_retries.retain(|(p, _), _| p != id);
+        self.left_out.retain(|(p, _)| p != id);
         self.asked.retain(|(p, _), _| p != id);
         self.sketches.retain(|(p, _), _| p != id);
         self.sketches_asked.retain(|(p, _), _| p != id);
@@ -1569,6 +1578,7 @@ impl Model {
             0 => self.unmeshed.remove(&body.hash),
             n => self.unmeshed.insert(body.hash.clone(), n),
         };
+        self.left_out.remove(&(part.to_owned(), body.hash.clone()));
         let body = Arc::new(body);
         let showing: Vec<BodyKey> = self
             .showing
@@ -1919,6 +1929,7 @@ impl Model {
         self.unmeshed.clear();
         self.asked.clear();
         self.mesh_retries.clear();
+        self.left_out.clear();
         self.levels.clear();
         self.levels_asked.clear();
         self.reindexed.clear();

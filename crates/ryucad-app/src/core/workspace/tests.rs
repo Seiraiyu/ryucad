@@ -546,11 +546,18 @@ fn a_failed_batch_of_meshes_is_asked_again_a_body_at_a_time() {
 /// none of its bodies is asked for again.
 #[test]
 fn a_cancelled_batch_of_meshes_isnt_asked_for_again() {
-    let asked = ["a", "b", "c"].map(|s| (("p".to_owned(), s.to_owned()), "h".to_owned()));
+    let report = |revision: &str, c: &str| {
+        let solid = |s: &str, h: &str| json!({"solid": s, "features": [], "ok": true, "hash": h});
+        json!({"part": "p", "revision": revision, "features": [],
+               "solids": [solid("a", "ha"), solid("b", "hb"), solid("c", c)]})
+    };
     let mut model = Model::default();
+    let wanted = model.apply_part(&report("r1", "hc"));
+    let asked = model.ask(wanted);
+    assert_eq!(asked.len(), 3);
     let mut fx = Effects::default();
     model.answer(
-        model::Asked::Meshes(asked.to_vec()),
+        model::Asked::Meshes(asked),
         Err(Error::new(Code::Cancelled, "cancelled")),
         Some(None),
         &mut fx,
@@ -562,6 +569,13 @@ fn a_cancelled_batch_of_meshes_isnt_asked_for_again() {
         fx.recorded()
     );
     assert!(model.mesh_retries.is_empty());
+    // Nor by a later report, the same or an edit's: only what it changed.
+    let wanted = model.apply_part(&report("r1", "hc"));
+    assert!(model.ask(wanted).is_empty());
+    let wanted = model.apply_part(&report("r2", "hd"));
+    let c = (("p".to_owned(), "c".to_owned()), "hd".to_owned());
+    assert_eq!(model.ask(wanted), [c]);
+    assert_eq!(model.left_out.len(), 2, "c's old body is gone");
 }
 
 /// #2281: a mesh whose request failed in a way that may pass is asked for

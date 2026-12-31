@@ -381,6 +381,11 @@ impl<W: Words> Toasts<W> {
         }
     }
 
+    /// Closes the offers to load the rest of groups with nothing left to.
+    pub fn keep_loads(&mut self, left: impl Fn(&str) -> bool) {
+        self.list.retain(|t| t.loads().is_none_or(&left));
+    }
+
     /// The daemon lost: a failure, kept until [`Toasts::found`].
     pub fn lost(&mut self, now: Instant) {
         self.note(LOST, true, now);
@@ -516,6 +521,8 @@ mod tests {
                 ("Loading a was cancelled", &load("a")[..])
             ]
         );
+        t.keep_loads(|g| g == "a");
+        assert_eq!(t.shown().len(), 1);
         t.found(t0);
         assert!(t.shown().iter().all(|t| t.actions.is_empty()));
         let mut quiet = Toasts::<Toy>::with(Notify::Errors);
