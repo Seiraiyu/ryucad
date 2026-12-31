@@ -1007,7 +1007,7 @@ fn s9_x_ray() {
 }
 
 /// The bars catch a scene too heavy for the graphics card (#2607): X-ray
-/// over 4,500 instances is drawn with more and more pixels, until the card
+/// over 4,500 instances is drawn in a larger and larger window, until the card
 /// alone needs longer than a frame may take, and that run misses the bar.
 #[test]
 #[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
@@ -1021,12 +1021,24 @@ fn s13_a_scene_too_heavy_for_the_card_misses() {
     until(&mut h, "4,500 occurrences drawn", |a| listed(a, &summary));
     h.state_mut().opened_mut().ws.set_xray(true);
     wait_for(&mut h, "X-ray", |a| a.opened().ws.idle());
-    for ppp in [1.0, 2.0, 3.0, 4.0, 5.0] {
-        h.set_pixels_per_point(ppp);
-        until(&mut h, "drawn at the new scale", |_| true);
+    let mut first = 0.0;
+    for k in [1.0, 2.0, 3.0, 4.0, 5.0] {
+        // The window's size, not its scale: the app sets that itself.
+        h.set_size(egui::vec2(1600.0, 1000.0) * k);
+        until(&mut h, "drawn at the new size", |_| true);
         measure(&mut h, 10, |_, _| {});
         let run = measure(&mut h, 60, |_, _| {});
-        report(&format!("13. X-ray, {ppp} pixels a point"), &run);
+        let r = h.state().opened().view.rect;
+        let pixels = r.area() * h.ctx.pixels_per_point().powi(2);
+        if k == 1.0 {
+            first = pixels;
+        }
+        assert!(
+            pixels >= 0.99 * k * k * first,
+            "{pixels} pixels, from {first}"
+        );
+        let size = format!("{:.0}x{:.0}", r.width(), r.height());
+        report(&format!("13. X-ray, a viewport of {size}"), &run);
         let card = stats(run.card.iter().copied().map(ms).collect()).0;
         if card > bar(16.0) {
             let e = judged(&run, 6.0, 16.0).expect_err("a scene too heavy passes");
