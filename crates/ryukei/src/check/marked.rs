@@ -10,7 +10,8 @@
 //!
 //! - each flat face reaching such an edge's box (it may only touch the
 //!   edge's end): its outline may meet itself only at the vertices its
-//!   edges share ([`outline_crosses`]), which nothing else checks (#2353);
+//!   edges share ([`outline_crosses`]), which no pair of faces shows
+//!   (#2353);
 //! - each pair of faces, one beside such an edge and the other reaching
 //!   that edge's box: as [`super::check_intersections`] checks them.
 //!
@@ -124,7 +125,9 @@ fn first_crossed(
     let flat: Vec<FaceId> = flat.iter().copied().collect();
     let (f, e) = m
         .par_map(&flat, |m, &f| {
-            outline_crosses(body, f, pinches, m).map(|e| (f, e))
+            outline_crosses(body, f, pinches, m)
+                .first()
+                .map(|x| (f, x.edges[1]))
         })
         .into_iter()
         .flatten()
@@ -194,9 +197,17 @@ impl Side {
     }
 }
 
-/// An edge of the flat face `f` that meets another of its edges anywhere
-/// but at a vertex they share, past their tolerances, or that can't be
-/// told; `None` where there is none.
+/// Two edges of a flat face's outline that meet off the vertices they
+/// share, or, `unsure`, that can't be told not to.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub(crate) struct Crossed {
+    pub edges: [EdgeId; 2],
+    pub unsure: bool,
+}
+
+/// The pairs of edges of the flat face `f` that meet anywhere but at a
+/// vertex they share, past their tolerances, or that can't be told; an
+/// edge with no curve in the plane is paired with itself, unsure.
 ///
 /// Edges running within their tolerances of each other from a vertex they
 /// share are sound: they part where they part. Edges that part there and
@@ -205,7 +216,7 @@ impl Side {
 /// is pinched off, and no mesh finer or coarser than it can be sure of it.
 /// `pinches` asks for that too: without it, edges within their tolerances
 /// of each other all the way from the vertex are sound however they turn.
-pub(crate) fn outline_crosses(body: &Body, f: FaceId, pinches: bool, m: &Meter) -> Option<EdgeId> {
+pub(crate) fn outline_crosses(body: &Body, f: FaceId, pinches: bool, m: &Meter) -> Vec<Crossed> {
     let surface = &body.surfaces[body.faces[f].surface];
     let fins: Vec<_> = body.face_loops(f).flat_map(|l| body.loop_fins(l)).collect();
     let mut sides = Vec::with_capacity(fins.len());
@@ -218,7 +229,12 @@ pub(crate) fn outline_crosses(body: &Body, f: FaceId, pinches: bool, m: &Meter) 
                 let curve = &body.curves[e.curve];
                 match crate::pcurve::exact(surface, curve, e.interval, e.tolerance.get()) {
                     Some(p) => p,
-                    None => return Some(fin.edge),
+                    None => {
+                        return vec![Crossed {
+                            edges: [fin.edge; 2],
+                            unsure: true,
+                        }];
+                    }
                 }
             }
         };
@@ -234,13 +250,33 @@ pub(crate) fn outline_crosses(body: &Body, f: FaceId, pinches: bool, m: &Meter) 
         .self_pairs()
         .into_iter()
         .map(|(i, j)| (&sides[i], &sides[j]))
-        .find(|(a, b)| a.edge != b.edge && sides_cross(body, f, (a, b), pinches, m))
-        .map(|(_, b)| b.edge)
+        .filter(|(a, b)| a.edge != b.edge)
+        .filter_map(|(a, b)| {
+            let unsure = sides_cross(body, f, (a, b), pinches, m)? == Met::Unsure;
+            Some(Crossed {
+                edges: [a.edge, b.edge],
+                unsure,
+            })
+        })
+        .collect()
+}
+
+/// How two edges of an outline fail [`sides_cross`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum Met {
+    Surely,
+    Unsure,
 }
 
 /// Whether two edges of the flat face `f` meet off the vertices they
-/// share: see [`outline_crosses`].
-fn sides_cross(body: &Body, f: FaceId, (a, b): (&Side, &Side), pinches: bool, m: &Meter) -> bool {
+/// share, `None` where they don't: see [`outline_crosses`].
+fn sides_cross(
+    body: &Body,
+    f: FaceId,
+    (a, b): (&Side, &Side),
+    pinches: bool,
+    m: &Meter,
+) -> Option<Met> {
     let (x, y) = (&body.edges[a.edge], &body.edges[b.edge]);
     let mut shared: Vec<VertexId> = [x.start, x.end]
         .into_iter()
@@ -249,20 +285,20 @@ fn sides_cross(body: &Body, f: FaceId, (a, b): (&Side, &Side), pinches: bool, m:
     shared.dedup();
     let tol = x.tolerance.get().max(y.tolerance.get());
     if pinches && shared.iter().any(|&v| pinched(body, v, a, b, tol)) {
-        return true;
+        return Some(Met::Surely);
     }
     if let [v] = shared[..]
         && [(a, b), (b, a)]
             .into_iter()
             .any(|(a, b)| leaves((&a.curve, a.from(body, v)), (&b.curve, b.range), tol))
     {
-        return false;
+        return None;
     }
     if [(a, b), (b, a)]
         .into_iter()
         .any(|pair| kept_apart(body, f, &shared, pair, tol))
     {
-        return false;
+        return None;
     }
     let meets = crossings_in((&a.curve, a.range), (&b.curve, b.range), tol, m).or_else(|| {
         // Edges tangent where they leave a vertex they share are too close
@@ -282,7 +318,7 @@ fn sides_cross(body: &Body, f: FaceId, (a, b): (&Side, &Side), pinches: bool, m:
             .flatten()
     });
     let Some(meets) = meets else {
-        return true;
+        return Some(Met::Unsure);
     };
     let surface = &body.surfaces[body.faces[f].surface];
     let at = |t: f64| {
@@ -308,7 +344,7 @@ fn sides_cross(body: &Body, f: FaceId, (a, b): (&Side, &Side), pinches: bool, m:
         pinches && s0 * s1 < 0.0 && s0.abs().min(s1.abs()) > TURN
     };
     let other = &body.curves[y.curve];
-    meets.into_iter().any(|meet| match meet {
+    let wrong = meets.into_iter().any(|meet| match meet {
         Meet2::Point { ta, .. } => match nearest(ta) {
             None => true,
             Some((d, reach, _)) if d <= reach => false,
@@ -329,7 +365,8 @@ fn sides_cross(body: &Body, f: FaceId, (a, b): (&Side, &Side), pinches: bool, m:
                 .any(|(d, reach, _)| d <= reach);
             !from_vertex || turns(ta[0], ta[1])
         }
-    })
+    });
+    wrong.then_some(Met::Surely)
 }
 
 /// Edges further apart than this many tolerances have parted.

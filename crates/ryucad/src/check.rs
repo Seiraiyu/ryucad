@@ -33,12 +33,13 @@ use ryu_session::job::Phase;
 use serde_json::{Value, json};
 
 /// Every finding's code and severity: `doctor`'s issues keep their own.
-pub const CODES: [(&str, &str); 42] = [
+pub const CODES: [(&str, &str); 43] = [
     ("feature_failed", "error"),
     ("assembly_unsolved", "error"),
     ("mate_out_of_limits", "error"),
     ("faces_intersect", "error"),
     ("edges_self_intersect", "error"),
+    ("outlines_self_intersect", "error"),
     ("faces_too_close", "warning"),
     ("cannot_check", "warning"),
     ("mesh_faults", "error"),
@@ -237,7 +238,9 @@ fn body_findings(
     }
     use ryukei::check::Fault;
     let name = |f| b.body.face(f).expect("live").name.to_string();
-    let (mut crossing, mut unchecked, mut folded) = (Vec::new(), Vec::new(), Vec::new());
+    let edge_name = |e| b.body.edge(e).expect("live").name.to_string();
+    let (mut crossing, mut unchecked) = (Vec::new(), Vec::new());
+    let (mut folded, mut outlines) = (Vec::new(), Vec::new());
     // A cancel stops the check inside the kernel: the request answers
     // `cancelled` (plan 15.A).
     let found =
@@ -255,7 +258,10 @@ fn body_findings(
             }
             Fault::CannotCheck { a, b } => unchecked.push(json!([name(a), name(b)])),
             Fault::EdgeMeetsItself { edge, .. } => {
-                folded.push(json!(b.body.edge(edge).expect("live").name.to_string()));
+                folded.push(json!(edge_name(edge)));
+            }
+            Fault::OutlineCrossesItself { face, edges } => {
+                outlines.push(json!({"face": name(face), "edges": edges.map(edge_name)}));
             }
             other => crossing.push(json!({"kind": format!("{other:?}")})),
         }
@@ -285,6 +291,19 @@ fn body_findings(
             ),
         );
         f["edges"] = json!(folded);
+        out.push(f);
+    }
+    if !outlines.is_empty() {
+        let mut f = finding(
+            "outlines_self_intersect",
+            part,
+            feature,
+            format!(
+                "{part}/{feature}: the outline(s) of {} flat face(s) cross themselves",
+                outlines.len()
+            ),
+        );
+        f["outlines"] = json!(outlines);
         out.push(f);
     }
     if !unchecked.is_empty() {
