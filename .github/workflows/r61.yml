@@ -4,26 +4,42 @@ on:
     branches: [scratch-r61-card]
 permissions:
   contents: read
-  actions: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
 jobs:
   card:
     runs-on: ubuntu-latest
-    timeout-minutes: 75
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
         with: { fetch-depth: 0 }
+      - run: rustup toolchain install
       - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - name: built at its own path
+        shell: bash
+        run: |
+          mkdir -p /tmp/r61 out card/target/release/deps card/target/tmp
+          git worktree add -q --detach /tmp/r61/card a2fdc8a5bb2109d381a2d55d4b329c0656145fa4
+          cd /tmp/r61/card
+          cargo build --release -p ryucad --bin ryucad
+          cargo test --release --no-run -p ryucad-app --test frame_bar
+          cp $(ls target/release/deps/frame_bar-* | grep -v '\.d$') target/release/deps/frame_bar
+          cd -
+          cp /tmp/r61/card/target/release/ryucad card/target/release/
+          cp /tmp/r61/card/target/release/deps/frame_bar card/target/release/deps/
+          tar czf out/card.tgz -C card target
+          sha256sum card/target/release/ryucad card/target/release/deps/frame_bar
+      - uses: actions/upload-artifact@v4
+        with: { name: frame-bar-card, path: out, retention-days: 7 }
       - name: the judge, a scene too heavy, and X-ray, on the software adapter
         shell: bash
-        env: { GH_TOKEN: "${{ github.token }}" }
         run: |
-          mkdir -p /tmp/r61 dl
-          git worktree add -q --detach /tmp/r61/card 62d6b4fc0f436c84a3ea0c10bc5f0f8b763379aa
-          gh run download 52975820614 -n frame-bar-card -D dl
-          tar xzf dl/card.tgz -C /tmp/r61/card
           cd /tmp/r61/card/crates/ryucad-app
-          T=../../target/release/deps/frame_bar; sha256sum $T
+          T=../../target/release/deps/frame_bar
           $T a_frame_the_card
           export RYUCAD_TEST_PREBUILT=1
           timeout 2400 $T --ignored --nocapture --test-threads=1 s13_ 2>&1 | tail -90
           timeout 1500 $T --ignored --nocapture --test-threads=1 s9_x_ray 2>&1 | tail -120
+      - if: always()
+        run: cargo clippy -p ryucad-app --test frame_bar -- -D warnings
