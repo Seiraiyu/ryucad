@@ -34,6 +34,9 @@ pub struct Person<V> {
     pub selection: Vec<String>,
     pub highlights: Vec<Highlight>,
     pub view: V,
+    /// Which of the session's announcements this is as of, 0 where it
+    /// doesn't say: a higher one is later (#2666).
+    pub seq: u64,
 }
 
 impl<V> std::ops::Deref for Person<V> {
@@ -88,6 +91,7 @@ impl<V: View> Person<V> {
             selection: strings(&v["selection"]),
             highlights,
             view: V::from_json(v),
+            seq: v["seq"].as_u64().unwrap_or_default(),
         })
     }
 }
@@ -110,7 +114,8 @@ impl<V> Default for People<V> {
 }
 
 impl<V: View> People<V> {
-    /// Replaces everyone from a `participants` list.
+    /// Replaces everyone from a `participants` list: a session's first,
+    /// which counts from its own start.
     pub fn reset(&mut self, list: &Value) {
         self.all = list
             .as_array()
@@ -122,15 +127,53 @@ impl<V: View> People<V> {
         self.generation += 1;
     }
 
-    /// Takes a `participant.changed` notification.
+    /// Takes a `participants` list asked for later: whoever a notification
+    /// told of since stays as it said.
+    pub fn listed(&mut self, list: &Value) {
+        let was = std::mem::take(&mut self.all);
+        self.reset(list);
+        for (id, p) in was {
+            if let Some(now) = self.all.get_mut(&id)
+                && p.seq > now.seq
+            {
+                *now = p;
+            }
+        }
+    }
+
+    /// Takes a `participant.changed` notification, unless it is older than
+    /// what is known of them already.
     pub fn changed(&mut self, params: &Value) {
         let id = params["participant"]["id"].as_str().unwrap_or_default();
         if params["left"] == true {
             self.all.remove(id);
         } else if let Some(p) = Person::<V>::from_json(&params["participant"]) {
+            if self.all.get(&p.id).is_some_and(|was| p.seq < was.seq) {
+                return;
+            }
             self.all.insert(p.id.clone(), p);
         }
         self.generation += 1;
+    }
+
+    /// Notes what a request's answer is as of (its `participant` and
+    /// `seq`), so that a notification made before it, and come after, is
+    /// dropped: the notification with the answer's own number, or a later
+    /// one, brings the rest. Whether the answer is as late as what is
+    /// known; one that isn't says nothing new.
+    pub fn answered(&mut self, result: &Value) -> bool {
+        let who = result["participant"].as_str();
+        let (Some(p), Some(seq)) = (
+            who.and_then(|id| self.all.get_mut(id)),
+            result["seq"].as_u64(),
+        ) else {
+            return true;
+        };
+        if seq < p.seq {
+            return false;
+        }
+        p.seq = seq;
+        true
     }
 
     pub fn get(&self, id: &str) -> Option<&Person<V>> {
@@ -253,5 +296,38 @@ mod tests {
         let g = p.generation;
         p.changed(&json!({"participant": {"id": "p-2"}, "left": true}));
         assert!(p.get("p-2").is_none() && p.generation > g);
+    }
+
+    /// #2666: notifications and answers come on two connections.
+    #[test]
+    fn what_is_older_than_what_is_known_is_dropped() {
+        let on = |sheet: &str, seq: u64| {
+            json!({"id": "p-1", "kind": "human", "name": "me", "selection": [],
+                   "highlights": [], "view": {"sheet": sheet}, "seq": seq})
+        };
+        let mut p = People::<Sheet>::default();
+        p.reset(&json!([on("a", 3)]));
+        let sheet = |p: &People<Sheet>| p.get("p-1").unwrap().sheet.clone().unwrap();
+        // An answer as of 5: the notification before it no longer counts,
+        // its own does, and so does one after.
+        assert!(p.answered(&json!({"participant": "p-1", "seq": 5})));
+        p.changed(&json!({"participant": on("b", 4)}));
+        assert_eq!(sheet(&p), "a");
+        p.changed(&json!({"participant": on("c", 5)}));
+        assert_eq!(sheet(&p), "c");
+        p.changed(&json!({"participant": on("d", 7)}));
+        assert_eq!(sheet(&p), "d");
+        // An answer, or a list, made before that notification.
+        assert!(!p.answered(&json!({"participant": "p-1", "seq": 6})));
+        p.listed(&json!([on("e", 6)]));
+        assert_eq!(sheet(&p), "d");
+        p.listed(&json!([on("f", 7)]));
+        assert_eq!(sheet(&p), "f");
+        // Another session counts from its own start.
+        p.reset(&json!([on("g", 1)]));
+        assert_eq!(sheet(&p), "g");
+        // One that doesn't count is taken as it comes.
+        assert!(p.answered(&json!({"participant": "p-1"})));
+        assert!(p.answered(&json!({})));
     }
 }
