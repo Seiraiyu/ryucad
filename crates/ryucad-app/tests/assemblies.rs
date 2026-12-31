@@ -396,13 +396,13 @@ fn a_notification_before_the_answer_undoes_nothing_shown() {
     assert_eq!(selected(&ws), [b1.clone(), b2.clone()]);
     ws.select(vec![b1.clone()], SelectMode::Remove);
     heard(&mut ws, &before);
-    assert_eq!(selected(&ws), [b2.clone()]);
+    assert_eq!(selected(&ws), [b2.as_str()]);
     assert!(ws.wait_until(WAIT, |ws| ws.idle()));
-    assert_eq!(selected(&ws), [b2.clone()]);
+    assert_eq!(selected(&ws), [b2.as_str()]);
     // One the session refuses goes, back to what it has.
     ws.select(vec!["frame/none".into()], SelectMode::Replace);
     assert!(ws.wait_until(WAIT, |ws| ws.idle()));
-    assert_eq!(selected(&ws), [b2.clone()]);
+    assert_eq!(selected(&ws), [b2.as_str()]);
 
     let before = told(&p);
     let plane = ryucad::section::Plane::new([0.0; 3], [0.0, 0.0, 1.0]).unwrap();
