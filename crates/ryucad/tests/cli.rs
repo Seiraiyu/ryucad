@@ -10864,6 +10864,59 @@ fn credential_helpers_are_told_not_to_prompt() {
     assert!(message.contains(&format!("git ls-remote {url}")), "{v}");
 }
 
+/// #2186: a failed fetch says what the server answered, and a token in its
+/// URL is in neither command's output nor the daemon's log and records.
+#[test]
+fn a_failed_fetch_tells_no_token_and_logs_none() {
+    use std::io::{BufRead, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut head = std::io::BufReader::new(stream.try_clone().unwrap()).lines();
+            while head.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+            let _ = stream.write_all(
+                b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    let url = format!("http://s3cret@127.0.0.1:{port}/lib.git");
+    for root in [&p.direct, &p.daemon] {
+        let out = p
+            .piped(root, &["deps", "add", &url])
+            .env("RYUCAD_DEPS_DIR", root.with_extension("deps"))
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert_eq!(out.status.code(), Some(4), "{said}");
+        assert!(said.contains("the server answered HTTP 503"), "{said}");
+        assert!(
+            said.contains(&format!("http://***@127.0.0.1:{port}/lib.git")),
+            "{said}"
+        );
+        assert!(!said.contains("s3cret"), "{said}");
+    }
+    // What the daemon keeps beside its socket, its log among it.
+    let mut logs = 0;
+    for f in fs::read_dir(&p.run).unwrap() {
+        let f = f.unwrap().path();
+        logs += usize::from(f.extension().is_some_and(|e| e == "log"));
+        if f.is_file() {
+            let bytes = fs::read(&f).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains("s3cret"), "{}: {text}", f.display());
+        }
+    }
+    assert!(logs > 0, "the daemon has a log in {}", p.run.display());
+}
+
 #[test]
 fn annotations_from_the_cli() {
     let p = Pair::new();

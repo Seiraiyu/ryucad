@@ -548,17 +548,10 @@ pub(crate) mod tests {
         assert!(!all.contains("s3cret"), "{all}");
     }
 
-    /// Fetches `url` into a fresh cache, with `header` in Git's
-    /// configuration as `http.extraHeader`.
-    fn refused(url: &str, header: Option<&str>) -> Error {
+    /// Fetches `url` into a fresh cache, which fails.
+    fn refused(url: &str) -> Error {
         let cached = tempfile::tempdir().unwrap();
         let cache = Cache::new(cached.path());
-        if let Some(h) = header {
-            let path = cache.path(url);
-            std::fs::create_dir_all(&path).unwrap();
-            git(&path, &["init", "-q", "--bare"]);
-            git(&path, &["config", "http.extraHeader", h]);
-        }
         let e = cache.fetch(url, &[""]).unwrap_err();
         assert_eq!(e.code, Code::DependencyFetchFailed, "{e:?}");
         let reason = e.details["reason"].as_str().unwrap();
@@ -575,7 +568,7 @@ pub(crate) mod tests {
     #[test]
     fn a_failed_fetch_gives_the_cause_under_gits_words() {
         let (base, _) = http::tests::answering(&["HTTP/1.1 503 Unavailable"]);
-        let e = refused(&format!("{base}/lib.git"), None);
+        let e = refused(&format!("{base}/lib.git"));
         assert!(
             reason(&e).starts_with("Transport handshake failed: "),
             "{e:?}"
@@ -590,12 +583,12 @@ pub(crate) mod tests {
             let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
             l.local_addr().unwrap().port()
         };
-        let e = refused(&format!("http://127.0.0.1:{port}/lib.git"), None);
+        let e = refused(&format!("http://127.0.0.1:{port}/lib.git"));
         assert!(reason(&e).contains("handshake failed: "), "{e:?}");
         assert!(reason(&e).contains("io: "), "{e:?}");
         // No right to it: how to sign in.
         let (base, _) = http::tests::answering(&["HTTP/1.1 403 Forbidden"]);
-        let e = refused(&format!("{base}/lib.git"), None);
+        let e = refused(&format!("{base}/lib.git"));
         assert!(e.message.contains("git ls-remote"), "{e:?}");
     }
 
@@ -610,34 +603,43 @@ pub(crate) mod tests {
             "s3cret-user:s3cret-pass@",
             "s3cret-user:s3cret/s3cret-pass@",
         ] {
-            let e = refused(&format!("http://{who}{host}/lib.git"), None);
+            let e = refused(&format!("http://{who}{host}/lib.git"));
             assert_eq!(e.details["url"], format!("http://***@{host}/lib.git"));
         }
-        let e = refused(&format!("{base}/lib.git?token=s3cret-query"), None);
+        let e = refused(&format!("{base}/lib.git?token=s3cret-query"));
         assert_eq!(e.details["url"], format!("{base}/lib.git?***"));
-        let e = refused(&format!("{base}/lib.git"), None);
+        let e = refused(&format!("{base}/lib.git"));
         assert_eq!(e.details["url"], format!("{base}/lib.git"));
     }
 
-    /// A credential in a header Git's configuration adds: the server gets
-    /// it, and the error doesn't.
+    /// A credential in a header, as gix sends one a helper gave: the server
+    /// gets it, and the error doesn't. (Over `http://` gix never sends one,
+    /// so the client is asked as gix would ask it.)
     #[test]
     fn a_failed_fetch_hides_a_credential_in_a_header() {
+        use gix::protocol::transport::client::blocking_io::http::Http;
+        use std::io::Read;
         let (base, seen) = http::tests::answering(&["HTTP/1.1 503 Unavailable"]);
-        refused(
-            &format!("{base}/lib.git"),
-            Some("Authorization: Bearer s3cret-pass"),
-        );
-        let seen = seen.lock().unwrap().join("\n");
-        assert!(seen.contains("s3cret-pass"), "the header was sent: {seen}");
-        // One no request can carry.
-        let e = refused(
-            &format!("{base}/lib.git"),
-            Some("Authorization: Bearer s3cret-pass\u{1}"),
-        );
+        let base = format!("{base}/lib.git");
+        // The second is one no request can carry.
+        for header in [
+            "Authorization: Basic s3cret-pass",
+            "Authorization: Basic s3cret-pass\u{1}",
+        ] {
+            let mut client = http::Ureq::default();
+            let mut got = client
+                .get(&format!("{base}/info/refs"), &base, [header])
+                .unwrap();
+            let e = got.headers.read(&mut [0; 8]).unwrap_err();
+            let e = failure(&base, &e);
+            no_secret(&e);
+            assert!(!reason(&e).is_empty(), "{e:?}");
+        }
+        let seen = seen.lock().unwrap();
+        assert_eq!(seen.len(), 1, "{seen:?}");
         assert!(
-            reason(&e).starts_with("Transport handshake failed: "),
-            "{e:?}"
+            seen[0].contains("s3cret-pass"),
+            "the header was sent: {seen:?}"
         );
     }
 
@@ -651,7 +653,7 @@ pub(crate) mod tests {
             "http://s3cret-user:s3cret-pass@{host}/s3cret-path/lib.git/info/refs?service=git-upload-pack&t=s3cret-query"
         );
         let (base, _) = http::tests::answering(&["HTTP/1.1 302 Found", &format!("Location: {to}")]);
-        refused(&format!("{base}/lib.git"), None);
+        refused(&format!("{base}/lib.git"));
         let seen = seen.lock().unwrap().join("\n");
         assert!(
             seen.contains("s3cret-path"),
@@ -662,7 +664,7 @@ pub(crate) mod tests {
             "HTTP/1.1 302 Found",
             "Location: http://s3cret-user:s3cret-pass@[s3cret-path?s3cret-query",
         ]);
-        refused(&format!("{base}/lib.git"), None);
+        refused(&format!("{base}/lib.git"));
     }
 
     #[test]
