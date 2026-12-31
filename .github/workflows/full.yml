@@ -695,6 +695,26 @@ jobs:
         env:
           RYUEDA_CHECK_KEPT: 1
 
+  writes-twice:
+    # ryucad's unit tests with every write run twice, the first taken back
+    # (#2747): RYUCAD_CHECK_TWICE panics where the second does anything
+    # else, so a write that meets somebody's save can be run again. A job
+    # of its own after `cpu-levels`, as `kept-checks` is.
+    name: ryucad's writes can be run again
+    needs: cpu-levels
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - run: cargo test -p ryucad --release --no-fail-fast --lib
+        env:
+          RYUCAD_CHECK_TWICE: 1
+
   devcontainer:
     name: devcontainer (${{ matrix.part }}/${{ matrix.of }})
     runs-on: ${{ matrix.os }}
