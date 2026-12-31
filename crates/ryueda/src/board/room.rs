@@ -201,6 +201,63 @@ pub(crate) fn before_fill(
     out
 }
 
+/// A board's rooms as areas, for copper not yet in its shapes (#2216).
+pub(crate) struct Areas(Vec<(RoomInfo, Area)>);
+
+impl Areas {
+    pub(crate) fn of(rooms: Vec<RoomInfo>) -> Areas {
+        let opts = BodyOptions::default();
+        let of = |r: RoomInfo| {
+            let a = Area::of(&r.shape, &opts);
+            (r, a)
+        };
+        Areas(rooms.into_iter().map(of).collect())
+    }
+
+    /// The rooms an item of this shape, on these sides, lies in.
+    pub(crate) fn of_item(&self, shape: &Shape, sides: [bool; 2]) -> Rooms {
+        let areas = self.0.iter().map(|(r, a)| (r, a));
+        item_rooms(areas, shape, sides, &BodyOptions::default())
+    }
+}
+
+/// The sides a pad is in a room by: the bottom when it is on it.
+pub(crate) fn pad_sides(bottom: bool) -> [bool; 2] {
+    [!bottom, bottom]
+}
+
+/// The sides a via is on: its outer ends, or both when it is buried.
+pub(crate) fn via_sides(from: usize, to: usize, n: usize) -> [bool; 2] {
+    match (from == 0, to + 1 >= n) {
+        (false, false) => [true, true],
+        on => on.into(),
+    }
+}
+
+/// The rooms one item lies in, by its shape and the sides it is on.
+fn item_rooms<'a>(
+    areas: impl Iterator<Item = (&'a RoomInfo, &'a Area)>,
+    shape: &Shape,
+    sides: [bool; 2],
+    opts: &BodyOptions,
+) -> Rooms {
+    let mut got = Rooms::default();
+    let mut body: Option<Body> = None;
+    for (r, a) in areas {
+        if !holds_sides(r, sides) || !a.near(shape) {
+            continue;
+        }
+        let b = body.get_or_insert_with(|| Body::of_shape(shape, opts));
+        if a.holds(b) {
+            got.inside.push(r.id.clone());
+            got.touching.push(r.id.clone());
+        } else if a.touches(b) {
+            got.touching.push(r.id.clone());
+        }
+    }
+    got
+}
+
 fn areas_of<'a>(s: &'a BoardShapes, opts: &BodyOptions) -> Vec<(&'a RoomInfo, Area)> {
     (s.rooms.iter())
         .map(|r| (r, Area::of(&r.shape, opts)))
@@ -352,20 +409,7 @@ fn judged(s: &BoardShapes, last: Option<(Membership, &Dirty)>) -> (Membership, V
     let mut now: BTreeMap<String, Rooms> = BTreeMap::new();
     let again = |r: &str| asked.as_ref().is_none_or(|a| a.refs.contains(r));
     let mut judge = |reference: String, shape: &Shape, sides: [bool; 2]| {
-        let mut got = Rooms::default();
-        let mut body: Option<Body> = None;
-        for (r, a) in &areas {
-            if !holds_sides(r, sides) || !a.near(shape) {
-                continue;
-            }
-            let b = body.get_or_insert_with(|| Body::of_shape(shape, &opts));
-            if a.holds(b) {
-                got.inside.push(r.id.clone());
-                got.touching.push(r.id.clone());
-            } else if a.touches(b) {
-                got.touching.push(r.id.clone());
-            }
-        }
+        let got = item_rooms(areas.iter().map(|(r, a)| (*r, a)), shape, sides, &opts);
         if !got.touching.is_empty() {
             now.insert(reference, got);
         }
@@ -374,7 +418,7 @@ fn judged(s: &BoardShapes, last: Option<(Membership, &Dirty)>) -> (Membership, V
         judge(c.owner.clone(), &c.shape, [!c.bottom, c.bottom]);
     }
     for p in s.pads.iter().filter(|p| again(&p.reference)) {
-        judge(p.reference.clone(), &p.copper, [!p.bottom, p.bottom]);
+        judge(p.reference.clone(), &p.copper, pad_sides(p.bottom));
     }
     let asks = |ids: Option<&BTreeSet<&str>>, id: &str| ids.is_none_or(|i| i.contains(id));
     let tracks = asked.as_ref().map(|a| &a.tracks);
@@ -388,13 +432,11 @@ fn judged(s: &BoardShapes, last: Option<(Membership, &Dirty)>) -> (Membership, V
     }
     let vias = asked.as_ref().map(|a| &a.vias);
     for v in s.vias.iter().filter(|v| asks(vias, v.id.as_str())) {
-        let (top, bottom) = (v.from == 0, v.to + 1 >= n);
-        let sides = if top || bottom {
-            [top, bottom]
-        } else {
-            [true, true]
-        };
-        judge(format!("{board}:via/{}", v.id), &v.shape, sides);
+        judge(
+            format!("{board}:via/{}", v.id),
+            &v.shape,
+            via_sides(v.from, v.to, n),
+        );
     }
     // A board drawing's copper (ryueda 25.B); a part's graphics are its
     // part's.

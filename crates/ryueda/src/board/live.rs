@@ -1661,6 +1661,98 @@ pub(crate) mod tests {
         }
     }
 
+    /// #2216: openings follow the rooms their rules name, and move with a
+    /// room as a rebuild does.
+    #[test]
+    fn openings_follow_the_rooms_their_rules_name() {
+        use crate::board::rules::ViaMask;
+        use serde_json::json;
+        const MM: i64 = 1_000_000;
+        let (_d0, p0, id) = placed();
+        let nets = nets_of(&p0);
+        let first = Live::build(&p0, &p0.boards[&id]).unwrap();
+        let pads = first.check().shapes.pads.clone();
+        let far = |x: &&crate::board::shapes::PadInfo| {
+            let d = (x.at.x - pads[0].at.x).abs() + (x.at.y - pads[0].at.y).abs();
+            d > 6 * MM && x.occurrence != pads[0].occurrence
+        };
+        let ends = [&pads[0], pads.iter().find(far).unwrap()];
+        // A room round one pad and the via beside it, 2 mm each way.
+        let room = |i: usize| {
+            let (x, y, g) = (ends[i].at.x, ends[i].at.y, 2 * MM);
+            let to = |x: i64, y: i64| json!({"type": "line", "to": [x, y]});
+            let edges = [
+                to(x + g, y - g),
+                to(x + g, y + g),
+                to(x - g, y + g),
+                to(x - g, y - g),
+            ];
+            let v = json!({"format": 1, "kind": "ryueda.room", "parts": {"part": "none"},
+                "contour": {"start": [x - g, y - g], "edges": edges}});
+            ("boards/b/rooms/r.json".to_owned(), v.to_string())
+        };
+        let via = |i: usize| {
+            let at = [ends[i].at.x, ends[i].at.y + 3 * MM / 2];
+            let v = json!({"format": 1, "kind": "ryueda.via", "net": nets[0],
+                "at": at, "drill_nm": 300_000, "diameter_nm": 600_000});
+            (format!("boards/b/vias/v{i}.json"), v.to_string())
+        };
+        let hole = |i: usize| {
+            let at = [ends[i].at.x, ends[i].at.y - 3 * MM / 2];
+            let v = json!({"format": 1, "kind": "ryueda.hole", "at": at,
+                "drill_nm": 300_000, "pad_nm": 600_000, "plated": true});
+            (format!("boards/b/holes/h{i}.json"), v.to_string())
+        };
+        let rules = json!({"format": 3, "kind": "ryueda.board-rules", "scoped": {
+            "in": {"priority": 1, "scope": {"region": "r"}, "set": {
+                "mask": {"expansion_nm": 123_000}, "paste": {"margin_nm": -77_000},
+                "via_mask": "untented"}},
+        }});
+        let with = |i: usize| {
+            let rules = ("boards/b/rules.json".to_owned(), rules.to_string());
+            placed_with(&[via(0), via(1), hole(0), hole(1), room(i), rules])
+        };
+        let (_d, one, _) = with(0);
+        let (_d2, other, _) = with(1);
+        let mut live = Live::build(&one, &one.boards[&id]).unwrap();
+        for (p, i) in [(None, 0), (Some(&other), 1), (Some(&one), 0)] {
+            let what = format!("the room round {i}");
+            if let Some(p) = p {
+                live.update(p, &p.boards[&id]).unwrap();
+                as_rebuilt(&live, p, &id, &what);
+            }
+            let s = &live.check().shapes;
+            for k in [0, 1] {
+                let by = |x: &Option<crate::board::opening::Change>, nm: i64| {
+                    x.as_ref()
+                        .is_some_and(|c| c.change_nm == nm && c.source == "rule:in")
+                };
+                let pad = (s.pads.iter())
+                    .find(|x| x.reference == ends[k].reference)
+                    .unwrap();
+                let side = usize::from(!pad.top);
+                assert_eq!(by(&pad.openings.mask[side], 123_000), k == i, "{what}");
+                if pad.openings.paste[side].is_some() {
+                    assert_eq!(by(&pad.openings.paste[side], -77_000), k == i, "{what}");
+                }
+                let ring = (s.pads.iter())
+                    .find(|x| x.reference == format!("b:hole/h{k}"))
+                    .unwrap();
+                assert_eq!(by(&ring.openings.mask[0], 123_000), k == i, "{what}");
+                let via = (s.vias.iter())
+                    .find(|v| v.id.as_str() == format!("v{k}"))
+                    .unwrap();
+                assert_eq!(via.mask == ViaMask::Untented, k == i, "{what}");
+                let opened = s.layers["mask.top"]
+                    .iter()
+                    .any(|(o, _)| *o == format!("b:via/v{k}"));
+                assert_eq!(opened, k == i, "{what}");
+            }
+            let warned = crate::error::Code::RuleScopeUnreliable;
+            assert!(live.check().findings.iter().all(|f| f.code != warned));
+        }
+    }
+
     /// #2209, #2210: who lies in a pour is carried over an edit, and is
     /// what a rebuild says: a pour shrunk, grown, gone, of another net or
     /// on another layer, and a track or via that moves, goes or comes.

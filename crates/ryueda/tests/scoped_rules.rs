@@ -151,10 +151,9 @@ macro_rules! rows {
     };
 }
 
-/// Made before the rooms are known (#2216).
-const MADE_FIRST: &str = "used while openings are made, before rooms are known: #2216";
-/// What a pour is filled with: it follows rooms, and no pour, since none
-/// is filled yet.
+/// What openings are made with and pours filled with (#2216): it follows
+/// rooms, and no pour, since none is filled yet.
+const OPENS: &str = "what openings are made with: live.rs tests it by room";
 const FILLS: &str = "what a pour is filled with: live.rs tests it by room";
 const DRAWN: &str = "what the router or a command draws with, judged by no check";
 
@@ -183,9 +182,9 @@ rows! {
         By::Two
     ),
     via_in_pad: Row::Judged(Code::DrcViaInPad, json!("forbidden"), &[Pad], By::One),
-    mask: Row::Not(MADE_FIRST),
-    via_mask: Row::Not(MADE_FIRST),
-    paste: Row::Not(MADE_FIRST),
+    mask: Row::Not(OPENS),
+    via_mask: Row::Not(OPENS),
+    paste: Row::Not(OPENS),
     mask_sliver_min_nm: Row::Judged(Code::DrcMaskSliver, json!(2 * MM), &[Pad], By::Two),
     silk_to_mask_nm: Row::Judged(Code::SilkOverPad, json!(2 * MM), &[Silk], By::One),
     silk_to_via_nm: Row::Judged(Code::SilkOverVia, json!(3 * MM), &[Silk], By::One),
@@ -613,9 +612,8 @@ fn every_setting_follows_every_scope_its_objects_know() {
 
 /// The scope warning's table says of each setting what it judges can
 /// answer: a room or a pour is followed where something it judges is in
-/// one, but by the openings, made before rooms are known (#2216), and by a
-/// pour's fill, made before anything is in a pour; and what no check judges
-/// is shown neither way.
+/// one, but openings and a pour's fill are made before anything is in a
+/// pour (#2216); and what no check judges is shown neither way.
 #[test]
 fn the_scope_warnings_rows_are_what_each_setting_judges() {
     // Those whose value a pour's fill is made with, too.
@@ -640,13 +638,13 @@ fn the_scope_warnings_rows_are_what_each_setting_judges() {
                 Some(Honours::Yes)
             }
             Row::Judged(..) => Some(Honours::Never),
-            // Tested in rules.rs: parts, in rooms and in no pour.
-            Row::Not(_) if name == "polarised_same" => Some(match key {
+            Row::Not(DRAWN) => Some(Honours::Unshown),
+            // The openings; and `polarised_same`, tested in rules.rs: parts,
+            // in rooms and in no pour.
+            Row::Not(_) => Some(match key {
                 "region" => Honours::Yes,
                 _ => Honours::Never,
             }),
-            Row::Not(DRAWN) => Some(Honours::Unshown),
-            Row::Not(_) => Some(Honours::Never),
         };
         let (room, pour) = (want("region"), want("in_pour"));
         if (room, pour) != (said.map(|s| s.1), said.map(|s| s.2)) {
