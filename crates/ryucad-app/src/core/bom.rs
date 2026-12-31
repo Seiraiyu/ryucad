@@ -282,9 +282,7 @@ impl BomTab {
             self.flat_lines = self.flat(f);
         }
         self.mark();
-        if v.get("tree").is_none() {
-            return None;
-        }
+        v.get("tree")?;
         if let Some(c) = self.conflict.take() {
             let line = self
                 .tree
