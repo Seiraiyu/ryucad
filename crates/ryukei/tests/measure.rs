@@ -8,8 +8,8 @@ use ryukei::blend::{BlendKind, EdgeBlend, blend};
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::geom::{Point3, Rigid, Surface, Vector3};
 use ryukei::measure::{
-    DistanceOptions, EdgeShape, Entity, FaceShape, MassOptions, MassProperties, Properties, Value,
-    distance, farthest, mass, properties,
+    DistanceOptions, EdgeShape, Entity, ExtentOptions, FaceShape, MassOptions, MassProperties,
+    Properties, Value, distance, extent, farthest, mass, properties,
 };
 use ryukei::mesh::{MeshParams, tessellate};
 use ryukei::name::Derive;
@@ -514,6 +514,43 @@ fn a_gently_bent_panel_is_measured_by_its_own_size() {
                 // Twice a ten-thousandth of the panel's diagonal.
                 assert!(d.distance.bound() < 3e-5, "R{r}: {d:?}");
                 assert!((d.points[0].distance(d.points[1]) - d.distance.value()).abs() < 1e-12);
+            }
+        }
+    }
+}
+
+/// #2552: the extent of a face bent to a large radius, with a bore through
+/// it whose rim has no closed form, is measured to the face's own size:
+/// along the radius to its crown and corners, and across to its sides.
+#[test]
+fn a_gently_bent_face_s_extent_is_measured_by_its_own_size() {
+    let w = 0.05;
+    let turned = Rigid::rotation(Vector3::new(1.0, 2.0, 3.0).normalize().unwrap(), 1.1);
+    for r in [1.0, 5.0, 40.0] {
+        let place = Vector3::new(-w, r - 0.02, -w);
+        let (b, _) = bent(r, 0.002, place, [2.0 * w, 0.04, 2.0 * w]);
+        let along_y = Rigid::rotation(ryukei::geom::UnitVector3::X, -PI / 2.0);
+        let bore = at(0.02, r - 0.03, 0.01).then_after(&along_y);
+        let (rod, _) = primitive::cylinder(OpKey(4), 0.01, 0.06, &Rigid::IDENTITY).unwrap();
+        let b = run(BooleanOp::Subtract, &b, &[(&rod, bore)]);
+        let is = |f: &_| matches!(b.surface(b.face(*f).unwrap().surface), Some(Surface::Cylinder(c)) if (c.radius() - r).abs() < 1e-9);
+        let face = Entity::Face(b.faces().find(is).unwrap());
+        let low = (r * r - w * w).sqrt();
+        for p in [Rigid::IDENTITY, turned] {
+            for (d, lo, hi) in [
+                (Vector3::new(0.0, 1.0, 0.0), low, r),
+                (Vector3::new(1.0, 0.0, 0.0), -w, w),
+                (Vector3::new(0.0, 0.0, 1.0), -w, w),
+            ] {
+                let d = p.apply_vector(d).normalize().unwrap();
+                let e = extent((&b, face, &p), d, &ExtentOptions::default()).unwrap();
+                for (v, want) in [(e.min, lo), (e.max, hi)] {
+                    assert!(matches!(v, Value::Bounded { .. }), "R{r}: {v:?}");
+                    assert!(v.holds(want, 1e-13), "R{r}: {v:?} doesn't hold {want}");
+                    assert!((v.value() - want).abs() < 1e-7, "R{r}: {v:?} for {want}");
+                    // Twice a ten-thousandth of the face's diagonal.
+                    assert!(v.bound() < 3e-5, "R{r}: {v:?} for {want}");
+                }
             }
         }
     }
