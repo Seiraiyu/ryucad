@@ -59,7 +59,8 @@ fn moments(m: &ryufield::FieldMesh) -> ([f64; 3], f64) {
 }
 
 fn apart(a: [f64; 3], b: [f64; 3]) -> f64 {
-    (0..3).map(|k| (a[k] - b[k]).powi(2)).sum::<f64>().sqrt()
+    let d = [a[0] - b[0], a[1] - b[1], a[2] - b[2]];
+    (d[0] * d[0] + d[1] * d[1] + d[2] * d[2]).sqrt()
 }
 
 /// #2456: a box's and a ball's moments, known exactly, lie within the
