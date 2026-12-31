@@ -10,7 +10,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        os: [ubuntu-latest, windows-latest]
+        os: [macos-latest]
     runs-on: ${{ matrix.os }}
     timeout-minutes: 180
     env:
@@ -49,3 +49,34 @@ jobs:
             three*
             two*
             oldwin1
+  ryuplm:
+    name: ryuplm ${{ matrix.part }} (macos-latest)
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [debug, release]
+    runs-on: macos-latest
+    timeout-minutes: 180
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_INCREMENTAL: "0"
+      PROPTEST_RNG_SEED: "7275"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cox/fix-2550-advice-windows-0.2
+      - run: git log -1 --format=%H && rustup toolchain install
+      - if: matrix.part == 'debug'
+        run: cargo test -p ryuplm -p ryuplm-app -p ryu-doc -p ryu-session --no-fail-fast
+      - if: ${{ !cancelled() && matrix.part == 'debug' }}
+        run: cargo clippy -p ryuplm -p ryuplm-app -p ryu-doc -p ryu-session --all-targets -- -D warnings
+      - if: matrix.part == 'release'
+        run: cargo test -p ryuplm --release --test bar -- --nocapture --test-threads 1
+      - if: ${{ !cancelled() && matrix.part == 'release' }}
+        run: cargo build --locked --release -p ryuplm -p ryuplm-app
+      - if: ${{ !cancelled() && matrix.part == 'release' }}
+        run: sh scripts/smoke-ryuplm.sh target/release/ryuplm target/release/ryuplm-app
+      - if: ${{ !cancelled() && matrix.part == 'release' }}
+        run: sh scripts/test-install-ryuplm.sh
+      - if: ${{ !cancelled() && matrix.part == 'release' }}
+        run: osacompile -o "$RUNNER_TEMP/ryuplm.app" packaging/macos/ryuplm.applescript
