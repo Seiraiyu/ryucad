@@ -1,0 +1,54 @@
+name: scratch 61 unite and frame bar
+on:
+  push:
+    branches: [scratch-r61-unite]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+jobs:
+  unite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo test --release -p ryukei --test unite_props -- --nocapture
+      - if: always()
+        run: cargo test --release -p ryukei --lib sweep::unite
+      - if: always()
+        run: cargo test --release -p ryukei --test determinism --test unite_glyphs
+      - if: always()
+        run: cargo test --release -p ryu-draw
+      - if: always()
+        run: cargo clippy -p ryukei -p ryu-draw --all-targets -- -D warnings
+  frame:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - name: both sides, each at its own path
+        run: |
+          mkdir -p /tmp/r61 out
+          for s in main:7e8138da3 paced:origin/frame-bar-paced; do
+            n=${s%%:*}
+            git worktree add -q --detach /tmp/r61/$n ${s#*:}
+            (cd /tmp/r61/$n && git rev-parse HEAD && cargo build --release -p ryucad --bin ryucad && cargo test --release --no-run -p ryucad-app --test frame_bar)
+            f=$(ls /tmp/r61/$n/target/release/deps/frame_bar-* | grep -v '\.d$')
+            mkdir -p $n/target/release/deps $n/target/tmp
+            cp /tmp/r61/$n/target/release/ryucad $n/target/release/
+            cp $f $n/target/release/deps/frame_bar
+            tar czf out/$n.tgz -C $n target
+            sha256sum $n/target/release/ryucad $n/target/release/deps/frame_bar
+            rm -rf /tmp/r61/$n/target; mkdir -p /tmp/r61/$n/target; tar xzf out/$n.tgz -C /tmp/r61/$n
+          done
+      - uses: actions/upload-artifact@v4
+        with: { name: frame-bar, path: out, retention-days: 7 }
+      - name: the packed branch side runs on the software adapter
+        run: |
+          cd /tmp/r61/paced/crates/ryucad-app
+          RYUCAD_TEST_PREBUILT=1 timeout 1500 ../../target/release/deps/frame_bar --ignored --nocapture --test-threads=1 s9_x_ray 2>&1 | tail -60
