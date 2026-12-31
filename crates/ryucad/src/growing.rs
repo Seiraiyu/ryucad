@@ -10,18 +10,11 @@ use crate::connector::Scope;
 use crate::doc::assembly::Rev;
 use crate::doc::files::Feature;
 use crate::doc::id::{CopyKey, Id};
-use crate::doc::mate::{Form, Mate};
 use crate::doc::project::Pieces;
 use crate::error::{Error, Result};
 use crate::rebuild::PartResult;
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
-
-/// How far from the assembly's origin its mates might take an instance
-/// ([`InPlace::reach`]) before each add solves again as alone: a quarter of
-/// the size box's half. An instance a solve puts outside the box fails, and
-/// so then does a mate on it; short of this none is put there.
-const REACH: f64 = ryukei::tol::SIZE_BOX_HALF / 4.0;
 
 /// One assembly a deferring capture adds to, as its last add left it.
 pub(crate) struct Growing {
@@ -70,22 +63,18 @@ pub(crate) fn listed_after(list: &str, id: &Id) -> Option<String> {
 }
 
 /// An assembly's instances as its rebuild places them, but where its mates
-/// put them: a connector's frame is in its instance's own coordinates.
+/// put them. That is all a mate's check reads of the rebuild: a connector's
+/// frame is in its instance's own coordinates, and a solve fails mates and
+/// patterns, never an instance (`mate::settle`: one it can't place stays as
+/// stored).
 pub(crate) struct InPlace {
     placed: BTreeMap<Id, Arc<Placed>>,
     models: BTreeMap<(Id, Rev), Arc<Model>>,
-    /// Which joined group each instance is in, and each group's instances
-    /// with how far each may be from the group's first.
-    group: BTreeMap<Id, usize>,
-    groups: Vec<Vec<(Id, f64)>>,
-    /// The furthest a stored origin, and the longest a group's distance.
-    origin: f64,
-    longest: f64,
 }
 
 impl InPlace {
     /// The instances of assembly `r`, whose listed features are `features`:
-    /// `None` when one failed.
+    /// `None` when one failed, or it holds more than instances and mates.
     pub fn of<'a>(
         r: &PartResult,
         features: impl Fn(&Id) -> Option<&'a Feature>,
@@ -93,29 +82,18 @@ impl InPlace {
         let mut out = InPlace {
             placed: BTreeMap::new(),
             models: BTreeMap::new(),
-            group: BTreeMap::new(),
-            groups: Vec::new(),
-            origin: 0.0,
-            longest: 0.0,
         };
-        let mut mates = Vec::new();
         for (id, o) in &r.features {
             match features(id)? {
                 Feature::Instance(i) => {
                     let p = o.as_ref().ok()?.instance()?;
                     out.models
                         .insert((i.part.clone(), i.rev.clone()), Arc::clone(&p.model));
-                    out.put(id, i.pose.origin_m, p.clone());
+                    out.put(id, p.clone());
                 }
-                Feature::Mate(m) => mates.push((id, m)),
+                Feature::Mate(_) => {}
                 _ => return None,
             }
-        }
-        for (id, m) in mates {
-            let a = crate::connector::resolve(id, "a", &m.a, &out).ok()?;
-            let b = crate::connector::resolve(id, "b", &m.b, &out).ok()?;
-            let by = out.length(m, &a, &b)?;
-            out.join(&a.instance, &b.instance, by);
         }
         Some(out)
     }
@@ -132,80 +110,9 @@ impl InPlace {
         self.models.insert(at, m);
     }
 
-    /// Instance `id`, stored at `origin`, placed as `p`.
-    pub fn put(&mut self, id: &Id, origin: [f64; 3], p: Placed) {
-        self.stored(origin);
-        self.group.insert(id.clone(), self.groups.len());
-        self.groups.push(vec![(id.clone(), 0.0)]);
+    pub fn put(&mut self, id: &Id, p: Placed) {
         self.placed.insert(id.clone(), Arc::new(p));
     }
-
-    /// An instance was added, stored at `origin`.
-    pub fn stored(&mut self, origin: [f64; 3]) {
-        self.origin = self.origin.max(norm(origin));
-    }
-
-    /// How far a mate may hold its two instances' origins apart.
-    pub fn length(
-        &self,
-        m: &Mate,
-        a: &crate::connector::Found,
-        b: &crate::connector::Found,
-    ) -> Option<f64> {
-        let l = crate::mate::limits(m);
-        let stop = l
-            .distance
-            .iter()
-            .flat_map(|r| [r.min, r.max])
-            .flatten()
-            .fold(0.0, |x: f64, y| x.max(y.abs()));
-        let driven = m.distance.as_ref().map_or(0.0, |d| d.meters().abs());
-        // One that lets them slide apart holds them no further than they
-        // are stored.
-        let free = match m.form {
-            Form::Slider | Form::Cylindrical | Form::Planar => {
-                let at = |i: &Id| Some(self.placed.get(i)?.pose.translation_part());
-                let (p, q) = (at(&a.instance)?, at(&b.instance)?);
-                norm([p.x - q.x, p.y - q.y, p.z - q.z])
-            }
-            Form::Fastened | Form::Revolute | Form::Ball => 0.0,
-        };
-        Some(norm(a.frame.origin) + norm(b.frame.origin) + stop + driven + free)
-    }
-
-    /// A mate holds `a` and `b` within `by` of each other: their groups are
-    /// one, the smaller's instances measured on from the larger's.
-    pub fn join(&mut self, a: &Id, b: &Id, by: f64) {
-        let (Some(&ga), Some(&gb)) = (self.group.get(a), self.group.get(b)) else {
-            return;
-        };
-        if ga == gb {
-            return;
-        }
-        let (keep, a, take, b) = if self.groups[ga].len() < self.groups[gb].len() {
-            (gb, b, ga, a)
-        } else {
-            (ga, a, gb, b)
-        };
-        let far = |g: &[(Id, f64)], x: &Id| g.iter().find(|(i, _)| i == x).map_or(0.0, |(_, d)| *d);
-        let on = far(&self.groups[keep], a) + by + far(&self.groups[take], b);
-        for (id, d) in std::mem::take(&mut self.groups[take]) {
-            let d = on + d;
-            self.longest = self.longest.max(d);
-            self.group.insert(id.clone(), keep);
-            self.groups[keep].push((id, d));
-        }
-    }
-
-    /// Whether its mates take no instance far enough for a solve to fail
-    /// one ([`REACH`]).
-    pub fn within_reach(&self) -> bool {
-        self.origin + 2.0 * self.longest <= REACH
-    }
-}
-
-fn norm(v: [f64; 3]) -> f64 {
-    ryukei::math::sqrt(v[0] * v[0] + v[1] * v[1] + v[2] * v[2])
 }
 
 impl Scope for InPlace {
@@ -642,22 +549,25 @@ mod tests {
         assert!(said >= 13, "only {said} of these batches are taken");
     }
 
-    /// An instance a solve would put outside the size box fails there, and
-    /// so does the next mate on it: past [`super::REACH`] each add solves.
+    /// An instance the solve can't place, past the size box, stays where it
+    /// is stored: a mate on it is taken, and the batch refused at its end.
     #[test]
-    fn a_chain_that_leaves_the_size_box_is_refused_where_it_was() {
+    fn a_chain_that_leaves_the_size_box_is_refused_as_it_was() {
         let p = start();
-        for step in ["10 m", "130 m", "300 m"] {
+        // Each pin a step past the last, stored where its mate wants it or
+        // as near as the box lets it be.
+        for (step, holds) in [(10.0, true), (100.0, true), (255.0, false), (300.0, false)] {
             let mut ops = Vec::new();
             for k in 0..4 {
-                ops.push(p.pin(&format!("q{k}"), [k as f64, 0.0, 5.0]));
+                let x = f64::min(step * (k + 1) as f64, 499.0);
+                ops.push(p.pin(&format!("q{k}"), [x * 1e3, 0.0, 5.0]));
             }
             for k in 0..4 {
                 let a = match k {
                     0 => format!("frame/base/slab/{}", p.top),
                     _ => format!("frame/q{}/shank/{}", k - 1, p.foot),
                 };
-                let at = json!({"origin": [step, 0, 0]});
+                let at = json!({"origin": [format!("{step} m"), 0, 0]});
                 ops.push(p.mate(
                     &format!("c{k}"),
                     &format!("q{k}"),
@@ -666,7 +576,16 @@ mod tests {
                 ));
             }
             let (m, b) = batch(&ops);
-            alike(&p, &[(Alice, m, b)], step);
+            let steps = [(Alice, m, b)];
+            alike(&p, &steps, &format!("{step} m"));
+            let said = &seen(&p, &steps, true).0[0];
+            match holds {
+                true => assert!(said.starts_with("Alice batch: ok"), "{step} m: {said}"),
+                false => assert!(
+                    said.starts_with("Alice batch: refused {\"code\":\"assembly_overconstrained\""),
+                    "{step} m: {said}"
+                ),
+            }
         }
     }
 

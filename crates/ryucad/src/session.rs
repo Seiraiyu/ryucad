@@ -967,15 +967,8 @@ impl Session {
         g.epoch = self.epoch;
         g.pieces = Some(pieces);
         g.list = Some(list);
-        match f {
-            Feature::Instance(i) => {
-                g.placeable.insert((i.part.clone(), i.rev.clone()));
-                if let Some(s) = &mut g.scope {
-                    s.stored(i.pose.origin_m);
-                }
-            }
-            Feature::Mate(m) => crate::mate::joined(&mut g, id, m),
-            _ => g.scope = None,
+        if let Feature::Instance(i) = f {
+            g.placeable.insert((i.part.clone(), i.rev.clone()));
         }
         self.growing = Some(g);
         #[cfg(test)]

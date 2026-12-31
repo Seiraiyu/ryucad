@@ -969,7 +969,8 @@ pub fn check(
 /// [`check`], and what the connectors follow ([`followed`]). In a batch
 /// adding to one assembly ([`crate::growing`]) a mate is checked in the
 /// instances as placed, with no solve of the mates before it: a connector's
-/// frame is its instance's own, wherever the mates put it (#1931). What
+/// frame is its instance's own, wherever the mates put it, and a solve
+/// never fails an instance (#1931). What
 /// that can't find sound is checked as alone, so a refusal is the same.
 pub(crate) fn checked(
     session: &mut crate::session::Session,
@@ -1010,11 +1011,7 @@ fn in_place(
     if m.a.copy.is_some() || m.b.copy.is_some() {
         return None;
     }
-    session
-        .growing(part)?
-        .scope
-        .as_ref()
-        .filter(|s| s.within_reach())?;
+    session.growing(part)?.scope.as_ref()?;
     crate::graph::check_order(session.project().part(part).ok()?, order, id, f).ok()?;
     mate_values(id, m).ok()?;
     limit_values(id, m).ok()?;
@@ -1038,7 +1035,7 @@ fn in_place(
         let placed = crate::assembly::place(root, &i, &children).ok()?;
         let s = session.growing(part)?.scope.as_mut()?;
         s.keep_model(at, model);
-        s.put(root, i.pose.origin_m, placed);
+        s.put(root, placed);
     }
     let s = session.growing(part)?.scope.as_ref()?;
     for (role, c) in f.connectors() {
@@ -1046,20 +1043,6 @@ fn in_place(
         frame_ok(id, role, &found.frame).ok()?;
     }
     (m.a.root != m.b.root).then(|| followed_in(part, id, f, s))
-}
-
-/// Mate `m` was added to the assembly `g` keeps: the instances it holds
-/// together, for [`crate::growing::InPlace::within_reach`].
-pub(crate) fn joined(g: &mut crate::growing::Growing, id: &Id, m: &Mate) {
-    let Some(s) = &mut g.scope else { return };
-    let found = resolve(id, "a", &m.a, s).and_then(|a| Ok((a, resolve(id, "b", &m.b, s)?)));
-    let by = found
-        .ok()
-        .and_then(|(a, b)| Some((s.length(m, &a, &b)?, a, b)));
-    match by {
-        Some((by, a, b)) => s.join(&a.instance, &b.instance, by),
-        None => g.scope = None,
-    }
 }
 
 /// Settles assembly `part`'s mates and instance patterns over the
