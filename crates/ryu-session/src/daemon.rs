@@ -59,6 +59,10 @@ const SHUTDOWN_WAIT: Duration = Duration::from_secs(25);
 /// tests of the shutdown; read once, at the first request.
 pub const TEST_HOLD_VAR: &str = "RYU_SESSION_TEST_HOLD";
 
+/// Milliseconds a daemon waits before it takes connections, as on a machine
+/// too busy to start it (#1875). For tests.
+pub const TEST_START_VAR: &str = "RYU_SESSION_TEST_START";
+
 fn test_hold() -> bool {
     static HOLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *HOLD.get_or_init(|| std::env::var_os(TEST_HOLD_VAR).is_some())
@@ -177,6 +181,12 @@ pub fn run<P: Serve>(root: &Path, idle: Duration) -> Result<()> {
     // Writes answer once renamed into place, synced behind (issue #270).
     ryu_doc::source::defer_syncs();
     let endpoint = Endpoint::<P>::for_project(root)?;
+    if let Some(ms) = std::env::var(TEST_START_VAR)
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
     let listener = bind(&endpoint)?;
     log(&format!(
         "serving {} on {}",

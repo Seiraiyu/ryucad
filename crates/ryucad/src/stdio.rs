@@ -21,6 +21,10 @@ impl ryu_session::stdio::Script for Cad {
         crate::doc::project::find_root(here)
     }
 
+    fn writes(method: &str, params: Option<&Value>) -> bool {
+        crate::proto::Request::from_rpc(method, params.cloned()).is_ok_and(|r| r.writes())
+    }
+
     fn local(
         slot: &mut Option<crate::session::Session>,
         me: Option<&str>,

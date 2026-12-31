@@ -18,7 +18,7 @@ pub fn releases(ui: &mut egui::Ui, ws: &mut Workspace, part: Option<&str>) {
         // without PDM the tile offers it here too (#559).
         let ready = ws.pdm_ready();
         let mut set_up = false;
-        crate::ui::tiles::empty(
+        ryu_app::panel::empty(
             ui,
             crate::ui::icon::Icon::PACKAGE,
             "No parts to release yet",
@@ -67,7 +67,7 @@ pub fn releases(ui: &mut egui::Ui, ws: &mut Workspace, part: Option<&str>) {
             let records = t.records(part);
             if records.is_empty() {
                 let pdm = ready;
-                crate::ui::tiles::empty(
+                ryu_app::panel::empty(
                     ui,
                     crate::ui::icon::Icon::PACKAGE,
                     "No release records yet",
