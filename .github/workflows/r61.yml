@@ -1,0 +1,42 @@
+name: scratch 61 card time
+on:
+  push:
+    branches: [scratch-r61-card]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+jobs:
+  card:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - name: built at its own path
+        shell: bash
+        run: |
+          n=card; mkdir -p /tmp/r61 out
+          git worktree add -q --detach /tmp/r61/$n origin/frame-bar-paced
+          (cd /tmp/r61/$n && git rev-parse HEAD && cargo build --release -p ryucad --bin ryucad && cargo test --release --no-run -p ryucad-app --test frame_bar)
+          f=$(ls /tmp/r61/$n/target/release/deps/frame_bar-* | grep -v '\.d$')
+          mkdir -p $n/target/release/deps $n/target/tmp
+          cp /tmp/r61/$n/target/release/ryucad $n/target/release/
+          cp $f $n/target/release/deps/frame_bar
+          tar czf out/$n.tgz -C $n target
+          sha256sum $n/target/release/ryucad $n/target/release/deps/frame_bar
+      - uses: actions/upload-artifact@v4
+        with: { name: frame-bar-card, path: out, retention-days: 7 }
+      - name: the judge, X-ray, and a scene too heavy, on the software adapter
+        shell: bash
+        run: |
+          cd /tmp/r61/card/crates/ryucad-app
+          T=../../target/release/deps/frame_bar
+          $T a_frame_the_card
+          RYUCAD_TEST_PREBUILT=1 timeout 2400 $T --ignored --nocapture --test-threads=1 s13_ 2>&1 | tail -90
+          RYUCAD_TEST_PREBUILT=1 timeout 1500 $T --ignored --nocapture --test-threads=1 s9_x_ray 2>&1 | grep -E "==|frame|card|result|X-ray"
+      - if: always()
+        run: cargo clippy -p ryucad-app --test frame_bar -- -D warnings
