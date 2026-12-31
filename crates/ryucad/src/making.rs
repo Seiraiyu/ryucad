@@ -146,6 +146,26 @@ mod tests {
     }
 
     #[test]
+    fn a_maker_that_panics_leaves_nobody_waiting() {
+        let m = Making::default();
+        let (tx, rx) = std::sync::mpsc::channel::<()>();
+        std::thread::scope(|s| {
+            let mine = m.claim(b"k".to_vec());
+            let slot = theirs(&m);
+            let maker = s.spawn(move || {
+                let _mine = mine;
+                rx.recv().unwrap();
+                panic!("while making it");
+            });
+            let got = s.spawn(move || slot.wait(&Job::default()));
+            tx.send(()).unwrap();
+            assert_eq!(got.join().unwrap(), None);
+            assert!(maker.join().is_err());
+        });
+        assert!(matches!(m.claim(b"k".to_vec()), Claim::Mine(_)));
+    }
+
+    #[test]
     fn a_wait_ends_when_its_own_request_is_cancelled() {
         let m = Making::default();
         let _mine = m.claim(b"k".to_vec());
