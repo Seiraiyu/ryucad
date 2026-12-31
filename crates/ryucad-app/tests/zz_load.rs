@@ -321,7 +321,7 @@ fn agent(root: &Path, going: &AtomicBool, stop: &AtomicBool, most: usize) {
     let shown = (mode == "aftershown").then(|| {
         let s = ryucad::session::Session::open(root).unwrap();
         let p = s.project();
-        let k = |f: &ryucad::doc::PartFile| f.kind == ryucad::doc::PartKind::Part;
+        let k = |f: &ryucad::doc::files::PartFile| f.kind == ryucad::doc::files::PartKind::Part;
         let mut of = p
             .parts
             .iter()
