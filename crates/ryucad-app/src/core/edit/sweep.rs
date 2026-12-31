@@ -92,6 +92,11 @@ impl FeatureForm for SweepForm {
     fn kind_dirty(&self) -> bool {
         self.dirty()
     }
+    fn kind_slots(&mut self) -> Vec<Slot<'_>> {
+        let mut out = slots([&mut self.law]);
+        out.extend(slots([&mut self.twist, &mut self.scale]));
+        out
+    }
     fn kind_revert(&mut self) {
         self.revert();
     }

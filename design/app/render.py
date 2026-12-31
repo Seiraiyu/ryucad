@@ -43,6 +43,7 @@ PAGES = [
     ("tree", 1600, 1000),
     ("shortcuts", 1600, 1000),
     ("icons", 1600, 2420),
+    ("panels", 960, 620),
 ]
 
 # (name, look, theme, contrast)

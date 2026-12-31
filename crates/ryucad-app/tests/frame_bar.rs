@@ -8,7 +8,8 @@
 //! 3 (Activity), on the frame outside the viewport, and 44.D the whole
 //! frame in 1 and 2, one occurrence moving every frame in 2, the motion
 //! in 6 and #1514's repro in 7: design 1384's bars. Scenario 8 is a large
-//! selection (#2428) and 9 X-ray (design 1838). The bars are under `RYUCAD_BARS=1`
+//! selection (#2428), 9 X-ray (design 1838) and 10 the Explode panel over a
+//! thousand steps (design 1835). The bars are under `RYUCAD_BARS=1`
 //! (ten times looser without; a software adapter is refused). Ignored by
 //! default: it means something only on hardware.
 //!
@@ -922,4 +923,80 @@ fn s9_x_ray() {
         frame_bar(what, run, 6.0, 16.0);
     }
     frame_bar("X pressed", &presses, 16.0, 16.0);
+}
+
+/// Design 1835: an explode of 1,000 steps over 4,500 instances shown, the
+/// Explode panel at rest, scrolled, and with the pointer resting on the
+/// step that moves them all: 59.C's bars.
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s10_a_thousand_steps() {
+    const STEPS: usize = 1_000;
+    if !hardware() {
+        return;
+    }
+    let p = Project::named("frame-bar-steps");
+    let summary = generate_into(&p);
+    let mut h = window(&p);
+    until(&mut h, "4,500 occurrences drawn", |a| listed(a, &summary));
+    let (asm, paths) = {
+        let m = &h.state().opened().ws.model;
+        let (name, a) = (m.parts.iter())
+            .filter(|(_, p)| p.assembly)
+            .max_by_key(|(_, p)| p.occurrences.len())
+            .expect("the generator's assembly");
+        let paths: Vec<String> = a.occurrences.iter().map(|o| o.path.clone()).collect();
+        (name.clone(), paths)
+    };
+    assert_eq!(paths.len(), 4_500);
+    // The first moves them all, by the instances the assembly itself
+    // places; each of the others one more.
+    let tops: std::collections::BTreeSet<&str> =
+        (paths.iter()).filter_map(|p| p.split('/').next()).collect();
+    let mut steps = vec![serde_json::json!({"instances": tops, "translate": [0, 0, 40]})];
+    for k in 1..STEPS {
+        steps.push(serde_json::json!({
+            "instances": [paths[k * 4]],
+            "translate": [0, k % 7 * 10, 10 + k % 5],
+        }));
+    }
+    let steps = serde_json::Value::Array(steps).to_string();
+    p.ok(&["explode", "save", &asm, "apart", "--steps", &steps]);
+    h.state_mut().opened_mut().ws.wants_tile = Some("explode");
+    wait_for(&mut h, "the explode listed", |a| {
+        let x = &a.opened().ws.assembly.explodes;
+        a.opened().ws.idle() && x.list.first().is_some_and(|e| e.resolved.len() == STEPS)
+    });
+    (h.state_mut().opened_mut().ws).show_explode(Some("apart"), Some(1.0), false);
+    let on = asm.clone();
+    until(&mut h, "the explode shown", move |a| {
+        a.opened().ws.assembly.explodes.current(&on).is_some()
+    });
+    h.event(egui::Event::PointerGone);
+    measure(&mut h, 10, |_, _| {});
+    let built = h.state().opened().kept.explode.built;
+    let rest = measure(&mut h, 120, |_, _| {});
+    report("10. the Explode panel, 1,000 steps, at rest", &rest);
+    let all = h.get_by_label_contains(", 4500, Z +40").rect().center();
+    h.event(egui::Event::PointerMoved(all));
+    measure(&mut h, 10, |_, _| {});
+    assert_eq!(h.state().opened().ws.model.lit.len(), 4_500);
+    let pointed = measure(&mut h, 120, |_, _| {});
+    report("10. the pointer on the step that moves all 4,500", &pointed);
+    let scrolled = measure(&mut h, 120, |h, _| {
+        h.event(egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Wheel,
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -200.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        });
+    });
+    report("10. the panel scrolled", &scrolled);
+    let kept = &h.state().opened().kept.explode;
+    assert_eq!(kept.built, built, "the lines are kept");
+    // Every case is printed before any is judged.
+    frame_bar("the Explode panel at rest", &rest, 6.0, 16.0);
+    frame_bar("a step of all 4,500 pointed at", &pointed, 6.0, 16.0);
+    frame_bar("the Explode panel scrolled", &scrolled, 6.0, 16.0);
 }
