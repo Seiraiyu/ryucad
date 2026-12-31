@@ -1256,7 +1256,9 @@ impl Workspace {
                 }
             }
             Event::Progress { ticket, params } => {
-                self.progress.line(ticket, &params, Instant::now());
+                if let Some(t) = self.progress.line(ticket, &params, Instant::now()) {
+                    self.link.cancel(&t);
+                }
             }
             Event::Note { method, params } => self.noted(&method, &params),
             Event::Lost if !self.lost => {

@@ -914,39 +914,56 @@ fn a_change_with_the_branches_tab_read_lists_the_branches_once() {
     assert_eq!(lists(&p) - before, 1);
 }
 
+/// `daemon.hold`: another client's request that keeps the daemon's lock.
+struct Hold(u64);
+
+impl ryucad::client::Call for Hold {
+    fn method(&self) -> String {
+        "daemon.hold".to_owned()
+    }
+    fn params(&self) -> serde_json::Value {
+        json!({"ms": self.0})
+    }
+}
+
+/// The project's daemon, started by the test so that it makes no mesh
+/// while the file `held` is there, and takes `daemon.hold`.
+fn start_held(p: &Project, held: &std::path::Path) {
+    use ryucad::client::Connection;
+    let endpoint = ryucad::endpoint::Endpoint::for_project(&p.root).unwrap();
+    // Nothing else has asked this project's daemon anything yet.
+    assert!(Connection::connect(&endpoint).is_err());
+    common::ryucad_cmd(&ryucad().exe)
+        .arg("-C")
+        .arg(&p.root)
+        .args(["daemon", "run"])
+        .current_dir(std::env::temp_dir())
+        .env(ryucad::mesh::TEST_HOLD_VAR, held)
+        .env(ryucad::daemon::TEST_HOLD_VAR, "1")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let t = Instant::now();
+    while Connection::connect(&endpoint).is_err() {
+        assert!(t.elapsed() < WAIT, "the daemon didn't start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
 /// #2574: Cancel while a part's meshes load stops them, says so, and the
-/// rest load when asked for.
+/// rest load when asked for. The daemon makes no mesh until the test lets
+/// it, so each Cancel comes before the first is made, however slow the
+/// machine.
 #[test]
 fn cancelled_meshes_stay_out_until_asked_for() {
-    // Springs: each takes a while to mesh.
     let p = Project::new();
     let mut ops = Vec::new();
     for i in 0..6 {
-        let (h, k, r) = (format!("h{i}"), format!("k{i}"), 10.0 + f64::from(i));
-        for (m, v) in [
-            (
-                "feature.add",
-                json!({"part": "p", "type": "helix", "id": h, "axis": "z",
-                       "radius": format!("{r} mm"), "pitch": "4 mm", "turns": 0.75}),
-            ),
-            (
-                "feature.add",
-                json!({"part": "p", "type": "sketch", "id": k, "plane": "zx"}),
-            ),
-            (
-                "sketch.edit",
-                json!({"part": "p", "sketch": k, "ops": [
-                    {"op": "add", "id": "c", "type": "point", "at": [0.0, r]},
-                    {"op": "add", "id": "ci", "type": "circle", "center": "c", "r": 1.0}]}),
-            ),
-            (
-                "feature.add",
-                json!({"part": "p", "type": "sweep", "id": format!("a{i}"),
-                       "sketch": k, "path": h}),
-            ),
-        ] {
-            ops.push(json!({"method": m, "params": v}));
-        }
+        ops.push(
+            json!({"method": "feature.add", "params": {"part": "p", "type": "box",
+            "id": format!("a{i}"), "params": {"x": 5 + i, "y": 5, "z": 5}}}),
+        );
     }
     let mut s = ryucad::session::Session::open(&p.root).unwrap();
     for (m, v) in [
@@ -957,7 +974,10 @@ fn cancelled_meshes_stay_out_until_asked_for() {
         ryucad::server::handle(&mut s, req).unwrap_or_else(|e| panic!("{m}: {e} {}", e.details));
     }
     drop(s);
-    let wait = Duration::from_secs(300);
+    let held = p.root.with_file_name("held");
+    std::fs::write(&held, "").unwrap();
+    start_held(&p, &held);
+    let wait = Duration::from_secs(120);
     let mut ws = open(&p);
     // Meshing is what Cancel is for: the oldest long request.
     let meshing = |ws: &Workspace| {
@@ -967,7 +987,7 @@ fn cancelled_meshes_stay_out_until_asked_for() {
     assert!(ws.wait_until(wait, meshing));
     ws.cancel();
     assert!(ws.wait_until(wait, Workspace::idle));
-    assert!(ws.model.meshes.len() < 6, "stopped before the end");
+    assert!(ws.model.meshes.is_empty(), "none was made");
     assert_eq!(ws.model.mesh_requests, 1, "none asked for again");
     let codes: Vec<_> = ws.errors.iter().map(|e| e.code).collect();
     assert_eq!(codes, [ryucad::error::Code::Cancelled]);
@@ -975,6 +995,21 @@ fn cancelled_meshes_stay_out_until_asked_for() {
     assert_eq!(toast.text, "Loading p was cancelled");
     let load = ryucad_app::core::toast::Action::Load("p".into());
     assert_eq!(toast.actions, [load]);
+    // Asked for again and cancelled before the daemon has the request: it
+    // waits behind another of the window's, which waits for the lock.
+    let endpoint = ryucad::endpoint::Endpoint::for_project(&p.root).unwrap();
+    let mut other = ryucad::client::Connection::connect(&endpoint).unwrap();
+    let holding = std::thread::spawn(move || other.call(&Hold(1500)).map(|_| ()));
+    std::thread::sleep(Duration::from_millis(300));
+    ws.load_branch_list();
+    ws.fetch_lacking("p");
+    assert!(meshing(&ws));
+    ws.cancel();
+    assert!(ws.wait_until(wait, Workspace::idle), "the cancel was lost");
+    holding.join().unwrap().unwrap();
+    assert!(ws.model.meshes.is_empty());
+    assert_eq!(ws.model.mesh_requests, 2);
+    std::fs::remove_file(&held).unwrap();
     // Someone's edit loads what it changed, not what was cancelled.
     p.ok(&[
         "feature", "add", "p", "box", "--id", "b", "--param", "x=5", "--param", "y=5", "--param",

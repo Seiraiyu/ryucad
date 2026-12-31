@@ -122,11 +122,15 @@ impl Progress {
         );
     }
 
-    /// A progress line for the window's request `ticket`.
-    pub fn line(&mut self, ticket: u64, p: &Value, now: Instant) {
-        if let Some(m) = self.mine.get_mut(&ticket) {
-            m.running.update(p, now);
-        }
+    /// A progress line for the window's request `ticket`. If Cancel was
+    /// pressed, its token, to be cancelled again: the daemon cancels only
+    /// what has reached it, and a request may have waited behind another
+    /// when Cancel was pressed. Its first line says it is there now.
+    #[must_use]
+    pub fn line(&mut self, ticket: u64, p: &Value, now: Instant) -> Option<String> {
+        let m = self.mine.get_mut(&ticket)?;
+        m.running.update(p, now);
+        m.cancelling.then(|| m.running.token.clone())
     }
 
     /// Request `ticket` answered: it is no longer running. Returns it,
@@ -256,13 +260,17 @@ mod tests {
         assert!(p.shown(t0).is_none());
         assert_eq!(p.due(t0), Some(SHOW_AFTER));
         let later = t0 + SHOW_AFTER;
-        p.line(7, &line(12, 40, "bracket/fillet1"), later);
+        let again = p.line(7, &line(12, 40, "bracket/fillet1"), later);
+        assert_eq!(again, None, "nobody pressed Cancel");
         let m = p.shown(later).unwrap();
         assert_eq!(m.label, "Rebuilding bracket");
         assert_eq!(m.running.count(), "12 / 40 features");
         assert_eq!(m.running.fraction(), Some(0.3));
         assert_eq!(p.cancel(), Some("w1".to_owned()));
         assert!(p.shown(later).unwrap().cancelling);
+        // It runs on: the daemon hadn't got it when Cancel was pressed.
+        let again = p.line(7, &line(13, 40, "bracket/fillet2"), later);
+        assert_eq!(again, Some("w1".to_owned()));
         assert_eq!(p.answered(7).unwrap().ticket, 7);
         assert!(p.shown(later).is_none());
     }
