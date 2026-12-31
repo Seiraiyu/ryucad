@@ -242,18 +242,22 @@ fn start(p: vec3<f32>) -> vec3<f32> {
     return u.eye.xyz;
 }
 
-// Whether a face at `p`, `d` on the planes' cut sides, is before where its
-// sight line enters the kept side: on the cut side of a plane the line
-// starts on the cut side of.
-fn before(p: vec3<f32>, d: vec3<f32>) -> bool {
+// How far on each plane's cut side the sight line to `p` starts.
+fn starts(p: vec3<f32>) -> vec3<f32> {
     let q = start(p);
+    var d = vec3<f32>(-1.0);
     let n = i32(u.eye.w);
     for (var k = 0; k < n; k++) {
-        if d[k] > 0.0 && dot(u.planes[k].xyz, q) + u.planes[k].w > 0.0 {
-            return true;
-        }
+        d[k] = dot(u.planes[k].xyz, q) + u.planes[k].w;
     }
-    return false;
+    return d;
+}
+
+// Whether a face `d` on the planes' cut sides, its sight line starting
+// `begin` on them, is before where that line enters the kept side: on the
+// cut side of a plane the line starts on the cut side of.
+fn before(d: vec3<f32>, begin: vec3<f32>) -> bool {
+    return any((d > vec3<f32>(0.0)) & (begin > vec3<f32>(0.0)));
 }
 
 // The plane the sight line to `p` enters the kept side through last, the
@@ -340,14 +344,39 @@ fn vs_face_at(v: VIn) -> VOut {
     return o;
 }
 
+// What counting a solid's faces needs of them, and no more: they are
+// drawn twice over for it.
+struct VCount {
+    @builtin(position) @invariant clip: vec4<f32>,
+    @location(0) @interpolate(perspective, centroid) beyond: vec3<f32>,
+    @location(1) @interpolate(perspective, centroid) starts: vec3<f32>,
+}
+
+@vertex fn vs_count(v: VIn) -> VCount {
+    var o: VCount;
+    let p = placed(v);
+    o.clip = u.matrix * p;
+    o.beyond = beyond(p.xyz, turned(v));
+    o.starts = starts(p.xyz);
+    return o;
+}
+
 // A solid's faces past where sight lines enter the kept side, for the
 // stencil alone to count. Those past a plane it leaves the kept side
 // through count too: they say what is solid up to there.
-@fragment fn fs_count(i: VOut) {
-    if before(i.world, i.beyond) {
+@fragment fn fs_count(i: VCount) {
+    if before(i.beyond, i.starts) {
         discard;
     }
 }
+
+// The same faces, for the stencil alone to start the count over: wherever
+// they are, counted there or not.
+@vertex fn vs_forget(v: VIn) -> @builtin(position) @invariant vec4<f32> {
+    return u.matrix * placed(v);
+}
+
+@fragment fn fs_forget() {}
 
 struct VCut {
     @builtin(position) @invariant clip: vec4<f32>,
@@ -383,7 +412,7 @@ fn capped(cut: vec4<f32>, k: i32) -> vec4<f32> {
 // A counted solid's back, the cap where the count says so.
 @fragment fn fs_cap(i: VCut) -> @location(0) vec4<f32> {
     let k = entry(i.world);
-    if before(i.world, i.beyond) || k < 0 {
+    if before(i.beyond, starts(i.world)) || k < 0 {
         discard;
     }
     return capped(i.cut, k);
@@ -1417,7 +1446,9 @@ impl Scene {
                     depth_stencil: Some(wgpu::DepthStencilState {
                         format: depth,
                         // Translucent faces hide nothing, nor counted ones.
-                        depth_write_enabled: Some(blend.is_none() && entry.1 != "fs_count"),
+                        depth_write_enabled: Some(
+                            blend.is_none() && !matches!(entry.1, "fs_count" | "fs_forget"),
+                        ),
                         depth_compare: Some(compare),
                         stencil,
                         bias: Default::default(),
@@ -1434,7 +1465,7 @@ impl Scene {
                             format: FORMAT,
                             blend,
                             write_mask: match entry.1 {
-                                "fs_count" => wgpu::ColorWrites::empty(),
+                                "fs_count" | "fs_forget" => wgpu::ColorWrites::empty(),
                                 _ => wgpu::ColorWrites::ALL,
                             },
                         })],
@@ -1776,11 +1807,11 @@ impl Scene {
                         let to = (depth, stencil.clone());
                         pipeline(entry, tri, compare, cull, None, to)
                     };
-                    let (count_to, cut) = (("vs_face", "fs_count"), ("vs_cut", "fs_cut_face"));
+                    let (count_to, cut) = (("vs_count", "fs_count"), ("vs_cut", "fs_cut_face"));
                     CutPipes {
                         count: face(count_to, always, None, &count),
                         caps: face(("vs_cut", "fs_cap"), less, front, &caps),
-                        forget: face(count_to, always, None, &forget),
+                        forget: face(("vs_forget", "fs_forget"), always, None, &forget),
                         open: face(cut, less, None, &mark),
                     }
                 }),
