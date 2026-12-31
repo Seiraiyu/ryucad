@@ -85,7 +85,7 @@ impl Address {
             user,
             host,
             port,
-            path: settled(&escaped(path)?)?,
+            path: settled(&escaped(path)?, true)?,
         })
     }
 
@@ -94,8 +94,11 @@ impl Address {
         (self.https, &self.host, self.port) == (other.https, &other.host, other.port)
     }
 
-    /// How well `self`, a setting's URL, matches `url`; `None` if not.
-    fn matches(&self, url: &Address) -> Option<Match> {
+    /// How well `self`, a setting's URL, matches `url`; `None` if not. Git
+    /// takes `h.x.` and `h.x` for one host, which may be two servers (a
+    /// resolver may add a domain to the second alone), so that counts only
+    /// for a setting that `clears`.
+    fn matches(&self, url: &Address, clears: bool) -> Option<Match> {
         let named = match &self.user {
             Some(u) if url.user.as_ref() != Some(u) => return None,
             u => u.is_some(),
@@ -104,7 +107,11 @@ impl Address {
             return None;
         }
         // `*` stands for one whole label.
-        let (mut ours, mut theirs) = (self.host.split('.'), url.host.split('.'));
+        let labels = |host| match clears {
+            true => str::strip_suffix(host, '.').unwrap_or(host).split('.'),
+            false => str::split(host, '.'),
+        };
+        let (mut ours, mut theirs) = (labels(&self.host), labels(&url.host));
         loop {
             match (ours.next(), theirs.next()) {
                 (None, None) => break,
@@ -145,18 +152,20 @@ fn escaped(text: &str) -> Option<String> {
     Some(out)
 }
 
-/// `path` with its `.` and `..` parts taken; `None` for one that climbs
-/// past its root.
-fn settled(path: &str) -> Option<String> {
+/// `path` with its `.` and `..` parts taken, those written `%2e` too. One
+/// that climbs past its root is `None` if `strict`, as Git has it, else
+/// stays at the root, as the URL standard has it.
+fn settled(path: &str, strict: bool) -> Option<String> {
     let (path, query) = path.split_at(path.find('?').unwrap_or(path.len()));
     let mut out: Vec<&str> = Vec::new();
     let mut parts = path.split('/').skip(1).peekable();
     while let Some(p) = parts.next() {
         let last = parts.peek().is_none();
+        let dots = p.to_ascii_lowercase().replace("%2e", ".");
         match p {
-            "." | ".." => {
-                if p == ".." {
-                    out.pop()?;
+            _ if dots == "." || dots == ".." => {
+                if dots == ".." && out.pop().is_none() && strict {
+                    return None;
                 }
                 if last {
                     out.push("");
@@ -194,7 +203,7 @@ pub fn chosen<'a>(
     for (of, value) in settings {
         let how = match of {
             None => (0, 0, false),
-            Some(u) => match Address::parse(u).and_then(|a| a.matches(url)) {
+            Some(u) => match Address::parse(u).and_then(|a| a.matches(url, value.is_empty())) {
                 Some(m) => m,
                 None => continue,
             },
@@ -236,17 +245,18 @@ pub fn of(repo: &gix::Repository, url: &str) -> Option<Extra> {
     (!headers.is_empty()).then_some(Extra { home: url, headers })
 }
 
-/// Where a redirect from `from` to `location` goes; `None` for one that
-/// isn't read.
+/// Where a redirect from `from` to `location` goes, its dots settled as
+/// the URL standard settles them: a server may take a path as it stands.
+/// `None` for one that isn't read.
 pub fn redirected(from: &str, location: &str) -> Option<String> {
     let (scheme, rest) = from.split_once("://")?;
     let to = location.split('#').next().unwrap_or_default();
     let end = rest.find(['/', '?']).unwrap_or(rest.len());
     let (server, path) = rest.split_at(end);
-    let web = |u: &str| Address::parse(u).is_some();
+    let scheme_of = |u: &str| u.split_once("://").map(|(s, _)| s.to_ascii_lowercase());
     let next = if to.is_empty() {
         return None;
-    } else if web(to) {
+    } else if matches!(scheme_of(to).as_deref(), Some("http" | "https")) {
         to.to_owned()
     } else if to.split(['/', '?']).next()?.contains(':') {
         return None;
@@ -256,10 +266,21 @@ pub fn redirected(from: &str, location: &str) -> Option<String> {
         format!("{scheme}://{server}{to}")
     } else {
         let path = path.split('?').next().unwrap_or_default();
-        let folder = &path[..path.rfind('/').unwrap_or(0)];
-        format!("{scheme}://{server}{folder}/{to}")
+        let kept = match to.starts_with('?') {
+            true => path,
+            false => &path[..path.rfind('/').map_or(0, |i| i + 1)],
+        };
+        let slash = if kept.is_empty() { "/" } else { "" };
+        format!("{scheme}://{server}{kept}{slash}{to}")
     };
-    web(&next).then_some(next)
+    let (scheme, rest) = next.split_once("://")?;
+    let end = rest.find(['/', '?']).unwrap_or(rest.len());
+    let (server, path) = rest.split_at(end);
+    let next = match path.starts_with('/') {
+        true => format!("{scheme}://{server}{}", settled(path, false)?),
+        false => next,
+    };
+    Address::parse(&next).map(|_| next)
 }
 
 #[cfg(test)]
@@ -355,8 +376,17 @@ mod tests {
             ("h.x", "https://h.x/a", false),
         ] {
             let url = Address::parse(url).unwrap();
-            let got = Address::parse(of).and_then(|a| a.matches(&url));
+            let got = Address::parse(of).and_then(|a| a.matches(&url, false));
             assert_eq!(got.is_some(), want, "{of} {url:?}");
+        }
+        // Git sends both: a header goes to the host as named, and to no
+        // other, but is taken back for either.
+        for (of, url) in [
+            ("https://h.x.", "https://h.x/a"),
+            ("https://h.x", "https://h.x./a"),
+        ] {
+            assert_eq!(names(url, &[(of, "X: a")]), "", "{of}");
+            assert_eq!(names(url, &[("", "X: a"), (of, "")]), "", "{of}");
         }
     }
 
@@ -382,11 +412,23 @@ mod tests {
             ("//o.x/c", Some("https://o.x/c")),
             ("/c#f", Some("https://h.x:8/c")),
             ("c", Some("https://h.x:8/a/b/info/c")),
+            ("?q", Some("https://h.x:8/a/b/info/refs?q")),
+            ("../../c?d/../e", Some("https://h.x:8/a/c?d/../e")),
+            (".././%2E%2e/c%2Fd", Some("https://h.x:8/a/c%2Fd")),
+            ("../../../../../c", Some("https://h.x:8/c")),
+            ("..", Some("https://h.x:8/a/b/")),
+            ("/c/../../d", Some("https://h.x:8/d")),
+            ("https://o.x/c/../d", Some("https://o.x/d")),
+            ("https://o.x", Some("https://o.x")),
+            ("/..//o.x/c", Some("https://h.x:8//o.x/c")),
             ("file:///etc/passwd", None),
             ("https:evil", None),
             ("", None),
         ] {
             assert_eq!(redirected(from, to).as_deref(), want, "{to}");
         }
+        let bare = |to| redirected("https://h.x", to);
+        assert_eq!(bare("c").as_deref(), Some("https://h.x/c"));
+        assert_eq!(bare("?q").as_deref(), Some("https://h.x/?q"));
     }
 }

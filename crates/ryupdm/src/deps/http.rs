@@ -360,7 +360,8 @@ pub(crate) mod tests {
     }
 
     /// [`serve`], with the requests' heads, each line's name in lower
-    /// case. A path under `/moved/` is redirected to the one after it.
+    /// case. A path under `/moved/` is redirected to the one after it, and
+    /// so is one under `/up/`, by climbing: its dots are never settled.
     pub(crate) fn serve_seen(root: &Path) -> (String, Arc<Mutex<Vec<String>>>) {
         let seen = Arc::new(Mutex::new(Vec::new()));
         let heads = Arc::clone(&seen);
@@ -403,7 +404,12 @@ pub(crate) mod tests {
                         head.push_str(&format!("{k}: {v}\n"));
                     }
                     heads.lock().unwrap().push(head);
-                    if let Some(to) = target.strip_prefix("/moved") {
+                    let climbed = target.strip_prefix("/up/").map(|to| {
+                        let path = to.split('?').next().unwrap_or_default();
+                        format!("{}{to}", "../".repeat(path.matches('/').count() + 1))
+                    });
+                    let moved = target.strip_prefix("/moved").map(str::to_owned);
+                    if let Some(to) = moved.or(climbed) {
                         let head = "HTTP/1.1 302 Found\r\nContent-Length: 0\r\nConnection: close";
                         let msg = format!("{head}\r\nLocation: {to}\r\n\r\n");
                         stream.write_all(msg.as_bytes()).unwrap();

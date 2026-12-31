@@ -815,6 +815,23 @@ pub(crate) mod tests {
         assert!(!seen.join("").contains("s3cret"), "{seen:?}");
     }
 
+    /// A redirect that climbs, from a server that takes a path as it
+    /// stands, is followed with a header set as without.
+    #[test]
+    fn a_redirect_with_dots_in_it_is_followed_with_a_header_set() {
+        let (_folder, base, seen) = served();
+        for config in ["", "[http]\n\textraHeader = X-Token: one\n"] {
+            fetched_with(config, &format!("{base}/up/lib/.git")).unwrap();
+        }
+        let seen = seen.lock().unwrap();
+        let sent = seen.iter().filter(|h| h.contains("x-token: one"));
+        assert!(
+            sent.clone().any(|h| h.starts_with("POST /lib/")),
+            "{seen:?}"
+        );
+        assert!(!seen.join("").contains(".."), "{seen:?}");
+    }
+
     /// No refusal says what a header held, sent or not.
     #[test]
     fn a_failed_fetch_hides_the_headers_git_is_set_to() {
