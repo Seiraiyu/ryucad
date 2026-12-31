@@ -71,7 +71,7 @@ jobs:
       - if: always()
         run: "cargo test -p ryucad --no-fail-fast --lib -- branch:: worktree:: git:: session:: server::"
       - if: always()
-        run: cargo test -p ryucad --no-fail-fast --test branches
+        run: cargo test -p ryucad --no-fail-fast --test branches --test daemon
   app:
     runs-on: ubuntu-latest
     timeout-minutes: 90
