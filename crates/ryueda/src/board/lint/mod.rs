@@ -1397,38 +1397,38 @@ fn board_of(c: &BoardCheck) -> String {
         .unwrap_or_else(|| c.shapes.id.clone())
 }
 
-/// The DRC findings lint prices, as its own, each once.
-fn priced(c: &BoardCheck, lints: &Lints, of: &scoped::Subjects) -> Vec<Finding> {
+/// The DRC findings lint prices, each once.
+fn priced(c: &BoardCheck) -> impl Iterator<Item = &std::sync::Arc<Finding>> {
     let mut seen = BTreeSet::new();
-    let mut out = Vec::new();
-    for f in c.raw.iter() {
-        let Some((_, to)) = PRICED.iter().find(|(from, _)| *from == f.code) else {
-            continue;
-        };
-        if !seen.insert(f.id.as_str()) {
-            continue;
-        }
-        let mut made = super::drc::finding(
-            *to,
-            crate::fault::Severity::Warning,
-            of.board(),
-            f.refs.clone(),
-            f.message.clone(),
-            json!({
-                "lint": true,
-                "units": 1,
-                "measured": 1,
-                "limit": 0,
-                "unit": "count",
-                "params": lints.params_json(&name(*to), None),
-                "drc": f.id,
-                "drc_details": f.details,
-            }),
-        );
-        said_params(&mut made, lints, of);
-        out.push(made);
-    }
-    out
+    (c.raw.iter())
+        .filter(|f| PRICED.iter().any(|(from, _)| *from == f.code))
+        .filter(move |f| seen.insert(f.id.as_str()))
+}
+
+/// A DRC finding lint prices, as its own.
+fn as_lint(f: &Finding, lints: &Lints, of: &scoped::Subjects) -> Finding {
+    let to = (PRICED.iter())
+        .find(|(from, _)| *from == f.code)
+        .map_or(f.code, |(_, to)| *to);
+    let mut made = super::drc::finding(
+        to,
+        crate::fault::Severity::Warning,
+        of.board(),
+        f.refs.clone(),
+        f.message.clone(),
+        json!({
+            "lint": true,
+            "units": 1,
+            "measured": 1,
+            "limit": 0,
+            "unit": "count",
+            "params": lints.params_json(&name(to), None),
+            "drc": f.id,
+            "drc_details": f.details,
+        }),
+    );
+    said_params(&mut made, lints, of);
+    made
 }
 
 /// What a rule's findings cost: its weights and severities.
@@ -1521,25 +1521,187 @@ fn at_price(mut f: Finding, points: i64, severity: Severity) -> Finding {
 #[derive(Clone, Debug)]
 pub struct Sums {
     pub score: Score,
-    /// The findings no preference turns off, by ID, each with its points
-    /// and severity.
-    found: BTreeMap<String, (std::sync::Arc<Finding>, i64, Severity)>,
+    /// Every finding priced, by ID, those a preference turns off too: they
+    /// are left out of what is said, and needn't be priced again.
+    found: std::sync::Arc<[Sum]>,
+}
+
+/// A finding summed.
+#[derive(Clone, Debug)]
+struct Sum {
+    /// The check's finding it is made from: itself, or DRC's that lint
+    /// prices as its own.
+    from: std::sync::Arc<Finding>,
+    finding: std::sync::Arc<Finding>,
+    points: i64,
+    severity: Severity,
+}
+
+impl Sum {
+    fn on(&self) -> bool {
+        self.severity != Severity::Off
+    }
+
+    fn priced(&self) -> Finding {
+        at_price((*self.finding).clone(), self.points, self.severity)
+    }
+}
+
+/// The sums last made of a check or of the ones it was edited from (ryueda
+/// 16.K, #2367): a finding the edits kept, by pointer, keeps its price.
+#[derive(Debug, Default)]
+pub(crate) struct Kept(std::sync::Mutex<Option<Last>>);
+
+#[derive(Clone, Debug)]
+struct Last {
+    /// The preferences they were made under.
+    under: blake3::Hash,
+    sums: Sums,
+    /// What the edits since changed, by reference: a finding about one of
+    /// these is priced again, whoever holds it. `None` where nothing was
+    /// edited since, so the sums are the check's own.
+    edited: Option<BTreeSet<String>>,
+}
+
+impl Clone for Kept {
+    fn clone(&self) -> Kept {
+        Kept(std::sync::Mutex::new(self.last().clone()))
+    }
+}
+
+impl Kept {
+    fn last(&self) -> std::sync::MutexGuard<'_, Option<Last>> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// These, for the check an edit made: `refs` are everything it changed
+    /// or changed the scopes' answers for (`Dirty::refs`).
+    pub(crate) fn carried(self, refs: &BTreeSet<String>) -> Kept {
+        if let Some(l) = &mut *self.last() {
+            (l.edited.get_or_insert_default()).extend(refs.iter().cloned());
+        }
+        self
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many findings were priced on this thread.
+    static SUMMED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many findings [`Sums::of`] priced on this thread since last asked.
+#[cfg(test)]
+pub(crate) fn summed() -> usize {
+    SUMMED.replace(0)
 }
 
 impl Sums {
     pub fn of(c: &BoardCheck, lints: &Lints) -> Sums {
+        let under = blake3::hash(format!("{lints:?}").as_bytes());
+        let last = c.sums.last().clone().filter(|l| l.under == under);
+        let sums = match last {
+            Some(l) if l.edited.is_none() => return l.sums,
+            Some(l) => {
+                let edited = l.edited.unwrap_or_default();
+                let sums = Sums::made(c, lints, &l.sums.found, &edited);
+                #[cfg(debug_assertions)]
+                {
+                    #[cfg(test)]
+                    let n = SUMMED.get();
+                    sums.hold_to(&Sums::made(c, lints, &[], &BTreeSet::new()));
+                    #[cfg(test)]
+                    SUMMED.set(n);
+                }
+                sums
+            }
+            None => Sums::made(c, lints, &[], &BTreeSet::new()),
+        };
+        *c.sums.last() = Some(Last {
+            under,
+            sums: sums.clone(),
+            edited: None,
+        });
+        sums
+    }
+
+    /// Panics where these, some of them kept, aren't `fresh`.
+    #[cfg(debug_assertions)]
+    fn hold_to(&self, fresh: &Sums) {
+        let all = |s: &Sums| -> Vec<_> {
+            (s.found.iter())
+                .map(|s| (s.finding.clone(), s.points, s.severity))
+                .collect()
+        };
+        for (kept, new) in all(self).iter().zip(&all(fresh)) {
+            assert!(kept == new, "a kept lint price: {kept:?}\nfresh: {new:?}");
+        }
+        assert_eq!(self.found.len(), fresh.found.len(), "kept lint sums");
+        assert_eq!(self.score, fresh.score, "the kept lint sums' score");
+    }
+
+    /// `c`'s findings summed: those in `was` by pointer, and about nothing
+    /// in `edited`, at their price there.
+    fn made(c: &BoardCheck, lints: &Lints, was: &[Sum], edited: &BTreeSet<String>) -> Sums {
         let board = board_of(c);
         let prices = Prices::new(c, lints, &board);
-        let mut found = BTreeMap::new();
-        let mut points = 0;
-        let own = priced(c, lints, &prices.of);
-        for f in (c.lint.iter().cloned()).chain(own.into_iter().map(std::sync::Arc::new)) {
-            let p = prices.price(&f);
-            if p.severity != Severity::Off {
-                points += p.points;
-                found.insert(f.id.clone(), (f, p.points, p.severity));
+        let edited: std::collections::HashSet<&str> = edited.iter().map(String::as_str).collect();
+        let stale = |f: &Finding| {
+            let named = |r: &str| {
+                edited.contains(r)
+                    || (!r.contains(':') && edited.contains(&*format!("{board}:{r}")))
+            };
+            f.refs.iter().any(|r| edited.contains(r.as_str()))
+                || ["pad", "part", "capacitor"].iter().any(|k| {
+                    [&f.details[*k], &f.details["drc_details"][*k]]
+                        .iter()
+                        .any(|v| v.as_str().is_some_and(named))
+                })
+        };
+        // Each of `was` by what it was made from. Held, so no other finding
+        // has its address.
+        let at = |f: &std::sync::Arc<Finding>| std::sync::Arc::as_ptr(f) as usize;
+        let by: std::collections::HashMap<usize, usize> = (was.iter().enumerate())
+            .filter(|(_, s)| edited.is_empty() || !stale(&s.finding))
+            .map(|(i, s)| (at(&s.from), i))
+            .collect();
+        let mut stands = vec![false; was.len()];
+        let mut new = Vec::new();
+        let mut sum = |from: &std::sync::Arc<Finding>, finding: std::sync::Arc<Finding>| {
+            #[cfg(test)]
+            SUMMED.set(SUMMED.get() + 1);
+            let p = prices.price(&finding);
+            new.push(Sum {
+                from: from.clone(),
+                finding,
+                points: p.points,
+                severity: p.severity,
+            });
+        };
+        for f in &c.lint {
+            match by.get(&at(f)) {
+                Some(&i) => stands[i] = true,
+                None => sum(f, f.clone()),
             }
         }
+        for f in priced(c) {
+            match by.get(&at(f)) {
+                Some(&i) => stands[i] = true,
+                None => sum(f, std::sync::Arc::new(as_lint(f, lints, &prices.of))),
+            }
+        }
+        // Both by ID, so they merge.
+        new.sort_by(|a, b| a.finding.id.cmp(&b.finding.id));
+        let mut found = Vec::with_capacity(was.len() + new.len());
+        let mut new = new.into_iter().peekable();
+        for (s, _) in was.iter().zip(&stands).filter(|(_, on)| **on) {
+            while let Some(n) = new.next_if(|n| n.finding.id < s.finding.id) {
+                found.push(n);
+            }
+            found.push(s.clone());
+        }
+        found.extend(new);
+        let points = found.iter().filter(|s| s.on()).map(|s| s.points).sum();
         // Its parts, as `Regions::of` counts them.
         let s = &c.shapes;
         let parts: std::collections::HashSet<&str> = s
@@ -1555,38 +1717,44 @@ impl Sums {
             .collect();
         Sums {
             score: Score::of(points, parts.len(), lints.normalise_per()),
-            found,
+            found: found.into(),
         }
+    }
+
+    /// Those no preference turns off, by ID.
+    fn on(&self) -> impl Iterator<Item = &Sum> {
+        self.found.iter().filter(|s| s.on())
     }
 
     /// The findings, priced, by ID.
     pub fn findings(&self) -> Vec<Finding> {
-        (self.found.values())
-            .map(|(f, p, s)| at_price((**f).clone(), *p, *s))
-            .collect()
+        self.on().map(Sum::priced).collect()
     }
 
     /// Whether `other` has the same findings and score.
     pub fn same(&self, other: &Sums) -> bool {
-        self.score == other.score && self.found.keys().eq(other.found.keys())
+        let id = |s: &'_ Sum| s.finding.id.clone();
+        self.score == other.score
+            && (std::sync::Arc::ptr_eq(&self.found, &other.found)
+                || self.on().map(id).eq(other.on().map(id)))
     }
 
     /// What moved from `before` to this, as [`delta`] answers it. With
     /// nothing before, everything is added and the score moved by `null`.
     pub fn since(&self, before: Option<&Sums>, cut: bool) -> Value {
-        let had = |id: &String| before.is_some_and(|b| b.found.contains_key(id));
-        let added: Vec<Finding> = self
-            .found
-            .iter()
-            .filter(|(id, _)| !had(id))
-            .map(|(_, (f, p, s))| at_price((**f).clone(), *p, *s))
-            .collect();
-        let removed: Vec<&str> = before
-            .iter()
-            .flat_map(|b| b.found.keys())
-            .filter(|id| !self.found.contains_key(*id))
-            .map(String::as_str)
-            .collect();
+        let mut added = Vec::new();
+        let mut removed = Vec::new();
+        // Both by ID: one walk in step.
+        let mut was = before.into_iter().flat_map(Sums::on).peekable();
+        for s in self.on() {
+            while let Some(w) = was.next_if(|w| w.finding.id < s.finding.id) {
+                removed.push(w.finding.id.as_str());
+            }
+            if was.next_if(|w| w.finding.id == s.finding.id).is_none() {
+                added.push(s.priced());
+            }
+        }
+        removed.extend(was.map(|w| w.finding.id.as_str()));
         moved(
             &self.score,
             before.map(|b| &b.score),
@@ -1642,7 +1810,7 @@ fn lint_of(c: &BoardCheck, mut all: Vec<Finding>, lints: &Lints, regions: &Regio
     let board = board_of(c);
     let prices = Prices::new(c, lints, &board);
     add_necks(c, lints, &prices, &mut all);
-    all.extend(priced(c, lints, &prices.of));
+    all.extend(priced(c).map(|f| as_lint(f, lints, &prices.of)));
     let mut off = BTreeSet::new();
     let mut findings = Vec::new();
     for f in all {

@@ -5111,6 +5111,9 @@ pub struct BoardCheck {
     pub notes: Vec<String>,
     /// [`BoardCheck::uncapped`], once asked for.
     pub(crate) uncapped: std::sync::OnceLock<Found>,
+    /// Its lint summed, once asked for (`board::lint::Sums`), or the last
+    /// check's and what the edit to this one changed.
+    pub(crate) sums: super::lint::Kept,
 }
 
 /// A check's findings, those past the cap too, shared (ryueda 25.A).
@@ -8375,6 +8378,7 @@ fn check_by(
         truncated,
         notes,
         uncapped: Default::default(),
+        sums: Default::default(),
     })
 }
 

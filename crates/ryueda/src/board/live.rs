@@ -82,6 +82,7 @@ impl Live {
             truncated: c.truncated.clone(),
             notes: c.notes.clone(),
             uncapped: c.uncapped.clone(),
+            sums: c.sums.clone(),
         };
         Live {
             pieces: self.pieces.clone(),
@@ -300,7 +301,7 @@ impl Live {
                 moved: Some(Default::default()),
                 ..drc::Dirty::default()
             };
-            let c = drc::check_edit(
+            let mut c = drc::check_edit(
                 p,
                 b,
                 s.clone(),
@@ -312,6 +313,7 @@ impl Live {
                 Some((old.preset.clone(), old.rules.clone(), old.read.clone())),
                 None,
             )?;
+            c.sums = old.sums.clone().carried(&dirty.refs);
             let moved = c.findings != old.findings;
             self.check = Some(Arc::new(c));
             self.spans = match next_spans {
@@ -324,6 +326,7 @@ impl Live {
         }
         let board = b.id.to_string();
         let old_shapes = self.check().shapes.clone();
+        let sums = self.check().sums.clone();
         // The copper is edited in place when nothing else holds it, else
         // a copy of it (ryueda 21.C: a dry run edits the kept state, and a
         // caller may still hold its check; never a rebuild for that).
@@ -402,15 +405,18 @@ impl Live {
                 let prev = (!most).then_some((raw, &mut dirty));
                 drop(stage);
                 let _stage = crate::profile::stage("live.check");
-                self.check = Some(Arc::new(drc::check_edit(
-                    p,
-                    b,
-                    s,
-                    Arc::new(conn),
-                    prev,
-                    Some(held),
-                    given,
-                )?));
+                let mut c = drc::check_edit(p, b, s, Arc::new(conn), prev, Some(held), given)?;
+                // A part's or a room's edit moves what a scope says of what
+                // it didn't write (a part's side and rooms): all is priced
+                // again then.
+                let scopes = (dirty.objs.iter()).any(|o| {
+                    use super::shapes::Obj;
+                    matches!(o, Obj::Placement(_) | Obj::Room(_))
+                });
+                if !most && !scopes {
+                    c.sums = sums.carried(&dirty.refs);
+                }
+                self.check = Some(Arc::new(c));
                 // Assembled whole: counted again by the next edit, if any.
                 self.spans = next_spans.unwrap_or_default();
                 self.pieces = pieces;
@@ -724,6 +730,52 @@ pub(crate) mod tests {
             ));
         }
         placed_with(&files)
+    }
+
+    /// A write prices only the lint findings it made or moved (ryueda 16.K,
+    /// #2367); a part's edit, or other preferences, price them all again.
+    #[test]
+    fn a_write_prices_only_what_moved() {
+        use crate::board::lint::{Lints, Prefs, Sums, summed};
+        // Right angles, far from each other.
+        let bent = |x: i64| [[x, 0], [x + 900_000, 0], [x + 900_000, 900_000]];
+        let many: Vec<(String, [[i64; 2]; 3])> = (0..12)
+            .map(|k| (format!("t{k}"), bent(3_000_000 * k)))
+            .collect();
+        let of = |v: &[(String, [[i64; 2]; 3])]| {
+            let files: Vec<(String, String)> = (v.iter())
+                .map(|(id, points)| {
+                    // Each its own net: a net's findings are judged whole.
+                    let v = serde_json::json!({"format": 1, "kind": "ryueda.track",
+                        "layer": "bottom", "net": format!("n{id}"), "points": points,
+                        "width_nm": 200_000});
+                    (format!("boards/b/tracks/{id}.json"), v.to_string())
+                })
+                .collect();
+            placed_with(&files)
+        };
+        let (_d, p, id) = of(&many);
+        let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+        let lints = Lints::default();
+        summed();
+        let first = Sums::of(live.check(), &lints);
+        let all = summed();
+        assert!(all >= 12, "{all}");
+        Sums::of(live.check(), &lints);
+        assert_eq!(summed(), 0, "the same check, the same sums");
+        // One track moved.
+        let mut moved = many.clone();
+        moved[5].1 = bent(3_000_000 * 5 + 400_000);
+        let (_d2, p2, _) = of(&moved);
+        assert_eq!(live.update(&p2, &p2.boards[&id]).unwrap(), Update::Edited);
+        let then = Sums::of(live.check(), &lints);
+        let some = summed();
+        assert!((1..=4).contains(&some), "{some} of {all}");
+        assert!(then.score == first.score && !then.findings().is_empty());
+        // Other prices: every one.
+        let other: Prefs = serde_json::from_value(serde_json::json!({"normalise_per": 7})).unwrap();
+        Sums::of(live.check(), &other.into());
+        assert!(summed() >= 12);
     }
 
     /// #2183: a track between two others decides whether they are
