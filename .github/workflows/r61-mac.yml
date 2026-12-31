@@ -1,0 +1,45 @@
+# Scratch, never to merge: builds ryucad 61's timing programs for macOS ARM.
+name: r61-mac
+on:
+  push:
+    branches: [scratch-r61-mac]
+permissions:
+  contents: read
+jobs:
+  build:
+    runs-on: macos-latest
+    timeout-minutes: 120
+    env:
+      CARGO_TARGET_DIR: /tmp/r61line
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: |
+          set -euo pipefail
+          rustup toolchain install
+          top=$PWD; out=$RUNNER_TEMP/kit; mkdir -p "$out"
+          build() { # name, tests
+            mkdir -p "$out/$1/release/deps"; t=; for x in $2; do t="$t --test $x"; done
+            cargo build --release -p ryucad --bin ryucad
+            cp /tmp/r61line/release/ryucad "$out/$1/release/"
+            cargo test --release -p ryucad-app $t --no-run 2>&1 | tee "$RUNNER_TEMP/$1.log"
+            for x in $2; do cp "$(sed -n "s#.*tests/$x.rs (\(.*\))#\1#p" "$RUNNER_TEMP/$1.log")" "$out/$1/release/deps/$x"; done
+          }
+          cp r61/zz_busy.rs crates/ryucad-app/tests/
+          build branch "zz_busy frame_bar"
+          cp r61/zz_busy_modes.rs crates/ryucad-app/tests/zz_busy.rs
+          git apply r61/modes.patch
+          build modes zz_busy
+          git worktree add -q --detach "$RUNNER_TEMP/main" d60c35ebebde529fabbf58ef42beac2cf2063159
+          cp r61/zz_busy.rs "$RUNNER_TEMP/main/crates/ryucad-app/tests/"
+          cd "$RUNNER_TEMP/main"
+          build main "zz_busy frame_bar"
+          cp "$top/r61/run.sh" "$out/"
+          cd "$out"; find . -type f ! -name SHA256SUMS -print0 | xargs -0 shasum -a 256 > SHA256SUMS; cat SHA256SUMS
+          tar czf "$RUNNER_TEMP/busy-mac.tgz" .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: busy-mac
+          path: ${{ runner.temp }}/busy-mac.tgz
+          retention-days: 7

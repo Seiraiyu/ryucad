@@ -1,0 +1,73 @@
+diff --git a/crates/ryucad-app/src/ui/scene.rs b/crates/ryucad-app/src/ui/scene.rs
+index 1345f030a..b2c261b45 100644
+--- a/crates/ryucad-app/src/ui/scene.rs
++++ b/crates/ryucad-app/src/ui/scene.rs
+@@ -85,6 +85,8 @@ pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
+ /// Translucent faces' accumulated colour, and how much they let through.
+ const ACCUM: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
+ const REVEAL: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
++/// MEASURING ONLY: 0 as before #2528, 1 small bodies fainter, 2 both.
++pub static MODE: std::sync::atomic::AtomicU8 = std::sync::atomic::AtomicU8::new(2);
+ /// How crowded see-through bodies' lines are.
+ const CROWD: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
+ const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
+@@ -668,6 +670,10 @@ fn over(p: vec4<f32>, most: f32) -> vec4<f32> {
+     return vec4<f32>(sum / 16.0);
+ }
+ 
++@fragment fn fs_xray_plain(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
++    return textureLoad(accum_t, vec2<i32>(p.xy), 0);
++}
++
+ // The lines over the scene, fading where they crowd together as `ryucad
+ // render`'s do. `reveal_t` is what `fs_xray_crowd` made: the four by four
+ // of it round a pixel, the outer ones by how near they are, average over
+@@ -1072,6 +1078,7 @@ pub struct Scene {
+     xray_lines: wgpu::RenderPipeline,
+     /// How crowded those are, into [`Target::crowd`].
+     xray_crowd: wgpu::RenderPipeline,
++    xray_plain: wgpu::RenderPipeline,
+     /// The last frame's strengths of the instances' see-through lines, and
+     /// their buffer: written again when one changes.
+     strengths: Option<(Vec<f32>, wgpu::Buffer)>,
+@@ -1729,6 +1736,7 @@ impl Scene {
+         };
+         let laid_over = |entry: &str, blend| laid(entry, FORMAT, Some(blend));
+         let xray_crowd = laid("fs_xray_crowd", CROWD, None);
++        let xray_plain = laid_over("fs_xray_plain", wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING);
+         let composite = laid_over("fs_composite", wgpu::BlendState::ALPHA_BLENDING);
+         let xray_faces = laid_over("fs_xray_faces", wgpu::BlendState::ALPHA_BLENDING);
+         let xray_lines = laid_over(
+@@ -1966,6 +1974,7 @@ impl Scene {
+             xray_faces,
+             xray_lines,
+             xray_crowd,
++            xray_plain,
+             composite_layout,
+             uniforms,
+             bind,
+@@ -2645,7 +2654,8 @@ impl Scene {
+         // How strong each see-through occurrence's lines are.
+         if !clear.is_empty() && list.edges {
+             let mut own = vec![1.0f32; all.len()];
+-            for (b, _, _, at) in &clear {
++            let mode = MODE.load(std::sync::atomic::Ordering::Relaxed);
++            for (b, _, _, at) in clear.iter().filter(|_| mode > 0) {
+                 for i in at.clone() {
+                     own[i as usize] = strength(&list.matrix, &all[i as usize], b, size);
+                 }
+@@ -3131,8 +3141,12 @@ impl Scene {
+                 }
+                 lines(&mut pass, &x.front);
+                 drop(pass);
+-                lay(&mut enc, &t.crowd, &self.xray_crowd, &t.composite);
+-                lay(&mut enc, &t.view, &self.xray_lines, &t.crowded);
++                if MODE.load(std::sync::atomic::Ordering::Relaxed) == 2 {
++                    lay(&mut enc, &t.crowd, &self.xray_crowd, &t.composite);
++                    lay(&mut enc, &t.view, &self.xray_lines, &t.crowded);
++                } else {
++                    lay_over(&mut enc, t, &self.xray_plain);
++                }
+             }
+         }
+         queue.submit([enc.finish()]);
