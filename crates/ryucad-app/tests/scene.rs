@@ -1926,13 +1926,14 @@ fn parts_that_touch_are_cut_clean() {
         let mut scene = Scene::new(&device, &adapter);
         scene.sync(&device, &ws.model, centre);
         let size = 400u32;
-        // Regions of the cut (x, y, z, in millimetres), and what is there.
+        // Regions of the cut (x, y, z, in millimetres), and what is there:
+        // clear of the dark line round each part's.
         type Region = ([f64; 3], [f64; 3], usize);
-        let (inside, outside) = (f64::from(shaft) - 0.5, f64::from(shaft) + 0.5);
+        let (inside, outside) = (f64::from(shaft) - 1.0, f64::from(shaft) + 1.0);
         let along: &[Region] = &[
             ([-inside, 0.0, -29.0], [inside, 0.0, 29.0], 0),
-            ([outside, 0.0, -19.0], [15.5, 0.0, 19.0], 2),
-            ([-15.5, 0.0, -19.0], [-outside, 0.0, 19.0], 2),
+            ([outside, 0.0, -19.0], [15.0, 0.0, 19.0], 2),
+            ([-15.0, 0.0, -19.0], [-outside, 0.0, 19.0], 2),
         ];
         let seat: &[Region] = &[
             ([-3.5, -3.5, 20.0], [3.5, 3.5, 20.0], 0),
@@ -1985,10 +1986,15 @@ fn parts_that_touch_are_cut_clean() {
                         let x = ((n[0] + 1.0) / 2.0 * s) as usize;
                         let y = ((1.0 - n[1]) / 2.0 * s) as usize;
                         let c = &px[(y * size as usize + x) * 4..][..3];
-                        // A light shade of the part's own colour.
+                        // A light shade of the part's own colour; the
+                        // housing's seat is its own face, blue and lit.
                         let own = [[0xd0, 0x30, 0x30], [0x30, 0xb0, 0x30], [0x30, 0x50, 0xd0]];
                         let own = own[*main].map(|x: u8| f32::from(x) / 255.0);
-                        wrong += usize::from(!close(c, srgb(cut_colour(None, Some(own), 0)), 2));
+                        let blue = u32::from(c[2]) >= 2 * u32::from(c[0].max(c[1]));
+                        wrong += usize::from(match *main == 2 && normal[2] == 1.0 {
+                            true => !blue,
+                            false => !close(c, srgb(cut_colour(None, Some(own), 0)), 2),
+                        });
                     }
                 }
                 // The lid is cut away at its seat: nothing green is left.

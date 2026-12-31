@@ -949,9 +949,9 @@ struct Pipes {
     xray: XrayPipes,
 }
 
-/// What draws caps: a solid's faces counted, its backs where the count
-/// isn't 0, and the count cleared; and the faces of a body that isn't
-/// closed ([`GpuBody::open`]), both ways round.
+/// What draws caps: a solid's faces counted, its backs where they outnumber
+/// its fronts, and the count started over; and the faces of a body that
+/// isn't closed ([`GpuBody::open`]), both ways round.
 struct CutPipes {
     count: wgpu::RenderPipeline,
     caps: wgpu::RenderPipeline,
