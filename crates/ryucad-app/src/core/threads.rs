@@ -23,9 +23,10 @@ pub struct HoleTable {
     pub revision: String,
     pub rows: Vec<HoleRow>,
     by_face: BTreeMap<String, Vec<usize>>,
-    /// Each cosmetic thread's feature (`p/t`) and rings: at an internal
-    /// thread's major diameter, an external one's minor.
-    pub threads: Vec<(String, RingAxis)>,
+    /// Each cosmetic thread's feature (`p/t`), a face it is on, and its
+    /// rings: at an internal thread's major diameter, an external one's
+    /// minor.
+    threads: Vec<(String, Option<String>, RingAxis)>,
 }
 
 fn point(v: &Value) -> Option<[f64; 3]> {
@@ -92,24 +93,25 @@ impl HoleTable {
             })();
             if let Some(r) = ring {
                 let feature = c["feature"].as_str().unwrap_or_default().to_owned();
-                t.threads.push((feature, r));
+                let face = c["faces"][0].as_str().map(str::to_owned);
+                t.threads.push((feature, face, r));
             }
         }
         t
     }
 
-    /// Every ring, labelled: the tapped holes', then the cosmetic threads'.
-    fn labelled(&self) -> Vec<(String, RingAxis)> {
-        self.rows
-            .iter()
-            .filter_map(|r| Some((r.reference.clone(), r.ring?)))
-            .chain(self.threads.iter().cloned())
-            .collect()
+    /// Every ring, labelled and with a face of its thread: the tapped
+    /// holes', then the cosmetic threads'.
+    fn labelled(&self) -> impl Iterator<Item = (&str, Option<&str>, RingAxis)> {
+        let holes = (self.rows.iter())
+            .filter_map(|r| Some((&*r.reference, r.faces.first().map(|f| &**f), r.ring?)));
+        let threads = (self.threads.iter()).map(|(f, face, ring)| (&**f, face.as_deref(), *ring));
+        holes.chain(threads)
     }
 
     /// Every ring: the tapped holes', then the cosmetic threads'.
     pub fn rings(&self) -> Vec<RingAxis> {
-        self.labelled().into_iter().map(|(_, r)| r).collect()
+        self.labelled().map(|(_, _, r)| r).collect()
     }
 
     /// The first hole a face belongs to: what Select hole selects.
@@ -217,8 +219,30 @@ fn unit(a: [f64; 3]) -> Option<[f64; 3]> {
 
 /// A ring at each end of each tapped hole's thread, 64 segments each.
 pub fn marks(t: &HoleTable) -> Vec<Ring> {
+    marks_but(t, |_| false)
+}
+
+/// The rings of the threads the window draws, as renders draw them: those
+/// of the parts it shows, less those of solids it hides. A part shown
+/// before keeps its holes, so they come back with it (#2236).
+pub fn drawn(model: &crate::core::model::Model) -> Vec<Ring> {
+    let hidden = |face: &str| {
+        !model.hidden.is_empty()
+            && (face.rsplit_once('/')).is_some_and(|(solid, _)| model.hidden.contains(solid))
+    };
+    (model.shown().iter())
+        .filter_map(|p| model.holes.get(*p))
+        .flat_map(|t| marks_but(t, hidden))
+        .collect()
+}
+
+/// [`marks`], less those of the threads on a face `leave` picks.
+fn marks_but(t: &HoleTable, leave: impl Fn(&str) -> bool) -> Vec<Ring> {
     let mut out = Vec::new();
-    for (label, (axis, mouth, end, radius)) in t.labelled() {
+    for (label, face, (axis, mouth, end, radius)) in t.labelled() {
+        if face.is_some_and(&leave) {
+            continue;
+        }
         let Some(n) = unit(axis) else {
             continue;
         };
@@ -240,7 +264,7 @@ pub fn marks(t: &HoleTable) -> Vec<Ring> {
                 })
                 .collect();
             out.push(Ring {
-                hole: label.clone(),
+                hole: label.to_owned(),
                 points,
                 dashed: true,
             });
@@ -249,7 +273,7 @@ pub fn marks(t: &HoleTable) -> Vec<Ring> {
     out
 }
 
-/// Every shown part's thread rings as bands, in the colour renders draw
+/// The window's thread rings ([`drawn`]) as bands, in the colour renders draw
 /// them.
 pub fn overlay(
     model: &crate::core::model::Model,
@@ -258,19 +282,17 @@ pub fn overlay(
     scale: f64,
 ) -> Vec<crate::core::sketch::Corner> {
     let mut out = Vec::new();
-    for t in model.holes.values() {
-        let rings = marks(t);
-        crate::core::sketch::bands(
-            rings
-                .iter()
-                .map(|r| (r.points.as_slice(), ryucad::render::THREAD, r.dashed)),
-            pr,
-            size,
-            scale,
-            crate::core::sketch::CURVE_WIDTH,
-            &mut out,
-        );
-    }
+    let rings = drawn(model);
+    crate::core::sketch::bands(
+        rings
+            .iter()
+            .map(|r| (r.points.as_slice(), ryucad::render::THREAD, r.dashed)),
+        pr,
+        size,
+        scale,
+        crate::core::sketch::CURVE_WIDTH,
+        &mut out,
+    );
     out
 }
 
@@ -355,6 +377,45 @@ mod tests {
         assert_eq!(siblings(&m, "p/b/00dd"), ["p/b/00dd"]);
         assert_eq!(siblings(&m, "p/b/00bb").len(), 3);
         assert!(siblings(&m, "p/b/00ee").is_empty());
+    }
+
+    /// #2236: a part shown before keeps its holes, and its rings were
+    /// drawn around whatever was shown next; a hidden solid's stayed too.
+    #[test]
+    fn only_what_is_shown_has_its_rings_drawn() {
+        let mut m = crate::core::model::Model::default();
+        for (part, solid) in [("p", "b"), ("plain", "b")] {
+            m.apply_part(&json!({"part": part, "revision": "r", "features": [
+                {"id": solid, "type": "box", "ok": true, "hash": "1"}],
+                "solids": [{"solid": solid, "features": [solid], "hash": "1"}]}));
+        }
+        let shaft = json!({"holes": [], "threads": [{"feature": "p/t", "internal": false,
+            "major": 0.010, "minor": [0.0084, 0.0084], "axis": [0.0, 0.0, -1.0],
+            "mouth": [0.0, 0.0, 0.02], "end": [0.0, 0.0, 0.0], "faces": ["p/shaft/00aa"]}]});
+        let mut t = table();
+        t.threads = HoleTable::from_list(&shaft).threads;
+        m.holes.insert("p".into(), std::sync::Arc::new(t));
+        let camera = ryucad::view::frame(
+            [-0.02; 3],
+            [0.02; 3],
+            ryucad::view::StandardView::Iso,
+            ryucad::view::Projection::Orthographic { height: 1.0 },
+        );
+        let pr = crate::core::nav::Projector::new(&camera, 1.0, [0.0; 3], 0.05);
+        let corners = |m: &crate::core::model::Model| overlay(m, &pr, [500.0, 500.0], 1.0).len();
+        let all = corners(&m);
+        assert!(all > 0, "with nothing in focus, both parts are shown");
+        m.focus = Some("p".into());
+        assert_eq!(corners(&m), all);
+        m.focus = Some("plain".into());
+        assert_eq!(corners(&m), 0, "another part's rings");
+        // A tapped solid hidden: its shaft's rings stay, and the other way.
+        m.focus = Some("p".into());
+        m.hidden.insert("p/b".into());
+        let shaft = corners(&m);
+        assert!(shaft > 0 && shaft < all, "{shaft} of {all}");
+        m.hidden = ["p/shaft".to_owned()].into();
+        assert_eq!(corners(&m), all - shaft);
     }
 
     #[test]
