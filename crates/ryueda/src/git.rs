@@ -734,7 +734,11 @@ pub(crate) mod tests {
                 "text": "C {commit_date}", "size": 3_500_000}]}}});
         let put = json!({"id": "dated", "template": block});
         call(&mut slot, "title_block.put", put);
-        call(&mut slot, "style.title_block.set", json!({"set": [["template", "dated"]]}));
+        call(
+            &mut slot,
+            "style.title_block.set",
+            json!({"set": [["template", "dated"]]}),
+        );
         // The date as an answer reads it, its work made ahead.
         let date = |slot: &mut Option<Session>, meanwhile: &dyn Fn(&mut Session)| {
             let made = ask(slot).expect("the date is read")();
