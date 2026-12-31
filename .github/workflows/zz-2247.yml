@@ -1,0 +1,40 @@
+name: Scratch 2247 suites
+on:
+  push:
+    branches: [scratch/ryueda-2247-fix]
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - run: cargo clippy -p ryueda-app --all-targets -- -D warnings
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/ci-skip.sh hide
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with: {tool: nextest@0.9.154}
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - run: cargo build --profile ci -p ryucad -p ryueda
+      - run: sh scripts/no-enclosing-install.sh cargo nextest run --no-fail-fast --profile ci --cargo-profile ci -p ryueda-app
+        env:
+          RYUEDA_REQUIRE_GPU: 1
+          RYUCAD_REQUIRE_GPU: 1
+          RYUEDA_NO_DIALOG: 1
+          RYUCAD_TEST_PREBUILT: 1
+          RYUEDA_TEST_PREBUILT: 1
+      - if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: snapshots
+          path: crates/ryueda-app/tests/snapshots/*.new.png
+          if-no-files-found: ignore
