@@ -184,15 +184,28 @@ fn properties_link_a_parts_datasheets() {
         ]
     );
     assert!(h.query_by_label("Maker's datasheet").is_some());
-    // A long name still wraps beside its icon (ryucad 59.B), whole within
-    // the window.
+    // A long name is shortened in its strip, inside the window, and said
+    // whole when pointed at (ryucad 59.F).
     let long = "Buck converter, 28 V in, 3 A, synchronous, 500 kHz, thermal pad";
     let w = h.state_mut().opened_mut().unwrap();
     w.props.as_mut().unwrap().title = Some(long.to_owned());
     h.run_steps(3);
     let r = h.get_by_label(long).rect();
     let width = h.ctx.content_rect().right();
-    assert!(r.right() <= width && r.height() > 25.0, "{r:?} in {width}");
+    assert!(r.right() <= width && r.height() < 25.0, "{r:?} in {width}");
+    h.hover_at(r.center());
+    for _ in 0..40 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(h.query_all_by_label(long).count(), 2, "its hover says it");
+    // A datasheet's button opens its address.
+    let opened = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = opened.clone();
+    h.state_mut().opener = Box::new(move |u| sink.lock().unwrap().push(u.to_owned()));
+    h.get_by_label("Maker's datasheet").click();
+    h.step();
+    assert_eq!(*opened.lock().unwrap(), [MAKER]);
 }
 
 /// #2543: what arrives after a component's page is up (its footprint's

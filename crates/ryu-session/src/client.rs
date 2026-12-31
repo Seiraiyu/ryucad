@@ -305,9 +305,10 @@ fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// From now on this process says on stderr, once, that it is waiting for a
-/// daemon that takes more than [`START_WAIT`] to start. For the CLIs; a
-/// window says nothing there.
+/// From now on this process says on stderr, once each, that it is waiting
+/// for a daemon that takes more than [`START_WAIT`] to start, or for
+/// another process's write to end ([`crate::lock`]). For the CLIs, with a
+/// daemon or without; a window says nothing there.
 pub fn say_waits() {
     SAYS.store(true, Ordering::Relaxed);
 }

@@ -274,6 +274,13 @@ fn color([r, g, b]: [u8; 3]) -> egui::Color32 {
     egui::Color32::from_rgb(r, g, b)
 }
 
+/// The accent in a shade seen on white paper, for what is chosen on a
+/// sheet: a selection's own text colour isn't, in high contrast.
+pub fn on_paper(ui: &egui::Ui) -> egui::Color32 {
+    use crate::style::{ON_BACKGROUND, held, palette, rgb};
+    held(rgb(palette(ui).accent), egui::Color32::WHITE, ON_BACKGROUND)
+}
+
 /// Paints one item: a path's outline at `chord`, its stroke at least a
 /// point wide; text as Inter at its size. `to` takes a sheet point to the
 /// screen; `over` paints it chosen, in that colour and a little wider.
@@ -440,5 +447,27 @@ mod tests {
             })
             .collect();
         assert_eq!(kinds, ["polygon", "polygon", "text"]);
+    }
+
+    /// What is chosen is drawn on white paper in every look, high contrast
+    /// ones included.
+    #[test]
+    fn what_is_chosen_is_seen_on_the_paper_in_every_look() {
+        use crate::style::{Contrast, Look, apply, contrast};
+        for look in [Look::Drafting, Look::Graphite, Look::Studio] {
+            for high in [Contrast::Normal, Contrast::High] {
+                for theme in [egui::Theme::Light, egui::Theme::Dark] {
+                    let ctx = egui::Context::default();
+                    apply(&ctx, look, high);
+                    ctx.set_theme(theme);
+                    let mut seen = 0.0;
+                    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        seen = contrast(on_paper(ui), egui::Color32::WHITE);
+                    });
+                    out.textures_delta.clear();
+                    assert!(seen >= 3.0, "{look:?} {high:?} {theme:?}: {seen}");
+                }
+            }
+        }
     }
 }
