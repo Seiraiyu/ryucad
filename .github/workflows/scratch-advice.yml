@@ -4,32 +4,63 @@ on:
     branches: ["scratch/advice-windows"]
 permissions:
   contents: read
+env:
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_INCREMENTAL: "0"
+  PROPTEST_RNG_SEED: "7275"
 jobs:
-  advice:
-    name: advice ${{ matrix.ref }} (${{ matrix.os }})
+  part:
+    name: ${{ matrix.part }} ${{ matrix.line }} (${{ matrix.os }})
     strategy:
       fail-fast: false
       matrix:
-        ref: [cox/fix-2550-advice-windows, cox/fix-2550-advice-windows-0.2]
-        os: [windows-latest, ubuntu-latest]
+        include:
+          - { part: advice, line: main, os: windows-latest }
+          - { part: advice, line: main, os: ubuntu-latest }
+          - { part: advice, line: "0.2", os: ubuntu-latest }
+          - { part: tests, line: "0.2", os: windows-latest }
+          - { part: clippy, line: "0.2", os: windows-latest }
+          - { part: bars, line: "0.2", os: windows-latest }
+          - { part: installer, line: "0.2", os: windows-latest }
     runs-on: ${{ matrix.os }}
-    timeout-minutes: 90
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_INCREMENTAL: "0"
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ matrix.ref }}
-      - run: rustup toolchain install
-      - run: cargo test -p ryuplm --test advice --test unread --no-fail-fast
+          ref: ${{ matrix.line == 'main' && 'cox/fix-2550-advice-windows' || 'cox/fix-2550-advice-windows-0.2' }}
+      - run: git log -1 --format=%H && rustup toolchain install
+      - if: matrix.part == 'advice'
+        run: cargo test -p ryuplm --test advice --test unread --no-fail-fast
+      - if: matrix.part == 'tests'
+        run: cargo test -p ryuplm -p ryuplm-app -p ryu-doc -p ryu-session --no-fail-fast
+        env:
+          RYUCAD_REQUIRE_GPU: "1"
+          RYUPLM_REQUIRE_GPU: "1"
+          RYUCAD_REQUIRE_DISPLAY: "1"
+      - if: matrix.part == 'clippy'
+        run: cargo clippy -p ryuplm -p ryuplm-app -p ryu-doc -p ryu-session --all-targets -- -D warnings
+      - if: matrix.part == 'bars'
+        run: cargo test -p ryuplm --release --test bar -- --nocapture --test-threads 1
+      - if: matrix.part == 'installer'
+        run: cargo build --locked --release -p ryuplm -p ryuplm-app
+      - if: ${{ !cancelled() && matrix.part == 'installer' }}
+        shell: bash
+        run: sh scripts/smoke-ryuplm.sh target/release/ryuplm.exe target/release/ryuplm-app.exe
+        env:
+          RYUPLM_REQUIRE_GPU: "1"
+      - if: ${{ !cancelled() && matrix.part == 'installer' }}
+        shell: pwsh
+        run: scripts/test-install-ryuplm.ps1 -Shell powershell
+      - if: ${{ !cancelled() && matrix.part == 'installer' }}
+        shell: pwsh
+        run: scripts/test-install-ryuplm.ps1 -Shell pwsh
+      - if: ${{ !cancelled() && matrix.part == 'installer' }}
+        shell: pwsh
+        run: scripts/defender-scan.ps1 target/release/ryuplm.exe target/release/ryuplm-app.exe
   picks:
     name: picks table and clippy
     runs-on: ubuntu-latest
     timeout-minutes: 120
-    env:
-      CARGO_PROFILE_DEV_DEBUG: "0"
-      CARGO_INCREMENTAL: "0"
     steps:
       - uses: actions/checkout@v4
         with:
