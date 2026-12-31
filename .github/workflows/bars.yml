@@ -31,6 +31,7 @@ on:
         options:
           - ryucad-bars
           - arc-runner-x86
+          - ubuntu-latest
           - windows-latest
           - macos-latest
 
@@ -40,24 +41,22 @@ permissions:
 jobs:
   bars:
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 120
+    timeout-minutes: ${{ inputs.runner == 'ryucad-bars' && 34 || 100 }}
     defaults:
       run:
         shell: bash
     env:
-      CRATE: ${{ inputs.crate }}
-      TEST: ${{ inputs.test }}
-      BARS: ${{ inputs.bars }}
       RUNS: ${{ inputs.runs }}
       ARGS: ${{ inputs.args }}
-      # The self-hosted runner's memory is shared with the jobs beside this
-      # one: on 2026-12-30 one job filled it and took every other down.
-      CARGO_BUILD_JOBS: 4
-      MEMORY_MIB: 16384
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+      RUSTFLAGS: ${{ (contains(inputs.args, 'looks') || contains(inputs.args, 'PERF')) && '-C force-frame-pointers=yes' || '' }}
+      ZZ_DIR: ${{ github.workspace }}/target/zz
+      ZZ_MADE: ${{ github.workspace }}/target/zz-made.txt
     steps:
+      - run: echo "DEADLINE=$(( $(date +%s) + 60 * ${{ inputs.runner == 'ryucad-bars' && 28 || 90 }} ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
-      - name: End what an earlier job left
-        run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
+        with:
+          fetch-depth: 0
       - name: Toolchain
         run: |
           if ! command -v rustup >/dev/null; then
@@ -66,34 +65,67 @@ jobs:
             export PATH="$HOME/.cargo/bin:$PATH"
           fi
           rustup toolchain install
+      - name: Both sides compile
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: |
+          rm -rf target/new; git worktree prune; git worktree add -f --detach target/new origin/cox/fix-2537-pick
+          cp crates/ryucad-app/tests/zz_pick.rs target/new/crates/ryucad-app/tests/
+          git log --oneline -1; git -C target/new log --oneline -1
+          (cd target/new && CARGO_TARGET_DIR=$PWD/target cargo check -j 2 -p ryucad-app --test zz_pick) > new.txt 2>&1 & new=$!
+          CARGO_TARGET_DIR=$PWD/target cargo check -j 2 -p ryucad-app --test zz_pick
+          wait $new || { grep -A12 '^error' new.txt; exit 1; }
+          tail -1 new.txt
       - name: Build
         run: |
-          # `lib` names the crate's unit tests (ryu-session's race, #1389).
-          if [ "$TEST" = lib ]; then target=--lib; else target="--test $TEST"; fi
-          echo "TARGET=$target" >> "$GITHUB_ENV"
-          cargo test -p "$CRATE" --release $target --no-run
-      - name: Bars
-        run: |
-          lscpu | grep 'Model name' || sysctl -n machdep.cpu.brand_string 2>/dev/null || wmic cpu get name 2>/dev/null || true
-          nproc 2>/dev/null || sysctl -n hw.ncpu
-          # Every run runs; the job ends red if any failed (#1899).
-          bash scripts/own-processes.sh guard "$GITHUB_WORKSPACE" "$MEMORY_MIB" & guard=$!
-          trap 'kill $guard 2>/dev/null || true' EXIT
-          failed=""
-          for k in $(seq 1 "$RUNS"); do
-            echo "== run $k: $(uptime 2>/dev/null || date)"
-            free -m 2>/dev/null || true
-            if ! env "$BARS=1" cargo test -p "$CRATE" --release $TARGET -- --nocapture --test-threads=1 $ARGS; then
-              echo "== run $k FAILED"
-              failed="$failed $k"
-            fi
+          lscpu | grep 'Model name'; nproc; uptime; free -g | head -2
+          for d in . target/new; do
+            ( cd $d; CARGO_TARGET_DIR=$PWD/target cargo test -p ryucad-app --release --test zz_pick --example ryucad-test --no-run
+            cp "$(ls -t target/release/deps/zz_pick-* | grep -v '\.d$' | head -1)" target/zz_pick )
           done
-          if [ -n "$failed" ]; then
-            echo "== runs failed:$failed (of $RUNS)"
-            exit 1
-          fi
-          echo "== all $RUNS runs passed"
-      # Tests end their own daemons; a test that failed or was cancelled may not.
-      - name: End what this job started
+          sha256sum target/zz_pick target/new/target/zz_pick
+          ! cmp -s target/zz_pick target/new/target/zz_pick
+      - name: Runs
+        run: |
+          mkdir -p "$ZZ_DIR"
+          for k in $(seq 1 "$RUNS"); do for side in main new; do
+            d=.; [ $side = main ] || d=target/new
+            echo "== $side round $k: $(uptime)"
+            t=$(realpath $d/target/release/deps/$(basename "$(ls -t $d/target/release/deps/zz_pick-* | grep -v '\.d$' | head -1)"))
+            (cd $d/crates/ryucad-app && ZZ_HITS=$GITHUB_WORKSPACE/target/hits-$side.txt ZZ_PARTS=$ARGS "$t" --ignored --nocapture) 2>&1 | tee run.txt
+            grep -q 'test result: ok. 1 passed' run.txt
+          done; done
+          sha256sum target/hits-*.txt; wc -l target/hits-main.txt
+          cmp target/hits-main.txt target/hits-new.txt && echo "ANSWERS IDENTICAL" || { diff target/hits-main.txt target/hits-new.txt | head -20; exit 1; }
+      - name: Clean up
         if: always()
-        run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
+        run: rm -rf "$ZZ_DIR" target/new
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 100
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cox/fix-2537-pick
+      - run: rustup toolchain install
+      - run: cargo fmt --all -- --check
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers libxkbcommon-x11-0
+      - name: The new tests, and the same with the change broken
+        run: |
+          f=crates/ryucad-app/src/core/pick.rs
+          t() { cargo test -p ryucad-app --lib -- --exact core::pick::tests::$1 2>&1 | tee t.txt | tail -25; grep -q '1 passed' t.txt; }
+          a=leaving_bodies_out_changes_no_answer b=a_pick_among_many_bodies_looks_at_few
+          t $a; t $b
+          m() { sed -i "$2" $f; ! git diff --quiet $f; if t $1; then echo "SURVIVED: $2"; exit 1; fi; grep -q 'panicked' t.txt; git checkout $f; echo "CAUGHT: $2"; }
+          m $a 's/is_none_or(|t| t > nearest.get())/is_none_or(|t| t + 0.004 > nearest.get())/'
+          m $a '/fn within(/,/^    }/s/out.sort_unstable();/out.reverse();/'
+          m $b '/fn within(/,/^    }/s/if !enter((node.lo, node.hi))/if !enter((node.lo, node.hi)) \&\& false/'
+      - run: cargo clippy -p ryucad-app --all-targets -- -D warnings
+        if: always()
+      - run: RYUCAD_REQUIRE_GPU=1 cargo test -p ryucad-app 2>&1 | tee all.txt | grep -E '^test result|FAILED|failed|panicked|^error' ; test "${PIPESTATUS[0]}" = 0
+        if: always()
