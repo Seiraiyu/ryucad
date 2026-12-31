@@ -104,6 +104,24 @@ fn ask(conn: &Stream, req: &Request) -> ryucad::error::Result<Value> {
     parse_rpc_response(&line)
 }
 
+/// Every file under `root` but Git's own, with its bytes.
+fn tree(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let path = e.unwrap().path();
+            if path.file_name().is_some_and(|n| n == ".git") {
+            } else if path.is_dir() {
+                dirs.push(path);
+            } else {
+                files.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    files
+}
+
 fn exited(child: &mut Child, within: Duration) -> bool {
     let t = Instant::now();
     while t.elapsed() < within {
@@ -1840,6 +1858,47 @@ fn writes_kept_waiting_together_are_busy_together() {
     });
     let took = start.elapsed();
     assert!(took >= limit && took < limit * 4, "{took:?}");
+    cli(&f, &["daemon", "stop"]);
+    d.wait().unwrap();
+}
+
+/// #2620: a write whose client went (Ctrl+C, killed) while it waited for
+/// another process's lock is never made: the project is as it was, and the
+/// activity log says nothing of it.
+#[test]
+fn a_waiting_write_whose_client_went_is_never_made() {
+    let f = fixture();
+    let mut d = f.start_with(600, &[]);
+    assert_eq!(cli(&f, &["part", "create", "kept"])["ok"], true);
+    let state = |f: &Fixture| {
+        let log = cli(f, &["activity"]);
+        assert_eq!(log["ok"], true, "{log}");
+        (tree(&f.root), log["result"].clone())
+    };
+    let before = state(&f);
+    let created = |n: u64| {
+        let conn = f.connect().unwrap();
+        let v = ask(&conn, &Request::DaemonStatus { timings: true }).unwrap();
+        v["timings"]["methods"]["part.create"]["count"] == n
+    };
+    assert!(created(1));
+    let held = with_env(&f.run, || {
+        ryu_session::lock::try_take::<ryucad::Cad>(&f.root, "import").unwrap()
+    });
+    let req = Request::PartCreate {
+        part: "late".into(),
+        kind: None,
+    };
+    let mut conn = f.connect().unwrap();
+    conn.write_all(format!("{}\n", rpc_request(1, &req)).as_bytes())
+        .unwrap();
+    drop(conn);
+    // It ends while the lock is still held.
+    f.wait_until(|| created(2));
+    drop(held);
+    assert_eq!(state(&f), before);
+    // The next one is made as ever.
+    assert_eq!(cli(&f, &["part", "create", "late"])["ok"], true);
     cli(&f, &["daemon", "stop"]);
     d.wait().unwrap();
 }
