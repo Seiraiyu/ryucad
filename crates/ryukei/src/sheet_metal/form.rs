@@ -690,9 +690,9 @@ fn inside(
     let mut out = Vec::new();
     for ((s, cut), walls) in specs.iter().zip(cuts).zip(open_walls) {
         let met = reached(key, body, sides, walls, cut)?;
-        if let Some(&wall) = met.first() {
+        if !met.is_empty() {
             let holes = holes(key, body, sides, walls, s, cut, &met, model);
-            out.push(holes.ok_or_else(|| off_flange(s.key, wall))?);
+            out.push(holes.map_err(|wall| off_flange(s.key, wall))?);
         }
     }
     Ok(out)
@@ -700,9 +700,10 @@ fn inside(
 
 /// The holes of `body` that `s`'s footprint `cut` covers, reaching their
 /// walls `met`, where all it covers but the sheet's sides certainly lies
-/// under its raised plate; `None` for a form without one, or where
-/// anything is in doubt. The plate is the sheet there moved straight up or
-/// down, so its holes keep their shape; round it the sheet is bent.
+/// under its raised plate; else a wall that doesn't, or where a boolean
+/// can't say, or `s` has no plate, the first. The plate is the sheet there
+/// moved straight up or down, so its holes keep their shape; round it the
+/// sheet is bent.
 #[allow(clippy::too_many_arguments)]
 fn holes(
     key: OpKey,
@@ -713,7 +714,8 @@ fn holes(
     cut: &(ToolKey, Body),
     met: &[Name],
     model: &SheetModel,
-) -> Option<Holes> {
+) -> Result<Holes, Name> {
+    let first = met[0];
     let t = model.thickness;
     // Each is a wall within the sheet: an earlier form's stands out of it.
     let within = Slab {
@@ -721,44 +723,49 @@ fn holes(
         up: -s.frame.z(),
         thickness: t,
     };
-    if model
-        .forms
-        .iter()
-        .any(|x| met.iter().any(|n| x.faces.contains(n)))
-    {
-        return None;
-    }
-    for n in met {
+    let sound = |n: &Name| {
         let Some(crate::topo::EntityId::Face(f)) = body.by_name(*n) else {
-            return None;
+            return false;
         };
-        if slab::face_within(body, f, &within, model.tolerance) != Verdict::Yes {
-            return None;
-        }
+        !model.forms.iter().any(|x| x.faces.contains(n))
+            && slab::face_within(body, f, &within, model.tolerance) == Verdict::Yes
+    };
+    if let Some(n) = met.iter().find(|n| !sound(n)) {
+        return Err(*n);
     }
     let hole = form_hole(OpKey(s.key.to_u128()), s.key);
-    let tool = |k: u128, body| Tool {
-        key: ToolKey(k),
-        body,
-        place: Rigid::IDENTITY,
+    let less = |a: &Body, k: u128, b: &Body| {
+        let tool = Tool {
+            key: ToolKey(k),
+            body: b,
+            place: Rigid::IDENTITY,
+        };
+        let cut = boolean(OpKey(hole), BooleanOp::Subtract, a, &[tool]);
+        cut.map(|(b, _)| b).map_err(|_| first)
+    };
+    let plate = |past: f64| match tools::plate(OpKey(hole), s, t, past) {
+        Ok(Some(p)) => Ok(p),
+        _ => Err(first),
     };
     // The plate's place in the sheet, reaching past both its sides.
-    let (tall, _) = tools::plate(OpKey(hole), s, t, 2.0 * t).ok()??;
-    let round = boolean(OpKey(hole), BooleanOp::Subtract, &cut.1, &[tool(1, &tall)]);
-    let round = (cut.0, round.ok()?.0);
-    if !reached(key, body, sides, walls, &round).ok()?.is_empty() {
-        return None;
+    let (tall, _) = plate(2.0 * t)?;
+    let round = (cut.0, less(&cut.1, 1, &tall)?);
+    match reached(key, body, sides, walls, &round) {
+        Ok(out) if out.is_empty() => {}
+        Ok(out) => return Err(out[0]),
+        Err(_) => return Err(first),
     }
-    let (flush, lift) = tools::plate(OpKey(hole), s, t, 0.0).ok()??;
-    let plug = boolean(OpKey(hole), BooleanOp::Subtract, &flush, &[tool(2, body)]);
-    let plug = plug.ok()?.0;
-    let some = plug.faces().next().is_some();
-    some.then_some(Holes {
+    let (flush, lift) = plate(0.0)?;
+    let plug = less(&flush, 2, body)?;
+    if plug.faces().next().is_none() {
+        return Err(first);
+    }
+    Ok(Holes {
         form: s.key,
         key: ToolKey(hole),
         plug,
         lift,
-        wall: *met.first()?,
+        wall: first,
     })
 }
 
