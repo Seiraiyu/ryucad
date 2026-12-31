@@ -350,58 +350,64 @@ fn an_appearance_wanted_again_asks_again() {
 }
 
 /// The part list may name a new part before `model.changed` does: its
-/// colours are read all the same, since the last reading was asked for
-/// before it was there (#2612).
+/// colours are read all the same, and each time after, if it is shown;
+/// a part known and not shown has none read (#2612).
 #[test]
-fn a_part_listed_since_the_last_reading_has_its_colours_read() {
-    let listed: BTreeMap<String, Listed> = [
-        ("shown", json!({})),
-        ("other", json!({})),
-        ("unread", json!({"error": {"code": "invalid_file"}})),
-    ]
-    .iter()
-    .map(|(id, v)| ((*id).to_owned(), Listed::from_json(v)))
-    .collect();
-    let mut view = view::View::default();
-    view.asks_looks(&listed);
+fn a_part_listed_before_it_is_named_has_its_colours_read() {
+    let mut model = Model::default();
+    let mut list = |parts: &[(&str, Value)], shown: &[&str]| {
+        let one = |(id, v): &(&str, Value)| ((*id).to_owned(), Listed::from_json(v));
+        model.listed.extend(parts.iter().map(one));
+        model.model_parts = shown.iter().map(|s| (*s).to_owned()).collect();
+        std::mem::take(&mut model)
+    };
+    let first = list(
+        &[
+            ("shown", json!({})),
+            ("other", json!({})),
+            ("unread", json!({"error": {"code": "invalid_file"}})),
+        ],
+        &["shown"],
+    );
+    let mut view = view::View {
+        looks_waiting: true,
+        looks_asked: 1,
+        ..Default::default()
+    };
     let changed = |part: &str| json!({"parts": [{"part": part, "features": []}], "removed": []});
-    assert!(view.looks_may_change(&changed("other")), "none came yet");
+    assert!(
+        view.looks_may_change(&changed("other"), &first),
+        "none came yet"
+    );
     let read = json!({"solids": [], "revisions": {"shown": "r1"}, "warnings": []});
     view.answer(
         view::Asked::Appearance(1),
         answered(read),
         &mut Effects::default(),
     );
-    assert!(!view.looks_may_change(&changed("other")));
-    // `late` may be in the part list by now, but wasn't when it was asked.
-    for part in ["shown", "late", "unread"] {
-        assert!(view.looks_may_change(&changed(part)), "{part}");
+    assert!(!view.looks_may_change(&changed("other"), &first));
+    for part in ["shown", "new", "unread"] {
+        assert!(view.looks_may_change(&changed(part), &first), "{part}");
     }
-    let gone = json!({"parts": [], "removed": ["other"]});
-    assert!(view.looks_may_change(&gone));
-    for report in [
-        json!({"part": "other", "error": {"code": "invalid_file"}}),
-        json!({"part": "other", "kind": "assembly"}),
+    for params in [
+        json!({"parts": [], "removed": ["other"]}),
+        json!({"parts": [{"part": "other", "error": {"code": "invalid_file"}}]}),
+        json!({"parts": [{"part": "other", "kind": "assembly"}]}),
     ] {
-        assert!(view.looks_may_change(&json!({"parts": [report], "removed": []})));
+        assert!(view.looks_may_change(&params, &first), "{params}");
     }
-    // Coloured again later: known by then, and shown, so read each time;
-    // one known and still not shown isn't.
-    let mut more = listed;
-    for id in ["late", "aside"] {
-        more.insert(id.to_owned(), Listed::from_json(&json!({})));
-    }
-    view.asks_looks(&more);
-    let read = json!({"solids": [], "revisions": {"shown": "r1", "late": "r1"}, "warnings": []});
-    view.answer(
-        view::Asked::Appearance(2),
-        answered(read),
-        &mut Effects::default(),
-    );
+    // `late` is listed, and shown, though that reading didn't reach it:
+    // read when it is named, and when it is coloured again.
+    let known = [
+        ("shown", json!({})),
+        ("late", json!({})),
+        ("aside", json!({})),
+    ];
+    let second = list(&known, &["shown", "late"]);
     for _ in 0..2 {
-        assert!(view.looks_may_change(&changed("late")));
+        assert!(view.looks_may_change(&changed("late"), &second));
     }
-    assert!(!view.looks_may_change(&changed("aside")));
+    assert!(!view.looks_may_change(&changed("aside"), &second));
 }
 
 /// Every part's drawings, and the tile's list, wanted again while a
