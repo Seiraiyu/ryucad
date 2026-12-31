@@ -1,0 +1,65 @@
+name: Scratch 2543 Show R1 on macOS
+on:
+  push:
+    branches: [scratch/ryueda-2543-mac]
+permissions:
+  contents: read
+jobs:
+  showr1:
+    name: showr1 ${{ matrix.part }}
+    runs-on: macos-latest
+    timeout-minutes: 350
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        part: [a, b]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+      CARGO_INCREMENTAL: 0
+      CARGO_TERM_COLOR: never
+      RYUEDA_REQUIRE_GPU: 1
+      RYUEDA_NO_DIALOG: 1
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: tools}
+      - uses: actions/checkout@v4
+        with: {ref: 42b74b8205d73fab9c38a719aa33ed0ef6ce766f, path: main}
+      - uses: actions/checkout@v4
+        with: {ref: 1fb21fe2756f81155b3eee9e14885bd5af49742e, path: fixed}
+      - name: build both
+        shell: bash
+        run: |
+          set -eo pipefail; df -h / | tail -1; sysctl -n hw.ncpu hw.memsize
+          for v in main fixed; do
+            cd $v; git rev-parse HEAD; python3 ../tools/norest.py; git diff --stat; rustup toolchain install
+            cargo test -p ryueda-app --test library --no-run 2>&1 | tail -3
+            cargo build -p ryueda 2>&1 | tail -1; cd ..; df -h / | tail -1
+          done
+          shasum -a 256 main/target/debug/ryueda fixed/target/debug/ryueda
+      - name: rounds
+        shell: bash
+        run: |
+          mkdir -p logs; T=a_search_follows_the_library_and_a_uses_show_brings_the_sheet
+          one() { # side kind round args
+            local v=$1 k=$2 n=$3; shift 3; local t=$SECONDS f=$PWD/logs/$v-$k-$n.log r=ok
+            (cd $v; cargo test -p ryueda-app --test library -- --nocapture "$@") > $f 2>&1 || r=FAIL
+            grep -q "test result: ok. [1-9]" $f || r=FAIL
+            if [ $r = FAIL ]; then
+              if grep -q "never got R1 selected" $f; then r=FAIL-R1
+              elif grep -q "the Sheet$" $f; then r=FAIL-SHEET; fi
+            fi
+            echo "RUN $v $k $n $r $((SECONDS-t))s load $(uptime | sed 's/.*averages*: //')"
+          }
+          for n in $(seq 17); do
+            [ $SECONDS -gt 16800 ] && { echo "RUN budget reached at round $n"; break; }
+            if [ $((n%2)) = 1 ]; then o="main fixed"; else o="fixed main"; fi
+            pids=; if [ $((n%3)) = 0 ]; then for i in 1 2 3; do yes > /dev/null & pids="$pids $!"; done; fi
+            for v in $o; do one $v $([ -n "$pids" ] && echo burn || echo alone) $n --exact $T; done
+            [ -n "$pids" ] && kill $pids
+            for v in $o; do one $v file $n; done
+          done
+          for f in $(grep -L "test result: ok. [1-9]" logs/*.log); do echo "== $f"; grep -E "panicked|never got|the Sheet|FAILED" $f | tail -20; done
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: "showr1-logs-${{ matrix.part }}", path: logs}
