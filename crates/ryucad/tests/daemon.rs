@@ -1768,6 +1768,33 @@ fn ctrl_c_while_waiting_stops_at_once() {
     }
 }
 
+/// #2553: writes waiting in one daemon for another process's lock wait side
+/// by side, not one after another.
+#[test]
+fn writes_kept_waiting_together_are_busy_together() {
+    let f = fixture();
+    let _held = with_env(&f.run, || {
+        ryu_session::lock::try_take::<ryucad::Cad>(&f.root, "import").unwrap()
+    });
+    let limit = Duration::from_secs(2);
+    let ms = limit.as_millis().to_string();
+    let mut d = f.start_with(600, &[(ryu_session::lock::TEST_WAIT_VAR, &ms)]);
+    let start = Instant::now();
+    std::thread::scope(|s| {
+        for k in 0..6 {
+            let f = &f;
+            s.spawn(move || {
+                let v = cli(f, &["part", "create", &format!("a{k}")]);
+                assert_eq!(v["error"]["code"], "busy", "{v}");
+            });
+        }
+    });
+    let took = start.elapsed();
+    assert!(took >= limit && took < limit * 4, "{took:?}");
+    cli(&f, &["daemon", "stop"]);
+    d.wait().unwrap();
+}
+
 /// #2553: 25 features added through the daemon and 25 beside it by
 /// processes working without one: the part lists every one.
 #[test]

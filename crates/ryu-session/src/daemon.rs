@@ -108,8 +108,6 @@ struct State<P: Serve> {
     /// watcher never sets it.
     asked: Mutex<Instant>,
     core: Fifo<Core<P>>,
-    /// Held by a write waiting for another process's ([`lock_writing`]).
-    turn: Mutex<()>,
     /// Long requests running now, by participant and token: what
     /// `request.cancel` sets.
     running: Mutex<BTreeMap<(String, String), Running>>,
@@ -137,7 +135,6 @@ impl<P: Serve> State<P> {
                 session: None,
                 live,
             }),
-            turn: Mutex::new(()),
             running: Mutex::new(BTreeMap::new()),
             progress: Mutex::new(Vec::new()),
             tokens: AtomicU64::new(0),
@@ -882,32 +879,26 @@ fn lock_prepared<'a, P: Serve>(
     (c, waited)
 }
 
-/// A write's hold on the project: the lock between processes, and this
-/// daemon's turn at waiting for it, if it had to. Dropped in that order.
-type Writing<'a> = Option<(crate::lock::Held, Option<MutexGuard<'a, ()>>)>;
-
 /// The project's write lock (#2553) for a `req` that writes, as `core`
 /// holds the session. While another process has it the session is let go,
-/// so that reads go on, and this daemon's other writes wait their turn
-/// behind this one rather than count its time against theirs.
+/// so that reads go on. This daemon's other writes wait beside it.
 fn lock_writing<'a, P: Serve>(
     state: &'a State<P>,
     core: FifoGuard<'a, Core<P>>,
     method: &str,
     req: &P::Request,
     job: &Job,
-) -> (FifoGuard<'a, Core<P>>, Result<Writing<'a>>) {
+) -> (FifoGuard<'a, Core<P>>, Result<Option<crate::lock::Held>>) {
     if !P::writes(req) {
         return (core, Ok(None));
     }
     match crate::lock::try_take::<P>(&state.root, method) {
         Ok(None) => {}
-        r => return (core, r.map(|h| h.map(|h| (h, None)))),
+        r => return (core, r),
     }
     drop(core);
-    let turn = lock(&state.turn);
     let held = crate::lock::take::<P>(&state.root, method, job);
-    (state.core.lock(), held.map(|h| Some((h, Some(turn)))))
+    (state.core.lock(), held.map(Some))
 }
 
 /// Opens a subscription for the connection's participant.

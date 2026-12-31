@@ -108,14 +108,16 @@ pub fn try_take<P: Product>(root: &Path, method: &str) -> Result<Option<Held>> {
     Ok(Some(Held(Some(file))))
 }
 
-/// The lock, waiting up to 30 s for another process to let go of it; then
-/// `busy`, naming that process, or `cancelled` once `job` is.
+/// The lock, waiting up to 30 s for other processes to let go of it; then
+/// `busy`, naming the one that has it, or `cancelled` once `job` is. This
+/// process's own writes, a daemon's, don't count: they come to their end
+/// as any request ahead of this one does.
 pub fn take<P: Product>(root: &Path, method: &str, job: &Job) -> Result<Held> {
     take_within::<P>(root, method, job, wait())
 }
 
 fn take_within<P: Product>(root: &Path, method: &str, job: &Job, limit: Duration) -> Result<Held> {
-    let at = Instant::now();
+    let (mut at, mut waited) = (Instant::now(), Duration::ZERO);
     let mut pause = Duration::from_millis(2);
     let mut said = false;
     loop {
@@ -123,9 +125,14 @@ fn take_within<P: Product>(root: &Path, method: &str, job: &Job, limit: Duration
             return Ok(held);
         }
         job.check()?;
-        let waited = at.elapsed();
         let holder = holder::<P>(root);
-        if waited >= limit {
+        let others = holder["pid"] != std::process::id();
+        let now = Instant::now();
+        if others {
+            waited += now - at;
+        }
+        at = now;
+        if others && waited >= limit {
             let mut e = Error::new(
                 Code::Busy,
                 format!(
@@ -247,6 +254,22 @@ mod tests {
         let job = Job::new("t", "agent", "b", flag);
         let got = take_within::<Test>(dir.path(), "b", &job, Duration::from_secs(60));
         assert_eq!(got.map(|_| ()).unwrap_err().code, Code::Cancelled);
+    }
+
+    /// A daemon's own write, however long, keeps no other of its writes
+    /// from its turn.
+    #[test]
+    fn this_processs_own_write_is_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let held = try_take::<Test>(dir.path(), "a").unwrap();
+        let short = Duration::from_millis(20);
+        std::thread::scope(|s| {
+            let next = s.spawn(|| take_within::<Test>(dir.path(), "b", &Job::default(), short));
+            std::thread::sleep(short * 10);
+            assert!(!next.is_finished());
+            drop(held);
+            next.join().unwrap().unwrap();
+        });
     }
 
     #[test]
