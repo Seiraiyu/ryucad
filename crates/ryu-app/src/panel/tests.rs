@@ -720,6 +720,45 @@ fn a_narrow_wide_table_scrolls_sideways_and_its_first_column_stays() {
 }
 
 /// Tab reaches an action out of view, and brings it in.
+/// As wide as its texts and no wider; a very long one is shortened until
+/// there is room. A cell only read is text among fields.
+#[test]
+fn a_readable_table_shortens_only_very_long_texts() {
+    let long = "a very long description ".repeat(20);
+    let columns = [
+        Column::new("Part", Kind::Text),
+        Column::new("Item", Kind::Field(60.0)),
+        Column::new("Description", Kind::Name),
+    ];
+    let lines = || {
+        vec![
+            Line::new([Cell::from("bolt"), "1".into(), long.as_str().into()]),
+            Line::new([Cell::from("frame"), Cell::from("7").fixed(), "short".into()]),
+        ]
+    };
+    for (width, whole) in [(200.0, false), (4000.0, true)] {
+        let mut kept = Kept::default();
+        let mut fields = Vec::new();
+        let mut w = Panel::new(width, Contrast::Normal);
+        w.frame(vec![], |ui| {
+            kept.keep(1, lines);
+            let mut field = |_: &mut Ui, k: usize, c: usize| fields.push((k, c));
+            Table::new("t", &columns)
+                .readable()
+                .fields(&mut field)
+                .show(ui, &mut kept);
+        });
+        let texts: Vec<String> = w.texts().into_iter().map(|t| t.0).collect();
+        for t in ["bolt", "frame", "7"] {
+            assert!(texts.iter().any(|x| x == t), "{t} in {texts:?}");
+        }
+        assert!(fields.iter().all(|f| *f == (0, 1)), "{fields:?}");
+        let all = w.texts();
+        let room = all.iter().find(|t| t.0 == long).unwrap().2.width();
+        assert_eq!(room > 300.0, whole, "{width}: {room}");
+    }
+}
+
 #[test]
 fn the_keyboard_brings_an_action_into_view() {
     let mut kept = Kept::default();

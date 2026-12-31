@@ -5,7 +5,7 @@
 //! height in the panel, whose scroll area it is in; one with a
 //! [`Table::least`] width scrolls sideways in a panel narrower than it.
 
-use super::{ROW, SIDE, changed_dot, line, put, ring};
+use super::{ROW, SIDE, changed_dot, code, line, put, ring};
 use crate::icon::{self, Icon};
 use crate::style::{Palette, palette, rgb};
 use egui::{Color32, FontId, Rangef, Rect, Sense, Ui, pos2, vec2};
@@ -21,6 +21,8 @@ const LEAST: f32 = 40.0;
 const MARK: f32 = 18.0;
 /// How far each of a line's levels moves its first cell in.
 const LEVEL: f32 = 14.0;
+/// The most a column asks for in a [`Table::readable`] table.
+const MOST: f32 = 280.0;
 /// The room a sideways bar takes under a table.
 const BAR: f32 = 10.0;
 
@@ -81,6 +83,7 @@ impl Tone {
     /// The sign a line marked so has.
     fn sign(self) -> Icon {
         match self {
+            Tone::Good => Icon::SEAL_CHECK,
             Tone::Bad => Icon::X_CIRCLE,
             Tone::New => Icon::PLUS,
             Tone::Changed => Icon::PENCIL_SIMPLE,
@@ -106,9 +109,23 @@ pub struct Cell {
     pub text: String,
     pub full: Option<String>,
     pub tone: Tone,
+    /// Only read, in a column of fields ([`Kind::Field`]).
+    pub fixed: bool,
+    /// In the monospace font.
+    pub mono: bool,
 }
 
 impl Cell {
+    pub fn mono(mut self) -> Cell {
+        self.mono = true;
+        self
+    }
+
+    pub fn fixed(mut self) -> Cell {
+        self.fixed = true;
+        self
+    }
+
     pub fn full(mut self, full: impl Into<String>) -> Cell {
         self.full = Some(full.into());
         self
@@ -157,11 +174,15 @@ impl Line {
         }
     }
 
+    fn texts(&self) -> String {
+        let cells: Vec<&str> = (self.cells.iter().map(|c| c.text.as_str()))
+            .filter(|t| !t.is_empty() || self.said.is_none())
+            .collect();
+        cells.join(", ")
+    }
+
     fn spoken(&self) -> String {
-        let said = self.said.clone().unwrap_or_else(|| {
-            let cells: Vec<&str> = self.cells.iter().map(|c| c.text.as_str()).collect();
-            cells.join(", ")
-        });
+        let said = self.said.clone().unwrap_or_else(|| self.texts());
         match (self.mark.as_ref().and_then(|(t, _)| t.said()), self.struck) {
             (Some(sign), _) => format!("{said}, {sign}"),
             (None, true) => format!("{said}, taken out"),
@@ -237,10 +258,14 @@ impl<K: PartialEq> Kept<K> {
         }
         let font = FontId::proportional(super::TEXT);
         let w = ui.fonts_mut(|f| {
-            let mut of = |t: &str| t.chars().map(|c| f.glyph_width(&font, c)).sum::<f32>();
+            let code = FontId::monospace(super::TEXT);
+            let mut of = |t: &str, mono: bool| {
+                let font = if mono { &code } else { &font };
+                t.chars().map(|c| f.glyph_width(font, c)).sum::<f32>()
+            };
             (0..columns.len())
                 .map(|k| {
-                    let title = of(columns[k].title) * 1.08;
+                    let title = of(columns[k].title, false) * 1.08;
                     (self.lines.iter())
                         .filter_map(|l| {
                             let mark = if k == marks && l.mark.is_some() {
@@ -248,12 +273,12 @@ impl<K: PartialEq> Kept<K> {
                             } else {
                                 0.0
                             };
-                            let (level, bold) = match k == marks {
-                                true => (l.level as f32 * LEVEL, l.strong),
-                                false => (0.0, false),
+                            let level = match k == marks {
+                                true => l.level as f32 * LEVEL,
+                                false => 0.0,
                             };
-                            let bold = if bold { 1.08 } else { 1.0 };
-                            (l.cells.get(k)).map(|c| of(&c.text) * bold + mark + level)
+                            let bold = if k == 0 && l.strong { 1.08 } else { 1.0 };
+                            (l.cells.get(k)).map(|c| of(&c.text, c.mono) * bold + mark + level)
                         })
                         .fold(title, f32::max)
                         .ceil()
@@ -335,6 +360,7 @@ pub struct Table<'a> {
     marks: usize,
     signs: bool,
     least: f32,
+    most: bool,
     typed: Option<&'a dyn Fn(usize) -> Typed>,
 }
 
@@ -376,7 +402,7 @@ fn share(columns: &[Column], wants: &[f32], room: f32) -> Vec<f32> {
 
 /// An alternate row's shade: between the panel and its frame, none in
 /// high contrast, where they are one.
-fn shade(p: &Palette) -> Color32 {
+pub(super) fn shade(p: &Palette) -> Color32 {
     rgb(p.app).lerp_to_gamma(rgb(p.frame), 0.35)
 }
 
@@ -393,6 +419,7 @@ impl<'a> Table<'a> {
             marks: 0,
             signs: false,
             least: 0.0,
+            most: false,
             typed: None,
         }
     }
@@ -405,6 +432,13 @@ impl<'a> Table<'a> {
     /// Rows can be picked, and `chosen` is the one that is.
     pub fn pick(mut self, chosen: Option<usize>) -> Table<'a> {
         self.pick = true;
+        self.chosen = chosen;
+        self
+    }
+
+    /// `chosen` is drawn chosen, though rows can't be picked: what one of
+    /// its actions did.
+    pub fn chosen(mut self, chosen: Option<usize>) -> Table<'a> {
         self.chosen = chosen;
         self
     }
@@ -430,6 +464,12 @@ impl<'a> Table<'a> {
         self
     }
 
+    /// [`Table::least`], as wide as every text needs; one longer than
+    /// [`MOST`] is shortened, unless there is room.
+    pub fn readable(self) -> Table<'a> {
+        self.least(f32::INFINITY)
+    }
+
     /// Marks stand before this column's text, not the first's.
     pub fn marks(mut self, column: usize) -> Table<'a> {
         self.marks = column;
@@ -449,8 +489,39 @@ impl<'a> Table<'a> {
         self
     }
 
-    pub fn show<K: PartialEq>(self, ui: &mut Ui, kept: &mut Kept<K>) -> Seen {
+    /// What each column's texts want, with the room of its marks.
+    fn wants<K: PartialEq>(&self, ui: &Ui, kept: &mut Kept<K>) -> Vec<f32> {
+        let mut wants = kept.wants(ui, self.columns, self.marks);
+        if (self.typed.is_some() || self.signs)
+            && let Some(w) = wants.get_mut(self.marks)
+        {
+            // Room for a mark that comes with typing, so nothing moves.
+            *w += MARK;
+        }
+        if self.most {
+            wants.iter_mut().for_each(|w| *w = w.min(MOST));
+        }
+        wants
+    }
+
+    /// The room of the row actions.
+    fn ends(&self) -> f32 {
+        icon::button_size(ACTION).x * self.actions.len() as f32
+    }
+
+    pub fn show<K: PartialEq>(mut self, ui: &mut Ui, kept: &mut Kept<K>) -> Seen {
         let shown = ui.available_width();
+        if self.least.is_infinite() {
+            self.most = true;
+            let texts: f32 = (self.columns.iter().zip(self.wants(ui, kept)))
+                .map(|(c, w)| match c.kind {
+                    Kind::Field(f) => f + GAP,
+                    _ => w + GAP,
+                })
+                .sum();
+            let gap = if self.actions.is_empty() { GAP } else { 0.0 };
+            self.least = (texts - gap + self.ends() + 2.0 * SIDE).ceil();
+        }
         if shown >= self.least {
             return self.draw(ui, kept, 0.0).0;
         }
@@ -509,16 +580,10 @@ impl<'a> Table<'a> {
     fn draw<K: PartialEq>(mut self, ui: &mut Ui, kept: &mut Kept<K>, off: f32) -> (Seen, f32) {
         let p = palette(ui);
         let mut seen = Seen::default();
-        let mut wants = kept.wants(ui, self.columns, self.marks);
-        if (self.typed.is_some() || self.signs)
-            && let Some(w) = wants.get_mut(self.marks)
-        {
-            // Room for a mark that comes with typing, so nothing moves.
-            *w += MARK;
-        }
+        let wants = self.wants(ui, kept);
         let lines = Arc::clone(&kept.lines);
         let each = icon::button_size(ACTION).x;
-        let ends = each * self.actions.len() as f32;
+        let ends = self.ends();
         let height = ROW * (lines.len() + 1) as f32;
         let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
         // What is in view of each row, sideways too.
@@ -580,6 +645,11 @@ impl<'a> Table<'a> {
             r.widget_info(|| {
                 egui::WidgetInfo::selected(egui::Role::Row, ui.is_enabled(), on, l.spoken())
             });
+            if l.said.is_some() {
+                // Its cells after its name.
+                ui.ctx()
+                    .accesskit_node_builder(r.id, |b| b.set_description(l.texts()));
+            }
             let pointed = ui.is_enabled() && ui.rect_contains_pointer(rect);
             if pointed {
                 seen.pointed = Some(k);
@@ -607,7 +677,9 @@ impl<'a> Table<'a> {
             let mut hover: Vec<&str> = Vec::new();
             for (c, (cell, s)) in l.cells.iter().zip(&spans).enumerate() {
                 let kind = self.columns[c].kind;
-                if let Kind::Field(_) = kind {
+                if let Kind::Field(_) = kind
+                    && !cell.fixed
+                {
                     if let Some(f) = &mut self.fields {
                         let at = Rect::from_x_y_ranges(*s, rect.y_range().shrink(1.0));
                         let salt = id.with((k, c));
@@ -653,8 +725,11 @@ impl<'a> Table<'a> {
                     Kind::Number => f32::INFINITY,
                     _ => (s.max - x).max(0.0),
                 };
-                let strong = l.strong && c == self.marks;
-                let g = line(ui, &cell.text, strong, colour, room);
+                let strong = l.strong && c == 0;
+                let g = match cell.mono {
+                    true => code(ui, &cell.text, colour, room),
+                    false => line(ui, &cell.text, strong, colour, room),
+                };
                 if kind == Kind::Number {
                     x = s.max - g.size().x;
                 }
