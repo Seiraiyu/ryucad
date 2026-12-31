@@ -339,6 +339,8 @@ fn seeded_sweeps_booleans_and_blends() {
             && let Ok((b, _)) = boolean(OpKey(9), case.op, &case.target, &case.tools())
             && b.counts().faces > 0
         {
+            let what = format!("seed {seed}");
+            ryukei_testkit::right::assert_right(&what, case.op, &case.target, &case.tools(), &b);
             bodies.push(b);
         }
         if let Some(case) = blend_case(&bytes(seed))

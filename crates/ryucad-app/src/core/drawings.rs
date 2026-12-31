@@ -10,7 +10,7 @@
 //! view or an annotation (`drawing.edit`'s `move`), the form sets a
 //! dimension's text, tolerance and precision (`set`), each one write.
 
-use crate::core::edit::{Choice, Field};
+use crate::core::edit::{Choice, Field, Opened, settle};
 use ryu_app::canvas::{inside, segment_distance};
 use ryu_app::sheet::{point, range};
 use serde_json::{Value, json};
@@ -126,7 +126,7 @@ impl Note {
 }
 
 /// One finding of the drawing.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Finding {
     pub code: String,
     pub severity: String,
@@ -134,6 +134,14 @@ pub struct Finding {
     pub sheet: Option<String>,
     pub view: Option<String>,
     pub annotation: Option<String>,
+}
+
+impl Finding {
+    /// The annotation or view it is about.
+    pub fn pick(&self) -> Option<Pick> {
+        let view = || self.view.clone().map(Pick::View);
+        self.annotation.clone().map(Pick::Annotation).or_else(view)
+    }
 }
 
 /// The chosen sheet, as `drawing.get --items` built it.
@@ -379,6 +387,8 @@ pub const TOLERANCES: [&str; 7] = [
 /// A dimension's form: its text, tolerance and precision, as written.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DimensionForm {
+    /// Which opening of the form this is.
+    pub opened: Opened,
     pub annotation: String,
     pub text: Field,
     pub tolerance: Choice,
@@ -438,6 +448,7 @@ impl DimensionForm {
             .copied()
             .unwrap_or("none");
         Some(DimensionForm {
+            opened: Opened::default(),
             annotation: key.to_owned(),
             text: Field::new("text", a["text"].as_str().unwrap_or("").to_owned()),
             tolerance: Choice::new("tolerance", &TOLERANCES, form.to_owned()),
@@ -521,6 +532,24 @@ impl DimensionForm {
     }
 }
 
+/// A write of the shown drawing, until it is answered: what it was made
+/// from, to tell whether someone changed the drawing before it went.
+#[derive(Clone, Debug)]
+pub struct Wrote {
+    pub part: String,
+    pub drawing: String,
+    pub ops: Value,
+    pub file: Value,
+    pub revision: Option<String>,
+    /// It conflicted: the drawing is being read again.
+    pub refused: bool,
+    /// The form it was made from, as it was then; none for a drag.
+    pub form: Option<Box<DimensionForm>>,
+    /// The part's revision it was saved at (empty if the answer named
+    /// none), once it is: the drawing is being read again.
+    pub saved_at: Option<String>,
+}
+
 /// What the Drawings tile shows and holds between frames.
 #[derive(Clone, Debug, Default)]
 pub struct Tile {
@@ -541,10 +570,14 @@ pub struct Tile {
     pub camera: Option<Camera>,
     /// What was last clicked.
     pub selected: Option<Pick>,
+    /// The finding last pressed, written in full under their table.
+    pub finding: Option<Finding>,
     /// The chosen dimension's form.
     pub form: Option<DimensionForm>,
     /// A write on its way.
     pub saving: bool,
+    /// The last write, until it is answered.
+    pub wrote: Option<Wrote>,
     /// The last refusal or failure.
     pub error: Option<ryucad::error::Error>,
     /// A line said under the sheet (why a drag wrote nothing, a conflict).
@@ -563,6 +596,12 @@ pub struct Tile {
 }
 
 impl Tile {
+    /// Whether a write is on its way, or the drawing not read again since:
+    /// what is shown is older than the write, so nothing else is written.
+    pub fn writing(&self) -> bool {
+        self.saving || self.wrote.is_some()
+    }
+
     /// The chosen drawing and sheet, else the list's first.
     pub fn first_choice(&self) -> Option<(String, String)> {
         if let Some(c) = &self.chosen {
@@ -579,6 +618,118 @@ impl Tile {
                     .first()
                     .map(|(k, _)| (e.drawing.clone(), k.clone()))
             })
+    }
+
+    /// Once the sheet is read again after a write conflicted: the write,
+    /// to make again, if nobody changed the drawing itself; else says why
+    /// it wasn't made (#2540).
+    pub fn write_again(&mut self) -> Option<(Value, Option<Box<DimensionForm>>)> {
+        let w = self.wrote.take_if(|w| w.refused)?;
+        let same = self.sheet.as_ref().is_some_and(|s| {
+            s.part == w.part
+                && s.drawing == w.drawing
+                && s.file == w.file
+                && s.revision != w.revision
+        });
+        if same {
+            return Some((w.ops, w.form));
+        }
+        // Another drawing was chosen meanwhile: nothing says that anyone
+        // changed the first one, only that it isn't the one shown.
+        let left =
+            (self.sheet.as_ref()).is_some_and(|s| s.part != w.part || s.drawing != w.drawing);
+        self.note = Some(match left {
+            true => format!(
+                "Your change to {} wasn't saved: another drawing was opened first. Make it again there",
+                w.drawing
+            ),
+            false => {
+                "Someone changed the drawing while you edited it, so nothing was written".into()
+            }
+        });
+        None
+    }
+
+    /// The sheet just read after a write of the form was saved: what was
+    /// sent isn't typed any more, unless something else was typed since.
+    pub fn settle_form(&mut self) {
+        let Some(w) = self.wrote.take_if(|w| w.saved_at.is_some()) else {
+            return;
+        };
+        let (Some(sent), Some(form), Some(s)) = (w.form, &mut self.form, &self.sheet) else {
+            return;
+        };
+        if form.annotation != sent.annotation || s.part != w.part || s.drawing != w.drawing {
+            return;
+        }
+        // Unless someone changed it since, the file's text is what was sent.
+        let now = (w.saved_at == s.revision)
+            .then(|| DimensionForm::from_file(&s.file, &sent.annotation, "linear"))
+            .flatten();
+        let read = |of: fn(&DimensionForm) -> &Field| now.as_ref().map(|n| of(n).read.as_str());
+        let same = form.opened.is(sent.opened);
+        settle(&mut form.text, &sent.text, read(|f| &f.text), same);
+        settle(&mut form.value, &sent.value, read(|f| &f.value), same);
+        let precision = read(|f| &f.precision);
+        settle(&mut form.precision, &sent.precision, precision, same);
+        if sent.tolerance.dirty() {
+            let back = same && form.tolerance.chosen == sent.tolerance.read;
+            if !form.tolerance.dirty() && !back {
+                form.tolerance.chosen.clone_from(&sent.tolerance.chosen);
+            }
+            form.tolerance.read.clone_from(&sent.tolerance.chosen);
+        }
+    }
+
+    /// The form being typed in, laid over the sheet just read: what was
+    /// typed stays, and a value someone changed under it is said.
+    pub fn rebase_form(&mut self) {
+        // The sheet may already have what is being written, which was
+        // typed over since: the write's own reading settles it.
+        if self.saving {
+            return;
+        }
+        let (Some(form), Some(s)) = (&mut self.form, &self.sheet) else {
+            return;
+        };
+        let fresh = s
+            .note(&form.annotation)
+            .and_then(|n| DimensionForm::from_file(&s.file, &form.annotation, &n.kind));
+        let Some(fresh) = fresh else {
+            self.note = Some(format!("Someone deleted {}", form.annotation));
+            return;
+        };
+        let mut said = Vec::new();
+        let mut now = |name: &str, theirs: &str, read: &str, typed: &str| {
+            if theirs != read && typed != read && typed != theirs {
+                let theirs = if theirs.is_empty() { "empty" } else { theirs };
+                said.push(format!("{name} is now {theirs} (you typed {typed})"));
+            }
+        };
+        for (mine, f) in [
+            (&mut form.text, fresh.text),
+            (&mut form.value, fresh.value),
+            (&mut form.precision, fresh.precision),
+        ] {
+            now(&mine.name, &f.read, &mine.read, mine.text.trim());
+            if !mine.dirty() {
+                mine.text.clone_from(&f.read);
+            }
+            mine.read = f.read;
+        }
+        let (mine, theirs) = (&mut form.tolerance, fresh.tolerance.read);
+        now(&mine.name, &theirs, &mine.read, &mine.chosen);
+        if !mine.dirty() {
+            mine.chosen.clone_from(&theirs);
+        }
+        mine.read = theirs;
+        if !said.is_empty() {
+            self.note = Some(format!(
+                "Someone changed {} while you edited it: {}. Apply writes yours over it",
+                form.annotation,
+                said.join("; ")
+            ));
+        }
     }
 
     /// Chooses what a click picked: an annotation that is a dimension

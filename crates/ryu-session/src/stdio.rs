@@ -20,6 +20,7 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 /// What a product's `session --stdio` needs beside its daemon's `Serve`
 /// (ryueda 15.B, design 1366 phase 5): one loop for ryucad and ryueda,
@@ -240,14 +241,21 @@ impl Frame {
 pub struct Stop {
     fired: AtomicU8,
     running: Mutex<Option<Running>>,
+    /// How many requests have had their answers.
+    ended: Arc<AtomicU64>,
 }
+
+/// How long a Ctrl+C waits before it asks the daemon again to cancel a
+/// request that hadn't reached it.
+const ASK_AGAIN: Duration = Duration::from_millis(50);
 
 /// The request being answered, as a Ctrl+C cancels it.
 pub enum Running {
     /// A long request through the daemon: the `request.cancel` of its
     /// token as the session's agent, sent on a connection of its own, as
-    /// the CLI's.
-    Daemon(Box<dyn FnOnce() + Send>),
+    /// the CLI's. It says whether the daemon had the request: one still
+    /// on its way there isn't cancelled (#2591).
+    Daemon(Box<dyn FnMut() -> bool + Send>),
     /// A long request in this process: its job's flag.
     Local(Arc<AtomicBool>),
     /// Any other request: it finishes.
@@ -264,14 +272,24 @@ pub enum Fired {
 }
 
 impl Stop {
-    /// A request starts being answered.
+    /// A request starts being answered. After a Ctrl+C (the daemon never
+    /// got the request, so it is answered in this process), one that can
+    /// be cancelled starts cancelled.
     pub fn begin(&self, r: Running) {
-        *lock(&self.running) = Some(r);
+        let mut running = lock(&self.running);
+        if let Running::Local(flag) = &r
+            && self.stopping()
+        {
+            flag.store(true, Ordering::SeqCst);
+        }
+        *running = Some(r);
     }
 
     /// The request has its answer.
     pub fn end(&self) {
-        lock(&self.running).take();
+        let mut running = lock(&self.running);
+        running.take();
+        self.ended.fetch_add(1, Ordering::SeqCst);
     }
 
     /// Whether a Ctrl+C came: the session ends after the answer it is
@@ -282,15 +300,25 @@ impl Stop {
 
     /// A Ctrl+C.
     pub fn fire(&self) -> Fired {
+        let mut held = lock(&self.running);
         if self.fired.fetch_add(1, Ordering::SeqCst) > 0 {
             return Fired::Exit;
         }
-        let Some(running) = lock(&self.running).take() else {
+        let Some(running) = held.take() else {
             return Fired::Exit;
         };
         match running {
-            // Nothing to cancel if it finished meanwhile; the answer says.
-            Running::Daemon(cancel) => cancel(),
+            // Asked until the daemon has the request, or it has its
+            // answer. On a thread of its own, so that a second Ctrl+C is
+            // heard meanwhile.
+            Running::Daemon(mut cancel) => {
+                let (ended, before) = (Arc::clone(&self.ended), self.ended.load(Ordering::SeqCst));
+                std::thread::spawn(move || {
+                    while !cancel() && ended.load(Ordering::SeqCst) == before {
+                        std::thread::sleep(ASK_AGAIN);
+                    }
+                });
+            }
             Running::Local(flag) => flag.store(true, Ordering::SeqCst),
             Running::Plain => {}
         }
@@ -336,7 +364,7 @@ enum Sent {
     /// Its answer is out, a result or not.
     Answered(bool),
     /// It never reached a daemon: the line, and why.
-    Undelivered(Line, String),
+    Undelivered(Line, Error),
 }
 
 /// The session's connection to the daemon: what it writes requests to,
@@ -443,6 +471,8 @@ pub fn serve<S: Script, R: BufRead, W: Write + Send + 'static>(
             Ok(Ok(link)) => Via::Daemon(Some(link)),
             // A refused hello is the script's to fix (its --as).
             Ok(Err(e)) => return Err(e),
+            // The first request asks again, or is answered here.
+            Err(e) if starting(&e) => Via::Daemon(None),
             Err(e) => {
                 warn::<S>(&format!("{}; running in process", e.message));
                 Via::Local(None)
@@ -483,10 +513,24 @@ pub fn serve<S: Script, R: BufRead, W: Write + Send + 'static>(
         };
         let ok = match sent {
             Sent::Answered(ok) => ok,
+            // The daemon is still starting: this request is answered here,
+            // and the next one asks for it again.
+            Sent::Undelivered(line, e) if starting(&e) => {
+                warn::<S>(&crate::client::ran_here(&e));
+                let here = &mut None;
+                stdout(answer_local::<S, W>(
+                    here,
+                    opts,
+                    me.as_deref(),
+                    line,
+                    out,
+                    stop,
+                ))?
+            }
             // Never delivered: this request, and the rest of the run, in
             // this process (decision 3).
-            Sent::Undelivered(line, why) => {
-                warn::<S>(&format!("{why}; running in process"));
+            Sent::Undelivered(line, e) => {
+                warn::<S>(&format!("{}; running in process", e.message));
                 let mut slot = None;
                 let ok = stdout(answer_local::<S, W>(
                     &mut slot,
@@ -559,7 +603,12 @@ fn answer_local<S: Script, W: Write + Send + 'static>(
             }
         }
     };
-    let answer = S::local(slot, me, &opts.root, &line.method, params, &job);
+    let writes = S::parse(&line.method, params.clone()).is_ok_and(|r| <S as Serve>::writes(&r));
+    let held = match writes {
+        true => crate::lock::take::<S>(&opts.root, &line.method, &job).map(Some),
+        false => Ok(None),
+    };
+    let answer = held.and_then(|_held| S::local(slot, me, &opts.root, &line.method, params, &job));
     // Its last progress line, as a daemon sends it.
     job.finish();
     stop.end();
@@ -585,7 +634,7 @@ fn answer_daemon<S: Script, W: Write + Send + 'static>(
             Ok(Err(e)) => {
                 return Ok(Sent::Answered(stdout(write_answer(out, &line.id, Err(e)))?));
             }
-            Err(e) => return Ok(Sent::Undelivered(line, e.message)),
+            Err(e) => return Ok(Sent::Undelivered(line, e)),
         }
     }
     let l = link.as_mut().expect("opened above");
@@ -594,7 +643,8 @@ fn answer_daemon<S: Script, W: Write + Send + 'static>(
             let (root, name) = (opts.root.clone(), me.map(str::to_owned));
             Running::Daemon(Box::new(move || {
                 // Nothing to cancel if it finished meanwhile; the answer says.
-                let _ = crate::client::cancel::<S>(&root, name.as_deref(), &token);
+                crate::client::cancel::<S>(&root, name.as_deref(), &token)
+                    .is_ok_and(|v| v["cancelled"] == true)
             }))
         }
         None => Running::Plain,
@@ -614,7 +664,7 @@ fn answer_daemon<S: Script, W: Write + Send + 'static>(
         Err(e) => {
             *link = None;
             let why = format!("the daemon couldn't be sent the request ({e})");
-            Ok(Sent::Undelivered(line, why))
+            Ok(Sent::Undelivered(line, Error::new(Code::Daemon, why)))
         }
     }
 }
@@ -622,6 +672,11 @@ fn answer_daemon<S: Script, W: Write + Send + 'static>(
 /// An answer's write, as the session's error: stdout is gone.
 fn stdout(r: std::io::Result<bool>) -> Result<bool> {
     r.map_err(|e| Error::io(Path::new("<stdout>"), &e))
+}
+
+/// Whether `e` is the client giving up on a daemon that is still alive.
+fn starting(e: &Error) -> bool {
+    e.details.get("starting") == Some(&json!(true))
 }
 
 fn warn<S: Script>(message: &str) {
@@ -638,6 +693,7 @@ pub fn main<S: Script>(
     name: Option<String>,
     no_daemon: bool,
 ) -> std::process::ExitCode {
+    crate::client::say_waits();
     let out: Out<std::io::Stdout> = Arc::new(Mutex::new(std::io::stdout()));
     let failed = |e: Error| {
         let code = e.code.exit_code();
@@ -847,16 +903,57 @@ mod tests {
         assert!(flag.load(Ordering::SeqCst));
     }
 
+    /// #2591: a request the daemon hasn't got yet is asked about again,
+    /// until the daemon has it.
     #[test]
-    fn ctrl_c_sends_a_daemon_requests_cancel() {
+    fn ctrl_c_asks_the_daemon_until_it_has_the_request() {
         let s = Stop::default();
-        let sent = Arc::new(AtomicBool::new(false));
-        let set = Arc::clone(&sent);
+        let (asks, asked) = mpsc::channel();
+        let mut n = 0;
         s.begin(Running::Daemon(Box::new(move || {
-            set.store(true, Ordering::SeqCst);
+            n += 1;
+            asks.send(n).unwrap();
+            n == 3
         })));
         assert_eq!(s.fire(), Fired::AfterAnswer);
-        assert!(sent.load(Ordering::SeqCst));
+        // The channel closes as the asking ends.
+        assert_eq!(asked.iter().collect::<Vec<i32>>(), [1, 2, 3]);
+    }
+
+    /// One the daemon never had is asked about no more once it has its
+    /// answer.
+    #[test]
+    fn ctrl_c_stops_asking_once_the_request_has_its_answer() {
+        let s = Stop::default();
+        let (asks, asked) = mpsc::channel();
+        s.begin(Running::Daemon(Box::new(move || {
+            asks.send(()).unwrap();
+            false
+        })));
+        assert_eq!(s.fire(), Fired::AfterAnswer);
+        for _ in 0..2 {
+            asked.recv_timeout(Duration::from_secs(60)).unwrap();
+        }
+        s.end();
+        assert!(s.stopping());
+        // The channel closes as the asking ends.
+        let ended = (0..100).any(|_| {
+            asked.recv_timeout(Duration::from_secs(60)) == Err(mpsc::RecvTimeoutError::Disconnected)
+        });
+        assert!(ended);
+    }
+
+    /// One that never reached a daemon and is answered here instead starts
+    /// cancelled.
+    #[test]
+    fn a_request_answered_here_after_ctrl_c_starts_cancelled() {
+        let s = Stop::default();
+        s.begin(Running::Daemon(Box::new(|| true)));
+        assert_eq!(s.fire(), Fired::AfterAnswer);
+        s.end();
+        let flag = cancel::local_flag();
+        s.begin(Running::Local(Arc::clone(&flag)));
+        assert!(flag.load(Ordering::SeqCst));
     }
 
     #[test]

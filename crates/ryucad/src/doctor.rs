@@ -379,6 +379,8 @@ pub(crate) struct Builds<'a> {
     deps: Option<ryupdm::deps::Cache>,
     /// The request's job, for a session opened here.
     job: Job,
+    /// How many parts' rebuilds were asked for.
+    built: usize,
     /// The parts asked about, when not every one: no other is rebuilt
     /// (#2452), so what only its rebuild says isn't said.
     only: Option<Vec<Id>>,
@@ -393,6 +395,7 @@ impl<'a> Builds<'a> {
             opened: None,
             deps: None,
             job: Job::default(),
+            built: 0,
             only: None,
         }
     }
@@ -420,6 +423,7 @@ impl<'a> Builds<'a> {
             opened: None,
             deps: None,
             job: Job::default(),
+            built: 0,
             only: None,
         }
     }
@@ -456,6 +460,11 @@ impl<'a> Builds<'a> {
         let s = self.session()?;
         let p = s.project().parts.get(&id)?.clone();
         let r = s.rebuilt(&id).ok()?.clone();
+        // Asked of thousands of parts, their rebuilds may go as it goes.
+        self.built += 1;
+        if self.built.is_multiple_of(64) {
+            self.session()?.trim();
+        }
         Some((p, r))
     }
 }
@@ -2168,7 +2177,7 @@ fn diagnose_appearance(builds: &mut Builds, part: &str, issues: &mut Vec<Issue>)
     if let Err(e) = file.check_kind(assembly) {
         return issues.push(document_issue(&rel, &e));
     }
-    for w in crate::appearance::unresolved_entries(s, &id) {
+    for w in crate::appearance::unresolved_entries(s, &mut Default::default(), &id) {
         let mut message = w["message"].as_str().unwrap_or_default().to_owned();
         if let Some(by) = w["removed_by"].as_str() {
             message.push_str(&format!(" (feature {by} took it away)"));

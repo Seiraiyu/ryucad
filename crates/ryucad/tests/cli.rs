@@ -50,6 +50,10 @@ impl Pair {
 
     /// The command `run_in` runs, to spawn and read as it goes.
     fn spawned(&self, root: &Path, args: &[&str]) -> std::process::Child {
+        self.piped(root, args).spawn().unwrap()
+    }
+
+    fn piped(&self, root: &Path, args: &[&str]) -> std::process::Command {
         let mut cmd = std::process::Command::new(assert_cmd::cargo::cargo_bin("ryucad"));
         // No repository above the test's folder is found (#1004).
         cmd.env("GIT_CEILING_DIRECTORIES", std::env::temp_dir());
@@ -69,7 +73,7 @@ impl Pair {
         if root == self.direct {
             cmd.env("RYUCAD_NO_DAEMON", "1");
         }
-        cmd.spawn().unwrap()
+        cmd
     }
 
     fn run_in(&self, root: &Path, sub: &str, args: &[&str]) -> (i32, Value) {
@@ -9587,8 +9591,13 @@ fn reference_imports_from_the_cli() {
         "7850 kg/m^3",
         "--default",
     ]);
-    let w = p.ok(&["mass", &solid]);
-    assert_eq!(w["reference"], true, "{w}");
+    // Weighed from its display mesh, and said to be an estimate (#1940).
+    let (code, v) = p.both_from("", &["mass", &solid]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["result"]["reference"], true, "{v}");
+    let said = v["warnings"].as_array().unwrap();
+    assert_eq!(said.len(), 1, "{v}");
+    assert!(said[0].as_str().unwrap().contains("an estimate"), "{v}");
     // A fixed time stamp: the in-process and daemon runs must write the same
     // header whatever second each runs in (#607).
     p.ok(&[
@@ -10613,9 +10622,10 @@ fn progress_goes_to_stderr_both_ways() {
     assert_eq!(r, json!({"cancelled": false, "token": "nothing-runs"}));
 }
 
-/// Ctrl+C stops a long request at its next boundary, both ways: the
-/// envelope says `cancelled` with its counts and the CLI exits 4; asked
-/// again, the request answers as one never cancelled.
+/// Ctrl+C stops a long request at its next boundary, both ways, and where
+/// it ran here because no daemon could be reached (#2587): the envelope
+/// says `cancelled` with its counts and the CLI exits 4; asked again, the
+/// request answers as one never cancelled.
 #[cfg(unix)]
 #[test]
 fn ctrl_c_cancels_a_long_request_both_ways() {
@@ -10623,8 +10633,13 @@ fn ctrl_c_cancels_a_long_request_both_ways() {
     let p = Pair::new();
     many_parts(&p, 24);
     let expected = p.ok(&["check"]);
-    for root in [&p.direct, &p.daemon] {
-        let mut child = p.spawned(root, &["--progress", "check"]);
+    for (root, reached) in [(&p.direct, true), (&p.daemon, true), (&p.daemon, false)] {
+        let mut cmd = p.piped(root, &["--progress", "check"]);
+        if !reached {
+            // A runtime folder that can't be created: no daemon is possible.
+            cmd.env("RYUCAD_RUNTIME_DIR", root.join("ryucad.json").join("run"));
+        }
+        let mut child = cmd.spawn().unwrap();
         // Its first progress line: it is running, with its handler in.
         let mut err = std::io::BufReader::new(child.stderr.take().unwrap());
         let mut line = String::new();
@@ -10636,7 +10651,7 @@ fn ctrl_c_cancels_a_long_request_both_ways() {
         // SAFETY: a signal to a child this test spawned.
         assert_eq!(unsafe { libc::kill(pid, libc::SIGINT) }, 0);
         let out = child.wait_with_output().unwrap();
-        assert_eq!(out.status.code(), Some(4), "{root:?}");
+        assert_eq!(out.status.code(), Some(4), "{root:?} {reached}");
         let doc: Value = serde_json::from_slice(&out.stdout).unwrap();
         assert_eq!(doc["error"]["code"], "cancelled", "{doc}");
         assert!(doc["error"]["details"]["total"].as_u64().is_some(), "{doc}");
@@ -10644,6 +10659,148 @@ fn ctrl_c_cancels_a_long_request_both_ways() {
         assert_eq!(code, 0);
         assert_eq!(again["result"], expected, "{root:?}");
     }
+}
+
+/// A command held at a point of its request (`ryu_session`'s
+/// `TEST_PAUSE_VAR`), and what its stderr says from there.
+#[cfg(unix)]
+struct Held {
+    child: std::process::Child,
+    err: std::io::BufReader<std::process::ChildStderr>,
+    hold: PathBuf,
+}
+
+#[cfg(unix)]
+impl Held {
+    /// `cmd` once it is `at` (`check`, its first boundary, or `write`).
+    fn at(at: &str, mut cmd: std::process::Command, hold: PathBuf) -> Held {
+        cmd.env("RYU_SESSION_TEST_PAUSE", format!("{at}:{}", hold.display()));
+        if at == "write" {
+            // The wait for a cancel is over long before the write is.
+            cmd.env("RYU_SESSION_TEST_CANCEL_WAIT", "1");
+        }
+        let mut child = cmd
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        while !hold.exists() {
+            assert!(child.try_wait().unwrap().is_none(), "it never got to {at}");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let err = std::io::BufReader::new(child.stderr.take().unwrap());
+        Held { child, err, hold }
+    }
+
+    fn interrupt(&self) {
+        // SAFETY: a signal to a child this test spawned.
+        let sent = unsafe { libc::kill(i32::try_from(self.child.id()).unwrap(), libc::SIGINT) };
+        assert_eq!(sent, 0);
+    }
+
+    /// Reads stderr up to a line with `text`.
+    fn says(&mut self, text: &str) {
+        use std::io::BufRead;
+        let mut all = String::new();
+        while !all.contains(text) {
+            assert!(
+                self.err.read_line(&mut all).unwrap() > 0,
+                "no {text:?} in {all:?}"
+            );
+        }
+    }
+
+    /// Its exit code and answer, let go.
+    fn ends(self) -> (i32, Value) {
+        let _ = fs::remove_file(&self.hold);
+        let out = self.child.wait_with_output().unwrap();
+        let v = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        (out.status.code().unwrap(), v)
+    }
+}
+
+/// #2587: Ctrl+C on a batch run in the CLI's own process, asked for with
+/// `--no-daemon` or because no daemon could be reached. Before it writes it
+/// is cancelled and the project is as it was; once it writes it is waited
+/// for and finishes whole; a second Ctrl+C stops it.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_on_a_batch_run_in_process() {
+    for fell_back in [false, true] {
+        let p = Pair::new();
+        p.ok(&["init"]);
+        let ops = json!([
+            {"method": "part.create", "params": {"part": "a"}},
+            {"method": "part.create", "params": {"part": "b"}},
+        ]);
+        p.write("ops.json", &ops.to_string());
+        let before = files(&p.direct);
+        let hold = p.run.with_file_name("hold");
+        let held = |at: &str| {
+            let mut cmd = p.piped(&p.direct, &["batch", "ops.json"]);
+            if fell_back {
+                // A runtime folder that can't be created.
+                cmd.env_remove("RYUCAD_NO_DAEMON")
+                    .env("RYUCAD_RUNTIME_DIR", p.direct.join("ryucad.json/run"));
+            }
+            Held::at(at, cmd, hold.clone())
+        };
+        let h = held("check");
+        h.interrupt();
+        // It goes on by itself once cancelled.
+        let out = h.child.wait_with_output().unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            (out.status.code(), &v["error"]["code"]),
+            (Some(4), &json!("cancelled"))
+        );
+        assert_eq!(files(&p.direct), before);
+        fs::remove_file(&hold).unwrap();
+
+        let mut h = held("write");
+        h.interrupt();
+        h.says("waiting for it to finish");
+        h.interrupt();
+        h.says("some files may have been changed; `ryucad doctor`");
+        assert_eq!(h.child.wait().unwrap().code(), Some(130));
+        fs::remove_file(&hold).unwrap();
+
+        let mut h = held("write");
+        h.interrupt();
+        h.says("waiting for it to finish");
+        let (code, v) = h.ends();
+        assert_eq!((code, &v["ok"]), (0, &json!(true)), "{v}");
+        assert_eq!(
+            v["warnings"].as_array().unwrap().len(),
+            usize::from(fell_back),
+            "{v}"
+        );
+        // What the same batch leaves when nothing interrupts it.
+        assert_eq!(p.run_in(&p.daemon, "", &["batch", "ops.json"]).0, 0);
+        assert_eq!(files(&p.direct), files(&p.daemon));
+        assert_ne!(files(&p.direct), before);
+    }
+}
+
+/// Every file under `root`, by its path.
+#[cfg(unix)]
+fn files(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut out = std::collections::BTreeMap::new();
+    let mut stack = vec![root.to_path_buf()];
+    while let Some(d) = stack.pop() {
+        for e in fs::read_dir(&d).unwrap() {
+            let p = e.unwrap().path();
+            if p.is_dir() {
+                stack.push(p);
+            } else {
+                out.insert(
+                    p.strip_prefix(root).unwrap().to_owned(),
+                    fs::read(&p).unwrap(),
+                );
+            }
+        }
+    }
+    out
 }
 
 /// #382: Git's credential helpers, which gix runs as children of ryucad,
@@ -10705,6 +10862,67 @@ fn credential_helpers_are_told_not_to_prompt() {
     assert!(env.contains("GIT_TERMINAL_PROMPT=0"), "{env}");
     let message = v["error"]["message"].as_str().unwrap();
     assert!(message.contains(&format!("git ls-remote {url}")), "{v}");
+}
+
+/// #2186: a failed fetch says what the server answered, and a token in its
+/// URL is in neither command's output nor the daemon's log and records.
+#[test]
+fn a_failed_fetch_tells_no_token_and_logs_none() {
+    use std::io::{BufRead, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    std::thread::spawn(move || {
+        for stream in listener.incoming() {
+            let Ok(mut stream) = stream else { continue };
+            let mut head = std::io::BufReader::new(stream.try_clone().unwrap()).lines();
+            while head.next().is_some_and(|l| l.is_ok_and(|l| !l.is_empty())) {}
+            let _ = stream.write_all(
+                b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    let deps_add = |root: &Path, url: &str| {
+        let out = p
+            .piped(root, &["deps", "add", url])
+            .env("RYUCAD_DEPS_DIR", root.with_extension("deps"))
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!said.contains("s3cret"), "{said}");
+        (out.status.code(), said)
+    };
+    for root in [&p.direct, &p.daemon] {
+        let host = format!("127.0.0.1:{port}");
+        let (code, said) = deps_add(root, &format!("http://{host}/lib.git?token=s3cret"));
+        assert_eq!(code, Some(4), "{said}");
+        assert!(said.contains("the server answered HTTP 503"), "{said}");
+        assert!(
+            said.contains(&format!("http://{host}/lib.git?***")),
+            "{said}"
+        );
+        // A password is refused before any fetch, and not repeated.
+        let (code, said) = deps_add(root, &format!("http://me:s3cret@{host}/lib.git"));
+        assert_eq!(code, Some(1), "{said}");
+        assert!(said.contains("dependency_invalid"), "{said}");
+    }
+    // What the daemon keeps beside its socket, its log among it.
+    let mut logs = 0;
+    for f in fs::read_dir(&p.run).unwrap() {
+        let f = f.unwrap().path();
+        logs += usize::from(f.extension().is_some_and(|e| e == "log"));
+        if f.is_file() {
+            let bytes = fs::read(&f).unwrap();
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains("s3cret"), "{}: {text}", f.display());
+        }
+    }
+    assert!(logs > 0, "the daemon has a log in {}", p.run.display());
 }
 
 #[test]

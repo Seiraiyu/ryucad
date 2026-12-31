@@ -612,10 +612,12 @@ enum Command {
     },
     /// Mass properties of a part or assembly, a solid (<part>/<solid>) or an occurrence
     /// (<assembly>/<instance>/…): volume, area, centre of mass, and where every part has a
-    /// material in materials.json, mass and inertia.
+    /// material in materials.json, mass and inertia. An imported reference is an estimate
+    /// from its mesh (`mass_estimated`); `import convert` heals it for the exact numbers.
     Mass {
         of: String,
-        /// The relative agreement the integration reaches (1e-9).
+        /// The relative agreement the integration reaches (1e-9). An imported reference's
+        /// estimate doesn't change with it.
         #[arg(long, value_name = "REL")]
         tolerance: Option<f64>,
         #[command(flatten)]
@@ -4142,7 +4144,9 @@ struct FieldArgs {
     /// <assembly>/<instance>/.../<solid>/<name> as inspect gives it; a datum of the part
     /// at its end, <assembly>/<instance>/.../<datum>; or an occurrence's own frame,
     /// <assembly>/<instance>/..., a part's origin or a subassembly's own frame. A
-    /// pattern's copy is <pattern>:<i>/<seed>.
+    /// pattern's copy is <pattern>:<i>/<seed>. A cylindrical or conical face's connector is
+    /// on its axis level with the part's origin, not at the face's end: --a-offset or
+    /// --b-offset moves it along the axis, and a circular edge's is at its centre.
     #[arg(long, value_name = "CONNECTOR")]
     a: Option<String>,
     /// A mate's second connector, as --a: its frame follows --a's.
@@ -4151,7 +4155,9 @@ struct FieldArgs {
     /// --a's offset in its own axes as JSON: {"origin": ["0", "0", "2 mm"], "rotate":
     /// "90 deg", "flip": true}, any part; rotate is a turn about z, or a list of turns
     /// about the frame's own axes in order, [{"about": "y", "angle": "90 deg"}, …]; {}
-    /// for none. Or @FILE holding it, or - to read it from stdin.
+    /// for none. On a cylindrical or conical face the origin's third value runs along its
+    /// axis from level with the part's origin. Or @FILE holding it, or - to read it from
+    /// stdin.
     #[arg(long, value_name = "JSON", value_parser = json_object)]
     a_offset: Option<Json<Value>>,
     /// --b's offset, as --a-offset (@FILE or - for stdin too).
@@ -8542,10 +8548,12 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             let long = daemon::LONG.contains(&method.as_str());
             let ask = cancel::ask(cli.progress && long);
             let printer = cancel::Printer::new(&method);
+            let mut fell_back = false;
             if !no_daemon(cli) {
+                client::say_waits();
                 if long {
                     let (root, me, token) = (root.clone(), me.clone(), ask.token.clone());
-                    cancel::Interrupt::install(
+                    cancel::install(
                         Box::new(move || {
                             // Whether the daemon says it has begun writing.
                             token.is_some_and(|t| {
@@ -8565,29 +8573,19 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 match client::request_noting(&root, &req, me.as_deref(), &ask, note) {
                     Ok(answer) => return deliver(cmd, answer?).map(|r| lift(cmd, r, warnings)),
                     // Never delivered, so running it here is safe.
-                    Err(e) => warnings.push(format!("{}; ran in process", e.message)),
+                    Err(e) => {
+                        warnings.push(client::ran_here(&e));
+                        fell_back = true;
+                    }
                 }
             }
             // As the participant asked for, as through the daemon.
             let job = match long {
                 false => Job::default(),
                 true => {
-                    let flag = cancel::local_flag();
-                    let writing = cancel::local_flag();
-                    let (set, wrote) = (
-                        std::sync::Arc::clone(&flag),
-                        std::sync::Arc::clone(&writing),
-                    );
-                    cancel::Interrupt::install(
-                        Box::new(move || {
-                            set.store(true, std::sync::atomic::Ordering::SeqCst);
-                            wrote.load(std::sync::atomic::Ordering::SeqCst)
-                        }),
-                        cli.pretty,
-                    );
                     let token = ask.token.clone().unwrap_or_default();
                     let who = me.clone().unwrap_or_else(|| "agent".into());
-                    let job = Job::new(&token, &who, &method, flag).with_writing(writing);
+                    let job = cancel::in_process::<ryucad::Cad>(&token, &who, &method, cli.pretty);
                     match ask.progress {
                         true => job.with_line(Box::new(move |p| printer.print(p))),
                         false => job,
@@ -8595,7 +8593,16 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 }
             };
             let mut slot = None;
-            let answer = server::handle_job(&mut slot, None, me.as_deref(), &root, req, &job);
+            let answer = ryu_session::lock::writing::<ryucad::Cad, _>(&root, req, &job, |req| {
+                server::handle_job(&mut slot, None, me.as_deref(), &root, req, &job)
+            })
+            .map_err(|e| {
+                if fell_back {
+                    client::after_fallback(e)
+                } else {
+                    e
+                }
+            });
             // Its last progress line, as a daemon sends it.
             job.finish();
             // A daemon sends what it built to the shared cache behind its
@@ -8674,6 +8681,8 @@ pub(crate) fn lifted(args: &[&str], result: Value) -> Vec<String> {
 /// The result to print; bytes the answer carries go to the command's
 /// `--out` file.
 fn deliver(cmd: &Command, a: Answer) -> Result<Value> {
+    // What this writes from the answer isn't cut short (#2587).
+    cancel::writing::<ryucad::Cad>();
     let Some(bytes) = a.binary else {
         return written(cmd, a.result);
     };

@@ -7,7 +7,7 @@
 //! through `sketch.edit`. A write that conflicts reads the table again
 //! and says what changed under what was typed, as the forms do.
 
-use crate::core::edit::{Changed, Field};
+use crate::core::edit::{Again, Changed, Field, Opened, settle};
 use ryucad::error::Error;
 use ryucad::proto::Request;
 use serde_json::{Map, Value, json};
@@ -50,6 +50,15 @@ impl Place {
         }
     }
 
+    /// What the table says it is in: the project, a part or a feature.
+    pub fn within(&self) -> String {
+        match (self.part(), self.feature()) {
+            (None, _) => "project".to_owned(),
+            (Some(p), None) => p.to_owned(),
+            (Some(p), Some(f)) => format!("{p}/{f}"),
+        }
+    }
+
     /// Where it is, for people: `project`, `p`, `p/b /params/x`,
     /// `p/s d1`.
     pub fn label(&self) -> String {
@@ -66,6 +75,15 @@ impl Place {
                 sketch,
                 constraint,
             } => format!("{part}/{sketch} {constraint}"),
+        }
+    }
+
+    /// Where it is, with a parameter's name: what a list of changes says,
+    /// and a row's own button.
+    pub fn whole(&self) -> String {
+        match self {
+            Place::Parameter { name, .. } => format!("{} {name}", self.label()),
+            _ => self.label(),
         }
     }
 
@@ -123,9 +141,36 @@ impl Filter {
     }
 }
 
+/// What a write of the table writes: a row, or a new parameter of the
+/// project (`None`) or a part.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Written {
+    Row(Place),
+    New(Option<String>),
+}
+
+impl Written {
+    /// The part whose revision guards it; `None` for the project's.
+    pub fn part(&self) -> Option<&str> {
+        match self {
+            Written::Row(place) => place.part(),
+            Written::New(part) => part.as_deref(),
+        }
+    }
+
+    pub fn label(&self) -> String {
+        match self {
+            Written::Row(place) => place.whole(),
+            Written::New(part) => part.clone().unwrap_or_else(|| "project".to_owned()),
+        }
+    }
+}
+
 /// The table.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Equations {
+    /// Which opening of the form this is.
+    pub opened: Opened,
     pub rows: Vec<Row>,
     /// The project's revision and each part's, as read.
     pub project_revision: String,
@@ -143,6 +188,8 @@ pub struct Equations {
     /// The row being written (an index), or the new parameter (`None`
     /// inside `Some`).
     pub saving: Option<Option<usize>>,
+    /// In what a write sent: the revision it was saved at.
+    pub saved_at: Option<String>,
 }
 
 fn text(v: &Value) -> String {
@@ -237,7 +284,8 @@ impl Equations {
             || !self.new_value.trim().is_empty()
     }
 
-    fn revision(&self, part: Option<&str>) -> Option<String> {
+    /// The revision a write to `part` (or the project) is guarded by.
+    pub fn revision(&self, part: Option<&str>) -> Option<String> {
         Some(match part {
             None => self.project_revision.clone(),
             Some(p) => self.revisions.get(p)?.clone(),
@@ -306,34 +354,183 @@ impl Equations {
         })
     }
 
+    /// What is being written: a row, or the new parameter.
+    pub fn writing(&self) -> Option<Written> {
+        Some(match self.saving? {
+            Some(i) => Written::Row(self.rows.get(i)?.place.clone()),
+            None => Written::New(self.new_part.clone()),
+        })
+    }
+
+    /// Whether `what` is typed and still to be written, with nobody's
+    /// change to it in the way.
+    pub fn waits(&self, what: &Written) -> bool {
+        match what {
+            Written::Row(place) => {
+                let mut rows = self.rows.iter();
+                rows.any(|r| r.place == *place && r.field.dirty())
+            }
+            Written::New(_) => self.add_request().is_some(),
+        }
+    }
+
+    /// The request that writes what `saving` says.
+    pub fn sending(&self) -> Option<Request> {
+        match self.saving? {
+            Some(i) => self.request(i),
+            None => self.add_request(),
+        }
+    }
+
+    /// The table once what `sent` was writing is saved, at `revision`, and
+    /// the table read again (`v`): what was typed since stays typed.
+    pub fn saved(&self, sent: &Equations, revision: &str, v: &Value, unit: &str) -> Equations {
+        let same = self.opened.is(sent.opened);
+        let mut now = self.clone();
+        now.saving = None;
+        let Some(what) = sent.writing() else {
+            return now.reloaded(v, unit);
+        };
+        let read = Equations::from_list(v, unit);
+        // Unless someone changed it since, the file's text is what was sent.
+        let ours = read.revision(what.part()).as_deref() == Some(revision);
+        match &what {
+            Written::Row(place) => {
+                let of = |e: &Equations| e.rows.iter().find(|r| r.place == *place).cloned();
+                let (s, r) = (of(sent), of(&read));
+                if let (Some(mine), Some(s)) = (now.rows.iter_mut().find(|r| r.place == *place), s)
+                {
+                    let r = r.filter(|_| ours).map(|r| r.field.read);
+                    settle(&mut mine.field, &s.field, r.as_deref(), same);
+                }
+            }
+            Written::New(part) => {
+                if now.new_part == *part
+                    && now.new_name.trim() == sent.new_name.trim()
+                    && now.new_value.trim() == sent.new_value.trim()
+                {
+                    now.new_name.clear();
+                    now.new_value.clear();
+                }
+            }
+        }
+        let name = sent.written_name(&what);
+        now.changed.retain(|c| c.name != name);
+        now.reloaded(v, unit)
+    }
+
+    /// For what was being written and a conflict refused, with the table
+    /// read again (`v`): the same to send once more, where nobody changed
+    /// it; else what clashes.
+    pub fn again(&self, v: &Value, unit: &str) -> Again<Equations> {
+        let Some(what) = self.writing() else {
+            return Again::Done;
+        };
+        let mut sent = self.clone();
+        sent.changed.clear();
+        let mut laid = sent.reloaded(v, unit);
+        let name = self.written_name(&what);
+        let mut changed = std::mem::take(&mut laid.changed);
+        changed.retain(|c| c.name == name);
+        let was = self.revision(what.part()).unwrap_or_default();
+        let now = laid.revision(what.part()).unwrap_or_default();
+        let waits = laid.waits(&what);
+        Again::of(laid, &was, (&now, waits), changed)
+    }
+
+    /// What `what` is called where changes are listed.
+    fn written_name(&self, what: &Written) -> String {
+        match what {
+            Written::Row(place) => place.whole(),
+            Written::New(part) => Place::Parameter {
+                part: part.clone(),
+                name: self.new_name.trim().to_owned(),
+            }
+            .whole(),
+        }
+    }
+
     /// The table read again (`v`), keeping the filter, what is being
-    /// added and what was typed into rows still there; with `conflicted`,
-    /// listing each typed row whose expression changed underneath.
-    pub fn reloaded(&self, v: &Value, unit: &str, conflicted: bool) -> Equations {
+    /// added and what was typed into rows whose expression nobody changed;
+    /// a typed row someone changed underneath (and not to what was typed)
+    /// is listed, and so is a parameter by the name being added.
+    pub fn reloaded(&self, v: &Value, unit: &str) -> Equations {
         let mut fresh = Equations::from_list(v, unit);
+        fresh.opened = self.opened;
         fresh.filter = self.filter.clone();
         fresh.new_part.clone_from(&self.new_part);
         fresh.new_name.clone_from(&self.new_name);
         fresh.new_value.clone_from(&self.new_value);
-        // A write still on its way is still on its way.
-        fresh.saving = self.saving;
+        // A write still on its way is still on its way, wherever its row
+        // is now.
+        fresh.saving = match self.writing() {
+            Some(Written::New(_)) => Some(None),
+            Some(Written::Row(p)) => fresh.rows.iter().position(|r| r.place == p).map(Some),
+            None => None,
+        };
         for mine in self.rows.iter().filter(|r| r.field.dirty()) {
+            let yours = mine.field.text.trim();
             let now = fresh.rows.iter_mut().find(|r| r.place == mine.place);
-            let theirs = now
-                .as_ref()
-                .map_or("(deleted)".to_owned(), |r| r.field.read.clone());
-            if conflicted && theirs != mine.field.read {
-                fresh.changed.push(Changed {
-                    name: mine.place.label(),
-                    theirs,
-                    yours: mine.field.text.trim().to_owned(),
-                });
-            } else if let Some(r) = now {
-                // Not written yet: what was typed stays.
-                r.field.text.clone_from(&mine.field.text);
+            let gone = now.is_none();
+            let theirs = match now {
+                Some(r) if r.field.read == mine.field.read => {
+                    // Not written yet: what was typed stays.
+                    r.field.text.clone_from(&mine.field.text);
+                    continue;
+                }
+                Some(r) if r.field.read == yours => continue,
+                Some(r) => r.field.read.clone(),
+                None => "(deleted)".to_owned(),
+            };
+            fresh.changed.push(Changed {
+                name: mine.place.whole(),
+                theirs,
+                yours: yours.to_owned(),
+                gone,
+            });
+        }
+        // Someone added one by the name being typed: adding it would write
+        // over theirs. The one being written is ours.
+        let new = Place::Parameter {
+            part: self.new_part.clone(),
+            name: self.new_name.trim().to_owned(),
+        };
+        let of = |e: &Equations| e.rows.iter().find(|r| r.place == new).cloned();
+        if let (None, Some(r)) = (of(self), of(&fresh))
+            && r.field.read != self.new_value.trim()
+        {
+            fresh.changed.push(Changed {
+                name: new.whole(),
+                theirs: r.field.read,
+                yours: self.new_value.trim().to_owned(),
+                gone: false,
+            });
+            fresh.new_name.clear();
+            fresh.new_value.clear();
+        }
+        // What an earlier reading listed stays until it is answered.
+        for c in &self.changed {
+            if !fresh.changed.iter().any(|n| n.name == c.name) {
+                fresh.changed.push(c.clone());
             }
         }
+        if fresh.dirty() {
+            fresh.error.clone_from(&self.error);
+        }
         fresh
+    }
+
+    /// What was typed goes back over the rows it was listed against, to
+    /// write over them on purpose. What has no row any more stays listed.
+    pub fn keep_mine(&mut self) {
+        let rows = &mut self.rows;
+        self.changed.retain(|c| {
+            let Some(r) = rows.iter_mut().find(|r| r.place.whole() == c.name) else {
+                return true;
+            };
+            r.field.text.clone_from(&c.yours);
+            false
+        });
     }
 }
 
@@ -463,13 +660,14 @@ mod tests {
         e.filter = Filter::Project;
         e.rows[0].field.text = "5 mm".into();
         e.rows[2].field.text = "wall * 2".into();
-        let again = e.reloaded(&listed("6 mm", "r2"), "mm", true);
+        let again = e.reloaded(&listed("6 mm", "r2"), "mm");
         assert_eq!(
             again.changed,
             [Changed {
-                name: "project".into(),
+                name: "project wall".into(),
                 theirs: "6 mm".into(),
-                yours: "5 mm".into()
+                yours: "5 mm".into(),
+                gone: false,
             }]
         );
         assert_eq!(again.rows[0].field.text, "6 mm");
@@ -487,7 +685,7 @@ mod tests {
         let mut e = Equations::from_list(&listed("4 mm", "r1"), "mm");
         e.rows[0].field.text = "6 mm".into();
         e.saving = Some(Some(0));
-        let again = e.reloaded(&listed("4 mm", "r1"), "mm", false);
+        let again = e.reloaded(&listed("4 mm", "r1"), "mm");
         assert_eq!(again.rows[0].field.text, "6 mm");
         assert_eq!(again.saving, Some(Some(0)));
         assert!(again.request(0).is_some());

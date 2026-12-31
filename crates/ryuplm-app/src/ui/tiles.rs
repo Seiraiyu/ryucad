@@ -9,6 +9,7 @@ use crate::core::window::{STATES, Window};
 use eframe::egui::{self, Color32};
 use egui_tiles::TileId;
 use ryu_app::layout::{Dir, Home, Node, Spec, tabs};
+use ryu_app::panel;
 use ryu_app::shell::Pane;
 use ryu_doc::error::{Code, Error};
 use std::time::Instant;
@@ -83,7 +84,12 @@ pub struct Behavior<'a> {
 impl egui_tiles::Behavior<Pane> for Behavior<'_> {
     fn pane_ui(&mut self, ui: &mut egui::Ui, _: TileId, pane: &mut Pane) -> egui_tiles::UiResponse {
         self.w.shows(pane);
-        egui::Frame::NONE.inner_margin(4.0).show(ui, |ui| {
+        // The tiles in sections: their strips run from edge to edge.
+        let margin = match *pane {
+            "navigator" | "item" | "eco" => 0.0,
+            _ => 4.0,
+        };
+        egui::Frame::NONE.inner_margin(margin).show(ui, |ui| {
             if self.w.lost {
                 ui.disable();
             }
@@ -159,6 +165,45 @@ fn failed(ui: &mut egui::Ui, e: Option<&Error>) {
             ui.visuals().error_fg_color,
             format!("{} ({})", e.message, code_word(e.code)),
         );
+    }
+}
+
+/// A section: its strip, with `right` at its right, and `add` under it.
+fn section<R>(
+    ui: &mut egui::Ui,
+    title: &str,
+    right: &str,
+    add: impl FnOnce(&mut egui::Ui) -> R,
+) -> R {
+    panel::strip(ui, None, title, right);
+    panel::section(ui, add)
+}
+
+/// A tile's one line where it has nothing to show.
+fn nothing(ui: &mut egui::Ui, words: &str) {
+    panel::section(ui, |ui| ui.weak(words));
+}
+
+/// A tile in sections, scrolled down.
+fn sections(ui: &mut egui::Ui, id: &str, add: impl FnOnce(&mut egui::Ui)) {
+    egui::ScrollArea::vertical()
+        .id_salt(id)
+        .auto_shrink(false)
+        .show(ui, |ui| panel::stack(ui, add));
+}
+
+/// What `key`'s answer couldn't read, when it couldn't read everything
+/// (#2550): `says`, then each file or representation and why.
+fn incomplete(ui: &mut egui::Ui, w: &Window, key: &str, says: &str) {
+    let Some(why) = w.short.get(key) else {
+        return;
+    };
+    ui.colored_label(ui.visuals().error_fg_color, says);
+    for m in why.iter().take(8) {
+        ui.label(m);
+    }
+    if why.len() > 8 {
+        ui.weak(format!("…and {} more", why.len() - 8));
     }
 }
 
@@ -257,42 +302,38 @@ fn navigator(ui: &mut egui::Ui, w: &mut Window) {
         .unwrap_or_default();
     let mut chosen = None;
     let mut eco_chosen: Option<Option<String>> = None;
-    egui::ScrollArea::vertical()
-        .id_salt("navigator")
-        .show(ui, |ui| {
-            let all = f.class.is_none()
-                && f.state.is_none()
-                && f.faults.is_none()
-                && f.source.is_none()
-                && f.compliance.is_none();
-            if ui
-                .selectable_label(all, format!("All items ({})", count(w, "count:all")))
-                .clicked()
-            {
-                chosen = Some(crate::core::rows::Filter {
-                    text: f.text.clone(),
-                    sort: f.sort.clone(),
-                    ..Default::default()
-                });
+    sections(ui, "navigator", |ui| {
+        let all = f.class.is_none()
+            && f.state.is_none()
+            && f.faults.is_none()
+            && f.source.is_none()
+            && f.compliance.is_none();
+        let words = format!("All items ({})", count(w, "count:all"));
+        if panel::section(ui, |ui| ui.selectable_label(all, words).clicked()) {
+            chosen = Some(crate::core::rows::Filter {
+                text: f.text.clone(),
+                sort: f.sort.clone(),
+                ..Default::default()
+            });
+        }
+        let mut pick = |ui: &mut egui::Ui,
+                        on: bool,
+                        text: String,
+                        set: &dyn Fn(&mut crate::core::rows::Filter)| {
+            if ui.selectable_label(on, text).clicked() {
+                let mut g = f.clone();
+                set(&mut g);
+                chosen = Some(g);
             }
-            let mut pick =
-                |ui: &mut egui::Ui,
-                 on: bool,
-                 text: String,
-                 set: &dyn Fn(&mut crate::core::rows::Filter)| {
-                    if ui.selectable_label(on, text).clicked() {
-                        let mut g = f.clone();
-                        set(&mut g);
-                        chosen = Some(g);
-                    }
-                };
-            ui.strong("Classes");
+        };
+        section(ui, "Classes", "", |ui| {
             for c in &classes {
                 let on = f.class.as_deref() == Some(c.as_str());
                 let t = format!("{c} ({})", count(w, &format!("count:class:{c}")));
                 pick(ui, on, t, &|g| g.class = (!on).then(|| c.clone()));
             }
-            ui.strong("States");
+        });
+        section(ui, "States", "", |ui| {
             for s in STATES {
                 let on = f.state.as_deref() == Some(s);
                 let t = format!(
@@ -302,27 +343,30 @@ fn navigator(ui: &mut egui::Ui, w: &mut Window) {
                 );
                 pick(ui, on, t, &|g| g.state = (!on).then(|| s.to_owned()));
             }
-            ui.strong("Findings");
+        });
+        section(ui, "Findings", "", |ui| {
             for (k, title) in [("errors", "With errors"), ("warnings", "With warnings")] {
                 let on = f.faults.as_deref() == Some(k);
                 let t = format!("{title} ({})", count(w, &format!("count:faults:{k}")));
                 pick(ui, on, t, &|g| g.faults = (!on).then(|| k.to_owned()));
             }
-            ui.strong("Imports");
+        });
+        section(ui, "Imports", "", |ui| {
             for i in w.imports.value.clone().unwrap_or_default() {
                 let on = f.source.as_deref() == Some(i.name.as_str());
                 let t = format!("{} ({} items)", i.name, i.items);
                 pick(ui, on, t, &|g| g.source = (!on).then(|| i.name.clone()));
             }
-            let groups = w
-                .ecos
-                .value
-                .as_deref()
-                .map(crate::core::ecos::group_counts)
-                .unwrap_or_default();
-            // Drawn only when the catalogue has an ECO.
-            if groups.iter().any(|g| g.2 > 0) {
-                ui.strong("ECOs");
+        });
+        let groups = w
+            .ecos
+            .value
+            .as_deref()
+            .map(crate::core::ecos::group_counts)
+            .unwrap_or_default();
+        // Drawn only when the catalogue has an ECO.
+        if groups.iter().any(|g| g.2 > 0) {
+            section(ui, "ECOs", "", |ui| {
                 for (k, title, n) in groups {
                     let on = w.eco_group.as_deref() == Some(k);
                     if ui
@@ -332,11 +376,13 @@ fn navigator(ui: &mut egui::Ui, w: &mut Window) {
                         eco_chosen = Some((!on).then(|| k.to_owned()));
                     }
                 }
-            }
-            let regs = crate::core::window::regulations(&w.counts);
-            if !regs.is_empty() {
-                ui.strong("Compliance");
-            }
+            });
+        }
+        let regs = crate::core::window::regulations(&w.counts);
+        if regs.is_empty() {
+            return;
+        }
+        section(ui, "Compliance", "", |ui| {
             for reg in regs {
                 ui.label(&reg);
                 for (status, n) in crate::core::window::statuses(&w.counts, &reg) {
@@ -363,6 +409,7 @@ fn navigator(ui: &mut egui::Ui, w: &mut Window) {
                 }
             }
         });
+    });
     if let Some(g) = chosen {
         w.set_filter(g);
     }
@@ -684,125 +731,137 @@ fn items(
 }
 
 fn item(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
-    failed(ui, w.card.error.as_ref());
+    if w.card.error.is_some() {
+        panel::section(ui, |ui| failed(ui, w.card.error.as_ref()));
+    }
     let Some(c) = w.card.value.clone() else {
-        ui.weak(if w.item.is_none() {
-            "Choose an item in Items, or an agent shows you one."
-        } else {
-            "Reading…"
-        });
+        let words = match w.item {
+            None => "Choose an item in Items, or an agent shows you one.",
+            Some(_) => "Reading…",
+        };
+        nothing(ui, words);
         return;
     };
-    ui.heading(
-        format!("{} {}", c.number, c.name.clone().unwrap_or_default())
-            .trim()
-            .to_owned(),
-    );
-    ui.horizontal(|ui| {
-        let state = match &c.label {
-            Some(l) => format!("{} ({l})", c.state.replace('_', " ")),
-            None => c.state.replace('_', " "),
-        };
-        ui.label(state);
-        if ui.small_button("Copy reference").clicked() {
-            *copy = Some(c.reference());
-        }
-        if ui.small_button("Copy number").clicked() {
-            *copy = Some(c.number.clone());
-        }
-    });
+    let title = format!("{} {}", c.number, c.name.clone().unwrap_or_default());
+    let state = match &c.label {
+        Some(l) => format!("{} ({l})", c.state.replace('_', " ")),
+        None => c.state.replace('_', " "),
+    };
     let mut open = None;
-    egui::ScrollArea::vertical().id_salt("item").show(ui, |ui| {
-        egui::Grid::new("fields").num_columns(2).show(ui, |ui| {
-            for (k, v) in [
-                ("Number", Some(c.number.clone())),
-                ("Name", c.name.clone()),
-                ("Description", c.description.clone()),
-                ("Class", c.class.clone()),
-                ("Unit", Some(c.unit.clone())),
-                ("Make or buy", c.make_buy.clone()),
-                ("ID", Some(c.id.clone())),
-            ] {
-                ui.label(k);
-                ui.label(v.unwrap_or_default());
-                ui.end_row();
-            }
-        });
-        if !c.properties.is_empty() {
-            ui.strong("Properties");
-            egui::Grid::new("properties").num_columns(3).show(ui, |ui| {
-                for p in &c.properties {
-                    ui.label(&p.name);
-                    ui.label(&p.value);
-                    ui.weak(p.kind.as_deref().unwrap_or("undeclared"));
+    sections(ui, "item", |ui| {
+        panel::strip(ui, None, title.trim(), &state);
+        panel::section(ui, |ui| {
+            ui.horizontal(|ui| {
+                if ui.small_button("Copy reference").clicked() {
+                    *copy = Some(c.reference());
+                }
+                if ui.small_button("Copy number").clicked() {
+                    *copy = Some(c.number.clone());
+                }
+            });
+            egui::Grid::new("fields").num_columns(2).show(ui, |ui| {
+                for (k, v) in [
+                    ("Number", Some(c.number.clone())),
+                    ("Name", c.name.clone()),
+                    ("Description", c.description.clone()),
+                    ("Class", c.class.clone()),
+                    ("Unit", Some(c.unit.clone())),
+                    ("Make or buy", c.make_buy.clone()),
+                    ("ID", Some(c.id.clone())),
+                ] {
+                    ui.label(k);
+                    ui.label(v.unwrap_or_default());
                     ui.end_row();
                 }
             });
+        });
+        if !c.properties.is_empty() {
+            section(ui, "Properties", &c.properties.len().to_string(), |ui| {
+                egui::Grid::new("properties").num_columns(3).show(ui, |ui| {
+                    for p in &c.properties {
+                        ui.label(&p.name);
+                        ui.label(&p.value);
+                        ui.weak(p.kind.as_deref().unwrap_or("undeclared"));
+                        ui.end_row();
+                    }
+                });
+            });
         }
-        ui.strong("AML");
-        if c.aml.is_empty() {
-            ui.weak("No manufacturers");
-        }
-        for a in &c.aml {
-            let star = if a.preferred { "preferred · " } else { "" };
-            ui.label(format!("{} {} ({star}{})", a.manufacturer, a.mpn, a.status));
-        }
+        section(ui, "AML", &c.aml.len().to_string(), |ui| {
+            if c.aml.is_empty() {
+                ui.weak("No manufacturers");
+            }
+            for a in &c.aml {
+                let star = if a.preferred { "preferred · " } else { "" };
+                ui.label(format!("{} {} ({star}{})", a.manufacturer, a.mpn, a.status));
+            }
+        });
         compliance_section(ui, w);
         cost_section(ui, w, &c);
         history_section(ui, w);
-        ui.strong("Representations");
-        if c.links.is_empty() {
-            ui.weak("Not linked to a ryucad part or a ryueda design");
-        }
-        for (k, l) in c.links.iter().enumerate() {
-            ui.push_id(k, |ui| {
-                // #1320: Open first, the project's hash only on hover and
-                // the folder on a line of its own, so nothing pushes Open
-                // off a narrow tile.
-                ui.horizontal(|ui| {
-                    let can = l.folder.is_some() && launch::installed(&l.product);
-                    let b = ui.add_enabled(can, egui::Button::new("Open").small());
-                    let b = if can {
-                        b.on_hover_text(format!("{} open", l.product))
-                    } else {
-                        b.on_disabled_hover_text(format!(
-                            "{} isn't installed, or the project wasn't found",
-                            l.product
-                        ))
+        section(ui, "Representations", &c.links.len().to_string(), |ui| {
+            if c.links.is_empty() {
+                ui.weak("Not linked to a ryucad part or a ryueda design");
+            }
+            for (k, l) in c.links.iter().enumerate() {
+                ui.push_id(k, |ui| {
+                    // #1320: Open first, the project's hash only on hover and
+                    // the folder on a line of its own, so nothing pushes Open
+                    // off a narrow tile.
+                    ui.horizontal(|ui| {
+                        let can = l.folder.is_some() && launch::installed(&l.product);
+                        let b = ui.add_enabled(can, egui::Button::new("Open").small());
+                        let b = if can {
+                            b.on_hover_text(format!("{} open", l.product))
+                        } else {
+                            b.on_disabled_hover_text(format!(
+                                "{} isn't installed, or the project wasn't found",
+                                l.product
+                            ))
+                        };
+                        if b.clicked() {
+                            open = Some((l.product.clone(), l.folder.clone().unwrap_or_default()));
+                        }
+                        ui.label(format!("{} {}", l.product, l.part))
+                            .on_hover_text(format!("in project {}", l.project));
+                    });
+                    match &l.folder {
+                        Some(f) => ui.weak(f),
+                        None => ui.colored_label(ui.visuals().warn_fg_color, "not found"),
                     };
-                    if b.clicked() {
-                        open = Some((l.product.clone(), l.folder.clone().unwrap_or_default()));
-                    }
-                    ui.label(format!("{} {}", l.product, l.part))
-                        .on_hover_text(format!("in project {}", l.project));
                 });
-                match &l.folder {
-                    Some(f) => ui.weak(f),
-                    None => ui.colored_label(ui.visuals().warn_fg_color, "not found"),
-                };
-            });
-        }
+            }
+        });
         if !c.previous.is_empty() {
-            ui.strong("Previous numbers");
-            ui.label(c.previous.join(", "));
+            section(
+                ui,
+                "Previous numbers",
+                &c.previous.len().to_string(),
+                |ui| {
+                    ui.label(c.previous.join(", "));
+                },
+            );
         }
         if !c.provenance.is_empty() {
-            ui.strong("Provenance");
-            for (import, key) in &c.provenance {
-                ui.label(format!("{import}, key {key}"));
-            }
+            section(ui, "Provenance", &c.provenance.len().to_string(), |ui| {
+                for (import, key) in &c.provenance {
+                    ui.label(format!("{import}, key {key}"));
+                }
+            });
         }
-        ui.strong("Documents");
-        ui.label(match c.documents.len() {
-            0 => "None".to_owned(),
-            1 => "1 document (the Documents tab)".to_owned(),
-            n => format!("{n} documents (the Documents tab)"),
+        section(ui, "Documents", &c.documents.len().to_string(), |ui| {
+            ui.label(match c.documents.len() {
+                0 => "None".to_owned(),
+                1 => "1 document (the Documents tab)".to_owned(),
+                n => format!("{n} documents (the Documents tab)"),
+            });
         });
         if !c.faults.is_empty() {
-            ui.strong("Findings");
-            for f in &c.faults {
-                ui.label(format!("{} {}: {}", f.severity, f.code, f.message));
-            }
+            section(ui, "Findings", &c.faults.len().to_string(), |ui| {
+                for f in &c.faults {
+                    ui.label(format!("{} {}: {}", f.severity, f.code, f.message));
+                }
+            });
         }
     });
     if let Some((product, folder)) = open
@@ -817,7 +876,8 @@ fn item(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
 /// behind them, unknown children with Show, evidence with Open.
 fn compliance_section(ui: &mut egui::Ui, w: &mut Window) {
     if let Some(e) = &w.compliance.error {
-        ui.colored_label(ui.visuals().error_fg_color, &e.message);
+        let colour = ui.visuals().error_fg_color;
+        panel::section(ui, |ui| ui.colored_label(colour, &e.message));
     }
     let Some(s) = w.compliance.value.clone() else {
         return;
@@ -834,82 +894,85 @@ fn compliance_section(ui: &mut egui::Ui, w: &mut Window) {
     {
         w.doc_card(d);
     }
-    ui.strong(format!("Compliance (as of {})", w.today.day));
     let mut show = None;
     let mut open_doc = None;
-    for r in &s.regs {
-        ui.push_id(&r.key, |ui| {
-            ui.horizontal_wrapped(|ui| {
-                let (rect, _) =
-                    ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
-                paint_status(ui, rect, &r.effective);
+    let day = format!("as of {}", w.today.day);
+    section(ui, "Compliance", &day, |ui| {
+        for r in &s.regs {
+            ui.push_id(&r.key, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    let (rect, _) =
+                        ui.allocate_exact_size(egui::vec2(10.0, 10.0), egui::Sense::hover());
+                    paint_status(ui, rect, &r.effective);
+                    ui.label(format!(
+                        "{} ({}): {}",
+                        r.key,
+                        r.title,
+                        r.effective.replace('_', " ")
+                    ));
+                });
+                if !r.in_scope {
+                    ui.weak("Not in scope");
+                    return;
+                }
+                let says = |x: &Option<String>| x.as_deref().unwrap_or("none").replace('_', " ");
                 ui.label(format!(
-                    "{} ({}): {}",
-                    r.key,
-                    r.title,
-                    r.effective.replace('_', " ")
+                    "Own {} · supplied {} · rolled {}",
+                    says(&r.own),
+                    says(&r.supplied),
+                    says(&r.rolled)
                 ));
+                for (e, path) in &r.exemptions {
+                    ui.label(format!("Exemption {e}, from {path}"));
+                }
+                for (sub, path) in &r.substances {
+                    ui.label(format!("Substance {sub}, from {path}"));
+                }
+                for (k, u) in r.unknown.iter().enumerate() {
+                    ui.push_id(k, |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let b =
+                                ui.add_enabled(u.item.is_some(), egui::Button::new("Show").small());
+                            b.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::Role::Button,
+                                    u.item.is_some(),
+                                    format!("Show {}", u.path),
+                                )
+                            });
+                            if b.clicked() {
+                                show = u.item.clone();
+                            }
+                            ui.label(format!("Unknown: {} ({})", u.path, u.why));
+                        });
+                    });
+                }
+                for (k, e) in r.evidence.iter().enumerate() {
+                    ui.push_id(("evidence", k), |ui| {
+                        ui.horizontal_wrapped(|ui| {
+                            let can = e
+                                .document
+                                .as_ref()
+                                .and_then(|d| w.doc_cards.get(d))
+                                .is_some_and(|g| g.value.is_some());
+                            let b = ui.add_enabled(can, egui::Button::new("Open").small());
+                            b.widget_info(|| {
+                                egui::WidgetInfo::labeled(
+                                    egui::Role::Button,
+                                    can,
+                                    format!("Open {}", e.text),
+                                )
+                            });
+                            if b.clicked() {
+                                open_doc = e.document.clone();
+                            }
+                            ui.label(format!("Evidence {}", e.text));
+                        });
+                    });
+                }
             });
-            if !r.in_scope {
-                ui.weak("Not in scope");
-                return;
-            }
-            let says = |x: &Option<String>| x.as_deref().unwrap_or("none").replace('_', " ");
-            ui.label(format!(
-                "Own {} · supplied {} · rolled {}",
-                says(&r.own),
-                says(&r.supplied),
-                says(&r.rolled)
-            ));
-            for (e, path) in &r.exemptions {
-                ui.label(format!("Exemption {e}, from {path}"));
-            }
-            for (sub, path) in &r.substances {
-                ui.label(format!("Substance {sub}, from {path}"));
-            }
-            for (k, u) in r.unknown.iter().enumerate() {
-                ui.push_id(k, |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let b = ui.add_enabled(u.item.is_some(), egui::Button::new("Show").small());
-                        b.widget_info(|| {
-                            egui::WidgetInfo::labeled(
-                                egui::Role::Button,
-                                u.item.is_some(),
-                                format!("Show {}", u.path),
-                            )
-                        });
-                        if b.clicked() {
-                            show = u.item.clone();
-                        }
-                        ui.label(format!("Unknown: {} ({})", u.path, u.why));
-                    });
-                });
-            }
-            for (k, e) in r.evidence.iter().enumerate() {
-                ui.push_id(("evidence", k), |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let can = e
-                            .document
-                            .as_ref()
-                            .and_then(|d| w.doc_cards.get(d))
-                            .is_some_and(|g| g.value.is_some());
-                        let b = ui.add_enabled(can, egui::Button::new("Open").small());
-                        b.widget_info(|| {
-                            egui::WidgetInfo::labeled(
-                                egui::Role::Button,
-                                can,
-                                format!("Open {}", e.text),
-                            )
-                        });
-                        if b.clicked() {
-                            open_doc = e.document.clone();
-                        }
-                        ui.label(format!("Evidence {}", e.text));
-                    });
-                });
-            }
-        });
-    }
+        }
+    });
     if let Some(r) = show {
         w.go_to(&r);
     }
@@ -928,18 +991,19 @@ fn history_section(ui: &mut egui::Ui, w: &mut Window) {
     if rows.is_empty() {
         return;
     }
-    ui.strong("History");
     let mut show = None;
-    for (k, r) in rows.iter().enumerate() {
-        ui.push_id(("history", k), |ui| {
-            ui.horizontal_wrapped(|ui| {
-                if named_show(ui, true, &format!("Show {}", r.number)) {
-                    show = Some(r.reference());
-                }
-                ui.label(r.text());
+    section(ui, "History", &rows.len().to_string(), |ui| {
+        for (k, r) in rows.iter().enumerate() {
+            ui.push_id(("history", k), |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    if named_show(ui, true, &format!("Show {}", r.number)) {
+                        show = Some(r.reference());
+                    }
+                    ui.label(r.text());
+                });
             });
-        });
-    }
+        }
+    });
     if let Some(r) = show {
         w.go_to(&r);
     }
@@ -957,40 +1021,41 @@ fn cost_section(ui: &mut egui::Ui, w: &Window, c: &crate::core::lists::Card) {
     if c.cost.is_none() && !rolled.as_ref().is_some_and(|s| s.priced()) {
         return;
     }
-    ui.strong("Cost");
-    match (&c.cost, &c.unit_cost) {
-        (Some(line), Some(u)) => {
-            ui.label(format!("Recorded {line}"));
-            ui.label(format!("Unit cost {u}"));
+    section(ui, "Cost", "", |ui| {
+        match (&c.cost, &c.unit_cost) {
+            (Some(line), Some(u)) => {
+                ui.label(format!("Recorded {line}"));
+                ui.label(format!("Unit cost {u}"));
+            }
+            (Some(line), None) => {
+                ui.label(format!("Recorded {line}"));
+                ui.colored_label(
+                    ui.visuals().warn_fg_color,
+                    "No currency: `ryuplm check` says why",
+                );
+            }
+            (None, _) => {
+                ui.weak("No recorded cost");
+            }
         }
-        (Some(line), None) => {
-            ui.label(format!("Recorded {line}"));
-            ui.colored_label(
-                ui.visuals().warn_fg_color,
-                "No currency: `ryuplm check` says why",
-            );
+        if let Some(s) = rolled {
+            let approx = if s.rounded { "≈" } else { "" };
+            let sums: Vec<String> = s
+                .currencies
+                .iter()
+                .map(|(cur, x)| format!("{approx}{x} {cur}"))
+                .collect();
+            let sums = if sums.is_empty() {
+                "nothing priced".to_owned()
+            } else {
+                sums.join(", ")
+            };
+            ui.label(format!("Rolled, recorded material: {sums}"));
+            if s.no_cost > 0 {
+                ui.weak(format!("{} line(s) without a cost", s.no_cost));
+            }
         }
-        (None, _) => {
-            ui.weak("No recorded cost");
-        }
-    }
-    if let Some(s) = rolled {
-        let approx = if s.rounded { "≈" } else { "" };
-        let sums: Vec<String> = s
-            .currencies
-            .iter()
-            .map(|(cur, x)| format!("{approx}{x} {cur}"))
-            .collect();
-        let sums = if sums.is_empty() {
-            "nothing priced".to_owned()
-        } else {
-            sums.join(", ")
-        };
-        ui.label(format!("Rolled, recorded material: {sums}"));
-        if s.no_cost > 0 {
-            ui.weak(format!("{} line(s) without a cost", s.no_cost));
-        }
-    }
+    });
 }
 
 /// A BOM line's columns; `priced`: the Unit cost and Extended columns too.
@@ -1118,6 +1183,12 @@ fn line_row(
         if let Some(e) = &g.error {
             ui.colored_label(ui.visuals().error_fg_color, &e.message);
         }
+        incomplete(
+            ui,
+            w,
+            &format!("child:{id}"),
+            "This item's BOM is incomplete:",
+        );
         above.push(id.clone());
         for (k, c) in g.value.iter().flatten().enumerate() {
             ui.push_id(k, |ui| {
@@ -1141,8 +1212,14 @@ fn bom(
     };
     failed(ui, w.bom.error.as_ref());
     let lines = w.bom.value.clone().unwrap_or_default();
+    incomplete(
+        ui,
+        w,
+        "bom",
+        "This BOM is incomplete: not everything placed could be read.",
+    );
     if lines.is_empty() {
-        if w.bom.value.is_some() {
+        if w.bom.value.is_some() && !w.short.contains_key("bom") {
             let number = w
                 .card
                 .value
@@ -1212,8 +1289,14 @@ fn where_used(ui: &mut egui::Ui, w: &mut Window) {
         return;
     }
     failed(ui, w.used.error.as_ref());
+    incomplete(
+        ui,
+        w,
+        "used",
+        "Some BOMs couldn't be read whole, so a parent may be missing:",
+    );
     let rows = w.used.value.clone().unwrap_or_default();
-    if rows.is_empty() && w.used.value.is_some() {
+    if rows.is_empty() && w.used.value.is_some() && !w.short.contains_key("used") {
         ui.weak("Nothing uses it, here or in the catalogues searched.");
     }
     let own = w
@@ -1288,8 +1371,14 @@ fn changes(ui: &mut egui::Ui, w: &mut Window) {
         }
         failed(ui, Some(e));
     }
+    incomplete(
+        ui,
+        w,
+        "bom_diff",
+        "Some BOMs couldn't be read whole, so changes may be missing:",
+    );
     let all = w.changes.value.clone().unwrap_or_default();
-    if all.is_empty() && w.changes.value.is_some() {
+    if all.is_empty() && w.changes.value.is_some() && !w.short.contains_key("bom_diff") {
         ui.weak("No changes since HEAD.");
     }
     egui::ScrollArea::vertical()
@@ -1496,38 +1585,21 @@ fn named_show(ui: &mut egui::Ui, enabled: bool, name: &str) -> bool {
 /// supporting documents with Open, what it closes, its approval and
 /// where it arrived. A section is drawn only when it has something.
 fn eco(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
-    failed(ui, w.eco_card.error.as_ref());
+    if w.eco_card.error.is_some() {
+        panel::section(ui, |ui| failed(ui, w.eco_card.error.as_ref()));
+    }
     let Some(c) = w.eco_card.value.clone() else {
-        ui.weak(if w.eco.is_none() {
-            "Choose an ECO in ECOs, or an agent shows you one."
-        } else {
-            "Reading…"
-        });
+        let words = match w.eco {
+            None => "Choose an ECO in ECOs, or an agent shows you one.",
+            Some(_) => "Reading…",
+        };
+        nothing(ui, words);
         return;
     };
     // Supporting documents' cards, read once, say how to open them.
     for d in &c.documents {
         w.doc_card(d);
     }
-    ui.heading(format!("{} {}", c.number, c.title));
-    ui.horizontal_wrapped(|ui| {
-        ui.label(&c.state);
-        ui.label(format!("{} priority", c.priority));
-        if let Some(t) = &c.change_type {
-            ui.label(t.replace('_', " "));
-        }
-        let cmd = format!("ryuplm eco show {}", c.number);
-        if ui
-            .small_button("Copy command")
-            .on_hover_text(cmd.clone())
-            .clicked()
-        {
-            *copy = Some(cmd);
-        }
-        if ui.small_button("Copy reference").clicked() {
-            *copy = Some(c.reference());
-        }
-    });
     let own = w
         .info
         .value
@@ -1535,139 +1607,179 @@ fn eco(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
         .and_then(|v| v["project"].as_str().map(str::to_owned));
     let mut show = None;
     let mut open_doc = None;
-    egui::ScrollArea::vertical().id_salt("eco").show(ui, |ui| {
-        if let Some(d) = &c.description {
-            ui.label(d);
-        }
-        if let Some(r) = &c.reason {
-            ui.label(format!("Reason: {r}"));
-        }
-        if let Some(r) = &c.resolution {
-            ui.label(format!("Resolved: {r}"));
-        }
-        ui.strong("Affected");
-        if c.affected.is_empty() {
-            ui.weak("Nothing yet");
-        }
-        for (k, e) in c.affected.iter().enumerate() {
-            ui.push_id(("affected", k), |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let r = e.reference();
-                    if named_show(ui, r.is_some(), &format!("Show {}", e.title())) {
-                        show = r;
-                    }
-                    ui.label(e.title());
-                    if e.document {
-                        ui.weak("document");
-                    }
-                });
-                for l in e.lines() {
-                    ui.weak(l);
+    sections(ui, "eco", |ui| {
+        panel::strip(ui, None, &format!("{} {}", c.number, c.title), &c.state);
+        panel::section(ui, |ui| {
+            ui.horizontal_wrapped(|ui| {
+                ui.label(format!("{} priority", c.priority));
+                if let Some(t) = &c.change_type {
+                    ui.label(t.replace('_', " "));
+                }
+                let cmd = format!("ryuplm eco show {}", c.number);
+                if ui
+                    .small_button("Copy command")
+                    .on_hover_text(cmd.clone())
+                    .clicked()
+                {
+                    *copy = Some(cmd);
+                }
+                if ui.small_button("Copy reference").clicked() {
+                    *copy = Some(c.reference());
                 }
             });
-        }
+            if let Some(d) = &c.description {
+                ui.label(d);
+            }
+            if let Some(r) = &c.reason {
+                ui.label(format!("Reason: {r}"));
+            }
+            if let Some(r) = &c.resolution {
+                ui.label(format!("Resolved: {r}"));
+            }
+        });
+        section(ui, "Affected", &c.affected.len().to_string(), |ui| {
+            if c.affected.is_empty() {
+                ui.weak("Nothing yet");
+            }
+            for (k, e) in c.affected.iter().enumerate() {
+                ui.push_id(("affected", k), |ui| {
+                    ui.horizontal_wrapped(|ui| {
+                        let r = e.reference();
+                        if named_show(ui, r.is_some(), &format!("Show {}", e.title())) {
+                            show = r;
+                        }
+                        ui.label(e.title());
+                        if e.document {
+                            ui.weak("document");
+                        }
+                    });
+                    for l in e.lines() {
+                        ui.weak(l);
+                    }
+                });
+            }
+        });
         if let Some(cov) = w.coverage.value.as_ref() {
             let covers: Vec<_> = cov.covered_by(&c.id).collect();
             let faults: Vec<_> = cov.faults_of(&c.id).collect();
             if !covers.is_empty() || !faults.is_empty() {
-                ui.strong("Coverage");
-                for x in covers {
-                    ui.label(format!("Covers {} ({})", x.number, x.changes.join(", ")));
-                }
-                for f in faults {
-                    ui.colored_label(
-                        ui.visuals().warn_fg_color,
-                        format!("{} {}: {}", f.severity, f.code, f.message),
-                    );
-                }
+                section(ui, "Coverage", "", |ui| {
+                    for x in covers {
+                        ui.label(format!("Covers {} ({})", x.number, x.changes.join(", ")));
+                    }
+                    for f in faults {
+                        ui.colored_label(
+                            ui.visuals().warn_fg_color,
+                            format!("{} {}: {}", f.severity, f.code, f.message),
+                        );
+                    }
+                });
             }
+        }
+        if w.short.contains_key("impact") {
+            let says = "Some BOMs couldn't be read whole, so a parent may be missing:";
+            panel::section(ui, |ui| incomplete(ui, w, "impact", says));
         }
         if let Some(imp) = w.impact.value.as_ref()
             && imp.iter().any(|i| !i.parents.is_empty())
         {
-            ui.strong("Where used");
-            for (k, i) in imp.iter().enumerate() {
-                for (j, u) in i.parents.iter().enumerate() {
-                    ui.push_id(("used", k, j), |ui| {
-                        ui.horizontal_wrapped(|ui| {
-                            let here = own.as_deref() == Some(u.catalogue.as_str());
-                            if named_show(ui, here, &format!("Show {}", u.number)) {
-                                show = Some(u.reference());
-                            }
-                            ui.label(format!(
-                                "{} uses {} ({})",
-                                u.number,
-                                i.number,
-                                u.release.as_deref().map_or_else(
-                                    || "working".to_owned(),
-                                    |l| format!("released {l}")
-                                )
-                            ));
-                            if !here {
-                                ui.weak(u.folder.as_deref().unwrap_or(&u.catalogue));
-                            }
+            let parents: usize = imp.iter().map(|i| i.parents.len()).sum();
+            section(ui, "Where used", &parents.to_string(), |ui| {
+                for (k, i) in imp.iter().enumerate() {
+                    for (j, u) in i.parents.iter().enumerate() {
+                        ui.push_id(("used", k, j), |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                let here = own.as_deref() == Some(u.catalogue.as_str());
+                                if named_show(ui, here, &format!("Show {}", u.number)) {
+                                    show = Some(u.reference());
+                                }
+                                ui.label(format!(
+                                    "{} uses {} ({})",
+                                    u.number,
+                                    i.number,
+                                    u.release.as_deref().map_or_else(
+                                        || "working".to_owned(),
+                                        |l| format!("released {l}")
+                                    )
+                                ));
+                                if !here {
+                                    ui.weak(u.folder.as_deref().unwrap_or(&u.catalogue));
+                                }
+                            });
                         });
-                    });
+                    }
                 }
-            }
+            });
         }
         if !c.documents.is_empty() {
-            ui.strong("Supporting documents");
-            for (k, d) in c.documents.iter().enumerate() {
-                ui.push_id(("doc", k), |ui| {
-                    ui.horizontal_wrapped(|ui| {
-                        let card = w.doc_cards.get(d).and_then(|g| g.value.clone());
-                        let can = card.is_some() && !w.opening();
-                        let number = card.as_ref().map_or(d.clone(), |c| c.number.clone());
-                        let b = ui.add_enabled(can, egui::Button::new("Open").small());
-                        let name = format!("Open {number} (supporting)");
-                        b.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, can, &name));
-                        if b.clicked() {
-                            open_doc = Some(d.clone());
-                        }
-                        match &card {
-                            Some(c) => ui.label(format!("{} {}", c.number, c.title)),
-                            None => ui.weak(d),
-                        };
-                    });
-                });
-            }
+            section(
+                ui,
+                "Supporting documents",
+                &c.documents.len().to_string(),
+                |ui| {
+                    for (k, d) in c.documents.iter().enumerate() {
+                        ui.push_id(("doc", k), |ui| {
+                            ui.horizontal_wrapped(|ui| {
+                                let card = w.doc_cards.get(d).and_then(|g| g.value.clone());
+                                let can = card.is_some() && !w.opening();
+                                let number = card.as_ref().map_or(d.clone(), |c| c.number.clone());
+                                let b = ui.add_enabled(can, egui::Button::new("Open").small());
+                                let name = format!("Open {number} (supporting)");
+                                b.widget_info(|| {
+                                    egui::WidgetInfo::labeled(egui::Role::Button, can, &name)
+                                });
+                                if b.clicked() {
+                                    open_doc = Some(d.clone());
+                                }
+                                match &card {
+                                    Some(c) => ui.label(format!("{} {}", c.number, c.title)),
+                                    None => ui.weak(d),
+                                };
+                            });
+                        });
+                    }
+                },
+            );
         }
         if !c.closes.is_empty() {
-            ui.strong("Closes");
-            ui.label(c.closes.join(", "));
+            section(ui, "Closes", &c.closes.len().to_string(), |ui| {
+                ui.label(c.closes.join(", "));
+            });
         }
         if let Some(a) = &c.approval {
-            ui.strong("Approval");
-            ui.label(&a.status);
-            for r in &a.rules {
-                ui.weak(r);
-            }
-            if a.self_allowed {
-                ui.weak("The author may approve it (self-approval allowed)");
-            }
-            for p in &a.approvers {
-                ui.label(p);
-            }
+            section(ui, "Approval", "", |ui| {
+                ui.label(&a.status);
+                for r in &a.rules {
+                    ui.weak(r);
+                }
+                if a.self_allowed {
+                    ui.weak("The author may approve it (self-approval allowed)");
+                }
+                for p in &a.approvers {
+                    ui.label(p);
+                }
+            });
         }
         if let Some(i) = &c.implemented {
-            ui.strong("Implemented");
-            ui.label(i.text());
-            for m in &i.releases {
-                let who = c
-                    .affected
-                    .iter()
-                    .find(|e| e.part == m.part)
-                    .map_or(m.part.clone(), |e| e.title());
-                let kind = if m.obsolete { "obsolete" } else { "released" };
-                ui.weak(format!("{who} {kind} {}", m.label));
-            }
+            section(ui, "Implemented", "", |ui| {
+                ui.label(i.text());
+                for m in &i.releases {
+                    let who = c
+                        .affected
+                        .iter()
+                        .find(|e| e.part == m.part)
+                        .map_or(m.part.clone(), |e| e.title());
+                    let kind = if m.obsolete { "obsolete" } else { "released" };
+                    ui.weak(format!("{who} {kind} {}", m.label));
+                }
+            });
         }
         if !c.faults.is_empty() {
-            ui.strong("Findings");
-            for f in &c.faults {
-                ui.label(format!("{} {}: {}", f.severity, f.code, f.message));
-            }
+            section(ui, "Findings", &c.faults.len().to_string(), |ui| {
+                for f in &c.faults {
+                    ui.label(format!("{} {}: {}", f.severity, f.code, f.message));
+                }
+            });
         }
     });
     if let Some(r) = show {
@@ -1860,7 +1972,7 @@ fn documents(ui: &mut egui::Ui, w: &mut Window, local: &mut Local, copy: &mut Op
                 for (k, d) in rows.iter().enumerate() {
                     ui.push_id(k, |ui| {
                         let open = w.doc_cards.contains_key(&d.id);
-                        if ui.selectable_label(open, d.text()).clicked() {
+                        if ui.add(egui::Button::new(d.text()).selected(open)).clicked() {
                             w.doc_card(&d.id);
                         }
                         if let Some(c) = w.doc_cards.get(&d.id).and_then(|g| g.value.clone()) {

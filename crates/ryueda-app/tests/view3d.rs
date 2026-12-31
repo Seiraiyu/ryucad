@@ -12,6 +12,7 @@ use common::{
 use eframe::egui;
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
+use ryu_app::testing::drawn_afresh;
 use ryueda_app::core::view3d::View;
 use ryueda_app::ui::app::App;
 use serde_json::json;
@@ -42,9 +43,10 @@ fn frames_to(h: &mut Harness<'static, App>, what: &str, done: impl Fn(&App) -> b
             let w = h.state().opened().unwrap();
             let toasts: Vec<String> = w.toasts.shown().iter().map(|t| t.text.clone()).collect();
             panic!(
-                "the window never got {what}: toasts {toasts:?}, 3D error {:?}, meshes {:?}, held {:?}",
+                "the window never got {what}: toasts {toasts:?}, 3D error {:?}, meshes {:?}, errors {:?}, held {:?}",
                 w.view3d.error,
                 w.view3d.model.as_ref().map(|m| m.meshes.clone()),
+                w.view3d.mesh_errors,
                 w.view3d.meshes.keys().collect::<Vec<_>>()
             );
         }
@@ -439,7 +441,7 @@ fn board3d_looks_as_it_did_light() {
     }
     let root = project("snapshot-board3d", &ryucad_exe());
     let mut h = meshed_shown(&root, false);
-    looks_as_it_did(&h.render().unwrap(), "board3d-light");
+    looks_as_it_did(&drawn_afresh(&mut h), "board3d-light");
 }
 
 /// The 3D tile's controls are named (ryucad 11.E's rule), the
@@ -499,7 +501,7 @@ fn board3d_review_pictures() {
     let mut shots = Vec::new();
     for dark in [false, true] {
         let mut h = meshed_shown(&root, dark);
-        shots.push(h.render().unwrap());
+        shots.push(drawn_afresh(&mut h));
     }
     let (w, h) = shots[0].dimensions();
     let mut sheet = image::RgbaImage::new(w * 2, h);
@@ -507,4 +509,51 @@ fn board3d_review_pictures() {
         image::imageops::overlay(&mut sheet, img, i64::from(w * i as u32), 0);
     }
     sheet.save(dir.join("review-19f.png")).unwrap();
+}
+
+/// #2015: a part's pad and its schematic component mark the part in 3D
+/// just as the part itself does.
+#[test]
+fn a_pad_and_a_component_mark_their_part_in_3d() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = project("view3d-marks", &ryucad_exe());
+    let mut h = opened(&root);
+    frames_to(&mut h, "every model meshed", all_meshed);
+    let l1 = format!("{}:L1", common::buck_board::BOARD);
+    let component = {
+        let w = h.state().opened().unwrap();
+        w.nav
+            .occurrences_of("supply")
+            .iter()
+            .find(|(refdes, ..)| refdes == "L1")
+            .map(|(.., local)| local.clone())
+            .expect("L1 in the netlist")
+    };
+    // Clear of the tile beside it, whose text follows the selection.
+    let rect = view_rect(&h).shrink(20.0);
+    let mut seen = |refs: Vec<String>| {
+        let w = h.state_mut().opened_mut().unwrap();
+        w.select_refs(refs, ryueda_app::core::window::Mode::Replace);
+        h.event(egui::Event::PointerGone);
+        h.run_steps(4);
+        let img = drawn_afresh(&mut h);
+        let ppp = h.ctx.pixels_per_point();
+        image::imageops::crop_imm(
+            &img,
+            (rect.left() * ppp) as u32,
+            (rect.top() * ppp) as u32,
+            (rect.width() * ppp) as u32,
+            (rect.height() * ppp) as u32,
+        )
+        .to_image()
+    };
+    let plain = seen(vec![]);
+    let part = seen(vec![l1.clone()]);
+    assert!(plain != part, "a selected part isn't marked");
+    assert!(seen(vec![format!("{l1}/1")]) == part, "its pad");
+    assert!(seen(vec![component.clone()]) == part, "{component}");
+    assert!(seen(vec!["supply/none".into()]) == plain, "no such part");
 }

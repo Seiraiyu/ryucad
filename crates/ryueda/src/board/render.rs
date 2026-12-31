@@ -65,6 +65,31 @@ pub fn layers(n: usize) -> Vec<String> {
     out
 }
 
+/// Every layer of a board: those `board render` knows, and any other a
+/// drawing is on.
+pub(crate) fn known(s: &BoardShapes) -> Vec<String> {
+    let mut known = layers(s.n());
+    for l in s.layers.keys() {
+        if !known.contains(l) {
+            known.push(l.clone());
+        }
+    }
+    known
+}
+
+/// Refuses a layer asked for that isn't `known` (#2464): nothing drawn or
+/// near on it would read as nothing there.
+pub(crate) fn known_layers(asked: &[String], known: &[String]) -> Result<()> {
+    match asked.iter().find(|l| !known.contains(l)) {
+        None => Ok(()),
+        Some(bad) => Err(Error::new(
+            Code::InvalidParam,
+            format!("there is no layer {bad}; layers are {}", known.join(", ")),
+        )
+        .with("layer", bad)),
+    }
+}
+
 /// The colours of inner copper layers, by layer number.
 const INNER: [[u8; 3]; 4] = [
     [90, 180, 90],
@@ -476,20 +501,7 @@ pub fn render(board: &str, s: &BoardShapes, ask: &Ask) -> Result<(Value, &'stati
     } else {
         ask.layers.to_vec()
     };
-    // Every layer render knows, and any other a drawing is on.
-    let mut known = self::layers(s.n());
-    for l in s.layers.keys() {
-        if !known.contains(l) {
-            known.push(l.clone());
-        }
-    }
-    if let Some(bad) = layers.iter().find(|l| !known.contains(l)) {
-        return Err(Error::new(
-            Code::InvalidParam,
-            format!("there is no layer {bad}; layers are {}", known.join(", ")),
-        )
-        .with("layer", bad));
-    }
+    known_layers(&layers, &known(s))?;
     if let Some(n) = ask.net
         && !s.pads.iter().any(|p| p.net.as_deref() == Some(n))
         && !s.tracks.iter().any(|t| t.net == n)

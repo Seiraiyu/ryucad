@@ -1108,7 +1108,12 @@ pub(crate) fn render_scene(
                         &body,
                         &marks,
                         marked.map(|(_, color)| color),
-                        (whole, &faces, look(&format!("{path}/{}", s.founder))),
+                        (
+                            whole,
+                            &faces,
+                            look(&format!("{path}/{}", s.founder)),
+                            o.part.as_str(),
+                        ),
                         (ask.labels, ask.edges, glass),
                     );
                     if let Some((of, _)) = marked.filter(|_| ask.labels) {
@@ -1128,6 +1133,9 @@ pub(crate) fn render_scene(
             continue;
         }
         let first = g.positions.len();
+        // The see-through solids' boxes: their threads' rings are lines of
+        // theirs.
+        let mut boxes = BTreeMap::new();
         for (fid, m) in meshes(session, part, None, mesh::Quality::Normal)? {
             let Ok(m) = m else { continue };
             if ask.hidden.contains(&format!("{part}/{fid}")) {
@@ -1145,6 +1153,7 @@ pub(crate) fn render_scene(
                 None => (None, BTreeMap::new()),
             };
             let body = format!("{part}/{fid}");
+            let lined = g.xray_bodies.len();
             draw_body(
                 &mut g,
                 &m,
@@ -1152,9 +1161,12 @@ pub(crate) fn render_scene(
                 &body,
                 &marks,
                 None,
-                (whole, &faces, look(fid.as_str())),
+                (whole, &faces, look(fid.as_str()), part.as_str()),
                 (ask.labels, ask.edges, glass(&body, &body)),
             );
+            if let Some(own) = g.xray_bodies.get(lined) {
+                boxes.insert(fid.to_string(), own.corners);
+            }
             let bytes = g.bytes_with(&mut tally) + session.caches().meshes().noted_bytes();
             if bytes > budget {
                 return Err(render_past_budget(part, 1, 1, bytes, budget));
@@ -1215,8 +1227,14 @@ pub(crate) fn render_scene(
                     g.add_ring(centre, t.axis, t.ring_diameter() / 2.0, None);
                 }
                 if clear {
-                    let rings = g.lines.drain(before..);
+                    let (rings, lined) = (g.lines.split_off(before), g.xray_lines.len());
                     g.xray_lines.extend(rings);
+                    if let Some(corners) = solid.and_then(|s| boxes.get(s)) {
+                        g.xray_bodies.push(crate::render::Lined {
+                            lines: lined..g.xray_lines.len(),
+                            corners: *corners,
+                        });
+                    }
                 }
             }
         }
@@ -1428,7 +1446,7 @@ pub(crate) fn render_flat(session: &mut Session, ask: RenderAsk, solid: String) 
         &format!("{}/{}", f.part, f.solid),
         &BTreeMap::new(),
         None,
-        (None, &BTreeMap::new(), None),
+        (None, &BTreeMap::new(), None, f.part.as_str()),
         (false, ask.edges, false),
     );
     let fr = &p.frame;
@@ -1601,6 +1619,7 @@ fn occurrence_mark<'a>(
 /// `glass` it is see-through, but for what is marked or painted. `body`
 /// is the colour of a highlight of the whole body, under its own faces'
 /// marks and over a compare's paint; `glass` with it is that colour.
+/// `part` is the part it is of: what its cut faces are coloured by.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_body(
     g: &mut crate::render::Geometry,
@@ -1609,15 +1628,17 @@ pub(crate) fn draw_body(
     prefix: &str,
     marks: &BTreeMap<String, (crate::render::Rgb, Option<String>)>,
     body: Option<crate::render::Rgb>,
-    (whole, faces, look): (
+    (whole, faces, look, part): (
         Option<crate::render::Rgb>,
         &BTreeMap<String, crate::render::Rgb>,
         Option<&crate::appearance::SolidLook>,
+        &str,
     ),
     (labels, edges, glass): (bool, bool, bool),
 ) {
     use crate::render::{self as r, Glass, Label, Line, Triangle};
     let Ok(mesh) = &m.mesh.mesh else { return };
+    let lined = g.xray_lines.len();
     // A part's own bodies stay exactly as meshed.
     let moved = *pose != ryukei::geom::Rigid::IDENTITY;
     let positions: Vec<ryukei::geom::Point3> = mesh
@@ -1677,8 +1698,17 @@ pub(crate) fn draw_body(
             let id = t.name(&key(name.clone()));
             t.triangles.push((start..g.triangles.len(), id));
         }
+        if g.triangles.len() > start {
+            g.solids.push(r::Solid {
+                triangles: start..g.triangles.len(),
+                closed: mesh.faults.is_empty(),
+                cut: r::cut_colour(painted, None, r::cut_tint(part)),
+            });
+        }
         return;
     }
+    let first = g.triangles.len();
+    let mut paints = Vec::with_capacity(mesh.faces.len());
     // Translucent faces by ID, with their opacities: their edges fade
     // with them.
     let mut faint: BTreeMap<ryukei::topo::FaceId, f32> = BTreeMap::new();
@@ -1694,6 +1724,7 @@ pub(crate) fn draw_body(
             .or(body)
             .or(whole)
             .or_else(|| faces.get(&name).copied());
+        paints.push(painted);
         let seen = look.map(|l| l.face(&name));
         let color = painted.unwrap_or_else(|| seen.map_or(r::SURFACE, |e| e.rgb(r::SURFACE)));
         let alpha = match (painted, seen) {
@@ -1744,6 +1775,19 @@ pub(crate) fn draw_body(
             label(g, &name, text, &pts);
         }
     }
+    if g.triangles.len() > first {
+        let own = look.filter(|l| l.base.colour.is_some());
+        g.solids.push(r::Solid {
+            triangles: first..g.triangles.len(),
+            // All of its faces, solid: a section plane finds its inside.
+            closed: g.triangles.len() - first == mesh.triangles.len() && mesh.faults.is_empty(),
+            cut: r::cut_colour(
+                r::whole_paint(paints.into_iter()),
+                own.map(|l| l.base.rgb(r::SURFACE)),
+                r::cut_tint(part),
+            ),
+        });
+    }
     for e in &mesh.edges {
         let name = m.body.edge(e.edge).expect("live").name.to_string();
         let points: Vec<u32> = e.positions.iter().map(|p| base + p).collect();
@@ -1791,6 +1835,21 @@ pub(crate) fn draw_body(
             }
             None => {}
         }
+    }
+    if g.xray_lines.len() > lined {
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for p in &mesh.positions {
+            for (k, x) in [p.x, p.y, p.z].into_iter().enumerate() {
+                (lo[k], hi[k]) = (lo[k].min(x), hi[k].max(x));
+            }
+        }
+        g.xray_bodies.push(r::Lined {
+            lines: lined..g.xray_lines.len(),
+            corners: r::box_corners(lo, hi).map(|[x, y, z]| {
+                let p = pose.apply_point(ryukei::geom::Point3::new(x, y, z));
+                [p.x, p.y, p.z]
+            }),
+        });
     }
     for (i, v) in m.body.vertices().enumerate() {
         let name = m.body.vertex(v).expect("live").name.to_string();

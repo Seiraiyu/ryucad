@@ -4390,6 +4390,21 @@ fn meets(a: &ryu_board::geom::Rect, b: &ryu_board::geom::Rect) -> bool {
     a.min.x <= b.max.x && b.min.x <= a.max.x && a.min.y <= b.max.y && b.min.y <= a.max.y
 }
 
+/// How a part's frame lies on the board, for `--ref-at`'s advice: turned
+/// `mdeg`, mirrored on the bottom; nothing where it does neither (#1946).
+fn frame_words(mdeg: i64, bottom: bool) -> String {
+    let turned = (mdeg != 0).then(|| format!("turned {}°", crate::coord::degrees(mdeg)));
+    let words: Vec<String> = turned
+        .into_iter()
+        .chain(bottom.then(|| "mirrored".to_owned()))
+        .collect();
+    if words.is_empty() {
+        String::new()
+    } else {
+        format!(": {} with it", words.join(" and "))
+    }
+}
+
 /// Silk of two owners on one layer touching, or nearer than the larger of
 /// their `silk_to_silk_nm` (ryueda 16.B; #1095's `silk_ref_overlap`
 /// widened from designators to all silk). An owner's own art and fields
@@ -4511,11 +4526,10 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
                 let fix = match moved {
                     Some(d) => format!(
                         "; move one with `ryueda board place {board} {} --ref-at DX,DY` \
-                         (from the part, in its frame: turned {}° and {}with it), or give \
-                         the board position with `--ref-at-board X,Y`",
+                         (from the part, in its frame{}), or give the board position with \
+                         `--ref-at-board X,Y`",
                         label(b.owner),
-                        crate::coord::degrees(d.part_mdeg),
-                        if d.bottom { "mirrored " } else { "" },
+                        frame_words(d.part_mdeg, d.bottom),
                     ),
                     None => String::new(),
                 };
@@ -6598,10 +6612,12 @@ pub fn connect_off_centre(
                 board,
                 vec![track.clone()],
                 format!(
-                    "track {} touches {to} on {name} {} µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+                    "track {} touches {to} on {name}, its nearest end or bend {} µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
                     t.id,
                     off_nm / 1_000
                 ),
+                // `off_nm` is that point's distance, never the track's own
+                // (#2489): Allegro joins a track at a point of it.
                 json!({"to": to, "layer": name, "at": [x, y], "off_nm": off_nm}),
             ));
         }
@@ -10852,6 +10868,18 @@ mod tests {
         );
     }
 
+    /// #1946: a turn and a mirror are said where there is one.
+    #[test]
+    fn the_parts_frame_is_said_by_what_it_turns_and_mirrors() {
+        assert_eq!(frame_words(0, false), "");
+        assert_eq!(frame_words(90_000, false), ": turned 90° with it");
+        assert_eq!(frame_words(0, true), ": mirrored with it");
+        assert_eq!(
+            frame_words(37_500, true),
+            ": turned 37.5° and mirrored with it"
+        );
+    }
+
     #[test]
     fn designators_overlapping_on_one_layer_are_one_warning() {
         let mut s = board(20 * MM, 10 * MM);
@@ -10867,7 +10895,10 @@ mod tests {
         assert_eq!(f[0].refs, ["b:R1", "b:R2"]);
         assert!(f[0].message.contains("board place b R2 --ref-at"), "{f:?}");
         // #1488: the advice says which frame, and offers the board's.
-        assert!(f[0].message.contains("in its frame: turned 0°"), "{f:?}");
+        assert!(
+            f[0].message.contains("(from the part, in its frame)"),
+            "{f:?}"
+        );
         assert!(f[0].message.contains("--ref-at-board X,Y"), "{f:?}");
         assert_eq!(f[0].details["moved"], "R2");
         assert_eq!(f[0].details["part_rotation_mdeg"], 0);

@@ -46,9 +46,6 @@ pub(super) enum Then {
     BomRead,
     ChooseAnnotation(String),
     Diagnose,
-    /// This window's explode shown: the explode's slider lets go, and the
-    /// window follows its explode and motion.
-    ExplodeShown,
     FetchGhosts,
     /// What a loaded part lacks, after a lost daemon.
     FetchLacking(String),
@@ -68,19 +65,24 @@ pub(super) enum Then {
     LoadSettings,
     /// The saved measurements read again after a write (35.E).
     ListMeasures,
+    /// This part's meshes were cancelled: said, with a way to the rest.
+    MeshesCancelled(String, Error),
+    /// Finer meshes of what is drawn were cancelled: said, once.
+    LevelsCancelled(Error),
     /// The waiting hover preview, once the one in flight answered (35.D).
     MeasurePreview(Vec<Value>),
-    /// This window's motion shown: likewise, the motion's slider.
-    MotionShown,
+    /// This window's explode or motion shown: their sliders let go, and
+    /// the window follows both.
+    MovedShown,
     OpenForm((String, String)),
     PartChanged(Value),
     ReadAppearance,
     ReadCache,
-    ReadDimension(String, String, String, Option<Box<DimForm>>),
+    ReadDimension(String, String, String, Why<DimForm>),
     ReadDrawingList,
     ReadDrawingSheet,
     ReadDrawn,
-    ReadEquations(bool),
+    ReadEquations(Why<Equations>),
     ReadExplodes,
     ReadForm(String, String, Option<Box<Form>>),
     ReadFrames,
@@ -90,6 +92,20 @@ pub(super) enum Then {
     ReadViews,
     RefreshLooks,
     ReloadHistory,
+    /// What Apply sent, sent again once what refused it proved to be
+    /// someone's change to something else (#2540): never what was typed
+    /// since.
+    SendDimension(Box<DimForm>),
+    SendEquation(Box<Equations>),
+    SendForm(Box<Form>),
+    /// A move a change to something else refused, the same (#2541).
+    SendMove(Box<super::assembly::Moving>),
+    /// Where a refused move's instance is now.
+    ReadMoved(Box<super::assembly::Moving>),
+    SendParams(Box<Params>),
+    SendProps(Box<PartProps>),
+    SendItem(crate::core::bom::ItemEdit),
+    WriteDrawing(Value, Option<Box<crate::core::drawings::DimensionForm>>),
     /// `show_explode(Some(id), Some(1.0), false)`: a saved explode shown
     /// whole.
     ShowExplode(String),
@@ -171,14 +187,11 @@ impl Workspace {
             Then::BomRead => self.bom_read(),
             Then::ChooseAnnotation(id) => self.choose_annotation(Some(&id)),
             Then::Diagnose => self.diagnose_again(),
-            Then::ExplodeShown => {
-                self.assembly.explodes.sliding = None;
-                self.follow_explode();
-                self.follow_motion();
-            }
             Then::FetchGhosts => self.fetch_ghosts(),
             Then::FetchAlone(asked) => self.fetch_alone(asked),
             Then::FetchLacking(part) => self.fetch_lacking(&part),
+            Then::MeshesCancelled(part, e) => self.meshes_cancelled(&part, e),
+            Then::LevelsCancelled(e) => self.levels_cancelled(e),
             Then::FetchHoles(part) => self.fetch_holes(&part),
             Then::FollowDraft => self.follow_draft(),
             Then::FollowFocus => self.follow_focus(),
@@ -192,31 +205,36 @@ impl Workspace {
             Then::LoadSettings => self.load_settings(),
             Then::ListMeasures => self.list_measures(),
             Then::MeasurePreview(picks) => self.measure_preview(picks),
-            Then::MotionShown => {
-                self.assembly.motions.sliding = None;
-                self.follow_explode();
-                self.follow_motion();
-            }
+            Then::MovedShown => self.moved_shown(),
             Then::OpenForm(key) => self.open_form(Some(key)),
             Then::PartChanged(report) => self.part_changed(&report),
             Then::ReadAppearance => self.read_appearance(),
             Then::ReadCache => self.read_cache(),
-            Then::ReadDimension(part, sketch, constraint, before) => {
-                self.read_dimension(part, sketch, constraint, before)
+            Then::ReadDimension(part, sketch, constraint, why) => {
+                self.read_dimension(part, sketch, constraint, why)
             }
             Then::ReadDrawingList => self.read_drawing_list(),
             Then::ReadDrawingSheet => self.read_drawing_sheet(),
             Then::ReadDrawn => self.read_drawn(),
-            Then::ReadEquations(conflicted) => self.read_equations(conflicted),
+            Then::ReadEquations(why) => self.read_equations(why),
             Then::ReadExplodes => self.read_explodes(),
-            Then::ReadForm(part, id, before) => self.read_form(part, id, before),
+            Then::ReadForm(part, id, refused) => self.read_form(part, id, refused),
             Then::ReadFrames => self.read_frames(),
             Then::ReadMotions => self.read_motions(),
-            Then::ReadParams(part, before) => self.read_params(part, before),
-            Then::ReadProps(part, before) => self.read_props(part, before),
+            Then::ReadParams(part, refused) => self.read_params(part, refused),
+            Then::ReadProps(part, refused) => self.read_props(part, refused),
             Then::ReadViews => self.read_views(),
             Then::RefreshLooks => self.refresh_looks(),
             Then::ReloadHistory => self.reload_history(),
+            Then::SendDimension(sent) => self.send_dimension(sent),
+            Then::SendEquation(sent) => self.send_equation(sent),
+            Then::SendForm(sent) => self.send_form(sent),
+            Then::SendMove(m) => self.write_move(m),
+            Then::ReadMoved(m) => self.read_moved(m),
+            Then::SendParams(sent) => self.send_params(sent),
+            Then::SendProps(sent) => self.send_props(sent),
+            Then::SendItem(sent) => self.send_item_again(sent),
+            Then::WriteDrawing(ops, form) => self.write_drawing(ops, form),
             Then::ShowExplode(id) => self.show_explode(Some(&id), Some(1.0), false),
             Then::SyncExplode => self.sync_explode(),
             Then::SyncMoved => self.sync_moved(),

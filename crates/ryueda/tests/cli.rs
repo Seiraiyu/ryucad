@@ -31,6 +31,8 @@ mod buck_parts;
 mod draw;
 #[path = "support/enclosure_board.rs"]
 mod enclosure_board;
+#[path = "support/gitrepo.rs"]
+mod gitrepo;
 #[path = "support/kicad_gen.rs"]
 mod kicad_gen;
 #[path = "support/notch_board.rs"]
@@ -324,6 +326,84 @@ fn open_starts_the_app_named_by_ryueda_app() {
     let (code, v) = parse(out, dir.path());
     assert_eq!(code, 4, "{v}");
     assert_eq!(v["error"]["code"], "app_not_installed");
+}
+
+/// #1904: a window that never came is said, in the app's own words; an
+/// app that ends well at once, or stays, is opened.
+#[test]
+fn open_refuses_with_the_apps_own_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    std::fs::create_dir_all(&run).unwrap();
+    let open = |name: &str, unix: &str, windows: &str| {
+        let app = if cfg!(windows) {
+            let p = dir.path().join(format!("{name}.cmd"));
+            std::fs::write(&p, windows).unwrap();
+            p
+        } else {
+            let p = dir.path().join(name);
+            #[cfg(unix)]
+            ryu_doc::testing::write_program(&p, unix);
+            let _ = unix;
+            p
+        };
+        let out = ryueda(&run)
+            .current_dir(dir.path())
+            .env("RYUEDA_APP", &app)
+            .args(["open"])
+            .output()
+            .unwrap();
+        parse(out, dir.path())
+    };
+    let (code, v) = open(
+        "says",
+        "#!/bin/sh\necho 'some warning' >&2\necho \"ryueda-app: No display to open a window on ($RYUEDA_OPENED_BY)\" >&2\nexit 1\n",
+        "@echo some warning 1>&2\r\n@echo ryueda-app: No display to open a window on (%RYUEDA_OPENED_BY%) 1>&2\r\n@exit /b 1\r\n",
+    );
+    assert_eq!(code, 4, "{v}");
+    let e = &v["error"];
+    assert_eq!(e["code"], "app_failed", "{v}");
+    assert_eq!(e["message"], "No display to open a window on (cli)", "{v}");
+    assert_eq!(e["details"]["exit_code"], 1, "{v}");
+    let (code, v) = open("mute", "#!/bin/sh\nexit 7\n", "@exit /b 7\r\n");
+    assert_eq!(code, 4, "{v}");
+    assert_eq!(
+        v["error"]["message"], "ryueda-app exited at once (code 7)",
+        "{v}"
+    );
+    let (code, v) = open("hands-over", "#!/bin/sh\nexit 0\n", "@exit /b 0\r\n");
+    assert_eq!(code, 0, "{v}");
+    // One that stays: opened after the wait, still running, and still
+    // able to write to its stderr.
+    let done = dir.path().join("done");
+    let (code, v) = open(
+        "stays",
+        &format!(
+            "#!/bin/sh\nsleep 4\necho late >&2 && echo yes > '{}'\n",
+            done.display()
+        ),
+        &format!(
+            "@ping -n 5 127.0.0.1 >nul\r\n@echo late 1>&2\r\n@echo yes> \"{}\"\r\n",
+            done.display()
+        ),
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["result"]["opened"], "new");
+    assert!(!done.exists(), "open waited for the app to end");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !done.is_file() {
+        assert!(std::time::Instant::now() < end, "the app was stopped");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    #[cfg(unix)]
+    assert!(
+        std::fs::read_dir(&run).unwrap().all(|f| !f
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("open")),
+        "the app's stderr file is left behind"
+    );
 }
 
 #[test]
@@ -656,6 +736,70 @@ fn undo_runs_dry() {
     assert_ne!(ryueda_files(&p.daemon.join("board")), before);
 }
 
+/// #2566: these wrote unlisted, so undo had nothing of theirs to undo.
+#[test]
+fn title_blocks_and_locks_run_dry_and_undo() {
+    let p = Pair::with_resistor();
+    let organisation = "{\"format\":1,\"kind\":\"ryueda.style\"}\n";
+    p.write("passives/style.json", organisation);
+    p.write(
+        "board/acme.json",
+        r#"{"name": "Acme", "variants": {"first": {"size": [100000000, 20000000], "cells": [{"rect": [0, 0, 60000000, 20000000], "label": "TITLE", "text": "{title}", "size": 3500000}]}}}"#,
+    );
+    // Each written with its --dry-run (`every_write_has_a_dry_run_entry`),
+    // then run without it.
+    let steps: [(&str, &[&str]); 6] = [
+        (
+            "board",
+            &[
+                "title-block",
+                "put",
+                "acme",
+                "--json",
+                "@acme.json",
+                "--dry-run",
+            ],
+        ),
+        (
+            "board",
+            &["style", "title-block", "set", "title=T", "--dry-run"],
+        ),
+        (
+            "board",
+            &["style", "title-block", "unset", "title", "--dry-run"],
+        ),
+        ("board", &["title-block", "remove", "acme", "--dry-run"]),
+        (
+            "passives",
+            &["style", "lock", "title_block.organisation", "--dry-run"],
+        ),
+        (
+            "passives",
+            &["style", "unlock", "title_block.organisation", "--dry-run"],
+        ),
+    ];
+    for (sub, dry) in steps {
+        let args = &dry[..dry.len() - 1];
+        let run = |args: &[&str]| {
+            let (code, v) = p.run_in(&p.daemon, sub, args);
+            assert_eq!(code, 0, "{args:?}: {v}");
+            v["result"].clone()
+        };
+        let files = || ryueda_files(&p.daemon.join(sub));
+        let before = files();
+        let v = run(dry);
+        assert_eq!(v["dry_run"], json!(true), "{args:?}: {v}");
+        assert!(files() == before, "{args:?} --dry-run wrote");
+        run(args);
+        let after = files();
+        assert!(after != before, "{args:?} wrote nothing");
+        run(&["undo"]);
+        assert!(files() == before, "undo left something of {args:?}");
+        run(&["redo"]);
+        assert!(files() == after, "redo left out something of {args:?}");
+    }
+}
+
 /// ryueda 15.A: a library write that moves a board's DRC answers each
 /// board's delta in `checks.boards`; any write answers `checks`.
 #[test]
@@ -877,6 +1021,34 @@ const WRITES: &[(&str, Dry)] = &[
     (
         "style.palette",
         Dry::Run(&["style", "palette", "set", "accent", "#ff0000/#ff8888"]),
+    ),
+    (
+        "style.lock",
+        Dry::Covered(
+            "title_blocks_and_locks_run_dry_and_undo",
+            &["style", "lock"],
+        ),
+    ),
+    (
+        "style.title_block.set",
+        Dry::Covered(
+            "title_blocks_and_locks_run_dry_and_undo",
+            &["style", "title-block", "set"],
+        ),
+    ),
+    (
+        "title_block.put",
+        Dry::Covered(
+            "title_blocks_and_locks_run_dry_and_undo",
+            &["title-block", "put"],
+        ),
+    ),
+    (
+        "title_block.remove",
+        Dry::Covered(
+            "title_blocks_and_locks_run_dry_and_undo",
+            &["title-block", "remove"],
+        ),
     ),
     ("rail.delete", Dry::Run(&["rail", "delete", "spare_rail"])),
     (
@@ -1900,10 +2072,27 @@ fn a_batch_is_judged_on_its_end_state() {
 #[cfg(unix)]
 #[test]
 fn ctrl_c_cancels_a_batch_and_writes_nothing() {
+    cancelled_batch(true);
+}
+
+/// #2587: and here, when no daemon could be reached.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_cancels_a_batch_that_fell_back_to_this_process() {
+    cancelled_batch(false);
+}
+
+#[cfg(unix)]
+fn cancelled_batch(reached: bool) {
     use std::io::{BufRead, Read, Write};
     let p = Pair::breakout();
+    // A runtime folder that can't be created: no daemon is possible.
+    let run = match reached {
+        true => p.run.clone(),
+        false => p.daemon.join("board/ryueda.json/run"),
+    };
     let before = ryueda_files(&p.daemon.join("board"));
-    let mut child = ryueda_std(&p.run)
+    let mut child = ryueda_std(&run)
         .current_dir(p.daemon.join("board"))
         .args(["batch", "-", "--progress"])
         .stdin(std::process::Stdio::piped())
@@ -1933,8 +2122,12 @@ fn ctrl_c_cancels_a_batch_and_writes_nothing() {
     // before it was sent (#2135); a fixed wait raced a loaded machine.
     let mut said = std::io::BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
-    said.read_line(&mut line).unwrap();
-    assert!(line.starts_with("batch: "), "no progress first: {line:?}");
+    // Where no runtime folder can be made, a warning of the write lock's
+    // comes before it.
+    while !line.starts_with("batch: ") {
+        line.clear();
+        assert!(said.read_line(&mut line).unwrap() > 0, "no progress");
+    }
     unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
     let rest = std::thread::spawn(move || {
         let mut rest = String::new();
@@ -1950,8 +2143,145 @@ fn ctrl_c_cancels_a_batch_and_writes_nothing() {
     );
     let (code, v) = parse(out, &p.daemon);
     assert_eq!(v["error"]["code"], json!("cancelled"), "{v}");
+    // The batch's own answer, not the CLI's once it has waited 5 s for one.
+    assert_eq!(v["error"]["details"]["answered"], Value::Null, "{v}");
     assert_eq!(code, 4, "{v}");
     assert_eq!(ryueda_files(&p.daemon.join("board")), before);
+}
+
+/// A command held at a point of its request (`ryu_session`'s
+/// `TEST_PAUSE_VAR`), and what its stderr says from there.
+#[cfg(unix)]
+struct Held {
+    child: std::process::Child,
+    err: std::io::BufReader<std::process::ChildStderr>,
+    hold: PathBuf,
+}
+
+#[cfg(unix)]
+impl Held {
+    /// `cmd` once it is `at` (`check`, its first boundary, or `write`).
+    fn at(at: &str, mut cmd: std::process::Command, hold: PathBuf) -> Held {
+        cmd.env("RYU_SESSION_TEST_PAUSE", format!("{at}:{}", hold.display()));
+        if at == "write" {
+            // The wait for a cancel is over long before the write is.
+            cmd.env("RYU_SESSION_TEST_CANCEL_WAIT", "1");
+        }
+        let mut child = cmd
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        while !hold.exists() {
+            assert!(child.try_wait().unwrap().is_none(), "it never got to {at}");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let err = std::io::BufReader::new(child.stderr.take().unwrap());
+        Held { child, err, hold }
+    }
+
+    fn interrupt(&self) {
+        // SAFETY: a signal to a child this test spawned.
+        let sent = unsafe { libc::kill(i32::try_from(self.child.id()).unwrap(), libc::SIGINT) };
+        assert_eq!(sent, 0);
+    }
+
+    /// Reads stderr up to a line with `text`.
+    fn says(&mut self, text: &str) {
+        use std::io::BufRead;
+        let mut all = String::new();
+        while !all.contains(text) {
+            assert!(
+                self.err.read_line(&mut all).unwrap() > 0,
+                "no {text:?} in {all:?}"
+            );
+        }
+    }
+
+    /// Its exit code and answer, let go.
+    fn ends(self) -> (i32, Value) {
+        let _ = fs::remove_file(&self.hold);
+        let out = self.child.wait_with_output().unwrap();
+        let v = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        (out.status.code().unwrap(), v)
+    }
+}
+
+/// #2587: Ctrl+C on a batch run in the CLI's own process, asked for or
+/// because no daemon could be reached. Before it writes it is cancelled
+/// and the project is as it was; once it writes it is waited for and
+/// finishes whole; a second Ctrl+C stops it.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_on_a_batch_run_in_process() {
+    for fell_back in [false, true] {
+        let p = Pair::breakout();
+        let op = |n: &str| {
+            json!({"method": "net.add",
+                   "params": {"block": "breakout", "name": n, "id": n.to_lowercase()}})
+        };
+        p.write("board/ops.json", &json!([op("N1"), op("N2")]).to_string());
+        let (here, there) = (p.direct.join("board"), p.daemon.join("board"));
+        let before = ryueda_files(&here);
+        let there_before = ryueda_files(&there);
+        let hold = p.run.with_file_name("hold");
+        let held = |at: &str| {
+            let run = match fell_back {
+                // A runtime folder that can't be created.
+                true => here.join("ryueda.json/run"),
+                false => p.run.clone(),
+            };
+            let mut cmd = ryueda_std(&run);
+            cmd.current_dir(&here).args(["batch", "ops.json"]);
+            cmd.env("RYUEDA_CONFIG_DIR", p.run.with_file_name("config"))
+                .env("RYUEDA_CACHE_DIR", p.run.with_file_name("cache"));
+            if !fell_back {
+                cmd.env("RYUEDA_NO_DAEMON", "1");
+            }
+            Held::at(at, cmd, hold.clone())
+        };
+        let h = held("check");
+        h.interrupt();
+        // It goes on by itself once cancelled.
+        let out = h.child.wait_with_output().unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            (out.status.code(), &v["error"]["code"]),
+            (Some(4), &json!("cancelled"))
+        );
+        assert_eq!(ryueda_files(&here), before);
+        fs::remove_file(&hold).unwrap();
+
+        let mut h = held("write");
+        h.interrupt();
+        h.says("waiting for it to finish");
+        h.interrupt();
+        h.says("some files may have been changed; `ryueda doctor`");
+        assert_eq!(h.child.wait().unwrap().code(), Some(130));
+        fs::remove_file(&hold).unwrap();
+
+        let mut h = held("write");
+        h.interrupt();
+        h.says("waiting for it to finish");
+        let (code, v) = h.ends();
+        assert_eq!((code, &v["ok"]), (0, &json!(true)), "{v}");
+        assert_eq!(
+            v["warnings"].as_array().unwrap().len(),
+            usize::from(fell_back),
+            "{v}"
+        );
+        // What the same batch leaves when nothing interrupts it.
+        assert_eq!(p.run_in(&p.daemon, "board", &["batch", "ops.json"]).0, 0);
+        let changed = |at: &Path, was: &std::collections::BTreeMap<String, Vec<u8>>| {
+            let mut now = ryueda_files(at);
+            assert!(was.keys().all(|k| now.contains_key(k)));
+            now.retain(|k, v| was.get(k) != Some(v));
+            now
+        };
+        let made = changed(&here, &before);
+        assert_eq!(made, changed(&there, &there_before));
+        assert!(!made.is_empty());
+    }
 }
 
 /// `batch --progress` says which op it is at (#2135), through a daemon and
@@ -2497,7 +2827,8 @@ fn the_clis_absolute_paths_are_the_path_params() {
 fn every_write_has_a_dry_run_entry() {
     let proto = include_str!("../src/proto.rs");
     let at = proto.find("    pub fn mutates(&self) -> bool {").unwrap();
-    let body = &proto[at..at + proto[at..].find("\n    }\n").unwrap()];
+    // The writes come first; the reads are named after them (#2566).
+    let body = &proto[at..at + proto[at..].find("// These read.").unwrap()];
     let mut renames = std::collections::BTreeMap::new();
     let lines: Vec<&str> = proto.lines().collect();
     for (i, l) in lines.iter().enumerate() {
@@ -13471,10 +13802,10 @@ const RP2040_UNDER_PART: &[(&str, usize)] = &[
 
 /// `drc_connect_off_centre` (#1664): each by its message, sorted.
 const RP2040_OFF_CENTRE: [&str; 4] = [
-    "drc_connect_off_centre track r112-0 touches vdosv2vn6l:J7/1 on bottom 1708 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
-    "drc_connect_off_centre track r114-0 touches vdosv2vn6l:C13/1 on top 3257 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
-    "drc_connect_off_centre track r218-0 touches vdosv2vn6l:J6/6@p6 on top 600 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
-    "drc_connect_off_centre track r219-0 touches vdosv2vn6l:J6/6@p13 on top 600 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r112-0 touches vdosv2vn6l:J7/1 on bottom, its nearest end or bend 1708 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r114-0 touches vdosv2vn6l:C13/1 on top, its nearest end or bend 3257 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r218-0 touches vdosv2vn6l:J6/6@p6 on top, its nearest end or bend 600 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r219-0 touches vdosv2vn6l:J6/6@p13 on top, its nearest end or bend 600 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
 ];
 
 /// The RP2040 with its Tag-Connect as agent round 23.D routed it
@@ -15667,6 +15998,59 @@ fn an_agent_shows_a_person_a_pad_on_the_board() {
     let (code, v) = run(&["view", "show", "buck/u1", "--for", &person]);
     assert_eq!(code, 0, "{v}");
     assert!(view()["board"].is_null());
+}
+
+/// #2464: `board near` and `board scene` refuse a layer the board doesn't
+/// have, in `board render`'s words; one that is there and empty answers.
+#[test]
+fn near_and_scene_refuse_a_layer_the_board_lacks() {
+    let p = Pair::buck_board();
+    let near = |l: &'static str| {
+        [
+            "board", "near", "buck", "10,10", "--within", "10", "--layer", l,
+        ]
+    };
+    let scene = |l: &'static str| ["board", "scene", "buck", "--layer", l];
+    let want = p.fails(
+        &[
+            "board", "render", "buck", "--out", "x.svg", "--layer", "nope",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(want["details"]["layer"], "nope");
+    assert_eq!(p.fails(&near("nope"), "invalid_param", 1), want);
+    assert_eq!(p.fails(&scene("nope"), "invalid_param", 1), want);
+    // The buck has two inner layers.
+    p.fails(&near("in9"), "invalid_param", 1);
+    // `near` takes a copper layer by its short name, `scene` doesn't.
+    assert_eq!(
+        p.ok(&near("top"))["items"],
+        p.ok(&near("copper.top"))["items"]
+    );
+    p.ok(&near("in1"));
+    p.fails(&scene("top"), "invalid_param", 1);
+    assert_eq!(p.ok(&near("room"))["items"], json!([]));
+    assert_eq!(p.ok(&scene("room"))["owners"], json!([]));
+    // A revision's scene and a compare against one refuse it too. The two
+    // folders' commits differ, so each is asked alone.
+    for top in p.tops() {
+        let git = |args: &[&str]| gitrepo::git(&top.join("board"), args);
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "buck"]);
+        for flag in ["--rev", "--compare"] {
+            let ask = |l: &str| {
+                let args = ["board", "scene", "buck", flag, "HEAD", "--layer", l];
+                p.run_in(top, "board", &args)
+            };
+            let (code, v) = ask("nope");
+            assert_eq!(code, 1, "{flag}: {v}");
+            assert_eq!(v["error"]["message"], want["message"], "{flag}: {v}");
+            let (code, v) = ask("copper.top");
+            assert_eq!((code, &v["ok"]), (0, &json!(true)), "{flag}: {v}");
+        }
+    }
 }
 
 /// The buck's board as ryueda-app draws it, alike in process and through
@@ -20060,6 +20444,24 @@ fn a_designator_is_placed_in_board_coordinates() {
         ],
         "usage",
         2,
+    );
+    // #1946: a batch says so of its own op.
+    let ops = json!([{"ref": "R2", "ref_at": ["1", "1"], "ref_at_board": ["1", "1"]}]).to_string();
+    let e = p.fails(
+        &["board", "place", "main", "--ops", &ops],
+        "invalid_param",
+        1,
+    );
+    assert!(e.to_string().contains("ref_at_board"), "{e}");
+    // On the bottom, turned: a quarter turn of the mirrored part.
+    let ops = json!([{"ref": "R2", "side": "bottom", "rotation": "90",
+                      "ref_at_board": ["20", "15"]}])
+    .to_string();
+    let v = p.ok(&["board", "place", "main", "--ops", &ops]);
+    assert_eq!(
+        v["placed"][0]["fields"]["reference"]["at"],
+        json!([-5_000_000, -6_000_000]),
+        "{v}"
     );
 }
 
@@ -36857,4 +37259,45 @@ fn candidates_and_sites_say_their_lint() {
     let s = s["sites"].as_array().unwrap();
     assert!(!s.is_empty());
     assert!(s.iter().all(|s| s["lint_points"].is_i64()), "{s:?}");
+}
+
+/// #2553: 25 ports added to one block through the daemon and 25 beside it
+/// by processes working without one: the block has every one.
+#[test]
+fn two_processes_editing_a_block_lose_nothing() {
+    let p = Pair::new();
+    let (code, v) = p.run_in(&p.daemon, "board", &["init"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = p.run_in(
+        &p.daemon,
+        "board",
+        &["block", "create", "top", "--id", "top"],
+    );
+    assert_eq!(code, 0, "{v}");
+    let add = |who: &str, alone: bool| {
+        for k in 0..25 {
+            let port = format!("{who}{k}:in");
+            let args = [
+                "block",
+                "edit",
+                "top",
+                "--add-port",
+                &port,
+                "--allow-errors",
+            ];
+            let mut cmd = p.command_in(&p.daemon, "board", &args);
+            if alone {
+                cmd.env("RYUEDA_NO_DAEMON", "1");
+            }
+            let (code, v) = parse(cmd.output().unwrap(), &p.daemon);
+            assert_eq!(code, 0, "{v}");
+        }
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| add("a", false));
+        s.spawn(|| add("b", true));
+    });
+    let text = fs::read_to_string(p.daemon.join("board/blocks/top/block.json")).unwrap();
+    let block: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(block["ports"].as_object().unwrap().len(), 50, "{block}");
 }

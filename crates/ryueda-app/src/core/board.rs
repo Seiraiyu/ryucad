@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
+use ryu_app::panel::table::Counted;
 use serde_json::Value;
 
 /// A ring of points, in nanometres.
@@ -59,7 +60,7 @@ pub struct Finding {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Lint {
     pub score: i64,
-    pub findings: Vec<Finding>,
+    pub findings: Counted<Vec<Finding>>,
 }
 
 impl Lint {
@@ -723,7 +724,7 @@ pub struct Board {
     pub layers: Vec<Layer>,
     pub owners: BTreeMap<String, Owner>,
     pub ratsnest: Vec<Link>,
-    pub findings: Vec<Finding>,
+    pub findings: Counted<Vec<Finding>>,
     /// The board's lint (ryueda 16.H); none from a daemon that answers
     /// none.
     pub lint: Option<Lint>,
@@ -839,10 +840,10 @@ impl Board {
             layers: each(&v["layers"], parse_layer),
             owners,
             ratsnest: each(&v["ratsnest"], parse_link),
-            findings: each(&v["findings"], parse_finding),
+            findings: each(&v["findings"], parse_finding).into(),
             lint: v["lint"].is_object().then(|| Lint {
                 score: v["lint"]["score"].as_i64().unwrap_or(0),
-                findings: each(&v["lint"]["findings"], parse_finding),
+                findings: each(&v["lint"]["findings"], parse_finding).into(),
             }),
             unplaced: strings(&v["unplaced"]),
             nets: names(&v["nets"]),
@@ -1708,11 +1709,60 @@ fn polygon_distance2(rings: &[Ring], p: [i64; 2]) -> f64 {
     best
 }
 
-/// The frontmost owner at `p` (nm) on the `visible` layers, within
-/// `reach` nm: by kind (a pad first, then a via, track, part, pour,
-/// drawing, keepout, hole and the outline), then the owner `p` is inside
-/// or whose edge is nearest, then by reference. Only the owner's polygons
-/// on a visible layer count.
+/// A part's body: the convex hull of its courtyard, or of all it draws
+/// without one. Its shapes are its drawn lines, so its middle is on none
+/// of them (#2016).
+fn body(o: &Owner) -> Ring {
+    let courtyard: Vec<&Vec<Vec<Ring>>> = o
+        .layers
+        .iter()
+        .filter(|(l, _)| l.starts_with("courtyard."))
+        .map(|(_, p)| p)
+        .collect();
+    let of = if courtyard.is_empty() {
+        o.layers.values().collect()
+    } else {
+        courtyard
+    };
+    hull(
+        of.into_iter()
+            .flatten()
+            .filter_map(|poly| poly.first())
+            .flatten()
+            .copied()
+            .collect(),
+    )
+}
+
+/// The convex hull of `p`, by Andrew's monotone chain, exact in `i128`.
+fn hull(mut p: Vec<[i64; 2]>) -> Ring {
+    p.sort_unstable();
+    p.dedup();
+    if p.len() < 3 {
+        return p;
+    }
+    let left = |a: [i64; 2], b: [i64; 2], c: [i64; 2]| {
+        i128::from(b[0] - a[0]) * i128::from(c[1] - a[1])
+            > i128::from(b[1] - a[1]) * i128::from(c[0] - a[0])
+    };
+    let chain = |points: &mut dyn Iterator<Item = [i64; 2]>| {
+        let mut out: Ring = Vec::new();
+        for q in points {
+            while out.len() > 1 && !left(out[out.len() - 2], out[out.len() - 1], q) {
+                out.pop();
+            }
+            out.push(q);
+        }
+        out.pop();
+        out
+    };
+    let mut out = chain(&mut p.iter().copied());
+    out.extend(chain(&mut p.iter().rev().copied()));
+    out
+}
+
+/// What a click at `p` (nm) takes on the `visible` layers, within `reach`
+/// nm (#2016): the first of [`stack_at`].
 pub fn pick(board: &Board, visible: &[String], p: [i64; 2], reach: i64) -> Option<String> {
     pick_on(board, visible, None, p, reach)
 }
@@ -1741,6 +1791,45 @@ pub fn pick_kept(
     reach: i64,
     keep: &dyn Fn(&str) -> bool,
 ) -> Option<String> {
+    stack(board, visible, current, p, reach, keep, true)
+        .into_iter()
+        .next()
+}
+
+/// Everything at `p`, in the order clicks take it (#2016):
+///
+/// 1. the pad, via or track under `p`;
+/// 2. the part whose body holds it;
+/// 3. a pad, via, track or a part's drawn line within `reach`;
+/// 4. the pour, drawing, keepout, hole and outline.
+///
+/// Within one of these, by kind in that order, then the `current` layer's
+/// first, then the nearest, then by reference. Only an owner's polygons on
+/// a `visible` layer count, and a part's body while one of its layers is.
+pub fn stack_at(
+    board: &Board,
+    visible: &[String],
+    current: Option<&str>,
+    p: [i64; 2],
+    reach: i64,
+    keep: &dyn Fn(&str) -> bool,
+) -> Vec<String> {
+    stack(board, visible, current, p, reach, keep, false)
+}
+
+/// [`stack_at`], or with `first` only as far as something is found: a
+/// pour's thousands of rings are measured only when nothing before it is
+/// at `p`.
+fn stack(
+    board: &Board,
+    visible: &[String],
+    current: Option<&str>,
+    p: [i64; 2],
+    reach: i64,
+    keep: &dyn Fn(&str) -> bool,
+    first: bool,
+) -> Vec<String> {
+    const PART: usize = 3;
     let reach2 = (i128::from(reach) * i128::from(reach)) as f64;
     let near = |b: [i64; 4]| {
         p[0] >= b[0].saturating_sub(reach)
@@ -1748,28 +1837,18 @@ pub fn pick_kept(
             && p[1] >= b[1].saturating_sub(reach)
             && p[1] <= b[3].saturating_add(reach)
     };
-    // An owner's box, when it has one, rules it out cheaply; the rest
-    // are measured by rank, and a rank that has an owner in reach ends
-    // the search (a pour's thousands of rings are measured only when
-    // nothing ranked before it is in reach).
-    let mut near_owners: Vec<(usize, &Owner)> = board
+    let shown = |layer: &String| visible.iter().any(|v| v == layer);
+    // An owner's box, when it has one, rules it out cheaply.
+    let mut owners: Vec<(usize, &Owner)> = board
         .owners
         .values()
         .filter(|o| keep(&o.kind) && (o.bbox == [0; 4] || near(o.bbox)))
         .map(|o| (pick_rank(&o.kind), o))
         .collect();
-    near_owners.sort_by_key(|(rank, _)| *rank);
-    // (rank, off the current layer, distance², reference): least wins.
-    let mut best: Option<(usize, bool, f64, &str)> = None;
-    for (rank, o) in near_owners {
-        if best.is_some_and(|(r, _, _, _)| r < rank) {
-            break;
-        }
+    owners.sort_by_key(|(rank, _)| *rank);
+    let distance2 = |o: &Owner| {
         let mut d = f64::INFINITY;
-        for (layer, polys) in o.layers.iter() {
-            if !visible.iter().any(|v| v == layer) {
-                continue;
-            }
+        for (_, polys) in o.layers.iter().filter(|(l, _)| shown(l)) {
             // A polygon whose outer ring's box is out of reach is.
             for poly in polys
                 .iter()
@@ -1778,19 +1857,78 @@ pub fn pick_kept(
                 d = d.min(polygon_distance2(poly, p));
             }
         }
+        d
+    };
+    type Found<'a> = (usize, bool, f64, &'a str);
+    let found = |rank: usize, o: &'_ Owner, d: f64| -> (usize, bool, f64) {
+        (rank, current.is_some_and(|c| !o.layers.contains_key(c)), d)
+    };
+    let mut out: Vec<String> = Vec::new();
+    let mut take = |mut group: Vec<Found<'_>>| -> bool {
+        group.sort_by(|a, b| {
+            (a.0, a.1)
+                .cmp(&(b.0, b.1))
+                .then(a.2.total_cmp(&b.2))
+                .then(a.3.cmp(b.3))
+        });
+        for (_, _, _, r) in group {
+            if !out.iter().any(|x| x == r) {
+                out.push(r.to_owned());
+            }
+        }
+        first && !out.is_empty()
+    };
+    let split = owners.partition_point(|(rank, _)| *rank <= PART);
+    let (front, back) = owners.split_at(split);
+    let (mut under, mut beside) = (Vec::new(), Vec::new());
+    for (rank, o) in front {
+        let d = distance2(o);
         if d > reach2 {
             continue;
         }
-        let off = current.is_some_and(|c| !o.layers.contains_key(c));
-        let key = (rank, off, d, o.reference.as_str());
-        if best.is_none_or(|b| {
-            (key.0, key.1, key.2) < (b.0, b.1, b.2)
-                || ((key.0, key.1, key.2) == (b.0, b.1, b.2) && key.3 < b.3)
-        }) {
-            best = Some(key);
+        let (r, off, d) = found(*rank, o, d);
+        let at = (r, off, d, o.reference.as_str());
+        if d == 0.0 && *rank < PART {
+            under.push(at);
+        } else {
+            beside.push(at);
         }
     }
-    best.map(|(_, _, _, r)| r.to_string())
+    if take(under) {
+        return out;
+    }
+    let bodies = front
+        .iter()
+        .filter(|(rank, o)| {
+            *rank == PART && o.layers.keys().any(shown) && {
+                let b = body(o);
+                b.len() > 2 && contains(&[b], p)
+            }
+        })
+        .map(|(rank, o)| {
+            let (r, off, d) = found(*rank, o, 0.0);
+            (r, off, d, o.reference.as_str())
+        })
+        .collect();
+    if take(bodies) || take(beside) {
+        return out;
+    }
+    for group in back.chunk_by(|a, b| a.0 == b.0) {
+        let g = group
+            .iter()
+            .filter_map(|(rank, o)| {
+                let d = distance2(o);
+                (d <= reach2).then(|| {
+                    let (r, off, d) = found(*rank, o, d);
+                    (r, off, d, o.reference.as_str())
+                })
+            })
+            .collect();
+        if take(g) {
+            break;
+        }
+    }
+    out
 }
 
 /// What a box `b` (`[x0, y0, x1, y1]`, nm) holds on the `visible` layers
@@ -2047,7 +2185,7 @@ pub(crate) mod tests {
         };
         let mut b = Board::from_json(&fixture("full")).unwrap();
         // The scene before: the daemon's order.
-        b.findings = each(
+        *b.findings = each(
             &json!([
                 f("v1", "drc_via_in_pad", &["b:U1/9", "b:via/a"]),
                 f("v2", "drc_via_in_pad", &["b:U1/9", "b:via/b"]),
@@ -2907,6 +3045,112 @@ pub(crate) mod tests {
         );
     }
 
+    /// [`pad_in_pour_fixture`] with R1, its courtyard drawn as four thin
+    /// lines round (1, 1) to (4, 4) mm, and a track beside its middle.
+    fn part_fixture() -> Board {
+        let mut b = pad_in_pour_fixture();
+        let bar =
+            |x0: i64, y0: i64, x1: i64, y1: i64| vec![vec![[x0, y0], [x1, y0], [x1, y1], [x0, y1]]];
+        let (lo, hi, w) = (1_000_000, 4_000_000, 10_000);
+        let part = Owner {
+            reference: "b:R1".into(),
+            kind: "part".into(),
+            net: None,
+            bbox: [lo, lo, hi, hi],
+            hash: "h3".into(),
+            layers: Arc::new(
+                [(
+                    "courtyard.top".to_string(),
+                    vec![
+                        bar(lo, lo, hi, lo + w),
+                        bar(lo, hi - w, hi, hi),
+                        bar(lo, lo, lo + w, hi),
+                        bar(hi - w, lo, hi, hi),
+                    ],
+                )]
+                .into(),
+            ),
+        };
+        let track = Owner {
+            reference: "b:track/t".into(),
+            kind: "track".into(),
+            net: None,
+            bbox: [3_500_000, 0, 3_600_000, 10_000_000],
+            hash: "h4".into(),
+            layers: Arc::new(
+                [(
+                    "copper.top".to_string(),
+                    vec![bar(3_500_000, 0, 3_600_000, 10_000_000)],
+                )]
+                .into(),
+            ),
+        };
+        let mut courtyard = b.layers[1].clone();
+        courtyard.name = "courtyard.top".into();
+        b.layers.push(courtyard);
+        for o in [part, track] {
+            b.owners.insert(o.reference.clone(), o);
+        }
+        b
+    }
+
+    /// #2016: what is under the pointer comes before what is near it, and
+    /// a part is under it anywhere in its body.
+    #[test]
+    fn a_click_takes_what_is_under_it_first() {
+        let b = part_fixture();
+        let all = b.layers.iter().map(|l| l.name.clone()).collect::<Vec<_>>();
+        let reach = 100_000;
+        // In the body, on none of its lines, the track within reach.
+        let beside = [3_440_000, 2_000_000];
+        assert_eq!(pick(&b, &all, beside, reach).as_deref(), Some("b:R1"));
+        assert_eq!(
+            stack_at(&b, &all, None, beside, reach, &|_| true),
+            ["b:R1", "b:track/t", "b:pour/p"]
+        );
+        // On the track, and on the pad.
+        assert_eq!(
+            stack_at(&b, &all, None, [3_550_000, 2_000_000], reach, &|_| true),
+            ["b:track/t", "b:R1", "b:pour/p"]
+        );
+        let pad = [2_000_000, 2_000_000];
+        assert_eq!(
+            stack_at(&b, &all, None, pad, reach, &|_| true),
+            ["b:R1/1", "b:R1", "b:pour/p"]
+        );
+        assert_eq!(
+            stack_at(&b, &all, None, pad, reach, &|k| k != "part"),
+            ["b:R1/1", "b:pour/p"],
+            "the selection filter's kinds only"
+        );
+        // Outside the body the track within reach still wins over the pour.
+        assert_eq!(
+            pick(&b, &all, [3_440_000, 8_000_000], reach).as_deref(),
+            Some("b:track/t")
+        );
+        // With none of its layers shown, a part has no body.
+        assert_eq!(
+            stack_at(&b, &["copper.top".into()], None, pad, reach, &|_| true),
+            ["b:R1/1", "b:pour/p"]
+        );
+    }
+
+    #[test]
+    fn a_hull_holds_its_points_and_no_more() {
+        let l = vec![
+            [0, 0],
+            [4, 0],
+            [4, 1],
+            [1, 1],
+            [1, 4],
+            [0, 4],
+            [2, 0],
+            [0, 0],
+        ];
+        assert_eq!(hull(l), [[0, 0], [4, 0], [4, 1], [1, 4], [0, 4]]);
+        assert_eq!(hull(vec![[1, 1], [1, 1]]), [[1, 1]]);
+    }
+
     #[test]
     fn the_filter_passes_over_kinds_it_leaves_out() {
         let b = pad_in_pour_fixture();
@@ -3053,7 +3297,7 @@ pub(crate) mod tests {
             waived,
             rule: None,
         };
-        b.findings = vec![
+        *b.findings = vec![
             finding("warning", false),
             finding("error", false),
             finding("error", true),

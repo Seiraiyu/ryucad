@@ -68,6 +68,14 @@ pub struct Class {
 /// 23.F): the catalogue's dotted keys under each.
 pub const FORMS: [&str; 3] = ["mask", "paste", "silk_text"];
 
+/// The rules looked for most, first on a rule set's page (#2089).
+const FIRST: [&str; 4] = [
+    "clearance",
+    "track_width",
+    "hole_clearance",
+    "edge_clearance",
+];
+
 #[derive(Clone, Debug, Default)]
 pub struct Rules {
     /// The board's ID, whose rules these are.
@@ -187,6 +195,8 @@ impl Rules {
     }
 
     /// The rows of a rule set's page: the board's defaults or a class's.
+    /// The common lengths ([`FIRST`]) come first, then the other plain
+    /// rules, then each form's, each in the catalogue's order.
     pub fn page(&self, n: &Node) -> Vec<Row> {
         let Some(show) = &self.show else {
             return Vec::new();
@@ -263,6 +273,16 @@ impl Rules {
                 shown,
             });
         }
+        // Stable: what isn't told apart keeps the catalogue's order.
+        rows.sort_by_key(|r| {
+            let first = FIRST.iter().position(|k| *k == r.key);
+            let form = r.form.as_deref();
+            (
+                form.and_then(|f| FORMS.iter().position(|x| *x == f))
+                    .map_or(0, |i| i + 1),
+                first.unwrap_or(FIRST.len()),
+            )
+        });
         rows
     }
 
@@ -462,10 +482,10 @@ pub fn member_edit(member: &str, class: &str) -> (&'static str, Value) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn buck() -> Rules {
+    pub(crate) fn buck() -> Rules {
         let mut r = Rules::default();
         r.read(&json!({
             "board": "board/mi637mewmf", "revision": "r1",
@@ -511,7 +531,8 @@ mod tests {
         );
     }
 
-    /// ryueda 23.F: the rows are the catalogue's, in its order: a length
+    /// ryueda 23.F: the rows are the catalogue's, the common lengths first
+    /// and the forms last (#2089), else in its order: a length
     /// kind more is a row more, a dotted kind under a form is a row of
     /// that form, a choice is a choice, and a kind with no field (a map,
     /// a pair) or under no form isn't a row.
@@ -519,6 +540,10 @@ mod tests {
     fn the_rows_are_the_catalogues() {
         let mut r = buck();
         let mut kinds = r.kinds.clone();
+        kinds.insert(
+            0,
+            json!({"key": "mask.expansion", "label": "Mask expansion", "unit": "length", "field": "/mask/expansion_nm"}),
+        );
         kinds.extend([
             json!({"key": "silk_to_silk", "label": "Silk to silk", "unit": "length", "field": "/silk_to_silk_nm"}),
             json!({"key": "clearance_by", "label": "Clearance by object kinds", "unit": "length"}),
@@ -526,6 +551,8 @@ mod tests {
             json!({"key": "pour.clearance", "label": "Pour clearance", "unit": "length", "field": "/pour/clearance_nm"}),
             json!({"key": "via_mask", "label": "Via tenting", "unit": "tented|untented",
                    "values": ["tented", "untented"], "field": "/via_mask"}),
+            json!({"key": "edge_clearance", "label": "Edge", "unit": "length", "field": "/edge_clearance_nm"}),
+            json!({"key": "hole_clearance", "label": "Hole", "unit": "length", "field": "/hole_clearance_nm"}),
         ]);
         r.read_kinds(&json!({ "kinds": kinds }));
         let mut show = r.show.clone().unwrap();
@@ -539,22 +566,25 @@ mod tests {
             [
                 "clearance",
                 "track_width",
+                "hole_clearance",
+                "edge_clearance",
                 "silk_to_silk",
-                "paste.ratio",
-                "via_mask"
+                "via_mask",
+                "mask.expansion",
+                "paste.ratio"
             ]
         );
-        assert_eq!(page[2].control, Control::Length);
-        assert_eq!(page[3].form.as_deref(), Some("paste"));
-        assert_eq!(page[3].shown, "-100000ppm");
-        assert_eq!(page[3].source, "board");
+        assert_eq!(page[4].control, Control::Length);
+        assert_eq!(page[7].form.as_deref(), Some("paste"));
+        assert_eq!(page[7].shown, "-100000ppm");
+        assert_eq!(page[7].source, "board");
         assert_eq!(
-            page[4].control,
+            page[5].control,
             Control::Choice(vec!["tented".into(), "untented".into()])
         );
-        assert_eq!(page[4].shown, "untented");
+        assert_eq!(page[5].shown, "untented");
         // A choice isn't judged as a length.
-        assert_eq!(r.local_fault(&page[4], "tented", Unit::Mm), None);
+        assert_eq!(r.local_fault(&page[5], "tented", Unit::Mm), None);
     }
 
     #[test]

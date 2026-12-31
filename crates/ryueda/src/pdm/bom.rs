@@ -422,7 +422,9 @@ fn read_at(
 }
 
 /// `bom.get`: `{schema, design, rev, commit?, columns, lines | blocks,
-/// findings, build_quantity?, csv?}`.
+/// findings, problems?, build_quantity?, csv?}`. `problems`: the boards
+/// whose files can't be read, so nobody knows whether they are this
+/// design's, and no line stands for them (#2550).
 pub fn get(session: &mut crate::session::Session, ask: &Ask) -> crate::error::Result<Value> {
     use crate::error::{Code, Error};
     let csv = match ask.format.unwrap_or("json") {
@@ -471,6 +473,20 @@ pub fn get(session: &mut crate::session::Session, ask: &Ask) -> crate::error::Re
         "columns": ryupdm::lines::columns(&config, &COLUMNS),
         "findings": unidentified(&design, &lines),
     });
+    let problems: Vec<Error> = p
+        .boards
+        .iter()
+        .filter_map(|(id, b)| {
+            let e = b.board.item.as_ref().err()?.clone();
+            Some(match e.details["path"].is_string() {
+                true => e,
+                false => e.with("path", format!("boards/{id}/board.json")),
+            })
+        })
+        .collect();
+    if !problems.is_empty() {
+        v["problems"] = serde_json::json!(problems);
+    }
     if ask.build {
         v["build_quantity"] = serde_json::json!(build);
     }

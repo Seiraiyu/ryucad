@@ -15,6 +15,7 @@
 
 use ryu_app::canvas::inside;
 pub use ryu_app::canvas::{Camera, P};
+use ryu_app::panel::table::Counted;
 use ryu_app::sheet::{Item, bounds_of, point, range};
 use ryu_doc::error::Error;
 use serde_json::{Value, json};
@@ -247,13 +248,18 @@ pub fn note_at(sheet: &str, at: P, text: &str) -> Value {
     }])
 }
 
-/// A note's form: its text as written (a template's note shows the
-/// template's name, and its text replaces it).
+/// A note's form: its text as written, or its template's, which the
+/// first edit makes the note's own (#1903).
 #[derive(Clone, Debug, PartialEq)]
 pub struct NoteForm {
     pub key: String,
     pub text: String,
     pub was: String,
+    /// The template whose text this is, until it is edited.
+    pub template: Option<String>,
+    /// False for a template this build doesn't know: `text` is then its
+    /// name, and nothing is written over it.
+    pub editable: bool,
 }
 
 impl NoteForm {
@@ -262,15 +268,32 @@ impl NoteForm {
         if a["type"] != "note" {
             return None;
         }
-        let text = a["text"]
-            .as_str()
-            .map(str::to_owned)
-            .or_else(|| a["template"].as_str().map(|t| format!("{{template {t}}}")))
-            .unwrap_or_default();
+        let template = match a["text"] {
+            Value::Null => a["template"].as_str(),
+            _ => None,
+        };
+        let known = template.map(ryueda::board::document::notes::template);
+        let text = match (template, known) {
+            (Some(_), Some(Some(t))) => t,
+            (Some(t), _) => t,
+            (None, _) => a["text"].as_str().unwrap_or_default(),
+        };
         Some(NoteForm {
             key: key.to_owned(),
-            was: text.clone(),
-            text,
+            was: text.to_owned(),
+            text: text.to_owned(),
+            template: template.map(str::to_owned),
+            editable: known != Some(None),
+        })
+    }
+
+    /// What the form says of where its text comes from.
+    pub fn hint(&self) -> Option<String> {
+        let t = self.template.as_ref()?;
+        Some(if self.editable {
+            format!("From the {t} template. Your first edit makes this text the note's own.")
+        } else {
+            format!("This ryueda doesn't know the {t} template: update it to edit this note.")
         })
     }
 
@@ -280,6 +303,9 @@ impl NoteForm {
 
     /// The op that writes it, or why it can't.
     pub fn op(&self) -> Result<Value, String> {
+        if !self.editable {
+            return Err("this ryueda doesn't know the note's template".into());
+        }
         if self.text.trim().is_empty() {
             return Err("a note says something: delete it otherwise".into());
         }
@@ -364,6 +390,13 @@ impl DimensionForm {
         ) != self.was
     }
 
+    /// As the file has it.
+    pub fn written(&self) -> DimensionForm {
+        let mut f = self.clone();
+        f.revert();
+        f
+    }
+
     pub fn revert(&mut self) {
         let w = self.was.clone();
         (
@@ -443,6 +476,11 @@ impl FieldsForm {
 
     pub fn dirty(&self) -> bool {
         self.rows != self.was
+    }
+
+    /// Whether row `k` isn't as the file has it.
+    pub fn changed(&self, k: usize) -> bool {
+        self.rows.get(k) != self.was.get(k)
     }
 
     /// The op that writes every field (the map is replaced whole), rows
@@ -557,7 +595,7 @@ pub struct Documents {
     /// The sheet asked for, by key.
     pub want_sheet: Option<String>,
     pub sheet: Option<Sheet>,
-    pub findings: Vec<Finding>,
+    pub findings: Counted<Vec<Finding>>,
     /// The lint's score of each sheet, by its key.
     pub scores: BTreeMap<String, i64>,
     pub camera: Option<Camera>,
@@ -818,8 +856,13 @@ pub(crate) mod tests {
         );
         let file = &answer()["file"];
         let mut f = NoteForm::from_file(file, "n1").unwrap();
-        assert_eq!(f.text, "{template fab-notes}");
-        assert!(!f.dirty());
+        assert_eq!(f.text, ryueda::board::document::notes::FAB_NOTES);
+        assert_eq!(f.template.as_deref(), Some("fab-notes"));
+        assert_eq!(
+            f.hint().unwrap(),
+            "From the fab-notes template. Your first edit makes this text the note's own."
+        );
+        assert!(!f.dirty(), "looked at, nothing to write");
         f.text = "FINISH {finish}".into();
         assert_eq!(
             f.op().unwrap(),
@@ -828,6 +871,19 @@ pub(crate) mod tests {
         f.text = " ".into();
         assert!(f.op().is_err());
         assert!(NoteForm::from_file(file, "d1").is_none());
+        // A note with its own text says nothing of a template, and one
+        // of a template this build lacks is shown, never written over.
+        let other = json!({"annotations": {
+            "n1": {"type": "note", "text": "OWN"},
+            "n2": {"type": "note", "template": "newer-notes"},
+        }});
+        let own = NoteForm::from_file(&other, "n1").unwrap();
+        assert_eq!((own.text.as_str(), own.hint()), ("OWN", None));
+        let mut f = NoteForm::from_file(&other, "n2").unwrap();
+        assert_eq!(f.text, "newer-notes");
+        assert!(!f.editable && f.hint().unwrap().contains("doesn't know"));
+        f.text = "X".into();
+        assert!(f.op().is_err());
     }
 
     #[test]

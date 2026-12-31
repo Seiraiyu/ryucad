@@ -193,6 +193,17 @@ fn a_clearance_is_typed_key_by_key() {
     frames_to(&mut h, "the rule written", |a| written(a) == Some(300_000));
 }
 
+fn wheel(h: &mut Harness<'static, App>, delta: egui::Vec2) {
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta,
+        modifiers: egui::Modifiers::NONE,
+        phase: egui::TouchPhase::Move,
+        source: egui::MouseWheelSource::Wheel,
+    });
+    h.step();
+}
+
 /// Types `text` into the Board defaults' field labelled `label` (its
 /// key `key`), waits for the dry run, applies it and checks the file
 /// holds `want` at `pointer`; then undoes it (ryueda 23.F).
@@ -214,6 +225,26 @@ fn edits_through_the_dry_run(
     h.step();
     h.get_by_label("Board defaults").click();
     h.step();
+    // The forms come last on the page (#2089), under its fold, and only
+    // the rows in view are drawn: scrolled as a person would until the
+    // field is there, then into view.
+    let over = h.get_by_label("Apply").rect().center() + egui::vec2(60.0, 200.0);
+    h.hover_at(over);
+    let there = |h: &Harness<'static, App>| {
+        let mut all = h.query_all_by_role_and_label(egui::accesskit::Role::TextInput, label);
+        all.next().is_some()
+    };
+    for _ in 0..100 {
+        if there(&h) {
+            break;
+        }
+        wheel(&mut h, egui::vec2(0.0, -60.0));
+    }
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, label)
+        .scroll_to_me();
+    for _ in 0..30 {
+        h.step();
+    }
     let field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, label);
     field.click();
     field.type_text(text);
@@ -488,6 +519,99 @@ fn a_restored_tile_is_read_in_the_next_window() {
         let _ = prefs::set("ui.layout", before);
         frames_to(&mut h, what, |a| a.opened().is_some_and(read));
     }
+}
+
+/// The Stackup tile at its own width reads whole (#2250): the section
+/// says every layer's thickness, and a thickness field holds what the
+/// board has. Narrower, its table scrolls sideways and its last field is
+/// reached. A thickness typed after a build is chosen isn't lost.
+#[test]
+fn a_stackup_reads_whole_and_a_narrow_one_scrolls_sideways() {
+    use egui::accesskit::Role;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("stackup-narrow");
+    agent(
+        &root,
+        "board.edit",
+        json!({"board": BOARD, "layers": 4, "allow_errors": true}),
+    );
+    let mut h = opened(&root);
+    h.state_mut().opened_mut().unwrap().open_stackup();
+    frames_to(&mut h, "the stackup", |a| {
+        a.opened()
+            .is_some_and(|w| w.idle() && w.stackup.answer.is_some())
+    });
+    h.run_steps(5);
+    let bands = h.state().opened().unwrap().stackup.section(400.0, 14.0);
+    let top = h.get_by_label_contains("Section, ").rect();
+    let said: Vec<egui::Rect> = (h.query_all_by(|n| {
+        n.role() == Role::Label && n.value().is_some_and(|l| l.ends_with(" µm"))
+    }))
+    .map(|n| n.rect())
+    .collect();
+    assert_eq!(said.len(), bands.len(), "a label a layer");
+    let mut under = top.bottom();
+    for r in &said {
+        assert!(r.top() >= under - 0.5 && r.height() >= 13.0, "{said:?}");
+        assert!(r.right() <= top.right(), "{r:?} past {top:?}");
+        under = r.bottom();
+    }
+    let field = |h: &Harness<'static, App>, name: &str| {
+        let mut all = h.query_all_by_role_and_label(Role::TextInput, name);
+        all.next().map(|n| n.rect())
+    };
+    assert!(field(&h, "Thickness").unwrap().width() > 80.0);
+    let words = |t: &str| {
+        let mut all = h.query_all_by(|n| n.value().is_some_and(|v| v == t));
+        all.next().map(|n| n.rect())
+    };
+    let (said, of) = (words("Tolerance %"), field(&h, "Thickness tolerance"));
+    let (said, of) = (said.unwrap(), of.unwrap());
+    assert!(
+        said.width() > 40.0 && said.right() <= of.left(),
+        "{said:?} {of:?}"
+    );
+    // A build chosen, then a thickness typed over what it gives.
+    let w = h.state_mut().opened_mut().unwrap();
+    w.stackup.take_template("jlc04161h-7628");
+    w.stackup_edited(Instant::now());
+    frames_to(&mut h, "the build's layers", |a| {
+        a.opened()
+            .is_some_and(|w| w.idle() && w.stackup.answer.as_ref().unwrap()["proposed"] == true)
+    });
+    h.run_steps(3);
+    let first = h
+        .get_all_by_role_and_label(Role::TextInput, "Thickness")
+        .next()
+        .unwrap();
+    first.click();
+    first.type_text("7");
+    h.run_steps(2);
+    let now = h.state().opened().unwrap().stackup.layers()[0]
+        .thickness
+        .clone();
+    assert!(now.contains('7'), "what was typed is lost: {now}");
+    // A narrow window.
+    h.set_size(egui::vec2(900.0, 900.0));
+    h.run_steps(5);
+    let (was, loss) = (field(&h, "Thickness").unwrap(), field(&h, "Loss tangent"));
+    let tile = h.get_by_label_contains("Stackup, ").rect();
+    assert!(
+        loss.is_none_or(|r| r.right() > tile.right()),
+        "the table isn't narrow: {loss:?} in {tile:?}"
+    );
+    h.hover_at(was.center());
+    h.step();
+    for _ in 0..20 {
+        wheel(&mut h, egui::vec2(-60.0, 0.0));
+    }
+    h.run_steps(5);
+    let loss = field(&h, "Loss tangent").unwrap();
+    assert!(loss.right() <= tile.right(), "{loss:?} in {tile:?}");
+    assert!(field(&h, "Thickness").is_none_or(|r| r.left() < was.left() - 20.0));
 }
 
 #[test]

@@ -1081,7 +1081,9 @@ pub fn key(session: &mut Session) -> String {
     let refs = ryu_git::repo::repo::<crate::Eda>(session.root())
         .ok()
         .and_then(|repo: crate::git::Repo| {
-            let c = Config::read_in(&session.snapshot(), NAME).ok()?;
+            // Shared, not a copy of every file's path (#2618): asked after
+            // every request, never in a dry run, whose writes it lacks.
+            let c = Config::read_in(&*session.files(), NAME).ok()?;
             ryupdm::release::refs_key(repo.gix(), &c).ok()
         })
         .unwrap_or_default();

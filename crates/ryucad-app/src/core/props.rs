@@ -2,9 +2,10 @@
 //! and declared property with a control for its type, read with
 //! `props.get` and saved with `props.set` against the revision it read,
 //! so a stale save fails with `conflict` like an agent's; the form then
-//! reloads and lists what changed instead of overwriting it.
+//! reloads, keeping what was typed: saved again if nobody changed what it
+//! changes, else listed instead of overwriting it.
 
-use crate::core::edit::{Changed, Field};
+use crate::core::edit::{Again, Changed, Field, Opened, settle};
 use ryucad::error::Error;
 use ryucad::proto::Request;
 use serde_json::{Map, Value, json};
@@ -43,6 +44,8 @@ pub struct Prop {
 /// The Part section's form for one part.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PartProps {
+    /// Which opening of the form this is.
+    pub opened: Opened,
     pub part: String,
     /// The part revision it was read at.
     pub revision: String,
@@ -142,6 +145,7 @@ impl PartProps {
             })
             .collect();
         PartProps {
+            opened: Opened::default(),
             part: v["part"].as_str().unwrap_or_default().to_owned(),
             revision: v["revision"].as_str().unwrap_or_default().to_owned(),
             props,
@@ -182,63 +186,100 @@ impl PartProps {
         }
     }
 
-    /// The form read again while it may be typed in: the new values, but
-    /// what was typed stays where the value under it is as it was read;
-    /// where it changed (and not to what was typed, as a save does), the
-    /// new value shows and the change is listed, as after a conflict.
+    /// The form read again: the new values, but what was typed stays where
+    /// the value under it is as it was read; where it changed (and not to
+    /// what was typed, as a save does), the new value shows and the change
+    /// is listed.
     pub fn refreshed(&self, v: &Value) -> PartProps {
         let mut fresh = PartProps::from_get(v);
-        for p in &mut fresh.props {
-            let Some(mine) = self
-                .props
-                .iter()
-                .find(|m| m.field.name == p.field.name && m.field.dirty())
-            else {
-                continue;
-            };
+        fresh.opened = self.opened;
+        for mine in self.props.iter().filter(|p| p.field.dirty()) {
             let yours = mine.field.text.trim();
-            if mine.field.read == p.field.read {
-                p.field.text = mine.field.text.clone();
-            } else if yours != p.field.read {
-                fresh.changed.push(Changed {
-                    name: p.field.name.clone(),
-                    theirs: if p.field.read.is_empty() {
-                        "(not set)".to_owned()
-                    } else {
-                        p.field.read.clone()
-                    },
-                    yours: yours.to_owned(),
-                });
+            let now = fresh
+                .props
+                .iter_mut()
+                .find(|p| p.field.name == mine.field.name);
+            let gone = now.is_none();
+            let theirs = match now {
+                Some(p) if p.field.read == mine.field.read => {
+                    p.field.text.clone_from(&mine.field.text);
+                    continue;
+                }
+                Some(p) if p.field.read == yours => continue,
+                Some(p) if !p.field.read.is_empty() => p.field.read.clone(),
+                _ => NOT_SET.to_owned(),
+            };
+            fresh.changed.push(Changed {
+                name: mine.field.name.clone(),
+                theirs,
+                yours: yours.to_owned(),
+                gone,
+            });
+        }
+        for c in &self.changed {
+            let read = |p: &Prop| p.field.name == c.name && p.field.read == c.yours;
+            if !fresh.changed.iter().any(|n| n.name == c.name) && !fresh.props.iter().any(read) {
+                fresh.changed.push(c.clone());
             }
+        }
+        if fresh.dirty() {
+            fresh.error.clone_from(&self.error);
         }
         fresh
     }
 
-    /// The form read again after a conflict: the new values, with what
-    /// changed under what was typed listed.
-    pub fn reloaded(&self, v: &Value) -> PartProps {
-        let mut fresh = PartProps::from_get(v);
-        fresh.changed = self
-            .props
-            .iter()
-            .filter(|p| p.field.dirty())
-            .filter_map(|mine| {
-                let now = fresh.props.iter().find(|p| p.field.name == mine.field.name);
-                let theirs = now.map_or(String::new(), |p| p.field.read.clone());
-                (theirs != mine.field.read).then(|| Changed {
-                    name: mine.field.name.clone(),
-                    theirs: if theirs.is_empty() {
-                        "(not set)".to_owned()
-                    } else {
-                        theirs
-                    },
-                    yours: mine.field.text.trim().to_owned(),
-                })
-            })
-            .collect();
-        fresh
+    /// The form once `sent`, what Apply sent of it, is saved (`v`, the
+    /// properties as they are now), as [`crate::core::params::Params::saved`].
+    pub fn saved(&self, sent: &PartProps, v: &Value) -> PartProps {
+        let read = PartProps::from_get(v);
+        let field = |of: &PartProps, name: &str| {
+            let mut all = of.props.iter().map(|p| &p.field);
+            all.find(|f| f.name == name).cloned()
+        };
+        let same = self.opened.is(sent.opened);
+        let mut now = self.clone();
+        for p in &mut now.props {
+            let (s, r) = (field(sent, &p.field.name), field(&read, &p.field.name));
+            if let (Some(s), Some(r)) = (s, r) {
+                settle(&mut p.field, &s, Some(&r.read), same);
+            }
+        }
+        now.changed.retain(|c| {
+            !sent
+                .props
+                .iter()
+                .any(|p| p.field.name == c.name && p.field.dirty())
+        });
+        now.refreshed(v)
+    }
+
+    /// For what Apply sent and a conflict refused, with the properties
+    /// read again (`v`), as [`crate::core::params::Params::again`].
+    pub fn again(&self, v: &Value) -> Again<PartProps> {
+        let mut sent = self.clone();
+        sent.changed.clear();
+        let laid = sent.refreshed(v);
+        let (revision, changed) = (laid.revision.clone(), laid.changed.clone());
+        let dirty = laid.dirty();
+        Again::of(laid, &self.revision, (&revision, dirty), changed)
+    }
+
+    /// What was typed goes back over what it was listed against, to save
+    /// over it on purpose. What has no place any more stays listed.
+    pub fn keep_mine(&mut self) {
+        let props = &mut self.props;
+        self.changed.retain(|c| {
+            let Some(p) = props.iter_mut().find(|p| p.field.name == c.name) else {
+                return true;
+            };
+            p.field.text.clone_from(&c.yours);
+            false
+        });
     }
 }
+
+/// What a property nobody gave a value is said to read.
+const NOT_SET: &str = "(not set)";
 
 #[cfg(test)]
 mod tests {
@@ -334,14 +375,15 @@ mod tests {
         );
         assert_eq!(expected_revision.as_deref(), Some("r1"));
         // Someone renumbered it first: listed, not overwritten.
-        let again = f.reloaded(&got("200", "r2"));
+        let again = f.refreshed(&got("200", "r2"));
         assert_eq!(again.revision, "r2");
         assert_eq!(
             again.changed,
             [Changed {
                 name: "number".into(),
                 theirs: "200".into(),
-                yours: "101".into()
+                yours: "101".into(),
+                gone: false,
             }]
         );
         assert_eq!(again.props[0].field.text, "200");

@@ -1,14 +1,12 @@
 //! Pointing (design 938): this window's selection and view go to the
 //! daemon at most every [`SELECT_EVERY`], the last value winning, and a
-//! view a participant shows is adopted unless it is the window's own
-//! echo (the last [`SENT_VIEWS`] `view.set`s), as ryueda-app's.
+//! view another participant shows this window is adopted, never the
+//! window's own come back.
 
 use crate::core::people::ItemView;
 use std::time::{Duration, Instant};
 
 pub const SELECT_EVERY: Duration = Duration::from_millis(150);
-/// How many `view.set`s a window remembers.
-pub const SENT_VIEWS: usize = 8;
 
 /// Sends the last value at most every [`SELECT_EVERY`]. One kept
 /// [`Throttle::ordered`] also waits for each value's answer before the
@@ -67,58 +65,13 @@ impl Throttle {
     }
 }
 
-/// The views a window sent with `view.set`, newest last.
-#[derive(Debug, Default)]
-pub struct Sent {
-    views: Vec<ItemView>,
-}
-
-/// Where a view looks: item, ECO, tab and list.
-type Place = (
-    Option<String>,
-    Option<String>,
-    Option<String>,
-    ryuplm::view::List,
-);
-
-fn place(v: &ItemView) -> Place {
-    (v.item.clone(), v.eco.clone(), v.tab.clone(), v.list.clone())
-}
-
-impl Sent {
-    pub fn set(&mut self, v: ItemView) {
-        self.views.retain(|s| *s != v);
-        self.views.push(v);
-        if self.views.len() > SENT_VIEWS {
-            self.views.remove(0);
-        }
-    }
-
-    /// The window sent its own Go to: what comes back next is the show.
-    pub fn show(&mut self) {
-        self.views.clear();
-    }
-
-    /// Whether the window adopts its participant's view as a
-    /// `participant.changed` brings it (`before` and `now`): when it
-    /// moved, and it is the window's own Go to or (with `follow_shows`)
-    /// another's show. A view marked the window's own that is one of its
-    /// recent `view.set`s is an echo, never adopted.
-    pub fn adopts(
-        &self,
-        before: Option<&ItemView>,
-        now: &ItemView,
-        me: &str,
-        follow_shows: bool,
-    ) -> bool {
-        if now.shown_by.is_none() || before == Some(now) {
-            return false;
-        }
-        if now.shown_by.as_deref() == Some(me) {
-            return !self.views.iter().any(|s| place(s) == place(now));
-        }
-        follow_shows
-    }
+/// Whether the window adopts its participant's view as a
+/// `participant.changed` brings it (`before` and `now`): when another's
+/// show moved it and the window shows those (`follow_shows`). One marked
+/// the window's own never is: it is a view the window sent, come back at
+/// whatever time, or its own Go to, which moves it by its answer (#2602).
+pub fn adopts(before: Option<&ItemView>, now: &ItemView, me: &str, follow_shows: bool) -> bool {
+    follow_shows && now.shown_by.as_deref().is_some_and(|by| by != me) && before != Some(now)
 }
 
 #[cfg(test)]
@@ -172,43 +125,14 @@ mod tests {
     }
 
     #[test]
-    fn a_window_adopts_shows_it_didn_t_send() {
-        let mut s = Sent::default();
+    fn a_window_adopts_others_shows_alone() {
         let mine = at("a", "bom", Some("me"));
-        s.set(mine.clone());
-        assert!(!s.adopts(None, &mine, "me", true), "its own echo");
         let agents = at("b", "bom", Some("agent"));
-        assert!(s.adopts(Some(&mine), &agents, "me", true));
-        assert!(
-            !s.adopts(Some(&mine), &agents, "me", false),
-            "follow_shows off"
-        );
-        assert!(
-            !s.adopts(Some(&agents), &agents, "me", true),
-            "nothing moved"
-        );
-        // Its own Go to, even to a place it sent once.
-        s.show();
-        assert!(s.adopts(Some(&agents), &mine, "me", false));
-    }
-
-    #[test]
-    fn an_older_send_s_echo_is_never_adopted() {
-        let mut s = Sent::default();
-        s.set(at("a", "bom", Some("me")));
-        s.set(at("b", "bom", Some("me")));
-        assert!(!s.adopts(
-            Some(&at("b", "bom", Some("me"))),
-            &at("a", "bom", Some("me")),
-            "me",
-            true
-        ));
-        for k in 0..SENT_VIEWS {
-            s.set(at(&format!("x{k}"), "bom", Some("me")));
-        }
-        assert!(
-            s.adopts(None, &at("a", "bom", Some("me")), "me", true),
-            "only the last eight"
-        );
+        assert!(!adopts(None, &mine, "me", true), "its own, come back");
+        assert!(!adopts(Some(&agents), &mine, "me", true));
+        assert!(adopts(Some(&mine), &agents, "me", true));
+        assert!(!adopts(Some(&mine), &agents, "me", false), "shows off");
+        assert!(!adopts(Some(&agents), &agents, "me", true), "not moved");
+        assert!(!adopts(None, &at("b", "bom", None), "me", true));
     }
 }

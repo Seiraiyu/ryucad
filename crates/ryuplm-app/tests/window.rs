@@ -65,6 +65,32 @@ fn the_band_names_what_is_open() {
     assert_eq!(h.state().title(), format!("{name} — ryuplm"));
 }
 
+/// #1967: About's links open in the browser (here a record of it).
+#[test]
+fn abouts_links_open() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = catalogue("about-links", 3);
+    let mut h = window(&root);
+    loaded(&mut h, 3);
+    let opened = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = opened.clone();
+    h.state_mut().opener = Box::new(move |u| sink.lock().unwrap().push(u.to_owned()));
+    h.state_mut().about = true;
+    for _ in 0..3 {
+        h.step();
+    }
+    h.get_by_label("Docs").click();
+    h.step();
+    h.step();
+    assert_eq!(
+        *opened.lock().unwrap(),
+        ["https://github.com/Seiraiyu/ryucad#readme"]
+    );
+}
+
 #[test]
 fn the_list_reads_the_seeded_catalogue_and_searches() {
     let _one = one_at_a_time();
@@ -1228,4 +1254,132 @@ fn an_eco_s_supporting_document_opens() {
         assert!(Instant::now() < end, "the opener never ran");
         std::thread::sleep(Duration::from_millis(20));
     }
+}
+
+/// The person closes the window: whether it closed, or stayed for a write.
+fn close(h: &mut Harness<'static, App>) -> bool {
+    let id = egui::ViewportId::ROOT;
+    h.input_mut()
+        .viewports
+        .entry(id)
+        .or_default()
+        .events
+        .push(egui::ViewportEvent::Close);
+    h.step();
+    closed(h)
+}
+
+/// Whether the last frame let the window close.
+fn closed(h: &Harness<'static, App>) -> bool {
+    let commands = &h.output().viewport_output[&egui::ViewportId::ROOT].commands;
+    !commands.contains(&egui::ViewportCommand::CancelClose)
+}
+
+const CLOSING: &str = "RYUPLM_TEST_CLOSING";
+
+/// The person sends an undo, closes the window, and does `then` once asked.
+/// Prints `asked` when asked, and its process ends as a real window's
+/// does. Not a test of its own: the tests below run it.
+#[test]
+fn a_window_that_closes() {
+    let Some(given) = std::env::var_os(CLOSING) else {
+        return;
+    };
+    let given = given.into_string().unwrap();
+    let [root, run, then] = given.split('\n').collect::<Vec<_>>()[..] else {
+        panic!("{given}");
+    };
+    let _one = one_at_a_time();
+    common::shared();
+    // The daemon and the lock of the test that runs this.
+    // SAFETY: before any thread of this process's own reads it.
+    unsafe { std::env::set_var("RYUPLM_RUNTIME_DIR", run) };
+    let mut h = window(Path::new(root));
+    loaded(&mut h, 30);
+    let a = h.state_mut();
+    ryu_app::shell::open(&ryuplm_app::ui::tiles::SPEC, &mut a.tree, "activity");
+    frames(&mut h, |a| {
+        a.opened()
+            .and_then(|w| w.activity.value.as_ref())
+            .is_some_and(|e| e.iter().any(|e| e.undo))
+    });
+    h.state_mut().opened_mut().unwrap().undo();
+    // Long enough for the daemon to have it.
+    std::thread::sleep(Duration::from_millis(300));
+    let mut went = close(&mut h);
+    let end = Instant::now() + Duration::from_secs(20);
+    while !went {
+        assert!(Instant::now() < end, "never closed");
+        h.step();
+        if h.query_by_label(ryu_app::closing::TITLE).is_some() {
+            println!("\nasked");
+            if then == "leave" {
+                h.get_by_label(&ryu_app::closing::leave(1)).click();
+                h.step();
+            }
+        }
+        let root = &h.output().viewport_output[&egui::ViewportId::ROOT];
+        went = root.commands.contains(&egui::ViewportCommand::Close) && close(&mut h);
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    std::process::exit(0);
+}
+
+/// An item renamed, then [`a_window_that_closes`] with the catalogue's lock
+/// held by this process until it says `until` or has gone: whether it asked, and
+/// whether its undo was made.
+fn closes(name: &str, then: &str, until: &str) -> (bool, bool) {
+    use std::io::BufRead;
+    let root = ryuplm_app::core::link::find_root(&catalogue(name, 30)).unwrap();
+    let rows = cli(&root, &["item", "list"]);
+    let id = rows["items"][0]["id"].as_str().unwrap().to_owned();
+    let named = || cli(&root, &["item", "show", &id])["item"]["name"].clone();
+    let was = named();
+    agent(&root, "item.edit", json!({"item": id, "name": "Changed"}));
+    assert_eq!(named(), "Changed");
+    let held = ryu_session::lock::try_take::<ryuplm::Plm>(&root, "import.run").unwrap();
+    let mut held = Some(held.expect("nobody else has it"));
+    let run = std::env::var("RYUPLM_RUNTIME_DIR").unwrap();
+    let mut child = std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", "a_window_that_closes", "--nocapture"])
+        .env(CLOSING, format!("{}\n{run}\n{then}", root.display()))
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut asked = false;
+    for line in std::io::BufReader::new(child.stdout.take().unwrap()).lines() {
+        let line = line.unwrap();
+        asked |= line == "asked";
+        if line == until {
+            held = None;
+        }
+    }
+    assert!(child.wait().unwrap().success());
+    // The daemon sees that the window has gone, then the lock is free.
+    std::thread::sleep(Duration::from_millis(500));
+    drop(held);
+    std::thread::sleep(Duration::from_secs(1));
+    (asked, named() == was)
+}
+
+/// #2628: an undo sent just before the window closes, while another process
+/// has the catalogue's lock. The window says it isn't saved and waits, and
+/// closes by itself once it is.
+#[test]
+fn a_window_waits_for_an_edit_sent_just_before_it_closes() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    assert_eq!(closes("closing", "wait", "asked"), (true, true));
+}
+
+/// The other choice: the window closes, and the undo isn't made later.
+#[test]
+fn a_window_closed_anyway_doesnt_save_later() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    assert_eq!(closes("closing-anyway", "leave", "never"), (true, false));
 }

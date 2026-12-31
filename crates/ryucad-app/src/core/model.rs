@@ -497,6 +497,11 @@ impl Pose {
         z: [0.0, 0.0, 1.0],
     };
 
+    /// A pose as the daemon writes one.
+    pub fn from_json(v: &Value) -> Pose {
+        Pose::of(triple(&v["origin_m"]), triple(&v["z"]), triple(&v["x"]))
+    }
+
     /// The pose with its origin at `origin`, its z along `z` and its x
     /// along `x` made perpendicular to it, as the daemon builds poses.
     pub fn of(origin: [f64; 3], z: [f64; 3], x: [f64; 3]) -> Pose {
@@ -513,6 +518,20 @@ impl Pose {
             z[0] * x[1] - z[1] * x[0],
         ];
         Pose { origin, x, y, z }
+    }
+
+    /// Whether both are one placement, as two of the daemon's answers give
+    /// it: one may write the axes as they are stored and another made unit,
+    /// so [`Pose::of`] rounds them differently (#2541).
+    pub fn is_at(&self, other: &Pose) -> bool {
+        const NEAR: f64 = 1e-9;
+        [
+            (self.origin, other.origin),
+            (self.x, other.x),
+            (self.z, other.z),
+        ]
+        .iter()
+        .all(|(a, b)| (0..3).all(|k| (a[k] - b[k]).abs() <= NEAR))
     }
 
     /// A direction in the part's frame, in the model's.
@@ -588,6 +607,9 @@ pub struct Solid {
     pub boundaries: Option<u64>,
     /// A reference import's body, here or in an insert's source.
     pub reference: bool,
+    /// Which tint its cut faces take: its part's
+    /// (`ryucad::render::cut_tint`), an occurrence's the part it places.
+    pub tint: u8,
 }
 
 impl Solid {
@@ -698,9 +720,7 @@ impl Part {
                             solve: i.get("solve").map(|s| {
                                 (text(&s["state"]), s["dof"].as_u64().unwrap_or_default())
                             }),
-                            pose: i.get("pose").map(|p| {
-                                Pose::of(triple(&p["origin_m"]), triple(&p["z"]), triple(&p["x"]))
-                            }),
+                            pose: i.get("pose").map(Pose::from_json),
                             project: i["rev"]["project"].as_str().map(str::to_owned),
                             dependency: i["rev"]["project"].as_str().map(str::to_owned),
                             outdated: None,
@@ -762,6 +782,7 @@ impl Part {
                 d.named = n;
             }
         }
+        let tint = ryucad::render::cut_tint(v["part"].as_str().unwrap_or_default());
         let solids: Vec<Solid> = v["solids"]
             .as_array()
             .into_iter()
@@ -776,6 +797,7 @@ impl Part {
                 sheet: s["kind"] == "sheet" && s["reference"] != true,
                 boundaries: s["boundaries"].as_u64(),
                 reference: s["reference"] == true,
+                tint,
             })
             .collect();
         let assembly = v["kind"] == "assembly";
@@ -799,6 +821,7 @@ impl Part {
                         .next()
                         .unwrap_or_default()
                         .to_owned();
+                    let tint = ryucad::render::cut_tint(&o.part);
                     o.solids.iter().map(move |(s, h)| Solid {
                         id: format!("{}/{s}", o.path),
                         features: vec![top.clone()],
@@ -807,6 +830,7 @@ impl Part {
                         sheet: o.sheets.contains(s),
                         boundaries: None,
                         reference: false,
+                        tint,
                     })
                 })
                 .collect(),
@@ -1005,6 +1029,10 @@ pub struct Model {
     /// Bodies whose mesh failed in a way that may pass: how often it was
     /// tried again, and when it is due next ([`Model::retry_mesh`]).
     pub(crate) mesh_retries: BTreeMap<BodyKey, (usize, Option<Instant>)>,
+    /// The bodies a cancel left out, by hash and each part that showed
+    /// them then: no report asks for them, until the person does, they
+    /// change, or a mesh comes for another part (#2574).
+    pub(crate) left_out: BTreeMap<String, BTreeSet<String>>,
     /// The daemon went with requests unanswered: the next part list has
     /// every loaded part ask for what it lacks (#2281).
     pub(crate) lost_answers: bool,
@@ -1108,16 +1136,10 @@ pub struct Model {
     pub sheets: crate::core::sheet::Cache,
     /// The flat view (View > Flat pattern), while on.
     pub flat_view: Option<crate::core::flat::FlatView>,
-    /// The faces of the bend under the pointer in the Part tile's bend
-    /// table, painted in the hover colour.
-    pub sheet_hover: Vec<String>,
-    /// The faces of the form place under the pointer in the Properties
-    /// tile, painted in the hover colour (#1510).
-    pub form_hover: Vec<String>,
     /// What a tile lights up in the scene, each reference in its colour
     /// (sRGB), over the selection: instances (`<asm>/<path>`, all they
-    /// place), faces, edges or vertices. The tile that sets it clears it,
-    /// and hands the same list back while nothing changes: it is then
+    /// place), faces, edges or vertices. The row under a panel's pointer
+    /// sets it ([`crate::core::hover`]), which clears it, and hands the same list back while nothing changes: it is then
     /// neither copied nor worked out again. Setting it doesn't move
     /// [`Model::generation`].
     pub lit: Arc<Vec<(String, [f32; 3])>>,
@@ -1182,7 +1204,19 @@ impl Model {
         Self::mark(&self.marks, &mut part);
         let id = part.id.clone();
         // The report says where everything is now.
+        let dragged = self.preview.len();
         self.preview.retain(|(a, _), _| *a != id);
+        // The report the window has already: the daemon tells of an
+        // agent's edits a little after they are made, and the window may
+        // have read them meanwhile. Nothing worked out from the model is
+        // worked out again (#2556); only what it lacks is asked for.
+        if dragged == self.preview.len() && self.parts.get(&id) == Some(&part) {
+            return (part.solids.iter())
+                .filter(|s| s.hash.is_some())
+                .map(|s| (id.clone(), s.id.clone()))
+                .filter(|k| !self.meshes.contains_key(k))
+                .collect();
+        }
         // Meshes of solids that are gone, or changed, go, and other levels
         // of bodies nothing shows any more.
         self.meshes.retain(|(p, s), m| {
@@ -1214,14 +1248,26 @@ impl Model {
                 self.showing.entry(h.clone()).or_default().insert(key);
             }
         }
+        let holds = |h: &String| part.solids.iter().any(|s| s.hash.as_ref() == Some(h));
+        self.left_out.retain(|h, parts| {
+            if parts.contains(&id) && !holds(h) {
+                parts.remove(&id);
+            }
+            !parts.is_empty()
+        });
         self.parts.insert(id, part);
         self.generation += 1;
         wanted
     }
 
     /// Marks every loaded instance with its dependency's name and any
-    /// newer label, now and in every report after.
+    /// newer label, now and in every report after. They are read again
+    /// after every change, and seldom differ: the same marks change
+    /// nothing (#2556).
     pub fn set_marks(&mut self, marks: crate::core::deps::Marks) {
+        if self.marks == marks {
+            return;
+        }
         self.marks = marks;
         for part in self.parts.values_mut() {
             Self::mark(&self.marks, part);
@@ -1307,8 +1353,12 @@ impl Model {
                 continue;
             };
             if let Some(m) = here.get(&hash).cloned() {
+                self.left_out.remove(&hash);
                 self.meshes.insert(key, m);
                 self.generation += 1;
+                continue;
+            }
+            if self.left_out.get(&hash).is_some_and(|p| p.contains(&key.0)) {
                 continue;
             }
             if asked.insert(hash.clone()) {
@@ -1326,6 +1376,31 @@ impl Model {
         if self.asked.get(key).is_some_and(|h| h == hash) {
             self.asked.remove(key);
         }
+    }
+
+    /// Meshing the bodies hashed so was cancelled: they are left out of
+    /// every part that shows them now, as one mesh serves them all.
+    pub(crate) fn leave_out(&mut self, hashes: impl IntoIterator<Item = String>) {
+        for hash in hashes {
+            let shown = self.showing.get(&hash).into_iter().flatten();
+            let parts: BTreeSet<String> = shown.map(|(p, _)| p.clone()).collect();
+            if !parts.is_empty() {
+                self.left_out.entry(hash).or_default().extend(parts);
+            }
+        }
+    }
+
+    /// Nothing is left out of `part` any more.
+    pub(crate) fn take_back(&mut self, part: &str) {
+        self.left_out.retain(|_, parts| {
+            parts.remove(part);
+            !parts.is_empty()
+        });
+    }
+
+    /// Whether a cancel left anything out of `part`.
+    pub(crate) fn leaves_out(&self, part: &str) -> bool {
+        self.left_out.values().any(|parts| parts.contains(part))
     }
 
     /// The bodies the loaded part `id` shows whose meshes aren't here.
@@ -1526,6 +1601,7 @@ impl Model {
         self.listed.remove(id);
         self.meshes.retain(|(p, _), _| p != id);
         self.mesh_retries.retain(|(p, _), _| p != id);
+        self.take_back(id);
         self.asked.retain(|(p, _), _| p != id);
         self.sketches.retain(|(p, _), _| p != id);
         self.sketches_asked.retain(|(p, _), _| p != id);
@@ -1552,6 +1628,7 @@ impl Model {
             0 => self.unmeshed.remove(&body.hash),
             n => self.unmeshed.insert(body.hash.clone(), n),
         };
+        self.left_out.remove(&body.hash);
         let body = Arc::new(body);
         let showing: Vec<BodyKey> = self
             .showing
@@ -1578,6 +1655,31 @@ impl Model {
             .collect();
         out.sort();
         out
+    }
+
+    /// An entity's reference as a panel's row says it: `face 3c1f09ab of
+    /// bracket/base`, what it is left out until its mesh has come. Anything
+    /// but a stable name's is itself.
+    pub fn said(&self, reference: &str) -> String {
+        let whole = || reference.to_owned();
+        let Some((of, name)) = reference.rsplit_once('/') else {
+            return whole();
+        };
+        if name.len() != 32 || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return whole();
+        }
+        let key = of
+            .split_once('/')
+            .map(|(p, b)| (p.to_owned(), b.to_owned()));
+        let body = key.and_then(|k| self.mesh_of(&k));
+        let mesh = body.and_then(|b| b.mesh.as_ref().ok());
+        let same = |n: &[u8; 16]| ryucad::mesh::name_hex(n) == name;
+        let what = match mesh {
+            Some(m) if m.faces.iter().any(|f| same(&f.name)) => "face ",
+            Some(m) if m.edges.iter().any(|(n, _)| same(n)) => "edge ",
+            _ => "",
+        };
+        format!("{what}{} of {of}", &name[24..])
     }
 
     /// The mesh `key` is drawn with at the user's display quality: the
@@ -1822,6 +1924,50 @@ impl Model {
             .map(|path| (asm.to_owned(), path.to_owned()))
     }
 
+    /// Every occurrence of the project's own `part` in `asm`, by reference
+    /// (`<asm>/<path>`), where the window shows `asm`; else none. An
+    /// assembly's are the instances that place it, at any depth.
+    pub fn instances_of(&self, asm: &str, part: &str) -> Vec<String> {
+        let Some(p) = self.parts.get(asm).filter(|_| self.shown().contains(&asm)) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if !self.parts.get(part).is_some_and(|p| p.assembly) {
+            let mine = |o: &&Occurrence| o.part == part && o.project.is_none();
+            out.extend(
+                p.occurrences
+                    .iter()
+                    .filter(mine)
+                    .map(|o| format!("{asm}/{}", o.path)),
+            );
+            return out;
+        }
+        // An assembly that holds itself is refused, so this ends; the
+        // depth is bounded all the same.
+        let mut next = vec![(p, asm.to_owned(), 0)];
+        while let Some((p, at, depth)) = next.pop() {
+            // An instance's own path, and those of a pattern's copies of it
+            // (`ring:1/pin`).
+            let copies = p.features.iter().flat_map(|f| &f.copies);
+            let ids = p.features.iter().map(|f| &f.id).chain(copies);
+            for path in ids {
+                let id = path.rsplit('/').next().unwrap_or(path);
+                let placed = p.feature(id).and_then(|f| f.instance.as_ref());
+                let Some(i) = placed.filter(|i| i.project.is_none()) else {
+                    continue;
+                };
+                let at = format!("{at}/{path}");
+                match self.parts.get(&i.part) {
+                    _ if i.part == part => out.push(at),
+                    Some(q) if depth < 64 => next.push((q, at, depth + 1)),
+                    _ => {}
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
     /// Sets where the explode drawn moves `part`'s occurrences (`None`
     /// for no explode); returns whether anything moved.
     pub fn explode(
@@ -1902,6 +2048,7 @@ impl Model {
         self.unmeshed.clear();
         self.asked.clear();
         self.mesh_retries.clear();
+        self.left_out.clear();
         self.levels.clear();
         self.levels_asked.clear();
         self.reindexed.clear();
@@ -2115,6 +2262,12 @@ impl Model {
             .get(&key.0)
             .and_then(|p| p.solid(&key.1))
             .is_some_and(|s| s.sheet)
+    }
+
+    /// Which tint `key`'s cut faces take ([`Solid::tint`]).
+    pub fn tint(&self, key: &BodyKey) -> u8 {
+        let solid = self.parts.get(&key.0).and_then(|p| p.solid(&key.1));
+        solid.map_or(0, |s| s.tint)
     }
 
     /// The meshes of the parts the window shows that it hides: what
@@ -2490,6 +2643,40 @@ mod tests {
         assert_eq!(placed(&m).dependency.as_deref(), Some("fasteners"));
     }
 
+    /// #2556: a report or marks the window has already change nothing, so
+    /// nothing worked out from the model is worked out again; what is
+    /// missing is still asked for, and any difference is taken.
+    #[test]
+    fn what_the_window_has_already_changes_nothing() {
+        let mut m = Model::default();
+        let (one, two) = (
+            report(&[("a", Some("h1")), ("b", Some("h2"))]),
+            report(&[("a", Some("h1")), ("b", Some("h3"))]),
+        );
+        let wanted = m.apply_part(&one);
+        let part = wanted[0].0.clone();
+        assert_eq!(wanted.len(), 2);
+        let g = m.generation;
+        assert_eq!(m.apply_part(&one), wanted, "still missing");
+        m.set_marks(crate::core::deps::Marks::default());
+        assert_eq!(m.generation, g);
+
+        // A drag's preview ends with the next report, the same or not.
+        let there = Pose::of([1.0, 0.0, 0.0], [0.0, 0.0, 1.0], [1.0, 0.0, 0.0]);
+        m.preview.insert((part.clone(), "a".into()), there);
+        m.apply_part(&one);
+        assert!(m.preview.is_empty() && m.generation > g);
+
+        // A change, and a part that went and came back, are taken.
+        let g = m.generation;
+        m.apply_part(&two);
+        assert!(m.generation > g);
+        m.remove_part(&part);
+        let g = m.generation;
+        assert_eq!(m.apply_part(&two).len(), 2);
+        assert!(m.generation > g);
+    }
+
     /// A part of solids, each founded by one feature with its hash, or
     /// failed.
     fn report(hashes: &[(&str, Option<&str>)]) -> Value {
@@ -2591,6 +2778,35 @@ mod tests {
         m.apply_part(&sketched("r4", true));
         assert_eq!(m.clear_sketches(), ["p"]);
         assert_eq!(m.ask_sketches("p").len(), 1);
+    }
+
+    #[test]
+    fn a_parts_instances_are_those_of_the_assembly_shown_at_any_depth() {
+        let at = |path: &str, part: &str| {
+            json!({"path": path, "part": part, "solids": [],
+                   "pose": {"origin_m": [0, 0, 0], "z": [0, 0, 1], "x": [1, 0, 0]}})
+        };
+        let places = |id: &str, part: &str| {
+            json!({"id": id, "type": "instance", "ok": true, "hash": "x",
+                   "instance": {"part": part, "rev": "working"}})
+        };
+        let mut m = Model::default();
+        m.apply_part(&json!({"part": "bolt", "revision": "r", "features": []}));
+        m.apply_part(&json!({"part": "sub", "revision": "r", "kind": "assembly",
+            "features": [places("b1", "bolt")], "occurrences": [at("b1", "bolt")]}));
+        m.apply_part(&json!({"part": "top", "revision": "r", "kind": "assembly",
+            "features": [places("s1", "sub"), places("s2", "sub"), places("b", "bolt"),
+                {"id": "row", "type": "instance_pattern", "ok": true, "hash": "x",
+                 "instance_pattern": {"copies": [{"copy": "row:1", "seed": "s2"}]}}],
+            "occurrences": [at("s1/b1", "bolt"), at("s2/b1", "bolt"), at("b", "bolt")]}));
+        m.focus = Some("top".to_owned());
+        assert_eq!(
+            m.instances_of("top", "bolt"),
+            ["top/s1/b1", "top/s2/b1", "top/b"]
+        );
+        assert_eq!(m.instances_of("top", "sub"), ["top/s1", "top/s2"]);
+        // An assembly that isn't on screen has nothing to light.
+        assert!(m.instances_of("sub", "bolt").is_empty());
     }
 
     #[test]

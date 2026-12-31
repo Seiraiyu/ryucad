@@ -199,10 +199,11 @@ pub fn target(session: &Session, s: &str) -> Result<String> {
             let eco = &cat.ecos[&id];
             // The part the ECO lists, by ID or by its number while the
             // catalogue still has it: a finding may name a part since gone.
-            let part = Id::parse(p, "part")
-                .ok()
-                .filter(|x| eco.lists(x))
-                .or_else(|| cat.find_part(p).ok().filter(|x| eco.lists(x)));
+            let part = match Id::parse(p, "part").ok().filter(|x| eco.lists(x)) {
+                Some(x) => Some(x),
+                None => crate::load::or_missing(cat.find_part(p).map(Some), |_| Ok(None))?
+                    .filter(|x| eco.lists(x)),
+            };
             match part {
                 Some(part) => Ok(Ref::Affected(id, part).text()),
                 None => Err(Error::new(

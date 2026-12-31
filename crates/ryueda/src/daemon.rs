@@ -73,6 +73,10 @@ impl ryu_session::Serve for Eda {
         "batch",
     ];
 
+    fn writes(req: &Call) -> bool {
+        req.writes()
+    }
+
     fn version() -> VersionInfo {
         VersionInfo::current()
     }

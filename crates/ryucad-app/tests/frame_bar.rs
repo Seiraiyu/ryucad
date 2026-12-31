@@ -8,7 +8,12 @@
 //! 3 (Activity), on the frame outside the viewport, and 44.D the whole
 //! frame in 1 and 2, one occurrence moving every frame in 2, the motion
 //! in 6 and #1514's repro in 7: design 1384's bars. Scenario 8 is a large
-//! selection (#2428) and 9 X-ray (design 1838). The bars are under `RYUCAD_BARS=1`
+//! selection (#2428), 9 X-ray (design 1838) and 10 the Explode panel over a
+//! thousand steps (design 1835), 11 a thousand annotations, 12 five
+//! thousand equations, 13 a BOM of a thousand lines and 14 a thousand
+//! branches, each scrolled; 15 is a scene too heavy on purpose, which must
+//! miss (#2607). A whole frame's worst is until the graphics card has drawn
+//! it. The bars are under `RYUCAD_BARS=1`
 //! (ten times looser without; a software adapter is refused). Ignored by
 //! default: it means something only on hardware.
 //!
@@ -74,6 +79,59 @@ fn hardware() -> bool {
     true
 }
 
+thread_local! {
+    /// The device this test's window draws on ([`window`]), and its queue.
+    static DEVICE: std::cell::RefCell<Option<(eframe::wgpu::Device, eframe::wgpu::Queue)>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// One frame, then a wait until the graphics card has drawn it: the
+/// frame's own times, and how long the card still took. Without the wait
+/// the frames, made faster than a slow card draws them, queue up, and now
+/// and then one waits in `render` for the queue to empty, which a window
+/// drawing at its screen's rate never does (#2607). `more` is called
+/// between the two, to queue more work on the card.
+fn stepped(h: &mut Harness<'static, App>, more: &impl Fn()) -> (Frame, Duration) {
+    h.step();
+    let frame = clock::last();
+    let t = Instant::now();
+    more();
+    DEVICE.with(|d| {
+        let d = d.borrow();
+        let (device, _) = d.as_ref().expect("`window` made the window");
+        let all = eframe::wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(Duration::from_secs(30)),
+        };
+        device.poll(all).expect("the card draws the frame");
+    });
+    (frame, t.elapsed())
+}
+
+/// Work for the graphics card besides the window's: 64 MiB copied from
+/// one buffer to another, `n` times when called.
+fn card_work() -> impl Fn(usize) {
+    use eframe::wgpu;
+    const SIZE: u64 = 64 << 20;
+    let (device, queue) = DEVICE.with(|d| d.borrow().clone().expect("`window` made the window"));
+    let buffer = || {
+        device.create_buffer(&wgpu::BufferDescriptor {
+            label: Some("card work"),
+            size: SIZE,
+            usage: wgpu::BufferUsages::COPY_SRC | wgpu::BufferUsages::COPY_DST,
+            mapped_at_creation: false,
+        })
+    };
+    let (a, b) = (buffer(), buffer());
+    move |n| {
+        let mut encoder = device.create_command_encoder(&Default::default());
+        for _ in 0..n {
+            encoder.copy_buffer_to_buffer(&a, 0, &b, 0, SIZE);
+        }
+        queue.submit([encoder.finish()]);
+    }
+}
+
 /// The window at the mockups' size on `p`, its tiles the default, on
 /// the adapter the window itself would choose (`platform::wgpu_options`).
 /// egui_kittest's own `.wgpu()` prefers a software adapter, so before
@@ -95,6 +153,7 @@ fn window(p: &Project) -> Harness<'static, App> {
         );
     }
     eprintln!("window adapter: {} ({:?})", info.name, info.backend);
+    DEVICE.with(|d| *d.borrow_mut() = Some((rs.device.clone(), rs.queue.clone())));
     Harness::builder()
         .with_size(egui::vec2(1600.0, 1000.0))
         .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
@@ -170,10 +229,12 @@ fn listed(a: &App, s: &Summary) -> bool {
     a.opened().ws.model.listed.len() >= s.parts
 }
 
-/// Every frame of a scenario, and whether it stalled.
+/// Every frame of a scenario, how long the graphics card still took after
+/// each, and whether it stalled.
 #[derive(Default)]
 struct Run {
     frames: Vec<Frame>,
+    card: Vec<Duration>,
     stalled: bool,
 }
 
@@ -182,15 +243,25 @@ struct Run {
 fn measure(
     h: &mut Harness<'static, App>,
     n: usize,
+    each: impl FnMut(&mut Harness<'static, App>, usize),
+) -> Run {
+    measure_with(h, n, each, || {})
+}
+
+/// [`measure`], with `more` queued on the graphics card behind each frame.
+fn measure_with(
+    h: &mut Harness<'static, App>,
+    n: usize,
     mut each: impl FnMut(&mut Harness<'static, App>, usize),
+    more: impl Fn(),
 ) -> Run {
     let mut run = Run::default();
     for i in 0..n {
         each(h, i);
-        h.step();
-        let f = clock::last();
+        let (f, card) = stepped(h, &more);
         let stall = f.total > STALL;
         run.frames.push(f);
+        run.card.push(card);
         if stall {
             run.stalled = true;
             break;
@@ -213,16 +284,38 @@ fn outside_viewport(run: &Run) -> Vec<f64> {
         .collect()
 }
 
-/// Asserts a bar of design 1384's on `run`'s whole frames: their median
-/// and worst, in milliseconds (44.D).
-fn frame_bar(what: &str, run: &Run, median: f64, worst: f64) {
-    let (m, _, w) = stats(run.frames.iter().map(|f| ms(f.total)).collect());
-    assert!(
-        !run.stalled && m <= bar(median) && w <= bar(worst),
-        "{what}: the frame's median {m:.2} ms (bar {}), worst {w:.2} ms (bar {})",
+/// Each frame until the graphics card has drawn it, in milliseconds: its
+/// own time and what the card still took after. What a person waits for,
+/// so a scene too heavy for the card is as late as one too heavy for the
+/// processor (#2607).
+fn drawn_in(run: &Run) -> Vec<f64> {
+    assert_eq!(run.frames.len(), run.card.len(), "every frame waited for");
+    (run.frames.iter().zip(&run.card))
+        .map(|(f, card)| ms(f.total + *card))
+        .collect()
+}
+
+/// Whether `run` meets a bar of design 1384's on its whole frames: their
+/// median, in milliseconds (44.D), and the worst until the card has drawn
+/// it. What misses, if it doesn't.
+fn judged(run: &Run, median: f64, worst: f64) -> Result<(), String> {
+    let (m, ..) = stats(run.frames.iter().map(|f| ms(f.total)).collect());
+    let (.., w) = stats(drawn_in(run));
+    if !run.stalled && m <= bar(median) && w <= bar(worst) {
+        return Ok(());
+    }
+    Err(format!(
+        "the frame's median {m:.2} ms (bar {}), worst until the card has drawn it {w:.2} ms (bar {})",
         bar(median),
         bar(worst)
-    );
+    ))
+}
+
+/// Asserts [`judged`].
+fn frame_bar(what: &str, run: &Run, median: f64, worst: f64) {
+    if let Err(e) = judged(run, median, worst) {
+        panic!("{what}: {e}");
+    }
 }
 
 /// The median, 95th percentile and worst of `v`, in milliseconds.
@@ -236,8 +329,9 @@ fn stats(mut v: Vec<f64>) -> (f64, f64, f64) {
 }
 
 /// Prints the run: the whole frame, then each phase anything was spent
-/// in (a top-level one with the phases under it), median, p95 and worst.
-/// Returns the whole frame's.
+/// in (a top-level one with the phases under it), median, p95 and worst,
+/// what the graphics card still took after the frame, and the two
+/// together, whose worst [`frame_bar`] judges. Returns the whole frame's.
 fn report(name: &str, run: &Run) -> (f64, f64, f64) {
     let total = stats(run.frames.iter().map(|f| ms(f.total)).collect());
     eprintln!(
@@ -275,7 +369,32 @@ fn report(name: &str, run: &Run) -> (f64, f64, f64) {
         };
         eprintln!("   {name:<14} {:>8.2} {:>8.2} {:>8.2}", s.0, s.1, s.2);
     }
+    let card = run.card.iter().copied().map(ms).collect();
+    for (name, v) in [("(card, after)", card), ("frame and card", drawn_in(run))] {
+        let s = stats(v);
+        eprintln!("   {name:<14} {:>8.2} {:>8.2} {:>8.2}", s.0, s.1, s.2);
+    }
     total
+}
+
+#[test]
+fn a_frame_the_card_draws_late_misses_the_bar() {
+    let run = |frame: u64, card: u64| Run {
+        frames: vec![
+            Frame {
+                total: Duration::from_millis(frame),
+                own: Vec::new(),
+            };
+            3
+        ],
+        card: vec![Duration::from_millis(card); 3],
+        stalled: false,
+    };
+    // Past the bars whether or not they are ten times looser.
+    let late = bar(16.0) as u64 + 1;
+    assert_eq!(judged(&run(2, 3), 6.0, 16.0), Ok(()));
+    assert!(judged(&run(2, late), 6.0, 16.0).is_err());
+    assert!(judged(&run(late, 0), 16.0, 16.0).is_err());
 }
 
 /// The process's CPU time so far (user and system), on Linux.
@@ -430,10 +549,10 @@ fn s3_a_burst_lands_then_activity_idles() {
     let t = Instant::now();
     let mut same: Option<((usize, usize, usize), Instant)> = None;
     loop {
-        h.step();
-        let f = clock::last();
+        let (f, card) = stepped(&mut h, &|| {});
         let stall = f.total > STALL;
         landing.frames.push(f);
+        landing.card.push(card);
         let a = h.state();
         let settled = if listed(a, &summary) && quiet(a) {
             let now = shape(a);
@@ -758,7 +877,7 @@ fn s7_a_motion_and_the_pointer_after_three_rebuilds() {
     report("7. after three rebuilds, motion and pointer, 2 min", &run);
     processor("after three rebuilds, motion and pointer", used, 0.5);
     // Design 1384's bar: no frame over 50 ms in two minutes.
-    let worst = stats(run.frames.iter().map(|f| ms(f.total)).collect()).2;
+    let worst = stats(drawn_in(&run)).2;
     assert!(
         !run.stalled && worst <= bar(50.0),
         "after three rebuilds, motion and pointer: worst {worst:.2} ms (bar {})",
@@ -922,4 +1041,333 @@ fn s9_x_ray() {
         frame_bar(what, run, 6.0, 16.0);
     }
     frame_bar("X pressed", &presses, 16.0, 16.0);
+}
+
+/// The bars catch a scene too heavy for the graphics card (#2607): X-ray
+/// over 4,500 instances is drawn in a larger and larger window, until the card
+/// alone needs longer than a frame may take, and that run misses the bar.
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s15_a_scene_too_heavy_for_the_card_misses() {
+    if !hardware() {
+        return;
+    }
+    let p = Project::named("frame-bar-heavy");
+    let summary = generate_into(&p);
+    let mut h = window(&p);
+    until(&mut h, "4,500 occurrences drawn", |a| listed(a, &summary));
+    h.state_mut().opened_mut().ws.set_xray(true);
+    wait_for(&mut h, "X-ray", |a| a.opened().ws.idle());
+    let mut first = 0.0;
+    for k in [1.0, 2.0, 3.0, 4.0, 5.0] {
+        // The window's size, not its scale: the app sets that itself.
+        h.set_size(egui::vec2(1600.0, 1000.0) * k);
+        until(&mut h, "drawn at the new size", |_| true);
+        measure(&mut h, 10, |_, _| {});
+        let run = measure(&mut h, 60, |_, _| {});
+        let r = h.state().opened().view.rect;
+        let pixels = r.area() * h.ctx.pixels_per_point().powi(2);
+        if k == 1.0 {
+            first = pixels;
+        }
+        assert!(
+            pixels >= 0.99 * k * k * first,
+            "{pixels} pixels, from {first}"
+        );
+        let size = format!("{:.0}x{:.0}", r.width(), r.height());
+        report(&format!("15. X-ray, a viewport of {size}"), &run);
+        if late(&run) {
+            return;
+        }
+    }
+    // A card that draws even that in time gets more to do behind each
+    // frame (before it, the frame itself can wait for the work).
+    let work = card_work();
+    for n in (0..14).map(|k| 1 << k) {
+        let run = measure_with(&mut h, 60, |_, _| {}, || work(n));
+        report(&format!("15. the same, and {n} copies of 64 MiB"), &run);
+        if late(&run) {
+            return;
+        }
+    }
+    panic!("nothing here keeps this card busy past the bar: give it more");
+}
+
+/// Whether the card's median alone is past a whole frame's worst; the bar
+/// must then refuse the run.
+fn late(run: &Run) -> bool {
+    let card = stats(run.card.iter().copied().map(ms).collect()).0;
+    if card <= bar(16.0) {
+        return false;
+    }
+    let e = judged(run, 6.0, 16.0).expect_err("a scene too heavy passes");
+    eprintln!("   misses, as it should: {e}");
+    true
+}
+
+/// Design 1835: an explode of 1,000 steps over 4,500 instances shown, the
+/// Explode panel at rest, scrolled, and with the pointer resting on the
+/// step that moves them all: 59.C's bars.
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s10_a_thousand_steps() {
+    const STEPS: usize = 1_000;
+    if !hardware() {
+        return;
+    }
+    let p = Project::named("frame-bar-steps");
+    let summary = generate_into(&p);
+    let mut h = window(&p);
+    until(&mut h, "4,500 occurrences drawn", |a| listed(a, &summary));
+    let (asm, paths) = {
+        let m = &h.state().opened().ws.model;
+        let (name, a) = (m.parts.iter())
+            .filter(|(_, p)| p.assembly)
+            .max_by_key(|(_, p)| p.occurrences.len())
+            .expect("the generator's assembly");
+        let paths: Vec<String> = a.occurrences.iter().map(|o| o.path.clone()).collect();
+        (name.clone(), paths)
+    };
+    assert_eq!(paths.len(), 4_500);
+    // The first moves them all, by the instances the assembly itself
+    // places; each of the others one more.
+    let tops: std::collections::BTreeSet<&str> =
+        (paths.iter()).filter_map(|p| p.split('/').next()).collect();
+    let mut steps = vec![serde_json::json!({"instances": tops, "translate": [0, 0, 40]})];
+    for k in 1..STEPS {
+        steps.push(serde_json::json!({
+            "instances": [paths[k * 4]],
+            "translate": [0, k % 7 * 10, 10 + k % 5],
+        }));
+    }
+    let steps = serde_json::Value::Array(steps).to_string();
+    p.ok(&["explode", "save", &asm, "apart", "--steps", &steps]);
+    h.state_mut().opened_mut().ws.wants_tile = Some("explode");
+    wait_for(&mut h, "the explode listed", |a| {
+        let x = &a.opened().ws.assembly.explodes;
+        a.opened().ws.idle() && x.list.first().is_some_and(|e| e.resolved.len() == STEPS)
+    });
+    (h.state_mut().opened_mut().ws).show_explode(Some("apart"), Some(1.0), false);
+    let on = asm.clone();
+    until(&mut h, "the explode shown", move |a| {
+        a.opened().ws.assembly.explodes.current(&on).is_some()
+    });
+    h.event(egui::Event::PointerGone);
+    measure(&mut h, 10, |_, _| {});
+    let built = h.state().opened().kept.explode.built;
+    let rest = measure(&mut h, 120, |_, _| {});
+    report("10. the Explode panel, 1,000 steps, at rest", &rest);
+    let all = h.get_by_label_contains(", 4500, Z +40").rect().center();
+    h.event(egui::Event::PointerMoved(all));
+    measure(&mut h, 10, |_, _| {});
+    assert_eq!(h.state().opened().ws.model.lit.len(), 4_500);
+    let pointed = measure(&mut h, 120, |_, _| {});
+    report("10. the pointer on the step that moves all 4,500", &pointed);
+    let scrolled = measure(&mut h, 120, |h, _| {
+        h.event(egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Wheel,
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -200.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        });
+    });
+    report("10. the panel scrolled", &scrolled);
+    let kept = &h.state().opened().kept.explode;
+    assert_eq!(kept.built, built, "the lines are kept");
+    // Every case is printed before any is judged.
+    frame_bar("the Explode panel at rest", &rest, 6.0, 16.0);
+    frame_bar("a step of all 4,500 pointed at", &pointed, 6.0, 16.0);
+    frame_bar("the Explode panel scrolled", &scrolled, 6.0, 16.0);
+}
+
+/// `n` frames of the wheel turning down with the pointer at `over`.
+fn scrolling(h: &mut Harness<'static, App>, over: egui::Pos2, n: usize) -> Run {
+    h.event(egui::Event::PointerMoved(over));
+    measure(h, 10, |_, _| {});
+    measure(h, n, |h, _| {
+        h.event(egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Wheel,
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -200.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        });
+    })
+}
+
+/// The window in Direct edit, where a panel's rows have fields.
+fn editing(p: &Project) -> Harness<'static, App> {
+    use ryucad_app::core::modes::Mode;
+    let mut h = window(p);
+    wait_for(&mut h, "the project opened", |a| a.opened().ws.idle());
+    h.state_mut().opened_mut().ws.set_mode(Mode::Edit);
+    wait_for(&mut h, "Direct edit", |a| {
+        a.opened().ws.session.mode == Mode::Edit
+    });
+    h
+}
+
+/// Holds a panel's frames, but for the viewport's part of them, to 6 ms
+/// and none past 16 (ryucad 59.D).
+fn panel_bar(what: &str, run: &Run) {
+    let (m, _, w) = stats(outside_viewport(run));
+    eprintln!("   {what}, outside the viewport: median {m:.2} ms, worst {w:.2} ms");
+    assert!(
+        !run.stalled && m <= bar(6.0) && w <= bar(16.0),
+        "{what}, outside the viewport: median {m:.2} ms (bar {}), worst {w:.2} ms (bar {})",
+        bar(6.0),
+        bar(16.0)
+    );
+}
+
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s11_a_thousand_annotations() {
+    const MANY: usize = 1_000;
+    if !hardware() {
+        return;
+    }
+    let p = Project::named("frame-bar-annotations").with_part();
+    let body = "Round this one, it catches on the cable when the lid is closed.";
+    let face = format!("p/base/{}", common::face_up(&p, "p", "base", 1.0));
+    let made = p.ok(&["annotations", "add", &face, "--comment", body]);
+    let id = made["annotation"]["id"].as_str().unwrap().to_owned();
+    p.ok(&["annotations", "reply", &id, "1 mm or 2 mm?"]);
+    let folder = p.root.join("annotations");
+    let first = std::fs::read_to_string(folder.join(format!("{id}.json"))).unwrap();
+    // The rest are that one under IDs of their own, as a pull brings them.
+    let letters: Vec<char> = "abcdefghijklmnopqrstuvwxyz234567".chars().collect();
+    for k in 1..MANY {
+        let other = format!("zzzzzzzz{}{}", letters[k / 32], letters[k % 32]);
+        let text = first.replace(&id, &other);
+        std::fs::write(folder.join(format!("{other}.json")), text).unwrap();
+    }
+    let mut h = editing(&p);
+    until(&mut h, "the annotations read", |a| {
+        a.opened().ws.annotations.all.len() == MANY
+    });
+    h.state_mut().opened_mut().ws.wants_tile = Some("annotations");
+    measure(&mut h, 30, |_, _| {});
+    let over = h.get_by_label("Mine").rect().center() + egui::vec2(0.0, 80.0);
+    let rest = measure(&mut h, 120, |_, _| {});
+    report(
+        "11. the Annotations panel, 1,000 annotations, at rest",
+        &rest,
+    );
+    let scrolled = scrolling(&mut h, over, 120);
+    report("11. the panel scrolled", &scrolled);
+    assert!(
+        h.query_by_label("Mine")
+            .is_none_or(|n| n.rect().bottom() < over.y - 80.0),
+        "the panel didn't scroll"
+    );
+    panel_bar("the Annotations panel at rest", &rest);
+    panel_bar("the Annotations panel scrolled", &scrolled);
+}
+
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s12_five_thousand_equations() {
+    const MANY: usize = 5_000;
+    if !hardware() {
+        return;
+    }
+    let p = Project::named("frame-bar-equations").with_part();
+    let sets: Vec<String> = (0..MANY)
+        .map(|k| format!("size_{k:04}={k} mm + 1 mm"))
+        .collect();
+    let mut args = vec!["param", "set", "p"];
+    args.extend(sets.iter().map(String::as_str));
+    p.ok(&args);
+    let mut h = editing(&p);
+    until(&mut h, "the part drawn", |a| drawn(a, 1));
+    h.state_mut().opened_mut().ws.wants_tile = Some("equations");
+    wait_for(&mut h, "the equations listed", |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && (ws.parameters.equations.as_ref()).is_some_and(|e| e.rows.len() >= MANY)
+    });
+    measure(&mut h, 30, |_, _| {});
+    let over = h.get_by_label("p size_0000").rect().center();
+    let rest = measure(&mut h, 120, |_, _| {});
+    report("12. the Equations panel, 5,000 rows, at rest", &rest);
+    let scrolled = scrolling(&mut h, over, 120);
+    report("12. the panel scrolled", &scrolled);
+    assert!(
+        h.query_by_label("p size_0000").is_none(),
+        "the panel didn't scroll"
+    );
+    panel_bar("the Equations panel at rest", &rest);
+    panel_bar("the Equations panel scrolled", &scrolled);
+}
+
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s13_a_bom_of_a_thousand_lines() {
+    use serde_json::json;
+    const MANY: usize = 1_000;
+    if !hardware() {
+        return;
+    }
+    let p = Project::named("frame-bar-bom");
+    // None has a part number, so each is found wanting.
+    p.ok(&["pdm", "init"]);
+    let mut ops = vec![json!({"method": "part.create",
+        "params": {"part": "frame", "kind": "assembly"}})];
+    for k in 0..MANY {
+        let part = format!("part_{k:04}");
+        ops.push(json!({"method": "part.create", "params": {"part": part}}));
+        ops.push(json!({"method": "feature.add", "params": {"part": "frame",
+            "type": "instance", "id": format!("i{k}"), "of": part}}));
+    }
+    let file = p.root.parent().unwrap().join("bom.json");
+    std::fs::write(&file, json!({"ops": ops}).to_string()).unwrap();
+    p.ok(&["batch", file.to_str().unwrap()]);
+    let mut h = editing(&p);
+    h.state_mut().opened_mut().ws.wants_tile = Some("bom");
+    wait_for(&mut h, "the BOM listed", |a| {
+        a.opened().ws.idle() && a.opened().ws.pdm.bom.tree.len() == MANY
+    });
+    measure(&mut h, 30, |_, _| {});
+    let first = "BOM line 1: part_0000";
+    let over = h.get_by_label(first).rect().center();
+    h.event(egui::Event::PointerMoved(over));
+    let rest = measure(&mut h, 120, |_, _| {});
+    report("13. the BOM panel, 1,000 lines, one pointed at", &rest);
+    let scrolled = scrolling(&mut h, over, 120);
+    report("13. the panel scrolled", &scrolled);
+    assert!(h.query_by_label(first).is_none(), "the panel didn't scroll");
+    panel_bar("the BOM panel at rest", &rest);
+    panel_bar("the BOM panel scrolled", &scrolled);
+}
+
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s14_a_thousand_branches() {
+    const MANY: usize = 1_000;
+    if !hardware() {
+        return;
+    }
+    let p = Project::named("frame-bar-branches").with_part().committed();
+    let head = std::fs::read_to_string(p.root.join(".git/refs/heads/main")).unwrap();
+    let mut packed = "# pack-refs with: peeled fully-peeled sorted \n".to_owned();
+    for k in 0..MANY {
+        packed += &format!("{} refs/heads/branch-{k:04}\n", head.trim());
+    }
+    std::fs::write(p.root.join(".git/packed-refs"), packed).unwrap();
+    let mut h = editing(&p);
+    h.state_mut().opened_mut().ws.wants_tile = Some("branches");
+    wait_for(&mut h, "the branches listed", |a| {
+        a.opened().ws.idle() && a.opened().ws.branches.branches().len() > MANY
+    });
+    measure(&mut h, 30, |_, _| {});
+    let first = "Branch branch-0000";
+    let over = h.get_by_label(first).rect().center();
+    let rest = measure(&mut h, 120, |_, _| {});
+    report("14. the Branches panel, 1,000 branches, at rest", &rest);
+    let scrolled = scrolling(&mut h, over, 120);
+    report("14. the panel scrolled", &scrolled);
+    assert!(h.query_by_label(first).is_none(), "the panel didn't scroll");
+    panel_bar("the Branches panel at rest", &rest);
+    panel_bar("the Branches panel scrolled", &scrolled);
 }

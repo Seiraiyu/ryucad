@@ -68,6 +68,18 @@ fn viewing_sized(p: &Project, height: f32) -> Harness<'static, App> {
 
 /// A window `size` big at `ppp` pixels a point (2 is a Retina display, #1370).
 fn viewing_at(p: &Project, size: egui::Vec2, ppp: f32) -> Harness<'static, App> {
+    viewing_from(p, size, ppp, |_| {})
+}
+
+/// [`viewing_at`], with `start` run on the app before its first frame. The
+/// harness draws frames as it is built, and a small model can be loaded and
+/// framed by the time it returns (#2634).
+fn viewing_from(
+    p: &Project,
+    size: egui::Vec2,
+    ppp: f32,
+    start: impl FnOnce(&mut App) + 'static,
+) -> Harness<'static, App> {
     // Every window test shares the preferences: each window starts from
     // the default tiles, whatever the last one left. Set from a project
     // of its own: `p` may be damaged on purpose, and refuse the CLI.
@@ -84,7 +96,11 @@ fn viewing_at(p: &Project, size: egui::Vec2, ppp: f32) -> Harness<'static, App> 
         .with_size(size)
         .with_pixels_per_point(ppp)
         .wgpu()
-        .build_eframe(move |cc| App::open(&cc.egui_ctx, Some(&root), ryucad()))
+        .build_eframe(move |cc| {
+            let mut app = App::open(&cc.egui_ctx, Some(&root), ryucad());
+            start(&mut app);
+            app
+        })
 }
 
 /// [`viewing_sized`] at the usual height.
@@ -190,6 +206,20 @@ fn shown(h: &mut Harness<'static, App>, label: &str) {
         }
     }
     panic!("{label} never showed");
+}
+
+/// [`shown`], for what the daemon has to answer first.
+#[track_caller]
+fn shown_soon(h: &mut Harness<'static, App>, label: &str) {
+    let t = Instant::now();
+    while h.query_by_label(label).is_none() {
+        assert!(
+            t.elapsed() < Duration::from_secs(30),
+            "{label} never showed"
+        );
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
 }
 
 fn click(h: &Harness<'static, App>, pos: egui::Pos2) {
@@ -565,7 +595,8 @@ fn the_tree_groups_features_by_solid() {
     h.get_by(|n| {
         n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some("operation")
     });
-    h.get_by_label("targets: base");
+    h.get_by_label("Targets, 1 of 2");
+    h.get_by_label("base");
 }
 
 #[test]
@@ -1154,9 +1185,11 @@ fn a_load_ends_at_the_view_of_everything_however_it_arrives() {
     write(stage.path(), &spec, &[]);
     common::copy_project(stage.path(), &p.root);
     for work in [20, 16_384] {
-        let mut h = window(&p);
-        h.state_mut().opened_mut().view.landing_work = work;
-        let from = h.state().opened().view.nav.camera.clone();
+        // In View throughout: Direct edit's bar would make the view shorter,
+        // and a load already framed by then isn't framed again (#2634).
+        let mut h = viewing_from(&p, egui::vec2(1600.0, 1000.0), 1.0, move |a| {
+            a.opened_mut().view.landing_work = work;
+        });
         let t = Instant::now();
         loop {
             h.step();
@@ -1169,7 +1202,6 @@ fn a_load_ends_at_the_view_of_everything_however_it_arrives() {
             std::thread::sleep(Duration::from_millis(2));
         }
         let c = h.state().opened().view.nav.camera.clone();
-        assert!(c != from, "never framed");
         assert!(same_camera(&c, &whole_fit(&h, &c)), "{work} a frame: {c:?}");
     }
 }
@@ -1480,20 +1512,20 @@ fn the_property_panel_follows_the_shown_part() {
     h.get_by_label("boss (cylinder)").click();
     frames(&mut h, |a| a.opened().ws.forms.form.is_some());
     h.run_steps(2);
-    h.get_by_label("cylinder in part p");
+    h.get_by_label("Cylinder boss, p");
     p.ok(&["focus", "q"]);
     frames(&mut h, |a| {
         a.opened().ws.idle() && a.opened().ws.model.focus.as_deref() == Some("q")
     });
     h.run_steps(2);
-    assert!(h.query_by_label("cylinder in part p").is_none());
+    assert!(h.query_by_label("Cylinder boss, p").is_none());
     h.get_by_label("Choose a feature in the tree to see and edit it");
     p.ok(&["focus", "p"]);
     frames(&mut h, |a| {
         a.opened().ws.idle() && a.opened().ws.model.focus.as_deref() == Some("p")
     });
     h.run_steps(2);
-    h.get_by_label("cylinder in part p");
+    h.get_by_label("Cylinder boss, p");
 }
 
 #[test]
@@ -1757,15 +1789,24 @@ fn the_activity_tab_undoes_and_ctrl_z_does_too() {
     let mut h = window(&p);
     frames(&mut h, loaded);
     p.ok(&["feature", "edit", "p", "boss", "--param", "radius=5"]);
-    frames(&mut h, |a| !a.opened().ws.activity.entries.is_empty());
+    // The edit's own entry: the part's making may be listed before it
+    // comes (#2573).
+    frames(&mut h, |a| {
+        a.opened()
+            .ws
+            .activity
+            .entries
+            .iter()
+            .any(|e| e["method"] == "feature.edit")
+    });
     h.step();
     // It names what it changed, as a chip (the part's making has one too).
     assert!(h.get_all_by_label("p/boss").count() >= 2);
     // The agent's toast has an Undo of its own: out of the way.
     h.state_mut().opened_mut().ws.toasts = Default::default();
     h.step();
-    // Newest first: the top Undo is the edit's (past the toolbar's).
-    h.get_all_by_label("Undo").nth(1).unwrap().click();
+    // Its row's arrow undoes it.
+    h.get_by_label("Undo: edited p/boss").click();
     frames(&mut h, |a| {
         a.opened()
             .ws
@@ -2769,7 +2810,7 @@ fn a_parameter_is_edited_in_its_panel() {
         o.ws.idle() && o.ws.parameters.params.is_some() && o.ws.model.sketches.len() == 1
     });
     h.step();
-    h.get_by_label("Parameters of p");
+    h.get_by_label("Parameters, p");
     let field = h.get_all_by_value("20 mm").next().unwrap();
     field.set_text_value_accesskit("35 mm");
     h.step();
@@ -2818,11 +2859,11 @@ fn a_project_parameter_is_edited_in_the_equations_tile() {
     });
     h.step();
     // The project's parameter, and the box's field that reads it.
-    h.get_by_label("12 mm");
+    h.get_by_label("p/base, /params/x, wall * 3, 12 mm");
     let field = h.get_all_by_value("4 mm").next().unwrap();
     field.set_text_value_accesskit("6 mm");
-    h.step();
-    h.get_by_label("Apply project").click();
+    h.run_steps(2);
+    h.get_by_label("Apply project wall").click();
     frames(&mut h, |a| {
         a.opened()
             .ws
@@ -2838,7 +2879,7 @@ fn a_project_parameter_is_edited_in_the_equations_tile() {
     // The box's field, written by its pointer.
     let field = h.get_all_by_value("wall * 3").next().unwrap();
     field.set_text_value_accesskit("wall * 2");
-    h.step();
+    h.run_steps(2);
     h.get_by_label("Apply p/base /params/x").click();
     frames(&mut h, |a| {
         a.opened()
@@ -2850,6 +2891,105 @@ fn a_project_parameter_is_edited_in_the_equations_tile() {
     });
     let shown = p.ok(&["feature", "show", "p", "base"]);
     assert_eq!(shown["params"]["x"]["value"], "wall * 2");
+}
+
+/// Design 1835: Parameters' refusals in words under its table, gone with
+/// Revert; nothing to type in View, what was typed there again after it;
+/// and each Apply says how much it writes.
+#[test]
+fn the_parameter_panels_say_what_is_wrong_and_view_shows_no_fields() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use ryucad_app::core::modes::Mode;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_sketch();
+    let mut h = window(&p);
+    frames(&mut h, |a| a.opened().ws.idle());
+    show_tab(&mut h, "parameters");
+    frames(&mut h, |a| {
+        a.opened().ws.idle() && a.opened().ws.parameters.params.is_some()
+    });
+    h.run_steps(2);
+    let typed = |h: &Harness<'static, App>, t: &str| {
+        (h.query_all_by_role(Role::TextInput)).any(|n| n.value().as_deref() == Some(t))
+    };
+    let said = |h: &Harness<'static, App>, from: &str| {
+        h.query_all_by(|n| {
+            n.value().is_some_and(|v| v.starts_with(from))
+                || n.label().is_some_and(|v| v.starts_with(from))
+        })
+        .count()
+    };
+    let field = |h: &Harness<'static, App>, from: &str, to: &str| {
+        let f = (h.query_all_by_role(Role::TextInput)).find(|n| n.value().as_deref() == Some(from));
+        f.unwrap().set_text_value_accesskit(to);
+    };
+    field(&h, "20 mm", "nope * 2");
+    h.step();
+    h.get_by_label("Apply parameters").click();
+    frames(&mut h, |a| {
+        let p = a.opened().ws.parameters.params.as_ref().unwrap();
+        !p.saving && (p.error.is_some() || p.params.iter().any(|p| p.field.error.is_some()))
+    });
+    h.run_steps(2);
+    let p1 = h.state().opened().ws.parameters.params.clone().unwrap();
+    assert!(p1.error.is_some() || said(&h, "width: ") > 0, "{p1:?}");
+    h.get_by_label("Revert parameters").click();
+    h.run_steps(2);
+    assert!(typed(&h, "20 mm") && said(&h, "width: ") == 0);
+    // Its fault as it is typed is said the same way.
+    field(&h, "20 mm", "2 * (3 mm");
+    h.run_steps(2);
+    assert!(said(&h, "width: ") > 0);
+    h.get_by_label("Apply parameters").hover();
+    h.run_steps(8);
+    assert!(said(&h, "Writes every changed row") > 0);
+    menu(&mut h, "Tools", "Equations");
+    frames(&mut h, |a| a.opened().ws.parameters.equations.is_some());
+    h.run_steps(2);
+    field(&h, "20 mm", "21 mm");
+    h.run_steps(2);
+    h.get_by_label("Apply p width").hover();
+    h.run_steps(8);
+    assert!(said(&h, "Apply p width\nWrites only this row") > 0);
+    // View: text only, in both; then what was typed again.
+    let fields = |h: &Harness<'static, App>| {
+        let inputs = h.query_all_by_role(Role::TextInput);
+        let of = [
+            "width",
+            "p width",
+            "new parameter's name",
+            "new equation's name",
+        ];
+        inputs
+            .filter(|n| {
+                n.accesskit_node()
+                    .label()
+                    .is_some_and(|l| of.contains(&l.as_str()))
+            })
+            .count()
+    };
+    assert_eq!(fields(&h), 4);
+    h.state_mut().opened_mut().ws.set_mode(Mode::View);
+    frames(&mut h, |a| a.opened().ws.idle());
+    h.run_steps(2);
+    assert_eq!(fields(&h), 0);
+    for gone in [
+        "Apply parameters",
+        "Apply p width",
+        "Add a parameter",
+        "Add parameter",
+    ] {
+        assert!(h.query_by_label(gone).is_none(), "{gone}");
+    }
+    assert_eq!(said(&h, "width: "), 0, "it is of what was typed");
+    h.state_mut().opened_mut().ws.set_mode(Mode::Edit);
+    frames(&mut h, |a| a.opened().ws.idle());
+    h.run_steps(2);
+    assert!(typed(&h, "2 * (3 mm") && typed(&h, "21 mm"));
 }
 
 /// 35.F: a parameter with an open mark reads "unconfirmed" in the
@@ -2894,8 +3034,8 @@ fn a_parameter_with_an_open_mark_reads_unconfirmed() {
         o.ws.idle() && o.ws.parameters.params.is_some()
     });
     h.step();
-    h.get_by_label("Parameters of p");
-    h.get_by_label("unconfirmed");
+    h.get_by_label("Parameters, p");
+    h.get_by_label("width: unconfirmed, a 20 mm width");
     menu(&mut h, "Tools", "Equations");
     frames(&mut h, |a| {
         a.opened()
@@ -2906,8 +3046,15 @@ fn a_parameter_with_an_open_mark_reads_unconfirmed() {
             .is_some_and(|e| e.rows.len() >= 2)
     });
     h.step();
-    h.get_by_label("wall (unconfirmed)");
-    h.get_by_label("width (unconfirmed)");
+    // Each row's sign says it on hover.
+    for (row, why) in [
+        ("project, wall, 4 mm, 4 mm", "unconfirmed, 4 mm walls"),
+        ("p, width, 20 mm, 20 mm", "unconfirmed, a 20 mm width"),
+    ] {
+        h.get_by_label(row).hover();
+        h.run_steps(8);
+        h.get_by(|n| n.value().is_some_and(|v| v == why) || n.label().is_some_and(|l| l == why));
+    }
 }
 
 /// The compare has its diff and every ghost it wants.
@@ -2945,8 +3092,39 @@ fn a_compare_marks_the_tree_and_shows_what_changed() {
     frames(&mut h, |a| a.opened().view.chosen.is_some());
     h.step();
     show_tab(&mut h, "changes");
-    h.get_by_label("Changes since HEAD");
-    h.get_by_label("result: built → absent");
+    h.get_by_label("boss, removed");
+    h.get_by_label("result, built, absent");
+    let heads = |h: &Harness<'static, App>| {
+        let at = |text: &str| {
+            (h.output().shapes.iter().rev())
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos.x),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no {text} is drawn"))
+        };
+        at("HEAD") < at("Now")
+    };
+    assert!(heads(&h));
+    // With the revision drawn, the sides swap, and so do their headings.
+    // B is the viewport's: the pointer is over it.
+    let rect = h.state().opened().view.rect;
+    h.event(egui::Event::PointerMoved(rect.center()));
+    h.step();
+    hooked(&mut h, egui::Key::B, egui::Modifiers::NONE);
+    frames(&mut h, |a| {
+        let c = a.opened().ws.comparing.compare.as_ref();
+        compared(a) && c.is_some_and(|c| c.swapped.is_some())
+    });
+    h.step();
+    h.get_by_label("result, absent, built");
+    assert!(!heads(&h));
+    hooked(&mut h, egui::Key::B, egui::Modifiers::NONE);
+    frames(&mut h, |a| {
+        let c = a.opened().ws.comparing.compare.as_ref();
+        compared(a) && c.is_some_and(|c| c.swapped.is_none())
+    });
+    h.step();
     h.get_by_label("Stop comparing").click();
     frames(&mut h, |a| a.opened().ws.comparing.compare.is_none());
     h.step();
@@ -2956,8 +3134,14 @@ fn a_compare_marks_the_tree_and_shows_what_changed() {
     h.get_by_label("History").click();
     frames(&mut h, |a| a.opened().ws.activity.history.is_some());
     h.step();
-    h.get_by_label("Compare").click();
+    let commit = {
+        let log = h.state().opened().ws.activity.history.as_ref().unwrap();
+        log["commits"][0]["id"].as_str().unwrap()[..10].to_owned()
+    };
+    h.get_by_label(&format!("Compare with {commit}")).click();
     frames(&mut h, compared);
+    h.step();
+    h.get_by_label(&format!("Stop comparing with {commit}"));
     let head = p.ok(&["compare"])["compare"]["commit"].clone();
     assert_eq!(
         Some(
@@ -3165,13 +3349,29 @@ fn a_merge_conflict_is_settled_from_its_panel() {
         &h.state().opened().tiles,
         "conflicts"
     ));
-    h.get_by_label("merge in progress");
-    h.get_by_label("value in p/base").click();
-    h.step();
-    h.get_by_label("ours: 12 mm");
-    h.get_by_label("theirs: 15 mm");
+    h.get_by_label("Merge in progress, 1 left");
+    // Open, with nothing pressed.
+    h.get_by_label("p/base, value");
+    for (label, value) in [
+        ("Where", "/params/x"),
+        ("Ours", "12 mm"),
+        ("Theirs", "15 mm"),
+    ] {
+        h.get_by_label(label);
+        h.get_by_label(value);
+    }
+    // View has Show, and nothing that writes.
+    let mode = h.state().opened().ws.session.mode;
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .set_mode(ryucad_app::core::modes::Mode::View);
+    h.run_steps(3);
+    assert!(h.query_by_label("Take ours").is_none());
     h.get_by_label("Show").click();
     frames(&mut h, |a| a.opened().view.chosen.is_some());
+    h.state_mut().opened_mut().ws.set_mode(mode);
+    h.run_steps(3);
     h.get_by_label("Take theirs").click();
     frames(&mut h, |a| {
         a.opened()
@@ -3188,7 +3388,8 @@ fn a_merge_conflict_is_settled_from_its_panel() {
             .count(),
         2
     );
-    h.get_by_label("Settled, waiting for git add: parts/p/features/base.json");
+    h.get_by_label("Settled, 1");
+    h.get_by_label("parts/p/features/base.json");
     // Once committed, the panel goes.
     p.git(&["add", "."]);
     p.git(&["commit", "-q", "--no-edit"]);
@@ -3199,7 +3400,7 @@ fn a_merge_conflict_is_settled_from_its_panel() {
         &h.state().opened().tiles,
         "conflicts"
     ));
-    assert!(h.query_by_label("merge in progress").is_none());
+    assert!(h.query_by_label_contains("in progress").is_none());
     assert!(!h.state().title().contains("in progress"));
 }
 
@@ -3244,8 +3445,8 @@ fn parts_show_their_release_state_and_a_compare_marks_proposals() {
     frames(&mut h, |a| a.opened().view.chosen.is_some());
     h.step();
     show_tab(&mut h, "changes");
-    h.get_by_label("Part p");
-    h.get_by_label("state: in work → in work, A proposed");
+    h.get_by_label("Part p, proposes A");
+    h.get_by_label("state, in work, in work, A proposed");
 }
 
 #[test]
@@ -3263,8 +3464,17 @@ fn a_property_is_edited_in_the_part_section_and_pdm_set_up() {
         loaded(a) && o.ws.pdm.props.is_some() && o.ws.pdm.pdm_config.is_some()
     });
     h.step();
-    h.get_by_label("Properties of p");
-    // No ID yet: PDM is set up from the window.
+    h.get_by_role_and_label(egui::accesskit::Role::Heading, "p, in work");
+    // No ID yet: PDM is set up from the window, but not in View.
+    let mode = h.state().opened().ws.session.mode;
+    let set = |h: &mut Harness<'static, App>, mode| {
+        h.state_mut().opened_mut().ws.set_mode(mode);
+        h.run_steps(3);
+    };
+    set(&mut h, ryucad_app::core::modes::Mode::View);
+    h.get_by_label_contains("PDM isn't set up");
+    assert!(h.query_by_label("Set up PDM").is_none());
+    set(&mut h, mode);
     h.get_by_label("Set up PDM").click();
     // Set up, the window reads the part's properties again; typing before
     // that answer lands would be lost under it (seen on Windows CI, where
@@ -3289,6 +3499,10 @@ fn a_property_is_edited_in_the_part_section_and_pdm_set_up() {
     });
     let got = p.ok(&["props", "show", "p"]);
     assert_eq!(got["properties"][0]["value"], "100-0042");
+    // In View the same is read, and nothing is there to press.
+    set(&mut h, ryucad_app::core::modes::Mode::View);
+    h.get_by_label("100-0042");
+    assert!(h.query_by_label("Apply properties").is_none());
 }
 
 #[test]
@@ -3303,14 +3517,15 @@ fn a_release_is_proposed_synced_and_made_obsolete_from_the_releases_tab() {
     let p = p.committed();
     // Taller: the tab's buttons sit under the status line at 1000 under
     // the mode bar.
-    let mut h = sized(&p, 1150.0);
+    let mut h = sized(&p, 1500.0);
     frames(&mut h, loaded);
     h.get_by_label("Releases").click();
     frames(&mut h, |a| {
         a.opened().ws.idle() && a.opened().ws.pdm.releases.list.is_some()
     });
     h.step();
-    h.get_by_label("Releases of p");
+    let heading = egui::accesskit::Role::Heading;
+    h.get_by(|n| n.role() == heading && n.label().is_some_and(|l| l.starts_with("p,")));
     h.get_by_label("No release records yet");
     // Propose: the dialog says the label, then the record is written.
     h.get_by_label("Propose…").click();
@@ -3427,7 +3642,9 @@ fn a_release_approved_by_the_services_tag_says_who_approved_it() {
         a.opened().ws.idle() && a.opened().ws.pdm.releases.list.is_some()
     });
     h.step();
-    shown(&mut h, "Approved by alice");
+    let record = format!("A release, official at {}, tag ok", &commit[..10]);
+    h.get_by_label_contains(&record);
+    h.get_by_label_contains(", Approved by alice");
     // Nothing for Sync tags to do: the tag is the service's.
     frames(&mut h, |a| a.opened().ws.pdm.releases.to_sync().is_empty());
 }
@@ -5061,9 +5278,7 @@ fn converting_an_import_is_gated_by_mode() {
         frames(&mut h, |a| a.opened().ws.idle());
         h.run_steps(2);
         assert!(
-            h.get_by_label("Convert to solid")
-                .accesskit_node()
-                .is_disabled(),
+            h.query_by_label("Convert to solid").is_none(),
             "the panel's button in {m:?}"
         );
         h.get_by_label("body (solid, reference)").click_secondary();
@@ -5192,14 +5407,15 @@ fn bolts_drawn(a: &App) -> bool {
 }
 
 /// Opens the BOM tab of a window on `framed_bolts`, read.
+/// Tall enough for a few more lines: a table draws only those in view.
 fn bom_tab(p: &Project) -> Harness<'static, App> {
-    let mut h = window(p);
+    let mut h = sized(p, 1500.0);
     frames(&mut h, bolts_drawn);
     h.get_by_label("BOM").click();
     frames(&mut h, |a| {
         a.opened().ws.idle() && a.opened().ws.pdm.bom.root.is_some()
     });
-    shown(&mut h, "BOM of frame");
+    shown(&mut h, "BOM line: frame, the assembly itself");
     h
 }
 
@@ -5211,6 +5427,18 @@ fn the_bom_tab_chooses_a_line_and_goes_flat() {
     }
     let p = framed_bolts();
     let mut h = bom_tab(&p);
+    // Pointing at a line lights its occurrences up, and only them.
+    let lit = |h: &Harness<'static, App>| -> Vec<String> {
+        let lit = &h.state().opened().ws.model.lit;
+        lit.iter().map(|(r, _)| r.clone()).collect()
+    };
+    h.get_by_label("BOM line 1: bolt").hover();
+    h.run_steps(2);
+    assert_eq!(lit(&h), ["frame/b1", "frame/b2"]);
+    h.get_by_label("BOM line: frame, the assembly itself")
+        .hover();
+    h.run_steps(2);
+    assert_eq!(lit(&h), ["frame/b1", "frame/b2", "frame/n1"]);
     // Choosing a line selects its occurrences and frames them.
     let before = h.state().opened().view.nav.camera.clone();
     h.get_by_label("BOM line 1: bolt").click();
@@ -5238,19 +5466,54 @@ fn an_item_number_is_set_in_the_bom_tab() {
         return;
     }
     let p = framed_bolts();
+    let csv = |p: &Project| p.ok(&["bom", "frame", "--format", "csv"]).to_string();
+    let before = csv(&p);
     let mut h = bom_tab(&p);
-    h.get_by_label("Item of bolt in frame").click();
-    shown(&mut h, "Set item");
-    h.get_by_label("Item of bolt in frame")
-        .set_text_value_accesskit("7");
-    h.step();
-    h.get_by_label("Set item").click();
-    frames(&mut h, |a| {
-        let t = &a.opened().ws.pdm.bom;
-        a.opened().ws.idle() && t.editing.is_none() && t.tree[0].item == Some(7)
-    });
+    let field = "Item of bolt in frame";
+    assert!(h.query_by_label("Set Item of bolt in frame").is_none());
+    let set = |h: &mut Harness<'static, App>, n: u64| {
+        frames(h, move |a| {
+            let t = &a.opened().ws.pdm.bom;
+            a.opened().ws.idle() && t.editing.is_none() && t.tree[0].item == Some(n)
+        });
+    };
+    // Its row's tick sets it.
+    h.get_by_label(field).set_text_value_accesskit("7");
+    shown(&mut h, "Set Item of bolt in frame");
+    h.get_by_label("Set Item of bolt in frame").click();
+    set(&mut h, 7);
     let bom = p.ok(&["bom", "frame"]);
     assert_eq!(bom["tree"]["children"][0]["item"], 7);
+    // What isn't a number says so and has no tick; Esc puts it back.
+    h.get_by_label(field).click();
+    h.step();
+    h.get_by_label(field).set_text_value_accesskit("0");
+    h.step();
+    h.step();
+    assert!(h.query_by_label("Set Item of bolt in frame").is_none());
+    assert!(h.query_by_label_contains("whole number from 1").is_some());
+    h.key_press(egui::Key::Escape);
+    h.step();
+    h.step();
+    let value = |h: &Harness<'static, App>| h.get_by_label(field).value();
+    assert_eq!(value(&h).as_deref(), Some("7"));
+    // Enter sets it too.
+    h.get_by_label(field).click();
+    h.step();
+    h.get_by_label(field).set_text_value_accesskit("1");
+    h.step();
+    h.key_press(egui::Key::Enter);
+    set(&mut h, 1);
+    assert_eq!(csv(&p), before, "the CSV is as it was");
+    // View has no field, and says the number.
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .set_mode(ryucad_app::core::modes::Mode::View);
+    frames(&mut h, |a| a.opened().ws.idle());
+    h.step();
+    assert!(h.query_by_label(field).is_none());
+    h.get_by_label("BOM line 1: bolt");
     // The flat BOM's numbers aren't edited.
     h.get_by_label("Flat").click();
     frames(&mut h, |a| {
@@ -5281,7 +5544,7 @@ fn where_used_shows_an_assembly() {
             .as_ref()
             .is_some_and(|w| w.part == "bolt")
     });
-    shown(&mut h, "Where bolt is used");
+    shown(&mut h, "Used in, 1");
     h.get_by_label("frame (2)");
     // A click lands where the button is drawn, so the panel must have
     // settled with it in view: the chosen feature's form arrives on its
@@ -5294,10 +5557,96 @@ fn where_used_shows_an_assembly() {
     }
     let r = h.get_by_label("Show frame").rect();
     assert!(r.bottom() <= 700.0, "Show frame is out of view at {r:?}");
+    // Choosing the shank showed the bolt alone, so the frame's row lights
+    // nothing. With the frame on screen again and the shank still chosen,
+    // the row lights the bolts in it, and nothing else.
+    let lit = |h: &Harness<'static, App>| -> Vec<String> {
+        let lit = &h.state().opened().ws.model.lit;
+        lit.iter().map(|(r, _)| r.clone()).collect()
+    };
+    let row = h.get_by_label("frame (2)").rect().center();
+    h.hover_at(row);
+    h.run_steps(3);
+    assert!(lit(&h).is_empty());
+    h.state_mut().opened_mut().ws.set_focus(None);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && ws.model.shown() == ["frame"]
+    });
+    h.run_steps(3);
+    let row = h.get_by_label("frame (2)").rect().center();
+    h.hover_at(row);
+    h.run_steps(3);
+    assert_eq!(lit(&h), ["frame/b1", "frame/b2"]);
+    h.event(egui::Event::PointerGone);
+    h.run_steps(3);
+    assert!(lit(&h).is_empty());
     h.get_by_label("Show frame").click();
     frames(&mut h, |a| {
         a.opened().ws.model.focus.as_deref() == Some("frame")
     });
+}
+
+/// #1967: an organization's use opens its repository in the browser (here
+/// a record of it).
+#[test]
+fn an_organizations_use_opens_its_repository() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = framed_bolts();
+    let mut h = window(&p);
+    frames(&mut h, bolts_drawn);
+    common::expand_all(&mut h);
+    h.get_by_label("shank (cylinder)").click();
+    show_tab(&mut h, "part");
+    frames(&mut h, |a| {
+        a.opened().ws.idle()
+            && a.opened()
+                .ws
+                .pdm
+                .where_used
+                .as_ref()
+                .is_some_and(|w| w.part == "bolt")
+    });
+    let opened = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = opened.clone();
+    h.state_mut().opener = Box::new(move |u| sink.lock().unwrap().push(u.to_owned()));
+    // The review service's answer, as it arrives.
+    let used = ryucad_app::core::where_used::Use {
+        assembly: "crane".into(),
+        label: None,
+        state: None,
+        count: 2,
+        paths: Vec::new(),
+        folder: None,
+        project_name: None,
+        repo: Some("acme/crane".into()),
+    };
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .pdm
+        .where_used
+        .as_mut()
+        .unwrap()
+        .org = Some(Ok(vec![used]));
+    h.step();
+    // A table draws the rows in view: its heading first, then the row.
+    for label in ["Organization, 1", "Open acme/crane"] {
+        shown(&mut h, label);
+        h.get_by_label(label).scroll_to_me();
+        for _ in 0..30 {
+            h.step();
+        }
+    }
+    h.get_by_label("Open acme/crane").click();
+    h.step();
+    h.step();
+    let opened = opened.lock().unwrap();
+    assert_eq!(opened.len(), 1, "{opened:?}");
+    assert!(opened[0].ends_with("/acme/crane"), "{opened:?}");
 }
 
 #[test]
@@ -5316,8 +5665,8 @@ fn a_compare_marks_the_bom_tab() {
     frames(&mut h, |a| {
         compared(a) && a.opened().ws.idle() && a.opened().ws.pdm.bom.diff.is_some()
     });
-    shown(&mut h, "Compared with HEAD: 0 added, 0 removed, 1 changed");
-    shown(&mut h, "3 (was 2)");
+    shown(&mut h, "Compared with HEAD: 0 new, 1 changed, 0 removed");
+    shown(&mut h, "BOM line 1: bolt, Quantity 3 (was 2), changed");
     // A part placed since is added, and a line like any other: chosen,
     // it selects its occurrence, and its item number is set.
     p.ok(&["part", "create", "washer"]);
@@ -5326,21 +5675,20 @@ fn a_compare_marks_the_bom_tab() {
     ]);
     frames(&mut h, |a| {
         let t = &a.opened().ws.pdm.bom;
-        a.opened().ws.idle() && t.summary().as_deref() == Some("1 added, 0 removed, 1 changed")
+        a.opened().ws.idle() && t.summary().as_deref() == Some("1 new, 1 changed, 0 removed")
     });
-    h.get_by_label("BOM line 3: washer").click();
+    shown(&mut h, "BOM line 3: washer, new");
+    h.get_by_label("BOM line 3: washer, new").click();
     frames(&mut h, |a| {
         a.opened()
             .ws
             .myself()
             .is_some_and(|m| m.selection == ["frame/w1"])
     });
-    h.get_by_label("Item of washer in frame").click();
-    shown(&mut h, "Set item");
     h.get_by_label("Item of washer in frame")
         .set_text_value_accesskit("9");
-    h.step();
-    h.get_by_label("Set item").click();
+    shown(&mut h, "Set Item of washer in frame");
+    h.get_by_label("Set Item of washer in frame").click();
     frames(&mut h, |a| {
         let t = &a.opened().ws.pdm.bom;
         a.opened().ws.idle() && t.editing.is_none() && t.tree.iter().any(|l| l.item == Some(9))
@@ -5348,6 +5696,31 @@ fn a_compare_marks_the_bom_tab() {
     let bom = p.ok(&["bom", "frame"]);
     assert_eq!(bom["tree"]["children"][2]["part"], "washer");
     assert_eq!(bom["tree"]["children"][2]["item"], 9);
+    // A changed number is still a field, beside what it was.
+    let field = "Item of bolt in frame";
+    h.get_by_label(field).set_text_value_accesskit("5");
+    shown(&mut h, "Set Item of bolt in frame");
+    h.get_by_label("Set Item of bolt in frame").click();
+    let first = |a: &App| {
+        let t = &a.opened().ws.pdm.bom;
+        t.tree.iter().any(|l| l.part == "bolt" && l.item == Some(5))
+    };
+    frames(&mut h, move |a| a.opened().ws.idle() && first(a));
+    shown(&mut h, "(was 1)");
+    h.get_by_label(field);
+    // A part placed no more is still a line, and does nothing.
+    p.ok(&["feature", "delete", "frame", "n1"]);
+    frames(&mut h, |a| {
+        let t = &a.opened().ws.pdm.bom;
+        a.opened().ws.idle() && t.summary().as_deref() == Some("1 new, 1 changed, 1 removed")
+    });
+    h.step();
+    let was = h.state().opened().ws.myself().unwrap().selection.clone();
+    let gone = "BOM line: nut, removed";
+    h.get_by_label(gone).click();
+    h.run_steps(3);
+    assert_eq!(h.state().opened().ws.myself().unwrap().selection, was);
+    assert!(h.query_by_label("Item of nut in frame").is_none());
 }
 
 /// Runs frames until no turn to a view is under way.
@@ -5597,20 +5970,27 @@ fn the_branches_tab_previews_and_compares_another_worktree() {
         .unwrap();
     assert!(out.status.success());
     p.ok(&["feature", "edit", "p", "base", "--param", "x=12"]);
-    let mut h = window(&p);
+    // Tall enough for both tables' rows.
+    let mut h = sized(&p, 1300.0);
     frames(&mut h, loaded);
     show_tab(&mut h, "branches");
     let arm_s = arm.to_str().unwrap().to_owned();
     frames(&mut h, |a| {
         a.opened().ws.branches.previews.contains_key(&arm_s)
     });
-    shown(&mut h, "1 conflict");
-    h.get_by_label("agent-b (expected)");
-    h.get_by_label("Show preview").click();
-    shown(&mut h, "Merging arm in would leave");
+    shown(&mut h, "Worktree arm");
+    let row = h.get_by_label("Worktree arm");
+    let cells = egui_kittest::kittest::NodeT::accesskit_node(&row)
+        .description()
+        .unwrap_or_default();
+    assert!(cells.contains("agent-b (expected)"), "{cells}");
+    assert!(cells.ends_with("1 conflict"), "{cells}");
+    h.get_by_label("Show what merging arm in would leave")
+        .click();
+    shown(&mut h, "Merging arm in would leave, 1");
     h.get_by_label("value in p/base");
     // Compare puts the window into a compare with arm's working files.
-    h.get_by_label("Compare").click();
+    h.get_by_label("Compare with arm's working files").click();
     frames(&mut h, |a| {
         a.opened()
             .ws
@@ -5634,15 +6014,15 @@ fn a_branch_is_checked_out_from_its_row_and_the_dialog_names_who_is_attached() {
     frames(&mut h, loaded);
     show_tab(&mut h, "branches");
     frames(&mut h, |a| a.opened().ws.branches.branch_list.is_some());
-    shown(&mut h, "main (checked out)");
-    h.get_by_label("Check out").click();
+    shown(&mut h, "Branch main (checked out)");
+    h.get_by_label("Check out arm").click();
     shown(&mut h, "claude-1 is attached and may be writing");
     h.get_by_label("Switch to arm").click();
     frames(&mut h, |a| {
         let b = &a.opened().ws.branches;
         b.checkout.is_none() && b.current_branch() == Some("arm")
     });
-    shown(&mut h, "arm (checked out)");
+    shown(&mut h, "Branch arm (checked out)");
 }
 
 #[test]
@@ -5666,13 +6046,13 @@ fn a_branch_double_clicked_is_checked_out_and_the_status_line_follows() {
     h.get_by_label("main");
     let before = h.state().opened().ws.part("p").map(|p| p.revision.clone());
     show_tab(&mut h, "branches");
-    shown(&mut h, "main (checked out)");
+    shown(&mut h, "Branch main (checked out)");
     // A double-click on arm's row: the Check out dialog.
     // The harness's clock runs 0.75 s between the two clicks, past egui's
     // 0.3 s double-click delay: give the test a longer one.
     h.ctx
         .options_mut(|o| o.input_options.max_double_click_delay = 2.0);
-    let at = h.get_by_label("arm").rect().center();
+    let at = h.get_by_label("Branch arm").rect().center();
     click(&h, at);
     click(&h, at);
     h.step();
@@ -5685,7 +6065,7 @@ fn a_branch_double_clicked_is_checked_out_and_the_status_line_follows() {
             && ws.branches.status_text().as_deref() == Some("arm")
             && ws.part("p").map(|p| p.revision.clone()) != before
     });
-    shown(&mut h, "arm (checked out)");
+    shown(&mut h, "Branch arm (checked out)");
     // The status line's branch lists the others in the palette.
     h.get_by_label("arm").click();
     shown(&mut h, "Search commands");
@@ -5724,6 +6104,92 @@ fn the_status_lines_branch_takes_a_click_while_a_request_starts() {
     h.step();
     shown(&mut h, "Search commands");
 }
+
+/// Presses on the middle of `label`, changes the app by `change`, and
+/// releases there.
+fn click_across(h: &mut Harness<'static, App>, label: &str, change: impl FnOnce(&mut App)) {
+    let pos = h.get_by_label(label).rect().center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(pos));
+    h.step();
+    h.event(button(true));
+    h.step();
+    change(h.state_mut());
+    h.step();
+    h.event(button(false));
+    h.step();
+}
+
+/// #2195: the compare bar's buttons take a click though the diff comes, or
+/// is asked for again, between the press and the release.
+#[test]
+fn the_compare_bars_buttons_take_a_click_as_the_diff_comes() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part().committed();
+    p.ok(&["feature", "edit", "p", "base", "--param", "x=30"]);
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    menu(&mut h, "View", "Compare with HEAD");
+    frames(&mut h, compared);
+    h.run_steps(2);
+    // As it is while the diff is on its way (`false`), and once it came.
+    let diff = |loaded: bool| {
+        move |a: &mut App| {
+            let c = a.opened_mut().ws.comparing.compare.as_mut().unwrap();
+            c.loaded = loaded;
+            c.commit = loaded.then(|| "0123456789abcdef".to_owned());
+        }
+    };
+    diff(false)(h.state_mut());
+    h.run_steps(2);
+    click_across(&mut h, "Only working", diff(true));
+    assert!(h.state().opened().ws.comparing.blink.alone, "Only working");
+    click_across(&mut h, "Both", diff(false));
+    assert!(!h.state().opened().ws.comparing.blink.alone, "Both");
+    click_across(&mut h, "Stop comparing", diff(true));
+    frames(&mut h, |a| a.opened().ws.comparing.compare.is_none());
+}
+
+/// #2195: the Check out dialog's Cancel takes a click though the check-out
+/// starts or ends between the press and the release.
+#[test]
+fn the_check_out_dialogs_cancel_takes_a_click_as_it_starts_and_ends() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part().committed();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    for busy in [true, false] {
+        let dialog = |busy: bool| {
+            move |a: &mut App| {
+                a.opened_mut().ws.branches.checkout = Some(ryucad_app::core::branches::Checkout {
+                    branch: "arm".into(),
+                    standing: "even".into(),
+                    attached: Vec::new(),
+                    expected: None,
+                    busy,
+                    refused: None,
+                });
+            }
+        };
+        dialog(!busy)(h.state_mut());
+        h.run_steps(3);
+        click_across(&mut h, "Cancel", dialog(busy));
+        let open = h.state().opened().ws.branches.checkout.is_some();
+        assert!(!open, "busy at the release: {busy}");
+    }
+}
+
 #[test]
 fn view_show_scrolls_to_every_part() {
     let _one = one_at_a_time();
@@ -6143,11 +6609,14 @@ fn at_twice_the_scale_the_tree_and_dependencies_fit() {
     if !gpu() {
         return;
     }
+    let (_lib, url) = common::library();
     let p = Project::new().with_part();
+    p.ok(&["deps", "add", &url]);
     p.ok(&["config", "set", "ui.scale", "2"]);
     let mut h = window(&p);
     frames(&mut h, loaded);
     show_tab(&mut h, "deps");
+    frames(&mut h, |a| a.opened().ws.deps.row("fasteners").is_some());
     h.run_steps(4);
     let tile =
         |h: &Harness<'static, App>, id: &'static str| h.state().opened().focus.rect(id).unwrap();
@@ -6166,7 +6635,10 @@ fn at_twice_the_scale_the_tree_and_dependencies_fit() {
     for label in ["Failing", "Changed", "Hidden", "Search tree"] {
         inside(&h, "tree", label);
     }
-    for label in ["Git URL", "Folder in the repository"] {
+    // Down to the fields, and sideways to a row's last icon.
+    for label in ["Git URL", "Folder in the repository", "Remove fasteners"] {
+        h.get_by_label(label).scroll_to_me();
+        h.run_steps(30);
         inside(&h, "deps", label);
     }
     p.ok(&["config", "set", "ui.scale", "1"]);
@@ -6712,6 +7184,60 @@ fn a_section_plane_is_dragged_by_its_arrow_and_written_once() {
     }
 }
 
+/// ryucad 59.C: planes are chosen, flipped and removed by their rows, and
+/// the chosen one's offset is typed below; all of it in View too, since a
+/// section changes only what this window shows.
+#[test]
+fn section_planes_are_worked_from_their_rows_in_view_too() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = viewing(&p);
+    frames(&mut h, loaded);
+    menu(&mut h, "View", "Section view");
+    shown(&mut h, "No section planes: the model is drawn whole.");
+    for (k, name) in ["XY", "YZ"].into_iter().enumerate() {
+        shown(&mut h, name);
+        h.get_all_by_label(name).last().unwrap().click();
+        frames(&mut h, |a| {
+            let ws = &a.opened().ws;
+            ws.idle() && ws.view.sections.planes.len() == k + 1
+        });
+    }
+    let planes = |h: &Harness<'static, App>| h.state().opened().ws.view.sections.planes.clone();
+    // The second is chosen; its row chooses the first.
+    shown(&mut h, "Plane 1");
+    h.get_by_label("Plane 1").click();
+    shown(&mut h, "plane 1 offset");
+    // Typed: the first moves and the second doesn't.
+    let second = planes(&h)[1];
+    h.get_by_label("plane 1 offset").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("2.5".into()));
+    h.key_press(egui::Key::Enter);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && (ws.view.sections.planes[0].offset() - 0.0025).abs() < 1e-9
+    });
+    assert_eq!(planes(&h)[1], second);
+    // Flipped from its row: the same plane, cutting the other side away.
+    let up = planes(&h)[0].normal[2];
+    h.get_by_label("Flip plane 1").click();
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && ws.view.sections.planes[0].normal[2] * up < 0.0
+    });
+    h.get_by_label("Remove plane 1").click();
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && ws.view.sections.planes.len() == 1
+    });
+    assert_eq!(planes(&h)[0], second);
+}
+
 /// The window's own participant, as the session reports it.
 fn human(p: &Project) -> serde_json::Value {
     p.ok(&["participants"])["participants"]
@@ -6877,6 +7403,119 @@ fn an_explode_is_chosen_and_played_from_its_tile() {
     });
 }
 
+/// The panel over `frame`'s explode `apart`: two steps, the first naming
+/// `gone` too, which `frame` doesn't place.
+fn exploded_bolts(p: &Project) {
+    p.ok(&[
+        "explode",
+        "save",
+        "frame",
+        "apart",
+        "--steps",
+        r#"[{"instances": ["b2", "gone"], "translate": [0, 0, 30]},
+            {"instances": ["b1", "b2"], "translate": [0, "-5 mm", 0]}]"#,
+    ]);
+}
+
+/// What the panels light up, and whether the last frames changed it.
+fn lit(h: &Harness<'static, App>) -> Vec<String> {
+    let ws = &h.state().opened().ws;
+    ws.model.lit.iter().map(|(r, _)| r.clone()).collect()
+}
+
+/// Every control's name in the window now.
+fn named(h: &Harness<'static, App>, label: &str) -> bool {
+    h.query_by_label(label).is_some()
+}
+
+/// ryucad 59.C: a step's row says what it moves in short, lights up
+/// exactly that, marks what its assembly no longer places, and is taken
+/// out by its own button.
+#[test]
+fn a_step_lights_what_it_moves_and_is_taken_out_from_its_row() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    exploded_bolts(&p);
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    menu(&mut h, "View", "Exploded view");
+    frames(&mut h, |a| a.opened().ws.assembly.explodes.list.len() == 1);
+    shown(&mut h, "apart");
+    h.get_by_label("apart").click();
+    shown_soon(&mut h, "1, b2, gone, 1, Z +30");
+    h.get_by_label("1, b2, gone, 1, Z +30").hover();
+    h.run_steps(3);
+    assert_eq!(lit(&h), ["frame/b2"]);
+    h.get_by_label("2, b1, b2, 2, Y −5").hover();
+    h.run_steps(3);
+    assert_eq!(lit(&h), ["frame/b1", "frame/b2"]);
+    h.get_by_label("Remove step 1").click();
+    frames(&mut h, |a| {
+        let x = &a.opened().ws.assembly.explodes;
+        a.opened().ws.idle() && x.list[0].resolved.len() == 1
+    });
+    shown(&mut h, "1, b1, b2, 2, Y −5");
+    let left = &h.state().opened().ws.assembly.explodes.list[0];
+    assert!(left.warnings.is_empty(), "{:?}", left.warnings);
+    let away = h.state().opened().view.rect.center();
+    h.event(egui::Event::PointerMoved(away));
+    h.run_steps(2);
+    assert!(lit(&h).is_empty());
+}
+
+/// ryucad 59.C: in View the Explode tile plays and lights, and has no
+/// control that edits, not a greyed one; Direct edit has them all.
+#[test]
+fn the_explode_tile_edits_only_where_the_mode_allows() {
+    use egui_kittest::kittest::NodeT;
+    use ryucad_app::core::modes::Mode;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    exploded_bolts(&p);
+    let mut h = viewing(&p);
+    both_bolts(&mut h);
+    menu(&mut h, "View", "Exploded view");
+    frames(&mut h, |a| a.opened().ws.assembly.explodes.list.len() == 1);
+    shown(&mut h, "apart");
+    const EDITS: [&str; 2] = ["Add step from selection", "new explode's name"];
+    for e in EDITS {
+        assert!(!named(&h, e), "{e} in View");
+    }
+    h.get_by_label("apart").click();
+    shown_soon(&mut h, "Collapse");
+    assert!(!named(&h, "Remove step 1") && !named(&h, EDITS[0]));
+    h.get_by_label("2, b1, b2, 2, Y −5").hover();
+    h.run_steps(3);
+    assert_eq!(lit(&h).len(), 2, "View lights parts too");
+    for mode in [Mode::Annotate, Mode::Edit] {
+        h.state_mut().opened_mut().ws.set_mode(mode);
+        frames(&mut h, |a| a.opened().ws.session.mode == mode);
+        shown(&mut h, "Remove step 2");
+        // Allowed, but nothing is selected.
+        let add =
+            |h: &Harness<'static, App>| h.get_by_label(EDITS[0]).accesskit_node().is_disabled();
+        assert!(add(&h), "{mode:?}");
+    }
+    // A bolt selected, it can be pressed, and Cancel takes it back.
+    (h.state_mut().opened_mut().ws)
+        .select(vec!["frame/b1".into()], ryucad::live::SelectMode::Replace);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && ws.myself().is_some_and(|m| m.selection.len() == 1)
+    });
+    h.run_steps(2);
+    h.get_by_label(EDITS[0]).click();
+    shown(&mut h, "Cancel step");
+    h.get_by_label("Cancel step").click();
+    shown(&mut h, EDITS[0]);
+}
+
 /// #1027: the Motion list follows the shown part: an assembly's motions,
 /// then, a plain part shown, none, never the assembly it listed last.
 #[test]
@@ -6900,7 +7539,7 @@ fn the_motion_list_follows_the_shown_part() {
     both_bolts(&mut h);
     menu(&mut h, "View", "Motion");
     frames(&mut h, |a| a.opened().ws.assembly.motions.list.len() == 1);
-    shown(&mut h, "Motions of frame");
+    shown(&mut h, "slam");
     p.ok(&["focus", "bolt"]);
     frames(&mut h, |a| {
         a.opened().ws.idle() && a.opened().ws.model.focus.as_deref() == Some("bolt")
@@ -6909,12 +7548,12 @@ fn the_motion_list_follows_the_shown_part() {
         &mut h,
         "Show an assembly to play its motions (View > Show).",
     );
-    assert!(h.query_by_label("Motions of frame").is_none());
+    assert!(!named(&h, "slam"));
     p.ok(&["focus", "frame"]);
     frames(&mut h, |a| {
         a.opened().ws.idle() && a.opened().ws.model.focus.as_deref() == Some("frame")
     });
-    shown(&mut h, "Motions of frame");
+    shown(&mut h, "slam");
 }
 
 #[test]
@@ -6997,6 +7636,11 @@ fn the_motion_tile_scrubs_plays_sweeps_and_shows_a_collision() {
             .abs()
             < 1e-9
     });
+    // The session has it too: said later, it would stop a play begun.
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && (ws.assembly.motions.shown.as_ref()).is_some_and(|s| s.fraction == 1.0)
+    });
     // Play, then Pause (the button says Pause from the next frame).
     shown(&mut h, "Play");
     h.get_by_label("Play").click();
@@ -7017,8 +7661,9 @@ fn the_motion_tile_scrubs_plays_sweeps_and_shows_a_collision() {
                 .as_ref()
                 .is_some_and(|w| w.loaded)
     });
-    shown(&mut h, "Show");
-    h.get_by_label("Show").click();
+    shown(&mut h, "Show b1/shank and b2/shank colliding");
+    h.get_by_label("Show b1/shank and b2/shank colliding")
+        .click();
     frames(&mut h, |a| a.opened().ws.idle());
     let f = h
         .state()
@@ -7030,6 +7675,124 @@ fn the_motion_tile_scrubs_plays_sweeps_and_shows_a_collision() {
         .unwrap();
     assert!((f - 0.85).abs() < 0.02, "{f}");
     assert!(x(&h) < rest - 0.03, "drawn at the contact");
+}
+
+/// ryucad 59.C: a drive's range is fields where the mode lets it be saved
+/// and the file's own text in View, where what was typed waits; its Now
+/// follows the slider; and a collision lights its two parts and no more.
+#[test]
+fn a_motion_s_ranges_are_fields_only_where_they_can_be_saved() {
+    use ryucad_app::core::modes::Mode;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    p.ok(&[
+        "motion",
+        "save",
+        "frame",
+        "slam",
+        "--steps",
+        "11",
+        "--drives",
+        r#"[{"instances": ["b2"], "translate": {"direction": [-1, 0, 0], "from": "0 mm", "to": "40 mm"}}]"#,
+    ]);
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    menu(&mut h, "View", "Motion");
+    frames(&mut h, |a| a.opened().ws.assembly.motions.list.len() == 1);
+    shown(&mut h, "slam");
+    h.get_by_label("slam").click();
+    frames(&mut h, |a| a.opened().ws.assembly.motions.frames_current());
+    const TO: &str = "drive 1 translate to";
+    shown(&mut h, TO);
+    h.get_by_label(TO).click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("55 mm".into()));
+    h.run_steps(2);
+    let typed = |h: &Harness<'static, App>| {
+        let e = h.state().opened().ws.assembly.motions.editing.clone();
+        e.map(|e| e.ranges[0].to.clone())
+    };
+    assert_eq!(typed(&h).as_deref(), Some("55 mm"));
+    h.state_mut().opened_mut().ws.set_mode(Mode::View);
+    frames(&mut h, |a| a.opened().ws.session.mode == Mode::View);
+    shown(&mut h, "b2, translate, 0 mm, 40 mm, 0 mm");
+    assert!(!named(&h, TO) && !named(&h, "Save motion") && !named(&h, "motion steps"));
+    // Its value now is the slider's.
+    h.state_mut().opened_mut().ws.jump_motion(1.0);
+    shown(&mut h, "b2, translate, 0 mm, 40 mm, 40 mm");
+    // Sweep is a read: View has it.
+    h.get_by_label("Sweep").click();
+    frames(&mut h, |a| {
+        let w = a.opened().ws.assembly.motions.sweep.as_ref();
+        a.opened().ws.idle() && w.is_some_and(|w| w.loaded)
+    });
+    shown(&mut h, "Sweep again");
+    let row = {
+        let w = h
+            .state()
+            .opened()
+            .ws
+            .assembly
+            .motions
+            .sweep
+            .clone()
+            .unwrap();
+        assert_eq!(w.pairs.len(), 1);
+        format!("b1/shank and b2/shank, {:.1}%", w.pairs[0].t * 100.0)
+    };
+    h.get_by_label(&row).hover();
+    h.run_steps(3);
+    assert_eq!(lit(&h), ["frame/b1/shank", "frame/b2/shank"]);
+    h.state_mut().opened_mut().ws.set_mode(Mode::Edit);
+    frames(&mut h, |a| a.opened().ws.session.mode == Mode::Edit);
+    shown(&mut h, TO);
+    assert_eq!(
+        typed(&h).as_deref(),
+        Some("55 mm"),
+        "typed text is still there"
+    );
+    // An agent gives it a second drive, and takes it away once a range is
+    // typed for it (#2533): what was typed goes, and saving is safe.
+    let drives = |more: &str| {
+        let own = r#"{"instances": ["b2"], "translate": {"direction": [-1, 0, 0], "from": "0 mm", "to": "40 mm"}}"#;
+        let drives = format!("[{own}{more}]");
+        let args = ["motion", "save", "frame", "slam", "--steps", "11"];
+        p.ok(&[&args[..], &["--drives", &drives]].concat());
+    };
+    const SECOND: &str = "drive 2 translate to";
+    drives(
+        r#", {"instances": ["b1"], "translate": {"direction": "z", "from": "0 mm", "to": "10 mm"}}"#,
+    );
+    frames(&mut h, |a| {
+        let m = &a.opened().ws.assembly.motions;
+        m.editing.as_ref().is_some_and(|e| e.ranges.len() == 2)
+    });
+    // Room for both drives' rows in the bottom tile.
+    h.set_size(egui::vec2(1280.0, 1600.0));
+    shown(&mut h, SECOND);
+    assert_eq!(typed(&h).as_deref(), Some("40 mm"), "another set of drives");
+    h.get_by_label(SECOND).click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("20 mm".into()));
+    h.run_steps(2);
+    let e = h.state().opened().ws.assembly.motions.editing.clone();
+    assert_eq!(e.unwrap().ranges[1].to, "20 mm");
+    drives("");
+    frames(&mut h, |a| {
+        let m = &a.opened().ws.assembly.motions;
+        a.opened().ws.idle() && m.list[0].drives.as_array().unwrap().len() == 1
+    });
+    h.run_steps(2);
+    assert!(!named(&h, SECOND) && named(&h, TO));
+    h.get_by_label("Save motion").click();
+    frames(&mut h, |a| a.opened().ws.idle());
+    let e = h.state().opened().ws.assembly.motions.editing.clone();
+    assert_eq!(e.map(|e| e.ranges.len()), Some(1));
 }
 
 #[test]
@@ -7336,8 +8099,8 @@ fn a_form_marks_checks_applies_on_enter_and_reverts_on_esc() {
             .is_some(),
         "the fault at its byte"
     );
-    h.get_by_label("• radius");
-    h.get_all_by_value("• radius").next().unwrap();
+    // The changed dot is a drawn mark: the panel's pieces test it.
+    assert!(h.state().opened().ws.forms.form.as_ref().unwrap().dirty());
     // Esc puts back what was read.
     h.key_press(egui::Key::Escape);
     h.run_steps(2);
@@ -7592,7 +8355,7 @@ fn a_dependency_is_added_from_its_tab_and_its_part_placed_from_the_picker() {
     let mut h = window(&p);
     frames(&mut h, |a| a.opened().ws.idle());
     show_tab(&mut h, "deps");
-    shown(&mut h, "Add dependency");
+    shown(&mut h, "Add a dependency");
     h.get_by_label("Git URL").click();
     h.run_steps(1);
     h.get_by_label("Git URL").type_text(&url);
@@ -7605,7 +8368,7 @@ fn a_dependency_is_added_from_its_tab_and_its_part_placed_from_the_picker() {
             .row("fasteners")
             .is_some_and(|r| r.fetched)
     });
-    shown(&mut h, "fasteners");
+    shown(&mut h, "Update fasteners");
     // The source said in full in the model; the label may be elided
     // (#1039), so only its start is looked for.
     let source = h
@@ -7616,8 +8379,8 @@ fn a_dependency_is_added_from_its_tab_and_its_part_placed_from_the_picker() {
         .row("fasteners")
         .unwrap()
         .source();
-    assert_eq!(source, format!("from {url}"));
-    h.get_by_label_contains("from file://");
+    assert_eq!(source, url);
+    h.get_by_label_contains("fasteners, file://");
     // Project > Place from dependency…: the dependency, its part, Place.
     menu(&mut h, "Project", "Place from dependency…");
     shown(&mut h, "Place in frame");
@@ -7658,7 +8421,8 @@ fn a_dependency_is_added_from_its_tab_and_its_part_placed_from_the_picker() {
     common::release_again(&lib);
     h.get_by_label("Update all").click();
     frames(&mut h, |a| a.opened().ws.deps.update.is_some());
-    shown(&mut h, "Update would move");
+    shown(&mut h, "Update would move, 1");
+    h.run_steps(30);
     h.get_by_label("Move them").click();
     frames(&mut h, |a| {
         let ryucad_app::ui::app::Screen::Opened(o) = &a.screen else {
@@ -7732,7 +8496,7 @@ fn an_update_that_breaks_a_mate_says_so_before_it_writes() {
     shown(&mut h, "Update all");
     h.get_by_label("Update all").click();
     frames(&mut h, |a| a.opened().ws.deps.update.is_some());
-    shown(&mut h, "Update would move");
+    shown(&mut h, "Update would move, 2");
     let u = h.state().opened().ws.deps.update.clone().unwrap();
     assert_eq!(u.moved.len(), 2, "{u:?}");
     assert!(
@@ -7749,15 +8513,10 @@ fn an_update_that_breaks_a_mate_says_so_before_it_writes() {
     frames(&mut h, |a| a.opened().ws.idle());
     h.get_by_label("Cancel").scroll_to_me();
     let at = |h: &Harness<'static, App>| h.get_by_label("Cancel").rect();
-    let mut row = at(&h);
     for _ in 0..30 {
         h.step();
-        let now = at(&h);
-        if now == row {
-            break;
-        }
-        row = now;
     }
+    let row = at(&h);
     assert!(
         h.ctx.content_rect().contains_rect(row),
         "Cancel is out of the window at {row:?}"
@@ -8384,6 +9143,44 @@ fn a_flanges_angle_and_a_base_flanges_k_factor_are_edited_and_the_part_laid_flat
     assert!(h.state().opened().ws.model.flat.is_none());
 }
 
+/// The Part tile's bend table: a bend pointed at lights its faces, and its
+/// eye selects them.
+#[test]
+fn a_bend_in_the_part_tile_lights_its_faces_and_its_eye_selects_them() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    // Folded again: the fixture's last feature unfolds it.
+    let p = Project::new().with_sheet_metal();
+    p.ok(&["feature", "delete", "p", "u"]);
+    let mut h = window(&p);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && ws.model.meshes.len() == 1
+    });
+    show_tab(&mut h, "part");
+    shown(&mut h, "Bends, 1");
+    let got = p.ok(&["sheet", "p"]);
+    let bend = &got["bends"][0]["faces"];
+    let faces: Vec<String> = (["inner", "outer"].iter())
+        .flat_map(|k| bend[*k].as_array().unwrap())
+        .map(|f| f.as_str().unwrap().to_owned())
+        .collect();
+    assert!(!faces.is_empty());
+    h.get_by_label("Show bend 1").scroll_to_me();
+    h.run_steps(5);
+    let row = h.get_by_label_contains("Bend 1, ").rect().center();
+    h.hover_at(row);
+    h.run_steps(3);
+    let lit = &h.state().opened().ws.model.lit;
+    let lit: Vec<String> = lit.iter().map(|(r, _)| r.clone()).collect();
+    assert_eq!(lit, faces);
+    h.get_by_label("Show bend 1").click();
+    frames(&mut h, |a| a.opened().ws.idle());
+    assert_eq!(h.state().opened().ws.myself().unwrap().selection, faces);
+}
+
 #[test]
 fn a_beads_width_is_edited_from_its_form() {
     let _one = one_at_a_time();
@@ -8433,6 +9230,104 @@ fn a_beads_width_is_edited_from_its_form() {
 }
 /// #1756: a form's place under the pointer paints its faces: a dimple's
 /// point, and a bead's path entity (the whole path).
+/// Design 1835: an edge a fillet rounded is gone, and a hole's point is
+/// no face, so each one's row lights up what the feature made of it.
+#[test]
+fn a_blends_edge_and_a_holes_point_under_the_pointer_light_what_was_made_of_them() {
+    use egui::accesskit::Role;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let body = p.ok(&["inspect", "p", "base"])["bodies"][0].clone();
+    let up: Vec<String> = (body["edges"].as_array().unwrap().iter())
+        .filter(|e| {
+            e["curve"]["type"] == "line" && e["curve"]["dir"][2].as_f64().unwrap().abs() == 1.0
+        })
+        .map(|e| format!("p/base/{}", e["name"].as_str().unwrap()))
+        .take(2)
+        .collect();
+    p.ok(&[
+        "feature", "add", "p", "sketch", "--id", "s", "--origin", "0,0,5",
+    ]);
+    let ops = r#"[{"op": "add", "type": "point", "at": [14, 3]},
+                  {"op": "add", "type": "point", "at": [14, 7]},
+                  {"op": "add", "type": "fix", "a": "p1"},
+                  {"op": "add", "type": "fix", "a": "p2"}]"#;
+    p.ok(&["sketch", "edit", "p", "s", ops]);
+    let hole = "feature add p hole --id h --sketch s --target base --diameter 1 --depth 2 --point p1 --point p2";
+    p.ok(&hole.split(' ').collect::<Vec<_>>());
+    p.ok(&[
+        "feature", "add", "p", "fillet", "--id", "round", "--radius", "1", "--edge", &up[0],
+        "--edge", &up[1],
+    ]);
+    // What the model says each face is of.
+    let faces = p.ok(&["inspect", "p", "round"])["bodies"][0]["faces"].clone();
+    let of = |feature: &str, key: &str, site: &str| -> Vec<String> {
+        let mut out: Vec<String> = (faces.as_array().unwrap().iter())
+            .filter(|f| {
+                let o = &f["origin"][key];
+                f["origin"]["feature"] == feature
+                    && (o == site || o.as_array().is_some_and(|a| a.iter().any(|x| x == site)))
+            })
+            .map(|f| format!("p/base/{}", f["name"].as_str().unwrap()))
+            .collect();
+        out.sort();
+        out
+    };
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    common::expand_all(&mut h);
+    let last = |r: &str| r.rsplit('/').next().unwrap().to_owned();
+    let mut lit_by = Vec::new();
+    for (feature, row, key, site) in [
+        (
+            "round (fillet)",
+            format!("edge {}", &up[0][up[0].len() - 8..]),
+            "replaces",
+            last(&up[0]),
+        ),
+        (
+            "round (fillet)",
+            format!("edge {}", &up[1][up[1].len() - 8..]),
+            "replaces",
+            last(&up[1]),
+        ),
+        (
+            "h (DIA 1 2 DEEP, 2×)",
+            "p1".to_owned(),
+            "point",
+            "p1".to_owned(),
+        ),
+        (
+            "h (DIA 1 2 DEEP, 2×)",
+            "p2".to_owned(),
+            "point",
+            "p2".to_owned(),
+        ),
+    ] {
+        let id = feature.split(' ').next().unwrap();
+        h.get_by_label(feature).click();
+        frames(&mut h, |a| {
+            let ws = &a.opened().ws;
+            ws.forms.form.as_ref().is_some_and(|f| f.feature == id)
+                && ws.model.made.as_ref().is_some_and(|m| m.feature.1 == id)
+        });
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Row, &row).hover();
+        h.run_steps(2);
+        let lit = &h.state().opened().ws.model.lit;
+        let mut lit: Vec<String> = lit.iter().map(|(r, _)| r.clone()).collect();
+        lit.sort();
+        let want = of(id, key, &site);
+        assert!(!want.is_empty(), "{feature}: {row} is of no face");
+        assert_eq!(lit, want, "{feature}: {row}");
+        lit_by.push(lit);
+    }
+    assert!(lit_by[0] != lit_by[1] && lit_by[2] != lit_by[3]);
+}
+
 #[test]
 fn a_forms_place_under_the_pointer_paints_its_faces() {
     let _one = one_at_a_time();
@@ -8461,14 +9356,36 @@ fn a_forms_place_under_the_pointer_paints_its_faces() {
                 && ws.model.made.as_ref().is_some_and(|m| m.feature.1 == form)
         });
         h.step();
-        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, place)
+        h.get_by_role_and_label(egui::accesskit::Role::Row, place)
             .hover();
         h.step();
         let ws = &h.state().opened().ws;
         let want = ws.model.made.as_ref().unwrap().place_faces(place);
         assert!(!want.is_empty(), "{form}: {place} paints nothing");
-        assert_eq!(ws.model.form_hover, want, "{form}");
+        let lit: Vec<&String> = ws.model.lit.iter().map(|(r, _)| r).collect();
+        assert_eq!(lit, want.iter().collect::<Vec<_>>(), "{form}");
     }
+    // Ten frames at rest work nothing out again and keep the same list.
+    let built = h.state().opened().ws.hover.built;
+    let list = std::sync::Arc::clone(&h.state().opened().ws.model.lit);
+    for _ in 0..10 {
+        h.step();
+    }
+    let ws = &h.state().opened().ws;
+    assert_eq!(ws.hover.built, built);
+    assert!(std::sync::Arc::ptr_eq(&ws.model.lit, &list));
+    // Another tab over it: nothing stays lit, the pointer where it was.
+    show_tab(&mut h, "parameters");
+    h.run_steps(2);
+    assert!(h.state().opened().ws.model.lit.is_empty());
+    // Back, it lights again; off the row, it goes out.
+    show_tab(&mut h, "properties");
+    h.run_steps(3);
+    assert_eq!(*h.state().opened().ws.model.lit, *list);
+    let away = h.state().opened().view.rect.center();
+    h.event(egui::Event::PointerMoved(away));
+    h.run_steps(2);
+    assert!(h.state().opened().ws.model.lit.is_empty());
 }
 
 #[test]
@@ -8763,15 +9680,15 @@ fn tab_reaches_an_annotations_row_with_the_pointer_over_the_viewport() {
     }
     assert_eq!(h.state().opened().focus.tile, Some("annotations"));
     let mut reached = false;
-    for _ in 0..8 {
+    for _ in 0..12 {
         tab(&mut h, egui::Modifiers::NONE);
         h.run_steps(1);
-        if h.get_by_label(&row).is_focused() {
+        if h.get_by_label("Show #1").is_focused() {
             reached = true;
             break;
         }
     }
-    assert!(reached, "Tab never reached {row}");
+    assert!(reached, "Tab never reached Show #1");
     hooked(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
     frames(&mut h, |a| {
         a.opened().ws.annotations.chosen_annotation.as_deref() == Some(e.id.as_str())
@@ -9019,7 +9936,7 @@ fn choosing_an_annotation_on_another_part_shows_it_from_its_view() {
         .clone();
     let row = e.spoken(Some(1));
     shown(&mut h, &row);
-    h.get_by_label(&row).click();
+    h.get_by_label("Show #1").click();
     // Looking straight down: the saved view's direction.
     let from_above = |a: &App| {
         let c = &a.opened().view.nav.camera;
@@ -9263,26 +10180,88 @@ fn each_pins_show_is_on_its_references_row() {
         .tiles
         .rect(shell::find(tiles, "annotations").unwrap())
         .unwrap();
-    let shows: Vec<egui::Rect> = h
-        .get_all_by_role_and_label(Role::Button, "Show")
-        .map(|n| n.rect())
-        .filter(|r| tile.intersects(*r))
-        .collect();
-    assert_eq!(shows.len(), 2, "a Show a pin: {shows:?}");
     for r in [&up, &down] {
-        let at = h
-            .get_all_by_label(r)
-            .map(|n| n.rect())
-            .find(|x| tile.intersects(*x))
-            .unwrap_or_else(|| panic!("{r} isn't listed in the tile"));
-        assert!(
-            shows
-                .iter()
-                .any(|s| (s.center().y - at.center().y).abs() < 2.0 && s.right() <= at.left()),
-            "no Show before {r} on its row: {r} at {at:?}, the Shows at {shows:?}"
-        );
+        let at = h.get_by_role_and_label(Role::Row, r).rect();
+        let eye = format!("Show {r}");
+        let eye = h.get_by_role_and_label(Role::Button, &eye).rect();
+        assert!(at.contains_rect(eye), "{r} at {at:?}, its eye at {eye:?}");
         assert!(at.right() <= tile.right() + 0.5, "{r} runs out of the tile");
+        // Pointed at, it is lit, and nothing else.
+        h.hover_at(at.left_center() + egui::vec2(30.0, 0.0));
+        h.run_steps(3);
+        let lit = &h.state().opened().ws.model.lit;
+        let lit: Vec<&String> = lit.iter().map(|(r, _)| r).collect();
+        assert_eq!(lit, [r]);
     }
+    h.get_by_label(&format!("Show {down}")).click();
+    frames(&mut h, |a| {
+        a.opened().ws.idle() && !a.opened().ws.myself().unwrap().selection.is_empty()
+    });
+    assert_eq!(h.state().opened().ws.myself().unwrap().selection, [down]);
+}
+
+/// Design 1835: View has Show, and nothing that writes; a reply half typed
+/// is there again after it, and after a thousand entries scrolled by, of
+/// which only those in view are drawn.
+#[test]
+fn a_half_typed_reply_survives_view_and_scrolling() {
+    use egui::accesskit::Role;
+    use ryucad_app::core::modes::Mode;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let face = format!("p/base/{}", common::face_up(&p, "p", "base", 1.0));
+    p.ok(&["annotations", "add", &face, "--comment", "Round this"]);
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    menu(&mut h, "Tools", "Annotations");
+    frames(&mut h, |a| a.opened().ws.annotations.loaded);
+    h.run_steps(3);
+    let typed = |h: &Harness<'static, App>| {
+        let r = h.get_by_role_and_label(Role::TextInput, "Reply to #1");
+        r.value()
+    };
+    let box_ = h.get_by_role_and_label(Role::TextInput, "Reply to #1");
+    box_.set_text_value_accesskit("Which ed");
+    h.run_steps(2);
+    let mode = h.state().opened().ws.session.mode;
+    h.state_mut().opened_mut().ws.set_mode(Mode::View);
+    h.run_steps(3);
+    // (Edit is the menu's too.)
+    assert_eq!(h.query_all_by_label("Edit").count(), 1);
+    for gone in ["Reply", "Delete", "Reply to #1"] {
+        assert!(h.query_by_label(gone).is_none(), "{gone} in View");
+    }
+    h.get_by_label("Show #1");
+    h.state_mut().opened_mut().ws.set_mode(mode);
+    h.run_steps(3);
+    assert_eq!(typed(&h).as_deref(), Some("Which ed"));
+    // A thousand newer ones: the first is at the end, and not drawn. Its
+    // own ID is drawn at random, so it is kept by name: one starting with
+    // `n` went with the thousand.
+    let first = {
+        let a = &mut h.state_mut().opened_mut().ws.annotations;
+        let e = a.all.values().next().unwrap().clone();
+        for k in 0..1000 {
+            let mut e = e.clone();
+            e.id = format!("n{k:04}");
+            e.at = "2999-01-01T00:00:00Z".to_owned();
+            a.all.insert(e.id.clone(), e);
+        }
+        a.generation += 1;
+        e.id
+    };
+    h.run_steps(5);
+    let drawn = h.state().opened().kept.annotations.entries.drawn;
+    assert!((1..20).contains(&drawn), "{drawn} drawn");
+    assert!(h.query_by_label("Reply to #1").is_none());
+    let a = &mut h.state_mut().opened_mut().ws.annotations;
+    a.all.retain(|id, _| *id == first);
+    a.generation += 1;
+    h.run_steps(5);
+    assert_eq!(typed(&h).as_deref(), Some("Which ed"));
 }
 
 #[test]
@@ -9303,9 +10282,7 @@ fn the_annotations_tile_lists_an_agents_reply() {
     h.run_steps(2);
     h.get_by_label("Round this");
     h.get_by_label("Which edge?");
-    // Choosing its tag chooses it (a marker in the viewport is named
-    // alike, and comes after the tile's in the tree).
-    h.get_all_by_label("#1").next().unwrap().click();
+    h.get_by_label("Show #1").click();
     frames(&mut h, |a| {
         a.opened().ws.annotations.chosen_annotation.as_deref() == Some(id.as_str())
     });
@@ -9460,8 +10437,9 @@ fn a_face_is_annotated_from_its_context_menu() {
 }
 
 #[test]
-fn view_disables_editing_and_says_which_mode_enables_it() {
-    use egui_kittest::kittest::NodeT;
+fn view_shows_a_feature_with_nothing_to_edit() {
+    use egui::accesskit::Role;
+    use ryucad_app::core::modes::Mode;
     let _one = one_at_a_time();
     if !gpu() {
         return;
@@ -9473,9 +10451,49 @@ fn view_disables_editing_and_says_which_mode_enables_it() {
     h.get_by_label("boss (cylinder)").click();
     frames(&mut h, |a| a.opened().ws.forms.form.is_some());
     h.run_steps(2);
-    assert!(h.get_by_label("Apply").accesskit_node().is_disabled());
+    let nothing = |h: &Harness<'static, App>| {
+        for b in ["Apply", "Revert", "Reload", "Copy details"] {
+            assert!(h.query_by_label(b).is_none(), "{b}");
+        }
+        assert!(
+            (h.query_all_by_role(Role::TextInput)).all(|n| n.value().as_deref() != Some("5 mm"))
+        );
+        h.get_by_label("3 mm");
+    };
+    nothing(&h);
     assert!(h.query_by_label("Annotating:").is_none());
     assert!(h.query_by_label("Direct edit:").is_none());
+    // What is typed, what someone else changed and why a save was refused
+    // wait for the mode that can answer them.
+    h.state_mut().opened_mut().ws.set_mode(Mode::Edit);
+    frames(&mut h, |a| a.opened().ws.idle());
+    h.run_steps(2);
+    let form = h.state_mut().opened_mut().ws.forms.form.as_mut().unwrap();
+    let radius = form.params.iter_mut().find(|f| f.name == "radius").unwrap();
+    radius.text = "5 mm".to_owned();
+    form.changed = vec![ryucad_app::core::edit::Changed {
+        name: "height".to_owned(),
+        theirs: "8 mm".to_owned(),
+        yours: "9 mm".to_owned(),
+        gone: false,
+    }];
+    form.error = Some(ryucad::error::Error::new(
+        ryucad::error::Code::InvalidDocument,
+        "a refusal no field holds",
+    ));
+    for m in [Mode::Edit, Mode::View, Mode::Edit] {
+        h.state_mut().opened_mut().ws.set_mode(m);
+        frames(&mut h, |a| a.opened().ws.idle());
+        h.run_steps(2);
+        if m == Mode::View {
+            nothing(&h);
+            continue;
+        }
+        h.get_by_label("Apply");
+        h.get_by_label("Reload");
+        h.get_by_label("Copy details");
+        h.get_all_by_value("5 mm").next().unwrap();
+    }
 }
 
 #[test]
@@ -9689,6 +10707,25 @@ fn a_drawing_opens_from_its_row_its_dimension_is_edited_and_a_view_dragged() {
         file["annotations"]["d1"]["tolerance"]["symmetric"],
         "0.2 mm"
     );
+    // Just viewing, its form is plain text with no buttons.
+    use ryucad_app::core::modes::Mode;
+    let field = |h: &Harness<'static, App>| {
+        h.query_by_role_and_label(egui::accesskit::Role::TextInput, "Tolerance value")
+            .is_some()
+    };
+    assert!(field(&h) && h.query_by_label("Revert dimension").is_some());
+    h.state_mut().opened_mut().ws.set_mode(Mode::View);
+    waited(&mut h, "View", |a| {
+        a.opened().ws.control("drawing.edit") != ryucad_app::core::modes::Gate::Send
+    });
+    h.run_steps(2);
+    h.get_by_label_contains("0.2 mm");
+    assert!(!field(&h) && h.query_by_label("Revert dimension").is_none());
+    h.state_mut().opened_mut().ws.set_mode(Mode::Edit);
+    waited(&mut h, "Direct edit", |a| {
+        a.opened().ws.control("drawing.edit") == ryucad_app::core::modes::Gate::Send
+    });
+    h.run_steps(2);
     // A drag of the view, from inside it on no curve, moves it once.
     let v = h.state().opened().ws.drawings.sheet.clone().unwrap().views[0].clone();
     let start = on_sheet(&h, [v.at[0] + 3.0, v.at[1] + 2.0]);
@@ -9980,8 +11017,8 @@ fn the_part_section_shows_from_the_step_file() {
         _ => false,
     });
     h.step();
-    shown(&mut h, "From the STEP file");
     shown(&mut h, "Supplier");
+    h.get_by_label_contains("From the STEP file, ");
 }
 
 #[test]
@@ -10122,7 +11159,11 @@ fn a_saved_measurement_is_listed_and_its_failing_is_said() {
         rows.iter()
             .any(|r| r.name == "Clear above" && r.status == "pass")
     });
-    shown(&mut h, "Clear above");
+    shown(&mut h, "Clear above, 25 mm, ✓ at least 24");
+    // Pointed at, it lights the face it measures.
+    h.get_by_label("Clear above, 25 mm, ✓ at least 24").hover();
+    h.run_steps(3);
+    assert_eq!(lit(&h), ["p/base"]);
     // The base grows to 8 mm: 22 mm is under the range, and a toast says so.
     p.ok(&["feature", "edit", "p", "base", "--param", "z=8"]);
     frames(&mut h, |a| {
@@ -10135,11 +11176,34 @@ fn a_saved_measurement_is_listed_and_its_failing_is_said() {
             .any(|r| r.status == "fail")
     });
     shown(&mut h, "Clear above fails its range");
+    shown(&mut h, "Clear above, 22 mm, × at least 24");
+    // A range typed waits while another row is chosen (59.C).
+    // The tile opens in the short row at the window's foot.
+    h.set_size(egui::vec2(1600.0, 2000.0));
+    let other = ["measures", "save", "p/base", "@15,5,40", "--name", "Other"];
+    p.ok(&other);
+    shown_soon(&mut h, "Other, 32 mm, none");
+    h.get_by_label("Clear above, 22 mm, × at least 24").click();
+    shown(&mut h, "at least");
+    h.get_by_label("at least").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("21".into()));
+    h.run_steps(2);
+    let typed = |h: &Harness<'static, App>| h.get_by_label("at least").value();
+    assert_eq!(typed(&h).as_deref(), Some("21"));
+    h.get_by_label("Other, 32 mm, none").click();
+    h.run_steps(3);
+    assert_ne!(typed(&h).as_deref(), Some("21"));
+    h.get_by_label("Clear above, 22 mm, × at least 24").click();
+    h.run_steps(3);
+    assert_eq!(typed(&h).as_deref(), Some("21"));
+    h.get_by_label("Set range").click();
+    shown_soon(&mut h, "Clear above, 22 mm, ✓ at least 21");
 }
 
-/// #1366: in View the Measure window's Save and the Measures tile's
-/// Delete, Set range and Add to drawing are disabled, as every write
-/// control is; in Annotate the saved measurement's own controls are
+/// #1366: in View the Measure window's Save is disabled, and the Measures
+/// tile's Delete, Set range and Add to drawing aren't drawn (59.C); in Annotate the saved measurement's own controls are
 /// enabled (they annotate), and Add to drawing suggests.
 #[test]
 fn saved_measurements_are_gated_by_the_windows_mode() {
@@ -10197,19 +11261,22 @@ fn saved_measurements_are_gated_by_the_windows_mode() {
             .iter()
             .any(|r| r.name == "Clear above")
     });
-    shown(&mut h, "Clear above");
-    h.get_by_label("Range and drawing").click();
-    h.run_steps(2);
+    const DELETE: &str = "Delete Clear above";
+    shown(&mut h, "Show Clear above");
+    let row = h.state().opened().ws.view.measures.rows[0].clone();
+    h.get_by_label(&format!("Clear above, {}, none", row.short()))
+        .click();
+    shown(&mut h, "At least");
+    for edit in [DELETE, "Set range", "Add to drawing"] {
+        assert!(!named(&h, edit), "{edit} in View");
+    }
     let disabled = |h: &Harness<'static, App>, label: &str| {
         h.get_by_label(label).accesskit_node().is_disabled()
     };
-    assert!(disabled(&h, "Delete"));
-    assert!(disabled(&h, "Set range"));
-    assert!(disabled(&h, "Add to drawing"));
     h.state_mut().opened_mut().ws.set_mode(Mode::Annotate);
     frames(&mut h, |a| a.opened().ws.session.mode == Mode::Annotate);
     h.run_steps(2);
-    assert!(!disabled(&h, "Delete"));
+    assert!(!disabled(&h, DELETE));
     assert!(!disabled(&h, "Set range"));
     // Add to drawing's own rule: a drawing and a view named first.
     assert!(disabled(&h, "Add to drawing"));
@@ -10332,11 +11399,68 @@ fn the_assumptions_tile_lists_open_marks() {
     });
     show_tab(&mut h, "assumptions");
     shown(&mut h, "a 20 mm base");
-    shown(&mut h, "Would confirm it: the drawing");
+    shown(&mut h, "the drawing");
+    h.get_by_label("Would confirm");
     assert!(h.query_by_label("an 8 mm boss").is_none());
     h.state_mut().opened_mut().ws.annotations.assumption_show =
         ryucad_app::core::annotations::MarkShow::Rejected;
     shown(&mut h, "an 8 mm boss");
+}
+
+/// Design 1835: a mark's feature pointed at lights its body, Correct says
+/// what it needs, and View has Show alone.
+#[test]
+fn a_mark_lights_its_feature_and_view_only_shows_it() {
+    use egui_kittest::kittest::NodeT;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    p.ok(&[
+        "assume",
+        "feature:p/base",
+        "--comment",
+        "a 20 mm base",
+        "--confirm",
+        "the drawing",
+    ]);
+    // Tall: a table draws only the rows in view.
+    let mut h = sized(&p, 1200.0);
+    frames(&mut h, |a| {
+        loaded(a) && a.opened().ws.annotations.all.len() == 1
+    });
+    show_tab(&mut h, "assumptions");
+    shown(&mut h, "a 20 mm base");
+    let row = h.get_by_label("feature p/base").rect().left_center();
+    h.hover_at(row + egui::vec2(30.0, 0.0));
+    h.run_steps(3);
+    let lit = &h.state().opened().ws.model.lit;
+    assert_eq!(lit.iter().map(|(r, _)| r).collect::<Vec<_>>(), ["p/base"]);
+    // Nothing typed: none of the three can be pressed.
+    let off =
+        |h: &Harness<'static, App>, name: &str| h.get_by_label(name).accesskit_node().is_disabled();
+    assert!(["Confirm", "Correct", "Reject"].iter().all(|b| off(&h, b)));
+    h.get_by_label("Evidence for a 20 mm base")
+        .set_text_value_accesskit("the drawing, revision B");
+    h.run_steps(3);
+    assert!(!off(&h, "Confirm") && !off(&h, "Reject") && off(&h, "Correct"));
+    h.get_by_label("Correct").scroll_to_me();
+    h.run_steps(10);
+    let at = h.get_by_label("Correct").rect().center();
+    h.hover_at(at);
+    // A tooltip waits half a second.
+    h.run_steps(60);
+    h.get_by_label("Type what corrected it: activity:<n> or commit:<sha>");
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .set_mode(ryucad_app::core::modes::Mode::View);
+    h.run_steps(3);
+    for gone in ["Claim", "Confirm", "Correct", "Reject"] {
+        assert!(h.query_by_label(gone).is_none(), "{gone} in View");
+    }
+    h.get_by_label("Show a 20 mm base");
 }
 
 /// 35.F: the tile's Next walks the open marks, oldest first, each shown;
@@ -11111,7 +12235,7 @@ fn a_part_is_made_see_through_and_solid_again() {
 
 /// Design 1838: with the case made see-through, the pointer finds the peg
 /// inside it, a click selects it and Tab hides it; beside the peg, the
-/// case. In X-ray the nearest part is what is picked, as ever.
+/// case. In X-ray it finds the peg too (#2527).
 #[test]
 fn a_click_goes_through_a_see_through_case() {
     let _one = one_at_a_time();
@@ -11142,9 +12266,10 @@ fn a_click_goes_through_a_see_through_case() {
         let me = ws.myself().map(|m| m.selection.clone()).unwrap_or_default();
         ws.idle() && me.len() == 1 && me[0].starts_with("unit/peg/body/")
     });
-    // X-ray: the wall in front, though it is glass.
+    // X-ray: the peg, being inside.
     hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
-    assert_eq!(hovers(&mut h, middle), "case/body");
+    assert_eq!(hovers(&mut h, middle), "peg/body");
+    assert_eq!(hovers(&mut h, beside), "case/body");
     hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
     assert_eq!(hovers(&mut h, middle), "peg/body");
     hooked(&mut h, egui::Key::Tab, egui::Modifiers::NONE);
@@ -11152,6 +12277,106 @@ fn a_click_goes_through_a_see_through_case() {
         hidden(a) == ["unit/peg"] && a.opened().ws.idle()
     });
     assert_eq!(hovers(&mut h, middle), "case/body");
+}
+
+/// Issue #2527: in X-ray a click takes the peg inside its case; again in
+/// the same place the case, and round. Moving the pointer, turning the
+/// view or selecting something else begins anew, and with X-ray off a
+/// click again takes what it took.
+#[test]
+fn in_x_ray_clicking_again_goes_on_to_the_next_part() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let (_p, mut h) = case_and_peg();
+    let middle = h.state().opened().view.rect.center();
+    let took = |h: &mut Harness<'static, App>, at: egui::Pos2| -> String {
+        click(h, at);
+        h.run_steps(2);
+        frames(h, |a| a.opened().ws.idle());
+        let o = h.state().opened();
+        let me = &o.ws.myself().unwrap().selection;
+        assert_eq!(me.len(), 1, "{me:?}");
+        // What lights up is what was taken, while the pointer rests.
+        assert_eq!(o.view.hover.as_ref().unwrap().entity, me[0]);
+        me[0].split('/').nth(1).unwrap().to_owned()
+    };
+    assert_eq!(
+        [took(&mut h, middle), took(&mut h, middle)],
+        ["case", "case"]
+    );
+    h.key_press(egui::Key::Escape);
+    viewport_pixels(&mut h);
+    hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
+    frames(&mut h, |a| a.opened().ws.idle());
+    let round = [0, 1, 2, 3].map(|_| took(&mut h, middle));
+    assert_eq!(round, ["peg", "case", "peg", "case"]);
+    // Esc, and it begins anew.
+    h.key_press(egui::Key::Escape);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && ws.myself().unwrap().selection.is_empty()
+    });
+    assert_eq!(took(&mut h, middle), "peg");
+    // Moved a little over the peg: the peg again, not the next.
+    assert_eq!(took(&mut h, middle + egui::vec2(8.0, 0.0)), "peg");
+    // Back over the middle, the peg lights up.
+    h.event(egui::Event::PointerMoved(middle));
+    h.run_steps(2);
+    let on = h.state().opened().view.hover.clone().unwrap();
+    assert_eq!(on.feature, "peg/body");
+    // Whole bodies picked, the rows go round too.
+    h.state_mut().opened_mut().view.filter.bodies = true;
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    let mut row = || {
+        click(&h, middle);
+        h.run_steps(3);
+        h.state().opened().view.chosen.clone().unwrap().1
+    };
+    assert_eq!([row(), row(), row()], ["peg", "case", "peg"]);
+}
+
+/// After a click, Tab hides what it took and the pointer, at rest, finds
+/// the next part, which Tab hides in turn: in X-ray too, where the click
+/// could be followed by another (#2527).
+#[test]
+fn after_a_click_tab_goes_on_through_the_parts() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    for xray in [false, true] {
+        let (_p, mut h) = case_and_peg();
+        let middle = h.state().opened().view.rect.center();
+        h.event(egui::Event::PointerMoved(middle));
+        viewport_pixels(&mut h);
+        if xray {
+            hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
+        }
+        h.run_steps(3);
+        assert_eq!(h.state().opened().ws.model.xray, xray);
+        click(&h, middle);
+        h.run_steps(3);
+        frames(&mut h, |a| a.opened().ws.idle());
+        let order = if xray {
+            ["peg", "case"]
+        } else {
+            ["case", "peg"]
+        };
+        let hovered = |h: &Harness<'static, App>| {
+            let hover = h.state().opened().view.hover.as_ref();
+            hover.map(|x| x.feature.trim_end_matches("/body").to_owned())
+        };
+        for next in [Some(order[0]), Some(order[1]), None] {
+            assert_eq!(hovered(&h).as_deref(), next, "X-ray {xray}");
+            hooked(&mut h, egui::Key::Tab, egui::Modifiers::NONE);
+            h.run_steps(5);
+            frames(&mut h, |a| a.opened().ws.idle());
+            h.run_steps(5);
+        }
+    }
 }
 
 /// Design 1838: an exploded see-through part is glass where the explode
@@ -11341,4 +12566,111 @@ fn the_last_paint_wins_whole_or_face() {
         .select(vec![face.clone()], ryucad::live::SelectMode::Replace);
     let c = paint(&mut h, &[("frame/b1", r)]);
     assert!(red(c), "lit over the selection: {c:?}");
+}
+
+/// The person closes the window: whether it went, or was held.
+fn close(h: &mut Harness<'static, App>) -> bool {
+    let root = h.input_mut().viewports.entry(egui::ViewportId::ROOT);
+    root.or_default().events.push(egui::ViewportEvent::Close);
+    h.step();
+    let root = &h.output().viewport_output[&egui::ViewportId::ROOT];
+    !root.commands.contains(&egui::ViewportCommand::CancelClose)
+}
+
+/// Steps frames until the window closes itself, 30 s at most.
+#[track_caller]
+fn closes_itself(h: &mut Harness<'static, App>) {
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        h.step();
+        let root = &h.output().viewport_output[&egui::ViewportId::ROOT];
+        if root.commands.contains(&egui::ViewportCommand::Close) {
+            assert!(close(h));
+            return;
+        }
+        assert!(Instant::now() < end, "never closed");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Steps frames until the person is asked about the unanswered write.
+#[track_caller]
+fn asked(h: &mut Harness<'static, App>) {
+    let end = Instant::now() + Duration::from_secs(30);
+    while h.query_by_label(ryu_app::closing::TITLE).is_none() {
+        assert!(Instant::now() < end, "never asked");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    h.step();
+}
+
+/// A window whose undo of an agent's edit (radius 5 mm) is unanswered,
+/// another process having the project's lock.
+fn unanswered() -> (Project, Harness<'static, App>, ryu_session::lock::Held) {
+    let p = Project::new().with_part();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    p.ok(&["feature", "edit", "p", "boss", "--param", "radius=5"]);
+    let edit = |a: &App| {
+        let entries = &a.opened().ws.activity.entries;
+        let e = entries.iter().find(|e| e["method"] == "feature.edit");
+        e.and_then(|e| e["seq"].as_u64())
+    };
+    frames(&mut h, |a| edit(a).is_some());
+    let held = ryu_session::lock::try_take::<ryucad::Cad>(&p.root, "import").unwrap();
+    let held = held.expect("nobody else has it");
+    let seq = edit(h.state());
+    h.state_mut().opened_mut().ws.undo(seq);
+    (p, h, held)
+}
+
+/// #2628: an undo sent just before the window closes or leaves its project,
+/// while another process has the project's lock: it says it isn't saved,
+/// and goes once it is, or at once if the person says so.
+#[test]
+fn a_window_waits_for_an_edit_sent_just_before_it_closes() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let radius =
+        |p: &Project| p.ok(&["feature", "show", "p", "boss"])["params"]["radius"]["value"].clone();
+    // It waits, and closes by itself.
+    let (p, mut h, held) = unanswered();
+    assert!(!close(&mut h), "held for the undo");
+    asked(&mut h);
+    drop(held);
+    closes_itself(&mut h);
+    assert_eq!(radius(&p), "3 mm");
+    // Told to close anyway.
+    let (p, mut h, held) = unanswered();
+    assert!(!close(&mut h));
+    asked(&mut h);
+    h.get_by_label(&ryu_app::closing::leave(1)).click();
+    closes_itself(&mut h);
+    assert_eq!(radius(&p), "5 mm", "the lock is still held");
+    drop(held);
+    // Told to stay: it does, and the undo is made.
+    let (p, mut h, held) = unanswered();
+    assert!(!close(&mut h));
+    asked(&mut h);
+    h.get_by_label(ryu_app::closing::STAY).click();
+    h.step();
+    drop(held);
+    frames(&mut h, |a| {
+        let undo = |e: &serde_json::Value| e["kind"] == "undo";
+        a.opened().ws.activity.entries.iter().any(undo)
+    });
+    assert!(h.query_by_label(ryu_app::closing::TITLE).is_none());
+    assert_eq!(radius(&p), "3 mm");
+    // Another project in the same window waits the same.
+    let (p, mut h, held) = unanswered();
+    let other = Project::named("other");
+    h.state_mut().go(&other.root);
+    asked(&mut h);
+    assert_eq!(h.state().opened().ws.root, p.root);
+    drop(held);
+    frames(&mut h, |a| a.opened().ws.root == other.root);
+    assert_eq!(radius(&p), "3 mm");
 }

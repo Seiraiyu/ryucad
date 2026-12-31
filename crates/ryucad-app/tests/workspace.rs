@@ -3,7 +3,9 @@
 mod common;
 
 use common::{Project, ryucad};
+use ryucad::doc::project::write_atomic;
 use ryucad_app::core::workspace::{HISTORY_EVERY, Workspace};
+use serde_json::json;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -178,6 +180,37 @@ fn files_changed_behind_the_daemons_back_show() {
     // A broken part list breaks only its part.
     std::fs::write(p.root.join("parts/p/part.json"), "{").unwrap();
     assert!(ws.wait_until(WAIT, |ws| ws.part("p").is_some_and(|p| p.error.is_some())));
+}
+
+/// #2366: while the manifest is half written the window keeps what it
+/// last drew, and it follows the files again by itself once it reads.
+#[test]
+fn a_half_written_manifest_leaves_the_picture_until_it_reads() {
+    let p = Project::new().with_part();
+    let mut ws = open(&p);
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && meshed(ws)));
+    let manifest = p.root.join("ryucad.json");
+    let file = p.root.join("parts/p/features/boss.json");
+    let whole = std::fs::read_to_string(&manifest).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let boss = mesh_hash(&ws, "boss");
+    assert!(boss.is_some());
+
+    write_atomic(&manifest, &whole[..whole.len() / 2]).unwrap();
+    write_atomic(&file, text.replace("3 mm", "2 mm")).unwrap();
+    // The daemon has seen it, twice: it refuses whoever asks.
+    for _ in 0..2 {
+        assert_eq!(p.cli(&["rebuild"])["ok"], false);
+    }
+    ws.wait_until(Duration::from_millis(600), |_| false);
+    assert!(!ws.lost && meshed(&ws), "{:?}", ws.errors);
+    assert_eq!(mesh_hash(&ws, "boss"), boss);
+    assert!(ws.errors.is_empty(), "{:?}", ws.errors);
+
+    write_atomic(&manifest, &whole).unwrap();
+    assert!(ws.wait_until(WAIT, |ws| {
+        ws.idle() && meshed(ws) && mesh_hash(ws, "boss") != boss
+    }));
 }
 
 #[test]
@@ -778,6 +811,212 @@ fn a_burst_costs_each_reader_about_one_request_per_publish() {
     );
 }
 
+/// A window reads the colours again only when a change can touch what it
+/// shows: not for a part outside the assembly, but for one in it, for a
+/// new part, and for a second assembly that takes the first (#2612).
+#[test]
+fn colours_are_read_again_only_for_what_is_shown() {
+    let p = Project::new();
+    let ball = |part: &str, id: &str, r: u32| {
+        let radius = format!("radius={r}");
+        p.ok(&[
+            "feature", "add", part, "sphere", "--id", id, "--param", &radius,
+        ]);
+    };
+    for part in ["in", "out"] {
+        p.ok(&["part", "create", part]);
+        ball(part, "s", 5);
+    }
+    p.ok(&["part", "create", "top", "--assembly"]);
+    p.ok(&[
+        "feature", "add", "top", "instance", "--id", "one", "--of", "in",
+    ]);
+    let mut ws = open(&p);
+    assert!(ws.wait_until(WAIT, |w| w.idle() && w.model.shown() == ["top"]));
+    let read = || methods(&p)["appearance.get"]["count"].as_u64().unwrap_or(0);
+    // What a change makes the window ask, once its report is in.
+    let mut after = |change: &dyn Fn(), came: &dyn Fn(&Workspace) -> bool| {
+        let before = read();
+        change();
+        assert!(
+            ws.wait_until(WAIT, |w| came(w) && w.idle()),
+            "{}",
+            ws.waiting_on()
+        );
+        read() - before
+    };
+    let features = |part: &'static str, n: usize| {
+        move |w: &Workspace| w.model.listed.get(part).is_some_and(|l| l.features == n)
+    };
+    assert_eq!(after(&|| ball("out", "t", 3), &features("out", 2)), 0);
+    assert!(after(&|| ball("in", "t", 3), &features("in", 2)) > 0);
+    // Coloured from outside: the shown sphere turns.
+    let red = |w: &Workspace| {
+        w.model
+            .looks
+            .values()
+            .any(|l| l.base.colour == Some([1.0, 0.0, 0.0]))
+    };
+    let colour = || {
+        p.ok(&["colour", "in", "--colour", "#ff0000"]);
+    };
+    assert!(after(&colour, &red) > 0);
+    let make = || {
+        p.ok(&["part", "create", "new"]);
+    };
+    assert!(after(&make, &features("new", 0)) > 0);
+    let over = || {
+        p.ok(&["part", "create", "over", "--assembly"]);
+        p.ok(&[
+            "feature", "add", "over", "instance", "--id", "t", "--of", "top",
+        ]);
+    };
+    assert!(after(&over, &|w: &Workspace| w.model.shown() == ["over"]) > 0);
+    // Its solids' colours are read under the assembly now shown.
+    assert!(ws.wait_until(WAIT, |w| {
+        w.idle() && w.model.looks.keys().any(|(part, _)| part == "over")
+    }));
+}
+
+/// Whatever changes a colour the window shows reaches it, though it asks
+/// only when one may have changed (#2612): the shown part's own, an entry
+/// of an assembly inside the shown one, the shown assembly's own over an
+/// instance, an undo, a branch checked out, and a file edited by hand.
+#[test]
+fn every_kind_of_change_to_a_shown_colour_reaches_the_window() {
+    let p = Project::new().committed();
+    p.ok(&["part", "create", "in"]);
+    p.ok(&[
+        "feature", "add", "in", "sphere", "--id", "s", "--param", "radius=5",
+    ]);
+    for (part, id, of) in [("mid", "one", "in"), ("top", "sub", "mid")] {
+        p.ok(&["part", "create", part, "--assembly"]);
+        p.ok(&["feature", "add", part, "instance", "--id", id, "--of", of]);
+    }
+    let mut ws = open(&p);
+    assert!(ws.wait_until(WAIT, |w| w.idle() && w.model.shown() == ["top"]));
+    assert!(ws.model.looks.is_empty(), "plain: no looks");
+    let mut shows = |what: &str, colour: [f32; 3]| {
+        assert!(
+            ws.wait_until(WAIT, |w| {
+                let mut looks = w.model.looks.values().peekable();
+                w.idle() && looks.peek().is_some() && looks.all(|l| l.base.colour == Some(colour))
+            }),
+            "{what}: {:?}, {}",
+            ws.model.looks,
+            ws.waiting_on()
+        );
+    };
+    const RED: [f32; 3] = [1.0, 0.0, 0.0];
+    const GREEN: [f32; 3] = [0.0, 1.0, 0.0];
+    const BLUE: [f32; 3] = [0.0, 0.0, 1.0];
+    p.ok(&["colour", "in", "--colour", "#ff0000"]);
+    shows("the part's own", RED);
+    p.ok(&["colour", "mid/one", "--colour", "#00ff00"]);
+    shows("the inner assembly's entry", GREEN);
+    p.ok(&["colour", "top/sub", "--colour", "#0000ff"]);
+    shows("the shown assembly's over its instance", BLUE);
+    let commit = |m: &str| {
+        p.git(&["add", "-A"]);
+        p.git(&["commit", "-q", "-m", m]);
+    };
+    commit("blue");
+    p.git(&["branch", "arm"]);
+    let log = p.ok(&["activity"]);
+    let last = log["entries"].as_array().unwrap().last().unwrap();
+    p.ok(&["undo", "--entry", &last["seq"].to_string()]);
+    shows("undone", GREEN);
+    commit("green");
+    p.ok(&["switch", "arm"]);
+    shows("the branch checked out", BLUE);
+    let file = p.root.join("parts/top/appearance.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("#0000ff"), "{text}");
+    std::fs::write(&file, text.replace("#0000ff", "#ff0000")).unwrap();
+    shows("edited by hand", RED);
+    // The part's own file, as Git leaves it: the same way.
+    p.git(&["checkout", "-q", "--", "."]);
+    shows("put back by Git", BLUE);
+}
+
+/// Sends `calls` one after another through one `ryucad session --stdio`,
+/// each once the last is answered.
+fn run_script(root: &std::path::Path, calls: &[(&str, serde_json::Value)]) {
+    use std::io::{BufRead, Write};
+    let mut child = common::ryucad_cmd(&ryucad().exe)
+        .args(["session", "--stdio"])
+        .current_dir(root)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+    for (i, (method, params)) in calls.iter().enumerate() {
+        let line = json!({"jsonrpc": "2.0", "id": i, "method": method, "params": params});
+        writeln!(stdin, "{line}").unwrap();
+        let mut a = String::new();
+        out.read_line(&mut a).unwrap();
+        assert!(a.contains("\"result\""), "{method}: {a}");
+    }
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
+/// A script sets a parameter, then makes and colours a part, faster than
+/// the window reads: the part list the parameter had it ask for names the
+/// part before `model.changed` does. Its colour shows all the same, and so
+/// does the next (#2612).
+#[test]
+fn a_part_a_script_makes_and_colours_is_drawn_so() {
+    let p = Project::new();
+    for part in ["a", "b"] {
+        p.ok(&["part", "create", part]);
+    }
+    let mut ws = open(&p);
+    assert!(ws.wait_until(WAIT, |w| w.idle() && w.model.listed.len() == 2));
+    for round in 0..4 {
+        let part = format!("made{round}");
+        let calls = [
+            (
+                "param.set",
+                json!({"scope": "project", "parameters": {"unused": format!("{} mm", round + 1)}}),
+            ),
+            ("part.create", json!({"part": part})),
+            (
+                "feature.add",
+                json!({"part": part, "type": "sphere", "id": "s", "params": {"radius": 5}}),
+            ),
+            (
+                "appearance.set",
+                json!({"entities": [part], "colour": "#ff0000"}),
+            ),
+        ];
+        let root = p.root.clone();
+        let script = std::thread::spawn(move || run_script(&root, &calls));
+        while !script.is_finished() {
+            ws.pump();
+            ws.tick(Instant::now());
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        script.join().unwrap();
+        let key = (part.clone(), "s".to_owned());
+        let mut drawn = |what: &str, colour: [f32; 3]| {
+            assert!(
+                ws.wait_until(WAIT, |w| {
+                    let look = w.model.looks.get(&key);
+                    w.idle() && look.is_some_and(|l| l.base.colour == Some(colour))
+                }),
+                "{part} {what}: {:?}",
+                ws.model.looks
+            );
+        };
+        drawn("as the script coloured it", [1.0, 0.0, 0.0]);
+        p.ok(&["colour", &part, "--colour", "#0000ff"]);
+        drawn("coloured again", [0.0, 0.0, 1.0]);
+    }
+}
+
 /// Runs `n` box writes (cheap to mesh, #1138) through one `ryucad
 /// session --stdio`, spread over `parts`, while `ws` is polled as a
 /// window's frames poll it; then waits
@@ -911,4 +1150,124 @@ fn a_change_with_the_branches_tab_read_lists_the_branches_once() {
     assert!(ws.wait_until(WAIT, |w| w.part("p").is_some_and(|q| q.revision == now)));
     assert!(ws.wait_until(WAIT, |w| w.idle()));
     assert_eq!(lists(&p) - before, 1);
+}
+
+/// `daemon.hold`: another client's request that keeps the daemon's lock.
+struct Hold(u64);
+
+impl ryucad::client::Call for Hold {
+    fn method(&self) -> String {
+        "daemon.hold".to_owned()
+    }
+    fn params(&self) -> serde_json::Value {
+        json!({"ms": self.0})
+    }
+}
+
+/// The project's daemon, started by the test so that it makes no mesh
+/// while the file `held` is there, and takes `daemon.hold`.
+fn start_held(p: &Project, held: &std::path::Path) {
+    use ryucad::client::Connection;
+    let endpoint = ryucad::endpoint::Endpoint::for_project(&p.root).unwrap();
+    // Nothing else has asked this project's daemon anything yet.
+    assert!(Connection::connect(&endpoint).is_err());
+    let mut daemon = common::ryucad_cmd(&ryucad().exe)
+        .arg("-C")
+        .arg(&p.root)
+        .args(["daemon", "run"])
+        .current_dir(std::env::temp_dir())
+        .env(ryucad::mesh::TEST_HOLD_VAR, held)
+        .env(ryucad::daemon::TEST_HOLD_VAR, "1")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // Reaped whenever it goes.
+    std::thread::spawn(move || daemon.wait());
+    let t = Instant::now();
+    while Connection::connect(&endpoint).is_err() {
+        assert!(t.elapsed() < WAIT, "the daemon didn't start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// #2574: Cancel while a part's meshes load stops them, says so, and the
+/// rest load when asked for. The daemon makes no mesh until the test lets
+/// it, so each Cancel comes before the first is made, however slow the
+/// machine.
+#[test]
+fn cancelled_meshes_stay_out_until_asked_for() {
+    let p = Project::new();
+    let mut ops = Vec::new();
+    for i in 0..6 {
+        ops.push(
+            json!({"method": "feature.add", "params": {"part": "p", "type": "box",
+            "id": format!("a{i}"), "params": {"x": 5 + i, "y": 5, "z": 5}}}),
+        );
+    }
+    let mut s = ryucad::session::Session::open(&p.root).unwrap();
+    for (m, v) in [
+        ("part.create", json!({"part": "p"})),
+        ("batch", json!({"ops": ops})),
+    ] {
+        let req = ryucad::proto::Request::from_rpc(m, Some(v)).unwrap();
+        ryucad::server::handle(&mut s, req).unwrap_or_else(|e| panic!("{m}: {e} {}", e.details));
+    }
+    drop(s);
+    let held = p.root.with_file_name("held");
+    std::fs::write(&held, "").unwrap();
+    start_held(&p, &held);
+    let wait = Duration::from_secs(120);
+    let mut ws = open(&p);
+    // Meshing is what Cancel is for: the oldest long request.
+    let meshing = |ws: &Workspace| {
+        let oldest = ws.progress.oldest();
+        oldest.is_some_and(|m| m.label.starts_with("Meshing"))
+    };
+    assert!(ws.wait_until(wait, meshing));
+    ws.cancel();
+    assert!(ws.wait_until(wait, Workspace::idle));
+    assert!(ws.model.meshes.is_empty(), "none was made");
+    assert_eq!(ws.model.mesh_requests, 2, "none asked for again");
+    let codes: Vec<_> = ws.errors.iter().map(|e| e.code).collect();
+    assert_eq!(codes, [ryucad::error::Code::Cancelled]);
+    let toast = ws.toasts.shown().last().unwrap();
+    assert_eq!(toast.text, "Loading p was cancelled");
+    let load = ryucad_app::core::toast::Action::Load("p".into());
+    assert_eq!(toast.actions, [load]);
+    // Asked for again and cancelled at once, perhaps before the daemon has
+    // the requests, while another holds its lock.
+    let endpoint = ryucad::endpoint::Endpoint::for_project(&p.root).unwrap();
+    let mut other = ryucad::client::Connection::connect(&endpoint).unwrap();
+    let holding = std::thread::spawn(move || other.call(&Hold(1500)).map(|_| ()));
+    std::thread::sleep(Duration::from_millis(300));
+    ws.load_branch_list();
+    ws.fetch_lacking("p");
+    assert!(meshing(&ws));
+    ws.cancel();
+    assert!(ws.wait_until(wait, Workspace::idle), "the cancel was lost");
+    holding.join().unwrap().unwrap();
+    assert!(ws.model.meshes.is_empty());
+    assert_eq!(ws.model.mesh_requests, 4);
+    std::fs::remove_file(&held).unwrap();
+    // Someone's edit loads what it changed, not what was cancelled.
+    p.ok(&[
+        "feature", "add", "p", "box", "--id", "b", "--param", "x=5", "--param", "y=5", "--param",
+        "z=5",
+    ]);
+    assert!(ws.wait_until(wait, |ws| ws.idle() && mesh_hash(ws, "b").is_some()));
+    ws.tick(Instant::now());
+    assert_eq!(ws.model.meshes.len(), 1);
+    let offers = |ws: &Workspace| {
+        ws.toasts
+            .shown()
+            .iter()
+            .any(|t| t.text.starts_with("Loading"))
+    };
+    assert!(offers(&ws));
+    // What the toast's link does.
+    ws.fetch_lacking("p");
+    assert!(ws.wait_until(wait, |ws| ws.idle() && ws.model.meshes.len() == 7));
+    ws.tick(Instant::now());
+    assert!(!offers(&ws), "nothing is left to load");
 }

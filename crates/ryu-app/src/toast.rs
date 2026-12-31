@@ -93,6 +93,8 @@ pub enum Action {
     Details(usize),
     /// Choose this annotation and open the Annotations tile.
     Annotation(String),
+    /// Load what this group shows and a cancel left out.
+    Load(String),
 }
 
 impl Action {
@@ -102,6 +104,7 @@ impl Action {
             Action::Undo(_) => "Undo",
             Action::Details(_) => "Details",
             Action::Annotation(_) => "Show",
+            Action::Load(_) => "Load the rest",
         }
     }
 }
@@ -170,6 +173,21 @@ impl<W: Words> std::fmt::Debug for Toasts<W> {
             .field("next", &self.next)
             .field("notify", &self.notify)
             .finish()
+    }
+}
+
+impl Toast {
+    /// Whether it stays until closed: an error, or the way to load what a
+    /// cancel left out.
+    fn stays(&self) -> bool {
+        self.kind == Kind::Error || self.loads().is_some()
+    }
+
+    fn loads(&self) -> Option<&str> {
+        self.actions.iter().find_map(|a| match a {
+            Action::Load(group) => Some(group.as_str()),
+            _ => None,
+        })
     }
 }
 
@@ -351,15 +369,33 @@ impl<W: Words> Toasts<W> {
         });
     }
 
+    /// Loading `group` was cancelled, with a link to load the rest: one a
+    /// group, and it stays until closed.
+    pub fn cancelled(&mut self, group: &str, now: Instant) {
+        self.list.retain(|t| t.loads() != Some(group));
+        self.note(&format!("Loading {group} was cancelled"), false, now);
+        if self.wants(&Kind::Note)
+            && let Some(t) = self.list.last_mut()
+        {
+            t.actions.push(Action::Load(group.to_owned()));
+        }
+    }
+
+    /// Closes the offers to load the rest of groups with nothing left to.
+    pub fn keep_loads(&mut self, left: impl Fn(&str) -> bool) {
+        self.list.retain(|t| t.loads().is_none_or(&left));
+    }
+
     /// The daemon lost: a failure, kept until [`Toasts::found`].
     pub fn lost(&mut self, now: Instant) {
         self.note(LOST, true, now);
     }
 
-    /// Connected again: every lost toast goes, and a note says so.
+    /// Connected again: every lost toast goes, and a note says so. What a
+    /// cancel left out loads with everything else.
     pub fn found(&mut self, now: Instant) {
         self.list
-            .retain(|t| !(t.kind == Kind::Error && t.text == LOST));
+            .retain(|t| !(t.kind == Kind::Error && t.text == LOST) && t.loads().is_none());
         self.note("Connected to the daemon again", false, now);
     }
 
@@ -374,11 +410,11 @@ impl<W: Words> Toasts<W> {
         self.list.retain(|t| t.id != id);
     }
 
-    /// Drops what has had its [`LIFE`] (never an error), and what no
+    /// Drops what has had its [`LIFE`] (never what stays), and what no
     /// longer fits.
     pub fn expire(&mut self, now: Instant) {
         self.list
-            .retain(|t| t.kind == Kind::Error || now.saturating_duration_since(t.at) < LIFE);
+            .retain(|t| t.stays() || now.saturating_duration_since(t.at) < LIFE);
         if self.list.len() > 16 {
             let extra = self.list.len() - 16;
             self.list.drain(..extra);
@@ -389,7 +425,7 @@ impl<W: Words> Toasts<W> {
     pub fn due(&self, now: Instant) -> Option<Duration> {
         self.shown()
             .iter()
-            .filter(|t| t.kind != Kind::Error)
+            .filter(|t| !t.stays())
             .map(|t| LIFE.saturating_sub(now.saturating_duration_since(t.at)))
             .min()
     }
@@ -464,6 +500,34 @@ mod tests {
         let files: Vec<Value> = files.iter().map(|p| json!({"path": p})).collect();
         json!({"seq": seq, "kind": "change", "method": "part.edit", "undone_by": null,
                "participant": {"id": "p-2", "kind": "agent", "name": "agent"}, "files": files})
+    }
+
+    /// #2574: one toast a group, kept until closed or connected again.
+    #[test]
+    fn a_cancelled_load_offers_the_rest_until_closed() {
+        let t0 = Instant::now();
+        let mut t = Toasts::<Toy>::default();
+        t.cancelled("a", t0);
+        t.cancelled("b", t0);
+        t.cancelled("a", t0);
+        assert_eq!(t.due(t0), None);
+        t.expire(t0 + LIFE * 2);
+        let shown: Vec<_> = t.shown().iter().map(|t| (&*t.text, &*t.actions)).collect();
+        let load = |g: &str| [Action::Load(g.to_owned())];
+        assert_eq!(
+            shown,
+            [
+                ("Loading b was cancelled", &load("b")[..]),
+                ("Loading a was cancelled", &load("a")[..])
+            ]
+        );
+        t.keep_loads(|g| g == "a");
+        assert_eq!(t.shown().len(), 1);
+        t.found(t0);
+        assert!(t.shown().iter().all(|t| t.actions.is_empty()));
+        let mut quiet = Toasts::<Toy>::with(Notify::Errors);
+        quiet.cancelled("a", t0);
+        assert!(quiet.shown().is_empty());
     }
 
     #[test]

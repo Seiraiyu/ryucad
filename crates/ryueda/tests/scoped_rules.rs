@@ -117,8 +117,8 @@ impl Judged {
     }
 }
 
-// A pour's own findings aren't in the table: its fill is made before a
-// scoped rule is asked (#2216).
+// A pour's own findings aren't in the table: its fill keeps what a rule
+// asks (#2216), so there are none to follow.
 
 /// How a setting's rule meets a finding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,12 +151,14 @@ macro_rules! rows {
     };
 }
 
-/// Made before the rooms are known (#2216).
-const MADE_FIRST: &str = "used while copper and openings are made, before rooms are known: #2216";
+/// What openings are made with and pours filled with (#2216): it follows
+/// rooms, and no pour, since none is filled yet.
+const OPENS: &str = "what openings are made with: live.rs tests it by room";
+const FILLS: &str = "what a pour is filled with: live.rs tests it by room";
 const DRAWN: &str = "what the router or a command draws with, judged by no check";
 
 rows! {
-    clearance_nm: Row::Not(MADE_FIRST),
+    clearance_nm: Row::Judged(Code::DrcClearance, json!(MM), &[Track, Via, Pad], By::Two),
     track_width_nm: Row::Judged(Code::DrcTrackWidth, json!(3 * MM), &[Track], By::One),
     via: Row::Not(DRAWN),
     hole_clearance_nm: Row::Judged(Code::DrcHoleClearance, json!(3 * MM), &[Track, Via, Pad, PadHole, ViaHole], By::Two),
@@ -180,9 +182,9 @@ rows! {
         By::Two
     ),
     via_in_pad: Row::Judged(Code::DrcViaInPad, json!("forbidden"), &[Pad], By::One),
-    mask: Row::Not(MADE_FIRST),
-    via_mask: Row::Not(MADE_FIRST),
-    paste: Row::Not(MADE_FIRST),
+    mask: Row::Not(OPENS),
+    via_mask: Row::Not(OPENS),
+    paste: Row::Not(OPENS),
     mask_sliver_min_nm: Row::Judged(Code::DrcMaskSliver, json!(2 * MM), &[Pad], By::Two),
     silk_to_mask_nm: Row::Judged(Code::SilkOverPad, json!(2 * MM), &[Silk], By::One),
     silk_to_via_nm: Row::Judged(Code::SilkOverVia, json!(3 * MM), &[Silk], By::One),
@@ -190,8 +192,8 @@ rows! {
     silk_to_edge_nm: Row::Judged(Code::SilkOffBoard, json!(5 * MM), &[Silk], By::One),
     silk_text: Row::Judged(Code::SilkTextSmall, json!({"height_min_nm": 5 * MM, "stroke_min_nm": MM}), &[Silk], By::One),
     designator_orientation: Row::Judged(Code::DesignatorUnreadable, json!("any"), &[Silk], By::One),
-    connect: Row::Not(MADE_FIRST),
-    plane_clearance_nm: Row::Not(MADE_FIRST),
+    connect: Row::Not(FILLS),
+    plane_clearance_nm: Row::Not(FILLS),
     plane_neck_min_nm: Row::Judged(Code::PourNeck, json!(MM / 2), &[Pour], By::One),
     return_path: Row::Judged(Code::DrcReferenceSplit, json!("off"), &[Track], By::One),
     return_stitch_max_nm: Row::Judged(Code::DrcReferenceSplit, json!(50 * MM), &[Track], By::One),
@@ -610,31 +612,38 @@ fn every_setting_follows_every_scope_its_objects_know() {
 
 /// The scope warning's table says of each setting what it judges can
 /// answer: a room or a pour is followed where something it judges is in
-/// one, but by what is made before rooms are known (#2216), and what no
-/// check judges is shown neither way.
+/// one, but openings and a pour's fill are made before anything is in a
+/// pour (#2216); and what no check judges is shown neither way.
 #[test]
 fn the_scope_warnings_rows_are_what_each_setting_judges() {
     // Those whose value a pour's fill is made with, too.
-    let fills = ["edge_clearance_nm", "edge_clearance_by", "clearance_by"];
+    let fills = [
+        "edge_clearance_nm",
+        "edge_clearance_by",
+        "clearance_nm",
+        "clearance_by",
+        "connect",
+        "plane_clearance_nm",
+    ];
     let mut wrong = Vec::new();
     for (name, row) in rows() {
         let said = ROOM_POUR.iter().find(|(k, ..)| *k == name);
         let want = |key: &str| match &row {
             Row::Refused(_) => None,
-            _ if fills.contains(&name) => Some(Honours::InPart),
+            _ if fills.contains(&name) => Some(match key {
+                "region" => Honours::Yes,
+                _ => Honours::InPart,
+            }),
             Row::Judged(_, _, judged, _) if judged.iter().any(|j| j.knows(key) != Knows::No) => {
                 Some(Honours::Yes)
             }
             Row::Judged(..) => Some(Honours::Never),
-            // Tested in rules.rs: parts, in rooms and in no pour.
-            Row::Not(_) if name == "polarised_same" => Some(match key {
+            Row::Not(DRAWN) => Some(Honours::Unshown),
+            // The openings; and `polarised_same`, tested in rules.rs: parts,
+            // in rooms and in no pour.
+            Row::Not(_) => Some(match key {
                 "region" => Honours::Yes,
                 _ => Honours::Never,
-            }),
-            Row::Not(DRAWN) => Some(Honours::Unshown),
-            Row::Not(_) => Some(match name {
-                "mask" | "via_mask" | "paste" => Honours::Never,
-                _ => Honours::InPart,
             }),
         };
         let (room, pour) = (want("region"), want("in_pour"));
@@ -1032,4 +1041,261 @@ fn a_findings_price_follows_its_scope() {
             assert_eq!(points(x), weight * x.details["units"].as_i64().unwrap());
         }
     }
+}
+
+/// A kind's rule set field, by its key: the key itself, or the setting
+/// it is a part of, with its unit.
+fn field(key: &str) -> Option<&'static str> {
+    let head = key.split('.').next().unwrap_or(key);
+    rows().into_iter().map(|(n, _)| n).find(|n| {
+        *n == head
+            || ["_nm", "_mdeg", "_ppm"]
+                .iter()
+                .any(|u| n.strip_suffix(u) == Some(head))
+    })
+}
+
+/// Kinds judged by no scoped rule of [`rows`]: what breaks each, laid over
+/// a board's rules, and what it then finds (ryueda 16.J).
+fn seeds() -> Vec<(&'static str, Value, Code)> {
+    let d = |v: Value| json!({ "defaults": v });
+    vec![
+        (
+            "clearance",
+            d(json!({"clearance_nm": MM})),
+            Code::DrcClearance,
+        ),
+        (
+            "mask.expansion",
+            d(json!({"mask": {"expansion_nm": MM / 2}})),
+            Code::DrcMaskSliver,
+        ),
+        (
+            "paste.margin",
+            d(json!({"paste": {"margin_nm": MM}})),
+            Code::DrcPasteOffPad,
+        ),
+        (
+            "paste.ratio",
+            d(json!({"paste": {"ratio_ppm": 400_000}})),
+            Code::DrcPasteOffPad,
+        ),
+        (
+            "courtyard_clearance",
+            d(json!({"courtyard_clearance_nm": 3 * MM})),
+            Code::DrcCourtyardOverlap,
+        ),
+        (
+            "pair.skew_max",
+            d(json!({"pair": {"skew_max_nm": 1}})),
+            Code::DrcPairSkew,
+        ),
+    ]
+}
+
+/// Judged kinds a test of their own seeds, with the file it is in.
+const SEEDED_BY: &[(&str, &str, &str)] = &[
+    (
+        "paste.none",
+        "src/board/drc.rs",
+        "paste_across_an_open_jumpers_gap_is_forbidden",
+    ),
+    (
+        "connect.style",
+        "src/board/pour.rs",
+        "an_empty_fill_and_a_starved_pad_are_warnings",
+    ),
+    (
+        "connect.spokes",
+        "src/board/pour.rs",
+        "a_starved_thermal_wants_wanted_spokes",
+    ),
+    (
+        "connect.spoke",
+        "src/board/pour.rs",
+        "an_empty_fill_and_a_starved_pad_are_warnings",
+    ),
+    (
+        "connect.gap",
+        "src/board/pour.rs",
+        "an_empty_fill_and_a_starved_pad_are_warnings",
+    ),
+    (
+        "plane_clearance",
+        "src/board/rules.rs",
+        "a_plane_clears_vias_by_its_rule",
+    ),
+    (
+        "pair.neck",
+        "src/board/rulecmd.rs",
+        "pair_neck_and_phase_apply",
+    ),
+    (
+        "pair.phase_max",
+        "src/board/length.rs",
+        "a_pair_out_of_phase_mid_route_but_matched_at_its_ends_is_drc_pair_phase",
+    ),
+    (
+        "match_groups",
+        "src/board/length.rs",
+        "a_match_group_spans_classes",
+    ),
+    (
+        "length.delay_match",
+        "src/board/length.rs",
+        "a_net_over_its_delay_is_drc_delay",
+    ),
+    (
+        "polarised_same",
+        "src/board/place.rs",
+        "polarised_parts_of_a_class_share_one_rotation",
+    ),
+    (
+        "antennae",
+        "tests/cli.rs",
+        "a_stub_left_by_a_deleted_via_is_an_antenna",
+    ),
+    (
+        "rooms",
+        "src/board/room.rs",
+        "a_rooms_part_outside_it_and_a_foreign_part_inside_are_errors",
+    ),
+    (
+        "keepout_height",
+        "tests/cli.rs",
+        "a_height_keepout_judges_parts_by_their_footprints_height",
+    ),
+    (
+        "channel.overshoot_max",
+        "src/si/run.rs",
+        "each_limit_is_its_finding_at_its_edge",
+    ),
+    (
+        "channel.undershoot_max",
+        "src/si/run.rs",
+        "each_limit_is_its_finding_at_its_edge",
+    ),
+    (
+        "channel.top_min",
+        "src/si/run.rs",
+        "each_limit_is_its_finding_at_its_edge",
+    ),
+    (
+        "channel.base_max",
+        "src/si/run.rs",
+        "each_limit_is_its_finding_at_its_edge",
+    ),
+    (
+        "channel.flight_max",
+        "src/si/run.rs",
+        "each_limit_is_its_finding_at_its_edge",
+    ),
+    (
+        "channel.slope_min",
+        "src/si/run.rs",
+        "each_limit_is_its_finding_at_its_edge",
+    ),
+    (
+        "length.max",
+        "src/board/length.rs",
+        "under_min_and_over_max",
+    ),
+    (
+        "length.min",
+        "src/board/length.rs",
+        "under_min_and_over_max",
+    ),
+    (
+        "length.match",
+        "src/board/length.rs",
+        "a_class_matched_to_a_millimetre",
+    ),
+    (
+        "length.delay_max",
+        "src/board/length.rs",
+        "a_net_over_its_delay_is_drc_delay",
+    ),
+    (
+        "length.delay_min",
+        "src/board/length.rs",
+        "a_net_over_its_delay_is_drc_delay",
+    ),
+    (
+        "pair.gap",
+        "src/board/pairs.rs",
+        "a_gap_off_its_rule_by_more_than_the_grid_is_a_finding",
+    ),
+    (
+        "layer.pair.gap",
+        "src/board/pairs.rs",
+        "a_layers_own_gap_is_judged_on_that_layer",
+    ),
+];
+
+/// Every kind the catalogue says a check judges names the code it is
+/// judged by, and a seeded board where breaking it is found (design 1360,
+/// #1577): by [`every_setting_follows_every_scope_its_objects_know`]'s
+/// table, by [`seeds`] here, or by a test of its own.
+#[test]
+fn every_kind_has_a_drc_code_and_a_seeded_fault() {
+    use ryueda::board::kinds::{CATALOGUE, Judged as How};
+    let boards = ["buck-board", RP2040].map(fixture);
+    let base = boards.each_ref().map(|f| f.said(None, &Value::Null));
+    let seeds = seeds();
+    let table = rows();
+    let mut faults: Vec<String> = CATALOGUE
+        .iter()
+        .filter(|k| !matches!(k.judged, How::Not))
+        .filter_map(|k| {
+            if k.codes.is_empty() {
+                return Some(format!("{}: no code", k.key));
+            }
+            if seeds.iter().any(|s| s.0 == k.key) || SEEDED_BY.iter().any(|s| s.0 == k.key) {
+                return None;
+            }
+            // Whole settings only: a part of one is seeded by its own.
+            let row = table.iter().find(|(n, _)| Some(*n) == field(k.key));
+            let shown = matches!(row, Some((_, Row::Judged(code, ..)))
+                if k.codes.iter().any(|c| json!(code) == json!(c)));
+            (!shown).then(|| format!("{}: nothing seeds it", k.key))
+        })
+        .collect();
+    faults.extend(
+        seeds
+            .par_iter()
+            .filter_map(|(key, over, code)| {
+                let found = boards.iter().zip(&base).any(|(f, base)| {
+                    let mut rules = f.rules.clone();
+                    for level in ["defaults", "classes"] {
+                        for (k, v) in over[level].as_object().into_iter().flatten() {
+                            let at = &mut rules[level][k];
+                            match v.as_object() {
+                                Some(o) if at.is_object() => {
+                                    for (k, v) in o {
+                                        at[k] = v.clone();
+                                    }
+                                }
+                                _ => *at = v.clone(),
+                            }
+                        }
+                    }
+                    let mut b = f.board.clone();
+                    b.rules = Some(loaded(serde_json::from_value(rules).unwrap()));
+                    let found = drc::check(&f.project, &b).unwrap().findings;
+                    found
+                        .into_iter()
+                        .any(|f| f.code == *code && !base.contains(&(format!("{code:?}"), f.refs)))
+                });
+                (!found).then(|| format!("{key}: no {code:?} on any board"))
+            })
+            .collect::<Vec<_>>(),
+    );
+    for (key, file, test) in SEEDED_BY {
+        let text =
+            std::fs::read_to_string(Path::new(env!("CARGO_MANIFEST_DIR")).join(file)).unwrap();
+        if !text.contains(&format!("fn {test}()")) {
+            faults.push(format!("{key}: {file} has no test {test}"));
+        }
+    }
+    assert!(faults.is_empty(), "{}", faults.join("\n"));
 }

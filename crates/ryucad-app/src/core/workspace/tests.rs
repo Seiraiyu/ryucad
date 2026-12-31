@@ -349,6 +349,67 @@ fn an_appearance_wanted_again_asks_again() {
     );
 }
 
+/// The part list may name a new part before `model.changed` does: its
+/// colours are read all the same, and each time after, if it is shown;
+/// a part known and not shown has none read (#2612).
+#[test]
+fn a_part_listed_before_it_is_named_has_its_colours_read() {
+    let mut model = Model::default();
+    let mut list = |parts: &[(&str, Value)], shown: &[&str]| {
+        let one = |(id, v): &(&str, Value)| ((*id).to_owned(), Listed::from_json(v));
+        model.listed.extend(parts.iter().map(one));
+        model.model_parts = shown.iter().map(|s| (*s).to_owned()).collect();
+        std::mem::take(&mut model)
+    };
+    let first = list(
+        &[
+            ("shown", json!({})),
+            ("other", json!({})),
+            ("unread", json!({"error": {"code": "invalid_file"}})),
+        ],
+        &["shown"],
+    );
+    let mut view = view::View {
+        looks_waiting: true,
+        looks_asked: 1,
+        ..Default::default()
+    };
+    let changed = |part: &str| json!({"parts": [{"part": part, "features": []}], "removed": []});
+    assert!(
+        view.looks_may_change(&changed("other"), &first),
+        "none came yet"
+    );
+    let read = json!({"solids": [], "revisions": {"shown": "r1"}, "warnings": []});
+    view.answer(
+        view::Asked::Appearance(1),
+        answered(read),
+        &mut Effects::default(),
+    );
+    assert!(!view.looks_may_change(&changed("other"), &first));
+    for part in ["shown", "new", "unread"] {
+        assert!(view.looks_may_change(&changed(part), &first), "{part}");
+    }
+    for params in [
+        json!({"parts": [], "removed": ["other"]}),
+        json!({"parts": [{"part": "other", "error": {"code": "invalid_file"}}]}),
+        json!({"parts": [{"part": "other", "kind": "assembly"}]}),
+    ] {
+        assert!(view.looks_may_change(&params, &first), "{params}");
+    }
+    // `late` is listed, and shown, though that reading didn't reach it:
+    // read when it is named, and when it is coloured again.
+    let known = [
+        ("shown", json!({})),
+        ("late", json!({})),
+        ("aside", json!({})),
+    ];
+    let second = list(&known, &["shown", "late"]);
+    for _ in 0..2 {
+        assert!(view.looks_may_change(&changed("late"), &second));
+    }
+    assert!(!view.looks_may_change(&changed("aside"), &second));
+}
+
 /// Every part's drawings, and the tile's list, wanted again while a
 /// reading was on its way, are asked once it comes (#849).
 #[test]
@@ -542,6 +603,82 @@ fn a_failed_batch_of_meshes_is_asked_again_a_body_at_a_time() {
     );
 }
 
+/// #2574: a batch of meshes that was cancelled is said to be, once, and
+/// none of its bodies is asked for again.
+#[test]
+fn a_cancelled_batch_of_meshes_isnt_asked_for_again() {
+    let report = |revision: &str, c: &str| {
+        let solid = |s: &str, h: &str| json!({"solid": s, "features": [], "ok": true, "hash": h});
+        json!({"part": "p", "revision": revision, "features": [],
+               "solids": [solid("a", "ha"), solid("b", "hb"), solid("c", c)]})
+    };
+    let mut model = Model::default();
+    let wanted = model.apply_part(&report("r1", "hc"));
+    let asked = model.ask(wanted);
+    assert_eq!(asked.len(), 3);
+    let mut fx = Effects::default();
+    model.answer(
+        model::Asked::Meshes(asked),
+        Err(Error::new(Code::Cancelled, "cancelled")),
+        Some(None),
+        &mut fx,
+    );
+    assert!(
+        matches!(fx.recorded(), [Effect::Then(Then::MeshesCancelled(p, e))]
+            if p == "p" && e.code == Code::Cancelled),
+        "{:?}",
+        fx.recorded()
+    );
+    assert!(model.mesh_retries.is_empty());
+    // Nor by a later report, the same or an edit's: only what it changed.
+    let wanted = model.apply_part(&report("r1", "hc"));
+    assert!(model.ask(wanted).is_empty());
+    let wanted = model.apply_part(&report("r2", "hd"));
+    let c = (("p".to_owned(), "c".to_owned()), "hd".to_owned());
+    assert_eq!(model.ask(wanted), [c]);
+    assert_eq!(model.left_out.len(), 2, "c's old body is gone");
+}
+
+/// #2574: one mesh serves every part that shows a body, so a cancel for
+/// one leaves it out of them all, and a mesh for one is there for all.
+#[test]
+fn a_cancelled_body_two_parts_show_is_left_out_of_both() {
+    let report = |part: &str, revision: &str, solid: &str| {
+        json!({"part": part, "revision": revision, "features": [], "solids":
+            [{"solid": solid, "features": [], "ok": true, "hash": "h"}]})
+    };
+    let cancelled = |model: &mut Model, asked| {
+        let mut fx = Effects::default();
+        let e = Error::new(Code::Cancelled, "cancelled");
+        model.answer(model::Asked::Meshes(asked), Err(e), Some(None), &mut fx);
+    };
+    let mut model = Model::default();
+    let wanted = model.apply_part(&report("p", "r1", "b"));
+    let asked = model.ask(wanted);
+    let wanted = model.apply_part(&report("root", "r1", "c1"));
+    assert!(model.ask(wanted).is_empty(), "p's request brings it");
+    cancelled(&mut model, asked);
+    // An edit elsewhere has the other part report again.
+    let wanted = model.apply_part(&report("root", "r2", "c1"));
+    assert!(!wanted.is_empty() && model.ask(wanted).is_empty());
+
+    // A part opened later loads it, and then nobody lacks it.
+    let mut model = Model::default();
+    let wanted = model.apply_part(&report("root", "r1", "c1"));
+    let asked = model.ask(wanted);
+    cancelled(&mut model, asked);
+    assert!(model.leaves_out("root"));
+    let wanted = model.apply_part(&report("p", "r1", "b"));
+    assert_eq!(model.ask(wanted).len(), 1);
+    let mesh = ryucad::mesh::WireBody {
+        feature: "b".into(),
+        hash: "h".into(),
+        mesh: Err(json!({})),
+    };
+    assert!(model.take_mesh("p", mesh));
+    assert!(model.lacking("root").is_empty() && !model.leaves_out("root"));
+}
+
 /// #2281: a mesh whose request failed in a way that may pass is asked for
 /// again after a while, a few times, and only then said to have failed.
 #[test]
@@ -639,4 +776,34 @@ fn a_forms_faces_are_kept_by_place() {
     assert!(m.place_faces("p9").is_empty());
     // Every face of the form is still what choosing it paints.
     assert_eq!(m.faces[&("p".to_owned(), "plate".to_owned())].len(), 3);
+}
+
+/// Few bodies go 4 to a request; many go in at most 256 requests, each of
+/// which costs the daemon something of its own.
+#[test]
+fn how_many_bodies_go_to_a_mesh_request_and_on_how_many_connections() {
+    for (n, each) in [(1, 4), (800, 4), (1_024, 4), (4_000, 16), (10_000, 40)] {
+        assert_eq!(mesh_batch(n), each);
+    }
+    assert_eq!(
+        [0, 1, 10, 32, 40, 256].map(mesh_connections),
+        [1, 1, 10, 32, 32, 32]
+    );
+}
+
+#[test]
+fn a_blends_faces_are_kept_by_edge_and_a_holes_by_point() {
+    let (a, b) = ("a".repeat(32), "b".repeat(32));
+    let v = json!({"bodies": [{"solid": "base", "edges": [], "faces": [
+        {"name": "r1", "origin": {"feature": "round", "replaces": [a]}},
+        {"name": "r2", "origin": {"feature": "round", "replaces": [b]}},
+        {"name": "t", "origin": {"feature": "base"}}]}]});
+    let m = Made::from_inspect(&("p".into(), "round".into()), "r", &v);
+    assert_eq!(m.place_faces(&a), ["p/base/r1"]);
+    assert_eq!(m.place_faces(&b), ["p/base/r2"]);
+    let v = json!({"bodies": [{"solid": "base", "edges": [], "faces": [
+        {"name": "w1", "origin": {"feature": "h", "segment": "wall", "point": "p1"}},
+        {"name": "w2", "origin": {"feature": "h", "segment": "wall", "point": "p2"}}]}]});
+    let m = Made::from_inspect(&("p".into(), "h".into()), "r", &v);
+    assert_eq!(m.place_faces("p2"), ["p/base/w2"]);
 }

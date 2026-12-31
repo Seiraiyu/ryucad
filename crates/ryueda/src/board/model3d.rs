@@ -253,8 +253,7 @@ pub fn run(
     if wait && models.installed() {
         // Each mesher stops at its cap, so this ends; the answer is made
         // again with what they made.
-        let n = u32::try_from(wanted.len()).unwrap_or(u32::MAX).max(1);
-        models.wait(crate::mesher::CAP * n);
+        models.wait(models.longest(wanted.len()));
         v = answer(p, b, &checked.shapes, &occs, &|w| models.state(w))?.0;
     }
     if let Some(cached) = v["meshes"].as_array_mut() {

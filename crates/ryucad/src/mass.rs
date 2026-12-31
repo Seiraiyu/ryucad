@@ -40,10 +40,14 @@ struct Weighed {
     size: Option<f64>,
 }
 
-/// The diagonal of `body`'s box.
-fn size_of(body: &ryukei::topo::Body) -> Option<f64> {
+/// The diagonal of `body`'s box, and the furthest a point of it is from
+/// `p`.
+fn size_of(body: &ryukei::topo::Body, p: Point3) -> Option<(f64, f64)> {
     let (lo, hi) = crate::inspect::body_extent(body)?;
-    Some(Vector3::new(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]).length())
+    let size = Vector3::new(hi[0] - lo[0], hi[1] - lo[1], hi[2] - lo[2]).length();
+    let at = [p.x, p.y, p.z];
+    let far = |k: usize| (lo[k] - at[k]).abs().max((hi[k] - at[k]).abs());
+    Some((size, Vector3::new(far(0), far(1), far(2)).length()))
 }
 
 impl Cache {
@@ -103,14 +107,95 @@ pub(crate) fn uncertain(of: &str, what: &[&str], field: bool) -> Value {
     })
 }
 
+/// The part whose own import founded `l`, a reference's solid, as the
+/// working files have it: an inserted solid's is its source part's, however
+/// deep. `None` where `ryucad import convert` can't reach it from here: a
+/// part placed or inserted at a label, or from another project.
+fn imported_in(project: &crate::doc::project::Project, l: &Located) -> Option<Id> {
+    use crate::doc::assembly::Rev;
+    use crate::doc::files::Feature;
+    let (mut part, mut rev, mut solid) = (&l.part, &l.rev, l.solid.as_str());
+    loop {
+        if *rev != Rev::Working {
+            return None;
+        }
+        let (feature, rest) = match solid.split_once('/') {
+            Some((f, rest)) => (f, Some(rest)),
+            None => (solid, None),
+        };
+        let features = &project.part(part).ok()?.features;
+        let (_, f) = features.iter().find(|(id, _)| id.as_str() == feature)?;
+        match (f.as_ref().ok()?, rest) {
+            (Feature::Import(_), None) => return Some(part.clone()),
+            (Feature::Insert(i), Some(rest)) => {
+                (part, rev, solid) = (&i.part, &i.rev, rest);
+            }
+            _ => return None,
+        }
+    }
+}
+
+/// `mass_estimated`: the solids of `parts` that are reference imports were
+/// weighed from their display meshes, so `of`'s numbers are off by up to
+/// their bounds, whatever `tolerance` was asked for (#1940). `sources` are
+/// the parts whose imports to heal for the exact ones, and `fixed` whether
+/// some can't be healed from here ([`imported_in`]): no command is given
+/// for those.
+fn estimated(
+    of: &str,
+    parts: &std::collections::BTreeSet<&Id>,
+    solids: usize,
+    tolerance: Option<f64>,
+    sources: &std::collections::BTreeSet<Id>,
+    fixed: bool,
+) -> Value {
+    const NAMED: usize = 3;
+    let mut commands: Vec<String> = sources
+        .iter()
+        .take(NAMED)
+        .map(|p| format!("ryucad import convert {p}"))
+        .collect();
+    if sources.len() > NAMED {
+        commands.push(format!("and {} more", sources.len() - NAMED));
+    }
+    let commands = commands.join("; ");
+    let elsewhere = "at a fixed revision or from another project";
+    let mend = match (sources.len(), fixed) {
+        (0, _) => format!("it is {elsewhere}, so it can't be healed from here"),
+        (1, false) => format!("for the exact numbers heal it first ({commands})"),
+        (_, false) => format!("for the exact numbers heal each first ({commands})"),
+        (_, true) => format!(
+            "heal what is imported here ({commands}); the rest is {elsewhere}, so it stays an estimate"
+        ),
+    };
+    let first = parts.first().expect("a reference");
+    let whose = match parts.len() {
+        1 => format!("{first}'s"),
+        n => format!("{n} parts' ({first} the first)"),
+    };
+    let asked = match tolerance {
+        Some(_) => ", and the tolerance given doesn't apply to it",
+        None => "",
+    };
+    json!({
+        "code": "mass_estimated",
+        "of": of,
+        "parts": parts.len(),
+        "solids": solids,
+        "message": format!(
+            "{of}: an estimate, off by up to its bound: {whose} imported reference is weighed from its display mesh{asked}; {mend}"
+        ),
+    })
+}
+
 /// One solid's share: its part, its properties at the density (1 where
 /// it has none), and where it is.
 struct Share<'a> {
     part: Id,
     solid: &'a Id,
     /// The diagonal of the solid's box. A field body has none: the bounds
-    /// of its centre and inertia are a whole cell's diagonal over all its
-    /// skin, far wider than their errors (#2456), so they aren't judged.
+    /// of its centre and inertia take every cell its skin crosses as wholly
+    /// wrong, far wider than their errors (#2456), so they aren't judged.
     size: Option<f64>,
     density: Option<f64>,
     props: Arc<MassProperties>,
@@ -204,12 +289,21 @@ fn weigh(cache: &mut Cache, wanted: &[(String, &Located, f64)], opts: &MassOptio
         .map(|(k, l, d)| {
             let solid = format!("{}/{}", l.part, l.solid);
             // A reference is weighed from its mesh, when it closes.
-            let m = if l.built.reference {
+            let mut m = if l.built.reference {
                 reference::weigh(&l.built, *d, &solid)
             } else {
                 kernel::mass(&l.built.body, *d, opts).map_err(|e| failed(e, &[&solid]))
             };
-            let size = size_of(&l.built.body);
+            let mut size = None;
+            // The solid's centre is in its box, so none is further off than
+            // the box reaches; one the box's length off still says nothing
+            // (#2456).
+            if let Ok(m) = &mut m
+                && let Some((s, reach)) = size_of(&l.built.body, m.centre)
+            {
+                m.centre_bound = m.centre_bound.min(s.max(reach));
+                size = Some(s);
+            }
             let props = m.map(Arc::new);
             (k, props.map(|props| Weighed { props, size }))
         })
@@ -235,6 +329,7 @@ pub fn run(
     tolerance: Option<f64>,
     rev: Option<&str>,
 ) -> Result<Value> {
+    let asked = tolerance;
     let tolerance = tolerance.unwrap_or(DEFAULT_TOLERANCE);
     if !(tolerance > 0.0 && tolerance < 1e-2) {
         return Err(Error::new(
@@ -315,6 +410,7 @@ pub fn run(
             .flat_map(|o| {
                 o.solids.iter().map(|sd| Located {
                     part: o.part.clone(),
+                    rev: o.rev.clone(),
                     solid: sd.founder.clone(),
                     built: sd.built.clone(),
                     entity: Entity::Body,
@@ -437,6 +533,21 @@ pub fn run(
         e.2 = add(e.2, sh.props.mass);
     }
     let mut warnings = skipped;
+    if !references.is_empty() {
+        let solids = located.iter().filter(|l| l.built.reference).count();
+        // At another revision nothing healed now changes the answer.
+        let sources: Vec<Option<Id>> = located
+            .iter()
+            .filter(|l| l.built.reference)
+            .map(|l| match commit {
+                Some(_) => None,
+                None => imported_in(s.project(), l),
+            })
+            .collect();
+        let fixed = sources.iter().any(Option::is_none);
+        let sources = sources.into_iter().flatten().collect();
+        warnings.push(estimated(of, &references, solids, asked, &sources, fixed));
+    }
     for l in &sheets {
         warnings.push(json!({
             "code": "mass_sheet_skipped",

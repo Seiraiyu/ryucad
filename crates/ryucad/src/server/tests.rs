@@ -432,7 +432,7 @@ fn a_tagged_scene_names_every_face_edge_and_vertex() {
         "p/b",
         &BTreeMap::new(),
         None,
-        (None, &BTreeMap::new(), None),
+        (None, &BTreeMap::new(), None, "p"),
         (false, true, false),
     );
     let t = g.tags.unwrap();
@@ -459,7 +459,7 @@ fn a_tagged_scene_names_every_face_edge_and_vertex() {
         "p/b",
         &BTreeMap::new(),
         None,
-        (None, &BTreeMap::from([(name, red)]), None),
+        (None, &BTreeMap::from([(name, red)]), None, "p"),
         (false, true, true),
     );
     assert_eq!((g.triangles.len(), g.xray.len()), (2, 10));
@@ -3453,7 +3453,10 @@ fn a_participant_sets_its_own_mode() {
         json!({"mode": "annotate"}),
     )
     .unwrap();
-    assert_eq!(v, json!({"participant": h, "mode": "annotate"}));
+    assert_eq!(
+        v,
+        json!({"participant": h, "mode": "annotate", "seq": live.seq(&h)})
+    );
     assert_eq!(live.get(&h).unwrap().to_json()["mode"], "annotate");
     // No request sets another's: an agent sets only its own.
     call_live(
@@ -3869,10 +3872,61 @@ fn hello_registers_a_participant() {
                 "camera": null, "highlights": [], "compare": null, "focus": null, "hidden": [],
                 "xray": false, "see_through": [],
                 "sections": [], "explode": null, "motion": null, "mode": "view",
-                "following": null, "orbit_about": null, "measure": null}])
+                "following": null, "orbit_about": null, "measure": null, "seq": 0}])
     );
-    let list = call_live(&mut s, &mut live, Some(&id), "participant.list", json!({})).unwrap();
+    // Announced once it had answered: the same, one announcement on.
+    let mut list = call_live(&mut s, &mut live, Some(&id), "participant.list", json!({})).unwrap();
+    assert_eq!(list["participants"][0]["seq"], 1);
+    list["participants"][0]["seq"] = json!(0);
     assert_eq!(list, r["session"]);
+}
+
+/// #2666: a window's answer says which announcement of its participant it
+/// is as of, so that it knows an older one that comes late. An agent's
+/// answers are as they were.
+#[test]
+fn a_windows_answer_is_numbered_as_its_notification_is() {
+    let (_dir, mut s) = fresh();
+    let mut live = Live::new();
+    let me = live.hello(live::Kind::Human, Some("Dana"), None).unwrap();
+    let sub = live.hub.subscribe(&me, &[Topic::Participants]);
+    let xray = |s: &mut Session, live: &mut Live, who: Option<&str>, on: bool| {
+        call_live(s, live, who, "xray.set", json!({"on": on})).unwrap()
+    };
+    let told = || {
+        let all = drained(&sub);
+        assert_eq!(all.len(), 1, "{all:?}");
+        all[0]["params"]["participant"].clone()
+    };
+    let a = xray(&mut s, &mut live, Some(&me), true);
+    let first = told();
+    assert_eq!(first["xray"], true);
+    assert_eq!(a["seq"], first["seq"]);
+    // The number is all that is new: a client that ignores it is told
+    // what it always was.
+    let mut old = first.clone();
+    old.as_object_mut().unwrap().remove("seq");
+    assert_eq!(old, live.get(&me).unwrap().to_json());
+    assert!(a["seq"].as_u64().unwrap() > 0);
+    // One that changes nothing is as of the same.
+    let a = xray(&mut s, &mut live, Some(&me), true);
+    assert!(drained(&sub).is_empty());
+    assert_eq!(a["seq"], first["seq"]);
+    // An agent's change is a later one, its answer unnumbered.
+    let a = xray(&mut s, &mut live, None, false);
+    assert_eq!(a["participant"], json!(me));
+    assert_eq!(a.get("seq"), None);
+    let agents = a;
+    let of_me = (drained(&sub).into_iter())
+        .map(|n| n["params"]["participant"].clone())
+        .find(|p| p["id"] == json!(me))
+        .unwrap();
+    assert!(of_me["seq"].as_u64() > first["seq"].as_u64());
+    // The window's answer is the agent's with the number added.
+    let mut a = xray(&mut s, &mut live, Some(&me), false);
+    assert_eq!(a["seq"], of_me["seq"]);
+    a.as_object_mut().unwrap().remove("seq");
+    assert_eq!(a, agents);
 }
 
 #[test]
@@ -6421,6 +6475,29 @@ fn the_jlcmc_sheet_sums_each_mpn() {
         .unwrap();
     assert_eq!(e.cells[0], Cell::Text("SCR-8".into()));
     assert_eq!(e.cells[2], Cell::Text("Screw M3x8".into()));
+    // Two parts of one JLCMC number are one line to order: both numbers,
+    // and their total (#2009).
+    let mut number = |n: &str| {
+        let set = json!({"part": "edla-s1-m3-l8", "properties": {"number": n}});
+        call(&mut s, "props.set", set).unwrap();
+        crate::bom::flat_of(&mut s, "frame")
+    };
+    let mut two = number("SCR-8");
+    let theirs = number("SCR-9");
+    let screw = |f: &&ryupdm::bom::Flat| f.row.part.as_str() == "edla-s1-m3-l8";
+    let mut other = theirs.iter().find(screw).unwrap().clone();
+    other.row.part = Id::parse("other-screw", "part").unwrap();
+    other.total = 5;
+    two.push(other);
+    let sheet = crate::components::jlcmc::bom_sheet(&two).0.unwrap();
+    assert_eq!(sheet.lines.len(), 2, "{:?}", sheet.lines);
+    let e = sheet
+        .lines
+        .iter()
+        .find(|l| l.cells[1] == Cell::Text("EDLA-S1-M3-L8".into()))
+        .unwrap();
+    assert_eq!(e.cells[0], Cell::Text("SCR-8;SCR-9".into()));
+    assert_eq!(e.cells[3], Cell::Number("6".into()));
     // Counted in metres: no count to order, so left out and named.
     call(
         &mut s,
@@ -6499,6 +6576,29 @@ fn a_priced_workbook_has_numeric_prices_and_totals() {
     let a = crate::bom::read(&mut s, &ask(true)).unwrap().1;
     let b = crate::bom::read(&mut s, &ask(true)).unwrap().1;
     assert_eq!(a, b);
+}
+
+/// #2009: text longer than Excel takes in a cell is refused, naming the
+/// sheet and the cell; the CSV has no such bound.
+#[test]
+fn a_workbook_refuses_text_past_a_cell() {
+    let (_d, mut s, _c) = priced_frame();
+    let mut named = |n: usize, format: &str| {
+        let set = json!({"part": "edla-s1-m3-l8", "properties": {"name": "x".repeat(n)}});
+        call(&mut s, "props.set", set).unwrap();
+        call(
+            &mut s,
+            "bom.get",
+            json!({"part": "frame", "format": format}),
+        )
+    };
+    named(32_767, "xlsx").unwrap();
+    named(32_768, "csv").unwrap();
+    let e = named(32_768, "xlsx").unwrap_err();
+    assert_eq!(e.code, Code::InvalidParam);
+    assert_eq!(e.details["sheet"], "Indented", "{:?}", e.details);
+    assert!(e.details["cell"].is_string());
+    assert_eq!(e.details["length"], 32_768);
 }
 
 /// ryucad 50.D: `bom.get` with `format: xlsx` answers the workbook's bytes
@@ -7117,4 +7217,81 @@ fn a_place_unlike_its_part_keeps_its_own_bodies() {
     let says = "1 of the occurrences have bodies unlike their part's";
     let detail = |v: &Value| v["detail"].as_str().unwrap().contains(says);
     assert!(detail(&v) && !detail(&same), "{v}");
+}
+
+/// #2507: a request for a few of an assembly's occurrences read every
+/// occurrence's path, twice, while it held the session, so a window that
+/// asks for a large assembly's meshes a few at a time paid for all of it
+/// each time. It reads those asked for.
+#[test]
+fn meshes_of_a_few_occurrences_look_at_a_few() {
+    use crate::assembly::looked;
+    let (_dir, mut s) = crate::assembly::tests::project();
+    let sub = json!({"part": "sub", "kind": "assembly"});
+    call(&mut s, "part.create", sub).unwrap();
+    let mut add = |part: &str, id: &str, of: &str| {
+        let of = json!({"part": part, "type": "instance", "id": id, "of": of});
+        call(&mut s, "feature.add", of).unwrap();
+    };
+    for i in 0..20 {
+        add("sub", &format!("i{i}"), ["bolt", "plate"][i % 2]);
+    }
+    for i in 0..20 {
+        add("frame", &format!("s{i}"), "sub");
+    }
+    let all = call(&mut s, "mesh.get", json!({"part": "frame"})).unwrap();
+    let all: Vec<Value> = all["occurrences"].as_array().unwrap().clone();
+    assert_eq!(all.len(), 400);
+    let ask = |s: &mut Session, few: &[&str]| {
+        let only = wanted(
+            None,
+            &few.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>(),
+        );
+        looked::take();
+        mesh_pending(s, "frame", only.as_ref(), None);
+        let v = call(s, "mesh.get", json!({"part": "frame", "features": few}));
+        (v, looked::take())
+    };
+    // The first makes the lookup.
+    let few = ["s7/i3", "s19/i19", "s2/i10", "s2/i9", "s0/i0"];
+    ask(&mut s, &few).0.unwrap();
+    let (v, read) = ask(&mut s, &few);
+    let v = v.unwrap();
+    // In the model's order, whatever the request's, as the whole answer has
+    // them; each body once, labelled by the first that places it.
+    let want: Vec<&Value> = all
+        .iter()
+        .filter(|o| few.contains(&o["path"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        v["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>(),
+        want
+    );
+    let labels: Vec<&Value> = (v["bodies"].as_array().unwrap().iter())
+        .map(|b| &b["feature"])
+        .collect();
+    assert_eq!(labels, [&json!("s0/i0/shank"), &json!("s2/i9/slab")]);
+    assert!(read < 40, "read {read} paths of 400 for five");
+    // The first path that places nothing is named: a subassembly's, one
+    // that only starts as an occurrence's does, one that goes on past it.
+    for bad in ["s7", "s7/i", "s7/i3/shank", "s7/i33", "/s7/i3", "x"] {
+        let (v, read) = ask(&mut s, &["s7/i3", bad, "zz"]);
+        let e = v.unwrap_err();
+        assert_eq!(
+            (e.code, &e.details["occurrence"]),
+            (Code::NotFound, &json!(bad))
+        );
+        assert!(read < 40, "read {read} paths of 400 to refuse {bad}");
+    }
+    // An edit makes another model, with a lookup of its own.
+    let gone = json!({"part": "sub", "id": "i3"});
+    call(&mut s, "feature.delete", gone).unwrap();
+    let e = ask(&mut s, &few).0.unwrap_err();
+    assert_eq!(e.details["occurrence"], "s7/i3");
+    let v = ask(&mut s, &["s7/i4"]).0.unwrap();
+    assert_eq!(v["occurrences"][0]["path"], "s7/i4");
 }

@@ -5,7 +5,7 @@ use crate::error::{Code, Error, Result};
 use crate::fault;
 use crate::id::{Id, ProjectId};
 use crate::library::ObjKind;
-use crate::notify::Topic;
+use crate::notify::{BoardTold, Topic};
 use crate::project::{self, Alias, MANIFEST, Manifest, Project, ProjectKind, SELF};
 use crate::proto::{Answer, Call, Request, VersionInfo};
 use crate::session::Session;
@@ -261,6 +261,19 @@ pub fn prepare(
             Box::new(move |s: &mut Session| s.fetched = Some(made))
         }));
     }
+    if let Request::HistoryLog { limit } = req {
+        let (root, files) = (session.root().to_path_buf(), session.files());
+        let known = session.histories.known();
+        let limit = limit.unwrap_or(crate::git::HISTORY);
+        return Some(Box::new(move || {
+            let made = crate::git::ahead(&root, files, known, limit);
+            Box::new(move |s: &mut Session| {
+                if let Some(made) = made {
+                    s.histories.put(made);
+                }
+            })
+        }));
+    }
     let work = crate::parts::prepare(session, req, job)?;
     Some(Box::new(move || {
         let made = work();
@@ -404,6 +417,7 @@ pub fn answer(
             .map(|l| format!("{}/", l.base)),
         _ => None,
     };
+    let reads = ryu_session::activity::ReadsOnly::begin(session.root(), writes);
     let result = match req.rev().map(str::to_owned) {
         Some(rev) => match session.at(&rev) {
             Ok((commit, p)) => read_at(session, &p, &commit, req)
@@ -500,6 +514,8 @@ pub fn answer(
                 });
                 match r {
                     Ok(a) => {
+                        // Every previewed write's files: a batch's too.
+                        job.writing();
                         crate::write::keep(session).map(|()| batch_revision(session, &method, a))
                     }
                     Err(e) => {
@@ -524,6 +540,7 @@ pub fn answer(
         }
         a
     });
+    reads.end::<Eda>(&method);
     // A write's phases (#1050), in the daemon's timings beside the method.
     let phases = session.take_phases();
     if let Some(l) = live.as_deref_mut() {
@@ -576,8 +593,14 @@ pub fn answer(
         l.announce(&before);
         publish(l, session);
         publish_merge(l, session);
-        publish_pdm(l, session);
-        publish_boards(l, session);
+        {
+            let _s = crate::profile::stage("publish.pdm");
+            publish_pdm(l, session);
+        }
+        {
+            let _s = crate::profile::stage("publish.boards");
+            publish_boards(l, session);
+        }
         publish_comments(l, session);
         publish_models(l, session);
     }
@@ -1508,6 +1531,10 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             crate::board::scene::check(&ask)?;
             let b = crate::board::cmd::find(p, &board)?;
             let c = crate::board::drc::check(p, b)?;
+            crate::board::render::known_layers(
+                &ask.layers,
+                &crate::board::render::known(&c.shapes),
+            )?;
             let owners = std::sync::Arc::new(crate::board::scene::owners(
                 &c.shapes,
                 &mut Default::default(),
@@ -4493,7 +4520,9 @@ fn dispatch(
         }
         req @ (Request::SessionHello { .. } | Request::ParticipantList {}) => live_only(live, req),
         Request::HistoryLog { limit } => {
-            crate::git::history(session.root(), &session.files(), limit.unwrap_or(50))
+            let (root, files) = (session.root().to_path_buf(), session.files());
+            let limit = limit.unwrap_or(crate::git::HISTORY);
+            crate::git::history(&root, &files, &mut session.histories, limit)
         }
         Request::CompareGet { participant } => {
             // Whose compare.set would change: `participant`, else the one
@@ -4720,7 +4749,8 @@ fn dispatch(
             if let Some((board, reference)) =
                 crate::refs::board_reference(session.project(), &reference)?
             {
-                return show_on_board(session, live, &board, &reference, &who, &by);
+                let answer = show_on_board(session, live, &board, &reference, &who, &by)?;
+                return with_view(answer, live, participant.as_deref());
             }
             let p = session.project();
             let reference = crate::refs::canonical(p, &reference);
@@ -4768,14 +4798,15 @@ fn dispatch(
                 v.board = None;
                 v.shown_by = Some(by.clone());
             }
-            Ok(json!({
+            let answer = json!({
                 "ref": reference,
                 "shown": who,
                 "block": at.shown.block,
                 "sheet": at.shown.sheet,
                 "box": [at.boxed.min, at.boxed.max],
                 "camera": at.camera,
-            }))
+            });
+            with_view(answer, live, participant.as_deref())
         }
         Request::Subscribe { .. } => match live {
             None => Err(live::no_live_session("subscribe")),
@@ -4904,6 +4935,15 @@ fn show_on_board(
         "box": [[x0, y0], [x1, y1]],
         "camera": camera,
     }))
+}
+
+/// A `view.show`'s answer with `view`, where it left `participant`, when it
+/// was for one: a window adopts its own Go to from it.
+fn with_view(mut answer: Value, live: &mut Live<Eda>, participant: Option<&str>) -> Result<Value> {
+    if let Some(id) = participant {
+        answer["view"] = crate::view::to_json(&live.get(id)?.view);
+    }
+    Ok(answer)
 }
 
 /// The name of the participant asking: through the daemon, the attached
@@ -5286,19 +5326,26 @@ pub fn publish_boards(live: &mut Live<Eda>, session: &mut Session) {
             Ok(c) => {
                 let prefs =
                     crate::board::lint::prefs(session.project(), &session.project().boards[&id]);
+                let from = session.board_check_state(&id).map(|s| (s, prefs.clone()));
+                if from.is_some() && seen.is_some_and(|s| s.from == from) {
+                    continue;
+                }
                 let lint = crate::board::lint::Sums::of(&c, &prefs);
                 let same = |a: &crate::board::drc::Finding, b: &crate::board::drc::Finding| {
                     a.id == b.id && a.waived == b.waived
                 };
-                let moved = seen.is_none_or(|(_, before, was)| {
-                    was.as_ref().is_none_or(|w| !w.same(&lint))
-                        || before.len() != c.findings.len()
-                        || before.iter().zip(&c.findings).any(|(a, b)| !same(a, b))
+                let moved = seen.is_none_or(|s| {
+                    s.lint.as_ref().is_none_or(|w| !w.same(&lint))
+                        || s.findings.len() != c.findings.len()
+                        || (s.findings.iter().zip(&c.findings)).any(|(a, b)| !same(a, b))
                 });
                 if !moved {
+                    if let Some(s) = live.seen.boards.get_mut(id.as_str()) {
+                        s.from = from;
+                    }
                     continue;
                 }
-                let before: &[crate::board::drc::Finding] = seen.map_or(&[], |(_, f, _)| f);
+                let before: &[crate::board::drc::Finding] = seen.map_or(&[], |s| &s.findings);
                 let added: Vec<&crate::board::drc::Finding> = c
                     .findings
                     .iter()
@@ -5316,15 +5363,21 @@ pub fn publish_boards(live: &mut Live<Eda>, session: &mut Session) {
                     "errors": c.errors(),
                     "warnings": c.warnings(),
                     "waived": c.waived(),
-                    "lint": lint.since(seen.and_then(|(_, _, l)| l.as_ref()), false),
+                    "lint": lint.since(seen.and_then(|s| s.lint.as_ref()), false),
                 });
                 live.hub.send(Topic::Boards, "board.checked", &params);
-                live.seen
-                    .boards
-                    .insert(id.to_string(), (revision, c.findings.clone(), Some(lint)));
+                live.seen.boards.insert(
+                    id.to_string(),
+                    BoardTold {
+                        revision,
+                        findings: c.findings.clone(),
+                        lint: Some(lint),
+                        from,
+                    },
+                );
             }
             Err(e) => {
-                if seen.is_some_and(|(r, _, _)| *r == revision) {
+                if seen.is_some_and(|s| s.revision == revision) {
                     continue;
                 }
                 live.hub.send(
@@ -5332,9 +5385,15 @@ pub fn publish_boards(live: &mut Live<Eda>, session: &mut Session) {
                     "board.checked",
                     &json!({"board": board, "revision": revision, "error": e}),
                 );
-                live.seen
-                    .boards
-                    .insert(id.to_string(), (revision, Vec::new(), None));
+                live.seen.boards.insert(
+                    id.to_string(),
+                    BoardTold {
+                        revision,
+                        findings: Vec::new(),
+                        lint: None,
+                        from: None,
+                    },
+                );
             }
         }
     }
@@ -5379,5 +5438,108 @@ mod tests {
         // Nobody watches: nothing read, nothing told.
         publish_merge(&mut live, &mut s);
         assert_eq!(live.seen.merge, None);
+    }
+
+    /// #2618: a request that changes nothing works no board's lint out
+    /// again for `boards` watchers, and a rules or lint file edited outside
+    /// the session is still told, each edit once.
+    #[test]
+    fn a_boards_findings_are_worked_out_again_only_when_they_may_have_moved() {
+        use crate::board::lint::SUMMED;
+        let (dir, s) = crate::board::shapes::tests::session_with_via_in_pour();
+        let root = s.root().to_path_buf();
+        let mut slot = Some(s);
+        let mut live = Live::<Eda>::default();
+        let watcher = live.hub.subscribe("p-1", &[Topic::Boards]);
+        fn ask(
+            slot: &mut Option<Session>,
+            live: Option<&mut Live<Eda>>,
+            method: &str,
+            params: Value,
+        ) -> Value {
+            let call = Call::from_rpc(method, Some(params)).unwrap();
+            let s = slot.as_mut().unwrap();
+            answer(s, live, None, call, &Default::default())
+                .unwrap()
+                .result
+        }
+        // A read's `board.checked`, if it told one, and how many times it
+        // priced a board's lint.
+        let read = |slot: &mut Option<Session>, live: &mut Live<Eda>| {
+            let was = SUMMED.with(|n| n.get());
+            ask(slot, Some(&mut *live), "project.info", json!({}));
+            // Something always waits, so `next` never does.
+            live.hub.send(Topic::Boards, "end", &json!({}));
+            let mut told = Vec::new();
+            loop {
+                let line = watcher.next().unwrap();
+                let v: Value = serde_json::from_str(&line).unwrap();
+                if v["method"] == "end" {
+                    break;
+                }
+                told.push(v["params"].clone());
+            }
+            (told, SUMMED.with(|n| n.get()) - was)
+        };
+        let (told, priced) = read(&mut slot, &mut live);
+        assert_eq!((told.len(), priced), (1, 1), "a board first seen is told");
+        let added = told[0]["delta"]["added"].as_array().unwrap().clone();
+        assert!(!added.is_empty(), "the fixture has findings");
+        for _ in 0..3 {
+            assert_eq!(read(&mut slot, &mut live), (vec![], 0));
+        }
+
+        // Another process writes the board's rules, then its lint's
+        // preferences, then the project's.
+        let outside = |method: &str, params: Value| {
+            let mut s = Some(Session::open(&root).unwrap());
+            ask(&mut s, None, method, params);
+        };
+        let severable = crate::board::rules::severable();
+        let one = (added.iter())
+            .find(|f| severable.iter().any(|c| f["code"] == c.as_str()))
+            .expect("a finding whose severity can be set");
+        let code = one["code"].as_str().unwrap();
+        outside(
+            "board.rules.severity",
+            json!({"board": "b", "set": [format!("{code}=off")]}),
+        );
+        let (told, priced) = read(&mut slot, &mut live);
+        assert_eq!((told.len(), priced), (1, 1));
+        let gone = told[0]["delta"]["removed"].as_array().unwrap();
+        assert!(gone.contains(&one["id"]), "{}", told[0]);
+        assert_eq!(read(&mut slot, &mut live), (vec![], 0));
+        for (n, layer) in [(77, "board"), (78, "project")] {
+            // The board's own preference is the stronger: gone first.
+            if layer == "project" {
+                std::fs::remove_file(root.join("boards/b/lint.json")).unwrap();
+                read(&mut slot, &mut live);
+            }
+            let mut params = json!({"normalise_per": n, "layer": layer});
+            if layer == "board" {
+                params["board"] = json!("b");
+            }
+            outside("board.lint.configure", params);
+            let (told, priced) = read(&mut slot, &mut live);
+            assert_eq!((told.len(), priced), (1, 1), "{layer}");
+            assert_eq!(read(&mut slot, &mut live), (vec![], 0), "{layer}");
+        }
+        drop(dir);
+    }
+
+    /// A check worked out again for the same files (`board_check_whole`
+    /// dropped a kept one that was wrong) is compared again.
+    #[test]
+    fn a_check_made_again_for_the_same_files_is_another_state() {
+        let (_dir, mut s) = crate::board::shapes::tests::session_with_via_in_pour();
+        let b = Id::parse("b", "board").unwrap();
+        s.board_check(&b).unwrap();
+        let at = s.board_check_state(&b);
+        assert!(at.is_some());
+        s.board_check(&b).unwrap();
+        assert_eq!(s.board_check_state(&b), at);
+        s.lives[0].2.lose_findings();
+        s.board_check_whole(&b).unwrap();
+        assert_ne!(s.board_check_state(&b), at);
     }
 }

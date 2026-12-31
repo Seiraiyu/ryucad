@@ -842,6 +842,13 @@ pub fn keep_found_under(root: &Path) {
     KEEPS.store(true, Ordering::Relaxed);
 }
 
+/// Whether `root`'s files are being kept now ([`keep_found_under`]).
+pub fn keeping(root: &Path) -> bool {
+    let k = KEEPING.lock().unwrap_or_else(|p| p.into_inner());
+    k.as_ref()
+        .is_some_and(|k| k.roots.iter().any(|r| r == root))
+}
+
 /// Stops keeping `root`'s files and gives what was kept of them.
 pub fn take_found(root: &Path) -> Found {
     let mut k = KEEPING.lock().unwrap_or_else(|p| p.into_inner());
@@ -1045,16 +1052,29 @@ mod tests {
         };
         let dir = Path::new(&dir);
         defer_syncs();
-        let t = Instant::now();
+        // The sync thread is held back, so a write that waited for its sync
+        // would never return: every one has, with no sync done. No clock:
+        // on a busy disk plain writes alone take seconds (#2585).
+        let held = hold_syncs();
         for i in 0..50 {
             write_atomic(&dir.join(format!("f{i}.json")), format!("{{\"i\": {i}}}")).unwrap();
         }
-        // The writes answered at once; their syncs wait on the file
-        // system's other writeback, which on a busy disk is seconds.
-        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert_eq!((pending_syncs(), sync_stats().files), (50, 0));
+        // Let go, the thread syncs all fifty by itself: no `flush_syncs`
+        // asks it to. The two minutes only end a hang with a message.
+        drop(held);
+        let let_go = Instant::now();
+        while (pending_syncs(), sync_stats().files) != (0, 50) {
+            assert!(
+                let_go.elapsed() < Duration::from_secs(120),
+                "two minutes after its hold ended the sync thread still has {} of 50 to do: {:?}",
+                pending_syncs(),
+                sync_stats()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
         flush_syncs();
         assert_eq!(pending_syncs(), 0);
-        assert!(t.elapsed() < Duration::from_secs(120), "{:?}", t.elapsed());
         for i in 0..50 {
             let got = fs::read_to_string(dir.join(format!("f{i}.json"))).unwrap();
             assert_eq!(got, format!("{{\"i\": {i}}}"));

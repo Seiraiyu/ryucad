@@ -143,8 +143,8 @@ impl Workspace {
             self.model.generation += 1;
             return;
         }
-        let revision = self.model.parts.get(&d.part).map(|p| p.revision.clone());
-        let req = Request::AssemblyMove {
+        let (revision, was) = self.move_from(&d.part, &d.instance);
+        let request = Request::AssemblyMove {
             part: d.part.clone(),
             instance: d.instance.clone(),
             placement: None,
@@ -154,16 +154,51 @@ impl Workspace {
             about: None,
             expected_revision: revision,
         };
+        self.write_move(Box::new(Moving {
+            part: d.part,
+            instance: d.instance,
+            was,
+            request,
+            dragged: true,
+        }));
+    }
+
+    /// The revision of assembly `part` a move of `instance` is written
+    /// against, and where the instance is in it.
+    fn move_from(&self, part: &str, instance: &str) -> (Option<String>, Option<Pose>) {
+        let p = self.model.parts.get(part);
+        let at = p
+            .and_then(|p| p.feature(instance))
+            .and_then(|f| f.instance.as_ref())
+            .and_then(|i| i.pose);
+        (p.map(|p| p.revision.clone()), at)
+    }
+
+    /// Writes `m`, a move, or a refused one again.
+    pub(super) fn write_move(&mut self, m: Box<Moving>) {
         // In Annotate a freehand drag is a rough suggestion, its comment
         // for the person to say more in.
-        self.send_with(
-            req,
-            Route::Assembly(assembly::Asked::DragMove(d.part)),
-            Proposal {
+        let proposal = match m.dragged {
+            true => Proposal {
                 comment: Some(ROUGH_COMMENT.into()),
                 rough: true,
             },
-        );
+            false => Proposal::default(),
+        };
+        let req = m.request.clone();
+        self.send_with(req, Route::Assembly(assembly::Asked::Move(m)), proposal);
+    }
+
+    /// Asks where the instance of `m`, a move a conflict refused, is now.
+    pub(super) fn read_moved(&mut self, m: Box<Moving>) {
+        let req = Request::AssemblySolve {
+            part: m.part.clone(),
+            moves: Vec::new(),
+            component: false,
+            rev: None,
+            mates: Vec::new(),
+        };
+        self.send(req, Route::Assembly(assembly::Asked::Moved(m)));
     }
 
     /// Puts the Move tool's handles on instance `instance` of assembly
@@ -250,14 +285,16 @@ impl Workspace {
             self.assembly.mover = Some(m);
             return;
         }
-        let revision = self.model.parts.get(&m.part).map(|p| p.revision.clone());
-        let part = m.part.clone();
+        let (revision, was) = self.move_from(&m.part, &m.instance);
         self.assembly.mover_asked = None;
         self.assembly.mover_waiting = false;
-        self.send(
-            m.request(revision),
-            Route::Assembly(assembly::Asked::MoveWrite(part)),
-        );
+        self.write_move(Box::new(Moving {
+            request: m.request(revision),
+            part: m.part,
+            instance: m.instance,
+            was,
+            dragged: false,
+        }));
     }
 
     /// Drops the Move tool's value and its preview; the handles stay.
@@ -321,8 +358,7 @@ impl Workspace {
         );
     }
 
-    /// Sends the dialog's mate (`feature.add`; proposed in Annotate)
-    /// against the assembly's revision as the window last saw it.
+    /// Sends the dialog's mate (`feature.add`; proposed in Annotate).
     pub fn add_mate(&mut self) {
         let Some(d) = self.assembly.mating.take() else {
             return;
@@ -331,12 +367,11 @@ impl Workspace {
             self.assembly.mating = Some(d);
             return;
         }
-        let revision = self.model.parts.get(&d.part).map(|p| p.revision.clone());
         let part = d.part.clone();
-        let Some(req) = d.add(revision) else { return };
+        let Some(req) = d.add() else { return };
         self.model.preview.retain(|(p, _), _| *p != part);
         self.model.generation += 1;
-        self.send(req, Route::Assembly(assembly::Asked::MateAdd(part)));
+        self.send(req, Route::Assembly(assembly::Asked::MateAdd(Box::new(d))));
     }
 
     /// Closes the Mate dialog and drops its preview.
@@ -533,6 +568,7 @@ impl Workspace {
         let Some(s) = self.assembly.motions.shown.clone() else {
             return;
         };
+        self.assembly.motions.sweeps += 1;
         self.assembly.motions.sweep = Some(crate::core::motion::Sweep::asked(&s.part, &s.motion));
         let req = Request::AssemblySweep {
             part: s.part.clone(),
@@ -565,7 +601,7 @@ impl Workspace {
     /// Writes the shown motion's ranges and steps as edited
     /// (`motion.save`); a refusal is the daemon's, shown as any.
     pub fn save_motion(&mut self) {
-        let (Some(part), Some((id, ranges, steps))) = (
+        let (Some(part), Some(typed)) = (
             self.assembly.motions.part.clone(),
             self.assembly.motions.editing.clone(),
         ) else {
@@ -576,17 +612,17 @@ impl Workspace {
             .motions
             .list
             .iter()
-            .find(|e| e.id == id)
+            .find(|e| e.id == typed.motion)
             .cloned()
         else {
             return;
         };
         match crate::core::motion::save(
             &part,
-            &id,
+            &typed.motion,
             &entry.drives,
-            &ranges,
-            &steps,
+            &typed.ranges,
+            &typed.steps,
             self.assembly.motions.revision.clone(),
         ) {
             Ok(req) => self.send(req, Route::Assembly(assembly::Asked::MotionSaved(part))),
@@ -621,6 +657,46 @@ impl Workspace {
     }
 }
 
+/// A move of an instance on its way to its assembly's file.
+#[derive(Clone, Debug, PartialEq)]
+pub(crate) struct Moving {
+    part: String,
+    instance: String,
+    /// Where the window had the instance when it was moved.
+    was: Option<Pose>,
+    /// Its `assembly.move`.
+    request: Request,
+    /// Dragged, rather than given in the Move tool.
+    dragged: bool,
+}
+
+impl Moving {
+    /// For a move a conflict refused, with the assembly solved as it is
+    /// now (`v`): the same move against the revision just read, where the
+    /// instance is still where it was moved from; else why it isn't made.
+    fn again(mut self: Box<Self>, v: &Value) -> Result<Box<Moving>> {
+        let (part, instance) = (&self.part, &self.instance);
+        let now = &v["instances"][instance.as_str()]["pose"];
+        if now.is_null() {
+            let why = format!("{instance} is gone from {part}, so your move wasn't made");
+            return Err(Error::new(Code::NotFound, why));
+        }
+        let now = Pose::from_json(now);
+        if !self.was.is_some_and(|was| was.is_at(&now)) {
+            let why = format!("{instance} moved while you moved it, so your move wasn't made");
+            return Err(Error::new(Code::Conflict, why));
+        }
+        let revision = v["revision"].as_str().map(str::to_owned);
+        if let Request::AssemblyMove {
+            expected_revision, ..
+        } = &mut self.request
+        {
+            *expected_revision = revision;
+        }
+        Ok(self)
+    }
+}
+
 /// What one of this sub-state's requests was for (design 541,
 /// "Typed handles"): `Workspace::answer` routes its answer here.
 #[derive(Clone, Debug, PartialEq)]
@@ -631,14 +707,17 @@ pub(crate) enum Asked {
     Clearance(String),
     /// A drag's preview solve (`assembly.solve`), for this assembly.
     DragSolve(String),
-    /// A drag's move, written (`assembly.move`).
-    DragMove(String),
-    /// The Move tool's preview of an assembly, and its write.
+    /// The Move tool's preview of an assembly.
     MoveSolve(String),
-    MoveWrite(String),
+    /// A drag's or the Move tool's move, written (`assembly.move`).
+    Move(Box<Moving>),
+    /// Where the instance of a move a conflict refused is now.
+    Moved(Box<Moving>),
     /// The Mate dialog's preview of an assembly, and its add.
     MatePreview(String, u64),
-    MateAdd(String),
+    /// The Mate dialog's mate added: the dialog, to open again as it was
+    /// if the mate is refused.
+    MateAdd(Box<crate::core::mating::Mating>),
     /// An assembly's explodes (`explode.list`).
     Explodes(String),
     /// An assembly's explode written or deleted, to show `explode` next
@@ -715,21 +794,40 @@ impl Assembly {
                     }
                 }
             }
-            (Asked::MateAdd(_), Err(e)) => fx.fail(e),
+            (Asked::MateAdd(d), Err(e)) => {
+                if self.mating.is_none() {
+                    self.mating = Some(*d);
+                }
+                fx.fail(e);
+            }
             (Asked::MateAdd(_), Ok(_)) => {}
-            (Asked::MoveWrite(part), a) => {
-                fx.drop_preview(&part);
-                fx.redraw();
-                if let Err(e) = a {
-                    fx.fail(e);
+            (Asked::Move(m), Ok(_)) => {
+                // A drag's preview stays until the assembly's next report.
+                if !m.dragged {
+                    fx.drop_preview(&m.part);
+                    fx.redraw();
                 }
             }
-            (Asked::DragMove(part), a) => {
-                if let Err(e) = a {
-                    fx.drop_preview(&part);
-                    fx.redraw();
-                    fx.fail(e);
+            // The assembly's revision moves with anything in `ryucad.json`
+            // (#2541): made again where nobody moved the instance.
+            (Asked::Move(m), Err(e)) if e.code == Code::Conflict => {
+                fx.then(Then::ReadMoved(m));
+            }
+            (Asked::Moved(m), Ok(a)) => {
+                let part = m.part.clone();
+                match m.again(&a.result) {
+                    Ok(m) => fx.then(Then::SendMove(m)),
+                    Err(e) => {
+                        fx.drop_preview(&part);
+                        fx.redraw();
+                        fx.fail(e);
+                    }
                 }
+            }
+            (Asked::Move(m) | Asked::Moved(m), Err(e)) => {
+                fx.drop_preview(&m.part);
+                fx.redraw();
+                fx.fail(e);
             }
             (Asked::Explodes(part), Ok(a)) => {
                 if self.explodes.part.as_deref() == Some(part.as_str()) {
@@ -775,6 +873,7 @@ impl Assembly {
                 else {
                     return;
                 };
+                self.motions.sweeps += 1;
                 match r {
                     Ok(a) => *w = crate::core::motion::Sweep::from_json(&a.result),
                     Err(e) => {

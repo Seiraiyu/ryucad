@@ -151,6 +151,7 @@ pub fn answer_live(
         _ => None,
     };
     let mut refused = refused;
+    let reads = activity::ReadsOnly::begin(session.root(), mutates || switches);
     let result = match req {
         _ if refused.is_some() => Err(refused.take().expect("checked")),
         Request::MeshGet {
@@ -695,7 +696,7 @@ pub fn answer_live(
     // Every length in the project's unit too, in every answer (#1637,
     // Q2213): a batch's ops' and rebuild's reports included. Debug builds
     // check it, so every test's request is a walk.
-    let result = result.map(|mut a| {
+    let mut result = result.map(|mut a| {
         let unit = session.project().manifest.default_unit;
         crate::measure::with_units(&mut a.result, unit, &[]);
         // A raw answer (rebuild's) is judged as its text reads.
@@ -717,6 +718,7 @@ pub fn answer_live(
     // that is logged too, so `undo` takes it back (design 603). A refused
     // batch wrote nothing, so logs nothing.
     // So is an ensure, which is one batch.
+    reads.end::<crate::Cad>(&method);
     let logged = result.is_ok() || method == "batch" || method == "part.ensure";
     let found = files_before
         .as_ref()
@@ -744,6 +746,15 @@ pub fn answer_live(
             orbit_follow(l, session);
         }
         l.announce(&before);
+        // Which announcement a window's answer about a participant is as
+        // of: notifications reach it on another connection, and an older
+        // one may come after the answer (#2666).
+        if me.is_some_and(|m| l.get(m).is_ok_and(|p| p.kind == live::Kind::Human))
+            && let Ok(a) = &mut result
+            && let Some(seq) = a.result["participant"].as_str().and_then(|id| l.seq(id))
+        {
+            a.result["seq"] = json!(seq);
+        }
         // A window's own write is told before it is answered, as it was
         // before #849: the window's next write names the revision this
         // one made, so it must not wait on the watcher's quiet. A window
@@ -915,6 +926,32 @@ pub fn prepare_job(
             let got = root
                 .and_then(|r| crate::components::sync::sync(&r, &series, from.as_deref(), &job));
             Box::new(move |s: &mut Session| *s.synced_mut() = Some(got))
+        }));
+    }
+    if let Request::BranchList {} = req {
+        let session = slot.as_ref()?;
+        let root = session.root().to_path_buf();
+        let known = session.caches().apart().clone();
+        return Some(Box::new(move || {
+            let got = crate::branch::count_ahead(&root, known);
+            Box::new(move |s: &mut Session| s.caches_mut().apart_mut().join(got))
+        }));
+    }
+    if let Request::HistoryLog { part, limit } = req {
+        let session = slot.as_mut()?;
+        let known = session.caches_mut().walks_mut().known();
+        let root = session.root().to_path_buf();
+        let part = part.as_deref().map(crate::part::part_id);
+        let part = part.transpose().ok()?;
+        let limit = limit.unwrap_or(crate::git::HISTORY);
+        return Some(Box::new(move || {
+            let part = part.as_ref().map(Id::as_str);
+            let got = crate::git::walk_ahead(&root, &known, part, limit);
+            Box::new(move |s: &mut Session| {
+                if let Some(walk) = got {
+                    s.caches_mut().walks_mut().put(walk);
+                }
+            })
         }));
     }
     let Request::MeshGet {

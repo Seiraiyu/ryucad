@@ -30,7 +30,9 @@ use crate::geom::{
 };
 use crate::interval::Interval;
 use crate::math;
-use crate::tol::{ANGULAR_RESOLUTION, LINEAR_RESOLUTION, SIZE_BOX_HALF, in_size_box};
+use crate::tol::{
+    ANGULAR_RESOLUTION, LINEAR_RESOLUTION, SIZE_BOX_HALF, TOUCH_TOLERANCE, in_size_box, touch_reach,
+};
 use core::f64::consts::{FRAC_PI_4, PI, TAU};
 use std::sync::Arc;
 
@@ -218,7 +220,10 @@ impl Out {
     }
 
     fn closed(&mut self, curve: Curve, tangent: bool, gap: f64) {
-        if curve.bounds([0.0, TAU]).intersects(&self.region) {
+        let near = self
+            .region
+            .grow(tolerance(gap) + touch_reach(TOUCH_TOLERANCE));
+        if curve.bounds([0.0, TAU]).intersects(&self.region) && may_enter(&curve, &near) {
             self.branches.push(Raw {
                 curve,
                 range: [0.0, TAU],
@@ -235,6 +240,45 @@ impl Out {
             Err(_) => self.lost = true,
         }
     }
+}
+
+/// How many times [`may_enter`] halves a closed curve: arcs of a 512th of
+/// a turn, whose boxes stand off them by 2e-5 of its larger radius.
+const ARC_DEPTH: u32 = 9;
+
+/// Whether a circle or an ellipse may enter `near`: false only where
+/// arcs covering all of it have boxes that miss it (#2414). One round a
+/// small region, metres off all the way, is boxed over it: its pcurves
+/// were fitted to full tolerance and then no part of it kept.
+fn may_enter(curve: &Curve, near: &Box3) -> bool {
+    let radius = match curve {
+        Curve::Circle(c) => c.radius(),
+        Curve::Ellipse(e) => e.major().max(e.minor()),
+        _ => return true,
+    };
+    // An arc lies within `max |p''| h² / 2` of its chord, `h` its half
+    // angle; the rest is the rounding of its ends.
+    let meets = |lo: f64, hi: f64| {
+        let half = 0.5 * (hi - lo);
+        let (p, q) = (curve.point(lo), curve.point(hi));
+        let rounding = 1e-14 * (radius + p.to_vector().length());
+        Box3::new(p, q)
+            .grow(radius * half * half * 0.5 * (1.0 + 1e-12) + rounding)
+            .intersects(near)
+    };
+    let mut arcs = vec![(0.0, TAU, 0)];
+    while let Some((lo, hi, depth)) = arcs.pop() {
+        if !meets(lo, hi) {
+            continue;
+        }
+        if depth == ARC_DEPTH {
+            return true;
+        }
+        let mid = 0.5 * (lo + hi);
+        arcs.push((mid, hi, depth + 1));
+        arcs.push((lo, mid, depth + 1));
+    }
+    false
 }
 
 /// An axis both surfaces turn about, as a frame whose `z` is the axis,
@@ -1304,6 +1348,47 @@ mod tests {
             .collect()
     }
 
+    /// #2414: a closed curve round a region is left out only when all of
+    /// it is proven clear of it, and one that enters by a hair, or passes
+    /// within the touch rule's reach of it, never is.
+    #[test]
+    fn a_curve_round_a_region_that_never_enters_it_is_left_out() {
+        let f = frame((0.3, -0.2, 0.1), (0.2, -0.5, 1.0));
+        let round = |a: f64, b: f64| match a == b {
+            true => Curve::Circle(Circle::new(f, a).unwrap()),
+            false => Curve::Ellipse(Ellipse::new(f, a, b).unwrap()),
+        };
+        for (a, b) in [(7.0, 7.0), (7.0, 5.0), (7.0, 0.8), (0.02, 0.01)] {
+            let c = round(a, b);
+            for k in 0..64 {
+                let t = TAU * f64::from(k) / 64.0;
+                let p = c.point(t);
+                let size = 0.01 * a;
+                // A small box with the curve through its middle, its
+                // corner, and its side.
+                for d in [0.0, size] {
+                    let o = p + Vector3::new(d, -d, d);
+                    let bx = Box3::new(o, o).grow(size);
+                    assert!(may_enter(&c, &bx), "{a} {b} {k} {d}");
+                }
+                // Moved in towards the middle, well off the curve.
+                let o = p.lerp(f.origin(), 0.5);
+                let bx = Box3::new(o, o).grow(1e-3 * b);
+                assert!(!may_enter(&c, &bx), "{a} {b} {k}");
+                let mut out = Out::new(&bx);
+                assert!(c.bounds([0.0, TAU]).intersects(&bx));
+                out.closed(c.clone(), false, 0.0);
+                assert!(out.branches.is_empty(), "{a} {b} {k}");
+            }
+            // 1e-6 off the region's side, inside the touch rule's reach.
+            let e = c.point(0.0);
+            let e = e + Vector3::new(1e-6, 0.0, 0.0);
+            let mut out = Out::new(&Box3::new(e, e).grow(1e-9));
+            out.closed(c.clone(), false, 0.0);
+            assert_eq!(out.branches.len(), 1, "{a} {b}");
+        }
+    }
+
     #[test]
     fn planes() {
         let (b, _) = meet(
@@ -1661,47 +1746,37 @@ mod tests {
         assert_eq!(RULED_TRIED.with(|n| n.get()), 0);
     }
 
-    /// Plan 22.D: small cylinders grazing a cone, or a cylinder, from
-    /// outside, whose traces certify but whose fits don't (three of the
-    /// seven a seeded search over 3,000 grazes found; none failed its
-    /// trace). Once the fit fails the ruled form answers: one loop, on
-    /// both surfaces within its tolerance (`meet` checks it).
+    /// Plan 22.D: small cylinders touching a cylinder from outside, nearly
+    /// square to it, whose traces certify but whose fits don't (three of
+    /// the 214 of 4,256 a seeded search found once the samples of a tight
+    /// turn were fitted the right way round, #2583; the cones found before
+    /// that all fit now). Once the fit fails the ruled form answers: one
+    /// loop, on both surfaces within its tolerance (`meet` checks it).
     #[test]
     fn a_graze_whose_fit_fails_meets_in_closed_form() {
-        for (half, r, h, gap, dir) in [
+        for (r, h, dir) in [
             (
-                0.03997378512510262,
-                0.2083099176328494,
-                0.11155690126174012,
-                0.0,
-                (-0.06688168831964553, 1.0, -0.09095731954698788),
+                0.20607628464180988,
+                0.24176104787423502,
+                (-6.691369852224318e-5, 1.0, -0.2862984844338213),
             ),
             (
-                0.1494292570451618,
-                0.1205958919920377,
-                0.2918175410011643,
-                -1.4598346116141462e-7,
-                (-0.07226776152543693, 1.0, -0.026671110624478467),
+                0.12182130185477136,
+                -0.4565690179694376,
+                (-8.560550645733343e-5, 1.0, 0.026155842282177044),
             ),
             (
-                0.0,
-                0.029670074142890857,
-                0.18184593127466941,
-                -5.496106689363508e-7,
-                (-0.09825026828096414, 1.0, -0.2542895544595207),
+                0.23536843826140247,
+                0.05691327901257204,
+                (-3.941945238568485e-5, 1.0, -0.06044331701016167),
             ),
         ] {
-            let other = if half == 0.0 {
-                cylinder((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 1.0)
-            } else {
-                cone((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 1.0, half)
-            };
-            let wall = 1.0 + h * math::tan(half);
-            let pin = cylinder((wall + (r + gap), 0.0, h), dir, r);
+            let other = cylinder((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 1.0);
+            let pin = cylinder((1.0 + r, 0.0, h), dir, r);
             RULED_TRIED.with(|n| n.set(0));
             let (branches, points) = meet(&pin, &other);
-            assert!(RULED_TRIED.with(|n| n.get()) > 0, "{half} {r}");
-            assert_eq!((branches.len(), points.len()), (1, 0), "{half} {r}");
+            assert!(RULED_TRIED.with(|n| n.get()) > 0, "{r}");
+            assert_eq!((branches.len(), points.len()), (1, 0), "{r}");
             assert!(!branches[0].tangent);
             // In a re-trim rung's first build the fit's failure stands,
             // and the form is never tried.
@@ -1709,7 +1784,7 @@ mod tests {
             // unmetered: a unit test.
             let m = crate::work::Meter::free();
             let met = m.first_build(|| super::super::ss::meet(&pin, &other, &region(), false, &m));
-            assert!(matches!(met, Err(Failure::Uncertain)), "{half} {r}");
+            assert!(matches!(met, Err(Failure::Uncertain)), "{r}");
             assert_eq!(RULED_TRIED.with(|n| n.get()), 0, "never in a first build");
         }
     }

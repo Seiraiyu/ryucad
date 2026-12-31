@@ -184,15 +184,76 @@ fn properties_link_a_parts_datasheets() {
         ]
     );
     assert!(h.query_by_label("Maker's datasheet").is_some());
-    // A long name still wraps beside its icon (ryucad 59.B), whole within
-    // the window.
+    // A long name is shortened in its strip, inside the window, and said
+    // whole when pointed at (ryucad 59.F).
     let long = "Buck converter, 28 V in, 3 A, synchronous, 500 kHz, thermal pad";
     let w = h.state_mut().opened_mut().unwrap();
     w.props.as_mut().unwrap().title = Some(long.to_owned());
     h.run_steps(3);
     let r = h.get_by_label(long).rect();
     let width = h.ctx.content_rect().right();
-    assert!(r.right() <= width && r.height() > 25.0, "{r:?} in {width}");
+    assert!(r.right() <= width && r.height() < 25.0, "{r:?} in {width}");
+    h.hover_at(r.center());
+    for _ in 0..40 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(h.query_all_by_label(long).count(), 2, "its hover says it");
+    // A datasheet's button opens its address.
+    let opened = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = opened.clone();
+    h.state_mut().opener = Box::new(move |u| sink.lock().unwrap().push(u.to_owned()));
+    h.get_by_label("Maker's datasheet").click();
+    h.step();
+    assert_eq!(*opened.lock().unwrap(), [MAKER]);
+}
+
+/// #2543: what arrives after a component's page is up (its footprint's
+/// facts, its release, a preview's refusal) moves none of its buttons: a
+/// click whose press and release fell either side of it was lost.
+#[test]
+fn a_page_filling_in_moves_no_button() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = library_project("library-still");
+    let mut h = library_open(&root);
+    h.get_by_label("47k").click();
+    frames_to(&mut h, "the page at rest", |a| {
+        a.opened()
+            .is_some_and(|w| w.library.page.footprint.is_some() && w.idle())
+    });
+    // The page as it first comes up, then with all that comes later.
+    let facts = {
+        let p = &mut h.state_mut().opened_mut().unwrap().library.page;
+        p.release = None;
+        p.facts.take().expect("the footprint's facts")
+    };
+    h.run_steps(2);
+    let labels = ["Show R1", "Maker's datasheet", "Distributor's datasheet"];
+    let before = labels.map(|l| h.get_by_label(l).rect());
+    let at = before[0].center();
+    h.hover_at(at);
+    h.drag_at(at);
+    h.step();
+    {
+        let p = &mut h.state_mut().opened_mut().unwrap().library.page;
+        p.facts = Some(facts);
+        p.release = Some("released at B".into());
+        p.error = Some(ryu_doc::error::Error::new(
+            ryu_doc::error::Code::Internal,
+            "the symbol can't be drawn",
+        ));
+    }
+    h.step();
+    assert_eq!(labels.map(|l| h.get_by_label(l).rect()), before);
+    assert!(h.query_by_label("Release: released at B").is_some());
+    h.drop_at(at);
+    frames_to(&mut h, "R1 selected", |a| {
+        a.opened()
+            .is_some_and(|w| w.selection.iter().any(|r| r.ends_with("r1")))
+    });
 }
 
 /// #2158: a write to the library runs the tile's search again. #2160: a
@@ -252,4 +313,27 @@ fn a_search_follows_the_library_and_a_uses_show_brings_the_sheet() {
             .is_some_and(|w| w.selection.iter().any(|r| r.ends_with("r1")))
     });
     assert!(h.query_by_label("Schematic sheet").is_some(), "the Sheet");
+}
+
+/// #1969: a library whose folder isn't there says so in its row, not as
+/// an empty library.
+#[test]
+fn a_missing_librarys_row_says_so() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("library-missing");
+    let at = root.join("ryueda.json");
+    let mut v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&at).unwrap()).unwrap();
+    v["libraries"]["passives"] = json!({"path": "../passives"});
+    std::fs::write(&at, serde_json::to_string(&v).unwrap()).unwrap();
+    let h = library_open(&root);
+    assert!(
+        h.query_by_label_contains("no folder at ../passives")
+            .is_some(),
+        "the row doesn't say why"
+    );
+    assert!(texts(h.state()).is_empty(), "{:?}", texts(h.state()));
 }

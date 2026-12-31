@@ -22,12 +22,7 @@ use crate::split::Piece;
 pub(crate) fn select(op: BooleanOp, pieces: &[Piece], classes: &[Vec<Option<Class>>]) -> Vec<Kept> {
     let mut out = Vec::new();
     for (p, c) in pieces.iter().zip(classes) {
-        let keep = if p.face.op == 0 {
-            target(op, c)
-        } else {
-            tool(op, p.face.op, c)
-        };
-        if let Some(reversed) = keep {
+        if let Some(reversed) = kept(op, p.face.op, c) {
             out.push(Kept {
                 piece: p.clone(),
                 reversed,
@@ -35,6 +30,16 @@ pub(crate) fn select(op: BooleanOp, pieces: &[Piece], classes: &[Vec<Option<Clas
         }
     }
     out
+}
+
+/// What becomes of a piece of operand `of`'s face with classes `c`:
+/// dropped (`None`), or kept, reversed or not.
+pub(crate) fn kept(op: BooleanOp, of: usize, c: &[Option<Class>]) -> Option<bool> {
+    if of == 0 {
+        target(op, c)
+    } else {
+        tool(op, of, c)
+    }
 }
 
 /// The kept pieces of a sheet trimmed by solid tools (plan 12.D): a
@@ -50,24 +55,28 @@ pub(crate) fn select_sheet(
     pieces
         .iter()
         .zip(classes)
-        .filter(|(p, c)| {
-            let inside = p.face.op == 0
-                && c[1..]
-                    .iter()
-                    .flatten()
-                    .any(|k| matches!(k, Class::In | Class::On { .. }));
-            p.face.op == 0
-                && match op {
-                    BooleanOp::Intersect => inside,
-                    BooleanOp::Subtract => !inside,
-                    BooleanOp::Unite => false,
-                }
-        })
+        .filter(|(p, c)| kept_sheet(op, p.face.op, c).is_some())
         .map(|(p, _)| Kept {
             piece: p.clone(),
             reversed: false,
         })
         .collect()
+}
+
+/// [`kept`] for a sheet target, whose own pieces alone are kept.
+pub(crate) fn kept_sheet(op: BooleanOp, of: usize, c: &[Option<Class>]) -> Option<bool> {
+    let inside = of == 0
+        && c[1..]
+            .iter()
+            .flatten()
+            .any(|k| matches!(k, Class::In | Class::On { .. }));
+    let keep = of == 0
+        && match op {
+            BooleanOp::Intersect => inside,
+            BooleanOp::Subtract => !inside,
+            BooleanOp::Unite => false,
+        };
+    keep.then_some(false)
 }
 
 /// A target piece: kept, and whether reversed.

@@ -124,6 +124,9 @@ pub struct Lib {
     /// How many of each `lib.list` counts.
     pub counts: BTreeMap<Kind, u64>,
     pub faults: usize,
+    /// Why the library couldn't be read, such as a folder that isn't
+    /// there: nothing of it is listed (#1969).
+    pub error: Option<String>,
     /// Each kind's rows, once listed.
     pub rows: BTreeMap<Kind, Vec<Row>>,
 }
@@ -142,6 +145,12 @@ pub fn libs(v: &Value) -> Vec<Lib> {
                 .map(|k| (*k, l[k.list().1].as_u64().unwrap_or(0)))
                 .collect(),
             faults: l["faults"].as_array().map_or(0, Vec::len),
+            error: l["error"].is_object().then(|| {
+                l["error"]["message"]
+                    .as_str()
+                    .unwrap_or("can't be read")
+                    .to_owned()
+            }),
             rows: BTreeMap::new(),
         })
         .collect();
@@ -384,10 +393,12 @@ impl Library {
         self.read = true;
     }
 
-    /// The lists to ask for: each kind of each library not yet listed.
+    /// The lists to ask for: each kind of each library not yet listed;
+    /// none of a library that can't be read.
     pub fn unlisted(&self) -> Vec<(String, Kind)> {
         self.libs
             .iter()
+            .filter(|l| l.error.is_none())
             .flat_map(|l| {
                 Kind::ALL
                     .into_iter()
@@ -416,13 +427,15 @@ impl Library {
         set.into_iter().collect()
     }
 
-    /// Library `alias`'s rows of `kind` the filter keeps. `used` are the
+    /// Library `alias`'s rows of `kind` the filter keeps, components by
+    /// category and in the library's order within it. `used` are the
     /// references the open design places.
     pub fn shown<'a>(&'a self, alias: &str, kind: Kind, used: &BTreeSet<String>) -> Vec<&'a Row> {
         let f = &self.filter;
         let (_, words) = f.split();
         let narrowed = f.search().is_some();
-        self.libs
+        let mut rows: Vec<&Row> = self
+            .libs
             .iter()
             .filter(|l| l.alias == alias)
             .flat_map(|l| l.rows.get(&kind).into_iter().flatten())
@@ -457,7 +470,12 @@ impl Library {
                         .any(|x| x.to_lowercase().contains(&w))
                 })
             })
-            .collect()
+            .collect();
+        if kind == Kind::Libcomp {
+            // Listed by ID, headed by category (#2251).
+            rows.sort_by(|a, b| a.category.cmp(&b.category));
+        }
+        rows
     }
 
     /// Chooses an object: its page, empty until its answers come.
@@ -533,6 +551,27 @@ mod tests {
         assert_eq!(l.categories(), ["capacitor", "resistor"]);
     }
 
+    /// #1969: a library whose folder is missing keeps why, and is asked
+    /// for no lists; read again, it is a library like any other.
+    #[test]
+    fn a_library_that_cant_be_read_keeps_why() {
+        let mut l = Library::default();
+        l.listed(&json!({"libraries": [
+            {"alias": "passives", "path": "../passives", "error": {
+                "code": "library_missing", "message": "library passives: no folder at ../passives", "details": {}}},
+            {"alias": "self", "revision": "s1", "libcomps": 2, "faults": []},
+        ]}));
+        assert_eq!(l.libs[0].error, None);
+        assert_eq!(
+            l.libs[1].error.as_deref(),
+            Some("library passives: no folder at ../passives")
+        );
+        assert!(l.unlisted().iter().all(|(a, _)| a == "self"));
+        l.listed(&json!({"libraries": [{"alias": "passives", "revision": "p1"}]}));
+        assert_eq!(l.libs[0].error, None);
+        assert_eq!(l.unlisted().len(), Kind::ALL.len());
+    }
+
     #[test]
     fn the_filter_searches_conditions_and_matches_words() {
         let mut l = listed();
@@ -591,6 +630,31 @@ mod tests {
         assert!(
             titles(&l, Kind::Symbol).is_empty(),
             "makers are components'"
+        );
+    }
+
+    /// #2251: the list heads each category where it changes from one row to
+    /// the next, so a category's components come together, by ID within it.
+    #[test]
+    fn a_categorys_components_are_shown_together() {
+        let mut l = listed();
+        l.rows_of("self", Kind::Libcomp, &json!({"libcomps": [
+            {"id": "c_100nf", "reference": "lib/self/libcomp/c_100nf", "value": "100nF", "category": "capacitor", "faults": 0},
+            {"id": "d_led", "reference": "lib/self/libcomp/d_led", "value": "red", "category": "diode", "faults": 0},
+            {"id": "e_10uf", "reference": "lib/self/libcomp/e_10uf", "value": "10uF", "category": "capacitor", "faults": 0},
+            {"id": "r_10k", "reference": "lib/self/libcomp/r_10k", "value": "10k", "category": "resistor", "faults": 0},
+        ]}));
+        let rows = l.shown("self", Kind::Libcomp, &BTreeSet::new());
+        assert_eq!(
+            rows.iter()
+                .map(|r| (r.category.as_str(), r.id.as_str()))
+                .collect::<Vec<_>>(),
+            [
+                ("capacitor", "c_100nf"),
+                ("capacitor", "e_10uf"),
+                ("diode", "d_led"),
+                ("resistor", "r_10k"),
+            ]
         );
     }
 

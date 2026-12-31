@@ -10,6 +10,7 @@
 
 use crate::doc::files::Feature;
 use crate::error::{Code, Error, Result};
+use crate::making::{Claim, Making};
 use crate::rebuild::Built;
 use ryu_session::job::{Job, Phase};
 use ryukei::mesh::{BodyMesh, MeshParams};
@@ -264,6 +265,8 @@ pub struct Cache {
     clock: u64,
     bytes: usize,
     pub disk: Option<Arc<crate::cache::Disk>>,
+    /// The meshes requests are making away from the session now.
+    making: Arc<Making<Arc<DisplayMesh>>>,
     /// While a request notes what it adds ([`Cache::note`]): the keys it
     /// added and their bytes.
     noted: Option<(Vec<(String, Key)>, usize)>,
@@ -381,6 +384,7 @@ impl Cache {
             .collect();
         (!items.is_empty()).then(|| Pending {
             disk: self.disk.clone(),
+            making: self.making.clone(),
             quality,
             items,
         })
@@ -620,6 +624,7 @@ impl Cache {
 /// make them without holding its session (#91).
 pub struct Pending {
     disk: Option<Arc<crate::cache::Disk>>,
+    making: Arc<Making<Arc<DisplayMesh>>>,
     quality: Quality,
     items: Vec<(Feature, Built)>,
 }
@@ -631,7 +636,7 @@ pub struct Made {
 }
 
 impl Pending {
-    /// Makes the meshes, in parallel, as [`Cache::get_all`] would.
+    /// Makes the meshes, side by side, as [`Cache::get_all`] would.
     pub fn make(self) -> Made {
         self.make_for(&Job::default())
     }
@@ -640,7 +645,6 @@ impl Pending {
     /// bodies not yet begun aren't meshed (the request then answers
     /// `cancelled` at its own boundary).
     pub fn make_for(self, job: &Job) -> Made {
-        use rayon::prelude::*;
         let (disk, quality) = (self.disk.as_deref(), self.quality);
         let params = |f: &Feature, b: &Built| quality.params(diagonal(f, &b.body));
         prefetch(
@@ -650,17 +654,69 @@ impl Pending {
                 .map(|(f, b)| (b.hash.as_str(), params(f, b))),
         );
         let stage = job.begin(Phase::Mesh, "bodies", self.items.len());
-        let meshes = self
-            .items
-            .par_iter()
-            .filter_map(|(f, b)| {
+        let key = |i: usize| {
+            let (f, b) = &self.items[i];
+            disk_input(&b.hash, &params(f, b))
+        };
+        // The mesh of body `i`, unless another request is making it.
+        let one = |i: usize| {
+            let mine = match self.making.claim(key(i)) {
+                Claim::Mine(mine) => mine,
+                Claim::Theirs(slot) => return Err(slot),
+            };
+            let (f, b) = &self.items[i];
+            let make = || {
                 stage.step(|| b.hash.clone()).ok()?;
+                test_hold(job);
                 let m = make_with(disk, b, params(f, b), job);
                 cut_short(&m).ok()?;
-                Some((b.hash.clone(), Arc::new(m)))
-            })
-            .collect();
+                Some(Arc::new(m))
+            };
+            let made = make();
+            if let Some(m) = &made {
+                mine.give(Arc::clone(m));
+            }
+            Ok(made)
+        };
+        let mut meshes = Vec::with_capacity(self.items.len());
+        let mut left: Vec<usize> = (0..self.items.len()).collect();
+        while !left.is_empty() && !job.is_cancelled() {
+            // Each in a lane, so a quick body never waits for a slow one
+            // that shares its threads (#2492).
+            let made = crate::lanes::each(left.len(), |k| one(left[k]));
+            // What another request makes is waited for once nothing is
+            // left to make here, and in no lane; what it gave up is made
+            // here after all.
+            let mut again = Vec::new();
+            for (i, m) in left.into_iter().zip(made) {
+                let hash = &self.items[i].1.hash;
+                let m = m.unwrap_or_else(|slot| {
+                    let m = slot.wait(job);
+                    match &m {
+                        Some(_) => drop(stage.step(|| hash.clone())),
+                        None => again.push(i),
+                    }
+                    m
+                });
+                meshes.extend(m.map(|m| (hash.clone(), m)));
+            }
+            left = again;
+        }
         Made { quality, meshes }
+    }
+}
+
+/// Names a file in a daemon's environment: while there is one, the bodies
+/// a `mesh.get` makes without the lock wait before they are made, unless
+/// it is cancelled. For tests of cancelling; read once.
+pub const TEST_HOLD_VAR: &str = "RYUCAD_TEST_HOLD_MESHES";
+
+fn test_hold(job: &Job) {
+    static FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    if let Some(file) = FILE.get_or_init(|| std::env::var_os(TEST_HOLD_VAR).map(Into::into)) {
+        while file.exists() && !job.is_cancelled() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }
 
@@ -1069,6 +1125,42 @@ pub(crate) mod tests {
         let id = Id::parse(id, "feature").unwrap();
         let b = build_feature(&id, &id, &f).unwrap();
         (f, b)
+    }
+
+    /// A body another request is making is waited for, the others made
+    /// meanwhile; one it gives up is made here (#2492).
+    #[test]
+    fn a_body_being_made_by_another_request_is_made_once() {
+        let bodies = [sphere("1 mm"), sphere("2 mm"), sphere("3 mm")];
+        let items: Vec<_> = bodies.iter().map(|(f, b)| (f, b)).collect();
+        let mut cache = Cache::default();
+        let making = Arc::clone(&cache.making);
+        let claim = |(f, b): &(Feature, Built)| {
+            let params = Quality::Normal.params(diagonal(f, &b.body));
+            match making.claim(disk_input(&b.hash, &params)) {
+                Claim::Mine(m) => (m, params),
+                Claim::Theirs(_) => panic!("nobody makes it yet"),
+            }
+        };
+        let ((first, params), (second, _)) = (claim(&bodies[0]), claim(&bodies[1]));
+        let theirs = Arc::new(make_with(None, &bodies[0].1, params, &Job::default()));
+        let pending = cache.pending(&items, Quality::Normal).unwrap();
+        let made = std::thread::scope(|s| {
+            let made = s.spawn(|| pending.make());
+            while !(first.is_awaited() && second.is_awaited()) {
+                std::thread::yield_now();
+            }
+            drop(second);
+            first.give(Arc::clone(&theirs));
+            made.join().unwrap()
+        });
+        assert_eq!(made.meshes.len(), 3);
+        let of = |b: &Built| &made.meshes.iter().find(|(h, _)| *h == b.hash).unwrap().1;
+        assert!(Arc::ptr_eq(of(&bodies[0].1), &theirs), "the other's own");
+        assert!(of(&bodies[1].1).mesh.is_ok());
+        cache.put(made, usize::MAX);
+        assert!(cache.pending(&items, Quality::Normal).is_none());
+        assert!(matches!(making.claim(Vec::new()), Claim::Mine(_)));
     }
 
     #[test]

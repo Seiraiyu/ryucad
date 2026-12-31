@@ -23,7 +23,7 @@ Repeat after every few writes:
 1. **Write.** One change per command: `component add`, `connect`, `board place`, `board route`.
 2. **Check.** `ryueda check` covers files and ERC; its answer's `passed` is `false` on any error, and it exits 1. On a board, also run `ryueda board drc main --brief`.
 3. **Look.** Render, then open the PNG and look at it: `ryueda render --out sheet.png` for a schematic, `ryueda board render main --out board.png` for a board. A check can pass on a picture a person would reject.
-4. **A person can watch.** `ryueda open` shows the project live in the desktop app.
+4. **A person can watch.** `ryueda open` shows the project live in the desktop app; `app_failed` says why no window came.
 
 Many writes at once: `ryueda batch ops.jsonl` runs them as one write, judged at its end, one undo. A script: `ryueda session --stdio` takes one JSON-RPC request a line. See [daemon and live](references/daemon-and-live.md).
 

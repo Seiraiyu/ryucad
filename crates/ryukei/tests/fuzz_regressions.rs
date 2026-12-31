@@ -18,8 +18,9 @@ use ryukei_testkit::crossing::{SelfUnionRun, self_union_run};
 use ryukei_testkit::heal_bytes::heal_case;
 use ryukei_testkit::nurbs_bytes::{self, Case};
 use ryukei_testkit::offset_bytes::{Op, offset_case_past};
+use ryukei_testkit::right::{assert_right, volume};
 use ryukei_testkit::sweep_bytes::sweep;
-use ryukei_testkit::tolerant_bytes::{TolerantRun, tolerant_run};
+use ryukei_testkit::tolerant_bytes::{TolerantRun, tolerant_case, tolerant_run};
 
 fn bytes(hex: &str) -> Vec<u8> {
     (0..hex.len())
@@ -28,7 +29,8 @@ fn bytes(hex: &str) -> Vec<u8> {
         .collect()
 }
 
-/// A boolean from the bytes, which must succeed, come out sound and mesh.
+/// A boolean from the bytes, which must succeed, come out sound and right,
+/// and mesh.
 fn boolean_sound(hex: &str) {
     let case = boolean_case(&bytes(hex)).expect("operands");
     let (body, _) = boolean(OpKey(9), case.op, &case.target, &case.tools()).unwrap();
@@ -37,6 +39,20 @@ fn boolean_sound(hex: &str) {
     let m = tessellate(&body, &MeshParams::new(1e-2, 0.5)).unwrap();
     assert_eq!(m.faults, []);
     assert_eq!(check_mesh(&body, &m), Ok(()));
+    assert_right("the case", case.op, &case.target, &case.tools(), &body);
+}
+
+/// The `tolerant` target's run of the bytes; a boolean it builds must be
+/// right. The target itself asks only for a sound one.
+fn tolerant_right(hex: &str) -> TolerantRun {
+    let data = bytes(hex);
+    let out = tolerant_run(&data);
+    if matches!(out, TolerantRun::Built) && data[0].is_multiple_of(2) {
+        let case = tolerant_case(&data[1..]).expect("it ran").tolerant;
+        let (body, _) = boolean(OpKey(9), case.op, &case.target, &case.tools()).unwrap();
+        assert_right("the case", case.op, &case.target, &case.tools(), &body);
+    }
+    out
 }
 
 /// A shape from the bytes, which must heal into a body that checks, the
@@ -47,6 +63,11 @@ fn heals(hex: &str) {
     assert_eq!(check(&body), []);
     if case.mild {
         assert_eq!(body.counts(), case.body.counts());
+        let (got, right) = (volume(&body), volume(&case.body));
+        assert!(
+            (got - right).abs() <= 1e-6 * right,
+            "{got:e}, not {right:e}"
+        );
     }
 }
 
@@ -958,7 +979,7 @@ fn the_tolerant_boolean_that_ran_out_of_memory_ends_typed() {
     let _timed = timed();
     let (hex, want) = TOLERANT_OOM;
     let t = std::time::Instant::now();
-    let out = tolerant_run(&bytes(hex));
+    let out = tolerant_right(hex);
     let s = t.elapsed().as_secs_f64();
     let got = match &out {
         TolerantRun::NoCase => ended(None, false),
@@ -985,7 +1006,7 @@ fn the_tolerant_boolean_of_the_third_dispatch_ends() {
         "171717171717171717c6171717171717171717171717171717",
     );
     let t = std::time::Instant::now();
-    let out = tolerant_run(&bytes(hex));
+    let out = tolerant_right(hex);
     let s = t.elapsed().as_secs_f64();
     eprintln!("{}…: {out:?} in {s:.1} s", &hex[..8]);
     assert!(!matches!(out, TolerantRun::NoCase), "{out:?}");
@@ -998,10 +1019,10 @@ fn the_tolerant_boolean_of_the_third_dispatch_ends() {
 /// typed or build a sound body.
 #[test]
 fn a_tolerant_boolean_whose_face_lost_its_domain() {
-    let out = tolerant_run(&bytes(concat!(
+    let out = tolerant_right(concat!(
         "1a4949ebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebeb",
         "ebebebebebebebebebebebebebebebff05ebebebebebebebebebebebebeb",
-    )));
+    ));
     assert!(!matches!(out, TolerantRun::NoCase), "{out:?}");
 }
 
@@ -1012,9 +1033,8 @@ fn a_tolerant_boolean_whose_face_lost_its_domain() {
 /// (`BadDomain`). It must refuse typed or build a sound body that meshes.
 #[test]
 fn a_tolerant_intersect_whose_face_meshed_with_a_bad_domain() {
-    let out = tolerant_run(&bytes(
-        "3a35376362326432396238343735613938616463376163613262373732663935332505",
-    ));
+    let out =
+        tolerant_right("3a35376362326432396238343735613938616463376163613262373732663935332505");
     assert!(!matches!(out, TolerantRun::NoCase), "{out:?}");
 }
 
@@ -1025,10 +1045,10 @@ fn a_tolerant_intersect_whose_face_meshed_with_a_bad_domain() {
 /// refuse typed or build a sound body.
 #[test]
 fn a_tolerant_cone_on_a_torus_whose_faces_overlapped() {
-    let out = tolerant_run(&bytes(concat!(
+    let out = tolerant_right(concat!(
         "1a4949ebebebebebebebebebebebebebebebebebebebebebebebebebebebebebeb",
         "ebebebebebebebebebebebebebebebebebffffffffffdfffffffebebebebebeb",
-    )));
+    ));
     assert!(!matches!(out, TolerantRun::NoCase), "{out:?}");
 }
 
@@ -1042,9 +1062,9 @@ fn a_tolerant_cone_on_a_torus_whose_faces_overlapped() {
 /// pole), with a few rounds more.
 #[test]
 fn a_tolerant_vertex_beside_a_pole_meshes() {
-    let out = tolerant_run(&bytes(
+    let out = tolerant_right(
         "f8f8f8d8f8f8f8f8f8f8f8f8f8f8f8f8f8f8f825f8f8f8f8f8f8f8f8f8f8f8f8f8f8f80a303d",
-    ));
+    );
     assert!(!matches!(out, TolerantRun::NoCase), "{out:?}");
 }
 
@@ -1064,7 +1084,7 @@ fn tolerant_unions_whose_meshes_opened() {
         // family.
         "5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5a5afa2c0a",
     ] {
-        let out = tolerant_run(&bytes(hex));
+        let out = tolerant_right(hex);
         assert!(!matches!(out, TolerantRun::NoCase), "{hex}: {out:?}");
     }
 }
@@ -1088,10 +1108,10 @@ fn a_cone_rim_along_a_torus_equator_is_merged_away() {
 /// build a sound body that meshes.
 #[test]
 fn a_tolerant_cone_on_a_torus_whose_face_meshed_with_a_bad_domain() {
-    let out = tolerant_run(&bytes(concat!(
+    let out = tolerant_right(concat!(
         "1a4949ebebebebebebebebebebebebebebebebebebebebebebebebebebebebebeb",
         "ebebebebebebebebebebebebebebebebebffffffffffdf2cffffffebebebebebeb",
-    )));
+    ));
     assert!(!matches!(out, TolerantRun::NoCase), "{out:?}");
 }
 
@@ -1100,9 +1120,8 @@ fn a_tolerant_cone_on_a_torus_whose_face_meshed_with_a_bad_domain() {
 /// (`BadDomain`).
 #[test]
 fn a_tolerant_intersect_mutant_whose_face_meshed_with_a_bad_domain() {
-    let out = tolerant_run(&bytes(
-        "1a35376362326432396238343735613938616463376163613262373732663935330549",
-    ));
+    let out =
+        tolerant_right("1a35376362326432396238343735613938616463376163613262373732663935330549");
     assert!(!matches!(out, TolerantRun::NoCase), "{out:?}");
 }
 
@@ -1111,10 +1130,10 @@ fn a_tolerant_intersect_mutant_whose_face_meshed_with_a_bad_domain() {
 /// (`check_intersections`: `FacesCross`).
 #[test]
 fn a_tolerant_cone_on_a_torus_whose_faces_crossed() {
-    let out = tolerant_run(&bytes(concat!(
+    let out = tolerant_right(concat!(
         "1a4949ebebebebebebebebebebebebebebebebebebebebebebebebebebebebeb6b",
         "ebebebebebebebebebebebebebebebebebffffffffffdfffffffebebebebebeb",
-    )));
+    ));
     assert!(!matches!(out, TolerantRun::NoCase), "{out:?}");
 }
 
@@ -1158,9 +1177,9 @@ fn a_dome_shrunk_nearly_to_its_centre_is_empty() {
 /// must build a sound body that meshes.
 #[test]
 fn a_tolerant_subtract_whose_torus_band_closed_along_its_own_arcs() {
-    let out = tolerant_run(&bytes(concat!(
+    let out = tolerant_right(concat!(
         "1a4949ebebebebebebebebebebebebebebebebebebebebebebebebebebebebebebeb",
         "ffffebebebebebebebebebebebebebebebebff0000043eebebebebebebebebebeb",
-    )));
+    ));
     assert!(matches!(out, TolerantRun::Built), "{out:?}");
 }

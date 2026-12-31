@@ -3,6 +3,7 @@
 mod common;
 
 use common::{Project, ryucad};
+use ryucad_app::core::drawings::Pick;
 use ryucad_app::core::workspace::Workspace;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -126,6 +127,30 @@ fn panels_asked_for_while_the_daemon_went_come_back() {
     assert!(params.dirty());
 }
 
+/// A drawing's write that was never answered doesn't hold back the next
+/// (#2540).
+#[test]
+fn a_drawing_is_written_again_after_the_daemon_went_during_a_write() {
+    let p = Project::new().with_drawing();
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    ws.open_drawing("p", "d");
+    frames(&mut ws, |ws| ws.idle() && ws.drawings.sheet.is_some());
+    let at = |ws: &Workspace| ws.drawings.sheet.as_ref().unwrap().view("v1").unwrap().at;
+    let (v1, from) = (Pick::View("v1".into()), at(&ws));
+    p.ok(&["daemon", "stop"]);
+    ws.drag_drawing(&v1, [10.0, 0.0]);
+    assert!(ws.drawings.writing());
+    frames(&mut ws, |ws| ws.lost);
+    assert!(!ws.drawings.writing());
+    frames(&mut ws, |ws| !ws.lost && ws.idle());
+    // Connected again, a window is in View.
+    ws.set_mode(ryucad_app::core::modes::Mode::Edit);
+    ws.drag_drawing(&v1, [0.0, 7.0]);
+    frames(&mut ws, |ws| ws.idle());
+    assert_eq!(at(&ws), [from[0], from[1] + 7.0]);
+    assert_eq!(ws.drawings.note, None);
+}
+
 #[test]
 fn a_reconnected_window_keeps_its_focus() {
     // #100: the window showed the project's model again.
@@ -165,6 +190,43 @@ fn a_reconnected_window_stays_in_xray() {
         !ws.lost && ws.idle() && ws.session.people.get(ws.me()).is_some_and(|m| m.xray)
     });
     assert!(ws.model.xray);
+}
+
+/// #2666: announcements are numbered from the daemon's start, so a new
+/// daemon's numbers are lower than those the window heard before: none of
+/// them is taken for an older one.
+#[test]
+fn a_new_daemons_low_numbers_are_heard() {
+    let p = Project::new().with_part();
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    frames(&mut ws, |ws| ws.idle());
+    let seq = |ws: &Workspace| ws.session.people.get(ws.me()).unwrap().seq;
+    for i in 0..40 {
+        ws.set_xray(i % 2 == 0);
+        frames(&mut ws, |ws| ws.idle());
+    }
+    let before = seq(&ws);
+    assert!(before >= 40, "{before}");
+    p.ok(&["daemon", "stop"]);
+    frames(&mut ws, |ws| ws.lost);
+    frames(&mut ws, |ws| !ws.lost && ws.idle());
+    // An agent's change to the window, told by a notification alone.
+    p.ok(&["xray", "on"]);
+    frames(&mut ws, |ws| ws.model.xray);
+    p.ok(&["xray", "off"]);
+    frames(&mut ws, |ws| !ws.model.xray);
+    // The window's own, by its answer.
+    ws.set_xray(true);
+    frames(&mut ws, |ws| ws.idle() && ws.model.xray);
+    assert!(ws.session.people.get(ws.me()).unwrap().xray);
+    // Another participant's, whichever of the old session's IDs it has.
+    p.ok(&["status", "looking"]);
+    frames(&mut ws, |ws| {
+        (ws.session.people.others(ws.me()))
+            .any(|p| p.status.as_ref().is_some_and(|s| s.0 == "looking"))
+    });
+    let after = seq(&ws);
+    assert!(0 < after && after < before, "{after} against {before}");
 }
 
 /// #2281: the new daemon lists the part at the revision the window has

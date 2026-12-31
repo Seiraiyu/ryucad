@@ -685,6 +685,40 @@ pub(crate) mod tests {
         assert_eq!(runs[0].length_nm, 4_000_000);
     }
 
+    /// ryueda 16.J: a layer's own gap is judged on that layer alone.
+    #[test]
+    fn a_layers_own_gap_is_judged_on_that_layer() {
+        let rules = || {
+            paired(
+                serde_json::from_value(serde_json::json!({
+                    "pair": {"gap_nm": 250_000},
+                    "layers": {"top": {"pair": {"gap_nm": 150_000}}}
+                }))
+                .unwrap(),
+            )
+        };
+        let runs = |l: usize| {
+            check_tracks(
+                rules(),
+                vec![
+                    track("a", "dp", l, &[[0, 225_000], [5_000_000, 225_000]], 200_000),
+                    track(
+                        "b",
+                        "dn",
+                        l,
+                        &[[0, -225_000], [5_000_000, -225_000]],
+                        200_000,
+                    ),
+                ],
+            )
+        };
+        let f = runs(0);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].code, Code::DrcPairGap);
+        assert_eq!(f[0].details["rule_nm"], 150_000);
+        assert!(runs(3).is_empty());
+    }
+
     #[test]
     fn a_gap_off_its_rule_by_more_than_the_grid_is_a_finding() {
         // Rule 150 µm; the tracks 250 µm apart edge to edge.

@@ -62,6 +62,8 @@ pub struct Drawn {
     pub edges: bool,
     /// A sheet's body (ryucad 18): drawn from both sides, never capped.
     pub sheet: bool,
+    /// Which tint its cut faces take (`ryucad::render::cut_tint`).
+    pub tint: u8,
 }
 
 fn rank(q: Quality) -> i32 {
@@ -159,6 +161,7 @@ fn choose_in(
             pose: b.pose,
             edges: pixels >= EDGES_FROM,
             sheet: b.sheet,
+            tint: b.tint,
         };
         Some((d, want))
     };
@@ -496,6 +499,7 @@ mod tests {
                     base: normal,
                     edges: true,
                     sheet: false,
+                    tint: 0,
                     pose: crate::core::model::Pose::of(
                         [i as f64, 0.0, 0.0],
                         [0.0, 0.0, 1.0],

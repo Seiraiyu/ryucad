@@ -36,6 +36,8 @@ use std::sync::Arc;
 pub struct Located {
     /// The part whose solid it is: whose material it takes.
     pub part: Id,
+    /// The revision of that part it is placed at.
+    pub rev: crate::doc::assembly::Rev,
     pub solid: Id,
     pub built: Arc<Built>,
     pub entity: Entity,
@@ -91,6 +93,7 @@ pub fn locate_at(
                     };
                     out.push(Located {
                         part: o.part.clone(),
+                        rev: o.rev.clone(),
                         solid: s.founder.clone(),
                         built: s.built.clone(),
                         entity,
@@ -161,6 +164,7 @@ pub fn locate_at(
             };
             out.push(Located {
                 part: o.part.clone(),
+                rev: o.rev.clone(),
                 solid: s.founder.clone(),
                 built: s.built.clone(),
                 entity,
