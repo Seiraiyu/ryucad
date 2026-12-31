@@ -7,7 +7,7 @@ use common::{Project, gpu, ryucad};
 use eframe::wgpu;
 use ryucad::view::{self, StandardView};
 use ryucad_app::core::nav::Projector;
-use ryucad_app::core::pick::Picker;
+use ryucad_app::core::pick::{Filter, Picker};
 use ryucad_app::core::workspace::Workspace;
 use ryucad_app::ui::scene::{self, DrawList, Scene, linear, theme};
 use std::sync::Arc;
@@ -1856,7 +1856,8 @@ fn glass_draws_without_smoothing() {
 /// Issue #2538: a shaft in a bore of its own size and a lid on the
 /// housing, cut along the shaft and at the lid's seat. The parts' faces
 /// lie on each other there, so neither is nearer: every pixel of a part's
-/// cut shows that part, whichever is drawn first.
+/// cut shows that part, whichever is drawn first; and a click there takes
+/// nothing, but the housing's own face where the lid was (#2551).
 #[test]
 fn parts_that_touch_are_cut_clean() {
     let _one = one_at_a_time();
@@ -1955,6 +1956,8 @@ fn parts_that_touch_are_cut_clean() {
                 scene.render(&device, &queue, [size, size], &list);
                 let px = scene.read_pixels(&device, &queue).unwrap().2;
                 let mut wrong = 0;
+                let cut = Picker::new(&ws.model).with_sections(std::slice::from_ref(&plane));
+                let mut taken = std::collections::BTreeMap::new();
                 for (a, b, main) in regions {
                     for (i, j) in (0..=150).flat_map(|i| (0..=150).map(move |j| (i, j))) {
                         // The second runs along the region's last side.
@@ -1968,7 +1971,19 @@ fn parts_that_touch_are_cut_clean() {
                         let c = &px[(y * size as usize + x) * 4..][..3];
                         let others = (0..3).filter(|k| k != main).map(|k| c[k]).max();
                         wrong += usize::from(u32::from(c[*main]) < 2 * u32::from(others.unwrap()));
+                        let at = [(n[0] + 1.0) / 2.0 * s, (1.0 - n[1]) / 2.0 * s];
+                        let faces = Filter::faces();
+                        let hit = cut.pick_with(&pr, [s; 2], at, faces).map(|h| h.feature);
+                        *taken.entry((*main, hit)).or_insert(0) += 1;
                     }
+                }
+                for ((main, hit), n) in taken {
+                    let seat = main == 2 && normal[2] == 1.0;
+                    assert_eq!(
+                        hit.is_some_and(|f| f.starts_with("housing/")),
+                        seat,
+                        "{n} clicks: {first} first, {shaft} mm, {view:?} {projection:?}"
+                    );
                 }
                 // The lid is cut away at its seat: nothing green is left.
                 if normal[2] == 1.0 {
