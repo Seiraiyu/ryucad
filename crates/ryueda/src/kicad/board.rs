@@ -1537,7 +1537,8 @@ struct Drawn {
 
 /// The rules by query, the last highest. A width that is only KiCad's
 /// router's (`opt`) is taken as narrow as the narrowest track it may be
-/// for, as a class's is ([`narrower_tracks`]).
+/// for, as a class's is ([`narrower_tracks`]), and no narrower than what
+/// KiCad's DRC asks of any track.
 #[allow(clippy::too_many_arguments)]
 fn by_query(
     custom: &dru::Applied,
@@ -1565,26 +1566,40 @@ fn by_query(
                 .iter()
                 .filter(|t| may_match(&r.scope, t, &class_of))
                 .min_by_key(|t| (t.width, &t.uuid));
-            if let Some(t) = least.filter(|t| t.width < kicad) {
-                let taken = t.width.max(floor);
+            let least = least.filter(|t| t.width < kicad);
+            // KiCad's DRC still asks the least of the project or of a rule
+            // for every track: a rule that only wishes doesn't lift it.
+            let taken = least.map_or(kicad, |t| t.width).max(floor);
+            if taken != kicad {
+                let (why, reason) = match least {
+                    Some(t) => (
+                        format!("the router's: track {} is {} nm", t.uuid, t.width),
+                        "narrower_tracks",
+                    ),
+                    None => (
+                        format!("under the {floor} nm asked of any track"),
+                        "under_rule",
+                    ),
+                };
                 set.track_width_nm = Some(taken);
-                notes.push(
-                    Note::warning(
-                        Code::ImportRuleDropped,
-                        &d.source,
-                        &r.name,
-                        &format!(
-                            "rule {}'s track width of {kicad} nm is the router's: track {} is {} nm, so its rule is {taken} nm",
-                            r.name, t.uuid, t.width
-                        ),
-                    )
-                    .with("name", &r.name)
-                    .with("constraint", "track_width")
-                    .with("reason", "narrower_tracks")
-                    .with("kicad_nm", kicad)
-                    .with("taken_nm", taken)
-                    .with("track", &t.uuid),
-                );
+                let mut n = Note::warning(
+                    Code::ImportRuleDropped,
+                    &d.source,
+                    &r.name,
+                    &format!(
+                        "rule {}'s track width of {kicad} nm is {why}, so its rule is {taken} nm",
+                        r.name
+                    ),
+                )
+                .with("name", &r.name)
+                .with("constraint", "track_width")
+                .with("reason", reason)
+                .with("kicad_nm", kicad)
+                .with("taken_nm", taken);
+                if let Some(t) = least {
+                    n = n.with("track", &t.uuid);
+                }
+                notes.push(n);
             }
         }
         let mut id = String::from("kicad");

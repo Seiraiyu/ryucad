@@ -31,6 +31,7 @@ fn scope(name: &str) -> &'static str {
         "class" => r#"(condition "A.NetClass == 'USB'")"#,
         "inner" => "(layer inner)",
         "outer" => "(layer outer)",
+        "pair" => r#"(condition "A.NetClass == 'USB' && A.inDiffPair('*')")"#,
         "class-inner" => r#"(layer inner) (condition "A.NetClass == 'USB'")"#,
         "class-outer" => r#"(layer outer) (condition "A.NetClass == 'USB'")"#,
         "net" => r#"(condition "A.NetName == 'GND'")"#,
@@ -65,7 +66,7 @@ fn imported(at: &str, rule: &str) -> Result<Imported, String> {
     let on = match (minimum, at) {
         ("", at) => scope(at),
         (_, "usb") => scope("class"),
-        (_, "net" | "area" | "part" | "outer") => scope(at),
+        (_, "net" | "area" | "part" | "outer" | "pair") => scope(at),
         _ => "",
     };
     let text = if rule.is_empty() {
@@ -108,6 +109,14 @@ fn imported(at: &str, rule: &str) -> Result<Imported, String> {
         usb["clearance"] = serde_json::json!(0.3);
         std::fs::write(&p, serde_json::to_string_pretty(&pro).unwrap()).unwrap();
     }
+    if at == "pair" {
+        // The pair's own width wider than its 0.3 mm tracks.
+        let p = src.join("ryu_demo.kicad_pro");
+        let text = std::fs::read_to_string(&p).unwrap();
+        let mut pro: serde_json::Value = serde_json::from_str(&text).unwrap();
+        pro["net_settings"]["classes"][1]["diff_pair_width"] = serde_json::json!(0.4);
+        std::fs::write(&p, serde_json::to_string_pretty(&pro).unwrap()).unwrap();
+    }
     ryueda::server::init(&root, None, false).unwrap();
     let mut s = ryueda::session::Session::open(&root).unwrap();
     let ask = request::Ask {
@@ -130,6 +139,20 @@ fn imported(at: &str, rule: &str) -> Result<Imported, String> {
     said.sort();
     said.dedup();
     let board = s.project().boards.values().next().unwrap();
+    if at == "pair" {
+        // KiCad's DRC never judges the pair's own width, so it is lowered to
+        // the tracks', or to the least the project asks, and said.
+        let least = minimum.strip_prefix("min_track_width ").unwrap();
+        let taken = ((least.parse::<f64>().unwrap() * 1e6).round() as i64).max(300_000);
+        let lowered = notes.iter().map(|n| &n["details"]).any(|d| {
+            d["constraint"] == "diff_pair_width"
+                && d["reason"] == "narrower_tracks"
+                && d["class"] == "USB"
+                && d["kicad_nm"] == 400_000
+                && d["taken_nm"] == taken
+        });
+        assert!(lowered, "{rule}: {notes:?}");
+    }
     if let ("", Some(mm)) = (rule, minimum.strip_prefix("min_track_width ")) {
         // No new track, a pair's either, is one the board's DRC refuses.
         let least = (mm.parse::<f64>().unwrap() * 1e6).round() as i64;
@@ -320,6 +343,7 @@ fn a_projects_minimum_is_held_or_named() {
         !cfg!(debug_assertions)
             || std::env::var_os("UPDATE_MANIFEST").is_some()
             || [
+                "pair | ",
                 "all | min_through_hole_diameter 0.5 |",
                 "all | min_via_diameter 0.9 |",
                 "all | min_via_annular_width 0.25 |",
