@@ -470,6 +470,12 @@ fn necks_and_poles_mesh() {
         for op in [BooleanOp::Unite, BooleanOp::Intersect, BooleanOp::Subtract] {
             let r = run(op, &a, &b).unwrap().expect("built");
             meshed(&r).unwrap();
+            let tools = [Tool {
+                key: ToolKey(1),
+                body: &b,
+                place: Rigid::IDENTITY,
+            }];
+            ryukei_testkit::right::assert_right(&format!("{op:?}"), op, &a, &tools, &r);
         }
     }
 }
