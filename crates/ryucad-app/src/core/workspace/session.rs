@@ -39,6 +39,10 @@ pub struct Session {
     /// clicked, and `selection_said` what the session last said (#2667).
     pub(super) selection_asked: u32,
     pub(super) selection_said: Vec<String>,
+    /// This window's own `explode.show` and `motion.show` requests not yet
+    /// answered, together since showing one ends the other: while any is,
+    /// a slider let go and Play or Pause pressed stay as they are (#2667).
+    pub(super) moved_asked: u32,
     pub settings: Settings,
     /// The last doctor report, once asked for.
     pub doctor: Option<Value>,
@@ -221,6 +225,7 @@ impl Workspace {
             off,
             participant: Some(self.link.participant.clone()),
         };
+        self.session.moved_asked += 1;
         self.send(req, Route::Session(session::Asked::ExplodeShown));
     }
 
@@ -242,6 +247,7 @@ impl Workspace {
             off,
             participant: Some(self.link.participant.clone()),
         };
+        self.session.moved_asked += 1;
         self.send(req, Route::Session(session::Asked::MotionShown));
     }
 
@@ -578,25 +584,32 @@ impl Session {
                     self.people.generation += 1;
                 }
             }
-            (Asked::ExplodeShown, Ok(a)) => {
-                if let Some(p) = mine {
-                    p.explode = crate::core::explode::Shown::from_json(&a.result["explode"]);
-                    if p.explode.is_some() {
-                        p.motion = None;
+            // The last one's answer is what the window now shows; refused,
+            // it shows what the session has.
+            (why @ (Asked::ExplodeShown | Asked::MotionShown), a) => {
+                self.moved_asked = self.moved_asked.saturating_sub(1);
+                match a {
+                    Ok(a) => {
+                        if let Some(p) = mine {
+                            if matches!(why, Asked::ExplodeShown) {
+                                let shown = &a.result["explode"];
+                                p.explode = crate::core::explode::Shown::from_json(shown);
+                                if p.explode.is_some() {
+                                    p.motion = None;
+                                }
+                            } else {
+                                let shown = &a.result["motion"];
+                                p.motion = crate::core::motion::Shown::from_json(shown);
+                                if p.motion.is_some() {
+                                    p.explode = None;
+                                }
+                            }
+                            self.people.generation += 1;
+                        }
                     }
-                    self.people.generation += 1;
+                    Err(e) => fx.fail(e),
                 }
-                fx.then(Then::ExplodeShown);
-            }
-            (Asked::MotionShown, Ok(a)) => {
-                if let Some(p) = mine {
-                    p.motion = crate::core::motion::Shown::from_json(&a.result["motion"]);
-                    if p.motion.is_some() {
-                        p.explode = None;
-                    }
-                    self.people.generation += 1;
-                }
-                fx.then(Then::MotionShown);
+                fx.then(Then::MovedShown);
             }
             (Asked::Doctor, Ok(a)) => {
                 self.doctor = Some(crate::core::doctor::report_of(&a.result));

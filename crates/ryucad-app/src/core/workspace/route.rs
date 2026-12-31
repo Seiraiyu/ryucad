@@ -46,9 +46,6 @@ pub(super) enum Then {
     BomRead,
     ChooseAnnotation(String),
     Diagnose,
-    /// This window's explode shown: the explode's slider lets go, and the
-    /// window follows its explode and motion.
-    ExplodeShown,
     FetchGhosts,
     /// What a loaded part lacks, after a lost daemon.
     FetchLacking(String),
@@ -72,8 +69,9 @@ pub(super) enum Then {
     MeshesCancelled(String, Error),
     /// The waiting hover preview, once the one in flight answered (35.D).
     MeasurePreview(Vec<Value>),
-    /// This window's motion shown: likewise, the motion's slider.
-    MotionShown,
+    /// This window's explode or motion shown: their sliders let go, and
+    /// the window follows both.
+    MovedShown,
     OpenForm((String, String)),
     PartChanged(Value),
     ReadAppearance,
@@ -183,11 +181,6 @@ impl Workspace {
             Then::BomRead => self.bom_read(),
             Then::ChooseAnnotation(id) => self.choose_annotation(Some(&id)),
             Then::Diagnose => self.diagnose_again(),
-            Then::ExplodeShown => {
-                self.assembly.explodes.sliding = None;
-                self.follow_explode();
-                self.follow_motion();
-            }
             Then::FetchGhosts => self.fetch_ghosts(),
             Then::FetchAlone(asked) => self.fetch_alone(asked),
             Then::FetchLacking(part) => self.fetch_lacking(&part),
@@ -205,11 +198,7 @@ impl Workspace {
             Then::LoadSettings => self.load_settings(),
             Then::ListMeasures => self.list_measures(),
             Then::MeasurePreview(picks) => self.measure_preview(picks),
-            Then::MotionShown => {
-                self.assembly.motions.sliding = None;
-                self.follow_explode();
-                self.follow_motion();
-            }
+            Then::MovedShown => self.moved_shown(),
             Then::OpenForm(key) => self.open_form(Some(key)),
             Then::PartChanged(report) => self.part_changed(&report),
             Then::ReadAppearance => self.read_appearance(),

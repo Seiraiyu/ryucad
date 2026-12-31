@@ -589,8 +589,12 @@ impl Workspace {
     }
 
     /// The explode this window's participant shows, its list read when it
-    /// is another assembly's, and where it moves occurrences.
+    /// is another assembly's, and where it moves occurrences. Not while a
+    /// request of the window's own is on its way: its answer says.
     fn follow_explode(&mut self) {
+        if self.session.moved_asked > 0 {
+            return;
+        }
         let shown = self.myself().and_then(|m| m.explode.clone());
         if self.assembly.explodes.shown != shown {
             self.assembly.explodes.shown = shown;
@@ -614,8 +618,12 @@ impl Workspace {
     /// The motion this window's participant shows: its list read when it
     /// is another assembly's, its frames fetched when they aren't this
     /// motion's at this revision, Play started or stopped as the session
-    /// says, and where it moves occurrences.
+    /// says, and where it moves occurrences. Not while a request of the
+    /// window's own is on its way: its answer says.
     fn follow_motion(&mut self) {
+        if self.session.moved_asked > 0 {
+            return;
+        }
         let shown = self.myself().and_then(|m| m.motion.clone());
         if self.assembly.motions.shown != shown {
             let was_playing = self
@@ -647,6 +655,25 @@ impl Workspace {
         if shown.is_some() && !self.assembly.motions.frames_current() {
             self.read_frames();
         }
+        self.sync_moved();
+    }
+
+    /// Once the window's own `explode.show` and `motion.show` are all
+    /// answered: the sliders and Play are as the session has them, where
+    /// it refused too.
+    pub(super) fn moved_shown(&mut self) {
+        if self.session.moved_asked > 0 {
+            return;
+        }
+        self.assembly.explodes.sliding = None;
+        self.assembly.motions.sliding = None;
+        self.follow_explode();
+        self.follow_motion();
+        let m = &mut self.assembly.motions;
+        m.started = match &m.shown {
+            Some(s) if s.playing => m.started.or(Some((Instant::now(), s.fraction))),
+            _ => None,
+        };
         self.sync_moved();
     }
 
@@ -1043,6 +1070,7 @@ impl Workspace {
         self.session.xray_asked = 0;
         self.session.sections_asked = 0;
         self.session.selection_asked = 0;
+        self.session.moved_asked = 0;
         if self
             .session
             .following

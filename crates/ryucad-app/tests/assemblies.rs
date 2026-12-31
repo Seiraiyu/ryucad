@@ -370,15 +370,21 @@ fn a_late_notification_undoes_nothing_the_window_did_since() {
     assert!(ws.wait_until(WAIT, |ws| !ws.model.xray));
 }
 
-/// #2667: a click and a section plane show before the session answers. A
-/// notification of the window as it was, heard before the answer, doesn't
+/// #2667: a click, a section plane, a slider let go and Play show before
+/// the session answers. A notification of the window as it was, heard before the answer, doesn't
 /// put them back; what the session says after its answer is heard, and a
 /// refused click goes.
 #[test]
 fn a_notification_before_the_answer_undoes_nothing_shown() {
     let p = with_motions();
+    let steps = r#"[{"instances": ["b2"], "translate": [0, 0, 10]}]"#;
+    p.ok(&["explode", "save", "frame", "apart", "--steps", steps]);
     let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
     assert!(ws.wait_until(WAIT, |ws| ws.idle()));
+    ws.set_focus(Some("frame".into()));
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()
+        && ws.assembly.explodes.part.is_some()
+        && ws.assembly.motions.part.is_some()));
     let selected = |ws: &Workspace| ws.myself().unwrap().selection.clone();
     let (b1, b2) = ("frame/b1".to_owned(), "frame/b2".to_owned());
     let heard = |ws: &mut Workspace, told: &serde_json::Value| {
@@ -414,6 +420,63 @@ fn a_notification_before_the_answer_undoes_nothing_shown() {
     // An agent's change to the window comes through as ever.
     p.ok(&["section", "--off"]);
     assert!(ws.wait_until(WAIT, |ws| ws.view.sections.planes.is_empty()));
+
+    // The motion's slider and Play, against the motion shown elsewhere.
+    ws.show_motion(Some("lift"), Some(0.75), Some(false), false);
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && ws.assembly.motions.shown.is_some()));
+    let elsewhere = told(&p);
+    ws.show_motion(None, Some(0.25), Some(false), false);
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()));
+    // As the window last heard it, but where the motion was.
+    let mut before = told(&p);
+    before["participant"]["motion"] = elsewhere["participant"]["motion"].clone();
+    let at = |ws: &Workspace| {
+        let m = &ws.assembly.motions;
+        m.fraction(std::time::Instant::now()).unwrap()
+    };
+    ws.jump_motion(0.5);
+    heard(&mut ws, &before);
+    assert_eq!(at(&ws), 0.5, "the motion's slider went back");
+    // Another, let go before the first is answered: the first's answer
+    // doesn't take it back either.
+    ws.jump_motion(1.0);
+    while !ws.idle() {
+        ws.wait_until(Duration::from_millis(1), |_| false);
+        assert_eq!(at(&ws), 1.0, "the first answer took the slider back");
+    }
+    ws.play_motion(true);
+    let started = ws.assembly.motions.started;
+    heard(&mut ws, &before);
+    assert!(ws.assembly.motions.playing());
+    assert_eq!(ws.assembly.motions.started, started, "Play began again");
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()) && ws.assembly.motions.playing());
+    ws.play_motion(false);
+    heard(&mut ws, &before);
+    assert!(!ws.assembly.motions.playing());
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()) && !ws.assembly.motions.playing());
+
+    // The explode's slider.
+    ws.show_explode(Some("apart"), Some(0.25), false);
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && ws.assembly.explodes.shown.is_some()));
+    let mut before = told(&p);
+    before["participant"]["explode"]["fraction"] = serde_json::json!(0.75);
+    ws.slide_explode(0.5);
+    ws.show_explode(None, Some(0.5), false);
+    heard(&mut ws, &before);
+    assert_eq!(
+        ws.assembly.explodes.sliding,
+        Some(0.5),
+        "the explode's slider went back"
+    );
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()));
+    let shown = ws.assembly.explodes.shown.as_ref().unwrap();
+    assert_eq!((shown.fraction, ws.assembly.explodes.sliding), (0.5, None));
+    // Refused, it goes back to what the session has.
+    ws.slide_explode(1.0);
+    ws.show_explode(Some("none"), Some(1.0), false);
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()));
+    assert_eq!(ws.assembly.explodes.sliding, None);
+    assert_eq!(ws.assembly.explodes.shown.as_ref().unwrap().fraction, 0.5);
 
     // What the session said after its answer, heard before it, is newer.
     let mut later = told(&p);
