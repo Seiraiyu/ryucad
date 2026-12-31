@@ -14,6 +14,7 @@
 
 use super::bends::{self, Found, Piece};
 use super::cells::Verdict;
+use super::cuts;
 use super::flanges::{self, Layout};
 use super::graph::{self, Walk};
 use super::radial::{self, Wall};
@@ -37,7 +38,7 @@ pub(super) fn tolerance(o: &SheetOptions) -> Result<f64, SheetMetalError> {
 
 /// The body's size: the diagonal of its vertices' box, at least a metre's
 /// millionth, for angles judged from lengths.
-fn size(b: &Body) -> f64 {
+pub(super) fn size(b: &Body) -> f64 {
     let pts = b.vertices().map(|v| b.vertices[v].point);
     crate::geom::Box3::from_points(pts).map_or(1e-6, |bx| (bx.max() - bx.min()).length().max(1e-6))
 }
@@ -86,9 +87,22 @@ pub(super) fn read(
     } else {
         b.faces().map(|f| (b.faces[f].name, f)).collect()
     };
-    let aside: BTreeSet<FaceId> = forms
+    let owns: Vec<BTreeSet<FaceId>> = forms
         .iter()
-        .flat_map(|x| x.faces.iter().filter_map(|n| by_name.get(n).copied()))
+        .map(|x| {
+            x.faces
+                .iter()
+                .filter_map(|n| by_name.get(n).copied())
+                .collect()
+        })
+        .collect();
+    // With them the walls of cuts through their floors (#2244).
+    let cuts = cuts::cuts(b, &owns, tol, scale);
+    let aside: BTreeSet<FaceId> = owns
+        .iter()
+        .chain(cuts.iter().map(|c| &c.walls))
+        .flatten()
+        .copied()
         .collect();
     let open: BTreeSet<FaceId> = forms
         .iter()
@@ -252,14 +266,17 @@ pub(super) fn read(
     }
     // Each form, given to the one flange whose faces border it.
     let mut placed = Vec::with_capacity(forms.len());
-    for x in forms {
-        let own: BTreeSet<FaceId> = x
-            .faces
+    for (i, x) in forms.iter().enumerate() {
+        let through: Vec<&cuts::Cut> = cuts.iter().filter(|c| c.form == i).collect();
+        let own: BTreeSet<FaceId> = through
             .iter()
-            .filter_map(|n| by_name.get(n).copied())
+            .map(|c| &c.walls)
+            .chain([&owns[i]])
+            .flatten()
+            .copied()
             .collect();
         let mut flange = None;
-        for &f in &own {
+        for &f in &owns[i] {
             for e in edges_of(b, f) {
                 let Some(g) = across(b, e, f) else { continue };
                 if own.contains(&g) {
@@ -284,7 +301,21 @@ pub(super) fn read(
             let face = x.faces.first().copied().unwrap_or(x.name);
             return Err(SheetMetalError::FormOnBend { form: x.name, face });
         };
-        let mut faces: Vec<Name> = own.iter().map(|&f| name(f)).collect();
+        // A cut is read only through a floor parallel to its flange: one
+        // through a ramp has no true shape in the flat.
+        let side: &Flat = &layout.parts[order[flange]].sides[0].0;
+        for c in &through {
+            if !shape::parallel(c.normal, side.normal, ANGULAR_RESOLUTION + tol / scale) {
+                let face = c.walls.iter().map(|&f| name(f)).min().expect("a wall");
+                return Err(SheetMetalError::NotSheet { face });
+            }
+        }
+        let mut walls: Vec<Name> = through
+            .iter()
+            .flat_map(|c| c.walls.iter().map(|&f| name(f)))
+            .collect();
+        walls.sort_unstable();
+        let mut faces: Vec<Name> = owns[i].iter().map(|&f| name(f)).collect();
         faces.sort_unstable();
         let mut open: Vec<Name> = x
             .open
@@ -298,6 +329,7 @@ pub(super) fn read(
             faces,
             flange,
             open,
+            cuts: walls,
         });
     }
     placed.sort_by_key(|x| x.name);

@@ -466,8 +466,8 @@ fn apply(v: &mut Value, op: &Value, at: &str) -> Result<()> {
             }
             one_place(
                 target,
-                fields.contains_key("at"),
-                fields.contains_key("offset"),
+                fields.get("at").is_some_and(|x| !x.is_null()),
+                fields.get("offset").is_some_and(|x| !x.is_null()),
             );
         }
         "move" => {
@@ -507,7 +507,8 @@ fn apply(v: &mut Value, op: &Value, at: &str) -> Result<()> {
 /// and ryucad writes the other again from what was given: otherwise the
 /// place last written would win, and a move of the other would do nothing.
 /// A section is placed by one or the other, never both, and the one there
-/// may be ryucad's own.
+/// may be ryucad's own. A field cleared (`null`) isn't given: it goes
+/// alone (#2296).
 fn one_place(target: &mut Value, at: bool, offset: bool) {
     if !matches!(target["type"].as_str(), Some("ordinate" | "section")) || at == offset {
         return;

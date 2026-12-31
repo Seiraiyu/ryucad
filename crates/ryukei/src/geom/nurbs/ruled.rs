@@ -42,7 +42,7 @@ pub(super) fn elevated(c: &NurbsCurve, q: usize) -> (Vec<f64>, Vec<Hom<Vector3>>
         }
         flat.extend(core::iter::repeat_n(piece.range[1], q));
     }
-    flat.push(pieces[pieces.len() - 1].range[1]);
+    flat.push(pieces.at(pieces.len() - 1).range[1]);
     (flat, hom)
 }
 

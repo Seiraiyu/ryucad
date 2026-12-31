@@ -13,7 +13,7 @@
 
 use super::table::{Boundary, Ge, GeId, Member, Table};
 use super::{FaceRef, Fail, face_tolerance};
-use crate::geom::{Box3, Point2, Point3, Surface, Vector2, Vector3};
+use crate::geom::{Box3, Curve, Point2, Point3, Surface, Vector2, Vector3};
 use crate::intersect::{
     Inclusion, Place, edge_distance, face_box, far_in_body, point_in_body_in, point_in_face,
 };
@@ -816,9 +816,36 @@ pub(crate) fn inner_point(
         .map(|(_, h)| from(h, at.point))
         .fold(ends, f64::min);
     let step = (length * [1e-2, 1e-3, 1e-4, 3e-3][attempt.min(3)]).min(room * 0.5);
-    let delta = step / speed;
+    let mut delta = step / speed;
     if !delta.is_finite() || delta <= 0.0 {
         return None;
+    }
+    // Nor may it cross the arc's own far side beside its middle: a long
+    // thin oval, or the hairpin a plane cuts from a slender cone, is
+    // narrower than a hundredth of its length, and a step over it landed
+    // outside and spoke for the inside (#2355). Halving the step, some
+    // point of it comes nearer to the far side than half as far as it has
+    // gone, for a far side a third under to a half past it; a quarter of
+    // the way to the nearest such point stays short of the middle.
+    if !matches!(own.curve, Curve::Line(_) | Curve::Circle(_)) {
+        let mut near = None;
+        let mut k = 1.0;
+        while step * k > LINEAR_RESOLUTION {
+            let w = mid + off * (delta * k);
+            let x = surface.point(w.x, w.y);
+            if from(g, x) < 0.5 * x.distance(at.point) {
+                near = Some(k);
+            }
+            k *= 0.5;
+        }
+        if let Some(k) = near {
+            // Within resolution of the arc no side can be told: no point
+            // there, rather than one that could speak for either side.
+            if step * k / 4.0 < LINEAR_RESOLUTION {
+                return None;
+            }
+            delta *= k / 4.0;
+        }
     }
     let q = mid + off * delta;
     let point = surface.point(q.x, q.y);
@@ -834,7 +861,7 @@ pub(crate) fn inner_point(
 mod tests {
     use super::*;
     use crate::boolean::table::build;
-    use crate::geom::{Rigid, Surface, Vector3};
+    use crate::geom::{Frame, Point3, Rigid, Surface, Vector3};
     use crate::name::OpKey;
     use crate::primitive;
     use crate::split::split_all;
@@ -861,6 +888,43 @@ mod tests {
             .collect();
         out.sort_by_key(|c| format!("{c:?}"));
         out
+    }
+
+    #[test]
+    fn a_step_shortened_below_resolution_gives_no_point() {
+        // A rod 40 nm across dips into a ball at a slope of 0.01. The cut
+        // is an oval 40 nm wide and 100 times as long, and a step held
+        // short of its far side came to 2.5 nm (#2355's review).
+        let ball = primitive::sphere(OpKey(1), 0.01, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let (r, len) = (2e-8, 1.2e-5);
+        let (sin, cos) = crate::math::sin_cos(0.01);
+        let along = Vector3::new(-sin, 0.0, cos);
+        let outward = Vector3::new(cos, 0.0, sin);
+        let frame = Frame::new(Point3::new(0.01, 0.0, 0.0), along, outward).unwrap();
+        let place = Rigid::from_frame(&frame).then_after(&at(0.0, 0.0, -len / 2.0));
+        let rod = primitive::cylinder(OpKey(2), r, len, &place).unwrap().0;
+        let ops = [ball, rod];
+        let m = Meter::free(); // unmetered: a test
+        let t = build(&ops, &m).unwrap();
+        let pieces = split_all(&ops, &t, &m).unwrap();
+        let mut ovals = 0;
+        for p in &pieces {
+            let [Boundary::Arcs(arcs)] = &p.loops[..] else {
+                continue;
+            };
+            let [(g, _)] = arcs[..] else { continue };
+            if matches!(t.edges[g].curve, Curve::Circle(_)) {
+                continue; // the rod's own ends
+            }
+            ovals += 1;
+            if let Some((q, _)) = inner_point(&ops, &t, p, 0) {
+                let off = t.edges[g].curve.project(q).distance;
+                assert!(off >= LINEAR_RESOLUTION, "a point {off:e} m off its arc");
+            }
+        }
+        assert!(ovals > 0, "no piece is bounded by one closed arc");
     }
 
     #[test]

@@ -180,6 +180,11 @@ impl Fix {
 fn fix() -> Fix {
     let dir = tempfile::tempdir().unwrap();
     let top = dir.path().canonicalize().unwrap();
+    // On Windows it comes back as `\\?\C:\…`, which Git reads as no URL.
+    let top = match top.to_str().unwrap().strip_prefix(r"\\?\") {
+        Some(plain) => PathBuf::from(plain),
+        None => top,
+    };
     let f = Fix { _dir: dir, top };
     std::fs::create_dir_all(f.top.join("work")).unwrap();
     f.git("work", &["init", "-q", "-b", "main"]);

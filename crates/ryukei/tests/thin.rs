@@ -7,6 +7,7 @@ use ryukei::measure::{ThinKind, ThinOptions, Value, thin};
 use ryukei::name::OpKey;
 use ryukei::primitive;
 use ryukei::topo::Body;
+use ryukei_testkit::right::volume;
 
 const MM: f64 = 1e-3;
 const UM: f64 = 1e-6;
@@ -26,6 +27,15 @@ fn run(op: BooleanOp, target: &Body, tools: &[(&Body, Rigid)]) -> Body {
         })
         .collect();
     boolean(OpKey(100), op, target, &tools).unwrap().0
+}
+
+/// Asserts a body's volume, so that finding nothing thin says something.
+fn holds(b: &Body, right: f64) {
+    let got = volume(b);
+    assert!(
+        (got - right).abs() <= 1e-9 * right,
+        "{got:e}, not {right:e}"
+    );
 }
 
 /// The plate #1293 found: 20 × 20 × 6 mm, a ⌀6 mm bore cut up from
@@ -66,7 +76,11 @@ fn a_skin_three_microns_thick_is_a_wall_found_exactly() {
 fn a_clean_through_bore_and_a_millimetre_skin_are_not_thin() {
     // The bore through the top (no skin), and one stopping 1 mm short.
     for skin in [-0.5 * MM, 1.0 * MM] {
-        let r = thin(&skinned(skin), &ten_um()).unwrap();
+        let b = skinned(skin);
+        let deep = (6.0 * MM - skin).min(6.0 * MM);
+        let bore = core::f64::consts::PI * 9.0 * MM * MM * deep;
+        holds(&b, 20.0 * MM * 20.0 * MM * 6.0 * MM - bore);
+        let r = thin(&b, &ten_um()).unwrap();
         assert!(r.thin.is_empty() && r.unchecked.is_empty(), "{skin}: {r:?}");
     }
     // A threshold of zero finds nothing, even the skin.
@@ -201,7 +215,12 @@ fn a_tube_a_millimetre_thick_clears_in_one_round() {
     // measuring it took 3,081 with the cut-off and 19,617 without
     // (cox-worker-3).
     let w = ryukei::work::Work::unlimited().with_budget(2_000);
-    let r = ryukei::measure::thin_with(&tube(1.0 * MM), &ten_um(), &w).unwrap();
+    let b = tube(1.0 * MM);
+    holds(
+        &b,
+        core::f64::consts::PI * (25.0 - 16.0) * MM * MM * 10.0 * MM,
+    );
+    let r = ryukei::measure::thin_with(&b, &ten_um(), &w).unwrap();
     assert!(r.thin.is_empty() && r.unchecked.is_empty(), "{r:?}");
 }
 

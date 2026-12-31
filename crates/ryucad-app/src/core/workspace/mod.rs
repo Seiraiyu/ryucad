@@ -12,7 +12,7 @@ use crate::core::interference::Interference;
 use crate::core::link::{Event, Link, Wake};
 use crate::core::measure::{Clearance, Mass, Tool};
 use crate::core::merge::Merge;
-use crate::core::model::{BodyKey, Listed, Model, Part};
+use crate::core::model::{BodyKey, Listed, Model, Part, Pose};
 use crate::core::params::Params;
 use crate::core::pdm::States;
 use crate::core::people::{People, Person};
@@ -574,7 +574,11 @@ impl Workspace {
 
     /// Cuts with the planes this window's participant has; the scene and
     /// picking read them from [`Workspace::sections`].
+    /// Not while a request of its own is on its way: its answer says.
     fn follow_sections(&mut self) {
+        if self.session.sections_asked > 0 {
+            return;
+        }
         let planes = self
             .myself()
             .map(|m| m.sections.clone())
@@ -585,8 +589,12 @@ impl Workspace {
     }
 
     /// The explode this window's participant shows, its list read when it
-    /// is another assembly's, and where it moves occurrences.
+    /// is another assembly's, and where it moves occurrences. Not while a
+    /// request of the window's own is on its way: its answer says.
     fn follow_explode(&mut self) {
+        if self.session.moved_asked > 0 {
+            return;
+        }
         let shown = self.myself().and_then(|m| m.explode.clone());
         if self.assembly.explodes.shown != shown {
             self.assembly.explodes.shown = shown;
@@ -610,8 +618,12 @@ impl Workspace {
     /// The motion this window's participant shows: its list read when it
     /// is another assembly's, its frames fetched when they aren't this
     /// motion's at this revision, Play started or stopped as the session
-    /// says, and where it moves occurrences.
+    /// says, and where it moves occurrences. Not while a request of the
+    /// window's own is on its way: its answer says.
     fn follow_motion(&mut self) {
+        if self.session.moved_asked > 0 {
+            return;
+        }
         let shown = self.myself().and_then(|m| m.motion.clone());
         if self.assembly.motions.shown != shown {
             let was_playing = self
@@ -643,6 +655,25 @@ impl Workspace {
         if shown.is_some() && !self.assembly.motions.frames_current() {
             self.read_frames();
         }
+        self.sync_moved();
+    }
+
+    /// Once the window's own `explode.show` and `motion.show` are all
+    /// answered: the sliders and Play are as the session has them, where
+    /// it refused too.
+    pub(super) fn moved_shown(&mut self) {
+        if self.session.moved_asked > 0 {
+            return;
+        }
+        self.assembly.explodes.sliding = None;
+        self.assembly.motions.sliding = None;
+        self.follow_explode();
+        self.follow_motion();
+        let m = &mut self.assembly.motions;
+        m.started = match &m.shown {
+            Some(s) if s.playing => m.started.or(Some((Instant::now(), s.fraction))),
+            _ => None,
+        };
         self.sync_moved();
     }
 
@@ -1037,6 +1068,9 @@ impl Workspace {
         // …nor that it is in X-ray: told once the rest is, below.
         let xray = self.model.xray;
         self.session.xray_asked = 0;
+        self.session.sections_asked = 0;
+        self.session.selection_asked = 0;
+        self.session.moved_asked = 0;
         if self
             .session
             .following
@@ -1394,6 +1428,12 @@ impl Workspace {
         self.answer(inner, r);
     }
 
+    /// Hands the window a notification as if it came now: a test's late one.
+    #[doc(hidden)]
+    pub fn hear(&mut self, method: &str, params: &Value) {
+        self.noted(method, params);
+    }
+
     fn noted(&mut self, method: &str, params: &Value) {
         match method {
             "measure.changed" => {
@@ -1644,7 +1684,8 @@ impl Workspace {
                     .and_then(|i| self.session.people.get(i))
                     .map(crate::core::work::pointing)
                     .unwrap_or_default();
-                self.session.people.changed(params);
+                self.session
+                    .heard(&self.link.participant, |all| all.changed(params));
                 if self.follows_work()
                     && let Some(p) = id.as_deref().and_then(|i| self.session.people.get(i))
                 {
