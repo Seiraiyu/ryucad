@@ -13,8 +13,11 @@ const MARGIN: f32 = 60.0;
 #[derive(Clone, Debug, Default)]
 pub struct Heights {
     rows: Vec<Option<f32>>,
-    /// The height of the row laid out last: what a row not seen yet takes.
-    last: Option<f32>,
+    /// The height of the first row ever laid out: what a row not seen yet
+    /// takes. It never changes, since rows in view that changed it would
+    /// move the rows in view: a list of two heights then showed two places
+    /// in turn, a frame each, with nobody scrolling.
+    guess: Option<f32>,
 }
 
 impl Heights {
@@ -29,7 +32,7 @@ impl Heights {
         let mut room = 0.0;
         for i in 0..n {
             let at = ui.cursor().top() + room;
-            if let Some(h) = self.rows[i].or(self.last)
+            if let Some(h) = self.rows[i].or(self.guess)
                 && (at + h < top || at > bottom)
             {
                 room += h;
@@ -43,7 +46,7 @@ impl Heights {
             row(ui, i);
             let h = ui.cursor().top() - from;
             self.rows[i] = Some(h);
-            self.last = Some(h);
+            self.guess.get_or_insert(h);
         }
         if room > 0.0 {
             ui.add_space(room);
@@ -123,5 +126,20 @@ mod tests {
         // Fewer rows, then none.
         assert_eq!(frame(&ctx, &mut kept, 3, &tall, 0.0).1, 90.0);
         assert!(frame(&ctx, &mut kept, 0, &tall, 0.0).0.is_empty());
+    }
+
+    #[test]
+    fn a_list_of_two_heights_stays_still_after_a_long_scroll() {
+        let ctx = egui::Context::default();
+        let tall = |i: usize| i >= 3_000;
+        for to in [20_000.0, 60_000.0, 80_000.0, 90_000.0, 100_000.0] {
+            let mut kept = Heights::default();
+            frame(&ctx, &mut kept, 5_000, &tall, 0.0);
+            let first = frame(&ctx, &mut kept, 5_000, &tall, to).0;
+            assert!(!first.is_empty() && first[0] > 900, "{to}: {first:?}");
+            for _ in 0..4 {
+                assert_eq!(frame(&ctx, &mut kept, 5_000, &tall, to).0, first, "{to}");
+            }
+        }
     }
 }
