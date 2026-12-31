@@ -8,4 +8,5 @@ pub mod formula;
 mod gaps;
 pub mod profile;
 pub mod request;
+mod rings;
 mod walls;

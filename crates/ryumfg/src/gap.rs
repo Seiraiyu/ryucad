@@ -14,6 +14,10 @@ pub struct Gap {
     /// Halfway across, where it is narrowest.
     pub at: [f64; 3],
     pub width: Interval,
+    /// How far apart its sides' outward normals are and how far the way
+    /// across is off the worse of the two, degrees, when nowhere found are
+    /// they 120 and 60: it is reported for its room of 2 degrees.
+    pub lean: Option<[f64; 2]>,
 }
 
 /// A part's narrow gaps.

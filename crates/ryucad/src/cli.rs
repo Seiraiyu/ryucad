@@ -3360,6 +3360,12 @@ enum MfgCmd {
     /// Judge a part, or every part that states a process, against a profile's limits. It
     /// says fault, clear or cannot_say, never a guess, and writes nothing; an error makes it
     /// fail with check_failed.
+    ///
+    /// A slot is two places on one body's faces, nearer than the limit, that face each other:
+    /// their outward normals are at least 120 degrees apart, and the straight way between them
+    /// is within 60 degrees of both. Two places within 2 degrees of either angle (118 and 62)
+    /// are reported too, with the angles measured. Faces that only pass each other are no slot,
+    /// and what can't be told is cannot_say.
     Check {
         part: Option<String>,
         /// Try a process (cnc, sheet_metal, print) without saving it.

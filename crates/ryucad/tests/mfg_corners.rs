@@ -440,7 +440,32 @@ fn a_slots_rounding_is_part_of_it() {
             });
             let g = gaps(&mut s);
             assert_eq!((g.gaps.len(), g.unsure.len()), (1, 0), "{l:?} {r}: {g:?}");
-            assert!(near(g.gaps[0].width.lo() * 1e3, 2.5), "{g:?}");
+            let w = &g.gaps[0].width;
+            assert!(w.contains(2.5e-3) && w.hi() - w.lo() < 2e-6, "{g:?}");
+        }
+    }
+}
+
+/// At the limit its flat sides are clear. Its rounds bend away from the
+/// limit where they begin, which no bound tells from just under it: those
+/// can't be said, and never are a gap.
+#[test]
+fn a_rounded_slot_at_the_limit_is_no_gap() {
+    for l in lays() {
+        for (r, floor) in [(1.0, true), (0.9, false)] {
+            let (_dir, mut s) = part(&l, |l, s| {
+                l.brick(s, "slot", "cut", [10.0, 10.0, 20.0], [40.0, 13.175, 30.0]);
+                l.round(s, "r", r, |p, q| {
+                    let low = near(p[2], 20.0) && near(q[2], 20.0) && near(p[1], q[1]);
+                    let up = near(p[0], q[0]) && near(p[1], q[1]) && p[0] > 5.0 && p[0] < 50.0;
+                    let own = p[1] > 5.0 && p[1] < 30.0;
+                    own && if floor { low } else { up }
+                });
+            });
+            let g = gaps(&mut s);
+            assert_eq!(g.gaps.len(), 0, "{l:?} {r}: {g:?}");
+            let rounds = |u: &ryumfg::Unsure| u.features.contains(&"r".into());
+            assert!(g.unsure.iter().all(rounds), "{l:?} {r}: {g:?}");
         }
     }
 }
@@ -473,6 +498,20 @@ fn walls_that_close_in_on_a_rounded_corner_arent_a_slot() {
         let g = gaps(&mut s);
         assert_eq!((g.gaps.len(), g.unsure.len()), (0, 0), "{l:?}: {g:?}");
         assert_eq!(g.passed.values().sum::<usize>(), 1, "{g:?}");
+    }
+}
+
+/// Two faces of one plane that look opposite ways, side by side, only pass
+/// each other: the way across lies along both.
+#[test]
+fn faces_side_by_side_in_one_plane_are_no_slot() {
+    for l in lays() {
+        let (_dir, mut s) = part(&l, |l, s| {
+            l.brick(s, "back", "cut", [10.0, 20.0, 20.0], [15.0, 30.0, 30.0]);
+            l.brick(s, "front", "cut", [17.0, 10.0, 20.0], [22.0, 20.0, 30.0]);
+        });
+        let g = gaps(&mut s);
+        assert_eq!((g.gaps.len(), g.unsure.len()), (0, 0), "{l:?}: {g:?}");
     }
 }
 
@@ -682,4 +721,95 @@ fn kept_facts_are_the_ones_a_fresh_session_measures() {
     must(&mut s, "feature.delete", json!({"part": "p", "id": "r"}));
     same(&mut s);
     assert_eq!(s.caches().mfg().made(), 2);
+}
+
+/// Sides that face each other at just 120 degrees are a slot's, as a
+/// hexagon's and a dovetail's are; down to 118 they are too, and say so.
+#[test]
+fn sides_that_lean_apart_are_a_slot_to_the_limit_and_its_room() {
+    for l in lays() {
+        for (apart, found) in [
+            (117.5, false),
+            (118.5, true),
+            (119.9, true),
+            (120.0, true),
+            (120.1, true),
+            (124.0, true),
+        ] {
+            // A groove 1 mm wide at its floor that opens outward.
+            let half = (90.0f64 - apart / 2.0).to_radians();
+            let (sin, cos) = ryukei::math::sin_cos(half);
+            let (x, y) = (12.0 * sin, 10.0 + 12.0 * cos);
+            let groove = [[20.0, 10.0], [21.0, 10.0], [21.0 + x, y], [20.0 - x, y]];
+            let (_dir, mut s) = part(&l, |l, s| l.prism(s, "groove", &groove));
+            leans(
+                &mut s,
+                found,
+                1.0,
+                [apart, 90.0 - apart / 2.0],
+                &format!("{l:?} {apart}"),
+            );
+        }
+    }
+}
+
+/// So are sides past each other, up to 60 degrees off the way across, and
+/// in the same room to 62.
+#[test]
+fn sides_past_each_other_are_a_slot_to_the_limit_and_its_room() {
+    for l in lays() {
+        for (off, found) in [
+            (55.0, true),
+            (59.9, true),
+            (60.0, true),
+            (60.1, true),
+            (61.5, true),
+            (62.5, false),
+        ] {
+            // The edge of a blade, 1 mm to the side of a wall that begins
+            // further on.
+            let (sin, cos) = ryukei::math::sin_cos(f64::to_radians(off));
+            let on = 15.0 + sin / cos;
+            let void = [
+                [20.0, 5.0],
+                [30.0, 5.0],
+                [30.0, on],
+                [21.0, on],
+                [21.0, 25.0],
+                [5.0, 25.0],
+                [5.0, 5.0],
+                [15.157, 5.0],
+                [20.0, 15.0],
+            ];
+            let (_dir, mut s) = part(&l, |l, s| l.prism(s, "void", &void));
+            // As wide as the way across is long, over how squarely it goes.
+            let wide = 1.0 / (cos * cos);
+            leans(&mut s, found, wide, [180.0, off], &format!("{l:?} {off}"));
+        }
+    }
+}
+
+/// One gap or none, no wider than `wide` millimetres, that says how its
+/// sides look, `[apart, off]` degrees, when they are only in the room.
+fn leans(s: &mut Session, found: bool, wide: f64, look: [f64; 2], at: &str) {
+    let g = gaps(s);
+    assert_eq!(
+        (g.gaps.len(), g.unsure.len()),
+        (usize::from(found), 0),
+        "{at}: {g:?}"
+    );
+    let Some(gap) = g.gaps.first() else { return };
+    let (lo, hi) = (gap.width.lo() * 1e3, gap.width.hi() * 1e3);
+    assert!(
+        lo <= wide + 1e-3 && hi <= wide + 1e-3 && hi > 0.99,
+        "{at}: {gap:?}"
+    );
+    let room = look[0] < 120.0 || look[1] > 60.0;
+    match gap.lean {
+        Some(l) => {
+            let near = l.iter().zip(look).all(|(a, b)| (a - b).abs() < 0.05);
+            assert!(room && near, "{at}: {gap:?}");
+        }
+        None => assert!(!room, "{at}: {gap:?}"),
+    }
 }

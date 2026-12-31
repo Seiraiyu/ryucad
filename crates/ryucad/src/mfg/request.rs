@@ -425,6 +425,10 @@ fn finding(part: &Id, f: &Finding, limits: &[Entry], all: bool, unit: Unit) -> V
     if !f.measured.is_empty() {
         let mut m = json!({});
         for (k, x) in &f.measured {
+            if k.ends_with("_deg") {
+                m[*k] = json!(mid(*x));
+                continue;
+            }
             m[format!("{k}_m")] = json!(mid(*x));
             // Bounds wide enough to matter are shown.
             if x.hi() - x.lo() > ALLOWANCE {
@@ -446,6 +450,10 @@ fn finding(part: &Id, f: &Finding, limits: &[Entry], all: bool, unit: Unit) -> V
     }
     v
 }
+
+/// A size whose bounds are farther apart than this share of it isn't given
+/// as one number.
+const LOOSE: f64 = 0.01;
 
 /// One sentence: what is measured, and what the profile wants.
 fn message(f: &Finding, limit: Option<(Judged, &Entry)>, unit: Unit) -> String {
@@ -502,7 +510,26 @@ fn message(f: &Finding, limit: Option<(Judged, &Entry)>, unit: Unit) -> String {
             };
             format!("{whose}, {} deep, {has} {radius}", size("depth"))
         }
-        ("slot_width", _) => format!("{whose} {is} {} wide", size("width")),
+        ("slot_width", _) => {
+            // A gap seen where its faces aren't nearest is known from
+            // above only.
+            let of = |k: &str| f.measured.iter().find(|(n, _)| *n == k).map(|(_, x)| *x);
+            let wide = match of("width") {
+                Some(x) if x.hi() - x.lo() > LOOSE * x.hi() => {
+                    format!("{whose} {is} at most {} wide", length(x.hi()))
+                }
+                _ => format!("{whose} {is} {} wide", size("width")),
+            };
+            match of("apart_deg").zip(of("off_deg")) {
+                Some((a, b)) => format!(
+                    "{wide}, between sides that only nearly face each other (their normals {} \
+                     degrees apart, the way across {} off one)",
+                    mid(a),
+                    mid(b)
+                ),
+                None => wide,
+            }
+        }
         ("drill_diameter", _) => format!("{whose} {is} {} across", size("diameter")),
         ("hole_depth", _) => format!(
             "{whose}, {} across, {is} {} deep, measured right through",

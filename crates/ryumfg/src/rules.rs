@@ -368,7 +368,12 @@ fn slot_width(part: &Facts, limits: &[Entry]) -> Outcome {
             doubt: None,
             vars: Vars::default(),
         };
-        let sizes = [("width", g.width)];
+        let mut sizes = vec![("width", g.width)];
+        // To a tenth, so that alike ones fold.
+        let tenth = |x: f64| Interval::point((x * 10.0).round() / 10.0);
+        if let Some([apart, off]) = g.lean {
+            sizes.extend([("apart_deg", tenth(apart)), ("off_deg", tenth(off))]);
+        }
         place(SLOT_WIDTH, &spot, None, &sizes, limits, &mut raws);
     }
     let whole = part.holes.unsure.iter().filter(|u| u.whole);

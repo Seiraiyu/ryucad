@@ -364,6 +364,7 @@ fn slots_at_inside_and_outside_the_limit_are_only_advised() {
         members: vec!["p/b/x".into(), "p/b/y".into()],
         at: [0.0; 3],
         width: at(mm / 1e3),
+        lean: None,
     };
     let rule = rules("cnc")
         .iter()
