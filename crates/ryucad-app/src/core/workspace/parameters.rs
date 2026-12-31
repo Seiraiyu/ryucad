@@ -2,8 +2,7 @@
 //! window's workspace (design 541, "The app's workspace").
 
 use super::*;
-use crate::core::edit::not_saved;
-use crate::core::equations::Written;
+use crate::core::edit::{Again, Changed, closed, not_saved};
 
 /// The parameters: the panel of the part shown and the Equations table.
 #[derive(Default)]
@@ -25,11 +24,11 @@ impl Workspace {
         self.parameters.params_part = part.map(str::to_owned);
         self.parameters.params = None;
         if let Some(p) = part {
-            self.read_params(p.to_owned(), false);
+            self.read_params(p.to_owned(), None);
         }
     }
 
-    pub(super) fn read_params(&mut self, part: String, conflicted: bool) {
+    pub(super) fn read_params(&mut self, part: String, refused: Option<Box<Params>>) {
         let req = Request::ParamList {
             part: Some(part.clone()),
             scope: None,
@@ -37,7 +36,7 @@ impl Workspace {
         };
         self.send(
             req,
-            Route::Parameters(parameters::Asked::Params(part, conflicted)),
+            Route::Parameters(parameters::Asked::Params(part, refused)),
         );
     }
 
@@ -45,20 +44,17 @@ impl Workspace {
     pub fn show_equations(&mut self) {
         if !self.parameters.equations_open {
             self.parameters.equations_open = true;
-            self.read_equations(None);
+            self.read_equations(Why::Shown);
         }
     }
 
-    pub(super) fn read_equations(&mut self, refused: Option<Written>) {
+    pub(super) fn read_equations(&mut self, why: Why<Equations>) {
         let req = Request::EquationsList {
             part: None,
             all: false,
             rev: None,
         };
-        self.send(
-            req,
-            Route::Parameters(parameters::Asked::Equations(refused)),
-        );
+        self.send(req, Route::Parameters(parameters::Asked::Equations(why)));
     }
 
     /// Reads the table again if it is open and nothing is being written,
@@ -73,42 +69,39 @@ impl Workspace {
             .as_ref()
             .is_some_and(|e| e.saving.is_some())
         {
-            self.read_equations(None);
+            self.read_equations(Why::Shown);
         }
     }
 
     /// Writes row `i` of the Equations tile as typed, where it lives.
     pub fn save_equation(&mut self, i: usize) {
-        let Some(e) = &mut self.parameters.equations else {
-            return;
-        };
-        let Some(req) = e.request(i) else { return };
-        e.saving = Some(Some(i));
-        e.error = None;
-        self.send(req, Route::Parameters(parameters::Asked::EquationSave));
-    }
-
-    /// Writes what a conflict refused again, wherever its row is now.
-    pub(super) fn save_equation_again(&mut self, what: &Written) {
-        let row = match (what, &self.parameters.equations) {
-            (Written::New(_), _) => return self.add_equation(),
-            (Written::Row(place), Some(e)) => e.rows.iter().position(|r| r.place == *place),
-            (_, None) => None,
-        };
-        if let Some(i) = row {
-            self.save_equation(i);
-        }
+        self.write_equation(Some(i));
     }
 
     /// Adds the Equations tile's new parameter, to the project or a part.
     pub fn add_equation(&mut self) {
+        self.write_equation(None);
+    }
+
+    fn write_equation(&mut self, what: Option<usize>) {
         let Some(e) = &mut self.parameters.equations else {
             return;
         };
-        let Some(req) = e.add_request() else { return };
-        e.saving = Some(None);
-        e.error = None;
-        self.send(req, Route::Parameters(parameters::Asked::EquationSave));
+        let mut sent = Box::new(e.clone());
+        sent.saving = Some(what);
+        if sent.sending().is_some() {
+            e.saving = Some(what);
+            e.error = None;
+            self.send_equation(sent);
+        }
+    }
+
+    /// Sends what a row's Apply sent, or a refused one's again.
+    pub(super) fn send_equation(&mut self, sent: Box<Equations>) {
+        if let Some(req) = sent.sending() {
+            let why = parameters::Asked::EquationSave(sent);
+            self.send(req, Route::Parameters(why));
+        }
     }
 
     /// Saves what was typed into the parameter panel.
@@ -118,8 +111,13 @@ impl Workspace {
         };
         p.saving = true;
         p.error = None;
-        let req = p.request();
-        self.send(req, Route::Parameters(parameters::Asked::ParamSave));
+        let sent = Box::new(p.clone());
+        self.send_params(sent);
+    }
+
+    pub(super) fn send_params(&mut self, sent: Box<Params>) {
+        let why = parameters::Asked::ParamSave;
+        self.send(sent.request(), Route::Parameters(why(sent)));
     }
 }
 
@@ -127,18 +125,19 @@ impl Workspace {
 /// "Typed handles"): `Workspace::answer` routes its answer here.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) enum Asked {
-    /// A part's parameters for the panel, and whether a save of the
-    /// panel conflicted. Laid over the panel as it is when the answer
-    /// comes, so what was typed meanwhile stays.
-    Params(String, bool),
-    ParamSave,
-    /// The Equations tile's table (`equations.list`), and the write that
-    /// conflicted, if one did. Read again over the table as it is when the
-    /// answer comes, never as it was when it was asked for: what was
-    /// typed meanwhile stays.
-    Equations(Option<Written>),
-    /// A row of the Equations tile written.
-    EquationSave,
+    /// A part's parameters for the panel, and what Apply sent if that
+    /// conflicted. Laid over the panel as it is when the answer comes, so
+    /// what was typed meanwhile stays.
+    Params(String, Option<Box<Params>>),
+    /// A save of the panel, as it was when it was applied.
+    ParamSave(Box<Params>),
+    /// The Equations tile's table (`equations.list`), and why. Read again
+    /// over the table as it is when the answer comes, never as it was when
+    /// it was asked for: what was typed meanwhile stays.
+    Equations(Why<Equations>),
+    /// A row of the Equations tile written, or a new parameter: the table
+    /// as it was then, its `saving` saying which.
+    EquationSave(Box<Equations>),
 }
 
 impl Parameters {
@@ -152,61 +151,92 @@ impl Parameters {
         fx: &mut Effects,
     ) {
         match (why, answer) {
-            (Asked::Params(part, conflicted), Ok(a)) => {
-                if self.params_part.as_deref() != Some(part.as_str()) {
-                    return;
-                }
-                let Some(now) = self.params.as_ref().filter(|p| p.part == part) else {
-                    self.params = Some(Params::from_list(&a.result, unit));
-                    return;
-                };
-                let mut p = now.reloaded(&a.result, unit);
-                if conflicted && p.dirty() && p.changed.is_empty() {
-                    if p.revision != now.revision {
-                        fx.then(Then::SaveParams);
-                    } else {
-                        p.error = Some(not_saved(&part));
+            (Asked::Params(part, refused), Ok(a)) => {
+                let again = refused.map(|sent| sent.again(&a.result, unit));
+                if self.params_part.as_deref() == Some(part.as_str()) {
+                    let now = self.params.as_ref().filter(|p| p.part == part);
+                    let mut p = match now {
+                        Some(now) => now.reloaded(&a.result, unit),
+                        None => Params::from_list(&a.result, unit),
+                    };
+                    match &again {
+                        Some(Again::Send(_)) => p.saving = true,
+                        Some(Again::Changed(clash)) => {
+                            Changed::list(&mut p.changed, clash);
+                            if clash.is_empty() {
+                                p.error = Some(not_saved(&part));
+                            }
+                        }
+                        Some(Again::Done) | None => {}
                     }
+                    self.params = Some(p);
+                } else if let Some(Again::Changed(_)) = again {
+                    fx.fail(closed(&format!("{part}'s parameters")));
                 }
-                self.params = Some(p);
+                if let Some(Again::Send(sent)) = again {
+                    fx.then(Then::SendParams(sent));
+                }
             }
-            (Asked::Params(_, true), Err(e)) => {
-                if let Some(p) = &mut self.params {
+            (Asked::Params(part, Some(_)), Err(e)) => match self.open(&part) {
+                Some(p) => {
                     p.saving = false;
                     p.error = Some(e);
                 }
-            }
-            (Asked::ParamSave, Ok(_)) => {
-                if let Some(p) = &mut self.params {
-                    // What was written reads back as written.
-                    for r in &mut p.params {
-                        r.field.read = r.field.text.trim().to_owned();
-                    }
-                    p.new_name.clear();
-                    p.new_value.clear();
-                    let part = p.part.clone();
-                    fx.then(Then::ReadParams(part, false));
+                None => fx.fail(e),
+            },
+            // `param.set` answers with the parameters as they are now.
+            (Asked::ParamSave(sent), Ok(a)) => {
+                if let Some(p) = self.open(&sent.part) {
+                    *p = p.saved(&sent, &a.result, unit);
                 }
             }
-            (Asked::Equations(refused), Ok(a)) => {
+            (Asked::ParamSave(sent), Err(e)) => {
+                if e.code == Code::Conflict {
+                    // Read it again; still saving until it is known whether
+                    // what was applied can go.
+                    fx.then(Then::ReadParams(sent.part.clone(), Some(sent)));
+                } else if let Some(p) = self.open(&sent.part) {
+                    p.saving = false;
+                    p.error = Some(e);
+                } else {
+                    fx.fail(e);
+                }
+            }
+            (Asked::Equations(why), Ok(a)) => {
                 let Some(now) = &self.equations else {
                     self.equations = Some(Equations::from_list(&a.result, unit));
                     return;
                 };
-                let mut e = now.reloaded(&a.result, unit);
-                if let Some(what) = refused {
-                    e.saving = None;
-                    if e.waits(&what) {
-                        // Nobody changed what it writes: written again, at
-                        // the revision just read.
-                        if e.revision(what.part()) != now.revision(what.part()) {
-                            fx.then(Then::SaveEquation(what));
-                        } else {
-                            e.error = Some(not_saved(&what.label()));
-                        }
+                self.equations = Some(match why {
+                    // It may already have what is being written, which was
+                    // typed over since: the write's own reading settles it.
+                    Why::Shown if now.saving.is_some() => return,
+                    Why::Shown => now.reloaded(&a.result, unit),
+                    Why::Saved(sent) => {
+                        let at = sent.saved_at.clone().unwrap_or_default();
+                        now.saved(&sent, &at, &a.result, unit)
                     }
-                }
-                self.equations = Some(e);
+                    Why::Refused(sent) => {
+                        let mut e = now.reloaded(&a.result, unit);
+                        match sent.again(&a.result, unit) {
+                            // The same row, wherever it is now.
+                            Again::Send(sent) => {
+                                e.saving = sent.saving;
+                                fx.then(Then::SendEquation(sent));
+                            }
+                            Again::Done => e.saving = None,
+                            Again::Changed(clash) => {
+                                e.saving = None;
+                                Changed::list(&mut e.changed, &clash);
+                                if clash.is_empty() {
+                                    let what = sent.writing().map(|w| w.label());
+                                    e.error = Some(not_saved(&what.unwrap_or_default()));
+                                }
+                            }
+                        }
+                        e
+                    }
+                });
             }
             (Asked::Equations(_), Err(e)) => {
                 let mut table = self.equations.take().unwrap_or_default();
@@ -214,49 +244,20 @@ impl Parameters {
                 table.error = Some(e);
                 self.equations = Some(table);
             }
-            (Asked::EquationSave, Ok(_)) => {
-                if let Some(e) = &mut self.equations {
-                    // What was written reads back as written.
-                    match e.saving.take() {
-                        Some(Some(i)) => {
-                            if let Some(r) = e.rows.get_mut(i) {
-                                r.field.read = r.field.text.trim().to_owned();
-                            }
-                        }
-                        Some(None) => {
-                            e.new_name.clear();
-                            e.new_value.clear();
-                        }
-                        None => {}
-                    }
-                    fx.then(Then::ReadEquations(None));
-                }
+            (Asked::EquationSave(mut sent), Ok(a)) => {
+                // Read back as the files now have it.
+                sent.saved_at = a.result["revision"].as_str().map(str::to_owned);
+                fx.then(Then::ReadEquations(Why::Saved(sent)));
             }
-            (Asked::EquationSave, Err(err)) => {
-                if let Some(e) = &mut self.equations {
-                    // Read it again; still saving until it is known
-                    // whether what was typed can go.
-                    if err.code == Code::Conflict
-                        && let Some(what) = e.writing()
-                    {
-                        fx.then(Then::ReadEquations(Some(what)));
-                    } else {
-                        e.saving = None;
-                        e.error = Some(err);
-                    }
-                }
-            }
-            (Asked::ParamSave, Err(e)) => {
-                if let Some(p) = &mut self.params {
-                    if e.code == Code::Conflict {
-                        // Read it again; still saving until it is known
-                        // whether what was typed can go.
-                        let part = p.part.clone();
-                        fx.then(Then::ReadParams(part, true));
-                    } else {
-                        p.saving = false;
-                        p.error = Some(e);
-                    }
+            (Asked::EquationSave(sent), Err(err)) => {
+                // Read it again; still saving until it is known whether
+                // what was applied can go.
+                if err.code == Code::Conflict {
+                    fx.then(Then::ReadEquations(Why::Refused(sent)));
+                } else if let Some(e) = &mut self.equations {
+                    e.saving = None;
+                    e.error = Some(err);
+                    fx.then(Then::ReadEquations(Why::Shown));
                 }
             }
             (_, Err(e)) => fx.fail(e),
@@ -265,6 +266,11 @@ impl Parameters {
 }
 
 impl Parameters {
+    /// The panel, if it shows `part`'s.
+    fn open(&mut self, part: &str) -> Option<&mut Params> {
+        self.params.as_mut().filter(|p| p.part == part)
+    }
+
     pub(super) fn on_lost(&mut self) {
         if let Some(p) = &mut self.params {
             p.saving = false;

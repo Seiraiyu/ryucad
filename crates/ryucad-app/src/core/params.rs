@@ -5,7 +5,7 @@
 //! keeping what was typed: saved again if nobody changed what it changes,
 //! else listed instead of overwriting it.
 
-use crate::core::edit::{Changed, Field, put_back, slots, still_listed};
+use crate::core::edit::{Again, Changed, Field, put_back, settle, slots, still_listed};
 use ryucad::error::Error;
 use ryucad::proto::Request;
 use serde_json::{Map, Value, json};
@@ -183,6 +183,49 @@ impl Params {
             fresh.error.clone_from(&self.error);
         }
         fresh
+    }
+
+    /// The panel once `sent`, what Apply sent of it, is saved (`v`, the
+    /// parameters as they are now): what was typed since stays typed, and
+    /// what was listed and not sent stays listed.
+    pub fn saved(&self, sent: &Params, v: &Value, unit: &str) -> Params {
+        let read = Params::from_list(v, unit);
+        let field = |of: &Params, name: &str| {
+            let mut all = of.params.iter().map(|p| &p.field);
+            all.find(|f| f.name == name).cloned()
+        };
+        let mut now = self.clone();
+        for p in &mut now.params {
+            let (s, r) = (field(sent, &p.field.name), field(&read, &p.field.name));
+            if let (Some(s), Some(r)) = (s, r) {
+                settle(&mut p.field, &s, Some(&r.read));
+            }
+        }
+        let new = sent.new_name.trim();
+        if now.new_name.trim() == new && now.new_value.trim() == sent.new_value.trim() {
+            now.new_name.clear();
+            now.new_value.clear();
+        }
+        now.changed.retain(|c| {
+            c.name != new
+                && !sent
+                    .params
+                    .iter()
+                    .any(|p| p.field.name == c.name && p.field.dirty())
+        });
+        now.reloaded(v, unit)
+    }
+
+    /// For what Apply sent and a conflict refused, with the parameters
+    /// read again (`v`): the same to send once more, where nobody changed
+    /// them; else what clashes.
+    pub fn again(&self, v: &Value, unit: &str) -> Again<Params> {
+        let mut sent = self.clone();
+        sent.changed.clear();
+        let laid = sent.reloaded(v, unit);
+        let (revision, changed) = (laid.revision.clone(), laid.changed.clone());
+        let dirty = laid.dirty();
+        Again::of(laid, &self.revision, (&revision, dirty), changed)
     }
 
     /// What was typed goes back over what it was listed against, to save

@@ -5,7 +5,7 @@
 //! reloads, keeping what was typed: saved again if nobody changed what it
 //! changes, else listed instead of overwriting it.
 
-use crate::core::edit::{Changed, Field};
+use crate::core::edit::{Again, Changed, Field, settle};
 use ryucad::error::Error;
 use ryucad::proto::Request;
 use serde_json::{Map, Value, json};
@@ -222,6 +222,41 @@ impl PartProps {
             fresh.error.clone_from(&self.error);
         }
         fresh
+    }
+
+    /// The form once `sent`, what Apply sent of it, is saved (`v`, the
+    /// properties as they are now), as [`crate::core::params::Params::saved`].
+    pub fn saved(&self, sent: &PartProps, v: &Value) -> PartProps {
+        let read = PartProps::from_get(v);
+        let field = |of: &PartProps, name: &str| {
+            let mut all = of.props.iter().map(|p| &p.field);
+            all.find(|f| f.name == name).cloned()
+        };
+        let mut now = self.clone();
+        for p in &mut now.props {
+            let (s, r) = (field(sent, &p.field.name), field(&read, &p.field.name));
+            if let (Some(s), Some(r)) = (s, r) {
+                settle(&mut p.field, &s, Some(&r.read));
+            }
+        }
+        now.changed.retain(|c| {
+            !sent
+                .props
+                .iter()
+                .any(|p| p.field.name == c.name && p.field.dirty())
+        });
+        now.refreshed(v)
+    }
+
+    /// For what Apply sent and a conflict refused, with the properties
+    /// read again (`v`), as [`crate::core::params::Params::again`].
+    pub fn again(&self, v: &Value) -> Again<PartProps> {
+        let mut sent = self.clone();
+        sent.changed.clear();
+        let laid = sent.refreshed(v);
+        let (revision, changed) = (laid.revision.clone(), laid.changed.clone());
+        let dirty = laid.dirty();
+        Again::of(laid, &self.revision, (&revision, dirty), changed)
     }
 
     /// What was typed goes back over what it was listed against, to save
