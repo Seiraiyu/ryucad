@@ -161,7 +161,6 @@ pub fn answer_live(
         let files_before = session.files();
         rerun::expect(session);
         let ask = (req.clone(), session.prefetched_mut().clone());
-        let views = rerun::views(live.as_deref());
         let result = answer_once(session, live.as_deref_mut(), me, req);
         let Some(met) = rerun::changed(session, &mut first, &files_before, &result) else {
             let found = activity::take_found(session.root());
@@ -169,9 +168,6 @@ pub fn answer_live(
         };
         // Somebody saved a file since it was read: theirs is kept, what
         // this try wrote is taken back, and the request runs again on top.
-        if let Some(l) = live.as_deref_mut() {
-            rerun::show_again(l, views);
-        }
         let external = rerun::take_back(session, &files_before)?;
         if !external.is_empty() {
             changed = true;
@@ -200,6 +196,9 @@ pub fn answer_live(
     // So is an ensure, which is one batch.
     let logged = (result.is_ok() || method == "batch" || method == "part.ensure") && !logs_itself;
     let mut result = result;
+    if let (Some(l), Some(was)) = (live.as_deref_mut(), &files_before) {
+        assembly::hide_deleted(l, session, was);
+    }
     if let (Some(l), Some(files_before), true) = (live.as_deref_mut(), files_before, logged) {
         let after = session.files();
         let before = activity::as_found(files_before, &after, session.root(), found);

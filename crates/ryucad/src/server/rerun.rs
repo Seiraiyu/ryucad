@@ -9,7 +9,6 @@ use crate::doc::annotation::ANNOTATIONS;
 use crate::doc::measure::MEASURES;
 use crate::doc::project::{MANIFEST, RELEASES};
 use crate::error::{Code, Error, Result};
-use crate::live::Live;
 use crate::session::Session;
 use ryu_doc::source;
 use std::path::{Path, PathBuf};
@@ -137,31 +136,6 @@ pub(super) fn take_back(
         .collect())
 }
 
-/// The explode and the motion each participant's window shows.
-type Views = Vec<(
-    String,
-    Option<crate::explode::Shown>,
-    Option<crate::playback::Shown>,
-)>;
-
-/// What a try may take from the windows: a deleted explode or motion goes
-/// from every one that shows it.
-pub(super) fn views(live: Option<&Live>) -> Views {
-    let all = live.into_iter().flat_map(|l| l.participants());
-    all.map(|p| (p.id.clone(), p.view.explode.clone(), p.view.motion.clone()))
-        .collect()
-}
-
-/// Shows `views` again once the try is taken back.
-pub(super) fn show_again(live: &mut Live, views: Views) {
-    for (id, explode, motion) in views {
-        if let Ok(p) = live.get_mut(&id) {
-            p.view.explode = explode;
-            p.view.motion = motion;
-        }
-    }
-}
-
 /// The answer once every try met a change.
 pub(super) fn conflict(root: &Path, path: &Path) -> Error {
     let file = source::relative(root, path);
@@ -180,6 +154,7 @@ pub(super) mod tests {
     use super::*;
     use crate::activity::EntryKind;
     use crate::annotation::propose::tests::{on_disk, proposable_requests, twin};
+    use crate::live::Live;
     use crate::notify::Topic;
     use crate::testing::{call, call_live};
     use ryu_doc::testing::save_before_writing;
@@ -454,9 +429,11 @@ pub(super) mod tests {
         }
     }
 
-    /// A window goes on showing an explode whose deletion was taken back.
+    /// #2763: a window goes on showing an explode or a motion until its
+    /// file is gone: a refused batch, a dry run, a proposal and a
+    /// `conflict` delete nothing.
     #[test]
-    fn a_window_shows_what_a_conflict_kept() {
+    fn a_window_shows_an_explode_until_it_is_deleted() {
         let (_dir, mut s) = twin();
         let mut live = Live::new();
         let hello = json!({"kind": "agent"});
@@ -464,14 +441,28 @@ pub(super) mod tests {
         let me = me["participant"].as_str().unwrap().to_owned();
         let show = json!({"part": "rig", "explode": "apart", "participant": me});
         call_live(&mut s, &mut live, Some(&me), "explode.show", show).unwrap();
+        let delete = json!({"method": "explode.delete",
+                            "params": {"part": "rig", "explode": "apart"}});
+        let edit = |id: &str| {
+            json!({"method": "feature.edit",
+                   "params": {"part": "plate", "id": id, "params": {"y": 25}}})
+        };
+        let refused = json!({"ops": [delete, edit("nowhere")]});
+        let dry = json!({"ops": [delete], "dry_run": true});
+        let proposed = json!({"request": delete, "comment": "it is in the way"});
+        let ops = json!({"ops": [delete, edit("slab")]});
         saves(&s, 3);
-        let ops = json!({"ops": [
-            {"method": "explode.delete", "params": {"part": "rig", "explode": "apart"}},
-            {"method": "feature.edit", "params": {"part": "plate", "id": "slab",
-                "params": {"y": 25}}}]});
-        let e = call_live(&mut s, &mut live, Some(&me), "batch", ops.clone()).unwrap_err();
-        assert_eq!(e.code, Code::Conflict, "{e:?}");
-        assert!(live.get(&me).unwrap().view.explode.is_some());
+        for (method, params, code) in [
+            ("batch", refused, Some(Code::NotFound)),
+            ("batch", dry, None),
+            ("annotation.propose", proposed, None),
+            ("batch", ops.clone(), Some(Code::Conflict)),
+        ] {
+            let r = call_live(&mut s, &mut live, Some(&me), method, params);
+            assert_eq!(r.as_ref().err().map(|e| e.code), code, "{method}: {r:?}");
+            let shown = &live.get(&me).unwrap().view.explode;
+            assert!(shown.is_some(), "{method} {code:?}");
+        }
         call_live(&mut s, &mut live, Some(&me), "batch", ops).unwrap();
         assert!(live.get(&me).unwrap().view.explode.is_none());
     }
