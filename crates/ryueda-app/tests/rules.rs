@@ -548,7 +548,7 @@ fn a_stackup_reads_whole_and_a_narrow_one_scrolls_sideways() {
     let bands = h.state().opened().unwrap().stackup.section(400.0, 14.0);
     let top = h.get_by_label_contains("Section, ").rect();
     let said: Vec<egui::Rect> = (h.query_all_by(|n| {
-        n.role() == Role::Label && n.label().is_some_and(|l| l.ends_with(" µm"))
+        n.role() == Role::Label && n.value().is_some_and(|l| l.ends_with(" µm"))
     }))
     .map(|n| n.rect())
     .collect();
