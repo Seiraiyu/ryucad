@@ -543,7 +543,7 @@ fn the_four_view_panels_look_as_they_did() {
             std::thread::sleep(Duration::from_millis(20));
         }
         idle(&mut h, &|_| true);
-        let img = h.render().unwrap();
+        let img = drawn_afresh(&mut h);
         // From its first heading, as wide as its tile.
         let head = h.get_by(|n| n.label().is_some_and(|l| l.starts_with(first)));
         let head = head.rect();
@@ -685,6 +685,6 @@ fn the_panel_pieces_look_as_they_did() {
                     });
             });
         h.run_steps(3);
-        looks_as_it_did(lavapipe, &h.render().unwrap(), &format!("panels-{name}"));
+        looks_as_it_did(lavapipe, &drawn_afresh(&mut h), &format!("panels-{name}"));
     }
 }

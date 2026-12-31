@@ -908,48 +908,99 @@ impl Request {
     }
 
     /// Whether the request may write files (the activity log records it).
+    /// Each says so here, by name, so that a new one can't be left out; a
+    /// debug build, and so every test, fails one that says it doesn't and
+    /// does (`ryu_session::activity::ReadsOnly`).
     pub fn mutates(&self) -> bool {
-        matches!(
-            self,
+        match self {
             Request::ItemCreate { .. }
-                | Request::ItemEdit { .. }
-                | Request::ItemRenumber { .. }
-                | Request::ItemDelete { .. }
-                | Request::ItemLink { .. }
-                | Request::ItemUnlink { .. }
-                | Request::DocumentAdd { .. }
-                | Request::DocumentEdit { .. }
-                | Request::DocumentRenumber { .. }
-                | Request::DocumentReplace { .. }
-                | Request::DocumentMove { .. }
-                | Request::DocumentSync { .. }
-                | Request::DocumentRemove { .. }
-                | Request::DocumentAttach { .. }
-                | Request::DocumentDetach { .. }
-                | Request::EcoCreate { .. }
-                | Request::EcoEdit { .. }
-                | Request::EcoAffect { .. }
-                | Request::EcoRow { .. }
-                | Request::EcoUnaffect { .. }
-                | Request::EcoDocuments { .. }
-                | Request::EcoCloses { .. }
-                | Request::EcoResolve { .. }
-                | Request::EcoRemove { .. }
-                | Request::BomAdd { .. }
-                | Request::BomEdit { .. }
-                | Request::BomRemove { .. }
-                | Request::SettingsEdit { .. }
-                | Request::ComplianceDeclare { .. }
-                | Request::ComplianceClear { .. }
-                | Request::CostSet { .. }
-                | Request::CostClear { .. }
-                | Request::ImportGuess { .. }
-                | Request::ImportRun { .. }
-                | Request::ReleasePropose { .. }
-                | Request::ReleaseObsolete { .. }
-                | Request::Undo { .. }
-                | Request::Redo { .. }
-        )
+            | Request::ItemEdit { .. }
+            | Request::ItemRenumber { .. }
+            | Request::ItemDelete { .. }
+            | Request::ItemLink { .. }
+            | Request::ItemUnlink { .. }
+            | Request::DocumentAdd { .. }
+            | Request::DocumentEdit { .. }
+            | Request::DocumentRenumber { .. }
+            | Request::DocumentReplace { .. }
+            | Request::DocumentMove { .. }
+            | Request::DocumentSync { .. }
+            | Request::DocumentRemove { .. }
+            | Request::DocumentAttach { .. }
+            | Request::DocumentDetach { .. }
+            | Request::EcoCreate { .. }
+            | Request::EcoEdit { .. }
+            | Request::EcoAffect { .. }
+            | Request::EcoRow { .. }
+            | Request::EcoUnaffect { .. }
+            | Request::EcoDocuments { .. }
+            | Request::EcoCloses { .. }
+            | Request::EcoResolve { .. }
+            | Request::EcoRemove { .. }
+            | Request::BomAdd { .. }
+            | Request::BomEdit { .. }
+            | Request::BomRemove { .. }
+            | Request::SettingsEdit { .. }
+            | Request::ComplianceDeclare { .. }
+            | Request::ComplianceClear { .. }
+            | Request::CostSet { .. }
+            | Request::CostClear { .. }
+            | Request::ImportGuess { .. }
+            | Request::ImportRun { .. }
+            | Request::ReleasePropose { .. }
+            | Request::ReleaseObsolete { .. }
+            | Request::Undo { .. }
+            | Request::Redo { .. } => true,
+            // These read.
+            Request::ProjectInfo { .. }
+            | Request::ItemShow { .. }
+            | Request::ItemList { .. }
+            | Request::DocumentShow { .. }
+            | Request::DocumentList { .. }
+            | Request::DocumentGet { .. }
+            | Request::DocumentWhereUsed { .. }
+            | Request::DocumentLocate { .. }
+            | Request::EcoList { .. }
+            | Request::EcoShow { .. }
+            | Request::EcoCheck { .. }
+            | Request::EcoImpact { .. }
+            | Request::ItemHistory { .. }
+            | Request::ChangeRequestRead { .. }
+            | Request::ChangeRequestWrite { .. }
+            | Request::BomGet { .. }
+            | Request::BomDiff { .. }
+            | Request::BomWhereUsed { .. }
+            | Request::RepsList { .. }
+            | Request::Index { .. }
+            | Request::ImportCheck { .. }
+            | Request::ImportList { .. }
+            | Request::NumberLocal { .. }
+            | Request::ComplianceShow { .. }
+            | Request::ComplianceList { .. }
+            | Request::ComplianceDiff { .. }
+            | Request::SettingsShow { .. }
+            | Request::Check { .. }
+            | Request::ReleaseList { .. }
+            | Request::ReleaseCheck { .. }
+            | Request::ReleaseSync { .. }
+            | Request::Diff { .. }
+            | Request::Resolve { .. }
+            | Request::ActivityLog { .. }
+            | Request::SelectionGet { .. }
+            | Request::SelectionSet { .. }
+            | Request::HighlightSet { .. }
+            | Request::HighlightClear { .. }
+            | Request::ActivitySet { .. }
+            | Request::ViewGet { .. }
+            | Request::ViewSet { .. }
+            | Request::ViewShow { .. }
+            | Request::RequestCancel { .. }
+            | Request::SessionHello { .. }
+            | Request::ParticipantList { .. }
+            | Request::Subscribe { .. }
+            | Request::DaemonStatus { .. }
+            | Request::DaemonShutdown { .. } => false,
+        }
     }
 }
 
