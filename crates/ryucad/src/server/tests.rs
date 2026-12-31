@@ -3902,6 +3902,11 @@ fn a_windows_answer_is_numbered_as_its_notification_is() {
     let first = told();
     assert_eq!(first["xray"], true);
     assert_eq!(a["seq"], first["seq"]);
+    // The number is all that is new: a client that ignores it is told
+    // what it always was.
+    let mut old = first.clone();
+    old.as_object_mut().unwrap().remove("seq");
+    assert_eq!(old, live.get(&me).unwrap().to_json());
     assert!(a["seq"].as_u64().unwrap() > 0);
     // One that changes nothing is as of the same.
     let a = xray(&mut s, &mut live, Some(&me), true);
@@ -3911,11 +3916,17 @@ fn a_windows_answer_is_numbered_as_its_notification_is() {
     let a = xray(&mut s, &mut live, None, false);
     assert_eq!(a["participant"], json!(me));
     assert_eq!(a.get("seq"), None);
+    let agents = a;
     let of_me = (drained(&sub).into_iter())
         .map(|n| n["params"]["participant"].clone())
         .find(|p| p["id"] == json!(me))
         .unwrap();
     assert!(of_me["seq"].as_u64() > first["seq"].as_u64());
+    // The window's answer is the agent's with the number added.
+    let mut a = xray(&mut s, &mut live, Some(&me), false);
+    assert_eq!(a["seq"], of_me["seq"]);
+    a.as_object_mut().unwrap().remove("seq");
+    assert_eq!(a, agents);
 }
 
 #[test]

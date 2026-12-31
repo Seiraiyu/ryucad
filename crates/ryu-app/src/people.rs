@@ -323,9 +323,13 @@ mod tests {
         assert_eq!(sheet(&p), "d");
         p.listed(&json!([on("f", 7)]));
         assert_eq!(sheet(&p), "f");
-        // Another session counts from its own start.
-        p.reset(&json!([on("g", 1)]));
+        // Another session counts from its own start, and what it says next
+        // is heard, low as its numbers are.
+        p.reset(&json!([on("g", 0)]));
         assert_eq!(sheet(&p), "g");
+        p.changed(&json!({"participant": on("h", 1)}));
+        assert_eq!(sheet(&p), "h");
+        assert!(p.answered(&json!({"participant": "p-1", "seq": 2})));
         // One that doesn't count is taken as it comes.
         assert!(p.answered(&json!({"participant": "p-1"})));
         assert!(p.answered(&json!({})));
