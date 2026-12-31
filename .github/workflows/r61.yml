@@ -62,3 +62,21 @@ jobs:
           round with
           git checkout 12f349c8a -- crates/ryu-app/src/people.rs crates/ryu-session/src/live.rs crates/ryucad/src/server/mod.rs crates/ryucad-app/src/core/workspace/session.rs
           round without
+  compat:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - name: main's window and its tests, with this branch's daemon
+        run: |
+          git checkout 12f349c8a -- crates/ryucad-app crates/ryu-app
+          RYUCAD_REQUIRE_GPU=1 cargo test -p ryucad-app --no-fail-fast
+      - name: this branch's window and its tests, with main's daemon
+        if: always()
+        run: |
+          git checkout scratch-r61-echo -- crates/ryucad-app crates/ryu-app
+          git checkout 12f349c8a -- crates/ryucad crates/ryu-session
+          RYUCAD_REQUIRE_GPU=1 cargo test -p ryucad-app --no-fail-fast -- --skip a_late_notification_undoes --skip a_new_daemons_low_numbers
