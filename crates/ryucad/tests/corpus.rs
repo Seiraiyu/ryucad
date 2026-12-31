@@ -520,8 +520,8 @@ const MFG_CAP: u64 = 600;
 /// The Switchwire's part whose check takes longest, and how soon after a
 /// cancel it has to answer, seconds. It takes less than a second in the
 /// check's own loops, whose unit test counts steps and not time; the
-/// kernel's mesher finishes the faces it is at, a few seconds on a busy
-/// machine.
+/// kernel's mesher finishes estimating its triangles first, a few seconds
+/// on a busy machine (#2673).
 const SLOWEST: &str = "toolhead-revo-voron-front";
 const SOON: f64 = 10.0;
 
