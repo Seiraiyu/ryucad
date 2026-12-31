@@ -1,0 +1,51 @@
+name: scratch gate lists
+on:
+  push:
+    branches: ["scratch/gate-lists-02"]
+permissions:
+  contents: read
+jobs:
+  lists:
+    name: lists (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 180
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os == 'Linux'
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup && df -h /
+      - run: rustup toolchain install
+      - name: the split's own checks
+        run: cargo test -p ryu-doc
+      - name: every part's tests, listed and compared (none run)
+        shell: bash
+        run: |
+          l() { python3 -I scripts/gate-test-list.py list $2 > $1; echo "$1: $(wc -l < $1)"; }
+          command -v python3 || { python3() { python "$@"; }; }
+          l whole "--workspace"
+          l three1 "--workspace --exclude ryueda --exclude ryueda-app --exclude ryucad --exclude ryucad-app --features ryueda-parts/testing"
+          l three2 "-p ryueda -p ryueda-app"
+          l three3 "-p ryucad -p ryucad-app"
+          l two1 "--workspace --exclude ryueda --exclude ryueda-app --exclude ryucad-app --features ryucad/bench --features ryueda-parts/testing"
+          l two2 "-p ryueda -p ryueda-app -p ryucad-app"
+          l oldwin1 "--workspace --exclude ryueda --exclude ryueda-app --exclude ryucad-app"
+          s=0
+          echo "== three parts"; python3 -I scripts/gate-test-list.py compare whole three1 three2 three3 || s=1
+          echo "== two parts"; python3 -I scripts/gate-test-list.py compare whole two1 two2 || s=1
+          echo "== 0.2's Windows parts today"; python3 -I scripts/gate-test-list.py compare whole oldwin1 two2 || true
+          exit $s
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@v4
+        with:
+          name: lists-${{ matrix.os }}
+          path: |
+            whole
+            three*
+            two*
+            oldwin1
