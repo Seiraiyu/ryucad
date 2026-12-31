@@ -696,7 +696,7 @@ jobs:
           RYUEDA_CHECK_KEPT: 1
 
   writes-twice:
-    # ryucad's unit tests with every write run twice, the first taken back
+    # ryucad's unit and CLI tests with every write run twice, the first taken back
     # (#2747): RYUCAD_CHECK_TWICE panics where the second does anything
     # else, so a write that meets somebody's save can be run again. A job
     # of its own after `cpu-levels`, as `kept-checks` is.
@@ -711,7 +711,7 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: false
-      - run: cargo test -p ryucad --release --no-fail-fast --lib
+      - run: cargo test -p ryucad --release --no-fail-fast --lib --test cli --test drawing_annotations
         env:
           RYUCAD_CHECK_TWICE: 1
 

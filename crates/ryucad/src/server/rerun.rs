@@ -5,6 +5,9 @@
 
 use super::Answer;
 use crate::activity::{self, FileChange, Files};
+use crate::doc::annotation::ANNOTATIONS;
+use crate::doc::measure::MEASURES;
+use crate::doc::project::{MANIFEST, RELEASES};
 use crate::error::{Code, Error, Result};
 use crate::session::Session;
 use ryu_doc::source;
@@ -18,12 +21,24 @@ pub(super) const TRIES: u32 = 3;
 /// (#2747).
 const CHECK_TWICE: &str = "RYUCAD_CHECK_TWICE";
 
-/// Whether what `method` writes holds a new ID or the time, so two tries
-/// don't write the same bytes, nor always the same name.
-fn new_each_time(method: &str) -> bool {
-    ["annotation.", "measure.", "release.", "pdm."]
-        .iter()
-        .any(|m| method.starts_with(m))
+/// A changed file as two tries must agree on it: its path, and its bytes
+/// or that it is deleted. A new ID and the time differ each try: an
+/// annotation's or a measurement's file is known by its folder, a release
+/// record by its path, and the project's own ID is left out.
+fn shown(f: &FileChange) -> (String, String) {
+    let folder = f.path.split('/').next().unwrap_or_default();
+    match folder {
+        ANNOTATIONS | MEASURES => return (folder.to_owned(), f.change().to_owned()),
+        RELEASES => return (f.path.clone(), f.change().to_owned()),
+        _ => {}
+    }
+    let Some(after) = &f.after else {
+        return (f.path.clone(), "deleted".to_owned());
+    };
+    let text = String::from_utf8_lossy(after);
+    let kept = |l: &&str| f.path != MANIFEST || !l.trim_start().starts_with("\"project\":");
+    let lines: Vec<&str> = text.lines().filter(kept).collect();
+    (f.path.clone(), lines.join("\n"))
 }
 
 /// Judges the session's writes by its files as it last read them.
@@ -45,18 +60,8 @@ struct Did {
 }
 
 impl Did {
-    /// What the next try must do too: each file changed, and how.
-    fn shown(&self, method: &str) -> (Option<Code>, Vec<(String, String)>) {
-        let file = |f: &FileChange| {
-            if new_each_time(method) {
-                let folder = f.path.rsplit_once('/').map_or("", |(d, _)| d);
-                return (folder.to_owned(), f.change().to_owned());
-            }
-            let after = f.after.as_deref().map(String::from_utf8_lossy);
-            let after = after.map_or_else(|| "deleted".to_owned(), Into::into);
-            (f.path.clone(), after)
-        };
-        (self.code, self.files.iter().map(file).collect())
+    fn shown(&self) -> (Option<Code>, Vec<(String, String)>) {
+        (self.code, self.files.iter().map(shown).collect())
     }
 }
 
@@ -103,8 +108,8 @@ pub(super) fn changed(
         return Some(None);
     };
     assert_eq!(
-        first.shown(&check.method),
-        did.shown(&check.method),
+        first.shown(),
+        did.shown(),
         "{} run again doesn't do what it did (#2747)",
         check.method
     );
@@ -182,7 +187,9 @@ pub(super) mod tests {
     fn saves(s: &Session, n: u32) -> Vec<u8> {
         let mut last = Vec::new();
         for k in 0..n {
-            last = edited(s, SLAB, |v| v["params"]["z"] = json!(6 + k));
+            last = edited(s, SLAB, |v| {
+                v["params"]["z"] = json!(format!("{} mm", 6 + k))
+            });
             save_before_writing(&at(s, SLAB), last.clone());
         }
         last
@@ -209,7 +216,7 @@ pub(super) mod tests {
         )
         .unwrap();
         let p = json_at(&s, SLAB)["params"].clone();
-        assert_eq!((&p["y"], &p["z"]), (&json!(25), &json!(6)), "{p}");
+        assert_eq!((&p["y"], &p["z"]), (&json!("25 mm"), &json!("6 mm")), "{p}");
         assert_eq!(kinds(&live), [EntryKind::External, EntryKind::Change]);
         call_live(&mut s, &mut live, None, "undo", json!({})).unwrap();
         assert_eq!(std::fs::read(at(&s, SLAB)).unwrap(), theirs);
@@ -223,7 +230,7 @@ pub(super) mod tests {
         let ask = json!({"part": "plate", "id": "slab", "params": {"y": 25}});
         call(&mut s, "feature.edit", ask).unwrap();
         let p = json_at(&s, SLAB)["params"].clone();
-        assert_eq!((&p["y"], &p["z"]), (&json!(25), &json!(7)), "{p}");
+        assert_eq!((&p["y"], &p["z"]), (&json!("25 mm"), &json!("7 mm")), "{p}");
     }
 
     /// Three tries that each meet a change: `conflict`, the last edit
@@ -267,7 +274,7 @@ pub(super) mod tests {
         // And the session goes on from the files as they are.
         let ask = json!({"part": "plate", "id": "slab", "params": {"y": 25}});
         call_live(&mut s, &mut live, None, "feature.edit", ask).unwrap();
-        assert_eq!(json_at(&s, SLAB)["params"]["z"], json!(8));
+        assert_eq!(json_at(&s, SLAB)["params"]["z"], json!("8 mm"));
     }
 
     /// A file somebody makes under the name the request is about to use is
@@ -346,7 +353,6 @@ pub(super) mod tests {
                     {"method": "part.delete", "params": {"part": "rig"}},
                     {"method": "feature.delete", "params": {"part": "plate", "id": "extra"}}]}),
             ),
-            ("pdm.new_id", json!({})),
             (
                 "pdm.configure",
                 json!({"properties": {"finish": {"type": "string", "required": true}}}),
@@ -390,6 +396,7 @@ pub(super) mod tests {
         "measure.save",
         "merge.resolve",
         "pdm.init",
+        "pdm.new_id",
         "project.init",
         "release.obsolete",
         "release.propose",
@@ -416,14 +423,19 @@ pub(super) mod tests {
             let off = Off;
             call(&mut again, method, params).unwrap_or_else(|e| panic!("{method}: {e:?}"));
             drop(off);
-            if new_each_time(method) {
-                assert_ne!(on_disk(b.path()), was, "{method}");
-                continue;
-            }
-            let mut left = [on_disk(a.path()), on_disk(b.path())];
-            // The two projects' own IDs.
-            left.iter_mut().for_each(|f| drop(f.remove("ryucad.json")));
-            assert!(left[0] == left[1], "{method}");
+            let left = on_disk(b.path());
+            assert_ne!(left, was, "{method}");
+            // The two projects' own IDs, and a new annotation's.
+            let named = |f: &std::collections::BTreeMap<String, Vec<u8>>| {
+                let own = |p: &&String| *p != MANIFEST && !p.starts_with(ANNOTATIONS);
+                let paths: Vec<String> = f.keys().filter(own).cloned().collect();
+                paths
+                    .into_iter()
+                    .map(|p| (f[&p].clone(), p))
+                    .collect::<Vec<_>>()
+            };
+            assert!(named(&on_disk(a.path())) == named(&left), "{method}");
+            assert_eq!(on_disk(a.path()).len(), left.len(), "{method}");
         }
     }
 

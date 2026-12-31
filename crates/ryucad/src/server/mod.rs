@@ -790,7 +790,7 @@ fn answer_once(
             rebuild(s, part.as_deref(), commit.as_deref())
                 .map_err(|e| noted(Err(e), commit).expect_err("an error"))
         }),
-        req => dispatch(session, live.as_deref_mut(), me, req).map(Answer::json),
+        req => dispatch(session, live, me, req).map(Answer::json),
     }
 }
 
