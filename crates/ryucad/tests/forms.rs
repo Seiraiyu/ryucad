@@ -1618,14 +1618,16 @@ fn a_ramp_end_after_an_arc_is_led_out_and_flattens() {
     assert_eq!(outer_loops(&f), 1, "{f}");
     let b = &f["forms"][0];
     assert_eq!(b["ends"], json!(["square", "ramp"]), "{b}");
-    let top = b["outline_mm"]
-        .as_array()
-        .unwrap()
-        .iter()
-        .map(|p| p[1].as_f64().unwrap())
-        .fold(f64::MIN, f64::max);
-    // The path ends at y = 35 mm, going up; the ramp runs 3 mm at 45 deg.
-    assert!(top > 35.0 + length * 1e3 + 3.0 - 1e-6, "{top} {b}");
+    // The flat has the sketch's y the other way round. The path ends at
+    // y = 35 mm, going up; past the lead-out the ramp runs 3 mm at 45 deg.
+    let ys = |of: &str| -> Vec<f64> {
+        let points = b[of].as_array().unwrap().iter();
+        points.map(|p| -p[1].as_f64().unwrap()).collect()
+    };
+    let end = *ys("path_mm").last().unwrap();
+    assert!((end - 35.0).abs() < 1e-6, "{end} {b}");
+    let top = ys("outline_mm").into_iter().fold(f64::MIN, f64::max);
+    assert!(top > end + length * 1e3 + 3.0 - 1e-6, "{top} {b}");
     let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
     assert_eq!(v["forms"].as_array().unwrap().len(), 1, "{v}");
 }
