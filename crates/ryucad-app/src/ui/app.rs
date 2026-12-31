@@ -239,6 +239,8 @@ pub struct App {
     spacemouse: Option<crate::ui::spacemouse::Devices>,
     /// A device that can't be read was said.
     spacemouse_said: bool,
+    /// Opens a link clicked (#1967); the window tests record it.
+    pub opener: Box<dyn FnMut(&str)>,
 }
 
 impl App {
@@ -273,6 +275,7 @@ impl App {
             geometry: Tracker::new(saved_geometry()),
             spacemouse,
             spacemouse_said: false,
+            opener: ryu_app::links::opener("ryucad-app", "RYUCAD_BROWSER"),
         };
         if let Some(dir) = dir {
             app.go(dir);
@@ -1148,6 +1151,9 @@ impl eframe::App for App {
         self.keep_on_screen(ui.ctx());
         let gpu = frame.wgpu_render_state().cloned();
         self.frame(ui, gpu.as_ref());
+        for url in ryu_app::links::clicked(ui.ctx()) {
+            (self.opener)(&url);
+        }
         // What the window showed, for the trace's heartbeat (#799).
         let (listed, loaded, meshes, asked) = match &self.screen {
             Screen::Opened(o) => {
