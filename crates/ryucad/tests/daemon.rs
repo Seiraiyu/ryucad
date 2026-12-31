@@ -2049,6 +2049,47 @@ fn two_processes_adding_features_lose_none() {
     cli(&f, &["daemon", "stop"]);
 }
 
+/// #2686: a command working by itself says on stderr what its write waits
+/// for, once, and its answer is the same.
+#[test]
+fn a_write_without_a_daemon_says_what_it_waits_for() {
+    let f = fixture();
+    let held = with_env(&f.run, || {
+        ryu_session::lock::try_take::<ryucad::Cad>(&f.root, "import").unwrap()
+    });
+    let create = || {
+        let out = Command::new(cargo_bin("ryucad"))
+            .args(["part", "create", "a", "--no-daemon"])
+            .current_dir(&f.root)
+            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+            .env(RUNTIME_DIR_VAR, &f.run)
+            .env("RYUCAD_CONFIG_DIR", f.run.with_file_name("config"))
+            .env("RYUCAD_CACHE_DIR", f.run.with_file_name("cache"))
+            // Past the 5 s after which it says so.
+            .env(ryu_session::lock::TEST_WAIT_VAR, "7000")
+            .output()
+            .unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let said = String::from_utf8(out.stderr).unwrap();
+        (out.status.code().unwrap(), v, said)
+    };
+    let (code, v, said) = create();
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (4, &Value::from("busy")),
+        "{v}"
+    );
+    let line = format!(
+        "ryucad: waiting for process {} (`import`) to finish writing to the project",
+        std::process::id()
+    );
+    assert_eq!(said.lines().collect::<Vec<_>>(), [line], "{v}");
+    // Nothing in the way, nothing to say.
+    drop(held);
+    let (code, v, said) = create();
+    assert_eq!((code, said.as_str()), (0, ""), "{v}");
+}
+
 /// #2553: while another process writes, a write waits and then says who is
 /// writing, through the daemon and without one; a read doesn't wait.
 #[test]
