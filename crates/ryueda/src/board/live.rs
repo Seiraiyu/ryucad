@@ -1580,7 +1580,7 @@ pub(crate) mod tests {
         };
         let mut poured = rect_pour(&nets[0], Bottom, [28 * MM, 28 * MM], [42 * MM, 40 * MM], 0);
         poured.islands = crate::board::pour::Islands::Keep;
-        let base = vec![
+        let base = [
             pour_file("p1", &poured),
             via("v1", &nets[1], 30),
             via("v2", &nets[1], 40),
