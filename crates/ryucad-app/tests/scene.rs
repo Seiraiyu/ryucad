@@ -2088,10 +2088,12 @@ fn a_click_on_the_cut_gearbox_takes_what_is_drawn_there() {
     let mut seen = std::collections::BTreeMap::<Shows, usize>::new();
     let mut cut_parts = std::collections::BTreeSet::new();
     for (x, y) in (2..size - 2).flat_map(|y| (2..size - 2).map(move |x| (x, y))) {
-        // Clear of every edge: all round it is the same.
+        // Clear of every edge and line: all round it is much the same.
         let here = shows(x, y);
-        let mut round = (0..25).map(|i| shows(x + i % 5 - 2, y + i / 5 - 2));
-        if (x + y) % 3 != 0 || !round.all(|s| s == here) {
+        let colour = |x: u32, y: u32| &px[((y * size + x) * 4) as usize..][..3];
+        let c = [0, 1, 2].map(|k| colour(x, y)[k]);
+        let mut round = (0..25).map(|i| (x + i % 5 - 2, y + i / 5 - 2));
+        if (x + y) % 3 != 0 || !round.all(|(x, y)| close(colour(x, y), c, 12)) {
             continue;
         }
         let at = [f64::from(x) + 0.5, f64::from(y) + 0.5];
