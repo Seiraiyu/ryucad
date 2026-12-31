@@ -2141,10 +2141,13 @@ pub fn render(
         Some(s)
     };
     // What is counted of each, once for every band.
-    let crossed: Vec<(Vec<[Screen; 3]>, (u32, Rgb))> = (crossed.into_par_iter())
+    let crossed: Vec<_> = (crossed.into_par_iter())
         .map(|(i, r)| {
             let t = geometry.triangles[r.triangles.clone()].iter();
-            (t.filter_map(counted).collect(), (cap_of(i), r.cut))
+            (
+                t.filter_map(counted).collect::<Vec<_>>(),
+                (cap_of(i), r.cut),
+            )
         })
         .collect();
     let (w, h) = (width as usize, height as usize);
