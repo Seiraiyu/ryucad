@@ -1046,6 +1046,18 @@ fn fill_one(
         .filter(|x| x.net == net)
         .map(|x| &x.id)
         .collect();
+    // Each hole's net, where a rule may ask by it (#2608): DRC judges a gap
+    // by the wider of the copper's rule and the hole's, and so must the fill.
+    let ruled = rules.has_hole_rules();
+    let mut pad_nets: std::collections::HashMap<(&str, &str), &str> = Default::default();
+    let mut via_nets: std::collections::HashMap<&Id, &str> = Default::default();
+    if ruled {
+        pad_nets.extend(s.pads.iter().filter_map(|x| {
+            let net = x.net.as_deref()?;
+            Some(((x.occurrence.as_str(), x.pad.as_str()), net))
+        }));
+        via_nets.extend(s.vias.iter().map(|x| (&x.id, x.net.as_str())));
+    }
     for h in s.holes.iter().filter(|h| h.span.0 <= l && l <= h.span.1) {
         let owned = h.plated
             && match &h.of {
@@ -1061,9 +1073,22 @@ fn fill_one(
             (HoleOf::Pad { .. }, true) => HoleKind::Pth,
             _ => HoleKind::Npth,
         };
-        let rule = rules
-            .hole_clearance(Some(net))
-            .map_or(0, |x| x.value)
+        let hole = ruled.then(|| {
+            let (theirs, occ) = match &h.of {
+                HoleOf::Pad { occ, pad } if h.plated => (
+                    pad_nets.get(&(occ.as_str(), pad.as_str())).copied(),
+                    Some(occ.as_str()),
+                ),
+                HoleOf::Pad { occ, .. } => (None, Some(occ.as_str())),
+                HoleOf::Via(id) => (via_nets.get(id).copied(), None),
+                // A plated hole of no part has its ring's net (#1383).
+                HoleOf::Hole(_) => (pad_nets.get(&(h.owner.as_str(), "")).copied(), None),
+            };
+            [me, item_subject(rules, theirs, Kind::Hole, lname, occ)]
+        });
+        let of = hole.as_ref().map_or(&[][..], |x| x.as_slice());
+        let rule = super::drc::hole_need(rules, kind, inner, of)
+            .value
             .max(preset.hole_clearance(kind, inner));
         let hb = match h.shape {
             ryu_copper::layout::HoleShape::Round { at, d } => Some(Rect::new(
@@ -2075,6 +2100,70 @@ mod tests {
         assert!(f[0].thermals.is_empty());
         let pad = Body::of_shape(&s.pads[0].copper, &BodyOptions::default());
         assert_eq!(measure::touches(&f[0].polygons.body(), &pad), Verdict::No);
+    }
+
+    /// #2608: the fill keeps from a hole what DRC asks there, the wider of
+    /// the pour's rule and the hole's. Taking the pour's alone, a looser
+    /// rule on its net brought it nearer another net's hole than allowed.
+    #[test]
+    fn the_fill_keeps_the_wider_of_its_rule_and_the_holes() {
+        use crate::board::{connect::connect, drc};
+        let mut s = board(40 * MM, 10 * MM);
+        s.layers(4);
+        s.via("v1", "a", (5 * MM, 5 * MM), 300 * UM, 600 * UM)
+            .through("j1", "1", (15 * MM, 5 * MM), 1_700 * UM, MM, Some("a"))
+            .hole("h1", (25 * MM, 5 * MM), 2 * MM)
+            .plated_hole("h2", (35 * MM, 5 * MM), MM, 1_700 * UM, Some("a"))
+            // The plane's own, which it keeps its copper for.
+            .via("v2", "gnd", (39 * MM, 9 * MM), 300 * UM, 600 * UM);
+        s.id = "b".into();
+        let inner = CopperLayer::Inner(1);
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), Pour::whole("gnd", inner))];
+        let gaps = |file: serde_json::Value| -> (Vec<i64>, usize) {
+            let r = Rules::from_parts(
+                std::sync::Arc::new(JLC_2L),
+                Some(serde_json::from_value(file).unwrap()),
+                Default::default(),
+            );
+            let mut s = s.clone();
+            s.pours = fill_all(&pours, &s, &r, &JLC_2L, &[]);
+            let fill = s.pours[0].polygons.body();
+            let gaps = (s.holes[..4].iter())
+                .map(|h| {
+                    let wall = poly::flatten_hole(&h.shape, &fill::opts());
+                    let wall = poly::simplify(&wall, poly::FillRule::NonZero).body();
+                    measure::distance(&fill, &wall).unwrap().nm
+                })
+                .collect();
+            let c = connect("b", &s);
+            (gaps, drc::hole_clearance(&c, &s, &r, drc::Scope::All).len())
+        };
+        let loose = |scope: serde_json::Value| {
+            json!({"defaults": {"hole_clearance_nm": 1_500 * UM},
+                "scoped": {"x": {"priority": 1, "scope": scope,
+                    "set": {"hole_clearance_nm": 50 * UM}}}})
+        };
+        let near = |got: i64, want: i64| (want..want + 5 * UM).contains(&got);
+        // The pour's net asks less; the via's and the pad's ask 1.5 mm.
+        for scope in [json!({"net": "gnd"}), json!({"kind": "pour"})] {
+            let (g, faults) = gaps(loose(scope.clone()));
+            assert!(
+                near(g[0], 1_500 * UM) && near(g[1], 1_500 * UM),
+                "{scope} {g:?}"
+            );
+            // A hole of no net asks nothing of its own: the preset's floor.
+            assert!(g[2] < 1_500 * UM, "{scope} {g:?}");
+            assert_eq!(faults, 0, "{scope}");
+        }
+        // Both ask less: the preset's floors.
+        let (g, faults) = gaps(loose(json!({"everything": true})));
+        assert!(g.iter().all(|g| *g < 1_500 * UM), "{g:?}");
+        assert_eq!(faults, 0);
+        // A rule on the holes alone is kept too, a hole's of no net with it.
+        let (g, faults) = gaps(json!({"scoped": {"x": {"priority": 1,
+            "scope": {"kind": "hole"}, "set": {"hole_clearance_nm": MM}}}}));
+        assert!(g.iter().all(|g| near(*g, MM)), "{g:?}");
+        assert_eq!(faults, 0);
     }
 
     /// ryueda 16.C: the fill's subjects are DRC's, so a rule the fill
