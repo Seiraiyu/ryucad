@@ -19,6 +19,7 @@ use ryukei::measure::{MassOptions, mass};
 use ryukei::name::OpKey;
 use ryukei::primitive;
 use ryukei::topo::Body;
+use ryukei_testkit::right::misplaced;
 
 /// A solid by formula: positive inside.
 type Inside<'a> = &'a (dyn Fn(Point3) -> f64 + Sync);
@@ -1375,13 +1376,66 @@ fn a_strip_a_volume_cannot_show_is_not_lost() {
         0.005124732399591897,
         -0.0003114961861375314,
     );
-    for (op, want) in [
-        (BooleanOp::Subtract, Inclusion::Inside),
-        (BooleanOp::Intersect, Inclusion::Outside),
-        (BooleanOp::Unite, Inclusion::Inside),
-    ] {
-        match together(op, &ring, &tools) {
-            Ok(body) => assert_eq!(point_in_body(&body, strip).unwrap(), want, "{op:?}"),
+    right_at_or_refused(&ring, &tools, strip);
+}
+
+/// A sphere under a torus, a frustum, a block and a larger sphere, one
+/// hundred nanometres off a grid: a strip of it some 20 µm across is
+/// outside all four. The unite once lost it and the intersect kept it
+/// (#2504, layout 84319 of its comparison).
+#[test]
+fn a_strip_between_four_tools_is_not_lost() {
+    let i = &Rigid::IDENTITY;
+    let ball = primitive::sphere(OpKey(1), 0.04, i).unwrap().0;
+    let turned = |by: f64| Rigid::rotation(UnitVector3::Z, by);
+    let ring = primitive::torus(OpKey(10), 0.048, 0.012, i).unwrap().0;
+    let stub = primitive::frustum(OpKey(11), 0.02, 0.01, 0.016, i)
+        .unwrap()
+        .0;
+    let block = primitive::block(OpKey(12), 0.0075, 0.0275, 0.03, i)
+        .unwrap()
+        .0;
+    let large = primitive::sphere(OpKey(13), 0.065, i).unwrap().0;
+    let tools = [
+        (ring, at(0.01, 0.015, 0.0)),
+        (
+            stub,
+            laid(UnitVector3::X, [-0.03, 0.0179998, 0.005])
+                .then_after(&turned(core::f64::consts::FRAC_PI_2)),
+        ),
+        (
+            block,
+            laid(UnitVector3::X, [0.01375, 0.04000005, 0.01375])
+                .then_after(&turned(core::f64::consts::PI)),
+        ),
+        (large, at(0.005, 0.025, -0.0199999)),
+    ];
+    let strip = Point3::new(
+        -0.007131337679130683,
+        -0.03819302314782108,
+        -0.009462358798759275,
+    );
+    right_at_or_refused(&ball, &tools, strip);
+}
+
+/// Each operation has `p` on the right side, or is refused as uncertain.
+/// The point is chosen where a volume, or points at random, show nothing.
+fn right_at_or_refused(solid: &Body, tools: &[(Body, Rigid)], p: Point3) {
+    let given: Vec<Tool> = (1..)
+        .zip(tools)
+        .map(|(k, (body, place))| Tool {
+            key: ToolKey(k),
+            body,
+            place: *place,
+        })
+        .collect();
+    for op in [BooleanOp::Subtract, BooleanOp::Intersect, BooleanOp::Unite] {
+        match together(op, solid, tools) {
+            Ok(b) => assert_eq!(
+                misplaced(op, solid, &given, &b, &[p]),
+                (vec![], 1),
+                "{op:?}"
+            ),
             Err(e) => assert!(format!("{e:?}").contains("Uncertain"), "{op:?}: {e:?}"),
         }
     }
