@@ -1,28 +1,30 @@
-name: Scratch ryueda 29 release checks
+name: Scratch ryueda 29 cost per edit
 on:
   push:
-    branches: [scratch/ryueda-29-rel2]
+    branches: [scratch/ryueda-29-cost]
 permissions:
   contents: read
 jobs:
-  rel:
-    name: ${{ matrix.name }}
+  cost:
     runs-on: ubuntu-latest
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      max-parallel: 3
-      matrix:
-        include:
-          - name: 2708 copper
-            rev: e465810d9d1de1c08142ef059a73d9b79a3136a6
-            run: cargo test -p ryu-copper --release
-          - name: 2708 ryueda
-            rev: e465810d9d1de1c08142ef059a73d9b79a3136a6
-            run: cargo test -p ryueda --release --no-fail-fast --test determinism --test board_props --test scoped_rules
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
-        with: {ref: "${{ matrix.rev }}"}
-      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - run: cp edit.py /tmp/edit.py
+      - uses: actions/checkout@v4
+        with: {ref: "981291652844672d179e56d57102d35a4e544d9c"}
       - run: rustup toolchain install
-      - run: ${{ matrix.run }}
+      - run: cargo build -p ryueda --release
+      - run: sh scripts/fetch-import-corpus.sh --no-kicad /tmp/corp > /dev/null 2>&1 || true
+      - run: |
+          set -eu
+          export RYUEDA_NO_DAEMON=1 R=$PWD/target/release/ryueda
+          mkdir /tmp/with; cd /tmp/with; $R init > /dev/null
+          P=$(find /tmp/corp -iname 'LimeSDR-USB_1v4.PrjPcb' | head -1); echo "$P"
+          $R import design "$P" | head -c 300; echo
+          cp -r /tmp/with /tmp/without
+          python3 - <<'Q'
+          import json,glob
+          f=glob.glob("/tmp/without/imports/*.json")[0]; r=json.load(open(f)); print(r["format"],len(r.pop("rounded"))); r["format"]=3; json.dump(r,open(f,"w"),indent=2)
+          Q
+          for i in 1 2 3; do python3 /tmp/edit.py $R /tmp/with 15; python3 /tmp/edit.py $R /tmp/without 15; done
