@@ -1,0 +1,25 @@
+J2 A10802 U | RIGHT f11 pib-wrong 0/3814 both 0 pib-only 0 mesh-only 0 close 0 chord 2.3e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 694038 | 
+J2 A10106 S | RIGHT f11 pib-wrong 0/3960 both 0 pib-only 0 mesh-only 0 close 0 chord 1.6e-6 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 222842 | 
+J2 A2159 S | RIGHT f9 pib-wrong 0/3917 both 0 pib-only 0 mesh-only 0 close 0 chord 6.3e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 71256 | 
+J2 A1380 S | RIGHT f12 pib-wrong 0/3658 both 0 pib-only 0 mesh-only 0 close 0 chord 1.0e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 548678 | 
+J2 A10284 I | RIGHT f8 pib-wrong 0/3895 both 0 pib-only 0 mesh-only 0 close 0 chord 6.4e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 33556 | 
+J2 A6078 S | RIGHT f9 pib-wrong 0/3828 both 0 pib-only 0 mesh-only 0 close 0 chord 2.2e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 126236 | 
+J2 A2016 U | RIGHT f17 pib-wrong 0/3751 both 0 pib-only 0 mesh-only 0 close 0 chord 1.9e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 14894 | 
+J2 A4752 U | RIGHT f8 pib-wrong 0/3974 both 0 pib-only 0 mesh-only 0 close 0 chord 6.0e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 643136 | 
+J2 A11774 S | RIGHT f7 pib-wrong 0/3919 both 0 pib-only 0 mesh-only 0 close 0 chord 6.5e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 328916 | 
+J2 A1739 I | RIGHT f18 pib-wrong 0/3551 both 0 pib-only 0 mesh-only 0 close 0 chord 1.0e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 8364 | 
+J2 A14658 S | RIGHT f5 pib-wrong 0/3973 both 0 pib-only 0 mesh-only 0 close 0 chord 2.5e-6 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 284866 | 
+J2 A3993 I | RIGHT f21 pib-wrong 0/3978 both 0 pib-only 0 mesh-only 0 close 0 chord 2.5e-6 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 11358 | 
+J2 A2877 U | RIGHT f5 pib-wrong 0/3971 both 0 pib-only 0 mesh-only 0 close 0 chord 1.5e-6 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 99974 | 
+J2 A3631 I | RIGHT f10 pib-wrong 0/3794 both 0 pib-only 0 mesh-only 0 close 0 chord 2.0e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 65388 | 
+J2 A8318 S | RIGHT f4 pib-wrong 0/3984 both 0 pib-only 0 mesh-only 0 close 0 chord 2.7e-6 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 17910 | 
+J2 A13580 U | RIGHT f17 pib-wrong 0/3798 both 0 pib-only 0 mesh-only 0 close 0 chord 1.6e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 446620 | 
+J2 A3136 S | RIGHT f3 pib-wrong 0/3771 both 0 pib-only 0 mesh-only 0 close 0 chord 1.0e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 655582 | 
+J2 A8072 S | RIGHT f8 pib-wrong 0/3889 both 0 pib-only 0 mesh-only 0 close 0 chord 5.6e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 246938 | 
+J2 A14311 S | RIGHT f5 pib-wrong 0/3985 both 0 pib-only 0 mesh-only 0 close 0 chord 4.1e-6 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 154734 | 
+J2 A9098 I | RIGHT f8 pib-wrong 0/3855 both 0 pib-only 0 mesh-only 0 close 0 chord 3.7e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 52200 | 
+J2 A9686 U | LOOK f13 pib-wrong 1/3890 both 0 pib-only 0 mesh-only 0 close 1 chord 7.7e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 288354 | close 0.01291179661177456 0.0019729481770603785 0.03191699210351997 near 4.4e-8
+J2 A2290 I | RIGHT f7 pib-wrong 0/3842 both 0 pib-only 0 mesh-only 0 close 0 chord 2.6e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 3824 | 
+J2 A2949 S | RIGHT f2 pib-wrong 0/3900 both 0 pib-only 0 mesh-only 0 close 0 chord 5.0e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 1413812 | 
+J2 A12055 I | RIGHT f25 pib-wrong 0/3770 both 0 pib-only 0 mesh-only 0 close 0 chord 2.4e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 107992 | 
+J2 A1169 S | RIGHT f14 pib-wrong 0/3848 both 0 pib-only 0 mesh-only 0 close 0 chord 2.4e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 760756 | 
