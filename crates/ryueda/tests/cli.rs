@@ -744,18 +744,40 @@ fn title_blocks_and_locks_run_dry_and_undo() {
         "board/acme.json",
         r#"{"name": "Acme", "variants": {"first": {"size": [100000000, 20000000], "cells": [{"rect": [0, 0, 60000000, 20000000], "label": "TITLE", "text": "{title}", "size": 3500000}]}}}"#,
     );
+    // Each written with its --dry-run (`every_write_has_a_dry_run_entry`),
+    // then run without it.
     let steps: [(&str, &[&str]); 6] = [
         (
             "board",
-            &["title-block", "put", "acme", "--json", "@acme.json"],
+            &[
+                "title-block",
+                "put",
+                "acme",
+                "--json",
+                "@acme.json",
+                "--dry-run",
+            ],
         ),
-        ("board", &["style", "title-block", "set", "title=T"]),
-        ("board", &["style", "title-block", "unset", "title"]),
-        ("board", &["title-block", "remove", "acme"]),
-        ("passives", &["style", "lock", "title_block.organisation"]),
-        ("passives", &["style", "unlock", "title_block.organisation"]),
+        (
+            "board",
+            &["style", "title-block", "set", "title=T", "--dry-run"],
+        ),
+        (
+            "board",
+            &["style", "title-block", "unset", "title", "--dry-run"],
+        ),
+        ("board", &["title-block", "remove", "acme", "--dry-run"]),
+        (
+            "passives",
+            &["style", "lock", "title_block.organisation", "--dry-run"],
+        ),
+        (
+            "passives",
+            &["style", "unlock", "title_block.organisation", "--dry-run"],
+        ),
     ];
-    for (sub, args) in steps {
+    for (sub, dry) in steps {
+        let args = &dry[..dry.len() - 1];
         let run = |args: &[&str]| {
             let (code, v) = p.run_in(&p.daemon, sub, args);
             assert_eq!(code, 0, "{args:?}: {v}");
@@ -763,7 +785,7 @@ fn title_blocks_and_locks_run_dry_and_undo() {
         };
         let files = || ryueda_files(&p.daemon.join(sub));
         let before = files();
-        let v = run(&[args, &["--dry-run"]].concat());
+        let v = run(dry);
         assert_eq!(v["dry_run"], json!(true), "{args:?}: {v}");
         assert!(files() == before, "{args:?} --dry-run wrote");
         run(args);
@@ -2645,7 +2667,8 @@ fn the_clis_absolute_paths_are_the_path_params() {
 fn every_write_has_a_dry_run_entry() {
     let proto = include_str!("../src/proto.rs");
     let at = proto.find("    pub fn mutates(&self) -> bool {").unwrap();
-    let body = &proto[at..at + proto[at..].find("\n    }\n").unwrap()];
+    // The writes come first; the reads are named after them (#2566).
+    let body = &proto[at..at + proto[at..].find("// These read.").unwrap()];
     let mut renames = std::collections::BTreeMap::new();
     let lines: Vec<&str> = proto.lines().collect();
     for (i, l) in lines.iter().enumerate() {
