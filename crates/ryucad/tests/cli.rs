@@ -9591,8 +9591,13 @@ fn reference_imports_from_the_cli() {
         "7850 kg/m^3",
         "--default",
     ]);
-    let w = p.ok(&["mass", &solid]);
-    assert_eq!(w["reference"], true, "{w}");
+    // Weighed from its display mesh, and said to be an estimate (#1940).
+    let (code, v) = p.both_from("", &["mass", &solid]);
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["result"]["reference"], true, "{v}");
+    let said = v["warnings"].as_array().unwrap();
+    assert_eq!(said.len(), 1, "{v}");
+    assert!(said[0].as_str().unwrap().contains("an estimate"), "{v}");
     // A fixed time stamp: the in-process and daemon runs must write the same
     // header whatever second each runs in (#607).
     p.ok(&[

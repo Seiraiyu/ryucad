@@ -53,7 +53,10 @@ pub(crate) fn cache_login(disk: Option<&crate::cache::Disk>) -> Result<Value> {
 /// assemblies side by side and then each assembly's model, which places
 /// what it holds. Its remote reads come a depth at a time; what the remote
 /// lacks is built and sent behind, as any rebuild's is. A failing part is
-/// left to `rebuild` to report.
+/// left to `rebuild` to report. A remote too slow once, or failing once, is
+/// waited for once (#2548): fetching is what this is for. `skipped` counts
+/// what was built because the remote was skipped all the same, apart from
+/// what it lacked.
 pub(crate) fn cache_warm(session: &mut Session, part: Option<&str>) -> Result<Value> {
     let parts: Vec<Id> = match part {
         Some(p) => {
@@ -70,10 +73,13 @@ pub(crate) fn cache_warm(session: &mut Session, part: Option<&str>) -> Result<Va
         let n = |k: &str| remote.as_ref().and_then(|r| r[k].as_u64()).unwrap_or(0);
         (
             d.map_or(0, crate::cache::Disk::stored),
+            d.map_or(0, crate::cache::Disk::unasked),
             n("hits"),
             n("bytes_in"),
         )
     };
+    let remote = disk.as_deref().and_then(crate::cache::Disk::remote);
+    let _patient = remote.as_ref().map(crate::cache::remote::Remote::patiently);
     let before = counts(&disk);
     session.rebuild_parts(&parts)?;
     for id in &parts {
@@ -91,8 +97,9 @@ pub(crate) fn cache_warm(session: &mut Session, part: Option<&str>) -> Result<Va
     Ok(json!({
         "parts": parts.len(),
         "built": after.0 - before.0,
-        "fetched": after.1 - before.1,
-        "fetched_bytes": after.2 - before.2,
+        "skipped": after.1 - before.1,
+        "fetched": after.2 - before.2,
+        "fetched_bytes": after.3 - before.3,
         "remote": remote_stats(disk.as_deref()),
     }))
 }

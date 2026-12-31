@@ -207,7 +207,23 @@ fn snug_fits_are_clear_or_touching_under_rounded_poses() {
                 }],
             );
             match r {
-                Ok((body, _)) if body.faces().next().is_none() => {}
+                // Nothing shared: right where no point is in both.
+                Ok((body, _)) if body.faces().next().is_none() => {
+                    if seed == 0 {
+                        let tools = [Tool {
+                            key: ToolKey(1),
+                            body: &b,
+                            place,
+                        }];
+                        ryukei_testkit::right::assert_right(
+                            name,
+                            BooleanOp::Intersect,
+                            &a,
+                            &tools,
+                            &body,
+                        );
+                    }
+                }
                 Err(Error::InvalidBoolean(BooleanError::NonManifold { .. })) => {}
                 Ok((body, _)) => bad.push(format!(
                     "{name}, seed {seed}: shares {} faces",
