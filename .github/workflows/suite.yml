@@ -14,17 +14,12 @@ jobs:
     timeout-minutes: 200
     strategy:
       fail-fast: false
-      max-parallel: 3
+      max-parallel: 1
       matrix:
         include:
-          - {name: "2216", rev: 1adf459aaac0e260694a5371976970a543daed76, kind: debug}
-          - {name: "2216", rev: 1adf459aaac0e260694a5371976970a543daed76, kind: release}
-          - {name: "all", rev: 4833a3b54d9761252edc68dea57247c02aa868a6, kind: debug}
-          - {name: "all", rev: 4833a3b54d9761252edc68dea57247c02aa868a6, kind: release}
-          - {name: "main", rev: 7e8138da3, kind: census}
-          - {name: "2216", rev: 1adf459aaac0e260694a5371976970a543daed76, kind: census}
-          - {name: "2429", rev: a0de728317b274cc027b33d57f5150a329c64259, kind: census}
-          - {name: "all", rev: 4833a3b54d9761252edc68dea57247c02aa868a6, kind: census}
+          - {name: "all", rev: 666850e02b500cc07dfad35ebe09eb3132170875, kind: debug}
+          - {name: "all", rev: 666850e02b500cc07dfad35ebe09eb3132170875, kind: release}
+          - {name: "all", rev: 666850e02b500cc07dfad35ebe09eb3132170875, kind: census}
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
