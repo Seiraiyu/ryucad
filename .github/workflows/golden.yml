@@ -11,11 +11,11 @@ jobs:
     timeout-minutes: 120
     strategy:
       fail-fast: false
-      max-parallel: 1
+      max-parallel: 2
       matrix:
         include:
-          - {name: small, rev: f942b3239012ae610bfe133b5f472e6ed8e1c8ea}
-          - {name: router, rev: 9599c8fa53b68527aaab5b27a086cad8f5ce99ff}
+          - {name: "2402", rev: 09f25296decb5b6f577424964f99f93ac51dbbc7}
+          - {name: "2519", rev: ef51d5e76c44501524a3de44327364c2b13263de}
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
@@ -25,7 +25,7 @@ jobs:
           git config user.name scratch; git config user.email scratch@example.invalid
           git worktree add --detach /tmp/r ${{ matrix.rev }}
           cd /tmp/r
-          git merge --no-edit 0905ea95bd2d05ae5b52a0928afcfb9653d74559
+          git merge --no-edit a3642b225fdb736e093cc8fd44c521df89931a3c
           rustup toolchain install
           UPDATE_GOLDEN=1 cargo test -p ryueda --release --no-fail-fast --test determinism || true
           mkdir -p /tmp/out
