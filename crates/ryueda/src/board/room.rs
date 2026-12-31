@@ -221,9 +221,13 @@ impl Areas {
     }
 }
 
-/// The sides a pad is in a room by: the bottom when it is on it.
-pub(crate) fn pad_sides(bottom: bool) -> [bool; 2] {
-    [!bottom, bottom]
+/// The sides a pad is in a room by, those it has copper on: a through pad
+/// both, and one on inner layers alone both, as an inner layer's copper is.
+pub(crate) fn pad_sides(top: bool, bottom: bool) -> [bool; 2] {
+    match (top, bottom) {
+        (false, false) => [true, true],
+        on => on.into(),
+    }
 }
 
 /// The sides a via is on: its outer ends, or both when it is buried.
@@ -418,7 +422,7 @@ fn judged(s: &BoardShapes, last: Option<(Membership, &Dirty)>) -> (Membership, V
         judge(c.owner.clone(), &c.shape, [!c.bottom, c.bottom]);
     }
     for p in s.pads.iter().filter(|p| again(&p.reference)) {
-        judge(p.reference.clone(), &p.copper, pad_sides(p.bottom));
+        judge(p.reference.clone(), &p.copper, pad_sides(p.top, p.bottom));
     }
     let asks = |ids: Option<&BTreeSet<&str>>, id: &str| ids.is_none_or(|i| i.contains(id));
     let tracks = asked.as_ref().map(|a| &a.tracks);
@@ -738,6 +742,36 @@ mod tests {
             "a top part isn't in a bottom room"
         );
         assert!(membership(&board(10 * MM, 10 * MM)).is_empty());
+    }
+
+    /// ryueda 29: a through pad is on both sides, so a room of either
+    /// holds it; it was in a bottom room alone.
+    #[test]
+    fn a_through_pad_is_in_a_room_of_either_side() {
+        let mut s = board(30 * MM, 20 * MM);
+        s.room(
+            "hv",
+            (0, 0, 10 * MM, 10 * MM),
+            json!({"everything": true}),
+            false,
+        )
+        .through("J1", "1", (5 * MM, 5 * MM), 2 * MM, MM, Some("a"))
+        .smd("R1", "1", (2 * MM, 2 * MM), (MM, MM), Some("a"));
+        // A pad on inner layers alone, as their other copper, is on both.
+        let mut inner = s.pads[0].clone();
+        inner.reference = "b:J1/2".into();
+        (inner.top, inner.bottom, inner.inner) = (false, false, true);
+        s.pads.push(inner);
+        let mut held = |sides: Vec<PlacementSide>| -> Vec<String> {
+            s.rooms[0].sides = sides;
+            membership(&s).by.into_keys().collect()
+        };
+        assert_eq!(held(vec![]), ["b:J1/1", "b:J1/2", "b:R1/1"]);
+        assert_eq!(
+            held(vec![PlacementSide::Top]),
+            ["b:J1/1", "b:J1/2", "b:R1/1"]
+        );
+        assert_eq!(held(vec![PlacementSide::Bottom]), ["b:J1/1", "b:J1/2"]);
     }
 
     /// ryueda 27.A: where no room holds anything, or there is none, an item

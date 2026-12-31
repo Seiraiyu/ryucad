@@ -1751,6 +1751,26 @@ pub(crate) mod tests {
             let warned = crate::error::Code::RuleScopeUnreliable;
             assert!(live.check().findings.iter().all(|f| f.code != warned));
         }
+        // A plated hole's ring is on both sides, so a room of either opens
+        // both its faces, as it holds a through pad (#2657).
+        for side in ["top", "bottom"] {
+            let (path, drawn) = room(0);
+            let mut v: serde_json::Value = serde_json::from_str(&drawn).unwrap();
+            v["sides"] = json!([side]);
+            let rules = ("boards/b/rules.json".to_owned(), rules.to_string());
+            let (_d, p, _) = placed_with(&[hole(0), (path, v.to_string()), rules]);
+            let live = Live::build(&p, &p.boards[&id]).unwrap();
+            let s = &live.check().shapes;
+            let ring = s.pads.iter().find(|x| x.reference == "b:hole/h0").unwrap();
+            for m in &ring.openings.mask {
+                let m = m.as_ref().unwrap();
+                assert_eq!(
+                    (m.change_nm, m.source.as_str()),
+                    (123_000, "rule:in"),
+                    "{side}"
+                );
+            }
+        }
     }
 
     /// #2209, #2210: who lies in a pour is carried over an edit, and is
