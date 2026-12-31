@@ -249,7 +249,7 @@ fn header(ui: &mut egui::Ui, ws: &mut Workspace, list: &crate::core::drawings::L
         {
             ui.weak(format!("score {score}"));
         }
-        if ws.drawings.loading || ws.drawings.saving {
+        if ws.drawings.loading || ws.drawings.writing() {
             ui.spinner();
         }
     });
@@ -300,7 +300,7 @@ fn chosen_ui(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
                 }
             }
             let gate = ws.control("drawing.edit");
-            let saving = ws.drawings.saving;
+            let saving = ws.drawings.writing();
             let mut keys = form::Keys::default();
             let mut dirty = false;
             if let Some(f) = &mut ws.drawings.form {

@@ -583,6 +583,12 @@ pub struct Tile {
 }
 
 impl Tile {
+    /// Whether a write is on its way, or the drawing not read again since:
+    /// what is shown is older than the write, so nothing else is written.
+    pub fn writing(&self) -> bool {
+        self.saving || self.wrote.is_some()
+    }
+
     /// The chosen drawing and sheet, else the list's first.
     pub fn first_choice(&self) -> Option<(String, String)> {
         if let Some(c) = &self.chosen {

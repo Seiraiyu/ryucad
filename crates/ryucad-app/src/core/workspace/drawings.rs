@@ -137,8 +137,20 @@ impl Workspace {
         });
         self.drawings.saving = true;
         self.drawings.error = None;
-        self.drawings.note = None;
         self.send(req, Route::Drawings(drawings::Asked::DrawingWrite));
+    }
+
+    /// Whether a drag or an Apply may write now. One write at a time: a
+    /// second would be refused by the first's own revision, or take its
+    /// place where a refused one is made again (#2540). Says so if not.
+    fn may_write(&mut self) -> bool {
+        let writing = self.drawings.writing();
+        self.drawings.note = writing.then(|| {
+            "The last change to the drawing is still being saved, so this one wasn't made. \
+             Make it again in a moment"
+                .into()
+        });
+        !writing
     }
 
     /// A drag of what was picked on the sheet, let go `d` mm from where it
@@ -148,7 +160,11 @@ impl Workspace {
             return;
         };
         match crate::core::drawings::drag_ops(s, pick, d) {
-            Ok(ops) => self.write_drawing(ops, None),
+            Ok(ops) => {
+                if self.may_write() {
+                    self.write_drawing(ops, None);
+                }
+            }
             Err(why) => self.drawings.note = Some(why.to_owned()),
         }
     }
@@ -159,7 +175,9 @@ impl Workspace {
         match f.op() {
             Ok(op) => {
                 let sent = Some(Box::new(f.clone()));
-                self.write_drawing(json!([op]), sent);
+                if self.may_write() {
+                    self.write_drawing(json!([op]), sent);
+                }
             }
             Err(why) => self.drawings.note = Some(why),
         }
@@ -304,6 +322,9 @@ impl crate::core::drawings::Tile {
                         // drawing itself, else said; what was typed stays.
                         if let Some(w) = &mut self.wrote {
                             w.refused = true;
+                        } else {
+                            // The tile has shown another part since.
+                            self.error = Some(e);
                         }
                         fx.then(Then::ReadDrawingList);
                     }

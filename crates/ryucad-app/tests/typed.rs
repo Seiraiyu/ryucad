@@ -969,3 +969,73 @@ fn a_drawings_form_opened_again_before_its_save_lands_shows_what_was_saved() {
     let form = ws.drawings.form.as_ref().expect("open");
     assert_eq!((&*form.value.read, form.dirty()), ("0.2 mm", false));
 }
+
+/// Where the shown sheet has view `v1`.
+fn view_at(ws: &Workspace) -> [f64; 2] {
+    ws.drawings.sheet.as_ref().unwrap().view("v1").unwrap().at
+}
+
+/// A second drag before the first is saved isn't made, and says so; the
+/// first is, refused or not (#2540).
+#[test]
+fn a_drag_made_while_one_is_saved_is_said_and_loses_neither() {
+    let p = Project::new().with_drawing();
+    let mut ws = tolerance_typed(&p);
+    ws.drawings.choose(None);
+    let v1 = Pick::View("v1".into());
+    for refused in [true, false] {
+        let from = view_at(&ws);
+        let _lib = refused.then(|| dependency_added(&p, &mut ws));
+        ws.drag_drawing(&v1, [10.0, 0.0]);
+        ws.drag_drawing(&v1, [0.0, 7.0]);
+        // Nor while the first is answered but the sheet not read again.
+        let answered = |ws: &Workspace| !ws.drawings.saving && ws.drawings.writing();
+        assert!(ws.wait_until(WAIT, answered));
+        ws.drag_drawing(&v1, [0.0, 7.0]);
+        settled(&mut ws);
+        assert_eq!(view_at(&ws), [from[0] + 10.0, from[1]]);
+        let note = ws.drawings.note.as_deref().expect("said");
+        assert!(note.contains("still being saved"), "{note}");
+        assert!(ws.drawings.error.is_none() && !ws.drawings.writing());
+        ws.drag_drawing(&v1, [0.0, 7.0]);
+        settled(&mut ws);
+        assert_eq!(view_at(&ws), [from[0] + 10.0, from[1] + 7.0]);
+        assert_eq!(ws.drawings.note, None);
+    }
+}
+
+/// The same of a drag and an Apply, either first: what was typed stays.
+#[test]
+fn a_drag_and_an_apply_in_a_row_lose_neither() {
+    for (refused, drag_first) in [(true, true), (true, false), (false, true), (false, false)] {
+        let p = Project::new().with_drawing();
+        let mut ws = tolerance_typed(&p);
+        let (v1, from) = (Pick::View("v1".into()), view_at(&ws));
+        let _lib = refused.then(|| dependency_added(&p, &mut ws));
+        let drag = |ws: &mut Workspace| ws.drag_drawing(&v1, [10.0, 0.0]);
+        let apply = Workspace::save_drawing_dimension;
+        if drag_first {
+            drag(&mut ws);
+            apply(&mut ws);
+        } else {
+            apply(&mut ws);
+            drag(&mut ws);
+        }
+        settled(&mut ws);
+        let tolerance = |p: &Project| dimension(p)["tolerance"]["symmetric"].clone();
+        let made = (view_at(&ws)[0] == from[0] + 10.0, tolerance(&p) == "0.2 mm");
+        assert_eq!(made, (drag_first, !drag_first));
+        let note = ws.drawings.note.as_deref().expect("said");
+        assert!(note.contains("still being saved"), "{note}");
+        if drag_first {
+            assert_eq!(ws.drawings.form.as_ref().unwrap().value.text, "0.2 mm");
+            apply(&mut ws);
+        } else {
+            drag(&mut ws);
+        }
+        settled(&mut ws);
+        assert_eq!(view_at(&ws), [from[0] + 10.0, from[1]]);
+        assert_eq!(tolerance(&p), "0.2 mm");
+        assert_eq!(ws.drawings.note, None);
+    }
+}
