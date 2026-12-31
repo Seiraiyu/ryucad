@@ -53,6 +53,7 @@ pub mod progress;
 pub mod props;
 pub mod recent;
 pub mod releases;
+pub mod route;
 pub mod sample;
 pub mod section;
 pub mod settings;
