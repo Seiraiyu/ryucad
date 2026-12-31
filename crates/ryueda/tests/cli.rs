@@ -2984,6 +2984,27 @@ fn an_address_with_a_password_is_refused() {
             assert!(said.contains("dependency_fetch_failed"), "{said}");
         }
     }
+    // Mistyped, so read as something else: `say` holds what is echoed.
+    for url in [
+        "me:s3cret@git.example.invalid/path",
+        "me:p/s3cret@git.example.invalid:path",
+        "me:p\\s3cret@git.example.invalid:path",
+        ":s3cret@git.example.invalid:path",
+        "s3cret@git.example.invalid/path",
+        "me@example.invalid:s3cret@git.example.invalid:path",
+        "ssh://me%3As3cret@git.example.invalid/x",
+        "https:/me:s3cret@git.example.invalid/x",
+        "https:me:s3cret@git.example.invalid/x",
+        "https:///me:s3cret@git.example.invalid/x",
+        "htps://s3cret@git.example.invalid/x?token=s3cret",
+        "git.example.invalid/x?token=s3cret",
+    ] {
+        for root in p.tops() {
+            let (code, said) = add(root, url);
+            assert_ne!(code, Some(0), "{said}");
+            assert!(said.contains("***"), "{said}");
+        }
+    }
 }
 
 /// #2687: a project already holding a credential in an address opens and

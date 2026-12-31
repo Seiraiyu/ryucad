@@ -81,11 +81,13 @@ fn section_text(p: &Value) -> String {
 /// content <hash>`), and an instance of another project's part as `rev =
 /// fasteners:m6-bolt @ label B`.
 pub fn textconv_named(bytes: &[u8], names: &BTreeMap<String, String>) -> Vec<u8> {
-    let Some(Value::Object(o)) = std::str::from_utf8(bytes)
-        .ok()
-        .and_then(|t| serde_json::from_str::<Value>(t).ok())
-    else {
+    let Ok(text) = std::str::from_utf8(bytes) else {
         return bytes.to_vec();
+    };
+    let o = match serde_json::from_str::<Value>(text) {
+        Ok(Value::Object(o)) => o,
+        Ok(_) => return bytes.to_vec(),
+        Err(_) => return ryu_doc::address::noted_text(text, "ryucad").into_bytes(),
     };
     let kind = o.get("kind").and_then(Value::as_str);
     let mut header = kind.unwrap_or("json").to_owned();
@@ -106,6 +108,14 @@ pub fn textconv_named(bytes: &[u8], names: &BTreeMap<String, String>) -> Vec<u8>
     let mut lines = Vec::new();
     let mut last = Vec::new();
     let named = |id: &str| names.get(id).cloned().unwrap_or_else(|| id.to_owned());
+    // An address beside the dependencies': a conflict's sides (#2687).
+    if matches!(kind, Some("ryucad.project" | crate::doc::lock::KIND)) {
+        for (k, x) in rest.iter_mut() {
+            if !matches!(k.as_str(), "dependencies" | "projects") {
+                ryu_doc::address::note_all(k, x, "ryucad");
+            }
+        }
+    }
     match kind {
         Some("ryucad.project") => {
             let own = dependency_names(&Value::Object(o.clone()));

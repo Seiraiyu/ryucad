@@ -405,7 +405,7 @@ pub(crate) fn prepare(
         let mut out = Prefetched::new();
         let stage = job.begin(ryu_session::job::Phase::Fetch, "repositories", repos.len());
         for (url, paths) in repos {
-            if let Err(e) = stage.step(|| address::masked(&url)) {
+            if let Err(e) = stage.step(|| address::guarded(&url).0) {
                 out.insert(url, (paths, Err(e)));
                 break;
             }
@@ -584,7 +584,7 @@ pub fn add(
     session.check_project_revision(expected)?;
     address::note(url);
     if let Some(why) = address::password_fault(url).or_else(|| url_fault(url)) {
-        return Err(invalid("url", why).with("url", address::masked(url)));
+        return Err(invalid("url", why).with("url", address::guarded(url).0));
     }
     if let Some(why) = path_fault(path) {
         return Err(invalid("path", why).with("path", path));

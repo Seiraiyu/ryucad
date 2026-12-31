@@ -3,16 +3,15 @@
 //! cause under gix's own error can quote any URL the fetch met. Errors
 //! reach agents, logs and issue reports, so URLs in them go through here.
 
-pub use ryu_doc::address::masked as url;
-use ryu_doc::address::{is_http, user_part};
+use ryu_doc::address::{guarded, is_http, masked as url, user_part};
 
 /// `text`, a failed fetch's words, without the credentials of `own`, the
-/// URL asked for: `own` as [`url`] writes it, and what it holds taken
+/// URL asked for: `own` as [`guarded`] writes it, and what it holds taken
 /// out wherever else it stands. Every other HTTP URL (a redirect's, or one
 /// Git's configuration put in its place) is cut to its scheme and host:
 /// any part of such a URL may be a token.
 pub(super) fn reason(text: &str, own: &str) -> String {
-    let shown = url(own);
+    let shown = guarded(own).0;
     // First, as written: it may hold what ends a URL in a text.
     let text = if shown == own {
         text.to_owned()
@@ -46,7 +45,28 @@ const TOKEN: usize = 12;
 /// first: its password, its query, and an HTTP URL's user name and the
 /// query's values where long enough for a token ([`TOKEN`]).
 fn secrets(url: &str) -> Vec<String> {
+    let mut out = held_in(url);
+    let decoded: Vec<String> = out.iter().map(|s| decoded(s)).collect();
+    out.extend(decoded);
+    out.retain(|s| !s.is_empty());
+    out.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    out.dedup();
+    out
+}
+
+/// [`secrets`] as written, in any order.
+fn held_in(url: &str) -> Vec<String> {
     let mut out = Vec::new();
+    // As Git reads it a URL's user is one: judged below. A mistyped one
+    // has what it may hold taken whole, and its password alone.
+    if !(is_http(url) && user_part(url).is_some()) {
+        for s in guarded(url).1 {
+            let s = decoded(s);
+            let s = s.trim_matches(['/', '\\']);
+            out.push(s.to_owned());
+            out.extend(s.split_once(':').map(|(_, p)| p.to_owned()));
+        }
+    }
     let Some(start) = url.find("://").map(|i| i + 3) else {
         return out;
     };
@@ -69,11 +89,6 @@ fn secrets(url: &str) -> Vec<String> {
                 .filter(|v| v.len() >= TOKEN),
         );
     }
-    let decoded: Vec<String> = out.iter().map(|s| decoded(s)).collect();
-    out.extend(decoded);
-    out.retain(|s| !s.is_empty());
-    out.sort_by_key(|s| std::cmp::Reverse(s.len()));
-    out.dedup();
     out
 }
 

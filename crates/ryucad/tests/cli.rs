@@ -10982,6 +10982,27 @@ fn an_address_with_a_password_is_refused() {
             assert!(said.contains("dependency_fetch_failed"), "{said}");
         }
     }
+    // Mistyped, so read as something else: `say` holds what is echoed.
+    for url in [
+        "me:s3cret@git.example.invalid/path",
+        "me:p/s3cret@git.example.invalid:path",
+        "me:p\\s3cret@git.example.invalid:path",
+        ":s3cret@git.example.invalid:path",
+        "s3cret@git.example.invalid/path",
+        "me@example.invalid:s3cret@git.example.invalid:path",
+        "ssh://me%3As3cret@git.example.invalid/x",
+        "https:/me:s3cret@git.example.invalid/x",
+        "https:me:s3cret@git.example.invalid/x",
+        "https:///me:s3cret@git.example.invalid/x",
+        "htps://s3cret@git.example.invalid/x?token=s3cret",
+        "git.example.invalid/x?token=s3cret",
+    ] {
+        for root in [&p.direct, &p.daemon] {
+            let (code, said) = add(root, url);
+            assert_ne!(code, Some(0), "{said}");
+            assert!(said.contains("***"), "{said}");
+        }
+    }
 }
 
 /// #2687: a project already holding a credential in an address opens and
@@ -11053,6 +11074,106 @@ fn a_credential_already_in_a_project_is_warned_of_and_masked() {
         }
     }
     assert!(logs > 0, "the daemon has a log in {}", p.run.display());
+}
+
+/// #2687: while an address is in conflict, its three sides' credentials
+/// are in no `git diff` and no answer, whatever form they have; nor when
+/// the manifest holds Git's own conflict markers.
+#[test]
+fn a_conflict_over_an_address_shows_no_sides_credential() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.git(&["init", "-q", "-b", "main"]);
+    p.ok(&["git", "install"]);
+    // Each side's own credential: a password, a user name, and a token in
+    // a query, under a name `check` knows and under one it doesn't.
+    let url = |form: usize, side: &str| {
+        let s = format!("s3cret-{side}");
+        match form {
+            0 => format!("ssh://git:{s}@h.invalid/a.git"),
+            1 => format!("https://{s}@h.invalid/a.git"),
+            2 => format!("https://h.invalid/a.git?token={s}"),
+            3 => format!("https://h.invalid/a.git?key={s}"),
+            _ => format!("git:{s}@h.invalid:a.git"),
+        }
+    };
+    let write = |side: &str| {
+        for root in [&p.direct, &p.daemon] {
+            let at = root.join("ryucad.json");
+            let mut m: Value = serde_json::from_slice(&fs::read(&at).unwrap()).unwrap();
+            m["dependencies"] = (0..5)
+                .map(|i| {
+                    let d = json!({"name": format!("d{i}"), "path": "", "url": url(i, side)});
+                    (format!("{i}").repeat(32), d)
+                })
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+            fs::write(&at, serde_json::to_string_pretty(&m).unwrap() + "\n").unwrap();
+        }
+        p.git(&["add", "-A"]);
+        p.git(&["commit", "-q", "-m", side]);
+    };
+    write("base");
+    p.git(&["checkout", "-q", "-b", "theirs"]);
+    write("theirs");
+    p.git(&["checkout", "-q", "main"]);
+    write("ours");
+    for root in [&p.direct, &p.daemon] {
+        let merged = ryupdm::git_env::isolated()
+            .args(["-c", "user.name=Test", "-c", "user.email=t@example.com"])
+            .args(["merge", "--no-edit", "theirs"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert_eq!(merged.status.code(), Some(1));
+        let kept = fs::read_to_string(root.join("ryucad.json")).unwrap();
+        for side in ["base", "ours", "theirs"] {
+            assert!(
+                kept.matches(&format!("s3cret-{side}")).count() >= 5,
+                "{kept}"
+            );
+        }
+        for args in [
+            &["diff"][..],
+            &["diff", "HEAD"],
+            &["diff", "--base"],
+            &["diff", "--ours"],
+            &["diff", "--theirs"],
+            &["log", "-p", "--all"],
+        ] {
+            let said = git(root, args);
+            assert!(said.contains("credential hidden"), "{args:?}: {said}");
+            assert!(!said.contains("s3cret"), "{args:?}: {said}");
+        }
+        for args in [
+            &["merge", "status"][..],
+            &["merge", "status", "--pretty"],
+            &["check"],
+            &["doctor"],
+            &["diff"],
+            &["deps", "list"],
+            &["git", "textconv", "ryucad.json"],
+        ] {
+            let out = p.piped(root, args).output().unwrap();
+            let said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(!said.contains("s3cret"), "{args:?}: {said}");
+            if args[0] == "merge" {
+                assert_eq!(out.status.code(), Some(0), "{said}");
+                assert!(said.matches("h.invalid").count() >= 15, "{args:?}: {said}");
+            }
+        }
+        let marked = kept.replacen('{', "{\n<<<<<<< ours", 1);
+        fs::write(root.join("ryucad.json"), marked).unwrap();
+        let said = git(root, &["diff"]);
+        assert!(
+            said.contains("credential hidden") && !said.contains("s3cret"),
+            "{said}"
+        );
+    }
 }
 
 #[test]

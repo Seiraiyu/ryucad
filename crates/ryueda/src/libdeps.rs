@@ -281,7 +281,7 @@ pub(crate) fn fetch_all(
         .then(|| job.begin(ryu_session::job::Phase::Fetch, "repositories", repos.len()));
     for (url, paths) in repos {
         if let Some(s) = &stage
-            && let Err(e) = s.step(|| address::masked(url))
+            && let Err(e) = s.step(|| address::guarded(url).0)
         {
             out.insert(url.clone(), (paths.clone(), Err(e)));
             break;
@@ -339,7 +339,7 @@ pub fn add_url(
     if let Some(why) = address::password_fault(url) {
         return Err(Error::new(Code::DependencyInvalid, why)
             .with("param", "url")
-            .with("url", address::masked(url)));
+            .with("url", address::guarded(url).0));
     }
     if !path.is_empty() && (!crate::project::path_ok(path) || path.split('/').any(|s| s == "..")) {
         return Err(Error::new(
