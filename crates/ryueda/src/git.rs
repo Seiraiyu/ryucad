@@ -256,20 +256,28 @@ pub fn revision(root: &Path, rev: &str) -> Result<Revision> {
 
 /// The date of the last commit that touched the project at `root`, as
 /// an ISO date in UTC; empty outside Git, before the first commit, or
-/// when `files` (the session's) differ from `HEAD` (plan 18.A).
-pub fn commit_date(root: &Path, files: &Files) -> String {
-    let Ok(repo) = ryu_git::repo::repo(root) else {
-        return String::new();
+/// when `files` (the session's) differ from `HEAD` (plan 18.A). Its walk
+/// back to that commit is [`history`]'s, made ahead and kept as its is
+/// (#2631).
+pub(crate) fn commit_date(root: &Path, files: &Arc<Files>, held: &mut Histories) -> String {
+    let mut date = || -> Result<Option<i64>> {
+        let made = held.made.take();
+        let repo: Repo = ryu_git::repo::repo(root)?;
+        let head = repo.head_commit();
+        let mut made = made.filter(|m| m.head == head);
+        let Some(h) = &head else {
+            return Ok(None);
+        };
+        if !held
+            .uncommitted(&repo, Some(h), files, &mut made)?
+            .is_empty()
+        {
+            return Ok(None);
+        }
+        let walk = held.walk(&repo, h, 1, made.as_ref())?;
+        Ok(walk.commits.first().and_then(|c| c["time"].as_i64()))
     };
-    let repo: Repo = repo;
-    if repo.uncommitted(files).map_or(true, |u| !u.is_empty()) {
-        return String::new();
-    }
-    let Ok(log) = repo.log(None, 1) else {
-        return String::new();
-    };
-    log.first()
-        .and_then(|c| c["time"].as_i64())
+    (date().ok().flatten())
         .map(|t| crate::title_block::civil(t.div_euclid(86_400)))
         .unwrap_or_default()
 }
@@ -372,30 +380,82 @@ impl Histories {
     pub(crate) fn put(&mut self, made: Ahead) {
         self.made = Some(made);
     }
+
+    /// A walk from `head` of `limit` commits: the one made, else the one
+    /// kept, else walked now, the lock held; and kept for the next.
+    fn walk(
+        &mut self,
+        repo: &Repo,
+        head: &str,
+        limit: usize,
+        made: Option<&Ahead>,
+    ) -> Result<Arc<Walk>> {
+        let known = (made.and_then(|m| m.walk.as_ref()).into_iter())
+            .chain(&self.kept)
+            .find(|w| w.answer(head, limit).is_some())
+            .cloned();
+        let walk = match known {
+            Some(w) => w,
+            None => {
+                #[cfg(test)]
+                {
+                    self.walked += 1;
+                }
+                Arc::new(Walk::make(repo, head, limit, || {})?)
+            }
+        };
+        self.kept = walk.keeps().then(|| walk.clone());
+        Ok(walk)
+    }
+
+    /// What `files` hold that differs from `head`: what was made, where it
+    /// is of these very files, else compared now, the lock held.
+    fn uncommitted(
+        &mut self,
+        repo: &Repo,
+        head: Option<&str>,
+        files: &Arc<Files>,
+        made: &mut Option<Ahead>,
+    ) -> Result<Vec<Value>> {
+        match made {
+            Some(m) if Arc::ptr_eq(&m.files, files) => Ok(std::mem::take(&mut m.uncommitted)),
+            _ => {
+                #[cfg(test)]
+                {
+                    self.compared += 1;
+                }
+                repo.changed_since(head, files)
+            }
+        }
+    }
 }
 
-/// `history.log`'s work, made before the daemon's lock is taken. Whatever
-/// goes wrong here, [`history`] meets again and says.
+/// `history.log`'s work, or `{commit_date}`'s (no `limit`), made before
+/// the daemon's lock is taken. Whatever goes wrong here, [`history`] meets
+/// again and says.
 pub(crate) fn ahead(
     root: &Path,
     files: Arc<Files>,
     known: Option<Arc<Walk>>,
-    limit: usize,
+    limit: Option<usize>,
 ) -> Option<Ahead> {
+    let (limit, date) = (limit.unwrap_or(1), limit.is_none());
     let repo: Repo = ryu_git::repo::repo(root).ok()?;
     let mut walk = known;
     // Again where someone committed meanwhile, which `history` would
     // otherwise do with the lock held.
     for _ in 0..3 {
         let head = repo.head_commit();
+        let uncommitted = repo.changed_since(head.as_deref(), &files).ok()?;
         walk = match &head {
+            // Changed files have no commit's date, so nothing is walked.
+            _ if date && !uncommitted.is_empty() => walk,
             Some(h) => match walk.filter(|w| w.answer(h, limit).is_some()) {
                 Some(w) => Some(w),
                 None => Some(Arc::new(Walk::make(&repo, h, limit, || {}).ok()?)),
             },
             None => None,
         };
-        let uncommitted = repo.changed_since(head.as_deref(), &files).ok()?;
         if repo.head_commit() == head {
             return Some(Ahead {
                 head,
@@ -426,36 +486,13 @@ pub(crate) fn history(
     let made = held.made.take();
     let repo: Repo = ryu_git::repo::repo(root)?;
     let head = repo.head_commit();
-    let made = made.filter(|m| m.head == head);
+    let mut made = made.filter(|m| m.head == head);
     let mut commits = Vec::new();
     if let Some(h) = &head {
-        let known = (made.iter().filter_map(|m| m.walk.as_ref()))
-            .chain(&held.kept)
-            .find(|w| w.answer(h, limit).is_some())
-            .cloned();
-        let walk = match known {
-            Some(w) => w,
-            None => {
-                #[cfg(test)]
-                {
-                    held.walked += 1;
-                }
-                Arc::new(Walk::make(&repo, h, limit, || {})?)
-            }
-        };
+        let walk = held.walk(&repo, h, limit, made.as_ref())?;
         commits.extend_from_slice(&walk.commits[..limit.min(walk.commits.len())]);
-        held.kept = walk.keeps().then_some(walk);
     }
-    let uncommitted = match made {
-        Some(m) if Arc::ptr_eq(&m.files, files) => m.uncommitted,
-        _ => {
-            #[cfg(test)]
-            {
-                held.compared += 1;
-            }
-            repo.changed_since(head.as_deref(), files)?
-        }
-    };
+    let uncommitted = held.uncommitted(&repo, head.as_deref(), files, &mut made)?;
     Ok(json!({"commits": commits, "uncommitted": uncommitted}))
 }
 
@@ -678,6 +715,54 @@ pub(crate) mod tests {
         let whole = || git(&clone, &["fetch", "-q", "--unshallow"]);
         assert!(!Walk::make(&repo, &head, 50, whole).unwrap().keeps());
         assert!(Walk::make(&repo, &head, 50, || {}).unwrap().keeps());
+    }
+
+    /// #2631: `{commit_date}`'s walk is made without the daemon's lock and
+    /// kept, where a title block reads it alone; and the date is none as
+    /// soon as a write is answered.
+    #[test]
+    fn a_commit_date_is_walked_for_before_the_lock() {
+        let (dir, mut slot) = committed();
+        let ask = |slot: &mut Option<Session>| {
+            let c = crate::proto::Call::from_rpc("output", Some(json!({}))).unwrap();
+            crate::server::prepare(slot, &c.req, &Default::default())
+        };
+        assert!(ask(&mut slot).is_none(), "nothing reads the date");
+        let block = json!({"name": "Dated", "variants": {"first": {
+            "size": [100_000_000, 20_000_000],
+            "cells": [{"rect": [0, 0, 50_000_000, 20_000_000],
+                "text": "C {commit_date}", "size": 3_500_000}]}}});
+        let put = json!({"id": "dated", "template": block});
+        call(&mut slot, "title_block.put", put);
+        call(&mut slot, "style.title_block.set", json!({"set": [["template", "dated"]]}));
+        // The date as an answer reads it, its work made ahead.
+        let date = |slot: &mut Option<Session>, meanwhile: &dyn Fn(&mut Session)| {
+            let made = ask(slot).expect("the date is read")();
+            let s = slot.as_mut().unwrap();
+            meanwhile(s);
+            made(s);
+            let (root, files) = (s.root().to_path_buf(), s.files());
+            commit_date(&root, &files, &mut s.histories)
+        };
+        assert_eq!(date(&mut slot, &|_| {}), "", "not committed yet");
+        assert!(slot.as_ref().unwrap().histories.kept.is_none(), "walked");
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-q", "-m", "two"]);
+        assert_eq!(date(&mut slot, &|_| {}), "2026-01-01");
+        assert_eq!(under_the_lock(&slot), (0, 0), "worked out under the lock");
+        // `history.log`'s longer walk serves it, and stays the one kept.
+        log_with(&mut slot, 50, |_| {});
+        assert_eq!(date(&mut slot, &|_| {}), "2026-01-01");
+        let kept = &slot.as_ref().unwrap().histories.kept;
+        assert_eq!(kept.as_ref().unwrap().limit, 50);
+        // Another client's write, answered between the work and the date.
+        let write = |s: &mut Session| {
+            let rail = json!({"name": "VCC", "id": "vcc"});
+            let c = crate::proto::Call::from_rpc("rail.add", Some(rail)).unwrap();
+            crate::server::answer(s, None, None, c, &Default::default()).unwrap();
+        };
+        assert_eq!(date(&mut slot, &write), "");
+        assert_eq!(under_the_lock(&slot), (1, 0));
     }
 
     #[test]
