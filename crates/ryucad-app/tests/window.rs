@@ -6007,6 +6007,92 @@ fn the_status_lines_branch_takes_a_click_while_a_request_starts() {
     h.step();
     shown(&mut h, "Search commands");
 }
+
+/// Presses on the middle of `label`, changes the app by `change`, and
+/// releases there.
+fn click_across(h: &mut Harness<'static, App>, label: &str, change: impl FnOnce(&mut App)) {
+    let pos = h.get_by_label(label).rect().center();
+    let button = |pressed| egui::Event::PointerButton {
+        pos,
+        button: egui::PointerButton::Primary,
+        pressed,
+        modifiers: egui::Modifiers::NONE,
+    };
+    h.event(egui::Event::PointerMoved(pos));
+    h.step();
+    h.event(button(true));
+    h.step();
+    change(h.state_mut());
+    h.step();
+    h.event(button(false));
+    h.step();
+}
+
+/// #2195: the compare bar's buttons take a click though the diff comes, or
+/// is asked for again, between the press and the release.
+#[test]
+fn the_compare_bars_buttons_take_a_click_as_the_diff_comes() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part().committed();
+    p.ok(&["feature", "edit", "p", "base", "--param", "x=30"]);
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    menu(&mut h, "View", "Compare with HEAD");
+    frames(&mut h, compared);
+    h.run_steps(2);
+    // As it is while the diff is on its way (`false`), and once it came.
+    let diff = |loaded: bool| {
+        move |a: &mut App| {
+            let c = a.opened_mut().ws.comparing.compare.as_mut().unwrap();
+            c.loaded = loaded;
+            c.commit = loaded.then(|| "0123456789abcdef".to_owned());
+        }
+    };
+    diff(false)(h.state_mut());
+    h.run_steps(2);
+    click_across(&mut h, "Only working", diff(true));
+    assert!(h.state().opened().ws.comparing.blink.alone, "Only working");
+    click_across(&mut h, "Both", diff(false));
+    assert!(!h.state().opened().ws.comparing.blink.alone, "Both");
+    click_across(&mut h, "Stop comparing", diff(true));
+    frames(&mut h, |a| a.opened().ws.comparing.compare.is_none());
+}
+
+/// #2195: the Check out dialog's Cancel takes a click though the check-out
+/// starts or ends between the press and the release.
+#[test]
+fn the_check_out_dialogs_cancel_takes_a_click_as_it_starts_and_ends() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part().committed();
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    for busy in [true, false] {
+        let dialog = |busy: bool| {
+            move |a: &mut App| {
+                a.opened_mut().ws.branches.checkout = Some(ryucad_app::core::branches::Checkout {
+                    branch: "arm".into(),
+                    standing: "even".into(),
+                    attached: Vec::new(),
+                    expected: None,
+                    busy,
+                    refused: None,
+                });
+            }
+        };
+        dialog(!busy)(h.state_mut());
+        h.run_steps(3);
+        click_across(&mut h, "Cancel", dialog(busy));
+        let open = h.state().opened().ws.branches.checkout.is_some();
+        assert!(!open, "busy at the release: {busy}");
+    }
+}
+
 #[test]
 fn view_show_scrolls_to_every_part() {
     let _one = one_at_a_time();
