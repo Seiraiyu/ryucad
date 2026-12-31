@@ -576,6 +576,49 @@ fn testpoint_library_footprints_carry_the_flag() {
     assert!(other.flags.is_empty());
 }
 
+/// #2213: `--models` takes the library's own `.3dshapes` folder, or the
+/// folder that holds it; another library's has none of its models.
+#[test]
+fn a_models_folder_may_be_the_library_itself() {
+    use ryueda::kicad::vars::Vars;
+    let tmp = tempfile::tempdir().unwrap();
+    let pretty = tmp.path().join("Ryu.pretty");
+    std::fs::create_dir_all(&pretty).unwrap();
+    std::fs::write(
+        pretty.join("R.kicad_mod"),
+        r#"(footprint "R" (version 20241229) (generator "pcbnew")
+  (layer "F.Cu")
+  (pad "1" smd rect (at 0 0) (size 1 1) (layers "F.Cu"))
+  (model "${KICAD9_3DMODEL_DIR}/Ryu.3dshapes/R.step"))"#,
+    )
+    .unwrap();
+    let models = tmp.path().join("models");
+    for lib in ["Ryu.3dshapes", "Other.3dshapes"] {
+        std::fs::create_dir_all(models.join(lib)).unwrap();
+        std::fs::copy(
+            data().join("3dmodels/Ryu_Test.3dshapes/R_0402.step"),
+            models.join(lib).join("R.step"),
+        )
+        .unwrap();
+    }
+    let opts = Options {
+        paths: vec![pretty],
+        ..Options::default()
+    };
+    let added = |given: &std::path::Path| {
+        let (_dir, mut s) = project();
+        let vars = Vars {
+            given: vec![given.to_owned()],
+            ..Default::default()
+        };
+        let r = ryueda::kicad::import::import_with(&mut s, &opts, &vars, None).unwrap();
+        r["models"]["added"].clone()
+    };
+    assert_eq!(added(&models.join("Ryu.3dshapes")), json!(["r.step"]));
+    assert_eq!(added(&models), json!(["r.step"]));
+    assert_eq!(added(&models.join("Other.3dshapes")), json!([]));
+}
+
 /// A KiCad 10 footprint's `${KICAD10_3DMODEL_DIR}` model is found where
 /// the variable points, and the answer says where; one found nowhere
 /// names the variable and every place tried (ryueda 22.C, #1575).
