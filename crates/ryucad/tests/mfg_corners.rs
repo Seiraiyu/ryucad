@@ -182,6 +182,12 @@ fn is(x: &ryukei::interval::Interval, mm: f64) -> bool {
     x.lo() <= mm * 1e-3 + 1e-8 && mm * 1e-3 <= x.hi() + 1e-8
 }
 
+/// Whether `x`, metres, holds `mm` within the few micrometres a mesh tells.
+fn about(x: &ryukei::interval::Interval, mm: f64) -> bool {
+    let (lo, hi) = (x.lo() * 1e3, x.hi() * 1e3);
+    lo <= mm + 1e-6 && mm <= hi + 1e-6 && hi - lo < 0.01
+}
+
 /// Part `p`, a 60 by 40 by 30 block, and what `cuts` does to it.
 fn part(l: &Lay, cuts: impl Fn(&Lay, &mut Session)) -> (tempfile::TempDir, Session) {
     let (dir, mut s) = project();
@@ -613,6 +619,115 @@ fn a_post_by_a_flat_wall_is_a_gap_where_they_are_nearest() {
                 assert!(is(&g.width, w), "{l:?} {w}: {g:?}");
             }
         }
+    }
+}
+
+/// Grooves side by side whose sides lean as a knurl's do. One's near side and
+/// the next one's far side look at each other too, but through the tooth
+/// between: that is no gap, however narrow.
+#[test]
+fn grooves_side_by_side_are_no_slot_through_their_teeth() {
+    for l in lays() {
+        let (_dir, mut s) = part(&l, |l, s| {
+            for k in 0..3 {
+                let x = 20.0 + 1.6 * f64::from(k);
+                let cut = [[x, 10.0], [x + 0.5, 10.0], [x + 0.8, 14.0], [x - 0.3, 14.0]];
+                l.prism(s, &format!("groove{k}"), &cut);
+            }
+        });
+        let g = gaps(&mut s);
+        assert_eq!((g.gaps.len(), g.unsure.len()), (3, 0), "{l:?}: {g:?}");
+        assert!(g.gaps.iter().all(|g| is(&g.width, 0.5)), "{l:?}: {g:?}");
+        let why = "material stands between two faces that would be a slot's sides";
+        assert_eq!(g.passed.get(why), Some(&2), "{l:?}: {g:?}");
+    }
+}
+
+/// The two sides of a wall look away from each other: it is thin, and that
+/// is all.
+#[test]
+fn a_thin_wall_between_two_pockets_is_no_gap() {
+    for l in lays() {
+        let (_dir, mut s) = part(&l, |l, s| {
+            l.brick(s, "one", "cut", [10.0, 10.0, 20.0], [20.0, 30.0, 30.0]);
+            l.brick(s, "two", "cut", [21.0, 10.0, 20.0], [31.0, 30.0, 30.0]);
+        });
+        let g = gaps(&mut s);
+        let told = (g.gaps.len(), g.unsure.len(), g.passed.len());
+        assert_eq!(told, (0, 0, 0), "{l:?}: {g:?}");
+    }
+}
+
+/// A slot is as wide as its sides are apart, whatever its floor.
+///
+/// A known gap: the far half of a floor that is a vee is nearer the other
+/// side's foot, and 135 degrees from it, so it is taken for a side and this
+/// 2 mm slot is told as 1.41 mm. When that is mended this panics no more,
+/// and `should_panic` goes.
+#[test]
+#[should_panic(expected = "isn't as wide as its sides are apart")]
+fn a_slot_whose_floor_is_a_vee_is_as_wide_as_its_sides() {
+    for l in lays() {
+        let cut = [
+            [20.0, 12.0],
+            [21.0, 11.0],
+            [22.0, 12.0],
+            [22.0, 24.0],
+            [20.0, 24.0],
+        ];
+        let (_dir, mut s) = part(&l, |l, s| l.prism(s, "slot", &cut));
+        let g = gaps(&mut s);
+        assert_eq!((g.gaps.len(), g.unsure.len()), (1, 0), "{l:?}: {g:?}");
+        let width = &g.gaps[0].width;
+        assert!(
+            about(width, 2.0),
+            "it isn't as wide as its sides are apart: {l:?}: {g:?}"
+        );
+    }
+}
+
+/// A pin in a slot stands in the way only where it is: the slot is still
+/// one, and what the pin leaves to either side is narrower.
+#[test]
+fn a_pin_in_a_slot_leaves_the_slot_and_two_narrower_gaps() {
+    for l in lays() {
+        for y in [20.0, 15.0] {
+            let (_dir, mut s) = part(&l, |l, s| {
+                l.brick(s, "slot", "cut", [20.0, 10.0, 20.0], [22.5, 30.0, 30.0]);
+                l.post(s, [21.25, y], 0.5);
+            });
+            let mut g = gaps(&mut s);
+            g.gaps.sort_by(|a, b| a.width.lo().total_cmp(&b.width.lo()));
+            assert_eq!((g.gaps.len(), g.unsure.len()), (3, 0), "{l:?} {y}: {g:?}");
+            for (g, w) in g.gaps.iter().zip([0.75, 0.75, 2.5]) {
+                assert!(about(&g.width, w), "{l:?} {y}: {g:?}");
+            }
+            assert!(g.passed.is_empty(), "{l:?} {y}: {g:?}");
+        }
+        // One that fills all of the way leaves its own two gaps, and the
+        // sides have none of theirs.
+        let (_dir, mut s) = part(&l, |l, s| {
+            l.brick(s, "slot", "cut", [20.0, 10.0, 20.0], [23.0, 30.0, 30.0]);
+            l.brick(s, "rib", "join", [21.0, 9.0, 19.0], [22.0, 31.0, 30.0]);
+        });
+        let g = gaps(&mut s);
+        assert_eq!((g.gaps.len(), g.unsure.len()), (2, 0), "{l:?}: {g:?}");
+        assert!(g.gaps.iter().all(|g| is(&g.width, 1.0)), "{l:?}: {g:?}");
+        assert_eq!(g.passed.values().sum::<usize>(), 1, "{l:?}: {g:?}");
+    }
+}
+
+/// A slot narrowest at its mouth is measured along the edges of the side it
+/// opens in: that way across is open.
+#[test]
+fn a_slot_is_open_at_its_mouth() {
+    for l in lays() {
+        let cut = [[20.5, -3.0], [21.0, -3.0], [22.5, 6.0], [19.0, 6.0]];
+        let (_dir, mut s) = part(&l, |l, s| l.prism(s, "slot", &cut));
+        let g = gaps(&mut s);
+        assert_eq!((g.gaps.len(), g.unsure.len()), (1, 0), "{l:?}: {g:?}");
+        assert!(is(&g.gaps[0].width, 1.5), "{l:?}: {g:?}");
+        assert!(g.passed.is_empty(), "{l:?}: {g:?}");
     }
 }
 

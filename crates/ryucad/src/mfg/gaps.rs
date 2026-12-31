@@ -44,6 +44,16 @@ const WIDTH: f64 = 1e-6;
 /// How finely it is measured first.
 const ROUGH: f64 = 1e-5;
 
+/// How many places of two faces are asked whether the way across is open.
+const PLACES: usize = 32;
+
+/// How many pieces a side has at least when they are looked for.
+const SPREAD: usize = 64;
+
+/// How far such a place is moved into its face, metres: at a slot's mouth
+/// the way across lies along the face beside it.
+const INTO: f64 = 5e-6;
+
 /// How many of one slot's pairs are.
 const FINE: usize = 8;
 
@@ -137,6 +147,15 @@ enum Told {
     Gap(Close),
     /// Only where one of them is hollower than what is asked for.
     Round,
+    Unsure,
+}
+
+/// Whether anything stands between two faces that are nearer than was asked.
+enum Way {
+    /// Not here, where they may be farther apart than where they were found.
+    Open(Close),
+    /// At every place that was tried.
+    Shut,
     Unsure,
 }
 
@@ -359,7 +378,10 @@ impl At<'_> {
         }
         // Two walls that may close in on a rounded corner are told by where
         // they are nearest.
-        let mut slots_only = |found: &mut Vec<Close>| -> Result<()> {
+        if !found.is_empty() {
+            self.skin();
+        }
+        let mut slots_only = |found: &mut Vec<Close>| -> Result<Vec<([FaceId; 2], Point3)>> {
             let closing: Result<Vec<bool>> = found
                 .par_iter_mut()
                 .map(|t| {
@@ -390,9 +412,27 @@ impl At<'_> {
                 }
                 false
             });
-            Ok(())
+            // Nor is one a slot's with something in the way.
+            let ways: Result<Vec<Way>> = found
+                .par_iter()
+                .map(|t| {
+                    self.job.check()?;
+                    Ok(self.between(t, &sides, threshold))
+                })
+                .collect();
+            let (all, mut doubted) = (std::mem::take(found), Vec::new());
+            for (t, way) in all.into_iter().zip(ways?) {
+                match way {
+                    Way::Open(t) => found.push(t),
+                    Way::Shut => {
+                        pass("material stands between two faces that would be a slot's sides")
+                    }
+                    Way::Unsure => doubted.push((t.faces, t.points[0])),
+                }
+            }
+            Ok(doubted)
         };
-        slots_only(&mut found)?;
+        let doubted = slots_only(&mut found)?;
 
         // Pairs whose sides touch are one slot, as its walls and the
         // rounding at their feet are.
@@ -409,7 +449,7 @@ impl At<'_> {
             .par_iter()
             .map(|&(pair, _)| self.measured(pair, &sides, threshold))
             .collect();
-        let mut left = Vec::new();
+        let mut left = doubted;
         let mut late = Vec::new();
         for (at, told) in undecided.into_iter().zip(told?) {
             match told {
@@ -419,7 +459,7 @@ impl At<'_> {
                 Told::Unsure => left.push(at),
             }
         }
-        slots_only(&mut late)?;
+        left.extend(slots_only(&mut late)?);
         found.extend(late);
         // What isn't measured, and what faces a hollow from farther, still
         // goes on from one slot's side to the next.
@@ -459,6 +499,7 @@ impl At<'_> {
                         && !tight(least)
                         && let Some(t) = self.close(least.faces, f64::INFINITY, WIDTH)?
                         && t.hi - t.lo < least.hi - least.lo
+                        && self.open(&t, &sides) == Some(true)
                     {
                         *least = t;
                     }
@@ -466,7 +507,13 @@ impl At<'_> {
                 }
                 least.measured = true;
                 match self.close(least.faces, best, ROUGH)? {
-                    Some(t) if t.lo < best && self.facing(&t) => *least = t,
+                    Some(t)
+                        if t.lo < best
+                            && self.facing(&t)
+                            && self.open(&t, &sides) == Some(true) =>
+                    {
+                        *least = t;
+                    }
                     Some(t) => least.lo = least.lo.max(t.lo).min(least.hi),
                     None => {}
                 }
@@ -550,10 +597,7 @@ impl At<'_> {
         };
         let same = pair[0] == pair[1];
         let (all, reach) = (reach, reach.min(a.hollow).min(b.hollow));
-        let clear = || match reach < all && a.faced(b, same, all).is_some() {
-            true => Told::Round,
-            false => Told::Clear,
-        };
+        let clear = || a.let_go(b, same, [reach, all]);
         let ask = Ask {
             reach,
             apart: 0.0,
@@ -616,10 +660,7 @@ impl At<'_> {
             return Ok(Told::Unsure);
         };
         let (all, reach) = (reach, reach.min(a.hollow).min(b.hollow));
-        let clear = || match reach < all && a.faced(b, false, all).is_some() {
-            true => Told::Round,
-            false => Told::Clear,
-        };
+        let clear = || a.let_go(b, false, [reach, all]);
         let ask = |reach, apart, nearest, cuts| Ask {
             reach,
             apart,
@@ -701,6 +742,53 @@ impl At<'_> {
                 None => Ok(None),
             },
         }
+    }
+
+    /// Whether the straight way between `t`'s two places is open; none when
+    /// it can't be told.
+    fn open(&self, t: &Close, sides: &BTreeMap<FaceId, Side<'_>>) -> Option<bool> {
+        let [a, b] = [0, 1].map(|k| sides.get(&t.faces[k])?.into(t.points[k]));
+        self.passable(a?, b?)
+    }
+
+    /// The same of two places just inside their faces, each with its
+    /// outward normal: from a little off one to a little off the other.
+    fn passable(&self, (p, m): (Point3, Vector3), (q, n): (Point3, Vector3)) -> Option<bool> {
+        let off = (0.1 * (q - p).length()).min(CLOSE);
+        self.sight(p + m * off, q + n * off)
+    }
+
+    /// What there is between the faces of `t`, found under `reach`: `t`
+    /// itself when its way is open, or another place of theirs whose is.
+    fn between(&self, t: &Close, sides: &BTreeMap<FaceId, Side<'_>>, reach: f64) -> Way {
+        let first = self.open(t, sides);
+        if first == Some(true) {
+            return Way::Open(*t);
+        }
+        let [Some(a), Some(b)] = t.faces.map(|f| sides.get(&f)) else {
+            return Way::Unsure;
+        };
+        let mut shut = first == Some(false);
+        for x in a.places(b, t.faces[0] == t.faces[1], reach) {
+            let [p, q] = x.points;
+            let two = a.into(p).zip(b.into(q));
+            match two.and_then(|(p, q)| self.passable(p, q)) {
+                Some(true) => {
+                    return Way::Open(Close {
+                        faces: t.faces,
+                        points: x.points,
+                        lo: t.lo,
+                        hi: x.wide,
+                        aside: true,
+                        // The kernel finds the nearest, which is shut.
+                        measured: true,
+                    });
+                }
+                Some(false) => {}
+                None => shut = false,
+            }
+        }
+        if shut { Way::Shut } else { Way::Unsure }
     }
 
     /// Face `f`'s outward normal at its point nearest `p`.
@@ -971,6 +1059,28 @@ impl<'a> Side<'a> {
             return Pinch::No;
         }
         self.pinch(o, same, ask)
+    }
+
+    /// What it is that `self` and `o` aren't a slot's sides under `reach`:
+    /// clear when that is `all` that was asked for, or when it is proven
+    /// for the rest too. Otherwise a hollow wall is why, which is said.
+    fn let_go(&self, o: &Side<'_>, same: bool, [reach, all]: [f64; 2]) -> Told {
+        let ask = Ask {
+            reach: all,
+            apart: 0.0,
+            nearest: false,
+            cuts: CUTS[0],
+        };
+        if reach >= all {
+            return Told::Clear;
+        }
+        if self.faced(o, same, all).is_some() {
+            return Told::Round;
+        }
+        match self.asked(o, same, ask) {
+            Pinch::No => Told::Clear,
+            Pinch::Here(_) | Pinch::Maybe => Told::Round,
+        }
     }
 
     /// The way both faces go straight, square to every normal of theirs;
@@ -1277,6 +1387,91 @@ impl<'a> Side<'a> {
             _ => mid,
         };
         Point2::new(of(0, p.x, q.x, mid.x), of(1, p.y, q.y, mid.y))
+    }
+
+    /// A place on the face by `p`, moved a little into it, and its outward
+    /// normal there.
+    fn into(&self, p: Point3) -> Option<(Point3, Vector3)> {
+        let on = self.of?;
+        let to = |x: &Piece| {
+            let one = MeshTree::new(vec![x.points]);
+            let there = MeshTree::new(vec![[p; 3]]);
+            one.nearest(&there).map_or(f64::INFINITY, |n| n.distance)
+        };
+        let near = self.pieces.iter().map(|x| (to(x), x));
+        let (_, piece) = near.min_by(|a, b| a.0.total_cmp(&b.0))?;
+        // Towards the middle of the piece it is on.
+        let (u, v) = on.surface.project(p).param;
+        let [a, b, c] = piece.uv;
+        let mid = a + ((b - a) + (c - a)) * (1.0 / 3.0);
+        let (pu, pv) = on.surface.periods();
+        let round = |x: f64, to: f64, period: Option<f64>| match period {
+            Some(t) => x + t * ((to - x) / t).round(),
+            None => x,
+        };
+        let at = Point2::new(round(u, mid.x, pu), round(v, mid.y, pv));
+        let far = (piece.middle() - p).length();
+        let share = if far > 0.0 {
+            (INTO / far).min(0.5)
+        } else {
+            0.0
+        };
+        let at = at + (mid - at) * share;
+        let n = on.surface.normal(at.x, at.y)?.get();
+        let n = match on.sense {
+            Sense::Forward => n,
+            Sense::Reversed => -n,
+        };
+        Some((on.surface.point(at.x, at.y), n))
+    }
+
+    /// Some places where the two are a slot's sides under `reach`: the
+    /// narrowest of them, and as many from all the rest.
+    fn places(&self, o: &Side<'_>, same: bool, reach: f64) -> Vec<Across> {
+        let spread = |s: &Side<'_>| {
+            let mut all = s.pieces.clone();
+            while !all.is_empty() && all.len() < SPREAD {
+                let halves = |p: &Piece| {
+                    let long = |k: usize| (p.points[(k + 1) % 3] - p.points[k]).length();
+                    let k = (1..3).fold(0, |m, k| if long(k) > long(m) { k } else { m });
+                    s.cut(p, k)
+                };
+                all = all.iter().flat_map(halves).collect();
+            }
+            all
+        };
+        let (a, b) = (spread(self), spread(o));
+        let loose = self.loose + o.loose;
+        let mut found: Vec<Across> = Vec::new();
+        for (i, x) in a.iter().enumerate() {
+            for (j, y) in b.iter().enumerate() {
+                if same && i == j || !x.may_face(y, x.off + y.off, LEAST) {
+                    continue;
+                }
+                let points = [x.middle(), y.middle()];
+                let normals = [x, y].map(|p| p.normals[0]);
+                let mut best: Option<Across> = None;
+                let corners = (0..9).map(|k| {
+                    let (p, q) = (k / 3, k % 3);
+                    ([x.points[p], y.points[q]], [x.normals[p], y.normals[q]])
+                });
+                for (points, normals) in corners.chain([(points, normals)]) {
+                    if let Some(wide) = across(points, normals).map(|w| w + loose)
+                        && wide < best.map_or(reach, |x| x.wide)
+                    {
+                        best = Some(Across { points, wide });
+                    }
+                }
+                found.extend(best);
+            }
+        }
+        found.sort_by(|a, b| a.wide.total_cmp(&b.wide));
+        if found.len() > 2 * PLACES {
+            let rest = found.split_off(PLACES);
+            let step = rest.len() / PLACES;
+            found.extend(rest.into_iter().step_by(step).take(PLACES));
+        }
+        found
     }
 
     /// Where a corner of `self` and one of `o` face each other
