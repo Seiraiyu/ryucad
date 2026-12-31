@@ -391,9 +391,10 @@ fn board(ui: &mut egui::Ui, w: &mut Window) -> bool {
             }
             beside(ui, 150.0, |ui| {
                 ui.label("Tolerance %");
-                ui.set_max_width(ui.min_rect().width() + 50.0);
-                let r = named_field(ui, &mut s.tolerance, "Thickness tolerance", 0, "");
-                edited |= r.changed();
+                beside(ui, 56.0, |ui| {
+                    let r = named_field(ui, &mut s.tolerance, "Thickness tolerance", 0, "");
+                    edited |= r.changed();
+                });
             });
         });
     });

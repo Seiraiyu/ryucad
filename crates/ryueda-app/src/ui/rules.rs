@@ -115,7 +115,7 @@ fn tree(ui: &mut egui::Ui, w: &mut Window, new: &mut Option<New>) {
 fn page(ui: &mut egui::Ui, w: &mut Window, kept: &mut Lines) {
     why(ui, w);
     let Some(n) = w.rules.chosen.clone() else {
-        panel::words(ui, &[(Tone::Weak, "Choose rules on the left".into())]);
+        panel::words(ui, &[(Tone::Weak, "Choose rules from the list".into())]);
         return;
     };
     if matches!(n, Node::Board | Node::Class(_)) {
@@ -370,9 +370,15 @@ fn preview(ui: &mut egui::Ui, w: &Window, fault: Option<&str>) {
 /// A text field named `name`, its text kept in the model's `fields`.
 fn field(ui: &mut egui::Ui, w: &mut Window, name: &str, width: f32) -> egui::Response {
     let mut text = w.rules.fields.get(name).cloned().unwrap_or_default();
+    // A class's two fields have no label beside them.
+    let hint = match name {
+        "Add member" | "Rename class" => name,
+        _ => "",
+    };
     let r = ui.add(
         egui::TextEdit::singleline(&mut text)
             .id(egui::Id::unique(("rules field", name)))
+            .hint_text(hint)
             .desired_width(width),
     );
     let label = name.to_owned();

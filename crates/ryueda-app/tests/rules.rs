@@ -555,7 +555,7 @@ fn a_stackup_reads_whole_and_a_narrow_one_scrolls_sideways() {
     assert_eq!(said.len(), bands.len(), "a label a layer");
     let mut under = top.bottom();
     for r in &said {
-        assert!(r.top() >= under - 0.5 && r.height() >= 10.0, "{said:?}");
+        assert!(r.top() >= under - 0.5 && r.height() >= 13.0, "{said:?}");
         assert!(r.right() <= top.right(), "{r:?} past {top:?}");
         under = r.bottom();
     }
@@ -564,6 +564,16 @@ fn a_stackup_reads_whole_and_a_narrow_one_scrolls_sideways() {
         all.next().map(|n| n.rect())
     };
     assert!(field(&h, "Thickness").unwrap().width() > 80.0);
+    let words = |t: &str| {
+        let mut all = h.query_all_by(|n| n.value().is_some_and(|v| v == t));
+        all.next().map(|n| n.rect())
+    };
+    let (said, of) = (words("Tolerance %"), field(&h, "Thickness tolerance"));
+    let (said, of) = (said.unwrap(), of.unwrap());
+    assert!(
+        said.width() > 40.0 && said.right() <= of.left(),
+        "{said:?} {of:?}"
+    );
     // A build chosen, then a thickness typed over what it gives.
     let w = h.state_mut().opened_mut().unwrap();
     w.stackup.take_template("jlc04161h-7628");

@@ -544,20 +544,18 @@ fn a_halo_reads_on_white_paper() {
     looks_as_it_did(&img, "halo-light");
 }
 
-/// The breakout's merge in the window: the Conflicts tile open, light.
-#[test]
-fn the_conflict_panel_looks_as_it_did_and_is_named() {
-    let _one = one_at_a_time();
-    if !gpu() {
-        return;
-    }
-    let (_top, board) = common::merging("snapshot-conflicts", common::OURS, common::THEIRS);
+/// A merge in progress with its Conflicts tile, settled.
+fn merge_shown(name: &str, dark: bool, size: egui::Vec2) -> Harness<'static, App> {
+    let (_top, board) = common::merging(name, common::OURS, common::THEIRS);
     let root = board.clone();
     let mut h = Harness::builder()
-        .with_size(egui::vec2(W, H))
+        .with_size(size)
         .wgpu()
         .build_eframe(move |cc| App::open(&cc.egui_ctx, &root, daemon()));
-    h.ctx.set_theme(egui::Theme::Light);
+    h.ctx.set_theme(match dark {
+        true => egui::Theme::Dark,
+        false => egui::Theme::Light,
+    });
     let end = Instant::now() + Duration::from_secs(60);
     while !h.state().opened().is_some_and(|w| {
         w.idle()
@@ -574,6 +572,17 @@ fn the_conflict_panel_looks_as_it_did_and_is_named() {
     for _ in 0..4 {
         h.step();
     }
+    h
+}
+
+/// The breakout's merge in the window: the Conflicts tile open, light.
+#[test]
+fn the_conflict_panel_looks_as_it_did_and_is_named() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let mut h = merge_shown("snapshot-conflicts", false, egui::vec2(W, H));
     let img = drawn_afresh(&mut h);
     looks_as_it_did(&img, "conflicts-light");
     for label in ["Conflicts", "Renumber (recommended)"] {
@@ -866,21 +875,25 @@ fn rules_in_a_wide_window_look_as_they_did() {
     looks_as_it_did(&drawn_afresh(&mut h), "rules-wide-light");
 }
 
+/// Clicks the row of a finding that lint explains: What, Why and Fix.
+fn pick_a_finding(h: &mut Harness<'static, App>) {
+    let mut rows = h.query_all_by_label_contains("pcb_crowded");
+    let row = rows.next().expect("a crowded cell").rect();
+    let at = row.left_center() + egui::vec2(60.0, 0.0);
+    drop(rows);
+    h.hover_at(at);
+    h.drag_at(at);
+    h.drop_at(at);
+    h.run_steps(4);
+}
+
 /// The Findings tab with its first finding picked and explained (ryucad
 /// 59.F).
 fn findings_loaded(root: &Path, dark: bool) -> Harness<'static, App> {
     let mut h = board_loaded(root, dark);
     h.get_all_by_label("Findings").next().unwrap().click();
     h.run_steps(4);
-    let row = |h: &Harness<'static, App>| {
-        let mut rows = h.query_all_by_role(egui::accesskit::Role::Row);
-        rows.next().map(|r| r.rect().left_center())
-    };
-    let at = row(&h).expect("the buck has findings") + egui::vec2(60.0, 0.0);
-    h.hover_at(at);
-    h.drag_at(at);
-    h.drop_at(at);
-    h.run_steps(4);
+    pick_a_finding(&mut h);
     h
 }
 
@@ -1191,6 +1204,7 @@ fn open_lint_rules(w: &mut ryueda_app::core::window::Window) {
 #[test]
 #[ignore = "review pictures: RYUEDA_REVIEW_DIR=<dir>"]
 fn panels_review_pictures() {
+    use ryueda_app::core::rules::Node;
     use ryueda_app::core::window::Window;
     let _one = one_at_a_time();
     assert!(gpu(), "the review needs an adapter");
@@ -1218,7 +1232,7 @@ fn panels_review_pictures() {
         ("high-dark", "high", true),
     ] {
         set("ui.contrast", contrast);
-        let size = egui::vec2(1500.0, 900.0);
+        let size = egui::vec2(1500.0, 1400.0);
         let buck = ("supply", "Board: buck");
         let mut h = board_loaded_in(&root, dark, buck, size);
         let mut shot = |h: &mut Harness<'static, App>, panel: &str| {
@@ -1235,7 +1249,7 @@ fn panels_review_pictures() {
             let img = drawn_afresh(h);
             img.save(dir.join(format!("{name}-{panel}.png"))).unwrap();
         };
-        h.state_mut().opened_mut().unwrap().go_to("buck:U1");
+        h.state_mut().opened_mut().unwrap().go_to("buck/u1");
         shot(&mut h, "properties");
         for tab in ["Findings", "Changes", "History", "Activity", "Instructions"] {
             if tab == "Changes" {
@@ -1243,6 +1257,10 @@ fn panels_review_pictures() {
                 w.set_compare(Some("HEAD".into()));
             }
             h.get_all_by_label(tab).next().unwrap().click();
+            h.run_steps(4);
+            if tab == "Findings" {
+                pick_a_finding(&mut h);
+            }
             shot(&mut h, &tab.to_lowercase());
         }
         h.state_mut().opened_mut().unwrap().set_compare(None);
@@ -1257,8 +1275,31 @@ fn panels_review_pictures() {
         for (panel, open) in right {
             open(h.state_mut().opened_mut().unwrap());
             h.run_steps(4);
+            match panel {
+                "rules" => {
+                    let w = h.state_mut().opened_mut().unwrap();
+                    w.rules.choose(Node::Class("power".into()));
+                    w.rules.edits.insert("clearance".into(), "0.25 mm".into());
+                    w.rules_edited(Instant::now());
+                    let end = Instant::now() + Duration::from_secs(30);
+                    while h.state().opened().unwrap().rules.preview.is_none() {
+                        assert!(Instant::now() < end, "no preview");
+                        h.step();
+                        std::thread::sleep(Duration::from_millis(20));
+                    }
+                }
+                "lint-rules" => h.get_by_label("Open Built-in").click(),
+                _ => {}
+            }
             shot(&mut h, panel);
         }
+        drop(h);
+        let mut h = merge_shown(
+            &format!("review-59f-{name}"),
+            dark,
+            egui::vec2(1500.0, 1000.0),
+        );
+        shot(&mut h, "conflicts");
     }
     set("ui.contrast", "normal");
     std::fs::write(dir.join("strips.txt"), strips).unwrap();

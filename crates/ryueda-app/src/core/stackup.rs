@@ -423,18 +423,35 @@ impl Stackup {
         if total <= 0.0 {
             return Vec::new();
         }
-        let mut heights: Vec<f32> = layers
-            .iter()
-            .map(|l| ((l["thickness_nm"].as_f64().unwrap_or(0.0) / total) as f32 * height).max(min))
+        // The layers at least `min` tall share what the thin ones leave,
+        // in proportion; one that falls under `min` then is a thin one too.
+        let thick: Vec<f64> = (layers.iter())
+            .map(|l| l["thickness_nm"].as_f64().unwrap_or(0.0))
             .collect();
-        // Squeeze the layers drawn to scale so the whole still fits.
-        let over: f32 = heights.iter().sum::<f32>() - height;
-        let scaled: f32 = heights.iter().filter(|h| **h > min).sum();
-        if over > 0.0 && scaled > over {
-            for h in heights.iter_mut().filter(|h| **h > min) {
-                *h -= over * *h / scaled;
+        let mut thin = vec![false; thick.len()];
+        let scale = loop {
+            let free = (thick.iter().zip(&thin)).filter(|(_, thin)| !**thin);
+            let (n, sum) = free.fold((0, 0.0), |(n, sum), (t, _)| (n + 1, sum + t));
+            let left = height - min * (thin.len() - n) as f32;
+            let scale = if sum > 0.0 {
+                f64::from(left.max(0.0)) / sum
+            } else {
+                0.0
+            };
+            let mut more = false;
+            for (t, thin) in thick.iter().zip(&mut thin) {
+                if !*thin && t * scale < f64::from(min) {
+                    (*thin, more) = (true, true);
+                }
             }
-        }
+            if !more {
+                break scale;
+            }
+        };
+        let heights = (thick.iter().zip(&thin)).map(|(t, thin)| match thin {
+            true => min,
+            false => (t * scale) as f32,
+        });
         let mut top = 0.0;
         layers
             .iter()
@@ -538,6 +555,11 @@ mod tests {
         let sum: f32 = b.iter().map(|x| x.height).sum();
         assert!((sum - 200.0).abs() < 0.5, "{sum}");
         assert!(b[3].height > b[1].height * 4.0);
+        // As short as the tile draws it, every label still has its room.
+        let b = s.section(122.0, 14.0);
+        assert!(b.iter().all(|x| x.height >= 14.0 - 1e-3), "{b:?}");
+        let sum: f32 = b.iter().map(|x| x.height).sum();
+        assert!((sum - 122.0).abs() < 0.5, "{sum}");
         assert_eq!((b[2].kind, b[2].label.as_str()), ("copper", "15.2 µm"));
     }
 

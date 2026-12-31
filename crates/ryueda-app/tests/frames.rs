@@ -983,7 +983,12 @@ fn the_buck_turns_in_3d_with_its_models_at_sixty_frames() {
 /// breakout's sheet, still.
 fn list_scrolls(h: &mut Harness<'static, App>, what: &str, info: &eframe::wgpu::AdapterInfo) {
     let mut times = Vec::new();
+    let still = h.render().unwrap();
     for f in 0..240 {
+        if f == 120 {
+            let moved = h.render().unwrap();
+            assert!(moved.as_raw() != still.as_raw(), "{what}: nothing moved");
+        }
         h.event(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
             delta: egui::vec2(0.0, if f < 120 { -90.0 } else { 90.0 }),
@@ -1045,10 +1050,11 @@ fn a_thousand_findings_scroll_within_6_ms() {
     w.findings.check(&json!({"files": all}));
     h.get_all_by_label("Findings").next().unwrap().click();
     h.run_steps(5);
-    let row = h.query_all_by_label_contains("file 2 was").next();
-    let at = row.expect("the findings are shown").rect().center();
+    let at = h.get_by_label("Run check").rect().center() + egui::vec2(0.0, 80.0);
     h.hover_at(at);
     list_scrolls(&mut h, "1,000 findings scrolled", &info);
+    let w = h.state().opened().unwrap();
+    assert!(w.findings.len() >= 1_000, "the findings were read again");
 }
 
 #[test]
