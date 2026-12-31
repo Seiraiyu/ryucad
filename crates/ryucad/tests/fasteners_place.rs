@@ -805,12 +805,12 @@ fn a_stack_in_a_side_face_is_turned_to_it() {
         serde_json::from_slice(text).unwrap()
     };
     let (instance, mate) = (file(&screw), file(&format!("{screw}-mate")));
-    let (at, offset) = (&instance["placement"], &mate["a_offset"]);
-    assert_eq!(mate["a"], "frame/t", "{mate}");
-    // `t` is `top` moved 10 mm along y.
-    let (o, p) = (numbers(&offset["origin"]), numbers(&at["origin"]));
+    let (at, offset) = (&instance["pose"], &mate["a"]["offset"]);
+    assert_eq!(mate["a"]["instance"], json!(["t"]), "{mate}");
+    // `t` is `top` moved 10 mm along y; the offset is in mm, a pose in m.
+    let (o, p) = (numbers(&offset["origin"]), numbers(&at["origin_m"]));
     for (k, by) in [0.0, 10.0, 0.0].iter().enumerate() {
-        assert!((o[k] + by - p[k]).abs() < 1e-9, "{instance} {mate}");
+        assert!((o[k] + by - p[k] * 1e3).abs() < 1e-6, "{instance} {mate}");
     }
     let turns = offset["rotate"].as_array().unwrap();
     assert_eq!(
