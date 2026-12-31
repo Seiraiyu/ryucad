@@ -240,7 +240,14 @@ fn zz_load() {
     }
     // What held the daemon's lock longest, by method.
     if mode == "agent" || after {
-        let s = client::status_with(&root, true).unwrap();
+        // Its timings are read only when nobody holds the lock.
+        let s = loop {
+            let s = client::status_with(&root, true).unwrap();
+            if s["timings"]["methods"].is_object() {
+                break s;
+            }
+            std::thread::sleep(Duration::from_millis(20));
+        };
         let mut by: Vec<_> = s["timings"]["methods"]
             .as_object()
             .unwrap()
