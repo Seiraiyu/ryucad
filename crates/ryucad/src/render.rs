@@ -1101,11 +1101,11 @@ struct Band {
 #[derive(Clone, Copy, Debug)]
 struct Inside {
     count: i32,
-    /// Its nearest back counted.
+    /// Its nearest back counted, the depth its cap keeps, so a wall below
+    /// the cut has its outline against it.
     back: f32,
-    /// Where the sight line enters the kept side, if it does there: the
-    /// cap's depth, and the plane it lies in.
-    entry: Option<(f32, usize)>,
+    /// The plane the sight line enters the kept side through, if any.
+    entry: Option<usize>,
 }
 
 impl Inside {
@@ -1156,10 +1156,10 @@ impl Section {
     }
 
     /// Where the sight line through a sample of depth `z` and plane
-    /// distances `d` enters the kept side, before the sample: its depth
-    /// and the last plane it crosses into it. `None` when it starts there,
+    /// distances `d` enters the kept side, before the sample: the last
+    /// plane it crosses into it. `None` when it starts there,
     /// or another plane has cut away where it would enter.
-    fn entry(&self, d: &[f32; PLANES], z: f32) -> Option<(f32, usize)> {
+    fn entry(&self, d: &[f32; PLANES], z: f32) -> Option<usize> {
         let from: [f32; PLANES] = std::array::from_fn(|k| match self.planes.get(k) {
             Some(_) => self.start(k, d[k], z),
             None => -1.0,
@@ -1177,7 +1177,7 @@ impl Section {
         let (s, k) = best?;
         let gone =
             (0..self.planes.len()).any(|j| from[j] <= 0.0 && from[j] + s * (d[j] - from[j]) > 0.0);
-        (!gone).then_some((s * z, k))
+        (!gone).then_some(k)
     }
 }
 
@@ -1325,7 +1325,7 @@ impl Band {
                         b.cap[i] = 0;
                     }
                 } else if let Some(sec) = &b.section {
-                    b.cap[i] = cap + sec.entry(d, z).map_or(0, |(_, k)| k as u32);
+                    b.cap[i] = cap + sec.entry(d, z).unwrap_or(0) as u32;
                     b.color[i] = cut;
                 }
             }
@@ -1414,8 +1414,8 @@ impl Band {
             for i in at[0].clone().map(|x| (y - self.y0) * self.width + x) {
                 let c = std::mem::replace(&mut self.inside[i], Inside::NONE);
                 // Where solids overlap, the first of them ([`first_shown`]).
-                if let (Some((z, plane)), true, 0) = (c.entry, c.count > 0, self.cap[i]) {
-                    (self.depth[i], self.color[i]) = (z, cut);
+                if let (Some(plane), true, 0) = (c.entry, c.count > 0, self.cap[i]) {
+                    (self.depth[i], self.color[i]) = (c.back, cut);
                     self.cap[i] = cap + plane as u32;
                 }
             }

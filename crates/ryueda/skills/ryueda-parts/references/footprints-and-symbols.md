@@ -35,6 +35,27 @@ ryueda lib check --symbol r_small
 - **Grid.** Keep pins on the 50 mil grid (1.27 mm); the lint reports any that aren't.
 - **Looking at it.** `symbol render <id> --out sym.svg|sym.png [--theme light|dark] [--scale N]` draws its units laid out on one sheet, cropped to what they draw, as `render` draws a sheet; `symbol scene` answers that sheet's items as `scene` does (each unit's owner `<id>/u<n>`).
 
+## A symbol from a pin table
+
+`libcomp create --from … --pins pins.csv` draws the symbol of a part KiCad has none for, from its datasheet's pins:
+
+```csv pins
+number,name,type,side
+1,BOOT,output,right
+2,VIN,power_in,left
+3,EN,input,left
+4,SS,input,left
+5,VSENSE,input,left
+6,COMP,output,right
+7,GND,power_in,bottom
+8,PH,output,right
+```
+
+- **`type`.** `input`, `output`, `bidirectional`, `passive`, `power_in`, `power_out`, `open_collector`, `no_connect`; short spellings such as `in`, `io` and `nc` are read too.
+- **`side`, `group`, `unit`.** Optional. With no `side`, the project's standards place the pin by its type and name. A side you give is kept: where the standards would put it elsewhere, the answer's `findings` says so.
+
+Where KiCad has a symbol under another name, take it with `--symbol kicad:<LIB>:<NAME>` instead: `--symbol kicad:Connector_Generic:Conn_01x02` for a two-pin header.
+
 ## Tying them together
 
 A library component names its symbol and footprints, mapping pins to pads by number. To map them otherwise:
