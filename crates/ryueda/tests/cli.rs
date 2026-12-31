@@ -31,6 +31,8 @@ mod buck_parts;
 mod draw;
 #[path = "support/enclosure_board.rs"]
 mod enclosure_board;
+#[path = "support/gitrepo.rs"]
+mod gitrepo;
 #[path = "support/kicad_gen.rs"]
 mod kicad_gen;
 #[path = "support/notch_board.rs"]
@@ -13928,10 +13930,10 @@ const RP2040_UNDER_PART: &[(&str, usize)] = &[
 
 /// `drc_connect_off_centre` (#1664): each by its message, sorted.
 const RP2040_OFF_CENTRE: [&str; 4] = [
-    "drc_connect_off_centre track r112-0 touches vdosv2vn6l:J7/1 on bottom 1708 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
-    "drc_connect_off_centre track r114-0 touches vdosv2vn6l:C13/1 on top 3257 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
-    "drc_connect_off_centre track r218-0 touches vdosv2vn6l:J6/6@p6 on top 600 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
-    "drc_connect_off_centre track r219-0 touches vdosv2vn6l:J6/6@p13 on top 600 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r112-0 touches vdosv2vn6l:J7/1 on bottom, its nearest end or bend 1708 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r114-0 touches vdosv2vn6l:C13/1 on top, its nearest end or bend 3257 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r218-0 touches vdosv2vn6l:J6/6@p6 on top, its nearest end or bend 600 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r219-0 touches vdosv2vn6l:J6/6@p13 on top, its nearest end or bend 600 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
 ];
 
 /// The RP2040 with its Tag-Connect as agent round 23.D routed it
@@ -16124,6 +16126,59 @@ fn an_agent_shows_a_person_a_pad_on_the_board() {
     let (code, v) = run(&["view", "show", "buck/u1", "--for", &person]);
     assert_eq!(code, 0, "{v}");
     assert!(view()["board"].is_null());
+}
+
+/// #2464: `board near` and `board scene` refuse a layer the board doesn't
+/// have, in `board render`'s words; one that is there and empty answers.
+#[test]
+fn near_and_scene_refuse_a_layer_the_board_lacks() {
+    let p = Pair::buck_board();
+    let near = |l: &'static str| {
+        [
+            "board", "near", "buck", "10,10", "--within", "10", "--layer", l,
+        ]
+    };
+    let scene = |l: &'static str| ["board", "scene", "buck", "--layer", l];
+    let want = p.fails(
+        &[
+            "board", "render", "buck", "--out", "x.svg", "--layer", "nope",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(want["details"]["layer"], "nope");
+    assert_eq!(p.fails(&near("nope"), "invalid_param", 1), want);
+    assert_eq!(p.fails(&scene("nope"), "invalid_param", 1), want);
+    // The buck has two inner layers.
+    p.fails(&near("in9"), "invalid_param", 1);
+    // `near` takes a copper layer by its short name, `scene` doesn't.
+    assert_eq!(
+        p.ok(&near("top"))["items"],
+        p.ok(&near("copper.top"))["items"]
+    );
+    p.ok(&near("in1"));
+    p.fails(&scene("top"), "invalid_param", 1);
+    assert_eq!(p.ok(&near("room"))["items"], json!([]));
+    assert_eq!(p.ok(&scene("room"))["owners"], json!([]));
+    // A revision's scene and a compare against one refuse it too. The two
+    // folders' commits differ, so each is asked alone.
+    for top in p.tops() {
+        let git = |args: &[&str]| gitrepo::git(&top.join("board"), args);
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "buck"]);
+        for flag in ["--rev", "--compare"] {
+            let ask = |l: &str| {
+                let args = ["board", "scene", "buck", flag, "HEAD", "--layer", l];
+                p.run_in(top, "board", &args)
+            };
+            let (code, v) = ask("nope");
+            assert_eq!(code, 1, "{flag}: {v}");
+            assert_eq!(v["error"]["message"], want["message"], "{flag}: {v}");
+            let (code, v) = ask("copper.top");
+            assert_eq!((code, &v["ok"]), (0, &json!(true)), "{flag}: {v}");
+        }
+    }
 }
 
 /// The buck's board as ryueda-app draws it, alike in process and through

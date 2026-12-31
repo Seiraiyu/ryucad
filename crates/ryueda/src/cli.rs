@@ -987,7 +987,8 @@ enum ImportCmd {
         footprints: Vec<PathBuf>,
         /// Where KiCad's path variables (${KICAD10_3DMODEL_DIR},
         /// ${KICAD9_3DMODEL_DIR}, ...) point, tried before the environment,
-        /// KiCad's own settings and its default folders (repeatable).
+        /// KiCad's own settings and its default folders: the folder of
+        /// <library>.3dshapes folders, or a .3dshapes folder (repeatable).
         #[arg(long = "models", value_name = "DIR")]
         models: Vec<PathBuf>,
         /// What Sim.Library paths' variables (${KICAD9_SYMBOL_DIR}, ...)

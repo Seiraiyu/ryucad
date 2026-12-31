@@ -6475,6 +6475,29 @@ fn the_jlcmc_sheet_sums_each_mpn() {
         .unwrap();
     assert_eq!(e.cells[0], Cell::Text("SCR-8".into()));
     assert_eq!(e.cells[2], Cell::Text("Screw M3x8".into()));
+    // Two parts of one JLCMC number are one line to order: both numbers,
+    // and their total (#2009).
+    let mut number = |n: &str| {
+        let set = json!({"part": "edla-s1-m3-l8", "properties": {"number": n}});
+        call(&mut s, "props.set", set).unwrap();
+        crate::bom::flat_of(&mut s, "frame")
+    };
+    let mut two = number("SCR-8");
+    let theirs = number("SCR-9");
+    let screw = |f: &&ryupdm::bom::Flat| f.row.part.as_str() == "edla-s1-m3-l8";
+    let mut other = theirs.iter().find(screw).unwrap().clone();
+    other.row.part = Id::parse("other-screw", "part").unwrap();
+    other.total = 5;
+    two.push(other);
+    let sheet = crate::components::jlcmc::bom_sheet(&two).0.unwrap();
+    assert_eq!(sheet.lines.len(), 2, "{:?}", sheet.lines);
+    let e = sheet
+        .lines
+        .iter()
+        .find(|l| l.cells[1] == Cell::Text("EDLA-S1-M3-L8".into()))
+        .unwrap();
+    assert_eq!(e.cells[0], Cell::Text("SCR-8;SCR-9".into()));
+    assert_eq!(e.cells[3], Cell::Number("6".into()));
     // Counted in metres: no count to order, so left out and named.
     call(
         &mut s,
@@ -6553,6 +6576,29 @@ fn a_priced_workbook_has_numeric_prices_and_totals() {
     let a = crate::bom::read(&mut s, &ask(true)).unwrap().1;
     let b = crate::bom::read(&mut s, &ask(true)).unwrap().1;
     assert_eq!(a, b);
+}
+
+/// #2009: text longer than Excel takes in a cell is refused, naming the
+/// sheet and the cell; the CSV has no such bound.
+#[test]
+fn a_workbook_refuses_text_past_a_cell() {
+    let (_d, mut s, _c) = priced_frame();
+    let mut named = |n: usize, format: &str| {
+        let set = json!({"part": "edla-s1-m3-l8", "properties": {"name": "x".repeat(n)}});
+        call(&mut s, "props.set", set).unwrap();
+        call(
+            &mut s,
+            "bom.get",
+            json!({"part": "frame", "format": format}),
+        )
+    };
+    named(32_767, "xlsx").unwrap();
+    named(32_768, "csv").unwrap();
+    let e = named(32_768, "xlsx").unwrap_err();
+    assert_eq!(e.code, Code::InvalidParam);
+    assert_eq!(e.details["sheet"], "Indented", "{:?}", e.details);
+    assert!(e.details["cell"].is_string());
+    assert_eq!(e.details["length"], 32_768);
 }
 
 /// ryucad 50.D: `bom.get` with `format: xlsx` answers the workbook's bytes
