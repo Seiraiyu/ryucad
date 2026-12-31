@@ -74,6 +74,7 @@ fn test_hold() {
     if let Some(file) = FILE.get_or_init(|| std::env::var_os(TEST_HOLD_VAR).map(Into::into))
         && file.exists()
     {
+        // no session: a test's own file, beside the one it named.
         let _ = std::fs::write(file.with_extension("waiting"), "");
         while file.exists() {
             std::thread::sleep(std::time::Duration::from_millis(5));
