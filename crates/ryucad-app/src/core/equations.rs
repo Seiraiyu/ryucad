@@ -50,6 +50,15 @@ impl Place {
         }
     }
 
+    /// What the table says it is in: the project, a part or a feature.
+    pub fn within(&self) -> String {
+        match (self.part(), self.feature()) {
+            (None, _) => "project".to_owned(),
+            (Some(p), None) => p.to_owned(),
+            (Some(p), Some(f)) => format!("{p}/{f}"),
+        }
+    }
+
     /// Where it is, for people: `project`, `p`, `p/b /params/x`,
     /// `p/s d1`.
     pub fn label(&self) -> String {
@@ -69,8 +78,9 @@ impl Place {
         }
     }
 
-    /// Where it is, with a parameter's name: what a list of changes says.
-    fn whole(&self) -> String {
+    /// Where it is, with a parameter's name: what a list of changes says,
+    /// and a row's own button.
+    pub fn whole(&self) -> String {
         match self {
             Place::Parameter { name, .. } => format!("{} {name}", self.label()),
             _ => self.label(),

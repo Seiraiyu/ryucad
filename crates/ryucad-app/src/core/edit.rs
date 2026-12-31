@@ -270,13 +270,20 @@ impl Picks {
         self.chosen != self.read
     }
 
-    /// Picks `option`, last, or unpicks it.
+    /// Unpicks `option`, or picks it: where it was read, so that putting
+    /// one back changes nothing, else last.
     pub fn toggle(&mut self, option: &str) {
         match self.chosen.iter().position(|o| o == option) {
             Some(i) => {
                 self.chosen.remove(i);
             }
-            None => self.chosen.push(option.to_owned()),
+            None => {
+                let read = |o: &str| self.read.iter().position(|r| r == o);
+                let at = read(option)
+                    .and_then(|i| (self.chosen.iter()).position(|c| read(c).is_none_or(|k| k > i)));
+                let at = at.unwrap_or(self.chosen.len());
+                self.chosen.insert(at, option.to_owned());
+            }
         }
     }
 }
@@ -2714,5 +2721,21 @@ mod tests {
             field(Error::new(Code::InvalidParam, "x").with("pointer", "/params/length")).as_deref(),
             Some("length")
         );
+    }
+
+    #[test]
+    fn what_is_put_back_in_a_list_is_where_it_was() {
+        let of = |s: &str| s.chars().map(String::from).collect::<Vec<_>>();
+        let mut p = Picks::new("targets", of("abc"));
+        p.options.extend(of("xy"));
+        for o in ["a", "c", "a", "c"] {
+            p.toggle(o);
+        }
+        assert!(!p.dirty(), "{:?}", p.chosen);
+        // What it didn't use comes last, in the order picked, and stays so.
+        for o in ["y", "x", "b", "b"] {
+            p.toggle(o);
+        }
+        assert_eq!(p.chosen, of("abcyx"));
     }
 }

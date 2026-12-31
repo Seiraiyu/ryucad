@@ -3446,6 +3446,7 @@ mod tests {
                 change: Change::Changed,
                 moved: false,
                 failed_there: None,
+                values: Vec::new(),
                 lines: Vec::new(),
             },
         );
