@@ -18,7 +18,13 @@ use ryu_app::canvas::{Camera, navigate};
 pub struct Kept {
     gpu: Option<Gpu>,
     texture: Option<egui::TextureId>,
+    /// Where the last plain click landed and what it took: the next one
+    /// there, the board not moved since, takes the next thing (#2016).
+    step: Option<(egui::Pos2, Camera, String)>,
 }
+
+/// A click further than this from the last one starts over, in points.
+const SAME_SPOT: f32 = 4.0;
 
 /// The whole board on a screen of `px` points, y up, in millimetres.
 fn fit(b: &Board, px: [f64; 2]) -> Camera {
@@ -340,6 +346,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
         }
         if r.double_clicked() {
             cam = fit(scene, px);
+            kept.step = None;
         }
         // From below the board is mirrored about the camera's centre:
         // navigate the mirror image, so a drag still moves it with the
@@ -407,9 +414,36 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
                 ui.label(tip);
             });
         }
-        if r.clicked() && !r.double_clicked() {
-            let add = ui.input(|i| i.modifiers.shift || i.modifiers.command);
-            clicked = Some((r.interact_pointer_pos().and_then(under), add));
+        // The second click of a fast pair fits the board and the third
+        // does nothing: neither moves the selection the first made.
+        if r.clicked() && !r.double_clicked() && !r.triple_clicked() {
+            let mods = ui.input(|i| i.modifiers);
+            let add = mods.shift || mods.command;
+            let at = r.interact_pointer_pos();
+            let mut took = at.and_then(under);
+            if let (Some(q), false, false) = (at, add, alt) {
+                if let Some((was, seen, last)) = &kept.step
+                    && was.distance(q) <= SAME_SPOT
+                    && *seen == cam
+                    && w.selection == [last.as_str()]
+                {
+                    let all = crate::core::board::stack_at(
+                        scene,
+                        &visible,
+                        current.as_deref(),
+                        to_board(q),
+                        reach,
+                        &keep,
+                    );
+                    if let Some(i) = all.iter().position(|x| x == last) {
+                        took = Some(all[(i + 1) % all.len()].clone());
+                    }
+                }
+                kept.step = took.clone().map(|x| (q, cam, x));
+            } else {
+                kept.step = None;
+            }
+            clicked = Some((took, add));
         }
         // A right click picks what is under it for the context menu
         // (ryueda 19.A), unless it is selected already.
