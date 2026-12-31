@@ -1,0 +1,29 @@
+name: zz ryueda 0.4.4 bars, the scale board, past its misses
+'on':
+  push:
+    branches:
+    - scratch/ryueda-0.4.4-bars-route2
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  bars:
+    runs-on: ryucad-bars
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - name: is the machine quiet
+      run: "look() {\n  a=($(head -1 /proc/stat)); d0=$(awk '$3 ~ /^(nvme[0-9]+n1|sd[a-z]|dm-0)$/ {s+=$10} END {print s+0}' /proc/diskstats); sleep 10\n  b=($(head -1 /proc/stat)); d1=$(awk '$3 ~ /^(nvme[0-9]+n1|sd[a-z]|dm-0)$/ {s+=$10} END {print s+0}' /proc/diskstats)\n  t=0; for i in 1 2 3 4 5 6 7 8; do t=$((t + b[i] - a[i])); done\n  echo \"LOOK $1 load $(cut -d' ' -f1-3 /proc/loadavg) idle $((100 * (b[4] - a[4]) / (t > 0 ? t : 1)))% iowait $((100 * (b[5] - a[5]) / (t > 0 ? t : 1)))% written $(((d1 - d0) / 20480)) MB/s; $(ps -eo pcpu,comm --sort=-pcpu | sed -n 2,5p | tr -s ' \\n' ' ')\"\n}\nsettled() { # settled NAME LIMIT TRIES: the one-minute load under LIMIT\n  for k in $(seq $3); do look \"$1\"; if awk -v m=$2 '{exit !($1 < m)}' /proc/loadavg; then return 0; fi; sleep 20; done; return 1\n}\ncat /proc/pressure/cpu /proc/pressure/io 2>/dev/null || true\nlook before\n"
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - name: build
+      run: "set -e\nif ! command -v rustup >/dev/null; then echo \"$HOME/.cargo/bin\" >> \"$GITHUB_PATH\"; export PATH=\"$HOME/.cargo/bin:$PATH\"; fi\nrustup toolchain install\nfor x in v043:5da83df3625709dcda566430b3baa43a9bd5e649 pick:7078efa7a1d15e30a92b84177a03bc6ef0f50183; do\n  n=${x%%:*}; rm -rf \"$RUNNER_TEMP/$n\"; git worktree prune; git worktree add --detach \"$RUNNER_TEMP/$n\" ${x##*:}\n  # main's paired version of the scoped bar, as v0.4.3 was measured with.\n  git show 1038f380259a6a749127e1865eb6ac934a4a2486:crates/ryueda/tests/bar.rs > \"$RUNNER_TEMP/$n/crates/ryueda/tests/bar.rs\"\n  # A miss is printed and the test goes on.\n  f=\"$RUNNER_TEMP/$n/crates/ryueda/tests/bar.rs\"\n  sed -i 's/^        assert!(got < want, \"{got:?} against {want:?} ({issues})\");$/        if got >= want { println!(\"OVER {got:?} against {want:?} ({issues})\"); }/' \"$f\"\n  test \"$(grep -c 'println!(\"OVER ' \"$f\")\" = 1\n  (cd \"$RUNNER_TEMP/$n\" && CARGO_TARGET_DIR=\"$RUNNER_TEMP/$n/target\" cargo test -p ryueda --release --test bar --no-run 2>&1 | tail -2; sha256sum target/release/ryueda)\ndone\n"
+    - name: the scale board, twelve rounds in turn
+      run: "look() {\n  a=($(head -1 /proc/stat)); d0=$(awk '$3 ~ /^(nvme[0-9]+n1|sd[a-z]|dm-0)$/ {s+=$10} END {print s+0}' /proc/diskstats); sleep 10\n  b=($(head -1 /proc/stat)); d1=$(awk '$3 ~ /^(nvme[0-9]+n1|sd[a-z]|dm-0)$/ {s+=$10} END {print s+0}' /proc/diskstats)\n  t=0; for i in 1 2 3 4 5 6 7 8; do t=$((t + b[i] - a[i])); done\n  echo \"LOOK $1 load $(cut -d' ' -f1-3 /proc/loadavg) idle $((100 * (b[4] - a[4]) / (t > 0 ? t : 1)))% iowait $((100 * (b[5] - a[5]) / (t > 0 ? t : 1)))% written $(((d1 - d0) / 20480)) MB/s; $(ps -eo pcpu,comm --sort=-pcpu | sed -n 2,5p | tr -s ' \\n' ' ')\"\n}\nsettled() { # settled NAME LIMIT TRIES: the one-minute load under LIMIT\n  for k in $(seq $3); do look \"$1\"; if awk -v m=$2 '{exit !($1 < m)}' /proc/loadavg; then return 0; fi; sleep 20; done; return 1\n}\nsleep 45; look built\nlscpu | grep 'Model name'; nproc; uptime\nfor r in 1 2 3 4 5 6 7 8 9 10 11 12; do\n  if [ $((r % 2)) = 1 ]; then o=\"v043 pick\"; else o=\"pick v043\"; fi\n  for n in $o; do echo \"LOAD $r $n $(cut -d\" \" -f1-3 /proc/loadavg); $(ps -eo pcpu,comm --sort=-pcpu | sed -n 2,4p | tr -s \" \\n\" \" \")\"; for t in a_scale_board_is_checked_and_edited_within_its_bars; do\n    (cd \"$RUNNER_TEMP/$n\" && CARGO_TARGET_DIR=\"$RUNNER_TEMP/$n/target\" RYUEDA_BARS=1 timeout 300 cargo test -q -p ryueda --release --test bar -- --exact $t --nocapture --test-threads=1 2>&1 | sed \"s/^/ROUND $r $n $t /\") || true\n  done; done\ndone; uptime\nlook after\n"
+    - if: always()
+      name: end what this job started
+      run: "for p in /proc/[0-9]*; do\n  x=$(readlink \"$p/exe\" 2>/dev/null) || continue\n  case $x in \"$RUNNER_TEMP/v043/\"*|\"$RUNNER_TEMP/pick/\"*) kill \"${p#/proc/}\" && echo \"ended $x\" ;; esac\ndone\nfor n in v043 pick; do git worktree remove --force \"$RUNNER_TEMP/$n\" || true; done\n"
