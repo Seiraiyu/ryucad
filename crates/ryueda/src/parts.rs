@@ -732,8 +732,10 @@ pub fn show_finish(
         }
     }
     drop(stage);
-    // Source order, as the key named them.
-    let order = |r: &Record| pl.searched.iter().position(|n| *n == r.source);
+    // The part number asked for before one like it, then source order, as
+    // the key named them.
+    let near = |r: &Record| pl.k.is_mpn() && !r.is_mpn(&pl.k.key);
+    let order = |r: &Record| (near(r), pl.searched.iter().position(|n| *n == r.source));
     pl.records.sort_by_key(|r| order(r));
     if pl.records.is_empty() {
         return Err(Error::new(
@@ -745,6 +747,13 @@ pub fn show_finish(
         .with("warnings", &pl.warnings));
     }
     let mut notes: Vec<Value> = Vec::new();
+    for r in pl.records.iter().filter(|r| near(r)) {
+        notes.push(
+            json!({"source": r.source, "reason": "inexact", "key": r.key_text(),
+            "message": format!("{}'s part number is {}, not {}: only its letters and digits match",
+                r.key_text(), r.mpn, pl.k.key)}),
+        );
+    }
     for n in &pl.searched {
         if pl.refresh && catalogues().contains(n) {
             notes.push(json!({"source": n, "reason": "catalogue",
@@ -1492,6 +1501,47 @@ pub(crate) mod tests {
             ),
             (Some(5), Some(9))
         );
+    }
+
+    /// #1902: sources compare part numbers by letters and digits; an
+    /// exact one comes first and the others are said.
+    #[test]
+    fn an_exact_part_number_comes_first_and_an_inexact_one_is_said() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path().join("jlc");
+        let (_p, p) = crate::netlist::tests::project(&[]);
+        let ask = || {
+            let cats = Catalogues::at(dir.path(), 5_000, MAX_AGE);
+            show(&p, "mpn:2.54-1*2P针", false, true, &cats).unwrap()
+        };
+        let inexact = |v: &Value| -> Vec<Value> {
+            v["notes"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .filter(|n| n["reason"] == "inexact")
+                .cloned()
+                .collect()
+        };
+        let female = ("C49661", "2.54-1*2P母", 5, false);
+        ryueda_parts::jlc::testing::catalogue_of(&root, &[female], 5_000);
+        let v = ask();
+        assert_eq!(inexact(&v).len(), 1, "{v}");
+        let m = inexact(&v)[0]["message"].as_str().unwrap().to_owned();
+        assert!(
+            m.contains("2.54-1*2P母") && m.contains("2.54-1*2P针"),
+            "{m}"
+        );
+        let male = ("C49662", "2.54-1*2P针", 5, false);
+        ryueda_parts::jlc::testing::catalogue_of(&root, &[female, male], 5_000);
+        let v = ask();
+        assert_eq!(v["records"][0]["key"], "C49662", "{v}");
+        assert_eq!(inexact(&v)[0]["key"], "lcsc:C49661");
+        // Case and outer spaces are nothing.
+        synced(dir.path());
+        let cats = Catalogues::at(dir.path(), 5_000, MAX_AGE);
+        let v = show(&p, "mpn:cl05b104ko5nnnc", false, true, &cats).unwrap();
+        assert!(inexact(&v).is_empty(), "{v}");
     }
 
     #[test]

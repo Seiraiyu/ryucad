@@ -733,7 +733,9 @@ pub(super) fn fault_at(b: &Body, fault: &Fault) -> Option<Name> {
         Fault::VertexOffCurve { vertex: v, .. } | Fault::VertexOffSurface { vertex: v, .. } => {
             vertex(*v)
         }
-        Fault::EdgeOffSurface { edge: e, .. } | Fault::BadInterval { edge: e } => edge(*e),
+        Fault::EdgeOffSurface { edge: e, .. }
+        | Fault::BadInterval { edge: e }
+        | Fault::EdgeMeetsItself { edge: e, .. } => edge(*e),
         Fault::PcurveOffEdge { fin, .. } | Fault::MissingPcurve { fin } => {
             b.fins.get(*fin).and_then(|f| edge(f.edge))
         }

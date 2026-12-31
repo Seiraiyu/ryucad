@@ -10832,6 +10832,133 @@ fn x_ray_stays_until_x_again() {
     assert!(!on(&h), "X in the Markup bar");
 }
 
+/// Issue #2518: in X-ray the part whose row is chosen in the tree is
+/// solid, as a selected one is, until another row or nothing is chosen.
+/// The row stays the window's own: nobody's selection changes, and with
+/// X-ray off it draws nothing it didn't.
+#[test]
+fn in_x_ray_a_row_chosen_in_the_tree_is_solid() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let (p, mut h) = case_and_peg();
+    // A sub-assembly's row covers all under it.
+    p.ok(&["part", "create", "rig", "--assembly"]);
+    for (id, of) in [("inner", "unit"), ("post", "peg")] {
+        p.ok(&["feature", "add", "rig", "instance", "--id", id, "--of", of]);
+    }
+    p.ok(&["focus", "rig"]);
+    frames(&mut h, |a| {
+        let o = a.opened();
+        o.ws.idle() && o.ws.model.focus.as_deref() == Some("rig") && o.ws.model.drawn().count() == 3
+    });
+    h.run_steps(3);
+    let opening = h.state().opened().view.nav.camera.clone();
+    let (case, peg, post) = ("inner/case/body", "inner/peg/body", "post/body");
+    let glass = |h: &mut Harness<'static, App>| -> Vec<String> {
+        let o = h.state_mut().opened_mut();
+        let g = o.view.glass(&o.ws);
+        let mut out: Vec<String> = (o.ws.model.drawn())
+            .filter(|(k, ..)| g.is(k))
+            .map(|(k, ..)| k.1.clone())
+            .collect();
+        out.sort();
+        out
+    };
+    let row = |h: &mut Harness<'static, App>, id: &str| {
+        h.get_by(|n| n.label().is_some_and(|l| l.starts_with(&format!("{id} ("))))
+            .click();
+        let want = Some(("rig".to_owned(), id.to_owned()));
+        frames(h, |a| {
+            a.opened().view.chosen == want && a.opened().ws.idle()
+        });
+        h.run_steps(2);
+    };
+    let x = |h: &mut Harness<'static, App>, on: bool| {
+        viewport_pixels(h);
+        hooked(h, egui::Key::X, egui::Modifiers::NONE);
+        frames(h, |a| {
+            a.opened().ws.model.xray == on && a.opened().ws.idle()
+        });
+    };
+
+    // Chosen before X-ray comes on: solid at once. Nothing is glass, or
+    // worked out for a row, before.
+    row(&mut h, "inner");
+    assert_eq!(glass(&mut h), [""; 0]);
+    viewport_pixels(&mut h);
+    hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
+    assert_eq!(glass(&mut h), [post], "at once");
+    frames(&mut h, |a| a.opened().ws.idle());
+
+    // Kept, not worked out each frame.
+    let kept = |h: &mut Harness<'static, App>| {
+        let o = h.state_mut().opened_mut();
+        o.view.glass(&o.ws)
+    };
+    let was = kept(&mut h);
+    h.run_steps(5);
+    assert!(std::sync::Arc::ptr_eq(&was, &kept(&mut h)));
+
+    // Another row: the first is glass again. Nobody's selection changed.
+    row(&mut h, "post");
+    assert_eq!(glass(&mut h), [case, peg]);
+    let all = p.ok(&["participants"])["participants"].clone();
+    for who in all.as_array().unwrap() {
+        let selected = who["selection"].as_array().map_or(0, Vec::len);
+        assert_eq!(selected, 0, "{who}");
+    }
+
+    // A selection elsewhere: both are solid.
+    let select = |h: &mut Harness<'static, App>, r: &str| {
+        (h.state_mut().opened_mut().ws).select(vec![r.into()], ryucad::live::SelectMode::Replace);
+        frames(h, |a| a.opened().ws.idle());
+        h.run_steps(2);
+    };
+    select(&mut h, "rig/inner/peg");
+    assert_eq!(glass(&mut h), [case]);
+    // Esc lets go of both.
+    h.key_press(egui::Key::Escape);
+    frames(&mut h, |a| {
+        let o = a.opened();
+        o.view.chosen.is_none() && o.ws.idle() && o.ws.myself().unwrap().selection.is_empty()
+    });
+    assert_eq!(glass(&mut h), [case, peg, post]);
+    // So does a click where nothing is, seen from where the whole rig is in
+    // view: choosing a row framed it.
+    row(&mut h, "post");
+    h.state_mut().opened_mut().view.nav.camera = opening;
+    h.run_steps(2);
+    assert_eq!(glass(&mut h), [case, peg]);
+    let space = h.state().opened().view.rect.left_bottom() + egui::vec2(8.0, -8.0);
+    click(&h, space);
+    frames(&mut h, |a| a.opened().view.chosen.is_none());
+    assert_eq!(glass(&mut h), [case, peg, post]);
+
+    // Drawn so: a solid part where a see-through one was. The camera is
+    // held, since choosing a row frames it.
+    let camera = h.state().opened().view.nav.camera.clone();
+    let all_glass = viewport_pixels(&mut h);
+    h.state_mut().opened_mut().view.chosen = Some(("rig".into(), "inner".into()));
+    let solid = viewport_pixels(&mut h);
+    assert_eq!(h.state().opened().view.nav.camera, camera);
+    let changed = all_glass.iter().zip(&solid).filter(|(a, b)| a != b).count();
+    assert!(changed > solid.len() / 20, "{changed} of {}", solid.len());
+
+    // A hidden part's row doesn't show it.
+    p.ok(&["hide", "rig/post"]);
+    frames(&mut h, |a| a.opened().ws.model.hidden.len() == 1);
+    row(&mut h, "post");
+    assert_eq!(h.state().opened().ws.model.hidden.len(), 1);
+    assert_eq!(h.state().opened().ws.model.drawn().count(), 2);
+    assert_eq!(glass(&mut h), [case, peg]);
+
+    // X-ray off, a chosen row makes nothing glass.
+    x(&mut h, false);
+    assert_eq!(glass(&mut h), [""; 0]);
+}
+
 /// The items of the menu opened by a right click at `at`, or on the
 /// tree's `row`; the menu stays open.
 fn menu_items(h: &mut Harness<'static, App>, on: Result<egui::Pos2, &str>) -> Vec<String> {
@@ -10984,7 +11111,7 @@ fn a_part_is_made_see_through_and_solid_again() {
 
 /// Design 1838: with the case made see-through, the pointer finds the peg
 /// inside it, a click selects it and Tab hides it; beside the peg, the
-/// case. In X-ray the nearest part is what is picked, as ever.
+/// case. In X-ray it finds the peg too (#2527).
 #[test]
 fn a_click_goes_through_a_see_through_case() {
     let _one = one_at_a_time();
@@ -11015,9 +11142,10 @@ fn a_click_goes_through_a_see_through_case() {
         let me = ws.myself().map(|m| m.selection.clone()).unwrap_or_default();
         ws.idle() && me.len() == 1 && me[0].starts_with("unit/peg/body/")
     });
-    // X-ray: the wall in front, though it is glass.
+    // X-ray: the peg, being inside.
     hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
-    assert_eq!(hovers(&mut h, middle), "case/body");
+    assert_eq!(hovers(&mut h, middle), "peg/body");
+    assert_eq!(hovers(&mut h, beside), "case/body");
     hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
     assert_eq!(hovers(&mut h, middle), "peg/body");
     hooked(&mut h, egui::Key::Tab, egui::Modifiers::NONE);
@@ -11025,6 +11153,106 @@ fn a_click_goes_through_a_see_through_case() {
         hidden(a) == ["unit/peg"] && a.opened().ws.idle()
     });
     assert_eq!(hovers(&mut h, middle), "case/body");
+}
+
+/// Issue #2527: in X-ray a click takes the peg inside its case; again in
+/// the same place the case, and round. Moving the pointer, turning the
+/// view or selecting something else begins anew, and with X-ray off a
+/// click again takes what it took.
+#[test]
+fn in_x_ray_clicking_again_goes_on_to_the_next_part() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let (_p, mut h) = case_and_peg();
+    let middle = h.state().opened().view.rect.center();
+    let took = |h: &mut Harness<'static, App>, at: egui::Pos2| -> String {
+        click(h, at);
+        h.run_steps(2);
+        frames(h, |a| a.opened().ws.idle());
+        let o = h.state().opened();
+        let me = &o.ws.myself().unwrap().selection;
+        assert_eq!(me.len(), 1, "{me:?}");
+        // What lights up is what was taken, while the pointer rests.
+        assert_eq!(o.view.hover.as_ref().unwrap().entity, me[0]);
+        me[0].split('/').nth(1).unwrap().to_owned()
+    };
+    assert_eq!(
+        [took(&mut h, middle), took(&mut h, middle)],
+        ["case", "case"]
+    );
+    h.key_press(egui::Key::Escape);
+    viewport_pixels(&mut h);
+    hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
+    frames(&mut h, |a| a.opened().ws.idle());
+    let round = [0, 1, 2, 3].map(|_| took(&mut h, middle));
+    assert_eq!(round, ["peg", "case", "peg", "case"]);
+    // Esc, and it begins anew.
+    h.key_press(egui::Key::Escape);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && ws.myself().unwrap().selection.is_empty()
+    });
+    assert_eq!(took(&mut h, middle), "peg");
+    // Moved a little over the peg: the peg again, not the next.
+    assert_eq!(took(&mut h, middle + egui::vec2(8.0, 0.0)), "peg");
+    // Back over the middle, the peg lights up.
+    h.event(egui::Event::PointerMoved(middle));
+    h.run_steps(2);
+    let on = h.state().opened().view.hover.clone().unwrap();
+    assert_eq!(on.feature, "peg/body");
+    // Whole bodies picked, the rows go round too.
+    h.state_mut().opened_mut().view.filter.bodies = true;
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    let mut row = || {
+        click(&h, middle);
+        h.run_steps(3);
+        h.state().opened().view.chosen.clone().unwrap().1
+    };
+    assert_eq!([row(), row(), row()], ["peg", "case", "peg"]);
+}
+
+/// After a click, Tab hides what it took and the pointer, at rest, finds
+/// the next part, which Tab hides in turn: in X-ray too, where the click
+/// could be followed by another (#2527).
+#[test]
+fn after_a_click_tab_goes_on_through_the_parts() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    for xray in [false, true] {
+        let (_p, mut h) = case_and_peg();
+        let middle = h.state().opened().view.rect.center();
+        h.event(egui::Event::PointerMoved(middle));
+        viewport_pixels(&mut h);
+        if xray {
+            hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
+        }
+        h.run_steps(3);
+        assert_eq!(h.state().opened().ws.model.xray, xray);
+        click(&h, middle);
+        h.run_steps(3);
+        frames(&mut h, |a| a.opened().ws.idle());
+        let order = if xray {
+            ["peg", "case"]
+        } else {
+            ["case", "peg"]
+        };
+        let hovered = |h: &Harness<'static, App>| {
+            let hover = h.state().opened().view.hover.as_ref();
+            hover.map(|x| x.feature.trim_end_matches("/body").to_owned())
+        };
+        for next in [Some(order[0]), Some(order[1]), None] {
+            assert_eq!(hovered(&h).as_deref(), next, "X-ray {xray}");
+            hooked(&mut h, egui::Key::Tab, egui::Modifiers::NONE);
+            h.run_steps(5);
+            frames(&mut h, |a| a.opened().ws.idle());
+            h.run_steps(5);
+        }
+    }
 }
 
 /// Design 1838: an exploded see-through part is glass where the explode
