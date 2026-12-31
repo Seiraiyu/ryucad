@@ -1,4 +1,4 @@
-name: scratch 0.2.4 run
+name: scratch 0.2.4 pictures
 on:
   push:
     branches: ["scratch/ryuplm-0.2.4-run"]
@@ -6,52 +6,22 @@ permissions:
   contents: read
 jobs:
   run:
-    name: ${{ matrix.part }} (${{ matrix.os }})
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { part: plm, os: ubuntu-latest, ref: scratch/ryuplm-0.2.4-picks }
-          - { part: plm, os: windows-latest, ref: scratch/ryuplm-0.2.4-picks }
-          - { part: others, os: ubuntu-latest, ref: scratch/ryuplm-0.2.4-picks }
-          - { part: extra, os: ubuntu-latest, ref: scratch/ryuplm-0.2.4-extra }
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 150
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
     env:
       CARGO_PROFILE_DEV_DEBUG: "0"
       CARGO_INCREMENTAL: "0"
-      PROPTEST_RNG_SEED: "7275"
-      RYUCAD_REQUIRE_GPU: "1"
-      RYUEDA_REQUIRE_GPU: "1"
       RYUPLM_REQUIRE_GPU: "1"
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: ${{ matrix.ref }}
-      - if: runner.os == 'Linux'
-        run: |
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
-          sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers xvfb libxkbcommon-x11-0
-      - run: git log -1 --format=%H && rustup toolchain install
-      - if: matrix.part == 'plm'
-        run: cargo test -p ryuplm -p ryuplm-app -p ryu-app -p ryu-doc -p ryu-session --no-fail-fast
-      - if: ${{ !cancelled() && matrix.part == 'plm' }}
-        run: cargo test -p ryucad --test daemon --no-fail-fast
-      - if: matrix.part == 'others'
-        run: cargo clippy --workspace --all-targets -- -D warnings
-      - if: ${{ !cancelled() && matrix.part == 'others' }}
-        run: cargo test -p ryucad-app -p ryueda-app --test window a_window_waits_for_an_edit_sent_just_before_it_closes
-      - if: matrix.part == 'extra'
-        run: cargo test -p ryuplm -p ryu-session -p ryudfm --no-fail-fast
-      - if: ${{ !cancelled() && matrix.part == 'extra' }}
-        run: cargo test -p ryucad --test daemon --no-fail-fast
-      - if: ${{ !cancelled() && matrix.part == 'extra' }}
-        run: 'cargo test -p ryueda --lib session:: --no-fail-fast'
-      - if: ${{ !cancelled() && matrix.part == 'extra' && runner.os == 'Linux' }}
-        run: cargo clippy -p ryu-session -p ryuplm -p ryudfm -p ryueda -p ryucad -p ryucad-app --all-targets -- -D warnings
-      - if: ${{ failure() && matrix.part == 'plm' }}
+          ref: scratch/ryuplm-0.2.4-final
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers xvfb libxkbcommon-x11-0
+      - run: rustup toolchain install && cargo test -p ryuplm-app --test snapshot --no-run
+      - run: UPDATE_SNAPSHOTS=1 cargo test -p ryuplm-app --test snapshot a_window_that_is_not_saved
+      - run: git status --short && cargo test -p ryuplm-app --test snapshot
+      - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@v4
         with:
-          name: pictures-${{ matrix.os }}
-          path: crates/*/tests/snapshots/*.new.png
-          if-no-files-found: ignore
+          name: closing
+          path: crates/ryuplm-app/tests/snapshots/closing-*.png
