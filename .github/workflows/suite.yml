@@ -17,9 +17,9 @@ jobs:
       max-parallel: 1
       matrix:
         include:
-          - {name: "all", rev: 666850e02b500cc07dfad35ebe09eb3132170875, kind: debug}
-          - {name: "all", rev: 666850e02b500cc07dfad35ebe09eb3132170875, kind: release}
-          - {name: "all", rev: 666850e02b500cc07dfad35ebe09eb3132170875, kind: census}
+          - {name: "all", rev: e7ff2ecb2f189ac047caa0c3ff5bc8f9aa1ff7b3, kind: debug}
+          - {name: "all", rev: e7ff2ecb2f189ac047caa0c3ff5bc8f9aa1ff7b3, kind: release}
+          - {name: "all", rev: e7ff2ecb2f189ac047caa0c3ff5bc8f9aa1ff7b3, kind: census}
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
