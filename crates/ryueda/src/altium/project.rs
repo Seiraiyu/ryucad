@@ -344,7 +344,12 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
         stage.step(|| doc.clone())?;
         let bp = prjpcb::resolve(&folder, &doc)?;
         let source = key_of(&doc);
-        let pcb = super::pcb::read(&read_bytes(&bp)?).map_err(|b| b.error(&bp))?;
+        let mut pcb = super::pcb::read(&read_bytes(&bp)?).map_err(|b| b.error(&bp))?;
+        pcb.parameters = project
+            .parameters
+            .iter()
+            .map(|(k, v)| (k.to_lowercase(), v.clone()))
+            .collect();
         list.push(bp);
         let sch = super::board::Sch {
             files: &joined.files,

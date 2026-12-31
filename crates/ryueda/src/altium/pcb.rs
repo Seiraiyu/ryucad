@@ -66,6 +66,9 @@ pub struct PcbDoc {
     /// The embedded models' zlib streams (`Models/<n>`), by index.
     pub model_streams: BTreeMap<usize, Vec<u8>>,
     pub text: Text,
+    /// The project's parameters by lowercase name, which special strings
+    /// read (`.Rev`; #2330). The file holds none: the project sets them.
+    pub parameters: BTreeMap<String, String>,
 }
 
 /// The primitive storages and their object ids.
