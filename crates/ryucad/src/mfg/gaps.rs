@@ -77,6 +77,8 @@ const ASIDE: f64 = 0.3;
 /// aren't cut again to tell which way they look.
 const STILL: f64 = 0.01;
 
+static T_CLOSE: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+static T_PINCH: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
 /// Two faces, how far apart they are at least and at most, and where.
 #[derive(Clone, Copy, Debug)]
 struct Close {
@@ -307,6 +309,7 @@ impl At<'_> {
         // anything else, a post in it say, it is a side like any other.
         let hole = |p: &[FaceId; 2]| p.iter().all(|f| seen.hole.contains(f));
 
+        let probe = std::time::Instant::now();
         let took = |f: &FaceId| seen.unsure.contains(f) || seen.hole.contains(f);
         // Every two whose boxes are near enough. Faces that share a corner
         // meet, and only pass each other or close in on it.
@@ -341,11 +344,14 @@ impl At<'_> {
         let sides = self.sides(&open)?;
         let mut found: Vec<Close> = Vec::new();
         let near = self.may_face(&open, &sides, threshold)?;
+        eprintln!("PROBE thin and near {:?} open {} near {} pieces {}", probe.elapsed(), open.len(), near.len(), sides.values().map(|s| s.pieces.len()).sum::<usize>());
         let told: Result<Vec<Told>> = near
             .par_iter()
             .map(|&(pair, _)| {
                 self.job.check()?;
-                Ok(self.tell(pair, &sides, threshold))
+                let told = self.tell(pair, &sides, threshold);
+                self.let_go(pair, &sides, threshold, &told);
+                Ok(told)
             })
             .collect();
         let (mut undecided, mut rounds) = (Vec::new(), Vec::new());
@@ -404,10 +410,13 @@ impl At<'_> {
         let (beside, undecided): (Vec<_>, Vec<_>) = undecided.into_iter().partition(|(pair, _)| {
             pair[0] != pair[1] && found.iter().any(|t| same(t.faces, *pair))
         });
+        eprintln!("PROBE cpu close {} pinch {} s", T_CLOSE.load(std::sync::atomic::Ordering::Relaxed) / 1000000, T_PINCH.load(std::sync::atomic::Ordering::Relaxed) / 1000000);
+        eprintln!("PROBE mesh {:?}: gap {} unsure {}", probe.elapsed(), found.len(), undecided.len());
+        eprintln!("PROBE beside {}", beside.len());
         // The rest where they are nearest, which takes the longest.
         let told: Result<Vec<Told>> = undecided
             .par_iter()
-            .map(|&(pair, _)| self.measured(pair, &sides, threshold))
+            .map(|&(pair, _)| self.measured(pair, &sides, threshold).inspect(|t| self.let_go(pair, &sides, threshold, t)))
             .collect();
         let mut left = Vec::new();
         let mut late = Vec::new();
@@ -419,6 +428,8 @@ impl At<'_> {
                 Told::Unsure => left.push(at),
             }
         }
+        eprintln!("PROBE cpu close {} pinch {} s", T_CLOSE.load(std::sync::atomic::Ordering::Relaxed) / 1000000, T_PINCH.load(std::sync::atomic::Ordering::Relaxed) / 1000000);
+        eprintln!("PROBE nearest {:?} left {} found {}", probe.elapsed(), left.len(), late.len());
         slots_only(&mut late)?;
         found.extend(late);
         // What isn't measured, and what faces a hollow from farther, still
@@ -474,6 +485,7 @@ impl At<'_> {
             Ok(())
         };
         slots.par_iter_mut().map(fine).collect::<Result<()>>()?;
+        eprintln!("PROBE slots {} {:?}", slots.len(), probe.elapsed());
         for slot in slots {
             let least = slot
                 .iter()
@@ -539,6 +551,18 @@ impl At<'_> {
             });
         }
         Ok(())
+    }
+
+    fn let_go(&self, pair: [FaceId; 2], sides: &BTreeMap<FaceId, Side<'_>>, reach: f64, told: &Told) {
+        let how = match told { Told::Clear => "width", Told::Round => "hollow", _ => return };
+        let [Some(a), Some(b)] = pair.map(|f| sides.get(&f)) else { return };
+        let ask = Ask { reach, apart: 0.0, nearest: true, cuts: CUTS[0] };
+        if let Pinch::Here(x) = a.pinch_(b, pair[0] == pair[1], ask) {
+            let [p, q] = x.points;
+            let (Some(m), Some(n)) = (self.outward(pair[0], p), self.outward(pair[1], q)) else { return };
+            let wide = across([p, q], [m, n]).unwrap_or(f64::NAN);
+            eprintln!("LETGO {how} plain {:.4} width {:.4} hollow {:.3} {:.3} at {:?} {:?}", x.wide * 1e3, wide * 1e3, a.hollow * 1e3, b.hollow * 1e3, array(p), self.faces_named(pair));
+        }
     }
 
     /// What the meshes tell of two faces that may face each other across less
@@ -681,6 +705,13 @@ impl At<'_> {
 
     /// Two faces' distance to `within`, unless it is past `clear`.
     fn close(&self, faces: [FaceId; 2], clear: f64, within: f64) -> Result<Option<Close>> {
+        let t_ = std::time::Instant::now();
+        let out = self.close_(faces, clear, within);
+        T_CLOSE.fetch_add(t_.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+        if t_.elapsed().as_secs_f64() > 1.0 { eprintln!("PROBE close {faces:?} {within:e} {:?}", t_.elapsed()); }
+        out
+    }
+    fn close_(&self, faces: [FaceId; 2], clear: f64, within: f64) -> Result<Option<Close>> {
         let body = &self.b.body;
         let size = {
             let [a, b] = faces.map(|f| face_box(body, f));
@@ -1085,6 +1116,12 @@ impl<'a> Side<'a> {
     /// `ask` asks for: by cutting triangles until each pair's bounds are
     /// tight, or a place is found.
     fn pinch(&self, o: &Side<'_>, same: bool, ask: Ask) -> Pinch {
+        let t_ = std::time::Instant::now();
+        let out = self.pinch_(o, same, ask);
+        T_PINCH.fetch_add(t_.elapsed().as_micros() as u64, std::sync::atomic::Ordering::Relaxed);
+        out
+    }
+    fn pinch_(&self, o: &Side<'_>, same: bool, ask: Ask) -> Pinch {
         if self.nodes.is_empty() || o.nodes.is_empty() {
             return Pinch::Maybe;
         }
@@ -1141,6 +1178,7 @@ impl<'a> Side<'a> {
         let mut stack = vec![(*x, *y)];
         while let Some((x, y)) = stack.pop() {
             if *left == 0 {
+                eprintln!("PROBE pinch out of cuts");
                 return Pinch::Maybe;
             }
             *left -= 1;
@@ -1157,6 +1195,7 @@ impl<'a> Side<'a> {
             let small = long <= 0.25 * off.max(CLOSE);
             let turns = [x.turn, y.turn].map(|t| t.unwrap_or(PI));
             if small && turns[0] + turns[1] <= STILL || long <= CLOSE {
+                if !maybe { let d = y.points[0] - x.points[0]; let l = d.length(); eprintln!("PROBE pinch small {:.2e} {:.2e} turns {:.4?} {:.4?} angle {:.4} off {off:.2e} apart {l:.3e} m.d {:.3} n.d {:.3} at {:?} faces {:?} {:?}", long, 0.0, x.turn, y.turn, angle(x.normals[0], y.normals[0]), x.normals[0].dot(d) / l, y.normals[0].dot(d) / l, x.points[0], self.of.map(|o| o.face), o.of.map(|o| o.face)); }
                 maybe = true;
                 *left = (*left).min(AFTER);
                 continue;

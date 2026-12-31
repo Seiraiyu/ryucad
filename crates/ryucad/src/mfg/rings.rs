@@ -92,10 +92,12 @@ impl<'a> Rings<'a> {
             let on = surface.project(p);
             let (u, v) = on.param;
             let here = point_in_face(self.body, f, Point2::new(u, v));
+            if on.distance > 1e-6 { why("faceoff".into()); }
             if on.distance > 1e-6 || !matches!(here, Ok(Place::Inside)) {
                 continue;
             }
             let [arc] = &self.arcs(f)?[..] else {
+                why("facearcs".into());
                 return None;
             };
             let (fin, n) = arc.ends[0];
@@ -136,6 +138,7 @@ impl<'a> Rings<'a> {
                 let side = across > 0.0;
                 if across.abs() > LEANING {
                     if left.is_some_and(|l| l != side) {
+                        why("side".into());
                         return None;
                     }
                     left = Some(side);
@@ -180,6 +183,7 @@ impl<'a> Rings<'a> {
             return had.clone();
         }
         let made = self.cross(e);
+        if made.is_none() { why(format!("edge {}", self.body.edge(e).and_then(|x| self.body.curve(x.curve)).map_or(String::new(), |c| format!("{c:?}").chars().take(6).collect()))); }
         self.crossings.insert(e, made.clone());
         made
     }
@@ -189,6 +193,8 @@ impl<'a> Rings<'a> {
         let ends = [edge.start, edge.end].map(|v| self.body.vertex(v).map(|v| v.point));
         let [a, b] = [ends[0]?, ends[1]?].map(|p| (p - self.on).dot(self.u));
         if a.abs().min(b.abs()) <= ON + edge.tolerance.get() {
+            why(format!("vertex tol {:e}", if edge.tolerance.get() > 1e-7 { 1.0 } else { 0.0 }));
+            eprintln!("PROBE vertex ends {a:e} {b:e} long {:e} tol {:e}", ends[0].unwrap().distance(ends[1].unwrap()), edge.tolerance.get());
             return None;
         }
         let curve = self.body.curve(edge.curve)?;
@@ -221,6 +227,7 @@ impl<'a> Rings<'a> {
     fn arcs(&mut self, f: FaceId) -> Option<&Vec<Arc>> {
         if !self.arcs.contains_key(&f) {
             let made = self.join(f);
+            if made.is_none() { why(format!("face {}", self.body.face(f).and_then(|x| self.body.surface(x.surface)).map_or(String::new(), |c| format!("{c:?}").chars().take(6).collect()))); }
             self.arcs.insert(f, made);
         }
         self.arcs.get(&f)?.as_ref()
@@ -571,3 +578,6 @@ mod tests {
         assert!(4 * unsure < out + round, "{unsure} of {out} and {round}");
     }
 }
+
+pub(super) static WHY: std::sync::Mutex<BTreeMap<String, usize>> = std::sync::Mutex::new(BTreeMap::new());
+pub(super) fn why(s: String) { *WHY.lock().unwrap().entry(s).or_default() += 1; }

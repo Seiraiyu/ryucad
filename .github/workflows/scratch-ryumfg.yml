@@ -1,0 +1,36 @@
+name: scratch ryumfg 1b after
+on:
+  push:
+    branches: [scratch/ryumfg-1b-after]
+defaults:
+  run:
+    shell: bash -o pipefail {0}
+jobs:
+  census:
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [{w: small, n: 0, of: 1}, {w: switchwire, n: 0, of: 8}, {w: switchwire, n: 1, of: 8}, {w: switchwire, n: 2, of: 8}, {w: switchwire, n: 3, of: 8}, {w: switchwire, n: 4, of: 8}, {w: switchwire, n: 5, of: 8}, {w: switchwire, n: 6, of: 8}, {w: switchwire, n: 7, of: 8}]
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: tools, fetch-depth: 0}
+      - uses: actions/checkout@v4
+        with: {path: src, ref: "2276938869f11462b6c94c733141565b4d4a2153"}
+      - uses: Swatinem/rust-cache@v2
+        with: {workspaces: src, cache-on-failure: true}
+      - working-directory: src
+        run: cargo build --release -p ryucad
+      - run: |
+          mkdir -p /tmp/w /tmp/out && cp src/target/release/ryucad /tmp/w/ryucad && cp tools/scratch-census.py /tmp/w/census.py
+          git -C tools archive origin/scratch/ryumfg-0a probes/repros/block-1 | tar -x -C /tmp/w
+      - if: matrix.what.w == 'small'
+        run: for w in block nist committed; do RYUCAD_NO_DAEMON=1 python3 -I -B /tmp/w/census.py /tmp/w/ryucad /tmp/out $w $PWD/src 2>>/tmp/out/letgo-small.txt; done
+      - if: matrix.what.w == 'switchwire'
+        run: |
+          (cd src && sh scripts/fetch-corpus.sh)
+          RYUCAD_NO_DAEMON=1 python3 -I -B /tmp/w/census.py /tmp/w/ryucad /tmp/out switchwire $PWD/src ${{ matrix.what.n }} ${{ matrix.what.of }} 2>/tmp/out/letgo-${{ matrix.what.n }}.txt
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: "after-${{ matrix.what.w }}-${{ matrix.what.n }}", path: /tmp/out}

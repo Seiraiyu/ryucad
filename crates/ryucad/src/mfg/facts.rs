@@ -311,12 +311,16 @@ impl At<'_> {
     /// All the rules read of this solid.
     fn facts(&self, rows: &[&Row], solid: &Id, slot: Option<f64>) -> Result<Facts> {
         let mut out = Facts::default();
+        let probe = std::time::Instant::now();
         self.featured(rows, &mut out.holes)?;
         self.found(rows, solid, &mut out.holes)?;
+        let holes = probe.elapsed();
         let seen = self.corners(rows, &out.holes, solid, &mut out.corners)?;
+        let corners = probe.elapsed();
         if let Some(limit) = slot {
             self.gaps(limit, &seen, solid, &mut out.gaps)?;
         }
+        eprintln!("PROBE {} faces {} holes {holes:?} corners {corners:?} all {:?}", self.prefix, self.b.body.faces().count(), probe.elapsed());
         Ok(out)
     }
 
@@ -409,10 +413,12 @@ impl At<'_> {
             .flat_map(|r| r.faces.values().flatten())
             .map(String::as_str)
             .collect();
+        let probe = std::time::Instant::now();
         let mut bores = Vec::new();
         let mut open = Vec::new();
         let mut loose = Vec::new();
         let groups = self.touching(self.candidates(&taken, solid, &mut loose, out)?);
+        eprintln!("PROBE holes candidates {:?}", probe.elapsed());
         // Whether each is a bore, and how long that is: apart from the
         // others', and most of the work.
         let measured: Result<Vec<_>> = groups
@@ -434,8 +440,11 @@ impl At<'_> {
                 }
             }
         }
+        eprintln!("PROBE holes measured {:?}", probe.elapsed());
         self.opened(open, &bores, solid, &mut loose, out)?;
+        eprintln!("PROBE holes opened {:?}", probe.elapsed());
         self.rings(loose, solid, out)?;
+        eprintln!("PROBE holes rings {:?}", probe.elapsed());
         let reaches: Vec<Interval> = (0..bores.len())
             .into_par_iter()
             .map(|i| self.reach(&bores, i))
@@ -924,7 +933,9 @@ impl At<'_> {
         }
         if !free.is_empty() {
             let faces: Vec<FaceId> = free.iter().map(|(f, _)| *f).collect();
+            let probe = std::time::Instant::now();
             let mut seen = self.sampled(&faces)?;
+            eprintln!("PROBE holes sampled {} faces {:?}", faces.len(), probe.elapsed());
             for (f, name) in free {
                 let why = match seen.get(&f).map(|s| walls::fitted(s)) {
                     Some(Fitted::Is(Kind::Passed(why))) => {

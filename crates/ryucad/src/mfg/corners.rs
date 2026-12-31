@@ -160,6 +160,7 @@ impl At<'_> {
         }
         self.job.check()?;
         let edges: Vec<EdgeId> = body.edges().collect();
+        let bent_ = std::time::Instant::now();
         let bends: BTreeMap<EdgeId, std::result::Result<EdgeBend, BendRefusal>> = edges
             .par_iter()
             .map(|&e| (e, edge_bend(body, e)))
@@ -168,6 +169,7 @@ impl At<'_> {
             .collect();
         self.job.check()?;
 
+        let probe = std::time::Instant::now();
         let mut inner = self.rounded(&inward, &bends);
         let round: BTreeSet<FaceId> = inner.iter().flat_map(|i| i.faces.iter().copied()).collect();
         // Curved inner edges, and those that can't be told, by their ends.
@@ -200,7 +202,12 @@ impl At<'_> {
                 v.for_each(|&o| joined.join(first, o));
             }
         }
+        eprintln!("PROBE corners: bends {} {:?}", bends.len(), bent_.elapsed());
+        eprintln!("PROBE corners: inner {} {:?}", inner.len(), probe.elapsed());
+        let _ = self.sight(Point3::ORIGIN, Point3::new(1e-3, 0.0, 0.0));
+        eprintln!("PROBE corners: skin {:?}", probe.elapsed());
         let run = self.runs(&inner);
+        eprintln!("PROBE corners: runs {:?}", probe.elapsed());
         let mut meets: BTreeMap<VertexId, Meet> = BTreeMap::new();
         for (k, i) in inner.iter().enumerate() {
             for v in i.ends.iter().flatten() {
@@ -290,6 +297,7 @@ impl At<'_> {
             out.corners.push(Corner { ways });
         }
 
+        eprintln!("PROBE corners: ways {:?}", probe.elapsed());
         // Those round an opening right through.
         let left: BTreeSet<usize> = run
             .iter()
@@ -307,6 +315,7 @@ impl At<'_> {
             })
             .collect();
         self.job.check()?;
+        eprintln!("PROBE corners: shut {:?} {} runs {} pieces {} heights", probe.elapsed(), left.len(), all.len(), shut.iter().map(Vec::len).sum::<usize>());
         let rings = self.enclosed(&left, &shut)?;
         for ((_, pieces), ring) in left.iter().zip(rings) {
             let way = || self.way(pieces, &BTreeSet::new(), solid, far);
@@ -324,6 +333,7 @@ impl At<'_> {
             out.spared
                 .push((format!("{}/{}", self.prefix, name(f)), Spared::Curved));
         }
+        eprintln!("PROBE corners: enclosed {:?}", probe.elapsed());
         seen.round = round;
         Ok(seen)
     }
@@ -650,6 +660,7 @@ impl At<'_> {
                 .filter(|((r, _), _)| out[*r] != Some(true))
                 .filter_map(|((r, i), s)| Some((*r, *i, i.at(*s.get(n)?))))
                 .collect();
+            let t_ = std::time::Instant::now();
             // By plane, traced from its edges where that is certain.
             let mut planes: Vec<(Cut, Vec<usize>)> = Vec::new();
             for (k, (_, i, p)) in here.iter().enumerate() {
@@ -680,6 +691,7 @@ impl At<'_> {
             for (k, ring) in traced {
                 told[k] = ring;
                 let (r, i, p) = here[k];
+                if ring.is_none() { eprintln!("PROBE piece span {:?} sharp {} on {p:?} axis {:?}", i.span, i.edges.len(), i.axis.get()); }
                 if ring == Some(true) {
                     out[r] = Some(true);
                 } else if ring.is_none() && !cuts.iter().any(|c| c.holds(i.axis, p)) {
@@ -692,6 +704,25 @@ impl At<'_> {
                 };
                 !c.tried && here.iter().enumerate().any(asks)
             };
+            {
+                let n_ = |x: Option<bool>| told.iter().filter(|t| **t == x).count();
+                let todo = cuts.iter().filter(|c| wanted(c)).count();
+                eprintln!("PROBE corners: round {n}: {} pieces, {} planes, traced in {} out {} unsure {}, {todo} cuts {:?}", here.len(), planes.len(), n_(Some(true)), n_(Some(false)), n_(None), t_.elapsed());
+                eprintln!("PROBE why {:?}", std::mem::take(&mut *crate::mfg::rings::WHY.lock().unwrap()));
+                if std::env::var_os("CROSS").is_some() {
+                    let all: Vec<Cut> = planes.par_iter().map(|(c, _)| { let mut x = Cut::at(c.axis, c.on); self.cut(&mut x).ok().unwrap(); x }).collect();
+                    let (mut same, mut no, mut bad) = (0, 0, 0);
+                    for (k, (_, i, p)) in here.iter().enumerate() {
+                        let cut = all.iter().find(|c| c.holds(i.axis, *p)).and_then(|c| c.inner(*p + i.wall));
+                        match (told[k], cut) {
+                            (Some(a), Some(b)) if a == b => same += 1,
+                            (Some(a), Some(b)) => { bad += 1; eprintln!("PROBE CROSS BAD {a} {b} {p:?} {:?}", i.axis.get()); }
+                            _ => no += 1,
+                        }
+                    }
+                    eprintln!("PROBE CROSS same {same} one-sided {no} bad {bad} {:?}", t_.elapsed());
+                }
+            }
             // One first: a body that is too dear to cut there is too dear
             // to cut anywhere.
             if !dear && let Some(c) = cuts.iter_mut().find(|c| wanted(c)) {
@@ -726,7 +757,10 @@ impl At<'_> {
     /// when the job is over.
     fn cut(&self, out: &mut Cut) -> Result<bool> {
         let work = crate::work::work(self.job).with_budget(CUT);
-        match out.make(&self.b.body, &work) {
+        let t_ = std::time::Instant::now();
+        let made = out.make(&self.b.body, &work);
+        eprintln!("PROBE cut {:?} spent {} ok {}", t_.elapsed(), work.spent(), made.is_ok());
+        match made {
             Ok(()) => Ok(false),
             Err(e) => match crate::work::stopped(&e, self.job) {
                 Some(e) => Err(e),
