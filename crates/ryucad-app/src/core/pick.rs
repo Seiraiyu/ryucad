@@ -1891,8 +1891,9 @@ impl Picker {
         filter: Filter,
         among: Among,
     ) -> (Candidates, Candidates) {
+        let view = pr.cull();
         let screen = |p: [f64; 3]| {
-            pr.ndc(p)
+            view.ndc(p)
                 .map(|n| [(n[0] + 1.0) / 2.0 * size[0], (1.0 - n[1]) / 2.0 * size[1]])
         };
         let (_, _, forward) = pr.camera.basis();
