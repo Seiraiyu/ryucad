@@ -1,7 +1,7 @@
 name: Scratch 2247 suites
 on:
   push:
-    branches: [scratch/ryueda-2247-fix]
+    branches: [scratch/ryueda-2247-with-2543]
 permissions:
   contents: read
 jobs:
@@ -38,3 +38,17 @@ jobs:
           name: snapshots
           path: crates/ryueda-app/tests/snapshots/*.new.png
           if-no-files-found: ignore
+  without-the-refit:
+    # The #2247 test must fail when the arriving sheet isn't fitted.
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: |
+          grep -c '                if refit {' crates/ryueda-app/src/core/window.rs
+          sed -i 's/                if refit {/                if refit \&\& false {/' crates/ryueda-app/src/core/window.rs
+          git diff --stat
+          if cargo test -p ryueda-app --lib another_sheet_shown > out.txt 2>&1; then cat out.txt; echo "passed without the fix"; exit 1; fi
+          tail -30 out.txt
+          grep 'fitted to the sheet that came' out.txt
