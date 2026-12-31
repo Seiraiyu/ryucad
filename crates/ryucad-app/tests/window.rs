@@ -68,6 +68,18 @@ fn viewing_sized(p: &Project, height: f32) -> Harness<'static, App> {
 
 /// A window `size` big at `ppp` pixels a point (2 is a Retina display, #1370).
 fn viewing_at(p: &Project, size: egui::Vec2, ppp: f32) -> Harness<'static, App> {
+    viewing_from(p, size, ppp, |_| {})
+}
+
+/// [`viewing_at`], with `start` run on the app before its first frame. The
+/// harness draws frames as it is built, and a small model can be loaded and
+/// framed by the time it returns (#2634).
+fn viewing_from(
+    p: &Project,
+    size: egui::Vec2,
+    ppp: f32,
+    start: impl FnOnce(&mut App) + 'static,
+) -> Harness<'static, App> {
     // Every window test shares the preferences: each window starts from
     // the default tiles, whatever the last one left. Set from a project
     // of its own: `p` may be damaged on purpose, and refuse the CLI.
@@ -84,7 +96,11 @@ fn viewing_at(p: &Project, size: egui::Vec2, ppp: f32) -> Harness<'static, App> 
         .with_size(size)
         .with_pixels_per_point(ppp)
         .wgpu()
-        .build_eframe(move |cc| App::open(&cc.egui_ctx, Some(&root), ryucad()))
+        .build_eframe(move |cc| {
+            let mut app = App::open(&cc.egui_ctx, Some(&root), ryucad());
+            start(&mut app);
+            app
+        })
 }
 
 /// [`viewing_sized`] at the usual height.
@@ -1169,9 +1185,11 @@ fn a_load_ends_at_the_view_of_everything_however_it_arrives() {
     write(stage.path(), &spec, &[]);
     common::copy_project(stage.path(), &p.root);
     for work in [20, 16_384] {
-        let mut h = window(&p);
-        h.state_mut().opened_mut().view.landing_work = work;
-        let from = h.state().opened().view.nav.camera.clone();
+        // In View throughout: Direct edit's bar would make the view shorter,
+        // and a load already framed by then isn't framed again (#2634).
+        let mut h = viewing_from(&p, egui::vec2(1600.0, 1000.0), 1.0, move |a| {
+            a.opened_mut().view.landing_work = work;
+        });
         let t = Instant::now();
         loop {
             h.step();
@@ -1184,7 +1202,6 @@ fn a_load_ends_at_the_view_of_everything_however_it_arrives() {
             std::thread::sleep(Duration::from_millis(2));
         }
         let c = h.state().opened().view.nav.camera.clone();
-        assert!(c != from, "never framed");
         assert!(same_camera(&c, &whole_fit(&h, &c)), "{work} a frame: {c:?}");
     }
 }
