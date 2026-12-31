@@ -8,7 +8,7 @@ use crate::Product;
 use crate::activity::{EntryKind, FileChange, record};
 use crate::fresh::Tracked;
 use crate::live::Live;
-use ryu_doc::error::{Code, Error, Result};
+use ryu_doc::error::{Code, Error};
 use ryu_doc::source::{Tracking, relative, take_found};
 use serde_json::Value;
 use std::collections::BTreeSet;
@@ -91,7 +91,7 @@ impl Stopped {
             _ => false,
         };
         let back = match logged {
-            true => format!("`{} undo` takes back what was written", P::NAME),
+            true => format!("`{} undo` takes back what was written", <P as Product>::NAME),
             false => "`git diff` shows what was written, and `git restore <file>` puts a file back as committed, dropping any other uncommitted change in it (a new file is deleted by hand)".to_owned(),
         };
         let left = match unwritten.is_empty() {

@@ -260,6 +260,8 @@ internal exit 4 "Internal error"
   kernel str What ryukei said, as text.
   feature str The feature being built.
   panic str The panic's message.
+  written arr The project's files already written or removed when a panic stopped a write partway.
+  unwritten arr The files that write hadn't reached, where it said which it meant to write.
   part str The part being built.
   tag str The tag at fault.
   created any What was created.

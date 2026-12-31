@@ -3405,7 +3405,7 @@ fn a_write_stopped_partway_is_named_and_undone() {
     let (dir, _) = fresh();
     let root = dir.path().canonicalize().unwrap();
     let (mut slot, mut live) = (None, Live::new());
-    let mut ask = |live: &mut Live, slot: &mut Option<Session>, method: &str| {
+    let ask = |live: &mut Live, slot: &mut Option<Session>, method: &str| {
         let req = Request::from_rpc(method, Some(json!({}))).unwrap();
         handle_safely(slot, Some(live), None, &root, req).map(|a| a.result)
     };
