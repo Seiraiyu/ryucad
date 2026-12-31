@@ -2432,6 +2432,10 @@ pub enum Code {
     /// object's own (a net's ID in another case, ryueda 15.D);
     /// `details.given` and `details.canonical`.
     RefSpelling,
+    /// Another process was writing to the project for as long as a write
+    /// waits for it (#2553): nothing was written. `details.pid` and
+    /// `details.method`.
+    Busy,
 }
 
 impl Code {
@@ -3222,6 +3226,7 @@ impl Code {
         Code::TextIslands,
         Code::AmbiguousRef,
         Code::RefSpelling,
+        Code::Busy,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -3232,6 +3237,7 @@ impl Code {
             Code::ProjectNotFound | Code::FormatTooNew | Code::ProjectDamaged => 3,
             Code::Io
             | Code::Daemon
+            | Code::Busy
             | Code::Internal
             | Code::AppNotInstalled
             | Code::MesherNotInstalled
@@ -4757,6 +4763,7 @@ mod tests {
             (Code::RuleOverridden, "rule_overridden"),
             (Code::AmbiguousRef, "ambiguous_ref"),
             (Code::RefSpelling, "ref_spelling"),
+            (Code::Busy, "busy"),
         ] {
             assert_eq!(json!(c), json!(s));
             assert!(Code::ALL.contains(&c), "{c:?} isn't in Code::ALL");
