@@ -1,0 +1,28 @@
+name: scratch history load
+on:
+  push:
+    branches: ["scratch/history-load"]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  load:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: old }
+      - uses: actions/checkout@v4
+        with: { path: new, ref: scratch/history-load-new }
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - run: cd old && rustup toolchain install
+      - run: cd old && cargo test -p ryucad --release --test zz_history --no-run
+      - run: cd new && cargo test -p ryucad --release --test zz_history --no-run
+      - run: sha256sum old/target/release/ryucad new/target/release/ryucad && nproc
+      - name: main and the change, in turn
+        run: |
+          for i in 1 2; do for side in old new; do
+            echo "SIDE $side pass $i"
+            (cd $side && cargo test -p ryucad --release --test zz_history -- --nocapture 2>&1 | grep -E "LOAD|test result|panicked")
+          done; done
