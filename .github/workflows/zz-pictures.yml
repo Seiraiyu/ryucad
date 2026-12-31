@@ -1,0 +1,36 @@
+# Throwaway: 0.4's pictures drawn again after #2629. Never merged.
+name: zz ryueda 0.4.4 pictures
+on:
+  push:
+    branches: [scratch/ryueda-0.4.4-pictures]
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  draw:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          add-rust-environment-hash-key: false
+          shared-key: test-${{ hashFiles('**/Cargo.lock') }}-
+          save-if: false
+      - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - name: as they are
+        run: |
+          RYUCAD_REQUIRE_GPU=1 cargo test --profile ci -p ryueda-app --no-fail-fast --lib --test snapshot --test view3d --test library -- --test-threads=1 || echo "== differing or failing, above"
+          git status --short; mkdir -p "$RUNNER_TEMP/out/new"; cp crates/ryueda-app/tests/snapshots/*.new.png "$RUNNER_TEMP/out/new/" || true
+          rm -f crates/ryueda-app/tests/snapshots/*.new.png
+      - name: the two redrawn
+        run: |
+          RYUCAD_REQUIRE_GPU=1 UPDATE_SNAPSHOTS=1 cargo test --profile ci -p ryueda-app --test snapshot -- --test-threads=1 library_looks_as_it_did_light
+          RYUCAD_REQUIRE_GPU=1 UPDATE_SNAPSHOTS=1 cargo test --profile ci -p ryueda-app --test view3d -- --test-threads=1
+          git status --short; mkdir -p "$RUNNER_TEMP/out/redrawn"; cp crates/ryueda-app/tests/snapshots/{library,board3d}-light-lavapipe.png "$RUNNER_TEMP/out/redrawn/"
+      - name: again, against the redrawn
+        run: RYUCAD_REQUIRE_GPU=1 cargo test --profile ci -p ryueda-app --no-fail-fast --lib --test snapshot --test view3d --test library -- --test-threads=1
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: pictures, path: '${{ runner.temp }}/out', retention-days: 5 }
