@@ -64,6 +64,10 @@ pub mod activity;
 pub mod along;
 pub mod annotation;
 pub mod appearance;
+#[allow(warnings, clippy::all)]
+pub mod old_appearance;
+#[allow(warnings, clippy::all)]
+pub mod old_file_styles;
 pub mod assembly;
 pub mod assume;
 pub mod batch;

@@ -600,7 +600,7 @@ impl crate::Opened {
             .get_or_init(|| self.read_occurrence_styles())
     }
 
-    fn read_occurrence_styles(&self) -> Vec<OccurrenceStyle> {
+    pub fn read_occurrence_styles(&self) -> Vec<OccurrenceStyle> {
         let st = self.styles();
         let mut at: BTreeMap<Id, (usize, usize)> = BTreeMap::new();
         for (k, d) in self.products.definitions.iter().enumerate() {
