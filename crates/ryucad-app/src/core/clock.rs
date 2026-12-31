@@ -27,6 +27,7 @@ pub const PHASES: &[(&str, Option<&str>)] = &[
     ("hover", Some("viewport")),
     ("levels", Some("viewport")),
     ("uploads", Some("viewport")),
+    ("trails", Some("viewport")),
     ("render", Some("viewport")),
     ("tree", None),
     ("properties", None),

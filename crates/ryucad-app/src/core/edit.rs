@@ -6,7 +6,8 @@
 //! Values stay as written (quantities with their units). A save is an
 //! ordinary `feature.edit` with the revision the form was read at, so a
 //! human's stale edit fails with `conflict` like an agent's; the form then
-//! reloads and lists what changed instead of overwriting it.
+//! reloads, keeping what was typed. If nobody changed the feature itself it
+//! is saved again; else what changed is listed, never overwritten unsaid.
 
 mod blend;
 mod body;
@@ -17,6 +18,7 @@ mod loft;
 mod mate;
 mod pattern;
 mod sheet_metal;
+mod slots;
 mod sweep;
 mod tweak;
 pub use blend::{BlendForm, GroupForm};
@@ -31,6 +33,7 @@ pub use sheet_metal::{
     AllowanceForm, BaseFlangeForm, EndForm, FlangeForm, FormForm, OverrideForm, RefoldForm,
     ReliefForm, SheetMetalForm, UnfoldForm, form_sizes, unless_given,
 };
+pub use slots::{Slot, carry, put_back, since, slots, still_listed};
 pub use sweep::SweepForm;
 mod surface;
 pub use surface::{ExtractForm, FillForm, FillSide, SewForm, SideGroup, SurfaceForm, ThickenForm};
@@ -55,6 +58,9 @@ pub struct Field {
     pub value: Option<String>,
     /// Why the daemon refused it, placed on it by its pointer.
     pub error: Option<String>,
+    /// What the file holds, where `read` shows it rounded (an instance's
+    /// pose): what tells whether someone changed it.
+    pub exact: Option<String>,
 }
 
 impl Field {
@@ -65,7 +71,14 @@ impl Field {
             read,
             value: None,
             error: None,
+            exact: None,
         }
+    }
+
+    /// The same, `read` being `v` rounded.
+    fn rounding(mut self, v: &Value) -> Field {
+        self.exact = Some(v.to_string());
+        self
     }
 
     /// The same, with the daemon's value beside it.
@@ -184,6 +197,9 @@ pub trait FeatureForm {
     fn kind_dirty(&self) -> bool {
         false
     }
+    /// Everything it edits, in a fixed order: what a reading again after a
+    /// conflict keeps, lists or puts back (#2540).
+    fn kind_slots(&mut self) -> Vec<Slot<'_>>;
     /// Everything of it back as read.
     fn kind_revert(&mut self) {}
     /// What of it changed, written into `feature.edit`'s fields.
@@ -304,6 +320,8 @@ pub struct Form {
     pub revision: String,
     /// The unit origins are shown in: the project's default.
     pub unit: Unit,
+    /// The feature as its file has it, to tell whether someone changed it.
+    stored: Value,
     pub params: Vec<Field>,
     /// The origin's three quantities, then the z and x axes' six numbers.
     pub origin: [Field; 3],
@@ -421,6 +439,28 @@ fn triple(names: [&str; 3], v: &Value) -> [Field; 3] {
     [0, 1, 2].map(|i| Field::new(names[i], text(&v[i])))
 }
 
+/// A `feature.show` answer as the file has it: without the part's
+/// revision, or what its quantities come to (`{"value", "m"}`), which a
+/// parameter's change moves with nobody touching the feature.
+fn as_stored(v: &Value) -> Value {
+    fn strip(v: &mut Value) {
+        match v {
+            Value::Object(o) if o.get("value").is_some_and(Value::is_string) => {
+                *v = o["value"].clone();
+            }
+            Value::Object(o) => o.values_mut().for_each(strip),
+            Value::Array(a) => a.iter_mut().for_each(strip),
+            _ => {}
+        }
+    }
+    let mut v = v.clone();
+    if let Some(o) = v.as_object_mut() {
+        o.remove("revision");
+    }
+    strip(&mut v);
+    v
+}
+
 impl Form {
     /// The form for a `feature.show` answer, origins in meters.
     pub fn from_show(part: &str, v: &Value) -> Form {
@@ -470,6 +510,18 @@ impl Form {
             None if insert && !v["placement"].is_object() => &identity,
             None => &v["placement"],
         };
+        // A pose is shown rounded; what it is stays beside it.
+        let placed = |names, key: &str, stored: &str| -> [Field; 3] {
+            let fields = triple(names, &p[key]);
+            if !instance {
+                return fields;
+            }
+            let mut i = 0;
+            fields.map(|f| {
+                i += 1;
+                f.rounding(&v["pose"][stored][i - 1])
+            })
+        };
         let strings =
             |v: &Value| -> Vec<String> { v.as_array().into_iter().flatten().map(text).collect() };
         let acts = matches!(
@@ -513,10 +565,11 @@ impl Form {
             feature: text(&v["id"]),
             revision: text(&v["revision"]),
             unit,
+            stored: as_stored(v),
             params,
-            origin: triple(["origin x", "origin y", "origin z"], &p["origin"]),
-            z: triple(["z x", "z y", "z z"], &p["z"]),
-            x: triple(["x x", "x y", "x z"], &p["x"]),
+            origin: placed(["origin x", "origin y", "origin z"], "origin", "origin_m"),
+            z: placed(["z x", "z y", "z z"], "z", "z"),
+            x: placed(["x x", "x y", "x z"], "x", "x"),
             operation,
             targets,
             extent,
@@ -643,9 +696,9 @@ impl Form {
         .collect()
     }
 
-    /// The parameters' and placement's fields, and the kind's form,
-    /// borrowed apart so both can be written.
-    fn parts_mut(&mut self) -> (Vec<&mut Field>, Option<&mut dyn FeatureForm>) {
+    /// The parameters' and placement's fields, the choices any kind may
+    /// have, and the kind's form, borrowed apart so all can be written.
+    fn parts_mut(&mut self) -> (Vec<&mut Field>, Vec<Slot<'_>>, Option<&mut dyn FeatureForm>) {
         fn k<T: FeatureForm>(f: &mut Option<T>) -> Option<&mut dyn FeatureForm> {
             f.as_mut().map(|f| f as &mut dyn FeatureForm)
         }
@@ -654,6 +707,15 @@ impl Form {
             origin,
             z,
             x,
+            operation,
+            op,
+            target,
+            rev,
+            fixed,
+            surface,
+            targets,
+            tools,
+            solids,
             extent,
             blend,
             hole,
@@ -676,6 +738,16 @@ impl Form {
         base.extend(origin.iter_mut());
         base.extend(z.iter_mut());
         base.extend(x.iter_mut());
+        let mut choices: Vec<Slot> = Vec::new();
+        for c in [operation, op, target, rev] {
+            choices.extend(slots(c));
+        }
+        for f in [fixed, surface] {
+            choices.extend(slots(f));
+        }
+        for p in [targets, tools, solids] {
+            choices.extend(slots(p));
+        }
         let kind = [
             k(extent),
             k(blend),
@@ -696,7 +768,7 @@ impl Form {
         .into_iter()
         .flatten()
         .next();
-        (base, kind)
+        (base, choices, kind)
     }
 
     fn fields(&self) -> impl Iterator<Item = &Field> {
@@ -710,7 +782,7 @@ impl Form {
 
     /// Every field, to place errors and keep what was typed.
     fn fields_mut(&mut self) -> Vec<&mut Field> {
-        let (mut out, kind) = self.parts_mut();
+        let (mut out, _, kind) = self.parts_mut();
         if let Some(k) = kind {
             out.extend(k.kind_fields_mut());
         }
@@ -749,32 +821,27 @@ impl Form {
     /// metal's or a surface's own.
     fn at_pointer(&mut self, pointer: &str) -> Option<&mut Field> {
         let steps: Vec<&str> = pointer.strip_prefix('/')?.split('/').collect();
-        self.parts_mut().1?.kind_at_pointer(&steps)
+        self.parts_mut().2?.kind_at_pointer(&steps)
     }
 
     /// After a conflict, what this window typed goes back over the values
-    /// read again, so it can be saved over them on purpose.
+    /// read again, so it can be saved over them on purpose. What has no
+    /// place any more stays listed.
     pub fn keep_mine(&mut self) {
-        let changed = std::mem::take(&mut self.changed);
-        for c in &changed {
-            if let Some(f) = self.fields_mut().into_iter().find(|f| f.name == c.name) {
-                f.text.clone_from(&c.yours);
-                continue;
-            }
-            for ch in [
-                &mut self.operation,
-                &mut self.op,
-                &mut self.target,
-                &mut self.rev,
-            ]
-            .into_iter()
-            .flatten()
-            {
-                if ch.name == c.name && ch.options.contains(&c.yours) {
-                    ch.chosen.clone_from(&c.yours);
-                }
-            }
+        let mut changed = std::mem::take(&mut self.changed);
+        put_back(&mut self.slots(), &mut changed);
+        self.changed = changed;
+    }
+
+    /// Everything the form edits, in a fixed order for its type.
+    fn slots(&mut self) -> Vec<Slot<'_>> {
+        let (base, choices, kind) = self.parts_mut();
+        let mut out = slots(base);
+        out.extend(choices);
+        if let Some(k) = kind {
+            out.extend(k.kind_slots());
         }
+        out
     }
 
     /// Whether anything was typed or chosen.
@@ -824,7 +891,7 @@ impl Form {
         {
             p.chosen.clone_from(&p.read);
         }
-        if let Some(k) = self.parts_mut().1 {
+        if let Some(k) = self.parts_mut().2 {
             k.kind_revert();
         }
         if let Some(f) = &mut self.surface {
@@ -926,11 +993,56 @@ impl Form {
         })
     }
 
-    /// The form read again after a conflict: the new values, with what
-    /// changed under what was typed listed.
+    /// The form read again: the new values, with what was typed kept where
+    /// nobody changed the value under it, and listed where someone did.
     pub fn reloaded(&self, v: &Value) -> Form {
+        let mut fresh = self.read_again(v);
+        let mut mine = self.clone();
+        let mut changed = carry(&mine.slots(), &mut fresh.slots());
+        still_listed(&self.changed, &mut changed, &fresh.slots());
+        fresh.changed = changed;
+        if fresh.dirty() {
+            fresh.error.clone_from(&self.error);
+        }
+        fresh
+    }
+
+    /// The form once `sent`, what Apply sent of it, is saved (`v`, the
+    /// feature as it is now): what was typed since stays typed, and what
+    /// was listed and not sent stays listed.
+    pub fn saved(&self, sent: &Form, v: &Value) -> Form {
+        let mut fresh = self.read_again(v);
+        let (mut sent, mut mine) = (sent.clone(), self.clone());
+        let sent = sent.slots();
+        let mut changed = since(&sent, &mine.slots(), &mut fresh.slots());
+        let mut before = self.changed.clone();
+        before.retain(|c| !sent.iter().any(|s| s.dirty() && s.name() == c.name));
+        still_listed(&before, &mut changed, &fresh.slots());
+        fresh.changed = changed;
+        fresh
+    }
+
+    /// For what Apply sent and a conflict refused, with the feature read
+    /// again (`v`): the same to send once more, where nobody changed the
+    /// feature; else what clashes, if anything typed does.
+    pub fn again(&self, v: &Value) -> Again<Form> {
+        let mut sent = self.clone();
+        sent.changed.clear();
+        let laid = sent.reloaded(v);
+        if !laid.changed.is_empty() {
+            Again::Changed(laid.changed)
+        } else if !laid.dirty() {
+            Again::Done
+        } else if laid.revision != self.revision && self.reads_as(&laid) {
+            Again::Send(Box::new(laid))
+        } else {
+            Again::Changed(Vec::new())
+        }
+    }
+
+    /// A new reading of the form's feature, offering what it offered.
+    fn read_again(&self, v: &Value) -> Form {
         let mut fresh = Form::from_show_in(&self.part, v, self.unit);
-        // What was offered stays offered.
         let offered: Vec<String> = [&self.targets, &self.tools]
             .into_iter()
             .flatten()
@@ -938,70 +1050,41 @@ impl Form {
             .chain(self.target.iter().flat_map(|t| t.options.clone()))
             .collect();
         fresh.offer(&offered);
-        fresh.changed = self
-            .fields()
-            .filter(|f| f.dirty())
-            .filter_map(|mine| {
-                let now = fresh.fields().find(|f| f.name == mine.name)?;
-                (now.read != mine.read).then(|| Changed {
-                    name: mine.name.clone(),
-                    theirs: now.read.clone(),
-                    yours: mine.text.trim().to_owned(),
-                })
-            })
-            .collect();
-        let choices = |f: &Form| -> Vec<(String, String, String)> {
-            let edges = f
-                .blend
-                .iter()
-                .flat_map(|b| b.groups.iter().map(|g| &g.edges))
-                .chain(f.hole.iter().map(|h| &h.points))
-                .chain(f.pattern.iter().map(|p| &p.seeds));
-            let depth = f.hole.as_ref().map(|h| &h.depth);
-            let form = f.mate.as_ref().map(|m| &m.form);
-            let hand = f.datum.as_ref().and_then(|d| d.hand.as_ref());
-            let law = f.sweep.as_ref().map(|w| &w.law);
-            let flag = f.datum.as_ref().and_then(|d| d.flag.as_ref());
-            let closed = f.loft.as_ref().map(|l| &l.closed);
-            [&f.operation, &f.op, &f.target, &f.rev]
-                .into_iter()
-                .flatten()
-                .chain(depth)
-                .chain(form)
-                .chain(hand)
-                .chain(law)
-                .map(|c| (c.name.clone(), c.read.clone(), c.chosen.clone()))
-                .chain(
-                    f.fixed
-                        .iter()
-                        .chain(flag)
-                        .chain(closed)
-                        .map(|x| (x.name.clone(), x.read.to_string(), x.chosen.to_string())),
-                )
-                .chain(
-                    [&f.targets, &f.tools]
-                        .into_iter()
-                        .flatten()
-                        .chain(edges)
-                        .map(|p| (p.name.clone(), p.read.join(", "), p.chosen.join(", "))),
-                )
-                .collect()
-        };
-        let now = choices(&fresh);
-        for (name, read, chosen) in choices(self) {
-            if read == chosen {
-                continue;
-            }
-            if let Some((_, theirs, _)) = now.iter().find(|(n, r, _)| *n == name && *r != read) {
-                fresh.changed.push(Changed {
-                    name,
-                    theirs: theirs.clone(),
-                    yours: chosen,
-                });
-            }
+        if let Some(r) = &self.rev {
+            fresh.offer_revs(&r.options);
         }
         fresh
     }
+
+    /// Whether `other` was read from the same feature, as its file has it:
+    /// nobody changed it between the two readings, not even by less than
+    /// the form shows, or in something it doesn't show.
+    pub fn reads_as(&self, other: &Form) -> bool {
+        self.stored == other.stored
+    }
+}
+
+/// What becomes of a save a conflict refused, once what it writes is read
+/// again (#2540).
+#[derive(Clone, Debug, PartialEq)]
+pub enum Again<T> {
+    /// Nobody changed it: this, no more than was applied, goes again.
+    Send(Box<T>),
+    /// Someone set it to just that.
+    Done,
+    /// Someone changed it: the values typed over that clash, if any does.
+    Changed(Vec<Changed>),
+}
+
+/// Why a save someone else's change got in the way of wasn't made, when
+/// nothing that was typed is listed.
+pub fn not_saved(what: &str) -> Error {
+    Error::new(
+        ryucad::error::Code::Conflict,
+        format!(
+            "{what} changed after you opened it, so nothing was saved. What you typed is kept: check it, then apply it again"
+        ),
+    )
 }
 
 /// The form for one of a sketch's dimensions: its value as written,
@@ -1059,18 +1142,58 @@ impl DimForm {
         }
     }
 
-    /// The form read again after a conflict, saying what changed under
-    /// what was typed; `None` if the dimension is gone.
+    /// The form read again: what was typed stays, unless someone changed
+    /// the value under it, which it then says; `None` if the dimension is
+    /// gone.
     pub fn reloaded(&self, v: &Value) -> Option<DimForm> {
         let mut fresh = DimForm::from_get(&self.part, &self.sketch, &self.constraint, v)?;
-        if self.dirty() && fresh.value.read != self.value.read {
-            fresh.changed = Some(Changed {
-                name: self.constraint.clone(),
-                theirs: fresh.value.read.clone(),
-                yours: self.value.text.trim().to_owned(),
-            });
+        let mut value = self.value.clone();
+        let mut changed = carry(&slots([&mut value]), &mut slots([&mut fresh.value]));
+        let before: Vec<Changed> = self.changed.iter().cloned().collect();
+        still_listed(&before, &mut changed, &slots([&mut fresh.value]));
+        fresh.changed = changed.pop();
+        if fresh.dirty() {
+            fresh.error.clone_from(&self.error);
         }
         Some(fresh)
+    }
+
+    /// The form once `sent`, what Apply sent of it, is saved and the
+    /// dimension read back: what was typed since stays typed.
+    pub fn saved(&self, sent: &DimForm, v: &Value) -> Option<DimForm> {
+        let mut fresh = DimForm::from_get(&self.part, &self.sketch, &self.constraint, v)?;
+        let (typed, applied) = (self.value.text.trim(), sent.value.text.trim());
+        if fresh.revision != sent.revision {
+            // Someone changed the part since, the value perhaps.
+            let mut now = self.clone();
+            if !self.value.dirty() {
+                now.value.text = applied.to_owned();
+            }
+            now.value.read = applied.to_owned();
+            now.changed = None;
+            return now.reloaded(v);
+        }
+        if self.value.dirty() && typed != applied {
+            fresh.value.text = typed.to_owned();
+        }
+        Some(fresh)
+    }
+
+    /// For what Apply sent and a conflict refused, with the sketch read
+    /// again (`v`), as [`Form::again`]; `None` if the dimension is gone.
+    pub fn again(&self, v: &Value) -> Option<Again<DimForm>> {
+        let mut sent = self.clone();
+        sent.changed = None;
+        let laid = sent.reloaded(v)?;
+        Some(if let Some(c) = laid.changed {
+            Again::Changed(vec![c])
+        } else if !laid.dirty() {
+            Again::Done
+        } else if laid.revision != self.revision {
+            Again::Send(Box::new(laid))
+        } else {
+            Again::Changed(Vec::new())
+        })
     }
 }
 
@@ -2464,6 +2587,49 @@ mod tests {
         assert!(!f.dirty());
         // Read again after a conflict, it stays in millimetres.
         assert_eq!(read(&f.reloaded(&v).origin), ["50 mm", "8 mm", "-12.5 mm"]);
+    }
+
+    /// What someone else changed is told by the file, not by the rounded
+    /// text the form shows (#2540).
+    #[test]
+    fn a_change_too_small_to_show_is_still_a_change() {
+        use ryucad::units::Unit;
+        let at = |x: f64, rev: &str| {
+            json!({"id": "b1", "type": "instance", "revision": rev, "part": "bolt",
+                   "rev": "working",
+                   "pose": {"origin_m": [x, 0, 0], "z": [0, 0, 1], "x": [1, 0, 0]}})
+        };
+        let mut f = Form::from_show_in("frame", &at(0.008, "r1"), Unit::Mm);
+        f.origin[0].text = "9 mm".into();
+        // Only the part's revision moved: nobody changed the instance.
+        let same = f.reloaded(&at(0.008, "r2"));
+        assert!(f.reads_as(&same) && same.changed.is_empty());
+        assert_eq!(same.origin[0].text, "9 mm");
+        // Someone moved it by less than the form shows.
+        let moved = f.reloaded(&at(0.008000000000003199, "r2"));
+        assert_eq!(moved.origin[0].read, "8 mm");
+        assert!(!f.reads_as(&moved));
+        assert_eq!(moved.changed.len(), 1);
+        assert_eq!(moved.changed[0].yours, "9 mm");
+    }
+
+    /// `10 mm` written as `1 cm` is someone's change; a parameter's new
+    /// value under an untouched `wall * 2` isn't one (#2540).
+    #[test]
+    fn a_change_is_told_by_the_text_as_written() {
+        let show = |x: Value, rev: &str| json!({"id": "b", "type": "box", "revision": rev, "params": {"x": x}});
+        let mut f = Form::from_show("p", &show(json!({"value": "10 mm", "m": 0.01}), "r1"));
+        f.params[0].text = "12 mm".into();
+        let again = f.reloaded(&show(json!({"value": "1 cm", "m": 0.01}), "r2"));
+        assert!(!f.reads_as(&again));
+        assert_eq!(again.changed[0].theirs, "1 cm");
+        let wall =
+            |m: f64, rev: &str| show(json!({"value": "wall * 2", "m": m, "expr": true}), rev);
+        let mut f = Form::from_show("p", &wall(0.008, "r1"));
+        f.params[0].text = "wall * 3".into();
+        let again = f.reloaded(&wall(0.01, "r2"));
+        assert!(f.reads_as(&again) && again.changed.is_empty());
+        assert_eq!(again.params[0].text, "wall * 3");
     }
 
     /// The older spellings come with `param` beside them (design 698), and

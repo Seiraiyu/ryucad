@@ -22,7 +22,7 @@ pub enum Why {
     Unlinked,
     /// A child no catalogue searched holds.
     Unresolved,
-    /// A representation that couldn't be read.
+    /// A representation that couldn't be read, or a file of one.
     Unreadable,
     /// A child on a loop.
     Cycle,
@@ -222,10 +222,17 @@ fn children_of(
         }
     }
     for f in faults {
-        if f.error.code == crate::error::Code::ItemLinkUnresolved {
-            let product = f.error.details["product"].as_str().unwrap_or("").to_owned();
+        if crate::bom::incomplete(&f) {
+            let d = |k: &str| f.error.details[k].as_str().unwrap_or("");
+            // The representation it is of, when only a file of it is unread.
+            let child = match f.error.code {
+                crate::error::Code::BomUnread | crate::error::Code::BomUncounted => {
+                    format!("{}:{}:{}", d("product"), d("project"), d("part"))
+                }
+                _ => d("product").to_owned(),
+            };
             out.push(Child::Unknown(Cause {
-                child: Some(product),
+                child: Some(child),
                 why: Why::Unreadable,
             }));
         }

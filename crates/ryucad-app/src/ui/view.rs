@@ -181,6 +181,8 @@ pub struct View {
     /// clearance's), and where, in points: each clear of the others
     /// (#1252).
     pub dimension_labels: Vec<(String, egui::Rect)>,
+    /// An explode's dashed lines, kept between frames.
+    pub trails: crate::core::explode::Trails,
 }
 
 /// How long the pointer rests on an entity before its tooltip shows,
@@ -876,6 +878,7 @@ impl View {
             tree_seek: None,
             tree_shown: Default::default(),
             dimension_labels: Vec::new(),
+            trails: Default::default(),
         }
     }
 
@@ -1615,20 +1618,14 @@ impl View {
         let mut lines = Vec::new();
         let mut over_lines = Vec::new();
         // An unfold chosen: its bend lines; a refold: the strips it
-        // folded. A bend under the pointer in the Part tile's table.
+        // folded.
         let sheet = chosen
             .as_ref()
             .map(|k| ws.sheet_paint(k))
             .unwrap_or_default();
-        for (refs, c) in [
-            (sheet.0, style::CHOSEN),
-            (ws.model.sheet_hover.clone(), style::HOVER),
-            (ws.model.form_hover.clone(), style::HOVER),
-        ] {
-            for r in refs {
-                if let Some(Place::Face(k, i)) = picker.place(&r) {
-                    faces.push((k, i, linear(c)));
-                }
+        for r in sheet.0 {
+            if let Some(Place::Face(k, i)) = picker.place(&r) {
+                faces.push((k, i, linear(style::CHOSEN)));
             }
         }
         for r in sheet.1 {
@@ -3130,11 +3127,17 @@ impl View {
         if let Some(part) = ws.assembly.explodes.part.clone()
             && ws.assembly.explodes.current(&part).is_some()
         {
+            let _p = crate::core::clock::enter("trails");
             let trail = egui::Stroke::new(1.0, style::color32(ryucad::render::TRAIL));
-            for t in ws.assembly.explodes.trails(&part, &ws.model.middles(&part)) {
+            let (seen, mut dashes) = (rect.expand(1.0), Vec::new());
+            for t in self.trails.lines(&ws.assembly.explodes, &part, &ws.model) {
                 let pts: Vec<egui::Pos2> = t.iter().filter_map(|p| to_screen(*p)).collect();
-                painter.extend(egui::Shape::dashed_line(&pts, trail, 6.0, 4.0));
+                // One wholly off the view would only be clipped.
+                if egui::Rect::from_points(&pts).intersects(seen) {
+                    egui::Shape::dashed_line_many(&pts, trail, 6.0, 4.0, &mut dashes);
+                }
             }
+            painter.extend(dashes);
         }
         // The Measure tool's dimension, a clearance shown, a centre of
         // mass: lines and marks over the model.
