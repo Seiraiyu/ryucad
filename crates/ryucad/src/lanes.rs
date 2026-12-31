@@ -27,6 +27,20 @@ struct State {
     free: Vec<ThreadPool>,
     /// How many are in use, their pools built or not.
     taken: usize,
+    /// Scratch (`ZZ_WIDTH=0`): threads in use, and bodies waiting for one.
+    used: usize,
+    waiting: usize,
+}
+
+/// Scratch: `ZZ_WIDTH`, how many threads a body has; 0 shares out no more
+/// than the machine's threads, one each while many wait and up to
+/// [`WIDTH`] once few do.
+fn zz_width() -> usize {
+    static W: OnceLock<usize> = OnceLock::new();
+    *W.get_or_init(|| {
+        let w = std::env::var("ZZ_WIDTH").ok().and_then(|v| v.parse().ok());
+        w.unwrap_or(WIDTH)
+    })
 }
 
 fn lanes() -> &'static Lanes {
@@ -40,6 +54,7 @@ struct Lane<'a> {
     /// None where the system gives no more threads: the work runs in
     /// rayon's own pool then.
     pool: Option<ThreadPool>,
+    share: usize,
 }
 
 impl Lanes {
@@ -56,23 +71,31 @@ impl Lanes {
     }
 
     fn take(&self) -> Lane<'_> {
+        let shared = zz_width() == 0;
         let mut s = self.state();
-        while s.taken >= self.most {
+        s.waiting += 1;
+        while if shared {
+            s.used >= self.most
+        } else {
+            s.taken >= self.most
+        } {
             s = self.back.wait(s).unwrap_or_else(PoisonError::into_inner);
         }
+        s.waiting -= 1;
         s.taken += 1;
-        let pool = s.free.pop();
+        let share = match shared {
+            true => ((self.most - s.used) / (s.waiting + 1)).clamp(1, WIDTH),
+            false => self.most.min(zz_width()),
+        };
+        s.used += share;
+        let had = s.free.iter().position(|p| p.current_num_threads() == share);
+        let pool = had.map(|i| s.free.swap_remove(i));
         drop(s);
-        let width = self.most.min(
-            std::env::var("ZZ_WIDTH")
-                .ok()
-                .and_then(|v| v.parse().ok())
-                .unwrap_or(WIDTH),
-        );
-        let build = || rayon::ThreadPoolBuilder::new().num_threads(width).build();
+        let build = || rayon::ThreadPoolBuilder::new().num_threads(share).build();
         Lane {
             of: self,
             pool: pool.or_else(|| build().ok()),
+            share,
         }
     }
 
@@ -117,9 +140,10 @@ impl Drop for Lane<'_> {
     fn drop(&mut self) {
         let mut s = self.of.state();
         s.taken -= 1;
+        s.used -= self.share;
         s.free.extend(self.pool.take());
         drop(s);
-        self.of.back.notify_one();
+        self.of.back.notify_all();
     }
 }
 
