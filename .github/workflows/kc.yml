@@ -1,4 +1,4 @@
-name: Scratch ryueda 29 kicad-cli
+name: Scratch ryueda 29 kicad texts
 on:
   push:
     branches: [scratch/ryueda-29-kc]
@@ -7,24 +7,19 @@ permissions:
 jobs:
   kc:
     runs-on: ubuntu-latest
-    timeout-minutes: 40
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
+        with: {ref: caf09310fd3709191898d6598b03637a62fc38b8}
       - run: |
           set -eu
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/share/swift
           sudo add-apt-repository -y ppa:kicad/kicad-9.0-releases
           sudo apt-get update -q
-          sudo apt-get install -y --no-install-recommends kicad >/dev/null
-          kicad-cli version
-          cp -r crates/ryueda/tests/data/kicad/project /tmp/p; cd /tmp/p
-          drc() { # name rule-file-text min
-            printf '%s\n' "$2" > ryu_demo.kicad_dru
-            python3 -c 'import json,sys;p="ryu_demo.kicad_pro";d=json.load(open(p));d["board"]["design_settings"]["rules"]["min_hole_clearance"]=float(sys.argv[1]);json.dump(d,open(p,"w"))' "$3"
-            kicad-cli pcb drc --format json --severity-all -o /tmp/$1.json ryu_demo.kicad_pcb >/dev/null || true
-            echo "=== $1"; python3 -c 'import json,sys
-          for v in json.load(open(sys.argv[1]))["violations"]:
-              if v["type"]=="hole_clearance": print(json.dumps(v))' /tmp/$1.json
-          }
-          drc base "(version 1)" 0.25
-          drc min "(version 1)" 1.5
-          drc usb "$(printf '(version 1)\n(rule "r" (condition "A.NetClass == '"'USB'"'") (constraint hole_clearance (min 2mm)))')" 1.5
+          sudo apt-get install -y --no-install-recommends kicad gerbv >/dev/null
+          v=$(kicad-cli version); echo "kicad-cli $v, pinned $(grep '^cli ' crates/ryueda/tests/import/pinned.txt)"
+          # Scratch only: the PPA's patch release stands in for the pinned one.
+          sed -i "s/^cli .*/cli $v/" crates/ryueda/tests/import/pinned.txt
+          rustup toolchain install
+          sh scripts/fetch-import-corpus.sh > /tmp/fetch.log 2>&1 || { tail -40 /tmp/fetch.log; exit 1; }
+      - run: RYUEDA_REQUIRE_KICAD_CLI=1 cargo test -p ryueda --release --test import_corpus -- --ignored --nocapture against_kicad
