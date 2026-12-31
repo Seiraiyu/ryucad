@@ -7,7 +7,7 @@
 //! through `sketch.edit`. A write that conflicts reads the table again
 //! and says what changed under what was typed, as the forms do.
 
-use crate::core::edit::{Again, Changed, Field, settle};
+use crate::core::edit::{Again, Changed, Field, Opened, settle};
 use ryucad::error::Error;
 use ryucad::proto::Request;
 use serde_json::{Map, Value, json};
@@ -50,6 +50,15 @@ impl Place {
         }
     }
 
+    /// What the table says it is in: the project, a part or a feature.
+    pub fn within(&self) -> String {
+        match (self.part(), self.feature()) {
+            (None, _) => "project".to_owned(),
+            (Some(p), None) => p.to_owned(),
+            (Some(p), Some(f)) => format!("{p}/{f}"),
+        }
+    }
+
     /// Where it is, for people: `project`, `p`, `p/b /params/x`,
     /// `p/s d1`.
     pub fn label(&self) -> String {
@@ -69,8 +78,9 @@ impl Place {
         }
     }
 
-    /// Where it is, with a parameter's name: what a list of changes says.
-    fn whole(&self) -> String {
+    /// Where it is, with a parameter's name: what a list of changes says,
+    /// and a row's own button.
+    pub fn whole(&self) -> String {
         match self {
             Place::Parameter { name, .. } => format!("{} {name}", self.label()),
             _ => self.label(),
@@ -159,6 +169,8 @@ impl Written {
 /// The table.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Equations {
+    /// Which opening of the form this is.
+    pub opened: Opened,
     pub rows: Vec<Row>,
     /// The project's revision and each part's, as read.
     pub project_revision: String,
@@ -373,6 +385,7 @@ impl Equations {
     /// The table once what `sent` was writing is saved, at `revision`, and
     /// the table read again (`v`): what was typed since stays typed.
     pub fn saved(&self, sent: &Equations, revision: &str, v: &Value, unit: &str) -> Equations {
+        let same = self.opened.is(sent.opened);
         let mut now = self.clone();
         now.saving = None;
         let Some(what) = sent.writing() else {
@@ -388,7 +401,7 @@ impl Equations {
                 if let (Some(mine), Some(s)) = (now.rows.iter_mut().find(|r| r.place == *place), s)
                 {
                     let r = r.filter(|_| ours).map(|r| r.field.read);
-                    settle(&mut mine.field, &s.field, r.as_deref());
+                    settle(&mut mine.field, &s.field, r.as_deref(), same);
                 }
             }
             Written::New(part) => {
@@ -443,6 +456,7 @@ impl Equations {
     /// is listed, and so is a parameter by the name being added.
     pub fn reloaded(&self, v: &Value, unit: &str) -> Equations {
         let mut fresh = Equations::from_list(v, unit);
+        fresh.opened = self.opened;
         fresh.filter = self.filter.clone();
         fresh.new_part.clone_from(&self.new_part);
         fresh.new_name.clone_from(&self.new_name);

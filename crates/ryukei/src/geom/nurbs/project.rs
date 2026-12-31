@@ -11,7 +11,7 @@
 //! solved by Newton's method kept inside its bracket by bisection.
 
 use super::KnotVector;
-use super::bezier::BezierCurve;
+use super::bezier::Pieces;
 use super::eval::{Coords, Spline};
 use super::refine::Hom;
 use crate::math;
@@ -393,11 +393,11 @@ impl<V: Coords> Spline<V> {
     /// knots where `f` changes sign (a root there, or a kink), with
     /// duplicates (points within [`LINEAR_RESOLUTION`]) removed. A clamped
     /// curve's domain ends are not included unless they are such points.
-    pub(crate) fn stationary(&self, pieces: &[BezierCurve<V>], p: V) -> Vec<f64> {
+    pub(crate) fn stationary(&self, pieces: &Pieces<V>, p: V) -> Vec<f64> {
         let mut ts = Vec::new();
         let mut ends = Vec::with_capacity(pieces.len());
-        for piece in pieces {
-            let (g, z) = curve_poly(&piece.pts, p);
+        for piece in pieces.iter() {
+            let (g, z) = curve_poly(piece.pts, p);
             self.isolate(p, piece.range, (&g, &z), 0, true, &mut ts);
             ends.push((lead(paired(&g, &z)), lead(paired(&g, &z).rev())));
         }
@@ -412,7 +412,7 @@ impl<V: Coords> Spline<V> {
             };
             let (before, after) = (ends[i].1, ends[j].0);
             if before != 0 && after != 0 && before != after {
-                ts.push(pieces[i].range[1]);
+                ts.push(pieces.at(i).range[1]);
             }
         }
         let mut feet: Vec<Foot<f64, V>> = ts
@@ -431,7 +431,7 @@ impl<V: Coords> Spline<V> {
     /// `prune`, pieces whose hull box is farther than the best point so far
     /// plus [`LINEAR_RESOLUTION`] are skipped: only minima that can tie
     /// for nearest are kept.
-    pub(crate) fn minima(&self, pieces: &[BezierCurve<V>], p: V, prune: bool) -> Vec<Foot<f64, V>> {
+    pub(crate) fn minima(&self, pieces: &Pieces<V>, p: V, prune: bool) -> Vec<Foot<f64, V>> {
         let mut ts = Vec::new();
         let dist = |q: V| math::sqrt((q - p).dot(q - p));
         let [t0, t1] = self.knots.domain();
@@ -444,7 +444,7 @@ impl<V: Coords> Spline<V> {
             .fold(f64::INFINITY, f64::min);
         // Each piece's polynomial and zero thresholds; `None` where pruned.
         let mut polys = Vec::with_capacity(pieces.len());
-        for piece in pieces {
+        for piece in pieces.iter() {
             if prune {
                 let (lo, hi) = piece.hull();
                 if dist(p.max(lo).min(hi)) > bound + LINEAR_RESOLUTION {
@@ -452,7 +452,7 @@ impl<V: Coords> Spline<V> {
                     continue;
                 }
             }
-            let (g, z) = curve_poly(&piece.pts, p);
+            let (g, z) = curve_poly(piece.pts, p);
             let before = ts.len();
             self.isolate(p, piece.range, (&g, &z), 0, false, &mut ts);
             for &t in &ts[before..] {

@@ -612,10 +612,12 @@ enum Command {
     },
     /// Mass properties of a part or assembly, a solid (<part>/<solid>) or an occurrence
     /// (<assembly>/<instance>/…): volume, area, centre of mass, and where every part has a
-    /// material in materials.json, mass and inertia.
+    /// material in materials.json, mass and inertia. An imported reference is an estimate
+    /// from its mesh (`mass_estimated`); `import convert` heals it for the exact numbers.
     Mass {
         of: String,
-        /// The relative agreement the integration reaches (1e-9).
+        /// The relative agreement the integration reaches (1e-9). An imported reference's
+        /// estimate doesn't change with it.
         #[arg(long, value_name = "REL")]
         tolerance: Option<f64>,
         #[command(flatten)]
@@ -8541,7 +8543,7 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 client::say_waits();
                 if long {
                     let (root, me, token) = (root.clone(), me.clone(), ask.token.clone());
-                    cancel::Interrupt::install(
+                    cancel::install(
                         Box::new(move || {
                             // Whether the daemon says it has begun writing.
                             token.is_some_and(|t| {
@@ -8571,22 +8573,9 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             let job = match long {
                 false => Job::default(),
                 true => {
-                    let flag = cancel::local_flag();
-                    let writing = cancel::local_flag();
-                    let (set, wrote) = (
-                        std::sync::Arc::clone(&flag),
-                        std::sync::Arc::clone(&writing),
-                    );
-                    cancel::Interrupt::install(
-                        Box::new(move || {
-                            set.store(true, std::sync::atomic::Ordering::SeqCst);
-                            wrote.load(std::sync::atomic::Ordering::SeqCst)
-                        }),
-                        cli.pretty,
-                    );
                     let token = ask.token.clone().unwrap_or_default();
                     let who = me.clone().unwrap_or_else(|| "agent".into());
-                    let job = Job::new(&token, &who, &method, flag).with_writing(writing);
+                    let job = cancel::in_process::<ryucad::Cad>(&token, &who, &method, cli.pretty);
                     match ask.progress {
                         true => job.with_line(Box::new(move |p| printer.print(p))),
                         false => job,
@@ -8682,6 +8671,8 @@ pub(crate) fn lifted(args: &[&str], result: Value) -> Vec<String> {
 /// The result to print; bytes the answer carries go to the command's
 /// `--out` file.
 fn deliver(cmd: &Command, a: Answer) -> Result<Value> {
+    // What this writes from the answer isn't cut short (#2587).
+    cancel::writing::<ryucad::Cad>();
     let Some(bytes) = a.binary else {
         return written(cmd, a.result);
     };

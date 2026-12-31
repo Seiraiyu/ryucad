@@ -2168,7 +2168,7 @@ fn diagnose_appearance(builds: &mut Builds, part: &str, issues: &mut Vec<Issue>)
     if let Err(e) = file.check_kind(assembly) {
         return issues.push(document_issue(&rel, &e));
     }
-    for w in crate::appearance::unresolved_entries(s, &id) {
+    for w in crate::appearance::unresolved_entries(s, &mut Default::default(), &id) {
         let mut message = w["message"].as_str().unwrap_or_default().to_owned();
         if let Some(by) = w["removed_by"].as_str() {
             message.push_str(&format!(" (feature {by} took it away)"));

@@ -10,7 +10,7 @@
 //! quotient's intervals tight. Every operation rounds outward, so the
 //! bounds hold for the true values.
 
-use super::bezier::{BezierCurve, BezierPatch};
+use super::bezier::{BezierPatch, Pieces};
 use super::{NurbsCurve, NurbsSurface};
 use crate::geom::bound2::{CurveBound, SurfaceBound};
 use crate::geom::{Rigid, Vector3};
@@ -445,7 +445,7 @@ impl NurbsCurve {
         // copied every one's points for each enclosure the mesher asked of
         // an extrusion or revolution of it (#307, #308).
         let ranges = clip(self.domain(), self.period(), range);
-        for piece in self.pieces() {
+        for piece in self.pieces().iter() {
             let mut pts: Option<Vec<H>> = None;
             for &r in &ranges {
                 if let Some(s) = local(piece.range, r) {
@@ -471,7 +471,7 @@ impl NurbsCurve {
         // copied every one's points for each enclosure the mesher asked of
         // an extrusion or revolution of it (#307, #308).
         let ranges = clip(self.domain(), self.period(), range);
-        for piece in self.pieces() {
+        for piece in self.pieces().iter() {
             let mut pts: Option<Vec<H>> = None;
             for &r in &ranges {
                 if let Some(s) = local(piece.range, r) {
@@ -500,9 +500,9 @@ fn worse(a: CurveBound, b: CurveBound) -> CurveBound {
     }
 }
 
-fn curve_bound(pieces: &[BezierCurve<Vector3>], ranges: &[[f64; 2]]) -> CurveBound {
+fn curve_bound(pieces: &Pieces<Vector3>, ranges: &[[f64; 2]]) -> CurveBound {
     let mut out = CurveBound { d2: 0.0, turn: 0.0 };
-    for piece in pieces {
+    for piece in pieces.iter() {
         let mut pts: Option<Vec<H>> = None;
         for &r in ranges {
             if let Some(s) = local(piece.range, r) {

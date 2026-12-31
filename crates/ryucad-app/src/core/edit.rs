@@ -270,13 +270,20 @@ impl Picks {
         self.chosen != self.read
     }
 
-    /// Picks `option`, last, or unpicks it.
+    /// Unpicks `option`, or picks it: where it was read, so that putting
+    /// one back changes nothing, else last.
     pub fn toggle(&mut self, option: &str) {
         match self.chosen.iter().position(|o| o == option) {
             Some(i) => {
                 self.chosen.remove(i);
             }
-            None => self.chosen.push(option.to_owned()),
+            None => {
+                let read = |o: &str| self.read.iter().position(|r| r == o);
+                let at = read(option)
+                    .and_then(|i| (self.chosen.iter()).position(|c| read(c).is_none_or(|k| k > i)));
+                let at = at.unwrap_or(self.chosen.len());
+                self.chosen.insert(at, option.to_owned());
+            }
         }
     }
 }
@@ -323,9 +330,40 @@ fn texts(v: &Value) -> Vec<String> {
     v.as_array().into_iter().flatten().map(text).collect()
 }
 
+/// Which opening of a form it is: its copies and readings keep it, and a
+/// form closed and opened again has another. So what a form shows after an
+/// Apply is known to have been typed since, even where it is the value it
+/// first read (#2570). Forms that say the same are equal whichever opening
+/// they are.
+#[derive(Clone, Copy, Debug)]
+pub struct Opened(u64);
+
+impl Default for Opened {
+    fn default() -> Opened {
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        Opened(NEXT.fetch_add(1, Ordering::Relaxed))
+    }
+}
+
+impl PartialEq for Opened {
+    fn eq(&self, _: &Opened) -> bool {
+        true
+    }
+}
+
+impl Opened {
+    /// Whether both are one opening.
+    pub fn is(self, other: Opened) -> bool {
+        self.0 == other.0
+    }
+}
+
 /// The form for one feature.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Form {
+    /// Which opening of the form this is.
+    pub opened: Opened,
     pub part: String,
     pub feature: String,
     pub ty: String,
@@ -574,6 +612,7 @@ impl Form {
         let surface_form = SurfaceForm::read(&ty, v);
         let tweak = TweakForm::read(&ty, v);
         Form {
+            opened: Opened::default(),
             part: part.to_owned(),
             feature: text(&v["id"]),
             revision: text(&v["revision"]),
@@ -1026,8 +1065,9 @@ impl Form {
     pub fn saved(&self, sent: &Form, v: &Value) -> Form {
         let mut fresh = self.read_again(v);
         let (mut sent, mut mine) = (sent.clone(), self.clone());
+        let same = self.opened.is(sent.opened);
         let sent = sent.slots();
-        let mut changed = since(&sent, &mine.slots(), &mut fresh.slots());
+        let mut changed = since(&sent, &mine.slots(), &mut fresh.slots(), same);
         let mut before = self.changed.clone();
         before.retain(|c| !sent.iter().any(|s| s.dirty() && s.name() == c.name));
         still_listed(&before, &mut changed, &fresh.slots());
@@ -1056,6 +1096,7 @@ impl Form {
     /// A new reading of the form's feature, offering what it offered.
     fn read_again(&self, v: &Value) -> Form {
         let mut fresh = Form::from_show_in(&self.part, v, self.unit);
+        fresh.opened = self.opened;
         let offered: Vec<String> = [&self.targets, &self.tools]
             .into_iter()
             .flatten()
@@ -1115,13 +1156,16 @@ pub enum Why<T> {
 /// A value once `sent`, what Apply sent of it, is saved: `now` is what the
 /// file holds, if nobody changed it since. What was typed since stays
 /// typed over that; a value read anew since, and not typed in, wasn't.
-pub fn settle(mine: &mut Field, sent: &Field, now: Option<&str>) {
+/// `same`: both are one opening of the form, where the value `sent` read
+/// was typed back since (#2570), rather than read by a form opened again.
+pub fn settle(mine: &mut Field, sent: &Field, now: Option<&str>, same: bool) {
     if !sent.dirty() {
         return;
     }
     let applied = sent.text.trim();
     let base = now.unwrap_or(applied);
-    if !mine.dirty() || mine.text.trim() == applied {
+    let typed = mine.dirty() || (same && mine.text.trim() == sent.read.trim());
+    if !typed || mine.text.trim() == applied {
         mine.text = base.to_owned();
     }
     mine.read = base.to_owned();
@@ -1151,6 +1195,8 @@ pub fn not_saved(what: &str) -> Error {
 /// saved with `sketch.edit` against the revision it was read at.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DimForm {
+    /// Which opening of the form this is.
+    pub opened: Opened,
     pub part: String,
     pub sketch: String,
     pub constraint: String,
@@ -1174,6 +1220,7 @@ impl DimForm {
         let c = v["constraints"].get(constraint)?;
         let value = c["value"]["value"].as_str()?;
         Some(DimForm {
+            opened: Opened::default(),
             part: part.to_owned(),
             sketch: sketch.to_owned(),
             constraint: constraint.to_owned(),
@@ -1207,6 +1254,7 @@ impl DimForm {
     /// gone.
     pub fn reloaded(&self, v: &Value) -> Option<DimForm> {
         let mut fresh = DimForm::from_get(&self.part, &self.sketch, &self.constraint, v)?;
+        fresh.opened = self.opened;
         let mut value = self.value.clone();
         let mut changed = carry(&slots([&mut value]), &mut slots([&mut fresh.value]));
         let before: Vec<Changed> = self.changed.iter().cloned().collect();
@@ -1222,18 +1270,21 @@ impl DimForm {
     /// dimension read back: what was typed since stays typed.
     pub fn saved(&self, sent: &DimForm, v: &Value) -> Option<DimForm> {
         let mut fresh = DimForm::from_get(&self.part, &self.sketch, &self.constraint, v)?;
+        fresh.opened = self.opened;
         let (typed, applied) = (self.value.text.trim(), sent.value.text.trim());
+        let since =
+            self.value.dirty() || (self.opened.is(sent.opened) && typed == sent.value.read.trim());
         if fresh.revision != sent.revision {
             // Someone changed the part since, the value perhaps.
             let mut now = self.clone();
-            if !self.value.dirty() {
+            if !since {
                 now.value.text = applied.to_owned();
             }
             now.value.read = applied.to_owned();
             now.changed = None;
             return now.reloaded(v);
         }
-        if self.value.dirty() && typed != applied {
+        if since && typed != applied {
             fresh.value.text = typed.to_owned();
         }
         Some(fresh)
@@ -2714,5 +2765,21 @@ mod tests {
             field(Error::new(Code::InvalidParam, "x").with("pointer", "/params/length")).as_deref(),
             Some("length")
         );
+    }
+
+    #[test]
+    fn what_is_put_back_in_a_list_is_where_it_was() {
+        let of = |s: &str| s.chars().map(String::from).collect::<Vec<_>>();
+        let mut p = Picks::new("targets", of("abc"));
+        p.options.extend(of("xy"));
+        for o in ["a", "c", "a", "c"] {
+            p.toggle(o);
+        }
+        assert!(!p.dirty(), "{:?}", p.chosen);
+        // What it didn't use comes last, in the order picked, and stays so.
+        for o in ["y", "x", "b", "b"] {
+            p.toggle(o);
+        }
+        assert_eq!(p.chosen, of("abcyx"));
     }
 }
