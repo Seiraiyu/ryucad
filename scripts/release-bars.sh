@@ -15,7 +15,7 @@ cmd=${1:?list, run or judge} product=${2:?a product, or a log} where=${3:-}
 
 # What a run's log says it missed. A test may print a miss and pass, as
 # ryueda's do for times once accepted, or say it judged nothing: here both
-# fail. A miss that is accepted for a release is named in its notes, never
+# fail, the first marked as missed before, with its issues. A miss that is accepted for a release is named in its notes, never
 # in this script or its list.
 judge() {
   local missed
@@ -27,11 +27,17 @@ judge() {
       else if (names && /^    [^ ]+$/) failed[$1] = 1
       next
     }
-    /unmet, accepted|the bar isn.t judged/ { print; next }
+    /unmet, accepted/ {
+      line = $0
+      sub(/.*unmet, accepted[^:]*: /, "", line)
+      print "  missed before too: " line
+      next
+    }
+    /the bar isn.t judged/ { print "  NOT JUDGED: " $0; next }
     /panicked at/ {
       split($0, quoted, "\047")
       n = (quoted[2] in failed) ? 2 : 0
-      if (n) print "  " quoted[2] ":"
+      if (n) print "  NEW: " quoted[2]
       next
     }
     n > 0 { n--; if ($0 !~ /^note:/ && $0 != "") print "    " $0 }' "$1" "$1")
@@ -68,6 +74,7 @@ case $cmd in
   run)
     : "${where:?bars or devcontainer}"
     passed="" failed=""
+    summary=${GITHUB_STEP_SUMMARY:-/dev/null}
     while IFS='|' read -r _ _ crate target switch features corpus args <&3; do
       echo "== $crate $target ($switch=1): $(uptime 2>/dev/null || date)"
       line=(cargo test -p "$crate" --release --test "$target")
@@ -98,9 +105,13 @@ case $cmd in
     printf '== passed:\n%s' "$passed"
     if [ -n "$failed" ]; then
       printf '== FAILED:\n%s' "$failed"
+      last="release bars $product ($where) at $(git rev-parse HEAD) — FAIL"
+      printf '%s\n\n<pre>\n%s</pre>\n' "$last" "$failed" >> "$summary"
+      echo "$last"
       exit 1
     fi
-    echo "release bars $product ($where) at $(git rev-parse HEAD) — PASS"
+    last="release bars $product ($where) at $(git rev-parse HEAD) — PASS"
+    echo "$last" | tee -a "$summary"
     ;;
   *) echo "list, run or judge, not $cmd" >&2; exit 2 ;;
 esac
