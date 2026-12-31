@@ -98,6 +98,10 @@ pub(super) enum Then {
     SendDimension(Box<DimForm>),
     SendEquation(Box<Equations>),
     SendForm(Box<Form>),
+    /// A move a change to something else refused, the same (#2541).
+    SendMove(Box<super::assembly::Moving>),
+    /// Where a refused move's instance is now.
+    ReadMoved(Box<super::assembly::Moving>),
     SendParams(Box<Params>),
     SendProps(Box<PartProps>),
     SendItem(crate::core::bom::ItemEdit),
@@ -233,6 +237,8 @@ impl Workspace {
             Then::SendDimension(sent) => self.send_dimension(sent),
             Then::SendEquation(sent) => self.send_equation(sent),
             Then::SendForm(sent) => self.send_form(sent),
+            Then::SendMove(m) => self.write_move(m),
+            Then::ReadMoved(m) => self.read_moved(m),
             Then::SendParams(sent) => self.send_params(sent),
             Then::SendProps(sent) => self.send_props(sent),
             Then::SendItem(sent) => self.send_item_again(sent),
