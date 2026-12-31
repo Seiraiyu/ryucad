@@ -1,0 +1,13 @@
+name: scratch ryumfg determinism 0.13
+on:
+  push:
+    branches: [scratch/ryumfg-1b-golden013]
+jobs:
+  determinism:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - uses: Swatinem/rust-cache@v2
+        with: {cache-on-failure: true}
+      - run: git diff --exit-code HEAD~1 --stat -- crates && cargo test -p ryukei -p ryusketch -p ryumate -p ryustep -p ryucad -p ryu-board -p ryu-copper -p ryu-gerber -p ryueda -p ryusch -p ryudfm -p ryuplm -p ryu-spice --release --no-fail-fast --test determinism
