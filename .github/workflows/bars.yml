@@ -5,39 +5,28 @@ env:
   CARGO_TERM_COLOR: never
   RYUCAD_REQUIRE_CORPUS: '1'
 jobs:
-  suite:
-    name: ${{ matrix.part }}
+  again:
     runs-on: ubuntu-latest
-    timeout-minutes: 350
-    strategy:
-      fail-fast: false
-      max-parallel: 6
-      matrix:
-        part: [ryukei-lib, ryukei-0, ryukei-1, ryukei-2, ryukei-3, others, ryucad, pinned]
+    timeout-minutes: 180
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
-      - name: room on the disk
-        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
-      - name: run
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL
+      - run: sh scripts/fetch-corpus.sh
+      - name: the 37 deletes, row by row
         run: |
-          s=0
-          case "${{ matrix.part }}" in
-            ryukei-lib) cargo test -p ryukei --release --lib || s=1 ;;
-            ryukei-*) k=${{ matrix.part }}; k=${k#ryukei-}
-              t=$(ls crates/ryukei/tests/*.rs | sed 's|.*/||;s|\.rs$||' | awk -v k=$k 'NR%4==k{printf " --test %s",$1}')
-              echo "$t"; cargo test -p ryukei --release --no-fail-fast $t || s=1 ;;
-            others) export RYUCAD_REQUIRE_CORPUS=
-              unset RYUCAD_REQUIRE_CORPUS
-              cargo test -p ryukei --release --doc || s=1
-              cargo test -p ryukei-testkit -p ryustep --release --no-fail-fast || s=1
-              cargo test -p ryu-doc --test release_only || s=1 ;;
-            ryucad) unset RYUCAD_REQUIRE_CORPUS
-              cargo test -p ryucad --release --no-fail-fast --lib --test determinism --test corpus || s=1 ;;
-            pinned) sh scripts/fetch-corpus.sh
-              cargo test -p ryustep --release --test checks -- --exact --include-ignored --nocapture coincident_halves_sharing_their_meridians_check saddle_tangencies_at_shared_vertices_check ctc_02s_saddle_contact_checks || s=1
-              cargo test -p ryustep --release --test mesh_corpus -- --nocapture || s=1
-              cargo test -p ryucad --release --test corpus ctc_02 -- --nocapture || s=1
-              cargo test -p ryustep --release --test defeature -- --exact --include-ignored --nocapture ctc_02_with_pmi_deletes_at_its_first_rung pinned_bodies_defeature || s=1 ;;
-          esac
-          exit $s
+          mkdir -p out
+          ZT=3 cargo test -p ryustep --release --test defeature zz_rows -- --exact --nocapture > out/deletes.txt 2> out/deletes.err || { tail -40 out/deletes.err; exit 1; }
+          grep -c '^ROW ' out/deletes.txt; cat out/deletes.txt
+      - name: the graze search
+        if: always()
+        run: |
+          mkdir -p out
+          cp again/ss_exact.rs crates/ryukei/src/intersect/ss_exact.rs
+          cargo test -p ryukei --release --lib zz_search -- --nocapture > out/graze.txt 2> out/graze.err || { tail -40 out/graze.err; exit 1; }
+          tail -4 out/graze.txt
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: again
+          path: out

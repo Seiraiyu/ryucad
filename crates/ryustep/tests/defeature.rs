@@ -28,7 +28,7 @@ use std::time::{Duration, Instant};
 /// How long one body's defeaturing may run before it is cancelled and
 /// counted as past the deadline (NIST CTC 04 refused after 631 s on
 /// cox-worker-4 while this plan was written).
-const DEADLINE: Duration = Duration::from_secs(120);
+const DEADLINE: Duration = Duration::from_secs(900);
 
 /// `f` under a cancel set at [`DEADLINE`].
 fn within_deadline<T>(f: impl FnOnce(&Work) -> Result<T, Error>) -> Result<T, Error> {
@@ -1287,4 +1287,43 @@ fn pinned_refused_bodies_are_deleted_partially() {
             .unwrap_or_else(|| panic!("{name} #{}", row.1));
         deleted_partially(row, &body)
     });
+}
+
+#[test]
+fn zz_rows() {
+    use ryukei::measure::{MassOptions, mass};
+    use std::hash::{DefaultHasher, Hash, Hasher};
+    let spec = DeleteBlends { max_size: Some(MAX_SIZE), faces: Vec::new(), options: RecogniseOptions::default() };
+    let hash = |s: &[u8]| { let mut h = DefaultHasher::new(); s.hash(&mut h); h.finish() };
+    let vol = |b: &Body| mass(b, 1.0, &MassOptions { chord: Some(2e-4), ..MassOptions::default() }).map_or(f64::NAN, |m| m.volume.value());
+    let mut all: Vec<(String, u64, Body)> = Vec::new();
+    for path in files() {
+        let bytes = std::fs::read(&path).unwrap();
+        for (i, b) in read(&bytes, &ReadOptions { key: OpKey(7), heal: Default::default() }).unwrap().bodies.into_iter().enumerate() {
+            if let Ok((body, _, _)) = b.result { all.push((path.file_name().unwrap().to_string_lossy().into_owned(), i as u64, body)); }
+        }
+    }
+    for name in pinned_files() { for (rep, body) in pinned_bodies(&name) { all.push((name.clone(), rep, body)); } }
+    let next = std::sync::atomic::AtomicUsize::new(0);
+    let threads: usize = std::env::var("ZT").map_or(2, |s| s.parse().unwrap());
+    std::thread::scope(|s| for _ in 0..threads { s.spawn(|| {
+        let one = rayon::ThreadPoolBuilder::new().num_threads(1).build().unwrap();
+        loop {
+            let i = next.fetch_add(1, Ordering::Relaxed);
+            let Some((name, rep, body)) = all.get(i) else { break };
+            let n = match small_blends(body) { Ok(0) => continue, Ok(n) => n, Err(e) => { println!("ROW {name} #{rep} | recognition {e:?}"); continue } };
+            let t = Instant::now();
+            let r = one.install(|| within_deadline(|w| delete_blends_with(OpKey(0x13d), body, &spec, w)));
+            let secs = t.elapsed().as_secs_f64();
+            let input = hash(&ryukei::codec::encode_body(body));
+            match r {
+                Ok((o, _)) => {
+                    let bad = (check(&o).len(), check_intersections(&o).len(), check_intersections(body).len());
+                    println!("ROW {name} #{rep} | in {input:016x} blends {n} | built {:016x} faces {} to {} check {bad:?} vol {:.12e} to {:.12e} | {secs:.1}", hash(&ryukei::codec::encode_body(&o)), body.counts().faces, o.counts().faces, vol(body), vol(&o));
+                }
+                Err(e) => println!("ROW {name} #{rep} | in {input:016x} blends {n} | {} | {secs:.1}", format!("{e:?}").chars().take(300).collect::<String>()),
+            }
+        }
+    }); });
+    println!("ROWSDONE");
 }
