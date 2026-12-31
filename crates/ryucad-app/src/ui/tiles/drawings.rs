@@ -38,7 +38,7 @@ pub fn drawings(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View, kept: &m
             ui,
             Icon::DRAWING,
             "No part shown",
-            "Show a part (View > Show) to see its drawings.",
+            "Open a part (View > Open) to see its drawings.",
             None,
             |_| {},
         );

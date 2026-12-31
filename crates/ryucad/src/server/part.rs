@@ -127,7 +127,9 @@ pub(crate) fn part_delete(
     Ok(json!({"part": id, "deleted": true}))
 }
 
-pub(crate) fn part_list(session: &Session) -> Value {
+pub(crate) fn part_list(session: &mut Session) -> Value {
+    let uses = crate::uses::all(session);
+    let session = &*session;
     let parts: Vec<Value> = session
         .project()
         .parts
@@ -138,6 +140,12 @@ pub(crate) fn part_list(session: &Session) -> Value {
                                "features": p.order().len(), "revision": p.revision});
             if let Err(e) = &p.file {
                 v["error"] = json!(e);
+            }
+            // What it places, for the way up from what is open (#2403): an
+            // assembly always says, so one that places nothing is told
+            // from a daemon that doesn't say.
+            if let Some(u) = uses.get(&p.id) {
+                v["uses"] = json!(**u);
             }
             // What its rebuild was, where this session built it at its
             // revision: a window lists 10,000 parts without asking each.
