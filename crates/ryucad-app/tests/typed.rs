@@ -9,7 +9,6 @@
 mod common;
 
 use common::{Project, ryucad};
-use ryucad_app::core::drawings::Pick;
 use ryucad_app::core::edit::{Changed, Field, Form};
 use ryucad_app::core::workspace::Workspace;
 use serde_json::Value;
