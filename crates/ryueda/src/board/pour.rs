@@ -751,6 +751,8 @@ pub(crate) fn boundary(p: &Pour, outline: &Polygons) -> Polygons {
 /// board are farther apart than its box's diagonal, so grown by that much
 /// or more it covers the board either way, and a rule of kilometres is no
 /// slower than one of the board's size.
+#[doc(hidden)]
+pub static UNCAPPED: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
 struct Extent<'a> {
     s: &'a BoardShapes,
     diagonal: std::sync::OnceLock<i64>,
@@ -768,7 +770,7 @@ impl<'a> Extent<'a> {
     }
 
     fn cap(&self, by: i64) -> i64 {
-        if by <= Extent::NEAR {
+        if by <= Extent::NEAR || UNCAPPED.load(std::sync::atomic::Ordering::Relaxed) {
             return by;
         }
         let far = *self.diagonal.get_or_init(|| {
