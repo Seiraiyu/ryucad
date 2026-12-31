@@ -5,6 +5,7 @@
 mod common;
 
 use common::{Project, mated, ryucad};
+use ryucad::live::SelectMode;
 use ryucad_app::core::workspace::Workspace;
 use std::sync::Arc;
 use std::time::Duration;
@@ -364,6 +365,62 @@ fn a_late_notification_undoes_nothing_the_window_did_since() {
     // And so is an agent's change to the window.
     p.ok(&["xray", "off"]);
     assert!(ws.wait_until(WAIT, |ws| !ws.model.xray));
+}
+
+/// #2667: a click and a section plane show before the session answers. A
+/// notification of the window as it was, heard before the answer, doesn't
+/// put them back; what the session says after its answer is heard, and a
+/// refused click goes.
+#[test]
+fn a_notification_before_the_answer_undoes_nothing_shown() {
+    let p = with_motions();
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()));
+    let selected = |ws: &Workspace| ws.myself().unwrap().selection.clone();
+    let (b1, b2) = ("frame/b1".to_owned(), "frame/b2".to_owned());
+    let heard = |ws: &mut Workspace, told: &serde_json::Value| {
+        assert!(!ws.idle(), "answered already");
+        ws.hear("participant.changed", told);
+    };
+
+    ws.select(vec![b1.clone()], SelectMode::Replace);
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()));
+    let before = told(&p);
+    assert_eq!(before["participant"]["selection"], serde_json::json!([b1]));
+    // Two clicks, neither answered: nothing pumps the window's link here.
+    ws.select(vec![b2.clone()], SelectMode::Add);
+    heard(&mut ws, &before);
+    assert_eq!(selected(&ws), [b1.clone(), b2.clone()]);
+    ws.select(vec![b1.clone()], SelectMode::Remove);
+    heard(&mut ws, &before);
+    assert_eq!(selected(&ws), [b2.clone()]);
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()));
+    assert_eq!(selected(&ws), [b2.clone()]);
+    // One the session refuses goes, back to what it has.
+    ws.select(vec!["frame/none".into()], SelectMode::Replace);
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()));
+    assert_eq!(selected(&ws), [b2.clone()]);
+
+    let before = told(&p);
+    let plane = ryucad::section::Plane::new([0.0; 3], [0.0, 0.0, 1.0]).unwrap();
+    ws.set_sections(vec![plane]);
+    heard(&mut ws, &before);
+    assert_eq!(ws.view.sections.planes.len(), 1, "the plane went");
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()));
+    assert_eq!(ws.view.sections.planes.len(), 1);
+    // An agent's change to the window comes through as ever.
+    p.ok(&["section", "--off"]);
+    assert!(ws.wait_until(WAIT, |ws| ws.view.sections.planes.is_empty()));
+
+    // What the session said after its answer, heard before it, is newer.
+    let mut later = told(&p);
+    later["participant"]["seq"] = serde_json::json!(1_000_000);
+    later["participant"]["selection"] = serde_json::json!([]);
+    ws.select(vec![b1.clone()], SelectMode::Replace);
+    heard(&mut ws, &later);
+    assert_eq!(selected(&ws), [b1]);
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()));
+    assert!(selected(&ws).is_empty());
 }
 
 #[test]

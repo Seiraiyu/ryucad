@@ -31,6 +31,14 @@ pub struct Session {
     /// This window's own `xray.set` requests not yet answered: while any
     /// is, what the session says is older than the last press.
     pub(super) xray_asked: u32,
+    /// This window's own `section.set` requests not yet answered, for the
+    /// planes likewise (#2667).
+    pub(super) sections_asked: u32,
+    /// This window's own `selection.set` requests not yet answered: while
+    /// any is, the window's participant has the selection as it was
+    /// clicked, and `selection_said` what the session last said (#2667).
+    pub(super) selection_asked: u32,
+    pub(super) selection_said: Vec<String>,
     pub settings: Settings,
     /// The last doctor report, once asked for.
     pub doctor: Option<Value>,
@@ -190,6 +198,7 @@ impl Workspace {
         let req = crate::core::section::request(&planes, &self.link.participant);
         self.view.sections.planes = planes;
         self.model.generation += 1;
+        self.session.sections_asked += 1;
         self.send(req, Route::Session(session::Asked::Sections));
     }
 
@@ -197,6 +206,7 @@ impl Workspace {
     /// reference) to this window's.
     pub fn add_section(&mut self, plane: &str) {
         let req = crate::core::section::add(plane, &self.link.participant);
+        self.session.sections_asked += 1;
         self.send(req, Route::Session(session::Asked::Sections));
     }
 
@@ -338,6 +348,9 @@ impl Workspace {
     pub fn select(&mut self, entities: Vec<String>, mode: SelectMode) {
         let me = self.link.participant.clone();
         if let Some(p) = self.session.people.all.get_mut(&me) {
+            if self.session.selection_asked == 0 {
+                self.session.selection_said.clone_from(&p.selection);
+            }
             match mode {
                 SelectMode::Replace => p.selection.clone_from(&entities),
                 SelectMode::Add => {
@@ -351,7 +364,11 @@ impl Workspace {
             }
             self.session.people.generation += 1;
         }
-        self.send(Request::SelectionSet { entities, mode }, Route::Quiet);
+        self.session.selection_asked += 1;
+        self.send(
+            Request::SelectionSet { entities, mode },
+            Route::Session(session::Asked::Selection),
+        );
     }
 
     /// The camera of the participant this window follows, if they have one.
@@ -417,6 +434,8 @@ pub(crate) enum Asked {
     CacheToken,
     /// This window's own `section.set`.
     Sections,
+    /// This window's own `selection.set`.
+    Selection,
     /// This window's own `explode.show`.
     ExplodeShown,
     /// This window's own `motion.show`.
@@ -426,6 +445,23 @@ pub(crate) enum Asked {
 }
 
 impl Session {
+    /// Takes what the session says of who is attached, through `take`. A
+    /// selection of this window (`me`) that isn't answered yet stays as it
+    /// was clicked: what is said of it is kept for when it is.
+    pub(super) fn heard(&mut self, me: &str, take: impl FnOnce(&mut People)) {
+        self.swap_selection(me);
+        take(&mut self.people);
+        self.swap_selection(me);
+    }
+
+    fn swap_selection(&mut self, me: &str) {
+        if self.selection_asked > 0
+            && let Some(p) = self.people.all.get_mut(me)
+        {
+            std::mem::swap(&mut p.selection, &mut self.selection_said);
+        }
+    }
+
     /// Takes the answer to one of this sub-state's requests (design
     /// 541, "Typed handles"); what it does elsewhere goes in `fx`.
     pub(super) fn answer(
@@ -466,7 +502,7 @@ impl Session {
                 fx.then(Then::FollowFollowing);
             }
             (Asked::People, Ok(a)) => {
-                self.people.listed(&a.result["participants"]);
+                self.heard(me, |all| all.listed(&a.result["participants"]));
                 fx.then(Then::FollowDraft);
                 fx.then(Then::FollowFocus);
                 fx.then(Then::FollowFollowing);
@@ -509,13 +545,38 @@ impl Session {
             }
             // Said beside the field, not only in the status line.
             (Asked::CacheToken, Err(e)) => self.cache_token = Some(json!({"error": e})),
-            (Asked::Sections, Ok(a)) => {
-                if let Some(p) = mine {
-                    p.sections =
-                        serde_json::from_value(a.result["sections"].clone()).unwrap_or_default();
-                    self.people.generation += 1;
+            // The last one's answer is what the window now cuts with;
+            // refused, it cuts with what the session has.
+            (Asked::Sections, a) => {
+                self.sections_asked = self.sections_asked.saturating_sub(1);
+                match a {
+                    Ok(a) => {
+                        if let Some(p) = mine {
+                            p.sections = serde_json::from_value(a.result["sections"].clone())
+                                .unwrap_or_default();
+                            self.people.generation += 1;
+                        }
+                    }
+                    Err(e) => fx.fail(e),
                 }
                 fx.then(Then::FollowSections);
+            }
+            // And the last one's is what it has selected.
+            (Asked::Selection, a) => {
+                self.selection_asked = self.selection_asked.saturating_sub(1);
+                match a {
+                    Ok(a) if newest => {
+                        self.selection_said = ryu_app::people::strings(&a.result["selection"]);
+                    }
+                    Ok(_) => {}
+                    Err(e) => fx.fail(e),
+                }
+                if self.selection_asked == 0
+                    && let Some(p) = self.people.all.get_mut(me)
+                {
+                    p.selection = std::mem::take(&mut self.selection_said);
+                    self.people.generation += 1;
+                }
             }
             (Asked::ExplodeShown, Ok(a)) => {
                 if let Some(p) = mine {

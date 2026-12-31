@@ -574,7 +574,11 @@ impl Workspace {
 
     /// Cuts with the planes this window's participant has; the scene and
     /// picking read them from [`Workspace::sections`].
+    /// Not while a request of its own is on its way: its answer says.
     fn follow_sections(&mut self) {
+        if self.session.sections_asked > 0 {
+            return;
+        }
         let planes = self
             .myself()
             .map(|m| m.sections.clone())
@@ -1037,6 +1041,8 @@ impl Workspace {
         // …nor that it is in X-ray: told once the rest is, below.
         let xray = self.model.xray;
         self.session.xray_asked = 0;
+        self.session.sections_asked = 0;
+        self.session.selection_asked = 0;
         if self
             .session
             .following
@@ -1650,7 +1656,8 @@ impl Workspace {
                     .and_then(|i| self.session.people.get(i))
                     .map(crate::core::work::pointing)
                     .unwrap_or_default();
-                self.session.people.changed(params);
+                self.session
+                    .heard(&self.link.participant, |all| all.changed(params));
                 if self.follows_work()
                     && let Some(p) = id.as_deref().and_then(|i| self.session.people.get(i))
                 {
