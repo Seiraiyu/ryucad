@@ -8543,8 +8543,8 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             let ask = cancel::ask(cli.progress && long);
             let printer = cancel::Printer::new(&method);
             let mut fell_back = false;
+            client::say_waits();
             if !no_daemon(cli) {
-                client::say_waits();
                 if long {
                     let (root, me, token) = (root.clone(), me.clone(), ask.token.clone());
                     cancel::install(

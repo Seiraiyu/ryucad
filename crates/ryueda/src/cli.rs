@@ -10862,8 +10862,8 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             let long = long_ask(cmd);
             let print = long.as_ref().is_some_and(|a| a.progress);
             let mut fell_back = false;
+            ryu_session::client::say_waits();
             if !no_daemon(cli) {
-                ryu_session::client::say_waits();
                 // Ctrl+C sends `request.cancel` on a connection of its own.
                 if let Some(token) = long.as_ref().and_then(|ask| ask.token.clone()) {
                     let root = root.clone();
