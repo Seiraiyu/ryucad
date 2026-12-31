@@ -1,0 +1,2 @@
+J2 A7486 I | WRONG f8 pib-wrong 5/3905 both 2 pib-only 0 mesh-only 0 close 3 chord 1.0e-7 deep 1.4e-7 meshfaults 0 check 0 selfx 0 tris 64802 | -0.0053100346835530995 0.0076843582257455625 0.015080794419372425
+J2 A7486 U | WRONG f4 pib-wrong 5/3905 both 2 pib-only 0 mesh-only 0 close 3 chord 1.0e-7 deep 1.4e-7 meshfaults 0 check 0 selfx 0 tris 31164 | -0.0053100346835530995 0.0076843582257455625 0.015080794419372425

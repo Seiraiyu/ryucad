@@ -1,0 +1,2 @@
+J2 A14379 I | WRONG f28 pib-wrong 1/3827 both 1 pib-only 0 mesh-only 0 close 0 chord 1.0e-7 deep 7.7e-8 meshfaults 0 check 0 selfx 0 tris 268040 | -0.0073161781449023675 0.0014004809846659548 0.01844230539603234
+J2 A14379 U | WRONG f18 pib-wrong 1/3827 both 1 pib-only 0 mesh-only 0 close 0 chord 1.0e-7 deep 7.7e-8 meshfaults 0 check 0 selfx 0 tris 2179638 | -0.0073161781449023675 0.0014004809846659548 0.01844230539603234
