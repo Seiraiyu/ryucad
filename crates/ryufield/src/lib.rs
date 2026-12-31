@@ -28,4 +28,4 @@ pub mod testing;
 pub use error::FieldError;
 pub use mesh::FieldMesh;
 pub use node::{Aabb, BlendOp, Node, Tpms};
-pub use octree::{Classified, Field, Volume};
+pub use octree::{Classified, Doubt, Field, Volume};

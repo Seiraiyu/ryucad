@@ -153,7 +153,8 @@ fn unsure(w: &Value) -> bool {
 }
 
 /// #2453: thin infill as it is printed is weighed with no warning, though
-/// the bounds of its centre and inertia say nothing (#2456). A wall of a
+/// the bounds of its centre and inertia are far wider than their errors
+/// (#2456). A wall of a
 /// cell and a half, a third off, has its volume warned of.
 #[test]
 fn printed_infill_is_weighed_without_a_warning() {
@@ -187,6 +188,42 @@ fn printed_infill_is_weighed_without_a_warning() {
         w["warnings"].to_string().contains("finer resolution"),
         "{w}"
     );
+}
+
+/// #2456: a field body's centre and inertia come with bounds that hold
+/// their errors and stay near the body, even where no cell is proved full
+/// and the centre's bound was once about `1e300`.
+#[test]
+fn a_field_bodys_centre_and_inertia_have_real_bounds() {
+    let weighed = |tree: Value, resolution: &str| {
+        let d = project(tree, resolution);
+        let steel = ["materials", "set", "s", "--density", "7850 kg/m^3"];
+        ok(d.path(), &[&steel[..], &["--default"]].concat());
+        ok(d.path(), &["mass", "p"])["result"].clone()
+    };
+    // A wall two cells thick, 16 x 16 x 1 mm.
+    let wall = json!({"node": "box", "size": ["16 mm", "16 mm", "1 mm"]});
+    let diagonal = |s: [f64; 3]| s.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let w = weighed(wall, "0.5mm");
+    let bound = w["centre_bound_m"].as_f64().unwrap();
+    assert!(bound < diagonal([0.017, 0.017, 0.002]) / 2.0, "{w}");
+    // A block, whose centre is the origin and whose inertia is known.
+    let block = json!({"node": "box", "size": ["16 mm", "16 mm", "8 mm"]});
+    let w = weighed(block, "0.5mm");
+    let bound = w["centre_bound_m"].as_f64().unwrap();
+    let centre: Vec<f64> = serde_json::from_value(w["centre"]["m"].clone()).unwrap();
+    let off = diagonal([centre[0], centre[1], centre[2]]);
+    assert!(off <= bound && bound < 0.012, "{off} against {bound}: {w}");
+    let mass = 7850.0 * 16e-3 * 16e-3 * 8e-3;
+    let about = |a: f64, b: f64| mass * (a * a + b * b) / 12.0;
+    let known = [about(16e-3, 8e-3), about(16e-3, 8e-3), about(16e-3, 16e-3)];
+    let bound = w["inertia"]["bound_kg_m2"].as_f64().unwrap();
+    for (k, i) in known.iter().enumerate() {
+        let off = (w["inertia"]["kg_m2"][k][k].as_f64().unwrap() - i).abs();
+        assert!(off <= bound, "{off} against {bound}: {w}");
+    }
+    // Before, 4 v_b r²: a millimetre of skin at the box's corner.
+    assert!(bound < 20.0 * known[2], "{bound}: {w}");
 }
 
 #[test]
