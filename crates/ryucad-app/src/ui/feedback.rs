@@ -197,6 +197,7 @@ pub fn toasts(ctx: &egui::Context, o: &mut Opened) {
                 }
             }
             Some(Action::Details(i)) => o.ws.card = Some(i),
+            Some(Action::Load(part)) => o.ws.fetch_lacking(&part),
             Some(Action::Annotation(id)) => {
                 o.ws.choose_annotation(Some(&id));
                 crate::ui::shell::open(&mut o.tiles, "annotations");
