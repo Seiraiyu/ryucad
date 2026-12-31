@@ -2,7 +2,7 @@
 
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::check::check;
-use ryukei::geom::{Rigid, Vector3};
+use ryukei::geom::{Frame, Point3, Rigid, Vector3};
 use ryukei::heal::{HealOptions, heal, seamed};
 use ryukei::name::OpKey;
 use ryukei::primitive;
@@ -157,4 +157,67 @@ fn a_block_with_a_steep_cone_on_its_top_comes_back() {
     comes_back("seed 178's union", &case.body);
     let (b, _) = ryukei::blend::blend(OpKey(9), &case.body, &case.blends).unwrap();
     comes_back("seed 178", &b);
+}
+
+/// #2706: a hole leaving a cone at half a degree, and one at 1.2 degrees.
+/// Nearly half a turn round such a hole is at the tips of the long thin
+/// oval it ends in, between two of the seam's samples, which read as a
+/// step past the far side: no line crossed the oval and the hole's wall
+/// was refused. Which turns of the bore about its own axis that hit was
+/// chance: 9 and 12 of 24.
+#[test]
+fn a_long_shallow_holes_wall_is_cut_open_at_every_turn() {
+    for ([base, tall], r, up, z) in [
+        (
+            [0.026329738756867394, 0.04645184839334678],
+            0.00011516943527531999,
+            0.39048500270350706,
+            [
+                -0.49901246595562804,
+                -0.0317160581592322,
+                0.8660142322593338,
+            ],
+        ),
+        (
+            [0.03033059719708982, 0.07737317868458407],
+            0.0009709806915510693,
+            0.7835200456525782,
+            [
+                -0.38504261423346403,
+                0.023009096097047297,
+                0.922611926392162,
+            ],
+        ),
+    ] {
+        let cone = primitive::cone(OpKey(1), base, tall, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let len = 6.0 * (base + tall);
+        let middle = Rigid::translation(Vector3::new(0.0, 0.0, -len / 2.0));
+        let rod = primitive::cylinder(OpKey(5), r, len, &middle).unwrap().0;
+        let at = Point3::new(base * (1.0 - up), 0.0, up * tall);
+        let z = Vector3::new(z[0], z[1], z[2]);
+        let x = z.cross(Vector3::new(0.0, 0.0, 1.0));
+        let x = x / x.length();
+        let (mut made, mut refused) = (0, Vec::new());
+        for k in 0..24 {
+            let (s, c) = ryukei::math::sin_cos(f64::from(k) * core::f64::consts::TAU / 24.0 + 0.01);
+            let place = Rigid::from_frame(&Frame::new(at, z, x * c + z.cross(x) * s).unwrap());
+            let tool = Tool {
+                key: ToolKey(1),
+                body: &rod,
+                place,
+            };
+            // Some turns' cuts are refused (#2583).
+            let Ok((cut, _)) = boolean(OpKey(9), BooleanOp::Subtract, &cone, &[tool]) else {
+                continue;
+            };
+            made += 1;
+            assert_eq!(check(&cut), []);
+            if let Err(e) = seamed(&cut, 1e-7) {
+                refused.push((k, e));
+            }
+        }
+        assert!(made > 0 && refused.is_empty(), "{made} made, {refused:?}");
+    }
 }
