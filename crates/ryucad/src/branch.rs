@@ -289,6 +289,7 @@ pub fn switch(
 
 #[cfg(test)]
 mod tests {
+    use super::Apart;
     use crate::error::Code;
     use crate::git::tests::git;
     use crate::session::Session;
