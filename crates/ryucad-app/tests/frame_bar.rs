@@ -89,11 +89,13 @@ thread_local! {
 /// frame's own times, and how long the card still took. Without the wait
 /// the frames, made faster than a slow card draws them, queue up, and now
 /// and then one waits in `render` for the queue to empty, which a window
-/// drawing at its screen's rate never does (#2607).
-fn stepped(h: &mut Harness<'static, App>) -> (Frame, Duration) {
+/// drawing at its screen's rate never does (#2607). `more` is called
+/// between the two, to queue more work on the card.
+fn stepped(h: &mut Harness<'static, App>, more: &impl Fn()) -> (Frame, Duration) {
     h.step();
     let frame = clock::last();
     let t = Instant::now();
+    more();
     DEVICE.with(|d| {
         let d = d.borrow();
         let (device, _) = d.as_ref().expect("`window` made the window");
@@ -241,12 +243,22 @@ struct Run {
 fn measure(
     h: &mut Harness<'static, App>,
     n: usize,
+    each: impl FnMut(&mut Harness<'static, App>, usize),
+) -> Run {
+    measure_with(h, n, each, || {})
+}
+
+/// [`measure`], with `more` queued on the graphics card behind each frame.
+fn measure_with(
+    h: &mut Harness<'static, App>,
+    n: usize,
     mut each: impl FnMut(&mut Harness<'static, App>, usize),
+    more: impl Fn(),
 ) -> Run {
     let mut run = Run::default();
     for i in 0..n {
         each(h, i);
-        let (f, card) = stepped(h);
+        let (f, card) = stepped(h, &more);
         let stall = f.total > STALL;
         run.frames.push(f);
         run.card.push(card);
@@ -537,7 +549,7 @@ fn s3_a_burst_lands_then_activity_idles() {
     let t = Instant::now();
     let mut same: Option<((usize, usize, usize), Instant)> = None;
     loop {
-        let (f, card) = stepped(&mut h);
+        let (f, card) = stepped(&mut h, &|| {});
         let stall = f.total > STALL;
         landing.frames.push(f);
         landing.card.push(card);
@@ -1068,10 +1080,11 @@ fn s15_a_scene_too_heavy_for_the_card_misses() {
             return;
         }
     }
-    // A card that draws even that in time gets more to do with each frame.
+    // A card that draws even that in time gets more to do behind each
+    // frame (before it, the frame itself can wait for the work).
     let work = card_work();
     for n in (0..14).map(|k| 1 << k) {
-        let run = measure(&mut h, 60, |_, _| work(n));
+        let run = measure_with(&mut h, 60, |_, _| {}, || work(n));
         report(&format!("15. the same, and {n} copies of 64 MiB"), &run);
         if late(&run) {
             return;
