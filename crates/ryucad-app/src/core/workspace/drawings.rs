@@ -3,6 +3,7 @@
 //! Its fields live on `core::drawings::Tile`.
 
 use super::*;
+use crate::core::drawings::DimensionForm;
 
 impl Workspace {
     /// Opens the Drawings tile on `part` (else the first part shown),
@@ -112,21 +113,44 @@ impl Workspace {
     }
 
     /// Writes `ops` to the shown drawing, guarded by the part's revision
-    /// it was built at: a drag's or the form's one write.
-    fn write_drawing(&mut self, ops: Value) {
+    /// it was built at: a drag's or the form's one write (`form`, as it
+    /// was then).
+    pub(super) fn write_drawing(&mut self, ops: Value, form: Option<Box<DimensionForm>>) {
         let Some(s) = &self.drawings.sheet else {
             return;
         };
         let req = Request::DrawingEdit {
             part: s.part.clone(),
             drawing: s.drawing.clone(),
-            ops,
+            ops: ops.clone(),
             expected_revision: s.revision.clone(),
         };
+        self.drawings.wrote = Some(crate::core::drawings::Wrote {
+            part: s.part.clone(),
+            drawing: s.drawing.clone(),
+            ops: ops.clone(),
+            file: s.file.clone(),
+            revision: s.revision.clone(),
+            refused: false,
+            form,
+            saved_at: None,
+        });
         self.drawings.saving = true;
         self.drawings.error = None;
-        self.drawings.note = None;
         self.send(req, Route::Drawings(drawings::Asked::DrawingWrite));
+    }
+
+    /// Whether a drag or an Apply may write now. One write at a time: a
+    /// second would be refused by the first's own revision, or take its
+    /// place where a refused one is made again (#2540). Says so if not.
+    fn may_write(&mut self) -> bool {
+        let writing = self.drawings.writing();
+        self.drawings.note = writing.then(|| {
+            "The last change to the drawing is still being saved, so this one wasn't made. \
+             Make it again in a moment"
+                .into()
+        });
+        !writing
     }
 
     /// A drag of what was picked on the sheet, let go `d` mm from where it
@@ -136,7 +160,11 @@ impl Workspace {
             return;
         };
         match crate::core::drawings::drag_ops(s, pick, d) {
-            Ok(ops) => self.write_drawing(ops),
+            Ok(ops) => {
+                if self.may_write() {
+                    self.write_drawing(ops, None);
+                }
+            }
             Err(why) => self.drawings.note = Some(why.to_owned()),
         }
     }
@@ -145,7 +173,12 @@ impl Workspace {
     pub fn save_drawing_dimension(&mut self) {
         let Some(f) = &self.drawings.form else { return };
         match f.op() {
-            Ok(op) => self.write_drawing(json!([op])),
+            Ok(op) => {
+                let sent = Some(Box::new(f.clone()));
+                if self.may_write() {
+                    self.write_drawing(json!([op]), sent);
+                }
+            }
             Err(why) => self.drawings.note = Some(why),
         }
     }
@@ -190,6 +223,9 @@ impl crate::core::drawings::Tile {
 
     /// What was asked for may never be answered (#849).
     pub(super) fn on_lost(&mut self) {
+        self.wrote = None;
+        self.saving = false;
+        self.loading = false;
         self.drawn_waiting = false;
         self.drawn_again = false;
         self.list_waiting = false;
@@ -211,12 +247,17 @@ impl crate::core::drawings::Tile {
                         self.chosen = None;
                         self.sheet = None;
                         self.camera = None;
+                        // Nor is a refused write of it made again.
+                        self.write_again();
                     }
                     self.list = Some(list);
                     fx.then(Then::ReadDrawingSheet);
                 }
             }
-            (Asked::DrawingList(_), Err(e)) => self.error = Some(e),
+            (Asked::DrawingList(_), Err(e)) => {
+                self.wrote = None;
+                self.error = Some(e);
+            }
             (Asked::DrawingsAll, Ok(a)) => {
                 let mut drawn: BTreeMap<String, Vec<(String, String, bool)>> = BTreeMap::new();
                 for d in a.result["drawings"].as_array().into_iter().flatten() {
@@ -244,6 +285,10 @@ impl crate::core::drawings::Tile {
                     match r {
                         Ok(a) => {
                             self.sheet = crate::core::drawings::Sheet::from_answer(&a.result);
+                            if let Some((ops, form)) = self.write_again() {
+                                fx.then(Then::WriteDrawing(ops, form));
+                            }
+                            self.settle_form();
                             // What was chosen, chosen again in what was read:
                             // a form reads the file as it is now.
                             let keep = self.selected.take();
@@ -251,27 +296,45 @@ impl crate::core::drawings::Tile {
                                 self.choose(keep);
                             } else {
                                 self.selected = keep;
+                                self.rebase_form();
                             }
                         }
-                        Err(e) => self.error = Some(e),
+                        Err(e) => {
+                            // A refused write waiting for this reading
+                            // isn't made again.
+                            self.wrote = None;
+                            self.error = Some(e);
+                        }
                     }
                 }
             }
             (Asked::DrawingWrite, r) => {
                 self.saving = false;
                 match r {
-                    Ok(_) => {
-                        self.form = None;
+                    Ok(a) => {
+                        // The form is settled against what is read now.
+                        if let Some(w) = &mut self.wrote {
+                            w.saved_at = a.result["revision"].as_str().map(str::to_owned);
+                            w.saved_at.get_or_insert_default();
+                        }
                         fx.then(Then::ReadDrawingSheet);
                     }
                     Err(e) if e.code == Code::Conflict => {
-                        self.note = Some(
-                            "Someone changed the drawing while you edited it: read again".into(),
-                        );
-                        self.form = None;
+                        // Read it again: written again if nobody changed the
+                        // drawing itself, else said; what was typed stays.
+                        if let Some(w) = &mut self.wrote {
+                            w.refused = true;
+                        } else {
+                            // The tile has shown another part since.
+                            self.error = Some(e);
+                        }
                         fx.then(Then::ReadDrawingList);
                     }
-                    Err(e) => self.error = Some(e),
+                    Err(e) => {
+                        self.wrote = None;
+                        self.error = Some(e);
+                        fx.then(Then::ReadDrawingSheet);
+                    }
                 }
             }
         }

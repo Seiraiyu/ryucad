@@ -140,16 +140,21 @@ impl Fix {
         self.ok("bom.get", json!({"item": n}))
     }
 
-    /// The index's line of the item numbered `n`.
-    fn index(&self, n: &str) -> Value {
+    /// The index's lines: the header, each item, the faults.
+    fn index_lines(&self) -> Vec<Value> {
         let out = self.top.join("index.jsonl");
         self.ok("index", json!({"out": out}));
         std::fs::read_to_string(out)
             .unwrap()
             .lines()
             .map(|l| serde_json::from_str::<Value>(l).unwrap())
-            .find(|v| v["number"] == n)
-            .unwrap()
+            .collect()
+    }
+
+    /// The index's line of the item numbered `n`.
+    fn index(&self, n: &str) -> Value {
+        let mut lines = self.index_lines().into_iter();
+        lines.find(|v| v["number"] == n).unwrap()
     }
 }
 
@@ -213,9 +218,83 @@ fn a_placement_in_a_newer_format_is_said_and_the_others_listed() {
     let c = f.check();
     assert_eq!(unread(&c["faults"]), said, "{c}");
     assert_eq!(c["errors"], 1);
-    assert_eq!(f.index("TOP")["errors"], 1);
+    let i = f.index("TOP");
+    assert_eq!((&i["errors"], &i["findings"]), (&json!(1), &json!(said)));
     // The item that places it has it, not the others.
-    assert_eq!(f.index("SUB")["errors"], 0);
+    let i = f.index("SUB");
+    assert_eq!((&i["errors"], i.get("findings")), (&json!(0), None));
+}
+
+/// The index's `findings` holds both codes as `check` gives them, and is
+/// all a reader from before it can meet that is new: the schema, the
+/// lines, their order and every other field are what v0.2.2 wrote.
+#[test]
+fn an_older_reader_of_the_index_can_ignore_its_findings() {
+    /// An item's line as v0.2.2 wrote it here, read by name as the
+    /// hosted service does: what it doesn't know is passed over.
+    #[derive(serde::Deserialize)]
+    struct Before {
+        id: String,
+        number: String,
+        errors: u64,
+        warnings: u64,
+        lines: Vec<Value>,
+        links: Vec<Value>,
+        labels: Vec<Value>,
+    }
+    const KEYS: [&str; 10] = [
+        "errors", "id", "labels", "lines", "links", "make_buy", "name", "number", "state",
+        "warnings",
+    ];
+    let f = both();
+    let all = f.index_lines();
+    assert_eq!(all[0]["schema"], 1);
+    assert_eq!(all[0]["items"], all.len() - 2);
+    assert_eq!(all.last().unwrap(), &json!({"faults": []}));
+    let faults = f.check()["faults"].clone();
+    for v in &all[1..all.len() - 1] {
+        let now: Before = serde_json::from_value(v.clone()).unwrap();
+        let mut old = v.clone();
+        let said = old.as_object_mut().unwrap().remove("findings");
+        let was: Before = serde_json::from_value(old.clone()).unwrap();
+        assert_eq!(
+            (&now.id, &now.number, now.errors, now.warnings),
+            (&was.id, &was.number, was.errors, was.warnings)
+        );
+        assert_eq!(
+            (&now.lines, &now.links, &now.labels),
+            (&was.lines, &was.links, &was.labels)
+        );
+        for k in old.as_object().unwrap().keys() {
+            assert!(KEYS.contains(&k.as_str()), "{k}: {old}");
+        }
+        if now.number != "TOP" {
+            assert_eq!(said, None, "{v}");
+            continue;
+        }
+        let said = said.unwrap();
+        let want: Vec<&Value> = faults
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| x["code"] == "bom_unread" || x["code"] == "bom_uncounted")
+            .collect();
+        assert_eq!(json!(want), said, "{v}");
+        for code in ["bom_unread", "bom_uncounted"] {
+            assert!(want.iter().any(|x| x["code"] == code), "{code}: {v}");
+        }
+        // Counted as before, not moved out of the counts.
+        let of = |severity: &str| {
+            let all = faults.as_array().unwrap().iter();
+            all.filter(|x| x["details"]["item"] == now.id && x["severity"] == severity)
+                .count() as u64
+        };
+        assert_eq!(
+            (now.errors, now.warnings),
+            (of("error"), of("warning")),
+            "{v}"
+        );
+    }
 }
 
 #[test]
@@ -352,8 +431,9 @@ fn copies_that_cant_be_counted_here_are_said_and_stop_nothing() {
         );
         // Whether a label is official was never looked up (#2562).
         assert!(!m.contains("official"), "{m}");
+        // Whether what it says to do is true: `tests/advice.rs`.
         assert!(
-            m.contains("ryucad inspect top") && !m.contains("can't be read"),
+            !m.contains("inspect") && !m.contains("can't be read"),
             "{m}"
         );
         let c = f.check();
@@ -375,10 +455,8 @@ fn copies_that_cant_be_counted_here_are_said_and_stop_nothing() {
     }
 }
 
-/// Copies that can't be counted here never hide a file that can't be read:
-/// both are said, and the release is still refused.
-#[test]
-fn an_unreadable_file_beside_uncounted_copies_still_stops_a_release() {
+/// One file that can't be read, and a pattern whose copies can't be counted.
+fn both() -> Fix {
     let f = Fix::new();
     let mut v = instance("a");
     v["format"] = json!(8);
@@ -387,6 +465,14 @@ fn an_unreadable_file_beside_uncounted_copies_still_stops_a_release() {
     f.put("parts/top/features/i1.json", v);
     ring(&f, json!({"instance": ["i1"], "feature": "h"}));
     f.newer("parts/top/features/i3.json");
+    f
+}
+
+/// Copies that can't be counted here never hide a file that can't be read:
+/// both are said, and the release is still refused.
+#[test]
+fn an_unreadable_file_beside_uncounted_copies_still_stops_a_release() {
+    let f = both();
     let bom = f.bom("TOP");
     let has = |code: &str| {
         let all = bom["findings"].as_array().unwrap();

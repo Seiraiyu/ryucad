@@ -7,11 +7,13 @@
 //!    each face of the board: its rings' fans into the stencil (winding,
 //!    as the Board pass's: [`crate::ui::board`]), and a quad over the
 //!    board's box textured by the Board pass where the stencil is
-//!    nonzero, which clears it again;
+//!    nonzero, which clears it again; a board made translucent comes
+//!    after the parts instead, blended over them back to front: the far
+//!    face, the walls away from the eye, those toward it, the near face;
 //! 2. weighted blended order-independent transparency for placeholders
-//!    (hatched), ghosts, translucent looks, and the bare board when its
-//!    substrate is made translucent;
-//! 3. the translucent pass composited over the resolved frame.
+//!    (hatched), ghosts and translucent looks;
+//! 3. the translucent pass composited over the resolved frame; for those
+//!    beyond a translucent board, both before the board is drawn.
 //!
 //! The faces' textures are the Board pass's, drawn by a [`Gpu`] per side
 //! with a frame fitted to the board's box and the side's skin
@@ -39,7 +41,7 @@ const ACCUM: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const REVEAL: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
 
 const SHADER: &str = r#"
-struct U { m: mat4x4<f32>, light: vec4<f32> };
+struct U { m: mat4x4<f32>, light: vec4<f32>, eye: vec4<f32> };
 @group(0) @binding(0) var<uniform> u: U;
 
 struct VIn {
@@ -80,6 +82,19 @@ fn shade(i: VOut) -> vec3<f32> {
 
 @fragment fn fs(i: VOut) -> @location(0) vec4<f32> {
     return vec4<f32>(shade(i), 1.0);
+}
+
+// A translucent board's walls: those facing away from the eye, then
+// those facing it, so the far ones are covered by the near (#2014).
+fn wall(i: VOut) -> vec4<f32> { return vec4<f32>(shade(i), i.c.a); }
+fn toward(i: VOut) -> bool { return dot(i.n, u.eye.xyz - i.w) >= 0.0; }
+@fragment fn fs_walls_away(i: VOut) -> @location(0) vec4<f32> {
+    if toward(i) { discard; }
+    return wall(i);
+}
+@fragment fn fs_walls_toward(i: VOut) -> @location(0) vec4<f32> {
+    if !toward(i) { discard; }
+    return wall(i);
 }
 
 struct Oit { @location(0) accum: vec4<f32>, @location(1) reveal: vec4<f32> };
@@ -123,7 +138,6 @@ struct LOut { @builtin(position) clip: vec4<f32>, @location(0) c: vec4<f32> };
     return u.m * vec4<f32>(p, 1.0);
 }
 @fragment fn fs_fan() -> @location(0) vec4<f32> { return vec4<f32>(0.0); }
-@fragment fn fs_fan_oit() -> Oit { var o: Oit; return o; }
 
 @group(1) @binding(0) var side_t: texture_2d<f32>;
 @group(1) @binding(1) var side_s: sampler;
@@ -141,8 +155,8 @@ fn face(i: FOut) -> vec3<f32> {
 @fragment fn fs_face(i: FOut) -> @location(0) vec4<f32> {
     return vec4<f32>(face(i), 1.0);
 }
-@fragment fn fs_face_glass(i: FOut) -> Oit {
-    return oit(vec4<f32>(face(i), u.light.w), i.clip.z);
+@fragment fn fs_face_over(i: FOut) -> @location(0) vec4<f32> {
+    return vec4<f32>(face(i), u.light.w);
 }
 "#;
 
@@ -174,6 +188,8 @@ struct Uniforms {
     m: [[f32; 4]; 4],
     /// Toward the light, and the substrate's opacity.
     light: [f32; 4],
+    /// Where the viewer is.
+    eye: [f32; 4],
 }
 
 #[repr(C)]
@@ -272,11 +288,11 @@ pub struct SideFrame<'a> {
 }
 
 /// A colour attachment: multisampled into `ms` and resolved, or
-/// straight into `resolved`, cleared to `clear`.
+/// straight into `resolved`, starting as `load` says.
 fn attach<'a>(
     ms: &'a Option<wgpu::TextureView>,
     resolved: &'a wgpu::TextureView,
-    clear: wgpu::Color,
+    load: wgpu::LoadOp<wgpu::Color>,
 ) -> Option<wgpu::RenderPassColorAttachment<'a>> {
     let (view, resolve_target) = match ms {
         Some(ms) => (ms, Some(resolved)),
@@ -287,10 +303,19 @@ fn attach<'a>(
         resolve_target,
         depth_slice: None,
         ops: wgpu::Operations {
-            load: wgpu::LoadOp::Clear(clear),
+            load,
             store: wgpu::StoreOp::Store,
         },
     })
+}
+
+/// A mesh's instances drawn at once, and with its glass before a
+/// translucent board (0) or after it (1).
+struct Run<'a> {
+    mesh: &'a str,
+    instances: std::ops::Range<u32>,
+    ghost: bool,
+    when: usize,
 }
 
 /// One frame of the 3D tile.
@@ -323,11 +348,16 @@ pub struct Gpu3d {
     glass: wgpu::RenderPipeline,
     hatch: wgpu::RenderPipeline,
     fan: wgpu::RenderPipeline,
-    fan_oit: wgpu::RenderPipeline,
     face: wgpu::RenderPipeline,
-    face_glass: wgpu::RenderPipeline,
+    /// A translucent board's walls away from the eye and toward it, and
+    /// its faces, each blended over what is drawn (#2014).
+    walls: [wgpu::RenderPipeline; 2],
+    face_over: wgpu::RenderPipeline,
     outline: wgpu::RenderPipeline,
     composite: wgpu::RenderPipeline,
+    /// [`Gpu3d::composite`] into the multisampled frame, for what lies
+    /// beyond a translucent board.
+    composite_under: wgpu::RenderPipeline,
     board: Option<BoardBuffers>,
     meshes: BTreeMap<String, (Arc<MeshDraw>, wgpu::Buffer)>,
     sides: [Side; 2],
@@ -456,6 +486,11 @@ impl Gpu3d {
         let opaque_targets = [Some(wgpu::ColorTargetState {
             format: FORMAT,
             blend: None,
+            write_mask: wgpu::ColorWrites::ALL,
+        })];
+        let over_targets = [Some(wgpu::ColorTargetState {
+            format: FORMAT,
+            blend: Some(wgpu::BlendState::ALPHA_BLENDING),
             write_mask: wgpu::ColorWrites::ALL,
         })];
         let add = wgpu::BlendComponent {
@@ -619,23 +654,25 @@ impl Gpu3d {
             &vertex_buffers,
             &oit_targets,
             false,
-            no_stencil,
+            no_stencil.clone(),
         );
+        let walls = ["fs_walls_away", "fs_walls_toward"].map(|fs| {
+            pipeline(
+                "ryueda 3d walls over",
+                &scene_layout,
+                ("vs", fs),
+                &vertex_buffers,
+                &over_targets,
+                false,
+                no_stencil.clone(),
+            )
+        });
         let fan = pipeline(
             "ryueda 3d fans",
             &scene_layout,
             ("vs_fan", "fs_fan"),
             &fan_buffers,
             &silent(&opaque_targets),
-            false,
-            fan_stencil.clone(),
-        );
-        let fan_oit = pipeline(
-            "ryueda 3d fans oit",
-            &scene_layout,
-            ("vs_fan", "fs_fan_oit"),
-            &fan_buffers,
-            &silent(&oit_targets),
             false,
             fan_stencil,
         );
@@ -648,12 +685,12 @@ impl Gpu3d {
             true,
             face_stencil.clone(),
         );
-        let face_glass = pipeline(
-            "ryueda 3d faces glass",
+        let face_over = pipeline(
+            "ryueda 3d faces over",
             &face_layout,
-            ("vs_face", "fs_face_glass"),
+            ("vs_face", "fs_face_over"),
             &face_buffers,
-            &oit_targets,
+            &over_targets,
             false,
             face_stencil,
         );
@@ -696,31 +733,35 @@ impl Gpu3d {
             multiview_mask: None,
             cache: None,
         });
-        let composite = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
-            label: Some("ryueda 3d composite"),
-            layout: Some(&comp_layout),
-            vertex: wgpu::VertexState {
-                module: &composite_module,
-                entry_point: Some("vs_full"),
-                compilation_options: Default::default(),
-                buffers: &[],
-            },
-            primitive: Default::default(),
-            depth_stencil: None,
-            multisample: Default::default(),
-            fragment: Some(wgpu::FragmentState {
-                module: &composite_module,
-                entry_point: Some("fs_composite"),
-                compilation_options: Default::default(),
-                targets: &[Some(wgpu::ColorTargetState {
-                    format: FORMAT,
-                    blend: Some(wgpu::BlendState::ALPHA_BLENDING),
-                    write_mask: wgpu::ColorWrites::ALL,
-                })],
-            }),
-            multiview_mask: None,
-            cache: None,
-        });
+        let composite_as = |multisample| {
+            device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+                label: Some("ryueda 3d composite"),
+                layout: Some(&comp_layout),
+                vertex: wgpu::VertexState {
+                    module: &composite_module,
+                    entry_point: Some("vs_full"),
+                    compilation_options: Default::default(),
+                    buffers: &[],
+                },
+                primitive: Default::default(),
+                depth_stencil: None,
+                multisample,
+                fragment: Some(wgpu::FragmentState {
+                    module: &composite_module,
+                    entry_point: Some("fs_composite"),
+                    compilation_options: Default::default(),
+                    targets: &[Some(wgpu::ColorTargetState {
+                        format: FORMAT,
+                        blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                        write_mask: wgpu::ColorWrites::ALL,
+                    })],
+                }),
+                multiview_mask: None,
+                cache: None,
+            })
+        };
+        let composite = composite_as(Default::default());
+        let composite_under = composite_as(multisample);
         Gpu3d {
             samples,
             adapter: adapter.clone(),
@@ -734,11 +775,12 @@ impl Gpu3d {
             glass,
             hatch,
             fan,
-            fan_oit,
             face,
-            face_glass,
+            walls,
+            face_over,
             outline,
             composite,
+            composite_under,
             board: None,
             meshes: BTreeMap::new(),
             sides: Default::default(),
@@ -1019,18 +1061,29 @@ impl Gpu3d {
                     (l[2] / n) as f32,
                     substrate,
                 ],
+                eye: {
+                    let e = frame.orbit.eye();
+                    [e[0] as f32, e[1] as f32, e[2] as f32, 1.0]
+                },
             }),
         );
-        // The instances: the board's first, then each part's models by
+        // The instances: the board's and the placeholders' first, then each part's models by
         // key, the opaque ones before the ghosts.
-        let mut opaque: BTreeMap<&str, Vec<Instance>> = BTreeMap::new();
-        let mut ghosts: BTreeMap<&str, Vec<Instance>> = BTreeMap::new();
-        let mut placeholders: Vec<Vertex> = Vec::new();
+        //
+        // Each apart for the parts beyond a translucent board, whose glass
+        // is blended before the board is drawn (#2014), and the rest.
+        let translucent_board = substrate < 1.0;
+        let above = frame.orbit.eye()[2] >= -f64::from(b.thickness) / 2.0;
+        let mut opaque: [BTreeMap<&str, Vec<Instance>>; 2] = Default::default();
+        let mut ghosts: [BTreeMap<&str, Vec<Instance>>; 2] = Default::default();
+        let mut placeholders: [Vec<Vertex>; 2] = Default::default();
         let mut lines: Vec<LineVertex> = Vec::new();
         for s in &frame.shown {
             let Some(p) = b.parts.get(s.part) else {
                 continue;
             };
+            // 0 beyond the board, 1 before it or with a solid board.
+            let when = usize::from(!translucent_board || p.bottom != above);
             if let Some(c) = s.marked {
                 let colour = linear(c, 255);
                 let geom = |k: &str| self.meshes.get(k).map(|m| &m.0.geom);
@@ -1044,7 +1097,11 @@ impl Gpu3d {
                 if !self.meshes.contains_key(&i.key) {
                     continue;
                 }
-                let to = if s.ghost { &mut ghosts } else { &mut opaque };
+                let to = if s.ghost {
+                    &mut ghosts[when]
+                } else {
+                    &mut opaque[when]
+                };
                 to.entry(i.key.as_str())
                     .or_default()
                     .push(Instance::new(i.matrix, s.marked, opacity));
@@ -1060,7 +1117,7 @@ impl Gpu3d {
                         e1[0] * e2[1] - e1[1] * e2[0],
                     ];
                     for pos in t {
-                        placeholders.push(Vertex {
+                        placeholders[when].push(Vertex {
                             pos,
                             normal,
                             colour,
@@ -1069,13 +1126,27 @@ impl Gpu3d {
                 }
             }
         }
-        let mut instances = vec![Instance::new(IDENTITY, None, substrate)];
-        let mut runs: Vec<(&str, std::ops::Range<u32>, bool)> = Vec::new();
-        for (group, ghost) in [(&opaque, false), (&ghosts, true)] {
+        // The board's, then the placeholders', which don't fade with it.
+        let mut instances = vec![
+            Instance::new(IDENTITY, None, substrate),
+            Instance::new(IDENTITY, None, 1.0),
+        ];
+        let mut runs: Vec<Run> = Vec::new();
+        for (when, group, ghost) in [
+            (0, &opaque[0], false),
+            (1, &opaque[1], false),
+            (0, &ghosts[0], true),
+            (1, &ghosts[1], true),
+        ] {
             for (k, list) in group {
                 let start = instances.len() as u32;
                 instances.extend_from_slice(list);
-                runs.push((k, start..instances.len() as u32, ghost));
+                runs.push(Run {
+                    mesh: k,
+                    instances: start..instances.len() as u32,
+                    ghost,
+                    when,
+                });
             }
         }
         let instance_buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
@@ -1083,49 +1154,94 @@ impl Gpu3d {
             contents: bytemuck::cast_slice(&instances),
             usage: wgpu::BufferUsages::VERTEX,
         });
-        let placeholder_buffer = (!placeholders.is_empty()).then(|| {
-            device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
-                label: Some("ryueda 3d placeholders"),
-                contents: bytemuck::cast_slice(&placeholders),
-                usage: wgpu::BufferUsages::VERTEX,
+        let placeholder_buffers = [0, 1].map(|when: usize| {
+            let v = &placeholders[when];
+            (!v.is_empty()).then(|| {
+                let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                    label: Some("ryueda 3d placeholders"),
+                    contents: bytemuck::cast_slice(v),
+                    usage: wgpu::BufferUsages::VERTEX,
+                });
+                (buffer, v.len() as u32)
             })
         });
-        let translucent_board = substrate < 1.0;
-        let any_glass = translucent_board
-            || placeholder_buffer.is_some()
-            || runs.iter().any(|(k, _, ghost)| {
-                *ghost || self.meshes[*k].0.opaque < self.meshes[*k].0.vertices.len()
-            });
+        let any_glass = [0, 1].map(|when: usize| {
+            placeholder_buffers[when].is_some()
+                || runs.iter().any(|r| {
+                    r.when == when && {
+                        let m = &self.meshes[r.mesh].0;
+                        r.ghost || m.opaque < m.vertices.len()
+                    }
+                })
+        });
         let t = self.target.as_ref().expect("just made");
         let board = self.board.as_ref().expect("uploaded");
         let plain = self.plain.as_ref().expect("made");
         let side_bind = |i: usize| self.sides[i].bind.as_ref().unwrap_or(plain);
         let bg = linear(frame.background, 255).map(f64::from);
         let mut enc = device.create_command_encoder(&Default::default());
+        let depth = |clear: bool| {
+            Some(wgpu::RenderPassDepthStencilAttachment {
+                view: &t.depth,
+                depth_ops: Some(wgpu::Operations {
+                    load: if clear {
+                        wgpu::LoadOp::Clear(1.0)
+                    } else {
+                        wgpu::LoadOp::Load
+                    },
+                    store: wgpu::StoreOp::Store,
+                }),
+                stencil_ops: Some(wgpu::Operations {
+                    load: if clear {
+                        wgpu::LoadOp::Clear(0)
+                    } else {
+                        wgpu::LoadOp::Load
+                    },
+                    store: wgpu::StoreOp::Store,
+                }),
+            })
+        };
+        // One of the board's faces, cut out by its fans.
+        let face = |pass: &mut wgpu::RenderPass, i: usize, with: &wgpu::RenderPipeline| {
+            let (fans, n) = &board.fans[i];
+            if *n == 0 {
+                return;
+            }
+            pass.set_pipeline(&self.fan);
+            pass.set_stencil_reference(0);
+            pass.set_vertex_buffer(0, fans.slice(..));
+            pass.draw(0..*n, 0..1);
+            pass.set_pipeline(with);
+            pass.set_bind_group(1, side_bind(i), &[]);
+            pass.set_vertex_buffer(0, board.faces[i].slice(..));
+            pass.draw(0..6, 0..1);
+        };
+        // A translucent board, over what is drawn: the far face, the walls
+        // away from the eye, those toward it, and the near face, so each is
+        // dimmed by what is before it (#2014).
+        let over = |pass: &mut wgpu::RenderPass| {
+            let near = usize::from(!above);
+            face(pass, 1 - near, &self.face_over);
+            if board.solid_n > 0 {
+                pass.set_vertex_buffer(0, board.solid.slice(..));
+                for w in &self.walls {
+                    pass.set_pipeline(w);
+                    pass.draw(0..board.solid_n, 0..1);
+                }
+            }
+            face(pass, near, &self.face_over);
+        };
+        let background = wgpu::Color {
+            r: bg[0],
+            g: bg[1],
+            b: bg[2],
+            a: 1.0,
+        };
         {
             let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                 label: Some("ryueda 3d"),
-                color_attachments: &[attach(
-                    &t.msaa,
-                    &t.view,
-                    wgpu::Color {
-                        r: bg[0],
-                        g: bg[1],
-                        b: bg[2],
-                        a: 1.0,
-                    },
-                )],
-                depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                    view: &t.depth,
-                    depth_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(1.0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                    stencil_ops: Some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(0),
-                        store: wgpu::StoreOp::Store,
-                    }),
-                }),
+                color_attachments: &[attach(&t.msaa, &t.view, wgpu::LoadOp::Clear(background))],
+                depth_stencil_attachment: depth(true),
                 timestamp_writes: None,
                 occlusion_query_set: None,
                 multiview_mask: None,
@@ -1137,50 +1253,45 @@ impl Gpu3d {
                 pass.set_vertex_buffer(0, board.solid.slice(..));
                 pass.draw(0..board.solid_n, 0..1);
             }
-            for (k, r, ghost) in &runs {
-                let (m, buffer) = &self.meshes[*k];
-                if *ghost || m.opaque == 0 {
+            for r in &runs {
+                let (m, buffer) = &self.meshes[r.mesh];
+                if r.ghost || m.opaque == 0 {
                     continue;
                 }
                 pass.set_vertex_buffer(0, buffer.slice(..));
-                pass.draw(0..m.opaque as u32, r.clone());
+                pass.draw(0..m.opaque as u32, r.instances.clone());
             }
             if !translucent_board {
                 for i in 0..2 {
-                    let (fans, n) = &board.fans[i];
-                    if *n == 0 {
-                        continue;
-                    }
-                    pass.set_pipeline(&self.fan);
-                    pass.set_stencil_reference(0);
-                    pass.set_vertex_buffer(0, fans.slice(..));
-                    pass.draw(0..*n, 0..1);
-                    pass.set_pipeline(&self.face);
-                    pass.set_bind_group(1, side_bind(i), &[]);
-                    pass.set_vertex_buffer(0, board.faces[i].slice(..));
-                    pass.draw(0..6, 0..1);
+                    face(&mut pass, i, &self.face);
                 }
+            } else if !any_glass[0] {
+                over(&mut pass);
             }
         }
-        if any_glass {
+        // Glass, blended by weight in whatever order it is drawn: with
+        // some beyond a translucent board, that first, into the
+        // multisampled frame, then the board over it.
+        for when in [0, 1] {
+            if !any_glass[when] {
+                continue;
+            }
             {
                 let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
                     label: Some("ryueda 3d translucent"),
                     color_attachments: &[
-                        attach(&t.accum, &t.accum_resolved, wgpu::Color::TRANSPARENT),
-                        attach(&t.reveal, &t.reveal_resolved, wgpu::Color::WHITE),
+                        attach(
+                            &t.accum,
+                            &t.accum_resolved,
+                            wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        ),
+                        attach(
+                            &t.reveal,
+                            &t.reveal_resolved,
+                            wgpu::LoadOp::Clear(wgpu::Color::WHITE),
+                        ),
                     ],
-                    depth_stencil_attachment: Some(wgpu::RenderPassDepthStencilAttachment {
-                        view: &t.depth,
-                        depth_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Discard,
-                        }),
-                        stencil_ops: Some(wgpu::Operations {
-                            load: wgpu::LoadOp::Load,
-                            store: wgpu::StoreOp::Discard,
-                        }),
-                    }),
+                    depth_stencil_attachment: depth(false),
                     timestamp_writes: None,
                     occlusion_query_set: None,
                     multiview_mask: None,
@@ -1188,61 +1299,57 @@ impl Gpu3d {
                 pass.set_bind_group(0, &self.bind, &[]);
                 pass.set_vertex_buffer(1, instance_buffer.slice(..));
                 pass.set_pipeline(&self.glass);
-                if translucent_board && board.solid_n > 0 {
-                    pass.set_vertex_buffer(0, board.solid.slice(..));
-                    pass.draw(0..board.solid_n, 0..1);
-                }
-                for (k, r, ghost) in &runs {
-                    let (m, buffer) = &self.meshes[*k];
-                    let from = if *ghost { 0 } else { m.opaque as u32 };
+                for r in runs.iter().filter(|r| r.when == when) {
+                    let (m, buffer) = &self.meshes[r.mesh];
+                    let from = if r.ghost { 0 } else { m.opaque as u32 };
                     let to = m.vertices.len() as u32;
                     if from == to {
                         continue;
                     }
                     pass.set_vertex_buffer(0, buffer.slice(..));
-                    pass.draw(from..to, r.clone());
+                    pass.draw(from..to, r.instances.clone());
                 }
-                if let Some(p) = &placeholder_buffer {
+                if let Some((p, n)) = &placeholder_buffers[when] {
                     pass.set_pipeline(&self.hatch);
                     pass.set_vertex_buffer(0, p.slice(..));
-                    pass.draw(0..placeholders.len() as u32, 0..1);
-                }
-                if translucent_board {
-                    for i in 0..2 {
-                        let (fans, n) = &board.fans[i];
-                        if *n == 0 {
-                            continue;
-                        }
-                        pass.set_pipeline(&self.fan_oit);
-                        pass.set_stencil_reference(0);
-                        pass.set_vertex_buffer(0, fans.slice(..));
-                        pass.draw(0..*n, 0..1);
-                        pass.set_pipeline(&self.face_glass);
-                        pass.set_bind_group(1, side_bind(i), &[]);
-                        pass.set_vertex_buffer(0, board.faces[i].slice(..));
-                        pass.draw(0..6, 0..1);
-                    }
+                    pass.draw(0..*n, 1..2);
                 }
             }
-            let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
-                label: Some("ryueda 3d composite"),
-                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-                    view: &t.view,
-                    resolve_target: None,
-                    depth_slice: None,
-                    ops: wgpu::Operations {
-                        load: wgpu::LoadOp::Load,
-                        store: wgpu::StoreOp::Store,
-                    },
-                })],
-                depth_stencil_attachment: None,
-                timestamp_writes: None,
-                occlusion_query_set: None,
-                multiview_mask: None,
-            });
-            pass.set_pipeline(&self.composite);
-            pass.set_bind_group(0, &t.composite, &[]);
-            pass.draw(0..3, 0..1);
+            let under = when == 0;
+            {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("ryueda 3d composite"),
+                    color_attachments: &[if under {
+                        attach(&t.msaa, &t.view, wgpu::LoadOp::Load)
+                    } else {
+                        attach(&None, &t.view, wgpu::LoadOp::Load)
+                    }],
+                    depth_stencil_attachment: None,
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_pipeline(if under {
+                    &self.composite_under
+                } else {
+                    &self.composite
+                });
+                pass.set_bind_group(0, &t.composite, &[]);
+                pass.draw(0..3, 0..1);
+            }
+            if under {
+                let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
+                    label: Some("ryueda 3d board over"),
+                    color_attachments: &[attach(&t.msaa, &t.view, wgpu::LoadOp::Load)],
+                    depth_stencil_attachment: depth(false),
+                    timestamp_writes: None,
+                    occlusion_query_set: None,
+                    multiview_mask: None,
+                });
+                pass.set_bind_group(0, &self.bind, &[]);
+                pass.set_vertex_buffer(1, instance_buffer.slice(..));
+                over(&mut pass);
+            }
         }
         // The selection's outline, last, over everything: a part behind
         // the board or inside a ghost is still seen to be selected.
@@ -1486,11 +1593,7 @@ fn placeholders(ui: &mut egui::Ui, v: &crate::core::view3d::View3d) {
                             .as_ref()
                             .or_else(|| p.models.iter().find_map(|i| v.mesh_errors.get(&i.key)));
                         if let Some(e) = error {
-                            r.on_hover_text(
-                                e["message"]
-                                    .as_str()
-                                    .map_or_else(|| e.to_string(), str::to_owned),
-                            );
+                            r.on_hover_text(crate::core::view3d::why(e));
                         }
                     }
                 });
@@ -1586,7 +1689,13 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
             (r.interact_pointer_pos().and_then(under), add)
         });
         if let Some(rs) = gpu {
-            let shown = v.controls.shown(model, &w.selection, hovered.as_deref());
+            // A schematic component marks the parts it is placed as (#2015).
+            let mut selected = w.selection.clone();
+            let board = model.board.strip_prefix("board/").unwrap_or(&model.board);
+            for r in &w.selection {
+                selected.extend(w.nav.placed_on(board, r));
+            }
+            let shown = v.controls.shown(model, &selected, hovered.as_deref());
             let ppp = ui.ctx().pixels_per_point();
             let size_px = [
                 (rect.width() * ppp).round().max(1.0) as u32,
@@ -1740,15 +1849,23 @@ mod tests {
     use super::*;
     use crate::core::view3d::tests::answer;
 
-    #[test]
-    fn the_board_draws_in_its_colours_over_the_background() {
-        let _one = crate::ui::smoke::one_at_a_time();
-        let Some((adapter, device, queue)) = crate::ui::smoke::headless() else {
+    /// An adapter to draw on, or none, which fails where one is required.
+    fn adapter() -> Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
+        let found = crate::ui::smoke::headless();
+        if found.is_none() {
             let required = ["RYUEDA_REQUIRE_GPU", "RYUCAD_REQUIRE_GPU"]
                 .iter()
                 .any(|k| std::env::var(k).is_ok_and(|v| !v.is_empty()));
             assert!(!required, "no GPU adapter, and RYUEDA_REQUIRE_GPU is set");
             eprintln!("no GPU adapter: skipped");
+        }
+        found
+    }
+
+    #[test]
+    fn the_board_draws_in_its_colours_over_the_background() {
+        let _one = crate::ui::smoke::one_at_a_time();
+        let Some((adapter, device, queue)) = adapter() else {
             return;
         };
         let b = Board3d::build(&answer(false)).unwrap();
@@ -1783,5 +1900,152 @@ mod tests {
         // The corner is background, the middle the board's plain face.
         assert_eq!(at(0, 0), [255, 255, 255]);
         assert_ne!(at(48, 32), [255, 255, 255]);
+    }
+
+    /// The answer's board, `shown` parts of it, its top red and its bottom
+    /// blue on white, drawn from `view` at `opacity`: the linear colour
+    /// where the board's `at` (mm) is.
+    fn seen(
+        gpu: &mut Gpu3d,
+        (device, queue): (&wgpu::Device, &wgpu::Queue),
+        view: View,
+        opacity: f32,
+        shown: &[usize],
+        at: [f64; 2],
+    ) -> [f64; 3] {
+        const SIZE: u32 = 128;
+        let b = Board3d::build(&answer(false)).unwrap();
+        let (lo, hi) = b.bounds(&|_| None);
+        let mut orbit = Orbit::default();
+        orbit.view(view);
+        orbit.fit(lo, hi, 1.0);
+        let cut = crate::core::board::Cut {
+            revision: String::new(),
+            centre: [0, 0],
+            layers: BTreeMap::new(),
+            overlays: Default::default(),
+            compare: Default::default(),
+        };
+        let side = |background: [u8; 3], key: u64| {
+            Some(SideFrame {
+                frame: Frame {
+                    cut: &cut,
+                    background,
+                    layers: Vec::new(),
+                    camera: ryu_app::canvas::Camera {
+                        centre: [0.0, 0.0],
+                        zoom: 1.0,
+                    },
+                    screen: [4.0, 4.0],
+                    mirror: false,
+                    marks: Vec::new(),
+                    tints: Vec::new(),
+                    compare: Vec::new(),
+                    extra: Vec::new(),
+                    only: BTreeMap::new(),
+                },
+                size: [4, 4],
+                key,
+            })
+        };
+        let frame = Frame3d {
+            board: &b,
+            orbit,
+            meshes: &BTreeMap::new(),
+            shown: shown
+                .iter()
+                .map(|&part| Shown3d {
+                    part,
+                    ghost: false,
+                    marked: None,
+                })
+                .collect(),
+            substrate: opacity,
+            sides: [side([255, 0, 0], 1), side([0, 0, 255], 2)],
+            background: [255, 255, 255],
+        };
+        gpu.render(device, queue, [SIZE, SIZE], &frame);
+        let (w, _, px) = gpu.read_pixels(device, queue).unwrap();
+        let centre = b.centre_nm.map(|c| c as f64 / 1e6);
+        let z = if view == View::Bottom {
+            -f64::from(b.thickness)
+        } else {
+            0.0
+        };
+        let p = [(at[0] - centre[0]) / 1e3, (at[1] - centre[1]) / 1e3, z];
+        let q = orbit.project(p, 1.0).unwrap();
+        let x = ((q[0] + 1.0) / 2.0 * f64::from(SIZE)) as u32;
+        let y = ((1.0 - q[1]) / 2.0 * f64::from(SIZE)) as u32;
+        let i = ((y * w + x) * 4) as usize;
+        let c = linear([px[i], px[i + 1], px[i + 2]], 255);
+        [c[0], c[1], c[2]].map(f64::from)
+    }
+
+    /// #2014: a translucent board is dimmed by its near face in proportion:
+    /// what lies behind that face shows by one less the opacity, at every
+    /// opacity and from both sides.
+    #[test]
+    fn the_substrate_fades_in_proportion() {
+        let _one = crate::ui::smoke::one_at_a_time();
+        let Some((adapter, device, queue)) = adapter() else {
+            return;
+        };
+        let mut gpu = Gpu3d::new(&device, &adapter);
+        let on = (&device, &queue);
+        // Clear of the hole and of both parts.
+        let at = [10.0, 8.0];
+        for (view, other) in [(View::Top, View::Bottom), (View::Bottom, View::Top)] {
+            let near = seen(&mut gpu, on, view, 1.0, &[], at);
+            let far = seen(&mut gpu, on, other, 1.0, &[], at);
+            assert!((0..3).any(|k| (near[k] - far[k]).abs() > 0.5));
+            for a in [0.95f32, 0.75, 0.5, 0.1] {
+                let got = seen(&mut gpu, on, view, a, &[], at);
+                let a = f64::from(a);
+                for k in 0..3 {
+                    let behind = a * far[k] + (1.0 - a);
+                    let want = a * near[k] + (1.0 - a) * behind;
+                    assert!(
+                        (got[k] - want).abs() < 0.03,
+                        "{view:?} at {a}: {got:?}, channel {k} should be {want:.3}"
+                    );
+                }
+            }
+        }
+    }
+
+    /// #2014: a placeholder beyond a translucent board is dimmed by it, and
+    /// one before it isn't.
+    #[test]
+    fn a_placeholder_beyond_the_board_is_dimmed_by_it() {
+        let _one = crate::ui::smoke::one_at_a_time();
+        let Some((adapter, device, queue)) = adapter() else {
+            return;
+        };
+        let mut gpu = Gpu3d::new(&device, &adapter);
+        let on = (&device, &queue);
+        // U1's placeholder stands below the board (`answer`'s part 1).
+        let at = [3.6, 3.6];
+        let mut moved = |view: View| {
+            let bare = seen(&mut gpu, on, view, 0.8, &[], at);
+            let with = seen(&mut gpu, on, view, 0.8, &[1], at);
+            (0..3)
+                .map(|k| (with[k] - bare[k]).abs())
+                .fold(0.0, f64::max)
+        };
+        let (beyond, before) = (moved(View::Top), moved(View::Bottom));
+        assert!(beyond < 0.04, "beyond a board at 0.8: {beyond:.3}");
+        assert!(before > 0.1, "before it: {before:.3}");
+        // What it covers doesn't follow the board's opacity: its share of
+        // the pixel, by how far it takes the colour under it to its own.
+        let mut share = |a: f32| {
+            let bare = seen(&mut gpu, on, View::Bottom, a, &[], at);
+            let with = seen(&mut gpu, on, View::Bottom, a, &[1], at);
+            (bare[2] - with[2]) / bare[2]
+        };
+        let (solid, clear) = (share(1.0), share(0.1));
+        assert!(
+            solid > 0.3 && (solid - clear).abs() < 0.05,
+            "its share: {solid:.3} on a solid board, {clear:.3} on a clear one"
+        );
     }
 }

@@ -935,6 +935,12 @@ impl<L: Layout> Repo<L> {
         Ok((count(a, b)?, count(b, a)?))
     }
 
+    /// Whether this is a shallow clone: its history can grow under
+    /// commits it already has, which it can't anywhere else.
+    pub fn is_shallow(&self) -> bool {
+        self.repo.is_shallow().unwrap_or(true)
+    }
+
     /// The merge base of two commits (hex), if they have one.
     pub fn merge_base(&self, a: &str, b: &str) -> Result<Option<String>> {
         let id = |x: &str| gix::ObjectId::from_hex(x.as_bytes()).map_err(git_error);
