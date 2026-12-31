@@ -178,7 +178,11 @@ fn zz_load() {
     let after = mode == "after";
     let agent = (mode == "agent" || mode == "after").then(|| {
         let (root, going, stop) = (root.clone(), going.clone(), stop.clone());
-        let most = if after { 40 } else { 400 };
+        let most = if after {
+            std::env::var("ZZ_WRITES").map_or(40, |n| n.parse().unwrap())
+        } else {
+            400
+        };
         std::thread::spawn(move || agent(&root, &going, &stop, most))
     });
     while quiet < 100 {
