@@ -3756,9 +3756,9 @@ fn the_lanes_are_bit_exact() {
         "--net",
         "swclk",
         "--through",
-        "19.6,16.08",
+        "19.6,16.3",
         "--through",
-        "29.3,16.08",
+        "29.3,16.3",
         "--layer",
         "bottom",
         "--ends",
@@ -3802,6 +3802,8 @@ fn the_lanes_are_bit_exact() {
             let at = dir.path().join(format!("{key}-t{threads}"));
             copy_dir(&fixture, &at);
             let v = ryueda(&at.join("board"), threads, args);
+    // 0.22 mm above 24.B's: the pair's two lanes are 0.3 mm wide by the
+    // board's `pair.width` (ryueda 16.K), and the band clears C8 and C9.
             match &first {
                 None => first = Some(v),
                 Some(f) => assert_eq!(f, &v, "{key}: one thread against eight"),

@@ -13516,20 +13516,27 @@ fn the_rp2040s_connections_route_without_weaving() {
         let mut seen: std::collections::BTreeMap<String, usize> = Default::default();
         let mut sum = [0usize; 4];
         let mut length = 0i64;
+        let mut narrow: Vec<String> = Vec::new();
         for c in (nets["result"]["connections"].as_array().unwrap().iter()).take(40) {
             let net = c["net"].as_str().unwrap();
             let k = seen.entry(net.to_owned()).or_default();
-            let v = run(&[
-                "board",
-                "route",
-                board,
-                "--connection",
-                &format!("ratsnest:{net}:{k}"),
-                "--width",
-                "0.15",
-                "--dry-run",
-            ]);
+            let connection = format!("ratsnest:{net}:{k}");
+            let ask = ["board", "route", board, "--connection", &connection];
+            let mut v = run(&[&ask[..], &["--width", "0.15", "--dry-run"]].concat());
             *k += 1;
+            // The board's pairs are 0.3 mm (ryueda 16.K, #2385): 0.15 is
+            // refused by that rule, named, and the rules' own width lays it.
+            let refused = &v["error"]["details"]["width"];
+            if refused.is_object() {
+                assert_eq!(
+                    *refused,
+                    json!({"given_nm": 150_000, "least_nm": 300_000, "rule": "board pair.width"}),
+                    "{name} {net}: {v}"
+                );
+                narrow.push(net.to_owned());
+                v = run(&[&ask[..], &["--dry-run"]].concat());
+                assert_eq!(v["ok"], json!(true), "{name} {net}: {v}");
+            }
             if v["ok"] != json!(true) {
                 assert_eq!(v["error"]["code"], "route_blocked", "{name} {net}: {v}");
                 continue;
@@ -13552,14 +13559,16 @@ fn the_rp2040s_connections_route_without_weaving() {
             }
             length += long;
         }
-        (sum, length)
+        (sum, length, narrow)
     };
     let (mut sum, mut length) = ([0usize; 4], 0i64);
+    let mut narrow: Vec<String> = Vec::new();
     std::thread::scope(|s| {
         let runs = ["rp2040-round", "rp2040-searched-open", "rp2040-tc-placed"]
             .map(|name| s.spawn(move || one(name)));
         for r in runs {
-            let (n, l) = r.join().unwrap();
+            let (n, l, refused) = r.join().unwrap();
+            narrow.extend(refused);
             for (s, n) in sum.iter_mut().zip(n) {
                 *s += n;
             }
@@ -13569,11 +13578,51 @@ fn the_rp2040s_connections_route_without_weaving() {
     let [laid, bends, vias, acute] = sum;
     let all = format!("{laid} laid, {bends} bends, {vias} vias, {length} nm, {acute} acute");
     println!("{all}");
+    assert_eq!(narrow, ["n_r5_2", "n_r6_2"], "{all}");
     assert_eq!(laid, 85, "{all}");
     assert_eq!(acute, 0, "{all}");
     assert!(bends <= 420, "{all}");
     assert!(length <= 1_180_000_000, "{all}");
     assert!(vias <= 20, "{all}");
+}
+
+/// ryueda 16.K (#2385): a `--width` under what the rules ask of the net is
+/// refused at once, naming the rule and the width that passes; that width
+/// passes, and so does no `--width` at all.
+#[test]
+fn a_width_under_the_pairs_names_its_rule_and_what_passes() {
+    let p = Pair::fixture("rp2040-searched-open");
+    let ask = |more: &[&str]| {
+        let mut a = vec!["board", "route", rp2040_board::BOARD];
+        a.extend(["--connection", "ratsnest:n_r5_2:0", "--dry-run"]);
+        a.extend(more);
+        p.run_in(&p.daemon, "board", &a).1
+    };
+    let v = ask(&["--width", "0.15"]);
+    let e = &v["error"];
+    assert_eq!(e["code"], "route_blocked", "{v}");
+    assert_eq!(
+        e["message"],
+        "--width 0.15 mm is under the least a track of n_r5_2 may be, 0.3 mm, which board pair.width sets"
+    );
+    assert_eq!(
+        e["details"]["width"],
+        json!({"given_nm": 150_000, "least_nm": 300_000, "rule": "board pair.width"})
+    );
+    let fix = e["details"]["fix"].as_str().unwrap();
+    assert!(
+        fix.starts_with("give --width 0.3mm or more, or leave --width out"),
+        "{fix}"
+    );
+    assert!(e["details"]["searched"].is_null(), "no path helps: {v}");
+    for more in [&["--width", "0.3mm"][..], &[]] {
+        let v = ask(more);
+        assert_eq!(v["ok"], json!(true), "{more:?}: {v}");
+        assert_eq!(
+            v["result"]["tracks"][0]["track"]["width_nm"], 300_000,
+            "{v}"
+        );
+    }
 }
 
 /// ryueda 27.D: a route past a connector's row of pins doesn't thread them
@@ -25453,7 +25502,7 @@ fn the_rp2040s_usb_channels_run_clean_and_find_seeded_faults() {
     let f = &r["findings"][0];
     assert_eq!(
         (&f["code"], &f["details"]["segment"]),
-        (&json!("si_impedance"), &json!("track/usb2-p0"))
+        (&json!("si_impedance"), &json!("track/usb2p-0"))
     );
     assert!(f["details"]["ohms"].as_f64().unwrap() > 99.0, "{f}");
     p.ok(&["board", "keepout", "delete", id, "void"]);

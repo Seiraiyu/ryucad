@@ -1848,6 +1848,7 @@ route_ambiguous exit 1 "Route ambiguous"
 route_no_room exit 1 "Route no room"
   blocked_by str What blocked the nearest candidate.
   searched_nm num How far from the target was searched, in nanometres.
+  width obj When `--width` is under what the net's rules ask on every layer (ryueda 16.K): `{given_nm, least_nm, rule}`, `rule` the level that sets the least (`board pair.width`, `class:usb`).
   rule str The routing-layers rule that leaves the end out, by its source (ryueda 16.F).
   allowed arr The layers that rule routes the net on (ryueda 16.F).
   net str The lane's net, when `board lanes` was refused (ryueda 24.B).

@@ -2980,11 +2980,13 @@ impl Rules {
     /// net, else the board's per-layer width (ryueda 15.E), else
     /// [`Rules::track_width_default`].
     ///
-    /// Never under what a scoped rule asks of the net's tracks there
-    /// (ryueda 16.K): what a command draws, DRC accepts.
+    /// Never under what a scoped rule asks of the net's tracks there, or
+    /// its pair's width where that is one of a pair (ryueda 16.K): what a
+    /// command draws, DRC accepts.
     pub fn track_width_on(&self, net: Option<&str>, l: usize) -> Resolved {
         let set = self.track_width_set(net, l);
-        if self.file.scoped.is_empty() || set.source.starts_with("impedance:") {
+        let paired = net.is_some_and(|n| self.pair_of.contains_key(n));
+        if self.file.scoped.is_empty() && !paired || set.source.starts_with("impedance:") {
             return set;
         }
         let least = self.least_on(net, l);
@@ -3697,6 +3699,22 @@ impl Rules {
                 .map(|v| (v, " pair.width"))
                 .or(r.track_width_nm.map(|v| (v, "")))
         };
+    /// What refuses a track of `net` `width` wide wherever it runs (ryueda
+    /// 16.K, #2385): the least DRC judges it by on layer `l`, where `width`
+    /// is under the least on every layer. `None` where a place or a rule
+    /// could still allow it: a scoped rule or a `neck` is set, or the board
+    /// doesn't make `drc_track_width` an error.
+    pub fn too_narrow_for(&self, net: &str, width: i64, l: usize) -> Option<Resolved> {
+        if !self.file.scoped.is_empty()
+            || self.sets(|s| s.neck.is_some())
+            || self.file.severity.contains_key("drc_track_width")
+            || (0..self.layer_names.len()).any(|l| self.least_on(Some(net), l).value <= width)
+        {
+            return None;
+        }
+        Some(self.least_on(Some(net), l))
+    }
+
         let level = |r: &RuleSet, board: bool| -> Option<(i64, String)> {
             let on = l.and_then(|l| self.on_layer(&r.layers, l));
             let name = s.layer.unwrap_or("");
@@ -6842,11 +6860,6 @@ mod tests {
                 if net == "dp" {
                     let l = if layer == "top" { 0 } else { 3 };
                     assert!(r.pair_on("dp", l).width.value >= w.value, "{k}: {w:?}");
-                } else {
-                    assert!(
-                        r.track_width_on(Some(net), 0).value >= w.value,
-                        "{k}: {w:?}"
-                    );
                 }
             }
             if let Some(take) = takes.get(k) {
@@ -6886,6 +6899,18 @@ mod tests {
                 "230 board layers.top.track_width",
                 "210 board",
                 &floor
+                // Half of a pair on its own too.
+                let l = if layer == "top" { 0 } else { 3 };
+                let own = r.track_width_on(Some(net), l);
+                assert!(own.value >= w.value, "{k}: {own:?} {w:?}");
+                // A width under the least everywhere is refused before any
+                // search; one the net may take somewhere never is, nor any
+                // while a scoped rule could allow it.
+                let least = (0..4).map(|l| r.least_on(Some(net), l).value).min();
+                let least = least.unwrap();
+                assert!(r.too_narrow_for(net, least, l).is_none(), "{k}");
+                let no = r.too_narrow_for(net, least - 1, l);
+                assert_eq!(no.is_some(), r.file.scoped.is_empty(), "{k}: {no:?}");
             ]
         );
         assert_eq!(
