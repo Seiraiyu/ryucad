@@ -289,11 +289,6 @@ fn a_search_follows_the_library_and_a_uses_show_brings_the_sheet() {
     frames_to(&mut h, "the resistor's page", |a| {
         a.opened().is_some_and(|w| w.library.page.show.is_some())
     });
-    // At rest: the previews move the page's rows as they come.
-    frames_to(&mut h, "the page at rest", |a| {
-        a.opened().is_some_and(|w| w.idle())
-    });
-    h.step();
     h.get_by_label("Show R1").click();
     frames_to(&mut h, "R1 selected", |a| {
         a.opened()
