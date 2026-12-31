@@ -822,7 +822,7 @@ fn a_stack_in_a_side_face_is_turned_to_it() {
         let t = t.strip_suffix(" deg").unwrap();
         t.parse::<f64>().unwrap().to_radians()
     };
-    let ((sf, cf), (st, ct)) = (angle(0).sin_cos(), angle(1).sin_cos());
+    let [(sf, cf), (st, ct)] = [angle(0), angle(1)].map(ryukei::math::sin_cos);
     let near = |got: Vec<f64>, want: [f64; 3]| {
         let off = got.iter().zip(want).map(|(a, b)| (a - b).abs());
         assert!(off.fold(0.0, f64::max) < 1e-9, "{got:?} is not {want:?}");
