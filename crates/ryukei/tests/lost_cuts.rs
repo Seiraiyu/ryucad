@@ -339,7 +339,7 @@ fn a_box_near_a_spheres_surface_does_not_lose_the_sphere() {
             ],
             [0.7427813527082074, -0.3713906763541037, -0.5570860145311556],
             [0.3496659273183276, -0.49438582299967715, 0.7958117850908882],
-            3,
+            0,
         ),
         (
             0.04520625046144918,
@@ -375,7 +375,7 @@ fn a_box_near_a_spheres_surface_does_not_lose_the_sphere() {
             ],
             [0.08401344973627856, 0.3309990732569887, -0.9398836916163746],
             [0.8733259638485523, 0.4297383563414172, 0.22940511318838125],
-            3,
+            0,
         ),
         (
             0.03571067119428464,
@@ -495,6 +495,45 @@ fn a_cut_by_overlapping_tools_is_not_refused() {
     }
 }
 
+/// Cuts, keeps and joins a box so small that the solid's own volume hides
+/// it: the shared part against `shared` alone, and points of the box, clear
+/// of its faces and the solid's, against where they lie in each result.
+fn held_small(what: &str, solid: &Body, inside: Inside, size: [f64; 3], place: &Rigid) {
+    let tool = primitive::block(OpKey(2), size[0], size[1], size[2], place)
+        .unwrap()
+        .0;
+    let made = [BooleanOp::Intersect, BooleanOp::Subtract, BooleanOp::Unite]
+        .map(|op| run(op, solid, &tool).unwrap_or_else(|e| panic!("{what}, {op:?}: {e:?}")));
+    let (got, want) = (volume(&made[0]), shared(inside, size, place));
+    assert!(
+        (got - want).abs() < 2e-3 * want,
+        "{what}: {got:e} against {want:e}"
+    );
+    let (mut held, mut outside) = (0, 0);
+    // Three by three, and twenty along the box.
+    for n in 0..180 {
+        let mid = |i: usize, of: f64| (i as f64 + 0.5) / of;
+        let t = [mid(n % 3, 3.0), mid(n / 3 % 3, 3.0), mid(n / 9, 20.0)];
+        let q = place.apply_point(Point3::new(size[0] * t[0], size[1] * t[1], size[2] * t[2]));
+        let deep = inside(q);
+        if deep.abs() < 2e-7 {
+            continue;
+        }
+        let is_in = deep > 0.0;
+        for (body, want) in made.iter().zip([is_in, false, true]) {
+            let want = if want {
+                Inclusion::Inside
+            } else {
+                Inclusion::Outside
+            };
+            assert_eq!(point_in_body(body, q).unwrap(), want, "{what}: {q:?}");
+        }
+        held += usize::from(is_in);
+        outside += usize::from(!is_in);
+    }
+    assert!(held > 5 && outside > 5, "{what}: {held} in, {outside} out");
+}
+
 /// Boxes about a micrometre thick, half in a sphere, a cylinder or a torus
 /// (#2522): the cut across the thin side runs within a touch's reach of
 /// that side's own edge, and was taken for a touch along it. The box came
@@ -527,7 +566,7 @@ fn a_box_a_micron_thick_is_cut_by_a_round_surface() {
         1.596848469372302e-5,
     ];
     let inside = move |p: Point3| r - (p - Point3::ORIGIN).length();
-    let mut refused = held("the first", &ball(r), &inside, size, &place);
+    held_small("the first", &ball(r), &inside, size, &place);
     let r = 0.005;
     let rod = primitive::cylinder(OpKey(1), r, 0.02, &at(0.0, 0.0, -0.01));
     let ring = primitive::torus(OpKey(1), r, 0.0015, &Rigid::IDENTITY);
@@ -540,7 +579,6 @@ fn a_box_a_micron_thick_is_cut_by_a_round_surface() {
         ("cylinder", &rod, &in_rod, r),
         ("torus", &ring, &in_ring, r + 0.0015),
     ];
-    let mut n = 0;
     for (what, solid, inside, top) in solids {
         for lean in [0.0, 0.1, 0.4] {
             for deep in [1.5e-6, 4e-6, 9e-6] {
@@ -550,12 +588,10 @@ fn a_box_a_micron_thick_is_cut_by_a_round_surface() {
                 let size = [1.1e-6, 6e-6, 1.4e-5];
                 let start = [top - deep, 2e-6, 1e-6];
                 let what = format!("{what}, leaning {lean}, {deep} deep");
-                refused.extend(held(&what, solid, inside, size, &framed(start, out, side)));
-                n += 1;
+                held_small(&what, solid, inside, size, &framed(start, out, side));
             }
         }
     }
-    assert_eq!((n, refused), (27, Vec::<String>::new()));
 }
 
 /// A block one of whose corners a cone's side cuts off within a touch's
