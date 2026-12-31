@@ -7,11 +7,75 @@
 //! Git never carries the project's uncommitted changes across.
 
 use crate::error::{Code, Error, Result};
+use crate::git::Repo;
 use crate::live::Live;
 use crate::session::Session;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
+
+/// How many commits one commit is ahead of and behind another, by the two
+/// in hex. Commits never change, so neither does a count, except in a
+/// shallow clone, whose counts aren't kept. Counting walks the history
+/// between the two, which over a repository's many branches takes far
+/// longer than the rest of `branch.list` (600 ms for 146 of them).
+///
+/// `branch.list` alone puts counts in, and each listing keeps only those of
+/// the branches it lists against its own head: at most one a branch.
+#[derive(Debug, Default, Clone)]
+pub(crate) struct Apart(BTreeMap<(String, String), (usize, usize)>);
+
+impl Apart {
+    /// How far `a` is ahead of and behind `b`, counted unless known.
+    pub(crate) fn count(&mut self, repo: &Repo, a: &str, b: &str) -> Result<(usize, usize)> {
+        if a == b {
+            return Ok((0, 0));
+        }
+        let key = (a.to_owned(), b.to_owned());
+        if let Some(n) = self.0.get(&key) {
+            return Ok(*n);
+        }
+        let n = repo.ahead_behind(a, b)?;
+        if !repo.is_shallow() {
+            self.0.insert(key, n);
+        }
+        Ok(n)
+    }
+
+    /// [`Apart::count`] for one whose count isn't kept if it is made.
+    pub(crate) fn look(&self, repo: &Repo, a: &str, b: &str) -> Result<(usize, usize)> {
+        match self.0.get(&(a.to_owned(), b.to_owned())) {
+            Some(n) => Ok(*n),
+            None if a == b => Ok((0, 0)),
+            None => repo.ahead_behind(a, b),
+        }
+    }
+
+    /// Takes in what `other` counted.
+    pub(crate) fn join(&mut self, other: Apart) {
+        self.0.extend(other.0);
+    }
+
+    /// Lets go of every count but `tips` against `head`.
+    fn keep(&mut self, tips: &BTreeSet<String>, head: &str) {
+        self.0.retain(|(a, b), _| b == head && tips.contains(a));
+    }
+}
+
+/// What `branch.list` will need counted, counted before it takes the
+/// daemon's lock: every branch against the head, beside what `known`
+/// has. Whatever goes wrong here, `list` meets again and says.
+pub(crate) fn count_ahead(root: &Path, mut known: Apart) -> Apart {
+    if let Ok(repo) = crate::git::repo(root)
+        && let Some(here) = repo.head_commit()
+        && let Ok(branches) = repo.branches()
+    {
+        for b in branches {
+            let _ = known.count(&repo, &b.head, &here);
+        }
+    }
+    known
+}
 
 /// `branch.list`: every local branch, then every remote-tracking branch
 /// with no local branch of its name (what `git switch <name>` would make
@@ -21,7 +85,7 @@ use std::path::{Path, PathBuf};
 /// this folder for the current branch). With the branch checked out here
 /// (`null` on a detached head), the head, and the project revision a
 /// switch can be guarded by (`project`).
-pub fn list(session: &Session) -> Result<Value> {
+pub fn list(session: &mut Session) -> Result<Value> {
     let repo = crate::git::repo(session.root())?;
     let here = repo.head_commit();
     let current = repo.branch()?;
@@ -30,10 +94,15 @@ pub fn list(session: &Session) -> Result<Value> {
         .into_iter()
         .filter_map(|w| Some((w.branch?, w.root)))
         .collect();
+    let branches = repo.branches()?;
+    if let Some(h) = &here {
+        let tips = branches.iter().map(|b| b.head.clone()).collect();
+        session.caches_mut().apart_mut().keep(&tips, h);
+    }
     let mut out = Vec::new();
-    for b in repo.branches()? {
+    for b in branches {
         let (ahead, behind) = match &here {
-            Some(h) => repo.ahead_behind(&b.head, h)?,
+            Some(h) => session.caches_mut().apart_mut().count(&repo, &b.head, h)?,
             None => (0, 0),
         };
         let local = b.remote.is_none();
@@ -225,6 +294,66 @@ mod tests {
         git(&root, &["switch", "-q", "main"]);
         s.reload().unwrap();
         (dir, s)
+    }
+
+    /// `branch.list` counts how far each branch is before it takes the
+    /// daemon's lock, and counts nothing twice: a count put wrong where
+    /// it is kept is what the listing says. A new head is counted afresh,
+    /// and the counts against the old one are let go of.
+    #[test]
+    fn counts_are_made_before_the_lock_and_kept() {
+        let (dir, s) = two_branches();
+        let root = dir.path().to_path_buf();
+        let mut slot = Some(s);
+        let ready = crate::server::prepare(&mut slot, &crate::proto::Request::BranchList {});
+        let put = ready.expect("nothing was counted before the lock")();
+        let s = slot.as_mut().unwrap();
+        assert!(s.caches().apart().0.is_empty());
+        put(s);
+        let kept: Vec<_> = s.caches().apart().0.values().copied().collect();
+        assert_eq!(kept, [(1, 0)], "arm against main");
+        for n in s.caches_mut().apart_mut().0.values_mut() {
+            *n = (7, 5);
+        }
+        let v = call(s, "branch.list", json!({})).unwrap();
+        assert_eq!(row(&v, "arm")["ahead"], 7);
+        assert_eq!(row(&v, "arm")["behind"], 5);
+        assert_eq!(row(&v, "main")["ahead"], 0);
+
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "on"]);
+        let v = call(s, "branch.list", json!({})).unwrap();
+        assert_eq!(row(&v, "arm")["ahead"], 1);
+        assert_eq!(row(&v, "arm")["behind"], 1);
+        assert_eq!(s.caches().apart().0.len(), 1, "the old head's count stayed");
+
+        // The other branch moves on: its new tip is counted, and the old
+        // tip's count goes.
+        git(&root, &["switch", "-q", "arm"]);
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "further"]);
+        git(&root, &["switch", "-q", "main"]);
+        let v = call(s, "branch.list", json!({})).unwrap();
+        assert_eq!(row(&v, "arm")["ahead"], 2);
+        assert_eq!(row(&v, "arm")["behind"], 1);
+        assert_eq!(s.caches().apart().0.len(), 1, "the old tip's count stayed");
+    }
+
+    /// A shallow clone's history can grow under commits it has: its
+    /// counts aren't kept.
+    #[test]
+    fn a_shallow_clones_counts_are_not_kept() {
+        let (dir, _s) = two_branches();
+        let from = format!("file://{}", dir.path().display());
+        let to = tempfile::tempdir().unwrap();
+        let clone = to.path().join("c");
+        let args = ["clone", "-q", "--depth", "1", "--no-single-branch"];
+        git(to.path(), &[&args[..], &[&from, "c"]].concat());
+        let mut s = Session::open(&clone).unwrap();
+        call(&mut s, "branch.list", json!({})).unwrap();
+        assert!(s.caches().apart().0.is_empty());
+        git(&clone, &["fetch", "-q", "--unshallow"]);
+        let v = call(&mut s, "branch.list", json!({})).unwrap();
+        assert_eq!(row(&v, "arm")["ahead"], 1);
+        assert_eq!(row(&v, "arm")["behind"], 0);
     }
 
     /// The row of `branch.list`'s answer named `name`.
