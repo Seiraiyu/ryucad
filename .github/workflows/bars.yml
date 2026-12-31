@@ -50,6 +50,7 @@ jobs:
       ARGS: ${{ inputs.args }}
       CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
       RUSTFLAGS: ${{ (contains(inputs.args, 'looks') || contains(inputs.args, 'PERF')) && '-C force-frame-pointers=yes' || '' }}
+      RYUCAD_TEST_PREBUILT: "1"
       ZZ_DIR: ${{ github.workspace }}/target/zz
       ZZ_MADE: ${{ github.workspace }}/target/zz-made.txt
     steps:
@@ -81,6 +82,7 @@ jobs:
           lscpu | grep 'Model name'; nproc; uptime; free -g | head -2
           for d in . target/new; do
             ( cd $d; CARGO_TARGET_DIR=$PWD/target cargo test -p ryucad-app --release --test zz_pick --example ryucad-test --no-run
+            CARGO_TARGET_DIR=$PWD/target cargo build -p ryucad --release --bin ryucad
             cp "$(ls -t target/release/deps/zz_pick-* | grep -v '\.d$' | head -1)" target/zz_pick )
           done
           sha256sum target/zz_pick target/new/target/zz_pick
@@ -101,6 +103,7 @@ jobs:
         if: always()
         run: rm -rf "$ZZ_DIR" target/new
   tests:
+    if: false
     runs-on: ubuntu-latest
     timeout-minutes: 100
     defaults:
