@@ -98,7 +98,7 @@ pub fn strip(ui: &mut egui::Ui, ws: &mut Workspace, commands: &Shown, kept: &mut
     match chosen {
         Chosen::Back | Chosen::NoticeBack => ws.go_back(),
         Chosen::Recent(i) => ws.open_recent(i),
-        Chosen::Whole => ws.open(None, None),
+        Chosen::Whole => ws.open_part(None, None),
         Chosen::Step(i) => ws.open_step(&s.clone(), i, 0),
         Chosen::Pick(i, k) => ws.open_step(&s.clone(), i, k),
         Chosen::NoticeClose => ws.close_told(),

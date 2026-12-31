@@ -174,6 +174,7 @@ pub mod text;
 pub mod thread;
 pub mod transfer;
 pub mod tweak;
+pub(crate) mod uses;
 pub mod validate;
 pub mod view;
 pub mod views;

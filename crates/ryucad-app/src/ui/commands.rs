@@ -208,7 +208,9 @@ pub fn choose(o: &mut Opened, id: &str, key: &str) -> Option<Action> {
                 o.ws.set_config("display.quality", json!(key));
             }
         }
-        "view.show" => o.ws.open((!key.is_empty()).then(|| key.to_owned()), None),
+        "view.show" => {
+            o.ws.open_part((!key.is_empty()).then(|| key.to_owned()), None)
+        }
         "view.recent" => {
             if let Ok(i) = key.parse() {
                 o.ws.open_recent(i);
@@ -460,12 +462,12 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
                 && let Some(part) = o.ws.model.part_of_row(t)
             {
                 let came = way.or_else(|| o.ws.way_of_row(t));
-                o.ws.open(Some(part), came);
+                o.ws.open_part(Some(part), came);
             }
         }
         "view.go_back" => o.ws.go_back(),
         "view.whole_project" => {
-            o.ws.open(None, None);
+            o.ws.open_part(None, None);
         }
         // The whole tree, or a row (by its id) and what is under it.
         "tree.expand_all" | "tree.collapse_all" | "tree.expand_below" | "tree.collapse_below" => {

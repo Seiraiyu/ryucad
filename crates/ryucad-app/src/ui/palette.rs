@@ -241,6 +241,6 @@ fn go_to(o: &mut Opened, place: &Place) {
             let key = (place.part.clone(), f.clone());
             crate::ui::tiles::tree::go_to(&mut o.ws, &mut o.view, key, false);
         }
-        None => o.ws.open(Some(place.part.clone()), None),
+        None => o.ws.open_part(Some(place.part.clone()), None),
     }
 }
