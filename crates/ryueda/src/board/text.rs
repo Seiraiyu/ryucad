@@ -16,6 +16,18 @@ use ryu_board::shape::{BUILTIN_FONT, Shape, ShapeError, builtin_font, char_place
 /// 1.2 mm). It was 5/3 until v0.4.5.
 const LINE_PITCH: (i64, i64) = (161, 100);
 
+/// How much further a text on `layer` is turned about its centre so that it
+/// doesn't read upside down (#2415): half a turn when it reads at more than
+/// 90° and up to 270° on a fabrication or documentation layer, which people
+/// read and nothing is made from. Silkscreen, copper and mask are drawn as
+/// they are placed, since they are what is made.
+pub fn upright(layer: &str, reading_mdeg: i64) -> i64 {
+    let kind = layer.split('.').next().unwrap_or(layer);
+    let read = matches!(kind, "fab" | "drawings" | "comments" | "eco" | "user");
+    let upside_down = (90_001..=270_000).contains(&reading_mdeg.rem_euclid(360_000));
+    if read && upside_down { 180_000 } else { 0 }
+}
+
 /// A centred text in the footprint's frame. A text of several lines
 /// (`\n`) stacks them down the text's own frame, the first on top, each
 /// centred, the block centred on the place (ryueda 11.F: KiCad's
@@ -219,6 +231,38 @@ pub fn substitute(text: &str, refdes: &str, value: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn only_a_layer_people_read_is_kept_upright() {
+        for layer in [
+            "fab.top",
+            "fab.bottom",
+            "drawings",
+            "comments",
+            "eco.1",
+            "user.45",
+        ] {
+            for (deg, turn) in [(0, 0), (90, 0), (91, 180), (180, 180), (270, 180), (271, 0)] {
+                assert_eq!(upright(layer, deg * 1000), turn * 1000, "{layer} {deg}");
+                assert_eq!(
+                    upright(layer, (deg - 360) * 1000),
+                    turn * 1000,
+                    "{layer} {deg}"
+                );
+            }
+            assert_eq!(upright(layer, 90_001), 180_000);
+            assert_eq!(upright(layer, 270_001), 0);
+        }
+        for layer in [
+            "silk.top",
+            "silk.bottom",
+            "copper.top",
+            "copper.in1",
+            "mask.top",
+        ] {
+            assert_eq!(upright(layer, 180_000), 0, "{layer}");
+        }
+    }
 
     /// #1814: a mirrored string is the plain one reflected about its own
     /// vertical axis through its centre, at any turn and over several
