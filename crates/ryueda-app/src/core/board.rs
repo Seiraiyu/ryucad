@@ -13,6 +13,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::sync::Arc;
 
+use ryu_app::panel::table::Counted;
 use serde_json::Value;
 
 /// A ring of points, in nanometres.
@@ -59,7 +60,7 @@ pub struct Finding {
 #[derive(Clone, Debug, PartialEq, Default)]
 pub struct Lint {
     pub score: i64,
-    pub findings: Vec<Finding>,
+    pub findings: Counted<Vec<Finding>>,
 }
 
 impl Lint {
@@ -723,7 +724,7 @@ pub struct Board {
     pub layers: Vec<Layer>,
     pub owners: BTreeMap<String, Owner>,
     pub ratsnest: Vec<Link>,
-    pub findings: Vec<Finding>,
+    pub findings: Counted<Vec<Finding>>,
     /// The board's lint (ryueda 16.H); none from a daemon that answers
     /// none.
     pub lint: Option<Lint>,
@@ -839,10 +840,10 @@ impl Board {
             layers: each(&v["layers"], parse_layer),
             owners,
             ratsnest: each(&v["ratsnest"], parse_link),
-            findings: each(&v["findings"], parse_finding),
+            findings: each(&v["findings"], parse_finding).into(),
             lint: v["lint"].is_object().then(|| Lint {
                 score: v["lint"]["score"].as_i64().unwrap_or(0),
-                findings: each(&v["lint"]["findings"], parse_finding),
+                findings: each(&v["lint"]["findings"], parse_finding).into(),
             }),
             unplaced: strings(&v["unplaced"]),
             nets: names(&v["nets"]),
@@ -2184,7 +2185,7 @@ pub(crate) mod tests {
         };
         let mut b = Board::from_json(&fixture("full")).unwrap();
         // The scene before: the daemon's order.
-        b.findings = each(
+        *b.findings = each(
             &json!([
                 f("v1", "drc_via_in_pad", &["b:U1/9", "b:via/a"]),
                 f("v2", "drc_via_in_pad", &["b:U1/9", "b:via/b"]),
@@ -3296,7 +3297,7 @@ pub(crate) mod tests {
             waived,
             rule: None,
         };
-        b.findings = vec![
+        *b.findings = vec![
             finding("warning", false),
             finding("error", false),
             finding("error", true),

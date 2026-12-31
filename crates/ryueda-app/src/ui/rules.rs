@@ -5,39 +5,72 @@
 //! field to edit it in any unit, what the edit would add to and take off
 //! the board's DRC, and Apply.
 
-use crate::core::rules::{Control, Node, member_edit, mm};
+use crate::core::rules::{Control, Node, Row, member_edit, mm};
 use crate::core::window::Window;
 use eframe::egui;
+use ryu_app::icon::Icon;
+use ryu_app::panel::table::{Action, Cell, Column, Kept, Kind, Line, Table, Tone, Typed};
+use ryu_app::panel::{self, Pairs};
 use std::time::Instant;
 
-pub fn show(ui: &mut egui::Ui, w: &mut Window) {
+/// What the tile keeps between frames.
+#[derive(Default)]
+pub struct Lines {
+    /// The rows' tables: the plain rules', then a structured rule's each.
+    /// Kept by the lines themselves, a page of them.
+    tables: Vec<Kept<Vec<Line>>>,
+    members: Kept<Vec<Line>>,
+    /// Which of New rule… and New class… is open.
+    new: Option<New>,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum New {
+    Rule,
+    Class,
+}
+
+pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Lines) {
     let greyed = w.rules.error.is_some();
     if let Some(e) = &w.rules.error {
-        ui.colored_label(ui.visuals().error_fg_color, format!("Rules: {}", e.message));
+        panel::words(ui, &[(Tone::Bad, format!("Rules: {}", e.message))]);
     }
     ui.add_enabled_ui(!greyed, |ui| {
+        ui.spacing_mut().item_spacing.y = 0.0;
         // Narrower than the tree and a page's rows: the tree above the
         // page, so the page's fields stay inside the tile.
         if ui.available_width() < TREE_WIDTH + PAGE_WIDTH {
             egui::ScrollArea::vertical()
                 .id_salt("rules-tree")
                 .max_height(ui.available_height() * 0.4)
-                .show(ui, |ui| tree(ui, w));
-            ui.separator();
-            page_area(ui, w);
+                .auto_shrink([false, true])
+                .show(ui, |ui| tree(ui, w, &mut kept.new));
+            page(ui, w, kept);
             return;
         }
+        let (all, height) = (ui.available_rect_before_wrap(), ui.available_height());
+        let line = ui.visuals().widgets.noninteractive.bg_stroke;
+        let split = all.left() + TREE_WIDTH;
+        ui.painter().vline(split, all.y_range(), line);
         ui.horizontal_top(|ui| {
-            ui.vertical(|ui| {
-                ui.set_width(TREE_WIDTH);
-                egui::ScrollArea::vertical()
-                    .id_salt("rules-tree")
-                    .show(ui, |ui| tree(ui, w));
-            });
-            ui.separator();
-            ui.vertical(|ui| {
-                page_area(ui, w);
-            });
+            ui.spacing_mut().item_spacing.x = 1.0;
+            for (width, left) in [(TREE_WIDTH, true), (all.width() - TREE_WIDTH - 1.0, false)] {
+                ui.allocate_ui_with_layout(
+                    egui::vec2(width, height),
+                    egui::Layout::top_down(egui::Align::Min),
+                    |ui| {
+                        ui.set_width(width);
+                        if left {
+                            egui::ScrollArea::vertical()
+                                .id_salt("rules-tree")
+                                .auto_shrink(false)
+                                .show(ui, |ui| tree(ui, w, &mut kept.new));
+                        } else {
+                            page(ui, w, kept);
+                        }
+                    },
+                );
+            }
         });
     });
 }
@@ -48,56 +81,87 @@ const TREE_WIDTH: f32 = 180.0;
 /// About what a rule set's rows take: a label, the field, what it
 /// resolves to and its floor.
 const PAGE_WIDTH: f32 = 420.0;
-/// A rule row's value field or choice: one width for both, so the grid
-/// keeps its Resolved and Floor columns inside the tile.
-const VALUE_WIDTH: f32 = 64.0;
+/// A rule row's value field or choice: one width for both.
+const VALUE_WIDTH: f32 = 84.0;
 
-fn tree(ui: &mut egui::Ui, w: &mut Window) {
-    new_rule(ui, w);
-    new_class(ui, w);
-    ui.separator();
-    for (node, title) in w.rules.tree() {
-        let chosen = w.rules.chosen.as_ref() == Some(&node);
-        if ui.selectable_label(chosen, title).clicked() {
-            w.rules.choose(node);
+fn tree(ui: &mut egui::Ui, w: &mut Window, new: &mut Option<New>) {
+    panel::strip(ui, Some(Icon::SCALES), "Rules", "");
+    let nodes = w.rules.tree();
+    let items = nodes.iter().map(|(node, title)| panel::Item {
+        name: title,
+        on: w.rules.chosen.as_ref() == Some(node),
+        refused: None,
+    });
+    if let Some(k) = panel::choice(ui, items) {
+        w.rules.choose(nodes[k].0.clone());
+    }
+    panel::buttons(ui, |ui| {
+        for (which, words) in [(New::Rule, "New rule…"), (New::Class, "New class…")] {
+            let open = *new == Some(which);
+            if ui.add(egui::Button::new(words).selected(open)).clicked() {
+                *new = (!open).then_some(which);
+            }
         }
+    });
+    match new {
+        Some(New::Rule) => new_rule(ui, w),
+        Some(New::Class) => new_class(ui, w),
+        None => {}
     }
 }
 
 /// The chosen page: a rule set's scrolls its rows itself, under its
 /// pinned Apply; every other page scrolls whole.
-fn page_area(ui: &mut egui::Ui, w: &mut Window) {
-    if matches!(w.rules.chosen, Some(Node::Board | Node::Class(_))) {
-        page(ui, w);
-    } else {
-        egui::ScrollArea::both()
-            .id_salt("rules-page")
-            .show(ui, |ui| page(ui, w));
-    }
-}
-
-fn page(ui: &mut egui::Ui, w: &mut Window) {
+fn page(ui: &mut egui::Ui, w: &mut Window, kept: &mut Lines) {
     why(ui, w);
     let Some(n) = w.rules.chosen.clone() else {
-        ui.weak("Choose rules on the left");
+        panel::words(ui, &[(Tone::Weak, "Choose rules on the left".into())]);
         return;
     };
-    match &n {
-        Node::Board | Node::Class(_) => set_page(ui, w, &n),
-        Node::Scoped(id) => scoped(ui, w, id),
-        Node::Preset => preset(ui, w),
-        Node::Erc => erc(ui, w),
-        Node::Lint => lint(ui, w),
+    if matches!(n, Node::Board | Node::Class(_)) {
+        set_page(ui, w, &n, kept);
+        return;
+    }
+    egui::ScrollArea::vertical()
+        .id_salt("rules-page")
+        .auto_shrink(false)
+        .show(ui, |ui| match &n {
+            Node::Scoped(id) => scoped(ui, w, id),
+            Node::Preset => preset(ui, w),
+            Node::Erc => erc(ui, w),
+            Node::Lint => lint(ui, w),
+            Node::Board | Node::Class(_) => {}
+        });
+}
+
+/// How many nets and rails a class has.
+fn nets(n: usize) -> String {
+    match n {
+        1 => "1 net".to_owned(),
+        n => format!("{n} nets"),
     }
 }
 
 /// A rule set's page: one row a rule.
-fn set_page(ui: &mut egui::Ui, w: &mut Window, n: &Node) {
+fn set_page(ui: &mut egui::Ui, w: &mut Window, n: &Node, kept: &mut Lines) {
     let unit = w.unit;
     let rows = w.rules.page(n);
-    // The preview, Apply and Revert, and a class's members stay above the
-    // rows, which scroll on their own: the catalogue's rows run past the
-    // tile (23.F review), and nothing that writes may need a scroll.
+    let (title, right) = match n {
+        Node::Class(id) => {
+            let class = w.rules.classes.iter().find(|c| c.id == *id);
+            class.map_or((format!("Class {id}"), String::new()), |c| {
+                (format!("Class {}", c.name), nets(c.members.len()))
+            })
+        }
+        _ => (
+            "Board defaults".to_owned(),
+            w.rules.board.clone().unwrap_or_default(),
+        ),
+    };
+    panel::strip(ui, None, &title, &right);
+    // The preview, Apply and Revert stay above the rows, which scroll on
+    // their own: the catalogue's rows run past the tile (23.F review), and
+    // nothing that writes may need a scroll.
     // Untouched rows aren't edits before the pinned part is drawn either,
     // or it would show "Checking…" for a frame and move the rows.
     w.rules.edits.retain(|k, t| {
@@ -105,14 +169,24 @@ fn set_page(ui: &mut egui::Ui, w: &mut Window, n: &Node) {
             .find(|r| r.key == *k)
             .is_none_or(|r| r.shown != *t)
     });
-    let fault = rows.iter().find_map(|r| {
-        let why = w.rules.local_fault(r, w.rules.edits.get(&r.key)?, unit)?;
-        Some(format!("{}: {why}", r.label))
+    let state = |w: &Window, r: &Row, text: &str| match w.rules.local_fault(r, text, unit) {
+        Some(why) => Typed::Wrong(why),
+        None if text != r.shown => Typed::Changed,
+        None => Typed::Same,
+    };
+    let typed: Vec<Typed> = (rows.iter())
+        .map(|r| match w.rules.edits.get(&r.key) {
+            Some(t) => state(w, r, t),
+            None => Typed::Same,
+        })
+        .collect();
+    let fault = (rows.iter().zip(&typed)).find_map(|(r, t)| match t {
+        Typed::Wrong(why) => Some(format!("{}: {why}", r.label)),
+        _ => None,
     });
     preview(ui, w, fault.as_deref());
-    let faults = fault.is_some();
-    ui.horizontal(|ui| {
-        let can = !w.rules.edits.is_empty() && !faults;
+    panel::buttons(ui, |ui| {
+        let can = !w.rules.edits.is_empty() && fault.is_none();
         if ui
             .add_enabled(can, ryu_app::buttons::main(can, "Apply"))
             .clicked()
@@ -127,119 +201,62 @@ fn set_page(ui: &mut egui::Ui, w: &mut Window, n: &Node) {
             w.rules.preview = None;
         }
     });
-    if let Node::Class(id) = n {
-        class_extras(ui, w, id);
+    let classed = matches!(n, Node::Class(_));
+    // A structured rule's fields are under its own heading (ryueda 23.F).
+    let mut groups: Vec<std::ops::Range<usize>> = Vec::new();
+    for (k, r) in rows.iter().enumerate() {
+        match groups.last_mut() {
+            Some(g) if rows[g.start].form == r.form => g.end = k + 1,
+            _ => groups.push(k..k + 1),
+        }
     }
-    ui.separator();
+    kept.tables.resize_with(groups.len(), Kept::default);
     let mut edited = false;
-    egui::ScrollArea::both()
+    egui::ScrollArea::vertical()
         .id_salt("rules-rows-scroll")
-        .auto_shrink([false, true])
+        .auto_shrink(false)
         .show(ui, |ui| {
-            egui::Grid::new("rules-rows")
-                .striped(true)
-                .num_columns(4)
-                // The catalogue's longest labels wrap rather than push Resolved
-                // and Floor off the tile (23.F review).
-                .max_col_width(150.0)
-                .show(ui, |ui| {
-                    ui.strong("Rule");
-                    ui.strong("Value");
-                    ui.strong("Resolved");
-                    ui.strong("Floor");
-                    ui.end_row();
-                    let mut form: Option<&str> = None;
-                    for row in &rows {
-                        // A structured rule's fields under its heading (ryueda 23.F).
-                        if row.form.as_deref() != form {
-                            form = row.form.as_deref();
-                            if let Some(f) = form {
-                                ui.strong(f.replace('_', " "));
-                                ui.end_row();
-                            }
-                        }
-                        ui.label(&row.label);
-                        let mut text = w
-                            .rules
-                            .edits
-                            .get(&row.key)
-                            .cloned()
-                            .unwrap_or_else(|| row.shown.clone());
-                        match &row.control {
-                            Control::Choice(values) => {
-                                let before = text.clone();
-                                let shown = if text.is_empty() {
-                                    "unset"
-                                } else {
-                                    text.as_str()
-                                }
-                                .to_owned();
-                                // As narrow as a text field, so the Resolved and
-                                // Floor columns stay on the tile (23.F review).
-                                let r = egui::ComboBox::from_id_salt(("rule", row.key.as_str()))
-                                    .width(VALUE_WIDTH)
-                                    .truncate()
-                                    .selected_text(shown)
-                                    .show_ui(ui, |ui| {
-                                        ui.selectable_value(&mut text, String::new(), "unset");
-                                        for v in values {
-                                            ui.selectable_value(&mut text, v.clone(), v);
-                                        }
-                                    });
-                                let label = row.label.clone();
-                                r.response.widget_info(move || {
-                                    egui::WidgetInfo::labeled(
-                                        egui::Role::ComboBox,
-                                        true,
-                                        label.clone(),
-                                    )
-                                });
-                                edited |= text != before;
-                            }
-                            Control::Length | Control::Number(_) => {
-                                // What is wrong is said above the rows
-                                // (`preview`): beside them it had a
-                                // character's width left, and blew the row
-                                // up (#2152).
-                                let why = w.rules.local_fault(row, &text, unit);
-                                let mut edit = egui::TextEdit::singleline(&mut text)
-                                    .id(egui::Id::unique(("rule value", n, row.key.as_str())))
-                                    .desired_width(VALUE_WIDTH)
-                                    .hint_text("unset");
-                                if why.is_some() {
-                                    edit = edit.text_color(ui.visuals().error_fg_color);
-                                }
-                                let mut r = ui.add(edit);
-                                if let Some(why) = why {
-                                    r = r.on_hover_text(why);
-                                }
-                                r.widget_info(|| {
-                                    egui::WidgetInfo::labeled(
-                                        egui::Role::TextInput,
-                                        true,
-                                        row.label.clone(),
-                                    )
-                                });
-                                edited |= r.changed();
-                            }
-                        }
-                        ui.label(match row.resolved {
-                            Some(v) => format!("{} ({})", mm(v), row.source),
-                            None if !row.shown.is_empty() => {
-                                format!("{} ({})", row.shown, row.source)
-                            }
-                            None if row.form.is_some()
-                                && matches!(w.rules.chosen, Some(Node::Class(_))) =>
-                            {
-                                "inherited".to_owned()
-                            }
-                            None => "—".to_owned(),
-                        });
-                        w.rules.edits.insert(row.key.clone(), text.clone());
-                        ui.weak(row.floor.map(mm).unwrap_or_default());
-                        ui.end_row();
+            if let Node::Class(id) = n {
+                class_extras(ui, w, id, &mut kept.members);
+            }
+            for (g, table) in groups.iter().zip(&mut kept.tables) {
+                let (group, typed) = (&rows[g.clone()], &typed[g.clone()]);
+                match &group[0].form {
+                    Some(f) => {
+                        let mut title = f.replace('_', " ");
+                        title[..1].make_ascii_uppercase();
+                        panel::strip(ui, None, &title, "");
                     }
-                });
+                    // The rules of one value, after a class's members.
+                    None if classed => {
+                        panel::strip(ui, None, "Values", "");
+                    }
+                    None => {}
+                }
+                let lines: Vec<Line> = group.iter().map(|r| line(r, classed)).collect();
+                table.keep(lines.clone(), || lines.clone());
+                let columns = [
+                    Column::new("Rule", Kind::Name),
+                    Column::new("Value", Kind::Field(VALUE_WIDTH)),
+                    Column::new("Resolved", Kind::Text),
+                    Column::new("Floor", Kind::Number),
+                ];
+                let mut fields = |ui: &mut egui::Ui, k: usize, _: usize| {
+                    let row = &group[k];
+                    let was = w.rules.edits.get(&row.key).unwrap_or(&row.shown).clone();
+                    let mut text = was.clone();
+                    let r = value(ui, n, row, &mut text, &typed[k]);
+                    panel::edge(ui, &r, &typed[k]);
+                    if text != was {
+                        edited = true;
+                        w.rules.edits.insert(row.key.clone(), text);
+                    }
+                };
+                Table::new("rules", &columns)
+                    .typed(&|k| typed[k].clone())
+                    .fields(&mut fields)
+                    .show(ui, table);
+            }
         });
     // Rows the person didn't touch aren't edits.
     w.rules.edits.retain(|k, t| {
@@ -252,6 +269,67 @@ fn set_page(ui: &mut egui::Ui, w: &mut Window, n: &Node) {
     }
 }
 
+fn line(r: &Row, classed: bool) -> Line {
+    let resolved = match r.resolved {
+        Some(v) => format!("{} ({})", mm(v), r.source),
+        None if !r.shown.is_empty() => format!("{} ({})", r.shown, r.source),
+        None if r.form.is_some() && classed => "inherited".to_owned(),
+        None => "—".to_owned(),
+    };
+    Line::new([
+        Cell::from(r.label.as_str()),
+        Cell::default(),
+        Cell::from(resolved),
+        Cell::from(r.floor.map(mm).unwrap_or_default()).tone(Tone::Weak),
+    ])
+}
+
+/// A rule's value: one of its choices, or typed in any unit.
+fn value(
+    ui: &mut egui::Ui,
+    n: &Node,
+    row: &Row,
+    text: &mut String,
+    typed: &Typed,
+) -> egui::Response {
+    match &row.control {
+        Control::Choice(values) => {
+            let shown = match text.is_empty() {
+                true => "unset".to_owned(),
+                false => text.clone(),
+            };
+            let r = egui::ComboBox::from_id_salt(("rule", row.key.as_str()))
+                .width(ui.available_width())
+                .truncate()
+                .selected_text(shown)
+                .show_ui(ui, |ui| {
+                    ui.selectable_value(text, String::new(), "unset");
+                    for v in values {
+                        ui.selectable_value(text, v.clone(), v);
+                    }
+                });
+            r.response.accessible_name(&row.label)
+        }
+        Control::Length | Control::Number(_) => {
+            let mut edit = egui::TextEdit::singleline(text)
+                .id(egui::Id::unique(("rule value", n, row.key.as_str())))
+                .desired_width(ui.available_width())
+                .hint_text("unset");
+            // What is wrong is said above the rows (`preview`): beside
+            // them it had a character's width left, and blew the row up
+            // (#2152).
+            if matches!(typed, Typed::Wrong(_)) {
+                edit = edit.text_color(ui.visuals().error_fg_color);
+            }
+            let r = ui.add(edit).accessible_name(&row.label);
+            match typed {
+                Typed::Wrong(why) => r.on_hover_text(why),
+                _ => r,
+            }
+        }
+    }
+}
+
 /// What the edits would add to and take off the board's DRC, or `fault`:
 /// what is wrong with a value, for which no dry run is asked (#2152). Its
 /// one line is there with nothing to say, so typing moves no row.
@@ -259,32 +337,34 @@ fn preview(ui: &mut egui::Ui, w: &Window, fault: Option<&str>) {
     let line = |ui: &mut egui::Ui, text: egui::RichText| {
         ui.add(egui::Label::new(text).truncate());
     };
-    if let Some(why) = fault {
-        let colour = ui.visuals().error_fg_color;
-        line(ui, egui::RichText::new(why).color(colour));
-        return;
-    }
-    let Some((_, drc)) = &w.rules.preview else {
-        let text = if w.rules.edits.is_empty() {
-            " "
-        } else {
-            "Checking…"
+    panel::section(ui, |ui| {
+        if let Some(why) = fault {
+            let colour = ui.visuals().error_fg_color;
+            line(ui, egui::RichText::new(why).color(colour));
+            return;
+        }
+        let Some((_, drc)) = &w.rules.preview else {
+            let text = if w.rules.edits.is_empty() {
+                " "
+            } else {
+                "Checking…"
+            };
+            line(ui, egui::RichText::new(text).weak());
+            return;
         };
-        line(ui, egui::RichText::new(text).weak());
-        return;
-    };
-    let added = drc["added"].as_array().map_or(0, Vec::len);
-    let removed = drc["removed"].as_array().map_or(0, Vec::len);
-    line(
-        ui,
-        egui::RichText::new(format!(
-            "This adds {added} finding{} and clears {removed}",
-            if added == 1 { "" } else { "s" }
-        )),
-    );
-    for f in drc["added"].as_array().into_iter().flatten().take(5) {
-        ui.weak(format!("+ {}", f["message"].as_str().unwrap_or_default()));
-    }
+        let added = drc["added"].as_array().map_or(0, Vec::len);
+        let removed = drc["removed"].as_array().map_or(0, Vec::len);
+        line(
+            ui,
+            egui::RichText::new(format!(
+                "This adds {added} finding{} and clears {removed}",
+                if added == 1 { "" } else { "s" }
+            )),
+        );
+        for f in drc["added"].as_array().into_iter().flatten().take(5) {
+            ui.weak(format!("+ {}", f["message"].as_str().unwrap_or_default()));
+        }
+    });
 }
 
 /// A text field named `name`, its text kept in the model's `fields`.
@@ -313,21 +393,21 @@ fn text_of(w: &Window, name: &str) -> String {
 
 /// "New rule…": an ID and a scope, added with no values yet.
 fn new_rule(ui: &mut egui::Ui, w: &mut Window) {
-    ui.collapsing("New rule…", |ui| {
-        ui.horizontal(|ui| {
-            ui.label("ID");
-            field(ui, w, "New rule ID", 80.0);
-        });
-        ui.horizontal(|ui| {
-            ui.label("Scope");
-            field(ui, w, "New rule scope", 120.0);
-        });
+    panel::section(ui, |ui| {
+        let pairs = Pairs::new(ui);
+        for (label, name) in [("ID", "New rule ID"), ("Scope", "New rule scope")] {
+            pairs.field(ui, label, false, |ui| {
+                let width = ui.available_width();
+                field(ui, w, name, width)
+            });
+        }
         let (id, scope) = (text_of(w, "New rule ID"), text_of(w, "New rule scope"));
         let why = (!scope.is_empty())
             .then(|| ryueda::querytext::parse(&scope).err().map(|e| e.message))
             .flatten();
         if let Some(why) = &why {
-            ui.colored_label(ui.visuals().error_fg_color, why);
+            let words = egui::RichText::new(why).color(ui.visuals().error_fg_color);
+            ui.add(egui::Label::new(words).wrap());
         }
         let ready = !id.is_empty() && !scope.is_empty() && why.is_none();
         if ui
@@ -342,8 +422,9 @@ fn new_rule(ui: &mut egui::Ui, w: &mut Window) {
 
 /// "New class…": a class by name.
 fn new_class(ui: &mut egui::Ui, w: &mut Window) {
-    ui.collapsing("New class…", |ui| {
-        field(ui, w, "New class name", 120.0);
+    panel::section(ui, |ui| {
+        let width = ui.available_width();
+        field(ui, w, "New class name", width);
         let name = text_of(w, "New class name");
         if ui
             .add_enabled(!name.is_empty(), egui::Button::new("Add class"))
@@ -416,111 +497,116 @@ fn member_completions(ui: &mut egui::Ui, w: &mut Window, members: &[String]) {
 }
 
 /// A class's members, each with Remove; Add member, Rename and Delete.
-fn class_extras(ui: &mut egui::Ui, w: &mut Window, id: &str) {
+fn class_extras(ui: &mut egui::Ui, w: &mut Window, id: &str, kept: &mut Kept<Vec<Line>>) {
     let Some(c) = w.rules.classes.iter().find(|c| c.id == id).cloned() else {
         return;
     };
-    ui.separator();
-    ui.strong(format!("Members of {}", c.name));
-    for m in &c.members {
+    let count = c.members.len().to_string();
+    panel::strip(ui, None, &format!("Members of {}", c.name), &count);
+    if !c.members.is_empty() {
+        let lines: Vec<Line> = (c.members.iter())
+            .map(|m| Line::new([Cell::from(m.as_str()).mono()]))
+            .collect();
+        kept.keep(lines.clone(), || lines.clone());
+        let note = format!("Take it out of {}", c.name);
+        let remove = [Action {
+            icon: Icon::TRASH,
+            name: &|_| "Remove".into(),
+            note: &note,
+        }];
+        let columns = [Column::new("Net", Kind::Name)];
+        let seen = Table::new("members", &columns)
+            .actions(&remove)
+            .show(ui, kept);
+        if let Some((k, _)) = seen.action {
+            let m = &c.members[k];
+            let (method, mut p) = member_edit(m, "");
+            p["expected_revision"] = serde_json::json!(member_revision(w, m));
+            w.rules_write(method, p, "Class");
+        }
+    }
+    panel::section(ui, |ui| {
         ui.horizontal(|ui| {
-            ui.label(m);
+            let r = field(ui, w, "Add member", 140.0);
+            r.on_hover_text("<block>/<net> or rail/<id>");
+            let m = text_of(w, "Add member");
             if ui
-                .small_button("Remove")
-                .on_hover_text(format!("Take {m} out of {}", c.name))
+                .add_enabled(!m.is_empty(), egui::Button::new("Add"))
                 .clicked()
             {
-                let (method, mut p) = member_edit(m, "");
-                p["expected_revision"] = serde_json::json!(member_revision(w, m));
+                let (method, mut p) = member_edit(&m, id);
+                p["expected_revision"] = serde_json::json!(member_revision(w, &m));
                 w.rules_write(method, p, "Class");
             }
         });
-    }
-    ui.horizontal(|ui| {
-        let r = field(ui, w, "Add member", 140.0);
-        r.on_hover_text("<block>/<net> or rail/<id>");
-        let m = text_of(w, "Add member");
-        if ui
-            .add_enabled(!m.is_empty(), egui::Button::new("Add"))
-            .clicked()
-        {
-            let (method, mut p) = member_edit(&m, id);
-            p["expected_revision"] = serde_json::json!(member_revision(w, &m));
-            w.rules_write(method, p, "Class");
-        }
-    });
-    member_completions(ui, w, &c.members);
-    ui.horizontal(|ui| {
-        field(ui, w, "Rename class", 120.0);
-        let name = text_of(w, "Rename class");
-        if ui
-            .add_enabled(!name.is_empty(), egui::Button::new("Rename"))
-            .clicked()
-        {
-            w.rules_write(
-                "class.edit",
-                serde_json::json!({"class": id, "name": name, "expected_revision": project_revision(w)}),
-                "Class",
-            );
-        }
-        if ui.button("Delete class").clicked() {
-            w.rules_write(
-                "class.delete",
-                serde_json::json!({"class": id, "expected_revision": project_revision(w)}),
-                "Class",
-            );
-        }
+        member_completions(ui, w, &c.members);
+        ui.horizontal_wrapped(|ui| {
+            field(ui, w, "Rename class", 140.0);
+            let name = text_of(w, "Rename class");
+            if ui
+                .add_enabled(!name.is_empty(), egui::Button::new("Rename"))
+                .clicked()
+            {
+                w.rules_write(
+                    "class.edit",
+                    serde_json::json!({"class": id, "name": name, "expected_revision": project_revision(w)}),
+                    "Class",
+                );
+            }
+            if ui.button("Delete class").clicked() {
+                w.rules_write(
+                    "class.delete",
+                    serde_json::json!({"class": id, "expected_revision": project_revision(w)}),
+                    "Class",
+                );
+            }
+        });
     });
 }
 
 /// A scoped rule's page: its scope as text, its values, Apply, Remove
 /// and its priority up and down.
 fn scoped(ui: &mut egui::Ui, w: &mut Window, id: &str) {
+    panel::strip(ui, None, &format!("Rule {id}"), "");
     let Some((scope, values)) = w.rules.scoped(id) else {
-        ui.weak(format!("Rule {id} isn't in the board's rules file"));
+        let why = format!("Rule {id} isn't in the board's rules file");
+        panel::words(ui, &[(Tone::Weak, why)]);
         return;
     };
     let scope_field = format!("Scope of {id}");
     if !w.rules.fields.contains_key(&scope_field) {
         w.rules.fields.insert(scope_field.clone(), scope.clone());
     }
-    ui.horizontal(|ui| {
-        ui.label("Scope");
-        field(ui, w, &scope_field, 240.0);
-    });
-    let typed = text_of(w, &scope_field);
-    if let Err(e) = ryueda::querytext::parse(&typed) {
-        ui.colored_label(ui.visuals().error_fg_color, e.message);
-    }
     let mut set = Vec::new();
-    egui::Grid::new("scoped-rows")
-        .striped(true)
-        .num_columns(2)
-        .show(ui, |ui| {
-            for (k, v) in &values {
-                let key = k.strip_suffix("_nm").unwrap_or(k).to_owned();
-                ui.label(
-                    w.rules
-                        .labels
-                        .get(&key)
-                        .cloned()
-                        .unwrap_or_else(|| key.replace('_', " ")),
-                );
-                let name = format!("{id} {key}");
-                if !w.rules.fields.contains_key(&name) {
-                    let shown = match (k.ends_with("_nm"), v.as_i64()) {
-                        (true, Some(nm)) => mm(nm),
-                        _ => v.as_str().map_or_else(|| v.to_string(), str::to_owned),
-                    };
-                    w.rules.fields.insert(name.clone(), shown);
-                }
-                field(ui, w, &name, 90.0);
-                set.push((key, text_of(w, &name)));
-                ui.end_row();
-            }
+    let mut typed = String::new();
+    panel::section(ui, |ui| {
+        let pairs = Pairs::new(ui);
+        let changed = w.rules.fields.get(&scope_field) != Some(&scope);
+        pairs.field(ui, "Scope", changed, |ui| {
+            let width = ui.available_width();
+            field(ui, w, &scope_field, width)
         });
-    ui.horizontal(|ui| {
-        if ui.button("Apply").clicked() {
+        typed = text_of(w, &scope_field);
+        if let Err(e) = ryueda::querytext::parse(&typed) {
+            let words = egui::RichText::new(e.message).color(ui.visuals().error_fg_color);
+            ui.add(egui::Label::new(words).wrap());
+        }
+        for (k, v) in &values {
+            let key = k.strip_suffix("_nm").unwrap_or(k).to_owned();
+            let label = (w.rules.labels.get(&key).cloned()).unwrap_or(key.replace('_', " "));
+            let name = format!("{id} {key}");
+            let shown = match (k.ends_with("_nm"), v.as_i64()) {
+                (true, Some(nm)) => mm(nm),
+                _ => v.as_str().map_or_else(|| v.to_string(), str::to_owned),
+            };
+            let now = w.rules.fields.entry(name.clone()).or_insert(shown.clone());
+            let changed = *now != shown;
+            pairs.field(ui, &label, changed, |ui| field(ui, w, &name, VALUE_WIDTH));
+            set.push((key, text_of(w, &name)));
+        }
+    });
+    panel::buttons(ui, |ui| {
+        if ui.add(ryu_app::buttons::main(true, "Apply")).clicked() {
             match w.rules.scoped_edit(id, &typed, &set, false) {
                 Ok((method, p)) => w.rules_write(method, p, "Rule"),
                 Err(why) => w.toasts.note(&format!("Rule: {why}"), true, Instant::now()),
@@ -547,133 +633,155 @@ fn scoped(ui: &mut egui::Ui, w: &mut Window, id: &str) {
 /// built-in can be copied to a project preset.
 fn preset(ui: &mut egui::Ui, w: &mut Window) {
     let Some(p) = w.rules.preset.clone() else {
-        ui.weak("Reading the preset…");
+        panel::words(ui, &[(Tone::Weak, "Reading the preset…".into())]);
         return;
     };
     let name = p["name"].as_str().unwrap_or("?").to_owned();
     let built_in = p["built_in"] == true;
-    egui::Grid::new("preset-rows")
-        .striped(true)
-        .num_columns(2)
-        .show(ui, |ui| {
-            for (k, v) in p["preset"].as_object().into_iter().flatten() {
-                if v.is_object() || v.is_array() || k == "name" {
-                    continue;
-                }
-                ui.label(k.replace('_', " "));
-                let shown = match (k.ends_with("_nm"), v.as_i64()) {
-                    (true, Some(nm)) => mm(nm),
-                    _ => v.as_str().map_or_else(|| v.to_string(), str::to_owned),
-                };
-                if built_in {
-                    ui.label(shown);
-                } else {
-                    let f = format!("preset {k}");
-                    if !w.rules.fields.contains_key(&f) {
-                        w.rules.fields.insert(f.clone(), shown);
-                    }
-                    field(ui, w, &f, 90.0);
-                }
-                ui.end_row();
+    let right = if built_in { "built in" } else { "" };
+    panel::strip(ui, None, &format!("Preset {name}"), right);
+    panel::section(ui, |ui| {
+        let pairs = Pairs::new(ui);
+        for (k, v) in p["preset"].as_object().into_iter().flatten() {
+            if v.is_object() || v.is_array() || k == "name" {
+                continue;
             }
-        });
+            let label = k.replace('_', " ");
+            let shown = match (k.ends_with("_nm"), v.as_i64()) {
+                (true, Some(nm)) => mm(nm),
+                _ => v.as_str().map_or_else(|| v.to_string(), str::to_owned),
+            };
+            if built_in {
+                pairs.text(ui, &label, &shown);
+                continue;
+            }
+            let f = format!("preset {k}");
+            let now = w.rules.fields.entry(f.clone()).or_insert(shown.clone());
+            let changed = *now != shown;
+            pairs.field(ui, &label, changed, |ui| field(ui, w, &f, VALUE_WIDTH));
+        }
+    });
     let rev = w.revisions.of("project").map(str::to_owned);
     if built_in {
-        ui.weak(format!(
-            "{name} is built in; copy it to a project preset to change it"
-        ));
-        if ui.button("Copy to a project preset").clicked() {
+        let why = format!("{name} is built in; copy it to a project preset to change it");
+        panel::words(ui, &[(Tone::Weak, why)]);
+    }
+    panel::buttons(ui, |ui| {
+        if built_in {
+            if ui.button("Copy to a project preset").clicked() {
+                w.rules_write(
+                    "preset.create",
+                    serde_json::json!({"name": format!("{name}-copy"), "from": name, "expected_revision": rev}),
+                    "Preset",
+                );
+            }
+        } else if ui.add(ryu_app::buttons::main(true, "Apply")).clicked() {
+            let set: Vec<String> = p["preset"]
+                .as_object()
+                .into_iter()
+                .flatten()
+                .filter(|(_, v)| !v.is_object() && !v.is_array())
+                .filter_map(|(k, _)| {
+                    let t = text_of(w, &format!("preset {k}"));
+                    (!t.is_empty()).then(|| format!("{k}={t}"))
+                })
+                .collect();
             w.rules_write(
-                "preset.create",
-                serde_json::json!({"name": format!("{name}-copy"), "from": name, "expected_revision": rev}),
+                "preset.edit",
+                serde_json::json!({"name": name, "set": set, "expected_revision": rev}),
                 "Preset",
             );
         }
-    } else if ui.button("Apply").clicked() {
-        let set: Vec<String> = p["preset"]
-            .as_object()
-            .into_iter()
-            .flatten()
-            .filter(|(_, v)| !v.is_object() && !v.is_array())
-            .filter_map(|(k, _)| {
-                let t = text_of(w, &format!("preset {k}"));
-                (!t.is_empty()).then(|| format!("{k}={t}"))
-            })
-            .collect();
-        w.rules_write(
-            "preset.edit",
-            serde_json::json!({"name": name, "set": set, "expected_revision": rev}),
-            "Preset",
-        );
-    }
-    if ui.button("Change the board's preset…").clicked() {
-        w.open_stackup_at_preset();
-    }
+        if ui.button("Change the board's preset…").clicked() {
+            w.open_stackup_at_preset();
+        }
+    });
 }
 
 /// ERC's severities: a code (one the project's findings carry, or typed)
 /// set to error, warning or off.
 fn erc(ui: &mut egui::Ui, w: &mut Window) {
-    let rev = w.revisions.of("project").map(str::to_owned);
-    for code in w.rules.erc_codes.clone() {
-        ui.horizontal(|ui| {
-            ui.label(&code);
-            for level in ["error", "warning", "off"] {
-                if ui.small_button(level).on_hover_text(format!("{code} as {level}")).clicked() {
-                    w.rules_write(
-                        "erc.configure",
-                        serde_json::json!({"severity": {code.clone(): level}, "expected_revision": rev}),
-                        "ERC",
-                    );
+    let codes = w.rules.erc_codes.clone();
+    panel::strip(ui, None, "ERC", &codes.len().to_string());
+    let mut set: Option<(String, &str)> = None;
+    panel::section(ui, |ui| {
+        for code in &codes {
+            ui.horizontal(|ui| {
+                // The buttons line up: the code takes the room left.
+                let room = (ui.available_width() - LEVELS).max(40.0);
+                let size = egui::vec2(room, ui.spacing().interact_size.y);
+                ui.allocate_ui_with_layout(
+                    size,
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    |ui| {
+                        ui.set_width(room);
+                        let text = egui::RichText::new(code).monospace().size(12.0);
+                        ui.add(egui::Label::new(text).truncate());
+                    },
+                );
+                for level in ["error", "warning", "off"] {
+                    let r = ui.small_button(level);
+                    if r.on_hover_text(format!("{code} as {level}")).clicked() {
+                        set = Some((code.clone(), level));
+                    }
                 }
-            }
-        });
-    }
-    ui.horizontal(|ui| {
+            });
+        }
+    });
+    panel::strip(ui, None, "Another code", "");
+    panel::buttons(ui, |ui| {
         field(ui, w, "ERC code", 160.0);
         let code = text_of(w, "ERC code");
         for level in ["error", "warning", "off"] {
-            if ui.add_enabled(!code.is_empty(), egui::Button::new(level)).clicked() {
-                w.rules_write(
-                    "erc.configure",
-                    serde_json::json!({"severity": {code.clone(): level}, "expected_revision": rev}),
-                    "ERC",
-                );
+            if ui
+                .add_enabled(!code.is_empty(), egui::Button::new(level))
+                .clicked()
+            {
+                set = Some((code.clone(), level));
             }
         }
     });
+    if let Some((code, level)) = set {
+        let rev = w.revisions.of("project").map(str::to_owned);
+        w.rules_write(
+            "erc.configure",
+            serde_json::json!({"severity": {code: level}, "expected_revision": rev}),
+            "ERC",
+        );
+    }
 }
+
+/// About what an ERC code's three buttons take.
+const LEVELS: f32 = 150.0;
 
 /// Lint's weights: each rule's, as `lint.get` answers it; a change is
 /// dry-run for its score, then Apply.
 fn lint(ui: &mut egui::Ui, w: &mut Window) {
     let Some(l) = w.rules.lint.clone() else {
-        ui.weak("Reading lint…");
+        panel::words(ui, &[(Tone::Weak, "Reading lint…".into())]);
         return;
     };
     let mut changed = false;
-    egui::Grid::new("lint-rows")
-        .striped(true)
-        .num_columns(2)
-        .show(ui, |ui| {
-            for r in l["rules"].as_array().into_iter().flatten() {
-                let Some(code) = r["code"].as_str() else {
-                    continue;
-                };
-                ui.label(code);
-                let name = format!("weight {code}");
-                if !w.rules.fields.contains_key(&name) {
-                    let now = l["own"]["weights"][code]
-                        .as_f64()
-                        .or(r["weight"].as_f64())
-                        .map(|x| x.to_string())
-                        .unwrap_or_default();
-                    w.rules.fields.insert(name.clone(), now);
-                }
-                changed |= field(ui, w, &name, 60.0).changed();
-                ui.end_row();
-            }
-        });
+    panel::strip(ui, None, "Lint", "points per finding");
+    panel::section(ui, |ui| {
+        let pairs = Pairs::new(ui);
+        for r in l["rules"].as_array().into_iter().flatten() {
+            let Some(code) = r["code"].as_str() else {
+                continue;
+            };
+            let name = format!("weight {code}");
+            let was = l["own"]["weights"][code]
+                .as_f64()
+                .or(r["weight"].as_f64())
+                .map(|x| x.to_string())
+                .unwrap_or_default();
+            let now = w.rules.fields.entry(name.clone()).or_insert(was.clone());
+            let dirty = *now != was;
+            changed |= pairs
+                .field(ui, code, dirty, |ui| field(ui, w, &name, 60.0))
+                .changed();
+        }
+    });
     let weights: serde_json::Map<String, serde_json::Value> = l["rules"]
         .as_array()
         .into_iter()
@@ -693,76 +801,68 @@ fn lint(ui: &mut egui::Ui, w: &mut Window) {
         );
     }
     if let Some(p) = &w.rules.lint_preview {
-        ui.label(format!(
-            "Score {} → {}",
-            p["before"]["score"], p["after"]["score"]
-        ));
+        let score = format!("Score {} → {}", p["before"]["score"], p["after"]["score"]);
+        panel::words(ui, &[(Tone::Plain, score)]);
     }
-    if ui
-        .add_enabled(!weights.is_empty(), egui::Button::new("Apply"))
-        .clicked()
-    {
-        w.rules_write(
-            "lint.configure",
-            serde_json::json!({"weights": weights, "expected_revision": rev}),
-            "Lint",
-        );
-    }
+    panel::buttons(ui, |ui| {
+        let can = !weights.is_empty();
+        if ui
+            .add_enabled(can, ryu_app::buttons::main(can, "Apply"))
+            .clicked()
+        {
+            w.rules_write(
+                "lint.configure",
+                serde_json::json!({"weights": weights, "expected_revision": rev}),
+                "Lint",
+            );
+        }
+    });
 }
 
 /// Why?: `board rules explain`'s answer for the two items asked, each
 /// rule between them with its value and source, and the scoped rules
 /// that matched.
 fn why(ui: &mut egui::Ui, w: &mut Window) {
-    let Some(v) = w.rules.explained.clone() else {
+    let Some(v) = &w.rules.explained else {
         return;
     };
+    // A value is a bare number or {value, source}.
+    let shown = |r: &serde_json::Value| {
+        let nm = r["value"].as_i64().or(r.as_i64());
+        let src = (r["source"].as_str()).map_or(String::new(), |s| format!(" ({s})"));
+        nm.map(|n| format!("{}{src}", mm(n)))
+    };
     let mut close = false;
-    egui::CollapsingHeader::new("Why?")
-        .default_open(true)
-        .show(ui, |ui| {
-            // A value is a bare number or {value, source}.
-            let shown = |r: &serde_json::Value| {
-                let nm = r["value"].as_i64().or(r.as_i64());
-                let src = r["source"]
-                    .as_str()
-                    .map(|s| format!(" ({s})"))
-                    .unwrap_or_default();
-                nm.map(|n| format!("{}{src}", mm(n)))
+    panel::strip(ui, None, "Why?", "");
+    if let Some(c) = (v.get("pair")).and_then(|p| shown(&p["clearance_nm"])) {
+        let words = format!("Clearance between them {c}");
+        panel::words(ui, &[(Tone::Plain, words)]);
+    }
+    for item in v["items"].as_array().into_iter().flatten() {
+        let right = format!(
+            "net {}, class {}",
+            item["net"].as_str().unwrap_or("—"),
+            item["class"].as_str().unwrap_or("—")
+        );
+        panel::strip(ui, None, item["reference"].as_str().unwrap_or("?"), &right);
+        let mut words: Vec<(Tone, String)> = Vec::new();
+        for (k, r) in item.as_object().into_iter().flatten() {
+            if let (Some(key), Some(x)) = (k.strip_suffix("_nm"), shown(r)) {
+                words.push((Tone::Plain, format!("{} {x}", key.replace('_', " "))));
+            }
+        }
+        for s in item["scoped"].as_array().into_iter().flatten() {
+            let id = s["id"].as_str().unwrap_or("?");
+            let how = match s["applies"] == true {
+                true => "applies",
+                false => "doesn't apply",
             };
-            if let Some(pair) = v.get("pair")
-                && let Some(c) = shown(&pair["clearance_nm"])
-            {
-                ui.label(format!("Clearance between them {c}"));
-            }
-            for item in v["items"].as_array().into_iter().flatten() {
-                ui.strong(format!(
-                    "{} (net {}, class {})",
-                    item["reference"].as_str().unwrap_or("?"),
-                    item["net"].as_str().unwrap_or("—"),
-                    item["class"].as_str().unwrap_or("—")
-                ));
-                for (k, r) in item.as_object().into_iter().flatten() {
-                    if let (Some(key), Some(x)) = (k.strip_suffix("_nm"), shown(r)) {
-                        ui.label(format!("{} {x}", key.replace('_', " ")));
-                    }
-                }
-                for s in item["scoped"].as_array().into_iter().flatten() {
-                    ui.weak(format!(
-                        "rule {} {}",
-                        s["id"].as_str().unwrap_or("?"),
-                        if s["applies"] == true {
-                            "applies"
-                        } else {
-                            "doesn't apply"
-                        }
-                    ));
-                }
-            }
-            close = ui.button("Close").clicked();
-        });
+            words.push((Tone::Weak, format!("rule {id} {how}")));
+        }
+        panel::words(ui, &words);
+    }
+    panel::buttons(ui, |ui| close = ui.button("Close").clicked());
     if close {
         w.rules.explained = None;
     }
-    ui.separator();
 }

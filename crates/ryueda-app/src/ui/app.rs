@@ -426,7 +426,7 @@ impl App {
                 ui.colored_label(c, format!("lint {}", l.score))
                     .on_hover_text("The board's lint score of 100: the Findings tile lists why");
             }
-            if let Some(m) = &w.merge {
+            if let Some(m) = w.merge.as_ref() {
                 let c = if m.clean() {
                     ui.visuals().text_color()
                 } else {
@@ -512,7 +512,7 @@ impl App {
                     || w.root.display().to_string(),
                     |n| n.to_string_lossy().into_owned(),
                 );
-                match &w.merge {
+                match w.merge.as_ref() {
                     Some(m) => format!("{name} ({} in progress)", m.step()),
                     None => name,
                 }

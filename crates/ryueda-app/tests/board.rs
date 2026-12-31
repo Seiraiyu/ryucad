@@ -395,7 +395,7 @@ fn a_finding_s_show_frames_it() {
         h.step();
     }
     assert!(
-        h.query_by_label("Board buck").is_some(),
+        h.query_by_label_contains("Board buck, ").is_some(),
         "no Board buck group"
     );
     let i = scene(h.state())
