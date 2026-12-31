@@ -135,6 +135,15 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             .map(|(d, least, _)| (d, least))
     }
 
+    /// Whether nothing cuts the copper of `layer` near `p`, but `wall`.
+    pub(super) fn is_uncut_at(&self, layer: usize, p: Point, wall: Option<&K>) -> bool {
+        // Past what a resolved piece's bound can blur, both ways.
+        let reach = 2 * FlattenOptions::new(self.opts.bound()).bound() + 2;
+        let at = Body::point(p);
+        self.negs.near_body(layer, &at, reach).is_empty()
+            && (self.drills.near_body(0, &at, reach).iter()).all(|n| wall == Some(&n.key))
+    }
+
     /// Two items' distance before any cut, the whole nanometres it holds,
     /// and whether its nearest points
     /// lie clear of everything that cuts: then it is their pieces' own.
@@ -147,13 +156,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         wall: Option<&K>,
     ) -> Option<(Distance, Nm, bool)> {
         let d = measure::distance(a, b)?;
-        // Past what a resolved piece's bound can blur, both ways.
-        let reach = 2 * FlattenOptions::new(self.opts.bound()).bound() + 2;
-        let clear = |p: Point| {
-            let at = Body::point(p);
-            self.negs.near_body(layer, &at, reach).is_empty()
-                && (self.drills.near_body(0, &at, reach).iter()).all(|n| wall == Some(&n.key))
-        };
+        let clear = |p: Point| self.is_uncut_at(layer, p, wall);
         Some((
             d,
             measure::floor(a, b, &d),

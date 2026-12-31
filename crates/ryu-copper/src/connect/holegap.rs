@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use ryu_board::geom::Nm;
 
 use super::{Copper, IslandId, Node};
-use crate::measure::{Body, Distance, Verdict};
+use crate::measure::{self, Body, Distance, Verdict};
 
 /// A piece of copper closer to a hole's wall than asked, on a layer
 /// where the hole doesn't join it.
@@ -119,11 +119,22 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
                         if joined.as_ref() == Some(&island) {
                             continue;
                         }
-                        let Some((distance, least, verdict)) =
+                        let Some((mut distance, least, mut verdict)) =
                             self.settled(body, &wall, uncut.as_ref(), below)
                         else {
                             continue;
                         };
+                        // Copper this hole alone cuts here reaches its wall.
+                        if distance.nm <= distance.bound
+                            && distance.bound > 0
+                            && self.is_uncut_at(layer, distance.b, Some(hk))
+                            && self.bodies.body(&near.key).is_some_and(|b| {
+                                measure::within(b, &Body::point(distance.b), 0) == Verdict::Yes
+                            })
+                        {
+                            (distance.nm, distance.exact, distance.bound) = (0, true, 0);
+                            verdict = Verdict::Yes;
+                        }
                         found.push(HoleGap {
                             layer,
                             hole: (*hk).clone(),
@@ -151,7 +162,7 @@ mod tests {
     use crate::connect::fixtures::*;
     use crate::connect::{Copper, Node};
     use crate::layout::{Hole, HoleShape};
-    use crate::measure::BodyOptions;
+    use crate::measure::{BodyOptions, Distance};
     use ryu_board::model::Polarity;
 
     #[test]
@@ -283,7 +294,8 @@ mod tests {
             let g = c.hole_clearance(0, 200_000);
             assert_eq!(g.len(), gaps, "plated {plated}: {g:?}");
             if let Some(g) = g.first() {
-                assert_eq!(g.distance.nm, 0);
+                let d = g.distance;
+                assert_eq!((d.nm, d.exact, d.bound, g.least), (0, true, 0, 0));
             }
         }
     }
@@ -316,6 +328,8 @@ mod tests {
             let c = Copper::new(&l, BodyOptions::default());
             let g = c.hole_clearance(2, 200_000);
             assert_eq!(g.len(), gaps, "{back:?}: {g:?}");
+            let plain = |d: Distance| (d.nm, d.exact, d.bound) == (0, true, 0);
+            assert!(g.iter().all(|g| plain(g.distance)), "{g:?}");
         }
     }
 }
