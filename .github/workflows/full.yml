@@ -108,8 +108,8 @@ jobs:
     # Windows and macOS run them in two parts, side by side: in one job
     # they ran past GitHub's six hours on Windows and were cancelled
     # (#1107), and past the 330 min cap on macOS (#2116; v0.13.4-pre.1's
-    # took 317, run 52410144653). Part 1 is ryukei's and ryustep's suites,
-    # macOS's race and the benches' build (not on macOS), part 2 the rest;
+    # took 317, run 52410144653). Part 1 is ryukei's and ryustep's suites
+    # and macOS's race, part 2 the rest;
     # the Linux runners run both in one job (no part). A slow run fails at the
     # timeout rather than being cancelled at six hours.
     name: release suites on ${{ matrix.os }}${{ matrix.part && format(' ({0}/2)', matrix.part) || '' }}
@@ -425,11 +425,6 @@ jobs:
         run: cargo test -p ryu-copper --release --test poly_props
       - if: matrix.part != 1
         run: cargo test -p ryu-copper --release --test connect_props
-      # Not on macOS: its job ran past 330 minutes with every test passed,
-      # cancelled here (release 13); ubuntu's, arm's and windows' compile
-      # the benches.
-      - if: matrix.part != 2 && matrix.os != 'macos-latest'
-        run: cargo bench --workspace --no-run
 
   release-only:
     # Release-only tests that no other suite runs (ryucad 51.D, #1774):
@@ -496,6 +491,12 @@ jobs:
       # The RP2040's USB channels (ryueda 12.D), beside its board's replay.
       - if: ${{ !cancelled() }}
         run: cargo test -p ryueda --release --test cli the_rp2040s_usb_channels_run_clean_and_find_seeded_faults
+      # The benches compile (not on macOS, as before). Here, not in the
+      # release suites: ubuntu's took 293 of its 330 minutes on
+      # v0.13.7-pre.1 (run 52897042795), 29 of them in this step, while
+      # this job took 44. main moved it for the same reason (#2098).
+      - if: ${{ !cancelled() && matrix.os != 'macos-latest' }}
+        run: cargo bench --workspace --no-run
 
   kicad-corpus:
     # KiCad 9.0.9's and 10.0.9's whole symbol, footprint and 3D model
