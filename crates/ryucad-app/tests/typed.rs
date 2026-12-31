@@ -197,6 +197,83 @@ fn what_is_typed_during_a_save_stays_typed() {
     assert_eq!(param(&mut ws, "height").text, "13 mm");
 }
 
+/// #2570: the value a form first read, typed back after Apply, stays typed
+/// over what was saved, refused first or not, in every form.
+#[test]
+fn an_old_value_typed_back_during_a_save_stays_typed() {
+    let p = Project::new().with_part();
+    let mut ws = form_open(&p);
+    for (refused, old, sent) in [(true, "3 mm", "4 mm"), (false, "4 mm", "5 mm")] {
+        assert_eq!(param(&mut ws, "radius").read, old);
+        param(&mut ws, "radius").text = sent.into();
+        let _lib = refused.then(|| dependency_added(&p, &mut ws));
+        ws.save_form();
+        param(&mut ws, "radius").text = old.into();
+        settled(&mut ws);
+        assert_eq!(boss(&p, "radius"), sent);
+        let f = param(&mut ws, "radius");
+        assert_eq!((&*f.read, &*f.text), (sent, old));
+        assert!(form(&ws).dirty() && form(&ws).changed.is_empty());
+        param(&mut ws, "radius").text = sent.into();
+    }
+    drop(ws);
+
+    p.ok(&["param", "set", "--project", "wall=4 mm"]);
+    let mut ws = equations_open(&p);
+    let i = type_row(&mut ws, "4 mm", "6 mm");
+    ws.save_equation(i);
+    let row = |ws: &mut Workspace, text: Option<&str>| {
+        let f = &mut ws.parameters.equations.as_mut().unwrap().rows[i].field;
+        if let Some(t) = text {
+            f.text = t.into();
+        }
+        (f.read.clone(), f.text.clone())
+    };
+    row(&mut ws, Some("4 mm"));
+    settled(&mut ws);
+    assert_eq!(parameter(&p, "--project", "wall"), "6 mm");
+    assert_eq!(row(&mut ws, None), ("6 mm".into(), "4 mm".into()));
+}
+
+#[test]
+fn an_old_value_typed_back_in_a_panel_or_a_dimension_stays_typed() {
+    let p = Project::new().with_sketch();
+    let mut ws = params_open(&p);
+    let old = width(&mut ws).read.clone();
+    width(&mut ws).text = "30 mm".into();
+    ws.save_params();
+    width(&mut ws).text = old.clone();
+    settled(&mut ws);
+    assert_eq!(parameter(&p, "p", "width"), "30 mm");
+    let w = width(&mut ws);
+    assert_eq!((&*w.read, &*w.text), ("30 mm", &*old));
+
+    ws.open_dimension(Some(("p".into(), "s".into(), "d1".into())));
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && ws.forms.dimension.is_some()));
+    fn value(ws: &mut Workspace) -> &mut Field {
+        &mut ws.forms.dimension.as_mut().unwrap().value
+    }
+    let old = value(&mut ws).read.clone();
+    value(&mut ws).text = "31 mm".into();
+    ws.save_dimension();
+    value(&mut ws).text = old.clone();
+    settled(&mut ws);
+    let f = value(&mut ws);
+    assert_eq!((&*f.read, &*f.text), ("31 mm", &*old));
+    drop(ws);
+
+    let p = Project::new().with_drawing();
+    let mut ws = tolerance_typed(&p);
+    let old = ws.drawings.form.as_ref().unwrap().value.read.clone();
+    ws.drawings.form.as_mut().unwrap().value.text = "0.2 mm".into();
+    ws.save_drawing_dimension();
+    ws.drawings.form.as_mut().unwrap().value.text = old.clone();
+    settled(&mut ws);
+    assert_eq!(dimension(&p)["tolerance"]["symmetric"], "0.2 mm");
+    let f = &ws.drawings.form.as_ref().unwrap().value;
+    assert_eq!((&*f.read, &*f.text), ("0.2 mm", &*old));
+}
+
 /// Applying another value doesn't answer the banner.
 #[test]
 fn a_banner_stays_when_another_value_is_applied() {
