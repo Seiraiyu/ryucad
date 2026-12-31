@@ -1,0 +1,8 @@
+turned ball, one boolean, plug moved z+0.001 x+0: [] rebuild FAILS ['boolean_failed', 'rebuild_failed']; mass 9869.604; check FAILS ['boolean_failed', 'check_failed', 'feature_failed']; stl FAILS; render ok 0 warnings
+turned ball, one boolean, plug moved z-0.001 x+0: [] rebuild FAILS ['boolean_failed', 'rebuild_failed']; mass 9869.604; check FAILS ['boolean_failed', 'check_failed', 'feature_failed']; stl FAILS; render ok 0 warnings
+turned ball, one boolean, plug moved z+0.01 x+0: [] rebuild ok []; mass 6815.433; check ok []; stl ok; render ok 0 warnings
+turned ball, one boolean, plug moved z-0.01 x+0: [] rebuild ok []; mass 6815.433; check ok []; stl ok; render ok 0 warnings
+turned ball, one boolean, plug moved z+0.1 x+0: [] rebuild ok []; mass 6810.917; check ok []; stl ok; render ok 0 warnings
+turned ball, one boolean, plug moved z-0.1 x+0: [] rebuild ok []; mass 6810.917; check ok []; stl ok; render ok 0 warnings
+turned ball, one boolean, plug moved z+0 x+0.01: [] rebuild ok []; mass 16686.303; check FAILS ['check_failed', 'faces_intersect', 'faces_too_close']; stl ok; render ok 0 warnings
+turned ball, one boolean, plug moved z+0 x+0.1: [] rebuild ok []; mass 16696.314; check FAILS ['check_failed', 'faces_intersect', 'faces_too_close']; stl ok; render ok 0 warnings

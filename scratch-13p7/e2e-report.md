@@ -33,6 +33,9 @@ The window ran on a virtual screen with software drawing.
 - **v0.13.6's own fixes still hold:** #2344, #2327 and #2286, all 7 lines of the check script.
 - **Known issues, against v0.13.6's recorded results** (431 lines in 10 files): 5 files are the same. In the other 5, 56 volumes move by at most 0.00009 mm³, and 37 joins that fail `mass` now say `face_unmeshed` instead of `unsupported` (#2459). Nothing else differs.
 - **#2504 isn't fixed here, as the notes say.** All 49 poses of a box beside a sphere, a cylinder or a torus give v0.13.6's results line for line. In the 7 poses that all but touch, `join` and `intersect` are wrong (on the 3 tori, by the whole torus) and `cut` is refused. In the 42 with the box moved by 0.0001 to 0.01 mm, all three operations are right.
+- **#2641, a hole lost at a cone's tip, is in this build and in v0.13.6 alike.** With the hole's wall 5 nm from the tip, `subtract` returned the whole cone in all 11 poses tried; `rebuild` and `check` pass with only `feature_no_effect`. In the issue's own pose `intersect` fails with `body_emptied` and `unite` with `boolean_failed`. Moved 0.1 mm sideways, 19 of 22 are right and 3 are refused, never both ways for one pose. Moved 0.001 or 0.01 mm, 26 of 44 are refused and 18 are right. Right means the cut volume agrees with a separate numerical integral to 0.02%.
+- **#2567's torus, plug and ball: also in both.** `intersect` in one step gives 16,685 mm³ where 6,816 is right. `rebuild` and STL export succeed; `check` fails with `faces_intersect`. With the plug moved 0.01 mm along its axis it is right.
+- **#2553, an edit lost when `--no-daemon` runs beside a daemon,** happens here: 50 adds from two loops, 47 answered ok, 39 listed. `doctor` reports features missing from the list as `orphan_feature`. v0.13.6 does the same: 48 answered ok, 41 listed.
 - **The bored ring (#2583)** still leaves a face that can't be meshed; `render` now says so.
 
 ## Speed
@@ -61,6 +64,6 @@ Both published archives in turn, three runs each, an empty cache, no daemon, on 
 
 ## Issues
 
-- **No new bug was found, so none was filed.**
-- **Known issues, in the release notes:** #2504, #2293, #2337, #2396, #2353, #2355, #2354, #2343, #2351, #2352, #1950, #2420, #2254, #2195, #2588, #2574, #2587 and #2583. The serious ones are silent: #2504, #2351, #2353 and #2355 can give a wrong body with no error, as in v0.13.6.
+- **No new bug was found, so none was filed.** #2641, #2567 and #2553 were added to the known issues after the first review of this report.
+- **Known issues, in the release notes:** #2504, #2641, #2567, #2293, #2337, #2396, #2353, #2355, #2354, #2343, #2351, #2352, #1950, #2420, #2254, #2195, #2588, #2574, #2587, #2553 and #2583. **These are the ones we know of, not a full count.** `check`, or a look at the result and its volume, catches most of the wrong shapes among them, but not all: #2641 passes `check` with only a `feature_no_effect` warning. #2504, #2351, #2353, #2354 and #2355 can also give a wrong body with no error, as in v0.13.6.
 - **Milestone v0.13.7 (#41):** no open issues; all 5 are closed. One of them, #2405 (imported fan blades with missing faces), is fixed on main only: this release names those faces but doesn't draw them, as the notes say.

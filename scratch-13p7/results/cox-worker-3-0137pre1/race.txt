@@ -1,0 +1,7 @@
+answered ok: 47
+not ok: {"error":{"code":"io","details":{"path":"/home/stonelyd/rel13p7/tmp/race/p/parts/a/part.json"},"message":"/home/stonelyd/rel13p7/tmp/race/p/parts/a/part.json: No such file or directory (os error 2)"},
+{"error":{"code":"io","details":{"path":"/home/stonelyd/rel13p7/tmp/race/p/parts/a/part.json"},"message":"/home/stonelyd/rel13p7/tmp/race/p/parts/a/part.json: No such file or directory (os error 2)"},
+{"error":{"code":"io","details":{"path":"/home/stonelyd/rel13p7/tmp/race/p/parts/a/part.json"},"message":"/home/stonelyd/rel13p7/tmp/race/p/parts/a/part.json: No such file or directory (os error 2)"},
+files: 50
+listed: 39
+{"ok":true,"result":{"errors":0,"healthy":false,"issues":[{"code":"orphan_feature","files":["parts/a/features/d13.json","parts/a/part.json"],"message":"parts/a/features/d13.json isn't listed in parts/a/part.json","repairs":[{"changes":[{"action":"write","content":"{\n  \"features\": [\n    \"d1\",\n    \"n1\",\n    \"d3\",\n    \"n2\",\n    \"d5\",\n    \"d6\",\n    \"d7\",\n    \"d8\",\n    \"d9\",\n    \"d10\",\n    \"d11\",\n    \"d12\",\n    \"n5\",\n    \"n6\",\n    \"d15\",\n    \"d16\",\n    \"n8\",\n    \"d18\",\n    \"n9\",\n    \"d19\",\n    \"d20\",\n    \"n10\",\n    \"d22\",\n    

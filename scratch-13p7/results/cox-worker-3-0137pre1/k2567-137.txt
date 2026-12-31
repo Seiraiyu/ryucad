@@ -1,0 +1,22 @@
+turn0 plug,ball in one: [] rebuild FAILS ['boolean_failed', 'rebuild_failed']; mass 9869.604; check FAILS ['boolean_failed', 'check_failed', 'feature_failed']; stl FAILS; render ok 0 warnings
+turn0 ball,plug in one: [] rebuild FAILS ['boolean_failed', 'rebuild_failed']; mass 9869.604; check FAILS ['boolean_failed', 'check_failed', 'feature_failed']; stl FAILS; render ok 0 warnings
+turn0 plug then ball: [] rebuild FAILS ['boolean_failed', 'rebuild_failed']; mass 6815.581; check FAILS ['boolean_failed', 'check_failed', 'feature_failed']; stl FAILS; render ok 0 warnings
+turn0 ball then plug: [] rebuild ok ['feature_no_effect']; mass 4092.629; check ok ['feature_no_effect']; stl ok; render ok 0 warnings
+turn0 --operation plug then ball: [] rebuild FAILS ['boolean_failed', 'rebuild_failed']; mass 6815.581; check FAILS ['boolean_failed', 'check_failed', 'feature_failed']; stl FAILS; render ok 0 warnings
+turn0 --operation ball then plug: [] rebuild ok ['feature_no_effect']; mass 4092.629; check ok ['feature_no_effect']; stl ok; render ok 0 warnings
+turn0 plug+ball united? cut: [] rebuild FAILS ['boolean_failed', 'rebuild_failed']; mass 9869.604; check FAILS ['boolean_failed', 'check_failed', 'feature_failed']; stl FAILS; render ok 0 warnings
+turn30 plug,ball in one: [] rebuild ok []; mass 16685.186; check FAILS ['check_failed', 'faces_intersect', 'faces_too_close']; stl ok; render ok 0 warnings
+turn30 ball,plug in one: [] rebuild ok []; mass 16685.186; check FAILS ['check_failed', 'faces_intersect']; stl ok; render ok 0 warnings
+turn30 plug then ball: [] rebuild FAILS ['boolean_failed', 'rebuild_failed']; mass 6815.581; check FAILS ['boolean_failed', 'check_failed', 'feature_failed']; stl FAILS; render ok 0 warnings
+turn30 ball then plug: [] rebuild ok ['feature_no_effect']; mass 4092.629; check ok ['feature_no_effect']; stl ok; render ok 0 warnings
+turn30 --operation plug then ball: [] rebuild FAILS ['boolean_failed', 'rebuild_failed']; mass 6815.581; check FAILS ['boolean_failed', 'check_failed', 'feature_failed']; stl FAILS; render ok 0 warnings
+turn30 --operation ball then plug: [] rebuild ok ['feature_no_effect']; mass 4092.629; check ok ['feature_no_effect']; stl ok; render ok 0 warnings
+turn30 plug+ball united? cut: [] rebuild ok ['feature_no_effect']; mass 3054.023; check ok ['feature_no_effect']; stl ok; render ok 0 warnings
+plug alone: [] rebuild ok []; mass 6815.581; check ok []; stl ok; render ok 0 warnings
+ball alone: [] rebuild ok []; mass 4092.629; check ok []; stl ok; render ok 0 warnings
+plug then ball, plug moved +0.001 in z: [] rebuild ok []; mass 4092.622; check ok []; stl ok; render ok 0 warnings
+plug then ball, plug moved -0.001 in z: [] rebuild ok []; mass 4092.622; check ok []; stl ok; render ok 0 warnings
+plug then ball, plug moved +0.01 in z: [] rebuild ok []; mass 4092.414; check ok []; stl ok; render ok 0 warnings
+plug then ball, plug moved -0.01 in z: [] rebuild ok []; mass 4092.414; check ok []; stl ok; render ok 0 warnings
+plug then ball, plug moved +0.1 in z: [] rebuild ok []; mass 4085.846; check ok []; stl ok; render ok 0 warnings
+plug then ball, plug moved -0.1 in z: [] rebuild ok []; mass 4085.846; check ok []; stl ok; render ok 0 warnings
