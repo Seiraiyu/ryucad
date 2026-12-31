@@ -349,6 +349,61 @@ fn an_appearance_wanted_again_asks_again() {
     );
 }
 
+/// The part list may name a new part before `model.changed` does: its
+/// colours are read all the same, since the last reading was asked for
+/// before it was there (#2612).
+#[test]
+fn a_part_listed_since_the_last_reading_has_its_colours_read() {
+    let listed: BTreeMap<String, Listed> = [
+        ("shown", json!({})),
+        ("other", json!({})),
+        ("unread", json!({"error": {"code": "invalid_file"}})),
+    ]
+    .iter()
+    .map(|(id, v)| ((*id).to_owned(), Listed::from_json(v)))
+    .collect();
+    let mut view = view::View::default();
+    view.asks_looks(&listed);
+    let changed = |part: &str| json!({"parts": [{"part": part, "features": []}], "removed": []});
+    assert!(view.looks_may_change(&changed("other")), "none came yet");
+    let read = json!({"solids": [], "revisions": {"shown": "r1"}, "warnings": []});
+    view.answer(
+        view::Asked::Appearance(1),
+        answered(read),
+        &mut Effects::default(),
+    );
+    assert!(!view.looks_may_change(&changed("other")));
+    // `late` may be in the part list by now, but wasn't when it was asked.
+    for part in ["shown", "late", "unread"] {
+        assert!(view.looks_may_change(&changed(part)), "{part}");
+    }
+    let gone = json!({"parts": [], "removed": ["other"]});
+    assert!(view.looks_may_change(&gone));
+    for report in [
+        json!({"part": "other", "error": {"code": "invalid_file"}}),
+        json!({"part": "other", "kind": "assembly"}),
+    ] {
+        assert!(view.looks_may_change(&json!({"parts": [report], "removed": []})));
+    }
+    // Coloured again later: known by then, and shown, so read each time;
+    // one known and still not shown isn't.
+    let mut more = listed;
+    for id in ["late", "aside"] {
+        more.insert(id.to_owned(), Listed::from_json(&json!({})));
+    }
+    view.asks_looks(&more);
+    let read = json!({"solids": [], "revisions": {"shown": "r1", "late": "r1"}, "warnings": []});
+    view.answer(
+        view::Asked::Appearance(2),
+        answered(read),
+        &mut Effects::default(),
+    );
+    for _ in 0..2 {
+        assert!(view.looks_may_change(&changed("late")));
+    }
+    assert!(!view.looks_may_change(&changed("aside")));
+}
+
 /// Every part's drawings, and the tile's list, wanted again while a
 /// reading was on its way, are asked once it comes (#849).
 #[test]

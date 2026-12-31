@@ -32,6 +32,9 @@ pub struct View {
     /// The parts the last reading reached (what it shows and everything
     /// placed in it), at the working files; `None` until it comes.
     pub(super) looks_of: Option<std::collections::BTreeSet<String>>,
+    /// The plain parts the window knew when it asked for that reading: one
+    /// of these it didn't reach isn't shown.
+    pub(super) looks_knew: std::collections::BTreeSet<String>,
     /// The planes this window cuts with, and the gizmo's drag.
     pub sections: crate::core::section::Sections,
     /// Tools > Measure: on or off, its picks and what they measured.
@@ -181,9 +184,7 @@ impl Workspace {
             self.view.looks_again = true;
             return;
         }
-        self.view.looks_waiting = true;
-        self.view.looks_of = None;
-        self.view.looks_asked += 1;
+        self.view.asks_looks(&self.model.listed);
         let req = Request::AppearanceGet {
             part: self.model.focus.clone(),
             participant: None,
@@ -196,31 +197,10 @@ impl Workspace {
     }
 
     /// Whether a `model.changed` may change how what the window shows
-    /// looks: not when all it says is that parts outside it changed. A
-    /// reading of a large assembly is the daemon's dearest answer after
-    /// a write, and an agent's writes wait for it (#2612).
+    /// looks. At another revision, or in a draft, what is read isn't what
+    /// it names.
     pub(super) fn looks_may_change(&self, params: &Value) -> bool {
-        // At another revision, or in a draft, what is read isn't these.
-        let (None, Some(reached)) = (self.model_rev(), &self.view.looks_of) else {
-            return true;
-        };
-        if params["removed"].as_array().is_some_and(|r| !r.is_empty()) {
-            return true;
-        }
-        params["parts"].as_array().into_iter().flatten().any(|r| {
-            let part = r["part"].as_str().unwrap_or_default();
-            // An assembly may now place what is shown, or no longer, and a
-            // new part may be shown itself; one that can't be read may
-            // have been either.
-            reached.contains(part)
-                || r["kind"] == "assembly"
-                || r.get("error").is_some()
-                || self
-                    .model
-                    .listed
-                    .get(part)
-                    .is_none_or(|l| l.assembly || l.error.is_some())
-        })
+        self.model_rev().is_some() || self.view.looks_may_change(params)
     }
 
     /// Lays what the Appearance window drags over the daemon's looks.
@@ -685,6 +665,43 @@ impl View {
 }
 
 impl View {
+    /// A reading of the looks is asked for, with `listed` what the window
+    /// knows of the project's parts.
+    pub(super) fn asks_looks(&mut self, listed: &BTreeMap<String, Listed>) {
+        self.looks_waiting = true;
+        self.looks_asked += 1;
+        self.looks_of = None;
+        self.looks_knew = listed
+            .iter()
+            .filter(|(_, l)| !l.assembly && l.error.is_none())
+            .map(|(id, _)| id.clone())
+            .collect();
+    }
+
+    /// Whether a `model.changed` may change the looks last read: not when
+    /// all it says is that parts outside what is shown changed. A reading
+    /// of a large assembly is the daemon's dearest answer after a write,
+    /// and an agent's writes wait for it (#2612).
+    pub(super) fn looks_may_change(&self, params: &Value) -> bool {
+        let Some(reached) = &self.looks_of else {
+            return true;
+        };
+        if params["removed"].as_array().is_some_and(|r| !r.is_empty()) {
+            return true;
+        }
+        params["parts"].as_array().into_iter().flatten().any(|r| {
+            let part = r["part"].as_str().unwrap_or_default();
+            // An assembly may now place what is shown, or no longer, and a
+            // new part may be shown itself, though the part list may name
+            // it before this does; one that can't be read may have been
+            // either.
+            reached.contains(part)
+                || r["kind"] == "assembly"
+                || r.get("error").is_some()
+                || !self.looks_knew.contains(part)
+        })
+    }
+
     /// How `target` (a reference) is drawn now: its face, else its first
     /// body's base.
     pub fn look_of(&self, target: Option<&str>) -> crate::core::appearance::Face {
