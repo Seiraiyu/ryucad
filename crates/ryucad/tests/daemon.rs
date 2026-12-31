@@ -1565,3 +1565,175 @@ fn a_daemon_render_after_a_sub_assembly_batch_matches_a_fresh_one() {
     );
     cli(&f, &["daemon", "stop"]);
 }
+
+/// A project whose daemon takes `starts_ms` to start (#1875), and is given
+/// up on after `limit_ms`.
+struct Slow {
+    f: Fixture,
+    starts_ms: &'static str,
+    limit_ms: &'static str,
+}
+
+impl Slow {
+    fn cmd(&self, args: &[&str]) -> Command {
+        let mut c = Command::new(cargo_bin("ryucad"));
+        c.current_dir(&self.f.root)
+            .args(args)
+            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+            .env(RUNTIME_DIR_VAR, &self.f.run)
+            .env("RYUCAD_CONFIG_DIR", self.f.run.with_file_name("config"))
+            .env("RYUCAD_CACHE_DIR", self.f.run.with_file_name("cache"))
+            // A daemon that started after its test ends goes by itself.
+            .env("RYUCAD_IDLE_TIMEOUT", "5")
+            .env(ryu_session::daemon::TEST_START_VAR, self.starts_ms)
+            .env(ryu_session::client::TEST_ALIVE_WAIT_VAR, self.limit_ms)
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .stderr(Stdio::piped());
+        c
+    }
+
+    fn run(&self, args: &[&str]) -> (i32, Value, String) {
+        let out = self.cmd(args).output().unwrap();
+        (
+            out.status.code().unwrap(),
+            serde_json::from_slice(&out.stdout).unwrap(),
+            String::from_utf8(out.stderr).unwrap(),
+        )
+    }
+}
+
+fn slow(starts_ms: &'static str, limit_ms: &'static str) -> Slow {
+    Slow {
+        f: fixture(),
+        starts_ms,
+        limit_ms,
+    }
+}
+
+/// #1875: past the 5 s the CLI once waited, the daemon still answers, and
+/// only stderr says that it was waited for.
+#[test]
+fn a_slow_daemon_is_waited_for_and_only_stderr_says_so() {
+    let p = slow("6000", "60000");
+    let (code, v, err) = p.run(&["part", "create", "a"]);
+    assert_eq!((code, &v["ok"]), (0, &Value::Bool(true)), "{v}");
+    assert_eq!(v["warnings"], serde_json::json!([]), "{v}");
+    assert_eq!(
+        err.trim(),
+        "ryucad: waiting for the project's daemon to start"
+    );
+    let (_, v, err) = p.run(&["part", "list"]);
+    assert_eq!((v["ok"].as_bool(), err.as_str()), (Some(true), ""), "{v}");
+}
+
+/// The daemon may come up and write for another client, and nothing locks
+/// a project between two processes (#2553).
+#[test]
+fn a_write_is_refused_while_the_daemon_is_still_starting() {
+    let p = slow("20000", "300");
+    let (code, v, _) = p.run(&["part", "create", "a"]);
+    assert_ne!(code, 0);
+    assert_eq!(v["error"]["code"], "daemon", "{v}");
+    let text = v["error"]["message"].as_str().unwrap();
+    assert!(text.contains("nothing was written; try again"), "{text}");
+    assert!(!p.f.root.join("parts/a").exists());
+    let (code, v, _) = p.run(&["part", "list"]);
+    assert_eq!(code, 0, "{v}");
+    let warning = v["warnings"][0].as_str().unwrap();
+    assert!(warning.ends_with("; ran in process"), "{warning}");
+}
+
+#[test]
+fn a_session_refuses_a_write_while_the_daemon_is_still_starting() {
+    let p = slow("3000", "300");
+    let mut child = p.cmd(&["session", "--stdio"]).spawn().unwrap();
+    let mut out = BufReader::new(child.stdout.take().unwrap());
+    let mut to = child.stdin.take().unwrap();
+    let mut ask = |method: &str, params: Value| -> Value {
+        let req =
+            serde_json::json!({"jsonrpc": "2.0", "id": 1, "method": method, "params": params});
+        writeln!(to, "{req}").unwrap();
+        let mut line = String::new();
+        out.read_line(&mut line).unwrap();
+        serde_json::from_str(&line).unwrap()
+    };
+    let part = serde_json::json!({"part": "a"});
+    let v = ask("part.create", part.clone());
+    assert!(
+        v["error"].to_string().contains("nothing was written"),
+        "{v}"
+    );
+    assert!(!p.f.root.join("parts/a").exists());
+    let v = ask("part.list", serde_json::json!({}));
+    assert!(v["result"].is_object(), "{v}");
+    // Its daemon is up by then, and the session goes through it.
+    let start = Instant::now();
+    while ask("part.create", part.clone())["result"].is_null() {
+        assert!(start.elapsed() < Duration::from_secs(60));
+        std::thread::sleep(Duration::from_millis(100));
+    }
+    let v = ask("undo", serde_json::json!({}));
+    assert!(v["result"].is_object(), "undo needs the daemon: {v}");
+    drop(to);
+    assert!(child.wait().unwrap().success());
+}
+
+/// The advice of `undo` with no daemon: to drop a flag only if it was given.
+#[test]
+fn undo_without_a_daemon_says_what_to_do() {
+    let p = slow("20000", "300");
+    let text = |args: &[&str]| {
+        p.run(args).1["error"]["message"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert!(text(&["--no-daemon", "undo"]).contains("drop --no-daemon"));
+    let e = text(&["undo"]);
+    assert!(e.contains("try again") && !e.contains("--no-daemon"), "{e}");
+    // A read that needs the live session runs here, and says the same.
+    let e = text(&["select", "a"]);
+    assert!(e.contains("try again") && !e.contains("--no-daemon"), "{e}");
+}
+
+/// Ctrl+C while the daemon starts: the CLI goes at once, a long request
+/// too, nothing is sent, and the daemon is left to start.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_while_waiting_stops_at_once() {
+    for (args, code) in [
+        (&["part", "create", "a"][..], None),
+        (&["check"][..], Some(4)),
+    ] {
+        let p = slow("8000", "60000");
+        let child = p.cmd(args).spawn().unwrap();
+        // Its daemon was started, so it waits.
+        let log = p.f.endpoint().log;
+        let start = Instant::now();
+        while !log.exists() {
+            assert!(start.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        std::thread::sleep(Duration::from_millis(500));
+        let at = Instant::now();
+        // SAFETY: a signal to a child this test spawned.
+        assert_eq!(
+            unsafe { libc::kill(i32::try_from(child.id()).unwrap(), libc::SIGINT) },
+            0
+        );
+        let out = child.wait_with_output().unwrap();
+        assert!(at.elapsed() < Duration::from_secs(3), "{:?}", at.elapsed());
+        assert_eq!(out.status.code(), code, "{args:?}");
+        if code.is_some() {
+            let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+            assert_eq!(v["error"]["code"], "cancelled", "{v}");
+        }
+        assert!(!p.f.root.join("parts/a").exists());
+        let start = Instant::now();
+        while !std::fs::read_to_string(&log).unwrap().contains("serving") {
+            assert!(start.elapsed() < Duration::from_secs(60));
+            std::thread::sleep(Duration::from_millis(50));
+        }
+    }
+}
