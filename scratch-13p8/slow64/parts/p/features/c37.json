@@ -1,0 +1,15 @@
+{
+  "angle": "360 deg",
+  "axis": "z",
+  "count": "24",
+  "features": [
+    "h37"
+  ],
+  "form": "circular",
+  "format": 3,
+  "kind": "ryucad.feature",
+  "targets": [
+    "t37"
+  ],
+  "type": "pattern"
+}

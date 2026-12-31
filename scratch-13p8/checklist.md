@@ -15,6 +15,7 @@ Nothing is tagged without the coxswain's word.
    - #2574, #2628 in the window (Xvfb): Cancel while shapes load; close with a write waiting, both choices. The picture of *Not saved yet*.
    - The kernel didn't change: `last-release/byhand.sh` and `scripts/check.sh` give the same shapes and volumes as v0.13.7.
    - Known issues in the notes: `run/k2355-user.py`, `scripts/round.py`, `run/k2567.py`, `run/overlap2641.py` still give what the notes say.
+   - **Scripts, each run on v0.13.7 and on a debug build of the picks on 2026-12-31, all right:** `run/cli138.py <ryucad> projects/grid-case`; `run/wclose.sh <bin> <out> <display> wait|stay|leave`; `run/wcancel.sh <bin> <project> <out> <display> cancel|none` (64 bodies for a release build: `v0.13.8/slow64`, the 8-body `slow` for a debug one); `run/wbranches.sh <bin> <out> <display>`; `run/k2355-360.py`. The figures in the notes from debug builds are measured again on pre.1.
 5. **Notes.** Every figure in `notes-draft.md` measured before v0.13.8 is checked again on pre.1 or named as older.
 6. **e2e report**, reviewed. Then wait for the go.
 7. **Final tag** `v0.13.8` on the go, at the same commit. Notes under the generated list and read back; latest; 8 assets; PyPI install; the final e2e run; the card's tag; the README's install line; epic 27118 closed.
