@@ -1,0 +1,65 @@
+name: scratch ryumfg 1b count
+on:
+  push:
+    branches: [scratch/ryumfg-1b-count]
+defaults:
+  run:
+    shell: bash -o pipefail {0}
+jobs:
+  census:
+    name: ${{ matrix.b }} ${{ matrix.w }} ${{ matrix.n }}
+    strategy:
+      fail-fast: false
+      max-parallel: 6
+      matrix:
+        include:
+          - {w: small, n: 0, of: 1, b: print}
+          - {w: small, n: 0, of: 1, b: final}
+          - {w: switchwire, n: 0, of: 4, b: final}
+          - {w: switchwire, n: 1, of: 4, b: final}
+          - {w: switchwire, n: 2, of: 4, b: final}
+          - {w: switchwire, n: 3, of: 4, b: final}
+          - {w: switchwire, n: 0, of: 16, b: print}
+          - {w: switchwire, n: 1, of: 16, b: print}
+          - {w: switchwire, n: 2, of: 16, b: print}
+          - {w: switchwire, n: 3, of: 16, b: print}
+          - {w: switchwire, n: 4, of: 16, b: print}
+          - {w: switchwire, n: 5, of: 16, b: print}
+          - {w: switchwire, n: 6, of: 16, b: print}
+          - {w: switchwire, n: 7, of: 16, b: print}
+          - {w: switchwire, n: 8, of: 16, b: print}
+          - {w: switchwire, n: 9, of: 16, b: print}
+          - {w: switchwire, n: 10, of: 16, b: print}
+          - {w: switchwire, n: 11, of: 16, b: print}
+          - {w: switchwire, n: 12, of: 16, b: print}
+          - {w: switchwire, n: 13, of: 16, b: print}
+          - {w: switchwire, n: 14, of: 16, b: print}
+          - {w: switchwire, n: 15, of: 16, b: print}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: tools, fetch-depth: 0}
+      - uses: actions/checkout@v4
+        with: {path: src, ref: "d2dbe7d2984a6f1e9890d6d1c709351a56a9406e"}
+      - if: matrix.b == 'print'
+        run: cd src && python3 -I ../tools/scratch-print9.py && git diff --stat
+      - uses: Swatinem/rust-cache@v2
+        with: {workspaces: src, cache-on-failure: true, shared-key: ryumfg-count}
+      - working-directory: src
+        run: cargo build --release -p ryucad
+      - run: |
+          mkdir -p /tmp/w /tmp/out && cp src/target/release/ryucad /tmp/w/ryucad && cp tools/scratch-census.py /tmp/w/census.py
+          sha256sum /tmp/w/ryucad | tee /tmp/out/binary.txt
+          git -C tools archive origin/scratch/ryumfg-0a probes/repros/block-1 | tar -x -C /tmp/w
+      - if: matrix.w == 'small'
+        run: for w in block nist committed; do RYUCAD_NO_DAEMON=1 python3 -I -B /tmp/w/census.py /tmp/w/ryucad /tmp/out $w $PWD/src 2>>/tmp/out/slots-small.txt; done
+      - if: matrix.w == 'switchwire'
+        env:
+          ONLY: ${{ matrix.b == 'final' && '["nema17-black-v3", "stealthburner_body", "toolhead-revo-voron-front", "meanwell_lrs-350-24_updated-v1", "100uf-35v-6-3x7", "mw-rs-25-v1", "drive_gear", "v7_wo_fanv7_fitment_cad_wo_fan_1-3", "lcd_board", "4010-axial-fan", "toolhead-revo-voron-rear", "xz-block-right-body", "keyback-v1", "door-hinge", "m3-threaded-insert-v1", "motor_plate", "m2x10-screw", "f695-2rs-v1-1-1", "f695-zz", "6020-housing-1", "f695-2rs-v1-1-2", "m5x40-shcs-2", "rgbw_led_pcb", "m5x10-bhcs-10", "m5x10-bhcs-4-1", "2-pin-connector-18", "2-pin-connector-25", "10x11-unfixed-end-v1", "sd", "component6"]' || '' }}
+        run: |
+          (cd src && sh scripts/fetch-corpus.sh)
+          RYUCAD_NO_DAEMON=1 python3 -I -B /tmp/w/census.py /tmp/w/ryucad /tmp/out switchwire $PWD/src ${{ matrix.n }} ${{ matrix.of }} 2>/tmp/out/slots-${{ matrix.n }}.txt
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: "${{ matrix.b }}-${{ matrix.w }}-${{ matrix.n }}", path: /tmp/out}
