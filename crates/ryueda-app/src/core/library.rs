@@ -124,6 +124,9 @@ pub struct Lib {
     /// How many of each `lib.list` counts.
     pub counts: BTreeMap<Kind, u64>,
     pub faults: usize,
+    /// Why the library couldn't be read, such as a folder that isn't
+    /// there: nothing of it is listed (#1969).
+    pub error: Option<String>,
     /// Each kind's rows, once listed.
     pub rows: BTreeMap<Kind, Vec<Row>>,
 }
@@ -142,6 +145,12 @@ pub fn libs(v: &Value) -> Vec<Lib> {
                 .map(|k| (*k, l[k.list().1].as_u64().unwrap_or(0)))
                 .collect(),
             faults: l["faults"].as_array().map_or(0, Vec::len),
+            error: l["error"].is_object().then(|| {
+                l["error"]["message"]
+                    .as_str()
+                    .unwrap_or("can't be read")
+                    .to_owned()
+            }),
             rows: BTreeMap::new(),
         })
         .collect();
@@ -384,10 +393,12 @@ impl Library {
         self.read = true;
     }
 
-    /// The lists to ask for: each kind of each library not yet listed.
+    /// The lists to ask for: each kind of each library not yet listed;
+    /// none of a library that can't be read.
     pub fn unlisted(&self) -> Vec<(String, Kind)> {
         self.libs
             .iter()
+            .filter(|l| l.error.is_none())
             .flat_map(|l| {
                 Kind::ALL
                     .into_iter()
@@ -531,6 +542,27 @@ mod tests {
         again.listed(&json!({"libraries": [{"alias": "self", "revision": "s2"}]}));
         assert!(again.libs[0].rows.is_empty());
         assert_eq!(l.categories(), ["capacitor", "resistor"]);
+    }
+
+    /// #1969: a library whose folder is missing keeps why, and is asked
+    /// for no lists; read again, it is a library like any other.
+    #[test]
+    fn a_library_that_cant_be_read_keeps_why() {
+        let mut l = Library::default();
+        l.listed(&json!({"libraries": [
+            {"alias": "passives", "path": "../passives", "error": {
+                "code": "library_missing", "message": "library passives: no folder at ../passives", "details": {}}},
+            {"alias": "self", "revision": "s1", "libcomps": 2, "faults": []},
+        ]}));
+        assert_eq!(l.libs[0].error, None);
+        assert_eq!(
+            l.libs[1].error.as_deref(),
+            Some("library passives: no folder at ../passives")
+        );
+        assert!(l.unlisted().iter().all(|(a, _)| a == "self"));
+        l.listed(&json!({"libraries": [{"alias": "passives", "revision": "p1"}]}));
+        assert_eq!(l.libs[0].error, None);
+        assert_eq!(l.unlisted().len(), Kind::ALL.len());
     }
 
     #[test]

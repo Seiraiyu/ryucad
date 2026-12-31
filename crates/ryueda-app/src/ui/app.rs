@@ -96,7 +96,7 @@ impl App {
             compare_with: None,
             focused: true,
             recent: Vec::new(),
-            opener: Box::new(crate::ui::platform::open_url),
+            opener: ryu_app::links::opener("ryueda-app", ryueda::browse::BROWSER),
             // Unknown until the first frame, which opens the Conflicts tile
             // or closes one a saved layout kept.
             merging: None,
@@ -791,10 +791,7 @@ impl eframe::App for App {
         self.frame(ui, gpu.as_ref());
         // Links open here, not in egui-winit: its `links` feature would
         // add a crate (#1967).
-        let urls = ui
-            .ctx()
-            .output_mut(|o| crate::ui::platform::take_urls(&mut o.commands));
-        for url in urls {
+        for url in ryu_app::links::clicked(ui.ctx()) {
             (self.opener)(&url);
         }
     }
