@@ -1,48 +1,37 @@
-name: scratch check
+name: scratch pictures
 on:
   push:
-    branches: ['cox/scratch-r60a-*']
+    branches: ['cox/scratch-r60d-*']
 permissions:
   contents: read
 concurrency:
-  group: scratch-r60a
+  group: scratch-r60d
   cancel-in-progress: true
 env:
   CARGO_INCREMENTAL: 0
   CARGO_PROFILE_DEV_DEBUG: 0
   CARGO_PROFILE_TEST_DEBUG: 0
 jobs:
-  clippy:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install
-      - run: cargo fmt --all --check
-      - run: cargo clippy -p ryu-app -p ryucad-app --all-targets -- -D warnings
-  unit:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install
-      - run: cargo test --no-fail-fast -p ryu-app -p ryucad-app --lib --test panels
-  daemon:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install
-      - run: cargo build -p ryucad
-      - run: cargo test --no-fail-fast -p ryucad-app --test opening --test assemblies --test reconnect --test annotations --test deps --test compare --test people
-  window:
+  pictures:
     runs-on: ubuntu-latest
     timeout-minutes: 120
+    env:
+      RYUCAD_REQUIRE_GPU: 1
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
       - run: sh scripts/apt-install.sh mesa-vulkan-drivers
       - run: cargo build -p ryucad
-      - run: cargo test --no-fail-fast -p ryucad-app --test window
+      - run: cargo test --no-fail-fast -p ryucad-app --test snapshot
+      - if: always()
+        run: cargo test --no-fail-fast -p ryucad-app --test looks
         env:
-          RYUCAD_REQUIRE_GPU: 1
+          UPDATE_SNAPSHOTS: 1
+          RYUCAD_PICTURES_KEEP: /tmp/kept
+      - if: always()
+        run: git status --short && mkdir -p /tmp/kept/snapshots && cp crates/ryucad-app/tests/snapshots/*.png /tmp/kept/snapshots/
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with:
+          name: pictures
+          path: /tmp/kept
