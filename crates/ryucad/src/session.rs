@@ -123,7 +123,7 @@ pub struct Session {
     /// rebuilds, by what it was counted from (the epoch, the names learnt,
     /// the models and verdicts kept, the files kept open): counted again
     /// only when one of them moves.
-    fixed_key: Option<[u64; 7]>,
+    fixed_key: Option<[u64; 8]>,
     /// Where this session's writes go (see [`Sink`]).
     sink: Sink,
 }
@@ -333,6 +333,7 @@ impl Session {
             self.caches.verdicts(),
             crate::import::opened_bytes(),
             self.store.results.len() as u64,
+            self.caches.file_styles().looks(),
         ];
         if self.fixed_key == Some(key) {
             return;
@@ -356,6 +357,7 @@ impl Session {
             occurrences: self.store.assembly_occurrences(&self.project),
             opened_bytes: key[5],
             verdicts: key[4],
+            file_looks: key[7],
         };
         self.fixed_key = Some(key);
     }
@@ -986,6 +988,8 @@ impl Session {
             .summaries
             .retain(|id, (key, ..)| current(id, key));
         self.store.budget.retain(|id| live.contains_key(id));
+        let styles = self.caches.file_styles_mut();
+        styles.retain(|id| live.contains_key(id));
         self.caches.changed(Moved::Files);
     }
 
