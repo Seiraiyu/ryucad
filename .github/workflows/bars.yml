@@ -80,7 +80,7 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: 0
         run: |
           bash -n scripts/zz-load.sh
-          rm -rf target/new; git worktree prune; git worktree add -f --detach target/new origin/cox/fix-2612-kept-styles
+          rm -rf target/new; git worktree prune; git worktree add -f --detach target/new origin/cox/fix-2612-answer
           cp crates/ryucad-app/tests/zz_load.rs target/new/crates/ryucad-app/tests/
           git log --oneline -1; git -C target/new log --oneline -1
           for d in . target/new; do python3 scripts/zz-instrument.py $d; done
@@ -88,7 +88,6 @@ jobs:
           CARGO_TARGET_DIR=$PWD/target cargo check -j 2 -p ryucad-app --test zz_load --example ryucad-test
           wait $new || { grep -A12 '^error' new.txt; exit 1; }
           tail -1 new.txt
-          (cd target/new && cat ../../scripts/zz/patch.rs >> crates/ryucad/src/file_styles.rs && cp ../../scripts/zz/zz_size.rs crates/ryucad/tests/ && CARGO_TARGET_DIR=$PWD/target cargo check -p ryucad --test zz_size && rm crates/ryucad/tests/zz_size.rs && git checkout crates/ryucad/src/file_styles.rs)
       - name: Build
         run: |
           lscpu | grep 'Model name'; nproc; uptime; free -g | head -2
@@ -113,12 +112,6 @@ jobs:
           echo "PERF=$p" >> "$GITHUB_ENV"
       - name: Runs
         run: bash scripts/zz-load.sh
-      - name: Size
-        if: always()
-        run: |
-          cd target/new; cat ../../scripts/zz/patch.rs >> crates/ryucad/src/file_styles.rs; cp ../../scripts/zz/zz_size.rs crates/ryucad/tests/
-          export ZZ_FILE="$GITHUB_WORKSPACE/target/corpus/voron/V0.2R1 Master Assembly v63.step"
-          CARGO_TARGET_DIR=$PWD/target cargo test -p ryucad --release --test zz_size -- --ignored --nocapture 2>&1 | grep -E 'SIZE|panicked|test result|^error|^ +-->'
       - name: No daemon left
         if: always()
         run: |
@@ -126,10 +119,9 @@ jobs:
             { [ "$(readlink "$p/exe")" != "$PWD/target/release/ryucad" ] && [ "$(readlink "$p/exe")" != "$PWD/target/new/target/release/ryucad" ]; } || kill -9 "${p#/proc/}"
           done
           rm -rf "$ZZ_DIR" target/new
-  tests:
-    if: inputs.args == 'tests'
+  same:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     defaults:
       run:
         shell: bash
@@ -138,19 +130,19 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: cox/fix-2612-kept-styles
+          fetch-depth: 0
       - run: rustup toolchain install
-      - run: cargo fmt --all -- --check
-      - name: The new test, and the same with nothing kept
+      - name: Main's own answer beside the new one
         run: |
-          t() { cargo test -p ryucad --lib -- --exact file_styles::tests::$1 2>&1 | tee t.txt | tail -25; grep -q '1 passed' t.txt; }
-          t a_parts_file_colours_are_worked_out_once
-          f=crates/ryucad/src/file_styles.rs
-          sed -i 's/&& from.len() == now.len()/\&\& false/' $f; ! git diff --quiet $f
-          if t a_parts_file_colours_are_worked_out_once; then echo "PASSES WITH NOTHING KEPT"; exit 1; fi
-          git checkout $f
-          sed -i 's/&& self.file == now.file/\&\& true/' $f; ! git diff --quiet $f
-          if t a_parts_file_colours_are_worked_out_once; then echo "NOTE: the test passes when the file is not looked at"; fi
-          git checkout $f; echo MUTATION-FAILED-AS-IT-SHOULD
-      - run: cargo clippy -p ryucad --all-targets -- -D warnings
-        if: always()
+          git worktree add -f --detach new origin/cox/fix-2612-answer; cd new
+          python3 ../scripts/zz/same.py "$(git merge-base origin/main HEAD)"
+          cp ../scripts/zz/zz_looks.rs crates/ryucad/tests/
+          export CARGO_TARGET_DIR=$PWD/target
+          cargo check -p ryucad --test zz_looks
+      - run: sh scripts/fetch-corpus.sh | tail -3
+      - name: Answers
+        run: |
+          set -o pipefail
+          export ZZ_FILES="$(find "$PWD/crates/ryustep/tests/data" "$PWD/crates/ryustep/tests/corpus" -name '*.st*p' -o -name '*.STEP' | sort; echo "$PWD/target/corpus/voron/V0.2R1 Master Assembly v63.step"; find "$PWD/target/corpus/voron" -iname '*switchwire*.st*p' | sed 's/^/ref:/')"
+          echo "$ZZ_FILES"
+          cd new; CARGO_TARGET_DIR=$PWD/target cargo test -p ryucad --release --test zz_looks -- --ignored --nocapture

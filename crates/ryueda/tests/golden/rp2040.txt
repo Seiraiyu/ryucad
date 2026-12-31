@@ -1,7 +1,7 @@
 # ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
 board.lint.rp2040 eb4945f4a9c9d601975ac371604f15be
 board.rp2040.bottom.svg 773921b66bb0dab1c567da285840249e
-board.rp2040.drc 1a66e6390abe0cd0192e72b71182e026
+board.rp2040.drc 2f628aab2297651c527425db21994a30
 board.rp2040.export.manifest.json 20b7b491e0b7281d975ab3695eb8e518
 board.rp2040.export.pico-bom-jlc.csv 8e1b15009bb214592862885e05fe1477
 board.rp2040.export.pico-bom.csv 4146673914ed9bb532b1f8b7f097f4c8

@@ -9,6 +9,7 @@ use crate::activity::Files;
 use crate::error::Result;
 use serde_json::{Value, json};
 use std::path::Path;
+use std::sync::Arc;
 
 pub use ryu_git::repo::{
     Branch, MergeState, Revision, Step, Unmerged, Worktree, not_a_repo, same_text,
@@ -63,17 +64,204 @@ pub fn release_guard(
 /// `ryu-review` (plan 8.A).
 pub use ryu_review::github_repo;
 
+/// Names a file in a daemon's environment: while there is one, a walk of
+/// the history for `history.log` waits once it is made, having written
+/// `<file>.waiting`. For tests of who waits for a walk; read once.
+pub const TEST_HOLD_VAR: &str = "RYUCAD_TEST_HOLD_HISTORY";
+
+fn test_hold() {
+    static FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    if let Some(file) = FILE.get_or_init(|| std::env::var_os(TEST_HOLD_VAR).map(Into::into))
+        && file.exists()
+    {
+        // no session: a test's own file, beside the one it named.
+        let _ = std::fs::write(file.with_extension("waiting"), "");
+        while file.exists() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
+    }
+}
+
+/// How many commits `history.log` gives unless told.
+pub(crate) const HISTORY: usize = 50;
+
+/// The commits a walk of the history from `head` found that touch the
+/// project, or its folder `under`: at most `limit` of them.
+#[derive(Debug)]
+pub(crate) struct Walk {
+    head: String,
+    under: Option<String>,
+    limit: usize,
+    commits: Vec<Value>,
+    /// Whether another walk from `head` would find the same: not in a
+    /// shallow clone, whose history can grow under commits it has.
+    lasting: bool,
+}
+
+impl Walk {
+    /// Walks the history. `walked` is called once it has.
+    fn make(
+        repo: &Repo,
+        head: &str,
+        under: Option<&str>,
+        limit: usize,
+        walked: impl FnOnce(),
+    ) -> Result<Walk> {
+        // Asked before the walk and after it: a clone completed meanwhile
+        // was walked as far as it went before (as #2613).
+        let whole = !repo.is_shallow();
+        let commits = repo.log_from(head, under, limit)?;
+        walked();
+        Ok(Walk {
+            head: head.to_owned(),
+            under: under.map(str::to_owned),
+            limit,
+            commits,
+            lasting: whole && !repo.is_shallow(),
+        })
+    }
+
+    /// The first `limit` commits from `head` that touch `under`, if this
+    /// walk was of those and went far enough.
+    fn answer(&self, head: &str, under: Option<&str>, limit: usize) -> Option<Vec<Value>> {
+        let far = limit <= self.limit || self.commits.len() < self.limit;
+        (self.head == head && self.under.as_deref() == under && far)
+            .then(|| self.commits.iter().take(limit).cloned().collect())
+    }
+
+    /// Its size: the commits, and the files each says it changed.
+    fn rows(&self) -> usize {
+        let files = |c: &Value| c["files"].as_array().map_or(0, Vec::len);
+        self.commits.iter().map(|c| 1 + files(c)).sum()
+    }
+}
+
+/// The walks a session keeps for `history.log`: for a part few commits
+/// touch, a walk is of the whole history (3 s for 50,000 commits).
+/// Commits never change, so neither does a walk from one.
+#[derive(Debug, Default)]
+pub(crate) struct Walks {
+    /// Walks from the head last walked from, the latest made last.
+    kept: Vec<Arc<Walk>>,
+    /// The walk made before the lock for the request being answered,
+    /// which takes it, whether or not it is kept.
+    made: Option<Arc<Walk>>,
+}
+
+impl Walks {
+    /// How many rows ([`Walk::rows`]) the kept walks have between them.
+    const ROWS: usize = 20_000;
+
+    /// The walks to look in before making one without the lock; one made
+    /// for an earlier request that never took it is let go of.
+    pub(crate) fn known(&mut self) -> Vec<Arc<Walk>> {
+        self.made = None;
+        self.kept.clone()
+    }
+
+    /// Takes in the walk made for the request about to be answered.
+    pub(crate) fn put(&mut self, walk: Arc<Walk>) {
+        self.keep(walk.clone());
+        self.made = Some(walk);
+    }
+
+    fn keep(&mut self, walk: Arc<Walk>) {
+        if !walk.lasting {
+            return;
+        }
+        self.kept
+            .retain(|w| w.head == walk.head && w.under != walk.under);
+        self.kept.push(walk);
+        let mut rows = 0;
+        let fit = |w: &&Arc<Walk>| {
+            rows += w.rows();
+            rows <= Self::ROWS
+        };
+        let n = self.kept.iter().rev().take_while(fit).count();
+        self.kept.drain(..self.kept.len() - n);
+    }
+
+    /// The commits asked for, walked to unless a walk here has them.
+    fn commits(
+        &mut self,
+        repo: &Repo,
+        head: &str,
+        under: Option<&str>,
+        limit: usize,
+    ) -> Result<Vec<Value>> {
+        let made = self.made.take();
+        if let Some(c) = made
+            .iter()
+            .chain(&self.kept)
+            .find_map(|w| w.answer(head, under, limit))
+        {
+            return Ok(c);
+        }
+        let walk = Arc::new(Walk::make(repo, head, under, limit, test_hold)?);
+        self.keep(walk.clone());
+        Ok(walk.commits.clone())
+    }
+}
+
+/// A part's folder in the project.
+fn part_folder(part: &str) -> String {
+    format!("parts/{part}")
+}
+
+/// The walk `history.log` will need, made before it takes the daemon's
+/// lock; `None` where `known` has it, and for a part that isn't there.
+/// Whatever goes wrong here, [`history`] meets again and says.
+pub(crate) fn walk_ahead(
+    root: &Path,
+    known: &[Arc<Walk>],
+    part: Option<&str>,
+    limit: usize,
+) -> Option<Arc<Walk>> {
+    let under = part.map(part_folder);
+    let under = under.as_deref();
+    if under.is_some_and(|u| !root.join(u).is_dir()) {
+        return None;
+    }
+    let repo = repo(root).ok()?;
+    let mut walk = None;
+    // Again where someone committed during a walk, which `history` would
+    // otherwise make again with the lock held.
+    for _ in 0..3 {
+        let head = repo.head_commit()?;
+        if known
+            .iter()
+            .chain(&walk)
+            .any(|w| w.answer(&head, under, limit).is_some())
+        {
+            break;
+        }
+        walk = Some(Arc::new(
+            Walk::make(&repo, &head, under, limit, test_hold).ok()?,
+        ));
+    }
+    walk
+}
+
 /// `history.log`: the project's commits (or a part's), and what is
 /// uncommitted.
-pub fn history(root: &Path, files: &Files, part: Option<&str>, limit: usize) -> Result<Value> {
+pub(crate) fn history(
+    root: &Path,
+    files: &Files,
+    walks: &mut Walks,
+    part: Option<&str>,
+    limit: usize,
+) -> Result<Value> {
     let Some(repo) = Repo::open(root)? else {
         return Ok(
             json!({"repository": false, "commits": [], "uncommitted": [],
                          "warnings": [not_a_repo(root)]}),
         );
     };
-    let under = part.map(|p| format!("parts/{p}"));
-    let commits = repo.log(under.as_deref(), limit)?;
+    let under = part.map(part_folder);
+    let commits = match repo.head_commit() {
+        Some(head) => walks.commits(&repo, &head, under.as_deref(), limit)?,
+        None => Vec::new(),
+    };
     let mut uncommitted = repo.uncommitted(files)?;
     if let Some(u) = &under {
         let prefix = format!("{u}/");
@@ -185,6 +373,136 @@ pub(crate) mod tests {
     fn crlf_is_lf() {
         assert!(same_text(b"a\r\nb\r\n", b"a\nb\n"));
         assert!(!same_text(b"a\nb", b"a\nc"));
+    }
+
+    /// `super::history` with no walk known.
+    fn history(root: &Path, files: &Files, part: Option<&str>, limit: usize) -> Result<Value> {
+        super::history(root, files, &mut Walks::default(), part, limit)
+    }
+
+    /// A project whose first commit has the parts `p` and `q`, and `n`
+    /// more commits that touch neither.
+    fn walked(n: usize) -> (tempfile::TempDir, Session) {
+        let (dir, mut s) = fresh();
+        for part in ["p", "q"] {
+            call(&mut s, "part.create", json!({"part": part})).unwrap();
+        }
+        git(dir.path(), &["init", "-q", "-b", "main"]);
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-q", "-m", "parts"]);
+        for _ in 0..n {
+            let args = ["commit", "-q", "--allow-empty", "-m", "nothing"];
+            git(dir.path(), &args);
+        }
+        (dir, s)
+    }
+
+    fn subjects(v: &Value) -> Vec<&str> {
+        let commits = v["commits"].as_array().unwrap().iter();
+        commits.map(|c| c["subject"].as_str().unwrap()).collect()
+    }
+
+    /// `history.log` walks before it takes the daemon's lock, and not
+    /// twice from one head: a walk put wrong where it is kept is what the
+    /// answer says. A new head is walked from afresh.
+    #[test]
+    fn walks_are_made_before_the_lock_and_kept() {
+        let (dir, s) = walked(3);
+        let mut slot = Some(s);
+        let asked = |part: &str| crate::proto::Request::HistoryLog {
+            part: Some(part.into()),
+            limit: None,
+        };
+        let mut ask = |part: &str| {
+            let ready = crate::server::prepare(&mut slot, &asked(part)).unwrap()();
+            let s = slot.as_mut().unwrap();
+            ready(s);
+            let made = s.caches_mut().walks_mut().made.is_some();
+            let v = call(s, "history.log", json!({"part": part})).unwrap();
+            assert!(s.caches_mut().walks_mut().made.is_none());
+            (made, v, s.caches_mut().walks_mut().kept.clone())
+        };
+        let (made, v, kept) = ask("p");
+        assert!(made, "nothing was walked before the lock");
+        assert_eq!((subjects(&v), kept.len()), (vec!["parts"], 1));
+        let (made, _, kept) = ask("p");
+        assert!(!made, "the same walk was made twice");
+        assert_eq!(kept.len(), 1);
+        assert_eq!(ask("q").2.len(), 2);
+        // A part that isn't there is refused with no walk.
+        assert!(walk_ahead(dir.path(), &[], Some("r"), 50).is_none());
+
+        std::fs::write(dir.path().join("parts/p/note.txt"), "x").unwrap();
+        git(dir.path(), &["add", "."]);
+        git(dir.path(), &["commit", "-q", "-m", "on p"]);
+        let (made, v, kept) = ask("p");
+        assert!(made);
+        assert_eq!(subjects(&v), ["on p", "parts"]);
+        assert_eq!(kept.len(), 1, "the old head's walks stayed");
+    }
+
+    /// What is kept answers what a fresh walk would, for any limit.
+    #[test]
+    fn a_kept_walk_answers_no_more_than_it_knows() {
+        let (dir, _s) = walked(0);
+        for n in 0..3 {
+            std::fs::write(dir.path().join("parts/p/note.txt"), format!("{n}")).unwrap();
+            git(dir.path(), &["add", "."]);
+            git(dir.path(), &["commit", "-q", "-m", &format!("p{n}")]);
+        }
+        let repo = repo(dir.path()).unwrap();
+        let head = repo.head_commit().unwrap();
+        let mut walks = Walks::default();
+        for limit in [2, 1, 3, 0, 4, 9, 50, 2] {
+            for part in [Some("p"), None, Some("q")] {
+                let under = part.map(part_folder);
+                let got = walks.commits(&repo, &head, under.as_deref(), limit);
+                let want = repo.log(under.as_deref(), limit).unwrap();
+                assert_eq!(got.unwrap(), want, "{part:?} {limit}");
+            }
+        }
+        // The walks kept stay within their size, the latest first.
+        let big = |under: &str, files: usize| {
+            Arc::new(Walk {
+                head: head.clone(),
+                under: Some(under.into()),
+                limit: 50,
+                commits: vec![json!({"files": vec![0; files]})],
+                lasting: true,
+            })
+        };
+        walks.keep(big("a", Walks::ROWS / 2));
+        walks.keep(big("b", Walks::ROWS / 2));
+        let kept: Vec<_> = walks.kept.iter().map(|w| w.under.as_deref()).collect();
+        assert_eq!(kept, [Some("b")]);
+        walks.keep(big("c", Walks::ROWS));
+        assert!(walks.kept.is_empty());
+    }
+
+    /// A shallow clone's walk answers its own request and isn't kept,
+    /// not even where the clone was completed during the walk.
+    #[test]
+    fn a_shallow_clones_walk_is_not_kept() {
+        let (dir, _s) = walked(2);
+        let from = format!("file://{}", dir.path().display());
+        let to = tempfile::tempdir().unwrap();
+        git(to.path(), &["clone", "-q", "--depth", "1", &from, "c"]);
+        let root = to.path().join("c");
+        let repo = repo(&root).unwrap();
+        let head = repo.head_commit().unwrap();
+        let mut walks = Walks::default();
+        walks.put(walk_ahead(&root, &[], Some("p"), 50).unwrap());
+        assert!(walks.made.is_some() && walks.kept.is_empty());
+
+        let complete = || git(&root, &["fetch", "-q", "--unshallow"]);
+        let walk = Walk::make(&repo, &head, Some("parts/p"), 50, complete).unwrap();
+        assert_eq!(walk.commits[0]["subject"], "nothing");
+        walks.put(Arc::new(walk));
+        assert!(walks.kept.is_empty(), "a cut-off walk was kept");
+        walks.made = None;
+        let v = super::history(&root, &files(&root), &mut walks, Some("p"), 50).unwrap();
+        assert_eq!(subjects(&v), ["parts"]);
+        assert_eq!(walks.kept.len(), 1);
     }
 
     #[test]
@@ -597,16 +915,12 @@ pub(crate) mod tests {
         let empty = dir.path().join("empty");
         git(
             &top,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "--orphan",
-                "-b",
-                "nothing",
-                empty.to_str().unwrap(),
-            ],
+            &["worktree", "add", "-q", "--detach", empty.to_str().unwrap()],
         );
+        // On a branch with no commit. `worktree add --orphan` needs Git 2.42
+        // (#2495).
+        git(&empty, &["checkout", "-q", "--orphan", "nothing"]);
+        git(&empty, &["rm", "-r", "-f", "-q", "."]);
         git(&top, &["worktree", "lock", "bare"]);
 
         let canon = |p: &Path| crate::doc::project::plain(p.canonicalize().unwrap());

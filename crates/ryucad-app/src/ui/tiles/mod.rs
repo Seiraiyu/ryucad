@@ -40,6 +40,13 @@ pub struct Kept {
     pub changes: changes::Lines,
     pub annotations: annotations::Lines,
     pub assumptions: assumptions::Lines,
+    pub bom: crate::ui::bom::Lines,
+    pub deps: deps::Lines,
+    pub releases: releases::Lines,
+    pub history: history::Lines,
+    pub branches: branches::Lines,
+    pub drawings: drawings::Lines,
+    pub shortcuts: crate::ui::shortcuts::Lines,
 }
 
 /// Draws tile `id`'s contents.
@@ -113,18 +120,26 @@ pub fn show(
             changes::changes(ui, &o.ws, &o.view, &mut o.kept.changes)
         }),
         "activity" => activity::activity(ui, o),
-        "history" => history::history(ui, &mut o.ws),
+        "history" => panel(ui, &mut |ui| {
+            history::history(ui, &mut o.ws, &mut o.kept.history)
+        }),
         "releases" => {
             o.ws.open_releases();
-            releases::releases(ui, &mut o.ws, part.as_deref());
+            panel(ui, &mut |ui| {
+                releases::releases(ui, &mut o.ws, part.as_deref(), &mut o.kept.releases)
+            });
         }
-        "branches" => branches::branches(ui, &mut o.ws),
+        "branches" => panel(ui, &mut |ui| {
+            branches::branches(ui, &mut o.ws, &mut o.kept.branches)
+        }),
         "bom" => {
             o.ws.open_bom();
-            crate::ui::bom::tab(ui, &mut o.ws, &mut o.view);
+            panel(ui, &mut |ui| {
+                crate::ui::bom::tab(ui, &mut o.ws, &mut o.view, &mut o.kept.bom)
+            });
         }
-        "deps" => scroll(ui, &mut |ui| deps::deps(ui, &mut o.ws)),
-        "shortcuts" => crate::ui::shortcuts::show(ui, o),
+        "deps" => panel(ui, &mut |ui| deps::deps(ui, &mut o.ws, &mut o.kept.deps)),
+        "shortcuts" => ryu_app::panel::stack(ui, |ui| crate::ui::shortcuts::show(ui, o)),
         "section" => panel(ui, &mut |ui| {
             section::section(ui, &mut o.ws, &mut o.view, &mut o.kept.section)
         }),
@@ -137,7 +152,9 @@ pub fn show(
         "equations" => panel(ui, &mut |ui| {
             equations::equations(ui, &mut o.ws, &mut o.kept.equations)
         }),
-        "drawings" => drawings::drawings(ui, &mut o.ws, &mut o.view),
+        "drawings" => ryu_app::panel::stack(ui, |ui| {
+            drawings::drawings(ui, &mut o.ws, &mut o.view, &mut o.kept.drawings)
+        }),
         "annotations" => panel(ui, &mut |ui| {
             annotations::annotations(ui, &mut o.ws, &mut o.view, &mut o.kept.annotations)
         }),

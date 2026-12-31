@@ -5,7 +5,7 @@ use interprocess::local_socket::{Stream, prelude::*};
 use ryucad::doc::project::{find_root, write_atomic};
 use ryucad::endpoint::{Endpoint, RUNTIME_DIR_VAR};
 use ryucad::proto::{Request, parse_rpc_response, rpc_request};
-use serde_json::Value;
+use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
 use std::process::{Child, Command, Stdio};
@@ -447,6 +447,64 @@ fn a_request_is_answered_while_branches_are_counted() {
     assert_eq!((&old["ahead"], &old["behind"]), (&0.into(), &1.into()));
     ask(&other, &Request::DaemonShutdown {}).unwrap();
     assert!(exited(&mut d, Duration::from_secs(10)));
+}
+
+/// #2598: another request is answered while `history.log` walks the
+/// history for a part's commits: the walk is made without the daemon's
+/// lock. The daemon holds the walk until the other request is answered,
+/// so nothing here depends on how long a walk takes.
+#[test]
+fn a_request_is_answered_while_history_is_walked() {
+    let f = fixture();
+    let git = |args: &[&str]| {
+        let st = ryupdm::git_env::isolated()
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(["-c", "commit.gpgsign=false"])
+            .args(args)
+            .current_dir(&f.root)
+            .status()
+            .unwrap();
+        assert!(st.success(), "git {args:?}");
+    };
+    let hold = f.run.with_file_name("hold");
+    std::fs::write(&hold, "").unwrap();
+    let held = hold.to_str().unwrap();
+    let mut d = f.start_with(600, &[(ryucad::git::TEST_HOLD_VAR, held)]);
+    let (reader, other) = (f.connect().unwrap(), f.connect().unwrap());
+    // The project is open before the walk starts.
+    let part = json!({"part": "p"});
+    ask(
+        &other,
+        &Request::from_rpc("part.create", Some(part)).unwrap(),
+    )
+    .unwrap();
+    git(&["init", "-q", "-b", "main"]);
+    git(&["add", "."]);
+    git(&["commit", "-q", "-m", "p"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "nothing"]);
+
+    let read = std::thread::spawn(move || {
+        let req = Request::HistoryLog {
+            part: Some("p".into()),
+            limit: None,
+        };
+        ask(&reader, &req).unwrap()
+    });
+    f.wait_until(|| hold.with_extension("waiting").exists());
+    let (tx, rx) = std::sync::mpsc::channel();
+    let asked = std::thread::spawn(move || {
+        tx.send(ask(&other, &Request::PartList {})).unwrap();
+        other
+    });
+    let answered = rx.recv_timeout(Duration::from_secs(60));
+    std::fs::remove_file(&hold).unwrap();
+    let v = read.join().unwrap();
+    let other = asked.join().unwrap();
+    ask(&other, &Request::DaemonShutdown {}).unwrap();
+    assert!(exited(&mut d, Duration::from_secs(10)));
+    answered.expect("the request waited for the walk").unwrap();
+    assert_eq!(v["commits"].as_array().unwrap().len(), 1, "{v}");
+    assert_eq!(v["commits"][0]["subject"], "p");
 }
 
 /// #1803: a request that runs past the idle timeout is answered, and the
@@ -1096,6 +1154,51 @@ fn watchers_see_the_model_change_however_it_changes() {
     cli(&f, &["daemon", "stop"]);
 }
 
+/// #2366: while the manifest is half written every request is refused, a
+/// second as the first, never answered from the project before it; a part
+/// changed meanwhile is told to watchers once the manifest reads again,
+/// with nobody asking. A half-written feature fails alone, as it did.
+#[test]
+fn a_half_written_manifest_refuses_every_request_until_it_reads() {
+    let f = fixture();
+    cli(&f, &["part", "create", "p"]);
+    let add = ["feature", "add", "p", "sphere", "--id", "s", "--param"];
+    cli(&f, &[&add[..], &["radius=5"]].concat());
+    let w = Watch::new(&f, &["model"]);
+    let manifest = f.root.join("ryucad.json");
+    let feature = f.root.join("parts/p/features/s.json");
+    let (whole, sphere) = (
+        std::fs::read_to_string(&manifest).unwrap(),
+        std::fs::read_to_string(&feature).unwrap(),
+    );
+    let conn = f.connect().unwrap();
+    let rebuild = || Request::from_rpc("rebuild", None).unwrap();
+    let hash = |v: &Value| v["parts"][0]["features"][0]["hash"].clone();
+    let before = hash(&ask(&conn, &rebuild()).unwrap());
+
+    write_atomic(&manifest, &whole[..whole.len() / 2]).unwrap();
+    write_atomic(&feature, sphere.replace("5 mm", "6 mm")).unwrap();
+    for _ in 0..3 {
+        let e = ask(&conn, &rebuild()).unwrap_err();
+        assert_eq!(e.code, ryucad::error::Code::InvalidJson, "{e}");
+    }
+    write_atomic(&manifest, &whole).unwrap();
+    let told = w.next("model.changed");
+    assert_ne!(hash(&told), before);
+    assert_eq!(hash(&ask(&conn, &rebuild()).unwrap()), hash(&told));
+
+    write_atomic(&feature, &sphere[..sphere.len() / 2]).unwrap();
+    for _ in 0..2 {
+        let e = ask(&conn, &rebuild()).unwrap_err();
+        assert_eq!(e.code, ryucad::error::Code::RebuildFailed, "{e}");
+        let failed = &e.details["parts"][0]["features"][0];
+        assert_eq!(failed["error"]["code"], "invalid_json", "{failed}");
+    }
+    write_atomic(&feature, &sphere).unwrap();
+    assert_eq!(hash(&ask(&conn, &rebuild()).unwrap()), before);
+    cli(&f, &["daemon", "stop"]);
+}
+
 #[test]
 fn an_agent_waits_for_the_human_to_select() {
     let f = fixture();
@@ -1544,14 +1647,18 @@ fn stdio(f: &Fixture, calls: &[Value]) -> Vec<Value> {
 }
 
 /// A script's burst of writes is told to a watcher in a few
-/// `model.changed`, at most one per `daemon.publish_max_ms` of the burst
-/// plus two (the first, published at once, #960, and the last), the last
-/// naming every feature; each write still has its own
-/// `activity.appended` (#849).
+/// `model.changed`, the last naming every feature; each write still has its
+/// own `activity.appended` (#849). With `daemon.publish_quiet_ms` at 3 s
+/// and `publish_max_ms` at a minute, only a stall of 3 s between writes, or
+/// a minute's burst, adds to the two a burst has: the first, published at
+/// once (#960), and the last. So a busy machine's slow writes don't
+/// (#2309): at the default 150 ms, each of them was a change of its own.
 #[test]
 fn a_burst_of_writes_is_told_in_a_few_notifications() {
     let f = fixture();
     cli(&f, &["part", "create", "p"]);
+    cli(&f, &["config", "set", "daemon.publish_quiet_ms", "3000"]);
+    cli(&f, &["config", "set", "daemon.publish_max_ms", "60000"]);
     let w = Watch::new(&f, &["model", "activity"]);
     let calls: Vec<Value> = (0..40)
         .map(|i| {
@@ -1563,12 +1670,27 @@ fn a_burst_of_writes_is_told_in_a_few_notifications() {
         .collect();
     let t = Instant::now();
     let answers = stdio(&f, &calls);
-    let secs = t.elapsed().as_secs_f64();
+    let secs = t.elapsed().as_secs();
     assert!(
         answers.iter().all(|a| a.get("result").is_some()),
         "{answers:?}"
     );
-    let notes = w.all(Duration::from_secs(2));
+    // Until one names every feature, then what else comes.
+    let mut notes = Vec::new();
+    loop {
+        let v =
+            w.rx.recv_timeout(Duration::from_secs(60))
+                .expect("the burst's last change");
+        let whole = v["method"] == "model.changed"
+            && v["params"]["parts"][0]["features"]
+                .as_array()
+                .is_some_and(|fs| fs.len() == 40);
+        notes.push(v);
+        if whole {
+            break;
+        }
+    }
+    notes.extend(w.all(Duration::from_secs(4)));
     let of = |m: &str| {
         notes
             .iter()
@@ -1578,13 +1700,12 @@ fn a_burst_of_writes_is_told_in_a_few_notifications() {
     assert_eq!(of("activity.appended").len(), 40);
     let changed = of("model.changed");
     assert!(!changed.is_empty());
-    // `secs` whole seconds of burst: one publish per publish_max_ms (1 s)
-    // of it, rounded up (+1 for the part second), the last once quiet
-    // (+1), and since #962 the burst's first change, lone and published at
-    // once rather than held for the quiet window (+1, #960).
+    // The first and the last; two for each stall of 3 s (what was held is
+    // published, and the next change is a lone one); one a whole minute.
+    let most = 2 + 2 * (secs / 3) + secs / 60;
     assert!(
-        changed.len() <= secs as usize + 3,
-        "{} in {secs:.1} s",
+        changed.len() as u64 <= most,
+        "{} in {secs} s, at most {most}",
         changed.len()
     );
     let last = &changed.last().unwrap()["params"]["parts"][0];

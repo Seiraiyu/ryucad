@@ -237,7 +237,7 @@ pub(super) fn breaks(path: &Curve, [s0, s1]: [f64; 2]) -> Vec<f64> {
         }
         Curve::Nurbs(n) => {
             let period = n.period();
-            for p in n.pieces() {
+            for p in n.pieces().iter() {
                 for shift in [-1.0, 0.0, 1.0] {
                     add(p.range[0] + period.map_or(0.0, |q| q * shift));
                 }
