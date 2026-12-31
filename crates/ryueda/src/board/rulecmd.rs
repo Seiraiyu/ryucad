@@ -1038,19 +1038,20 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
         ("sides", v) => {
             s.sides = v
                 .map(|t| {
-                    let mut out = Vec::new();
+                    // Written out, top first: an empty list allows no side,
+                    // and `judge` refuses one (#2217).
+                    use super::file::PlacementSide::{Bottom, Top};
+                    let mut on = [false; 2];
                     for w in t.split(',').map(str::trim) {
-                        let side = match w {
-                            "both" => return Ok(Vec::new()),
-                            "top" => super::file::PlacementSide::Top,
-                            "bottom" => super::file::PlacementSide::Bottom,
+                        match w {
+                            "both" => on = [true; 2],
+                            "top" => on[0] = true,
+                            "bottom" => on[1] = true,
                             _ => return Err(invalid("sides is top, bottom or both", key)),
-                        };
-                        if !out.contains(&side) {
-                            out.push(side);
                         }
                     }
-                    Ok(if out.len() == 2 { Vec::new() } else { out })
+                    let sides = [Top, Bottom].into_iter().zip(on);
+                    Ok(sides.filter(|(_, on)| *on).map(|(s, _)| s).collect())
                 })
                 .transpose()?;
         }
@@ -2238,8 +2239,23 @@ mod tests {
         );
         apply(&mut s, "orientations", Some("any"), mm).unwrap();
         assert!(matches!(s.orientations, Some(Orientations::Any(_))));
-        apply(&mut s, "sides", Some("top,bottom"), mm).unwrap();
-        assert_eq!(s.sides, Some(vec![]), "both is no limit");
+        // #2217: both sides are listed, and a rules file with them is good,
+        // the board's and a scoped rule's.
+        for v in ["both", "top,bottom", "bottom, top", "top,both"] {
+            apply(&mut s, "sides", Some(v), mm).unwrap();
+            assert_eq!(
+                s.sides,
+                Some(vec![PlacementSide::Top, PlacementSide::Bottom]),
+                "{v}"
+            );
+            let sides = json!({"sides": s.sides});
+            let file = json!({"defaults": sides, "scoped": {"r": {
+                "priority": 7, "scope": {"part": "C*"}, "set": sides}}});
+            let file: super::super::rules::RulesFile = serde_json::from_value(file).unwrap();
+            let none = Default::default();
+            let faults = super::super::rules::judge(&file, &super::super::preset::JLC_2L, &none, 2);
+            assert!(faults.is_empty(), "{v}: {faults:?}");
+        }
         for (k, v) in [
             ("component_spacing", "side=0.5"),
             ("orientations", "400"),

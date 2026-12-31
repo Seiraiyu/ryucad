@@ -612,10 +612,12 @@ enum Command {
     },
     /// Mass properties of a part or assembly, a solid (<part>/<solid>) or an occurrence
     /// (<assembly>/<instance>/…): volume, area, centre of mass, and where every part has a
-    /// material in materials.json, mass and inertia.
+    /// material in materials.json, mass and inertia. An imported reference is an estimate
+    /// from its mesh (`mass_estimated`); `import convert` heals it for the exact numbers.
     Mass {
         of: String,
-        /// The relative agreement the integration reaches (1e-9).
+        /// The relative agreement the integration reaches (1e-9). An imported reference's
+        /// estimate doesn't change with it.
         #[arg(long, value_name = "REL")]
         tolerance: Option<f64>,
         #[command(flatten)]
@@ -4136,7 +4138,9 @@ struct FieldArgs {
     /// <assembly>/<instance>/.../<solid>/<name> as inspect gives it; a datum of the part
     /// at its end, <assembly>/<instance>/.../<datum>; or an occurrence's own frame,
     /// <assembly>/<instance>/..., a part's origin or a subassembly's own frame. A
-    /// pattern's copy is <pattern>:<i>/<seed>.
+    /// pattern's copy is <pattern>:<i>/<seed>. A cylindrical or conical face's connector is
+    /// on its axis level with the part's origin, not at the face's end: --a-offset or
+    /// --b-offset moves it along the axis, and a circular edge's is at its centre.
     #[arg(long, value_name = "CONNECTOR")]
     a: Option<String>,
     /// A mate's second connector, as --a: its frame follows --a's.
@@ -4145,7 +4149,9 @@ struct FieldArgs {
     /// --a's offset in its own axes as JSON: {"origin": ["0", "0", "2 mm"], "rotate":
     /// "90 deg", "flip": true}, any part; rotate is a turn about z, or a list of turns
     /// about the frame's own axes in order, [{"about": "y", "angle": "90 deg"}, …]; {}
-    /// for none. Or @FILE holding it, or - to read it from stdin.
+    /// for none. On a cylindrical or conical face the origin's third value runs along its
+    /// axis from level with the part's origin. Or @FILE holding it, or - to read it from
+    /// stdin.
     #[arg(long, value_name = "JSON", value_parser = json_object)]
     a_offset: Option<Json<Value>>,
     /// --b's offset, as --a-offset (@FILE or - for stdin too).

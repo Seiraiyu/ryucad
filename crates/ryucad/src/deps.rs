@@ -566,7 +566,7 @@ pub fn add(
     use crate::doc::deps::{Dependency, path_fault, url_fault};
     session.check_project_revision(expected)?;
     if let Some(why) = url_fault(url) {
-        return Err(invalid("url", why).with("url", url));
+        return Err(invalid("url", why).with("url", ryupdm::deps::secret::url(url)));
     }
     if let Some(why) = path_fault(path) {
         return Err(invalid("path", why).with("path", path));
@@ -589,6 +589,8 @@ pub fn add(
     let cache = session.deps_cache()?;
     let fetched = fetched(&cache, &mut pre, url, &[path])?;
     session.deps_fetched();
+    // What the manifest keeps: a verbatim Windows path without its prefix.
+    let url = ryupdm::deps::plain(url);
     let repo = cache.open(url)?.expect("just fetched");
     let found = ryupdm::deps::manifest_at(&repo, ryupdm::deps::HEAD_REF, path)?;
     let Some(id) = found.and_then(|m| m.project) else {

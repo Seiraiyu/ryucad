@@ -324,7 +324,7 @@ pub(crate) fn asks_of<'e>(rules: impl Iterator<Item = &'e Effective>) -> (bool, 
 
 /// A board's lint preferences, its project's and its organisation's put
 /// together.
-#[derive(Clone, Debug, Default)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Lints {
     /// By [`Layer`], in its order.
     layers: [Prefs; 3],

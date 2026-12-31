@@ -448,6 +448,16 @@ pub(crate) fn workbook(
                 .with("sheet", sheet)
                 .with("cell", cell)
                 .with("char", format!("U+{:04X}", u32::from(ch))),
+            Refused::CellTooLong {
+                sheet,
+                cell,
+                length,
+            } => err
+                .with("reason", "cell_too_long")
+                .with("sheet", sheet)
+                .with("cell", cell)
+                .with("length", length)
+                .with("max", xlsx::MAX_TEXT),
             Refused::SheetName(n) => err.with("sheet", n),
             Refused::TooLarge(_) => err.with("reason", "too_large"),
         }

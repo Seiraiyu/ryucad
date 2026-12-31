@@ -217,12 +217,15 @@ fn a_release_is_proposed_synced_and_made_obsolete_from_the_tab() {
         lines(&ws)
     );
     // Made obsolete: only its latest official revision can be.
-    assert_eq!(ws.pdm.releases.obsoletable("p").as_deref(), Some("A"));
+    assert_eq!(ws.pdm.releases.obsoletable("p").as_deref(), Ok("A"));
     ws.obsolete("p", "A", Some("replaced".into()));
     assert!(ws.wait_until(WAIT, |ws| {
         !ws.pdm.releases.busy && ws.pdm.releases.records("p").len() == 2
     }));
-    assert_eq!(ws.pdm.releases.obsoletable("p"), None);
+    assert_eq!(
+        ws.pdm.releases.obsoletable("p"),
+        Err("A record isn't official yet")
+    );
     assert!(
         lines(&ws)[1].starts_with("A obsolete, proposed: replaced"),
         "{:?}",

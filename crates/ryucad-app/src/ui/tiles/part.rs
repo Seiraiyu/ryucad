@@ -452,7 +452,7 @@ fn uses(
         name: &|k| format!("{} {}", a.verb, (a.of)(&rows[k]).unwrap_or_default()),
         note: "",
     }];
-    let icons = |k: usize, _: usize| (a.of)(&rows[k]).map(|_| a.icon);
-    let table = Table::new(id, &columns).actions(&action).icons(&icons);
+    let acts = |k: usize, _: usize| (a.of)(&rows[k]).map(|_| a.icon).into();
+    let table = Table::new(id, &columns).actions(&action).acts(&acts);
     table.show(ui, kept)
 }

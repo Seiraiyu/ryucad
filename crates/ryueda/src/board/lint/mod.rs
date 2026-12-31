@@ -1615,8 +1615,16 @@ pub(crate) fn summed() -> usize {
     SUMMED.replace(0)
 }
 
+#[cfg(test)]
+thread_local! {
+    /// How many times [`Sums::of`] ran here.
+    pub(crate) static RUNS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
 impl Sums {
     pub fn of(c: &BoardCheck, lints: &Lints) -> Sums {
+        #[cfg(test)]
+        RUNS.with(|n| n.set(n.get() + 1));
         let under = blake3::hash(format!("{lints:?}").as_bytes());
         let last = c.sums.last().clone().filter(|l| l.under == under);
         let sums = match last {

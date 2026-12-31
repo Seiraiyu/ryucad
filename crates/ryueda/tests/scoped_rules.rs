@@ -117,8 +117,8 @@ impl Judged {
     }
 }
 
-// A pour's own findings aren't in the table: its fill is made before a
-// scoped rule is asked (#2216).
+// A pour's own findings aren't in the table: its fill keeps what a rule
+// asks (#2216), so there are none to follow.
 
 /// How a setting's rule meets a finding.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -151,12 +151,14 @@ macro_rules! rows {
     };
 }
 
-/// Made before the rooms are known (#2216).
-const MADE_FIRST: &str = "used while copper and openings are made, before rooms are known: #2216";
+/// What openings are made with and pours filled with (#2216): it follows
+/// rooms, and no pour, since none is filled yet.
+const OPENS: &str = "what openings are made with: live.rs tests it by room";
+const FILLS: &str = "what a pour is filled with: live.rs tests it by room";
 const DRAWN: &str = "what the router or a command draws with, judged by no check";
 
 rows! {
-    clearance_nm: Row::Not(MADE_FIRST),
+    clearance_nm: Row::Judged(Code::DrcClearance, json!(MM), &[Track, Via, Pad], By::Two),
     track_width_nm: Row::Judged(Code::DrcTrackWidth, json!(3 * MM), &[Track], By::One),
     via: Row::Not(DRAWN),
     hole_clearance_nm: Row::Judged(Code::DrcHoleClearance, json!(3 * MM), &[Track, Via, Pad, PadHole, ViaHole], By::Two),
@@ -180,9 +182,9 @@ rows! {
         By::Two
     ),
     via_in_pad: Row::Judged(Code::DrcViaInPad, json!("forbidden"), &[Pad], By::One),
-    mask: Row::Not(MADE_FIRST),
-    via_mask: Row::Not(MADE_FIRST),
-    paste: Row::Not(MADE_FIRST),
+    mask: Row::Not(OPENS),
+    via_mask: Row::Not(OPENS),
+    paste: Row::Not(OPENS),
     mask_sliver_min_nm: Row::Judged(Code::DrcMaskSliver, json!(2 * MM), &[Pad], By::Two),
     silk_to_mask_nm: Row::Judged(Code::SilkOverPad, json!(2 * MM), &[Silk], By::One),
     silk_to_via_nm: Row::Judged(Code::SilkOverVia, json!(3 * MM), &[Silk], By::One),
@@ -190,8 +192,8 @@ rows! {
     silk_to_edge_nm: Row::Judged(Code::SilkOffBoard, json!(5 * MM), &[Silk], By::One),
     silk_text: Row::Judged(Code::SilkTextSmall, json!({"height_min_nm": 5 * MM, "stroke_min_nm": MM}), &[Silk], By::One),
     designator_orientation: Row::Judged(Code::DesignatorUnreadable, json!("any"), &[Silk], By::One),
-    connect: Row::Not(MADE_FIRST),
-    plane_clearance_nm: Row::Not(MADE_FIRST),
+    connect: Row::Not(FILLS),
+    plane_clearance_nm: Row::Not(FILLS),
     plane_neck_min_nm: Row::Judged(Code::PourNeck, json!(MM / 2), &[Pour], By::One),
     return_path: Row::Judged(Code::DrcReferenceSplit, json!("off"), &[Track], By::One),
     return_stitch_max_nm: Row::Judged(Code::DrcReferenceSplit, json!(50 * MM), &[Track], By::One),
@@ -611,33 +613,40 @@ fn every_setting_follows_every_scope_its_objects_know() {
 
 /// The scope warning's table says of each setting what it judges can
 /// answer: a room or a pour is followed where something it judges is in
-/// one, but by what is made before rooms are known (#2216), and what no
-/// check judges is shown neither way.
+/// one, but openings and a pour's fill are made before anything is in a
+/// pour (#2216); and what no check judges is shown neither way.
 #[test]
 fn the_scope_warnings_rows_are_what_each_setting_judges() {
     // Those whose value a pour's fill is made with, too.
-    let fills = ["edge_clearance_nm", "edge_clearance_by", "clearance_by"];
+    let fills = [
+        "edge_clearance_nm",
+        "edge_clearance_by",
+        "clearance_nm",
+        "clearance_by",
+        "connect",
+        "plane_clearance_nm",
+    ];
     let mut wrong = Vec::new();
     for (name, row) in rows() {
         let said = ROOM_POUR.iter().find(|(k, ..)| *k == name);
         let want = |key: &str| match &row {
             Row::Refused(_) => None,
-            _ if fills.contains(&name) => Some(Honours::InPart),
+            _ if fills.contains(&name) => Some(match key {
+                "region" => Honours::Yes,
+                _ => Honours::InPart,
+            }),
             Row::Judged(_, _, judged, _) if judged.iter().any(|j| j.knows(key) != Knows::No) => {
                 Some(Honours::Yes)
             }
             Row::Judged(..) => Some(Honours::Never),
-            // Tested in rules.rs: parts, in rooms and in no pour.
-            Row::Not(_) if name == "polarised_same" => Some(match key {
-                "region" => Honours::Yes,
-                _ => Honours::Never,
-            }),
+            Row::Not(DRAWN) => Some(Honours::Unshown),
             // Each track is asked, with the rooms and pours it is in.
             Row::Not(_) if name == "neck" => Some(Honours::Yes),
-            Row::Not(DRAWN) => Some(Honours::Unshown),
-            Row::Not(_) => Some(match name {
-                "mask" | "via_mask" | "paste" => Honours::Never,
-                _ => Honours::InPart,
+            // The openings; and `polarised_same`, tested in rules.rs: parts,
+            // in rooms and in no pour.
+            Row::Not(_) => Some(match key {
+                "region" => Honours::Yes,
+                _ => Honours::Never,
             }),
         };
         let (room, pour) = (want("region"), want("in_pour"));

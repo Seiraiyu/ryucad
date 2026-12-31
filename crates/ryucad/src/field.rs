@@ -766,9 +766,12 @@ pub fn of_ref(
 }
 
 /// A field body's mass properties at `density`: its volume and mass with
-/// the octree's certified bound; its centre, inertia and area from its
-/// mesh, every triangle of which is within a leaf cell's diagonal of the
-/// surface (`mass::reference::of_triangles`' bounds at that chord).
+/// the octree's certified bound; its centre and inertia from its mesh,
+/// which differs from the solid only inside the octree's mixed leaves, so
+/// their bounds are those leaves' moments, the centre's never further than
+/// the solid reaches (#2456); its area from the mesh, every triangle of which is
+/// within a leaf cell's diagonal of the surface
+/// (`mass::reference::of_triangles`' bound at that chord).
 pub fn mass(
     id: &Id,
     b: &FieldBuilt,
@@ -793,6 +796,23 @@ pub fn mass(
         value: density * s.volume.value,
         bound: density * s.volume.bound,
     };
+    let doubt = body
+        .field
+        .doubt(&s.classified, [m.centre.x, m.centre.y, m.centre.z]);
+    let (least, most) = (
+        s.volume.value - s.volume.bound,
+        s.volume.value + s.volume.bound,
+    );
+    // With `c` the mesh's centre, the solid's is off it by the integral of
+    // `x - c` over where they differ, over the solid's volume.
+    m.centre_bound = if doubt.first < doubt.reach * least {
+        doubt.first / least
+    } else {
+        doubt.reach
+    };
+    // Its inertia about `c`, then moved to its own centre.
+    let shift = m.centre_bound * m.centre_bound * most;
+    m.inertia_bound = density * (doubt.second + shift);
     Ok(m)
 }
 
@@ -1362,9 +1382,9 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn reuse_that_doubles_is_refused_past_the_node_cap_in_bounded_time() {
+    fn reuse_that_doubles_is_refused_past_the_node_cap_before_it_is_copied() {
         // union [prev, prev] doubles the expanded tree each step: refused
-        // once past MAX_NODES, quickly, before it is copied.
+        // once past MAX_NODES, before it is copied.
         let (_d, mut s) = crate::testing::fresh();
         call(&mut s, "part.create", json!({"part": "p"})).unwrap();
         call(
@@ -1374,7 +1394,6 @@ pub(crate) mod tests {
                    "node": {"node": "ball", "radius": "1 mm"}}),
         )
         .unwrap();
-        let t = std::time::Instant::now();
         let mut refused = None;
         for i in 1..40 {
             let prev = json!({"node": "field", "id": format!("f{}", i - 1)});
@@ -1399,7 +1418,11 @@ pub(crate) mod tests {
             (1u64 << (i + 1)) - 1 > MAX_NODES && (1u64 << i) <= MAX_NODES,
             "{i}"
         );
-        assert!(t.elapsed().as_secs_f64() < 20.0, "{:?}", t.elapsed());
+        // Refused from the counts, naming the reuse, before its tree is
+        // copied: so no more than the cap is ever built, whatever the
+        // machine's speed (#2495).
+        assert_eq!(e.details["names"], json!(format!("f{}", i - 1)), "{e}");
+        assert_eq!(e.details["nodes"], json!((1u64 << (i + 1)) - 1), "{e}");
     }
 
     #[test]

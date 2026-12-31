@@ -365,52 +365,58 @@ fn a_cut_along_a_cones_axis_halves_it_however_steep() {
     }
 }
 
+/// A nose turned about `z`: its profile a quadratic from `(r, 0)` to the
+/// tip at `(0, h)`, its middle control point at `(r lean, h up)`.
+fn turned_nose(r: f64, h: f64, lean: f64, up: f64) -> Body {
+    use ryukei::geom::{KnotVector, NurbsCurve2};
+    let kv = KnotVector::clamped(2, &[0.0, 1.0], &[3, 3]).unwrap();
+    let pts = vec![
+        Point2::new(r, 0.0),
+        Point2::new(r * lean, h * up),
+        Point2::new(0.0, h),
+    ];
+    let nose = Curve2::Nurbs2(std::sync::Arc::new(
+        NurbsCurve2::new(kv, pts, None).unwrap(),
+    ));
+    let line = |k: u128, a: Point2, b: Point2| Segment {
+        key: SegmentKey(k),
+        curve: Curve2::Line2(Line2::through(a, b).unwrap()),
+        t0: 0.0,
+        t1: a.distance(b),
+    };
+    let (o, base, tip) = (Point2::ORIGIN, Point2::new(r, 0.0), Point2::new(0.0, h));
+    let segments = vec![
+        line(1, o, base),
+        Segment {
+            key: SegmentKey(2),
+            curve: nose,
+            t0: 0.0,
+            t1: 1.0,
+        },
+        line(3, tip, o),
+    ];
+    let (x, z) = (Vector3::new(1.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0));
+    let profile = ValidProfile::new(Profile {
+        frame: Frame::new(Point3::ORIGIN, x.cross(z), x).unwrap(),
+        loops: vec![Loop {
+            key: LoopKey(1),
+            segments,
+        }],
+    })
+    .unwrap();
+    let axis = Axis::new(Point3::ORIGIN, z).unwrap();
+    revolve(OpKey(5), &profile, axis, 0.0, TAU).unwrap().0
+}
+
 /// The same at the tip of a turned spline, a nose blunter and steeper
 /// than 45° there, cut along its seam and square to it: valid halves,
 /// each cap the profile and its mirror image.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
 fn a_cut_along_a_turned_noses_axis_halves_it() {
-    use ryukei::geom::{KnotVector, NurbsCurve2};
     for (h, lean) in [(0.01, 0.4), (0.03, 0.4)] {
         let r = 0.01;
-        let kv = KnotVector::clamped(2, &[0.0, 1.0], &[3, 3]).unwrap();
-        let pts = vec![
-            Point2::new(r, 0.0),
-            Point2::new(r * lean, h * 0.7),
-            Point2::new(0.0, h),
-        ];
-        let nose = Curve2::Nurbs2(std::sync::Arc::new(
-            NurbsCurve2::new(kv, pts, None).unwrap(),
-        ));
-        let line = |k: u128, a: Point2, b: Point2| Segment {
-            key: SegmentKey(k),
-            curve: Curve2::Line2(Line2::through(a, b).unwrap()),
-            t0: 0.0,
-            t1: a.distance(b),
-        };
-        let (o, base, tip) = (Point2::ORIGIN, Point2::new(r, 0.0), Point2::new(0.0, h));
-        let segments = vec![
-            line(1, o, base),
-            Segment {
-                key: SegmentKey(2),
-                curve: nose,
-                t0: 0.0,
-                t1: 1.0,
-            },
-            line(3, tip, o),
-        ];
-        let (x, z) = (Vector3::new(1.0, 0.0, 0.0), Vector3::new(0.0, 0.0, 1.0));
-        let profile = ValidProfile::new(Profile {
-            frame: Frame::new(Point3::ORIGIN, x.cross(z), x).unwrap(),
-            loops: vec![Loop {
-                key: LoopKey(1),
-                segments,
-            }],
-        })
-        .unwrap();
-        let axis = Axis::new(Point3::ORIGIN, z).unwrap();
-        let b = revolve(OpKey(5), &profile, axis, 0.0, TAU).unwrap().0;
+        let b = turned_nose(r, h, lean, 0.7);
         // The profile's area, twice: `r h (2/5 + lean/3)` each.
         let want = 2.0 * r * h * (0.4 + lean / 3.0);
         for turn in [0.0, PI / 2.0] {
@@ -552,4 +558,40 @@ fn cutting_again_doesnt_widen_a_tip() {
         b = section(OpKey(300 + k as u128), &b, &over).unwrap().body;
         assert_eq!(tip(&b), was, "over {k}");
     }
+}
+
+/// A nose cut 9.9 nm off its tip, on a plane along its axis (#2583): the
+/// fit puts a sample between one beside the tip, where the normals say
+/// nothing of the way the cut runs, and one that knows. It was refused
+/// when the one spoke for both.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+fn a_cut_a_hair_off_a_noses_tip_is_made() {
+    let (r, h) = (0.044020664600420215, 0.041822648016343875);
+    let (lean, up) = (0.4600499877527983, 0.8770039921155723);
+    let b = turned_nose(r, h, lean, up);
+    let off = 9.891964145224894e-9;
+    let x = Vector3::new(1.0, 0.0, 0.0);
+    let frame = Frame::new(Point3::new(off, 0.0, h), x, Vector3::new(0.0, 1.0, 0.0)).unwrap();
+    let cut = section(OpKey(6), &b, &Plane::new(frame)).unwrap().body;
+    assert!(check::check(&cut).is_empty(), "invalid");
+    // Half the nose, by its profile: `π ∫ radius² dz` over the quadratic.
+    let n = 20_000;
+    let whole: f64 = (0..n)
+        .map(|i| {
+            let t = (f64::from(i) + 0.5) / f64::from(n);
+            let radius = (1.0 - t) * ((1.0 - t) * r + 2.0 * t * r * lean);
+            let dz = 2.0 * (1.0 - 2.0 * t) * h * up + 2.0 * t * h;
+            PI * radius * radius * dz / f64::from(n)
+        })
+        .sum();
+    let options = MassOptions {
+        chord: Some(1e-4),
+        ..MassOptions::default()
+    };
+    let got = mass(&cut, 1.0, &options).unwrap().volume.value();
+    assert!(
+        (got - whole / 2.0).abs() < 1e-5 * whole,
+        "{got} for half {whole}"
+    );
 }
