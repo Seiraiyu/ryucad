@@ -6,16 +6,18 @@ top=$PWD
 t() { # build mode
   local b=$1; shift
   local bin=$top/target/release tree=$top
+  local w= c=; IFS=: read -r b w c <<< "$b"
   [ "$b" = main ] || { bin=$top/target/new/target/release; tree=$top/target/new; }
   local exe; exe=$(find "$bin/deps" -name 'zz_load-*' -type f -perm -u+x ! -name '*.*')
   # shellcheck disable=SC2086
-  (cd "$tree/crates/ryucad-app" && env RYUCAD_TEST_PREBUILT=1 "$@" $pin $wrap "$exe" --ignored --nocapture --exact zz_load) > "$top/target/zz-out.txt" 2>&1 || { tail -c 5000 "$top/target/zz-out.txt"; exit 1; }
-  grep -E '^(RESULT|SETUP)' "$top/target/zz-out.txt" | sed "s/^/$name cpus $cpus $b /"
+  (cd "$tree/crates/ryucad-app" && env RYUCAD_TEST_PREBUILT=1 ${w:+ZZ_WIDTH=$w} ${c:+ZZ_CONN=$c} "$@" $pin $wrap "$exe" --ignored --nocapture --exact zz_load) > "$top/target/zz-out.txt" 2>&1 || { tail -c 5000 "$top/target/zz-out.txt"; exit 1; }
+  grep -E '^(RESULT|SETUP)' "$top/target/zz-out.txt" | sed "s/^/$name cpus $cpus $b${w:+:$w:$c} /"
 }
 bits() { echo "$name $1 BITS $(cd "$ZZ_DIR/cache/v1/meshes"; find . -type f -exec sh -c 'for f; do tail -c +88 "$f" | sha256sum; done' _ {} + | sort | sha256sum | cut -c1-16) $(find "$ZZ_DIR/cache/v1/meshes" -type f | wc -l)"; }
 last=
 for word in $ARGS; do
-  IFS=@ read -r name cpus modes rounds <<< "$word"
+  IFS=@ read -r name cpus modes rounds builds <<< "$word"
+  builds=${builds:-main,new}; builds=${builds//,/ }
   pin=; wrap=; [ "$cpus" = full ] || pin="taskset -c 0-$((cpus - 1))"
   if [ "$name" != "$last" ]; then
     rm -rf "$ZZ_DIR"; mkdir -p "$ZZ_DIR"; last=$name
@@ -25,7 +27,7 @@ for word in $ARGS; do
   echo "== $word $(date -u +%T) $(uptime)"
   for r in $(seq "$rounds"); do
     for m in ${modes//,/ }; do
-      order="main new"; [ $((r % 2)) = 1 ] || order="new main"
+      order=$builds; [ $((r % 2)) = 1 ] || order=$(printf "%s\n" $builds | tac | tr "\n" " ")
       for b in $order; do
         [ "$(date +%s)" -lt "${DEADLINE:-9999999999}" ] || { echo "$name $m $b round $r SKIPPED: out of time"; continue; }
         # `reopen`: the model with every mesh in the cache.

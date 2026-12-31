@@ -80,7 +80,7 @@ jobs:
           j=$(nproc); [ "$j" -le 12 ] || j=12
           command -v xvfb-run || sh scripts/apt-install.sh mesa-vulkan-drivers xvfb libxkbcommon-x11-0 || echo "no xvfb here"
           command -v xvfb-run || echo "NO XVFB"
-          rm -rf target/new; git worktree prune; git worktree add -f --detach target/new origin/cox/fix-2492-lanes
+          rm -rf target/new; git worktree prune; git worktree add -f --detach target/new origin/scratch/2492-knobs
           cp crates/ryucad-app/tests/zz_load.rs target/new/crates/ryucad-app/tests/
           git -C target/new log --oneline -1
           for d in . target/new; do

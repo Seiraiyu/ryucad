@@ -172,9 +172,12 @@ fn zz_load() {
         Arc::new(AtomicBool::new(false)),
         Arc::new(AtomicBool::new(false)),
     );
-    let agent = (mode == "agent").then(|| {
+    // `after`: the agent works once all is loaded.
+    let after = mode == "after";
+    let agent = (mode == "agent" || mode == "after").then(|| {
         let (root, going, stop) = (root.clone(), going.clone(), stop.clone());
-        std::thread::spawn(move || agent(&root, &going, &stop))
+        let most = if after { 40 } else { 400 };
+        std::thread::spawn(move || agent(&root, &going, &stop, most))
     });
     while quiet < 100 {
         assert!(opened.elapsed() < Duration::from_secs(1500));
@@ -184,7 +187,7 @@ fn zz_load() {
             if t0.is_none() && ws.model.mesh_requests > 0 {
                 t0 = Some(Instant::now());
                 std::fs::write(format!("/proc/{daemon}/clear_refs"), "5").unwrap();
-                going.store(true, Ordering::SeqCst);
+                going.store(!after, Ordering::SeqCst);
             }
             if let Some(t0) = t0 {
                 came.at(t0.elapsed().as_secs_f64(), ws.model.meshes.len());
@@ -196,9 +199,13 @@ fn zz_load() {
         let done = ws.iter().all(|w| w.model.asked.is_empty())
             && t0.is_some()
             && came.iter().all(|c| c.0.len() > 1);
-        if done {
+        if done && !after {
             stop.store(true, Ordering::SeqCst);
         }
+        if done && after {
+            going.store(true, Ordering::SeqCst);
+        }
+        let done = done && (!after || agent.as_ref().is_some_and(|a| a.is_finished()));
         quiet = if done && ws.iter().all(Workspace::idle) {
             quiet + 1
         } else {
@@ -215,6 +222,20 @@ fn zz_load() {
             status(daemon, "VmHWM:") / 1024.0
         );
     }
+    // What held the daemon's lock longest, by method.
+    if mode == "agent" || after {
+        let s = client::status_with(&root, true).unwrap();
+        let mut by: Vec<_> = s["timings"]["methods"]
+            .as_object()
+            .unwrap()
+            .iter()
+            .collect();
+        let ms = |v: &serde_json::Value, k: &str| v[k].as_f64().unwrap_or(0.0);
+        by.sort_by(|a, b| ms(b.1, "held_ms").total_cmp(&ms(a.1, "held_ms")));
+        for (m, v) in by.iter().take(8) {
+            println!("RESULT {mode} lock {m} {v}");
+        }
+    }
     if let Some(a) = agent {
         a.join().unwrap();
     }
@@ -224,14 +245,14 @@ fn zz_load() {
 
 /// Small reads and small writes of a part of its own, one after another as
 /// `ryucad` sends them: a connection each.
-fn agent(root: &Path, going: &AtomicBool, stop: &AtomicBool) {
+fn agent(root: &Path, going: &AtomicBool, stop: &AtomicBool, most: usize) {
     let exe = ryucad();
     let (mut read, mut wrote) = (Vec::new(), Vec::new());
     let mut n = 0;
     while !going.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(1));
     }
-    while !stop.load(Ordering::SeqCst) && n < 400 {
+    while !stop.load(Ordering::SeqCst) && n < most {
         for (to, m, p) in [
             (&mut read, "feature.list", json!({"part": "zz-agent"})),
             (
@@ -275,7 +296,6 @@ fn window(root: &Path, _dir: &Path) {
         .arg(root)
         .env("RYUCAD_APP_HEARTBEAT", "0.1")
         .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
         .spawn()
         .unwrap();
     let num = |l: &str, k: &str| -> Option<usize> {
