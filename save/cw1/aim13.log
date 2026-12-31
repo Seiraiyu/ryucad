@@ -4,3 +4,4 @@ f262deb6a04d1774afc9c3706d59fd0e274fde5581ccb1444d9dd76001c5bb5c  /tmp/s2344/C_z
 beb1b5e4c61e752f06cbbed99cdedaa9ee675d51da7f315c9926271e107f3614  /tmp/s2344/D_zz_j2aim
 C done 9659 left 5341
 D done 9713 left 5287
+C 45000 D 45000 {'same': 37556, 'same refusal': 7136, 'built->refused': 308}
