@@ -1,0 +1,35 @@
+name: Scratch 27.F frames build
+on:
+  push:
+    branches: [scratch/ryueda-2618-bld4]
+permissions:
+  contents: read
+jobs:
+  build:
+    name: build ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: tentrial, rev: 7510e0d5c273dd976d86b0fdc05973c429234797}
+
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - run: |
+          set -eu
+          mkdir -p /tmp/r27f
+          git worktree add --detach /tmp/r27f/${{ matrix.name }} ${{ matrix.rev }}
+          cd /tmp/r27f/${{ matrix.name }}
+          rustup toolchain install
+          cargo build --release -p ryucad -p ryueda -p ryucad-app -p ryueda-app
+          cargo test --release -p ryueda-app --test frames --no-run
+          cd target/release
+          f=$(ls -t deps/frames-* | grep -v '\.d$' | head -1); mv "$f" deps/frames
+          tar cf - deps/frames ryucad ryueda ryucad-app ryueda-app | zstd -T0 -6 > /tmp/${{ matrix.name }}.tar.zst
+          ls -l /tmp/*.zst
+      - uses: actions/upload-artifact@v4
+        with: {name: "frames-${{ matrix.name }}", path: "/tmp/${{ matrix.name }}.tar.zst", retention-days: 3}
