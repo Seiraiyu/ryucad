@@ -663,3 +663,72 @@ impl BoardShapes {
         self
     }
 }
+
+impl BoardShapes {
+    /// The last pad put, with copper on these outer sides and, with
+    /// `drill`, an unplated hole through it (#2707's review): pads whose
+    /// drill and copper don't say the same of them.
+    pub fn last_on(&mut self, top: bool, bottom: bool, drill: Option<i64>) -> &mut Self {
+        let p = self.pads.last_mut().expect("a pad");
+        (p.top, p.bottom) = (top, bottom);
+        let hole = drill.map(|d| HoleInfo {
+            owner: p.reference.clone(),
+            shape: HoleShape::Round { at: p.at, d },
+            plated: false,
+            of: HoleOf::Pad {
+                occ: p.occurrence.clone(),
+                pad: p.pad.clone(),
+            },
+            span: (0, 1),
+            backdrilled: None,
+        });
+        self.holes.extend(hole);
+        self.relayer();
+        self
+    }
+}
+
+/// The scopes that reach the copper graphic of the part `u1`, each by
+/// something of the part's own (#2707).
+pub fn scopes_of_u1() -> [serde_json::Value; 5] {
+    [
+        serde_json::json!({"part": "U1"}),
+        serde_json::json!({"footprint": "lib:*"}),
+        serde_json::json!({"category": "module"}),
+        serde_json::json!({"region": "rf"}),
+        serde_json::json!({"all": [{"kind": "graphic"}, {"part": "U1"}]}),
+    ]
+}
+
+/// jlc-2l's rules with one more: `clearance_nm` for `scope`, on a board
+/// `b` whose part `u1` has a designator, a footprint, a category and a room.
+pub fn rules_for_u1(scope: &serde_json::Value, clearance_nm: i64) -> super::rules::Rules {
+    use super::{room, rules};
+    let file = serde_json::json!({"scoped": {"x": {
+        "priority": 1, "scope": scope, "set": {"clearance_nm": clearance_nm}
+    }}});
+    let mut r = rules::Rules::from_parts(
+        std::sync::Arc::new(super::preset::JLC_2L),
+        Some(serde_json::from_value(file).unwrap()),
+        Default::default(),
+    );
+    r.parts.insert(
+        "u1".into(),
+        rules::PartFacts {
+            refdes: Some("U1".into()),
+            footprint: Some("lib:logo".into()),
+            category: Some("module".into()),
+            classes: Vec::new(),
+            pitch_nm: None,
+        },
+    );
+    let rf = room::Rooms {
+        inside: vec!["rf".into()],
+        touching: vec!["rf".into()],
+    };
+    r.rooms = std::sync::Arc::new(room::Membership {
+        known: true,
+        by: [("b:u1".to_owned(), rf)].into(),
+    });
+    r
+}
