@@ -432,7 +432,7 @@ fn put(session: &mut Session, writes: &[(String, Option<Bytes>)]) -> Result<()> 
             } else {
                 Ok(())
             };
-            crate::doc::source::note_written(&dir);
+            crate::doc::source::note_removed(&dir);
             removed?;
         }
     }

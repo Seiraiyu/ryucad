@@ -9,7 +9,7 @@ use crate::activity::{EntryKind, FileChange, record};
 use crate::fresh::Tracked;
 use crate::live::Live;
 use ryu_doc::error::{Code, Error};
-use ryu_doc::source::{Tracking, relative, take_found};
+use ryu_doc::source::{Made, Tracking, relative, take_found};
 use serde_json::Value;
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -18,7 +18,7 @@ use std::path::{Path, PathBuf};
 pub struct Stopped {
     error: Error,
     root: PathBuf,
-    written: BTreeSet<PathBuf>,
+    written: Made,
     unwritten: BTreeSet<PathBuf>,
 }
 
@@ -60,20 +60,22 @@ impl Stopped {
         asked: Asked,
     ) -> Error {
         let found = take_found(&self.root);
-        let own = |paths: &BTreeSet<PathBuf>| -> Vec<String> {
-            let rel = paths.iter().map(|p| relative(&self.root, p));
+        let own = |paths: &mut dyn Iterator<Item = &PathBuf>| -> Vec<String> {
+            let rel = paths.map(|p| relative(&self.root, p));
             rel.filter(|r| P::tracks(r)).collect()
         };
-        let (written, unwritten) = (own(&self.written), own(&self.unwritten));
+        let written = own(&mut self.written.keys());
+        let unwritten = own(&mut self.unwritten.iter());
         if written.is_empty() {
             return self.error;
         }
         let mut files: Vec<FileChange> = found
             .into_iter()
-            .filter(|(p, _)| self.written.contains(p))
             .filter_map(|(p, before)| {
+                // What the request wrote, not what the disk holds: somebody
+                // may have saved the file since, and undo must see that.
+                let after = self.written.get(&p)?.clone();
                 let path = relative(&self.root, &p);
-                let after = std::fs::read(&p).ok().map(Into::into);
                 (P::tracks(&path) && before != after).then_some(FileChange {
                     path,
                     before,

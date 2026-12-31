@@ -327,7 +327,8 @@ mod tests {
     #[test]
     fn a_batch_stopped_partway_names_its_files_and_is_undone() {
         let (dir, mut s, mut live) = project();
-        let root = dir.path().canonicalize().unwrap();
+        // As the session writes it: Windows' canonical form starts `\\?\`.
+        let root = crate::source::plain(dir.path().canonicalize().unwrap());
         let before = on_disk(&root);
         let ops = json!({"ops": [
             {"method": "block.create", "params": {"name": "C", "id": "c"}},

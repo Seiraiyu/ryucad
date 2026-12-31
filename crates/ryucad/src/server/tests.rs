@@ -3380,13 +3380,23 @@ fn a_panic_is_an_internal_error_and_drops_the_session() {
 }
 
 /// A `batch` creating the parts `a` and `b`, which panics with `a`'s file
-/// written and `b`'s not, and its error (#2662).
-fn stopped_batch(root: &Path, slot: &mut Option<Session>, live: Option<&mut Live>) -> Error {
+/// written and `b`'s not, and its error (#2662). Somebody else saves
+/// `theirs`, each a file and its bytes, before the panic.
+fn stopped_batch(
+    root: &Path,
+    slot: &mut Option<Session>,
+    live: Option<&mut Live>,
+    theirs: &[(&str, &str)],
+) -> Error {
     let ops = json!({"ops": [
         {"method": "part.create", "params": {"part": "a"}},
         {"method": "part.create", "params": {"part": "b"}},
     ]});
-    ryu_doc::testing::panic_after_writing(&root.join("parts").join("a").join("part.json"));
+    let part = |p: &str| root.join("parts").join(p).join("part.json");
+    let saves = theirs
+        .iter()
+        .map(|(p, text)| (part(p), text.as_bytes().to_vec()));
+    ryu_doc::testing::panic_after_writing_and(&part("a"), saves.collect());
     let req = Request::from_rpc("batch", Some(ops)).unwrap();
     let e = handle_safely(slot, live, None, root, req).err();
     let e = e.expect("it stops partway");
@@ -3409,7 +3419,7 @@ fn a_write_stopped_partway_is_named_and_undone() {
         handle_safely(slot, Some(live), None, &root, req).map(|a| a.result)
     };
     ask(&mut live, &mut slot, "part.list").unwrap();
-    let e = stopped_batch(&root, &mut slot, Some(&mut live));
+    let e = stopped_batch(&root, &mut slot, Some(&mut live), &[]);
     assert!(e.message.contains("`ryucad undo`"), "{}", e.message);
     assert_eq!(live.log.entries().last().unwrap().method, "batch");
     let parts = ask(&mut live, &mut slot, "part.list").unwrap();
@@ -3420,11 +3430,53 @@ fn a_write_stopped_partway_is_named_and_undone() {
     assert_eq!(parts["parts"], json!([]));
 }
 
+/// Somebody else's save between the request's write and the panic is
+/// theirs: the entry holds what the request wrote, and `undo` refuses.
+#[test]
+fn undoing_a_stopped_write_keeps_a_save_made_since() {
+    let (dir, _) = fresh();
+    let root = dir.path().canonicalize().unwrap();
+    let (mut slot, mut live) = (None, Live::new());
+    let mut undo = |live: &mut Live| {
+        let req = Request::from_rpc("undo", Some(json!({}))).unwrap();
+        handle_safely(&mut slot, Some(live), None, &root, req).map(|a| a.result)
+    };
+    let theirs = r#"{"format": 1, "kind": "ryucad.part", "name": "theirs"}"#;
+    stopped_batch(&root, &mut None, Some(&mut live), &[("a", theirs)]);
+    let entry = live.log.entries().last().unwrap();
+    assert_eq!(entry.files[0].before, None);
+    let made = entry.files[0].after.as_deref().expect("it wrote the file");
+    assert!(!made.is_empty() && made != theirs.as_bytes());
+    let e = undo(&mut live).expect_err("their save stands");
+    assert_eq!(e.code, Code::UndoConflict);
+    assert_eq!(e.details["files"], json!(["parts/a/part.json"]));
+    let kept = std::fs::read_to_string(root.join("parts/a/part.json")).unwrap();
+    assert_eq!(kept, theirs);
+}
+
+/// A file the request never reached is nobody's but its saver's.
+#[test]
+fn a_file_a_stopped_write_never_reached_isnt_in_its_entry() {
+    let (dir, _) = fresh();
+    let root = dir.path().canonicalize().unwrap();
+    let (mut slot, mut live) = (None, Live::new());
+    let theirs = r#"{"format": 1, "kind": "ryucad.part", "name": "theirs"}"#;
+    stopped_batch(&root, &mut None, Some(&mut live), &[("b", theirs)]);
+    let entry = live.log.entries().last().unwrap();
+    let paths: Vec<&str> = entry.files.iter().map(|f| f.path.as_str()).collect();
+    assert_eq!(paths, ["parts/a/part.json"]);
+    let req = Request::from_rpc("undo", Some(json!({}))).unwrap();
+    handle_safely(&mut slot, Some(&mut live), None, &root, req).unwrap();
+    assert!(!root.join("parts/a/part.json").exists());
+    let kept = std::fs::read_to_string(root.join("parts/b/part.json")).unwrap();
+    assert_eq!(kept, theirs);
+}
+
 #[test]
 fn a_write_stopped_partway_with_no_daemon_says_what_git_can_do() {
     let (dir, _) = fresh();
     let root = dir.path().canonicalize().unwrap();
-    let e = stopped_batch(&root, &mut None, None);
+    let e = stopped_batch(&root, &mut None, None, &[]);
     assert!(e.message.contains("`git restore <file>`"), "{}", e.message);
     assert!(!e.message.contains("undo`"), "{}", e.message);
 }
