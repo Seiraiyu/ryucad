@@ -393,6 +393,32 @@ pub(crate) mod tests {
         format!("http://127.0.0.1:{port}")
     }
 
+    /// What ureq quotes of a URL, a proxy or a header stays out by itself,
+    /// before any URL in the text is masked (#2186).
+    #[test]
+    fn ureqs_errors_are_told_without_what_they_quote() {
+        for (e, told) in [
+            (ureq::Error::BadUri("s3cret".into()), "bad uri"),
+            (
+                ureq::Error::RequireHttpsOnly("s3cret".into()),
+                "configured for https only",
+            ),
+            (
+                ureq::Error::ConnectProxyFailed("407: s3cret".into()),
+                "CONNECT proxy failed",
+            ),
+            (ureq::Error::Other("s3cret".into()), "other"),
+            (ureq::Error::HostNotFound, "host not found"),
+        ] {
+            assert_eq!(super::told(&e), told);
+        }
+        // A redirect ureq can't follow: its error quotes the header.
+        let (base, _) = answering(&["HTTP/1.1 302 Found", "Location: http://[s3cret"]);
+        let e = ureq::get(&base).call().unwrap_err();
+        assert!(e.to_string().contains("s3cret"), "{e}");
+        assert!(!super::told(&e).contains("s3cret"), "{e}");
+    }
+
     /// Answers every request on a loopback port with `head`'s lines and no
     /// body, until the test ends; returns the base URL and the requests'
     /// heads.
