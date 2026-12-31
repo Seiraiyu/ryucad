@@ -11249,24 +11249,14 @@ fn in_x_ray_a_row_chosen_in_the_tree_is_solid() {
     assert_eq!(glass(&mut h), [post], "at once");
     frames(&mut h, |a| a.opened().ws.idle());
 
-    // Kept while the model is unchanged, not worked out each frame. The
-    // daemon may still tell of the commands' writes, read off the disk, once
-    // the window is idle: five frames without that.
+    // Kept, not worked out each frame.
     let kept = |h: &mut Harness<'static, App>| {
         let o = h.state_mut().opened_mut();
-        (o.ws.model.generation, o.view.glass(&o.ws))
+        o.view.glass(&o.ws)
     };
-    let t = Instant::now();
-    loop {
-        let (was, glass) = kept(&mut h);
-        h.run_steps(5);
-        let (now, again) = kept(&mut h);
-        if now == was {
-            assert!(std::sync::Arc::ptr_eq(&glass, &again));
-            break;
-        }
-        assert!(t.elapsed() < Duration::from_secs(30), "never still");
-    }
+    let was = kept(&mut h);
+    h.run_steps(5);
+    assert!(std::sync::Arc::ptr_eq(&was, &kept(&mut h)));
 
     // Another row: the first is glass again. Nobody's selection changed.
     row(&mut h, "post");
