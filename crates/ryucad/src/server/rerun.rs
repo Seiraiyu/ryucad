@@ -9,6 +9,7 @@ use crate::doc::annotation::ANNOTATIONS;
 use crate::doc::measure::MEASURES;
 use crate::doc::project::{MANIFEST, RELEASES};
 use crate::error::{Code, Error, Result};
+use crate::live::Live;
 use crate::session::Session;
 use ryu_doc::source;
 use std::path::{Path, PathBuf};
@@ -104,6 +105,8 @@ pub(super) fn changed(
         files: activity::diff(before, &session.files()),
     };
     let Some(first) = &check.first else {
+        #[cfg(test)]
+        tests::ABANDONED.with_borrow_mut(|a| a.extend(did.files.iter().cloned()));
         check.first = Some(did);
         return Some(None);
     };
@@ -134,6 +137,31 @@ pub(super) fn take_back(
         .collect())
 }
 
+/// The explode and the motion each participant's window shows.
+type Views = Vec<(
+    String,
+    Option<crate::explode::Shown>,
+    Option<crate::playback::Shown>,
+)>;
+
+/// What a try may take from the windows: a deleted explode or motion goes
+/// from every one that shows it.
+pub(super) fn views(live: Option<&Live>) -> Views {
+    let all = live.into_iter().flat_map(|l| l.participants());
+    all.map(|p| (p.id.clone(), p.view.explode.clone(), p.view.motion.clone()))
+        .collect()
+}
+
+/// Shows `views` again once the try is taken back.
+pub(super) fn show_again(live: &mut Live, views: Views) {
+    for (id, explode, motion) in views {
+        if let Ok(p) = live.get_mut(&id) {
+            p.view.explode = explode;
+            p.view.motion = motion;
+        }
+    }
+}
+
 /// The answer once every try met a change.
 pub(super) fn conflict(root: &Path, path: &Path) -> Error {
     let file = source::relative(root, path);
@@ -152,16 +180,19 @@ pub(super) mod tests {
     use super::*;
     use crate::activity::EntryKind;
     use crate::annotation::propose::tests::{on_disk, proposable_requests, twin};
-    use crate::live::Live;
+    use crate::notify::Topic;
     use crate::testing::{call, call_live};
     use ryu_doc::testing::save_before_writing;
     use serde_json::{Value, json};
-    use std::cell::Cell;
+    use std::cell::{Cell, RefCell};
     use std::collections::BTreeSet;
 
     thread_local! {
         /// Whether this thread runs every write twice.
         pub(in crate::server) static TWICE: Cell<bool> = const { Cell::new(false) };
+        /// What the tries taken back on this thread had written.
+        pub(in crate::server) static ABANDONED: RefCell<Vec<FileChange>> =
+            const { RefCell::new(Vec::new()) };
     }
 
     const SLAB: &str = "parts/plate/features/slab.json";
@@ -332,6 +363,117 @@ pub(super) mod tests {
         assert!(!at(&s, "parts/rig").exists());
         call_live(&mut s, &mut live, None, "undo", json!({})).unwrap();
         assert_eq!(on_disk(dir.path()), want);
+    }
+
+    /// The IDs a try made that is taken back are nobody's: neither an
+    /// answer, a notification, the activity log nor a file holds one.
+    #[test]
+    fn an_id_from_a_try_taken_back_is_never_seen() {
+        let (dir, mut s) = crate::testing::fresh();
+        let mut live = Live::new();
+        let topics = [
+            Topic::Model,
+            Topic::Project,
+            Topic::Participants,
+            Topic::Activity,
+            Topic::Merge,
+            Topic::Pdm,
+            Topic::Progress,
+            Topic::Annotations,
+            Topic::Measures,
+        ];
+        let sub = live.hub.subscribe("p-x", &topics);
+        crate::server::publish(&mut live, &mut s);
+        let boxed = json!({"part": "p", "type": "box", "id": "b",
+                           "params": {"x": 1, "y": 2, "z": 3}});
+        let guess = json!([{"comment": "a guess", "confirm": "the drawing"}]);
+        let asks = [
+            // The project's own first ID.
+            ("pdm.init", json!({})),
+            ("part.create", json!({"part": "p"})),
+            ("feature.add", boxed),
+            (
+                "feature.edit",
+                json!({"part": "p", "id": "b", "params": {"x": 2}, "assume": guess}),
+            ),
+            (
+                "annotation.create",
+                json!({"pins": [{"feature": "p/b"}], "comment": "here"}),
+            ),
+            (
+                "annotation.propose",
+                json!({"request": {"method": "feature.edit",
+                                   "params": {"part": "p", "id": "b", "params": {"y": 9}}},
+                       "comment": "wider"}),
+            ),
+        ];
+        ABANDONED.with_borrow_mut(Vec::clear);
+        let mut seen = Vec::new();
+        for (method, params) in asks {
+            TWICE.set(true);
+            let answer = call_live(&mut s, &mut live, None, method, params);
+            TWICE.set(false);
+            seen.push(
+                answer
+                    .unwrap_or_else(|e| panic!("{method}: {e:?}"))
+                    .to_string(),
+            );
+            crate::server::flush(&mut live, &mut s);
+        }
+        let told = sub.drain();
+        assert!(
+            told.iter().any(|t| t.contains("annotation.changed")),
+            "{told:?}"
+        );
+        seen.extend(told.iter().map(|t| t.to_string()));
+        for e in live.log.entries() {
+            seen.push(e.to_json().to_string());
+            let files = e.files.iter().flat_map(|f| [&f.before, &f.after]);
+            seen.extend(
+                files
+                    .flatten()
+                    .map(|b| String::from_utf8_lossy(b).into_owned()),
+            );
+        }
+        for (path, bytes) in on_disk(dir.path()) {
+            seen.extend([path, String::from_utf8_lossy(&bytes).into_owned()]);
+        }
+        let mut ids = BTreeSet::new();
+        for f in ABANDONED.take() {
+            let text: Value = serde_json::from_slice(f.after.as_deref().unwrap()).unwrap();
+            if f.path == MANIFEST && f.before.is_some() {
+                ids.extend(text["project"].as_str().map(str::to_owned));
+            } else if f.path.starts_with(ANNOTATIONS) {
+                ids.extend(text["id"].as_str().map(str::to_owned));
+            }
+        }
+        assert_eq!(ids.len(), 4, "{ids:?}");
+        for id in ids {
+            let met: Vec<&String> = seen.iter().filter(|t| t.contains(&id)).collect();
+            assert!(met.is_empty(), "{id} in {met:?}");
+        }
+    }
+
+    /// A window goes on showing an explode whose deletion was taken back.
+    #[test]
+    fn a_window_shows_what_a_conflict_kept() {
+        let (_dir, mut s) = twin();
+        let mut live = Live::new();
+        let hello = json!({"kind": "agent"});
+        let me = call_live(&mut s, &mut live, None, "session.hello", hello).unwrap();
+        let me = me["participant"].as_str().unwrap().to_owned();
+        let show = json!({"part": "rig", "explode": "apart", "participant": me});
+        call_live(&mut s, &mut live, Some(&me), "explode.show", show).unwrap();
+        saves(&s, 3);
+        let ops = json!({"ops": [
+            {"method": "explode.delete", "params": {"part": "rig", "explode": "apart"}},
+            {"method": "feature.edit", "params": {"part": "plate", "id": "slab",
+                "params": {"y": 25}}}]});
+        let e = call_live(&mut s, &mut live, Some(&me), "batch", ops.clone()).unwrap_err();
+        assert_eq!(e.code, Code::Conflict, "{e:?}");
+        assert!(live.get(&me).unwrap().view.explode.is_some());
+        call_live(&mut s, &mut live, Some(&me), "batch", ops).unwrap();
+        assert!(live.get(&me).unwrap().view.explode.is_none());
     }
 
     /// Writes run twice by the tests of this module's `twin`.
