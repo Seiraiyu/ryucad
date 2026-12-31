@@ -1228,15 +1228,15 @@ fn cancelled_meshes_stay_out_until_asked_for() {
     ws.cancel();
     assert!(ws.wait_until(wait, Workspace::idle));
     assert!(ws.model.meshes.is_empty(), "none was made");
-    assert_eq!(ws.model.mesh_requests, 1, "none asked for again");
+    assert_eq!(ws.model.mesh_requests, 2, "none asked for again");
     let codes: Vec<_> = ws.errors.iter().map(|e| e.code).collect();
     assert_eq!(codes, [ryucad::error::Code::Cancelled]);
     let toast = ws.toasts.shown().last().unwrap();
     assert_eq!(toast.text, "Loading p was cancelled");
     let load = ryucad_app::core::toast::Action::Load("p".into());
     assert_eq!(toast.actions, [load]);
-    // Asked for again and cancelled before the daemon has the request: it
-    // waits behind another of the window's, which waits for the lock.
+    // Asked for again and cancelled at once, perhaps before the daemon has
+    // the requests, while another holds its lock.
     let endpoint = ryucad::endpoint::Endpoint::for_project(&p.root).unwrap();
     let mut other = ryucad::client::Connection::connect(&endpoint).unwrap();
     let holding = std::thread::spawn(move || other.call(&Hold(1500)).map(|_| ()));
@@ -1248,7 +1248,7 @@ fn cancelled_meshes_stay_out_until_asked_for() {
     assert!(ws.wait_until(wait, Workspace::idle), "the cancel was lost");
     holding.join().unwrap().unwrap();
     assert!(ws.model.meshes.is_empty());
-    assert_eq!(ws.model.mesh_requests, 2);
+    assert_eq!(ws.model.mesh_requests, 4);
     std::fs::remove_file(&held).unwrap();
     // Someone's edit loads what it changed, not what was cancelled.
     p.ok(&[

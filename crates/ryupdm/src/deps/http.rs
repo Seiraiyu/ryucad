@@ -110,7 +110,7 @@ impl Call {
             }
         };
         self.done = Some(match sent {
-            Err(e) => Done::Err(Some(io::Error::other(e))),
+            Err(e) => Done::Err(Some(io::Error::other(told(&e)))),
             Ok(res) => {
                 use ureq::ResponseExt;
                 let status = res.status().as_u16();
@@ -132,8 +132,9 @@ impl Call {
                         AuthenticationRequired { www_authenticate },
                     )))
                 } else if !(200..300).contains(&status) {
+                    // Not its URL: a redirect's may hold a token.
                     Done::Err(Some(io::Error::other(format!(
-                        "{url} answered HTTP {status}"
+                        "the server answered HTTP {status}"
                     ))))
                 } else {
                     let mut text = Vec::new();
@@ -151,6 +152,23 @@ impl Call {
             }
         });
     }
+}
+
+/// What ureq says of `e`, less what it quotes of a URL, a header or a
+/// proxy, any of which may hold a credential (#2186).
+fn told(e: &ureq::Error) -> String {
+    let text = e.to_string();
+    // The parts of the text that are ureq's own words.
+    let own = match e {
+        ureq::Error::BadUri(_)
+        | ureq::Error::RequireHttpsOnly(_)
+        | ureq::Error::ConnectProxyFailed(_)
+        | ureq::Error::Other(_) => 1,
+        // `protocol: location header is malformed: <the header>`.
+        ureq::Error::Protocol(_) => 2,
+        _ => return text,
+    };
+    text.split(": ").take(own).collect::<Vec<_>>().join(": ")
 }
 
 /// A response's headers, one `name:value` line each.
@@ -178,7 +196,12 @@ impl Read for Body {
         let mut c = self.0.lock().expect("not poisoned");
         c.run();
         match c.done.as_mut().expect("run") {
-            Done::Ok { body, .. } => body.read(buf),
+            Done::Ok { body, .. } => body.read(buf).map_err(|e| {
+                match e.get_ref().and_then(|e| e.downcast_ref::<ureq::Error>()) {
+                    Some(u) => io::Error::new(e.kind(), told(u)),
+                    None => e,
+                }
+            }),
             Done::Err(e) => e.take().map_or(Ok(0), Err),
         }
     }
@@ -272,6 +295,7 @@ pub(crate) mod tests {
     use std::net::TcpListener;
     use std::path::{Path, PathBuf};
     use std::process::Stdio;
+    use std::sync::{Arc, Mutex};
 
     /// Serves the repositories under `root` over Git's smart HTTP on a
     /// loopback port, through `git http-backend`, until the test ends;
@@ -367,5 +391,60 @@ pub(crate) mod tests {
             }
         });
         format!("http://127.0.0.1:{port}")
+    }
+
+    /// What ureq quotes of a URL, a proxy or a header stays out by itself,
+    /// before any URL in the text is masked (#2186).
+    #[test]
+    fn ureqs_errors_are_told_without_what_they_quote() {
+        for (e, told) in [
+            (ureq::Error::BadUri("s3cret".into()), "bad uri"),
+            (
+                ureq::Error::RequireHttpsOnly("s3cret".into()),
+                "configured for https only",
+            ),
+            (
+                ureq::Error::ConnectProxyFailed("407: s3cret".into()),
+                "CONNECT proxy failed",
+            ),
+            (ureq::Error::Other("s3cret".into()), "other"),
+            (ureq::Error::HostNotFound, "host not found"),
+        ] {
+            assert_eq!(super::told(&e), told);
+        }
+        // A redirect ureq can't read: its error quotes the header.
+        let (base, _) = answering(&["HTTP/1.1 302 Found", "Location: s3cret-é"]);
+        let e = ureq::get(&base).call().unwrap_err();
+        assert!(e.to_string().contains("s3cret"), "{e}");
+        assert!(!super::told(&e).contains("s3cret"), "{e}");
+    }
+
+    /// Answers every request on a loopback port with `head`'s lines and no
+    /// body, until the test ends; returns the base URL and the requests'
+    /// heads.
+    pub(crate) fn answering(head: &[&str]) -> (String, Arc<Mutex<Vec<String>>>) {
+        let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        let port = listener.local_addr().unwrap().port();
+        let answer = format!(
+            "{}\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            head.join("\r\n")
+        );
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let heads = Arc::clone(&seen);
+        std::thread::spawn(move || {
+            for stream in listener.incoming() {
+                let Ok(mut stream) = stream else { continue };
+                let mut head = String::new();
+                let mut reader = BufReader::new(stream.try_clone().unwrap());
+                while !head.ends_with("\r\n\r\n") {
+                    if reader.read_line(&mut head).unwrap_or(0) == 0 {
+                        break;
+                    }
+                }
+                heads.lock().unwrap().push(head);
+                let _ = stream.write_all(answer.as_bytes());
+            }
+        });
+        (format!("http://127.0.0.1:{port}"), seen)
     }
 }
