@@ -2070,10 +2070,27 @@ fn a_batch_is_judged_on_its_end_state() {
 #[cfg(unix)]
 #[test]
 fn ctrl_c_cancels_a_batch_and_writes_nothing() {
+    cancelled_batch(true);
+}
+
+/// #2587: and here, when no daemon could be reached.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_cancels_a_batch_that_fell_back_to_this_process() {
+    cancelled_batch(false);
+}
+
+#[cfg(unix)]
+fn cancelled_batch(reached: bool) {
     use std::io::{BufRead, Read, Write};
     let p = Pair::breakout();
+    // A runtime folder that can't be created: no daemon is possible.
+    let run = match reached {
+        true => p.run.clone(),
+        false => p.daemon.join("board/ryueda.json/run"),
+    };
     let before = ryueda_files(&p.daemon.join("board"));
-    let mut child = ryueda_std(&p.run)
+    let mut child = ryueda_std(&run)
         .current_dir(p.daemon.join("board"))
         .args(["batch", "-", "--progress"])
         .stdin(std::process::Stdio::piped())
@@ -2103,8 +2120,12 @@ fn ctrl_c_cancels_a_batch_and_writes_nothing() {
     // before it was sent (#2135); a fixed wait raced a loaded machine.
     let mut said = std::io::BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
-    said.read_line(&mut line).unwrap();
-    assert!(line.starts_with("batch: "), "no progress first: {line:?}");
+    // Where no runtime folder can be made, a warning of the write lock's
+    // comes before it.
+    while !line.starts_with("batch: ") {
+        line.clear();
+        assert!(said.read_line(&mut line).unwrap() > 0, "no progress");
+    }
     unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
     let rest = std::thread::spawn(move || {
         let mut rest = String::new();
@@ -2120,8 +2141,145 @@ fn ctrl_c_cancels_a_batch_and_writes_nothing() {
     );
     let (code, v) = parse(out, &p.daemon);
     assert_eq!(v["error"]["code"], json!("cancelled"), "{v}");
+    // The batch's own answer, not the CLI's once it has waited 5 s for one.
+    assert_eq!(v["error"]["details"]["answered"], Value::Null, "{v}");
     assert_eq!(code, 4, "{v}");
     assert_eq!(ryueda_files(&p.daemon.join("board")), before);
+}
+
+/// A command held at a point of its request (`ryu_session`'s
+/// `TEST_PAUSE_VAR`), and what its stderr says from there.
+#[cfg(unix)]
+struct Held {
+    child: std::process::Child,
+    err: std::io::BufReader<std::process::ChildStderr>,
+    hold: PathBuf,
+}
+
+#[cfg(unix)]
+impl Held {
+    /// `cmd` once it is `at` (`check`, its first boundary, or `write`).
+    fn at(at: &str, mut cmd: std::process::Command, hold: PathBuf) -> Held {
+        cmd.env("RYU_SESSION_TEST_PAUSE", format!("{at}:{}", hold.display()));
+        if at == "write" {
+            // The wait for a cancel is over long before the write is.
+            cmd.env("RYU_SESSION_TEST_CANCEL_WAIT", "1");
+        }
+        let mut child = cmd
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        while !hold.exists() {
+            assert!(child.try_wait().unwrap().is_none(), "it never got to {at}");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let err = std::io::BufReader::new(child.stderr.take().unwrap());
+        Held { child, err, hold }
+    }
+
+    fn interrupt(&self) {
+        // SAFETY: a signal to a child this test spawned.
+        let sent = unsafe { libc::kill(i32::try_from(self.child.id()).unwrap(), libc::SIGINT) };
+        assert_eq!(sent, 0);
+    }
+
+    /// Reads stderr up to a line with `text`.
+    fn says(&mut self, text: &str) {
+        use std::io::BufRead;
+        let mut all = String::new();
+        while !all.contains(text) {
+            assert!(
+                self.err.read_line(&mut all).unwrap() > 0,
+                "no {text:?} in {all:?}"
+            );
+        }
+    }
+
+    /// Its exit code and answer, let go.
+    fn ends(self) -> (i32, Value) {
+        let _ = fs::remove_file(&self.hold);
+        let out = self.child.wait_with_output().unwrap();
+        let v = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        (out.status.code().unwrap(), v)
+    }
+}
+
+/// #2587: Ctrl+C on a batch run in the CLI's own process, asked for or
+/// because no daemon could be reached. Before it writes it is cancelled
+/// and the project is as it was; once it writes it is waited for and
+/// finishes whole; a second Ctrl+C stops it.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_on_a_batch_run_in_process() {
+    for fell_back in [false, true] {
+        let p = Pair::breakout();
+        let op = |n: &str| {
+            json!({"method": "net.add",
+                   "params": {"block": "breakout", "name": n, "id": n.to_lowercase()}})
+        };
+        p.write("board/ops.json", &json!([op("N1"), op("N2")]).to_string());
+        let (here, there) = (p.direct.join("board"), p.daemon.join("board"));
+        let before = ryueda_files(&here);
+        let there_before = ryueda_files(&there);
+        let hold = p.run.with_file_name("hold");
+        let held = |at: &str| {
+            let run = match fell_back {
+                // A runtime folder that can't be created.
+                true => here.join("ryueda.json/run"),
+                false => p.run.clone(),
+            };
+            let mut cmd = ryueda_std(&run);
+            cmd.current_dir(&here).args(["batch", "ops.json"]);
+            cmd.env("RYUEDA_CONFIG_DIR", p.run.with_file_name("config"))
+                .env("RYUEDA_CACHE_DIR", p.run.with_file_name("cache"));
+            if !fell_back {
+                cmd.env("RYUEDA_NO_DAEMON", "1");
+            }
+            Held::at(at, cmd, hold.clone())
+        };
+        let h = held("check");
+        h.interrupt();
+        // It goes on by itself once cancelled.
+        let out = h.child.wait_with_output().unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            (out.status.code(), &v["error"]["code"]),
+            (Some(4), &json!("cancelled"))
+        );
+        assert_eq!(ryueda_files(&here), before);
+        fs::remove_file(&hold).unwrap();
+
+        let mut h = held("write");
+        h.interrupt();
+        h.says("waiting for it to finish");
+        h.interrupt();
+        h.says("some files may have been changed; `ryueda doctor`");
+        assert_eq!(h.child.wait().unwrap().code(), Some(130));
+        fs::remove_file(&hold).unwrap();
+
+        let mut h = held("write");
+        h.interrupt();
+        h.says("waiting for it to finish");
+        let (code, v) = h.ends();
+        assert_eq!((code, &v["ok"]), (0, &json!(true)), "{v}");
+        assert_eq!(
+            v["warnings"].as_array().unwrap().len(),
+            usize::from(fell_back),
+            "{v}"
+        );
+        // What the same batch leaves when nothing interrupts it.
+        assert_eq!(p.run_in(&p.daemon, "board", &["batch", "ops.json"]).0, 0);
+        let changed = |at: &Path, was: &std::collections::BTreeMap<String, Vec<u8>>| {
+            let mut now = ryueda_files(at);
+            assert!(was.keys().all(|k| now.contains_key(k)));
+            now.retain(|k, v| was.get(k) != Some(v));
+            now
+        };
+        let made = changed(&here, &before);
+        assert_eq!(made, changed(&there, &there_before));
+        assert!(!made.is_empty());
+    }
 }
 
 /// `batch --progress` says which op it is at (#2135), through a daemon and
