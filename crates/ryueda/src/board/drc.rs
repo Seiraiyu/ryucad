@@ -6153,6 +6153,7 @@ impl BoardCheck {
             .raw
             .iter()
             .filter(|f| cut.contains(&f.code) && !listed.contains(f.id.as_str()))
+            .filter(|f| !crate::import::rounded::is_held(&self.rules.rounded, f))
             .cloned()
             .collect();
         // As the listed ones were made: duplicates folded, then the
@@ -8105,6 +8106,8 @@ fn check_by(
             (p, r, None)
         }
     };
+    // Never held between edits: an edit may be to one of their items.
+    rules.rounded = Arc::new(crate::import::rounded::held(&p.imports, b, &occs));
     let lint = super::lint::prefs(p, b);
     rules.lint_asks = lint.asks();
     rules.lint_mandatory = lint.mandatories();
@@ -8403,6 +8406,11 @@ fn merged(
     let (lint, mut out): (Vec<Arc<Finding>>, Vec<Arc<Finding>>) = unique_arcs(raw)
         .into_iter()
         .partition(|f| super::lint::is_lint(f.code));
+    // Gaps only an import's rounding made short (#2501): kept in `raw`, so
+    // one is back as soon as it no longer holds.
+    if !rules.rounded.is_empty() {
+        out.retain(|f| !crate::import::rounded::is_held(&rules.rounded, f));
+    }
     drop(uniq);
     let severing = crate::profile::stage("check.severity");
     // The board's severities (ryueda 16.A), before the waivers. A code's
