@@ -1223,6 +1223,10 @@ fn one(
                 });
                 s.part = o.refdes.as_deref();
                 s.footprint = o.footprint_ref.as_deref();
+                if let Some(f) = r.parts.get(&o.reference) {
+                    s.category = f.category.as_deref();
+                    s.part_classes = Some(&f.classes);
+                }
                 s
             });
             let ruled = open.zip(subject.as_ref());
@@ -1794,6 +1798,11 @@ fn placement_hash(
             })
             .collect()
     });
+    // And what they ask of the part (#2664).
+    let part = open.map(|r| {
+        let f = r.parts.get(&o.reference);
+        format!("{:?}", f.map(|f| (&f.category, &f.classes)))
+    });
     hash_of(&[
         b"placement",
         base,
@@ -1807,6 +1816,7 @@ fn placement_hash(
         .as_bytes(),
         o.footprint_ref.as_deref().unwrap_or_default().as_bytes(),
         nets.as_bytes(),
+        part.unwrap_or_default().as_bytes(),
     ])
 }
 
@@ -1824,6 +1834,7 @@ fn openings_json(f: Option<&super::rules::RulesFile>) -> String {
         serde_json::json!([s.mask, s.paste, s.via_mask, styles])
     };
     serde_json::json!({
+        "part_classes": f.part_classes,
         "defaults": pick(&f.defaults),
         "classes": f
             .classes
@@ -1843,12 +1854,18 @@ fn openings_json(f: Option<&super::rules::RulesFile>) -> String {
 /// when its rules file says anything of openings, so other boards build
 /// exactly as before.
 fn opening_rules(
+    p: &Project,
+    design: &crate::id::Id,
     f: Option<&super::rules::RulesFile>,
     preset: &std::sync::Arc<preset::Preset>,
     netlist: &crate::netlist::Netlist,
+    occs: &[Occ],
 ) -> Option<super::rules::Rules> {
-    f.filter(|f| super::rules::has_openings(f))
-        .map(|f| super::rules::Rules::new(preset.clone(), Some(f), netlist))
+    f.filter(|f| super::rules::has_openings(f)).map(|f| {
+        // Its parts' categories and classes too (#2664).
+        super::rules::Rules::new(preset.clone(), Some(f), netlist)
+            .with_parts(occs, &super::rules::part_categories(p, design, netlist))
+    })
 }
 
 /// What a placed occurrence adds.
@@ -2206,7 +2223,7 @@ pub fn pieces(p: &Project, b: &BoardFiles, prev: Option<&Pieces>) -> Result<Piec
     }
     let _st = crate::profile::stage("pieces.all");
     let (nl, occs) = occ::occurrences(p, &file.design)?;
-    let open = opening_rules(file_rules, &preset, &nl);
+    let open = opening_rules(p, &file.design, file_rules, &preset, &nl, &occs);
     let net_names = std::sync::Arc::new(crate::netref::Index::of(&nl).names());
     let mut key = String::new();
     let placed: Vec<(&Occ, Place, &super::file::PartFields)> = occs
@@ -2341,8 +2358,9 @@ fn carried(
             open = Some(match file_rules.filter(|f| super::rules::has_openings(f)) {
                 Some(f) => {
                     let design = &b.board.item.as_ref().map_err(Clone::clone)?.design;
-                    let (netlist, _) = occ::occurrences(p, design)?;
-                    opening_rules(Some(f), &std::sync::Arc::new(preset.clone()), &netlist)
+                    let (netlist, occs) = occ::occurrences(p, design)?;
+                    let preset = std::sync::Arc::new(preset.clone());
+                    opening_rules(p, design, Some(f), &preset, &netlist, &occs)
                 }
                 None => None,
             });
@@ -5333,6 +5351,50 @@ pub(crate) mod tests {
     /// ryueda 16.B: a scoped mask rule grows one part's openings,
     /// `mask.none` takes the others' away and shrinks their paste, and a
     /// board without opening rules builds as before.
+    /// #2664: a rule scoped by a part class or a category opens what one
+    /// naming the part does; only the part's own name did.
+    #[test]
+    fn openings_follow_a_rule_scoped_by_what_its_part_is() {
+        let (_d0, p0, id) = placed();
+        let b0 = &p0.boards[&id];
+        let design = &b0.board.item.as_ref().unwrap().design;
+        let (nl, occs) = occ::occurrences(&p0, design).unwrap();
+        let categories = crate::board::rules::part_categories(&p0, design, &nl);
+        let o = (occs.iter())
+            .find(|o| categories.contains_key(&o.reference))
+            .expect("a part of a library component");
+        let part = o.refdes.clone().unwrap();
+        let category = &categories[&o.reference];
+        // Every pad the rule opens, by the scope given.
+        let opened = |scope: serde_json::Value, class: serde_json::Value| -> Vec<String> {
+            let rules = serde_json::json!({"format": 3, "kind": "ryueda.board-rules",
+                "part_classes": {"c": class},
+                "scoped": {"grow": {"priority": 2, "scope": scope,
+                    "set": {"mask": {"expansion_nm": 50_000}, "paste": {"margin_nm": -20_000}}}}});
+            let (_d, p, _) = placed_with(&[("boards/b/rules.json".into(), rules.to_string())]);
+            let s = build(&p, &p.boards[&id]).unwrap();
+            let by = |c: &Option<super::super::opening::Change>| {
+                c.as_ref().is_some_and(|c| c.source == "rule:grow")
+            };
+            (s.pads.iter())
+                .filter(|x| x.openings.mask.iter().chain(&x.openings.paste).any(by))
+                .map(|x| x.reference.clone())
+                .collect()
+        };
+        use serde_json::json;
+        let one = json!({"part": part});
+        let want = opened(one.clone(), one.clone());
+        assert!(!want.is_empty());
+        assert_eq!(opened(json!({"part_class": "c"}), one.clone()), want);
+        let of = json!({"category": category});
+        let all = opened(of.clone(), one.clone());
+        assert!(want.iter().all(|x| all.contains(x)), "{category}: {all:?}");
+        // A class by category, and one whose members are others.
+        assert_eq!(opened(json!({"part_class": "c"}), of), all);
+        let others = opened(json!({"part_class": "c"}), json!({"not": one}));
+        assert!(want.iter().all(|x| !others.contains(x)), "{others:?}");
+    }
+
     #[test]
     fn openings_follow_the_rules_and_only_when_there_are_some() {
         let (_d0, p0, id) = placed();
