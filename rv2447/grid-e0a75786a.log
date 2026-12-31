@@ -1,0 +1,84 @@
+   Compiling ryu-math v0.0.0 (/tmp/rv-2267/crates/ryu-math)
+   Compiling ryu-name v0.0.0 (/tmp/rv-2267/crates/ryu-name)
+   Compiling ryu-standards v0.0.0 (/tmp/rv-2267/crates/ryu-standards)
+   Compiling ryu-doc v0.0.0 (/tmp/rv-2267/crates/ryu-doc)
+   Compiling ryukei v0.0.0 (/tmp/rv-2267/crates/ryukei)
+   Compiling ryu-session v0.0.0 (/tmp/rv-2267/crates/ryu-session)
+   Compiling ryu-git v0.0.0 (/tmp/rv-2267/crates/ryu-git)
+   Compiling ryu-draw v0.0.0 (/tmp/rv-2267/crates/ryu-draw)
+   Compiling ryucad-doc v0.0.0 (/tmp/rv-2267/crates/ryucad-doc)
+   Compiling ryu-part21 v0.0.0 (/tmp/rv-2267/crates/ryu-part21)
+   Compiling ryueda-parts v0.0.0 (/tmp/rv-2267/crates/ryueda-parts)
+   Compiling ryusketch v0.0.0 (/tmp/rv-2267/crates/ryusketch)
+   Compiling ryumate v0.0.0 (/tmp/rv-2267/crates/ryumate)
+   Compiling ryuformats v0.0.0 (/tmp/rv-2267/crates/ryuformats)
+   Compiling ryufield v0.0.0 (/tmp/rv-2267/crates/ryufield)
+   Compiling ryukei-testkit v0.0.0 (/tmp/rv-2267/crates/ryukei-testkit)
+   Compiling ryustep v0.0.0 (/tmp/rv-2267/crates/ryustep)
+   Compiling ryupdm v0.0.0 (/tmp/rv-2267/crates/ryupdm)
+   Compiling ryu-review v0.0.0 (/tmp/rv-2267/crates/ryu-review)
+   Compiling ryu-mcad v0.0.0 (/tmp/rv-2267/crates/ryu-mcad)
+   Compiling ryucad v0.0.0 (/tmp/rv-2267/crates/ryucad)
+   Compiling ryu-app v0.0.0 (/tmp/rv-2267/crates/ryu-app)
+   Compiling ryucad-app v0.0.0 (/tmp/rv-2267/crates/ryucad-app)
+    Finished `release` profile [optimized] target(s) in 3m 47s
+     Running unittests src/lib.rs (/tmp/rv-2267-target/release/deps/ryucad_app-f3aa118374ce311e)
+
+running 1 test
+test core::meshing::tests::rv_grid ... ok
+
+successes:
+
+---- core::meshing::tests::rv_grid stdout ----
+RVG n 100 base 20 thr 4 | 1%: q 7/61 mid 7/61 all 67/61 | 5%: q 9/120 mid 8/120 all 129/120 | 10%: q 11/181 mid 10/181 all 191/181 | 20%: q 367/301 mid 247/301 all 427/301 
+RVG n 100 base 20 thr 8 | 1%: q 6/60 mid 6/60 all 66/60 | 5%: q 8/60 mid 8/60 all 68/60 | 10%: q 10/120 mid 8/120 all 130/120 | 20%: q 13/180 mid 11/180 all 193/180 
+RVG n 100 base 20 thr 16 | 1%: q 6/60 mid 6/60 all 66/60 | 5%: q 8/60 mid 7/60 all 68/60 | 10%: q 10/60 mid 8/60 all 70/60 | 20%: q 13/120 mid 9/120 all 133/120 
+RVG n 100 base 200 thr 4 | 1%: q 16/66 mid 16/66 all 76/66 | 5%: q 18/125 mid 17/125 all 138/125 | 10%: q 20/186 mid 18/186 all 200/186 | 20%: q 346/305 mid 255/305 all 406/305 
+RVG n 100 base 200 thr 8 | 1%: q 9/62 mid 9/62 all 69/62 | 5%: q 12/64 mid 11/64 all 72/64 | 10%: q 15/122 mid 13/122 all 135/122 | 20%: q 18/182 mid 15/182 all 198/182 
+RVG n 100 base 200 thr 16 | 1%: q 7/61 mid 7/61 all 67/61 | 5%: q 9/61 mid 8/61 all 69/61 | 10%: q 12/62 mid 10/62 all 72/62 | 20%: q 16/121 mid 12/121 all 136/121 
+RVG n 100 base 500 thr 4 | 1%: q 34/74 mid 34/74 all 94/74 | 5%: q 209/132 mid 27/132 all 209/132 | 10%: q 242/196 mid 83/196 all 242/196 | 20%: q 441/313 mid 321/313 all 441/313 
+RVG n 100 base 500 thr 8 | 1%: q 14/65 mid 14/65 all 74/65 | 5%: q 18/70 mid 18/70 all 78/70 | 10%: q 202/126 mid 18/126 all 202/126 | 20%: q 200/185 mid 76/185 all 200/185 
+RVG n 100 base 500 thr 16 | 1%: q 9/62 mid 9/62 all 69/62 | 5%: q 11/64 mid 11/64 all 71/64 | 10%: q 14/65 mid 13/65 all 74/65 | 20%: q 138/122 mid 15/122 all 138/122 
+RVG n 100 base 1000 thr 4 | 1%: q 62/88 mid 62/88 all 122/88 | 5%: q 229/143 mid 46/143 all 229/143 | 10%: q 265/212 mid 98/212 all 265/212 | 20%: q 455/326 mid 335/326 all 455/326 
+RVG n 100 base 1000 thr 8 | 1%: q 22/70 mid 22/70 all 82/70 | 5%: q 28/80 mid 28/80 all 88/80 | 10%: q 213/131 mid 28/131 all 213/131 | 20%: q 210/190 mid 83/190 all 210/190 
+RVG n 100 base 1000 thr 16 | 1%: q 12/64 mid 12/64 all 72/64 | 5%: q 14/67 mid 14/67 all 74/67 | 10%: q 20/70 mid 18/70 all 80/70 | 20%: q 144/123 mid 21/123 all 144/123 
+RVG n 100 base 3000 thr 4 | 1%: q 123/135 mid 123/135 all 183/135 | 5%: q 153/195 mid 153/195 all 213/195 | 10%: q 347/273 mid 221/273 all 347/273 | 20%: q 518/378 mid 398/378 all 518/378 
+RVG n 100 base 3000 thr 8 | 1%: q 61/90 mid 61/90 all 121/90 | 5%: q 75/120 mid 75/120 all 135/120 | 10%: q 110/153 mid 109/153 all 170/153 | 20%: q 260/210 mid 120/210 all 260/210 
+RVG n 100 base 3000 thr 16 | 1%: q 31/72 mid 31/72 all 91/72 | 5%: q 35/81 mid 35/81 all 95/81 | 10%: q 46/90 mid 45/90 all 106/90 | 20%: q 177/129 mid 52/129 all 177/129 
+RVG n 250 base 20 thr 4 | 1%: q 11/122 mid 11/122 all 131/122 | 5%: q 16/241 mid 13/241 all 256/241 | 10%: q 21/481 mid 17/481 all 501/481 | 20%: q 940/781 mid 489/781 all 1000/781 
+RVG n 250 base 20 thr 8 | 1%: q 9/62 mid 9/62 all 69/62 | 5%: q 14/121 mid 10/121 all 134/121 | 10%: q 16/241 mid 12/241 all 256/241 | 20%: q 26/420 mid 18/420 all 446/420 
+RVG n 250 base 20 thr 16 | 1%: q 8/60 mid 8/60 all 68/60 | 5%: q 6/61 mid 6/61 all 66/61 | 10%: q 18/120 mid 12/120 all 138/120 | 20%: q 25/240 mid 17/240 all 265/240 
+RVG n 250 base 200 thr 4 | 1%: q 31/141 mid 30/141 all 151/141 | 5%: q 35/253 mid 33/253 all 275/253 | 10%: q 42/489 mid 37/489 all 522/489 | 20%: q 870/790 mid 598/790 all 1050/790 
+RVG n 250 base 200 thr 8 | 1%: q 26/78 mid 25/78 all 86/78 | 5%: q 27/130 mid 24/130 all 147/130 | 10%: q 27/246 mid 23/246 all 267/246 | 20%: q 34/424 mid 27/424 all 454/424 
+RVG n 250 base 200 thr 16 | 1%: q 12/64 mid 12/64 all 72/64 | 5%: q 13/67 mid 13/67 all 73/67 | 10%: q 26/124 mid 20/124 all 146/124 | 20%: q 32/241 mid 24/241 all 272/241 
+RVG n 250 base 500 thr 4 | 1%: q 266/172 mid 203/172 all 386/172 | 5%: q 466/272 mid 150/272 all 466/272 | 10%: q 668/503 mid 368/503 all 668/503 | 20%: q 879/806 mid 879/806 all 1059/806 
+RVG n 250 base 500 thr 8 | 1%: q 114/104 mid 52/104 all 114/104 | 5%: q 250/144 mid 35/144 all 370/144 | 10%: q 452/256 mid 176/256 all 452/256 | 20%: q 395/430 mid 236/430 all 575/430 
+RVG n 250 base 500 thr 16 | 1%: q 18/70 mid 18/70 all 78/70 | 5%: q 25/78 mid 25/78 all 85/78 | 10%: q 267/131 mid 25/131 all 327/131 | 20%: q 382/244 mid 139/244 all 442/244 
+RVG n 250 base 1000 thr 4 | 1%: q 161/213 mid 161/213 all 221/213 | 5%: q 503/303 mid 171/303 all 503/303 | 10%: q 727/526 mid 426/526 all 727/526 | 20%: q 911/832 mid 911/832 all 1091/832 
+RVG n 250 base 1000 thr 8 | 1%: q 77/130 mid 77/130 all 137/130 | 5%: q 280/169 mid 60/169 all 400/169 | 10%: q 474/271 mid 192/271 all 474/271 | 20%: q 420/439 mid 252/439 all 600/439 
+RVG n 250 base 1000 thr 16 | 1%: q 28/80 mid 28/80 all 88/80 | 5%: q 45/96 mid 45/96 all 105/96 | 10%: q 282/142 mid 38/142 all 342/142 | 20%: q 392/247 mid 146/247 all 452/247 
+RVG n 250 base 3000 thr 4 | 1%: q 295/339 mid 294/339 all 355/339 | 5%: q 390/429 mid 390/429 all 450/429 | 10%: q 866/630 mid 623/630 all 866/630 | 20%: q 1046/936 mid 1046/936 all 1226/936 
+RVG n 250 base 3000 thr 8 | 1%: q 148/192 mid 147/192 all 208/192 | 5%: q 192/237 mid 192/237 all 252/237 | 10%: q 291/333 mid 291/333 all 351/333 | 20%: q 530/480 mid 326/480 all 710/480 
+RVG n 250 base 3000 thr 16 | 1%: q 75/120 mid 75/120 all 135/120 | 5%: q 96/141 mid 96/141 all 156/141 | 10%: q 141/186 mid 141/186 all 201/186 | 20%: q 441/261 mid 183/261 all 501/261 
+RVG n 500 base 20 thr 4 | 1%: q 22/244 mid 22/122 all 262/244 | 5%: q 30/482 mid 26/241 all 510/482 | 10%: q 99/902 mid 91/481 all 939/902 | 20%: q 1819/1562 mid 1159/781 all 1879/1562 
+RVG n 500 base 20 thr 8 | 1%: q 18/123 mid 18/62 all 138/123 | 5%: q 27/242 mid 21/121 all 267/242 | 10%: q 32/481 mid 25/241 all 512/481 | 20%: q 52/841 mid 37/420 all 832/841 
+RVG n 500 base 20 thr 16 | 1%: q 15/121 mid 15/60 all 75/121 | 5%: q 24/121 mid 20/61 all 144/121 | 10%: q 35/241 mid 26/120 all 275/241 | 20%: q 49/480 mid 34/240 all 469/480 
+RVG n 500 base 200 thr 4 | 1%: q 62/276 mid 61/141 all 302/276 | 5%: q 66/504 mid 62/253 all 546/504 | 10%: q 142/922 mid 132/489 all 982/922 | 20%: q 1682/1578 mid 1682/790 all 1982/1578 
+RVG n 500 base 200 thr 8 | 1%: q 44/149 mid 44/78 all 164/149 | 5%: q 52/257 mid 47/130 all 292/257 | 10%: q 55/491 mid 47/246 all 535/491 | 20%: q 66/846 mid 52/424 all 846/846 
+RVG n 500 base 200 thr 16 | 1%: q 22/128 mid 22/64 all 82/128 | 5%: q 26/133 mid 26/67 all 146/133 | 10%: q 49/248 mid 42/124 all 289/248 | 20%: q 65/482 mid 50/241 all 485/482 
+RVG n 500 base 500 thr 4 | 1%: q 550/330 mid 308/172 all 730/330 | 5%: q 961/539 mid 367/272 all 961/539 | 10%: q 1213/954 mid 792/503 all 1273/954 | 20%: q 1638/1606 mid 1638/806 all 2058/1606 
+RVG n 500 base 500 thr 8 | 1%: q 150/194 mid 90/104 all 270/194 | 5%: q 522/284 mid 277/144 all 642/284 | 10%: q 933/508 mid 351/256 all 933/508 | 20%: q 760/856 mid 574/430 all 1120/856 
+RVG n 500 base 500 thr 16 | 1%: q 34/139 mid 34/70 all 94/139 | 5%: q 50/152 mid 50/78 all 170/152 | 10%: q 475/260 mid 287/131 all 655/260 | 20%: q 766/485 mid 398/244 all 886/485 
+RVG n 500 base 1000 thr 4 | 1%: q 315/408 mid 315/213 all 435/408 | 5%: q 1033/598 mid 417/303 all 1033/598 | 10%: q 1328/1008 mid 907/526 all 1388/1008 | 20%: q 1701/1652 mid 1701/832 all 2121/1652 
+RVG n 500 base 1000 thr 8 | 1%: q 150/248 mid 150/130 all 270/248 | 5%: q 575/327 mid 326/169 all 695/327 | 10%: q 975/537 mid 383/271 all 975/537 | 20%: q 810/871 mid 619/439 all 1170/871 
+RVG n 500 base 1000 thr 16 | 1%: q 54/158 mid 54/80 all 114/158 | 5%: q 90/185 mid 90/96 all 210/185 | 10%: q 506/281 mid 315/142 all 686/281 | 20%: q 790/490 mid 418/247 all 910/490 
+RVG n 500 base 3000 thr 4 | 1%: q 583/654 mid 582/339 all 643/654 | 5%: q 774/837 mid 774/429 all 834/837 | 10%: q 1678/1236 mid 1315/630 all 1678/1236 | 20%: q 1967/1836 mid 1967/936 all 2387/1836 
+RVG n 500 base 3000 thr 8 | 1%: q 290/375 mid 289/192 all 350/375 | 5%: q 383/462 mid 382/237 all 443/462 | 10%: q 584/654 mid 583/333 all 644/654 | 20%: q 1026/942 mid 813/480 all 1386/942 
+RVG n 500 base 3000 thr 16 | 1%: q 147/234 mid 147/120 all 207/234 | 5%: q 191/276 mid 187/141 all 251/276 | 10%: q 289/363 mid 283/186 all 409/363 | 20%: q 666/513 mid 279/261 all 786/513 
+
+
+successes:
+    core::meshing::tests::rv_grid
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 546 filtered out; finished in 0.07s
+
