@@ -7,6 +7,7 @@ use ryukei::heal::{HealOptions, heal, seamed};
 use ryukei::name::OpKey;
 use ryukei::primitive;
 use ryukei::topo::Body;
+use ryukei_testkit::right::{assert_right, volume};
 
 /// Issue #298: NIST STC 07 (AP242 edition 3) heals and checks, but
 /// heal::seamed couldn't cut its countersink cone (half-angle about 59
@@ -58,6 +59,11 @@ fn comes_back(what: &str, b: &Body) {
         heal(OpKey(90), &s, &HealOptions::default()).unwrap_or_else(|e| panic!("{what}: {e}"));
     assert_eq!(check(&h), [], "{what}");
     assert_eq!(h.counts(), b.counts(), "{what}");
+    let (got, right) = (volume(&h), volume(b));
+    assert!(
+        (got - right).abs() <= 1e-6 * right,
+        "{what}: {got:e}, not {right:e}"
+    );
     for v in h.vertices() {
         let t = h.vertex(v).unwrap().tolerance.get();
         assert!(t < 1.5e-8, "{what}: a vertex's tolerance is {t:e}");
@@ -94,6 +100,7 @@ fn planed_cone(r: f64, flats: &[f64], lean: f64) -> Body {
         .collect();
     let (b, _) = boolean(OpKey(82), BooleanOp::Subtract, &cone, &tools).unwrap();
     assert_eq!(check(&b), []);
+    assert_right("planed", BooleanOp::Subtract, &cone, &tools, &b);
     b
 }
 
@@ -133,6 +140,7 @@ fn a_cone_notched_by_a_cone_at_its_apex_comes_back() {
     let d: Vec<u8> = (0..96).map(|_| (g.next_u64() >> 56) as u8).collect();
     let case = ryukei_testkit::boolean_bytes::boolean_case(&d).unwrap();
     let (b, _) = boolean(OpKey(9), case.op, &case.target, &case.tools()).unwrap();
+    assert_right("seed 300", case.op, &case.target, &case.tools(), &b);
     comes_back("seed 300", &b);
 }
 

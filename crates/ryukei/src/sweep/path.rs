@@ -179,7 +179,7 @@ impl ValidPath {
             .map(|s| {
                 let mut cuts = vec![s.range[0]];
                 if let Curve::Nurbs(n) = &s.curve {
-                    for p in n.pieces() {
+                    for p in n.pieces().iter() {
                         if p.range[0] > s.range[0] && p.range[0] < s.range[1] {
                             cuts.push(p.range[0]);
                         }
