@@ -12,6 +12,8 @@ says, one line each:
                      of its net
     text-pad         a designator's strokes on a pad
     text-via         a designator's strokes on a via
+    text-mark        a designator's strokes on its own part's silk, such as
+                     a pin 1 bar
     text-angle       a designator upside down, or reading down the board
     between-pins     a track among a surface part's pads, of a net that
                      isn't the part's
@@ -218,6 +220,12 @@ class Board:
                 if any(apart(g, v, 1) == 0 for g in glyphs
                        for v in via["layers"].get("copper." + side, [])):
                     self.say("text-via", name, via["name"])
+            # A letter's strokes are one polygon, so what of its own part's
+            # silk it touches is the footprint's art.
+            own = next(p for p in self.of["part"] if p["name"] == name)
+            if any(g is not q and apart(g, q, 1) == 0 for g in glyphs
+                   for q in own["layers"]["silk." + side]):
+                self.say("text-mark", name)
         # A letter is the shape every designator starting with it holds.
         shape = lambda g: area(g) / length(g) ** 2
         for name, side, glyphs in texts:

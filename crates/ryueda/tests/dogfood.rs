@@ -212,6 +212,11 @@ const FAULTS: [&str; 28] = [
     "copper_antenna: track/a10#end",
 ];
 
+/// Two more the first script had no word for (#2753): designators on their
+/// own footprints' pin 1 bars, where the footprints put them. DRC and lint
+/// don't say them, so [`FAULTS`] and [`LINT`] don't hold them.
+const MARKS: [&str; 2] = ["text-mark: J2", "text-mark: U3"];
+
 /// `board drc` gives 28 of the 37 faults and nothing else, and lint's
 /// `pcb_via_near_pad` the other nine, each the same bytes on one thread and
 /// eight, in the process and through a daemon. Its distance is lint's
@@ -292,6 +297,7 @@ fn outside(python: &str, dir: &Path) -> Vec<String> {
                 "via-pad" => format!("drc_via: {} {}", w[2], w[1]),
                 "text-pad" => format!("silk_over_pad: {} {}", w[1], w[2]),
                 "text-via" => format!("silk_over_via: {} {}", w[1], w[2]),
+                "text-mark" => format!("text-mark: {}", w[1]),
                 "text-angle" => format!("designator_unreadable: {}", w[1]),
                 "between-pins" => format!("drc_under_part: {} {}", w[2], w[1]),
                 "over-split" => format!("drc_reference_split: {}", w[1]),
@@ -306,8 +312,9 @@ fn outside(python: &str, dir: &Path) -> Vec<String> {
 }
 
 /// The outside check finds the 37 from the copper and silk alone, DRC's 28
-/// and lint's nine, and nothing on the mended
-/// board. Skipped without a Python to run it.
+/// and lint's nine, and [`MARKS`]. The mended board holds only those, and
+/// nothing once their designators stand clear. Skipped without a Python to
+/// run it.
 #[test]
 fn the_outside_check_agrees() {
     let Some(python) = ["python3", "python"].into_iter().find(|p| {
@@ -321,10 +328,29 @@ fn the_outside_check_agrees() {
             f.replace("drc_via_in_pad", "drc_via")
                 .replace("pcb_via_near_pad", "drc_via")
         })
+        .chain(MARKS.map(str::to_owned))
         .collect();
     want.sort();
     assert_eq!(outside(python, &faulted().dir()), want);
-    assert_eq!(outside(python, &repaired().dir()), Vec::<String>::new());
+    let mended = repaired();
+    let dir = mended.dir();
+    assert_eq!(outside(python, &dir), MARKS);
+    ok(
+        &dir,
+        &args("board place lights J2 --ref-at 0,6")
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(outside(python, &dir), ["text-mark: U3"]);
+    ok(
+        &dir,
+        &args("board place lights U3 --ref-at 0,2.5")
+            .iter()
+            .map(String::as_str)
+            .collect::<Vec<_>>(),
+    );
+    assert_eq!(outside(python, &dir), Vec::<String>::new());
 }
 
 /// `board fanout` keeps its vias lint's `pcb_via_near_pad.gap_min` from every
