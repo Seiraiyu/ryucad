@@ -1,0 +1,60 @@
+name: scratch 61 exact boxes
+on:
+  push:
+    branches: [scratch-r61-box]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: rustup toolchain install
+      - name: the golden lines' values and both programs
+        shell: bash
+        run: |
+          mkdir -p out/old out/new
+          T="cargo test --release -p ryucad --test determinism -- --exact drawings drawing_sections"
+          R61_DUMP=$PWD/out/new $T || true
+          cargo build --release -p ryucad --bin ryucad && cp target/release/ryucad out/ryucad-new
+          git checkout 5121b83106d05886da31bbc98d8d4c31a025590e -- crates/ryu-draw/src/geom.rs && touch crates/ryu-draw/src/geom.rs
+          R61_DUMP=$PWD/out/old $T
+          cargo build --release -p ryucad --bin ryucad && cp target/release/ryucad out/ryucad-old
+          sha256sum out/ryucad-*
+      - run: python3 scratch/golden.py | tee out/golden.txt
+      - run: python3 scratch/cmp.py | tee out/compared.txt
+      - name: files the scripts write now
+        run: |
+          for n in gearbox printer_frame radial_engine; do
+            python3 -I -B crates/ryucad/tests/corpus/$n.py $PWD/out/ryucad-new $PWD/made-$n > /dev/null || true
+            diff -r crates/ryucad/tests/corpus/$(echo $n | tr _ -) made-$n | tee -a out/scripts.diff || true
+          done
+          rm -f out/ryucad-*
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: compared, path: out, retention-days: 7 }
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo test --release -p ryu-draw
+      - name: goldens written again
+        if: always()
+        run: |
+          UPDATE_GOLDEN=1 cargo test --release -p ryucad --test determinism
+          UPDATE_GOLDEN=1 cargo test --release -p ryueda --test determinism
+          UPDATE_GOLDEN=1 cargo test --release -p ryukei --test determinism text
+          git diff -- crates/*/tests/golden
+      - if: always()
+        run: cargo test --release -p ryucad --no-fail-fast --test drawings --test drawing_annotations --test drawing_props --test form_drawings --test hole_drawings --test corpus
+      - if: always()
+        run: cargo test --release -p ryucad --lib drawing
+      - if: always()
+        run: cargo clippy -p ryu-draw --all-targets -- -D warnings

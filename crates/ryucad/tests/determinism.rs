@@ -8069,6 +8069,7 @@ fn drawings_section(golden: &mut Golden) {
                 );
                 let mut get = get.result;
                 get.as_object_mut().unwrap().remove("revision");
+                dump(d, "json", ryucad::doc::canonical::to_string(&get).as_bytes());
                 lines.push(format!(
                     "{d} get {:x}",
                     md(ryucad::doc::canonical::to_string(&get).as_bytes())
@@ -8084,7 +8085,9 @@ fn drawings_section(golden: &mut Golden) {
                     ),
                 ] {
                     let a = call(&mut session, "drawing.export", params);
-                    lines.push(format!("{d} {what} {:x}", md(&a.binary.unwrap())));
+                    let b = a.binary.unwrap();
+                    dump(d, what, &b);
+                    lines.push(format!("{d} {what} {:x}", md(&b)));
                 }
                 let a = call(
                     &mut session,
@@ -8156,6 +8159,7 @@ fn drawing_sections_section(golden: &mut Golden) {
             );
             let mut get = get.result;
             get.as_object_mut().unwrap().remove("revision");
+            dump("cuts", "json", ryucad::doc::canonical::to_string(&get).as_bytes());
             lines.push(format!(
                 "cuts get {:x}",
                 md(ryucad::doc::canonical::to_string(&get).as_bytes())
@@ -8170,7 +8174,9 @@ fn drawing_sections_section(golden: &mut Golden) {
                 p["part"] = json!("show");
                 p["drawing"] = json!("cuts");
                 let a = call(&mut session, "drawing.export", p);
-                lines.push(format!("cuts {what} {:x}", md(&a.binary.unwrap())));
+                let b = a.binary.unwrap();
+                dump("cuts", what, &b);
+                lines.push(format!("cuts {what} {:x}", md(&b)));
             }
             let a = call(
                 &mut session,
@@ -9389,5 +9395,11 @@ fn pcba_section(golden: &mut Golden) {
     assert_eq!(answers[0], answers[1], "one thread and four");
     for l in &answers[0] {
         s.str(l);
+    }
+}
+
+fn dump(d: &str, what: &str, bytes: &[u8]) {
+    if let Ok(dir) = std::env::var("R61_DUMP") {
+        std::fs::write(format!("{dir}/{d}.{what}"), bytes).unwrap();
     }
 }
