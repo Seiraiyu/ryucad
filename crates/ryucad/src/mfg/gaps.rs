@@ -44,11 +44,18 @@ const WIDTH: f64 = 1e-6;
 /// How finely it is measured first.
 const ROUGH: f64 = 1e-5;
 
-/// How many places of two faces are asked whether the way across is open.
-const PLACES: usize = 32;
+/// How many places of two faces are looked across, on the mesh.
+const PLACES: usize = 1 << 12;
 
-/// How many pieces a side has at least when they are looked for.
-const SPREAD: usize = 64;
+/// How many of them that look open are asked of the exact faces until one is
+/// open, and how many more for a narrower one.
+const ASKED: usize = 64;
+const NARROWER: usize = 16;
+
+/// How many pairs of pieces such places are looked for from, and how often
+/// they are cut at most.
+const PAIRS: usize = 1 << 16;
+const HALVED: usize = 40;
 
 /// How far such a place is moved into its face, metres: at a slot's mouth
 /// the way across lies along the face beside it.
@@ -150,12 +157,54 @@ enum Told {
     Unsure,
 }
 
+/// A look over two faces for a way across.
+struct Look {
+    /// From how many pairs of patches.
+    most: usize,
+    /// Where in a patch it starts, by its corners' weights.
+    from: [f64; 3],
+}
+
+const FIRST: Look = Look {
+    most: PLACES,
+    from: [1.0 / 3.0; 3],
+};
+
+/// Only to say where a way may have been missed, so coarser, and elsewhere.
+const SECOND: Look = Look {
+    most: PLACES / 4,
+    from: [0.3, 0.55, 0.15],
+};
+
+/// Why a pair is let go although it may be a slot.
+const SEEN: &str = "a way between two faces that would be a slot's sides looked open on the \
+                    body's mesh, and none was found open on the faces themselves";
+
+/// The `k`th of `n` places when each is as far from those before it as can
+/// be: `k`'s bits the other way round, where that is one of them.
+fn turned(k: usize, n: usize) -> Option<usize> {
+    let bits = n.next_power_of_two().trailing_zeros();
+    let at = match bits {
+        0 => 0,
+        _ => k.reverse_bits() >> (usize::BITS - bits),
+    };
+    (at < n).then_some(at)
+}
+
+/// `most` of `all`, evenly, or all when there are no more.
+fn evenly<T>(all: &[T], most: usize) -> impl Iterator<Item = &T> {
+    let n = all.len().min(most);
+    (0..n).map(move |k| &all[k * all.len() / n])
+}
+
 /// Whether anything stands between two faces that are nearer than was asked.
 enum Way {
     /// Not here, where they may be farther apart than where they were found.
     Open(Close),
-    /// At every place that was tried.
-    Shut,
+    /// At every place that was tried, by why none is known to be open.
+    Shut(&'static str),
+    /// So too, but the mesh has nothing in the way here.
+    Seen(Point3),
     Unsure,
 }
 
@@ -424,8 +473,14 @@ impl At<'_> {
             for (t, way) in all.into_iter().zip(ways?) {
                 match way {
                     Way::Open(t) => found.push(t),
-                    Way::Shut => {
-                        pass("material stands between two faces that would be a slot's sides")
+                    Way::Shut(why) => pass(why),
+                    Way::Seen(at) => {
+                        pass(SEEN);
+                        let place = ryumfg::Place {
+                            members: self.faces_named(t.faces),
+                            at: array(at),
+                        };
+                        out.places.entry(SEEN).or_default().push(place);
                     }
                     Way::Unsure => doubted.push((t.faces, t.points[0])),
                 }
@@ -571,6 +626,9 @@ impl At<'_> {
             *out.passed.entry(why).or_default() += rounds.len();
         }
         out.gaps.sort_by(|a, b| a.members.cmp(&b.members));
+        for all in out.places.values_mut() {
+            all.sort_by(|a, b| a.members.cmp(&b.members));
+        }
         for (pair, at) in left {
             let faces: BTreeSet<FaceId> = pair.into_iter().collect();
             let why = match faces.len() {
@@ -768,27 +826,80 @@ impl At<'_> {
         let [Some(a), Some(b)] = t.faces.map(|f| sides.get(&f)) else {
             return Way::Unsure;
         };
+        // The mesh tells soon where it is worth asking.
+        let mut last = None;
+        let (mut all, more) = a.places(b, t.faces[0] == t.faces[1], reach, &FIRST);
+        if let Some(skin) = self.skin() {
+            all.retain(|x| !skin.struck(x.points, t.faces, &mut last));
+        }
         let mut shut = first == Some(false);
-        for x in a.places(b, t.faces[0] == t.faces[1], reach) {
+        let mut found: Option<Across> = None;
+        // From one end of what is left to the other, ever more finely: what
+        // stands in the way at the narrowest may leave the rest open. Once
+        // one is, the same among the narrower ones.
+        let (mut most, mut step) = (all.len(), 0);
+        let mut asked = 0;
+        while step < most.next_power_of_two()
+            && most > 0
+            && asked < if found.is_some() { NARROWER } else { ASKED }
+        {
+            let at = turned(step, most);
+            step += 1;
+            let Some(at) = at else {
+                continue;
+            };
+            asked += 1;
+            let x = all[at];
             let [p, q] = x.points;
             let two = a.into(p).zip(b.into(q));
             match two.and_then(|(p, q)| self.passable(p, q)) {
                 Some(true) => {
-                    return Way::Open(Close {
-                        faces: t.faces,
-                        points: x.points,
-                        lo: t.lo,
-                        hi: x.wide,
-                        aside: true,
-                        // The kernel finds the nearest, which is shut.
-                        measured: true,
-                    });
+                    if found.is_none() {
+                        asked = 0;
+                    }
+                    found = Some(x);
+                    (most, step) = (at, 0);
                 }
                 Some(false) => {}
                 None => shut = false,
             }
         }
-        if shut { Way::Shut } else { Way::Unsure }
+        if let Some(x) = found {
+            return Way::Open(Close {
+                faces: t.faces,
+                points: x.points,
+                lo: t.lo,
+                hi: x.wide,
+                aside: true,
+                // The kernel finds the nearest, which is shut.
+                measured: true,
+            });
+        }
+        if !shut {
+            return Way::Unsure;
+        }
+        // Whoever reads it should know where one may have been missed: a
+        // second look, elsewhere on the two.
+        let middle = |x: &Across| x.points[0] + (x.points[1] - x.points[0]) * 0.5;
+        if let Some(skin) = self.skin() {
+            let seen = all.first().map(middle).or_else(|| {
+                let (all, _) = a.places(b, t.faces[0] == t.faces[1], reach, &SECOND);
+                let mut open = all
+                    .iter()
+                    .filter(|x| !skin.struck(x.points, t.faces, &mut last));
+                open.next().map(middle)
+            });
+            if let Some(at) = seen {
+                return Way::Seen(at);
+            }
+        }
+        Way::Shut(match asked < ASKED && !more {
+            true => "no open way was found between two faces that would be a slot's sides",
+            false => {
+                "no open way was found between two faces that would be a slot's sides, and \
+                 there was more to look at"
+            }
+        })
     }
 
     /// Face `f`'s outward normal at its point nearest `p`.
@@ -924,8 +1035,8 @@ fn alongs(mesh: &BodyMesh) -> Alongs {
 /// How far a face may go on past a piece's sides; none when only the mesh
 /// knows.
 fn past(rim: &[Rim; 3]) -> Option<f64> {
-    let all = rim.iter().map(Rim::past);
-    all.fold(Some(0.0), |m, x| Some(f64::max(m?, x?)))
+    let mut all = rim.iter().map(Rim::past);
+    all.try_fold(0.0, |m, x| Some(f64::max(m, x?)))
 }
 
 /// How far a face's normal may turn over a piece, and how far it may be
@@ -1425,53 +1536,109 @@ impl<'a> Side<'a> {
         Some((on.surface.point(at.x, at.y), n))
     }
 
-    /// Some places where the two are a slot's sides under `reach`: the
-    /// narrowest of them, and as many from all the rest.
-    fn places(&self, o: &Side<'_>, same: bool, reach: f64) -> Vec<Across> {
-        let spread = |s: &Side<'_>| {
-            let mut all = s.pieces.clone();
-            while !all.is_empty() && all.len() < SPREAD {
-                let halves = |p: &Piece| {
-                    let long = |k: usize| (p.points[(k + 1) % 3] - p.points[k]).length();
-                    let k = (1..3).fold(0, |m, k| if long(k) > long(m) { k } else { m });
-                    s.cut(p, k)
-                };
-                all = all.iter().flat_map(halves).collect();
-            }
-            all
+    /// Places all over the two where they are a slot's sides under `reach`,
+    /// the narrowest first: the middles of the pairs of pieces that may have
+    /// one, cut until there are many. So a long pin through a short groove is
+    /// looked at where the groove is. And whether there are too many pairs to
+    /// look at them all.
+    fn places(&self, o: &Side<'_>, same: bool, reach: f64, look: &Look) -> (Vec<Across>, bool) {
+        let ask = Ask {
+            reach,
+            apart: 0.0,
+            nearest: false,
+            cuts: 0,
         };
-        let (a, b) = (spread(self), spread(o));
-        let loose = self.loose + o.loose;
-        let mut found: Vec<Across> = Vec::new();
-        for (i, x) in a.iter().enumerate() {
-            for (j, y) in b.iter().enumerate() {
-                if same && i == j || !x.may_face(y, x.off + y.off, LEAST) {
-                    continue;
+        let mut pairs = self.facing(o, same, ask);
+        let more = pairs.len() >= PAIRS;
+        for _ in 0..HALVED {
+            if pairs.is_empty() || pairs.len() >= look.most {
+                break;
+            }
+            let halves = |(x, y): &(Piece, Piece)| {
+                let (p, q) = (longest(&x.points), longest(&y.points));
+                let side = |t: &Piece| {
+                    let long = |k: usize| (t.points[(k + 1) % 3] - t.points[k]).length();
+                    (1..3).fold(0, |m, k| if long(k) > long(m) { k } else { m })
+                };
+                match p >= q {
+                    true => self.cut(x, side(x)).map(|t| (t, *y)),
+                    false => o.cut(y, side(y)).map(|t| (*x, t)),
                 }
-                let points = [x.middle(), y.middle()];
-                let normals = [x, y].map(|p| p.normals[0]);
-                let mut best: Option<Across> = None;
-                let corners = (0..9).map(|k| {
-                    let (p, q) = (k / 3, k % 3);
-                    ([x.points[p], y.points[q]], [x.normals[p], y.normals[q]])
-                });
-                for (points, normals) in corners.chain([(points, normals)]) {
-                    if let Some(wide) = across(points, normals).map(|w| w + loose)
-                        && wide < best.map_or(reach, |x| x.wide)
-                    {
-                        best = Some(Across { points, wide });
+            };
+            pairs = pairs.iter().flat_map(halves).collect();
+            pairs.retain(|(x, y)| !x.passes(y, ask, x.off + y.off));
+        }
+        let loose = self.loose + o.loose;
+        // From inside either, which isn't on its face's edge, as a
+        // step there would stand in the way, to the nearest on the other: a
+        // long piece's own middle may be far along.
+        let place = |(p, m): (Point3, Vector3), (q, n): (Point3, Vector3)| {
+            let wide = across([p, q], [m, n])? + loose;
+            (wide < reach).then_some(Across {
+                points: [p, q],
+                wide,
+            })
+        };
+        let both = |(x, y): &(Piece, Piece)| {
+            let from = |s: &Side<'_>, x: &Piece, o: &Side<'_>, y: &Piece| {
+                let a = s.within(x, look.from)?;
+                Some((a, o.within(y, y.nearest(a.0))?))
+            };
+            let one = from(self, x, o, y).and_then(|(a, b)| place(a, b));
+            let other = from(o, y, self, x).and_then(|(b, a)| place(a, b));
+            [one, other].into_iter().flatten()
+        };
+        let mut found: Vec<Across> = evenly(&pairs, look.most).flat_map(both).collect();
+        found.sort_by(|a, b| a.wide.total_cmp(&b.wide));
+        (found, more)
+    }
+
+    /// The pairs of a piece of each that may have a place as `ask` asks.
+    fn facing(&self, o: &Side<'_>, same: bool, ask: Ask) -> Vec<(Piece, Piece)> {
+        let mut out = Vec::new();
+        if self.nodes.is_empty() || o.nodes.is_empty() {
+            return out;
+        }
+        let off = self.off + o.off;
+        let mut stack = vec![(0, 0)];
+        while let Some((i, j)) = stack.pop() {
+            let (a, b) = (&self.nodes[i], &o.nodes[j]);
+            if !a.may_face(b, ask.reach, off) {
+                continue;
+            }
+            match (a.kids, b.kids) {
+                (None, None) => {
+                    let of = |r: [usize; 2]| r[0]..r[1];
+                    let two = of(a.range).flat_map(|k| of(b.range).map(move |l| (k, l)));
+                    let two = two.filter(|(k, l)| !(same && k == l));
+                    let two = two.map(|(k, l)| (self.pieces[k], o.pieces[l]));
+                    out.extend(two.filter(|(x, y)| !x.passes(y, ask, x.off + y.off)));
+                    if out.len() >= PAIRS {
+                        break;
                     }
                 }
-                found.extend(best);
+                (Some([p, q]), None) => stack.extend([(q, j), (p, j)]),
+                (None, Some([p, q])) => stack.extend([(i, q), (i, p)]),
+                (Some([p, q]), Some([r, s])) => {
+                    stack.extend([(q, s), (q, r), (p, s), (p, r)]);
+                }
             }
         }
-        found.sort_by(|a, b| a.wide.total_cmp(&b.wide));
-        if found.len() > 2 * PLACES {
-            let rest = found.split_off(PLACES);
-            let step = rest.len() / PLACES;
-            found.extend(rest.into_iter().step_by(step).take(PLACES));
-        }
-        found
+        out
+    }
+
+    /// The place `of` each corner of `t`, on the face, and its outward normal
+    /// there.
+    fn within(&self, t: &Piece, of: [f64; 3]) -> Option<(Point3, Vector3)> {
+        let on = self.of?;
+        let [a, b, c] = t.uv;
+        let at = a + (b - a) * of[1] + (c - a) * of[2];
+        let n = on.surface.normal(at.x, at.y)?.get();
+        let n = match on.sense {
+            Sense::Forward => n,
+            Sense::Reversed => -n,
+        };
+        Some((on.surface.point(at.x, at.y), n))
     }
 
     /// Where a corner of `self` and one of `o` face each other
@@ -1718,6 +1885,34 @@ impl Piece {
         [of(1), of(2)]
             .into_iter()
             .fold(of(0), |m, x| if x.1 > m.1 { x } else { m })
+    }
+
+    /// How much of each corner the triangle's place nearest `p` is.
+    fn nearest(&self, p: Point3) -> [f64; 3] {
+        let [a, b, c] = self.points;
+        let n = (b - a).cross(c - a);
+        let part = |q: Point3, r: Point3| (q - p).cross(r - p).dot(n);
+        let of = [part(b, c), part(c, a), part(a, b)];
+        let all: f64 = of.iter().sum();
+        if all > 0.0 && of.iter().all(|x| *x >= 0.0) {
+            return of.map(|x| x / all);
+        }
+        // Else it is on a side.
+        let side = |k: usize| {
+            let (q, r) = (self.points[k], self.points[(k + 1) % 3]);
+            let d = r - q;
+            let long = d.dot(d);
+            let along = if long > 0.0 {
+                ((p - q).dot(d) / long).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            let mut of = [0.0; 3];
+            (of[k], of[(k + 1) % 3]) = (1.0 - along, along);
+            ((q + d * along - p).length(), of)
+        };
+        let least = |a: (f64, [f64; 3]), b: (f64, [f64; 3])| if b.0 < a.0 { b } else { a };
+        least(least(side(0), side(1)), side(2)).1
     }
 
     fn middle(&self) -> Point3 {

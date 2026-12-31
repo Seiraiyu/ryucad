@@ -3,11 +3,13 @@
 
 use crate::corner::{Access, Corner, Way};
 use crate::finding::{Judged, Level, Raw};
+use crate::gap::Place;
 use crate::hole::{Facts, Hole, Plain, Thread, Unsure};
 use crate::limit::{Limit, NoLimit, Var, Vars};
 use crate::verdict::{ALLOWANCE, Bound, Verdict, judge};
 use ryukei::interval::Interval;
 use std::cmp::Ordering;
+use std::collections::BTreeMap;
 
 /// One limit of a check, as a profile gives it.
 #[derive(Clone, Debug)]
@@ -29,6 +31,8 @@ pub struct Outcome {
     pub judged: usize,
     /// Places it doesn't judge, by why, with how many.
     pub skipped: Vec<(&'static str, usize)>,
+    /// Where those are that are worth a look, by why.
+    pub places: BTreeMap<&'static str, Vec<Place>>,
 }
 
 /// A check a process has.
@@ -198,6 +202,7 @@ fn each(
         raws,
         judged,
         skipped,
+        places: BTreeMap::new(),
     }
 }
 
@@ -244,6 +249,7 @@ fn inner_corner_radius(part: &Facts, limits: &[Entry]) -> Outcome {
             .into_iter()
             .filter_map(|(why, n)| Some((why.said()?, n)))
             .collect(),
+        places: BTreeMap::new(),
     }
 }
 
@@ -387,6 +393,7 @@ fn slot_width(part: &Facts, limits: &[Entry]) -> Outcome {
         raws,
         judged: part.gaps.gaps.len(),
         skipped: part.gaps.passed.iter().map(|(w, n)| (*w, *n)).collect(),
+        places: part.gaps.places.clone(),
     }
 }
 

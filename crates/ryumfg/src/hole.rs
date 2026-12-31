@@ -154,10 +154,19 @@ impl Facts {
         self.corners.corners.extend(o.corners.corners);
         self.corners.unsure.extend(o.corners.unsure);
         self.corners.spared.extend(o.corners.spared);
-        self.gaps.gaps.extend(o.gaps.gaps);
-        self.gaps.unsure.extend(o.gaps.unsure);
-        for (why, n) in o.gaps.passed {
+        let crate::gap::Gaps {
+            gaps,
+            unsure,
+            passed,
+            places,
+        } = o.gaps;
+        self.gaps.gaps.extend(gaps);
+        self.gaps.unsure.extend(unsure);
+        for (why, n) in passed {
             *self.gaps.passed.entry(why).or_default() += n;
+        }
+        for (why, all) in places {
+            self.gaps.places.entry(why).or_default().extend(all);
         }
     }
 }

@@ -10,7 +10,7 @@ use ryucad::mfg::facts;
 use ryucad::session::Session;
 use ryucad::solid::Solids;
 use ryukei::geom::Point3;
-use ryumfg::{Access, Corners, Gaps, Spared};
+use ryumfg::{Access, Corners, Gap, Gaps, Spared};
 use serde_json::{Value, json};
 
 /// How a whole part is laid down: turned about a leaning axis, or mirrored
@@ -638,7 +638,7 @@ fn grooves_side_by_side_are_no_slot_through_their_teeth() {
         let g = gaps(&mut s);
         assert_eq!((g.gaps.len(), g.unsure.len()), (3, 0), "{l:?}: {g:?}");
         assert!(g.gaps.iter().all(|g| is(&g.width, 0.5)), "{l:?}: {g:?}");
-        let why = "material stands between two faces that would be a slot's sides";
+        let why = "no open way was found between two faces that would be a slot's sides";
         assert_eq!(g.passed.get(why), Some(&2), "{l:?}: {g:?}");
     }
 }
@@ -714,6 +714,114 @@ fn a_pin_in_a_slot_leaves_the_slot_and_two_narrower_gaps() {
         assert_eq!((g.gaps.len(), g.unsure.len()), (2, 0), "{l:?}: {g:?}");
         assert!(g.gaps.iter().all(|g| is(&g.width, 1.0)), "{l:?}: {g:?}");
         assert_eq!(g.passed.values().sum::<usize>(), 1, "{l:?}: {g:?}");
+    }
+}
+
+/// How many pairs were let go for what stands between them.
+fn stands_between(g: &Gaps) -> usize {
+    let of = g.passed.iter().filter(|(k, _)| k.contains("open"));
+    of.map(|(_, n)| n).sum()
+}
+
+/// Round features on one upright axis at `[30, 20]`, each an operation, a
+/// kind, its radius and height, where it starts and which way it goes.
+fn stack(l: &Lay, s: &mut Session, all: &[(&str, &str, [f64; 2], f64, f64)]) {
+    let y = if l.mirror { -20.0 } else { 20.0 };
+    for (k, (op, kind, [radius, height], z, up)) in all.iter().enumerate() {
+        must(
+            s,
+            "feature.add",
+            json!({"part": "p", "type": kind, "id": format!("round{k}"), "operation": op,
+                "targets": ["b"], "params": {"radius": radius, "height": height},
+                "placement": {"origin": l.at([30.0, y, *z]), "z": l.z.map(|c| c * up),
+                    "x": l.x}}),
+        );
+    }
+}
+
+/// A pin through a countersunk hole: 0.2 mm all round it, and the sink's
+/// cone opens out from there.
+#[test]
+fn a_pin_in_a_countersunk_hole_is_a_gap_to_the_sink_too() {
+    for l in lays() {
+        let (_dir, mut s) = part(&l, |l, s| {
+            let bore = ("cut", "cylinder", [1.5, 10.0], 20.0, 1.0);
+            let sink = ("cut", "cone", [2.5, 2.5], 30.0, -1.0);
+            let pin = ("join", "cylinder", [1.3, 10.0], 20.0, 1.0);
+            stack(l, s, &[bore, sink, pin]);
+        });
+        let g = gaps(&mut s);
+        assert_eq!((g.gaps.len(), g.unsure.len()), (1, 0), "{l:?}: {g:?}");
+        assert!(about(&g.gaps[0].width, 0.2), "{l:?}: {g:?}");
+        assert!(g.gaps[0].members.len() >= 3, "{l:?}: {g:?}");
+        assert_eq!(stands_between(&g), 0, "{l:?}: {g:?}");
+    }
+}
+
+/// The same with the cone deep in a long bore, a step over it: few places
+/// all along the pin come near the cone, which is a third of a millimetre
+/// high.
+#[test]
+fn a_short_sink_round_a_long_pin_is_a_gap_too() {
+    for l in lays() {
+        let (_dir, mut s) = part(&l, |l, s| {
+            let bore = ("cut", "cylinder", [2.5, 28.0], 2.0, 1.0);
+            let sink = ("cut", "cone", [2.85, 2.85], 20.0, -1.0);
+            let pin = ("join", "cylinder", [2.3, 29.0], 1.0, 1.0);
+            stack(l, s, &[bore, sink, pin]);
+        });
+        let g = gaps(&mut s);
+        // The bore over the step is another.
+        assert_eq!((g.gaps.len(), g.unsure.len()), (2, 0), "{l:?}: {g:?}");
+        assert!(g.gaps.iter().all(|g| about(&g.width, 0.2)), "{l:?}: {g:?}");
+        let sunk = |g: &&Gap| g.members.len() == 3;
+        assert_eq!(g.gaps.iter().filter(sunk).count(), 1, "{l:?}: {g:?}");
+        assert_eq!(stands_between(&g), 0, "{l:?}: {g:?}");
+    }
+}
+
+/// A post by a wall, joined to it at its foot and its top: the two still
+/// face each other across 3.12 mm in between, where no corner of either is.
+#[test]
+fn a_gap_between_two_bridges_is_found() {
+    for l in lays() {
+        for (w, found) in [(3.12, true), (3.3, false)] {
+            let (_dir, mut s) = part(&l, |l, s| {
+                l.brick(s, "pocket", "cut", [10.0, 10.0, 20.0], [50.0, 34.0, 30.0]);
+                l.post(s, [30.0, 14.0 + w], 4.0);
+                l.brick(s, "low", "join", [28.0, 9.0, 19.0], [32.0, 15.0, 23.0]);
+                l.brick(s, "high", "join", [28.0, 9.0, 27.0], [32.0, 15.0, 30.0]);
+            });
+            let g = gaps(&mut s);
+            let told = (g.gaps.len(), g.unsure.len(), stands_between(&g));
+            assert_eq!(told, (usize::from(found), 0, 0), "{l:?} {w}: {g:?}");
+            if let Some(g) = g.gaps.first() {
+                let (lo, hi) = (g.width.lo() * 1e3, g.width.hi() * 1e3);
+                assert!(lo <= w && w <= hi && hi < 3.175, "{l:?}: {g:?}");
+            }
+        }
+    }
+}
+
+/// A rib between a slot's sides, touching neither, hides them from each
+/// other all but through a window: away from their corners, so it takes
+/// looking all over the two to find it.
+#[test]
+fn sides_that_see_each_other_through_a_window_are_a_slot() {
+    for l in lays() {
+        for (at, seen) in [(None, 0), (Some(23.3), 1), (Some(33.1), 1)] {
+            let (_dir, mut s) = part(&l, |l, s| {
+                l.brick(s, "slot", "cut", [20.0, 5.0, 20.0], [23.0, 37.0, 30.0]);
+                l.brick(s, "rib", "join", [21.0, 4.0, 19.0], [22.0, 38.0, 30.0]);
+                if let Some(y) = at {
+                    let hi = [22.5, y + 1.7, 26.9];
+                    l.brick(s, "window", "cut", [20.5, y, 24.6], hi);
+                }
+            });
+            let g = gaps(&mut s);
+            assert_eq!(g.unsure.len(), 0, "{l:?}: {g:?}");
+            assert_eq!(stands_between(&g), 1 - seen, "{l:?} {at:?}: {g:?}");
+        }
     }
 }
 

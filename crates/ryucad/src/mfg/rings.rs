@@ -287,7 +287,7 @@ impl<'a> Rings<'a> {
             let by = turn(at[(k + 1) % n].1) - turn(at[k].1);
             if k + 1 == n { by + TAU } else { by }
         };
-        if n % 2 != 0 || (0..n).any(|k| sweep(k) * r <= NEAR) {
+        if !n.is_multiple_of(2) || (0..n).any(|k| sweep(k) * r <= NEAR) {
             return None;
         }
         let point = |k: usize, s: f64| {

@@ -252,6 +252,52 @@ impl Skin {
         out
     }
 
+    /// Whether the line between two places, one on each of `faces`, goes
+    /// through some triangle on its way, `last` first: only by the mesh, so
+    /// not certain either way.
+    pub(super) fn struck(
+        &self,
+        [p, q]: [Point3; 2],
+        faces: [FaceId; 2],
+        last: &mut Option<u32>,
+    ) -> bool {
+        let d = q - p;
+        let length = d.length();
+        // Near its ends it may be behind the mesh of the faces it is on.
+        let ends = (4.0 * self.off / length).min(0.25);
+        let through = |t: u32| {
+            let [x, y, z] = self.triangles[t as usize];
+            let n = (y - x).cross(z - x);
+            let six = |a: Point3, b: Point3| (a - p).cross(b - p).dot(d);
+            let around = [six(x, y), six(y, z), six(z, x)];
+            let (from, to) = (n.dot(p - x), n.dot(q - x));
+            let at = from / (from - to);
+            let near = match faces.contains(&self.of[t as usize]) {
+                true => ends,
+                false => 0.0,
+            };
+            (from > 0.0) != (to > 0.0)
+                && near < at
+                && at < 1.0 - near
+                && (around.iter().all(|s| *s >= 0.0) || around.iter().all(|s| *s <= 0.0))
+        };
+        if last.is_some_and(through) {
+            return true;
+        }
+        let steps = (32.0 * length / self.size).ceil().clamp(1.0, 256.0) as u32;
+        let along = |n: u32| p + (q - p) * (f64::from(n) / f64::from(steps));
+        let mut hits = Vec::new();
+        for n in 0..steps {
+            let (lo, hi) = around(&[along(n), along(n + 1)], 0.0);
+            self.tree.in_box(lo, hi, &mut hits);
+            if let Some(t) = hits.iter().copied().find(|t| through(*t)) {
+                *last = Some(t);
+                return true;
+            }
+        }
+        false
+    }
+
     /// Whether the line from `p` to `q` may come within `off` of triangle
     /// `t`: not when it stays to one side of it, or misses the box round it.
     fn passes(&self, t: usize, p: Point3, q: Point3) -> bool {

@@ -16,7 +16,7 @@ pub mod verdict;
 pub use corner::{Access, Corner, Corners, Spared, Way};
 pub use finding::{Finding, Judged, Level, Raw, Severity};
 pub use fold::fold;
-pub use gap::{Gap, Gaps};
+pub use gap::{Gap, Gaps, Place};
 pub use hole::{Facts, Hole, Holes, Passed, Plain, Thread, Unsure};
 pub use limit::{Between, Limit, NoLimit, Table, Var, Vars};
 pub use rules::{Entry, Outcome, Rule, rules, widest_slot};

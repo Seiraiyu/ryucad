@@ -294,7 +294,13 @@ fn judge(
             }
             let rows = out.skipped.iter();
             row["not_judged"] = rows
-                .map(|(why, n)| json!({"why": why, "count": n}))
+                .map(|(why, n)| {
+                    let mut row = json!({"why": why, "count": n});
+                    if let Some(places) = out.places.get(why) {
+                        list(&mut row, places, all);
+                    }
+                    row
+                })
                 .collect();
         }
         j.rules.push(row);
@@ -322,6 +328,17 @@ fn judge(
     }
     j.finish(verdict);
     Ok(j)
+}
+
+/// Where the places counted in `row` are: the first few, unless all are
+/// asked for, and how many more there are.
+fn list(row: &mut Value, places: &[ryumfg::Place], all: bool) {
+    let n = if all { places.len() } else { LISTED };
+    let one = |p: &ryumfg::Place| json!({"of": p.members, "at_m": p.at});
+    row["places"] = places.iter().take(n).map(one).collect();
+    if places.len() > n {
+        row["more"] = json!(places.len() - n);
+    }
 }
 
 impl Judgement {
@@ -664,4 +681,30 @@ pub fn profiles(name: Option<&str>) -> Result<Value> {
         "name": p.name, "base": p.base, "limits": limits,
         "file": profile::file(name)?.to_json(),
     }))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_long_list_of_places_is_cut_and_says_so() {
+        let place = |k: usize| ryumfg::Place {
+            members: vec![format!("a{k}"), "b".into()],
+            at: [k as f64, 0.0, 0.0],
+        };
+        for (n, all, more) in [
+            (3, false, 0),
+            (LISTED, false, 0),
+            (14, false, 4),
+            (14, true, 0),
+        ] {
+            let places: Vec<_> = (0..n).map(place).collect();
+            let mut row = json!({"count": n});
+            list(&mut row, &places, all);
+            assert_eq!(row["count"], json!(n));
+            assert_eq!(row["places"].as_array().unwrap().len(), n - more);
+            assert_eq!(row["more"].as_u64().unwrap_or(0) as usize, more);
+        }
+    }
 }

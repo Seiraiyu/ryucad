@@ -30,4 +30,13 @@ pub struct Gaps {
     pub unsure: Vec<Unsure>,
     /// Narrow places that aren't slots, by why, with how many.
     pub passed: BTreeMap<&'static str, usize>,
+    /// Where those are that somebody should look at, by why.
+    pub places: BTreeMap<&'static str, Vec<Place>>,
+}
+
+/// One of the places counted as not judged that is worth a look.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Place {
+    pub members: Vec<String>,
+    pub at: [f64; 3],
 }

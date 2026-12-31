@@ -3,7 +3,7 @@
 use ryukei::interval::Interval;
 use ryumfg::{
     Access, Bound, Corner, Corners, Entry, Facts, Gap, Gaps, Hole, Holes, Level, Limit, Outcome,
-    Passed, Plain, Severity, Spared, Thread, Unsure, Var, Verdict, Way, fold, rules,
+    Passed, Place, Plain, Severity, Spared, Thread, Unsure, Var, Verdict, Way, fold, rules,
 };
 
 fn at(x: f64) -> Interval {
@@ -391,6 +391,27 @@ fn slots_at_inside_and_outside_the_limit_are_only_advised() {
         let f = fold(o.raws);
         assert!(f.iter().all(|f| f.severity == Severity::Warning));
     }
+    // What is let go but worth a look is told with its places.
+    let place = Place {
+        members: vec!["a".into(), "b".into()],
+        at: [1e-3, 0.0, 0.0],
+    };
+    let part = Facts {
+        gaps: Gaps {
+            passed: [("why", 1)].into(),
+            places: [("why", vec![place.clone()])].into(),
+            ..Gaps::default()
+        },
+        ..Facts::default()
+    };
+    let o = (rule.run)(&part, &generic);
+    assert!(o.idle() && o.places["why"] == [place.clone()], "{o:?}");
+    // Two solids' are the part's.
+    let mut both = part.clone();
+    both.join(part);
+    let o = (rule.run)(&both, &generic);
+    assert_eq!(o.skipped, [("why", 2)]);
+    assert_eq!(o.places["why"], [place.clone(), place]);
     // With no limit, nothing was looked for, and it says so.
     let o = (rule.run)(&Facts::default(), &[]);
     assert_eq!(o.verdict(), Verdict::CannotSay);
