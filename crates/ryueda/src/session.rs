@@ -65,6 +65,9 @@ pub struct Session {
     /// What a long request's lock-free fetches got
     /// ([`crate::libdeps::prepare`]), taken by its answer.
     pub(crate) fetched: Option<crate::libdeps::Prefetched>,
+    /// The commits that changed the project, and `history.log`'s work made
+    /// before its lock ([`crate::git::ahead`]).
+    pub(crate) histories: crate::git::Histories,
     /// The last [`BOARDS`] boards' kept states (ryueda 7.E), most recently
     /// used first, each with the key ([`Session::board_key`]) it was last
     /// carried to.
@@ -360,6 +363,7 @@ impl Session {
             pins,
             pins_key,
             fetched: None,
+            histories: Default::default(),
             lives: Vec::new(),
             #[cfg(test)]
             board_checks: 0,
@@ -495,13 +499,12 @@ impl Session {
         board: &crate::id::Id,
     ) -> Result<Vec<crate::board::scene::Owner>> {
         let shapes = self.board_shapes(board)?;
-        let mut from = match self.flattened.iter().position(|(b, _)| b == board) {
+        let mut kept = match self.flattened.iter().position(|(b, _)| b == board) {
             Some(i) => self.flattened.remove(i).1,
             None => Default::default(),
         };
-        let mut used = crate::board::scene::Flattened::default();
-        let owners = crate::board::scene::owners_with(&shapes, &mut from, &mut used);
-        self.flattened.insert(0, (board.clone(), used));
+        let owners = crate::board::scene::owners(&shapes, &mut kept);
+        self.flattened.insert(0, (board.clone(), kept));
         self.flattened.truncate(BOARDS);
         Ok(owners)
     }
@@ -1541,10 +1544,20 @@ mod tests {
         s.refresh_changes().unwrap();
         let moved = s.board_scene_owners(&b).unwrap();
         assert_ne!(a, moved);
-        assert!(
-            s.flattened_len(&b) <= kept + 2,
-            "the old via's shape was pruned"
-        );
+        // What is kept is what a scene from nothing keeps, and the scene
+        // is that scene, over and over.
+        let mut dx = 1_000_000;
+        for _ in 0..4 {
+            let mut new = Session::open(s.root()).unwrap();
+            assert_eq!(
+                new.board_scene_owners(&b).unwrap(),
+                s.board_scene_owners(&b).unwrap()
+            );
+            assert_eq!(s.flattened_len(&b), new.flattened_len(&b), "pruned");
+            dx = -dx;
+            fx::move_via(dir.path(), dx);
+            s.refresh_changes().unwrap();
+        }
     }
 
     #[test]

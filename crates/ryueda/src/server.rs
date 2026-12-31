@@ -261,6 +261,19 @@ pub fn prepare(
             Box::new(move |s: &mut Session| s.fetched = Some(made))
         }));
     }
+    if let Request::HistoryLog { limit } = req {
+        let (root, files) = (session.root().to_path_buf(), session.files());
+        let known = session.histories.known();
+        let limit = limit.unwrap_or(crate::git::HISTORY);
+        return Some(Box::new(move || {
+            let made = crate::git::ahead(&root, files, known, limit);
+            Box::new(move |s: &mut Session| {
+                if let Some(made) = made {
+                    s.histories.put(made);
+                }
+            })
+        }));
+    }
     let work = crate::parts::prepare(session, req, job)?;
     Some(Box::new(move || {
         let made = work();
@@ -4373,7 +4386,9 @@ fn dispatch(
         }
         req @ (Request::SessionHello { .. } | Request::ParticipantList {}) => live_only(live, req),
         Request::HistoryLog { limit } => {
-            crate::git::history(session.root(), &session.files(), limit.unwrap_or(50))
+            let (root, files) = (session.root().to_path_buf(), session.files());
+            let limit = limit.unwrap_or(crate::git::HISTORY);
+            crate::git::history(&root, &files, &mut session.histories, limit)
         }
         Request::CompareGet { participant } => {
             // Whose compare.set would change: `participant`, else the one

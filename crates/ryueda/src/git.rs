@@ -8,8 +8,10 @@ use crate::library;
 use crate::project::{MANIFEST, Manifest, ProjectKind, ROOT_FILES, STYLE, path_ok};
 use crate::source::join;
 use ryu_session::fresh::Files;
+use serde_json::{Value, json};
 use std::collections::BTreeMap;
 use std::path::Path;
+use std::sync::Arc;
 
 /// The folders a project is made of, below its root: what a revision
 /// read from Git holds (`check --rev`, `diff --from`, release results).
@@ -281,15 +283,177 @@ pub fn commit_date_at(root: &Path, commit: &str) -> String {
         .unwrap_or_default()
 }
 
+/// How many commits `history.log` gives unless told.
+pub(crate) const HISTORY: usize = 50;
+
+/// The commits a walk of the history from `head` found that changed the
+/// project: at most `limit` of them. For a small project in a large
+/// repository it walks the whole history (#2631).
+#[derive(Debug)]
+pub(crate) struct Walk {
+    head: String,
+    limit: usize,
+    commits: Vec<Value>,
+    /// Whether another walk from `head` would find the same: not in a
+    /// shallow clone, whose history can grow under commits it has.
+    lasting: bool,
+}
+
+impl Walk {
+    /// The most commits, and files they changed, a kept walk has.
+    const ROWS: usize = 20_000;
+
+    /// Walks the history. `walked` is called once it has.
+    fn make(repo: &Repo, head: &str, limit: usize, walked: impl FnOnce()) -> Result<Walk> {
+        // Asked before the walk and after it: a clone completed meanwhile
+        // was walked as far as it went before (as #2613).
+        let whole = !repo.is_shallow();
+        let commits = repo.log_from(head, None, limit)?;
+        walked();
+        Ok(Walk {
+            head: head.to_owned(),
+            limit,
+            commits,
+            lasting: whole && !repo.is_shallow(),
+        })
+    }
+
+    /// The first `limit` commits from `head`, if this walk is from it and
+    /// went far enough.
+    fn answer(&self, head: &str, limit: usize) -> Option<&[Value]> {
+        let far = limit <= self.limit || self.commits.len() < self.limit;
+        (self.head == head && far).then(|| &self.commits[..limit.min(self.commits.len())])
+    }
+
+    fn keeps(&self) -> bool {
+        let files = |c: &Value| c["files"].as_array().map_or(0, Vec::len);
+        self.lasting && self.commits.iter().map(|c| 1 + files(c)).sum::<usize>() <= Self::ROWS
+    }
+}
+
+/// What `history.log` answers, worked out before it takes the daemon's
+/// lock (#2618, #2631), and what it was worked out from: under the lock
+/// each part is used only if that still holds ([`history`]).
+pub(crate) struct Ahead {
+    head: Option<String>,
+    files: Arc<Files>,
+    walk: Option<Arc<Walk>>,
+    uncommitted: Vec<Value>,
+}
+
+/// What a session holds for `history.log`.
+#[derive(Default)]
+pub(crate) struct Histories {
+    /// The last walk, for the next request from the same head.
+    kept: Option<Arc<Walk>>,
+    /// What was made for the request about to be answered, which takes it.
+    made: Option<Ahead>,
+    /// How often [`history`] compared the files with `HEAD` itself, the
+    /// lock held.
+    #[cfg(test)]
+    pub(crate) compared: usize,
+    /// How often it walked the history itself.
+    #[cfg(test)]
+    pub(crate) walked: usize,
+}
+
+impl Histories {
+    /// The walk to look in before making one without the lock. What was
+    /// made for a request that never took it is let go of.
+    pub(crate) fn known(&mut self) -> Option<Arc<Walk>> {
+        self.made = None;
+        self.kept.clone()
+    }
+
+    /// Takes in what was made for the request about to be answered.
+    pub(crate) fn put(&mut self, made: Ahead) {
+        self.made = Some(made);
+    }
+}
+
+/// `history.log`'s work, made before the daemon's lock is taken. Whatever
+/// goes wrong here, [`history`] meets again and says.
+pub(crate) fn ahead(
+    root: &Path,
+    files: Arc<Files>,
+    known: Option<Arc<Walk>>,
+    limit: usize,
+) -> Option<Ahead> {
+    let repo: Repo = ryu_git::repo::repo(root).ok()?;
+    let mut walk = known;
+    // Again where someone committed meanwhile, which `history` would
+    // otherwise do with the lock held.
+    for _ in 0..3 {
+        let head = repo.head_commit();
+        walk = match &head {
+            Some(h) => match walk.filter(|w| w.answer(h, limit).is_some()) {
+                Some(w) => Some(w),
+                None => Some(Arc::new(Walk::make(&repo, h, limit, || {}).ok()?)),
+            },
+            None => None,
+        };
+        let uncommitted = repo.changed_since(head.as_deref(), &files).ok()?;
+        if repo.head_commit() == head {
+            return Some(Ahead {
+                head,
+                files,
+                walk,
+                uncommitted,
+            });
+        }
+    }
+    None
+}
+
 /// `history.log` (plan 13.A): up to `limit` commits that changed the
 /// project at `root`, newest first (`id`, `author`, `time`, `subject`,
 /// `files`), and `uncommitted`, what `files` (the session's) holds that
 /// differs from `HEAD`. `not_a_git_repo` outside a repository.
-pub fn history(root: &Path, files: &Files, limit: usize) -> Result<serde_json::Value> {
+///
+/// What [`ahead`] made is used only where it is what would be made now:
+/// the walk while `HEAD` is the commit it is from, the comparison while
+/// `files` are the very files compared too. So an answer is never from
+/// before a write already answered.
+pub(crate) fn history(
+    root: &Path,
+    files: &Arc<Files>,
+    held: &mut Histories,
+    limit: usize,
+) -> Result<Value> {
+    let made = held.made.take();
     let repo: Repo = ryu_git::repo::repo(root)?;
-    let commits = repo.log(None, limit)?;
-    let uncommitted = repo.uncommitted(files)?;
-    Ok(serde_json::json!({"commits": commits, "uncommitted": uncommitted}))
+    let head = repo.head_commit();
+    let made = made.filter(|m| m.head == head);
+    let mut commits = Vec::new();
+    if let Some(h) = &head {
+        let known = (made.iter().filter_map(|m| m.walk.as_ref()))
+            .chain(&held.kept)
+            .find(|w| w.answer(h, limit).is_some())
+            .cloned();
+        let walk = match known {
+            Some(w) => w,
+            None => {
+                #[cfg(test)]
+                {
+                    held.walked += 1;
+                }
+                Arc::new(Walk::make(&repo, h, limit, || {})?)
+            }
+        };
+        commits.extend_from_slice(&walk.commits[..limit.min(walk.commits.len())]);
+        held.kept = walk.keeps().then_some(walk);
+    }
+    let uncommitted = match made {
+        Some(m) if Arc::ptr_eq(&m.files, files) => m.uncommitted,
+        _ => {
+            #[cfg(test)]
+            {
+                held.compared += 1;
+            }
+            repo.changed_since(head.as_deref(), files)?
+        }
+    };
+    Ok(json!({"commits": commits, "uncommitted": uncommitted}))
 }
 
 #[cfg(test)]
@@ -318,6 +482,7 @@ pub(crate) mod tests {
     use super::*;
     use crate::project::tests::{library_in, manifest};
     use crate::project::{Project, ProjectKind};
+    use crate::session::Session;
 
     /// `git`, reading no user's or system's config, with a fixed identity
     /// and dates.
@@ -384,6 +549,132 @@ pub(crate) mod tests {
         assert_eq!(key(&board, "HEAD~1").unwrap().1, r.key);
         assert_ne!(key(&board, "HEAD").unwrap().1, r.key);
         assert!(matches!(revision(&board, "nope"), Err(e) if e.code == Code::RevNotFound));
+    }
+
+    /// A project committed once in a repository of its own, its session
+    /// in a daemon's slot.
+    fn committed() -> (tempfile::TempDir, Option<Session>) {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        manifest(root, ProjectKind::Design, &[]);
+        git(root, &["init", "-q"]);
+        git(root, &["add", "."]);
+        git(root, &["commit", "-q", "-m", "one"]);
+        let s = Session::open(root).unwrap();
+        (dir, Some(s))
+    }
+
+    fn call(slot: &mut Option<Session>, method: &str, params: Value) -> Value {
+        let c = crate::proto::Call::from_rpc(method, Some(params)).unwrap();
+        crate::server::answer(slot.as_mut().unwrap(), None, None, c, &Default::default())
+            .unwrap()
+            .result
+    }
+
+    /// `history.log`'s work made as the daemon makes it, without the lock,
+    /// then `meanwhile`, then its answer.
+    fn log_with(
+        slot: &mut Option<Session>,
+        limit: usize,
+        meanwhile: impl FnOnce(&mut Option<Session>),
+    ) -> Value {
+        let ask = crate::proto::Request::HistoryLog { limit: Some(limit) };
+        let work = crate::server::prepare(slot, &ask, &Default::default()).unwrap();
+        let put = work();
+        meanwhile(slot);
+        put(slot.as_mut().unwrap());
+        call(slot, "history.log", json!({"limit": limit}))
+    }
+
+    fn subjects(v: &Value) -> Vec<&str> {
+        let commits = v["commits"].as_array().unwrap().iter();
+        commits.map(|c| c["subject"].as_str().unwrap()).collect()
+    }
+
+    /// (how often it compared, how often it walked) with the lock held.
+    fn under_the_lock(slot: &Option<Session>) -> (usize, usize) {
+        let h = &slot.as_ref().unwrap().histories;
+        (h.compared, h.walked)
+    }
+
+    /// #2618: `history.log`'s work is made without the daemon's lock, but
+    /// its answer is never from before a write already answered, a file
+    /// changed outside the session or a commit.
+    #[test]
+    fn a_history_is_never_older_than_a_write_already_answered() {
+        let (dir, mut slot) = committed();
+        let quiet = log_with(&mut slot, 50, |_| {});
+        assert_eq!(subjects(&quiet), ["one"]);
+        assert_eq!(quiet["uncommitted"], json!([]));
+        assert_eq!(under_the_lock(&slot), (0, 0), "worked out under the lock");
+
+        // Another client's write is answered between the work and the
+        // answer.
+        let v = log_with(&mut slot, 50, |s| {
+            call(s, "rail.add", json!({"name": "VCC", "id": "vcc"}));
+        });
+        let rail = json!([{"path": "rails/vcc.json", "change": "created"}]);
+        assert_eq!(v["uncommitted"], rail);
+        assert_eq!(under_the_lock(&slot), (1, 0));
+        assert_eq!(log_with(&mut slot, 50, |_| {}), v);
+        assert_eq!(under_the_lock(&slot), (1, 0));
+
+        // A file changed behind the session's back.
+        let v = log_with(&mut slot, 50, |_| {
+            std::fs::remove_file(dir.path().join("rails/vcc.json")).unwrap();
+        });
+        assert_eq!(v, quiet);
+
+        // A commit, the files the same.
+        call(&mut slot, "rail.add", json!({"name": "VCC", "id": "vcc"}));
+        let v = log_with(&mut slot, 50, |_| {
+            git(dir.path(), &["add", "."]);
+            git(dir.path(), &["commit", "-q", "-m", "two"]);
+        });
+        assert_eq!(subjects(&v), ["two", "one"]);
+        assert_eq!(v["uncommitted"], json!([]));
+    }
+
+    /// The last walk is kept for its head and answers what a fresh one
+    /// would at any limit; a shallow clone's isn't kept, not even where
+    /// the clone was completed during the walk.
+    #[test]
+    fn a_kept_walk_answers_what_a_fresh_one_would() {
+        let (dir, mut slot) = committed();
+        for n in 0..3 {
+            let rail = json!({"name": format!("V{n}"), "id": format!("v{n}")});
+            call(&mut slot, "rail.add", rail);
+            git(dir.path(), &["add", "."]);
+            git(dir.path(), &["commit", "-q", "-m", &format!("c{n}")]);
+        }
+        let repo: Repo = ryu_git::repo::repo(dir.path()).unwrap();
+        for limit in [2, 1, 3, 0, 4, 9, 50, 2] {
+            let want = json!(repo.log(None, limit).unwrap());
+            assert_eq!(
+                log_with(&mut slot, limit, |_| {})["commits"],
+                want,
+                "{limit}"
+            );
+        }
+        assert_eq!(under_the_lock(&slot).1, 0);
+        // Another write moves no head: nothing is walked again.
+        let held = slot.as_mut().unwrap().histories.known().unwrap();
+        log_with(&mut slot, 50, |s| {
+            call(s, "rail.add", json!({"name": "VCC", "id": "vcc"}));
+        });
+        let now = slot.as_mut().unwrap().histories.known().unwrap();
+        assert!(Arc::ptr_eq(&held, &now), "walked again");
+
+        let to = tempfile::tempdir().unwrap();
+        let from = format!("file://{}", dir.path().display());
+        git(to.path(), &["clone", "-q", "--depth", "1", &from, "c"]);
+        let clone = to.path().join("c");
+        let repo: Repo = ryu_git::repo::repo(&clone).unwrap();
+        let head = repo.head_commit().unwrap();
+        assert!(!Walk::make(&repo, &head, 50, || {}).unwrap().keeps());
+        let whole = || git(&clone, &["fetch", "-q", "--unshallow"]);
+        assert!(!Walk::make(&repo, &head, 50, whole).unwrap().keeps());
+        assert!(Walk::make(&repo, &head, 50, || {}).unwrap().keeps());
     }
 
     #[test]
