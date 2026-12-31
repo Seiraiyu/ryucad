@@ -2441,14 +2441,18 @@ pub enum Code {
     /// than it had: the letters' counters are islands. A warning, never an
     /// error: the cut builds as asked (ryucad 55.B, Q2331).
     TextIslands,
-    /// ryueda: a reference that names more than one object (ryueda 15.D,
-    /// design 1366); `details.given`, and `details.candidates`, each in
+    /// ryueda and ryuplm: a reference that names more than one object
+    /// (ryueda 15.D, design 1366), such as a number two items share; `details.given`, and `details.candidates`, each in
     /// the form the command reads.
     AmbiguousRef,
     /// ryueda warning: a reference read in another spelling than the
     /// object's own (a net's ID in another case, ryueda 15.D);
     /// `details.given` and `details.canonical`.
     RefSpelling,
+    /// Another process was writing to the project for as long as a write
+    /// waits for it (#2553): nothing was written. `details.pid` and
+    /// `details.method`.
+    Busy,
 }
 
 impl Code {
@@ -3243,6 +3247,7 @@ impl Code {
         Code::TextIslands,
         Code::AmbiguousRef,
         Code::RefSpelling,
+        Code::Busy,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -3253,6 +3258,7 @@ impl Code {
             Code::ProjectNotFound | Code::FormatTooNew | Code::ProjectDamaged => 3,
             Code::Io
             | Code::Daemon
+            | Code::Busy
             | Code::Internal
             | Code::AppNotInstalled
             | Code::AppFailed
@@ -4787,6 +4793,13 @@ mod tests {
             assert!(Code::ALL.contains(&c), "{c:?} isn't in Code::ALL");
             assert_eq!(c.exit_code(), 1);
         }
+    }
+
+    #[test]
+    fn a_busy_project_exits_as_an_unreachable_daemon_does() {
+        assert_eq!(json!(Code::Busy), json!("busy"));
+        assert!(Code::ALL.contains(&Code::Busy));
+        assert_eq!(Code::Busy.exit_code(), Code::Daemon.exit_code());
     }
 
     #[test]

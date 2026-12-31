@@ -588,11 +588,16 @@ fn serve<P: Serve>(
                             }
                             w.running.clone_from(&key);
                         }
-                        let (mut core, waited) =
-                            lock_prepared(&state.core, me.as_deref(), &req, &job);
+                        let (core, waited) = lock_prepared(&state.core, me.as_deref(), &req, &job);
+                        let (mut core, writing) = lock_writing(state, core, &method, &req, &job);
                         let holding = Instant::now();
                         let Core { session, live } = &mut *core;
-                        let r = P::handle(session, live, me.as_deref(), &state.root, req, &job);
+                        let r = match &writing {
+                            Err(e) => Err(e.clone()),
+                            Ok(_) => {
+                                P::handle(session, live, me.as_deref(), &state.root, req, &job)
+                            }
+                        };
                         if window && r.is_ok() {
                             P::window_opened(&state.root);
                         }
@@ -611,6 +616,9 @@ fn serve<P: Serve>(
                             }
                         }
                         live.timings.request(&method, waited, holding.elapsed());
+                        // Before the session, so that the next write here finds it
+                        // free.
+                        drop(writing);
                         drop(core);
                         // A failure written as text is a failure: a cancel
                         // leaves it as it leaves an `Err`.
@@ -869,6 +877,28 @@ fn lock_prepared<'a, P: Serve>(
         put(s);
     }
     (c, waited)
+}
+
+/// The project's write lock (#2553) for a `req` that writes, as `core`
+/// holds the session. While another process has it the session is let go,
+/// so that reads go on. This daemon's other writes wait beside it.
+fn lock_writing<'a, P: Serve>(
+    state: &'a State<P>,
+    core: FifoGuard<'a, Core<P>>,
+    method: &str,
+    req: &P::Request,
+    job: &Job,
+) -> (FifoGuard<'a, Core<P>>, Result<Option<crate::lock::Held>>) {
+    if !P::writes(req) {
+        return (core, Ok(None));
+    }
+    match crate::lock::try_take::<P>(&state.root, method) {
+        Ok(None) => {}
+        r => return (core, r),
+    }
+    drop(core);
+    let held = crate::lock::take::<P>(&state.root, method, job);
+    (state.core.lock(), held.map(Some))
 }
 
 /// Opens a subscription for the connection's participant.
@@ -1275,6 +1305,39 @@ mod tests {
         }
         let answered = state.core.lock().session.clone().unwrap();
         assert_eq!(answered, ["0", "1", "2", "3"]);
+    }
+
+    /// #2553: while another process writes to the project a write waits,
+    /// and reads are answered as ever.
+    #[test]
+    fn a_read_is_answered_while_a_write_waits_for_another_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let (endpoint, state) = serving_state(dir.path());
+        let ask = |method: &'static str, n: u64| {
+            let endpoint = endpoint.clone();
+            std::thread::spawn(move || {
+                let params = json!({"order": n});
+                let mut c = Connection::connect(&endpoint).unwrap();
+                c.call(&Basic { method, params }).unwrap().unwrap();
+            })
+        };
+        let other = crate::lock::try_take::<Test>(dir.path(), "other").unwrap();
+        let writes = [ask("mark", 1), ask("mark", 1), ask("mark", 1)];
+        while state.inflight.load(Ordering::SeqCst) < 3 {
+            std::thread::yield_now();
+        }
+        ask("quick", 0).join().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(state.core.lock().session.clone().unwrap(), ["0"]);
+        drop(other);
+        for w in writes {
+            w.join().unwrap();
+        }
+        let answered = state.core.lock().session.clone().unwrap();
+        assert_eq!(answered, ["0", "1", "1", "1"]);
+        // Nothing keeps it once they are answered.
+        let free = crate::lock::try_take::<Test>(dir.path(), "other").unwrap();
+        assert!(free.is_some());
     }
 
     /// A lone change is published at the watcher's next look, not after

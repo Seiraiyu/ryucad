@@ -68,6 +68,8 @@ pub(super) enum Then {
     LoadSettings,
     /// The saved measurements read again after a write (35.E).
     ListMeasures,
+    /// This part's meshes were cancelled: said, with a way to the rest.
+    MeshesCancelled(String, Error),
     /// The waiting hover preview, once the one in flight answered (35.D).
     MeasurePreview(Vec<Value>),
     /// This window's motion shown: likewise, the motion's slider.
@@ -98,6 +100,8 @@ pub(super) enum Then {
     SendForm(Box<Form>),
     SendParams(Box<Params>),
     SendProps(Box<PartProps>),
+    SendItem(crate::core::bom::ItemEdit),
+    WriteDrawing(Value, Option<Box<crate::core::drawings::DimensionForm>>),
     /// `show_explode(Some(id), Some(1.0), false)`: a saved explode shown
     /// whole.
     ShowExplode(String),
@@ -187,6 +191,7 @@ impl Workspace {
             Then::FetchGhosts => self.fetch_ghosts(),
             Then::FetchAlone(asked) => self.fetch_alone(asked),
             Then::FetchLacking(part) => self.fetch_lacking(&part),
+            Then::MeshesCancelled(part, e) => self.meshes_cancelled(&part, e),
             Then::FetchHoles(part) => self.fetch_holes(&part),
             Then::FollowDraft => self.follow_draft(),
             Then::FollowFocus => self.follow_focus(),
@@ -230,6 +235,8 @@ impl Workspace {
             Then::SendForm(sent) => self.send_form(sent),
             Then::SendParams(sent) => self.send_params(sent),
             Then::SendProps(sent) => self.send_props(sent),
+            Then::SendItem(sent) => self.send_item_again(sent),
+            Then::WriteDrawing(ops, form) => self.write_drawing(ops, form),
             Then::ShowExplode(id) => self.show_explode(Some(&id), Some(1.0), false),
             Then::SyncExplode => self.sync_explode(),
             Then::SyncMoved => self.sync_moved(),

@@ -158,15 +158,15 @@ impl Mating {
         })
     }
 
-    /// `feature.add` of the mate, against the assembly's revision.
-    pub fn add(&self, expected_revision: Option<String>) -> Option<Request> {
+    /// `feature.add` of the mate. It adds one feature after whatever the
+    /// assembly holds and names what it joins, so it isn't guarded by the
+    /// assembly's revision: a change to something else, a dependency added
+    /// say, moves that too (#2540).
+    pub fn add(&self) -> Option<Request> {
         self.b.as_ref()?;
         let mut params = json!({"part": self.part, "type": "mate"});
         for (k, v) in self.fields().as_object()? {
             params[k] = v.clone();
-        }
-        if let Some(r) = expected_revision {
-            params["expected_revision"] = json!(r);
         }
         Request::from_rpc("feature.add", Some(params)).ok()
     }
@@ -241,12 +241,12 @@ mod tests {
         let p = d.preview(Some("draft:dave".into())).unwrap().params();
         assert_eq!(p["mates"][0], d.fields());
         assert_eq!(p["rev"], "draft:dave");
-        let a = d.add(Some("r9".into())).unwrap();
+        let a = d.add().unwrap();
         assert_eq!(a.method(), "feature.add");
         let a = a.params();
         assert_eq!(
             (&a["type"], &a["form"], &a["expected_revision"]),
-            (&json!("mate"), &json!("fastened"), &json!("r9"))
+            (&json!("mate"), &json!("fastened"), &Value::Null)
         );
         d.b = None;
         assert!(d.preview(None).is_none(), "nothing until both are picked");

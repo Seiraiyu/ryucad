@@ -3,6 +3,7 @@
 mod common;
 
 use common::{Project, ryucad};
+use ryucad_app::core::drawings::Pick;
 use ryucad_app::core::workspace::Workspace;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -124,6 +125,30 @@ fn panels_asked_for_while_the_daemon_went_come_back() {
     let params = ws.parameters.params.as_ref().unwrap();
     assert!(!params.saving);
     assert!(params.dirty());
+}
+
+/// A drawing's write that was never answered doesn't hold back the next
+/// (#2540).
+#[test]
+fn a_drawing_is_written_again_after_the_daemon_went_during_a_write() {
+    let p = Project::new().with_drawing();
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    ws.open_drawing("p", "d");
+    frames(&mut ws, |ws| ws.idle() && ws.drawings.sheet.is_some());
+    let at = |ws: &Workspace| ws.drawings.sheet.as_ref().unwrap().view("v1").unwrap().at;
+    let (v1, from) = (Pick::View("v1".into()), at(&ws));
+    p.ok(&["daemon", "stop"]);
+    ws.drag_drawing(&v1, [10.0, 0.0]);
+    assert!(ws.drawings.writing());
+    frames(&mut ws, |ws| ws.lost);
+    assert!(!ws.drawings.writing());
+    frames(&mut ws, |ws| !ws.lost && ws.idle());
+    // Connected again, a window is in View.
+    ws.set_mode(ryucad_app::core::modes::Mode::Edit);
+    ws.drag_drawing(&v1, [0.0, 7.0]);
+    frames(&mut ws, |ws| ws.idle());
+    assert_eq!(at(&ws), [from[0], from[1] + 7.0]);
+    assert_eq!(ws.drawings.note, None);
 }
 
 #[test]

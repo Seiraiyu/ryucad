@@ -70,6 +70,12 @@ pub struct ItemEdit {
     pub text: String,
 }
 
+impl ItemEdit {
+    fn same_line(&self, other: &ItemEdit) -> bool {
+        (&self.parent, &self.part) == (&other.parent, &other.part)
+    }
+}
+
 /// Export CSV…, while open: the BOM as the tab shows it (indented or
 /// flat), written where `path` says from `bom.get`'s CSV, the same bytes
 /// `ryucad bom --out` writes.
@@ -128,6 +134,9 @@ pub struct BomTab {
     /// what changed, for people.
     pub conflict: Option<ItemEdit>,
     pub changed: Option<String>,
+    /// The assembly's revision a refused renumbering named: what it is set
+    /// against when nobody changed the number itself (#2540).
+    pub again: Option<String>,
     /// Why the last renumbering was refused, other than a conflict.
     pub edit_error: Option<String>,
     /// `bom.diff` from the compared revision, while the window compares;
@@ -247,8 +256,10 @@ pub fn finding(f: &Value) -> String {
 
 impl BomTab {
     /// Takes a `bom.get` answer: the indented BOM's (`tree`) or the flat
-    /// one's (`flat`), whichever it holds.
-    pub fn take(&mut self, v: &Value) {
+    /// one's (`flat`), whichever it holds. The refused item number, to set
+    /// again as it was sent, if what refused it was a change to something
+    /// else.
+    pub fn take(&mut self, v: &Value) -> Option<ItemEdit> {
         self.error = None;
         self.roots.clear();
         self.root = v["root"].as_str().map(str::to_owned);
@@ -271,12 +282,25 @@ impl BomTab {
             self.flat_lines = self.flat(f);
         }
         self.mark();
+        v.get("tree")?;
         if let Some(c) = self.conflict.take() {
-            let now = self
+            let line = self
                 .tree
                 .iter()
-                .find(|l| l.part == c.part && l.parent.as_ref().is_some_and(|p| p.0 == c.parent))
-                .and_then(|l| l.item);
+                .find(|l| l.part == c.part && l.parent.as_ref().is_some_and(|p| p.0 == c.parent));
+            let now = line.and_then(|l| l.item);
+            if line.is_some() && now == c.was && self.again.is_some() {
+                return Some(c);
+            }
+            self.saving = false;
+            self.again = None;
+            // What is typed stays, to set over it on purpose.
+            if self.editing.as_ref().is_some_and(|e| e.same_line(&c)) {
+                match line {
+                    Some(_) => self.editing.as_mut().expect("there").was = now,
+                    None => self.editing = None,
+                }
+            }
             let now = now.map_or("none".to_owned(), |n| n.to_string());
             self.changed = Some(format!(
                 "Someone changed {}'s item numbers while you edited: {} is now {now} (you typed {})",
@@ -284,6 +308,22 @@ impl BomTab {
                 c.part,
                 c.text.trim()
             ));
+        }
+        None
+    }
+
+    /// `sent` is set: its number isn't being typed any more, unless
+    /// something else was typed since.
+    pub fn set(&mut self, sent: &ItemEdit) {
+        let Some(e) = self.editing.as_mut().filter(|e| e.same_line(sent)) else {
+            return;
+        };
+        // Opened again since and not typed in: it was sent before that.
+        let untyped = item_number(&e.text).ok() == e.was;
+        if untyped || e.text.trim() == sent.text.trim() {
+            self.editing = None;
+        } else {
+            e.was = item_number(&sent.text).ok();
         }
     }
 
@@ -321,6 +361,13 @@ impl BomTab {
 
     /// A reading failed: several roots to choose from, or why.
     pub fn failed(&mut self, e: Error) {
+        // A renumbering waiting for this reading isn't set: its text stays.
+        if self.conflict.take().is_some() {
+            self.saving = false;
+            self.again = None;
+            self.edit_error =
+                Some("the BOM couldn't be read again, so the number wasn't set".into());
+        }
         self.roots = e.details["roots"]
             .as_array()
             .into_iter()

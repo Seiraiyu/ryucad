@@ -1012,6 +1012,10 @@ pub struct Model {
     /// Bodies whose mesh failed in a way that may pass: how often it was
     /// tried again, and when it is due next ([`Model::retry_mesh`]).
     pub(crate) mesh_retries: BTreeMap<BodyKey, (usize, Option<Instant>)>,
+    /// The bodies a cancel left out, by hash and each part that showed
+    /// them then: no report asks for them, until the person does, they
+    /// change, or a mesh comes for another part (#2574).
+    pub(crate) left_out: BTreeMap<String, BTreeSet<String>>,
     /// The daemon went with requests unanswered: the next part list has
     /// every loaded part ask for what it lacks (#2281).
     pub(crate) lost_answers: bool,
@@ -1227,6 +1231,13 @@ impl Model {
                 self.showing.entry(h.clone()).or_default().insert(key);
             }
         }
+        let holds = |h: &String| part.solids.iter().any(|s| s.hash.as_ref() == Some(h));
+        self.left_out.retain(|h, parts| {
+            if parts.contains(&id) && !holds(h) {
+                parts.remove(&id);
+            }
+            !parts.is_empty()
+        });
         self.parts.insert(id, part);
         self.generation += 1;
         wanted
@@ -1325,8 +1336,12 @@ impl Model {
                 continue;
             };
             if let Some(m) = here.get(&hash).cloned() {
+                self.left_out.remove(&hash);
                 self.meshes.insert(key, m);
                 self.generation += 1;
+                continue;
+            }
+            if self.left_out.get(&hash).is_some_and(|p| p.contains(&key.0)) {
                 continue;
             }
             if asked.insert(hash.clone()) {
@@ -1344,6 +1359,31 @@ impl Model {
         if self.asked.get(key).is_some_and(|h| h == hash) {
             self.asked.remove(key);
         }
+    }
+
+    /// Meshing the bodies hashed so was cancelled: they are left out of
+    /// every part that shows them now, as one mesh serves them all.
+    pub(crate) fn leave_out(&mut self, hashes: impl IntoIterator<Item = String>) {
+        for hash in hashes {
+            let shown = self.showing.get(&hash).into_iter().flatten();
+            let parts: BTreeSet<String> = shown.map(|(p, _)| p.clone()).collect();
+            if !parts.is_empty() {
+                self.left_out.entry(hash).or_default().extend(parts);
+            }
+        }
+    }
+
+    /// Nothing is left out of `part` any more.
+    pub(crate) fn take_back(&mut self, part: &str) {
+        self.left_out.retain(|_, parts| {
+            parts.remove(part);
+            !parts.is_empty()
+        });
+    }
+
+    /// Whether a cancel left anything out of `part`.
+    pub(crate) fn leaves_out(&self, part: &str) -> bool {
+        self.left_out.values().any(|parts| parts.contains(part))
     }
 
     /// The bodies the loaded part `id` shows whose meshes aren't here.
@@ -1544,6 +1584,7 @@ impl Model {
         self.listed.remove(id);
         self.meshes.retain(|(p, _), _| p != id);
         self.mesh_retries.retain(|(p, _), _| p != id);
+        self.take_back(id);
         self.asked.retain(|(p, _), _| p != id);
         self.sketches.retain(|(p, _), _| p != id);
         self.sketches_asked.retain(|(p, _), _| p != id);
@@ -1570,6 +1611,7 @@ impl Model {
             0 => self.unmeshed.remove(&body.hash),
             n => self.unmeshed.insert(body.hash.clone(), n),
         };
+        self.left_out.remove(&body.hash);
         let body = Arc::new(body);
         let showing: Vec<BodyKey> = self
             .showing
@@ -1920,6 +1962,7 @@ impl Model {
         self.unmeshed.clear();
         self.asked.clear();
         self.mesh_retries.clear();
+        self.left_out.clear();
         self.levels.clear();
         self.levels_asked.clear();
         self.reindexed.clear();

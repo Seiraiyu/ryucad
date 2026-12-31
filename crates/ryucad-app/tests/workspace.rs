@@ -4,6 +4,7 @@ mod common;
 
 use common::{Project, ryucad};
 use ryucad_app::core::workspace::{HISTORY_EVERY, Workspace};
+use serde_json::json;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
 
@@ -978,4 +979,124 @@ fn a_change_with_the_branches_tab_read_lists_the_branches_once() {
     assert!(ws.wait_until(WAIT, |w| w.part("p").is_some_and(|q| q.revision == now)));
     assert!(ws.wait_until(WAIT, |w| w.idle()));
     assert_eq!(lists(&p) - before, 1);
+}
+
+/// `daemon.hold`: another client's request that keeps the daemon's lock.
+struct Hold(u64);
+
+impl ryucad::client::Call for Hold {
+    fn method(&self) -> String {
+        "daemon.hold".to_owned()
+    }
+    fn params(&self) -> serde_json::Value {
+        json!({"ms": self.0})
+    }
+}
+
+/// The project's daemon, started by the test so that it makes no mesh
+/// while the file `held` is there, and takes `daemon.hold`.
+fn start_held(p: &Project, held: &std::path::Path) {
+    use ryucad::client::Connection;
+    let endpoint = ryucad::endpoint::Endpoint::for_project(&p.root).unwrap();
+    // Nothing else has asked this project's daemon anything yet.
+    assert!(Connection::connect(&endpoint).is_err());
+    let mut daemon = common::ryucad_cmd(&ryucad().exe)
+        .arg("-C")
+        .arg(&p.root)
+        .args(["daemon", "run"])
+        .current_dir(std::env::temp_dir())
+        .env(ryucad::mesh::TEST_HOLD_VAR, held)
+        .env(ryucad::daemon::TEST_HOLD_VAR, "1")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    // Reaped whenever it goes.
+    std::thread::spawn(move || daemon.wait());
+    let t = Instant::now();
+    while Connection::connect(&endpoint).is_err() {
+        assert!(t.elapsed() < WAIT, "the daemon didn't start");
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// #2574: Cancel while a part's meshes load stops them, says so, and the
+/// rest load when asked for. The daemon makes no mesh until the test lets
+/// it, so each Cancel comes before the first is made, however slow the
+/// machine.
+#[test]
+fn cancelled_meshes_stay_out_until_asked_for() {
+    let p = Project::new();
+    let mut ops = Vec::new();
+    for i in 0..6 {
+        ops.push(
+            json!({"method": "feature.add", "params": {"part": "p", "type": "box",
+            "id": format!("a{i}"), "params": {"x": 5 + i, "y": 5, "z": 5}}}),
+        );
+    }
+    let mut s = ryucad::session::Session::open(&p.root).unwrap();
+    for (m, v) in [
+        ("part.create", json!({"part": "p"})),
+        ("batch", json!({"ops": ops})),
+    ] {
+        let req = ryucad::proto::Request::from_rpc(m, Some(v)).unwrap();
+        ryucad::server::handle(&mut s, req).unwrap_or_else(|e| panic!("{m}: {e} {}", e.details));
+    }
+    drop(s);
+    let held = p.root.with_file_name("held");
+    std::fs::write(&held, "").unwrap();
+    start_held(&p, &held);
+    let wait = Duration::from_secs(120);
+    let mut ws = open(&p);
+    // Meshing is what Cancel is for: the oldest long request.
+    let meshing = |ws: &Workspace| {
+        let oldest = ws.progress.oldest();
+        oldest.is_some_and(|m| m.label.starts_with("Meshing"))
+    };
+    assert!(ws.wait_until(wait, meshing));
+    ws.cancel();
+    assert!(ws.wait_until(wait, Workspace::idle));
+    assert!(ws.model.meshes.is_empty(), "none was made");
+    assert_eq!(ws.model.mesh_requests, 1, "none asked for again");
+    let codes: Vec<_> = ws.errors.iter().map(|e| e.code).collect();
+    assert_eq!(codes, [ryucad::error::Code::Cancelled]);
+    let toast = ws.toasts.shown().last().unwrap();
+    assert_eq!(toast.text, "Loading p was cancelled");
+    let load = ryucad_app::core::toast::Action::Load("p".into());
+    assert_eq!(toast.actions, [load]);
+    // Asked for again and cancelled before the daemon has the request: it
+    // waits behind another of the window's, which waits for the lock.
+    let endpoint = ryucad::endpoint::Endpoint::for_project(&p.root).unwrap();
+    let mut other = ryucad::client::Connection::connect(&endpoint).unwrap();
+    let holding = std::thread::spawn(move || other.call(&Hold(1500)).map(|_| ()));
+    std::thread::sleep(Duration::from_millis(300));
+    ws.load_branch_list();
+    ws.fetch_lacking("p");
+    assert!(meshing(&ws));
+    ws.cancel();
+    assert!(ws.wait_until(wait, Workspace::idle), "the cancel was lost");
+    holding.join().unwrap().unwrap();
+    assert!(ws.model.meshes.is_empty());
+    assert_eq!(ws.model.mesh_requests, 2);
+    std::fs::remove_file(&held).unwrap();
+    // Someone's edit loads what it changed, not what was cancelled.
+    p.ok(&[
+        "feature", "add", "p", "box", "--id", "b", "--param", "x=5", "--param", "y=5", "--param",
+        "z=5",
+    ]);
+    assert!(ws.wait_until(wait, |ws| ws.idle() && mesh_hash(ws, "b").is_some()));
+    ws.tick(Instant::now());
+    assert_eq!(ws.model.meshes.len(), 1);
+    let offers = |ws: &Workspace| {
+        ws.toasts
+            .shown()
+            .iter()
+            .any(|t| t.text.starts_with("Loading"))
+    };
+    assert!(offers(&ws));
+    // What the toast's link does.
+    ws.fetch_lacking("p");
+    assert!(ws.wait_until(wait, |ws| ws.idle() && ws.model.meshes.len() == 7));
+    ws.tick(Instant::now());
+    assert!(!offers(&ws), "nothing is left to load");
 }

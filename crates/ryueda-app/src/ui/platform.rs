@@ -54,32 +54,8 @@ fn dialog(quiet: bool, opened: bool, age: Duration) -> bool {
     !quiet && !(opened && age < Duration::from_millis(1500))
 }
 
-/// The URLs a frame asked to open (a datasheet link), taken out of its
-/// output so egui-winit, built without its `links` feature, doesn't
-/// refuse them (#1967); every other command stays.
-pub fn take_urls(commands: &mut Vec<eframe::egui::OutputCommand>) -> Vec<String> {
-    let mut urls = Vec::new();
-    commands.retain(|c| match c {
-        eframe::egui::OutputCommand::OpenUrl(u) => {
-            urls.push(u.url.clone());
-            false
-        }
-        _ => true,
-    });
-    urls
-}
-
-/// Opens `url` in the browser, not waiting for it, as `ryueda libcomp
-/// datasheet --open` does (`ryueda::browse`: http and https URLs only,
-/// never through a shell). A refusal or failure is said on stderr.
-pub fn open_url(url: &str) {
-    if let Err(e) = ryueda::browse::open(url) {
-        eprintln!("ryueda-app: not opening {url:?}: {e}");
-    }
-}
-
 #[cfg(test)]
-mod url_tests {
+mod dialog_tests {
     use super::*;
 
     #[test]
@@ -89,20 +65,5 @@ mod url_tests {
         assert!(dialog(false, true, old));
         assert!(dialog(false, false, young), "a desktop entry's start");
         assert!(!dialog(true, false, old) && !dialog(true, true, old));
-    }
-
-    #[test]
-    fn urls_are_taken_and_other_commands_kept() {
-        let mut c = vec![
-            eframe::egui::OutputCommand::CopyText("x".into()),
-            eframe::egui::OutputCommand::OpenUrl(eframe::egui::OpenUrl::new_tab(
-                "https://e.com/a.pdf",
-            )),
-        ];
-        assert_eq!(take_urls(&mut c), ["https://e.com/a.pdf"]);
-        assert!(matches!(
-            c.as_slice(),
-            [eframe::egui::OutputCommand::CopyText(_)]
-        ));
     }
 }
