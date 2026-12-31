@@ -2068,6 +2068,8 @@ pub enum Request {
         explain: Option<String>,
     },
     /// `ops`: a list of `{op: add|remove|set|move, …}`, all or nothing.
+    /// `{op: set, id, line, text}` sets one line of a note, counted from
+    /// 1 (`text: null` takes it out).
     #[serde(rename = "board.document.edit")]
     BoardDocumentEdit {
         #[serde(default, skip_serializing_if = "BoardArg::is_none")]

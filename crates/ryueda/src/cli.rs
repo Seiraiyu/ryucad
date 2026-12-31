@@ -1457,9 +1457,10 @@ struct CompArgs {
     /// parameters. Fields given win.
     #[arg(long, value_name = "SOURCE:KEY")]
     from: Option<String>,
-    /// <id>, or lib/<alias>/symbol/<id>. With --from, the one the
-    /// library's components of the record's category and package use most
-    /// when left out.
+    /// <id>, or lib/<alias>/symbol/<id>. With create --from, also
+    /// kicad:<lib>:<name>, KiCad's symbol redrawn to the project's
+    /// standards; and the one the library's components of the record's
+    /// category and package use most when left out.
     #[arg(long)]
     symbol: Option<String>,
     /// The reference designator's letters: R, C, U.
@@ -2028,7 +2029,9 @@ enum PartsCmd {
     Sources,
     /// Download a catalogue into this machine's parts cache, replacing
     /// the one there once it is whole. A long request: --token names it
-    /// for `ryueda cancel`, --progress prints its progress on stderr.
+    /// for `ryueda cancel`, --progress prints its progress on stderr. The
+    /// cache is `parts` in ryueda's cache folder (`ryueda parts sources`
+    /// answers its path); RYUEDA_CACHE_DIR moves that folder.
     Sync {
         /// The catalogue's name (`ryueda parts sources` lists them).
         source: String,
@@ -2071,7 +2074,9 @@ enum LibcompCmd {
         with: Option<Vec<String>>,
         /// With --from, the part's pins from its datasheet, a JSON or CSV
         /// table (number, name, type, and optional group, side, unit), for
-        /// a part KiCad has no symbol for.
+        /// a part KiCad has no symbol for: `number,name,type,side`, then
+        /// `2,VIN,power_in,left`, a row a pin. `ryueda docs
+        /// ryueda-parts/footprints-and-symbols` shows a whole one.
         #[arg(long, value_name = "FILE", requires = "from")]
         pins: Option<PathBuf>,
         /// Write a part made with --from even with library errors or
@@ -7432,6 +7437,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             if kicad_fp.is_some() {
                 fields.footprints = None;
             }
+            // `--symbol kicad:<lib>:<name>` likewise its symbol, redrawn
+            // to the project's standards (#1901).
+            let kicad_sym = fields
+                .symbol
+                .take_if(|s| s.starts_with("kicad:"))
+                .map(|s| s["kicad:".len()..].to_owned());
             let w = with
                 .clone()
                 .unwrap_or_else(|| vec!["symbol".into(), "footprint".into(), "model".into()]);
@@ -7462,6 +7473,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                         model: w.iter().any(|x| x == "model"),
                         pins: pin_table,
                         footprint_name: kicad_fp,
+                        symbol_name: kicad_sym,
+                        has_symbol: false,
                     },
                     allow_findings: *allow_findings,
                     dry_run: *dry_run,
@@ -7472,6 +7485,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                     "a kicad: footprint is made with --from",
                 )
                 .with("param", "footprint"));
+            } else if kicad_sym.is_some() {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    "a kicad: symbol is made with --from",
+                )
+                .with("param", "symbol"));
             } else {
                 None
             };

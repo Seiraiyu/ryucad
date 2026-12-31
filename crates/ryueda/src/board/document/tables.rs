@@ -437,10 +437,14 @@ pub fn table_of(
     }
 }
 
-/// A table's size on the sheet, its title included: width, height.
-pub fn size(t: &Table) -> [f64; 2] {
+/// `kind`'s table's size on the sheet, its title included: width, the
+/// wider of its columns and its title (#1905), and height.
+pub fn size(kind: super::TableKind, t: &Table) -> [f64; 2] {
     [
-        t.widths().iter().sum(),
+        t.widths()
+            .iter()
+            .sum::<f64>()
+            .max(ryu_draw::font::width(kind.title(), TITLE_SIZE)),
         t.row * (t.rows.len() + 1) as f64 + TITLE_GAP + TITLE_SIZE,
     ]
 }
@@ -469,8 +473,7 @@ pub fn draw(
         anchor: ryu_draw::Anchor::Start,
         colour: ryu_draw::Colour::BLACK,
     });
-    let w = t.widths().iter().sum::<f64>();
-    let h = size(t)[1];
+    let [w, h] = size(kind, t);
     laid.drawn.boxes = vec![[[corner[0], corner[1] - h], [corner[0] + w, corner[1]]]];
     laid.drawn
 }
@@ -532,6 +535,27 @@ mod tests {
         assert_eq!(rows(&dnp_cells(&[part("C1", false)]))[0][0], "NONE");
         assert_eq!(super::super::TableKind::Bom.title(), "BILL OF MATERIALS");
         assert_eq!(super::super::TableKind::Dnp.title(), "DO NOT POPULATE");
+    }
+
+    /// #1905: a narrow table is as wide as the title drawn over it, in
+    /// what layout keeps clear and in the box the lint judges.
+    #[test]
+    fn a_title_wider_than_its_columns_counts() {
+        let kind = super::super::TableKind::Dnp;
+        let t = dnp_cells(&[]);
+        let columns: f64 = t.widths().iter().sum();
+        let title = ryu_draw::font::width("DO NOT POPULATE", TITLE_SIZE);
+        assert!(title > columns, "{title} {columns}");
+        assert_eq!(size(kind, &t)[0], title);
+        let d = draw(kind, &t, [100.0, 200.0], ryu_draw::Standard::Asme);
+        assert_eq!(
+            d.boxes,
+            [[[100.0, 200.0 - size(kind, &t)[1]], [100.0 + title, 200.0]]]
+        );
+        // One wider than its title keeps its columns' width.
+        let bom = bom_cells(&[]);
+        let columns: f64 = bom.widths().iter().sum();
+        assert_eq!(size(super::super::TableKind::Bom, &bom)[0], columns);
     }
 
     #[test]

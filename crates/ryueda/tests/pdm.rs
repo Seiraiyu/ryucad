@@ -1347,9 +1347,39 @@ fn an_organisation_style_from_another_repository_is_pinned() {
             .all(|x| x["style"] != true),
         "{o}"
     );
-    // `lib pin --style` refuses an alias the style doesn't come from.
+    // `lib pin --style` pins the newest commit too (#1946).
+    std::fs::write(lib.join("style.json"), style("{design} 3")).unwrap();
+    git(&libs, &["add", "-A"]);
+    git(&libs, &["commit", "-q", "-m", "the style a third time"]);
+    let third = git_out(&libs, &["rev-parse", "HEAD"]).trim().to_owned();
+    ok(&board, &run, false, &["lib", "fetch"]);
+    let v = ok(&board, &run, false, &["lib", "pin", "passives", "--style"]);
+    assert!(v.to_string().contains(&third), "{v}");
+    // A lock that holds nothing is no file.
+    let locked = || std::fs::read_to_string(board.join("ryueda.lock")).unwrap_or_default();
+    assert!(locked().contains(&third), "{}", locked());
+    // This project's own library has no alias to pin.
     let (code, v) = ryueda(&board, &run, false, &["lib", "pin", "self", "--style"]);
     assert_ne!(code, 0, "{v}");
+    assert_eq!(v["error"]["code"], "library_missing", "{v}");
+    // The style let go: its pin goes, and the alias it came from is
+    // refused as one the style doesn't come from.
+    ok(
+        &board,
+        &run,
+        false,
+        &["project", "edit", "--style-from", ""],
+    );
+    assert!(!locked().contains("\"style\""), "{}", locked());
+    let (code, v) = ryueda(&board, &run, false, &["lib", "pin", "passives", "--style"]);
+    assert_ne!(code, 0, "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("style doesn't come from passives"),
+        "{v}"
+    );
 }
 
 /// #1472, review: doctor's lock repair keeps the organisation style's
