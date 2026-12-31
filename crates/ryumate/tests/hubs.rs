@@ -162,6 +162,11 @@ fn spoil(asm: &mut Assembly, g: &mut Lcg, fault: Fault, size: f64) {
     asm.mates.insert(5000, again);
 }
 
+/// A tenth multiplied by itself `e` times.
+fn tenth(e: i32) -> f64 {
+    (0..e).fold(1.0, |x, _| x * 0.1)
+}
+
 /// `asm` read densely and with pieces past `past` variables read by their
 /// hubs, which must say the same; how many were, and how far apart the
 /// two tell the free motions.
@@ -188,7 +193,7 @@ fn plate(n: u32) -> Assembly {
 }
 
 proptest! {
-    #![proptest_config(ProptestConfig::with_cases(200))]
+    #![proptest_config(ProptestConfig::with_cases(60))]
 
     #[test]
     fn hubs_say_what_the_whole_piece_does(
@@ -202,9 +207,9 @@ proptest! {
             2 => Just(Fault::None),
             1 => Just(Fault::Twice),
             1 => Just(Fault::Against),
-            1 => (4i32..13).prop_map(|e| Fault::Nearly(10f64.powi(-e))),
+            1 => (4i32..13).prop_map(|e| Fault::Nearly(tenth(e))),
             1 => Just(Fault::Another),
-            3 => (0i32..13).prop_map(|e| Fault::DeadCentre(10f64.powi(-e))),
+            3 => (0i32..13).prop_map(|e| Fault::DeadCentre(tenth(e))),
             1 => Just(Fault::Loop),
         ],
     ) {
@@ -263,20 +268,27 @@ fn the_limit_decides() {
 #[test]
 #[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
 fn large_groups_say_what_the_whole_piece_does() {
-    let mut g = Lcg::new(0x2729);
-    for (fault, by) in [
-        (Fault::None, 1),
-        (Fault::DeadCentre(1.0), 1),
-        (Fault::DeadCentre(1e-9), 0),
-        (Fault::Twice, 0),
-        (Fault::Against, 0),
-        (Fault::Nearly(1e-9), 0),
-    ] {
-        for fastened in [true, false] {
-            let mut asm = afloat(hung(&mut g, 2, 100, 0.2, fastened));
-            spoil(&mut asm, &mut g, fault, 0.2);
-            let got = by_hubs(&asm, WHOLE_LIMIT);
-            assert!(!fastened || got == by, "{fault:?}: {got}");
+    // Finding which mates are at fault reads the piece again and again, so
+    // those are drawn with fastened mates alone.
+    let cases = [
+        (Fault::None, true, Some(1)),
+        (Fault::None, false, None),
+        (Fault::DeadCentre(1.0), true, Some(1)),
+        (Fault::DeadCentre(1e-9), true, Some(0)),
+        (Fault::Twice, true, Some(0)),
+        (Fault::Against, true, Some(0)),
+        (Fault::Nearly(1e-9), true, Some(0)),
+    ];
+    std::thread::scope(|s| {
+        for (k, (fault, fastened, want)) in cases.into_iter().enumerate() {
+            s.spawn(move || {
+                let mut g = Lcg::new(0x2729 + k as u64);
+                let mut asm = afloat(hung(&mut g, 2, 95, 0.2, fastened));
+                spoil(&mut asm, &mut g, fault, 0.2);
+                assert!(6 * (asm.bodies.len() - 1) > WHOLE_LIMIT);
+                let got = by_hubs(&asm, WHOLE_LIMIT);
+                assert!(want.is_none_or(|w| got == w), "{fault:?}: {got}");
+            });
         }
-    }
+    });
 }

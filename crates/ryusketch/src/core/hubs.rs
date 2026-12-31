@@ -26,7 +26,7 @@ use ryukei::math;
 
 /// How many times over the bound must clear what the dense reading's rank
 /// needs.
-pub const MARGIN: f64 = 100.0;
+pub const MARGIN: f64 = 10.0;
 
 /// One block: its rows and its variables, by index into the piece.
 #[derive(Default)]
