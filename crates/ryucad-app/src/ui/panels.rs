@@ -231,7 +231,9 @@ pub fn status(ui: &mut egui::Ui, ws: &mut Workspace, view: &crate::ui::view::Vie
             }
             crate::ui::feedback::waiting(ui, ws);
             if ws.model.xray {
-                ui.weak("X-ray");
+                ui.weak("X-ray").on_hover_text(
+                    "A click takes the nearest part inside a larger one. Click again for the next.",
+                );
             }
             if crate::ui::platform::software() {
                 ui.weak("Software rendering");

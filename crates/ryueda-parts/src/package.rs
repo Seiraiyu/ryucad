@@ -271,6 +271,50 @@ pub fn footprints(text: &str, category: Option<Category>, index: &[String]) -> M
     }
 }
 
+/// The body a footprint's name gives after its pin count: `3.9x4.9mm`.
+fn body_of(name: &str) -> Option<&str> {
+    name.split('_').find(|t| {
+        t.strip_suffix("mm")
+            .and_then(|t| t.split_once('x'))
+            .is_some_and(|(w, l)| w.parse::<f64>().is_ok() && l.parse::<f64>().is_ok())
+    })
+}
+
+/// The footprints of `text`'s package under other names, beside `found`
+/// ([`footprints`]' candidates): an exposed-pad package goes by each
+/// maker's own name (`TI_SO-PowerPAD-8`, `Texas_HSOP-8-1EP_…` for a
+/// `SOIC-8-EP`). The same library, pin count and exposed pad, and one of
+/// `found`'s bodies where the name gives one. Sorted; none for a package
+/// with no exposed pad.
+pub fn others(text: &str, found: &[String], index: &[String]) -> Vec<String> {
+    let Some(p) = read(text).filter(|p| p.ep) else {
+        return Vec::new();
+    };
+    let (Some(lib), Some(n)) = (library_of(&p.family), p.pins) else {
+        return Vec::new();
+    };
+    let bodies: Vec<&str> = found.iter().filter_map(|f| body_of(f)).collect();
+    let (ep, pad) = (format!("-{n}-1EP"), format!("PowerPAD-{n}"));
+    let mut out: Vec<String> = index
+        .iter()
+        .filter(|f| {
+            let Some((l, name)) = f.split_once(':') else {
+                return false;
+            };
+            l == lib
+                && name
+                    .split('_')
+                    .any(|t| t.ends_with(&ep) || t.ends_with(&pad))
+                && plain(name)
+                && !found.contains(f)
+                && body_of(name).is_none_or(|b| bodies.contains(&b))
+        })
+        .cloned()
+        .collect();
+    out.sort();
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -362,6 +406,37 @@ mod tests {
         assert_eq!(one("0402", C::Ic), Match::None);
         // An exact name this machine's KiCad lacks maps to nothing.
         assert_eq!(one("0603", C::Resistor), Match::None);
+    }
+
+    #[test]
+    fn other_exposed_pad_names_are_listed_apart() {
+        let ix: Vec<String> = [
+            "Package_SO:SOIC-8-1EP_3.9x4.9mm_P1.27mm_EP2.29x3mm",
+            "Package_SO:SOIC-8-1EP_3.9x4.9mm_P1.27mm_EP2.62x3.51mm",
+            "Package_SO:SOIC-8_3.9x4.9mm_P1.27mm",
+            "Package_SO:MSOP-8-1EP_3x3mm_P0.65mm_EP1.5x1.8mm",
+            "Package_SO:TSSOP-28-1EP_4.4x9.7mm_P0.65mm_EP2.74x4.75mm",
+            "Package_SO:HTSSOP-38-1EP_3.9x4.9mm_P0.5mm",
+            "Package_SO:Texas_HSOP-8-1EP_3.9x4.9mm_P1.27mm",
+            "Package_SO:Texas_HSOP-8-1EP_3.9x4.9mm_P1.27mm_ThermalVias",
+            "Package_SO:TI_SO-PowerPAD-8",
+            "Package_DFN_QFN:DFN-8-1EP_3.9x4.9mm_P1.27mm",
+        ]
+        .iter()
+        .map(|s| (*s).to_owned())
+        .collect();
+        let Match::Several(found) = footprints("SOIC-8-EP", Some(C::Regulator), &ix) else {
+            panic!("two candidates");
+        };
+        assert_eq!(found.len(), 2);
+        assert_eq!(
+            others("SOIC-8-EP", &found, &ix),
+            [
+                "Package_SO:TI_SO-PowerPAD-8",
+                "Package_SO:Texas_HSOP-8-1EP_3.9x4.9mm_P1.27mm"
+            ]
+        );
+        assert!(others("SOIC-8", &found, &ix).is_empty(), "no exposed pad");
     }
 
     #[test]

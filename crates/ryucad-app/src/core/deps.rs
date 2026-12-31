@@ -318,7 +318,7 @@ impl Update {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Released {
     pub part: String,
-    /// `<dependency>:<part>`, what `feature.add` takes as `of`.
+    /// `<project>:<part>`, what `feature.add` takes as `of`.
     pub of: String,
     pub number: Option<String>,
     pub name: Option<String>,
@@ -381,8 +381,14 @@ impl Picker {
         }
     }
 
-    /// Takes a `deps.parts` answer for the chosen dependency.
+    /// Takes a `deps.parts` answer for the chosen dependency. Each part is
+    /// placed by the dependency's project, which its name may no longer
+    /// be of by then.
     pub fn parts_read(&mut self, v: &Value) {
+        let of = |p: &Value| match v["dependency"]["project"].as_str() {
+            Some(project) => format!("{project}:{}", text(&p["part"])),
+            None => text(&p["of"]),
+        };
         self.reading = false;
         self.error = None;
         self.chosen = None;
@@ -393,7 +399,7 @@ impl Picker {
             .flatten()
             .map(|p| Released {
                 part: text(&p["part"]),
-                of: text(&p["of"]),
+                of: of(p),
                 number: p["number"].as_str().map(str::to_owned),
                 name: p["name"].as_str().map(str::to_owned),
                 kind: text(&p["kind"]),
@@ -535,7 +541,8 @@ mod tests {
         assert_eq!(p.label, None);
         p.choose(0);
         assert_eq!(p.label.as_deref(), Some("C"));
-        assert_eq!(p.of().as_deref(), Some("fasteners:m6-bolt"));
+        // By its project, whatever its name is of by then.
+        assert_eq!(p.of().as_deref(), Some("aa:m6-bolt"));
         // An obsolete label still places, as within a repo, but isn't the
         // first offered.
         p.choose(1);

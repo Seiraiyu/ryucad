@@ -2634,6 +2634,34 @@ pub fn render_of(
 mod tests {
     use super::*;
 
+    /// #1946: a board point in a part's frame is where the part's own
+    /// placement puts it back, at every quarter turn and between, on both
+    /// sides.
+    #[test]
+    fn a_board_point_in_a_parts_frame_is_placed_back_where_it_was() {
+        for bottom in [false, true] {
+            for mdeg in [0, 90_000, 180_000, 270_000, 37_500] {
+                let mut pl: Placement = serde_json::from_value(json!({
+                    "at": [14_000_000, 10_000_000], "rotation_mdeg": mdeg,
+                }))
+                .unwrap();
+                if bottom {
+                    pl.side = PlacementSide::Bottom;
+                }
+                let p = [20_000_123, 14_999_877];
+                let [x, y] = part_frame(&pl, p);
+                let back =
+                    crate::board::shapes::place_of(&pl).point(ryu_board::geom::Point::new(x, y));
+                // A turn between quarters rounds to the nanometre twice.
+                let slack = if mdeg % 90_000 == 0 { 0 } else { 2 };
+                assert!(
+                    (back.x - p[0]).abs() <= slack && (back.y - p[1]).abs() <= slack,
+                    "{mdeg} bottom {bottom}: {back:?}"
+                );
+            }
+        }
+    }
+
     /// 15.E's review: `--near` judges a track's legs, so a straight leg
     /// through a courtyard with both ends outside it counts.
     #[test]
