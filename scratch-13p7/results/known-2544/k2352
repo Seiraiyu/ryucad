@@ -1,0 +1,27 @@
+2352 repro                 subtract  rebuild ok []; mass 261796.2 off -2.7e-07 mm3 (tool 8.96, overlap 3.2); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2352 repro                 intersect rebuild ok []; mass 3.195705 off +5.85e-07 mm3 (tool 8.96, overlap 3.2); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2352 repro                 unite     REFUSED ['boolean_failed', 'rebuild_failed']
+2352 repro, round height   subtract  rebuild ok []; mass 261796.2 off -2.73e-07 mm3 (tool 8.96, overlap 3.2); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2352 repro, round height   intersect rebuild ok []; mass 3.195673 off +5.88e-07 mm3 (tool 8.96, overlap 3.2); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2352 repro, round height   unite     rebuild ok []; mass 261805.2 off -2.73e-07 mm3 (tool 8.96, overlap 3.2); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2352 b                     subtract  REFUSED ['boolean_failed', 'rebuild_failed']
+2352 b                     intersect REFUSED ['boolean_failed', 'rebuild_failed']
+2352 b                     unite     REFUSED ['boolean_failed', 'rebuild_failed']
+2352 c                     subtract  REFUSED ['boolean_failed', 'rebuild_failed']
+2352 c                     intersect REFUSED ['boolean_failed', 'rebuild_failed']
+2352 c                     unite     REFUSED ['boolean_failed', 'rebuild_failed']
+2352 d                     subtract  REFUSED ['boolean_failed', 'rebuild_failed']
+2352 d                     intersect REFUSED ['boolean_failed', 'rebuild_failed']
+2352 d                     unite     REFUSED ['boolean_failed', 'rebuild_failed']
+2352 moved x+0.001         subtract  rebuild ok []; mass 261796.2 off -8.82e-07 mm3 (tool 8.96, overlap 3.19); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2352 moved x+0.001         intersect rebuild ok []; mass 3.192508 off +1.2e-06 mm3 (tool 8.96, overlap 3.19); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2352 moved x+0.001         unite     rebuild ok []; mass 261805.2 off -8.81e-07 mm3 (tool 8.96, overlap 3.19); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2352 moved z+0.001         subtract  rebuild ok []; mass 261796.2 off -4.93e-07 mm3 (tool 8.96, overlap 3.19); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2352 moved z+0.001         intersect rebuild ok []; mass 3.194106 off +8.11e-07 mm3 (tool 8.96, overlap 3.19); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2352 moved z+0.001         unite     rebuild ok []; mass 261805.2 off -4.93e-07 mm3 (tool 8.96, overlap 3.19); check=ok ['faces_too_close']; stl=ok; 3mf=ok; step=ok; render=ok 
+2352 moved x-0.001         subtract  rebuild ok []; mass 261796.2 off -1.38e-07 mm3 (tool 8.96, overlap 3.2); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2352 moved x-0.001         intersect rebuild ok []; mass 3.198904 off +4.54e-07 mm3 (tool 8.96, overlap 3.2); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2352 moved x-0.001         unite     rebuild ok []; mass 261805.1 off -1.38e-07 mm3 (tool 8.96, overlap 3.2); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2352 moved z-0.001         subtract  rebuild ok []; mass 261796.2 off -1.83e-07 mm3 (tool 8.96, overlap 3.2); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2352 moved z-0.001         intersect rebuild ok []; mass 3.197304 off +4.99e-07 mm3 (tool 8.96, overlap 3.2); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2352 moved z-0.001         unite     rebuild ok []; mass 261805.2 off -1.83e-07 mm3 (tool 8.96, overlap 3.2); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 

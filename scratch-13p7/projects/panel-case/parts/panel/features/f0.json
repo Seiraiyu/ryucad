@@ -1,0 +1,17 @@
+{
+  "kind": "ryucad.feature",
+  "format": 29,
+  "type": "form",
+  "shape": "offset",
+  "sketch": "f0s",
+  "loops": [
+    "s0"
+  ],
+  "target": "body",
+  "height": "1.0 mm",
+  "radius": "0.5 mm",
+  "ramp": {
+    "angle": "60 deg"
+  },
+  "direction": "down"
+}

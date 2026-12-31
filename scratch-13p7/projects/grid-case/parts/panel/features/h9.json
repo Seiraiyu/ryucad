@@ -1,0 +1,14 @@
+{
+  "kind": "ryucad.feature",
+  "format": 3,
+  "type": "extrude",
+  "operation": "cut",
+  "sketch": "h9s",
+  "targets": [
+    "body"
+  ],
+  "extent": {
+    "type": "blind",
+    "length": "6 mm"
+  }
+}

@@ -1,0 +1,15 @@
+{
+  "kind": "ryucad.feature",
+  "format": 3,
+  "type": "pattern",
+  "form": "linear",
+  "features": [
+    "h5"
+  ],
+  "direction": "x",
+  "count": "40",
+  "spacing": "6 mm",
+  "targets": [
+    "body"
+  ]
+}

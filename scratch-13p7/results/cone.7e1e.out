@@ -1,0 +1,10 @@
+fdb1c0a4977a
+layout 1 z=45.00005 box=126.742 cm3
+Traceback (most recent call last):
+  File "/tmp/c13p7/s/cone.py", line 17, in <module>
+    b=r('rebuild',p); w=[k['code'] for k in b.get('warnings',[])]
+                        ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "/tmp/c13p7/s/cone.py", line 17, in <listcomp>
+    b=r('rebuild',p); w=[k['code'] for k in b.get('warnings',[])]
+                         ~^^^^^^^^
+TypeError: string indices must be integers, not 'str'

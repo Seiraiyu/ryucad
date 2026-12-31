@@ -1,0 +1,39 @@
+5ef580313cfa
+layout 1 z=45.00005 box=126.742 cm3
+   cut REFUSED ['boolean_failed']
+   join REFUSED ['boolean_failed']
+   intersect REFUSED ['boolean_failed']
+layout 1 z=45 box=126.742 cm3
+   cut 993.3787456511358 [] 
+   join 1120.1203456511357 [] 
+   intersect 53.81880581281602 [] 
+   residuals 0.0 0.0
+layout 1 z=45.0002 box=126.742 cm3
+   cut 993.379192489111 [] 
+   join 1120.120792489111 [] 
+   intersect 53.81835897484935 [] 
+   residuals 0.0 0.0
+layout 1 z=45.00105 box=126.742 cm3
+   cut 993.3810915422445 [] 
+   join 1120.1226915422442 [] 
+   intersect 53.81645992170911 [] 
+   residuals 0.0 0.0
+layout 1 z=44.99905 box=126.742 cm3
+   cut 993.3766231685157 [] 
+   join 1120.1182231685157 [] 
+   intersect 53.82092829812238 [] 
+   residuals 0.0 0.0
+layout 2 z=12.000015 box=2.747 cm3
+   cut REFUSED ['boolean_failed']
+   join REFUSED ['boolean_failed']
+   intersect REFUSED ['boolean_failed']
+layout 2 z=12.001015 box=2.747 cm3
+   cut 522.6669478807376 [] 
+   join 525.4139878807375 [] 
+   intersect 0.9318278985621973 [] 
+   residuals 0.0 0.0
+layout 2 z=11.999015 box=2.747 cm3
+   cut 522.6666629037908 [] 
+   join 525.4137029037907 [] 
+   intersect 0.9321129214642861 [] 
+   residuals 0.0 0.0

@@ -1,0 +1,6 @@
+needle 1                   subtract  rebuild ok ['feature_no_effect']; mass 300.4328 off +3.54e-05 mm3 (tool 0.00822, overlap 3.54e-05); check=ok ['feature_no_effect']; stl=ok; 3mf=ok; step=ok; render=ok 
+needle 1                   intersect REFUSED ['body_emptied', 'rebuild_failed']
+needle 1                   unite     REFUSED ['boolean_failed', 'rebuild_failed']
+needle 2                   subtract  REFUSED ['boolean_failed', 'rebuild_failed']
+needle 2                   intersect rebuild ok []; mass 0.004990266 off +0.00215 mm3 (tool 0.0116, overlap 0.00284); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+needle 2                   unite     rebuild ok []; mass 282.1991 off -0.00215 mm3 (tool 0.0116, overlap 0.00284); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 

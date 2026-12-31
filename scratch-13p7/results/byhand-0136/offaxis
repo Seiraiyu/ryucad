@@ -1,0 +1,30 @@
+cone r x h, cut, op: on the axis | +0.001 mm | -0.001 mm
+10x3 half subtract: ok | ok | ok
+10x3 half intersect: ok | ok | ok
+10x3 quarter subtract: ok | ok | ok
+10x3 quarter intersect: ok | ok | ok
+10x8 half subtract: ok | ok | ok
+10x8 half intersect: ok | ok | ok
+10x8 quarter subtract: ok | ok | ok
+10x8 quarter intersect: ok | ok | ok
+10x12 half subtract: refused | ok | ok
+10x12 half intersect: refused | ok | ok
+10x12 quarter subtract: ok | ok | ok
+10x12 quarter intersect: ok | ok | ok
+10x20 half subtract: refused | ok | ok
+10x20 half intersect: refused | ok | ok
+10x20 quarter subtract: refused | ok | ok
+10x20 quarter intersect: ok | ok | ok
+10x50 half subtract: refused | ok | ok
+10x50 half intersect: refused | ok | ok
+10x50 quarter subtract: refused | ok | refused
+10x50 quarter intersect: ok | ok | ok
+5x100 half subtract: refused | ok | ok
+5x100 half intersect: refused | ok | ok
+5x100 quarter subtract: refused | ok | refused
+5x100 quarter intersect: refused | ok | ok
+1x100 half subtract: refused | ok | ok
+1x100 half intersect: refused | ok | ok
+1x100 quarter subtract: refused | ok | refused
+1x100 quarter intersect: refused | ok | ok
+slowest (13.516212701797485, (10, 3, 'quarter', 'subtract', -0.001))

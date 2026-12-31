@@ -1,0 +1,8 @@
+{"ok":true,"result":{"commit":"d1fe44afab90","protocol":5,"ryucad":"0.0.0","ryukei":"0.0.0","skills":{"count":
+ok   #2344 the 2 mm notch is cut (1047161.559 mm3, whole cone 1047197.55)
+ok   #2344 the 0.1 mm notch is cut (314.1534158 mm3, whole cone 314.1593)
+ok         half a steep cone, 0.001 mm off its axis (1047.397551 mm3)
+ok         a quarter cut out, 0.001 mm off its axis (1570.996307 mm3)
+ok   #2327 an unchanged release with an import: no warning
+ok   #2286 check block --holes: 2 s
+ok   #2286 check housing-body --holes: 5 s

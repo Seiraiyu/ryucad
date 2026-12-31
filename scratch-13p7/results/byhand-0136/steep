@@ -1,0 +1,17 @@
+h    at nm | as is | +0.001 -0.001 mm | +0.01 -0.01 mm
+100 -500 | WRONG | right right | right right
+100 -700 | WRONG | right right | right right
+100 -900 | WRONG | right right | right right
+150 -700 | WRONG | right right | right right
+150 -1000 | WRONG | right right | right right
+150 -1500 | right | right right | right right
+200 -700 | WRONG | right WRONG | right right
+200 -1000 | WRONG | right right | right right
+200 -1500 | WRONG | right right | right right
+200 -2000 | right | WRONG right | right right
+300 -700 | WRONG | right WRONG | right right
+300 -1500 | WRONG | right WRONG | right right
+300 -2500 | WRONG | WRONG right | right right
+1000 -2000 | WRONG | right WRONG | right right
+1000 -5000 | WRONG | WRONG WRONG | right right
+1000 -9000 | WRONG | WRONG right | right right

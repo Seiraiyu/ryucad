@@ -1,0 +1,15 @@
+2351 a e+30nm              subtract  rebuild ok ['feature_no_effect']; mass 1047198 off +5.38e+04 mm3 (tool 1.27e+05, overlap 5.38e+04); check=ok ['feature_no_effect']; stl=ok; 3mf=ok; step=ok; render=ok 
+2351 a e+30nm              intersect REFUSED ['body_emptied', 'rebuild_failed']
+2351 a e+30nm              unite     REFUSED ['boolean_failed', 'rebuild_failed']
+2351 a e+100nm             subtract  rebuild ok ['feature_no_effect']; mass 1047198 off +5.38e+04 mm3 (tool 1.27e+05, overlap 5.38e+04); check=ok ['feature_no_effect']; stl=ok; 3mf=ok; step=ok; render=ok 
+2351 a e+100nm             intersect REFUSED ['body_emptied', 'rebuild_failed']
+2351 a e+100nm             unite     REFUSED ['boolean_failed', 'rebuild_failed']
+2351 f                     subtract  rebuild ok ['feature_no_effect']; mass 1047.198 off +13.1 mm3 (tool 25.9, overlap 13.1); check=ok ['feature_no_effect']; stl=ok; 3mf=ok; step=ok; render=ok 
+2351 f                     intersect REFUSED ['body_emptied', 'rebuild_failed']
+2351 f                     unite     REFUSED ['boolean_failed', 'rebuild_failed']
+2351 g                     subtract  REFUSED ['boolean_failed', 'rebuild_failed']
+2351 g                     intersect rebuild ok []; mass 4.32 off +2.43 mm3 (tool 4.32, overlap 1.89); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2351 g                     unite     rebuild ok ['feature_no_effect']; mass 4188.79 off -2.43 mm3 (tool 4.32, overlap 1.89); check=ok ['feature_no_effect']; stl=ok; 3mf=ok; step=ok; render=ok 
+2351 lost 81um             subtract  REFUSED ['boolean_failed', 'rebuild_failed']
+2351 lost 81um             intersect rebuild ok []; mass 19.2 off +0.00694 mm3 (tool 19.2, overlap 19.2); check=ok; stl=ok; 3mf=ok; step=ok; render=ok 
+2351 lost 81um             unite     rebuild ok ['feature_no_effect']; mass 5235.988 off -0.00694 mm3 (tool 19.2, overlap 19.2); check=ok ['feature_no_effect']; stl=ok; 3mf=ok; step=ok; render=ok 
