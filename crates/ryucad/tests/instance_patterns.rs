@@ -488,3 +488,84 @@ fn refusals() {
     let e = refused(&mut s, "feature", "pack/lid/flip", json!({}));
     assert_eq!(e.code, Code::InvalidParam, "{e}");
 }
+
+/// #2578: `inspect` of an assembly names a pattern it couldn't place, and an
+/// instance, beside the places it lists: asked of the assembly, of the one
+/// over it, and of a subassembly's path.
+#[test]
+fn inspect_names_what_couldnt_be_placed() {
+    let (dir, mut s) = tray();
+    pattern(
+        &mut s,
+        "screws",
+        "screw-0",
+        "feature",
+        "pack/lid/grid",
+        json!({}),
+    );
+    must(
+        &mut s,
+        "part.create",
+        json!({"part": "top", "kind": "assembly"}),
+    );
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "top", "type": "instance", "id": "sub", "of": "pack"}),
+    );
+    // Each answer's warnings, and how many places it lists.
+    let asked = |s: &mut Session| {
+        [
+            json!({"part": "pack"}),
+            json!({"part": "top"}),
+            json!({"part": "top", "feature": "sub"}),
+        ]
+        .map(|params| {
+            let r = ryucad::proto::Request::from_rpc("inspect", Some(params)).unwrap();
+            let v = ryucad::server::answer_live(s, None, None, r)
+                .unwrap()
+                .result;
+            let warned: Vec<[String; 4]> = v["warnings"]
+                .as_array()
+                .into_iter()
+                .flatten()
+                .map(|w| {
+                    [&w["code"], &w["part"], &w["feature"], &w["error"]["code"]]
+                        .map(|t| t.as_str().unwrap_or("?").to_owned())
+                })
+                .collect();
+            (warned, v["occurrences"].as_array().unwrap().len())
+        })
+    };
+    for (warned, places) in asked(&mut s) {
+        assert_eq!((warned.len(), places), (0, 8), "{warned:?}");
+    }
+    // Written by hand, since a write refuses both: the pattern follows a
+    // feature that isn't there, and the pin places a part that isn't.
+    drop(s);
+    for (f, was, now) in [("screws", "grid", "gone"), ("pin-0", "screw", "nothing")] {
+        let path = dir.path().join(format!("parts/pack/features/{f}.json"));
+        let text = std::fs::read_to_string(&path).unwrap();
+        let (was, now) = (format!("\"{was}\""), format!("\"{now}\""));
+        assert_eq!(text.matches(&was).count(), 1, "{text}");
+        std::fs::write(&path, text.replace(&was, &now)).unwrap();
+    }
+    let mut s = Session::open(dir.path()).unwrap();
+    for (mut warned, places) in asked(&mut s) {
+        warned.sort();
+        let named: Vec<[&str; 3]> = warned
+            .iter()
+            .map(|[code, part, feature, _]| [code.as_str(), part, feature])
+            .collect();
+        assert_eq!(
+            named,
+            [
+                ["feature_failed", "pack", "pin-0"],
+                ["feature_failed", "pack", "screws"]
+            ]
+        );
+        assert!(warned.iter().all(|w| w[3] != "?"), "{warned:?}");
+        // The lid, the screw and the bolt still stand.
+        assert_eq!(places, 3);
+    }
+}

@@ -619,7 +619,8 @@ jobs:
           RYUEDA_REQUIRE_KICAD: '1'
       # ryustep's self-intersection checks and mass over the same files and
       # the pinned STEP corpus: about 12 minutes, run nowhere else (#2168).
-      # Every REQUIRE variable is set, so a missing file fails.
+      # A missing file fails: always in the ignored tests, and in the two
+      # others by the REQUIRE variables.
       - run: sh scripts/fetch-corpus.sh
       - name: ryustep over the KiCad and pinned files
         if: ${{ !cancelled() }}
@@ -629,10 +630,8 @@ jobs:
           cargo test -p ryustep --release --test mass smolhaj -- --include-ignored --nocapture || s=1
           exit $s
         env:
-          RYUEDA_REQUIRE_KICAD: '1'
           RYUSTEP_REQUIRE_KICAD: '1'
           RYUSTEP_REQUIRE_VORON: '1'
-          RYUCAD_REQUIRE_CORPUS: '1'
 
   cpu-levels:
     # Results must not depend on CPU-level codegen (vectorization, FMA-capable

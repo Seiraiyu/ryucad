@@ -13,7 +13,7 @@
 
 use super::table::{Boundary, Ge, GeId, Member, Table};
 use super::{FaceRef, Fail, face_tolerance};
-use crate::geom::{Box3, Point2, Point3, Surface, Vector2, Vector3};
+use crate::geom::{Box3, Curve, Point2, Point3, Surface, Vector2, Vector3};
 use crate::intersect::{
     Inclusion, Place, edge_distance, face_box, far_in_body, point_in_body_in, point_in_face,
 };
@@ -816,9 +816,31 @@ pub(crate) fn inner_point(
         .map(|(_, h)| from(h, at.point))
         .fold(ends, f64::min);
     let step = (length * [1e-2, 1e-3, 1e-4, 3e-3][attempt.min(3)]).min(room * 0.5);
-    let delta = step / speed;
+    let mut delta = step / speed;
     if !delta.is_finite() || delta <= 0.0 {
         return None;
+    }
+    // Nor may it cross the arc's own far side beside its middle: a long
+    // thin oval, or the hairpin a plane cuts from a slender cone, is
+    // narrower than a hundredth of its length, and a step over it landed
+    // outside and spoke for the inside (#2355). Halving the step, some
+    // point of it comes nearer to the far side than half as far as it has
+    // gone, for a far side a third under to a half past it; a quarter of
+    // the way to the nearest such point stays short of the middle.
+    if !matches!(own.curve, Curve::Line(_) | Curve::Circle(_)) {
+        let mut near = None;
+        let mut k = 1.0;
+        while step * k > LINEAR_RESOLUTION {
+            let w = mid + off * (delta * k);
+            let x = surface.point(w.x, w.y);
+            if from(g, x) < 0.5 * x.distance(at.point) {
+                near = Some(k);
+            }
+            k *= 0.5;
+        }
+        if let Some(k) = near {
+            delta *= k / 4.0;
+        }
     }
     let q = mid + off * delta;
     let point = surface.point(q.x, q.y);

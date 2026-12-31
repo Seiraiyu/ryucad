@@ -1538,8 +1538,9 @@ fn a_square_and_ramp_ended_bead_patterned_and_mirrored() {
 /// A square or ramp end after an arc is led out straight along the arc's
 /// tangent and warned `bead_end_led_out` (ryucad 52.F, #1715): here a
 /// square end, led out the sheet's thickness, said in the project's unit.
-/// (The kernel's tests cover a ramp's longer lead-out; this sketch's
-/// 8 mm arc is too tight for a flat bead deep enough to ramp.)
+/// (`a_ramp_end_after_an_arc_is_led_out_and_flattens` covers a ramp's
+/// longer lead-out: this sketch's 8 mm arc is too tight for a flat bead
+/// deep enough to ramp.)
 #[test]
 fn a_square_end_after_an_arc_is_led_out_and_warned() {
     let (_dir, mut s) = project();
@@ -1576,6 +1577,59 @@ fn a_square_end_after_an_arc_is_led_out_and_warned() {
         "{v}"
     );
     assert_eq!(w[0]["length"], "2 mm", "{v}");
+}
+
+/// A flat bead's ramp end after an arc of 20 mm radius (#2011): led out by
+/// the sheet's thickness and the ramp's back, warned once, its outline in
+/// the flat reaching past the path's end by the lead-out and the ramp.
+#[test]
+fn a_ramp_end_after_an_arc_is_led_out_and_flattens() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    fixed_line(&mut s, "n", [15.0, 15.0], [40.0, 15.0]);
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "t", "ops": [
+            {"op": "add", "id": "nc", "type": "point", "at": [40, 35]},
+            {"op": "add", "type": "fix", "a": "nc"},
+            {"op": "add", "id": "nd", "type": "point", "at": [60, 35]},
+            {"op": "add", "id": "na1", "type": "arc", "center": "nc",
+             "start": "nb", "end": "nd"}]}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "path": "n,na1", "shape": "bead",
+               "profile": "flat", "width": "10 mm", "depth": "3 mm",
+               "ends": ["square", "ramp"], "ramp": {"angle": "45 deg"}}),
+    );
+    let v = must(&mut s, "rebuild", json!({"part": "p"}));
+    let led: Vec<&Value> = v["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|w| w["code"] == "bead_end_led_out")
+        .collect();
+    assert_eq!(led.len(), 1, "{v}");
+    assert_eq!(led[0]["end"], "end", "{v}");
+    let length = led[0]["length_m"].as_f64().unwrap();
+    assert!(length > 0.002 + 1e-9, "{v}");
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(outer_loops(&f), 1, "{f}");
+    let b = &f["forms"][0];
+    assert_eq!(b["ends"], json!(["square", "ramp"]), "{b}");
+    // The flat has the sketch's y the other way round. The path ends at
+    // y = 35 mm, going up; past the lead-out the ramp runs 3 mm at 45 deg.
+    let ys = |of: &str| -> Vec<f64> {
+        let points = b[of].as_array().unwrap().iter();
+        points.map(|p| -p[1].as_f64().unwrap()).collect()
+    };
+    let end = *ys("path_mm").last().unwrap();
+    assert!((end - 35.0).abs() < 1e-6, "{end} {b}");
+    let top = ys("outline_mm").into_iter().fold(f64::MIN, f64::max);
+    assert!(top > end + length * 1e3 + 3.0 - 1e-6, "{top} {b}");
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(v["forms"].as_array().unwrap().len(), 1, "{v}");
 }
 
 /// No `length` refusal tells a path to end in a line now that a bead's
@@ -1643,4 +1697,79 @@ fn a_forms_show_gives_the_founders_radius_until_it_has_its_own() {
         (json!("2 mm"), json!([])),
         "{v}"
     );
+}
+
+/// #2244: a hole and a square cut through an offset's flat floor leave the
+/// part a sheet: `sheet.get`, `forms.list` and `flat.get` read it, and the
+/// flat draws both cuts. A second form still presses in after them.
+#[test]
+fn issue_2244_cuts_through_an_offsets_floor_are_read_and_drawn() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[22.0, 40.0], [80.0, 20.0]]);
+    chains(&mut s);
+    add(
+        &mut s,
+        json!({"type": "form", "id": "o", "sketch": "t", "loops": ["r1"], "shape": "offset",
+               "height": "3 mm", "ramp": {"angle": "45 deg"}}),
+    );
+    add(
+        &mut s,
+        json!({"type": "sketch", "id": "u", "placement": {"origin": [0, 0, 6]}}),
+    );
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "u", "ops": [
+            {"op": "add", "id": "c", "type": "point", "at": [22, 40]},
+            {"op": "add", "type": "fix", "a": "c"}]}),
+    );
+    add(
+        &mut s,
+        json!({"type": "hole", "id": "h", "sketch": "u", "points": ["c"], "diameter": 3,
+               "depth": "through_all", "targets": ["plate"]}),
+    );
+    add(
+        &mut s,
+        json!({"type": "box", "id": "k", "operation": "cut", "targets": ["plate"],
+               "params": {"x": 4, "y": 4, "z": 10},
+               "placement": {"origin": ["27 mm", "38 mm", "-1 mm"]}}),
+    );
+    let holes = |s: &mut Session| {
+        let f = must(s, "flat.get", json!({"part": "p", "solid": "plate"}));
+        let mut a: Vec<f64> = f["loops"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|l| l["outer"] == false)
+            .map(|l| -l["area_mm2"].as_f64().unwrap())
+            .collect();
+        a.sort_by(f64::total_cmp);
+        a
+    };
+    let near = |got: &[f64]| {
+        let want = [core::f64::consts::PI * 2.25, 16.0];
+        assert_eq!(got.len(), 2, "{got:?}");
+        for (g, w) in got.iter().zip(want) {
+            assert!((g - w).abs() < 1e-6, "{got:?}");
+        }
+    };
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(v["forms"].as_array().unwrap().len(), 1, "{v}");
+    near(&holes(&mut s));
+    let v = must(&mut s, "forms.list", json!({"part": "p"}));
+    assert_eq!(v["forms"].as_array().unwrap().len(), 1, "{v}");
+    add(
+        &mut s,
+        json!({"type": "form", "id": "d", "sketch": "t", "points": ["p2"], "shape": "dimple",
+               "diameter": "8 mm", "depth": "2.5 mm"}),
+    );
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(v["forms"].as_array().unwrap().len(), 2, "{v}");
+    near(&holes(&mut s));
+    // The flat laid out in the part draws them too.
+    add(
+        &mut s,
+        json!({"type": "unfold", "id": "w", "target": "plate"}),
+    );
+    near(&holes(&mut s));
 }

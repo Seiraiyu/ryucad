@@ -52,6 +52,20 @@ impl ryu_session::notify::Topics for Topic {
     const PROGRESS: Option<Topic> = Some(Topic::Progress);
 }
 
+/// A board as `boards` subscribers were last told of it.
+#[derive(Debug)]
+pub struct BoardTold {
+    pub revision: String,
+    pub findings: Vec<crate::board::drc::Finding>,
+    /// Its lint; `None` where it didn't check.
+    pub lint: Option<crate::board::lint::Sums>,
+    /// The check last compared with the above
+    /// ([`crate::session::Session::board_check_state`]) and the
+    /// preferences its lint was priced under: while both are the same
+    /// nothing can have moved, and nothing is priced or compared (#2618).
+    pub(crate) from: Option<((String, u64), crate::board::lint::Lints)>,
+}
+
 /// What subscribers were last told: the project's revision and each
 /// library's (`null` for one that can't be used), by `project` and
 /// `lib/<alias>`. `None` until the first telling.
@@ -66,16 +80,9 @@ pub struct Seen {
     /// The key the parts' release states were last read at (the PDM
     /// revision and the release branch's refs), and each part's value.
     pub pdm: Option<(String, BTreeMap<String, serde_json::Value>)>,
-    /// Each board's revision and findings last told (ryueda 7.E): told
-    /// again when its findings move.
-    pub boards: BTreeMap<
-        String,
-        (
-            String,
-            Vec<crate::board::drc::Finding>,
-            Option<crate::board::lint::Sums>,
-        ),
-    >,
+    /// What was last told of each board (ryueda 7.E): told again when its
+    /// findings move.
+    pub boards: BTreeMap<String, BoardTold>,
     /// Each comment's hash last told (ryueda 19.A), by ID; `None` until
     /// the first look.
     pub comments: Option<BTreeMap<String, String>>,

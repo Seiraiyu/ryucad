@@ -3,16 +3,17 @@
 //! faces by 1e-6 to 3e-5 m and every vertex by half that, healed with
 //! tightening off, then drilled, slotted, and united and intersected with
 //! a flush block. Each must succeed as it does on the exact body, check
-//! clean and mesh without faults.
+//! clean, mesh without faults and have the exact body's volume.
 
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::geom::{Rigid, Vector3};
-use ryukei::measure::{MassOptions, mass};
+use ryukei::math;
 use ryukei::mesh::{MeshParams, tessellate};
 use ryukei::name::OpKey;
 use ryukei::primitive;
 use ryukei::topo::Body;
 use ryukei::{BooleanError, Error};
+use ryukei_testkit::right::{assert_right, volume};
 use ryukei_testkit::tolerant_bytes::tolerant_with;
 
 /// The side of the box, and the cylinder's height and diameter.
@@ -107,8 +108,63 @@ fn tool(op: Op) -> (BooleanOp, Body) {
     }
 }
 
-/// Runs `op` on the body and asserts the result is sound: it builds,
-/// checks clean, crosses nothing and meshes without faults.
+/// The exact result's volume, by formula. The body's faces stay where they
+/// are when its edges are moved.
+fn right_volume(kind: Kind, op: Op) -> f64 {
+    use core::f64::consts::PI;
+    let (whole, r) = (volume_of(kind), S / 5.0);
+    // What a rod or a slot takes off the end face, over the full height.
+    let hole = PI * r * r;
+    let taken = match (kind, op) {
+        (_, Op::DrillMiddle) => hole * S,
+        (Kind::Box, Op::DrillCorner) => hole * S / 4.0,
+        // The corner's rod passes 0.07 mm clear of the cylinder.
+        (Kind::Cylinder, Op::DrillCorner) => 0.0,
+        (Kind::Box, Op::DrillSide) => hole * S / 2.0,
+        // The lens of two circles, the rod's centre on the cylinder's side.
+        (Kind::Cylinder, Op::DrillSide) => {
+            let c = S / 2.0;
+            let (rod, side) = (
+                math::acos(r / (2.0 * c)),
+                math::acos(1.0 - r * r / (2.0 * c * c)),
+            );
+            let kite = r * (4.0 * c * c - r * r).sqrt() / 2.0;
+            (r * r * rod + c * c * side - kite) * S
+        }
+        (Kind::Box, Op::Slot) => S * S / 5.0 * S / 2.0,
+        // A strip 0.2 S wide across the middle of a circle.
+        (Kind::Cylinder, Op::Slot) => {
+            let (c, half) = (S / 2.0, S / 10.0);
+            let strip = 2.0 * (half * (c * c - half * half).sqrt() + c * c * math::asin(half / c));
+            strip * S / 2.0
+        }
+        // The flush block holds the half of the body past its middle.
+        (_, Op::UniteFlush) => return whole / 2.0 + S * S * S,
+        (_, Op::IntersectFlush) => return whole / 2.0,
+    };
+    whole - taken
+}
+
+fn volume_of(kind: Kind) -> f64 {
+    match kind {
+        Kind::Box => S * S * S,
+        Kind::Cylinder => core::f64::consts::PI * S * S / 4.0 * S,
+    }
+}
+
+/// How far a volume may be from the exact body's when edges are moved by
+/// `by`: the faces' loops move with them, so the operand's own volume is
+/// already off by about `0.75 by S²` before any boolean (`by S²` after one).
+/// Three times the move is the tolerance the edges hold. The least that is
+/// cut, a quarter of a rod, is over three times this at the largest move.
+fn slack(by: Option<f64>) -> f64 {
+    1e-9 * S * S * S + 3.0 * by.unwrap_or(0.0) * S * S
+}
+
+/// Runs `op` on the body and asserts the result is sound and right: it
+/// builds, checks clean, crosses nothing, meshes without faults, has the
+/// exact result's volume within [`slack`], and the right side of every
+/// seeded point.
 fn sound(kind: Kind, by: Option<f64>, op: Op) {
     let target = body(kind, by);
     let (bop, t) = tool(op);
@@ -124,6 +180,12 @@ fn sound(kind: Kind, by: Option<f64>, op: Op) {
     assert_eq!(ryukei::check::check_intersections(&b), [], "{what}");
     let m = tessellate(&b, &MeshParams::new(1e-5, 0.3)).unwrap();
     assert_eq!(m.faults, [], "{what}");
+    let (got, right) = (volume(&b), right_volume(kind, op));
+    assert!(
+        (got - right).abs() <= slack(by),
+        "{what}: {got:e}, not {right:e}"
+    );
+    assert_right(&what, bop, &target, &tools, &b);
 }
 
 /// Runs `op` on the body and asserts it is refused as past the tolerance
@@ -276,6 +338,11 @@ fn a_micron_step_leaves_no_sliver() {
         tessellate(&b, &MeshParams::new(1e-5, 0.3)).unwrap().faults,
         []
     );
+    let (got, right) = (volume(&b), 1.5 * S * S * S);
+    assert!(
+        (got - right).abs() <= 1e-3 * right,
+        "{got:e}, not {right:e}"
+    );
     for f in b.faces() {
         let Properties::Face { area, .. } = properties(&b, Entity::Face(f)).unwrap() else {
             unreachable!()
@@ -308,13 +375,6 @@ fn a_micron_step_leaves_no_sliver() {
 /// if it is ever built. The volumes drilled out are from exact chords.
 #[test]
 fn a_shallow_drill_across_a_tolerant_edge() {
-    let volume = |b: &Body| {
-        let options = MassOptions {
-            chord: Some(1e-2),
-            ..MassOptions::default()
-        };
-        mass(b, 1.0, &options).unwrap().volume.value()
-    };
     let along = Rigid::rotation(
         Vector3::new(0.0, 1.0, 0.0).normalize().unwrap(),
         core::f64::consts::FRAC_PI_2,
@@ -390,6 +450,16 @@ fn a_fan_of_edges_at_a_tolerant_corner() {
         tessellate(&b, &MeshParams::new(1e-5, 0.3)).unwrap().faults,
         []
     );
+    // Turned 30 degrees about the box's corner, the block's square loses
+    // the triangle past the box's side: S/2 by S/2 tan 30.
+    let side = S / 2.0;
+    let square = side * side - side * side * math::tan(core::f64::consts::PI / 6.0) / 2.0;
+    let (got, right) = (volume(&b), S * S * S - square * side);
+    assert!(
+        (got - right).abs() <= slack(Some(3e-5)),
+        "{got:e}, not {right:e}"
+    );
+    assert_right("fan", BooleanOp::Subtract, &target, &tools, &b);
 }
 
 /// Seed `seed`'s case of `tolerant_boolean_props`, its bytes drawn as
@@ -407,8 +477,8 @@ fn seeded_by(seed: usize, pick: Option<u8>) -> ryukei_testkit::tolerant_bytes::T
     ryukei_testkit::tolerant_bytes::tolerant_case(&data).expect("a case")
 }
 
-/// The seeded case's tolerant boolean builds, checks clean and meshes at
-/// a millimetre (the bodies are about a metre across).
+/// The seeded case's tolerant boolean builds, checks clean, meshes at a
+/// millimetre (the bodies are about a metre across) and is the right shape.
 fn seeded_sound(seed: usize) {
     seeded_sound_by(seed, None);
 }
@@ -421,6 +491,7 @@ fn seeded_sound_by(seed: usize, pick: Option<u8>) {
     assert_eq!(ryukei::check::check(&b), [], "seed {seed}");
     let m = tessellate(&b, &MeshParams::new(1e-3, 0.3)).unwrap();
     assert_eq!(m.faults, [], "seed {seed}");
+    assert_right(&format!("seed {seed}"), c.op, &c.target, &c.tools(), &b);
 }
 
 /// A sphere minus a cylinder whose top rim, moved 1e-5 off, passes inside

@@ -506,6 +506,20 @@ mod tests {
     }
 
     #[test]
+    fn one_line_stands_by_its_cap_height() {
+        let f = inter();
+        let y = |v: VAlign| {
+            let mut s = spec("H");
+            s.valign = v;
+            layout(&f, &s).unwrap().glyphs[0].contours[0].runs[0].pieces()[0].start()[1]
+        };
+        let (base, cap) = (y(VAlign::Baseline), 0.007 / f.cap_height() * f.cap_height());
+        assert_eq!(y(VAlign::Top), base - cap);
+        assert_eq!(y(VAlign::Middle), base - cap / 2.0);
+        assert_eq!(y(VAlign::Bottom), base, "its last baseline is its first");
+    }
+
+    #[test]
     fn middle_of_several_lines_is_halfway_from_cap_top_to_last_baseline() {
         let f = inter();
         let base = layout(&f, &spec("H\nH")).unwrap();

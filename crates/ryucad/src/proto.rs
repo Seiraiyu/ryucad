@@ -567,7 +567,9 @@ pub struct FeatureFields {
     /// A mate's first connector: an entity of an occurrence,
     /// `<assembly>/<instance>[/…]/<solid>/<name>`, or an occurrence's own
     /// frame, `<assembly>/<instance>[/…]`. A path may start at a pattern's
-    /// copy, `<pattern>:<i>/<seed>`.
+    /// copy, `<pattern>:<i>/<seed>`. A cylindrical or conical face's
+    /// connector is the foot of the part's origin on its axis, not the
+    /// face's end; `a_offset` moves it along the axis.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub a: Option<String>,
     /// A mate's second connector, as `a`; its frame follows `a`'s.
@@ -2086,7 +2088,9 @@ pub enum Request {
     /// density, mass and the inertia tensor about the centre with its
     /// principal moments and axes; per part, its solids, material and
     /// mass. `tolerance` is the relative agreement the integration
-    /// reaches (1e-9). A part with a failing feature is weighed as the last
+    /// reaches (1e-9). An imported reference is weighed from its display
+    /// mesh, which `tolerance` doesn't change: the answer says so with a
+    /// `mass_estimated` warning. A part with a failing feature is weighed as the last
     /// shape that built, with a `feature_failed` warning.
     #[serde(rename = "mass")]
     Mass {
