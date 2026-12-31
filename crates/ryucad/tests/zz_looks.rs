@@ -315,13 +315,14 @@ fn one(file: &str) {
         }
         let size = |k: usize| ((hi[k] - lo[k]) * 0.6).max(1.0);
         // Half the box and past its corner, in millimetres.
+        let origin = [0, 1, 2].map(|k| format!("{} mm", lo[k] - 0.05 * size(k)));
         let r = call(
             &mut s,
             "feature.add",
             json!({"part": p.as_str(), "type": "box", "id": "zz-cut",
             "operation": "cut", "targets": [x["solid"]],
             "params": {"x": format!("{} mm", size(0)), "y": format!("{} mm", size(1)), "z": format!("{} mm", size(2))},
-            "placement": {"origin": [0, 1, 2].map(|k| format!("{} mm", lo[k] - 0.05 * size(k)))}}),
+            "placement": {"origin": origin}}),
         );
         match r {
             Ok(_) => cuts += 1,
