@@ -903,3 +903,39 @@ fn a_double_click_opens_its_row_once() {
     w.frame(vec![], &mut draw);
     assert_eq!(opened, [1]);
 }
+
+/// What is on in a chosen row, and a person's dot on a heading, are seen in
+/// every look: in high contrast the row is the accent itself, and an olive
+/// or a violet dot was lost on black.
+#[test]
+fn a_lit_button_and_a_persons_dot_are_seen_in_every_look() {
+    use crate::style::{apply, contrast};
+    let people = [
+        Color32::from_rgb(77, 107, 24),
+        Color32::from_rgb(98, 42, 240),
+    ];
+    for look in [Look::Drafting, Look::Graphite, Look::Studio] {
+        for high in [Contrast::Normal, Contrast::High] {
+            for theme in [egui::Theme::Light, egui::Theme::Dark] {
+                let ctx = egui::Context::default();
+                apply(&ctx, look, high);
+                ctx.set_theme(theme);
+                let mut seen = Vec::new();
+                let mut dots = Vec::new();
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let (fill, ink) = table::lit(ui);
+                    let row = rgb(palette(ui).select_bg);
+                    seen = vec![contrast(fill, row), contrast(ink, fill)];
+                    let strip = rgb(palette(ui).strip);
+                    dots = (people.iter())
+                        .map(|c| contrast(held(*c, strip, ON_BACKGROUND), strip))
+                        .collect();
+                });
+                out.textures_delta.clear();
+                let at = format!("{look:?} {high:?} {theme:?}");
+                assert!(seen[0] >= 1.5 && seen[1] >= 3.0, "{at}: {seen:?}");
+                assert!(dots.iter().all(|d| *d >= 3.0), "{at}: {dots:?}");
+            }
+        }
+    }
+}

@@ -8,7 +8,7 @@
 //! names a product.
 
 use crate::icon::{self, Icon, Ink};
-use crate::style::{Palette, palette, rgb};
+use crate::style::{ON_BACKGROUND, Palette, held, palette, rgb};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
     Color32, FontId, Galley, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
@@ -188,6 +188,8 @@ fn heading(ui: &mut Ui, lead: Lead, title: &str, right: &str, room: f32) -> Resp
         }
         Lead::Person(colour, i) => {
             let dot = egui::pos2(x + 4.0, at.y);
+            // Someone's colour may be too near the strip's, as olive on black.
+            let colour = held(colour, rgb(p.strip), ON_BACKGROUND);
             ui.painter().circle_filled(dot, 4.0, colour);
             let sign = Rect::from_center_size(egui::pos2(x + 22.0, at.y), egui::Vec2::splat(14.0));
             icon::paint(ui.painter(), sign, i, &p, ink);

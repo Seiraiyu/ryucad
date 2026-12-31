@@ -13,7 +13,7 @@ use crate::ui::form;
 use crate::ui::icon::Icon;
 use eframe::egui;
 use ryu_app::panel;
-use ryu_app::panel::table::{Action, Cell, Column, Kept, Kind, Line, Table, Tone};
+use ryu_app::panel::table::{self, Action, Cell, Column, Kept, Kind, Line, Table, Tone};
 use serde_json::json;
 use std::collections::BTreeMap;
 
@@ -254,7 +254,14 @@ fn group(
     let mut capture = None;
     let mut fields = |ui: &mut egui::Ui, k: usize, _: usize| {
         let label = egui::RichText::new(text(k)).font(keys_font());
-        let button = ryu_app::buttons::main(waiting == Some(k), label).small();
+        let button = match waiting == Some(k) {
+            true => {
+                let (fill, ink) = table::lit(ui);
+                egui::Button::new(label.color(ink)).fill(fill)
+            }
+            false => egui::Button::new(label),
+        };
+        let button = button.small();
         let middle = egui::Layout::left_to_right(egui::Align::Center);
         let r = ui.with_layout(middle, |ui| ui.add(button)).inner;
         let name = format!("Keys of {}", rows[k].0.title);

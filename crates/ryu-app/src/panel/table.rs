@@ -841,6 +841,12 @@ fn filled(p: &Palette, on: bool) -> (Color32, Color32) {
     }
 }
 
+/// The fill and the ink of what is on, or waits for an answer, in the
+/// chosen row: a button of the caller's as the table's own icons.
+pub fn lit(ui: &Ui) -> (Color32, Color32) {
+    filled(&palette(ui), true)
+}
+
 /// `add`, drawn and pointed at only inside `clip`.
 fn within<R>(ui: &mut Ui, clip: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
     let was = ui.clip_rect();
