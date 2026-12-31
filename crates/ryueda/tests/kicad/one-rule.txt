@@ -47,12 +47,12 @@ outer | hole_clearance (min 0.05mm) |  |  |
 two | hole_clearance (min 0.05mm) |  |  | scope
 all | hole_clearance (min 0.4mm) |  |  |
 class | hole_clearance (min 0.4mm) |  |  |
-inner | hole_clearance (min 0.4mm) |  | drc_hole_clearance=1 |
+inner | hole_clearance (min 0.4mm) |  |  |
 outer | hole_clearance (min 0.4mm) |  |  |
 two | hole_clearance (min 0.4mm) |  |  | scope
 all | hole_clearance (min 2mm) | hole_clearance=3 | drc_hole_clearance=2 |
-class | hole_clearance (min 2mm) |  | drc_hole_clearance=1 |
-inner | hole_clearance (min 2mm) |  | drc_hole_clearance=4 |
+class | hole_clearance (min 2mm) |  |  |
+inner | hole_clearance (min 2mm) |  |  |
 outer | hole_clearance (min 2mm) | hole_clearance=3 | drc_hole_clearance=2 |
 two | hole_clearance (min 2mm) |  |  | scope
 all | edge_clearance (min 0mm) |  |  |
@@ -72,7 +72,7 @@ outer | edge_clearance (min 0.1mm) |  |  |
 two | edge_clearance (min 0.1mm) |  |  | scope
 all | edge_clearance (min 3mm) |  | drc_edge_clearance=1 |
 class | edge_clearance (min 3mm) |  |  |
-inner | edge_clearance (min 3mm) |  | drc_edge_clearance=2 |
+inner | edge_clearance (min 3mm) |  | drc_edge_clearance=1 |
 outer | edge_clearance (min 3mm) |  | drc_edge_clearance=1 |
 two | edge_clearance (min 3mm) |  |  | scope
 all | silk_clearance (min -0.1mm) | silk_over_copper=-1 |  | partial
