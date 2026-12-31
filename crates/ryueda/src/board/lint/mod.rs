@@ -649,7 +649,7 @@ pub const RULES: [BoardRule; 27] = [
         "a text",
         "No board name, or no revision, in silk text.",
         "A board without its name and revision can't be told from its others.",
-        "Add the text (`board draw text`).",
+        "Add the text (`board text add`).",
         "Design 1360.",
         &[],
         &[],
