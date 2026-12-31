@@ -41,163 +41,47 @@ permissions:
 jobs:
   bars:
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: ${{ inputs.runner == 'ryucad-bars' && 34 || 170 }}
+    timeout-minutes: 60
+    permissions:
+      contents: read
+      actions: read
     defaults:
       run:
         shell: bash
-    env:
-      RUNS: ${{ inputs.runs }}
-      ARGS: ${{ inputs.args }}
-      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
-      RUSTFLAGS: ${{ (contains(inputs.args, 'looks') || contains(inputs.args, 'PERF')) && '-C force-frame-pointers=yes' || '' }}
-      ZZ_DIR: ${{ github.workspace }}/target/zz
-      ZZ_MADE: ${{ github.workspace }}/target/zz-made.txt
     steps:
-      - run: echo "DEADLINE=$(( $(date +%s) + 60 * ${{ inputs.runner == 'ryucad-bars' && 28 || 150 }} ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - name: Perf
-        continue-on-error: true
-        if: (contains(inputs.args, 'looks') || contains(inputs.args, 'PERF'))
+      - name: The programs run 52944109161 built
+        env:
+          GH_TOKEN: ${{ github.token }}
         run: |
-          uname -r; sudo apt-get update -q | tail -1
-          for k in "linux-tools-$(uname -r)" linux-tools-azure linux-perf linux-tools-generic; do
-            sudo apt-get install -y -q "$k" 2>&1 | tail -2
-            p=$( (find /usr/lib /usr/bin -name 'perf*' -type f -perm -u+x 2>/dev/null || true) | sort | head -1); [ -z "$p" ] || break
-          done
-          echo "perf: $p"; [ -n "$p" ]; sudo "$p" record -q -a -e cpu-clock -F 99 -o /tmp/try.data sleep 1; sudo "$p" report -i /tmp/try.data --stdio 2>/dev/null | head -20
-          echo "PERF=$p" >> "$GITHUB_ENV"
-      - name: Toolchain
-        run: |
-          if ! command -v rustup >/dev/null; then
-            curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          fi
-          rustup toolchain install
+          mkdir -p target/dl; gh run download 52944109161 -n programs -D target/dl
+          tar xzf target/dl/kept.tgz -C target; ls -l target/kept/*; sha256sum target/kept/*/*
       - name: V0.2, from the pinned corpus
-        if: contains(inputs.args, 'V0.2')
+        run: sh scripts/fetch-corpus.sh | tail -3
+      - name: The models
         run: |
-          if ! command -v unzip >/dev/null; then
-            echo "no unzip: python's instead"; mkdir -p target/zz-bin
-            printf '#!/bin/sh\nset -x\nfor a; do case "$a" in -d) d=1;; -*) ;; *) if [ -n "${d-}" ]; then to=$a; else z=$a; fi;; esac; done\nexec python3 -m zipfile -e "$z" "${to:-.}"\n' > target/zz-bin/unzip
-            chmod +x target/zz-bin/unzip; PATH="$PWD/target/zz-bin:$PATH"
-          fi
-          sh scripts/fetch-corpus.sh | tail -3
-          ls -l "target/corpus/voron/V0.2R1 Master Assembly v63.step"
-      - name: Both sides compile
-        env:
-          CARGO_PROFILE_DEV_DEBUG: 0
-        run: |
-          bash -n scripts/zz-load.sh
-          rm -rf target/new; git worktree prune; git worktree add -f --detach target/new origin/scratch/2492-knobs
-          cp crates/ryucad-app/tests/zz_load.rs target/new/crates/ryucad-app/tests/
-          git log --oneline -1; git -C target/new log --oneline -1
-          for d in . target/new; do python3 scripts/zz-instrument.py $d; done
-          (cd target/new && CARGO_TARGET_DIR=$PWD/target cargo check -j 2 -p ryucad-app --test zz_load --example ryucad-test) > new.txt 2>&1 & new=$!
-          CARGO_TARGET_DIR=$PWD/target cargo check -j 2 -p ryucad-app --test zz_load --example ryucad-test
-          wait $new || { grep -A12 '^error' new.txt; exit 1; }
-          tail -1 new.txt
-      - name: Build
-        run: |
-          lscpu | grep 'Model name'; nproc; uptime; free -g | head -2
-          cat /sys/fs/cgroup/memory.max || true
-          j=$(nproc); [ "$j" -le 12 ] || j=12
-          ! command -v apt-get || sh scripts/apt-install.sh mesa-vulkan-drivers xvfb libxkbcommon-x11-0 || echo "no xvfb here"
-          command -v xvfb-run || echo "NO XVFB"
-          for d in . target/new; do
-            ( cd $d; rm -f target/release/deps/zz_load-*
-            CARGO_TARGET_DIR=$PWD/target cargo test -j "$j" -p ryucad-app --release --test zz_load --no-run
-            CARGO_TARGET_DIR=$PWD/target cargo build -j "$j" -p ryucad-app --release --example ryucad-test
-            rm -f target/release/ryucad; cp target/release/examples/ryucad-test target/release/ryucad
-            target/release/ryucad version )
+          mkdir -p target/release target/card/models
+          cp target/kept/main/ryucad target/kept/main/ryucad-app target/release/
+          exe=$(find target/kept/main -name 'zz_load-*'); mkdir -p target/release/deps; cp "$exe" target/release/deps/; exe=$PWD/target/release/deps/$(basename "$exe")
+          for m in "tiny=springs:1:3:2" "springs=springs:6:94:8" "v02=$PWD/target/corpus/voron/V0.2R1 Master Assembly v63.step"; do
+            export ZZ_DIR=$PWD/target/zz-${m%%=*}
+            (cd crates/ryucad-app && RYUCAD_TEST_PREBUILT=1 ZZ_MODE=setup ZZ_FILE="${m#*=}" "$exe" --ignored --nocapture --exact zz_load) | tail -4
+            cp -r "$ZZ_DIR/p" "target/card/models/${m%%=*}"
           done
-          sha256sum target/release/ryucad target/new/target/release/ryucad
-          ! cmp -s target/release/ryucad target/new/target/release/ryucad
-      - name: Programs kept
-        continue-on-error: true
-        run: |
-          mkdir -p target/kept; for d in main new; do [ $d = main ] && t=target || t=target/new/target; mkdir target/kept/$d
-          cp $t/release/ryucad $t/release/ryucad-app $(find $t/release/deps -name 'zz_load-*' -type f -perm -u+x ! -name '*.*') target/kept/$d/; done
-          strip --strip-debug target/kept/*/*; du -sh target/kept; tar czf target/kept.tgz -C target kept; ls -l target/kept.tgz
-      - continue-on-error: true
-        uses: actions/upload-artifact@v4
+          for b in main new; do mkdir target/card/$b; cp target/kept/$b/ryucad target/kept/$b/ryucad-app target/card/$b/; done
+          cp scripts/zz-card.py target/card/; du -sh target/card/models/*
+          tar czf target/card.tgz -C target card; ls -l target/card.tgz; sha256sum target/card.tgz
+      - uses: actions/upload-artifact@v4
         with:
-          name: programs
-          path: target/kept.tgz
+          name: card
+          path: target/card.tgz
           retention-days: 7
-      - name: Tiny
-        env:
-          ARGS: "springs:1:3:2@full@window,windowevery,model@1@main,new,new:1:,new:0:"
-          ROUND: 0
-        run: mkdir -p target/figures; bash scripts/zz-load.sh 2>&1 | tee target/figures/tiny.txt
-      - if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: figures-tiny
-          path: target/figures/tiny.txt
-      - name: Springs 1
-        env:
-          ARGS: "springs:6:94:8@full@window,windowevery,model@1@main,new,new:1:,new:0:"
-          ROUND: 0
-        run: mkdir -p target/figures; bash scripts/zz-load.sh 2>&1 | tee target/figures/springs-1.txt
-      - if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: figures-springs-1
-          path: target/figures/springs-1.txt
-      - name: Springs 2
-        env:
-          ARGS: "springs:6:94:8@full@window,windowevery,model@1@main,new,new:1:,new:0:"
-          ROUND: 1
-        run: mkdir -p target/figures; bash scripts/zz-load.sh 2>&1 | tee target/figures/springs-2.txt
-      - if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: figures-springs-2
-          path: target/figures/springs-2.txt
-      - name: Springs 3
-        env:
-          ARGS: "springs:6:94:8@full@window,windowevery,model@1@main,new,new:1:,new:0:"
-          ROUND: 2
-        run: mkdir -p target/figures; bash scripts/zz-load.sh 2>&1 | tee target/figures/springs-3.txt
-      - if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: figures-springs-3
-          path: target/figures/springs-3.txt
-      - name: V0.2
-        env:
-          ARGS: "V0.2@full@window,windowevery@1@main,new,new:1:,new:0:"
-          ROUND: 0
-        run: mkdir -p target/figures; bash scripts/zz-load.sh 2>&1 | tee target/figures/v02.txt
-      - if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: figures-v02
-          path: target/figures/v02.txt
-      - name: Profiles
-        continue-on-error: true
-        env:
-          ARGS: "PERF springs:6:94:8@full@windownone@1@main,new,new:1:,new:0:"
-          ROUND: 0
-        run: mkdir -p target/figures; bash scripts/zz-load.sh 2>&1 | tee target/figures/profiles.txt
-      - if: always()
-        continue-on-error: true
-        uses: actions/upload-artifact@v4
-        with:
-          name: figures-profiles
-          path: target/figures/profiles.txt
-      - name: No daemon left
-        if: always()
+      - name: Tried, in software
         run: |
-          for p in /proc/[0-9]*; do
-            { [ "$(readlink "$p/exe")" != "$PWD/target/release/ryucad" ] && [ "$(readlink "$p/exe")" != "$PWD/target/new/target/release/ryucad" ]; } || kill -9 "${p#/proc/}"
-          done
-          rm -rf "$ZZ_DIR" target/new
+          sh scripts/apt-install.sh mesa-vulkan-drivers xvfb libxkbcommon-x11-0
+          mkdir /tmp/try; tar xzf target/card.tgz -C /tmp/try; cd /tmp/try/card
+          if xvfb-run -a python3 zz-card.py --models tiny --rounds 1; then echo "IT DIDN'T REFUSE"; exit 1; fi
+          xvfb-run -a python3 zz-card.py --adapter llvmpipe --models tiny --rounds 2 | tee out.txt
+          [ "$(grep -c ^RESULT out.txt)" = 4 ]; grep -q ^DONE out.txt
+          xvfb-run -a python3 zz-card.py --adapter llvmpipe --models springs,v02 --rounds 1
+          ! pgrep -f /tmp/try/card
