@@ -71,6 +71,12 @@ ryucad render plate --out plate.png
    shows what is inside (`ryucad docs start/loop`).
 6. **Edit** a parameter or a feature and go round again.
 
+**Showing the person something.** `ryucad focus <part>` opens a part or
+assembly in their window, and `ryucad focus --project` the whole project. When
+they ask for "the top assembly", use `--project`, or a name from the answer's
+`tops`; `top` says whether what is open is one. Tell them the name in the
+answer, not the one you meant.
+
 Before you say a part is done, `check` passes and you have looked at a render
 from more than one `--view` (`iso`, `top`, `front`).
 

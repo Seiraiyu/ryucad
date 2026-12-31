@@ -1586,12 +1586,23 @@ pub fn pins_from(
 /// exactly one, else every part that isn't an assembly, as before
 /// assemblies.
 pub fn shown_parts(project: &Project) -> Vec<Id> {
-    let assemblies: Vec<&Id> = project
-        .parts
-        .iter()
-        .filter(|(_, p)| p.file.as_ref().is_ok_and(|f| f.kind == PartKind::Assembly))
-        .map(|(id, _)| id)
-        .collect();
+    match top_assemblies(project).as_slice() {
+        [one] => vec![one.clone()],
+        _ => project
+            .parts
+            .iter()
+            .filter(|(_, p)| !is_assembly(p))
+            .map(|(id, _)| id.clone())
+            .collect(),
+    }
+}
+
+fn is_assembly(p: &Part) -> bool {
+    p.file.as_ref().is_ok_and(|f| f.kind == PartKind::Assembly)
+}
+
+/// The project's top assemblies, in ID order: those no part places.
+pub fn top_assemblies(project: &Project) -> Vec<Id> {
     let placed: BTreeSet<&Id> = project
         .parts
         .values()
@@ -1602,20 +1613,12 @@ pub fn shown_parts(project: &Project) -> Vec<Id> {
             })
         })
         .collect();
-    let roots: Vec<&Id> = assemblies
+    project
+        .parts
         .iter()
-        .copied()
-        .filter(|a| !placed.contains(a))
-        .collect();
-    match roots.as_slice() {
-        [one] => vec![(*one).clone()],
-        _ => project
-            .parts
-            .keys()
-            .filter(|id| !assemblies.contains(id))
-            .cloned()
-            .collect(),
-    }
+        .filter(|(id, p)| is_assembly(p) && !placed.contains(id))
+        .map(|(id, _)| id.clone())
+        .collect()
 }
 
 /// The parts `part` places at `working`, at any depth, whose own file
@@ -4102,6 +4105,13 @@ pub(crate) mod tests {
         )
         .unwrap();
         assert_eq!(shown_parts(s.project()), [id("bolt"), id("plate")]);
+        assert_eq!(top_assemblies(s.project()), [id("frame"), id("other")]);
+        // With none, too, and nothing is a top.
+        for a in ["frame", "other"] {
+            call(&mut s, "part.delete", json!({"part": a})).unwrap();
+        }
+        assert_eq!(shown_parts(s.project()), [id("bolt"), id("plate")]);
+        assert!(top_assemblies(s.project()).is_empty());
     }
 
     #[test]
@@ -4279,8 +4289,31 @@ pub(crate) mod tests {
             (&json!(human), &json!("bolt"))
         );
         assert_eq!(live.get(&human).unwrap().to_json()["focus"], "bolt");
+        // Who opened it is the one who changed it: the agent, who has said
+        // no hello here, then the window itself, and not an agent opening
+        // what is open already.
+        assert_eq!(v["top"], false);
+        assert_eq!(v["tops"], json!(["frame"]));
+        let by = |live: &Live| live.get(&human).unwrap().to_json()["focus_by"].clone();
+        assert_eq!(by(&live), Value::Null);
+        let agent = live.hello(Kind::Agent, Some("bot"), None).unwrap();
+        let mut ask = |live: &mut Live, me: &str, v: Value| {
+            call_live(&mut s, live, Some(me), "view.focus", v).unwrap()
+        };
+        let v = ask(&mut live, &agent, json!({"part": "frame"}));
+        assert_eq!(
+            (&v["participant"], &v["top"]),
+            (&json!(human), &json!(true))
+        );
+        assert_eq!(by(&live), json!(agent));
+        ask(&mut live, &human, json!({"part": "bolt"}));
+        assert_eq!(by(&live), json!(human));
+        ask(&mut live, &agent, json!({"part": "bolt"}));
+        ask(&mut live, &agent, json!({}));
+        assert_eq!(by(&live), json!(human), "it was open already");
         let v = focus(&mut s, &mut live, json!({"project": true})).unwrap();
         assert_eq!(v["focus"], Value::Null);
+        assert_eq!((&v["top"], &v["tops"]), (&json!(true), &json!(["frame"])));
         let code = |r: Result<Value>| r.unwrap_err().code;
         assert_eq!(
             code(focus(&mut s, &mut live, json!({"part": "nothing"}))),

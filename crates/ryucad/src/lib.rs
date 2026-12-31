@@ -40,6 +40,7 @@ impl ryu_session::Product for Cad {
             json!(view.compare.as_ref().map(|rev| json!({ "rev": rev }))),
         );
         into.insert("focus".into(), json!(view.focus));
+        into.insert("focus_by".into(), json!(view.focus_by));
         into.insert("hidden".into(), json!(view.hidden));
         into.insert("xray".into(), json!(view.xray));
         into.insert("see_through".into(), json!(view.see_through));

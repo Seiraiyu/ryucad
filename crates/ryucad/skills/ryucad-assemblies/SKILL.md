@@ -22,6 +22,8 @@ ryucad interference kit
 ryucad bom kit
 ```
 
+- To show the person the whole thing, `ryucad focus --project`; the answer's
+  `tops` name the top assemblies.
 - `--fixed` holds one instance still. Fix one in every assembly.
 - `assembly solve` solves the mates and writes nothing. `assembly move`
   moves an instance.

@@ -2692,7 +2692,9 @@ pub enum Request {
     },
     /// What a participant's window shows: with `part`, that part or
     /// assembly; with `project`, the project's model; with neither, what it
-    /// shows now. `participant`, else the one human, else the caller.
+    /// shows now. `participant`, else the one human, else the caller. The
+    /// answer's `tops` are the project's top assemblies (those nothing
+    /// places), and `top` says whether what the window shows is one.
     #[serde(rename = "view.focus")]
     ViewFocus {
         #[serde(default, skip_serializing_if = "Option::is_none")]

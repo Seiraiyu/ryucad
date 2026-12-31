@@ -3869,7 +3869,7 @@ fn hello_registers_a_participant() {
     assert_eq!(
         r["session"]["participants"],
         json!([{"id": id, "kind": "human", "name": "Dana", "status": null, "selection": [],
-                "camera": null, "highlights": [], "compare": null, "focus": null, "hidden": [],
+                "camera": null, "highlights": [], "compare": null, "focus": null, "focus_by": null, "hidden": [],
                 "xray": false, "see_through": [],
                 "sections": [], "explode": null, "motion": null, "mode": "view",
                 "following": null, "orbit_about": null, "measure": null, "seq": 0}])

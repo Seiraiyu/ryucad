@@ -1396,14 +1396,18 @@ pub(crate) fn view_focus(
     };
     let id = live.compare_target(participant.as_deref(), me)?;
     if let Some(focus) = part {
-        live.set_focus(&id, focus)?;
+        live.set_focus(&id, focus, me)?;
     }
     let focus = live.get(&id)?.view.focus.clone();
     let shows = match &focus {
         Some(p) => vec![p.clone()],
         None => crate::assembly::shown_parts(session.project()),
     };
-    Ok(json!({"participant": id, "focus": focus, "shows": shows}))
+    // The top assemblies by name, so that nobody takes a sub-assembly for
+    // one (#2403).
+    let tops = crate::assembly::top_assemblies(session.project());
+    let top = matches!(shows.as_slice(), [one] if tops.contains(one));
+    Ok(json!({"participant": id, "focus": focus, "shows": shows, "tops": tops, "top": top}))
 }
 
 /// `view.follow` (#812): whom participant `participant` (else the one

@@ -78,6 +78,10 @@ pub struct View {
     /// The part or assembly the participant's window shows; `None` for
     /// the project's model ([`crate::assembly::shown_parts`]).
     pub focus: Option<Id>,
+    /// The participant who last changed `focus`, so a window can say that
+    /// someone else opened what it shows (#2403): `None` while nobody
+    /// has, or when the caller had said no hello.
+    pub focus_by: Option<String>,
     /// What the participant's window hides: occurrences and solids, as
     /// [`crate::visibility::leaves`] writes them.
     pub hidden: BTreeSet<String>,
@@ -144,8 +148,10 @@ pub trait CadLive {
     /// (with `None`) stops it comparing.
     fn set_compare(&mut self, id: &str, rev: Option<String>) -> Result<()>;
     /// Sets what participant `id`'s window shows: a part or assembly, or
-    /// (with `None`) the project's model.
-    fn set_focus(&mut self, id: &str, part: Option<Id>) -> Result<()>;
+    /// (with `None`) the project's model, as `by` asked (`None` for a
+    /// caller that is no participant). What it shows already changes
+    /// nothing, whoever asks.
+    fn set_focus(&mut self, id: &str, part: Option<Id>, by: Option<&str>) -> Result<()>;
     /// Sets what participant `id`'s window hides.
     fn set_hidden(&mut self, id: &str, hidden: BTreeSet<String>) -> Result<()>;
     /// Sets whether participant `id`'s window is in X-ray, and what it
@@ -171,8 +177,12 @@ impl CadLive for Live {
         Ok(())
     }
 
-    fn set_focus(&mut self, id: &str, part: Option<Id>) -> Result<()> {
-        self.get_mut(id)?.view.focus = part;
+    fn set_focus(&mut self, id: &str, part: Option<Id>, by: Option<&str>) -> Result<()> {
+        let v = &mut self.get_mut(id)?.view;
+        if v.focus != part {
+            v.focus = part;
+            v.focus_by = by.map(str::to_owned);
+        }
         Ok(())
     }
 
@@ -261,6 +271,7 @@ mod tests {
                 "highlights": [],
                 "compare": null,
                 "focus": null,
+                "focus_by": null,
                 "hidden": [],
                 "xray": false,
                 "see_through": [],
@@ -273,12 +284,12 @@ mod tests {
                 "measure": null,
             })
         );
-        live.set_focus(&h, Some(Id::parse("frame", "part").unwrap()))
+        live.set_focus(&h, Some(Id::parse("frame", "part").unwrap()), Some(&h))
             .unwrap();
         live.set_hidden(&h, BTreeSet::from(["frame/pin/s".to_owned()]))
             .unwrap();
         v = live.get(&h).unwrap().to_json();
-        assert_eq!(v["focus"], "frame");
+        assert_eq!((&v["focus"], &v["focus_by"]), (&json!("frame"), &json!(h)));
         assert_eq!(v["hidden"], json!(["frame/pin/s"]));
         let cut = crate::section::Plane::new([0.0, 0.0, 0.01], [0.0, 0.0, 1.0]).unwrap();
         live.set_sections(&h, vec![cut]).unwrap();
