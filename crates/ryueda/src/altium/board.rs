@@ -2110,9 +2110,18 @@ fn drawn_on(layers: &Layers, id: u8) -> Option<Result<String, &'static str>> {
     })
 }
 
+/// The name of a special string (`.Rev`), whose value the source draws;
+/// `None` for a text drawn as it is written.
+fn special(text: &str) -> Option<&str> {
+    let name = text.trim().strip_prefix('.')?;
+    (name.starts_with(|c: char| c.is_ascii_alphabetic())
+        && name.chars().all(|c| c.is_alphanumeric() || c == '_'))
+    .then_some(name)
+}
+
 /// Why a text's outline as ryueda draws it isn't the source's: its font is
-/// one the file only names, or it is a special string (`.Print_Date`),
-/// whose value the source draws; `None` for a text in Altium's strokes.
+/// one the file only names, or it is a special string no parameter gives
+/// (`.Print_Date`); `None` for a text in Altium's strokes.
 fn drawn_here(font: u8, shape: &crate::footprint::Shape) -> Option<&'static str> {
     let crate::footprint::Shape::Text { text, .. } = shape else {
         return None;
@@ -2122,10 +2131,7 @@ fn drawn_here(font: u8, shape: &crate::footprint::Shape) -> Option<&'static str>
         2 => return Some("barcode"),
         _ => return Some("truetype"),
     }
-    let name = text.trim().strip_prefix('.')?;
-    (name.starts_with(|c: char| c.is_ascii_alphabetic())
-        && name.chars().all(|c| c.is_alphanumeric() || c == '_'))
-    .then_some("special_string")
+    special(text).map(|_| "special_string")
 }
 
 /// The board's free shapes: copper fills and regions with a net as
@@ -2189,6 +2195,8 @@ fn shapes(
     };
     // Lines on the keep-out layer, chained into outlines (nm, mid).
     let mut ko_lines: Vec<Piece> = Vec::new();
+    // Special strings no parameter gives, drawn as their names.
+    let mut literal: BTreeMap<String, usize> = BTreeMap::new();
     let mut region_i = 0usize;
     for (storage, i, pre, p) in &doc.prims {
         let this_region = if *storage == "Regions6" {
@@ -2425,6 +2433,18 @@ fn shapes(
                 if t.trim().is_empty() {
                     continue;
                 }
+                // Its place in the source, whatever its value reads: an
+                // update finds the string again by it.
+                let key = format!("text:{layer}:{},{}:{t}", at[0], at[1]);
+                // A string that names a project parameter draws its value
+                // (#2330), nothing where that is empty.
+                let value = special(&t).map(|n| (n, doc.parameters.get(&n.to_lowercase())));
+                let unread = matches!(value, Some((_, None))).then(|| t.trim().to_owned());
+                let t = match value {
+                    Some((_, Some(v))) if v.trim().is_empty() => continue,
+                    Some((_, Some(v))) => v.clone(),
+                    _ => t,
+                };
                 // On copper as on silk (#2175).
                 let on = drawn_on(layers, *layer);
                 let l = match &on {
@@ -2434,6 +2454,9 @@ fn shapes(
                         .filter(|l| crate::board::drawing::layer_ok(l)),
                 };
                 if let Some(l) = l {
+                    if let Some(name) = unread {
+                        *literal.entry(name).or_default() += 1;
+                    }
                     let h = nm(*height, r);
                     let stroke = nm(*stroke, r);
                     // Altium's height is the box's outer height; ryueda's
@@ -2449,7 +2472,6 @@ fn shapes(
                     // its layer's way (bottom silk reads mirrored, #1814).
                     let drawn = drawn_rotation(rot, *mirrored);
                     let own = (*mirrored != l.ends_with(".bottom")).then_some(*mirrored);
-                    let key = format!("text:{layer}:{},{}:{t}", at[0], at[1]);
                     let shape = Shape::Text {
                         text: t,
                         at: centre,
@@ -2535,6 +2557,23 @@ fn shapes(
             )
             .with("reason", "dimension")
             .with("count", doc.dimensions.len()),
+        );
+    }
+    if !literal.is_empty() {
+        let names: Vec<&String> = literal.keys().collect();
+        notes.push(
+            Note::warning(
+                Code::ImportIgnored,
+                source,
+                "special strings",
+                &format!(
+                    "{}: the project has no parameter of the name, so ryueda draws the name where Altium draws a value",
+                    names.iter().map(|n| n.as_str()).collect::<Vec<_>>().join(", ")
+                ),
+            )
+            .with("reason", "special_string")
+            .with("fields", &names)
+            .with("count", literal.values().sum::<usize>()),
         );
     }
     left.notes(source, "shapes", notes);
@@ -4041,6 +4080,123 @@ mod tests {
                 "{s}"
             );
         }
+    }
+
+    /// #2330: a special string draws the project's parameter, whatever
+    /// its case, on copper and silk alike, at the string's own corner; one
+    /// no parameter gives is drawn as its name and said; an empty value
+    /// draws nothing.
+    #[test]
+    fn a_special_string_reads_the_projects_parameter() {
+        use super::super::pcblib::{Prefix, Prim};
+        use crate::footprint::Shape;
+        let pre = |layer| Prefix {
+            layer,
+            flags: 0,
+            net: None,
+            polygon: None,
+            component: None,
+        };
+        let text = |layer, x, t: &str| Prim::Text {
+            layer,
+            at: [x, 100_000],
+            height: 600_000,
+            rotation: 0.0,
+            stroke: 100_000,
+            text: t.into(),
+            wide: -1,
+            mirrored: false,
+            comment: false,
+            designator: false,
+            flipped: false,
+            font: 0,
+        };
+        let doc = PcbDoc {
+            prims: vec![
+                ("Texts6", 0, pre(1), text(1, 100_000, ".PCBNumberMiromico")),
+                (
+                    "Texts6",
+                    1,
+                    pre(33),
+                    text(33, 200_000, ".pcbnumbermiromico"),
+                ),
+                ("Texts6", 2, pre(33), text(33, 300_000, ".Print_Date")),
+                ("Texts6", 3, pre(33), text(33, 400_000, ".Blank")),
+                ("Texts6", 4, pre(33), text(33, 500_000, "Rev")),
+            ],
+            parameters: [
+                ("pcbnumbermiromico", "P3137001-02"),
+                ("blank", ""),
+                ("rev", "B"),
+            ]
+            .map(|(k, v)| (k.to_owned(), v.to_owned()))
+            .into(),
+            ..PcbDoc::default()
+        };
+        let mut b = empty_board();
+        let mut notes = Vec::new();
+        let mut layers = Layers::default();
+        layers
+            .copper
+            .insert(1, crate::board::file::CopperLayer::Top);
+        shapes(
+            &doc,
+            &layers,
+            &BTreeMap::new(),
+            &BTreeMap::new(),
+            &mut b,
+            "b",
+            &mut notes,
+            &mut Rounding::default(),
+        );
+        let mut drawn: Vec<(String, String)> = b
+            .drawings
+            .values()
+            .map(|g| match &g.shape {
+                Shape::Text { text, .. } => (g.layer.clone(), text.clone()),
+                s => panic!("{s:?}"),
+            })
+            .collect();
+        drawn.sort();
+        let want = |l: &str, t: &str| (l.to_owned(), t.to_owned());
+        assert_eq!(
+            drawn,
+            [
+                want("copper.top", "P3137001-02"),
+                want("silk.top", ".Print_Date"),
+                want("silk.top", "P3137001-02"),
+                want("silk.top", "Rev"),
+            ]
+        );
+        // The value in Altium's own strokes is the source's outline.
+        assert!(b.approximate.is_empty(), "{:?}", b.approximate);
+        // Placed by the value's own length, and found again by the name.
+        let key = Key::new("drawing", "text:1:100000,100000:.PCBNumberMiromico");
+        let Shape::Text { at, .. } = &b.drawings[&key].shape else {
+            unreachable!()
+        };
+        let r = &mut Rounding::default();
+        let (h, stroke) = (units::nm(600_000, r), units::nm(100_000, r));
+        let corner = [units::nm(100_000, r); 2];
+        assert_eq!(
+            *at,
+            crate::board::text::from_corner(
+                "P3137001-02",
+                corner,
+                0,
+                [(h - stroke).max(stroke), h],
+                false
+            )
+        );
+        let said: Vec<_> = notes
+            .iter()
+            .filter(|n| n.0.error.details["reason"] == "special_string")
+            .collect();
+        assert_eq!(said.len(), 1, "{notes:?}");
+        assert_eq!(
+            said[0].0.error.details["fields"],
+            serde_json::json!([".Print_Date"])
+        );
     }
 
     fn empty_board() -> crate::import::model::Board {
