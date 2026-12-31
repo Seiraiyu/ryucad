@@ -10,7 +10,7 @@ use crate::mfg::facts::{At, array, wall};
 use crate::mfg::rings::Rings;
 use crate::mfg::walls::{self, Kind, Wall};
 use rayon::prelude::*;
-use ryukei::geom::{Curve, Frame, Plane, Point3, UnitVector3, Vector3};
+use ryukei::geom::{Curve, Frame, Plane, Point3, Surface, UnitVector3, Vector3};
 use ryukei::intersect::face_box;
 use ryukei::interval::Interval;
 use ryukei::measure::{BendRefusal, EdgeBend, edge_bend};
@@ -298,16 +298,7 @@ impl At<'_> {
             .collect();
         let left: Vec<(usize, Vec<&Inner>)> = left.into_iter().map(|k| (k, whole(k))).collect();
         let all: Vec<&Inner> = left.iter().flat_map(|(_, p)| p).copied().collect();
-        let shut: Vec<Vec<f64>> = all
-            .par_iter()
-            .zip(self.levels(&all))
-            .map(|(i, levels)| match self.job.check() {
-                Ok(()) => self.shut(i, far, &levels),
-                Err(_) => Vec::new(),
-            })
-            .collect();
-        self.job.check()?;
-        let rings = self.enclosed(&left, &shut)?;
+        let rings = self.openings(&left, &all, far)?;
         for ((_, pieces), ring) in left.iter().zip(rings) {
             let way = || self.way(pieces, &BTreeSet::new(), solid, far);
             if ring == Some(true) {
@@ -559,7 +550,7 @@ impl At<'_> {
 
     /// The heights at which no line sideways leaves the body, of the few
     /// asked: a closed ring of walls may go round `i` there.
-    fn shut(&self, i: &Inner, far: f64, levels: &[f64]) -> Vec<f64> {
+    fn shut<'h>(&self, i: &Inner, far: f64, levels: impl Iterator<Item = &'h f64>) -> Vec<f64> {
         let u = i.axis.get();
         let side = i.wall.normalize().map_or(Vector3::ZERO, |w| w.get());
         let up = u.cross(side);
@@ -571,16 +562,126 @@ impl At<'_> {
                 self.sight(from, from + (side * cos + up * sin) * far) == Some(true)
             })
         };
-        let shut = levels.iter().filter(|h| !escapes(i.at(**h)));
+        let shut = levels.filter(|h| !escapes(i.at(**h)));
         shut.copied().collect()
     }
 
-    /// Three heights along each of `inner` to ask at: about its middle, then
-    /// nearer either end. A cut across the body is dear, so edges that run
-    /// alike share what heights they can, each as far from the body's own
-    /// corners as it may be.
-    fn levels(&self, inner: &[&Inner]) -> Vec<[f64; 3]> {
-        let mut out = vec![[0.0; 3]; inner.len()];
+    /// For each run, whether a closed ring of walls goes round one of its
+    /// pieces, `all` in turn, at any height. None when that can't be told.
+    /// The first heights are asked at first, and more only of the runs that
+    /// are still open.
+    fn openings(
+        &self,
+        runs: &[(usize, Vec<&Inner>)],
+        all: &[&Inner],
+        far: f64,
+    ) -> Result<Vec<Option<bool>>> {
+        let mut out = vec![Some(false); runs.len()];
+        let of: Vec<usize> = (runs.iter().enumerate())
+            .flat_map(|(r, (_, p))| p.iter().map(move |_| r))
+            .collect();
+        let looks = self.levels(all);
+        let (mut cuts, mut dear) = (Vec::new(), false);
+        let most = looks.iter().map(|l| l.at.len()).max().unwrap_or(0);
+        let mut from = 0;
+        while from < most {
+            let to = from.max(FIRST) * 2;
+            let shut: Vec<Vec<f64>> = all
+                .par_iter()
+                .zip(&looks)
+                .zip(&of)
+                .map(|((i, l), r)| {
+                    let next = l.at.iter().skip(from).take(to - from);
+                    match out[*r] == Some(true) || self.job.check().is_err() {
+                        true => Vec::new(),
+                        false => self.shut(i, far, next),
+                    }
+                })
+                .collect();
+            self.job.check()?;
+            self.enclosed(runs, &shut, &mut out, &mut cuts, &mut dear)?;
+            from = to;
+        }
+        for (l, r) in looks.iter().zip(of) {
+            if !l.whole && out[r] == Some(false) {
+                out[r] = None;
+            }
+        }
+        Ok(out)
+    }
+
+    /// The heights along `u` at which an outline of the body cut across it
+    /// can open, close, part or join: its corners', and where its edges and
+    /// round faces turn back. In order.
+    fn turns(&self, u: Vector3) -> Vec<f64> {
+        let body = &self.b.body;
+        let along = |p: Point3| (p - Point3::ORIGIN).dot(u);
+        let mut out: Vec<f64> = (body.vertices())
+            .filter_map(|v| body.vertex(v))
+            .map(|v| along(v.point))
+            .collect();
+        for e in body.edges().filter_map(|e| body.edge(e)) {
+            let Some(curve) = body.curve(e.curve) else {
+                continue;
+            };
+            let [a, b] = e.interval;
+            match curve {
+                Curve::Line(_) => {}
+                Curve::Circle(_) | Curve::Ellipse(_) => {
+                    // The two places it turns at, half a turn apart.
+                    let [x, y] = [0.0, TAU / 4.0].map(|t| along(curve.eval(t).point));
+                    let o =
+                        (along(curve.eval(0.0).point) + along(curve.eval(TAU / 2.0).point)) / 2.0;
+                    let t = ryukei::math::atan2(y - o, x - o);
+                    for t in [t, t + TAU / 2.0] {
+                        let t = a + (t - a).rem_euclid(TAU);
+                        if t < b {
+                            out.push(along(curve.eval(t).point));
+                        }
+                    }
+                }
+                _ => {
+                    let at = |k: f64| along(curve.eval(a + (b - a) * k / STEPS).point);
+                    let mut k = 1.0;
+                    while k < STEPS {
+                        let [p, q, r] = [k - 1.0, k, k + 1.0].map(at);
+                        if (q - p) * (r - q) <= 0.0 {
+                            out.push(q);
+                        }
+                        k += 1.0;
+                    }
+                }
+            }
+        }
+        for f in body.faces().filter_map(|f| body.face(f)) {
+            let Some(surface) = body.surface(f.surface) else {
+                continue;
+            };
+            let Some(frame) = surface.frame() else {
+                continue;
+            };
+            let (o, z) = (along(frame.origin()), frame.z().get().dot(u).abs());
+            let level = (1.0 - z * z).max(0.0).sqrt();
+            let offs = match surface {
+                Surface::Cylinder(c) if z < ALONG => vec![c.radius()],
+                Surface::Sphere(s) => vec![s.radius()],
+                Surface::Torus(t) => {
+                    let (big, small) = (t.major() * level, t.minor());
+                    vec![big + small, big - small]
+                }
+                _ => continue,
+            };
+            out.extend(offs.into_iter().flat_map(|d| [o - d, o + d]));
+        }
+        out.sort_by(f64::total_cmp);
+        out
+    }
+
+    /// The heights to look along each of `inner` at: one between every two
+    /// at which the outline can change, the widest apart first. So what one
+    /// look tells holds up to the next. Edges that run alike share them.
+    fn levels(&self, inner: &[&Inner]) -> Vec<Looks> {
+        let mut out = vec![Looks::default(); inner.len()];
         let mut left: Vec<usize> = (0..inner.len()).collect();
         while let Some(&first) = left.first() {
             let u = inner[first].axis.get();
@@ -588,37 +689,29 @@ impl At<'_> {
                 .into_iter()
                 .partition(|k| u.cross(inner[*k].axis.get()).length() <= ALONG);
             left = rest;
-            // Along the first one's axis, whichever way each one points.
-            let sign = |k: usize| inner[k].axis.get().dot(u).signum();
-            let mut bands: Vec<([f64; 2], usize, usize)> = Vec::new();
-            for &k in &own {
-                let [a, b] = inner[k].span;
-                for (n, at) in [0.5, 0.23, 0.81].into_iter().enumerate() {
-                    let ends = [at - 0.14, at + 0.14].map(|x| sign(k) * (a + (b - a) * x));
-                    bands.push(([ends[0].min(ends[1]), ends[0].max(ends[1])], k, n));
+            let turns = self.turns(u);
+            for k in own {
+                // Along the first one's axis, whichever way this one points.
+                let sign = inner[k].axis.get().dot(u).signum();
+                let [a, b] = inner[k].span.map(|h| sign * h);
+                let (lo, hi) = (a.min(b), a.max(b));
+                let from = turns.partition_point(|t| *t <= lo);
+                let within = turns[from..].iter().copied().take_while(|t| *t < hi);
+                let mut last = lo;
+                let mut spaces: Vec<(f64, f64)> = Vec::new();
+                let mut missed = false;
+                for t in within.chain([hi]) {
+                    match t - last {
+                        d if d > THIN => spaces.push((d, (t + last) / 2.0)),
+                        d => missed |= d > LINEAR_RESOLUTION,
+                    }
+                    last = t;
                 }
-            }
-            bands.sort_by(|a, b| {
-                let ends = a.0[1].total_cmp(&b.0[1]).then(a.0[0].total_cmp(&b.0[0]));
-                ends.then((a.1, a.2).cmp(&(b.1, b.2)))
-            });
-            let mut corners: Vec<f64> = (self.b.body.vertices())
-                .filter_map(|v| self.b.body.vertex(v))
-                .map(|v| (v.point - Point3::ORIGIN).dot(u))
-                .collect();
-            corners.sort_by(f64::total_cmp);
-            let mut next = 0;
-            while next < bands.len() {
-                let (mut lo, hi) = (bands[next].0[0], bands[next].0[1]);
-                let from = next;
-                while next < bands.len() && bands[next].0[0] <= hi {
-                    lo = lo.max(bands[next].0[0]);
-                    next += 1;
-                }
-                let level = clearest(lo, hi, &corners);
-                for &(_, k, n) in &bands[from..next] {
-                    out[k][n] = sign(k) * level;
-                }
+                spaces.sort_by(|a, b| b.0.total_cmp(&a.0).then(a.1.total_cmp(&b.1)));
+                out[k] = Looks {
+                    whole: !missed && spaces.len() <= LOOKS,
+                    at: spaces.iter().take(LOOKS).map(|s| sign * s.1).collect(),
+                };
             }
         }
         out
@@ -626,22 +719,22 @@ impl At<'_> {
 
     /// For each run, whether a closed ring of walls goes round one of its
     /// pieces at one of the heights in `shut`, which has each piece's in
-    /// turn: an opening it is a corner of. The body is cut there, and the
-    /// piece is on an inner loop or not. None when that can't be told.
+    /// turn: an opening it is a corner of, into `out`. The body is cut
+    /// there, and the piece is on an inner loop or not.
     fn enclosed(
         &self,
         runs: &[(usize, Vec<&Inner>)],
         shut: &[Vec<f64>],
-    ) -> Result<Vec<Option<bool>>> {
-        let mut out = vec![Some(false); runs.len()];
+        out: &mut [Option<bool>],
+        cuts: &mut Vec<Cut>,
+        dear: &mut bool,
+    ) -> Result<()> {
         // Each piece with its run.
         let pieces: Vec<(usize, &Inner)> = runs
             .iter()
             .enumerate()
             .flat_map(|(r, (_, p))| p.iter().map(move |i| (r, *i)))
             .collect();
-        let mut cuts: Vec<Cut> = Vec::new();
-        let mut dear = false;
         for n in 0..shut.iter().map(Vec::len).max().unwrap_or(0) {
             self.job.check()?;
             let here: Vec<(usize, &Inner, Point3)> = pieces
@@ -694,15 +787,15 @@ impl At<'_> {
             };
             // One first: a body that is too dear to cut there is too dear
             // to cut anywhere.
-            if !dear && let Some(c) = cuts.iter_mut().find(|c| wanted(c)) {
-                dear = self.cut(c)?;
+            if !*dear && let Some(c) = cuts.iter_mut().find(|c| wanted(c)) {
+                *dear = self.cut(c)?;
             }
-            if !dear {
+            if !*dear {
                 let made: Result<Vec<bool>> = cuts
                     .par_iter_mut()
                     .map(|c| if wanted(c) { self.cut(c) } else { Ok(false) })
                     .collect();
-                dear = made?.contains(&true);
+                *dear = made?.contains(&true);
             }
             for (k, (r, i, p)) in here.into_iter().enumerate() {
                 if out[r] == Some(true) {
@@ -719,7 +812,7 @@ impl At<'_> {
                 }
             }
         }
-        Ok(out)
+        Ok(())
     }
 
     /// `out` made, if it can be, and whether it took too much; an error only
@@ -843,20 +936,26 @@ impl Cut {
     }
 }
 
-/// The height from `lo` to `hi` farthest from any of `corners`, sorted: the
-/// middle of the widest space between them.
-fn clearest(lo: f64, hi: f64, corners: &[f64]) -> f64 {
-    let from = corners.partition_point(|c| *c <= lo);
-    let inside = corners[from..].iter().copied().take_while(|c| *c < hi);
-    let mut last = lo;
-    let mut best = (-1.0, lo);
-    for c in inside.chain([hi]) {
-        if c - last > best.0 {
-            best = (c - last, (c + last) / 2.0);
-        }
-        last = c;
-    }
-    best.1
+/// How many heights are asked at first, half of what the first round asks.
+const FIRST: usize = 2;
+
+/// The most heights one edge is looked along at. What more would tell isn't
+/// known, and is said to be so.
+const LOOKS: usize = 256;
+
+/// Between heights nearer than this, metres, nothing can be told, which is
+/// said; and ones within the kernel's resolution are the same.
+const THIN: f64 = 4e-7;
+
+/// How many steps a free-form edge is looked along in for where it turns.
+const STEPS: f64 = 64.0;
+
+/// Where to look along an inner edge.
+#[derive(Clone, Default)]
+struct Looks {
+    at: Vec<f64>,
+    /// Whether they are all there are.
+    whole: bool,
 }
 
 /// A corner nobody can judge, for `why`.

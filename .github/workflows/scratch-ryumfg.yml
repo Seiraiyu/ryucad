@@ -1,0 +1,48 @@
+name: scratch ryumfg 1b work
+on:
+  push:
+    branches: [scratch/ryumfg-1b-cap]
+defaults:
+  run:
+    shell: bash -o pipefail {0}
+jobs:
+  census:
+    name: cap ${{ matrix.id }}
+    strategy:
+      fail-fast: false
+      max-parallel: 5
+      matrix:
+        include:
+          - {"w": "switchwire", "n": 0, "of": 1, "b": "cap", "id": "toolhead", "only": "[\"toolhead-revo-voron-front\"]"}
+          - {"w": "switchwire", "n": 0, "of": 1, "b": "cap", "id": "stealth", "only": "[\"stealthburner_body\", \"nema17-black-v3\"]"}
+          - {"w": "switchwire", "n": 0, "of": 1, "b": "cap", "id": "r0", "only": "[\"meanwell_lrs-350-24_updated-v1\", \"mw-rs-25-v1\", \"v7_wo_fanv7_fitment_cad_wo_fan_1-3\", \"4010-axial-fan\", \"xz-block-right-body\", \"door-hinge\", \"motor_plate\", \"f695-2rs-v1-1-1\", \"6020-housing-1\", \"m5x40-shcs-2\", \"m5x10-bhcs-10\", \"2-pin-connector-18\", \"10x11-unfixed-end-v1\", \"component6\"]"}
+          - {"w": "switchwire", "n": 0, "of": 1, "b": "cap", "id": "r1", "only": "[\"100uf-35v-6-3x7\", \"drive_gear\", \"lcd_board\", \"toolhead-revo-voron-rear\", \"keyback-v1\", \"m3-threaded-insert-v1\", \"m2x10-screw\", \"f695-zz\", \"f695-2rs-v1-1-2\", \"rgbw_led_pcb\", \"m5x10-bhcs-4-1\", \"2-pin-connector-25\", \"sd\"]"}
+          - {"w": "small", "n": 0, "of": 1, "b": "cap", "id": "small", "only": ""}
+    runs-on: ubuntu-latest
+    timeout-minutes: 350
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: tools, fetch-depth: 0}
+      - uses: actions/checkout@v4
+        with: {path: src, ref: "bf7f763bd8439a7f6bf14d6cac69519d5535a671"}
+      - if: matrix.b == 'cap'
+        run: cd src && cp ../tools/scratch-corners.rs crates/ryucad/src/mfg/corners.rs && cp ../tools/scratch-gaps.rs crates/ryucad/src/mfg/gaps.rs && git diff --stat
+      - uses: Swatinem/rust-cache@v2
+        with: {workspaces: src, cache-on-failure: true, shared-key: ryumfg-cap}
+      - working-directory: src
+        run: cargo build --release -p ryucad
+      - run: |
+          mkdir -p /tmp/w /tmp/out && cp src/target/release/ryucad /tmp/w/ryucad && cp tools/scratch-census.py /tmp/w/census.py
+          sha256sum /tmp/w/ryucad | tee /tmp/out/binary.txt
+          git -C tools archive origin/scratch/ryumfg-0a probes/repros/block-1 | tar -x -C /tmp/w
+      - if: matrix.w == 'small'
+        run: for w in block nist committed; do RYUCAD_NO_DAEMON=1 python3 -I -B /tmp/w/census.py /tmp/w/ryucad /tmp/out $w $PWD/src 2>>/tmp/out/slots-small.txt; done
+      - if: matrix.w == 'switchwire'
+        env:
+          ONLY: ${{ matrix.only }}
+        run: |
+          (cd src && sh scripts/fetch-corpus.sh)
+          RYUCAD_NO_DAEMON=1 python3 -I -B /tmp/w/census.py /tmp/w/ryucad /tmp/out switchwire $PWD/src ${{ matrix.n }} ${{ matrix.of }} 2>/tmp/out/slots-${{ matrix.n }}.txt
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: "cap-${{ matrix.id }}", path: /tmp/out}
