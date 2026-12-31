@@ -21,7 +21,7 @@ use std::time::{Duration, Instant};
 /// How long a client waits for the daemon it started once that has died:
 /// another client's may be the one coming up. Also how long before a CLI
 /// says that it waits ([`say_waits`]), and the wait for a daemon to go.
-const START_WAIT: Duration = Duration::from_secs(5);
+pub(crate) const START_WAIT: Duration = Duration::from_secs(5);
 
 /// How long a client waits for the daemon it started while that is alive:
 /// a busy machine can take far longer than [`START_WAIT`] to start one
@@ -312,6 +312,14 @@ pub fn say_waits() {
     SAYS.store(true, Ordering::Relaxed);
 }
 
+/// Says on stderr what this process waits for, if it is a CLI
+/// ([`say_waits`]).
+pub(crate) fn says_waits<P: crate::Product>(what: &str) {
+    if SAYS.load(Ordering::Relaxed) {
+        eprintln!("{}: {what}", P::NAME);
+    }
+}
+
 /// Where a CLI's one long request is, for its Ctrl+C.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Sending {
@@ -345,6 +353,12 @@ pub fn instead(e: Error, writes: bool) -> Result<String> {
     let mut e = e;
     e.message = format!("{}, so nothing was written; try again", e.message);
     Err(e)
+}
+
+/// The warning of a CLI whose request reached no daemon (`e`) and which
+/// answered it itself.
+pub fn ran_here(e: &Error) -> String {
+    format!("{}; ran in process", e.message)
 }
 
 /// An answer from this process after no daemon was reached: a request that

@@ -494,7 +494,7 @@ pub fn serve<S: Script, R: BufRead, W: Write + Send + 'static>(
             // The daemon is still starting: a write is refused, a read
             // answered here, and the next request asks for it again.
             Sent::Undelivered(line, e) if starting(&e) => {
-                let writes = S::writes(&line.method, line.params.as_ref());
+                let writes = <S as Script>::writes(&line.method, line.params.as_ref());
                 match crate::client::instead(e, writes) {
                     Err(e) => stdout(write_answer(out, &line.id, Err(e)))?,
                     Ok(warning) => {
@@ -587,7 +587,12 @@ fn answer_local<S: Script, W: Write + Send + 'static>(
             }
         }
     };
-    let answer = S::local(slot, me, &opts.root, &line.method, params, &job);
+    let writes = S::parse(&line.method, params.clone()).is_ok_and(|r| <S as Serve>::writes(&r));
+    let held = match writes {
+        true => crate::lock::take::<S>(&opts.root, &line.method, &job).map(Some),
+        false => Ok(None),
+    };
+    let answer = held.and_then(|_held| S::local(slot, me, &opts.root, &line.method, params, &job));
     // Its last progress line, as a daemon sends it.
     job.finish();
     stop.end();
