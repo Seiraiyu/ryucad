@@ -1,0 +1,32 @@
+name: scratch-13p8-mac
+# Throwaway, never merged: #2665's closing tests on a hosted Mac, which ci.yml doesn't run there.
+on:
+  push:
+    branches: [scratch/13p8-mac]
+permissions:
+  contents: read
+jobs:
+  mac:
+    name: ${{ matrix.app }} on a Mac
+    strategy:
+      fail-fast: false
+      matrix:
+        app: [ryuplm, ryucad, ryueda]
+    runs-on: macos-latest
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: line-tables-only
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install && sw_vers
+      - run: cargo build --locked -p ${{ matrix.app }}
+      - if: matrix.app == 'ryuplm'
+        name: the real window quit by Cmd+Q, by the Dock, and minimized, six times
+        run: for i in 1 2 3 4 5 6; do cargo test --locked -p ryuplm-app --test quit || exit 1; done
+      - if: ${{ !cancelled() && matrix.app == 'ryuplm' }}
+        run: cargo test --locked -p ryu-app
+      - if: ${{ !cancelled() }}
+        name: every window test
+        run: cargo test --locked -p ${{ matrix.app }}-app --test window -- --nocapture
+      - if: ${{ !cancelled() }}
+        run: cargo clippy --locked -p ryu-app -p ${{ matrix.app }}-app --all-targets -- -D warnings
