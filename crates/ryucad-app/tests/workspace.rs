@@ -3,6 +3,7 @@
 mod common;
 
 use common::{Project, ryucad};
+use ryucad::doc::project::write_atomic;
 use ryucad_app::core::workspace::{HISTORY_EVERY, Workspace};
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -178,6 +179,37 @@ fn files_changed_behind_the_daemons_back_show() {
     // A broken part list breaks only its part.
     std::fs::write(p.root.join("parts/p/part.json"), "{").unwrap();
     assert!(ws.wait_until(WAIT, |ws| ws.part("p").is_some_and(|p| p.error.is_some())));
+}
+
+/// #2366: while the manifest is half written the window keeps what it
+/// last drew, and it follows the files again by itself once it reads.
+#[test]
+fn a_half_written_manifest_leaves_the_picture_until_it_reads() {
+    let p = Project::new().with_part();
+    let mut ws = open(&p);
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && meshed(ws)));
+    let manifest = p.root.join("ryucad.json");
+    let file = p.root.join("parts/p/features/boss.json");
+    let whole = std::fs::read_to_string(&manifest).unwrap();
+    let text = std::fs::read_to_string(&file).unwrap();
+    let boss = mesh_hash(&ws, "boss");
+    assert!(boss.is_some());
+
+    write_atomic(&manifest, &whole[..whole.len() / 2]).unwrap();
+    write_atomic(&file, text.replace("3 mm", "2 mm")).unwrap();
+    // The daemon has seen it, twice: it refuses whoever asks.
+    for _ in 0..2 {
+        assert_eq!(p.cli(&["rebuild"])["ok"], false);
+    }
+    ws.wait_until(Duration::from_millis(600), |_| false);
+    assert!(!ws.lost && meshed(&ws), "{:?}", ws.errors);
+    assert_eq!(mesh_hash(&ws, "boss"), boss);
+    assert!(ws.errors.is_empty(), "{:?}", ws.errors);
+
+    write_atomic(&manifest, &whole).unwrap();
+    assert!(ws.wait_until(WAIT, |ws| {
+        ws.idle() && meshed(ws) && mesh_hash(ws, "boss") != boss
+    }));
 }
 
 #[test]
