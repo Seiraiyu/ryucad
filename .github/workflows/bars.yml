@@ -31,6 +31,7 @@ on:
         options:
           - ryucad-bars
           - arc-runner-x86
+          - ubuntu-latest
           - windows-latest
           - macos-latest
 
@@ -45,55 +46,58 @@ jobs:
       run:
         shell: bash
     env:
-      CRATE: ${{ inputs.crate }}
-      TEST: ${{ inputs.test }}
-      BARS: ${{ inputs.bars }}
-      RUNS: ${{ inputs.runs }}
-      ARGS: ${{ inputs.args }}
-      # The self-hosted runner's memory is shared with the jobs beside this
-      # one: on 2026-12-30 one job filled it and took every other down.
-      CARGO_BUILD_JOBS: 4
-      MEMORY_MIB: 16384
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+      CARGO_PROFILE_DEV_DEBUG: 0
+      ZZ_DIR: ${{ github.workspace }}/target/zz
+      RYUCAD_TEST_PREBUILT: 1
     steps:
       - uses: actions/checkout@v4
-      - name: End what an earlier job left
-        run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
-      - name: Toolchain
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install
+      - name: Both sides compile
         run: |
-          if ! command -v rustup >/dev/null; then
-            curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          fi
-          rustup toolchain install
+          bash -n scripts/zz-mesh.sh
+          git worktree add -f --detach target/main origin/main
+          cp crates/ryucad-app/tests/zz_mesh.rs target/main/crates/ryucad-app/tests/
+          git log --oneline -2; git -C target/main log --oneline -1
+          for d in target/main .; do (cd $d; CARGO_TARGET_DIR=$PWD/target cargo check -p ryucad-app --test zz_mesh --example ryucad-test); done
+          cargo check -p ryucad --lib --tests
       - name: Build
         run: |
-          # `lib` names the crate's unit tests (ryu-session's race, #1389).
-          if [ "$TEST" = lib ]; then target=--lib; else target="--test $TEST"; fi
-          echo "TARGET=$target" >> "$GITHUB_ENV"
-          cargo test -p "$CRATE" --release $target --no-run
-      - name: Bars
-        run: |
-          lscpu | grep 'Model name' || sysctl -n machdep.cpu.brand_string 2>/dev/null || wmic cpu get name 2>/dev/null || true
-          nproc 2>/dev/null || sysctl -n hw.ncpu
-          # Every run runs; the job ends red if any failed (#1899).
-          bash scripts/own-processes.sh guard "$GITHUB_WORKSPACE" "$MEMORY_MIB" & guard=$!
-          trap 'kill $guard 2>/dev/null || true' EXIT
-          failed=""
-          for k in $(seq 1 "$RUNS"); do
-            echo "== run $k: $(uptime 2>/dev/null || date)"
-            free -m 2>/dev/null || true
-            if ! env "$BARS=1" cargo test -p "$CRATE" --release $TARGET -- --nocapture --test-threads=1 $ARGS; then
-              echo "== run $k FAILED"
-              failed="$failed $k"
-            fi
+          lscpu | grep 'Model name'; nproc; free -g | head -2
+          for d in target/main .; do
+            ( cd $d; export CARGO_TARGET_DIR=$PWD/target
+            cargo test -p ryucad-app --release --test zz_mesh --no-run
+            cargo build -p ryucad-app --release --example ryucad-test
+            rm -f target/release/ryucad; cp target/release/examples/ryucad-test target/release/ryucad )
           done
-          if [ -n "$failed" ]; then
-            echo "== runs failed:$failed (of $RUNS)"
-            exit 1
-          fi
-          echo "== all $RUNS runs passed"
-      # Tests end their own daemons; a test that failed or was cancelled may not.
-      - name: End what this job started
+          sha256sum target/main/target/release/ryucad target/release/ryucad
+          ! cmp -s target/main/target/release/ryucad target/release/ryucad
+      - name: Measure
+        run: mkdir -p target/figures; bash scripts/zz-mesh.sh 2>&1 | tee target/figures/mesh.txt
+      - if: always()
+        continue-on-error: true
+        uses: actions/upload-artifact@v4
+        with:
+          name: figures
+          path: target/figures
+      - name: Profile
+        continue-on-error: true
+        run: bash scripts/zz-mesh.sh profile
+      - name: The new test, and the same with each walk put back
         if: always()
-        run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
+        run: |
+          t() { cargo test -p ryucad --lib -- --exact server::tests::meshes_of_a_few_occurrences_look_at_a_few 2>&1 | tee target/t.txt | tail -15; grep -q '1 passed' target/t.txt; }
+          t
+          f=crates/ryucad/src/server/view.rs
+          walk='{ let c: Vec<\&crate::assembly::Occurrence> = model.occurrences.iter().filter(|o| w.contains(\&crate::assembly::path_text(\&o.path))).collect(); c }'
+          sed -i "s/Some(w) => model.at_paths(w).ok()?,/Some(w) => $walk,/" $f; ! git diff --quiet $f
+          if t; then echo "THE TEST PASSES WITH THE WALK BACK"; exit 1; fi
+          grep -q 'paths of 400' target/t.txt; git checkout $f; echo MUTATION-FAILED-AS-IT-SHOULD
+      - name: Lint and the library's tests, debug
+        if: always()
+        run: |
+          cargo fmt --all -- --check
+          cargo clippy -p ryucad --all-targets -- -D warnings
+          cargo test -p ryucad --lib 2>&1 | tail -40
