@@ -1853,6 +1853,62 @@ mod tests {
     use super::*;
     use crate::core::view3d::tests::answer;
 
+    /// #2248: in a narrow tile every control is whole, on as many rows as it
+    /// takes, and the board's view is as wide as the tile and no wider.
+    #[test]
+    fn a_narrow_tile_holds_its_controls_and_its_board() {
+        use egui_kittest::kittest::Queryable;
+        for width in [300.0, 450.0, 620.0, 1000.0] {
+            let mut w = Window::for_test();
+            w.nav.boards = vec![("b1".into(), "Main".into(), "d1".into())];
+            w.view3d.board = Some("b1".into());
+            w.view3d.model = Some(Board3d::build(&answer(false)).unwrap());
+            let kept = Kept {
+                ryucad: Some(Some("ryucad".into())),
+                ..Kept::default()
+            };
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(width, 600.0))
+                .build_ui_state(
+                    |ui, (w, k): &mut (Window, Kept)| show(ui, w, None, k),
+                    (w, kept),
+                );
+            h.run_steps(2);
+            h.get_by_label("Top").click();
+            h.run_steps(2);
+            let tile = h.ctx.content_rect();
+            for label in [
+                "Top",
+                "Bottom",
+                "Iso",
+                "Side",
+                "Components",
+                "DNP",
+                "Layers",
+                "Substrate opacity",
+                "Open in ryucad",
+                "Board in 3D",
+            ] {
+                let mut n = 0;
+                for found in h.query_all_by_label(label) {
+                    let r = found.rect();
+                    assert!(
+                        r.left() >= tile.left() - 0.5 && r.right() <= tile.right() + 0.5,
+                        "{label} at {r:?} in a tile {width} wide"
+                    );
+                    n += 1;
+                }
+                assert!(n > 0, "nothing named {label}");
+            }
+            let view = h.get_by_label("Board in 3D").rect();
+            assert!(
+                (view.width() - tile.width()).abs() <= 1.0,
+                "the view is {view:?} in a tile {width} wide"
+            );
+            assert!(view.height() > 300.0, "{view:?}");
+        }
+    }
+
     /// An adapter to draw on, or none, which fails where one is required.
     fn adapter() -> Option<(wgpu::Adapter, wgpu::Device, wgpu::Queue)> {
         let found = crate::ui::smoke::headless();
