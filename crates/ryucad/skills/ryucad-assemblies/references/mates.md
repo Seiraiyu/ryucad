@@ -28,5 +28,25 @@ ryucad assembly solve drive
 - Forms: `fastened`, `revolute`, `slider`, `cylindrical`, `planar`, `ball`.
   `--a-offset` and `--b-offset` shift a connector, and `--angle-min`… set
   stops.
+- **A cylindrical or conical face's connector is not at the face's end.** It is
+  on the face's axis, at the point nearest the part's origin (the foot of the
+  origin on the axis), wherever along the axis the face starts. A `revolute`
+  or `fastened` mate on such faces lines the two parts' origins up along the
+  axis, with no warning.
+  - To put it at the face's end, give the end's place along the axis as the
+    offset's third value. Example: a bore of radius 6 mm along x that starts at
+    x = -30 mm, 6 mm off the origin in y, has its connector at (0, 6, 0). A
+    30 mm shaft whose side starts at x = -40 mm in its own part has its at
+    (0, 0, 0). Mated plainly, the shaft's origin lands at x = 0, 10 mm short of
+    where the two ends meet. With `--a-offset '{"origin": ["0", "0", "-30 mm"]}'`
+    and `--b-offset '{"origin": ["0", "0", "-40 mm"]}'` they meet, and the
+    shaft's origin is at x = 10 mm.
+  - The offset runs along the face's own axis, `surface.frame.z` in `inspect`;
+    where that points the other way, change the sign.
+  - Or name the circular edge at the face's end instead: its connector is at
+    the circle's centre.
+  - To see where the connectors are, read the mate's `mate.frames` in `ryucad
+    rebuild <assembly>`: both frames in the assembly as solved, offsets
+    included, `origin_m` in metres.
 - A connector without the assembly's name in front is refused with
   `invalid_param` ("a connector is on an occurrence of the assembly").

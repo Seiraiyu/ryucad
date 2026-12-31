@@ -136,7 +136,7 @@ pub fn parse_request_line(line: &str) -> (Value, Result<(String, Option<Value>)>
 /// One JSON-RPC response line.
 pub fn rpc_response(id: Value, result: &Result<Value>) -> String {
     match result {
-        Ok(r) => json!({"jsonrpc": "2.0", "id": id, "result": r}),
+        Ok(r) => return result_line(&id, r),
         Err(e) => {
             ryu_doc::error::details::check(e);
             json!({
@@ -147,6 +147,18 @@ pub fn rpc_response(id: Value, result: &Result<Value>) -> String {
         }
     }
     .to_string()
+}
+
+/// The JSON-RPC response line of a result.
+pub(crate) fn result_line(id: &Value, result: &Value) -> String {
+    json!({"jsonrpc": "2.0", "id": id, "result": result}).to_string()
+}
+
+/// In a debug build, panics where a raw error's details aren't declared.
+pub(crate) fn check_raw(raw: &Raw) {
+    if let Raw::Error { code, details, .. } = raw {
+        ryu_doc::error::details::check_raw(*code, details);
+    }
 }
 
 /// Writes one JSON-RPC response line for a raw answer, without its line

@@ -82,6 +82,9 @@ pub struct Participant<P: Product> {
     pub highlights: Vec<Highlight<P::Target>>,
     /// What else the participant's window shows, the product's.
     pub view: P::View,
+    /// Which of the session's announcements last told of them, 0 before
+    /// the first; a later state has a higher number (#2666).
+    seq: u64,
     connections: usize,
     last_seen: Instant,
 }
@@ -96,6 +99,7 @@ impl<P: Product> Clone for Participant<P> {
             selection: self.selection.clone(),
             highlights: self.highlights.clone(),
             view: self.view.clone(),
+            seq: self.seq,
             connections: self.connections,
             last_seen: self.last_seen,
         }
@@ -128,6 +132,13 @@ impl<P: Product> Participant<P> {
         P::view_json(&self.view, &mut v);
         Value::Object(v)
     }
+
+    /// [`Participant::to_json`] with its `seq`, as subscribers are told.
+    fn told_json(&self) -> Value {
+        let mut v = self.to_json();
+        v["seq"] = json!(self.seq);
+        v
+    }
 }
 
 /// Everything the daemon knows about who is attached, and the
@@ -135,6 +146,8 @@ impl<P: Product> Participant<P> {
 pub struct Live<P: Product> {
     participants: BTreeMap<String, Participant<P>>,
     next: u32,
+    /// How many announcements were made: the last one's `seq`.
+    announced: u64,
     pub hub: Hub<P::Topic>,
     /// What subscribers were last told about, the product's.
     pub seen: P::Seen,
@@ -153,6 +166,7 @@ impl<P: Product> Default for Live<P> {
         Live {
             participants: BTreeMap::new(),
             next: 0,
+            announced: 0,
             hub: Hub::default(),
             seen: P::Seen::default(),
             log: crate::activity::Log::with_budgets(
@@ -172,6 +186,7 @@ impl<P: Product> std::fmt::Debug for Live<P> {
         f.debug_struct("Live")
             .field("participants", &self.participants)
             .field("next", &self.next)
+            .field("announced", &self.announced)
             .field("hub", &self.hub)
             .field("seen", &self.seen)
             .field("log", &self.log)
@@ -271,6 +286,7 @@ impl<P: Product> Live<P> {
                 selection: Vec::new(),
                 highlights: Vec::new(),
                 view: P::View::default(),
+                seq: 0,
                 connections: 0,
                 last_seen: Instant::now(),
             },
@@ -556,15 +572,21 @@ impl<P: Product> Live<P> {
     }
 
     /// Notifies subscribers of every participant that changed, arrived or
-    /// left since `before`.
+    /// left since `before`. Each told of has a new `seq`, higher than any
+    /// before it: a window's own answers come on another connection, and
+    /// say which of these they already hold ([`Live::seq`], #2666).
     pub fn announce(&mut self, before: &Snapshot) {
         let after = self.snapshot();
         for (id, v) in &after {
             if before.get(id) != Some(v) {
+                self.announced += 1;
+                let p = self.participants.get_mut(id).expect("in the snapshot");
+                p.seq = self.announced;
+                let told = p.told_json();
                 self.hub.send(
                     P::Topic::PARTICIPANTS,
                     "participant.changed",
-                    &json!({ "participant": v }),
+                    &json!({ "participant": told }),
                 );
             }
         }
@@ -577,8 +599,14 @@ impl<P: Product> Live<P> {
         }
     }
 
+    /// The `seq` of the announcement that last told of participant `id`:
+    /// what an answer holds of them once its request was announced.
+    pub fn seq(&self, id: &str) -> Option<u64> {
+        self.participants.get(id).map(|p| p.seq)
+    }
+
     pub fn list(&self) -> Value {
-        json!({"participants": self.participants().map(Participant::to_json).collect::<Vec<_>>()})
+        json!({"participants": self.participants().map(Participant::told_json).collect::<Vec<_>>()})
     }
 }
 
@@ -761,6 +789,15 @@ mod tests {
         live.announce(&before);
         let v: Value = serde_json::from_str(&sub.next().unwrap()).unwrap();
         assert_eq!(v["params"]["participant"]["name"], "Dana");
+        let first = v["params"]["participant"]["seq"].as_u64().unwrap();
+        assert_eq!(live.seq(&h), Some(first));
+        // A later state has a higher number, and the list says the same.
+        let before = live.snapshot();
+        live.set_status(&h, "looking", vec![]).unwrap();
+        live.announce(&before);
+        let v: Value = serde_json::from_str(&sub.next().unwrap()).unwrap();
+        assert!(v["params"]["participant"]["seq"].as_u64().unwrap() > first);
+        assert_eq!(live.list()["participants"][0], v["params"]["participant"]);
         // Nothing visible changed: nothing is sent.
         let before = live.snapshot();
         live.touch(&h);
