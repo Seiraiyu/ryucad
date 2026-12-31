@@ -1,12 +1,14 @@
 ## The fixes
+Times below are on Linux, on an Intel Core Ultra 5 250K Plus (18 cores) held to four threads.
+
 * **`ryucad mass` weighs a cone cut almost along its side correctly.** On a 30 x 30 x 78 mm block joined to a cone, `mass` said -1,161 cm³ where 70 is right (#2424). `mass` and `measure` now also warn `mass_uncertain` when a volume, area, mass, centre or inertia may be off by as much as its own value.
 * **A picture says when faces are missing from it.** `ryucad render` and `ryucad mesh` warn `mesh_faults` and name each face they couldn't draw (#2360), and the window says how many faces are missing in the solid's row and now in the status line too (#2419). The missing faces themselves aren't fixed: on imported fan blades (#2405) that comes in v0.14.0.
-* **Large hole patterns rebuild faster.** Their time grows much more slowly with the number of holes (#2450). A plate with 400 hexagonal holes rebuilt in 3.2 s instead of 4.0 s on four threads, with 45% less CPU time.
-* **`ryucad check` of one part rebuilds only that part.** It rebuilt every other coloured part too, and a coloured part three times instead of two (#2451, #2452). In a project with a 200-hole coloured panel, checking a small empty part went from 1.4 s to an instant, and checking the panel from 4.7 s to 2.7 s, on four threads. It also no longer lists another part's stale sketch.
+* **Large hole patterns rebuild faster.** Their time grows much more slowly with the number of holes (#2450). A plate with 400 hexagonal holes rebuilt in 3.2 s instead of 4.0 s, with 45% less CPU time. With all 18 cores it gains less: 2.9 s instead of 3.2 s.
+* **`ryucad check` of one part rebuilds only that part.** It rebuilt every other coloured part too, and a coloured part three times instead of two (#2451, #2452). In a project with a 200-hole coloured panel, checking a small empty part went from 1.4 s to an instant, and checking the panel from 4.7 s to 2.7 s. It also no longer lists another part's stale sketch.
 * **A failed measurement says why.** `measure_failed` now tells a mesh that would be too large, with its size, from a face that couldn't be meshed, with its name (#2459).
 * **The window gets its shapes back when the daemon is replaced while they load.** It stayed blank (#2281).
 * **The window no longer crashes when you press Save motion after one of that motion's drives was removed from the file** (#2533). It now drops the ranges you had typed once the motion's drives change, or says the motion has changed. v0.13.6 has this crash too.
-* **Sheet-metal `offset` forms build faster**, most of all when their rounded corners nearly touch (#2449). One such form went from 2.0 s to 0.4 s on four threads.
+* **Sheet-metal `offset` forms build faster**, most of all when their rounded corners nearly touch (#2449). One such form went from 2.0 s to 0.4 s.
 
 ## Known issues
 * **A box that all but touches a sphere, a cylinder or a torus can give a wrong solid with no error**, as in v0.13.5 and v0.13.6 (#2504). It takes an edge or corner of the box within about 0.001 mm of the round surface, and usually much less. We saw it with boxes from under 1 mm to 12 mm.
