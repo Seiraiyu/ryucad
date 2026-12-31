@@ -10,10 +10,11 @@ use ryu_board::geom::{Mdeg, Place, Point};
 use ryu_board::model::Text;
 use ryu_board::shape::{BUILTIN_FONT, Shape, ShapeError, builtin_font, char_places, text_shape};
 
-/// Lines of a text are 5/3 of a character height apart: GB-CART256K-A's
-/// designer's own silkscreen Gerber has its two-line board text's
-/// baselines 2.0 mm apart at 1.2 mm (ryueda 11.F, round gate-kicad-1).
-const LINE_PITCH: (i64, i64) = (5, 3);
+/// Lines of a text are 1.61 of a character height apart, as kicad-cli 9
+/// draws them (#2402): GB-CART256K-A's two-line board text at 1.2 mm has
+/// its baselines 1.932 mm apart, and probes at 1 and 2 mm the same ratio.
+/// The designer's own Gerber, from KiCad 5.1.6, has 5/3 (ryueda 11.F).
+const LINE_PITCH: (i64, i64) = (161, 100);
 
 /// A centred text in the footprint's frame. A text of several lines
 /// (`\n`) stacks them down the text's own frame, the first on top, each
@@ -412,6 +413,23 @@ mod tests {
             .bounds()
             .unwrap();
         assert!(second.max.y < 0 && second.max.x - second.min.x < one.max.x - one.min.x);
+    }
+
+    #[test]
+    fn lines_are_as_far_apart_as_kicad_9_draws_them() {
+        // #2402: kicad-cli 9.0.8's baselines for GB-CART256K-A's 1.2 mm
+        // text, to the micrometre its Gerber was read to.
+        let low = |t: &str| {
+            centred(t, [0, 0], 0, [1_200_000, 1_200_000], 150_000, false)
+                .unwrap()
+                .bounds()
+                .unwrap()
+                .min
+                .y
+        };
+        assert!((low("H\n") - low("\nH") - 1_932_000).abs() <= 1_000);
+        let tall = |n: usize| drawn_size(&vec!["H"; n].join("\n"), [1_000_000; 2])[1];
+        assert_eq!((tall(2), tall(5)), (2_610_000, 7_440_000));
     }
 
     #[test]
