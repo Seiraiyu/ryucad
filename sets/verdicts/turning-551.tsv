@@ -1,0 +1,552 @@
+# set	layout and op	#2696	pick	input hash
+aim	A1203 I	right	right	a5b9feb7d10c479a
+aim	A1203 S	right	right	a5b9feb7d10c479a
+aim	A1203 U	right	right	a5b9feb7d10c479a
+aim	A12365 I	refused	right	907ab64b4273eacf
+aim	A12365 S	refused	right	907ab64b4273eacf
+aim	A12365 U	refused	right	907ab64b4273eacf
+aim	A1249 I	right	refused	2ddc3662330367be
+aim	A1249 S	right	refused	2ddc3662330367be
+aim	A1249 U	right	refused	2ddc3662330367be
+aim	A130 I	refused	right	3ad6016242abf5b7
+aim	A130 S	refused	right	3ad6016242abf5b7
+aim	A130 U	refused	right	3ad6016242abf5b7
+aim	A13142 I	right	right	cd0aa1518b0f4678
+aim	A13142 S	right	right	cd0aa1518b0f4678
+aim	A13142 U	right	right	cd0aa1518b0f4678
+aim	A14513 I	FLAWED	right	11c81dc7ca34ea73
+aim	A14513 S	FLAWED	right	11c81dc7ca34ea73
+aim	A14513 U	FLAWED	right	11c81dc7ca34ea73
+aim	A14864 I	right	right	6b9cc71cb5a48b8d
+aim	A14864 S	right	right	6b9cc71cb5a48b8d
+aim	A14864 U	right	right	6b9cc71cb5a48b8d
+aim	A1651 I	right	right	1c87e0dbf1be54fe
+aim	A1651 S	right	right	1c87e0dbf1be54fe
+aim	A1651 U	right	right	1c87e0dbf1be54fe
+aim	A1971 I	FLAWED	right	f7acfb101c872034
+aim	A1971 S	FLAWED	right	f7acfb101c872034
+aim	A1971 U	FLAWED	right	f7acfb101c872034
+aim	A2222 I	FLAWED	right	18754f8370fd44dc
+aim	A2222 S	FLAWED	right	18754f8370fd44dc
+aim	A2222 U	FLAWED	right	18754f8370fd44dc
+aim	A2737 I	right	right	f07a470be2701dc4
+aim	A2737 S	right	right	f07a470be2701dc4
+aim	A2737 U	right	right	f07a470be2701dc4
+aim	A3227 I	right	right	11a44882dbd4693
+aim	A3227 S	right	right	11a44882dbd4693
+aim	A3227 U	right	right	11a44882dbd4693
+aim	A3465 I	right	right	43da33c628e1bd13
+aim	A3465 S	right	right	43da33c628e1bd13
+aim	A3465 U	right	right	43da33c628e1bd13
+aim	A3493 I	right	refused	3374d59321322b81
+aim	A3493 S	right	refused	3374d59321322b81
+aim	A3493 U	right	refused	3374d59321322b81
+aim	A4145 I	right	refused	a8a71fc130c63f74
+aim	A4145 S	right	refused	a8a71fc130c63f74
+aim	A4145 U	right	refused	a8a71fc130c63f74
+aim	A4155 I	FLAWED	right	42550a97abac8145
+aim	A4155 S	FLAWED	right	42550a97abac8145
+aim	A4155 U	FLAWED	right	42550a97abac8145
+aim	A5735 I	FLAWED	right	58fd120e5bfc3840
+aim	A5735 S	FLAWED	right	58fd120e5bfc3840
+aim	A5735 U	FLAWED	right	58fd120e5bfc3840
+aim	A7099 I	FLAWED	right	1f5f82d756057c2e
+aim	A7099 S	FLAWED	right	1f5f82d756057c2e
+aim	A7099 U	FLAWED	right	1f5f82d756057c2e
+aim	A8341 I	right	right	e75d32a29066ee2e
+aim	A8341 S	right	right	e75d32a29066ee2e
+aim	A8341 U	right	right	e75d32a29066ee2e
+aim	A8443 I	FLAWED	right	f7d15af431db6017
+aim	A8443 S	FLAWED	right	f7d15af431db6017
+aim	A8443 U	FLAWED	right	f7d15af431db6017
+aim	A9695 I	right	right	906623e80b12feb1
+aim	A9695 S	right	right	906623e80b12feb1
+aim	A9695 U	right	right	906623e80b12feb1
+box	L2027 I	refused	right	47c24aea4d3f39c3
+box	L2027 S	refused	right	47c24aea4d3f39c3
+box	L2027 U	refused	right	47c24aea4d3f39c3
+box	L2074 I	FLAWED	right	72f86ad0340030e5
+box	L2074 S	FLAWED	right	72f86ad0340030e5
+box	L2074 U	FLAWED	right	72f86ad0340030e5
+box	L2204 I	right	right	692dd32051fe03e1
+box	L2204 S	right	right	692dd32051fe03e1
+box	L2204 U	right	right	692dd32051fe03e1
+box	L3275 I	right	right	8ba17a7ba7885ecf
+box	L3275 S	right	right	8ba17a7ba7885ecf
+box	L3275 U	right	right	8ba17a7ba7885ecf
+box	L347 I	FLAWED	right	64b8ee6ad03757c5
+box	L347 S	FLAWED	right	64b8ee6ad03757c5
+box	L347 U	FLAWED	right	64b8ee6ad03757c5
+box	L3932 I	FLAWED	right	4acaea843c34ca58
+box	L3932 S	refused	right	4acaea843c34ca58
+box	L3932 U	FLAWED	right	4acaea843c34ca58
+box	L4221 I	FLAWED	right	f84ac51b85f23476
+box	L4221 S	FLAWED	right	f84ac51b85f23476
+box	L4221 U	FLAWED	right	f84ac51b85f23476
+box	L4523 I	refused	right	9e72c9e8d7b886e1
+box	L4523 S	refused	right	9e72c9e8d7b886e1
+box	L4523 U	refused	right	9e72c9e8d7b886e1
+box	L488 I	right	right	31e3f29c6ebeda29
+box	L488 S	right	right	31e3f29c6ebeda29
+box	L488 U	right	right	31e3f29c6ebeda29
+box	L5903 I	right	right	81f0d5a32f50ec09
+box	L5903 S	right	right	81f0d5a32f50ec09
+box	L5903 U	right	right	81f0d5a32f50ec09
+mt	MT10405 n3 k5 I	right	right	a634a31114f5b5f3
+mt	MT10405 n3 k5 S	right	right	a634a31114f5b5f3
+mt	MT10405 n3 k5 U	right	right	a634a31114f5b5f3
+mt	MT10439 n3 k5 I	FLAWED	right	1f22812b10c62098
+mt	MT10439 n3 k5 S	FLAWED	right	1f22812b10c62098
+mt	MT10439 n3 k5 U	FLAWED	right	1f22812b10c62098
+mt	MT10443 n2 k5 I	right	refused	c4d0885f639e8a48
+mt	MT10443 n2 k5 S	right	refused	c4d0885f639e8a48
+mt	MT10443 n2 k5 U	right	refused	c4d0885f639e8a48
+mt	MT10478 n4 k5 I	right	right	51a29ca7613689fe
+mt	MT10621 n4 k5 I	right	right	792e81efb39d9387
+mt	MT10621 n4 k5 S	right	right	792e81efb39d9387
+mt	MT10621 n4 k5 U	FLAWED	right	792e81efb39d9387
+mt	MT10835 n2 k4 I	FLAWED	right	92dffa9cb2987751
+mt	MT10835 n2 k4 S	FLAWED	right	92dffa9cb2987751
+mt	MT10835 n2 k4 U	FLAWED	right	92dffa9cb2987751
+mt	MT10981 n3 k5 I	right	right	6f654116aa66214d
+mt	MT10981 n3 k5 S	right	right	6f654116aa66214d
+mt	MT10981 n3 k5 U	right	right	6f654116aa66214d
+mt	MT1154 n4 k0 I	right	right	61a3ac7c153a65d6
+mt	MT1154 n4 k0 S	right	right	61a3ac7c153a65d6
+mt	MT1154 n4 k0 U	FLAWED	right	61a3ac7c153a65d6
+mt	MT11592 n4 k4 I	right	right	ecfe24885cbb271f
+mt	MT11592 n4 k4 S	right	right	ecfe24885cbb271f
+mt	MT11592 n4 k4 U	FLAWED	right	ecfe24885cbb271f
+mt	MT11954 n3 k4 I	FLAWED	right	65af37a67fd90efb
+mt	MT11954 n3 k4 S	FLAWED	right	65af37a67fd90efb
+mt	MT11954 n3 k4 U	FLAWED	right	65af37a67fd90efb
+mt	MT13323 n4 k4 I	FLAWED	right	ad29e902bbce6b4d
+mt	MT13323 n4 k4 S	FLAWED	right	ad29e902bbce6b4d
+mt	MT13323 n4 k4 U	FLAWED	right	ad29e902bbce6b4d
+mt	MT13429 n3 k5 I	right	right	1f53e3400061990a
+mt	MT13429 n3 k5 S	right	right	1f53e3400061990a
+mt	MT13429 n3 k5 U	right	right	1f53e3400061990a
+mt	MT13895 n3 k5 I	right	right	81f0866facd3a1dc
+mt	MT14151 n3 k5 I	refused	right	2293b7714b82dd6b
+mt	MT14151 n3 k5 S	refused	right	2293b7714b82dd6b
+mt	MT14151 n3 k5 U	refused	right	2293b7714b82dd6b
+mt	MT14328 n3 k4 I	right	right	f25147a9b48b9b45
+mt	MT14690 n2 k5 I	right	right	66f9423fd59d37b0
+mt	MT14690 n2 k5 S	right	right	66f9423fd59d37b0
+mt	MT14690 n2 k5 U	FLAWED	right	66f9423fd59d37b0
+mt	MT14762 n4 k5 I	FLAWED	right	7020bcdb323b7700
+mt	MT14762 n4 k5 S	FLAWED	right	7020bcdb323b7700
+mt	MT14762 n4 k5 U	right	right	7020bcdb323b7700
+mt	MT15443 n2 k5 I	right	right	d03c2a55778e6517
+mt	MT15443 n2 k5 S	right	right	d03c2a55778e6517
+mt	MT15443 n2 k5 U	right	right	d03c2a55778e6517
+mt	MT15519 n4 k5 I	right	right	875aa87c0cd874d7
+mt	MT15519 n4 k5 S	right	right	875aa87c0cd874d7
+mt	MT15519 n4 k5 U	right	right	875aa87c0cd874d7
+mt	MT16347 n4 k5 U	right	right	33908834c80ae6ef
+mt	MT16523 n2 k5 I	FLAWED	right	1bdaeb9930c48a00
+mt	MT16523 n2 k5 S	FLAWED	right	1bdaeb9930c48a00
+mt	MT16523 n2 k5 U	FLAWED	right	1bdaeb9930c48a00
+mt	MT17031 n4 k4 I	FLAWED	right	8b11c8eff401bec0
+mt	MT17031 n4 k4 S	FLAWED	right	8b11c8eff401bec0
+mt	MT17031 n4 k4 U	FLAWED	right	8b11c8eff401bec0
+mt	MT17139 n4 k5 I	FLAWED	right	b77550f116589dfb
+mt	MT17139 n4 k5 S	FLAWED	right	b77550f116589dfb
+mt	MT17139 n4 k5 U	FLAWED	right	b77550f116589dfb
+mt	MT1764 n4 k1 I	right	right	23664e50b91103ad
+mt	MT1764 n4 k1 S	right	right	23664e50b91103ad
+mt	MT1764 n4 k1 U	right	right	23664e50b91103ad
+mt	MT18181 n4 k5 I	FLAWED	right	a5be67fb7675770e
+mt	MT18181 n4 k5 S	FLAWED	right	a5be67fb7675770e
+mt	MT18181 n4 k5 U	FLAWED	right	a5be67fb7675770e
+mt	MT18577 n4 k4 I	FLAWED	right	e99b4135a9cf6e63
+mt	MT18577 n4 k4 S	FLAWED	right	e99b4135a9cf6e63
+mt	MT18577 n4 k4 U	FLAWED	right	e99b4135a9cf6e63
+mt	MT18973 n3 k5 I	FLAWED	right	9821d9339149f543
+mt	MT18973 n3 k5 S	FLAWED	right	9821d9339149f543
+mt	MT18973 n3 k5 U	FLAWED	right	9821d9339149f543
+mt	MT19476 n3 k5 I	right	right	a78116d2b67a765e
+mt	MT19763 n3 k3 I	FLAWED	right	cfd0becf949f4ad
+mt	MT19763 n3 k3 S	FLAWED	right	cfd0becf949f4ad
+mt	MT19763 n3 k3 U	FLAWED	right	cfd0becf949f4ad
+mt	MT19943 n3 k4 I	right	right	89fa557c4664a887
+mt	MT19943 n3 k4 S	right	right	89fa557c4664a887
+mt	MT19943 n3 k4 U	right	right	89fa557c4664a887
+mt	MT20088 n4 k3 I	refused	right	ed6b94dd05c952d
+mt	MT20088 n4 k3 S	refused	right	ed6b94dd05c952d
+mt	MT20088 n4 k3 U	refused	right	ed6b94dd05c952d
+mt	MT20307 n4 k4 I	right	right	6f9500b26bee8464
+mt	MT2053 n4 k1 I	right	right	a83018c4f6d90253
+mt	MT2053 n4 k1 S	right	right	a83018c4f6d90253
+mt	MT2053 n4 k1 U	right	right	a83018c4f6d90253
+mt	MT20557 n3 k4 I	FLAWED	right	60848b1063f66da4
+mt	MT20557 n3 k4 S	FLAWED	right	60848b1063f66da4
+mt	MT22107 n2 k4 I	right	right	1f4ff114bc49a9c9
+mt	MT22107 n2 k4 S	right	right	1f4ff114bc49a9c9
+mt	MT22107 n2 k4 U	right	right	1f4ff114bc49a9c9
+mt	MT22249 n3 k3 I	right	right	8a248ffd803f7d23
+mt	MT22249 n3 k3 S	right	right	8a248ffd803f7d23
+mt	MT22249 n3 k3 U	right	right	8a248ffd803f7d23
+mt	MT22359 n2 k4 I	FLAWED	right	a0890305134a052f
+mt	MT22359 n2 k4 S	FLAWED	right	a0890305134a052f
+mt	MT22359 n2 k4 U	FLAWED	right	a0890305134a052f
+mt	MT22899 n4 k4 I	right	right	e90eef323d42ade
+mt	MT22899 n4 k4 S	right	right	e90eef323d42ade
+mt	MT22899 n4 k4 U	right	right	e90eef323d42ade
+mt	MT23690 n2 k4 I	FLAWED	right	335b4083c4ffa21e
+mt	MT23690 n2 k4 S	FLAWED	right	335b4083c4ffa21e
+mt	MT23690 n2 k4 U	FLAWED	right	335b4083c4ffa21e
+mt	MT24300 n2 k2 I	right	right	b49d8706c6183389
+mt	MT24375 n2 k3 I	FLAWED	right	985a0c859cee06fa
+mt	MT24375 n2 k3 S	FLAWED	right	985a0c859cee06fa
+mt	MT24375 n2 k3 U	FLAWED	right	985a0c859cee06fa
+mt	MT24444 n4 k4 I	right	right	bd0170ee2250660d
+mt	MT24444 n4 k4 S	right	right	bd0170ee2250660d
+mt	MT24444 n4 k4 U	right	right	bd0170ee2250660d
+mt	MT24516 n4 k2 I	FLAWED	right	46555b85366ec195
+mt	MT24516 n4 k2 S	FLAWED	right	46555b85366ec195
+mt	MT24516 n4 k2 U	FLAWED	right	46555b85366ec195
+mt	MT24768 n4 k4 U	FLAWED	right	dca0d74a611a124
+mt	MT25058 n3 k4 I	FLAWED	right	12f94c87c2334d4
+mt	MT25058 n3 k4 S	FLAWED	right	12f94c87c2334d4
+mt	MT25058 n3 k4 U	FLAWED	right	12f94c87c2334d4
+mt	MT25776 n4 k3 I	right	right	ccfeef850bcd9c05
+mt	MT25776 n4 k3 S	right	right	ccfeef850bcd9c05
+mt	MT25776 n4 k3 U	right	right	ccfeef850bcd9c05
+mt	MT2595 n4 k1 I	FLAWED	right	6511d30aa8751f2e
+mt	MT2595 n4 k1 S	FLAWED	right	6511d30aa8751f2e
+mt	MT2595 n4 k1 U	right	right	6511d30aa8751f2e
+mt	MT26317 n4 k3 U	FLAWED	right	26df9027a41524a2
+mt	MT26535 n4 k3 I	FLAWED	right	e34ca54c87e6d92f
+mt	MT26535 n4 k3 S	FLAWED	right	e34ca54c87e6d92f
+mt	MT26535 n4 k3 U	FLAWED	right	e34ca54c87e6d92f
+mt	MT27541 n3 k2 I	right	right	d0d9b5f070160720
+mt	MT27647 n3 k1 U	FLAWED	right	ecadbe8faba993c9
+mt	MT28152 n4 k3 U	right	right	9828018cfb16d8ba
+mt	MT30024 n3 k3 I	right	right	66e5f1c4fc46145f
+mt	MT32004 n4 k2 I	FLAWED	right	f5a14a5c5cf77cf7
+mt	MT32004 n4 k2 S	FLAWED	right	f5a14a5c5cf77cf7
+mt	MT32004 n4 k2 U	FLAWED	right	f5a14a5c5cf77cf7
+mt	MT33409 n3 k2 I	FLAWED	right	abe7e787d1ef9a52
+mt	MT33409 n3 k2 S	FLAWED	right	abe7e787d1ef9a52
+mt	MT33409 n3 k2 U	right	right	abe7e787d1ef9a52
+mt	MT33663 n4 k2 I	FLAWED	right	6d08dcdfa46d983
+mt	MT33663 n4 k2 S	FLAWED	right	6d08dcdfa46d983
+mt	MT33663 n4 k2 U	FLAWED	right	6d08dcdfa46d983
+mt	MT34454 n3 k2 I	FLAWED	right	f913b58990bfc7f2
+mt	MT34454 n3 k2 S	FLAWED	right	f913b58990bfc7f2
+mt	MT34454 n3 k2 U	FLAWED	right	f913b58990bfc7f2
+mt	MT34634 n4 k1 U	FLAWED	right	de4fb2592e4710c9
+mt	MT34813 n4 k3 U	FLAWED	right	3ff6a3357713862
+mt	MT34995 n4 k2 U	FLAWED	right	c16ec970b46336e1
+mt	MT35028 n4 k2 I	right	right	f6bf23df38572705
+mt	MT35028 n4 k2 S	right	right	f6bf23df38572705
+mt	MT35028 n4 k2 U	FLAWED	right	f6bf23df38572705
+mt	MT35389 n4 k1 I	FLAWED	right	7a418d9d28728b15
+mt	MT35389 n4 k1 S	FLAWED	right	7a418d9d28728b15
+mt	MT35389 n4 k1 U	FLAWED	right	7a418d9d28728b15
+mt	MT37116 n4 k2 I	right	refused	424ffd6a9bf427d7
+mt	MT37116 n4 k2 S	right	refused	424ffd6a9bf427d7
+mt	MT37116 n4 k2 U	right	refused	424ffd6a9bf427d7
+mt	MT37872 n4 k1 I	right	right	52428fc5caececa1
+mt	MT37872 n4 k1 S	right	right	52428fc5caececa1
+mt	MT37872 n4 k1 U	right	right	52428fc5caececa1
+mt	MT39023 n4 k0 I	FLAWED	right	b0ed65e040a26af8
+mt	MT39023 n4 k0 S	FLAWED	right	b0ed65e040a26af8
+mt	MT39923 n3 k1 I	FLAWED	right	a3b6cc3b52a2c122
+mt	MT39923 n3 k1 S	FLAWED	right	a3b6cc3b52a2c122
+mt	MT39923 n3 k1 U	FLAWED	right	a3b6cc3b52a2c122
+mt	MT40212 n3 k1 I	right	right	ddeb96c8d792b3ef
+mt	MT40212 n3 k1 S	right	right	ddeb96c8d792b3ef
+mt	MT40212 n3 k1 U	right	right	ddeb96c8d792b3ef
+mt	MT40321 n3 k2 I	FLAWED	right	1a51ffe88d35b41b
+mt	MT40321 n3 k2 S	FLAWED	right	1a51ffe88d35b41b
+mt	MT40321 n3 k2 U	FLAWED	right	1a51ffe88d35b41b
+mt	MT40679 n4 k0 U	FLAWED	right	e2f302a4be9ca804
+mt	MT4179 n4 k0 I	right	right	11266727333ad5ab
+mt	MT4179 n4 k0 S	right	right	11266727333ad5ab
+mt	MT4179 n4 k0 U	FLAWED	right	11266727333ad5ab
+mt	MT4322 n4 k0 U	FLAWED	right	ff3f7b722fd1a1a7
+mt	MT43707 n2 k1 I	right	right	1c97588f39b96e7f
+mt	MT43707 n2 k1 S	right	right	1c97588f39b96e7f
+mt	MT43707 n2 k1 U	right	right	1c97588f39b96e7f
+mt	MT4499 n3 k5 I	FLAWED	right	fe5ec5df801dd8d9
+mt	MT4499 n3 k5 S	FLAWED	right	fe5ec5df801dd8d9
+mt	MT4499 n3 k5 U	FLAWED	right	fe5ec5df801dd8d9
+mt	MT4537 n3 k5 I	FLAWED	right	40467d1019cbec54
+mt	MT4537 n3 k5 S	FLAWED	right	40467d1019cbec54
+mt	MT4537 n3 k5 U	FLAWED	right	40467d1019cbec54
+mt	MT46656 n3 k1 I	right	right	d3f742d20418348
+mt	MT46656 n3 k1 S	right	right	d3f742d20418348
+mt	MT46656 n3 k1 U	FLAWED	right	d3f742d20418348
+mt	MT48025 n2 k5 I	FLAWED	right	43ce06eefc72df0f
+mt	MT48025 n2 k5 S	FLAWED	right	43ce06eefc72df0f
+mt	MT48025 n2 k5 U	FLAWED	right	43ce06eefc72df0f
+mt	MT48098 n4 k5 I	right	right	8c58f06b75cd5c6c
+mt	MT48098 n4 k5 S	right	right	8c58f06b75cd5c6c
+mt	MT48098 n4 k5 U	FLAWED	right	8c58f06b75cd5c6c
+mt	MT4825 n4 k5 I	FLAWED	right	b37ac56b606c17bf
+mt	MT4825 n4 k5 S	FLAWED	right	b37ac56b606c17bf
+mt	MT4825 n4 k5 U	FLAWED	right	b37ac56b606c17bf
+mt	MT48275 n4 k5 I	right	right	ef88dc6596e56bad
+mt	MT48275 n4 k5 S	right	right	ef88dc6596e56bad
+mt	MT48275 n4 k5 U	right	right	ef88dc6596e56bad
+mt	MT48279 n4 k1 I	FLAWED	right	1f504f743553aa5f
+mt	MT48279 n4 k1 S	FLAWED	right	1f504f743553aa5f
+mt	MT48279 n4 k1 U	FLAWED	right	1f504f743553aa5f
+mt	MT48351 n3 k1 I	right	right	bef823102bd1a9a3
+mt	MT48351 n3 k1 S	right	right	bef823102bd1a9a3
+mt	MT48351 n3 k1 U	right	right	bef823102bd1a9a3
+mt	MT48565 n4 k5 I	FLAWED	right	a7d944796b80dd2a
+mt	MT48565 n4 k5 S	FLAWED	right	a7d944796b80dd2a
+mt	MT48565 n4 k5 U	FLAWED	right	a7d944796b80dd2a
+mt	MT48889 n4 k5 I	right	right	bd61f4b6744f81f5
+mt	MT48889 n4 k5 S	right	right	bd61f4b6744f81f5
+mt	MT48889 n4 k5 U	right	right	bd61f4b6744f81f5
+mt	MT49103 n4 k5 I	right	right	11d4fb1d0cee56a0
+mt	MT49103 n4 k5 S	right	right	11d4fb1d0cee56a0
+mt	MT49103 n4 k5 U	right	right	11d4fb1d0cee56a0
+mt	MT49283 n4 k5 I	right	refused	73ca2697cada59a7
+mt	MT49283 n4 k5 S	right	refused	73ca2697cada59a7
+mt	MT49283 n4 k5 U	right	refused	73ca2697cada59a7
+mt	MT49897 n4 k5 I	right	right	5c0dbfeb15c53e0a
+mt	MT49969 n3 k5 I	right	right	312f129c81631ad9
+mt	MT49969 n3 k5 U	right	right	312f129c81631ad9
+mt	MT49970 n2 k5 I	FLAWED	right	e42b90ed6fcf2b4c
+mt	MT49970 n2 k5 S	FLAWED	right	e42b90ed6fcf2b4c
+mt	MT49970 n2 k5 U	FLAWED	right	e42b90ed6fcf2b4c
+mt	MT51049 n2 k5 I	right	right	3f6994ea34d35b1a
+mt	MT51049 n2 k5 S	right	right	3f6994ea34d35b1a
+mt	MT51049 n2 k5 U	right	right	3f6994ea34d35b1a
+mt	MT53243 n4 k4 I	right	right	d633eaf3ba04a785
+mt	MT53243 n4 k4 S	right	right	d633eaf3ba04a785
+mt	MT53315 n4 k5 I	FLAWED	right	d116d0b77f9f76c8
+mt	MT53315 n4 k5 S	FLAWED	right	d116d0b77f9f76c8
+mt	MT53315 n4 k5 U	FLAWED	right	d116d0b77f9f76c8
+mt	MT5365 n3 k5 I	right	right	2bf7ef78f82f48f7
+mt	MT54253 n3 k5 I	FLAWED	right	265ca5f1045d4ef5
+mt	MT54253 n3 k5 S	FLAWED	right	265ca5f1045d4ef5
+mt	MT54253 n3 k5 U	FLAWED	right	265ca5f1045d4ef5
+mt	MT54467 n3 k5 I	FLAWED	right	39ec861d01a1ef7a
+mt	MT54467 n3 k5 S	FLAWED	right	39ec861d01a1ef7a
+mt	MT54467 n3 k5 U	FLAWED	right	39ec861d01a1ef7a
+mt	MT54755 n4 k5 I	FLAWED	right	8a2a3b5cc9ceb22f
+mt	MT54755 n4 k5 S	FLAWED	right	8a2a3b5cc9ceb22f
+mt	MT54755 n4 k5 U	FLAWED	right	8a2a3b5cc9ceb22f
+mt	MT5507 n3 k5 I	FLAWED	right	a3156e1e114f5f16
+mt	MT5507 n3 k5 S	FLAWED	right	a3156e1e114f5f16
+mt	MT5507 n3 k5 U	FLAWED	right	a3156e1e114f5f16
+mt	MT55187 n3 k4 I	FLAWED	right	5df135a157b1fa24
+mt	MT55187 n3 k4 S	FLAWED	right	5df135a157b1fa24
+mt	MT55187 n3 k4 U	FLAWED	right	5df135a157b1fa24
+mt	MT55333 n2 k5 I	FLAWED	right	38f61f07dc4c9063
+mt	MT55333 n2 k5 U	FLAWED	right	38f61f07dc4c9063
+mt	MT55335 n3 k5 I	FLAWED	right	8de8500c864ad3d3
+mt	MT55335 n3 k5 S	FLAWED	right	8de8500c864ad3d3
+mt	MT55335 n3 k5 U	FLAWED	right	8de8500c864ad3d3
+mt	MT5543 n2 k5 I	right	right	ba7fd1b59f37489
+mt	MT5543 n2 k5 S	right	right	ba7fd1b59f37489
+mt	MT5543 n2 k5 U	right	right	ba7fd1b59f37489
+mt	MT55766 n2 k4 U	FLAWED	right	5319eef79d77bbc1
+mt	MT56268 n4 k4 I	FLAWED	right	37b5c87625bd456f
+mt	MT56268 n4 k4 S	FLAWED	right	37b5c87625bd456f
+mt	MT56268 n4 k4 U	FLAWED	right	37b5c87625bd456f
+mt	MT56843 n4 k5 I	FLAWED	right	ba6f975cec49d273
+mt	MT56843 n4 k5 S	FLAWED	right	ba6f975cec49d273
+mt	MT56843 n4 k5 U	FLAWED	right	ba6f975cec49d273
+mt	MT57024 n4 k4 I	right	right	a406378d9066d155
+mt	MT57024 n4 k4 S	right	right	a406378d9066d155
+mt	MT57024 n4 k4 U	FLAWED	right	a406378d9066d155
+mt	MT57060 n2 k4 I	FLAWED	right	cbf6ed96a61cd518
+mt	MT57060 n2 k4 S	FLAWED	right	cbf6ed96a61cd518
+mt	MT57060 n2 k4 U	FLAWED	right	cbf6ed96a61cd518
+mt	MT578 n4 k2 I	right	right	2acf6f0a28f1eee9
+mt	MT578 n4 k2 S	right	right	2acf6f0a28f1eee9
+mt	MT578 n4 k2 U	FLAWED	right	2acf6f0a28f1eee9
+mt	MT57855 n3 k4 I	FLAWED	right	13c8349791b45691
+mt	MT57855 n3 k4 S	FLAWED	right	13c8349791b45691
+mt	MT57855 n3 k4 U	FLAWED	right	13c8349791b45691
+mt	MT58211 n2 k5 I	FLAWED	right	80576f33e985a879
+mt	MT58211 n2 k5 S	FLAWED	right	80576f33e985a879
+mt	MT58211 n2 k5 U	FLAWED	right	80576f33e985a879
+mt	MT58215 n2 k5 I	FLAWED	right	521b6e7483898804
+mt	MT58215 n2 k5 S	FLAWED	right	521b6e7483898804
+mt	MT58215 n2 k5 U	FLAWED	right	521b6e7483898804
+mt	MT58247 n3 k3 I	right	right	80f2298ec8dcefc3
+mt	MT58247 n3 k3 S	right	right	80f2298ec8dcefc3
+mt	MT58247 n3 k3 U	right	right	80f2298ec8dcefc3
+mt	MT58467 n2 k4 I	FLAWED	right	c145b5a8d9a1fae0
+mt	MT58467 n2 k4 S	FLAWED	right	c145b5a8d9a1fae0
+mt	MT58467 n2 k4 U	FLAWED	right	c145b5a8d9a1fae0
+mt	MT58935 n3 k4 I	FLAWED	right	e3a5be2f6e811d51
+mt	MT58935 n3 k4 S	FLAWED	right	e3a5be2f6e811d51
+mt	MT58935 n3 k4 U	FLAWED	right	e3a5be2f6e811d51
+mt	MT60806 n2 k4 I	FLAWED	right	3c7948318176789a
+mt	MT60806 n2 k4 S	FLAWED	right	3c7948318176789a
+mt	MT60806 n2 k4 U	FLAWED	right	3c7948318176789a
+mt	MT61021 n2 k4 I	right	refused	6fdf7a35a061ff2b
+mt	MT61021 n2 k4 S	right	refused	6fdf7a35a061ff2b
+mt	MT61021 n2 k4 U	right	refused	6fdf7a35a061ff2b
+mt	MT61164 n4 k5 I	FLAWED	right	38d8ec9b99195ccc
+mt	MT61164 n4 k5 S	FLAWED	right	38d8ec9b99195ccc
+mt	MT61164 n4 k5 U	FLAWED	right	38d8ec9b99195ccc
+mt	MT61271 n3 k4 I	right	right	5f855094852be742
+mt	MT61272 n2 k4 I	FLAWED	right	c3fbb25fbf0964c5
+mt	MT61272 n2 k4 S	FLAWED	right	c3fbb25fbf0964c5
+mt	MT61272 n2 k4 U	FLAWED	right	c3fbb25fbf0964c5
+mt	MT62208 n3 k5 I	right	right	427be843890645dd
+mt	MT62208 n3 k5 S	right	right	427be843890645dd
+mt	MT62208 n3 k5 U	right	right	427be843890645dd
+mt	MT62964 n3 k4 I	refused	right	ffa53a2caad4ad4c
+mt	MT62964 n3 k4 S	refused	right	ffa53a2caad4ad4c
+mt	MT62964 n3 k4 U	refused	right	ffa53a2caad4ad4c
+mt	MT63035 n3 k3 I	right	right	d95fdfbea4558f05
+mt	MT63035 n3 k3 S	right	right	d95fdfbea4558f05
+mt	MT63035 n3 k3 U	right	right	d95fdfbea4558f05
+mt	MT63326 n2 k5 I	FLAWED	right	408489d46c9f7113
+mt	MT63326 n2 k5 S	FLAWED	right	408489d46c9f7113
+mt	MT63326 n2 k5 U	FLAWED	right	408489d46c9f7113
+mt	MT63506 n2 k4 I	FLAWED	right	9489d7271e6d3f7e
+mt	MT63506 n2 k4 S	FLAWED	right	9489d7271e6d3f7e
+mt	MT63506 n2 k4 U	FLAWED	right	9489d7271e6d3f7e
+mt	MT63974 n4 k4 I	right	right	e8ae3dde769acf40
+mt	MT63974 n4 k4 S	right	right	e8ae3dde769acf40
+mt	MT64009 n4 k4 I	FLAWED	right	ead0cb7a46506cdc
+mt	MT64009 n4 k4 S	FLAWED	right	ead0cb7a46506cdc
+mt	MT64009 n4 k4 U	FLAWED	right	ead0cb7a46506cdc
+mt	MT6410 n3 k5 I	refused	right	c1bac8d0ccb8f616
+mt	MT6410 n3 k5 S	refused	right	c1bac8d0ccb8f616
+mt	MT6410 n3 k5 U	refused	right	c1bac8d0ccb8f616
+mt	MT64331 n4 k3 U	right	right	e9be0fdf277b286e
+mt	MT65271 n2 k3 I	right	right	9c18ffc974f85326
+mt	MT65271 n2 k3 S	right	right	9c18ffc974f85326
+mt	MT65271 n2 k3 U	right	right	9c18ffc974f85326
+mt	MT65846 n2 k3 I	right	right	19f942d6ce5073d6
+mt	MT66026 n2 k3 I	FLAWED	right	bdd46cd461df90ed
+mt	MT66026 n2 k3 S	FLAWED	right	bdd46cd461df90ed
+mt	MT66026 n2 k3 U	FLAWED	right	bdd46cd461df90ed
+mt	MT66133 n4 k4 I	right	right	a3a7ecf5f34c18ff
+mt	MT66567 n3 k3 I	FLAWED	right	43bbf39b6d4c793d
+mt	MT66567 n3 k3 S	FLAWED	right	43bbf39b6d4c793d
+mt	MT66567 n3 k3 U	FLAWED	right	43bbf39b6d4c793d
+mt	MT68473 n4 k3 I	right	right	a1b9422a2c080053
+mt	MT68473 n4 k3 S	right	right	a1b9422a2c080053
+mt	MT68473 n4 k3 U	FLAWED	right	a1b9422a2c080053
+mt	MT69768 n3 k3 I	FLAWED	right	2a185e6a7c04d70d
+mt	MT69768 n3 k3 S	FLAWED	right	2a185e6a7c04d70d
+mt	MT69768 n3 k3 U	FLAWED	right	2a185e6a7c04d70d
+mt	MT70057 n4 k3 I	right	right	a278c2946a7a932a
+mt	MT70057 n4 k3 U	right	right	a278c2946a7a932a
+mt	MT70271 n4 k3 I	right	right	76c03fc687c13539
+mt	MT70271 n4 k3 S	right	right	76c03fc687c13539
+mt	MT70271 n4 k3 U	right	right	76c03fc687c13539
+mt	MT71102 n4 k3 U	right	right	b900efd595688fb6
+mt	MT71246 n3 k4 I	FLAWED	right	b7645521e46b1ea0
+mt	MT71246 n3 k4 S	FLAWED	right	b7645521e46b1ea0
+mt	MT71246 n3 k4 U	FLAWED	right	b7645521e46b1ea0
+mt	MT71425 n4 k3 U	FLAWED	right	995b80e0c3735b95
+mt	MT71535 n3 k4 I	FLAWED	right	4e272dc91fc89cd7
+mt	MT71535 n3 k4 S	FLAWED	right	4e272dc91fc89cd7
+mt	MT71535 n3 k4 U	FLAWED	right	4e272dc91fc89cd7
+mt	MT719 n4 k1 I	right	right	fbb6247c54c368f5
+mt	MT719 n4 k1 S	right	right	fbb6247c54c368f5
+mt	MT719 n4 k1 U	right	right	fbb6247c54c368f5
+mt	MT73224 n4 k3 I	FLAWED	right	6ab0e6dc456dcf
+mt	MT73224 n4 k3 S	FLAWED	right	6ab0e6dc456dcf
+mt	MT73224 n4 k3 U	right	right	6ab0e6dc456dcf
+mt	MT73911 n4 k3 I	right	right	8e7ec5a2ff0a0908
+mt	MT73911 n4 k3 S	right	right	8e7ec5a2ff0a0908
+mt	MT73911 n4 k3 U	right	right	8e7ec5a2ff0a0908
+mt	MT7488 n2 k5 I	FLAWED	right	1eac974d198368bc
+mt	MT7488 n2 k5 S	FLAWED	right	1eac974d198368bc
+mt	MT7488 n2 k5 U	FLAWED	right	1eac974d198368bc
+mt	MT75383 n4 k1 I	FLAWED	right	4cdf6a66001b9ed2
+mt	MT75383 n4 k1 S	FLAWED	right	4cdf6a66001b9ed2
+mt	MT75781 n4 k2 I	right	right	f5bec7dca1fc97d7
+mt	MT76645 n2 k2 I	right	right	b32086124b51ba30
+mt	MT76971 n2 k2 I	FLAWED	right	ebbb0eef2b6d11ec
+mt	MT76971 n2 k2 S	FLAWED	right	ebbb0eef2b6d11ec
+mt	MT76971 n2 k2 U	FLAWED	right	ebbb0eef2b6d11ec
+mt	MT7705 n3 k5 I	FLAWED	right	e830888c5849e7fa
+mt	MT7705 n3 k5 S	FLAWED	right	e830888c5849e7fa
+mt	MT7705 n3 k5 U	FLAWED	right	e830888c5849e7fa
+mt	MT77365 n3 k1 I	right	right	3eb9b7daf1956ddc
+mt	MT77365 n3 k1 S	right	right	3eb9b7daf1956ddc
+mt	MT77365 n3 k1 U	right	right	3eb9b7daf1956ddc
+mt	MT7920 n2 k5 I	FLAWED	right	9eed6ae076c78f9a
+mt	MT7920 n2 k5 S	FLAWED	right	9eed6ae076c78f9a
+mt	MT7920 n2 k5 U	FLAWED	right	9eed6ae076c78f9a
+mt	MT79489 n4 k1 I	refused	right	e3b89582046ce809
+mt	MT79489 n4 k1 S	refused	right	e3b89582046ce809
+mt	MT79489 n4 k1 U	refused	right	e3b89582046ce809
+mt	MT795 n3 k1 I	right	right	f3b4c561511cdff9
+mt	MT795 n3 k1 S	right	right	f3b4c561511cdff9
+mt	MT795 n3 k1 U	right	right	f3b4c561511cdff9
+mt	MT80099 n4 k2 I	FLAWED	right	6a18001e3fc9e81
+mt	MT80099 n4 k2 U	FLAWED	right	6a18001e3fc9e81
+mt	MT81109 n2 k1 I	right	right	223c59fbb02dbb41
+mt	MT81109 n2 k1 S	right	right	223c59fbb02dbb41
+mt	MT81109 n2 k1 U	right	right	223c59fbb02dbb41
+mt	MT81505 n4 k2 I	FLAWED	right	56af0060f9d12753
+mt	MT81505 n4 k2 S	FLAWED	right	56af0060f9d12753
+mt	MT81505 n4 k2 U	FLAWED	right	56af0060f9d12753
+mt	MT81935 n4 k2 I	refused	right	cc24a6498a37745f
+mt	MT81935 n4 k2 U	refused	right	cc24a6498a37745f
+mt	MT82728 n4 k1 I	right	right	ff555cf563d54485
+mt	MT82728 n4 k1 S	right	right	ff555cf563d54485
+mt	MT82728 n4 k1 U	right	right	ff555cf563d54485
+mt	MT82765 n4 k2 I	refused	right	a02d4ac130a7082f
+mt	MT82765 n4 k2 S	refused	right	a02d4ac130a7082f
+mt	MT82765 n4 k2 U	refused	right	a02d4ac130a7082f
+mt	MT82839 n2 k2 I	FLAWED	right	5d01670dd58c2909
+mt	MT82839 n2 k2 S	FLAWED	right	5d01670dd58c2909
+mt	MT82839 n2 k2 U	FLAWED	right	5d01670dd58c2909
+mt	MT83303 n3 k0 I	right	right	931362b569eead6e
+mt	MT83303 n3 k0 S	right	right	931362b569eead6e
+mt	MT83303 n3 k0 U	right	right	931362b569eead6e
+mt	MT84063 n3 k1 I	FLAWED	right	3031a766306fa42b
+mt	MT84063 n3 k1 S	FLAWED	right	3031a766306fa42b
+mt	MT85320 n4 k1 I	FLAWED	right	dc8982168fe6dda1
+mt	MT85320 n4 k1 S	FLAWED	right	dc8982168fe6dda1
+mt	MT85320 n4 k1 U	right	right	dc8982168fe6dda1
+mt	MT85609 n4 k1 I	FLAWED	right	58982472485a3cd1
+mt	MT85609 n4 k1 S	FLAWED	right	58982472485a3cd1
+mt	MT85609 n4 k1 U	right	right	58982472485a3cd1
+mt	MT86255 n2 k0 I	FLAWED	right	1ce0b040a0ea6e48
+mt	MT86255 n2 k0 S	FLAWED	right	1ce0b040a0ea6e48
+mt	MT86255 n2 k0 U	right	right	1ce0b040a0ea6e48
+mt	MT8786 n4 k5 I	right	right	634a03a4d458050a
+mt	MT8786 n4 k5 S	right	right	634a03a4d458050a
+mt	MT8786 n4 k5 U	right	right	634a03a4d458050a
+mt	MT88669 n2 k5 I	FLAWED	right	e60f2387208a6ca1
+mt	MT88669 n2 k5 S	FLAWED	right	e60f2387208a6ca1
+mt	MT88669 n2 k5 U	FLAWED	right	e60f2387208a6ca1
+mt	MT88670 n2 k1 I	FLAWED	right	e94abed023b4cd57
+mt	MT88670 n2 k1 S	FLAWED	right	e94abed023b4cd57
+mt	MT88670 n2 k1 U	FLAWED	right	e94abed023b4cd57
+mt	MT88848 n4 k1 I	FLAWED	right	5acc150b41948d5e
+mt	MT88848 n4 k1 S	FLAWED	right	5acc150b41948d5e
+mt	MT88848 n4 k1 U	right	right	5acc150b41948d5e
+mt	MT89243 n3 k0 I	FLAWED	right	b4a79bd7c90cea81
+mt	MT89243 n3 k0 S	FLAWED	right	b4a79bd7c90cea81
+mt	MT89352 n4 k1 I	right	right	646f18d50fadbb3e
+mt	MT89352 n4 k1 S	right	right	646f18d50fadbb3e
+mt	MT89352 n4 k1 U	right	right	646f18d50fadbb3e
+mt	MT89713 n3 k5 I	right	right	adddd06561562a27
+mt	MT89713 n3 k5 S	right	right	adddd06561562a27
+mt	MT89713 n3 k5 U	right	right	adddd06561562a27
+mt	MT89893 n4 k1 I	right	right	fbb24b59f1331536
+mt	MT89893 n4 k1 S	right	right	fbb24b59f1331536
+mt	MT89893 n4 k1 U	right	right	fbb24b59f1331536
+mt	MT9146 n2 k5 U	FLAWED	right	92779f6e4a1ca951
+mt	MT9252 n2 k4 I	FLAWED	right	6cdd262511d0f470
+mt	MT9252 n2 k4 S	FLAWED	right	6cdd262511d0f470
+mt	MT9395 n3 k0 I	right	right	2ccc5acede9c51ac
+mt	MT9395 n3 k0 S	right	right	2ccc5acede9c51ac
+mt	MT9395 n3 k0 U	FLAWED	right	2ccc5acede9c51ac
+mt	MT9576 n4 k5 I	FLAWED	right	f5d4baa33ff4ae85
+mt	MT9576 n4 k5 S	FLAWED	right	f5d4baa33ff4ae85
+mt	MT9576 n4 k5 U	FLAWED	right	f5d4baa33ff4ae85
+mt	MT9937 n4 k5 I	FLAWED	right	b132a36bccfb04f
+mt	MT9937 n4 k5 S	FLAWED	right	b132a36bccfb04f
+mt	MT9937 n4 k5 U	FLAWED	right	b132a36bccfb04f
