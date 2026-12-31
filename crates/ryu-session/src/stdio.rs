@@ -43,12 +43,6 @@ pub trait Script: Serve {
         params: Option<Value>,
         job: &Job,
     ) -> Result<Answer>;
-    /// Whether `method` writes the project's files: refused, not answered in
-    /// this process, while the daemon is still starting. Every one, unless
-    /// the product knows better.
-    fn writes(_method: &str, _params: Option<&Value>) -> bool {
-        true
-    }
     /// Before the process ends with a session of its own (ryucad's shared
     /// cache flush). Nothing by default.
     fn finish(slot: &Option<Self::Session>) {
@@ -449,7 +443,7 @@ pub fn serve<S: Script, R: BufRead, W: Write + Send + 'static>(
             Ok(Ok(link)) => Via::Daemon(Some(link)),
             // A refused hello is the script's to fix (its --as).
             Ok(Err(e)) => return Err(e),
-            // The first request asks again, and is refused or answered here.
+            // The first request asks again, or is answered here.
             Err(e) if starting(&e) => Via::Daemon(None),
             Err(e) => {
                 warn::<S>(&format!("{}; running in process", e.message));
@@ -491,25 +485,19 @@ pub fn serve<S: Script, R: BufRead, W: Write + Send + 'static>(
         };
         let ok = match sent {
             Sent::Answered(ok) => ok,
-            // The daemon is still starting: a write is refused, a read
-            // answered here, and the next request asks for it again.
+            // The daemon is still starting: this request is answered here,
+            // and the next one asks for it again.
             Sent::Undelivered(line, e) if starting(&e) => {
-                let writes = S::writes(&line.method, line.params.as_ref());
-                match crate::client::instead(e, writes) {
-                    Err(e) => stdout(write_answer(out, &line.id, Err(e)))?,
-                    Ok(warning) => {
-                        warn::<S>(&warning);
-                        let here = &mut None;
-                        stdout(answer_local::<S, W>(
-                            here,
-                            opts,
-                            me.as_deref(),
-                            line,
-                            out,
-                            stop,
-                        ))?
-                    }
-                }
+                warn::<S>(&crate::client::ran_here(&e));
+                let here = &mut None;
+                stdout(answer_local::<S, W>(
+                    here,
+                    opts,
+                    me.as_deref(),
+                    line,
+                    out,
+                    stop,
+                ))?
             }
             // Never delivered: this request, and the rest of the run, in
             // this process (decision 3).
@@ -587,7 +575,12 @@ fn answer_local<S: Script, W: Write + Send + 'static>(
             }
         }
     };
-    let answer = S::local(slot, me, &opts.root, &line.method, params, &job);
+    let writes = S::parse(&line.method, params.clone()).is_ok_and(|r| <S as Serve>::writes(&r));
+    let held = match writes {
+        true => crate::lock::take::<S>(&opts.root, &line.method, &job).map(Some),
+        false => Ok(None),
+    };
+    let answer = held.and_then(|_held| S::local(slot, me, &opts.root, &line.method, params, &job));
     // Its last progress line, as a daemon sends it.
     job.finish();
     stop.end();
@@ -723,10 +716,6 @@ mod tests {
 
         fn find_root(here: &Path) -> Result<PathBuf> {
             Ok(here.to_path_buf())
-        }
-
-        fn writes(method: &str, _: Option<&Value>) -> bool {
-            method == "long"
         }
 
         fn local(
