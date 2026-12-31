@@ -1,0 +1,41 @@
+# Throwaway: does #1975's fix work on 0.4? Never merged.
+name: zz ryueda 0.4.4 levels trial
+on:
+  push:
+    branches: [scratch/ryueda-0.4.4-levels-ci]
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  compile:
+    name: check and clippy (ryueda, ryueda-app)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          add-rust-environment-hash-key: false
+          shared-key: clippy-${{ hashFiles('**/Cargo.lock') }}-
+          save-if: false
+      - run: cargo fmt --all --check
+      - name: check
+        run: cargo check -p ryu-doc -p ryueda -p ryueda-app --all-targets --keep-going
+      - name: clippy
+        if: ${{ !cancelled() }}
+        run: cargo clippy -p ryu-doc -p ryueda -p ryueda-app --all-targets --keep-going -- -D warnings
+  suite:
+    name: ryueda's debug suite
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          add-rust-environment-hash-key: false
+          shared-key: clippy-${{ hashFiles('**/Cargo.lock') }}-
+          save-if: false
+      - run: cargo test --profile ci -p ryueda --lib
+      - if: ${{ !cancelled() }}
+        run: cargo test --profile ci -p ryueda --no-fail-fast --tests
