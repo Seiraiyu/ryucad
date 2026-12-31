@@ -1826,6 +1826,13 @@ details! {
         key("candidates", Arr, "Each object it names, in the form the command reads."),
         key("param", Str, "The parameter it was given for, when one: `board` for a value that names a board and an item."),
     ],
+    DependencyUrlCredential => [
+        key("param", Str, "The parameter that holds the address, when it is being added: `url`."),
+        key("project", Str, "The dependency's project ID."),
+        key("alias", Str, "The library's alias."),
+        key("path", Str, "The file that holds the address."),
+        key("pointer", Str, "The address's JSON pointer in the project's file."),
+    ],
     Busy => [
         key("pid", Num, "The process writing to the project."),
         key("method", Str, "The request it is answering, such as `import.design`."),

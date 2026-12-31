@@ -15,11 +15,11 @@ pub fn textconv(bytes: &[u8]) -> Vec<u8> {
 /// temporary copy named `XXXXXX_<basename>`): a board file's lines name
 /// the object its file's name says (plan 14.B).
 pub fn textconv_named(bytes: &[u8], name: Option<&str>) -> Vec<u8> {
-    let Some(v) = std::str::from_utf8(bytes)
-        .ok()
-        .and_then(|t| crate::canonical::parse(t).ok())
-    else {
+    let Ok(text) = std::str::from_utf8(bytes) else {
         return bytes.to_vec();
+    };
+    let Ok(v) = crate::canonical::parse(text) else {
+        return ryu_doc::address::noted_text(text, crate::pdm::NAME).into_bytes();
     };
     let (Some(kind), Some(o)) = (v.get("kind").and_then(Value::as_str), v.as_object()) else {
         return bytes.to_vec();
@@ -37,6 +37,12 @@ pub fn textconv_named(bytes: &[u8], name: Option<&str>) -> Vec<u8> {
     if ryupdm::git::textconv(kind, &mut body, &mut lines, &mut last, &flat) {
         flatten("", &Value::Object(body), &mut lines);
     } else {
+        // Another repository's address without its credentials (#2687).
+        if matches!(kind, crate::project::KIND | crate::project::LOCK_KIND) {
+            for (k, x) in body.iter_mut() {
+                ryu_doc::address::note_all(k, x, crate::pdm::NAME);
+            }
+        }
         others(kind, key_of(name), body, &mut lines);
     }
     lines.sort();

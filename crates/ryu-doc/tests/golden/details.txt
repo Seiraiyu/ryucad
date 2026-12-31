@@ -575,6 +575,13 @@ import_join_missing exit 1 "Import join missing"
   item str The designator.
   side str Where it is missing from: `design` or `board`.
 
+dependency_url_credential exit 1 "Dependency url credential"
+  param str The parameter that holds the address, when it is being added: `url`.
+  project str The dependency's project ID.
+  alias str The library's alias.
+  path str The file that holds the address.
+  pointer str The address's JSON pointer in the project's file.
+
 dependency_project_mismatch exit 1 "Dependency project mismatch"
   project str The project ID locked or expected.
   got str The project ID found there.

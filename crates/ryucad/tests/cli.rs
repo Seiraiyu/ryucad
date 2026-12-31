@@ -10925,6 +10925,257 @@ fn a_failed_fetch_tells_no_token_and_logs_none() {
     assert!(logs > 0, "the daemon has a log in {}", p.run.display());
 }
 
+/// #2687: a password in an address is refused when it is added, however it
+/// is written, before anything is fetched, and is never repeated; what
+/// holds none is taken (each fetch then fails here: nothing answers).
+#[test]
+fn an_address_with_a_password_is_refused() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    let say = |root: &Path, args: &[&str]| {
+        let out = p
+            .piped(root, args)
+            .env("RYUCAD_DEPS_DIR", root.with_extension("deps"))
+            .env("GIT_SSH_COMMAND", "no-such-ssh")
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!said.contains("s3cret"), "{args:?}: {said}");
+        (out.status.code(), said)
+    };
+    let add = |root: &Path, url: &str| say(root, &["deps", "add", url]);
+    for url in [
+        "https://me:s3cret@git.example.invalid/lib.git",
+        "https://me:s3cret@git.example.invalid:8443/lib.git",
+        "https://me:s3cret%2F%40@git.example.invalid/lib.git",
+        "https://me:s3cret/s3cret@git.example.invalid/lib.git",
+        "https://me:s3cret s3cret@git.example.invalid/lib.git",
+        "https://s3cret:@git.example.invalid/lib.git",
+        "ssh://me:s3cret@git.example.invalid/lib.git",
+        "me:s3cret@git.example.invalid:lib.git",
+    ] {
+        for root in [&p.direct, &p.daemon] {
+            let (code, said) = add(root, url);
+            assert_eq!(code, Some(1), "{said}");
+            assert!(said.contains("dependency_invalid"), "{said}");
+            assert!(said.contains("Git's stored login"), "{said}");
+            let kept = fs::read_to_string(root.join("ryucad.json")).unwrap();
+            assert!(!kept.contains("s3cret"), "{kept}");
+        }
+    }
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    for url in [
+        &format!("http://me@127.0.0.1:{port}/lib.git"),
+        "ssh://git@git.example.invalid:2222/lib.git",
+        "git@git.example.invalid:lib.git",
+    ] {
+        for root in [&p.direct, &p.daemon] {
+            let (code, said) = add(root, url);
+            assert_eq!(code, Some(4), "{said}");
+            assert!(said.contains("dependency_fetch_failed"), "{said}");
+        }
+    }
+    // Mistyped, so read as something else: `say` holds what is echoed.
+    for url in [
+        "me:s3cret@git.example.invalid/path",
+        "me:p/s3cret@git.example.invalid:path",
+        "me:p\\s3cret@git.example.invalid:path",
+        ":s3cret@git.example.invalid:path",
+        "s3cret@git.example.invalid/path",
+        "me@example.invalid:s3cret@git.example.invalid:path",
+        "ssh://me%3As3cret@git.example.invalid/x",
+        "https:/me:s3cret@git.example.invalid/x",
+        "https:me:s3cret@git.example.invalid/x",
+        "https:///me:s3cret@git.example.invalid/x",
+        "htps://s3cret@git.example.invalid/x?token=s3cret",
+        "git.example.invalid/x?token=s3cret",
+    ] {
+        for root in [&p.direct, &p.daemon] {
+            let (code, said) = add(root, url);
+            assert_ne!(code, Some(0), "{said}");
+            assert!(said.contains("***"), "{said}");
+        }
+    }
+}
+
+/// #2687: a project already holding a credential in an address opens and
+/// works; `check` warns, naming the field; and no answer, line on stderr
+/// or daemon's log shows the credential.
+#[test]
+fn a_credential_already_in_a_project_is_warned_of_and_masked() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    let say = |root: &Path, args: &[&str]| {
+        let out = p
+            .piped(root, args)
+            .env("RYUCAD_DEPS_DIR", root.with_extension("deps"))
+            .env("GIT_SSH_COMMAND", "no-such-ssh")
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!said.contains("s3cret"), "{args:?}: {said}");
+        (out.status.code(), said)
+    };
+    let (web, ssh) = ("1".repeat(32), "2".repeat(32));
+    for root in [&p.direct, &p.daemon] {
+        let at = root.join("ryucad.json");
+        let mut m: Value = serde_json::from_slice(&fs::read(&at).unwrap()).unwrap();
+        m["dependencies"] = json!({
+            web.as_str(): {"name": "web", "path": "", "url": "http://s3cret-user@127.0.0.1:1/a.git"},
+            ssh.as_str(): {"name": "ssh", "path": "", "url": "ssh://git:s3cret@git.example.invalid/a.git"},
+        });
+        fs::write(&at, serde_json::to_string_pretty(&m).unwrap()).unwrap();
+        let (code, said) = say(root, &["deps", "list"]);
+        assert_eq!(code, Some(0), "{said}");
+        assert!(said.contains("http://***@127.0.0.1:1/a.git"), "{said}");
+        assert!(
+            said.contains("ssh://git:***@git.example.invalid/a.git"),
+            "{said}"
+        );
+        let (code, said) = say(root, &["check"]);
+        assert_eq!(code, Some(0), "{said}");
+        for id in [&web, &ssh] {
+            assert!(said.contains(&format!("/dependencies/{id}/url")), "{said}");
+        }
+        assert_eq!(
+            said.matches("\"dependency_url_credential\"").count(),
+            2,
+            "{said}"
+        );
+        // Its progress, where a terminal or an agent asks for it, and its error.
+        let (code, said) = say(root, &["deps", "fetch", "--progress"]);
+        assert_eq!(code, Some(4), "{said}");
+        let (code, said) = say(root, &["part", "create", "a"]);
+        assert_eq!(code, Some(0), "{said}");
+        let (code, said) = say(root, &["git", "textconv", "ryucad.json"]);
+        assert_eq!(code, Some(0), "{said}");
+        assert!(said.contains("ssh://git:***@"), "{said}");
+        // The file keeps what the fetch needs.
+        assert!(fs::read_to_string(&at).unwrap().contains("s3cret-user@"));
+    }
+    let mut logs = 0;
+    for f in fs::read_dir(&p.run).unwrap() {
+        let f = f.unwrap().path();
+        logs += usize::from(f.extension().is_some_and(|e| e == "log"));
+        if f.is_file() {
+            let text = String::from_utf8_lossy(&fs::read(&f).unwrap()).into_owned();
+            assert!(!text.contains("s3cret"), "{}: {text}", f.display());
+        }
+    }
+    assert!(logs > 0, "the daemon has a log in {}", p.run.display());
+}
+
+/// #2687: while an address is in conflict, its three sides' credentials
+/// are in no `git diff` and no answer, whatever form they have; nor when
+/// the manifest holds Git's own conflict markers.
+#[test]
+fn a_conflict_over_an_address_shows_no_sides_credential() {
+    let p = Pair::new();
+    p.ok(&["init", "--unit", "mm"]);
+    p.git(&["init", "-q", "-b", "main"]);
+    p.ok(&["git", "install"]);
+    // Each side's own credential: a password, a user name, and a token in
+    // a query, under a name `check` knows and under one it doesn't.
+    let url = |form: usize, side: &str| {
+        let s = format!("s3cret-{side}");
+        match form {
+            0 => format!("ssh://git:{s}@h.invalid/a.git"),
+            1 => format!("https://{s}@h.invalid/a.git"),
+            2 => format!("https://h.invalid/a.git?token={s}"),
+            3 => format!("https://h.invalid/a.git?key={s}"),
+            _ => format!("git:{s}@h.invalid:a.git"),
+        }
+    };
+    let write = |side: &str| {
+        for root in [&p.direct, &p.daemon] {
+            let at = root.join("ryucad.json");
+            let mut m: Value = serde_json::from_slice(&fs::read(&at).unwrap()).unwrap();
+            m["dependencies"] = (0..5)
+                .map(|i| {
+                    let d = json!({"name": format!("d{i}"), "path": "", "url": url(i, side)});
+                    (format!("{i}").repeat(32), d)
+                })
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+            fs::write(&at, serde_json::to_string_pretty(&m).unwrap() + "\n").unwrap();
+        }
+        p.git(&["add", "-A"]);
+        p.git(&["commit", "-q", "-m", side]);
+    };
+    write("base");
+    p.git(&["checkout", "-q", "-b", "theirs"]);
+    write("theirs");
+    p.git(&["checkout", "-q", "main"]);
+    write("ours");
+    for root in [&p.direct, &p.daemon] {
+        let merged = ryupdm::git_env::isolated()
+            .args(["-c", "user.name=Test", "-c", "user.email=t@example.com"])
+            .args(["merge", "--no-edit", "theirs"])
+            .current_dir(root)
+            .output()
+            .unwrap();
+        assert_eq!(merged.status.code(), Some(1));
+        let kept = fs::read_to_string(root.join("ryucad.json")).unwrap();
+        for side in ["base", "ours", "theirs"] {
+            assert!(
+                kept.matches(&format!("s3cret-{side}")).count() >= 5,
+                "{kept}"
+            );
+        }
+        for args in [
+            &["diff"][..],
+            &["diff", "HEAD"],
+            &["diff", "--base"],
+            &["diff", "--ours"],
+            &["diff", "--theirs"],
+            &["log", "-p", "--all"],
+        ] {
+            let said = git(root, args);
+            assert!(said.contains("credential hidden"), "{args:?}: {said}");
+            assert!(!said.contains("s3cret"), "{args:?}: {said}");
+        }
+        for args in [
+            &["merge", "status"][..],
+            &["merge", "status", "--pretty"],
+            &["check"],
+            &["doctor"],
+            &["diff"],
+            &["deps", "list"],
+            &["git", "textconv", "ryucad.json"],
+        ] {
+            let out = p.piped(root, args).output().unwrap();
+            let said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(!said.contains("s3cret"), "{args:?}: {said}");
+            if args[0] == "merge" {
+                assert_eq!(out.status.code(), Some(0), "{said}");
+                assert!(said.matches("h.invalid").count() >= 15, "{args:?}: {said}");
+            }
+        }
+        let marked = kept.replacen('{', "{\n<<<<<<< ours", 1);
+        fs::write(root.join("ryucad.json"), marked).unwrap();
+        let said = git(root, &["diff"]);
+        assert!(
+            said.contains("credential hidden") && !said.contains("s3cret"),
+            "{said}"
+        );
+    }
+}
+
 #[test]
 fn annotations_from_the_cli() {
     let p = Pair::new();
