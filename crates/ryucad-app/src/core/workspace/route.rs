@@ -67,6 +67,8 @@ pub(super) enum Then {
     ListMeasures,
     /// This part's meshes were cancelled: said, with a way to the rest.
     MeshesCancelled(String, Error),
+    /// Finer meshes of what is drawn were cancelled: said, once.
+    LevelsCancelled(Error),
     /// The waiting hover preview, once the one in flight answered (35.D).
     MeasurePreview(Vec<Value>),
     /// This window's explode or motion shown: their sliders let go, and
@@ -189,6 +191,7 @@ impl Workspace {
             Then::FetchAlone(asked) => self.fetch_alone(asked),
             Then::FetchLacking(part) => self.fetch_lacking(&part),
             Then::MeshesCancelled(part, e) => self.meshes_cancelled(&part, e),
+            Then::LevelsCancelled(e) => self.levels_cancelled(e),
             Then::FetchHoles(part) => self.fetch_holes(&part),
             Then::FollowDraft => self.follow_draft(),
             Then::FollowFocus => self.follow_focus(),

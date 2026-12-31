@@ -129,7 +129,7 @@ fn a_merge_opens_conflicts_and_the_panel_settles_it() {
     // The rest by their recommended actions, a block's areas together.
     let mut met = Vec::new();
     for _ in 0..8 {
-        let m = h.state().opened().unwrap().merge.clone().unwrap();
+        let m = h.state().opened().unwrap().merge.as_ref().unwrap().clone();
         if m.clean() {
             break;
         }
@@ -224,7 +224,7 @@ fn a_stale_revision_is_refused_on_its_row() {
                 .refused_for(&clash.id)
                 .is_some()
     });
-    let m = h.state().opened().unwrap().merge.clone().unwrap();
+    let m = h.state().opened().unwrap().merge.as_ref().unwrap().clone();
     assert_eq!(
         m.refused_for(&clash.id).unwrap().code,
         ryu_doc::error::Code::Conflict
@@ -368,7 +368,7 @@ fn a_quick_second_resolve_waits_for_the_revisions() {
             && quiet(a)
             && a.opened().unwrap().revisions.project.is_some()
     });
-    let m = h.state().opened().unwrap().merge.clone().unwrap();
+    let m = h.state().opened().unwrap().merge.as_ref().unwrap().clone();
     let (singles, _) = groups(rows(&m.status));
     // The clash's Renumber, then another item of the same block (its
     // layout's Take ours), guarded by the block's revision the first moves.
