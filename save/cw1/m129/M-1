@@ -1,0 +1,33 @@
+J2 A4073 I | refused
+J2 A4073 U | refused
+J2 A5385 I | refused
+J2 A5385 U | refused
+J2 A6023 I | refused
+J2 A6023 U | refused
+J2 A6328 I | refused
+J2 A6328 U | refused
+J2 A6994 I | RIGHT f9 pib-wrong 0/3737 both 0 pib-only 0 mesh-only 0 close 0 chord 1.3e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 98618 | 
+J2 A6994 U | RIGHT f12 pib-wrong 0/3737 both 0 pib-only 0 mesh-only 0 close 0 chord 1.3e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 439320 | 
+J2 A7486 I | RIGHT f9 pib-wrong 0/3905 both 0 pib-only 0 mesh-only 0 close 0 chord 2.8e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 22592 | 
+J2 A7486 U | refused
+J2 A8397 I | refused
+J2 A8397 U | refused
+J2 A9395 S | refused
+J2 A9395 I | refused
+J2 A10275 I | refused
+J2 A10275 U | refused
+J2 A10618 S | refused
+J2 A10618 I | refused
+J2 A11421 I | refused
+J2 A12449 S | refused
+J2 A12449 U | refused
+J2 A12886 S | RIGHT f10 pib-wrong 0/3391 both 0 pib-only 0 mesh-only 0 close 0 chord 1.0e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 817130 | 
+J2 A12886 I | RIGHT f11 pib-wrong 0/3391 both 0 pib-only 0 mesh-only 0 close 0 chord 1.0e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 844 | 
+J2 A13647 S | refused
+J2 A13647 I | refused
+J2 A13696 S | RIGHT f4 pib-wrong 0/3719 both 0 pib-only 0 mesh-only 0 close 0 chord 1.0e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 489878 | 
+J2 A13696 I | RIGHT f4 pib-wrong 0/3719 both 0 pib-only 0 mesh-only 0 close 0 chord 1.0e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 2952 | 
+J2 A14416 I | RIGHT f15 pib-wrong 0/3756 both 0 pib-only 0 mesh-only 0 close 0 chord 2.7e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 1638 | 
+J2 A14416 U | RIGHT f16 pib-wrong 0/3756 both 0 pib-only 0 mesh-only 0 close 0 chord 2.7e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 278186 | 
+J2 A14987 I | RIGHT f20 pib-wrong 0/3953 both 0 pib-only 0 mesh-only 0 close 0 chord 4.9e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 273760 | 
+J2 A14987 U | RIGHT f10 pib-wrong 0/3953 both 0 pib-only 0 mesh-only 0 close 0 chord 4.9e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 3434 | 

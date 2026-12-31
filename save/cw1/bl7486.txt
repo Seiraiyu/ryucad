@@ -1,0 +1,12 @@
+C J2 A7486 S | refused
+C   P A7486 I -0.005270969788205803 0.007720135015463601 0.015293371774045404 near 4.8e-8 body true should false wind 1.0000
+C   P A7486 I -0.0053100346835530995 0.0076843582257455625 0.015080794419372425 near 1.4e-7 body true should false wind 1.0000
+C J2 A7486 I | WRONG f8 pib-wrong 5/3905 both 2 pib-only 0 mesh-only 0 close 3 chord 1.0e-7 deep 1.4e-7 meshfaults 0 check 0 selfx 0 tris 64802 | -0.0053100346835530995 0.0076843582257455625 0.015080794419372425
+C   P A7486 U -0.005270969788205803 0.007720135015463601 0.015293371774045404 near 4.8e-8 body false should true wind -0.0000
+C   P A7486 U -0.0053100346835530995 0.0076843582257455625 0.015080794419372425 near 1.4e-7 body false should true wind 0.0000
+C J2 A7486 U | WRONG f4 pib-wrong 5/3905 both 2 pib-only 0 mesh-only 0 close 3 chord 1.0e-7 deep 1.4e-7 meshfaults 0 check 0 selfx 0 tris 31164 | -0.0053100346835530995 0.0076843582257455625 0.015080794419372425
+C AIM7486 Cyl(0.00934040781380552, 0.01726638625964421) tools 2 off 1.50e-8
+M J2 A7486 S | RIGHT f10 pib-wrong 0/3905 both 0 pib-only 0 mesh-only 0 close 0 chord 1.0e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 70634 | 
+M J2 A7486 I | RIGHT f9 pib-wrong 0/3905 both 0 pib-only 0 mesh-only 0 close 0 chord 1.0e-7 deep 0.0e0 meshfaults 0 check 0 selfx 0 tris 64898 | 
+M J2 A7486 U | refused
+M AIM7486 Cyl(0.00934040781380552, 0.01726638625964421) tools 2 off 1.50e-8

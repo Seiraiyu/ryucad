@@ -1,0 +1,32 @@
+name: Bars
+
+# Scratch, never merged: the 100-seed check's two differing layouts, one binary with glibc's FMA functions on and off (#2544).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  libm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: k, ref: "3d257d7d4319e6bee5cb0d98258818fd0f84fd92" }
+      - uses: actions/checkout@v4
+        with: { path: h, ref: "fa139695df1bbca9c287a2eb62a026941b8bbae6" }
+      - uses: actions/checkout@v4
+        with: { path: s }
+      - run: |
+          cp -r h/sets/j2 h/save/j2/zz_j2aim.rs k/crates/ryukei/tests/; cd k; rustup toolchain install
+          cargo test -p ryukei --release --test zz_j2aim --no-run; cp $(ls -t target/release/deps/zz_j2aim-* | grep -v '[.]d$' | head -1) ../bin; sha256sum ../bin
+      - run: |
+          set +e
+          lscpu | grep Model; grep -o -w -m1 'fma' /proc/cpuinfo; ldd --version | head -1
+          python3 -c "print('\n'.join(f'A{i} {o}' for i in range(15000) for o in 'SIU'))" > all
+          go() { J2ALL=1 J2LIST=all LIST=s/in/seeds100 SHARD=0 PART=0 OF=1 PARTS=1 N=100000 RAYON_NUM_THREADS=1 ./bin --nocapture 2>&1 | grep -a '^H ' | sort > $1; }
+          go fma & (export GLIBC_TUNABLES=glibc.cpu.hwcaps=-FMA,-FMA4,-AVX2,-AVX2_Usable,-FMA_Usable; go nofma) & wait
+          sort -o w5 s/in/w5100; sort -o here s/in/here100; wc -l fma nofma w5 here
+          for a in fma nofma; do for b in w5 here; do echo "COMPARE $a $b differing $(comm -23 $a $b | wc -l)"; done; done
+          grep -h 'A4158\|A9878' fma; echo; grep -h 'A4158\|A9878' nofma

@@ -1,0 +1,3 @@
+CHECK C rerun 300 differing 6
+CHECK D rerun 300 differing 6
+AFTER-DONE
