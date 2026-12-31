@@ -76,6 +76,33 @@ fn hardware() -> bool {
     true
 }
 
+thread_local! {
+    /// The device this test's window draws on ([`window`]).
+    static DEVICE: std::cell::RefCell<Option<eframe::wgpu::Device>> =
+        const { std::cell::RefCell::new(None) };
+}
+
+/// One frame, then a wait until the graphics card has drawn it: the
+/// frame's own times, and how long the card still took. Without the wait
+/// the frames, made faster than a slow card draws them, queue up, and now
+/// and then one waits in `render` for the queue to empty, which a window
+/// drawing at its screen's rate never does (#2607).
+fn stepped(h: &mut Harness<'static, App>) -> (Frame, Duration) {
+    h.step();
+    let frame = clock::last();
+    let t = Instant::now();
+    DEVICE.with(|d| {
+        let d = d.borrow();
+        let device = d.as_ref().expect("`window` made the window");
+        let all = eframe::wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(Duration::from_secs(30)),
+        };
+        device.poll(all).expect("the card draws the frame");
+    });
+    (frame, t.elapsed())
+}
+
 /// The window at the mockups' size on `p`, its tiles the default, on
 /// the adapter the window itself would choose (`platform::wgpu_options`).
 /// egui_kittest's own `.wgpu()` prefers a software adapter, so before
@@ -97,6 +124,7 @@ fn window(p: &Project) -> Harness<'static, App> {
         );
     }
     eprintln!("window adapter: {} ({:?})", info.name, info.backend);
+    DEVICE.with(|d| *d.borrow_mut() = Some(rs.device.clone()));
     Harness::builder()
         .with_size(egui::vec2(1600.0, 1000.0))
         .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
@@ -172,10 +200,12 @@ fn listed(a: &App, s: &Summary) -> bool {
     a.opened().ws.model.listed.len() >= s.parts
 }
 
-/// Every frame of a scenario, and whether it stalled.
+/// Every frame of a scenario, how long the graphics card still took after
+/// each, and whether it stalled.
 #[derive(Default)]
 struct Run {
     frames: Vec<Frame>,
+    card: Vec<Duration>,
     stalled: bool,
 }
 
@@ -189,10 +219,10 @@ fn measure(
     let mut run = Run::default();
     for i in 0..n {
         each(h, i);
-        h.step();
-        let f = clock::last();
+        let (f, card) = stepped(h);
         let stall = f.total > STALL;
         run.frames.push(f);
+        run.card.push(card);
         if stall {
             run.stalled = true;
             break;
@@ -238,8 +268,9 @@ fn stats(mut v: Vec<f64>) -> (f64, f64, f64) {
 }
 
 /// Prints the run: the whole frame, then each phase anything was spent
-/// in (a top-level one with the phases under it), median, p95 and worst.
-/// Returns the whole frame's.
+/// in (a top-level one with the phases under it), median, p95 and worst,
+/// and what the graphics card still took after the frame, which no bar
+/// counts. Returns the whole frame's.
 fn report(name: &str, run: &Run) -> (f64, f64, f64) {
     let total = stats(run.frames.iter().map(|f| ms(f.total)).collect());
     eprintln!(
@@ -277,6 +308,11 @@ fn report(name: &str, run: &Run) -> (f64, f64, f64) {
         };
         eprintln!("   {name:<14} {:>8.2} {:>8.2} {:>8.2}", s.0, s.1, s.2);
     }
+    let s = stats(run.card.iter().copied().map(ms).collect());
+    eprintln!(
+        "   {:<14} {:>8.2} {:>8.2} {:>8.2}",
+        "(card, after)", s.0, s.1, s.2
+    );
     total
 }
 
@@ -432,10 +468,10 @@ fn s3_a_burst_lands_then_activity_idles() {
     let t = Instant::now();
     let mut same: Option<((usize, usize, usize), Instant)> = None;
     loop {
-        h.step();
-        let f = clock::last();
+        let (f, card) = stepped(&mut h);
         let stall = f.total > STALL;
         landing.frames.push(f);
+        landing.card.push(card);
         let a = h.state();
         let settled = if listed(a, &summary) && quiet(a) {
             let now = shape(a);
