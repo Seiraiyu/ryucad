@@ -655,7 +655,10 @@ impl Session {
         let rel = self.rel(path);
         match &mut self.sink {
             // no session: the session's own write to the folder
-            Sink::Disk => crate::doc::source::write_atomic(path, bytes),
+            Sink::Disk => {
+                self.job.writing();
+                crate::doc::source::write_atomic(path, bytes)
+            }
             Sink::Capture {
                 writes, pending, ..
             } => {
@@ -674,7 +677,10 @@ impl Session {
         match &mut self.sink {
             Sink::Disk => match fs::metadata(path) {
                 // no session: the session's own removal from the folder
-                Ok(_) => crate::doc::project::remove_file(&root, path),
+                Ok(_) => {
+                    self.job.writing();
+                    crate::doc::project::remove_file(&root, path)
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(Error::io(path, &e)),
             },
@@ -2347,6 +2353,27 @@ mod tests {
         .unwrap();
         write_json(&feature_path(root, &id("p"), &id("a")), &sphere("1 mm")).unwrap();
         dir
+    }
+
+    /// #2587: whichever request it is, its first file changed on disk is
+    /// where a cancel stops counting; a capture changes none.
+    #[test]
+    fn a_change_on_disk_marks_the_request_as_writing() {
+        let dir = project();
+        let f = feature_path(dir.path(), &id("p"), &id("a"));
+        let marked = |s: &mut Session, change: &dyn Fn(&mut Session)| {
+            let writing = ryu_session::interrupt::local_flag();
+            let job = Job::new("t", "agent", "x", ryu_session::interrupt::local_flag());
+            s.set_job(job.with_writing(writing.clone()));
+            change(s);
+            writing.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        let write = |s: &mut Session| s.write_json(&f, &sphere("7 mm")).unwrap();
+        let remove = |s: &mut Session| s.remove_file(&f).unwrap();
+        let mut s = Session::open(dir.path()).unwrap();
+        let mut c = s.capturing(s.snapshot()).unwrap();
+        assert!(!marked(&mut c, &write) && !marked(&mut c, &remove));
+        assert!(marked(&mut s, &write) && marked(&mut s, &remove));
     }
 
     #[test]
