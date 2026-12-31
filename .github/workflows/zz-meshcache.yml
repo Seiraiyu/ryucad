@@ -1,0 +1,47 @@
+# Throwaway: the sweep's fix, red then green, and ryueda's debug suite. Never merged.
+name: zz ryueda meshcache
+on:
+  push:
+    branches: [scratch/ryueda-meshcache-sweep]
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  red:
+    name: the test alone, without the fix (must fail)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: 548c190f7e6b52cd0bd65588f73758c3db7fd199 }
+      - run: rustup toolchain install
+      - run: cargo test -p ryueda --lib --no-run
+      - name: must fail
+        run: |
+          if cargo test -p ryueda --lib colours_newer_than > out.txt 2>&1; then cat out.txt; exit 1; fi
+          cat out.txt; grep -q 'files left' out.txt
+  clippy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - run: cargo clippy -p ryueda --all-targets -- -D warnings
+  suite:
+    name: ryueda debug suite (${{ matrix.slice }}/4)
+    strategy:
+      fail-fast: false
+      matrix: { slice: [1, 2, 3, 4] }
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - name: room on the disk
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with: { tool: nextest@0.9.154 }
+      - run: cargo nextest run -p ryueda --no-fail-fast --partition count:${{ matrix.slice }}/4
+      - name: the older cache's tests, 20 times
+        if: matrix.slice == 1
+        run: for i in $(seq 20); do cargo test -q -p ryueda --lib meshcache || exit 1; done
