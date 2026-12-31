@@ -538,7 +538,7 @@ pub(crate) mod tests {
     /// colour goes to the instance of the product it is on.
     #[test]
     fn usages_sharing_an_id_are_told_apart_by_product() {
-        let block = |key: u64, x: f64| {
+        let block = |key: u128, x: f64| {
             ryukei::primitive::block(
                 ryukei::name::OpKey(key),
                 x,
