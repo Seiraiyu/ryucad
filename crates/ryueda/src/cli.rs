@@ -2613,7 +2613,7 @@ enum RulesCmd {
         #[arg(required = true, num_args = 1..=2)]
         refs: Vec<String>,
     },
-    /// Every rule kind with its unit, scopes, DRC codes and Altium, Allegro and KiCad names; and Altium's and Allegro's rule types, each covered, planned or not applicable.
+    /// Every rule kind with its unit, scopes, DRC codes and Altium, Allegro and KiCad names; and Altium's and Allegro's rule types, each covered, not applicable, or not covered yet with its issue.
     Kinds {
         #[arg(long, value_parser = ["altium", "allegro", "kicad"])]
         only: Option<String>,
