@@ -734,6 +734,48 @@ fn undo_runs_dry() {
     assert_ne!(ryueda_files(&p.daemon.join("board")), before);
 }
 
+/// #2566: these wrote unlisted, so undo had nothing of theirs to undo.
+#[test]
+fn title_blocks_and_locks_run_dry_and_undo() {
+    let p = Pair::with_resistor();
+    let organisation = "{\"format\":1,\"kind\":\"ryueda.style\"}\n";
+    p.write("passives/style.json", organisation);
+    p.write(
+        "board/acme.json",
+        r#"{"name": "Acme", "variants": {"first": {"size": [100000000, 20000000], "cells": [{"rect": [0, 0, 60000000, 20000000], "label": "TITLE", "text": "{title}", "size": 3500000}]}}}"#,
+    );
+    let steps: [(&str, &[&str]); 6] = [
+        (
+            "board",
+            &["title-block", "put", "acme", "--json", "@acme.json"],
+        ),
+        ("board", &["style", "title-block", "set", "title=T"]),
+        ("board", &["style", "title-block", "unset", "title"]),
+        ("board", &["title-block", "remove", "acme"]),
+        ("passives", &["style", "lock", "title_block.organisation"]),
+        ("passives", &["style", "unlock", "title_block.organisation"]),
+    ];
+    for (sub, args) in steps {
+        let run = |args: &[&str]| {
+            let (code, v) = p.run_in(&p.daemon, sub, args);
+            assert_eq!(code, 0, "{args:?}: {v}");
+            v["result"].clone()
+        };
+        let files = || ryueda_files(&p.daemon.join(sub));
+        let before = files();
+        let v = run(&[args, &["--dry-run"]].concat());
+        assert_eq!(v["dry_run"], json!(true), "{args:?}: {v}");
+        assert!(files() == before, "{args:?} --dry-run wrote");
+        run(args);
+        let after = files();
+        assert!(after != before, "{args:?} wrote nothing");
+        run(&["undo"]);
+        assert!(files() == before, "undo left something of {args:?}");
+        run(&["redo"]);
+        assert!(files() == after, "redo left out something of {args:?}");
+    }
+}
+
 /// ryueda 15.A: a library write that moves a board's DRC answers each
 /// board's delta in `checks.boards`; any write answers `checks`.
 #[test]
@@ -955,6 +997,34 @@ const WRITES: &[(&str, Dry)] = &[
     (
         "style.palette",
         Dry::Run(&["style", "palette", "set", "accent", "#ff0000/#ff8888"]),
+    ),
+    (
+        "style.lock",
+        Dry::Covered(
+            "title_blocks_and_locks_run_dry_and_undo",
+            &["style", "lock"],
+        ),
+    ),
+    (
+        "style.title_block.set",
+        Dry::Covered(
+            "title_blocks_and_locks_run_dry_and_undo",
+            &["style", "title-block", "set"],
+        ),
+    ),
+    (
+        "title_block.put",
+        Dry::Covered(
+            "title_blocks_and_locks_run_dry_and_undo",
+            &["title-block", "put"],
+        ),
+    ),
+    (
+        "title_block.remove",
+        Dry::Covered(
+            "title_blocks_and_locks_run_dry_and_undo",
+            &["title-block", "remove"],
+        ),
     ),
     ("rail.delete", Dry::Run(&["rail", "delete", "spare_rail"])),
     (
