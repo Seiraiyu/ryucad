@@ -1087,7 +1087,7 @@ pub fn map(
     pair_widths(
         design,
         &drawn,
-        &floor,
+        floor,
         &mut defaults,
         &mut classes,
         src,
