@@ -350,7 +350,7 @@ pub fn banner(ui: &mut egui::Ui, what: &str, changed: &[Changed]) -> Option<Bann
         .stroke(egui::Stroke::new(1.0, warn.gamma_multiply(0.6)))
         .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 icon::show(ui, Icon::WARNING, 14.0, warn);
                 ui.label(
                     RichText::new(format!("Someone changed {what} while you edited it.")).strong(),
