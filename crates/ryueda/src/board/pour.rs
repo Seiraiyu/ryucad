@@ -1046,12 +1046,17 @@ fn fill_one(
         .filter(|x| x.net == net)
         .map(|x| &x.id)
         .collect();
+    // A plated board hole's ring is a pad of no part (#2663).
+    let net_holes: std::collections::HashSet<&Id> = (s.pads.iter())
+        .filter(|x| x.net.as_deref() == Some(net))
+        .filter_map(|x| x.hole.as_ref())
+        .collect();
     for h in s.holes.iter().filter(|h| h.span.0 <= l && l <= h.span.1) {
         let owned = h.plated
             && match &h.of {
                 HoleOf::Pad { occ, pad } => net_pads.contains(&(occ.as_str(), pad.as_str())),
                 HoleOf::Via(vid) => net_vias.contains(vid),
-                HoleOf::Hole(_) => false,
+                HoleOf::Hole(id) => net_holes.contains(id),
             };
         if owned {
             continue;
@@ -1842,6 +1847,47 @@ mod tests {
                 g.id
             );
             assert!(g.polygons.bound <= w.polygons.bound, "{}", g.id);
+        }
+    }
+
+    /// #2663: a pour joins a plated board hole of its net as it does a
+    /// through pad, a narrow ring too, and keeps its clearance from one of
+    /// another net or none.
+    #[test]
+    fn a_pour_joins_its_nets_plated_board_hole_and_no_other() {
+        use crate::board::drc;
+        let at = Point::new(10 * MM, 5 * MM);
+        let mut s = board(20 * MM, 10 * MM);
+        s.plated_hole("h", (at.x, at.y), 800 * UM, MM, Some("a"))
+            .smd("r1", "1", (2 * MM, 5 * MM), (MM, MM), Some("a"));
+        let mut filled = |net: Option<&str>| {
+            s.pads[0].net = net.map(Into::into);
+            let pours = [(Id::parse("p", "pour").unwrap(), plane("a"))];
+            let got = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+            let spokes = (got[0].thermals.iter())
+                .find(|t| t.pad == "b:hole/h")
+                .map(|t| t.kept);
+            // The fill's nearest corner to the hole's centre.
+            let near = (got[0].polygons.polygons.iter())
+                .flat_map(|p| std::iter::once(&p.outer).chain(&p.holes).flatten())
+                .map(|q| ((q.x - at.x) as f64).hypot((q.y - at.y) as f64))
+                .fold(f64::MAX, f64::min);
+            s.pours = got;
+            let c = crate::board::connect::connect("b", &s);
+            let near_hole = drc::hole_clearance(&c, &s, &rules(), drc::Scope::All);
+            assert!(near_hole.is_empty(), "{net:?}: {near_hole:?}");
+            s.pours.clear();
+            (spokes, near)
+        };
+        let (spokes, near) = filled(Some("a"));
+        assert_eq!(spokes, Some(4));
+        assert!(near < 500_000.0, "the spokes reach the ring: {near}");
+        // From the wall, a hole's clearance as DRC judges it.
+        let wall = 400_000 + JLC_2L.hole_clearance(HoleKind::Npth, false);
+        for net in [Some("b"), None] {
+            let (spokes, near) = filled(net);
+            assert_eq!(spokes, None, "{net:?}");
+            assert!(near >= wall as f64, "{net:?}: {near} within {wall}");
         }
     }
 
