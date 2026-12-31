@@ -800,6 +800,7 @@ class Code(str, Enum):
     TEXT_ISLANDS = "text_islands"
     AMBIGUOUS_REF = "ambiguous_ref"
     REF_SPELLING = "ref_spelling"
+    BUSY = "busy"
 
 
 #: Each code's exit class.
@@ -1593,4 +1594,5 @@ EXIT: dict[Code, int] = {
     Code.TEXT_ISLANDS: 1,
     Code.AMBIGUOUS_REF: 1,
     Code.REF_SPELLING: 1,
+    Code.BUSY: 4,
 }

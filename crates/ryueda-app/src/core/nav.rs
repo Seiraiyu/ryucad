@@ -49,6 +49,10 @@ pub struct Navigator {
     /// A design's flattened occurrence (`board:s1/u1`, as ERC names
     /// them) to `<block>/<component>`.
     flat: BTreeMap<String, String>,
+    /// By design, the designators a component is placed under: by
+    /// `<block>/<component>`, one for each use of its block, and by
+    /// flattened occurrence, its own (#2015).
+    placed: BTreeMap<String, BTreeMap<String, Vec<String>>>,
     mpns: BTreeMap<String, String>,
     blocks: BTreeMap<String, Block>,
     sheets: BTreeMap<String, Vec<(String, String)>>,
@@ -140,12 +144,35 @@ impl Navigator {
         self.refused.remove(design);
         self.roots.insert(design.to_owned(), s(&v["root"]));
         let mut rows = Vec::new();
+        let mut placed: BTreeMap<String, Vec<String>> = BTreeMap::new();
         for o in v["occurrences"].as_array().into_iter().flatten() {
             let local = format!("{}/{}", s(&o["block"]), s(&o["component"]));
             self.flat.insert(s(&o["reference"]), local.clone());
+            let refdes = s(&o["refdes"]);
+            if !refdes.is_empty() {
+                for r in [s(&o["reference"]), local.clone()] {
+                    placed.entry(r).or_default().push(refdes.clone());
+                }
+            }
             rows.push((s(&o["refdes"]), s(&o["value"]), s(&o["of"]), local));
         }
         self.occurrences.insert(design.to_owned(), rows);
+        self.placed.insert(design.to_owned(), placed);
+    }
+
+    /// The parts of `board` that schematic component `r` is placed as
+    /// (`<board>:<designator>`): one for each use of its block, since a
+    /// sheet shows a block and not one use of it; none for any other
+    /// reference (#2015).
+    pub fn placed_on(&self, board: &str, r: &str) -> Vec<String> {
+        self.boards
+            .iter()
+            .find(|(id, _, _)| id == board)
+            .and_then(|(_, _, design)| self.placed.get(design)?.get(r))
+            .into_iter()
+            .flatten()
+            .map(|d| format!("{board}:{d}"))
+            .collect()
     }
 
     /// A finding's reference as the window shows it: a design's

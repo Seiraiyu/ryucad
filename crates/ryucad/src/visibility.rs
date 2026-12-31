@@ -213,6 +213,17 @@ mod tests {
     use crate::testing::{call, fresh};
     use serde_json::json;
 
+    /// Whether every see-through line is some body's, once.
+    fn owned(g: &crate::render::Geometry) -> bool {
+        let mut own: Vec<_> = g.xray_bodies.iter().map(|b| b.lines.clone()).collect();
+        own.sort_by_key(|r| r.start);
+        let ends = own.iter().fold(0, |at, r| {
+            assert_eq!(r.start, at);
+            r.end
+        });
+        ends == g.xray_lines.len()
+    }
+
     /// Part `bolt` (a shank), part `plate` (a base and a boss), assembly
     /// `pair` (two bolts) and assembly `frame` (the plate and two pairs).
     fn project() -> (tempfile::TempDir, Session) {
@@ -657,6 +668,7 @@ mod tests {
         let g = scene(true, &[], &[]);
         assert!(g.triangles.is_empty() && g.lines.is_empty());
         assert_eq!((g.xray.len(), g.xray_lines.len()), (faces, edges));
+        assert!(owned(&g));
         // The bolt pointed at is solid whole, and no other.
         let g = scene(true, &[], &[&face]);
         let one = scene(false, &["frame/p1/left"], &[]);
@@ -801,6 +813,7 @@ mod tests {
         assert_eq!((rings(&g.lines), rings(&g.xray_lines)), (2, 0));
         let g = scene(&["p/b"], &[]);
         assert_eq!((rings(&g.lines), rings(&g.xray_lines)), (0, 2));
+        assert!(owned(&g), "the thread's rings too");
         assert_eq!(g.triangles.len(), 12, "the far box, solid");
         let g = scene(&["p/b"], &["p/b"]);
         assert!(g.xray.is_empty() && g.xray_lines.is_empty());

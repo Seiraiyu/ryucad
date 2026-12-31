@@ -156,8 +156,10 @@ pub struct Made {
     /// Faces whose origin is the feature's `wall_of` (a thicken's walls):
     /// painted in place of all it made.
     pub walls: std::collections::BTreeMap<BodyKey, std::collections::BTreeSet<String>>,
-    /// A form's faces by place (`origin.form_at`: a point, a bead's first
-    /// path entity, a loop's entity), for its panel's hover (#1510).
+    /// The faces it made by what each is of, for its panel's hover: a
+    /// form's place (`origin.form_at`: a point, a bead's first path
+    /// entity, a loop's entity, #1510), a hole's point (`origin.point`),
+    /// or the stable name of an edge a blend replaced (`origin.replaces`).
     pub places: std::collections::BTreeMap<
         String,
         std::collections::BTreeMap<BodyKey, std::collections::BTreeSet<String>>,
@@ -220,8 +222,14 @@ impl Made {
                 if e["origin"]["feature"] != feature.1.as_str() {
                     continue;
                 }
-                if let (Some(site), Some(n)) = (e["origin"]["form_at"].as_str(), e["name"].as_str())
-                {
+                let Some(n) = e["name"].as_str() else {
+                    continue;
+                };
+                let o = &e["origin"];
+                let sites = (o["replaces"].as_array().into_iter().flatten())
+                    .chain([&o["form_at"], &o["point"]])
+                    .filter_map(Value::as_str);
+                for site in sites {
                     places
                         .entry(site.to_owned())
                         .or_default()
@@ -267,7 +275,7 @@ impl Made {
         }
     }
 
-    /// The faces at form place `site`, as references (`p/plate/<name>`).
+    /// The faces it made at `site`, as references (`p/plate/<name>`).
     pub fn place_faces(&self, site: &str) -> Vec<String> {
         self.places
             .get(site)
@@ -767,7 +775,15 @@ impl Workspace {
     /// Cancels the long request the status line shows: it stops at its
     /// next boundary and answers `cancelled`.
     pub fn cancel(&mut self) {
-        if let Some(token) = self.progress.cancel() {
+        if let Some(token) = self.progress.cancel(Instant::now()) {
+            self.link.cancel(&token);
+        }
+    }
+
+    /// Asks again for the cancels a request hasn't answered to
+    /// ([`Progress::cancel_again`](crate::core::progress::Progress::cancel_again)).
+    fn cancel_again(&mut self) {
+        for token in self.progress.cancel_again(Instant::now()) {
             self.link.cancel(&token);
         }
     }
@@ -789,6 +805,7 @@ impl Workspace {
         let retry = self.model.mesh_retry_at();
         [
             self.progress.due(now),
+            self.progress.cancel_due(now),
             self.toasts.due(now),
             retry.map(|at| at.saturating_duration_since(now)),
         ]
@@ -921,6 +938,8 @@ impl Workspace {
     /// time. Call it every frame.
     pub fn tick(&mut self, now: Instant) {
         self.toasts.expire(now);
+        let model = &self.model;
+        self.toasts.keep_loads(|part| model.leaves_out(part));
         self.doctor_tick(now);
         self.take_org();
         if self.lost {
@@ -1102,6 +1121,7 @@ impl Workspace {
             self.handle(e);
             any = true;
         }
+        self.cancel_again();
         self.flush_stale();
         any
     }
@@ -1185,6 +1205,9 @@ impl Workspace {
             if let Some(due) = self.session.doctor_due {
                 left = left.min(due.saturating_duration_since(Instant::now()));
             }
+            self.cancel_again();
+            let again = self.progress.cancel_due(Instant::now());
+            left = again.map_or(left, |d| left.min(d));
             match self.link.wait_event(left) {
                 Some(e) => {
                     self.handle(e);
@@ -1194,7 +1217,9 @@ impl Workspace {
                     }
                     self.flush_stale();
                 }
-                None if self.session.doctor_due.is_some() && start.elapsed() < timeout => {
+                None if (self.session.doctor_due.is_some() || again.is_some())
+                    && start.elapsed() < timeout =>
+                {
                     self.doctor_tick(Instant::now());
                 }
                 None => return done(self),
@@ -1438,6 +1463,10 @@ impl Workspace {
                 self.follow_draft();
             }
             "model.changed" => {
+                // Before the parts' lines are taken: what was there.
+                if self.looks_may_change(params) {
+                    self.stale.appearance = true;
+                }
                 // What the BOM reads changed, or parts went.
                 let parts = params["parts"].as_array().into_iter().flatten();
                 if parts
@@ -1501,7 +1530,6 @@ impl Workspace {
                 }
                 self.stale.doctor = true;
                 self.stale.history = true;
-                self.stale.appearance = true;
                 self.stale.branches = true;
                 self.stale.branch = true;
                 self.stale.deps = true;

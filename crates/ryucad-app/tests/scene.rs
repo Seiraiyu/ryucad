@@ -8,7 +8,7 @@ use eframe::wgpu;
 use ryucad::render::{cut_colour, cut_tint};
 use ryucad::view::{self, StandardView};
 use ryucad_app::core::nav::Projector;
-use ryucad_app::core::pick::Picker;
+use ryucad_app::core::pick::{Filter, Picker};
 use ryucad_app::core::workspace::Workspace;
 use ryucad_app::ui::scene::{self, DrawList, Scene, linear, theme};
 use std::sync::Arc;
@@ -1504,6 +1504,50 @@ fn inside_lines_are_fainter_than_front_ones() {
     }
 }
 
+/// A small see-through body's lines are fainter than a large one's, and
+/// lines that crowd together fade; the others are as strong as ever, and
+/// never does one go out of sight (#2528).
+#[test]
+fn small_and_crowded_glass_lines_are_fainter() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    for background in [theme::BACKGROUND, night()] {
+        for samples in [4, 1] {
+            let scene = || match samples {
+                1 => Scene::with_samples(&device, 1),
+                _ => Scene::new(&device, &adapter),
+            };
+            // The line down the left side of the first box at x.
+            let line = |boxes: &[([f64; 3], f64)], x: f64| {
+                let mut b = Boxes::new(scene(), boxes);
+                b.background = background;
+                b.xray(&[]);
+                b.line(&device, &queue, x, 0.3)
+            };
+            let large = line(&[([0.0; 3], 10.0)], -5.0);
+            // 2 mm across of 40, and beside a large one.
+            let small = line(&[([0.0; 3], 2.0)], -1.0);
+            let beside = [([-9.0, 0.0, 0.0], 10.0), ([5.0, 0.0, 0.0], 2.0)];
+            assert_eq!(line(&beside, -14.0), large, "the large one as alone");
+            let ratio = [small, line(&beside, 4.0)].map(|s| s / large);
+            // Linear light: half of a dark line darkens less than half.
+            assert!(ratio.iter().all(|r| *r > 0.3 && *r < 0.8), "{ratio:?}");
+            // Boxes one in the other, each a little nearer than the one
+            // round it, so all their lines are in front: two pixels apart.
+            let crowd: Vec<_> = (0..12)
+                .map(|k| {
+                    let side = 10.0 + 0.8 * f64::from(k);
+                    ([0.0, 0.0, -side / 2.0 - 0.1 * f64::from(k)], side)
+                })
+                .collect();
+            let crowded = line(&crowd, -7.0) / large;
+            assert!(crowded > 0.15 && crowded < 0.75, "{crowded}");
+        }
+    }
+}
+
 /// However many lines cross behind glass, they are as strong as one: what
 /// keeps a dense assembly readable.
 #[test]
@@ -1875,7 +1919,8 @@ fn glass_draws_without_smoothing() {
 /// Issue #2538: a shaft in a bore of its own size and a lid on the
 /// housing, cut along the shaft and at the lid's seat. The parts' faces
 /// lie on each other there, so neither is nearer: every pixel of a part's
-/// cut shows that part, whichever is drawn first.
+/// cut shows that part, whichever is drawn first; and a click there takes
+/// nothing, but the housing's own face where the lid was (#2551).
 #[test]
 fn parts_that_touch_are_cut_clean() {
     let _one = one_at_a_time();
@@ -1975,6 +2020,8 @@ fn parts_that_touch_are_cut_clean() {
                 scene.render(&device, &queue, [size, size], &list);
                 let px = scene.read_pixels(&device, &queue).unwrap().2;
                 let mut wrong = 0;
+                let cut = Picker::new(&ws.model).with_sections(std::slice::from_ref(&plane));
+                let mut taken = std::collections::BTreeMap::new();
                 for (a, b, main) in regions {
                     for (i, j) in (0..=150).flat_map(|i| (0..=150).map(move |j| (i, j))) {
                         // The second runs along the region's last side.
@@ -1995,7 +2042,19 @@ fn parts_that_touch_are_cut_clean() {
                             true => !blue,
                             false => !close(c, srgb(cut_colour(None, Some(own), 0)), 2),
                         });
+                        let at = [(n[0] + 1.0) / 2.0 * s, (1.0 - n[1]) / 2.0 * s];
+                        let faces = Filter::faces();
+                        let hit = cut.pick_with(&pr, [s; 2], at, faces).map(|h| h.feature);
+                        *taken.entry((*main, hit)).or_insert(0) += 1;
                     }
+                }
+                for ((main, hit), n) in taken {
+                    let seat = main == 2 && normal[2] == 1.0;
+                    assert_eq!(
+                        hit.is_some_and(|f| f.starts_with("housing/")),
+                        seat,
+                        "{n} clicks: {first} first, {shaft} mm, {view:?} {projection:?}"
+                    );
                 }
                 // The lid is cut away at its seat: nothing green is left.
                 if normal[2] == 1.0 {
@@ -2010,6 +2069,96 @@ fn parts_that_touch_are_cut_clean() {
             }
         }
     }
+}
+
+/// The gearbox cut through a shaft that fills its gears (#2551): over the
+/// whole picture a click takes what is drawn there. Nothing on a cut face
+/// or past the model, and a face, a part's that is cut too, on any other.
+#[test]
+fn a_click_on_the_cut_gearbox_takes_what_is_drawn_there() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    let p = common::corpus("gearbox");
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    assert!(ws.wait_until(Duration::from_secs(300), |ws| ws.idle()
+        && ws.part("gearbox").is_some_and(
+            |r| !r.solids.is_empty() && ws.model.drawn().count() == r.solids.len()
+        )));
+    let plane = ryucad::section::Plane {
+        origin_m: [0.0; 3],
+        normal: [1.0, 0.0, 0.0],
+    };
+    let picker = Picker::new(&ws.model).with_sections(&[plane]);
+    let (lo, hi) = picker.bounds().unwrap();
+    let centre = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+    let mut scene = Scene::new(&device, &adapter);
+    scene.sync(&device, &ws.model, centre);
+    let size = 600u32;
+    let camera = view::frame(lo, hi, StandardView::Iso, view::DEFAULT_PROJECTION);
+    let pr = Projector::new(&camera, 1.0, centre, 0.3);
+    scene.cut(scene::Cut::of(&[plane], &camera));
+    let list = DrawList {
+        reference: centre,
+        matrix: pr.matrix(centre),
+        perspective: pr.line_pull(),
+        light: scene::light(&camera),
+        edges: false,
+        faces: &[],
+        background: theme::BACKGROUND,
+        overlay: &[],
+        glass: &[],
+    };
+    scene.render(&device, &queue, [size; 2], &list);
+    let px = scene.read_pixels(&device, &queue).unwrap().2;
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    enum Shows {
+        Nothing,
+        Cut,
+        Face,
+    }
+    let shows = |x: u32, y: u32| {
+        let c = &px[((y * size + x) * 4) as usize..][..3];
+        let tint = |t: &[f32; 3]| close(c, srgb(*t), 1);
+        if close(c, srgb(theme::BACKGROUND), 1) {
+            Shows::Nothing
+        } else if ryucad::render::CUT_TINTS.iter().any(tint) {
+            Shows::Cut
+        } else {
+            Shows::Face
+        }
+    };
+    let mut seen = std::collections::BTreeMap::<Shows, usize>::new();
+    let mut cut_parts = std::collections::BTreeSet::new();
+    for (x, y) in (2..size - 2).flat_map(|y| (2..size - 2).map(move |x| (x, y))) {
+        // Clear of every edge and line: all round it is much the same.
+        let here = shows(x, y);
+        let colour = |x: u32, y: u32| &px[((y * size + x) * 4) as usize..][..3];
+        let c = [0, 1, 2].map(|k| colour(x, y)[k]);
+        let mut round = (0..25).map(|i| (x + i % 5 - 2, y + i / 5 - 2));
+        if (x + y) % 3 != 0 || !round.all(|(x, y)| close(colour(x, y), c, 12)) {
+            continue;
+        }
+        let at = [f64::from(x) + 0.5, f64::from(y) + 0.5];
+        let hit = picker.pick_with(&pr, [f64::from(size); 2], at, Filter::faces());
+        assert_eq!(
+            hit.is_some(),
+            here == Shows::Face,
+            "{x} {y} {here:?} {hit:?}"
+        );
+        *seen.entry(here).or_default() += 1;
+        cut_parts.extend(hit.map(|h| h.feature));
+    }
+    assert!(
+        seen.len() == 3 && seen.values().all(|n| *n > 1000),
+        "{seen:?}"
+    );
+    // The shaft's own faces are still there to take, where they show.
+    assert!(
+        cut_parts.iter().any(|f| f.starts_with("middle/")),
+        "{cut_parts:?}"
+    );
 }
 
 /// Issue #2538: parts all on the cut side leave nothing, not even a face
