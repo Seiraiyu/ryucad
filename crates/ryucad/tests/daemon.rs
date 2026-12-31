@@ -1115,8 +1115,10 @@ fn a_half_written_manifest_refuses_every_request_until_it_reads() {
 
     write_atomic(&feature, &sphere[..sphere.len() / 2]).unwrap();
     for _ in 0..2 {
-        let r = ask(&conn, &rebuild()).unwrap();
-        assert_eq!(r["parts"][0]["failed"], 1, "{r}");
+        let e = ask(&conn, &rebuild()).unwrap_err();
+        assert_eq!(e.code, ryucad::error::Code::RebuildFailed, "{e}");
+        let failed = &e.details["parts"][0]["features"][0];
+        assert_eq!(failed["error"]["code"], "invalid_json", "{failed}");
     }
     write_atomic(&feature, &sphere).unwrap();
     assert_eq!(hash(&ask(&conn, &rebuild()).unwrap()), before);
