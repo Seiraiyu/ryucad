@@ -643,6 +643,32 @@ pub(crate) fn counts(f: &[super::drc::Finding]) -> Value {
     json!(by)
 }
 
+/// Why each file `b` is drawn or judged from can't be read, where one can't
+/// (#2746): its own, and the project's net classes, whose rules DRC would
+/// otherwise go without.
+pub fn unreadable<'a>(p: &'a crate::project::Project, b: &'a BoardFiles) -> Vec<&'a Error> {
+    let mut out = b.unreadable();
+    out.extend((p.conn.classes.values()).filter_map(|c| c.item.as_ref().err()));
+    out
+}
+
+/// Whether every file of board `id` can be read ([`unreadable`]).
+pub fn readable(p: &crate::project::Project, id: &crate::id::Id) -> bool {
+    (p.boards.get(id)).is_none_or(|b| unreadable(p, b).is_empty())
+}
+
+/// Refuses to make anything from a board with a file that can't be read
+/// (#2746): the first such file's own error, every one's in its details'
+/// `unreadable`. DRC's errors can be allowed; a part or a hole that would
+/// be missing without a word can't.
+pub fn refuse_unreadable(p: &crate::project::Project, b: &BoardFiles) -> Result<()> {
+    let bad = unreadable(p, b);
+    let Some(first) = bad.first() else {
+        return Ok(());
+    };
+    Err((*first).clone().with("unreadable", json!(bad)))
+}
+
 /// `board drc`: the board's findings (those of `codes` when given); fails
 /// with `check_failed`, the answer in its details, when one is an error.
 pub fn drc(session: &mut Session, board: &str, codes: &[String], si: bool) -> Result<Value> {
@@ -689,9 +715,25 @@ pub fn drc_of(
             })
         })
         .collect::<Result<_>>()?;
-    let findings: Vec<&super::drc::Finding> = c
-        .findings
+    // A file that can't be read is an error of its own (#2746): what it
+    // holds isn't in the shapes the other findings judge.
+    let lost: Vec<super::drc::Finding> = unreadable(p, b)
+        .into_iter()
+        .map(|e| {
+            let path = e.details.get("path").and_then(|p| p.as_str());
+            super::drc::finding(
+                e.code,
+                crate::fault::Severity::Error,
+                id.as_str(),
+                path.map(str::to_owned).into_iter().collect(),
+                format!("{}: what it holds isn't checked", e.message),
+                json!(e.details),
+            )
+        })
+        .collect();
+    let findings: Vec<&super::drc::Finding> = lost
         .iter()
+        .chain(&c.findings)
         .chain(extra)
         // ryueda 16.B: `--code silk_ref_overlap` lists `silk_overlap`'s.
         .filter(|f| {
