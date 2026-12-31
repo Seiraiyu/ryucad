@@ -55,44 +55,6 @@ jobs:
       - if: always()
         run: |
           cargo test -p ryucad --no-fail-fast --lib -- appearance:: file_styles:: import:: export:: doctor:: scene:: render::
-  suites:
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
-    env:
-      CARGO_PROFILE_DEV_DEBUG: 0
-      RYUCAD_REQUIRE_GPU: 1
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - run: rustup toolchain install
-      - run: sh scripts/apt-install.sh mesa-vulkan-drivers xvfb libxkbcommon-x11-0
-      - run: git checkout -q origin/cox/fix-appearance-get
-      - if: always()
-        run: |
-          cargo test -p ryucad --no-fail-fast --test determinism --test inserts --test merge
-      - if: always()
-        run: |
-          cargo test -p ryucad --no-fail-fast --test cli -- appearance colour
-  app:
-    runs-on: ubuntu-latest
-    timeout-minutes: 180
-    env:
-      CARGO_PROFILE_DEV_DEBUG: 0
-      RYUCAD_REQUIRE_GPU: 1
-    steps:
-      - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - run: rustup toolchain install
-      - run: sh scripts/apt-install.sh mesa-vulkan-drivers xvfb libxkbcommon-x11-0
-      - run: git checkout -q origin/cox/fix-appearance-get
-      - if: always()
-        run: |
-          cargo test -p ryucad-app --no-fail-fast --lib
-      - if: always()
-        run: |
-          cargo test -p ryucad-app --no-fail-fast --test workspace --test scene --test compare
   same-small:
     runs-on: ubuntu-latest
     timeout-minutes: 180

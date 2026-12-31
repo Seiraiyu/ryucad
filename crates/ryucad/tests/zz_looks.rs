@@ -113,7 +113,11 @@ fn one(file: &str) {
         .project()
         .parts
         .iter()
-        .filter(|(_, p)| ryucad::part::part_kind(p) == ryucad::doc::files::PartKind::Assembly)
+        .filter(|(_, p)| {
+            p.file
+                .as_ref()
+                .is_ok_and(|f| f.kind == ryucad::doc::files::PartKind::Assembly)
+        })
         .map(|(id, _)| id.to_string())
         .collect();
     let mut twins = 0;
