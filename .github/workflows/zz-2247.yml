@@ -1,0 +1,19 @@
+name: Scratch 2247 unit tests
+on:
+  push:
+    branches: [scratch/ryueda-2247-tests, scratch/ryueda-2247-fix]
+permissions:
+  contents: read
+jobs:
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - run: cargo test -p ryueda-app --lib --no-fail-fast -- --test-threads=1
+        env:
+          RYUEDA_REQUIRE_GPU: 1
+          RYUCAD_REQUIRE_GPU: 1
+          RYUEDA_NO_DIALOG: 1
