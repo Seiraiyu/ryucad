@@ -65,6 +65,32 @@ fn the_band_names_what_is_open() {
     assert_eq!(h.state().title(), format!("{name} — ryuplm"));
 }
 
+/// #1967: About's links open in the browser (here a record of it).
+#[test]
+fn abouts_links_open() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = catalogue("about-links", 3);
+    let mut h = window(&root);
+    loaded(&mut h, 3);
+    let opened = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = opened.clone();
+    h.state_mut().opener = Box::new(move |u| sink.lock().unwrap().push(u.to_owned()));
+    h.state_mut().about = true;
+    for _ in 0..3 {
+        h.step();
+    }
+    h.get_by_label("Docs").click();
+    h.step();
+    h.step();
+    assert_eq!(
+        *opened.lock().unwrap(),
+        ["https://github.com/Seiraiyu/ryucad#readme"]
+    );
+}
+
 #[test]
 fn the_list_reads_the_seeded_catalogue_and_searches() {
     let _one = one_at_a_time();

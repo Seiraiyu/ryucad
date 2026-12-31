@@ -78,7 +78,7 @@ The design is document 938 in the Coxswain planning project `ryucad-ryukei` (pha
 
 ## About (decided in ryueda 19.B)
 
-- **Help › About ryuplm** (`help.about`, `core::help`) is `ryu_app::about`'s window: ryuplm's version, commit, target, protocol and output schema, the daemon's build when it differs, the catalogue and the preferences folder, links to the docs and the release notes, and Copy. The participant palette re-picked for colour-blind eyes (#921) moved `ecos-light` and `ecos-dark`.
+- **Help › About ryuplm** (`help.about`, `core::help`) is `ryu_app::about`'s window: ryuplm's version, commit, target, protocol and output schema, the daemon's build when it differs, the catalogue and the preferences folder, links to the docs and the release notes, and Copy. Its links open through `App::opener` (`ryu_app::links`, #1967); `RYUPLM_BROWSER` names the program. The participant palette re-picked for colour-blind eyes (#921) moved `ecos-light` and `ecos-dark`.
 
 
 ## Colours, band and buttons (decided in ryucad 59.A, design 1835)

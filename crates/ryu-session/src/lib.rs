@@ -8,6 +8,7 @@
 //! the product's, behind the trait.
 
 pub mod activity;
+pub mod browse;
 pub mod chords;
 pub mod client;
 pub mod colours;

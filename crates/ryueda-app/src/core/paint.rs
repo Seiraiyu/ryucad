@@ -6,6 +6,7 @@
 
 use crate::core::board::Board;
 use crate::core::flash::Flash;
+use crate::core::nav::Navigator;
 use crate::core::people::People;
 use crate::core::scene::Scene;
 use eframe::egui::Color32;
@@ -191,9 +192,11 @@ fn board_owners_of<'a>(board: &'a Board, r: &'a str) -> Vec<&'a str> {
 /// colours, the hover, then this window's selection; [`marks`]' order,
 /// each colour held against the board's background as the sheet's are
 /// against paper. The board has no flashes and no edges yet; a compare's
-/// marks are [`board_tints`], under these.
+/// marks are [`board_tints`], under these. `nav` gives the parts a
+/// schematic component is placed as, which it marks (#2015).
 pub fn board_marks(
     board: &Board,
+    nav: &Navigator,
     me: &str,
     mine: &[String],
     hover: Option<&str>,
@@ -203,11 +206,13 @@ pub fn board_marks(
     let paper = board.paper();
     let mut m = Vec::new();
     let mut paint = |r: &str, c: Color32| {
-        m.extend(
-            board_owners_of(board, r)
-                .into_iter()
-                .map(|o| (o.to_owned(), c)),
-        );
+        for r in std::iter::once(r.to_owned()).chain(nav.placed_on(&board.id, r)) {
+            m.extend(
+                board_owners_of(board, &r)
+                    .into_iter()
+                    .map(|o| (o.to_owned(), c)),
+            );
+        }
     };
     let others: Vec<_> = people.others(me).collect();
     for p in &others {
@@ -485,6 +490,7 @@ mod tests {
         let people = people_with("agent", vec!["b:pour/p".into()]);
         let m = board_marks(
             &b,
+            &Navigator::default(),
             "me",
             &["b:R1/1".into()],
             Some("b:pour/p"),
@@ -502,7 +508,15 @@ mod tests {
             "hover over another's selection"
         );
         // Without the hover, the agent's selection in its colour.
-        let m = board_marks(&b, "me", &[], None, &people, Instant::now());
+        let m = board_marks(
+            &b,
+            &Navigator::default(),
+            "me",
+            &[],
+            None,
+            &people,
+            Instant::now(),
+        );
         assert_eq!(
             m.last().map(|(o, c)| (o.as_str(), *c)),
             Some((
@@ -512,6 +526,7 @@ mod tests {
         );
         let net = board_marks(
             &b,
+            &Navigator::default(),
             "me",
             &["b:net:gnd".into()],
             None,
@@ -526,6 +541,7 @@ mod tests {
         // Another board's net marks nothing here.
         let other = board_marks(
             &b,
+            &Navigator::default(),
             "me",
             &["c:net:gnd".into()],
             None,
@@ -533,6 +549,46 @@ mod tests {
             Instant::now(),
         );
         assert!(other.is_empty(), "{other:?}");
+    }
+
+    /// #2015: a schematic component marks the parts it is placed as, one
+    /// for each use of its block, mine and another's alike.
+    #[test]
+    fn a_component_marks_every_part_it_is_placed_as() {
+        let b = crate::core::board::tests::pad_in_pour_fixture();
+        let mut nav = Navigator::default();
+        nav.boards(&json!({"boards": [{"id": "b", "design": "d"}, {"id": "e", "design": "x"}]}));
+        nav.netlist(
+            "d",
+            &json!({"root": "top", "occurrences": [
+                {"refdes": "R1", "reference": "d:s1/r1", "block": "chan", "component": "r1"},
+                {"refdes": "R2", "reference": "d:s2/r1", "block": "chan", "component": "r1"},
+                {"refdes": "R3", "reference": "d:r3", "block": "top", "component": "r3"},
+            ]}),
+        );
+        assert_eq!(nav.placed_on("b", "chan/r1"), ["b:R1", "b:R2"]);
+        assert_eq!(nav.placed_on("b", "d:s2/r1"), ["b:R2"], "one use of it");
+        assert!(nav.placed_on("b", "chan/r9").is_empty());
+        assert!(nav.placed_on("e", "chan/r1").is_empty(), "another design's");
+        // The fixture's own R1 pad stands for the part.
+        let mut b = b;
+        let mut part = b.owners["b:R1/1"].clone();
+        part.reference = "b:R1".into();
+        part.kind = "part".into();
+        b.owners.insert(part.reference.clone(), part);
+        let marked = |mine: &[String], people: &People| -> Vec<String> {
+            board_marks(&b, &nav, "me", mine, None, people, Instant::now())
+                .into_iter()
+                .map(|(o, _)| o)
+                .collect()
+        };
+        assert_eq!(marked(&["chan/r1".into()], &Default::default()), ["b:R1"]);
+        assert_eq!(
+            marked(&[], &people_with("agent", vec!["chan/r1".into()])),
+            ["b:R1"]
+        );
+        // Not placed: nothing.
+        assert!(marked(&["top/r3".into()], &Default::default()).is_empty());
     }
 
     #[test]
@@ -557,7 +613,15 @@ mod tests {
             ]
         );
         // The marks don't repeat them.
-        let m = board_marks(&b, "me", &[], None, &Default::default(), Instant::now());
+        let m = board_marks(
+            &b,
+            &Navigator::default(),
+            "me",
+            &[],
+            None,
+            &Default::default(),
+            Instant::now(),
+        );
         assert!(m.is_empty(), "{m:?}");
     }
 }
