@@ -16,7 +16,7 @@ t() { # build mode
 bits() { echo "$name $1 BITS $(cd "$ZZ_DIR/cache/v1/meshes"; find . -type f -exec sh -c 'for f; do tail -c +88 "$f" | sha256sum; done' _ {} + | sort | sha256sum | cut -c1-16) $(find "$ZZ_DIR/cache/v1/meshes" -type f | wc -l)"; }
 last=
 for word in $ARGS; do
-  [ "$word" != PERF ] || { ALL=1; continue; }
+  case "$word" in PERF) ALL=1; continue ;; NOPERF) ALL=; continue ;; esac
   IFS=@ read -r name cpus modes rounds builds <<< "$word"
   builds=${builds:-main,new}; builds=${builds//,/ }
   pin=; wrap=; [ "$cpus" = full ] || pin="taskset -c 0-$((cpus - 1))"
