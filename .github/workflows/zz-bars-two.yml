@@ -1,0 +1,38 @@
+name: zz ryueda 0.4.4 bars, two limits
+'on':
+  push:
+    branches:
+    - scratch/ryueda-0.4.4-bars-two
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  bars:
+    runs-on: ryucad-bars
+    timeout-minutes: 60
+    defaults:
+      run:
+        shell: bash
+    steps:
+    - uses: actions/checkout@v4
+      with:
+        fetch-depth: 0
+    - name: build
+      run: "set -e\nif ! command -v rustup >/dev/null; then echo \"$HOME/.cargo/bin\" >> \"$GITHUB_PATH\"; export PATH=\"$HOME/.cargo/bin:$PATH\"; fi\nrustup toolchain install\nfor x in v043:5da83df3625709dcda566430b3baa43a9bd5e649 pick:27f7ab68b23407fd4c2ec71e578e8a7eb7cde42e; do\n  n=${x%%:*}; rm -rf \"$RUNNER_TEMP/$n\"; git worktree prune; git worktree add --detach \"$RUNNER_TEMP/$n\" ${x##*:}\n  # main's paired version of the scoped bar, as v0.4.3 was measured with.\n  git show 1038f380259a6a749127e1865eb6ac934a4a2486:crates/ryueda/tests/bar.rs > \"$RUNNER_TEMP/$n/crates/ryueda/tests/bar.rs\"\n  (cd \"$RUNNER_TEMP/$n\" && CARGO_TARGET_DIR=\"$RUNNER_TEMP/$n/target\" cargo test -p ryueda --release --test bar --no-run 2>&1 | tail -2; sha256sum target/release/ryueda)\ndone\n"
+    - name: the two known misses, ten rounds in turn
+      run: "lscpu | grep 'Model name'; nproc; uptime\nfor r in 1 2 3 4 5 6 7 8 9 10; do\n  if [ $((r % 2)) = 1 ]; then o=\"v043 pick\"; else o=\"pick v043\"; fi\n  for n in $o; do for t in a_buck_write_answers_its_delta_within_its_bar scoped_rules_cost_little; do\n    (cd \"$RUNNER_TEMP/$n\" && CARGO_TARGET_DIR=\"$RUNNER_TEMP/$n/target\" RYUEDA_BARS=1 timeout 300 cargo test -q -p ryueda --release --test bar -- --exact $t --nocapture --test-threads=1 2>&1 | sed \"s/^/ROUND $r $n $t /\") || true\n  done; done\ndone; uptime\n"
+    - name: where the rule change after an undo goes, profiled once
+      if: ${{ !cancelled() }}
+      continue-on-error: true
+      run: "for n in v043 pick; do\n  (cd \"$RUNNER_TEMP/$n\" && CARGO_TARGET_DIR=\"$RUNNER_TEMP/$n/target\" RYUEDA_PROFILE=\"$RUNNER_TEMP/profile-$n.txt\" RYUEDA_BARS=1 timeout 300 cargo test -q -p ryueda --release --test bar -- --exact a_buck_write_answers_its_delta_within_its_bar --nocapture --test-threads=1 2>&1 | sed \"s/^/PROFILED $n /\") || true\n  wc -l \"$RUNNER_TEMP/profile-$n.txt\"\ndone\n"
+    - if: ${{ !cancelled() }}
+      uses: actions/upload-artifact@v4
+      with:
+        name: profiles
+        path: ${{ runner.temp }}/profile-*.txt
+        retention-days: 3
+        if-no-files-found: warn
+    - if: always()
+      name: end what this job started
+      run: "for p in /proc/[0-9]*; do\n  x=$(readlink \"$p/exe\" 2>/dev/null) || continue\n  case $x in \"$RUNNER_TEMP/v043/\"*|\"$RUNNER_TEMP/pick/\"*) kill \"${p#/proc/}\" && echo \"ended $x\" ;; esac\ndone\nfor n in v043 pick; do git worktree remove --force \"$RUNNER_TEMP/$n\" || true; done\nrm -f \"$RUNNER_TEMP\"/profile-v043.txt \"$RUNNER_TEMP\"/profile-pick.txt\n"
