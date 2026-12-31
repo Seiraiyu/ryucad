@@ -243,6 +243,22 @@ fn since(owed: &'static str, now: &'static str) -> &'static str {
     }
 }
 
+/// `owed` and then `found`, one change a path, sorted.
+fn joined(
+    owed: Vec<(String, &'static str)>,
+    found: Vec<(String, &'static str)>,
+) -> Vec<(String, &'static str)> {
+    if owed.is_empty() {
+        return found;
+    }
+    let mut all: std::collections::BTreeMap<_, _> = owed.into_iter().collect();
+    for (path, now) in found {
+        let how = all.get(&path).map_or(now, |owed| since(owed, now));
+        all.insert(path, how);
+    }
+    all.into_iter().collect()
+}
+
 /// Whether a narrowed check may trust events to name every change made
 /// before the request: not on macOS, where FSEvents can hand over another
 /// process's write after the request's marker (#1373). There a check for
@@ -345,16 +361,9 @@ impl Fresh {
         found: Result<Vec<(String, &'static str)>>,
     ) -> Result<Vec<(String, &'static str)>> {
         self.failed = found.is_err();
+        // A failed check leaves what is owed as it is.
         let found = found?;
-        if self.owed.is_empty() {
-            return Ok(found);
-        }
-        let mut all: std::collections::BTreeMap<_, _> = self.owed.drain(..).collect();
-        for (path, now) in found {
-            let how = all.get(&path).map_or(now, |owed| since(owed, now));
-            all.insert(path, how);
-        }
-        Ok(all.into_iter().collect())
+        Ok(joined(std::mem::take(&mut self.owed), found))
     }
 
     /// Checks every file, whatever events said, counting nothing: after a
@@ -511,8 +520,9 @@ impl Fresh {
             let missed = match missed {
                 Ok(m) => m,
                 Err(e) => {
-                    // The stamps hold what the narrowed check found.
-                    self.owed = changes;
+                    // The stamps hold what the narrowed check found, and
+                    // what was owed before it still is.
+                    self.owed = joined(std::mem::take(&mut self.owed), changes);
                     return Err(e);
                 }
             };
@@ -713,6 +723,26 @@ mod tests {
         f.watch::<Vanishing>(&marks, Duration::ZERO);
         f.check::<Vanishing>(false).unwrap();
         fs::write(root.join("a/x.json"), "x, longer").unwrap();
+        vanishes(&root);
+        assert!(f.check::<Vanishing>(false).is_err());
+        assert_eq!(
+            given(f.check::<Vanishing>(false).unwrap()),
+            ["deleted a/d/y.json", "modified a/x.json"]
+        );
+        assert!(f.check::<Vanishing>(false).unwrap().is_empty());
+    }
+
+    /// What a session couldn't load is still owed after the full check
+    /// that follows fails too.
+    #[test]
+    fn what_is_owed_survives_a_failed_full_check() {
+        let (_d, root, marks) = project();
+        let mut f = Fresh::open::<Vanishing>(&root).unwrap();
+        f.watch::<Vanishing>(&marks, Duration::ZERO);
+        f.check::<Vanishing>(false).unwrap();
+        fs::write(root.join("a/x.json"), "x, longer").unwrap();
+        let first = f.check::<Vanishing>(false).unwrap();
+        f.owe(first);
         vanishes(&root);
         assert!(f.check::<Vanishing>(false).is_err());
         assert_eq!(
