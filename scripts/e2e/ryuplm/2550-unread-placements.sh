@@ -109,7 +109,9 @@ if [ -z "${RYUCAD_EXE:-}" ]; then
         *.zip) "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf ./*.zip ;;
         *) tar -xzf ./*.tar.gz ;;
     esac
-    RYUCAD_EXE=$(ls "$top"/ryucad/*/ryucad "$top"/ryucad/*/ryucad.exe 2>/dev/null | head -n 1)
+    for f in "$top"/ryucad/*/ryucad "$top"/ryucad/*/ryucad.exe; do
+        if [ -f "$f" ]; then RYUCAD_EXE=$f; fi
+    done
 fi
 export RYUCAD_NO_DAEMON=1 RYUCAD_CACHE_DIR="$top/cache"
 # rcad ARGS: a published ryucad's answer in $out, its exit code in $code.
@@ -155,6 +157,7 @@ run bom show P-TOP
 want '"code":"bom_uncounted"' "fill: bom show says so"
 want 'unknown, not zero' "fill: the count is unknown, not zero"
 want "doesn't build in ryucad" "fill: and the assembly doesn't build in ryucad"
+# shellcheck disable=SC2016 # the message names the command in backticks
 want '`ryucad rebuild top`' "fill: it names ryucad rebuild"
 none bom_unread "fill: no file is blamed"
 cd "$cad"
@@ -184,6 +187,7 @@ cd "$plm"
 run bom show P-TOP
 want '"code":"bom_uncounted"' "release: bom show says so"
 want 'follows i-1/lin at release A' "release: it names what is followed"
+# shellcheck disable=SC2016 # the message names the command in backticks
 want '`ryucad bom top`' "release: it names ryucad bom"
 cd "$cad"
 rcad bom top
