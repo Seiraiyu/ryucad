@@ -2109,7 +2109,7 @@ impl Held<'_> {
     /// Whether the folder `dir` came since the scan: the disk has tracked
     /// files in it, and the scan none.
     fn new_since(&self, dir: &str) -> Result<bool> {
-        use crate::doc::source::{Folder, Kind, join};
+        use crate::doc::source::{Folder, Kind, Source, join};
         if self.holds(dir) {
             return Ok(false);
         }
