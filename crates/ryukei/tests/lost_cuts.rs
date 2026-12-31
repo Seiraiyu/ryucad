@@ -13,6 +13,7 @@ use proptest::prelude::*;
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::check::{check, check_intersections};
 use ryukei::geom::{Frame, Point3, Rigid, UnitVector3, Vector3};
+use ryukei::intersect::{Inclusion, point_in_body};
 use ryukei::math;
 use ryukei::measure::{MassOptions, mass};
 use ryukei::name::OpKey;
@@ -1202,5 +1203,112 @@ fn a_thin_sliver_past_a_cylinder_is_not_kept_or_dropped() {
             let got = volume(&body);
             assert!((got - want).abs() < 1e-12, "{op:?}: {got:e}, not {want:e}");
         }
+    }
+}
+
+/// `solid` with `tools`, each a body and its place, in one boolean.
+fn together(op: BooleanOp, solid: &Body, tools: &[(Body, Rigid)]) -> Result<Body, ryukei::Error> {
+    let tools: Vec<Tool> = (1..)
+        .zip(tools)
+        .map(|(k, (body, place))| Tool {
+            key: ToolKey(k),
+            body,
+            place: *place,
+        })
+        .collect();
+    boolean(OpKey(9), op, solid, &tools).map(|(b, _)| b)
+}
+
+/// A quarter turn about `tip`, then a move.
+fn laid(tip: UnitVector3, [x, y, z]: [f64; 3]) -> Rigid {
+    at(x, y, z).then_after(&Rigid::rotation(tip, core::f64::consts::FRAC_PI_2))
+}
+
+/// A sphere swallows the place where the cut of a cylinder's wall and a
+/// cone's side runs on past the cone's base. What lies beside the cut out
+/// there, 14 mm from the cone, once had the unite refused (#2504).
+#[test]
+fn a_cut_past_a_faces_edge_inside_another_tool_is_not_refused() {
+    let i = &Rigid::IDENTITY;
+    let rod = primitive::cylinder(OpKey(1), 0.04, 0.04, i).unwrap().0;
+    let ball = primitive::sphere(OpKey(10), 0.055, i).unwrap().0;
+    let cone = primitive::cone(OpKey(11), 0.0225, 0.02, i).unwrap().0;
+    let disc = primitive::cylinder(OpKey(12), 0.015, 0.005, i).unwrap().0;
+    let tools = [
+        (ball, at(0.03, -0.02, 0.015)),
+        (cone, laid(UnitVector3::Y, [0.03, 0.005, 0.0075])),
+        (disc, at(-0.03, 0.01, 0.0175)),
+    ];
+    let body = together(BooleanOp::Unite, &rod, &tools).unwrap();
+    // By a count of 520³ points, to within 1e-8 m³.
+    let got = volume(&body);
+    assert!((got - 7.59914e-4).abs() < 1e-8, "{got:e}");
+    assert!(check(&body).is_empty() && check_intersections(&body).is_empty());
+}
+
+/// Two cylinders leave a strip of a torus 0.3 mm long and 3 µm deep
+/// outside both, one part in 10⁸ of what is left. The kernel once took it
+/// for inside one of them, in every operation: refused, or right at a
+/// point 1.4 µm inside the strip (#2504).
+#[test]
+fn a_strip_a_volume_cannot_show_is_not_lost() {
+    let i = &Rigid::IDENTITY;
+    let ring = primitive::torus(OpKey(1), 0.0125, 0.003125, i).unwrap().0;
+    let upright = primitive::cylinder(OpKey(10), 0.021875, 0.01625, i)
+        .unwrap()
+        .0;
+    let lying = primitive::cylinder(OpKey(11), 0.0171875, 0.015625, i)
+        .unwrap()
+        .0;
+    let small = primitive::torus(OpKey(12), 0.0046875, 0.001171875, i)
+        .unwrap()
+        .0;
+    let tools = [
+        (upright, at(-0.0078125, -0.015625, -0.008125)),
+        (
+            lying,
+            laid(UnitVector3::X, [0.00234375, 0.01796875, 0.0015625]),
+        ),
+        (small, at(-0.00625, -0.01171875, 0.003125)),
+    ];
+    let strip = Point3::new(
+        -0.014742710238867045,
+        0.005124732399591897,
+        -0.0003114961861375314,
+    );
+    for (op, want) in [
+        (BooleanOp::Subtract, Inclusion::Inside),
+        (BooleanOp::Intersect, Inclusion::Outside),
+        (BooleanOp::Unite, Inclusion::Inside),
+    ] {
+        match together(op, &ring, &tools) {
+            Ok(body) => assert_eq!(point_in_body(&body, strip).unwrap(), want, "{op:?}"),
+            Err(e) => assert!(format!("{e:?}").contains("Uncertain"), "{op:?}: {e:?}"),
+        }
+    }
+}
+
+/// A cylinder as thick as a torus is high, its ends touching the torus all
+/// round, and a ball: where a face is in several pieces, a point of it
+/// speaks for its own piece only (#2504). The intersect comes out wrong,
+/// before #2504 too.
+#[test]
+fn a_point_of_another_piece_refuses_nothing() {
+    let i = &Rigid::IDENTITY;
+    let ring = primitive::torus(OpKey(1), 0.02, 0.005, i).unwrap().0;
+    let plug = primitive::cylinder(OpKey(10), 0.035, 0.01, i).unwrap().0;
+    let ball = primitive::sphere(OpKey(11), 0.02, i).unwrap().0;
+    let turn = Rigid::rotation(UnitVector3::Z, core::f64::consts::FRAC_PI_6);
+    let tools = [
+        (plug, at(-0.00625, -0.01875, -0.005)),
+        (ball, at(-0.00625, -0.00625, 0.0).then_after(&turn)),
+    ];
+    for (op, want, within) in [
+        // By an integral of exact chords, and a count of 520³ points.
+        (BooleanOp::Subtract, 3.0540315e-6, 1e-10),
+        (BooleanOp::Unite, 6.2744e-5, 2e-9),
+    ] {
+        let got = volume(&together(op, &ring, &tools).unwrap());
+        assert!((got - want).abs() < within, "{op:?}: {got:e}");
     }
 }
