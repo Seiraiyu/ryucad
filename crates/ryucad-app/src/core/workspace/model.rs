@@ -442,13 +442,22 @@ impl Workspace {
     }
 
     /// Fetches what the loaded part `id` is drawn with and lacks: what a
-    /// lost daemon never answered (#2281).
-    pub(super) fn fetch_lacking(&mut self, id: &str) {
+    /// lost daemon never answered (#2281), or a cancel left out (#2574).
+    pub fn fetch_lacking(&mut self, id: &str) {
         let lacking = self.model.lacking(id);
         if !lacking.is_empty() {
             self.fetch(lacking);
         }
         self.fetch_sketches(id);
+    }
+
+    /// `part`'s meshes were cancelled, as the window asked: said once,
+    /// with a way to load the rest (#2574).
+    pub(super) fn meshes_cancelled(&mut self, part: &str, e: Error) {
+        let now = Instant::now();
+        self.toasts.cancelled(part, now);
+        self.errors.push(e);
+        self.error_at = Some(now);
     }
 
     /// Each of a failed batch's bodies asked for again in a request of
@@ -1046,12 +1055,12 @@ impl Model {
                     fx.fail(e);
                 }
             }
+            // Cancelled: none is asked for again until someone does
+            // (#2574).
+            Err(e) if e.code == Code::Cancelled => fx.then(Then::MeshesCancelled(part, e)),
             // A batch that failed is asked again a body at a time: one
-            // body the daemon refuses fails alone (#1661). One that was
-            // cancelled is only said: nobody wants its bodies (#2574).
-            Err(e) if asked.len() > 1 && e.code != Code::Cancelled => {
-                fx.then(Then::FetchAlone(asked))
-            }
+            // body the daemon refuses fails alone (#1661).
+            Err(_) if asked.len() > 1 => fx.then(Then::FetchAlone(asked)),
             other => {
                 let e = match other {
                     Ok(Some(Err(e))) | Err(e) => e,

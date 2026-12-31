@@ -556,7 +556,8 @@ fn a_cancelled_batch_of_meshes_isnt_asked_for_again() {
         &mut fx,
     );
     assert!(
-        matches!(fx.recorded(), [Effect::Fail(e)] if e.code == Code::Cancelled),
+        matches!(fx.recorded(), [Effect::Then(Then::MeshesCancelled(p, e))]
+            if p == "p" && e.code == Code::Cancelled),
         "{:?}",
         fx.recorded()
     );
