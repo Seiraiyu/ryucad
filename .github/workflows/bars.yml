@@ -1,6 +1,6 @@
 name: Bars
 
-# Scratch, never merged: #2504 on main and its refusing half on 0.13, suites and comparisons.
+# Scratch, never merged: two kernels over the comparison sets of #2523. See sets/README.md.
 on:
   workflow_dispatch:
 
@@ -21,20 +21,19 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { v: N, ref: e86a38d8d12728387c9c674fd6424700a314f639 }
-          - { v: L, ref: c1364bc3be697fcc06adab3fd65781176d322739 }
+          - { v: N, ref: PUT-YOUR-FULL-COMMIT-HERE }
+          - { v: B, ref: 420a1f36c214e0bea59362a91c0b9c8b3e97fdf4 }
     steps:
       - uses: actions/checkout@v4
         with: { path: s }
       - uses: actions/checkout@v4
         with: { path: k, ref: "${{ matrix.ref }}" }
       - run: |
-          cp s/sets/*.rs k/crates/ryukei/tests/; mv k/crates/ryukei/tests/zz_ord.rs k/crates/ryustep/tests/; python3 s/sets/mark.py k; cd k; rustup toolchain install
+          cp s/sets/*.rs k/crates/ryukei/tests/; mv k/crates/ryukei/tests/zz_ord.rs k/crates/ryustep/tests/; cp -r s/sets/j2 k/crates/ryukei/tests/; cd k; rustup toolchain install
           mkdir -p ../bins
-          [ -n "${{ matrix.only }}" ] && (cd crates/ryukei/tests; mkdir /tmp/x; mv zz_*.rs rv44.rs /tmp/x; mv /tmp/x/zz_mt.rs .; touch rv44.rs; echo 'fn main(){}' > rv44.rs)
-          for t in $(cd crates/ryukei/tests; ls zz_*.rs rv44.rs | sed 's/.rs$//'); do cargo test -p ryukei --release --test $t --no-run 2>$t.log || { tail -40 $t.log; echo "NO $t"; continue; }; n=${t#zz_}; [ $t = rv44 ] && n=rv; cp $(ls -t target/release/deps/$t-* | grep -v '\.d$' | head -1) ../bins/${{ matrix.v }}_$n; done
+          for t in $(cd crates/ryukei/tests; ls zz_*.rs rv44.rs | sed 's/.rs$//'); do cargo test -p ryukei --release --test $t --no-run 2>$t.log || { tail -40 $t.log; echo "NO $t"; exit 1; }; n=${t#zz_}; [ $t = rv44 ] && n=rv; cp $(ls -t target/release/deps/$t-* | grep -v '\.d$' | head -1) ../bins/${{ matrix.v }}_$n; done
           cargo test -p ryustep --release --test zz_ord --no-run && cp $(ls -t target/release/deps/zz_ord-* | grep -v '\.d$' | head -1) ../bins/${{ matrix.v }}_ord
-          ls -la ../bins; test $(ls ../bins | wc -l) -ge 2
+          ls -la ../bins; test $(ls ../bins | wc -l) -eq $(($(ls ../s/sets/*.rs | wc -l)))
       - uses: actions/upload-artifact@v4
         with: { name: "bins-${{ matrix.v }}", path: bins, retention-days: 3 }
 
@@ -47,14 +46,14 @@ jobs:
     strategy:
       fail-fast: false
       max-parallel: 6
-      matrix: { part: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23] }
+      matrix: { part: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35] }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { pattern: "bins-*", merge-multiple: true, path: /tmp/s2344 }
       - run: |
-          chmod +x /tmp/s2344/*_*; mkdir -p /tmp/s2344/out; export LOOSE_ROOT=/tmp/s2344/out/loose; mkdir -p $LOOSE_ROOT; T=$PWD/crates/ryustep/tests; R=$PWD/sets; cd crates/ryukei; export RAYON_NUM_THREADS=1
-          V="N L" bash $R/list.sh $T | awk "NR % 24 == ${{ matrix.part }}" | xargs -P4 -L1 sh $R/one.sh $T
+          chmod +x /tmp/s2344/*_*; mkdir -p /tmp/s2344/out; python3 -c 'print("\n".join(f"A{i} {o}" for i in range(15000) for o in "SIU"))' > /tmp/s2344/aim.all; T=$PWD/crates/ryustep/tests; R=$PWD/sets; cd crates/ryukei; export RAYON_NUM_THREADS=1
+          V="B N" bash $R/list.sh $T | awk "NR % 36 == ${{ matrix.part }}" | xargs -P4 -L1 sh $R/one.sh $T
       - if: always()
         uses: actions/upload-artifact@v4
         with: { name: "out-${{ matrix.part }}", path: /tmp/s2344/out, retention-days: 7 }

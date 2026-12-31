@@ -10,3 +10,4 @@ for b in 0 1 2 3; do for p in $(seq 0 11); do echo l2 $v $b $p; done; done
 for r in 0.05 0.005; do for k in "sphere$r lat" "sphere$r mer" "sphere$r mix" "cyl$r ac" "cyl$r 70" "cyl$r 20" "cyl$r al" "torus$r out-r" "torus$r out-t" "torus$r top-r" "torus$r top-t" "torus$r in-r" "torus$r in-t" "cone$r"; do echo sph $v "$k"; done; done
 for f in $(cd $1; ls corpus/*.stp data/occt/*.stp); do echo ord $v $f; done
 done
+for v in $V; do for p in 0 1 2 3 4 5; do echo aim $v $p; done; for b in 0 1 2 3; do for p in $(seq 0 11); do echo box $v $b $p; done; done; done
