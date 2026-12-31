@@ -282,14 +282,14 @@ impl Models {
     }
 
     /// The same models, each run held to `cap` instead.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn held_to(mut self, cap: Duration) -> Models {
         self.cap = cap;
         self
     }
 
     /// The same models tried again after each of `waits` instead.
-    #[cfg(test)]
+    #[cfg(all(test, unix))]
     fn trying_after(mut self, waits: &[Duration]) -> Models {
         self.waits = waits.to_vec();
         self
