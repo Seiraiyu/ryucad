@@ -20,7 +20,7 @@ jobs:
         shell: bash
         run: |
           mkdir -p /tmp/r61 out card/target/release/deps card/target/tmp
-          git worktree add -q --detach /tmp/r61/card a2fdc8a5bb2109d381a2d55d4b329c0656145fa4
+          git worktree add -q --detach /tmp/r61/card 22a65d36e243497c1c46da40f624c0480a486c3b
           cd /tmp/r61/card
           cargo build --release -p ryucad --bin ryucad
           cargo test --release --no-run -p ryucad-app --test frame_bar
@@ -32,14 +32,27 @@ jobs:
           sha256sum card/target/release/ryucad card/target/release/deps/frame_bar
       - uses: actions/upload-artifact@v4
         with: { name: frame-bar-card, path: out, retention-days: 7 }
-      - name: the judge, a scene too heavy, and X-ray, on the software adapter
+      - name: the judge, and a scene too heavy, on the software adapter
         shell: bash
         run: |
           cd /tmp/r61/card/crates/ryucad-app
           T=../../target/release/deps/frame_bar
           $T a_frame_the_card
-          export RYUCAD_TEST_PREBUILT=1
-          timeout 2400 $T --ignored --nocapture --test-threads=1 s13_ 2>&1 | tail -90
-          timeout 1500 $T --ignored --nocapture --test-threads=1 s9_x_ray 2>&1 | tail -120
-      - if: always()
-        run: cargo clippy -p ryucad-app --test frame_bar -- -D warnings
+          RYUCAD_TEST_PREBUILT=1 timeout 1200 $T --ignored --nocapture --test-threads=1 s15_ 2>&1 | tail -90
+      - name: only the extra work, as on a card that draws every size in time
+        shell: bash
+        run: |
+          cd /tmp/r61/card
+          sed -i 's/for k in \[1.0, 2.0, 3.0, 4.0, 5.0\] {/for k in [1.0f32; 0] {/' crates/ryucad-app/tests/frame_bar.rs
+          git diff --stat | grep frame_bar
+          cargo test --release --no-run -p ryucad-app --test frame_bar
+          cd crates/ryucad-app
+          RYUCAD_TEST_PREBUILT=1 timeout 1500 cargo test --release -p ryucad-app --test frame_bar -- --ignored --nocapture --test-threads=1 s15_ 2>&1 | tail -150
+  clippy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - run: cargo clippy -p ryucad-app --test frame_bar -- -D warnings
