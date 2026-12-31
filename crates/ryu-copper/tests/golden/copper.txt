@@ -1,9 +1,9 @@
-connect.clearance.1 db1945d2dcf9f3f2
-connect.clearance.8 db1945d2dcf9f3f2
+connect.clearance.1 9695f8fb0fbe16ad
+connect.clearance.8 9695f8fb0fbe16ad
 connect.contacts.1 cbf29ce484222325
 connect.contacts.8 cbf29ce484222325
-connect.hole_clearance.1 75d25bbf35f92249
-connect.hole_clearance.8 75d25bbf35f92249
+connect.hole_clearance.1 c544a8f53c86e403
+connect.hole_clearance.8 c544a8f53c86e403
 connect.islands.1 a32ce4e50c24ea52
 connect.islands.8 a32ce4e50c24ea52
 connect.uncertain.1 37959b289744654a

@@ -167,7 +167,9 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
     /// pieces' own polygons lie within a bound of the copper they stand
     /// for, so a drilled trace's straight side measures nanometres off.
     /// Where the uncut items' nearest points are on these pieces and no
-    /// cut is near them, that distance is the pieces', exactly.
+    /// cut is near them, that distance is the pieces', exactly; it is said
+    /// unless theirs is the closer figure (an arc's sweep is drawn within
+    /// a bound of its own).
     pub(super) fn settled(
         &self,
         a: &Body,
@@ -188,7 +190,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             return None;
         }
         let on = |x: &Body, p: Point| measure::within(x, &Body::point(p), 1) != Verdict::No;
-        if *clear && on(a, whole.a) && on(b, whole.b) {
+        if *clear && whole.bound <= d.bound && on(a, whole.a) && on(b, whole.b) {
             let v = if whole.bound == 0 {
                 Verdict::Yes
             } else {
