@@ -326,6 +326,7 @@ details! {
         key("at", Arr, "The corner a band can't turn, [x, y] nm (ryueda 24.B)."),
     ],
     NotFound => [
+        key("near", Arr, "The names nearest the one asked for (KiCad's symbols and libraries), nearest first."),
         key("part", Str, "The part asked for."),
         key("pad", Str, "The footprint pad asked for, by ID."),
         key("feature", Str, "The feature asked for."),
@@ -839,6 +840,15 @@ details! {
         key("lint", Bool, "Always true: a drawing lint finding."),
         key("points", Num, "What the finding takes from its sheet's score."),
         key("fixes", Arr, "Op batches for `board document edit` that each fix it."),
+    ],
+    DwgPartNumberMissing => [
+        key("board", Str, "The board the document is of."),
+        key("document", Str, "The board document."),
+        key("sheet", Str, "The sheet, by key."),
+        key("parts", Arr, "Every fitted part with no part number, by designator."),
+        key("lint", Bool, "Always true: a drawing lint finding."),
+        key("points", Num, "What the finding takes from its sheet's score."),
+        key("fixes", Arr, "Empty: only the designer knows the number."),
     ],
     DwgFieldMissing => [
         key("board", Str, "The board the document is of."),
@@ -1565,6 +1575,10 @@ details! {
         key("project", Str, "The project path the model names."),
         key("reason", Str, "`absolute`, `outside` or `missing`."),
     ],
+    AppFailed => [
+        key("path", Str, "The app that was started."),
+        key("exit_code", Num, "What it exited with; absent when a signal ended it."),
+    ],
     MesherNotInstalled => [
         key("model", Str, "The model's BLAKE3 (a STEP file) or `<project>/<part>@<rev>` (a ryucad part)."),
     ],
@@ -1654,7 +1668,9 @@ details! {
     PartsFootprintAmbiguous => [
         key("package", Str, "The record's package, as it gives it."),
         key("candidates", Arr, "The KiCad footprints it maps to, `kicad:<lib>:<name>`, sorted."),
-        key("fix", Str, "The `--footprint kicad:…` to give, naming the first candidate."),
+        key("others", Arr, "Other makers' names for the same exposed-pad package, `kicad:<lib>:<name>`, sorted."),
+        key("needs_review", Arr, "What else the part lacks, each with its `reason`: `no_pin_source` where KiCad has no symbol for it."),
+        key("fix", Str, "The flags to give, with no candidate named: only the datasheet's land pattern tells them apart."),
     ],
     PartsPackageUnmapped => [
         key("package", Str, "The record's package, as it gives it."),
@@ -3312,6 +3328,7 @@ const TITLES: &[(Code, &str)] = &[
     ),
     (Code::FormatTooNew, "Written by a newer ryucad"),
     (Code::AppNotInstalled, "The app isn't installed"),
+    (Code::AppFailed, "The app didn't open its window"),
     (Code::CopperAntenna, "Track end touching nothing"),
     (Code::CopperAcuteAngle, "Acute copper angle"),
     (Code::CopperSliver, "Copper sliver"),
@@ -3849,6 +3866,7 @@ mod tests {
             Code::BoardEdgeCutOutside,
             Code::McadStale,
             Code::ModelProjectMissing,
+            Code::AppFailed,
             Code::MesherNotInstalled,
             Code::MesherFailed,
             Code::PcbaUnreadable,

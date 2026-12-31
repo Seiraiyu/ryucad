@@ -75,6 +75,9 @@ pub enum Code {
     RepairConflict,
     /// `ryucad open` found no desktop app to start (a CLI-only install).
     AppNotInstalled,
+    /// `ryueda open` started the desktop app and it exited at once with a
+    /// failure: no window came.
+    AppFailed,
     /// An expression names a parameter the part doesn't have.
     UnknownParameter,
     /// An expression mixes what can't be mixed (a length plus an angle),
@@ -1156,6 +1159,9 @@ pub enum Code {
     DwgBottomViewMissing,
     /// Board drawing lint: an assembly document with no BOM table.
     DwgBomMissing,
+    /// Board drawing lint: an assembly document whose BOM table has parts
+    /// with no part number.
+    DwgPartNumberMissing,
     /// Board drawing lint: a note's `{field}` the document doesn't fill.
     DwgFieldMissing,
     /// Board lint (ryueda 16.H, a warning): A decoupling capacitor's loop to the pin it serves past its lint limit.
@@ -2470,6 +2476,7 @@ impl Code {
         Code::ProjectDamaged,
         Code::RepairConflict,
         Code::AppNotInstalled,
+        Code::AppFailed,
         Code::UnknownParameter,
         Code::UnitMismatch,
         Code::ParameterCycle,
@@ -2818,6 +2825,7 @@ impl Code {
         Code::DwgStackupMissing,
         Code::DwgBottomViewMissing,
         Code::DwgBomMissing,
+        Code::DwgPartNumberMissing,
         Code::DwgFieldMissing,
         Code::PcbDecapFar,
         Code::PcbIdiomApart,
@@ -3234,6 +3242,7 @@ impl Code {
             | Code::Daemon
             | Code::Internal
             | Code::AppNotInstalled
+            | Code::AppFailed
             | Code::MesherNotInstalled
             | Code::ReviewUnreachable
             | Code::ReviewGithubUnreachable
@@ -4291,6 +4300,7 @@ mod tests {
             (Code::DwgStackupMissing, "dwg_stackup_missing"),
             (Code::DwgBottomViewMissing, "dwg_bottom_view_missing"),
             (Code::DwgBomMissing, "dwg_bom_missing"),
+            (Code::DwgPartNumberMissing, "dwg_part_number_missing"),
             (Code::DwgFieldMissing, "dwg_field_missing"),
         ] {
             assert_eq!(json!(c), json!(name));
@@ -4968,6 +4978,7 @@ mod tests {
         assert_eq!(Code::NoLiveSession.exit_code(), 1);
         assert_eq!(Code::AmbiguousParticipant.exit_code(), 1);
         assert_eq!(Code::AppNotInstalled.exit_code(), 4);
+        assert_eq!(Code::AppFailed.exit_code(), 4);
         assert_eq!(Code::ProjectDamaged.exit_code(), 3);
         assert_eq!(Code::UnknownParameter.exit_code(), 1);
         assert_eq!(Code::UnitMismatch.exit_code(), 1);
