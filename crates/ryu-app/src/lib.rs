@@ -17,6 +17,7 @@ pub mod icon;
 pub mod keys;
 pub mod layout;
 pub mod link;
+pub mod links;
 pub mod palette;
 pub mod panel;
 pub mod people;

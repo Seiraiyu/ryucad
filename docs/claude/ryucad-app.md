@@ -474,3 +474,7 @@ The design is document 1384 in the Coxswain planning project `ryucad-ryukei`; th
 - **Short text** (`core::short`): a step is `Y −120  Z +350`, only the axes it moves, in the unit its column names; three names or more that run in order are `br1–br4`. The hover has the file's own text.
 - **An explode's dashed lines** (`core::explode::Trails`) are kept between frames: the middles under `Model::generation`, the lines under the explode's counter and fraction, worked out in one pass over the steps and equal to `ryucad::explode::trail`'s for each part to the bit. Each frame used to read every mesh point and walk every step once a part.
 - **Testing.** Each tile's lines by unit test; window tests `a_step_lights_what_it_moves_and_is_taken_out_from_its_row`, `the_explode_tile_edits_only_where_the_mode_allows`, `section_planes_are_worked_from_their_rows_in_view_too`, `a_motion_s_ranges_are_fields_only_where_they_can_be_saved` and `saved_measurements_are_gated_by_the_windows_mode`; `tests/looks.rs` draws the pieces (`panels-*`) and the four tiles (`panel-*`); the frame bar's scenario 10 is the Explode tile over 1,000 steps and 4,500 parts.
+
+## Links open (decided in ryueda 27.F, #1967)
+
+- eframe is built without its `links` feature, so a link clicked did nothing. `App::ui` takes each URL off the frame's output (`ryu_app::links::clicked`) and hands it to `App::opener`, which opens it through `ryu_session::browse`; the only one is "Open repo" on an organization's use. `RYUCAD_BROWSER` names the program.
