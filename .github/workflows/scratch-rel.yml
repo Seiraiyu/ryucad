@@ -15,10 +15,10 @@ jobs:
       matrix:
         include:
           - name: 2708 copper
-            rev: 80826e6bbae0bc5b8e01432c9a3731a368d45bd7
+            rev: e465810d9d1de1c08142ef059a73d9b79a3136a6
             run: cargo test -p ryu-copper --release
           - name: 2708 ryueda
-            rev: 80826e6bbae0bc5b8e01432c9a3731a368d45bd7
+            rev: e465810d9d1de1c08142ef059a73d9b79a3136a6
             run: cargo test -p ryueda --release --no-fail-fast --test determinism --test board_props --test scoped_rules
     steps:
       - uses: actions/checkout@v4
