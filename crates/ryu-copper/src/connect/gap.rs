@@ -3,16 +3,18 @@
 //! within the distance (the items' positive bodies hold their pieces);
 //! each pair of their pieces on different islands is judged on the
 //! pieces' bodies, exact for plain ones and within their bound for
-//! resolved ones. Pieces of one item are never a gap.
+//! resolved ones ([`Copper::settled`] settles most of those exactly from
+//! their uncut shapes). Pieces of one item are never a gap.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::Hash;
 
 use rayon::prelude::*;
-use ryu_board::geom::Nm;
+use ryu_board::geom::{Nm, Point};
 
 use super::{Copper, IslandId, Node};
 use crate::measure::{self, Body, Distance, Verdict};
+use crate::poly::FlattenOptions;
 
 /// Two pieces of different islands closer than asked.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -24,6 +26,9 @@ pub struct Gap<K> {
     /// Their islands, `a`'s first.
     pub islands: (IslandId<K>, IslandId<K>),
     pub distance: Distance,
+    /// No less than this, whatever the distance's bound: cuts only take
+    /// copper away, so pieces lie as far apart as their items uncut.
+    pub least: Nm,
     /// `Yes`, or `Uncertain` where a bound can't say whether the gap is
     /// under the distance.
     pub verdict: Verdict,
@@ -70,6 +75,16 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             .par_iter()
             .flat_map_iter(|p| {
                 let mut found = Vec::new();
+                let uncut = (made.contains_key(&p.a) || made.contains_key(&p.b))
+                    .then(|| {
+                        self.uncut(
+                            layer,
+                            self.bodies.body(&p.a)?,
+                            self.bodies.body(&p.b)?,
+                            None,
+                        )
+                    })
+                    .flatten();
                 for (i, a) in pieces(&p.a) {
                     for (j, b) in pieces(&p.b) {
                         let na = Node::Piece(p.a.clone(), i);
@@ -81,11 +96,9 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
                         if ia == ib {
                             continue;
                         }
-                        let verdict = measure::closer(a, b, below);
-                        if verdict == Verdict::No {
-                            continue;
-                        }
-                        let Some(distance) = measure::distance(a, b) else {
+                        let Some((distance, least, verdict)) =
+                            self.settled(a, b, uncut.as_ref(), below)
+                        else {
                             continue;
                         };
                         found.push(Gap {
@@ -94,6 +107,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
                             b: (p.b.clone(), j),
                             islands: (ia, ib),
                             distance,
+                            least,
                             verdict,
                         });
                     }
@@ -103,6 +117,66 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             .collect();
         out.sort_by(|x, y| (x.distance.nm, &x.a, &x.b).cmp(&(y.distance.nm, &y.a, &y.b)));
         out
+    }
+
+    /// Two items' distance before any cut, and whether its nearest points
+    /// lie clear of everything that cuts: then it is their pieces' own.
+    /// `wall` is the hole `b` is, which cuts nothing it doesn't touch.
+    pub(super) fn uncut(
+        &self,
+        layer: usize,
+        a: &Body,
+        b: &Body,
+        wall: Option<&K>,
+    ) -> Option<(Distance, bool)> {
+        let d = measure::distance(a, b)?;
+        // Past what a resolved piece's bound can blur, both ways.
+        let reach = 2 * FlattenOptions::new(self.opts.bound()).bound() + 2;
+        let clear = |p: Point| {
+            let at = Body::point(p);
+            self.negs.near_body(layer, &at, reach).is_empty()
+                && (self.drills.near_body(0, &at, reach).iter()).all(|n| wall == Some(&n.key))
+        };
+        Some((d, d.nm > 0 && clear(d.a) && clear(d.b)))
+    }
+
+    /// The distance of two pieces, the least it can be, and
+    /// whether it is under `below`; `None` when it isn't. `uncut` is their
+    /// items' ([`Copper::uncut`]), given when either is resolved: the
+    /// pieces' own polygons lie within a bound of the copper they stand
+    /// for, so a drilled trace's straight side measures nanometres off.
+    /// Where the uncut items' nearest points are on these pieces and no
+    /// cut is near them, that distance is the pieces', exactly.
+    pub(super) fn settled(
+        &self,
+        a: &Body,
+        b: &Body,
+        uncut: Option<&(Distance, bool)>,
+        below: Nm,
+    ) -> Option<(Distance, Nm, Verdict)> {
+        let verdict = measure::closer(a, b, below);
+        if verdict == Verdict::No {
+            return None;
+        }
+        let mut d = measure::distance(a, b)?;
+        let Some((whole, clear)) = uncut else {
+            return Some((d, d.nm - d.bound, verdict));
+        };
+        let least = (whole.nm - whole.bound).max(d.nm - d.bound);
+        if least >= below {
+            return None;
+        }
+        let on = |x: &Body, p: Point| measure::within(x, &Body::point(p), 1) != Verdict::No;
+        if *clear && on(a, whole.a) && on(b, whole.b) {
+            let v = if whole.bound == 0 {
+                Verdict::Yes
+            } else {
+                verdict
+            };
+            return Some((*whole, whole.nm - whole.bound, v));
+        }
+        d.nm = d.nm.max(whole.nm - whole.bound);
+        Some((d, least, verdict))
     }
 }
 
@@ -132,5 +206,53 @@ mod tests {
         assert!(c.clearance(0, 100_000).is_empty());
         assert!(c.clearance(0, 0).is_empty());
         assert!(c.clearance(5, 150_000).is_empty());
+    }
+
+    /// A drill through a trace's end sends its copper through the boolean,
+    /// whose polygons lie a few nanometres off a round cap and its sides.
+    /// The gap beside it is still the trace's own.
+    #[test]
+    fn a_drilled_trace_keeps_its_own_gap() {
+        for x in 0..20 {
+            let mut l = board(1);
+            let end = 1_500_000 + 12_345 * x;
+            l.items
+                .insert("a", trace(0, p(0, 0), p(1_403_397, 0), 150_000, Some("A")));
+            l.items.insert(
+                "b",
+                trace(0, p(0, 300_000), p(end, 300_000), 150_000, Some("B")),
+            );
+            l.holes.insert("h", via(p(end, 300_000), 200_000, (0, 0)));
+            let c = Copper::new(&l, BodyOptions::default());
+            assert!(c.is_resolved(&"b"));
+            let g = c.clearance(0, 160_000);
+            assert_eq!(g.len(), 1, "{x}");
+            let d = g[0].distance;
+            assert_eq!((d.nm, d.exact, d.bound), (150_000, true, 0), "{x}");
+            assert!(c.clearance(0, 150_000).is_empty(), "{x}");
+        }
+    }
+
+    /// Where the drill takes the nearest copper itself, the gap says how
+    /// far it may be off, and isn't called exact.
+    #[test]
+    fn a_gap_at_a_drilled_edge_says_its_bound() {
+        let mut l = board(1);
+        l.items
+            .insert("a", trace(0, p(0, 0), p(0, 1_000), 150_000, Some("A")));
+        l.items.insert(
+            "b",
+            trace(0, p(0, 300_000), p(0, 900_000), 150_000, Some("B")),
+        );
+        // Off the trace's end: it takes its cap, 225 µm to 250 µm up.
+        l.holes.insert("h", via(p(0, 200_000), 100_000, (0, 0)));
+        let c = Copper::new(&l, BodyOptions::default());
+        assert!(c.is_resolved(&"b"));
+        let g = c.clearance(0, 200_000);
+        assert_eq!(g.len(), 1);
+        let d = g[0].distance;
+        // Uncut they are 149 µm apart; the copper left begins further off.
+        assert!(!d.exact && d.bound > 0, "{d:?}");
+        assert!(d.nm > 149_000 && g[0].least >= 149_000, "{d:?}");
     }
 }

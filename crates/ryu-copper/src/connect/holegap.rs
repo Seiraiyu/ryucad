@@ -25,6 +25,8 @@ pub struct HoleGap<K> {
     pub joined: Option<IslandId<K>>,
     /// From the piece (`a`) to the wall (`b`).
     pub distance: Distance,
+    /// No less than this, as a [`super::Gap`]'s.
+    pub least: Nm,
     pub verdict: Verdict,
 }
 
@@ -101,6 +103,9 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
                 let mut found = Vec::new();
                 for near in self.bodies.near_body(layer, &wall, below) {
                     let made;
+                    let uncut = (self.is_resolved(&near.key))
+                        .then(|| self.uncut(layer, self.bodies.body(&near.key)?, &wall, Some(hk)))
+                        .flatten();
                     let pieces: Vec<(u32, &Body)> = if self.is_resolved(&near.key) {
                         made = self.piece_bodies(&near.key);
                         made.iter().map(|(i, b)| (*i, b)).collect()
@@ -114,11 +119,9 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
                         if joined.as_ref() == Some(&island) {
                             continue;
                         }
-                        let verdict = measure::closer(body, &wall, below);
-                        if verdict == Verdict::No {
-                            continue;
-                        }
-                        let Some(distance) = measure::distance(body, &wall) else {
+                        let Some((distance, least, verdict)) =
+                            self.settled(body, &wall, uncut.as_ref(), below)
+                        else {
                             continue;
                         };
                         found.push(HoleGap {
@@ -128,6 +131,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
                             island,
                             joined: joined.clone(),
                             distance,
+                            least,
                             verdict,
                         });
                     }
