@@ -228,3 +228,50 @@ fn thin_tools_leaning_through_leave_no_edge_turned_back() {
         }
     }
 }
+
+/// A box's edge 2.9 nm inside a ring's wall, cutting a sliver off it. The
+/// curve where they meet can't be fitted the way the surfaces' normals
+/// run, and all three booleans were refused. The stretch that is wrong
+/// lies on no edge, so the curve its traced points give is good (#2727).
+#[test]
+fn a_curve_wrong_only_off_its_edges_is_kept() {
+    let ring = primitive::torus(
+        OpKey(1),
+        0.03010844895023057,
+        0.009032534685069172,
+        &Rigid::IDENTITY,
+    )
+    .unwrap()
+    .0;
+    let size = [
+        0.005919493082803548,
+        0.0027104922536110992,
+        0.002448637533902309,
+    ];
+    let [x, y, z] = size;
+    let block = primitive::block(OpKey(2), x, y, z, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let place = Rigid::from_frame(
+        &Frame::new(
+            Point3::new(
+                0.020840102181099822,
+                0.01672725776063021,
+                -0.00834921147368201,
+            ),
+            Vector3::new(
+                -0.5986600514572835,
+                0.7999831044978665,
+                -0.04041256372860372,
+            ),
+            Vector3::new(0.7148134722800408, 0.5563291568070625, 0.4237210982867081),
+        )
+        .unwrap(),
+    );
+    let common = bored(&ring, &block, place, 1e-5);
+    let both = run(BooleanOp::Unite, &ring, &block, place);
+    sound(&both, 1e-5);
+    let sum = volume(&ring) + x * y * z;
+    let off = volume(&both) + common - sum;
+    assert!(off.abs() <= 1e-6 * sum, "off by {off}");
+}
