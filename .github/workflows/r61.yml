@@ -1,0 +1,19 @@
+name: scratch 61 corpus at the merge
+on:
+  push:
+    branches: [scratch-r61-corpus]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+jobs:
+  corpus:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo test -p ryucad --release --no-fail-fast --test corpus -- --nocapture
+        env:
+          RYUCAD_REQUIRE_PYTHON: "1"
