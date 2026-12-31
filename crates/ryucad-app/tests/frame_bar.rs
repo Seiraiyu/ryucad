@@ -7,7 +7,9 @@
 //! (Zoom to fit), 3 (framing), 4 and 5, 44.C scenarios 1, 2 (idle) and
 //! 3 (Activity), on the frame outside the viewport, and 44.D the whole
 //! frame in 1 and 2, one occurrence moving every frame in 2, the motion
-//! in 6 and #1514's repro in 7: design 1384's bars, under `RYUCAD_BARS=1`
+//! in 6 and #1514's repro in 7: design 1384's bars. Scenario 8 is a large
+//! selection (#2428), 9 X-ray (design 1838) and 10 the Explode panel over a
+//! thousand steps (design 1835). The bars are under `RYUCAD_BARS=1`
 //! (ten times looser without; a software adapter is refused). Ignored by
 //! default: it means something only on hardware.
 //!
@@ -848,4 +850,153 @@ fn s8_a_large_selection_at_rest() {
     for (what, run) in &runs {
         frame_bar(what, run, 6.0, 16.0);
     }
+}
+
+/// Design 1838: 4,500 instances in X-ray at rest and turning, with nothing
+/// and with a subassembly of 500 selected, and X pressed ten times:
+/// 61.B's bars. Pressing X uploads nothing.
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s9_x_ray() {
+    if !hardware() {
+        return;
+    }
+    let p = Project::named("frame-bar-xray");
+    let summary = generate_into(&p);
+    let mut h = window(&p);
+    until(&mut h, "4,500 occurrences drawn", |a| listed(a, &summary));
+    let sub = {
+        let m = &h.state().opened().ws.model;
+        let (name, a) = (m.parts.iter())
+            .filter(|(_, p)| p.assembly)
+            .max_by_key(|(_, p)| p.occurrences.len())
+            .expect("the generator's assembly");
+        let first = (a.occurrences.iter().map(|o| o.path.as_str()).min()).expect("one");
+        let of: Vec<&str> = first.split('/').take(2).collect();
+        let sub = format!("{name}/{}", of.join("/"));
+        let under = m.occurrence_bodies(&sub).len();
+        assert!((500..1000).contains(&under), "{under} bodies in {sub}");
+        sub
+    };
+    let camera = h.state().opened().view.nav.camera.clone();
+    let mut runs = Vec::new();
+    let mut both = |h: &mut Harness<'static, App>, what: &str| {
+        measure(h, 10, |_, _| {});
+        let rest = measure(h, 120, |_, _| {});
+        report(&format!("9. {what}"), &rest);
+        let turning = measure(h, 120, |h, _| {
+            let nav = &mut h.state_mut().opened_mut().view.nav;
+            let c = nav.camera.clone();
+            nav.camera = ryucad::view::orbit(&c, c.target, 0.02, 0.0);
+        });
+        report(&format!("9. {what}, turning"), &turning);
+        h.state_mut().opened_mut().view.nav.camera = camera.clone();
+        runs.push((what.to_owned(), rest));
+        runs.push((format!("{what}, turning"), turning));
+    };
+    both(&mut h, "X-ray off, nothing selected");
+    // The turn's own levels are in before the uploads are counted.
+    until(&mut h, "the levels turning asked for", |_| true);
+    let was = h.state().opened().view.uploads();
+    // On, off, on...: each press's frame and the five after it.
+    let presses = measure(&mut h, 60, |h, i| {
+        if i % 6 == 0 {
+            let ws = &mut h.state_mut().opened_mut().ws;
+            let on = !ws.model.xray;
+            ws.set_xray(on);
+        }
+    });
+    report("9. X pressed ten times", &presses);
+    assert_eq!(h.state().opened().view.uploads(), was, "X uploads nothing");
+    h.state_mut().opened_mut().ws.set_xray(true);
+    wait_for(&mut h, "X-ray", |a| a.opened().ws.idle());
+    both(&mut h, "X-ray, nothing selected");
+    let one = vec![sub];
+    (h.state_mut().opened_mut().ws).select(one.clone(), ryucad::live::SelectMode::Replace);
+    wait_for(&mut h, "500 selected", move |a| {
+        (a.opened().ws.myself()).is_some_and(|m| m.selection == one)
+    });
+    both(&mut h, "X-ray, 500 selected");
+    assert!(h.state().opened().ws.model.xray);
+    // Every case is printed before any is judged.
+    for (what, run) in &runs {
+        frame_bar(what, run, 6.0, 16.0);
+    }
+    frame_bar("X pressed", &presses, 16.0, 16.0);
+}
+
+/// Design 1835: an explode of 1,000 steps over 4,500 instances shown, the
+/// Explode panel at rest, scrolled, and with the pointer resting on the
+/// step that moves them all: 59.C's bars.
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s10_a_thousand_steps() {
+    const STEPS: usize = 1_000;
+    if !hardware() {
+        return;
+    }
+    let p = Project::named("frame-bar-steps");
+    let summary = generate_into(&p);
+    let mut h = window(&p);
+    until(&mut h, "4,500 occurrences drawn", |a| listed(a, &summary));
+    let (asm, paths) = {
+        let m = &h.state().opened().ws.model;
+        let (name, a) = (m.parts.iter())
+            .filter(|(_, p)| p.assembly)
+            .max_by_key(|(_, p)| p.occurrences.len())
+            .expect("the generator's assembly");
+        let paths: Vec<String> = a.occurrences.iter().map(|o| o.path.clone()).collect();
+        (name.clone(), paths)
+    };
+    assert_eq!(paths.len(), 4_500);
+    // The first moves them all, by the instances the assembly itself
+    // places; each of the others one more.
+    let tops: std::collections::BTreeSet<&str> =
+        (paths.iter()).filter_map(|p| p.split('/').next()).collect();
+    let mut steps = vec![serde_json::json!({"instances": tops, "translate": [0, 0, 40]})];
+    for k in 1..STEPS {
+        steps.push(serde_json::json!({
+            "instances": [paths[k * 4]],
+            "translate": [0, k % 7 * 10, 10 + k % 5],
+        }));
+    }
+    let steps = serde_json::Value::Array(steps).to_string();
+    p.ok(&["explode", "save", &asm, "apart", "--steps", &steps]);
+    h.state_mut().opened_mut().ws.wants_tile = Some("explode");
+    wait_for(&mut h, "the explode listed", |a| {
+        let x = &a.opened().ws.assembly.explodes;
+        a.opened().ws.idle() && x.list.first().is_some_and(|e| e.resolved.len() == STEPS)
+    });
+    (h.state_mut().opened_mut().ws).show_explode(Some("apart"), Some(1.0), false);
+    let on = asm.clone();
+    until(&mut h, "the explode shown", move |a| {
+        a.opened().ws.assembly.explodes.current(&on).is_some()
+    });
+    h.event(egui::Event::PointerGone);
+    measure(&mut h, 10, |_, _| {});
+    let built = h.state().opened().kept.explode.built;
+    let rest = measure(&mut h, 120, |_, _| {});
+    report("10. the Explode panel, 1,000 steps, at rest", &rest);
+    let all = h.get_by_label_contains(", 4500, Z +40").rect().center();
+    h.event(egui::Event::PointerMoved(all));
+    measure(&mut h, 10, |_, _| {});
+    assert_eq!(h.state().opened().ws.model.lit.len(), 4_500);
+    let pointed = measure(&mut h, 120, |_, _| {});
+    report("10. the pointer on the step that moves all 4,500", &pointed);
+    let scrolled = measure(&mut h, 120, |h, _| {
+        h.event(egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Wheel,
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -200.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        });
+    });
+    report("10. the panel scrolled", &scrolled);
+    let kept = &h.state().opened().kept.explode;
+    assert_eq!(kept.built, built, "the lines are kept");
+    // Every case is printed before any is judged.
+    frame_bar("the Explode panel at rest", &rest, 6.0, 16.0);
+    frame_bar("a step of all 4,500 pointed at", &pointed, 6.0, 16.0);
+    frame_bar("the Explode panel scrolled", &scrolled, 6.0, 16.0);
 }

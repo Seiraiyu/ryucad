@@ -346,16 +346,10 @@ fn the_window_shows_plays_and_follows_a_participants_motion() {
     p.ok(&["motion", "show", "lift", "--part", "frame"]);
     assert!(ws.wait_until(WAIT, |ws| ws.idle()
         && ws.assembly.motions.current("frame").is_some()));
-    ws.assembly.motions.editing = Some((
-        "lift".into(),
-        vec![ryucad_app::core::motion::Range {
-            drive: 0,
-            key: "translate",
-            from: "0 mm".into(),
-            to: "50 mm".into(),
-        }],
-        "6".into(),
-    ));
+    let entry = ws.assembly.motions.current("frame").unwrap().clone();
+    let typed = ws.assembly.motions.edit(&entry);
+    typed.ranges[0].to = "50 mm".into();
+    typed.steps = "6".into();
     ws.save_motion();
     let file = p.root.join("parts/frame/motions/lift.json");
     assert!(ws.wait_until(WAIT, |ws| ws.idle()
@@ -363,6 +357,36 @@ fn the_window_shows_plays_and_follows_a_participants_motion() {
     let written: serde_json::Value =
         serde_json::from_str(&std::fs::read_to_string(&file).unwrap()).unwrap();
     assert_eq!(written["steps"], 6, "{written}");
+}
+
+/// Someone else takes a drive away from the motion a person has open.
+#[test]
+fn saving_a_motion_whose_drive_was_removed_does_not_crash() {
+    let p = with_motions();
+    let up =
+        r#"{"instances": ["b2"], "translate": {"direction": "z", "from": "0 mm", "to": "30 mm"}}"#;
+    let fixed =
+        r#"{"instances": ["b1"], "translate": {"direction": "z", "from": "0 mm", "to": "10 mm"}}"#;
+    let save = |drives: String| {
+        let args = ["motion", "save", "frame", "lift", "--steps", "4"];
+        p.ok(&[&args[..], &["--drives", &drives]].concat());
+    };
+    save(format!("[{up}, {fixed}]"));
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    p.ok(&["motion", "show", "lift", "--part", "frame"]);
+    let drives = |ws: &Workspace| {
+        let e = ws.assembly.motions.current("frame")?;
+        Some(e.drives.as_array()?.len())
+    };
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && drives(ws) == Some(2)));
+    let entry = ws.assembly.motions.current("frame").unwrap().clone();
+    ws.assembly.motions.edit(&entry).ranges[1].to = "20 mm".into();
+    save(format!("[{up}]"));
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && drives(ws) == Some(1)));
+    ws.save_motion();
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()));
+    assert!(ws.assembly.motions.editing.is_none());
+    assert_eq!(drives(&ws), Some(1));
 }
 
 #[test]
@@ -534,7 +558,9 @@ fn nested_inserts_draw_every_occurrence_where_it_is() {
         .iter()
         .flat_map(|o| {
             let path = o["path"].as_str().unwrap().to_owned();
-            o["solids"]
+            let of = |p: &&serde_json::Value| (&p["part"], &p["rev"]) == (&o["part"], &o["rev"]);
+            let part = d["parts"].as_array().unwrap().iter().find(of).unwrap();
+            part["bodies"]
                 .as_array()
                 .unwrap()
                 .iter()

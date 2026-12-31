@@ -1347,9 +1347,39 @@ fn an_organisation_style_from_another_repository_is_pinned() {
             .all(|x| x["style"] != true),
         "{o}"
     );
-    // `lib pin --style` refuses an alias the style doesn't come from.
+    // `lib pin --style` pins the newest commit too (#1946).
+    std::fs::write(lib.join("style.json"), style("{design} 3")).unwrap();
+    git(&libs, &["add", "-A"]);
+    git(&libs, &["commit", "-q", "-m", "the style a third time"]);
+    let third = git_out(&libs, &["rev-parse", "HEAD"]).trim().to_owned();
+    ok(&board, &run, false, &["lib", "fetch"]);
+    let v = ok(&board, &run, false, &["lib", "pin", "passives", "--style"]);
+    assert!(v.to_string().contains(&third), "{v}");
+    // A lock that holds nothing is no file.
+    let locked = || std::fs::read_to_string(board.join("ryueda.lock")).unwrap_or_default();
+    assert!(locked().contains(&third), "{}", locked());
+    // This project's own library has no alias to pin.
     let (code, v) = ryueda(&board, &run, false, &["lib", "pin", "self", "--style"]);
     assert_ne!(code, 0, "{v}");
+    assert_eq!(v["error"]["code"], "library_missing", "{v}");
+    // The style let go: its pin goes, and the alias it came from is
+    // refused as one the style doesn't come from.
+    ok(
+        &board,
+        &run,
+        false,
+        &["project", "edit", "--style-from", ""],
+    );
+    assert!(!locked().contains("\"style\""), "{}", locked());
+    let (code, v) = ryueda(&board, &run, false, &["lib", "pin", "passives", "--style"]);
+    assert_ne!(code, 0, "{v}");
+    assert!(
+        v["error"]["message"]
+            .as_str()
+            .unwrap()
+            .contains("style doesn't come from passives"),
+        "{v}"
+    );
 }
 
 /// #1472, review: doctor's lock repair keeps the organisation style's
@@ -2090,6 +2120,43 @@ fn a_designs_results_cover_its_boards() {
     assert_eq!(r[&format!("drc_{b}")], own["drc"], "the board's own");
 }
 
+/// A board whose file can't be read has no line, and the BOM says so
+/// (#2550): nobody knows whether it is this design's.
+#[test]
+fn a_board_that_cant_be_read_is_a_problem_of_the_bom() {
+    let dir = tempfile::tempdir().unwrap();
+    let (p, run) = (dir.path().join("p"), dir.path().join("run"));
+    std::fs::create_dir_all(p.join("boards/b1")).unwrap();
+    ok(&p, &run, false, &["init"]);
+    ok(
+        &p,
+        &run,
+        false,
+        &["block", "create", "Main", "--id", "main"],
+    );
+    ok(
+        &p,
+        &run,
+        false,
+        &["design", "create", "Main", "--root", "main", "--id", "main"],
+    );
+    std::fs::write(
+        p.join("boards/b1/board.json"),
+        r#"{"format": 999, "kind": "ryueda.board"}"#,
+    )
+    .unwrap();
+    let v = ok(&p, &run, false, &["bom"]);
+    assert_eq!(v["lines"], serde_json::json!([]));
+    let said = v["problems"]
+        .as_array()
+        .unwrap_or_else(|| panic!("no problems: {v}"));
+    assert_eq!(said.len(), 1, "{v}");
+    assert_eq!(said[0]["code"], "format_too_new", "{v}");
+    assert_eq!(said[0]["details"]["path"], "boards/b1/board.json", "{v}");
+    assert_eq!(said[0]["details"]["format"], 999);
+    assert!(said[0]["details"]["supported"].is_u64(), "{v}");
+}
+
 /// The BOM's last line is the bare board, with its number, counted by
 /// the build (plan 14.D).
 #[test]
@@ -2106,6 +2173,7 @@ fn the_boms_last_line_is_the_bare_board() {
     };
     let (l, v) = last(&["bom"]);
     assert_eq!(l["part"], format!("board/{b}"), "{l}");
+    assert_eq!(v.get("problems"), None, "every board reads (#2550)");
     // ryuplm 10.A: a bare board's line says so, apart from any library
     // alias named `board`; the others say nothing.
     assert_eq!(l["kind"], "board", "{l}");

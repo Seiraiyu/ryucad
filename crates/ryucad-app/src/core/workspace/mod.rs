@@ -6,7 +6,7 @@ use crate::core::bom::BomTab;
 use crate::core::branches::Branches;
 use crate::core::compare::{Blink, Compare, Front};
 use crate::core::deps::{Deps, Picker, Update};
-use crate::core::edit::{DimForm, Form};
+use crate::core::edit::{DimForm, Form, Why};
 use crate::core::equations::Equations;
 use crate::core::interference::Interference;
 use crate::core::link::{Event, Link, Wake};
@@ -379,6 +379,8 @@ pub struct Workspace {
     name: String,
     wake: Wake,
     retry: Option<Retry>,
+    /// The panel row under the pointer (see [`crate::core::hover`]).
+    pub hover: crate::core::hover::PanelHover,
     /// The tree's rows, kept while what they are built from is unchanged
     /// (`ui::tiles::tree::rows`, #1503).
     pub(crate) tree_rows: std::sync::Mutex<crate::core::tree::Cached>,
@@ -432,6 +434,7 @@ impl Workspace {
             name: name.to_owned(),
             wake,
             retry: None,
+            hover: Default::default(),
             tree_rows: Default::default(),
         };
         ws.load();
@@ -660,6 +663,7 @@ impl Workspace {
             self.model.hidden = hidden;
             self.model.generation += 1;
         }
+        self.follow_xray();
     }
 
     /// Sends `req`, as the window's mode allows: as it is, as a proposed
@@ -1011,6 +1015,9 @@ impl Workspace {
             self.camera_due = self.camera_last.clone();
         }
         self.camera_sent = None;
+        // …nor that it is in X-ray: told once the rest is, below.
+        let xray = self.model.xray;
+        self.session.xray_asked = 0;
         if self
             .session
             .following
@@ -1043,6 +1050,9 @@ impl Workspace {
         if let Some(part) = self.model.focus.clone() {
             self.set_focus(Some(part));
         }
+        if xray {
+            self.set_xray(true);
+        }
         // A new daemon may see damage, and commits, the old one didn't.
         self.rediagnose();
         self.reload_history();
@@ -1053,7 +1063,7 @@ impl Workspace {
             self.read_params(part, None);
         }
         if self.parameters.equations_open && self.parameters.equations.is_none() {
-            self.read_equations(false);
+            self.read_equations(Why::Shown);
         }
         if let Some((part, id)) = self.forms.form_for.clone()
             && self.forms.form.is_none()
@@ -1075,7 +1085,7 @@ impl Workspace {
         if let Some((part, sketch, constraint)) = self.forms.dimension_for.clone()
             && self.forms.dimension.is_none()
         {
-            self.read_dimension(part, sketch, constraint, None);
+            self.read_dimension(part, sketch, constraint, Why::Shown);
         }
     }
 
@@ -1769,7 +1779,7 @@ impl Workspace {
             && !f.saving
         {
             let (p, s, c) = (f.part.clone(), f.sketch.clone(), f.constraint.clone());
-            self.read_dimension(p, s, c, None);
+            self.read_dimension(p, s, c, Why::Shown);
         }
         let wanted = self.model.apply_part(report);
         self.fetch(wanted);

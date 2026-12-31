@@ -7,7 +7,7 @@ use crate::core::model::BodyKey;
 use crate::core::tree::{Act, Inputs, Key, Row, Shown, Source, Tint};
 pub use crate::core::tree::{assembly_text, mark_text, part_text, row_of, row_text};
 use crate::core::workspace::Workspace;
-use crate::ui::icon::{self, Icon};
+use crate::ui::icon::{self, Icon, Ink};
 use crate::ui::style::{self, Palette};
 use crate::ui::view::View;
 use eframe::egui::{self, Color32, Sense, text::LayoutJob};
@@ -28,9 +28,25 @@ pub fn tint(p: &Palette, t: Tint) -> Color32 {
         Tint::Weak => p.text_weak,
         Tint::Danger => p.danger,
         Tint::Warn => p.warning,
-        Tint::Info => p.info,
         Tint::Ok => p.ok,
     })
+}
+
+/// How a row's or a badge's icon is drawn: in the look's colours, but an
+/// outline when its tint says it is used up, hidden, failed or stale. On
+/// the chosen row and under the pointer (`lit`) weak grey is too faint, so
+/// it reads as the row's text does. In high contrast nothing rests on
+/// colour: it is the text's, on the chosen row too.
+pub fn ink(p: &Palette, t: Tint, chosen: bool, lit: bool) -> Ink {
+    let high = p.icon.is_none();
+    match t {
+        _ if chosen && high => Ink::Flat(style::rgb(p.select_fg)),
+        Tint::Accent if high => Ink::Flat(style::rgb(p.text)),
+        Tint::Plain | Tint::Accent => Ink::Colour(tint(p, t)),
+        Tint::Weak if chosen => Ink::Flat(style::rgb(p.select_fg)),
+        Tint::Weak if lit => Ink::Flat(style::rgb(p.text)),
+        _ => Ink::Flat(tint(p, t)),
+    }
 }
 
 /// An icon by its name, else a question mark.
@@ -56,7 +72,7 @@ pub fn sheet(ui: &mut egui::Ui, p: &Palette) {
     };
     let entry = |ui: &mut egui::Ui, (label, name, t): &crate::core::tree::SheetEntry| {
         ui.horizontal(|ui| {
-            let c = tint(p, *t);
+            let c = ink(p, *t, false, false);
             let glyph = icon_named(name);
             icon::show(ui, glyph, 28.0, c);
             ui.add_space(4.0);
@@ -189,8 +205,17 @@ fn text_job(
         .or_else(|| row.text.find(": "))
         .unwrap_or(row.text.len());
     let mut job = LayoutJob::default();
-    // Pieces at the id's end and the match's ends.
+    // What a badge says beside its icon isn't painted twice.
+    let said = row.badges.iter().find_map(|b| {
+        let words = format!(", {}", b.label.as_ref()?);
+        let at = row.text.find(&words)?;
+        Some((at, at + words.len()))
+    });
+    // Pieces at the id's end, the match's ends and what is left out.
     let mut cuts = vec![0, split, row.text.len()];
+    if let Some((a, b)) = said {
+        cuts.extend([a, b]);
+    }
     if let Some((a, b)) = mark {
         cuts.extend([a, b]);
     }
@@ -199,6 +224,9 @@ fn text_job(
     for w in cuts.windows(2) {
         let (a, b) = (w[0], w[1]);
         if a == b || !row.text.is_char_boundary(a) || !row.text.is_char_boundary(b) {
+            continue;
+        }
+        if said.is_some_and(|(x, y)| a >= x && b <= y) {
             continue;
         }
         let in_mark = mark.is_some_and(|(x, y)| a >= x && b <= y);
@@ -309,6 +337,16 @@ fn row_ui(
     let job = text_job(ui, row, shown.mark, colour, weak);
     let galley = ui.painter().layout_job(job);
     let text_w = galley.size().x;
+    let labels: Vec<Option<std::sync::Arc<egui::Galley>>> = row
+        .badges
+        .iter()
+        .map(|b| {
+            let font = egui::TextStyle::Body.resolve(ui.style());
+            let text = b.label.clone()?;
+            Some(ui.painter().layout_no_wrap(text, font, weak))
+        })
+        .collect();
+    let labels_w: f32 = labels.iter().flatten().map(|g| g.size().x + 4.0).sum();
     // As wide as what it draws, so a long row scrolls rather than being
     // cut at the tile's edge (#387: at 200 % the tree is narrow).
     let needed = 4.0
@@ -319,10 +357,22 @@ fn row_ui(
         + 5.0
         + text_w
         + 5.0
-        + row.badges.len() as f32 * 17.0;
+        + row.badges.len() as f32 * 17.0
+        + labels_w;
     let width = ui.available_width().max(needed).max(120.0);
     let (rect, r) = ui.allocate_exact_size(egui::vec2(width, ROW), Sense::click());
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, true, chosen, &row.text));
+    // Under the pointer weak text is too faint on the row's fill, so it
+    // reads as the rest does.
+    let lit = r.hovered() && !chosen;
+    let (galley, colour) = if lit && !row.failed && row.colour.is_none() {
+        let text = style::rgb(p.text);
+        let colour = if row.weak { text } else { colour };
+        let job = text_job(ui, row, shown.mark, colour, text);
+        (ui.painter().layout_job(job), colour)
+    } else {
+        (galley, colour)
+    };
     let visible = ui.is_rect_visible(rect);
     let painter = ui.painter_at(rect.expand2(egui::vec2(0.0, 1.0)));
     if visible {
@@ -358,6 +408,7 @@ fn row_ui(
                 ui.painter(),
                 egui::Rect::from_center_size(c.center(), egui::vec2(11.0, 11.0)),
                 i,
+                &p,
                 style::rgb(p.text_weak),
             );
         }
@@ -395,12 +446,8 @@ fn row_ui(
     let icon_rect =
         egui::Rect::from_center_size(egui::pos2(x + ICON / 2.0, mid), egui::vec2(ICON, ICON));
     if visible {
-        let t = if row.weak && row.tint == Tint::Plain {
-            tint(&p, Tint::Weak)
-        } else {
-            tint(&p, row.tint)
-        };
-        icon::paint(ui.painter(), icon_rect, icon_named(row.icon), t);
+        let ink = ink(&p, row.tint, chosen, lit);
+        icon::paint(ui.painter(), icon_rect, icon_named(row.icon), &p, ink);
     }
     x += ICON + 5.0;
     if visible {
@@ -408,10 +455,21 @@ fn row_ui(
             .galley(egui::pos2(x, mid - galley.size().y / 2.0), galley, colour);
     }
     x += text_w + 5.0;
-    for (k, b) in row.badges.iter().enumerate() {
-        let br = egui::Rect::from_center_size(egui::pos2(x + 7.0, mid), egui::vec2(14.0, 14.0));
+    for (k, (b, label)) in row.badges.iter().zip(labels).enumerate() {
+        let mut br = egui::Rect::from_center_size(egui::pos2(x + 7.0, mid), egui::vec2(14.0, 14.0));
         if visible {
-            icon::paint(ui.painter(), br, icon_named(b.icon), tint(&p, b.tint));
+            let ink = ink(&p, b.tint, chosen, lit);
+            icon::paint(ui.painter(), br, icon_named(b.icon), &p, ink);
+        }
+        if let Some(g) = label {
+            let w = g.size().x + 4.0;
+            if visible {
+                let at = egui::pos2(br.max.x + 3.0, mid - g.size().y / 2.0);
+                let c = if lit { colour } else { weak };
+                ui.painter().galley_with_override_text_color(at, g, c);
+            }
+            br.max.x += w;
+            x += w;
         }
         ui.interact(
             br,
@@ -456,7 +514,8 @@ fn row_ui(
                 }
             }
             if let Some(kind) = row.menu {
-                use crate::core::command::Context;
+                use crate::core::command::{Context, offered_through};
+                let through = ws.model.all_see_through(&reference);
                 // Expand and Collapse below only where rows come under it.
                 if let Some((id, _)) = crate::ui::commands::context_menu_where(
                     ui,
@@ -464,7 +523,10 @@ fn row_ui(
                     Context::Row(kind),
                     Some(&reference),
                     row.import,
-                    |id| row.children || !crate::core::command::below(id),
+                    |id| {
+                        (row.children || !crate::core::command::below(id))
+                            && offered_through(id, through)
+                    },
                 ) {
                     // The tree's own commands act on the row by its id.
                     let target = if id.starts_with("tree.") {
@@ -480,7 +542,6 @@ fn row_ui(
             did.keyed = Some(shown.is_some());
         }
     }
-    let _ = ws;
     did
 }
 
@@ -587,9 +648,9 @@ pub fn tree(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
     }
     ui.separator();
     if ws.model.parts.is_empty() && ws.model.listed.is_empty() {
-        crate::ui::tiles::empty(
+        ryu_app::panel::empty(
             ui,
-            crate::ui::icon::Icon::CUBE,
+            crate::ui::icon::Icon::PART,
             "No parts yet",
             "An agent makes one through the CLI, and it shows here as it is built:",
             Some("ryucad part create bracket"),
@@ -791,5 +852,37 @@ pub(crate) fn mark_colours(
         (visuals.selection.stroke.color, visuals.selection.bg_fill)
     } else {
         (colour, Color32::TRANSPARENT)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ui::style::{Contrast, Look};
+
+    #[test]
+    fn a_row_s_icon_is_in_colour_unless_its_state_says_otherwise() {
+        let flat = |x: u32| Ink::Flat(style::rgb(x));
+        for dark in [false, true] {
+            let p = Look::Drafting.palette(dark);
+            for (chosen, lit) in [(false, false), (true, false), (false, true)] {
+                for t in [Tint::Plain, Tint::Accent] {
+                    assert!(matches!(ink(&p, t, chosen, lit), Ink::Colour(_)));
+                }
+                assert_eq!(ink(&p, Tint::Danger, chosen, lit), flat(p.danger));
+            }
+            assert_eq!(ink(&p, Tint::Weak, false, false), flat(p.text_weak));
+            assert_eq!(ink(&p, Tint::Weak, true, false), flat(p.select_fg));
+            assert_eq!(ink(&p, Tint::Weak, false, true), flat(p.text));
+            // In high contrast, the text's own colour, chosen or not.
+            let p = Look::Drafting.colours(dark, Contrast::High);
+            for t in [Tint::Plain, Tint::Accent, Tint::Weak, Tint::Danger] {
+                assert_eq!(ink(&p, t, true, false), flat(p.select_fg));
+            }
+            for t in [Tint::Plain, Tint::Accent] {
+                let (Ink::Colour(c) | Ink::Flat(c)) = ink(&p, t, false, false);
+                assert_eq!(c, style::rgb(p.text));
+            }
+        }
     }
 }

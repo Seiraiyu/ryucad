@@ -338,7 +338,8 @@ pub enum Banner {
 }
 
 /// The one conflict banner: who changed what while this window edited it,
-/// each change as `name: theirs (you typed yours)`, Reload and Keep mine.
+/// each change as `name: theirs (you typed yours)`, Reload, and Keep mine
+/// where what was typed still has a place.
 pub fn banner(ui: &mut egui::Ui, what: &str, changed: &[Changed]) -> Option<Banner> {
     if changed.is_empty() {
         return None;
@@ -350,7 +351,7 @@ pub fn banner(ui: &mut egui::Ui, what: &str, changed: &[Changed]) -> Option<Bann
         .stroke(egui::Stroke::new(1.0, warn.gamma_multiply(0.6)))
         .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 icon::show(ui, Icon::WARNING, 14.0, warn);
                 ui.label(
                     RichText::new(format!("Someone changed {what} while you edited it.")).strong(),
@@ -368,10 +369,12 @@ pub fn banner(ui: &mut egui::Ui, what: &str, changed: &[Changed]) -> Option<Bann
                 {
                     out = Some(Banner::Reload);
                 }
-                if ui
-                    .button("Keep mine")
-                    .on_hover_text("Put what you typed back, to apply over it")
-                    .clicked()
+                // With nothing left to put it back in, it would do nothing.
+                if changed.iter().any(|c| !c.gone)
+                    && ui
+                        .button("Keep mine")
+                        .on_hover_text("Put what you typed back, to apply over it")
+                        .clicked()
                 {
                     out = Some(Banner::KeepMine);
                 }
@@ -446,13 +449,9 @@ pub fn foot(
             .add_enabled(ok, egui::Button::new(names.1))
             .on_hover_text("Esc in a field")
             .clicked();
-        let apply = egui::Button::new(names.0);
-        let apply = if ok {
-            apply.fill(ui.visuals().selection.bg_fill)
-        } else {
-            apply
-        };
         use crate::core::modes::Gate;
+        let solid = ok && !matches!(gate, Gate::Refuse(_));
+        let apply = ryu_app::buttons::main(solid, names.0);
         let r = match gate {
             Gate::Refuse(why) => ui.add_enabled(false, apply).on_disabled_hover_text(*why),
             Gate::Propose => ui

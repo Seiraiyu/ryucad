@@ -4,12 +4,25 @@
 //! hull keeps `g` from the body.
 
 use ryu_board::geom::{Point, Rect, orient};
+use ryu_copper::measure::Body;
 
 /// 2 − √2 in millionths, rounded down: a cut of legs this long from the
 /// grown box's corner stays outside the disc of radius `g` round the
 /// box's corner, since its distance from that corner is (2g − c)/√2 ≥ g
 /// exactly when c ≤ g(2 − √2).
 const CUT_PPM: i128 = 585_786;
+
+/// The counterclockwise box round `r` grown by `g`: what a route of right
+/// angles walks round (ryueda 27.D, #2002).
+pub fn square(r: Rect, g: i64) -> Vec<Point> {
+    let (x0, y0, x1, y1) = (r.min.x - g, r.min.y - g, r.max.x + g, r.max.y + g);
+    vec![
+        Point::new(x0, y0),
+        Point::new(x1, y0),
+        Point::new(x1, y1),
+        Point::new(x0, y1),
+    ]
+}
 
 /// The counterclockwise octagon round `r` grown by `g`.
 pub fn hull(r: Rect, g: i64) -> Vec<Point> {
@@ -25,6 +38,24 @@ pub fn hull(r: Rect, g: i64) -> Vec<Point> {
         Point::new(x0, y1 - c),
         Point::new(x0, y0 + c),
     ]
+}
+
+/// The counterclockwise hull round `body` grown by `g`, its edges along
+/// the axes and at 45° (ryueda 27.D, #1999): a disc's octagon touches its
+/// circle on every side, where the octagon round its box stood up to 8 %
+/// of its radius off it at 45°; a stroke along an axis or at 45° (an
+/// oblong hole, a track) takes the hull of its two ends'. Anything else
+/// takes its box's.
+pub fn round(body: &Body, g: i64) -> Option<Vec<Point>> {
+    if let Some((a, b, w)) = body.pen_stroke()
+        && crate::leg::octilinear(a, b)
+    {
+        let ring = segment(a, b, g + w / 2 + w % 2);
+        if ring.len() >= 4 {
+            return Some(ring);
+        }
+    }
+    Some(hull(body.bounds()?, g))
 }
 
 /// The counterclockwise convex hull of the octagons of radius `g` round
@@ -74,7 +105,7 @@ pub fn union(a: Rect, b: Rect) -> Rect {
 mod tests {
     use super::*;
     use ryu_board::geom::Point as P;
-    use ryu_copper::measure::{self, Body, Verdict};
+    use ryu_copper::measure::{self, Verdict};
 
     #[test]
     fn a_segments_hull_holds_it_grown_and_is_convex() {

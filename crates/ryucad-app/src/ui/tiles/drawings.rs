@@ -28,9 +28,9 @@ struct Dragging {
 pub fn drawings(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
     ws.show_drawings(None);
     let Some(part) = ws.drawings.part.clone() else {
-        crate::ui::tiles::empty(
+        ryu_app::panel::empty(
             ui,
-            Icon::Glyph(crate::ui::icon::glyphs::Glyph::Drawing),
+            Icon::DRAWING,
             "No part shown",
             "Show a part (View > Show) to see its drawings.",
             None,
@@ -45,9 +45,9 @@ pub fn drawings(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
     };
     if list.entries.is_empty() {
         let line = format!("ryucad drawing create {part} main --views standard");
-        crate::ui::tiles::empty(
+        ryu_app::panel::empty(
             ui,
-            Icon::Glyph(crate::ui::icon::glyphs::Glyph::Drawing),
+            Icon::DRAWING,
             &format!("{part} has no drawings"),
             "An agent makes them; they are drawn here.",
             Some(&line),

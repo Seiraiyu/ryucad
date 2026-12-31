@@ -88,6 +88,16 @@ fn kind_of(path: &str) -> String {
     parts.join("/")
 }
 
+/// The import's notes on rules it left out, whole or in part.
+fn dropped_rules(import: &Value) -> Vec<&Value> {
+    import["notes"]["list"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|n| n["code"] == "import_rule_dropped")
+        .collect()
+}
+
 /// One project's manifest block.
 fn block_of(name: &str, import: &Value, check: (i64, i64)) -> String {
     let mut written: BTreeMap<String, usize> = BTreeMap::new();
@@ -100,11 +110,25 @@ fn block_of(name: &str, import: &Value, check: (i64, i64)) -> String {
         .iter()
         .map(|(k, v)| (k.clone(), v.as_i64().unwrap()))
         .collect();
+    // Each rule left out, by its kind and why (ryueda 16.J), so one a
+    // later change starts to drop shows here by name of kind.
+    let mut dropped: BTreeMap<String, usize> = BTreeMap::new();
+    for n in dropped_rules(import) {
+        // A whole rule left out may name neither kind nor constraint; why
+        // is always said.
+        let said = |k: &str| n["details"][k].as_str().map(|v| v.replace(' ', "_"));
+        let what = said("kind").or_else(|| said("constraint"));
+        let why = said("reason").unwrap_or_else(|| panic!("{name}: left out with no reason: {n}"));
+        *dropped
+            .entry(format!("{}:{why}", what.as_deref().unwrap_or("rule")))
+            .or_default() += 1;
+    }
     let line = |m: Vec<String>| m.join(" ");
     format!(
-        "project {name}\n  written {}\n  notes {}\n  board-check errors {} warnings {}\n",
+        "project {name}\n  written {}\n  notes {}\n  rules-dropped {}\n  board-check errors {} warnings {}\n",
         line(written.iter().map(|(k, v)| format!("{k}={v}")).collect()),
         line(notes.iter().map(|(k, v)| format!("{k}={v}")).collect()),
+        line(dropped.iter().map(|(k, v)| format!("{k}={v}")).collect()),
         check.0,
         check.1
     )
@@ -191,7 +215,8 @@ fn pinned_projects_import_check_and_update_clean() {
     let path = here().join("tests/import/manifest.txt");
     let head = "# ryueda's import corpus (tests/import_corpus.rs): a block per pinned\n\
                 # project, written by `UPDATE_MANIFEST=1`: the files the import wrote\n\
-                # by kind, its notes by code, and its board's DRC counts.\n\n";
+                # by kind, its notes by code, the rules it left out by kind\n\
+                # and reason, and its board's DRC counts.\n\n";
     if std::env::var_os("UPDATE_MANIFEST").is_some() {
         std::fs::write(&path, format!("{head}{got}")).unwrap();
     } else {
@@ -415,7 +440,8 @@ fn pinned_altium_projects_import_check_and_update_clean() {
     let head = "# ryueda's Altium project corpus (tests/import_corpus.rs,\n\
                 # pinned_altium_projects_import_check_and_update_clean): a block per\n\
                 # set, written by `UPDATE_MANIFEST=1`: the files the import wrote by\n\
-                # kind, its notes by code, and its board's DRC counts.\n\n";
+                # kind, its notes by code, the rules it left out by kind\n\
+                # and reason, and its board's DRC counts.\n\n";
     if std::env::var_os("UPDATE_MANIFEST").is_some() {
         std::fs::write(&path, format!("{head}{got}")).unwrap();
     } else {
@@ -1022,6 +1048,17 @@ fn pinned_ipc2581_boards_import_check_and_update_clean() {
         if code != 0 {
             failed.push(format!("{set}: import check: {c}"));
         }
+        // Its planes came in with no copper (#2477): the reference check is
+        // off, and DRC and `import check` go on saying so.
+        let off = json!(["drc_reference_void"]);
+        if set == "testcase10" {
+            let (_, v) = ryueda(&root, &["board", "drc", &board]);
+            let r = [&v["result"], &v["error"]["details"]["report"]];
+            assert!(r.iter().any(|r| r["off"] == off), "{v}");
+            assert_eq!(c["result"]["off"][&board], off, "{c}");
+        } else {
+            assert_eq!(c["result"]["off"], Value::Null, "{set}: {c}");
+        }
         let u = ok(&root, &["import", "update", &iname]);
         if u["revision"] != a["revision"] {
             failed.push(format!(
@@ -1123,7 +1160,8 @@ fn pinned_ipc2581_boards_import_check_and_update_clean() {
     let head = "# ryueda's IPC-2581 corpus (tests/import_corpus.rs,\n\
                 # pinned_ipc2581_boards_import_check_and_update_clean): a block per\n\
                 # set, written by `UPDATE_MANIFEST=1`: the files the import wrote by\n\
-                # kind, its notes by code, and its board's DRC counts.\n\n";
+                # kind, its notes by code, the rules it left out by kind\n\
+                # and reason, and its board's DRC counts.\n\n";
     if only.is_none() {
         if std::env::var_os("UPDATE_MANIFEST").is_some() {
             std::fs::write(&path, format!("{head}{got}")).unwrap();
@@ -2955,6 +2993,123 @@ fn pinned_altium_projects_against_their_outputs() {
     assert!(failed.is_empty(), "{}", failed.join("\n"));
 }
 
+/// The import's account of its source's rules: mapped, restricting
+/// nothing, and dropped whole, by name, sorted.
+fn accounted(import: &Value) -> Option<(Vec<String>, Vec<String>)> {
+    let note = import["notes"]["list"]
+        .as_array()?
+        .iter()
+        .find(|n| n["code"] == "import_ignored" && n["details"]["item"] == "rules")?;
+    let of = |k: &str| -> Vec<String> {
+        note["details"][k]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .map(|v| v.as_str().unwrap_or("").to_owned())
+            .collect()
+    };
+    let mut all = [of("mapped"), of("no_constraint"), of("dropped")].concat();
+    all.sort();
+    Some((all, of("dropped")))
+}
+
+/// ryueda 16.J (#1577): every rule the pinned projects state and enable is
+/// a rule of the board, one that restricts nothing, or named in a note:
+/// none is lost in silence.
+#[test]
+#[ignore = "needs scripts/fetch-import-corpus.sh: run in release once fetched"]
+fn every_source_rule_is_accounted() {
+    let mut failed = Vec::new();
+    let mut judge = |set: &str, want: Vec<String>, project: &Path| {
+        let tmp = tempfile::tempdir().unwrap();
+        let root = tmp.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        ok(&root, &["init"]);
+        let a = ok(&root, &["import", "design", project.to_str().unwrap()]);
+        let named: BTreeSet<&str> = dropped_rules(&a)
+            .iter()
+            .filter_map(|n| n["details"]["item"].as_str())
+            .collect();
+        let Some((got, dropped)) = accounted(&a) else {
+            // Nothing ignored and nothing disabled: no account is given,
+            // so only what is named can be judged.
+            println!("{set}: {} rules, {} named", want.len(), named.len());
+            return;
+        };
+        println!(
+            "{set}: {} rules, {} dropped whole",
+            want.len(),
+            dropped.len()
+        );
+        if got != want {
+            failed.push(format!(
+                "{set}: the source has {want:?}, the account {got:?}"
+            ));
+        }
+        for d in dropped.iter().filter(|d| !named.contains(d.as_str())) {
+            failed.push(format!("{set}: {d} is dropped with no note"));
+        }
+    };
+    let dir = corpus().join("altium-projects");
+    let lines = altium_project_lines();
+    let sets: BTreeSet<&String> = lines.iter().map(|l| &l.0).collect();
+    let mut seen = 0;
+    for set in sets {
+        let of = |ext: &str| -> Vec<PathBuf> {
+            lines
+                .iter()
+                .filter(|l| &l.0 == set && l.1.to_ascii_lowercase().ends_with(ext))
+                .map(|l| dir.join(set).join(&l.1))
+                .collect()
+        };
+        let (prj, boards) = (of(".prjpcb"), of(".pcbdoc"));
+        // More than one board: which one the import takes is its choice.
+        let ([prj], [board]) = (&prj[..], &boards[..]) else {
+            println!("{set}: {} boards, skipped", boards.len());
+            continue;
+        };
+        if !prj.is_file() {
+            assert!(
+                std::env::var_os("RYUEDA_REQUIRE_ALTIUM").is_none(),
+                "no {}: run scripts/fetch-import-corpus.sh",
+                prj.display()
+            );
+            println!("{set}: not fetched, skipped");
+            continue;
+        }
+        let doc = ryueda::altium::pcb::read(&std::fs::read(board).unwrap()).unwrap();
+        let mut want: Vec<String> = doc
+            .rules
+            .iter()
+            .filter(|r| {
+                !r.get("ENABLED")
+                    .is_some_and(|v| v.eq_ignore_ascii_case("FALSE"))
+            })
+            .map(|r| r.get("NAME").unwrap_or("").to_owned())
+            .collect();
+        want.sort();
+        judge(set, want, prj);
+        seen += 1;
+    }
+    for name in pinned() {
+        let Ok(project) = std::fs::read_to_string(corpus().join(&name).join("PROJECT")) else {
+            println!("{name}: not fetched, skipped");
+            continue;
+        };
+        let project = PathBuf::from(project.trim());
+        let Ok(text) = std::fs::read_to_string(project.with_extension("kicad_dru")) else {
+            continue;
+        };
+        let dru = ryueda::kicad::dru::read(&text, "rules").unwrap();
+        let mut want: Vec<String> = dru.rules.iter().map(|r| r.name.clone()).collect();
+        want.sort();
+        judge(&name, want, &project);
+        seen += 1;
+    }
+    assert!(failed.is_empty(), "{}", failed.join("\n"));
+    println!("{seen} rule files accounted for");
+}
+
 /// ryueda 16.C (#1549, the design's gate): gbpp's polygon rules come in
 /// as rules (none of its PolygonConnect or PlaneConnect rules dropped,
 /// some scoped), and its pours filled under them give each copper layer
@@ -3125,9 +3280,14 @@ fn altium_copper(
         .filter_map(|p| p["id"].as_str().map(str::to_owned))
         .collect();
     if !ids.is_empty() {
-        let mut args = vec!["board", "pour", "delete", board];
+        // Without its pours a net falls into islands, and DRC judges what
+        // the pours joined (#2339): the write is ours, not the board's.
+        let mut args = vec!["board", "pour", "delete", board, "--allow-errors"];
         args.extend(ids.iter().map(String::as_str));
-        ok(root, &args);
+        // Nothing but those findings is let through.
+        for f in ok(root, &args)["allowed"].as_array().into_iter().flatten() {
+            assert_eq!(f["code"], "drc_mask_clearance", "{board}: {f}");
+        }
     }
     let fab = tmp.join("fab");
     ok(

@@ -1,4 +1,4 @@
-"""Parts with known manufacturing faults (ryumfg 0.A, design 1809): five
+"""Parts with known manufacturing faults (ryumfg 0.A, design 1809): six
 pairs, each `-bad` part with a `-good` twin of the same features at sizes
 a shop would take. `mfg-parts.truth.json` beside this script records what
 each twin measures, by arithmetic from the sizes here. Through ryucad's
@@ -34,12 +34,18 @@ def box_cut(p, part, fid, low, high):
     p.add(part, "box", fid, size, (low, Z, X), operation="cut")
 
 
-def hole(p, part, fid, at, diameter, depth, **flags):
-    """A hole drilled down at `at` (x, y, z)."""
+def spot(p, part, fid, at):
+    """A sketch with one point at `at` (x, y, z), to drill down from."""
     sk = p.sketch(part, [
         {"op": "add", "id": "p1", "type": "point", "at": ["0 mm", "0 mm"]},
         {"op": "add", "type": "fix", "a": "p1"},
     ], fid=f"{fid}-at", place=(at, Z, X))
+    return sk
+
+
+def hole(p, part, fid, at, diameter, depth, **flags):
+    """A hole drilled down at `at` (x, y, z)."""
+    sk = spot(p, part, fid, at)
     p.add(part, "hole", fid, sketch=sk, point="p1", diameter=f"{mm(diameter)} mm", depth=depth,
           **flags)
 
@@ -83,6 +89,21 @@ def block(p, part, shallow, deep, drill, drill_depth, bottom, slot):
     hole(p, b, "long", (34, 10, 30), drill, f"{mm(drill_depth)} mm", bottom="118 deg")
     hole(p, b, "blind", (34, 30, 30), 6, "10 mm", **bottom)
     box_cut(p, b, "slot", (46, -1, 22), (46 + slot, 41, 31))
+
+
+def holes(p, part, tiny, limit, cut, thread, bottom):
+    """`cut` is drilled from the top before 8 mm is milled off above it.
+    `thread` and `bottom` are an M6's thread and drill depths."""
+    b = p.part(part)
+    p.add(b, "box", "body", {"x": 60, "y": 40, "z": 40})
+    hole(p, b, "tiny", (8, 10, 40), tiny, "5 mm")
+    hole(p, b, "limit", (20, 10, 40), 3, f"{mm(limit)} mm")
+    hole(p, b, "cut", (50, 10, 40), 2, f"{mm(cut)} mm")
+    for fid, x, (deep, drill) in (("thread", 10, thread), ("bottom", 28, bottom)):
+        sk = spot(p, b, fid, (x, 28, 40))
+        p.add(b, "hole", fid, sketch=sk, point="p1",
+              spec=f"M6x1.0-6H {mm(deep)} DEEP, DRILL {mm(drill)} DEEP")
+    box_cut(p, b, "milled", (40, -1, 32), (61, 41, 41))
 
 
 def reach(p, part, undercut, deep, radius):
@@ -135,6 +156,8 @@ def build(p):
     sheet(p, "sheet-good", 2, 20, 8, 8, 4)
     block(p, "block-bad", 0, 0.5, 2, 28, {"bottom": "flat"}, 0.6)
     block(p, "block-good", 4, 4, 5, 20, {"bottom": "118 deg"}, 4)
+    holes(p, "holes-bad", 1.5, 33, 29, (24, 32), (12, 14))
+    holes(p, "holes-good", 3, 30, 27, (18, 24), (12, 15))
     reach(p, "reach-bad", True, 25, 1.5)
     reach(p, "reach-good", False, 8, 2)
     wall(p, "wall-bad", 0.4, 0.6, [(0, 0), (12, 0), (12, 12 * math.tan(math.radians(10)))])

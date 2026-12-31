@@ -35,13 +35,65 @@ impl<K> Gap<K> {
     }
 }
 
+/// One obstacle the route was closer to than it may be (ryueda 27.D,
+/// #1999): the net refused, on `layer`, had `had_nm` to it and needs
+/// `need_nm`, its track being `width_nm` wide.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Beside {
+    pub net: u32,
+    pub layer: usize,
+    pub had_nm: Nm,
+    pub need_nm: Nm,
+    pub width_nm: Nm,
+}
+
+impl Beside {
+    /// How much farther off it must be.
+    pub fn short_nm(&self) -> Nm {
+        self.need_nm - self.had_nm
+    }
+
+    /// The figure for copper drawn along `path` (one point for an end)
+    /// beside `item`, which asks `need`; `None` where it has its room.
+    pub fn of<K>(
+        path: &[Point],
+        layer: usize,
+        net: u32,
+        width: Nm,
+        item: &Item<K>,
+        need: Nm,
+    ) -> Option<Beside> {
+        let legs: Vec<[Point; 2]> = match path {
+            [p] => vec![[*p, *p]],
+            _ => path.windows(2).map(|s| [s[0], s[1]]).collect(),
+        };
+        let had = (legs.iter())
+            .filter_map(|[a, b]| measure::distance(&Body::stroke(*a, *b, width), &item.body))
+            .map(|d| d.nm)
+            .min()?;
+        (had < need).then_some(Beside {
+            net,
+            layer,
+            had_nm: had,
+            need_nm: need,
+            width_nm: width,
+        })
+    }
+}
+
 /// Why a route can't be made legal.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum Refusal<K> {
     /// Nothing legal goes round `by` (or the detour grew past its cap);
     /// `narrowest`: the gap closest to passing among what it walked round,
-    /// when one was too narrow (ryueda 23.D).
-    Blocked { by: K, narrowest: Option<Gap<K>> },
+    /// when one was too narrow (ryueda 23.D); `beside`: how much nearer
+    /// `by` than it may be the route was, where that one obstacle stopped
+    /// it (ryueda 27.D).
+    Blocked {
+        by: K,
+        narrowest: Option<Gap<K>>,
+        beside: Option<Beside>,
+    },
     /// Both sides of `by` are equally short: the caller gives a waypoint.
     Ambiguous { by: K, sides: [Vec<Point>; 2] },
     /// No via place within the search.
@@ -63,6 +115,20 @@ pub enum Refusal<K> {
     /// A pair's inside half can't turn: a segment too short for the
     /// offset (`at`: the corner).
     NoTurn { at: Point },
+    /// A pair asked to leave its pads straight has no room to at the pad
+    /// at `at` (ryueda 27.D, #2001): the caller lays it without.
+    NoExit { at: Point },
+}
+
+impl<K> Refusal<K> {
+    /// Blocked by `by`, with no figure to give.
+    pub fn blocked(by: K) -> Refusal<K> {
+        Refusal::Blocked {
+            by,
+            narrowest: None,
+            beside: None,
+        }
+    }
 }
 
 /// The most hulls one path may splice in.
@@ -167,6 +233,58 @@ pub fn box_body(r: Rect) -> Body {
     }
 }
 
+/// How a walk may turn (ryueda 27.D, #2002): at 45° too, round octagons,
+/// or at right angles alone, round boxes.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Turns {
+    Eighths,
+    Right,
+}
+
+impl Turns {
+    /// How a route of `corners` turns.
+    pub fn of(corners: crate::leg::Corners) -> Turns {
+        match corners {
+            crate::leg::Corners::Deg90 => Turns::Right,
+            _ => Turns::Eighths,
+        }
+    }
+
+    /// The ring round one body grown by `g`.
+    pub(crate) fn round(self, body: &Body, g: Nm) -> Option<Vec<Point>> {
+        match self {
+            Turns::Eighths => hull::round(body, g),
+            Turns::Right => Some(hull::square(body.bounds()?, g)),
+        }
+    }
+
+    /// The ring round a box grown by `g`.
+    fn boxed(self, r: Rect, g: Nm) -> Vec<Point> {
+        match self {
+            Turns::Eighths => hull::hull(r, g),
+            Turns::Right => hull::square(r, g),
+        }
+    }
+
+    /// The directions an end may leave a ring by: the axes, then 45°.
+    fn ways(self) -> &'static [(i128, i128)] {
+        const WAYS: [(i128, i128); 8] = [
+            (1, 0),
+            (0, 1),
+            (-1, 0),
+            (0, -1),
+            (1, 1),
+            (-1, 1),
+            (-1, -1),
+            (1, -1),
+        ];
+        match self {
+            Turns::Eighths => &WAYS,
+            Turns::Right => &WAYS[..4],
+        }
+    }
+}
+
 /// What a ring was gathered from: each item with its need.
 type Members<K> = Vec<(Item<K>, Nm)>;
 
@@ -183,6 +301,7 @@ fn gathered<K: Clone + Ord>(
     w: Nm,
     obstacles: &impl Obstacles<K>,
     clearances: &impl Clearances<K>,
+    turns: Turns,
 ) -> (Vec<Point>, K, Members<K>) {
     let grow = |need: Nm| need + w / 2 + w % 2 + 1;
     let by = first.0.key.clone();
@@ -191,8 +310,12 @@ fn gathered<K: Clone + Ord>(
     let mut boxed: Rect = first.0.body.bounds().expect("an obstacle has a body");
     let mut g = grow(first.1);
     loop {
-        let ring = hull::hull(boxed, g);
-        let rb = Rect::new(ring[0], ring[4]);
+        // One obstacle by its own shape; several by the box round them.
+        let ring = match &members[..] {
+            [(only, _)] => turns.round(&only.body, g).expect("an obstacle has a body"),
+            _ => turns.boxed(boxed, g),
+        };
+        let rb = ring_box(&ring);
         let probe = box_body(rb);
         let mut joined = false;
         for it in obstacles.near(layer, &probe, clearances.reach() + g) {
@@ -206,11 +329,11 @@ fn gathered<K: Clone + Ord>(
             let Some(ib) = it.body.bounds() else { continue };
             let need = clearances.need_placing(net, crate::world::Placing::Track, &it, layer);
             let ig = grow(need);
-            let ih = hull::hull(ib, ig);
+            let ih = turns.round(&it.body, ig).expect("a body with a box");
             if inside(&ih, a) || inside(&ih, b) {
                 continue;
             }
-            let ihb = Rect::new(ih[0], ih[4]);
+            let ihb = ring_box(&ih);
             let meets = ihb.min.x <= rb.max.x
                 && ihb.max.x >= rb.min.x
                 && ihb.min.y <= rb.max.y
@@ -280,6 +403,21 @@ fn ring_box(ring: &[Point]) -> Rect {
 /// ring counterclockwise and then clockwise. `None` when the segment
 /// doesn't cross two different edges.
 pub(crate) fn detour(a: Point, b: Point, ring: &[Point]) -> Option<[Vec<Point>; 2]> {
+    detour_from(a, b, ring, None, None)
+}
+
+/// A point on a ring and the edge it is on.
+type OnRing = (Point, usize);
+
+/// [`detour`] for an end inside the ring: `out` is where `a` reaches it,
+/// `back` where `b` does ([`way_out`]).
+fn detour_from(
+    a: Point,
+    b: Point,
+    ring: &[Point],
+    out: Option<OnRing>,
+    back: Option<OnRing>,
+) -> Option<[Vec<Point>; 2]> {
     let n = ring.len();
     let bx = ring_box(ring);
     let c = Point::new((bx.min.x + bx.max.x) / 2, (bx.min.y + bx.max.y) / 2);
@@ -287,38 +425,105 @@ pub(crate) fn detour(a: Point, b: Point, ring: &[Point]) -> Option<[Vec<Point>; 
         .filter_map(|i| cross(a, b, ring[i], ring[(i + 1) % n], c).map(|(t, p)| (t, p, i)))
         .collect();
     xs.sort_by(|x, y| (x.0.0 * y.0.1).cmp(&(y.0.0 * x.0.1)).then(x.2.cmp(&y.2)));
-    let (entry, exit) = (*xs.first()?, *xs.last()?);
-    if entry.2 == exit.2 {
+    let entry = match out {
+        Some(at) => at,
+        None => xs.first().map(|x| (x.1, x.2))?,
+    };
+    let exit = match back {
+        Some(at) => at,
+        None => xs.last().map(|x| (x.1, x.2))?,
+    };
+    // On one edge: only an end inside the ring may leave by the edge the
+    // segment crosses, straight along it one way and all round the other.
+    let ahead = (entry.1 == exit.1).then(|| {
+        let e = ring[(entry.1 + 1) % n].minus(ring[entry.1]);
+        let d = exit.0.minus(entry.0);
+        e.0 * d.0 + e.1 * d.1 >= 0
+    });
+    if ahead.is_some() && out.is_none() && back.is_none() {
         return None;
     }
     // Counterclockwise: from the entry edge's far corner on to the exit
     // edge's near corner; clockwise the other way.
-    let mut ccw = vec![entry.1];
-    let mut i = (entry.2 + 1) % n;
-    loop {
-        ccw.push(ring[i]);
-        if i == exit.2 {
-            break;
+    let mut ccw = vec![entry.0];
+    if ahead != Some(true) {
+        let mut i = (entry.1 + 1) % n;
+        loop {
+            ccw.push(ring[i]);
+            if i == exit.1 {
+                break;
+            }
+            i = (i + 1) % n;
         }
-        i = (i + 1) % n;
     }
-    ccw.push(exit.1);
-    let mut cw = vec![entry.1];
-    let mut i = entry.2;
-    loop {
-        cw.push(ring[i]);
-        if i == (exit.2 + 1) % n {
-            break;
+    ccw.push(exit.0);
+    let mut cw = vec![entry.0];
+    if ahead != Some(false) {
+        let mut i = entry.1;
+        loop {
+            cw.push(ring[i]);
+            if i == (exit.1 + 1) % n {
+                break;
+            }
+            i = (i + n - 1) % n;
         }
-        i = (i + n - 1) % n;
     }
-    cw.push(exit.1);
+    cw.push(exit.0);
     Some([ccw, cw])
+}
+
+/// The way out of `ring` for a track's end `p` inside it that keeps every
+/// member's need all the same (ryueda 27.D, #1999: the ring's corners
+/// reach past what they stand round): the shortest leg along an axis or
+/// at 45° that meets the ring at a nanometre point and clears them.
+fn way_out<K>(
+    ring: &[Point],
+    p: Point,
+    members: &[(Item<K>, Nm)],
+    w: Nm,
+    turns: Turns,
+) -> Option<OnRing> {
+    let clear = |q: Point| {
+        let leg = Body::stroke(p, q, w);
+        (members.iter()).all(|(it, need)| measure::closer(&leg, &it.body, *need) == Verdict::No)
+    };
+    if !clear(p) {
+        return None;
+    }
+    let n = ring.len();
+    let mut ways: Vec<(i128, usize, OnRing)> = Vec::new();
+    for (turn, &s) in turns.ways().iter().enumerate() {
+        for i in 0..n {
+            let (c, d) = (ring[i], ring[(i + 1) % n]);
+            let e = d.minus(c);
+            // How far inside the edge `p` lies, and how fast `s` nears it.
+            let deep = orient(c, d, p);
+            let speed = e.1 * s.0 - e.0 * s.1;
+            if speed <= 0 || deep % speed != 0 {
+                continue;
+            }
+            let k = (deep / speed) as i64;
+            let q = p.offset(s.0 as i64 * k, s.1 as i64 * k);
+            let along = q.minus(c);
+            let t = e.0 * along.0 + e.1 * along.1;
+            if t < 0 || t > e.0 * e.0 + e.1 * e.1 {
+                continue;
+            }
+            let k = i128::from(k);
+            ways.push((k * k * (s.0 * s.0 + s.1 * s.1), turn, (q, i)));
+        }
+    }
+    ways.sort_by_key(|x| (x.0, x.1, x.2.1));
+    ways.into_iter().map(|x| x.2).find(|(q, _)| clear(*q))
 }
 
 /// `pts` with every segment's obstacles walked round, or why not. Where
 /// both sides of one are as short, `sides` says which is taken, each in
-/// turn (counterclockwise when true); past them it is ambiguous.
+/// turn (counterclockwise when true); past them it is ambiguous. `turns`
+/// is how it may turn. Inside a ring, an end leaves by its [`way_out`]; a
+/// bend of `pts` only at right angles, where every leg off an axis has
+/// one. At 45° a bend with a way out let the walk thread a connector's
+/// pins one by one and double back, where a search finds a clean way.
 #[allow(clippy::too_many_arguments)]
 pub fn walk<K: Clone + Ord>(
     pts: &[Point],
@@ -329,10 +534,18 @@ pub fn walk<K: Clone + Ord>(
     clearances: &impl Clearances<K>,
     detour_max: Nm,
     sides: &mut dyn Iterator<Item = bool>,
+    turns: Turns,
 ) -> Result<Vec<Point>, Refusal<K>> {
     let mut out = vec![pts[0]];
     let mut todo: Vec<Point> = pts[1..].iter().rev().copied().collect();
     let mut splices = 0;
+    let leaves = |ring: &[Point], p: Point, members: &[(Item<K>, Nm)]| {
+        let end = p == pts[0] || p == pts[pts.len() - 1];
+        if !end && !(turns == Turns::Right && pts.contains(&p)) {
+            return None;
+        }
+        way_out(ring, p, members, w, turns)
+    };
     while let Some(b) = todo.pop() {
         let a = *out.last().expect("a start");
         if a == b {
@@ -346,18 +559,30 @@ pub fn walk<K: Clone + Ord>(
         // The first obstacle along the segment: least entry into its hull.
         let mut first: Option<(Frac, (Item<K>, Nm))> = None;
         for (it, need) in hits {
-            let ring = hull::hull(it.body.bounds().expect("a body"), need + w / 2 + w % 2 + 1);
-            if inside(&ring, a) || inside(&ring, b) {
-                return Err(Refusal::Blocked {
-                    by: it.key,
-                    narrowest: None,
-                });
+            let ring = (turns.round(&it.body, need + w / 2 + w % 2 + 1)).expect("a body");
+            let lone = [(it, need)];
+            for p in [a, b] {
+                if inside(&ring, p) && leaves(&ring, p, &lone).is_none() {
+                    let [(it, need)] = lone;
+                    return Err(Refusal::Blocked {
+                        beside: Beside::of(&[p], layer, net, w, &it, need),
+                        by: it.key,
+                        narrowest: None,
+                    });
+                }
             }
-            let c = Point::new((ring[0].x + ring[4].x) / 2, (ring[0].y + ring[4].y) / 2);
-            let t = (0..8)
-                .filter_map(|i| cross(a, b, ring[i], ring[(i + 1) % 8], c).map(|x| x.0))
-                .reduce(|x, y| if before(y, x) { y } else { x })
-                .unwrap_or((1, 1));
+            let [(it, need)] = lone;
+            let n = ring.len();
+            let rb = ring_box(&ring);
+            let c = Point::new((rb.min.x + rb.max.x) / 2, (rb.min.y + rb.max.y) / 2);
+            let t = if inside(&ring, a) {
+                (0, 1)
+            } else {
+                (0..n)
+                    .filter_map(|i| cross(a, b, ring[i], ring[(i + 1) % n], c).map(|x| x.0))
+                    .reduce(|x, y| if before(y, x) { y } else { x })
+                    .unwrap_or((1, 1))
+            };
             let better = match &first {
                 None => true,
                 Some((ft, (fi, _))) => {
@@ -369,14 +594,28 @@ pub fn walk<K: Clone + Ord>(
             }
         }
         let (_, hit) = first.expect("a hit");
-        let (ring, by, members) = gathered(hit, a, b, layer, net, w, obstacles, clearances);
-        if inside(&ring, a) || inside(&ring, b) {
-            let narrowest = narrowest(&members, w);
-            return Err(Refusal::Blocked { by, narrowest });
+        let (ring, by, members) = gathered(hit, a, b, layer, net, w, obstacles, clearances, turns);
+        // Each end inside the ring needs its way out of it.
+        let mut ways = [None; 2];
+        for (way, p) in ways.iter_mut().zip([a, b]) {
+            if !inside(&ring, p) {
+                continue;
+            }
+            *way = leaves(&ring, p, &members);
+            if way.is_none() {
+                return Err(Refusal::Blocked {
+                    by,
+                    narrowest: narrowest(&members, w),
+                    beside: None,
+                });
+            }
         }
-        let Some([ccw, cw]) = detour(a, b, &ring) else {
-            let narrowest = narrowest(&members, w);
-            return Err(Refusal::Blocked { by, narrowest });
+        let Some([ccw, cw]) = detour_from(a, b, &ring, ways[0], ways[1]) else {
+            return Err(Refusal::Blocked {
+                by,
+                narrowest: narrowest(&members, w),
+                beside: None,
+            });
         };
         let (lc, lw) = (path_len(&ccw), path_len(&cw));
         let left = if (lc - lw).abs() < 1.0 {
@@ -400,8 +639,11 @@ pub fn walk<K: Clone + Ord>(
         whole.extend(todo.iter().rev().copied());
         let so_far = path_len(&whole);
         if splices > MAX_SPLICES || so_far > detour_max as f64 {
-            let narrowest = narrowest(&members, w);
-            return Err(Refusal::Blocked { by, narrowest });
+            return Err(Refusal::Blocked {
+                by,
+                narrowest: narrowest(&members, w),
+                beside: None,
+            });
         }
         todo.push(b);
         for p in side.into_iter().rev() {
@@ -448,6 +690,7 @@ mod tests {
             200_000,
             &w,
             &Flat(150_000),
+            Turns::Eighths,
         );
         let rb = Rect::new(ring[0], ring[4]);
         let p2 = w.0[1].body.bounds().unwrap();
@@ -497,6 +740,7 @@ mod tests {
             &Flat(0),
             i64::MAX,
             &mut std::iter::empty(),
+            Turns::Eighths,
         )
         .unwrap();
         assert_eq!(pts.len(), 2, "{pts:?}");
@@ -514,6 +758,7 @@ mod tests {
             &Flat(150_000),
             i64::MAX,
             &mut std::iter::empty(),
+            Turns::Eighths,
         )
         .unwrap();
         assert!(pts.len() > 2, "{pts:?}");
@@ -534,6 +779,7 @@ mod tests {
             &Flat(150_000),
             i64::MAX,
             &mut std::iter::empty(),
+            Turns::Eighths,
         );
         assert!(matches!(r, Err(Refusal::Ambiguous { by: 1, .. })), "{r:?}");
     }
@@ -550,6 +796,7 @@ mod tests {
             &Flat(150_000),
             i64::MAX,
             &mut std::iter::empty(),
+            Turns::Eighths,
         );
         assert!(matches!(r, Err(Refusal::Blocked { by: 1, .. })), "{r:?}");
     }
@@ -566,6 +813,7 @@ mod tests {
             &Flat(150_000),
             i64::MAX,
             &mut std::iter::empty(),
+            Turns::Eighths,
         )
         .unwrap();
         clear(&pts, &w.0);
@@ -585,6 +833,7 @@ mod tests {
             &Flat(150_000),
             i64::MAX,
             &mut std::iter::empty(),
+            Turns::Eighths,
         )
         .unwrap();
         assert_eq!(pts.len(), 2);
@@ -602,6 +851,7 @@ mod tests {
             &Flat(150_000),
             10_000_000,
             &mut std::iter::empty(),
+            Turns::Eighths,
         );
         assert!(matches!(r, Err(Refusal::Blocked { by: 1, .. })), "{r:?}");
     }
@@ -624,6 +874,7 @@ mod tests {
             &Flat(150_000),
             10_100_000,
             &mut std::iter::empty(),
+            Turns::Eighths,
         );
         let Err(Refusal::Blocked {
             narrowest: Some(g), ..
@@ -658,6 +909,7 @@ mod tests {
             &Flat(150_000),
             10_100_000,
             &mut std::iter::empty(),
+            Turns::Eighths,
         );
         assert!(
             matches!(

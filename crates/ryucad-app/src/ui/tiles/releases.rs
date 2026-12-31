@@ -18,7 +18,7 @@ pub fn releases(ui: &mut egui::Ui, ws: &mut Workspace, part: Option<&str>) {
         // without PDM the tile offers it here too (#559).
         let ready = ws.pdm_ready();
         let mut set_up = false;
-        crate::ui::tiles::empty(
+        ryu_app::panel::empty(
             ui,
             crate::ui::icon::Icon::PACKAGE,
             "No parts to release yet",
@@ -67,7 +67,7 @@ pub fn releases(ui: &mut egui::Ui, ws: &mut Workspace, part: Option<&str>) {
             let records = t.records(part);
             if records.is_empty() {
                 let pdm = ready;
-                crate::ui::tiles::empty(
+                ryu_app::panel::empty(
                     ui,
                     crate::ui::icon::Icon::PACKAGE,
                     "No release records yet",
@@ -203,7 +203,7 @@ pub fn release_dialogs(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect
                 ui.horizontal(|ui| {
                     let ready = dry["ready"] == true && !t.busy;
                     if ui
-                        .add_enabled(ready, egui::Button::new("Propose"))
+                        .add_enabled(ready, ryu_app::buttons::main(ready, "Propose"))
                         .clicked()
                     {
                         propose = Some((part.clone(), note(&t.note)));
@@ -251,7 +251,7 @@ pub fn release_dialogs(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect
                 };
                 ui.horizontal(|ui| {
                     let can = !t.busy && !(c == Confirm::Sync && to_sync.is_empty());
-                    if ui.add_enabled(can, egui::Button::new(go)).clicked() {
+                    if ui.add_enabled(can, ryu_app::buttons::main(can, go)).clicked() {
                         act = Some((c.clone(), note(&t.note)));
                     }
                     if ui.button("Cancel").clicked() {

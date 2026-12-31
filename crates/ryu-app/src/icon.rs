@@ -1,11 +1,10 @@
 //! Icons (design 199, Fonts and icons): Phosphor Regular's glyphs by code
-//! point, and ryucad's 43 CAD glyphs (ryu-app's first table; ryueda's
-//! join it in 3.D) as stroke tables
-//! ([`glyphs`], ported stroke for stroke from `design/app/glyphs.js`),
-//! drawn alike at any size and tinted by state. An icon never stands
+//! point, and the products' own ([`glyphs`], from
+//! `design/app/glyphs.js`), drawn alike at any size and tinted by state. An icon never stands
 //! alone: [`button`] gives every icon button its command's title as its
 //! accesskit name and tooltip.
 
+use crate::style::{Palette, rgb};
 use egui::{Color32, FontFamily, FontId, Pos2, Rect, Vec2};
 
 /// Every icon the window draws.
@@ -13,7 +12,7 @@ use egui::{Color32, FontFamily, FontId, Pos2, Rect, Vec2};
 pub enum Icon {
     /// A Phosphor Regular glyph: its name and code point.
     Ph(&'static str, char),
-    /// One of ryucad's glyphs.
+    /// One of the products' own.
     Glyph(glyphs::Glyph),
 }
 
@@ -30,14 +29,8 @@ macro_rules! phosphor {
 // Code points from Phosphor 2.1.2's style sheet (design/app/vendor).
 phosphor! {
     CUBE = "cube" '\u{e1da}',
-    CUBE_FOCUS = "cube-focus" '\u{ed0a}',
-    CUBE_TRANSPARENT = "cube-transparent" '\u{ec7c}',
-    CYLINDER = "cylinder" '\u{e8fc}',
-    SPHERE = "sphere" '\u{ee66}',
-    PENCIL_SIMPLE_LINE = "pencil-simple-line" '\u{ebc6}',
     LINK_SIMPLE = "link-simple" '\u{e2e6}',
     // The Markup bar (design 423).
-    PENCIL_LINE = "pencil-line" '\u{e3b2}',
     ARROW_UP_RIGHT = "arrow-up-right" '\u{e092}',
     CIRCLE = "circle" '\u{e18a}',
     RECTANGLE = "rectangle" '\u{e3f0}',
@@ -45,14 +38,8 @@ phosphor! {
     PAINT_BRUSH = "paint-brush" '\u{e6f0}',
     TEXT_T = "text-t" '\u{e48a}',
     PAPER_PLANE_TILT = "paper-plane-tilt" '\u{e398}',
-    UNITE = "unite" '\u{e87e}',
-    SUBTRACT = "subtract" '\u{ebd6}',
-    INTERSECT = "intersect" '\u{e2d2}',
     FLIP_HORIZONTAL = "flip-horizontal" '\u{ed6a}',
-    FILE_ARROW_DOWN = "file-arrow-down" '\u{e232}',
     FILE_LOCK = "file-lock" '\u{e95c}',
-    PAPERCLIP = "paperclip" '\u{e39a}',
-    LOCK_SIMPLE = "lock-simple" '\u{e308}',
     ARROW_COUNTER_CLOCKWISE = "arrow-counter-clockwise" '\u{e038}',
     ARROWS_LEFT_RIGHT = "arrows-left-right" '\u{e0a0}',
     X_CIRCLE = "x-circle" '\u{e4f8}',
@@ -116,10 +103,8 @@ phosphor! {
     QUESTION = "question" '\u{e3e8}',
     EXPORT = "export" '\u{eaf0}',
     TABLE = "table" '\u{e476}',
-    CROSSHAIR = "crosshair" '\u{e1d6}',
     LAYOUT = "layout" '\u{e6d6}',
     SIGN_OUT = "sign-out" '\u{e42a}',
-    KNIFE = "knife" '\u{e636}',
     ARROWS_OUT_CARDINAL = "arrows-out-cardinal" '\u{e0a4}',
     SQUARE = "square" '\u{e45e}',
     LINE_SEGMENT = "line-segment" '\u{e6d2}',
@@ -132,6 +117,14 @@ phosphor! {
 }
 
 impl Icon {
+    pub const PART: Icon = Icon::Glyph(glyphs::Glyph::Part);
+    pub const SOLID: Icon = Icon::Glyph(glyphs::Glyph::Solid);
+    pub const SKETCH: Icon = Icon::Glyph(glyphs::Glyph::Sketch);
+    pub const SECTION: Icon = Icon::Glyph(glyphs::Glyph::Section);
+    pub const EXPLODE: Icon = Icon::Glyph(glyphs::Glyph::Explode);
+    pub const MEASURE: Icon = Icon::Glyph(glyphs::Glyph::Measure);
+    pub const MARKUP: Icon = Icon::Glyph(glyphs::Glyph::Markup);
+    pub const DRAWING: Icon = Icon::Glyph(glyphs::Glyph::Drawing);
     pub const CONE: Icon = Icon::Glyph(glyphs::Glyph::Cone);
     pub const TORUS: Icon = Icon::Glyph(glyphs::Glyph::Torus);
     pub const EXTRUDE: Icon = Icon::Glyph(glyphs::Glyph::Extrude);
@@ -165,22 +158,40 @@ impl Icon {
     }
 }
 
-/// Paints `icon` filling the square `rect` in `colour`.
-pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, colour: Color32) {
+/// How an icon is drawn. A plain colour is [`Ink::Colour`].
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Ink {
+    /// In the icon's own colours, the look's; one with none of its own
+    /// (Phosphor's), and any in high contrast, in this one.
+    Colour(Color32),
+    /// An outline in this one: what is off, hidden, used up or failed.
+    Flat(Color32),
+}
+
+impl From<Color32> for Ink {
+    fn from(c: Color32) -> Ink {
+        Ink::Colour(c)
+    }
+}
+
+/// Paints `icon` filling the square `rect`.
+pub fn paint(painter: &egui::Painter, rect: Rect, icon: Icon, p: &Palette, ink: impl Into<Ink>) {
+    let ink = ink.into();
+    let (Ink::Colour(colour) | Ink::Flat(colour)) = ink;
     match icon {
         Icon::Ph(_, cp) => {
             let font = FontId::new(rect.height(), FontFamily::Name(crate::fonts::ICONS.into()));
             painter.text(rect.center(), egui::Align2::CENTER_CENTER, cp, font, colour);
         }
-        Icon::Glyph(g) => glyphs::paint(painter, rect, g, colour),
+        Icon::Glyph(g) => glyphs::paint(painter, rect, g, p, ink),
     }
 }
 
-/// An icon `size` points square, tinted `colour`, as a label.
-pub fn show(ui: &mut egui::Ui, icon: Icon, size: f32, colour: Color32) -> egui::Response {
+/// An icon `size` points square, as a label.
+pub fn show(ui: &mut egui::Ui, icon: Icon, size: f32, ink: impl Into<Ink>) -> egui::Response {
     let (rect, r) = ui.allocate_exact_size(Vec2::splat(size), egui::Sense::hover());
     if ui.is_rect_visible(rect) {
-        paint(ui.painter(), rect, icon, colour);
+        paint(ui.painter(), rect, icon, &crate::style::palette(ui), ink);
     }
     r
 }
@@ -218,18 +229,30 @@ pub fn button(
     r.widget_info(|| egui::WidgetInfo::selected(egui::Role::Button, ok, on, title));
     if ui.is_rect_visible(rect) {
         let v = ui.visuals();
-        let (fill, colour) = if on {
-            (v.selection.bg_fill, v.selection.stroke.color)
+        let (fill, ink) = if on {
+            let c = v.selection.stroke.color;
+            // On and disabled: an outline, readable on the fill.
+            (
+                v.selection.bg_fill,
+                if ok { Ink::Colour(c) } else { Ink::Flat(c) },
+            )
         } else if !ok {
-            (Color32::TRANSPARENT, v.weak_text_color())
+            (Color32::TRANSPARENT, Ink::Flat(v.weak_text_color()))
         } else if r.hovered() {
-            (v.widgets.hovered.bg_fill, v.text_color())
+            (v.widgets.hovered.bg_fill, v.text_color().into())
         } else {
-            (Color32::TRANSPARENT, v.text_color())
+            // The palette's `tool`: what a button is drawn in.
+            (Color32::TRANSPARENT, v.hyperlink_color.into())
         };
         ui.painter()
             .rect_filled(rect, v.widgets.inactive.corner_radius, fill);
-        paint(ui.painter(), rect.shrink2(pad), icon, colour);
+        paint(
+            ui.painter(),
+            rect.shrink2(pad),
+            icon,
+            &crate::style::palette(ui),
+            ink,
+        );
     }
     match enabled {
         Ok(()) => r.on_hover_text(tip),
@@ -238,155 +261,153 @@ pub fn button(
 }
 
 pub mod glyphs {
-    //! ryucad's 43 CAD glyphs on Phosphor's 256-unit grid with its
-    //! 16-unit stroke, round caps and joins: `design/app/glyphs.js`'s
-    //! table, stroke for stroke.
+    //! The ryu products' own icons on Phosphor's 256-unit grid with its
+    //! 16-unit stroke, round caps and joins. `design/app/glyphs.js` is
+    //! their source; `node design/app/glyphs-export.mjs` writes it as
+    //! `glyphs.txt`, whose format that script gives, and this reads it.
 
     use super::*;
+    use crate::style::IconColours;
+    use std::sync::OnceLock;
 
-    /// Phosphor's stroke, in grid units.
-    pub const STROKE: f32 = 16.0;
+    const FILE: &str = include_str!("glyphs.txt");
 
-    #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
-    pub enum Glyph {
-        Cone,
-        Torus,
-        Extrude,
-        ExtrudeCut,
-        Revolve,
-        RevolveCut,
-        Fillet,
-        Chamfer,
-        Hole,
-        PatternLinear,
-        PatternCircular,
-        Assembly,
-        MateCylindrical,
-        MatePlanar,
-        MateBall,
-        DatumPlane,
-        DatumAxis,
-        DatumPoint,
-        Path,
-        Sweep,
-        Loft,
-        Shell,
-        Offset,
-        MirrorBody,
-        Split,
-        BaseFlange,
-        EdgeFlange,
-        Unfold,
-        Refold,
-        Form,
-        Sheet,
-        Planar,
-        Fill,
-        Extract,
-        Sew,
-        Thicken,
-        Draft,
-        MoveFace,
-        ReplaceFace,
-        Drawing,
-        DeleteFace,
-        DeleteBlend,
-        ResizeBlend,
+    macro_rules! glyphs {
+        ($($glyph:ident = $name:literal,)*) => {
+            /// One drawing, in the file's order.
+            #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
+            pub enum Glyph { $($glyph,)* }
+
+            impl Glyph {
+                pub const ALL: &'static [Glyph] = &[$(Glyph::$glyph,)*];
+
+                /// The glyph's name in `glyphs.js`.
+                pub fn name(self) -> &'static str {
+                    match self { $(Glyph::$glyph => $name,)* }
+                }
+            }
+        };
     }
 
-    impl Glyph {
-        pub const ALL: [Glyph; 43] = [
-            Glyph::Cone,
-            Glyph::Torus,
-            Glyph::Extrude,
-            Glyph::ExtrudeCut,
-            Glyph::Revolve,
-            Glyph::RevolveCut,
-            Glyph::Fillet,
-            Glyph::Chamfer,
-            Glyph::Hole,
-            Glyph::PatternLinear,
-            Glyph::PatternCircular,
-            Glyph::Assembly,
-            Glyph::MateCylindrical,
-            Glyph::MatePlanar,
-            Glyph::MateBall,
-            Glyph::DatumPlane,
-            Glyph::DatumAxis,
-            Glyph::DatumPoint,
-            Glyph::Path,
-            Glyph::Sweep,
-            Glyph::Loft,
-            Glyph::Shell,
-            Glyph::Offset,
-            Glyph::MirrorBody,
-            Glyph::Split,
-            Glyph::BaseFlange,
-            Glyph::EdgeFlange,
-            Glyph::Unfold,
-            Glyph::Refold,
-            Glyph::Form,
-            Glyph::Sheet,
-            Glyph::Planar,
-            Glyph::Fill,
-            Glyph::Extract,
-            Glyph::Sew,
-            Glyph::Thicken,
-            Glyph::Draft,
-            Glyph::MoveFace,
-            Glyph::ReplaceFace,
-            Glyph::Drawing,
-            Glyph::DeleteFace,
-            Glyph::DeleteBlend,
-            Glyph::ResizeBlend,
-        ];
+    glyphs! {
+        Cone = "cone",
+        Torus = "torus",
+        Extrude = "extrude",
+        ExtrudeCut = "extrude-cut",
+        Revolve = "revolve",
+        RevolveCut = "revolve-cut",
+        Fillet = "fillet",
+        Chamfer = "chamfer",
+        Hole = "hole",
+        PatternLinear = "pattern-linear",
+        PatternCircular = "pattern-circular",
+        Assembly = "assembly",
+        MateCylindrical = "mate-cylindrical",
+        MatePlanar = "mate-planar",
+        MateBall = "mate-ball",
+        DatumPlane = "datum-plane",
+        DatumAxis = "datum-axis",
+        DatumPoint = "datum-point",
+        Path = "path",
+        Sweep = "sweep",
+        Loft = "loft",
+        Shell = "shell",
+        Offset = "offset",
+        MirrorBody = "mirror-body",
+        Split = "split",
+        BaseFlange = "base-flange",
+        EdgeFlange = "edge-flange",
+        Unfold = "unfold",
+        Refold = "refold",
+        Form = "form",
+        Sheet = "sheet",
+        Planar = "planar-face",
+        Fill = "fill",
+        Extract = "extract",
+        Sew = "sew",
+        Thicken = "thicken",
+        Draft = "draft",
+        MoveFace = "move-face",
+        ReplaceFace = "replace-face",
+        Drawing = "drawing",
+        DeleteFace = "delete-face",
+        DeleteBlend = "delete-blend",
+        ResizeBlend = "resize-blend",
+        UnderDefined = "under-defined",
+        Part = "part",
+        Solid = "solid",
+        Box = "box",
+        Cylinder = "cylinder",
+        Sphere = "sphere",
+        Sketch = "sketch",
+        Unite = "unite",
+        Subtract = "subtract",
+        Intersect = "intersect",
+        Import = "import",
+        CoordinateSystem = "coordinate-system",
+        Mates = "mates",
+        MateFastened = "mate-fastened",
+        MateRevolute = "mate-revolute",
+        MateSlider = "mate-slider",
+        Section = "section",
+        Explode = "explode",
+        Measure = "measure",
+        Markup = "markup",
+        Xray = "xray",
+        SchematicSheet = "schematic-sheet",
+        Board = "board",
+        Board3d = "board-3d",
+        Document = "document",
+        SchematicComponent = "schematic-component",
+        Footprint = "footprint",
+        Net = "net",
+        Track = "track",
+    }
 
-        /// The glyph's name in `glyphs.js`.
-        pub fn name(self) -> &'static str {
-            match self {
-                Glyph::Cone => "cone",
-                Glyph::Torus => "torus",
-                Glyph::Extrude => "extrude",
-                Glyph::ExtrudeCut => "extrude-cut",
-                Glyph::Revolve => "revolve",
-                Glyph::RevolveCut => "revolve-cut",
-                Glyph::Fillet => "fillet",
-                Glyph::Chamfer => "chamfer",
-                Glyph::Hole => "hole",
-                Glyph::PatternLinear => "pattern-linear",
-                Glyph::PatternCircular => "pattern-circular",
-                Glyph::Assembly => "assembly",
-                Glyph::MateCylindrical => "mate-cylindrical",
-                Glyph::MatePlanar => "mate-planar",
-                Glyph::MateBall => "mate-ball",
-                Glyph::DatumPlane => "datum-plane",
-                Glyph::DatumAxis => "datum-axis",
-                Glyph::DatumPoint => "datum-point",
-                Glyph::Path => "path",
-                Glyph::Sweep => "sweep",
-                Glyph::Loft => "loft",
-                Glyph::Shell => "shell",
-                Glyph::Offset => "offset",
-                Glyph::MirrorBody => "mirror-body",
-                Glyph::Split => "split",
-                Glyph::BaseFlange => "base-flange",
-                Glyph::EdgeFlange => "edge-flange",
-                Glyph::Unfold => "unfold",
-                Glyph::Refold => "refold",
-                Glyph::Form => "form",
-                Glyph::Sheet => "sheet",
-                Glyph::Planar => "planar-face",
-                Glyph::Fill => "fill",
-                Glyph::Extract => "extract",
-                Glyph::Sew => "sew",
-                Glyph::Thicken => "thicken",
-                Glyph::Draft => "draft",
-                Glyph::MoveFace => "move-face",
-                Glyph::ReplaceFace => "replace-face",
-                Glyph::Drawing => "drawing",
-                Glyph::DeleteFace => "delete-face",
-                Glyph::DeleteBlend => "delete-blend",
-                Glyph::ResizeBlend => "resize-blend",
+    /// Light, middle, dark, or a line's.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Tone {
+        Light,
+        Middle,
+        Dark,
+        Line,
+    }
+
+    /// What colours a fill or a stroke: the look's.
+    #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+    pub enum Shade {
+        /// The one colour the glyph is given (it has none of its own).
+        Given,
+        /// The look's first colour: a part, or what a feature makes.
+        First(Tone),
+        /// Its second: what a feature works from, and tools.
+        Second(Tone),
+        /// The second's pale shades: the body a feature changes.
+        Pale(Tone),
+        Paper,
+        Accent,
+        Text,
+    }
+
+    impl Shade {
+        fn read(s: &str) -> Shade {
+            match s {
+                "-" => Shade::Given,
+                "o" => Shade::First(Tone::Line),
+                "ol" => Shade::First(Tone::Light),
+                "om" => Shade::First(Tone::Middle),
+                "od" => Shade::First(Tone::Dark),
+                "b" => Shade::Second(Tone::Line),
+                "bl" => Shade::Second(Tone::Light),
+                "bm" => Shade::Second(Tone::Middle),
+                "bd" => Shade::Second(Tone::Dark),
+                "pl" => Shade::Pale(Tone::Light),
+                "pm" => Shade::Pale(Tone::Middle),
+                "pd" => Shade::Pale(Tone::Dark),
+                "paper" => Shade::Paper,
+                "accent" => Shade::Accent,
+                "text" => Shade::Text,
+                _ => panic!("glyphs.txt: no shade {s}"),
             }
         }
     }
@@ -403,506 +424,61 @@ pub mod glyphs {
         Arc([f32; 4], f32, f32, f32),
     }
 
-    fn line(points: &[[f32; 2]]) -> Stroke {
-        Stroke::Line(points.to_vec(), STROKE)
+    /// A glyph's fills, from the back, each a convex polygon, and the
+    /// strokes over them.
+    #[derive(Debug, Default)]
+    pub struct Drawing {
+        pub fills: Vec<(Shade, Vec<[f32; 2]>)>,
+        pub strokes: Vec<(Shade, Stroke)>,
     }
 
-    fn thin(points: &[[f32; 2]], w: f32) -> Stroke {
-        Stroke::Line(points.to_vec(), w)
-    }
-
-    fn ellipse(e: [f32; 4]) -> Stroke {
-        Stroke::Ellipse(e, STROKE, false)
-    }
-
-    fn arc(e: [f32; 4], from: f32, to: f32) -> Stroke {
-        Stroke::Arc(e, from, to, STROKE)
-    }
-
-    /// A block in cabinet projection, as `glyphs.js`'s `box`.
-    fn cabinet(x: f32, y: f32, w: f32, h: f32, dx: f32, dy: f32) -> Vec<Stroke> {
-        vec![
-            line(&[[x, y], [x + w, y], [x + w, y + h], [x, y + h], [x, y]]),
-            line(&[[x, y], [x + dx, y + dy], [x + w + dx, y + dy], [x + w, y]]),
-            line(&[
-                [x + w + dx, y + dy],
-                [x + w + dx, y + h + dy],
-                [x + w, y + h],
-            ]),
-        ]
-    }
-
-    fn block(x: f32, y: f32, w: f32, h: f32) -> Vec<Stroke> {
-        cabinet(x, y, w, h, 36.0, -28.0)
-    }
-
-    /// A line with Phosphor's open head, as `glyphs.js`'s `arrow`.
-    fn arrow(x0: f32, y0: f32, x1: f32, y1: f32) -> Vec<Stroke> {
-        let a = (y1 - y0).atan2(x1 - x0);
-        let (l, s) = (40.0, 0.55);
-        vec![
-            line(&[[x0, y0], [x1, y1]]),
-            line(&[
-                [x1 - l * (a + s).cos(), y1 - l * (a + s).sin()],
-                [x1, y1],
-                [x1 - l * (a - s).cos(), y1 - l * (a - s).sin()],
-            ]),
-        ]
-    }
-
-    /// Dashes down `x`, as `glyphs.js`'s `dashes`.
-    fn dashes(x: f32, from: f32, to: f32, step: f32, len: f32, w: f32) -> Vec<Stroke> {
-        let mut out = Vec::new();
-        let mut y = from;
-        while y < to {
-            out.push(thin(&[[x, y], [x, y + len]], w));
-            y += step;
+    /// The file's drawings with their names, in its order.
+    fn read(file: &str) -> Vec<(&str, Drawing)> {
+        let mut out: Vec<(&str, Drawing)> = Vec::new();
+        for l in file.lines().skip(1) {
+            let mut words = l.split_whitespace();
+            let mut word = || words.next().expect("glyphs.txt: a short line");
+            let kind = word();
+            if kind == "glyph" {
+                out.push((word(), Drawing::default()));
+                continue;
+            }
+            let shade = Shade::read(word());
+            let num = |s: &str| -> f32 { s.parse().expect("glyphs.txt: a number") };
+            let width = match kind {
+                "line" | "ring" | "arc" => num(word()),
+                _ => 0.0,
+            };
+            let d = &mut out.last_mut().expect("glyphs.txt: a glyph first").1;
+            if matches!(kind, "fill" | "line") {
+                let points = words
+                    .map(|p| {
+                        let (x, y) = p.split_once(',').expect("glyphs.txt: a point");
+                        [num(x), num(y)]
+                    })
+                    .collect();
+                match kind {
+                    "fill" => d.fills.push((shade, points)),
+                    _ => d.strokes.push((shade, Stroke::Line(points, width))),
+                }
+                continue;
+            }
+            let e = [num(word()), num(word()), num(word()), num(word())];
+            let stroke = match kind {
+                "ring" => Stroke::Ellipse(e, width, false),
+                "disc" => Stroke::Ellipse(e, width, true),
+                "arc" => Stroke::Arc(e, num(word()), num(word()), width),
+                _ => panic!("glyphs.txt: no shape {kind}"),
+            };
+            d.strokes.push((shade, stroke));
         }
         out
     }
 
-    /// A glyph's strokes.
-    pub fn strokes(g: Glyph) -> Vec<Stroke> {
-        let mut s = Vec::new();
-        match g {
-            Glyph::Cone => {
-                s.push(ellipse([128.0, 198.0, 88.0, 26.0]));
-                s.push(line(&[[44.0, 196.0], [128.0, 32.0], [212.0, 196.0]]));
-            }
-            Glyph::Torus => {
-                s.push(ellipse([128.0, 132.0, 108.0, 60.0]));
-                s.push(arc([128.0, 136.0, 44.0, 24.0], 20.0, 160.0));
-                s.push(arc([128.0, 135.0, 32.0, 15.0], 200.0, 340.0));
-            }
-            Glyph::Extrude => {
-                s.extend(block(48.0, 140.0, 128.0, 72.0));
-                s.extend(arrow(128.0, 128.0, 128.0, 24.0));
-            }
-            Glyph::ExtrudeCut => {
-                s.extend(block(40.0, 112.0, 152.0, 96.0));
-                s.push(ellipse([116.0, 116.0, 36.0, 12.0]));
-                s.extend(arrow(116.0, 20.0, 116.0, 92.0));
-            }
-            Glyph::Revolve => {
-                s.extend(dashes(128.0, 24.0, 236.0, 40.0, 20.0, 12.0));
-                s.push(line(&[
-                    [128.0, 64.0],
-                    [176.0, 64.0],
-                    [176.0, 176.0],
-                    [128.0, 176.0],
-                ]));
-                s.push(arc([128.0, 164.0, 88.0, 68.0], 200.0, 380.0));
-                s.push(line(&[[178.0, 168.0], [206.0, 176.0], [222.0, 150.0]]));
-            }
-            Glyph::RevolveCut => {
-                s.extend(dashes(128.0, 24.0, 236.0, 40.0, 20.0, 12.0));
-                s.push(line(&[
-                    [128.0, 48.0],
-                    [192.0, 48.0],
-                    [192.0, 96.0],
-                    [160.0, 112.0],
-                    [192.0, 128.0],
-                    [192.0, 192.0],
-                    [128.0, 192.0],
-                ]));
-                s.push(arc([128.0, 180.0, 96.0, 60.0], 200.0, 330.0));
-            }
-            Glyph::Fillet => {
-                s.push(line(&[
-                    [136.0, 208.0],
-                    [24.0, 208.0],
-                    [24.0, 64.0],
-                    [136.0, 64.0],
-                ]));
-                s.push(arc([136.0, 160.0, 96.0, 96.0], 270.0, 360.0));
-                s.push(line(&[[232.0, 160.0], [232.0, 208.0], [136.0, 208.0]]));
-                s.push(thin(&[[136.0, 160.0], [204.0, 92.0]], 10.0));
-                s.push(thin(&[[126.0, 150.0], [146.0, 170.0]], 10.0));
-            }
-            Glyph::Chamfer => {
-                s.push(line(&[
-                    [24.0, 208.0],
-                    [24.0, 64.0],
-                    [152.0, 64.0],
-                    [232.0, 144.0],
-                    [232.0, 208.0],
-                    [24.0, 208.0],
-                ]));
-                s.push(thin(&[[172.0, 52.0], [240.0, 120.0]], 10.0));
-                s.push(thin(&[[164.0, 44.0], [180.0, 60.0]], 10.0));
-                s.push(thin(&[[232.0, 112.0], [248.0, 128.0]], 10.0));
-            }
-            Glyph::Hole => {
-                s.extend(block(32.0, 112.0, 160.0, 96.0));
-                s.push(ellipse([116.0, 94.0, 32.0, 12.0]));
-                s.extend(dashes(88.0, 112.0, 200.0, 28.0, 12.0, 10.0));
-                s.extend(dashes(144.0, 112.0, 200.0, 28.0, 12.0, 10.0));
-            }
-            Glyph::PatternLinear => {
-                for x in [32.0, 104.0, 176.0] {
-                    s.push(line(&[
-                        [x, 88.0],
-                        [x + 48.0, 88.0],
-                        [x + 48.0, 136.0],
-                        [x, 136.0],
-                        [x, 88.0],
-                    ]));
-                }
-                s.extend(arrow(32.0, 196.0, 224.0, 196.0));
-            }
-            Glyph::PatternCircular => {
-                for i in 0..6 {
-                    let a = i as f32 * std::f32::consts::PI / 3.0 - std::f32::consts::FRAC_PI_2;
-                    let c = [128.0 + 84.0 * a.cos(), 128.0 + 84.0 * a.sin(), 22.0, 22.0];
-                    s.push(if i == 0 {
-                        Stroke::Ellipse(c, STROKE, true)
-                    } else {
-                        Stroke::Ellipse(c, 12.0, false)
-                    });
-                }
-                s.push(Stroke::Ellipse([128.0, 128.0, 12.0, 12.0], 10.0, false));
-            }
-            Glyph::Assembly => {
-                s.extend(cabinet(24.0, 124.0, 88.0, 88.0, 28.0, -22.0));
-                s.extend(cabinet(124.0, 64.0, 88.0, 88.0, 28.0, -22.0));
-            }
-            Glyph::MateCylindrical => {
-                s.push(ellipse([128.0, 40.0, 32.0, 16.0]));
-                s.push(line(&[[96.0, 40.0], [96.0, 216.0]]));
-                s.push(line(&[[160.0, 40.0], [160.0, 216.0]]));
-                s.push(arc([128.0, 216.0, 32.0, 16.0], 0.0, 180.0));
-                s.push(arc([128.0, 128.0, 88.0, 32.0], 20.0, 160.0));
-                s.push(line(&[[48.0, 140.0], [60.0, 116.0]]));
-                s.extend(arrow(224.0, 200.0, 224.0, 64.0));
-            }
-            Glyph::MatePlanar => {
-                s.push(line(&[
-                    [24.0, 184.0],
-                    [88.0, 120.0],
-                    [232.0, 120.0],
-                    [168.0, 184.0],
-                    [24.0, 184.0],
-                ]));
-                s.extend(arrow(128.0, 152.0, 128.0, 40.0));
-                s.extend(arrow(128.0, 152.0, 204.0, 152.0));
-            }
-            Glyph::MateBall => {
-                s.push(ellipse([128.0, 88.0, 48.0, 48.0]));
-                s.push(arc([128.0, 152.0, 88.0, 80.0], 20.0, 160.0));
-                s.push(line(&[[128.0, 136.0], [128.0, 176.0]]));
-            }
-            Glyph::DatumPlane => {
-                s.push(line(&[
-                    [16.0, 192.0],
-                    [80.0, 64.0],
-                    [240.0, 64.0],
-                    [176.0, 192.0],
-                    [16.0, 192.0],
-                ]));
-                s.push(line(&[[104.0, 128.0], [152.0, 128.0]]));
-                s.push(line(&[[128.0, 104.0], [128.0, 152.0]]));
-            }
-            Glyph::DatumAxis => {
-                s.extend(dashes(128.0, 64.0, 240.0, 40.0, 20.0, STROKE));
-                s.extend(arrow(128.0, 64.0, 128.0, 16.0));
-                s.push(ellipse([128.0, 144.0, 72.0, 24.0]));
-            }
-            Glyph::DatumPoint => {
-                s.push(line(&[[40.0, 128.0], [216.0, 128.0]]));
-                s.push(line(&[[128.0, 40.0], [128.0, 216.0]]));
-                s.push(Stroke::Ellipse([128.0, 128.0, 28.0, 28.0], STROKE, true));
-            }
-            Glyph::Path => {
-                s.push(arc([80.0, 128.0, 48.0, 48.0], 180.0, 360.0));
-                s.push(arc([176.0, 128.0, 48.0, 48.0], 0.0, 180.0));
-                s.push(Stroke::Ellipse([32.0, 128.0, 16.0, 16.0], STROKE, true));
-                s.push(Stroke::Ellipse([224.0, 128.0, 16.0, 16.0], STROKE, true));
-            }
-            Glyph::Sweep => {
-                s.push(ellipse([64.0, 176.0, 32.0, 48.0]));
-                s.push(arc([192.0, 176.0, 128.0, 104.0], 180.0, 270.0));
-                s.push(ellipse([192.0, 72.0, 48.0, 32.0]));
-            }
-            Glyph::Loft => {
-                s.push(line(&[
-                    [40.0, 208.0],
-                    [136.0, 208.0],
-                    [216.0, 176.0],
-                    [120.0, 176.0],
-                    [40.0, 208.0],
-                ]));
-                s.push(ellipse([128.0, 64.0, 64.0, 20.0]));
-                s.push(line(&[[40.0, 208.0], [64.0, 64.0]]));
-                s.push(line(&[[216.0, 176.0], [192.0, 64.0]]));
-            }
-            Glyph::Shell => {
-                s.extend(cabinet(40.0, 128.0, 144.0, 88.0, 56.0, -56.0));
-                s.push(line(&[
-                    [72.0, 120.0],
-                    [108.0, 84.0],
-                    [208.0, 84.0],
-                    [172.0, 120.0],
-                    [72.0, 120.0],
-                ]));
-            }
-            Glyph::Offset => {
-                s.push(thin(
-                    &[
-                        [96.0, 104.0],
-                        [160.0, 104.0],
-                        [160.0, 168.0],
-                        [96.0, 168.0],
-                        [96.0, 104.0],
-                    ],
-                    10.0,
-                ));
-                s.push(line(&[[96.0, 56.0], [160.0, 56.0]]));
-                s.push(arc([160.0, 104.0, 48.0, 48.0], 270.0, 360.0));
-                s.push(line(&[[208.0, 104.0], [208.0, 168.0]]));
-                s.push(arc([160.0, 168.0, 48.0, 48.0], 0.0, 90.0));
-                s.push(line(&[[160.0, 216.0], [96.0, 216.0]]));
-                s.push(arc([96.0, 168.0, 48.0, 48.0], 90.0, 180.0));
-                s.push(line(&[[48.0, 168.0], [48.0, 104.0]]));
-                s.push(arc([96.0, 104.0, 48.0, 48.0], 180.0, 270.0));
-            }
-            Glyph::MirrorBody => {
-                s.extend(dashes(128.0, 24.0, 236.0, 40.0, 20.0, 12.0));
-                s.push(line(&[
-                    [104.0, 48.0],
-                    [32.0, 48.0],
-                    [32.0, 120.0],
-                    [72.0, 152.0],
-                    [72.0, 208.0],
-                    [104.0, 208.0],
-                ]));
-                s.push(line(&[
-                    [152.0, 48.0],
-                    [224.0, 48.0],
-                    [224.0, 120.0],
-                    [184.0, 152.0],
-                    [184.0, 208.0],
-                    [152.0, 208.0],
-                ]));
-            }
-            Glyph::Split => {
-                s.extend(cabinet(56.0, 80.0, 136.0, 48.0, 40.0, -32.0));
-                s.extend(cabinet(24.0, 184.0, 136.0, 48.0, 40.0, -32.0));
-                for x in [16.0, 64.0, 112.0, 160.0, 208.0] {
-                    s.push(thin(&[[x, 140.0], [x + 28.0, 140.0]], 10.0));
-                }
-            }
-            Glyph::BaseFlange => s.extend(cabinet(24.0, 144.0, 160.0, 40.0, 48.0, -48.0)),
-            Glyph::EdgeFlange => {
-                s.push(line(&[[32.0, 176.0], [176.0, 176.0]]));
-                s.push(arc([176.0, 168.0, 8.0, 8.0], 0.0, 90.0));
-                s.push(line(&[
-                    [184.0, 168.0],
-                    [184.0, 40.0],
-                    [216.0, 40.0],
-                    [216.0, 168.0],
-                ]));
-                s.push(arc([176.0, 168.0, 40.0, 40.0], 0.0, 90.0));
-                s.push(line(&[[176.0, 208.0], [32.0, 208.0], [32.0, 176.0]]));
-            }
-            Glyph::Unfold | Glyph::Refold => {
-                s.push(line(&[
-                    [24.0, 160.0],
-                    [232.0, 160.0],
-                    [232.0, 200.0],
-                    [24.0, 200.0],
-                    [24.0, 160.0],
-                ]));
-                for y in [148.0, 172.0, 196.0] {
-                    s.push(thin(&[[136.0, y], [136.0, y + 12.0]], 10.0));
-                }
-                s.push(arc([136.0, 160.0, 80.0, 80.0], 270.0, 360.0));
-                // The head where the flange goes: down onto the flat for
-                // an unfold, back up for a refold.
-                s.push(line(if g == Glyph::Unfold {
-                    &[[200.0, 140.0], [216.0, 160.0], [232.0, 140.0]]
-                } else {
-                    &[[156.0, 64.0], [136.0, 80.0], [156.0, 96.0]]
-                }));
-            }
-            // A plate pressed up into a dimple's bump (#1510).
-            Glyph::Form => {
-                s.push(line(&[[24.0, 160.0], [72.0, 160.0]]));
-                s.push(arc([128.0, 160.0, 56.0, 64.0], 180.0, 360.0));
-                s.push(line(&[
-                    [184.0, 160.0],
-                    [232.0, 160.0],
-                    [232.0, 200.0],
-                    [176.0, 200.0],
-                ]));
-                s.push(arc([128.0, 200.0, 48.0, 56.0], 180.0, 360.0));
-                s.push(line(&[[80.0, 200.0], [24.0, 200.0], [24.0, 160.0]]));
-            }
-            Glyph::Sheet => {
-                s.push(line(&[
-                    [40.0, 96.0],
-                    [88.0, 72.0],
-                    [136.0, 88.0],
-                    [184.0, 64.0],
-                ]));
-                s.push(line(&[[184.0, 64.0], [216.0, 176.0]]));
-                s.push(line(&[
-                    [216.0, 176.0],
-                    [168.0, 200.0],
-                    [120.0, 184.0],
-                    [72.0, 208.0],
-                ]));
-                s.push(line(&[[72.0, 208.0], [40.0, 96.0]]));
-            }
-            Glyph::Planar => {
-                s.push(ellipse([128.0, 128.0, 96.0, 64.0]));
-                s.push(thin(&[[72.0, 160.0], [120.0, 96.0]], 10.0));
-                s.push(thin(&[[112.0, 176.0], [168.0, 96.0]], 10.0));
-                s.push(thin(&[[160.0, 168.0], [192.0, 120.0]], 10.0));
-            }
-            Glyph::Fill => {
-                s.push(line(&[[40.0, 64.0], [128.0, 40.0], [216.0, 48.0]]));
-                s.push(line(&[[216.0, 48.0], [232.0, 128.0], [200.0, 208.0]]));
-                s.push(line(&[[200.0, 208.0], [128.0, 224.0], [56.0, 200.0]]));
-                s.push(line(&[[56.0, 200.0], [24.0, 128.0], [40.0, 64.0]]));
-                s.push(thin(&[[128.0, 40.0], [136.0, 128.0], [128.0, 224.0]], 10.0));
-                s.push(thin(&[[24.0, 128.0], [128.0, 120.0], [232.0, 128.0]], 10.0));
-            }
-            Glyph::Extract => {
-                s.extend(cabinet(40.0, 160.0, 128.0, 56.0, 48.0, -40.0));
-                s.push(line(&[
-                    [40.0, 96.0],
-                    [168.0, 96.0],
-                    [216.0, 56.0],
-                    [88.0, 56.0],
-                    [40.0, 96.0],
-                ]));
-            }
-            Glyph::Sew => {
-                s.push(line(&[
-                    [24.0, 72.0],
-                    [112.0, 72.0],
-                    [112.0, 200.0],
-                    [24.0, 200.0],
-                    [24.0, 72.0],
-                ]));
-                s.push(line(&[
-                    [144.0, 72.0],
-                    [232.0, 72.0],
-                    [232.0, 200.0],
-                    [144.0, 200.0],
-                    [144.0, 72.0],
-                ]));
-                for y in [96.0, 136.0, 176.0] {
-                    s.push(thin(&[[96.0, y - 12.0], [160.0, y + 12.0]], 10.0));
-                }
-            }
-            Glyph::Thicken => {
-                s.push(line(&[
-                    [24.0, 184.0],
-                    [80.0, 160.0],
-                    [176.0, 160.0],
-                    [232.0, 184.0],
-                ]));
-                s.push(line(&[
-                    [24.0, 136.0],
-                    [80.0, 112.0],
-                    [176.0, 112.0],
-                    [232.0, 136.0],
-                ]));
-                s.push(line(&[[24.0, 136.0], [24.0, 184.0]]));
-                s.push(line(&[[232.0, 136.0], [232.0, 184.0]]));
-                s.extend(arrow(128.0, 96.0, 128.0, 24.0));
-            }
-            Glyph::Draft => {
-                s.push(line(&[
-                    [48.0, 216.0],
-                    [88.0, 56.0],
-                    [168.0, 56.0],
-                    [208.0, 216.0],
-                    [48.0, 216.0],
-                ]));
-                s.extend(dashes(88.0, 76.0, 216.0, 40.0, 20.0, 10.0));
-                s.push(arc([88.0, 56.0, 104.0, 104.0], 90.0, 104.0));
-            }
-            Glyph::MoveFace => {
-                s.extend(cabinet(32.0, 144.0, 136.0, 72.0, 48.0, -40.0));
-                s.push(thin(
-                    &[
-                        [32.0, 72.0],
-                        [168.0, 72.0],
-                        [216.0, 32.0],
-                        [80.0, 32.0],
-                        [32.0, 72.0],
-                    ],
-                    10.0,
-                ));
-                s.extend(arrow(120.0, 136.0, 120.0, 84.0));
-            }
-            Glyph::ReplaceFace => {
-                s.extend(cabinet(40.0, 128.0, 144.0, 88.0, 48.0, -40.0));
-                s.push(Stroke::Arc([136.0, 108.0, 96.0, 40.0], 200.0, 340.0, 10.0));
-            }
-            Glyph::Drawing => {
-                // A sheet, its title block in the corner, and a view with
-                // a hole on it.
-                s.push(line(&[
-                    [40.0, 24.0],
-                    [216.0, 24.0],
-                    [216.0, 232.0],
-                    [40.0, 232.0],
-                    [40.0, 24.0],
-                ]));
-                s.push(line(&[[128.0, 232.0], [128.0, 192.0], [216.0, 192.0]]));
-                s.push(thin(
-                    &[
-                        [72.0, 64.0],
-                        [176.0, 64.0],
-                        [176.0, 152.0],
-                        [72.0, 152.0],
-                        [72.0, 64.0],
-                    ],
-                    10.0,
-                ));
-                s.push(Stroke::Ellipse([124.0, 108.0, 20.0, 20.0], 10.0, false));
-            }
-            Glyph::DeleteFace => {
-                // A block, the hole on its top, and a cross: the hole goes.
-                s.extend(cabinet(32.0, 136.0, 144.0, 88.0, 48.0, -40.0));
-                s.push(Stroke::Ellipse([128.0, 116.0, 32.0, 10.0], 10.0, false));
-                s.push(thin(&[[176.0, 24.0], [224.0, 72.0]], 12.0));
-                s.push(thin(&[[224.0, 24.0], [176.0, 72.0]], 12.0));
-            }
-            Glyph::DeleteBlend => {
-                // The corner square again, the round that was, a cross.
-                s.push(line(&[
-                    [24.0, 208.0],
-                    [24.0, 64.0],
-                    [232.0, 64.0],
-                    [232.0, 208.0],
-                    [24.0, 208.0],
-                ]));
-                s.push(Stroke::Arc([136.0, 160.0, 96.0, 96.0], 270.0, 360.0, 10.0));
-                s.push(thin(&[[56.0, 120.0], [104.0, 168.0]], 12.0));
-                s.push(thin(&[[104.0, 120.0], [56.0, 168.0]], 12.0));
-            }
-            Glyph::ResizeBlend => {
-                // The fillet's profile, a smaller round inside its round
-                // with the sides it runs to, and the radius.
-                s.push(line(&[
-                    [136.0, 208.0],
-                    [24.0, 208.0],
-                    [24.0, 64.0],
-                    [136.0, 64.0],
-                ]));
-                s.push(arc([136.0, 160.0, 96.0, 96.0], 270.0, 360.0));
-                s.push(line(&[[232.0, 160.0], [232.0, 208.0], [136.0, 208.0]]));
-                s.push(thin(&[[136.0, 64.0], [176.0, 64.0]], 10.0));
-                s.push(thin(&[[232.0, 120.0], [232.0, 160.0]], 10.0));
-                s.push(Stroke::Arc([176.0, 120.0, 56.0, 56.0], 270.0, 360.0, 10.0));
-                s.push(thin(&[[136.0, 160.0], [204.0, 92.0]], 10.0));
-            }
-        }
-        s
+    /// A glyph's drawing.
+    pub fn drawing(g: Glyph) -> &'static Drawing {
+        static ALL: OnceLock<Vec<Drawing>> = OnceLock::new();
+        &ALL.get_or_init(|| read(FILE).into_iter().map(|(_, d)| d).collect())[g as usize]
     }
 
     fn arc_point(e: [f32; 4], deg: f32) -> [f32; 2] {
@@ -930,14 +506,52 @@ pub mod glyphs {
         }
     }
 
-    /// Paints `g` filling the square `rect`: each stroke a path with round
-    /// caps and joins (a dot at every point), at Phosphor's weight scaled.
-    pub fn paint(painter: &egui::Painter, rect: Rect, g: Glyph, colour: Color32) {
+    /// A shade in a look's colours; `None` for the one a glyph is given.
+    fn shade(s: Shade, p: &Palette, icon: &IconColours) -> Option<Color32> {
+        Some(rgb(match s {
+            Shade::Given => return None,
+            Shade::First(t) => icon.first[t as usize],
+            Shade::Second(t) => icon.second[t as usize],
+            Shade::Pale(t) => icon.pale[t as usize],
+            Shade::Paper => icon.paper,
+            Shade::Accent => p.accent,
+            Shade::Text => p.text,
+        }))
+    }
+
+    /// Paints `g` filling the square `rect`: its fills, then each stroke
+    /// a path with round caps and joins (a dot at every point), at
+    /// Phosphor's weight scaled, a little lighter over fills.
+    pub fn paint(painter: &egui::Painter, rect: Rect, g: Glyph, p: &Palette, ink: Ink) {
         let k = rect.width() / 256.0;
         let at = |p: [f32; 2]| Pos2::new(rect.left() + p[0] * k, rect.top() + p[1] * k);
-        for s in strokes(g) {
-            let pts: Vec<Pos2> = points(&s).into_iter().map(at).collect();
-            let w = (width(&s) * k).max(1.0);
+        let d = drawing(g);
+        let (colour, own) = match ink {
+            Ink::Colour(c) => (c, p.icon),
+            Ink::Flat(c) => (c, None),
+        };
+        let of = |s: Shade| own.and_then(|i| shade(s, p, &i));
+        // One mesh: drawn apart, two pieces of a colour show a faint line
+        // where they meet.
+        let mut fills = egui::Mesh::default();
+        for (s, piece) in &d.fills {
+            let Some(c) = of(*s) else { continue };
+            let first = fills.vertices.len() as u32;
+            for q in piece {
+                fills.colored_vertex(at(*q), c);
+            }
+            for i in 2..piece.len() as u32 {
+                fills.add_triangle(first, first + i - 1, first + i);
+            }
+        }
+        if !fills.is_empty() {
+            painter.add(egui::Shape::mesh(fills));
+        }
+        for (shade, s) in &d.strokes {
+            let own = of(*shade);
+            let colour = own.unwrap_or(colour);
+            let pts: Vec<Pos2> = points(s).into_iter().map(at).collect();
+            let w = (width(s) * k * if own.is_some() { 0.8 } else { 1.0 }).max(1.0);
             if let Stroke::Ellipse(_, _, true) = s {
                 painter.add(egui::Shape::convex_polygon(pts, colour, egui::Stroke::NONE));
                 continue;
@@ -955,44 +569,65 @@ pub mod glyphs {
     mod tests {
         use super::*;
 
-        /// `glyphs.js`'s `checkGrid`: every point plus half its stroke
-        /// inside 0..256.
+        /// `glyphs.txt` is `glyphs.js` as it is now: its first line is
+        /// the source's hash (FNV-1a, carriage returns left out).
         #[test]
-        fn glyphs_stay_inside_phosphor_s_grid() {
-            for g in Glyph::ALL {
-                for s in strokes(g) {
-                    let half = width(&s) / 2.0;
-                    for [x, y] in points(&s) {
-                        assert!(
-                            x - half >= -0.01
-                                && y - half >= -0.01
-                                && x + half <= 256.01
-                                && y + half <= 256.01,
-                            "{} {x},{y}",
-                            g.name()
-                        );
-                    }
-                }
-            }
+        fn the_file_is_glyphs_js_s() {
+            let js = include_str!("../../../design/app/glyphs.js");
+            let hash = js
+                .bytes()
+                .filter(|b| *b != b'\r')
+                .fold(0xcbf2_9ce4_8422_2325_u64, |h, b| {
+                    (h ^ u64::from(b)).wrapping_mul(0x100_0000_01b3)
+                });
+            assert_eq!(
+                FILE.lines().next().unwrap(),
+                format!("glyphs.js {hash:016x}"),
+                "glyphs.js changed: run `node design/app/glyphs-export.mjs`"
+            );
         }
 
-        /// The glyphs are `glyphs.js`'s, by name, and no other.
+        /// The names are the file's, in its order, which `drawing` counts
+        /// on.
         #[test]
-        fn every_glyph_of_the_mockups_is_ported() {
-            let js = include_str!("../../../design/app/glyphs.js");
-            let table = &js[js.find("const GLYPHS = {").unwrap()..];
-            let table = &table[..table.find("\n};").unwrap()];
-            let named: Vec<&str> = table
-                .lines()
-                .filter_map(|l| {
-                    let l = l.trim_start();
-                    let end = l.find(": [")?;
-                    let name = l[..end].trim_matches('"');
-                    (!name.is_empty() && !name.contains(' ')).then_some(name)
-                })
-                .collect();
+        fn every_glyph_of_the_file_has_its_name_here() {
+            let named: Vec<&str> = read(FILE).iter().map(|(n, _)| *n).collect();
             let ours: Vec<&str> = Glyph::ALL.iter().map(|g| g.name()).collect();
             assert_eq!(named, ours);
+        }
+
+        /// Every point plus half its stroke is inside 0..256, and every
+        /// fill is inside it and convex.
+        #[test]
+        fn glyphs_stay_inside_phosphor_s_grid() {
+            let inside = |[x, y]: [f32; 2], half: f32| {
+                [x, y]
+                    .iter()
+                    .all(|v| (half - 0.01..=256.01 - half).contains(v))
+            };
+            for g in Glyph::ALL {
+                let d = drawing(*g);
+                assert!(!d.strokes.is_empty(), "{}", g.name());
+                for (_, s) in &d.strokes {
+                    for p in points(s) {
+                        assert!(inside(p, width(s) / 2.0), "{} {p:?}", g.name());
+                    }
+                }
+                for (_, f) in &d.fills {
+                    assert!(f.iter().all(|p| inside(*p, 0.0)), "{}", g.name());
+                    let turns: Vec<f32> = (0..f.len())
+                        .map(|i| {
+                            let [a, b, c] = [0, 1, 2].map(|k| f[(i + k) % f.len()]);
+                            (b[0] - a[0]) * (c[1] - b[1]) - (b[1] - a[1]) * (c[0] - b[0])
+                        })
+                        .collect();
+                    assert!(
+                        turns.iter().all(|t| *t > -1.0) || turns.iter().all(|t| *t < 1.0),
+                        "{} has a fill that is not convex",
+                        g.name()
+                    );
+                }
+            }
         }
     }
 }
@@ -1000,6 +635,8 @@ pub mod glyphs {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::style::{Contrast, Look};
+    use std::collections::BTreeSet;
 
     #[test]
     fn icons_have_unique_names_and_code_points() {
@@ -1012,6 +649,87 @@ mod tests {
                 }
             }
         }
+    }
+
+    /// What one frame of `f` draws: every colour of its fills' mesh, and
+    /// of its lines and dots.
+    fn drawn(
+        contrast: Contrast,
+        f: impl Fn(&mut egui::Ui),
+    ) -> (BTreeSet<[u8; 4]>, BTreeSet<[u8; 4]>) {
+        let ctx = egui::Context::default();
+        crate::fonts::install(&ctx);
+        crate::style::apply(&ctx, Look::Drafting, contrast);
+        ctx.set_theme(egui::Theme::Light);
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| f(ui));
+        out.textures_delta.clear();
+        let (mut fills, mut lines) = (BTreeSet::new(), BTreeSet::new());
+        for s in &out.shapes {
+            match &s.shape {
+                egui::Shape::Mesh(m) => {
+                    fills.extend(m.vertices.iter().map(|v| v.color.to_array()));
+                }
+                egui::Shape::Path(p) => {
+                    let egui::epaint::ColorMode::Solid(c) = p.stroke.color else {
+                        panic!("a line in one colour");
+                    };
+                    lines.insert(c.to_array());
+                }
+                egui::Shape::Circle(c) => {
+                    lines.insert(c.fill.to_array());
+                }
+                egui::Shape::Text(t) => {
+                    let c = t.galley.job.sections[0].format.color;
+                    lines.insert(t.override_text_color.unwrap_or(c).to_array());
+                }
+                _ => {}
+            }
+        }
+        (fills, lines)
+    }
+
+    fn set(c: &[u32]) -> BTreeSet<[u8; 4]> {
+        c.iter().map(|c| rgb(*c).to_array()).collect()
+    }
+
+    const GREEN: Color32 = Color32::from_rgb(0, 200, 0);
+    const IS_GREEN: u32 = 0x00c800;
+
+    #[test]
+    fn an_icon_is_in_the_look_s_colours_or_an_outline_in_one() {
+        let part = |ink: Ink| move |ui: &mut egui::Ui| drop(show(ui, Icon::PART, 32.0, ink));
+        let normal = Contrast::Normal;
+        let icon = Look::Drafting.palette(false).icon.unwrap();
+        let [light, middle, dark, line] = icon.first;
+        assert_eq!(
+            drawn(normal, part(GREEN.into())),
+            (set(&[light, middle, dark]), set(&[line]))
+        );
+        let outline = (set(&[]), set(&[IS_GREEN]));
+        assert_eq!(drawn(normal, part(Ink::Flat(GREEN))), outline);
+        // High contrast never fills.
+        assert_eq!(drawn(Contrast::High, part(GREEN.into())), outline);
+        // Phosphor's, and a glyph with no colours of its own, take the
+        // one they are given.
+        let ring = Icon::Glyph(glyphs::Glyph::UnderDefined);
+        for i in [Icon::COPY, ring] {
+            assert_eq!(drawn(normal, |ui| drop(show(ui, i, 32.0, GREEN))), outline);
+        }
+    }
+
+    #[test]
+    fn a_disabled_button_s_icon_is_a_grey_outline() {
+        let b = |on: bool, enabled: Result<(), &'static str>| {
+            drawn(Contrast::Normal, move |ui| {
+                button(ui, Icon::SECTION, 20.0, "Section", "", on, enabled);
+            })
+        };
+        let p = Look::Drafting.palette(false);
+        assert_eq!(b(false, Err("no")), (set(&[]), set(&[p.text_weak])));
+        assert_eq!(b(true, Err("no")), (set(&[]), set(&[p.select_fg])));
+        assert!(!b(false, Ok(())).0.is_empty());
+        // On, it keeps its colours over the chosen fill.
+        assert_eq!(b(true, Ok(())), b(false, Ok(())));
     }
 
     /// Each Phosphor icon's code point is the one the vendored style

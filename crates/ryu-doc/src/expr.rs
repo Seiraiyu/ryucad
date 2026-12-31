@@ -326,6 +326,73 @@ impl Expr {
     }
 }
 
+/// A part of a parsed expression, to be read by something other than
+/// [`Expr::eval`] (ryumfg's limits, which evaluate with bounds).
+#[derive(Clone, Copy, Debug)]
+pub struct Part<'a>(&'a Node);
+
+/// What a [`Part`] is. Brackets and a leading `+` aren't seen.
+#[derive(Clone, Debug)]
+pub enum View<'a> {
+    /// A literal or a constant, in SI units.
+    Literal(Val),
+    Name(&'a str),
+    Neg(Part<'a>),
+    Add(Part<'a>, Part<'a>),
+    Sub(Part<'a>, Part<'a>),
+    Mul(Part<'a>, Part<'a>),
+    Div(Part<'a>, Part<'a>),
+    Pow(Part<'a>, Part<'a>),
+    Call(&'a str, Vec<Part<'a>>),
+}
+
+impl Expr {
+    /// The whole expression, to be read part by part.
+    pub fn root(&self) -> Part<'_> {
+        Part(&self.node)
+    }
+}
+
+impl<'a> Part<'a> {
+    /// Its canonical text.
+    pub fn text(self) -> String {
+        let mut out = String::new();
+        write_node(&mut out, self.0);
+        out
+    }
+
+    /// `invalid_quantity` for a literal that is no finite number.
+    pub fn view(self) -> Result<View<'a>> {
+        let literal = |n: &Node| {
+            let text = self.text();
+            Eval {
+                whole: &text,
+                lookup: &no_parameters,
+            }
+            .node(n)
+            .map(View::Literal)
+        };
+        Ok(match self.0 {
+            Node::Num { .. } => literal(self.0)?,
+            Node::Name(s) if CONSTANTS.contains(&s.as_str()) => literal(self.0)?,
+            Node::Name(s) => View::Name(s),
+            Node::Pos(x) | Node::Paren(x) => Part(x).view()?,
+            Node::Neg(x) => View::Neg(Part(x)),
+            Node::Call(f, args) => View::Call(f, args.iter().map(Part).collect()),
+            Node::Bin(op, a, b) => {
+                let (a, b) = (Part(a), Part(b));
+                match op {
+                    Op::Add => View::Add(a, b),
+                    Op::Sub => View::Sub(a, b),
+                    Op::Mul => View::Mul(a, b),
+                    Op::Div => View::Div(a, b),
+                    Op::Pow => View::Pow(a, b),
+                }
+            }
+        })
+    }
+}
+
 fn names(n: &Node, out: &mut BTreeSet<String>) {
     match n {
         Node::Num { .. } => {}

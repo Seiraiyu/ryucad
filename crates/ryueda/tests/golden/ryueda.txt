@@ -6,10 +6,10 @@ diff.breakout.layout 14f6f7fcf1f45e9731d3d72390863533
 diff.breakout.netlist d081afc4582f491a19b9ccbbe31617df
 generated.erc 78239ee711bef7fca90a828cc74caab3
 generated.netlist 5320f73be71d1afe60130384cd00fcea
-import.kicad.project.answer 1b8c65405102abe83d2aed8b71e05f84
-import.kicad.project.board.drc 2452595ed6e35feb42b08ad358f3a8c1
+import.kicad.project.answer 2c22f8f3ebc2ef9a14818486e80289cc
+import.kicad.project.board.drc 6c8062faf4d61537f28d1214f20d8d9f
 import.kicad.project.board.top.png e7e7ba7764fdb3b2408a45a0c9739067
-import.kicad.project.files 93832cf79c5a749e6947a27ccde5d097
+import.kicad.project.files c2b6c7ecaa7ca974b562cdd59e1e6bc9
 import.kicad.project.netlist 88b87c994c1b06cc6291df1a5da3e311
 import.kicad.project.root.png bd80813228dd13966bca8a13ba146927
 kicad.library 1a7e0e2c34eb7fa39d4582e94c979f28
@@ -23,7 +23,7 @@ parts.erc 2ff58524a6d1db3950b280aa911f6dcb
 parts.jlc.search 89035579682f3f880b534a9c10a8223e
 parts.jlc.show 276be3419d839140017e4d8d0b58a28c
 parts.jlc.sources f6a212ff41eea197c73e4909773920c3
-parts.libcomp.from_lcsc 45052aa86821ebf35ba1a746eee68aa7
+parts.libcomp.from_lcsc 21ea12cdafcdc4b537ad3ce0c30cb749
 parts.search.capacitor 5be75fa2b26f83eabfcd01291ce286c7
 parts.search.like e1035f75997d04ad056b470f50a16999
 parts.search.resistor a4d933aa8d4db78a5a774af86b274f4e

@@ -25,6 +25,10 @@ pub(crate) type ByLayer = BTreeMap<usize, Vec<Piece>>;
 pub(crate) enum Target {
     Copper(ByLayer, Vec<String>),
     Plane(Body),
+    /// A part, and which of its shapes stands for it (ryueda 27.D,
+    /// #1915): its `courtyard`, or the box of its `pads`, or of its
+    /// `body` as drawn.
+    Part(Body, &'static str),
     Hole(Body, super::preset::HoleKind, Option<String>),
     Keepout(Body),
 }
@@ -33,8 +37,18 @@ impl Target {
     /// The shape of a target on no layer.
     pub(crate) fn plane(&self) -> Option<&Body> {
         match self {
-            Target::Plane(b) | Target::Hole(b, ..) | Target::Keepout(b) => Some(b),
+            Target::Plane(b) | Target::Part(b, _) | Target::Hole(b, ..) | Target::Keepout(b) => {
+                Some(b)
+            }
             Target::Copper(..) => None,
+        }
+    }
+
+    /// Which of a part's shapes stands for it; `None` for anything else.
+    pub(crate) fn by(&self) -> Option<&'static str> {
+        match self {
+            Target::Part(_, by) => Some(by),
+            _ => None,
         }
     }
 }
@@ -58,7 +72,7 @@ pub(crate) fn target(c: &Connectivity, s: &BoardShapes, r: &str) -> Result<Targe
     let not_found = || {
         Error::new(
             Code::NotFound,
-            format!("board {board} has no pad, track, via, hole, part or net {r}"),
+            format!("board {board} has no pad, track, via, hole, part, drawing or net {r}"),
         )
         .with("ref", r)
     };
@@ -117,14 +131,52 @@ pub(crate) fn target(c: &Connectivity, s: &BoardShapes, r: &str) -> Result<Targe
         return Ok(Target::Keepout(Body::of_shape(&k.shape, &opts)));
     }
     if let Some(ct) = s.courtyards.iter().find(|ct| ct.owner == f) {
-        return Ok(Target::Plane(Body::of_shape(&ct.shape, &opts)));
+        return Ok(Target::Part(Body::of_shape(&ct.shape, &opts), "courtyard"));
     }
     // An unplated pad by the name the router gives it (`J11/@p5`, a
     // TC2030's leg: ryueda 17.D's round), which has no copper.
     if let Some(h) = s.holes.iter().find(|h| h.owner == f) {
         return Ok(hole(s, h));
     }
-    Err(not_found())
+    // A drawing on no copper, by the ID DRC gives it (ryueda 27.D, #1915).
+    let drawn = |only: &dyn Fn(&str) -> bool| -> Vec<&ryu_board::shape::Shape> {
+        (s.layers.iter().filter(|(l, _)| only(l)))
+            .flat_map(|(_, v)| v)
+            .filter(|(owner, _)| *owner == f)
+            .map(|(_, sh)| &**sh)
+            .collect()
+    };
+    let any = drawn(&|_| true);
+    if f.split_once(':')
+        .is_some_and(|(_, x)| x.starts_with("drawing/"))
+    {
+        if any.is_empty() {
+            return Err(not_found());
+        }
+        return Ok(Target::Plane(Body::of_shape(
+            &super::place::union(any),
+            &opts,
+        )));
+    }
+    // A part with no courtyard: its pads' box, else its body's as its
+    // fabrication layers draw it, else whatever it draws.
+    let boxed = |v: Vec<&ryu_board::shape::Shape>| {
+        (v.into_iter().filter_map(|x| x.bounds()))
+            .reduce(ryu_board::geom::Rect::union)
+            .map(ryu_route::walk::box_body)
+    };
+    let prefix = format!("{f}/");
+    let pads = (s.pads.iter())
+        .filter(|p| p.reference.starts_with(&prefix))
+        .map(|p| &*p.copper)
+        .collect();
+    if let Some(b) = boxed(pads) {
+        return Ok(Target::Part(b, "pads"));
+    }
+    boxed(drawn(&|l| l.starts_with("fab.")))
+        .or_else(|| boxed(any))
+        .map(|b| Target::Part(b, "body"))
+        .ok_or_else(not_found)
 }
 
 fn copper(c: &Connectivity, keys: &[Key], mut nets: Vec<String>) -> Target {
@@ -178,7 +230,7 @@ fn nets(t: &Target) -> Vec<&str> {
     match t {
         Target::Copper(_, n) => n.iter().map(String::as_str).collect(),
         Target::Hole(_, _, Some(n)) => vec![n.as_str()],
-        Target::Plane(_) | Target::Hole(..) | Target::Keepout(_) => Vec::new(),
+        Target::Plane(_) | Target::Part(..) | Target::Hole(..) | Target::Keepout(_) => Vec::new(),
     }
 }
 
@@ -285,13 +337,19 @@ pub fn measure(
         .iter()
         .min_by_key(|v| v["distance_nm"].as_i64().unwrap_or(i64::MAX))
         .cloned();
-    Ok(json!({
+    let mut v = json!({
         "board": format!("board/{}", c.built.board),
         "a": full(&c.built.board, a),
         "b": full(&c.built.board, b),
         "layers": layers,
         "closest": closest,
-    }))
+    });
+    for (k, t) in [("a_by", &ta), ("b_by", &tb)] {
+        if let Some(by) = t.by() {
+            v[k] = json!(by);
+        }
+    }
+    Ok(v)
 }
 
 #[cfg(test)]
@@ -420,5 +478,41 @@ mod tests {
         // As a pick on the board names it.
         let on = measure(&c, &s, &rules(), "b:net:a", "track/t3", None).unwrap();
         assert_eq!(on["closest"], v["closest"]);
+    }
+    /// ryueda 27.D (#1915): a part with no courtyard stands as its pads'
+    /// box, one with no pads as its body's, and a drawing as itself on
+    /// any layer; the answer says which of a part's shapes it was.
+    #[test]
+    fn a_part_without_a_courtyard_and_a_drawing_are_measured() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.smd("C8", "1", (2 * MM, 2 * MM), (MM, MM), Some("a"))
+            .smd("C8", "2", (4 * MM, 2 * MM), (MM, MM), Some("b"))
+            .silk("b:C8", (3 * MM, 2 * MM), (4 * MM, 3 * MM), "silk.top")
+            .smd("U1", "1", (2 * MM, 6 * MM), (MM, MM), Some("a"))
+            .courtyard("U1", (2 * MM, 6 * MM), (3 * MM, 3 * MM), false)
+            .silk("b:H1", (12 * MM, 3 * MM), (2 * MM, 2 * MM), "silk.top")
+            .silk("b:H1", (12 * MM, 3 * MM), (MM, MM), "fab.top")
+            .silk("b:drawing/s1", (17 * MM, 2 * MM), (MM, MM), "silk.top")
+            .copper_drawing("c1", 0, (17 * MM, 6 * MM), (MM, MM))
+            .relayer();
+        let c = crate::board::connect::connect("b", &s);
+        let v = |a: &str, b: &str| {
+            let v = measure(&c, &s, &rules(), a, b, None).unwrap();
+            let d = v["closest"]["distance_nm"].as_i64().unwrap();
+            (d, v["a_by"].clone(), v["b_by"].clone())
+        };
+        // C8's pads end at x 4.5; H1's body starts at 11.5, its silk at 11.
+        assert_eq!(v("C8", "H1"), (7 * MM, json!("pads"), json!("body")));
+        // To U1's courtyard, from 4.5 up to 2.5.
+        assert_eq!(v("U1", "C8"), (2 * MM, json!("courtyard"), json!("pads")));
+        // Drawings from 16.5: one on silk, one on copper.
+        let (s1, c1) = ("drawing/s1", "b:drawing/c1");
+        assert_eq!(v("C8", s1), (12 * MM, json!("pads"), Value::Null));
+        assert_eq!(v(s1, "C8/2"), (12 * MM, Value::Null, Value::Null));
+        assert_eq!(v(s1, c1), (3 * MM, Value::Null, Value::Null));
+        for r in ["C9", "drawing/x", "H2"] {
+            let e = super::target(&c, &s, r).err().expect(r);
+            assert_eq!(e.code, Code::NotFound, "{r}");
+        }
     }
 }

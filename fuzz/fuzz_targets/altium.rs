@@ -82,6 +82,47 @@ fn with_stream(file: &[u8], path: &str, bytes: &[u8]) -> Vec<u8> {
     b.build()
 }
 
+/// Rules of the kinds and scopes the bytes choose (ryueda 16.J): each a
+/// kind, a scope of words, and a value, as `Rules6/Data` records.
+fn rules(bytes: &[u8]) -> Vec<u8> {
+    const KINDS: [&str; 24] = [
+        "Clearance", "Width", "RoutingVias", "DiffPairsRouting", "ComponentClearance",
+        "PolygonConnect", "RoutingTopology", "RoutingPriority", "RoutingLayers", "LayerPairs",
+        "RoutingCorners", "FanoutControl", "SMDNeckDown", "Length", "MatchedLengths", "ReturnPath",
+        "Height", "FabricationTestpoint", "AssemblyTestPointUsage", "RoomDefinition",
+        "NetAntennae", "ShortCircuit", "SolderMaskExpansion", "Unheard",
+    ];
+    const WORDS: [&str; 24] = [
+        "All", "InNet('GND')", "InNet('*')", "InNetClass('PWR')", "InComponent('R1')",
+        "InComponentClass('A')", "OnLayer('Top Layer')", "OnTop", "OnMid", "IsVia", "IsPad",
+        "InPolygon", "InRoom('R')", "InDifferentialPair('D')", "HasFootprint('F')", "And", "Or",
+        "Not", "(", ")", "ObjectKind = 'Via'", "ViaSize", "<= 21", "'",
+    ];
+    const VALUES: [&str; 8] = ["0", "1", "-1mil", "6mil", "1e30mil", "TRUE", "Tmm:0-Tr:1;", ""];
+    let mut out = Vec::new();
+    for c in bytes.chunks(8).take(64) {
+        let b = |i: usize| usize::from(c.get(i).copied().unwrap_or(0));
+        let scope = |at: usize| {
+            [WORDS[b(at) % 24], WORDS[b(at + 1) % 24], WORDS[(b(at) + b(at + 1)) % 24]].join(" ")
+        };
+        let v = VALUES[b(6) % 8];
+        let mut r = format!(
+            "|RULEKIND={}|NAME=R{}|PRIORITY={}|ENABLED=TRUE|SCOPE1EXPRESSION={}|SCOPE2EXPRESSION={}",
+            KINDS[b(0) % 24], b(1), b(1) % 4, scope(2), scope(4)
+        );
+        for key in [
+            "GAP", "PREFEREDWIDTH", "WIDTH", "HOLEWIDTH", "MAXLIMIT", "MINLIMIT", "TOLERANCE",
+            "TOPOLOGY", "ROUTINGPRIORITY", "PERCENT", "EXPANSION", "OBJECTCLEARANCES", "ALLOWED",
+            "CORNERSTYLE", "FANOUTSTYLE", "MAXHEIGHT", "X1", "Y1", "KIND0", "VX0", "VY0",
+        ] {
+            r.push_str(&format!("|{key}={v}"));
+        }
+        out.extend(0u16.to_le_bytes());
+        out.extend(text(r.as_bytes()));
+    }
+    out
+}
+
 fn exercise_project(which: u8, rest: &[u8]) {
     const SCH: [&str; 2] = ["FileHeader", "Additional"];
     const PCB: [&str; 7] = [
@@ -93,7 +134,7 @@ fn exercise_project(which: u8, rest: &[u8]) {
         "Models/0",
         "Components6/Data",
     ];
-    match which % 12 {
+    match which % 13 {
         0 => {
             if let Ok(d) = sch::read(rest) {
                 let _ = sch::parts(&d);
@@ -114,6 +155,10 @@ fn exercise_project(which: u8, rest: &[u8]) {
         k @ 4..=10 => {
             let f = with_stream(FIXTURE[3].1, PCB[usize::from(k - 4)], rest);
             let _ = pcb::read(&f);
+            project_with("gen.PcbDoc", &f);
+        }
+        11 => {
+            let f = with_stream(FIXTURE[3].1, "Rules6/Data", &rules(rest));
             project_with("gen.PcbDoc", &f);
         }
         _ => {

@@ -156,20 +156,18 @@ pub fn show(ui: &mut egui::Ui, start: &mut Start) -> Option<Action> {
     start.read_thumbnails();
     let p = start.look.colours(ui.visuals().dark_mode, start.contrast);
     let mut action = None;
-    egui::Panel::top("start menu").show(ui, |ui| {
-        egui::MenuBar::new().ui(ui, |ui| {
-            ui.menu_button("File", |ui| {
-                for (title, a) in [
-                    ("Open…", Action::Pick(Pick::Open)),
-                    ("New project…", Action::Pick(Pick::New)),
-                    ("Open sample…", Action::Pick(Pick::Sample)),
-                    ("Quit", Action::Quit),
-                ] {
-                    if ui.button(title).clicked() {
-                        action = Some(a);
-                    }
+    ryu_app::band::show(ui, (start.look, start.contrast), "ryucad", "", |ui| {
+        ui.menu_button("File", |ui| {
+            for (title, a) in [
+                ("Open…", Action::Pick(Pick::Open)),
+                ("New project…", Action::Pick(Pick::New)),
+                ("Open sample…", Action::Pick(Pick::Sample)),
+                ("Quit", Action::Quit),
+            ] {
+                if ui.button(title).clicked() {
+                    action = Some(a);
                 }
-            });
+            }
         });
     });
     egui::Panel::bottom("start status").show(ui, |ui| {
@@ -304,7 +302,7 @@ fn projects(ui: &mut egui::Ui, start: &mut Start, p: &Palette, action: &mut Opti
         });
 }
 
-/// A button with an icon before its title, the accent filling the
+/// A button with an icon before its title, solid when it is the
 /// primary one, named by its title.
 fn labelled(
     ui: &mut egui::Ui,
@@ -314,21 +312,7 @@ fn labelled(
     primary: bool,
 ) -> egui::Response {
     let font = egui::TextStyle::Button.resolve(ui.style());
-    let (fg, fill, stroke) = if primary {
-        // White on the accent; high contrast's yellow takes black.
-        let fg = if p.select_fg == 0x000000 {
-            0x000000
-        } else {
-            0xffffff
-        };
-        (style::rgb(fg), style::rgb(p.accent), style::rgb(p.accent))
-    } else {
-        (
-            style::rgb(p.text),
-            style::rgb(p.frame),
-            style::rgb(p.border_strong),
-        )
-    };
+    let fg = style::rgb(if primary { p.on_accent } else { p.tool });
     let galley = ui.painter().layout_no_wrap(title.to_owned(), font, fg);
     let pad = egui::vec2(12.0, 0.0);
     let size = egui::vec2(
@@ -339,25 +323,27 @@ fn labelled(
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, true, title));
     if ui.is_rect_visible(rect) {
         let radius = ui.visuals().widgets.inactive.corner_radius;
-        let fill = if r.hovered() && !primary {
-            style::rgb(p.frame_hover)
-        } else {
-            fill
+        // As `ryu_app::buttons` draws them, with an icon.
+        let (fill, fg, edge) = match (primary, r.hovered()) {
+            (true, on) => (p.accent, p.on_accent, if on { p.text } else { p.accent }),
+            (false, true) => (p.hover, p.strip_text, p.tool),
+            (false, false) => (p.raised, p.tool, p.tool),
         };
+        let fg = style::rgb(fg);
         ui.painter().rect(
             rect,
             radius,
-            fill,
-            egui::Stroke::new(1.0, stroke),
+            style::rgb(fill),
+            egui::Stroke::new(1.5, style::rgb(edge)),
             egui::StrokeKind::Inside,
         );
         let icon = egui::Rect::from_center_size(
             egui::pos2(rect.left() + pad.x + 7.0, rect.center().y),
             egui::Vec2::splat(14.0),
         );
-        icon::paint(ui.painter(), icon, glyph, fg);
+        icon::paint(ui.painter(), icon, glyph, p, fg);
         let at = egui::pos2(icon.right() + 6.0, rect.center().y - galley.size().y / 2.0);
-        ui.painter().galley(at, galley, fg);
+        ui.painter().galley_with_override_text_color(at, galley, fg);
         if r.has_focus() {
             ui.painter().rect_stroke(
                 rect.expand(2.0),

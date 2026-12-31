@@ -77,6 +77,7 @@ pub struct Behavior<'a> {
     pub now: Instant,
     /// Text to copy, when a Copy was chosen.
     pub copy: &'a mut Option<String>,
+    pub look: (ryu_app::style::Look, ryu_app::style::Contrast),
 }
 
 impl egui_tiles::Behavior<Pane> for Behavior<'_> {
@@ -104,6 +105,27 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
             }
         });
         egui_tiles::UiResponse::None
+    }
+
+    fn tab_bar_color(&self, visuals: &egui::Visuals) -> egui::Color32 {
+        ryu_app::tabs::bar(visuals)
+    }
+
+    fn tab_bar_height(&self, _: &egui::Style) -> f32 {
+        ryu_app::tabs::HEIGHT
+    }
+
+    fn tab_ui(
+        &mut self,
+        tiles: &mut egui_tiles::Tiles<Pane>,
+        ui: &mut egui::Ui,
+        id: egui::Id,
+        tile: TileId,
+        state: &egui_tiles::TabState,
+    ) -> egui::Response {
+        let p = self.look.0.colours(ui.visuals().dark_mode, self.look.1);
+        let (r, _) = ryu_app::tabs::tab(self, &p, tiles, ui, id, tile, state, Default::default());
+        self.on_tab_button(tiles, tile, r)
     }
 
     fn tab_title_for_pane(&mut self, pane: &Pane) -> egui::WidgetText {
@@ -137,6 +159,21 @@ fn failed(ui: &mut egui::Ui, e: Option<&Error>) {
             ui.visuals().error_fg_color,
             format!("{} ({})", e.message, code_word(e.code)),
         );
+    }
+}
+
+/// What `key`'s answer couldn't read, when it couldn't read everything
+/// (#2550): `says`, then each file or representation and why.
+fn incomplete(ui: &mut egui::Ui, w: &Window, key: &str, says: &str) {
+    let Some(why) = w.short.get(key) else {
+        return;
+    };
+    ui.colored_label(ui.visuals().error_fg_color, says);
+    for m in why.iter().take(8) {
+        ui.label(m);
+    }
+    if why.len() > 8 {
+        ui.weak(format!("…and {} more", why.len() - 8));
     }
 }
 
@@ -1096,6 +1133,12 @@ fn line_row(
         if let Some(e) = &g.error {
             ui.colored_label(ui.visuals().error_fg_color, &e.message);
         }
+        incomplete(
+            ui,
+            w,
+            &format!("child:{id}"),
+            "This item's BOM is incomplete:",
+        );
         above.push(id.clone());
         for (k, c) in g.value.iter().flatten().enumerate() {
             ui.push_id(k, |ui| {
@@ -1119,8 +1162,14 @@ fn bom(
     };
     failed(ui, w.bom.error.as_ref());
     let lines = w.bom.value.clone().unwrap_or_default();
+    incomplete(
+        ui,
+        w,
+        "bom",
+        "This BOM is incomplete: not everything placed could be read.",
+    );
     if lines.is_empty() {
-        if w.bom.value.is_some() {
+        if w.bom.value.is_some() && !w.short.contains_key("bom") {
             let number = w
                 .card
                 .value
@@ -1190,8 +1239,14 @@ fn where_used(ui: &mut egui::Ui, w: &mut Window) {
         return;
     }
     failed(ui, w.used.error.as_ref());
+    incomplete(
+        ui,
+        w,
+        "used",
+        "Some BOMs couldn't be read whole, so a parent may be missing:",
+    );
     let rows = w.used.value.clone().unwrap_or_default();
-    if rows.is_empty() && w.used.value.is_some() {
+    if rows.is_empty() && w.used.value.is_some() && !w.short.contains_key("used") {
         ui.weak("Nothing uses it, here or in the catalogues searched.");
     }
     let own = w
@@ -1266,8 +1321,14 @@ fn changes(ui: &mut egui::Ui, w: &mut Window) {
         }
         failed(ui, Some(e));
     }
+    incomplete(
+        ui,
+        w,
+        "bom_diff",
+        "Some BOMs couldn't be read whole, so changes may be missing:",
+    );
     let all = w.changes.value.clone().unwrap_or_default();
-    if all.is_empty() && w.changes.value.is_some() {
+    if all.is_empty() && w.changes.value.is_some() && !w.short.contains_key("bom_diff") {
         ui.weak("No changes since HEAD.");
     }
     egui::ScrollArea::vertical()
@@ -1560,6 +1621,12 @@ fn eco(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
                 }
             }
         }
+        incomplete(
+            ui,
+            w,
+            "impact",
+            "Some BOMs couldn't be read whole, so a parent may be missing:",
+        );
         if let Some(imp) = w.impact.value.as_ref()
             && imp.iter().any(|i| !i.parents.is_empty())
         {

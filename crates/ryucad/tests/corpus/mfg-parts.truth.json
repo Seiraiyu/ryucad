@@ -1,6 +1,6 @@
 {
   "kind": "ryumfg.truth",
-  "note": "What each part of mfg-parts measures, by arithmetic from mfg_parts.py's sizes. A row with no value is a decoy: a feature a careless check would report. `edge_angle` is the sharpest edge of the feature. In the print parts, a face that looks down and has no row is steeper than 45 degrees or lies on the bed.",
+  "note": "What each part of mfg-parts measures, by arithmetic from mfg_parts.py's sizes. A row with no value is a decoy: a feature a careless check would report. `what` is the length a `thread_depth` row gives: the thread's, or the plain hole's below it. `edge_angle` is the sharpest edge of the feature. In the print parts, a face that looks down and has no row is steeper than 45 degrees or lies on the bed.",
   "parts": {
     "block-bad": [
       {
@@ -74,6 +74,84 @@
         "feature": "slot",
         "unit": "mm",
         "value": 4
+      }
+    ],
+    "holes-bad": [
+      {
+        "check": "drill_diameter",
+        "fault": true,
+        "feature": "tiny",
+        "unit": "mm",
+        "value": 1.5
+      },
+      {
+        "check": "hole_depth_ratio",
+        "fault": true,
+        "feature": "limit",
+        "unit": "ratio",
+        "value": 11
+      },
+      {
+        "check": "hole_depth_ratio",
+        "fault": true,
+        "feature": "cut",
+        "unit": "ratio",
+        "value": 10.5
+      },
+      {
+        "check": "thread_depth",
+        "fault": true,
+        "feature": "thread",
+        "unit": "mm",
+        "value": 24,
+        "what": "length"
+      },
+      {
+        "check": "thread_depth",
+        "fault": true,
+        "feature": "bottom",
+        "unit": "mm",
+        "value": 2,
+        "what": "plain"
+      }
+    ],
+    "holes-good": [
+      {
+        "check": "drill_diameter",
+        "fault": false,
+        "feature": "tiny",
+        "unit": "mm",
+        "value": 3
+      },
+      {
+        "check": "hole_depth_ratio",
+        "fault": false,
+        "feature": "limit",
+        "unit": "ratio",
+        "value": 10
+      },
+      {
+        "check": "hole_depth_ratio",
+        "fault": false,
+        "feature": "cut",
+        "unit": "ratio",
+        "value": 9.5
+      },
+      {
+        "check": "thread_depth",
+        "fault": false,
+        "feature": "thread",
+        "unit": "mm",
+        "value": 18,
+        "what": "length"
+      },
+      {
+        "check": "thread_depth",
+        "fault": false,
+        "feature": "bottom",
+        "unit": "mm",
+        "value": 3,
+        "what": "plain"
       }
     ],
     "print-bad": [

@@ -189,8 +189,29 @@ impl Graph {
         (met.len() > 2).then(|| json!({"why": "junction", "by": met}))
     }
 
+    /// [`Graph::why_kept`] as an answer lists it: `{ref, why, by?, run}`,
+    /// `run` the commands that take `t` off the board, in order (#1916). A
+    /// locked item is unlocked first; what else `t` touches (`by`) stays.
+    pub(crate) fn kept(&self, t: &Thing, locked: &BTreeSet<Thing>, b: &Built) -> Option<Value> {
+        let mut w = self.why_kept(t, locked, b)?;
+        let (kind, id) = match t {
+            Thing::Track(x) => ("track", x),
+            Thing::Via(x) => ("via", x),
+            Thing::Pad { .. } | Thing::Other(_) => return None,
+        };
+        let cmd = |op: &str| format!("ryueda board {kind} {op} {} {id}", b.board);
+        let mut run = Vec::new();
+        if locked.contains(t) {
+            run.push(cmd("edit") + " --unlock");
+        }
+        run.push(cmd("delete"));
+        w["ref"] = json!(t.reference(b));
+        w["run"] = json!(run);
+        Some(w)
+    }
+
     /// The tracks and vias the walk met (next to `starts` or to what it
-    /// took, `gone`) and kept, each `{ref, why, by?}` (#1682).
+    /// took, `gone`) and kept, each as [`Graph::kept`] says it (#1682).
     pub fn kept_by(
         &self,
         starts: &BTreeSet<Thing>,
@@ -205,12 +226,7 @@ impl Graph {
             .filter(|u| u.routed() && !gone.contains(*u))
             .collect();
         met.into_iter()
-            .filter_map(|t| {
-                self.why_kept(t, locked, b).map(|mut w| {
-                    w["ref"] = json!(t.reference(b));
-                    w
-                })
-            })
+            .filter_map(|t| self.kept(t, locked, b))
             .collect()
     }
 
@@ -540,12 +556,7 @@ pub fn swap(
     let held_json = (!held.is_empty()).then(|| listed(built, &held));
     let held_why: Vec<Value> = held
         .iter()
-        .filter_map(|t| {
-            g.why_kept(t, &lock, built).map(|mut w| {
-                w["ref"] = json!(t.reference(built));
-                w
-            })
-        })
+        .filter_map(|t| g.kept(t, &lock, built))
         .collect();
     let removed = listed(built, &gone);
     // Pads whose net changed.
@@ -570,6 +581,20 @@ pub fn swap(
     drop(after);
     drop(q);
     w.0.extend(deletes(&id, &gone)?.0);
+    // #1917: the files it writes, those whose bytes change. The part is the
+    // design's, so a swap that takes no copper leaves every file of the
+    // board, and so its revision, as they were.
+    let own = format!("boards/{id}/");
+    let wrote: BTreeSet<String> = {
+        let files = session.files();
+        w.0.iter()
+            .filter(|(path, text)| {
+                files.get(path).map(|f| &f[..]) != text.as_ref().map(String::as_bytes)
+            })
+            .map(|(path, _)| path.clone())
+            .collect()
+    };
+    let board_changed = wrote.iter().any(|p| p.starts_with(&own));
     commit(session, &format!("board {id} swap {reference}"), w)?;
     let checked = session.board_check(&id)?;
     let open = open_of(&checked, &affected);
@@ -580,6 +605,8 @@ pub fn swap(
         "removed": removed,
         "pads": pads,
         "open": open,
+        "wrote": wrote,
+        "board_changed": board_changed,
     });
     if let Some(h) = held_json {
         made["stranded"] = h;
@@ -724,6 +751,11 @@ mod tests {
         assert_eq!(kept.len(), 1, "{kept:?}");
         assert_eq!(kept[0]["ref"], "b:track/t4", "{kept:?}");
         assert_eq!(kept[0]["why"], "junction", "{kept:?}");
+        assert_eq!(
+            kept[0]["run"],
+            json!(["ryueda board track delete b t4"]),
+            "{kept:?}"
+        );
         assert_eq!(kept[0]["by"].as_array().unwrap().len(), 3, "{kept:?}");
     }
 
@@ -756,6 +788,11 @@ mod tests {
         assert!(gone.is_empty(), "{:?} {kept:?}", ids(&gone));
         assert_eq!(kept.len(), 1, "{kept:?}");
         assert_eq!(kept[0]["why"], "hole", "{kept:?}");
+        assert_eq!(
+            kept[0]["run"],
+            json!(["ryueda board track delete b t1"]),
+            "{kept:?}"
+        );
     }
 
     #[test]
@@ -785,6 +822,11 @@ mod tests {
         assert_eq!(kept.len(), 1, "{kept:?}");
         assert_eq!(kept[0]["ref"], "b:track/t1", "{kept:?}");
         assert_eq!(kept[0]["why"], "graphic", "{kept:?}");
+        assert_eq!(
+            kept[0]["run"],
+            json!(["ryueda board track delete b t1"]),
+            "{kept:?}"
+        );
         let by = kept[0]["by"].as_array().unwrap();
         assert!(
             by.len() == 1 && by[0].as_str().is_some_and(|r| r.contains("graphic")),

@@ -75,6 +75,8 @@ pub struct Via {
 #[derive(Clone, Debug, PartialEq)]
 pub struct Zone {
     pub uuid: String,
+    /// Its name, which custom rules know a rule area by; often empty.
+    pub name: String,
     pub net: NetId,
     pub layers: Vec<String>,
     pub priority: i64,
@@ -112,6 +114,8 @@ pub struct Pcb {
     /// neither says.
     pub via_tented: [Option<bool>; 2],
     pub nets: BTreeMap<u32, String>,
+    /// Groups by name, each its members' UUIDs.
+    pub groups: Vec<(String, Vec<String>)>,
     /// Footprints as read, for the footprint reader.
     pub footprints: Vec<Sexpr>,
     pub segments: Vec<Segment>,
@@ -310,6 +314,7 @@ fn zone(node: &Sexpr, notes: &mut Notes) -> Result<Zone> {
     });
     Ok(Zone {
         uuid: uuid(node),
+        name: text_of(node, "name").unwrap_or_default(),
         net: net(node),
         layers,
         priority: match node.child("priority") {
@@ -511,8 +516,18 @@ pub fn read(text: &str) -> Result<(Pcb, Notes)> {
             "dimension" | "image" | "target" | "table" | "generated" => {
                 *b.dropped.entry(head.to_owned()).or_default() += 1;
             }
-            // Groups' members stay; bookkeeping and the editor's settings.
-            "version" | "generator" | "generator_version" | "paper" | "title_block" | "group"
+            // Groups' members stay, and rules name them.
+            "group" => b.groups.push((
+                node.arg(0, "").unwrap_or("").to_owned(),
+                node.child("members")
+                    .map(|m| m.items().iter().filter_map(Sexpr::text))
+                    .into_iter()
+                    .flatten()
+                    .map(str::to_owned)
+                    .collect(),
+            )),
+            // Bookkeeping and the editor's settings.
+            "version" | "generator" | "generator_version" | "paper" | "title_block"
             | "embedded_fonts" | "embedded_files" | "property" => {}
             h => notes.ignore(h),
         }

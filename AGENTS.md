@@ -21,12 +21,14 @@ cargo clippy -p <crate> --all-targets -- -D warnings
 cargo fmt --all -- --check
 ```
 
+- **The first build can take 20 minutes with little output; run it in the background; a timeout is not a failure.** Clippy is a second long wait, about 9 minutes on an older four-core machine, because it checks every dependency afresh.
+- **Allow about 7 GB of disk** for one crate's `target/`. On a machine with 8 GB of memory, add `-j2` to each `cargo` command that builds.
 - **`ryukei`, `ryucad` and `ryueda` are large.** Run the tests near your change, not the whole crate, and say which you ran.
 - **Some tests are ignored in a debug build** because they take minutes there. Run one with `cargo test -p <crate> --release --test <file> <name>`.
 - **A passing test may not have run.** Tests that need downloaded files or a graphics adapter return early and pass without them. If yours needs one, say so.
 - **You don't need** the devcontainer, OCCT, KiCad, a GPU, nightly Rust or the benchmarks for an `agent-ready` issue. CI runs the platforms you don't have.
 
-A new test must fail without your change. Check that it does, and say so.
+Write the test first and see it fail, then make the change, and say that you did. Where an issue asks for the same change in several places, check each one unless it says one is enough.
 
 ## What not to touch
 
@@ -49,4 +51,4 @@ Report to the person, for the pull request:
 - what you did not run or could not check;
 - anything in the issue you did differently.
 
-Don't push, open a pull request or comment anywhere unless the person asks you to. If you've tried twice and it still fails, stop and write down what you tried and what happened.
+Commit on a new branch. Don't push, open a pull request or comment anywhere until the person says so. If you've tried twice and it still fails, stop and write down what you tried and what happened.

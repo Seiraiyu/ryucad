@@ -44,3 +44,27 @@ ryucad mass plate
 
 `mass` gives volume, area and centre: a quick check that the hole and fillet
 took material away.
+
+## Looking inside
+
+A plain render shows only the outside. To see the hole through the plate:
+
+```sh run=empty
+ryucad render plate --xray --out plate-inside.png
+```
+
+- `--xray` draws everything as glass with its lines showing, those inside
+  fainter. A part that `--highlight <ref>` points at stays solid, which is
+  how to find one part in an assembly.
+- `--see-through <ref>` (repeatable) makes only that part, instance or solid
+  glass, such as a case around the rest.
+- Cutting the model open is `--section`.
+
+The person's window has the same: `ryucad xray on` and
+`ryucad see-through <ref>` change what they see, not the project. Turn them
+off when you are done: `ryucad xray off`, `ryucad see-through --all-solid`.
+In X-ray their click takes the nearest part inside a larger one. Clicking again
+in the same place takes the next.
+
+Your render never follows the window's X-ray. When the window has it and you
+didn't ask for it, the answer warns `render_window_xray`.

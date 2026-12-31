@@ -398,6 +398,14 @@
         },
         {
           "findings": 0,
+          "full": "dwg_part_number_missing",
+          "severity": "warning",
+          "state": "on",
+          "weight": 3,
+          "what": "An assembly document whose BOM table has fitted parts with no part number."
+        },
+        {
+          "findings": 0,
           "full": "dwg_field_missing",
           "severity": "warning",
           "state": "on",

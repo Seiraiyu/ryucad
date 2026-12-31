@@ -662,6 +662,40 @@
             }
           }
         },
+        "holes-bad": {
+          "dependency_failed": 0,
+          "failed": {},
+          "features": 12,
+          "kind": "part",
+          "solids": {
+            "body": {
+              "counts": {
+                "edges": 30,
+                "faces": 20,
+                "vertices": 24
+              },
+              "hash": "262e6682d4c2d8cc6e22eb23b08a9804",
+              "shown": "milled"
+            }
+          }
+        },
+        "holes-good": {
+          "dependency_failed": 0,
+          "failed": {},
+          "features": 12,
+          "kind": "part",
+          "solids": {
+            "body": {
+              "counts": {
+                "edges": 30,
+                "faces": 20,
+                "vertices": 24
+              },
+              "hash": "d6d8412768e526c3cba878f0dc66d64f",
+              "shown": "milled"
+            }
+          }
+        },
         "print-bad": {
           "dependency_failed": 0,
           "failed": {},

@@ -189,6 +189,9 @@ impl Libraries {
             "symbols": self.symbols,
             "footprints": self.footprints,
             "models": self.models,
+            // Where a part's 3D model comes from (#1902): this install's
+            // folder, or KiCad's own library, a file at a time.
+            "models_from": if self.models.is_some() { "installed" } else { "fetched" },
         })
     }
 }
@@ -225,6 +228,7 @@ mod tests {
             (From::Install, inst.join("symbols"))
         );
         assert_eq!(l.models, Some(inst.join("3dmodels")));
+        assert_eq!(l.json()["models_from"], "installed");
         // KiCad's variables win.
         let v = var.clone();
         let env = move |k: &str| match k {
@@ -238,6 +242,7 @@ mod tests {
             (From::Variables, var.join("footprints"))
         );
         assert_eq!(l.models, None);
+        assert_eq!(l.json()["models_from"], "fetched");
     }
 
     #[test]

@@ -20,7 +20,7 @@ use std::path::Path;
 
 use crate::budget::mesh_budget;
 use crate::part::part_report;
-use crate::scene::{DrawExplode, DrawMotion, RenderAsk, render_noting};
+use crate::scene::{DrawExplode, DrawMotion, RenderAsk, WindowXray, render_noting};
 
 mod annotation;
 mod assembly;
@@ -151,6 +151,7 @@ pub fn answer_live(
         _ => None,
     };
     let mut refused = refused;
+    let reads = activity::ReadsOnly::begin(session.root(), mutates || switches);
     let result = match req {
         _ if refused.is_some() => Err(refused.take().expect("checked")),
         Request::MeshGet {
@@ -234,6 +235,8 @@ pub fn answer_live(
             frame,
             compare,
             hidden,
+            xray,
+            see_through,
             origin,
             appearance,
             section,
@@ -441,6 +444,15 @@ pub fn answer_live(
                     None => (Default::default(), None),
                 },
             };
+            // A window's X-ray never changes a render: it says so.
+            let xray_from = match live.as_deref_mut() {
+                Some(l) if !xray && see_through.is_empty() => {
+                    let who = l.view_target(participant.as_deref(), me)?;
+                    Some(WindowXray::of(l.get(&who)?, &who))
+                }
+                _ => None,
+            };
+            let see_through = crate::visibility::through_all(session, &see_through)?;
             let target = participant.as_deref().map(|p| (p, live.as_deref()));
             // An annotation's render shows the model its marks name, else
             // its first pin's part.
@@ -488,6 +500,9 @@ pub fn answer_live(
                 compare,
                 hidden,
                 hidden_from,
+                xray,
+                see_through,
+                xray_from,
                 origin,
                 appearance: appearance.unwrap_or(true),
                 sections,
@@ -703,6 +718,7 @@ pub fn answer_live(
     // that is logged too, so `undo` takes it back (design 603). A refused
     // batch wrote nothing, so logs nothing.
     // So is an ensure, which is one batch.
+    reads.end::<crate::Cad>(&method);
     let logged = result.is_ok() || method == "batch" || method == "part.ensure";
     let found = files_before
         .as_ref()

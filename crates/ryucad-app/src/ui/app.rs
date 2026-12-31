@@ -5,6 +5,7 @@
 use crate::core::doctor::Offline;
 use crate::core::geometry::{self, Geometry, Tracker};
 use crate::core::link::Wake;
+use crate::core::model::PROJECTS_MODEL;
 use crate::core::nav::Navigation;
 use crate::core::workspace::Workspace;
 use crate::ui::start::{self, Start};
@@ -158,6 +159,8 @@ pub struct Opened {
     pub tiles: egui_tiles::Tree<crate::ui::shell::Pane>,
     /// The tiles changed: saved at most once a second (`LAYOUT_EVERY`).
     pub layout_dirty: bool,
+    /// What the tiles' tables keep between frames.
+    pub kept: crate::ui::tiles::Kept,
     layout_saved: Option<Instant>,
     /// The tree's rows opened or closed by hand changed: saved to
     /// `ui.tree`, this project's own preference, at most once a second.
@@ -369,8 +372,7 @@ impl App {
         }
     }
 
-    /// The window's title: the open part or assembly (#2403), the project,
-    /// and a merge in progress.
+    /// The window's title: what is open (#2403), as the band says it.
     pub fn title(&self) -> String {
         let name = |root: &Path| {
             root.file_name().map_or_else(
@@ -380,17 +382,7 @@ impl App {
         };
         match &self.screen {
             Screen::Start(_) => "ryucad".to_owned(),
-            Screen::Opened(o) => {
-                let project = name(&o.ws.root);
-                let project = match &o.ws.branches.merge {
-                    Some(m) => format!("{project} ({} in progress)", m.step()),
-                    None => project,
-                };
-                match o.ws.model.open_name() {
-                    Some(open) => format!("{open} — {project} — ryucad"),
-                    None => format!("{project} — ryucad"),
-                }
-            }
+            Screen::Opened(o) => format!("{} — ryucad", o.whats_open()),
             Screen::Damaged(d) if d.0.openable() => {
                 format!("{} (repaired) — ryucad", name(&d.0.root))
             }
@@ -489,6 +481,25 @@ impl App {
 }
 
 impl Opened {
+    /// What is open, as the band says it: `bezel, in shell_concept`, the
+    /// part or assembly shown and the project's folder, and a merge in
+    /// progress; the folder alone while several parts are shown.
+    pub fn whats_open(&self) -> String {
+        let root = &self.ws.root;
+        let project = root.file_name().map_or_else(
+            || root.display().to_string(),
+            |n| n.to_string_lossy().into_owned(),
+        );
+        let merge = match &self.ws.branches.merge {
+            Some(m) => format!(" ({} in progress)", m.step()),
+            None => String::new(),
+        };
+        match self.ws.model.open_name() {
+            Some(one) if one != PROJECTS_MODEL => format!("{one}, in {project}{merge}"),
+            _ => format!("{project}{merge}"),
+        }
+    }
+
     pub fn new(ws: Workspace) -> Opened {
         let mut o = Opened {
             ws,
@@ -496,6 +507,7 @@ impl Opened {
             typing: false,
             tiles: egui_tiles::Tree::empty(crate::ui::shell::tree_id()),
             layout_dirty: false,
+            kept: Default::default(),
             layout_saved: None,
             tree_dirty: false,
             tree_saved: None,
@@ -597,9 +609,7 @@ impl Opened {
         self.apply_preferences(&ctx);
         self.view.commands = commands::shown(self, &ctx);
         let bars = crate::core::clock::enter("bars");
-        let action = egui::Panel::top("menu")
-            .show(ui, |ui| menu::bar(ui, self))
-            .inner;
+        let action = menu::bar(ui, self);
         let tools = egui::Panel::top("toolbar")
             .show(ui, |ui| crate::ui::toolbar::bar(ui, self))
             .inner;
@@ -664,6 +674,11 @@ impl Opened {
                 }
                 self.tiles = tiles;
             });
+        // The row under a panel's pointer: the viewport may have drawn
+        // before the panel said so.
+        if self.ws.settle_hover(style::HOVER) {
+            ctx.request_repaint();
+        }
         // The windows, menus and dialogs over the tiles (#1507).
         let _dialogs = crate::core::clock::enter("dialogs");
         self.view.focused = self.focus.has("viewport");

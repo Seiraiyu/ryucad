@@ -623,3 +623,91 @@ fn a_file_pcurve_straying_between_samples_is_covered() {
         s.edges[0].tolerance
     );
 }
+
+/// #2405: a straight edge on a spline face everywhere but inside one knot
+/// span of the face, shorter than the samples' spacing and between two of
+/// them, where the face dips a micrometre. The 33 even samples all lie on
+/// the face; the tolerance is to cover the stray, as the mesher's samples
+/// there find it. The edge runs either way along the face. An edge whose
+/// tolerance covers the stray already keeps it; one whose tolerance the
+/// stray's peak passes, and the middles of the spans beside it don't,
+/// doesn't.
+#[test]
+fn a_stray_inside_a_short_span_of_the_face_is_covered() {
+    for dip in [&[30.4, 30.6][..], &[30.4]] {
+        for back in [false, true] {
+            stray_is_covered(dip, back);
+        }
+    }
+}
+
+/// [`a_stray_inside_a_short_span_of_the_face_is_covered`] with the face's
+/// rows at `dip` (in samples) off the edge.
+fn stray_is_covered(dip: &[f64], back: bool) {
+    use crate::geom::{Curve, KnotVector, Line, NurbsSurface, Point3, Surface, Vector3};
+    let (l, h) = (0.01, 1e-6);
+    // Spans of 1/32 but for one between the samples at 30/32 and 31/32,
+    // and rows of the surface across it lifted to h.
+    let mut knots: Vec<f64> = (0..=30).map(|i| i as f64 / 32.0).collect();
+    knots.extend([30.2, 30.4, 30.6, 30.8, 31.0, 32.0].map(|x| x / 32.0));
+    let mut points = Vec::new();
+    for &u in &knots {
+        for y in [-1e-3, 1e-3] {
+            points.push(Point3::new(
+                l * u,
+                y,
+                if dip.iter().any(|d| d / 32.0 == u) {
+                    h
+                } else {
+                    0.0
+                },
+            ));
+        }
+    }
+    let mut mults = vec![1; knots.len()];
+    mults[0] = 2;
+    *mults.last_mut().unwrap() = 2;
+    let surface = Surface::Nurbs(std::sync::Arc::new(
+        NurbsSurface::new(
+            [
+                KnotVector::clamped(1, &knots, &mults).unwrap(),
+                KnotVector::clamped(1, &[0.0, 1.0], &[2, 2]).unwrap(),
+            ],
+            points,
+            None,
+        )
+        .unwrap(),
+    ));
+    let (from, to) = if back { (l, 0.0) } else { (0.0, l) };
+    let line = Line::new(
+        Point3::new(from, 0.0, 0.0),
+        Vector3::new((to - from).signum(), 0.0, 0.0),
+    )
+    .unwrap();
+    let mut s = one_edge_face(surface, Curve::Line(line), None);
+    s.edges[0].interval = [0.0, l];
+    s.vertices[1].point = Point3::new(to, 0.0, 0.0);
+    // The edge's tolerance, its own `given`.
+    let tolerance = |given: f64| {
+        let mut s = s.clone();
+        s.edges[0].tolerance = given;
+        let work = Work::unlimited();
+        crate::work::run(&work, |m| {
+            let strays = tolerate(&mut s, 1e-4, m);
+            tolerate_strays(&mut s, &strays, 1e-4);
+            Ok(())
+        })
+        .unwrap();
+        s.edges[0].tolerance
+    };
+    // Its peak, at a knot or along the span between two.
+    let peak = h;
+    for given in [0.0, 0.7 * peak] {
+        let got = tolerance(given);
+        assert!(
+            got >= peak && got <= 2.0 * peak,
+            "{dip:?} back {back} given {given}: {got}"
+        );
+    }
+    assert_eq!(tolerance(1.1 * peak), 1.1 * peak, "{dip:?} back {back}");
+}

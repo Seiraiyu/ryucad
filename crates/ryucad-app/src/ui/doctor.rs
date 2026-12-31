@@ -157,7 +157,10 @@ pub fn issues(
                                     }
                                 }
                             });
-                        if ui.add_enabled(!busy, egui::Button::new("Repair")).clicked() {
+                        if ui
+                            .add_enabled(!busy, ryu_app::buttons::main(!busy, "Repair"))
+                            .clicked()
+                        {
                             let id = r["id"].as_str().unwrap_or_default().to_owned();
                             chosen = Some((vec![id], params(r, state)));
                         }
@@ -238,7 +241,8 @@ pub fn damaged(ui: &mut egui::Ui, offline: &mut Offline, state: &mut State) -> b
             ui.colored_label(ui.visuals().error_fg_color, &e.message);
         }
         ui.horizontal(|ui| {
-            open = ui.add_enabled(offline.openable() && !offline.busy(), egui::Button::new("Open project")).clicked();
+            let can = offline.openable() && !offline.busy();
+            open = ui.add_enabled(can, ryu_app::buttons::main(can, "Open project")).clicked();
             if offline.busy() {
                 ui.spinner();
             }

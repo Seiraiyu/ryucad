@@ -356,3 +356,57 @@ fn names_survive_resizing() {
     assert_eq!(dedup.len(), all.len());
     assert_eq!(names(&c), all);
 }
+
+/// #2484's review: a wing's section, one closed spline with a corner of 3°
+/// at its trailing edge. Its two sides are within the resolution of each
+/// other for 0.2 µm there, and only meet at the corner: no edge meets
+/// itself, so its extrude checks clean and its loft builds.
+#[test]
+fn a_wing_with_a_sharp_trailing_edge_is_sound() {
+    use ryukei::check::check_intersections;
+    use ryukei::geom::{KnotVector, NurbsCurve2};
+    let section = |chord: f64, z: f64| -> ValidProfile {
+        let t = 0.3 * ryukei::math::tan(1.5f64.to_radians());
+        let pts = [
+            (1.0, 0.0),
+            (0.7, t),
+            (0.35, 0.09),
+            (0.0, 0.07),
+            (0.0, 0.0),
+            (0.0, -0.07),
+            (0.35, -0.09),
+            (0.7, -t),
+        ];
+        let knots: Vec<f64> = (0..=6).map(f64::from).collect();
+        let kv = KnotVector::periodic(3, &knots, &[3, 1, 1, 1, 1, 1, 3]).unwrap();
+        // Turned until the curve starts at the trailing edge.
+        let curve = (0..8)
+            .map(|k| {
+                let mut p = pts.map(|(x, y)| Point2::new(x * chord, y * chord)).to_vec();
+                p.rotate_left(k);
+                NurbsCurve2::new(kv.clone(), p, None).unwrap()
+            })
+            .find(|n| n.point(0.0).distance(Point2::new(chord, 0.0)) < 1e-12)
+            .unwrap();
+        let (up, x) = (Vector3::new(0.0, 0.0, 1.0), Vector3::new(1.0, 0.0, 0.0));
+        let frame = Frame::new(Point3::new(0.0, 0.0, z), up, x).unwrap();
+        ValidProfile::new(Profile {
+            frame,
+            loops: vec![Loop {
+                key: LoopKey(1),
+                segments: vec![seg(1, Curve2::Nurbs2(std::sync::Arc::new(curve)), 0.0, 6.0)],
+            }],
+        })
+        .unwrap()
+    };
+    for chord in [0.05, 1.0] {
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        let (b, _) = ryukei::sweep::extrude(K, &section(chord, 0.0), up, 0.0, chord).unwrap();
+        assert_eq!(check(&b), []);
+        assert_eq!(check_intersections(&b), []);
+        let sections = [section(chord, 0.0), section(0.6 * chord, chord)];
+        let (b, _) = loft(K, &sections, &LoftOptions::default()).unwrap();
+        assert_eq!(check(&b), []);
+        assert_eq!(check_intersections(&b), []);
+    }
+}

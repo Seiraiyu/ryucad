@@ -22,48 +22,17 @@ pub mod section;
 pub mod tree;
 
 use crate::ui::app::Opened;
-use crate::ui::icon::{self, Icon};
+use crate::ui::icon::Icon;
 use crate::ui::panels;
 use eframe::egui;
 
-/// What a tile with nothing to show says (design 199, Empty states): what
-/// would fill it, how, and where an agent's CLI line fills it, that line
-/// to copy. `more` adds a control (Releases' Set up PDM).
-pub fn empty(
-    ui: &mut egui::Ui,
-    glyph: Icon,
-    what: &str,
-    how: &str,
-    line: Option<&str>,
-    more: impl FnOnce(&mut egui::Ui),
-) {
-    ui.vertical_centered(|ui| {
-        ui.add_space(16.0);
-        icon::show(ui, glyph, 28.0, ui.visuals().weak_text_color());
-        ui.add_space(4.0);
-        ui.label(what);
-        ui.weak(how);
-        if let Some(line) = line {
-            ui.horizontal(|ui| {
-                // Centred as one: the line and its Copy.
-                let w = ui.fonts_mut(|f| {
-                    f.layout_no_wrap(
-                        line.to_owned(),
-                        egui::FontId::monospace(12.0),
-                        egui::Color32::WHITE,
-                    )
-                    .size()
-                    .x
-                }) + 30.0;
-                ui.add_space(((ui.available_width() - w) / 2.0).max(0.0));
-                crate::ui::feedback::chip(ui, line);
-                if icon::button(ui, Icon::COPY, 14.0, "Copy", "Copy", false, Ok(())).clicked() {
-                    ui.ctx().copy_text(line.to_owned());
-                }
-            });
-        }
-        more(ui);
-    });
+/// The lines the tiles' tables keep between frames.
+#[derive(Debug, Default)]
+pub struct Kept {
+    pub explode: explode::Steps,
+    pub section: section::Planes,
+    pub motion: motion::Lines,
+    pub measures: measures::Lines,
 }
 
 /// Draws tile `id`'s contents.
@@ -89,11 +58,10 @@ pub fn show(
     };
     // Tiles whose rows are wider than a narrow tile: they scroll across
     // too, rather than cut their controls off (#426).
-    let scroll_both = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
-        egui::ScrollArea::both()
-            .id_salt(("tile", ui.scope_id()))
-            .auto_shrink(false)
-            .show(ui, |ui| add(ui));
+    // On the shared pieces: a strip runs across the tile, and what a
+    // section holds fits it.
+    let panel = |ui: &mut egui::Ui, add: &mut dyn FnMut(&mut egui::Ui)| {
+        scroll(ui, &mut |ui| ryu_app::panel::stack(ui, &mut *add));
     };
     match id {
         "viewport" => {
@@ -127,7 +95,7 @@ pub fn show(
         "conflicts" => scroll(ui, &mut |ui| conflicts::merge(ui, &mut o.ws, &mut o.view)),
         "changes" => scroll(ui, &mut |ui| {
             if o.ws.comparing.compare.is_none() {
-                empty(
+                ryu_app::panel::empty(
                     ui,
                     Icon::GIT_DIFF,
                     "Not comparing",
@@ -151,15 +119,23 @@ pub fn show(
         }
         "deps" => scroll(ui, &mut |ui| deps::deps(ui, &mut o.ws)),
         "shortcuts" => crate::ui::shortcuts::show(ui, o),
-        "section" => scroll_both(ui, &mut |ui| section::section(ui, &mut o.ws, &mut o.view)),
-        "explode" => scroll_both(ui, &mut |ui| explode::explode(ui, &mut o.ws)),
-        "motion" => scroll_both(ui, &mut |ui| motion::motion(ui, &mut o.ws, &mut o.view)),
+        "section" => panel(ui, &mut |ui| {
+            section::section(ui, &mut o.ws, &mut o.view, &mut o.kept.section)
+        }),
+        "explode" => panel(ui, &mut |ui| {
+            explode::explode(ui, &mut o.ws, &mut o.kept.explode)
+        }),
+        "motion" => panel(ui, &mut |ui| {
+            motion::motion(ui, &mut o.ws, &mut o.view, &mut o.kept.motion)
+        }),
         "equations" => scroll(ui, &mut |ui| equations::equations(ui, &mut o.ws)),
         "drawings" => drawings::drawings(ui, &mut o.ws, &mut o.view),
         "annotations" => scroll(ui, &mut |ui| {
             annotations::annotations(ui, &mut o.ws, &mut o.view)
         }),
-        "measures" => scroll(ui, &mut |ui| measures::measures(ui, &mut o.ws)),
+        "measures" => panel(ui, &mut |ui| {
+            measures::measures(ui, &mut o.ws, &mut o.kept.measures)
+        }),
         "assumptions" => scroll(ui, &mut |ui| {
             assumptions::assumptions(ui, &mut o.ws, &mut o.view)
         }),
