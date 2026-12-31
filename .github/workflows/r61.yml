@@ -1,0 +1,64 @@
+name: scratch 61 late echo
+on:
+  push:
+    branches: [scratch-r61-echo]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+jobs:
+  cad:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - run: cargo test -p ryu-session -p ryu-app
+      - if: always()
+        run: cargo test -p ryucad --lib
+      - if: always()
+        run: cargo test -p ryucad --no-fail-fast --test daemon --test cli --test worktrees
+      - if: always()
+        run: RYUCAD_REQUIRE_GPU=1 cargo test -p ryucad-app --no-fail-fast
+      - if: always()
+        run: cargo clippy -p ryu-session -p ryu-app -p ryucad -p ryucad-app --all-targets -- -D warnings
+  others:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - run: cargo test --no-fail-fast -p ryueda --lib --test pdm --test live --test git --test cli
+      - if: always()
+        run: cargo test --no-fail-fast -p ryuplm -p ryudfm
+      - if: always()
+        run: cargo test --no-fail-fast -p ryueda-app -p ryuplm-app
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - name: the test, twenty times, with the fix and without
+        run: |
+          t=a_late_notification_undoes_nothing_the_window_did_since
+          round() {
+            cargo test -p ryucad-app --test assemblies --no-run
+            ok=0; bad=0
+            for i in $(seq 20); do
+              if cargo test -q -p ryucad-app --test assemblies $t > out.txt 2>&1; then
+                grep -q "1 passed" out.txt && ok=$((ok+1))
+              else
+                bad=$((bad+1)); grep -A6 panicked out.txt | head -8
+              fi
+            done
+            echo "PROOF $1: passed $ok failed $bad"
+          }
+          round with
+          git checkout 12f349c8a -- crates/ryu-app/src/people.rs crates/ryu-session/src/live.rs crates/ryucad/src/server/mod.rs crates/ryucad-app/src/core/workspace/session.rs
+          round without
