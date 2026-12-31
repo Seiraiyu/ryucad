@@ -5,9 +5,51 @@
 #   release-bars.sh list <product> [<where>]   prints the product's rows
 #   release-bars.sh run <product> <where>      runs them all, one test at a
 #                                              time, and fails if any failed
+#   release-bars.sh judge <log>                prints what a strict run missed,
+#                                              with its figures, and fails if
+#                                              it missed anything or judged
+#                                              nothing
 set -euo pipefail
 cd "$(dirname "$0")/.."
-cmd=${1:?list or run} product=${2:?a product} where=${3:-}
+cmd=${1:?list, run or judge} product=${2:?a product, or a log} where=${3:-}
+
+# What a run's log says it missed. A test may print a miss and pass, as
+# ryueda's do for times once accepted, or say it judged nothing: here both
+# fail. A miss that is accepted for a release is named in its notes, never
+# in this script or its list.
+judge() {
+  local missed
+  # The failed tests are named at the end, so the log is read twice; the
+  # tests that expect a panic print one too, and aren't misses.
+  missed=$(awk '
+    NR == FNR {
+      if (/^failures:$/) names = 1
+      else if (names && /^    [^ ]+$/) failed[$1] = 1
+      next
+    }
+    /unmet, accepted|the bar isn.t judged/ { print; next }
+    /panicked at/ {
+      split($0, quoted, "\047")
+      n = (quoted[2] in failed) ? 2 : 0
+      if (n) print "  " quoted[2] ":"
+      next
+    }
+    n > 0 { n--; if ($0 !~ /^note:/ && $0 != "") print "    " $0 }' "$1" "$1")
+  if [ -n "$missed" ]; then
+    printf '%s\n' "$missed"
+    return 1
+  fi
+  # A name that matches nothing passes with no test run.
+  if ! grep -qE '^test result: ok\. [1-9]' "$1" || grep -q '^test result: FAILED' "$1"; then
+    echo "  no test ran, or one failed: see its log above"
+    return 1
+  fi
+}
+
+if [ "$cmd" = judge ]; then
+  judge "$product"
+  exit
+fi
 
 rows() {
   awk -F'|' -v p="$product" -v w="$where" '
@@ -49,10 +91,9 @@ case $cmd in
         *) echo "no corpus $corpus" >&2; exit 2 ;;
       esac
       env "$switch=1" "${require[@]}" "${line[@]}" 2>&1 | tee "$out" || ok=false
-      # A name that matches nothing passes with no test run.
-      grep -qE '^test result: ok\. [1-9]' "$out" || ok=false
+      missed=$(judge "$out") || ok=false
       rm -f "$out"
-      if $ok; then passed+="  $crate $target"$'\n'; else failed+="  $crate $target"$'\n'; fi
+      if $ok; then passed+="  $crate $target"$'\n'; else failed+="  $crate $target"$'\n'"$missed"$'\n'; fi
     done 3<<<"$list"
     printf '== passed:\n%s' "$passed"
     if [ -n "$failed" ]; then
@@ -61,5 +102,5 @@ case $cmd in
     fi
     echo "release bars $product ($where) at $(git rev-parse HEAD) — PASS"
     ;;
-  *) echo "list or run, not $cmd" >&2; exit 2 ;;
+  *) echo "list, run or judge, not $cmd" >&2; exit 2 ;;
 esac

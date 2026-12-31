@@ -114,6 +114,10 @@ jobs:
             elif ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$log"; then
               echo "== run $k RAN NO TEST"
               failed="$failed $k"
+            elif ! bash scripts/release-bars.sh judge "$log"; then
+              # A test printed a miss and passed (ryueda's accepted ones).
+              echo "== run $k MISSED a bar"
+              failed="$failed $k"
             fi
           done
           if [ -n "$failed" ]; then
