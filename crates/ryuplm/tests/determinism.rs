@@ -509,7 +509,8 @@ fn requests_read_the_same_everywhere() {
         .items
         .values()
         .take(5)
-        .map(|i| i.number.clone())
+        // By ID: the seeded catalogue shares numbers out (#2572).
+        .map(|i| cat.by_number(&i.number)[0].to_string())
         .collect();
     let w = ryuplm::request::write(
         &cat,

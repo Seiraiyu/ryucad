@@ -336,7 +336,7 @@ enum Sent {
     /// Its answer is out, a result or not.
     Answered(bool),
     /// It never reached a daemon: the line, and why.
-    Undelivered(Line, String),
+    Undelivered(Line, Error),
 }
 
 /// The session's connection to the daemon: what it writes requests to,
@@ -443,6 +443,8 @@ pub fn serve<S: Script, R: BufRead, W: Write + Send + 'static>(
             Ok(Ok(link)) => Via::Daemon(Some(link)),
             // A refused hello is the script's to fix (its --as).
             Ok(Err(e)) => return Err(e),
+            // The first request asks again, or is answered here.
+            Err(e) if starting(&e) => Via::Daemon(None),
             Err(e) => {
                 warn::<S>(&format!("{}; running in process", e.message));
                 Via::Local(None)
@@ -483,10 +485,24 @@ pub fn serve<S: Script, R: BufRead, W: Write + Send + 'static>(
         };
         let ok = match sent {
             Sent::Answered(ok) => ok,
+            // The daemon is still starting: this request is answered here,
+            // and the next one asks for it again.
+            Sent::Undelivered(line, e) if starting(&e) => {
+                warn::<S>(&crate::client::ran_here(&e));
+                let here = &mut None;
+                stdout(answer_local::<S, W>(
+                    here,
+                    opts,
+                    me.as_deref(),
+                    line,
+                    out,
+                    stop,
+                ))?
+            }
             // Never delivered: this request, and the rest of the run, in
             // this process (decision 3).
-            Sent::Undelivered(line, why) => {
-                warn::<S>(&format!("{why}; running in process"));
+            Sent::Undelivered(line, e) => {
+                warn::<S>(&format!("{}; running in process", e.message));
                 let mut slot = None;
                 let ok = stdout(answer_local::<S, W>(
                     &mut slot,
@@ -559,7 +575,12 @@ fn answer_local<S: Script, W: Write + Send + 'static>(
             }
         }
     };
-    let answer = S::local(slot, me, &opts.root, &line.method, params, &job);
+    let writes = S::parse(&line.method, params.clone()).is_ok_and(|r| <S as Serve>::writes(&r));
+    let held = match writes {
+        true => crate::lock::take::<S>(&opts.root, &line.method, &job).map(Some),
+        false => Ok(None),
+    };
+    let answer = held.and_then(|_held| S::local(slot, me, &opts.root, &line.method, params, &job));
     // Its last progress line, as a daemon sends it.
     job.finish();
     stop.end();
@@ -585,7 +606,7 @@ fn answer_daemon<S: Script, W: Write + Send + 'static>(
             Ok(Err(e)) => {
                 return Ok(Sent::Answered(stdout(write_answer(out, &line.id, Err(e)))?));
             }
-            Err(e) => return Ok(Sent::Undelivered(line, e.message)),
+            Err(e) => return Ok(Sent::Undelivered(line, e)),
         }
     }
     let l = link.as_mut().expect("opened above");
@@ -614,7 +635,7 @@ fn answer_daemon<S: Script, W: Write + Send + 'static>(
         Err(e) => {
             *link = None;
             let why = format!("the daemon couldn't be sent the request ({e})");
-            Ok(Sent::Undelivered(line, why))
+            Ok(Sent::Undelivered(line, Error::new(Code::Daemon, why)))
         }
     }
 }
@@ -622,6 +643,11 @@ fn answer_daemon<S: Script, W: Write + Send + 'static>(
 /// An answer's write, as the session's error: stdout is gone.
 fn stdout(r: std::io::Result<bool>) -> Result<bool> {
     r.map_err(|e| Error::io(Path::new("<stdout>"), &e))
+}
+
+/// Whether `e` is the client giving up on a daemon that is still alive.
+fn starting(e: &Error) -> bool {
+    e.details.get("starting") == Some(&json!(true))
 }
 
 fn warn<S: Script>(message: &str) {
@@ -638,6 +664,7 @@ pub fn main<S: Script>(
     name: Option<String>,
     no_daemon: bool,
 ) -> std::process::ExitCode {
+    crate::client::say_waits();
     let out: Out<std::io::Stdout> = Arc::new(Mutex::new(std::io::stdout()));
     let failed = |e: Error| {
         let code = e.code.exit_code();

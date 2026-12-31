@@ -763,7 +763,15 @@ impl Workspace {
     /// Cancels the long request the status line shows: it stops at its
     /// next boundary and answers `cancelled`.
     pub fn cancel(&mut self) {
-        if let Some(token) = self.progress.cancel() {
+        if let Some(token) = self.progress.cancel(Instant::now()) {
+            self.link.cancel(&token);
+        }
+    }
+
+    /// Asks again for the cancels a request hasn't answered to
+    /// ([`Progress::cancel_again`](crate::core::progress::Progress::cancel_again)).
+    fn cancel_again(&mut self) {
+        for token in self.progress.cancel_again(Instant::now()) {
             self.link.cancel(&token);
         }
     }
@@ -785,6 +793,7 @@ impl Workspace {
         let retry = self.model.mesh_retry_at();
         [
             self.progress.due(now),
+            self.progress.cancel_due(now),
             self.toasts.due(now),
             retry.map(|at| at.saturating_duration_since(now)),
         ]
@@ -917,6 +926,8 @@ impl Workspace {
     /// time. Call it every frame.
     pub fn tick(&mut self, now: Instant) {
         self.toasts.expire(now);
+        let model = &self.model;
+        self.toasts.keep_loads(|part| model.leaves_out(part));
         self.doctor_tick(now);
         self.take_org();
         if self.lost {
@@ -1092,6 +1103,7 @@ impl Workspace {
             self.handle(e);
             any = true;
         }
+        self.cancel_again();
         self.flush_stale();
         any
     }
@@ -1175,6 +1187,9 @@ impl Workspace {
             if let Some(due) = self.session.doctor_due {
                 left = left.min(due.saturating_duration_since(Instant::now()));
             }
+            self.cancel_again();
+            let again = self.progress.cancel_due(Instant::now());
+            left = again.map_or(left, |d| left.min(d));
             match self.link.wait_event(left) {
                 Some(e) => {
                     self.handle(e);
@@ -1184,7 +1199,9 @@ impl Workspace {
                     }
                     self.flush_stale();
                 }
-                None if self.session.doctor_due.is_some() && start.elapsed() < timeout => {
+                None if (self.session.doctor_due.is_some() || again.is_some())
+                    && start.elapsed() < timeout =>
+                {
                     self.doctor_tick(Instant::now());
                 }
                 None => return done(self),

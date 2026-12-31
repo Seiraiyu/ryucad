@@ -9485,28 +9485,25 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             };
             let long = long_ask(cmd);
             let print = long.as_ref().is_some_and(|a| a.progress);
+            let mut fell_back = false;
             if !no_daemon(cli) {
+                ryu_session::client::say_waits();
                 // Ctrl+C sends `request.cancel` on a connection of its own.
-                let _interrupt = long
-                    .as_ref()
-                    .and_then(|ask| ask.token.clone())
-                    .map(|token| {
-                        let root = root.clone();
-                        let name = participant(cli);
-                        ryu_session::interrupt::Interrupt::install(
-                            Box::new(move || {
-                                ryu_session::client::cancel::<ryueda::Eda>(
-                                    &root,
-                                    name.as_deref(),
-                                    &token,
-                                )
-                                .ok()
-                                .and_then(|v| v["writing"].as_bool())
-                                .unwrap_or(false)
-                            }),
-                            cli.pretty,
-                        )
-                    });
+                if let Some(token) = long.as_ref().and_then(|ask| ask.token.clone()) {
+                    let root = root.clone();
+                    let name = participant(cli);
+                    ryu_session::interrupt::install(
+                        Box::new(move || {
+                            ryu_session::client::cancel::<ryueda::Eda>(
+                                &root,
+                                name.as_deref(),
+                                &token,
+                            )
+                            .is_ok_and(|v| v["writing"] == true)
+                        }),
+                        cli.pretty,
+                    );
+                }
                 let sent = match &long {
                     Some(ask) => client::request_noting(
                         &root,
@@ -9520,35 +9517,34 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 match sent {
                     Ok(answer) => return answer.and_then(|a: Answer| deliver(cmd, &here, a)),
                     // Never delivered, so running it here is safe.
-                    Err(e) => warnings.push(format!("{}; ran in process", e.message)),
+                    Err(e) => {
+                        warnings.push(ryu_session::client::ran_here(&e));
+                        fell_back = true;
+                    }
                 }
             }
             let me = participant(cli);
-            // In process, Ctrl+C sets the job's flag.
-            let mut _interrupt = None;
             let job = match &long {
-                Some(ask) => {
-                    let flag = ryu_session::interrupt::local_flag();
-                    let set = std::sync::Arc::clone(&flag);
-                    _interrupt = Some(ryu_session::interrupt::Interrupt::install(
-                        Box::new(move || {
-                            set.store(true, std::sync::atomic::Ordering::SeqCst);
-                            false
-                        }),
-                        cli.pretty,
-                    ));
-                    ryu_session::job::Job::new(
-                        ask.token.as_deref().unwrap_or("cli"),
-                        me.as_deref().unwrap_or("agent"),
-                        &req.method(),
-                        flag,
-                    )
-                    .with_line(Box::new(move |p: &Value| progress_line(print, p)))
-                }
+                Some(ask) => ryu_session::interrupt::in_process::<ryueda::Eda>(
+                    ask.token.as_deref().unwrap_or("cli"),
+                    me.as_deref().unwrap_or("agent"),
+                    &req.method(),
+                    cli.pretty,
+                )
+                .with_line(Box::new(move |p: &Value| progress_line(print, p))),
                 None => ryu_session::job::Job::default(),
             };
-            server::handle_call(&mut None, None, me.as_deref(), &root, req, &job)
-                .and_then(|a| deliver(cmd, &here, a))
+            ryu_session::lock::writing::<ryueda::Eda, _>(&root, req, &job, |req| {
+                server::handle_call(&mut None, None, me.as_deref(), &root, req, &job)
+            })
+            .map_err(|e| {
+                if fell_back {
+                    ryu_session::client::after_fallback(e)
+                } else {
+                    e
+                }
+            })
+            .and_then(|a| deliver(cmd, &here, a))
         }
     }
 }
@@ -9638,6 +9634,9 @@ fn sheet_at(at: &str) -> Result<[String; 2]> {
 }
 
 fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
+    // What this writes from the answer (a package's folder, a testbench's
+    // files) isn't cut short (#2587).
+    ryu_session::interrupt::writing::<ryueda::Eda>();
     // A report written as text (lib check's, #711) is read back here, in
     // a process that ends once it prints it.
     let a = a.into_json()?;

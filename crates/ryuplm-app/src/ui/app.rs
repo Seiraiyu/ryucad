@@ -35,6 +35,8 @@ pub struct App {
     titled: Option<String>,
     /// Whether About ryuplm is open (ryueda 19.B).
     pub about: bool,
+    /// Holds the window's close while a write is unanswered (#2628).
+    closing: ryu_app::closing::Closing,
 }
 
 /// The tile a `view.tile_<id>` toggle opens and closes.
@@ -81,6 +83,7 @@ impl App {
             recent: Vec::new(),
             titled: None,
             about: false,
+            closing: Default::default(),
         }
     }
 
@@ -511,8 +514,17 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Runs for a hidden window too, which `ui` doesn't.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let writes = self.opened().map(|w| w.writes());
+        self.closing.logic(ctx, writes, Instant::now());
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.closing.shield(ui.ctx());
         self.frame(ui);
+        let writes = self.opened().map(|w| w.writes());
+        self.closing.window(ui.ctx(), writes, Instant::now());
     }
 
     fn on_exit(&mut self) {

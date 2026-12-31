@@ -59,6 +59,10 @@ const SHUTDOWN_WAIT: Duration = Duration::from_secs(25);
 /// tests of the shutdown; read once, at the first request.
 pub const TEST_HOLD_VAR: &str = "RYU_SESSION_TEST_HOLD";
 
+/// Milliseconds a daemon waits before it takes connections, as on a machine
+/// too busy to start it (#1875). For tests.
+pub const TEST_START_VAR: &str = "RYU_SESSION_TEST_START";
+
 fn test_hold() -> bool {
     static HOLD: std::sync::OnceLock<bool> = std::sync::OnceLock::new();
     *HOLD.get_or_init(|| std::env::var_os(TEST_HOLD_VAR).is_some())
@@ -177,6 +181,12 @@ pub fn run<P: Serve>(root: &Path, idle: Duration) -> Result<()> {
     // Writes answer once renamed into place, synced behind (issue #270).
     ryu_doc::source::defer_syncs();
     let endpoint = Endpoint::<P>::for_project(root)?;
+    if let Some(ms) = std::env::var(TEST_START_VAR)
+        .ok()
+        .and_then(|v| v.parse().ok())
+    {
+        std::thread::sleep(Duration::from_millis(ms));
+    }
     let listener = bind(&endpoint)?;
     log(&format!(
         "serving {} on {}",
@@ -578,11 +588,23 @@ fn serve<P: Serve>(
                             }
                             w.running.clone_from(&key);
                         }
-                        let (mut core, waited) =
-                            lock_prepared(&state.core, me.as_deref(), &req, &job);
+                        let asked = Instant::now();
+                        let gone = || {
+                            asked.elapsed() >= LEFT_AFTER
+                                && lock(&watch).gone
+                                && hung_up(&conn.stream)
+                        };
+                        let (core, waited) = lock_prepared(&state.core, me.as_deref(), &req, &job);
+                        let (mut core, writing) =
+                            lock_writing(state, core, &method, &req, &job, &gone);
                         let holding = Instant::now();
                         let Core { session, live } = &mut *core;
-                        let r = P::handle(session, live, me.as_deref(), &state.root, req, &job);
+                        let r = match &writing {
+                            Err(e) => Err(e.clone()),
+                            Ok(_) => {
+                                P::handle(session, live, me.as_deref(), &state.root, req, &job)
+                            }
+                        };
                         if window && r.is_ok() {
                             P::window_opened(&state.root);
                         }
@@ -601,6 +623,9 @@ fn serve<P: Serve>(
                             }
                         }
                         live.timings.request(&method, waited, holding.elapsed());
+                        // Before the session, so that the next write here finds it
+                        // free.
+                        drop(writing);
                         drop(core);
                         // A failure written as text is a failure: a cancel
                         // leaves it as it leaves an `Err`.
@@ -744,6 +769,41 @@ fn start<P: Serve>(
     Ok((job, Some(key)))
 }
 
+/// How long a write must have waited before its client's going drops it:
+/// sooner than anyone presses Ctrl+C, and long enough that a client which
+/// sends a write and leaves without its answer nearly always has it done.
+const LEFT_AFTER: Duration = Duration::from_millis(100);
+
+/// Whether a client whose lines have ended has gone altogether. On Unix it
+/// may have closed only its sending side and still wait for its answers
+/// (`nc -N`): sending it nothing fails only once nobody can read it. A
+/// Windows pipe has no such half.
+fn hung_up(stream: &Stream) -> bool {
+    #[cfg(unix)]
+    {
+        use std::os::fd::{AsFd, AsRawFd};
+        #[cfg(target_os = "macos")]
+        let flags = libc::MSG_DONTWAIT;
+        #[cfg(not(target_os = "macos"))]
+        let flags = libc::MSG_DONTWAIT | libc::MSG_NOSIGNAL;
+        let Stream::UdSocket(s) = stream;
+        let fd = s.as_fd().as_raw_fd();
+        // SAFETY: `fd` is open while `stream` is borrowed, and no byte of
+        // the buffer is read.
+        let sent = unsafe { libc::send(fd, [0u8; 1].as_ptr().cast(), 0, flags) };
+        sent < 0
+            && matches!(
+                std::io::Error::last_os_error().raw_os_error(),
+                Some(libc::EPIPE | libc::ECONNRESET | libc::ENOTCONN)
+            )
+    }
+    #[cfg(not(unix))]
+    {
+        let _ = stream;
+        true
+    }
+}
+
 /// What a connection's reader tells its serve loop: whether the client
 /// has hung up, and the key of the long request the loop is answering.
 #[derive(Default)]
@@ -859,6 +919,35 @@ fn lock_prepared<'a, P: Serve>(
         put(s);
     }
     (c, waited)
+}
+
+/// The project's write lock (#2553) for a `req` that writes, as `core`
+/// holds the session. While another process has it the session is let go,
+/// so that reads go on. This daemon's other writes wait beside it. A write
+/// that waited, for the lock or for the session, and whose client has
+/// `gone` meanwhile is dropped before it begins (#2620): someone who
+/// pressed Ctrl+C mustn't find it done later.
+fn lock_writing<'a, P: Serve>(
+    state: &'a State<P>,
+    core: FifoGuard<'a, Core<P>>,
+    method: &str,
+    req: &P::Request,
+    job: &Job,
+    gone: &dyn Fn() -> bool,
+) -> (FifoGuard<'a, Core<P>>, Result<Option<crate::lock::Held>>) {
+    if !P::writes(req) {
+        return (core, Ok(None));
+    }
+    if gone() {
+        return (core, Err(crate::lock::dropped(method)));
+    }
+    match crate::lock::try_take::<P>(&state.root, method) {
+        Ok(None) => {}
+        r => return (core, r),
+    }
+    drop(core);
+    let held = crate::lock::take_while::<P>(&state.root, method, job, gone);
+    (state.core.lock(), held.map(Some))
 }
 
 /// Opens a subscription for the connection's participant.
@@ -1265,6 +1354,172 @@ mod tests {
         }
         let answered = state.core.lock().session.clone().unwrap();
         assert_eq!(answered, ["0", "1", "2", "3"]);
+    }
+
+    /// #2553: while another process writes to the project a write waits,
+    /// and reads are answered as ever.
+    #[test]
+    fn a_read_is_answered_while_a_write_waits_for_another_process() {
+        let dir = tempfile::tempdir().unwrap();
+        let (endpoint, state) = serving_state(dir.path());
+        let ask = |method: &'static str, n: u64| {
+            let endpoint = endpoint.clone();
+            std::thread::spawn(move || {
+                let params = json!({"order": n});
+                let mut c = Connection::connect(&endpoint).unwrap();
+                c.call(&Basic { method, params }).unwrap().unwrap();
+            })
+        };
+        let other = crate::lock::try_take::<Test>(dir.path(), "other").unwrap();
+        let writes = [ask("mark", 1), ask("mark", 1), ask("mark", 1)];
+        while state.inflight.load(Ordering::SeqCst) < 3 {
+            std::thread::yield_now();
+        }
+        ask("quick", 0).join().unwrap();
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(state.core.lock().session.clone().unwrap(), ["0"]);
+        drop(other);
+        for w in writes {
+            w.join().unwrap();
+        }
+        let answered = state.core.lock().session.clone().unwrap();
+        assert_eq!(answered, ["0", "1", "1", "1"]);
+        // Nothing keeps it once they are answered.
+        let free = crate::lock::try_take::<Test>(dir.path(), "other").unwrap();
+        assert!(free.is_some());
+    }
+
+    /// What the test session has noted, once nothing is in flight.
+    fn noted(state: &State<Test>) -> Vec<String> {
+        for _ in 0..1000 {
+            if state.inflight.load(Ordering::SeqCst) == 0 {
+                break;
+            }
+            std::thread::sleep(Duration::from_millis(10));
+        }
+        assert_eq!(state.inflight.load(Ordering::SeqCst), 0, "still in flight");
+        state.core.lock().session.clone().unwrap_or_default()
+    }
+
+    /// `n` requests in flight.
+    fn in_flight(state: &State<Test>, n: usize) {
+        while state.inflight.load(Ordering::SeqCst) != n {
+            std::thread::sleep(Duration::from_millis(1));
+        }
+    }
+
+    fn raw_mark(endpoint: &Endpoint<Test>, orders: &[u64]) -> Stream {
+        let mut s = Stream::connect(endpoint.name().unwrap()).unwrap();
+        for n in orders {
+            let line = json!({"jsonrpc": "2.0", "id": n, "method": "mark",
+                              "params": {"order": n}});
+            s.write_all(format!("{line}\n").as_bytes()).unwrap();
+        }
+        s
+    }
+
+    const CLIENT: &str = "RYU_SESSION_TEST_CLIENT";
+
+    /// Not a test of its own: the client that is killed below.
+    #[test]
+    fn the_client() {
+        let Some(address) = std::env::var_os(CLIENT) else {
+            return;
+        };
+        let endpoint = Endpoint {
+            address: address.into_string().unwrap(),
+            log: PathBuf::new(),
+            product: std::marker::PhantomData,
+        };
+        let _open = raw_mark(&endpoint, &[1]);
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    /// #2620, by a client that is killed rather than one that closes.
+    #[test]
+    fn a_waiting_write_whose_client_was_killed_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (endpoint, state) = serving_state(dir.path());
+        let other = crate::lock::try_take::<Test>(dir.path(), "other").unwrap();
+        let mut client = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "daemon::tests::the_client"])
+            .env(CLIENT, &endpoint.address)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        in_flight(&state, 1);
+        std::thread::sleep(LEFT_AFTER * 3);
+        assert_eq!(state.inflight.load(Ordering::SeqCst), 1, "it waits");
+        client.kill().unwrap();
+        client.wait().unwrap();
+        // It ends while the lock is still held.
+        assert!(noted(&state).is_empty());
+        drop(other);
+        assert!(noted(&state).is_empty());
+    }
+
+    /// #2620: a write still waiting for another process when its client
+    /// goes is dropped, while the lock is held; one whose client stays is
+    /// made, both of them where it sent two.
+    #[test]
+    fn a_waiting_write_whose_client_went_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (endpoint, state) = serving_state(dir.path());
+        let other = crate::lock::try_take::<Test>(dir.path(), "other").unwrap();
+        let went = raw_mark(&endpoint, &[1]);
+        in_flight(&state, 1);
+        drop(went);
+        assert!(noted(&state).is_empty());
+        let stays = raw_mark(&endpoint, &[2, 3]);
+        in_flight(&state, 1);
+        std::thread::sleep(LEFT_AFTER * 3);
+        drop(other);
+        let mut answers = BufReader::new(&stays).lines();
+        for n in [2, 3] {
+            let a: Value = serde_json::from_str(&answers.next().unwrap().unwrap()).unwrap();
+            assert_eq!((&a["id"], &a["error"]), (&json!(n), &Value::Null), "{a}");
+        }
+        assert_eq!(noted(&state), ["2", "3"]);
+    }
+
+    /// The same where it waits for this daemon's own work.
+    #[test]
+    fn a_write_waiting_for_the_session_is_dropped_too() {
+        let dir = tempfile::tempdir().unwrap();
+        let (endpoint, state) = serving_state(dir.path());
+        let busy = state.core.lock();
+        let went = raw_mark(&endpoint, &[1]);
+        in_flight(&state, 1);
+        drop(went);
+        std::thread::sleep(LEFT_AFTER * 3);
+        drop(busy);
+        assert!(noted(&state).is_empty());
+    }
+
+    /// A client that closed only its sending side still waits for its
+    /// answer.
+    #[cfg(unix)]
+    #[test]
+    fn a_client_that_only_stopped_sending_has_its_write() {
+        use std::os::fd::{AsFd, AsRawFd};
+        let dir = tempfile::tempdir().unwrap();
+        let (endpoint, state) = serving_state(dir.path());
+        let other = crate::lock::try_take::<Test>(dir.path(), "other").unwrap();
+        let s = raw_mark(&endpoint, &[1]);
+        let Stream::UdSocket(u) = &s;
+        // SAFETY: the socket is open.
+        assert_eq!(
+            unsafe { libc::shutdown(u.as_fd().as_raw_fd(), libc::SHUT_WR) },
+            0
+        );
+        in_flight(&state, 1);
+        std::thread::sleep(LEFT_AFTER * 5);
+        assert_eq!(state.inflight.load(Ordering::SeqCst), 1, "still waiting");
+        drop(other);
+        let line = BufReader::new(&s).lines().next().unwrap().unwrap();
+        let a: Value = serde_json::from_str(&line).unwrap();
+        assert_eq!(a["error"], Value::Null, "{a}");
+        assert_eq!(noted(&state), ["1"]);
     }
 
     /// A lone change is published at the watcher's next look, not after

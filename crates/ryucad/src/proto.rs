@@ -3457,6 +3457,12 @@ impl Request {
         }
     }
 
+    /// Whether the request writes anything of the project's: a change, an
+    /// annotation, or a branch switched to.
+    pub fn writes(&self) -> bool {
+        self.needs().is_some()
+    }
+
     /// Whether the request writes only annotations: what View mode
     /// refuses and Annotate allows. `annotation.apply` writes the model.
     pub fn annotates(&self) -> bool {

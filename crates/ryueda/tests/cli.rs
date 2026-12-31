@@ -1700,10 +1700,27 @@ fn a_batch_is_judged_on_its_end_state() {
 #[cfg(unix)]
 #[test]
 fn ctrl_c_cancels_a_batch_and_writes_nothing() {
+    cancelled_batch(true);
+}
+
+/// #2587: and here, when no daemon could be reached.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_cancels_a_batch_that_fell_back_to_this_process() {
+    cancelled_batch(false);
+}
+
+#[cfg(unix)]
+fn cancelled_batch(reached: bool) {
     use std::io::Write;
     let p = Pair::breakout();
+    // A runtime folder that can't be created: no daemon is possible.
+    let run = match reached {
+        true => p.run.clone(),
+        false => p.daemon.join("board/ryueda.json/run"),
+    };
     let before = ryueda_files(&p.daemon.join("board"));
-    let mut child = ryueda_std(&p.run)
+    let mut child = ryueda_std(&run)
         .current_dir(p.daemon.join("board"))
         .args(["batch", "-"])
         .stdin(std::process::Stdio::piped())
@@ -1731,8 +1748,145 @@ fn ctrl_c_cancels_a_batch_and_writes_nothing() {
         return;
     }
     assert_eq!(v["error"]["code"], json!("cancelled"), "{v}");
+    // The batch's own answer, not the CLI's once it has waited 5 s for one.
+    assert_eq!(v["error"]["details"]["answered"], Value::Null, "{v}");
     assert_eq!(code, 4, "{v}");
     assert_eq!(ryueda_files(&p.daemon.join("board")), before);
+}
+
+/// A command held at a point of its request (`ryu_session`'s
+/// `TEST_PAUSE_VAR`), and what its stderr says from there.
+#[cfg(unix)]
+struct Held {
+    child: std::process::Child,
+    err: std::io::BufReader<std::process::ChildStderr>,
+    hold: PathBuf,
+}
+
+#[cfg(unix)]
+impl Held {
+    /// `cmd` once it is `at` (`check`, its first boundary, or `write`).
+    fn at(at: &str, mut cmd: std::process::Command, hold: PathBuf) -> Held {
+        cmd.env("RYU_SESSION_TEST_PAUSE", format!("{at}:{}", hold.display()));
+        if at == "write" {
+            // The wait for a cancel is over long before the write is.
+            cmd.env("RYU_SESSION_TEST_CANCEL_WAIT", "1");
+        }
+        let mut child = cmd
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        while !hold.exists() {
+            assert!(child.try_wait().unwrap().is_none(), "it never got to {at}");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let err = std::io::BufReader::new(child.stderr.take().unwrap());
+        Held { child, err, hold }
+    }
+
+    fn interrupt(&self) {
+        // SAFETY: a signal to a child this test spawned.
+        let sent = unsafe { libc::kill(i32::try_from(self.child.id()).unwrap(), libc::SIGINT) };
+        assert_eq!(sent, 0);
+    }
+
+    /// Reads stderr up to a line with `text`.
+    fn says(&mut self, text: &str) {
+        use std::io::BufRead;
+        let mut all = String::new();
+        while !all.contains(text) {
+            assert!(
+                self.err.read_line(&mut all).unwrap() > 0,
+                "no {text:?} in {all:?}"
+            );
+        }
+    }
+
+    /// Its exit code and answer, let go.
+    fn ends(self) -> (i32, Value) {
+        let _ = fs::remove_file(&self.hold);
+        let out = self.child.wait_with_output().unwrap();
+        let v = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        (out.status.code().unwrap(), v)
+    }
+}
+
+/// #2587: Ctrl+C on a batch run in the CLI's own process, asked for or
+/// because no daemon could be reached. Before it writes it is cancelled
+/// and the project is as it was; once it writes it is waited for and
+/// finishes whole; a second Ctrl+C stops it.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_on_a_batch_run_in_process() {
+    for fell_back in [false, true] {
+        let p = Pair::breakout();
+        let op = |n: &str| {
+            json!({"method": "net.add",
+                   "params": {"block": "breakout", "name": n, "id": n.to_lowercase()}})
+        };
+        p.write("board/ops.json", &json!([op("N1"), op("N2")]).to_string());
+        let (here, there) = (p.direct.join("board"), p.daemon.join("board"));
+        let before = ryueda_files(&here);
+        let there_before = ryueda_files(&there);
+        let hold = p.run.with_file_name("hold");
+        let held = |at: &str| {
+            let run = match fell_back {
+                // A runtime folder that can't be created.
+                true => here.join("ryueda.json/run"),
+                false => p.run.clone(),
+            };
+            let mut cmd = ryueda_std(&run);
+            cmd.current_dir(&here).args(["batch", "ops.json"]);
+            cmd.env("RYUEDA_CONFIG_DIR", p.run.with_file_name("config"))
+                .env("RYUEDA_CACHE_DIR", p.run.with_file_name("cache"));
+            if !fell_back {
+                cmd.env("RYUEDA_NO_DAEMON", "1");
+            }
+            Held::at(at, cmd, hold.clone())
+        };
+        let h = held("check");
+        h.interrupt();
+        // It goes on by itself once cancelled.
+        let out = h.child.wait_with_output().unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            (out.status.code(), &v["error"]["code"]),
+            (Some(4), &json!("cancelled"))
+        );
+        assert_eq!(ryueda_files(&here), before);
+        fs::remove_file(&hold).unwrap();
+
+        let mut h = held("write");
+        h.interrupt();
+        h.says("waiting for it to finish");
+        h.interrupt();
+        h.says("some files may have been changed; `ryueda doctor`");
+        assert_eq!(h.child.wait().unwrap().code(), Some(130));
+        fs::remove_file(&hold).unwrap();
+
+        let mut h = held("write");
+        h.interrupt();
+        h.says("waiting for it to finish");
+        let (code, v) = h.ends();
+        assert_eq!((code, &v["ok"]), (0, &json!(true)), "{v}");
+        assert_eq!(
+            v["warnings"].as_array().unwrap().len(),
+            usize::from(fell_back),
+            "{v}"
+        );
+        // What the same batch leaves when nothing interrupts it.
+        assert_eq!(p.run_in(&p.daemon, "board", &["batch", "ops.json"]).0, 0);
+        let changed = |at: &Path, was: &std::collections::BTreeMap<String, Vec<u8>>| {
+            let mut now = ryueda_files(at);
+            assert!(was.keys().all(|k| now.contains_key(k)));
+            now.retain(|k, v| was.get(k) != Some(v));
+            now
+        };
+        let made = changed(&here, &before);
+        assert_eq!(made, changed(&there, &there_before));
+        assert!(!made.is_empty());
+    }
 }
 
 /// ryueda 15.B: the hidden `--print-request` prints a command's request
@@ -26971,4 +27125,45 @@ fn the_ws2812_case() {
     );
     let f = findings_of(&p, "mitayi", "sch_level_mismatch");
     assert!(f.is_empty(), "{f:?}");
+}
+
+/// #2553: 25 ports added to one block through the daemon and 25 beside it
+/// by processes working without one: the block has every one.
+#[test]
+fn two_processes_editing_a_block_lose_nothing() {
+    let p = Pair::new();
+    let (code, v) = p.run_in(&p.daemon, "board", &["init"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = p.run_in(
+        &p.daemon,
+        "board",
+        &["block", "create", "top", "--id", "top"],
+    );
+    assert_eq!(code, 0, "{v}");
+    let add = |who: &str, alone: bool| {
+        for k in 0..25 {
+            let port = format!("{who}{k}:in");
+            let args = [
+                "block",
+                "edit",
+                "top",
+                "--add-port",
+                &port,
+                "--allow-errors",
+            ];
+            let mut cmd = p.command_in(&p.daemon, "board", &args);
+            if alone {
+                cmd.env("RYUEDA_NO_DAEMON", "1");
+            }
+            let (code, v) = parse(cmd.output().unwrap(), &p.daemon);
+            assert_eq!(code, 0, "{v}");
+        }
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| add("a", false));
+        s.spawn(|| add("b", true));
+    });
+    let text = fs::read_to_string(p.daemon.join("board/blocks/top/block.json")).unwrap();
+    let block: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(block["ports"].as_object().unwrap().len(), 50, "{block}");
 }

@@ -12,7 +12,8 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 pub use ryu_session::client::{
-    Call, Connection, Subscription, command, detach, find_program, spawn_detached,
+    Call, Connection, Subscription, after_fallback, command, detach, find_program, ran_here,
+    say_waits, spawn_detached,
 };
 
 /// The `ryucad` binary that daemons are started from, and its version.

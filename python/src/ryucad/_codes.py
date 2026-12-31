@@ -704,6 +704,8 @@ class Code(str, Enum):
     EXPORT_FIELD_UNSUPPORTED = "export_field_unsupported"
     ENSURE_EMPTIES_PART = "ensure_empties_part"
     MASS_UNCERTAIN = "mass_uncertain"
+    AMBIGUOUS_REF = "ambiguous_ref"
+    BUSY = "busy"
 
 
 #: Each code's exit class.
@@ -1401,4 +1403,6 @@ EXIT: dict[Code, int] = {
     Code.EXPORT_FIELD_UNSUPPORTED: 1,
     Code.ENSURE_EMPTIES_PART: 1,
     Code.MASS_UNCERTAIN: 1,
+    Code.AMBIGUOUS_REF: 1,
+    Code.BUSY: 4,
 }

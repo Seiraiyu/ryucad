@@ -2143,6 +2143,14 @@ pub enum Code {
     /// bound is as large as it is, so it says nothing (#2424): a warning
     /// of `mass` and `measure`.
     MassUncertain,
+    /// ryueda and ryuplm: a reference that names more than one object
+    /// (ryueda 15.D, design 1366), such as a number two items share; `details.given`, and `details.candidates`, each in
+    /// the form the command reads.
+    AmbiguousRef,
+    /// Another process was writing to the project for as long as a write
+    /// waits for it (#2553): nothing was written. `details.pid` and
+    /// `details.method`.
+    Busy,
 }
 
 impl Code {
@@ -2844,6 +2852,8 @@ impl Code {
         Code::ExportFieldUnsupported,
         Code::EnsureEmptiesPart,
         Code::MassUncertain,
+        Code::AmbiguousRef,
+        Code::Busy,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -2854,6 +2864,7 @@ impl Code {
             Code::ProjectNotFound | Code::FormatTooNew | Code::ProjectDamaged => 3,
             Code::Io
             | Code::Daemon
+            | Code::Busy
             | Code::Internal
             | Code::AppNotInstalled
             | Code::ReviewUnreachable
@@ -4186,6 +4197,13 @@ mod tests {
             assert!(Code::ALL.contains(&c), "{c:?} isn't in Code::ALL");
             assert_eq!(c.exit_code(), 1);
         }
+    }
+
+    #[test]
+    fn a_busy_project_exits_as_an_unreachable_daemon_does() {
+        assert_eq!(json!(Code::Busy), json!("busy"));
+        assert!(Code::ALL.contains(&Code::Busy));
+        assert_eq!(Code::Busy.exit_code(), Code::Daemon.exit_code());
     }
 
     #[test]

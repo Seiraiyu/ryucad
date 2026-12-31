@@ -37,3 +37,13 @@ image = { version = "0.25", default-features = false, features = ["png"] }
 # The seeded catalogues the window tests open (`ryuplm::testing`).
 ryuplm = { path = "../ryuplm", default-features = false, features = ["testing"] }
 tempfile = "3"
+
+# Cmd+Q as the keyboard sends it (`tests/quit.rs`); eframe brings both in.
+[target.'cfg(target_os = "macos")'.dev-dependencies]
+objc2 = "0.6"
+objc2-foundation = { version = "0.3", default-features = false, features = ["std", "NSGeometry", "NSString"] }
+
+# A Mac's window runs on the main thread, which the test harness keeps.
+[[test]]
+name = "quit"
+harness = false

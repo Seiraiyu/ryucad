@@ -3091,15 +3091,30 @@ fn participant(cli: &Cli) -> Option<String> {
 /// Sends `req` to the catalogue's daemon, or answers it in process when
 /// none can be reached (or with --no-daemon), as every request goes.
 fn send(cli: &Cli, root: &Path, req: Request, warnings: &mut Vec<String>) -> Result<Value> {
+    let mut fell_back = false;
     if !no_daemon(cli) {
+        ryu_session::client::say_waits();
         match client::request(root, &req, participant(cli).as_deref()) {
             Ok(answer) => return answer.map(|a| a.result),
             // Never delivered, so running it here is safe.
-            Err(e) => warnings.push(format!("{}; ran in process", e.message)),
+            Err(e) => {
+                warnings.push(ryu_session::client::ran_here(&e));
+                fell_back = true;
+            }
         }
     }
     let me = participant(cli);
-    server::handle_safely(&mut None, None, me.as_deref(), root, req).map(|a| a.result)
+    ryu_session::lock::writing::<ryuplm::Plm, _>(root, req, &Default::default(), |req| {
+        server::handle_safely(&mut None, None, me.as_deref(), root, req)
+    })
+    .map(|a| a.result)
+    .map_err(|e| {
+        if fell_back {
+            ryu_session::client::after_fallback(e)
+        } else {
+            e
+        }
+    })
 }
 
 /// Runs the command, collecting warnings for the output.
