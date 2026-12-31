@@ -102,6 +102,8 @@ jobs:
             rm -f target/release/ryucad; cp target/release/examples/ryucad-test target/release/ryucad
             target/release/ryucad version )
           done
+          sha256sum target/release/ryucad target/new/target/release/ryucad
+          ! cmp -s target/release/ryucad target/new/target/release/ryucad
       - name: Perf
         if: (contains(inputs.args, 'looks') || contains(inputs.args, 'PERF'))
         run: |
