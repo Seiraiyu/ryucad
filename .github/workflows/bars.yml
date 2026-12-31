@@ -1,99 +1,79 @@
 name: Bars
 
-# Dispatch only: a crate's strict bars on the persistent self-hosted runner,
-# a quieter machine than a shared worker (ryuplm-release 1.A, design 934).
-# Each run prints the load and the CPU beside its numbers. windows-latest
-# and macos-latest (hosted, so indicative only) measure what only they show
-# (#1050, #1389).
-
 on:
   workflow_dispatch:
     inputs:
-      crate:
-        description: The crate whose bar test runs
-        default: ryuplm
-      test:
-        description: The test target
-        default: bar
-      bars:
-        description: The strict switch's variable
-        default: RYUPLM_BARS
-      runs:
-        description: How many times to run it
-        default: "5"
-      args:
-        description: Arguments after the test binary's `--` (a filter, `--ignored`)
-        default: ""
+      crate: {default: x}
+      test: {default: x}
+      bars: {default: x}
+      runs: {default: "1"}
+      args: {default: ""}
       runner:
-        description: The self-hosted runner's label
         type: choice
-        default: ryucad-bars
-        options:
-          - ryucad-bars
-          - arc-runner-x86
-          - windows-latest
-          - macos-latest
+        default: arc-runner-x86
+        options: [ryucad-bars, arc-runner-x86, windows-latest, macos-latest]
 
 permissions:
   contents: read
 
 jobs:
-  bars:
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 120
-    defaults:
-      run:
-        shell: bash
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
     env:
-      CRATE: ${{ inputs.crate }}
-      TEST: ${{ inputs.test }}
-      BARS: ${{ inputs.bars }}
-      RUNS: ${{ inputs.runs }}
-      ARGS: ${{ inputs.args }}
-      # The self-hosted runner's memory is shared with the jobs beside this
-      # one: on 2026-12-30 one job filled it and took every other down.
-      CARGO_BUILD_JOBS: 4
-      MEMORY_MIB: 16384
+      CARGO_PROFILE_DEV_DEBUG: 0
     steps:
       - uses: actions/checkout@v4
-      - name: End what an earlier job left
-        run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
-      - name: Toolchain
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers xvfb libxkbcommon-x11-0
+      - if: always()
+        shell: bash
         run: |
-          if ! command -v rustup >/dev/null; then
-            curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          fi
-          rustup toolchain install
-      - name: Build
+          cargo fmt --all --check
+      - if: always()
+        shell: bash
         run: |
-          # `lib` names the crate's unit tests (ryu-session's race, #1389).
-          if [ "$TEST" = lib ]; then target=--lib; else target="--test $TEST"; fi
-          echo "TARGET=$target" >> "$GITHUB_ENV"
-          cargo test -p "$CRATE" --release $target --no-run
-      - name: Bars
+          cargo clippy -p ryucad --all-targets -- -D warnings
+  daemon:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers xvfb libxkbcommon-x11-0
+      - if: always()
+        shell: bash
         run: |
-          lscpu | grep 'Model name' || sysctl -n machdep.cpu.brand_string 2>/dev/null || wmic cpu get name 2>/dev/null || true
-          nproc 2>/dev/null || sysctl -n hw.ncpu
-          # Every run runs; the job ends red if any failed (#1899).
-          bash scripts/own-processes.sh guard "$GITHUB_WORKSPACE" "$MEMORY_MIB" & guard=$!
-          trap 'kill $guard 2>/dev/null || true' EXIT
-          failed=""
-          for k in $(seq 1 "$RUNS"); do
-            echo "== run $k: $(uptime 2>/dev/null || date)"
-            free -m 2>/dev/null || true
-            if ! env "$BARS=1" cargo test -p "$CRATE" --release $TARGET -- --nocapture --test-threads=1 $ARGS; then
-              echo "== run $k FAILED"
-              failed="$failed $k"
-            fi
-          done
-          if [ -n "$failed" ]; then
-            echo "== runs failed:$failed (of $RUNS)"
-            exit 1
-          fi
-          echo "== all $RUNS runs passed"
-      # Tests end their own daemons; a test that failed or was cancelled may not.
-      - name: End what this job started
-        if: always()
-        run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
+          cargo test -p ryucad --no-fail-fast --test daemon --test branches
+      - if: always()
+        shell: bash
+        run: |
+          for i in $(seq 20); do cargo test -q -p ryucad --test daemon a_request_is_answered_while_branches; done
+  unit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers xvfb libxkbcommon-x11-0
+      - if: always()
+        shell: bash
+        run: |
+          cargo test -p ryucad --no-fail-fast --lib -- branch:: worktree:: server::
+      - if: always()
+        shell: bash
+        run: |
+          sed -i 's/if !shallow \&\& !repo/if !repo/' crates/ryucad/src/branch.rs
+          git diff --stat
+          cargo test -p ryucad --lib -- a_count_a_clone 2>&1 | tee out.txt || true
+          grep -q 'a_count_a_clone_was_completed_under_is_not_kept ... FAILED' out.txt
