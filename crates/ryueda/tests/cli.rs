@@ -16616,6 +16616,91 @@ fn a_scoped_pour_clearance_is_filled() {
     assert!(clearance(&p).is_empty(), "{:?}", clearance(&p));
 }
 
+/// #2707: a scoped clearance keeps a pour from a plated hole's ring with no
+/// net, and a track beside one is an error, in a session and in a fresh
+/// process alike: each edit runs both ways, and the answers are held equal.
+#[test]
+fn a_scoped_clearance_reaches_a_ring_with_no_net() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let run = |args: &[&str]| {
+        let all = [&["board"], args, &["--allow-errors"]].concat();
+        p.ok(&all)
+    };
+    run(&[
+        "hole", "add", id, "--at", "6,9", "--drill", "1mm", "--plated", "--pad", "1.6mm", "--id",
+        "h1",
+    ]);
+    run(&[
+        "pour",
+        "add",
+        id,
+        "--net",
+        "rail:gnd",
+        "--layer",
+        "bottom",
+        "--whole",
+        "--islands",
+        "keep",
+        "--id",
+        "g",
+    ]);
+    // The drill's gap to the pour, the ring's 0.3 mm within it, and what
+    // DRC says of the ring.
+    let gap = || {
+        let v = p.ok(&[
+            "board", "measure", id, "pour/g", "hole/h1", "--layer", "bottom",
+        ]);
+        v["closest"]["distance_nm"].as_i64().unwrap()
+    };
+    let of_ring = || -> Vec<Value> {
+        let (_, v) = p.both_in("board", &["board", "drc", id]);
+        let report = match v["ok"] == true {
+            true => &v["result"],
+            false => &v["error"]["details"]["report"],
+        };
+        (report["findings"].as_array().unwrap().iter())
+            .filter(|f| f["code"] == "drc_clearance" && f["refs"].to_string().contains("hole/h1"))
+            .cloned()
+            .collect()
+    };
+    let before = gap();
+    p.ok(&[
+        "board",
+        "rules",
+        "add",
+        id,
+        "wide",
+        "--scope",
+        r#"{"layer":["bottom"]}"#,
+        "--priority",
+        "1",
+        "clearance=0.7mm",
+    ]);
+    let after = gap();
+    assert!(
+        before < 900_000 && (1_000_000..1_010_000).contains(&after),
+        "{before} {after}"
+    );
+    assert!(of_ring().is_empty(), "{:?}", of_ring());
+    // A track nearer the ring than the rule, of a net or none, is an error.
+    run(&[
+        "track", "add", id, "--net", "rail:gnd", "--layer", "bottom", "--path", "7.3,8.6",
+        "7.3,9.4", "--width", "0.2mm", "--id", "near",
+    ]);
+    let said = of_ring();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0]["details"]["distance_nm"], 400_000, "{said:?}");
+    assert_eq!(said[0]["details"]["rule"], "rule:wide", "{said:?}");
+    // And neither once the rule is gone.
+    p.ok(&["board", "rules", "remove", id, "wide"]);
+    assert!(of_ring().is_empty(), "{:?}", of_ring());
+}
+
 /// ryueda 16.C: a pour states its spokes, their angle, and `connect none`;
 /// out-of-range values are refused as parameters.
 #[test]
