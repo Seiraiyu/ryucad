@@ -386,6 +386,9 @@ fn a_negative_plane_with_no_copper_turns_the_reference_check_off() {
     }
 }
 
+/// A via: its net, and its centre in millimetres.
+type ViaAt = (String, f64, f64);
+
 /// The generated board with its inner layer GND drawn as Allegro draws a
 /// negative plane (#2477): a frame round the edge, a clearance at each
 /// via, and at those `joins` names a flash of its own. A via of GND is
@@ -393,8 +396,8 @@ fn a_negative_plane_with_no_copper_turns_the_reference_check_off() {
 fn negative_plane(
     dir: &std::path::Path,
     joins: &dyn Fn(&str) -> bool,
-    extra: &dyn Fn(&[(String, f64, f64)]) -> String,
-) -> (std::path::PathBuf, Vec<(String, f64, f64)>) {
+    extra: &dyn Fn(&[ViaAt]) -> String,
+) -> (std::path::PathBuf, Vec<ViaAt>) {
     let (xml, _) = ipc_gen::write(
         dir,
         &ipc_gen::Spec {
@@ -418,7 +421,7 @@ fn negative_plane(
         .map(|l| (num(l, "x"), num(l, "y")))
         .collect();
     assert_eq!(gnd.len(), 2);
-    let mut vias: Vec<(String, f64, f64)> = text
+    let mut vias: Vec<ViaAt> = text
         .lines()
         .filter(|l| l.contains("<Hole "))
         .map(|l| (net(l), num(l, "x"), num(l, "y")))

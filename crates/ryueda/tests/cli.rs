@@ -13426,8 +13426,7 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
     assert_eq!(routed, Vec::<String>::new(), "{d}");
     assert_eq!(
         s["warnings"],
-        RP2040_OFF_CENTRE.len()
-            + RP2040_UNDER_PART.iter().map(|(_, n)| n).sum::<usize>(),
+        RP2040_OFF_CENTRE.len() + RP2040_UNDER_PART.iter().map(|(_, n)| n).sum::<usize>(),
         "{s}"
     );
     // And no waiver: the EP's nine thermal vias, waived as drc_via_in_pad
