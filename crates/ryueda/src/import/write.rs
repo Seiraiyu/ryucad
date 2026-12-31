@@ -1986,6 +1986,7 @@ pub(crate) mod tests {
             drawings: BTreeMap::new(),
             in_pours: BTreeMap::new(),
             approximate: BTreeMap::new(),
+            in_file: Default::default(),
             via_in_pad_from: None,
         };
         b.class_rules.insert(

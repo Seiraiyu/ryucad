@@ -8,6 +8,12 @@
 //! core (a point, a segment or a box) grown by a radius. Anything else
 //! isn't judged, and what isn't judged is never said to keep its rule.
 
+use super::pcb::PcbDoc;
+use super::pcblib::{Pad6, Prim};
+use super::units::Rounding;
+use crate::import::model::Key;
+use std::collections::{BTreeMap, BTreeSet};
+
 /// Units a file's unit is cut into, so that half a width and a rounded
 /// corner of a whole percent of a side are whole numbers.
 const SCALE: i128 = 200;
@@ -155,6 +161,127 @@ fn cross_over(s: (Pt, Pt), t: (Pt, Pt)) -> Option<bool> {
         side(s.0, s.1, t.0)? * side(s.0, s.1, t.1)? < 0
             && side(t.0, t.1, s.0)? * side(t.0, t.1, s.1)? < 0,
     )
+}
+
+/// A board's copper as its file draws it, for the pieces that are judged,
+/// and the file's own clearances: what [`InFile::keeps`] answers from.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct InFile {
+    /// Tracks and vias, and the vias' drills.
+    pub items: BTreeMap<Key, Piece>,
+    pub drills: BTreeMap<Key, Piece>,
+    /// Each part's pads by name, by the part's occurrence, every pad of the
+    /// name: `None` for one that isn't judged. Their round drills likewise.
+    pub pads: BTreeMap<(Vec<Key>, String), Vec<Option<Piece>>>,
+    pub pad_drills: BTreeMap<(Vec<Key>, String), Vec<Option<Piece>>>,
+    /// Every clearance the file's rules state, in its units.
+    pub rules: BTreeSet<i64>,
+}
+
+/// One end of a gap, as the import's model names it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum End {
+    Item(Key),
+    Drill(Key),
+    Pad(Vec<Key>, String),
+    PadDrill(Vec<Key>, String),
+}
+
+impl InFile {
+    pub(super) fn read_pads(&mut self, doc: &PcbDoc, occ: &BTreeMap<usize, Vec<Key>>) {
+        for (_, _, pre, p) in &doc.prims {
+            let (Some(ci), Prim::Pad(pd)) = (pre.component, p) else {
+                continue;
+            };
+            let Some(path) = occ.get(&usize::from(ci)) else {
+                continue;
+            };
+            let key = (path.clone(), pd.name.clone());
+            self.pads
+                .entry(key.clone())
+                .or_default()
+                .push(pad_copper(pd));
+            if pd.hole > 0 {
+                self.pad_drills.entry(key).or_default().push(pad_drill(pd));
+            }
+        }
+    }
+
+    pub(super) fn read_rules(&mut self, doc: &PcbDoc) {
+        for p in &doc.rules {
+            let gap = p.get("GAP").and_then(super::pcb::length);
+            // `<object>-<object>:<length>;…`
+            let by_kind = p.get("OBJECTCLEARANCES").unwrap_or("").split(';');
+            let by_kind = by_kind.filter_map(|e| super::pcb::length(e.rsplit_once(':')?.1));
+            self.rules.extend(gap.into_iter().chain(by_kind));
+        }
+    }
+
+    fn pieces(&self, e: &End) -> Option<Vec<&Piece>> {
+        match e {
+            End::Item(k) => self.items.get(k).map(|p| vec![p]),
+            End::Drill(k) => self.drills.get(k).map(|p| vec![p]),
+            End::Pad(o, n) => every(self.pads.get(&(o.clone(), n.clone()))?),
+            End::PadDrill(o, n) => every(self.pad_drills.get(&(o.clone(), n.clone()))?),
+        }
+    }
+
+    /// Whether the file itself keeps `a` and `b` as far apart as the rule
+    /// that came in as `rule_nm`. False for whatever isn't judged, and for a
+    /// rule the file doesn't state; where several of its lengths come in as
+    /// `rule_nm`, the largest is asked.
+    pub fn keeps(&self, a: &End, b: &End, rule_nm: i64) -> bool {
+        let r = &mut Rounding::default();
+        let Some(need) = self
+            .rules
+            .iter()
+            .rev()
+            .find(|v| super::units::nm(**v, r) == rule_nm)
+        else {
+            return false;
+        };
+        let (Some(a), Some(b)) = (self.pieces(a), self.pieces(b)) else {
+            return false;
+        };
+        !a.is_empty()
+            && !b.is_empty()
+            && a.iter()
+                .all(|a| b.iter().all(|b| keeps(a, b, *need) == Some(true)))
+    }
+}
+
+/// A pad's copper, one shape on every layer it is on, centred on its place.
+fn pad_copper(pd: &Pad6) -> Option<Piece> {
+    let whole = pd.stack == 0
+        || (pd.top == pd.mid && pd.top == pd.bottom && pd.shapes == [pd.shapes[0]; 3]);
+    if !whole || pd.sr6.as_ref().is_some_and(|s| s.offset != [0, 0]) {
+        return None;
+    }
+    // As `Pad6::pad` reads its shape.
+    let (code, pct) = match &pd.sr6 {
+        Some(s) if s.rounded => (s.shape, s.radius_pct),
+        _ => (pd.shapes[0], 0),
+    };
+    let percent = match code {
+        1 => 50,
+        2 => 0,
+        9 => pct.min(50),
+        _ => return None,
+    };
+    Piece::pad(pd.at, pd.top, pd.rotation, percent)
+}
+
+/// A pad's round drill; a slot or a square hole isn't judged.
+fn pad_drill(pd: &Pad6) -> Option<Piece> {
+    if pd.sr6.as_ref().is_some_and(|s| s.hole_shape != 0) {
+        return None;
+    }
+    Piece::disc(pd.at, pd.hole)
+}
+
+/// Every pad of a name, or none where one of them isn't judged.
+fn every(v: &[Option<Piece>]) -> Option<Vec<&Piece>> {
+    v.iter().map(Option::as_ref).collect()
 }
 
 #[cfg(test)]
