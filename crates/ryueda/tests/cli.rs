@@ -14948,6 +14948,8 @@ fn a_route_necks_between_pins_by_the_rule() {
         "--search",
         "off",
     ];
+    // The board's own neck (ryueda 16.K's re-route) would let it through.
+    p.ok(&["board", "rules", "unset", id, "neck"]);
     // #1999: one pad in the way: what its copper asks, by which rule, and
     // what the route had: U3's 0.4 mm pitch less half a pad and half of it.
     let e = p.fails(&ask, "route_blocked", 1);
@@ -29038,7 +29040,7 @@ fn board_fanout_never_joins_its_nets_copper() {
         .unwrap()
         .clone();
     assert_eq!(f19["site"], "pattern", "{f19}");
-    assert_eq!(f19["via"]["at"], json!([27_788_000, 10_000_000]), "{f19}");
+    assert_eq!(f19["via"]["at"], json!([27_938_000, 10_000_000]), "{f19}");
     p.ok(&[
         "board",
         "track",
@@ -29177,7 +29179,7 @@ fn board_fanout_never_joins_its_pours_other_island() {
     let v = p.ok(&["--dry-run", "board", "fanout", id, "U3"]);
     let f = u19(&v).unwrap_or_else(|| panic!("{v}"));
     assert_eq!(f["site"], "pattern", "{v}");
-    assert_eq!(f["via"]["at"], json!([27_788_000, 10_000_000]), "{f}");
+    assert_eq!(f["via"]["at"], json!([27_938_000, 10_000_000]), "{f}");
     // Split by a cutout between the pad and that site.
     // `board pour edit` takes no cutouts: the pour's file is given one,
     // a strip 0.04 mm wide across the pour, outside the session.

@@ -1,3 +1,3 @@
 # ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
-board.fanout.qfn adf9cbecf1963d7955b8ef5b9e32a5b5
-board.fanout.soic 5d42c0df2e76d55f7b2c1edb434543bc
+board.fanout.qfn 8812f41482078ab2804a20b90b043d09
+board.fanout.soic 07eacaf4b4e1531f3ca854b5928569a7

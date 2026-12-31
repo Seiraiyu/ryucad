@@ -2320,8 +2320,8 @@ fn rules(golden: &mut Golden, at: &Path) {
         .insert("board.rules.export.manifest.json".into(), manifest);
 }
 
-/// ryueda 16.K: the dogfood board's 37 faults as `board drc` gives them,
-/// and the board mended, each asked on one thread and eight.
+/// ryueda 16.K: the dogfood board's faults as `board drc` gives them, 28 of
+/// its 37 (lint says the rest), and the board mended, each asked on one thread and eight.
 fn dogfood_faults(golden: &mut Golden, at: &Path) {
     let id = dogfood_board::BOARD;
     let board = at.join("board");
@@ -2343,7 +2343,7 @@ fn dogfood_faults(golden: &mut Golden, at: &Path) {
     ryueda(&board, 8, &["init", "--no-agents-md"]);
     dogfood::made(&board, |args| ryueda(&board, 8, args));
     let faults = ask("drc");
-    assert_eq!(faults["findings"].as_array().unwrap().len(), 37, "{faults}");
+    assert_eq!(faults["findings"].as_array().unwrap().len(), 28, "{faults}");
     golden.json("board.dogfood.drc", &faults);
     dogfood::batch(&board, &dogfood_board::repairs(), &[], |args| {
         ryueda(&board, 8, args)
@@ -6869,4 +6869,223 @@ fn the_skills_hash_the_same_everywhere() {
         .got
         .insert("skills".to_owned(), format!("{} {}", s.files.len(), s.hash));
     golden.finish();
+}
+
+/// What `board fanout` of every rail's pads did on each committed board,
+/// its copper but its pours taken off, before its vias kept room from
+/// pads (ryueda 16.K, main's at 2026-12-31): the pads left without a via,
+/// and those whose via was under another part's courtyard.
+const FANS: &[(&str, usize, &[&str])] = &[
+    ("breakout", 0, &["C2/1"]),
+    ("rules", 0, &["C2/1", "U2/1"]),
+    ("place", 0, &["C2/1"]),
+    ("pour", 0, &["C2/1"]),
+    ("four", 0, &["C2/1"]),
+    ("notch", 0, &["C2/1"]),
+    ("buck", 0, &["L1/2"]),
+    ("enclosure", 0, &["L1/2"]),
+    (
+        "rp2040",
+        8,
+        &[
+            "C10/2", "C11/1", "C18/2", "C5/2", "C9/1", "C9/2", "D1/2", "D3/2", "JP1/2", "JP4/1",
+            "R4/2", "R7/1", "SW1/2@p3", "U2/1", "U3/22", "U3/23", "Y1/4",
+        ],
+    ),
+    (
+        "rp2040-round",
+        8,
+        &[
+            "C1/2", "C11/1", "C11/2", "C12/1", "C12/2", "C18/2", "C4/1", "C4/2", "C9/1", "C9/2",
+            "D1/2", "D3/2", "JP1/2", "JP4/1", "R7/1", "SW1/2@p3", "U2/1", "U3/22", "U3/44",
+            "U3/45", "U3/48", "U3/49", "Y1/4",
+        ],
+    ),
+    (
+        "rp2040-tc",
+        8,
+        &[
+            "C10/2", "C11/1", "C18/2", "C5/2", "C9/1", "C9/2", "D1/2", "D3/2", "JP1/2", "JP4/1",
+            "R4/2", "R7/1", "SW1/2@p3", "U2/1", "U3/22", "U3/23", "Y1/4",
+        ],
+    ),
+    (
+        "rp2040-searched",
+        13,
+        &[
+            "C1/2", "C11/1", "C11/2", "C12/1", "C12/2", "C18/2", "C2/1", "C2/2", "C4/1", "C4/2",
+            "C5/2", "C9/1", "C9/2", "D1/2", "D3/2", "J6/5", "JP1/2", "JP4/1", "R7/1", "R9/1",
+            "U2/1", "U3/22", "U3/23", "U3/42", "U3/44",
+        ],
+    ),
+    ("dogfood", 0, &[]),
+];
+
+/// Fanouts' vias keep room from pads at no cost elsewhere (ryueda 16.K):
+/// on each committed board none is left that [`FANS`] doesn't count, and
+/// no via is under another part's pads or body, its courtyard, but
+/// where one was. Release only, as the boards are built.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test determinism"
+)]
+fn fanouts_on_the_committed_boards_leave_no_more_and_cross_no_part() {
+    let tmp = tempfile::tempdir().unwrap();
+    let data = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/data");
+    let start = |name: &str, fixture: &str| {
+        let dir = tmp.path().join(name);
+        copy_dir(&data.join("cli-fixtures").join(fixture), &dir);
+        dir.join("board")
+    };
+    let run = |dir: &Path, cmds: Vec<Vec<String>>| {
+        for args in cmds {
+            let args: Vec<&str> = args.iter().map(String::as_str).collect();
+            ryueda(dir, 8, &args);
+        }
+    };
+    let words = |l: &str| l.split(' ').map(str::to_owned).collect::<Vec<_>>();
+    let mut boards: Vec<(&str, &str, std::path::PathBuf)> = Vec::new();
+    let id = breakout_board::BOARD;
+    for (name, more) in [
+        ("breakout", vec![]),
+        ("rules", vec!["board rules set ID clearance=0.3mm"]),
+        (
+            "place",
+            vec![
+                "board place ID R2 --near R1/2 --within 3mm --ref-at 0,1.9225 --ref-rotation 90",
+                "board keepout add ID --rect 15.5,0.2,16.3,1 --keep vias --id k1",
+            ],
+        ),
+        (
+            "pour",
+            vec!["board pour add ID --net rail:gnd --layer bottom --whole --id gnd"],
+        ),
+    ] {
+        let dir = start(name, "breakout");
+        run(&dir, breakout_board::script());
+        run(
+            &dir,
+            more.iter().map(|l| words(&l.replace("ID", id))).collect(),
+        );
+        boards.push((name, id, dir));
+    }
+    let four = start("four", "breakout");
+    run(&four, breakout_board::script());
+    for args in FOUR {
+        ryueda(&four, 8, args);
+    }
+    boards.push(("four", id, four));
+    let notch = start("notch", "breakout");
+    for (path, text) in notch_board::footprints() {
+        std::fs::write(notch.join(path), text).unwrap();
+    }
+    run(&notch, breakout_board::script());
+    boards.push(("notch", notch_board::BOARD, notch));
+    boards.push(("buck", buck_board::BOARD, start("buck", "buck-board")));
+    let enclosure = start("enclosure", "buck-board");
+    let envelope = data.join("envelope/enclosure.envelope.json");
+    let envelope = envelope.to_string_lossy();
+    run(
+        &enclosure,
+        enclosure_board::script()
+            .into_iter()
+            .map(|c| {
+                c.iter()
+                    .map(|a| a.replace("{envelope}", &envelope))
+                    .collect()
+            })
+            .collect(),
+    );
+    boards.push(("enclosure", enclosure_board::BOARD, enclosure));
+    for (name, fixture) in [
+        ("rp2040", "rp2040-placed"),
+        ("rp2040-round", "rp2040-round"),
+        ("rp2040-tc", "rp2040-tc-placed"),
+        ("rp2040-searched", "rp2040-searched-open"),
+    ] {
+        boards.push((name, rp2040_board::BOARD, start(name, fixture)));
+    }
+    let lights = tmp.path().join("dogfood").join("board");
+    std::fs::create_dir_all(&lights).unwrap();
+    ryueda(&lights, 1, &["init", "--no-agents-md"]);
+    dogfood::made(&lights, |args| ryueda(&lights, 8, args));
+    boards.push(("dogfood", dogfood_board::BOARD, lights));
+
+    let mut got = Vec::new();
+    for (name, id, dir) in &boards {
+        for kind in ["tracks", "vias"] {
+            let at = dir.join("boards").join(id).join(kind);
+            if at.exists() {
+                std::fs::remove_dir_all(at).unwrap();
+            }
+        }
+        let show = ryueda(dir, 8, &["board", "show", id]);
+        let mut args = vec!["--dry-run", "board", "fanout", id];
+        for net in show["nets"].as_object().unwrap().keys() {
+            if net.starts_with("rail:") {
+                args.extend(["--net", net]);
+            }
+        }
+        let v = ryueda(dir, 8, &args);
+        let scene = ryueda(dir, 8, &["board", "scene", id]);
+        let under = (v["fanned"].as_array().unwrap().iter())
+            .filter(|f| under_another(&scene, id, f))
+            .map(|f| f["pad"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        let left = v["left"].as_array().unwrap().len();
+        eprintln!(
+            "    (\"{name}\", {left}, &{under:?}), // {} fanned",
+            v["fanned"].as_array().unwrap().len()
+        );
+        got.push((*name, left, under));
+    }
+    for ((name, left, under), (board, was_left, was_under)) in got.iter().zip(FANS) {
+        assert_eq!(name, board);
+        assert!(left <= was_left, "{name}: {left} left, {was_left} before");
+        for pad in under {
+            assert!(was_under.contains(&pad.as_str()), "{name}: {pad}");
+        }
+    }
+    assert_eq!(got.len(), FANS.len());
+}
+
+/// Whether a fanned pad's via touches the courtyard of a part not its own
+/// (a through via: on either side).
+fn under_another(scene: &Value, board: &str, fanned: &Value) -> bool {
+    let xy = |p: &Value| (p[0].as_f64().unwrap(), p[1].as_f64().unwrap());
+    let (x, y) = xy(&fanned["via"]["at"]);
+    // The presets' via, 0.6 mm across, less a micrometre: the scene draws a
+    // courtyard's line with its corners as chords, up to 0.12 um wide of it,
+    // and a via may stand right at the line.
+    let r = 299_000.0;
+    let pad = fanned["pad"].as_str().unwrap();
+    let own = format!("{board}:{}", pad.split('/').next().unwrap());
+    (scene["owners"].as_array().unwrap().iter())
+        .filter(|o| o["kind"] == "part" && o["ref"] != own.as_str())
+        .flat_map(|o| ["courtyard.top", "courtyard.bottom"].map(|l| &o["layers"][l]))
+        .flat_map(|polygons| polygons.as_array().into_iter().flatten())
+        .any(|polygon| {
+            let mut odd = false;
+            for ring in polygon.as_array().unwrap() {
+                let pts: Vec<_> = ring.as_array().unwrap().iter().map(xy).collect();
+                for (i, &(ax, ay)) in pts.iter().enumerate() {
+                    let (bx, by) = pts[(i + 1) % pts.len()];
+                    let (dx, dy) = (bx - ax, by - ay);
+                    let len = dx * dx + dy * dy;
+                    let t = match len > 0.0 {
+                        true => (((x - ax) * dx + (y - ay) * dy) / len).clamp(0.0, 1.0),
+                        false => 0.0,
+                    };
+                    let (px, py) = (ax + t * dx - x, ay + t * dy - y);
+                    if px * px + py * py < r * r {
+                        return true;
+                    }
+                    if (ay > y) != (by > y) && x < ax + (y - ay) * dx / dy {
+                        odd = !odd;
+                    }
+                }
+            }
+            odd
+        })
 }

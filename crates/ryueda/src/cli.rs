@@ -3691,10 +3691,14 @@ enum BoardCmd {
     /// array's escape pattern's site (two rows, quad, grid) or the
     /// nearest legal one, reaching --layer (else the net's nearest
     /// plane, else the far side), with its stub; the board rules'
-    /// fanout.direction, .stub_max and .pads apply. --via-in-pad PAD lets
-    /// one pad (an exposed pad) take its via in its own copper. What DRC
-    /// passes is written as one change; the rest is listed under `left`
-    /// with why. --id P names the pad's copper P-<pad>-….
+    /// fanout.direction, .stub_max and .pads apply. Where there is room a
+    /// via keeps lint's pcb_via_near_pad.gap_min (0.25 mm by default; `board
+    /// lint configure --param` changes it) from the surface pads of its net,
+    /// or DRC's same_net.smd_pad/via where that is more; where there isn't,
+    /// it keeps DRC's figure alone, and `nearer` lists each such pad.
+    /// --via-in-pad PAD lets one pad (an exposed pad) take its via in its
+    /// own copper. What DRC passes is written as one change; the rest is
+    /// listed under `left` with why. --id P names the pad's copper P-<pad>-….
     Fanout {
         /// The board's ID; the project's only board when left out.
         board: Option<String>,
