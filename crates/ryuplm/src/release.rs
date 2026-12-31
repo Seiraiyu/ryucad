@@ -67,10 +67,9 @@ pub fn commit_of(session: &mut Session, rev: &str, item: Option<&str>) -> Result
         .with("param", "rev")
         .with("rev", rev));
     };
-    let id = session
-        .catalogue()
-        .find_part(named)
-        .or_else(|e| Id::parse(named, "item").map_err(|_| e))?;
+    let id = crate::load::or_missing(session.catalogue().find_part(named), |e| {
+        Id::parse(named, "item").map_err(|_| e)
+    })?;
     let path = ryupdm::record::path(&id, label, ryupdm::record::Kind::Release);
     let (_, releases) = history(session)?;
     if let Some(o) = releases.official.get(&path) {
@@ -415,10 +414,9 @@ pub fn obsolete(
 ) -> Result<Value> {
     check_expected(session, expected)?;
     // The item may be gone: an ID names it then.
-    let id = session
-        .catalogue()
-        .find_part(item)
-        .or_else(|e| Id::parse(item, "item").map_err(|_| e))?;
+    let id = crate::load::or_missing(session.catalogue().find_part(item), |e| {
+        Id::parse(item, "item").map_err(|_| e)
+    })?;
     let (repo, releases) = history(session)?;
     ryupdm::history::check_folder(repo.prefix())?;
     let files = session.snapshot();
@@ -450,10 +448,9 @@ pub fn obsolete(
 pub fn list(session: &mut Session, item: Option<&str>) -> Result<Value> {
     let id = item
         .map(|s| {
-            session
-                .catalogue()
-                .find_part(s)
-                .or_else(|e| Id::parse(s, "item").map_err(|_| e))
+            crate::load::or_missing(session.catalogue().find_part(s), |e| {
+                Id::parse(s, "item").map_err(|_| e)
+            })
         })
         .transpose()?;
     let (has_repo, releases, missing) = match history(session) {

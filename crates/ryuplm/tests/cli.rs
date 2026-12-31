@@ -230,6 +230,41 @@ fn items_from_the_cli() {
     assert_eq!(p.files(&p.direct), p.files(&p.daemon));
 }
 
+/// #2572: two items at one number (what #2553 left behind): every command given
+/// the number refuses with both IDs and writes nothing, and an ID mends it.
+#[test]
+fn a_shared_number_is_refused_and_mended_by_id() {
+    let p = numbered();
+    p.ok(&["item", "create", "MECH-00001"]);
+    let b = p.ok(&["item", "create", "MECH-00002"]);
+    let (id, path) = (&b["item"]["id"], b["path"].as_str().unwrap());
+    let id = id.as_str().unwrap();
+    for top in [&p.direct, &p.daemon] {
+        let f = top.join("p").join(path);
+        let text = fs::read_to_string(&f).unwrap();
+        fs::write(&f, text.replace("MECH-00002", "MECH-00001")).unwrap();
+    }
+    p.fails(&["check"], "check_failed", 1);
+    let n = "MECH-00001";
+    for args in [
+        &["item", "show", n][..],
+        &["item", "renumber", n, "--next"],
+        &["item", "edit", n, "--name", "x"],
+        &["item", "delete", n],
+        &["bom", "show", n],
+    ] {
+        let e = p.fails(args, "ambiguous_ref", 1);
+        let ids = e["details"]["candidates"].as_array().unwrap();
+        assert_eq!(ids.len(), 2, "{e}");
+        assert!(ids.contains(&json!(id)), "{e}");
+    }
+    p.fails(&["check"], "check_failed", 1);
+    let mended = p.ok(&["item", "renumber", id, "--next"]);
+    assert_eq!(mended["item"]["number"], "MECH-00002");
+    assert_ne!(p.ok(&["item", "show", n])["item"]["id"], id);
+    p.ok(&["check"]);
+}
+
 #[test]
 fn ecos_from_the_cli() {
     let p = Pair::project();

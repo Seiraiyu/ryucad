@@ -2424,8 +2424,8 @@ pub enum Code {
     /// than it had: the letters' counters are islands. A warning, never an
     /// error: the cut builds as asked (ryucad 55.B, Q2331).
     TextIslands,
-    /// ryueda: a reference that names more than one object (ryueda 15.D,
-    /// design 1366); `details.given`, and `details.candidates`, each in
+    /// ryueda and ryuplm: a reference that names more than one object
+    /// (ryueda 15.D, design 1366), such as a number two items share; `details.given`, and `details.candidates`, each in
     /// the form the command reads.
     AmbiguousRef,
     /// ryueda warning: a reference read in another spelling than the

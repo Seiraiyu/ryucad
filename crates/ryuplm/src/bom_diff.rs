@@ -257,7 +257,9 @@ pub fn diff(
     let from = from.unwrap_or("HEAD");
     let (a, at_a) = crate::bom::at_rev(session, Some(from), item)?;
     let (b, at_b) = crate::bom::at_rev(session, to, item)?;
-    let only = item.map(|i| b.find(i).or_else(|_| a.find(i))).transpose()?;
+    let only = item
+        .map(|i| crate::load::or_missing(b.find(i), |_| a.find(i)))
+        .transpose()?;
     let mut reps = crate::bom::disk(session, within);
     let others = if cost {
         crate::numbers::others(session.root(), &crate::check::elsewhere(within))
