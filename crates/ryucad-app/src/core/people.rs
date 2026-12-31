@@ -35,6 +35,9 @@ pub struct CadView {
     pub mode: ryucad::live::Mode,
     /// Whom their window follows (#812), as the session holds it.
     pub following: Option<String>,
+    /// Who last changed what their window shows (#2403): `None` when the
+    /// session can't tell, and from a daemon that doesn't say.
+    pub focus_by: Option<String>,
     /// What their orbits turn about, if they chose (#1275).
     pub orbit_about: Option<ryucad::live::OrbitAbout>,
     /// The measurement they show, as its spec (35.D, design 1087).
@@ -55,6 +58,7 @@ impl ryu_app::people::View for CadView {
             explode: crate::core::explode::Shown::from_json(&v["explode"]),
             motion: crate::core::motion::Shown::from_json(&v["motion"]),
             following: v["following"].as_str().map(str::to_owned),
+            focus_by: v["focus_by"].as_str().map(str::to_owned),
             orbit_about: serde_json::from_value(v["orbit_about"].clone()).unwrap_or(None),
             measure: Some(v["measure"].clone()).filter(|m| !m.is_null()),
         }

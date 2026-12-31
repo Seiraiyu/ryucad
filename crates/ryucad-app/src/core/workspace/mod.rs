@@ -12,7 +12,7 @@ use crate::core::interference::Interference;
 use crate::core::link::{Event, Link, Wake};
 use crate::core::measure::{Clearance, Mass, Tool};
 use crate::core::merge::Merge;
-use crate::core::model::{BodyKey, Listed, Model, Part, Pose};
+use crate::core::model::{BodyKey, Listed, Model, Opened, Part, Pose};
 use crate::core::params::Params;
 use crate::core::pdm::States;
 use crate::core::people::{People, Person};
@@ -541,7 +541,8 @@ impl Workspace {
             part,
             participant: Some(self.link.participant.clone()),
         };
-        self.send(req, Route::Quiet);
+        self.session.focus_asked += 1;
+        self.send(req, Route::Session(session::Asked::Focus));
     }
 
     /// Whether View > Follow agents' work is on (`view.follow_work`, off
@@ -706,20 +707,7 @@ impl Workspace {
     /// Shows what this window's participant's focus says, and hides what
     /// its hidden set says.
     fn follow_focus(&mut self) {
-        let want = self.myself().and_then(|m| m.focus.clone());
-        if self.model.focus != want {
-            if let Some(f) = &want {
-                let f = f.clone();
-                self.load_part(&f);
-            }
-            self.model.focus = want;
-            self.model.generation += 1;
-            self.view.refocused = true;
-            // The BOM tab shows what the window shows, and so does the
-            // appearance.
-            self.reload_bom();
-            self.read_appearance();
-        }
+        self.follow_open();
         let hidden: std::collections::BTreeSet<String> = self
             .myself()
             .map(|m| m.hidden.iter().cloned().collect())
@@ -729,6 +717,34 @@ impl Workspace {
             self.model.generation += 1;
         }
         self.follow_xray();
+    }
+
+    /// Opens what this window's participant's focus says: at once when it
+    /// is loaded, else once its report comes (#2403), or its failure. Not
+    /// while a request of the window's own is on its way: its answer says.
+    pub(super) fn follow_open(&mut self) {
+        if self.session.focus_asked > 0 {
+            return;
+        }
+        let want = self.myself().and_then(|m| m.focus.clone());
+        let waited = self.model.opening.clone();
+        match self.model.open(want) {
+            Opened::Already => {}
+            Opened::Waits => {
+                if self.model.opening != waited
+                    && let Some(f) = self.model.opening.clone()
+                {
+                    self.load_part(&f);
+                }
+            }
+            Opened::Now => {
+                self.view.refocused = true;
+                // The BOM tab shows what the window shows, and so does the
+                // appearance.
+                self.reload_bom();
+                self.read_appearance();
+            }
+        }
     }
 
     /// Sends `req`, as the window's mode allows: as it is, as a proposed
@@ -1130,6 +1146,7 @@ impl Workspace {
         // …nor that it is in X-ray: told once the rest is, below.
         let xray = self.model.xray;
         self.session.xray_asked = 0;
+        self.session.focus_asked = 0;
         self.session.sections_asked = 0;
         self.session.selection_asked = 0;
         self.session.moved_asked = 0;
@@ -1162,7 +1179,8 @@ impl Workspace {
         if let Some(f) = self.session.following.clone() {
             self.follow(Some(f));
         }
-        if let Some(part) = self.model.focus.clone() {
+        let opening = self.model.opening.take();
+        if let Some(part) = opening.or_else(|| self.model.focus.clone()) {
             self.set_focus(Some(part));
         }
         if xray {
@@ -1621,6 +1639,10 @@ impl Workspace {
                 for id in params["removed"].as_array().into_iter().flatten() {
                     self.stale.parts.remove(id.as_str().unwrap_or_default());
                     self.model.remove_part(id.as_str().unwrap_or_default());
+                    // The project's model shows in the open part's place.
+                    if self.model.gone.is_some() && self.model.gone.as_deref() == id.as_str() {
+                        self.view.refocused = true;
+                    }
                 }
                 // What the working files differ by changed with them, and
                 // so may their damage (a conflict record comes and goes
@@ -1952,6 +1974,10 @@ impl Workspace {
         }
         if let Some(part) = report["part"].as_str() {
             self.fetch_sketches(part);
+        }
+        // What waited for it opens.
+        if self.model.opening.is_some() {
+            self.follow_open();
         }
     }
 }

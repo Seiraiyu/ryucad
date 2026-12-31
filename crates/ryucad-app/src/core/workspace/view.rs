@@ -20,6 +20,9 @@ pub struct View {
     /// `ryucad focus`): the view frames it again, as it frames the first
     /// view (issue #211).
     pub refocused: bool,
+    /// The camera a refocus takes as it is, rather than framing: where
+    /// Back's part was left (#2403).
+    pub land_on: Option<Camera>,
     /// The Appearance window.
     pub appearance: crate::core::appearance::Editor,
     /// How the shown bodies look, as the daemon last said.

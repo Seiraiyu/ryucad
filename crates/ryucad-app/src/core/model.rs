@@ -1066,6 +1066,13 @@ pub struct Model {
     /// The part or assembly the window shows, as its participant's focus
     /// says; `None` for the project's model.
     pub focus: Option<String>,
+    /// What was opened and hasn't loaded yet (#2403): what was open stays
+    /// drawn and named until its report comes, so that the picture is
+    /// never of one thing and the name of another.
+    pub opening: Option<String>,
+    /// The open part that left the project, until something is opened: the
+    /// project's model shows in its place.
+    pub gone: Option<String>,
     /// Instances being dragged, by assembly and instance: where the last
     /// `assembly.solve` put them, drawn there until the move is written
     /// and the assembly's next report says where they are.
@@ -1159,6 +1166,16 @@ pub struct Model {
     pub(crate) drawn: (Option<String>, Vec<String>),
 }
 
+/// What [`Model::open`] did.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Opened {
+    /// It was open already.
+    Already,
+    /// It isn't loaded: ask for it, and open it again once it is.
+    Waits,
+    Now,
+}
+
 /// What the window calls the project's model: every part a project with no
 /// single root assembly shows.
 pub const PROJECTS_MODEL: &str = "The project's model";
@@ -1203,6 +1220,8 @@ impl Model {
         let mut part = Part::from_report(report);
         Self::mark(&self.marks, &mut part);
         let id = part.id.clone();
+        // Back in the project (an undo), it shows again.
+        self.gone.take_if(|g| *g == id);
         // The report says where everything is now.
         let dragged = self.preview.len();
         self.preview.retain(|(a, _), _| *a != id);
@@ -1597,6 +1616,12 @@ impl Model {
     /// Forgets a part, its meshes and its sketches.
     pub fn remove_part(&mut self, id: &str) {
         self.unshow(id);
+        if self.opening.as_deref() == Some(id) {
+            self.focus = self.opening.take();
+        }
+        if self.focus.as_deref() == Some(id) {
+            self.gone = Some(id.to_owned());
+        }
         self.parts.remove(id);
         self.listed.remove(id);
         self.meshes.retain(|(p, _), _| p != id);
@@ -2152,6 +2177,24 @@ impl Model {
         }
     }
 
+    /// Opens `part` (`None`: the project's model), or has it wait in
+    /// [`Model::opening`] until it is loaded. A newer opening replaces one
+    /// that waits.
+    pub fn open(&mut self, part: Option<String>) -> Opened {
+        self.opening = None;
+        if self.focus == part {
+            return Opened::Already;
+        }
+        if part.as_ref().is_some_and(|p| !self.parts.contains_key(p)) {
+            self.opening = part;
+            return Opened::Waits;
+        }
+        self.focus = part;
+        self.gone = None;
+        self.generation += 1;
+        Opened::Now
+    }
+
     /// What the window has open, by name (#2403): the one part or assembly
     /// it shows, or the project's model when that is several parts. `None`
     /// while there are no parts.
@@ -2607,13 +2650,53 @@ mod tests {
         assert_eq!(m.open_icon(), None);
         m.focus = Some("nut".into());
         assert_eq!(m.open_name(), Some("nut"));
-        // A focus on a part that is gone shows the project's model.
-        m.focus = Some("gone".into());
+        // The open part gone, the project's model shows, and undone, it
+        // does again.
+        m.remove_part("nut");
+        m.apply_part(&json!({"part": "pin", "revision": "r", "features": []}));
         assert_eq!(m.open_name(), Some("The project's model"));
-        m.focus = None;
+        assert_eq!(m.gone.as_deref(), Some("nut"));
+        m.apply_part(&json!({"part": "nut", "revision": "r", "features": []}));
+        assert_eq!((m.open_name(), &m.gone), (Some("nut"), &None));
+        m.remove_part("nut");
+        assert_eq!(m.open(None), Opened::Now);
+        assert_eq!(m.gone, None);
         m.apply_part(&json!({"part": "rig", "kind": "assembly", "revision": "r", "features": []}));
         assert_eq!(m.open_name(), Some("rig"), "the root assembly");
         assert_eq!(m.open_icon(), Some("assembly"));
+    }
+
+    /// #2403: a part that isn't loaded waits to open, and until then what
+    /// was open is what is drawn and named.
+    #[test]
+    fn a_part_not_loaded_waits_to_open() {
+        let empty = |id: &str| json!({"part": id, "revision": "r", "features": []});
+        let mut m = Model::default();
+        for id in ["bolt", "nut"] {
+            m.apply_part(&empty(id));
+        }
+        let some = |s: &str| Some(s.to_owned());
+        assert_eq!(m.open(some("bolt")), Opened::Now);
+        assert_eq!(m.open(some("bolt")), Opened::Already);
+        let drawn = m.generation;
+        assert_eq!(m.open(some("far")), Opened::Waits);
+        assert_eq!((m.open_name(), &m.opening), (Some("bolt"), &some("far")));
+        assert_eq!(m.generation, drawn, "nothing drawn changed");
+        // A newer opening replaces it, and what is open ends the wait.
+        assert_eq!(m.open(some("farther")), Opened::Waits);
+        assert_eq!(m.opening, some("farther"));
+        assert_eq!(m.open(some("bolt")), Opened::Already);
+        assert_eq!(m.opening, None);
+        // It opens once its report is in, a failed one too.
+        assert_eq!(m.open(some("far")), Opened::Waits);
+        m.apply_part(&json!({"part": "far", "error": {"code": "io", "message": "no"}}));
+        assert_eq!(m.open(some("far")), Opened::Now);
+        assert_eq!((m.open_name(), &m.opening), (Some("far"), &None));
+        // One that leaves the project as it waits is gone.
+        assert_eq!(m.open(some("late")), Opened::Waits);
+        m.remove_part("late");
+        assert_eq!((&m.opening, &m.gone), (&None, &some("late")));
+        assert_eq!(m.open_name(), Some("The project's model"));
     }
 
     /// #1027: the Properties tile's form is hidden while another part is

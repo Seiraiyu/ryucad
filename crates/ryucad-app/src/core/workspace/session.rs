@@ -31,6 +31,9 @@ pub struct Session {
     /// This window's own `xray.set` requests not yet answered: while any
     /// is, what the session says is older than the last press.
     pub(super) xray_asked: u32,
+    /// This window's own `view.focus` requests not yet answered, for what
+    /// is open likewise (#2403).
+    pub(super) focus_asked: u32,
     /// This window's own `section.set` requests not yet answered, for the
     /// planes likewise (#2667).
     pub(super) sections_asked: u32,
@@ -429,6 +432,8 @@ pub(crate) enum Asked {
     People,
     /// This window's own `visibility.set`.
     Hidden,
+    /// This window's own `view.focus`.
+    Focus,
     /// This window's own `xray.set`.
     Xray,
     Config,
@@ -524,6 +529,22 @@ impl Session {
                         .filter_map(|s| s.as_str().map(str::to_owned))
                         .collect();
                     self.people.generation += 1;
+                }
+                fx.then(Then::FollowFocus);
+            }
+            // The last one's answer is what the window has open; refused, it
+            // opens what the session has.
+            (Asked::Focus, a) => {
+                self.focus_asked = self.focus_asked.saturating_sub(1);
+                match a {
+                    Ok(a) => {
+                        if let Some(p) = mine {
+                            p.focus = a.result["focus"].as_str().map(str::to_owned);
+                            p.focus_by = Some(me.to_owned());
+                            self.people.generation += 1;
+                        }
+                    }
+                    Err(e) => fx.fail(e),
                 }
                 fx.then(Then::FollowFocus);
             }

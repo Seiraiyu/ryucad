@@ -2417,8 +2417,14 @@ impl View {
         // Showing another part frames it, as the first view frames the
         // model: whatever the camera was, the shown part may be elsewhere.
         if std::mem::take(&mut ws.view.refocused) {
-            self.framed = false;
             self.landing = None;
+            let left = ws.view.land_on.take();
+            self.framed = left.is_some();
+            if let Some(c) = left {
+                self.nav.turn = None;
+                self.nav.camera = c;
+                ws.share_camera(&self.nav.camera);
+            }
         }
         // Meshes arrive a body at a time: frame what has come so far, and
         // again as more comes, until it has all come. A part shown empty

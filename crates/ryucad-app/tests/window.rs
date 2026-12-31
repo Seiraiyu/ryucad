@@ -6312,6 +6312,21 @@ fn showing_a_part_frames_it() {
     h.run_steps(4);
     let t = target(&h);
     assert!(t[0] > -0.01 && t[0] < 0.02, "{t:?}");
+    // Told where to look from (Back, #2403), it lands there exactly and
+    // frames nothing.
+    let mut left = h.state().opened().view.nav.camera.clone();
+    left.eye[2] += 0.25;
+    left.target[2] += 0.25;
+    let o = h.state_mut().opened_mut();
+    o.ws.view.land_on = Some(left.clone());
+    o.ws.set_focus(Some("far".into()));
+    frames(&mut h, |a| {
+        a.opened().ws.idle() && a.opened().ws.model.focus.as_deref() == Some("far")
+    });
+    h.run_steps(4);
+    let o = h.state().opened();
+    assert_eq!(o.view.nav.camera, left);
+    assert_eq!(o.ws.view.land_on, None);
 }
 
 /// #673: a part shown while it is empty is framed as its geometry comes
