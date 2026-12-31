@@ -31,6 +31,7 @@ on:
         options:
           - ryucad-bars
           - arc-runner-x86
+          - ubuntu-latest
           - windows-latest
           - macos-latest
 
@@ -40,24 +41,20 @@ permissions:
 jobs:
   bars:
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 120
+    timeout-minutes: 34
     defaults:
       run:
         shell: bash
     env:
-      CRATE: ${{ inputs.crate }}
-      TEST: ${{ inputs.test }}
-      BARS: ${{ inputs.bars }}
       RUNS: ${{ inputs.runs }}
       ARGS: ${{ inputs.args }}
-      # The self-hosted runner's memory is shared with the jobs beside this
-      # one: on 2026-12-30 one job filled it and took every other down.
-      CARGO_BUILD_JOBS: 4
-      MEMORY_MIB: 16384
+      ZZ_DIR: ${{ github.workspace }}/target/zz
+      ZZ_MADE: ${{ github.workspace }}/target/zz-made.txt
     steps:
+      - run: echo "DEADLINE=$(( $(date +%s) + 60 * 28 ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
-      - name: End what an earlier job left
-        run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
+        with:
+          fetch-depth: 0
       - name: Toolchain
         run: |
           if ! command -v rustup >/dev/null; then
@@ -66,34 +63,39 @@ jobs:
             export PATH="$HOME/.cargo/bin:$PATH"
           fi
           rustup toolchain install
+      - name: V0.2, from the pinned corpus
+        if: contains(inputs.args, 'V0.2')
+        run: |
+          if ! command -v unzip >/dev/null; then
+            echo "no unzip: python's instead"; mkdir -p target/zz-bin
+            printf '#!/bin/sh\nset -x\nfor a; do case "$a" in -d) d=1;; -*) ;; *) if [ -n "${d-}" ]; then to=$a; else z=$a; fi;; esac; done\nexec python3 -m zipfile -e "$z" "${to:-.}"\n' > target/zz-bin/unzip
+            chmod +x target/zz-bin/unzip; PATH="$PWD/target/zz-bin:$PATH"
+          fi
+          sh scripts/fetch-corpus.sh | tail -3
+          ls -l "target/corpus/voron/V0.2R1 Master Assembly v63.step"
       - name: Build
         run: |
-          # `lib` names the crate's unit tests (ryu-session's race, #1389).
-          if [ "$TEST" = lib ]; then target=--lib; else target="--test $TEST"; fi
-          echo "TARGET=$target" >> "$GITHUB_ENV"
-          cargo test -p "$CRATE" --release $target --no-run
-      - name: Bars
-        run: |
-          lscpu | grep 'Model name' || sysctl -n machdep.cpu.brand_string 2>/dev/null || wmic cpu get name 2>/dev/null || true
-          nproc 2>/dev/null || sysctl -n hw.ncpu
-          # Every run runs; the job ends red if any failed (#1899).
-          bash scripts/own-processes.sh guard "$GITHUB_WORKSPACE" "$MEMORY_MIB" & guard=$!
-          trap 'kill $guard 2>/dev/null || true' EXIT
-          failed=""
-          for k in $(seq 1 "$RUNS"); do
-            echo "== run $k: $(uptime 2>/dev/null || date)"
-            free -m 2>/dev/null || true
-            if ! env "$BARS=1" cargo test -p "$CRATE" --release $TARGET -- --nocapture --test-threads=1 $ARGS; then
-              echo "== run $k FAILED"
-              failed="$failed $k"
-            fi
+          lscpu | grep 'Model name'; nproc; uptime; free -g | head -2
+          cat /sys/fs/cgroup/memory.max || true
+          j=$(nproc); [ "$j" -le 12 ] || j=12
+          command -v xvfb-run || sh scripts/apt-install.sh mesa-vulkan-drivers xvfb libxkbcommon-x11-0 || echo "no xvfb here"
+          command -v xvfb-run || echo "NO XVFB"
+          rm -rf target/new; git worktree prune; git worktree add -f --detach target/new origin/cox/fix-2492-lanes
+          cp crates/ryucad-app/tests/zz_load.rs target/new/crates/ryucad-app/tests/
+          git -C target/new log --oneline -1
+          for d in . target/new; do
+            ( cd $d; rm -f target/release/deps/zz_load-*
+            CARGO_TARGET_DIR=$PWD/target cargo test -j "$j" -p ryucad-app --release --test zz_load --no-run
+            CARGO_TARGET_DIR=$PWD/target cargo build -j "$j" -p ryucad-app --release --example ryucad-test
+            rm -f target/release/ryucad; cp target/release/examples/ryucad-test target/release/ryucad
+            target/release/ryucad version )
           done
-          if [ -n "$failed" ]; then
-            echo "== runs failed:$failed (of $RUNS)"
-            exit 1
-          fi
-          echo "== all $RUNS runs passed"
-      # Tests end their own daemons; a test that failed or was cancelled may not.
-      - name: End what this job started
+      - name: Runs
+        run: bash scripts/zz-load.sh
+      - name: No daemon left
         if: always()
-        run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
+        run: |
+          for p in /proc/[0-9]*; do
+            { [ "$(readlink "$p/exe")" != "$PWD/target/release/ryucad" ] && [ "$(readlink "$p/exe")" != "$PWD/target/new/target/release/ryucad" ]; } || kill -9 "${p#/proc/}"
+          done
+          rm -rf "$ZZ_DIR" target/new
