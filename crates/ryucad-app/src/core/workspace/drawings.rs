@@ -224,6 +224,8 @@ impl crate::core::drawings::Tile {
     /// What was asked for may never be answered (#849).
     pub(super) fn on_lost(&mut self) {
         self.wrote = None;
+        self.saving = false;
+        self.loading = false;
         self.drawn_waiting = false;
         self.drawn_again = false;
         self.list_waiting = false;
