@@ -819,6 +819,36 @@ pub struct Shown3d {
 
 /// A placeholder's colour: amber, translucent and hatched.
 pub const PLACEHOLDER: [u8; 3] = [230, 160, 40];
+/// Why a part's model isn't drawn, for its placeholder: `e`'s message,
+/// then what is behind it (ryucad's own error, or the mesher's `reason`
+/// and `cause`) and how often it was tried (#2589).
+pub fn why(e: &Value) -> String {
+    let Some(message) = e["message"].as_str() else {
+        return e.to_string();
+    };
+    let d = &e["details"];
+    let mut out = message.to_owned();
+    if let Some(own) = d["error"]["message"].as_str() {
+        out.push_str(&format!("\nryucad: {own}"));
+    } else {
+        let what = match d["reason"].as_str() {
+            Some("timeout") => Some("ryucad took too long and was stopped"),
+            Some("spawn") => Some("ryucad couldn't be started"),
+            Some("output") => Some("ryucad's answer couldn't be read"),
+            _ => None,
+        };
+        match (what, d["cause"].as_str()) {
+            (Some(w), Some(c)) => out.push_str(&format!("\n{w}: {c}")),
+            (Some(w), None) => out.push_str(&format!("\n{w}")),
+            (None, _) => {}
+        }
+    }
+    if let Some(n) = d["tries"].as_u64() {
+        out.push_str(&format!("\nTried {n} times"));
+    }
+    out
+}
+
 /// A placeholder's opacity.
 pub const PLACEHOLDER_ALPHA: u8 = 90;
 /// A ghost's opacity: a DNP part shown as a ghost.
@@ -1828,6 +1858,29 @@ pub(crate) mod tests {
         assert_eq!(v[9].colour, [0, 0, 255, 128]);
         assert_eq!(hex_colour("#0a0B0c"), Some([10, 11, 12]));
         assert_eq!(hex_colour("red"), None);
+    }
+
+    #[test]
+    fn a_placeholder_says_what_went_wrong() {
+        let e = |d: Value| json!({"code": "mesher_failed", "message": "no mesh", "details": d});
+        assert_eq!(
+            why(&e(
+                json!({"reason": "spawn", "cause": "Too many open files", "tries": 4})
+            )),
+            "no mesh\nryucad couldn't be started: Too many open files\nTried 4 times"
+        );
+        assert_eq!(
+            why(&e(json!({"reason": "timeout"}))),
+            "no mesh\nryucad took too long and was stopped"
+        );
+        assert_eq!(
+            why(&e(
+                json!({"error": {"code": "step_unreadable", "message": "line 3"}})
+            )),
+            "no mesh\nryucad: line 3"
+        );
+        assert_eq!(why(&e(json!({"reason": "too_old"}))), "no mesh");
+        assert_eq!(why(&json!("x")), "\"x\"");
     }
 
     #[test]

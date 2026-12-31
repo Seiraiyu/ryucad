@@ -42,9 +42,10 @@ fn frames_to(h: &mut Harness<'static, App>, what: &str, done: impl Fn(&App) -> b
             let w = h.state().opened().unwrap();
             let toasts: Vec<String> = w.toasts.shown().iter().map(|t| t.text.clone()).collect();
             panic!(
-                "the window never got {what}: toasts {toasts:?}, 3D error {:?}, meshes {:?}, held {:?}",
+                "the window never got {what}: toasts {toasts:?}, 3D error {:?}, meshes {:?}, errors {:?}, held {:?}",
                 w.view3d.error,
                 w.view3d.model.as_ref().map(|m| m.meshes.clone()),
+                w.view3d.mesh_errors,
                 w.view3d.meshes.keys().collect::<Vec<_>>()
             );
         }
