@@ -96,7 +96,7 @@ jobs:
         if: contains(inputs.args, 'looks')
         run: |
           sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" | tail -2 || true
-          p=$(ls /usr/lib/linux-tools*/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null | head -1); echo "perf: $p"
+          p=$(find /usr/lib -path "*linux*tools*" -name perf 2>/dev/null | sort | head -1 || true); echo "perf: $p"
           echo "PERF=$p" >> "$GITHUB_ENV"
       - name: Runs
         run: bash scripts/zz-load.sh
