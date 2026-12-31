@@ -119,15 +119,10 @@ impl Sent {
         }
     }
 
-    /// The window sent its own Go to (`view.show`): what comes back next
-    /// is the show, even where it lands on a view the window once sent.
-    pub fn show(&mut self) {
-        self.views.clear();
-    }
-
     /// Whether the window adopts its participant's view, `before` and
     /// `now` this notification: when the notification moved it, it shows
-    /// a sheet, and it is the window's own Go to or (with `follow_shows`)
+    /// a sheet, and it is the window's own Go to (whose answer says where
+    /// it landed too, [`Window::landed`]) or (with `follow_shows`)
     /// another's show. A view marked the window's own that is one of its
     /// recent `view.set`s is an echo, never adopted, even one come back
     /// after a newer send went: adopting it would move the window back
@@ -1349,7 +1344,7 @@ impl Window {
                 // scene arrives (plan 14.B).
                 self.blink.set(Side::Both);
                 self.show_board(board);
-                self.open_board = true;
+                self.front_board();
                 self.board_active = true;
                 if let Some(b) = self.board.as_mut() {
                     b.frame_ref = Some(reference.clone());
@@ -1468,7 +1463,7 @@ impl Window {
     /// is asked, the last one dropped when it was another board's.
     pub fn show_board(&mut self, id: &str) {
         self.hold_board(id);
-        self.open_board = true;
+        self.front_board();
     }
 
     /// The Board tile's board is `id`, its scene asked, whether or not the
@@ -1481,6 +1476,19 @@ impl Window {
             });
         }
         self.ask_board();
+    }
+
+    /// The Board tile opens in front. The last tile shown wins (#2543): a
+    /// board and a sheet can both be shown within one frame.
+    fn front_board(&mut self) {
+        self.open_board = true;
+        self.open_sheet = false;
+    }
+
+    /// The Sheet tile comes to the front, the last shown.
+    fn front_sheet(&mut self) {
+        self.open_sheet = true;
+        self.open_board = false;
     }
 
     /// Whether a sheet was shown since the last call: the app brings the
@@ -2137,7 +2145,7 @@ impl Window {
         if let Some(scene) = b.scene.as_ref() {
             b.frame = scene.finding_box(f);
         }
-        self.open_board = true;
+        self.front_board();
         self.described = None;
         self.selection = f.refs.clone();
         self.select.due();
@@ -2231,7 +2239,7 @@ impl Window {
     /// Board's.
     pub fn choose_sheet(&mut self, block: String, sheet: Option<String>, layer: Option<String>) {
         self.show(Some(block), sheet, layer);
-        self.open_sheet = true;
+        self.front_sheet();
     }
 
     /// The next (or previous) sheet in canvas order.
@@ -2249,10 +2257,10 @@ impl Window {
     }
 
     /// Opens a reference's sheet, selects it and frames it: `view.show` to
-    /// this window's own participant, its view adopted when it comes back
-    /// and the reference selected on its answer, so a Go to that moves
-    /// nothing (the same one again, something else picked between) still
-    /// selects. `block:` places open a block's first sheet.
+    /// this window's own participant, whose answer says where it landed.
+    /// The window adopts that and selects the reference, so a Go to that
+    /// moves nothing (the same one again, something else picked between)
+    /// still selects. `block:` places open a block's first sheet.
     pub fn go_to(&mut self, reference: &str) {
         // A library object (a comment pinned to one, ryueda 19.E) is shown
         // on the Library tile's page.
@@ -2266,7 +2274,6 @@ impl Window {
             return;
         }
         let me = self.me().to_owned();
-        self.sent.show();
         self.send(
             req("view.show", json!({"ref": reference, "participant": me})),
             Why::GoTo(reference.to_owned()),
@@ -3394,6 +3401,7 @@ impl Window {
                     self.selection = vec![r];
                     self.ask_props();
                 }
+                self.landed(&v["view"]);
             }
             Why::History => self.history = Some(History::read(&v)),
             Why::Changes { rev, part } => {
@@ -3644,6 +3652,20 @@ impl Window {
         self.board_moved_to(params["revision"].as_str());
     }
 
+    /// Adopts where the window's own Go to landed, from its answer. The
+    /// view is one the window has now, so the session's word of it, which
+    /// can come before or after, moves nothing more; and the echoes of
+    /// what it sent before the Go to stay echoes (#2543).
+    fn landed(&mut self, view: &Value) {
+        if !view.is_object() {
+            return;
+        }
+        use ryu_app::people::View;
+        let v = SheetView::from_json(view);
+        self.adopt(&v);
+        self.sent.set(v);
+    }
+
     /// Takes `v`'s sheet and camera, and its board when it shows one:
     /// that board, side and camera, the Board tile opened.
     fn adopt(&mut self, v: &SheetView) {
@@ -3657,12 +3679,12 @@ impl Window {
                     s.camera = Some(from_nm(c));
                 }
             }
-            self.open_board = true;
+            self.front_board();
             self.board_active = true;
         } else if v.block.is_some() {
             // In front of the Board tile, as a board comes to the front
             // (#2160).
-            self.open_sheet = true;
+            self.front_sheet();
             self.board_active = false;
         }
         if v.block.is_none() {
@@ -5365,41 +5387,7 @@ pub(crate) mod tests {
     }
 
     #[test]
-    fn go_to_r1_pan_go_to_r1_adopts_both() {
-        let mut sent = Sent::default();
-        let r1 = at("s2", 7, Some("me"));
-        sent.show();
-        assert!(sent.adopts(Some(&at("s1", 0, Some("me"))), &r1, "me", true));
-        // Adopted, the window sends where it is, then pans.
-        sent.set(at("s2", 7, None));
-        sent.set(at("s2", 9, None));
-        let panned = at("s2", 9, Some("me"));
-        assert!(
-            !sent.adopts(Some(&r1), &panned, "me", true),
-            "the pan's echo"
-        );
-        sent.show();
-        assert!(
-            sent.adopts(Some(&panned), &r1, "me", false),
-            "the same Go to again"
-        );
-    }
-
-    #[test]
     fn r1_r2_r1_adopts_each() {
-        // The window's own Go tos.
-        let mut sent = Sent::default();
-        let (r1, r2) = (at("s1", 7, Some("me")), at("s2", 3, Some("me")));
-        let mut was = at("s1", 0, Some("me"));
-        for v in [&r1, &r2, &r1] {
-            sent.show();
-            assert!(sent.adopts(Some(&was), v, "me", false), "{v:?}");
-            sent.set(SheetView {
-                shown_by: None,
-                ..v.clone()
-            });
-            was = v.clone();
-        }
         // An agent's shows, the window sending where each left it.
         let mut sent = Sent::default();
         let (r1, r2) = (at("s1", 7, Some("agent")), at("s2", 3, Some("agent")));
@@ -5655,6 +5643,72 @@ pub(crate) mod tests {
             ),
         );
         assert!(!w.take_open_board(), "its own echo");
+    }
+
+    /// The board view a window sent, as the session echoes it, and where a
+    /// Go to R1 lands (#2543).
+    fn board_then_r1() -> (Window, Value, Value) {
+        let mut w = Window::for_test_as("me");
+        w.show_board("b");
+        w.board_active(true);
+        w.board_moved_for_test([5, 5], 60_000);
+        assert!(
+            w.tick_for_test().iter().any(|r| r.method == "view.set"),
+            "the board's view goes"
+        );
+        assert!(w.take_open_board());
+        let echo = json!({"board": {"id": "b", "side": "top",
+            "camera": {"centre_nm": [5, 5], "zoom_nm_per_pt": 60_000}}, "shown_by": "me"});
+        let r1 = json!({"design": null, "block": "top", "sheet": "s1", "layer": null,
+            "camera": {"centre_nm": [7, 8], "zoom_nm_per_pt": 40_000}, "board": null,
+            "shown_by": "me"});
+        (w, echo, r1)
+    }
+
+    #[test]
+    fn a_late_echo_after_a_go_to_leaves_its_sheet_in_front() {
+        let (mut w, echo, r1) = board_then_r1();
+        w.go_to("top/r1");
+        w.note_for_test("participant.changed", participant("me", echo));
+        assert!(!w.take_open_board(), "its own board view, come back late");
+        w.note_for_test("participant.changed", participant("me", r1.clone()));
+        w.answer_for_test("view.show", json!({"ref": "top/r1", "view": r1}));
+        assert!(w.take_open_sheet() && !w.take_open_board());
+        assert!(!w.board_active);
+        assert_eq!(w.selection, ["top/r1"]);
+    }
+
+    #[test]
+    fn a_go_to_s_answer_shows_where_it_landed() {
+        // The answer first, then the session's word of it, which moves
+        // nothing: the window may have panned since.
+        let (mut w, _, r1) = board_then_r1();
+        w.go_to("top/r1");
+        w.answer_for_test("view.show", json!({"ref": "top/r1", "view": r1.clone()}));
+        assert!(w.take_open_sheet() && !w.take_open_board());
+        assert_eq!(w.shown.sheet.as_deref(), Some("s1"));
+        assert_eq!(w.camera, Some(from_nm(([7, 8], 40_000))));
+        w.note_for_test("participant.changed", participant("me", r1.clone()));
+        assert!(!w.take_open_sheet(), "taken once");
+        // Panned, then the same Go to again: it moves back, though the
+        // window once sent that very view.
+        w.camera = Some(from_nm(([9, 9], 40_000)));
+        w.go_to("top/r1");
+        w.answer_for_test("view.show", json!({"ref": "top/r1", "view": r1}));
+        assert_eq!(w.camera, Some(from_nm(([7, 8], 40_000))));
+        assert!(w.take_open_sheet());
+    }
+
+    #[test]
+    fn the_last_tile_shown_is_the_one_in_front() {
+        // Both within one frame: the app would open the Board tile last.
+        let mut w = Window::for_test_as("me");
+        w.show_board("b");
+        w.choose_sheet("top".into(), Some("s1".into()), None);
+        assert!(!w.take_open_board() && w.take_open_sheet());
+        w.choose_sheet("top".into(), Some("s1".into()), None);
+        w.show_board("b");
+        assert!(!w.take_open_sheet() && w.take_open_board());
     }
 
     #[test]
