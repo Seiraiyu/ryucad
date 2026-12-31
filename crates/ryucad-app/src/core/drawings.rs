@@ -641,6 +641,9 @@ impl Tile {
         settle(&mut form.value, &sent.value, read(|f| &f.value));
         settle(&mut form.precision, &sent.precision, read(|f| &f.precision));
         if sent.tolerance.dirty() {
+            if !form.tolerance.dirty() {
+                form.tolerance.chosen.clone_from(&sent.tolerance.chosen);
+            }
             form.tolerance.read.clone_from(&sent.tolerance.chosen);
         }
     }

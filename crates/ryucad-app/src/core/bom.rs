@@ -320,7 +320,9 @@ impl BomTab {
         let Some(e) = self.editing.as_mut().filter(|e| e.same_line(sent)) else {
             return;
         };
-        if e.text.trim() == sent.text.trim() {
+        // Opened again since and not typed in: it was sent before that.
+        let untyped = item_number(&e.text).ok() == e.was;
+        if untyped || e.text.trim() == sent.text.trim() {
             self.editing = None;
         } else {
             e.was = item_number(&sent.text).ok();

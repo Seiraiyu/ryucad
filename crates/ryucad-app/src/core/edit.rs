@@ -1114,14 +1114,14 @@ pub enum Why<T> {
 
 /// A value once `sent`, what Apply sent of it, is saved: `now` is what the
 /// file holds, if nobody changed it since. What was typed since stays
-/// typed over that.
+/// typed over that; a value read anew since, and not typed in, wasn't.
 pub fn settle(mine: &mut Field, sent: &Field, now: Option<&str>) {
     if !sent.dirty() {
         return;
     }
     let applied = sent.text.trim();
     let base = now.unwrap_or(applied);
-    if mine.text.trim() == applied {
+    if !mine.dirty() || mine.text.trim() == applied {
         mine.text = base.to_owned();
     }
     mine.read = base.to_owned();
@@ -1226,11 +1226,14 @@ impl DimForm {
         if fresh.revision != sent.revision {
             // Someone changed the part since, the value perhaps.
             let mut now = self.clone();
+            if !self.value.dirty() {
+                now.value.text = applied.to_owned();
+            }
             now.value.read = applied.to_owned();
             now.changed = None;
             return now.reloaded(v);
         }
-        if typed != applied {
+        if self.value.dirty() && typed != applied {
             fresh.value.text = typed.to_owned();
         }
         Some(fresh)

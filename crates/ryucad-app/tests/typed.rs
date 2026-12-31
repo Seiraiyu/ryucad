@@ -348,6 +348,37 @@ fn what_is_typed_after_a_dimensions_apply_isnt_saved_with_it() {
     assert_eq!(f.value.text, "36 mm");
 }
 
+/// A form closed and opened again before its refused save lands was never
+/// typed in: it shows what was saved.
+#[test]
+fn a_form_opened_again_before_its_save_lands_shows_what_was_saved() {
+    let p = Project::new().with_part();
+    let mut ws = form_open(&p);
+    param(&mut ws, "radius").text = "4 mm".into();
+    let _lib = dependency_added(&p, &mut ws);
+    ws.save_form();
+    ws.open_form(Some(("p".into(), "base".into())));
+    ws.open_form(Some(("p".into(), "boss".into())));
+    settled(&mut ws);
+    assert_eq!(boss(&p, "radius"), "4 mm");
+    let f = param(&mut ws, "radius");
+    assert_eq!((&*f.read, &*f.text), ("4 mm", "4 mm"));
+
+    let p = Project::new().with_sketch();
+    let d1 = || Some(("p".into(), "s".into(), "d1".into()));
+    let mut ws = open(&p);
+    ws.open_dimension(d1());
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && ws.forms.dimension.is_some()));
+    ws.forms.dimension.as_mut().unwrap().value.text = "30 mm".into();
+    let _lib = dependency_added(&p, &mut ws);
+    ws.save_dimension();
+    ws.open_dimension(None);
+    ws.open_dimension(d1());
+    settled(&mut ws);
+    let f = &ws.forms.dimension.as_ref().unwrap().value;
+    assert_eq!((&*f.read, &*f.text), ("30 mm", "30 mm"));
+}
+
 /// A parameter someone renamed: what was typed over it is listed, never
 /// written under the old name. The feature reading it changed with it.
 #[test]
@@ -724,6 +755,49 @@ fn what_is_typed_after_the_propertys_apply_isnt_saved_with_it() {
     }
 }
 
+/// The same for the panels: closed and opened again before what was
+/// applied lands, they show it, with nothing to apply.
+#[test]
+fn a_panel_opened_again_before_its_save_lands_shows_what_was_saved() {
+    let p = Project::new().with_sketch();
+    p.ok(&["pdm", "init"]);
+    p.ok(&["props", "set", "p", "number=100"]);
+    p.ok(&["param", "set", "--project", "wall=4 mm"]);
+
+    let mut ws = params_open(&p);
+    width(&mut ws).text = "30 mm".into();
+    let _lib = dependency_added(&p, &mut ws);
+    ws.save_params();
+    ws.show_params(None);
+    ws.show_params(Some("p"));
+    settled(&mut ws);
+    assert_eq!(parameter(&p, "p", "width"), "30 mm");
+    let w = width(&mut ws);
+    assert_eq!((&*w.read, &*w.text), ("30 mm", "30 mm"));
+    drop(ws);
+
+    let mut ws = open(&p);
+    ws.show_props(Some("p"));
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && ws.pdm.props.is_some()));
+    let number = |ws: &mut Workspace, text: Option<&str>| {
+        let props = &mut ws.pdm.props.as_mut().unwrap().props;
+        let f = props.iter_mut().find(|x| x.field.name == "number");
+        let f = &mut f.unwrap().field;
+        if let Some(t) = text {
+            f.text = t.into();
+        }
+        (f.read.clone(), f.text.clone())
+    };
+    number(&mut ws, Some("101"));
+    ws.deaf = true;
+    p.ok(&["param", "set", "--project", "wall=5 mm"]);
+    ws.save_props();
+    ws.show_props(None);
+    ws.show_props(Some("p"));
+    settled(&mut ws);
+    assert_eq!(number(&mut ws, None), ("101".into(), "101".into()));
+}
+
 /// Two bolts in assembly `frame`, its BOM shown, and `5` being typed as
 /// the bolt's item number.
 fn item_typed(p: &Project) -> (Workspace, String) {
@@ -878,4 +952,20 @@ fn what_is_typed_after_a_drawings_apply_stays_typed() {
     assert_eq!(dimension(&p)["tolerance"]["symmetric"], "0.4 mm");
     let form = ws.drawings.form.as_ref();
     assert!(form.is_some_and(|f| !f.dirty() && f.value.read == "0.4 mm"));
+}
+
+/// Another dimension chosen and this one again before its save lands: its
+/// form shows what was saved, with nothing to apply.
+#[test]
+fn a_drawings_form_opened_again_before_its_save_lands_shows_what_was_saved() {
+    let p = Project::new().with_drawing();
+    let mut ws = tolerance_typed(&p);
+    let _lib = dependency_added(&p, &mut ws);
+    ws.save_drawing_dimension();
+    ws.drawings.choose(None);
+    ws.drawings.choose(Some(Pick::Annotation("d1".into())));
+    settled(&mut ws);
+    assert_eq!(dimension(&p)["tolerance"]["symmetric"], "0.2 mm");
+    let form = ws.drawings.form.as_ref().expect("open");
+    assert_eq!((&*form.value.read, form.dirty()), ("0.2 mm", false));
 }
