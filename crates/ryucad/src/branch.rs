@@ -19,6 +19,9 @@ use std::path::{Path, PathBuf};
 /// shallow clone, whose counts aren't kept. Counting walks the history
 /// between the two, which over a repository's many branches takes far
 /// longer than the rest of `branch.list` (600 ms for 146 of them).
+///
+/// `branch.list` alone puts counts in, and each listing keeps only those of
+/// the branches it lists against its own head: at most one a branch.
 #[derive(Debug, Default, Clone)]
 pub(crate) struct Apart(BTreeMap<(String, String), (usize, usize)>);
 
@@ -37,6 +40,15 @@ impl Apart {
             self.0.insert(key, n);
         }
         Ok(n)
+    }
+
+    /// [`Apart::count`] for one whose count isn't kept if it is made.
+    pub(crate) fn look(&self, repo: &Repo, a: &str, b: &str) -> Result<(usize, usize)> {
+        match self.0.get(&(a.to_owned(), b.to_owned())) {
+            Some(n) => Ok(*n),
+            None if a == b => Ok((0, 0)),
+            None => repo.ahead_behind(a, b),
+        }
     }
 
     /// Takes in what `other` counted.
@@ -313,6 +325,16 @@ mod tests {
         assert_eq!(row(&v, "arm")["ahead"], 1);
         assert_eq!(row(&v, "arm")["behind"], 1);
         assert_eq!(s.caches().apart().0.len(), 1, "the old head's count stayed");
+
+        // The other branch moves on: its new tip is counted, and the old
+        // tip's count goes.
+        git(&root, &["switch", "-q", "arm"]);
+        git(&root, &["commit", "-q", "--allow-empty", "-m", "further"]);
+        git(&root, &["switch", "-q", "main"]);
+        let v = call(s, "branch.list", json!({})).unwrap();
+        assert_eq!(row(&v, "arm")["ahead"], 2);
+        assert_eq!(row(&v, "arm")["behind"], 1);
+        assert_eq!(s.caches().apart().0.len(), 1, "the old tip's count stayed");
     }
 
     /// A shallow clone's history can grow under commits it has: its
