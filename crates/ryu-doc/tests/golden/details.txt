@@ -1772,6 +1772,27 @@ bom_line_twice exit 1 "BOM line twice"
   child str The item its representation places too.
   first str Two own lines alike: the earlier line (#1164).
 
+bom_unread exit 1 "BOM unread"
+  item str The item whose BOM it is.
+  product str The product of the representation.
+  project str The project ID of the representation.
+  part str The representation's part: the assembly or design read.
+  format num The file's format, when it is newer than what is read.
+  supported num The newest format read, when the file's is newer.
+  feature str The assembly's feature the file is.
+  child str The placed part the file is of, when it is a line all the same.
+  rev str What it was read at: `working` or a commit.
+  cause obj The reader's own error.
+
+bom_uncounted exit 1 "BOM uncounted"
+  item str The item whose BOM it is.
+  product str The product of the representation.
+  project str The project ID of the representation.
+  part str The representation's part: the assembly read.
+  feature str The pattern.
+  rev str What it was read at: `working` or a commit.
+  cause obj Why its copies can't be counted, the reader's own error.
+
 bom_cycle exit 1 "BOM cycle"
   item str The first item of the cycle.
   cycle arr The items of the cycle, in order.

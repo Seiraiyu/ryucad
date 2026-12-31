@@ -38,7 +38,8 @@ pub fn target(cat: &Catalogue, id: &Id) -> Target {
 /// line (`{item, number, via: "own", line, quantity}`) or by a line of
 /// one of their representations read at `at` (`{item, number, via:
 /// <product>, key, quantity, rev}`). Representations are read only when
-/// `t` has any; one that can't be read is a problem, not a failure.
+/// `t` has any; one that can't be read is a problem, not a failure, and
+/// so is a file of one whose placements its lines are missing (#2550).
 pub fn rows<'a>(
     own: &ProjectId,
     items: impl Iterator<Item = (&'a Id, &'a Item)>,
@@ -93,6 +94,13 @@ pub fn rows_of<'a>(
             match reps.lines(link, at) {
                 Err(e) => problems.push(json!(e.with("item", id))),
                 Ok(read) => {
+                    problems.extend(
+                        read.unread
+                            .iter()
+                            .map(|u| u.fault(id, link, &read.rev))
+                            .filter(crate::bom::incomplete)
+                            .map(|f| json!(f.error)),
+                    );
                     for rl in &read.lines {
                         let Some(p) = rl.project.as_ref() else {
                             continue;

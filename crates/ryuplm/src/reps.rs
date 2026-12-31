@@ -246,11 +246,122 @@ pub struct RepLine {
     pub refdes: Option<String>,
 }
 
+/// What reading a representation lost, or couldn't judge (#2550).
+#[derive(Clone, Debug, PartialEq)]
+pub struct Unread {
+    /// The file it is about, in the representation's project.
+    pub path: String,
+    pub what: Lost,
+    /// The reader's error.
+    pub cause: Error,
+}
+
+/// What an [`Unread`] means for the lines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lost {
+    /// The file can't be read: what it places is missing.
+    File,
+    /// This pattern reads, but what it follows or copies doesn't, or isn't
+    /// there: its copies are missing until the files are mended.
+    Copies(Id),
+    /// This pattern's files are sound, but its copies can't be counted
+    /// here: only a rebuild knows a fill's, and a part at a release label
+    /// isn't resolved. Missing, with nothing to mend.
+    Uncounted(Id),
+    /// This placed part is a line all the same: only its own file doesn't
+    /// read.
+    Listed(Id),
+}
+
+impl Unread {
+    /// Its fault on item `id`, whose link it was read through:
+    /// `bom_unread`, an error when the lines are short, a warning when the
+    /// part is listed; `bom_uncounted`, a warning, for copies nobody can
+    /// mend.
+    pub fn fault(&self, id: &Id, link: &crate::item::Link, rev: &str) -> crate::fault::Fault {
+        use crate::fault::{Fault, Severity};
+        let d = &self.cause.details;
+        let why = match (d["format"].as_u64(), d["supported"].as_u64()) {
+            // The reader's message names the program its format is of.
+            (Some(f), Some(s)) if self.cause.code == Code::FormatTooNew => {
+                let reader = match link.product.as_str() {
+                    "ryucad" => "ryuplm",
+                    other => other,
+                };
+                format!("it has format {f}, and this {reader} reads up to {s}; upgrade {reader}")
+            }
+            _ => self.cause.message.clone(),
+        };
+        let of = format!("item {id}: {} {}", link.product, link.part);
+        let path = &self.path;
+        let (code, severity, message) = match &self.what {
+            Lost::File => (
+                Code::BomUnread,
+                Severity::Error,
+                format!(
+                    "{of}: {path} can't be read, so what it places is missing from the BOM: {why}"
+                ),
+            ),
+            Lost::Copies(p) => (
+                Code::BomUnread,
+                Severity::Error,
+                format!(
+                    "{of}: the copies pattern {p} places are missing from the BOM, because of {path}: {why}"
+                ),
+            ),
+            Lost::Uncounted(p) => {
+                let at = match rev {
+                    "working" => String::new(),
+                    commit => format!(" --rev {commit}"),
+                };
+                (
+                    Code::BomUncounted,
+                    Severity::Warning,
+                    format!(
+                        "{of}: how many copies pattern {p} places is unknown, not zero, and they are missing from the BOM: {why}; `ryucad inspect {}{at}` in its project rebuilds the assembly and lists every place",
+                        link.part
+                    ),
+                )
+            }
+            Lost::Listed(c) => (
+                Code::BomUnread,
+                Severity::Warning,
+                format!("{of}: places {c}, whose {path} can't be read; its line is counted: {why}"),
+            ),
+        };
+        let mut e = Error::new(code, message)
+            .with("item", id)
+            .with("product", &link.product)
+            .with("project", &link.project)
+            .with("part", &link.part)
+            .with("path", path)
+            .with("rev", rev)
+            .with("cause", &self.cause);
+        // `supported` only beside a newer format: a reader tells a file
+        // newer than its program from a broken one by it.
+        let keys: &[&str] = match self.cause.code {
+            Code::FormatTooNew => &["format", "supported", "feature"],
+            _ => &["feature"],
+        };
+        for &k in keys {
+            if let Some(v) = d.get(k) {
+                e = e.with(k, v);
+            }
+        }
+        if let Lost::Listed(c) = &self.what {
+            e = e.with("child", c);
+        }
+        Fault::of(severity, e)
+    }
+}
+
 /// The lines one representation gave, and the revision they were read
 /// at: `working`, or a commit.
-#[derive(Clone, Debug, PartialEq, Eq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Read {
     pub lines: Vec<RepLine>,
+    /// What couldn't be read, never dropped without a word (#2550).
+    pub unread: Vec<Unread>,
     pub rev: String,
     /// What it is ([`Shape`]).
     pub shape: Shape,
@@ -306,12 +417,13 @@ pub fn unresolved(link: &crate::item::Link, why: &str) -> Error {
 }
 
 /// Representation lines held in memory, by what a link names, and each
-/// one's shape when it isn't [`Shape::Plain`]: for tests, the golden and
-/// fuzzing.
+/// one's shape when it isn't [`Shape::Plain`], and what of it can't be
+/// read: for tests, the golden and fuzzing.
 #[derive(Clone, Debug, Default)]
 pub struct Fixed(
     pub BTreeMap<(String, ProjectId, Id), Vec<RepLine>>,
     pub BTreeMap<(String, ProjectId, Id), Shape>,
+    pub BTreeMap<(String, ProjectId, Id), Vec<Unread>>,
 );
 
 impl Reps for Fixed {
@@ -328,6 +440,7 @@ impl Reps for Fixed {
             .ok_or_else(|| unresolved(link, "it isn't held"))?;
         Ok(Read {
             lines,
+            unread: self.2.get(&k).cloned().unwrap_or_default(),
             rev: at.text().to_owned(),
             shape: self.1.get(&k).cloned().unwrap_or_default(),
         })
@@ -342,8 +455,9 @@ pub const RYUEDA_EXE: &str = "RYUEDA_EXE";
 /// `<project>:<id>` another project's, `<alias>/<id>` of no known
 /// project. A line of `kind` `board` (`board/<id>`) is the design's own
 /// project's bare board (#1657). A line whose every occurrence is DNP (quantity 0) buys
-/// nothing and is left out. Anything else is `item_link_unresolved`.
-pub fn eda_answer(stdout: &[u8], own: &ProjectId) -> Result<Vec<RepLine>> {
+/// nothing and is left out. The answer's `problems` are the files ryueda
+/// couldn't read (#2550). Anything else is `item_link_unresolved`.
+pub fn eda_answer(stdout: &[u8], own: &ProjectId) -> Result<(Vec<RepLine>, Vec<Unread>)> {
     let bad = |why: String| {
         Error::new(
             Code::ItemLinkUnresolved,
@@ -410,7 +524,28 @@ pub fn eda_answer(stdout: &[u8], own: &ProjectId) -> Result<Vec<RepLine>> {
             refdes: Some(text("refdes")).filter(|s| !s.is_empty()),
         });
     }
-    Ok(out)
+    let mut unread = Vec::new();
+    for p in r
+        .get("problems")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+    {
+        // A newer ryueda's code this ryuplm doesn't know is still said.
+        let cause = serde_json::from_value(p.clone()).unwrap_or_else(|_| {
+            let message = p.get("message").and_then(Value::as_str);
+            let mut e = Error::new(Code::Internal, message.unwrap_or("ryueda gave no reason"));
+            e.details = p.get("details").cloned().unwrap_or(Value::Null);
+            e.with("code", p.get("code"))
+        });
+        let path = cause.details["path"].as_str().unwrap_or("a file");
+        unread.push(Unread {
+            path: path.to_owned(),
+            what: Lost::File,
+            cause,
+        });
+    }
+    Ok((out, unread))
 }
 
 /// The executable [`RYUEDA_EXE`] names, else `ryueda` on PATH.
@@ -428,7 +563,7 @@ pub fn eda_lines_with(
     own: &ProjectId,
     part: &Id,
     rev: Option<&str>,
-) -> Result<Vec<RepLine>> {
+) -> Result<(Vec<RepLine>, Vec<Unread>)> {
     let mut cmd = std::process::Command::new(exe);
     cmd.arg("-C")
         .arg(dir)
@@ -459,7 +594,11 @@ pub fn eda_lines_with(
 /// `project`) as lines: ryupdm's indented BOM one level deep, each row its
 /// part, project (`own` for the project's own parts), instance count and
 /// item number. A plain part has none. `cache` is the structure reader's,
-/// kept by the caller across the parts of one project (#1656).
+/// kept by the caller across the parts of one project (#1656). With them,
+/// what couldn't be read (#2550): the tree's own problems (a placement or
+/// a pattern), the part's own file, and the files of placed parts at
+/// `working`, whose lines stand. A part placed at a release label isn't
+/// resolved here (no history is given), so its files aren't judged.
 #[cfg(feature = "cad")]
 pub fn cad_lines(
     src: &dyn Source,
@@ -467,11 +606,51 @@ pub fn cad_lines(
     cache: &mut ryupdm::structure::Cache,
     own: &ProjectId,
     part: &Id,
-) -> Result<Vec<RepLine>> {
+) -> Result<(Vec<RepLine>, Vec<Unread>)> {
     use ryucad_doc::doc::assembly::Rev;
     let mut reader = ryupdm::structure::Reader::new(src, project, None, None, cache);
     let tree = ryupdm::bom::tree(&mut reader, part, &Rev::Working, Some(1))?;
-    Ok(tree
+    let unread = |e: &Error, fallback: String, what: Lost| Unread {
+        path: e.details["path"].as_str().map_or(fallback, str::to_owned),
+        what,
+        cause: e.clone(),
+    };
+    let mut lost = Vec::new();
+    // What kind of part it is isn't known, so neither is what it places.
+    if let Ok(n) = &tree.node
+        && let Err(e) = &n.part.file
+    {
+        lost.push(unread(e, format!("parts/{part}/part.json"), Lost::File));
+    }
+    for e in &tree.problems {
+        let feature = e.details["feature"].as_str().unwrap_or_default();
+        let at = format!("parts/{part}/features/{feature}.json");
+        let mut u = unread(e, at, lost_by(project, part, feature, e));
+        // The reader was given no releases, so its "isn't official yet"
+        // was never checked (#2562).
+        if e.code == Code::LabelNotOfficial
+            && let (Some(p), Some(l)) = (e.details["part"].as_str(), e.details["label"].as_str())
+        {
+            u.cause.message = format!(
+                "it follows {p} at its release {l}, and ryuplm doesn't look up releases here"
+            );
+        }
+        lost.push(u);
+    }
+    for c in tree.children.iter().filter(|c| c.rev == Rev::Working) {
+        let (e, file) = match &c.node {
+            Err(e) => (e, "part.json"),
+            Ok(n) => match (&n.part.file, &n.properties) {
+                (Err(e), _) => (e, "part.json"),
+                // Whether it is a reference part, in no BOM, isn't known.
+                (_, Err(e)) => (e, "properties.json"),
+                _ => continue,
+            },
+        };
+        let at = format!("parts/{}/{file}", c.part);
+        lost.push(unread(e, at, Lost::Listed(c.part.clone())));
+    }
+    let lines = tree
         .children
         .iter()
         .map(|c| RepLine {
@@ -482,7 +661,53 @@ pub fn cad_lines(
             find: c.item.map(|n| n.to_string()),
             refdes: None,
         })
-        .collect())
+        .collect();
+    Ok((lines, lost))
+}
+
+/// What the structure reader's problem `e` with `feature` of `part` lost:
+/// the feature's own file, or the copies of a pattern that reads.
+#[cfg(feature = "cad")]
+fn lost_by(
+    project: &ryucad_doc::doc::project::Project,
+    part: &Id,
+    feature: &str,
+    e: &Error,
+) -> Lost {
+    use ryucad_doc::doc::files::Feature;
+    use ryucad_doc::doc::pattern::Kind;
+    let (Ok(p), Ok(fid)) = (project.part(part), Id::parse(feature, "feature")) else {
+        return Lost::File;
+    };
+    let Some(Ok(Feature::InstancePattern(pattern))) = p.features.get(&fid) else {
+        return Lost::File;
+    };
+    // The feature it follows, through parts of this project; one at a
+    // release label the reader couldn't resolve says so itself.
+    let follows_a_fill = || {
+        let on = pattern.form.driver()?;
+        let mut at = p;
+        for step in &on.instance {
+            let Some(Ok(Feature::Instance(i))) = at.features.get(step) else {
+                return None;
+            };
+            at = project.part(&i.part).ok()?;
+        }
+        match at.features.get(&on.feature) {
+            Some(Ok(Feature::Pattern(x))) => Some(matches!(x.kind, Kind::Fill { .. })),
+            _ => None,
+        }
+    };
+    let here = match e.code {
+        Code::LabelNotOfficial | Code::DependencyNotFetched => true,
+        Code::NotFound => follows_a_fill() == Some(true),
+        _ => false,
+    };
+    if here {
+        Lost::Uncounted(fid)
+    } else {
+        Lost::Copies(fid)
+    }
 }
 
 /// The PCBA document a ryucad part's instances place occurrences of,
@@ -522,6 +747,9 @@ pub fn commit_hex(repo: &gix::Repository, rev: &str) -> Result<String> {
         .id
         .to_string())
 }
+
+/// A representation's lines, what of it couldn't be read, and its shape.
+type Parts = (Vec<RepLine>, Vec<Unread>, Shape);
 
 /// Representation lines read from disk: projects found by an [`Index`],
 /// ryucad's in process, ryueda's through its executable, each link and
@@ -597,17 +825,19 @@ impl Disk {
         // Whatever a product's reader refuses with (its own not-found, a
         // file that doesn't read, ryueda's answer) is this link's
         // `item_link_unresolved`, the reader's error kept as its cause.
-        let (lines, shape) = self
+        let (lines, unread, shape) = self
             .product_lines(&dir, link, commit.as_deref())
             .map_err(|e| unresolved(link, &e.message).with("cause", &e))?;
         Ok(Read {
             lines,
+            unread,
             rev: commit.unwrap_or_else(|| "working".to_owned()),
             shape,
         })
     }
 
-    /// The lines and shape of `link`'s representation in `dir`, at `commit` when
+    /// The lines of `link`'s representation in `dir`, what of it couldn't be
+    /// read, and its shape, at `commit` when
     /// given (the catalogue's commit, the representation being in its work
     /// tree), else its working files.
     fn product_lines(
@@ -615,7 +845,7 @@ impl Disk {
         dir: &Path,
         link: &crate::item::Link,
         commit: Option<&str>,
-    ) -> Result<(Vec<RepLine>, Shape)> {
+    ) -> Result<Parts> {
         match link.product.as_str() {
             "ryueda" => {
                 // Only a design has a BOM; a library component is a leaf.
@@ -630,11 +860,11 @@ impl Disk {
                     _ => crate::source::Folder(dir).read(&design)?.is_some(),
                 };
                 if there {
-                    let lines =
+                    let (lines, unread) =
                         eda_lines_with(&ryueda_exe(), dir, &link.project, &link.part, commit)?;
-                    Ok((lines, Shape::Design))
+                    Ok((lines, unread, Shape::Design))
                 } else {
-                    Ok((Vec::new(), Shape::Plain))
+                    Ok((Vec::new(), Vec::new(), Shape::Plain))
                 }
             }
             "ryucad" => self.cad(dir, link, commit),
@@ -646,12 +876,7 @@ impl Disk {
     }
 
     #[cfg(feature = "cad")]
-    fn cad(
-        &mut self,
-        dir: &Path,
-        link: &crate::item::Link,
-        commit: Option<&str>,
-    ) -> Result<(Vec<RepLine>, Shape)> {
+    fn cad(&mut self, dir: &Path, link: &crate::item::Link, commit: Option<&str>) -> Result<Parts> {
         let key = (dir.to_path_buf(), commit.map(str::to_owned));
         if !self.projects.contains_key(&key) {
             let loaded = self.load(dir, commit);
@@ -661,7 +886,7 @@ impl Disk {
             }
             self.projects.insert(key.clone(), loaded);
         }
-        let (lines, pcba) = {
+        let (lines, unread, pcba) = {
             let loaded = match self.projects.get_mut(&key) {
                 Some(Ok(l)) => l,
                 Some(Err(e)) => return Err(e.clone()),
@@ -672,14 +897,14 @@ impl Disk {
                 Some(files) => files,
                 None => &folder,
             };
-            let lines = cad_lines(
+            let (lines, unread) = cad_lines(
                 src,
                 &loaded.project,
                 &mut loaded.cache,
                 &link.project,
                 &link.part,
             )?;
-            (lines, pcba_file(&loaded.project, &link.part))
+            (lines, unread, pcba_file(&loaded.project, &link.part))
         };
         let shape = match pcba {
             Some(path) => Shape::Pcba {
@@ -687,7 +912,7 @@ impl Disk {
             },
             None => Shape::Plain,
         };
-        Ok((lines, shape))
+        Ok((lines, unread, shape))
     }
 
     /// The ryueda project the PCBA document at `path` came from (its
@@ -736,7 +961,7 @@ impl Disk {
         _dir: &Path,
         _link: &crate::item::Link,
         _commit: Option<&str>,
-    ) -> Result<(Vec<RepLine>, Shape)> {
+    ) -> Result<Parts> {
         Err(Error::new(
             Code::ItemLinkUnresolved,
             "this ryuplm was built without ryucad's reader (feature cad)",
@@ -1024,7 +1249,7 @@ pub(crate) mod tests {
     #[test]
     fn ryuedas_answer_reads_as_lines() {
         let id = |s: &str| Id::parse(s, "part").unwrap();
-        let lines = eda_answer(eda_stdout(&pid(5)).as_bytes(), &pid(4)).unwrap();
+        let (lines, _) = eda_answer(eda_stdout(&pid(5)).as_bytes(), &pid(4)).unwrap();
         assert_eq!(
             lines,
             [
@@ -1064,6 +1289,43 @@ pub(crate) mod tests {
         }
     }
 
+    /// #2550: what ryueda couldn't read is kept, whatever its code.
+    #[test]
+    fn ryuedas_problems_are_kept() {
+        let mut v: Value = serde_json::from_str(&eda_stdout(&pid(5))).unwrap();
+        v["result"]["problems"] = serde_json::json!([
+            {"code": "format_too_new", "message": "this file has format 99; this ryueda reads up to 9",
+             "details": {"path": "boards/main/board.json", "format": 99, "supported": 9}},
+            {"code": "a_later_ryuedas", "message": "it broke", "details": {"path": "x.json"}},
+        ]);
+        let (lines, unread) = eda_answer(v.to_string().as_bytes(), &pid(4)).unwrap();
+        assert_eq!(lines.len(), 3);
+        let link = crate::item::Link {
+            product: "ryueda".into(),
+            project: pid(4),
+            part: Id::parse("main", "part").unwrap(),
+        };
+        let id = Id::parse("0000000000001", "item").unwrap();
+        let f: Vec<_> = unread
+            .iter()
+            .map(|u| u.fault(&id, &link, "working"))
+            .collect();
+        assert!(
+            f.iter()
+                .all(|f| f.is_error() && f.error.code == Code::BomUnread)
+        );
+        let m = &f[0].error.message;
+        assert!(m.contains("boards/main/board.json"), "{m}");
+        assert!(
+            m.contains("format 99, and this ryueda reads up to 9"),
+            "{m}"
+        );
+        assert_eq!(f[0].error.details["supported"], 9);
+        assert!(f[1].error.message.contains("x.json"));
+        assert!(f[1].error.message.contains("it broke"));
+        assert!(f[1].error.details.get("supported").is_none());
+    }
+
     #[test]
     fn lines_held_in_memory_and_a_missing_executable() {
         let link = crate::item::Link {
@@ -1076,7 +1338,9 @@ pub(crate) mod tests {
         assert_eq!(e.code, Code::ItemLinkUnresolved);
         fixed.0.insert(
             ("ryueda".into(), pid(4), link.part.clone()),
-            eda_answer(eda_stdout(&pid(5)).as_bytes(), &pid(4)).unwrap(),
+            eda_answer(eda_stdout(&pid(5)).as_bytes(), &pid(4))
+                .unwrap()
+                .0,
         );
         let r = fixed.lines(&link, &At::Commit("abc".into())).unwrap();
         assert_eq!((r.lines.len(), r.rev.as_str()), (3, "abc"));
@@ -1116,7 +1380,7 @@ pub(crate) mod tests {
             {"part": "board/r10k", "quantity": 2, "value": "10k", "footprint": "R0603",
                 "refdes": "R1,R2"},
         ]}});
-        let lines = eda_answer(out.to_string().as_bytes(), &pid(4)).unwrap();
+        let (lines, _) = eda_answer(out.to_string().as_bytes(), &pid(4)).unwrap();
         assert_eq!(
             (lines[0].project.clone(), lines[0].part.to_string()),
             (Some(pid(4)), "mi637mewmf".to_owned())
@@ -1152,7 +1416,7 @@ pub(crate) mod tests {
         let project = ryucad_doc::doc::project::Project::load_from(&mech, &src).unwrap();
         let mut cache = ryupdm::structure::Cache::new();
         let crusher = Id::parse("crusher", "part").unwrap();
-        let lines = cad_lines(&src, &project, &mut cache, &pid(3), &crusher).unwrap();
+        let (lines, _) = cad_lines(&src, &project, &mut cache, &pid(3), &crusher).unwrap();
         let got: Vec<(String, u64)> = lines
             .iter()
             .map(|l| (l.part.to_string(), l.quantity))
@@ -1168,7 +1432,7 @@ pub(crate) mod tests {
         )
         .unwrap();
         let mut cache = ryupdm::structure::Cache::new();
-        let lines = cad_lines(&src, &project, &mut cache, &pid(3), &crusher).unwrap();
+        let (lines, _) = cad_lines(&src, &project, &mut cache, &pid(3), &crusher).unwrap();
         assert_eq!(lines.len(), 3);
     }
 
@@ -1188,7 +1452,7 @@ pub(crate) mod tests {
         let project =
             ryucad_doc::doc::project::Project::load_from(&top.join("mech"), &src).unwrap();
         let mut cache = ryupdm::structure::Cache::new();
-        let lines = cad_lines(&src, &project, &mut cache, &pid(3), &id("frame")).unwrap();
+        let (lines, _) = cad_lines(&src, &project, &mut cache, &pid(3), &id("frame")).unwrap();
         let got: Vec<(String, Option<ProjectId>, u64)> = lines
             .iter()
             .map(|l| (l.part.to_string(), l.project.clone(), l.quantity))
@@ -1204,6 +1468,7 @@ pub(crate) mod tests {
         assert!(
             cad_lines(&src, &project, &mut cache, &pid(3), &id("bolt"))
                 .unwrap()
+                .0
                 .is_empty()
         );
         // Through the disk reader, found by the index, read once.
