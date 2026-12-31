@@ -1,0 +1,176 @@
+name: scratch installers
+on:
+  push:
+    branches: ["scratch/installers-02"]
+permissions:
+  contents: read
+jobs:
+  installers:
+    name: installers on ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          # Rare runs: their caches would only evict the fast CI's.
+          save-if: false
+      - run: cargo build --locked --release -p ryucad -p ryucad-app -p ryueda -p ryueda-app -p ryudfm -p ryuplm -p ryuplm-app
+      - if: runner.os == 'Linux'
+        run: |
+          shellcheck install.sh scripts/test-install.sh scripts/smoke.sh scripts/fetch-dfm-corpus.sh scripts/export-pcba.sh scripts/fetch-corpus.sh scripts/fetch-import-corpus.sh
+          shellcheck install-ryueda.sh scripts/test-install-ryueda.sh scripts/smoke-ryueda.sh scripts/skills-pitfalls.sh scripts/stamp-version.sh scripts/fetch-schematic-refs.sh scripts/python-dist.sh scripts/notes-start-tag.sh scripts/nightly-issues.sh
+          shellcheck install-ryudfm.sh scripts/test-install-ryudfm.sh scripts/smoke-ryudfm.sh
+          shellcheck install-ryuplm.sh scripts/test-install-ryuplm.sh scripts/smoke-ryuplm.sh
+          shellcheck scripts/e2e/*/*.sh
+          shellcheck scripts/e2e-summary.sh scripts/test-e2e-summary.sh scripts/e2e-skills.sh scripts/test-e2e-skills.sh
+          sh scripts/test-e2e-summary.sh
+          sh scripts/test-e2e-skills.sh
+      - if: runner.os == 'Linux'
+        name: the desktop entry and MIME type the installer registers
+        run: |
+          sudo apt-get update && sudo apt-get install -y desktop-file-utils libxml2-utils
+          desktop-file-validate packaging/linux/ryucad.desktop
+          xmllint --noout packaging/linux/ryucad.xml
+          desktop-file-validate packaging/linux/ryueda.desktop
+          xmllint --noout packaging/linux/ryueda.xml
+          desktop-file-validate packaging/linux/ryuplm.desktop
+          xmllint --noout packaging/linux/ryuplm.xml
+      - if: runner.os == 'macOS'
+        name: ryucad.app's Info.plist and ryueda's launcher
+        run: |
+          plutil -lint packaging/macos/Info.plist
+          osacompile -o "$RUNNER_TEMP/ryueda.app" packaging/macos/ryueda.applescript
+          osacompile -o "$RUNNER_TEMP/ryuplm.app" packaging/macos/ryuplm.applescript
+      - if: runner.os == 'Linux'
+        name: a software graphics adapter for the app's smoke run
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+      - name: ryueda's smoke test
+        shell: bash
+        run: |
+          x=""
+          [ "$RUNNER_OS" = Windows ] && x=".exe"
+          sh scripts/smoke-ryueda.sh "target/release/ryueda$x" "" "target/release/ryueda-app$x"
+        env:
+          RYUEDA_REQUIRE_GPU: ${{ runner.os != 'macOS' && '1' || '' }}
+          # Its PCBA, for ryucad's smoke test to import (ryueda 9.D).
+          RYUEDA_SMOKE_MCAD: target/smoke-pcba
+      - name: smoke test
+        shell: bash
+        run: |
+          x=""
+          [ "$RUNNER_OS" = Windows ] && x=".exe"
+          sh scripts/smoke.sh "target/release/ryucad$x" "target/release/ryucad-app$x"
+        env:
+          RYUCAD_REQUIRE_GPU: ${{ runner.os != 'macOS' && '1' || '' }}
+          # ryueda's smoke test's small board's PCBA (ryueda 9.D).
+          RYUCAD_SMOKE_PCBA: target/smoke-pcba
+      - name: ryudfm's smoke test
+        shell: bash
+        run: |
+          x=""
+          [ "$RUNNER_OS" = Windows ] && x=".exe"
+          sh scripts/smoke-ryudfm.sh "target/release/ryudfm$x"
+      - name: ryuplm's smoke test
+        shell: bash
+        run: |
+          x=""
+          [ "$RUNNER_OS" = Windows ] && x=".exe"
+          sh scripts/smoke-ryuplm.sh "target/release/ryuplm$x" "target/release/ryuplm-app$x"
+        env:
+          RYUPLM_REQUIRE_GPU: ${{ runner.os != 'macOS' && '1' || '' }}
+      - if: runner.os != 'Windows'
+        run: sh scripts/test-install.sh
+      - if: runner.os != 'Windows'
+        run: sh scripts/test-install-ryueda.sh
+      - if: runner.os != 'Windows'
+        run: sh scripts/test-install-ryudfm.sh
+      - if: runner.os != 'Windows'
+        run: sh scripts/test-install-ryuplm.sh
+      - if: runner.os == 'Windows'
+        name: PSScriptAnalyzer
+        shell: pwsh
+        run: |
+          if (-not (Get-Module -ListAvailable PSScriptAnalyzer)) {
+            Install-Module PSScriptAnalyzer -Scope CurrentUser -Force
+          }
+          $findings = 'install.ps1', 'scripts/test-install.ps1', 'install-ryueda.ps1', 'scripts/test-install-ryueda.ps1',
+            'install-ryudfm.ps1', 'scripts/test-install-ryudfm.ps1',
+            'install-ryuplm.ps1', 'scripts/test-install-ryuplm.ps1',
+            'scripts/defender-scan.ps1', 'scripts/test-defender-scan.ps1' |
+            ForEach-Object { Invoke-ScriptAnalyzer -Path $_ -Severity Warning, Error }
+          $findings
+          if ($findings) { throw 'PSScriptAnalyzer findings' }
+      - if: runner.os == 'Windows'
+        name: Windows PowerShell 5.1
+        shell: pwsh
+        run: scripts/test-install.ps1 -Shell powershell
+      - if: runner.os == 'Windows'
+        name: PowerShell 7
+        shell: pwsh
+        run: scripts/test-install.ps1 -Shell pwsh
+      - if: runner.os == 'Windows'
+        name: ryueda's, Windows PowerShell 5.1
+        shell: pwsh
+        run: scripts/test-install-ryueda.ps1 -Shell powershell
+      - if: runner.os == 'Windows'
+        name: ryueda's, PowerShell 7
+        shell: pwsh
+        run: scripts/test-install-ryueda.ps1 -Shell pwsh
+      - if: runner.os == 'Windows'
+        name: ryudfm's, Windows PowerShell 5.1
+        shell: pwsh
+        run: scripts/test-install-ryudfm.ps1 -Shell powershell
+      - if: runner.os == 'Windows'
+        name: ryudfm's, PowerShell 7
+        shell: pwsh
+        run: scripts/test-install-ryudfm.ps1 -Shell pwsh
+      - if: runner.os == 'Windows'
+        name: ryuplm's, Windows PowerShell 5.1
+        shell: pwsh
+        run: scripts/test-install-ryuplm.ps1 -Shell powershell
+      - if: runner.os == 'Windows'
+        name: ryuplm's, PowerShell 7
+        shell: pwsh
+        run: scripts/test-install-ryuplm.ps1 -Shell pwsh
+      - if: runner.os == 'Windows'
+        name: the Defender scan's tests, Windows PowerShell 5.1
+        shell: pwsh
+        run: scripts/test-defender-scan.ps1 -Shell powershell
+        env:
+          # The hosted runner's Defender scans (design 1068): its loss must show.
+          RYU_REQUIRE_DEFENDER: "1"
+      - if: runner.os == 'Windows'
+        name: the Defender scan's tests, PowerShell 7
+        shell: pwsh
+        run: scripts/test-defender-scan.ps1 -Shell pwsh
+        env:
+          # The hosted runner's Defender scans (design 1068): its loss must show.
+          RYU_REQUIRE_DEFENDER: "1"
+      - if: runner.os == 'Windows'
+        # Design 1068: main's release binaries, before any tag builds its own.
+        name: Defender scan
+        shell: pwsh
+        run: scripts/defender-scan.ps1 target/release/ryucad.exe target/release/ryucad-app.exe target/release/ryueda.exe target/release/ryueda-app.exe target/release/ryudfm.exe target/release/ryuplm.exe target/release/ryuplm-app.exe
+  script:
+    name: the 2550 script (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo build --release -p ryuplm
+      - shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          x=""; [ "$RUNNER_OS" = Windows ] && x=".exe"
+          s="$PWD/scripts/e2e/ryuplm/2550-unread-placements.sh"; e="$PWD/target/release/ryuplm$x"
+          mkdir "$RUNNER_TEMP/w"; cd "$RUNNER_TEMP/w"; sh "$s" "$e"
