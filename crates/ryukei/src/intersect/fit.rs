@@ -83,7 +83,8 @@ struct Sample {
     duv: [Vector2; 2],
     /// Whether the tangent runs the way the surfaces' normals' cross
     /// product does, which is one way along a whole regular branch; none
-    /// where the normals are within [`CLEAR`] of parallel.
+    /// where the normals are within [`CLEAR`] of parallel, or at a pole or
+    /// an apex ([`at_pole`]).
     way: Option<bool>,
 }
 
@@ -167,6 +168,18 @@ fn uv_velocity(s: &Surface, uv: Point2, d: Vector3) -> Option<Vector2> {
     }
     let (x, y) = (e.du.dot(d), e.dv.dot(d));
     Some(Vector2::new((c * x - b * y) / det, (a * y - b * x) / det))
+}
+
+/// Whether `s` at `uv` is within resolution of a pole or an apex: a whole
+/// turn of one parameter (or its whole range) goes no farther. The normal
+/// there is any of those round the pole, whichever foot is found.
+fn at_pole(s: &Surface, uv: Point2) -> bool {
+    let e = s.eval(uv.x, uv.y);
+    let ([ru, rv], (pu, pv)) = (s.domain(), s.periods());
+    let round = |d: Vector3, r: [f64; 2], period: Option<f64>| {
+        d.length() * period.unwrap_or(r[1] - r[0]) <= core::f64::consts::TAU * LINEAR_RESOLUTION
+    };
+    round(e.du, ru, pu) || round(e.dv, rv, pv)
 }
 
 /// Bounds on `|S_u|` and `|S_v|` over a parameter box, in closed form;
@@ -1008,7 +1021,8 @@ impl Branch<'_> {
     /// Which way along the surfaces' normals' cross product the steps
     /// between the points run, taken together: each weighed by how far it
     /// goes along the branch's tangent at its start, so that a step round
-    /// a tight turn counts for little. None when they come out even.
+    /// a tight turn counts for little, and none from a pole or an apex.
+    /// None when they come out even.
     fn main_way(&self, pts: &[Point3]) -> Result<Option<bool>, Failure> {
         let mut along = 0.0;
         for w in pts.windows(2) {
@@ -1018,7 +1032,8 @@ impl Branch<'_> {
             let (_, gb) = self.imps[1].eval_grad(w[0], None);
             let cross = ga.cross(gb);
             let len = cross.length();
-            if len.is_finite() && len > CLEAR * ga.length() * gb.length() {
+            let pole = (0..2).any(|k| at_pole(self.surfaces[k], self.uv_near(k, w[0], None)));
+            if !pole && len.is_finite() && len > CLEAR * ga.length() * gb.length() {
                 along += cross.dot(w[1] - w[0]) / len;
             }
         }
@@ -1079,7 +1094,8 @@ impl Branch<'_> {
     /// normals' cross product, turned to agree with `along`, or `along`
     /// itself where the normals are parallel (a singular point). Where
     /// `way` is given the tangent runs that way along the cross product
-    /// instead, whatever `along` says.
+    /// instead, whatever `along` says; but not at a pole or an apex, whose
+    /// normal's side is chance (a turned nose cut along its axis, #2583).
     ///
     /// At a pole or an apex, where a surface's parameters have no
     /// derivative, they are read a little way towards `inward` (into the
@@ -1106,9 +1122,11 @@ impl Branch<'_> {
         // fit of the lead's loop doubled back at its tip (issue #417).
         // Where `normalize` gives a direction this is the same bits.
         let len = cross.length();
+        let mut uv = [0, 1].map(|k| self.uv_near(k, p, near.map(|n| n[k])));
+        let pole = (0..2).any(|k| at_pole(self.surfaces[k], uv[k]));
         let (d, way) = match (len > 0.0 && len.is_finite()).then(|| cross / len) {
             Some(t) if len > 1e-8 * ga.length() * gb.length() => {
-                let clear = len > CLEAR * ga.length() * gb.length();
+                let clear = !pole && len > CLEAR * ga.length() * gb.length();
                 let back = match way {
                     Some(way) if clear => !way,
                     _ => t.dot(along) < 0.0,
@@ -1117,10 +1135,8 @@ impl Branch<'_> {
             }
             _ => (along.normalize().ok_or(Failure::Uncertain)?.get(), None),
         };
-        let mut uv = [Point2::ORIGIN; 2];
         let mut duv = [Vector2::ZERO; 2];
         for k in 0..2 {
-            uv[k] = self.uv_near(k, p, near.map(|n| n[k]));
             match uv_velocity(self.surfaces[k], uv[k], d) {
                 Some(v) => duv[k] = v,
                 None => {
