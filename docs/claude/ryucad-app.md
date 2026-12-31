@@ -460,3 +460,7 @@ The design is document 1384 in the Coxswain planning project `ryucad-ryukei`; th
 - **The tree** decides in `tiles::tree::ink`, from the row's tint. `Plain` and `Accent` are in colour; `Weak` (hidden, used up, a pattern's copy), `Danger` and `Warn` are outlines. In high contrast the chosen row's icon takes its text's colour. A row that is only read, inside a subassembly, has weak text but keeps its icon's colours.
 - **Fills are one mesh.** Drawn apart, two pieces of one colour show a faint line where they meet.
 - **Still Phosphor's:** general actions, states, and five kinds of row that have no drawing yet: mirror pattern, insert, delete body, field and a bought part.
+
+## Links open (decided in ryueda 27.F, #1967)
+
+- eframe is built without its `links` feature, so a link clicked did nothing. `App::ui` takes each URL off the frame's output (`ryu_app::links::clicked`) and hands it to `App::opener`, which opens it through `ryu_session::browse`; the only one is "Open repo" on an organization's use. `RYUCAD_BROWSER` names the program.

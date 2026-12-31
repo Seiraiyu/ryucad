@@ -350,6 +350,8 @@ fn clicks_on_one_spot_step_through_what_is_there() {
         return;
     }
     let root = buck_board("select-steps");
+    // The person's filter, which another test here narrows to vias.
+    ryueda_app::core::prefs::set("ui.select_filter", json!(null)).unwrap();
     // Each event is a frame of its own: at 50 ms, a press and a release
     // are a click fast enough for a double one.
     let mut h = opened_at(&root, 0.05);
@@ -407,7 +409,7 @@ fn clicks_on_one_spot_step_through_what_is_there() {
         h.state().opened().unwrap().selection.clone()
     };
     for want in there.iter().chain(&there[..1]) {
-        assert_eq!(click(&mut h, at, 1), [want.clone()]);
+        assert_eq!(click(&mut h, at, 1), std::slice::from_ref(want));
     }
     // Further than a few points, and back: from the first again.
     click(&mut h, at, 1);
