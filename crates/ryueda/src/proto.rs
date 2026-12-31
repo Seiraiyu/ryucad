@@ -3718,8 +3718,8 @@ pub enum Request {
     /// Shows a reference to `participant`, else to every person attached:
     /// their views move to its sheet and frame it, and their selection
     /// becomes it. A board reference (`<board>:U1/1`, the board by ID or
-    /// name) moves them to the board instead, framing what it names.
-    /// Needs the daemon.
+    /// name) moves them to the board instead, framing what it names. With
+    /// `participant` the answer has their `view` after it. Needs the daemon.
     #[serde(rename = "view.show")]
     ViewShow {
         #[serde(rename = "ref")]
