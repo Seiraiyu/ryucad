@@ -427,13 +427,15 @@ impl Library {
         set.into_iter().collect()
     }
 
-    /// Library `alias`'s rows of `kind` the filter keeps. `used` are the
+    /// Library `alias`'s rows of `kind` the filter keeps, components by
+    /// category and in the library's order within it. `used` are the
     /// references the open design places.
     pub fn shown<'a>(&'a self, alias: &str, kind: Kind, used: &BTreeSet<String>) -> Vec<&'a Row> {
         let f = &self.filter;
         let (_, words) = f.split();
         let narrowed = f.search().is_some();
-        self.libs
+        let mut rows: Vec<&Row> = self
+            .libs
             .iter()
             .filter(|l| l.alias == alias)
             .flat_map(|l| l.rows.get(&kind).into_iter().flatten())
@@ -468,7 +470,12 @@ impl Library {
                         .any(|x| x.to_lowercase().contains(&w))
                 })
             })
-            .collect()
+            .collect();
+        if kind == Kind::Libcomp {
+            // Listed by ID, headed by category (#2251).
+            rows.sort_by(|a, b| a.category.cmp(&b.category));
+        }
+        rows
     }
 
     /// Chooses an object: its page, empty until its answers come.
