@@ -1,7 +1,7 @@
 name: Scratch 27.F frames build
 on:
   push:
-    branches: [scratch/ryueda-2618-bld4]
+    branches: [scratch/ryueda-2618-bld5]
 permissions:
   contents: read
 jobs:
@@ -11,9 +11,11 @@ jobs:
     timeout-minutes: 90
     strategy:
       fail-fast: false
+      max-parallel: 1
       matrix:
         include:
-          - {name: tentrial, rev: 7510e0d5c273dd976d86b0fdc05973c429234797}
+          - {name: picka, rev: 7078efa7a1d15e30a92b84177a03bc6ef0f50183}
+          - {name: pickb, rev: dd15bfc3243c30e415da9788f06b8bd0dfb6c29e}
 
     steps:
       - uses: actions/checkout@v4
