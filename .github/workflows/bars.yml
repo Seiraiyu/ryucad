@@ -44,7 +44,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        ref: [cox/fix-2540-parameters, cox/fix-2540-bom-drawings]
+        ref: [cox/fix-2540-bom-drawings]
     env:
       CARGO_PROFILE_DEV_DEBUG: 0
       RYUCAD_REQUIRE_GPU: 1
@@ -58,3 +58,41 @@ jobs:
       - run: sh scripts/apt-install.sh mesa-vulkan-drivers
       - run: cargo clippy -p ryucad-app --all-targets -- -D warnings
       - run: cargo fmt --all --check
+  typed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [cox/fix-2540-bom-drawings]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      RYUCAD_REQUIRE_GPU: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ matrix.ref }}
+      - run: git log --oneline -1
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers xvfb libxkbcommon-x11-0
+      - run: cargo test -p ryucad-app --no-fail-fast --lib --test typed --test workspace
+  window:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        ref: [cox/fix-2540-bom-drawings]
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      RYUCAD_REQUIRE_GPU: 1
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          ref: ${{ matrix.ref }}
+      - run: git log --oneline -1
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers xvfb libxkbcommon-x11-0
+      - run: cargo test -p ryucad-app --no-fail-fast --test window --test deps
