@@ -575,6 +575,15 @@ fn merge_shown(name: &str, dark: bool, size: egui::Vec2) -> Harness<'static, App
     h
 }
 
+/// The window made tall enough to show a tile's whole list, for a check of
+/// its names: only what is in view is drawn (#2610).
+fn tall(h: &mut Harness<'static, App>) {
+    h.set_size(egui::vec2(W, 5.0 * H));
+    for _ in 0..4 {
+        h.step();
+    }
+}
+
 /// The breakout's merge in the window: the Conflicts tile open, light.
 #[test]
 fn the_conflict_panel_looks_as_it_did_and_is_named() {
@@ -585,6 +594,7 @@ fn the_conflict_panel_looks_as_it_did_and_is_named() {
     let mut h = merge_shown("snapshot-conflicts", false, egui::vec2(W, H));
     let img = drawn_afresh(&mut h);
     looks_as_it_did(&img, "conflicts-light");
+    tall(&mut h);
     for label in ["Conflicts", "Renumber (recommended)"] {
         assert!(h.query_by_label(label).is_some(), "nothing named {label}");
     }
@@ -934,7 +944,8 @@ fn every_rules_and_stackup_control_is_named() {
         .count()
     };
     let root = buck_board("names-rules");
-    let h = rules_loaded(&root);
+    let mut h = rules_loaded(&root);
+    tall(&mut h);
     for label in [
         "Rules",
         "Board defaults",
