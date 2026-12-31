@@ -1,7 +1,7 @@
 name: Scratch ryueda 29 suites
 on:
   push:
-    branches: [scratch/ryueda-29-suite]
+    branches: [scratch/ryueda-29-suite2]
 permissions:
   contents: read
 env:
@@ -17,19 +17,14 @@ jobs:
       max-parallel: 3
       matrix:
         include:
-          - {name: "2608", rev: 50437ea57f80b34bb9cdac7cb64641bffe1fcc16, kind: debug}
-          - {name: "2608", rev: 50437ea57f80b34bb9cdac7cb64641bffe1fcc16, kind: release}
-          - {name: "2608", rev: 50437ea57f80b34bb9cdac7cb64641bffe1fcc16, kind: census}
           - {name: "2216", rev: 1adf459aaac0e260694a5371976970a543daed76, kind: debug}
           - {name: "2216", rev: 1adf459aaac0e260694a5371976970a543daed76, kind: release}
-          - {name: "2216", rev: 1adf459aaac0e260694a5371976970a543daed76, kind: census}
+          - {name: "all", rev: 4833a3b54d9761252edc68dea57247c02aa868a6, kind: debug}
+          - {name: "all", rev: 4833a3b54d9761252edc68dea57247c02aa868a6, kind: release}
           - {name: "main", rev: 7e8138da3, kind: census}
-          - {name: "2429", rev: a0de72831, kind: census}
-          - {name: "2519", rev: 9cd84f3a2e1ce5d97c100a48d5115336326c43b5, kind: census}
-          - {name: "2519", rev: 9cd84f3a2e1ce5d97c100a48d5115336326c43b5, kind: debug}
-          - {name: "2519", rev: 9cd84f3a2e1ce5d97c100a48d5115336326c43b5, kind: release}
-          - {name: "2429", rev: a0de72831, kind: debug}
-          - {name: "2429", rev: a0de72831, kind: release}
+          - {name: "2216", rev: 1adf459aaac0e260694a5371976970a543daed76, kind: census}
+          - {name: "2429", rev: a0de728317b274cc027b33d57f5150a329c64259, kind: census}
+          - {name: "all", rev: 4833a3b54d9761252edc68dea57247c02aa868a6, kind: census}
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
