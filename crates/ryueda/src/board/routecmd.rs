@@ -1816,6 +1816,7 @@ pub(crate) fn guides_of(
     // router goes round is refused by its walk (ryueda 24.A).
     let world = RouteWorld::new(&check)
         .shoving(ctx.mode == Mode::Shove)
+        .placing_vias(&ctx.via)
         .courtyards_for(true, &ctx.net);
     let guards = void_guards(&check, &ctx.net, &ctx.via);
     let seen = ryu_route::world::Overlay {
@@ -2122,6 +2123,7 @@ pub(crate) fn build_over(
     let world_of = |soft: bool| {
         RouteWorld::new(&check)
             .shoving(ctx.mode == Mode::Shove)
+            .placing_vias(&via)
             .courtyards_for(soft, net)
     };
     // ryueda 23.D: other nets' references block this net's vias.
@@ -2924,7 +2926,14 @@ pub fn via_move(
         unit,
     )?);
     let mode = mode(ask)?;
-    let world = RouteWorld::new(&check).shoving(true);
+    let mut world = RouteWorld::new(&check).shoving(true);
+    if let Some(v) = check.shapes.vias.iter().find(|v| v.id == vid) {
+        // Its drill keeps other nets' hole clearance where it goes (#2676).
+        world = world.placing_vias(&super::rules::ViaRule {
+            drill_nm: v.drill_nm,
+            diameter_nm: v.diameter_nm,
+        });
+    }
     let key = RouteKey::Copper(Key::ViaDrill(vid.to_string()));
     let was = world.movable(&key).ok_or_else(|| {
         invalid(
