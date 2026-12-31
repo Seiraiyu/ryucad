@@ -301,6 +301,99 @@ fn say(what: &str) {
     let _ = std::io::stdout().flush();
 }
 
+/// SCRATCH (ryucad 60.A, Task 1): `part.list` with and without `uses`.
+#[test]
+#[ignore = "a measurement: run by name"]
+fn part_list_with_uses() {
+    let spec = spec();
+    let race = race(spec.imports());
+    let dir = tempfile::tempdir().unwrap();
+    let run = Run {
+        dir: dir.path().to_path_buf(),
+        root: dir.path().join("p"),
+    };
+    // SAFETY: the one test this run names, so no other thread reads the
+    // environment.
+    unsafe {
+        std::env::set_var("RYUCAD_RUNTIME_DIR", run.dir.join("run"));
+        std::env::set_var("RYUCAD_CONFIG_DIR", run.dir.join("config"));
+        std::env::set_var("RYUCAD_CACHE_DIR", run.dir.join("cache"));
+        std::env::set_var("RYUCAD_IDLE_TIMEOUT", "3600");
+    }
+    let summary = write(&run.root, &spec, &race);
+    println!(
+        "{} parts, {} assemblies, on {}",
+        summary.parts,
+        summary.assemblies,
+        machine()
+    );
+    let mut conn = ryucad::client::Daemon::at(&ryucad_exe())
+        .unwrap()
+        .connect(&run.root)
+        .unwrap();
+    let modes = ["off", "fresh", "kept"];
+    let mut ask = |mode: &str| -> (f64, Value) {
+        std::fs::write(run.dir.join("run/uses"), mode).unwrap();
+        let t = Instant::now();
+        let v = conn
+            .call(&ryucad::proto::Request::PartList {})
+            .unwrap()
+            .unwrap();
+        (t.elapsed().as_secs_f64() * 1e3, v)
+    };
+    for m in modes {
+        ask(m);
+    }
+    let mut times: [Vec<f64>; 3] = Default::default();
+    let mut counting: [Vec<f64>; 3] = Default::default();
+    let mut answers: [Value; 3] = Default::default();
+    for k in 0..60 {
+        // In turn, starting with another each round, so drift is shared.
+        let i = (k + k / 3) % 3;
+        let (ms, v) = ask(modes[i]);
+        times[i].push(ms);
+        counting[i].push(v["uses_ms"].as_f64().unwrap_or(0.0));
+        answers[i] = v;
+    }
+    let median = |v: &[f64]| {
+        let mut v = v.to_vec();
+        v.sort_by(f64::total_cmp);
+        (v[v.len() / 2], v[v.len() - 1])
+    };
+    for i in 0..3 {
+        let bytes = {
+            let mut a = answers[i].clone();
+            a.as_object_mut().unwrap().remove("uses_ms");
+            a.to_string().len()
+        };
+        let ((t, worst), (c, cw)) = (median(&times[i]), median(&counting[i]));
+        say(&format!(
+            "{:>5}: {bytes} bytes, {t:.2} ms median, {worst:.2} worst ({} asked); counting {c:.2} median, {cw:.2} worst",
+            modes[i],
+            times[i].len()
+        ));
+    }
+    let with = |v: &Value| {
+        v["parts"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|p| p.get("uses").is_some())
+            .count()
+    };
+    assert_eq!(with(&answers[0]), 0);
+    assert_eq!(answers[1]["parts"], answers[2]["parts"]);
+    assert!(with(&answers[1]) > 100, "{}", with(&answers[1]));
+    say(&format!("{} parts use others", with(&answers[1])));
+    let mut plain = answers[1].clone();
+    plain.as_object_mut().unwrap().remove("uses_ms");
+    for p in plain["parts"].as_array_mut().unwrap() {
+        p.as_object_mut().unwrap().remove("uses");
+    }
+    assert_eq!(plain, answers[0]);
+    assert!(answers[0]["parts"].as_array().unwrap().len() >= summary.parts);
+}
+
 #[test]
 #[ignore = "many minutes: run by name"]
 fn the_benchmark_project_measured() {

@@ -148,10 +148,67 @@ pub(crate) fn part_list(session: &Session) -> Value {
             v
         })
         .collect();
+    let (parts, uses_ms) = scratch_uses(session, parts);
     // What a window shows when it isn't told: the project's one root
     // assembly, else every part that isn't an assembly.
     let model = crate::assembly::shown_parts(session.project());
-    json!({ "parts": parts, "model": model })
+    let mut v = json!({ "parts": parts, "model": model });
+    if let Some(ms) = uses_ms {
+        v["uses_ms"] = json!(ms);
+    }
+    v
+}
+
+/// SCRATCH (ryucad 60.A, Task 1), never for main: `uses` on each part, as
+/// `$RYUCAD_RUNTIME_DIR/uses` says: `fresh` counts every time, `kept` by
+/// revision; anything else leaves it out. With how long it took.
+fn scratch_uses(session: &Session, mut parts: Vec<Value>) -> (Vec<Value>, Option<f64>) {
+    use std::collections::HashMap;
+    use std::sync::Mutex;
+    static KEPT: Mutex<Option<HashMap<(String, String), Value>>> = Mutex::new(None);
+    let mode = std::env::var_os("RYUCAD_RUNTIME_DIR")
+        .and_then(|d| fs::read_to_string(Path::new(&d).join("uses")).ok())
+        .unwrap_or_default();
+    if mode != "fresh" && mode != "kept" {
+        return (parts, None);
+    }
+    let t = std::time::Instant::now();
+    let mut kept = KEPT.lock().unwrap();
+    let kept = kept.get_or_insert_with(HashMap::new);
+    for (p, v) in session.project().parts.values().zip(&mut parts) {
+        let key = (p.id.to_string(), v["revision"].to_string());
+        let found = (mode == "kept").then(|| kept.get(&key).cloned()).flatten();
+        let uses = found.unwrap_or_else(|| {
+            let u = count_uses(session, p);
+            kept.insert(key, u.clone());
+            u
+        });
+        if uses.as_object().is_some_and(|o| !o.is_empty()) {
+            v["uses"] = uses;
+        }
+    }
+    (parts, Some(t.elapsed().as_secs_f64() * 1e3))
+}
+
+fn count_uses(session: &Session, p: &crate::doc::project::Part) -> Value {
+    use ryupdm::structure::{Cache, Reader, driven_keys, occurrences_with};
+    let mut cache = Cache::new();
+    let mut reader = Reader::new(session, session.project(), None, None, &mut cache);
+    let (placed, _) = occurrences_with(p, &mut |_, x| driven_keys(&mut reader, p, x));
+    let mut n: std::collections::BTreeMap<String, u64> = Default::default();
+    for o in placed {
+        if !matches!(o.rev, Rev::Foreign { .. }) {
+            *n.entry(o.part.to_string()).or_default() += 1;
+        }
+    }
+    for f in p.features.values() {
+        if let Ok(Feature::Insert(i)) = f
+            && !matches!(i.rev, Rev::Foreign { .. })
+        {
+            *n.entry(i.part.to_string()).or_default() += 1;
+        }
+    }
+    json!(n)
 }
 
 /// An object's JSON text with `extra`, a member already written as text,

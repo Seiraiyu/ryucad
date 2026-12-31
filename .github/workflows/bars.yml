@@ -71,7 +71,7 @@ jobs:
           # `lib` names the crate's unit tests (ryu-session's race, #1389).
           if [ "$TEST" = lib ]; then target=--lib; else target="--test $TEST"; fi
           echo "TARGET=$target" >> "$GITHUB_ENV"
-          cargo test -p "$CRATE" --release $target --no-run
+          cargo test -p "$CRATE" --features bench --release $target --no-run
       - name: Bars
         run: |
           lscpu | grep 'Model name' || sysctl -n machdep.cpu.brand_string 2>/dev/null || wmic cpu get name 2>/dev/null || true
@@ -86,7 +86,7 @@ jobs:
           for k in $(seq 1 "$RUNS"); do
             echo "== run $k: $(uptime 2>/dev/null || date)"
             free -m 2>/dev/null || true
-            if ! env "$BARS=1" cargo test -p "$CRATE" --release $TARGET -- --nocapture --test-threads=1 $ARGS | tee "$log"; then
+            if ! env "$BARS=1" cargo test -p "$CRATE" --features bench --release $TARGET -- --nocapture --test-threads=1 $ARGS | tee "$log"; then
               echo "== run $k FAILED"
               failed="$failed $k"
             elif ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$log"; then
