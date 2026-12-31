@@ -47,6 +47,7 @@ impl Workspace {
         self.show_part(part);
         self.show_drawings(Some(part));
         self.drawings.chosen = None;
+        self.drawings.finding = None;
         self.drawings.sheet = None;
         self.drawings.camera = None;
         self.drawings.want = Some(drawing.to_owned());
@@ -84,6 +85,7 @@ impl Workspace {
         if !same {
             self.drawings.camera = None;
             self.drawings.choose(None);
+            self.drawings.finding = None;
             self.drawings.sheet = None;
         }
         self.read_drawing_sheet();

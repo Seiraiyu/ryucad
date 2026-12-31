@@ -9,10 +9,11 @@
 //! frame in 1 and 2, one occurrence moving every frame in 2, the motion
 //! in 6 and #1514's repro in 7: design 1384's bars. Scenario 8 is a large
 //! selection (#2428), 9 X-ray (design 1838) and 10 the Explode panel over a
-//! thousand steps (design 1835), 11 a thousand annotations and 12 five
-//! thousand equations, both scrolled; 13 is a scene too heavy on purpose,
-//! which must miss (#2607). A whole frame's worst is until the graphics
-//! card has drawn it. The bars are under `RYUCAD_BARS=1`
+//! thousand steps (design 1835), 11 a thousand annotations, 12 five
+//! thousand equations, 13 a BOM of a thousand lines and 14 a thousand
+//! branches, each scrolled; 15 is a scene too heavy on purpose, which must
+//! miss (#2607). A whole frame's worst is until the graphics card has drawn
+//! it. The bars are under `RYUCAD_BARS=1`
 //! (ten times looser without; a software adapter is refused). Ignored by
 //! default: it means something only on hardware.
 //!
@@ -1011,7 +1012,7 @@ fn s9_x_ray() {
 /// alone needs longer than a frame may take, and that run misses the bar.
 #[test]
 #[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
-fn s13_a_scene_too_heavy_for_the_card_misses() {
+fn s15_a_scene_too_heavy_for_the_card_misses() {
     if !hardware() {
         return;
     }
@@ -1038,7 +1039,7 @@ fn s13_a_scene_too_heavy_for_the_card_misses() {
             "{pixels} pixels, from {first}"
         );
         let size = format!("{:.0}x{:.0}", r.width(), r.height());
-        report(&format!("13. X-ray, a viewport of {size}"), &run);
+        report(&format!("15. X-ray, a viewport of {size}"), &run);
         let card = stats(run.card.iter().copied().map(ms).collect()).0;
         if card > bar(16.0) {
             let e = judged(&run, 6.0, 16.0).expect_err("a scene too heavy passes");
@@ -1243,4 +1244,75 @@ fn s12_five_thousand_equations() {
     );
     panel_bar("the Equations panel at rest", &rest);
     panel_bar("the Equations panel scrolled", &scrolled);
+}
+
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s13_a_bom_of_a_thousand_lines() {
+    use serde_json::json;
+    const MANY: usize = 1_000;
+    if !hardware() {
+        return;
+    }
+    let p = Project::named("frame-bar-bom");
+    // None has a part number, so each is found wanting.
+    p.ok(&["pdm", "init"]);
+    let mut ops = vec![json!({"method": "part.create",
+        "params": {"part": "frame", "kind": "assembly"}})];
+    for k in 0..MANY {
+        let part = format!("part_{k:04}");
+        ops.push(json!({"method": "part.create", "params": {"part": part}}));
+        ops.push(json!({"method": "feature.add", "params": {"part": "frame",
+            "type": "instance", "id": format!("i{k}"), "of": part}}));
+    }
+    let file = p.root.parent().unwrap().join("bom.json");
+    std::fs::write(&file, json!({"ops": ops}).to_string()).unwrap();
+    p.ok(&["batch", file.to_str().unwrap()]);
+    let mut h = editing(&p);
+    h.state_mut().opened_mut().ws.wants_tile = Some("bom");
+    wait_for(&mut h, "the BOM listed", |a| {
+        a.opened().ws.idle() && a.opened().ws.pdm.bom.tree.len() == MANY
+    });
+    measure(&mut h, 30, |_, _| {});
+    let first = "BOM line 1: part_0000";
+    let over = h.get_by_label(first).rect().center();
+    h.event(egui::Event::PointerMoved(over));
+    let rest = measure(&mut h, 120, |_, _| {});
+    report("13. the BOM panel, 1,000 lines, one pointed at", &rest);
+    let scrolled = scrolling(&mut h, over, 120);
+    report("13. the panel scrolled", &scrolled);
+    assert!(h.query_by_label(first).is_none(), "the panel didn't scroll");
+    panel_bar("the BOM panel at rest", &rest);
+    panel_bar("the BOM panel scrolled", &scrolled);
+}
+
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s14_a_thousand_branches() {
+    const MANY: usize = 1_000;
+    if !hardware() {
+        return;
+    }
+    let p = Project::named("frame-bar-branches").with_part().committed();
+    let head = std::fs::read_to_string(p.root.join(".git/refs/heads/main")).unwrap();
+    let mut packed = "# pack-refs with: peeled fully-peeled sorted \n".to_owned();
+    for k in 0..MANY {
+        packed += &format!("{} refs/heads/branch-{k:04}\n", head.trim());
+    }
+    std::fs::write(p.root.join(".git/packed-refs"), packed).unwrap();
+    let mut h = editing(&p);
+    h.state_mut().opened_mut().ws.wants_tile = Some("branches");
+    wait_for(&mut h, "the branches listed", |a| {
+        a.opened().ws.idle() && a.opened().ws.branches.branches().len() > MANY
+    });
+    measure(&mut h, 30, |_, _| {});
+    let first = "Branch branch-0000";
+    let over = h.get_by_label(first).rect().center();
+    let rest = measure(&mut h, 120, |_, _| {});
+    report("14. the Branches panel, 1,000 branches, at rest", &rest);
+    let scrolled = scrolling(&mut h, over, 120);
+    report("14. the panel scrolled", &scrolled);
+    assert!(h.query_by_label(first).is_none(), "the panel didn't scroll");
+    panel_bar("the Branches panel at rest", &rest);
+    panel_bar("the Branches panel scrolled", &scrolled);
 }

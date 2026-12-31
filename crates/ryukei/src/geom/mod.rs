@@ -49,7 +49,7 @@ pub use helix::{Hand, Helix};
 pub use nurbs::{
     Basis, Direction, KnotVector, MAX_DEGREE, NurbsCurve, NurbsCurve2, NurbsSurface, Reparam,
 };
-pub(crate) use nurbs::{BezierCurve, BezierPatch, Coords, Hom, creases};
+pub(crate) use nurbs::{BezierCurve, BezierPatch, Coords, Hom, PieceRef, creases};
 pub use offset::Offset;
 pub use path_sweep::{FrameLaw, Sweep};
 pub use pipe::Pipe;

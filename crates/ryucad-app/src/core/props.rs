@@ -5,7 +5,7 @@
 //! reloads, keeping what was typed: saved again if nobody changed what it
 //! changes, else listed instead of overwriting it.
 
-use crate::core::edit::{Again, Changed, Field, settle};
+use crate::core::edit::{Again, Changed, Field, Opened, settle};
 use ryucad::error::Error;
 use ryucad::proto::Request;
 use serde_json::{Map, Value, json};
@@ -44,6 +44,8 @@ pub struct Prop {
 /// The Part section's form for one part.
 #[derive(Clone, Debug, PartialEq)]
 pub struct PartProps {
+    /// Which opening of the form this is.
+    pub opened: Opened,
     pub part: String,
     /// The part revision it was read at.
     pub revision: String,
@@ -143,6 +145,7 @@ impl PartProps {
             })
             .collect();
         PartProps {
+            opened: Opened::default(),
             part: v["part"].as_str().unwrap_or_default().to_owned(),
             revision: v["revision"].as_str().unwrap_or_default().to_owned(),
             props,
@@ -189,6 +192,7 @@ impl PartProps {
     /// is listed.
     pub fn refreshed(&self, v: &Value) -> PartProps {
         let mut fresh = PartProps::from_get(v);
+        fresh.opened = self.opened;
         for mine in self.props.iter().filter(|p| p.field.dirty()) {
             let yours = mine.field.text.trim();
             let now = fresh
@@ -232,11 +236,12 @@ impl PartProps {
             let mut all = of.props.iter().map(|p| &p.field);
             all.find(|f| f.name == name).cloned()
         };
+        let same = self.opened.is(sent.opened);
         let mut now = self.clone();
         for p in &mut now.props {
             let (s, r) = (field(sent, &p.field.name), field(&read, &p.field.name));
             if let (Some(s), Some(r)) = (s, r) {
-                settle(&mut p.field, &s, Some(&r.read));
+                settle(&mut p.field, &s, Some(&r.read), same);
             }
         }
         now.changed.retain(|c| {

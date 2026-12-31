@@ -10,7 +10,7 @@
 //! view or an annotation (`drawing.edit`'s `move`), the form sets a
 //! dimension's text, tolerance and precision (`set`), each one write.
 
-use crate::core::edit::{Choice, Field, settle};
+use crate::core::edit::{Choice, Field, Opened, settle};
 use ryu_app::canvas::{inside, segment_distance};
 use ryu_app::sheet::{point, range};
 use serde_json::{Value, json};
@@ -126,7 +126,7 @@ impl Note {
 }
 
 /// One finding of the drawing.
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct Finding {
     pub code: String,
     pub severity: String,
@@ -134,6 +134,14 @@ pub struct Finding {
     pub sheet: Option<String>,
     pub view: Option<String>,
     pub annotation: Option<String>,
+}
+
+impl Finding {
+    /// The annotation or view it is about.
+    pub fn pick(&self) -> Option<Pick> {
+        let view = || self.view.clone().map(Pick::View);
+        self.annotation.clone().map(Pick::Annotation).or_else(view)
+    }
 }
 
 /// The chosen sheet, as `drawing.get --items` built it.
@@ -379,6 +387,8 @@ pub const TOLERANCES: [&str; 7] = [
 /// A dimension's form: its text, tolerance and precision, as written.
 #[derive(Clone, Debug, PartialEq)]
 pub struct DimensionForm {
+    /// Which opening of the form this is.
+    pub opened: Opened,
     pub annotation: String,
     pub text: Field,
     pub tolerance: Choice,
@@ -438,6 +448,7 @@ impl DimensionForm {
             .copied()
             .unwrap_or("none");
         Some(DimensionForm {
+            opened: Opened::default(),
             annotation: key.to_owned(),
             text: Field::new("text", a["text"].as_str().unwrap_or("").to_owned()),
             tolerance: Choice::new("tolerance", &TOLERANCES, form.to_owned()),
@@ -559,6 +570,8 @@ pub struct Tile {
     pub camera: Option<Camera>,
     /// What was last clicked.
     pub selected: Option<Pick>,
+    /// The finding last pressed, written in full under their table.
+    pub finding: Option<Finding>,
     /// The chosen dimension's form.
     pub form: Option<DimensionForm>,
     /// A write on its way.
@@ -621,8 +634,19 @@ impl Tile {
         if same {
             return Some((w.ops, w.form));
         }
-        self.note =
-            Some("Someone changed the drawing while you edited it, so nothing was written".into());
+        // Another drawing was chosen meanwhile: nothing says that anyone
+        // changed the first one, only that it isn't the one shown.
+        let left =
+            (self.sheet.as_ref()).is_some_and(|s| s.part != w.part || s.drawing != w.drawing);
+        self.note = Some(match left {
+            true => format!(
+                "Your change to {} wasn't saved: another drawing was opened first. Make it again there",
+                w.drawing
+            ),
+            false => {
+                "Someone changed the drawing while you edited it, so nothing was written".into()
+            }
+        });
         None
     }
 
@@ -643,11 +667,14 @@ impl Tile {
             .then(|| DimensionForm::from_file(&s.file, &sent.annotation, "linear"))
             .flatten();
         let read = |of: fn(&DimensionForm) -> &Field| now.as_ref().map(|n| of(n).read.as_str());
-        settle(&mut form.text, &sent.text, read(|f| &f.text));
-        settle(&mut form.value, &sent.value, read(|f| &f.value));
-        settle(&mut form.precision, &sent.precision, read(|f| &f.precision));
+        let same = form.opened.is(sent.opened);
+        settle(&mut form.text, &sent.text, read(|f| &f.text), same);
+        settle(&mut form.value, &sent.value, read(|f| &f.value), same);
+        let precision = read(|f| &f.precision);
+        settle(&mut form.precision, &sent.precision, precision, same);
         if sent.tolerance.dirty() {
-            if !form.tolerance.dirty() {
+            let back = same && form.tolerance.chosen == sent.tolerance.read;
+            if !form.tolerance.dirty() && !back {
                 form.tolerance.chosen.clone_from(&sent.tolerance.chosen);
             }
             form.tolerance.read.clone_from(&sent.tolerance.chosen);

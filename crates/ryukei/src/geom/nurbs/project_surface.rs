@@ -12,7 +12,7 @@
 //! points on the domain's boundary are those of its boundary curves.
 
 use super::KnotVector;
-use super::bezier::BezierCurve;
+use super::bezier::Pieces;
 use super::eval::Spline;
 use super::project::{Foot, Signs, binom, creases, distinct, in_period, nearest, signs};
 use super::refine::Hom;
@@ -66,14 +66,14 @@ struct Crease {
     dir: Direction,
     knot: f64,
     line: Spline<Vector3>,
-    pieces: Vec<BezierCurve<Vector3>>,
+    pieces: Pieces<Vector3>,
 }
 
 /// A clamped boundary curve of a surface, for [`Prep`].
 #[derive(Clone)]
 struct Boundary {
     curve: Spline<Vector3>,
-    pieces: Vec<BezierCurve<Vector3>>,
+    pieces: Pieces<Vector3>,
     fixed_u: Option<f64>,
     fixed_v: Option<f64>,
     inward: f64,
