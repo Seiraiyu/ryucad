@@ -1,0 +1,29 @@
+name: scratch 61 buttons
+on:
+  push:
+    branches: [scratch-r61-buttons]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  RYUCAD_REQUIRE_GPU: 1
+  CARGO_TERM_COLOR: never
+jobs:
+  window:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 3 }
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - run: cargo test --release --no-fail-fast -p ryucad-app --test window --test looks
+      - if: always()
+        run: cargo clippy -p ryucad-app --all-targets -- -D warnings
+      - name: the new tests fail without the fix
+        if: always()
+        run: |
+          git checkout HEAD~2 -- crates/ryucad-app/src
+          touch crates/ryucad-app/src/ui/panels.rs crates/ryucad-app/src/ui/tiles/branches.rs
+          cargo test --release --no-fail-fast -p ryucad-app --test window -- take_a_click takes_a_click > log 2>&1 && { cat log; echo "PASSED WITHOUT THE FIX"; exit 1; }
+          grep -E "^test |panicked|^Only|^Both|busy at" log
