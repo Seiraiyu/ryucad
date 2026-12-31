@@ -226,7 +226,7 @@ fn a_formed_plates_forms_are_edited_and_their_places_painted() {
         .unwrap()
         .1
         .text = "2.2 mm".into();
-    x.toggle_place("p5");
+    x.places.toggle("p5");
     save(&mut ws, f);
     let shown = p.ok(&["feature", "show", "p", "d"]);
     assert_eq!(

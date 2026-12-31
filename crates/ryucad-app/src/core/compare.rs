@@ -42,6 +42,22 @@ impl Change {
     }
 }
 
+/// One value that differs: what it is (`/params/x`), and what each side
+/// says, `(none)` where it has none.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Diff {
+    pub what: String,
+    pub from: String,
+    pub to: String,
+}
+
+impl Diff {
+    fn new(what: impl Into<String>, from: String, to: String) -> Diff {
+        let what = what.into();
+        Diff { what, from, to }
+    }
+}
+
 /// One feature as the compare sees it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Mark {
@@ -50,7 +66,9 @@ pub struct Mark {
     pub moved: bool,
     /// Why it failed at the revision compared with: its error code.
     pub failed_there: Option<String>,
-    /// What changed, one line each, for the property panel.
+    /// The values that differ, for the Changes tile.
+    pub values: Vec<Diff>,
+    /// What else changed, one line each: counts, and what it lists.
     pub lines: Vec<String>,
 }
 
@@ -155,11 +173,12 @@ impl Blink {
 }
 
 /// How a part's PDM differs in a compare: the records it adds, as the
-/// tree marks them (`proposes B`, `obsoletes A`), and one line for each
-/// property and the state.
+/// tree marks them (`proposes B`, `obsoletes A`), each property and the
+/// state, and a line for each other record.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PdmMark {
     pub marks: Vec<String>,
+    pub values: Vec<Diff>,
     pub lines: Vec<String>,
 }
 
@@ -189,18 +208,13 @@ impl PdmMark {
             } else {
                 ""
             };
-            m.lines.push(format!(
-                "{name}: {} → {}{revising}",
-                shown(&c["from"]),
-                shown(&c["to"])
-            ));
+            let what = format!("{name}{revising}");
+            m.values
+                .push(Diff::new(what, shown(&c["from"]), shown(&c["to"])));
         }
         if let Some(s) = v.get("state") {
-            m.lines.push(format!(
-                "state: {} → {}",
-                s["from"].as_str().unwrap_or("?"),
-                s["to"].as_str().unwrap_or("?")
-            ));
+            let side = |k: &str| s[k].as_str().unwrap_or("?").to_owned();
+            m.values.push(Diff::new("state", side("from"), side("to")));
         }
         m
     }
@@ -266,7 +280,7 @@ fn strings(v: &Value) -> Vec<String> {
         .collect()
 }
 
-/// A value in a change line: strings as they are, a reference to an
+/// A value that changed: strings as they are, a reference to an
 /// entity as its feature and the end of its name (`ex1/23ab0b16`, as the
 /// edge checkboxes say it), the rest as JSON, and nothing as `(none)`.
 fn shown(v: &Value) -> String {
@@ -292,15 +306,15 @@ fn reference(v: &Value) -> Option<(&str, &str)> {
     Some((o.get("feature")?.as_str()?, o.get("name")?.as_str()?))
 }
 
-/// One change as lines: a change inside objects or arrays (a fillet's
+/// One change as its values: a change inside objects or arrays (a fillet's
 /// `groups`, which a diff gives whole) as each value that differs, by
-/// its pointer below `at` (`/groups/0/radius: 3 mm -> 4 mm`); anything
+/// its pointer below `at` (`/groups/0/radius`, 3 mm, 4 mm); anything
 /// else, and references, whole.
-fn changed(at: &str, from: &Value, to: &Value, out: &mut Vec<String>) {
+fn changed(at: &str, from: &Value, to: &Value, out: &mut Vec<Diff>) {
     if from == to {
         return;
     }
-    let whole = |out: &mut Vec<String>| out.push(format!("{at}: {} → {}", shown(from), shown(to)));
+    let whole = |out: &mut Vec<Diff>| out.push(Diff::new(at, shown(from), shown(to)));
     if reference(from).is_some() || reference(to).is_some() {
         return whole(out);
     }
@@ -352,12 +366,14 @@ fn result(v: &Value) -> String {
     }
 }
 
-/// What changed in one feature, one line each.
-fn lines(f: &Value) -> Vec<String> {
+/// What changed in one feature: its values, and a line for each other
+/// thing.
+fn differs(f: &Value) -> (Vec<Diff>, Vec<String>) {
+    let mut values = Vec::new();
     let mut out = Vec::new();
     for c in f["changes"].as_array().into_iter().flatten() {
         let at = c["at"].as_str().unwrap_or("");
-        changed(at, &c["from"], &c["to"], &mut out);
+        changed(at, &c["from"], &c["to"], &mut values);
     }
     for side in strings(&f["invalid"]) {
         let at = if side == "from" { "there" } else { "here" };
@@ -374,7 +390,7 @@ fn lines(f: &Value) -> Vec<String> {
     if m.is_object() {
         let (from, to) = (result(&m["from"]), result(&m["to"]));
         if from != to {
-            out.push(format!("result: {from} → {to}"));
+            values.push(Diff::new("result", from, to));
         }
         let b = &m["body"];
         if b.is_object() {
@@ -395,52 +411,35 @@ fn lines(f: &Value) -> Vec<String> {
                     v["dof"].as_u64().unwrap_or(0)
                 )
             };
-            out.push(format!(
-                "sketch: {} → {}",
-                state(&s["from"]),
-                state(&s["to"])
-            ));
+            values.push(Diff::new("sketch", state(&s["from"]), state(&s["to"])));
         }
     }
-    out
+    (values, out)
 }
 
 /// A parameter change as the Changes tab lists it.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParamChange {
-    /// `fin_t: 1.6 mm → 1.2 mm`, `k added: w * 2`, `h removed (was 1 mm)`.
-    pub line: String,
+    /// Its name and its value on each side.
+    pub value: Diff,
     /// Nothing reads it on either side (`diff`'s `unused`): the change
     /// moves no result.
     pub unused: bool,
 }
 
-/// A diff's `parameters` block as lines: added, removed, then changed.
+/// A diff's `parameters` block: added, removed, then changed.
 fn param_changes(v: &Value) -> Vec<ParamChange> {
-    let mut out = Vec::new();
-    let mut push = |e: &Value, line: String| {
-        out.push(ParamChange {
-            line,
-            unused: e["unused"] == true,
-        })
-    };
-    let name = |e: &Value| e["name"].as_str().unwrap_or("?").to_owned();
-    for e in v["added"].as_array().into_iter().flatten() {
-        push(e, format!("{} added: {}", name(e), shown(&e["to"])));
-    }
-    for e in v["removed"].as_array().into_iter().flatten() {
-        push(
-            e,
-            format!("{} removed (was {})", name(e), shown(&e["from"])),
-        );
-    }
-    for e in v["changed"].as_array().into_iter().flatten() {
-        push(
-            e,
-            format!("{}: {} → {}", name(e), shown(&e["from"]), shown(&e["to"])),
-        );
-    }
-    out
+    let lists = ["added", "removed", "changed"].iter();
+    let all = lists.flat_map(|k| v[*k].as_array().into_iter().flatten());
+    all.map(|e| ParamChange {
+        value: Diff::new(
+            e["name"].as_str().unwrap_or("?"),
+            shown(&e["from"]),
+            shown(&e["to"]),
+        ),
+        unused: e["unused"] == true,
+    })
+    .collect()
 }
 
 impl Compare {
@@ -465,6 +464,20 @@ impl Compare {
     /// whichever side is drawn.
     pub fn named(&self) -> &str {
         self.swapped.as_deref().unwrap_or(&self.rev)
+    }
+
+    /// What each side is called over its values: the working files are
+    /// `Now`, and a revision is itself.
+    pub fn sides(&self) -> [String; 2] {
+        let name = |rev: Option<&str>| match rev {
+            None | Some("working") => "Now".to_owned(),
+            Some(r) if r.starts_with("draft:") => "Draft".to_owned(),
+            Some(r) => match r.strip_prefix("worktree:") {
+                Some(path) => path.rsplit(['/', '\\']).next().unwrap_or(path).to_owned(),
+                None => r.to_owned(),
+            },
+        };
+        [name(Some(&self.rev)), name(self.to.as_deref())]
     }
 
     /// Takes a `diff --model` answer from the revision to the working
@@ -508,7 +521,7 @@ impl Compare {
                     _ => Change::Same,
                 };
                 let is_moved = moved.contains(id);
-                let mut lines = lines(f);
+                let (values, mut lines) = differs(f);
                 if is_moved {
                     lines.insert(0, "moved in the part's list".to_owned());
                 }
@@ -527,6 +540,7 @@ impl Compare {
                             change,
                             moved: is_moved,
                             failed_there,
+                            values,
                             lines,
                         },
                     );
@@ -880,6 +894,15 @@ mod tests {
         })
     }
 
+    fn texts(values: &[Diff]) -> Vec<String> {
+        let text = |d: &Diff| format!("{} | {} | {}", d.what, d.from, d.to);
+        values.iter().map(text).collect()
+    }
+
+    fn said(f: &Value) -> Vec<String> {
+        texts(&differs(f).0)
+    }
+
     fn key(f: &str) -> BodyKey {
         ("p".to_owned(), f.to_owned())
     }
@@ -892,22 +915,22 @@ mod tests {
         let mut to = from.clone();
         to[0]["radius"] = json!("4 mm");
         let f = json!({"changes": [{"at": "/groups", "from": from, "to": to}]});
-        assert_eq!(lines(&f), ["/groups/0/radius: 3 mm → 4 mm"]);
+        assert_eq!(said(&f), ["/groups/0/radius | 3 mm | 4 mm"]);
         // An edge more, a group fewer: the values added and removed.
         let mut more = from.clone();
         more[0]["edges"].as_array_mut().unwrap().push(edge('c'));
         let f = json!({"changes": [{"at": "/groups", "from": from, "to": more}]});
-        assert_eq!(lines(&f), ["/groups/0/edges/2: (none) → ex1/23ab0b16"]);
+        assert_eq!(said(&f), ["/groups/0/edges/2 | (none) | ex1/23ab0b16"]);
         let f = json!({"changes": [{"at": "/groups", "from": from, "to": []}]});
         assert_eq!(
-            lines(&f),
+            said(&f),
             [
-                r#"/groups/0: {"edges":[{"feature":"ex1","name":"aaaaaaaaaaaaaaaaaaaaaaaa23ab0b16"},{"feature":"ex1","name":"bbbbbbbbbbbbbbbbbbbbbbbb23ab0b16"}],"radius":"3 mm"} → (none)"#
+                r#"/groups/0 | {"edges":[{"feature":"ex1","name":"aaaaaaaaaaaaaaaaaaaaaaaa23ab0b16"},{"feature":"ex1","name":"bbbbbbbbbbbbbbbbbbbbbbbb23ab0b16"}],"radius":"3 mm"} | (none)"#
             ]
         );
         // A reference changes whole.
         let f = json!({"changes": [{"at": "/face", "from": edge('a'), "to": null}]});
-        assert_eq!(lines(&f), ["/face: ex1/23ab0b16 → (none)"]);
+        assert_eq!(said(&f), ["/face | ex1/23ab0b16 | (none)"]);
     }
 
     #[test]
@@ -972,15 +995,26 @@ mod tests {
         let m = &c.pdm["p"];
         assert_eq!(m.marks, ["proposes B", "obsoletes A"]);
         assert_eq!(
-            m.lines,
+            texts(&m.values),
             [
-                "record removed: C release",
-                "name: (none) → Pin",
-                "number: 100 → 101 (revising)",
-                "state: released A → A modified, B proposed"
+                "name | (none) | Pin",
+                "number (revising) | 100 | 101",
+                "state | released A | A modified, B proposed"
             ]
         );
+        assert_eq!(m.lines, ["record removed: C release"]);
         assert!(!c.pdm.contains_key("q"));
+    }
+
+    #[test]
+    fn each_side_is_named_as_it_is_drawn() {
+        assert_eq!(Compare::new("HEAD").sides(), ["HEAD", "Now"]);
+        // Swapped, the diff runs from the working files.
+        let swapped = Compare::between("working", Some("HEAD".to_owned()));
+        assert_eq!(swapped.sides(), ["Now", "HEAD"]);
+        let draft = Compare::between("HEAD", Some("draft:d1".to_owned()));
+        assert_eq!(draft.sides(), ["HEAD", "Draft"]);
+        assert_eq!(Compare::new("worktree:/r/arm").sides(), ["arm", "Now"]);
     }
 
     #[test]
@@ -994,13 +1028,16 @@ mod tests {
             b.lines,
             [
                 "moved in the part's list",
-                "/params/x: 10 mm → 12 mm",
                 "faces: 1 new, 1 changed, 1 gone",
                 "edges: 0 new, 1 changed, 0 gone",
             ]
         );
+        assert_eq!(texts(&b.values), ["/params/x | 10 mm | 12 mm"]);
         assert_eq!(c.features[&key("c")].change, Change::Removed);
-        assert_eq!(c.features[&key("c")].lines, ["result: built → absent"]);
+        assert_eq!(
+            texts(&c.features[&key("c")].values),
+            ["result | built | absent"]
+        );
         assert_eq!(c.removed["p"], ["c"]);
         assert_eq!(c.features[&key("n")].change, Change::Added);
         assert_eq!(
@@ -1086,20 +1123,21 @@ mod tests {
                                         "read_by": {"from": ["heatsink"], "to": []}}],
                            "parts": ["heatsink"]}
         }));
-        fn line(p: &ParamChange) -> (&str, bool) {
-            (p.line.as_str(), p.unused)
-        }
+        let line = |p: &ParamChange| {
+            let text = texts(std::slice::from_ref(&p.value)).remove(0);
+            (text, p.unused)
+        };
         assert_eq!(
             c.params["heatsink"].iter().map(line).collect::<Vec<_>>(),
             [
-                ("k added: w * 2", true),
-                ("fin_t: 1.6 mm → 1.2 mm", true),
-                ("span: 72 mm → 80 mm", false),
+                ("k | (none) | w * 2".to_owned(), true),
+                ("fin_t | 1.6 mm | 1.2 mm".to_owned(), true),
+                ("span | 72 mm | 80 mm".to_owned(), false),
             ]
         );
         assert_eq!(
             c.project_params.iter().map(line).collect::<Vec<_>>(),
-            [("gap removed (was 1 mm)", false)]
+            [("gap | 1 mm | (none)".to_owned(), false)]
         );
         // A diff without parameter changes lists none.
         c.take_diff(&diff());

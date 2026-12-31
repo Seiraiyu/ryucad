@@ -1562,7 +1562,8 @@ fn occt_reads_ryucads_deep_overrides() {
         }
         // top: both p2 overrides two usages deep, in the bytes.
         let bytes = export("top");
-        let styles = ryustep::open(&bytes).unwrap().occurrence_styles();
+        let opened = ryustep::open(&bytes).unwrap();
+        let styles = opened.occurrence_styles();
         for colour in [[0, 0, 255], [255, 255, 0]] {
             assert!(
                 styles

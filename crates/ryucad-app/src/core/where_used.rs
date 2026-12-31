@@ -154,14 +154,25 @@ impl Use {
     /// The use as the section lists it: `frame (5)`, or for a release
     /// `frame A, superseded (5)`.
     pub fn text(&self) -> String {
-        let own = match (&self.label, &self.state) {
-            (Some(l), Some(s)) => format!("{} {l}, {s} ({})", self.assembly, self.count),
-            _ => format!("{} ({})", self.assembly, self.count),
+        let own = match self.release() {
+            Some(r) => format!("{} {r} ({})", self.assembly, self.count),
+            None => format!("{} ({})", self.assembly, self.count),
         };
-        match self.project_name.as_ref().or(self.repo.as_ref()) {
+        match self.place() {
             Some(p) => format!("{p}: {own}"),
             None => own,
         }
+    }
+
+    /// A release's label and state: `A, superseded`.
+    pub fn release(&self) -> Option<String> {
+        let (l, s) = (self.label.as_ref()?, self.state.as_ref()?);
+        Some(format!("{l}, {s}"))
+    }
+
+    /// The other project or repository it is in.
+    pub fn place(&self) -> Option<&str> {
+        (self.project_name.as_deref()).or(self.repo.as_deref())
     }
 }
 
@@ -173,10 +184,10 @@ pub fn org_failure(e: &Error) -> Option<String> {
     use ryucad::error::Code;
     match e.code {
         Code::ReviewUnauthenticated => None,
-        Code::ReviewNotFound | Code::ReviewNoRemote | Code::ReviewNotInstalled => Some(
-            "Organization: not connected to a review service that knows this project".to_owned(),
-        ),
-        _ => Some(format!("Organization: {}", e.message)),
+        Code::ReviewNotFound | Code::ReviewNoRemote | Code::ReviewNotInstalled => {
+            Some("Not connected to a review service that knows this project".to_owned())
+        }
+        _ => Some(e.message.clone()),
     }
 }
 
@@ -196,7 +207,7 @@ mod tests {
         assert!(!none.contains("route"), "{none}");
         assert_eq!(
             org_failure(&Error::new(Code::ReviewUnreachable, "timed out")).as_deref(),
-            Some("Organization: timed out")
+            Some("timed out")
         );
     }
 
