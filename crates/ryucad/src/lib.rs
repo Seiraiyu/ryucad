@@ -107,6 +107,7 @@ pub mod form;
 pub mod geometry;
 pub mod git;
 pub mod graph;
+mod growing;
 pub mod hole;
 pub mod holes;
 pub mod import;
