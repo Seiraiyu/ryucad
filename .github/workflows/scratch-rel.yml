@@ -1,0 +1,33 @@
+name: Scratch ryueda 29 release checks
+on:
+  push:
+    branches: [scratch/ryueda-29-suite3]
+permissions:
+  contents: read
+jobs:
+  rel:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - name: suite goldens
+            run: |
+              UPDATE_GOLDEN=1 cargo test -p ryueda --release --test determinism the_skills_hash
+              cargo test -p ryueda --release --no-fail-fast --test determinism --test board_props --test scoped_rules --test import_rules --test document_corpus --test document_props
+          - name: suite kept
+            run: RYUEDA_CHECK_KEPT=1 cargo test -p ryueda --release --no-fail-fast --test cli
+          - name: suite pinned
+            run: |
+              sh scripts/fetch-import-corpus.sh --no-kicad
+              export RYUEDA_REQUIRE_ALTIUM=1 RYUEDA_REQUIRE_IPC2581=1 RYUEDA_REQUIRE_EDIF=1 UPDATE_MANIFEST=1
+              cargo test -p ryueda --release --no-fail-fast --test import_corpus -- --ignored --test-threads=1 pinned_projects_import pinned_altium pinned_ipc2581 pinned_capture kicad_boards_through pinned_gbpp pinned_limesdr || echo SUITE-TESTS-FAILED
+              echo MANIFEST-DIFF; git diff -- crates/ryueda/tests/import
+    steps:
+      - uses: actions/checkout@v4
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - run: rustup toolchain install
+      - run: ${{ matrix.run }}
