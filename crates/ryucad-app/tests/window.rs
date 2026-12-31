@@ -3065,8 +3065,39 @@ fn a_compare_marks_the_tree_and_shows_what_changed() {
     frames(&mut h, |a| a.opened().view.chosen.is_some());
     h.step();
     show_tab(&mut h, "changes");
-    h.get_by_label("Changes since HEAD");
-    h.get_by_label("result: built → absent");
+    h.get_by_label("boss, removed");
+    h.get_by_label("result, built, absent");
+    let heads = |h: &Harness<'static, App>| {
+        let at = |text: &str| {
+            (h.output().shapes.iter().rev())
+                .find_map(|s| match &s.shape {
+                    egui::Shape::Text(t) if t.galley.text() == text => Some(t.pos.x),
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("no {text} is drawn"))
+        };
+        at("HEAD") < at("Now")
+    };
+    assert!(heads(&h));
+    // With the revision drawn, the sides swap, and so do their headings.
+    // B is the viewport's: the pointer is over it.
+    let rect = h.state().opened().view.rect;
+    h.event(egui::Event::PointerMoved(rect.center()));
+    h.step();
+    hooked(&mut h, egui::Key::B, egui::Modifiers::NONE);
+    frames(&mut h, |a| {
+        let c = a.opened().ws.comparing.compare.as_ref();
+        compared(a) && c.is_some_and(|c| c.swapped.is_some())
+    });
+    h.step();
+    h.get_by_label("result, absent, built");
+    assert!(!heads(&h));
+    hooked(&mut h, egui::Key::B, egui::Modifiers::NONE);
+    frames(&mut h, |a| {
+        let c = a.opened().ws.comparing.compare.as_ref();
+        compared(a) && c.is_some_and(|c| c.swapped.is_none())
+    });
+    h.step();
     h.get_by_label("Stop comparing").click();
     frames(&mut h, |a| a.opened().ws.comparing.compare.is_none());
     h.step();
@@ -3285,13 +3316,29 @@ fn a_merge_conflict_is_settled_from_its_panel() {
         &h.state().opened().tiles,
         "conflicts"
     ));
-    h.get_by_label("merge in progress");
-    h.get_by_label("value in p/base").click();
-    h.step();
-    h.get_by_label("ours: 12 mm");
-    h.get_by_label("theirs: 15 mm");
+    h.get_by_label("Merge in progress, 1 left");
+    // Open, with nothing pressed.
+    h.get_by_label("p/base, value");
+    for (label, value) in [
+        ("Where", "/params/x"),
+        ("Ours", "12 mm"),
+        ("Theirs", "15 mm"),
+    ] {
+        h.get_by_label(label);
+        h.get_by_label(value);
+    }
+    // View has Show, and nothing that writes.
+    let mode = h.state().opened().ws.session.mode;
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .set_mode(ryucad_app::core::modes::Mode::View);
+    h.run_steps(3);
+    assert!(h.query_by_label("Take ours").is_none());
     h.get_by_label("Show").click();
     frames(&mut h, |a| a.opened().view.chosen.is_some());
+    h.state_mut().opened_mut().ws.set_mode(mode);
+    h.run_steps(3);
     h.get_by_label("Take theirs").click();
     frames(&mut h, |a| {
         a.opened()
@@ -3308,7 +3355,8 @@ fn a_merge_conflict_is_settled_from_its_panel() {
             .count(),
         2
     );
-    h.get_by_label("Settled, waiting for git add: parts/p/features/base.json");
+    h.get_by_label("Settled, 1");
+    h.get_by_label("parts/p/features/base.json");
     // Once committed, the panel goes.
     p.git(&["add", "."]);
     p.git(&["commit", "-q", "--no-edit"]);
@@ -3319,7 +3367,7 @@ fn a_merge_conflict_is_settled_from_its_panel() {
         &h.state().opened().tiles,
         "conflicts"
     ));
-    assert!(h.query_by_label("merge in progress").is_none());
+    assert!(h.query_by_label_contains("in progress").is_none());
     assert!(!h.state().title().contains("in progress"));
 }
 
@@ -3364,8 +3412,8 @@ fn parts_show_their_release_state_and_a_compare_marks_proposals() {
     frames(&mut h, |a| a.opened().view.chosen.is_some());
     h.step();
     show_tab(&mut h, "changes");
-    h.get_by_label("Part p");
-    h.get_by_label("state: in work → in work, A proposed");
+    h.get_by_label("Part p, proposes A");
+    h.get_by_label("state, in work, in work, A proposed");
 }
 
 #[test]
@@ -3383,8 +3431,17 @@ fn a_property_is_edited_in_the_part_section_and_pdm_set_up() {
         loaded(a) && o.ws.pdm.props.is_some() && o.ws.pdm.pdm_config.is_some()
     });
     h.step();
-    h.get_by_label("Properties of p");
-    // No ID yet: PDM is set up from the window.
+    h.get_by_role_and_label(egui::accesskit::Role::Heading, "p, in work");
+    // No ID yet: PDM is set up from the window, but not in View.
+    let mode = h.state().opened().ws.session.mode;
+    let set = |h: &mut Harness<'static, App>, mode| {
+        h.state_mut().opened_mut().ws.set_mode(mode);
+        h.run_steps(3);
+    };
+    set(&mut h, ryucad_app::core::modes::Mode::View);
+    h.get_by_label_contains("PDM isn't set up");
+    assert!(h.query_by_label("Set up PDM").is_none());
+    set(&mut h, mode);
     h.get_by_label("Set up PDM").click();
     // Set up, the window reads the part's properties again; typing before
     // that answer lands would be lost under it (seen on Windows CI, where
@@ -3409,6 +3466,10 @@ fn a_property_is_edited_in_the_part_section_and_pdm_set_up() {
     });
     let got = p.ok(&["props", "show", "p"]);
     assert_eq!(got["properties"][0]["value"], "100-0042");
+    // In View the same is read, and nothing is there to press.
+    set(&mut h, ryucad_app::core::modes::Mode::View);
+    h.get_by_label("100-0042");
+    assert!(h.query_by_label("Apply properties").is_none());
 }
 
 #[test]
@@ -5399,7 +5460,7 @@ fn where_used_shows_an_assembly() {
             .as_ref()
             .is_some_and(|w| w.part == "bolt")
     });
-    shown(&mut h, "Where bolt is used");
+    shown(&mut h, "Used in, 1");
     h.get_by_label("frame (2)");
     // A click lands where the button is drawn, so the panel must have
     // settled with it in view: the chosen feature's form arrives on its
@@ -5412,6 +5473,30 @@ fn where_used_shows_an_assembly() {
     }
     let r = h.get_by_label("Show frame").rect();
     assert!(r.bottom() <= 700.0, "Show frame is out of view at {r:?}");
+    // Choosing the shank showed the bolt alone, so the frame's row lights
+    // nothing. With the frame on screen again and the shank still chosen,
+    // the row lights the bolts in it, and nothing else.
+    let lit = |h: &Harness<'static, App>| -> Vec<String> {
+        let lit = &h.state().opened().ws.model.lit;
+        lit.iter().map(|(r, _)| r.clone()).collect()
+    };
+    let row = h.get_by_label("frame (2)").rect().center();
+    h.hover_at(row);
+    h.run_steps(3);
+    assert!(lit(&h).is_empty());
+    h.state_mut().opened_mut().ws.set_focus(None);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && ws.model.shown() == ["frame"]
+    });
+    h.run_steps(3);
+    let row = h.get_by_label("frame (2)").rect().center();
+    h.hover_at(row);
+    h.run_steps(3);
+    assert_eq!(lit(&h), ["frame/b1", "frame/b2"]);
+    h.event(egui::Event::PointerGone);
+    h.run_steps(3);
+    assert!(lit(&h).is_empty());
     h.get_by_label("Show frame").click();
     frames(&mut h, |a| {
         a.opened().ws.model.focus.as_deref() == Some("frame")
@@ -8793,6 +8878,44 @@ fn a_flanges_angle_and_a_base_flanges_k_factor_are_edited_and_the_part_laid_flat
     assert!(h.state().opened().ws.model.flat.is_none());
 }
 
+/// The Part tile's bend table: a bend pointed at lights its faces, and its
+/// eye selects them.
+#[test]
+fn a_bend_in_the_part_tile_lights_its_faces_and_its_eye_selects_them() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    // Folded again: the fixture's last feature unfolds it.
+    let p = Project::new().with_sheet_metal();
+    p.ok(&["feature", "delete", "p", "u"]);
+    let mut h = window(&p);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && ws.model.meshes.len() == 1
+    });
+    show_tab(&mut h, "part");
+    shown(&mut h, "Bends, 1");
+    let got = p.ok(&["sheet", "p"]);
+    let bend = &got["bends"][0]["faces"];
+    let faces: Vec<String> = (["inner", "outer"].iter())
+        .flat_map(|k| bend[*k].as_array().unwrap())
+        .map(|f| f.as_str().unwrap().to_owned())
+        .collect();
+    assert!(!faces.is_empty());
+    h.get_by_label("Show bend 1").scroll_to_me();
+    h.run_steps(5);
+    let row = h.get_by_label_contains("Bend 1, ").rect().center();
+    h.hover_at(row);
+    h.run_steps(3);
+    let lit = &h.state().opened().ws.model.lit;
+    let lit: Vec<String> = lit.iter().map(|(r, _)| r.clone()).collect();
+    assert_eq!(lit, faces);
+    h.get_by_label("Show bend 1").click();
+    frames(&mut h, |a| a.opened().ws.idle());
+    assert_eq!(h.state().opened().ws.myself().unwrap().selection, faces);
+}
+
 #[test]
 fn a_beads_width_is_edited_from_its_form() {
     let _one = one_at_a_time();
@@ -10550,8 +10673,8 @@ fn the_part_section_shows_from_the_step_file() {
         _ => false,
     });
     h.step();
-    shown(&mut h, "From the STEP file");
     shown(&mut h, "Supplier");
+    h.get_by_label_contains("From the STEP file, ");
 }
 
 #[test]

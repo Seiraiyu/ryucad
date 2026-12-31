@@ -80,6 +80,7 @@ pub fn words(ui: &mut egui::Ui, words: &[(Tone, String)]) {
             let colour = match tone {
                 Tone::Bad => v.error_fg_color,
                 Tone::Warning => v.warn_fg_color,
+                Tone::Plain => v.text_color(),
                 _ => v.weak_text_color(),
             };
             ui.add(egui::Label::new(RichText::new(w).color(colour)).wrap());
@@ -274,7 +275,12 @@ impl Rows<'_> {
             .inner
         });
         let r = if dirty {
-            r.on_hover_text(format!("was {}", f.read))
+            let was = if f.read.is_empty() {
+                "not set"
+            } else {
+                &f.read
+            };
+            r.on_hover_text(format!("was {was}"))
         } else {
             r
         };

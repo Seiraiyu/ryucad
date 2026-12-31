@@ -7,6 +7,7 @@ use crate::core::workspace::Workspace;
 use crate::ui::form::{self, Banner, Keys, Rows};
 use crate::ui::icon::Icon;
 use crate::ui::modes::allowed;
+use crate::ui::tiles::capital;
 use eframe::egui;
 use ryu_app::panel;
 use ryu_app::panel::table::{Action, Cell, Column, Kept, Kind, Line, Table, Tone};
@@ -136,13 +137,6 @@ fn listed(p: &Picks, what: &str, o: &str, wrong: Option<String>) -> Line {
     }
     l.mark = wrong.map(|w| (Tone::Bad, w));
     l
-}
-
-/// `s` with a capital, as a heading is written.
-fn capital(s: &str) -> String {
-    let mut c = s.chars();
-    c.next()
-        .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
 }
 
 /// Some of the part's features, which the form can use more of.
