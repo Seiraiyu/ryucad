@@ -664,6 +664,30 @@ impl BoardShapes {
     }
 }
 
+impl BoardShapes {
+    /// The last pad put, with copper on these outer sides and, with
+    /// `drill`, an unplated hole through it (#2707's review): pads whose
+    /// drill and copper don't say the same of them.
+    pub fn last_on(&mut self, top: bool, bottom: bool, drill: Option<i64>) -> &mut Self {
+        let p = self.pads.last_mut().expect("a pad");
+        (p.top, p.bottom) = (top, bottom);
+        let hole = drill.map(|d| HoleInfo {
+            owner: p.reference.clone(),
+            shape: HoleShape::Round { at: p.at, d },
+            plated: false,
+            of: HoleOf::Pad {
+                occ: p.occurrence.clone(),
+                pad: p.pad.clone(),
+            },
+            span: (0, 1),
+            backdrilled: None,
+        });
+        self.holes.extend(hole);
+        self.relayer();
+        self
+    }
+}
+
 /// The scopes that reach the copper graphic of the part `u1`, each by
 /// something of the part's own (#2707).
 pub fn scopes_of_u1() -> [serde_json::Value; 5] {

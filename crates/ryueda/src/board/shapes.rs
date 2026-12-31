@@ -773,6 +773,18 @@ impl BoardShapes {
 }
 
 impl PadInfo {
+    /// What a rule's query knows it as (#2707's review): a through pad is
+    /// one with copper on inner layers or on both sides, as the query's
+    /// words say, whatever its drill is. The fill and DRC both ask here,
+    /// so a plated board hole's ring is one to each.
+    pub fn kind(&self) -> crate::query::Kind {
+        if self.inner || (self.top && self.bottom) {
+            crate::query::Kind::ThPad
+        } else {
+            crate::query::Kind::SmdPad
+        }
+    }
+
     /// Whether the pad has copper on layer `l` of `n` (after unused
     /// copper was left out).
     pub fn on(&self, l: usize, _n: usize) -> bool {

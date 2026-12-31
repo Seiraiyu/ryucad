@@ -54,7 +54,7 @@ impl Thing {
             Thing::Pad { occ, pad } => b
                 .pads
                 .get(&(occ.clone(), pad.clone()))
-                .cloned()
+                .map(|p| p.reference.clone())
                 .unwrap_or_else(|| format!("{}:{occ}/{pad}", b.board)),
             Thing::Track(t) => format!("{}:track/{t}", b.board),
             Thing::Via(v) => format!("{}:via/{v}", b.board),
