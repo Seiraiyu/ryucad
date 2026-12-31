@@ -1777,7 +1777,6 @@ bom_unread exit 1 "BOM unread"
   product str The product of the representation.
   project str The project ID of the representation.
   part str The representation's part: the assembly or design read.
-  path str The file that can't be read, in the representation's project.
   format num The file's format, when it is newer than what is read.
   supported num The newest format read, when the file's is newer.
   feature str The assembly's feature the file is.
@@ -1790,7 +1789,6 @@ bom_uncounted exit 1 "BOM uncounted"
   product str The product of the representation.
   project str The project ID of the representation.
   part str The representation's part: the assembly read.
-  path str The pattern's file, in the representation's project.
   feature str The pattern.
   rev str What it was read at: `working` or a commit.
   cause obj Why its copies can't be counted, the reader's own error.
