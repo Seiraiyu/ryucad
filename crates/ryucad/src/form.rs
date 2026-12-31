@@ -326,6 +326,7 @@ pub(crate) fn from_given(
     Ok(Feature::Form(Box::new(x)))
 }
 
+use crate::doc::solid::Operation;
 use crate::rebuild::{Built, Made, Origins, Results, Run};
 use crate::solid::Solids;
 use ryukei::geom::{Frame, Vector3};
@@ -914,7 +915,8 @@ pub(crate) fn build(
         &in_force,
     )
     .map_err(|e| {
-        let hint = open_hint(part, x, &target.body, &specs, &in_force, &e);
+        let hint = open_hint(part, x, &target.body, &specs, &in_force, &e)
+            .or_else(|| cut_hint(part, id, target, &e));
         let err = crate::sheet_metal::refusal(&part.id, id, "form", (&x.target, target), e);
         match hint {
             Some(h) => err.with("hint", h),
@@ -1037,6 +1039,26 @@ fn open_hint(
             names.join(",")
         )
     })
+}
+
+/// For a `form_off_flange` refusal by a wall a feature cut (#2639): that
+/// feature, and the order that may let both stand.
+fn cut_hint(part: &Part, id: &Id, target: &Built, e: &ryukei::Error) -> Option<String> {
+    let ryukei::Error::InvalidSheetMetal(ryukei::SheetMetalError::FormOffFlange { face, .. }) = e
+    else {
+        return None;
+    };
+    let origin = target.origins.get(&face.to_string())?;
+    let by = Id::parse(origin["feature"].as_str()?, "feature").ok()?;
+    let Some(Ok(f)) = part.features.get(&by) else {
+        return None;
+    };
+    let (Operation::Cut, _) = crate::rebuild::operation(f) else {
+        return None;
+    };
+    Some(format!(
+        "the footprint reaches what `{by}` cuts: a hole keeps its shape only wholly under an offset's flat plate; elsewhere, move the form or the hole, or put `{by}` after `{id}`, where it can cut through the form's flat floor"
+    ))
 }
 
 /// The entity of `x`'s sketch whose segment key is `k`: a loop's other

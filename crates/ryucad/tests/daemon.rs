@@ -1647,14 +1647,18 @@ fn stdio(f: &Fixture, calls: &[Value]) -> Vec<Value> {
 }
 
 /// A script's burst of writes is told to a watcher in a few
-/// `model.changed`, at most one per `daemon.publish_max_ms` of the burst
-/// plus two (the first, published at once, #960, and the last), the last
-/// naming every feature; each write still has its own
-/// `activity.appended` (#849).
+/// `model.changed`, the last naming every feature; each write still has its
+/// own `activity.appended` (#849). With `daemon.publish_quiet_ms` at 3 s
+/// and `publish_max_ms` at a minute, only a stall of 3 s between writes, or
+/// a minute's burst, adds to the two a burst has: the first, published at
+/// once (#960), and the last. So a busy machine's slow writes don't
+/// (#2309): at the default 150 ms, each of them was a change of its own.
 #[test]
 fn a_burst_of_writes_is_told_in_a_few_notifications() {
     let f = fixture();
     cli(&f, &["part", "create", "p"]);
+    cli(&f, &["config", "set", "daemon.publish_quiet_ms", "3000"]);
+    cli(&f, &["config", "set", "daemon.publish_max_ms", "60000"]);
     let w = Watch::new(&f, &["model", "activity"]);
     let calls: Vec<Value> = (0..40)
         .map(|i| {
@@ -1666,12 +1670,27 @@ fn a_burst_of_writes_is_told_in_a_few_notifications() {
         .collect();
     let t = Instant::now();
     let answers = stdio(&f, &calls);
-    let secs = t.elapsed().as_secs_f64();
+    let secs = t.elapsed().as_secs();
     assert!(
         answers.iter().all(|a| a.get("result").is_some()),
         "{answers:?}"
     );
-    let notes = w.all(Duration::from_secs(2));
+    // Until one names every feature, then what else comes.
+    let mut notes = Vec::new();
+    loop {
+        let v =
+            w.rx.recv_timeout(Duration::from_secs(60))
+                .expect("the burst's last change");
+        let whole = v["method"] == "model.changed"
+            && v["params"]["parts"][0]["features"]
+                .as_array()
+                .is_some_and(|fs| fs.len() == 40);
+        notes.push(v);
+        if whole {
+            break;
+        }
+    }
+    notes.extend(w.all(Duration::from_secs(4)));
     let of = |m: &str| {
         notes
             .iter()
@@ -1681,13 +1700,12 @@ fn a_burst_of_writes_is_told_in_a_few_notifications() {
     assert_eq!(of("activity.appended").len(), 40);
     let changed = of("model.changed");
     assert!(!changed.is_empty());
-    // `secs` whole seconds of burst: one publish per publish_max_ms (1 s)
-    // of it, rounded up (+1 for the part second), the last once quiet
-    // (+1), and since #962 the burst's first change, lone and published at
-    // once rather than held for the quiet window (+1, #960).
+    // The first and the last; two for each stall of 3 s (what was held is
+    // published, and the next change is a lone one); one a whole minute.
+    let most = 2 + 2 * (secs / 3) + secs / 60;
     assert!(
-        changed.len() <= secs as usize + 3,
-        "{} in {secs:.1} s",
+        changed.len() as u64 <= most,
+        "{} in {secs} s, at most {most}",
         changed.len()
     );
     let last = &changed.last().unwrap()["params"]["parts"][0];
@@ -2029,6 +2047,47 @@ fn two_processes_adding_features_lose_none() {
     let v = cli(&f, &["feature", "list", "p"]);
     assert_eq!(v["result"]["features"].as_array().unwrap().len(), 50, "{v}");
     cli(&f, &["daemon", "stop"]);
+}
+
+/// #2686: a command working by itself says on stderr what its write waits
+/// for, once, and its answer is the same.
+#[test]
+fn a_write_without_a_daemon_says_what_it_waits_for() {
+    let f = fixture();
+    let held = with_env(&f.run, || {
+        ryu_session::lock::try_take::<ryucad::Cad>(&f.root, "import").unwrap()
+    });
+    let create = || {
+        let out = Command::new(cargo_bin("ryucad"))
+            .args(["part", "create", "a", "--no-daemon"])
+            .current_dir(&f.root)
+            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+            .env(RUNTIME_DIR_VAR, &f.run)
+            .env("RYUCAD_CONFIG_DIR", f.run.with_file_name("config"))
+            .env("RYUCAD_CACHE_DIR", f.run.with_file_name("cache"))
+            // Past the 5 s after which it says so.
+            .env(ryu_session::lock::TEST_WAIT_VAR, "7000")
+            .output()
+            .unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        let said = String::from_utf8(out.stderr).unwrap();
+        (out.status.code().unwrap(), v, said)
+    };
+    let (code, v, said) = create();
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (4, &Value::from("busy")),
+        "{v}"
+    );
+    let line = format!(
+        "ryucad: waiting for process {} (`import`) to finish writing to the project",
+        std::process::id()
+    );
+    assert_eq!(said.lines().collect::<Vec<_>>(), [line], "{v}");
+    // Nothing in the way, nothing to say.
+    drop(held);
+    let (code, v, said) = create();
+    assert_eq!((code, said.as_str()), (0, ""), "{v}");
 }
 
 /// #2553: while another process writes, a write waits and then says who is
