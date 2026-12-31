@@ -358,6 +358,17 @@ impl Workspace {
             self.pdm.bom.editing = None;
             return;
         }
+        self.send_item(e, n);
+    }
+
+    /// Sets the item number a refused edit sent, again.
+    pub(super) fn send_item_again(&mut self, e: crate::core::bom::ItemEdit) {
+        if let Ok(n) = crate::core::bom::item_number(&e.text) {
+            self.send_item(e, n);
+        }
+    }
+
+    fn send_item(&mut self, e: crate::core::bom::ItemEdit, n: u64) {
         let again = self.pdm.bom.again.take();
         let mut items = serde_json::Map::new();
         items.insert(e.part.clone(), json!(n));
@@ -463,8 +474,8 @@ impl Pdm {
             (Asked::Bom { flat }, r) => {
                 match r {
                     Ok(a) => {
-                        if self.bom.take(&a.result) {
-                            fx.then(Then::SaveItem);
+                        if let Some(sent) = self.bom.take(&a.result) {
+                            fx.then(Then::SendItem(sent));
                         }
                     }
                     Err(e) => self.bom.failed(e),
@@ -526,7 +537,7 @@ impl Pdm {
             (Asked::BomRenumber(edit), r) => {
                 self.bom.saving = false;
                 match r {
-                    Ok(_) => self.bom.editing = None,
+                    Ok(_) => self.bom.set(&edit),
                     // The assembly changed first: read again, and set again
                     // at the revision the refusal names if the number
                     // didn't, or say what it is now.

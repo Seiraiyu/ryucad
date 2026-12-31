@@ -3,6 +3,7 @@
 //! Its fields live on `core::drawings::Tile`.
 
 use super::*;
+use crate::core::drawings::DimensionForm;
 
 impl Workspace {
     /// Opens the Drawings tile on `part` (else the first part shown),
@@ -112,8 +113,9 @@ impl Workspace {
     }
 
     /// Writes `ops` to the shown drawing, guarded by the part's revision
-    /// it was built at: a drag's or the form's one write.
-    pub(super) fn write_drawing(&mut self, ops: Value) {
+    /// it was built at: a drag's or the form's one write (`form`, as it
+    /// was then).
+    pub(super) fn write_drawing(&mut self, ops: Value, form: Option<Box<DimensionForm>>) {
         let Some(s) = &self.drawings.sheet else {
             return;
         };
@@ -130,6 +132,8 @@ impl Workspace {
             file: s.file.clone(),
             revision: s.revision.clone(),
             refused: false,
+            form,
+            saved_at: None,
         });
         self.drawings.saving = true;
         self.drawings.error = None;
@@ -144,7 +148,7 @@ impl Workspace {
             return;
         };
         match crate::core::drawings::drag_ops(s, pick, d) {
-            Ok(ops) => self.write_drawing(ops),
+            Ok(ops) => self.write_drawing(ops, None),
             Err(why) => self.drawings.note = Some(why.to_owned()),
         }
     }
@@ -153,7 +157,10 @@ impl Workspace {
     pub fn save_drawing_dimension(&mut self) {
         let Some(f) = &self.drawings.form else { return };
         match f.op() {
-            Ok(op) => self.write_drawing(json!([op])),
+            Ok(op) => {
+                let sent = Some(Box::new(f.clone()));
+                self.write_drawing(json!([op]), sent);
+            }
             Err(why) => self.drawings.note = Some(why),
         }
     }
@@ -258,9 +265,10 @@ impl crate::core::drawings::Tile {
                     match r {
                         Ok(a) => {
                             self.sheet = crate::core::drawings::Sheet::from_answer(&a.result);
-                            if let Some(ops) = self.write_again() {
-                                fx.then(Then::WriteDrawing(ops));
+                            if let Some((ops, form)) = self.write_again() {
+                                fx.then(Then::WriteDrawing(ops, form));
                             }
+                            self.settle_form();
                             // What was chosen, chosen again in what was read:
                             // a form reads the file as it is now.
                             let keep = self.selected.take();
@@ -283,9 +291,12 @@ impl crate::core::drawings::Tile {
             (Asked::DrawingWrite, r) => {
                 self.saving = false;
                 match r {
-                    Ok(_) => {
-                        self.wrote = None;
-                        self.form = None;
+                    Ok(a) => {
+                        // The form is settled against what is read now.
+                        if let Some(w) = &mut self.wrote {
+                            w.saved_at = a.result["revision"].as_str().map(str::to_owned);
+                            w.saved_at.get_or_insert_default();
+                        }
                         fx.then(Then::ReadDrawingSheet);
                     }
                     Err(e) if e.code == Code::Conflict => {
@@ -299,6 +310,7 @@ impl crate::core::drawings::Tile {
                     Err(e) => {
                         self.wrote = None;
                         self.error = Some(e);
+                        fx.then(Then::ReadDrawingSheet);
                     }
                 }
             }

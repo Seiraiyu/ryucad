@@ -563,3 +563,55 @@ fn a_mate_is_added_after_a_dependency_is() {
     let features = p.ok(&["feature", "list", "frame"]).to_string();
     assert!(features.contains("\"mate\""), "{features}");
 }
+
+/// The number set is the one typed when it was applied; one typed since
+/// stays typed, refused or not.
+#[test]
+fn an_item_number_typed_after_apply_stays_typed() {
+    let p = common::two_bolts();
+    let (mut ws, part) = item_typed(&p);
+    for (refused, sent, since) in [(true, "5", "50"), (false, "6", "60")] {
+        ws.pdm.bom.editing.as_mut().unwrap().text = sent.into();
+        let _lib = refused.then(|| dependency_added(&p, &mut ws));
+        ws.save_item();
+        ws.pdm.bom.editing.as_mut().unwrap().text = since.into();
+        settled(&mut ws);
+        assert_eq!(ws.pdm.bom.changed, None);
+        let e = ws.pdm.bom.editing.as_ref().expect("still typed");
+        assert_eq!((e.was, &*e.text), (sent.parse().ok(), since));
+        assert!(!ws.pdm.bom.saving);
+        let bom = p.ok(&["bom", "frame"]);
+        let lines = bom["tree"]["children"].as_array().unwrap();
+        let line = lines.iter().find(|l| l["part"] == part.as_str()).unwrap();
+        assert_eq!(line["item"].to_string(), sent, "{bom}");
+    }
+}
+
+#[test]
+fn what_is_typed_after_a_drawings_apply_stays_typed() {
+    let p = Project::new().with_drawing();
+    let mut ws = tolerance_typed(&p);
+    for (refused, sent, since) in [(true, "0.2 mm", "0"), (false, "0.3 mm", "0.4 mm")] {
+        ws.drawings.form.as_mut().unwrap().value.text = sent.into();
+        let _lib = refused.then(|| dependency_added(&p, &mut ws));
+        ws.save_drawing_dimension();
+        let form = ws.drawings.form.as_mut().unwrap();
+        form.value.text = since.into();
+        form.precision.text = "1".into();
+        settled(&mut ws);
+        let d = dimension(&p);
+        assert_eq!(d["tolerance"]["symmetric"], sent);
+        assert_eq!(d["precision"], Value::Null);
+        assert_eq!(ws.drawings.note, None);
+        let form = ws.drawings.form.as_mut().expect("still open");
+        assert_eq!((&*form.value.read, &*form.value.text), (sent, since));
+        assert_eq!(form.precision.text, "1");
+        form.precision.text = form.precision.read.clone();
+    }
+    // Nothing typed since: the form reads as the file, nothing to apply.
+    ws.save_drawing_dimension();
+    settled(&mut ws);
+    assert_eq!(dimension(&p)["tolerance"]["symmetric"], "0.4 mm");
+    let form = ws.drawings.form.as_ref();
+    assert!(form.is_some_and(|f| !f.dirty() && f.value.read == "0.4 mm"));
+}

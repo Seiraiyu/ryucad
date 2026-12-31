@@ -70,6 +70,12 @@ pub struct ItemEdit {
     pub text: String,
 }
 
+impl ItemEdit {
+    fn same_line(&self, other: &ItemEdit) -> bool {
+        (&self.parent, &self.part) == (&other.parent, &other.part)
+    }
+}
+
 /// Export CSV…, while open: the BOM as the tab shows it (indented or
 /// flat), written where `path` says from `bom.get`'s CSV, the same bytes
 /// `ryucad bom --out` writes.
@@ -250,10 +256,10 @@ pub fn finding(f: &Value) -> String {
 
 impl BomTab {
     /// Takes a `bom.get` answer: the indented BOM's (`tree`) or the flat
-    /// one's (`flat`), whichever it holds. Whether the item number still
-    /// being typed is to be set again: what refused it was a change to
-    /// something else.
-    pub fn take(&mut self, v: &Value) -> bool {
+    /// one's (`flat`), whichever it holds. The refused item number, to set
+    /// again as it was sent, if what refused it was a change to something
+    /// else.
+    pub fn take(&mut self, v: &Value) -> Option<ItemEdit> {
         self.error = None;
         self.roots.clear();
         self.root = v["root"].as_str().map(str::to_owned);
@@ -277,25 +283,26 @@ impl BomTab {
         }
         self.mark();
         if v.get("tree").is_none() {
-            return false;
+            return None;
         }
         if let Some(c) = self.conflict.take() {
-            self.saving = false;
             let line = self
                 .tree
                 .iter()
                 .find(|l| l.part == c.part && l.parent.as_ref().is_some_and(|p| p.0 == c.parent));
             let now = line.and_then(|l| l.item);
             if line.is_some() && now == c.was && self.again.is_some() {
-                self.editing = Some(c);
-                return true;
+                return Some(c);
             }
+            self.saving = false;
             self.again = None;
-            // What was typed stays, to set over it on purpose.
-            self.editing = line.is_some().then(|| ItemEdit {
-                was: now,
-                ..c.clone()
-            });
+            // What is typed stays, to set over it on purpose.
+            if self.editing.as_ref().is_some_and(|e| e.same_line(&c)) {
+                match line {
+                    Some(_) => self.editing.as_mut().expect("there").was = now,
+                    None => self.editing = None,
+                }
+            }
             let now = now.map_or("none".to_owned(), |n| n.to_string());
             self.changed = Some(format!(
                 "Someone changed {}'s item numbers while you edited: {} is now {now} (you typed {})",
@@ -304,7 +311,20 @@ impl BomTab {
                 c.text.trim()
             ));
         }
-        false
+        None
+    }
+
+    /// `sent` is set: its number isn't being typed any more, unless
+    /// something else was typed since.
+    pub fn set(&mut self, sent: &ItemEdit) {
+        let Some(e) = self.editing.as_mut().filter(|e| e.same_line(sent)) else {
+            return;
+        };
+        if e.text.trim() == sent.text.trim() {
+            self.editing = None;
+        } else {
+            e.was = item_number(&sent.text).ok();
+        }
     }
 
     /// The assembly whose item number a line's is, when it can be edited:
