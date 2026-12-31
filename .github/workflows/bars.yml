@@ -86,6 +86,7 @@ jobs:
           cp crates/ryucad-app/tests/zz_load.rs target/new/crates/ryucad-app/tests/
           git -C target/new log --oneline -1
           for d in . target/new; do
+            python3 scripts/zz-instrument.py $d
             ( cd $d; rm -f target/release/deps/zz_load-*
             CARGO_TARGET_DIR=$PWD/target cargo test -j "$j" -p ryucad-app --release --test zz_load --no-run
             CARGO_TARGET_DIR=$PWD/target cargo build -j "$j" -p ryucad-app --release --example ryucad-test

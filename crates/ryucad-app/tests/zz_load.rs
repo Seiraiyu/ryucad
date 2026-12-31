@@ -168,7 +168,7 @@ fn zz_load() {
         }
         return;
     }
-    if mode == "window" {
+    if mode.starts_with("window") {
         return window(&root, &dir);
     }
     let mut ws: Vec<Workspace> = (0..if mode == "two" { 2 } else { 1 })
@@ -273,6 +273,18 @@ fn zz_load() {
             status(daemon, "VmHWM:") / 1024.0
         );
     }
+    println!(
+        "RESULT {mode} cpu daemon {:.1} s",
+        ticks(daemon) as f64 / 100.0
+    );
+    if let Ok(f) = std::env::var("ZZ_MADE") {
+        let n = std::fs::read_to_string(&f)
+            .unwrap_or_default()
+            .lines()
+            .count();
+        println!("RESULT {mode} made {n} meshes");
+        let _ = std::fs::remove_file(&f);
+    }
     // What held the daemon's lock longest, by method.
     if mode == "agent" || after {
         let s = client::status_with(&root, true).unwrap();
@@ -337,6 +349,35 @@ fn agent(root: &Path, going: &AtomicBool, stop: &AtomicBool, most: usize) {
     }
 }
 
+/// Processor seconds by thread name (digits left out), of the threads
+/// still there.
+fn by_thread(pid: u32) -> String {
+    let mut by: std::collections::BTreeMap<String, (usize, f64)> = Default::default();
+    for t in std::fs::read_dir(format!("/proc/{pid}/task"))
+        .into_iter()
+        .flatten()
+        .flatten()
+    {
+        let Ok(s) = std::fs::read_to_string(t.path().join("stat")) else {
+            continue;
+        };
+        let name: String = s[s.find('(').unwrap() + 1..s.rfind(')').unwrap()]
+            .chars()
+            .filter(|c| !c.is_ascii_digit())
+            .collect();
+        let f: Vec<&str> = s[s.rfind(')').unwrap()..].split_whitespace().collect();
+        let e = by.entry(name).or_default();
+        e.0 += 1;
+        e.1 += (f[12].parse::<f64>().unwrap() + f[13].parse::<f64>().unwrap()) / 100.0;
+    }
+    let mut v: Vec<_> = by.into_iter().filter(|(_, e)| e.1 >= 0.2).collect();
+    v.sort_by(|a, b| b.1.1.total_cmp(&a.1.1));
+    v.iter()
+        .map(|(k, (n, s))| format!("{k} x{n} {s:.1} s"))
+        .collect::<Vec<_>>()
+        .join(", ")
+}
+
 /// The app itself, by its heartbeat.
 fn window(root: &Path, _dir: &Path) {
     common::ryucad_beside_app();
@@ -381,16 +422,40 @@ fn window(root: &Path, _dir: &Path) {
         };
         last = l.to_owned();
     }
-    let d = client::status_with(root, false)
-        .ok()
-        .and_then(|s| s["pid"].as_u64())
-        .map_or(0, |p| ticks(p as u32));
+    let d = client::status_with(root, true).unwrap();
+    let daemon = d["pid"].as_u64().unwrap() as u32;
     println!(
         "RESULT window {} | cpu window {:.1} s daemon {:.1} s | {last}",
         came.say(),
         ticks(child.id()) as f64 / 100.0,
-        d as f64 / 100.0
+        ticks(daemon) as f64 / 100.0
     );
+    println!("RESULT window threads {}", by_thread(child.id()));
+    println!("RESULT daemon threads {}", by_thread(daemon));
+    for (m, v) in d["timings"]["methods"].as_object().unwrap() {
+        if v["count"].as_u64().unwrap_or(0) > 20 || v["held_ms"].as_f64().unwrap_or(0.0) > 500.0 {
+            println!("RESULT window asked {m} {v}");
+        }
+    }
+    if let Ok(f) = std::env::var("ZZ_MADE") {
+        let text = std::fs::read_to_string(&f).unwrap_or_default();
+        let mut by: std::collections::BTreeMap<String, (usize, f64)> = Default::default();
+        for l in text.lines() {
+            let (k, ms) = l.rsplit_once(' ').unwrap();
+            let e = by.entry(k.to_owned()).or_default();
+            e.0 += 1;
+            e.1 += ms.parse::<f64>().unwrap();
+        }
+        let made: usize = by.values().map(|e| e.0).sum();
+        let ms: f64 = by.values().map(|e| e.1).sum();
+        println!(
+            "RESULT made {made} meshes of {} bodies, {} more than once, {:.1} s each added up",
+            by.len(),
+            by.values().filter(|e| e.0 > 1).count(),
+            ms / 1e3
+        );
+        let _ = std::fs::remove_file(&f);
+    }
     let _ = child.kill();
     let _ = child.wait();
     let _ = client::stop(root);
