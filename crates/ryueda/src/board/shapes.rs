@@ -253,6 +253,17 @@ impl CopperGraphicInfo {
             GraphicOf::Drawing(_) => None,
         }
     }
+
+    /// What the rules know it by, as DRC's `subject_of` does (#2707): its
+    /// part's reference, whose rooms are its own, or its drawing's.
+    pub fn owner(&self) -> &str {
+        match &self.of {
+            GraphicOf::Part { .. } => {
+                (self.reference.split_once('#')).map_or(&*self.reference, |(part, _)| part)
+            }
+            GraphicOf::Drawing(_) => &self.reference,
+        }
+    }
 }
 
 /// A track as drawn.

@@ -1031,7 +1031,8 @@ fn fill_one(
     }
     // Copper graphics (#1381, #2053) claim no net: another's copper.
     for g in s.copper_graphics.iter().filter(|g| g.layer == l) {
-        others.push((&g.shape, need_of(None, Kind::Graphic, None, &g.reference)));
+        let need = need_of(None, Kind::Graphic, g.occurrence(), g.owner());
+        others.push((&g.shape, need));
     }
     drop(pads_stage);
     let others_stage = crate::profile::stage("pour.others");
@@ -2283,6 +2284,43 @@ mod tests {
         s.pours = plain;
         let said = drc::clearance(&connect("b", &s), &r, drc::Scope::All);
         assert_eq!(said.len(), 2, "{said:?}");
+    }
+
+    /// Review of #2718: a rule scoped by a part, its footprint, category
+    /// or room is of the part's copper graphic too, in the fill as in DRC,
+    /// so a fresh fill never breaks it. A board drawing is no part's.
+    #[test]
+    fn a_rule_scoped_by_a_part_reaches_its_copper_graphic() {
+        use crate::board::testing::{rules_for_u1, scopes_of_u1};
+        use crate::board::{connect::connect, drc};
+        let mut s = board(40 * MM, 10 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (MM, MM), Some("gnd"))
+            .copper_graphic("u1", "g1", 0, (15 * MM, 5 * MM), (MM, MM))
+            .copper_drawing("d1", 0, (30 * MM, 5 * MM), (MM, MM));
+        s.id = "b".into();
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        let plain = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        for scope in scopes_of_u1() {
+            let r = rules_for_u1(&scope, 1_500 * UM);
+            let mut s = s.clone();
+            s.pours = fill_all(&pours, &s, &r, &JLC_2L, &[]);
+            let f = s.pours.iter().find(|p| p.layer == 0).unwrap();
+            let gap = |i: usize| {
+                let b = Body::of_shape(&s.copper_graphics[i].shape, &BodyOptions::default());
+                measure::distance(&f.polygons.body(), &b).unwrap().nm
+            };
+            assert!(
+                (1_500 * UM..1_505 * UM).contains(&gap(0)),
+                "{scope} {}",
+                gap(0)
+            );
+            assert!(gap(1) < 200 * UM, "{scope} {}", gap(1));
+            let judged = |s: &BoardShapes| drc::clearance(&connect("b", s), &r, drc::Scope::All);
+            assert!(judged(&s).is_empty(), "{scope} {:?}", judged(&s));
+            // Filled without the rule, DRC says so.
+            s.pours = plain.clone();
+            assert_eq!(judged(&s).len(), 1, "{scope}");
+        }
     }
 
     /// ryueda 16.C: the fill's subjects are DRC's, so a rule the fill
