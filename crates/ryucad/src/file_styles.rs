@@ -202,10 +202,13 @@ struct Walk<'a, 'o> {
     instances: BTreeMap<(&'a Id, usize), BTreeMap<usize, Vec<&'a Id>>>,
     /// The instance of an assembly a definition's usage stands for, and
     /// the part it places.
-    steps: BTreeMap<(&'a Id, usize, usize), Option<(&'a Id, &'a Part)>>,
+    steps: BTreeMap<(&'a Id, usize, usize), Option<Step<'a>>>,
     /// The import feature of a part that reads a body of the file.
     founders: BTreeMap<(&'a Id, usize), Option<&'a Id>>,
 }
+
+/// An instance, and the part it places.
+type Step<'a> = (&'a Id, &'a Part);
 
 impl<'a, 'o> Walk<'a, 'o> {
     fn new(
@@ -245,7 +248,7 @@ impl<'a, 'o> Walk<'a, 'o> {
 
     /// The instance of `at` that usage `n` of definition `k` stands for,
     /// and the part it places.
-    fn step(&mut self, at: &'a Part, k: usize, n: usize) -> Option<(&'a Id, &'a Part)> {
+    fn step(&mut self, at: &'a Part, k: usize, n: usize) -> Option<Step<'a>> {
         if let Some(s) = self.steps.get(&(&at.id, k, n)) {
             return *s;
         }

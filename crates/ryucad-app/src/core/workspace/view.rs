@@ -31,7 +31,7 @@ pub struct View {
     pub(super) looks_again: bool,
     /// The parts the last reading reached (what it shows and everything
     /// placed in it), at the working files; `None` until it comes.
-    pub(super) looks_of: Option<BTreeSet<String>>,
+    pub(super) looks_of: Option<std::collections::BTreeSet<String>>,
     /// The planes this window cuts with, and the gizmo's drag.
     pub sections: crate::core::section::Sections,
     /// Tools > Measure: on or off, its picks and what they measured.
