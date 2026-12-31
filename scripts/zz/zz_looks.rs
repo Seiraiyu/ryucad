@@ -14,7 +14,7 @@ fn call(s: &mut Session, m: &str, p: Value) -> Result<Value, String> {
     ryucad::server::handle(s, Request::from_rpc(m, Some(p)).unwrap()).map_err(|e| e.message)
 }
 /// The new answer, whose text must be the bytes its `Value` gives.
-fn new(s: &mut Session, part: Option<&str>) -> ryucad::error::Result<Value> {
+fn text_of(s: &mut Session, part: Option<&str>) -> ryucad::error::Result<Value> {
     let text = ryucad::appearance::get(s, part)?;
     let v: Value = serde_json::from_str(&text).unwrap();
     assert!(v.to_string() == text, "{part:?}: other bytes");
@@ -31,7 +31,7 @@ fn store(p: &Path, v: &Value) {
 fn same(s: &mut Session, name: &str, state: &str) {
     let parts: Vec<Id> = s.project().parts.keys().cloned().collect();
     let old = ryucad::old_appearance::get(s, None);
-    let new = new(s, None);
+    let new = text_of(s, None);
     let (Ok(old), Ok(new)) = (&old, &new) else {
         println!(
             "RESULT {name} {state} BOTH FAIL {}",
@@ -44,7 +44,7 @@ fn same(s: &mut Session, name: &str, state: &str) {
     let mut errors = 0;
     for p in &parts {
         let a = ryucad::old_appearance::get(s, Some(p.as_str())).map_err(|e| e.message);
-        let b = new(s, Some(p.as_str())).map_err(|e| e.message);
+        let b = text_of(s, Some(p.as_str())).map_err(|e| e.message);
         errors += usize::from(a.is_err());
         assert!(a == b, "{name} {state} {p}: answers differ");
     }
@@ -155,7 +155,7 @@ fn one(file: &str) {
     same(&mut s, &name, "twins");
 
     // People's entries of every kind over the model as it is.
-    let all = new(&mut s, None).unwrap();
+    let all = text_of(&mut s, None).unwrap();
     let mut files: BTreeMap<String, Value> = BTreeMap::new();
     let entry =
         |files: &mut BTreeMap<String, Value>, part: &str, map: &str, key: &str, look: Value| {
@@ -204,7 +204,7 @@ fn one(file: &str) {
         if assemblies.iter().any(|a| a == p.as_str()) {
             continue;
         }
-        let Ok(own) = new(&mut s, Some(p.as_str())) else {
+        let Ok(own) = text_of(&mut s, Some(p.as_str())) else {
             continue;
         };
         if k % 7 == 0 {
@@ -290,7 +290,7 @@ fn one(file: &str) {
         if cuts == 12 || !solid {
             break;
         }
-        let Ok(own) = new(&mut s, Some(p.as_str())) else {
+        let Ok(own) = text_of(&mut s, Some(p.as_str())) else {
             continue;
         };
         let Some(x) = own["solids"]
