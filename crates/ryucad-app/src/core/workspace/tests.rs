@@ -578,6 +578,46 @@ fn a_cancelled_batch_of_meshes_isnt_asked_for_again() {
     assert_eq!(model.left_out.len(), 2, "c's old body is gone");
 }
 
+/// #2574: one mesh serves every part that shows a body, so a cancel for
+/// one leaves it out of them all, and a mesh for one is there for all.
+#[test]
+fn a_cancelled_body_two_parts_show_is_left_out_of_both() {
+    let report = |part: &str, revision: &str, solid: &str| {
+        json!({"part": part, "revision": revision, "features": [], "solids":
+            [{"solid": solid, "features": [], "ok": true, "hash": "h"}]})
+    };
+    let cancelled = |model: &mut Model, asked| {
+        let mut fx = Effects::default();
+        let e = Error::new(Code::Cancelled, "cancelled");
+        model.answer(model::Asked::Meshes(asked), Err(e), Some(None), &mut fx);
+    };
+    let mut model = Model::default();
+    let wanted = model.apply_part(&report("p", "r1", "b"));
+    let asked = model.ask(wanted);
+    let wanted = model.apply_part(&report("root", "r1", "c1"));
+    assert!(model.ask(wanted).is_empty(), "p's request brings it");
+    cancelled(&mut model, asked);
+    // An edit elsewhere has the other part report again.
+    let wanted = model.apply_part(&report("root", "r2", "c1"));
+    assert!(!wanted.is_empty() && model.ask(wanted).is_empty());
+
+    // A part opened later loads it, and then nobody lacks it.
+    let mut model = Model::default();
+    let wanted = model.apply_part(&report("root", "r1", "c1"));
+    let asked = model.ask(wanted);
+    cancelled(&mut model, asked);
+    assert!(model.leaves_out("root"));
+    let wanted = model.apply_part(&report("p", "r1", "b"));
+    assert_eq!(model.ask(wanted).len(), 1);
+    let mesh = ryucad::mesh::WireBody {
+        feature: "b".into(),
+        hash: "h".into(),
+        mesh: Err(json!({})),
+    };
+    assert!(model.take_mesh("p", mesh));
+    assert!(model.lacking("root").is_empty() && !model.leaves_out("root"));
+}
+
 /// #2281: a mesh whose request failed in a way that may pass is asked for
 /// again after a while, a few times, and only then said to have failed.
 #[test]
