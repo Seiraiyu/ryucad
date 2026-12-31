@@ -44,12 +44,12 @@ for word in $ARGS; do
         t "$b" ZZ_MODE="${m/reopen/model}"
         if [ -n "$rec" ]; then
           sudo pkill -INT -x sleep || true; wait || true
-          for how in "--no-children --percent-limit 0.4" "--children --percent-limit 1.5"; do
+          for how in "--no-children --percent-limit 0.4"; do
             echo "== PERF $m $b $how"
             # shellcheck disable=SC2086
-            sudo "$PERF" report -i "$f" $how --sort dso,symbol -g none --stdio -n --dsos ryucad,[kernel.kallsyms] 2>/dev/null | grep -v '^#' | grep . | cut -c1-230 | head -90
+            sudo "$PERF" report -i "$f" $how --sort dso,symbol -g none --stdio -n --dsos ryucad,[kernel.kallsyms] 2>/dev/null | awk '!/^#/ && NF && n++ < 90' | cut -c1-230
           done
-          echo "== PERF comms"; sudo "$PERF" report -i "$f" --no-children --sort comm,dso -g none --stdio -n --percent-limit 0.5 2>/dev/null | grep -v '^#' | grep . | head -20
+          echo "== PERF comms"; sudo "$PERF" report -i "$f" --no-children --sort comm,dso -g none --stdio -n --percent-limit 0.5 2>/dev/null | awk '!/^#/ && NF && n++ < 20'
           sudo rm -f "$f"
         fi
         [ "$r" != 1 ] || bits "$b $m"
