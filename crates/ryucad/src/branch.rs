@@ -84,6 +84,7 @@ pub const TEST_HOLD_VAR: &str = "RYUCAD_TEST_HOLD_COUNTS";
 fn test_hold() {
     static FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
     if let Some(file) = FILE.get_or_init(|| std::env::var_os(TEST_HOLD_VAR).map(Into::into)) {
+        // no session: the test's own file, beside the one it named, not the project's.
         let _ = std::fs::write(file.with_added_extension("reached"), b"");
         while file.exists() {
             std::thread::sleep(std::time::Duration::from_millis(5));
