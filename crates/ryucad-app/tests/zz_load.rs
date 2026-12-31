@@ -328,12 +328,19 @@ fn repository(root: &Path, kind: &str) {
     println!("SETUP repository {kind}: {branches} branches, {commits} commits");
 }
 
+/// Milliseconds since 1970.
+fn epoch() -> f64 {
+    let t = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH);
+    t.unwrap().as_secs_f64() * 1e3
+}
+
 /// Small reads and small writes of a part of its own, one after another as
 /// `ryucad` sends them: a connection each.
 fn agent(root: &Path, going: &AtomicBool, stop: &AtomicBool, most: usize) {
     let exe = ryucad();
     let (mut read, mut wrote) = (Vec::new(), Vec::new());
     let mut n = 0;
+    let mut spans = Vec::new();
     while !going.load(Ordering::SeqCst) {
         std::thread::sleep(Duration::from_millis(1));
     }
@@ -347,15 +354,56 @@ fn agent(root: &Path, going: &AtomicBool, stop: &AtomicBool, most: usize) {
             ),
         ] {
             let t = Instant::now();
+            let from = epoch();
             let mut c = exe.connect(root).unwrap();
             c.hello(Some("zz")).unwrap().unwrap();
             c.call(&Request::from_rpc(m, Some(p)).unwrap())
                 .unwrap()
                 .unwrap();
             to.push(t.elapsed().as_secs_f64() * 1e3);
+            if m == "feature.edit" {
+                spans.push((from, epoch()));
+            }
             std::thread::sleep(Duration::from_millis(100));
         }
         n += 1;
+    }
+    if let Ok(log) = std::env::var("ZZ_SYNCLOG") {
+        let log = std::fs::read_to_string(log).unwrap_or_default();
+        let ops: Vec<(&str, f64, f64)> = log
+            .lines()
+            .filter_map(|l| {
+                let f: Vec<&str> = l.split(' ').collect();
+                Some((
+                    *f.first()?,
+                    f.get(1)?.parse().ok()?,
+                    f.get(2)?.parse().ok()?,
+                ))
+            })
+            .collect();
+        let (mut all, mut flushed) = (0.0, 0.0);
+        for (a, b) in &spans {
+            let part = |k: &str| {
+                let mine = ops
+                    .iter()
+                    .filter(|o| o.0.ends_with(k) && o.1 >= *a && o.2 <= *b);
+                mine.map(|o| o.2 - o.1).sum::<f64>()
+            };
+            let (sync, moved) = (part("sync"), part("rename"));
+            all += b - a;
+            flushed += sync;
+            if b - a > 15.0 {
+                println!(
+                    "RESULT slow write {:.1} ms: flush {sync:.1}, rename {moved:.1}, rest {:.1}",
+                    b - a,
+                    b - a - sync - moved
+                );
+            }
+        }
+        println!(
+            "RESULT writes {all:.0} ms, flushing {flushed:.0}, {} calls",
+            ops.len()
+        );
     }
     for (what, mut v) in [("read", read), ("write", wrote)] {
         v.sort_by(f64::total_cmp);
