@@ -1,6 +1,6 @@
 //! What the window opens and had open (#2403), a sub-state of the
 //! window's workspace: every opening of the person's goes through
-//! [`Workspace::open`], and the strip over the model is worked out here
+//! [`Workspace::open_part`], and the strip over the model is worked out here
 //! ([`Workspace::strip`]) for `ui::path` to draw.
 
 use super::*;
@@ -83,7 +83,7 @@ impl Workspace {
     /// asks: every way of opening something comes here. `came` is the way
     /// down to it, where the window knows it (a row or a body of an
     /// assembly, the strip itself).
-    pub fn open(&mut self, part: Option<String>, came: Option<Vec<String>>) {
+    pub fn open_part(&mut self, part: Option<String>, came: Option<Vec<String>>) {
         self.go(Coming {
             part,
             came,
@@ -362,11 +362,11 @@ impl Workspace {
         match strip.steps.get(i) {
             Some(Step::Go { part, .. }) => {
                 let came = strip.steps[..i].iter().map(before).collect();
-                self.open(Some(part.clone()), came);
+                self.open_part(Some(part.clone()), came);
             }
             Some(Step::Pick { from, .. }) => {
                 if let Some(p) = from.get(k) {
-                    self.open(Some(p.clone()), None);
+                    self.open_part(Some(p.clone()), None);
                 }
             }
             None => {}

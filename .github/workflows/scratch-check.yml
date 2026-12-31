@@ -25,5 +25,5 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
-      - run: cargo test -p ryucad --lib uses::
+      - run: "cargo test -p ryucad --lib uses::"
       - run: cargo test --no-fail-fast -p ryucad --lib

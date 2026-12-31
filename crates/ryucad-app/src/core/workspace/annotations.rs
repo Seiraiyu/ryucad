@@ -31,7 +31,7 @@ impl Workspace {
         let m = crate::core::markup::Markup::editing(id, e)
             .ok_or("This annotation has no marks or no view to reopen.")?;
         if !self.model.shown().contains(&m.part.as_str()) {
-            self.open(Some(m.part.clone()), None);
+            self.open_part(Some(m.part.clone()), None);
         }
         self.annotations.markup = Some(m);
         Ok(())
@@ -275,7 +275,7 @@ impl Workspace {
                     .map(str::to_owned);
                 match (away, e.view) {
                     (Some(part), view) => {
-                        self.open(Some(part.clone()), None);
+                        self.open_part(Some(part.clone()), None);
                         self.view.looked_on = view.map(|c| (part, c));
                     }
                     (None, Some(c)) => self.view.looked = Some(c),

@@ -601,7 +601,7 @@ impl Workspace {
     /// not shown: choosing its feature shows the part itself.
     pub fn show_part(&mut self, part: &str) {
         if !self.model.shown().contains(&part) {
-            self.open(Some(part.to_owned()), None);
+            self.open_part(Some(part.to_owned()), None);
         }
     }
 

@@ -1399,7 +1399,7 @@ impl View {
             .filter(|p| !ws.model.shown().contains(p) && ws.model.listed.contains_key(*p))
             .map(str::to_owned);
         if let Some(part) = away {
-            ws.open(Some(part), None);
+            ws.open_part(Some(part), None);
             return;
         }
         let refs: Vec<String> = e.pins.iter().filter_map(|p| p.reference.clone()).collect();
