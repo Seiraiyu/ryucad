@@ -138,7 +138,7 @@ const fn r(
 
 /// Every board lint rule, its default weight, unit and thresholds. Codes
 /// are stable and never reused.
-pub const RULES: [BoardRule; 27] = [
+pub const RULES: [BoardRule; 28] = [
     // Placement.
     r(
         "pcb_decap_far",
@@ -418,6 +418,24 @@ pub const RULES: [BoardRule; 27] = [
         &[Subject::Pad],
     ),
     r(
+        "pcb_via_near_pad",
+        2,
+        "a via",
+        "A via near a surface pad of its own net, where DRC's rules let it be.",
+        "With little mask between them, solder can run from the pad into the via and leave the joint short.",
+        "Move the via away (`board fanout` keeps this distance where there is room).",
+        "#1564: the 0.25 mm the issue counts a via near by, not a fabricator's limit; DRC holds the preset's own (the mask bridge).",
+        &[p(
+            "gap_min_nm",
+            MM / 4,
+            "nm",
+            0,
+            10 * MM,
+            "The least copper to copper gap without points; `board fanout` keeps it where there is room.",
+        )],
+        &[Subject::Pad],
+    ),
+    r(
         "pcb_under_part",
         2,
         "a track",
@@ -662,7 +680,7 @@ pub fn rule(code: &str) -> Option<&'static BoardRule> {
 }
 
 /// The rules' codes, in [`RULES`]' order.
-pub const CODES: [Code; 27] = [
+pub const CODES: [Code; 28] = [
     Code::PcbDecapFar,
     Code::PcbIdiomApart,
     Code::PcbRotationMixed,
@@ -677,6 +695,7 @@ pub const CODES: [Code; 27] = [
     Code::PcbJog,
     Code::PcbRightAngle,
     Code::PcbOffaxisEntry,
+    Code::PcbViaNearPad,
     Code::PcbUnderPart,
     Code::PcbViasPerNet,
     Code::PcbSplitCrossing,
@@ -1967,7 +1986,7 @@ mod tests {
 
     #[test]
     fn the_catalogue_is_the_codes() {
-        assert_eq!(RULES.len(), 27);
+        assert_eq!(RULES.len(), 28);
         for r in &RULES {
             let code: Code = serde_json::from_value(json!(r.code())).unwrap_or_else(|e| {
                 panic!("{} isn't a code: {e}", r.code());

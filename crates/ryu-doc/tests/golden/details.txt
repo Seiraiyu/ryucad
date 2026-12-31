@@ -906,6 +906,20 @@ pcb_offaxis_entry exit 1 "Track enters a pad off-axis"
   side str The side it enters by.
   off_mdeg num The angle off the pad's outward normal.
 
+pcb_via_near_pad exit 1 "Via near its net's pad"
+  board str The board.
+  lint bool Always true: a board lint finding.
+  points num What it takes from the board's score: weight times units.
+  units num How many of its rule's units it is.
+  measured num What was measured, in `unit`.
+  limit num The parameter it was judged against, in `unit`.
+  unit str `nm`, `per_mille`, `mdeg` or `count`.
+  params obj The parameters that judged it, each with its value and source (`default`, `lint.json`, `project` or `org`, or one scoped preference's, `[<layer>:]scoped:<id>`).
+  net str The net.
+  pad str The pad.
+  via str The via's ID.
+  distance_nm num The gap between their copper.
+
 pcb_under_part exit 1 "Track under a part"
   board str The board.
   lint bool Always true: a board lint finding.

@@ -965,6 +965,34 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_via_near_its_nets_pad_where_drc_lets_it_be() {
+        // The pad's edge is 0.5 mm out and the via's 0.3 mm in.
+        let judge = |gap: i64, rules: &str, lint| {
+            of(
+                &found(Laid {
+                    pads: &[(0, 0)],
+                    vias: &[(800 + gap, 0)],
+                    rules: Some(rules),
+                    lint,
+                    ..Laid::default()
+                }),
+                Code::PcbViaNearPad,
+            )
+        };
+        let drc = r#"{"defaults":{"same_net":{"smd_pad/via":100000}}}"#;
+        assert!(judge(250, drc, None).is_empty());
+        assert_eq!(judge(249, drc, None), [(1, 249_000)]);
+        assert_eq!(judge(100, drc, None), [(1, 100_000)]);
+        // DRC's own finding, said once.
+        assert!(judge(99, drc, None).is_empty());
+        assert!(judge(-1, drc, None).is_empty(), "drc_via_in_pad's");
+        let allowed = r#"{"defaults":{"via_in_pad":"allowed"}}"#;
+        assert!(judge(200, allowed, None).is_empty());
+        let lint = r#"{"params":{"pcb_via_near_pad":{"gap_min_nm":100000}}}"#;
+        assert!(judge(100, drc, Some(lint)).is_empty());
+    }
+
+    #[test]
     fn an_entry_off_the_pads_axis() {
         let judge = |end: (i64, i64), rules, lint| {
             of(

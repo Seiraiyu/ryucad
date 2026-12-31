@@ -2605,6 +2605,98 @@ pub fn via_in_pad(c: &Connectivity, s: &BoardShapes, rules: &Rules, scope: Scope
     out
 }
 
+/// `pcb_via_near_pad` (board lint, ryueda 16.K, #1564): a via off a
+/// surface pad of its net by less than lint's `gap_min_nm`, where DRC's
+/// rules let it be: one touching its pad is `drc_via_in_pad`'s, and one
+/// under the same-net spacing `drc_same_net_spacing`'s.
+fn via_near_pad(ctx: &Ctx) -> Vec<Finding> {
+    let (c, s, rules, scope) = (ctx.conn, ctx.shapes, ctx.rules, ctx.scope);
+    let gaps = (ctx.lint).param(&super::lint::name(Code::PcbViaNearPad), "gap_min_nm");
+    let reach = gaps.most();
+    if reach <= 0 {
+        return Vec::new();
+    }
+    let opts = BodyOptions::default();
+    let n = s.n();
+    let find = Find::new(&c.built, s, scope);
+    let mut out = Vec::new();
+    for (side, layer) in [(0usize, 0usize), (1, n - 1)] {
+        let index = &c.pads.surface[side];
+        if index.is_empty() {
+            continue;
+        }
+        let things = copper_by(c, &find, n, layer, scope, |near| {
+            (find.pads().into_iter())
+                .filter(|p| scope.reference(&p.reference))
+                .filter_map(|p| index.body(&(p.occurrence.clone(), p.pad.clone())))
+                .flat_map(|b| near(b, reach))
+                .collect()
+        });
+        for (_, (what, id, vref, shape)) in things {
+            if what != "via" {
+                continue;
+            }
+            let Some(v) = find.via(&id) else {
+                continue;
+            };
+            let body = Body::of_shape(shape, &opts);
+            for hit in index.near_body(0, &body, reach) {
+                let (Some(pd), Some(pb)) = (find.pad(&hit.key.0, &hit.key.1), index.body(&hit.key))
+                else {
+                    continue;
+                };
+                if pd.net.as_deref() != Some(v.net.as_str())
+                    || !scope.reference(&vref) && !scope.reference(&pd.reference)
+                {
+                    continue;
+                }
+                scope.judging();
+                let lname = c.built.layer_name(layer);
+                let subject = pad_subject(rules, pd, lname);
+                let most = gaps.value(|| rules.subject_pad(pd));
+                let Some(d) = measure::distance(&body, pb).filter(|d| d.nm < most) else {
+                    continue;
+                };
+                if rules.via_in_pad_of(&subject).0 == super::rules::ViaInPad::Allowed
+                    || measure::closer(&body, pb, 1) != Verdict::No
+                {
+                    continue;
+                }
+                let key = Key::Via(id.clone(), layer as u8);
+                let via = subject_of(c, rules, &key, layer);
+                if (rules.same_net_need(&via, &subject))
+                    .is_some_and(|need| under(&d, need.value) != Verdict::No)
+                {
+                    continue;
+                }
+                out.push(super::lint::found(
+                    ctx,
+                    Code::PcbViaNearPad,
+                    vec![vref.clone(), pd.reference.clone()],
+                    format!(
+                        "a via of {} is {:.3} mm from {}, a surface pad of its net, under lint's {:.3} mm",
+                        v.net,
+                        d.nm as f64 / 1e6,
+                        pd.reference,
+                        most as f64 / 1e6
+                    ),
+                    1,
+                    d.nm,
+                    most,
+                    "nm",
+                    json!({
+                        "net": v.net,
+                        "pad": pd.reference,
+                        "via": v.id,
+                        "distance_nm": d.nm,
+                    }),
+                ));
+            }
+        }
+    }
+    out
+}
+
 /// Whether a via's disc lies wholly in a pad's copper (ryueda 16.A).
 fn disc_in_pad(disc: &Shape, pad: &Shape) -> bool {
     let opts = FlattenOptions::new(FLAT);
@@ -5554,6 +5646,11 @@ pub(crate) const KEPT: &[KeptRule] = {
             &[OwnCopper, Nearby, Rooms, InPour, Rules],
         ),
         kept_rule(
+            Code::PcbViaNearPad,
+            Scoped,
+            &[OwnCopper, Nearby, Rooms, InPour, Rules],
+        ),
+        kept_rule(
             Code::DrcMaskClearance,
             Scoped,
             &[OwnCopper, OwnArt, Nearby, Pours, Islands, Rules],
@@ -7812,7 +7909,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 61] = [
+const RULES: [Rule; 62] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -7971,6 +8068,7 @@ const RULES: [Rule; 61] = [
     super::lint::routing::run,
     super::lint::planes::run,
     super::lint::silk::run,
+    via_near_pad,
     // The user's own board rules (ryueda 16.I).
     super::lint::user,
 ];
@@ -8466,6 +8564,7 @@ fn check_by(
         "lint.routing",
         "lint.planes",
         "lint.silk",
+        "lint.via_near_pad",
         "lint.user",
     ];
     let ran = std::sync::atomic::AtomicUsize::new(0);

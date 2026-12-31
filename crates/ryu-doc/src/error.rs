@@ -1192,6 +1192,8 @@ pub enum Code {
     PcbRightAngle,
     /// Board lint (ryueda 16.H, a warning): A track entering an SMD pad off its axis where the entry rule allows it.
     PcbOffaxisEntry,
+    /// Board lint (ryueda 16.K, a warning): A via near a surface pad of its own net, where DRC's rules let it be.
+    PcbViaNearPad,
     /// Board lint (ryueda 16.H, a warning): A track under a part, from DRC's `drc_under_part`, priced.
     PcbUnderPart,
     /// Board lint (ryueda 16.H, a warning): A net with more vias than its lint limit per connection.
@@ -2865,6 +2867,7 @@ impl Code {
         Code::PcbJog,
         Code::PcbRightAngle,
         Code::PcbOffaxisEntry,
+        Code::PcbViaNearPad,
         Code::PcbUnderPart,
         Code::PcbViasPerNet,
         Code::PcbSplitCrossing,
@@ -4363,6 +4366,7 @@ mod tests {
             (Code::PcbJog, "pcb_jog"),
             (Code::PcbRightAngle, "pcb_right_angle"),
             (Code::PcbOffaxisEntry, "pcb_offaxis_entry"),
+            (Code::PcbViaNearPad, "pcb_via_near_pad"),
             (Code::PcbUnderPart, "pcb_under_part"),
             (Code::PcbViasPerNet, "pcb_vias_per_net"),
             (Code::PcbSplitCrossing, "pcb_split_crossing"),

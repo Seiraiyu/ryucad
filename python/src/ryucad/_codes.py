@@ -406,6 +406,7 @@ class Code(str, Enum):
     PCB_JOG = "pcb_jog"
     PCB_RIGHT_ANGLE = "pcb_right_angle"
     PCB_OFFAXIS_ENTRY = "pcb_offaxis_entry"
+    PCB_VIA_NEAR_PAD = "pcb_via_near_pad"
     PCB_UNDER_PART = "pcb_under_part"
     PCB_VIAS_PER_NET = "pcb_vias_per_net"
     PCB_SPLIT_CROSSING = "pcb_split_crossing"
@@ -1200,6 +1201,7 @@ EXIT: dict[Code, int] = {
     Code.PCB_JOG: 1,
     Code.PCB_RIGHT_ANGLE: 1,
     Code.PCB_OFFAXIS_ENTRY: 1,
+    Code.PCB_VIA_NEAR_PAD: 1,
     Code.PCB_UNDER_PART: 1,
     Code.PCB_VIAS_PER_NET: 1,
     Code.PCB_SPLIT_CROSSING: 1,

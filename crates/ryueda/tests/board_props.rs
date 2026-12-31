@@ -2232,6 +2232,7 @@ fn live_equals_a_rebuild_after_every_edit() {
         Code::PcbRightAngle,
         Code::PcbDesignatorFar,
         Code::PcbOffaxisEntry,
+        Code::PcbViaNearPad,
     ] {
         assert!(
             seen_16h.contains_key(&format!("{code:?}")),
@@ -3785,6 +3786,7 @@ fn live_equals_a_rebuild_after_the_design_is_rewired() {
                     "pcb_idiom_apart": {"reach_nm": 500_000, "crystal_reach_nm": 500_000},
                     "pcb_decap_far": {"loop_max_nm": 1_000_000},
                     "pcb_offaxis_entry": {"off_max_mdeg": 1_000},
+                    "pcb_via_near_pad": {"gap_min_nm": 1_000_000},
                     "pcb_designator_far": {"reach_nm": 0},
                 },
             }))
@@ -4890,6 +4892,7 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
                 "pcb_idiom_apart": {"reach_nm": (1 + at(4, r) as i64) * MM / 2, "crystal_reach_nm": MM / 2},
                 "pcb_decap_far": {"loop_max_nm": (1 + at(4, r) as i64) * MM},
                 "pcb_offaxis_entry": {"off_max_mdeg": 1_000 * (1 + at(5, r))},
+                "pcb_via_near_pad": {"gap_min_nm": (1 + at(4, r) as i64) * MM / 4},
                 "pcb_designator_far": {"reach_nm": at(3, r) as i64 * MM},
             }});
             let mut v = v;
