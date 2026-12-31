@@ -667,10 +667,10 @@ fn a_gap_only_the_imports_rounding_made_short_is_no_error() {
     changed(
         &file("library/footprints/"),
         &|f| {
-            let h = f["pads"]["2"]["size"][1]
+            let h = f["pads"]["p2"]["size"][1]
                 .as_i64()
                 .unwrap_or_else(|| panic!("{f}"));
-            f["pads"]["2"]["size"][1] = serde_json::json!(h + 2);
+            f["pads"]["p2"]["size"][1] = serde_json::json!(h + 2);
         },
         2,
     );
