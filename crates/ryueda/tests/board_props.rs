@@ -4469,8 +4469,14 @@ fn fan(n: usize) -> serde_json::Value {
         "points": [from, [from[0] + dx * MM, from[1] + dy * MM / 2]]})
 }
 
-/// One step's edit of the files; the steps that aren't one do nothing.
-fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mut u64) {
+/// One step's edit of the files; the steps that aren't one do nothing. A
+/// user's rule takes each of [`FORMS`] in turn, `forms` counting them.
+fn turn(
+    files: &mut std::collections::BTreeMap<String, Vec<u8>>,
+    t: Turn,
+    r: &mut u64,
+    forms: &mut usize,
+) {
     use serde_json::{Value, json};
     const MM: i64 = 1_000_000;
     let b = format!("boards/{}", buck_board::BOARD);
@@ -4827,6 +4833,7 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
                 return;
             }
             let far = format!("{}mm", 1 + at(8, r));
+            *forms += 1;
             let (select, require) = [
                 (
                     json!({"all": [{"kind": "part"}, {"category": "capacitor"}]}),
@@ -4875,7 +4882,7 @@ fn turn(files: &mut std::collections::BTreeMap<String, Vec<u8>>, t: Turn, r: &mu
                     json!({"kind": "part"}),
                     json!({"distance": {"of": {"kind": "pour"}, "max": "0.5mm", "by": "edge"}}),
                 ),
-            ][at(13, r)]
+            ][*forms % FORMS.len()]
             .clone();
             let mut v = json!({"id": id, "what": format!("A drawn {} rule", form(&require)), "select": select,
                 "require": require, "weight": at(4, r)});
@@ -5269,11 +5276,13 @@ fn session_run(seed: u64, steps: u32) -> Ran {
         }
     };
     let mut r = seed ^ 0x7365_7373;
+    // Each seed starts at another form.
+    let mut forms = seed as usize;
     let mut files = board_gen::files(&root);
     let was = files.clone();
-    turn(&mut files, Turn::Rules, &mut r);
-    turn(&mut files, Turn::Room, &mut r);
-    turn(&mut files, Turn::Lint, &mut r);
+    turn(&mut files, Turn::Rules, &mut r, &mut forms);
+    turn(&mut files, Turn::Room, &mut r, &mut forms);
+    turn(&mut files, Turn::Lint, &mut r, &mut forms);
     // An organisation (ryueda 16.I): a library of the project's own, in
     // its folder so that its files are edited as the rest are.
     let mut m: serde_json::Value = serde_json::from_slice(&files["ryueda.json"]).unwrap();
@@ -5312,9 +5321,9 @@ fn session_run(seed: u64, steps: u32) -> Ran {
         c["of"]["library"] = serde_json::json!("parts");
         *v = ryueda::canonical::to_string(&c).into_bytes();
     }
-    turn(&mut files, Turn::Layers, &mut r);
+    turn(&mut files, Turn::Layers, &mut r, &mut forms);
     for _ in 0..4 {
-        turn(&mut files, Turn::User, &mut r);
+        turn(&mut files, Turn::User, &mut r, &mut forms);
     }
     // Every track of the fans, so that one between two others can go at
     // once (#2183): built a step at a time, three seldom met.
@@ -5404,7 +5413,7 @@ fn session_run(seed: u64, steps: u32) -> Ran {
             _ => {
                 // Three rules at a step: there are many forms to reach.
                 for _ in 0..if t == Turn::User { 3 } else { 1 } {
-                    turn(&mut files, t, &mut r);
+                    turn(&mut files, t, &mut r, &mut forms);
                 }
                 if files != old {
                     undo.push(old.clone());

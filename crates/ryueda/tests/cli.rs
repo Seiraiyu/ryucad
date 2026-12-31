@@ -35751,7 +35751,7 @@ fn board_lint_answers_its_score_and_narrows() {
     );
     for flag in ["--code", "--explain"] {
         let e = p.fails(&["board", "lint", id, flag, "pcb_nope"], "not_found", 1);
-        assert_eq!(e["details"]["codes"].as_array().unwrap().len(), 27, "{e}");
+        assert_eq!(e["details"]["codes"].as_array().unwrap().len(), 28, "{e}");
     }
     let e = p.fails(
         &["board", "lint", id, "--region", "nowhere"],
@@ -36834,7 +36834,7 @@ fn board_lint_rules_are_written_listed_and_tried() {
     );
     let list = p.ok(&["board", "lint", "rule", "list"]);
     let layers = list["layers"].as_array().unwrap();
-    assert_eq!(layers[0]["rules"].as_array().unwrap().len(), 27, "{list}");
+    assert_eq!(layers[0]["rules"].as_array().unwrap().len(), 28, "{list}");
     let own = &layers[1]["rules"][0];
     assert_eq!(
         (&own["full"], &own["findings"], &own["state"]),
