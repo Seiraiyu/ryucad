@@ -97,6 +97,52 @@ pub struct Font<'a> {
     face: ttf_parser::Face<'a>,
     cap: f64,
     kern_lookups: Vec<u16>,
+    /// How many of the `cmap`'s subtables may be read ([`sound_cmaps`]).
+    cmaps: u16,
+}
+
+/// How many of the face's `cmap` subtables, from the first, hold as many
+/// records as they say. `ttf-parser` reads none from the first that
+/// doesn't, but where the count is past 4 GiB of records it asserts so, in
+/// a debug build, before it looks (#2107).
+fn sound_cmaps(face: &ttf_parser::Face<'_>) -> u16 {
+    let Some(cmap) = face.raw_face().table(Tag::from_bytes(b"cmap")) else {
+        return 0;
+    };
+    let long = |at: usize| -> Option<usize> {
+        let b = cmap.get(at..at.checked_add(4)?)?;
+        Some(u32::from_be_bytes(b.try_into().ok()?) as usize)
+    };
+    let short = |at: usize| -> Option<u16> {
+        let b = cmap.get(at..at.checked_add(2)?)?;
+        Some(u16::from_be_bytes(b.try_into().ok()?))
+    };
+    let sound = |i: u16| -> Option<bool> {
+        let at = long(8 + 8 * usize::from(i))?;
+        // The formats counted in 32 bits: where the count is, and what
+        // one record takes.
+        let (count, size) = match short(at)? {
+            10 => (16, 2),
+            12 | 13 => (12, 12),
+            14 => (6, 11),
+            _ => return Some(true),
+        };
+        let records = at.checked_add(count + 4)?;
+        let bytes = long(at.checked_add(count)?)?.checked_mul(size)?;
+        Some(records.checked_add(bytes)? <= cmap.len())
+    };
+    let n = short(2).unwrap_or(0);
+    (0..n).find(|&i| sound(i) != Some(true)).unwrap_or(n)
+}
+
+/// The glyph a face's first `cmaps` subtables have for `c`, as
+/// `ttf_parser::Face::glyph_index` finds it over them all.
+fn glyph_in(face: &ttf_parser::Face<'_>, cmaps: u16, c: char) -> Option<GlyphId> {
+    let subtables = face.tables().cmap?.subtables;
+    (0..cmaps)
+        .map_while(|i| subtables.get(i))
+        .filter(|s| s.is_unicode())
+        .find_map(|s| s.glyph_index(u32::from(c)))
 }
 
 impl<'a> Font<'a> {
@@ -115,12 +161,13 @@ impl<'a> Font<'a> {
                 FontError::NoOutlines
             });
         }
+        let cmaps = sound_cmaps(&face);
         let cap = face
             .capital_height()
             .filter(|&c| c > 0)
             .map(f64::from)
             .or_else(|| {
-                let h = face.glyph_index('H')?;
+                let h = glyph_in(&face, cmaps, 'H')?;
                 let b = face.glyph_bounding_box(h)?;
                 (b.y_max > 0).then_some(f64::from(b.y_max))
             })
@@ -130,6 +177,7 @@ impl<'a> Font<'a> {
             face,
             cap,
             kern_lookups,
+            cmaps,
         })
     }
 }
@@ -228,7 +276,9 @@ impl ttf_parser::OutlineBuilder for Builder {
 impl Font<'_> {
     /// The glyph for `c`, or `None` where the font has none (glyph 0).
     pub fn glyph(&self, c: char) -> Option<u16> {
-        self.face.glyph_index(c).map(|g| g.0).filter(|&g| g != 0)
+        glyph_in(&self.face, self.cmaps, c)
+            .map(|g| g.0)
+            .filter(|&g| g != 0)
     }
 
     /// A glyph's contours as the reader gives them, exactly.
@@ -499,6 +549,46 @@ impl Font<'_> {
 mod tests {
     use super::*;
     use ttf_parser::OutlineBuilder;
+
+    /// #2107: a character table that says it holds more than 4 GiB of
+    /// records is read past, not asserted on; the ones before it are read.
+    #[test]
+    fn a_cmap_with_a_wild_count_is_read_past() {
+        let clean = Bundled::InterRegular.bytes();
+        let whole = Font::from_bytes(clean).unwrap();
+        let cmap = whole.face.raw_face().table(Tag::from_bytes(b"cmap"));
+        let cmap = cmap.unwrap().as_ptr() as usize - clean.as_ptr() as usize;
+        let long = |at: usize| u32::from_be_bytes(clean[at..at + 4].try_into().unwrap()) as usize;
+        // Its second subtable is format 12; the first and third are one.
+        let at = cmap + long(cmap + 16);
+        assert_eq!(clean[at..at + 2], [0, 12]);
+        for (format, count) in [(10, 16), (12, 12), (13, 12), (14, 6)] {
+            let mut bytes = clean.to_vec();
+            bytes[at + 1] = format;
+            bytes[at + count..at + count + 4].fill(0xff);
+            let font = Font::from_bytes(&bytes).unwrap();
+            assert_eq!(font.cmaps, 1, "format {format}");
+            for c in "Hyé\u{10ffff}".chars() {
+                assert_eq!(font.glyph(c), whole.glyph(c), "format {format}: {c:?}");
+            }
+        }
+        // The fuzzer's one flipped bit: format 12 read as 14, its count
+        // the middle of two other fields.
+        let mut bytes = clean.to_vec();
+        bytes[at + 1] ^= 2;
+        assert_eq!(
+            Font::from_bytes(&bytes).unwrap().glyph('y'),
+            whole.glyph('y')
+        );
+        // A sound face is read as `ttf-parser` reads it.
+        for b in Bundled::ALL {
+            let f = Font::from_bytes(b.bytes()).unwrap();
+            for c in ('\0'..='\u{ffff}').chain(['\u{1f600}', '\u{1f12f}']) {
+                let theirs = f.face.glyph_index(c).map(|g| g.0).filter(|&g| g != 0);
+                assert_eq!(f.glyph(c), theirs, "{c:?}");
+            }
+        }
+    }
 
     #[test]
     fn bundled_faces_are_named_and_read() {
