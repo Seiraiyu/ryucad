@@ -51,6 +51,16 @@ pub const XRAY_HOVER: f32 = 0.35;
 /// line, and a light one.
 pub const XRAY_INSIDE: f32 = 0.28;
 pub const XRAY_INSIDE_LIGHT: f32 = 0.25;
+/// How strong a small see-through body's lines are, beside a large one's:
+/// as its box on the screen is across to the height of the picture over
+/// `XRAY_SMALL`, but no fainter than `XRAY_FAINT`, so that a bolt can
+/// still be found ([`xray_strength`]).
+pub const XRAY_SMALL: f32 = 6.0;
+pub const XRAY_FAINT: f32 = 0.5;
+/// Where lines crowd together they fade: over the square `XRAY_REACH`
+/// pixels to every side of one they cover at most `XRAY_CROWD` of it.
+pub const XRAY_CROWD: f32 = 0.22;
+pub const XRAY_REACH: usize = 6;
 /// Glass's lines over a dark background, linear; over a light one they
 /// are [`EDGE`].
 pub const XRAY_LINE_LIGHT: Rgb = [0.75, 0.80, 0.85];
@@ -119,8 +129,12 @@ pub struct Geometry {
     pub xray: Vec<Glass>,
     /// See-through bodies' edges, in [`EDGE`] whatever their colour: one
     /// behind a glass face at [`XRAY_INSIDE`] of its strength, however
-    /// many cross there.
+    /// many cross there; a small body's fainter ([`XRAY_SMALL`]), and all
+    /// where they crowd together ([`XRAY_CROWD`]).
     pub xray_lines: Vec<Line>,
+    /// Whose those lines are: what is of no body here is drawn at its full
+    /// strength.
+    pub xray_bodies: Vec<Lined>,
     /// Section planes: what lies on the side their normals point to is
     /// cut away from everything above (but labels). At most
     /// [`crate::section::MAX_PLANES`].
@@ -132,6 +146,42 @@ pub struct Geometry {
     /// Which entity each triangle, line and point is, for [`pick`];
     /// `None` (renders) records nothing.
     pub tags: Option<Tags>,
+}
+
+/// A see-through body's lines, as [`Geometry::xray_lines`] holds them.
+#[derive(Clone, Debug)]
+pub struct Lined {
+    pub lines: std::ops::Range<usize>,
+    /// Its mesh's box, placed: how large it is on the screen.
+    pub corners: [[f64; 3]; 8],
+}
+
+/// The corners of the box from `lo` to `hi`.
+pub fn box_corners(lo: [f64; 3], hi: [f64; 3]) -> [[f64; 3]; 8] {
+    std::array::from_fn(|i| [0, 1, 2].map(|k| if i >> k & 1 == 0 { lo[k] } else { hi[k] }))
+}
+
+/// How strong a see-through body's lines are ([`XRAY_SMALL`]), its box's
+/// `corners` in pixels in a picture `height` pixels high; `None` for one
+/// that isn't in front of the eye, whose body is as near as can be.
+pub fn xray_strength(corners: [Option<[f32; 2]>; 8], height: f32) -> f32 {
+    let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    for c in corners {
+        let Some(c) = c else { return 1.0 };
+        for k in 0..2 {
+            lo[k] = lo[k].min(c[k]);
+            hi[k] = hi[k].max(c[k]);
+        }
+    }
+    let [x, y] = [hi[0] - lo[0], hi[1] - lo[1]];
+    let across = (x * x + y * y).sqrt();
+    let strength = across * XRAY_SMALL / height;
+    // What isn't a number is drawn as ever.
+    if strength < 1.0 {
+        strength.max(XRAY_FAINT)
+    } else {
+        1.0
+    }
 }
 
 /// Redline marks on the glass: drawn over everything else, never hidden
@@ -432,6 +482,7 @@ impl Geometry {
             + (self.triangles.len() + self.sheets.len() + self.ghosts.len()) * size_of::<Triangle>()
             + self.translucent.len() * size_of::<(Triangle, f32)>()
             + self.xray.len() * size_of::<Glass>()
+            + self.xray_bodies.len() * size_of::<Lined>()
             + self
                 .overlay
                 .iter()
@@ -1553,6 +1604,33 @@ impl Band {
         }
     }
 
+    /// Fades glass's lines where they crowd together ([`XRAY_CROWD`]): the
+    /// band holds the rows this looks at outside its own. An ink has 24
+    /// bits below 1 and none is under `2^-8`, so a band's sums are exact,
+    /// wherever it starts.
+    fn thin_ink(&mut self) {
+        let (w, h, reach) = (self.width, self.rows, XRAY_REACH * SS);
+        let mut sums = vec![0.0f64; (w + 1) * (h + 1)];
+        for y in 0..h {
+            let mut row = 0.0;
+            for x in 0..w {
+                row += f64::from(self.ink[y * w + x]);
+                sums[(y + 1) * (w + 1) + x + 1] = sums[y * (w + 1) + x + 1] + row;
+            }
+        }
+        let at = |x: usize, y: usize| sums[y * (w + 1) + x];
+        for (i, a) in self.ink.iter_mut().enumerate().filter(|(_, a)| **a > 0.0) {
+            let (x, y) = (i % w, i / w);
+            let (x0, x1) = (x.saturating_sub(reach), (x + reach + 1).min(w));
+            let (y0, y1) = (y.saturating_sub(reach), (y + reach + 1).min(h));
+            let sum = at(x1, y1) - at(x0, y1) - at(x1, y0) + at(x0, y0);
+            let covered = (sum / ((x1 - x0) * (y1 - y0)) as f64) as f32;
+            if covered > XRAY_CROWD {
+                *a *= XRAY_CROWD / covered;
+            }
+        }
+    }
+
     /// Lays each sample's strongest glass line over it.
     fn blend_ink(&mut self) {
         for (c, a) in self.color.iter_mut().zip(&self.ink) {
@@ -1580,8 +1658,8 @@ enum Ink {
     Solid,
     /// On a translucent face: fragments of this opacity and order.
     Faint(f32, u32),
-    /// A see-through body's: into [`Band::ink`].
-    Glass,
+    /// A see-through body's, this strong: into [`Band::ink`].
+    Glass(f32),
 }
 
 impl Band {
@@ -1639,9 +1717,9 @@ impl Band {
                         color,
                         alpha,
                     }),
-                    Ink::Glass => {
+                    Ink::Glass(strength) => {
                         let inside = z > self.glass_depth[i] + GLASS_SLACK * z.abs();
-                        let a = if inside { XRAY_INSIDE } else { 1.0 };
+                        let a = strength * if inside { XRAY_INSIDE } else { 1.0 };
                         self.ink[i] = self.ink[i].max(a);
                     }
                 }
@@ -2152,6 +2230,13 @@ pub fn render(
         .collect();
     let (w, h) = (width as usize, height as usize);
     let sw = w * SS;
+    let mut strengths = vec![1.0f32; geometry.xray_lines.len()];
+    for of in &geometry.xray_bodies {
+        let corners = of.corners.map(|p| view.pixel(p).map(|(x, y)| [x, y]));
+        if let Some(own) = strengths.get_mut(of.lines.clone()) {
+            own.fill(xray_strength(corners, height as f32));
+        }
+    }
     let mut rgba = vec![0u8; w * h * 4];
     rgba.par_chunks_mut(BAND * w * 4)
         .enumerate()
@@ -2160,8 +2245,13 @@ pub fn render(
             let own = band * BAND * SS;
             // Cut faces' lines look a whole output pixel across the edge.
             let more = if section.is_some() { SS } else { 1 };
-            let top = more * usize::from(own > 0);
-            let bottom = more * usize::from(own + rows_out * SS < h * SS);
+            // And how crowded glass's lines are, as far as that looks.
+            let more = match geometry.xray_lines.is_empty() {
+                true => more,
+                false => more.max(XRAY_REACH * SS),
+            };
+            let top = more.min(own);
+            let bottom = more.min(h * SS - own - rows_out * SS);
             let mut b = Band::new(own - top, rows_out * SS + top + bottom, sw);
             if let Some(sec) = &section {
                 b.cap = vec![0; b.color.len()];
@@ -2301,9 +2391,10 @@ pub fn render(
                     }
                 }
                 b.blend_glass();
-                for l in &geometry.xray_lines {
-                    b.line(l, &screen, Ink::Glass, [sw, h * SS]);
+                for (l, strength) in geometry.xray_lines.iter().zip(&strengths) {
+                    b.line(l, &screen, Ink::Glass(*strength), [sw, h * SS]);
                 }
+                b.thin_ink();
                 b.blend_ink();
             }
             for item in &geometry.overlay {
@@ -3211,6 +3302,7 @@ pub(crate) mod tests {
             translucent_lines: Vec::new(),
             xray: Vec::new(),
             xray_lines: Vec::new(),
+            xray_bodies: Vec::new(),
             sections: Vec::new(),
             overlay: Vec::new(),
             notes: Vec::new(),
@@ -3535,10 +3627,104 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_bodys_lines_are_as_strong_as_it_is_large() {
+        let square = |side: f32| {
+            std::array::from_fn(|i| Some([i & 1, i >> 1 & 1].map(|k| 40.0 + side * k as f32)))
+        };
+        let across = |d: f32| xray_strength(square(d / 2.0f32.sqrt()), 900.0);
+        assert_eq!([across(151.0), across(5000.0)], [1.0; 2]);
+        assert!((across(120.0) - 0.8).abs() < 1e-5);
+        assert_eq!([across(60.0), across(0.0)], [XRAY_FAINT; 2]);
+        let mut near = square(1.0);
+        near[3] = None;
+        assert_eq!(xray_strength(near, 900.0), 1.0);
+        assert_eq!(xray_strength(square(f32::NAN), 900.0), 1.0);
+    }
+
+    /// Whose lines `from..` of `g` are, their box the one they span.
+    fn owned(g: &mut Geometry, from: usize) {
+        let points = || (g.xray_lines[from..].iter()).flat_map(|l| l.points.iter());
+        let side = |of: fn(f64, f64) -> f64, from: f64| {
+            [0, 1, 2].map(|k| points().fold(from, |m, p| of(m, g.positions[*p as usize][k])))
+        };
+        let (lo, hi) = (side(f64::min, f64::MAX), side(f64::max, f64::MIN));
+        g.xray_bodies.push(Lined {
+            lines: from..g.xray_lines.len(),
+            corners: box_corners(lo, hi),
+        });
+    }
+
+    #[test]
+    fn a_small_see_through_bodys_lines_are_fainter() {
+        // Over 2 of height in 200 pixels, a cube of side 1 and one of 0.1
+        // above it: the small one's left edge at column 95, row 25.
+        let drawn = |small: bool| {
+            let mut g = Geometry::default();
+            see_through(&mut g, 1.0, [0.0; 3]);
+            owned(&mut g, 0);
+            if small {
+                see_through(&mut g, 0.1, [0.0, 0.0, 0.75]);
+                owned(&mut g, 12);
+            }
+            render(&g, &square_on(2.0), 200, 200, bare()).unwrap()
+        };
+        let (img, alone) = (drawn(true), drawn(false));
+        let want = 255.0 * mix(BACKGROUND, EDGE, XRAY_FAINT)[0];
+        let small = f32::from(darkest(&img, 90..100, 25));
+        assert!((small - want).abs() < 12.0, "{small}, not {want}");
+        assert_eq!(darkest(&img, 45..55, 100), to_u8(EDGE[0]));
+        let below = |i: &Image| i.rgba[4 * 200 * 45..].to_vec();
+        assert_eq!(below(&img), below(&alone), "the large one as ever");
+    }
+
+    /// Upright lines `pitch` pixels apart, each a pixel wide, on nothing.
+    fn upright(n: usize, pitch: f64) -> Image {
+        let mut g = Geometry::default();
+        for k in 0..n as u32 {
+            let x = 0.5 + 0.01 * (0.5 + pitch * f64::from(k));
+            g.positions.extend([[x, 0.0, -2.0], [x, 0.0, 3.0]]);
+            g.xray_lines.push(Line {
+                points: vec![2 * k, 2 * k + 1],
+                color: EDGE,
+                width: 1.0,
+                dash: false,
+            });
+        }
+        render(&g, &square_on(2.0), 200, 200, bare()).unwrap()
+    }
+
+    #[test]
+    fn crowded_glass_lines_fade_and_others_do_not() {
+        let ink = |img: &Image, x: std::ops::Range<u32>, y| {
+            let bg = f32::from(to_u8(BACKGROUND[0]));
+            let full = bg - f32::from(to_u8(EDGE[0]));
+            x.map(|x| (bg - f32::from(at(img, x, y)[0])) / full)
+                .collect::<Vec<_>>()
+        };
+        let most = |v: &[f32]| v.iter().copied().fold(0.0, f32::max);
+        // One, and lines six pixels apart, are as strong as can be.
+        for img in [upright(1, 1.0), upright(9, 6.0)] {
+            assert!(most(&ink(&img, 95..150, 100)) > 0.99);
+        }
+        // Every other pixel: half covered, so each fades until the whole
+        // is XRAY_CROWD dark.
+        let dense = upright(30, 2.0);
+        let mid = ink(&dense, 120..140, 100);
+        let mean = mid.iter().sum::<f32>() / 20.0;
+        assert!((mean - XRAY_CROWD).abs() < 0.02, "{mean}");
+        // The same in every row, whichever band drew it.
+        for y in 1..200 {
+            assert_eq!(ink(&dense, 0..200, y), ink(&dense, 0..200, 0), "row {y}");
+        }
+    }
+
+    #[test]
     fn glass_is_the_same_on_any_number_of_threads() {
         let mut g = cube();
         see_through(&mut g, 1.7, [0.1, 0.0, 0.0]);
         see_through(&mut g, 0.6, [0.9, -0.4, 0.2]);
+        see_through(&mut g, 0.05, [0.3, -0.4, 0.2]);
+        owned(&mut g, 24);
         glass(&mut g, -0.6, [0.2, 0.6, 0.9], 0.4);
         g.sections = vec![plane([0.9, 0.5, 0.5], [1.0, 0.2, 0.1])];
         let one = rayon::ThreadPoolBuilder::new()
