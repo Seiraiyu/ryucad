@@ -36,6 +36,7 @@ def read(v):
     R={}
     for f in glob.glob(d+'/out-*/**',recursive=True):
         if not os.path.isfile(f): continue
+        if os.path.basename(os.path.dirname(f))=='tb': continue
         n=os.path.basename(f); par=os.path.basename(os.path.dirname(f))
         m=re.match(r'([BLOPQNM])(nr|nw|mt|cc)-',n)
         if m: st,w={'nr':'near','nw':'win','mt':'round','cc':'corner'}[m[2]],m[1]
