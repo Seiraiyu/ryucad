@@ -68,6 +68,8 @@ pub struct ItemEdit {
     pub part: String,
     pub was: Option<u64>,
     pub text: String,
+    /// The assembly whose BOM it was typed in: another's hasn't its line.
+    pub root: Option<String>,
 }
 
 impl ItemEdit {
@@ -324,6 +326,13 @@ impl BomTab {
             }
             self.saving = false;
             self.again = None;
+            if line.is_none() && c.root != self.root {
+                self.edit_error = Some(format!(
+                    "{}'s item number in {} wasn't set: another assembly was shown first",
+                    c.part, c.parent
+                ));
+                return None;
+            }
             // What is typed stays, to set over it on purpose.
             if line.is_none() {
                 self.drop_edit(&c);
@@ -336,7 +345,8 @@ impl BomTab {
     }
 
     /// What is typed over a number that is another now is typed over that
-    /// one, and says so; what is typed over no line is gone.
+    /// one, and says so; what is typed over no line is gone, but not
+    /// while another assembly is shown.
     fn moved(&mut self) {
         let mut edits: Vec<ItemEdit> = std::mem::take(&mut self.typed);
         edits.extend(self.editing.take());
@@ -344,6 +354,9 @@ impl BomTab {
             let line = (self.tree.iter())
                 .find(|l| l.part == e.part && BomTab::editable(l) == Some(e.parent.as_str()));
             let Some(now) = line.map(|l| l.item) else {
+                if e.root != self.root && e.dirty() {
+                    self.typed.push(e);
+                }
                 continue;
             };
             if now != e.was && e.dirty() && item_number(&e.text).ok() != now {
@@ -442,6 +455,7 @@ impl BomTab {
             part: line.part.clone(),
             was: line.item,
             text: line.item.map(|n| n.to_string()).unwrap_or_default(),
+            root: self.root.clone(),
         };
         let at = self.typed.iter().position(|e| e.same_line(&new));
         let next = at.map_or(new, |i| self.typed.remove(i));
@@ -1007,6 +1021,42 @@ pub(crate) mod tests {
         assert!(t.editing.is_none() && t.typed.is_empty());
     }
 
+    /// Another assembly shown for a while takes nothing typed away: its
+    /// BOM hasn't the line, which isn't the line gone.
+    #[test]
+    fn what_is_typed_waits_while_another_assembly_is_shown() {
+        let mut t = tab();
+        let (p, kit) = (t.tree[0].clone(), t.tree[1].clone());
+        t.type_item(&p, "5".into());
+        t.type_item(&kit, "6".into());
+        let mut other = answer();
+        other["root"] = json!("other");
+        other["tree"]["part"] = json!("other");
+        other["tree"]["children"] = json!([]);
+        t.take(&other);
+        assert_eq!(t.changed, None);
+        // Read again meanwhile, and shown again.
+        t.take(&other);
+        t.take(&answer());
+        assert_eq!(t.typed_for(&p).map(|e| &*e.text), Some("5"));
+        assert_eq!(t.typed_for(&kit).map(|e| &*e.text), Some("6"));
+        // One refused meanwhile isn't set, and says that, not that
+        // someone changed it.
+        t.conflict = t.typed_for(&p).cloned();
+        t.saving = true;
+        t.take(&other);
+        assert_eq!((t.saving, &t.changed), (false, &None));
+        let said = t.edit_error.clone().expect("said");
+        assert!(said.contains("another assembly"), "{said}");
+        t.take(&answer());
+        assert_eq!(t.typed_for(&p).map(|e| &*e.text), Some("5"));
+        // Its line gone from its own assembly, so is what was typed.
+        let mut v = answer();
+        v["tree"]["children"] = json!([]);
+        t.take(&v);
+        assert!(t.editing.is_none() && t.typed.is_empty());
+    }
+
     #[test]
     fn the_assembly_itself_is_first_and_places_everything() {
         let t = tab();
@@ -1024,6 +1074,7 @@ pub(crate) mod tests {
             part: "p".into(),
             was: Some(1),
             text: "5".into(),
+            root: t.root.clone(),
         });
         let mut v = answer();
         v["tree"]["children"][0]["item"] = json!(3);
