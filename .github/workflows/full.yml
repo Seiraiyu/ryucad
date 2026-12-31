@@ -442,6 +442,10 @@ jobs:
       # release only.
       - if: matrix.part == 2
         run: cargo test -p ryueda --release --test scoped_rules
+      # KiCad's custom rules one at a time, against kicad-cli's findings
+      # (ryueda 16.J), release only: about 400 imports.
+      - if: matrix.part == 2
+        run: cargo test -p ryueda --release --test import_rules
       # Design 734's bars: 100,000 items loaded, checked, imported and
       # imported again, and where-used over ten checkouts (ten times looser
       # without RYUPLM_BARS). One test at a time: each bar times one
@@ -615,7 +619,8 @@ jobs:
           RYUEDA_REQUIRE_KICAD: '1'
       # ryustep's self-intersection checks and mass over the same files and
       # the pinned STEP corpus: about 12 minutes, run nowhere else (#2168).
-      # Every REQUIRE variable is set, so a missing file fails.
+      # A missing file fails: always in the ignored tests, and in the two
+      # others by the REQUIRE variables.
       - run: sh scripts/fetch-corpus.sh
       - name: ryustep over the KiCad and pinned files
         if: ${{ !cancelled() }}
@@ -625,10 +630,8 @@ jobs:
           cargo test -p ryustep --release --test mass smolhaj -- --include-ignored --nocapture || s=1
           exit $s
         env:
-          RYUEDA_REQUIRE_KICAD: '1'
           RYUSTEP_REQUIRE_KICAD: '1'
           RYUSTEP_REQUIRE_VORON: '1'
-          RYUCAD_REQUIRE_CORPUS: '1'
 
   cpu-levels:
     # Results must not depend on CPU-level codegen (vectorization, FMA-capable

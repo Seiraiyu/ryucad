@@ -5,9 +5,10 @@ mod common;
 
 use common::{Project, gpu, ryucad};
 use eframe::wgpu;
+use ryucad::render::{cut_colour, cut_tint};
 use ryucad::view::{self, StandardView};
 use ryucad_app::core::nav::Projector;
-use ryucad_app::core::pick::Picker;
+use ryucad_app::core::pick::{Filter, Picker};
 use ryucad_app::core::workspace::Workspace;
 use ryucad_app::ui::scene::{self, DrawList, Scene, linear, theme};
 use std::sync::Arc;
@@ -22,6 +23,12 @@ fn one_at_a_time() -> std::sync::MutexGuard<'static, ()> {
 
 fn srgb(c: [f32; 3]) -> [u8; 3] {
     c.map(|x| (x * 255.0).round() as u8)
+}
+
+/// `c` as light, as [`Boxes::draw`] gives pixels.
+fn linear3(c: [f32; 3]) -> [f32; 3] {
+    let l = linear(c);
+    [l[0], l[1], l[2]]
 }
 
 fn close(a: &[u8], b: [u8; 3], by: u8) -> bool {
@@ -370,6 +377,15 @@ fn a_compare_ghosts_what_is_gone() {
     // about 29 since 11.E moved the compare colours apart for
     // colour-blind eyes.
     assert!(red(&ghosted) > red(&plain) + 20, "{plain:?} {ghosted:?}");
+    // A section plane cuts it as it cuts the model.
+    let off = ryucad::section::Plane {
+        origin_m: [-1.0, 0.0, 0.0],
+        normal: [1.0, 0.0, 0.0],
+    };
+    scene.cut(scene::Cut::of(&[off], &camera));
+    let cut = at(&draw(&mut scene));
+    assert!(close(&cut, srgb(theme::BACKGROUND), 2), "{cut:?}");
+    scene.cut(scene::Cut::default());
     // Out of the compare, the ghost goes.
     scene.sync_ghosts(&device, None, &[]);
     assert_eq!(at(&draw(&mut scene)), plain);
@@ -502,8 +518,8 @@ fn a_thousand_occurrences_are_one_mesh() {
     assert!((hit.point[2] - 0.01).abs() < 1e-9, "{:?}", hit.point);
 }
 
-/// A 1 cm cube cut in half from above: the cap where it was cut is
-/// hatched, nothing cut away is drawn, an edge on the far face never
+/// A 1 cm cube cut in half from above: the cap where it was cut is its
+/// part's cut colour with a dark line round it, nothing cut away is drawn, an edge on the far face never
 /// shows through the cap, and the same frame twice is the same pixels.
 #[test]
 fn a_section_cuts_and_caps() {
@@ -568,19 +584,21 @@ fn a_section_cuts_and_caps() {
     let whole = draw(&[]);
     let top = middle(&whole);
     assert!(top.iter().all(|p| *p == top[0]), "the top is one colour");
-    // Half the cube cut away above z = 5 mm: from above, a cap, hatched.
+    // Half the cube cut away above z = 5 mm: from above, a cap.
     let half = Plane::new([0.0, 0.0, 0.005], [0.0, 0.0, 1.0]).unwrap();
     let cut = draw(&[half]);
     let cap = middle(&cut);
-    let darker = cap.iter().filter(|p| p[0] < top[0][0] - 10).count();
-    assert!((20..=120).contains(&darker), "hatched: {darker} of 400");
+    let colour = srgb(cut_colour(None, None, cut_tint("cube")));
+    // Nor does the diagonal edge on the bottom face show through it.
+    assert!(cap.iter().all(|p| close(p, colour, 1)), "{:?}", cap[0]);
+    // From its middle out along a row: the cap, a dark line, what is under.
+    let row = |x: u32| &cut[((100 * size + x) * 4) as usize..][..3];
+    let end = (100..size).find(|x| !close(row(*x), colour, 1)).unwrap();
     assert!(
-        cap.iter().all(|p| *p == top[0] || p[0] < top[0][0]),
-        "lit as the plane, or hatched"
+        (end..end + 3).any(|x| row(x).iter().all(|c| *c < 110)),
+        "a dark line round it: {:?}",
+        (end..end + 3).map(row).collect::<Vec<_>>()
     );
-    // The diagonal edge on the bottom face doesn't show through it.
-    let edge_dark = |px: &[u8]| px.chunks(4).filter(|c| c[0] < 60).count();
-    assert_eq!(edge_dark(&cut), edge_dark(&whole), "no edge over the cap");
     // Cut away everything: the background only.
     let gone = draw(&[Plane::new([0.0, 0.0, -1.0], [0.0, 0.0, 1.0]).unwrap()]);
     assert!(
@@ -594,7 +612,7 @@ fn a_section_cuts_and_caps() {
 
 /// A sheet (ryucad 18) has no inside: looking down into one cut open, the
 /// inside of its bottom shows, lit and tinted towards `SHEET_BACK`, never
-/// a hatched cap; paint shows on that back as on a front.
+/// a cap; paint shows on that back as on a front.
 #[test]
 fn a_sheet_shows_its_back_tinted_and_is_never_capped() {
     let _one = one_at_a_time();
@@ -659,16 +677,17 @@ fn a_sheet_shows_its_back_tinted_and_is_never_capped() {
     // Uncut, from above, a sheet's front draws as a solid's.
     let top = draw(&sheet, &[], &[]);
     assert_eq!(top, draw(&solid, &[], &[]));
-    // Cut away above z = 5 mm: the solid shows its hatched cap, the sheet
+    // Cut away above z = 5 mm: the solid shows its cap, the sheet
     // the inside of its bottom, one colour, leaning towards SHEET_BACK.
     let half = Plane::new([0.0, 0.0, 0.005], [0.0, 0.0, 1.0]).unwrap();
     let cap = draw(&solid, &[half], &[]);
     assert!(
-        cap.iter().any(|p| *p != cap[0]),
-        "the solid's cap is hatched"
+        cap.iter()
+            .all(|p| close(p, srgb(cut_colour(None, None, cut_tint("cube"))), 1)),
+        "the solid's cap"
     );
     let inside = draw(&sheet, &[half], &[]);
-    assert!(inside.iter().all(|p| *p == inside[0]), "no hatching");
+    assert!(inside.iter().all(|p| *p == inside[0]));
     let warmth = |p: [u8; 3]| i32::from(p[0]) - i32::from(p[2]);
     assert!(
         warmth(inside[0]) > warmth(top[0]) + 20,
@@ -1485,6 +1504,50 @@ fn inside_lines_are_fainter_than_front_ones() {
     }
 }
 
+/// A small see-through body's lines are fainter than a large one's, and
+/// lines that crowd together fade; the others are as strong as ever, and
+/// never does one go out of sight (#2528).
+#[test]
+fn small_and_crowded_glass_lines_are_fainter() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    for background in [theme::BACKGROUND, night()] {
+        for samples in [4, 1] {
+            let scene = || match samples {
+                1 => Scene::with_samples(&device, 1),
+                _ => Scene::new(&device, &adapter),
+            };
+            // The line down the left side of the first box at x.
+            let line = |boxes: &[([f64; 3], f64)], x: f64| {
+                let mut b = Boxes::new(scene(), boxes);
+                b.background = background;
+                b.xray(&[]);
+                b.line(&device, &queue, x, 0.3)
+            };
+            let large = line(&[([0.0; 3], 10.0)], -5.0);
+            // 2 mm across of 40, and beside a large one.
+            let small = line(&[([0.0; 3], 2.0)], -1.0);
+            let beside = [([-9.0, 0.0, 0.0], 10.0), ([5.0, 0.0, 0.0], 2.0)];
+            assert_eq!(line(&beside, -14.0), large, "the large one as alone");
+            let ratio = [small, line(&beside, 4.0)].map(|s| s / large);
+            // Linear light: half of a dark line darkens less than half.
+            assert!(ratio.iter().all(|r| *r > 0.3 && *r < 0.8), "{ratio:?}");
+            // Boxes one in the other, each a little nearer than the one
+            // round it, so all their lines are in front: two pixels apart.
+            let crowd: Vec<_> = (0..12)
+                .map(|k| {
+                    let side = 10.0 + 0.8 * f64::from(k);
+                    ([0.0, 0.0, -side / 2.0 - 0.1 * f64::from(k)], side)
+                })
+                .collect();
+            let crowded = line(&crowd, -7.0) / large;
+            assert!(crowded > 0.15 && crowded < 0.75, "{crowded}");
+        }
+    }
+}
+
 /// However many lines cross behind glass, they are as strong as one: what
 /// keeps a dense assembly readable.
 #[test]
@@ -1636,8 +1699,8 @@ fn apart(a: [f32; 3], b: [f32; 3]) -> f32 {
     (0..3).map(|k| (a[k] - b[k]).abs()).fold(0.0, f32::max)
 }
 
-/// Design 1838: a section caps and hatches the solid part, and cuts the
-/// see-through one round it with no cap.
+/// Design 1838: a section caps the solid part, and cuts the see-through one
+/// round it with no cap. Each part's cap is its part's own colour (#2529).
 #[test]
 fn a_section_caps_solids_and_not_glass() {
     let _one = one_at_a_time();
@@ -1649,25 +1712,34 @@ fn a_section_caps_solids_and_not_glass() {
     b.edges = false;
     // Cut away above the middle: from above, two caps when both are solid.
     b.planes = vec![ryucad::section::Plane::new([0.0; 3], [0.0, 0.0, 1.0]).unwrap()];
-    // How many of a square's pixels are darker than its lightest: hatches.
-    let hatches = |b: &Boxes, px: &[[f32; 3]], x: f64| {
-        let square: Vec<f32> = (0..20)
+    // How many of a square's 400 pixels are cube `i`'s cut colour.
+    let cap = |b: &Boxes, px: &[[f32; 3]], x: f64, i: usize| {
+        let c = cut_colour(None, None, cut_tint(&format!("p{i}")));
+        (0..20)
             .flat_map(|i| (0..20).map(move |j| (i, j)))
-            .map(|(i, j)| b.at(px, x + f64::from(i) * 0.2, f64::from(j) * 0.2)[1])
-            .collect();
-        let most = square.iter().copied().fold(0.0, f32::max);
-        square.iter().filter(|g| **g < 0.9 * most).count()
+            .map(|(i, j)| b.at(px, x + f64::from(i) * 0.2, f64::from(j) * 0.2))
+            .filter(|p| apart(*p, linear3(c)) < 0.02)
+            .count()
     };
     let solid = b.draw(&device, &queue);
-    assert!((20..=120).contains(&hatches(&b, &solid, 8.0)));
+    assert_eq!([cap(&b, &solid, 8.0, 0), cap(&b, &solid, 0.0, 1)], [400; 2]);
     b.glass.through = [key(0)].into();
     let cut = b.draw(&device, &queue);
-    assert_eq!(hatches(&b, &cut, 8.0), 0, "glass has no cap");
-    assert!((20..=120).contains(&hatches(&b, &cut, 0.0)), "the solid's");
+    assert_eq!(cap(&b, &cut, 8.0, 0), 0, "glass has no cap");
+    assert_eq!(cap(&b, &cut, 0.0, 1), 400, "the solid's");
+    // Selected, its cut face is the selection's, whatever one of its faces
+    // is painted over that.
+    let blue = linear(ryucad_app::ui::style::SELECTED);
+    b.whole = [(key(1), blue)].into();
+    b.faces = vec![(key(1), 0, linear(theme::NOTE))];
+    let selected = b.draw(&device, &queue);
+    assert!(apart(b.at(&selected, 0.0, 0.0), [blue[0], blue[1], blue[2]]) < 0.02);
+    b.whole = Default::default();
+    b.faces.clear();
     // In X-ray neither has one, and the background shows where both were.
     b.xray(&[]);
     let all = b.draw(&device, &queue);
-    assert_eq!([hatches(&b, &all, 8.0), hatches(&b, &all, 0.0)], [0; 2]);
+    assert_eq!([cap(&b, &all, 8.0, 0), cap(&b, &all, 0.0, 1)], [0; 2]);
 }
 
 /// A face a compare or an interference paints is opaque on a see-through
@@ -1842,4 +1914,443 @@ fn glass_draws_without_smoothing() {
         seen.windows(2).all(|w| (w[0] - w[1]).abs() > 0.01),
         "{seen:?}"
     );
+}
+
+/// Issue #2538: a shaft in a bore of its own size and a lid on the
+/// housing, cut along the shaft and at the lid's seat. The parts' faces
+/// lie on each other there, so neither is nearer: every pixel of a part's
+/// cut shows that part, whichever is drawn first; and a click there takes
+/// nothing, but the housing's own face where the lid was (#2551).
+#[test]
+fn parts_that_touch_are_cut_clean() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    // The last too big for its bore: where they overlap, the shaft shows,
+    // being the smaller.
+    for (first, shaft) in [("housing", 6), ("shaft", 6), ("housing", 7), ("shaft", 7)] {
+        let p = Project::new();
+        for (part, r, h, z, color) in [
+            ("housing", 16, 40, -20, "#3050d0"),
+            ("shaft", shaft, 60, -30, "#d03030"),
+            ("lid", 16, 4, 20, "#30b030"),
+        ] {
+            p.ok(&["part", "create", part]);
+            let round = |id: &str, r: i32, more: &[&str]| {
+                let (r, h, at) = (
+                    format!("radius={r}"),
+                    format!("height={h}"),
+                    format!("0,0,{z}"),
+                );
+                let mut args = vec!["feature", "add", part, "cylinder", "--id", id];
+                args.extend(["--param", &r, "--param", &h, "--origin", &at]);
+                args.extend(more);
+                p.ok(&args);
+            };
+            round("body", r, &[]);
+            if part != "shaft" {
+                // The lid's is wider: it meets the housing alone.
+                let bore = if part == "lid" { 8 } else { 6 };
+                round("bore", bore, &["--operation", "cut", "--target", "body"]);
+            }
+            p.ok(&["colour", part, "--colour", color]);
+        }
+        p.ok(&["part", "create", "unit", "--assembly"]);
+        let second = if first == "shaft" { "housing" } else { "shaft" };
+        for of in [first, second, "lid"] {
+            p.ok(&["feature", "add", "unit", "instance", "--id", of, "--of", of]);
+        }
+        let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+        assert!(ws.wait_until(Duration::from_secs(30), |ws| ws.idle()
+            && ws.model.drawn().count() == 3
+            && ws.model.looks.len() == 3));
+        let picker = Picker::new(&ws.model);
+        let (lo, hi) = picker.bounds().unwrap();
+        let centre = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+        let mut scene = Scene::new(&device, &adapter);
+        scene.sync(&device, &ws.model, centre);
+        let size = 400u32;
+        // Regions of the cut (x, y, z, in millimetres), and what is there:
+        // clear of the dark line round each part's.
+        type Region = ([f64; 3], [f64; 3], usize);
+        let (inside, outside) = (f64::from(shaft) - 1.0, f64::from(shaft) + 1.0);
+        let along: &[Region] = &[
+            ([-inside, 0.0, -29.0], [inside, 0.0, 29.0], 0),
+            ([outside, 0.0, -19.0], [15.0, 0.0, 19.0], 2),
+            ([-15.0, 0.0, -19.0], [-outside, 0.0, 19.0], 2),
+        ];
+        let seat: &[Region] = &[
+            ([-3.5, -3.5, 20.0], [3.5, 3.5, 20.0], 0),
+            ([outside + 0.5, -7.0, 20.0], [13.0, 7.0, 20.0], 2),
+        ];
+        for (origin_m, normal, regions) in [
+            ([0.0; 3], [0.0, -1.0, 0.0], along),
+            ([0.0, 0.0, 0.02], [0.0, 0.0, 1.0], seat),
+        ] {
+            let plane = ryucad::section::Plane { origin_m, normal };
+            for (view, projection) in [
+                (StandardView::Front, view::DEFAULT_PROJECTION),
+                (StandardView::Top, view::DEFAULT_PROJECTION),
+                (StandardView::Iso, view::DEFAULT_PROJECTION),
+                (
+                    StandardView::Iso,
+                    view::Projection::Orthographic { height: 0.09 },
+                ),
+            ] {
+                let camera = view::frame(lo, hi, view, projection);
+                // Only where the cut is seen from the side cut away.
+                let (_, _, forward) = camera.basis();
+                if (0..3).map(|k| forward[k] * normal[k]).sum::<f64>() > -0.1 {
+                    continue;
+                }
+                let pr = Projector::new(&camera, 1.0, centre, 0.04);
+                scene.cut(scene::Cut::of(std::slice::from_ref(&plane), &camera));
+                let list = DrawList {
+                    reference: centre,
+                    matrix: pr.matrix(centre),
+                    perspective: pr.line_pull(),
+                    light: scene::light(&camera),
+                    edges: false,
+                    faces: &[],
+                    background: theme::BACKGROUND,
+                    overlay: &[],
+                    glass: &[],
+                };
+                scene.render(&device, &queue, [size, size], &list);
+                let px = scene.read_pixels(&device, &queue).unwrap().2;
+                let mut wrong = 0;
+                let cut = Picker::new(&ws.model).with_sections(std::slice::from_ref(&plane));
+                let mut taken = std::collections::BTreeMap::new();
+                for (a, b, main) in regions {
+                    for (i, j) in (0..=150).flat_map(|i| (0..=150).map(move |j| (i, j))) {
+                        // The second runs along the region's last side.
+                        let t = [f64::from(i) / 150.0, f64::from(j) / 150.0];
+                        let t = [t[0], t[1], if a[2] == b[2] { 0.0 } else { t[1] }];
+                        let m = [0, 1, 2].map(|k| (a[k] + (b[k] - a[k]) * t[k]) / 1000.0);
+                        let n = pr.ndc(m).unwrap();
+                        let s = f64::from(size);
+                        let x = ((n[0] + 1.0) / 2.0 * s) as usize;
+                        let y = ((1.0 - n[1]) / 2.0 * s) as usize;
+                        let c = &px[(y * size as usize + x) * 4..][..3];
+                        // A light shade of the part's own colour; the
+                        // housing's seat is its own face, blue and lit.
+                        let own = [[0xd0, 0x30, 0x30], [0x30, 0xb0, 0x30], [0x30, 0x50, 0xd0]];
+                        let own = own[*main].map(|x: u8| f32::from(x) / 255.0);
+                        let blue = u32::from(c[2]) >= 2 * u32::from(c[0].max(c[1]));
+                        wrong += usize::from(match *main == 2 && normal[2] == 1.0 {
+                            true => !blue,
+                            false => !close(c, srgb(cut_colour(None, Some(own), 0)), 2),
+                        });
+                        let at = [(n[0] + 1.0) / 2.0 * s, (1.0 - n[1]) / 2.0 * s];
+                        let faces = Filter::faces();
+                        let hit = cut.pick_with(&pr, [s; 2], at, faces).map(|h| h.feature);
+                        *taken.entry((*main, hit)).or_insert(0) += 1;
+                    }
+                }
+                for ((main, hit), n) in taken {
+                    let seat = main == 2 && normal[2] == 1.0;
+                    assert_eq!(
+                        hit.is_some_and(|f| f.starts_with("housing/")),
+                        seat,
+                        "{n} clicks: {first} first, {shaft} mm, {view:?} {projection:?}"
+                    );
+                }
+                // The lid is cut away at its seat: nothing green is left.
+                if normal[2] == 1.0 {
+                    wrong += (px.chunks(4))
+                        .filter(|c| u32::from(c[1]) * 4 > u32::from(c[0].max(c[2])) * 5)
+                        .count();
+                }
+                assert_eq!(
+                    wrong, 0,
+                    "{first} first, {shaft} mm, {view:?} {projection:?}, {normal:?}"
+                );
+            }
+        }
+    }
+}
+
+/// The gearbox cut through a shaft that fills its gears (#2551): over the
+/// whole picture a click takes what is drawn there. Nothing on a cut face
+/// or past the model, and a face, a part's that is cut too, on any other.
+#[test]
+fn a_click_on_the_cut_gearbox_takes_what_is_drawn_there() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    let p = common::corpus("gearbox");
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    assert!(ws.wait_until(Duration::from_secs(300), |ws| ws.idle()
+        && ws.part("gearbox").is_some_and(
+            |r| !r.solids.is_empty() && ws.model.drawn().count() == r.solids.len()
+        )));
+    let plane = ryucad::section::Plane {
+        origin_m: [0.0; 3],
+        normal: [1.0, 0.0, 0.0],
+    };
+    let picker = Picker::new(&ws.model).with_sections(&[plane]);
+    let (lo, hi) = picker.bounds().unwrap();
+    let centre = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+    let mut scene = Scene::new(&device, &adapter);
+    scene.sync(&device, &ws.model, centre);
+    let size = 600u32;
+    let camera = view::frame(lo, hi, StandardView::Iso, view::DEFAULT_PROJECTION);
+    let pr = Projector::new(&camera, 1.0, centre, 0.3);
+    scene.cut(scene::Cut::of(&[plane], &camera));
+    let list = DrawList {
+        reference: centre,
+        matrix: pr.matrix(centre),
+        perspective: pr.line_pull(),
+        light: scene::light(&camera),
+        edges: false,
+        faces: &[],
+        background: theme::BACKGROUND,
+        overlay: &[],
+        glass: &[],
+    };
+    scene.render(&device, &queue, [size; 2], &list);
+    let px = scene.read_pixels(&device, &queue).unwrap().2;
+    #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+    enum Shows {
+        Nothing,
+        Cut,
+        Face,
+    }
+    let shows = |x: u32, y: u32| {
+        let c = &px[((y * size + x) * 4) as usize..][..3];
+        let tint = |t: &[f32; 3]| close(c, srgb(*t), 1);
+        if close(c, srgb(theme::BACKGROUND), 1) {
+            Shows::Nothing
+        } else if ryucad::render::CUT_TINTS.iter().any(tint) {
+            Shows::Cut
+        } else {
+            Shows::Face
+        }
+    };
+    let mut seen = std::collections::BTreeMap::<Shows, usize>::new();
+    let mut cut_parts = std::collections::BTreeSet::new();
+    for (x, y) in (2..size - 2).flat_map(|y| (2..size - 2).map(move |x| (x, y))) {
+        // Clear of every edge and line: all round it is much the same.
+        let here = shows(x, y);
+        let colour = |x: u32, y: u32| &px[((y * size + x) * 4) as usize..][..3];
+        let c = [0, 1, 2].map(|k| colour(x, y)[k]);
+        let mut round = (0..25).map(|i| (x + i % 5 - 2, y + i / 5 - 2));
+        if (x + y) % 3 != 0 || !round.all(|(x, y)| close(colour(x, y), c, 12)) {
+            continue;
+        }
+        let at = [f64::from(x) + 0.5, f64::from(y) + 0.5];
+        let hit = picker.pick_with(&pr, [f64::from(size); 2], at, Filter::faces());
+        assert_eq!(
+            hit.is_some(),
+            here == Shows::Face,
+            "{x} {y} {here:?} {hit:?}"
+        );
+        *seen.entry(here).or_default() += 1;
+        cut_parts.extend(hit.map(|h| h.feature));
+    }
+    assert!(
+        seen.len() == 3 && seen.values().all(|n| *n > 1000),
+        "{seen:?}"
+    );
+    // The shaft's own faces are still there to take, where they show.
+    assert!(
+        cut_parts.iter().any(|f| f.starts_with("middle/")),
+        "{cut_parts:?}"
+    );
+}
+
+/// Issue #2538: parts all on the cut side leave nothing, not even a face
+/// lying in the plane or its edges.
+#[test]
+fn parts_cut_away_to_their_last_face_leave_nothing() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    // A box standing on xy, and a boss on it.
+    let p = Project::new().with_part();
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    assert!(ws.wait_until(Duration::from_secs(30), |ws| ws.idle()
+        && ws.model.meshes.len() == 2));
+    let picker = Picker::new(&ws.model);
+    let (lo, hi) = picker.bounds().unwrap();
+    let centre = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+    let camera = view::frame(lo, hi, StandardView::Iso, view::DEFAULT_PROJECTION);
+    let pr = Projector::new(&camera, 1.0, centre, 0.02);
+    let mut scene = Scene::new(&device, &adapter);
+    scene.sync(&device, &ws.model, centre);
+    let mut drawn = |planes: &[ryucad::section::Plane]| {
+        scene.cut(scene::Cut::of(planes, &camera));
+        let list = DrawList {
+            reference: centre,
+            matrix: pr.matrix(centre),
+            perspective: pr.line_pull(),
+            light: scene::light(&camera),
+            edges: true,
+            faces: &[],
+            background: theme::BACKGROUND,
+            overlay: &[],
+            glass: &[],
+        };
+        scene.render(&device, &queue, [160, 160], &list);
+        let px = scene.read_pixels(&device, &queue).unwrap().2;
+        (px.chunks(4))
+            .filter(|c| !close(&c[..3], srgb(theme::BACKGROUND), 2))
+            .count()
+    };
+    let foot = |up: f64| ryucad::section::Plane {
+        origin_m: [0.0; 3],
+        normal: [0.0, 0.0, up],
+    };
+    assert_eq!(drawn(&[foot(1.0)]), 0);
+    // The other way round nothing is cut, but for a pixel here and there
+    // of the edges in the plane.
+    let whole = drawn(&[]);
+    assert!(whole > 1000);
+    assert!(drawn(&[foot(-1.0)]) > whole * 99 / 100);
+}
+
+/// A housing (a tube, or a solid bar) in an assembly, the middle at the
+/// origin and the axis upright: what each section `planes` of draws, seen
+/// `views`' ways, given to `check` with the camera's projector.
+fn sections_of_a_housing(
+    bored: bool,
+    views: &[(StandardView, view::Projection)],
+    mut check: impl FnMut(
+        &dyn Fn([f64; 3]) -> usize,
+        [f64; 3],
+        &mut dyn FnMut(&[ryucad::section::Plane]) -> Vec<u8>,
+    ),
+) {
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    let p = Project::new();
+    p.ok(&["part", "create", "housing"]);
+    for (id, r, more) in [
+        ("body", "radius=16", &[][..]),
+        (
+            "bore",
+            "radius=6",
+            &["--operation", "cut", "--target", "body"],
+        ),
+    ] {
+        if id == "bore" && !bored {
+            continue;
+        }
+        let mut args = vec!["feature", "add", "housing", "cylinder", "--id", id];
+        args.extend(["--param", r, "--param", "height=40", "--origin", "0,0,-20"]);
+        args.extend(more);
+        p.ok(&args);
+    }
+    p.ok(&["part", "create", "unit", "--assembly"]);
+    p.ok(&[
+        "feature", "add", "unit", "instance", "--id", "h", "--of", "housing",
+    ]);
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    assert!(ws.wait_until(Duration::from_secs(30), |ws| ws.idle()
+        && ws.model.drawn().count() == 1));
+    let picker = Picker::new(&ws.model);
+    let (lo, hi) = picker.bounds().unwrap();
+    let centre = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+    let mut scene = Scene::new(&device, &adapter);
+    scene.sync(&device, &ws.model, centre);
+    let size = 400u32;
+    for (view, projection) in views {
+        let camera = view::frame(lo, hi, *view, *projection);
+        let (_, _, forward) = camera.basis();
+        let pr = Projector::new(&camera, 1.0, centre, 0.04);
+        let at = |m: [f64; 3]| {
+            let n = pr.ndc(m).unwrap();
+            let s = f64::from(size);
+            let (x, y) = ((n[0] + 1.0) / 2.0 * s, (1.0 - n[1]) / 2.0 * s);
+            (y as usize * size as usize + x as usize) * 4
+        };
+        check(&at, forward, &mut |planes| {
+            scene.cut(scene::Cut::of(planes, &camera));
+            let list = DrawList {
+                reference: centre,
+                matrix: pr.matrix(centre),
+                perspective: pr.line_pull(),
+                light: scene::light(&camera),
+                edges: false,
+                faces: &[],
+                background: theme::BACKGROUND,
+                overlay: &[],
+                glass: &[],
+            };
+            scene.render(&device, &queue, [size, size], &list);
+            scene.read_pixels(&device, &queue).unwrap().2
+        });
+    }
+}
+
+const BOTH: [view::Projection; 2] = [
+    view::DEFAULT_PROJECTION,
+    view::Projection::Orthographic { height: 0.06 },
+];
+
+/// Issue #2538: a tube cut behind its near wall, seen from the side that is
+/// kept. The cut faces away, so what the view meets first is as it was
+/// with no plane, and nothing of the cut is painted over it.
+#[test]
+fn from_the_kept_side_a_cut_tube_looks_whole() {
+    let _one = one_at_a_time();
+    let views = BOTH.map(|p| (StandardView::Front, p));
+    sections_of_a_housing(true, &views, |_, forward, draw| {
+        let whole = draw(&[]);
+        for off in [0.0, 0.003, 0.010, 0.014] {
+            let cut = draw(&[ryucad::section::Plane {
+                origin_m: forward.map(|x| x * off),
+                normal: forward,
+            }]);
+            let differ = (whole.chunks(4).zip(cut.chunks(4)))
+                .filter(|(a, b)| !close(&a[..3], [b[0], b[1], b[2]], 2))
+                .count();
+            // The outline alone may blend anew.
+            assert!(differ < 400, "{off}: {differ} pixels differ");
+        }
+    });
+}
+
+/// Issue #2565: a solid that fills all that two planes keep between them
+/// has no face there, and shows the cut face it would with the nearer
+/// plane alone; planes that keep nothing leave nothing.
+#[test]
+fn a_solid_that_fills_the_slice_between_planes_is_capped() {
+    let _one = one_at_a_time();
+    let views = [StandardView::Front, StandardView::Back]
+        .into_iter()
+        .flat_map(|v| BOTH.map(|p| (v, p)))
+        .collect::<Vec<_>>();
+    sections_of_a_housing(false, &views, |at, forward, draw| {
+        let plane = |off: f64, way: f64| ryucad::section::Plane {
+            origin_m: forward.map(|x| x * off),
+            normal: forward.map(|x| x * way),
+        };
+        let (near, far) = (plane(-0.002, -1.0), plane(0.002, 1.0));
+        let above = ryucad::section::Plane {
+            origin_m: [0.0; 3],
+            normal: [0.0, 0.0, 1.0],
+        };
+        let one = draw(std::slice::from_ref(&near));
+        let bg = srgb(theme::BACKGROUND);
+        let on = |px: &[u8], z: f64| px[at([0.0, 0.0, z])..][..3].to_vec();
+        for planes in [[near, far], [far, near]] {
+            let slice = draw(&planes);
+            let differ = (one.chunks(4).zip(slice.chunks(4)))
+                .filter(|(a, b)| !close(&a[..3], [b[0], b[1], b[2]], 2))
+                .count();
+            assert!(differ < 400, "{differ} pixels differ");
+            assert!(!close(&on(&slice, 0.01), bg, 20));
+            let [a, b] = planes;
+            let half = draw(&[a, above, b]);
+            assert_eq!(on(&half, -0.01), on(&one, -0.01));
+            assert!(close(&on(&half, 0.01), bg, 2));
+        }
+        let none = draw(&[near, plane(-0.004, 1.0)]);
+        assert!(close(&on(&none, 0.01), bg, 2));
+    });
 }

@@ -1935,6 +1935,17 @@ pub enum Code {
     /// ryuplm check finding (a warning): an item's own line names an item
     /// its representation places too; remove the line.
     BomLineTwice,
+    /// ryuplm finding: a file an item's representation is read from can't
+    /// be read (`details.path`, with its `format` and the newest one read,
+    /// `supported`, when that is why). An error when what it places is
+    /// missing from the BOM; a warning when the part it is of is a line
+    /// all the same (`child`) (#2550).
+    BomUnread,
+    /// ryuplm finding (a warning): the copies a pattern places can't be
+    /// counted here though its files read, so they are missing from the
+    /// BOM: it follows a fill, which ryucad can't do either, or a part at
+    /// a release label (#2550).
+    BomUncounted,
     /// Items whose BOM lines name each other in a loop (an error).
     BomCycle,
     /// ryuplm check finding (a warning): an item counted in anything but
@@ -2430,14 +2441,18 @@ pub enum Code {
     /// than it had: the letters' counters are islands. A warning, never an
     /// error: the cut builds as asked (ryucad 55.B, Q2331).
     TextIslands,
-    /// ryueda: a reference that names more than one object (ryueda 15.D,
-    /// design 1366); `details.given`, and `details.candidates`, each in
+    /// ryueda and ryuplm: a reference that names more than one object
+    /// (ryueda 15.D, design 1366), such as a number two items share; `details.given`, and `details.candidates`, each in
     /// the form the command reads.
     AmbiguousRef,
     /// ryueda warning: a reference read in another spelling than the
     /// object's own (a net's ID in another case, ryueda 15.D);
     /// `details.given` and `details.canonical`.
     RefSpelling,
+    /// Another process was writing to the project for as long as a write
+    /// waits for it (#2553): nothing was written. `details.pid` and
+    /// `details.method`.
+    Busy,
 }
 
 impl Code {
@@ -3094,6 +3109,8 @@ impl Code {
         Code::FastenerNeedsNut,
         Code::BomUnlinked,
         Code::BomLineTwice,
+        Code::BomUnread,
+        Code::BomUncounted,
         Code::BomCycle,
         Code::BomAmountMissing,
         Code::ImportConflict,
@@ -3230,6 +3247,7 @@ impl Code {
         Code::TextIslands,
         Code::AmbiguousRef,
         Code::RefSpelling,
+        Code::Busy,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -3240,6 +3258,7 @@ impl Code {
             Code::ProjectNotFound | Code::FormatTooNew | Code::ProjectDamaged => 3,
             Code::Io
             | Code::Daemon
+            | Code::Busy
             | Code::Internal
             | Code::AppNotInstalled
             | Code::AppFailed
@@ -3730,6 +3749,8 @@ mod tests {
             (Code::AmlComponentMissing, "aml_component_missing"),
             (Code::BomUnlinked, "bom_unlinked"),
             (Code::BomLineTwice, "bom_line_twice"),
+            (Code::BomUnread, "bom_unread"),
+            (Code::BomUncounted, "bom_uncounted"),
             (Code::BomCycle, "bom_cycle"),
             (Code::BomAmountMissing, "bom_amount_missing"),
             (Code::ImportConflict, "import_conflict"),
@@ -4772,6 +4793,13 @@ mod tests {
             assert!(Code::ALL.contains(&c), "{c:?} isn't in Code::ALL");
             assert_eq!(c.exit_code(), 1);
         }
+    }
+
+    #[test]
+    fn a_busy_project_exits_as_an_unreachable_daemon_does() {
+        assert_eq!(json!(Code::Busy), json!("busy"));
+        assert!(Code::ALL.contains(&Code::Busy));
+        assert_eq!(Code::Busy.exit_code(), Code::Daemon.exit_code());
     }
 
     #[test]

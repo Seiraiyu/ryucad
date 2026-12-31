@@ -105,6 +105,12 @@ impl FeatureForm for LoftForm {
     fn kind_dirty(&self) -> bool {
         self.dirty()
     }
+    fn kind_slots(&mut self) -> Vec<Slot<'_>> {
+        let mut out = slots([&mut self.closed]);
+        let ends = self.start.iter_mut().chain(&mut self.end);
+        out.extend(slots(ends.map(|t| &mut t.weight)));
+        out
+    }
     fn kind_revert(&mut self) {
         self.revert();
     }

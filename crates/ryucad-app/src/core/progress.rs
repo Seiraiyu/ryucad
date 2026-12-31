@@ -4,7 +4,7 @@
 //! activity feed draw from it.
 
 use serde_json::Value;
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::time::{Duration, Instant};
 
 /// How long one of the window's own requests runs before its bar shows:
@@ -88,6 +88,8 @@ pub struct Mine {
     pub started: Instant,
     /// Cancel was pressed: the request still runs to its next boundary.
     pub cancelling: bool,
+    /// When to ask the daemon again to cancel it ([`CANCEL_AGAIN`]).
+    again: Option<Instant>,
 }
 
 /// The mesh requests on their way, shown as one: a model's meshes are
@@ -96,11 +98,18 @@ pub struct Mine {
 struct Meshing {
     /// The first's ticket, which `Progress::mine` has them all under.
     first: u64,
-    /// How many bodies each unanswered request asks for.
-    left: BTreeMap<u64, u64>,
+    /// How many bodies each unanswered request asks for, and its token.
+    left: BTreeMap<u64, (u64, String)>,
+    /// Those of them that were cancelled.
+    stopped: BTreeSet<u64>,
     done: u64,
     total: u64,
 }
+/// How long after asking the daemon to cancel a request it is asked again,
+/// while the request has no answer. The daemon cancels only a request that
+/// has reached it, and this one may still wait behind another of the
+/// window's when Cancel is pressed.
+pub const CANCEL_AGAIN: Duration = Duration::from_millis(250);
 
 /// What the window knows of long requests.
 #[derive(Clone, Debug, Default)]
@@ -132,6 +141,7 @@ impl Progress {
                 running: Running::new(token, method, now),
                 started: now,
                 cancelling: false,
+                again: None,
             },
         );
     }
@@ -152,8 +162,12 @@ impl Progress {
             first: ticket,
             ..Meshing::default()
         });
-        g.left.insert(ticket, bodies);
+        g.left.insert(ticket, (bodies, token.to_owned()));
         g.total += bodies;
+        // What is asked for since a cancel isn't part of it.
+        if let Some(m) = self.mine.get_mut(&g.first) {
+            m.cancelling = false;
+        }
         self.count_meshes(&label, now);
     }
 
@@ -207,11 +221,17 @@ impl Progress {
         let Some(g) = &mut self.meshing else {
             return self.mine.remove(&ticket);
         };
-        let Some(bodies) = g.left.remove(&ticket) else {
+        let Some((bodies, _)) = g.left.remove(&ticket) else {
             return self.mine.remove(&ticket);
         };
         g.done += bodies;
         let first = g.first;
+        if g.stopped.remove(&ticket)
+            && g.stopped.is_empty()
+            && let Some(m) = self.mine.get_mut(&first)
+        {
+            m.again = None;
+        }
         if g.left.is_empty() {
             self.meshing = None;
             return self.mine.remove(&first);
@@ -229,11 +249,42 @@ impl Progress {
     }
 
     /// Marks the window's oldest running request (the one the status
-    /// line shows, once it shows) as cancelling and gives its token.
-    pub fn cancel(&mut self) -> Option<String> {
+    /// line shows, once it shows) as cancelling and gives its token: the
+    /// first's, for its mesh requests, all of which are.
+    pub fn cancel(&mut self, now: Instant) -> Option<String> {
         let m = self.mine.values_mut().next()?;
         m.cancelling = true;
+        m.again = Some(now + CANCEL_AGAIN);
+        if let Some(g) = &mut self.meshing
+            && g.first == m.ticket
+        {
+            g.stopped = g.left.keys().copied().collect();
+        }
         Some(m.running.token.clone())
+    }
+
+    /// The tokens of the requests to cancel again by `now`: cancelled a
+    /// while ago and still without an answer.
+    pub fn cancel_again(&mut self, now: Instant) -> Vec<String> {
+        let due = |m: &&mut Mine| m.again.is_some_and(|at| now >= at);
+        let mut tokens = Vec::new();
+        for m in self.mine.values_mut().filter(due) {
+            m.again = Some(now + CANCEL_AGAIN);
+            match &self.meshing {
+                Some(g) if g.first == m.ticket => {
+                    let left = g.left.iter().filter(|(t, _)| g.stopped.contains(t));
+                    tokens.extend(left.map(|(_, (_, token))| token.clone()));
+                }
+                _ => tokens.push(m.running.token.clone()),
+            }
+        }
+        tokens
+    }
+
+    /// When the next of them is due.
+    pub fn cancel_due(&self, now: Instant) -> Option<Duration> {
+        let at = self.mine.values().filter_map(|m| m.again).min()?;
+        Some(at.saturating_duration_since(now))
     }
 
     /// The window's oldest running request, shown or not yet.
@@ -337,6 +388,36 @@ mod tests {
                "unit": "features", "item": item})
     }
 
+    /// #2574: a request cancelled before the daemon has it is cancelled
+    /// again, now and then, with no word from it, until it is answered;
+    /// one asked for since never is.
+    #[test]
+    fn a_cancelled_request_is_cancelled_again_until_answered() {
+        let t0 = Instant::now();
+        let mut p = Progress::default();
+        for ticket in [7, 8] {
+            let token = p.token();
+            p.started(ticket, &token, "rebuild", String::new(), t0);
+        }
+        assert!(p.cancel_again(t0 + CANCEL_AGAIN).is_empty());
+        assert_eq!(p.cancel(t0), Some("w1".to_owned()));
+        assert_eq!(p.cancel_due(t0), Some(CANCEL_AGAIN));
+        assert!(p.cancel_again(t0).is_empty(), "not at once");
+        let later = t0 + CANCEL_AGAIN;
+        assert_eq!(p.cancel_again(later), ["w1"]);
+        assert!(p.cancel_again(later).is_empty(), "once a while");
+        assert_eq!(p.cancel_again(later + CANCEL_AGAIN), ["w1"]);
+        p.answered(7, later);
+        assert_eq!(p.cancel_due(later), None);
+        assert!(p.cancel_again(later + CANCEL_AGAIN * 9).is_empty());
+        // Nor is anything once the daemon is lost: no answer will come.
+        assert_eq!(p.cancel(t0), Some("w2".to_owned()));
+        p.lost();
+        assert_eq!(p.cancel_due(later), None);
+        assert!(p.cancel_again(later).is_empty());
+        assert_eq!(p.token(), "w3", "an ID is never used again");
+    }
+
     #[test]
     fn the_windows_own_request_shows_once_it_has_run_a_while() {
         let t0 = Instant::now();
@@ -351,7 +432,8 @@ mod tests {
         assert_eq!(m.label, "Rebuilding bracket");
         assert_eq!(m.running.count(), "12 / 40 features");
         assert_eq!(m.running.fraction(), Some(0.3));
-        assert_eq!(p.cancel(), Some("w1".to_owned()));
+        assert_eq!(p.cancel_due(later), None, "nobody pressed Cancel");
+        assert_eq!(p.cancel(later), Some("w1".to_owned()));
         assert!(p.shown(later).unwrap().cancelling);
         assert_eq!(p.answered(7, later).unwrap().ticket, 7);
         assert!(p.shown(later).is_none());
@@ -385,6 +467,34 @@ mod tests {
         // The last's answer ends it, begun when the first was.
         assert_eq!(p.answered(5, later).unwrap().started, t0);
         assert!(p.oldest().is_none() && !p.meshing());
+    }
+
+    /// #2574, #2492: every mesh request a cancel was for is cancelled again
+    /// until it is answered, and none asked for since.
+    #[test]
+    fn cancelled_mesh_requests_are_each_cancelled_again() {
+        let t0 = Instant::now();
+        let mut p = Progress::default();
+        let meshing = || label("mesh.get", Some("p"));
+        for ticket in [3, 4, 5] {
+            let token = p.token();
+            p.started_mesh(ticket, &token, meshing(), 4, t0);
+        }
+        assert_eq!(p.cancel(t0), Some("w1".to_owned()));
+        let later = t0 + CANCEL_AGAIN;
+        assert_eq!(p.cancel_again(later), ["w1", "w2", "w3"]);
+        // The first's answer leaves the others to cancel.
+        p.answered(3, later);
+        assert!(p.shown(t0 + SHOW_AFTER).unwrap().cancelling);
+        let token = p.token();
+        p.started_mesh(6, &token, meshing(), 1, later);
+        assert!(!p.shown(t0 + SHOW_AFTER).unwrap().cancelling);
+        assert_eq!(p.cancel_again(later + CANCEL_AGAIN), ["w2", "w3"]);
+        p.answered(4, later);
+        p.answered(5, later);
+        assert_eq!(p.cancel_due(later), None);
+        assert!(p.meshing(), "the one asked for since");
+        assert!(p.answered(6, later).is_some());
     }
 
     #[test]

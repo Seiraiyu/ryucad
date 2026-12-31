@@ -14,9 +14,10 @@ use ryu_session::live::Kind;
 use ryu_session::rpc::Answer;
 use ryu_session::{Product, Serve};
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::path::Path;
-use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, RecvTimeoutError, Sender};
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// A product's requests.
@@ -61,6 +62,54 @@ pub enum Event {
     Progress { ticket: u64, params: Value },
     /// The daemon went away; the link is dead.
     Lost,
+}
+
+/// The project's writes a link has sent, shared with its threads: which
+/// are unanswered, for a window about to close (`crate::closing`).
+#[derive(Clone, Debug, Default)]
+pub struct Writes(Arc<Mutex<Sent>>);
+
+#[derive(Debug, Default)]
+struct Sent {
+    waiting: BTreeSet<u64>,
+    refused: usize,
+    lost: bool,
+}
+
+impl Writes {
+    fn lock(&self) -> MutexGuard<'_, Sent> {
+        self.0.lock().unwrap_or_else(|p| p.into_inner())
+    }
+
+    /// How many have no answer yet.
+    pub fn waiting(&self) -> usize {
+        self.lock().waiting.len()
+    }
+
+    /// How many were refused since the link opened.
+    pub fn refused(&self) -> usize {
+        self.lock().refused
+    }
+
+    /// Whether the daemon went, so what is unanswered stays so.
+    pub fn lost(&self) -> bool {
+        self.lock().lost
+    }
+
+    pub(crate) fn sent(&self, ticket: u64) {
+        self.lock().waiting.insert(ticket);
+    }
+
+    pub(crate) fn answered(&self, ticket: u64, ok: bool) {
+        let mut s = self.lock();
+        if s.waiting.remove(&ticket) && !ok {
+            s.refused += 1;
+        }
+    }
+
+    pub(crate) fn lose(&self) {
+        self.lock().lost = true;
+    }
 }
 
 /// The product's binary the app starts daemons from: beside the app,
@@ -114,6 +163,7 @@ pub struct Link<A: Client> {
     pool: Option<Pool<A>>,
     events: Receiver<Event>,
     next: u64,
+    writes: Writes,
     /// Dropped with the link, which closes the subscription; it also
     /// carries cancels, since the request connection is busy with what
     /// they cancel.
@@ -157,10 +207,17 @@ where
             }
         })?;
         let (jobs, todo) = mpsc::channel();
-        spawn_requests(requests, todo, tx.clone(), Arc::clone(&wake));
+        let writes = Writes::default();
+        spawn_requests(
+            requests,
+            todo,
+            tx.clone(),
+            Arc::clone(&wake),
+            writes.clone(),
+        );
         let (aside_jobs, aside_todo) = mpsc::channel();
-        spawn_requests(aside, aside_todo, tx.clone(), Arc::clone(&wake));
-        let pool = Pool::new(root, &participant, tx, wake);
+        let pool = Pool::new(root, &participant, tx.clone(), Arc::clone(&wake));
+        spawn_requests(aside, aside_todo, tx, wake, writes.clone());
         Ok(Link {
             participant,
             session: subscribed["session"].clone(),
@@ -169,6 +226,7 @@ where
             pool: Some(pool),
             events,
             next: 1,
+            writes,
             sub,
         })
     }
@@ -197,6 +255,7 @@ where
             pool: None,
             events,
             next: 1,
+            writes: Writes::default(),
             sub: Subscription::detached(),
         };
         (link, todo, aside_todo)
@@ -211,8 +270,7 @@ where
     /// [`Link::send`] for a long request: `ask`'s `progress` and `token`
     /// go with it, and its progress lines arrive as [`Event::Progress`].
     pub fn send_job(&mut self, req: Req<A>, ask: Ask) -> u64 {
-        let ticket = self.next;
-        self.next += 1;
+        let ticket = self.ticket(&req);
         // A dead request thread has already sent `Lost`.
         let _ = self.jobs.send((ticket, req, ask));
         ticket
@@ -222,8 +280,7 @@ where
     /// that wait on another repository, which mustn't hold up the
     /// window's others. Tickets are shared, so answers land as any do.
     pub fn send_aside(&mut self, req: Req<A>, ask: Ask) -> u64 {
-        let ticket = self.next;
-        self.next += 1;
+        let ticket = self.ticket(&req);
         let _ = self.aside.send((ticket, req, ask));
         ticket
     }
@@ -258,6 +315,20 @@ where
     /// How many of the pool's connections are open.
     pub fn sides(&self) -> usize {
         self.pool.as_ref().map_or(0, Pool::open)
+    }
+
+    fn ticket(&mut self, req: &Req<A>) -> u64 {
+        let ticket = self.next;
+        self.next += 1;
+        if <A::Product as Serve>::writes(req) {
+            self.writes.sent(ticket);
+        }
+        ticket
+    }
+
+    /// The writes sent, answered or not.
+    pub fn writes(&self) -> Writes {
+        self.writes.clone()
     }
 
     /// Asks the daemon to cancel this window's long request `token`; its
@@ -319,6 +390,7 @@ fn spawn_requests<R: Call + Send + 'static>(
     todo: Receiver<(u64, R, Ask)>,
     tx: Sender<Event>,
     wake: Wake,
+    writes: Writes,
 ) {
     std::thread::spawn(move || {
         for (ticket, req, ask) in todo {
@@ -333,6 +405,10 @@ fn spawn_requests<R: Call + Send + 'static>(
                 Err(_) => Event::Lost,
             };
             let dead = event == Event::Lost;
+            match &event {
+                Event::Answer { ticket, answer } => writes.answered(*ticket, answer.is_ok()),
+                _ => writes.lose(),
+            }
             if tx.send(event).is_err() {
                 return;
             }

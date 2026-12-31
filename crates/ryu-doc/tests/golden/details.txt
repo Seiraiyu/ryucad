@@ -1298,6 +1298,8 @@ mesher_failed exit 1 "Mesher failed"
   model str The model's BLAKE3 (a STEP file) or `<project>/<part>@<rev>` (a ryucad part).
   error obj ryucad's own error, when it gave one.
   reason str `timeout` (killed past its cap), `spawn` (couldn't be started) or `output` (answered nothing readable), when ryucad gave no error; `too_old` when the ryucad found doesn't know the command (then no `model`).
+  cause str What went wrong behind `spawn` or `output`: the system's error, or what couldn't be read of the answer and how ryucad ended.
+  tries num How many times it was tried, when more than once: a failure that may pass is tried again.
   version str The ryucad found, when it is `too_old` and says its version.
   needed str The first ryucad release that will do, when it is `too_old`.
 
@@ -2214,6 +2216,29 @@ bom_line_twice exit 1 "BOM line twice"
   child str The item its representation places too.
   first str Two own lines alike: the earlier line (#1164).
 
+bom_unread exit 1 "BOM unread"
+  item str The item whose BOM it is.
+  product str The product of the representation.
+  project str The project ID of the representation.
+  part str The representation's part: the assembly or design read.
+  path str The file that can't be read, in the representation's project.
+  format num The file's format, when it is newer than what is read.
+  supported num The newest format read, when the file's is newer.
+  feature str The assembly's feature the file is.
+  child str The placed part the file is of, when it is a line all the same.
+  rev str What it was read at: `working` or a commit.
+  cause obj The reader's own error.
+
+bom_uncounted exit 1 "BOM uncounted"
+  item str The item whose BOM it is.
+  product str The product of the representation.
+  project str The project ID of the representation.
+  part str The representation's part: the assembly read.
+  path str The pattern's file, in the representation's project.
+  feature str The pattern.
+  rev str What it was read at: `working` or a commit.
+  cause obj Why its copies can't be counted, the reader's own error.
+
 bom_cycle exit 1 "BOM cycle"
   item str The first item of the cycle.
   cycle arr The items of the cycle, in order.
@@ -2987,3 +3012,7 @@ ambiguous_ref exit 1 "Ambiguous ref"
 ref_spelling exit 1 "Ref spelling"
   given str The reference as given.
   canonical str The object's own spelling, which it was read as.
+
+busy exit 4 "Busy"
+  pid num The process writing to the project.
+  method str The request it is answering, such as `import.design`.

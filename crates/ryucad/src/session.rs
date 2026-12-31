@@ -654,8 +654,12 @@ impl Session {
     pub fn write_bytes(&mut self, path: &Path, bytes: &[u8]) -> Result<()> {
         let rel = self.rel(path);
         match &mut self.sink {
-            // no session: the session's own write to the folder
-            Sink::Disk => crate::doc::source::write_atomic(path, bytes),
+            Sink::Disk => {
+                self.job.writing();
+                // A capture's goes to the arm below.
+                // no session: the session's own write to the folder
+                crate::doc::source::write_atomic(path, bytes)
+            }
             Sink::Capture {
                 writes, pending, ..
             } => {
@@ -673,8 +677,11 @@ impl Session {
         let root = self.root().to_path_buf();
         match &mut self.sink {
             Sink::Disk => match fs::metadata(path) {
-                // no session: the session's own removal from the folder
-                Ok(_) => crate::doc::project::remove_file(&root, path),
+                Ok(_) => {
+                    self.job.writing();
+                    // no session: the session's own removal from the folder
+                    crate::doc::project::remove_file(&root, path)
+                }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
                 Err(e) => Err(Error::io(path, &e)),
             },
@@ -903,8 +910,8 @@ impl Session {
                 root: &self.project.root.clone(),
                 stamps: self.fresh.stamps(),
             };
-            self.project.reload_from(&held, &paths)?;
-            self.after_change();
+            let loaded = self.project.reload_from(&held, &paths);
+            self.loaded(loaded, &changes)?;
         }
         Ok(changes)
     }
@@ -925,10 +932,20 @@ impl Session {
                 root: &root,
                 stamps: self.fresh.stamps(),
             };
-            self.project.reload_from(&held, &paths)?;
-            self.after_change();
+            let loaded = self.project.reload_from(&held, &paths);
+            self.loaded(loaded, &changes)?;
         }
         Ok(changes)
+    }
+
+    /// After `changes` were `loaded`; ones that couldn't be are the next
+    /// check's again, or the project would stay as it was before them.
+    fn loaded(&mut self, loaded: Result<()>, changes: &[(String, &'static str)]) -> Result<()> {
+        if loaded.is_err() {
+            self.fresh.owe(changes.to_vec());
+        }
+        self.after_change();
+        loaded
     }
 
     /// What a change to the files lets go: the results their writes made
@@ -2039,9 +2056,12 @@ impl ryu_session::fresh::Tracked for crate::Cad {
     }
 }
 
-/// The project's folders as they are on disk, and its files' bytes as
-/// the scan just read them: a part that changed is loaded again without
-/// opening every file it has (issue #25: thousands of opens per write).
+/// The project's files as the scan just read them: a part that changed is
+/// loaded again without opening every file it has (issue #25: thousands of
+/// opens per write). The disk adds only what no scan reads: files the
+/// project doesn't track, and empty folders. A tracked file that came or
+/// went since the scan is the next one's to report, and until then the
+/// project and the stamps agree (#2366).
 struct Held<'a> {
     root: &'a Path,
     stamps: &'a Stamps,
@@ -2049,11 +2069,26 @@ struct Held<'a> {
 
 impl crate::doc::source::Source for Held<'_> {
     fn list(&self, dir: &str) -> Result<Vec<(String, crate::doc::source::Kind)>> {
-        crate::doc::source::Folder(self.root).list(dir)
+        use crate::doc::source::{Folder, Kind, join};
+        let mut out: BTreeMap<String, Kind> = BTreeMap::new();
+        for (name, kind) in Folder(self.root).list(dir)? {
+            let rel = join(dir, &name);
+            let theirs = match kind {
+                Kind::File => !tracks(&rel),
+                Kind::Dir => !self.new_since(&rel)?,
+                Kind::Other => true,
+            };
+            if theirs {
+                out.insert(name, kind);
+            }
+        }
+        out.extend(list_files(&self.stamps.snapshot(), dir));
+        Ok(out.into_iter().collect())
     }
 
     fn is_dir(&self, dir: &str) -> Result<bool> {
-        crate::doc::source::Folder(self.root).is_dir(dir)
+        Ok(self.holds(dir)
+            || (crate::doc::source::Folder(self.root).is_dir(dir)? && !self.new_since(dir)?))
     }
 
     fn read(&self, rel: &str) -> Result<Option<Vec<u8>>> {
@@ -2063,51 +2098,75 @@ impl crate::doc::source::Source for Held<'_> {
             .fold(self.root.to_path_buf(), |p, s| p.join(s));
         match self.stamps.bytes(&path) {
             Some(b) => Ok(Some(b.to_vec())),
+            None if tracks(rel) => Ok(None),
             None => crate::doc::source::Folder(self.root).read(rel),
         }
     }
+}
+
+impl Held<'_> {
+    /// Whether the scan read a file in the folder `dir` or below it.
+    fn holds(&self, dir: &str) -> bool {
+        let under = format!("{dir}/");
+        let files = self.stamps.snapshot();
+        let first = files.range(under.clone()..).next();
+        first.is_some_and(|(p, _)| p.starts_with(&under))
+    }
+
+    /// Whether the folder `dir` came since the scan: the disk has tracked
+    /// files in it, and the scan none.
+    fn new_since(&self, dir: &str) -> Result<bool> {
+        use crate::doc::source::{Folder, Kind, Source, join};
+        if self.holds(dir) {
+            return Ok(false);
+        }
+        let on_disk = Folder(self.root).list(dir)?;
+        Ok(on_disk
+            .iter()
+            .any(|(name, kind)| matches!(kind, Kind::File) && tracks(&join(dir, name))))
+    }
+}
+
+/// The entries of the folder `dir` among `files`, sorted by name.
+fn list_files(files: &Files, dir: &str) -> Vec<(String, crate::doc::source::Kind)> {
+    use crate::doc::source::Kind;
+    use std::ops::Bound::{Excluded, Included, Unbounded};
+    let prefix: String = dir
+        .split('/')
+        .filter(|s| !s.is_empty())
+        .map(|s| format!("{s}/"))
+        .collect();
+    // Each entry's first file, then on past everything under it: no
+    // character falls between `/` and `0`, so `<name>0` comes after
+    // every `<name>/…` and before any other name. Listing `parts`
+    // walked every file of every part (107,500 at design 192's
+    // benchmark, issue #235).
+    let mut from: std::ops::Bound<String> = Included(prefix.clone());
+    let mut out: Vec<(String, Kind)> = Vec::new();
+    while let Some((path, _)) = files.range::<String, _>((from.clone(), Unbounded)).next() {
+        let Some(rest) = path.strip_prefix(&prefix) else {
+            break;
+        };
+        match rest.split_once('/') {
+            Some((name, _)) => {
+                out.push((name.to_owned(), Kind::Dir));
+                from = Included(format!("{prefix}{name}0"));
+            }
+            None => {
+                out.push((rest.to_owned(), Kind::File));
+                from = Excluded(path.clone());
+            }
+        }
+    }
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    out
 }
 
 /// The files as last read, without copying them: what the session reads
 /// on its own while polling (release states, for `pdm.changed`).
 impl crate::doc::source::Source for Session {
     fn list(&self, dir: &str) -> Result<Vec<(String, crate::doc::source::Kind)>> {
-        use crate::doc::source::Kind;
-        use std::ops::Bound::{Excluded, Included, Unbounded};
-        let prefix: String = dir
-            .split('/')
-            .filter(|s| !s.is_empty())
-            .map(|s| format!("{s}/"))
-            .collect();
-        // Each entry's first file, then on past everything under it: no
-        // character falls between `/` and `0`, so `<name>0` comes after
-        // every `<name>/…` and before any other name. Listing `parts`
-        // walked every file of every part (107,500 at design 192's
-        // benchmark, issue #235).
-        let files = self.fresh.stamps().snapshot();
-        let mut from: std::ops::Bound<String> = Included(prefix.clone());
-        let mut out: Vec<(String, Kind)> = Vec::new();
-        loop {
-            let next = files.range::<String, _>((from.clone(), Unbounded)).next();
-            let Some((path, _)) = next else {
-                break;
-            };
-            let Some(rest) = path.strip_prefix(&prefix) else {
-                break;
-            };
-            match rest.split_once('/') {
-                Some((name, _)) => {
-                    out.push((name.to_owned(), Kind::Dir));
-                    from = Included(format!("{prefix}{name}0"));
-                }
-                None => {
-                    out.push((rest.to_owned(), Kind::File));
-                    from = Excluded(path.clone());
-                }
-            }
-        }
-        out.sort_by(|a, b| a.0.cmp(&b.0));
-        Ok(out)
+        Ok(list_files(&self.fresh.stamps().snapshot(), dir))
     }
 
     fn read(&self, rel: &str) -> Result<Option<Vec<u8>>> {
@@ -2315,6 +2374,58 @@ mod tests {
         assert!(s.rescan().unwrap().is_empty());
     }
 
+    /// #2366: a file that comes or goes between the check and the load is
+    /// the next check's to report, so the load reads what the check read.
+    #[test]
+    fn a_load_reads_the_files_the_check_read() {
+        use crate::doc::source::Source;
+        let dir = project();
+        let root = dir.path();
+        std::fs::create_dir(root.join("parts/empty")).unwrap();
+        std::fs::write(root.join("parts/stray.txt"), "stray").unwrap();
+        let fresh = Fresh::open::<crate::Cad>(root).unwrap();
+        let stamps = fresh.stamps();
+        let held = Held { root, stamps };
+        let load = || Project::load_par(root, &held).unwrap();
+        let (features, parts) = ("parts/p/features", held.list("parts").unwrap());
+        let (before, listed) = (load(), held.list(features).unwrap());
+        assert!(!listed.is_empty());
+        // As the disk has them, while nothing moves.
+        let disk = crate::doc::source::Folder(root);
+        assert_eq!(parts, disk.list("parts").unwrap());
+        assert_eq!(listed, disk.list(features).unwrap());
+
+        // Away: a feature's file, then the whole part; and another part come.
+        std::fs::remove_file(root.join(features).join(&listed[0].0)).unwrap();
+        assert_eq!(held.list(features).unwrap(), listed);
+        let revision = |p: &Project| p.parts[&id("p")].revision.clone();
+        assert_eq!(revision(&load()), revision(&before));
+        std::fs::rename(root.join("parts/p"), root.join("parts/q")).unwrap();
+        assert_eq!(held.list("parts").unwrap(), parts);
+        assert!(held.is_dir("parts/p").unwrap() && !held.is_dir("parts/q").unwrap());
+        assert_eq!(held.read("parts/q/part.json").unwrap(), None);
+        assert_eq!(revision(&load()), revision(&before));
+        assert_eq!(load().parts.len(), before.parts.len());
+    }
+
+    /// A change the project couldn't be loaded from is loaded once it can
+    /// be, and refused until then.
+    #[test]
+    fn a_load_that_fails_is_tried_again() {
+        let dir = project();
+        let mut s = Session::open(dir.path()).unwrap();
+        let (manifest, away) = (dir.path().join(MANIFEST), dir.path().join("away"));
+        std::fs::rename(&manifest, &away).unwrap();
+        for _ in 0..2 {
+            let e = s.refresh_changes().unwrap_err();
+            assert_eq!(e.code, Code::ProjectNotFound);
+        }
+        std::fs::rename(&away, &manifest).unwrap();
+        s.refresh_changes().unwrap();
+        assert!(s.refresh_changes().unwrap().is_empty());
+        assert!(s.project().parts.contains_key(&id("p")));
+    }
+
     use crate::doc::files::{Feature, Manifest, PartFile, Placement, Primitive, PrimitiveType};
     use crate::doc::project::{MANIFEST, feature_path, part_path, write_json};
     use crate::error::Code;
@@ -2347,6 +2458,27 @@ mod tests {
         .unwrap();
         write_json(&feature_path(root, &id("p"), &id("a")), &sphere("1 mm")).unwrap();
         dir
+    }
+
+    /// #2587: whichever request it is, its first file changed on disk is
+    /// where a cancel stops counting; a capture changes none.
+    #[test]
+    fn a_change_on_disk_marks_the_request_as_writing() {
+        let dir = project();
+        let f = feature_path(dir.path(), &id("p"), &id("a"));
+        let marked = |s: &mut Session, change: &dyn Fn(&mut Session)| {
+            let writing = ryu_session::interrupt::local_flag();
+            let job = Job::new("t", "agent", "x", ryu_session::interrupt::local_flag());
+            s.set_job(job.with_writing(writing.clone()));
+            change(s);
+            writing.load(std::sync::atomic::Ordering::SeqCst)
+        };
+        let write = |s: &mut Session| s.write_json(&f, &sphere("7 mm")).unwrap();
+        let remove = |s: &mut Session| s.remove_file(&f).unwrap();
+        let mut s = Session::open(dir.path()).unwrap();
+        let mut c = s.capturing(s.snapshot()).unwrap();
+        assert!(!marked(&mut c, &write) && !marked(&mut c, &remove));
+        assert!(marked(&mut s, &write) && marked(&mut s, &remove));
     }
 
     #[test]

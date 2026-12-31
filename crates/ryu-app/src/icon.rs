@@ -114,6 +114,10 @@ phosphor! {
     ARROW_SQUARE_IN = "arrow-square-in" '\u{e5dc}',
     TRASH = "trash" '\u{e4a6}',
     FILES = "files" '\u{e710}',
+    // A panel's rows (ryucad 59.D): write one, use one, open it elsewhere.
+    CHECK = "check" '\u{e182}',
+    PLUS = "plus" '\u{e3d4}',
+    ARROW_SQUARE_OUT = "arrow-square-out" '\u{e5de}',
 }
 
 impl Icon {

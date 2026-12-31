@@ -842,6 +842,13 @@ pub fn keep_found_under(root: &Path) {
     KEEPS.store(true, Ordering::Relaxed);
 }
 
+/// Whether `root`'s files are being kept now ([`keep_found_under`]).
+pub fn keeping(root: &Path) -> bool {
+    let k = KEEPING.lock().unwrap_or_else(|p| p.into_inner());
+    k.as_ref()
+        .is_some_and(|k| k.roots.iter().any(|r| r == root))
+}
+
 /// Stops keeping `root`'s files and gives what was kept of them.
 pub fn take_found(root: &Path) -> Found {
     let mut k = KEEPING.lock().unwrap_or_else(|p| p.into_inner());

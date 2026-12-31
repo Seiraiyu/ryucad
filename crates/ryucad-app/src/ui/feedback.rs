@@ -20,17 +20,7 @@ pub fn palette(ui: &egui::Ui, view: &crate::ui::view::View) -> Palette {
     view.palette(ui.visuals().dark_mode)
 }
 
-/// A monospace chip: a reference, a code.
-pub fn chip(ui: &mut egui::Ui, text: &str) -> egui::Response {
-    egui::Frame::new()
-        .stroke(ui.visuals().widgets.noninteractive.bg_stroke)
-        .corner_radius(ui.visuals().widgets.inactive.corner_radius)
-        .inner_margin(egui::Margin::symmetric(4, 0))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).monospace().size(12.0))
-        })
-        .inner
-}
+pub use ryu_app::panel::chip;
 
 /// A link in the buttons' colour, named for screen readers.
 fn link(ui: &mut egui::Ui, text: &str, p: &Palette) -> egui::Response {
@@ -196,6 +186,7 @@ pub fn toasts(ctx: &egui::Context, o: &mut Opened) {
                 }
             }
             Some(Action::Details(i)) => o.ws.card = Some(i),
+            Some(Action::Load(part)) => o.ws.fetch_lacking(&part),
             Some(Action::Annotation(id)) => {
                 o.ws.choose_annotation(Some(&id));
                 crate::ui::shell::open(&mut o.tiles, "annotations");

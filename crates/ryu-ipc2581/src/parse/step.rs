@@ -79,8 +79,23 @@ pub struct StackupLayer {
     /// `Dielectric DIELECTRIC_CONSTANT` and `LOSS_TANGENT`, in millionths.
     pub er_ppm: Option<i64>,
     pub loss_ppm: Option<i64>,
-    /// One of its specs holds an `Impedance`.
-    pub impedance: bool,
+    /// Its specs' first `Impedance`.
+    pub impedance: Option<Impedance>,
+}
+
+/// An `Impedance` spec, as written: a controlled value and how far off it
+/// a line may be.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Impedance {
+    pub value: Option<String>,
+    pub unit: Option<String>,
+    pub tol_plus: Option<String>,
+    pub tol_minus: Option<String>,
+    /// `tolPercent`: the tolerances are percentages of the value.
+    pub percent: bool,
+    /// Its `TransmissionType`: `SingleEnded`, `EdgeCoupled`,
+    /// `BroadsideCoupled` or `CoplanarWaveguide`.
+    pub transmission: Option<String>,
 }
 
 /// The board's `Step`: its outline, packages, pad stacks and components.
@@ -100,6 +115,8 @@ pub struct Step {
     pub components: Vec<Component>,
     /// Each `LogicalNet`'s pins: (component, pin).
     pub nets: BTreeMap<String, Vec<(String, String)>>,
+    /// The nets whose `LogicalNet` names an `Impedance` spec, each with it.
+    pub impedances: BTreeMap<String, Impedance>,
     /// How many `PhyNet`s the file holds (only counted, a check).
     pub phy_nets: usize,
     /// Each `LayerFeature`, in the file's order.
@@ -230,11 +247,33 @@ pub struct Component {
 
 /// What a `Spec` says of a stackup layer.
 #[derive(Clone, Debug, Default)]
-struct Spec {
+pub(crate) struct Spec {
     material: Option<String>,
     er_ppm: Option<i64>,
     loss_ppm: Option<i64>,
-    impedance: bool,
+    impedance: Option<Impedance>,
+}
+
+fn impedance(n: roxmltree::Node) -> Impedance {
+    let of = |k: &str| {
+        n.attribute(k)
+            .map(str::trim)
+            .filter(|v| !v.is_empty())
+            .map(str::to_owned)
+    };
+    Impedance {
+        value: of("value"),
+        unit: of("unit"),
+        tol_plus: of("tolPlus"),
+        tol_minus: of("tolMinus"),
+        percent: n
+            .attribute("tolPercent")
+            .is_some_and(|v| matches!(v.trim(), "true" | "TRUE" | "1")),
+        transmission: n
+            .children()
+            .find(|c| c.is_element())
+            .map(|c| name(c).to_owned()),
+    }
 }
 
 /// A `Property@value` as millionths. A spec only informs, so a value
@@ -250,7 +289,7 @@ fn ppm(cx: &mut Cx, n: roxmltree::Node) -> Option<i64> {
 }
 
 /// `CadHeader`'s specs by name.
-fn specs(cx: &mut Cx, header: Option<roxmltree::Node>) -> BTreeMap<String, Spec> {
+pub(crate) fn specs(cx: &mut Cx, header: Option<roxmltree::Node>) -> BTreeMap<String, Spec> {
     let mut out = BTreeMap::new();
     let Some(header) = header else {
         return out;
@@ -272,7 +311,7 @@ fn specs(cx: &mut Cx, header: Option<roxmltree::Node>) -> BTreeMap<String, Spec>
                 }
                 ("Dielectric", Some("DIELECTRIC_CONSTANT")) => spec.er_ppm = ppm(cx, e),
                 ("Dielectric", Some("LOSS_TANGENT")) => spec.loss_ppm = ppm(cx, e),
-                ("Impedance", _) => spec.impedance = true,
+                ("Impedance", _) if spec.impedance.is_none() => spec.impedance = Some(impedance(e)),
                 _ => {}
             }
         }
@@ -323,13 +362,12 @@ pub(crate) fn layers(cad: roxmltree::Node) -> Result<Vec<Layer>, ParseError> {
 /// where none is given), with their specs.
 pub(crate) fn stackup(
     cx: &mut Cx,
-    header: Option<roxmltree::Node>,
+    specs: &BTreeMap<String, Spec>,
     cad: roxmltree::Node,
 ) -> Result<Vec<StackupLayer>, ParseError> {
     let Some(stack) = holders(cad).find_map(|h| child(h, "Stackup")) else {
         return Ok(Vec::new());
     };
-    let specs = specs(cx, header);
     let mut out = Vec::new();
     for l in stack
         .descendants()
@@ -365,7 +403,7 @@ pub(crate) fn stackup(
             s.material = s.material.or_else(|| spec.material.clone());
             s.er_ppm = s.er_ppm.or(spec.er_ppm);
             s.loss_ppm = s.loss_ppm.or(spec.loss_ppm);
-            s.impedance |= spec.impedance;
+            s.impedance = s.impedance.or_else(|| spec.impedance.clone());
         }
         if s.material.is_none() {
             s.material = l
@@ -638,7 +676,11 @@ fn board_step<'a, 'i>(cad: roxmltree::Node<'a, 'i>) -> Option<roxmltree::Node<'a
 
 /// The board's `Step`, or an empty one when the file has none (a
 /// stackup-only file).
-pub(crate) fn step(cx: &mut Cx, cad: roxmltree::Node) -> Result<Step, ParseError> {
+pub(crate) fn step(
+    cx: &mut Cx,
+    specs: &BTreeMap<String, Spec>,
+    cad: roxmltree::Node,
+) -> Result<Step, ParseError> {
     let Some(n) = board_step(cad) else {
         return Ok(Step::default());
     };
@@ -690,7 +732,15 @@ pub(crate) fn step(cx: &mut Cx, cad: roxmltree::Node) -> Result<Step, ParseError
                     .children()
                     .filter(|p| p.is_element() && matches!(name(*p), "PinRef" | "LogicalNetPin"))
                     .map(pin_ref);
-                s.nets.entry(net).or_default().extend(pins);
+                s.nets.entry(net.clone()).or_default().extend(pins);
+                let z = c
+                    .children()
+                    .filter(|r| r.is_element() && name(*r) == "SpecRef")
+                    .filter_map(|r| specs.get(r.attribute("id")?)?.impedance.clone())
+                    .next();
+                if let Some(z) = z {
+                    s.impedances.entry(net).or_insert(z);
+                }
             }
             "PhyNetGroup" => {
                 s.phy_nets += c
@@ -752,6 +802,48 @@ mod tests {
     use crate::parse::samples::{SETS_DOC, STACK_DOC, step_doc};
 
     #[test]
+    fn an_impedance_spec_is_read_with_its_nets() {
+        let text = r#"<IPC-2581 revision="C" xmlns="http://webstds.ipc.org/2581"><Ecad name="t">
+          <CadHeader units="INCH">
+            <Spec name="Z50"><Impedance value="50.0" unit="OHMS" tolPlus="10" tolMinus="5" tolPercent="true"/></Spec>
+            <Spec name="Z90"><Impedance value="90"><EdgeCoupled structure="MICROSTRIP_NO_MASK"/></Impedance></Spec>
+          </CadHeader>
+          <CadData><Step name="s">
+            <LogicalNet name="A"><SpecRef id="Z50"/><PinRef componentRef="U1" pin="1"/></LogicalNet>
+            <LogicalNet name="B_P"><SpecRef id="Z90"/><PinRef componentRef="U1" pin="2"/></LogicalNet>
+            <LogicalNet name="C"><SpecRef id="other"/><PinRef componentRef="U1" pin="3"/></LogicalNet>
+          </Step></CadData></Ecad></IPC-2581>"#;
+        let d = parse(text).unwrap();
+        let some = |s: &str| Some(s.to_owned());
+        assert_eq!(
+            d.step.impedances,
+            [
+                (
+                    "A".to_owned(),
+                    Impedance {
+                        value: some("50.0"),
+                        unit: some("OHMS"),
+                        tol_plus: some("10"),
+                        tol_minus: some("5"),
+                        percent: true,
+                        transmission: None,
+                    }
+                ),
+                (
+                    "B_P".to_owned(),
+                    Impedance {
+                        value: some("90"),
+                        transmission: some("EdgeCoupled"),
+                        ..Impedance::default()
+                    }
+                ),
+            ]
+            .into()
+        );
+        assert_eq!(d.step.nets["A"], [("U1".to_owned(), "1".to_owned())]);
+    }
+
+    #[test]
     fn copper_layers_come_in_stack_order_with_their_dielectrics() {
         let d = parse(STACK_DOC).unwrap();
         let copper: Vec<&str> = d
@@ -769,7 +861,7 @@ mod tests {
         assert_eq!((s.er_ppm, s.loss_ppm), (Some(4_200_000), Some(20_000)));
         assert_eq!(s.material.as_deref(), Some("FR-4"));
         assert_eq!(s.thickness, Some(203_200));
-        assert!(s.impedance);
+        assert_eq!(s.impedance.as_ref().unwrap().value.as_deref(), Some("50"));
         assert_eq!(d.stackup[0].material.as_deref(), Some("COPPER"));
         assert_eq!(d.stackup[5].sequence, Some(6_000));
         assert_eq!(

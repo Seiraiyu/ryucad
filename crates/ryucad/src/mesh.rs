@@ -667,6 +667,7 @@ impl Pending {
             let (f, b) = &self.items[i];
             let make = || {
                 stage.step(|| b.hash.clone()).ok()?;
+                test_hold(job);
                 let m = make_with(disk, b, params(f, b), job);
                 cut_short(&m).ok()?;
                 Some(Arc::new(m))
@@ -702,6 +703,20 @@ impl Pending {
             left = again;
         }
         Made { quality, meshes }
+    }
+}
+
+/// Names a file in a daemon's environment: while there is one, the bodies
+/// a `mesh.get` makes without the lock wait before they are made, unless
+/// it is cancelled. For tests of cancelling; read once.
+pub const TEST_HOLD_VAR: &str = "RYUCAD_TEST_HOLD_MESHES";
+
+fn test_hold(job: &Job) {
+    static FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    if let Some(file) = FILE.get_or_init(|| std::env::var_os(TEST_HOLD_VAR).map(Into::into)) {
+        while file.exists() && !job.is_cancelled() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }
 

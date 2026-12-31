@@ -19,19 +19,27 @@
 //!
 //! Section planes ([`Scene::cut`]) cut everything away on their far side,
 //! fragment by fragment. While they cut, the scene draws with a second
-//! set of pipelines and a depth target with a stencil: faces are drawn
-//! both ways round, and a back face nearest the eye is a cap, lit as the
-//! plane the view enters the kept side through and hatched, as `ryucad
-//! render` draws it; it marks the stencil, and nothing drawn after (edges,
-//! sketches, highlights, ghosts, translucent faces) is drawn over a cap.
+//! set of pipelines and a depth target with a stencil. Each solid a plane
+//! passes through is counted into it by itself, its backs less its fronts
+//! past where each sight line enters the kept side, those another plane
+//! cuts away further on too: where the backs are more, the line enters
+//! inside the solid, and the nearest of them is a cap, in its part's colour
+//! with no light on it (`ryucad::render::cut_colour`), as `ryucad render`
+//! draws it. A cap's alpha says whose it is, and in which plane: a last
+//! pass draws a dark line round each and makes the scene opaque. The cap
+//! marks the stencil
+//! ([`CAP`]), and nothing drawn after (solids' fronts, edges, sketches,
+//! highlights, ghosts, translucent faces) is drawn over it. Which face is
+//! nearest alone can't tell: two parts that touch have a back and a front
+//! at one depth (#2538).
 //! A frame with no planes draws as before.
 //!
 //! A sheet (ryucad 18) has no inside, so its back is seen: its faces are
 //! drawn both ways round with pipelines of their own, the back lit by its
 //! normal turned over and tinted towards `ryucad::render::SHEET_BACK`, as
 //! `ryucad render` draws it, so which way a sheet faces shows. A sheet is
-//! cut by section planes but never capped: its faces clear the stencil
-//! whichever way they face.
+//! cut by section planes but never capped: its back is drawn as its front
+//! is.
 
 use crate::core::appearance::Look;
 use crate::core::compare::Compare;
@@ -77,10 +85,22 @@ pub const FORMAT: wgpu::TextureFormat = wgpu::TextureFormat::Rgba8UnormSrgb;
 /// Translucent faces' accumulated colour, and how much they let through.
 const ACCUM: wgpu::TextureFormat = wgpu::TextureFormat::Rgba16Float;
 const REVEAL: wgpu::TextureFormat = wgpu::TextureFormat::R8Unorm;
+/// How crowded see-through bodies' lines are.
+const CROWD: wgpu::TextureFormat = wgpu::TextureFormat::R16Float;
 const DEPTH: wgpu::TextureFormat = wgpu::TextureFormat::Depth32Float;
 /// The depth target while section planes cut, with a stencil marking
 /// caps.
 const DEPTH_CUT: wgpu::TextureFormat = wgpu::TextureFormat::Depth24PlusStencil8;
+/// How near a section plane, in metres, a body's last face lies in it:
+/// what its positions are rounded to and more (`beyond` in the shader).
+const IN_PLANE: f64 = 1e-7;
+/// The stencil's bit where a cap is; the rest count one solid's faces.
+const CAP: u32 = 0x80;
+
+/// What the count starts from, halfway: more is more backs than fronts,
+/// less the other way about (a front may be all that is left past where a
+/// sight line enters, and is no cap).
+const EVEN: u32 = 0x40;
 
 #[repr(C)]
 #[derive(Clone, Copy, Debug, bytemuck::Pod, bytemuck::Zeroable)]
@@ -197,15 +217,58 @@ fn cut(p: vec3<f32>) -> bool {
     return false;
 }
 
-// The normal of the plane the sight line to `p` enters the kept side
-// through last: what a cap at `p` is lit as.
-fn entry(p: vec3<f32>) -> vec3<f32> {
-    var q = u.eye.xyz;
-    if u.forward.w < 0.5 {
-        q = p - u.forward.xyz * dot(p - u.eye.xyz, u.forward.xyz);
+// How far a face's corner at `p`, its normal `n` there, is on each plane's
+// cut side. A face lying in a plane goes with its solid: kept where the
+// solid is on the kept side, however its corners were rounded (#2538).
+// Said at the corners: a pixel beside a thin triangle is rounded worse.
+fn beyond(p: vec3<f32>, n: vec3<f32>) -> vec3<f32> {
+    let near = 1e-7 + 1e-6 * length(p);
+    var d = vec3<f32>(-1.0);
+    let planes = i32(u.eye.w);
+    for (var k = 0; k < planes; k++) {
+        let along = dot(u.planes[k].xyz, normalize(n));
+        d[k] = dot(u.planes[k].xyz, p) + u.planes[k].w;
+        if abs(d[k]) < near && abs(along) > 0.9999 {
+            d[k] = -near * sign(along);
+        }
     }
+    return d;
+}
+
+// Where the sight line to `p` starts: the eye, or in orthographic the foot
+// of `p` on the eye's plane.
+fn start(p: vec3<f32>) -> vec3<f32> {
+    if u.forward.w < 0.5 {
+        return p - u.forward.xyz * dot(p - u.eye.xyz, u.forward.xyz);
+    }
+    return u.eye.xyz;
+}
+
+// How far on each plane's cut side the sight line to `p` starts.
+fn starts(p: vec3<f32>) -> vec3<f32> {
+    let q = start(p);
+    var d = vec3<f32>(-1.0);
+    let n = i32(u.eye.w);
+    for (var k = 0; k < n; k++) {
+        d[k] = dot(u.planes[k].xyz, q) + u.planes[k].w;
+    }
+    return d;
+}
+
+// Whether a face `d` on the planes' cut sides, its sight line starting
+// `begin` on them, is before where that line enters the kept side: on the
+// cut side of a plane the line starts on the cut side of.
+fn before(d: vec3<f32>, begin: vec3<f32>) -> bool {
+    return any((d > vec3<f32>(0.0)) & (begin > vec3<f32>(0.0)));
+}
+
+// The plane the sight line to `p` enters the kept side through last, the
+// one a cap at `p` lies in. -1 where it enters through none, or another
+// plane has cut away where it would.
+fn entry(p: vec3<f32>) -> i32 {
+    let q = start(p);
     var best = -1.0;
-    var normal = u.planes[0].xyz;
+    var plane = 0;
     let n = i32(u.eye.w);
     for (var k = 0; k < n; k++) {
         let dq = dot(u.planes[k].xyz, q) + u.planes[k].w;
@@ -214,11 +277,21 @@ fn entry(p: vec3<f32>) -> vec3<f32> {
             let s = dq / (dq - dp);
             if s > best {
                 best = s;
-                normal = u.planes[k].xyz;
+                plane = k;
             }
         }
     }
-    return normal;
+    if best < 0.0 {
+        return -1;
+    }
+    let e = q + best * (p - q);
+    for (var k = 0; k < n; k++) {
+        if dot(u.planes[k].xyz, q) + u.planes[k].w <= 0.0
+            && dot(u.planes[k].xyz, e) + u.planes[k].w > 0.0 {
+            return -1;
+        }
+    }
+    return plane;
 }
 
 struct VIn {
@@ -245,6 +318,9 @@ struct VOut {
     @location(0) normal: vec3<f32>,
     @location(1) color: vec4<f32>,
     @location(2) world: vec3<f32>,
+    // Where the face covers the pixel: beyond its edge it may be cut and
+    // the face not, or the face and it not.
+    @location(3) @interpolate(perspective, centroid) beyond: vec3<f32>,
 }
 
 fn vs_face_at(v: VIn) -> VOut {
@@ -254,6 +330,7 @@ fn vs_face_at(v: VIn) -> VOut {
     o.normal = turned(v);
     o.color = v.color;
     o.world = p.xyz;
+    o.beyond = beyond(o.world, o.normal);
     return o;
 }
 
@@ -269,23 +346,91 @@ fn vs_face_at(v: VIn) -> VOut {
     return o;
 }
 
-// Faces both ways round while planes cut: a back face is a cap, lit as
-// its entry plane and hatched (`ryucad::render::HATCH` pixels apart,
-// `HATCH_SHADE` as bright).
-@fragment fn fs_cut_face(i: VOut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
-    if cut(i.world) {
+// What counting a solid's faces needs of them, and no more: they are
+// drawn twice over for it.
+struct VCount {
+    @builtin(position) @invariant clip: vec4<f32>,
+    @location(0) @interpolate(perspective, centroid) beyond: vec3<f32>,
+    @location(1) @interpolate(perspective, centroid) starts: vec3<f32>,
+}
+
+@vertex fn vs_count(v: VIn) -> VCount {
+    var o: VCount;
+    let p = placed(v);
+    o.clip = u.matrix * p;
+    o.beyond = beyond(p.xyz, turned(v));
+    o.starts = starts(p.xyz);
+    return o;
+}
+
+// A solid's faces past where sight lines enter the kept side, for the
+// stencil alone to count. Those past a plane it leaves the kept side
+// through count too: they say what is solid up to there.
+@fragment fn fs_count(i: VCount) {
+    if before(i.beyond, i.starts) {
         discard;
     }
-    var n = normalize(i.normal);
+}
+
+// The same faces, for the stencil alone to start the count over: wherever
+// they are, counted there or not.
+@vertex fn vs_forget(v: VIn) -> @builtin(position) @invariant vec4<f32> {
+    return u.matrix * placed(v);
+}
+
+@fragment fn fs_forget() {}
+
+struct VCut {
+    @builtin(position) @invariant clip: vec4<f32>,
+    @location(0) normal: vec3<f32>,
+    @location(1) color: vec4<f32>,
+    // At the pixel's middle: past its triangle's edge it is on the same
+    // sight line, which is all `entry` asks.
+    @location(2) world: vec3<f32>,
+    @location(3) @interpolate(perspective, centroid) beyond: vec3<f32>,
+    // Its cap's colour, and the number of its caps' first in 255ths.
+    @location(4) @interpolate(flat) cut: vec4<f32>,
+}
+
+// A body's faces as `vs_face` places them, with how it is cut there.
+@vertex fn vs_cut(v: VIn, @location(7) cut: vec4<f32>) -> VCut {
+    let f = vs_face_at(v);
+    var o: VCut;
+    o.clip = f.clip;
+    o.normal = f.normal;
+    o.color = f.color;
+    o.world = f.world;
+    o.beyond = f.beyond;
+    o.cut = cut;
+    return o;
+}
+
+// A cap in plane `k`: its colour as it is, its alpha saying whose it is
+// and in which plane.
+fn capped(cut: vec4<f32>, k: i32) -> vec4<f32> {
+    return vec4<f32>(cut.rgb, (cut.a + f32(k)) / 255.0);
+}
+
+// A counted solid's back, the cap where the count says so.
+@fragment fn fs_cap(i: VCut) -> @location(0) vec4<f32> {
+    let k = entry(i.world);
+    if before(i.beyond, starts(i.world)) || k < 0 {
+        discard;
+    }
+    return capped(i.cut, k);
+}
+
+// Faces both ways round while planes cut, of what bounds no solid by
+// itself: a back face is a cap.
+@fragment fn fs_cut_face(i: VCut, @builtin(front_facing) front: bool) -> @location(0) vec4<f32> {
+    if any(i.beyond > vec3<f32>(0.0)) {
+        discard;
+    }
     if !front {
-        n = entry(i.world);
+        return capped(i.cut, max(entry(i.world), 0));
     }
-    var c = i.color.rgb * (0.3 + 0.7 * max(dot(n, u.light.xyz), 0.0));
-    let px = vec2<u32>(i.clip.xy);
-    if !front && (px.x + px.y) % 8u == 0u {
-        c = c * 0.8;
-    }
-    return vec4<f32>(c, 1.0);
+    let n = normalize(i.normal);
+    return vec4<f32>(i.color.rgb * (0.3 + 0.7 * max(dot(n, u.light.xyz), 0.0)), 1.0);
 }
 
 // A sheet's faces both ways round: the back lit by its normal turned over
@@ -320,7 +465,7 @@ fn vs_face_at(v: VIn) -> VOut {
 }
 
 @fragment fn fs_face(i: VOut) -> @location(0) vec4<f32> {
-    if cut(i.world) {
+    if any(i.beyond > vec3<f32>(0.0)) {
         discard;
     }
     let n = normalize(i.normal);
@@ -329,7 +474,7 @@ fn vs_face_at(v: VIn) -> VOut {
     return vec4<f32>(i.color.rgb * lit, i.color.a);
 }
 
-@vertex fn vs_line(v: VIn) -> VOut {
+fn vs_line_at(v: VIn) -> VOut {
     var o: VOut;
     let p = placed(v);
     o.world = p.xyz;
@@ -347,6 +492,17 @@ fn vs_face_at(v: VIn) -> VOut {
     }
     o.normal = turned(v);
     o.color = v.color;
+    return o;
+}
+
+@vertex fn vs_line(v: VIn) -> VOut {
+    return vs_line_at(v);
+}
+
+// A see-through body's, as strong as the body's size makes it.
+@vertex fn vs_xray_line(v: VIn, @location(7) strength: f32) -> VOut {
+    var o = vs_line_at(v);
+    o.color = vec4<f32>(strength);
     return o;
 }
 
@@ -417,14 +573,14 @@ fn oit(c: vec4<f32>, z: f32) -> Oit {
     if cut(i.world) {
         discard;
     }
-    return vec4<f32>(u.xray_line.rgb, 1.0);
+    return vec4<f32>(u.xray_line.rgb, 1.0) * i.color.a;
 }
 
 @fragment fn fs_xray_inside(i: VOut) -> @location(0) vec4<f32> {
     if cut(i.world) {
         discard;
     }
-    return vec4<f32>(u.xray_line.rgb, 1.0) * u.xray_line.w;
+    return vec4<f32>(u.xray_line.rgb, 1.0) * u.xray_line.w * i.color.a;
 }
 
 @vertex fn vs_ghost(v: VIn) -> VOut {
@@ -444,6 +600,7 @@ fn oit(c: vec4<f32>, z: f32) -> Oit {
     }
     o.normal = turned(v);
     o.color = v.color;
+    o.beyond = beyond(o.world, o.normal);
     return o;
 }
 "#;
@@ -497,19 +654,129 @@ fn over(p: vec4<f32>, most: f32) -> vec4<f32> {
     return over(p, XRAY_COVER);
 }
 
-// Glass's lines, premultiplied already.
+// Glass's lines, premultiplied already, are in `accum_t`.
+// How strong they are, averaged over squares of 4 by 4 pixels.
+@fragment fn fs_xray_crowd(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let top = vec2<i32>(textureDimensions(accum_t)) - 1;
+    let at = vec2<i32>(p.xy) * 4;
+    var sum = 0.0;
+    for (var y = 0; y < 4; y++) {
+        for (var x = 0; x < 4; x++) {
+            sum += textureLoad(accum_t, min(at + vec2<i32>(x, y), top), 0).a;
+        }
+    }
+    return vec4<f32>(sum / 16.0);
+}
+
+// The lines over the scene, fading where they crowd together as `ryucad
+// render`'s do. `reveal_t` is what `fs_xray_crowd` made: the four by four
+// of it round a pixel, the outer ones by how near they are, average over
+// about XRAY_REACH pixels to every side for a tenth of the reads.
 @fragment fn fs_xray_lines(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
-    return textureLoad(accum_t, vec2<i32>(p.xy), 0);
+    let line = textureLoad(accum_t, vec2<i32>(p.xy), 0);
+    if line.a <= 0.0 {
+        discard;
+    }
+    let top = vec2<i32>(textureDimensions(reveal_t)) - 1;
+    let q = p.xy / 4.0 - 0.5;
+    let first = vec2<i32>(floor(q));
+    let f = fract(q);
+    let wx = vec4<f32>(1.0 - f.x, 1.0, 1.0, f.x);
+    let wy = vec4<f32>(1.0 - f.y, 1.0, 1.0, f.y);
+    var sum = 0.0;
+    for (var y = 0; y < 4; y++) {
+        for (var x = 0; x < 4; x++) {
+            let at = clamp(first + vec2<i32>(x - 1, y - 1), vec2<i32>(0), top);
+            sum += wx[x] * wy[y] * textureLoad(reveal_t, at, 0).r;
+        }
+    }
+    let covered = sum / 9.0;
+    return line * min(1.0, XRAY_CROWD / max(covered, 1e-6));
 }
 "#;
+
+/// The dark line round every cap: each sample of one that isn't the same
+/// cap's a pixel to a side (the colour or the alpha differs) is the line's.
+/// It reads the scene's own samples, so the line is as smooth as they are,
+/// and writes every pixel with a cap in it anew, opaque.
+const CUT_LINES: &str = r#"
+@group(0) @binding(0) var scene_t: SCENE_T;
+
+@vertex fn vs_full(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {
+    let x = f32((i << 1u) & 2u);
+    let y = f32(i & 2u);
+    return vec4<f32>(x * 2.0 - 1.0, 1.0 - y * 2.0, 0.0, 1.0);
+}
+
+// What isn't a cap has alpha 1.
+fn cap(c: vec4<f32>) -> bool {
+    return c.a < 0.995;
+}
+
+@fragment fn fs_cut_lines(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {
+    let at = vec2<i32>(p.xy);
+    let size = vec2<i32>(textureDimensions(scene_t));
+    var sides = array<vec2<i32>, 4>(
+        vec2<i32>(1, 0), vec2<i32>(-1, 0), vec2<i32>(0, 1), vec2<i32>(0, -1),
+    );
+    var sum = vec3<f32>(0.0);
+    var any_cap = false;
+    for (var s = 0; s < SAMPLES; s++) {
+        let c = textureLoad(scene_t, at, s);
+        var rgb = c.rgb;
+        if cap(c) {
+            any_cap = true;
+            for (var k = 0; k < 4; k++) {
+                let q = at + sides[k];
+                if any(q < vec2<i32>(0)) || any(q >= size) {
+                    continue;
+                }
+                let d = abs(textureLoad(scene_t, q, s) - c);
+                if d.a > 0.002 || any(d.rgb > vec3<f32>(0.01)) {
+                    rgb = EDGE_RGB;
+                    break;
+                }
+            }
+        }
+        sum += rgb;
+    }
+    if !any_cap {
+        discard;
+    }
+    return vec4<f32>(sum / f32(SAMPLES), 1.0);
+}
+"#;
+
+/// [`CUT_LINES`] over a scene of `samples` a pixel.
+fn cut_lines_shader(samples: u32) -> String {
+    let e = linear(ryucad::render::EDGE);
+    let scene = match samples {
+        // A pixel's one sample is its first level.
+        1 => "texture_2d<f32>",
+        _ => "texture_multisampled_2d<f32>",
+    };
+    CUT_LINES
+        .replace("SCENE_T", scene)
+        .replace("SAMPLES", &samples.to_string())
+        .replace(
+            "EDGE_RGB",
+            &format!("vec3<f32>({:?}, {:?}, {:?})", e[0], e[1], e[2]),
+        )
+}
+
+/// How many caps can be told apart by their alphas: three planes' of each
+/// of 84 solids. Two that share one lie beside each other only by chance,
+/// and part by their colours then.
+const CAPS_APART: usize = 84;
 
 /// What a body is uploaded as: its hash, its level of detail and its
 /// look's ID (0 for the plain look).
 type Upload = (String, Quality, u64);
 
 /// An occurrence placed for this frame: its key, the run it is drawn in,
-/// where it goes, and the mesh its painted faces are counted in.
-type Placed = (Arc<BodyKey>, usize, Instance, Arc<WireBody>);
+/// where it goes, the mesh its painted faces are counted in, and which
+/// tint its cut faces take.
+type Placed = (Arc<BodyKey>, usize, Instance, Arc<WireBody>, u8);
 
 /// A body at one level and look and every occurrence of it this frame:
 /// one instanced draw of its faces, and one of its edges at the
@@ -525,6 +792,8 @@ struct Run {
     instances: Vec<Instance>,
     /// Those drawn without their edges: too small for them to show.
     plain: Vec<Instance>,
+    /// Which of [`Scene::placed`] each of the two is.
+    of: [Vec<u32>; 2],
 }
 
 impl Run {
@@ -550,6 +819,16 @@ struct GpuBody {
     edges: Pieces,
     /// Its translucent faces, and the edges only they bound.
     glass: Option<Glass>,
+    /// Its opaque faces alone bound no solid: a face of it has no mesh,
+    /// or is translucent.
+    open: bool,
+    /// The box of its mesh's positions.
+    lo: [f32; 3],
+    hi: [f32; 3],
+    /// Its surface and its first corner: which of two solids shows where
+    /// they overlap in a section (`ryucad::render::first_shown`).
+    area: u32,
+    first: [f32; 3],
 }
 
 impl GpuBody {
@@ -663,6 +942,9 @@ struct Target {
     /// The depth and stencil target while planes cut, made the first time
     /// they do.
     depth_cut: Option<wgpu::TextureView>,
+    /// What [`CUT_LINES`] reads, made with it: the scene's samples, or a
+    /// copy of the scene where it has one a pixel (it is written then).
+    cut_from: Option<(wgpu::BindGroup, Option<wgpu::Texture>)>,
     /// Translucent faces' accumulated colour and revealage: multisampled
     /// views (when the scene is), what they resolve to, and the
     /// composite's bind group over those.
@@ -671,6 +953,10 @@ struct Target {
     reveal: Option<wgpu::TextureView>,
     reveal_resolved: wgpu::TextureView,
     composite: wgpu::BindGroup,
+    /// How crowded see-through bodies' lines are, a quarter the size each
+    /// way, and what reads it with the lines.
+    crowd: wgpu::TextureView,
+    crowded: wgpu::BindGroup,
 }
 
 /// A face painted over the model: its body, its index in the body's mesh,
@@ -720,9 +1006,11 @@ pub struct DrawList<'a> {
 /// planes cut (its depth target with a stencil).
 struct Pipes {
     faces: wgpu::RenderPipeline,
+    /// Only while planes cut.
+    cut: Option<CutPipes>,
     paint: wgpu::RenderPipeline,
-    /// A sheet's faces both ways round, its back tinted; while planes cut
-    /// they clear the stencil either way (never a cap).
+    /// A sheet's faces both ways round, its back tinted; never a
+    /// cap.
     sheets: wgpu::RenderPipeline,
     /// Paint over a sheet's faces, from either side.
     sheet_paint: wgpu::RenderPipeline,
@@ -740,6 +1028,16 @@ struct Pipes {
     /// Translucent marks, unlit: datum planes.
     glass_marks: wgpu::RenderPipeline,
     xray: XrayPipes,
+}
+
+/// What draws caps: a solid's faces counted, its backs where they outnumber
+/// its fronts, and the count started over; and the faces of a body that
+/// isn't closed ([`GpuBody::open`]), both ways round.
+struct CutPipes {
+    count: wgpu::RenderPipeline,
+    caps: wgpu::RenderPipeline,
+    forget: wgpu::RenderPipeline,
+    open: wgpu::RenderPipeline,
 }
 
 /// What draws see-through bodies (design 1838): their faces, a sheet's
@@ -764,12 +1062,19 @@ pub struct Scene {
     cutting: Pipes,
     /// What section planes cut away this frame.
     cut: Cut,
+    /// [`CUT_LINES`], and what it reads.
+    cut_lines: (wgpu::RenderPipeline, wgpu::BindGroupLayout),
     /// The transparency targets over the scene.
     composite: wgpu::RenderPipeline,
     /// See-through bodies' faces, together never past
     /// `ryucad::render::XRAY_COVER`, and their lines over the scene.
     xray_faces: wgpu::RenderPipeline,
     xray_lines: wgpu::RenderPipeline,
+    /// How crowded those are, into [`Target::crowd`].
+    xray_crowd: wgpu::RenderPipeline,
+    /// The last frame's strengths of the instances' see-through lines, and
+    /// their buffer: written again when one changes.
+    strengths: Option<(Vec<f32>, wgpu::Buffer)>,
     composite_layout: wgpu::BindGroupLayout,
     uniforms: wgpu::Buffer,
     bind: wgpu::BindGroup,
@@ -976,7 +1281,7 @@ fn gather(
     runs: &[Run],
 ) -> Whole {
     let mut by_run: BTreeMap<usize, (Vec<Instance>, Vec<[f32; 4]>)> = BTreeMap::new();
-    for (key, run, at, _) in placed {
+    for (key, run, at, ..) in placed {
         if let Some(c) = painted.get(&**key) {
             let (ats, colours) = by_run.entry(*run).or_default();
             ats.push(*at);
@@ -1055,6 +1360,57 @@ fn samples_of(flags: impl Fn(wgpu::TextureFormat) -> wgpu::TextureFormatFeatureF
     if four && resolves { 4 } else { 1 }
 }
 
+/// [`CUT_LINES`] over a scene of `samples` a pixel, and what it reads.
+fn cut_lines_pipeline(
+    device: &wgpu::Device,
+    samples: u32,
+) -> (wgpu::RenderPipeline, wgpu::BindGroupLayout) {
+    let shader = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: Some("cut lines"),
+        source: wgpu::ShaderSource::Wgsl(cut_lines_shader(samples).into()),
+    });
+    let layout = device.create_bind_group_layout(&wgpu::BindGroupLayoutDescriptor {
+        label: Some("cut lines"),
+        entries: &[wgpu::BindGroupLayoutEntry {
+            binding: 0,
+            visibility: wgpu::ShaderStages::FRAGMENT,
+            ty: wgpu::BindingType::Texture {
+                sample_type: wgpu::TextureSampleType::Float { filterable: false },
+                view_dimension: wgpu::TextureViewDimension::D2,
+                multisampled: samples > 1,
+            },
+            count: None,
+        }],
+    });
+    let pipeline_layout = device.create_pipeline_layout(&wgpu::PipelineLayoutDescriptor {
+        label: Some("cut lines"),
+        bind_group_layouts: &[Some(&layout)],
+        immediate_size: 0,
+    });
+    let pipeline = device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: Some("cut lines"),
+        layout: Some(&pipeline_layout),
+        vertex: wgpu::VertexState {
+            module: &shader,
+            entry_point: Some("vs_full"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        fragment: Some(wgpu::FragmentState {
+            module: &shader,
+            entry_point: Some("fs_cut_lines"),
+            compilation_options: Default::default(),
+            targets: &[Some(FORMAT.into())],
+        }),
+        multiview_mask: None,
+        cache: None,
+    });
+    (pipeline, layout)
+}
+
 impl Scene {
     /// A scene for `device`, multisampled if `adapter` can.
     pub fn new(device: &wgpu::Device, adapter: &wgpu::Adapter) -> Scene {
@@ -1119,6 +1475,13 @@ impl Scene {
                 attributes: &wgpu::vertex_attr_array![7 => Float32x4],
             }),
         ];
+        // The occurrences' lines' strengths, in place of their paint.
+        let mut lined = buffers.clone();
+        lined[2] = Some(wgpu::VertexBufferLayout {
+            array_stride: size_of::<f32>() as u64,
+            step_mode: wgpu::VertexStepMode::Instance,
+            attributes: &wgpu::vertex_attr_array![7 => Float32],
+        });
         let pipeline =
             |entry: (&str, &str),
              topology,
@@ -1135,7 +1498,7 @@ impl Scene {
                         compilation_options: Default::default(),
                         // The paint's colours only for the entry that reads them.
                         buffers: match entry.0 {
-                            "vs_whole" => &buffers,
+                            "vs_whole" | "vs_cut" => &buffers,
                             _ => &buffers[..2],
                         },
                     },
@@ -1146,8 +1509,10 @@ impl Scene {
                     },
                     depth_stencil: Some(wgpu::DepthStencilState {
                         format: depth,
-                        // Translucent faces hide nothing.
-                        depth_write_enabled: Some(blend.is_none()),
+                        // Translucent faces hide nothing, nor counted ones.
+                        depth_write_enabled: Some(
+                            blend.is_none() && !matches!(entry.1, "fs_count" | "fs_forget"),
+                        ),
                         depth_compare: Some(compare),
                         stencil,
                         bias: Default::default(),
@@ -1163,7 +1528,10 @@ impl Scene {
                         targets: &[Some(wgpu::ColorTargetState {
                             format: FORMAT,
                             blend,
-                            write_mask: wgpu::ColorWrites::ALL,
+                            write_mask: match entry.1 {
+                                "fs_count" | "fs_forget" => wgpu::ColorWrites::empty(),
+                                _ => wgpu::ColorWrites::ALL,
+                            },
                         })],
                     }),
                     multiview_mask: None,
@@ -1259,7 +1627,10 @@ impl Scene {
                         module: &shader,
                         entry_point: Some(entry.0),
                         compilation_options: Default::default(),
-                        buffers: &buffers[..2],
+                        buffers: match entry.0 {
+                            "vs_xray_line" => &lined,
+                            _ => &buffers[..2],
+                        },
                     },
                     primitive: wgpu::PrimitiveState {
                         topology,
@@ -1305,6 +1676,7 @@ impl Scene {
             source: wgpu::ShaderSource::Wgsl(
                 COMPOSITE
                     .replace("XRAY_COVER", &format!("{:?}", ryucad::render::XRAY_COVER))
+                    .replace("XRAY_CROWD", &format!("{:?}", ryucad::render::XRAY_CROWD))
                     .into(),
             ),
         });
@@ -1328,7 +1700,7 @@ impl Scene {
                 bind_group_layouts: &[Some(&composite_layout)],
                 immediate_size: 0,
             });
-        let laid_over = |entry: &str, blend| {
+        let laid = |entry: &str, format, blend| {
             device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
                 label: Some(entry),
                 layout: Some(&composite_pipeline_layout),
@@ -1346,8 +1718,8 @@ impl Scene {
                     entry_point: Some(entry),
                     compilation_options: Default::default(),
                     targets: &[Some(wgpu::ColorTargetState {
-                        format: FORMAT,
-                        blend: Some(blend),
+                        format,
+                        blend,
                         write_mask: wgpu::ColorWrites::ALL,
                     })],
                 }),
@@ -1355,15 +1727,21 @@ impl Scene {
                 cache: None,
             })
         };
+        let laid_over = |entry: &str, blend| laid(entry, FORMAT, Some(blend));
+        let xray_crowd = laid("fs_xray_crowd", CROWD, None);
         let composite = laid_over("fs_composite", wgpu::BlendState::ALPHA_BLENDING);
         let xray_faces = laid_over("fs_xray_faces", wgpu::BlendState::ALPHA_BLENDING);
         let xray_lines = laid_over(
             "fs_xray_lines",
             wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING,
         );
-        // While planes cut: faces both ways round, a back face nearest
-        // marking the stencil (1, a cap) and a front face clearing it;
-        // everything after drawn only where it is clear.
+        // While planes cut, a solid they pass through is drawn three times
+        // over: its faces counted in the stencil's low bits, a back one
+        // more and a front one less; its backs where that is more than it
+        // started from, the nearest a cap marked with `CAP`; and its faces
+        // again, to start the count over. What bounds no solid by itself is
+        // a cap where its back is nearest, and none where its front is.
+        // Everything after is drawn only where no cap is.
         let edge = |pass_op| wgpu::StencilFaceState {
             compare: wgpu::CompareFunction::Always,
             fail_op: wgpu::StencilOperation::Keep,
@@ -1373,36 +1751,58 @@ impl Scene {
         let mark = wgpu::StencilState {
             front: edge(wgpu::StencilOperation::Zero),
             back: edge(wgpu::StencilOperation::Replace),
+            read_mask: CAP,
+            write_mask: CAP,
+        };
+        // Nothing is counted where a cap already is.
+        let counting = |front, back| {
+            let off_caps = |op| wgpu::StencilFaceState {
+                compare: wgpu::CompareFunction::Equal,
+                ..edge(op)
+            };
+            wgpu::StencilState {
+                front: off_caps(front),
+                back: off_caps(back),
+                read_mask: CAP,
+                write_mask: !CAP,
+            }
+        };
+        let count = counting(
+            wgpu::StencilOperation::DecrementWrap,
+            wgpu::StencilOperation::IncrementWrap,
+        );
+        let forget = wgpu::StencilState {
+            front: edge(wgpu::StencilOperation::Replace),
+            back: edge(wgpu::StencilOperation::Replace),
             read_mask: 0xff,
-            write_mask: 0xff,
+            write_mask: !CAP,
         };
         let clear = wgpu::StencilFaceState {
             compare: wgpu::CompareFunction::Equal,
             ..wgpu::StencilFaceState::IGNORE
         };
+        // The count alone is compared, and `CAP` alone written.
+        let caps = wgpu::StencilState {
+            front: wgpu::StencilFaceState::IGNORE,
+            back: wgpu::StencilFaceState {
+                compare: wgpu::CompareFunction::Less,
+                pass_op: wgpu::StencilOperation::Replace,
+                ..wgpu::StencilFaceState::IGNORE
+            },
+            read_mask: !CAP,
+            write_mask: CAP,
+        };
         let off_caps = wgpu::StencilState {
             front: clear,
             back: clear,
-            read_mask: 0xff,
+            read_mask: CAP,
             write_mask: 0,
         };
-        // A sheet's faces, either way round, are no cap: they clear it.
-        let uncapped = wgpu::StencilState {
-            front: edge(wgpu::StencilOperation::Zero),
-            back: edge(wgpu::StencilOperation::Zero),
-            read_mask: 0xff,
-            write_mask: 0xff,
-        };
         let pipes = |cutting: bool| {
-            let (depth, faces, others, sheets) = if cutting {
-                (DEPTH_CUT, mark.clone(), off_caps.clone(), uncapped.clone())
+            let (depth, others) = if cutting {
+                (DEPTH_CUT, off_caps.clone())
             } else {
-                (
-                    DEPTH,
-                    Default::default(),
-                    Default::default(),
-                    Default::default(),
-                )
+                (DEPTH, Default::default())
             };
             let lines = wgpu::PrimitiveTopology::LineList;
             let less = wgpu::CompareFunction::Less;
@@ -1420,7 +1820,7 @@ impl Scene {
                     to(),
                 ),
                 inside: xray(
-                    ("vs_line", "fs_xray_inside"),
+                    ("vs_xray_line", "fs_xray_inside"),
                     lines,
                     None,
                     Some(wgpu::BlendState {
@@ -1432,10 +1832,13 @@ impl Scene {
                 depth: xray(("vs_face", "fs_xray_depth"), tri, back, None, to()),
                 sheet_depth: xray(("vs_face", "fs_xray_depth"), tri, None, None, to()),
                 front: xray(
-                    ("vs_line", "fs_xray_front"),
+                    ("vs_xray_line", "fs_xray_front"),
                     lines,
                     None,
-                    Some(wgpu::BlendState::PREMULTIPLIED_ALPHA_BLENDING),
+                    Some(wgpu::BlendState {
+                        color: strongest,
+                        alpha: strongest,
+                    }),
                     to(),
                 ),
             };
@@ -1463,20 +1866,35 @@ impl Scene {
                     (depth, others.clone()),
                 ),
                 faces: pipeline(
-                    ("vs_face", if cutting { "fs_cut_face" } else { "fs_face" }),
+                    ("vs_face", "fs_face"),
                     tri,
                     wgpu::CompareFunction::Less,
-                    if cutting { None } else { back },
+                    back,
                     None,
-                    (depth, faces),
+                    (depth, others.clone()),
                 ),
+                cut: cutting.then(|| {
+                    let always = wgpu::CompareFunction::Always;
+                    let front = Some(wgpu::Face::Front);
+                    let face = |entry, compare, cull, stencil: &wgpu::StencilState| {
+                        let to = (depth, stencil.clone());
+                        pipeline(entry, tri, compare, cull, None, to)
+                    };
+                    let (count_to, cut) = (("vs_count", "fs_count"), ("vs_cut", "fs_cut_face"));
+                    CutPipes {
+                        count: face(count_to, always, None, &count),
+                        caps: face(("vs_cut", "fs_cap"), less, front, &caps),
+                        forget: face(("vs_forget", "fs_forget"), always, None, &forget),
+                        open: face(cut, less, None, &mark),
+                    }
+                }),
                 sheets: pipeline(
                     ("vs_face", "fs_sheet"),
                     tri,
                     wgpu::CompareFunction::Less,
                     None,
                     None,
-                    (depth, sheets),
+                    (depth, others.clone()),
                 ),
                 sheet_paint: pipeline(
                     ("vs_face", "fs_two_sided"),
@@ -1543,9 +1961,11 @@ impl Scene {
             plain: pipes(false),
             cutting: pipes(true),
             cut: Cut::default(),
+            cut_lines: cut_lines_pipeline(device, samples),
             composite,
             xray_faces,
             xray_lines,
+            xray_crowd,
             composite_layout,
             uniforms,
             bind,
@@ -1556,6 +1976,7 @@ impl Scene {
             placed: Vec::new(),
             runs: Vec::new(),
             instances: None,
+            strengths: None,
             identity: instances(device, "identity", &[Instance::IDENTITY]),
             ghosts: BTreeMap::new(),
             ghosts_at: u64::MAX,
@@ -1609,6 +2030,7 @@ impl Scene {
                 pose,
                 edges: true,
                 sheet: model.is_sheet(key),
+                tint: model.tint(key),
             })
             .collect();
         self.set_looks(&model.looks);
@@ -1692,17 +2114,21 @@ impl Scene {
                         tinted,
                         instances: Vec::new(),
                         plain: Vec::new(),
+                        of: Default::default(),
                     });
                     self.runs.len() - 1
                 }
             };
+            let of = self.placed.len() as u32;
             if d.edges {
                 self.runs[r].instances.push(inst);
+                self.runs[r].of[0].push(of);
             } else {
                 self.runs[r].plain.push(inst);
+                self.runs[r].of[1].push(of);
             }
-            self.placed
-                .push((Arc::clone(&d.key), r, inst, Arc::clone(&d.base)));
+            let base = Arc::clone(&d.base);
+            (self.placed).push((Arc::clone(&d.key), r, inst, base, d.tint));
             let at = &self.runs[r].at;
             if self.bodies.contains_key(at) {
                 continue;
@@ -1755,6 +2181,17 @@ impl Scene {
                 }
             };
             self.uploads += 1;
+            let (mut lo, mut hi) = ([f32::INFINITY; 3], [f32::NEG_INFINITY; 3]);
+            for p in &m.positions {
+                for k in 0..3 {
+                    (lo[k], hi[k]) = (lo[k].min(p[k]), hi[k].max(p[k]));
+                }
+            }
+            let corner = |c: u32| m.positions[m.corners[c as usize].0 as usize];
+            let (area, _) = ryucad::render::first_shown(
+                (m.triangles.iter()).map(|t| t.map(|c| corner(c).map(f64::from))),
+            );
+            let first = m.triangles.first().map_or([0.0; 3], |t| corner(t[0]));
             self.bodies.insert(
                 at,
                 GpuBody {
@@ -1762,6 +2199,11 @@ impl Scene {
                     faces,
                     indices,
                     edges: Pieces::new(device, "edges", &edges, 2, max),
+                    open: glass.is_some() || !m.faults.is_empty(),
+                    lo,
+                    hi,
+                    area,
+                    first,
                     glass,
                 },
             );
@@ -1835,6 +2277,11 @@ impl Scene {
                     indices: None,
                     edges: Pieces::new(device, "ghost edges", &[], 2, self.max_buffer),
                     glass: None,
+                    open: true,
+                    lo: [0.0; 3],
+                    hi: [0.0; 3],
+                    area: 0,
+                    first: [0.0; 3],
                 },
             );
         }
@@ -1868,6 +2315,11 @@ impl Scene {
                     indices: None,
                     edges: Pieces::new(device, "deleted edges", &[], 2, self.max_buffer),
                     glass: None,
+                    open: true,
+                    lo: [0.0; 3],
+                    hi: [0.0; 3],
+                    area: 0,
+                    first: [0.0; 3],
                 },
             );
         }
@@ -1902,8 +2354,8 @@ impl Scene {
                 &plain_too,
             );
             let color = (self.samples > 1).then(|| {
-                tex("scene msaa", FORMAT, self.samples, attach, &[])
-                    .create_view(&Default::default())
+                let read = attach | wgpu::TextureUsages::TEXTURE_BINDING;
+                tex("scene msaa", FORMAT, self.samples, read, &[]).create_view(&Default::default())
             });
             let depth = tex("scene depth", DEPTH, self.samples, attach, &[])
                 .create_view(&Default::default());
@@ -1919,20 +2371,39 @@ impl Scene {
                     tex(label, format, self.samples, attach, &[]).create_view(&Default::default())
                 })
             };
-            let composite = device.create_bind_group(&wgpu::BindGroupDescriptor {
-                label: Some("composite"),
-                layout: &self.composite_layout,
-                entries: &[
-                    wgpu::BindGroupEntry {
-                        binding: 0,
-                        resource: wgpu::BindingResource::TextureView(&accum_resolved),
+            let crowd = device
+                .create_texture(&wgpu::TextureDescriptor {
+                    label: Some("crowd"),
+                    size: wgpu::Extent3d {
+                        width: size[0].div_ceil(4),
+                        height: size[1].div_ceil(4),
+                        depth_or_array_layers: 1,
                     },
-                    wgpu::BindGroupEntry {
-                        binding: 1,
-                        resource: wgpu::BindingResource::TextureView(&reveal_resolved),
-                    },
-                ],
-            });
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: CROWD,
+                    usage: read,
+                    view_formats: &[],
+                })
+                .create_view(&Default::default());
+            let reads = |second: &wgpu::TextureView| {
+                device.create_bind_group(&wgpu::BindGroupDescriptor {
+                    label: Some("composite"),
+                    layout: &self.composite_layout,
+                    entries: &[
+                        wgpu::BindGroupEntry {
+                            binding: 0,
+                            resource: wgpu::BindingResource::TextureView(&accum_resolved),
+                        },
+                        wgpu::BindGroupEntry {
+                            binding: 1,
+                            resource: wgpu::BindingResource::TextureView(second),
+                        },
+                    ],
+                })
+            };
+            let (composite, crowded) = (reads(&reveal_resolved), reads(&crowd));
             self.target = Some(Target {
                 size,
                 color,
@@ -1944,11 +2415,14 @@ impl Scene {
                 resolved,
                 depth,
                 depth_cut: None,
+                cut_from: None,
                 accum: multi("accum msaa", ACCUM),
                 accum_resolved,
                 reveal: multi("reveal msaa", REVEAL),
                 reveal_resolved,
                 composite,
+                crowd,
+                crowded,
             });
         }
         self.target.as_ref().expect("just made")
@@ -1958,6 +2432,55 @@ impl Scene {
     /// ever).
     pub fn cut(&mut self, cut: Cut) {
         self.cut = cut;
+    }
+
+    /// The colour, linear, of the caps of the `i`th occurrence placed: the
+    /// paint of the whole body, `paints` being of its faces, or its own
+    /// colour's or its part's (`ryucad::render::cut_colour`).
+    fn cut_colour(
+        &self,
+        i: usize,
+        paints: &std::collections::HashMap<&BodyKey, BTreeMap<usize, [f32; 4]>>,
+    ) -> [f32; 4] {
+        use ryucad::render as r;
+        let (key, _, _, base, tint) = &self.placed[i];
+        let faces = base.mesh.as_ref().map_or(0, |m| m.faces.len());
+        let faced = paints
+            .get(&**key)
+            .and_then(|on| r::whole_paint((0..faces).map(|f| on.get(&f).copied())));
+        faced
+            .or_else(|| self.painted.get(&**key).copied())
+            .unwrap_or_else(|| {
+                let own = self.looks.get(&**key).and_then(|l| l.base.colour);
+                linear(r::cut_colour(None, own, *tint))
+            })
+    }
+
+    /// How far `b`'s box, where `at` puts it, reaches along each section
+    /// plane's normal: its least and greatest, positive cut away.
+    fn reach<'a>(&'a self, b: &'a GpuBody, at: &Instance) -> impl Iterator<Item = [f64; 2]> + 'a {
+        let [x, y, z, t] = at.columns.map(|c| [0, 1, 2].map(|k| f64::from(c[k])));
+        self.cut.planes.iter().take(3).map(move |p| {
+            let along = |v: [f64; 3]| (0..3).map(|k| v[k] * p.normal[k]).sum::<f64>();
+            let axes = [along(x), along(y), along(z)];
+            let from = along([0, 1, 2].map(|k| t[k] + self.reference[k] - p.origin_m[k]));
+            let mid = (0..3).map(|k| axes[k] * f64::from(b.lo[k] + b.hi[k]) / 2.0);
+            let half = (0..3).map(|k| axes[k].abs() * f64::from(b.hi[k] - b.lo[k]) / 2.0);
+            let (mid, half) = (from + mid.sum::<f64>(), half.sum::<f64>());
+            [mid - half, mid + half]
+        })
+    }
+
+    /// Whether a section plane passes through `b` there: only such a solid
+    /// has a cap.
+    fn crosses(&self, b: &GpuBody, at: &Instance) -> bool {
+        self.reach(b, at).any(|[lo, hi]| lo <= 0.0 && hi >= 0.0)
+    }
+
+    /// Whether the section planes leave nothing of `b` there, but perhaps
+    /// a face lying in one: its edges go too.
+    fn cut_away(&self, b: &GpuBody, at: &Instance) -> bool {
+        self.reach(b, at).any(|[lo, _]| lo > -IN_PLANE)
     }
 
     /// Draws `list` into the scene's texture, `size` pixels big (shrunk
@@ -2028,7 +2551,35 @@ impl Scene {
                     view_formats: &[],
                 })
                 .create_view(&Default::default());
-            self.target.as_mut().expect("made above").depth_cut = Some(view);
+            let copy = (self.samples == 1).then(|| {
+                device.create_texture(&wgpu::TextureDescriptor {
+                    label: Some("scene to line"),
+                    size: wgpu::Extent3d {
+                        width: size[0],
+                        height: size[1],
+                        depth_or_array_layers: 1,
+                    },
+                    mip_level_count: 1,
+                    sample_count: 1,
+                    dimension: wgpu::TextureDimension::D2,
+                    format: FORMAT,
+                    usage: wgpu::TextureUsages::COPY_DST | wgpu::TextureUsages::TEXTURE_BINDING,
+                    view_formats: &[],
+                })
+            });
+            let copied = copy.as_ref().map(|c| c.create_view(&Default::default()));
+            let t = self.target.as_mut().expect("made above");
+            let from = (copied.as_ref().or(t.color.as_ref())).expect("one of them");
+            let bind = device.create_bind_group(&wgpu::BindGroupDescriptor {
+                label: Some("cut lines"),
+                layout: &self.cut_lines.1,
+                entries: &[wgpu::BindGroupEntry {
+                    binding: 0,
+                    resource: wgpu::BindingResource::TextureView(from),
+                }],
+            });
+            t.cut_from = Some((bind, copy));
+            t.depth_cut = Some(view);
         }
         let pipes = if cutting { &self.cutting } else { &self.plain };
         // Every occurrence of a body together, run by run, in one instance
@@ -2043,14 +2594,27 @@ impl Scene {
         let mut clear: Vec<(&GpuBody, &Run, core::ops::Range<u32>, core::ops::Range<u32>)> =
             Vec::new();
         let mut all = Vec::with_capacity(self.placed.len());
+        // Which of `placed` each is: only the caps' colours ask.
+        let mut of: Vec<u32> = Vec::new();
         for run in &self.runs {
             let Some(b) = self.bodies.get(&run.at) else {
                 continue;
             };
             let n = all.len() as u32;
-            all.extend_from_slice(&run.instances);
-            let with_edges = n..all.len() as u32;
-            all.extend_from_slice(&run.plain);
+            let mut add = |some: &[Instance], places: &[u32]| {
+                if !cutting {
+                    all.extend_from_slice(some);
+                }
+                for (i, at) in some.iter().zip(places).filter(|_| cutting) {
+                    if !self.cut_away(b, i) {
+                        all.push(*i);
+                        of.push(*at);
+                    }
+                }
+                all.len() as u32
+            };
+            let with_edges = n..add(&run.instances, &run.of[0]);
+            add(&run.plain, &run.of[1]);
             if run.see_through {
                 clear.push((b, run, n..all.len() as u32, with_edges));
                 continue;
@@ -2063,6 +2627,7 @@ impl Scene {
             let buffer = instances(device, "occurrences", &all);
             self.instances = Some((all, buffer));
         }
+        let all = &self.instances.as_ref().expect("made above").0;
         // The bodies painted whole: gathered again only when they, or what
         // is drawn and where, change (#2428).
         if self.painted.is_empty() {
@@ -2076,6 +2641,30 @@ impl Scene {
         {
             self.whole = Some(gather(device, &self.painted, &self.placed, &self.runs));
             self.paint_uploads += 1;
+        }
+        // How strong each see-through occurrence's lines are.
+        if !clear.is_empty() && list.edges {
+            let mut own = vec![1.0f32; all.len()];
+            for (b, _, _, at) in &clear {
+                for i in at.clone() {
+                    own[i as usize] = strength(&list.matrix, &all[i as usize], b, size);
+                }
+            }
+            match &self.strengths {
+                Some((was, _)) if *was == own => {}
+                Some((was, buffer)) if was.len() == own.len() => {
+                    queue.write_buffer(buffer, 0, bytemuck::cast_slice(&own));
+                    self.strengths.as_mut().expect("matched").0 = own;
+                }
+                _ => {
+                    let buffer = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                        label: Some("strengths"),
+                        contents: bytemuck::cast_slice(&own),
+                        usage: wgpu::BufferUsages::VERTEX | wgpu::BufferUsages::COPY_DST,
+                    });
+                    self.strengths = Some((own, buffer));
+                }
+            }
         }
         let glassy = runs.iter().any(|(b, ..)| b.glass.is_some()) || !list.glass.is_empty();
         let placed = &self.instances.as_ref().expect("made above").1;
@@ -2097,7 +2686,7 @@ impl Scene {
                 .collect(),
         };
         for (key, face, color) in list.faces {
-            let Some((_, r, inst, base)) = placed_at.get(key).map(|i| &self.placed[*i]) else {
+            let Some((_, r, inst, base, _)) = placed_at.get(key).map(|i| &self.placed[*i]) else {
                 continue;
             };
             let Some(b) = self.bodies.get(&self.runs[*r].at) else {
@@ -2176,6 +2765,58 @@ impl Scene {
             })
             .collect();
         let glazed = (!glass.is_empty()).then(|| buffer(device, "glass marks", &glass));
+        // The caps, a solid at a time, in the order they show where they
+        // overlap; then the bodies that aren't closed, a run at a time.
+        // Each occurrence's place, and its caps' colour and number.
+        let mut capped: Vec<(&GpuBody, core::ops::Range<u32>)> = Vec::new();
+        let mut opened = Vec::new();
+        let caps = cutting.then(|| {
+            let mut crossed: Vec<_> = (runs.iter())
+                .filter(|(b, _, sheet)| !sheet && !b.open)
+                .flat_map(|(b, r, _)| r.clone().map(move |i| (*b, i)))
+                .filter(|(b, i)| self.crosses(b, &all[*i as usize]))
+                .collect();
+            crossed.sort_by_cached_key(|(b, i)| {
+                let at = all[*i as usize].columns;
+                let first = [0, 1, 2].map(|k| {
+                    let turned = (0..3).map(|c| f64::from(at[c][k] * b.first[c]));
+                    f64::from(at[3][k]) + self.reference[k] + turned.sum::<f64>()
+                });
+                (b.area, ryucad::render::first_shown_at(first))
+            });
+            let mut paints: std::collections::HashMap<&BodyKey, BTreeMap<usize, [f32; 4]>> =
+                Default::default();
+            for (key, face, c) in list.faces {
+                paints.entry(key).or_default().insert(*face, *c);
+            }
+            let (mut at, mut cuts) = (Vec::new(), Vec::new());
+            let mut add = |i: u32| {
+                let number = (at.len() % CAPS_APART * 3) as f32;
+                let [r, g, b, _] = self.cut_colour(of[i as usize] as usize, &paints);
+                at.push(all[i as usize]);
+                cuts.push([r, g, b, number]);
+                at.len() as u32
+            };
+            for (b, i) in crossed {
+                let end = add(i);
+                capped.push((b, end - 1..end));
+            }
+            for (b, r, _) in runs.iter().filter(|(b, _, sheet)| !sheet && b.open) {
+                for i in r.clone() {
+                    let end = add(i);
+                    opened.push((*b, end - 1..end));
+                }
+            }
+            if cuts.is_empty() {
+                cuts.push([0.0; 4]);
+            }
+            let colours = device.create_buffer_init(&wgpu::util::BufferInitDescriptor {
+                label: Some("cut colours"),
+                contents: bytemuck::cast_slice(&cuts),
+                usage: wgpu::BufferUsages::VERTEX,
+            });
+            (instances(device, "cut at", &at), colours)
+        });
         let t = self.target.as_ref().expect("made above");
         let depth = match (&t.depth_cut, cutting) {
             (Some(d), true) => d,
@@ -2217,7 +2858,7 @@ impl Scene {
                         store: keep,
                     }),
                     stencil_ops: cutting.then_some(wgpu::Operations {
-                        load: wgpu::LoadOp::Clear(0),
+                        load: wgpu::LoadOp::Clear(EVEN),
                         store: keep,
                     }),
                 }),
@@ -2226,18 +2867,46 @@ impl Scene {
                 multiview_mask: None,
             });
             pass.set_bind_group(0, &self.bind, &[]);
-            // A back face nearest marks its cap with 1; the rest are drawn
-            // where it is 0.
-            pass.set_stencil_reference(1);
+            if let (Some(cut), Some((at, colours))) = (&pipes.cut, &caps) {
+                pass.set_vertex_buffer(1, at.slice(..));
+                pass.set_vertex_buffer(2, colours.slice(..));
+                for (b, i) in &capped {
+                    let of = [
+                        (&cut.count, 0),
+                        (&cut.caps, CAP | EVEN),
+                        (&cut.forget, EVEN),
+                    ];
+                    for (pipe, reference) in of {
+                        pass.set_pipeline(pipe);
+                        pass.set_stencil_reference(reference);
+                        b.draw_faces(&mut pass, i.clone());
+                    }
+                }
+            }
             pass.set_vertex_buffer(1, placed.slice(..));
-            // Solids' faces, then sheets' both ways round.
+            // Solids' faces, then sheets' both ways round; while planes
+            // cut, those of bodies that aren't closed by themselves.
+            pass.set_stencil_reference(0);
+            let cutting = pipes.cut.is_some();
             for (pipe, sheets) in [(&pipes.faces, false), (&pipes.sheets, true)] {
                 pass.set_pipeline(pipe);
                 for (b, r, _) in runs.iter().filter(|(.., s)| *s == sheets) {
-                    b.draw_faces(&mut pass, r.clone());
+                    if sheets || !cutting || !b.open {
+                        b.draw_faces(&mut pass, r.clone());
+                    }
                 }
             }
-            pass.set_stencil_reference(0);
+            if let (Some(cut), Some((at, colours))) = (&pipes.cut, &caps) {
+                pass.set_pipeline(&cut.open);
+                pass.set_stencil_reference(CAP);
+                pass.set_vertex_buffer(1, at.slice(..));
+                pass.set_vertex_buffer(2, colours.slice(..));
+                for (b, i) in &opened {
+                    b.draw_faces(&mut pass, i.clone());
+                }
+                pass.set_stencil_reference(0);
+                pass.set_vertex_buffer(1, placed.slice(..));
+            }
             // Whole bodies painted, translucent faces too: paint is opaque.
             if let Some(w) = &self.whole {
                 pass.set_vertex_buffer(1, w.at.slice(..));
@@ -2291,6 +2960,14 @@ impl Scene {
                 pass.set_vertex_buffer(0, m.slice(..));
                 pass.draw(0..marks.len() as u32, 0..1);
             }
+        }
+        if !capped.is_empty() || !opened.is_empty() {
+            let (from, copy) = t.cut_from.as_ref().expect("made with the stencil");
+            if let Some(copy) = copy {
+                let all = t.resolved.size();
+                enc.copy_texture_to_texture(t.resolved.as_image_copy(), copy.as_image_copy(), all);
+            }
+            lay(&mut enc, &t.view, &self.cut_lines.0, from);
         }
         if glassy {
             // The translucent faces and their edges, accumulated...
@@ -2434,6 +3111,8 @@ impl Scene {
                 pass.set_bind_group(0, &self.bind, &[]);
                 pass.set_stencil_reference(0);
                 pass.set_vertex_buffer(1, placed.slice(..));
+                let strengths = &self.strengths.as_ref().expect("made above").1;
+                pass.set_vertex_buffer(2, strengths.slice(..));
                 let lines = |pass: &mut wgpu::RenderPass<'_>, pipe| {
                     pass.set_pipeline(pipe);
                     for (b, _, _, at) in clear.iter().filter(|(.., at)| !at.is_empty()) {
@@ -2452,7 +3131,8 @@ impl Scene {
                 }
                 lines(&mut pass, &x.front);
                 drop(pass);
-                lay_over(&mut enc, t, &self.xray_lines);
+                lay(&mut enc, &t.crowd, &self.xray_crowd, &t.composite);
+                lay(&mut enc, &t.view, &self.xray_lines, &t.crowded);
             }
         }
         queue.submit([enc.finish()]);
@@ -2508,10 +3188,35 @@ impl Scene {
 
 /// Lays what the transparency targets hold over the scene with `pipe`.
 fn lay_over(enc: &mut wgpu::CommandEncoder, t: &Target, pipe: &wgpu::RenderPipeline) {
+    lay(enc, &t.view, pipe, &t.composite);
+}
+
+/// How strong the lines of see-through `b` at `at` are
+/// ([`ryucad::render::xray_strength`]), in a picture `size` pixels big.
+fn strength(matrix: &[[f32; 4]; 4], at: &Instance, b: &GpuBody, size: [u32; 2]) -> f32 {
+    let times = |m: &[[f32; 4]; 4], p: [f32; 4]| {
+        [0, 1, 2, 3].map(|r| (0..4).map(|c| m[c][r] * p[c]).sum::<f32>())
+    };
+    let corners = std::array::from_fn(|i| {
+        let p = [0, 1, 2].map(|k| if i >> k & 1 == 0 { b.lo[k] } else { b.hi[k] });
+        let c = times(matrix, times(&at.columns, [p[0], p[1], p[2], 1.0]));
+        let pixel = |k: usize| c[k] / c[3] * size[k] as f32 / 2.0;
+        (c[3] > 0.0).then(|| [pixel(0), pixel(1)])
+    });
+    ryucad::render::xray_strength(corners, size[1] as f32)
+}
+
+/// Lays what `pipe` makes of `from` over what `view` holds.
+fn lay(
+    enc: &mut wgpu::CommandEncoder,
+    view: &wgpu::TextureView,
+    pipe: &wgpu::RenderPipeline,
+    from: &wgpu::BindGroup,
+) {
     let mut pass = enc.begin_render_pass(&wgpu::RenderPassDescriptor {
         label: Some("composite"),
         color_attachments: &[Some(wgpu::RenderPassColorAttachment {
-            view: &t.view,
+            view,
             depth_slice: None,
             resolve_target: None,
             ops: wgpu::Operations {
@@ -2525,7 +3230,7 @@ fn lay_over(enc: &mut wgpu::CommandEncoder, t: &Target, pipe: &wgpu::RenderPipel
         multiview_mask: None,
     });
     pass.set_pipeline(pipe);
-    pass.set_bind_group(0, &t.composite, &[]);
+    pass.set_bind_group(0, from, &[]);
     pass.draw(0..3, 0..1);
 }
 

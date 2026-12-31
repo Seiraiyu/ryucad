@@ -6,7 +6,7 @@
 //! so a chain starts at `curve(t0)` and ends at `curve(t1)`, whichever
 //! way round they are.
 
-use super::{BezierCurve, Curve2, Frame2, Hom, NurbsCurve2, Vector2};
+use super::{BezierCurve, Curve2, Frame2, Hom, NurbsCurve2, PieceRef, Vector2};
 use crate::math;
 use core::f64::consts::FRAC_PI_2;
 
@@ -161,7 +161,7 @@ fn nurbs(n: &NurbsCurve2, t0: f64, t1: f64) -> Vec<Piece2> {
     };
     let mut out = Vec::new();
     for &shift in &shifts {
-        for piece in own {
+        for piece in own.iter() {
             let [a, b] = piece.range.map(|t| t + shift);
             if let Some(cut) = cut(piece, [a, b], [lo, hi], true) {
                 out.push(cut);
@@ -173,7 +173,7 @@ fn nurbs(n: &NurbsCurve2, t0: f64, t1: f64) -> Vec<Piece2> {
     // both sides of it: the pieces it meets, cut exactly.
     if out.is_empty() && hi > lo {
         for &shift in &shifts {
-            for piece in own {
+            for piece in own.iter() {
                 let [a, b] = piece.range.map(|t| t + shift);
                 out.extend(cut(piece, [a, b], [lo, hi], false));
             }
@@ -197,7 +197,12 @@ fn at_knot(t: f64, k: f64) -> bool {
 /// The part of `piece`, covering `[a, b]`, that lies in `[lo, hi]`, or
 /// `None` when they overlap by no more than a snapped end. With `snap`
 /// off, ends within [`KNOT_SNAP`] of a knot are cut where they are.
-fn cut(piece: &Piece2, [a, b]: [f64; 2], [lo, hi]: [f64; 2], snap: bool) -> Option<Piece2> {
+fn cut(
+    piece: PieceRef<'_, Vector2>,
+    [a, b]: [f64; 2],
+    [lo, hi]: [f64; 2],
+    snap: bool,
+) -> Option<Piece2> {
     let near = |t: f64, k: f64| snap && at_knot(t, k);
     let (c, d) = (lo.max(a), hi.min(b));
     if d <= c || near(d, a) || near(c, b) {
@@ -205,7 +210,7 @@ fn cut(piece: &Piece2, [a, b]: [f64; 2], [lo, hi]: [f64; 2], snap: bool) -> Opti
     }
     let u0 = if near(c, a) { 0.0 } else { (c - a) / (b - a) };
     let u1 = if near(d, b) { 1.0 } else { (d - a) / (b - a) };
-    let mut out = piece.clone();
+    let mut out = piece.owned();
     if u1 < 1.0 {
         let [left, _] = out.split(u1);
         out = left;

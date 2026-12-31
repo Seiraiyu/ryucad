@@ -122,13 +122,13 @@ fn nurbs(n: &NurbsCurve, t0: f64, t1: f64) -> Vec<Piece3> {
     };
     let mut out = Vec::new();
     for shift in shifts {
-        for piece in own {
+        for piece in own.iter() {
             let [a, b] = piece.range.map(|t| t + shift);
             let (c, d) = (t0.max(a), t1.min(b));
             if d <= c {
                 continue;
             }
-            let mut cut = piece.clone();
+            let mut cut = piece.owned();
             let (u0, u1) = ((c - a) / (b - a), (d - a) / (b - a));
             if u1 < 1.0 {
                 cut = cut.split(u1)[0].clone();

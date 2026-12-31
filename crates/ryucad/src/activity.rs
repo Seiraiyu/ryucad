@@ -13,7 +13,8 @@ use std::path::Path;
 
 pub use ryu_session::activity::{
     Bytes, Entry, EntryKind, FileChange, Files, Log, MAX_BULKY_BYTES, MAX_BYTES, MAX_ENTRIES,
-    as_found, diff, keep_found_under, record, record_external, record_switch, take_found,
+    ReadsOnly, as_found, diff, keep_found_under, record, record_external, record_switch,
+    take_found,
 };
 
 /// Reads every file the project's state depends on.

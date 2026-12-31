@@ -844,14 +844,15 @@ mod tests {
         (dir, s, plans, at)
     }
 
-    /// `body` with one coordinate of its file moved 1 um, each in turn.
-    fn moved(body: &Body) -> impl Iterator<Item = Body> {
+    /// `body` with one of its file's coordinates at `at` moved by `by`, each
+    /// in turn.
+    fn moved(body: &Body, at: f64, by: f64) -> impl Iterator<Item = Body> {
         let good = ryukei::codec::encode_body(body);
         (0..good.len().saturating_sub(8))
-            .filter(|&i| good[i..i + 8] == 0.0345f64.to_le_bytes())
+            .filter(|&i| good[i..i + 8] == at.to_le_bytes())
             .filter_map(|i| {
                 let mut bytes = good.clone();
-                bytes[i..i + 8].copy_from_slice(&0.034501f64.to_le_bytes());
+                bytes[i..i + 8].copy_from_slice(&(at + by).to_le_bytes());
                 ryukei::codec::decode_body(&bytes).ok()
             })
             .collect::<Vec<_>>()
@@ -868,7 +869,7 @@ mod tests {
             panic!("a box is sound")
         };
         assert_eq!(same.dump(), body.dump());
-        let broken = moved(body)
+        let broken = moved(body, 0.0345, 1e-6)
             .find(|b| !check(b).is_empty())
             .expect("a box broken by a moved coordinate");
         let Err(Refused::Invalid(faults)) = sound(Ok((broken.clone(), Vec::new()))) else {
@@ -882,8 +883,9 @@ mod tests {
         assert_eq!(e.details["faults"].as_array().unwrap().len(), faults.len());
     }
 
-    /// The box cut, then cut again with one vertex off its faces: that cut
-    /// keeps it, and builds, but not a valid body.
+    /// The box cut, then cut again with one of its coordinates 20 nm off:
+    /// that cut keeps it, and builds, but not a valid body. (1 um off, the
+    /// kernel refuses the cut: its ends stand off the faces, #2504.)
     #[test]
     #[cfg_attr(
         debug_assertions,
@@ -899,7 +901,7 @@ mod tests {
         let super::super::Extra::Section(c) = &plans[at].0.extra else {
             unreachable!()
         };
-        let broken = moved(&b.body)
+        let broken = moved(&b.body, 0.03, 2e-8)
             .find_map(|body| {
                 let mut built = (*b).clone();
                 built.body = body;
