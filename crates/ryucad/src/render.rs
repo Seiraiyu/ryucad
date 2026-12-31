@@ -3695,26 +3695,23 @@ pub(crate) mod tests {
 
     #[test]
     fn crowded_glass_lines_fade_and_others_do_not() {
-        let ink = |img: &Image, x: std::ops::Range<u32>, y| {
-            let bg = f32::from(to_u8(BACKGROUND[0]));
-            let full = bg - f32::from(to_u8(EDGE[0]));
-            x.map(|x| (bg - f32::from(at(img, x, y)[0])) / full)
-                .collect::<Vec<_>>()
-        };
-        let most = |v: &[f32]| v.iter().copied().fold(0.0, f32::max);
         // One, and lines six pixels apart, are as strong as can be.
         for img in [upright(1, 1.0), upright(9, 6.0)] {
-            assert!(most(&ink(&img, 95..150, 100)) > 0.99);
+            assert_eq!(darkest(&img, 95..150, 100), to_u8(EDGE[0]));
         }
         // Every other pixel: half covered, so each fades until the whole
-        // is XRAY_CROWD dark.
+        // is XRAY_CROWD dark, lines and gaps together.
         let dense = upright(30, 2.0);
-        let mid = ink(&dense, 120..140, 100);
-        let mean = mid.iter().sum::<f32>() / 20.0;
-        assert!((mean - XRAY_CROWD).abs() < 0.02, "{mean}");
+        let want = to_u8(mix(BACKGROUND, EDGE, 2.0 * XRAY_CROWD)[0]);
+        for x in 120..140 {
+            let own = at(&dense, x, 100)[0];
+            let near = own.min(at(&dense, x + 1, 100)[0]);
+            assert!(near.abs_diff(want) < 8, "{near} at {x}, not {want}");
+        }
         // The same in every row, whichever band drew it.
+        let row = |y: usize| &dense.rgba[y * 800..][..800];
         for y in 1..200 {
-            assert_eq!(ink(&dense, 0..200, y), ink(&dense, 0..200, 0), "row {y}");
+            assert_eq!(row(y), row(0), "row {y}");
         }
     }
 
