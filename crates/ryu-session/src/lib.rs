@@ -17,6 +17,7 @@ pub mod fresh;
 pub mod interrupt;
 pub mod job;
 pub mod live;
+pub mod lock;
 pub mod notify;
 pub mod prefs;
 pub mod publish;
@@ -110,6 +111,13 @@ pub trait Serve: Product + prefs::Schema {
         req: Self::Request,
         job: &job::Job,
     ) -> ryu_doc::error::Result<rpc::Answer>;
+    /// Whether `req` writes the project's files: it is answered holding the
+    /// project's write lock ([`lock`]). Every one, unless the product knows
+    /// better.
+    fn writes(req: &Self::Request) -> bool {
+        let _ = req;
+        true
+    }
     /// Slow work `req` can do without the lock every other request waits
     /// on, found under it (ryucad's display meshes the cache doesn't hold
     /// yet). The loop runs it with the lock released, hands what it made
@@ -274,6 +282,10 @@ pub(crate) mod testing {
                 },
                 _ => Control::Request,
             }
+        }
+
+        fn writes(req: &Request) -> bool {
+            matches!(req.0.as_str(), "write" | "mark")
         }
 
         /// `long` steps through 2,000 units 5 ms apart, stopping when

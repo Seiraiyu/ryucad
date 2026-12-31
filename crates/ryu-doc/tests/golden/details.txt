@@ -2560,3 +2560,7 @@ ambiguous_ref exit 1 "Ambiguous ref"
 ref_spelling exit 1 "Ref spelling"
   given str The reference as given.
   canonical str The object's own spelling, which it was read as.
+
+busy exit 4 "Busy"
+  pid num The process writing to the project.
+  method str The request it is answering, such as `import.design`.

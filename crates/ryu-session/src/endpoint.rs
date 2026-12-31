@@ -156,7 +156,7 @@ fn create_private(dir: &Path) -> io::Result<()> {
 }
 
 /// The first 16 hex digits of the BLAKE3 hash of `s`.
-fn short_hash(s: &str) -> String {
+pub(crate) fn short_hash(s: &str) -> String {
     blake3::hash(s.as_bytes()).to_hex()[..16].to_owned()
 }
 
@@ -276,37 +276,55 @@ mod tests {
         }
     }
 
+    /// [`Test`] with a runtime folder variable of its own: the test below
+    /// sets it for the whole process, and other tests are using theirs.
+    struct Elsewhere;
+
+    impl Product for Elsewhere {
+        const NAME: &'static str = Test::NAME;
+        const RUNTIME_DIR_VAR: &'static str = "RYUTEST_ELSEWHERE_DIR";
+        type Target = String;
+        type View = Option<String>;
+        type Seen = ();
+        type Topic = <Test as Product>::Topic;
+
+        fn view_json(_: &Self::View, _: &mut serde_json::Map<String, serde_json::Value>) {}
+    }
+
     #[test]
     fn one_endpoint_per_project() {
         let dir = tempfile::tempdir().unwrap();
-        // SAFETY: the only test in this binary that sets the variable.
-        unsafe { std::env::set_var(Test::RUNTIME_DIR_VAR, dir.path().join("run")) };
-        let a = Endpoint::<Test>::for_project(Path::new("/projects/a")).unwrap();
-        let b = Endpoint::<Test>::for_project(Path::new("/projects/b")).unwrap();
+        // SAFETY: the only test in this binary that sets or reads the variable.
+        unsafe { std::env::set_var(Elsewhere::RUNTIME_DIR_VAR, dir.path().join("run")) };
+        let a = Endpoint::<Elsewhere>::for_project(Path::new("/projects/a")).unwrap();
+        let b = Endpoint::<Elsewhere>::for_project(Path::new("/projects/b")).unwrap();
         assert_ne!(a.address, b.address);
         assert_eq!(
             a,
-            Endpoint::<Test>::for_project(Path::new("/projects/a")).unwrap()
+            Endpoint::<Elsewhere>::for_project(Path::new("/projects/a")).unwrap()
         );
         #[cfg(windows)]
         assert_eq!(
-            Endpoint::<Test>::for_project(Path::new(r"\\?\C:\projects\a")).unwrap(),
-            Endpoint::<Test>::for_project(Path::new(r"C:\projects\a")).unwrap()
+            Endpoint::<Elsewhere>::for_project(Path::new(r"\\?\C:\projects\a")).unwrap(),
+            Endpoint::<Elsewhere>::for_project(Path::new(r"C:\projects\a")).unwrap()
         );
         // A folder named through a link, or with `..`, is the folder: the
         // daemon binds where its canonical root says (#229).
         let real = dir.path().join("real");
         std::fs::create_dir(&real).unwrap();
-        let canonical = Endpoint::<Test>::for_project(&real.canonicalize().unwrap()).unwrap();
+        let canonical = Endpoint::<Elsewhere>::for_project(&real.canonicalize().unwrap()).unwrap();
         assert_eq!(
             canonical,
-            Endpoint::<Test>::for_project(&real.join("..").join("real")).unwrap()
+            Endpoint::<Elsewhere>::for_project(&real.join("..").join("real")).unwrap()
         );
         #[cfg(unix)]
         {
             let link = dir.path().join("link");
             std::os::unix::fs::symlink(&real, &link).unwrap();
-            assert_eq!(canonical, Endpoint::<Test>::for_project(&link).unwrap());
+            assert_eq!(
+                canonical,
+                Endpoint::<Elsewhere>::for_project(&link).unwrap()
+            );
         }
         assert!(a.log.starts_with(dir.path().join("run")));
         assert!(a.name().is_ok());
@@ -324,7 +342,7 @@ mod tests {
                 std::fs::Permissions::from_mode(0o755),
             )
             .unwrap();
-            runtime_dir::<Test>().unwrap();
+            runtime_dir::<Elsewhere>().unwrap();
             let mode = std::fs::metadata(dir.path().join("run"))
                 .unwrap()
                 .permissions()
