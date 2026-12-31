@@ -44,6 +44,8 @@ pub struct App {
     /// What opens a link the frame asked for: the browser, or a test's
     /// record of it (#1967).
     pub opener: Box<dyn FnMut(&str)>,
+    /// Holds the window's close while a write is unanswered (#2628).
+    closing: ryu_app::closing::Closing,
     /// Whether a merge was in progress at the last frame (`None` before
     /// the first).
     merging: Option<bool>,
@@ -97,6 +99,7 @@ impl App {
             focused: true,
             recent: Vec::new(),
             opener: ryu_app::links::opener("ryueda-app", ryueda::browse::BROWSER),
+            closing: Default::default(),
             // Unknown until the first frame, which opens the Conflicts tile
             // or closes one a saved layout kept.
             merging: None,
@@ -788,7 +791,10 @@ impl App {
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, frame: &mut eframe::Frame) {
         let gpu = frame.wgpu_render_state().cloned();
+        self.closing.shield(ui.ctx());
         self.frame(ui, gpu.as_ref());
+        let writes = self.opened().map(|w| w.writes());
+        self.closing.window(ui.ctx(), writes, Instant::now());
         // Links open here, not in egui-winit: its `links` feature would
         // add a crate (#1967).
         for url in ryu_app::links::clicked(ui.ctx()) {

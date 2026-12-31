@@ -5077,6 +5077,7 @@ dependencies = [
  "rfd",
  "ryu-app",
  "ryu-math",
+ "ryu-session",
  "ryucad",
  "ryucad-app",
  "ryupdm",

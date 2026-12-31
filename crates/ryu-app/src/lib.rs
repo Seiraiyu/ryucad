@@ -11,6 +11,7 @@ pub mod about;
 pub mod band;
 pub mod buttons;
 pub mod canvas;
+pub mod closing;
 pub mod command;
 pub mod fonts;
 pub mod icon;
