@@ -1719,3 +1719,135 @@ fn a_cut_into_an_offsets_ramp_is_still_refused() {
     let (b, form) = cut_offset(true, &slot);
     assert!(recognize_with(&b, &SheetOptions::default(), &[form]).is_err());
 }
+
+/// Review probe: pressed over holes against holes cut after, at random.
+#[test]
+fn zz_review_over_is_after() {
+    use ryukei_testkit::Lcg;
+    use std::collections::BTreeMap;
+    let env = |k: &str, d: u64| std::env::var(k).ok().and_then(|x| x.parse().ok()).unwrap_or(d);
+    let (n, shard) = (env("N", 60), env("SHARD", 0));
+    let mut tally: BTreeMap<String, u32> = BTreeMap::new();
+    let options = SheetOptions::default();
+    for seed in shard * 1_000_000..shard * 1_000_000 + n {
+        let mut g = Lcg::new((0x2725 + seed).wrapping_mul(0x9E37_79B9_7F4A_7C15));
+        let mut f = |lo: f64, hi: f64| lo + (hi - lo) * g.next_f64(0., 1.);
+        let up = f(0., 1.) < 0.5;
+        let open = f(0., 1.) < 0.3;
+        let (height, run) = (f(0.0012, 0.004), f(0.001, 0.004));
+        let radius = f(0.0002, 0.0012);
+        let shape = FormShape::Offset { height, run };
+        // the loop's box in the world
+        let (spec, [x0, x1, y0, y1], rc) = if open {
+            let s = FormSpec { shape, radius, ..edge_strip(up) };
+            let mut b = [f64::INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::NEG_INFINITY];
+            for g in &s.chain {
+                for p in [g.curve.point(g.t0), g.curve.point(g.t1)] {
+                    b = [b[0].min(p.x), b[1].max(p.x), b[2].min(p.y), b[3].max(p.y)];
+                }
+            }
+            (s, b, 0.004)
+        } else {
+            let (w, h, rc) = (f(0.02, 0.04), f(0.018, 0.03), f(0.0045, 0.008));
+            let s = FormSpec { radius, chain: rounded_rect(0., 0., w, h, rc, f(0., 1.) < 0.5), ..at(0.06, 0.04, up, shape) };
+            (s, [0.06 - 0.5 * w, 0.06 + 0.5 * w, 0.04 - 0.5 * h, 0.04 + 0.5 * h], rc)
+        };
+        let lead = radius + 2.0 * T;
+        let plate = crate::primitive::block(OpKey(1), 0.12, 0.08, T, &Rigid::IDENTITY).unwrap().0;
+        let lift = if up { height } else { -height };
+        let count = 1 + (f(0., 2.999) as usize);
+        let (mut flat_tools, mut up_tools, mut clear, mut what) = (vec![], vec![], f64::INFINITY, String::new());
+        for k in 0..count {
+            let kind = (f(0., 6.999)) as u32;
+            let (hx, hy) = (f(0.0005, 0.004), f(0.0005, 0.004));
+            let edgy = f(0., 1.) < 0.35;
+            let (mut cx, mut cy) = (f(x0 + lead + hx, x1 - lead - hx), f(y0 + lead + hy, y1 - lead - hy));
+            if edgy {
+                // against the plate's edge, by a hair or by a lot
+                let d = [0., 1e-9, -1e-9, 2e-8, -2e-8, 1e-6, -1e-6, 1e-4, -1e-4, -3e-3, -8e-3][(f(0., 10.999)) as usize];
+                if f(0., 1.) < 0.5 { cx = x1 - lead - hx - d } else { cy = y1 - lead - hy - d }
+            }
+            if open && kind == 5 { cy = 0.0 }
+            let at = |z: f64| Rigid::translation(Vector3::new(cx, cy, z));
+            let key = OpKey(700 + k as u128);
+            let block = |z: f64, h: f64| crate::primitive::block(key, 2. * hx, 2. * hy, h, &Rigid::translation(Vector3::new(cx - hx, cy - hy, z))).unwrap().0;
+            let (b, lifted) = match kind {
+                0 | 1 => (crate::primitive::cylinder(key, hx, 0.04, &at(-0.02)).unwrap().0, false),
+                2 | 3 | 5 => (block(-0.02, 0.04), false),
+                4 => (block(-0.02, 0.0205), true), // a blind pocket from below
+                _ => (crate::primitive::frustum(key, hx, hx + 0.003, 0.003, &at(-0.001)).unwrap().0, true),
+            };
+            let reach = if kind == 6 { hx + 0.003 } else { hx };
+            let ry = if kind < 2 { hx } else if kind == 6 { reach } else { hy };
+            let round_corner = (rc - lead).max(0.) * 0.3;
+            let mut c = (cx - reach - x0 - lead).min(x1 - lead - cx - reach).min(y1 - lead - cy - ry);
+            if !open { c = c.min(cy - ry - y0 - lead) }
+            clear = clear.min(c - round_corner);
+            what += &format!(" k{kind}@{cx:.6},{cy:.6}±{reach:.6},{ry:.6}");
+            flat_tools.push((k, b.clone(), 0.0));
+            up_tools.push((k, b, if lifted { lift } else { 0.0 }));
+        }
+        let place = |v: &'_ [(usize, Body, f64)]| -> Vec<(ToolKey, Body, Rigid)> {
+            v.iter().map(|(k, b, z)| (ToolKey(50 + *k as u128), b.clone(), Rigid::translation(Vector3::new(0., 0., *z)))).collect()
+        };
+        let cut = |a: &Body, v: &[(usize, Body, f64)]| {
+            let t = place(v);
+            let t: Vec<Tool> = t.iter().map(|(key, body, place)| Tool { key: *key, body, place: *place }).collect();
+            boolean(OpKey(9), BooleanOp::Subtract, a, &t)
+        };
+        let Ok((holed, _)) = cut(&plate, &flat_tools) else { *tally.entry("cut refused".into()).or_default() += 1; continue };
+        let specs = core::slice::from_ref(&spec);
+        let over = super::form(OpKey(6), &holed, specs, &options, &[]);
+        let plain = match super::form(OpKey(6), &plate, specs, &options, &[]) {
+            Ok(x) => x,
+            Err(_) => { *tally.entry(format!("form refused; over ok {}", over.is_ok())).or_default() += 1; continue }
+        };
+        let after = cut(&plain.0, &up_tools);
+        let tag = format!("seed {seed} up{up} open{open} clear {clear:.3e}{what}");
+        let (b, j) = match over {
+            Err(e) => {
+                let e: String = format!("{e:?}").chars().take(60).collect();
+                let sheet = recognize(&holed, &options).is_ok();
+                let k = if !sheet { "refused, holed isn't a sheet".into() } else if clear > 1e-7 { println!("OVER-REFUSED {tag} {e}"); format!("OVER-REFUSED {e}") } else { "refused, not clear".to_string() };
+                *tally.entry(k).or_default() += 1;
+                continue;
+            }
+            Ok(x) => x,
+        };
+        let made = super::forms_made(&b, &j, [&spec]);
+        let mut bad = vec![];
+        if !crate::check::check(&b).is_empty() { bad.push("check".to_string()) }
+        match after {
+            Err(e) => bad.push(format!("after refused {e:?}").chars().take(80).collect()),
+            Ok((a, j2)) => {
+                let vol = |b: &Body| crate::measure::mass(b, 1.0, &crate::measure::MassOptions::default()).unwrap().volume.value();
+                let dv = vol(&b) - vol(&a);
+                if dv.abs() > 1e-14 { bad.push(format!("volume {dv:e} of {:e}", vol(&a))) }
+                let c = |b: &Body| (b.faces().count(), b.edges().count(), b.vertices().count());
+                if c(&b) != c(&a) { bad.push(format!("counts {:?} {:?}", c(&b), c(&a))) }
+                for _ in 0..300 {
+                    let p = Point3::new(f(x0 - 0.008, x1 + 0.008), f((y0 - 0.008).max(-0.001), y1 + 0.008), f(-height - T, height + 2. * T));
+                    use crate::intersect::{Inclusion, point_in_body};
+                    if let (Ok(p1), Ok(p2)) = (point_in_body(&b, p), point_in_body(&a, p))
+                        && p1 != p2 && p1 != Inclusion::On && p2 != Inclusion::On { bad.push(format!("point {p:?} {p1:?} {p2:?}")); break }
+                }
+                let fa = vec![super::form_renamed(&super::forms_made(&plain.0, &plain.1, [&spec])[0], &j2)];
+                let flat = |b: &Body, m: &[Form]| -> Result<Vec<f64>, String> {
+                    let m = recognize_with(b, &options, m).map_err(|e| format!("{e:?}"))?;
+                    let u = super::super::unfold(OpKey(5), b, &m, &super::super::UnfoldSpec::all(super::super::Allowance::KFactor(0.5))).map_err(|e| format!("{e:?}"))?;
+                    let mut v: Vec<f64> = u.pattern.loops.iter().map(|l| l.area()).collect();
+                    v.sort_by(f64::total_cmp);
+                    Ok(v)
+                };
+                match (flat(&b, &made), flat(&a, &fa)) {
+                    (Ok(x), Ok(y)) => if x.len() != y.len() || x.iter().zip(&y).any(|(a, b)| (a - b).abs() > 1e-11) { bad.push(format!("flat {x:?} {y:?}")) },
+                    (Err(_), Err(_)) => bad.push("both flats refused".into()),
+                    (x, y) => bad.push(format!("flat over {x:?} after {y:?}").chars().take(200).collect()),
+                }
+            }
+        }
+        let k = if bad.is_empty() { if clear < -2e-8 { println!("ACCEPTED-UNCLEAR {tag}"); "accepted and same, though not clear" } else { "accepted and same" } } else { println!("DIFFERENT {tag} {bad:?}"); "DIFFERENT" };
+        *tally.entry(k.into()).or_default() += 1;
+    }
+    println!("TALLY {tally:#?}");
+}
