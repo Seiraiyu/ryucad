@@ -15,7 +15,6 @@ jobs:
           - { part: plm, os: windows-latest, ref: scratch/ryuplm-0.2.4-picks }
           - { part: others, os: ubuntu-latest, ref: scratch/ryuplm-0.2.4-picks }
           - { part: extra, os: ubuntu-latest, ref: scratch/ryuplm-0.2.4-extra }
-          - { part: extra, os: windows-latest, ref: scratch/ryuplm-0.2.4-extra }
     runs-on: ${{ matrix.os }}
     timeout-minutes: 150
     env:
