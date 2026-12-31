@@ -92,7 +92,9 @@ pub const fn alias(name: &'static str, of: &'static str) -> Key {
     }
 }
 
-/// The keys every code may carry, declared or not.
+/// The keys every code may carry, declared or not. A code may declare one
+/// again, of the same kind, to say what it holds there ([`find`] reads the
+/// code's own first).
 pub const COMMON: &[Key] = &[
     key(
         "hint",
@@ -2796,8 +2798,22 @@ mod tests {
             assert!(seen.insert(code), "{code:?} declared twice");
             let own = keys(code).expect("declared");
             let mut names = std::collections::HashSet::new();
-            for k in own.iter().chain(COMMON) {
+            for k in own {
                 assert!(names.insert(k.name), "{code:?}: `{}` twice", k.name);
+                // A common key declared again refines it: the same kind.
+                if let Some(c) = COMMON.iter().find(|c| c.name == k.name) {
+                    assert!(
+                        k.alias_of.is_none() && c.alias_of.is_none() && k.kind == c.kind,
+                        "{code:?}: `{}` refines the common key as another kind",
+                        k.name
+                    );
+                }
+            }
+            let mut common = std::collections::HashSet::new();
+            for k in COMMON {
+                assert!(common.insert(k.name), "common: `{}` twice", k.name);
+            }
+            for k in own.iter().chain(COMMON) {
                 match k.alias_of {
                     Some(of) => {
                         let target = find(code, of)
