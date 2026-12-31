@@ -1083,6 +1083,11 @@ pub enum Request {
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
     },
+    /// Every part: its kind, features and revision, what its rebuild was
+    /// where the session built it, and `uses`, how many of each of this
+    /// project's parts it places directly (as `bom.where_used` counts with
+    /// `direct` and `working`; on every assembly, and on a part that
+    /// inserts another). `model.changed`'s reports say `uses` too.
     #[serde(rename = "part.list")]
     PartList {},
     #[serde(rename = "feature.add")]

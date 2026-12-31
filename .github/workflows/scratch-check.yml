@@ -1,11 +1,11 @@
-name: scratch check
+name: scratch check b
 on:
   push:
-    branches: ['cox/scratch-r60a-*']
+    branches: ['cox/scratch-r60b-*']
 permissions:
   contents: read
 concurrency:
-  group: scratch-r60a
+  group: scratch-r60b
   cancel-in-progress: true
 env:
   CARGO_INCREMENTAL: 0
@@ -18,31 +18,12 @@ jobs:
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
-      - run: cargo fmt --all --check
-      - run: cargo clippy -p ryu-app -p ryucad-app --all-targets -- -D warnings
-  unit:
+      - run: cargo clippy -p ryucad --all-targets -- -D warnings
+  uses:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
-      - run: cargo test --no-fail-fast -p ryu-app -p ryucad-app --lib --test panels
-  daemon:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install
-      - run: cargo build -p ryucad
-      - run: cargo test --no-fail-fast -p ryucad-app --test opening --test assemblies --test reconnect --test annotations --test deps --test compare --test people
-  window:
-    runs-on: ubuntu-latest
-    timeout-minutes: 120
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install
-      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
-      - run: cargo build -p ryucad
-      - run: cargo test --no-fail-fast -p ryucad-app --test window
-        env:
-          RYUCAD_REQUIRE_GPU: 1
+      - run: cargo test -p ryucad --lib uses::
+      - run: cargo test --no-fail-fast -p ryucad --lib
