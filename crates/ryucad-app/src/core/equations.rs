@@ -7,7 +7,7 @@
 //! through `sketch.edit`. A write that conflicts reads the table again
 //! and says what changed under what was typed, as the forms do.
 
-use crate::core::edit::{Changed, Field};
+use crate::core::edit::{Again, Changed, Field, settle};
 use ryucad::error::Error;
 use ryucad::proto::Request;
 use serde_json::{Map, Value, json};
@@ -176,6 +176,8 @@ pub struct Equations {
     /// The row being written (an index), or the new parameter (`None`
     /// inside `Some`).
     pub saving: Option<Option<usize>>,
+    /// In what a write sent: the revision it was saved at.
+    pub saved_at: Option<String>,
 }
 
 fn text(v: &Value) -> String {
@@ -357,6 +359,81 @@ impl Equations {
                 rows.any(|r| r.place == *place && r.field.dirty())
             }
             Written::New(_) => self.add_request().is_some(),
+        }
+    }
+
+    /// The request that writes what `saving` says.
+    pub fn sending(&self) -> Option<Request> {
+        match self.saving? {
+            Some(i) => self.request(i),
+            None => self.add_request(),
+        }
+    }
+
+    /// The table once what `sent` was writing is saved, at `revision`, and
+    /// the table read again (`v`): what was typed since stays typed.
+    pub fn saved(&self, sent: &Equations, revision: &str, v: &Value, unit: &str) -> Equations {
+        let mut now = self.clone();
+        now.saving = None;
+        let Some(what) = sent.writing() else {
+            return now.reloaded(v, unit);
+        };
+        let read = Equations::from_list(v, unit);
+        // Unless someone changed it since, the file's text is what was sent.
+        let ours = read.revision(what.part()).as_deref() == Some(revision);
+        match &what {
+            Written::Row(place) => {
+                let of = |e: &Equations| e.rows.iter().find(|r| r.place == *place).cloned();
+                let (s, r) = (of(sent), of(&read));
+                if let (Some(mine), Some(s)) = (now.rows.iter_mut().find(|r| r.place == *place), s)
+                {
+                    let r = r.filter(|_| ours).map(|r| r.field.read);
+                    settle(&mut mine.field, &s.field, r.as_deref());
+                }
+            }
+            Written::New(part) => {
+                if now.new_part == *part
+                    && now.new_name.trim() == sent.new_name.trim()
+                    && now.new_value.trim() == sent.new_value.trim()
+                {
+                    now.new_name.clear();
+                    now.new_value.clear();
+                }
+            }
+        }
+        let name = sent.written_name(&what);
+        now.changed.retain(|c| c.name != name);
+        now.reloaded(v, unit)
+    }
+
+    /// For what was being written and a conflict refused, with the table
+    /// read again (`v`): the same to send once more, where nobody changed
+    /// it; else what clashes.
+    pub fn again(&self, v: &Value, unit: &str) -> Again<Equations> {
+        let Some(what) = self.writing() else {
+            return Again::Done;
+        };
+        let mut sent = self.clone();
+        sent.changed.clear();
+        let mut laid = sent.reloaded(v, unit);
+        let name = self.written_name(&what);
+        let mut changed = std::mem::take(&mut laid.changed);
+        changed.retain(|c| c.name == name);
+        let was = self.revision(what.part()).unwrap_or_default();
+        let now = laid.revision(what.part()).unwrap_or_default();
+        let waits = laid.waits(&what);
+        Again::of(laid, &was, (&now, waits), changed)
+    }
+
+    /// What `what` is called where changes are listed.
+    fn written_name(&self, what: &Written) -> String {
+        match what {
+            Written::Row(place) => place.whole(),
+            Written::New(part) => Place::Parameter {
+                part: part.clone(),
+                name: self.new_name.trim().to_owned(),
+            }
+            .whole(),
         }
     }
 
