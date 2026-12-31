@@ -1,0 +1,93 @@
+name: Scratch ryueda 29 suites
+on:
+  push:
+    branches: [scratch/ryueda-29-suite]
+permissions:
+  contents: read
+env:
+  MAIN: 7e8138da3
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+jobs:
+  run:
+    name: ${{ matrix.name }} ${{ matrix.kind }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - {name: "2608", rev: 50437ea57f80b34bb9cdac7cb64641bffe1fcc16, kind: debug}
+          - {name: "2608", rev: 50437ea57f80b34bb9cdac7cb64641bffe1fcc16, kind: release}
+          - {name: "2608", rev: 50437ea57f80b34bb9cdac7cb64641bffe1fcc16, kind: census}
+          - {name: "2216", rev: 1adf459aaac0e260694a5371976970a543daed76, kind: debug}
+          - {name: "2216", rev: 1adf459aaac0e260694a5371976970a543daed76, kind: release}
+          - {name: "2216", rev: 1adf459aaac0e260694a5371976970a543daed76, kind: census}
+          - {name: "main", rev: 7e8138da3, kind: census}
+          - {name: "2429", rev: a0de72831, kind: census}
+          - {name: "2519", rev: 9cd84f3a2e1ce5d97c100a48d5115336326c43b5, kind: census}
+          - {name: "2519", rev: 9cd84f3a2e1ce5d97c100a48d5115336326c43b5, kind: debug}
+          - {name: "2519", rev: 9cd84f3a2e1ce5d97c100a48d5115336326c43b5, kind: release}
+          - {name: "2429", rev: a0de72831, kind: debug}
+          - {name: "2429", rev: a0de72831, kind: release}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/share/swift /opt/hostedtoolcache/CodeQL
+      - name: the branch on main
+        run: |
+          set -eu
+          git config user.name scratch; git config user.email scratch@example.invalid
+          git worktree add --detach /tmp/r ${{ matrix.rev }}
+          cd /tmp/r
+          git merge --no-edit $MAIN
+          rustup toolchain install
+      - if: matrix.kind == 'debug'
+        working-directory: /tmp/r
+        run: sh scripts/apt-install.sh mesa-vulkan-drivers xvfb libxkbcommon-x11-0
+      - if: matrix.kind == 'debug'
+        working-directory: /tmp/r
+        run: cargo fmt --all --check && cargo clippy -p ryueda -p ryueda-app --all-targets -- -D warnings
+      - if: ${{ !cancelled() && matrix.kind == 'debug' }}
+        working-directory: /tmp/r
+        env: {RYUCAD_REQUIRE_GPU: "1"}
+        run: cargo test -p ryueda -p ryueda-app --no-fail-fast -- --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar
+      - if: matrix.kind == 'release'
+        working-directory: /tmp/r
+        run: |
+          cargo build -p ryucad --bin ryucad --release
+          bad=0
+          r() { echo "::group::$*"; cargo test -p ryueda --release "$@" || { bad=1; echo "FAILED-SUITE $*"; }; echo "::endgroup::"; }
+          export RYUCAD_TEST_PREBUILT=1
+          r --test scoped_rules
+          r --test import_rules
+          r --test board_props
+          r --test design_review
+          r --test document_corpus
+          r --test document_props
+          r --test schematic_corpus
+          r --test determinism
+          r --lib -- seeded_edits_about_pours_check_as_a_rebuild edits_after_a_large_cached_state_walk_only_what_they_change a_pours_first_gaps_are_held the_field_solution_gives_the_figures_the_lines_are_held_to
+          r --test cli
+          exit $bad
+      - if: matrix.kind == 'census'
+        working-directory: /tmp/r
+        run: |
+          sh scripts/fetch-import-corpus.sh --no-kicad
+          export RYUEDA_REQUIRE_ALTIUM=1 UPDATE_MANIFEST=1
+          mkdir /tmp/out
+          cargo build -p ryueda --release
+          cargo test -p ryueda --release --test import_corpus -- --ignored --nocapture pinned_projects_import pinned_altium_projects pinned_ipc2581 2>&1 | tee /tmp/out/log.txt || true
+          git diff -- crates/ryueda/tests/import > /tmp/out/manifests.diff
+          cp crates/ryueda/tests/import/*manifest.txt crates/ryueda/tests/import/altium-projects.txt /tmp/out/
+          export RYUEDA_NO_DAEMON=1 GIT_CEILING_DIRECTORIES=/tmp
+          X=$PWD/target/release/ryueda; C=$PWD/target/import-corpus/altium-projects
+          for set in $(ls $C); do
+            prj=$(find $C/$set -iname '*.prjpcb' | head -1); mkdir -p /tmp/p/$set; cd /tmp/p/$set
+            $X init >/dev/null; $X import design "$prj" > /tmp/out/$set.import.json || true
+            b=$(python3 -Ic 'import json,sys;print((json.load(open(sys.argv[1]))["result"]["boards"] or [""])[0])' /tmp/out/$set.import.json)
+            [ -n "$b" ] && { $X board drc $b > /tmp/out/$set.drc.json || true; $X board rules show $b > /tmp/out/$set.rules.json || true; }
+          done
+      - if: ${{ !cancelled() && matrix.kind == 'census' }}
+        uses: actions/upload-artifact@v4
+        with: {name: "census-${{ matrix.name }}", path: /tmp/out, retention-days: 7}
