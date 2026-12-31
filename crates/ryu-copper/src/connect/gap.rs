@@ -363,7 +363,8 @@ mod tests {
             let rings = [(from, HALF), (to, HALF)];
             for (o, r) in rings.iter().chain(&holes) {
                 for k in 0..20_000 {
-                    let (sin, cos) = ryu_math::sin_cos(f64::from(k) * 3.141592653589793 / 10_000.0);
+                    let (sin, cos) =
+                        ryu_math::sin_cos(f64::from(k) * std::f64::consts::PI / 10_000.0);
                     walk(o.x as f64 + r * cos, o.y as f64 + r * sin);
                 }
             }
