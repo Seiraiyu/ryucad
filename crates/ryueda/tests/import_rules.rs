@@ -31,6 +31,8 @@ fn scope(name: &str) -> &'static str {
         "class" => r#"(condition "A.NetClass == 'USB'")"#,
         "inner" => "(layer inner)",
         "outer" => "(layer outer)",
+        "class-inner" => r#"(layer inner) (condition "A.NetClass == 'USB'")"#,
+        "class-outer" => r#"(layer outer) (condition "A.NetClass == 'USB'")"#,
         "net" => r#"(condition "A.NetName == 'GND'")"#,
         "area" => r#"(condition "A.intersectsArea('nothing here')")"#,
         "part" => r#"(condition "A.intersectsCourtyard('U1')")"#,
