@@ -4,7 +4,7 @@
 //! drawn, so ten thousand cost what thirty do. The table takes its whole
 //! height in the panel, whose scroll area it is in.
 
-use super::{ROW, SIDE, line, put, ring};
+use super::{ROW, SIDE, changed_dot, line, put, ring};
 use crate::icon::{self, Icon};
 use crate::style::{Palette, palette, rgb};
 use egui::{Color32, FontId, Rangef, Rect, Sense, Ui, pos2, vec2};
@@ -108,6 +108,9 @@ pub struct Line {
     pub mark: Option<(Tone, String)>,
     /// Drawn weak, with no actions.
     pub greyed: bool,
+    /// Taken out and not yet written: weak and crossed out, its actions
+    /// kept, so it can be put back.
+    pub struck: bool,
 }
 
 impl Line {
@@ -119,10 +122,14 @@ impl Line {
     }
 
     fn spoken(&self) -> String {
-        self.said.clone().unwrap_or_else(|| {
+        let said = self.said.clone().unwrap_or_else(|| {
             let cells: Vec<&str> = self.cells.iter().map(|c| c.text.as_str()).collect();
             cells.join(", ")
-        })
+        });
+        match self.struck {
+            true => format!("{said}, taken out"),
+            false => said,
+        }
     }
 }
 
@@ -179,7 +186,7 @@ impl<K: PartialEq> Kept<K> {
 
     /// The room each column's texts want. Widths add up from the font's
     /// own, without laying ten thousand texts out.
-    fn wants(&mut self, ui: &Ui, columns: &[Column]) -> Vec<f32> {
+    fn wants(&mut self, ui: &Ui, columns: &[Column], marks: usize) -> Vec<f32> {
         let scale = ui.pixels_per_point().to_bits();
         if let Some((s, w)) = &self.wide
             && *s == scale
@@ -195,7 +202,7 @@ impl<K: PartialEq> Kept<K> {
                     let title = of(columns[k].title) * 1.08;
                     (self.lines.iter())
                         .filter_map(|l| {
-                            let mark = if k == 0 && l.mark.is_some() {
+                            let mark = if k == marks && l.mark.is_some() {
                                 MARK
                             } else {
                                 0.0
@@ -213,13 +220,26 @@ impl<K: PartialEq> Kept<K> {
     }
 }
 
-/// A small icon at a row's end.
+/// A small icon at a row's end ([`Table::icons`] for one that differs by
+/// row).
 pub struct Action<'a> {
     pub icon: Icon,
     /// Its spoken name and tooltip for a row, such as `Remove step 3`.
     pub name: &'a dyn Fn(usize) -> String,
     /// More for the tooltip, such as that Annotate only suggests.
     pub note: &'a str,
+}
+
+/// What is typed in a row's field, which its kept line doesn't know.
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Typed {
+    /// What the file says.
+    #[default]
+    Same,
+    /// Changed and not applied: a dot before the row's name.
+    Changed,
+    /// It can't be written, and why: a red cross instead.
+    Wrong(String),
 }
 
 /// What one frame of a table saw.
@@ -244,6 +264,9 @@ pub struct Table<'a> {
     pick: bool,
     chosen: Option<usize>,
     fields: Option<Fields<'a>>,
+    icons: Option<&'a dyn Fn(usize, usize) -> Option<Icon>>,
+    marks: usize,
+    typed: Option<&'a dyn Fn(usize) -> Typed>,
 }
 
 /// Each column's room, given what its texts want: numbers and fields get
@@ -297,6 +320,9 @@ impl<'a> Table<'a> {
             pick: false,
             chosen: None,
             fields: None,
+            icons: None,
+            marks: 0,
+            typed: None,
         }
     }
 
@@ -312,6 +338,25 @@ impl<'a> Table<'a> {
         self
     }
 
+    /// Actions that differ by row: given the row and which action, the icon
+    /// it has there, or `None` where it has none.
+    pub fn icons(mut self, icons: &'a dyn Fn(usize, usize) -> Option<Icon>) -> Table<'a> {
+        self.icons = Some(icons);
+        self
+    }
+
+    /// Marks stand before this column's text, not the first's.
+    pub fn marks(mut self, column: usize) -> Table<'a> {
+        self.marks = column;
+        self
+    }
+
+    /// What is typed in each row's fields, marked before its name.
+    pub fn typed(mut self, typed: &'a dyn Fn(usize) -> Typed) -> Table<'a> {
+        self.typed = Some(typed);
+        self
+    }
+
     /// Draws the [`Kind::Field`] cells: given the cell's `Ui`, its row and
     /// its column.
     pub fn fields(mut self, fields: Fields<'a>) -> Table<'a> {
@@ -322,7 +367,13 @@ impl<'a> Table<'a> {
     pub fn show<K: PartialEq>(mut self, ui: &mut Ui, kept: &mut Kept<K>) -> Seen {
         let p = palette(ui);
         let mut seen = Seen::default();
-        let wants = kept.wants(ui, self.columns);
+        let mut wants = kept.wants(ui, self.columns, self.marks);
+        if self.typed.is_some()
+            && let Some(w) = wants.get_mut(self.marks)
+        {
+            // Room for a mark that comes with typing, so nothing moves.
+            *w += MARK;
+        }
         let lines = Arc::clone(&kept.lines);
         let each = icon::button_size(ACTION).x;
         let ends = each * self.actions.len() as f32;
@@ -387,6 +438,11 @@ impl<'a> Table<'a> {
                 _ => Color32::TRANSPARENT,
             };
             ui.painter().rect_filled(rect, 0.0, fill);
+            let typed = self.typed.map(|f| f(k)).unwrap_or_default();
+            let tone = match typed {
+                Typed::Wrong(_) => Some(Tone::Bad),
+                _ => l.mark.as_ref().map(|(t, _)| *t),
+            };
             let mut hover: Vec<&str> = Vec::new();
             for (c, (cell, s)) in l.cells.iter().zip(&spans).enumerate() {
                 let kind = self.columns[c].kind;
@@ -399,26 +455,33 @@ impl<'a> Table<'a> {
                     }
                     continue;
                 }
-                let colour = match (on, l.greyed) {
+                let colour = match (on, l.greyed || l.struck) {
                     (true, _) => rgb(p.select_fg),
                     (_, true) => rgb(p.text_weak),
                     _ => cell.tone.colour(&p),
                 };
                 let mut x = s.min;
-                if c == 0
-                    && let Some((tone, _)) = &l.mark
-                {
-                    let at = Rect::from_center_size(
-                        pos2(x + 7.0, rect.center().y),
-                        egui::Vec2::splat(14.0),
-                    );
-                    let ink = if on {
-                        rgb(p.select_fg)
+                if c == self.marks {
+                    if let Some(tone) = tone {
+                        let at = Rect::from_center_size(
+                            pos2(x + 7.0, rect.center().y),
+                            egui::Vec2::splat(14.0),
+                        );
+                        let ink = if on {
+                            rgb(p.select_fg)
+                        } else {
+                            tone.colour(&p)
+                        };
+                        let sign = match tone {
+                            Tone::Bad => Icon::X_CIRCLE,
+                            _ => Icon::WARNING,
+                        };
+                        icon::paint(ui.painter(), at, sign, &p, ink);
+                        x += MARK;
                     } else {
-                        tone.colour(&p)
-                    };
-                    icon::paint(ui.painter(), at, Icon::WARNING, &p, ink);
-                    x += MARK;
+                        let at = Rect::from_x_y_ranges(x..=s.max, rect.y_range());
+                        x = changed_dot(ui, &p, at, typed == Typed::Changed);
+                    }
                 }
                 let wide = match kind {
                     Kind::Number => f32::INFINITY,
@@ -438,7 +501,16 @@ impl<'a> Table<'a> {
                         None => {}
                     }
                 }
+                if l.struck && !g.is_empty() {
+                    let across = Rangef::new(x, x + g.size().x);
+                    let y = rect.center().y + 0.5;
+                    ui.painter()
+                        .hline(across, y, egui::Stroke::new(1.0, colour));
+                }
                 put(ui, rect, x, g);
+            }
+            if let Typed::Wrong(why) = &typed {
+                hover.push(why);
             }
             if let Some((_, why)) = &l.mark {
                 hover.push(why);
@@ -451,6 +523,8 @@ impl<'a> Table<'a> {
                 continue;
             }
             for (n, a) in self.actions.iter().enumerate() {
+                let glyph = self.icons.map_or(Some(a.icon), |f| f(k, n));
+                let Some(glyph) = glyph else { continue };
                 let x = inner.max - ends + each * n as f32;
                 let size = icon::button_size(ACTION);
                 let at = Rect::from_min_size(pos2(x, rect.center().y - size.y / 2.0), size);
@@ -468,7 +542,7 @@ impl<'a> Table<'a> {
                             // In the row's own ink, on the row's fill.
                             ui.visuals_mut().hyperlink_color = rgb(p.select_fg);
                         }
-                        icon::button(ui, a.icon, ACTION, &name, &tip, false, Ok(()))
+                        icon::button(ui, glyph, ACTION, &name, &tip, false, Ok(()))
                     })
                     .inner;
                 if r.has_focus() && seen.pointed.is_none() {

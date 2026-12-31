@@ -1043,6 +1043,19 @@ pub fn map(
         board.rooms = rooms;
         by_query(&custom, d, &on, design, &drawn, ctx.pf, &mut board, notes);
     }
+    // The project's own least sizes, where no custom rule stands over them
+    // (#2506).
+    let base = rules::base(b, stackup.as_ref());
+    rules::own_leasts(ctx.pf, &base, &mut custom);
+    own_widths(
+        ctx.pf,
+        &base,
+        &custom,
+        &mut defaults,
+        &mut classes,
+        src,
+        notes,
+    );
     // Via protection (ryueda 23.C, #1709, plan 1561 Decision 4, Q2219):
     // the setup's, or every via's own, filling and capping lets filled
     // vias into pads; a `.kicad_dru` rule about vias in pads wins.
@@ -1054,6 +1067,14 @@ pub fn map(
         defaults.via_in_pad = Some(crate::board::rules::ViaInPad::Filled);
     }
     grown_vias(&custom, &mut defaults, &mut classes, src, notes);
+    own_vias(
+        &custom,
+        ctx.dru,
+        &mut classes,
+        &mut board.scoped,
+        src,
+        notes,
+    );
     // A custom rule's least is what KiCad's DRC asks, over the project's.
     let floor = |class: Option<&str>| {
         class
@@ -1093,7 +1114,8 @@ pub fn map(
     for r in classes.values() {
         written.of_rules(r);
     }
-    let mut preset = rules::preset(b, ctx.pf, stackup.as_ref(), &written);
+    let spacing = !ctx.dru.is_some_and(|d| d.asks("hole_to_hole"));
+    let mut preset = rules::preset(b, ctx.pf, stackup.as_ref(), &written, spacing);
     // KiCad's custom rules for the whole board stand over its project's
     // least sizes, looser or stricter.
     if let Some(h) = &custom.hole_min {
@@ -1106,6 +1128,29 @@ pub fn map(
     if let Some(r) = &custom.ring_min {
         preset.annular_ring_min_nm = r.nm;
         preset.via_annular_ring_min_nm = r.nm;
+    }
+    // Microvias have a least drill of their own and no least diameter,
+    // where ryueda's preset has one of each for every via.
+    let micro = b.vias.iter().filter(|v| v.kind.as_deref() == Some("micro"));
+    if let Some(size) = micro.map(|v| v.size).min() {
+        if custom.hole_min.as_ref().is_some_and(|h| h.project) {
+            let own = rules::min_microvia_drill(ctx.pf).unwrap_or(0);
+            preset.drill_min_nm = preset.drill_min_nm.min(own.max(base.drill_min_nm));
+        }
+        if custom.via_min.as_ref().is_some_and(|v| v.project) {
+            preset.via_diameter_min_nm = preset
+                .via_diameter_min_nm
+                .min(size.max(base.via_diameter_min_nm));
+        }
+        if custom.hole_min.as_ref().is_none_or(|h| h.project)
+            && let Some(nm) = rules::min_microvia_drill(ctx.pf).filter(|m| *m > preset.drill_min_nm)
+        {
+            custom.microvia_min = Some(dru::Least {
+                nm,
+                rule: "min_microvia_drill".into(),
+                project: true,
+            });
+        }
     }
     // Filled and capped vias (ryueda 23.C): the board's fabricator fills
     // them, so its preset offers it, as `filled` needs.
@@ -1135,7 +1180,7 @@ pub fn map(
     board.rules = defaults;
     board.class_rules = classes;
     crate::import::floors::fit(&mut board);
-    kept_under(&custom, &board.preset, ctx.dru, notes);
+    kept_under(&custom, &board.preset, ctx.dru, src, notes);
     notes.extend(kn.faults(src).into_iter().map(Note));
     Ok(board)
 }
@@ -1201,6 +1246,83 @@ fn under_rules(class: &mut crate::board::rules::RuleSet, custom: &dru::Applied) 
     }
 }
 
+/// The project's own least track width, a pair's too, and its least
+/// clearance between a pair's two tracks, under every rule set that asks less: where a custom
+/// rule asks its own, KiCad's DRC doesn't take the project's (#2506).
+fn own_widths(
+    pf: Option<&super::project::ProjectFile>,
+    base: &crate::board::preset::Preset,
+    custom: &dru::Applied,
+    defaults: &mut crate::board::rules::RuleSet,
+    classes: &mut BTreeMap<String, crate::board::rules::RuleSet>,
+    src: &str,
+    notes: &mut Vec<Note>,
+) {
+    let mut say = |of: &str, constraint: &str, key: &str, was: i64, nm: i64| {
+        notes.push(
+            Note::warning(
+                Code::ImportRuleDropped,
+                src,
+                of,
+                &format!(
+                    "its {constraint} of {was} nm is under the project's own {key}: it is {nm} nm"
+                ),
+            )
+            .with("constraint", constraint)
+            .with("reason", "under_rule")
+            .with("by", [key])
+            .with("kicad_nm", was)
+            .with("taken_nm", nm),
+        );
+    };
+    if let Some(nm) = rules::min_track_width(pf).filter(|_| custom.track_min.is_none()) {
+        // A pair's own width is its tracks' too.
+        let every = std::iter::once(("Default", &mut *defaults))
+            .chain(classes.iter_mut().map(|(c, r)| (c.as_str(), r)));
+        for (c, r) in every.filter(|(c, _)| !custom.class_track_min.contains_key(*c)) {
+            if let Some(p) = &mut r.pair
+                && let Some(was) = p.width_nm.filter(|w| *w < nm)
+            {
+                say(c, "diff_pair_width", "min_track_width", was, nm);
+                p.width_nm = Some(nm);
+            }
+        }
+        match defaults.track_width_nm {
+            Some(was) if was < nm => {
+                say("Default", "track_width", "min_track_width", was, nm);
+                defaults.track_width_nm = Some(nm);
+            }
+            None if nm > base.track_width_min_nm => defaults.track_width_nm = Some(nm),
+            _ => {}
+        }
+        for (c, r) in classes.iter_mut() {
+            if custom.class_track_min.contains_key(c) {
+                continue;
+            }
+            if let Some(was) = r.track_width_nm.filter(|w| *w < nm) {
+                say(c, "track_width", "min_track_width", was, nm);
+                r.track_width_nm = Some(nm);
+            }
+        }
+    }
+    let gap = |r: &crate::board::rules::RuleSet| r.pair.and_then(|p| p.gap_nm);
+    if let Some(nm) = rules::min_clearance(pf).filter(|_| gap(&custom.defaults).is_none()) {
+        let every = std::iter::once(("Default", defaults))
+            .chain(classes.iter_mut().map(|(c, r)| (c.as_str(), r)));
+        for (c, r) in every {
+            if custom.classes.get(c).is_some_and(|r| gap(r).is_some()) {
+                continue;
+            }
+            if let Some(p) = &mut r.pair
+                && let Some(was) = p.gap_nm.filter(|g| *g < nm)
+            {
+                say(c, "diff_pair_gap", "min_clearance", was, nm);
+                p.gap_nm = Some(nm);
+            }
+        }
+    }
+}
+
 /// The vias new tracks take, no smaller than KiCad's custom rules for the
 /// whole board ask, which would else judge every one of them a fault: the
 /// project's grow, and a class's own rule keeps the size it says.
@@ -1225,18 +1347,15 @@ fn grown_vias(
     if by.is_empty() {
         return;
     }
-    let grown = |v: ViaRule| {
-        let drill = v.drill_nm.max(hole);
-        let own = if drill > v.drill_nm {
-            (v.diameter_nm - v.drill_nm) / 2
-        } else {
-            0
-        };
-        ViaRule {
-            drill_nm: drill,
-            diameter_nm: v.diameter_nm.max(size).max(drill + 2 * ring.max(own)),
-        }
+    let asked = match [&custom.hole_min, &custom.via_min, &custom.ring_min]
+        .into_iter()
+        .flatten()
+        .any(|l| !l.project)
+    {
+        true => "the custom rules",
+        false => "the project's own minimums",
     };
+    let grown = |v: ViaRule| grown_to(v, hole, size, ring);
     let mut say = |of: &str, was: ViaRule, v: ViaRule| {
         notes.push(
             Note::warning(
@@ -1244,7 +1363,7 @@ fn grown_vias(
                 src,
                 of,
                 &format!(
-                    "its via of {} nm with a {} nm drill is under the custom rules: new vias are {} nm with a {} nm drill",
+                    "its via of {} nm with a {} nm drill is under {asked}: new vias are {} nm with a {} nm drill",
                     was.diameter_nm, was.drill_nm, v.diameter_nm, v.drill_nm
                 ),
             )
@@ -1282,29 +1401,101 @@ fn grown_vias(
     }
 }
 
+/// `v` no smaller than a least hole, size and ring: a drill that grows
+/// takes its ring with it.
+fn grown_to(v: ViaRule, hole: i64, size: i64, ring: i64) -> ViaRule {
+    let drill = v.drill_nm.max(hole);
+    let own = if drill > v.drill_nm {
+        (v.diameter_nm - v.drill_nm) / 2
+    } else {
+        0
+    };
+    ViaRule {
+        drill_nm: drill,
+        diameter_nm: v.diameter_nm.max(size).max(drill + 2 * ring.max(own)),
+    }
+}
+
+/// The vias that a custom rule for some of the board makes smaller than the
+/// project's own minimums, grown to them. The preset has one least of each
+/// for every via, so the smaller ones would lower it for the whole board,
+/// where KiCad holds the rest to the project's (#2601's review).
+fn own_vias(
+    custom: &dru::Applied,
+    d: Option<&dru::Dru>,
+    classes: &mut BTreeMap<String, crate::board::rules::RuleSet>,
+    scoped: &mut BTreeMap<String, model::ScopedRule>,
+    src: &str,
+    notes: &mut Vec<Note>,
+) {
+    let own = [&custom.hole_min, &custom.via_min, &custom.ring_min]
+        .map(|l| l.as_ref().filter(|l| l.project));
+    let [hole, size, ring] = own.map(|l| l.map_or(0, |l| l.nm));
+    let by: Vec<&str> = own.iter().flatten().map(|l| l.rule.as_str()).collect();
+    let mut grow = |of: &str, src: &str, set: &mut crate::board::rules::RuleSet| {
+        let Some(was) = set.via else { return };
+        let v = grown_to(was, hole, size, ring);
+        if v == was {
+            return;
+        }
+        set.via = Some(v);
+        notes.push(
+            Note::warning(
+                Code::ImportRuleDropped,
+                src,
+                of,
+                &format!(
+                    "a rule's via of {} nm with a {} nm drill is under the project's own minimums, which ryueda's preset holds for every via: it is {} nm with a {} nm drill, stricter than in KiCad",
+                    was.diameter_nm, was.drill_nm, v.diameter_nm, v.drill_nm
+                ),
+            )
+            .with("constraint", "via_diameter")
+            .with("reason", "under_rule")
+            .with("by", &by),
+        );
+    };
+    for (c, r) in classes {
+        if custom.classes.get(c).is_some_and(|c| c.via.is_some()) {
+            grow(c, src, r);
+        }
+    }
+    for r in scoped.values_mut() {
+        let name = r.rule.label.clone().unwrap_or_default();
+        let from = d.map_or(src, |d| d.source.as_str());
+        grow(name.trim_start_matches("KiCad "), from, &mut r.rule.set);
+    }
+}
+
 /// Says which of the custom rules' least sizes the board's preset holds
 /// only in part: another rule of the board's makes smaller vias.
 fn kept_under(
     custom: &dru::Applied,
     p: &crate::board::preset::Preset,
     d: Option<&dru::Dru>,
+    src: &str,
     notes: &mut Vec<Note>,
 ) {
-    let source = d.map_or("", |d| d.source.as_str());
+    let of_rules = d.map_or("", |d| d.source.as_str());
     for (kind, asked, kept) in [
         ("hole_size", &custom.hole_min, p.drill_min_nm),
         ("via_diameter", &custom.via_min, p.via_diameter_min_nm),
         ("annular_width", &custom.ring_min, p.via_annular_ring_min_nm),
+        ("microvia_drill", &custom.microvia_min, p.drill_min_nm),
     ] {
         if let Some(l) = asked.as_ref().filter(|l| kept < l.nm) {
             notes.push(
                 Note::warning(
                     Code::ImportRuleDropped,
-                    source,
+                    if l.project { src } else { of_rules },
                     &l.rule,
                     &format!(
-                        "its {kind} of {} nm at least: DRC holds the board's vias to {kept} nm, which another rule's vias need",
-                        l.nm
+                        "its {kind} of {} nm at least: DRC holds the board's vias to {kept} nm, which {}",
+                        l.nm,
+                        if l.project {
+                            "its microvias or another rule's vias need"
+                        } else {
+                            "another rule's vias need"
+                        }
                     ),
                 )
                 .with("name", &l.rule)
