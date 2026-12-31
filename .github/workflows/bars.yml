@@ -27,7 +27,7 @@ jobs:
           - { n: rest, cmd: "s=0; cargo test -p ryustep --release --no-fail-fast || s=1; cargo test -p ryucad --release --test corpus --test bar -- --nocapture || s=1; exit $s" }
     steps:
       - uses: actions/checkout@v4
-        with: { ref: f4930b5a1dbef5b58ea778a0f04d69ddfacfcb7c }
+        with: { ref: 78217b42a7e565807ae72e158372869796cb75d6 }
       - run: git rev-parse HEAD; sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup; rustup toolchain install; git config --global user.name ci; git config --global user.email ci@example.invalid
       - run: ${{ matrix.cmd }}
   kernels:
@@ -38,7 +38,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { v: Q, ref: f4930b5a1dbef5b58ea778a0f04d69ddfacfcb7c }
+          - { v: Q, ref: 78217b42a7e565807ae72e158372869796cb75d6 }
     steps:
       - uses: actions/checkout@v4
         with: { path: s }
