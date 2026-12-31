@@ -1,99 +1,96 @@
-name: Bars
-
-# Dispatch only: a crate's strict bars on the persistent self-hosted runner,
-# a quieter machine than a shared worker (ryuplm-release 1.A, design 934).
-# Each run prints the load and the CPU beside its numbers. windows-latest
-# and macos-latest (hosted, so indicative only) measure what only they show
-# (#1050, #1389).
-
+name: bars
+# Scratch, never merged: #2552's extents against main's.
 on:
   workflow_dispatch:
-    inputs:
-      crate:
-        description: The crate whose bar test runs
-        default: ryuplm
-      test:
-        description: The test target
-        default: bar
-      bars:
-        description: The strict switch's variable
-        default: RYUPLM_BARS
-      runs:
-        description: How many times to run it
-        default: "5"
-      args:
-        description: Arguments after the test binary's `--` (a filter, `--ignored`)
-        default: ""
-      runner:
-        description: The self-hosted runner's label
-        type: choice
-        default: ryucad-bars
-        options:
-          - ryucad-bars
-          - arc-runner-x86
-          - windows-latest
-          - macos-latest
-
 permissions:
   contents: read
-
+env:
+  CARGO_TERM_COLOR: never
+  PROPTEST_RNG_SEED: "7275"
 jobs:
-  bars:
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 120
-    defaults:
-      run:
-        shell: bash
-    env:
-      CRATE: ${{ inputs.crate }}
-      TEST: ${{ inputs.test }}
-      BARS: ${{ inputs.bars }}
-      RUNS: ${{ inputs.runs }}
-      ARGS: ${{ inputs.args }}
-      # The self-hosted runner's memory is shared with the jobs beside this
-      # one: on 2026-12-30 one job filled it and took every other down.
-      CARGO_BUILD_JOBS: 4
-      MEMORY_MIB: 16384
+  survey:
+    name: survey ${{ matrix.part }} (${{ matrix.side }})
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [0, 1, 2, 3]
+        side: [main, pr]
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
     steps:
       - uses: actions/checkout@v4
-      - name: End what an earlier job left
-        run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
-      - name: Toolchain
+        with: { path: scratch-src }
+      - uses: actions/checkout@v4
+        with:
+          path: src
+          ref: ${{ matrix.side == 'pr' && '5f4fc1ce72442131e4c50b0a98b28c22795e4d1f' || '3610e72088b74b0dd3bf8e514ff78d77401caae4' }}
+      - working-directory: src
+        shell: bash
+        env: { PART: "${{ matrix.part }}", SIDE: "${{ matrix.side }}" }
         run: |
-          if ! command -v rustup >/dev/null; then
-            curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          fi
-          rustup toolchain install
-      - name: Build
-        run: |
-          # `lib` names the crate's unit tests (ryu-session's race, #1389).
-          if [ "$TEST" = lib ]; then target=--lib; else target="--test $TEST"; fi
-          echo "TARGET=$target" >> "$GITHUB_ENV"
-          cargo test -p "$CRATE" --release $target --no-run
-      - name: Bars
-        run: |
-          lscpu | grep 'Model name' || sysctl -n machdep.cpu.brand_string 2>/dev/null || wmic cpu get name 2>/dev/null || true
-          nproc 2>/dev/null || sysctl -n hw.ncpu
-          # Every run runs; the job ends red if any failed (#1899).
-          bash scripts/own-processes.sh guard "$GITHUB_WORKSPACE" "$MEMORY_MIB" & guard=$!
-          trap 'kill $guard 2>/dev/null || true' EXIT
-          failed=""
-          for k in $(seq 1 "$RUNS"); do
-            echo "== run $k: $(uptime 2>/dev/null || date)"
-            free -m 2>/dev/null || true
-            if ! env "$BARS=1" cargo test -p "$CRATE" --release $TARGET -- --nocapture --test-threads=1 $ARGS; then
-              echo "== run $k FAILED"
-              failed="$failed $k"
-            fi
-          done
-          if [ -n "$failed" ]; then
-            echo "== runs failed:$failed (of $RUNS)"
-            exit 1
-          fi
-          echo "== all $RUNS runs passed"
-      # Tests end their own daemons; a test that failed or was cancelled may not.
-      - name: End what this job started
-        if: always()
-        run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
+          git rev-parse HEAD; rustup toolchain install
+          cp ../scratch-src/scratch/zz_survey.rs crates/ryukei/tests/
+          FROM=$((1000 + PART * 1500)) COUNT=1500 cargo test --release -p ryukei --test zz_survey -- --nocapture > /tmp/s.$PART.$SIDE
+          grep '^PAIRS\|^LOST' /tmp/s.$PART.$SIDE
+      - uses: actions/upload-artifact@v4
+        with: { name: "s-${{ matrix.part }}-${{ matrix.side }}", path: "/tmp/s.${{ matrix.part }}.${{ matrix.side }}", if-no-files-found: error }
+  compare:
+    name: survey compared
+    needs: survey
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { path: got, merge-multiple: true }
+      - run: |
+          cat got/s.?.main > main.txt; cat got/s.?.pr > pr.txt
+          grep -h '^LOST' main.txt | head; echo ---; grep -h '^LOST' pr.txt | head -50
+          python3 scratch/cmp.py main.txt pr.txt
+  build:
+    name: build the suites (release)
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with: { tool: nextest@0.9.154 }
+      - run: cargo nextest archive --release -p ryukei -p ryustep -p ryukei-testkit --archive-file a.tar.zst
+      - uses: actions/upload-artifact@v4
+        with: { name: archive, path: a.tar.zst, retention-days: 1, compression-level: 0 }
+  suites:
+    name: suites ${{ matrix.slice }}/10
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        slice: [1, 2, 3, 4, 5, 6, 7, 8, 9, 10]
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with: { tool: nextest@0.9.154 }
+      - uses: actions/download-artifact@v4
+        with: { name: archive }
+      - shell: bash
+        run: >-
+          cargo nextest run --no-fail-fast --test-threads 2
+          --archive-file a.tar.zst
+          --extract-to "${{ github.workspace }}" --workspace-remap "${{ github.workspace }}"
+          --partition slice:${{ matrix.slice }}/10 2>&1 | grep -aE 'stderr ───|^ +(PASS|FAIL|TIMEOUT|SIGNAL|Summary)|panicked|error'
+  ryucad:
+    name: ryucad's suites near the mesher
+    runs-on: ubuntu-latest
+    timeout-minutes: 340
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: >-
+          cargo test -p ryucad --release --no-fail-fast --lib
+          --test step --test sweeps_along --test lofts --test corpus --test fuzz_regressions --test cone_cuts --test pcba --test pcba_models --test pcba_props --test enclosure
+          --test forms --test mfg --test mfg_walls --test determinism --test interference
+          --test holes --test hole_checks --test fills --test fasteners --test cli --test direct_edits --test blends --test offsets --test shells --test surfaces --test sheet_metal --test text -- --nocapture
+        env:
+          RYUCAD_REQUIRE_PYTHON: "1"
