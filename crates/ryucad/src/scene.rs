@@ -1133,6 +1133,9 @@ pub(crate) fn render_scene(
             continue;
         }
         let first = g.positions.len();
+        // The see-through solids' boxes: their threads' rings are lines of
+        // theirs.
+        let mut boxes = BTreeMap::new();
         for (fid, m) in meshes(session, part, None, mesh::Quality::Normal)? {
             let Ok(m) = m else { continue };
             if ask.hidden.contains(&format!("{part}/{fid}")) {
@@ -1150,6 +1153,7 @@ pub(crate) fn render_scene(
                 None => (None, BTreeMap::new()),
             };
             let body = format!("{part}/{fid}");
+            let lined = g.xray_bodies.len();
             draw_body(
                 &mut g,
                 &m,
@@ -1160,6 +1164,9 @@ pub(crate) fn render_scene(
                 (whole, &faces, look(fid.as_str()), part.as_str()),
                 (ask.labels, ask.edges, glass(&body, &body)),
             );
+            if let Some(own) = g.xray_bodies.get(lined) {
+                boxes.insert(fid.to_string(), own.corners);
+            }
             let bytes = g.bytes_with(&mut tally) + session.caches().meshes().noted_bytes();
             if bytes > budget {
                 return Err(render_past_budget(part, 1, 1, bytes, budget));
@@ -1220,8 +1227,14 @@ pub(crate) fn render_scene(
                     g.add_ring(centre, t.axis, t.ring_diameter() / 2.0, None);
                 }
                 if clear {
-                    let rings = g.lines.drain(before..);
+                    let (rings, lined) = (g.lines.split_off(before), g.xray_lines.len());
                     g.xray_lines.extend(rings);
+                    if let Some(corners) = solid.and_then(|s| boxes.get(s)) {
+                        g.xray_bodies.push(crate::render::Lined {
+                            lines: lined..g.xray_lines.len(),
+                            corners: *corners,
+                        });
+                    }
                 }
             }
         }
@@ -1625,6 +1638,7 @@ pub(crate) fn draw_body(
 ) {
     use crate::render::{self as r, Glass, Label, Line, Triangle};
     let Ok(mesh) = &m.mesh.mesh else { return };
+    let lined = g.xray_lines.len();
     // A part's own bodies stay exactly as meshed.
     let moved = *pose != ryukei::geom::Rigid::IDENTITY;
     let positions: Vec<ryukei::geom::Point3> = mesh
@@ -1821,6 +1835,21 @@ pub(crate) fn draw_body(
             }
             None => {}
         }
+    }
+    if g.xray_lines.len() > lined {
+        let (mut lo, mut hi) = ([f64::INFINITY; 3], [f64::NEG_INFINITY; 3]);
+        for p in &mesh.positions {
+            for (k, x) in [p.x, p.y, p.z].into_iter().enumerate() {
+                (lo[k], hi[k]) = (lo[k].min(x), hi[k].max(x));
+            }
+        }
+        g.xray_bodies.push(r::Lined {
+            lines: lined..g.xray_lines.len(),
+            corners: r::box_corners(lo, hi).map(|[x, y, z]| {
+                let p = pose.apply_point(ryukei::geom::Point3::new(x, y, z));
+                [p.x, p.y, p.z]
+            }),
+        });
     }
     for (i, v) in m.body.vertices().enumerate() {
         let name = m.body.vertex(v).expect("live").name.to_string();

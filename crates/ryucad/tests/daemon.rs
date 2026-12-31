@@ -104,6 +104,24 @@ fn ask(conn: &Stream, req: &Request) -> ryucad::error::Result<Value> {
     parse_rpc_response(&line)
 }
 
+/// Every file under `root` but Git's own, with its bytes.
+fn tree(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
+    let mut files = std::collections::BTreeMap::new();
+    let mut dirs = vec![root.to_path_buf()];
+    while let Some(dir) = dirs.pop() {
+        for e in std::fs::read_dir(&dir).unwrap() {
+            let path = e.unwrap().path();
+            if path.file_name().is_some_and(|n| n == ".git") {
+            } else if path.is_dir() {
+                dirs.push(path);
+            } else {
+                files.insert(path.clone(), std::fs::read(&path).unwrap());
+            }
+        }
+    }
+    files
+}
+
 fn exited(child: &mut Child, within: Duration) -> bool {
     let t = Instant::now();
     while t.elapsed() < within {
@@ -383,52 +401,50 @@ fn a_daemon_asked_to_stop_goes_while_a_request_holds_its_lock() {
 }
 
 /// #2588: another request is answered while `branch.list` counts how far
-/// a repository's branches are from its head: a long walk, made without
-/// the daemon's lock.
+/// a repository's branches are from its head: that is done without the
+/// daemon's lock. The daemon counts nothing until the test lets it, so
+/// the machine's speed doesn't matter (#2614).
 #[test]
 fn a_request_is_answered_while_branches_are_counted() {
     let f = fixture();
-    let git = |args: &[&str], stdin: &str| {
-        let mut c = ryupdm::git_env::isolated()
+    let git = |args: &[&str]| {
+        let done = ryupdm::git_env::isolated()
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
             .args(args)
             .current_dir(&f.root)
-            .stdin(Stdio::piped())
-            .spawn()
+            .status()
             .unwrap();
-        c.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
-        assert!(c.wait().unwrap().success(), "git {args:?}");
+        assert!(done.success(), "git {args:?}");
     };
-    // 20,000 commits on main, and four branches at the first one.
-    let mut history = String::new();
-    for n in 0..20_000 {
-        history += &format!(
-            "commit refs/heads/main\nmark :{}\ncommitter T <t@example.com> {} +0000\ndata 0\n\n",
-            n + 1,
-            1_700_000_000 + n
-        );
-    }
-    for b in 0..4 {
-        history += &format!("reset refs/heads/old{b}\nfrom :1\n\n");
-    }
-    git(&["init", "-q", "-b", "main"], "");
-    git(&["fast-import", "--quiet"], &history);
-    let mut d = f.start(600);
+    git(&["init", "-q", "-b", "main"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "first"]);
+    git(&["branch", "old"]);
+    git(&["commit", "-q", "--allow-empty", "-m", "second"]);
+    let held = f.run.with_file_name("held");
+    std::fs::write(&held, b"").unwrap();
+    let hold = held.to_str().unwrap();
+    let mut d = f.start_with(600, &[(ryucad::branch::TEST_HOLD_VAR, hold)]);
     let (lister, other) = (f.connect().unwrap(), f.connect().unwrap());
-    // The project is open before the counting starts.
+    // The counting is apart only once the project is open.
     ask(&other, &Request::PartList {}).unwrap();
-    let listed = std::thread::spawn(move || {
-        let v = ask(&lister, &Request::BranchList {}).unwrap();
-        (v, Instant::now())
+    let listed = std::thread::spawn(move || ask(&lister, &Request::BranchList {}).unwrap());
+    let reached = held.with_added_extension("reached");
+    f.wait_until(|| reached.exists());
+    let (answered, answer) = std::sync::mpsc::channel();
+    let asked = std::thread::spawn(move || {
+        let _ = answered.send(ask(&other, &Request::PartList {}).is_ok());
+        other
     });
-    // Time for the listing to start, far less than its counting takes.
-    std::thread::sleep(Duration::from_millis(50));
-    ask(&other, &Request::PartList {}).unwrap();
-    let answered = Instant::now();
-    let (v, at) = listed.join().unwrap();
+    let got = answer.recv_timeout(Duration::from_secs(60));
+    // Let go of before anything is said, so that nothing hangs.
+    let counted = listed.is_finished();
+    std::fs::remove_file(&held).unwrap();
+    let (v, other) = (listed.join().unwrap(), asked.join().unwrap());
+    assert_eq!(got, Ok(true), "the request waited for the counting");
+    assert!(!counted, "the listing didn't wait for its counts");
     let old = &v["branches"][1];
-    assert_eq!(old["name"], "old0", "{v}");
-    assert_eq!((&old["ahead"], &old["behind"]), (&0.into(), &19_999.into()));
-    assert!(answered < at, "the request waited for the counting");
+    assert_eq!(old["name"], "old", "{v}");
+    assert_eq!((&old["ahead"], &old["behind"]), (&0.into(), &1.into()));
     ask(&other, &Request::DaemonShutdown {}).unwrap();
     assert!(exited(&mut d, Duration::from_secs(10)));
 }
@@ -1842,6 +1858,47 @@ fn writes_kept_waiting_together_are_busy_together() {
     });
     let took = start.elapsed();
     assert!(took >= limit && took < limit * 4, "{took:?}");
+    cli(&f, &["daemon", "stop"]);
+    d.wait().unwrap();
+}
+
+/// #2620: a write whose client went (Ctrl+C, killed) while it waited for
+/// another process's lock is never made: the project is as it was, and the
+/// activity log says nothing of it.
+#[test]
+fn a_waiting_write_whose_client_went_is_never_made() {
+    let f = fixture();
+    let mut d = f.start_with(600, &[]);
+    assert_eq!(cli(&f, &["part", "create", "kept"])["ok"], true);
+    let state = |f: &Fixture| {
+        let log = cli(f, &["activity"]);
+        assert_eq!(log["ok"], true, "{log}");
+        (tree(&f.root), log["result"].clone())
+    };
+    let before = state(&f);
+    let created = |n: u64| {
+        let conn = f.connect().unwrap();
+        let v = ask(&conn, &Request::DaemonStatus { timings: true }).unwrap();
+        v["timings"]["methods"]["part.create"]["count"] == n
+    };
+    assert!(created(1));
+    let held = with_env(&f.run, || {
+        ryu_session::lock::try_take::<ryucad::Cad>(&f.root, "import").unwrap()
+    });
+    let req = Request::PartCreate {
+        part: "late".into(),
+        kind: None,
+    };
+    let mut conn = f.connect().unwrap();
+    conn.write_all(format!("{}\n", rpc_request(1, &req)).as_bytes())
+        .unwrap();
+    drop(conn);
+    // It ends while the lock is still held.
+    f.wait_until(|| created(2));
+    drop(held);
+    assert_eq!(state(&f), before);
+    // The next one is made as ever.
+    assert_eq!(cli(&f, &["part", "create", "late"])["ok"], true);
     cli(&f, &["daemon", "stop"]);
     d.wait().unwrap();
 }

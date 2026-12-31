@@ -1,120 +1,117 @@
 //! The Conflicts tile: a merge's conflicts, each with its sides and
 //! repairs.
 
+use crate::core::merge;
 use crate::core::workspace::Workspace;
+use crate::ui::form;
+use crate::ui::modes::allowed;
 use crate::ui::view::View;
 use eframe::egui;
+use ryu_app::panel::table::Tone;
+use ryu_app::panel::{self, Pairs};
 
-/// A value of a conflict's side, short enough for the panel.
-pub(crate) fn side(v: &serde_json::Value) -> String {
-    let text = match v {
-        serde_json::Value::String(s) => s.clone(),
-        v => v.to_string(),
-    };
-    match text.char_indices().nth(120) {
-        Some((i, _)) => format!("{}…", &text[..i]),
-        None => text,
-    }
-}
-
-/// The merge Git is in the middle of: each conflict with what it
-/// concerns, its sides and who caused it, and a button per choice and
-/// planned repair (`merge.resolve`); `merge_broke` conflicts are fixed in
-/// the model. "Show" chooses the feature and marks the entities it
-/// concerns.
+/// The merge Git is in the middle of: a strip for each conflict, with what
+/// it concerns, its sides and who caused it, and a button per choice and
+/// planned repair (`merge.resolve`), where the window's mode allows them;
+/// `merge_broke` conflicts are fixed in the model. "Show" chooses the
+/// feature and marks the entities it concerns.
 pub fn merge(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
     let gate = ws.control("merge.resolve");
     let Some(m) = &ws.branches.merge else { return };
-    ui.heading(format!("{} in progress", m.step()));
-    ui.label(m.summary());
-    ui.weak(
-        "ryucad never stages or commits: once everything is settled, git add the files and commit.",
-    );
+    let left = match (m.error.is_some(), m.conflicts().len()) {
+        (true, _) => String::new(),
+        (false, 0) => "settled".to_owned(),
+        (false, n) => format!("{n} left"),
+    };
+    let title = super::capital(&format!("{} in progress", m.step()));
+    panel::strip(ui, None, &title, &left);
+    let mut words = Vec::new();
     if let Some(e) = m.error.as_ref().or(m.failed.as_ref()) {
-        ui.colored_label(ui.visuals().error_fg_color, &e.message);
+        words.push((Tone::Bad, e.message.clone()));
     }
-    let mut act: Option<(String, String, Option<String>)> = None;
+    if m.error.is_some() || m.conflicts().is_empty() {
+        words.push((Tone::Weak, m.summary()));
+    }
+    let reminder =
+        "ryucad never stages or commits: once everything is settled, git add the files and commit.";
+    words.push((Tone::Weak, reminder.to_owned()));
+    form::words(ui, &words);
+    if m.resolving {
+        panel::section(ui, |ui| ui.spinner());
+    }
+    let mut act: Option<(String, merge::Button)> = None;
     let mut show: Option<serde_json::Value> = None;
     for c in m.conflicts() {
         let id = c["id"].as_str().unwrap_or_default();
         let concerns = &c["concerns"];
-        egui::CollapsingHeader::new(crate::core::merge::title(c))
-            .id_salt(("conflict", id))
-            .show(ui, |ui| {
-                ui.label(c["message"].as_str().unwrap_or_default());
-                ui.weak(format!(
-                    "caused by {}",
-                    c["cause"].as_str().unwrap_or("both")
-                ));
-                for k in ["base", "ours", "theirs"] {
-                    if let Some(v) = c.get(k) {
-                        ui.label(format!("{k}: {}", side(v)));
-                    }
+        let feature = concerns["feature"].as_str();
+        let icon = (concerns["part"].as_str().zip(feature))
+            .and_then(|(p, f)| super::feature_icon(ws, p, f));
+        panel::strip(ui, icon, &merge::concerned(c), merge::kind(c));
+        panel::section(ui, |ui| {
+            let message = c["message"].as_str().unwrap_or_default();
+            ui.add(egui::Label::new(message).wrap());
+            let pairs = Pairs::new(ui);
+            for (what, text) in merge::facts(c) {
+                pairs.text(ui, what, &text);
+            }
+            if let Some(h) = merge::hint(c) {
+                ui.add(egui::Label::new(egui::RichText::new(h).weak()).wrap());
+            }
+        });
+        let buttons = match allowed(&gate) {
+            true => merge::buttons(c),
+            false => Vec::new(),
+        };
+        if buttons.is_empty() && feature.is_none() {
+            continue;
+        }
+        panel::buttons(ui, |ui| {
+            for b in buttons {
+                let button = egui::Button::new(&b.0);
+                if crate::ui::modes::gated_if(ui, &gate, !m.resolving, button).clicked() {
+                    act = Some((id.to_owned(), b));
                 }
-                if let Some(h) = crate::core::merge::hint(c) {
-                    ui.weak(h);
-                }
-                ui.horizontal_wrapped(|ui| {
-                    let choices = c["choices"].as_array().into_iter().flatten();
-                    for choice in choices.filter_map(|x| x.as_str()) {
-                        let label = match choice {
-                            "ours" => "Take ours",
-                            "theirs" => "Take theirs",
-                            // A value is typed: the CLI's `--value`.
-                            _ => continue,
-                        };
-                        if crate::ui::modes::gated_if(
-                            ui,
-                            &gate,
-                            !m.resolving,
-                            egui::Button::new(label),
-                        )
-                        .clicked()
-                        {
-                            act = Some((id.to_owned(), choice.to_owned(), None));
-                        }
-                    }
-                    for r in c["repairs"].as_array().into_iter().flatten() {
-                        let summary = r["summary"].as_str().unwrap_or("Repair");
-                        let button = egui::Button::new(summary);
-                        if crate::ui::modes::gated_if(ui, &gate, !m.resolving, button).clicked() {
-                            let rid = r["id"].as_str().map(str::to_owned);
-                            act = Some((id.to_owned(), "repair".to_owned(), rid));
-                        }
-                    }
-                    if concerns["feature"].is_string() && ui.button("Show").clicked() {
-                        show = Some(concerns.clone());
-                    }
-                });
-            });
+            }
+            if feature.is_some() && ui.button("Show").clicked() {
+                show = Some(concerns.clone());
+            }
+        });
     }
-    let settled = m.settled();
-    if !settled.is_empty() {
-        ui.label(format!(
-            "Settled, waiting for git add: {}",
-            settled.join(", ")
-        ));
+    let owned = |l: Vec<&str>| l.into_iter().map(str::to_owned).collect::<Vec<_>>();
+    let failing = m.status["already_failing"].as_array();
+    let failing: Vec<String> = (failing.into_iter().flatten())
+        .map(|f| {
+            format!(
+                "{}/{} ({})",
+                f["part"].as_str().unwrap_or_default(),
+                f["feature"].as_str().unwrap_or_default(),
+                f["error"].as_str().unwrap_or_default()
+            )
+        })
+        .collect();
+    for (title, what, list) in [
+        ("Settled", "Waiting for git add:", owned(m.settled())),
+        (
+            "Not in Git yet",
+            "Add them, or move them out, before committing:",
+            owned(m.untracked()),
+        ),
+        (
+            "Failed before the merge",
+            "The merge didn't break these:",
+            failing,
+        ),
+    ] {
+        if list.is_empty() {
+            continue;
+        }
+        panel::strip(ui, None, title, &list.len().to_string());
+        let mut words = vec![(Tone::Weak, what.to_owned())];
+        words.extend(list.into_iter().map(|l| (Tone::Plain, l)));
+        form::words(ui, &words);
     }
-    let untracked = m.untracked();
-    if !untracked.is_empty() {
-        ui.weak(format!(
-            "Not in Git yet (add them, or move them out, before committing): {}",
-            untracked.join(", ")
-        ));
-    }
-    for f in m.status["already_failing"].as_array().into_iter().flatten() {
-        ui.weak(format!(
-            "{}/{} already failed before the merge ({})",
-            f["part"].as_str().unwrap_or_default(),
-            f["feature"].as_str().unwrap_or_default(),
-            f["error"].as_str().unwrap_or_default()
-        ));
-    }
-    if m.resolving {
-        ui.spinner();
-    }
-    ui.separator();
-    if let Some((id, choice, repair)) = act {
+    if let Some((id, (_, choice, repair))) = act {
         ws.resolve(&id, &choice, repair.as_deref());
     }
     if let Some(c) = show {

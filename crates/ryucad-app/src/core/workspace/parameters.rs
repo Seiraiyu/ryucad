@@ -13,6 +13,8 @@ pub struct Parameters {
     /// The Equations tile's table, once it is open (see `show_equations`).
     pub equations: Option<Equations>,
     pub(super) equations_open: bool,
+    /// Moves when the Equations tile's rows are read again.
+    pub equations_rev: u64,
 }
 
 impl Workspace {
@@ -203,6 +205,7 @@ impl Parameters {
                 }
             }
             (Asked::Equations(why), Ok(a)) => {
+                self.equations_rev += 1;
                 let Some(now) = &self.equations else {
                     self.equations = Some(Equations::from_list(&a.result, unit));
                     return;
@@ -239,6 +242,7 @@ impl Parameters {
                 });
             }
             (Asked::Equations(_), Err(e)) => {
+                self.equations_rev += 1;
                 let mut table = self.equations.take().unwrap_or_default();
                 table.saving = None;
                 table.error = Some(e);
