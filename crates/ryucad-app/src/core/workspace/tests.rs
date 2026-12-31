@@ -640,3 +640,16 @@ fn a_forms_faces_are_kept_by_place() {
     // Every face of the form is still what choosing it paints.
     assert_eq!(m.faces[&("p".to_owned(), "plate".to_owned())].len(), 3);
 }
+
+/// Few bodies go 4 to a request; many go in at most 256 requests, each of
+/// which looks the whole model over in the daemon.
+#[test]
+fn how_many_bodies_go_to_a_mesh_request_and_on_how_many_connections() {
+    for (n, each) in [(1, 4), (800, 4), (1_024, 4), (4_000, 16), (10_000, 40)] {
+        assert_eq!(mesh_batch(n), each);
+    }
+    assert_eq!(
+        [0, 1, 10, 32, 40, 256].map(mesh_connections),
+        [1, 1, 10, 32, 32, 32]
+    );
+}

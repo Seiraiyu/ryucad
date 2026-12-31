@@ -19,6 +19,7 @@ pub mod layout;
 pub mod link;
 pub mod palette;
 pub mod people;
+mod pool;
 pub mod sheet;
 pub mod shell;
 pub mod status;

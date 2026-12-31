@@ -631,7 +631,7 @@ pub struct Made {
 }
 
 impl Pending {
-    /// Makes the meshes, in parallel, as [`Cache::get_all`] would.
+    /// Makes the meshes, side by side, as [`Cache::get_all`] would.
     pub fn make(self) -> Made {
         self.make_for(&Job::default())
     }
@@ -640,7 +640,6 @@ impl Pending {
     /// bodies not yet begun aren't meshed (the request then answers
     /// `cancelled` at its own boundary).
     pub fn make_for(self, job: &Job) -> Made {
-        use rayon::prelude::*;
         let (disk, quality) = (self.disk.as_deref(), self.quality);
         let params = |f: &Feature, b: &Built| quality.params(diagonal(f, &b.body));
         prefetch(
@@ -650,16 +649,16 @@ impl Pending {
                 .map(|(f, b)| (b.hash.as_str(), params(f, b))),
         );
         let stage = job.begin(Phase::Mesh, "bodies", self.items.len());
-        let meshes = self
-            .items
-            .par_iter()
-            .filter_map(|(f, b)| {
-                stage.step(|| b.hash.clone()).ok()?;
-                let m = make_with(disk, b, params(f, b), job);
-                cut_short(&m).ok()?;
-                Some((b.hash.clone(), Arc::new(m)))
-            })
-            .collect();
+        // Each in a lane, so a quick body never waits for a slow one that
+        // shares its threads (#2492).
+        let made = crate::lanes::each(self.items.len(), |i| {
+            let (f, b) = &self.items[i];
+            stage.step(|| b.hash.clone()).ok()?;
+            let m = make_with(disk, b, params(f, b), job);
+            cut_short(&m).ok()?;
+            Some((b.hash.clone(), Arc::new(m)))
+        });
+        let meshes = made.into_iter().flatten().collect();
         Made { quality, meshes }
     }
 }

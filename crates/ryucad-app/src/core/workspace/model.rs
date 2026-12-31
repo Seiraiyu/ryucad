@@ -379,7 +379,7 @@ impl Workspace {
         self.fetch_holes(part);
     }
 
-    /// Fetches display meshes by the batch (`MESH_BATCH` to a request, a
+    /// Fetches display meshes by the batch (`mesh_batch` to a request, a
     /// part's solids as an assembly's occurrences, #801), at
     /// [`Model::fetch_level`]: a part with one changed feature sends one
     /// mesh, and a body already asked for at its current hash isn't asked
@@ -420,7 +420,7 @@ impl Workspace {
                 self.fetch_one(&part, label, quality.clone(), key.clone(), hash.clone());
                 continue;
             }
-            for batch in asked.chunks(MESH_BATCH) {
+            for batch in asked.chunks(mesh_batch(asked.len())) {
                 let req = Request::MeshGet {
                     part: part.clone(),
                     feature: None,
@@ -436,7 +436,8 @@ impl Workspace {
                     .iter()
                     .map(|(k, h, _)| (k.clone(), h.clone()))
                     .collect();
-                self.send(req, Route::Model(model::Asked::Meshes(asked)));
+                let why = Route::Model(model::Asked::Meshes(asked));
+                self.send_meshes(req, why, batch.len());
             }
         }
     }
@@ -488,12 +489,12 @@ impl Workspace {
             before: None,
         };
         self.model.mesh_requests += 1;
-        self.send(req, Route::Model(model::Asked::Mesh(key, hash)));
+        self.send_meshes(req, Route::Model(model::Asked::Mesh(key, hash)), 1);
     }
 
     /// Fetches bodies' meshes at the levels of detail the view wants,
     /// in the order given (nearest first), each body and level once: a
-    /// part's bodies at one level by the batch (`MESH_BATCH` to a
+    /// part's bodies at one level by the batch (`mesh_batch` to a
     /// request), meshed side by side as first meshes are (#876: a
     /// flattened board's 4,300 refinements went one request a body, on
     /// about one core). A part's lone body, and an assembly's own key,
@@ -523,7 +524,7 @@ impl Workspace {
             }
         }
         for ((part, level), bodies) in groups {
-            for batch in bodies.chunks(MESH_BATCH) {
+            for batch in bodies.chunks(mesh_batch(bodies.len())) {
                 self.fetch_level(&part, batch.to_vec(), level);
             }
         }
@@ -551,8 +552,9 @@ impl Workspace {
             before: None,
         };
         self.model.level_requests += 1;
-        let hashes = bodies.into_iter().map(|(_, h)| h).collect();
-        self.send(req, Route::Model(model::Asked::Levels(hashes, level)));
+        let hashes: Vec<String> = bodies.into_iter().map(|(_, h)| h).collect();
+        let n = hashes.len();
+        self.send_meshes(req, Route::Model(model::Asked::Levels(hashes, level)), n);
     }
 
     /// The part `id`, if the window knows it.
@@ -972,6 +974,8 @@ impl Model {
                 };
                 let bodies = match decoded {
                     Ok(Some(Ok(bodies))) => bodies,
+                    // Said once, where it was cancelled.
+                    Err(e) if e.code == Code::Cancelled => Vec::new(),
                     Ok(Some(Err(e))) | Err(e) => {
                         fx.fail(e);
                         Vec::new()
@@ -1044,6 +1048,12 @@ impl Model {
                         e.message += &format!(" (and {more} more in {part})");
                     }
                     fx.fail(e);
+                }
+            }
+            // Cancelled, which is said where it was: not asked for again.
+            Err(e) if e.code == Code::Cancelled => {
+                for (key, _) in &asked {
+                    self.mesh_retries.remove(key);
                 }
             }
             // A batch that failed is asked again a body at a time: one

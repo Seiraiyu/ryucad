@@ -114,6 +114,7 @@ pub mod insert;
 pub mod inspect;
 pub mod interference;
 pub mod kind;
+mod lanes;
 pub mod live;
 pub mod loft;
 pub mod manufacture;

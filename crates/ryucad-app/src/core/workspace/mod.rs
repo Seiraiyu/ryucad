@@ -58,7 +58,29 @@ pub mod view;
 pub const LOAD_WHOLE: usize = 200;
 
 /// How many of an assembly's bodies one `mesh.get` asks for.
-const MESH_BATCH: usize = 256;
+const MESH_BATCH: usize = 4;
+/// How many requests the bodies asked for at once are at most cut into:
+/// more bodies go more to a request. Each request looks a whole part or
+/// assembly over in the daemon, so a request for every 4 of 10,000
+/// occurrences would cost the square of them.
+const MESH_REQUESTS: usize = 256;
+/// The most connections a window asks for meshes on, whatever its threads:
+/// the daemon runs two threads for each and holds a file, of which macOS
+/// gives a process 256 by default, and several windows may be open. A slow
+/// body keeps about one thread busy, so past this many threads a model of
+/// nothing but slow bodies leaves some idle.
+const MESH_CONNECTIONS: usize = 32;
+
+/// How many of `n` bodies go to a request.
+fn mesh_batch(n: usize) -> usize {
+    MESH_BATCH.max(n.div_ceil(MESH_REQUESTS))
+}
+
+/// How many connections meshes are asked for on, on a machine of `threads`:
+/// as many as it has, so that slow bodies keep each busy.
+fn mesh_connections(threads: usize) -> usize {
+    threads.clamp(1, MESH_CONNECTIONS)
+}
 
 /// Which sub-state an answer goes to (design 541, "Typed handles"): one
 /// route per sub-state, holding its own `Asked`, plus a proposal (which
@@ -744,6 +766,30 @@ impl Workspace {
         self.pending.insert(ticket, why);
     }
 
+    /// Asks for the meshes of `bodies` bodies, on one of the connections
+    /// kept for them, so that slow bodies hold back neither the window's
+    /// other requests nor each other (#2492).
+    fn send_meshes(&mut self, req: Request, why: Route, bodies: usize) {
+        let part = req.params()["part"].as_str().map(str::to_owned);
+        let token = self.progress.token();
+        let ask = Ask {
+            progress: true,
+            token: Some(token.clone()),
+        };
+        let threads = std::thread::available_parallelism().map_or(1, |n| n.get());
+        let ticket = self.link.send_side(req, ask, mesh_connections(threads));
+        let label = crate::core::progress::label("mesh.get", part.as_deref());
+        self.progress
+            .started_mesh(ticket, &token, label, bodies as u64, Instant::now());
+        self.pending.insert(ticket, why);
+    }
+
+    /// How many connections meshes are being asked for on now: none a
+    /// second after the last came.
+    pub fn mesh_connections_open(&self) -> usize {
+        self.link.sides()
+    }
+
     /// [`Workspace::send`] on the link's second connection: for requests
     /// that may wait on another repository. Long, so the status line shows
     /// their progress and Cancel.
@@ -762,8 +808,19 @@ impl Workspace {
     }
 
     /// Cancels the long request the status line shows: it stops at its
-    /// next boundary and answers `cancelled`.
+    /// next boundary and answers `cancelled`. Meshing stops whole, what
+    /// isn't asked yet with it.
     pub fn cancel(&mut self) {
+        if self.progress.meshing() {
+            self.progress.cancel();
+            let e = Error::new(Code::Cancelled, "meshing stopped before it was done");
+            for ticket in self.link.stop_side() {
+                let answer = Err(e.clone());
+                self.handle(Event::Answer { ticket, answer });
+            }
+            self.fail(e);
+            return;
+        }
         if let Some(token) = self.progress.cancel() {
             self.link.cancel(&token);
         }
@@ -1242,7 +1299,7 @@ impl Workspace {
         match e {
             Event::Note { .. } if self.deaf => {}
             Event::Answer { ticket, answer } => {
-                if let Some(m) = self.progress.answered(ticket) {
+                if let Some(m) = self.progress.answered(ticket, Instant::now()) {
                     let now = Instant::now();
                     let long = now.saturating_duration_since(m.started) >= DONE_TOAST_AFTER;
                     if !self.focused && long && answer.is_ok() {
