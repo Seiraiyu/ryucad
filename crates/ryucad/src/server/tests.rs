@@ -3472,6 +3472,43 @@ fn a_file_a_stopped_write_never_reached_isnt_in_its_entry() {
     assert_eq!(kept, theirs);
 }
 
+/// A file a stopped request had deleted comes back with `undo`, the same
+/// bytes.
+#[test]
+fn undoing_a_stopped_write_brings_back_a_deleted_file() {
+    let (dir, _) = fresh();
+    let root = dir.path().canonicalize().unwrap();
+    let (mut slot, mut live) = (None, Live::new());
+    let mut ask = |live: &mut Live, method: &str, params: Value| {
+        let req = Request::from_rpc(method, Some(params)).unwrap();
+        handle_safely(&mut slot, Some(live), None, &root, req).map(|a| a.result)
+    };
+    ask(&mut live, "part.create", json!({"part": "p"})).unwrap();
+    let cube = json!({"part": "p", "id": "b", "type": "box", "params": {"x": 1, "y": 1, "z": 1}});
+    ask(&mut live, "feature.add", cube).unwrap();
+    // As somebody wrote it by hand: not the bytes ryucad would write.
+    let rel = "parts/p/features/b.json";
+    let at = rel.split('/').fold(root.clone(), |p, s| p.join(s));
+    let by_hand = std::fs::read_to_string(&at).unwrap() + "\n\n";
+    std::fs::write(&at, &by_hand).unwrap();
+    ryu_doc::testing::panic_after_writing(&at);
+    let ops = json!({"ops": [
+        {"method": "feature.delete", "params": {"part": "p", "id": "b"}},
+        {"method": "part.create", "params": {"part": "q"}},
+    ]});
+    let e = ask(&mut live, "batch", ops).expect_err("it stops partway");
+    assert_eq!(e.code, Code::Internal);
+    assert!(
+        e.details["written"]
+            .as_array()
+            .unwrap()
+            .contains(&json!(rel))
+    );
+    assert!(!at.exists());
+    ask(&mut live, "undo", json!({})).unwrap();
+    assert_eq!(std::fs::read_to_string(&at).unwrap(), by_hand);
+}
+
 #[test]
 fn a_write_stopped_partway_with_no_daemon_says_what_git_can_do() {
     let (dir, _) = fresh();
