@@ -143,6 +143,8 @@ fn a_drawing_is_written_again_after_the_daemon_went_during_a_write() {
     frames(&mut ws, |ws| ws.lost);
     assert!(!ws.drawings.writing());
     frames(&mut ws, |ws| !ws.lost && ws.idle());
+    // Connected again, a window is in View.
+    ws.set_mode(ryucad_app::core::modes::Mode::Edit);
     ws.drag_drawing(&v1, [0.0, 7.0]);
     frames(&mut ws, |ws| ws.idle());
     assert_eq!(at(&ws), [from[0], from[1] + 7.0]);
