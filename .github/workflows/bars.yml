@@ -33,4 +33,9 @@ jobs:
             echo "round $r load $(cut -d' ' -f1-3 /proc/loadavg)"
           done
           cat r.txt
-          python3 $GITHUB_WORKSPACE/timing/sum.py r.txt
+      - uses: actions/upload-artifact@v4
+        with:
+          name: timing-raw
+          path: ${{ runner.temp }}/r.txt
+      - name: summary
+        run: python3 timing/sum.py $RUNNER_TEMP/r.txt
