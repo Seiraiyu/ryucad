@@ -33,6 +33,9 @@ pub struct Kept {
     pub section: section::Planes,
     pub motion: motion::Lines,
     pub measures: measures::Lines,
+    pub properties: properties::Lines,
+    pub parameters: parameters::Lines,
+    pub equations: equations::Lines,
 }
 
 /// Draws tile `id`'s contents.
@@ -82,8 +85,12 @@ pub fn show(
             crate::ui::modes::frame(ui, &o.ws, o.view.rect, &p);
         }
         "tree" => tree::tree(ui, &mut o.ws, &mut o.view),
-        "properties" => scroll(ui, &mut |ui| properties::properties(ui, &mut o.ws)),
-        "parameters" => scroll(ui, &mut |ui| parameters::parameters(ui, &mut o.ws, &o.view)),
+        "properties" => panel(ui, &mut |ui| {
+            properties::properties(ui, &mut o.ws, &mut o.kept.properties)
+        }),
+        "parameters" => panel(ui, &mut |ui| {
+            parameters::parameters(ui, &mut o.ws, &o.view, &mut o.kept.parameters)
+        }),
         "part" => scroll(ui, &mut |ui| {
             part::part_section(ui, &mut o.ws, &o.view);
             ui.separator();
@@ -128,7 +135,9 @@ pub fn show(
         "motion" => panel(ui, &mut |ui| {
             motion::motion(ui, &mut o.ws, &mut o.view, &mut o.kept.motion)
         }),
-        "equations" => scroll(ui, &mut |ui| equations::equations(ui, &mut o.ws)),
+        "equations" => panel(ui, &mut |ui| {
+            equations::equations(ui, &mut o.ws, &mut o.kept.equations)
+        }),
         "drawings" => drawings::drawings(ui, &mut o.ws, &mut o.view),
         "annotations" => scroll(ui, &mut |ui| {
             annotations::annotations(ui, &mut o.ws, &mut o.view)

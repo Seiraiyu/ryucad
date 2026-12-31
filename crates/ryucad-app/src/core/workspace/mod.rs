@@ -156,8 +156,10 @@ pub struct Made {
     /// Faces whose origin is the feature's `wall_of` (a thicken's walls):
     /// painted in place of all it made.
     pub walls: std::collections::BTreeMap<BodyKey, std::collections::BTreeSet<String>>,
-    /// A form's faces by place (`origin.form_at`: a point, a bead's first
-    /// path entity, a loop's entity), for its panel's hover (#1510).
+    /// The faces it made by what each is of, for its panel's hover: a
+    /// form's place (`origin.form_at`: a point, a bead's first path
+    /// entity, a loop's entity, #1510), a hole's point (`origin.point`),
+    /// or the stable name of an edge a blend replaced (`origin.replaces`).
     pub places: std::collections::BTreeMap<
         String,
         std::collections::BTreeMap<BodyKey, std::collections::BTreeSet<String>>,
@@ -220,8 +222,14 @@ impl Made {
                 if e["origin"]["feature"] != feature.1.as_str() {
                     continue;
                 }
-                if let (Some(site), Some(n)) = (e["origin"]["form_at"].as_str(), e["name"].as_str())
-                {
+                let Some(n) = e["name"].as_str() else {
+                    continue;
+                };
+                let o = &e["origin"];
+                let sites = (o["replaces"].as_array().into_iter().flatten())
+                    .chain([&o["form_at"], &o["point"]])
+                    .filter_map(Value::as_str);
+                for site in sites {
                     places
                         .entry(site.to_owned())
                         .or_default()
@@ -267,7 +275,7 @@ impl Made {
         }
     }
 
-    /// The faces at form place `site`, as references (`p/plate/<name>`).
+    /// The faces it made at `site`, as references (`p/plate/<name>`).
     pub fn place_faces(&self, site: &str) -> Vec<String> {
         self.places
             .get(site)

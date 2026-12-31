@@ -11,6 +11,7 @@ use crate::core::edit::{Changed, Choice, Field, Flag};
 use crate::ui::icon::{self, Icon};
 use eframe::egui::{self, Color32, RichText};
 use ryu_app::panel::Pairs;
+use ryu_app::panel::table::{Tone, Typed};
 
 /// What the keyboard asked of a form this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -22,7 +23,7 @@ pub struct Keys {
 }
 
 impl Keys {
-    fn take(&mut self, ui: &egui::Ui, r: &egui::Response) {
+    pub fn take(&mut self, ui: &egui::Ui, r: &egui::Response) {
         // egui lets go of a single-line field on Enter and Esc.
         if r.lost_focus() {
             let (enter, esc) = ui.input(|i| {
@@ -35,6 +36,55 @@ impl Keys {
             self.revert |= esc;
         }
     }
+}
+
+/// An expression's field in a table's cell, `name` said for it: framed as
+/// a form's is, by what is `typed` in it.
+pub fn cell(ui: &mut egui::Ui, name: &str, f: &mut Field, typed: Typed) -> egui::Response {
+    let (dirty, wrong) = (f.dirty(), matches!(typed, Typed::Wrong(_)));
+    let edit = egui::TextEdit::singleline(&mut f.text).font(egui::TextStyle::Monospace);
+    let width = ui.available_width();
+    let r = Rows::framed(ui, edit, width, dirty, wrong);
+    ui.ctx()
+        .accesskit_node_builder(r.id, |b| b.set_label(name.to_owned()));
+    if r.changed() {
+        f.error = None;
+        // Its row's mark and ✓ are the next frame's.
+        ui.ctx().request_repaint();
+    }
+    match dirty {
+        true => r.on_hover_text(format!("was {}", f.read)),
+        false => r,
+    }
+}
+
+/// What is typed in `f`: why it can't be written, from its syntax or the
+/// daemon's refusal, or that it was changed.
+pub fn typed(f: &Field) -> Typed {
+    match (f.error.clone(), f.dirty()) {
+        (Some(e), _) => Typed::Wrong(e),
+        (None, true) => f.syntax().map_or(Typed::Changed, Typed::Wrong),
+        (None, false) => Typed::Same,
+    }
+}
+
+/// The lines under a table: each what is wrong with a row or worth
+/// knowing about it, beginning with its name.
+pub fn words(ui: &mut egui::Ui, words: &[(Tone, String)]) {
+    if words.is_empty() {
+        return;
+    }
+    ryu_app::panel::section(ui, |ui| {
+        for (tone, w) in words {
+            let v = ui.visuals();
+            let colour = match tone {
+                Tone::Bad => v.error_fg_color,
+                Tone::Warning => v.warn_fg_color,
+                _ => v.weak_text_color(),
+            };
+            ui.add(egui::Label::new(RichText::new(w).color(colour)).wrap());
+        }
+    });
 }
 
 /// The accent a dirty field's mark and frame take.
@@ -596,6 +646,40 @@ pub fn foot(
             Gate::Send => ui.add_enabled(ok, apply).on_hover_text("Enter in a field"),
         };
         out.apply = r.clicked();
+        if saving {
+            ui.spinner();
+        }
+    });
+    out
+}
+
+/// [`foot`] in a panel: Apply, the main one, then Revert, and neither
+/// where the window's mode doesn't let it write. `tip` is what Apply says
+/// on hover besides that it only suggests.
+pub fn acts(
+    ui: &mut egui::Ui,
+    dirty: bool,
+    saving: bool,
+    names: (&str, &str),
+    tip: &str,
+    gate: &crate::core::modes::Gate,
+) -> Foot {
+    let mut out = Foot::default();
+    if !crate::ui::modes::allowed(gate) {
+        return out;
+    }
+    ryu_app::panel::buttons(ui, |ui| {
+        let ok = dirty && !saving;
+        let apply = ryu_app::buttons::main(ok, names.0);
+        let tip = match crate::ui::modes::note(gate) {
+            "" => tip.to_owned(),
+            note => format!("{tip}\n{note}"),
+        };
+        out.apply = ui.add_enabled(ok, apply).on_hover_text(tip).clicked();
+        out.revert = ui
+            .add_enabled(ok, egui::Button::new(names.1))
+            .on_hover_text("Esc in a field")
+            .clicked();
         if saving {
             ui.spinner();
         }

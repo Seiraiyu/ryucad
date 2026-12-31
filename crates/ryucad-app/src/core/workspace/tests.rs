@@ -640,3 +640,20 @@ fn a_forms_faces_are_kept_by_place() {
     // Every face of the form is still what choosing it paints.
     assert_eq!(m.faces[&("p".to_owned(), "plate".to_owned())].len(), 3);
 }
+
+#[test]
+fn a_blends_faces_are_kept_by_edge_and_a_holes_by_point() {
+    let (a, b) = ("a".repeat(32), "b".repeat(32));
+    let v = json!({"bodies": [{"solid": "base", "edges": [], "faces": [
+        {"name": "r1", "origin": {"feature": "round", "replaces": [a]}},
+        {"name": "r2", "origin": {"feature": "round", "replaces": [b]}},
+        {"name": "t", "origin": {"feature": "base"}}]}]});
+    let m = Made::from_inspect(&("p".into(), "round".into()), "r", &v);
+    assert_eq!(m.place_faces(&a), ["p/base/r1"]);
+    assert_eq!(m.place_faces(&b), ["p/base/r2"]);
+    let v = json!({"bodies": [{"solid": "base", "edges": [], "faces": [
+        {"name": "w1", "origin": {"feature": "h", "segment": "wall", "point": "p1"}},
+        {"name": "w2", "origin": {"feature": "h", "segment": "wall", "point": "p2"}}]}]});
+    let m = Made::from_inspect(&("p".into(), "h".into()), "r", &v);
+    assert_eq!(m.place_faces("p2"), ["p/base/w2"]);
+}

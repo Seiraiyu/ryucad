@@ -1494,20 +1494,20 @@ fn the_property_panel_follows_the_shown_part() {
     h.get_by_label("boss (cylinder)").click();
     frames(&mut h, |a| a.opened().ws.forms.form.is_some());
     h.run_steps(2);
-    h.get_by_label("cylinder in part p");
+    h.get_by_label("Cylinder boss, p");
     p.ok(&["focus", "q"]);
     frames(&mut h, |a| {
         a.opened().ws.idle() && a.opened().ws.model.focus.as_deref() == Some("q")
     });
     h.run_steps(2);
-    assert!(h.query_by_label("cylinder in part p").is_none());
+    assert!(h.query_by_label("Cylinder boss, p").is_none());
     h.get_by_label("Choose a feature in the tree to see and edit it");
     p.ok(&["focus", "p"]);
     frames(&mut h, |a| {
         a.opened().ws.idle() && a.opened().ws.model.focus.as_deref() == Some("p")
     });
     h.run_steps(2);
-    h.get_by_label("cylinder in part p");
+    h.get_by_label("Cylinder boss, p");
 }
 
 #[test]
@@ -2783,7 +2783,7 @@ fn a_parameter_is_edited_in_its_panel() {
         o.ws.idle() && o.ws.parameters.params.is_some() && o.ws.model.sketches.len() == 1
     });
     h.step();
-    h.get_by_label("Parameters of p");
+    h.get_by_label("Parameters, p");
     let field = h.get_all_by_value("20 mm").next().unwrap();
     field.set_text_value_accesskit("35 mm");
     h.step();
@@ -2832,11 +2832,11 @@ fn a_project_parameter_is_edited_in_the_equations_tile() {
     });
     h.step();
     // The project's parameter, and the box's field that reads it.
-    h.get_by_label("12 mm");
+    h.get_by_label("p/base, /params/x, wall * 3, 12 mm");
     let field = h.get_all_by_value("4 mm").next().unwrap();
     field.set_text_value_accesskit("6 mm");
-    h.step();
-    h.get_by_label("Apply project").click();
+    h.run_steps(2);
+    h.get_by_label("Apply project wall").click();
     frames(&mut h, |a| {
         a.opened()
             .ws
@@ -2852,7 +2852,7 @@ fn a_project_parameter_is_edited_in_the_equations_tile() {
     // The box's field, written by its pointer.
     let field = h.get_all_by_value("wall * 3").next().unwrap();
     field.set_text_value_accesskit("wall * 2");
-    h.step();
+    h.run_steps(2);
     h.get_by_label("Apply p/base /params/x").click();
     frames(&mut h, |a| {
         a.opened()
@@ -2864,6 +2864,105 @@ fn a_project_parameter_is_edited_in_the_equations_tile() {
     });
     let shown = p.ok(&["feature", "show", "p", "base"]);
     assert_eq!(shown["params"]["x"]["value"], "wall * 2");
+}
+
+/// Design 1835: Parameters' refusals in words under its table, gone with
+/// Revert; nothing to type in View, what was typed there again after it;
+/// and each Apply says how much it writes.
+#[test]
+fn the_parameter_panels_say_what_is_wrong_and_view_shows_no_fields() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::NodeT;
+    use ryucad_app::core::modes::Mode;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_sketch();
+    let mut h = window(&p);
+    frames(&mut h, |a| a.opened().ws.idle());
+    show_tab(&mut h, "parameters");
+    frames(&mut h, |a| {
+        a.opened().ws.idle() && a.opened().ws.parameters.params.is_some()
+    });
+    h.run_steps(2);
+    let typed = |h: &Harness<'static, App>, t: &str| {
+        (h.query_all_by_role(Role::TextInput)).any(|n| n.value().as_deref() == Some(t))
+    };
+    let said = |h: &Harness<'static, App>, from: &str| {
+        h.query_all_by(|n| {
+            n.value().is_some_and(|v| v.starts_with(from))
+                || n.label().is_some_and(|v| v.starts_with(from))
+        })
+        .count()
+    };
+    let field = |h: &Harness<'static, App>, from: &str, to: &str| {
+        let f = (h.query_all_by_role(Role::TextInput)).find(|n| n.value().as_deref() == Some(from));
+        f.unwrap().set_text_value_accesskit(to);
+    };
+    field(&h, "20 mm", "nope * 2");
+    h.step();
+    h.get_by_label("Apply parameters").click();
+    frames(&mut h, |a| {
+        let p = a.opened().ws.parameters.params.as_ref().unwrap();
+        !p.saving && (p.error.is_some() || p.params.iter().any(|p| p.field.error.is_some()))
+    });
+    h.run_steps(2);
+    let p1 = h.state().opened().ws.parameters.params.clone().unwrap();
+    assert!(p1.error.is_some() || said(&h, "width: ") > 0, "{p1:?}");
+    h.get_by_label("Revert parameters").click();
+    h.run_steps(2);
+    assert!(typed(&h, "20 mm") && said(&h, "width: ") == 0);
+    // Its fault as it is typed is said the same way.
+    field(&h, "20 mm", "2 * (3 mm");
+    h.run_steps(2);
+    assert!(said(&h, "width: ") > 0);
+    h.get_by_label("Apply parameters").hover();
+    h.run_steps(8);
+    assert!(said(&h, "Writes every changed row") > 0);
+    menu(&mut h, "Tools", "Equations");
+    frames(&mut h, |a| a.opened().ws.parameters.equations.is_some());
+    h.run_steps(2);
+    field(&h, "20 mm", "21 mm");
+    h.run_steps(2);
+    h.get_by_label("Apply p width").hover();
+    h.run_steps(8);
+    assert!(said(&h, "Apply p width\nWrites only this row") > 0);
+    // View: text only, in both; then what was typed again.
+    let fields = |h: &Harness<'static, App>| {
+        let inputs = h.query_all_by_role(Role::TextInput);
+        let of = [
+            "width",
+            "p width",
+            "new parameter's name",
+            "new equation's name",
+        ];
+        inputs
+            .filter(|n| {
+                n.accesskit_node()
+                    .label()
+                    .is_some_and(|l| of.contains(&l.as_str()))
+            })
+            .count()
+    };
+    assert_eq!(fields(&h), 4);
+    h.state_mut().opened_mut().ws.set_mode(Mode::View);
+    frames(&mut h, |a| a.opened().ws.idle());
+    h.run_steps(2);
+    assert_eq!(fields(&h), 0);
+    for gone in [
+        "Apply parameters",
+        "Apply p width",
+        "Add a parameter",
+        "Add parameter",
+    ] {
+        assert!(h.query_by_label(gone).is_none(), "{gone}");
+    }
+    assert_eq!(said(&h, "width: "), 0, "it is of what was typed");
+    h.state_mut().opened_mut().ws.set_mode(Mode::Edit);
+    frames(&mut h, |a| a.opened().ws.idle());
+    h.run_steps(2);
+    assert!(typed(&h, "2 * (3 mm") && typed(&h, "21 mm"));
 }
 
 /// 35.F: a parameter with an open mark reads "unconfirmed" in the
@@ -2908,8 +3007,8 @@ fn a_parameter_with_an_open_mark_reads_unconfirmed() {
         o.ws.idle() && o.ws.parameters.params.is_some()
     });
     h.step();
-    h.get_by_label("Parameters of p");
-    h.get_by_label("unconfirmed");
+    h.get_by_label("Parameters, p");
+    h.get_by_label("width: unconfirmed, a 20 mm width");
     menu(&mut h, "Tools", "Equations");
     frames(&mut h, |a| {
         a.opened()
@@ -2920,8 +3019,15 @@ fn a_parameter_with_an_open_mark_reads_unconfirmed() {
             .is_some_and(|e| e.rows.len() >= 2)
     });
     h.step();
-    h.get_by_label("wall (unconfirmed)");
-    h.get_by_label("width (unconfirmed)");
+    // Each row's sign says it on hover.
+    for (row, why) in [
+        ("project, wall, 4 mm, 4 mm", "unconfirmed, 4 mm walls"),
+        ("p, width, 20 mm, 20 mm", "unconfirmed, a 20 mm width"),
+    ] {
+        h.get_by_label(row).hover();
+        h.run_steps(8);
+        h.get_by(|n| n.value().is_some_and(|v| v == why) || n.label().is_some_and(|l| l == why));
+    }
 }
 
 /// The compare has its diff and every ghost it wants.
@@ -5075,9 +5181,7 @@ fn converting_an_import_is_gated_by_mode() {
         frames(&mut h, |a| a.opened().ws.idle());
         h.run_steps(2);
         assert!(
-            h.get_by_label("Convert to solid")
-                .accesskit_node()
-                .is_disabled(),
+            h.query_by_label("Convert to solid").is_none(),
             "the panel's button in {m:?}"
         );
         h.get_by_label("body (solid, reference)").click_secondary();
@@ -7641,8 +7745,8 @@ fn a_form_marks_checks_applies_on_enter_and_reverts_on_esc() {
             .is_some(),
         "the fault at its byte"
     );
-    h.get_by_label("• radius");
-    h.get_all_by_value("• radius").next().unwrap();
+    // The changed dot is a drawn mark: the panel's pieces test it.
+    assert!(h.state().opened().ws.forms.form.as_ref().unwrap().dirty());
     // Esc puts back what was read.
     h.key_press(egui::Key::Escape);
     h.run_steps(2);
@@ -8738,6 +8842,104 @@ fn a_beads_width_is_edited_from_its_form() {
 }
 /// #1756: a form's place under the pointer paints its faces: a dimple's
 /// point, and a bead's path entity (the whole path).
+/// Design 1835: an edge a fillet rounded is gone, and a hole's point is
+/// no face, so each one's row lights up what the feature made of it.
+#[test]
+fn a_blends_edge_and_a_holes_point_under_the_pointer_light_what_was_made_of_them() {
+    use egui::accesskit::Role;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let body = p.ok(&["inspect", "p", "base"])["bodies"][0].clone();
+    let up: Vec<String> = (body["edges"].as_array().unwrap().iter())
+        .filter(|e| {
+            e["curve"]["type"] == "line" && e["curve"]["dir"][2].as_f64().unwrap().abs() == 1.0
+        })
+        .map(|e| format!("p/base/{}", e["name"].as_str().unwrap()))
+        .take(2)
+        .collect();
+    p.ok(&[
+        "feature", "add", "p", "sketch", "--id", "s", "--origin", "0,0,5",
+    ]);
+    let ops = r#"[{"op": "add", "type": "point", "at": [14, 3]},
+                  {"op": "add", "type": "point", "at": [14, 7]},
+                  {"op": "add", "type": "fix", "a": "p1"},
+                  {"op": "add", "type": "fix", "a": "p2"}]"#;
+    p.ok(&["sketch", "edit", "p", "s", ops]);
+    let hole = "feature add p hole --id h --sketch s --target base --diameter 1 --depth 2 --point p1 --point p2";
+    p.ok(&hole.split(' ').collect::<Vec<_>>());
+    p.ok(&[
+        "feature", "add", "p", "fillet", "--id", "round", "--radius", "1", "--edge", &up[0],
+        "--edge", &up[1],
+    ]);
+    // What the model says each face is of.
+    let faces = p.ok(&["inspect", "p", "round"])["bodies"][0]["faces"].clone();
+    let of = |feature: &str, key: &str, site: &str| -> Vec<String> {
+        let mut out: Vec<String> = (faces.as_array().unwrap().iter())
+            .filter(|f| {
+                let o = &f["origin"][key];
+                f["origin"]["feature"] == feature
+                    && (o == site || o.as_array().is_some_and(|a| a.iter().any(|x| x == site)))
+            })
+            .map(|f| format!("p/base/{}", f["name"].as_str().unwrap()))
+            .collect();
+        out.sort();
+        out
+    };
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    common::expand_all(&mut h);
+    let last = |r: &str| r.rsplit('/').next().unwrap().to_owned();
+    let mut lit_by = Vec::new();
+    for (feature, row, key, site) in [
+        (
+            "round (fillet)",
+            format!("edge {}", &up[0][up[0].len() - 8..]),
+            "replaces",
+            last(&up[0]),
+        ),
+        (
+            "round (fillet)",
+            format!("edge {}", &up[1][up[1].len() - 8..]),
+            "replaces",
+            last(&up[1]),
+        ),
+        (
+            "h (DIA 1 2 DEEP, 2×)",
+            "p1".to_owned(),
+            "point",
+            "p1".to_owned(),
+        ),
+        (
+            "h (DIA 1 2 DEEP, 2×)",
+            "p2".to_owned(),
+            "point",
+            "p2".to_owned(),
+        ),
+    ] {
+        let id = feature.split(' ').next().unwrap();
+        h.get_by_label(feature).click();
+        frames(&mut h, |a| {
+            let ws = &a.opened().ws;
+            ws.forms.form.as_ref().is_some_and(|f| f.feature == id)
+                && ws.model.made.as_ref().is_some_and(|m| m.feature.1 == id)
+        });
+        h.run_steps(2);
+        h.get_by_role_and_label(Role::Row, &row).hover();
+        h.run_steps(2);
+        let lit = &h.state().opened().ws.model.lit;
+        let mut lit: Vec<String> = lit.iter().map(|(r, _)| r.clone()).collect();
+        lit.sort();
+        let want = of(id, key, &site);
+        assert!(!want.is_empty(), "{feature}: {row} is of no face");
+        assert_eq!(lit, want, "{feature}: {row}");
+        lit_by.push(lit);
+    }
+    assert!(lit_by[0] != lit_by[1] && lit_by[2] != lit_by[3]);
+}
+
 #[test]
 fn a_forms_place_under_the_pointer_paints_its_faces() {
     let _one = one_at_a_time();
@@ -8766,7 +8968,7 @@ fn a_forms_place_under_the_pointer_paints_its_faces() {
                 && ws.model.made.as_ref().is_some_and(|m| m.feature.1 == form)
         });
         h.step();
-        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, place)
+        h.get_by_role_and_label(egui::accesskit::Role::Row, place)
             .hover();
         h.step();
         let ws = &h.state().opened().ws;
@@ -9787,8 +9989,9 @@ fn a_face_is_annotated_from_its_context_menu() {
 }
 
 #[test]
-fn view_disables_editing_and_says_which_mode_enables_it() {
-    use egui_kittest::kittest::NodeT;
+fn view_shows_a_feature_with_nothing_to_edit() {
+    use egui::accesskit::Role;
+    use ryucad_app::core::modes::Mode;
     let _one = one_at_a_time();
     if !gpu() {
         return;
@@ -9800,9 +10003,49 @@ fn view_disables_editing_and_says_which_mode_enables_it() {
     h.get_by_label("boss (cylinder)").click();
     frames(&mut h, |a| a.opened().ws.forms.form.is_some());
     h.run_steps(2);
-    assert!(h.get_by_label("Apply").accesskit_node().is_disabled());
+    let nothing = |h: &Harness<'static, App>| {
+        for b in ["Apply", "Revert", "Reload", "Copy details"] {
+            assert!(h.query_by_label(b).is_none(), "{b}");
+        }
+        assert!(
+            (h.query_all_by_role(Role::TextInput)).all(|n| n.value().as_deref() != Some("5 mm"))
+        );
+        h.get_by_label("3 mm");
+    };
+    nothing(&h);
     assert!(h.query_by_label("Annotating:").is_none());
     assert!(h.query_by_label("Direct edit:").is_none());
+    // What is typed, what someone else changed and why a save was refused
+    // wait for the mode that can answer them.
+    h.state_mut().opened_mut().ws.set_mode(Mode::Edit);
+    frames(&mut h, |a| a.opened().ws.idle());
+    h.run_steps(2);
+    let form = h.state_mut().opened_mut().ws.forms.form.as_mut().unwrap();
+    let radius = form.params.iter_mut().find(|f| f.name == "radius").unwrap();
+    radius.text = "5 mm".to_owned();
+    form.changed = vec![ryucad_app::core::edit::Changed {
+        name: "height".to_owned(),
+        theirs: "8 mm".to_owned(),
+        yours: "9 mm".to_owned(),
+        gone: false,
+    }];
+    form.error = Some(ryucad::error::Error::new(
+        ryucad::error::Code::InvalidDocument,
+        "a refusal no field holds",
+    ));
+    for m in [Mode::Edit, Mode::View, Mode::Edit] {
+        h.state_mut().opened_mut().ws.set_mode(m);
+        frames(&mut h, |a| a.opened().ws.idle());
+        h.run_steps(2);
+        if m == Mode::View {
+            nothing(&h);
+            continue;
+        }
+        h.get_by_label("Apply");
+        h.get_by_label("Reload");
+        h.get_by_label("Copy details");
+        h.get_all_by_value("5 mm").next().unwrap();
+    }
 }
 
 #[test]
