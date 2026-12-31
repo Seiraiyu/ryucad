@@ -1,0 +1,44 @@
+name: scratch ryumfg 1b whole
+on:
+  push:
+    branches: [scratch/ryumfg-1b-whole]
+defaults:
+  run:
+    shell: bash -o pipefail {0}
+jobs:
+  census:
+    name: ${{ matrix.b }} ${{ matrix.w }} ${{ matrix.n }}
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - {w: switchwire, n: 0, of: 2, b: whole, ref: c02c15d6e356e13ddc1048bfdd3064d24819f075}
+          - {w: switchwire, n: 1, of: 2, b: whole, ref: c02c15d6e356e13ddc1048bfdd3064d24819f075}
+          - {w: small, n: 0, of: 1, b: whole, ref: c02c15d6e356e13ddc1048bfdd3064d24819f075}
+          - {w: switchwire, n: 0, of: 1, b: main, ref: 2349e00d9f858bedd0591a50206c0ee65a9661ac}
+          - {w: small, n: 0, of: 1, b: main, ref: 2349e00d9f858bedd0591a50206c0ee65a9661ac}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: {path: tools, fetch-depth: 0}
+      - uses: actions/checkout@v4
+        with: {path: src, ref: "${{ matrix.ref }}"}
+      - uses: Swatinem/rust-cache@v2
+        with: {workspaces: src, cache-on-failure: true, shared-key: "ryumfg-whole-${{ matrix.b }}"}
+      - working-directory: src
+        run: cargo build --release -p ryucad
+      - run: |
+          mkdir -p /tmp/w /tmp/out && cp src/target/release/ryucad /tmp/w/ryucad && cp tools/scratch-census.py /tmp/w/census.py
+          sha256sum /tmp/w/ryucad | tee /tmp/out/binary.txt
+          git -C tools archive origin/scratch/ryumfg-0a probes/repros/block-1 | tar -x -C /tmp/w
+      - if: matrix.w == 'small'
+        run: for w in block nist committed; do RYUCAD_NO_DAEMON=1 python3 -I -B /tmp/w/census.py /tmp/w/ryucad /tmp/out $w $PWD/src 2>>/tmp/out/slots-small.txt; done
+      - if: matrix.w == 'switchwire'
+        run: |
+          (cd src && sh scripts/fetch-corpus.sh)
+          RYUCAD_NO_DAEMON=1 python3 -I -B /tmp/w/census.py /tmp/w/ryucad /tmp/out switchwire $PWD/src ${{ matrix.n }} ${{ matrix.of }} 2>/tmp/out/slots-${{ matrix.n }}.txt
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: {name: "${{ matrix.b }}-${{ matrix.w }}-${{ matrix.n }}", path: /tmp/out}
