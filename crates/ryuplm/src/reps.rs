@@ -264,20 +264,66 @@ pub enum Lost {
     /// This pattern reads, but what it follows or copies doesn't, or isn't
     /// there: its copies are missing until the files are mended.
     Copies(Id),
-    /// This pattern's files are sound, but its copies can't be counted
-    /// here: only a rebuild knows a fill's, and a part at a release label
-    /// isn't resolved. Missing, with nothing to mend.
-    Uncounted(Id),
+    /// This pattern's files read, but its copies can't be counted here.
+    /// Missing, by a number nobody knows here.
+    Uncounted(Id, Uncounted),
     /// This placed part is a line all the same: only its own file doesn't
     /// read.
     Listed(Id),
+}
+
+/// Why a pattern's copies can't be counted here.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Uncounted {
+    /// It follows this fill, `<instance>/<feature>`. ryucad can't follow
+    /// one either (`fill_not_followed`): the assembly doesn't build.
+    Fill(String),
+    /// It follows `on`, in a part placed at release `label`, of this
+    /// project or (`elsewhere`) another: ryuplm looks up neither.
+    Release {
+        on: String,
+        label: String,
+        elsewhere: bool,
+    },
+}
+
+impl Uncounted {
+    /// Why, and what to do about it, for assembly `part` read at `rev`.
+    /// Every command named is run by `tests/advice.rs`: `ryucad bom`
+    /// counts the copies or says it can't, where `ryucad inspect` leaves
+    /// out a pattern that doesn't build without a word (#2578).
+    fn says(&self, part: &Id, rev: &str) -> String {
+        let at = match rev {
+            "working" => String::new(),
+            commit => format!(" --rev {commit}"),
+        };
+        match self {
+            Uncounted::Fill(on) => format!(
+                "it follows the fill pattern {on}, which ryucad can't do, so the assembly doesn't build in ryucad (`ryucad rebuild {part}{at}` in its project says so); make it follow a linear pattern instead"
+            ),
+            Uncounted::Release {
+                on,
+                label,
+                elsewhere: false,
+            } => format!(
+                "it follows {on} at release {label}, and ryuplm doesn't look up releases here; `ryucad bom {part}{at}` in its project counts them"
+            ),
+            Uncounted::Release {
+                on,
+                label,
+                elsewhere: true,
+            } => format!(
+                "it follows {on} at release {label} of another project, and ryuplm doesn't look up releases here; `ryucad bom {part}{at}` in its project counts them, once `ryucad deps fetch` there has fetched the other project"
+            ),
+        }
+    }
 }
 
 impl Unread {
     /// Its fault on item `id`, whose link it was read through:
     /// `bom_unread`, an error when the lines are short, a warning when the
     /// part is listed; `bom_uncounted`, a warning, for copies nobody can
-    /// mend.
+    /// count here.
     pub fn fault(&self, id: &Id, link: &crate::item::Link, rev: &str) -> crate::fault::Fault {
         use crate::fault::{Fault, Severity};
         let d = &self.cause.details;
@@ -309,20 +355,14 @@ impl Unread {
                     "{of}: the copies pattern {p} places are missing from the BOM, because of {path}: {why}"
                 ),
             ),
-            Lost::Uncounted(p) => {
-                let at = match rev {
-                    "working" => String::new(),
-                    commit => format!(" --rev {commit}"),
-                };
-                (
-                    Code::BomUncounted,
-                    Severity::Warning,
-                    format!(
-                        "{of}: how many copies pattern {p} places is unknown, not zero, and they are missing from the BOM: {why}; `ryucad inspect {}{at}` in its project rebuilds the assembly and lists every place",
-                        link.part
-                    ),
-                )
-            }
+            Lost::Uncounted(p, u) => (
+                Code::BomUncounted,
+                Severity::Warning,
+                format!(
+                    "{of}: how many copies pattern {p} places is unknown, not zero, and they are missing from the BOM: {}",
+                    u.says(&link.part, rev)
+                ),
+            ),
             Lost::Listed(c) => (
                 Code::BomUnread,
                 Severity::Warning,
@@ -627,13 +667,15 @@ pub fn cad_lines(
         let at = format!("parts/{part}/features/{feature}.json");
         let mut u = unread(e, at, lost_by(project, part, feature, e));
         // The reader was given no releases, so its "isn't official yet"
-        // was never checked (#2562).
-        if e.code == Code::LabelNotOfficial
-            && let (Some(p), Some(l)) = (e.details["part"].as_str(), e.details["label"].as_str())
-        {
-            u.cause.message = format!(
-                "it follows {p} at its release {l}, and ryuplm doesn't look up releases here"
-            );
+        // was never checked (#2562); and no rebuild knows a fill's copies.
+        match &u.what {
+            Lost::Uncounted(_, Uncounted::Release { on, label, .. }) => {
+                u.cause.message = format!("{on} is at release {label}, which isn't looked up here");
+            }
+            Lost::Uncounted(_, Uncounted::Fill(on)) => {
+                u.cause.message = format!("{on} is a fill, whose copies can't be followed");
+            }
+            _ => {}
         }
         lost.push(u);
     }
@@ -674,6 +716,7 @@ fn lost_by(
     feature: &str,
     e: &Error,
 ) -> Lost {
+    use ryucad_doc::doc::assembly::Rev;
     use ryucad_doc::doc::files::Feature;
     use ryucad_doc::doc::pattern::Kind;
     let (Ok(p), Ok(fid)) = (project.part(part), Id::parse(feature, "feature")) else {
@@ -682,31 +725,52 @@ fn lost_by(
     let Some(Ok(Feature::InstancePattern(pattern))) = p.features.get(&fid) else {
         return Lost::File;
     };
-    // The feature it follows, through parts of this project; one at a
-    // release label the reader couldn't resolve says so itself.
-    let follows_a_fill = || {
-        let on = pattern.form.driver()?;
+    // What it follows, through parts of this project as far as the first
+    // at a release label, which the reader couldn't resolve.
+    let uncounted = || {
+        let driver = pattern.form.driver()?;
+        let on = driver
+            .instance
+            .iter()
+            .chain([&driver.feature])
+            .map(Id::as_str)
+            .collect::<Vec<_>>()
+            .join("/");
         let mut at = p;
-        for step in &on.instance {
+        for step in &driver.instance {
             let Some(Ok(Feature::Instance(i))) = at.features.get(step) else {
                 return None;
             };
-            at = project.part(&i.part).ok()?;
+            let released = |label: &String, elsewhere| {
+                Some(Uncounted::Release {
+                    on: on.clone(),
+                    label: label.clone(),
+                    elsewhere,
+                })
+            };
+            match (&i.rev, e.code) {
+                (Rev::Working, _) => at = project.part(&i.part).ok()?,
+                (Rev::Label(l), Code::LabelNotOfficial) => return released(l, false),
+                (Rev::Foreign { label, .. }, Code::DependencyNotFetched) => {
+                    return released(label, true);
+                }
+                // Its own fault: no such release, a record that doesn't
+                // read, or what its files hold.
+                _ => return None,
+            }
         }
-        match at.features.get(&on.feature) {
-            Some(Ok(Feature::Pattern(x))) => Some(matches!(x.kind, Kind::Fill { .. })),
+        match at.features.get(&driver.feature) {
+            Some(Ok(Feature::Pattern(x)))
+                if e.code == Code::NotFound && matches!(x.kind, Kind::Fill { .. }) =>
+            {
+                Some(Uncounted::Fill(on))
+            }
             _ => None,
         }
     };
-    let here = match e.code {
-        Code::LabelNotOfficial | Code::DependencyNotFetched => true,
-        Code::NotFound => follows_a_fill() == Some(true),
-        _ => false,
-    };
-    if here {
-        Lost::Uncounted(fid)
-    } else {
-        Lost::Copies(fid)
+    match uncounted() {
+        Some(u) => Lost::Uncounted(fid, u),
+        None => Lost::Copies(fid),
     }
 }
 
