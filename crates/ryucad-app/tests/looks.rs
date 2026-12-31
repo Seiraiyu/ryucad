@@ -9,7 +9,7 @@
 
 mod common;
 
-use common::{Project, gpu, ryucad};
+use common::{Project, drawn_afresh, gpu, ryucad};
 use eframe::egui;
 use egui_kittest::Harness;
 use ryucad_app::ui::app::{App, Screen};
@@ -200,7 +200,11 @@ fn the_window_and_the_icon_sheet_look_as_they_did() {
                     });
             });
         sheet.run_steps(3);
-        looks_as_it_did(lavapipe, &sheet.render().unwrap(), &format!("icons-{name}"));
+        looks_as_it_did(
+            lavapipe,
+            &drawn_afresh(&mut sheet),
+            &format!("icons-{name}"),
+        );
         // The window over the sample, its model drawn and nothing under
         // the pointer.
         let root = p.root.clone();
@@ -243,7 +247,7 @@ fn the_window_and_the_icon_sheet_look_as_they_did() {
             |a| a.opened().ws.idle(),
             |a| format!("idle {}", a.opened().ws.idle()),
         );
-        looks_as_it_did(lavapipe, &h.render().unwrap(), &format!("window-{name}"));
+        looks_as_it_did(lavapipe, &drawn_afresh(&mut h), &format!("window-{name}"));
     }
     // Annotate and Direct edit (ryucad 19.B): the sample, Drafting light,
     // the default tiles. One open comment, pinned with a point on the
@@ -302,7 +306,7 @@ fn the_window_and_the_icon_sheet_look_as_they_did() {
             |a| a.opened().ws.idle(),
             |a| format!("idle {}", a.opened().ws.idle()),
         );
-        looks_as_it_did(lavapipe, &h.render().unwrap(), name);
+        looks_as_it_did(lavapipe, &drawn_afresh(&mut h), name);
     }
     // Marking up (ryucad 20.B): the Markup bar open in Annotate on the
     // sample, an arrow, an ellipse and a note on the glass and a stroke on
@@ -362,7 +366,7 @@ fn the_window_and_the_icon_sheet_look_as_they_did() {
         |a| a.opened().ws.idle(),
         |a| format!("idle {}", a.opened().ws.idle()),
     );
-    looks_as_it_did(lavapipe, &h.render().unwrap(), "redlines");
+    looks_as_it_did(lavapipe, &drawn_afresh(&mut h), "redlines");
     // The Drawings tile (ryueda 20.F): a box's drawing, its sheet painted,
     // its dimension chosen, Drafting light. Pixel for pixel the same
     // before and after the painter moved into ryu-app
@@ -415,5 +419,5 @@ fn the_window_and_the_icon_sheet_look_as_they_did() {
         |a| a.opened().ws.idle(),
         |a| format!("idle {}", a.opened().ws.idle()),
     );
-    looks_as_it_did(lavapipe, &h.render().unwrap(), "drawings");
+    looks_as_it_did(lavapipe, &drawn_afresh(&mut h), "drawings");
 }
