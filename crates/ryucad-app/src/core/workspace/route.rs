@@ -98,6 +98,8 @@ pub(super) enum Then {
     SendForm(Box<Form>),
     SendParams(Box<Params>),
     SendProps(Box<PartProps>),
+    SendItem(crate::core::bom::ItemEdit),
+    WriteDrawing(Value, Option<Box<crate::core::drawings::DimensionForm>>),
     /// `show_explode(Some(id), Some(1.0), false)`: a saved explode shown
     /// whole.
     ShowExplode(String),
@@ -230,6 +232,8 @@ impl Workspace {
             Then::SendForm(sent) => self.send_form(sent),
             Then::SendParams(sent) => self.send_params(sent),
             Then::SendProps(sent) => self.send_props(sent),
+            Then::SendItem(sent) => self.send_item_again(sent),
+            Then::WriteDrawing(ops, form) => self.write_drawing(ops, form),
             Then::ShowExplode(id) => self.show_explode(Some(&id), Some(1.0), false),
             Then::SyncExplode => self.sync_explode(),
             Then::SyncMoved => self.sync_moved(),

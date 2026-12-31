@@ -321,8 +321,7 @@ impl Workspace {
         );
     }
 
-    /// Sends the dialog's mate (`feature.add`; proposed in Annotate)
-    /// against the assembly's revision as the window last saw it.
+    /// Sends the dialog's mate (`feature.add`; proposed in Annotate).
     pub fn add_mate(&mut self) {
         let Some(d) = self.assembly.mating.take() else {
             return;
@@ -331,12 +330,11 @@ impl Workspace {
             self.assembly.mating = Some(d);
             return;
         }
-        let revision = self.model.parts.get(&d.part).map(|p| p.revision.clone());
         let part = d.part.clone();
-        let Some(req) = d.add(revision) else { return };
+        let Some(req) = d.add() else { return };
         self.model.preview.retain(|(p, _), _| *p != part);
         self.model.generation += 1;
-        self.send(req, Route::Assembly(assembly::Asked::MateAdd(part)));
+        self.send(req, Route::Assembly(assembly::Asked::MateAdd(Box::new(d))));
     }
 
     /// Closes the Mate dialog and drops its preview.
@@ -639,7 +637,9 @@ pub(crate) enum Asked {
     MoveWrite(String),
     /// The Mate dialog's preview of an assembly, and its add.
     MatePreview(String, u64),
-    MateAdd(String),
+    /// The Mate dialog's mate added: the dialog, to open again as it was
+    /// if the mate is refused.
+    MateAdd(Box<crate::core::mating::Mating>),
     /// An assembly's explodes (`explode.list`).
     Explodes(String),
     /// An assembly's explode written or deleted, to show `explode` next
@@ -716,7 +716,12 @@ impl Assembly {
                     }
                 }
             }
-            (Asked::MateAdd(_), Err(e)) => fx.fail(e),
+            (Asked::MateAdd(d), Err(e)) => {
+                if self.mating.is_none() {
+                    self.mating = Some(*d);
+                }
+                fx.fail(e);
+            }
             (Asked::MateAdd(_), Ok(_)) => {}
             (Asked::MoveWrite(part), a) => {
                 fx.drop_preview(&part);
