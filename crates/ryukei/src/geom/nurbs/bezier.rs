@@ -165,11 +165,21 @@ impl PieceRef<'_, Vector3> {
 /// Neighbours share the break and the control point between them, so `n`
 /// pieces of degree `p` are `n + 1` breaks and `n p + 1` points. A large
 /// project keeps millions of pieces, so none has an allocation of its own.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub(crate) struct Pieces<V> {
     degree: usize,
     breaks: Box<[f64]>,
     pts: Box<[Hom<V>]>,
+}
+
+/// Each piece with points of its own, the text a curve's kept pieces have
+/// always had: golden hashes read it through [`super::NurbsCurve`]'s.
+impl<V: Coords + core::fmt::Debug> core::fmt::Debug for Pieces<V> {
+    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        f.debug_list()
+            .entries(self.iter().map(PieceRef::owned))
+            .finish()
+    }
 }
 
 impl<V: Coords> Pieces<V> {
