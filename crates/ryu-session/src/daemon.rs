@@ -1418,6 +1418,46 @@ mod tests {
         s
     }
 
+    const CLIENT: &str = "RYU_SESSION_TEST_CLIENT";
+
+    /// Not a test of its own: the client that is killed below.
+    #[test]
+    fn the_client() {
+        let Some(address) = std::env::var_os(CLIENT) else {
+            return;
+        };
+        let endpoint = Endpoint {
+            address: address.into_string().unwrap(),
+            log: PathBuf::new(),
+            product: std::marker::PhantomData,
+        };
+        let _open = raw_mark(&endpoint, &[1]);
+        std::thread::sleep(Duration::from_secs(60));
+    }
+
+    /// #2620, by a client that is killed rather than one that closes.
+    #[test]
+    fn a_waiting_write_whose_client_was_killed_is_dropped() {
+        let dir = tempfile::tempdir().unwrap();
+        let (endpoint, state) = serving_state(dir.path());
+        let other = crate::lock::try_take::<Test>(dir.path(), "other").unwrap();
+        let mut client = std::process::Command::new(std::env::current_exe().unwrap())
+            .args(["--exact", "daemon::tests::the_client"])
+            .env(CLIENT, &endpoint.address)
+            .stdout(std::process::Stdio::null())
+            .spawn()
+            .unwrap();
+        in_flight(&state, 1);
+        std::thread::sleep(LEFT_AFTER * 3);
+        assert_eq!(state.inflight.load(Ordering::SeqCst), 1, "it waits");
+        client.kill().unwrap();
+        client.wait().unwrap();
+        // It ends while the lock is still held.
+        assert!(noted(&state).is_empty());
+        drop(other);
+        assert!(noted(&state).is_empty());
+    }
+
     /// #2620: a write still waiting for another process when its client
     /// goes is dropped, while the lock is held; one whose client stays is
     /// made, both of them where it sent two.
