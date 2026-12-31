@@ -79,7 +79,7 @@ jobs:
       - run: sh scripts/apt-install.sh mesa-vulkan-drivers xvfb libxkbcommon-x11-0
       - run: |
           set +e
-          sed -i 's/m.cancelling.then(|| m.running.token.clone())/None/' src/core/progress.rs || sed -i 's/m.cancelling.then(|| m.running.token.clone())/None/' crates/ryucad-app/src/core/progress.rs
+          sed -i 's/m.again = Some(now + CANCEL_AGAIN);/m.again = None;/' crates/ryucad-app/src/core/progress.rs
           git diff --stat
           cargo test -p ryucad-app --test workspace --no-run || exit 1
           cargo build -p ryucad-app --example ryucad-test || exit 1
