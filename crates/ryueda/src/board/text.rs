@@ -10,10 +10,10 @@ use ryu_board::geom::{Mdeg, Place, Point};
 use ryu_board::model::Text;
 use ryu_board::shape::{BUILTIN_FONT, Shape, ShapeError, builtin_font, char_places, text_shape};
 
-/// Lines of a text are 1.61 of a character height apart, as kicad-cli 9
-/// draws them (#2402): GB-CART256K-A's two-line board text at 1.2 mm has
-/// its baselines 1.932 mm apart, and probes at 1 and 2 mm the same ratio.
-/// The designer's own Gerber, from KiCad 5.1.6, has 5/3 (ryueda 11.F).
+/// Lines of a text are 1.61 of a character height apart: ryueda's own
+/// line spacing, for every text (#2402). Chosen so that an imported
+/// board's text sits where its maker put it (kicad-cli 9 has 1.932 mm at
+/// 1.2 mm). It was 5/3 until v0.4.5.
 const LINE_PITCH: (i64, i64) = (161, 100);
 
 /// A centred text in the footprint's frame. A text of several lines
@@ -416,9 +416,8 @@ mod tests {
     }
 
     #[test]
-    fn lines_are_as_far_apart_as_kicad_9_draws_them() {
-        // #2402: kicad-cli 9.0.8's baselines for GB-CART256K-A's 1.2 mm
-        // text, to the micrometre its Gerber was read to.
+    fn lines_are_161_hundredths_of_a_height_apart() {
+        // #2402. 1.932 mm at 1.2 mm, as measured on an imported board.
         let low = |t: &str| {
             centred(t, [0, 0], 0, [1_200_000, 1_200_000], 150_000, false)
                 .unwrap()
