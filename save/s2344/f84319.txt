@@ -1,0 +1,7 @@
+
+running 1 test
+MT84319 n4 k2 S:OK f3 hc75884c45c6371c v1.047038e-5 count1.047376e-5 check0 I:OK f3 h16c0574dc82c7d48 v2.576122e-4 count2.576078e-4 check0 U:OK f3 haa787a7f22a546db v1.178517e-3 count1.178511e-3 check0 | sphere 0.04; torus 0.048 turn 0.0000 tip 0 at 0.01 0.015 0.0; frustum 0.02 0.016 turn 1.5708 tip 1 at -0.03 0.017999800000000003 0.004999999999999999; block 0.0075 0.0275 0.03 turn 3.1416 tip 1 at 0.013750000000000002 0.04000005 0.013749999999999998; sphere 0.065 turn 0.0000 tip 0 at 0.005 0.025 -0.0199999
+test mt ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 7.00s
+

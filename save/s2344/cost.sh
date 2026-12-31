@@ -1,0 +1,3 @@
+. ~/.cargo/env; S=/tmp/s2344; cd /tmp/gate-2344; export CARGO_BUILD_JOBS=2
+for v in nmain:ffc190d4e merged:0fc518617eae6b1df840af92dd69a0ea7f94d509; do git checkout -q -f --detach ${v#*:}; cp $S/zz_cost.rs crates/ryukei/tests/; cargo test -p ryukei --release --test zz_cost --no-run > $S/cost-b.log 2>&1 || { echo COST-FAILED; exit 1; }; cp $(ls -t target/release/deps/zz_cost-* | grep -v '\.d$'|head -1) $S/cost_${v%%:*}; done; rm crates/ryukei/tests/zz_cost.rs
+export RAYON_NUM_THREADS=1; for k in 1 2 3 4; do for v in nmain merged; do $S/cost_$v --nocapture | grep -E "TIME|panick" | sed "s/^/$v /"; done; done; echo COST-DONE

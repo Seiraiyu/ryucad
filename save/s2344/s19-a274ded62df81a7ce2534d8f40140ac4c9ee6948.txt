@@ -1,0 +1,23 @@
+S place Rigid { rot: [[0.4072532061377801, -0.9130950965351387, 0.020054195919674684], [0.9119900551169179, 0.40774666728679204, 0.044908737283021055], [-0.049182979356075025, 0.0, 0.9987897849606092]], trans: Vector3 { x: -0.00011372661898295493, y: -0.0002546842871015277, z: -0.005664288949917871 } }
+S Subtract faces 4 hash 1f3fe601ef83fd53 check 0 self 0
+S   default Ok(1.1288417355490358e-7)
+S   mesh 1e-3 Ok("[]")
+S   mesh 1e-4 Ok("[]")
+S   mesh 1e-5 Ok("[]")
+S   mesh 1e-6 Ok("[]")
+S   chord 1e-3 Ok(1.1288417355490358e-7)
+S   chord 1e-4 Ok(1.1288417355490358e-7)
+S   chord 1e-5 Ok(1.1288417355490358e-7)
+S   chord 1e-6 Ok(1.1288417355490358e-7)
+S Intersect InvalidBoolean(AtConeTip { cone: Name(ee704ffd6372db9f8e3d7ecd33d340ab), other: Name(9a255468a578ae7fe910242b77bb606e), at: Point3 { x: 0.0, y: 0.0, z: 6.938893903907228e-18 } })
+S Unite faces 8 hash cd3e8f4d0eaeb0ac check 0 self 0
+S   default Ok(0.00043885839411204414)
+S   mesh 1e-3 Ok("[]")
+S   mesh 1e-4 Ok("[]")
+S   mesh 1e-5 Ok("[]")
+S   mesh 1e-6 Ok("[]")
+S   chord 1e-3 Ok(0.00043885839411204414)
+S   chord 1e-4 Ok(0.00043885839411204414)
+S   chord 1e-5 Ok(0.00043885839411204414)
+S   chord 1e-6 Ok(0.00043885839411204414)
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.85s

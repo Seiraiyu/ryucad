@@ -1,0 +1,7 @@
+
+running 1 test
+MT64250 n4 k1 S:NonManifold I:OK f17 h49e9760f9682e4a6 v8.221281e-5 count7.730161e-5 check0 U:OK f11 hcda815bc4d9b7858 v3.789266e-4 count3.838387e-4 check0 | cylinder 0.04 0.06; block 0.04000000000000001 0.0025 0.08 turn 0.0000 tip 1 at -1.0000000003469447e-8 0.0 0.03875; frustum 0.020000000000000004 0.06 turn 3.1416 tip 0 at 0.01 0.015 -0.010000009999999998; cylinder 0.020000000000000004 0.045 turn 1.5708 tip 2 at -0.0325 0.04 0.007499999999999998; cylinder 0.028000000000000004 0.0225 turn 0.5236 tip 0 at -0.025 -0.01 0.043751
+test mt ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 8.67s
+

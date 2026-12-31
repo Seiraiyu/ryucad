@@ -1,0 +1,6 @@
+#2351, reviewer's inputs through the v0.13.5 CLI (mm): cone r100 h100; block 46.4x60.7x45 at (-36.4,-60.7,45+e)
+e nm: 10 right; 30,50,100 subtract = whole cone 1047197.551, intersect "leaves nothing", unite NonManifold; 200, 1000 right (993379.1925, 993380.9798)
+expected at 50 nm (reviewer's own integration): subtract 993378.9, intersect 53818.7, unite 1120120.5
+kernel (issue): -100 right; -40,-20,-10 subtract NonManifold; 0..25 right. 100..200 not run.
+coxswain: the refusal must cover subtract, intersect AND unite. In 7 of the issue's 8 layouts... check each: intersect returns the whole block with NO warning, unite drops the block (feature_no_effect), subtract refused.
+Sweep zz_corner: 53 intersects + 54 unites still DROPPED on d4c3eb123 (Fcc-*.log) are the test set beside the 8 layouts.

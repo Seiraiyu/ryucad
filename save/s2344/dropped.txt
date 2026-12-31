@@ -1,0 +1,21 @@
+// Points beside each corner of the block, inside it, that must be in or out of the result: how many are wrong.
+#[allow(dead_code)]
+fn dropped(n: &str, a: &Body, b: &Body, c: &Body) -> usize {
+    use ryukei::intersect::{Inclusion, point_in_body};
+    let h: f64 = a.vertices().map(|v| a.vertex(v).unwrap().point.z).fold(f64::MIN, f64::max);
+    let r: f64 = a.vertices().map(|v| a.vertex(v).unwrap().point).map(|p| p.x.hypot(p.y)).fold(0.0, f64::max);
+    let out = |p: Point3| ((p.z - h * (1.0 - p.x.hypot(p.y) / r)) / (1.0 + (h / r) * (h / r)).sqrt()).max(-p.z);
+    let mut wrong = 0;
+    for v in b.vertices() {
+        let p0 = b.vertex(v).unwrap().point; let away = out(p0); if away.abs() < 5e-8 { continue; }
+        let mut dirs = Vec::new();
+        for e in b.edges() { let e = b.edge(e).unwrap(); let o = if e.start == v { e.end } else if e.end == v { e.start } else { continue }; dirs.push(b.vertex(o).unwrap().point - p0); }
+        let s = dirs.iter().map(|d| d.length() / 4.0).fold(away.abs() / 4.0, f64::min);
+        let mut p = p0; for d in &dirs { p = p + *d * (s / d.length()); }
+        if !(out(p) * away > 0.0 && out(p).abs() > 2e-8) { continue; }
+        let want = match n { "int" => away < 0.0, "sub" => false, _ => true };
+        let is = if c.faces().next().is_none() { Ok(Inclusion::Outside) } else { point_in_body(c, p) };
+        match is { Ok(Inclusion::Inside) if !want => wrong += 1, Ok(Inclusion::Outside) if want => wrong += 1, _ => {} }
+    }
+    wrong
+}

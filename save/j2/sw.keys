@@ -1,0 +1,617 @@
+RVC cyl cube phi0.3 10nm clear int / alone
+RVC cyl cube phi0.3 10nm clear int / both
+RVC cyl cube phi0.3 10nm clear int / other way
+RVC cyl cube phi0.3 10nm clear sub / alone
+RVC cyl cube phi0.3 10nm clear sub / both
+RVC cyl cube phi0.3 10nm clear sub / other way
+RVC cyl cube phi0.3 10nm clear uni / alone
+RVC cyl cube phi0.3 10nm clear uni / both
+RVC cyl cube phi0.3 10nm clear uni / other way
+RVC cyl cube phi0.3 10nm ends int / alone
+RVC cyl cube phi0.3 10nm ends int / both
+RVC cyl cube phi0.3 10nm ends int / other way
+RVC cyl cube phi0.3 10nm ends sub / alone
+RVC cyl cube phi0.3 10nm ends sub / both
+RVC cyl cube phi0.3 10nm ends sub / other way
+RVC cyl cube phi0.3 10nm ends uni / alone
+RVC cyl cube phi0.3 10nm ends uni / both
+RVC cyl cube phi0.3 10nm ends uni / other way
+RVC cyl cube phi0.3 10nm swallow int / alone
+RVC cyl cube phi0.3 10nm swallow sub / alone
+RVC cyl cube phi0.3 10nm swallow uni / alone
+RVC cyl cube phi0.3 13nm clear int / alone
+RVC cyl cube phi0.3 13nm clear int / both
+RVC cyl cube phi0.3 13nm clear int / other way
+RVC cyl cube phi0.3 13nm clear sub / alone
+RVC cyl cube phi0.3 13nm clear sub / both
+RVC cyl cube phi0.3 13nm clear sub / other way
+RVC cyl cube phi0.3 13nm clear uni / alone
+RVC cyl cube phi0.3 13nm clear uni / both
+RVC cyl cube phi0.3 13nm clear uni / other way
+RVC cyl cube phi0.3 13nm ends int / alone
+RVC cyl cube phi0.3 13nm ends int / both
+RVC cyl cube phi0.3 13nm ends int / other way
+RVC cyl cube phi0.3 13nm ends sub / alone
+RVC cyl cube phi0.3 13nm ends sub / both
+RVC cyl cube phi0.3 13nm ends sub / other way
+RVC cyl cube phi0.3 13nm ends uni / alone
+RVC cyl cube phi0.3 13nm ends uni / both
+RVC cyl cube phi0.3 13nm ends uni / other way
+RVC cyl cube phi0.3 13nm swallow int / alone
+RVC cyl cube phi0.3 13nm swallow sub / alone
+RVC cyl cube phi0.3 13nm swallow uni / alone
+RVC cyl cube phi0.3 20nm clear int / alone
+RVC cyl cube phi0.3 20nm clear int / both
+RVC cyl cube phi0.3 20nm clear int / other way
+RVC cyl cube phi0.3 20nm clear uni / alone
+RVC cyl cube phi0.3 20nm clear uni / both
+RVC cyl cube phi0.3 20nm clear uni / other way
+RVC cyl cube phi0.3 20nm ends int / alone
+RVC cyl cube phi0.3 20nm ends uni / alone
+RVC cyl cube phi0.3 20nm swallow int / alone
+RVC cyl cube phi0.3 20nm swallow uni / alone
+RVC cyl cube phi0.3 7nm clear int / alone
+RVC cyl cube phi0.3 7nm clear int / both
+RVC cyl cube phi0.3 7nm clear int / other way
+RVC cyl cube phi0.3 7nm clear sub / alone
+RVC cyl cube phi0.3 7nm clear sub / both
+RVC cyl cube phi0.3 7nm clear sub / other way
+RVC cyl cube phi0.3 7nm clear uni / alone
+RVC cyl cube phi0.3 7nm clear uni / both
+RVC cyl cube phi0.3 7nm clear uni / other way
+RVC cyl cube phi0.3 7nm ends int / alone
+RVC cyl cube phi0.3 7nm ends int / both
+RVC cyl cube phi0.3 7nm ends int / other way
+RVC cyl cube phi0.3 7nm ends sub / alone
+RVC cyl cube phi0.3 7nm ends sub / both
+RVC cyl cube phi0.3 7nm ends sub / other way
+RVC cyl cube phi0.3 7nm ends uni / alone
+RVC cyl cube phi0.3 7nm ends uni / both
+RVC cyl cube phi0.3 7nm ends uni / other way
+RVC cyl cube phi0.3 7nm swallow int / alone
+RVC cyl cube phi0.3 7nm swallow sub / alone
+RVC cyl cube phi0.3 7nm swallow uni / alone
+RVC cyl cube phi0.8 20nm clear int / alone
+RVC cyl cube phi0.8 20nm clear int / both
+RVC cyl cube phi0.8 20nm clear int / other way
+RVC cyl cube phi0.8 20nm clear uni / alone
+RVC cyl cube phi0.8 20nm clear uni / both
+RVC cyl cube phi0.8 20nm clear uni / other way
+RVC cyl cube phi0.8 20nm ends int / alone
+RVC cyl cube phi0.8 20nm ends uni / alone
+RVC cyl cube phi0.8 20nm swallow int / alone
+RVC cyl cube phi0.8 20nm swallow uni / alone
+RVC cyl cube phi0.8 30nm clear int / alone
+RVC cyl cube phi0.8 30nm clear int / both
+RVC cyl cube phi0.8 30nm clear int / other way
+RVC cyl cube phi0.8 30nm clear sub / alone
+RVC cyl cube phi0.8 30nm clear sub / both
+RVC cyl cube phi0.8 30nm clear sub / other way
+RVC cyl cube phi0.8 30nm clear uni / alone
+RVC cyl cube phi0.8 30nm clear uni / both
+RVC cyl cube phi0.8 30nm clear uni / other way
+RVC cyl cube phi0.8 30nm ends int / alone
+RVC cyl cube phi0.8 30nm ends int / both
+RVC cyl cube phi0.8 30nm ends int / other way
+RVC cyl cube phi0.8 30nm ends sub / alone
+RVC cyl cube phi0.8 30nm ends sub / both
+RVC cyl cube phi0.8 30nm ends sub / other way
+RVC cyl cube phi0.8 30nm ends uni / alone
+RVC cyl cube phi0.8 30nm ends uni / both
+RVC cyl cube phi0.8 30nm ends uni / other way
+RVC cyl cube phi0.8 30nm swallow int / alone
+RVC cyl cube phi0.8 30nm swallow sub / alone
+RVC cyl cube phi0.8 30nm swallow uni / alone
+RVC cyl slim phi0.3 10nm clear int / alone
+RVC cyl slim phi0.3 10nm clear int / both
+RVC cyl slim phi0.3 10nm clear int / other way
+RVC cyl slim phi0.3 10nm clear sub / alone
+RVC cyl slim phi0.3 10nm clear sub / both
+RVC cyl slim phi0.3 10nm clear sub / other way
+RVC cyl slim phi0.3 10nm clear uni / alone
+RVC cyl slim phi0.3 10nm clear uni / both
+RVC cyl slim phi0.3 10nm clear uni / other way
+RVC cyl slim phi0.3 10nm ends int / alone
+RVC cyl slim phi0.3 10nm ends int / both
+RVC cyl slim phi0.3 10nm ends int / other way
+RVC cyl slim phi0.3 10nm ends sub / alone
+RVC cyl slim phi0.3 10nm ends sub / both
+RVC cyl slim phi0.3 10nm ends sub / other way
+RVC cyl slim phi0.3 10nm ends uni / alone
+RVC cyl slim phi0.3 10nm ends uni / both
+RVC cyl slim phi0.3 10nm ends uni / other way
+RVC cyl slim phi0.3 10nm swallow int / alone
+RVC cyl slim phi0.3 10nm swallow sub / alone
+RVC cyl slim phi0.3 10nm swallow uni / alone
+RVC cyl slim phi0.3 13nm clear int / alone
+RVC cyl slim phi0.3 13nm clear int / both
+RVC cyl slim phi0.3 13nm clear int / other way
+RVC cyl slim phi0.3 13nm clear sub / alone
+RVC cyl slim phi0.3 13nm clear sub / both
+RVC cyl slim phi0.3 13nm clear sub / other way
+RVC cyl slim phi0.3 13nm clear uni / alone
+RVC cyl slim phi0.3 13nm clear uni / both
+RVC cyl slim phi0.3 13nm clear uni / other way
+RVC cyl slim phi0.3 13nm ends int / alone
+RVC cyl slim phi0.3 13nm ends int / both
+RVC cyl slim phi0.3 13nm ends int / other way
+RVC cyl slim phi0.3 13nm ends sub / alone
+RVC cyl slim phi0.3 13nm ends sub / both
+RVC cyl slim phi0.3 13nm ends sub / other way
+RVC cyl slim phi0.3 13nm ends uni / alone
+RVC cyl slim phi0.3 13nm ends uni / both
+RVC cyl slim phi0.3 13nm ends uni / other way
+RVC cyl slim phi0.3 13nm swallow int / alone
+RVC cyl slim phi0.3 13nm swallow sub / alone
+RVC cyl slim phi0.3 13nm swallow uni / alone
+RVC cyl slim phi0.3 20nm clear int / alone
+RVC cyl slim phi0.3 20nm clear int / both
+RVC cyl slim phi0.3 20nm clear int / other way
+RVC cyl slim phi0.3 20nm clear uni / alone
+RVC cyl slim phi0.3 20nm clear uni / both
+RVC cyl slim phi0.3 20nm clear uni / other way
+RVC cyl slim phi0.3 20nm ends int / alone
+RVC cyl slim phi0.3 20nm ends uni / alone
+RVC cyl slim phi0.3 20nm swallow int / alone
+RVC cyl slim phi0.3 20nm swallow uni / alone
+RVC cyl slim phi0.3 7nm clear int / alone
+RVC cyl slim phi0.3 7nm clear int / both
+RVC cyl slim phi0.3 7nm clear int / other way
+RVC cyl slim phi0.3 7nm clear sub / alone
+RVC cyl slim phi0.3 7nm clear sub / both
+RVC cyl slim phi0.3 7nm clear sub / other way
+RVC cyl slim phi0.3 7nm clear uni / alone
+RVC cyl slim phi0.3 7nm clear uni / both
+RVC cyl slim phi0.3 7nm clear uni / other way
+RVC cyl slim phi0.3 7nm ends int / alone
+RVC cyl slim phi0.3 7nm ends int / both
+RVC cyl slim phi0.3 7nm ends int / other way
+RVC cyl slim phi0.3 7nm ends sub / alone
+RVC cyl slim phi0.3 7nm ends sub / both
+RVC cyl slim phi0.3 7nm ends sub / other way
+RVC cyl slim phi0.3 7nm ends uni / alone
+RVC cyl slim phi0.3 7nm ends uni / both
+RVC cyl slim phi0.3 7nm ends uni / other way
+RVC cyl slim phi0.3 7nm swallow int / alone
+RVC cyl slim phi0.3 7nm swallow sub / alone
+RVC cyl slim phi0.3 7nm swallow uni / alone
+RVC cyl slim phi0.8 20nm clear int / alone
+RVC cyl slim phi0.8 20nm clear int / both
+RVC cyl slim phi0.8 20nm clear int / other way
+RVC cyl slim phi0.8 20nm clear uni / alone
+RVC cyl slim phi0.8 20nm clear uni / both
+RVC cyl slim phi0.8 20nm clear uni / other way
+RVC cyl slim phi0.8 20nm ends int / alone
+RVC cyl slim phi0.8 20nm ends uni / alone
+RVC cyl slim phi0.8 20nm swallow int / alone
+RVC cyl slim phi0.8 20nm swallow uni / alone
+RVC cyl slim phi0.8 30nm clear int / alone
+RVC cyl slim phi0.8 30nm clear int / both
+RVC cyl slim phi0.8 30nm clear int / other way
+RVC cyl slim phi0.8 30nm clear sub / alone
+RVC cyl slim phi0.8 30nm clear sub / both
+RVC cyl slim phi0.8 30nm clear sub / other way
+RVC cyl slim phi0.8 30nm clear uni / alone
+RVC cyl slim phi0.8 30nm clear uni / both
+RVC cyl slim phi0.8 30nm clear uni / other way
+RVC cyl slim phi0.8 30nm ends int / alone
+RVC cyl slim phi0.8 30nm ends int / both
+RVC cyl slim phi0.8 30nm ends int / other way
+RVC cyl slim phi0.8 30nm ends sub / alone
+RVC cyl slim phi0.8 30nm ends sub / both
+RVC cyl slim phi0.8 30nm ends sub / other way
+RVC cyl slim phi0.8 30nm ends uni / alone
+RVC cyl slim phi0.8 30nm ends uni / both
+RVC cyl slim phi0.8 30nm ends uni / other way
+RVC cyl slim phi0.8 30nm swallow int / alone
+RVC cyl slim phi0.8 30nm swallow sub / alone
+RVC cyl slim phi0.8 30nm swallow uni / alone
+RVC sphere cube phi0.3 10nm clear int / alone
+RVC sphere cube phi0.3 10nm clear int / both
+RVC sphere cube phi0.3 10nm clear int / other way
+RVC sphere cube phi0.3 10nm clear sub / alone
+RVC sphere cube phi0.3 10nm clear sub / both
+RVC sphere cube phi0.3 10nm clear sub / other way
+RVC sphere cube phi0.3 10nm clear uni / alone
+RVC sphere cube phi0.3 10nm clear uni / both
+RVC sphere cube phi0.3 10nm clear uni / other way
+RVC sphere cube phi0.3 10nm ends int / alone
+RVC sphere cube phi0.3 10nm ends int / both
+RVC sphere cube phi0.3 10nm ends int / other way
+RVC sphere cube phi0.3 10nm ends sub / alone
+RVC sphere cube phi0.3 10nm ends sub / both
+RVC sphere cube phi0.3 10nm ends sub / other way
+RVC sphere cube phi0.3 10nm ends uni / alone
+RVC sphere cube phi0.3 10nm ends uni / both
+RVC sphere cube phi0.3 10nm ends uni / other way
+RVC sphere cube phi0.3 10nm swallow int / alone
+RVC sphere cube phi0.3 10nm swallow sub / alone
+RVC sphere cube phi0.3 10nm swallow uni / alone
+RVC sphere cube phi0.3 13nm clear int / alone
+RVC sphere cube phi0.3 13nm clear int / both
+RVC sphere cube phi0.3 13nm clear int / other way
+RVC sphere cube phi0.3 13nm clear sub / alone
+RVC sphere cube phi0.3 13nm clear sub / both
+RVC sphere cube phi0.3 13nm clear sub / other way
+RVC sphere cube phi0.3 13nm clear uni / alone
+RVC sphere cube phi0.3 13nm clear uni / both
+RVC sphere cube phi0.3 13nm clear uni / other way
+RVC sphere cube phi0.3 13nm ends int / alone
+RVC sphere cube phi0.3 13nm ends int / both
+RVC sphere cube phi0.3 13nm ends int / other way
+RVC sphere cube phi0.3 13nm ends sub / alone
+RVC sphere cube phi0.3 13nm ends sub / both
+RVC sphere cube phi0.3 13nm ends sub / other way
+RVC sphere cube phi0.3 13nm ends uni / alone
+RVC sphere cube phi0.3 13nm ends uni / both
+RVC sphere cube phi0.3 13nm ends uni / other way
+RVC sphere cube phi0.3 13nm swallow int / alone
+RVC sphere cube phi0.3 13nm swallow sub / alone
+RVC sphere cube phi0.3 13nm swallow uni / alone
+RVC sphere cube phi0.3 20nm clear sub / alone
+RVC sphere cube phi0.3 20nm clear sub / both
+RVC sphere cube phi0.3 20nm clear sub / other way
+RVC sphere cube phi0.3 20nm clear uni / alone
+RVC sphere cube phi0.3 20nm clear uni / both
+RVC sphere cube phi0.3 20nm clear uni / other way
+RVC sphere cube phi0.3 20nm ends sub / alone
+RVC sphere cube phi0.3 20nm ends uni / alone
+RVC sphere cube phi0.3 20nm swallow sub / alone
+RVC sphere cube phi0.3 20nm swallow uni / alone
+RVC sphere cube phi0.3 7nm clear int / alone
+RVC sphere cube phi0.3 7nm clear int / both
+RVC sphere cube phi0.3 7nm clear int / other way
+RVC sphere cube phi0.3 7nm clear sub / alone
+RVC sphere cube phi0.3 7nm clear sub / both
+RVC sphere cube phi0.3 7nm clear sub / other way
+RVC sphere cube phi0.3 7nm clear uni / alone
+RVC sphere cube phi0.3 7nm clear uni / both
+RVC sphere cube phi0.3 7nm clear uni / other way
+RVC sphere cube phi0.3 7nm ends int / alone
+RVC sphere cube phi0.3 7nm ends int / both
+RVC sphere cube phi0.3 7nm ends int / other way
+RVC sphere cube phi0.3 7nm ends sub / alone
+RVC sphere cube phi0.3 7nm ends sub / both
+RVC sphere cube phi0.3 7nm ends sub / other way
+RVC sphere cube phi0.3 7nm ends uni / alone
+RVC sphere cube phi0.3 7nm ends uni / both
+RVC sphere cube phi0.3 7nm ends uni / other way
+RVC sphere cube phi0.3 7nm swallow int / alone
+RVC sphere cube phi0.3 7nm swallow sub / alone
+RVC sphere cube phi0.3 7nm swallow uni / alone
+RVC sphere cube phi0.8 20nm clear sub / alone
+RVC sphere cube phi0.8 20nm clear sub / both
+RVC sphere cube phi0.8 20nm clear sub / other way
+RVC sphere cube phi0.8 20nm clear uni / alone
+RVC sphere cube phi0.8 20nm clear uni / both
+RVC sphere cube phi0.8 20nm clear uni / other way
+RVC sphere cube phi0.8 20nm ends sub / alone
+RVC sphere cube phi0.8 20nm ends uni / alone
+RVC sphere cube phi0.8 20nm swallow sub / alone
+RVC sphere cube phi0.8 20nm swallow uni / alone
+RVC sphere cube phi0.8 30nm clear int / alone
+RVC sphere cube phi0.8 30nm clear int / both
+RVC sphere cube phi0.8 30nm clear int / other way
+RVC sphere cube phi0.8 30nm clear sub / alone
+RVC sphere cube phi0.8 30nm clear sub / both
+RVC sphere cube phi0.8 30nm clear sub / other way
+RVC sphere cube phi0.8 30nm clear uni / alone
+RVC sphere cube phi0.8 30nm clear uni / both
+RVC sphere cube phi0.8 30nm clear uni / other way
+RVC sphere cube phi0.8 30nm ends int / alone
+RVC sphere cube phi0.8 30nm ends int / both
+RVC sphere cube phi0.8 30nm ends int / other way
+RVC sphere cube phi0.8 30nm ends sub / alone
+RVC sphere cube phi0.8 30nm ends sub / both
+RVC sphere cube phi0.8 30nm ends sub / other way
+RVC sphere cube phi0.8 30nm ends uni / alone
+RVC sphere cube phi0.8 30nm ends uni / both
+RVC sphere cube phi0.8 30nm ends uni / other way
+RVC sphere cube phi0.8 30nm swallow int / alone
+RVC sphere cube phi0.8 30nm swallow sub / alone
+RVC sphere cube phi0.8 30nm swallow uni / alone
+RVC sphere slim phi0.3 10nm clear int / alone
+RVC sphere slim phi0.3 10nm clear int / both
+RVC sphere slim phi0.3 10nm clear int / other way
+RVC sphere slim phi0.3 10nm clear sub / alone
+RVC sphere slim phi0.3 10nm clear sub / both
+RVC sphere slim phi0.3 10nm clear sub / other way
+RVC sphere slim phi0.3 10nm clear uni / alone
+RVC sphere slim phi0.3 10nm clear uni / both
+RVC sphere slim phi0.3 10nm clear uni / other way
+RVC sphere slim phi0.3 10nm ends int / alone
+RVC sphere slim phi0.3 10nm ends int / both
+RVC sphere slim phi0.3 10nm ends int / other way
+RVC sphere slim phi0.3 10nm ends sub / alone
+RVC sphere slim phi0.3 10nm ends sub / both
+RVC sphere slim phi0.3 10nm ends sub / other way
+RVC sphere slim phi0.3 10nm ends uni / alone
+RVC sphere slim phi0.3 10nm ends uni / both
+RVC sphere slim phi0.3 10nm ends uni / other way
+RVC sphere slim phi0.3 10nm swallow int / alone
+RVC sphere slim phi0.3 10nm swallow sub / alone
+RVC sphere slim phi0.3 10nm swallow uni / alone
+RVC sphere slim phi0.3 13nm clear int / alone
+RVC sphere slim phi0.3 13nm clear int / both
+RVC sphere slim phi0.3 13nm clear int / other way
+RVC sphere slim phi0.3 13nm clear sub / alone
+RVC sphere slim phi0.3 13nm clear sub / both
+RVC sphere slim phi0.3 13nm clear sub / other way
+RVC sphere slim phi0.3 13nm clear uni / alone
+RVC sphere slim phi0.3 13nm clear uni / both
+RVC sphere slim phi0.3 13nm clear uni / other way
+RVC sphere slim phi0.3 13nm ends int / alone
+RVC sphere slim phi0.3 13nm ends int / both
+RVC sphere slim phi0.3 13nm ends int / other way
+RVC sphere slim phi0.3 13nm ends sub / alone
+RVC sphere slim phi0.3 13nm ends sub / both
+RVC sphere slim phi0.3 13nm ends sub / other way
+RVC sphere slim phi0.3 13nm ends uni / alone
+RVC sphere slim phi0.3 13nm ends uni / both
+RVC sphere slim phi0.3 13nm ends uni / other way
+RVC sphere slim phi0.3 13nm swallow int / alone
+RVC sphere slim phi0.3 13nm swallow sub / alone
+RVC sphere slim phi0.3 13nm swallow uni / alone
+RVC sphere slim phi0.3 20nm clear sub / alone
+RVC sphere slim phi0.3 20nm clear uni / alone
+RVC sphere slim phi0.3 20nm ends sub / alone
+RVC sphere slim phi0.3 20nm ends uni / alone
+RVC sphere slim phi0.3 20nm swallow sub / alone
+RVC sphere slim phi0.3 20nm swallow uni / alone
+RVC sphere slim phi0.3 7nm clear int / alone
+RVC sphere slim phi0.3 7nm clear int / both
+RVC sphere slim phi0.3 7nm clear int / other way
+RVC sphere slim phi0.3 7nm clear sub / alone
+RVC sphere slim phi0.3 7nm clear sub / both
+RVC sphere slim phi0.3 7nm clear sub / other way
+RVC sphere slim phi0.3 7nm clear uni / alone
+RVC sphere slim phi0.3 7nm clear uni / both
+RVC sphere slim phi0.3 7nm clear uni / other way
+RVC sphere slim phi0.3 7nm ends int / alone
+RVC sphere slim phi0.3 7nm ends int / both
+RVC sphere slim phi0.3 7nm ends int / other way
+RVC sphere slim phi0.3 7nm ends sub / alone
+RVC sphere slim phi0.3 7nm ends sub / both
+RVC sphere slim phi0.3 7nm ends sub / other way
+RVC sphere slim phi0.3 7nm ends uni / alone
+RVC sphere slim phi0.3 7nm ends uni / both
+RVC sphere slim phi0.3 7nm ends uni / other way
+RVC sphere slim phi0.3 7nm swallow int / alone
+RVC sphere slim phi0.3 7nm swallow sub / alone
+RVC sphere slim phi0.3 7nm swallow uni / alone
+RVC sphere slim phi0.8 20nm clear sub / alone
+RVC sphere slim phi0.8 20nm clear uni / alone
+RVC sphere slim phi0.8 20nm ends sub / alone
+RVC sphere slim phi0.8 20nm ends uni / alone
+RVC sphere slim phi0.8 20nm swallow sub / alone
+RVC sphere slim phi0.8 20nm swallow uni / alone
+RVC sphere slim phi0.8 30nm clear int / alone
+RVC sphere slim phi0.8 30nm clear int / both
+RVC sphere slim phi0.8 30nm clear int / other way
+RVC sphere slim phi0.8 30nm clear sub / alone
+RVC sphere slim phi0.8 30nm clear sub / both
+RVC sphere slim phi0.8 30nm clear sub / other way
+RVC sphere slim phi0.8 30nm clear uni / alone
+RVC sphere slim phi0.8 30nm clear uni / both
+RVC sphere slim phi0.8 30nm clear uni / other way
+RVC sphere slim phi0.8 30nm ends int / alone
+RVC sphere slim phi0.8 30nm ends int / both
+RVC sphere slim phi0.8 30nm ends int / other way
+RVC sphere slim phi0.8 30nm ends sub / alone
+RVC sphere slim phi0.8 30nm ends sub / both
+RVC sphere slim phi0.8 30nm ends sub / other way
+RVC sphere slim phi0.8 30nm ends uni / alone
+RVC sphere slim phi0.8 30nm ends uni / both
+RVC sphere slim phi0.8 30nm ends uni / other way
+RVC sphere slim phi0.8 30nm swallow int / alone
+RVC sphere slim phi0.8 30nm swallow sub / alone
+RVC sphere slim phi0.8 30nm swallow uni / alone
+RVC tor cube phi0.3 10nm clear int / alone
+RVC tor cube phi0.3 10nm clear int / both
+RVC tor cube phi0.3 10nm clear int / other way
+RVC tor cube phi0.3 10nm clear sub / alone
+RVC tor cube phi0.3 10nm clear sub / both
+RVC tor cube phi0.3 10nm clear sub / other way
+RVC tor cube phi0.3 10nm clear uni / alone
+RVC tor cube phi0.3 10nm clear uni / both
+RVC tor cube phi0.3 10nm clear uni / other way
+RVC tor cube phi0.3 10nm ends int / alone
+RVC tor cube phi0.3 10nm ends int / both
+RVC tor cube phi0.3 10nm ends int / other way
+RVC tor cube phi0.3 10nm ends sub / alone
+RVC tor cube phi0.3 10nm ends sub / both
+RVC tor cube phi0.3 10nm ends sub / other way
+RVC tor cube phi0.3 10nm ends uni / alone
+RVC tor cube phi0.3 10nm swallow int / alone
+RVC tor cube phi0.3 10nm swallow sub / alone
+RVC tor cube phi0.3 10nm swallow uni / alone
+RVC tor cube phi0.3 13nm clear int / alone
+RVC tor cube phi0.3 13nm clear int / both
+RVC tor cube phi0.3 13nm clear int / other way
+RVC tor cube phi0.3 13nm clear sub / alone
+RVC tor cube phi0.3 13nm clear sub / both
+RVC tor cube phi0.3 13nm clear sub / other way
+RVC tor cube phi0.3 13nm clear uni / alone
+RVC tor cube phi0.3 13nm clear uni / both
+RVC tor cube phi0.3 13nm clear uni / other way
+RVC tor cube phi0.3 13nm ends int / alone
+RVC tor cube phi0.3 13nm ends int / both
+RVC tor cube phi0.3 13nm ends int / other way
+RVC tor cube phi0.3 13nm ends sub / alone
+RVC tor cube phi0.3 13nm ends sub / both
+RVC tor cube phi0.3 13nm ends sub / other way
+RVC tor cube phi0.3 13nm ends uni / alone
+RVC tor cube phi0.3 13nm swallow int / alone
+RVC tor cube phi0.3 13nm swallow sub / alone
+RVC tor cube phi0.3 13nm swallow uni / alone
+RVC tor cube phi0.3 20nm clear sub / alone
+RVC tor cube phi0.3 20nm clear sub / both
+RVC tor cube phi0.3 20nm clear sub / other way
+RVC tor cube phi0.3 20nm clear uni / alone
+RVC tor cube phi0.3 20nm clear uni / both
+RVC tor cube phi0.3 20nm clear uni / other way
+RVC tor cube phi0.3 20nm ends sub / alone
+RVC tor cube phi0.3 20nm ends uni / alone
+RVC tor cube phi0.3 20nm swallow sub / alone
+RVC tor cube phi0.3 20nm swallow uni / alone
+RVC tor cube phi0.3 7nm clear int / alone
+RVC tor cube phi0.3 7nm clear int / both
+RVC tor cube phi0.3 7nm clear int / other way
+RVC tor cube phi0.3 7nm clear sub / alone
+RVC tor cube phi0.3 7nm clear sub / both
+RVC tor cube phi0.3 7nm clear sub / other way
+RVC tor cube phi0.3 7nm clear uni / alone
+RVC tor cube phi0.3 7nm clear uni / both
+RVC tor cube phi0.3 7nm clear uni / other way
+RVC tor cube phi0.3 7nm ends int / alone
+RVC tor cube phi0.3 7nm ends int / both
+RVC tor cube phi0.3 7nm ends int / other way
+RVC tor cube phi0.3 7nm ends sub / alone
+RVC tor cube phi0.3 7nm ends sub / both
+RVC tor cube phi0.3 7nm ends sub / other way
+RVC tor cube phi0.3 7nm ends uni / alone
+RVC tor cube phi0.3 7nm ends uni / both
+RVC tor cube phi0.3 7nm ends uni / other way
+RVC tor cube phi0.3 7nm swallow int / alone
+RVC tor cube phi0.3 7nm swallow sub / alone
+RVC tor cube phi0.3 7nm swallow uni / alone
+RVC tor cube phi0.8 20nm clear int / alone
+RVC tor cube phi0.8 20nm clear int / both
+RVC tor cube phi0.8 20nm clear int / other way
+RVC tor cube phi0.8 20nm clear uni / alone
+RVC tor cube phi0.8 20nm clear uni / both
+RVC tor cube phi0.8 20nm clear uni / other way
+RVC tor cube phi0.8 20nm ends int / alone
+RVC tor cube phi0.8 20nm ends uni / alone
+RVC tor cube phi0.8 20nm swallow int / alone
+RVC tor cube phi0.8 20nm swallow uni / alone
+RVC tor cube phi0.8 30nm clear int / alone
+RVC tor cube phi0.8 30nm clear int / both
+RVC tor cube phi0.8 30nm clear int / other way
+RVC tor cube phi0.8 30nm clear sub / alone
+RVC tor cube phi0.8 30nm clear sub / both
+RVC tor cube phi0.8 30nm clear sub / other way
+RVC tor cube phi0.8 30nm clear uni / alone
+RVC tor cube phi0.8 30nm clear uni / both
+RVC tor cube phi0.8 30nm clear uni / other way
+RVC tor cube phi0.8 30nm ends int / alone
+RVC tor cube phi0.8 30nm ends int / both
+RVC tor cube phi0.8 30nm ends int / other way
+RVC tor cube phi0.8 30nm ends sub / alone
+RVC tor cube phi0.8 30nm ends sub / both
+RVC tor cube phi0.8 30nm ends sub / other way
+RVC tor cube phi0.8 30nm ends uni / alone
+RVC tor cube phi0.8 30nm ends uni / both
+RVC tor cube phi0.8 30nm ends uni / other way
+RVC tor cube phi0.8 30nm swallow int / alone
+RVC tor cube phi0.8 30nm swallow sub / alone
+RVC tor cube phi0.8 30nm swallow uni / alone
+RVC tor slim phi0.3 10nm clear int / alone
+RVC tor slim phi0.3 10nm clear int / both
+RVC tor slim phi0.3 10nm clear int / other way
+RVC tor slim phi0.3 10nm clear sub / alone
+RVC tor slim phi0.3 10nm clear sub / both
+RVC tor slim phi0.3 10nm clear sub / other way
+RVC tor slim phi0.3 10nm clear uni / alone
+RVC tor slim phi0.3 10nm clear uni / both
+RVC tor slim phi0.3 10nm clear uni / other way
+RVC tor slim phi0.3 10nm ends int / alone
+RVC tor slim phi0.3 10nm ends int / both
+RVC tor slim phi0.3 10nm ends int / other way
+RVC tor slim phi0.3 10nm ends sub / alone
+RVC tor slim phi0.3 10nm ends sub / both
+RVC tor slim phi0.3 10nm ends sub / other way
+RVC tor slim phi0.3 10nm ends uni / alone
+RVC tor slim phi0.3 10nm ends uni / both
+RVC tor slim phi0.3 10nm ends uni / other way
+RVC tor slim phi0.3 10nm swallow int / alone
+RVC tor slim phi0.3 10nm swallow sub / alone
+RVC tor slim phi0.3 10nm swallow uni / alone
+RVC tor slim phi0.3 13nm clear int / alone
+RVC tor slim phi0.3 13nm clear int / both
+RVC tor slim phi0.3 13nm clear int / other way
+RVC tor slim phi0.3 13nm clear sub / alone
+RVC tor slim phi0.3 13nm clear sub / both
+RVC tor slim phi0.3 13nm clear sub / other way
+RVC tor slim phi0.3 13nm clear uni / alone
+RVC tor slim phi0.3 13nm clear uni / both
+RVC tor slim phi0.3 13nm clear uni / other way
+RVC tor slim phi0.3 13nm ends int / alone
+RVC tor slim phi0.3 13nm ends int / both
+RVC tor slim phi0.3 13nm ends int / other way
+RVC tor slim phi0.3 13nm ends sub / alone
+RVC tor slim phi0.3 13nm ends sub / both
+RVC tor slim phi0.3 13nm ends sub / other way
+RVC tor slim phi0.3 13nm ends uni / alone
+RVC tor slim phi0.3 13nm ends uni / both
+RVC tor slim phi0.3 13nm ends uni / other way
+RVC tor slim phi0.3 13nm swallow int / alone
+RVC tor slim phi0.3 13nm swallow sub / alone
+RVC tor slim phi0.3 13nm swallow uni / alone
+RVC tor slim phi0.3 20nm clear int / alone
+RVC tor slim phi0.3 20nm clear int / both
+RVC tor slim phi0.3 20nm clear int / other way
+RVC tor slim phi0.3 20nm clear sub / alone
+RVC tor slim phi0.3 20nm clear sub / both
+RVC tor slim phi0.3 20nm clear sub / other way
+RVC tor slim phi0.3 20nm clear uni / alone
+RVC tor slim phi0.3 20nm clear uni / both
+RVC tor slim phi0.3 20nm clear uni / other way
+RVC tor slim phi0.3 20nm ends int / alone
+RVC tor slim phi0.3 20nm ends sub / alone
+RVC tor slim phi0.3 20nm ends uni / alone
+RVC tor slim phi0.3 20nm swallow int / alone
+RVC tor slim phi0.3 20nm swallow sub / alone
+RVC tor slim phi0.3 20nm swallow uni / alone
+RVC tor slim phi0.3 7nm clear int / alone
+RVC tor slim phi0.3 7nm clear int / both
+RVC tor slim phi0.3 7nm clear int / other way
+RVC tor slim phi0.3 7nm clear sub / alone
+RVC tor slim phi0.3 7nm clear sub / both
+RVC tor slim phi0.3 7nm clear sub / other way
+RVC tor slim phi0.3 7nm clear uni / alone
+RVC tor slim phi0.3 7nm clear uni / both
+RVC tor slim phi0.3 7nm clear uni / other way
+RVC tor slim phi0.3 7nm ends int / alone
+RVC tor slim phi0.3 7nm ends int / both
+RVC tor slim phi0.3 7nm ends int / other way
+RVC tor slim phi0.3 7nm ends sub / alone
+RVC tor slim phi0.3 7nm ends sub / both
+RVC tor slim phi0.3 7nm ends sub / other way
+RVC tor slim phi0.3 7nm ends uni / alone
+RVC tor slim phi0.3 7nm ends uni / both
+RVC tor slim phi0.3 7nm ends uni / other way
+RVC tor slim phi0.3 7nm swallow int / alone
+RVC tor slim phi0.3 7nm swallow sub / alone
+RVC tor slim phi0.3 7nm swallow uni / alone
+RVC tor slim phi0.8 20nm clear sub / alone
+RVC tor slim phi0.8 20nm clear sub / both
+RVC tor slim phi0.8 20nm clear sub / other way
+RVC tor slim phi0.8 20nm clear uni / alone
+RVC tor slim phi0.8 20nm clear uni / both
+RVC tor slim phi0.8 20nm clear uni / other way
+RVC tor slim phi0.8 20nm ends sub / alone
+RVC tor slim phi0.8 20nm ends uni / alone
+RVC tor slim phi0.8 20nm swallow sub / alone
+RVC tor slim phi0.8 20nm swallow uni / alone
+RVC tor slim phi0.8 30nm clear int / alone
+RVC tor slim phi0.8 30nm clear int / both
+RVC tor slim phi0.8 30nm clear int / other way
+RVC tor slim phi0.8 30nm clear sub / alone
+RVC tor slim phi0.8 30nm clear sub / both
+RVC tor slim phi0.8 30nm clear sub / other way
+RVC tor slim phi0.8 30nm clear uni / alone
+RVC tor slim phi0.8 30nm clear uni / both
+RVC tor slim phi0.8 30nm clear uni / other way
+RVC tor slim phi0.8 30nm ends int / alone
+RVC tor slim phi0.8 30nm ends int / both
+RVC tor slim phi0.8 30nm ends int / other way
+RVC tor slim phi0.8 30nm ends sub / alone
+RVC tor slim phi0.8 30nm ends sub / both
+RVC tor slim phi0.8 30nm ends sub / other way
+RVC tor slim phi0.8 30nm ends uni / alone
+RVC tor slim phi0.8 30nm ends uni / both
+RVC tor slim phi0.8 30nm ends uni / other way
+RVC tor slim phi0.8 30nm swallow int / alone
+RVC tor slim phi0.8 30nm swallow sub / alone
+RVC tor slim phi0.8 30nm swallow uni / alone

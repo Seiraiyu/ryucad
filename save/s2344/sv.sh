@@ -1,0 +1,1 @@
+cd /tmp/s2344; while pgrep -f '[r]owrun2.sh' >/dev/null; do sleep 4; done; seq 1 5 | xargs -P5 -I{} sh -c 'python3 swver.py swall {} 6 B L > svo.{}'; seq 0 5 | xargs -P5 -I{} sh -c 'python3 swver.py swall {} 6 Q P > svq.{}'; echo SV-DONE; sleep 3

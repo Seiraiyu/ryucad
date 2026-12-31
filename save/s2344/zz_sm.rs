@@ -1,0 +1,9 @@
+use ryukei::boolean::*; use ryukei::geom::*; use ryukei::measure::*; use ryukei::name::OpKey; use ryukei::primitive; use ryukei::topo::Body;
+fn vol(b: &Body) -> f64 { if b.faces().next().is_none() { return 0.0 } mass(b, 1.0, &MassOptions { chord: Some(1e-6), ..Default::default() }).map_or(f64::NAN, |m| m.volume.value()) }
+#[test] fn sm() { let r = 0.05; let t = |x: f64, y: f64, z: f64| Rigid::translation(Vector3::new(x, y, z));
+ for (nm, a) in [("sphere", primitive::sphere(OpKey(1), r, &Rigid::IDENTITY).unwrap().0), ("cyl", primitive::cylinder(OpKey(1), r, 0.2, &Rigid::from_frame(&Frame::new(Point3::new(0.0, -0.1, 0.0), Vector3::new(0.0, 1.0, 0.0), Vector3::new(1.0, 0.0, 0.0)).unwrap())).unwrap().0)] {
+ for side in [10e-6f64, 20e-6, 40e-6, 100e-6, 1e-3] { let b = primitive::block(OpKey(2), side, side, side, &Rigid::IDENTITY).unwrap().0;
+  for (pose, base) in [("edge", Rigid::rotation(UnitVector3::Y, core::f64::consts::FRAC_PI_4)), ("corner", Rigid::rotation(UnitVector3::X, -0.7).then_after(&Rigid::rotation(UnitVector3::Y, 0.65)))] { let lo = b.vertices().map(|v| base.apply_point(b.vertex(v).unwrap().point)).fold(Point3::new(0.0, 0.0, 1.0), |m, q| if q.z < m.z { q } else { m });
+   for dep in [0.5e-6, 1e-6, 1.5e-6, 2e-6, 3e-6, 5e-6f64] { let p = t(-lo.x, -lo.y, r - dep - lo.z).then_after(&base); let mut o = String::new();
+    for (n, op) in [("I", BooleanOp::Intersect), ("S", BooleanOp::Subtract), ("U", BooleanOp::Unite)] { o += &match boolean(OpKey(9), op, &a, &[Tool { key: ToolKey(1), body: &b, place: p }]) { Err(_) => format!(" {n} refused"), Ok((x, _)) => format!(" {n} f{}{}", x.faces().count(), if n == "I" { format!(" v{:.4}", vol(&x) / side.powi(3)) } else { String::new() }) } }
+    println!("SM {nm} {:.0}um {pose} deep {:.1}um:{o}", side * 1e6, dep * 1e6); } } } } }

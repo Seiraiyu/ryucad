@@ -1,0 +1,2 @@
+S=/tmp/s2344
+xargs -P4 -L1 sh -c 'k=${1%%.*}; sd=three/$1.seeds; case $k in rt) sed "s/^T\([0-9]*\)k.*/\1/" three/$1 | sort -u > $sd;; aim) sed "s/^A\([0-9]*\) .*/\1/" three/$1 | sort -u > $sd;; mt) sed "s/MT\([0-9]*\) .*/\1/" three/$1 | sort -u > $sd;; *) cp none $sd;; esac; OF=1 J2LIST=three/$1 PART=0 PARTS=1 N=100000 JPTS=none LIST=$sd '$S'/$0_$k --nocapture 2>&1 | grep -a "^J2\|^  P\|panick" > three/$0-$1' < jobs3

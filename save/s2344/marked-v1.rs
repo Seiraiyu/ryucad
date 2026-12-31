@@ -1,0 +1,333 @@
+//! The self-intersection check beside given edges of a body (#2344).
+//!
+//! A section curve the samples along it missed is often a sliver, where a
+//! box's edge only just reaches a cone. The steps after can join such a
+//! sliver to its neighbours a few tens of nanometres wrong, and the body
+//! they make passes [`super::check`]: a flat face's outline crosses itself,
+//! or two flat faces cross beside the sliver. So a boolean that makes edges
+//! of such curves looks at what lies beside them, and refuses on a fault:
+//!
+//! - each flat face beside such an edge: its outline may meet itself only
+//!   at the vertices its edges share ([`outline_crosses`]), which nothing
+//!   else checks (#2353);
+//! - each pair of faces, one beside such an edge and the other reaching
+//!   that edge's box: as [`super::check_intersections`] checks them.
+//!
+//! Faces are paired by boxes of their edges' own stretches, not of the
+//! whole circles arcs lie on ([`super::super::intersect::face_box`]), and
+//! faces sharing an edge are intersected over those boxes' overlap: with
+//! the wide boxes each flat floor of a hundred pockets round a cone met
+//! every other pocket.
+
+use super::Fault;
+use super::intersect::{pair, pair_over, slack};
+use crate::geom::intersect2::{Meet2, crossings_in};
+use crate::geom::{Box3, Curve2, Surface, Vector2};
+use crate::intersect::broad::BoxTree;
+use crate::intersect::face_box;
+use crate::tol::{LINEAR_RESOLUTION, TOUCH_TOLERANCE};
+use crate::topo::{Body, EdgeId, FaceId, VertexId};
+use crate::work::Meter;
+use std::collections::BTreeSet;
+
+/// The first two faces found at fault beside `edges` (see the module), or
+/// that can't be checked. For a body that passes
+/// [`super::check_topology`]. A halted meter answers a fault: its caller
+/// is refused either way.
+pub(crate) fn first_fault_beside(
+    body: &Body,
+    edges: &[EdgeId],
+    m: &Meter,
+) -> Option<(FaceId, FaceId)> {
+    let beside: Vec<(EdgeId, Vec<FaceId>)> =
+        edges.iter().map(|&e| (e, faces_of(body, e))).collect();
+    let flat: BTreeSet<FaceId> = beside
+        .iter()
+        .flat_map(|(_, f)| f.iter().copied())
+        .filter(|&f| matches!(body.surfaces[body.faces[f].surface], Surface::Plane(_)))
+        .collect();
+    let flat: Vec<FaceId> = flat.into_iter().collect();
+    if let Some(found) = m
+        .par_map(&flat, |m, &f| outline_crosses(body, f, m).map(|e| (f, e)))
+        .into_iter()
+        .flatten()
+        .next()
+    {
+        let (f, e) = found;
+        let other = faces_of(body, e).into_iter().find(|&g| g != f);
+        return Some((f, other.unwrap_or(f)));
+    }
+    let faces: Vec<FaceId> = body.faces().collect();
+    let boxes: Vec<Box3> = faces.iter().map(|&f| own_box(body, f)).collect();
+    let reach = |e: EdgeId| edge_box(body, e).grow(TOUCH_TOLERANCE);
+    let near = BoxTree::new(
+        beside
+            .iter()
+            .enumerate()
+            .map(|(i, &(e, _))| (reach(e), i))
+            .collect(),
+    )
+    .pairs_with(&BoxTree::new(boxes.iter().copied().zip(0..).collect()));
+    let index = |f: FaceId| faces.binary_search(&f).ok();
+    let pairs: BTreeSet<(usize, usize)> = near
+        .into_iter()
+        .flat_map(|(i, j)| {
+            beside[i]
+                .1
+                .iter()
+                .filter_map(|&f| index(f))
+                .filter(move |&k| k != j)
+                .map(move |k| (k.min(j), k.max(j)))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    let pairs: Vec<(usize, usize)> = pairs
+        .into_iter()
+        .filter(|&(i, j)| boxes[i].intersects(&boxes[j]))
+        .collect();
+    let check = |m: &Meter, i: usize, j: usize| {
+        let region = common(&boxes[i], &boxes[j]);
+        pair_over(body, faces[i], faces[j], &region, m)
+            .unwrap_or_else(|| pair(body, faces[i], faces[j], m))
+    };
+    let fault = m
+        .par_map(&pairs, |m, &(i, j)| check(m, i, j))
+        .into_iter()
+        .flatten()
+        .next()?;
+    match fault {
+        Fault::FacesCross { a, b }
+        | Fault::FacesOverlap { a, b }
+        | Fault::CannotCheck { a, b } => Some((a, b)),
+        // `pair` answers no other.
+        _ => Some((faces[0], faces[0])),
+    }
+}
+
+/// The faces with a fin of `e`.
+fn faces_of(body: &Body, e: EdgeId) -> Vec<FaceId> {
+    let mut out: Vec<FaceId> = body
+        .edge_fins(e)
+        .map(|fin| body.loops[body.fins[fin].loop_].face)
+        .collect();
+    out.sort();
+    out.dedup();
+    out
+}
+
+/// What boxes `a` and `b`, which overlap, share.
+fn common(a: &Box3, b: &Box3) -> Box3 {
+    Box3::new(a.min().max(b.min()), a.max().min(b.max()))
+}
+
+/// A box holding an edge's own stretch of its curve and its tube.
+fn edge_box(body: &Body, e: EdgeId) -> Box3 {
+    let edge = &body.edges[e];
+    body.curves[edge.curve]
+        .piece_bounds(edge.interval)
+        .grow(edge.tolerance.get())
+}
+
+/// A box holding a face, grown by its tolerance: a flat face lies within
+/// its boundary's boxes, any other in [`face_box`].
+fn own_box(body: &Body, f: FaceId) -> Box3 {
+    let flat = matches!(body.surfaces[body.faces[f].surface], Surface::Plane(_));
+    let of_edges = body
+        .face_loops(f)
+        .flat_map(|l| body.loop_fins(l))
+        .map(|fin| edge_box(body, body.fins[fin].edge))
+        .reduce(|a, b| a.union(&b));
+    match of_edges {
+        Some(b) if flat => b,
+        _ => face_box(body, f),
+    }
+    .grow(slack(body, f))
+}
+
+/// An edge of a flat face as the outline test takes it: its curve in the
+/// face's plane.
+struct Side {
+    edge: EdgeId,
+    curve: Curve2,
+    range: [f64; 2],
+    bounds: Box3,
+}
+
+impl Side {
+    /// The parameters of its end at `v` and of its other end.
+    fn from(&self, body: &Body, v: VertexId) -> [f64; 2] {
+        let [t0, t1] = self.range;
+        if body.edges[self.edge].start == v {
+            [t0, t1]
+        } else {
+            [t1, t0]
+        }
+    }
+}
+
+/// An edge of the flat face `f` that meets another of its edges anywhere
+/// but at a vertex they share, past their tolerances, or that can't be
+/// told; `None` where there is none.
+///
+/// Edges running within their tolerances of each other from a vertex they
+/// share are sound: they part where they part. Edges that part there and
+/// come back to touch are not, however little they part (an arc tangent to
+/// a side a micrometre from their corner): the piece of the face between
+/// is pinched off, and no mesh finer or coarser than it can be sure of it.
+pub(crate) fn outline_crosses(body: &Body, f: FaceId, m: &Meter) -> Option<EdgeId> {
+    let surface = &body.surfaces[body.faces[f].surface];
+    let fins: Vec<_> = body
+        .face_loops(f)
+        .flat_map(|l| body.loop_fins(l))
+        .collect();
+    let mut sides = Vec::with_capacity(fins.len());
+    for fin in fins {
+        let fin = &body.fins[fin];
+        let e = &body.edges[fin.edge];
+        let (curve, map) = match fin.pcurve {
+            Some(p) => (body.curves2[p.curve].clone(), p.map),
+            None => {
+                let curve = &body.curves[e.curve];
+                match crate::pcurve::exact(surface, curve, e.interval, e.tolerance.get()) {
+                    Some(p) => p,
+                    None => return Some(fin.edge),
+                }
+            }
+        };
+        sides.push(Side {
+            edge: fin.edge,
+            curve,
+            range: e.interval.map(|t| map[0] + map[1] * t),
+            bounds: edge_box(body, fin.edge).grow(LINEAR_RESOLUTION),
+        });
+    }
+    let boxes = sides.iter().map(|s| s.bounds).zip(0..).collect();
+    BoxTree::new(boxes)
+        .self_pairs()
+        .into_iter()
+        .map(|(i, j)| (&sides[i], &sides[j]))
+        .find(|(a, b)| a.edge != b.edge && sides_cross(body, f, a, b, m))
+        .map(|(_, b)| b.edge)
+}
+
+/// Whether two edges of the flat face `f` meet off the vertices they
+/// share: see [`outline_crosses`].
+fn sides_cross(body: &Body, f: FaceId, a: &Side, b: &Side, m: &Meter) -> bool {
+    let (x, y) = (&body.edges[a.edge], &body.edges[b.edge]);
+    let mut shared: Vec<VertexId> = [x.start, x.end]
+        .into_iter()
+        .filter(|v| [y.start, y.end].contains(v))
+        .collect();
+    shared.dedup();
+    let tol = x.tolerance.get().max(y.tolerance.get());
+    if shared.iter().any(|&v| pinched(body, v, a, b, tol)) {
+        return true;
+    }
+    let Some(meets) = crossings_in((&a.curve, a.range), (&b.curve, b.range), tol, m) else {
+        return true;
+    };
+    let surface = &body.surfaces[body.faces[f].surface];
+    let at = |t: f64| {
+        let p = a.curve.point(t);
+        surface.point(p.x, p.y)
+    };
+    // The nearest shared vertex to `a` at `t`: how far, its reach, and
+    // `a`'s parameter there.
+    let nearest = |t: f64| {
+        shared
+            .iter()
+            .map(|&v| {
+                let v_ = &body.vertices[v];
+                let reach = v_.tolerance.get().max(2.0 * LINEAR_RESOLUTION);
+                (v_.point.distance(at(t)), reach, a.from(body, v)[0])
+            })
+            .min_by(|p, q| p.0.total_cmp(&q.0))
+    };
+    // Whether the edges turn from one side of each other to the other
+    // between two parameters of `a`.
+    let turns = |t0: f64, t1: f64| {
+        let (s0, s1) = (sine(a, b, t0, 1.0), sine(a, b, t1, 1.0));
+        s0 * s1 < 0.0 && s0.abs().min(s1.abs()) > TURN
+    };
+    let other = &body.curves[y.curve];
+    meets.into_iter().any(|meet| match meet {
+        Meet2::Point { ta, .. } => match nearest(ta) {
+            None => true,
+            Some((d, reach, _)) if d <= reach => false,
+            Some((_, _, tv)) => {
+                // Harmless where the edges run together all the way from
+                // the vertex to here.
+                let far = (1..8)
+                    .map(|k| other.distance(at(tv + (ta - tv) * f64::from(k) / 8.0)))
+                    .fold(0.0, f64::max);
+                let [r0, r1] = [a.range[0].min(a.range[1]), a.range[0].max(a.range[1])];
+                far > PARTED * tol || turns(tv, (2.0 * ta - tv).clamp(r0, r1))
+            }
+        },
+        Meet2::Overlap { ta, .. } => {
+            let from_vertex = ta
+                .into_iter()
+                .filter_map(nearest)
+                .any(|(d, reach, _)| d <= reach);
+            !from_vertex || turns(ta[0], ta[1])
+        }
+    })
+}
+
+/// Edges further apart than this many tolerances have parted.
+const PARTED: f64 = 4.0;
+
+/// The least sine between edges that lie clearly to one side of each
+/// other, not along each other to rounding.
+const TURN: f64 = 1e-6;
+
+/// The sine from `a`'s direction at `t` to `b`'s at its nearest point,
+/// `b` run the way `sense` says (1 or -1).
+fn sine(a: &Side, b: &Side, t: f64, sense: f64) -> f64 {
+    let u = a.curve.tangent(t).unwrap_or(Vector2::ZERO);
+    let foot = b.curve.project(a.curve.point(t));
+    let w = b.curve.tangent(foot.param).unwrap_or(Vector2::ZERO);
+    let size = (u.length() * w.length()).max(f64::MIN_POSITIVE);
+    sense * (u.x * w.y - u.y * w.x) / size
+}
+
+/// Whether two edges leaving the vertex `v` the same way close on each
+/// other, touch and open again within their tolerance: found by stepping
+/// from the vertex, doubling, until they are apart, and comparing which
+/// side of `b` the edge `a` turns to at the vertex and there.
+fn pinched(body: &Body, v: VertexId, a: &Side, b: &Side, tol: f64) -> bool {
+    let ([a0, a1], [b0, b1]) = (a.from(body, v), b.from(body, v));
+    let (da, db) = ((a1 - a0).signum(), (b1 - b0).signum());
+    let along = |s: &Side, t: f64, d: f64| s.curve.tangent(t).unwrap_or(Vector2::ZERO) * d;
+    let (ua, ub) = (along(a, a0, da), along(b, b0, db));
+    if ua.x * ub.x + ua.y * ub.y <= 0.0 {
+        return false;
+    }
+    let start = a.curve.point(a0);
+    let run = |t: f64| (a.curve.point(t) - start).length();
+    let gap = |t: f64| b.curve.project(a.curve.point(t)).distance;
+    let length = (b.curve.point(b1) - start).length();
+    let s0 = sine(a, b, a0, da * db);
+    let mut part = FIRST_STEP;
+    while part < 1.0 {
+        let t = a0 + (a1 - a0) * part;
+        if run(t) > length {
+            return false;
+        }
+        if gap(t) > 2.0 * tol {
+            let s1 = sine(a, b, t, da * db);
+            // Where the edges run alongside, their directions turning
+            // evenly between.
+            let at = s0.abs() / (s0.abs() + s1.abs()).max(f64::MIN_POSITIVE);
+            return s0 * s1 < 0.0
+                && run(t) * at > body.vertices[v].tolerance.get()
+                && gap(a0 + (t - a0) * at) < gap(a0);
+        }
+        part *= 2.0;
+    }
+    false
+}
+
+/// The first step [`pinched`] takes from the vertex, as a part of the
+/// edge.
+const FIRST_STEP: f64 = 1e-9;

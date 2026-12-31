@@ -1,0 +1,319 @@
+commit c71c69ced23a575c3d919826872bcdfc054656af
+Author: stonelyd <stonelyd@yahoo.com>
+Date:   Wed Dec 30 15:58:32 2026 -0500
+
+    ryukei: a cut that ends inside a face is refused only where what is kept there is wrong (#2504)
+    
+    With several tools, faces of two that touch along a line leave a piece on
+    both sides of a third body; it was refused though it is dropped or kept
+    alike on both.
+    
+    Co-Authored-By: Claude Opus 5.6 <noreply@anthropic.com>
+
+diff --git a/crates/ryukei/src/boolean/classify.rs b/crates/ryukei/src/boolean/classify.rs
+index 2dd21af58..211595a2f 100644
+--- a/crates/ryukei/src/boolean/classify.rs
++++ b/crates/ryukei/src/boolean/classify.rs
+@@ -372,6 +372,10 @@ fn group_classes(
+     Ok(out)
+ }
+ 
++/// What becomes of a piece of the operand's face with these classes:
++/// dropped, or kept, reversed or not.
++pub(crate) type Keeps<'a> = &'a dyn Fn(usize, &[Option<Class>]) -> Option<bool>;
++
+ /// Pieces whose class their own edges contradict, between bodies where a
+ /// cone's face reaches the other's box: the first such piece's face, and a
+ /// face of the body it was classed against (#2355, #2351).
+@@ -390,14 +394,18 @@ fn group_classes(
+ /// Nor does a contradiction matter where the piece lies in another tool,
+ /// every one of its own edges certified in it: [`super::select`] settles
+ /// such a piece by that tool, whatever its other classes are.
++///
++/// `keeps` says what a piece of an operand's face with such classes
++/// becomes: [`super::select`]'s rule.
+ pub(crate) fn contradicted(
+     ops: &[Body],
+     table: &Table,
+     pieces: &[Piece],
+     classes: &[Vec<Option<Class>>],
++    keeps: Keeps,
+     m: &Meter,
+ ) -> Option<Fail> {
+-    if let Some(f) = beside_loose_ends(ops, table, pieces, classes, m) {
++    if let Some(f) = beside_loose_ends(ops, table, pieces, classes, keeps, m) {
+         return Some(f);
+     }
+     let cones = Cones::of(ops);
+@@ -475,11 +483,15 @@ pub(crate) fn contradicted(
+ /// off a sphere left the sphere's face with such a cut, and the whole
+ /// sphere came back, or none of it. A loose end contradicts nothing by
+ /// itself: right bodies have them, where what is missing is a sliver.
++/// Nor does a piece on both sides, where the part on the other side is
++/// kept or dropped as the piece is: with several tools, faces of two that
++/// touch along a line can leave such a piece inside a third.
+ fn beside_loose_ends(
+     ops: &[Body],
+     table: &Table,
+     pieces: &[Piece],
+     classes: &[Vec<Option<Class>>],
++    keeps: Keeps,
+     m: &Meter,
+ ) -> Option<Fail> {
+     super::divide::loose_ends(table, pieces)
+@@ -491,10 +503,26 @@ fn beside_loose_ends(
+                 Some(Class::On { .. }) | None => return None,
+             };
+             let depth = crate::tol::touch_reach(table.edges[g].tolerance);
++            let own = pieces[i].face.op;
++            // What can't be told contradicts nothing.
++            let lies = |o: usize, x| far_in_body(&ops[o], x, depth, m).unwrap_or(None);
+             let wrong = either_side(ops, table, &pieces[i], g).into_iter().any(|x| {
+-                // What can't be told contradicts nothing.
+-                let found = far_in_body(&ops[by.op], x, depth, m).unwrap_or(None);
+-                found.is_some_and(|found| found != inside)
++                if lies(by.op, x).is_none_or(|found| found == inside) {
++                    return false;
++                }
++                let there: Vec<Option<Class>> = classes[i]
++                    .iter()
++                    .enumerate()
++                    .map(|(o, &class)| match class {
++                        Some(_) if o != own => match lies(o, x) {
++                            Some(true) => Some(Class::In),
++                            Some(false) => Some(Class::Out),
++                            None => class,
++                        },
++                        _ => class,
++                    })
++                    .collect();
++                keeps(own, &there) != keeps(own, &classes[i])
+             });
+             wrong.then_some(Fail::Uncertain(pieces[i].face, by))
+         })
+diff --git a/crates/ryukei/src/boolean/mod.rs b/crates/ryukei/src/boolean/mod.rs
+index 1a9a77df9..5894d0483 100644
+--- a/crates/ryukei/src/boolean/mod.rs
++++ b/crates/ryukei/src/boolean/mod.rs
+@@ -375,7 +375,14 @@ fn boolean_look_in(
+         // tools: no ray is cast into the sheet.
+         let classes =
+             classify::classify_with(&ops, &table, &pieces, &|op, _| op == 0, m).map_err(named)?;
+-        if let Some(f) = classify::contradicted(&ops, &table, &pieces, &classes, m) {
++        if let Some(f) = classify::contradicted(
++            &ops,
++            &table,
++            &pieces,
++            &classes,
++            &|of, c| select::kept_sheet(op, of, c),
++            m,
++        ) {
+             return Err(named(f));
+         }
+         let kept = select::select_sheet(op, &pieces, &classes);
+@@ -383,7 +390,14 @@ fn boolean_look_in(
+         (kept, built)
+     } else {
+         let classes = classify::classify(&ops, &table, &pieces, m).map_err(named)?;
+-        if let Some(f) = classify::contradicted(&ops, &table, &pieces, &classes, m) {
++        if let Some(f) = classify::contradicted(
++            &ops,
++            &table,
++            &pieces,
++            &classes,
++            &|of, c| select::kept(op, of, c),
++            m,
++        ) {
+             return Err(named(f));
+         }
+         let kept = select::select(op, &pieces, &classes);
+diff --git a/crates/ryukei/src/boolean/select.rs b/crates/ryukei/src/boolean/select.rs
+index a40f94492..1beba82ba 100644
+--- a/crates/ryukei/src/boolean/select.rs
++++ b/crates/ryukei/src/boolean/select.rs
+@@ -22,12 +22,7 @@ use crate::split::Piece;
+ pub(crate) fn select(op: BooleanOp, pieces: &[Piece], classes: &[Vec<Option<Class>>]) -> Vec<Kept> {
+     let mut out = Vec::new();
+     for (p, c) in pieces.iter().zip(classes) {
+-        let keep = if p.face.op == 0 {
+-            target(op, c)
+-        } else {
+-            tool(op, p.face.op, c)
+-        };
+-        if let Some(reversed) = keep {
++        if let Some(reversed) = kept(op, p.face.op, c) {
+             out.push(Kept {
+                 piece: p.clone(),
+                 reversed,
+@@ -37,6 +32,16 @@ pub(crate) fn select(op: BooleanOp, pieces: &[Piece], classes: &[Vec<Option<Clas
+     out
+ }
+ 
++/// What becomes of a piece of operand `of`'s face with classes `c`:
++/// dropped (`None`), or kept, reversed or not.
++pub(crate) fn kept(op: BooleanOp, of: usize, c: &[Option<Class>]) -> Option<bool> {
++    if of == 0 {
++        target(op, c)
++    } else {
++        tool(op, of, c)
++    }
++}
++
+ /// The kept pieces of a sheet trimmed by solid tools (plan 12.D): a
+ /// sheet has no inside, so only its own pieces are kept, never a tool's.
+ /// A piece in a tool, or lying on a tool's face either way, is inside
+@@ -50,19 +55,7 @@ pub(crate) fn select_sheet(
+     pieces
+         .iter()
+         .zip(classes)
+-        .filter(|(p, c)| {
+-            let inside = p.face.op == 0
+-                && c[1..]
+-                    .iter()
+-                    .flatten()
+-                    .any(|k| matches!(k, Class::In | Class::On { .. }));
+-            p.face.op == 0
+-                && match op {
+-                    BooleanOp::Intersect => inside,
+-                    BooleanOp::Subtract => !inside,
+-                    BooleanOp::Unite => false,
+-                }
+-        })
++        .filter(|(p, c)| kept_sheet(op, p.face.op, c).is_some())
+         .map(|(p, _)| Kept {
+             piece: p.clone(),
+             reversed: false,
+@@ -70,6 +63,22 @@ pub(crate) fn select_sheet(
+         .collect()
+ }
+ 
++/// [`kept`] for a sheet target, whose own pieces alone are kept.
++pub(crate) fn kept_sheet(op: BooleanOp, of: usize, c: &[Option<Class>]) -> Option<bool> {
++    let inside = of == 0
++        && c[1..]
++            .iter()
++            .flatten()
++            .any(|k| matches!(k, Class::In | Class::On { .. }));
++    let keep = of == 0
++        && match op {
++            BooleanOp::Intersect => inside,
++            BooleanOp::Subtract => !inside,
++            BooleanOp::Unite => false,
++        };
++    keep.then_some(false)
++}
++
+ /// A target piece: kept, and whether reversed.
+ fn target(op: BooleanOp, c: &[Option<Class>]) -> Option<bool> {
+     let tools: Vec<Class> = c[1..].iter().flatten().copied().collect();
+diff --git a/crates/ryukei/tests/lost_cuts.rs b/crates/ryukei/tests/lost_cuts.rs
+index c998d70b2..f97d347e5 100644
+--- a/crates/ryukei/tests/lost_cuts.rs
++++ b/crates/ryukei/tests/lost_cuts.rs
+@@ -407,6 +407,93 @@ fn a_box_near_a_spheres_surface_does_not_lose_the_sphere() {
+     }
+ }
+ 
++/// Several overlapping tools at once. Where two of them touch along a line,
++/// or one's lid runs along the torus's top, a piece of a tool's face has a
++/// cut ending inside it and lies on both sides of another body. That piece
++/// is inside a third tool, or outside the result either way, so the cut is
++/// right and isn't refused (#2504). The volumes are what a count of points
++/// gives, to a hundredth.
++#[test]
++fn a_cut_by_overlapping_tools_is_not_refused() {
++    let block = |x, y, z| {
++        primitive::block(OpKey(2), x, y, z, &Rigid::IDENTITY)
++            .unwrap()
++            .0
++    };
++    let rod = |r, h| {
++        primitive::cylinder(OpKey(2), r, h, &Rigid::IDENTITY)
++            .unwrap()
++            .0
++    };
++    let turned = |quarters: f64, x, y, z| {
++        let turn = quarters * core::f64::consts::FRAC_PI_2;
++        Rigid::rotation(UnitVector3::Z, turn).then_after(&at(x, y, z))
++    };
++    let i = &Rigid::IDENTITY;
++    let all = [
++        (
++            primitive::cylinder(OpKey(1), 0.0125, 0.025, i).unwrap().0,
++            vec![
++                (
++                    block(0.025, 0.010000000000000002, 0.0075),
++                    at(-0.0125, -0.005000000000000001, -0.00375),
++                ),
++                (
++                    rod(0.018750000000000003, 0.015625),
++                    at(0.009375000000000001, 0.0, -0.00625),
++                ),
++                (
++                    block(0.0012500000000000002, 0.018750000000000003, 0.0125),
++                    at(-0.009375000000000001, -0.009375000000000001, -0.0125),
++                ),
++            ],
++            4.225e-6,
++            8.047e-6,
++        ),
++        (
++            primitive::frustum(OpKey(1), 0.02, 0.01, 0.02, i).unwrap().0,
++            vec![
++                (block(0.005, 0.02, 0.025), turned(1.0, -0.0025, 0.012, 0.0)),
++                (block(0.002, 0.01, 0.012), turned(2.0, -0.001, -0.01, 0.012)),
++                (rod(0.012, 0.03), turned(0.5, 0.015, 0.0, -0.01)),
++            ],
++            4.203e-6,
++            1.0458e-5,
++        ),
++        (
++            primitive::torus(OpKey(1), 0.002, 0.0005, i).unwrap().0,
++            vec![
++                (
++                    block(0.0002, 0.0025, 0.0025),
++                    at(-0.0002, -0.00125, -0.0005),
++                ),
++                (rod(0.0015, 0.0015), at(0.0015, 0.0, -0.001)),
++                (block(0.004, 0.0016, 0.004), at(-0.002, 0.0, -0.002)),
++            ],
++            3.936e-9,
++            5.934e-9,
++        ),
++    ];
++    for (solid, tools, common, rest) in &all {
++        let tools: Vec<Tool> = tools
++            .iter()
++            .enumerate()
++            .map(|(k, (body, place))| Tool {
++                key: ToolKey(k as u128 + 1),
++                body,
++                place: *place,
++            })
++            .collect();
++        for (op, want) in [(BooleanOp::Intersect, common), (BooleanOp::Subtract, rest)] {
++            let got = volume(&boolean(OpKey(9), op, solid, &tools).unwrap().0);
++            assert!(
++                (got - want).abs() < 1e-3 * want,
++                "{op:?}: {got:e} against {want:e}"
++            );
++        }
++    }
++}
++
+ /// A block one of whose corners a cone's side cuts off within a touch's
+ /// reach (#2351): the cuts were taken for touches, one point spoke for the
+ /// whole block, and an intersection gave all of it, a unite none, or a
+diff --git a/docs/claude/kernel-booleans.md b/docs/claude/kernel-booleans.md
+index 7b3cdb8c4..f4128b572 100644
+--- a/docs/claude/kernel-booleans.md
++++ b/docs/claude/kernel-booleans.md
+@@ -152,7 +152,7 @@ The design is document 551 in the Coxswain planning project `ryucad-ryukei`; thi
+ - **Cost of the outlines.** Two edges of an outline mostly share a vertex, and `crossings_in` finds only it by subdividing. `marked::leaves` settles a line against a line or a conic's arc first: it meets either twice at most, so an arc that leaves it at the vertex and ends clear on the same side meets it nowhere else. Without it a hundred pockets in a cone took 43% longer than with no outline rule; with it, no longer.
+ - **A curve past a line.** Beside a cone's tip (0.004 to 5 µm off, or on it) the section on a box's side turns so sharply that it is a spline of several spans. `leaves` takes one conic arc only, and the search couldn't place even the corner where the curve meets the cone's base, at a clear angle: thirteen right cuts of 7,073 seeded ones were refused. `marked::kept_apart` settles them first: a curve lies in its control points' hull, so where some line through the shared corner has the straight edge on it or behind it and every control point clear past it (four times the tolerances of both edges and the vertex), but for the end that is that corner, they meet nowhere else. What it doesn't prove goes to the search as before, and what neither can tell is still refused.
+ - **A touch on the curves beside it** (#2352). Where a box's lid is tens of nanometres under the height its side's plane touches a cone at, the lid's edge touches the cone within the resolution and gets a vertex there, but the side's curve can pass that vertex further off than face-face cuts it at (20 nm off a cone 9 nm away). The curve ran past the vertex, and the outline crossed itself: most of what the outline rule refuses. In a second look the touch's vertex goes on the curves of the faces beside its edge, where they pass within its tolerance. Only there: joined at a touch, faces that merely pass near one another touch at a vertex, and in a first look that refused right cuts (20 of 3,564 near touches).
+-- **A cut that ends inside a face** (#2504). A box's edge 7 to 30 nm outside a sphere, a cylinder (across its axis, or steeply) or a torus lost the cut there, two ways, both in `intersect/face.rs`. An end of an edge within tolerance of the surface stands for the crossing beside it, and lies tens of nanometres from the curve it should cut, past that curve's reach: the curve stayed whole and its middle was outside. Or both crossings were found and the piece between them, 20 to 80 nm long, was left out as short. The cut on the round face then ended inside it, and one point spoke for all of the face: the whole box, the bare solid, or an empty body, as successes. `classify::contradicted` now looks at points either side of such a cut (`divide::loose_ends`; all over a closed face with nothing else on it), whatever the surface, and refuses where one is certified on the other side from the piece. A loose end alone refuses nothing: right bodies have them. The second look keeps the short piece and lets the corner cut as far off as a touch reaches. Neither is done beside a cone: at its tip a pocket within a touch would be left out where main refuses it. Many come back right; the others stay refused, most at 16 to 30 nm.
++- **A cut that ends inside a face** (#2504). A box's edge 7 to 30 nm outside a sphere, a cylinder (across its axis, or steeply) or a torus lost the cut there, two ways, both in `intersect/face.rs`. An end of an edge within tolerance of the surface stands for the crossing beside it, and lies tens of nanometres from the curve it should cut, past that curve's reach: the curve stayed whole and its middle was outside. Or both crossings were found and the piece between them, 20 to 80 nm long, was left out as short. The cut on the round face then ended inside it, and one point spoke for all of the face: the whole box, the bare solid, or an empty body, as successes. `classify::contradicted` now looks at points either side of such a cut (`divide::loose_ends`; all over a closed face with nothing else on it), whatever the surface, and refuses where one is certified on the other side from the piece. A loose end alone refuses nothing: right bodies have them. Nor does a piece on both sides where the part on the other side, placed against every body, is kept or dropped as the piece is (`select::kept`): with several tools, faces of two that touch along a line leave such a piece inside a third, and refusing it cost right cuts. The second look keeps the short piece and lets the corner cut as far off as a touch reaches. Neither is done beside a cone: at its tip a pocket within a touch would be left out where main refuses it. Many come back right; the others stay refused, most at 16 to 30 nm.
+ - **Left.** Cuts whose corner is lost before the table are refused by `classify::contradicted`, not made (#2351). A unite whose outline only dips across itself by nanometres and never parts comes out as before (1.5 nm, 0.93 µm from a corner; the layout is on #2357): it is a pinch by this rule. The mesher takes it since #2369; before, no chord of 10 µm or finer did.
+ 
+ ## A big face is read once a boolean (#2450)

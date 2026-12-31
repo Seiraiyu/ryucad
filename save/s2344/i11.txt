@@ -1,0 +1,1 @@
+/tmp/s2344/mainrow.sh: line 2: /tmp/s2344/B_i11: No such file or directory

@@ -1,0 +1,7 @@
+
+running 1 test
+MT59390 n2 k3 S:NonManifold I:NonManifold U:OK f10 h7b7041bba41f7ed7 v1.606929e-7 count1.606933e-7 check0 | cone 0.005 0.0025; block 0.0034375 0.0035000000000000005 0.008125 turn 0.5236 tip 1 at 1.1518837245496098e-5 0.009062500000000001 -0.0004999194566227684; torus 0.0025 turn 0.5236 tip 0 at -0.001875 0.000625 0.000625
+test mt ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 3.96s
+

@@ -1,0 +1,10 @@
+#![allow(warnings)]
+use ryukei::boolean::{BooleanOp::*, Tool, ToolKey, boolean}; use ryukei::geom::*; use ryukei::measure::*; use ryukei::name::OpKey; use ryukei::primitive; use ryukei::topo::Body;
+fn vol(b: &Body) -> f64 { if b.faces().next().is_none() { return 0.0 } mass(b, 1.0, &MassOptions { chord: Some(1e-2), ..Default::default() }).map_or(f64::NAN, |m| m.volume.value()) }
+#[test] fn multi() { let t = |x: f64, y: f64, z: f64| Rigid::translation(Vector3::new(x, y, z)); let id = Rigid::IDENTITY; let bl = |s: [f64; 3]| primitive::block(OpKey(2), s[0], s[1], s[2], &id).unwrap().0; let cy = |r, h| primitive::cylinder(OpKey(2), r, h, &id).unwrap().0;
+ let turn = |d: f64, p: Rigid| Rigid::rotation(UnitVector3::Z, d.to_radians()).then_after(&p);
+ let all: Vec<(&str, Body, Vec<(Body, Rigid)>)> = vec![
+  ("cyl", primitive::cylinder(OpKey(1), 0.0125, 0.025, &id).unwrap().0, vec![(bl([0.025, 0.010000000000000002, 0.0075]), t(-0.0125, -0.005000000000000001, -0.00375)), (cy(0.018750000000000003, 0.015625), t(0.009375000000000001, 0.0, -0.00625)), (bl([0.0012500000000000002, 0.018750000000000003, 0.0125]), t(-0.009375000000000001, -0.009375000000000001, -0.0125))]),
+  ("frustum", primitive::frustum(OpKey(1), 0.02, 0.01, 0.02, &id).unwrap().0, vec![(bl([0.005, 0.02, 0.025]), turn(90.0, t(-0.0025, 0.012, 0.0))), (bl([0.002, 0.01, 0.012]), turn(180.0, t(-0.001, -0.01, 0.012))), (cy(0.012, 0.03), turn(45.0, t(0.015, 0.0, -0.01)))]),
+  ("torus", primitive::torus(OpKey(1), 0.002, 0.0005, &id).unwrap().0, vec![(bl([0.0002, 0.0025, 0.0025]), t(-0.0002, -0.00125, -0.0005)), (cy(0.0015, 0.0015), t(0.0015, 0.0, -0.001)), (bl([0.004, 0.0016, 0.004]), t(-0.002, 0.0, -0.002))])];
+ for (w, a, tools) in &all { let ts: Vec<Tool> = tools.iter().enumerate().map(|(i, (b, p))| Tool { key: ToolKey(i as u128 + 1), body: b, place: *p }).collect(); for (n, op) in [("I", Intersect), ("S", Subtract), ("U", Unite)] { println!("MU {w} {n} {}", match boolean(OpKey(9), op, a, &ts) { Ok((x, _)) => format!("f{} v{:e}", x.faces().count(), vol(&x)), Err(e) => format!("{e:?}").chars().take(60).collect() }); } } }

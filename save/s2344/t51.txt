@@ -1,0 +1,60 @@
+nmain TIME one box out of a cone: min 3.137 median 4.254 ms
+nmain TIME 100 pockets in a cone: min 67.913 median 75.217 ms
+nmain TIME 1,000 cone sinks in a plate: min 471.343 median 477.372 ms
+h TIME one box out of a cone: min 3.293 median 4.432 ms
+h TIME 100 pockets in a cone: min 69.189 median 78.675 ms
+h TIME 1,000 cone sinks in a plate: min 465.840 median 473.270 ms
+q TIME one box out of a cone: min 3.485 median 4.407 ms
+q TIME 100 pockets in a cone: min 72.663 median 78.354 ms
+q TIME 1,000 cone sinks in a plate: min 482.432 median 490.106 ms
+w TIME one box out of a cone: min 3.314 median 4.394 ms
+w TIME 100 pockets in a cone: min 81.084 median 82.719 ms
+w TIME 1,000 cone sinks in a plate: min 475.409 median 480.022 ms
+nmain TIME one box out of a cone: min 3.134 median 4.261 ms
+nmain TIME 100 pockets in a cone: min 69.801 median 78.806 ms
+nmain TIME 1,000 cone sinks in a plate: min 472.805 median 478.890 ms
+h TIME one box out of a cone: min 3.367 median 4.366 ms
+h TIME 100 pockets in a cone: min 73.881 median 80.068 ms
+h TIME 1,000 cone sinks in a plate: min 467.430 median 475.418 ms
+q TIME one box out of a cone: min 3.401 median 4.408 ms
+q TIME 100 pockets in a cone: min 76.924 median 82.933 ms
+q TIME 1,000 cone sinks in a plate: min 484.905 median 489.453 ms
+w TIME one box out of a cone: min 3.327 median 4.390 ms
+w TIME 100 pockets in a cone: min 70.689 median 78.265 ms
+w TIME 1,000 cone sinks in a plate: min 474.404 median 482.402 ms
+nmain TIME one box out of a cone: min 3.135 median 4.253 ms
+nmain TIME 100 pockets in a cone: min 74.148 median 78.426 ms
+nmain TIME 1,000 cone sinks in a plate: min 473.202 median 478.150 ms
+h TIME one box out of a cone: min 3.277 median 4.389 ms
+h TIME 100 pockets in a cone: min 68.375 median 79.107 ms
+h TIME 1,000 cone sinks in a plate: min 469.260 median 471.940 ms
+q TIME one box out of a cone: min 3.314 median 4.450 ms
+q TIME 100 pockets in a cone: min 77.701 median 83.462 ms
+q TIME 1,000 cone sinks in a plate: min 483.300 median 486.386 ms
+w TIME one box out of a cone: min 3.285 median 4.323 ms
+w TIME 100 pockets in a cone: min 71.083 median 82.772 ms
+w TIME 1,000 cone sinks in a plate: min 474.867 median 485.334 ms
+nmain TIME one box out of a cone: min 3.208 median 4.216 ms
+nmain TIME 100 pockets in a cone: min 74.762 median 79.377 ms
+nmain TIME 1,000 cone sinks in a plate: min 473.296 median 478.812 ms
+h TIME one box out of a cone: min 3.312 median 4.391 ms
+h TIME 100 pockets in a cone: min 69.390 median 75.909 ms
+h TIME 1,000 cone sinks in a plate: min 467.510 median 474.795 ms
+q TIME one box out of a cone: min 3.511 median 4.425 ms
+q TIME 100 pockets in a cone: min 72.716 median 83.226 ms
+q TIME 1,000 cone sinks in a plate: min 483.463 median 490.529 ms
+w TIME one box out of a cone: min 3.284 median 4.337 ms
+w TIME 100 pockets in a cone: min 70.790 median 79.415 ms
+w TIME 1,000 cone sinks in a plate: min 475.912 median 481.572 ms
+nmain TIME one box out of a cone: min 3.244 median 4.251 ms
+nmain TIME 100 pockets in a cone: min 67.758 median 78.728 ms
+nmain TIME 1,000 cone sinks in a plate: min 471.940 median 477.649 ms
+h TIME one box out of a cone: min 3.261 median 4.344 ms
+h TIME 100 pockets in a cone: min 67.579 median 75.474 ms
+h TIME 1,000 cone sinks in a plate: min 468.000 median 472.734 ms
+q TIME one box out of a cone: min 3.267 median 4.307 ms
+q TIME 100 pockets in a cone: min 77.103 median 81.522 ms
+q TIME 1,000 cone sinks in a plate: min 481.864 median 488.818 ms
+w TIME one box out of a cone: min 3.271 median 4.314 ms
+w TIME 100 pockets in a cone: min 79.393 median 82.958 ms
+w TIME 1,000 cone sinks in a plate: min 474.198 median 476.097 ms

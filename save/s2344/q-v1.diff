@@ -1,0 +1,45 @@
+diff --git a/crates/ryukei/src/boolean/classify.rs b/crates/ryukei/src/boolean/classify.rs
+index 8fe97e63e..cba4470f1 100644
+--- a/crates/ryukei/src/boolean/classify.rs
++++ b/crates/ryukei/src/boolean/classify.rs
+@@ -460,21 +460,18 @@ struct Tips {
+ 
+ impl Tips {
+     fn of(ops: &[Body]) -> Self {
+-        let mut tips: Vec<(FaceRef, Point3)> = Vec::new();
++        let mut cones: Vec<(FaceRef, Box3)> = Vec::new();
+         for (op, b) in ops.iter().enumerate() {
+             for face in b.faces() {
+                 let surface = &b.surfaces[b.faces[face].surface];
+-                if let (Surface::Cone(c), Some(f)) = (surface, surface.frame()) {
+-                    let tip = f.origin() + f.z().get() * c.apex_v();
++                if matches!(surface, Surface::Cone(_)) {
+                     let reach = face_box(b, face).grow(face_tolerance(b, face));
+-                    if reach.intersects(&Box3::from_point(tip)) {
+-                        tips.push((FaceRef { op, face }, tip));
+-                    }
++                    cones.push((FaceRef { op, face }, reach));
+                 }
+             }
+         }
+-        // Without a tip nothing is asked of the boxes.
+-        if tips.is_empty() {
++        // Without a cone nothing is asked of the boxes.
++        if cones.is_empty() {
+             return Self::default();
+         }
+         let boxes: Vec<Option<Box3>> = ops
+@@ -483,10 +480,10 @@ impl Tips {
+             .collect();
+         let near = crate::tol::touch_reach(LINEAR_RESOLUTION);
+         let mut partners: BTreeMap<usize, BTreeMap<usize, FaceRef>> = BTreeMap::new();
+-        for (f, tip) in tips {
++        for (f, reach) in cones {
+             for (o, bx) in boxes.iter().enumerate() {
+-                let holds = |b: &Box3| b.grow(near).intersects(&Box3::from_point(tip));
+-                if o != f.op && bx.as_ref().is_some_and(holds) {
++                let meets = |b: &Box3| b.grow(near).intersects(&reach);
++                if o != f.op && bx.as_ref().is_some_and(meets) {
+                     for (a, b) in [(f.op, o), (o, f.op)] {
+                         partners.entry(a).or_default().entry(b).or_insert(f);
+                     }

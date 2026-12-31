@@ -1,0 +1,4 @@
+cyl0.005 across d13 phi0.3 w0.001500 part0 I
+cyl0.005 across d16 phi0.3 w0.001500 part0 I
+torus0.005 in-tube d16 phi0.3 w0.000090 part0 U
+torus0.05 in-tube d7 phi0.3 w0.015000 part0 U

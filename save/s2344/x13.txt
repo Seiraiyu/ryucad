@@ -1,0 +1,221 @@
+
+running 1 test
+BASE 9638
+FT 280S [0 5.073002785914487e-6 5.073002785975144e-6 1.0100000060848001e-8 4.645985254646268e-6]
+FT 281S [0 3.630987604845995e-8 3.632475697074143e-8 1.011623407793036e-8 3.0502008423905804e-8]
+FT 40S [1 1.6060296803564285e-5 1.6060296830834545e-5 1.0100027479365551e-8 1.1466445816302603e-6]
+MR 177S NM T0.25
+FT 177I [0 1.734723475976807e-18 9.01074560493203e-7 1.01e-8 1.734723475976807e-18]
+W 280S self None check 0 ints 0 masses [2.5582184804683038e-5, 2.5582184804683038e-5, 2.5582184804683038e-5]
+E 280S fFaceId(2) EdgeId(4) Line tol 1.0e-8 from VertexId(2) tip 1.300e-2 tol 1.0e-8 to VertexId(1) tip 5.073e-6 tol 1.0e-8
+E 280S fFaceId(2) EdgeId(0) Nurbs tol 1.0e-8 from VertexId(0) tip 3.238e-2 tol 1.0e-8 to VertexId(1) tip 5.073e-6 tol 1.0e-8
+E 280S fFaceId(3) EdgeId(5) Nurbs tol 1.0e-8 from VertexId(1) tip 5.073e-6 tol 1.0e-8 to VertexId(3) tip 3.238e-2 tol 1.0e-8
+E 280S fFaceId(3) EdgeId(4) Line tol 1.0e-8 from VertexId(2) tip 1.300e-2 tol 1.0e-8 to VertexId(1) tip 5.073e-6 tol 1.0e-8
+MH 280S ok:392:9aa46cb3986ae139:2.523062477360875e-5 ok:2442:f077744ffaf56873:2.5541035872923482e-5 ok:4468:d2fe1f4eb573376e:2.556106272074304e-5 T0.07 M0.01
+FT 280I [1 5.073002785914487e-6 5.073002785975144e-6 1.0100000060848001e-8 4.645985254646268e-6]
+W 280I self None check 0 ints 0 masses [2.994280915967954e-6, 2.994280915967954e-6, 2.994280915967954e-6]
+E 280I fFaceId(1) EdgeId(0) Nurbs tol 1.0e-8 from VertexId(1) tip 3.238e-2 tol 1.0e-8 to VertexId(0) tip 5.073e-6 tol 1.0e-8
+E 280I fFaceId(1) EdgeId(1) Line tol 1.0e-8 from VertexId(2) tip 1.300e-2 tol 1.0e-8 to VertexId(0) tip 5.073e-6 tol 1.0e-8
+E 280I fFaceId(2) EdgeId(1) Line tol 1.0e-8 from VertexId(2) tip 1.300e-2 tol 1.0e-8 to VertexId(0) tip 5.073e-6 tol 1.0e-8
+E 280I fFaceId(2) EdgeId(2) Nurbs tol 1.0e-8 from VertexId(0) tip 5.073e-6 tol 1.0e-8 to VertexId(3) tip 3.238e-2 tol 1.0e-8
+MH 280I ok:200:8b2f99f383e10faa:2.95093115369536e-6 ok:776:80a4f5f032cd1f2d:2.9888339845588386e-6 ok:1368:5cf7fbea6749fe24:2.9916742540060936e-6 T0.04 M0.00
+FT 280U [0 5.073002785914487e-6 5.073002785975144e-6 1.0100000060848001e-8 4.645985254646268e-6]
+W 281S self None check 0 ints 0 masses [0.00024094991854432536, 0.00024094991854432536, 0.00024094991854432536]
+E 281S fFaceId(2) EdgeId(4) Line tol 1.0e-8 from VertexId(2) tip 4.127e-2 tol 1.0e-8 to VertexId(1) tip 3.631e-8 tol 1.0e-8
+E 281S fFaceId(2) EdgeId(0) Nurbs tol 1.0e-8 from VertexId(0) tip 7.607e-2 tol 1.0e-8 to VertexId(1) tip 3.631e-8 tol 1.0e-8
+E 281S fFaceId(3) EdgeId(5) Nurbs tol 1.0e-8 from VertexId(3) tip 7.607e-2 tol 1.0e-8 to VertexId(1) tip 3.631e-8 tol 1.0e-8
+E 281S fFaceId(3) EdgeId(4) Line tol 1.0e-8 from VertexId(2) tip 4.127e-2 tol 1.0e-8 to VertexId(1) tip 3.631e-8 tol 1.0e-8
+MH 281S ok:388:a7285da7a598af67:2.3623841985357202e-4 ok:2332:4053a31ab7034e0c:2.4039303359708707e-4 ok:4214:370640c4334ce74c:2.4066946038769866e-4 T0.09 M0.01
+FT 281I [0 3.630987604845995e-8 3.632475697074143e-8 1.011623407793036e-8 3.0502008423905804e-8]
+W 280U self None check 0 ints 0 masses [0.0012052520986741125, 0.0012052520986741125, 0.0012052520986741125]
+E 280U fFaceId(3) EdgeId(3) Line tol 1.0e-8 from VertexId(1) tip 5.073e-6 tol 1.0e-8 to VertexId(4) tip 1.300e-2 tol 1.0e-8
+E 280U fFaceId(3) EdgeId(0) Nurbs tol 1.0e-8 from VertexId(0) tip 3.238e-2 tol 1.0e-8 to VertexId(1) tip 5.073e-6 tol 1.0e-8
+E 280U fFaceId(6) EdgeId(14) Nurbs tol 1.0e-8 from VertexId(1) tip 5.073e-6 tol 1.0e-8 to VertexId(3) tip 3.238e-2 tol 1.0e-8
+E 280U fFaceId(6) EdgeId(3) Line tol 1.0e-8 from VertexId(1) tip 5.073e-6 tol 1.0e-8 to VertexId(4) tip 1.300e-2 tol 1.0e-8
+MH 280U ok:208:ec22323ac098e0c:1.2041500626179197e-3 ok:1058:5ec2993f7195ecc2:1.205147276098979e-3 ok:2004:46d242b10a943741:1.205198935846652e-3 T0.02 M0.00
+held r0.03962854397867401 h0.01737655444110066 turn1.577020800271954 lean0 off0.000004645976010175699,0.000000009268185277354118 l0.01300273897678952
+W 177I self None check 0 ints 0 masses [9.819788022558592e-6, 9.819788022558592e-6, 9.819788022558592e-6]
+E 177I fFaceId(1) EdgeId(3) Line tol 1.0e-8 from VertexId(1) tip 0.000e0 tol 1.0e-8 to VertexId(4) tip 2.606e-1 tol 1.5e-8
+E 177I fFaceId(1) EdgeId(0) Line tol 1.0e-8 from VertexId(1) tip 0.000e0 tol 1.0e-8 to VertexId(0) tip 9.011e-7 tol 1.5e-8
+E 177I fFaceId(1) EdgeId(4) Line tol 2.1e-8 from VertexId(5) tip 2.603e-1 tol 1.0e-8 to VertexId(0) tip 9.011e-7 tol 1.5e-8
+E 177I fFaceId(2) EdgeId(4) Line tol 2.1e-8 from VertexId(5) tip 2.603e-1 tol 1.0e-8 to VertexId(0) tip 9.011e-7 tol 1.5e-8
+E 177I fFaceId(2) EdgeId(2) Nurbs tol 1.0e-8 from VertexId(0) tip 9.011e-7 tol 1.5e-8 to VertexId(3) tip 2.606e-1 tol 1.0e-8
+MH 177I ok:1044:95421cae1c26a164:9.364100992109217e-6 ok:2624:d5ddb66dfeb54e:9.680692553085603e-6 ok:4894:94d320a2cd03c4af:9.76831505820687e-6 T0.28 M0.01
+FT 177U [0 1.734723475976807e-18 9.01074560493203e-7 1.01e-8 1.734723475976807e-18]
+W 281I self None check 0 ints 0 masses [4.411316648004773e-5, 4.411316648004773e-5, 4.411316648004773e-5]
+E 281I fFaceId(1) EdgeId(0) Nurbs tol 1.0e-8 from VertexId(1) tip 7.607e-2 tol 1.0e-8 to VertexId(0) tip 3.631e-8 tol 1.0e-8
+E 281I fFaceId(1) EdgeId(1) Line tol 1.0e-8 from VertexId(2) tip 4.127e-2 tol 1.0e-8 to VertexId(0) tip 3.631e-8 tol 1.0e-8
+E 281I fFaceId(2) EdgeId(1) Line tol 1.0e-8 from VertexId(2) tip 4.127e-2 tol 1.0e-8 to VertexId(0) tip 3.631e-8 tol 1.0e-8
+E 281I fFaceId(2) EdgeId(2) Nurbs tol 1.0e-8 from VertexId(3) tip 7.607e-2 tol 1.0e-8 to VertexId(0) tip 3.631e-8 tol 1.0e-8
+MH 281I ok:188:91ed19c1636cef1d:4.3121975685668796e-5 ok:728:90dc0ec779ecb73c:4.400723558083666e-5 ok:1320:bc5ae87a57e68ab7:4.4055579234152075e-5 T0.05 M0.00
+FT 281U [0 3.630987604845995e-8 3.632475697074143e-8 1.011623407793036e-8 3.0502008423905804e-8]
+FT 555S [1 3.724696487127327e-1 0e0 1.0102164077339613e-8 7.799130757276871e-3]
+W 281U self None check 0 ints 0 masses [0.009407155463380456, 0.009407155463380456, 0.009407155463380456]
+E 281U fFaceId(3) EdgeId(3) Line tol 1.0e-8 from VertexId(1) tip 3.631e-8 tol 1.0e-8 to VertexId(4) tip 4.127e-2 tol 1.0e-8
+E 281U fFaceId(3) EdgeId(0) Nurbs tol 1.0e-8 from VertexId(0) tip 7.607e-2 tol 1.0e-8 to VertexId(1) tip 3.631e-8 tol 1.0e-8
+E 281U fFaceId(6) EdgeId(14) Nurbs tol 1.0e-8 from VertexId(3) tip 7.607e-2 tol 1.0e-8 to VertexId(1) tip 3.631e-8 tol 1.0e-8
+E 281U fFaceId(6) EdgeId(3) Line tol 1.0e-8 from VertexId(1) tip 3.631e-8 tol 1.0e-8 to VertexId(4) tip 4.127e-2 tol 1.0e-8
+MH 281U ok:268:cc7a47a34a11f43f:9.397019382824688e-3 ok:1114:1edfb6de32d920e2:9.405863692796744e-3 ok:1976:fa7c0612f9cf8195:9.406513914669571e-3 T0.06 M0.00
+held r0.07497823192752946 h0.048421916314804525 turn0.4788952470076118 lean0 off0.00000003050200845118425,0 l0.04126714686405046
+FT 591S [0 1.589028784223612e-5 1.5890287919288514e-5 1.010007710636038e-8 1.0480707434180891e-6]
+W 177U self None check 0 ints 0 masses [0.8448535335602328, 0.8448535335602328, 0.8448535335602328]
+E 177U fFaceId(2) EdgeId(3) Line tol 1.0e-8 from VertexId(1) tip 9.011e-7 tol 1.5e-8 to VertexId(4) tip 2.603e-1 tol 1.0e-8
+E 177U fFaceId(2) EdgeId(0) Line tol 1.0e-8 from VertexId(0) tip 0.000e0 tol 1.0e-8 to VertexId(1) tip 9.011e-7 tol 1.5e-8
+E 177U fFaceId(2) EdgeId(1) Line tol 1.0e-8 from VertexId(0) tip 0.000e0 tol 1.0e-8 to VertexId(2) tip 2.606e-1 tol 1.5e-8
+E 177U fFaceId(4) EdgeId(4) Nurbs tol 1.0e-8 from VertexId(1) tip 9.011e-7 tol 1.5e-8 to VertexId(5) tip 2.606e-1 tol 1.0e-8
+E 177U fFaceId(4) EdgeId(3) Line tol 1.0e-8 from VertexId(1) tip 9.011e-7 tol 1.5e-8 to VertexId(4) tip 2.603e-1 tol 1.0e-8
+MH 177U ok:284:b08a3eb29096a0bc:8.448408943818779e-1 ok:3280:8e370dc1baf1608a:8.44852394700574e-1 ok:9526:df94127199a76b2f:8.448532152045888e-1 T0.25 M0.05
+held r0.014326864221516548 h0.3107144290445392 turn4.724426017633301 lean0 off0.000000004169353871155489,0.00000004129384578649663 l0.26032576039767036
+FT 969S [1 1.3437989669862685e-5 1.343798966997617e-5 1.0100000695552731e-8 1.0938261017302776e-6]
+W 591S self None check 0 ints 0 masses [0.0002168670963960356, 0.0002168670963960356, 0.0002168670963960356]
+E 591S fFaceId(2) EdgeId(4) Line tol 1.0e-8 from VertexId(2) tip 4.281e-1 tol 1.0e-8 to VertexId(1) tip 1.589e-5 tol 1.0e-8
+E 591S fFaceId(2) EdgeId(0) Nurbs tol 1.0e-8 from VertexId(0) tip 4.286e-1 tol 1.0e-8 to VertexId(1) tip 1.589e-5 tol 1.0e-8
+E 591S fFaceId(3) EdgeId(5) Nurbs tol 1.0e-8 from VertexId(1) tip 1.589e-5 tol 1.0e-8 to VertexId(3) tip 4.306e-1 tol 1.0e-8
+E 591S fFaceId(3) EdgeId(4) Line tol 1.0e-8 from VertexId(2) tip 4.281e-1 tol 1.0e-8 to VertexId(1) tip 1.589e-5 tol 1.0e-8
+MH 591S ok:1044:a399a013b8d14fb:2.06192249399311e-4 ok:3126:8a9a3579f9b24740:2.134240411055715e-4 ok:7482:f7b4851c679ff649:2.1557975959180642e-4 T0.08 M0.06
+FT 591I [1 1.589028784223612e-5 1.5890287919288514e-5 1.010007710636038e-8 1.0480707434180891e-6]
+W 591I self None check 0 ints 0 masses [0.00015878171576677285, 0.00015878171576677285, 0.00015878171576677285]
+E 591I fFaceId(1) EdgeId(0) Nurbs tol 1.0e-8 from VertexId(1) tip 4.286e-1 tol 1.0e-8 to VertexId(0) tip 1.589e-5 tol 1.0e-8
+E 591I fFaceId(1) EdgeId(1) Line tol 1.0e-8 from VertexId(2) tip 4.281e-1 tol 1.0e-8 to VertexId(0) tip 1.589e-5 tol 1.0e-8
+E 591I fFaceId(2) EdgeId(1) Line tol 1.0e-8 from VertexId(2) tip 4.281e-1 tol 1.0e-8 to VertexId(0) tip 1.589e-5 tol 1.0e-8
+E 591I fFaceId(2) EdgeId(2) Nurbs tol 1.0e-8 from VertexId(0) tip 1.589e-5 tol 1.0e-8 to VertexId(3) tip 4.306e-1 tol 1.0e-8
+MH 591I ok:614:132072692fda83ab:1.5121741093905295e-4 ok:1784:c4424fe838b3579f:1.5678519001482053e-4 ok:4270:34a7b0d3e164775a:1.5809336546125034e-4 T0.08 M0.01
+FT 591U [0 1.589028784223612e-5 1.5890287919288514e-5 1.010007710636038e-8 1.0480707434180891e-6]
+W 40S self None check 0 ints 0 masses [0.0030116389733841954, 0.0030116389733841954, 0.0030116389733841954]
+E 40S fFaceId(3) EdgeId(5) Line tol 1.0e-8 from VertexId(3) tip 5.742e-1 tol 1.0e-8 to VertexId(2) tip 1.606e-5 tol 1.0e-8
+E 40S fFaceId(3) EdgeId(1) Nurbs tol 1.0e-8 from VertexId(2) tip 1.606e-5 tol 1.0e-8 to VertexId(1) tip 5.756e-1 tol 1.0e-8
+E 40S fFaceId(4) EdgeId(6) Nurbs tol 1.0e-8 from VertexId(2) tip 1.606e-5 tol 1.0e-8 to VertexId(4) tip 5.756e-1 tol 1.0e-8
+E 40S fFaceId(4) EdgeId(5) Line tol 1.0e-8 from VertexId(3) tip 5.742e-1 tol 1.0e-8 to VertexId(2) tip 1.606e-5 tol 1.0e-8
+MH 40S ok:1018:68f35bb717713f74:2.8719896365291112e-3 ok:3788:e8661bf71767d062:2.976084788092821e-3 ok:8668:2ca1fcc1f282b15a:2.9962462603878863e-3 T0.17 M0.04
+FT 40I [0 1.6060296803564285e-5 1.6060296830834545e-5 1.0100027479365551e-8 1.1466445816302603e-6]
+W 591U self None check 0 ints 0 masses [2.031501720286178, 2.031501720286178, 2.031501720286178]
+E 591U fFaceId(3) EdgeId(3) Line tol 1.0e-8 from VertexId(1) tip 1.589e-5 tol 1.0e-8 to VertexId(4) tip 4.281e-1 tol 1.0e-8
+E 591U fFaceId(3) EdgeId(0) Nurbs tol 1.0e-8 from VertexId(0) tip 4.286e-1 tol 1.0e-8 to VertexId(1) tip 1.589e-5 tol 1.0e-8
+E 591U fFaceId(6) EdgeId(14) Nurbs tol 1.0e-8 from VertexId(1) tip 1.589e-5 tol 1.0e-8 to VertexId(3) tip 4.306e-1 tol 1.0e-8
+E 591U fFaceId(6) EdgeId(3) Line tol 1.0e-8 from VertexId(1) tip 1.589e-5 tol 1.0e-8 to VertexId(4) tip 4.281e-1 tol 1.0e-8
+W 40I self None check 0 ints 0 masses [0.0002538890636061244, 0.0002538890636061244, 0.0002538890636061244]
+E 40I fFaceId(1) EdgeId(0) Nurbs tol 1.0e-8 from VertexId(0) tip 1.606e-5 tol 1.0e-8 to VertexId(1) tip 5.756e-1 tol 1.0e-8
+E 40I fFaceId(1) EdgeId(1) Line tol 1.0e-8 from VertexId(2) tip 5.742e-1 tol 1.0e-8 to VertexId(0) tip 1.606e-5 tol 1.0e-8
+E 40I fFaceId(2) EdgeId(1) Line tol 1.0e-8 from VertexId(2) tip 5.742e-1 tol 1.0e-8 to VertexId(0) tip 1.606e-5 tol 1.0e-8
+E 40I fFaceId(2) EdgeId(2) Nurbs tol 1.0e-8 from VertexId(0) tip 1.606e-5 tol 1.0e-8 to VertexId(3) tip 5.756e-1 tol 1.0e-8
+MH 591U ok:360:5d56316ea26e11a5:2.0314702557882804e0 ok:2334:bc9a12022770c9b8:2.0314970339038014e0 ok:6476:b47ba0262e9e1677:2.0315003837791257e0 T0.08 M0.04
+held r0.028728943125790937 h0.43462439866822783 turn4.289731139817055 lean-0.04281637360542123 off0,0.0000005667287100442324 l0.42806518855484704
+MH 40I ok:706:95e16de4f50237a0:2.443910086837941e-4 ok:2672:1915a373953bd575:2.5063320241156786e-4 ok:5408:eebad478f6fbc1b3:2.5264478180697425e-4 T0.14 M0.03
+FT 40U [1 1.6060296803564285e-5 1.6060296830834545e-5 1.0100027479365551e-8 1.1466445816302603e-6]
+FT 1738S [1 1.9454956770577356e-4 0e0 1.0100031689356417e-8 6.088617127917927e-6]
+W 555S self None check 0 ints 0 masses [0.0009056325195577142, 0.0009056325195577142, 0.0009056325195577142]
+MH 555S ok:2230:b254a15a9fb5bc4e:8.60826887855722e-4 ok:6494:3067e3289bfecf90:8.878510038857425e-4 ok:20254:b42fdc969e907b23:9.006751798757684e-4 T0.12 M0.04
+FT 555I [0 3.724696487127327e-1 0e0 1.0102164077339613e-8 7.799130757276871e-3]
+W 969S self None check 0 ints 0 masses [0.0034687780016852262, 0.0034687780016852262, 0.0034687780016852262]
+E 969S fFaceId(3) EdgeId(5) Line tol 1.0e-8 from VertexId(3) tip 5.591e-1 tol 1.0e-8 to VertexId(2) tip 1.344e-5 tol 1.0e-8
+E 969S fFaceId(3) EdgeId(1) Nurbs tol 1.0e-8 from VertexId(2) tip 1.344e-5 tol 1.0e-8 to VertexId(1) tip 5.609e-1 tol 1.0e-8
+E 969S fFaceId(4) EdgeId(6) Nurbs tol 1.0e-8 from VertexId(2) tip 1.344e-5 tol 1.0e-8 to VertexId(4) tip 5.609e-1 tol 1.0e-8
+E 969S fFaceId(4) EdgeId(5) Line tol 1.0e-8 from VertexId(3) tip 5.591e-1 tol 1.0e-8 to VertexId(2) tip 1.344e-5 tol 1.0e-8
+MH 969S ok:1038:b2bbdc22072ac39a:3.307296475027094e-3 ok:4036:c0497a99f2b83c42:3.4330271757658016e-3 ok:9022:a9ee80683d52aed2:3.4525855165338953e-3 T0.10 M0.01
+FT 969I [0 1.3437989669862685e-5 1.343798966997617e-5 1.0100000695552731e-8 1.0938261017302776e-6]
+W 555I self None check 0 ints 0 masses [1.2033201528312116e-5, 1.2033201528312116e-5, 1.2033201528312116e-5]
+MH 555I ok:572:cb193ebe5ad130e4:1.0787703846714553e-5 ok:2984:700a22dc9cd9f129:1.1787991423623298e-5 ok:9056:8936d9406d46ecdd:1.1968385567170259e-5 T0.12 M0.06
+FT 555U [1 3.724696487127327e-1 0e0 1.0102164077339613e-8 7.799130757276871e-3]
+W 969I self None check 0 ints 0 masses [0.0003051282472520081, 0.0003051282472520081, 0.0003051282472520081]
+E 969I fFaceId(1) EdgeId(0) Nurbs tol 1.0e-8 from VertexId(0) tip 1.344e-5 tol 1.0e-8 to VertexId(1) tip 5.609e-1 tol 1.0e-8
+E 969I fFaceId(1) EdgeId(1) Line tol 1.0e-8 from VertexId(2) tip 5.591e-1 tol 1.0e-8 to VertexId(0) tip 1.344e-5 tol 1.0e-8
+E 969I fFaceId(2) EdgeId(1) Line tol 1.0e-8 from VertexId(2) tip 5.591e-1 tol 1.0e-8 to VertexId(0) tip 1.344e-5 tol 1.0e-8
+E 969I fFaceId(2) EdgeId(2) Nurbs tol 1.0e-8 from VertexId(0) tip 1.344e-5 tol 1.0e-8 to VertexId(3) tip 5.609e-1 tol 1.0e-8
+MH 969I ok:482:a72194b5fe04b627:2.917341249013182e-4 ok:1278:a485d6f13bc6ea46:3.0149134384944314e-4 ok:2768:76a609ea3679f98d:3.0371372319202997e-4 T0.10 M0.01
+FT 969U [1 1.3437989669862685e-5 1.343798966997617e-5 1.0100000695552731e-8 1.0938261017302776e-6]
+W 40U self None check 0 ints 0 masses [8.611996012725054, 8.611996012725054, 8.611996012725054]
+E 40U fFaceId(4) EdgeId(4) Line tol 1.0e-8 from VertexId(2) tip 1.606e-5 tol 1.0e-8 to VertexId(5) tip 5.742e-1 tol 1.0e-8
+E 40U fFaceId(4) EdgeId(1) Nurbs tol 1.0e-8 from VertexId(2) tip 1.606e-5 tol 1.0e-8 to VertexId(1) tip 5.756e-1 tol 1.0e-8
+E 40U fFaceId(7) EdgeId(15) Nurbs tol 1.0e-8 from VertexId(2) tip 1.606e-5 tol 1.0e-8 to VertexId(4) tip 5.756e-1 tol 1.0e-8
+E 40U fFaceId(7) EdgeId(4) Line tol 1.0e-8 from VertexId(2) tip 1.606e-5 tol 1.0e-8 to VertexId(5) tip 5.742e-1 tol 1.0e-8
+MH 40U ok:330:8f29e32e6a4ad5bf:8.611559217656236e0 ok:2246:d07ba22b055eb718:8.611937445680582e0 ok:7148:a597a2409b9d1397:8.611979334099038e0 T0.16 M0.02
+held r0.06066011913274065 h0.8474581898569526 turn5.757634937043848 lean0 off0,0.0000011466445815250889 l0.5741666196096401
+FT 1746S [1 7.317245147328239e-7 7.317315307059882e-7 1.0112859249904386e-8 3.635616513744666e-8]
+W 969U self None check 0 ints 0 masses [12.617827445976685, 12.617827445976685, 12.617827445976685]
+E 969U fFaceId(4) EdgeId(4) Line tol 1.0e-8 from VertexId(2) tip 1.344e-5 tol 1.0e-8 to VertexId(5) tip 5.591e-1 tol 1.0e-8
+E 969U fFaceId(4) EdgeId(1) Nurbs tol 1.0e-8 from VertexId(2) tip 1.344e-5 tol 1.0e-8 to VertexId(1) tip 5.609e-1 tol 1.0e-8
+E 969U fFaceId(7) EdgeId(15) Nurbs tol 1.0e-8 from VertexId(2) tip 1.344e-5 tol 1.0e-8 to VertexId(4) tip 5.609e-1 tol 1.0e-8
+E 969U fFaceId(7) EdgeId(4) Line tol 1.0e-8 from VertexId(2) tip 1.344e-5 tol 1.0e-8 to VertexId(5) tip 5.591e-1 tol 1.0e-8
+MH 969U ok:282:b6f89c2c3118e2a0:1.2617331724167801e1 ok:2182:4509a71e79b2a018:1.2617760544198449e1 ok:6676:1180d4abb3b8d227:1.2617807759528347e1 T0.10 M0.01
+held r0.06651812497909662 h0.8144838770356442 turn5.993315007836022 lean0 off0,0.0000010938261018626956 l0.5590758233835903
+FT 1859S [1 8.484411188811884e-8 8.48508000522355e-8 1.01071351961933e-8 5.3318412435165996e-8]
+W 1859S self None check 0 ints 0 masses [2.7695688695486217e-5, 2.7695688695486217e-5, 2.7695688695486217e-5]
+E 1859S fFaceId(3) EdgeId(5) Line tol 1.0e-8 from VertexId(3) tip 2.526e-2 tol 1.0e-8 to VertexId(2) tip 8.484e-8 tol 1.0e-8
+E 1859S fFaceId(3) EdgeId(1) Nurbs tol 1.0e-8 from VertexId(1) tip 3.336e-2 tol 1.0e-8 to VertexId(2) tip 8.484e-8 tol 1.0e-8
+E 1859S fFaceId(4) EdgeId(6) Nurbs tol 1.0e-8 from VertexId(4) tip 3.246e-2 tol 1.0e-8 to VertexId(2) tip 8.484e-8 tol 1.0e-8
+E 1859S fFaceId(4) EdgeId(5) Line tol 1.0e-8 from VertexId(3) tip 2.526e-2 tol 1.0e-8 to VertexId(2) tip 8.484e-8 tol 1.0e-8
+MH 1859S ok:408:2fc4ac790fcfbd2a:2.72831507330736e-5 ok:2528:67a6d6ef05e2f099:2.7650278506630824e-5 ok:4706:b6af8fdba96fb428:2.7673023686895812e-5 T0.03 M0.01
+FT 1859I [0 8.484411188811884e-8 8.48508000522355e-8 1.01071351961933e-8 5.3318412435165996e-8]
+W 1859I self None check 0 ints 0 masses [2.9940678199342503e-6, 2.9940678199342503e-6, 2.9940678199342503e-6]
+E 1859I fFaceId(1) EdgeId(0) Nurbs tol 1.0e-8 from VertexId(1) tip 3.336e-2 tol 1.0e-8 to VertexId(0) tip 8.484e-8 tol 1.0e-8
+E 1859I fFaceId(1) EdgeId(1) Line tol 1.0e-8 from VertexId(2) tip 2.526e-2 tol 1.0e-8 to VertexId(0) tip 8.484e-8 tol 1.0e-8
+E 1859I fFaceId(2) EdgeId(1) Line tol 1.0e-8 from VertexId(2) tip 2.526e-2 tol 1.0e-8 to VertexId(0) tip 8.484e-8 tol 1.0e-8
+E 1859I fFaceId(2) EdgeId(2) Nurbs tol 1.0e-8 from VertexId(3) tip 3.246e-2 tol 1.0e-8 to VertexId(0) tip 8.484e-8 tol 1.0e-8
+MH 1859I ok:206:ebbd3b968b063508:2.930380425734534e-6 ok:920:be98bc4320bc15b1:2.987291708795698e-6 ok:1690:ac5576c7495b41f7:2.9905335559666686e-6 T0.03 M0.00
+FT 1859U [1 8.484411188811884e-8 8.48508000522355e-8 1.01071351961933e-8 5.3318412435165996e-8]
+W 1859U self None check 0 ints 0 masses [0.0014292906277817447, 0.0014292906277817447, 0.0014292906277817447]
+E 1859U fFaceId(4) EdgeId(4) Line tol 1.0e-8 from VertexId(2) tip 8.484e-8 tol 1.0e-8 to VertexId(5) tip 2.526e-2 tol 1.0e-8
+E 1859U fFaceId(4) EdgeId(1) Nurbs tol 1.0e-8 from VertexId(1) tip 3.336e-2 tol 1.0e-8 to VertexId(2) tip 8.484e-8 tol 1.0e-8
+E 1859U fFaceId(7) EdgeId(15) Nurbs tol 1.0e-8 from VertexId(4) tip 3.246e-2 tol 1.0e-8 to VertexId(2) tip 8.484e-8 tol 1.0e-8
+E 1859U fFaceId(7) EdgeId(4) Line tol 1.0e-8 from VertexId(2) tip 8.484e-8 tol 1.0e-8 to VertexId(5) tip 2.526e-2 tol 1.0e-8
+MH 1859U ok:218:e95766b3e01314e6:1.4282188206175977e-3 ok:820:cbc8b9067942071d:1.4291157648733655e-3 ok:1434:c1e4cd0ce06634b2:1.4291993770721558e-3 T0.03 M0.00
+held r0.02871473722406921 h0.03554308594931929 turn2.0852486550312066 lean0.03228907466774905 off0,0.000000055163905286521656 l0.025262892480553075
+FT 2158S [1 1.7570685916036926e-6 1.7570685983605865e-6 1.0100009781653332e-8 3.3560547491734427e-7]
+W 555U self None check 0 ints 0 masses [6.700030484645486, 6.700030484645486, 6.700030484645486]
+MH 555U ok:268:bde572f72de670cc:6.699417086629581e0 ok:5180:5dae732052e47638:6.7000118540024864e0 ok:18728:ab68671d6913d587:6.700025311539213e0 T0.13 M0.06
+held r0.026377612066208634 h1.2594616197246669 turn4.133916043159728 lean0.22678490117300654 off0.000000024266668678457127,0 l0.3646063433270057
+W 1746S self None check 0 ints 0 masses [0.0004286631120637625, 0.0004286631120637625, 0.0004286631120637625]
+E 1746S fFaceId(3) EdgeId(5) Line tol 1.0e-8 from VertexId(3) tip 1.344e-1 tol 1.0e-8 to VertexId(2) tip 7.317e-7 tol 1.0e-8
+E 1746S fFaceId(3) EdgeId(1) Nurbs tol 1.0e-8 from VertexId(2) tip 7.317e-7 tol 1.0e-8 to VertexId(1) tip 1.351e-1 tol 1.0e-8
+E 1746S fFaceId(4) EdgeId(6) Nurbs tol 1.0e-8 from VertexId(4) tip 1.344e-1 tol 1.0e-8 to VertexId(2) tip 7.317e-7 tol 1.0e-8
+E 1746S fFaceId(4) EdgeId(5) Line tol 1.0e-8 from VertexId(3) tip 1.344e-1 tol 1.0e-8 to VertexId(2) tip 7.317e-7 tol 1.0e-8
+MH 1746S ok:1206:42270dae0a5b2fd9:4.0861938997249883e-4 ok:4664:178e955b24ede393:4.2280973695320436e-4 ok:11402:bb8cf25602ed3455:4.2649815212697837e-4 T0.07 M0.01
+FT 1746I [0 7.317245147328239e-7 7.317315307059882e-7 1.0112859249904386e-8 3.635616513744666e-8]
+W 2158S self None check 0 ints 0 masses [0.0005149617585071056, 0.0005149617585071056, 0.0005149617585071056]
+E 2158S fFaceId(1) EdgeId(3) Line tol 1.0e-8 from VertexId(3) tip 2.740e-1 tol 1.0e-8 to VertexId(2) tip 1.757e-6 tol 1.0e-8
+E 2158S fFaceId(1) EdgeId(1) Nurbs tol 1.0e-8 from VertexId(0) tip 2.784e-1 tol 1.0e-8 to VertexId(2) tip 1.757e-6 tol 1.0e-8
+E 2158S fFaceId(2) EdgeId(4) Nurbs tol 1.0e-8 from VertexId(2) tip 1.757e-6 tol 1.0e-8 to VertexId(1) tip 2.784e-1 tol 1.0e-8
+E 2158S fFaceId(2) EdgeId(3) Line tol 1.0e-8 from VertexId(3) tip 2.740e-1 tol 1.0e-8 to VertexId(2) tip 1.757e-6 tol 1.0e-8
+MH 2158S ok:418:bca6325726c7acc4:4.890154345944266e-4 ok:1762:1736d78ab03fea7:5.111528621860399e-4 ok:3618:377c2a75a3dc80b9:5.129845758084705e-4 T0.07 M0.01
+FT 2158I [0 1.7570685916036926e-6 1.7570685983605865e-6 1.0100009781653332e-8 3.3560547491734427e-7]
+W 1746I self None check 0 ints 0 masses [3.1364408593199983e-6, 3.1364408593199983e-6, 3.1364408593199983e-6]
+E 1746I fFaceId(1) EdgeId(0) Nurbs tol 1.0e-8 from VertexId(0) tip 7.317e-7 tol 1.0e-8 to VertexId(1) tip 1.351e-1 tol 1.0e-8
+E 1746I fFaceId(1) EdgeId(1) Line tol 1.0e-8 from VertexId(2) tip 1.344e-1 tol 1.0e-8 to VertexId(0) tip 7.317e-7 tol 1.0e-8
+E 1746I fFaceId(2) EdgeId(1) Line tol 1.0e-8 from VertexId(2) tip 1.344e-1 tol 1.0e-8 to VertexId(0) tip 7.317e-7 tol 1.0e-8
+E 1746I fFaceId(2) EdgeId(2) Nurbs tol 1.0e-8 from VertexId(3) tip 1.344e-1 tol 1.0e-8 to VertexId(0) tip 7.317e-7 tol 1.0e-8
+W 2158I self None check 0 ints 0 masses [0.0002941117209889656, 0.0002941117209889656, 0.0002941117209889656]
+E 2158I fFaceId(1) EdgeId(4) Line tol 1.0e-8 from VertexId(4) tip 2.740e-1 tol 1.0e-8 to VertexId(3) tip 1.757e-6 tol 1.0e-8
+E 2158I fFaceId(1) EdgeId(2) Nurbs tol 1.0e-8 from VertexId(1) tip 2.784e-1 tol 1.0e-8 to VertexId(3) tip 1.757e-6 tol 1.0e-8
+E 2158I fFaceId(2) EdgeId(5) Nurbs tol 1.0e-8 from VertexId(3) tip 1.757e-6 tol 1.0e-8 to VertexId(2) tip 2.784e-1 tol 1.0e-8
+E 2158I fFaceId(2) EdgeId(4) Line tol 1.0e-8 from VertexId(4) tip 2.740e-1 tol 1.0e-8 to VertexId(3) tip 1.757e-6 tol 1.0e-8
+MH 2158I ok:318:4e13c2a4a677a47a:2.8553620277833793e-4 ok:1012:ddea42704484f3e5:2.924104067658237e-4 ok:2082:4ff1d8b849501a56:2.9330611832237605e-4 T0.07 M0.01
+FT 2158U [1 1.7570685916036926e-6 1.7570685983605865e-6 1.0100009781653332e-8 3.3560547491734427e-7]
+MH 1746I ok:702:7640142e251a10da:2.9889471439398706e-6 ok:2132:cff68117d3e2b540:3.0824873786899273e-6 ok:5932:e8084190c9ae5ef2:3.1210880511565495e-6 T0.11 M0.03
+FT 1746U [1 7.317245147328239e-7 7.317315307059882e-7 1.0112859249904386e-8 3.635616513744666e-8]
+W 2158U self None check 0 ints 0 masses [4.487581054933439, 4.487581054933439, 4.487581054933439]
+E 2158U fFaceId(4) EdgeId(1) Nurbs tol 1.0e-8 from VertexId(0) tip 2.784e-1 tol 1.0e-8 to VertexId(2) tip 1.757e-6 tol 1.0e-8
+E 2158U fFaceId(4) EdgeId(3) Line tol 1.0e-8 from VertexId(2) tip 1.757e-6 tol 1.0e-8 to VertexId(4) tip 1.338e0 tol 1.0e-8
+E 2158U fFaceId(6) EdgeId(16) Nurbs tol 1.0e-8 from VertexId(2) tip 1.757e-6 tol 1.0e-8 to VertexId(1) tip 2.784e-1 tol 1.0e-8
+E 2158U fFaceId(6) EdgeId(3) Line tol 1.0e-8 from VertexId(2) tip 1.757e-6 tol 1.0e-8 to VertexId(4) tip 1.338e0 tol 1.0e-8
+MH 2158U ok:246:c803f2b5733378b3:4.4875476040092135e0 ok:818:21afa68c5018b356:4.487569819305994e0 ok:2286:c269bb2865e61988:4.487577790485059e0 T0.07 M0.00
+held r0.05317284898920254 h0.27326215382582386 turn5.814919845490815 lean-0.0708870589203451 off0.00000037696967554398225,0.000000013665493865754488 l1.3376864953191565
+W 1746U self None check 0 ints 0 masses [0.7450676017859768, 0.7450676017859768, 0.7450676017859768]
+E 1746U fFaceId(4) EdgeId(4) Line tol 1.0e-8 from VertexId(2) tip 7.317e-7 tol 1.0e-8 to VertexId(5) tip 1.344e-1 tol 1.0e-8
+E 1746U fFaceId(4) EdgeId(1) Nurbs tol 1.0e-8 from VertexId(2) tip 7.317e-7 tol 1.0e-8 to VertexId(1) tip 1.351e-1 tol 1.0e-8
+E 1746U fFaceId(7) EdgeId(15) Nurbs tol 1.0e-8 from VertexId(4) tip 1.344e-1 tol 1.0e-8 to VertexId(2) tip 7.317e-7 tol 1.0e-8
+E 1746U fFaceId(7) EdgeId(4) Line tol 1.0e-8 from VertexId(2) tip 7.317e-7 tol 1.0e-8 to VertexId(5) tip 1.344e-1 tol 1.0e-8
+MH 1746U ok:380:db50b596f5a99bf3:7.450077266353192e-1 ok:2732:67c2573a2f2dbe4:7.450594281153069e-1 ok:8756:b2dc5dd2076d3d7c:7.450651532071928e-1 T0.07 M0.01
+held r0.027374125406223894 h0.5502664890907012 turn0.7761956609019657 lean0.047178538083924776 off0,0.00000005092230232121154 l0.13442268954007383
+W 1738S self None check 0 ints 0 masses [0.00808529231960914, 0.00808529231960914, 0.00808529231960914]
+MH 1738S ok:1958:ac50abc3f2ff3732:7.660283619537044e-3 ok:6544:18eda69ef3c90ce9:7.94387215690849e-3 ok:17532:2c57ef1a0ff30a43:8.039619712875873e-3 T0.20 M0.02
+FT 1738I [0 1.9454956770577356e-4 0e0 1.0100031689356417e-8 6.088617127917927e-6]
+W 1738I self None check 0 ints 0 masses [0.0001280697382940696, 0.0001280697382940696, 0.0001280697382940696]
+MH 1738I ok:846:85f842f94f9dea36:1.2027881861079759e-4 ok:4316:2992a8306c3d23fc:1.2594828723073515e-4 ok:12550:5c0f123b12549158:1.274724665779135e-4 T0.11 M0.07
+FT 1738U [1 1.9454956770577356e-4 0e0 1.0100031689356417e-8 6.088617127917927e-6]
+W 1738U self None check 0 ints 0 masses [61.29173673971894, 61.29173673971894, 61.29173673971894]
+MH 1738U ok:242:2b160eef62c3c55d:6.1286668579237386e1 ok:4354:daea6dc9115617c7:6.1291568477427454e1 ok:15132:5393ef3f70a330ab:6.129169060833839e1 T0.11 M0.05
+held r0.06262261183312934 h2 turn1.4798578701383467 lean-0.025673531657749743 off0.0000010989149858144027,0 l0.6389235925846822
+test seeded ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 54.93s
+

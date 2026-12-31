@@ -1,0 +1,17 @@
+set         compared     same  built->refused  refused->built  built, other  only L only N
+corner          3564     3564               0               0             0  0 0
+h2              6619     6619               0               0             0  0 12
+hs-held         6604     6604               0               0             0  0 0
+hs-old         26935    26935               0               0             0  0 0
+hs-turned       6912     6912               0               0             0  0 0
+mt            270000   269995               0               5             0  0 0
+near            2448     2448               0               0             0  0 0
+ord             1811     1811               0               0             0  0 0
+round          26730    26730               0               0             0  0 0
+rt             36000    36000               0               0             0  0 0
+rvl             4200     4200               0               0             0  0 0
+sph             8064     8064               0               0             0  0 0
+sw              3024     3024               0               0             0  0 0
+ty             54000    54000               0               0             0  0 0
+unread _hom         0        0               0               0             0  0 0
+zt8            28914    28914               0               0             0  0 0

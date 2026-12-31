@@ -1,0 +1,5 @@
+test a_strip_a_volume_cannot_show_is_not_lost ... FAILED
+assertion `left == right` failed: Subtract
+  left: Outside
+ right: Inside
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 26 filtered out; finished in 0.03s

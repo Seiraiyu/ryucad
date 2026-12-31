@@ -1,0 +1,5 @@
+# build the sets' tests in worktree $1 as $2_<name>
+. /tmp/s2344/env.sh; cd $1; T="mt rtj sph swallow corner rv tiny hash"; a=""; for t in $T; do f=/tmp/scr-2353/sets/zz_$t.rs; [ $t = sph ] && f=/tmp/s2344/zz_sph.rs; [ -f $f ] || f=/tmp/s2344/zz_$t.rs; [ $t = mt ] && f=/tmp/s2344/zz_mt.rs; [ $t = rv ] && f=/tmp/scr-2353/sets/rv44.rs; [ -f $f ] || { echo no $t; continue; }; cp $f crates/ryukei/tests/zn_$t.rs; a="$a --test zn_$t"; done
+touch crates/ryukei/src/lib.rs; CARGO_TARGET_DIR=/tmp/base-2344/target cargo test -p ryukei --release $a --test lost_cuts --test tolerant_booleans --no-run -j5 2>&1 | grep -E '^error|Finished' -A6
+for t in $T; do b=$(ls -t /tmp/base-2344/target/release/deps/zn_$t-* | grep -v '\.d$' | head -1); [ -n "$b" ] && cp $b /tmp/s2344/$2_$t; rm -f crates/ryukei/tests/zn_$t.rs; done
+for t in lost_cuts tolerant_booleans; do cp $(ls -t /tmp/base-2344/target/release/deps/$t-* | grep -v '\.d$' | head -1) /tmp/s2344/$2_$t; done; git status --short; echo BSET-DONE $2; sleep 3

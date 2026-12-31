@@ -1,0 +1,6 @@
+#![allow(warnings)]
+use ryukei::boolean::{BooleanOp::*, Tool, ToolKey, boolean}; use ryukei::geom::*; use ryukei::name::OpKey; use ryukei::{check, primitive}; use ryukei::measure::*;
+#[test] fn i11() { let i = &Rigid::IDENTITY; let ring = primitive::torus(OpKey(1), 0.02, 0.005, i).unwrap().0;
+ for (rr, hh) in [(0.035, 0.010000000000000002), (0.035, 0.01)] { let plug = primitive::cylinder(OpKey(10), rr, hh, i).unwrap().0; let ball = primitive::sphere(OpKey(11), 0.020000000000000004, i).unwrap().0;
+ for dz in [0.0, 3e-9, -3e-9] { let p = Rigid::translation(Vector3::new(-0.00625, -0.01875, -0.005000000000000001 + dz)); let q = Rigid::translation(Vector3::new(-0.00625, -0.00625, 0.0)).then_after(&Rigid::rotation(UnitVector3::Z, core::f64::consts::FRAC_PI_6));
+ for op in [Subtract, Intersect, Unite] { match boolean(OpKey(9), op, &ring, &[Tool{key:ToolKey(1),body:&plug,place:p},Tool{key:ToolKey(2),body:&ball,place:q}]) { Err(e) => println!("I11 {hh} {dz} {op:?} {e:?}"), Ok((x,_)) => { let m = mass(&x, 1.0, &MassOptions{chord:Some(1e-4),..Default::default()}).unwrap(); println!("I11 {hh} {dz} {op:?} faces {} shells {} v {:e} check {:?} selfx {:?}", x.faces().count(), x.shells().count(), m.volume.value(), check::check(&x), check::check_intersections(&x)); } } } } } }

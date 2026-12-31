@@ -1,0 +1,18 @@
+diff --git a/crates/ryukei/src/boolean/table.rs b/crates/ryukei/src/boolean/table.rs
+index e65f42147..26ebc25c7 100644
+--- a/crates/ryukei/src/boolean/table.rs
++++ b/crates/ryukei/src/boolean/table.rs
+@@ -1247,6 +1247,13 @@ fn carried_on(ops: &[Body], pairs: &[Pair], hits: &[Hit]) -> Result<(), Fail> {
+                         || o.face == g && edge_bounds(ops, o.edge, h.face))
+             });
+             if !ended {
++                // census only: every firing, with its binary, test and faces
++                use std::io::Write;
++                if let Ok(mut f) = std::fs::OpenOptions::new().append(true).create(true).open("/tmp/s2344/fires.txt") {
++                    let kind = |r: FaceRef| format!("{:?}", ops[r.op].surfaces[ops[r.op].faces[r.face].surface]).chars().take(12).collect::<String>();
++                    let exe = std::env::current_exe().ok().and_then(|e| e.file_name().map(|n| n.to_string_lossy().into_owned())).unwrap_or_default();
++                    let _ = writeln!(f, "FIRE {exe} {:?} ops {} {} x {} at {:?} t {} of {:?} radius {:e}", std::thread::current().name(), ops.len(), kind(g), kind(h.face), h.point, h.t, ops[h.edge.op].edges[h.edge.edge].interval, h.radius);
++                }
+                 return Err(Fail::Uncertain(g, h.face));
+             }
+         }

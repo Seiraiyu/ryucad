@@ -1,0 +1,858 @@
+    Pairs(&'a BTreeSet<(FaceId, FaceId)>),
+}
+
+impl Scope<'_> {
+    /// Whether faces `a` and `b` are met.
+    fn faces(&self, a: FaceRef, b: FaceRef) -> bool {
+        match self {
+            Scope::Operands => a.op != b.op,
+            Scope::Pairs(set) => {
+                a.op == b.op && set.contains(&(a.face.min(b.face), a.face.max(b.face)))
+            }
+        }
+    }
+
+    /// Whether an entity bounding the faces `of` is met with face `f`:
+    /// of another operand, or (in one body) not bounding `f` and bounding
+    /// a face listed with it.
+    fn entity(&self, op: usize, of: &[FaceId], f: FaceRef) -> bool {
+        match self {
+            Scope::Operands => op != f.op,
+            Scope::Pairs(_) => {
+                op == f.op
+                    && !of.contains(&f.face)
+                    && of.iter().any(|&a| self.faces(FaceRef { op, face: a }, f))
+            }
+        }
+    }
+}
+
+/// The faces an edge's fins are on.
+fn edge_faces(b: &Body, e: crate::topo::EdgeId) -> Vec<FaceId> {
+    b.edge_fins(e)
+        .map(|fin| b.loops[b.fins[fin].loop_].face)
+        .collect()
+}
+
+/// The faces a vertex bounds: its edges' faces, or its lone loop's.
+fn vertex_faces(b: &Body, v: crate::topo::VertexId) -> Vec<FaceId> {
+    let mut out: Vec<FaceId> = b
+        .vertex_edges(v)
+        .into_iter()
+        .flat_map(|e| edge_faces(b, e))
+        .collect();
+    out.extend(
+        b.loops()
+            .filter(|&l| b.loops[l].vertex == Some(v))
+            .map(|l| b.loops[l].face),
+    );
+    out.sort_unstable();
+    out.dedup();
+    out
+}
+
+/// Builds the table for `ops`, the target first.
+pub(crate) fn build(ops: &[Body], m: &Meter) -> Result<Table, Fail> {
+    build_in(ops, Scope::Operands, m)
+}
+
+/// Builds the table for `ops` within `scope`.
+pub(crate) fn build_in(ops: &[Body], scope: Scope, m: &Meter) -> Result<Table, Fail> {
+    build_capped(ops, scope, None, None, None, m)
+}
+
+/// [`build_in`] for one body whose pairs in `seams` are known to meet
+/// along those curves (the re-trim's kept faces tangent along an edge of
+/// its input, design 551, #652). Only the tests call it: the re-trim
+/// builds its table through [`build_capped`] (plan 25.D).
+#[cfg(test)]
+pub(crate) fn build_seamed(
+    ops: &[Body],
+    scope: Scope,
+    seams: &Seams,
+    m: &Meter,
+) -> Result<Table, Fail> {
+    build_capped(ops, scope, None, Some(seams), None, m)
+}
+
+/// The units a pair with known seams is first traced under, before it is
+/// met along them: a pair settling within them settles as before.
+const SEAM_TRACE_FIRST: u64 = 1 << 16;
+
+/// [`build_in`], each face pair met under `pair`'s cap when given (a
+/// file's union, #550; a re-trim's table, plan 25.D), and the pairs in `seams` met along them where
+/// their first trace fails. A pair withheld there is traced whole, unless
+/// every one of its seams is tangent all along (`Seam::smooth`, plan
+/// 26.A): it answers `Uncertain` as its meeting along them did. Pairs of
+/// different operands in `glued` (a glued unite's, ryukei 37) are met
+/// along their seams first, with no first trace, and traced whole where
+/// withheld: a glue is a hint, never a refusal.
+pub(crate) fn build_capped(
+    ops: &[Body],
+    scope: Scope,
+    pair: Option<crate::work::Scope>,
+    seams: Option<&Seams>,
+    glued: Option<&Glued>,
+    m: &Meter,
+) -> Result<Table, Fail> {
+    let faces: Vec<FaceRef> = ops
+        .iter()
+        .enumerate()
+        .flat_map(|(op, b)| b.faces().map(move |face| FaceRef { op, face }))
+        .collect();
+    let face_boxes: Vec<(Box3, usize)> = faces
+        .iter()
+        .enumerate()
+        .map(|(i, f)| {
+            let b = &ops[f.op];
+            (face_box(b, f.face).grow(face_tolerance(b, f.face)), i)
+        })
+        .collect();
+    let tree = BoxTree::new(face_boxes.clone());
+    let face_pairs: Vec<(usize, usize)> = tree
+        .self_pairs()
+        .into_iter()
+        .filter(|&(i, j)| scope.faces(faces[i], faces[j]))
+        .collect();
+    // Every pair's meeting, in pair order.
+    let pairs: Vec<Pair> = m
+        .par_map(&face_pairs, |m, &(i, j)| {
+            let (a, b) = (faces[i], faces[j]);
+            let meet = |m: &Meter| -> Result<FaceMeet, Failure> {
+                let trace = |m: &Meter| face_face_in((&ops[a.op], a.face), (&ops[b.op], b.face), m);
+                if a.op != b.op {
+                    let ka = (a.op, a.face);
+                    let kb = (b.op, b.face);
+                    let (key, flip) = if ka <= kb {
+                        ((ka, kb), false)
+                    } else {
+                        ((kb, ka), true)
+                    };
+                    if let Some(known) = glued.and_then(|g| g.get(&key)) {
+                        let (x, y) = if flip { (b, a) } else { (a, b) };
+                        // Along the glue's seams first, no first trace
+                        // (design 1739, Decision 3); traced whole where
+                        // withheld, never refused for being smooth
+                        // (Decision 4).
+                        return match crate::intersect::known_seam(
+                            (&ops[x.op], x.face),
+                            (&ops[y.op], y.face),
+                            known,
+                            m,
+                        ) {
+                            Ok(meet) if !flip => Ok(meet),
+                            Ok(meet) => Ok(meet.swapped()),
+                            Err(_) => trace(m),
+                        };
+                    }
+                }
+                let key = (a.face.min(b.face), a.face.max(b.face));
+                let known = seams.filter(|_| a.op == b.op).and_then(|s| s.get(&key));
+                let Some(known) = known else {
+                    return trace(m);
+                };
+                // Traced first under a small cap, so a pair that settles
+                // there settles as before; then along its seams; then
+                // traced whole (#652), unless every seam is tangent all
+                // along (plan 26.A).
+                if let Ok(meet) = m.capped_by(SEAM_TRACE_FIRST, || trace(m)) {
+                    return Ok(meet);
+                }
+                let (x, y) = if a.face == key.0 { (a, b) } else { (b, a) };
+                match crate::intersect::known_seam(
+                    (&ops[x.op], x.face),
+                    (&ops[y.op], y.face),
+                    known,
+                    m,
+                ) {
+                    Ok(meet) if x.face == a.face => Ok(meet),
+                    Ok(meet) => Ok(meet.swapped()),
+                    // Tangent all along every seam, and withheld: the
+                    // faces cross through a curve of tangency, which no
+                    // trace certifies, and the first trace has tried
+                    // (design 1213, plan 26.A).
+                    Err(e) if known.iter().all(|s| s.smooth) => Err(e),
+                    Err(_) => trace(m),
+                }
+            };
+            let meet = match pair {
+                Some(s) => m.capped(s, || meet(m)),
+                None => meet(m),
+            }
+            .map_err(|e| fail(e, a, b))?;
+            Ok(Pair { a, b, meet })
+        })
+        // The first failure in order, not the first a thread found.
+        .into_iter()
+        .collect::<Result<_, _>>()?;
+    // Edges against other operands' faces.
+    let edges: Vec<EdgeRef> = ops
+        .iter()
+        .enumerate()
+        .flat_map(|(op, b)| b.edges().map(move |edge| EdgeRef { op, edge }))
+        .collect();
+    let edge_boxes: Vec<(Box3, usize)> = edges
+        .iter()
+        .enumerate()
+        .map(|(i, e)| {
+            let b = &ops[e.op];
+            let x = &b.edges[e.edge];
+            (
+                b.curves[x.curve]
+                    .bounds(x.interval)
+                    .grow(x.tolerance.get().max(LINEAR_RESOLUTION)),
+                i,
+            )
+        })
+        .collect();
+    let edge_faces: Vec<(usize, usize)> = BoxTree::new(edge_boxes)
+        .pairs_with(&tree)
+        .into_iter()
+        .filter(|&(i, j)| {
+            let e = edges[i];
+            let of = match scope {
+                Scope::Operands => Vec::new(),
+                Scope::Pairs(_) => edge_faces(&ops[e.op], e.edge),
+            };
+            scope.entity(e.op, &of, faces[j])
+        })
+        .collect();
+    let found: Vec<(Vec<Hit>, Vec<OnHit>)> = m
+        .par_map(&edge_faces, |m, &(i, j)| {
+            edge_hits(ops, edges[i], faces[j], m)
+        })
+        // The first failure in order, not the first a thread found.
+        .into_iter()
+        .collect::<Result<_, _>>()?;
+    let mut hits = Vec::new();
+    let mut ons = Vec::new();
+    for (h, o) in found {
+        hits.extend(h);
+        ons.extend(o);
+    }
+    // Vertices on other operands' faces.
+    let verts: Vec<VertexRef> = ops
+        .iter()
+        .enumerate()
+        .flat_map(|(op, b)| b.vertices().map(move |vertex| VertexRef { op, vertex }))
+        .collect();
+    let vert_boxes: Vec<(Box3, usize)> = verts
+        .iter()
+        .enumerate()
+        .map(|(i, v)| {
+            let x = &ops[v.op].vertices[v.vertex];
+            (Box3::from_point(x.point).grow(x.tolerance.get()), i)
+        })
+        .collect();
+    let vert_faces: Vec<(usize, usize)> = BoxTree::new(vert_boxes)
+        .pairs_with(&tree)
+        .into_iter()
+        .filter(|&(i, j)| {
+            let v = verts[i];
+            let of = match scope {
+                Scope::Operands => Vec::new(),
+                Scope::Pairs(_) => vertex_faces(&ops[v.op], v.vertex),
+            };
+            scope.entity(v.op, &of, faces[j])
+        })
+        .collect();
+    let touches: Vec<Touch> = m
+        .par_map(&vert_faces, |_, &(i, j)| touch(ops, verts[i], faces[j]))
+        // The first failure in order, not the first a thread found.
+        .into_iter()
+        .collect::<Result<Vec<_>, _>>()?
+        .into_iter()
+        .flatten()
+        .collect();
+    // Stretches crossing a third operand's faces.
+    let triples = if ops.len() >= 3 || matches!(scope, Scope::Pairs(_)) {
+        triple_points(ops, &pairs, &faces, &tree, scope, m)?
+    } else {
+        Vec::new()
+    };
+    let crosses = crossings_of(ops, &pairs)?;
+    let mut table = Table {
+        pairs: pairs.iter().map(|p| (p.a, p.b)).collect(),
+        one: matches!(scope, Scope::Pairs(_)),
+        ..Table::default()
+    };
+    for p in &pairs {
+        if let FaceMeet::Coincident { same, .. } = p.meet {
+            table.coincident.push(Coincidence {
+                a: p.a,
+                b: p.b,
+                same,
+            });
+        }
+    }
+    // Cluster every point into global vertices.
+    let (cands, points, joins) = candidates(ops, &pairs, &hits, &triples, &crosses);
+    // Two vertices of one operand are never one, but for a self-union's
+    // body: there two closer than their tolerances are one point (an edge
+    // between them shorter than that is collapsed, as healing collapses
+    // one), since the body's faces may meet anywhere.
+    let apart = |a: VertexRef, b: VertexRef| match scope {
+        Scope::Operands => a.op == b.op,
+        Scope::Pairs(_) => a == b,
+    };
+    let cluster = clusters(&cands, &points, &joins, apart);
+    let mut gv_of = vec![0; cands.len()];
+    let mut roots: BTreeMap<usize, GvId> = BTreeMap::new();
+    for (i, &r) in cluster.iter().enumerate() {
+        let next = roots.len();
+        let g = *roots.entry(r).or_insert(next);
+        gv_of[i] = g;
+    }
+    let mut gvs: Vec<Option<Gv>> = vec![None; roots.len()];
+    for (i, c) in cands.iter().enumerate() {
+        let (p, radius) = points[i];
+        let g = gvs[gv_of[i]].get_or_insert_with(|| Gv {
+            point: p,
+            tolerance: radius,
+            originals: Vec::new(),
+            faces: BTreeSet::new(),
+        });
+        g.tolerance = g.tolerance.max(radius + g.point.distance(p));
+        match *c {
+            Cand::Vertex(v) => g.originals.push(v),
+            Cand::Hit(h) => {
+                g.faces.insert(hits[h].face);
+            }
+            Cand::End { pair, .. } | Cand::Closed { pair, .. } | Cand::Contact { pair, .. } => {
+                g.faces.insert(pairs[pair].a);
+                g.faces.insert(pairs[pair].b);
+            }
+            Cand::Rim { pair, .. } => {
+                g.faces.insert(pairs[pair].a);
+                g.faces.insert(pairs[pair].b);
+            }
+            Cand::Triple(t) => {
+                let tr = &triples[t];
+                g.faces.insert(pairs[tr.pair].a);
+                g.faces.insert(pairs[tr.pair].b);
+                g.faces.insert(tr.face);
+            }
+            Cand::Cross(x) => {
+                g.faces.insert(pairs[crosses[x].pair].a);
+                g.faces.insert(pairs[crosses[x].pair].b);
+            }
+        }
+    }
+    table.vertices = gvs.into_iter().map(|g| g.expect("a cluster")).collect();
+    let vertex_gv: BTreeMap<VertexRef, GvId> = cands
+        .iter()
+        .enumerate()
+        .filter_map(|(i, c)| match c {
+            Cand::Vertex(v) => Some((*v, gv_of[i])),
+            _ => None,
+        })
+        .collect();
+    // Carriers and the vertices on them.
+    let mut carriers: Vec<Carrier> = Vec::new();
+    let mut edge_carrier: BTreeMap<EdgeRef, usize> = BTreeMap::new();
+    for &e in &edges {
+        let b = &ops[e.op];
+        let x = &b.edges[e.edge];
+        edge_carrier.insert(e, carriers.len());
+        let mut points = vec![(
+            x.interval[0],
+            vertex_gv[&VertexRef {
+                op: e.op,
+                vertex: x.start,
+            }],
+        )];
+        // Only a whole period wraps round; a closed edge on a clamped
+        // curve whose ends meet has its vertex at both ends.
+        let curve = &b.curves[x.curve];
+        let closed = x.start == x.end && whole_period(curve, x.interval);
+        if !closed {
+            points.push((
+                x.interval[1],
+                vertex_gv[&VertexRef {
+                    op: e.op,
+                    vertex: x.end,
+                }],
+            ));
+        }
+        carriers.push(Carrier {
+            member: Member::Edge(e),
+            curve: curve.clone(),
+            range: x.interval,
+            closed,
+            tolerance: x.tolerance.get(),
+            points,
+        });
+    }
+    let mut stretch_carrier: BTreeMap<(usize, usize), usize> = BTreeMap::new();
+    for (pi, p) in pairs.iter().enumerate() {
+        if let FaceMeet::Meet { stretches, .. } = &p.meet {
+            for (k, s) in stretches.iter().enumerate() {
+                stretch_carrier.insert((pi, k), carriers.len());
+                carriers.push(Carrier {
+                    member: Member::Stretch { pair: pi, index: k },
+                    curve: s.curve.clone(),
+                    range: s.range,
+                    closed: whole_period(&s.curve, s.range),
+                    tolerance: s.tolerance,
+                    points: Vec::new(),
+                });
+            }
+        }
+    }
+    for (i, c) in cands.iter().enumerate() {
+        let g = gv_of[i];
+        match *c {
+            Cand::Vertex(_) => {}
+            Cand::Hit(h) => {
+                let hit = &hits[h];
+                carriers[edge_carrier[&hit.edge]].points.push((hit.t, g));
+                if let Place::OnEdge(e) = hit.place {
+                    let other = edge_carrier[&EdgeRef {
+                        op: hit.face.op,
+                        edge: e,
+                    }];
+                    add_point(&mut carriers[other], hit.point, g, &table.vertices);
+                }
+            }
+            Cand::End { pair, index, end } => {
+                let c = stretch_carrier[&(pair, index)];
+                let t = carriers[c].range[end];
+                carriers[c].points.push((t, g));
+            }
+            // A closed stretch's start is a vertex only if nothing else
+            // is on it: see below.
+            Cand::Closed { .. } => {}
+            Cand::Rim { pair, rim, end } => {
+                let p = &pairs[pair];
+                let FaceMeet::Coincident { rims, .. } = &p.meet else {
+                    unreachable!("rims only of coincident faces")
+                };
+                let r = &rims[rim];
+                let of = if r.of == 0 { p.a } else { p.b };
+                let c = edge_carrier[&EdgeRef {
+                    op: of.op,
+                    edge: r.edge,
+                }];
+                carriers[c].points.push((r.range[end], g));
+                let other = if r.of == 0 { p.b } else { p.a };
+                if let Place::OnEdge(e) = r.place {
+                    let oc = edge_carrier[&EdgeRef {
+                        op: other.op,
+                        edge: e,
+                    }];
+                    add_point(&mut carriers[oc], points[i].0, g, &table.vertices);
+                }
+            }
+            Cand::Contact { pair, index } => {
+                let p = &pairs[pair];
+                let FaceMeet::Meet { contacts, .. } = &p.meet else {
+                    unreachable!("contacts only of meeting faces")
+                };
+                for (k, f) in [p.a, p.b].into_iter().enumerate() {
+                    if let Place::OnEdge(e) = contacts[index].places[k] {
+                        let c = edge_carrier[&EdgeRef { op: f.op, edge: e }];
+                        add_point(&mut carriers[c], points[i].0, g, &table.vertices);
+                    }
+                }
+            }
+            Cand::Triple(t) => {
+                let tr = &triples[t];
+                let c = stretch_carrier[&(tr.pair, tr.index)];
+                add_point(&mut carriers[c], tr.point, g, &table.vertices);
+            }
+            Cand::Cross(x) => {
+                let cr = &crosses[x];
+                for k in cr.stretches {
+                    let c = stretch_carrier[&(cr.pair, k)];
+                    add_point(&mut carriers[c], cr.point, g, &table.vertices);
+                }
+            }
+        }
+    }
+    // A touch allows the face's tolerance besides the vertex's, so a vertex
+    // may be on a face its own tolerance doesn't reach (#2314).
+    for t in &touches {
+        let g = vertex_gv[&t.vertex];
+        let v = &table.vertices[g];
+        let at = ops[t.vertex.op].vertices[t.vertex.vertex].point;
+        if t.off + v.point.distance(at) > v.tolerance {
+            table.off.push((g, t.face));
+        }
+    }
+    for t in &touches {
+        if let Place::OnEdge(e) = t.place {
+            let c = edge_carrier[&EdgeRef {
+                op: t.face.op,
+                edge: e,
+            }];
+            let g = vertex_gv[&t.vertex];
+            add_point(
+                &mut carriers[c],
+                table.vertices[g].point,
+                g,
+                &table.vertices,
+            );
+        }
+    }
+    // Carriers that run together share their vertices.
+    let mut related: Vec<(usize, usize)> = Vec::new();
+    for (pi, p) in pairs.iter().enumerate() {
+        match &p.meet {
+            FaceMeet::Meet { stretches, .. } => {
+                for (k, s) in stretches.iter().enumerate() {
+                    for (side, f) in [p.a, p.b].into_iter().enumerate() {
+                        if let Place::OnEdge(e) = s.places[side] {
+                            related.push((
+                                stretch_carrier[&(pi, k)],
+                                edge_carrier[&EdgeRef { op: f.op, edge: e }],
+                            ));
+                        }
+                    }
+                }
+            }
+            FaceMeet::Coincident { rims, .. } => {
+                for r in rims {
+                    let (of, other) = if r.of == 0 { (p.a, p.b) } else { (p.b, p.a) };
+                    if let Place::OnEdge(e) = r.place {
+                        related.push((
+                            edge_carrier[&EdgeRef {
+                                op: of.op,
+                                edge: r.edge,
+                            }],
+                            edge_carrier[&EdgeRef {
+                                op: other.op,
+                                edge: e,
+                            }],
+                        ));
+                    }
+                }
+            }
+        }
+    }
+    for o in &ons {
+        if let Place::OnEdge(e) = o.place {
+            related.push((
+                edge_carrier[&o.edge],
+                edge_carrier[&EdgeRef {
+                    op: o.face.op,
+                    edge: e,
+                }],
+            ));
+        }
+    }
+    related.extend(stretches_together(&pairs, &stretch_carrier, &carriers));
+    let wide = ons_together(
+        ops,
+        &pairs,
+        &ons,
+        &edge_carrier,
+        &stretch_carrier,
+        &carriers,
+    );
+    related.extend(wide.keys().copied());
+    related.sort_unstable();
+    related.dedup();
+    share_points(&mut carriers, &related, &table.vertices);
+    // A closed stretch with no vertex on it gets one at its start (and so
+    // does every carrier running along it).
+    for (i, c) in cands.iter().enumerate() {
+        if let Cand::Closed { pair, index } = *c {
+            let k = stretch_carrier[&(pair, index)];
+            if carriers[k].points.is_empty() {
+                let t = carriers[k].range[0];
+                carriers[k].points.push((t, gv_of[i]));
+            }
+        }
+    }
+    share_points(&mut carriers, &related, &table.vertices);
+    // Pieces, and the global edges they make.
+    let mut pieces: Vec<Piece> = Vec::new();
+    let mut carrier_pieces: Vec<Vec<usize>> = vec![Vec::new(); carriers.len()];
+    for (ci, c) in carriers.iter_mut().enumerate() {
+        c.points
+            .sort_by(|x, y| x.0.total_cmp(&y.0).then(x.1.cmp(&y.1)));
+        // A vertex repeated at one point of the carrier is one; the same
+        // vertex again further along (a loop's ends meeting) is kept, but
+        // a periodic carrier's own vertex coming back at the period's end
+        // is its start again.
+        let reach = c.tolerance.max(LINEAR_RESOLUTION) * 4.0 + SLACK;
+        // Two points of one global vertex are one point within the
+        // vertex's own tolerance too: a tolerant edge's ends reach that
+        // far along an exact carrier running beside it (design 299).
+        let gvs = &table.vertices;
+        let within = |g: GvId| reach.max(gvs[g].tolerance + SLACK);
+        let curve = c.curve.clone();
+        c.points.dedup_by(|x, y| {
+            x.1 == y.1 && curve.point(0.5 * (x.0 + y.0)).distance(curve.point(y.0)) <= within(x.1)
+        });
+        drop_coincident(&mut c.points, &curve, gvs);
+        if c.closed && c.points.len() > 1 && c.points[c.points.len() - 1].1 == c.points[0].1 {
+            c.points.pop();
+        }
+        let n = c.points.len();
+        if n == 0 {
+            continue;
+        }
+        let period = c.curve.period();
+        let mut add = |range: [f64; 2], start: GvId, end: GvId| {
+            carrier_pieces[ci].push(pieces.len());
+            pieces.push(Piece {
+                carrier: ci,
+                range,
+                start,
+                end,
+            });
+        };
+        if c.closed {
+            let p = period.unwrap_or(c.range[1] - c.range[0]);
+            for k in 0..n {
+                let (t0, g0) = c.points[k];
+                let (t1, g1) = if k + 1 < n {
+                    c.points[k + 1]
+                } else {
+                    (c.points[0].0 + p, c.points[0].1)
+                };
+                add([t0, t1], g0, g1);
+            }
+        } else {
+            // A piece from a vertex back to itself is a loop (a closed
+            // curve's clamped ends) unless it is no length at all.
+            let curve = c.curve.clone();
+            for w in c.points.windows(2) {
+                let mid = curve.point(0.5 * (w[0].0 + w[1].0));
+                if w[0].1 != w[1].1 || mid.distance(curve.point(w[0].0)) > within(w[0].1) {
+                    add([w[0].0, w[1].0], w[0].1, w[1].1);
+                }
+            }
+        }
+    }
+    let (piece_ge, gaps) = identify(&pieces, &carriers, &related, &wide, &table.vertices);
+    let ge_count = piece_ge.iter().copied().max().map_or(0, |m| m + 1);
+    let mut ges: Vec<Option<Ge>> = vec![None; ge_count];
+    // Members in carrier order, so each edge's first member is the
+    // lowest: carriers are made edges first, operand by operand.
+    for (pi, piece) in pieces.iter().enumerate() {
+        let c = &carriers[piece.carrier];
+        let ge = ges[piece_ge[pi]].get_or_insert_with(|| Ge {
+            start: piece.start,
+            end: piece.end,
+            curve: c.curve.clone(),
+            interval: piece.range,
+            tolerance: c.tolerance.max(LINEAR_RESOLUTION),
+            members: Vec::new(),
+            pcurves: BTreeMap::new(),
+        });
+        ge.tolerance = ge.tolerance.max(c.tolerance);
+        ge.members.push(c.member);
+    }
+    for (g, gap) in gaps {
+        if let Some(ge) = &mut ges[g] {
+            ge.tolerance = ge.tolerance.max(gap);
+        }
+    }
+    table.edges = ges.into_iter().map(|g| g.expect("a piece")).collect();
+    // Each face's boundary and what lies inside it.
+    for &f in &faces {
+        table.faces.insert(
+            f,
+            boundary(
+                ops,
+                f,
+                &carriers,
+                &carrier_pieces,
+                &edge_carrier,
+                &pieces,
+                &piece_ge,
+                &table.edges,
+                &vertex_gv,
+            ),
+        );
+    }
+    let add_interior = |table: &mut Table, f: FaceRef, ge: GeId| {
+        let work = table.faces.get_mut(&f).expect("every face has work");
+        if !work.interior.contains(&ge) {
+            work.interior.push(ge);
+        }
+    };
+    for (pi, p) in pairs.iter().enumerate() {
+        match &p.meet {
+            FaceMeet::Meet {
+                stretches,
+                contacts,
+            } => {
+                for (k, s) in stretches.iter().enumerate() {
+                    let c = stretch_carrier[&(pi, k)];
+                    for (side, f) in [p.a, p.b].into_iter().enumerate() {
+                        if s.places[side] == Place::Inside {
+                            for &q in &carrier_pieces[c] {
+                                add_interior(&mut table, f, piece_ge[q]);
+                            }
+                        }
+                    }
+                }
+                // A contact is a point of each face it is inside, even
+                // where it lies on the other's edge (a rim touching a
+                // face): the faces meet there, and nowhere near.
+                for (k, ct) in contacts.iter().enumerate() {
+                    if ct.places.contains(&Place::Inside) {
+                        let g = cands
+                            .iter()
+                            .position(|c| matches!(c, Cand::Contact { pair, index } if *pair == pi && *index == k))
+                            .map(|i| gv_of[i])
+                            .expect("a contact candidate");
+                        for (f, place) in [p.a, p.b].into_iter().zip(ct.places) {
+                            if place != Place::Inside {
+                                continue;
+                            }
+                            let w = table.faces.get_mut(&f).expect("work");
+                            if !w.nodes.contains(&g) {
+                                w.nodes.push(g);
+                            }
+                        }
+                    }
+                }
+            }
+            FaceMeet::Coincident { rims, .. } => {
+                for r in rims {
+                    let (of, other) = if r.of == 0 { (p.a, p.b) } else { (p.b, p.a) };
+                    if r.place != Place::Inside {
+                        continue;
+                    }
+                    let c = edge_carrier[&EdgeRef {
+                        op: of.op,
+                        edge: r.edge,
+                    }];
+                    for &q in &carrier_pieces[c] {
+                        if inside_range(&pieces[q], r.range, &carriers[c]) {
+                            add_interior(&mut table, other, piece_ge[q]);
+                        }
+                    }
+                }
+            }
+        }
+    }
+    // An edge lying on another operand's face's surface: each of its
+    // pieces in the stretch, by its own middle (the stretch may run out of
+    // the face and back).
+    let mut jobs: Vec<(usize, FaceRef)> = Vec::new();
+    for o in &ons {
+        let c = edge_carrier[&o.edge];
+        for &q in &carrier_pieces[c] {
+            if inside_range(&pieces[q], o.range, &carriers[c]) && !jobs.contains(&(q, o.face)) {
+                jobs.push((q, o.face));
+            }
+        }
+    }
+    let placed: Vec<Place> = m
+        .par_map(&jobs, |_, &(q, f)| {
+            let c = &carriers[pieces[q].carrier];
+            let mid = c
+                .curve
+                .point((pieces[q].range[0] + pieces[q].range[1]) / 2.0);
+            let fb = &ops[f.op];
+            let surface = &fb.surfaces[fb.faces[f.face].surface];
+            let (u, v) = surface.project(mid).param;
+            let own = match c.member {
+                Member::Edge(e) => face_of_edge(ops, e),
+                Member::Stretch { pair, .. } => pairs[pair].a,
+            };
+            point_in_face(fb, f.face, Point2::new(u, v)).map_err(|e| fail(e, own, f))
+        })
+        // The first failure in order, not the first a thread found.
+        .into_iter()
+        .collect::<Result<_, _>>()?;
+    for ((q, f), place) in jobs.into_iter().zip(placed) {
+        if place == Place::Inside {
+            add_interior(&mut table, f, piece_ge[q]);
+        }
+    }
+    for t in &touches {
+        if t.place == Place::Inside {
+            let g = vertex_gv[&t.vertex];
+            let w = table.faces.get_mut(&t.face).expect("work");
+            if !w.nodes.contains(&g) {
+                w.nodes.push(g);
+            }
+        }
+    }
+    // An edge on a face's boundary is not inside it too.
+    for w in table.faces.values_mut() {
+        let on: BTreeSet<GeId> = w
+            .loops
+            .iter()
+            .flat_map(|l| match l {
+                Boundary::Arcs(a) => a.iter().map(|x| x.0).collect(),
+                Boundary::Lone(_) => Vec::new(),
+            })
+            .collect();
+        w.interior.retain(|g| !on.contains(g));
+    }
+    // A vertex at the end of an arc of the face is not on its own, whether
+    // another operand touches the face there or it is the face's own lone
+    // loop: a cone's apex a cut's rulings run into is on those rulings
+    // (#2285). Kept, the loop went to one of the pieces either side by
+    // where the cone's seam lay, a vertex and an arc's end at once.
+    let edges = &table.edges;
+    for w in table.faces.values_mut() {
+        let ends: BTreeSet<GvId> = w
+            .loops
+            .iter()
+            .flat_map(|l| match l {
+                Boundary::Arcs(a) => a.iter().map(|x| x.0).collect(),
+                Boundary::Lone(_) => Vec::new(),
+            })
+            .chain(w.interior.iter().copied())
+            .flat_map(|g| [edges[g].start, edges[g].end])
+            .collect();
+        w.nodes.retain(|g| !ends.contains(g));
+        w.loops
+            .retain(|l| !matches!(l, Boundary::Lone(g) if ends.contains(g)));
+    }
+    pcurves(ops, &pairs, &mut table, m)?;
+    Ok(table)
+}
+
+/// The boolean's failure for an intersection failure between two faces.
+fn fail(e: Failure, a: FaceRef, b: FaceRef) -> Fail {
+    match e {
+        Failure::Unsupported => Fail::Unsupported(a, b),
+        Failure::Uncertain => Fail::Uncertain(a, b),
+    }
+}
+
+/// A face of `f`'s operand that an edge bounds, for naming a failure.
+fn face_of_edge(ops: &[Body], e: EdgeRef) -> FaceRef {
+    let b = &ops[e.op];
+    let fin = b.edges[e.edge].fin;
+    FaceRef {
+        op: e.op,
+        face: b.loops[b.fins[fin].loop_].face,
+    }
+}
+
+/// The largest tolerance of a face's edges, at least the resolution.
+fn edge_tolerance(body: &Body, f: FaceId) -> f64 {
+    let mut t = LINEAR_RESOLUTION;
+    for l in body.face_loops(f) {
+        for fin in body.loop_fins(l) {
+            t = t.max(body.edges[body.fins[fin].edge].tolerance.get());
+        }
+    }
+    t
+}
+
+/// Where edge `e` meets face `f` of another operand: its crossings and
+/// touches on or in the face, and the stretches it lies on the surface.
+fn edge_hits(
+    ops: &[Body],
+    e: EdgeRef,
+    f: FaceRef,
+    m: &Meter,
+) -> Result<(Vec<Hit>, Vec<OnHit>), Fail> {
+    let (eb, fb) = (&ops[e.op], &ops[f.op]);
+    let x = &eb.edges[e.edge];
+    let curve = &eb.curves[x.curve];
+    let surface = &fb.surfaces[fb.faces[f.face].surface];
+    let tol = x.tolerance.get().max(face_tolerance(fb, f.face));
+    // The touch rule's reach is that of the edge's and the face's edges'
+    // tolerances, not of a tolerant vertex elsewhere on the face: a touch

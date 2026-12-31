@@ -1,0 +1,8 @@
+p='/tmp/s2344/zz_aimw.rs'; s=open(p).read()
+s=s.replace('let chord = env("CHORD_NM", 1000) as f64 * 1e-9;','let chord = r * 2e-4;')
+s=s.replace('let mesh = ryukei::mesh::tessellate(&c, &ryukei::mesh::MeshParams::new(chord, 0.3)).unwrap();','let Ok(mesh) = ryukei::mesh::tessellate(&c, &ryukei::mesh::MeshParams::new(chord, 0.5)) else { println!("PT {i} {name} NOMESH"); continue };')
+s=s.replace('good % 60 == 0 &&','good % 60 == 0 && near > 3.0 * chord &&')
+s=s.replace('let v = wind(x); if (v > 0.5) == should','let v = wind(x); if near < 3.0 * chord { /* too near for this mesh */ mn += 1; } else if (v > 0.5) == should')
+s=s.replace('let (mut mb, mut mg) = (0, 0);','let (mut mb, mut mg, mut mn) = (0, 0, 0);').replace('against at {mb}"','against at {mb}, too near {mn}"')
+s=s.replace('println!("MESH {name}:','let sum = vol(&c); println!("MESH {i} {name}: vol {sum:.10e} meshfaults {}', 1).replace('too near {mn}")','too near {mn}", mesh.faults.len())')
+open(p,'w').write(s)

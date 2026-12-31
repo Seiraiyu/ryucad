@@ -1,0 +1,20 @@
+#![allow(warnings)]
+// Ordinary boxes, 0.1 to 10 mm, cut into spheres of 10 to 50 mm: does the far side of the sphere stay, and points of the box beside it?
+use ryukei::boolean::{BooleanOp::*, Tool, ToolKey, boolean}; use ryukei::geom::*; use ryukei::intersect::{Inclusion, point_in_body}; use ryukei::name::OpKey; use ryukei::primitive; use ryukei_testkit::Lcg;
+#[test] fn ls() { let g = |k: &str, d: u64| std::env::var(k).map_or(d, |x| x.parse().unwrap()); let (part, parts, n, set, lo, hi) = (g("PART", 0), g("PARTS", 6), g("N", 60000), g("SET", 0), g("LO", 100) as f64 * 1e-6, g("HI", 10000) as f64 * 1e-6);
+ let id = Rigid::IDENTITY; let list: Vec<u64> = std::env::var("LIST").map_or(vec![], |f| std::fs::read_to_string(f).unwrap().split_whitespace().map(|x| x.parse().unwrap()).collect()); let mut tried = [0u64; 12]; let t0 = std::time::Instant::now(); let secs = g("SECS", 100);
+ let seeds: Box<dyn Iterator<Item = u64>> = if list.is_empty() { Box::new((part..n).step_by(parts as usize)) } else { Box::new(list.into_iter()) };
+ for seed in seeds { if t0.elapsed().as_secs() > secs { break; } let mut rng = Lcg::new(seed * 7919 + 3 + set * 1_000_003); let mut u = || (rng.next_u64() >> 11) as f64 / (1u64 << 53) as f64;
+  let (r, s, p) = if set == 0 { let r = 0.01 + 0.04 * u(); let w = lo * ryukei::math::exp(u() * ryukei::math::ln(hi / lo)); let s = [w * (0.5 + u()), w * (0.5 + u()), w * (0.5 + u())];
+    // any direction and turn; the box's own point (a, b, c) of it on the sphere
+    let z = 2.0 * u() - 1.0; let a = 6.283185307179586 * u(); let q = (1.0 - z * z).sqrt(); let at = Point3::ORIGIN + Vector3::new(q * ryukei::math::cos(a), q * ryukei::math::sin(a), z) * r;
+    let turn = Rigid::rotation(UnitVector3::Z, 6.283 * u()).then_after(&Rigid::rotation(UnitVector3::X, 3.1415 * u())).then_after(&Rigid::rotation(UnitVector3::Z, 6.283 * u())); let c = Point3::new(s[0] * u(), s[1] * u(), s[2] * u()); let v = at - turn.apply_point(c); (r, s, Rigid::translation(v).then_after(&turn)) }
+   else { // whole and tenth millimetres, square to the axes
+    let mut k = |a: u64, b: u64| (a + (u() * (b - a + 1) as f64) as u64) as f64; let r = k(10, 50) * 1e-3; let s = [k(1, 100), k(1, 100), k(1, 100)].map(|x| x * 1e-4); let rr = r * 1e4; let mut o = [0.0; 3]; let m = rr as i64; let x = k(0, 2 * m as u64) - rr; let ymax = (rr * rr - x * x).sqrt(); let y = k(0, 2 * ymax as u64) - ymax.floor(); let zz = (rr * rr - x * x - y * y).max(0.0).sqrt(); let o = [x * 1e-4, y * 1e-4, ((zz - s[2] * 1e4 * k(0, 100) / 100.0).round()) * 1e-4]; (r, s, Rigid::translation(Vector3::new(o[0], o[1], o[2]))) };
+  let bin = ((s[0].max(s[1]).max(s[2]) / 1e-6).log2() as usize).min(11 + 3).saturating_sub(3).min(11); tried[bin] += 1;
+  let a = primitive::sphere(OpKey(1), r, &id).unwrap().0; let b = primitive::block(OpKey(2), s[0], s[1], s[2], &id).unwrap().0; let far = { let c = p.apply_point(Point3::new(s[0] / 2.0, s[1] / 2.0, s[2] / 2.0)) - Point3::ORIGIN; Point3::ORIGIN + c * (-0.5 * r / c.length()) };
+  let mut pts = vec![]; for _ in 0..24 { let q = Point3::new(s[0] * u(), s[1] * u(), s[2] * u()); let m = (0..3).map(|i| { let v = [q.x, q.y, q.z][i]; v.min(s[i] - v) }).fold(1.0, f64::min); let w = p.apply_point(q); let d = r - (w - Point3::ORIGIN).length(); if m > 1e-6 && d.abs() > 1e-6 { pts.push((w, d > 0.0)); } }
+  for (n, op) in [("S", Subtract), ("I", Intersect), ("U", Unite)] { let x = match boolean(OpKey(9), op, &a, &[Tool { key: ToolKey(1), body: &b, place: p }]) { Err(e) => { println!("LSR {seed}{n} {}", if format!("{e:?}").contains("NonM") { "NM" } else { "U" }); continue }, Ok((x, _)) => x };
+   let is = |q: Point3| x.faces().next().is_some() && matches!(point_in_body(&x, q), Ok(Inclusion::Inside)); let lost = is(far) == (n == "I"); let wrong = pts.iter().filter(|(q, i)| is(*q) != match n { "S" => false, "I" => *i, _ => true }).count();
+   if lost || wrong > 0 { println!("LSW {seed}{n} r{r:?} s{:.5?} faces{} {} pts{wrong}/{}", s.map(|v| v * 1e3), x.faces().count(), if lost { "SPHERE" } else { "corner" }, pts.len()); } } }
+ println!("LSN {part} {tried:?}"); }

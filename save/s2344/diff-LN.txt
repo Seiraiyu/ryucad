@@ -1,0 +1,5 @@
+mt	refused->built	MT11094 n2 k5 I		OK f3 hf401eea9b0399fda
+mt	refused->built	MT11094 n2 k5 S		OK f2 hb10fc55919175cc5
+mt	refused->built	MT11094 n2 k5 U		OK f8 hfbb44bc94873a109
+mt	refused->built	MT55026 n3 k1 U		OK f7 h6a2ac43d4d7ab6d9
+mt	refused->built	MT59390 n2 k3 U		OK f10 h7b7041bba41f7ed7

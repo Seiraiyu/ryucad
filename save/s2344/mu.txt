@@ -1,0 +1,229 @@
+   Compiling ryukei v0.0.0 (/tmp/fix-2504/crates/ryukei)
+   Compiling ryukei-testkit v0.0.0 (/tmp/fix-2504/crates/ryukei-testkit)
+    Finished `release` profile [optimized] target(s) in 1m 16s
+     Running tests/zz_multi.rs (target/release/deps/zz_multi-273c11d286f1de5d)
+
+running 1 test
+LOOSE piece 47 face FaceRef { op: 2, face: FaceId(0) } by FaceRef { op: 1, face: FaceId(0) } edge Point3 { x: -0.0086960403685012, y: -0.005000000000000001, z: -0.00375 }..Point3 { x: -0.0086960403685012, y: -0.005000000000000001, z: 0.0 } classes [Some(Out), Some(Out), None, Some(In)] loops [Arcs([(41, Reversed), (111, Forward), (112, Forward), (92, Reversed), (105, Reversed), (100, Forward), (96, Forward), (93, Reversed), (112, Reversed), (111, Reversed), (40, Reversed), (109, Forward), (94, Reversed), (96, Reversed), (100, Reversed), (105, Forward), (91, Reversed), (110, Reversed)])]
+   e41 Point3 { x: -0.009375000000000001, y: 3.949854811841541e-12, z: -0.00625 } -> Point3 { x: -0.008125, y: 0.006731456008918134, z: -0.00625 } [Edge(EdgeRef { op: 2, edge: EdgeId(0) })] tol 1.0e-8
+   e111 Point3 { x: -0.009375000000000001, y: 0.0, z: -0.00625 } -> Point3 { x: -0.009375000000000001, y: 0.0, z: -0.00375 } [Stretch { pair: 39, index: 0 }] tol 1.0e-8
+   e112 Point3 { x: -0.009375000000000001, y: 0.0, z: -0.00375 } -> Point3 { x: -0.009375000000000001, y: 0.0, z: 0.0 } [Stretch { pair: 39, index: 0 }] tol 1.0e-8
+   e92 Point3 { x: -0.0086960403685012, y: 0.005000000000000003, z: 0.0 } -> Point3 { x: -0.009375000000000001, y: 2.7181613274025196e-12, z: 0.0 } [Stretch { pair: 16, index: 0 }, Stretch { pair: 36, index: 0 }] tol 1.0e-8
+   e105 Point3 { x: -0.0086960403685012, y: 0.005000000000000001, z: -0.00375 } -> Point3 { x: -0.0086960403685012, y: 0.005000000000000001, z: 0.0 } [Stretch { pair: 31, index: 0 }] tol 1.0e-8
+   e100 Point3 { x: -0.0086960403685012, y: 0.005000000000000003, z: -0.00375 } -> Point3 { x: -0.0086960403685012, y: -0.004999999999999998, z: -0.00375 } [Stretch { pair: 26, index: 0 }] tol 1.0e-8
+   e96 Point3 { x: -0.0086960403685012, y: -0.005000000000000001, z: -0.00375 } -> Point3 { x: -0.0086960403685012, y: -0.005000000000000001, z: 0.0 } [Stretch { pair: 22, index: 0 }] tol 1.0e-8
+   e93 Point3 { x: -0.009375000000000001, y: 2.7181613274025196e-12, z: 0.0 } -> Point3 { x: -0.0086960403685012, y: -0.004999999999999998, z: 0.0 } [Stretch { pair: 16, index: 0 }, Stretch { pair: 36, index: 1 }] tol 1.0e-8
+   e112 Point3 { x: -0.009375000000000001, y: 0.0, z: -0.00375 } -> Point3 { x: -0.009375000000000001, y: 0.0, z: 0.0 } [Stretch { pair: 39, index: 0 }] tol 1.0e-8
+   e111 Point3 { x: -0.009375000000000001, y: 0.0, z: -0.00625 } -> Point3 { x: -0.009375000000000001, y: 0.0, z: -0.00375 } [Stretch { pair: 39, index: 0 }] tol 1.0e-8
+   e40 Point3 { x: -0.008125, y: -0.006731456008918137, z: -0.00625 } -> Point3 { x: -0.009375000000000001, y: 3.949854811841541e-12, z: -0.00625 } [Edge(EdgeRef { op: 2, edge: EdgeId(0) })] tol 1.0e-8
+   e109 Point3 { x: -0.008125, y: -0.006731456008918134, z: -0.00625 } -> Point3 { x: -0.008125, y: -0.006731456008918134, z: 0.0 } [Stretch { pair: 37, index: 0 }] tol 1.0e-8
+   e94 Point3 { x: -0.0086960403685012, y: -0.004999999999999998, z: 0.0 } -> Point3 { x: -0.008125000000000004, y: -0.006731456008918126, z: 0.0 } [Stretch { pair: 16, index: 0 }, Stretch { pair: 36, index: 1 }] tol 1.0e-8
+   e96 Point3 { x: -0.0086960403685012, y: -0.005000000000000001, z: -0.00375 } -> Point3 { x: -0.0086960403685012, y: -0.005000000000000001, z: 0.0 } [Stretch { pair: 22, index: 0 }] tol 1.0e-8
+   e100 Point3 { x: -0.0086960403685012, y: 0.005000000000000003, z: -0.00375 } -> Point3 { x: -0.0086960403685012, y: -0.004999999999999998, z: -0.00375 } [Stretch { pair: 26, index: 0 }] tol 1.0e-8
+   e105 Point3 { x: -0.0086960403685012, y: 0.005000000000000001, z: -0.00375 } -> Point3 { x: -0.0086960403685012, y: 0.005000000000000001, z: 0.0 } [Stretch { pair: 31, index: 0 }] tol 1.0e-8
+   e91 Point3 { x: -0.008125, y: 0.00673145600891813, z: 0.0 } -> Point3 { x: -0.0086960403685012, y: 0.005000000000000003, z: 0.0 } [Stretch { pair: 16, index: 0 }, Stretch { pair: 36, index: 0 }] tol 1.0e-8
+   e110 Point3 { x: -0.008125, y: 0.006731456008918134, z: -0.00625 } -> Point3 { x: -0.008125, y: 0.006731456008918134, z: 0.0 } [Stretch { pair: 37, index: 1 }] tol 1.0e-8
+   at Point3 { x: -0.008815356769934158, y: -0.004546803336687281, z: -0.0028125 } Ok(Some(true))
+   at Point3 { x: -0.008565434858332124, y: -0.005450073127393945, z: -0.0028125 } Ok(Some(false))
+   at Point3 { x: -0.008917525818506016, y: -0.004116551855532846, z: -0.001875 } Ok(Some(true))
+   at Point3 { x: -0.008431915028613256, y: -0.005871650293039214, z: -0.001875 } Ok(Some(false))
+   at Point3 { x: -0.008815356769934158, y: -0.004546803336687281, z: -0.0009375 } Ok(Some(true))
+   at Point3 { x: -0.008565434858332124, y: -0.005450073127393945, z: -0.0009375 } Ok(Some(false))
+MU cyl I InvalidBoolean(Uncertain { a: Name(980588ab65312a7267ef4206a
+LOOSE piece 47 face FaceRef { op: 2, face: FaceId(0) } by FaceRef { op: 1, face: FaceId(0) } edge Point3 { x: -0.0086960403685012, y: -0.005000000000000001, z: -0.00375 }..Point3 { x: -0.0086960403685012, y: -0.005000000000000001, z: 0.0 } classes [Some(Out), Some(Out), None, Some(In)] loops [Arcs([(41, Reversed), (111, Forward), (112, Forward), (92, Reversed), (105, Reversed), (100, Forward), (96, Forward), (93, Reversed), (112, Reversed), (111, Reversed), (40, Reversed), (109, Forward), (94, Reversed), (96, Reversed), (100, Reversed), (105, Forward), (91, Reversed), (110, Reversed)])]
+   e41 Point3 { x: -0.009375000000000001, y: 3.949854811841541e-12, z: -0.00625 } -> Point3 { x: -0.008125, y: 0.006731456008918134, z: -0.00625 } [Edge(EdgeRef { op: 2, edge: EdgeId(0) })] tol 1.0e-8
+   e111 Point3 { x: -0.009375000000000001, y: 0.0, z: -0.00625 } -> Point3 { x: -0.009375000000000001, y: 0.0, z: -0.00375 } [Stretch { pair: 39, index: 0 }] tol 1.0e-8
+   e112 Point3 { x: -0.009375000000000001, y: 0.0, z: -0.00375 } -> Point3 { x: -0.009375000000000001, y: 0.0, z: 0.0 } [Stretch { pair: 39, index: 0 }] tol 1.0e-8
+   e92 Point3 { x: -0.0086960403685012, y: 0.005000000000000003, z: 0.0 } -> Point3 { x: -0.009375000000000001, y: 2.7181613274025196e-12, z: 0.0 } [Stretch { pair: 16, index: 0 }, Stretch { pair: 36, index: 0 }] tol 1.0e-8
+   e105 Point3 { x: -0.0086960403685012, y: 0.005000000000000001, z: -0.00375 } -> Point3 { x: -0.0086960403685012, y: 0.005000000000000001, z: 0.0 } [Stretch { pair: 31, index: 0 }] tol 1.0e-8
+   e100 Point3 { x: -0.0086960403685012, y: 0.005000000000000003, z: -0.00375 } -> Point3 { x: -0.0086960403685012, y: -0.004999999999999998, z: -0.00375 } [Stretch { pair: 26, index: 0 }] tol 1.0e-8
+   e96 Point3 { x: -0.0086960403685012, y: -0.005000000000000001, z: -0.00375 } -> Point3 { x: -0.0086960403685012, y: -0.005000000000000001, z: 0.0 } [Stretch { pair: 22, index: 0 }] tol 1.0e-8
+   e93 Point3 { x: -0.009375000000000001, y: 2.7181613274025196e-12, z: 0.0 } -> Point3 { x: -0.0086960403685012, y: -0.004999999999999998, z: 0.0 } [Stretch { pair: 16, index: 0 }, Stretch { pair: 36, index: 1 }] tol 1.0e-8
+   e112 Point3 { x: -0.009375000000000001, y: 0.0, z: -0.00375 } -> Point3 { x: -0.009375000000000001, y: 0.0, z: 0.0 } [Stretch { pair: 39, index: 0 }] tol 1.0e-8
+   e111 Point3 { x: -0.009375000000000001, y: 0.0, z: -0.00625 } -> Point3 { x: -0.009375000000000001, y: 0.0, z: -0.00375 } [Stretch { pair: 39, index: 0 }] tol 1.0e-8
+   e40 Point3 { x: -0.008125, y: -0.006731456008918137, z: -0.00625 } -> Point3 { x: -0.009375000000000001, y: 3.949854811841541e-12, z: -0.00625 } [Edge(EdgeRef { op: 2, edge: EdgeId(0) })] tol 1.0e-8
+   e109 Point3 { x: -0.008125, y: -0.006731456008918134, z: -0.00625 } -> Point3 { x: -0.008125, y: -0.006731456008918134, z: 0.0 } [Stretch { pair: 37, index: 0 }] tol 1.0e-8
+   e94 Point3 { x: -0.0086960403685012, y: -0.004999999999999998, z: 0.0 } -> Point3 { x: -0.008125000000000004, y: -0.006731456008918126, z: 0.0 } [Stretch { pair: 16, index: 0 }, Stretch { pair: 36, index: 1 }] tol 1.0e-8
+   e96 Point3 { x: -0.0086960403685012, y: -0.005000000000000001, z: -0.00375 } -> Point3 { x: -0.0086960403685012, y: -0.005000000000000001, z: 0.0 } [Stretch { pair: 22, index: 0 }] tol 1.0e-8
+   e100 Point3 { x: -0.0086960403685012, y: 0.005000000000000003, z: -0.00375 } -> Point3 { x: -0.0086960403685012, y: -0.004999999999999998, z: -0.00375 } [Stretch { pair: 26, index: 0 }] tol 1.0e-8
+   e105 Point3 { x: -0.0086960403685012, y: 0.005000000000000001, z: -0.00375 } -> Point3 { x: -0.0086960403685012, y: 0.005000000000000001, z: 0.0 } [Stretch { pair: 31, index: 0 }] tol 1.0e-8
+   e91 Point3 { x: -0.008125, y: 0.00673145600891813, z: 0.0 } -> Point3 { x: -0.0086960403685012, y: 0.005000000000000003, z: 0.0 } [Stretch { pair: 16, index: 0 }, Stretch { pair: 36, index: 0 }] tol 1.0e-8
+   e110 Point3 { x: -0.008125, y: 0.006731456008918134, z: -0.00625 } -> Point3 { x: -0.008125, y: 0.006731456008918134, z: 0.0 } [Stretch { pair: 37, index: 1 }] tol 1.0e-8
+   at Point3 { x: -0.008815356769934158, y: -0.004546803336687281, z: -0.0028125 } Ok(Some(true))
+   at Point3 { x: -0.008565434858332124, y: -0.005450073127393945, z: -0.0028125 } Ok(Some(false))
+   at Point3 { x: -0.008917525818506016, y: -0.004116551855532846, z: -0.001875 } Ok(Some(true))
+   at Point3 { x: -0.008431915028613256, y: -0.005871650293039214, z: -0.001875 } Ok(Some(false))
+   at Point3 { x: -0.008815356769934158, y: -0.004546803336687281, z: -0.0009375 } Ok(Some(true))
+   at Point3 { x: -0.008565434858332124, y: -0.005450073127393945, z: -0.0009375 } Ok(Some(false))
+MU cyl S InvalidBoolean(Uncertain { a: Name(980588ab65312a7267ef4206a
+LOOSE piece 47 face FaceRef { op: 2, face: FaceId(0) } by FaceRef { op: 1, face: FaceId(0) } edge Point3 { x: -0.0086960403685012, y: -0.005000000000000001, z: -0.00375 }..Point3 { x: -0.0086960403685012, y: -0.005000000000000001, z: 0.0 } classes [Some(Out), Some(Out), None, Some(In)] loops [Arcs([(41, Reversed), (111, Forward), (112, Forward), (92, Reversed), (105, Reversed), (100, Forward), (96, Forward), (93, Reversed), (112, Reversed), (111, Reversed), (40, Reversed), (109, Forward), (94, Reversed), (96, Reversed), (100, Reversed), (105, Forward), (91, Reversed), (110, Reversed)])]
+   e41 Point3 { x: -0.009375000000000001, y: 3.949854811841541e-12, z: -0.00625 } -> Point3 { x: -0.008125, y: 0.006731456008918134, z: -0.00625 } [Edge(EdgeRef { op: 2, edge: EdgeId(0) })] tol 1.0e-8
+   e111 Point3 { x: -0.009375000000000001, y: 0.0, z: -0.00625 } -> Point3 { x: -0.009375000000000001, y: 0.0, z: -0.00375 } [Stretch { pair: 39, index: 0 }] tol 1.0e-8
+   e112 Point3 { x: -0.009375000000000001, y: 0.0, z: -0.00375 } -> Point3 { x: -0.009375000000000001, y: 0.0, z: 0.0 } [Stretch { pair: 39, index: 0 }] tol 1.0e-8
+   e92 Point3 { x: -0.0086960403685012, y: 0.005000000000000003, z: 0.0 } -> Point3 { x: -0.009375000000000001, y: 2.7181613274025196e-12, z: 0.0 } [Stretch { pair: 16, index: 0 }, Stretch { pair: 36, index: 0 }] tol 1.0e-8
+   e105 Point3 { x: -0.0086960403685012, y: 0.005000000000000001, z: -0.00375 } -> Point3 { x: -0.0086960403685012, y: 0.005000000000000001, z: 0.0 } [Stretch { pair: 31, index: 0 }] tol 1.0e-8
+   e100 Point3 { x: -0.0086960403685012, y: 0.005000000000000003, z: -0.00375 } -> Point3 { x: -0.0086960403685012, y: -0.004999999999999998, z: -0.00375 } [Stretch { pair: 26, index: 0 }] tol 1.0e-8
+   e96 Point3 { x: -0.0086960403685012, y: -0.005000000000000001, z: -0.00375 } -> Point3 { x: -0.0086960403685012, y: -0.005000000000000001, z: 0.0 } [Stretch { pair: 22, index: 0 }] tol 1.0e-8
+   e93 Point3 { x: -0.009375000000000001, y: 2.7181613274025196e-12, z: 0.0 } -> Point3 { x: -0.0086960403685012, y: -0.004999999999999998, z: 0.0 } [Stretch { pair: 16, index: 0 }, Stretch { pair: 36, index: 1 }] tol 1.0e-8
+   e112 Point3 { x: -0.009375000000000001, y: 0.0, z: -0.00375 } -> Point3 { x: -0.009375000000000001, y: 0.0, z: 0.0 } [Stretch { pair: 39, index: 0 }] tol 1.0e-8
+   e111 Point3 { x: -0.009375000000000001, y: 0.0, z: -0.00625 } -> Point3 { x: -0.009375000000000001, y: 0.0, z: -0.00375 } [Stretch { pair: 39, index: 0 }] tol 1.0e-8
+   e40 Point3 { x: -0.008125, y: -0.006731456008918137, z: -0.00625 } -> Point3 { x: -0.009375000000000001, y: 3.949854811841541e-12, z: -0.00625 } [Edge(EdgeRef { op: 2, edge: EdgeId(0) })] tol 1.0e-8
+   e109 Point3 { x: -0.008125, y: -0.006731456008918134, z: -0.00625 } -> Point3 { x: -0.008125, y: -0.006731456008918134, z: 0.0 } [Stretch { pair: 37, index: 0 }] tol 1.0e-8
+   e94 Point3 { x: -0.0086960403685012, y: -0.004999999999999998, z: 0.0 } -> Point3 { x: -0.008125000000000004, y: -0.006731456008918126, z: 0.0 } [Stretch { pair: 16, index: 0 }, Stretch { pair: 36, index: 1 }] tol 1.0e-8
+   e96 Point3 { x: -0.0086960403685012, y: -0.005000000000000001, z: -0.00375 } -> Point3 { x: -0.0086960403685012, y: -0.005000000000000001, z: 0.0 } [Stretch { pair: 22, index: 0 }] tol 1.0e-8
+   e100 Point3 { x: -0.0086960403685012, y: 0.005000000000000003, z: -0.00375 } -> Point3 { x: -0.0086960403685012, y: -0.004999999999999998, z: -0.00375 } [Stretch { pair: 26, index: 0 }] tol 1.0e-8
+   e105 Point3 { x: -0.0086960403685012, y: 0.005000000000000001, z: -0.00375 } -> Point3 { x: -0.0086960403685012, y: 0.005000000000000001, z: 0.0 } [Stretch { pair: 31, index: 0 }] tol 1.0e-8
+   e91 Point3 { x: -0.008125, y: 0.00673145600891813, z: 0.0 } -> Point3 { x: -0.0086960403685012, y: 0.005000000000000003, z: 0.0 } [Stretch { pair: 16, index: 0 }, Stretch { pair: 36, index: 0 }] tol 1.0e-8
+   e110 Point3 { x: -0.008125, y: 0.006731456008918134, z: -0.00625 } -> Point3 { x: -0.008125, y: 0.006731456008918134, z: 0.0 } [Stretch { pair: 37, index: 1 }] tol 1.0e-8
+   at Point3 { x: -0.008815356769934158, y: -0.004546803336687281, z: -0.0028125 } Ok(Some(true))
+   at Point3 { x: -0.008565434858332124, y: -0.005450073127393945, z: -0.0028125 } Ok(Some(false))
+   at Point3 { x: -0.008917525818506016, y: -0.004116551855532846, z: -0.001875 } Ok(Some(true))
+   at Point3 { x: -0.008431915028613256, y: -0.005871650293039214, z: -0.001875 } Ok(Some(false))
+   at Point3 { x: -0.008815356769934158, y: -0.004546803336687281, z: -0.0009375 } Ok(Some(true))
+   at Point3 { x: -0.008565434858332124, y: -0.005450073127393945, z: -0.0009375 } Ok(Some(false))
+MU cyl U InvalidBoolean(Uncertain { a: Name(980588ab65312a7267ef4206a
+LOOSE piece 1 face FaceRef { op: 0, face: FaceId(0) } by FaceRef { op: 2, face: FaceId(3) } edge Point3 { x: -0.0009999999999999987, y: 0.009949874371066212, z: 0.019999999999999987 }..Point3 { x: -0.0009999999999999987, y: 0.009999999999999997, z: 0.01990024875775824 } classes [None, Some(Out), Some(Out), Some(In)] loops [Arcs([(3, Reversed), (60, Forward), (8, Reversed), (58, Forward), (58, Reversed), (7, Reversed), (6, Reversed), (59, Reversed), (59, Forward), (5, Reversed), (10, Reversed), (61, Forward)])]
+   e3 Point3 { x: 0.002883515591891759, y: 0.019791041858156864, z: 0.0 } -> Point3 { x: 0.019791041858156864, y: 0.002883515591891767, z: 0.0 } [Edge(EdgeRef { op: 0, edge: EdgeId(0) })] tol 1.0e-8
+   e60 Point3 { x: 0.002883515591891683, y: 0.01979104185815681, z: -6.34464515818962e-17 } -> Point3 { x: -0.0013728886997620344, y: 0.009905310526079512, z: 0.019999999999999893 } [Stretch { pair: 9, index: 0 }] tol 1.0e-8
+   e8 Point3 { x: -0.0009999999999999987, y: 0.0099498743710662, z: 0.02 } -> Point3 { x: -0.0013728886997620396, y: 0.00990531052607972, z: 0.02 } [Edge(EdgeRef { op: 0, edge: EdgeId(1) }), Stretch { pair: 10, index: 1 }] tol 1.0e-8
+   e58 Point3 { x: -0.0009999999999999987, y: 0.009949874371066212, z: 0.019999999999999987 } -> Point3 { x: -0.0009999999999999987, y: 0.009999999999999997, z: 0.01990024875775824 } [Stretch { pair: 6, index: 0 }] tol 1.0e-8
+   e58 Point3 { x: -0.0009999999999999987, y: 0.009949874371066212, z: 0.019999999999999987 } -> Point3 { x: -0.0009999999999999987, y: 0.009999999999999997, z: 0.01990024875775824 } [Stretch { pair: 6, index: 0 }] tol 1.0e-8
+   e7 Point3 { x: 3.716025877600212e-12, y: 0.01, z: 0.02 } -> Point3 { x: -0.0009999999999999987, y: 0.0099498743710662, z: 0.02 } [Edge(EdgeRef { op: 0, edge: EdgeId(1) }), Stretch { pair: 10, index: 1 }] tol 1.0e-8
+   e6 Point3 { x: 0.001, y: 0.0099498743710662, z: 0.02 } -> Point3 { x: 3.716025877600212e-12, y: 0.01, z: 0.02 } [Edge(EdgeRef { op: 0, edge: EdgeId(1) }), Stretch { pair: 10, index: 1 }] tol 1.0e-8
+   e59 Point3 { x: 0.0010000000000000013, y: 0.010000000000000009, z: 0.019900248757758216 } -> Point3 { x: 0.0010000000000000013, y: 0.009949874371066203, z: 0.020000000000000004 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e59 Point3 { x: 0.0010000000000000013, y: 0.010000000000000009, z: 0.019900248757758216 } -> Point3 { x: 0.0010000000000000013, y: 0.009949874371066203, z: 0.020000000000000004 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e5 Point3 { x: 0.01, y: 0.0, z: 0.02 } -> Point3 { x: 0.001, y: 0.0099498743710662, z: 0.02 } [Edge(EdgeRef { op: 0, edge: EdgeId(1) }), Stretch { pair: 10, index: 1 }] tol 1.0e-8
+   e10 Point3 { x: 0.009905310526079718, y: -0.0013728886997620557, z: 0.02 } -> Point3 { x: 0.01, y: -2.4492935982947064e-18, z: 0.02 } [Edge(EdgeRef { op: 0, edge: EdgeId(1) }), Stretch { pair: 10, index: 0 }] tol 1.0e-8
+   e61 Point3 { x: 0.009905310526079509, y: -0.0013728886997620353, z: 0.019999999999999896 } -> Point3 { x: 0.01979104185815681, y: 0.002883515591891683, z: -6.483143194425622e-17 } [Stretch { pair: 9, index: 1 }] tol 1.0e-8
+   at Point3 { x: -0.001013832139935946, y: 0.009961242845519578, z: 0.01997459467222877 } Ok(Some(false))
+   at Point3 { x: -0.000986166323878347, y: 0.00996346000446613, z: 0.019975708823636435 } Ok(Some(true))
+   at Point3 { x: -0.0010276975405715525, y: 0.009972627021786666, z: 0.019949119525510466 } Ok(Some(false))
+   at Point3 { x: -0.0009722963146182787, y: 0.009977061363332068, z: 0.019951347818757112 } Ok(Some(true))
+   at Point3 { x: -0.0010139504974160582, y: 0.00998629873969973, z: 0.01992471587949613 } Ok(Some(false))
+   at Point3 { x: -0.0009860479477970163, y: 0.00998852928171827, z: 0.01992583672806281 } Ok(Some(true))
+MU frustum I InvalidBoolean(Uncertain { a: Name(ee704ffd6372db9f8e3d7ecd3
+LOOSE piece 1 face FaceRef { op: 0, face: FaceId(0) } by FaceRef { op: 2, face: FaceId(3) } edge Point3 { x: -0.0009999999999999987, y: 0.009949874371066212, z: 0.019999999999999987 }..Point3 { x: -0.0009999999999999987, y: 0.009999999999999997, z: 0.01990024875775824 } classes [None, Some(Out), Some(Out), Some(In)] loops [Arcs([(3, Reversed), (60, Forward), (8, Reversed), (58, Forward), (58, Reversed), (7, Reversed), (6, Reversed), (59, Reversed), (59, Forward), (5, Reversed), (10, Reversed), (61, Forward)])]
+   e3 Point3 { x: 0.002883515591891759, y: 0.019791041858156864, z: 0.0 } -> Point3 { x: 0.019791041858156864, y: 0.002883515591891767, z: 0.0 } [Edge(EdgeRef { op: 0, edge: EdgeId(0) })] tol 1.0e-8
+   e60 Point3 { x: 0.002883515591891683, y: 0.01979104185815681, z: -6.34464515818962e-17 } -> Point3 { x: -0.0013728886997620344, y: 0.009905310526079512, z: 0.019999999999999893 } [Stretch { pair: 9, index: 0 }] tol 1.0e-8
+   e8 Point3 { x: -0.0009999999999999987, y: 0.0099498743710662, z: 0.02 } -> Point3 { x: -0.0013728886997620396, y: 0.00990531052607972, z: 0.02 } [Edge(EdgeRef { op: 0, edge: EdgeId(1) }), Stretch { pair: 10, index: 1 }] tol 1.0e-8
+   e58 Point3 { x: -0.0009999999999999987, y: 0.009949874371066212, z: 0.019999999999999987 } -> Point3 { x: -0.0009999999999999987, y: 0.009999999999999997, z: 0.01990024875775824 } [Stretch { pair: 6, index: 0 }] tol 1.0e-8
+   e58 Point3 { x: -0.0009999999999999987, y: 0.009949874371066212, z: 0.019999999999999987 } -> Point3 { x: -0.0009999999999999987, y: 0.009999999999999997, z: 0.01990024875775824 } [Stretch { pair: 6, index: 0 }] tol 1.0e-8
+   e7 Point3 { x: 3.716025877600212e-12, y: 0.01, z: 0.02 } -> Point3 { x: -0.0009999999999999987, y: 0.0099498743710662, z: 0.02 } [Edge(EdgeRef { op: 0, edge: EdgeId(1) }), Stretch { pair: 10, index: 1 }] tol 1.0e-8
+   e6 Point3 { x: 0.001, y: 0.0099498743710662, z: 0.02 } -> Point3 { x: 3.716025877600212e-12, y: 0.01, z: 0.02 } [Edge(EdgeRef { op: 0, edge: EdgeId(1) }), Stretch { pair: 10, index: 1 }] tol 1.0e-8
+   e59 Point3 { x: 0.0010000000000000013, y: 0.010000000000000009, z: 0.019900248757758216 } -> Point3 { x: 0.0010000000000000013, y: 0.009949874371066203, z: 0.020000000000000004 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e59 Point3 { x: 0.0010000000000000013, y: 0.010000000000000009, z: 0.019900248757758216 } -> Point3 { x: 0.0010000000000000013, y: 0.009949874371066203, z: 0.020000000000000004 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e5 Point3 { x: 0.01, y: 0.0, z: 0.02 } -> Point3 { x: 0.001, y: 0.0099498743710662, z: 0.02 } [Edge(EdgeRef { op: 0, edge: EdgeId(1) }), Stretch { pair: 10, index: 1 }] tol 1.0e-8
+   e10 Point3 { x: 0.009905310526079718, y: -0.0013728886997620557, z: 0.02 } -> Point3 { x: 0.01, y: -2.4492935982947064e-18, z: 0.02 } [Edge(EdgeRef { op: 0, edge: EdgeId(1) }), Stretch { pair: 10, index: 0 }] tol 1.0e-8
+   e61 Point3 { x: 0.009905310526079509, y: -0.0013728886997620353, z: 0.019999999999999896 } -> Point3 { x: 0.01979104185815681, y: 0.002883515591891683, z: -6.483143194425622e-17 } [Stretch { pair: 9, index: 1 }] tol 1.0e-8
+   at Point3 { x: -0.001013832139935946, y: 0.009961242845519578, z: 0.01997459467222877 } Ok(Some(false))
+   at Point3 { x: -0.000986166323878347, y: 0.00996346000446613, z: 0.019975708823636435 } Ok(Some(true))
+   at Point3 { x: -0.0010276975405715525, y: 0.009972627021786666, z: 0.019949119525510466 } Ok(Some(false))
+   at Point3 { x: -0.0009722963146182787, y: 0.009977061363332068, z: 0.019951347818757112 } Ok(Some(true))
+   at Point3 { x: -0.0010139504974160582, y: 0.00998629873969973, z: 0.01992471587949613 } Ok(Some(false))
+   at Point3 { x: -0.0009860479477970163, y: 0.00998852928171827, z: 0.01992583672806281 } Ok(Some(true))
+MU frustum S InvalidBoolean(Uncertain { a: Name(ee704ffd6372db9f8e3d7ecd3
+LOOSE piece 1 face FaceRef { op: 0, face: FaceId(0) } by FaceRef { op: 2, face: FaceId(3) } edge Point3 { x: -0.0009999999999999987, y: 0.009949874371066212, z: 0.019999999999999987 }..Point3 { x: -0.0009999999999999987, y: 0.009999999999999997, z: 0.01990024875775824 } classes [None, Some(Out), Some(Out), Some(In)] loops [Arcs([(3, Reversed), (60, Forward), (8, Reversed), (58, Forward), (58, Reversed), (7, Reversed), (6, Reversed), (59, Reversed), (59, Forward), (5, Reversed), (10, Reversed), (61, Forward)])]
+   e3 Point3 { x: 0.002883515591891759, y: 0.019791041858156864, z: 0.0 } -> Point3 { x: 0.019791041858156864, y: 0.002883515591891767, z: 0.0 } [Edge(EdgeRef { op: 0, edge: EdgeId(0) })] tol 1.0e-8
+   e60 Point3 { x: 0.002883515591891683, y: 0.01979104185815681, z: -6.34464515818962e-17 } -> Point3 { x: -0.0013728886997620344, y: 0.009905310526079512, z: 0.019999999999999893 } [Stretch { pair: 9, index: 0 }] tol 1.0e-8
+   e8 Point3 { x: -0.0009999999999999987, y: 0.0099498743710662, z: 0.02 } -> Point3 { x: -0.0013728886997620396, y: 0.00990531052607972, z: 0.02 } [Edge(EdgeRef { op: 0, edge: EdgeId(1) }), Stretch { pair: 10, index: 1 }] tol 1.0e-8
+   e58 Point3 { x: -0.0009999999999999987, y: 0.009949874371066212, z: 0.019999999999999987 } -> Point3 { x: -0.0009999999999999987, y: 0.009999999999999997, z: 0.01990024875775824 } [Stretch { pair: 6, index: 0 }] tol 1.0e-8
+   e58 Point3 { x: -0.0009999999999999987, y: 0.009949874371066212, z: 0.019999999999999987 } -> Point3 { x: -0.0009999999999999987, y: 0.009999999999999997, z: 0.01990024875775824 } [Stretch { pair: 6, index: 0 }] tol 1.0e-8
+   e7 Point3 { x: 3.716025877600212e-12, y: 0.01, z: 0.02 } -> Point3 { x: -0.0009999999999999987, y: 0.0099498743710662, z: 0.02 } [Edge(EdgeRef { op: 0, edge: EdgeId(1) }), Stretch { pair: 10, index: 1 }] tol 1.0e-8
+   e6 Point3 { x: 0.001, y: 0.0099498743710662, z: 0.02 } -> Point3 { x: 3.716025877600212e-12, y: 0.01, z: 0.02 } [Edge(EdgeRef { op: 0, edge: EdgeId(1) }), Stretch { pair: 10, index: 1 }] tol 1.0e-8
+   e59 Point3 { x: 0.0010000000000000013, y: 0.010000000000000009, z: 0.019900248757758216 } -> Point3 { x: 0.0010000000000000013, y: 0.009949874371066203, z: 0.020000000000000004 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e59 Point3 { x: 0.0010000000000000013, y: 0.010000000000000009, z: 0.019900248757758216 } -> Point3 { x: 0.0010000000000000013, y: 0.009949874371066203, z: 0.020000000000000004 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e5 Point3 { x: 0.01, y: 0.0, z: 0.02 } -> Point3 { x: 0.001, y: 0.0099498743710662, z: 0.02 } [Edge(EdgeRef { op: 0, edge: EdgeId(1) }), Stretch { pair: 10, index: 1 }] tol 1.0e-8
+   e10 Point3 { x: 0.009905310526079718, y: -0.0013728886997620557, z: 0.02 } -> Point3 { x: 0.01, y: -2.4492935982947064e-18, z: 0.02 } [Edge(EdgeRef { op: 0, edge: EdgeId(1) }), Stretch { pair: 10, index: 0 }] tol 1.0e-8
+   e61 Point3 { x: 0.009905310526079509, y: -0.0013728886997620353, z: 0.019999999999999896 } -> Point3 { x: 0.01979104185815681, y: 0.002883515591891683, z: -6.483143194425622e-17 } [Stretch { pair: 9, index: 1 }] tol 1.0e-8
+   at Point3 { x: -0.001013832139935946, y: 0.009961242845519578, z: 0.01997459467222877 } Ok(Some(false))
+   at Point3 { x: -0.000986166323878347, y: 0.00996346000446613, z: 0.019975708823636435 } Ok(Some(true))
+   at Point3 { x: -0.0010276975405715525, y: 0.009972627021786666, z: 0.019949119525510466 } Ok(Some(false))
+   at Point3 { x: -0.0009722963146182787, y: 0.009977061363332068, z: 0.019951347818757112 } Ok(Some(true))
+   at Point3 { x: -0.0010139504974160582, y: 0.00998629873969973, z: 0.01992471587949613 } Ok(Some(false))
+   at Point3 { x: -0.0009860479477970163, y: 0.00998852928171827, z: 0.01992583672806281 } Ok(Some(true))
+MU frustum U InvalidBoolean(Uncertain { a: Name(ee704ffd6372db9f8e3d7ecd3
+LOOSE piece 38 face FaceRef { op: 3, face: FaceId(3) } by FaceRef { op: 0, face: FaceId(0) } edge Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0002189943948865576 }..Point3 { x: 0.002, y: 9.959506793726006e-5, z: 0.0004999938581948657 } classes [Some(Out), Some(Out), Some(Out), None] loops [Arcs([(40, Reversed), (34, Reversed), (56, Reversed), (55, Reversed), (66, Forward), (70, Reversed), (33, Reversed), (53, Forward), (65, Forward), (55, Forward), (56, Forward), (70, Forward), (66, Reversed), (54, Reversed), (64, Reversed), (68, Forward), (31, Reversed), (25, Forward), (35, Forward)])]
+   e40 Point3 { x: 0.002, y: 0.0, z: 0.002 } -> Point3 { x: 0.002, y: 0.0016, z: 0.002 } [Edge(EdgeRef { op: 3, edge: EdgeId(9) })] tol 1.0e-8
+   e34 Point3 { x: 0.002, y: 0.0, z: 0.0005 } -> Point3 { x: 0.002, y: 0.0, z: 0.002 } [Edge(EdgeRef { op: 3, edge: EdgeId(5) })] tol 1.0e-8
+   e56 Point3 { x: 0.002, y: 9.959506793726006e-5, z: 0.0004999938581948657 } -> Point3 { x: 0.002000000000000001, y: -1.968689857876206e-20, z: 0.0005000000000002504 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e55 Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0002189943948865576 } -> Point3 { x: 0.002, y: 9.959506793726006e-5, z: 0.0004999938581948657 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e66 Point3 { x: 0.002, y: 0.001414213562373095, z: 0.00021899536783391636 } -> Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0005 } [Stretch { pair: 27, index: 0 }] tol 1.0e-8
+   e70 Point3 { x: 0.002, y: 0.0, z: 0.0005 } -> Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0005 } [Stretch { pair: 31, index: 0 }] tol 1.0e-8
+   e33 Point3 { x: 0.002, y: 0.0, z: -0.0004999999999999861 } -> Point3 { x: 0.002, y: 0.0, z: 0.0005 } [Edge(EdgeRef { op: 3, edge: EdgeId(5) })] tol 1.0e-8
+   e53 Point3 { x: 0.0020000000000000005, y: -6.577768450942837e-24, z: -0.0005000000000002338 } -> Point3 { x: 0.002, y: 0.0014142135623730948, z: -0.0002189944462017614 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e65 Point3 { x: 0.002, y: 0.001414213562373095, z: -0.00021899536783384827 } -> Point3 { x: 0.002, y: 0.001414213562373095, z: 0.00021899536783391636 } [Stretch { pair: 27, index: 0 }] tol 1.0e-8
+   e55 Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0002189943948865576 } -> Point3 { x: 0.002, y: 9.959506793726006e-5, z: 0.0004999938581948657 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e56 Point3 { x: 0.002, y: 9.959506793726006e-5, z: 0.0004999938581948657 } -> Point3 { x: 0.002000000000000001, y: -1.968689857876206e-20, z: 0.0005000000000002504 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e70 Point3 { x: 0.002, y: 0.0, z: 0.0005 } -> Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0005 } [Stretch { pair: 31, index: 0 }] tol 1.0e-8
+   e66 Point3 { x: 0.002, y: 0.001414213562373095, z: 0.00021899536783391636 } -> Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0005 } [Stretch { pair: 27, index: 0 }] tol 1.0e-8
+   e54 Point3 { x: 0.002, y: 0.0014142135623730948, z: -0.0002189944462017614 } -> Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0002189943948865576 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e64 Point3 { x: 0.002, y: 0.001414213562373095, z: -0.001 } -> Point3 { x: 0.002, y: 0.001414213562373095, z: -0.00021899536783384827 } [Stretch { pair: 27, index: 0 }] tol 1.0e-8
+   e68 Point3 { x: 0.002, y: 0.0014142135623730948, z: -0.001 } -> Point3 { x: 0.002, y: 0.0, z: -0.001 } [Stretch { pair: 29, index: 0 }] tol 1.0e-8
+   e31 Point3 { x: 0.002, y: 0.0, z: -0.002 } -> Point3 { x: 0.002, y: 0.0, z: -0.001 } [Edge(EdgeRef { op: 3, edge: EdgeId(5) })] tol 1.0e-8
+   e25 Point3 { x: 0.002, y: 0.0, z: -0.002 } -> Point3 { x: 0.002, y: 0.0016, z: -0.002 } [Edge(EdgeRef { op: 3, edge: EdgeId(1) })] tol 1.0e-8
+   e35 Point3 { x: 0.002, y: 0.0016, z: -0.002 } -> Point3 { x: 0.002, y: 0.0016, z: 0.002 } [Edge(EdgeRef { op: 3, edge: EdgeId(6) })] tol 1.0e-8
+   at Point3 { x: 0.002, y: 0.001110100745818158, z: 0.00035796252747979235 } Ok(Some(true))
+   at Point3 { x: 0.002, y: 0.0011427684262703978, z: 0.00044885948314295123 } Ok(Some(false))
+   at Point3 { x: 0.002, y: 0.0007882894928069763, z: 0.00046542174968723735 } Ok(Some(true))
+   at Point3 { x: 0.002, y: 0.0007909446158874458, z: 0.0004883718655720923 } Ok(Some(false))
+   at Point3 { x: 0.002, y: 0.0004449416052674093, z: 0.0004964051471674593 } Ok(Some(true))
+   at Point3 { x: 0.002, y: 0.0004449927416893909, z: 0.0004988013520034426 } Ok(Some(false))
+MU torus I InvalidBoolean(Uncertain { a: Name(139bbc3558832ed272e38ecf0
+LOOSE piece 38 face FaceRef { op: 3, face: FaceId(3) } by FaceRef { op: 0, face: FaceId(0) } edge Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0002189943948865576 }..Point3 { x: 0.002, y: 9.959506793726006e-5, z: 0.0004999938581948657 } classes [Some(Out), Some(Out), Some(Out), None] loops [Arcs([(40, Reversed), (34, Reversed), (56, Reversed), (55, Reversed), (66, Forward), (70, Reversed), (33, Reversed), (53, Forward), (65, Forward), (55, Forward), (56, Forward), (70, Forward), (66, Reversed), (54, Reversed), (64, Reversed), (68, Forward), (31, Reversed), (25, Forward), (35, Forward)])]
+   e40 Point3 { x: 0.002, y: 0.0, z: 0.002 } -> Point3 { x: 0.002, y: 0.0016, z: 0.002 } [Edge(EdgeRef { op: 3, edge: EdgeId(9) })] tol 1.0e-8
+   e34 Point3 { x: 0.002, y: 0.0, z: 0.0005 } -> Point3 { x: 0.002, y: 0.0, z: 0.002 } [Edge(EdgeRef { op: 3, edge: EdgeId(5) })] tol 1.0e-8
+   e56 Point3 { x: 0.002, y: 9.959506793726006e-5, z: 0.0004999938581948657 } -> Point3 { x: 0.002000000000000001, y: -1.968689857876206e-20, z: 0.0005000000000002504 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e55 Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0002189943948865576 } -> Point3 { x: 0.002, y: 9.959506793726006e-5, z: 0.0004999938581948657 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e66 Point3 { x: 0.002, y: 0.001414213562373095, z: 0.00021899536783391636 } -> Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0005 } [Stretch { pair: 27, index: 0 }] tol 1.0e-8
+   e70 Point3 { x: 0.002, y: 0.0, z: 0.0005 } -> Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0005 } [Stretch { pair: 31, index: 0 }] tol 1.0e-8
+   e33 Point3 { x: 0.002, y: 0.0, z: -0.0004999999999999861 } -> Point3 { x: 0.002, y: 0.0, z: 0.0005 } [Edge(EdgeRef { op: 3, edge: EdgeId(5) })] tol 1.0e-8
+   e53 Point3 { x: 0.0020000000000000005, y: -6.577768450942837e-24, z: -0.0005000000000002338 } -> Point3 { x: 0.002, y: 0.0014142135623730948, z: -0.0002189944462017614 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e65 Point3 { x: 0.002, y: 0.001414213562373095, z: -0.00021899536783384827 } -> Point3 { x: 0.002, y: 0.001414213562373095, z: 0.00021899536783391636 } [Stretch { pair: 27, index: 0 }] tol 1.0e-8
+   e55 Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0002189943948865576 } -> Point3 { x: 0.002, y: 9.959506793726006e-5, z: 0.0004999938581948657 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e56 Point3 { x: 0.002, y: 9.959506793726006e-5, z: 0.0004999938581948657 } -> Point3 { x: 0.002000000000000001, y: -1.968689857876206e-20, z: 0.0005000000000002504 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e70 Point3 { x: 0.002, y: 0.0, z: 0.0005 } -> Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0005 } [Stretch { pair: 31, index: 0 }] tol 1.0e-8
+   e66 Point3 { x: 0.002, y: 0.001414213562373095, z: 0.00021899536783391636 } -> Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0005 } [Stretch { pair: 27, index: 0 }] tol 1.0e-8
+   e54 Point3 { x: 0.002, y: 0.0014142135623730948, z: -0.0002189944462017614 } -> Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0002189943948865576 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e64 Point3 { x: 0.002, y: 0.001414213562373095, z: -0.001 } -> Point3 { x: 0.002, y: 0.001414213562373095, z: -0.00021899536783384827 } [Stretch { pair: 27, index: 0 }] tol 1.0e-8
+   e68 Point3 { x: 0.002, y: 0.0014142135623730948, z: -0.001 } -> Point3 { x: 0.002, y: 0.0, z: -0.001 } [Stretch { pair: 29, index: 0 }] tol 1.0e-8
+   e31 Point3 { x: 0.002, y: 0.0, z: -0.002 } -> Point3 { x: 0.002, y: 0.0, z: -0.001 } [Edge(EdgeRef { op: 3, edge: EdgeId(5) })] tol 1.0e-8
+   e25 Point3 { x: 0.002, y: 0.0, z: -0.002 } -> Point3 { x: 0.002, y: 0.0016, z: -0.002 } [Edge(EdgeRef { op: 3, edge: EdgeId(1) })] tol 1.0e-8
+   e35 Point3 { x: 0.002, y: 0.0016, z: -0.002 } -> Point3 { x: 0.002, y: 0.0016, z: 0.002 } [Edge(EdgeRef { op: 3, edge: EdgeId(6) })] tol 1.0e-8
+   at Point3 { x: 0.002, y: 0.001110100745818158, z: 0.00035796252747979235 } Ok(Some(true))
+   at Point3 { x: 0.002, y: 0.0011427684262703978, z: 0.00044885948314295123 } Ok(Some(false))
+   at Point3 { x: 0.002, y: 0.0007882894928069763, z: 0.00046542174968723735 } Ok(Some(true))
+   at Point3 { x: 0.002, y: 0.0007909446158874458, z: 0.0004883718655720923 } Ok(Some(false))
+   at Point3 { x: 0.002, y: 0.0004449416052674093, z: 0.0004964051471674593 } Ok(Some(true))
+   at Point3 { x: 0.002, y: 0.0004449927416893909, z: 0.0004988013520034426 } Ok(Some(false))
+MU torus S InvalidBoolean(Uncertain { a: Name(139bbc3558832ed272e38ecf0
+LOOSE piece 38 face FaceRef { op: 3, face: FaceId(3) } by FaceRef { op: 0, face: FaceId(0) } edge Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0002189943948865576 }..Point3 { x: 0.002, y: 9.959506793726006e-5, z: 0.0004999938581948657 } classes [Some(Out), Some(Out), Some(Out), None] loops [Arcs([(40, Reversed), (34, Reversed), (56, Reversed), (55, Reversed), (66, Forward), (70, Reversed), (33, Reversed), (53, Forward), (65, Forward), (55, Forward), (56, Forward), (70, Forward), (66, Reversed), (54, Reversed), (64, Reversed), (68, Forward), (31, Reversed), (25, Forward), (35, Forward)])]
+   e40 Point3 { x: 0.002, y: 0.0, z: 0.002 } -> Point3 { x: 0.002, y: 0.0016, z: 0.002 } [Edge(EdgeRef { op: 3, edge: EdgeId(9) })] tol 1.0e-8
+   e34 Point3 { x: 0.002, y: 0.0, z: 0.0005 } -> Point3 { x: 0.002, y: 0.0, z: 0.002 } [Edge(EdgeRef { op: 3, edge: EdgeId(5) })] tol 1.0e-8
+   e56 Point3 { x: 0.002, y: 9.959506793726006e-5, z: 0.0004999938581948657 } -> Point3 { x: 0.002000000000000001, y: -1.968689857876206e-20, z: 0.0005000000000002504 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e55 Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0002189943948865576 } -> Point3 { x: 0.002, y: 9.959506793726006e-5, z: 0.0004999938581948657 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e66 Point3 { x: 0.002, y: 0.001414213562373095, z: 0.00021899536783391636 } -> Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0005 } [Stretch { pair: 27, index: 0 }] tol 1.0e-8
+   e70 Point3 { x: 0.002, y: 0.0, z: 0.0005 } -> Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0005 } [Stretch { pair: 31, index: 0 }] tol 1.0e-8
+   e33 Point3 { x: 0.002, y: 0.0, z: -0.0004999999999999861 } -> Point3 { x: 0.002, y: 0.0, z: 0.0005 } [Edge(EdgeRef { op: 3, edge: EdgeId(5) })] tol 1.0e-8
+   e53 Point3 { x: 0.0020000000000000005, y: -6.577768450942837e-24, z: -0.0005000000000002338 } -> Point3 { x: 0.002, y: 0.0014142135623730948, z: -0.0002189944462017614 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e65 Point3 { x: 0.002, y: 0.001414213562373095, z: -0.00021899536783384827 } -> Point3 { x: 0.002, y: 0.001414213562373095, z: 0.00021899536783391636 } [Stretch { pair: 27, index: 0 }] tol 1.0e-8
+   e55 Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0002189943948865576 } -> Point3 { x: 0.002, y: 9.959506793726006e-5, z: 0.0004999938581948657 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e56 Point3 { x: 0.002, y: 9.959506793726006e-5, z: 0.0004999938581948657 } -> Point3 { x: 0.002000000000000001, y: -1.968689857876206e-20, z: 0.0005000000000002504 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e70 Point3 { x: 0.002, y: 0.0, z: 0.0005 } -> Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0005 } [Stretch { pair: 31, index: 0 }] tol 1.0e-8
+   e66 Point3 { x: 0.002, y: 0.001414213562373095, z: 0.00021899536783391636 } -> Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0005 } [Stretch { pair: 27, index: 0 }] tol 1.0e-8
+   e54 Point3 { x: 0.002, y: 0.0014142135623730948, z: -0.0002189944462017614 } -> Point3 { x: 0.002, y: 0.001414213562373095, z: 0.0002189943948865576 } [Stretch { pair: 8, index: 0 }] tol 1.0e-8
+   e64 Point3 { x: 0.002, y: 0.001414213562373095, z: -0.001 } -> Point3 { x: 0.002, y: 0.001414213562373095, z: -0.00021899536783384827 } [Stretch { pair: 27, index: 0 }] tol 1.0e-8
+   e68 Point3 { x: 0.002, y: 0.0014142135623730948, z: -0.001 } -> Point3 { x: 0.002, y: 0.0, z: -0.001 } [Stretch { pair: 29, index: 0 }] tol 1.0e-8
+   e31 Point3 { x: 0.002, y: 0.0, z: -0.002 } -> Point3 { x: 0.002, y: 0.0, z: -0.001 } [Edge(EdgeRef { op: 3, edge: EdgeId(5) })] tol 1.0e-8
+   e25 Point3 { x: 0.002, y: 0.0, z: -0.002 } -> Point3 { x: 0.002, y: 0.0016, z: -0.002 } [Edge(EdgeRef { op: 3, edge: EdgeId(1) })] tol 1.0e-8
+   e35 Point3 { x: 0.002, y: 0.0016, z: -0.002 } -> Point3 { x: 0.002, y: 0.0016, z: 0.002 } [Edge(EdgeRef { op: 3, edge: EdgeId(6) })] tol 1.0e-8
+   at Point3 { x: 0.002, y: 0.001110100745818158, z: 0.00035796252747979235 } Ok(Some(true))
+   at Point3 { x: 0.002, y: 0.0011427684262703978, z: 0.00044885948314295123 } Ok(Some(false))
+   at Point3 { x: 0.002, y: 0.0007882894928069763, z: 0.00046542174968723735 } Ok(Some(true))
+   at Point3 { x: 0.002, y: 0.0007909446158874458, z: 0.0004883718655720923 } Ok(Some(false))
+   at Point3 { x: 0.002, y: 0.0004449416052674093, z: 0.0004964051471674593 } Ok(Some(true))
+   at Point3 { x: 0.002, y: 0.0004449927416893909, z: 0.0004988013520034426 } Ok(Some(false))
+MU torus U InvalidBoolean(Uncertain { a: Name(139bbc3558832ed272e38ecf0
+test multi ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.19s
+

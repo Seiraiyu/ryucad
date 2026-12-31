@@ -1,0 +1,242 @@
+diff --git a/crates/ryukei/src/boolean/classify.rs b/crates/ryukei/src/boolean/classify.rs
+index 8d6442adb..bed3f6939 100644
+--- a/crates/ryukei/src/boolean/classify.rs
++++ b/crates/ryukei/src/boolean/classify.rs
+@@ -395,7 +395,25 @@ pub(crate) fn contradicted(
+     classes: &[Vec<Option<Class>>],
+     m: &Meter,
+ ) -> Option<Fail> {
+-    let cones = Cones::of(ops);
++    let ends = super::divide::loose_ends(table, pieces);
++    let loose = !ends.is_empty();
++    let cones = Cones::of(ops, loose);
++    for &(i, g, o) in &ends {
++        let inside = match classes[i][o] {
++            Some(Class::In) => true,
++            Some(Class::Out) => false,
++            _ => continue,
++        };
++        if beside_loose(ops, table, &pieces[i], g).into_iter().any(|x| {
++            let depth = crate::tol::touch_reach(table.edges[g].tolerance);
++            far_in_body(&ops[o], x, depth, m).unwrap_or(None).is_some_and(|y| y != inside)
++        }) {
++            if std::env::var("TR3").is_ok() { println!("LOOSE-CONTRA {:?}", pieces[i].face); }
++            let _ = m.may_look_again();
++            let f = table.edges[g].pcurves.keys().find(|f| f.op == o).copied()?;
++            return Some(Fail::Uncertain(pieces[i].face, f));
++        }
++    }
+     let own = |i: usize| {
+         pieces[i]
+             .loops
+@@ -460,7 +478,7 @@ pub(crate) fn contradicted(
+                     })
+             })
+         };
+-        (wrong && !settled()).then_some(Fail::Uncertain(pieces[piece].face, face))
++        (wrong && !settled() && (!loose || { let _ = m.may_look_again(); true })).then_some(Fail::Uncertain(pieces[piece].face, face))
+     })
+ }
+ 
+@@ -474,12 +492,12 @@ struct Cones {
+ }
+ 
+ impl Cones {
+-    fn of(ops: &[Body]) -> Self {
++    fn of(ops: &[Body], any: bool) -> Self {
+         let mut cones: Vec<(FaceRef, Box3)> = Vec::new();
+         for (op, b) in ops.iter().enumerate() {
+             for face in b.faces() {
+                 let surface = &b.surfaces[b.faces[face].surface];
+-                if matches!(surface, Surface::Cone(_)) {
++                if matches!(surface, Surface::Cone(_)) || any && !matches!(surface, Surface::Plane(_)) {
+                     let reach = face_box(b, face).grow(face_tolerance(b, face));
+                     cones.push((FaceRef { op, face }, reach));
+                 }
+@@ -509,6 +527,56 @@ impl Cones {
+     }
+ }
+ 
++/// Points of a piece either side of a cut that ends inside it, nearer the
++/// cut than to anything else on the piece's boundary.
++fn beside_loose(ops: &[Body], table: &Table, p: &Piece, g: GeId) -> Vec<Point3> {
++    let e = &table.edges[g];
++    let b = &ops[p.face.op];
++    let surface = &b.surfaces[b.faces[p.face.face].surface];
++    let [t0, t1] = e.interval;
++    let mut out = Vec::new();
++    // Nothing but cuts that end inside it: the piece is a whole closed
++    // face, and any point of it off the cuts speaks for it.
++    let mut uses = BTreeMap::<GeId, usize>::new();
++    for l in &p.loops {
++        if let Boundary::Arcs(a) = l {
++            for &(h, _) in a {
++                *uses.entry(h).or_default() += 1;
++            }
++        }
++    }
++    let [[u0, u1], [v0, v1]] = surface.domain();
++    if uses.values().all(|&n| n == 2) && [u0, u1, v0, v1].iter().all(|x| x.is_finite()) {
++        for [a, c] in [[0.37, 0.41], [0.63, 0.23], [0.13, 0.71], [0.87, 0.59]] {
++            out.push(surface.point(u0 + a * (u1 - u0), v0 + c * (v1 - v0)));
++        }
++    }
++    for k in [1.0, 2.0, 3.0] {
++        let t = t0 + (t1 - t0) * k / 4.0;
++        let x = e.curve.point(t);
++        let d = e.curve.eval(t).d1;
++        let (u, v) = surface.project(x).param;
++        let n = { let v = surface.eval(u, v); v.du.cross(v.dv) };
++        let w = n.cross(d);
++        if w.length() == 0.0 || !w.length().is_finite() { continue; }
++        let mut room = e.curve.point(t0).distance(x).min(e.curve.point(t1).distance(x)) / 2.0;
++        for l in &p.loops {
++            match l {
++                Boundary::Arcs(a) => for &(h, _) in a {
++                    if h != g { let o = &table.edges[h]; room = room.min(crate::intersect::edge_distance(&o.curve, o.interval, x) / 2.0); }
++                },
++                Boundary::Lone(_) => {}
++            }
++        }
++        for s in [1.0, -1.0] {
++            let q = x + w * (s * room / w.length());
++            let (u, v) = surface.project(q).param;
++            out.push(surface.point(u, v));
++        }
++    }
++    out
++}
++
+ /// The points of an edge piece that [`sides`] asks about: at a quarter,
+ /// half and three quarters of it.
+ fn samples(e: &Ge) -> [Point3; 3] {
+diff --git a/crates/ryukei/src/boolean/divide.rs b/crates/ryukei/src/boolean/divide.rs
+index 5e5942919..1fc59970d 100644
+--- a/crates/ryukei/src/boolean/divide.rs
++++ b/crates/ryukei/src/boolean/divide.rs
+@@ -299,7 +299,7 @@ impl From<Fail> for Refusal {
+ 
+ /// A target piece that runs a cut both ways: the cut ends inside its
+ /// face.
+-fn dangling(table: &Table, pieces: &[Piece]) -> Option<FaceRef> {
++pub(super) fn dangling(table: &Table, pieces: &[Piece]) -> Option<FaceRef> {
+     for p in pieces.iter().filter(|p| p.face.op == 0) {
+         let mut seen: BTreeMap<GeId, Sense> = BTreeMap::new();
+         for l in &p.loops {
+@@ -315,6 +315,24 @@ fn dangling(table: &Table, pieces: &[Piece]) -> Option<FaceRef> {
+     None
+ }
+ 
++pub(super) fn loose_ends(table: &Table, pieces: &[Piece]) -> Vec<(usize, GeId, usize)> {
++    let mut out = Vec::new();
++    for (i, p) in pieces.iter().enumerate() {
++        let mut seen: BTreeMap<GeId, Sense> = BTreeMap::new();
++        for l in &p.loops {
++            let Boundary::Arcs(a) = l else { continue };
++            for &(g, s) in a {
++                if seen.insert(g, s).is_some_and(|t| t != s)
++                    && let Some(f) = table.edges[g].pcurves.keys().find(|f| f.op != p.face.op)
++                {
++                    out.push((i, g, f.op));
++                }
++            }
++        }
++    }
++    out
++}
++
+ /// Tools crossing inside a solid target: an edge more than two of the
+ /// tool pieces inside it take, where their union isn't a manifold sheet.
+ fn crossing(table: &Table, pieces: &[Piece], classes: &[Vec<Option<Class>>]) -> Option<Fail> {
+diff --git a/crates/ryukei/src/boolean/mod.rs b/crates/ryukei/src/boolean/mod.rs
+index 7c9b443d2..f49ef722d 100644
+--- a/crates/ryukei/src/boolean/mod.rs
++++ b/crates/ryukei/src/boolean/mod.rs
+@@ -369,6 +369,7 @@ fn boolean_look_in(
+     let table = table::build_capped(&ops, table::Scope::Operands, pair, None, glued.as_ref(), m)
+         .map_err(named)?;
+     let pieces = crate::split::split_all(&ops, &table, m).map_err(named)?;
++    if std::env::var("TR3").is_ok() { for (i, g, o) in divide::loose_ends(&table, &pieces) { println!("DANGLE {:?} {g:?} {o}", pieces[i].face); } }
+     let (kept, built) = if sheet {
+         // Only the sheet's pieces are kept, by their class against the
+         // tools: no ray is cast into the sheet.
+diff --git a/crates/ryukei/src/intersect/face.rs b/crates/ryukei/src/intersect/face.rs
+index 5280aa7fb..5513818ff 100644
+--- a/crates/ryukei/src/intersect/face.rs
++++ b/crates/ryukei/src/intersect/face.rs
+@@ -362,6 +362,8 @@ pub(super) fn placed(
+     m: &Meter,
+ ) -> Result<FaceMeet, Failure> {
+     let [a, b] = faces;
++    let dbg = std::env::var("TR").is_ok();
++    if dbg { println!("MEET {:?} {:?} {} branches {} points", a.1, b.1, branches.len(), points.len()); }
+     // Surfaces that don't meet in the region: nothing for edges to cut.
+     if branches.is_empty() && points.is_empty() {
+         return Ok(FaceMeet::apart());
+@@ -405,13 +407,22 @@ pub(super) fn placed(
+                 .filter(|&t| t > crate::tol::TOUCH_TOLERANCE)
+                 .unwrap_or(0.0);
+             for hit in curve_surface_in(curve, edge.interval, other, edge.tolerance.get(), m)? {
++                if dbg { println!("  cut {e:?} of {:?} {hit:?} near branch {:?}", face.1, branches.iter().map(|b| { let c = match &hit { CurveHit::Point { point, .. } => *point, CurveHit::On { t } => curve.point(t[0]) }; b.curve.distance(c) }).collect::<Vec<_>>()); }
+                 match hit {
+-                    CurveHit::Point { point, .. } => cuts.push((point, tube)),
++                    CurveHit::Point { point, before, after, .. } => {
++                        // the end of an edge touching: the branch may pass it further off
++                        let end = matches!(before, super::cs::Side::Beyond) || matches!(after, super::cs::Side::Beyond);
++                        let far = branches.iter().map(|b| (b.curve.distance(point), b.tolerance + slack)).filter(|&(d, r)| d > r && d <= crate::tol::touch_reach(edge.tolerance.get())).map(|x| x.0).fold(0.0, f64::max);
++                        let tube = if end && far > 0.0 && m.may_look_again() { tube.max(far) } else { tube };
++                        cuts.push((point, tube))
++                    }
+                     CurveHit::On { t } => cuts.extend(t.map(|t| (curve.point(t), tube))),
+                 }
+             }
+         }
+     }
++    let tr3 = std::env::var("TR3").is_ok();
++    if tr3 { for (c, _) in &cuts { let d = branches.iter().map(|b| b.curve.distance(*c)).fold(f64::INFINITY, f64::min); let r = branches.iter().map(|b| b.tolerance).fold(0.0, f64::max) + slack; if d > r && d < 1e-5 { println!("DROPCUT {:?} {:?} {d:e} reach {r:e} gapA {:e} gapB {:e}", a.1, b.1, sa.distance(*c), sb.distance(*c)); } } }
+     let mut stretches = Vec::new();
+     let mut contacts = Vec::new();
+     let mut points = points;
+@@ -482,9 +493,13 @@ pub(super) fn placed(
+             // A piece a few tolerances long, at a cut or where the region
+             // clips the branch, is no stretch.
+             let short = 4.0 * reach;
++            // both ends cuts, further apart than two cuts merged as one
++            let cut_ends = [s0, s1].iter().all(|&s| at.iter().any(|&t| t == s || period.is_some_and(|p| t + p == s)));
+             if br.curve.point(s0).distance(br.curve.point(s1)) <= short
++                && !(cut_ends && m.may_look_again())
+                 && br.curve.point(mid).distance(br.curve.point(s0)) <= short
+             {
++                if tr3 { println!("SHORT {:?} {:?} {:e} reach {reach:e}", a.1, b.1, br.curve.point(s0).distance(br.curve.point(s1))); }
+                 continue;
+             }
+             // A stretch that wraps past the end of a closed branch's period
+@@ -512,6 +527,7 @@ pub(super) fn placed(
+                 places[k] =
+                     point_in_face_near(faces[k].0, faces[k].1, uv, tolerance + super::SLACK)?;
+             }
++            if dbg { println!("  piece {s0:.6} {s1:.6} {:?} -> {:?} mid {:?} places {places:?}", br.curve.point(s0), br.curve.point(s1), br.curve.point(mid)); }
+             if places.contains(&Place::Outside) {
+                 continue;
+             }
+@@ -528,6 +544,7 @@ pub(super) fn placed(
+                 !matches!(places[k], Place::OnEdge(_) | Place::OnVertex(_))
+                     && beside_edge(faces[k], &br.curve, [s0, s1], tolerance)
+             }) {
++                if tr3 { println!("BESIDE {:?} {:?}", a.1, b.1); }
+                 continue;
+             }
+             // A steep cone's ruling leaving a flat face over the edge its
+diff --git a/crates/ryukei/src/intersect/mod.rs b/crates/ryukei/src/intersect/mod.rs
+index 4ce1fb3a9..6b0632bc6 100644
+--- a/crates/ryukei/src/intersect/mod.rs
++++ b/crates/ryukei/src/intersect/mod.rs
+@@ -64,7 +64,7 @@ pub(crate) use fit::{
+ };
+ pub(crate) use implicit::curve_distance;
+ pub(crate) use inface::FaceIndex;
+-pub(crate) use inface::point_in_face_near;
++pub(crate) use inface::{edge_distance, point_in_face_near};
+ pub use inface::{Place, point_in_face};
+ pub use pipe::Cell;
+ pub use pipe_cs::curve_pipe;

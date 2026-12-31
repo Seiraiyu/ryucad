@@ -1,0 +1,386 @@
+On main (0787d16f2), `intersect::point_in_body` answers `Outside` for points inside a sound body, in a sliver beside an edge.
+
+**Input** (metres)
+- cone: r 0.02, h 0.01, base centre at the origin, axis +z
+- block: low corner (0.0132, -0.00016, 0.0011999949999999997), size 0.0028 x 0.0008 x 0.0007999999999999999, unrotated
+- unite, the cone as target
+
+The block's lid is 5 nm under the height its side's plane x = 0.016 touches the cone at.
+
+**What happens.** The unite is right: 8 faces, nothing from `check` or `check_intersections`, and it adds 5.234e-15 m³ to the cone where a quadrature by formula gives 5.206e-15. Of 6,853 points inside the block, each at least 20 nm off the cone's side, 15 are answered `Outside`. For example:
+
+| point | against the cone |
+|---|---|
+| (0.0159999265168, 0.000637408, 0.0019992173999999995) | 4.9 um outside it, in the block |
+| (0.015999755056, -0.00013120000000000002, 0.0019992173999999995) | 0.57 um inside it, and in the block |
+
+All 15 are within 0.82 um of the side and 0.78 um of the lid.
+
+**Why it matters.** Booleans classify pieces with this query, so a wrong answer there could cost a result. I haven't seen one that did.
+
+**Cause.** Not found. From reading only: `cast` takes the first direction whose crossings all look clean, and nothing checks it against a second. A ray leaving through the narrow faces beside that edge could be counted once too often or too few.
+
+A second layout does the same on #2352's branch (not checked on main): cone r 0.1, h 0.5; block at (0.06563856936244074, -0.0007167905852718385, 0.009999979679029918), size 0.014361430637559276 x 0.0020479731007766815 x 0.08999999999999998; unite.
+
+Found while checking #2351's refusal, where it looked like a lost corner.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Another example, this one an outside point answered `Inside`, close to a cone's tip. The body is a unite that main refuses and #2500 builds (seen at 5f44c2f2b).
+
+**Input** (metres, radians)
+- cone: r 0.008979837699773001, h 0.022904119180913528, tip at the origin, base at z = -h: `primitive::cone` placed by a translation of (0, 0, -h)
+- block: 3.322288833753955e-6 x 3.21409864709898e-6 x 7.211970427713895e-5, low corner at its own origin, then moved by (0, 0, -5.5207058883092557e-5), turned 0.29957129842846963 about x, turned 1.229332333005432 about z, and moved by (-1.555247646152113e-6, -1.5265168689316212e-6, 0), in that order
+- unite, the cone as target: 9 faces, nothing from `check` or `check_intersections`
+
+**The point:** (-2.044285056834374e-5, 4.7946855924283186e-6, -5.213982745962991e-5). It is 0.49 um outside the block and 0.52 um outside the cone's side, both by formula, and `point_in_body` says `Inside`. The body's own mesh has it outside: winding number 0 at chords of 1 um and 0.1 um, no mesh faults.
+
+**It isn't one unlucky point.** Of 200 points within 2 nm of it, 161 are answered `Inside` and 39 `Outside`; all of them are outside. Of 3,927 points tried in and around the block, this was the only wrong one, and 10 more got no answer.
+
+I haven't looked for the cause.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Another case, and here the wrong answers reach far from any edge. #2523's head (e86a38d8d), `boolean` with one tool, metres:
+
+- **torus:** major radius 0.002627989636605042, minor 0.0007883968909815125, centre at the origin, axis +z
+- **box:** size 0.0016067225482977743 x 0.00024030179929438236 x 0.00047352858733127647, low corner (0.001591787474089487, -0.00100698630122957, -0.0002595875082599965), x axis (0.7532002188522393, 0.6500252465254281, 0.10078000397149799), z axis (0.2782584022083004, -0.17603003151288393, -0.944238153013347)
+- **operation:** intersect, or subtract. The box's low corner is 8 nm inside the torus.
+
+Main (cbb25adfe) refuses this intersect, and its subtract is wrong, so the case needs that branch.
+
+`point_in_body` answers `Inside`, for both results, at (0.0015910406554699847, -0.0010074629724252959, -0.0002595530145517181). That point is 0.34 um outside the torus, so it belongs in neither. For the intersect it also says `Inside` at (0.0014584501909503062, -0.0010767174671355779, -0.00012189836944974115), which is **36 um outside the torus**, 204 um from the corner. In all, 10 of about 5,100 points for the intersect and 9 for the subtract.
+
+The bodies are right: a fine mesh's winding number is 0 at all 19 points, `check` and `check_intersections` are clean, and the two volumes (1.793619105e-10 and 3.206421322e-8 m³) add up to the torus's.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+A stronger case: **wrong answers up to 0.2 mm deep in the solid**, beside a sliver 27 nm thick. #2523's head (e86a38d8d); metres.
+
+- **torus:** major radius 0.044161408010500336, minor 0.3 times that, centre at the origin, axis +z
+- **box:** size 0.0007471660334748954 x 0.0006039500193083598 x 0.0007185736178148611, low corner (-0.030248819994376886, 0.03170108881402452, 0.01220686561465627), x axis (0.4870463439488734, -0.5239139195874175, 0.6987847048330299), z axis (-0.47577979696843586, 0.5117945373929451, 0.7153320461795454)
+- **operation:** unite. The box lies in the torus but for one edge, which stands 27 nm out.
+
+Main (cbb25adfe) returns an empty body for this unite, so the case needs that branch. The body there is the torus and three slivers of the box's faces, the largest 8.9e-12 m². `check` and `check_intersections` find nothing, the slivers face outward, and `subtract` and `intersect` are right.
+
+Of 3,663 points in and about the box, `point_in_body` gets 35 wrong, both ways:
+
+| Point | Where it is | Answer |
+|---|---|---|
+| (-0.03028414432005746, 0.031430792969821826, 0.012909883036881188) | 0.21 mm from every surface, inside | `Outside` |
+| (-0.029936647188266358, 0.03148787041057072, 0.013056249775705428) | 0.11 mm from every surface, inside | `Outside` |
+| (-0.029520466761538938, 0.031591507745381824, 0.013221563252620881) | 5.4 µm outside | `Inside` |
+
+A fine mesh's winding number is right at all of them (1, 1 and 0).
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+## Wider than first reported (2026-12-30, main cbb25adfe)
+
+The box can be ordinary in size, and the whole solid can go with it. What the kernel returns and what ryucad's user sees differ:
+
+| Box, on a sphere | Kernel | In ryucad |
+|---|---|---|
+| 3.10 x 3.09 x 3.13 mm, standing 0.59 mm out of a 35.7 mm sphere, a corner 28 nm outside it | intersect: the whole box. unite: the bare sphere. subtract: refused | intersect: **29.942 mm³ where 29.579 is right, no warning**. join: the bare sphere, with only "changes nothing of ball: skipped". cut: refused |
+| 2.90 x 3.23 x 1.69 mm on a 35.8 mm sphere, a corner 35 nm outside | unite: an empty body. subtract: the box's six faces, no sphere. intersect: refused | errors: `body_emptied` and `internal` |
+| 68 x 70 x 47 µm on a 33.7 mm sphere, an edge 0.7 µm outside | the same two | not run |
+
+Tori lose the whole body too, with boxes up to 12.4 mm. The distance isn't only about 10 nm: an edge along the sphere up to 0.87 µm outside does it.
+
+---
+
+A box cut against a sphere comes back wrong, usually with `check` clean, when one edge of the box runs just outside the sphere's surface. "Just outside" is about 10 nm. It happens on the published v0.13.5 and on main at 8b3897b62.
+
+## Repro on v0.13.5
+
+```sh
+ryucad init
+ryucad part create p
+ryucad feature add p sphere --param radius="50 mm"
+ryucad feature add p box --param x="1 mm" --param y="11 mm" --param z="6 mm" --origin "11.5 mm,0 mm,-48.4123 mm"
+ryucad feature add p boolean --op intersect --target sphere-1 --tool box-1
+ryucad check p
+ryucad mass p
+```
+
+The box's top edge at x = 12.5 mm passes about 8 nm below the sphere's surface at y = 0. About 5.4% of the box is outside the sphere.
+
+| Operation | Result on v0.13.5 |
+|---|---|
+| intersect | **66 mm³, the whole box**; `check` passes |
+| unite | **523,598.7756 mm³, the plain sphere**; the part of the box outside it is lost. The only sign is a `feature_no_effect` finding |
+| subtract | refused |
+
+With a box of 0.9 × 11 × 6 mm at (11.6, -11, -48.4123) mm, on the other side of y = 0, subtract removes nothing (`feature_no_effect`), though about 95% of the box is inside the sphere. Intersect and unite are refused.
+
+## On main: unite can return an empty body
+
+Kernel on 8b3897b62, in metres. Sphere r = 0.05 at the origin. Box size (0.0008828718524182529, 0.011058141616068901, 0.006331813019263405), low corner (0.011617128147581748, 0, -0.04841229182759271 - e):
+
+| e | intersect | subtract | unite |
+|---|---|---|---|
+| 0, 1, 5 nm | right | right | right |
+| 8, 10 nm | **whole box** (+5.3% of the box) | `NonManifold` | **plain sphere** |
+| 11, 15 nm | `NonManifold` | **6 faces, the sphere's volume gone** (`check` finds 1 fault) | **empty body, 0 faces, `check` finds nothing** |
+| 20 nm, 100 nm, 1 µm | right | right | right |
+| -1, -8 nm | right | `NonManifold` | right |
+| -100 nm | right | right | right |
+
+Those are all the offsets tried. Wrong answers were seen at 8, 10, 11 and 15 nm; that is not a proven range.
+
+Also seen at e = 8 nm:
+- Moving the box along y by 1 nm to 1 µm gives the same wrong intersect and unite.
+- A wider box (10 mm in x) and a shorter one (2 mm in z) are wrong too.
+- The box on the other side of the edge (low x = 0.0125) is right.
+
+It looks narrow: 12 random boxes with an edge within 12 nm of the sphere had no wrong result.
+
+**Way round:** move the box 0.0001 mm (100 nm); both directions along z came out right.
+
+## Related
+
+The same kind of loss beside a cone: #2351, #2364, and #2445, which refuses it for cones only. I haven't traced the cause here. Found while reviewing #2500, which doesn't change these results.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+
+**Cause.** Two steps where the curve a face makes on the other face is cut at the box's edges, both in `placed` (`intersect/face.rs`). Traced on main 0852dd04d.
+
+1. **A cut reported at the corner instead of the crossing (offsets of about 4 to 10 nm).** The end of a box edge lies within 10 nm of the surface, and the edge crosses the surface close by. `intersect/cs.rs` merges the two into one hit and puts it at the edge's end, by its rule that a contact reaching an end is at that end. The edge runs nearly along the surface, so the true crossing is farther off: in the example at e = 8 nm the corner is 31 nm from the circle the box's bottom face cuts. `placed` only accepts cuts within about 20 nm of the curve, so it ignores this one. The circle keeps one cut instead of two, stays whole, its middle is outside the box's face, and all of it is dropped, the part inside included.
+2. **A short piece left out (about 10 to 30 nm).** Both edges at the corner cross the surface properly, tens of nanometres apart, and the curve between them is a real stretch 20 to 80 nm long. `placed` leaves out any piece shorter than four reaches (80 nm), so the two curves either side of it no longer meet. At e = 11 nm that piece is 42 nm long.
+
+Either way the cut on the sphere ends in the middle of the face. The face is then not divided, and one point speaks for all of it: a whole box, a plain sphere, or nothing.
+
+I looked at six of the kinds in the table below: all 144 wrong results have one of the two (20 the first, 124 the second), and a cut that ends inside a face. Such a loose end also occurs in results that are right, so it can't be refused by itself.
+
+**Is it the step #2500 changes?** The same function, a different step. #2500 changes where a piece's middle is placed; here the piece is never made, or is left out before it is placed.
+
+**Do cylinders and tori have it too?** Yes, both. 28 surfaces and directions at radii of 5 and 50 mm, a box edge passing -50 to 100 nm from a tangent point (12 offsets), and 24 results for each:
+
+| Surface | Wrong results |
+|---|---|
+| Sphere | in all 6 runs, at 7 to 30 nm |
+| Cylinder, edge across the axis, or at 70° to it | in all 4 runs, at 7 to 30 nm |
+| Cylinder, edge at 20° to the axis, or along it | none |
+| Torus | in all 12 runs, between 4 and 30 nm |
+| Cone | none in either run: main's `contradicted` rule refuses them, and it asks about cones only |
+
+**Correction.** An earlier version of this comment listed wrong unites at -5 nm on a 5 mm sphere and two 5 mm cylinders. Their volumes are right: the bodies are fine, and it was the point query my probe used that misjudged a few points (#2416 has another case of that).
+
+**Where the fix is heading** (a prototype, no pull request yet). Where a cut ends inside a face, ask whether points and edges of that face's piece lie on the other side of the other body from where the piece was put. If one does, the first answer is refused, and the second look keeps the short piece and accepts the corner's cut. All 28 runs, 8,064 results, main 0852dd04d against the prototype:
+
+| Main | Prototype | Results |
+|---|---|---|
+| wrong | right | 350 |
+| wrong | refused | 224 |
+| scored right by 200 sample points, but its volume shows all of the box outside the surface was lost | right | 85 |
+| the same | refused | 145 |
+| refused | right | 277 |
+| refused | still refused | 2,149 |
+| right | the same bytes | 4,827 |
+
+The other 7 are the same on both: the 3 unites above and 4 bodies that fail `check` or the self-intersection check on main too. So no result main gets right changed.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Closes #2504.
+
+A box beside a sphere, cylinder or torus could come back whole, be dropped, or take the whole solid with it, as a success. Such a cut is now made right or refused, with three limits:
+
+- **One layout still loses the whole solid, as on main: #2580.** A 42.6 mm sphere and a post whose lid's corners stand 37 nm out of it.
+- **Under about 2 µm it may still count as touching, as on main: #2592.** A box that stands out of the round face by so little can add nothing to a join, and one that reaches in by so little can be left uncut, whatever its size.
+- **Boxes only a few micrometres across** can still be kept whole or dropped: #2522.
+
+| Case, before | What ryukei returned | What a ryucad user saw |
+|---|---|---|
+| A 3.1 mm box standing 0.59 mm out of a 35.7 mm sphere | intersect: the whole box. unite: the bare sphere | intersect: **29.942 mm³ where 29.579 is right, no warning**. join: the bare sphere, with a "changes nothing" warning |
+| A 2.9 x 3.2 x 1.7 mm box on a 35.8 mm sphere | unite: an empty body. subtract: the box's six faces alone | two errors: "the join leaves nothing of ball", "the kernel built an invalid body" |
+| A slim box whose edge clears a 50/15 mm torus by 7 to 20 nm | unite: the box alone | join: **the box alone, the whole torus gone, no warning, and `check` passes** |
+
+The first is now refused in all three operations; the second is right in all three; the third is right or refused.
+
+**Another wrong body still comes back, as on main:** #2567. A plug whose flat ends touch a torus all round, with a ball: `intersect` is 2.4 times too big. `check` passes it; `check_intersections` flags it.
+
+## The cause
+
+An edge that just clears the surface, or meets it within a tolerance, cuts it at a point tens of nanometres from the curve it should end on. The curve then stayed whole, or a piece of it 20 to 80 nm long was left out as too short. The cut on the round face ended inside the face, nothing divided it, and one point spoke for all of it.
+
+## The fix
+
+- **Refuse.** Where a cut ends inside a piece of a face, points of that piece on either side of the cut are asked which bodies they are in. The boolean is refused only if the answer would have the piece kept, dropped or turned another way (`classify::beside_loose_ends`). A piece that another tool settles is never a reason.
+- **Build.** Only when a boolean has been refused and is looked at again, the short piece is kept and the corner may cut as far off as a touch reaches (`intersect/face.rs`). This is off beside a cone: at its tip it would have turned some refusals into results with a tiny pocket missing.
+
+**What "on the piece" is decided by.** A test point starts on the cut, where `point_in_face` puts it on the face: certified winding, with the face's own tolerances. It then moves half the way to the nearest other arc of the piece or end of the cut, so it can't leave the piece, and `point_in_face` must put it on the face again. Points from all over a closed face count only when the face is in one piece. Whether a point is in a body is asked at a touch's reach from its boundary. No raw float sign decides any of it.
+
+What a first look builds right keeps its bytes.
+
+## Changed since the first review
+
+1. **Several tools.** The first head refused cuts that main gets right wherever another tool settled the piece. The rule now asks what becomes of the piece.
+2. **Points off the piece.** The second head (c1364bc3b) refused 55026's unite below, which has no touch anywhere: a cut ran on 14 mm past a cone's base, inside a ball, and the test point was taken out there. It also refused four results of two exact touches. All five build again, bit for bit as on main; one of them, a plug's `intersect`, is wrong there and here (#2567).
+
+## What it doesn't do
+
+- Newly refused though main is right (all in #2567): one layout in the 90,000, its intersect and unite, where a cylinder of 3.75 mm radius lies 10 nm from resting on a cone's base plane; and three results in two of the 15,000 layouts built to be hard, a box's edge 15 and 17 nm outside a cylinder.
+- A square post on a sphere (0.31 x 0.29 x 0.21 mm on 25.6 mm, its lid 0.47 µm out) is refused, not built.
+- #2592, measured: of 24,000 boxes of 0.05 to 10 mm, 3,214 stand 20 nm to 1.7 µm out of the surface and add nothing to a join, on main and here alike. All but 14 stand under 1 µm out. The largest of these boxes has a 14 mm side.
+- One seeded box of 75 x 54 x 270 nm, 18 nm into a torus, was refused and now leaves the torus uncut.
+- Two near-cone cases stay wrong: a corner 67 nm inside a 100 x 110 mm cone (the pocket is lost) and one 59 nm outside a 10 x 2 mm cone (1e-10 mm³ lost). A third fails the self-intersection check, as on main (#2446).
+
+## How it was compared
+
+Against main cbb25adfe. **Right answers are lost only within 0.1 µm of touching: five results, in three layouts, 10 to 17 nm from it.**
+
+| Set | Results | Wrong, now refused | Wrong or refused, now built | Of those, right | Right, now refused |
+|---|---|---|---|---|---|
+| **24,000 boxes, 0.05 to 10 mm,** an edge or corner within 1.2 µm of a sphere, cylinder, torus or cone | 72,000 | 737 | 149 | 149 | 0 |
+| 90,000 layouts of 2 to 4 tools | 270,000 | 16 | 5 | 5 | 2 |
+| 12,000 boxes, 0.05 µm to 1 mm | 36,000 | 610 | 3 | 1² | 0 |
+| Edges 5 nm inside to 100 nm outside a round face | 8,064 | 369¹ | 652 | 652 | 0 |
+| The same with a second tool that swallows, meets or misses the box | 3,024 | 127 | 490 | 490 | 0 |
+| Cone tips, corners, rims, poses, STEP files (10 sets) | about 162,000 | 0 | 3 | 3 | 0 |
+| **Built to be hard:** 15,000 layouts, a box 2 to 120 nm off a round solid and 1 to 3 more tools about the ends of the cut | 45,000 | 108 | 422 | 422 | 3 |
+
+¹ An uncut box counts as wrong. In four of these its edge was only 7 nm out, less than the kernel resolves.
+² The other two are the 75 x 54 x 270 nm box above.
+
+**Which head.** All rows but the last are this head's own (e86a38d8d), every layout run in full: the 24,000 boxes locally, the others hosted (run 52874811428, 26 of 26 jobs). The last row is explained below.
+
+**Against the last head (c1364bc3b).** The reviewer pointed out that a refused first look starts a second one with other rules, so refusing less in the first can change what comes back. In the hosted sets it changes nothing: of 485,825 results, five differ. All were refused there, and here they are main's bodies again, bit for bit: the unites of 55026 and 59390 and all three results of 11094. Four are right. 11094's `intersect` is #2567's wrong body, as on main. In 2,199 results the first look was refused and the second built, on both heads and with the same body.
+
+**Every outcome was compared,** right, wrong and refused, in every set of the table. One harness had listed only suspicious results, the 24,000 boxes', so it was run again in full.
+
+**The 24,000 boxes.** Main loses the whole solid in 566 results. Here 542 of those are refused, 22 are right, and 2 are lost still, both of them #2580. It refuses 12,628 of the 72,000, where main refuses 11,951. On cones nothing changed.
+
+**What the last row was built for.** In 903 of its layouts the rule at c1364bc3b refused a look, and 428 of those results were then built by the second. This head was run on all 903. Eight results differ from c1364bc3b's, and all eight are main's bodies again and right; in two of them this head keeps its first body where c1364bc3b built on its second look. In 1,407 layouts where the rule never fired, nothing differed.
+
+- **How a body was judged.** By two judges, at about 4,000 points each body, where the operands' own surfaces say what belongs in the result: `point_in_body`, and the winding number of a fine mesh, asked at every point the first calls wrong and a sample of the rest. All 3,696 results that differ from main were judged so. The two disagreed on 15 new bodies. Each got a third look, by volumes and faces or at exact points, and the mesh is right every time: `point_in_body` errs beside small pockets and slivers (#2416).
+- **Volumes can't do it.** In layout 31777 a strip of torus 0.3 mm long and 3 µm deep is lost on main, one part in 10⁸, and the volume agreed to 0.001%. Points spread at random missed it too; it is judged at points about the strip. The reviewer found the same strip independently.
+
+## A test whose meaning changed
+
+`a_shallow_drill_across_a_tolerant_edge` accepted an empty body: main returned one, and the test only asked for a clean `check`. It now asks for the right volume at 3°, 5° and 7°, with the box exact, and at tolerances of 1 and 30 µm. For the tolerant box at 3° and 5° it also accepts a refusal, which is what this branch gives. Of 60 cases scanned (15 tilts; the box exact and at 1, 10 and 30 µm; three operations each), by what subtract gave:
+
+| | main | this branch |
+|---|---|---|
+| Wrong as a success (12 subtracts uncut, 5 intersects empty) | 17 | 0 |
+| Refused where main was wrong | | 17 |
+| The same on both | 43 | 43 |
+
+Building them is #2542. The 45 other tests that would pass on an empty or uncut body are #2546.
+
+## Runs
+
+- **New tests.** Boxes beside spheres, cylinders and tori held to volumes found without the kernel; a grazing box inside another tool; a thin sliver past a cylinder; 55026's unite; 31777 at its exact point; the plug's subtract and unite. The strip test fails on main, and the 55026 and plug tests fail at c1364bc3b.
+- **Suites at c1364bc3b's kernel:** all of ryukei's and ryucad's release suites, the OCCT race, three pinned Voron printers, five fuzz targets: green, but for the drill test above, since rewritten.
+- **On this head:** `lost_cuts`, `tolerant_booleans`, `work`, `determinism`, clippy and `release_only` pass, and hosted CI, the suites, the OCCT race, the Vorons, timing (-4.4% to +2.4% against main) and a short fuzz run are green.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Agent review of #2523 (fixes #2504) at 909e6289831792f8bc7cadb4903c16a5aeb32935: changes requested
+
+**1. Cuts with several tools that main gets right are newly refused as `Uncertain`** (`classify::beside_loose_ends`). In about 5,300 random layouts of 2 or 3 tools (about 16,000 results against main d27ca6d45), three lose operations that main builds. Main's volumes agree with point counts to 0.3 to 1.3 %. Metres; blocks as size @ corner:
+
+1. Cylinder r 0.0125, h 0.025. Tools: block [0.025, 0.010000000000000002, 0.0075] @ [-0.0125, -0.005000000000000001, -0.00375]; cylinder r 0.018750000000000003, h 0.015625 @ [0.009375000000000001, 0, -0.00625]; block [0.0012500000000000002, 0.018750000000000003, 0.0125] @ [-0.009375000000000001, -0.009375000000000001, -0.0125]. Main: intersect 4.224966884612699e-6, subtract 8.046879379719495e-6, unite 2.576933102569838e-5.
+2. Frustum r 0.02 to 0.01, h 0.02. Tools, each turned about z and then moved: 90°, block [0.005, 0.02, 0.025], by [-0.0025, 0.012, 0]; 180°, block [0.002, 0.01, 0.012], by [-0.001, -0.01, 0.012]; 45°, cylinder r 0.012, h 0.03, by [0.015, 0, -0.01]. Main: intersect 4.203041952280956e-6, subtract 1.0457723764465315e-5, unite 2.66917281551964e-5.
+3. Torus 0.002/0.0005. Tools: block [0.0002, 0.0025, 0.0025] @ [-0.0002, -0.00125, -0.0005]; cylinder r 0.0015, h 0.0015 @ [0.0015, 0, -0.001]; block [0.004, 0.0016, 0.004] @ [-0.002, 0, -0.002]. Main: intersect 3.9358161954893045e-9, subtract 5.933788205081312e-9. (The unite is refused on main too.)
+
+**What I found about the cause**
+- 1 and 2: the refused piece lies inside another tool, so its class against this one doesn't matter. In a scratch build I skipped loose ends of a piece that is `In` another tool; both layouts then build with main's exact volumes. `contradicted` already has a similar exemption (`settled`); the new check has none. I haven't shown that skipping is always safe: that tool's own class could be the wrong one.
+- 3 is still refused with that skip, so it needs something else. The piece is on the third tool's face x = 0.002 (`FaceId(3)`), classed Out of the torus. The loose cut runs from (0.002, 0.0014142, 0.000218994) to (0.002, 0.0000996, 0.000499994), and the point asked, (0.002, 0.0011101, 0.00035796), is certified inside the torus. So part of the torus's section on that face really is missing, ending just short of the torus's top circle at z = 0.0005, which is also the plane of the cylinder's lid. Main's result is right all the same. I haven't found why.
+
+**Wanted:** these three build as on main, as tests, and a comparison set with two to four overlapping tools.
+
+**What holds, with one tool:** about 140,000 results at round sizes, seam-aligned and in random poses are the same as main's. In near touches, every changed result I checked was wrong or refused on main, and no right one is newly refused.
+
+**Not done:** ryukei's release-only suites on this head; I'll run them on the next one.
+
+## Coverage removed
+none: `cox review weakened` lists nothing removed or loosened.
+
+## CI
+Not waited for; these findings don't depend on it.
+
+
+Addition to the changes request at 909e62898, from a probe that has since finished: **the same false refusal happens with only two tools.**
+
+A sphere of radius 50 mm, cut by a small box whose edge stands 20 nm out of it, and by a 30 mm cube that contains the small box whole. The small box can't matter, and main gives exactly the big cube's own result in all three operations, whichever tool comes first. This head refuses all of them as `Uncertain`:
+
+| Small box | subtract on main (m³) | unite | intersect |
+|---|---|---|---|
+| 0.9 x 11 x 6.5 mm | 5.117700722e-4 | 5.387700721e-4 | 1.182870345e-5 |
+| 4 x 4 x 4 mm | 5.115170473e-4 | 5.385170473e-4 | 1.208172827e-5 |
+
+The first refuses at both tilts tried (0.3 and 0.8 rad), the second at 0.3 (0.8 wasn't reached). At every other distance tried (3 to 45 nm) the same layouts build as on main, as far as both builds got (190 of 756 combinations, all on the sphere; the cylinder and torus weren't reached).
+
+This looks like layouts 1 and 2: the refused piece lies inside another tool. I haven't run the scratch patch on it. Please add it to the tests. fix-2344 has the probe's source.
+
+Where the small box isn't swallowed, this head is better than main: main loses the sphere, and this head either builds the right body or refuses.
+
+Hosted results at e86a38d8d, all green:
+
+| Run | What | Result |
+|---|---|---|
+| [52873004573](https://github.com/Seiraiyu/ryucad/actions/runs/52873004573) | CI | 26 of 26 jobs |
+| [52873058859](https://github.com/Seiraiyu/ryucad/actions/runs/52873058859) | ryukei's and ryucad's release suites, the OCCT race, three pinned Voron printers, timing | 22 of 22 jobs |
+| [52873370942](https://github.com/Seiraiyu/ryucad/actions/runs/52873370942) | Fuzzing, 15 minutes each | `boolean` 459 runs, `tolerant` 931, no finding |
+
+**Timing against main** (hole, countersink and pocket patterns, three machines, 7 alternating runs each, median): -4.4% to +2.4%.
+
+The last two ran from a scratch branch that merges this head and changes only workflows and test scripts. 459 and 931 fuzz runs are few. The longer runs, on c1364bc3b's kernel, were also clean.
+
+Still to come: every comparison set in full on this head (52874811428), and the table made again with a second judge, because `point_in_body` turned out to be wrong in small pockets (#2416).
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+
+Agent review of #2523 (#2504) at e86a38d8d12728387c9c674fd6424700a314f639: pass
+
+The narrower rule, read and tested against main and the last head I tested, c1364bc3b.
+
+- **My own layouts:** about 56,000, three operations each: spheres, cylinders, cones, tori and frustums cut by one to several boxes and round tools, near touches among them. The 168,714 results both heads gave are the same.
+- **Against main, among the layouts only this head reached:** 8 results in 4 layouts are newly refused. Main is wrong in all 8: I weighed its bodies, and the author found wrong points at least 16 µm deep in each. No right answer of main is newly refused in my sets.
+- **The second try.** By the code, only an operation whose first look was refused with more to look at gets one, and what it builds is returned only if it is usable; else the first error stands.
+- **The author's full rerun answers what I had left open** (run 52874811428, 26 of 26 jobs): every layout run whole on this head, not only the ones the last head changed. Of 485,825 results five differ from c1364bc3b, all of them main's bodies again. In 2,199 a refused first look was built by the second, with the same body on both heads. In the 15,000 layouts aimed at that, eight of 45,000 differ, all main's and right. I read these figures in the PR and did not judge those bodies again.
+- **Right answers of main lost:** five results in three layouts, each 10 to 17 nm from touching, with exact inputs in #2567. All are inside the 0.1 µm allowed.
+- **Known limits, stated in the PR and no worse than main:** #2580 (one layout still loses the solid), #2592 (under about 2 µm can count as touching), #2522 and #2567's wrong `intersect`.
+
+## Release suites here (Linux)
+All of ryukei's: its library tests and 99 test programs, `lost_cuts` (27), `boolean_props`, `tolerant_boolean_props`, `general_boolean_props`, `unite_props`, `blend_booleans`, `snug_fits`, `sections` and `determinism` among them. 2,702 pass, none fail, 5 ignored.
+
+## Coverage removed
+none: `cox review weakened` lists nothing.
+
+## CI
+Green at e86a38d8d, 26 of 26.
+
+Subtracting a 0.24 mm post from a 42.6 mm sphere, or uniting the two, loses the whole sphere. #2504 is about this fault, and #2523 fixes nearly all of it. In this layout main and #2523 (e86a38d8d) give the same wrong bodies.
+
+## The layout
+
+Metres. The post stands along the sphere's radius, and its lid's four corners are 36.8 nm outside the sphere.
+
+- **Sphere:** radius 0.04258448981281034, centre at the origin
+- **Box:** size 0.00023598959516925295 x 0.00011835187491951144 x 0.0001637155063194805 (the first along x, out of the sphere), low corner (0.004260519247395004, -0.009049987213527042, 0.041150265516940294), x axis (0.09825433245594428, -0.2134392980098014, 0.9720029589557431), z axis (-0.877631977641449, -0.47905173525775174, -0.016478676151201174)
+
+| Operation | What comes back | |
+|---|---|---|
+| `subtract` | the box's six faces alone, and `check` finds one fault | **the sphere is gone** |
+| `unite` | an empty body | **the sphere and the box are gone** |
+| `intersect` | refused, `NonManifold` | |
+
+Inputs are given to 17 digits, taken from the seeded run that found it (`zz_l2`, seed 4299 on a sphere); I haven't run it again from these numbers alone.
+
+## How rare
+
+In 24,000 seeded boxes of 0.05 to 10 mm (72,000 results), each with an edge or its lid's corners within 1.2 µm of a sphere, cylinder, torus or cone, main loses the whole solid in 566 results. The head before #2523's last change (c1364bc3b) loses it in these two only.
+
+## Why #2523 doesn't catch it
+
+Not found. #2523 refuses where a cut ends inside a piece of a face and points either side of it disagree. Either no cut is left to see here, or its test points all land on one side. Neither is checked.
+
+## Wanted
+
+The right bodies, or a refusal.
+
+🤖 Generated with [Claude Code](https://claude.com/claude-code)
+

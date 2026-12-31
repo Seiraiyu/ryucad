@@ -1,0 +1,7 @@
+
+running 1 test
+MT31777 n3 k5 S:OK f3 hfe25df73e920cac v2.372200e-7 count2.372167e-7 check0 I:OK f3 h7383e9db14023df8 v2.172351e-6 count2.172370e-6 check0 U:OK f7 h1a0a1c75a2d62e7e v3.826208e-5 count3.826233e-5 check0 | torus 0.0125; cylinder 0.021875000000000002 0.01625 turn 3.1416 tip 0 at -0.0078125 -0.015625 -0.008125; cylinder 0.0171875 0.015625 turn 0.0000 tip 1 at 0.0023437500000000003 0.01796875 0.0015624999999999997; torus 0.004687500000000001 turn 1.5708 tip 0 at -0.00625 -0.01171875 0.003125
+test mt ... ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 6.25s
+

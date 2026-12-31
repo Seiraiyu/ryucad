@@ -1,0 +1,2 @@
+. ~/.cargo/env; cd $1; rm -f crates/ryukei/tests/zz_1819.rs; git status -s; for h in $2; do git checkout -q -f --detach $h; cp /tmp/s2344/zz_1819b.rs crates/ryukei/tests/zz_1819.rs
+CARGO_BUILD_JOBS=3 cargo test -p ryukei --release --test zz_1819 -- --nocapture 2>&1 | grep -E '^S|^error|panicked|test result' | cut -c1-330 > /tmp/s2344/s19-$h.txt; rm crates/ryukei/tests/zz_1819.rs; echo "S19 $h done"; done; echo S19-DONE

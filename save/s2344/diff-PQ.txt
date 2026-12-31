@@ -1,0 +1,2059 @@
+corner	refused->built	CASE Intersect r0.01h0.05x0.3oe-40		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.05x0.3oe-45		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.05x0.3oe-50		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.05x0.6ie-25		DROPPED 2 0
+corner	refused->built	CASE Intersect r0.01h0.05x0.6ie-30		DROPPED 2 0
+corner	refused->built	CASE Intersect r0.01h0.05x0.6ie-35		DROPPED 2 0
+corner	refused->built	CASE Intersect r0.01h0.05x0.6ie-40		DROPPED 2 0
+corner	refused->built	CASE Intersect r0.01h0.05x0.6ie-45		DROPPED 2 0
+corner	refused->built	CASE Intersect r0.01h0.05x0.6ie-50		DROPPED 2 0
+corner	refused->built	CASE Intersect r0.01h0.05x0.6oe-25		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.05x0.6oe-30		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.05x0.6oe-35		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.05x0.6oe-40		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.05x0.6oe-45		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.05x0.6oe-50		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.3oe-60		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.3oe-65		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.3oe-70		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.3oe-75		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.3oe-80		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.3oe-85		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.3oe-90		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.3oe-95		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6ie-25		DROPPED 2 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6ie-30		DROPPED 2 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6ie-35		DROPPED 2 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6ie-40		DROPPED 2 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6ie-45		DROPPED 2 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6ie-50		DROPPED 2 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6ie-55		DROPPED 2 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6ie-60		DROPPED 2 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6ie-65		DROPPED 2 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6ie-70		DROPPED 2 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6ie-75		DROPPED 2 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6ie-80		DROPPED 2 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6ie-85		DROPPED 2 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6ie-90		DROPPED 2 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6ie-95		DROPPED 2 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6oe-25		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6oe-30		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6oe-35		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6oe-40		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6oe-45		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6oe-50		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6oe-55		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6oe-60		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6oe-65		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6oe-70		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6oe-75		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6oe-80		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6oe-85		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6oe-90		DROPPED 6 0
+corner	refused->built	CASE Intersect r0.01h0.1x0.6oe-95		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.05x0.3oe-40		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.05x0.3oe-45		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.05x0.3oe-50		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.05x0.6ie-25		DROPPED 2 0
+corner	refused->built	CASE Unite r0.01h0.05x0.6ie-30		DROPPED 2 0
+corner	refused->built	CASE Unite r0.01h0.05x0.6ie-35		DROPPED 2 0
+corner	refused->built	CASE Unite r0.01h0.05x0.6ie-40		DROPPED 2 0
+corner	refused->built	CASE Unite r0.01h0.05x0.6ie-45		DROPPED 2 0
+corner	refused->built	CASE Unite r0.01h0.05x0.6ie-50		DROPPED 2 0
+corner	refused->built	CASE Unite r0.01h0.05x0.6oe-25		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.05x0.6oe-30		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.05x0.6oe-35		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.05x0.6oe-40		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.05x0.6oe-45		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.05x0.6oe-50		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.1x0.3oe-60		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.1x0.3oe-65		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.1x0.3oe-70		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.1x0.3oe-75		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.1x0.3oe-80		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.1x0.3oe-85		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.1x0.3oe-90		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.1x0.3oe-95		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6ie-25		DROPPED 2 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6ie-30		DROPPED 2 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6ie-35		DROPPED 2 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6ie-40		DROPPED 2 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6ie-45		DROPPED 2 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6ie-50		DROPPED 2 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6ie-55		DROPPED 2 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6ie-60		DROPPED 2 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6ie-65		DROPPED 2 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6ie-70		DROPPED 2 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6ie-75		DROPPED 2 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6ie-80		DROPPED 2 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6ie-85		DROPPED 2 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6ie-90		DROPPED 2 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6ie-95		DROPPED 2 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6oe-25		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6oe-30		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6oe-35		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6oe-40		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6oe-45		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6oe-50		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6oe-55		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6oe-60		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6oe-65		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6oe-70		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6oe-75		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6oe-80		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6oe-85		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6oe-90		DROPPED 6 0
+corner	refused->built	CASE Unite r0.01h0.1x0.6oe-95		DROPPED 6 0
+mt	refused->built	MT11094 n2 k5 I		OK f3 hf401eea9b0399fda
+mt	refused->built	MT11094 n2 k5 S		OK f2 hb10fc55919175cc5
+mt	refused->built	MT11094 n2 k5 U		OK f8 hfbb44bc94873a109
+mt	refused->built	MT30056 n4 k2 I		OK f9 h4da447c00be5d88f
+mt	refused->built	MT30056 n4 k2 S		OK f8 hae655532307d547e
+mt	refused->built	MT31777 n3 k5 I		OK f3 h7383e9db14023df8
+mt	refused->built	MT31777 n3 k5 S		OK f3 hfe25df73e920cac
+mt	refused->built	MT31777 n3 k5 U		OK f7 h1a0a1c75a2d62e7e
+mt	refused->built	MT31984 n4 k4 I		OK f11 h838f8a5ccbb9d4dd
+mt	refused->built	MT31984 n4 k4 U		OK f10 h878872ec12894251
+mt	refused->built	MT37152 n2 k2 I		OK f0 h247e3b1346f09330
+mt	refused->built	MT37152 n2 k2 S		OK f1 h5b63e14e618f17b0
+mt	refused->built	MT55026 n3 k1 U		OK f7 h6a2ac43d4d7ab6d9
+mt	refused->built	MT56786 n4 k1 I		OK f16 ha34713e83eed65
+mt	refused->built	MT56786 n4 k1 U		OK f9 hb050be2ff17c663
+mt	refused->built	MT59390 n2 k3 U		OK f10 h7b7041bba41f7ed7
+mt	refused->built	MT63340 n2 k1 I		OK f3 h72725cba64f82ebd
+mt	refused->built	MT63340 n2 k1 S		OK f5 h2605af4609d27409
+mt	refused->built	MT64250 n4 k1 I		OK f17 h49e9760f9682e4a6
+mt	refused->built	MT64250 n4 k1 U		OK f11 hcda815bc4d9b7858
+mt	refused->built	MT66422 n2 k4 I		OK f6 hbb4699f82811a67f
+mt	refused->built	MT66422 n2 k4 U		OK f8 ha048a19a90916c25
+mt	refused->built	MT77246 n2 k0 I		OK f6 ha653328daedcafbf
+mt	refused->built	MT77246 n2 k0 S		OK f10 he61d14348c11336f
+mt	refused->built	MT82282 n3 k0 I		OK f12 hedd5c464123116b
+mt	refused->built	MT82282 n3 k0 U		OK f15 h3da88452d9eec1dc
+mt	refused->built	MT82920 n3 k3 I		OK f5 h5db12c9978888260
+mt	refused->built	MT82920 n3 k3 S		OK f6 ha50ca662d40583a0
+mt	refused->built	MT84319 n4 k2 I		OK f3 h16c0574dc82c7d48
+mt	refused->built	MT84319 n4 k2 S		OK f3 hc75884c45c6371c
+mt	refused->built	MT84319 n4 k2 U		OK f3 haa787a7f22a546db
+mt	refused->built	MT87264 n4 k1 I		OK f4 hb0a08e8213757104
+mt	refused->built	MT87264 n4 k1 S		OK f4 hd81c6edaeffc4727
+ord	refused->built	ORD nist_ftc_07_asme1_rd.stp b0 e17 sphere I		0 58969eed6aeef166
+ord	refused->built	ORD nist_ftc_07_asme1_rd.stp b0 e17 sphere S		269 1b64d75629c34035
+ord	refused->built	ORD nist_ftc_07_asme1_rd.stp b0 e7 sphere I		2 08e669121f148620
+ord	refused->built	ORD nist_ftc_07_asme1_rd.stp b0 e7 sphere U		270 e20e3033133cf9ef
+ord	refused->built	ORD nist_ftc_10_asme1_rb.stp b0 e22 sphere I		4 8e538407584b75ce
+ord	refused->built	ORD nist_ftc_10_asme1_rb.stp b0 e22 sphere U		214 8c85a132f49749a8
+rt	refused->built	T10133k3 I		OK f6 c0 v1.8866 h7ce9f04d2992763f
+rt	refused->built	T10133k3 U		OK f1 c0 v0.0000 h740d3e3875296217
+rt	refused->built	T10141k0 S		OK f6 c1 v0.0000 h15f042f706edea6d
+rt	refused->built	T10141k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T10173k0 S		OK f6 c1 v0.0000 he17a4d1fb7d94ed9
+rt	refused->built	T10173k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T10224k4 S		OK f6 c1 v0.0000 hd3d6e92819d7f440
+rt	refused->built	T10224k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T10225k4 S		OK f6 c1 v0.0000 he4429e43c88d7f38
+rt	refused->built	T10225k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T10299k1 S		OK f6 c1 v0.0000 h44479b2a4d814db
+rt	refused->built	T10299k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T10317k4 S		OK f6 c1 v0.0000 h8c4d90ca7dbcdcc3
+rt	refused->built	T10317k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T10373k3 S		OK f6 c1 v0.0000 h18a0f0e82284d078
+rt	refused->built	T10373k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T10387k1 S		OK f6 c1 v0.0000 he56f63c962cd6d38
+rt	refused->built	T10387k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T103k2 I		OK f6 c0 v7.4629 hf2470a627a4233b1
+rt	refused->built	T103k2 U		OK f3 c0 v0.0000 h3e399b2c28574a49
+rt	refused->built	T1050k0 I		OK f6 c0 v5.0378 h1dd097c22963cad8
+rt	refused->built	T1050k0 U		OK f1 c0 v0.0000 h79cad20a52df6f71
+rt	refused->built	T10520k3 S		OK f6 c1 v0.0000 h6ba4260eee8710f
+rt	refused->built	T10520k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1068k3 I		OK f1 c0 v181843124758881.7500 h5f7c7d4aa0692ce4
+rt	refused->built	T1068k3 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1068k3 U		OK f6 c0 v0.0000 h4b797083059445bd
+rt	refused->built	T10825k4 S		OK f6 c1 v0.0000 hf3b893a87b1f1458
+rt	refused->built	T10825k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1082k0 S		OK f6 c1 v0.0000 h91031c76f473558
+rt	refused->built	T1082k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T10857k4 S		OK f6 c1 v0.0000 hf6aa30377a303b2b
+rt	refused->built	T10857k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T10878k3 S		OK f6 c1 v0.0000 hd6bbddf1ce152a0e
+rt	refused->built	T10878k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T10885k4 S		OK f6 c1 v0.0000 haf386183545a870a
+rt	refused->built	T10885k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T10909k3 S		OK f6 c1 v0.0000 h339817df107f6ea0
+rt	refused->built	T10909k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T10945k4 S		OK f6 c1 v0.0000 hc4a8008836467daa
+rt	refused->built	T10945k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T10959k1 S		OK f6 c1 v0.0000 h32d46af5d48ee8eb
+rt	refused->built	T10959k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T10969k3 S		OK f6 c1 v0.0000 hdf28fa51b4f2e13
+rt	refused->built	T10969k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1096k2 I		OK f6 c0 v1.7080 h28de00dd51ba6cba
+rt	refused->built	T1096k2 U		OK f3 c0 v0.0000 h9a16cc39cd9be7cc
+rt	refused->built	T10972k3 S		OK f6 c1 v0.0000 h980b764126eb4a2f
+rt	refused->built	T10972k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T11004k4 S		OK f6 c1 v0.0000 hc9e61b7a6e2bec23
+rt	refused->built	T11004k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T11006k4 S		OK f6 c1 v0.0000 h417ebed39915cb71
+rt	refused->built	T11006k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T11088k3 S		OK f6 c1 v0.0000 h766b2b62c434860f
+rt	refused->built	T11088k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T110k3 S		OK f6 c1 v0.0000 h1bf440296ecc2316
+rt	refused->built	T110k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T11127k4 S		OK f6 c1 v0.0000 hd1efb4ae42202fe6
+rt	refused->built	T11127k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T11130k0 S		OK f6 c1 v0.0000 h756321655799901e
+rt	refused->built	T11130k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T11165k0 I		OK f1 c0 v75183982670513.4844 hcb16cd386658d796
+rt	refused->built	T11165k0 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T11165k0 U		OK f6 c0 v0.0000 h70b2182ac467736f
+rt	refused->built	T11186k4 S		OK f6 c1 v0.0000 ha6645ace43589e0f
+rt	refused->built	T11186k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T11225k0 S		OK f6 c1 v0.0000 hc6e43a881318ad76
+rt	refused->built	T11225k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T11260k1 S		OK f6 c1 v0.0000 he1379c1ce7e90f9b
+rt	refused->built	T11260k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T11288k1 I		OK f6 c0 v1.4126 h30bd48f5c755f19e
+rt	refused->built	T11288k1 U		OK f1 c0 v0.0000 hee1634f5885bb9f0
+rt	refused->built	T11341k0 S		OK f6 c1 v0.0000 h5608e1e8b35e7029
+rt	refused->built	T11341k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T11369k4 S		OK f6 c1 v0.0000 h9d20439885aa7bfd
+rt	refused->built	T11369k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T11530k1 S		OK f6 c1 v0.0000 h3582c1ae9b26ebce
+rt	refused->built	T11530k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T11568k3 S		OK f6 c1 v0.0000 hc729e5c2679d8651
+rt	refused->built	T11568k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T11607k4 S		OK f6 c1 v0.0000 h65093b7105905d8a
+rt	refused->built	T11607k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T11638k4 I		OK f6 c0 v2.9186 hc89dc041ee395d5f
+rt	refused->built	T11638k4 U		OK f1 c0 v0.0000 h1ede633a30851c7
+rt	refused->built	T1163k3 S		OK f6 c1 v0.0000 hfc011ab913043426
+rt	refused->built	T1163k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T11666k4 S		OK f6 c1 v0.0000 h5b3e03331b2e7944
+rt	refused->built	T11666k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T11677k1 S		OK f6 c1 v0.0000 hc391f172df36ad48
+rt	refused->built	T11677k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T11688k3 S		OK f6 c1 v0.0000 h80aa4f1d11b508a
+rt	refused->built	T11688k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T11744k2 I		OK f6 c0 v11.4650 hcef71579ae187a10
+rt	refused->built	T11744k2 U		OK f3 c0 v0.0000 h55641be4a1c080ca
+rt	refused->built	T11754k4 S		OK f6 c1 v0.0000 hb82d1191772aed51
+rt	refused->built	T11754k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T11783k3 I		OK f1 c0 v44592208365138.0625 h2a9595133eb83727
+rt	refused->built	T11783k3 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T11783k3 U		OK f6 c0 v0.0000 hd90352d5456eba66
+rt	refused->built	T117k4 I		OK f6 c0 v3.4121 h50e6aefb6593e59d
+rt	refused->built	T117k4 U		OK f1 c0 v0.0000 hbb7d704ec5b7f6ba
+rt	refused->built	T11870k3 S		OK f6 c1 v0.0000 hc1b1547ed82f174f
+rt	refused->built	T11870k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T11874k4 I		OK f1 c0 v28469313318499.9688 haa36884400a4e34f
+rt	refused->built	T11874k4 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T11874k4 U		OK f6 c0 v0.0000 h2150532e89baff0f
+rt	refused->built	T11880k0 I		OK f6 c0 v7.3196 h52bebbfc130c79f7
+rt	refused->built	T11880k0 U		OK f1 c0 v0.0000 hb7fe1b897ec42e8a
+rt	refused->built	T1202k0 S		OK f6 c1 v0.0000 h6c6b64c6de5574e3
+rt	refused->built	T1202k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T121k0 S		OK f6 c1 v0.0000 h4a53ac748022a839
+rt	refused->built	T121k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1223k3 S		OK f6 c1 v0.0000 h1eb49adcecd81da5
+rt	refused->built	T1223k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1338k3 S		OK f6 c1 v0.0000 h28c181059eb7984a
+rt	refused->built	T1338k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1352k0 S		OK f6 c1 v0.0000 hf0f4774e6ef88721
+rt	refused->built	T1352k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1405k4 S		OK f6 c1 v0.0000 hd35105f1be085170
+rt	refused->built	T1405k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1433k3 S		OK f6 c1 v0.0000 h74d0fb8a7ea005e8
+rt	refused->built	T1433k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1436k4 S		OK f6 c1 v0.0000 ha224ca8ab870f18
+rt	refused->built	T1436k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1503k0 I		OK f1 c0 v1514809672283.0225 h469f9e9dec54fd82
+rt	refused->built	T1503k0 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1503k0 U		OK f6 c0 v0.0000 h6383bd8a3cced642
+rt	refused->built	T1509k1 I		OK f6 c0 v11.6662 hd0efbd73c56f6368
+rt	refused->built	T1509k1 U		OK f1 c0 v0.0000 h370d2f4f80981f5f
+rt	refused->built	T1527k4 S		OK f6 c1 v0.0000 h7c0dc4a6ae14481b
+rt	refused->built	T1527k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1531k0 S		OK f6 c1 v0.0000 h685994e5fdca4ca
+rt	refused->built	T1531k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T156k1 I		OK f1 c0 v18053767677.4992 h796d19b7fd10ebb3
+rt	refused->built	T156k1 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T156k1 U		OK f6 c0 v0.0000 he0faf5222581bfe2
+rt	refused->built	T1598k1 S		OK f6 c1 v0.0000 hfecd71684ff55bce
+rt	refused->built	T1598k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1644k4 S		OK f6 c1 v0.0000 h9e442a968257a2bd
+rt	refused->built	T1644k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1646k4 S		OK f6 c1 v0.0000 h65c19e6208910b2
+rt	refused->built	T1646k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1653k0 I		OK f6 c0 v2.9762 h850c470d37a018f4
+rt	refused->built	T1653k0 U		OK f1 c0 v0.0000 hded28f6bbeaefafc
+rt	refused->built	T169k3 S		OK f6 c1 v0.0000 h2d743439830a581d
+rt	refused->built	T169k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1763k3 I		OK f1 c0 v1181281649374511.5000 hf56c45d9b6d36fc5
+rt	refused->built	T1763k3 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1763k3 U		OK f6 c0 v0.0000 h21ed6ac698b68def
+rt	refused->built	T1765k4 S		OK f6 c1 v0.0000 hd384a4ab3d3c0276
+rt	refused->built	T1765k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1786k2 I		OK f6 c0 v5.4801 h7319abb155087862
+rt	refused->built	T1786k2 U		OK f3 c0 v0.0000 h808e504ac7d5edd
+rt	refused->built	T1840k1 S		OK f6 c1 v0.0000 h8f8e92f10197913a
+rt	refused->built	T1840k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1857k4 S		OK f6 c1 v0.0000 h26b45b012551d5ec
+rt	refused->built	T1857k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1924k0 S		OK f6 c1 v0.0000 hc9a29ceca08ab49e
+rt	refused->built	T1924k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1976k4 S		OK f6 c1 v0.0000 h71f4f1924f4b1307
+rt	refused->built	T1976k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1990k1 S		OK f6 c1 v0.0000 h92f098e6b49c9431
+rt	refused->built	T1990k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T1998k3 S		OK f6 c1 v0.0000 h44e450565e674d7d
+rt	refused->built	T1998k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T2021k1 I		OK f6 c0 v12.8137 h717766de79369758
+rt	refused->built	T2021k1 U		OK f1 c0 v0.0000 h2c314d30b72ecb0a
+rt	refused->built	T202k3 S		OK f6 c1 v0.0000 h13a64de727468aa0
+rt	refused->built	T202k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T2152k3 S		OK f6 c1 v0.0000 hd31e90e3349a0fbb
+rt	refused->built	T2152k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T2191k0 S		OK f6 c1 v0.0000 h54bca70354448de2
+rt	refused->built	T2191k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T2235k2 I		OK f6 c0 v5.5687 he112a4564c5f15ae
+rt	refused->built	T2235k2 U		OK f3 c0 v0.0000 h17690c4e600b2e5f
+rt	refused->built	T2250k0 I		OK f6 c0 v1.2677 hc28f6f445c31e7b0
+rt	refused->built	T2250k0 U		OK f1 c0 v0.0000 h76e67f27936ba87
+rt	refused->built	T23k3 S		OK f6 c1 v0.0000 h1444068d7c4ba112
+rt	refused->built	T23k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T2422k3 S		OK f6 c1 v0.0000 h6c4424f685c79ae6
+rt	refused->built	T2422k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T2499k1 I		OK f6 c0 v1.5517 h18438e40ff77278b
+rt	refused->built	T2499k1 U		OK f1 c0 v0.0000 h6fa973ecde48ca77
+rt	refused->built	T2544k4 S		OK f6 c1 v0.0000 h9a6844fcf078e45
+rt	refused->built	T2544k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T2666k4 I		OK f6 c0 v4.1336 hb55b53d0d5ceba04
+rt	refused->built	T2666k4 U		OK f1 c0 v0.0000 h56344939c5a12a50
+rt	refused->built	T2675k0 S		OK f6 c1 v0.0000 h3f1c5ac7f6deca17
+rt	refused->built	T2675k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T2703k0 S		OK f6 c1 v0.0000 h5b7aaf82e113a35d
+rt	refused->built	T2703k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T2772k2 I		OK f6 c0 v2.5160 h6a77a90fcd4e811f
+rt	refused->built	T2772k2 U		OK f3 c0 v0.0000 h8a1c1fdf8c2df5bb
+rt	refused->built	T2783k3 S		OK f6 c1 v0.0000 h13e57f66a2f5e399
+rt	refused->built	T2783k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T2790k0 S		OK f6 c1 v0.0000 h1c35191f8644b965
+rt	refused->built	T2790k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T2804k2 I		OK f6 c0 v3.1410 h258cdd0b027f642f
+rt	refused->built	T2804k2 U		OK f3 c0 v0.0000 h40e18e814d099808
+rt	refused->built	T2811k3 S		OK f6 c1 v0.0000 he6d44884aaa7854a
+rt	refused->built	T2811k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T2852k0 I		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T2852k0 S		OK f1 c0 v0.0000 hc4b91c70034e52f9
+rt	refused->built	T2868k3 S		OK f6 c1 v0.0000 h5630d45364d86511
+rt	refused->built	T2868k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T2930k3 I		OK f1 c0 v52135045680.6048 h1c05ae586a7a5de5
+rt	refused->built	T2930k3 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T2930k3 U		OK f6 c0 v0.0000 h16ab32582177da4b
+rt	refused->built	T2958k3 S		OK f6 c1 v0.0000 h10ae4eb990fcd3e
+rt	refused->built	T2958k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T297k4 S		OK f6 c1 v0.0000 h58144c23b6d64b35
+rt	refused->built	T297k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T3046k2 I		OK f6 c0 v1.3723 h846b0e89d38b554a
+rt	refused->built	T3046k2 U		OK f3 c0 v0.0000 h355a2c618fb72ff0
+rt	refused->built	T3053k3 S		OK f6 c1 v0.0000 h8ad4add1cd59262f
+rt	refused->built	T3053k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T3112k3 S		OK f6 c1 v0.0000 hec7fb3f4ada68b03
+rt	refused->built	T3112k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T3169k3 S		OK f6 c1 v0.0000 h94964d456ce8c452
+rt	refused->built	T3169k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T3179k4 I		OK f6 c0 v2.0258 h69ac76dda9ddf870
+rt	refused->built	T3179k4 U		OK f1 c0 v0.0000 h96082ee58a4e03ba
+rt	refused->built	T3190k1 S		OK f6 c1 v0.0000 h76a14f9e5746e650
+rt	refused->built	T3190k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T3196k2 I		OK f6 c0 v4.2675 hdb207b34871656f9
+rt	refused->built	T3196k2 U		OK f3 c0 v0.0000 hb3d8bb97fabc335
+rt	refused->built	T3228k3 I		OK f1 c0 v24202892322945.7148 h8b756ed3b552eb18
+rt	refused->built	T3228k3 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T3228k3 U		OK f6 c0 v0.0000 hb7d03803ea2dbad3
+rt	refused->built	T3302k0 I		OK f6 c0 v1.8093 ha8995e33ca99852f
+rt	refused->built	T3302k0 U		OK f1 c0 v0.0000 he3b18a7f53015116
+rt	refused->built	T3415k4 I		OK f1 c0 v17246658045.1715 hc3df404db03f8018
+rt	refused->built	T3415k4 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T3415k4 U		OK f6 c0 v0.0000 hd339d641fdd5559d
+rt	refused->built	T3456k1 I		OK f6 c0 v1.7676 h4a0b0d73eb03539a
+rt	refused->built	T3456k1 U		OK f1 c0 v0.0000 hf9537d3651cf49f1
+rt	refused->built	T3463k2 I		OK f6 c0 v2.2078 h7f3cc2bfa6cc9ab0
+rt	refused->built	T3463k2 U		OK f3 c0 v0.0000 h47718c6e5685ae0b
+rt	refused->built	T349k3 S		OK f6 c1 v0.0000 hb4c36715c9509b66
+rt	refused->built	T349k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T3596k4 I		OK f6 c0 v9.8716 h89ec886d4f747532
+rt	refused->built	T3596k4 U		OK f1 c0 v0.0000 h72a6d3cfc548b199
+rt	refused->built	T3600k0 I		OK f6 c0 v6.0000 haf0a192903a11b6f
+rt	refused->built	T3600k0 U		OK f1 c0 v0.0000 h98e5b68b6208c8a2
+rt	refused->built	T3646k2 I		OK f6 c0 v1.3164 h8bf99d49502c0244
+rt	refused->built	T3646k2 U		OK f3 c0 v0.0000 h65369032f8e69f33
+rt	refused->built	T3664k0 S		OK f6 c1 v0.0000 he7d900c597fb3454
+rt	refused->built	T3664k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T3694k0 I		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T3694k0 S		OK f1 c0 v0.0000 hd0074119aecff1c6
+rt	refused->built	T3716k4 S		OK f6 c1 v0.0000 h2ac21ead1864708
+rt	refused->built	T3716k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T3744k4 S		OK f6 c1 v0.0000 hfd07b6e8bad168e7
+rt	refused->built	T3744k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T3842k0 I		OK f6 c0 v5.5650 h5b4349a5ae6c99f9
+rt	refused->built	T3842k0 U		OK f1 c0 v0.0000 h58a25732faedfa88
+rt	refused->built	T3902k0 S		OK f6 c1 v0.0000 h5b05f6708c543968
+rt	refused->built	T3902k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T4081k0 S		OK f6 c1 v0.0000 h75a0bbb8c0ff8699
+rt	refused->built	T4081k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T412k3 S		OK f6 c1 v0.0000 h25b8289dae6c47e3
+rt	refused->built	T412k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T4136k4 S		OK f6 c1 v0.0000 hcdb52284916ffded
+rt	refused->built	T4136k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T4193k3 S		OK f6 c1 v0.0000 h3121f70c5956c2b6
+rt	refused->built	T4193k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T4196k4 S		OK f6 c1 v0.0000 h772fd0eb3d3236f9
+rt	refused->built	T4196k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T4256k4 S		OK f6 c1 v0.0000 h26eccff7597f93d9
+rt	refused->built	T4256k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T4284k4 S		OK f6 c1 v0.0000 h52da1255e70369a9
+rt	refused->built	T4284k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T4318k4 I		OK f6 c0 v2.0883 hc8fe425d6fb44262
+rt	refused->built	T4318k4 U		OK f1 c0 v0.0000 h7ef4a6074b098829
+rt	refused->built	T4319k4 S		OK f6 c1 v0.0000 h20e5a8e0dfd8f5b3
+rt	refused->built	T4319k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T4382k0 I		OK f6 c0 v2.1239 h62aa52ce7c8d6778
+rt	refused->built	T4382k0 U		OK f1 c0 v0.0000 h82db8415258d967f
+rt	refused->built	T4413k0 I		OK f6 c0 v6.5048 h83d2dbc595b75e7d
+rt	refused->built	T4413k0 U		OK f1 c0 v0.0000 hcbe102c7890c2cd5
+rt	refused->built	T4494k4 S		OK f6 c1 v0.0000 h516a725a274490ef
+rt	refused->built	T4494k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T4551k3 I		OK f1 c0 v19985651636080.6719 h4e83d1cee274cad3
+rt	refused->built	T4551k3 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T4551k3 U		OK f6 c0 v0.0000 hc3dcd9b0de73ffd
+rt	refused->built	T4558k4 S		OK f6 c1 v0.0000 h7759053f00e4f831
+rt	refused->built	T4558k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T4579k3 S		OK f6 c1 v0.0000 hcd925837a665a670
+rt	refused->built	T4579k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T4586k4 S		OK f6 c1 v0.0000 h9abf92f3401ec610
+rt	refused->built	T4586k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T4593k0 S		OK f6 c1 v0.0000 hff8273be2b8ae915
+rt	refused->built	T4593k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T468k3 I		OK f6 c0 v1.6925 h7f2167535d37fa8c
+rt	refused->built	T468k3 U		OK f1 c0 v0.0000 h24377748c6555cdc
+rt	refused->built	T4698k3 S		OK f6 c1 v0.0000 h3b98ad0b73770735
+rt	refused->built	T4698k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T4705k4 S		OK f6 c1 v0.0000 h66727d900447e983
+rt	refused->built	T4705k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T4736k4 S		OK f6 c1 v0.0000 hf502d5517deee4e5
+rt	refused->built	T4736k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T4760k3 S		OK f6 c1 v0.0000 h41b92a85521e390b
+rt	refused->built	T4760k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T4835k0 S		OK f6 c1 v0.0000 h68b586a90f00d15
+rt	refused->built	T4835k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T4838k1 S		OK f6 c1 v0.0000 hd87601a11c3356b0
+rt	refused->built	T4838k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T485k0 I		OK f6 c0 v10.6195 h9843faf9ed8db4b3
+rt	refused->built	T485k0 U		OK f1 c0 v0.0000 h347ffc0c5d1f843d
+rt	refused->built	T4940k3 S		OK f6 c1 v0.0000 hcb839bc7f3fd259d
+rt	refused->built	T4940k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T4957k1 S		OK f6 c1 v0.0000 h780fffdb6b0dd8e7
+rt	refused->built	T4957k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T4986k1 I		OK f1 c0 v1771332534700.3958 h6423d95d69874bb0
+rt	refused->built	T4986k1 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T4986k1 U		OK f6 c0 v0.0000 hc337fa430761af5
+rt	refused->built	T5063k3 S		OK f6 c1 v0.0000 h770186f7778a02e3
+rt	refused->built	T5063k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T5100k0 I		OK f6 c0 v1.2100 hcf7eb314d1ea43f3
+rt	refused->built	T5100k0 U		OK f1 c0 v0.0000 h23e9cc5f3773fbb8
+rt	refused->built	T5209k3 S		OK f6 c1 v0.0000 h714aa30d41e408d6
+rt	refused->built	T5209k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T5217k4 S		OK f6 c1 v0.0000 hc6f722bf7893656c
+rt	refused->built	T5217k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T5270k3 S		OK f6 c1 v0.0000 h6c5a3b5712515016
+rt	refused->built	T5270k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T5276k4 I		OK f6 c0 v2.6470 hc205642a3610f736
+rt	refused->built	T5276k4 U		OK f1 c0 v0.0000 hd14a41146e96dfac
+rt	refused->built	T5298k3 S		OK f6 c1 v0.0000 h70be56b5531a2096
+rt	refused->built	T5298k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T5336k4 S		OK f6 c1 v0.0000 h5570d22ae6cbb726
+rt	refused->built	T5336k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T535k4 S		OK f6 c1 v0.0000 h13169f4407dbbef3
+rt	refused->built	T535k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T5361k3 S		OK f6 c1 v0.0000 he85a31ea91d5b704
+rt	refused->built	T5361k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T5392k3 S		OK f6 c1 v0.0000 h398c5b589c78136c
+rt	refused->built	T5392k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T5393k3 S		OK f6 c1 v0.0000 h926de15b6563a96e
+rt	refused->built	T5393k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T5410k1 S		OK f6 c1 v0.0000 hb919befb06982b0a
+rt	refused->built	T5410k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T5512k3 S		OK f6 c1 v0.0000 he061036ce4a886f9
+rt	refused->built	T5512k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T552k2 I		OK f6 c0 v3.7473 h5c516bfc1d375f28
+rt	refused->built	T552k2 U		OK f3 c0 v0.0000 h1ca6f07ec4b44fcf
+rt	refused->built	T5561k1 I		OK f1 c0 v453850511949568.2500 h404eaba35d7169f0
+rt	refused->built	T5561k1 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T5561k1 U		OK f6 c0 v0.0000 h53c1ea1ecd5d497c
+rt	refused->built	T5602k3 I		OK f6 c0 v5.4923 h474947e31c5f38c5
+rt	refused->built	T5602k3 U		OK f1 c0 v0.0000 haf1beb071d0523f2
+rt	refused->built	T5666k4 S		OK f6 c1 v0.0000 h782d8ec30c55147e
+rt	refused->built	T5666k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T566k4 S		OK f6 c1 v0.0000 h24c19fde6712b249
+rt	refused->built	T566k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T5680k1 S		OK f6 c1 v0.0000 h5384dc34d13f1d69
+rt	refused->built	T5680k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T5693k3 I		OK f1 c0 v84556101034.7853 h4932d5edfb78d95c
+rt	refused->built	T5693k3 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T5693k3 U		OK f6 c0 v0.0000 h6ea904bdafef2661
+rt	refused->built	T5697k4 I		OK f6 c0 v4.2123 h4606bcfa4afa589e
+rt	refused->built	T5697k4 U		OK f1 c0 v0.0000 hde451b3a95407483
+rt	refused->built	T5799k1 I		OK f6 c0 v5.2317 ha14f6714ed9e5c26
+rt	refused->built	T5799k1 U		OK f1 c0 v0.0000 hf9f7fe53452a5be8
+rt	refused->built	T5814k4 S		OK f6 c1 v0.0000 h273d46e96fff8bce
+rt	refused->built	T5814k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T5831k1 I		OK f1 c0 v1237003105685.6604 h62939396b6680007
+rt	refused->built	T5831k1 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T5831k1 U		OK f6 c0 v0.0000 h8fe827d1513baafc
+rt	refused->built	T58k4 S		OK f6 c1 v0.0000 h8e1fae76e068cedc
+rt	refused->built	T58k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T5947k1 S		OK f6 c1 v0.0000 h54b5be88d27f83ea
+rt	refused->built	T5947k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T5979k1 S		OK f6 c1 v0.0000 h57bf5119674c83e1
+rt	refused->built	T5979k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T6034k0 S		OK f6 c1 v0.0000 hc26d3a8acb86b17
+rt	refused->built	T6034k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T6038k1 S		OK f6 c1 v0.0000 h30096d2c240cfeec
+rt	refused->built	T6038k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T6065k0 S		OK f6 c1 v0.0000 h85c2cb9efcab9c0a
+rt	refused->built	T6065k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T6072k2 I		OK f6 c0 v3.4649 h62af47eaaa5bb54e
+rt	refused->built	T6072k2 U		OK f3 c0 v0.0000 h59f26c1dac07da6f
+rt	refused->built	T60k0 S		OK f6 c1 v0.0000 h82495f6850bb83f6
+rt	refused->built	T60k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T6119k4 S		OK f6 c1 v0.0000 hcf6d893f001e55a2
+rt	refused->built	T6119k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T6160k1 I		OK f1 c0 v8302849653384.4668 h83b374a646b4ce83
+rt	refused->built	T6160k1 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T6160k1 U		OK f6 c0 v0.0000 h4cec800b2f3fb684
+rt	refused->built	T6174k4 S		OK f6 c1 v0.0000 h31832a9a700ac177
+rt	refused->built	T6174k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T6262k3 S		OK f6 c1 v0.0000 hde8cc556ed0627b9
+rt	refused->built	T6262k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T6339k1 S		OK f6 c1 v0.0000 hbee3bc6ca621b012
+rt	refused->built	T6339k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T6412k3 S		OK f6 c1 v0.0000 h5d04ed3794c38f5a
+rt	refused->built	T6412k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T6441k3 S		OK f6 c1 v0.0000 hebb2ebc970a497c5
+rt	refused->built	T6441k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T6493k2 I		OK f6 c0 v1.1240 h35497343215b45b9
+rt	refused->built	T6493k2 U		OK f3 c0 v0.0000 hc1834f5307b3ed3a
+rt	refused->built	T6507k4 S		OK f6 c1 v0.0000 hd70262f262e430ea
+rt	refused->built	T6507k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T6529k3 S		OK f6 c1 v0.0000 hd80a755a154c55d4
+rt	refused->built	T6529k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T654k4 S		OK f6 c1 v0.0000 he806539c5bddd166
+rt	refused->built	T654k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T6556k2 I		OK f6 c0 v1.2033 h8481d04bbd601219
+rt	refused->built	T6556k2 U		OK f3 c0 v0.0000 h9c58894e87b81a81
+rt	refused->built	T6599k4 I		OK f1 c0 v9581529842844.4023 ha3c0c7cebd0e621e
+rt	refused->built	T6599k4 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T6599k4 U		OK f6 c0 v0.0000 heeec8bc80d3bbbe5
+rt	refused->built	T6609k1 S		OK f6 c1 v0.0000 hf8d2ef95c19b6ff1
+rt	refused->built	T6609k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T6634k0 I		OK f1 c0 v8120250936.6719 hd95f370f2c79ed11
+rt	refused->built	T6634k0 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T6634k0 U		OK f6 c0 v0.0000 h8a886febffbc9030
+rt	refused->built	T6771k3 S		OK f6 c1 v0.0000 h50721415304f97b0
+rt	refused->built	T6771k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T678k3 S		OK f6 c1 v0.0000 h8b00274c4e0f7f8
+rt	refused->built	T678k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T6806k4 S		OK f6 c1 v0.0000 hfef81a2f126d0d83
+rt	refused->built	T6806k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T6851k1 I		OK f6 c0 v4.9533 hdffaf28990212e60
+rt	refused->built	T6851k1 U		OK f1 c0 v0.0000 h538b2c95a0e82cee
+rt	refused->built	T6890k3 S		OK f6 c1 v0.0000 hfed189312cabc5b5
+rt	refused->built	T6890k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T6928k4 S		OK f6 c1 v0.0000 h46206fdadbc61c5e
+rt	refused->built	T6928k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T696k1 S		OK f6 c1 v0.0000 he8de2c9b09fd22b
+rt	refused->built	T696k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T6981k3 I		OK f6 c0 v5.8402 h571dfd5aa353c2ef
+rt	refused->built	T6981k3 U		OK f1 c0 v0.0000 h8b4834bfe94ce00f
+rt	refused->built	T7031k1 S		OK f6 c1 v0.0000 h7c4086e0a14a45b4
+rt	refused->built	T7031k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T7054k0 S		OK f6 c1 v0.0000 hbd248a31c50d800e
+rt	refused->built	T7054k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T7093k2 I		OK f6 c0 v6.3706 h7964d29ea5144952
+rt	refused->built	T7093k2 U		OK f3 c0 v0.0000 h3a7a3ec8cef1d852
+rt	refused->built	T7121k1 S		OK f6 c1 v0.0000 hc6242fe9ea58ec88
+rt	refused->built	T7121k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T7259k4 S		OK f6 c1 v0.0000 h99dc3c91ce148635
+rt	refused->built	T7259k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T7271k1 I		OK f6 c0 v2.5501 hbc20b02979d4ed8b
+rt	refused->built	T7271k1 U		OK f1 c0 v0.0000 hdb67b0da4bd19d98
+rt	refused->built	T7374k4 S		OK f6 c1 v0.0000 hb9a23b8f1d905a0
+rt	refused->built	T7374k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T7377k4 S		OK f6 c1 v0.0000 h1d6805c0d1e8fd8b
+rt	refused->built	T7377k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T7440k0 S		OK f6 c1 v0.0000 h252b3586cc70645e
+rt	refused->built	T7440k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T7479k1 I		OK f6 c0 v6.0599 h2f7e4c6ac836afab
+rt	refused->built	T7479k1 U		OK f1 c0 v0.0000 h85a2320f261a979a
+rt	refused->built	T7525k4 S		OK f6 c1 v0.0000 heaf1159eaf977eda
+rt	refused->built	T7525k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T7584k4 S		OK f6 c1 v0.0000 h1a35b6f583467538
+rt	refused->built	T7584k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T7613k3 S		OK f6 c1 v0.0000 had01fce3885e4302
+rt	refused->built	T7613k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T766k2 I		OK f6 c0 v3.9944 h91ec71329635403f
+rt	refused->built	T766k2 U		OK f3 c0 v0.0000 h492a6f042b7e362f
+rt	refused->built	T7672k3 S		OK f6 c1 v0.0000 h756d592aea78b5e4
+rt	refused->built	T7672k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T7693k2 I		OK f6 c0 v1.8988 h9be230b4d907ed0d
+rt	refused->built	T7693k2 U		OK f3 c0 v0.0000 h2262d36fc03fe3b4
+rt	refused->built	T7759k3 I		OK f6 c0 v1.1486 h75623046647699eb
+rt	refused->built	T7759k3 U		OK f1 c0 v0.0000 hb5f49e40d4db855e
+rt	refused->built	T7771k0 S		OK f6 c1 v0.0000 hf7f6c82d8b267dd8
+rt	refused->built	T7771k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T7784k2 I		OK f6 c0 v2.2167 h2ee7cacf00d6df89
+rt	refused->built	T7784k2 U		OK f3 c0 v0.0000 hae90f994598c3e41
+rt	refused->built	T7795k4 S		OK f6 c1 v0.0000 hcb8ccdcb34d5bb6d
+rt	refused->built	T7795k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T7826k4 S		OK f6 c1 v0.0000 hdf5e97797d77992a
+rt	refused->built	T7826k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T7897k1 S		OK f6 c1 v0.0000 h3ab07c5ffd6a2b6a
+rt	refused->built	T7897k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T7900k1 I		OK f6 c0 v3.5999 h8ed1514c1451abe9
+rt	refused->built	T7900k1 U		OK f1 c0 v0.0000 h3ff246ed3cbf9135
+rt	refused->built	T7903k2 I		OK f6 c0 v1.2146 h1f9d493ddb3e0a22
+rt	refused->built	T7903k2 U		OK f3 c0 v0.0000 hdba72a994775abf4
+rt	refused->built	T7921k0 S		OK f6 c1 v0.0000 h492e45e1c7ab0814
+rt	refused->built	T7921k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T7984k0 S		OK f6 c1 v0.0000 h533b43d32cd9427a
+rt	refused->built	T7984k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8005k4 S		OK f6 c1 v0.0000 h65025e5b0ac8c801
+rt	refused->built	T8005k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8019k1 S		OK f6 c1 v0.0000 he2583dffdc0431b6
+rt	refused->built	T8019k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8034k4 S		OK f6 c1 v0.0000 h23fbbe7aca41770a
+rt	refused->built	T8034k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8075k0 S		OK f6 c1 v0.0000 h1861a950788be70a
+rt	refused->built	T8075k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8076k1 S		OK f6 c1 v0.0000 h2a27e57e4c1b55b4
+rt	refused->built	T8076k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T812k0 I		OK f1 c0 v5151362053838.8008 h2a2e7c9e4faf5219
+rt	refused->built	T812k0 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T812k0 U		OK f6 c0 v0.0000 h456925d43585ec79
+rt	refused->built	T8155k4 S		OK f6 c1 v0.0000 he2cc27831067a1cd
+rt	refused->built	T8155k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8251k0 S		OK f6 c1 v0.0000 h3dc4a3d4f20b9eec
+rt	refused->built	T8251k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8317k1 I		OK f6 c0 v4.0508 h7fc6a7608ba51a4c
+rt	refused->built	T8317k1 U		OK f1 c0 v0.0000 hf5a1cf6749bf6da5
+rt	refused->built	T8328k3 S		OK f6 c1 v0.0000 h6dab23f534e69ee3
+rt	refused->built	T8328k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8345k0 I		OK f6 c0 v3.9151 h29ab1f2a17197ea
+rt	refused->built	T8345k0 U		OK f1 c0 v0.0000 heaf5f6425a8aa37f
+rt	refused->built	T8359k3 S		OK f6 c1 v0.0000 h5e70edbdb78640a9
+rt	refused->built	T8359k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8360k3 S		OK f6 c1 v0.0000 h2dae8307d0efc53e
+rt	refused->built	T8360k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8370k0 S		OK f6 c1 v0.0000 h37c52fdb05b527af
+rt	refused->built	T8370k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8388k3 I		OK f1 c0 v941283863062.2968 h9b8b461b49335f8d
+rt	refused->built	T8388k3 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8388k3 U		OK f6 c0 v0.0000 h92ddbb9b1cdd92aa
+rt	refused->built	T8391k3 S		OK f6 c1 v0.0000 h8cec8bc2faa6fcd1
+rt	refused->built	T8391k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8409k1 S		OK f6 c1 v0.0000 hf8249033bfc63865
+rt	refused->built	T8409k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8450k3 S		OK f6 c1 v0.0000 h5e211d88e70fe2ce
+rt	refused->built	T8450k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8458k4 S		OK f6 c1 v0.0000 h8ec309eb96f5dc25
+rt	refused->built	T8458k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8580k0 I		OK f6 c0 v2.1639 h441885a659b10fa4
+rt	refused->built	T8580k0 U		OK f1 c0 v0.0000 h7549d5441da2bacd
+rt	refused->built	T8620k1 S		OK f6 c1 v0.0000 h174ac20497bd59c0
+rt	refused->built	T8620k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8633k3 I		OK f6 c0 v2.0422 h5553e08b34d02b21
+rt	refused->built	T8633k3 U		OK f1 c0 v0.0000 h14c9ea58682f3b93
+rt	refused->built	T86k4 S		OK f6 c1 v0.0000 h17ee27972a05a28
+rt	refused->built	T86k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8728k4 S		OK f6 c1 v0.0000 h6a644ffbf116868
+rt	refused->built	T8728k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8735k0 S		OK f6 c1 v0.0000 h571720be33ff82ef
+rt	refused->built	T8735k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8798k1 I		OK f1 c0 v33272111310878.5664 hcca7830302cc97fb
+rt	refused->built	T8798k1 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8798k1 U		OK f6 c0 v0.0000 h1aedc4781157d3a
+rt	refused->built	T8819k4 S		OK f6 c1 v0.0000 hfe233a4980b8b89
+rt	refused->built	T8819k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8875k4 I		OK f6 c0 v5.3279 h477bdd3df390d7f4
+rt	refused->built	T8875k4 U		OK f1 c0 v0.0000 h863ba488a7e4251a
+rt	refused->built	T8878k4 S		OK f6 c1 v0.0000 h4d4b4ef47f0a76de
+rt	refused->built	T8878k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T889k3 S		OK f6 c1 v0.0000 h39118caebb5711bb
+rt	refused->built	T889k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8906k4 S		OK f6 c1 v0.0000 h8cfd62b11a8be5f0
+rt	refused->built	T8906k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8970k0 S		OK f6 c1 v0.0000 hf345226001fd5af3
+rt	refused->built	T8970k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T8991k3 S		OK f6 c1 v0.0000 h96280b5f441f8639
+rt	refused->built	T8991k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T9082k3 I		OK f6 c0 v3.4785 h2f3ecbce258cbb62
+rt	refused->built	T9082k3 U		OK f1 c0 v0.0000 hfe31b0240e594dbe
+rt	refused->built	T9159k1 S		OK f6 c1 v0.0000 h7c510746b0729e91
+rt	refused->built	T9159k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T9170k3 I		OK f1 c0 v6635283523.5032 hf8cb798b1841bf1
+rt	refused->built	T9170k3 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T9170k3 U		OK f6 c0 v0.0000 hfb64da1a69bd89a
+rt	refused->built	T9218k1 S		OK f6 c1 v0.0000 h7dc52de2b09f1028
+rt	refused->built	T9218k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T9253k2 I		OK f6 c0 v3.1662 h24f91f18d538dae9
+rt	refused->built	T9253k2 U		OK f3 c0 v0.0000 hfe0deb508bfc2792
+rt	refused->built	T9289k3 S		OK f6 c1 v0.0000 hd8f91bc6b1a4c5ed
+rt	refused->built	T9289k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T9303k0 S		OK f6 c1 v0.0000 h9cdb08f28300d1f8
+rt	refused->built	T9303k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T9320k3 S		OK f6 c1 v0.0000 h496f2bcd16e4d92c
+rt	refused->built	T9320k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T9349k3 S		OK f6 c1 v0.0000 h69ee276722f4674d
+rt	refused->built	T9349k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T9423k0 S		OK f6 c1 v0.0000 h8c256e4f36579736
+rt	refused->built	T9423k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T9475k4 I		OK f1 c0 v301507807.8292 hbc9bdde14276b961
+rt	refused->built	T9475k4 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T9475k4 U		OK f6 c0 v0.0000 h3e9eb4abb336511
+rt	refused->built	T9495k2 I		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T9495k2 S		OK f3 c0 v0.0000 h516626da401a1664
+rt	refused->built	T9500k3 S		OK f6 c1 v0.0000 hb92a5c8069461d69
+rt	refused->built	T9500k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T9534k4 I		OK f6 c0 v3.9474 hcba63087d87a1f0a
+rt	refused->built	T9534k4 U		OK f1 c0 v0.0000 h7f97ce31d9535e5f
+rt	refused->built	T9538k4 S		OK f6 c1 v0.0000 h6a856c764f769296
+rt	refused->built	T9538k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T9566k4 S		OK f6 c1 v0.0000 h5c89ef71064a0854
+rt	refused->built	T9566k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T9594k4 I		OK f1 c0 v98491020259726.0938 ha11a243f373ed147
+rt	refused->built	T9594k4 S		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T9594k4 U		OK f6 c0 v0.0000 he5e7fe0bb2041e37
+rt	refused->built	T9671k1 S		OK f6 c1 v0.0000 hd1043fc3a10567e5
+rt	refused->built	T9671k1 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T9770k3 S		OK f6 c1 v0.0000 hdad0844a9e06f49c
+rt	refused->built	T9770k3 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T9780k0 S		OK f6 c1 v0.0000 hfe4d90329fb0d018
+rt	refused->built	T9780k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T987k4 S		OK f6 c1 v0.0000 hf392de53f5a3c61b
+rt	refused->built	T987k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T9881k1 I		OK f6 c0 v7.5472 hff345e642dbefec
+rt	refused->built	T9881k1 U		OK f1 c0 v0.0000 h2ca9c34a4884ee9
+rt	refused->built	T9888k3 I		OK f6 c0 v2.9199 ha69abc53995b7121
+rt	refused->built	T9888k3 U		OK f1 c0 v0.0000 h53ab352f77f08621
+rt	refused->built	T9899k4 S		OK f6 c1 v0.0000 h435a125f1e7a560c
+rt	refused->built	T9899k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T9959k4 S		OK f6 c1 v0.0000 hef99c4512ea2f33b
+rt	refused->built	T9959k4 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rt	refused->built	T9963k0 S		OK f6 c1 v0.0000 h293f8592c67b7beb
+rt	refused->built	T9963k0 U		OK f0 c0 v0.0000 h9e3ffab203dab22d
+rvl	refused->built	RV graze1050 r0.01 h0.0319 e3e-8 lidtrue w5.4e-4 d7.6e-4 dy1.0 int		WRONG a2d123b2043097e6 faces=6 off=3.9e-10 of 1.03e-9
+rvl	refused->built	RV graze1050 r0.01 h0.0319 e3e-8 lidtrue w5.4e-4 d7.6e-4 dy1.0 uni		WRONG 5f7ee4ff73fe5654 faces=2 off=-3.9e-10 of 1.03e-9
+rvl	refused->built	RV graze1065 r0.1 h0.0584 e3e-8 lidtrue w1.6e-4 d1.6e-2 dy0.0 int		WRONG 8152bcf785e8c0fe faces=6 off=7.7e-11 of 1.66e-11
+rvl	refused->built	RV graze1065 r0.1 h0.0584 e3e-8 lidtrue w1.6e-4 d1.6e-2 dy0.0 uni		WRONG 0bacd92907f2b1f1 faces=2 off=-7.7e-11 of 1.66e-11
+rvl	refused->built	RV graze1113 r0.1 h0.4388 e2.5e-8 lidtrue w1.5e-2 d1.2e-2 dy1.0 int		OK 6ed6f2121fb6c4d5 faces=0 off=0.0e0 of 0.00e0
+rvl	refused->built	RV graze1113 r0.1 h0.4388 e2.5e-8 lidtrue w1.5e-2 d1.2e-2 dy1.0 sub		OK 145030c9bdb7455b faces=2 off=1.8e-17 of 0.00e0
+rvl	refused->built	RV graze2068 r0.1 h0.3122 e3e-8 lidtrue w1.8e-4 d2.2e-2 dy0.0 int		WRONG 8f8b14da66c4f2e9 faces=6 off=1.1e-9 of 9.65e-12
+rvl	refused->built	RV graze2068 r0.1 h0.3122 e3e-8 lidtrue w1.8e-4 d2.2e-2 dy0.0 uni		WRONG 60de1d46ad43d984 faces=2 off=-1.1e-9 of 9.65e-12
+rvl	refused->built	RV graze2123 r0.01 h0.0018 e5e-9 lidfalse w2.7e-3 d1.0e-3 dy0.0 int		WRONG 084369cbdd157b9c faces=6 off=6.6e-11 of 3.36e-10
+rvl	refused->built	RV graze2123 r0.01 h0.0018 e5e-9 lidfalse w2.7e-3 d1.0e-3 dy0.0 uni		WRONG d15e6a5a43ee81ac faces=2 off=-6.6e-11 of 3.36e-10
+rvl	refused->built	RV graze3027 r0.01 h0.0229 e2.5e-8 lidtrue w5.8e-4 d3.2e-3 dy1.0 int		WRONG fac44d53d4cca27e faces=6 off=1.5e-9 of 4.58e-9
+rvl	refused->built	RV graze3027 r0.01 h0.0229 e2.5e-8 lidtrue w5.8e-4 d3.2e-3 dy1.0 uni		WRONG 84fe51b11acf838b faces=2 off=-1.5e-9 of 4.58e-9
+rvl	refused->built	RV graze3053 r0.01 h0.0335 e-1e-10 lidfalse w8.8e-4 d4.3e-5 dy0.0 int		WRONG 87edaef94bde3446 faces=6 off=1.2e-10 of 5.54e-11
+rvl	refused->built	RV graze3053 r0.01 h0.0335 e-1e-10 lidfalse w8.8e-4 d4.3e-5 dy0.0 uni		WRONG 4964d45a9e106e13 faces=2 off=-1.2e-10 of 5.54e-11
+rvl	refused->built	RV graze3074 r0.01 h0.0258 e2e-8 lidtrue w1.6e-4 d4.9e-4 dy0.0 int		WRONG 1d054cf9ed18851d faces=6 off=2.3e-11 of 3.40e-10
+rvl	refused->built	RV graze3074 r0.01 h0.0258 e2e-8 lidtrue w1.6e-4 d4.9e-4 dy0.0 uni		WRONG 1430ce9d267cc359 faces=2 off=-2.3e-11 of 3.40e-10
+rvl	refused->built	RV graze3076 r0.1 h0.0342 e1e-8 lidtrue w2.2e-2 d1.9e-2 dy1.0 int		WRONG bf62dde754c96191 faces=6 off=1.6e-8 of 1.74e-6
+rvl	refused->built	RV graze3076 r0.1 h0.0342 e1e-8 lidtrue w2.2e-2 d1.9e-2 dy1.0 uni		WRONG da86f54f5f7a3084 faces=2 off=-1.6e-8 of 1.74e-6
+rvl	refused->built	RV graze3087 r0.01 h0.0076 e2.5e-8 lidtrue w1.2e-5 d8.5e-4 dy0.0 int		WRONG fbf8ffaa9d158e7d faces=6 off=5.4e-14 of 1.29e-14
+rvl	refused->built	RV graze3087 r0.01 h0.0076 e2.5e-8 lidtrue w1.2e-5 d8.5e-4 dy0.0 uni		WRONG f6a8b1dc278f00bc faces=2 off=-5.4e-14 of 1.29e-14
+rvl	refused->built	RV graze3109 r0.1 h0.1992 e2e-8 lidtrue w4.1e-4 d7.7e-2 dy1.0 int		WRONG 6ed6f2121fb6c4d5 faces=0 off=-4.1e-8 of 4.11e-8
+rvl	refused->built	RV graze3109 r0.1 h0.1992 e2e-8 lidtrue w4.1e-4 d7.7e-2 dy1.0 sub		WRONG b4938653b89f15c1 faces=2 off=4.1e-8 of 4.11e-8
+rvl	refused->built	RV graze39 r0.01 h0.0026 e2e-8 lidtrue w5.8e-5 d9.5e-4 dy1.0 int		WRONG 6ed6f2121fb6c4d5 faces=0 off=-3.8e-14 of 3.84e-14
+rvl	refused->built	RV graze39 r0.01 h0.0026 e2e-8 lidtrue w5.8e-5 d9.5e-4 dy1.0 sub		WRONG 11a07b80c076cadd faces=2 off=3.8e-14 of 3.84e-14
+rvl	refused->built	RV graze60 r0.01 h0.0010 e-0e0 lidfalse w2.7e-3 d5.4e-5 dy1.0 int		WRONG 22902935076a5c24 faces=6 off=2.3e-12 of 1.14e-11
+rvl	refused->built	RV graze60 r0.01 h0.0010 e-0e0 lidfalse w2.7e-3 d5.4e-5 dy1.0 uni		WRONG b01e9cd43388df49 faces=2 off=-2.3e-12 of 1.14e-11
+rvl	refused->built	RV near176 e1e-7 r0.01 h0.02 at0.0060 z0.0040 w0.0006 d0.0057 l0.0040 dy0.0 lidtrue innertrue int		WRONG 5773d41ea5bcf2e2 faces=6 off=4.2e-9 of 9.48e-9
+rvl	refused->built	RV near176 e1e-7 r0.01 h0.02 at0.0060 z0.0040 w0.0006 d0.0057 l0.0040 dy0.0 lidtrue innertrue uni		WRONG e4f31ab9cc89d048 faces=2 off=-4.2e-9 of 9.48e-9
+rvl	refused->built	RV near180 e6e-8 r0.05 h0.1 at0.0075 z0.0680 w0.0030 d0.0442 l0.0170 dy1.0 lidtrue innertrue int		WRONG 6ed6f2121fb6c4d5 faces=0 off=-5.1e-7 of 5.05e-7
+rvl	refused->built	RV near180 e6e-8 r0.05 h0.1 at0.0075 z0.0680 w0.0030 d0.0442 l0.0170 dy1.0 lidtrue innertrue sub		WRONG 8aa7e56783471ed1 faces=2 off=5.1e-7 of 5.05e-7
+rvl	refused->built	RV near191 e3e-8 r0.02 h0.01 at0.0080 z0.0048 w0.0022 d0.0037 l0.0012 dy1.0 lidtrue innertrue int		WRONG 1f5e4a4680fc2ad9 faces=6 off=1.4e-10 of 9.63e-9
+rvl	refused->built	RV near191 e3e-8 r0.02 h0.01 at0.0080 z0.0048 w0.0022 d0.0037 l0.0012 dy1.0 lidtrue innertrue uni		WRONG 1b5535d1f4ca9065 faces=2 off=-1.4e-10 of 9.63e-9
+rvl	refused->built	RV near21 e4e-8 r0.01 h0.01 at0.0020 z0.0040 w0.0001 d0.0012 l0.0040 dy0.0 lidtrue innertrue int		WRONG 9f1652d1d60a0755 faces=6 off=9.7e-12 of 4.70e-10
+rvl	refused->built	RV near21 e4e-8 r0.01 h0.01 at0.0020 z0.0040 w0.0001 d0.0012 l0.0040 dy0.0 lidtrue innertrue uni		WRONG b86b49226d4f63ab faces=2 off=-9.7e-12 of 4.70e-10
+rvl	refused->built	RV steep121 e-8.148e-8 r0.01 h0.1 box 0.0004584466679992564x0.00039867375493159813x0.034 at 0.0015 -0.00007973475098631963 0.05099991851685612 int		WRONG f0ac71f7933c1b6a faces=6 off=4.3e-10 of 5.78e-9
+rvl	refused->built	RV steep121 e-8.148e-8 r0.01 h0.1 box 0.0004584466679992564x0.00039867375493159813x0.034 at 0.0015 -0.00007973475098631963 0.05099991851685612 uni		WRONG 4d8f3a2ef894ad4e faces=2 off=-4.3e-10 of 5.78e-9
+rvl	refused->built	RV steep157 e-3.852e-8 r0.05 h0.25 box 0.004656020895271471x0.0020457297008190964x0.085 at 0.0028439791047285288 -0.0010228648504095482 0.12749996147650097 int		OK 502b54ae3121699e faces=6 off=4.4e-12 of 8.10e-7
+rvl	refused->built	RV steep157 e-3.852e-8 r0.05 h0.25 box 0.004656020895271471x0.0020457297008190964x0.085 at 0.0028439791047285288 -0.0010228648504095482 0.12749996147650097 uni		OK c953a7a22e3842f4 faces=2 off=-4.4e-12 of 8.10e-7
+rvl	refused->built	RV steep169 e-4.412e-8 r0.05 h0.5 box 0.002358550409976553x0.009124731140409167x0.04499999999999999 at 0.045000000000000005 -0.004562365570204584 0.004999955878204232 int		WRONG a6c173aad43b6250 faces=6 off=2.7e-7 of 6.99e-7
+rvl	refused->built	RV steep169 e-4.412e-8 r0.05 h0.5 box 0.002358550409976553x0.009124731140409167x0.04499999999999999 at 0.045000000000000005 -0.004562365570204584 0.004999955878204232 uni		WRONG 95950b05a914bbbe faces=2 off=-2.7e-7 of 6.99e-7
+rvl	refused->built	RV steep3 e0.000e0 r0.01 h0.05 box 0.002x0.002x0.008 at 0.006 -0.001 0.01199996 int		WRONG 6bfae33bbb7ce352 faces=6 off=2.0e-8 of 1.24e-8
+rvl	refused->built	RV steep3 e0.000e0 r0.01 h0.05 box 0.002x0.002x0.008 at 0.006 -0.001 0.01199996 uni		WRONG 26c1b5a3cadd88e2 faces=2 off=-2.0e-8 of 1.24e-8
+rvl	refused->built	RV steep4 e0.000e0 r0.01 h0.1 box 0.003x0.001x0.028 at 0.003 -0.00035 0.04199992 int		WRONG 88be193f76d68c33 faces=6 off=4.5e-8 of 3.89e-8
+rvl	refused->built	RV steep4 e0.000e0 r0.01 h0.1 box 0.003x0.001x0.028 at 0.003 -0.00035 0.04199992 uni		WRONG 69d1e6c48e84e4a8 faces=2 off=-4.5e-8 of 3.89e-8
+rvl	refused->built	RV steep93 e-9.469e-8 r0.1 h1 box 0.023817271406654836x0.035812910520447966x0.16000000000000003 at 0.06 -0.017906455260223983 0.2399999053076794 int		WRONG 8393b69f30fd8c03 faces=6 off=9.5e-5 of 4.15e-5
+rvl	refused->built	RV steep93 e-9.469e-8 r0.1 h1 box 0.023817271406654836x0.035812910520447966x0.16000000000000003 at 0.06 -0.017906455260223983 0.2399999053076794 uni		WRONG 4b84fcaeed9de437 faces=2 off=-9.5e-5 of 4.15e-5
+sph	refused->built	cone0.005 d10 phi0.3 w0.000090 part0 I		WRONG 2ab05025582a4829 NaN 6.435e-11
+sph	refused->built	cone0.005 d10 phi0.3 w0.000090 part0 U		WRONG 7057d40ae47c9e8d NaN 6.435e-11
+sph	refused->built	cone0.005 d10 phi0.3 w0.001500 part0 I		WRONG 32481596084196fe NaN 1.1250000000000001e-9
+sph	refused->built	cone0.005 d10 phi0.3 w0.001500 part0 U		WRONG 3cc0c02b12dd7375 NaN 1.1250000000000001e-9
+sph	refused->built	cone0.005 d13 phi0.3 w0.000090 part0 I		WRONG 28b193e95c8a7561 NaN 6.435e-11
+sph	refused->built	cone0.005 d13 phi0.3 w0.000090 part0 U		WRONG 557c7e88c16ec9e3 NaN 6.435e-11
+sph	refused->built	cone0.005 d13 phi0.3 w0.001500 part0 I		WRONG cbf7d83739a7253d NaN 1.1250000000000001e-9
+sph	refused->built	cone0.005 d13 phi0.3 w0.001500 part0 U		WRONG eaf54297201dee5d NaN 1.1250000000000001e-9
+sph	refused->built	cone0.005 d13 phi0.9 w0.000090 part0 I		WRONG d4b79e44419d761f NaN 6.435e-11
+sph	refused->built	cone0.005 d13 phi0.9 w0.000090 part0 U		WRONG b530877f06b36356 NaN 6.435e-11
+sph	refused->built	cone0.005 d13 phi0.9 w0.001500 part0 I		ok 9867abbfce0e22e3 NaN 1.1250000000000001e-9
+sph	refused->built	cone0.005 d13 phi0.9 w0.001500 part0 U		ok f3f0db878dba2c71 NaN 1.1250000000000001e-9
+sph	refused->built	cone0.005 d16 phi0.3 w0.000090 part0 I		WRONG a61d56008cb75480 NaN 6.435e-11
+sph	refused->built	cone0.005 d16 phi0.3 w0.000090 part0 U		WRONG 1d0b6ff16e115b68 NaN 6.435e-11
+sph	refused->built	cone0.005 d16 phi0.3 w0.001500 part0 I		WRONG 7ccdafd7a1d9911f NaN 1.1250000000000001e-9
+sph	refused->built	cone0.005 d16 phi0.3 w0.001500 part0 U		WRONG 7c993d4eb86a2734 NaN 1.1250000000000001e-9
+sph	refused->built	cone0.005 d16 phi0.9 w0.000090 part0 I		WRONG ea7c5263b56249ed NaN 6.435e-11
+sph	refused->built	cone0.005 d16 phi0.9 w0.000090 part0 U		WRONG 548838d39d1c6b85 NaN 6.435e-11
+sph	refused->built	cone0.005 d16 phi0.9 w0.001500 part0 I		ok 037cfeec306ce260 NaN 1.1250000000000001e-9
+sph	refused->built	cone0.005 d16 phi0.9 w0.001500 part0 U		ok 961812354bbb6b30 NaN 1.1250000000000001e-9
+sph	refused->built	cone0.005 d20 phi0.3 w0.000090 part0 I		WRONG 2606fa9484cb2cd5 NaN 6.435e-11
+sph	refused->built	cone0.005 d20 phi0.3 w0.000090 part0 U		WRONG 45da0c045151d1e8 NaN 6.435e-11
+sph	refused->built	cone0.005 d20 phi0.3 w0.001500 part0 I		WRONG 6628848594c5afb6 NaN 1.1250000000000001e-9
+sph	refused->built	cone0.005 d20 phi0.3 w0.001500 part0 U		WRONG d8f9b6b82c4f63c2 NaN 1.1250000000000001e-9
+sph	refused->built	cone0.005 d20 phi0.9 w0.000090 part0 I		WRONG 093e7f66b3b67126 NaN 6.435e-11
+sph	refused->built	cone0.005 d20 phi0.9 w0.000090 part0 U		WRONG 39e9ffe57890c456 NaN 6.435e-11
+sph	refused->built	cone0.005 d20 phi0.9 w0.001500 part0 I		ok a2774221e4cbb10b NaN 1.1250000000000001e-9
+sph	refused->built	cone0.005 d20 phi0.9 w0.001500 part0 U		ok ada96a37d77b6090 NaN 1.1250000000000001e-9
+sph	refused->built	cone0.005 d30 phi0.9 w0.000090 part0 I		WRONG a0a9264b7cca1d49 NaN 6.435e-11
+sph	refused->built	cone0.005 d30 phi0.9 w0.000090 part0 U		WRONG edbd588cccd059b5 NaN 6.435e-11
+sph	refused->built	cone0.005 d30 phi0.9 w0.001500 part0 I		ok 2ba6b7111ba6be75 NaN 1.1250000000000001e-9
+sph	refused->built	cone0.005 d30 phi0.9 w0.001500 part0 U		ok 87d7a0631490ad3d NaN 1.1250000000000001e-9
+sph	refused->built	cone0.005 d7 phi0.3 w0.000090 part0 I		WRONG c6c78c17eb54fcd4 NaN 6.435e-11
+sph	refused->built	cone0.005 d7 phi0.3 w0.000090 part0 U		WRONG 3f77a1c06f81e2fb NaN 6.435e-11
+sph	refused->built	cone0.005 d7 phi0.3 w0.001500 part0 I		WRONG cd3c8983e2707cf2 NaN 1.1250000000000001e-9
+sph	refused->built	cone0.005 d7 phi0.3 w0.001500 part0 U		WRONG b47cc1f7ad8d38a0 NaN 1.1250000000000001e-9
+sph	refused->built	cone0.05 d10 phi0.3 w0.000900 part0 I		WRONG 17dfafffb9beb254 NaN 6.435e-8
+sph	refused->built	cone0.05 d10 phi0.3 w0.000900 part0 U		WRONG d447d269cd3e21ea NaN 6.435e-8
+sph	refused->built	cone0.05 d10 phi0.3 w0.015000 part0 I		WRONG ef610c051e9923fa NaN 1.125e-6
+sph	refused->built	cone0.05 d10 phi0.3 w0.015000 part0 U		WRONG f2f4a4d6951e851a NaN 1.125e-6
+sph	refused->built	cone0.05 d13 phi0.3 w0.000900 part0 I		WRONG bf58531edfbc4c31 NaN 6.435e-8
+sph	refused->built	cone0.05 d13 phi0.3 w0.000900 part0 U		WRONG 368cc0d807cb20f9 NaN 6.435e-8
+sph	refused->built	cone0.05 d13 phi0.3 w0.015000 part0 I		WRONG b874b7d92d790741 NaN 1.125e-6
+sph	refused->built	cone0.05 d13 phi0.3 w0.015000 part0 U		WRONG 0ac7b30af3ab436c NaN 1.125e-6
+sph	refused->built	cone0.05 d13 phi0.9 w0.000900 part0 I		WRONG 15ceecd623bf6f4f NaN 6.435e-8
+sph	refused->built	cone0.05 d13 phi0.9 w0.000900 part0 U		WRONG eff6b6f8edce8927 NaN 6.435e-8
+sph	refused->built	cone0.05 d13 phi0.9 w0.015000 part0 I		ok 8843ca655e25d9e5 NaN 1.125e-6
+sph	refused->built	cone0.05 d13 phi0.9 w0.015000 part0 U		ok 828cf533e1450b43 NaN 1.125e-6
+sph	refused->built	cone0.05 d16 phi0.3 w0.000900 part0 I		WRONG 0df3d86727bde752 NaN 6.435e-8
+sph	refused->built	cone0.05 d16 phi0.3 w0.000900 part0 U		WRONG ae7c69e8316974ed NaN 6.435e-8
+sph	refused->built	cone0.05 d16 phi0.3 w0.015000 part0 I		WRONG eb87a869e6d6f86f NaN 1.125e-6
+sph	refused->built	cone0.05 d16 phi0.3 w0.015000 part0 U		WRONG 2b61f72129388d76 NaN 1.125e-6
+sph	refused->built	cone0.05 d16 phi0.9 w0.000900 part0 I		WRONG d89d4d703b3995a3 NaN 6.435e-8
+sph	refused->built	cone0.05 d16 phi0.9 w0.000900 part0 U		WRONG b3814407ece19b08 NaN 6.435e-8
+sph	refused->built	cone0.05 d16 phi0.9 w0.015000 part0 I		ok d90985d2b004e626 NaN 1.125e-6
+sph	refused->built	cone0.05 d16 phi0.9 w0.015000 part0 U		ok 7f89b0c34794872a NaN 1.125e-6
+sph	refused->built	cone0.05 d20 phi0.3 w0.000900 part0 I		WRONG 44bc18a626f52547 NaN 6.435e-8
+sph	refused->built	cone0.05 d20 phi0.3 w0.000900 part0 U		WRONG c564bc0d081f5105 NaN 6.435e-8
+sph	refused->built	cone0.05 d20 phi0.3 w0.015000 part0 I		WRONG ca3f6318961eb202 NaN 1.125e-6
+sph	refused->built	cone0.05 d20 phi0.3 w0.015000 part0 U		WRONG 5f11f5a4c5f4319c NaN 1.125e-6
+sph	refused->built	cone0.05 d20 phi0.9 w0.000900 part0 I		WRONG e11d5ae0c8429873 NaN 6.435e-8
+sph	refused->built	cone0.05 d20 phi0.9 w0.000900 part0 U		WRONG 9c1395636fd0003f NaN 6.435e-8
+sph	refused->built	cone0.05 d20 phi0.9 w0.015000 part0 I		ok bb85a74e9e8038e2 NaN 1.125e-6
+sph	refused->built	cone0.05 d20 phi0.9 w0.015000 part0 U		ok e8fbd198001ea653 NaN 1.125e-6
+sph	refused->built	cone0.05 d30 phi0.9 w0.000900 part0 I		WRONG 78682bed7cf7e82c NaN 6.435e-8
+sph	refused->built	cone0.05 d30 phi0.9 w0.000900 part0 U		WRONG ec5ed6245aa1f349 NaN 6.435e-8
+sph	refused->built	cone0.05 d30 phi0.9 w0.015000 part0 I		ok 21ea67942d75e504 NaN 1.125e-6
+sph	refused->built	cone0.05 d30 phi0.9 w0.015000 part0 U		ok 9bdf70f89efd17c4 NaN 1.125e-6
+sph	refused->built	cone0.05 d7 phi0.3 w0.000900 part0 I		WRONG 238cf068c095d2d4 NaN 6.435e-8
+sph	refused->built	cone0.05 d7 phi0.3 w0.000900 part0 U		WRONG 9859e69c4ee15d19 NaN 6.435e-8
+sph	refused->built	cone0.05 d7 phi0.3 w0.015000 part0 I		WRONG eb47c120b2372ac1 NaN 1.125e-6
+sph	refused->built	cone0.05 d7 phi0.3 w0.015000 part0 U		WRONG 5b406f7d32534bda NaN 1.125e-6
+sph	refused->built	cyl0.005 20deg d10 phi0.3 w0.000090 part0 I		ok a80678daa14237ab NaN 6.435e-11
+sph	refused->built	cyl0.005 20deg d10 phi0.3 w0.000090 part0 U		ok 8f59723f085eefa3 NaN 6.435e-11
+sph	refused->built	cyl0.005 20deg d10 phi0.3 w0.001500 part0 I		ok c1d41b04a1739a83 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 20deg d10 phi0.3 w0.001500 part0 U		ok 43b2ec711dbc5dcc NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 20deg d13 phi0.3 w0.000090 part0 I		ok 1d034b6c2a6d5e35 NaN 6.435e-11
+sph	refused->built	cyl0.005 20deg d13 phi0.3 w0.000090 part0 U		ok 7b3267277db47fa9 NaN 6.435e-11
+sph	refused->built	cyl0.005 20deg d13 phi0.3 w0.001500 part0 I		ok 21cc606bc7630ebf NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 20deg d13 phi0.3 w0.001500 part0 U		ok 678b1fbc47edeabb NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 20deg d13 phi0.9 w0.000090 part0 I		ok f5f977eb6c09ee3b NaN 6.435e-11
+sph	refused->built	cyl0.005 20deg d13 phi0.9 w0.000090 part0 U		ok 42fdb3dce64f2cf9 NaN 6.435e-11
+sph	refused->built	cyl0.005 20deg d13 phi0.9 w0.001500 part0 I		ok 8a29b52bac5543e9 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 20deg d13 phi0.9 w0.001500 part0 U		ok de21b661afa011e2 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 20deg d16 phi0.3 w0.000090 part0 I		ok dbfe200b900edee2 NaN 6.435e-11
+sph	refused->built	cyl0.005 20deg d16 phi0.3 w0.000090 part0 U		ok 1865dda0a96275dc NaN 6.435e-11
+sph	refused->built	cyl0.005 20deg d16 phi0.3 w0.001500 part0 I		ok a40c23a311e715b7 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 20deg d16 phi0.3 w0.001500 part0 U		ok 9e13852a589d5cb3 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 20deg d16 phi0.9 w0.000090 part0 I		ok 7f0a5a09d5b521af NaN 6.435e-11
+sph	refused->built	cyl0.005 20deg d16 phi0.9 w0.000090 part0 U		ok a90e5e4c42631967 NaN 6.435e-11
+sph	refused->built	cyl0.005 20deg d16 phi0.9 w0.001500 part0 I		ok 520b423ef2768e0b NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 20deg d16 phi0.9 w0.001500 part0 U		ok 914d2eb89a72eca9 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 20deg d20 phi0.3 w0.000090 part0 I		ok a924d9200b358c1c NaN 6.435e-11
+sph	refused->built	cyl0.005 20deg d20 phi0.3 w0.000090 part0 U		ok a3b2437c09687807 NaN 6.435e-11
+sph	refused->built	cyl0.005 20deg d20 phi0.3 w0.001500 part0 I		ok 1b774c85d45ea898 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 20deg d20 phi0.3 w0.001500 part0 U		ok ba25ec88b14414ba NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 20deg d20 phi0.9 w0.000090 part0 I		ok 3ed7a97f6b6dc3a3 NaN 6.435e-11
+sph	refused->built	cyl0.005 20deg d20 phi0.9 w0.000090 part0 U		ok 039fa5f80f1b1b39 NaN 6.435e-11
+sph	refused->built	cyl0.005 20deg d20 phi0.9 w0.001500 part0 I		ok f23de8f5877bf954 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 20deg d20 phi0.9 w0.001500 part0 U		ok 25ce859b8a8a4d43 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 20deg d30 phi0.9 w0.000090 part0 I		ok 5db7a4e152d6ae98 NaN 6.435e-11
+sph	refused->built	cyl0.005 20deg d30 phi0.9 w0.000090 part0 U		ok 5721ee0fcff941a1 NaN 6.435e-11
+sph	refused->built	cyl0.005 20deg d30 phi0.9 w0.001500 part0 I		ok a1fcdeb73e9b34e1 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 20deg d30 phi0.9 w0.001500 part0 U		ok f2edb91e0bf46409 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 20deg d7 phi0.3 w0.000090 part0 I		ok 9d56c52bd71253b6 NaN 6.435e-11
+sph	refused->built	cyl0.005 20deg d7 phi0.3 w0.000090 part0 U		ok e6c9ee794fa21b6e NaN 6.435e-11
+sph	refused->built	cyl0.005 20deg d7 phi0.3 w0.001500 part0 I		ok f82c6f3160e5e297 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 20deg d7 phi0.3 w0.001500 part0 U		ok 011701ef603a27e0 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 70deg d10 phi0.3 w0.000090 part0 I		WRONG 58071c8b2b9f9eff NaN 6.435e-11
+sph	refused->built	cyl0.005 70deg d10 phi0.3 w0.000090 part0 U		WRONG 36a98f336ccf22cf NaN 6.435e-11
+sph	refused->built	cyl0.005 70deg d10 phi0.3 w0.001500 part0 I		ok 5778ec5896621f42 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 70deg d10 phi0.3 w0.001500 part0 U		ok 414ae70c92f1f009 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 70deg d13 phi0.3 w0.000090 part0 I		WRONG 0e8edaf6fad11478 NaN 6.435e-11
+sph	refused->built	cyl0.005 70deg d13 phi0.3 w0.000090 part0 U		WRONG 5b4344366227d363 NaN 6.435e-11
+sph	refused->built	cyl0.005 70deg d13 phi0.3 w0.001500 part0 I		ok 0e52adcc730d47c2 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 70deg d13 phi0.3 w0.001500 part0 U		ok 66902bb102bd9d42 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 70deg d13 phi0.9 w0.000090 part0 I		WRONG 6c703963804a8288 NaN 6.435e-11
+sph	refused->built	cyl0.005 70deg d13 phi0.9 w0.000090 part0 U		WRONG e3f66c5579394c13 NaN 6.435e-11
+sph	refused->built	cyl0.005 70deg d13 phi0.9 w0.001500 part0 I		ok 53b43662413f80c4 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 70deg d13 phi0.9 w0.001500 part0 U		ok 9a228b494bedc640 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 70deg d16 phi0.3 w0.000090 part0 I		WRONG 2ceef1f0442565b2 NaN 6.435e-11
+sph	refused->built	cyl0.005 70deg d16 phi0.3 w0.000090 part0 U		WRONG 57b4d75baf311ff7 NaN 6.435e-11
+sph	refused->built	cyl0.005 70deg d16 phi0.3 w0.001500 part0 I		ok 17ce4052b9672a7b NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 70deg d16 phi0.3 w0.001500 part0 U		ok e5ad2055510fe170 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 70deg d16 phi0.9 w0.000090 part0 I		WRONG 89b2eb0ac5f00653 NaN 6.435e-11
+sph	refused->built	cyl0.005 70deg d16 phi0.9 w0.000090 part0 U		WRONG 6e0b9fb00c866128 NaN 6.435e-11
+sph	refused->built	cyl0.005 70deg d16 phi0.9 w0.001500 part0 I		ok 9a714f69b42e6b76 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 70deg d16 phi0.9 w0.001500 part0 U		ok 913e8d7c0422248c NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 70deg d20 phi0.3 w0.000090 part0 I		WRONG 782d14471b0d84a6 NaN 6.435e-11
+sph	refused->built	cyl0.005 70deg d20 phi0.3 w0.000090 part0 U		WRONG 80682981c32e683a NaN 6.435e-11
+sph	refused->built	cyl0.005 70deg d20 phi0.3 w0.001500 part0 I		ok 7088d9e1e48af95c NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 70deg d20 phi0.3 w0.001500 part0 U		ok f548bf584709855b NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 70deg d20 phi0.9 w0.000090 part0 I		WRONG e0832a02508e1671 NaN 6.435e-11
+sph	refused->built	cyl0.005 70deg d20 phi0.9 w0.000090 part0 U		WRONG 6d58e662811f0e6b NaN 6.435e-11
+sph	refused->built	cyl0.005 70deg d20 phi0.9 w0.001500 part0 I		ok 491192f291d11721 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 70deg d20 phi0.9 w0.001500 part0 U		ok 3eee9a52b6345178 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 70deg d30 phi0.9 w0.000090 part0 I		WRONG c6191d2259f86d0b NaN 6.435e-11
+sph	refused->built	cyl0.005 70deg d30 phi0.9 w0.000090 part0 U		WRONG 29cbb7007f77e70c NaN 6.435e-11
+sph	refused->built	cyl0.005 70deg d30 phi0.9 w0.001500 part0 I		ok 65d5169902474c67 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 70deg d30 phi0.9 w0.001500 part0 U		ok 262178cc3764bed8 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 70deg d7 phi0.3 w0.000090 part0 I		WRONG f38a7534d2bf19ef NaN 6.435e-11
+sph	refused->built	cyl0.005 70deg d7 phi0.3 w0.000090 part0 U		WRONG be111586180a38fd NaN 6.435e-11
+sph	refused->built	cyl0.005 70deg d7 phi0.3 w0.001500 part0 I		ok 0762a21160f07e95 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 70deg d7 phi0.3 w0.001500 part0 U		ok 2a05af5bac44d0a8 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 across d10 phi0.3 w0.000090 part0 I		WRONG f327bd2e02bab2f0 NaN 6.435e-11
+sph	refused->built	cyl0.005 across d10 phi0.3 w0.000090 part0 U		WRONG 7ca7dea47805f83f NaN 6.435e-11
+sph	refused->built	cyl0.005 across d10 phi0.3 w0.001500 part0 I		WRONG 8a86b96961337ea5 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 across d10 phi0.3 w0.001500 part0 U		WRONG 50aa33a1cbc4cf7f NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 across d13 phi0.3 w0.000090 part0 I		WRONG 45cfa983159c0ee6 NaN 6.435e-11
+sph	refused->built	cyl0.005 across d13 phi0.3 w0.000090 part0 U		WRONG 39780b9b4c31c581 NaN 6.435e-11
+sph	refused->built	cyl0.005 across d13 phi0.3 w0.001500 part0 I		WRONG 4e5cc85a0bb5169d NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 across d13 phi0.3 w0.001500 part0 U		WRONG 944a45d9f6dbbcf2 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 across d13 phi0.9 w0.000090 part0 I		WRONG 9874af1ff8374053 NaN 6.435e-11
+sph	refused->built	cyl0.005 across d13 phi0.9 w0.000090 part0 U		WRONG 4b572d49aab7393f NaN 6.435e-11
+sph	refused->built	cyl0.005 across d13 phi0.9 w0.001500 part0 I		ok f319cb1fe76a328e NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 across d13 phi0.9 w0.001500 part0 U		ok 25187b36b76fe24e NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 across d16 phi0.3 w0.000090 part0 I		WRONG 49916059b2ce74e4 NaN 6.435e-11
+sph	refused->built	cyl0.005 across d16 phi0.3 w0.000090 part0 U		WRONG 4747bd0709eab70c NaN 6.435e-11
+sph	refused->built	cyl0.005 across d16 phi0.3 w0.001500 part0 I		WRONG 1eab733c0f82bb67 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 across d16 phi0.3 w0.001500 part0 U		WRONG a77098189bb4bce6 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 across d16 phi0.9 w0.000090 part0 I		WRONG 4f60a1e6bca47802 NaN 6.435e-11
+sph	refused->built	cyl0.005 across d16 phi0.9 w0.000090 part0 U		WRONG c661fd2c92e2114b NaN 6.435e-11
+sph	refused->built	cyl0.005 across d16 phi0.9 w0.001500 part0 I		ok f34136dc1d791082 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 across d16 phi0.9 w0.001500 part0 U		ok e1c80dda01faa426 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 across d20 phi0.3 w0.000090 part0 I		WRONG 3ded366df2dbfcef NaN 6.435e-11
+sph	refused->built	cyl0.005 across d20 phi0.3 w0.000090 part0 U		WRONG b9108423e68c23ab NaN 6.435e-11
+sph	refused->built	cyl0.005 across d20 phi0.3 w0.001500 part0 I		WRONG ec688c0c1efb3d10 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 across d20 phi0.3 w0.001500 part0 U		WRONG a5fb699bfce41e55 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 across d20 phi0.9 w0.000090 part0 I		WRONG e22422b7a8cbff3e NaN 6.435e-11
+sph	refused->built	cyl0.005 across d20 phi0.9 w0.000090 part0 U		WRONG 9936ab03c2238c55 NaN 6.435e-11
+sph	refused->built	cyl0.005 across d20 phi0.9 w0.001500 part0 I		ok 4115e641352682f1 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 across d20 phi0.9 w0.001500 part0 U		ok 2d0101caec90d923 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 across d30 phi0.9 w0.000090 part0 I		WRONG ae1b60551cb668af NaN 6.435e-11
+sph	refused->built	cyl0.005 across d30 phi0.9 w0.000090 part0 U		WRONG bda34c6b73a118d6 NaN 6.435e-11
+sph	refused->built	cyl0.005 across d30 phi0.9 w0.001500 part0 I		ok 346057eb590725b0 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 across d30 phi0.9 w0.001500 part0 U		ok 38a5c9d9ee4a37b8 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 across d7 phi0.3 w0.000090 part0 I		WRONG c77c0b28ca8f0361 NaN 6.435e-11
+sph	refused->built	cyl0.005 across d7 phi0.3 w0.000090 part0 U		WRONG 7ec6f7a0aae7c9a3 NaN 6.435e-11
+sph	refused->built	cyl0.005 across d7 phi0.3 w0.001500 part0 I		WRONG 492458bac592abb2 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.005 across d7 phi0.3 w0.001500 part0 U		WRONG 2f0cfe75ab9eac55 NaN 1.1250000000000001e-9
+sph	refused->built	cyl0.05 20deg d10 phi0.3 w0.000900 part0 I		ok 3d08fa6173a09e78 NaN 6.435e-8
+sph	refused->built	cyl0.05 20deg d10 phi0.3 w0.000900 part0 U		ok de08bf84c7f60f3a NaN 6.435e-8
+sph	refused->built	cyl0.05 20deg d10 phi0.3 w0.015000 part0 I		ok 45b4efb530c185f9 NaN 1.125e-6
+sph	refused->built	cyl0.05 20deg d10 phi0.3 w0.015000 part0 U		ok 63b6dfe143871428 NaN 1.125e-6
+sph	refused->built	cyl0.05 20deg d13 phi0.3 w0.000900 part0 I		ok 2c9e43c3b06a314b NaN 6.435e-8
+sph	refused->built	cyl0.05 20deg d13 phi0.3 w0.000900 part0 U		ok ddfe2bd551086928 NaN 6.435e-8
+sph	refused->built	cyl0.05 20deg d13 phi0.3 w0.015000 part0 I		ok a92ddd7748100618 NaN 1.125e-6
+sph	refused->built	cyl0.05 20deg d13 phi0.3 w0.015000 part0 U		ok 20591aaa86c890dd NaN 1.125e-6
+sph	refused->built	cyl0.05 20deg d13 phi0.9 w0.000900 part0 I		ok b0c530e5252ec990 NaN 6.435e-8
+sph	refused->built	cyl0.05 20deg d13 phi0.9 w0.000900 part0 U		ok a7a1a326c40110fa NaN 6.435e-8
+sph	refused->built	cyl0.05 20deg d13 phi0.9 w0.015000 part0 I		ok 045482d975cd1520 NaN 1.125e-6
+sph	refused->built	cyl0.05 20deg d13 phi0.9 w0.015000 part0 U		ok a1aaf18845de3466 NaN 1.125e-6
+sph	refused->built	cyl0.05 20deg d16 phi0.3 w0.000900 part0 I		ok c632286b2ef40028 NaN 6.435e-8
+sph	refused->built	cyl0.05 20deg d16 phi0.3 w0.000900 part0 U		ok 04ba955eb875bc24 NaN 6.435e-8
+sph	refused->built	cyl0.05 20deg d16 phi0.3 w0.015000 part0 I		ok 9c828b7ab7699ec6 NaN 1.125e-6
+sph	refused->built	cyl0.05 20deg d16 phi0.3 w0.015000 part0 U		ok d18df7b108419be1 NaN 1.125e-6
+sph	refused->built	cyl0.05 20deg d16 phi0.9 w0.000900 part0 I		ok 47910f932544c5be NaN 6.435e-8
+sph	refused->built	cyl0.05 20deg d16 phi0.9 w0.000900 part0 U		ok 9ba2bc974cd13aa7 NaN 6.435e-8
+sph	refused->built	cyl0.05 20deg d16 phi0.9 w0.015000 part0 I		ok 77a7901c9eebd13a NaN 1.125e-6
+sph	refused->built	cyl0.05 20deg d16 phi0.9 w0.015000 part0 U		ok 074ff6c55f70eb9f NaN 1.125e-6
+sph	refused->built	cyl0.05 20deg d20 phi0.3 w0.000900 part0 I		ok 0370db737c91bad1 NaN 6.435e-8
+sph	refused->built	cyl0.05 20deg d20 phi0.3 w0.000900 part0 U		ok 1f6afe76449774ec NaN 6.435e-8
+sph	refused->built	cyl0.05 20deg d20 phi0.3 w0.015000 part0 I		ok b6f51484bec000dc NaN 1.125e-6
+sph	refused->built	cyl0.05 20deg d20 phi0.3 w0.015000 part0 U		ok c12f466c9ad29ee7 NaN 1.125e-6
+sph	refused->built	cyl0.05 20deg d20 phi0.9 w0.000900 part0 I		ok 154fc9588b4a3a76 NaN 6.435e-8
+sph	refused->built	cyl0.05 20deg d20 phi0.9 w0.000900 part0 U		ok c6e6439629b26a8a NaN 6.435e-8
+sph	refused->built	cyl0.05 20deg d20 phi0.9 w0.015000 part0 I		ok f726893e03fa00fa NaN 1.125e-6
+sph	refused->built	cyl0.05 20deg d20 phi0.9 w0.015000 part0 U		ok 7c340e9eaa83f9ab NaN 1.125e-6
+sph	refused->built	cyl0.05 20deg d30 phi0.9 w0.000900 part0 I		ok b1f219b973a9e360 NaN 6.435e-8
+sph	refused->built	cyl0.05 20deg d30 phi0.9 w0.000900 part0 U		ok 1acb1c8b1bff8e71 NaN 6.435e-8
+sph	refused->built	cyl0.05 20deg d30 phi0.9 w0.015000 part0 I		ok 1d1de252d11bb340 NaN 1.125e-6
+sph	refused->built	cyl0.05 20deg d30 phi0.9 w0.015000 part0 U		ok e724ee5e30bedf5d NaN 1.125e-6
+sph	refused->built	cyl0.05 20deg d7 phi0.3 w0.000900 part0 I		ok c769630761742df2 NaN 6.435e-8
+sph	refused->built	cyl0.05 20deg d7 phi0.3 w0.000900 part0 U		ok 966226cfcc8c7914 NaN 6.435e-8
+sph	refused->built	cyl0.05 20deg d7 phi0.3 w0.015000 part0 I		ok 1de14b6078aaa4b1 NaN 1.125e-6
+sph	refused->built	cyl0.05 20deg d7 phi0.3 w0.015000 part0 U		ok c60aae371140b0ba NaN 1.125e-6
+sph	refused->built	cyl0.05 70deg d10 phi0.3 w0.000900 part0 I		WRONG ba52c62209233792 NaN 6.435e-8
+sph	refused->built	cyl0.05 70deg d10 phi0.3 w0.000900 part0 U		WRONG 2e7739b05b9665b4 NaN 6.435e-8
+sph	refused->built	cyl0.05 70deg d10 phi0.3 w0.015000 part0 I		ok 3e9414063b65e39b NaN 1.125e-6
+sph	refused->built	cyl0.05 70deg d10 phi0.3 w0.015000 part0 U		ok 7d7651790313ff8f NaN 1.125e-6
+sph	refused->built	cyl0.05 70deg d13 phi0.3 w0.000900 part0 I		WRONG 3f5ec7d3476daaf3 NaN 6.435e-8
+sph	refused->built	cyl0.05 70deg d13 phi0.3 w0.000900 part0 U		WRONG 37e5527952aff81c NaN 6.435e-8
+sph	refused->built	cyl0.05 70deg d13 phi0.3 w0.015000 part0 I		ok f565a16d7a468c70 NaN 1.125e-6
+sph	refused->built	cyl0.05 70deg d13 phi0.3 w0.015000 part0 U		ok e6aeeca636ce8b10 NaN 1.125e-6
+sph	refused->built	cyl0.05 70deg d13 phi0.9 w0.000900 part0 I		WRONG b3460830b0a4664b NaN 6.435e-8
+sph	refused->built	cyl0.05 70deg d13 phi0.9 w0.000900 part0 U		WRONG 52dd0adeb0dfda72 NaN 6.435e-8
+sph	refused->built	cyl0.05 70deg d13 phi0.9 w0.015000 part0 I		ok 5102d48bf989c538 NaN 1.125e-6
+sph	refused->built	cyl0.05 70deg d13 phi0.9 w0.015000 part0 U		ok d89209518d8dcdad NaN 1.125e-6
+sph	refused->built	cyl0.05 70deg d16 phi0.3 w0.000900 part0 I		WRONG eeb913f7db5a1b28 NaN 6.435e-8
+sph	refused->built	cyl0.05 70deg d16 phi0.3 w0.000900 part0 U		WRONG 9434ad06c116c32b NaN 6.435e-8
+sph	refused->built	cyl0.05 70deg d16 phi0.3 w0.015000 part0 I		ok 26546f688353aace NaN 1.125e-6
+sph	refused->built	cyl0.05 70deg d16 phi0.3 w0.015000 part0 U		ok 465afde54d52011f NaN 1.125e-6
+sph	refused->built	cyl0.05 70deg d16 phi0.9 w0.000900 part0 I		WRONG f7754fdceaaa506d NaN 6.435e-8
+sph	refused->built	cyl0.05 70deg d16 phi0.9 w0.000900 part0 U		WRONG e476d43d10643422 NaN 6.435e-8
+sph	refused->built	cyl0.05 70deg d16 phi0.9 w0.015000 part0 I		ok 82721f015dd07ba8 NaN 1.125e-6
+sph	refused->built	cyl0.05 70deg d16 phi0.9 w0.015000 part0 U		ok f2ca91f90b79e38c NaN 1.125e-6
+sph	refused->built	cyl0.05 70deg d20 phi0.3 w0.000900 part0 I		WRONG 271c3ad25560ecc7 NaN 6.435e-8
+sph	refused->built	cyl0.05 70deg d20 phi0.3 w0.000900 part0 U		WRONG 19b8c311e04c5e07 NaN 6.435e-8
+sph	refused->built	cyl0.05 70deg d20 phi0.3 w0.015000 part0 I		ok 9ae422b433c31d18 NaN 1.125e-6
+sph	refused->built	cyl0.05 70deg d20 phi0.3 w0.015000 part0 U		ok a17a48b3209d9fc4 NaN 1.125e-6
+sph	refused->built	cyl0.05 70deg d20 phi0.9 w0.000900 part0 I		WRONG 7ac161203a2e837d NaN 6.435e-8
+sph	refused->built	cyl0.05 70deg d20 phi0.9 w0.000900 part0 U		WRONG cdfb750a57ad261f NaN 6.435e-8
+sph	refused->built	cyl0.05 70deg d20 phi0.9 w0.015000 part0 I		ok 9f9829e505aa12f5 NaN 1.125e-6
+sph	refused->built	cyl0.05 70deg d20 phi0.9 w0.015000 part0 U		ok 56661174ad183b4e NaN 1.125e-6
+sph	refused->built	cyl0.05 70deg d30 phi0.9 w0.000900 part0 I		WRONG 444d9fe25311412e NaN 6.435e-8
+sph	refused->built	cyl0.05 70deg d30 phi0.9 w0.000900 part0 U		WRONG 67e0b59dae997425 NaN 6.435e-8
+sph	refused->built	cyl0.05 70deg d30 phi0.9 w0.015000 part0 I		ok c6ced988bfebf742 NaN 1.125e-6
+sph	refused->built	cyl0.05 70deg d30 phi0.9 w0.015000 part0 U		ok ef69706f59627a8f NaN 1.125e-6
+sph	refused->built	cyl0.05 70deg d7 phi0.3 w0.000900 part0 I		WRONG f8415ce7973aecc0 NaN 6.435e-8
+sph	refused->built	cyl0.05 70deg d7 phi0.3 w0.000900 part0 U		WRONG c620905641c909c3 NaN 6.435e-8
+sph	refused->built	cyl0.05 70deg d7 phi0.3 w0.015000 part0 I		ok 37e4c0d5da02ba2f NaN 1.125e-6
+sph	refused->built	cyl0.05 70deg d7 phi0.3 w0.015000 part0 U		ok 4e560a4d9f139055 NaN 1.125e-6
+sph	refused->built	cyl0.05 across d10 phi0.3 w0.000900 part0 I		WRONG 3bbee2a167fdc011 NaN 6.435e-8
+sph	refused->built	cyl0.05 across d10 phi0.3 w0.000900 part0 U		WRONG 84611dc91d87a7cf NaN 6.435e-8
+sph	refused->built	cyl0.05 across d10 phi0.3 w0.015000 part0 I		WRONG 2b4927ab0400b003 NaN 1.125e-6
+sph	refused->built	cyl0.05 across d10 phi0.3 w0.015000 part0 U		WRONG a29d683334fefc9f NaN 1.125e-6
+sph	refused->built	cyl0.05 across d13 phi0.3 w0.000900 part0 I		WRONG 64140a6ae0bfe016 NaN 6.435e-8
+sph	refused->built	cyl0.05 across d13 phi0.3 w0.000900 part0 U		WRONG f4d29b370ef39586 NaN 6.435e-8
+sph	refused->built	cyl0.05 across d13 phi0.3 w0.015000 part0 I		WRONG 53564238c8035928 NaN 1.125e-6
+sph	refused->built	cyl0.05 across d13 phi0.3 w0.015000 part0 U		WRONG 0533be7cab714138 NaN 1.125e-6
+sph	refused->built	cyl0.05 across d13 phi0.9 w0.000900 part0 I		WRONG c835987cebdb6ed4 NaN 6.435e-8
+sph	refused->built	cyl0.05 across d13 phi0.9 w0.000900 part0 U		WRONG 4b8ea2d1cfc23fa2 NaN 6.435e-8
+sph	refused->built	cyl0.05 across d13 phi0.9 w0.015000 part0 I		ok 7d3656d1a7adc832 NaN 1.125e-6
+sph	refused->built	cyl0.05 across d13 phi0.9 w0.015000 part0 U		ok 52342d2bce810691 NaN 1.125e-6
+sph	refused->built	cyl0.05 across d16 phi0.3 w0.000900 part0 I		WRONG f2a392fbaa4ccdd7 NaN 6.435e-8
+sph	refused->built	cyl0.05 across d16 phi0.3 w0.000900 part0 U		WRONG 31fcd3be35c54850 NaN 6.435e-8
+sph	refused->built	cyl0.05 across d16 phi0.3 w0.015000 part0 I		WRONG 2c4ef2aad83bd2f7 NaN 1.125e-6
+sph	refused->built	cyl0.05 across d16 phi0.3 w0.015000 part0 U		WRONG dc5ddece92d230fb NaN 1.125e-6
+sph	refused->built	cyl0.05 across d16 phi0.9 w0.000900 part0 I		WRONG 1d58c29366fa3a0e NaN 6.435e-8
+sph	refused->built	cyl0.05 across d16 phi0.9 w0.000900 part0 U		WRONG 6d06543a78eaa4f9 NaN 6.435e-8
+sph	refused->built	cyl0.05 across d16 phi0.9 w0.015000 part0 I		ok 7a19d2a074990179 NaN 1.125e-6
+sph	refused->built	cyl0.05 across d16 phi0.9 w0.015000 part0 U		ok 62f203b90f5bfffd NaN 1.125e-6
+sph	refused->built	cyl0.05 across d20 phi0.3 w0.000900 part0 I		WRONG 67924719ec0ca6fc NaN 6.435e-8
+sph	refused->built	cyl0.05 across d20 phi0.3 w0.000900 part0 U		WRONG 7c3a1e99fde0e57c NaN 6.435e-8
+sph	refused->built	cyl0.05 across d20 phi0.3 w0.015000 part0 I		WRONG c01e4932a5bab5a3 NaN 1.125e-6
+sph	refused->built	cyl0.05 across d20 phi0.3 w0.015000 part0 U		WRONG c83e32325a35a3b6 NaN 1.125e-6
+sph	refused->built	cyl0.05 across d20 phi0.9 w0.000900 part0 I		WRONG 7aba56cb796cf286 NaN 6.435e-8
+sph	refused->built	cyl0.05 across d20 phi0.9 w0.000900 part0 U		WRONG 786fba49aa70cbc7 NaN 6.435e-8
+sph	refused->built	cyl0.05 across d20 phi0.9 w0.015000 part0 I		ok fa611be7822164b6 NaN 1.125e-6
+sph	refused->built	cyl0.05 across d20 phi0.9 w0.015000 part0 U		ok 2384f4b7cc414eee NaN 1.125e-6
+sph	refused->built	cyl0.05 across d30 phi0.9 w0.000900 part0 I		WRONG 99c83f76aab60f9e NaN 6.435e-8
+sph	refused->built	cyl0.05 across d30 phi0.9 w0.000900 part0 U		WRONG 1394eb4eda2a3131 NaN 6.435e-8
+sph	refused->built	cyl0.05 across d30 phi0.9 w0.015000 part0 I		ok b1fb852c8032cabb NaN 1.125e-6
+sph	refused->built	cyl0.05 across d30 phi0.9 w0.015000 part0 U		ok 18087d4f5c178f17 NaN 1.125e-6
+sph	refused->built	cyl0.05 across d7 phi0.3 w0.000900 part0 I		WRONG 214826ac4d2af338 NaN 6.435e-8
+sph	refused->built	cyl0.05 across d7 phi0.3 w0.000900 part0 U		WRONG 46f673acd808a05e NaN 6.435e-8
+sph	refused->built	cyl0.05 across d7 phi0.3 w0.015000 part0 I		WRONG 322d0926f720d187 NaN 1.125e-6
+sph	refused->built	cyl0.05 across d7 phi0.3 w0.015000 part0 U		WRONG aee279837ceea33f NaN 1.125e-6
+sph	refused->built	sphere0.005 lat d10 phi0.3 w0.000090 part0 S		WRONG fce010a727d5eab1 NaN 6.435e-11
+sph	refused->built	sphere0.005 lat d10 phi0.3 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 lat d10 phi0.3 w0.001500 part0 S		WRONG d445052514d01148 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 lat d10 phi0.3 w0.001500 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 lat d13 phi0.3 w0.000090 part0 S		WRONG 9f5f30d01659554e NaN 6.435e-11
+sph	refused->built	sphere0.005 lat d13 phi0.3 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 lat d13 phi0.3 w0.001500 part0 S		WRONG ace6e762c5ab43e1 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 lat d13 phi0.3 w0.001500 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 lat d13 phi0.9 w0.000090 part0 S		WRONG ce4499dd167eaa31 NaN 6.435e-11
+sph	refused->built	sphere0.005 lat d13 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 lat d13 phi0.9 w0.001500 part0 S		WRONG 9d1e3c42371a6a12 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 lat d13 phi0.9 w0.001500 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 lat d16 phi0.3 w0.000090 part0 S		WRONG 3fb1b6e362d23a9f NaN 6.435e-11
+sph	refused->built	sphere0.005 lat d16 phi0.3 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 lat d16 phi0.3 w0.001500 part0 S		WRONG b039b24fd882e7e1 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 lat d16 phi0.3 w0.001500 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 lat d16 phi0.9 w0.000090 part0 S		WRONG e2036c6b8c9d9b91 NaN 6.435e-11
+sph	refused->built	sphere0.005 lat d16 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 lat d16 phi0.9 w0.001500 part0 S		WRONG dc09101378ad168f NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 lat d16 phi0.9 w0.001500 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 lat d20 phi0.3 w0.000090 part0 S		WRONG 3194c454c859c50b NaN 6.435e-11
+sph	refused->built	sphere0.005 lat d20 phi0.3 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 lat d20 phi0.3 w0.001500 part0 S		WRONG 0a64335617b4591a NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 lat d20 phi0.3 w0.001500 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 lat d20 phi0.9 w0.000090 part0 S		WRONG 4e17e9c06c6a9c48 NaN 6.435e-11
+sph	refused->built	sphere0.005 lat d20 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 lat d20 phi0.9 w0.001500 part0 S		WRONG 28e9616f6a4da9dd NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 lat d20 phi0.9 w0.001500 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 lat d30 phi0.9 w0.000090 part0 S		WRONG d02f0b921a3031d5 NaN 6.435e-11
+sph	refused->built	sphere0.005 lat d30 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 lat d30 phi0.9 w0.001500 part0 S		WRONG 6f10db766212281e NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 lat d30 phi0.9 w0.001500 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 lat d7 phi0.3 w0.000090 part0 I		WRONG 829fa04d5893bcf5 NaN 6.435e-11
+sph	refused->built	sphere0.005 lat d7 phi0.3 w0.000090 part0 U		WRONG 19ec24ca7cb63314 NaN 6.435e-11
+sph	refused->built	sphere0.005 lat d7 phi0.3 w0.001500 part0 I		WRONG 4f7d1b83f5b2a6d6 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 lat d7 phi0.3 w0.001500 part0 U		WRONG be3413c9b1679850 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mer d10 phi0.3 w0.000090 part0 S		WRONG 4a84edf768225222 NaN 6.435e-11
+sph	refused->built	sphere0.005 mer d10 phi0.3 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 mer d10 phi0.3 w0.001500 part0 S		WRONG 00e8666036608ff1 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mer d10 phi0.3 w0.001500 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mer d13 phi0.3 w0.000090 part0 S		WRONG b97eecc2b864413e NaN 6.435e-11
+sph	refused->built	sphere0.005 mer d13 phi0.3 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 mer d13 phi0.3 w0.001500 part0 S		WRONG 5782a7a7922b3a62 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mer d13 phi0.3 w0.001500 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mer d13 phi0.9 w0.000090 part0 S		WRONG 5636406b04effb28 NaN 6.435e-11
+sph	refused->built	sphere0.005 mer d13 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 mer d13 phi0.9 w0.001500 part0 I		ok ec677f5fca381339 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mer d13 phi0.9 w0.001500 part0 U		ok 776026bf17ba6b59 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mer d16 phi0.3 w0.000090 part0 S		WRONG 87dc9c95ab3acb72 NaN 6.435e-11
+sph	refused->built	sphere0.005 mer d16 phi0.3 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 mer d16 phi0.3 w0.001500 part0 S		WRONG ce71c5a0769cc7ca NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mer d16 phi0.3 w0.001500 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mer d16 phi0.9 w0.000090 part0 S		WRONG 492e2613a90ff26f NaN 6.435e-11
+sph	refused->built	sphere0.005 mer d16 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 mer d16 phi0.9 w0.001500 part0 I		ok 032a9a3c5b60fcc1 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mer d16 phi0.9 w0.001500 part0 U		ok 69853ff951bffef1 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mer d20 phi0.3 w0.000090 part0 S		WRONG 5fe395046f5520ef NaN 6.435e-11
+sph	refused->built	sphere0.005 mer d20 phi0.3 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 mer d20 phi0.3 w0.001500 part0 S		WRONG 11d2d8d14ea50b58 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mer d20 phi0.3 w0.001500 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mer d20 phi0.9 w0.000090 part0 S		WRONG c1372f50e2a180d5 NaN 6.435e-11
+sph	refused->built	sphere0.005 mer d20 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 mer d20 phi0.9 w0.001500 part0 I		ok 096cdc9c484cc232 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mer d20 phi0.9 w0.001500 part0 U		ok ed98b83476137a29 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mer d30 phi0.9 w0.000090 part0 S		WRONG 186745762c8228ea NaN 6.435e-11
+sph	refused->built	sphere0.005 mer d30 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 mer d30 phi0.9 w0.001500 part0 I		ok f159b93ac0728ec6 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mer d30 phi0.9 w0.001500 part0 U		ok e48393bd6fac0b12 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mer d7 phi0.3 w0.000090 part0 I		WRONG ee2b9b345b0d745f NaN 6.435e-11
+sph	refused->built	sphere0.005 mer d7 phi0.3 w0.000090 part0 U		WRONG b4b141b656fb419e NaN 6.435e-11
+sph	refused->built	sphere0.005 mer d7 phi0.3 w0.001500 part0 I		WRONG c9853381b9db0a63 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mer d7 phi0.3 w0.001500 part0 U		WRONG 91269311047fce1e NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mix d10 phi0.3 w0.000090 part0 S		WRONG d2fcd1dc1e96a22e NaN 6.435e-11
+sph	refused->built	sphere0.005 mix d10 phi0.3 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 mix d10 phi0.3 w0.001500 part0 I		WRONG 1d4f16a4a78fa0f8 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mix d10 phi0.3 w0.001500 part0 U		WRONG 909ba8fa378bf440 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mix d13 phi0.3 w0.000090 part0 S		WRONG da673090e2ac0bf6 NaN 6.435e-11
+sph	refused->built	sphere0.005 mix d13 phi0.3 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 mix d13 phi0.3 w0.001500 part0 I		WRONG d84cf8f806c48727 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mix d13 phi0.3 w0.001500 part0 U		WRONG fd4ea0b63cd28909 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mix d13 phi0.9 w0.000090 part0 S		WRONG 2787aed71ab9b266 NaN 6.435e-11
+sph	refused->built	sphere0.005 mix d13 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 mix d13 phi0.9 w0.001500 part0 I		ok a688564659c00e38 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mix d13 phi0.9 w0.001500 part0 U		ok 590b19c80950ecb2 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mix d16 phi0.3 w0.000090 part0 S		WRONG f709a988e937ef6b NaN 6.435e-11
+sph	refused->built	sphere0.005 mix d16 phi0.3 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 mix d16 phi0.3 w0.001500 part0 I		WRONG 3300f38809e620c8 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mix d16 phi0.3 w0.001500 part0 U		WRONG 9c54410db60a4623 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mix d16 phi0.9 w0.000090 part0 S		WRONG d813c1a40ad2e85e NaN 6.435e-11
+sph	refused->built	sphere0.005 mix d16 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 mix d16 phi0.9 w0.001500 part0 I		ok a3c3a11f57294b9a NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mix d16 phi0.9 w0.001500 part0 U		ok 86f71ae640bdc2d8 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mix d20 phi0.3 w0.000090 part0 S		WRONG 542d0aa896b1138e NaN 6.435e-11
+sph	refused->built	sphere0.005 mix d20 phi0.3 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 mix d20 phi0.3 w0.001500 part0 I		WRONG 89b21eae8804ffea NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mix d20 phi0.3 w0.001500 part0 U		WRONG 0a7769c096dee991 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mix d20 phi0.9 w0.000090 part0 S		WRONG 3768bf1aa8923ccf NaN 6.435e-11
+sph	refused->built	sphere0.005 mix d20 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 mix d20 phi0.9 w0.001500 part0 I		ok 496ee4afb8a94d68 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mix d20 phi0.9 w0.001500 part0 U		ok b9e2efa3ad00dce8 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mix d30 phi0.9 w0.000090 part0 S		WRONG 191da1178e60a187 NaN 6.435e-11
+sph	refused->built	sphere0.005 mix d30 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	sphere0.005 mix d30 phi0.9 w0.001500 part0 I		ok 3b3defeee90381af NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mix d30 phi0.9 w0.001500 part0 U		ok b195495e1cade087 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mix d7 phi0.3 w0.000090 part0 I		WRONG 07ea8a25f7d25e66 NaN 6.435e-11
+sph	refused->built	sphere0.005 mix d7 phi0.3 w0.000090 part0 U		WRONG 5a368289ec02e2cc NaN 6.435e-11
+sph	refused->built	sphere0.005 mix d7 phi0.3 w0.001500 part0 I		WRONG f5067ac68115fb7f NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.005 mix d7 phi0.3 w0.001500 part0 U		WRONG 589fdac141a1aca6 NaN 1.1250000000000001e-9
+sph	refused->built	sphere0.05 lat d10 phi0.3 w0.000900 part0 S		WRONG 4ea3d019e6a5481e NaN 6.435e-8
+sph	refused->built	sphere0.05 lat d10 phi0.3 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 lat d10 phi0.3 w0.015000 part0 S		WRONG 4cd2ed52d31dcccc NaN 1.125e-6
+sph	refused->built	sphere0.05 lat d10 phi0.3 w0.015000 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.125e-6
+sph	refused->built	sphere0.05 lat d13 phi0.3 w0.000900 part0 S		WRONG d0d5f0eb14eda805 NaN 6.435e-8
+sph	refused->built	sphere0.05 lat d13 phi0.3 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 lat d13 phi0.3 w0.015000 part0 S		WRONG 5454d8fce2227704 NaN 1.125e-6
+sph	refused->built	sphere0.05 lat d13 phi0.3 w0.015000 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.125e-6
+sph	refused->built	sphere0.05 lat d13 phi0.9 w0.000900 part0 S		WRONG d1fdb7353684fcc3 NaN 6.435e-8
+sph	refused->built	sphere0.05 lat d13 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 lat d13 phi0.9 w0.015000 part0 S		WRONG 469e33ec2b4a610d NaN 1.125e-6
+sph	refused->built	sphere0.05 lat d13 phi0.9 w0.015000 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.125e-6
+sph	refused->built	sphere0.05 lat d16 phi0.3 w0.000900 part0 S		WRONG 11cc457e5cc82b99 NaN 6.435e-8
+sph	refused->built	sphere0.05 lat d16 phi0.3 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 lat d16 phi0.3 w0.015000 part0 S		WRONG 36978253808dafc2 NaN 1.125e-6
+sph	refused->built	sphere0.05 lat d16 phi0.3 w0.015000 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.125e-6
+sph	refused->built	sphere0.05 lat d16 phi0.9 w0.000900 part0 S		WRONG b590559bd9d1ada7 NaN 6.435e-8
+sph	refused->built	sphere0.05 lat d16 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 lat d16 phi0.9 w0.015000 part0 S		WRONG 0e78c67ca5ab9220 NaN 1.125e-6
+sph	refused->built	sphere0.05 lat d16 phi0.9 w0.015000 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.125e-6
+sph	refused->built	sphere0.05 lat d20 phi0.3 w0.000900 part0 S		WRONG 608bb53ab5363969 NaN 6.435e-8
+sph	refused->built	sphere0.05 lat d20 phi0.3 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 lat d20 phi0.3 w0.015000 part0 S		WRONG 4c4328d6d918daaf NaN 1.125e-6
+sph	refused->built	sphere0.05 lat d20 phi0.3 w0.015000 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.125e-6
+sph	refused->built	sphere0.05 lat d20 phi0.9 w0.000900 part0 S		WRONG cda0d5edd6005811 NaN 6.435e-8
+sph	refused->built	sphere0.05 lat d20 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 lat d20 phi0.9 w0.015000 part0 S		WRONG c9ad2739202ca5b7 NaN 1.125e-6
+sph	refused->built	sphere0.05 lat d20 phi0.9 w0.015000 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.125e-6
+sph	refused->built	sphere0.05 lat d30 phi0.9 w0.000900 part0 S		WRONG be25635a56399821 NaN 6.435e-8
+sph	refused->built	sphere0.05 lat d30 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 lat d30 phi0.9 w0.015000 part0 S		WRONG 8aa94e805b8ad845 NaN 1.125e-6
+sph	refused->built	sphere0.05 lat d30 phi0.9 w0.015000 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.125e-6
+sph	refused->built	sphere0.05 lat d7 phi0.3 w0.000900 part0 I		WRONG c849ffb2bd4a7531 NaN 6.435e-8
+sph	refused->built	sphere0.05 lat d7 phi0.3 w0.000900 part0 U		WRONG cd5cbf5ed39587a0 NaN 6.435e-8
+sph	refused->built	sphere0.05 lat d7 phi0.3 w0.015000 part0 I		WRONG c6998b8eb16497bd NaN 1.125e-6
+sph	refused->built	sphere0.05 lat d7 phi0.3 w0.015000 part0 U		WRONG d208a95dce44cb34 NaN 1.125e-6
+sph	refused->built	sphere0.05 mer d10 phi0.3 w0.000900 part0 S		WRONG 92cbbe6d42dd4349 NaN 6.435e-8
+sph	refused->built	sphere0.05 mer d10 phi0.3 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 mer d10 phi0.3 w0.015000 part0 S		WRONG 93f651fda76f850b NaN 1.125e-6
+sph	refused->built	sphere0.05 mer d10 phi0.3 w0.015000 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.125e-6
+sph	refused->built	sphere0.05 mer d13 phi0.3 w0.000900 part0 S		WRONG e0c2017dc2254e6b NaN 6.435e-8
+sph	refused->built	sphere0.05 mer d13 phi0.3 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 mer d13 phi0.3 w0.015000 part0 S		WRONG baf338ede18ab4e7 NaN 1.125e-6
+sph	refused->built	sphere0.05 mer d13 phi0.3 w0.015000 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.125e-6
+sph	refused->built	sphere0.05 mer d13 phi0.9 w0.000900 part0 S		WRONG 126e6c355f8759da NaN 6.435e-8
+sph	refused->built	sphere0.05 mer d13 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 mer d13 phi0.9 w0.015000 part0 I		ok ea066169018a8a66 NaN 1.125e-6
+sph	refused->built	sphere0.05 mer d13 phi0.9 w0.015000 part0 U		ok 1096a0fe62d31ae0 NaN 1.125e-6
+sph	refused->built	sphere0.05 mer d16 phi0.3 w0.000900 part0 S		WRONG fa50aae2bb9dcb54 NaN 6.435e-8
+sph	refused->built	sphere0.05 mer d16 phi0.3 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 mer d16 phi0.3 w0.015000 part0 S		WRONG 7dbf8fd6068ffe1c NaN 1.125e-6
+sph	refused->built	sphere0.05 mer d16 phi0.3 w0.015000 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.125e-6
+sph	refused->built	sphere0.05 mer d16 phi0.9 w0.000900 part0 S		WRONG 45adc568a05c9732 NaN 6.435e-8
+sph	refused->built	sphere0.05 mer d16 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 mer d16 phi0.9 w0.015000 part0 I		ok 2ff149bbd3accc13 NaN 1.125e-6
+sph	refused->built	sphere0.05 mer d16 phi0.9 w0.015000 part0 U		ok 5da4acbd8cfac39a NaN 1.125e-6
+sph	refused->built	sphere0.05 mer d20 phi0.3 w0.000900 part0 S		WRONG 4870a4cc51c66a33 NaN 6.435e-8
+sph	refused->built	sphere0.05 mer d20 phi0.3 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 mer d20 phi0.3 w0.015000 part0 S		WRONG 25e836ac3d4e7225 NaN 1.125e-6
+sph	refused->built	sphere0.05 mer d20 phi0.3 w0.015000 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.125e-6
+sph	refused->built	sphere0.05 mer d20 phi0.9 w0.000900 part0 S		WRONG 83b6de06ddb59ab6 NaN 6.435e-8
+sph	refused->built	sphere0.05 mer d20 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 mer d20 phi0.9 w0.015000 part0 I		ok c0726931e20220ef NaN 1.125e-6
+sph	refused->built	sphere0.05 mer d20 phi0.9 w0.015000 part0 U		ok e96607ce6df64f41 NaN 1.125e-6
+sph	refused->built	sphere0.05 mer d30 phi0.9 w0.000900 part0 S		WRONG 856976e55aa709b1 NaN 6.435e-8
+sph	refused->built	sphere0.05 mer d30 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 mer d30 phi0.9 w0.015000 part0 I		ok 6d78fc280a0da819 NaN 1.125e-6
+sph	refused->built	sphere0.05 mer d30 phi0.9 w0.015000 part0 U		ok 25495b9d0820ee2d NaN 1.125e-6
+sph	refused->built	sphere0.05 mer d7 phi0.3 w0.000900 part0 I		WRONG 302942305799fa80 NaN 6.435e-8
+sph	refused->built	sphere0.05 mer d7 phi0.3 w0.000900 part0 U		WRONG 93975607eb02e0f0 NaN 6.435e-8
+sph	refused->built	sphere0.05 mer d7 phi0.3 w0.015000 part0 I		WRONG 92e91a855adc2fa7 NaN 1.125e-6
+sph	refused->built	sphere0.05 mer d7 phi0.3 w0.015000 part0 U		WRONG a2f8b1971c02a63d NaN 1.125e-6
+sph	refused->built	sphere0.05 mix d10 phi0.3 w0.000900 part0 S		WRONG c18da19be4b56286 NaN 6.435e-8
+sph	refused->built	sphere0.05 mix d10 phi0.3 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 mix d10 phi0.3 w0.015000 part0 I		WRONG 91648860cb1ea3eb NaN 1.125e-6
+sph	refused->built	sphere0.05 mix d10 phi0.3 w0.015000 part0 U		WRONG 0ca0a3ce7eff6cef NaN 1.125e-6
+sph	refused->built	sphere0.05 mix d13 phi0.3 w0.000900 part0 S		WRONG 45fa06f847a1bcec NaN 6.435e-8
+sph	refused->built	sphere0.05 mix d13 phi0.3 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 mix d13 phi0.3 w0.015000 part0 I		WRONG 824033f0595e128b NaN 1.125e-6
+sph	refused->built	sphere0.05 mix d13 phi0.3 w0.015000 part0 U		WRONG 10e72c0bf3d52d49 NaN 1.125e-6
+sph	refused->built	sphere0.05 mix d13 phi0.9 w0.000900 part0 S		WRONG 062ed3025230b48e NaN 6.435e-8
+sph	refused->built	sphere0.05 mix d13 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 mix d13 phi0.9 w0.015000 part0 I		ok fc511a3a9a9c0b09 NaN 1.125e-6
+sph	refused->built	sphere0.05 mix d13 phi0.9 w0.015000 part0 U		ok 9e4265839c1397e9 NaN 1.125e-6
+sph	refused->built	sphere0.05 mix d16 phi0.3 w0.000900 part0 S		WRONG 9c7e7b0afd47da27 NaN 6.435e-8
+sph	refused->built	sphere0.05 mix d16 phi0.3 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 mix d16 phi0.3 w0.015000 part0 I		WRONG 38724f1b8c1a6738 NaN 1.125e-6
+sph	refused->built	sphere0.05 mix d16 phi0.3 w0.015000 part0 U		WRONG ed97caac0c246374 NaN 1.125e-6
+sph	refused->built	sphere0.05 mix d16 phi0.9 w0.000900 part0 S		WRONG c3f4bb5f1fc45f3f NaN 6.435e-8
+sph	refused->built	sphere0.05 mix d16 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 mix d16 phi0.9 w0.015000 part0 I		ok 1776a6b4898d7ff0 NaN 1.125e-6
+sph	refused->built	sphere0.05 mix d16 phi0.9 w0.015000 part0 U		ok 6cddb55b7bd1a060 NaN 1.125e-6
+sph	refused->built	sphere0.05 mix d20 phi0.3 w0.000900 part0 S		WRONG 6ec5e7270b4ce93c NaN 6.435e-8
+sph	refused->built	sphere0.05 mix d20 phi0.3 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 mix d20 phi0.3 w0.015000 part0 I		WRONG 92ce42c440584316 NaN 1.125e-6
+sph	refused->built	sphere0.05 mix d20 phi0.3 w0.015000 part0 U		WRONG fe86fed9bc906442 NaN 1.125e-6
+sph	refused->built	sphere0.05 mix d20 phi0.9 w0.000900 part0 S		WRONG 4585a30ed0b82816 NaN 6.435e-8
+sph	refused->built	sphere0.05 mix d20 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 mix d20 phi0.9 w0.015000 part0 I		ok 6fbb1ccf5bcf6af7 NaN 1.125e-6
+sph	refused->built	sphere0.05 mix d20 phi0.9 w0.015000 part0 U		ok 9187830f3745824b NaN 1.125e-6
+sph	refused->built	sphere0.05 mix d30 phi0.9 w0.000900 part0 S		WRONG c4a8f0fe07ec8ea1 NaN 6.435e-8
+sph	refused->built	sphere0.05 mix d30 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	sphere0.05 mix d30 phi0.9 w0.015000 part0 I		ok 4b1ae2fa3f3cab64 NaN 1.125e-6
+sph	refused->built	sphere0.05 mix d30 phi0.9 w0.015000 part0 U		ok 9fe3bf88404c52c2 NaN 1.125e-6
+sph	refused->built	sphere0.05 mix d7 phi0.3 w0.000900 part0 I		WRONG e0ef3bd6e08b34f0 NaN 6.435e-8
+sph	refused->built	sphere0.05 mix d7 phi0.3 w0.000900 part0 U		WRONG 0f6dc723d18885ec NaN 6.435e-8
+sph	refused->built	sphere0.05 mix d7 phi0.3 w0.015000 part0 I		WRONG 7718882f5ef5cfed NaN 1.125e-6
+sph	refused->built	sphere0.05 mix d7 phi0.3 w0.015000 part0 U		WRONG 3aaadf57ff420d87 NaN 1.125e-6
+sph	refused->built	torus0.005 in-ring d30 phi0.9 w0.000090 part0 S		WRONG 6ff350fecfe12843 NaN 6.435e-11
+sph	refused->built	torus0.005 in-ring d30 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 in-ring d30 phi0.9 w0.001500 part0 S		WRONG 68c0c0d050995c70 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 in-ring d30 phi0.9 w0.001500 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 in-tube d10 phi0.3 w0.000090 part0 I		WRONG 2993c07e54ff1fc3 NaN 6.435e-11
+sph	refused->built	torus0.005 in-tube d10 phi0.3 w0.000090 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 in-tube d10 phi0.3 w0.000090 part0 U		WRONG 8bc7ccebe08b6c86 NaN 6.435e-11
+sph	refused->built	torus0.005 in-tube d10 phi0.3 w0.001500 part0 I		WRONG a060c5f36ee5ffb0 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 in-tube d10 phi0.3 w0.001500 part0 U		WRONG bfabf5e9e56cb6a7 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 in-tube d13 phi0.3 w0.000090 part0 I		WRONG 9f9688b080dc318f NaN 6.435e-11
+sph	refused->built	torus0.005 in-tube d13 phi0.3 w0.000090 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 in-tube d13 phi0.3 w0.000090 part0 U		WRONG 392ad49c32db6184 NaN 6.435e-11
+sph	refused->built	torus0.005 in-tube d13 phi0.3 w0.001500 part0 I		WRONG 386d5ecaaef505a2 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 in-tube d13 phi0.3 w0.001500 part0 U		WRONG dde23786b80dbc2c NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 in-tube d13 phi0.9 w0.000090 part0 S		WRONG 362adfa3c81844d6 NaN 6.435e-11
+sph	refused->built	torus0.005 in-tube d13 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 in-tube d13 phi0.9 w0.001500 part0 I		WRONG 4a93256516ab8030 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 in-tube d13 phi0.9 w0.001500 part0 U		WRONG 6fead6c386d62887 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 in-tube d16 phi0.3 w0.000090 part0 I		WRONG 186c5b228e70a0df NaN 6.435e-11
+sph	refused->built	torus0.005 in-tube d16 phi0.3 w0.000090 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 in-tube d16 phi0.3 w0.000090 part0 U		WRONG a23143727ca0cf48 NaN 6.435e-11
+sph	refused->built	torus0.005 in-tube d16 phi0.3 w0.001500 part0 I		WRONG 6428a55cd9243780 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 in-tube d16 phi0.3 w0.001500 part0 U		WRONG 8729fcaad7b37a05 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 in-tube d16 phi0.9 w0.000090 part0 S		WRONG c6438f26a5c61f2c NaN 6.435e-11
+sph	refused->built	torus0.005 in-tube d16 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 in-tube d16 phi0.9 w0.001500 part0 I		WRONG 8e0ac9e78dec284e NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 in-tube d16 phi0.9 w0.001500 part0 U		WRONG c32aaad5247a7b93 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 in-tube d20 phi0.3 w0.000090 part0 I		WRONG 98c8c16200811531 NaN 6.435e-11
+sph	refused->built	torus0.005 in-tube d20 phi0.3 w0.000090 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 in-tube d20 phi0.3 w0.000090 part0 U		WRONG 4673758322948fa1 NaN 6.435e-11
+sph	refused->built	torus0.005 in-tube d20 phi0.3 w0.001500 part0 I		WRONG 8dacc79752143810 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 in-tube d20 phi0.3 w0.001500 part0 U		WRONG 9535b2fed6d3759c NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 in-tube d20 phi0.9 w0.000090 part0 S		WRONG 94bc50fc965b64d1 NaN 6.435e-11
+sph	refused->built	torus0.005 in-tube d20 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 in-tube d20 phi0.9 w0.001500 part0 I		WRONG 5077e35e9b82929c NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 in-tube d20 phi0.9 w0.001500 part0 U		WRONG 84e72c5344b22c2f NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 in-tube d30 phi0.9 w0.000090 part0 S		WRONG 87d082f28ad5724c NaN 6.435e-11
+sph	refused->built	torus0.005 in-tube d30 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 in-tube d30 phi0.9 w0.001500 part0 I		WRONG fb5a669099bd9d5d NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 in-tube d30 phi0.9 w0.001500 part0 U		WRONG 77dff7cfd518617d NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 in-tube d7 phi0.3 w0.000090 part0 I		WRONG c567595178dc5bb3 NaN 6.435e-11
+sph	refused->built	torus0.005 in-tube d7 phi0.3 w0.000090 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 in-tube d7 phi0.3 w0.000090 part0 U		WRONG b3b03c33ac634bd4 NaN 6.435e-11
+sph	refused->built	torus0.005 in-tube d7 phi0.3 w0.001500 part0 S		WRONG 00bdb67a1febb3af NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 in-tube d7 phi0.3 w0.001500 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-ring d10 phi0.3 w0.000090 part0 S		WRONG cec760630ea6ab62 NaN 6.435e-11
+sph	refused->built	torus0.005 out-ring d10 phi0.3 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 out-ring d13 phi0.3 w0.000090 part0 S		WRONG e2e6850a97145d24 NaN 6.435e-11
+sph	refused->built	torus0.005 out-ring d13 phi0.3 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 out-ring d13 phi0.9 w0.000090 part0 S		WRONG d2997fd944ed1d53 NaN 6.435e-11
+sph	refused->built	torus0.005 out-ring d13 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 out-ring d16 phi0.3 w0.000090 part0 S		WRONG f0b4e55654ddba41 NaN 6.435e-11
+sph	refused->built	torus0.005 out-ring d16 phi0.3 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 out-ring d16 phi0.9 w0.000090 part0 S		WRONG c3f0518bb5818670 NaN 6.435e-11
+sph	refused->built	torus0.005 out-ring d16 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 out-ring d16 phi0.9 w0.001500 part0 I		ok 0ecb57cefcbe7d32 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-ring d16 phi0.9 w0.001500 part0 U		ok 12322a055d1d2843 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-ring d20 phi0.3 w0.000090 part0 S		WRONG dcfcc501e22c86d9 NaN 6.435e-11
+sph	refused->built	torus0.005 out-ring d20 phi0.3 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 out-ring d20 phi0.9 w0.000090 part0 S		WRONG 40a0f31ded51c40e NaN 6.435e-11
+sph	refused->built	torus0.005 out-ring d20 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 out-ring d20 phi0.9 w0.001500 part0 I		ok 3dffaba5210d5448 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-ring d20 phi0.9 w0.001500 part0 U		ok 387bdd331ada5d5a NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-ring d30 phi0.9 w0.000090 part0 S		WRONG 093e3d1d2a664faa NaN 6.435e-11
+sph	refused->built	torus0.005 out-ring d30 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 out-ring d30 phi0.9 w0.001500 part0 I		ok c710ddbf9b4eb8cb NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-ring d30 phi0.9 w0.001500 part0 U		ok 93216d7540ef5827 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-ring d7 phi0.3 w0.000090 part0 S		WRONG b1f7f9a6c1876638 NaN 6.435e-11
+sph	refused->built	torus0.005 out-ring d7 phi0.3 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d10 phi0.3 w0.000090 part0 I		WRONG 0930ae13e866cd9d NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d10 phi0.3 w0.000090 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d10 phi0.3 w0.000090 part0 U		WRONG 926ec86c81dfee16 NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d10 phi0.3 w0.001500 part0 I		WRONG 6658a4758d9f21c6 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-tube d10 phi0.3 w0.001500 part0 U		WRONG 223f586bfc94ad8f NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-tube d13 phi0.3 w0.000090 part0 I		WRONG 583367567faf743a NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d13 phi0.3 w0.000090 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d13 phi0.3 w0.000090 part0 U		WRONG 521be60c55918757 NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d13 phi0.3 w0.001500 part0 I		WRONG 8c1d0fafff96758a NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-tube d13 phi0.3 w0.001500 part0 U		WRONG 88dedc915fabf032 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-tube d13 phi0.9 w0.000090 part0 S		WRONG 25f7b8cfc0d28b64 NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d13 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d13 phi0.9 w0.001500 part0 S		WRONG 946c046ccdb61f33 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-tube d13 phi0.9 w0.001500 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-tube d16 phi0.3 w0.000090 part0 I		WRONG 6177003367afd906 NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d16 phi0.3 w0.000090 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d16 phi0.3 w0.000090 part0 U		WRONG 7bffe4add9d5570d NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d16 phi0.3 w0.001500 part0 I		WRONG 2905af9f767abc93 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-tube d16 phi0.3 w0.001500 part0 U		WRONG 59065e559a0ab4cd NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-tube d16 phi0.9 w0.000090 part0 S		WRONG dd78a9b62b1b9a31 NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d16 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d16 phi0.9 w0.001500 part0 S		WRONG f4216a6cd3f63e98 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-tube d16 phi0.9 w0.001500 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-tube d20 phi0.3 w0.000090 part0 I		WRONG 1ff334acadae4156 NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d20 phi0.3 w0.000090 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d20 phi0.3 w0.000090 part0 U		WRONG 7096ec9fd28afb4f NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d20 phi0.3 w0.001500 part0 I		WRONG bdc74a337a3c7ba4 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-tube d20 phi0.3 w0.001500 part0 U		WRONG 6c9e8c264b0d457f NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-tube d20 phi0.9 w0.000090 part0 S		WRONG 6aae3927c3df428c NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d20 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d20 phi0.9 w0.001500 part0 S		WRONG 2d7621c7604301b5 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-tube d20 phi0.9 w0.001500 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-tube d30 phi0.9 w0.000090 part0 S		WRONG 03931d81251b0e20 NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d30 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d30 phi0.9 w0.001500 part0 S		WRONG 9652e219db944baa NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-tube d30 phi0.9 w0.001500 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-tube d7 phi0.3 w0.000090 part0 I		WRONG f35a0c35933d699d NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d7 phi0.3 w0.000090 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d7 phi0.3 w0.000090 part0 U		WRONG 1e119b1073ae11fb NaN 6.435e-11
+sph	refused->built	torus0.005 out-tube d7 phi0.3 w0.001500 part0 I		WRONG f43efcb3ed33bcc8 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 out-tube d7 phi0.3 w0.001500 part0 U		WRONG 3698f09e24480586 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-ring d10 phi0.3 w0.000090 part0 I		ok ffc88714cc2e7082 NaN 6.435e-11
+sph	refused->built	torus0.005 top-ring d10 phi0.3 w0.000090 part0 U		ok f9d82bff5b1c725b NaN 6.435e-11
+sph	refused->built	torus0.005 top-ring d10 phi0.3 w0.001500 part0 I		ok 74a27e45dd77584c NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-ring d10 phi0.3 w0.001500 part0 U		ok 870502053630ea4b NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-ring d13 phi0.3 w0.000090 part0 I		ok 58a80e49fa263f4d NaN 6.435e-11
+sph	refused->built	torus0.005 top-ring d13 phi0.3 w0.000090 part0 U		ok b5ad82aafd27716a NaN 6.435e-11
+sph	refused->built	torus0.005 top-ring d13 phi0.3 w0.001500 part0 I		ok 84b620bc0733275f NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-ring d13 phi0.3 w0.001500 part0 U		ok f7da73af581c24d1 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-ring d13 phi0.9 w0.000090 part0 I		ok c4cbf4d95f3ea5df NaN 6.435e-11
+sph	refused->built	torus0.005 top-ring d13 phi0.9 w0.000090 part0 U		ok e8ecde76254635b6 NaN 6.435e-11
+sph	refused->built	torus0.005 top-ring d13 phi0.9 w0.001500 part0 I		ok 2ddf67ca8f7f7c92 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-ring d13 phi0.9 w0.001500 part0 U		ok 0b8d7b2829b66647 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-ring d16 phi0.3 w0.000090 part0 I		ok 7cbc7ae2882c6128 NaN 6.435e-11
+sph	refused->built	torus0.005 top-ring d16 phi0.3 w0.000090 part0 U		ok ebe0ebc42b09c124 NaN 6.435e-11
+sph	refused->built	torus0.005 top-ring d16 phi0.3 w0.001500 part0 I		ok 59777b56fe8738d2 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-ring d16 phi0.3 w0.001500 part0 U		ok 32f82eeb7f1424b1 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-ring d16 phi0.9 w0.000090 part0 I		ok 50b15e125ac79566 NaN 6.435e-11
+sph	refused->built	torus0.005 top-ring d16 phi0.9 w0.000090 part0 U		ok f8e222b3ef50eadd NaN 6.435e-11
+sph	refused->built	torus0.005 top-ring d16 phi0.9 w0.001500 part0 I		ok 9052a6ea2827f37c NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-ring d16 phi0.9 w0.001500 part0 U		ok 8e3fc9f9b508ad68 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-ring d20 phi0.3 w0.000090 part0 I		ok 3ebc62a4b3894024 NaN 6.435e-11
+sph	refused->built	torus0.005 top-ring d20 phi0.3 w0.000090 part0 U		ok ef1cbb44abe6d84b NaN 6.435e-11
+sph	refused->built	torus0.005 top-ring d20 phi0.3 w0.001500 part0 I		ok 4ea2b4e80549558f NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-ring d20 phi0.3 w0.001500 part0 U		ok 730ac6ee99744010 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-ring d20 phi0.9 w0.000090 part0 I		ok 67396c5ddf3ed0fe NaN 6.435e-11
+sph	refused->built	torus0.005 top-ring d20 phi0.9 w0.000090 part0 U		ok fcd4327213b567fa NaN 6.435e-11
+sph	refused->built	torus0.005 top-ring d20 phi0.9 w0.001500 part0 I		ok 3061ed60d03e42a8 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-ring d20 phi0.9 w0.001500 part0 U		ok 7aec59bb61c6a3d7 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-ring d30 phi0.9 w0.000090 part0 I		ok 431aebbd4e370361 NaN 6.435e-11
+sph	refused->built	torus0.005 top-ring d30 phi0.9 w0.000090 part0 U		ok 0b14c387e1076ade NaN 6.435e-11
+sph	refused->built	torus0.005 top-ring d30 phi0.9 w0.001500 part0 I		ok 5431651b5bded1a4 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-ring d30 phi0.9 w0.001500 part0 U		ok 3821692c629d205e NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-ring d7 phi0.3 w0.000090 part0 S		WRONG e01b910c80a65a80 NaN 6.435e-11
+sph	refused->built	torus0.005 top-ring d7 phi0.3 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 top-ring d7 phi0.3 w0.001500 part0 S		WRONG 9627b6d2d690a05a NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-ring d7 phi0.3 w0.001500 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-tube d10 phi0.3 w0.000090 part0 I		WRONG 30283dcc28b17020 NaN 6.435e-11
+sph	refused->built	torus0.005 top-tube d10 phi0.3 w0.000090 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 top-tube d10 phi0.3 w0.000090 part0 U		WRONG b4c1b1cb05b49245 NaN 6.435e-11
+sph	refused->built	torus0.005 top-tube d10 phi0.3 w0.001500 part0 I		WRONG 2cf0d69065208df4 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-tube d10 phi0.3 w0.001500 part0 U		WRONG 9604f6669abe049b NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-tube d13 phi0.3 w0.000090 part0 I		WRONG 8d1500e3a1146376 NaN 6.435e-11
+sph	refused->built	torus0.005 top-tube d13 phi0.3 w0.000090 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 top-tube d13 phi0.3 w0.000090 part0 U		WRONG 88b5b300d024ae75 NaN 6.435e-11
+sph	refused->built	torus0.005 top-tube d13 phi0.3 w0.001500 part0 I		WRONG 25f5f0f7b6d9b7f7 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-tube d13 phi0.3 w0.001500 part0 U		WRONG f0aad2063b2abe82 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-tube d13 phi0.9 w0.000090 part0 S		WRONG 2cc30d58cbdc2255 NaN 6.435e-11
+sph	refused->built	torus0.005 top-tube d13 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 top-tube d13 phi0.9 w0.001500 part0 S		WRONG 07fa2f5f562e54ab NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-tube d13 phi0.9 w0.001500 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-tube d16 phi0.3 w0.000090 part0 I		WRONG 821aeadb05ae935c NaN 6.435e-11
+sph	refused->built	torus0.005 top-tube d16 phi0.3 w0.000090 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 top-tube d16 phi0.3 w0.000090 part0 U		WRONG e4145cb5f13a7e4e NaN 6.435e-11
+sph	refused->built	torus0.005 top-tube d16 phi0.3 w0.001500 part0 I		WRONG 5c5ed2a9ad32eea2 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-tube d16 phi0.3 w0.001500 part0 U		WRONG 6f134f9500e8fc7e NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-tube d16 phi0.9 w0.000090 part0 S		WRONG 8aad5f01853a1399 NaN 6.435e-11
+sph	refused->built	torus0.005 top-tube d16 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 top-tube d16 phi0.9 w0.001500 part0 S		WRONG dfe7c6e17f616b95 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-tube d16 phi0.9 w0.001500 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-tube d20 phi0.3 w0.000090 part0 I		WRONG 315a12a6856f94c9 NaN 6.435e-11
+sph	refused->built	torus0.005 top-tube d20 phi0.3 w0.000090 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 top-tube d20 phi0.3 w0.000090 part0 U		WRONG a5bc516ea7c93ed5 NaN 6.435e-11
+sph	refused->built	torus0.005 top-tube d20 phi0.3 w0.001500 part0 I		WRONG 0697714030557f33 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-tube d20 phi0.3 w0.001500 part0 U		WRONG 13b9c79a59e99c2e NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-tube d20 phi0.9 w0.000090 part0 S		WRONG cafe731c2eebaf33 NaN 6.435e-11
+sph	refused->built	torus0.005 top-tube d20 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 top-tube d20 phi0.9 w0.001500 part0 S		WRONG 5699acdb4b719d66 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-tube d20 phi0.9 w0.001500 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-tube d30 phi0.9 w0.000090 part0 S		WRONG 02c3a630b21fc8ab NaN 6.435e-11
+sph	refused->built	torus0.005 top-tube d30 phi0.9 w0.000090 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 top-tube d30 phi0.9 w0.001500 part0 S		WRONG e8398f82d08c760f NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-tube d30 phi0.9 w0.001500 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-tube d7 phi0.3 w0.000090 part0 I		WRONG f77dc86fbce7138c NaN 6.435e-11
+sph	refused->built	torus0.005 top-tube d7 phi0.3 w0.000090 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-11
+sph	refused->built	torus0.005 top-tube d7 phi0.3 w0.000090 part0 U		WRONG a2cf17128e646097 NaN 6.435e-11
+sph	refused->built	torus0.005 top-tube d7 phi0.3 w0.001500 part0 I		WRONG e527796133c13cd6 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.005 top-tube d7 phi0.3 w0.001500 part0 U		WRONG ef998333932eb3f7 NaN 1.1250000000000001e-9
+sph	refused->built	torus0.05 in-ring d30 phi0.9 w0.000900 part0 S		WRONG 548b5cbb0f0cea43 NaN 6.435e-8
+sph	refused->built	torus0.05 in-ring d30 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 in-ring d30 phi0.9 w0.015000 part0 S		WRONG 38af254cea6a1b13 NaN 1.125e-6
+sph	refused->built	torus0.05 in-ring d30 phi0.9 w0.015000 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.125e-6
+sph	refused->built	torus0.05 in-tube d10 phi0.3 w0.000900 part0 I		WRONG a6d426ed7a2c8bc0 NaN 6.435e-8
+sph	refused->built	torus0.05 in-tube d10 phi0.3 w0.000900 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 in-tube d10 phi0.3 w0.000900 part0 U		WRONG b257adb5d676985e NaN 6.435e-8
+sph	refused->built	torus0.05 in-tube d10 phi0.3 w0.015000 part0 I		WRONG df8ea4111b8af8dc NaN 1.125e-6
+sph	refused->built	torus0.05 in-tube d10 phi0.3 w0.015000 part0 U		WRONG 9504c8877a5c6a77 NaN 1.125e-6
+sph	refused->built	torus0.05 in-tube d13 phi0.3 w0.000900 part0 I		WRONG 1065f372bba32fcb NaN 6.435e-8
+sph	refused->built	torus0.05 in-tube d13 phi0.3 w0.000900 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 in-tube d13 phi0.3 w0.000900 part0 U		WRONG ee072cdac1001423 NaN 6.435e-8
+sph	refused->built	torus0.05 in-tube d13 phi0.3 w0.015000 part0 I		WRONG 26b330ed854dbb3d NaN 1.125e-6
+sph	refused->built	torus0.05 in-tube d13 phi0.3 w0.015000 part0 U		WRONG ccf7e31866903c91 NaN 1.125e-6
+sph	refused->built	torus0.05 in-tube d13 phi0.9 w0.000900 part0 S		WRONG 3ab0b7acc3820050 NaN 6.435e-8
+sph	refused->built	torus0.05 in-tube d13 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 in-tube d13 phi0.9 w0.015000 part0 I		WRONG f9965c9a56444664 NaN 1.125e-6
+sph	refused->built	torus0.05 in-tube d13 phi0.9 w0.015000 part0 U		WRONG 170e5fa20ba7b059 NaN 1.125e-6
+sph	refused->built	torus0.05 in-tube d16 phi0.3 w0.000900 part0 I		WRONG cee74cdf7cfaae7e NaN 6.435e-8
+sph	refused->built	torus0.05 in-tube d16 phi0.3 w0.000900 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 in-tube d16 phi0.3 w0.000900 part0 U		WRONG ce84c930673697dc NaN 6.435e-8
+sph	refused->built	torus0.05 in-tube d16 phi0.3 w0.015000 part0 I		WRONG d308473148859ba5 NaN 1.125e-6
+sph	refused->built	torus0.05 in-tube d16 phi0.3 w0.015000 part0 U		WRONG 57c1f0d339400e16 NaN 1.125e-6
+sph	refused->built	torus0.05 in-tube d16 phi0.9 w0.000900 part0 S		WRONG a05c4a33cb48b3b7 NaN 6.435e-8
+sph	refused->built	torus0.05 in-tube d16 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 in-tube d16 phi0.9 w0.015000 part0 I		WRONG ca17b208011ad6ff NaN 1.125e-6
+sph	refused->built	torus0.05 in-tube d16 phi0.9 w0.015000 part0 U		WRONG 71ada7fd2d3a3ae2 NaN 1.125e-6
+sph	refused->built	torus0.05 in-tube d20 phi0.3 w0.000900 part0 I		WRONG 4b38bb7a5d14ba9e NaN 6.435e-8
+sph	refused->built	torus0.05 in-tube d20 phi0.3 w0.000900 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 in-tube d20 phi0.3 w0.000900 part0 U		WRONG fa70aab741d0b8af NaN 6.435e-8
+sph	refused->built	torus0.05 in-tube d20 phi0.3 w0.015000 part0 I		WRONG 5047068945b2c089 NaN 1.125e-6
+sph	refused->built	torus0.05 in-tube d20 phi0.3 w0.015000 part0 U		WRONG 3689efd5623e1ca8 NaN 1.125e-6
+sph	refused->built	torus0.05 in-tube d20 phi0.9 w0.000900 part0 S		WRONG 5d9a12a1cde20177 NaN 6.435e-8
+sph	refused->built	torus0.05 in-tube d20 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 in-tube d20 phi0.9 w0.015000 part0 I		WRONG 77e1374b0082e1bf NaN 1.125e-6
+sph	refused->built	torus0.05 in-tube d20 phi0.9 w0.015000 part0 U		WRONG e6b69c463169eb6f NaN 1.125e-6
+sph	refused->built	torus0.05 in-tube d30 phi0.9 w0.000900 part0 S		WRONG 6dd4b679b30bc476 NaN 6.435e-8
+sph	refused->built	torus0.05 in-tube d30 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 in-tube d30 phi0.9 w0.015000 part0 I		WRONG 330b3731d06404d7 NaN 1.125e-6
+sph	refused->built	torus0.05 in-tube d30 phi0.9 w0.015000 part0 U		WRONG 2e8cc36c3651d5fd NaN 1.125e-6
+sph	refused->built	torus0.05 in-tube d7 phi0.3 w0.000900 part0 I		WRONG b5d84ddcb28a2d61 NaN 6.435e-8
+sph	refused->built	torus0.05 in-tube d7 phi0.3 w0.000900 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 in-tube d7 phi0.3 w0.000900 part0 U		WRONG 1286db212e5ad4f9 NaN 6.435e-8
+sph	refused->built	torus0.05 in-tube d7 phi0.3 w0.015000 part0 S		WRONG acb3abe7f13ceede NaN 1.125e-6
+sph	refused->built	torus0.05 in-tube d7 phi0.3 w0.015000 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.125e-6
+sph	refused->built	torus0.05 out-ring d10 phi0.3 w0.000900 part0 S		WRONG b5b620b4ec44af5b NaN 6.435e-8
+sph	refused->built	torus0.05 out-ring d10 phi0.3 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 out-ring d13 phi0.3 w0.000900 part0 S		WRONG 7e5b33cf330b4011 NaN 6.435e-8
+sph	refused->built	torus0.05 out-ring d13 phi0.3 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 out-ring d13 phi0.9 w0.000900 part0 S		WRONG c00fb9549def2d19 NaN 6.435e-8
+sph	refused->built	torus0.05 out-ring d13 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 out-ring d16 phi0.3 w0.000900 part0 S		WRONG 4cb0b588535c8328 NaN 6.435e-8
+sph	refused->built	torus0.05 out-ring d16 phi0.3 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 out-ring d16 phi0.9 w0.000900 part0 S		WRONG cfd07d703d09cd19 NaN 6.435e-8
+sph	refused->built	torus0.05 out-ring d16 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 out-ring d16 phi0.9 w0.015000 part0 I		ok 64fb6e11fb607b91 NaN 1.125e-6
+sph	refused->built	torus0.05 out-ring d16 phi0.9 w0.015000 part0 U		ok 68994c9c60147fc5 NaN 1.125e-6
+sph	refused->built	torus0.05 out-ring d20 phi0.3 w0.000900 part0 S		WRONG a73e7e1c14b72efb NaN 6.435e-8
+sph	refused->built	torus0.05 out-ring d20 phi0.3 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 out-ring d20 phi0.9 w0.000900 part0 S		WRONG a42faf074108a819 NaN 6.435e-8
+sph	refused->built	torus0.05 out-ring d20 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 out-ring d20 phi0.9 w0.015000 part0 I		ok c604405abcab53c3 NaN 1.125e-6
+sph	refused->built	torus0.05 out-ring d20 phi0.9 w0.015000 part0 U		ok 46a35bf633d3d054 NaN 1.125e-6
+sph	refused->built	torus0.05 out-ring d30 phi0.9 w0.000900 part0 S		WRONG e823596d5681564c NaN 6.435e-8
+sph	refused->built	torus0.05 out-ring d30 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 out-ring d30 phi0.9 w0.015000 part0 I		ok 7f4ee97488cae53c NaN 1.125e-6
+sph	refused->built	torus0.05 out-ring d30 phi0.9 w0.015000 part0 U		ok d663141a596a85ce NaN 1.125e-6
+sph	refused->built	torus0.05 out-tube d10 phi0.3 w0.000900 part0 I		WRONG d0cee0648d0f6351 NaN 6.435e-8
+sph	refused->built	torus0.05 out-tube d10 phi0.3 w0.000900 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 out-tube d10 phi0.3 w0.000900 part0 U		WRONG 21847364ef1059ae NaN 6.435e-8
+sph	refused->built	torus0.05 out-tube d10 phi0.3 w0.015000 part0 I		WRONG 95d2bac29fccd494 NaN 1.125e-6
+sph	refused->built	torus0.05 out-tube d10 phi0.3 w0.015000 part0 U		WRONG 8e45bf194ae564f1 NaN 1.125e-6
+sph	refused->built	torus0.05 out-tube d13 phi0.3 w0.000900 part0 I		WRONG 1a6983e2ed9ce2bb NaN 6.435e-8
+sph	refused->built	torus0.05 out-tube d13 phi0.3 w0.000900 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 out-tube d13 phi0.3 w0.000900 part0 U		WRONG b5f2fd0122d68040 NaN 6.435e-8
+sph	refused->built	torus0.05 out-tube d13 phi0.3 w0.015000 part0 I		WRONG 668a3dbfb5faea45 NaN 1.125e-6
+sph	refused->built	torus0.05 out-tube d13 phi0.3 w0.015000 part0 U		WRONG 901a10fe2da3c726 NaN 1.125e-6
+sph	refused->built	torus0.05 out-tube d13 phi0.9 w0.000900 part0 S		WRONG 135a55ea683de0f6 NaN 6.435e-8
+sph	refused->built	torus0.05 out-tube d13 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 out-tube d13 phi0.9 w0.015000 part0 S		WRONG 1081e15beac9edb7 NaN 1.125e-6
+sph	refused->built	torus0.05 out-tube d13 phi0.9 w0.015000 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.125e-6
+sph	refused->built	torus0.05 out-tube d16 phi0.3 w0.000900 part0 I		WRONG 5bdef5475b243581 NaN 6.435e-8
+sph	refused->built	torus0.05 out-tube d16 phi0.3 w0.000900 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 out-tube d16 phi0.3 w0.000900 part0 U		WRONG 15a6884aa5336a3f NaN 6.435e-8
+sph	refused->built	torus0.05 out-tube d16 phi0.3 w0.015000 part0 I		WRONG 2b90a9d53d894390 NaN 1.125e-6
+sph	refused->built	torus0.05 out-tube d16 phi0.3 w0.015000 part0 U		WRONG c10e8d419c195e09 NaN 1.125e-6
+sph	refused->built	torus0.05 out-tube d16 phi0.9 w0.000900 part0 S		WRONG 95e996f8525446b1 NaN 6.435e-8
+sph	refused->built	torus0.05 out-tube d16 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 out-tube d16 phi0.9 w0.015000 part0 S		WRONG fa9b08cf57899f1e NaN 1.125e-6
+sph	refused->built	torus0.05 out-tube d16 phi0.9 w0.015000 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.125e-6
+sph	refused->built	torus0.05 out-tube d20 phi0.3 w0.000900 part0 I		WRONG 316320ffe963121a NaN 6.435e-8
+sph	refused->built	torus0.05 out-tube d20 phi0.3 w0.000900 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 out-tube d20 phi0.3 w0.000900 part0 U		WRONG 93f53a74cfc17ebe NaN 6.435e-8
+sph	refused->built	torus0.05 out-tube d20 phi0.3 w0.015000 part0 I		WRONG 9cd4846b732c6bd3 NaN 1.125e-6
+sph	refused->built	torus0.05 out-tube d20 phi0.3 w0.015000 part0 U		WRONG fcb3a49cb8674bcc NaN 1.125e-6
+sph	refused->built	torus0.05 out-tube d20 phi0.9 w0.000900 part0 S		WRONG e0a2ea51ac6bd67a NaN 6.435e-8
+sph	refused->built	torus0.05 out-tube d20 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 out-tube d20 phi0.9 w0.015000 part0 S		WRONG 61471911296f873f NaN 1.125e-6
+sph	refused->built	torus0.05 out-tube d20 phi0.9 w0.015000 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.125e-6
+sph	refused->built	torus0.05 out-tube d30 phi0.9 w0.000900 part0 S		WRONG cf169012f882ca49 NaN 6.435e-8
+sph	refused->built	torus0.05 out-tube d30 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 out-tube d30 phi0.9 w0.015000 part0 S		WRONG 8b334ca6fcbc0722 NaN 1.125e-6
+sph	refused->built	torus0.05 out-tube d30 phi0.9 w0.015000 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.125e-6
+sph	refused->built	torus0.05 out-tube d7 phi0.3 w0.000900 part0 I		WRONG 8e48c49750ab546a NaN 6.435e-8
+sph	refused->built	torus0.05 out-tube d7 phi0.3 w0.000900 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 out-tube d7 phi0.3 w0.000900 part0 U		WRONG 5a6496af9a12664e NaN 6.435e-8
+sph	refused->built	torus0.05 out-tube d7 phi0.3 w0.015000 part0 I		WRONG dd3b344d70d08d88 NaN 1.125e-6
+sph	refused->built	torus0.05 out-tube d7 phi0.3 w0.015000 part0 U		WRONG 59abf448938d321e NaN 1.125e-6
+sph	refused->built	torus0.05 top-ring d10 phi0.3 w0.000900 part0 I		ok aefc8be7c348febf NaN 6.435e-8
+sph	refused->built	torus0.05 top-ring d10 phi0.3 w0.000900 part0 U		ok a4bc140eb5712652 NaN 6.435e-8
+sph	refused->built	torus0.05 top-ring d10 phi0.3 w0.015000 part0 I		ok 38b033a21d11b0b5 NaN 1.125e-6
+sph	refused->built	torus0.05 top-ring d10 phi0.3 w0.015000 part0 U		ok 01e978ddde778be5 NaN 1.125e-6
+sph	refused->built	torus0.05 top-ring d13 phi0.3 w0.000900 part0 I		ok f86f5db7d550dd47 NaN 6.435e-8
+sph	refused->built	torus0.05 top-ring d13 phi0.3 w0.000900 part0 U		ok 94409cd6c3d18077 NaN 6.435e-8
+sph	refused->built	torus0.05 top-ring d13 phi0.3 w0.015000 part0 I		ok d6150d7e490bb008 NaN 1.125e-6
+sph	refused->built	torus0.05 top-ring d13 phi0.3 w0.015000 part0 U		ok 39c44fa15524037d NaN 1.125e-6
+sph	refused->built	torus0.05 top-ring d13 phi0.9 w0.000900 part0 I		ok 4df5453fafb9cbdf NaN 6.435e-8
+sph	refused->built	torus0.05 top-ring d13 phi0.9 w0.000900 part0 U		ok c6b8c8e2604d2ffa NaN 6.435e-8
+sph	refused->built	torus0.05 top-ring d16 phi0.3 w0.000900 part0 I		ok c247ac00d7b0c450 NaN 6.435e-8
+sph	refused->built	torus0.05 top-ring d16 phi0.3 w0.000900 part0 U		ok 61f51aad65f4bb33 NaN 6.435e-8
+sph	refused->built	torus0.05 top-ring d16 phi0.3 w0.015000 part0 I		ok eee9fe6f730b288e NaN 1.125e-6
+sph	refused->built	torus0.05 top-ring d16 phi0.3 w0.015000 part0 U		ok f47f15e684a8d84b NaN 1.125e-6
+sph	refused->built	torus0.05 top-ring d16 phi0.9 w0.000900 part0 I		ok bd06ffe5fa614bfa NaN 6.435e-8
+sph	refused->built	torus0.05 top-ring d16 phi0.9 w0.000900 part0 U		ok e9be52a0b17b779b NaN 6.435e-8
+sph	refused->built	torus0.05 top-ring d16 phi0.9 w0.015000 part0 I		ok cbc24e7093866699 NaN 1.125e-6
+sph	refused->built	torus0.05 top-ring d16 phi0.9 w0.015000 part0 U		ok 127c8c549d21bda4 NaN 1.125e-6
+sph	refused->built	torus0.05 top-ring d20 phi0.3 w0.000900 part0 I		ok 1250e44ef5ba0232 NaN 6.435e-8
+sph	refused->built	torus0.05 top-ring d20 phi0.3 w0.000900 part0 U		ok 767a8e9f042b2b41 NaN 6.435e-8
+sph	refused->built	torus0.05 top-ring d20 phi0.3 w0.015000 part0 I		ok 687e80debfd907e9 NaN 1.125e-6
+sph	refused->built	torus0.05 top-ring d20 phi0.3 w0.015000 part0 U		ok eb8621afda911d94 NaN 1.125e-6
+sph	refused->built	torus0.05 top-ring d20 phi0.9 w0.000900 part0 I		ok 81ec3b8641796260 NaN 6.435e-8
+sph	refused->built	torus0.05 top-ring d20 phi0.9 w0.000900 part0 U		ok 515b23c79fc59499 NaN 6.435e-8
+sph	refused->built	torus0.05 top-ring d20 phi0.9 w0.015000 part0 I		ok ed926a458bcdad8e NaN 1.125e-6
+sph	refused->built	torus0.05 top-ring d20 phi0.9 w0.015000 part0 U		ok 11cd72b7e5a5cf8b NaN 1.125e-6
+sph	refused->built	torus0.05 top-ring d30 phi0.9 w0.000900 part0 I		ok 054352f0c70f8e00 NaN 6.435e-8
+sph	refused->built	torus0.05 top-ring d30 phi0.9 w0.000900 part0 U		ok 55e5afa37b4ac18f NaN 6.435e-8
+sph	refused->built	torus0.05 top-ring d30 phi0.9 w0.015000 part0 I		ok b61c95885162f1c0 NaN 1.125e-6
+sph	refused->built	torus0.05 top-ring d30 phi0.9 w0.015000 part0 U		ok 18cf373059214077 NaN 1.125e-6
+sph	refused->built	torus0.05 top-ring d7 phi0.3 w0.000900 part0 S		WRONG 5fb65b6663034e1c NaN 6.435e-8
+sph	refused->built	torus0.05 top-ring d7 phi0.3 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 top-ring d7 phi0.3 w0.015000 part0 S		WRONG 211e4f2adb0318c1 NaN 1.125e-6
+sph	refused->built	torus0.05 top-ring d7 phi0.3 w0.015000 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.125e-6
+sph	refused->built	torus0.05 top-tube d10 phi0.3 w0.000900 part0 I		WRONG b2039d49fcdc4ca0 NaN 6.435e-8
+sph	refused->built	torus0.05 top-tube d10 phi0.3 w0.000900 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 top-tube d10 phi0.3 w0.000900 part0 U		WRONG 4880d4e067d2afc7 NaN 6.435e-8
+sph	refused->built	torus0.05 top-tube d10 phi0.3 w0.015000 part0 I		WRONG 39def97605751312 NaN 1.125e-6
+sph	refused->built	torus0.05 top-tube d10 phi0.3 w0.015000 part0 U		WRONG b9ddd1d404dfcaed NaN 1.125e-6
+sph	refused->built	torus0.05 top-tube d13 phi0.3 w0.000900 part0 I		WRONG 625b1171e5c8eca7 NaN 6.435e-8
+sph	refused->built	torus0.05 top-tube d13 phi0.3 w0.000900 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 top-tube d13 phi0.3 w0.000900 part0 U		WRONG e7568553a0fd543a NaN 6.435e-8
+sph	refused->built	torus0.05 top-tube d13 phi0.3 w0.015000 part0 I		WRONG 0dd66e753040a4af NaN 1.125e-6
+sph	refused->built	torus0.05 top-tube d13 phi0.3 w0.015000 part0 U		WRONG 166fc726497b11e2 NaN 1.125e-6
+sph	refused->built	torus0.05 top-tube d13 phi0.9 w0.000900 part0 S		WRONG 03b5792e53ef5eca NaN 6.435e-8
+sph	refused->built	torus0.05 top-tube d13 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 top-tube d13 phi0.9 w0.015000 part0 S		WRONG 5e3b2c332677e041 NaN 1.125e-6
+sph	refused->built	torus0.05 top-tube d13 phi0.9 w0.015000 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.125e-6
+sph	refused->built	torus0.05 top-tube d16 phi0.3 w0.000900 part0 I		WRONG cc66350d9b959d0a NaN 6.435e-8
+sph	refused->built	torus0.05 top-tube d16 phi0.3 w0.000900 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 top-tube d16 phi0.3 w0.000900 part0 U		WRONG b0f01df3ba470b67 NaN 6.435e-8
+sph	refused->built	torus0.05 top-tube d16 phi0.3 w0.015000 part0 I		WRONG 85ab1cf704c17a68 NaN 1.125e-6
+sph	refused->built	torus0.05 top-tube d16 phi0.3 w0.015000 part0 U		WRONG 9fd124913e455c57 NaN 1.125e-6
+sph	refused->built	torus0.05 top-tube d16 phi0.9 w0.000900 part0 S		WRONG fd7d02e3811a9878 NaN 6.435e-8
+sph	refused->built	torus0.05 top-tube d16 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 top-tube d16 phi0.9 w0.015000 part0 S		WRONG 1b7292243f7530d4 NaN 1.125e-6
+sph	refused->built	torus0.05 top-tube d16 phi0.9 w0.015000 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.125e-6
+sph	refused->built	torus0.05 top-tube d20 phi0.3 w0.000900 part0 I		WRONG 86ec8e2968f32661 NaN 6.435e-8
+sph	refused->built	torus0.05 top-tube d20 phi0.3 w0.000900 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 top-tube d20 phi0.3 w0.000900 part0 U		WRONG 4f3d5ac11da031fa NaN 6.435e-8
+sph	refused->built	torus0.05 top-tube d20 phi0.3 w0.015000 part0 I		WRONG 36b498fb91a4dd81 NaN 1.125e-6
+sph	refused->built	torus0.05 top-tube d20 phi0.3 w0.015000 part0 U		WRONG cafd12149a7dc54e NaN 1.125e-6
+sph	refused->built	torus0.05 top-tube d20 phi0.9 w0.000900 part0 S		WRONG 7467cd673116517a NaN 6.435e-8
+sph	refused->built	torus0.05 top-tube d20 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 top-tube d20 phi0.9 w0.015000 part0 S		WRONG 44f291b0131e154c NaN 1.125e-6
+sph	refused->built	torus0.05 top-tube d20 phi0.9 w0.015000 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.125e-6
+sph	refused->built	torus0.05 top-tube d30 phi0.9 w0.000900 part0 S		WRONG 68d1d75bd54c491b NaN 6.435e-8
+sph	refused->built	torus0.05 top-tube d30 phi0.9 w0.000900 part0 U		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 top-tube d30 phi0.9 w0.015000 part0 S		WRONG 848806fa006ce0dd NaN 1.125e-6
+sph	refused->built	torus0.05 top-tube d30 phi0.9 w0.015000 part0 U		WRONG 5ee7c7a33da5b75f NaN 1.125e-6
+sph	refused->built	torus0.05 top-tube d4 phi0.3 w0.015000 part0 I		WRONG ebc3ffb3fa9017fb NaN 1.125e-6
+sph	refused->built	torus0.05 top-tube d4 phi0.3 w0.015000 part0 U		WRONG de9b5cbbd5111759 NaN 1.125e-6
+sph	refused->built	torus0.05 top-tube d7 phi0.3 w0.000900 part0 I		WRONG 2f0820f69890c9cb NaN 6.435e-8
+sph	refused->built	torus0.05 top-tube d7 phi0.3 w0.000900 part0 S		WRONG 5ee7c7a33da5b75f NaN 6.435e-8
+sph	refused->built	torus0.05 top-tube d7 phi0.3 w0.000900 part0 U		WRONG cac8dba3ee68cd42 NaN 6.435e-8
+sph	refused->built	torus0.05 top-tube d7 phi0.3 w0.015000 part0 I		WRONG 984825e651df5d12 NaN 1.125e-6
+sph	refused->built	torus0.05 top-tube d7 phi0.3 w0.015000 part0 U		WRONG 7167a866e725d88f NaN 1.125e-6
+sw	refused->built	RVC cyl cube phi0.3 10nm clear int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.3 10nm clear int / both		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.3 10nm clear int / other way		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.3 10nm clear uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl cube phi0.3 10nm clear uni / both		ok f9 v1.570860327e-3
+sw	refused->built	RVC cyl cube phi0.3 10nm clear uni / other way		ok f9 v1.570860327e-3
+sw	refused->built	RVC cyl cube phi0.3 10nm ends int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.3 10nm ends uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl cube phi0.3 10nm swallow int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.3 10nm swallow uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl cube phi0.3 13nm clear int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.3 13nm clear int / both		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.3 13nm clear int / other way		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.3 13nm clear uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl cube phi0.3 13nm clear uni / both		ok f9 v1.570860327e-3
+sw	refused->built	RVC cyl cube phi0.3 13nm clear uni / other way		ok f9 v1.570860327e-3
+sw	refused->built	RVC cyl cube phi0.3 13nm ends int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.3 13nm ends uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl cube phi0.3 13nm swallow int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.3 13nm swallow uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl cube phi0.3 20nm clear int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.3 20nm clear int / both		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.3 20nm clear int / other way		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.3 20nm clear uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl cube phi0.3 20nm clear uni / both		ok f9 v1.570860327e-3
+sw	refused->built	RVC cyl cube phi0.3 20nm clear uni / other way		ok f9 v1.570860327e-3
+sw	refused->built	RVC cyl cube phi0.3 20nm ends int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.3 20nm ends uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl cube phi0.3 20nm swallow int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.3 20nm swallow uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl cube phi0.3 7nm clear int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.3 7nm clear int / both		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.3 7nm clear int / other way		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.3 7nm clear uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl cube phi0.3 7nm clear uni / both		ok f9 v1.570860327e-3
+sw	refused->built	RVC cyl cube phi0.3 7nm clear uni / other way		ok f9 v1.570860327e-3
+sw	refused->built	RVC cyl cube phi0.3 7nm ends int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.3 7nm ends uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl cube phi0.3 7nm swallow int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.3 7nm swallow uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl cube phi0.8 20nm clear int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.8 20nm clear int / both		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.8 20nm clear int / other way		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.8 20nm clear uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl cube phi0.8 20nm clear uni / both		ok f9 v1.570860327e-3
+sw	refused->built	RVC cyl cube phi0.8 20nm clear uni / other way		ok f9 v1.570860327e-3
+sw	refused->built	RVC cyl cube phi0.8 20nm ends int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.8 20nm ends uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl cube phi0.8 20nm swallow int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.8 20nm swallow uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl cube phi0.8 30nm clear int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.8 30nm clear int / both		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.8 30nm clear int / other way		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.8 30nm clear uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl cube phi0.8 30nm clear uni / both		ok f9 v1.570860327e-3
+sw	refused->built	RVC cyl cube phi0.8 30nm clear uni / other way		ok f9 v1.570860327e-3
+sw	refused->built	RVC cyl cube phi0.8 30nm ends int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.8 30nm ends uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl cube phi0.8 30nm swallow int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC cyl cube phi0.8 30nm swallow uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl slim phi0.3 10nm clear int / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC cyl slim phi0.3 10nm clear int / both		ok f11 v6.561197464e-8
+sw	refused->built	RVC cyl slim phi0.3 10nm clear int / other way		ok f11 v6.561197464e-8
+sw	refused->built	RVC cyl slim phi0.3 10nm clear uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl slim phi0.3 10nm clear uni / both		ok f9 v1.570859065e-3
+sw	refused->built	RVC cyl slim phi0.3 10nm clear uni / other way		ok f9 v1.570859065e-3
+sw	refused->built	RVC cyl slim phi0.3 10nm ends int / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC cyl slim phi0.3 10nm ends uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl slim phi0.3 10nm swallow int / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC cyl slim phi0.3 10nm swallow uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl slim phi0.3 13nm clear int / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC cyl slim phi0.3 13nm clear int / both		ok f11 v6.561197464e-8
+sw	refused->built	RVC cyl slim phi0.3 13nm clear int / other way		ok f11 v6.561197464e-8
+sw	refused->built	RVC cyl slim phi0.3 13nm clear uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl slim phi0.3 13nm clear uni / both		ok f9 v1.570859065e-3
+sw	refused->built	RVC cyl slim phi0.3 13nm clear uni / other way		ok f9 v1.570859065e-3
+sw	refused->built	RVC cyl slim phi0.3 13nm ends int / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC cyl slim phi0.3 13nm ends uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl slim phi0.3 13nm swallow int / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC cyl slim phi0.3 13nm swallow uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl slim phi0.3 20nm clear int / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC cyl slim phi0.3 20nm clear int / both		ok f11 v6.561197464e-8
+sw	refused->built	RVC cyl slim phi0.3 20nm clear int / other way		ok f11 v6.561197464e-8
+sw	refused->built	RVC cyl slim phi0.3 20nm clear uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl slim phi0.3 20nm clear uni / both		ok f9 v1.570859065e-3
+sw	refused->built	RVC cyl slim phi0.3 20nm clear uni / other way		ok f9 v1.570859065e-3
+sw	refused->built	RVC cyl slim phi0.3 20nm ends int / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC cyl slim phi0.3 20nm ends uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl slim phi0.3 20nm swallow int / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC cyl slim phi0.3 20nm swallow uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl slim phi0.3 7nm clear int / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC cyl slim phi0.3 7nm clear int / both		ok f11 v6.561197464e-8
+sw	refused->built	RVC cyl slim phi0.3 7nm clear int / other way		ok f11 v6.561197464e-8
+sw	refused->built	RVC cyl slim phi0.3 7nm clear uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl slim phi0.3 7nm clear uni / both		ok f9 v1.570859065e-3
+sw	refused->built	RVC cyl slim phi0.3 7nm clear uni / other way		ok f9 v1.570859065e-3
+sw	refused->built	RVC cyl slim phi0.3 7nm ends int / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC cyl slim phi0.3 7nm ends uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl slim phi0.3 7nm swallow int / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC cyl slim phi0.3 7nm swallow uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl slim phi0.8 20nm clear int / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC cyl slim phi0.8 20nm clear int / both		ok f11 v6.561197464e-8
+sw	refused->built	RVC cyl slim phi0.8 20nm clear int / other way		ok f11 v6.561197464e-8
+sw	refused->built	RVC cyl slim phi0.8 20nm clear uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl slim phi0.8 20nm clear uni / both		ok f9 v1.570859065e-3
+sw	refused->built	RVC cyl slim phi0.8 20nm clear uni / other way		ok f9 v1.570859065e-3
+sw	refused->built	RVC cyl slim phi0.8 20nm ends int / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC cyl slim phi0.8 20nm ends uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl slim phi0.8 20nm swallow int / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC cyl slim phi0.8 20nm swallow uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl slim phi0.8 30nm clear int / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC cyl slim phi0.8 30nm clear int / both		ok f11 v6.561197464e-8
+sw	refused->built	RVC cyl slim phi0.8 30nm clear int / other way		ok f11 v6.561197464e-8
+sw	refused->built	RVC cyl slim phi0.8 30nm clear uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl slim phi0.8 30nm clear uni / both		ok f9 v1.570859065e-3
+sw	refused->built	RVC cyl slim phi0.8 30nm clear uni / other way		ok f9 v1.570859065e-3
+sw	refused->built	RVC cyl slim phi0.8 30nm ends int / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC cyl slim phi0.8 30nm ends uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC cyl slim phi0.8 30nm swallow int / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC cyl slim phi0.8 30nm swallow uni / alone		ok f3 v1.570796327e-3
+sw	refused->built	RVC sphere cube phi0.3 10nm clear sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.3 10nm clear sub / both		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.3 10nm clear sub / other way		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.3 10nm clear uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere cube phi0.3 10nm clear uni / both		ok f6 v6.400000000e-8
+sw	refused->built	RVC sphere cube phi0.3 10nm clear uni / other way		ok f6 v6.400000000e-8
+sw	refused->built	RVC sphere cube phi0.3 10nm ends sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.3 10nm ends uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere cube phi0.3 10nm swallow sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.3 10nm swallow uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere cube phi0.3 13nm clear sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.3 13nm clear sub / both		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.3 13nm clear sub / other way		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.3 13nm clear uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere cube phi0.3 13nm clear uni / both		ok f6 v6.400000000e-8
+sw	refused->built	RVC sphere cube phi0.3 13nm clear uni / other way		ok f6 v6.400000000e-8
+sw	refused->built	RVC sphere cube phi0.3 13nm ends sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.3 13nm ends uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere cube phi0.3 13nm swallow sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.3 13nm swallow uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere cube phi0.3 20nm clear sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.3 20nm clear sub / both		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.3 20nm clear sub / other way		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.3 20nm clear uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere cube phi0.3 20nm clear uni / both		ok f6 v6.400000000e-8
+sw	refused->built	RVC sphere cube phi0.3 20nm clear uni / other way		ok f6 v6.400000000e-8
+sw	refused->built	RVC sphere cube phi0.3 20nm ends sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.3 20nm ends uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere cube phi0.3 20nm swallow sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.3 20nm swallow uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere cube phi0.3 7nm clear int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC sphere cube phi0.3 7nm clear int / both		ok f6 v6.400000000e-8
+sw	refused->built	RVC sphere cube phi0.3 7nm clear int / other way		ok f6 v6.400000000e-8
+sw	refused->built	RVC sphere cube phi0.3 7nm clear uni / alone		ok f1 v5.235987756e-4
+sw	refused->built	RVC sphere cube phi0.3 7nm clear uni / both		ok f7 v5.236627756e-4
+sw	refused->built	RVC sphere cube phi0.3 7nm clear uni / other way		ok f7 v5.236627756e-4
+sw	refused->built	RVC sphere cube phi0.3 7nm ends int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC sphere cube phi0.3 7nm ends uni / alone		ok f1 v5.235987756e-4
+sw	refused->built	RVC sphere cube phi0.3 7nm swallow int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC sphere cube phi0.3 7nm swallow uni / alone		ok f1 v5.235987756e-4
+sw	refused->built	RVC sphere cube phi0.8 20nm clear sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.8 20nm clear sub / both		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.8 20nm clear sub / other way		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.8 20nm clear uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere cube phi0.8 20nm clear uni / both		ok f6 v6.400000000e-8
+sw	refused->built	RVC sphere cube phi0.8 20nm clear uni / other way		ok f6 v6.400000000e-8
+sw	refused->built	RVC sphere cube phi0.8 20nm ends sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.8 20nm ends uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere cube phi0.8 20nm swallow sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.8 20nm swallow uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere cube phi0.8 30nm clear sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.8 30nm clear sub / both		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.8 30nm clear sub / other way		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.8 30nm clear uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere cube phi0.8 30nm clear uni / both		ok f6 v6.400000000e-8
+sw	refused->built	RVC sphere cube phi0.8 30nm clear uni / other way		ok f6 v6.400000000e-8
+sw	refused->built	RVC sphere cube phi0.8 30nm ends sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.8 30nm ends uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere cube phi0.8 30nm swallow sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC sphere cube phi0.8 30nm swallow uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere slim phi0.3 10nm clear sub / alone		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC sphere slim phi0.3 10nm clear uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere slim phi0.3 10nm ends sub / alone		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC sphere slim phi0.3 10nm ends uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere slim phi0.3 10nm swallow sub / alone		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC sphere slim phi0.3 10nm swallow uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere slim phi0.3 13nm clear sub / alone		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC sphere slim phi0.3 13nm clear uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere slim phi0.3 13nm ends sub / alone		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC sphere slim phi0.3 13nm ends uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere slim phi0.3 13nm swallow sub / alone		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC sphere slim phi0.3 13nm swallow uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere slim phi0.3 20nm clear sub / alone		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC sphere slim phi0.3 20nm clear uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere slim phi0.3 20nm ends sub / alone		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC sphere slim phi0.3 20nm ends uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere slim phi0.3 20nm swallow sub / alone		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC sphere slim phi0.3 20nm swallow uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere slim phi0.3 7nm clear int / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC sphere slim phi0.3 7nm clear int / both		ok f11 v6.553136765e-8
+sw	refused->built	RVC sphere slim phi0.3 7nm clear int / other way		ok f11 v6.553136765e-8
+sw	refused->built	RVC sphere slim phi0.3 7nm clear uni / alone		ok f1 v5.235987756e-4
+sw	refused->built	RVC sphere slim phi0.3 7nm clear uni / both		ok f7 v5.236615943e-4
+sw	refused->built	RVC sphere slim phi0.3 7nm clear uni / other way		ok f7 v5.236615943e-4
+sw	refused->built	RVC sphere slim phi0.3 7nm ends int / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC sphere slim phi0.3 7nm ends uni / alone		ok f1 v5.235987756e-4
+sw	refused->built	RVC sphere slim phi0.3 7nm swallow int / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC sphere slim phi0.3 7nm swallow uni / alone		ok f1 v5.235987756e-4
+sw	refused->built	RVC sphere slim phi0.8 20nm clear sub / alone		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC sphere slim phi0.8 20nm clear uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere slim phi0.8 20nm ends sub / alone		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC sphere slim phi0.8 20nm ends uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere slim phi0.8 20nm swallow sub / alone		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC sphere slim phi0.8 20nm swallow uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere slim phi0.8 30nm clear sub / alone		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC sphere slim phi0.8 30nm clear uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere slim phi0.8 30nm ends sub / alone		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC sphere slim phi0.8 30nm ends uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC sphere slim phi0.8 30nm swallow sub / alone		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC sphere slim phi0.8 30nm swallow uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor cube phi0.3 10nm clear sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC tor cube phi0.3 10nm clear sub / both		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC tor cube phi0.3 10nm clear sub / other way		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC tor cube phi0.3 10nm clear uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor cube phi0.3 10nm clear uni / both		ok f6 v6.400000000e-8
+sw	refused->built	RVC tor cube phi0.3 10nm clear uni / other way		ok f6 v6.400000000e-8
+sw	refused->built	RVC tor cube phi0.3 10nm ends sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC tor cube phi0.3 10nm ends uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor cube phi0.3 10nm swallow sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC tor cube phi0.3 10nm swallow uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor cube phi0.3 13nm clear sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC tor cube phi0.3 13nm clear sub / both		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC tor cube phi0.3 13nm clear sub / other way		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC tor cube phi0.3 13nm clear uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor cube phi0.3 13nm clear uni / both		ok f6 v6.400000000e-8
+sw	refused->built	RVC tor cube phi0.3 13nm clear uni / other way		ok f6 v6.400000000e-8
+sw	refused->built	RVC tor cube phi0.3 13nm ends sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC tor cube phi0.3 13nm ends uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor cube phi0.3 13nm swallow sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC tor cube phi0.3 13nm swallow uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor cube phi0.3 20nm clear sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC tor cube phi0.3 20nm clear sub / both		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC tor cube phi0.3 20nm clear sub / other way		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC tor cube phi0.3 20nm clear uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor cube phi0.3 20nm clear uni / both		ok f6 v6.400000000e-8
+sw	refused->built	RVC tor cube phi0.3 20nm clear uni / other way		ok f6 v6.400000000e-8
+sw	refused->built	RVC tor cube phi0.3 20nm ends sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC tor cube phi0.3 20nm ends uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor cube phi0.3 20nm swallow sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC tor cube phi0.3 20nm swallow uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor cube phi0.3 7nm clear sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC tor cube phi0.3 7nm clear sub / both		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC tor cube phi0.3 7nm clear sub / other way		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC tor cube phi0.3 7nm clear uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor cube phi0.3 7nm clear uni / both		ok f6 v6.400000000e-8
+sw	refused->built	RVC tor cube phi0.3 7nm clear uni / other way		ok f6 v6.400000000e-8
+sw	refused->built	RVC tor cube phi0.3 7nm ends sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC tor cube phi0.3 7nm ends uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor cube phi0.3 7nm swallow sub / alone		ok f6 v-6.400000000e-8 CHECK
+sw	refused->built	RVC tor cube phi0.3 7nm swallow uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor cube phi0.8 20nm clear int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC tor cube phi0.8 20nm clear int / both		ok f6 v6.400000000e-8
+sw	refused->built	RVC tor cube phi0.8 20nm clear int / other way		ok f6 v6.400000000e-8
+sw	refused->built	RVC tor cube phi0.8 20nm clear uni / alone		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor cube phi0.8 20nm clear uni / both		ok f7 v2.221300990e-4
+sw	refused->built	RVC tor cube phi0.8 20nm clear uni / other way		ok f7 v2.221300990e-4
+sw	refused->built	RVC tor cube phi0.8 20nm ends int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC tor cube phi0.8 20nm ends uni / alone		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor cube phi0.8 20nm swallow int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC tor cube phi0.8 20nm swallow uni / alone		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor cube phi0.8 30nm clear int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC tor cube phi0.8 30nm clear int / both		ok f6 v6.400000000e-8
+sw	refused->built	RVC tor cube phi0.8 30nm clear int / other way		ok f6 v6.400000000e-8
+sw	refused->built	RVC tor cube phi0.8 30nm clear uni / alone		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor cube phi0.8 30nm clear uni / both		ok f7 v2.221300990e-4
+sw	refused->built	RVC tor cube phi0.8 30nm clear uni / other way		ok f7 v2.221300990e-4
+sw	refused->built	RVC tor cube phi0.8 30nm ends int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC tor cube phi0.8 30nm ends uni / alone		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor cube phi0.8 30nm swallow int / alone		ok f6 v6.400000000e-8
+sw	refused->built	RVC tor cube phi0.8 30nm swallow uni / alone		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor slim phi0.3 10nm clear int / alone		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor slim phi0.3 10nm clear int / both		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor slim phi0.3 10nm clear int / other way		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor slim phi0.3 10nm clear sub / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.3 10nm clear sub / both		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.3 10nm clear sub / other way		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.3 10nm clear uni / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC tor slim phi0.3 10nm clear uni / both		ok f12 v1.283500000e-7
+sw	refused->built	RVC tor slim phi0.3 10nm clear uni / other way		ok f12 v1.283500000e-7
+sw	refused->built	RVC tor slim phi0.3 10nm ends int / alone		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor slim phi0.3 10nm ends sub / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.3 10nm ends uni / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC tor slim phi0.3 10nm swallow int / alone		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor slim phi0.3 10nm swallow sub / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.3 10nm swallow uni / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC tor slim phi0.3 13nm clear int / alone		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor slim phi0.3 13nm clear int / both		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor slim phi0.3 13nm clear int / other way		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor slim phi0.3 13nm clear sub / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.3 13nm clear sub / both		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.3 13nm clear sub / other way		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.3 13nm clear uni / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC tor slim phi0.3 13nm clear uni / both		ok f12 v1.283500000e-7
+sw	refused->built	RVC tor slim phi0.3 13nm clear uni / other way		ok f12 v1.283500000e-7
+sw	refused->built	RVC tor slim phi0.3 13nm ends int / alone		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor slim phi0.3 13nm ends sub / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.3 13nm ends uni / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC tor slim phi0.3 13nm swallow int / alone		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor slim phi0.3 13nm swallow sub / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.3 13nm swallow uni / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC tor slim phi0.3 20nm clear int / alone		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor slim phi0.3 20nm clear int / both		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor slim phi0.3 20nm clear int / other way		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor slim phi0.3 20nm clear sub / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.3 20nm clear sub / both		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.3 20nm clear sub / other way		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.3 20nm clear uni / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC tor slim phi0.3 20nm clear uni / both		ok f12 v1.283500000e-7
+sw	refused->built	RVC tor slim phi0.3 20nm clear uni / other way		ok f12 v1.283500000e-7
+sw	refused->built	RVC tor slim phi0.3 20nm ends int / alone		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor slim phi0.3 20nm ends sub / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.3 20nm ends uni / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC tor slim phi0.3 20nm swallow int / alone		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor slim phi0.3 20nm swallow sub / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.3 20nm swallow uni / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC tor slim phi0.3 7nm clear int / alone		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor slim phi0.3 7nm clear int / both		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor slim phi0.3 7nm clear int / other way		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor slim phi0.3 7nm clear sub / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.3 7nm clear sub / both		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.3 7nm clear sub / other way		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.3 7nm clear uni / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC tor slim phi0.3 7nm clear uni / both		ok f12 v1.283500000e-7
+sw	refused->built	RVC tor slim phi0.3 7nm clear uni / other way		ok f12 v1.283500000e-7
+sw	refused->built	RVC tor slim phi0.3 7nm ends int / alone		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor slim phi0.3 7nm ends sub / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.3 7nm ends uni / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC tor slim phi0.3 7nm swallow int / alone		ok f1 v2.220660990e-4
+sw	refused->built	RVC tor slim phi0.3 7nm swallow sub / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.3 7nm swallow uni / alone		ok f6 v6.435000000e-8
+sw	refused->built	RVC tor slim phi0.8 20nm clear sub / alone		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC tor slim phi0.8 20nm clear sub / both		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC tor slim phi0.8 20nm clear sub / other way		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC tor slim phi0.8 20nm clear uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.8 20nm clear uni / both		ok f6 v6.400000000e-8
+sw	refused->built	RVC tor slim phi0.8 20nm clear uni / other way		ok f6 v6.400000000e-8
+sw	refused->built	RVC tor slim phi0.8 20nm ends sub / alone		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC tor slim phi0.8 20nm ends uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.8 20nm swallow sub / alone		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC tor slim phi0.8 20nm swallow uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.8 30nm clear sub / alone		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC tor slim phi0.8 30nm clear sub / both		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC tor slim phi0.8 30nm clear sub / other way		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC tor slim phi0.8 30nm clear uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.8 30nm clear uni / both		ok f6 v6.400000000e-8
+sw	refused->built	RVC tor slim phi0.8 30nm clear uni / other way		ok f6 v6.400000000e-8
+sw	refused->built	RVC tor slim phi0.8 30nm ends sub / alone		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC tor slim phi0.8 30nm ends uni / alone		ok f0 v0.000000000e0
+sw	refused->built	RVC tor slim phi0.8 30nm swallow sub / alone		ok f6 v-6.435000000e-8 CHECK
+sw	refused->built	RVC tor slim phi0.8 30nm swallow uni / alone		ok f0 v0.000000000e0
+ty	refused->built	T13873 I		OK f6 c0 v3.6275 hae15fff0c3acbff8
+ty	refused->built	T13873 U		OK f2 c0 v0.0000 h6f7887ac01465d23
+ty	refused->built	T16871 I		OK f6 c0 v6.4082 hd75ad3092bbc52b4
+ty	refused->built	T16871 U		OK f2 c0 v0.0000 hd99c7f86a4c47de0
+ty	refused->built	T17513 I		OK f0 c0 v0.0000 h9e3ffab203dab22d
+ty	refused->built	T17513 S		OK f2 c0 v0.0000 hcb2ca3fbc567e966
+ty	refused->built	T1954 I		OK f6 c0 v35.7320 h562667e890e24f14
+ty	refused->built	T1954 U		OK f2 c0 v0.0000 h35560d59e976ca8b
+ty	refused->built	T4445 I		OK f0 c0 v0.0000 h9e3ffab203dab22d
+ty	refused->built	T4445 S		OK f2 c0 v0.0000 ha138b8d05a3e4130
+ty	refused->built	T4543 I		OK f6 c0 v8.2562 h5d4d71bedb611011
+ty	refused->built	T4543 U		OK f2 c0 v0.0000 h465e597edeb8c7ab
+ty	refused->built	T5315 I		OK f6 c0 v1.3856 h54c06765d6674a67
+ty	refused->built	T5315 U		OK f2 c0 v0.0000 hf27ff13827149bb3
+ty	refused->built	T7517 I		OK f6 c0 v4.3691 h2228c044159b549c
+ty	refused->built	T7517 U		OK f2 c0 v0.0000 hda1ee77f057c5fd2
+zt8	refused->built	P 1776 seed138 r3.93e-2 ratio2.43 box1.2e-2,6.8e-3,6.7e-5 under6.9e-5 turn3.21 lean/half-1.02 off0.0e0 slide0.0e0 I		ok0 9e3ffab203dab22d
+zt8	refused->built	P 1776 seed138 r3.93e-2 ratio2.43 box1.2e-2,6.8e-3,6.7e-5 under6.9e-5 turn3.21 lean/half-1.02 off0.0e0 slide0.0e0 S		ok2 528d44cefc3553a8
+zt8	refused->built	P 6115 seed4477 r2.21e-3 ratio1.34 box5.0e-4,1.5e-5,1.7e-4 under1.8e-4 turn0.00 lean/half1.00 off0.0e0 slide0.0e0 I		ok6 bc4174488dc9db03
+zt8	refused->built	P 6115 seed4477 r2.21e-3 ratio1.34 box5.0e-4,1.5e-5,1.7e-4 under1.8e-4 turn0.00 lean/half1.00 off0.0e0 slide0.0e0 U		ok2 180b49fba0e2f99f
+zt8	refused->built	P 7496 seed5858 r3.47e-2 ratio0.45 box5.8e-2,3.6e-5,5.6e-4 under6.4e-4 turn2.84 lean/half1.00 off0.0e0 slide0.0e0 I		ok6 a7c86077d40fd32d
+zt8	refused->built	P 7496 seed5858 r3.47e-2 ratio0.45 box5.8e-2,3.6e-5,5.6e-4 under6.4e-4 turn2.84 lean/half1.00 off0.0e0 slide0.0e0 U		ok7 77ffac54d8ced803
