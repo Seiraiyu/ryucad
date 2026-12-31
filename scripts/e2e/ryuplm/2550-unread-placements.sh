@@ -105,7 +105,8 @@ if [ -z "${RYUCAD_EXE:-}" ]; then
     cd "$top/ryucad"
     gh release download -R Seiraiyu/ryucad -p "*-$t"
     case "$t" in
-        *.zip) unzip -q ./*.zip ;;
+        # Git Bash has no unzip, and its tar reads no zip; Windows' own does.
+        *.zip) "$(cygpath -u "$SYSTEMROOT")/System32/tar.exe" -xf ./*.zip ;;
         *) tar -xzf ./*.tar.gz ;;
     esac
     RYUCAD_EXE=$(ls "$top"/ryucad/*/ryucad "$top"/ryucad/*/ryucad.exe 2>/dev/null | head -n 1)
