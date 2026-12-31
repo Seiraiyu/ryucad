@@ -5314,6 +5314,64 @@ fn where_used_shows_an_assembly() {
     });
 }
 
+/// #1967: an organization's use opens its repository in the browser (here
+/// a record of it).
+#[test]
+fn an_organizations_use_opens_its_repository() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = framed_bolts();
+    let mut h = window(&p);
+    frames(&mut h, bolts_drawn);
+    common::expand_all(&mut h);
+    h.get_by_label("shank (cylinder)").click();
+    show_tab(&mut h, "part");
+    frames(&mut h, |a| {
+        a.opened().ws.idle()
+            && a.opened()
+                .ws
+                .pdm
+                .where_used
+                .as_ref()
+                .is_some_and(|w| w.part == "bolt")
+    });
+    let opened = std::sync::Arc::new(std::sync::Mutex::new(Vec::<String>::new()));
+    let sink = opened.clone();
+    h.state_mut().opener = Box::new(move |u| sink.lock().unwrap().push(u.to_owned()));
+    // The review service's answer, as it arrives.
+    let used = ryucad_app::core::where_used::Use {
+        assembly: "crane".into(),
+        label: None,
+        state: None,
+        count: 2,
+        paths: Vec::new(),
+        folder: None,
+        project_name: None,
+        repo: Some("acme/crane".into()),
+    };
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .pdm
+        .where_used
+        .as_mut()
+        .unwrap()
+        .org = Some(Ok(vec![used]));
+    h.step();
+    h.get_by_label("Open acme/crane").scroll_to_me();
+    for _ in 0..30 {
+        h.step();
+    }
+    h.get_by_label("Open acme/crane").click();
+    h.step();
+    h.step();
+    let opened = opened.lock().unwrap();
+    assert_eq!(opened.len(), 1, "{opened:?}");
+    assert!(opened[0].ends_with("/acme/crane"), "{opened:?}");
+}
+
 #[test]
 fn a_compare_marks_the_bom_tab() {
     let _one = one_at_a_time();
