@@ -982,7 +982,19 @@ fn the_buck_turns_in_3d_with_its_models_at_sixty_frames() {
 /// ryucad's lists are held to). What a frame has beside the list is the
 /// breakout's sheet, still.
 fn list_scrolls(h: &mut Harness<'static, App>, what: &str, info: &eframe::wgpu::AdapterInfo) {
-    let mut times = Vec::new();
+    // The same window, nothing moving: what a frame costs without the
+    // scroll, the picture read back from the GPU included.
+    let mut at_rest: Vec<f64> = (0..60)
+        .map(|_| {
+            let begin = Instant::now();
+            h.step();
+            let _ = h.render();
+            begin.elapsed().as_secs_f64() * 1e3
+        })
+        .collect();
+    at_rest.sort_by(f64::total_cmp);
+    let at_rest = at_rest[at_rest.len() / 2];
+    let (mut times, mut laid) = (Vec::new(), Vec::new());
     let still = h.render().unwrap();
     for f in 0..240 {
         if f == 120 {
@@ -998,16 +1010,19 @@ fn list_scrolls(h: &mut Harness<'static, App>, what: &str, info: &eframe::wgpu::
         });
         let begin = Instant::now();
         h.step();
+        laid.push(begin.elapsed().as_secs_f64() * 1e3);
         let _ = h.render();
         times.push(begin.elapsed().as_secs_f64() * 1e3);
     }
     let mut steady = times[10..].to_vec();
     steady.sort_by(f64::total_cmp);
+    laid.sort_by(f64::total_cmp);
     let (median, worst) = (steady[steady.len() / 2], steady[steady.len() - 1]);
     println!(
-        "{} ({:?}): {what}, median {median:.2} ms, worst {worst:.2} ms; {}",
+        "{} ({:?}): {what}, median {median:.2} ms, worst {worst:.2} ms ({:.2} ms before drawing); at rest {at_rest:.2} ms; {}",
         info.name,
         info.backend,
+        laid[laid.len() / 2],
         load()
     );
     let times = if strict() { 1.0 } else { 10.0 };
