@@ -1,0 +1,37 @@
+name: Bars
+
+# Scratch, never merged: the bits the layout generator hands the kernel, glibc's FMA functions on and off, and one fixed set of input bits fed to it (#2544).
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  bits:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: k, ref: "3d257d7d4319e6bee5cb0d98258818fd0f84fd92" }
+      - uses: actions/checkout@v4
+        with: { path: h, ref: "7e610130c24961764923c0935cd95f8deafe0145" }
+      - uses: actions/checkout@v4
+        with: { path: s }
+      - run: |
+          cp -r h/sets/j2 k/crates/ryukei/tests/; cp h/save/cw1/bits/zz_j2aim.rs k/crates/ryukei/tests/zz_j2bits.rs; cd k; rustup toolchain install
+          cargo test -p ryukei --release --test zz_j2bits --no-run; cp $(ls -t target/release/deps/zz_j2bits-* | grep -v '[.]d$' | head -1) ../bin; sha256sum ../bin
+      - run: |
+          set +e; mkdir o
+          lscpu | grep Model; grep -o -w -m1 'fma' /proc/cpuinfo; ldd --version | head -1
+          python3 -c "print('\n'.join(f'A{i} {o}' for i in range(15000) for o in 'SIU'))" > all
+          go() { J2ALL=1 J2LIST=all LIST=s/in/seeds100 SHARD=0 PART=0 OF=1 PARTS=1 N=100000 RAYON_NUM_THREADS=1 ./bin --nocapture 2>&1 | grep -a '^H \|^IN \|panick' > o/$1; }
+          (export OLDMATH=1 DUMP=1; go fma) & (export OLDMATH=1 DUMP=1 GLIBC_TUNABLES=glibc.cpu.hwcaps=-FMA,-FMA4,-AVX2,-AVX2_Usable,-FMA_Usable; go nofma) &
+          (export FEED=s/in/in.here; go fed) & (export DUMP=1; go ryumath) & wait
+          h() { grep '^H' o/$1 | sort; }; n() { grep '^IN' o/$1 | sort; }
+          for x in fma nofma fed ryumath; do echo "HASHES $x $(h $x | wc -l): differ from this-box $(comm -23 <(h $x) <(sort s/in/here100) | wc -l), from worker-5 $(comm -23 <(h $x) <(sort s/in/w5100) | wc -l)"; done
+          for x in fma nofma; do echo "INPUTS $x lines $(n $x | wc -l), differ from this-box $(comm -23 <(n $x) <(sort s/in/in.here) | wc -l)"; done
+          echo "RYUMATH inputs differ from this box's $(comm -23 <(n ryumath) <(sort s/in/in.ryumath) | wc -l), hashes $(comm -23 <(h ryumath) <(sort s/in/h.ryumath) | wc -l)"
+          diff <(n fma) <(sort s/in/in.here)
+      - uses: actions/upload-artifact@v4
+        with: { name: bits, path: o, retention-days: 7 }
