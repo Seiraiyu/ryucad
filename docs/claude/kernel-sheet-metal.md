@@ -310,3 +310,10 @@ The design is document 1320 in the Coxswain planning project `ryucad-ryukei`; th
 - **Timings** (release, cox-worker-2, one thread, median of three, another session's single-threaded test beside it): a 60 mm bead's tools (piece and cut) take 105-110 ms square at both ends, 111-119 ms square and ramped (45 or 30 deg), 113-126 ms ramped at both ends, flat or round, up or down; a round bead square at both 140-162 ms. A round end on the same bead took 3.7-3.8 s then (#1541; glued since ryukei 37). The press adds 0-20 ms.
 - **Goldens.** ryukei's `bead_ends` section is new (a round bead square at both ends, a flat one standing down ramped then square, a round bead open then square beside an offset strip); nothing else moved.
 
+## Cuts through a form's floor (decided in ryucad 65, #2244)
+
+- **The fault.** A hole through an offset's raised plate meets only the form's faces, which recognition sets aside, so its walls joined no flange: `Disconnected` on a flat part, `NotSheet` naming a wall on a bent one.
+- **What is one** (`sheet_metal::cuts`). Faces joined to each other and otherwise only to planar faces of one form, those on two parallel planes facing apart, every wall certainly in the slab between them (`slab::face_within`). The sheet itself never qualifies, since its flanges' sides don't lie between a form's two planes. The floor must be parallel to the form's flange, else `NotSheet` names a wall. A cut reaching a ramp, or stopping inside the floor, is refused as before.
+- **Where it goes.** `FormIn.cuts` (left out of `Debug` when empty, so uncut models hash as before): the walls are set aside with the form and move with its flange. The caller's `Form` doesn't list them; they are found from the body each time.
+- **The flat.** `pattern` and `redraw_with` draw each cut as a hole, by its edges on the floor's face the viewer sees, for forms pressed into the drawn faces. The floor is parallel to the flat, so the shape is true.
+- **Not taken on.** Pressing a form over an existing hole is still `FormOffFlange` (#2639).

@@ -1394,6 +1394,12 @@ impl Workspace {
         self.answer(inner, r);
     }
 
+    /// Hands the window a notification as if it came now: a test's late one.
+    #[doc(hidden)]
+    pub fn hear(&mut self, method: &str, params: &Value) {
+        self.noted(method, params);
+    }
+
     fn noted(&mut self, method: &str, params: &Value) {
         match method {
             "measure.changed" => {

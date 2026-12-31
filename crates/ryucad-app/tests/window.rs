@@ -1789,7 +1789,16 @@ fn the_activity_tab_undoes_and_ctrl_z_does_too() {
     let mut h = window(&p);
     frames(&mut h, loaded);
     p.ok(&["feature", "edit", "p", "boss", "--param", "radius=5"]);
-    frames(&mut h, |a| !a.opened().ws.activity.entries.is_empty());
+    // The edit's own entry: the part's making may be listed before it
+    // comes (#2573).
+    frames(&mut h, |a| {
+        a.opened()
+            .ws
+            .activity
+            .entries
+            .iter()
+            .any(|e| e["method"] == "feature.edit")
+    });
     h.step();
     // It names what it changed, as a chip (the part's making has one too).
     assert!(h.get_all_by_label("p/boss").count() >= 2);
@@ -10229,8 +10238,10 @@ fn a_half_typed_reply_survives_view_and_scrolling() {
     h.state_mut().opened_mut().ws.set_mode(mode);
     h.run_steps(3);
     assert_eq!(typed(&h).as_deref(), Some("Which ed"));
-    // A thousand newer ones: the first is at the end, and not drawn.
-    {
+    // A thousand newer ones: the first is at the end, and not drawn. Its
+    // own ID is drawn at random, so it is kept by name: one starting with
+    // `n` went with the thousand.
+    let first = {
         let a = &mut h.state_mut().opened_mut().ws.annotations;
         let e = a.all.values().next().unwrap().clone();
         for k in 0..1000 {
@@ -10240,13 +10251,14 @@ fn a_half_typed_reply_survives_view_and_scrolling() {
             a.all.insert(e.id.clone(), e);
         }
         a.generation += 1;
-    }
+        e.id
+    };
     h.run_steps(5);
     let drawn = h.state().opened().kept.annotations.entries.drawn;
     assert!((1..20).contains(&drawn), "{drawn} drawn");
     assert!(h.query_by_label("Reply to #1").is_none());
     let a = &mut h.state_mut().opened_mut().ws.annotations;
-    a.all.retain(|id, _| !id.starts_with('n'));
+    a.all.retain(|id, _| *id == first);
     a.generation += 1;
     h.run_steps(5);
     assert_eq!(typed(&h).as_deref(), Some("Which ed"));

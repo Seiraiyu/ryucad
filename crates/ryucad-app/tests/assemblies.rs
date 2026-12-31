@@ -257,6 +257,118 @@ fn shown_of(p: &Project) -> serde_json::Value {
         .unwrap()
 }
 
+/// The window as the session tells of it now, to hand over later as a
+/// notification that comes late.
+fn told(p: &Project) -> serde_json::Value {
+    let all = p.ok(&["participants"]);
+    let me = (all["participants"].as_array().unwrap().iter())
+        .find(|x| x["kind"] == "human")
+        .expect("the window");
+    serde_json::json!({ "participant": me })
+}
+
+/// #2666: a window's answers and its notifications come on two
+/// connections, so one of a change before its last may come after that
+/// one's answer. Each setting the window follows is changed, answered, and
+/// then the participant as it was before is heard: nothing goes back.
+#[test]
+fn a_late_notification_undoes_nothing_the_window_did_since() {
+    let p = with_motions();
+    let steps = r#"[{"instances": ["b2"], "translate": [0, 0, 10]}]"#;
+    p.ok(&["explode", "save", "frame", "apart", "--steps", steps]);
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    let b2 = key("frame", "b2/shank");
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && ws.model.meshes.contains_key(&b2)));
+    // The assembly shown is the one its explodes and motions are of.
+    ws.set_focus(Some("frame".into()));
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()
+        && ws.assembly.explodes.part.is_some()
+        && ws.assembly.motions.part.is_some()));
+    let agent = p.ok(&["participants"])["participants"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["kind"] == "agent")
+        .map(|x| x["id"].as_str().unwrap().to_owned())
+        .expect("the CLI's agent");
+    ws.show_motion(Some("lift"), Some(0.25), Some(false), false);
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()
+        && ws.assembly.motions.shown.is_some()
+        && ws.assembly.motions.frames.is_some()));
+
+    type Do = Box<dyn Fn(&mut Workspace)>;
+    type Is = Box<dyn Fn(&Workspace) -> bool>;
+    let whom = agent.clone();
+    let cases: Vec<(&str, Do, Is)> = vec![
+        (
+            "Play",
+            Box::new(|ws| ws.play_motion(true)),
+            Box::new(|ws| ws.assembly.motions.playing()),
+        ),
+        (
+            "Pause",
+            Box::new(|ws| ws.play_motion(false)),
+            Box::new(|ws| {
+                (ws.assembly.motions.shown.as_ref()).is_some_and(|m| !m.playing)
+                    && !ws.assembly.motions.playing()
+            }),
+        ),
+        (
+            "an explode",
+            Box::new(|ws| ws.show_explode(Some("apart"), Some(1.0), false)),
+            Box::new(|ws| {
+                ws.assembly.explodes.shown.is_some() && ws.assembly.motions.shown.is_none()
+            }),
+        ),
+        (
+            "a section",
+            Box::new(|ws| ws.add_section("xy")),
+            Box::new(|ws| ws.view.sections.planes.len() == 1),
+        ),
+        (
+            "a hide",
+            Box::new(|ws| {
+                let b1 = vec!["frame/b1".to_owned()];
+                ws.set_visibility(b1, Vec::new(), Vec::new(), false);
+            }),
+            Box::new(|ws| ws.model.hidden.contains("frame/b1")),
+        ),
+        (
+            "X-ray",
+            Box::new(|ws| ws.set_xray(true)),
+            Box::new(|ws| ws.model.xray),
+        ),
+        (
+            "a part made see-through",
+            Box::new(|ws| ws.set_see_through("frame/b2", false)),
+            Box::new(|ws| ws.model.see_through.contains("frame/b2")),
+        ),
+        (
+            "following",
+            Box::new(move |ws| ws.follow(Some(agent.clone()))),
+            Box::new(move |ws| ws.session.following.as_deref() == Some(whom.as_str())),
+        ),
+    ];
+    let mut undone = Vec::new();
+    for (what, change, is) in cases {
+        let before = told(&p);
+        change(&mut ws);
+        assert!(ws.wait_until(WAIT, |ws| ws.idle() && is(ws)), "{what}");
+        let started = ws.assembly.motions.started;
+        ws.hear("participant.changed", &before);
+        if !is(&ws) || ws.assembly.motions.started != started {
+            undone.push(what);
+        }
+        // What comes after it is heard as ever.
+        ws.hear("participant.changed", &told(&p));
+        assert!(is(&ws), "{what}");
+    }
+    assert!(undone.is_empty(), "a late notification undid {undone:?}");
+    // And so is an agent's change to the window.
+    p.ok(&["xray", "off"]);
+    assert!(ws.wait_until(WAIT, |ws| !ws.model.xray));
+}
+
 #[test]
 fn the_window_shows_plays_and_follows_a_participants_motion() {
     let p = with_motions();

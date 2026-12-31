@@ -567,7 +567,9 @@ pub struct FeatureFields {
     /// A mate's first connector: an entity of an occurrence,
     /// `<assembly>/<instance>[/…]/<solid>/<name>`, or an occurrence's own
     /// frame, `<assembly>/<instance>[/…]`. A path may start at a pattern's
-    /// copy, `<pattern>:<i>/<seed>`.
+    /// copy, `<pattern>:<i>/<seed>`. A cylindrical or conical face's
+    /// connector is the foot of the part's origin on its axis, not the
+    /// face's end; `a_offset` moves it along the axis.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub a: Option<String>,
     /// A mate's second connector, as `a`; its frame follows `a`'s.
