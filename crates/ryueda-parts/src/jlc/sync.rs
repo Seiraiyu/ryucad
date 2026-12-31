@@ -31,7 +31,9 @@ pub fn sync(
     progress(0, 0, "manifest.json")?;
     let raw = get("manifest.json")?;
     let m = Manifest::read(&raw).map_err(|e| e.with("file", "manifest.json"))?;
-    let total = 2 + m.shards().count();
+    let files = 2 + m.shards().count();
+    // The index's own steps count from the start (#1902).
+    let total = files + super::index::STEPS;
     let mut bytes = raw.len() as u64;
     progress(1, total, &m.attributes_lut)?;
     let lut_raw = get(&m.attributes_lut)?;
@@ -48,12 +50,16 @@ pub fn sync(
         records.extend(rows.records);
     }
     call.go_on()?;
-    super::index::install(root, &records, now, &m.created)?;
+    let mut done = files;
+    super::index::install(root, &records, now, &m.created, &mut |item| {
+        done += 1;
+        progress(done - 1, total, item)
+    })?;
     // As the index counts them: a key the catalogue gives twice is kept once.
     let parts = super::index::read(root)?.map_or(0, |i| i.meta.parts);
     Ok(Synced {
         parts,
-        files: total as u64,
+        files: files as u64,
         bytes,
         skipped_rows: skipped,
         created: m.created.clone(),
@@ -87,13 +93,24 @@ mod tests {
         .unwrap();
         assert_eq!((out.parts, out.files, out.skipped_rows), (5, 5, 0));
         assert!(out.bytes > 0);
-        assert_eq!(steps.len(), 5);
+        let total = 5 + index::STEPS;
+        assert_eq!(steps.len(), total);
         assert_eq!(
             steps[0],
             (0, 0, "manifest.json".to_owned()),
             "the total is known once the manifest is in"
         );
-        assert_eq!(steps[4], (4, 5, "components-regs-001.jsonl.gz".to_owned()));
+        assert_eq!(
+            steps[4],
+            (4, total, "components-regs-001.jsonl.gz".to_owned())
+        );
+        // Then the index, a step a category, to the end (#1902).
+        assert_eq!(steps[5], (5, total, "index: resistor".to_owned()));
+        assert_eq!(
+            steps[total - 1],
+            (total - 1, total, "index: part numbers".to_owned())
+        );
+        assert!(steps.windows(2).all(|w| w[0].0 + 1 == w[1].0));
         let idx = index::read(&root).unwrap().unwrap();
         assert_eq!((idx.meta.parts, idx.meta.fetched_at), (5, 5_000));
         assert_eq!(idx.meta.categories["capacitor"], 2);
@@ -113,6 +130,21 @@ mod tests {
                 } else {
                     Ok(())
                 }
+            },
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::Cancelled);
+        assert_eq!(index::read(&root).unwrap().unwrap().meta.fetched_at, 5_000);
+        // Stopped while the index is built: the same.
+        let e = sync(
+            &fake,
+            testing::BASE,
+            &root,
+            6_000,
+            &Call::default(),
+            &mut |_, _, item| match item {
+                "index: capacitor" => Err(Error::new(Code::Cancelled, "cancelled")),
+                _ => Ok(()),
             },
         )
         .unwrap_err();

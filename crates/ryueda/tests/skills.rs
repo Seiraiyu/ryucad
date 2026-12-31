@@ -72,6 +72,24 @@ fn every_json_op_block_is_a_request() {
     assert!(bad.is_empty(), "{bad:#?}");
 }
 
+/// #1901: the guide's pin table is one `--pins` reads.
+#[test]
+fn every_pin_table_reads() {
+    let mut seen = 0;
+    for (path, text) in files() {
+        for b in testing::blocks(text)
+            .into_iter()
+            .filter(|b| b.lang == "csv")
+        {
+            seen += 1;
+            let pins = ryueda::pintable::read(&b.body)
+                .unwrap_or_else(|e| panic!("{path}:{}: {}", b.line, e.message));
+            assert_eq!(pins.len() + 1, b.body.trim().lines().count(), "{path}");
+        }
+    }
+    assert!(seen >= 1, "the guide shows a pin table");
+}
+
 /// The fixtures `run=` blocks name.
 const FIXTURES: [&str; 2] = ["kicad-files", "divider"];
 

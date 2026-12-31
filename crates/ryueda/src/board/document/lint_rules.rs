@@ -34,6 +34,13 @@ fn at_of(doc: &Document, k: Key) -> Option<[i64; 2]> {
         .or_else(|| doc.annotations.get(&k).and_then(|a| a.at))
 }
 
+/// `mm` away from zero to the micrometre a place is written to: a move
+/// back inside rounded short would leave its box outside still. What
+/// `inside` allows is no step.
+fn whole(mm: f64) -> f64 {
+    (mm.abs() * 1000.0 - 1e-3).ceil().max(0.0).copysign(mm) / 1000.0
+}
+
 fn moved(k: Key, at: [i64; 2], by: [f64; 2]) -> Value {
     json!([{"op": "move", "id": k.to_string(), "at": [at[0] + nm(by[0]), at[1] + nm(by[1])]}])
 }
@@ -105,7 +112,7 @@ pub(crate) fn shared(doc: &Document, inp: &Inputs, built: &Built, out: &mut Vec<
                 dy = top - bx[0][1] + 2.0;
             }
             let fixes = at_of(doc, *k)
-                .map(|at| vec![moved(*k, at, [dx, dy])])
+                .map(|at| vec![moved(*k, at, [whole(dx), whole(dy)])])
                 .unwrap_or_default();
             out.push(Raw {
                 code: "dwg_outside",
@@ -217,6 +224,41 @@ pub(crate) fn board(doc: &Document, inp: &Inputs, out: &mut Vec<Raw>) {
                     fixes: add(json!({"type": "table", "sheet": s1.to_string(), "table": "bom"})),
                 });
             }
+            // #1905: one finding a document, not one a part.
+            let bom = doc
+                .annotations
+                .values()
+                .find(|a| a.kind == AnnType::Table && a.table == Some(TableKind::Bom));
+            let mut unnumbered: Vec<&str> = inp
+                .bom
+                .iter()
+                .filter(|l| l.quantity > 0)
+                .filter(|l| l.columns.get("mpn").is_none_or(|m| m.trim().is_empty()))
+                .filter_map(|l| l.columns.get("refdes"))
+                .flat_map(|r| r.split(','))
+                .map(str::trim)
+                .filter(|r| !r.is_empty())
+                .collect();
+            unnumbered.sort_by_cached_key(|r| crate::pdm::bom::designator_key(r));
+            if let Some(t) = bom
+                && !unnumbered.is_empty()
+            {
+                let named = unnumbered[..unnumbered.len().min(10)].join(", ");
+                let more = match unnumbered.len().saturating_sub(10) {
+                    0 => String::new(),
+                    n => format!(" and {n} more"),
+                };
+                out.push(Raw {
+                    code: "dwg_part_number_missing",
+                    sheet: doc.sheet_of(t).unwrap_or(s1),
+                    message: format!(
+                        "{} part(s) in the BOM table have no part number: {named}{more}",
+                        unnumbered.len()
+                    ),
+                    details: vec![("parts", json!(unnumbered))],
+                    fixes: vec![],
+                });
+            }
         }
         DocType::Custom => {}
     }
@@ -225,6 +267,7 @@ pub(crate) fn board(doc: &Document, inp: &Inputs, out: &mut Vec<Raw>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::board::document::TableKind;
     use crate::board::document::build::tests::{doc, inputs};
 
     const CROWDED: &str = r#"{"kind":"ryueda.board-document","format":1,"name":"Fab","type":"custom",
@@ -302,6 +345,111 @@ mod tests {
         let mut raw = Vec::new();
         board(&custom, &i, &mut raw);
         assert!(raw.is_empty());
+    }
+
+    /// #1905: every fitted part with no part number is one finding.
+    #[test]
+    fn parts_without_a_number_are_one_warning() {
+        let mut i = inputs();
+        let line =
+            |refdes: &str, dnp: &str, quantity: u64, mpn: Option<&str>| ryupdm::lines::Line {
+                key: refdes.into(),
+                part: refdes.into(),
+                project: None,
+                revision: "working".into(),
+                quantity,
+                properties: Default::default(),
+                defaulted: Vec::new(),
+                columns: [("refdes", Some(refdes)), ("dnp", Some(dnp)), ("mpn", mpn)]
+                    .into_iter()
+                    .filter_map(|(k, v)| Some((k.to_owned(), v?.to_owned())))
+                    .collect(),
+            };
+        i.bom = vec![
+            line("C2, C10", "C9", 2, None),
+            line("C1", "", 1, None),
+            line("U1", "", 1, Some("RP2040")),
+            line("", "R7", 0, None),
+        ];
+        let asm = |kind: &str, table: &str| {
+            doc(&format!(
+                r#"{{"kind":"ryueda.board-document","format":1,"name":"Asm","type":"{kind}",
+              "sheets":{{"s1":{{"size":"ansi_b"}},"s2":{{"size":"ansi_b"}}}},
+              "views":{{"v1":{{"sheet":"s1","content":"assembly"}}}},
+              "annotations":{{"t1":{{"type":"table","sheet":"s2","table":"{table}"}}}}}}"#
+            ))
+        };
+        let found = |d: &Document, i: &Inputs| -> Vec<Raw> {
+            let mut raw = Vec::new();
+            board(d, i, &mut raw);
+            raw.retain(|r| r.code == "dwg_part_number_missing");
+            raw
+        };
+        let raw = found(&asm("assembly", "bom"), &i);
+        assert_eq!(raw.len(), 1);
+        assert_eq!(raw[0].sheet.to_string(), "s2", "the BOM table's sheet");
+        assert_eq!(
+            raw[0].message,
+            "3 part(s) in the BOM table have no part number: C1, C2, C10"
+        );
+        assert_eq!(raw[0].details, [("parts", json!(["C1", "C2", "C10"]))]);
+        assert!(raw[0].fixes.is_empty(), "only the designer knows it");
+        assert!(
+            found(&asm("assembly", "dnp"), &i).is_empty(),
+            "no BOM table"
+        );
+        assert!(found(&asm("fabrication", "bom"), &i).is_empty());
+        // Ten are named; all are in the details.
+        i.bom = (1..=12)
+            .map(|n| line(&format!("R{n}"), "", 1, Some("")))
+            .collect();
+        let raw = found(&asm("assembly", "bom"), &i);
+        assert!(
+            raw[0].message.ends_with("R10 and 2 more"),
+            "{}",
+            raw[0].message
+        );
+        assert_eq!(raw[0].details[0].1.as_array().unwrap().len(), 12);
+        i.bom.clear();
+        assert!(found(&asm("assembly", "bom"), &i).is_empty());
+    }
+
+    /// #1905: a DNP table placed by its columns alone ran its title past
+    /// the frame, and nothing said so.
+    #[test]
+    fn a_tables_title_past_the_frame_is_outside() {
+        let d = doc(
+            r#"{"kind":"ryueda.board-document","format":1,"name":"Asm","type":"custom",
+          "sheets":{"s1":{"size":"ansi_b"}},
+          "annotations":{"t1":{"type":"table","sheet":"s1","at":[100000000,200000000],"table":"dnp"}}}"#,
+        );
+        let i = inputs();
+        let kind = TableKind::Dnp;
+        let t = crate::board::document::tables::table_of(kind, &d, &i);
+        let columns: f64 = t.widths().iter().sum();
+        let right = crate::board::document::build::build(&d, &i).sheets[0].area[1][0];
+        let mut d = d;
+        let k = Key::parse("t1", crate::board::document::LETTERS).unwrap();
+        // Its columns end 1 mm inside the frame.
+        d.annotations.get_mut(&k).unwrap().at =
+            Some([((right - columns - 1.0) * 1e6) as i64, 200_000_000]);
+        let outside = |d: &Document| {
+            let mut raw = Vec::new();
+            shared(
+                d,
+                &i,
+                &crate::board::document::build::build(d, &i),
+                &mut raw,
+            );
+            raw.retain(|r| r.code == "dwg_outside");
+            raw
+        };
+        let raw = outside(&d);
+        assert_eq!(raw.len(), 1);
+        let at = &raw[0].fixes[0][0]["at"];
+        d.annotations.get_mut(&k).unwrap().at =
+            Some([at[0].as_i64().unwrap(), at[1].as_i64().unwrap()]);
+        assert!(outside(&d).is_empty(), "the fix brings it in");
     }
 
     #[test]
