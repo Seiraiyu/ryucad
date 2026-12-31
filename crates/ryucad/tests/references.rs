@@ -506,6 +506,78 @@ fn a_closed_reference_weighs_from_its_mesh_and_an_open_one_is_refused() {
     assert_eq!(e.details["reason"], "open");
 }
 
+/// #1940: a reference's mass is an estimate from its mesh, and says so,
+/// once, naming what gives the exact one; a tolerance asked for is said not
+/// to apply. A healed or modelled solid's says nothing.
+#[test]
+fn a_references_mass_says_it_is_an_estimate() {
+    let (_dir, mut s) = common::project();
+    must(&mut s, "part.create", json!({"part": "disc"}));
+    must(
+        &mut s,
+        "feature.add",
+        json!({"part": "disc", "type": "cylinder", "id": "c",
+               "params": {"radius": "12 mm", "height": "14 mm"}}),
+    );
+    let out = s.root().join("disc.step");
+    must(
+        &mut s,
+        "export",
+        json!({"part": "disc", "out": out.display().to_string()}),
+    );
+    must(
+        &mut s,
+        "import",
+        json!({"path": out.display().to_string(), "part": "plain"}),
+    );
+    let said = |v: &Value| -> Vec<Value> {
+        let all = v["warnings"].as_array().cloned().unwrap_or_default();
+        let ours = all.into_iter().filter(|w| w["code"] == "mass_estimated");
+        ours.collect()
+    };
+    let exact = std::f64::consts::PI * 0.012 * 0.012 * 0.014;
+    let volume = |v: &Value| v["volume"]["m3"].as_f64().unwrap();
+
+    let m = must(&mut s, "mass", json!({"of": "plain"}));
+    let w = said(&m);
+    assert_eq!(w.len(), 1, "{m}");
+    assert_eq!((&w[0]["parts"], &w[0]["solids"]), (&json!(1), &json!(1)));
+    let text = w[0]["message"].as_str().unwrap();
+    assert!(text.contains("ryucad import convert plain"), "{text}");
+    assert!(!text.contains("tolerance"), "{text}");
+    assert!(volume(&m) < exact * (1.0 - 1e-4), "{m}");
+
+    let t = must(&mut s, "mass", json!({"of": "plain", "tolerance": 1e-12}));
+    let text = said(&t)[0]["message"].as_str().unwrap().to_owned();
+    assert!(text.contains("tolerance given doesn't apply"), "{text}");
+
+    // Two of it and a modelled one in an assembly: said once.
+    must(
+        &mut s,
+        "part.create",
+        json!({"part": "rig", "kind": "assembly"}),
+    );
+    for (id, of) in [("a", "plain"), ("b", "plain"), ("c", "disc")] {
+        must(
+            &mut s,
+            "feature.add",
+            json!({"part": "rig", "type": "instance", "id": id, "of": of, "fixed": true}),
+        );
+    }
+    let m = must(&mut s, "mass", json!({"of": "rig"}));
+    let w = said(&m);
+    assert_eq!(w.len(), 1, "{m}");
+    assert_eq!((&w[0]["parts"], &w[0]["solids"]), (&json!(1), &json!(2)));
+
+    // Modelled, and healed: exact, and nothing to say.
+    let m = must(&mut s, "mass", json!({"of": "disc"}));
+    assert!(said(&m).is_empty(), "{m}");
+    must(&mut s, "import.convert", json!({"part": "plain"}));
+    let m = must(&mut s, "mass", json!({"of": "plain"}));
+    assert!(said(&m).is_empty(), "{m}");
+    assert!((volume(&m) - exact).abs() < exact * 1e-8, "{m}");
+}
+
 /// The box of a binary STL's points.
 fn stl_box(bytes: &[u8]) -> ([f32; 3], [f32; 3]) {
     let n = u32::from_le_bytes(bytes[80..84].try_into().unwrap()) as usize;

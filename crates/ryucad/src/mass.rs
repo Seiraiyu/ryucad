@@ -103,6 +103,35 @@ pub(crate) fn uncertain(of: &str, what: &[&str], field: bool) -> Value {
     })
 }
 
+/// `mass_estimated`: the solids of `parts` that are reference imports were
+/// weighed from their display meshes, so `of`'s numbers are off by up to
+/// their bounds, whatever `tolerance` was asked for (#1940).
+fn estimated(
+    of: &str,
+    parts: &std::collections::BTreeSet<&Id>,
+    solids: usize,
+    tolerance: Option<f64>,
+) -> Value {
+    let first = parts.first().expect("a reference");
+    let whose = match parts.len() {
+        1 => format!("{first}'s"),
+        n => format!("{n} parts' ({first} the first)"),
+    };
+    let asked = match tolerance {
+        Some(_) => ", and the tolerance given doesn't apply to it",
+        None => "",
+    };
+    json!({
+        "code": "mass_estimated",
+        "of": of,
+        "parts": parts.len(),
+        "solids": solids,
+        "message": format!(
+            "{of}: an estimate, off by up to its bound: {whose} imported reference is weighed from its display mesh{asked}; for the exact numbers heal it first (ryucad import convert {first})"
+        ),
+    })
+}
+
 /// One solid's share: its part, its properties at the density (1 where
 /// it has none), and where it is.
 struct Share<'a> {
@@ -235,6 +264,7 @@ pub fn run(
     tolerance: Option<f64>,
     rev: Option<&str>,
 ) -> Result<Value> {
+    let asked = tolerance;
     let tolerance = tolerance.unwrap_or(DEFAULT_TOLERANCE);
     if !(tolerance > 0.0 && tolerance < 1e-2) {
         return Err(Error::new(
@@ -437,6 +467,10 @@ pub fn run(
         e.2 = add(e.2, sh.props.mass);
     }
     let mut warnings = skipped;
+    if !references.is_empty() {
+        let solids = located.iter().filter(|l| l.built.reference).count();
+        warnings.push(estimated(of, &references, solids, asked));
+    }
     for l in &sheets {
         warnings.push(json!({
             "code": "mass_sheet_skipped",
