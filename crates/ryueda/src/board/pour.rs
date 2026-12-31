@@ -2233,7 +2233,7 @@ mod tests {
             let f = &s.pours[0];
             let gap = |sh: &Shape| measure::distance(&f.polygons.body(), &Body::of_shape(sh, &BodyOptions::default())).unwrap().nm;
             println!("{part}: pad {} graphic {} drawing {}", gap(&s.pads[0].copper), gap(&s.copper_graphics[0].shape), gap(&s.copper_graphics[1].shape));
-            for x in drc::clearance(&connect("b", &s), &r, drc::Scope::All) { println!("   DRC {:?} {} rule {} dist {}", x.refs, x.code, x.details["rule_nm"], x.details["distance_nm"]); }
+            for x in drc::clearance(&connect("b", &s), &r, drc::Scope::All) { println!("   DRC {:?} {:?} rule {} dist {}", x.refs, x.code, x.details["rule_nm"], x.details["distance_nm"]); }
         }
     }
 
