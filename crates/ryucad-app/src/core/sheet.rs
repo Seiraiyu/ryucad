@@ -165,25 +165,28 @@ pub enum Shown {
     Failed(Error),
 }
 
-/// One row of the bend table as the Part tile writes it:
-/// `up 90° R1 mm, 2.81 mm developed`.
-pub fn bend_text(b: &Bend, unit: ryucad::units::Unit) -> String {
+/// One row of the bend table as the Part tile writes it: its way, angle,
+/// radius and flat length, in `unit`, the last to a hundredth of a
+/// millimetre and written out on hover, so that a narrow panel holds it.
+pub fn bend_cells(b: &Bend, unit: ryucad::units::Unit) -> ([String; 4], Option<String>) {
     let len = |m: f64| format!("{} {}", trim(m / unit.factor()), unit.as_str());
-    let developed = match &b.developed {
-        Ok(d) => format!("{} developed", len(*d)),
-        Err(why) if why.is_empty() => "no developed length".to_owned(),
-        Err(why) => why.clone(),
+    let (flat, why) = match &b.developed {
+        Ok(d) if unit == ryucad::units::Unit::Mm => {
+            let (short, whole) = (format!("{:.2}", d / unit.factor()), len(*d));
+            let short = format!("{} mm", trim(short.parse().unwrap_or_default()));
+            let more = short != whole;
+            (short, more.then_some(whole))
+        }
+        Ok(d) => (len(*d), None),
+        Err(why) if why.is_empty() => ("none".to_owned(), Some("no developed length".to_owned())),
+        Err(why) => ("none".to_owned(), Some(why.clone())),
     };
-    format!(
-        "{} {}° R{}, {developed}",
-        b.direction,
-        trim(b.angle_deg),
-        len(b.radius_m)
-    )
+    let angle = format!("{}°", trim(b.angle_deg));
+    ([b.direction.clone(), angle, len(b.radius_m), flat], why)
 }
 
 /// A number to four decimals, trailing zeros dropped.
-fn trim(x: f64) -> String {
+pub fn trim(x: f64) -> String {
     let s = format!("{x:.4}");
     let s = s.trim_end_matches('0').trim_end_matches('.');
     if s == "-0" {
@@ -358,14 +361,19 @@ mod tests {
         assert_eq!(t.bend_of("p/plate/a2").unwrap().bend, "p/plate/a1");
         assert!(t.bend_of("p/plate/x").is_none());
         let mm = ryucad::units::Unit::Mm;
+        let (cells, why) = bend_cells(&t.bends[0], mm);
+        assert_eq!(cells, ["up", "90°", "1 mm", "2.56 mm"]);
+        assert_eq!(why, None);
+        let mut long = t.bends[0].clone();
+        long.developed = Ok(0.0026075);
+        let (cells, why) = bend_cells(&long, mm);
         assert_eq!(
-            bend_text(&t.bends[0], mm),
-            "up 90° R1 mm, 2.56 mm developed"
+            (cells[3].as_str(), why.as_deref()),
+            ("2.61 mm", Some("2.6075 mm"))
         );
-        assert_eq!(
-            bend_text(&t.bends[1], mm),
-            "down 180° R1 mm, a deduction has no hem"
-        );
+        let (cells, why) = bend_cells(&t.bends[1], mm);
+        assert_eq!(cells, ["down", "180°", "1 mm", "none"]);
+        assert_eq!(why.as_deref(), Some("a deduction has no hem"));
     }
 
     #[test]
