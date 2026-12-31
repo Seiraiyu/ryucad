@@ -571,3 +571,86 @@ fn a_part_dragged_in_the_window_is_moved_and_undone() {
     h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::Z);
     frames(&mut h, |_| std::fs::read(&file).unwrap() == before);
 }
+
+/// The person closes the window: whether it went, or was held.
+fn close(h: &mut Harness<'static, App>) -> bool {
+    let root = h.input_mut().viewports.entry(egui::ViewportId::ROOT);
+    root.or_default().events.push(egui::ViewportEvent::Close);
+    h.step();
+    let root = &h.output().viewport_output[&egui::ViewportId::ROOT];
+    !root.commands.contains(&egui::ViewportCommand::CancelClose)
+}
+
+/// Steps frames until the window closes itself, 30 s at most.
+#[track_caller]
+fn closes_itself(h: &mut Harness<'static, App>) {
+    let end = Instant::now() + Duration::from_secs(30);
+    loop {
+        h.step();
+        let root = &h.output().viewport_output[&egui::ViewportId::ROOT];
+        if root.commands.contains(&egui::ViewportCommand::Close) {
+            assert!(close(h));
+            return;
+        }
+        let w = h.state().opened().unwrap();
+        assert!(Instant::now() < end, "never closed: {:?}", w.writes());
+        std::thread::sleep(Duration::from_millis(20));
+    }
+}
+
+/// Steps frames until the person is asked about the unanswered write.
+#[track_caller]
+fn asked(h: &mut Harness<'static, App>) {
+    let end = Instant::now() + Duration::from_secs(30);
+    while h.query_by_label(ryu_app::closing::TITLE).is_none() {
+        assert!(Instant::now() < end, "never asked");
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    h.step();
+}
+
+/// #2628: an undo sent just before the window closes, while another process
+/// has the project's lock: the window says it isn't saved, and closes once
+/// it is, or at once if the person says so.
+#[test]
+fn a_window_waits_for_an_edit_sent_just_before_it_closes() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    for anyway in [false, true] {
+        let root = breakout(if anyway { "closing-anyway" } else { "closing" });
+        let mut h = window(&root);
+        frames(&mut h, |a| shown(a).is_some());
+        let value = || {
+            let v = agent(&root, "component.show", json!({"component": "breakout/r1"}));
+            v["component"]["value"].clone()
+        };
+        let was = value();
+        agent(
+            &root,
+            "component.edit",
+            json!({"component": "breakout/r1", "value": "47k"}),
+        );
+        assert_ne!(value(), was);
+        frames(&mut h, |a| {
+            a.opened()
+                .is_some_and(|w| w.activity.first().is_some_and(|e| e.undo))
+        });
+        let held = ryu_session::lock::try_take::<ryueda::Eda>(&root, "import.design").unwrap();
+        assert!(held.is_some());
+        h.state_mut().opened_mut().unwrap().undo();
+        assert!(!close(&mut h), "held for the undo");
+        asked(&mut h);
+        if anyway {
+            h.get_by_label(&ryu_app::closing::leave(1)).click();
+            closes_itself(&mut h);
+            assert_ne!(value(), was, "the lock is still held");
+        } else {
+            drop(held);
+            closes_itself(&mut h);
+            assert_eq!(value(), was);
+        }
+    }
+}

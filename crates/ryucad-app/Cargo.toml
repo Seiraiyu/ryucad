@@ -75,6 +75,8 @@ hidapi = { version = "2.6", default-features = false, features = ["macos-shared-
 # Pictures drawn afresh (`ryu_app::testing`).
 ryu-app = { path = "../ryu-app", features = ["testing"] }
 divan = "0.1"
+# The project's write lock, held against the window's daemon (#2628).
+ryu-session = { path = "../ryu-session" }
 # The generated projects of `ryucad::bench`, for the window at scale.
 ryucad = { path = "../ryucad", features = ["bench"] }
 egui_kittest = { version = "0.37", features = ["eframe", "snapshot", "wgpu"] }
