@@ -1,0 +1,37 @@
+name: review probe
+on:
+  push:
+    branches: ["scratch/review-2751-probe"]
+permissions:
+  contents: read
+jobs:
+  smoke:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [macos-latest, ubuntu-latest, ubuntu-24.04-arm, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 15
+    env:
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - uses: actions/checkout@v4
+      - if: runner.os != 'Windows'
+        run: gh release download v0.13.7 -R "$GITHUB_REPOSITORY" -p install.sh -O - | RYUCAD_VERSION=v0.13.7 sh
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          gh release download v0.13.7 -R $env:GITHUB_REPOSITORY -p install.ps1 -O "$env:RUNNER_TEMP\installer.ps1"
+          [Environment]::SetEnvironmentVariable("RYUCAD_VERSION", "v0.13.7", 'Process')
+          Get-Content -Raw "$env:RUNNER_TEMP\installer.ps1" | Invoke-Expression
+      - name: smoke, three times, then what it leaves
+        shell: bash
+        run: |
+          home=$HOME x=""
+          if [ "$RUNNER_OS" = Windows ]; then home=$(cygpath "$USERPROFILE"); x=.exe; fi
+          exe="$home/.ryucad/bin/ryucad$x"; "$exe" version
+          mkdir -p "$RUNNER_TEMP/t"; export TMPDIR="$(cd "$RUNNER_TEMP/t" && pwd)"
+          for i in 1 2 3; do
+            s=$(date +%s); RYUCAD_SMOKE_RELEASE=1 sh scripts/smoke.sh "$exe" > out.txt 2>&1; rc=$?
+            echo "run $i: exit $rc in $(( $(date +%s) - s )) s; left: $(ls -A "$TMPDIR" | tr '\n' ' ')"; grep -n "step" out.txt | grep mesh; tail -1 out.txt; [ $rc = 0 ] || exit 1
+          done
