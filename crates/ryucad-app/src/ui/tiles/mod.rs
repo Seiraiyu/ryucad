@@ -38,6 +38,8 @@ pub struct Kept {
     pub equations: equations::Lines,
     pub part: part::Lines,
     pub changes: changes::Lines,
+    pub annotations: annotations::Lines,
+    pub assumptions: assumptions::Lines,
 }
 
 /// Draws tile `id`'s contents.
@@ -136,14 +138,14 @@ pub fn show(
             equations::equations(ui, &mut o.ws, &mut o.kept.equations)
         }),
         "drawings" => drawings::drawings(ui, &mut o.ws, &mut o.view),
-        "annotations" => scroll(ui, &mut |ui| {
-            annotations::annotations(ui, &mut o.ws, &mut o.view)
+        "annotations" => panel(ui, &mut |ui| {
+            annotations::annotations(ui, &mut o.ws, &mut o.view, &mut o.kept.annotations)
         }),
         "measures" => panel(ui, &mut |ui| {
             measures::measures(ui, &mut o.ws, &mut o.kept.measures)
         }),
-        "assumptions" => scroll(ui, &mut |ui| {
-            assumptions::assumptions(ui, &mut o.ws, &mut o.view)
+        "assumptions" => panel(ui, &mut |ui| {
+            assumptions::assumptions(ui, &mut o.ws, &mut o.view, &mut o.kept.assumptions)
         }),
         _ => {}
     }

@@ -80,6 +80,18 @@ fn evidence_words(e: &Value) -> String {
         .unwrap_or_else(|_| e.to_string())
 }
 
+/// One thing an annotation is about: what it pins, or what a mark touches.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Touch {
+    /// `None` for a bare point on `part`.
+    pub reference: Option<String>,
+    pub part: String,
+    /// A mark's touch, not a pin.
+    pub mark: bool,
+    /// Why it no longer resolves.
+    pub why: Option<String>,
+}
+
 /// One annotation, as a listing gives it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Entry {
@@ -294,6 +306,38 @@ impl Entry {
             assumption,
             raw: v.clone(),
         })
+    }
+
+    /// What it pins, then what its marks touch, each once.
+    pub fn touches(&self) -> Vec<Touch> {
+        // The reasons are `<ref>: why`, a mark's after `mark 2: `.
+        let why = |r: &str, all: &[String]| {
+            let at = format!("{r}: ");
+            all.iter().find(|o| o.contains(&at)).cloned()
+        };
+        let pins = self.pins.iter().map(|p| Touch {
+            reference: p.reference.clone(),
+            part: p.part.clone(),
+            mark: false,
+            why: (p.reference.as_ref()).and_then(|r| why(r, &self.outdated)),
+        });
+        let mut out: Vec<Touch> = pins.collect();
+        let marks = self.marks.iter().flat_map(|m| m.list.iter());
+        for t in marks.flat_map(|m| m.touches.iter().flatten()) {
+            let r = &t.reference;
+            if !out
+                .iter()
+                .any(|x| x.mark && x.reference.as_ref() == Some(r))
+            {
+                out.push(Touch {
+                    reference: Some(r.clone()),
+                    part: r.split('/').next().unwrap_or_default().to_owned(),
+                    mark: true,
+                    why: why(r, &self.outdated_marks),
+                });
+            }
+        }
+        out
     }
 
     /// How many marks it carries.

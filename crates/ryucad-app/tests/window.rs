@@ -9415,15 +9415,15 @@ fn tab_reaches_an_annotations_row_with_the_pointer_over_the_viewport() {
     }
     assert_eq!(h.state().opened().focus.tile, Some("annotations"));
     let mut reached = false;
-    for _ in 0..8 {
+    for _ in 0..12 {
         tab(&mut h, egui::Modifiers::NONE);
         h.run_steps(1);
-        if h.get_by_label(&row).is_focused() {
+        if h.get_by_label("Show #1").is_focused() {
             reached = true;
             break;
         }
     }
-    assert!(reached, "Tab never reached {row}");
+    assert!(reached, "Tab never reached Show #1");
     hooked(&mut h, egui::Key::Enter, egui::Modifiers::NONE);
     frames(&mut h, |a| {
         a.opened().ws.annotations.chosen_annotation.as_deref() == Some(e.id.as_str())
@@ -9671,7 +9671,7 @@ fn choosing_an_annotation_on_another_part_shows_it_from_its_view() {
         .clone();
     let row = e.spoken(Some(1));
     shown(&mut h, &row);
-    h.get_by_label(&row).click();
+    h.get_by_label("Show #1").click();
     // Looking straight down: the saved view's direction.
     let from_above = |a: &App| {
         let c = &a.opened().view.nav.camera;
@@ -9915,26 +9915,85 @@ fn each_pins_show_is_on_its_references_row() {
         .tiles
         .rect(shell::find(tiles, "annotations").unwrap())
         .unwrap();
-    let shows: Vec<egui::Rect> = h
-        .get_all_by_role_and_label(Role::Button, "Show")
-        .map(|n| n.rect())
-        .filter(|r| tile.intersects(*r))
-        .collect();
-    assert_eq!(shows.len(), 2, "a Show a pin: {shows:?}");
     for r in [&up, &down] {
-        let at = h
-            .get_all_by_label(r)
-            .map(|n| n.rect())
-            .find(|x| tile.intersects(*x))
-            .unwrap_or_else(|| panic!("{r} isn't listed in the tile"));
-        assert!(
-            shows
-                .iter()
-                .any(|s| (s.center().y - at.center().y).abs() < 2.0 && s.right() <= at.left()),
-            "no Show before {r} on its row: {r} at {at:?}, the Shows at {shows:?}"
-        );
+        let at = h.get_by_role_and_label(Role::Row, r).rect();
+        let eye = format!("Show {r}");
+        let eye = h.get_by_role_and_label(Role::Button, &eye).rect();
+        assert!(at.contains_rect(eye), "{r} at {at:?}, its eye at {eye:?}");
         assert!(at.right() <= tile.right() + 0.5, "{r} runs out of the tile");
+        // Pointed at, it is lit, and nothing else.
+        h.hover_at(at.left_center() + egui::vec2(30.0, 0.0));
+        h.run_steps(3);
+        let lit = &h.state().opened().ws.model.lit;
+        let lit: Vec<&String> = lit.iter().map(|(r, _)| r).collect();
+        assert_eq!(lit, [r]);
     }
+    h.get_by_label(&format!("Show {down}")).click();
+    frames(&mut h, |a| {
+        a.opened().ws.idle() && !a.opened().ws.myself().unwrap().selection.is_empty()
+    });
+    assert_eq!(h.state().opened().ws.myself().unwrap().selection, [down]);
+}
+
+/// Design 1835: View has Show, and nothing that writes; a reply half typed
+/// is there again after it, and after a thousand entries scrolled by, of
+/// which only those in view are drawn.
+#[test]
+fn a_half_typed_reply_survives_view_and_scrolling() {
+    use egui::accesskit::Role;
+    use ryucad_app::core::modes::Mode;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let face = format!("p/base/{}", common::face_up(&p, "p", "base", 1.0));
+    p.ok(&["annotations", "add", &face, "--comment", "Round this"]);
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    menu(&mut h, "Tools", "Annotations");
+    frames(&mut h, |a| a.opened().ws.annotations.loaded);
+    h.run_steps(3);
+    let typed = |h: &Harness<'static, App>| {
+        let r = h.get_by_role_and_label(Role::TextInput, "Reply to #1");
+        r.value()
+    };
+    let box_ = h.get_by_role_and_label(Role::TextInput, "Reply to #1");
+    box_.set_text_value_accesskit("Which ed");
+    h.run_steps(2);
+    let mode = h.state().opened().ws.session.mode;
+    h.state_mut().opened_mut().ws.set_mode(Mode::View);
+    h.run_steps(3);
+    // (Edit is the menu's too.)
+    assert_eq!(h.query_all_by_label("Edit").count(), 1);
+    for gone in ["Reply", "Delete", "Reply to #1"] {
+        assert!(h.query_by_label(gone).is_none(), "{gone} in View");
+    }
+    h.get_by_label("Show #1");
+    h.state_mut().opened_mut().ws.set_mode(mode);
+    h.run_steps(3);
+    assert_eq!(typed(&h).as_deref(), Some("Which ed"));
+    // A thousand newer ones: the first is at the end, and not drawn.
+    {
+        let a = &mut h.state_mut().opened_mut().ws.annotations;
+        let e = a.all.values().next().unwrap().clone();
+        for k in 0..1000 {
+            let mut e = e.clone();
+            e.id = format!("n{k:04}");
+            e.at = "2999-01-01T00:00:00Z".to_owned();
+            a.all.insert(e.id.clone(), e);
+        }
+        a.generation += 1;
+    }
+    h.run_steps(5);
+    let drawn = h.state().opened().kept.annotations.entries.drawn;
+    assert!((1..20).contains(&drawn), "{drawn} drawn");
+    assert!(h.query_by_label("Reply to #1").is_none());
+    let a = &mut h.state_mut().opened_mut().ws.annotations;
+    a.all.retain(|id, _| !id.starts_with('n'));
+    a.generation += 1;
+    h.run_steps(5);
+    assert_eq!(typed(&h).as_deref(), Some("Which ed"));
 }
 
 #[test]
@@ -9955,9 +10014,7 @@ fn the_annotations_tile_lists_an_agents_reply() {
     h.run_steps(2);
     h.get_by_label("Round this");
     h.get_by_label("Which edge?");
-    // Choosing its tag chooses it (a marker in the viewport is named
-    // alike, and comes after the tile's in the tree).
-    h.get_all_by_label("#1").next().unwrap().click();
+    h.get_by_label("Show #1").click();
     frames(&mut h, |a| {
         a.opened().ws.annotations.chosen_annotation.as_deref() == Some(id.as_str())
     });
@@ -11055,11 +11112,68 @@ fn the_assumptions_tile_lists_open_marks() {
     });
     show_tab(&mut h, "assumptions");
     shown(&mut h, "a 20 mm base");
-    shown(&mut h, "Would confirm it: the drawing");
+    shown(&mut h, "the drawing");
+    h.get_by_label("Would confirm");
     assert!(h.query_by_label("an 8 mm boss").is_none());
     h.state_mut().opened_mut().ws.annotations.assumption_show =
         ryucad_app::core::annotations::MarkShow::Rejected;
     shown(&mut h, "an 8 mm boss");
+}
+
+/// Design 1835: a mark's feature pointed at lights its body, Correct says
+/// what it needs, and View has Show alone.
+#[test]
+fn a_mark_lights_its_feature_and_view_only_shows_it() {
+    use egui_kittest::kittest::NodeT;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    p.ok(&[
+        "assume",
+        "feature:p/base",
+        "--comment",
+        "a 20 mm base",
+        "--confirm",
+        "the drawing",
+    ]);
+    // Tall: a table draws only the rows in view.
+    let mut h = sized(&p, 1200.0);
+    frames(&mut h, |a| {
+        loaded(a) && a.opened().ws.annotations.all.len() == 1
+    });
+    show_tab(&mut h, "assumptions");
+    shown(&mut h, "a 20 mm base");
+    let row = h.get_by_label("feature p/base").rect().left_center();
+    h.hover_at(row + egui::vec2(30.0, 0.0));
+    h.run_steps(3);
+    let lit = &h.state().opened().ws.model.lit;
+    assert_eq!(lit.iter().map(|(r, _)| r).collect::<Vec<_>>(), ["p/base"]);
+    // Nothing typed: none of the three can be pressed.
+    let off =
+        |h: &Harness<'static, App>, name: &str| h.get_by_label(name).accesskit_node().is_disabled();
+    assert!(["Confirm", "Correct", "Reject"].iter().all(|b| off(&h, b)));
+    h.get_by_label("Evidence for a 20 mm base")
+        .set_text_value_accesskit("the drawing, revision B");
+    h.run_steps(3);
+    assert!(!off(&h, "Confirm") && !off(&h, "Reject") && off(&h, "Correct"));
+    h.get_by_label("Correct").scroll_to_me();
+    h.run_steps(10);
+    let at = h.get_by_label("Correct").rect().center();
+    h.hover_at(at);
+    // A tooltip waits half a second.
+    h.run_steps(60);
+    h.get_by_label("Type what corrected it: activity:<n> or commit:<sha>");
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .set_mode(ryucad_app::core::modes::Mode::View);
+    h.run_steps(3);
+    for gone in ["Claim", "Confirm", "Correct", "Reject"] {
+        assert!(h.query_by_label(gone).is_none(), "{gone} in View");
+    }
+    h.get_by_label("Show a 20 mm base");
 }
 
 /// 35.F: the tile's Next walks the open marks, oldest first, each shown;

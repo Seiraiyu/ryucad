@@ -1598,6 +1598,31 @@ impl Model {
         out
     }
 
+    /// An entity's reference as a panel's row says it: `face 3c1f09ab of
+    /// bracket/base`, what it is left out until its mesh has come. Anything
+    /// but a stable name's is itself.
+    pub fn said(&self, reference: &str) -> String {
+        let whole = || reference.to_owned();
+        let Some((of, name)) = reference.rsplit_once('/') else {
+            return whole();
+        };
+        if name.len() != 32 || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return whole();
+        }
+        let key = of
+            .split_once('/')
+            .map(|(p, b)| (p.to_owned(), b.to_owned()));
+        let body = key.and_then(|k| self.mesh_of(&k));
+        let mesh = body.and_then(|b| b.mesh.as_ref().ok());
+        let same = |n: &[u8; 16]| ryucad::mesh::name_hex(n) == name;
+        let what = match mesh {
+            Some(m) if m.faces.iter().any(|f| same(&f.name)) => "face ",
+            Some(m) if m.edges.iter().any(|(n, _)| same(n)) => "edge ",
+            _ => "",
+        };
+        format!("{what}{} of {of}", &name[24..])
+    }
+
     /// The mesh `key` is drawn with at the user's display quality: the
     /// flat view's body for the solid it lays flat, else its own.
     pub fn mesh_of(&self, key: &BodyKey) -> Option<&Arc<WireBody>> {

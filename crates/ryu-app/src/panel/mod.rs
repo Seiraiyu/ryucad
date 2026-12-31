@@ -15,6 +15,7 @@ use egui::{
 };
 use std::sync::Arc;
 
+pub mod entries;
 pub mod table;
 
 /// How high every row is, in points.
