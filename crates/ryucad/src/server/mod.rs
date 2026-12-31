@@ -861,6 +861,15 @@ pub fn prepare_job(
             Box::new(move |s: &mut Session| *s.synced_mut() = Some(got))
         }));
     }
+    if let Request::BranchList {} = req {
+        let session = slot.as_ref()?;
+        let root = session.root().to_path_buf();
+        let known = session.caches().apart().clone();
+        return Some(Box::new(move || {
+            let got = crate::branch::count_ahead(&root, known);
+            Box::new(move |s: &mut Session| s.caches_mut().apart_mut().join(got))
+        }));
+    }
     let Request::MeshGet {
         part,
         feature,
