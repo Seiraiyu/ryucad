@@ -82,7 +82,9 @@ fn threads() -> usize {
 
 #[test]
 fn quick_bodies_come_before_a_slow_one_asked_for_with_them() {
+    let zz = Instant::now();
     let p = springs(1, 40, 1.0);
+    eprintln!("ZZ {:?} made", zz.elapsed());
     let mut ws = open(&p);
     let mut most = 0;
     let slow = ("p".to_owned(), "a0".to_owned());
@@ -119,16 +121,20 @@ fn quick_bodies_come_before_a_slow_one_asked_for_with_them() {
 
 #[test]
 fn cancel_stops_every_mesh_request_and_asks_for_none_again() {
+    let zz = Instant::now();
     let p = springs(24, 0, 1.5);
+    eprintln!("ZZ {:?} made", zz.elapsed());
     let mut ws = open(&p);
     let mut most = 0;
     until(&mut ws, &mut most, |ws| ws.progress.meshing());
+    eprintln!("ZZ {:?} {} meshing", zz.elapsed(), std::thread::current().name().unwrap());
     let asked = ws.model.mesh_requests;
     assert_eq!(asked, 6);
     ws.cancel();
     until(&mut ws, &mut most, |ws| {
         ws.idle() && ws.mesh_connections_open() == 0
     });
+    eprintln!("ZZ {:?} cancelled", zz.elapsed());
     assert!(ws.model.meshes.len() < 24, "stopped before the end");
     assert_eq!(ws.model.mesh_requests, asked);
     let codes: Vec<_> = ws.errors.iter().map(|e| e.code).collect();
@@ -139,16 +145,22 @@ fn cancel_stops_every_mesh_request_and_asks_for_none_again() {
 /// stops meshing for nobody.
 #[test]
 fn a_window_closed_while_loading_leaves_no_connection() {
+    let zz = Instant::now();
     let p = springs(24, 0, 1.5);
+    eprintln!("ZZ {:?} made", zz.elapsed());
     let mut ws = open(&p);
     let mut most = 0;
     until(&mut ws, &mut most, |ws| ws.progress.meshing());
+    eprintln!("ZZ {:?} {} meshing", zz.elapsed(), std::thread::current().name().unwrap());
     until(&mut ws, &mut most, |ws| ws.mesh_connections_open() > 0);
+    eprintln!("ZZ {:?} dropping", zz.elapsed());
     drop(ws);
+    eprintln!("ZZ {:?} dropped", zz.elapsed());
     let t = Instant::now();
     loop {
         let s = client::status(&p.root).unwrap();
         if s["participants"].as_array().is_none_or(Vec::is_empty) {
+            eprintln!("ZZ {:?} left", zz.elapsed());
             break;
         }
         assert!(t.elapsed() < WAIT, "{s}");
@@ -159,7 +171,9 @@ fn a_window_closed_while_loading_leaves_no_connection() {
 /// Two windows of one project at once: each bounded, nothing refused.
 #[test]
 fn two_windows_load_side_by_side() {
+    let zz = Instant::now();
     let p = springs(2, 38, 0.5);
+    eprintln!("ZZ {:?} made", zz.elapsed());
     let (mut a, mut b) = (open(&p), open(&p));
     let (mut most_a, mut most_b) = (0, 0);
     let t = Instant::now();
