@@ -268,7 +268,7 @@ fn a_changed_field_has_its_dot_and_edge_and_text_is_no_field() {
     }
 }
 
-use super::table::{Action, Cell, Column, Kept, Kind, Line, Seen, Table, Tone};
+use super::table::{Action, Cell, Column, Kept, Kind, Line, Seen, Table, Tone, Typed};
 
 const STEPS: [Column; 3] = [
     Column {
@@ -499,4 +499,140 @@ fn a_field_cell_is_the_caller_s() {
             .show(ui, &mut kept);
     });
     assert_eq!(asked, [(0, 1, 60.0)]);
+}
+
+/// The middle of the node said to be `label`.
+fn middle(w: &Panel, role: Role, label: &str) -> Pos2 {
+    let b = w.node(role, label).bounds().expect("placed");
+    pos2(((b.x0 + b.x1) / 2.0) as f32, ((b.y0 + b.y1) / 2.0) as f32)
+}
+
+#[test]
+fn a_fold_s_arrow_opens_it_and_its_title_does_nothing() {
+    let mut w = Panel::new(300.0, Contrast::Normal);
+    let mut inside = 0;
+    let mut draw = |ui: &mut Ui| {
+        stack(ui, |ui| {
+            let top = ui.cursor().top();
+            let open = fold(ui, "names", None, ("Stable names", "12"), false, |ui| {
+                assert_eq!(ui.cursor().top(), top + ROW, "right under its heading");
+            });
+            inside = usize::from(open.is_some());
+        });
+        inside
+    };
+    w.click(pos2(40.0, ROW / 2.0), |ui| {
+        draw(ui);
+    });
+    w.node(Role::Heading, "Stable names, 12");
+    let mut open = 9;
+    let at = middle(&w, Role::Button, "Open Stable names");
+    w.frame(vec![], |ui| open = draw(ui));
+    assert_eq!(open, 0, "its title does nothing");
+    w.click(at, |ui| {
+        draw(ui);
+    });
+    w.frame(vec![], |ui| open = draw(ui));
+    assert_eq!(open, 1);
+    w.node(Role::Button, "Close Stable names");
+}
+
+#[test]
+fn a_badge_is_filled_and_an_outline_in_high_contrast() {
+    let teal = Color32::from_rgb(15, 118, 110);
+    let badge = Badge {
+        text: "3",
+        fill: teal,
+        ink: Color32::WHITE,
+    };
+    for (contrast, filled) in [(Contrast::Normal, true), (Contrast::High, false)] {
+        let mut w = Panel::new(300.0, contrast);
+        w.frame(vec![], |ui| {
+            badged(ui, badge, "dana", "open");
+        });
+        assert_eq!(w.fills().contains(&teal), filled, "{contrast:?}");
+        w.node(Role::Heading, "3 dana, open");
+        let t = w.texts();
+        assert!(t[0].2.right() < t[1].2.left(), "{t:?}");
+    }
+}
+
+#[test]
+fn a_line_taken_out_is_crossed_out_and_can_be_put_back() {
+    let mut lines = steps(3);
+    lines[1].struck = true;
+    let icons = |k: usize, _: usize| match k {
+        0 => Some(Icon::X),
+        1 => Some(Icon::ARROW_COUNTER_CLOCKWISE),
+        _ => None,
+    };
+    let name = |k: usize| match k {
+        1 => "Put step 2 back".to_owned(),
+        k => remove(k),
+    };
+    let actions = [Action {
+        icon: Icon::X,
+        name: &name,
+        note: "",
+    }];
+    let mut w = Panel::new(400.0, Contrast::Normal);
+    let mut kept = Kept::default();
+    kept.keep(1, || lines.clone());
+    let mut seen = Vec::new();
+    let mut draw = |ui: &mut Ui| {
+        let t = Table::new("steps", &STEPS).actions(&actions).icons(&icons);
+        seen.extend(t.show(ui, &mut kept).action);
+    };
+    w.frame(vec![], &mut draw);
+    let y = ROW * 2.5 + 0.5;
+    let across = |s: &&Shape| matches!(s, Shape::LineSegment { points, .. } if points[0].y == y);
+    assert_eq!(w.shapes.iter().filter(across).count(), 3, "every cell");
+    let said = |n: &&Node| n.role() == Role::Row && n.label().unwrap().ends_with("taken out");
+    assert_eq!(w.nodes.iter().filter(said).count(), 1);
+    // The last has no action: none is named, and a click there is none.
+    let buttons = |n: &&Node| n.role() == Role::Button;
+    assert_eq!(w.nodes.iter().filter(buttons).count(), 2);
+    let at = middle(&w, Role::Button, "Put step 2 back");
+    w.click(at + vec2(0.0, ROW), &mut draw);
+    w.click(at, &mut draw);
+    assert_eq!(seen, [(1, 0)]);
+}
+
+#[test]
+fn what_is_typed_in_a_row_marks_its_name_and_moves_nothing() {
+    let p = Look::Drafting.palette(false);
+    let columns = [
+        Column::new("In", Kind::Text),
+        Column::new("Name", Kind::Name),
+        Column::new("Written", Kind::Field(80.0)),
+    ];
+    let mut kept = Kept::default();
+    kept.keep(1, || vec![Line::new(["base", "wall", "3 mm"])]);
+    let mut w = Panel::new(300.0, Contrast::Normal);
+    let mut wide = Vec::new();
+    for t in [
+        Typed::Same,
+        Typed::Changed,
+        Typed::Wrong("expected a length".into()),
+    ] {
+        w.frame(vec![Event::PointerMoved(pos2(60.0, ROW * 1.5))], |ui| {
+            Table::new("p", &columns)
+                .marks(1)
+                .typed(&|_| t.clone())
+                .fields(&mut |ui, _, _| {
+                    wide.push(ui.max_rect());
+                })
+                .show(ui, &mut kept);
+        });
+        let dot = |s: &&Shape| matches!(s, Shape::Circle(c) if c.fill == rgb(p.accent));
+        let dots = w.shapes.iter().filter(dot).count();
+        assert_eq!(dots, usize::from(t == Typed::Changed), "{t:?}");
+        let red = |s: &&Shape| {
+            matches!(s, Shape::Text(t)
+                if t.galley.job.sections[0].format.color == rgb(p.danger))
+        };
+        let reds = w.shapes.iter().filter(red).count();
+        assert_eq!(reds, usize::from(matches!(t, Typed::Wrong(_))), "{t:?}");
+    }
+    assert!(wide.windows(2).all(|w| w[0] == w[1]), "{wide:?}");
 }
