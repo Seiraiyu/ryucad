@@ -13800,10 +13800,10 @@ const RP2040_UNDER_PART: &[(&str, usize)] = &[
 
 /// `drc_connect_off_centre` (#1664): each by its message, sorted.
 const RP2040_OFF_CENTRE: [&str; 4] = [
-    "drc_connect_off_centre track r112-0 touches vdosv2vn6l:J7/1 on bottom 1708 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
-    "drc_connect_off_centre track r114-0 touches vdosv2vn6l:C13/1 on top 3257 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
-    "drc_connect_off_centre track r218-0 touches vdosv2vn6l:J6/6@p6 on top 600 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
-    "drc_connect_off_centre track r219-0 touches vdosv2vn6l:J6/6@p13 on top 600 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r112-0 touches vdosv2vn6l:J7/1 on bottom, its nearest end or bend 1708 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r114-0 touches vdosv2vn6l:C13/1 on top, its nearest end or bend 3257 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r218-0 touches vdosv2vn6l:J6/6@p6 on top, its nearest end or bend 600 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r219-0 touches vdosv2vn6l:J6/6@p13 on top, its nearest end or bend 600 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
 ];
 
 /// The RP2040 with its Tag-Connect as agent round 23.D routed it
