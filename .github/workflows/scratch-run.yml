@@ -1,0 +1,27 @@
+name: scratch pre3
+on:
+  push:
+    branches: ["scratch/ryuplm-pre3"]
+permissions:
+  contents: read
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cox/ryuplm-0.2-pre3
+      - run: rustup toolchain install
+      - if: runner.os == 'Linux'
+        run: cargo fmt --all --check && cargo test -p ryu-doc
+      - if: runner.os == 'Linux'
+        run: cargo clippy -p ryueda -p ryu-doc --all-targets -- -D warnings
+      - run: cargo build -p ryucad --bin ryucad --release
+      - run: cargo test -p ryueda --release --test bar -- --nocapture --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar --skip scoped_rules_cost_little --skip a_scale_board_is_checked_and_edited_within_its_bars --skip a_buck_write_answers_its_delta_within_its_bar --skip the_rp2040s_pair_and_route_are_within_their_bars --skip the_bucks_queries_and_swap_are_within_their_bars --skip ten_thousand_occurrences_flatten_and_check_within_the_bars --skip testpoints_at_scale_under_their_bar
