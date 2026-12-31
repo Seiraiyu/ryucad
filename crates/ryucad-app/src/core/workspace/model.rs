@@ -1047,8 +1047,11 @@ impl Model {
                 }
             }
             // A batch that failed is asked again a body at a time: one
-            // body the daemon refuses fails alone (#1661).
-            Err(_) if asked.len() > 1 => fx.then(Then::FetchAlone(asked)),
+            // body the daemon refuses fails alone (#1661). One that was
+            // cancelled is only said: nobody wants its bodies (#2574).
+            Err(e) if asked.len() > 1 && e.code != Code::Cancelled => {
+                fx.then(Then::FetchAlone(asked))
+            }
             other => {
                 let e = match other {
                     Ok(Some(Err(e))) | Err(e) => e,

@@ -542,6 +542,27 @@ fn a_failed_batch_of_meshes_is_asked_again_a_body_at_a_time() {
     );
 }
 
+/// #2574: a batch of meshes that was cancelled is said to be, once, and
+/// none of its bodies is asked for again.
+#[test]
+fn a_cancelled_batch_of_meshes_isnt_asked_for_again() {
+    let asked = ["a", "b", "c"].map(|s| (("p".to_owned(), s.to_owned()), "h".to_owned()));
+    let mut model = Model::default();
+    let mut fx = Effects::default();
+    model.answer(
+        model::Asked::Meshes(asked.to_vec()),
+        Err(Error::new(Code::Cancelled, "cancelled")),
+        Some(None),
+        &mut fx,
+    );
+    assert!(
+        matches!(fx.recorded(), [Effect::Fail(e)] if e.code == Code::Cancelled),
+        "{:?}",
+        fx.recorded()
+    );
+    assert!(model.mesh_retries.is_empty());
+}
+
 /// #2281: a mesh whose request failed in a way that may pass is asked for
 /// again after a while, a few times, and only then said to have failed.
 #[test]
