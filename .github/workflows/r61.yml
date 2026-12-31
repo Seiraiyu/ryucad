@@ -1,0 +1,54 @@
+name: scratch 61 suites
+on:
+  push:
+    branches: [scratch-r61-suites]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  RYUCAD_REQUIRE_GPU: 1
+  CARGO_TERM_COLOR: never
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - run: cargo clippy --workspace --all-targets -- -D warnings
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - run: cargo build --release -p ryucad --bin ryucad
+      - name: tests
+        run: |
+          set -o pipefail
+          mkdir -p out
+          cargo test --release --no-fail-fast -p ryucad-app --lib --test window --test scene --test snapshot --test looks --test pick --test frames --test assemblies --test smoke -- --test-threads=4 2>&1 | tee out/app.log
+      - if: always()
+        run: git status --porcelain | tee out/moved.txt; find crates/ryucad-app/tests/snapshots -name '*.new.png' -o -name '*.moved.png' | tar czf out/new.tar.gz -T -
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: app, path: out, retention-days: 7 }
+  ryucad:
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - name: tests
+        run: |
+          set -o pipefail
+          mkdir -p out
+          cargo test --release --no-fail-fast -p ryucad --lib --test cli --test determinism --test daemon --test drawing_annotations --test fields --test forms --test sheet_metal --test skills --test worktrees 2>&1 | tee out/ryucad.log
+      - if: always()
+        run: git status --porcelain | tee out/moved.txt
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: ryucad, path: out, retention-days: 7 }
