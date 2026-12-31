@@ -776,11 +776,12 @@ pub(crate) fn assemble(
         .filter(|l| keep(l))
         .map(|l| layer_json(&l))
         .collect();
+    let places = super::cmd::Places::of(s, c.findings.iter().map(|f| &f.refs));
     let findings: Vec<Value> = c
         .findings
         .iter()
         .map(|f| {
-            let at = super::cmd::place_of(s, &f.refs).map(|p| json!([p.x, p.y]));
+            let at = places.at(&f.refs).map(|p| json!([p.x, p.y]));
             let mut v = json!({
                 "id": f.id,
                 "code": f.code,
@@ -1649,6 +1650,77 @@ mod tests {
             answer(&mut s, &b, &ask(&tokens[4], "drill")).unwrap()["whole"],
             true
         );
+    }
+
+    /// Where a finding is, looked up alone: every shape of the board asked
+    /// for each reference (what [`crate::board::cmd::Places`] replaced).
+    fn place_alone(s: &BoardShapes, refs: &[String]) -> Option<[i64; 2]> {
+        let mut all = Vec::new();
+        for r in refs {
+            let r = strip_sub(r);
+            let pads = s.pads.iter().filter(|p| p.reference == r);
+            all.extend(pads.filter_map(|p| p.copper.bounds()));
+            let courts = s.courtyards.iter().filter(|c| c.owner == r);
+            all.extend(courts.filter_map(|c| c.shape.bounds()));
+            let drawn = s.layers.values().flatten().filter(|(o, _)| o == r);
+            all.extend(drawn.filter_map(|(_, x)| x.bounds()));
+        }
+        let b = all.into_iter().reduce(|a, b| a.union(b))?;
+        Some([(b.min.x + b.max.x) / 2, (b.min.y + b.max.y) / 2])
+    }
+
+    #[test]
+    fn findings_places_looked_up_together_are_each_ones_alone() {
+        use crate::board::cmd::Places;
+        use crate::board::shapes::tests::{BOARD, placed_session, session_with_via_in_pour};
+        let (_d1, mut pour) = session_with_via_in_pour();
+        let (_d2, mut parts, id) = placed_session();
+        let board = crate::id::Id::parse(BOARD, "board").unwrap();
+        let (mut shapes, mut pads) = (0, 0);
+        for s in [pour.board_shapes(&board), parts.board_shapes(&id)] {
+            let s = s.unwrap();
+            let mut names: Vec<String> = s.pads.iter().map(|p| p.reference.clone()).collect();
+            names.extend(s.courtyards.iter().map(|c| c.owner.clone()));
+            names.extend(s.layers.values().flatten().map(|(o, _)| o.clone()));
+            names.sort();
+            names.dedup();
+            assert!(!names.is_empty());
+            (shapes, pads) = (shapes + names.len(), pads + s.pads.len());
+            // Each alone, a part of each, one named with the next, one no
+            // shape has, and none.
+            let mut refs: Vec<Vec<String>> = vec![vec![], vec!["main:gone".into()]];
+            for (i, n) in names.iter().enumerate() {
+                refs.push(vec![n.clone()]);
+                refs.push(vec![format!("{n}#1"), "main:gone".into()]);
+                refs.push(vec![n.clone(), names[(i + 1) % names.len()].clone()]);
+            }
+            let places = Places::of(&s, &refs);
+            let mut somewhere = 0;
+            for r in &refs {
+                let at = places.at(r).map(|p| [p.x, p.y]);
+                assert_eq!(at, place_alone(&s, r), "{r:?}");
+                somewhere += usize::from(at.is_some());
+            }
+            assert!(somewhere > names.len(), "{somewhere} of {}", refs.len());
+        }
+        assert!(shapes > 5 && pads > 1, "{shapes} shapes, {pads} pads");
+    }
+
+    /// #2618: the scale board's 1,000 findings each looked over all its
+    /// shapes, 150 ms of every scene.
+    #[test]
+    fn a_scene_looks_over_the_boards_shapes_once_however_many_findings() {
+        use crate::board::cmd::PASSES;
+        use crate::board::shapes::tests::{BOARD, session_with_via_in_pour};
+        let (_dir, mut s) = session_with_via_in_pour();
+        let b = crate::id::Id::parse(BOARD, "board").unwrap();
+        let before = PASSES.with(|n| n.get());
+        let v = answer(&mut s, &b, &Ask::default()).unwrap();
+        let found = v["findings"].as_array().unwrap().len();
+        assert!(found > 2, "{found} findings: too few to tell");
+        // One, for the board's findings.
+        let passes = PASSES.with(|n| n.get()) - before;
+        assert_eq!(passes, 1, "{passes} passes for {found} findings");
     }
 
     #[test]

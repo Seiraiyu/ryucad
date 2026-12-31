@@ -13,6 +13,7 @@ use crate::session::Session;
 use crate::units::Unit;
 use crate::write::{Writes, commit, new_id};
 use serde_json::{Value, json};
+use std::collections::HashMap;
 
 /// The board a command names, or the project's only board when it names
 /// none (ryueda 15.D, #1551), as `import::request::the_import` picks an
@@ -2116,31 +2117,67 @@ pub struct Marks {
 
 type Point = ryu_board::geom::Point;
 
-/// Where a finding is: the centre of the bounds of the shapes its refs
-/// name (pads, tracks, vias, holes, pours, courtyards by owner); none
-/// when it names no shape.
-pub(crate) fn place_of(s: &super::shapes::BoardShapes, refs: &[String]) -> Option<Point> {
-    let mut b: Option<ryu_board::geom::Rect> = None;
-    let mut take = |r: Option<ryu_board::geom::Rect>| {
-        if let Some(r) = r {
-            b = Some(b.map_or(r, |x| x.union(r)));
+/// Where findings are, looked up together ([`Places::of`]): one pass over
+/// the board's shapes, however many findings there are. A pass each cost
+/// the scale board's scene 150 ms for its 1,000 findings (#2618).
+pub(crate) struct Places<'a>(HashMap<&'a str, Option<ryu_board::geom::Rect>>);
+
+/// A reference without its part after `#`.
+fn whole_ref(r: &str) -> &str {
+    r.split('#').next().unwrap_or(r)
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How many passes over a board's shapes [`Places::of`] made here.
+    pub(crate) static PASSES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl<'a> Places<'a> {
+    /// The places of whatever `refs` (each finding's) name in `s`.
+    pub(crate) fn of(
+        s: &super::shapes::BoardShapes,
+        refs: impl IntoIterator<Item = &'a Vec<String>>,
+    ) -> Places<'a> {
+        let mut by: HashMap<&'a str, Option<ryu_board::geom::Rect>> = refs
+            .into_iter()
+            .flatten()
+            .map(|r| (whole_ref(r), None))
+            .collect();
+        if by.is_empty() {
+            return Places(by);
         }
-    };
-    for r in refs {
-        let r = r.split('#').next().unwrap_or(r);
-        for p in s.pads.iter().filter(|p| p.reference == r) {
-            take(p.copper.bounds());
+        #[cfg(test)]
+        PASSES.with(|n| n.set(n.get() + 1));
+        let mut take = |owner: &str, shape: &ryu_board::shape::Shape| {
+            if let Some(b) = by.get_mut(owner)
+                && let Some(r) = shape.bounds()
+            {
+                *b = Some(b.map_or(r, |x| x.union(r)));
+            }
+        };
+        for p in &s.pads {
+            take(&p.reference, &p.copper);
         }
-        for c in s.courtyards.iter().filter(|c| c.owner == r) {
-            take(c.shape.bounds());
+        for c in &s.courtyards {
+            take(&c.owner, &c.shape);
         }
         for (owner, shape) in s.layers.values().flatten() {
-            if owner == r {
-                take(shape.bounds());
-            }
+            take(owner, shape);
         }
+        Places(by)
     }
-    b.map(|b| Point::new((b.min.x + b.max.x) / 2, (b.min.y + b.max.y) / 2))
+
+    /// Where a finding with `refs` is: the centre of the bounds of the
+    /// shapes they name (pads, tracks, vias, holes, pours, courtyards by
+    /// owner); none when they name no shape.
+    pub(crate) fn at(&self, refs: &[String]) -> Option<Point> {
+        let b = refs
+            .iter()
+            .filter_map(|r| self.0.get(whole_ref(r)).copied().flatten())
+            .reduce(|a, b| a.union(b))?;
+        Some(Point::new((b.min.x + b.max.x) / 2, (b.min.y + b.max.y) / 2))
+    }
 }
 
 /// `--side`: top (the default) or bottom.
@@ -2356,9 +2393,10 @@ pub fn render_of(
                 Vec::new()
             };
             let points: Vec<Point> = if marks.findings {
+                let places = Places::of(shapes, c.findings.iter().map(|f| &f.refs));
                 c.findings
                     .iter()
-                    .filter_map(|f| place_of(shapes, &f.refs))
+                    .filter_map(|f| places.at(&f.refs))
                     .collect()
             } else {
                 Vec::new()
