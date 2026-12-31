@@ -29,8 +29,8 @@ jobs:
           cd $RUNNER_TEMP; lscpu | grep -E 'Model name|^CPU\(s\)'; export RAYON_NUM_THREADS=1 REPS=3; : > r.txt
           for r in $(seq 1 12); do
             case $((r % 3)) in 0) o="main f2355 f2583";; 1) o="f2355 f2583 main";; 2) o="f2583 main f2355";; esac
-            for v in $o; do taskset -c 1 ./$v.bin --nocapture | grep ' ms ' | sed "s/^/$r $v /" >> r.txt; done
+            for v in $o; do taskset -c 1 ./$v.bin --nocapture | grep ' ms ' | sed "s/^test time \.\.\. //;s/^/$r $v /" >> r.txt; done
             echo "round $r load $(cut -d' ' -f1-3 /proc/loadavg)"
           done
-          python3 $GITHUB_WORKSPACE/timing/sum.py r.txt
           cat r.txt
+          python3 $GITHUB_WORKSPACE/timing/sum.py r.txt
