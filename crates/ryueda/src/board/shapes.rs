@@ -1840,11 +1840,8 @@ fn openings_json(b: &BoardFiles) -> String {
         String::new()
     };
     let pick = |s: &super::rules::RuleSet| {
-        let styles: Option<Vec<_>> = s
-            .via_styles
-            .as_ref()
-            .map(|v| v.iter().filter(|x| x.mask.is_some()).collect());
-        serde_json::json!([s.mask, s.paste, s.via_mask, styles])
+        // Every style, as a scope may ask which a via is of (#2664).
+        serde_json::json!([s.mask, s.paste, s.via_mask, s.via_styles])
     };
     serde_json::json!({
         "part_classes": f.part_classes,
@@ -2030,9 +2027,15 @@ fn file_entry(
             let shape = disc(at, via.diameter_nm);
             let rooms = open.and_then(|r| r.rooms(&shape, super::room::via_sides(from, to, n)));
             let mask = open.map_or(super::rules::ViaMask::Tented, |r| {
+                // Its layers and styles too (#2664).
+                let span = super::rules::positions(n);
+                let size = (via.drill_nm, via.diameter_nm);
+                let styles = super::facts::via_styles(&r.file, size, (from, to), n);
                 let mut s = r.subject_net(Some(&via.net));
                 s.kind = Some(crate::query::Kind::Via);
                 in_rooms(&mut s, rooms.as_ref());
+                s.layers = span.get(from..=to);
+                s.via_styles = Some(&styles);
                 r.via_styles_of(&s)
                     .and_then(|(styles, _)| {
                         styles
@@ -5335,6 +5338,35 @@ pub(crate) mod tests {
         let (_d2, p2, id) = placed_with(&[via(650_000), rules]);
         let s = build(&p2, &p2.boards[&id]).unwrap();
         assert_eq!(s.vias[0].mask, crate::board::rules::ViaMask::Tented);
+    }
+
+    /// #2664: a via's mask follows a rule scoped by its style or a layer.
+    #[test]
+    fn a_vias_mask_follows_a_rule_by_its_style_or_layer() {
+        use serde_json::json;
+        let (_d0, p0, id) = placed();
+        let net = a_net(&p0);
+        let via = json!({"at": [30_000_000, 30_000_000], "diameter_nm": 600_000,
+            "drill_nm": 300_000, "format": 1, "kind": "ryueda.via", "net": net});
+        let mask = |scope: serde_json::Value| {
+            let rules = json!({"format": 3, "kind": "ryueda.board-rules",
+                "defaults": {"via_styles": [
+                    {"id": "small", "diameter_nm": 600_000, "drill_nm": 300_000},
+                    {"id": "big", "diameter_nm": 900_000, "drill_nm": 300_000}]},
+                "scoped": {"open": {"priority": 1, "scope": scope,
+                    "set": {"via_mask": "untented"}}}});
+            let (_d, p, _) = placed_with(&[
+                ("boards/b/vias/v1.json".into(), via.to_string()),
+                ("boards/b/rules.json".into(), rules.to_string()),
+            ]);
+            build(&p, &p.boards[&id]).unwrap().vias[0].mask
+        };
+        use crate::board::rules::ViaMask::{Tented, Untented};
+        assert_eq!(mask(json!({"via_style": "small"})), Untented);
+        assert_eq!(mask(json!({"via_style": "big"})), Tented);
+        assert_eq!(mask(json!({"layer": ["bottom"]})), Untented);
+        // Which via is the rule's is asked, not guessed: `not` holds too.
+        assert_eq!(mask(json!({"not": {"via_style": "big"}})), Untented);
     }
 
     #[test]
