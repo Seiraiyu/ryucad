@@ -12,6 +12,7 @@ pub mod find;
 pub mod library;
 pub mod lintrules;
 pub mod platform;
+pub mod rows;
 pub mod rules;
 pub mod smoke;
 pub mod stackup;
