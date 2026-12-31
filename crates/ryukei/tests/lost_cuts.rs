@@ -493,6 +493,7 @@ fn a_cut_by_overlapping_tools_is_not_refused() {
             );
         }
     }
+}
 
 /// Boxes about a micrometre thick, half in a sphere, a cylinder or a torus
 /// (#2522): the cut across the thin side runs within a touch's reach of
