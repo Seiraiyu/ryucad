@@ -1,9 +1,9 @@
 //! The file layer of appearance (design 448, plan 24.B): the colours and
 //! transparencies an imported part's committed STEP files give its
-//! bodies, faces and occurrences, read from the bytes each time they are
-//! asked for and never written anywhere, so a re-import's new bytes
-//! bring their own colours and nothing can collide with a person's
-//! entries. A layer has `appearance.json`'s shape: a part's `solids` by
+//! bodies, faces and occurrences, read from the bytes and never written
+//! anywhere, so a re-import's new bytes bring their own colours and
+//! nothing can collide with a person's entries. A session keeps each
+//! part's while the bodies its imports made are the same ([`Kept`]). A layer has `appearance.json`'s shape: a part's `solids` by
 //! the founder an import feature founds and `faces` by
 //! `<founder>/<name>`; an imported assembly's `occurrences` by instance
 //! path ([`crate::appearance`] interleaves it with the entries).
@@ -13,11 +13,94 @@ use crate::doc::files::Feature;
 use crate::doc::id::Id;
 use crate::doc::import::Via;
 use crate::doc::project::{ImportFile, Part};
-use crate::rebuild::{Output, PartResult};
+use crate::rebuild::{Built, Output, PartResult};
 use ryustep::Opened;
 use ryustep::styles::{OccurrenceStyle, Style, Target};
 use serde_json::Value;
 use std::collections::BTreeMap;
+use std::sync::{Arc, Weak};
+
+/// The parts' file layers a session has worked out, each with what it was
+/// made from. Reading a large assembly's looks found the colours of each
+/// part's faces again every time, though an edit moves one part (#2612).
+#[derive(Default)]
+pub struct Kept(BTreeMap<Id, (Vec<MadeFrom>, Option<Arc<AppearanceFile>>)>);
+
+/// All [`of_part`] reads of an import feature: the feature, its file's
+/// bytes (by their hash), and the very bodies it made. A body's hash
+/// doesn't cover which STEP instance each face came from, so the bodies
+/// are told apart by identity; they are not kept alive.
+struct MadeFrom {
+    feature: Id,
+    import: crate::doc::import::Import,
+    file: String,
+    solids: Vec<(Id, Weak<Built>)>,
+}
+
+impl MadeFrom {
+    fn same(&self, now: &MadeFrom) -> bool {
+        // An allocation a `Weak` still points at is never another's.
+        self.feature == now.feature
+            && self.file == now.file
+            && self.import == now.import
+            && self.solids.len() == now.solids.len()
+            && (self.solids.iter().zip(&now.solids)).all(|(a, b)| a.0 == b.0 && a.1.ptr_eq(&b.1))
+    }
+}
+
+fn made_from(part: &Part, result: &PartResult) -> Vec<MadeFrom> {
+    let imports = result.features.iter().filter_map(|(fid, r)| {
+        let Some(Ok(Feature::Import(i))) = part.features.get(fid) else {
+            return None;
+        };
+        let Ok(Output::Solids(made)) = r else {
+            return None;
+        };
+        Some(MadeFrom {
+            feature: fid.clone(),
+            import: i.clone(),
+            file: part.imports.get(&i.file.path)?.blake3.clone(),
+            solids: (made.solids.iter())
+                .map(|(f, b)| (f.clone(), Arc::downgrade(b)))
+                .collect(),
+        })
+    });
+    imports.collect()
+}
+
+impl Kept {
+    /// `part`'s layer ([`of_part`]; `None` for an empty one), worked out
+    /// again only when something it is made from isn't what it was.
+    pub fn part(&mut self, part: &Part, result: &PartResult) -> Option<Arc<AppearanceFile>> {
+        let now = made_from(part, result);
+        if let Some((from, layer)) = self.0.get(&part.id)
+            && from.len() == now.len()
+            && from.iter().zip(&now).all(|(a, b)| a.same(b))
+        {
+            return layer.clone();
+        }
+        #[cfg(test)]
+        tests::WORKED_OUT.with(|n| n.set(n.get() + 1));
+        let layer = Some(of_part(part, result)).filter(|f| !f.is_empty());
+        let layer = layer.map(Arc::new);
+        self.0.insert(part.id.clone(), (now, layer.clone()));
+        layer
+    }
+
+    /// How many colours it holds, for the memory budget
+    /// ([`crate::budget::Fixed`]).
+    pub fn looks(&self) -> u64 {
+        let layers = self.0.values().filter_map(|(_, l)| l.as_ref());
+        layers
+            .map(|l| (l.solids.len() + l.faces.len()) as u64)
+            .sum()
+    }
+
+    /// Lets go of the parts `there` says are gone.
+    pub fn retain(&mut self, there: impl Fn(&Id) -> bool) {
+        self.0.retain(|id, _| there(id));
+    }
+}
 
 /// A file's style as an entry: `#rrggbb` and the opacity; `None` for
 /// one that sets neither.
@@ -373,6 +456,11 @@ pub(crate) mod tests {
     use crate::session::Session;
     use crate::testing::{call, fresh};
     use serde_json::json;
+
+    thread_local! {
+        /// How many parts' layers this thread has worked out.
+        pub(super) static WORKED_OUT: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
 
     /// A file of ryustep's styled fixtures (`painted.stp`,
     /// `painted_assembly.stp`), by path.
@@ -741,5 +829,60 @@ pub(crate) mod tests {
         // The old file's blue face is gone with it; the person's stays.
         assert!(after["faces"].get(&blue).is_none(), "{after}");
         assert_eq!(after["faces"][&other]["colour"], "#ffffff");
+    }
+
+    /// #2612: every reading of an assembly's looks found each part's file
+    /// colours again. They are found again only for a part whose file or
+    /// bodies changed, and every answer is a new session's.
+    #[test]
+    fn a_parts_file_colours_are_worked_out_once() {
+        let (dir, mut s, v) = imported("painted_assembly.stp", json!({}));
+        let rack = part_of(&v, "assembly", 0);
+        let block = part_of(&v, "part", 0);
+        let stored = v["file"]["path"].as_str().unwrap().to_owned();
+        let read = |s: &mut Session| {
+            WORKED_OUT.with(|n| n.set(0));
+            let now = appearance_of(s, &rack);
+            let worked_out = WORKED_OUT.with(|n| n.get());
+            let mut fresh = Session::open(dir.path()).unwrap();
+            assert_eq!(now, appearance_of(&mut fresh, &rack));
+            (now, worked_out)
+        };
+        let (first, n) = read(&mut s);
+        assert!(n > 0);
+        assert_eq!(read(&mut s), (first.clone(), 0));
+        // What is kept counts against the memory budget.
+        s = s.with_budget(1 << 30);
+        s.trim();
+        let fixed = s.budget_status()["fixed"].clone();
+        assert!(fixed["file_looks"].as_u64().unwrap() > 0, "{fixed}");
+        // A colour moves its part's revision, not what its file gives it.
+        let blue = json!({"entities": [block.as_str()], "colour": "#0000ff"});
+        call(&mut s, "appearance.set", blue).unwrap();
+        assert_eq!(read(&mut s).1, 0);
+        // Turned off and on again.
+        for off in [true, false] {
+            let p = block.as_str();
+            let v = json!({"entities": [p], "file_styles": !off});
+            call(&mut s, "appearance.set", v).unwrap();
+            assert_eq!(read(&mut s).1, 0, "off: {off}");
+        }
+        // The same shapes in other colours, under the same name: the
+        // file's bytes say so.
+        let file = dir.path().join(&stored);
+        let old = std::fs::read_to_string(&file).unwrap();
+        let new = old.replace("COLOUR_RGB('',1.,0.,0.)", "COLOUR_RGB('',0.,1.,1.)");
+        assert_ne!(old, new, "{old}");
+        let next = dir.path().join("next.stp");
+        std::fs::write(&next, new).unwrap();
+        let update = json!({"path": next, "solid": true, "update": stored});
+        call(&mut s, "import", update).unwrap();
+        let (now, n) = read(&mut s);
+        assert!(n > 0);
+        assert_ne!(now, first);
+    }
+
+    fn appearance_of(s: &mut Session, part: &Id) -> Value {
+        call(s, "appearance.get", json!({"part": part.as_str()})).unwrap()
     }
 }
