@@ -1,0 +1,32 @@
+name: scratch trial2
+on:
+  push:
+    branches: ["scratch/ryuplm-0.2.4-trial2"]
+permissions:
+  contents: read
+jobs:
+  trial:
+    name: ${{ matrix.part }} (${{ matrix.os }})
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+        part: [plm, others]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 120
+    env:
+      CARGO_PROFILE_DEV_DEBUG: "0"
+      CARGO_INCREMENTAL: "0"
+      RYUCAD_REQUIRE_GPU: "1"
+      RYUPLM_REQUIRE_GPU: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers xvfb libxkbcommon-x11-0
+      - if: matrix.part == 'plm'
+        run: cargo test -p ryuplm-app -p ryuplm -p ryu-session --no-fail-fast
+      - if: ${{ !cancelled() && matrix.part == 'others' }}
+        run: cargo test -p ryucad --test daemon --no-fail-fast
+      - if: ${{ !cancelled() && matrix.part == 'others' }}
+        run: cargo clippy -p ryu-session -p ryuplm -p ryuplm-app -p ryucad --all-targets -- -D warnings
