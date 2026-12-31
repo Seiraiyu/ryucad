@@ -207,13 +207,25 @@ const DOT_ROOM: f32 = 13.0;
 /// look, with a dot in theirs before it: the colour their marks have, or
 /// for you your selection's (#2460).
 fn name(ui: &mut egui::Ui, p: &Line, text: String) {
+    // Laid out by hand: ryucad's strip runs right to left, where a label
+    // puts the room it leaves for the dot after its words.
     let font = egui::TextStyle::Body.resolve(ui.style());
-    let format = egui::TextFormat::simple(font, ui.visuals().text_color());
-    let mut job = egui::text::LayoutJob::default();
-    job.append(&text, DOT_ROOM, format);
-    let rect = ui.label(job).rect;
+    let ink = ui.visuals().text_color();
+    let mut job = egui::text::LayoutJob::simple_singleline(text.clone(), font, ink);
+    let room = (ui.available_width() - DOT_ROOM).max(0.0);
+    job.wrap = egui::text::TextWrapping::truncate_at_width(room);
+    let words = ui.fonts_mut(|f| f.layout_job(job));
+    let size = egui::vec2(DOT_ROOM + words.size().x, words.size().y);
+    let (rect, r) = ui.allocate_exact_size(size, egui::Sense::hover());
+    r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, &text));
     let at = egui::pos2(rect.left() + DOT, rect.center().y);
     ui.painter().circle_filled(at, DOT, dot(ui.visuals(), p));
+    let elided = words.elided;
+    let at = egui::pos2(rect.left() + DOT_ROOM, rect.top());
+    ui.painter().galley(at, words, ink);
+    if elided {
+        r.on_hover_text(text);
+    }
 }
 
 /// The colour of someone's dot, moved until it is seen on the bar.
@@ -304,42 +316,56 @@ mod tests {
         everyone.push(line("me", true));
         for look in [Look::Drafting, Look::Graphite, Look::Studio] {
             for high in [Contrast::Normal, Contrast::High] {
-                for theme in [egui::Theme::Light, egui::Theme::Dark] {
-                    let ctx = egui::Context::default();
-                    apply(&ctx, look, high);
-                    ctx.set_theme(theme);
-                    let input = egui::RawInput {
-                        screen_rect: Some(egui::Rect::from_min_size(
-                            egui::Pos2::ZERO,
-                            egui::vec2(3000.0, 40.0),
-                        )),
-                        ..Default::default()
-                    };
-                    let mut bar = egui::Color32::PLACEHOLDER;
-                    let mut out = ctx.run_ui(input, |ui| {
-                        bar = ui.visuals().panel_fill;
-                        strip(ui, &everyone, None);
-                    });
-                    out.textures_delta.clear();
-                    let at = format!("{look:?} {high:?} {theme:?}");
-                    let (mut dots, mut names) = (0, 0);
-                    for s in &out.shapes {
-                        match &s.shape {
-                            egui::Shape::Circle(c) => {
-                                dots += 1;
-                                let seen = contrast(c.fill, bar);
-                                assert!(seen >= 3.0, "{at}: a dot {:?}, {seen}", c.fill);
+                // As ryueda's and ryuplm's strips run, then as ryucad's.
+                for layout in [
+                    egui::Layout::left_to_right(egui::Align::Center),
+                    egui::Layout::right_to_left(egui::Align::Center),
+                ] {
+                    for theme in [egui::Theme::Light, egui::Theme::Dark] {
+                        let ctx = egui::Context::default();
+                        apply(&ctx, look, high);
+                        ctx.set_theme(theme);
+                        let input = egui::RawInput {
+                            screen_rect: Some(egui::Rect::from_min_size(
+                                egui::Pos2::ZERO,
+                                egui::vec2(3000.0, 40.0),
+                            )),
+                            ..Default::default()
+                        };
+                        let mut bar = egui::Color32::PLACEHOLDER;
+                        let mut out = ctx.run_ui(input, |ui| {
+                            bar = ui.visuals().panel_fill;
+                            ui.with_layout(layout, |ui| strip(ui, &everyone, None));
+                        });
+                        out.textures_delta.clear();
+                        let at = format!("{look:?} {high:?} {theme:?} {:?}", layout.main_dir());
+                        let (mut dots, mut names) = (0, 0);
+                        let mut dot = egui::Rect::NOTHING;
+                        for s in &out.shapes {
+                            match &s.shape {
+                                egui::Shape::Circle(c) => {
+                                    dots += 1;
+                                    dot = c.visual_bounding_rect();
+                                    let seen = contrast(c.fill, bar);
+                                    assert!(seen >= 3.0, "{at}: a dot {:?}, {seen}", c.fill);
+                                }
+                                egui::Shape::Text(t) if t.galley.text() != "Follow" => {
+                                    names += 1;
+                                    let left = t.pos.x;
+                                    assert!(
+                                        dot.right() < left,
+                                        "{at}: {dot:?} over its name, {left}"
+                                    );
+                                    assert!(left - dot.right() < 8.0, "{at}: far from its name");
+                                    let own = t.galley.job.sections[0].format.color;
+                                    let seen = contrast(own, bar);
+                                    assert!(seen >= 4.5, "{at}: {}, {seen}", t.galley.text());
+                                }
+                                _ => {}
                             }
-                            egui::Shape::Text(t) if t.galley.text() != "Follow" => {
-                                names += 1;
-                                let own = t.galley.job.sections[0].format.color;
-                                let seen = contrast(own, bar);
-                                assert!(seen >= 4.5, "{at}: {}, {seen}", t.galley.text());
-                            }
-                            _ => {}
                         }
+                        assert_eq!((dots, names), (everyone.len(), everyone.len()), "{at}");
                     }
-                    assert_eq!((dots, names), (everyone.len(), everyone.len()), "{at}");
                 }
             }
         }
