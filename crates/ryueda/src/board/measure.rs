@@ -29,7 +29,7 @@ pub(crate) enum Target {
     /// #1915): its `courtyard`, or the box of its `pads`, or of its
     /// `body` as drawn.
     Part(Body, &'static str),
-    Hole(Body, super::preset::HoleKind, Option<String>),
+    Hole(Body, super::preset::HoleKind, Option<String>, Key),
     Keepout(Body),
 }
 
@@ -56,7 +56,7 @@ impl Target {
 /// A hole as a target: its body, kind and net.
 fn hole(s: &BoardShapes, h: &super::shapes::HoleInfo) -> Target {
     let (kind, net) = super::near::hole_kind_net(s, h);
-    Target::Hole(h.shape.body(), kind, net)
+    Target::Hole(h.shape.body(), kind, net, super::layout::hole_key(h))
 }
 
 pub(crate) fn full(board: &str, r: &str) -> String {
@@ -194,19 +194,21 @@ fn copper(c: &Connectivity, keys: &[Key], mut nets: Vec<String>) -> Target {
 
 /// The closest pair of bodies of two lists: its distance and whether the
 /// two touch, and whether they lie on one island; and the least the
-/// distance can be.
+/// distance can be. `wall` is the hole `b` is.
 fn closest(
     c: &Connectivity,
     layer: Option<usize>,
     a: &[Piece],
     b: &[Piece],
+    wall: Option<&Key>,
 ) -> Option<(Value, i64)> {
     let mut best: Option<(ryu_copper::measure::Distance, i64, Verdict, bool)> = None;
     for (x, xk) in a {
         for (y, yk) in b {
-            // Two pieces of copper as DRC measures them (#2708).
-            let found = match (layer, xk, yk) {
-                (Some(l), Some(p), Some(q)) => c.copper.piece_distance(l, (&p.0, x), (&q.0, y)),
+            // Copper from copper or a hole as DRC measures it (#2708).
+            let found = match (layer, xk, yk, wall) {
+                (Some(l), Some(p), None, Some(h)) => c.copper.wall_distance(l, (&p.0, x), (h, y)),
+                (Some(l), Some(p), Some(q), _) => c.copper.piece_distance(l, (&p.0, x), (&q.0, y)),
                 _ => measure::distance(x, y).map(|d| (d, measure::floor(x, y, &d))),
             };
             let Some((d, least)) = found else {
@@ -241,7 +243,7 @@ fn closest(
 fn nets(t: &Target) -> Vec<&str> {
     match t {
         Target::Copper(_, n) => n.iter().map(String::as_str).collect(),
-        Target::Hole(_, _, Some(n)) => vec![n.as_str()],
+        Target::Hole(_, _, Some(n), _) => vec![n.as_str()],
         Target::Plane(_) | Target::Part(..) | Target::Hole(..) | Target::Keepout(_) => Vec::new(),
     }
 }
@@ -285,7 +287,7 @@ pub fn measure(
                 value: 0,
                 source: "ryueda".into(),
             },
-            (Target::Hole(_, k, _), _) | (_, Target::Hole(_, k, _)) => {
+            (Target::Hole(_, k, ..), _) | (_, Target::Hole(_, k, ..)) => {
                 let mut ns = nets(&ta);
                 ns.extend(nets(&tb));
                 let of: Vec<_> = ns.iter().map(|n| rules.subject_net(Some(n))).collect();
@@ -310,7 +312,7 @@ pub fn measure(
                     continue;
                 }
                 if let Some(ys) = y.get(l)
-                    && let Some(v) = with(closest(c, Some(*l), xs, ys), Some(*l))
+                    && let Some(v) = with(closest(c, Some(*l), xs, ys, None), Some(*l))
                 {
                     layers.push(v);
                 }
@@ -319,11 +321,15 @@ pub fn measure(
         (Target::Copper(x, _), o) | (o, Target::Copper(x, _)) => {
             let p = o.plane().expect("not copper");
             let plane = vec![(p.clone(), None)];
+            let wall = match o {
+                Target::Hole(.., k) => Some(k),
+                _ => None,
+            };
             for (l, xs) in x {
                 if only.is_some_and(|o| o != *l) {
                     continue;
                 }
-                if let Some(v) = with(closest(c, Some(*l), xs, &plane), Some(*l)) {
+                if let Some(v) = with(closest(c, Some(*l), xs, &plane, wall), Some(*l)) {
                     layers.push(v);
                 }
             }
@@ -331,7 +337,7 @@ pub fn measure(
         (o, t) => {
             let (p, q) = (o.plane().expect("a plane"), t.plane().expect("a plane"));
             if let Some(v) = with(
-                closest(c, None, &[(p.clone(), None)], &[(q.clone(), None)]),
+                closest(c, None, &[(p.clone(), None)], &[(q.clone(), None)], None),
                 None,
             ) {
                 layers.push(v);
@@ -408,6 +414,31 @@ mod tests {
         assert_eq!(on["clearance"]["source"], "preset:jlc-2l");
         assert_eq!(on["under"], false);
         assert_eq!(v["closest"]["distance_nm"], 750_000);
+    }
+
+    /// #2708: a hole drilled through a track: the copper left reaches its
+    /// wall, exactly, as DRC says.
+    #[test]
+    fn copper_a_hole_cuts_is_exactly_at_its_wall() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            2 * MM,
+            &[(2 * MM, 5 * MM), (18 * MM, 5 * MM)],
+        )
+        .hole("h1", (10 * MM, 5 * MM), MM);
+        let c = crate::board::connect::connect("b", &s);
+        for (a, b) in [("track/t1", "hole/h1"), ("hole/h1", "track/t1")] {
+            let v = measure(&c, &s, &rules(), a, b, None).unwrap();
+            let on = &v["closest"];
+            assert_eq!(on["distance_nm"], 0, "{v}");
+            assert_eq!((&on["exact"], &on["bound_nm"]), (&json!(true), &json!(0)));
+        }
+        let g = c.copper.hole_clearance(0, 200_000);
+        assert!(!g.is_empty());
+        assert!(g.iter().all(|g| g.distance.nm == 0 && g.distance.exact));
     }
 
     #[test]

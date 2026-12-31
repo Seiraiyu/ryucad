@@ -7,7 +7,7 @@
 use std::hash::Hash;
 
 use rayon::prelude::*;
-use ryu_board::geom::Nm;
+use ryu_board::geom::{Nm, Point};
 
 use super::{Copper, IslandId, Node};
 use crate::measure::{self, Body, Distance, Verdict};
@@ -86,6 +86,44 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         out
     }
 
+    /// A piece's distance from a hole's wall on `layer`, its item and its
+    /// body ([`Copper::piece_bodies`]) and the hole and its shape's body,
+    /// as [`Copper::hole_clearance`] says it, and the least it can be.
+    /// `None` when either is empty.
+    pub fn wall_distance(
+        &self,
+        layer: usize,
+        piece: (&K, &Body),
+        wall: (&K, &Body),
+    ) -> Option<(Distance, Nm)> {
+        let uncut = (self.is_resolved(piece.0))
+            .then(|| self.uncut(layer, self.bodies.body(piece.0)?, wall.1, Some(wall.0)))
+            .flatten();
+        self.from_wall(layer, piece, wall, uncut.as_ref(), measure::MAX_REACH)
+            .map(|(d, least, _)| (d, least))
+    }
+
+    /// [`Copper::settled`] against a hole's wall: copper that hole alone
+    /// cuts reaches it, exactly.
+    fn from_wall(
+        &self,
+        layer: usize,
+        (key, body): (&K, &Body),
+        (hole, wall): (&K, &Body),
+        uncut: Option<&(Distance, Nm, bool)>,
+        below: Nm,
+    ) -> Option<(Distance, Nm, Verdict)> {
+        let (mut d, least, mut verdict) = self.settled(body, wall, uncut, below)?;
+        let reaches = |p: Point| {
+            self.is_uncut_at(layer, p, Some(hole))
+                && (self.bodies.body(key)).is_some_and(|b| measure::contains(b, p) == Verdict::Yes)
+        };
+        if self.is_resolved(key) && d.bound > 0 && d.nm <= d.bound && reaches(d.b) {
+            (d.nm, d.exact, d.bound, verdict) = (0, true, 0, Verdict::Yes);
+        }
+        Some((d, least, verdict))
+    }
+
     fn hole_gaps(&self, layer: usize, below: Nm, holes: Vec<&K>) -> Vec<HoleGap<K>> {
         let holes: Vec<(&K, &crate::layout::Hole)> =
             holes.into_iter().map(|k| (k, &self.holes[k])).collect();
@@ -119,22 +157,15 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
                         if joined.as_ref() == Some(&island) {
                             continue;
                         }
-                        let Some((mut distance, least, mut verdict)) =
-                            self.settled(body, &wall, uncut.as_ref(), below)
-                        else {
+                        let Some((distance, least, verdict)) = self.from_wall(
+                            layer,
+                            (&near.key, body),
+                            (hk, &wall),
+                            uncut.as_ref(),
+                            below,
+                        ) else {
                             continue;
                         };
-                        // Copper this hole alone cuts here reaches its wall.
-                        if distance.nm <= distance.bound
-                            && distance.bound > 0
-                            && self.is_uncut_at(layer, distance.b, Some(hk))
-                            && self.bodies.body(&near.key).is_some_and(|b| {
-                                measure::within(b, &Body::point(distance.b), 0) == Verdict::Yes
-                            })
-                        {
-                            (distance.nm, distance.exact, distance.bound) = (0, true, 0);
-                            verdict = Verdict::Yes;
-                        }
                         found.push(HoleGap {
                             layer,
                             hole: (*hk).clone(),
