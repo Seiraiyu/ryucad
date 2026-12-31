@@ -407,6 +407,8 @@ fn a_request_is_answered_while_branches_are_counted() {
     let hold = held.to_str().unwrap();
     let mut d = f.start_with(600, &[(ryucad::branch::TEST_HOLD_VAR, hold)]);
     let (lister, other) = (f.connect().unwrap(), f.connect().unwrap());
+    // The counting is apart only once the project is open.
+    ask(&other, &Request::PartList {}).unwrap();
     let listed = std::thread::spawn(move || ask(&lister, &Request::BranchList {}).unwrap());
     let reached = held.with_added_extension("reached");
     f.wait_until(|| reached.exists());
