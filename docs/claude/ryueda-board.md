@@ -1058,7 +1058,7 @@ Design 1360's phases 6-7 (#1568, #1569): DRC judges the copper's own shape and h
   - The seeded faults take an index (several of one kind on a board); NeckDown's track is 600 µm, CornerBend's bend 180 µm out, the Antenna stub 1 mm.
   - `full.yml` needed no change: the new tests run in the default jobs.
   - The buck's 1 mm GND track from U1/7 was deleted (the top pour joins U1/7), so `BUCK_OFF_CENTRE` is empty; off-centre coverage is the breakout's and the RP2040's CLI tests.
-  - The RP2040 keeps its 16.D warnings as an expected list (`RP2040_16D`) until 16.F's router clears them (#1883).
+  - The RP2040's 74 warnings under 16.D's rules were an expected list until ryueda 16.K routed them clear (#1883): `scripts/board-round/reroute.py` takes each track its pad rules name through a point on the pad's axis, and the rest were moved by hand. It holds its under-part and off-centre warnings alone.
 
 ## Plated holes and capped findings (decided in ryueda-release 3p2.B)
 

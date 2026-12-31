@@ -1955,11 +1955,9 @@ fn rp2040_routed(golden: &mut Golden, at: &Path, key: &str, searched: bool) {
             );
         }
         let drc = strip(ryueda(&board, threads, &["board", "drc", id]));
-        // Besides its off-centre entries, the RP2040 holds 16.D's copper
-        // and SMT pad warnings, and 16.E's under-part ones, until 16.F's
-        // router clears them (#1883;
-        // cli's RP2040_16D counts them). They stay in its DRC, hashed
-        // below: no waiver.
+        // Besides its off-centre entries, the RP2040 holds 16.E's
+        // under-part warnings (cli's RP2040_UNDER_PART counts them). They
+        // stay in its DRC, hashed below: no waiver.
         let rest: Vec<serde_json::Value> = unwaived(&assert_off_centre(
             &drc,
             id,
@@ -1969,7 +1967,7 @@ fn rp2040_routed(golden: &mut Golden, at: &Path, key: &str, searched: bool) {
         .unwrap()
         .iter()
         .filter(|f| {
-            !(RP2040_16D.contains(&f["code"].as_str().unwrap()) && f["severity"] == "warning")
+            !(f["code"] == "drc_under_part" && f["severity"] == "warning")
         })
         .cloned()
         .collect();
@@ -6734,26 +6732,14 @@ const FOUR_OFF_CENTRE: &[(&str, &str)] = &[
     ("track/gnd_in1", "via/g_stack"),
     ("track/v33_main", "C1/1"),
 ];
-/// The codes of 16.D's copper and SMT pad warnings the RP2040 holds
-/// until 16.F's router clears them (#1883).
-const RP2040_16D: &[&str] = &[
-    "copper_acute_angle",
-    // ryueda 16.E's under-part warnings (cause A; cli counts them by part,
-    // RP2040_UNDER_PART): tracks and vias under non-fine-pitch parts.
-    "drc_under_part",
-    "smd_entry",
-    "smd_neck",
-    "smd_to_corner",
-    "smd_to_plane",
-];
 /// None since 16.D deleted the buck's 1 mm GND track from U1/7, which
-/// the top pour joins already (its smd_neck); the RP2040's still are.
+/// the top pour joins already (its smd_neck).
 const BUCK_OFF_CENTRE: &[(&str, &str)] = &[];
 const RP2040_OFF_CENTRE: &[(&str, &str)] = &[
     ("track/r112-0", "J7/1"),
-    ("track/r114-0", "C13/1"),
     ("track/r218-0", "J6/6@p6"),
     ("track/r219-0", "J6/6@p13"),
+    ("track/v11b0-0", "C2/1"),
 ];
 
 /// ryueda 15.F: the shipped skills hash the same on every platform (the
