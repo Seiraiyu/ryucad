@@ -1,0 +1,58 @@
+name: scratch 61 two fixes
+on:
+  push:
+    branches: [scratch-r61-two]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  RYUCAD_REQUIRE_GPU: 1
+  CARGO_TERM_COLOR: never
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - run: cargo test --release --no-fail-fast -p ryucad-app --lib --test snapshot
+      - run: cargo clippy -p ryucad-app -p ryu-draw --all-targets -- -D warnings
+      - name: the new test fails without the fix
+        run: |
+          perl -0pi -e 's/let rings = drawn\(model\);/let rings: Vec<Ring> = model.holes.values().flat_map(|t| marks(t)).collect();/' crates/ryucad-app/src/core/threads.rs
+          git diff --stat
+          if cargo test --release -p ryucad-app --lib only_what_is_shown > log 2>&1; then cat log; echo "PASSED WITHOUT THE FIX"; exit 1; fi
+          tail -30 log; grep -q "another part's rings" log
+  drawing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo test --release -p ryu-draw
+      - name: the new tests fail without the fix
+        run: |
+          cp crates/ryu-draw/src/geom.rs /tmp/geom.rs
+          python3 - <<'P'
+          p='crates/ryu-draw/src/geom.rs'; s=open(p).read()
+          a="s.extremes(at, &mut grow);"; assert s.count(a)==1
+          s=s.replace(a,"let mut o = Vec::new(); s.pieces(at, &mut o); for q in o { match q { Piece::Line(p) => grow(p), Piece::Cubic(c) => c.into_iter().for_each(&mut grow) } }")
+          open(p,'w').write(s)
+          P
+          cargo test --release -p ryu-draw --lib geom > log 2>&1 && { cat log; exit 1; }
+          grep "^test " log
+          cp /tmp/geom.rs crates/ryu-draw/src/geom.rs
+      - if: always()
+        run: cargo test --release --no-fail-fast -p ryucad --lib --test drawings --test manufacture --test drawing_annotations --test determinism
+      - name: the committed corpus, and what moves in its manifest
+        if: always()
+        run: |
+          mkdir -p out
+          cargo test --release -p ryucad --test corpus placed_views
+          UPDATE_MANIFEST=1 cargo test --release -p ryucad --test corpus the_committed
+          git diff -- crates/ryucad/tests | tee out/manifest.diff
+          cp crates/ryucad/tests/corpus/manifest.json out/
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: drawing, path: out, retention-days: 7 }
