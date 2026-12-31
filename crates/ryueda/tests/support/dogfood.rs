@@ -337,14 +337,19 @@ pub fn script() -> Vec<Vec<String>> {
     out
 }
 
-/// The design and its faulted board made in `dir`, a new project. `run`
-/// runs `ryueda` there and gives its result.
-pub fn made(dir: &std::path::Path, run: impl Fn(&[&str]) -> serde_json::Value) {
+/// [`footprints`] written into the project at `dir`.
+pub fn footprint_files(dir: &std::path::Path) {
     for (path, text) in footprints() {
         let at = dir.join(path);
         std::fs::create_dir_all(at.parent().unwrap()).unwrap();
         std::fs::write(at, text).unwrap();
     }
+}
+
+/// The design and its faulted board made in `dir`, a new project. `run`
+/// runs `ryueda` there and gives its result.
+pub fn made(dir: &std::path::Path, run: impl Fn(&[&str]) -> serde_json::Value) {
+    footprint_files(dir);
     let mut all = script();
     all.extend(super::dogfood_board::script());
     batch(dir, &all, &["--allow-errors"], run);

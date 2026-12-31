@@ -298,3 +298,23 @@ fn the_outside_check_agrees() {
     assert_eq!(outside(python, &faulted().dir()), want);
     assert_eq!(outside(python, &repaired().dir()), Vec::<String>::new());
 }
+
+/// The dogfood round's project (`scripts/board-round/brief-dogfood.md`):
+/// the design with no board, written into `RYUEDA_ROUND_OUT/dogfood`. Run
+/// by hand: `RYUEDA_ROUND_OUT=<dir> cargo test -p ryueda --test dogfood --
+/// --ignored round_project`.
+#[test]
+#[ignore]
+fn round_project() {
+    let out = std::env::var("RYUEDA_ROUND_OUT").expect("RYUEDA_ROUND_OUT names the folder");
+    let made = Project(tempfile::tempdir().unwrap());
+    let dir = made.dir();
+    std::fs::create_dir_all(&dir).unwrap();
+    ok(&dir, &["init"]);
+    dogfood::footprint_files(&dir);
+    dogfood::batch(&dir, &dogfood::script(), &[], |args| ok(&dir, args));
+    made.stop();
+    let to = Path::new(&out).join("dogfood");
+    assert!(!to.exists(), "{} exists", to.display());
+    copy(&dir, &to);
+}
