@@ -7,7 +7,7 @@
 
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::check::{check, check_intersections};
-use ryukei::geom::{Curve, Frame, Point3, Rigid, Vector3};
+use ryukei::geom::{Curve, Frame, Point3, Rigid, Surface, Vector3};
 use ryukei::measure::{MassOptions, mass};
 use ryukei::mesh::{MeshParams, tessellate};
 use ryukei::name::OpKey;
@@ -41,8 +41,11 @@ fn run(op: BooleanOp, a: &Body, b: &Body, place: Rigid) -> Body {
     boolean(OpKey(100), op, a, &[tool]).unwrap().0
 }
 
-/// A sound body that meshes, and whose spline edges never turn back: the
-/// tangents at neighbouring samples, finer than any span, agree.
+/// A sound body that meshes, and whose spline edges never run back along
+/// themselves. An edge runs one way or the other along the cross product
+/// of its two faces' normals, and stays with it. The angle between two of
+/// its tangents wouldn't tell: beside a needle cone's tip a plain hyperbola
+/// turns nearly half way round between two samples (#2704).
 fn sound(b: &Body, chord: f64) {
     assert_eq!(check(b), []);
     assert_eq!(check_intersections(b), []);
@@ -53,15 +56,49 @@ fn sound(b: &Body, chord: f64) {
         let Some(Curve::Nurbs(c)) = b.curve(edge.curve) else {
             continue;
         };
-        let knots = c.knots().flat();
-        let mut last: Option<Vector3> = None;
+        let faces: Vec<_> = b
+            .edge_fins(e)
+            .map(|f| b.loop_(b.fin(f).unwrap().loop_).unwrap().face)
+            .map(|f| b.surface(b.face(f).unwrap().surface).unwrap())
+            .collect();
+        let [one, other] = faces[..] else {
+            panic!("{e:?} has {} faces", faces.len());
+        };
+        let normal = |s: &Surface, p: Point3| {
+            let (u, v) = s.project(p).param;
+            s.normal(u, v).map(Vector3::from)
+        };
+        // The edge's own stretch of the curve, span by span: it doesn't
+        // answer for the rest. On a closed curve it can run on past the
+        // seam, where the knots come round again.
+        let [t0, t1] = edge.interval;
+        let turns = c.period().map_or(vec![0.0], |p| vec![-p, 0.0, p]);
+        let mut knots = vec![t0, t1];
+        for k in c.knots().flat() {
+            knots.extend(turns.iter().map(|t| k + t).filter(|&k| k > t0 && k < t1));
+        }
+        knots.sort_by(f64::total_cmp);
+        let (mut way, mut judged) = (None, 0);
         for w in knots.windows(2).filter(|w| w[1] > w[0]) {
-            for k in 0..8 {
-                let d = c.eval(w[0] + (w[1] - w[0]) * f64::from(k) / 8.0).d1;
-                assert!(last.is_none_or(|l| l.dot(d) > 0.0), "{e:?} at {}", w[0]);
-                last = Some(d);
+            for k in 0..=64 {
+                let t = w[0] + (w[1] - w[0]) * f64::from(k) / 64.0;
+                let at = c.eval(t);
+                let (Some(m), Some(n)) = (normal(one, at.point), normal(other, at.point)) else {
+                    continue;
+                };
+                // Where the faces touch, or at a pole, neither way.
+                let along = m.cross(n).dot(at.d1) / at.d1.length();
+                if along.abs() < 1e-6 {
+                    continue;
+                }
+                judged += 1;
+                assert!(
+                    *way.get_or_insert(along > 0.0) == (along > 0.0),
+                    "{e:?} runs back at {t}"
+                );
             }
         }
+        assert!(judged > 0, "{e:?} was judged nowhere");
     }
 }
 
@@ -190,4 +227,51 @@ fn thin_tools_leaning_through_leave_no_edge_turned_back() {
             sound(&run(op, &part, &tool, place), 1e-4);
         }
     }
+}
+
+/// A box's edge 2.9 nm inside a ring's wall, cutting a sliver off it. The
+/// curve where they meet can't be fitted the way the surfaces' normals
+/// run, and all three booleans were refused. The stretch that is wrong
+/// lies on no edge, so the curve its traced points give is good (#2727).
+#[test]
+fn a_curve_wrong_only_off_its_edges_is_kept() {
+    let ring = primitive::torus(
+        OpKey(1),
+        0.03010844895023057,
+        0.009032534685069172,
+        &Rigid::IDENTITY,
+    )
+    .unwrap()
+    .0;
+    let size = [
+        0.005919493082803548,
+        0.0027104922536110992,
+        0.002448637533902309,
+    ];
+    let [x, y, z] = size;
+    let block = primitive::block(OpKey(2), x, y, z, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let place = Rigid::from_frame(
+        &Frame::new(
+            Point3::new(
+                0.020840102181099822,
+                0.01672725776063021,
+                -0.00834921147368201,
+            ),
+            Vector3::new(
+                -0.5986600514572835,
+                0.7999831044978665,
+                -0.04041256372860372,
+            ),
+            Vector3::new(0.7148134722800408, 0.5563291568070625, 0.4237210982867081),
+        )
+        .unwrap(),
+    );
+    let common = bored(&ring, &block, place, 1e-5);
+    let both = run(BooleanOp::Unite, &ring, &block, place);
+    sound(&both, 1e-5);
+    let sum = volume(&ring) + x * y * z;
+    let off = volume(&both) + common - sum;
+    assert!(off.abs() <= 1e-6 * sum, "off by {off}");
 }
