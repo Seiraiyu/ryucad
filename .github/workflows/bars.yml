@@ -48,6 +48,8 @@ jobs:
     env:
       RUNS: ${{ inputs.runs }}
       ARGS: ${{ inputs.args }}
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+      RUSTFLAGS: ${{ contains(inputs.args, 'looks') && '-C force-frame-pointers=yes' || '' }}
       ZZ_DIR: ${{ github.workspace }}/target/zz
       ZZ_MADE: ${{ github.workspace }}/target/zz-made.txt
     steps:
@@ -90,6 +92,12 @@ jobs:
             rm -f target/release/ryucad; cp target/release/examples/ryucad-test target/release/ryucad
             target/release/ryucad version )
           done
+      - name: Perf
+        if: contains(inputs.args, 'looks')
+        run: |
+          sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" | tail -2 || true
+          p=$(ls /usr/lib/linux-tools*/*/perf /usr/lib/linux-tools-*/perf 2>/dev/null | head -1); echo "perf: $p"
+          echo "PERF=$p" >> "$GITHUB_ENV"
       - name: Runs
         run: bash scripts/zz-load.sh
       - name: No daemon left

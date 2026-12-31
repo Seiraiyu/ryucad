@@ -117,6 +117,57 @@ fn zz_load() {
         gone(pid(&exe.exe).unwrap(), &root);
         return;
     }
+    if mode == "looks" {
+        let mut s = ryucad::session::Session::open(&root).unwrap();
+        let get = || Request::from_rpc("appearance.get", Some(json!({}))).unwrap();
+        ryucad::server::handle(&mut s, get()).unwrap();
+        let parts: Vec<_> = s.project().parts.keys().cloned().collect();
+        let time = |what: &str, f: &mut dyn FnMut()| {
+            let t = Instant::now();
+            for _ in 0..20 {
+                f();
+            }
+            println!(
+                "RESULT looks {what} {:.1} ms",
+                t.elapsed().as_secs_f64() * 50.0
+            );
+        };
+        let mut size = 0;
+        time("whole", &mut || {
+            size = ryucad::server::handle(&mut s, get())
+                .unwrap()
+                .to_string()
+                .len();
+        });
+        println!("RESULT looks answer {size} bytes, {} parts", parts.len());
+        let shown = ryucad::assembly::shown_parts(s.project());
+        time("solids' looks", &mut || {
+            for p in &shown {
+                ryucad::appearance::looks(&mut s, p).unwrap();
+            }
+        });
+        time("drawn alone", &mut || {
+            for p in &shown {
+                ryucad::appearance::drawn(&mut s, p).unwrap();
+            }
+        });
+        time("unresolved, every part", &mut || {
+            for p in &parts {
+                ryucad::appearance::unresolved_entries(&mut s, p);
+            }
+        });
+        time("rebuilt, every part", &mut || {
+            for p in &parts {
+                let _ = s.rebuilt(p);
+            }
+        });
+        // For perf: ten seconds of nothing else.
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(10) {
+            ryucad::server::handle(&mut s, get()).unwrap();
+        }
+        return;
+    }
     if mode == "window" {
         return window(&root, &dir);
     }
@@ -330,7 +381,16 @@ fn window(root: &Path, _dir: &Path) {
         };
         last = l.to_owned();
     }
-    println!("RESULT window {} | {last}", came.say());
+    let d = client::status_with(root, false)
+        .ok()
+        .and_then(|s| s["pid"].as_u64())
+        .map_or(0, |p| ticks(p as u32));
+    println!(
+        "RESULT window {} | cpu window {:.1} s daemon {:.1} s | {last}",
+        came.say(),
+        ticks(child.id()) as f64 / 100.0,
+        d as f64 / 100.0
+    );
     let _ = child.kill();
     let _ = child.wait();
     let _ = client::stop(root);

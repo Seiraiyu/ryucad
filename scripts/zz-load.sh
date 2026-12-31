@@ -33,9 +33,16 @@ for word in $ARGS; do
         # `reopen`: the model with every mesh in the cache.
         [ "$m" = reopen ] || rm -rf "$ZZ_DIR/cache/v1/meshes"
         wrap=; [ "$m" != window ] || wrap="xvfb-run -a"
+        [ "$m" != looks ] || wrap="${PERF:+sudo -E $PERF record -q -g --call-graph fp -F 299 -o $top/target/perf.data}"
         t "$b" ZZ_MODE="${m/reopen/model}"
         [ "$r" != 1 ] || bits "$b $m"
       done
     done
   done
 done
+
+if [ -f "$top/target/perf.data" ]; then
+  sudo "$PERF" report -i "$top/target/perf.data" --no-children --percent-limit 0.7 -g none --stdio 2>/dev/null | grep -v '^#' | head -60
+  echo "== with callers"
+  sudo "$PERF" report -i "$top/target/perf.data" --children --percent-limit 2 -g none --stdio 2>/dev/null | grep -v '^#' | grep ryucad | head -70
+fi
