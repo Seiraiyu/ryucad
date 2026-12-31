@@ -3368,8 +3368,7 @@ fn a_panic_is_an_internal_error_and_drops_the_session() {
     std::panic::set_hook(Box::new(|_| {}));
     let stopped = guarded::<Value>(&mut slot, dir.path(), false, |_| panic!("boom"));
     let e = stopped
-        .err()
-        .expect("it stops")
+        .expect_err("it stops")
         .answer(None::<&mut Live>, None, None);
     std::panic::set_hook(prev);
     assert_eq!(

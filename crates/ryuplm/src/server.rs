@@ -1408,7 +1408,7 @@ pub(crate) mod tests {
             let stopped = guarded(&mut slot, &root, false, |s| {
                 crate::write::commit(s, "a test", writes)
             });
-            let e = stopped.err().expect("it stops partway");
+            let e = stopped.expect_err("it stops partway");
             let e = e.answer(None::<&mut Live<Plm>>, None, None);
             let names = |k: &str| e.details[k].as_array().unwrap().clone();
             let (written, unwritten) = (names("written"), names("unwritten"));
