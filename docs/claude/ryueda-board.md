@@ -598,6 +598,7 @@ The design is document 1358 in the Coxswain planning project `ryucad-ryukei`; th
   - AT is a point `X,Y` or a reference as `board measure` takes it (`measure::target`, now shared).
   - Copper comes from the check's copper index (`Index::near_body`): on the reference's own layers for a copper reference, on every layer for a point or a plane.
   - Holes, courtyards (`courtyard.top|bottom`), designators (`<board>:<label>#designator`), silk by owner, keepouts and pads' mask openings (`<pad>#mask`, `mask.top|bottom`) are judged by a box test and then the exact distance.
+  - A layer the board lacks is refused in `board render`'s words, there and in `board scene` (#2464); a copper layer goes by its short name here too.
   - Each (reference, layer) appears once, at its nearest, sorted by distance, then reference, then layer. An uncertain distance (`nm - bound <= D`) counts as within.
   - `NEAR_MAX_NM` is 50 mm. At most `NEAR_MAX_ITEMS` (500) are listed, and `truncated` gives the total beyond that.
   - `From::Refs` is the entry for stage 19's query term `within: {distance_nm, of, layer?}` (the shared `ryueda::query`).
