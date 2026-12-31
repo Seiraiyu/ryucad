@@ -654,9 +654,10 @@ impl Session {
     pub fn write_bytes(&mut self, path: &Path, bytes: &[u8]) -> Result<()> {
         let rel = self.rel(path);
         match &mut self.sink {
-            // no session: the session's own write to the folder
             Sink::Disk => {
                 self.job.writing();
+                // A capture's goes to the arm below.
+                // no session: the session's own write to the folder
                 crate::doc::source::write_atomic(path, bytes)
             }
             Sink::Capture {
@@ -676,9 +677,9 @@ impl Session {
         let root = self.root().to_path_buf();
         match &mut self.sink {
             Sink::Disk => match fs::metadata(path) {
-                // no session: the session's own removal from the folder
                 Ok(_) => {
                     self.job.writing();
+                    // no session: the session's own removal from the folder
                     crate::doc::project::remove_file(&root, path)
                 }
                 Err(e) if e.kind() == std::io::ErrorKind::NotFound => Ok(()),
