@@ -1612,6 +1612,10 @@ type Edge2 = (EdgeId, Curve2, [f64; 2], [f64; 2]);
 
 /// A pcurve and the map from its edge's parameter to its own.
 type Mapped = (Curve2, [f64; 2]);
+#[doc(hidden)]
+pub static ZZ_OFF: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+#[doc(hidden)]
+pub static ZZ_HITS: std::sync::atomic::AtomicUsize = std::sync::atomic::AtomicUsize::new(0);
 
 /// Faces on one surface: each face's boundary cut where it crosses the
 /// other's, in the first face's parameter plane, and the pieces inside or
@@ -1727,13 +1731,14 @@ fn coincident_by(
                 // the two (#2478: 56 s for a stub's rim in its bore, 2e-15
                 // rad apart, where both are one circle).
                 let (mut c2, mut map, mut d2, mut dmap) = (c2, map, d2, dmap);
-                if (matches!(c2, Curve2::Nurbs2(_)) || matches!(d2, Curve2::Nurbs2(_)))
+                if !ZZ_OFF.load(std::sync::atomic::Ordering::Relaxed) && (matches!(c2, Curve2::Nurbs2(_)) || matches!(d2, Curve2::Nurbs2(_)))
                     && let (Some((x, mx)), Some((y, my))) = (&closed[k][i], &closed[other][j])
                     && shifts(x, on(mx, interval), y, on(my, dint), [pu, pv])
                         .into_iter()
                         .filter_map(|s| shifted(y, s))
                         .any(|y| one_carrier((x, on(mx, interval)), (&y, on(my, dint)), tol))
                 {
+                    ZZ_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
                     (c2, map, d2, dmap) = (x, mx, y, my);
                 }
                 let range_a = on(map, interval);
