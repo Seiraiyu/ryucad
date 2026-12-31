@@ -31,7 +31,7 @@ const fn r(
     }
 }
 
-pub const RULES: [Rule; 10] = [
+pub const RULES: [Rule; 11] = [
     r(
         "dwg_view_overlap",
         10,
@@ -103,6 +103,14 @@ pub const RULES: [Rule; 10] = [
         "An assembly document with no BOM table.",
         "The assembler can't tell what goes where.",
         "Add the BOM table.",
+    ),
+    r(
+        "dwg_part_number_missing",
+        3,
+        "a document",
+        "An assembly document whose BOM table has fitted parts with no part number.",
+        "The assembler can't tell which part to buy and fit.",
+        "Give each part its manufacturer's part number: `ryueda parts` finds one and `ryueda libcomp edit` writes it on the library component.",
     ),
     r(
         "dwg_field_missing",

@@ -72,8 +72,13 @@ pub fn stop_all() -> Result<Value> {
 pub const APP_VAR: &str = "RYUEDA_APP";
 
 /// Starts the desktop app on folder `dir`: [`APP_VAR`]'s if it names a
-/// file, else `ryueda-app` beside this binary or on `PATH`; detached,
-/// its output discarded.
+/// file, else `ryueda-app` beside this binary or on `PATH`; detached.
+/// The app sends no signal that its window came, so it is watched for
+/// [`WATCH`]: one that fails by then is [`Code::AppFailed`] with what it
+/// said on stderr (#1904). Its stderr is a file, not a pipe, which would
+/// break its later writes once this process has gone.
+///
+/// [`Code::AppFailed`]: crate::error::Code::AppFailed
 pub fn open(dir: &Path) -> Result<Value> {
     use crate::error::{Code, Error};
     use std::process::{Command, Stdio};
@@ -92,10 +97,81 @@ pub fn open(dir: &Path) -> Result<Value> {
     cmd.arg(dir)
         .stdin(Stdio::null())
         .stdout(Stdio::null())
-        .stderr(Stdio::null());
-    let child = ryu_session::client::spawn_detached(&mut cmd)
-        .map_err(|e| missing().with("path", &app).with("why", e.to_string()))?;
-    Ok(serde_json::json!({"opened": "new", "app": app, "pid": child.id(), "dir": dir}))
+        .env(OPENED_BY_VAR, "cli");
+    let said = ryu_session::endpoint::runtime_dir::<Eda>()
+        .ok()
+        .map(|d| d.join(said_name()));
+    match said.as_ref().and_then(|p| std::fs::File::create(p).ok()) {
+        Some(f) => cmd.stderr(f),
+        None => cmd.stderr(Stdio::null()),
+    };
+    let child = ryu_session::client::spawn_detached(&mut cmd);
+    let failed = child.map(|mut c| (c.id(), failure(&mut c)));
+    let text = said.as_ref().map(|p| {
+        let bytes = std::fs::read(p).unwrap_or_default();
+        // The app may still write to it: Unix lets the name go, Windows
+        // leaves it for the next `open` to overwrite.
+        if cfg!(unix) {
+            let _ = std::fs::remove_file(p);
+        }
+        String::from_utf8_lossy(&bytes).into_owned()
+    });
+    let (pid, failed) =
+        failed.map_err(|e| missing().with("path", &app).with("why", e.to_string()))?;
+    if let Some(status) = failed {
+        let why = reason(&text.unwrap_or_default()).unwrap_or_else(|| match status.code() {
+            Some(n) => format!("ryueda-app exited at once (code {n})"),
+            None => format!("ryueda-app exited at once ({status})"),
+        });
+        let mut e = Error::new(Code::AppFailed, why).with("path", &app);
+        if let Some(n) = status.code() {
+            e = e.with("exit_code", n);
+        }
+        return Err(e);
+    }
+    Ok(serde_json::json!({"opened": "new", "app": app, "pid": pid, "dir": dir}))
+}
+
+/// Set by [`open`] for the app it starts: while `open` still watches, the
+/// app says why it can't run on stderr alone, with no dialog to wait on.
+pub const OPENED_BY_VAR: &str = "RYUEDA_OPENED_BY";
+
+/// How long [`open`] watches the app it started.
+const WATCH: Duration = Duration::from_secs(2);
+
+/// The app's stderr in the run folder while [`open`] watches: one a
+/// process on Unix, where it is removed; one for all on Windows, where
+/// the app still holds it.
+fn said_name() -> String {
+    if cfg!(unix) {
+        format!("open-{}.err", std::process::id())
+    } else {
+        "open.err".to_owned()
+    }
+}
+
+/// How `child` failed within [`WATCH`]; `None` when it still runs or
+/// ended well (macOS's `open` and other starters do).
+fn failure(child: &mut std::process::Child) -> Option<std::process::ExitStatus> {
+    let end = std::time::Instant::now() + WATCH;
+    loop {
+        match child.try_wait() {
+            Ok(Some(s)) => return (!s.success()).then_some(s),
+            Err(_) => return None,
+            Ok(None) if std::time::Instant::now() >= end => return None,
+            Ok(None) => std::thread::sleep(Duration::from_millis(20)),
+        }
+    }
+}
+
+/// Why the app says it can't run: its last `ryueda-app: ` line without
+/// that prefix, else the last line it wrote.
+fn reason(said: &str) -> Option<String> {
+    let lines = || said.lines().rev().map(str::trim).filter(|l| !l.is_empty());
+    lines()
+        .find_map(|l| l.strip_prefix("ryueda-app: "))
+        .or_else(|| lines().next())
+        .map(str::to_owned)
 }
 
 /// Each method's params that name files the daemon reads (ryueda 15.B):

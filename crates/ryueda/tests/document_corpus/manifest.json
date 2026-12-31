@@ -6,13 +6,14 @@
         "Sheet s1"
       ],
       "findings": {
-        "dwg_field_missing": 1
+        "dwg_field_missing": 1,
+        "dwg_part_number_missing": 1
       },
       "pages": 1,
-      "pdf": "8f1365a9f0ee76a439f00f9adacd76aa646618130fdeb7c5818d66aa87d0d393",
-      "points": 2,
+      "pdf": "23bf552fb052711457b6f14741c6b06cb07339fe8dd5be24922c3745570ce5da",
+      "points": 5,
       "scores": {
-        "s1": 98
+        "s1": 95
       },
       "views": 1
     },
@@ -40,13 +41,14 @@
         "Sheet s1"
       ],
       "findings": {
-        "dwg_field_missing": 1
+        "dwg_field_missing": 1,
+        "dwg_part_number_missing": 1
       },
       "pages": 1,
-      "pdf": "ef1d5d474ab90aa08428de40aea01ea844b7d7426b911582f7a116ab7483d0cd",
-      "points": 2,
+      "pdf": "e89c692e57a27d13e099bd7e33d2f249f02646442da36b483faeaa110f774a72",
+      "points": 5,
       "scores": {
-        "s1": 98
+        "s1": 95
       },
       "views": 2
     },

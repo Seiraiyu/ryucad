@@ -41,6 +41,7 @@ class Code(str, Enum):
     PROJECT_DAMAGED = "project_damaged"
     REPAIR_CONFLICT = "repair_conflict"
     APP_NOT_INSTALLED = "app_not_installed"
+    APP_FAILED = "app_failed"
     UNKNOWN_PARAMETER = "unknown_parameter"
     UNIT_MISMATCH = "unit_mismatch"
     PARAMETER_CYCLE = "parameter_cycle"
@@ -389,6 +390,7 @@ class Code(str, Enum):
     DWG_STACKUP_MISSING = "dwg_stackup_missing"
     DWG_BOTTOM_VIEW_MISSING = "dwg_bottom_view_missing"
     DWG_BOM_MISSING = "dwg_bom_missing"
+    DWG_PART_NUMBER_MISSING = "dwg_part_number_missing"
     DWG_FIELD_MISSING = "dwg_field_missing"
     PCB_DECAP_FAR = "pcb_decap_far"
     PCB_IDIOM_APART = "pcb_idiom_apart"
@@ -828,6 +830,7 @@ EXIT: dict[Code, int] = {
     Code.PROJECT_DAMAGED: 3,
     Code.REPAIR_CONFLICT: 1,
     Code.APP_NOT_INSTALLED: 4,
+    Code.APP_FAILED: 4,
     Code.UNKNOWN_PARAMETER: 1,
     Code.UNIT_MISMATCH: 1,
     Code.PARAMETER_CYCLE: 1,
@@ -1176,6 +1179,7 @@ EXIT: dict[Code, int] = {
     Code.DWG_STACKUP_MISSING: 1,
     Code.DWG_BOTTOM_VIEW_MISSING: 1,
     Code.DWG_BOM_MISSING: 1,
+    Code.DWG_PART_NUMBER_MISSING: 1,
     Code.DWG_FIELD_MISSING: 1,
     Code.PCB_DECAP_FAR: 1,
     Code.PCB_IDIOM_APART: 1,

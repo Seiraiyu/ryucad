@@ -8,8 +8,10 @@ ryueda parts sources
 
 - **`library`.** The project's own libraries. It is always there.
 - **`jlc`.** JLCPCB's parts catalogue, downloaded to this machine by `ryueda parts sync jlc` (a long request; `--progress` prints it on stderr, and `ryueda cancel <token>` stops it).
-- **`kicad`.** KiCad's symbol, footprint and model libraries (`ryueda parts sync kicad`), which `libcomp create --from … --with symbol,footprint,model` draws on.
+- **`kicad`.** KiCad's symbol and footprint libraries (`ryueda parts sync kicad`, or a KiCad install), which `libcomp create --from … --with symbol,footprint,model` draws on. A sync brings no 3D models: each is fetched from KiCad's own model library when a part first needs it, and kept (`models_from: "fetched"` in `parts sources`; `"installed"` where a KiCad install has them).
 - **`digikey`.** Called live with your own keys: `ryueda parts login digikey` reads the client ID and secret on stdin, one a line. Keys stay on this machine, never in a project.
+
+Catalogues, libraries and fetched records are kept in one cache for this machine, never in a project. `ryueda parts sources` answers its path in `cache`: `parts` in `~/.cache/ryueda` on Linux (`$XDG_CACHE_HOME/ryueda` where that is set), `~/Library/Caches/ryueda` on macOS and `%LOCALAPPDATA%\ryueda\cache` on Windows. Set `RYUEDA_CACHE_DIR` to keep it elsewhere.
 
 ## Searching
 
@@ -28,7 +30,7 @@ ryueda parts show mpn:GRM155R71C104KA88D
 - **`--in`.** Searches in order (library, jlc, digikey); repeat it for more. `--offline` leaves distributors out.
 - **`--basic`.** JLC Basic (or Preferred) parts only, which cost less to assemble. `--stock N` gives at least N in stock.
 - **`--like REF`.** Searches with a component's category and parameters: an ID, `lib/<alias>/libcomp/<id>`, or a placed `<block>/<component>`.
-- **`parts show`.** Gives every record a key names: `lcsc:C1525`, `digikey:…`, `mpn:<part number>` across sources, or `library:<reference>`.
+- **`parts show`.** Gives every record a key names: `lcsc:C1525`, `digikey:…`, `mpn:<part number>` across sources, or `library:<reference>`. Part numbers are looked up by their letters and digits, so `mpn:` may find one that differs in the rest: the exact one comes first, and each other has an `inexact` entry in `notes`. `libcomp create --from mpn:…` takes only an exact one.
 
 ## Offers, alternates and sourcing
 
