@@ -154,8 +154,10 @@ pub fn carry(mine: &[Slot], theirs: &mut [Slot]) -> Vec<Changed> {
 
 /// After a save of `sent` that worked, puts what was typed in `mine` since
 /// into `theirs`, the form as it was saved: it stays typed, still to be
-/// saved. What has no place any more is listed.
-pub fn since(sent: &[Slot], mine: &[Slot], theirs: &mut [Slot]) -> Vec<Changed> {
+/// saved. What has no place any more is listed. `open`: `mine` is the form
+/// `sent` was sent from, never opened anew since, so a value it was read
+/// with was typed back (#2570).
+pub fn since(sent: &[Slot], mine: &[Slot], theirs: &mut [Slot], open: bool) -> Vec<Changed> {
     let same = mine
         .iter()
         .map(Slot::name)
@@ -165,7 +167,8 @@ pub fn since(sent: &[Slot], mine: &[Slot], theirs: &mut [Slot]) -> Vec<Changed> 
     for (i, (s, m)) in sent.iter().zip(mine).enumerate() {
         let typed = m.typed();
         // Not typed in: as sent, or as a form opened anew since reads it.
-        if !m.dirty() || typed == s.typed() {
+        let back = open && s.dirty() && typed == s.read();
+        if !(m.dirty() || back) || typed == s.typed() {
             continue;
         }
         let now = match same {

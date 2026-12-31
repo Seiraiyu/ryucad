@@ -217,7 +217,7 @@ fn a_compare_marks_what_the_bom_changed_since_a_revision() {
     assert!(ws.wait_until(WAIT, |ws| ws.idle() && ws.pdm.bom.diff.is_some()));
     assert_eq!(
         ws.pdm.bom.summary().as_deref(),
-        Some("1 added, 0 removed, 1 changed")
+        Some("1 new, 1 changed, 0 removed")
     );
     use ryucad_app::core::bom::Mark;
     let mark = |ws: &Workspace, part: &str| {

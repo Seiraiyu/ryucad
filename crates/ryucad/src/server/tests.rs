@@ -7164,3 +7164,80 @@ fn a_place_unlike_its_part_keeps_its_own_bodies() {
     let detail = |v: &Value| v["detail"].as_str().unwrap().contains(says);
     assert!(detail(&v) && !detail(&same), "{v}");
 }
+
+/// #2507: a request for a few of an assembly's occurrences read every
+/// occurrence's path, twice, while it held the session, so a window that
+/// asks for a large assembly's meshes a few at a time paid for all of it
+/// each time. It reads those asked for.
+#[test]
+fn meshes_of_a_few_occurrences_look_at_a_few() {
+    use crate::assembly::looked;
+    let (_dir, mut s) = crate::assembly::tests::project();
+    let sub = json!({"part": "sub", "kind": "assembly"});
+    call(&mut s, "part.create", sub).unwrap();
+    let mut add = |part: &str, id: &str, of: &str| {
+        let of = json!({"part": part, "type": "instance", "id": id, "of": of});
+        call(&mut s, "feature.add", of).unwrap();
+    };
+    for i in 0..20 {
+        add("sub", &format!("i{i}"), ["bolt", "plate"][i % 2]);
+    }
+    for i in 0..20 {
+        add("frame", &format!("s{i}"), "sub");
+    }
+    let all = call(&mut s, "mesh.get", json!({"part": "frame"})).unwrap();
+    let all: Vec<Value> = all["occurrences"].as_array().unwrap().clone();
+    assert_eq!(all.len(), 400);
+    let ask = |s: &mut Session, few: &[&str]| {
+        let only = wanted(
+            None,
+            &few.iter().map(|f| (*f).to_owned()).collect::<Vec<_>>(),
+        );
+        looked::take();
+        mesh_pending(s, "frame", only.as_ref(), None);
+        let v = call(s, "mesh.get", json!({"part": "frame", "features": few}));
+        (v, looked::take())
+    };
+    // The first makes the lookup.
+    let few = ["s7/i3", "s19/i19", "s2/i10", "s2/i9", "s0/i0"];
+    ask(&mut s, &few).0.unwrap();
+    let (v, read) = ask(&mut s, &few);
+    let v = v.unwrap();
+    // In the model's order, whatever the request's, as the whole answer has
+    // them; each body once, labelled by the first that places it.
+    let want: Vec<&Value> = all
+        .iter()
+        .filter(|o| few.contains(&o["path"].as_str().unwrap()))
+        .collect();
+    assert_eq!(
+        v["occurrences"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .collect::<Vec<_>>(),
+        want
+    );
+    let labels: Vec<&Value> = (v["bodies"].as_array().unwrap().iter())
+        .map(|b| &b["feature"])
+        .collect();
+    assert_eq!(labels, [&json!("s0/i0/shank"), &json!("s2/i9/slab")]);
+    assert!(read < 40, "read {read} paths of 400 for five");
+    // The first path that places nothing is named: a subassembly's, one
+    // that only starts as an occurrence's does, one that goes on past it.
+    for bad in ["s7", "s7/i", "s7/i3/shank", "s7/i33", "/s7/i3", "x"] {
+        let (v, read) = ask(&mut s, &["s7/i3", bad, "zz"]);
+        let e = v.unwrap_err();
+        assert_eq!(
+            (e.code, &e.details["occurrence"]),
+            (Code::NotFound, &json!(bad))
+        );
+        assert!(read < 40, "read {read} paths of 400 to refuse {bad}");
+    }
+    // An edit makes another model, with a lookup of its own.
+    let gone = json!({"part": "sub", "id": "i3"});
+    call(&mut s, "feature.delete", gone).unwrap();
+    let e = ask(&mut s, &few).0.unwrap_err();
+    assert_eq!(e.details["occurrence"], "s7/i3");
+    let v = ask(&mut s, &["s7/i4"]).0.unwrap();
+    assert_eq!(v["occurrences"][0]["path"], "s7/i4");
+}

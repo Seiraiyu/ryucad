@@ -589,6 +589,20 @@ fn tile_looks_as_it_did(
     lavapipe: bool,
     done: impl Fn(&App) -> bool,
 ) {
+    let name = format!("panel-{id}");
+    tile_looks_so(h, id, &name, lavapipe, done, |_| {});
+}
+
+/// Tile `id` alone as the picture `name`, once `fixed` has set what differs
+/// by the run: ages, commits and folders.
+fn tile_looks_so(
+    h: &mut Harness<'static, App>,
+    id: &str,
+    name: &str,
+    lavapipe: bool,
+    done: impl Fn(&App) -> bool,
+    fixed: impl Fn(&mut App),
+) {
     ryucad_app::ui::shell::open(&mut h.state_mut().opened_mut().tiles, id);
     settled(h, done);
     h.event(egui::Event::PointerGone);
@@ -597,14 +611,20 @@ fn tile_looks_as_it_did(
         std::thread::sleep(Duration::from_millis(20));
     }
     settled(h, |_| true);
+    fixed(h.state_mut());
+    // A toast over the tile isn't the tile's.
+    h.state_mut().opened_mut().ws.toasts = Default::default();
+    h.step();
     let img = drawn_afresh(h);
     let tiles = &h.state().opened().tiles;
     let pane = ryucad_app::ui::shell::find(tiles, id).unwrap();
     let r = tiles.tiles.rect(pane).expect("the tile is on screen");
+    // A drawing's findings are under its sheet.
+    let most = if id == "drawings" { 1000 } else { 640 };
     let (x, y) = (r.left().ceil() as u32, r.top().ceil() as u32);
-    let (wide, high) = (r.width() as u32, (r.height() as u32).min(640));
+    let (wide, high) = (r.width() as u32, (r.height() as u32).min(most));
     let tile = image::imageops::crop_imm(&img, x, y, wide, high).to_image();
-    looks_as_it_did(lavapipe, &tile, &format!("panel-{id}"));
+    looks_as_it_did(lavapipe, &tile, name);
 }
 
 /// The right-hand panels of ryucad 59.D, each with all it can hold, in
@@ -768,10 +788,226 @@ fn the_eight_edit_panels_look_as_they_did() {
     });
 }
 
+/// The bottom panels of ryucad 59.E, each with all it can hold, in Direct
+/// edit, Drafting light. Only the tile is the picture.
+#[test]
+fn the_eight_bottom_panels_look_as_they_did() {
+    use serde_json::json;
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((adapter, _, _)) = gpu() else {
+        return;
+    };
+    let info = adapter.get_info();
+    let lavapipe = format!("{} {}", info.name, info.driver).contains("llvmpipe");
+    // SAFETY: set before any window reads it, the tests one at a time.
+    unsafe { std::env::set_var("USER", "dana") };
+
+    // An assembly of three parts, one of them numbered and released.
+    let p = Project::new().with_drawing();
+    for part in ["bolt", "washer"] {
+        p.ok(&["part", "create", part]);
+    }
+    p.ok(&["part", "create", "frame", "--assembly"]);
+    for (id, of) in [
+        ("b1", "p"),
+        ("s1", "bolt"),
+        ("s2", "bolt"),
+        ("w1", "washer"),
+    ] {
+        p.ok(&[
+            "feature", "add", "frame", "instance", "--id", id, "--of", of,
+        ]);
+    }
+    p.ok(&["pdm", "init"]);
+    p.ok(&[
+        "props",
+        "set",
+        "p",
+        "number=100-0042",
+        "name=Block",
+        "make_buy=make",
+    ]);
+    p.ok(&["props", "set", "bolt", "number=200-0012", "make_buy=buy"]);
+    let (_lib, url) = common::library();
+    p.ok(&["deps", "add", &url]);
+    let p = p.committed();
+    p.ok(&["release", "propose", "p", "--note", "First issue"]);
+    p.git(&["add", "."]);
+    p.git(&["commit", "-q", "-m", "Release the block"]);
+    p.ok(&[
+        "--as",
+        "agent-b",
+        "worktree",
+        "add",
+        "../arm",
+        "-b",
+        "arm",
+        "--no-warm",
+    ]);
+    p.git(&["branch", "thicker-walls"]);
+    p.ok(&["feature", "edit", "p", "b", "--param", "x=45"]);
+    p.ok(&[
+        "--as", "claude-1", "feature", "edit", "p", "b", "--param", "y=32",
+    ]);
+
+    let mut h = editing(&p);
+    // Room for every row of the bottom tiles.
+    h.set_size(egui::vec2(1600.0, 2200.0));
+    let o = h.state_mut().opened_mut();
+    o.ws.set_focus(Some("frame".to_owned()));
+    let bom = |a: &App| a.opened().ws.pdm.bom.root.as_deref() == Some("frame");
+    ryucad_app::ui::shell::open(&mut h.state_mut().opened_mut().tiles, "bom");
+    settled(&mut h, bom);
+    // A number typed, not yet set.
+    let t = &mut h.state_mut().opened_mut().ws.pdm.bom;
+    let line = t.tree[1].clone();
+    t.edit(&line);
+    t.editing.as_mut().unwrap().text = "30".into();
+    tile_looks_so(&mut h, "bom", "panel-bom", lavapipe, bom, |_| {});
+    h.state_mut().opened_mut().ws.pdm.bom.editing = None;
+
+    // The commit compared with is filled.
+    let days = |n: u64| {
+        let now = std::time::SystemTime::now();
+        let since = now.duration_since(std::time::UNIX_EPOCH).unwrap();
+        since.as_secs() - n * 86_400 - 3_600
+    };
+    let commits = |a: &App| a.opened().ws.activity.history.is_some();
+    tile_looks_so(&mut h, "history", "panel-history", lavapipe, commits, |a| {
+        let t = &mut a.opened_mut().ws.activity;
+        let list = t.history.as_mut().unwrap()["commits"].as_array_mut();
+        for (k, c) in list.unwrap().iter_mut().enumerate() {
+            c["id"] = json!(["4b1de77a02c4", "90c2f1ab6e55"][k % 2]);
+            c["time"] = json!(days(k as u64 + 2));
+        }
+        t.history_rev += 1;
+    });
+    tile_looks_so(
+        &mut h,
+        "branches",
+        "panel-branches",
+        lavapipe,
+        |a| !a.opened().ws.branches.previews.is_empty(),
+        |_| {},
+    );
+    tile_looks_so(
+        &mut h,
+        "deps",
+        "panel-deps",
+        lavapipe,
+        |a| !a.opened().ws.deps.rows.is_empty(),
+        |a| {
+            let t = &mut a.opened_mut().ws.deps;
+            t.rows[0].url = "https://example.com/fasteners".into();
+            t.rev += 1;
+        },
+    );
+    let entries = |a: &App| !a.opened().ws.activity.entries.is_empty();
+    tile_looks_so(
+        &mut h,
+        "activity",
+        "panel-activity",
+        lavapipe,
+        entries,
+        |a| {
+            let t = &mut a.opened_mut().ws.activity;
+            let all = t.entries.len() as u64;
+            for (k, e) in t.entries.iter_mut().enumerate() {
+                e["time_ms"] = json!(days(all - k as u64) * 1000);
+            }
+            t.generation += 1;
+        },
+    );
+    // A command waiting for its keys, and why the last were refused.
+    let s = &mut h.state_mut().opened_mut().shortcuts;
+    s.search = "zoom".into();
+    s.capturing = Some("view.fit_selection");
+    s.refused = Some("F is already Zoom to fit (view.fit).".into());
+    tile_looks_so(
+        &mut h,
+        "shortcuts",
+        "panel-shortcuts",
+        lavapipe,
+        |_| true,
+        |_| {},
+    );
+    h.state_mut().opened_mut().shortcuts = Default::default();
+
+    // The block: its releases, and its drawing with a finding shown.
+    let ws = &mut h.state_mut().opened_mut().ws;
+    ws.set_focus(Some("p".to_owned()));
+    let released = |a: &App| !a.opened().ws.pdm.releases.records("p").is_empty();
+    tile_looks_so(
+        &mut h,
+        "releases",
+        "panel-releases",
+        lavapipe,
+        released,
+        |a| {
+            let t = &mut a.opened_mut().ws.pdm.releases;
+            let list = t.list.as_mut().unwrap()["records"].as_array_mut();
+            for r in list.unwrap().iter_mut().filter(|r| r["commit"].is_string()) {
+                r["commit"] = json!("4b1de77a02c4d5");
+            }
+            t.rev += 1;
+        },
+    );
+    h.set_size(egui::vec2(1600.0, 1200.0));
+    h.state_mut().opened_mut().ws.open_drawing("p", "d");
+    settled(&mut h, |a| a.opened().ws.drawings.sheet.is_some());
+    tile_looks_so(
+        &mut h,
+        "drawings",
+        "panel-drawings",
+        lavapipe,
+        |_| true,
+        |a| {
+            let t = &mut a.opened_mut().ws.drawings;
+            let sheet = t.sheet.as_mut().unwrap();
+            let said = |code: &str, about: &str, message: &str| {
+                let mut f = ryucad_app::core::drawings::Finding {
+                    code: code.into(),
+                    severity: "warning".into(),
+                    message: message.into(),
+                    ..Default::default()
+                };
+                match about.starts_with('v') {
+                    true => f.view = Some(about.into()),
+                    false => f.annotation = Some(about.into()),
+                }
+                f
+            };
+            sheet.findings = vec![
+                said("overlap", "d1", "dimension d1 crosses the view's own edge"),
+                said("undimensioned", "v1", "the block's height has no dimension"),
+            ];
+            t.finding = Some(sheet.findings[1].clone());
+            let shown = t.finding.as_ref().and_then(|f| f.pick());
+            t.choose(shown);
+        },
+    );
+
+    h.set_size(egui::vec2(1600.0, 2200.0));
+    // The assembly's BOM against the last commit: one line new, one
+    // changed and one gone.
+    p.ok(&["part", "create", "nut"]);
+    p.ok(&[
+        "feature", "add", "frame", "instance", "--id", "n1", "--of", "nut",
+    ]);
+    p.ok(&["feature", "delete", "frame", "w1"]);
+    p.ok(&["feature", "delete", "frame", "s2"]);
+    let ws = &mut h.state_mut().opened_mut().ws;
+    ws.set_focus(Some("frame".to_owned()));
+    ws.set_compare(Some("HEAD".to_owned()));
+    let marked =
+        |a: &App| a.opened().ws.pdm.bom.summary().as_deref() == Some("1 new, 1 changed, 1 removed");
+    tile_looks_so(&mut h, "bom", "panel-bom-compare", lavapipe, marked, |_| {});
+}
+
 /// Every piece a panel is made of (`ryu_app::panel`, ryucad 59.C) in each
 /// of its states, in a column as wide as the window's right one.
 fn pieces(ui: &mut egui::Ui) {
-    use ryu_app::panel::table::{Action, Cell, Column, Kept, Kind, Line, Table, Tone};
+    use ryu_app::panel::table::{Act, Action, Cell, Column, Kept, Kind, Line, Table, Tone};
     use ryu_app::panel::{self, Badge, Ends, Item, Mark, Pairs};
     use ryucad_app::ui::icon::Icon;
     panel::strip(ui, Some(Icon::EXPLODE), "Exploded views", "rig");
@@ -877,6 +1113,59 @@ fn pieces(ui: &mut egui::Ui) {
     panel::badged(ui, badge("#3", teal, egui::Color32::WHITE), "dana", "open");
     let amber = egui::Color32::from_rgb(230, 158, 0);
     panel::badged(ui, badge("?", amber, egui::Color32::BLACK), "agent", "open");
+    // An icon that is on, one greyed, and one row without; and what a
+    // compare says of a line. Wider than the panel, it scrolls sideways.
+    panel::person(ui, teal, Icon::USER, "dana", "2 changes");
+    let columns = [
+        Column::new("Part", Kind::Name),
+        Column::new("Quantity", Kind::Number),
+        Column::new("Material", Kind::Text),
+        Column::new("Description", Kind::Text),
+    ];
+    let mut kept = Kept::default();
+    kept.keep(0, || {
+        let row = |name: &str, n: &str, tone: Option<Tone>| {
+            let last = Cell::from("Hexagon head, plated");
+            let mut l = Line::new([name.into(), n.into(), "Steel 8.8".into(), last]);
+            match tone {
+                Some(Tone::Changed) => l.cells[1].tone = Tone::Changed,
+                Some(t) => l.cells.iter_mut().for_each(|c| c.tone = t),
+                None => {}
+            }
+            l.mark = tone.map(|t| (t, String::new()));
+            l
+        };
+        let mut out = vec![
+            row("frame", "1", None),
+            row("bracket", "2 (was 1)", Some(Tone::Changed)),
+            row("washer", "16", Some(Tone::New)),
+            row("spacer", "4", Some(Tone::Removed)),
+        ];
+        out[0].strong = true;
+        out[1].level = 1;
+        out[2].level = 1;
+        out
+    });
+    let acts = |k: usize, _: usize| match k {
+        0 => Act::On(Icon::GIT_DIFF),
+        1 => Act::Do(Icon::GIT_DIFF),
+        2 => Act::Not(Icon::GIT_DIFF, "it is new".into()),
+        _ => Act::No,
+    };
+    let actions = [Action {
+        icon: Icon::GIT_DIFF,
+        name: &|k| format!("Compare line {}", k + 1),
+        note: "",
+    }];
+    Table::new("lines", &columns)
+        .signs()
+        .readable()
+        .show(ui, &mut kept);
+    Table::new("compared", &columns[..2])
+        .chosen(Some(0))
+        .actions(&actions)
+        .acts(&acts)
+        .show(ui, &mut Kept::clone(&kept));
     panel::strip(ui, None, "Nothing yet", "");
     let how = "Show an assembly to explode it.";
     let cli = Some("ryucad explode save");
@@ -900,7 +1189,7 @@ fn the_panel_pieces_look_as_they_did() {
     ] {
         let (look, contrast) = (Look::parse("drafting"), Contrast::parse(contrast));
         let mut h = Harness::builder()
-            .with_size(egui::vec2(300.0, 900.0))
+            .with_size(egui::vec2(300.0, 1160.0))
             .wgpu()
             .build_ui(move |ui| {
                 ryucad_app::ui::fonts::install(ui.ctx());

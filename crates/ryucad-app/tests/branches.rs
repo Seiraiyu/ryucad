@@ -68,7 +68,7 @@ fn the_tab_lists_the_other_worktree_and_previews_merging_it() {
     let row = b.others().next().unwrap();
     assert_eq!(row["branch"], "arm");
     assert_eq!(who(row), "agent-b (expected)");
-    assert_eq!(summary(&b.previews[&arm_s]), "merges cleanly");
+    assert_eq!(summary(&b.previews[&arm_s]), "clean");
     assert_eq!(b.current().unwrap()["branch"], "main");
 
     // Both sides set the box's length: the preview is made again (this
