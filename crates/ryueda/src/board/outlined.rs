@@ -117,7 +117,7 @@ mod tests {
     #[test]
     fn bridges_come_out_as_holes() {
         let plain = square(0, 0, 100);
-        assert_eq!(unbridged(&plain), [plain.clone()]);
+        assert_eq!(unbridged(&plain), std::slice::from_ref(&plain));
         let own: Vec<P> = [
             &[[0, 0], [100, 0], [100, 100], [50, 100]][..],
             // To the upper hole and back.
