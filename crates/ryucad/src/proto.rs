@@ -2088,7 +2088,9 @@ pub enum Request {
     /// density, mass and the inertia tensor about the centre with its
     /// principal moments and axes; per part, its solids, material and
     /// mass. `tolerance` is the relative agreement the integration
-    /// reaches (1e-9). A part with a failing feature is weighed as the last
+    /// reaches (1e-9). An imported reference is weighed from its display
+    /// mesh, which `tolerance` doesn't change: the answer says so with a
+    /// `mass_estimated` warning. A part with a failing feature is weighed as the last
     /// shape that built, with a `feature_failed` warning.
     #[serde(rename = "mass")]
     Mass {
