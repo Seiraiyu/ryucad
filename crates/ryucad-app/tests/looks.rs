@@ -554,11 +554,225 @@ fn the_four_view_panels_look_as_they_did() {
     }
 }
 
+/// A window on `p` in Drafting light, Direct edit, with its model read.
+fn editing(p: &Project) -> Harness<'static, App> {
+    for (key, value) in [
+        ("ui.style", "drafting"),
+        ("ui.theme", "light"),
+        ("ui.contrast", "normal"),
+        ("ui.layout", "{}"),
+    ] {
+        p.ok(&["config", "set", key, value]);
+    }
+    let root = p.root.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1600.0, 1200.0))
+        .wgpu()
+        .build_eframe(move |cc| App::open(&cc.egui_ctx, Some(&root), ryucad()));
+    settled(&mut h, |a| !a.opened().ws.model.parts.is_empty());
+    (h.state_mut().opened_mut().ws).set_mode(ryucad_app::core::modes::Mode::Edit);
+    h
+}
+
+fn settled(h: &mut Harness<'static, App>, done: impl Fn(&App) -> bool) {
+    frames(
+        h,
+        |a| matches!(&a.screen, Screen::Opened(o) if o.ws.idle()) && done(a),
+        |_| "a panel never had what it shows".into(),
+    );
+}
+
+/// Tile `id` alone, as the picture `panel-<id>`.
+fn tile_looks_as_it_did(
+    h: &mut Harness<'static, App>,
+    id: &str,
+    lavapipe: bool,
+    done: impl Fn(&App) -> bool,
+) {
+    ryucad_app::ui::shell::open(&mut h.state_mut().opened_mut().tiles, id);
+    settled(h, done);
+    h.event(egui::Event::PointerGone);
+    for _ in 0..20 {
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    settled(h, |_| true);
+    let img = drawn_afresh(h);
+    let tiles = &h.state().opened().tiles;
+    let pane = ryucad_app::ui::shell::find(tiles, id).unwrap();
+    let r = tiles.tiles.rect(pane).expect("the tile is on screen");
+    let (x, y) = (r.left().ceil() as u32, r.top().ceil() as u32);
+    let (wide, high) = (r.width() as u32, (r.height() as u32).min(640));
+    let tile = image::imageops::crop_imm(&img, x, y, wide, high).to_image();
+    looks_as_it_did(lavapipe, &tile, &format!("panel-{id}"));
+}
+
+/// The right-hand panels of ryucad 59.D, each with all it can hold, in
+/// Direct edit, Drafting light. Only the tile is the picture.
+#[test]
+fn the_eight_edit_panels_look_as_they_did() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((adapter, _, _)) = gpu() else {
+        return;
+    };
+    let info = adapter.get_info();
+    let lavapipe = format!("{} {}", info.name, info.driver).contains("llvmpipe");
+    // SAFETY: set before any window reads it, the tests one at a time.
+    unsafe { std::env::set_var("USER", "dana") };
+    let key = |part: &str, f: &str| (part.to_owned(), f.to_owned());
+
+    // A box with a rounded edge, sized by parameters, annotated.
+    let p = Project::new().with_part();
+    let up = common::face_up(&p, "p", "base", 1.0);
+    let edges = p.ok(&["inspect", "p", "base"])["bodies"][0]["edges"].clone();
+    let edges: Vec<String> = (edges.as_array().unwrap().iter())
+        .filter(|e| {
+            e["curve"]["dir"][2]
+                .as_f64()
+                .is_some_and(|z| z.abs() == 1.0)
+        })
+        .map(|e| format!("p/base/{}", e["name"].as_str().unwrap()))
+        .collect();
+    p.ok(&["pdm", "init"]);
+    p.ok(&["param", "set", "--project", "wall=4 mm"]);
+    p.ok(&[
+        "param",
+        "set",
+        "p",
+        "gap=0.2 mm",
+        "soft_r=1 mm",
+        "spare=3 mm",
+    ]);
+    p.ok(&[
+        "feature", "add", "p", "fillet", "--id", "soft", "--radius", "soft_r", "--edge", &edges[0],
+        "--edge", &edges[1], "--edge", &edges[2],
+    ]);
+    let p = p.committed();
+    p.ok(&["feature", "edit", "p", "soft", "--radius", "soft_r * 2"]);
+    p.ok(&["param", "set", "p", "gap=0.3 mm"]);
+    p.ok(&["param", "set", "--project", "wall=4.5 mm"]);
+    p.ok(&["props", "set", "p", "number=100-0042"]);
+    let face = format!("p/base/{up}");
+    let made = p.ok(&[
+        "annotations",
+        "add",
+        &face,
+        &edges[3],
+        "--comment",
+        "Round these two.",
+    ]);
+    let id = made["annotation"]["id"].as_str().unwrap();
+    p.ok(&[
+        "--as",
+        "claude-1",
+        "annotations",
+        "reply",
+        id,
+        "1 mm or 2 mm?",
+    ]);
+    p.ok(&["annotations", "reply", id, "2 mm"]);
+    p.ok(&[
+        "--as",
+        "claude-1",
+        "assume",
+        "feature:p/base",
+        "--comment",
+        "The base is 20 mm wide",
+        "--confirm",
+        "the drawing",
+    ]);
+    let mut h = editing(&p);
+    let chosen = key("p", "soft");
+    let o = h.state_mut().opened_mut();
+    o.view.chosen = Some(chosen.clone());
+    o.ws.open_form(Some(chosen));
+    settled(&mut h, |a| a.opened().ws.forms.form.is_some());
+    // One edge taken out, and a size typed, neither applied.
+    {
+        let f = h.state_mut().opened_mut().ws.forms.form.as_mut().unwrap();
+        let g = &mut f.blend.as_mut().unwrap().groups[0];
+        let out = g.edges.chosen[1].clone();
+        g.edges.toggle(&out);
+        g.sizes[0].1.text = "soft_r * 3".into();
+    }
+    tile_looks_as_it_did(&mut h, "properties", lavapipe, |_| true);
+    h.state_mut()
+        .opened_mut()
+        .ws
+        .forms
+        .form
+        .as_mut()
+        .unwrap()
+        .revert();
+    ryucad_app::ui::shell::open(&mut h.state_mut().opened_mut().tiles, "parameters");
+    settled(&mut h, |a| a.opened().ws.parameters.params.is_some());
+    let gap = |h: &mut Harness<'static, App>, text: Option<&str>| {
+        let list = &mut h.state_mut().opened_mut().ws.parameters.params;
+        let f = &mut list.as_mut().unwrap().params[0].field;
+        f.text = text.map_or(f.read.clone(), str::to_owned);
+    };
+    gap(&mut h, Some("0.4 mm"));
+    tile_looks_as_it_did(&mut h, "parameters", lavapipe, |_| true);
+    gap(&mut h, None);
+    tile_looks_as_it_did(&mut h, "equations", lavapipe, |_| true);
+    let annotated = |a: &App| a.opened().ws.annotations.all.len() == 2;
+    settled(&mut h, annotated);
+    {
+        // When each was made is the only thing that differs by the run.
+        let a = &mut h.state_mut().opened_mut().ws.annotations;
+        for e in a.all.values_mut() {
+            for s in e.assumption.iter_mut().flat_map(|m| &mut m.trail) {
+                s.at = "2026-12-12T09:14:00Z".to_owned();
+            }
+        }
+        a.generation += 1;
+        // The comment, not the assumption: their IDs are random.
+        let mut all = a.all.iter();
+        a.chosen_annotation = (all.find(|(_, e)| e.assumption.is_none())).map(|(k, _)| k.clone());
+    }
+    tile_looks_as_it_did(&mut h, "annotations", lavapipe, annotated);
+    tile_looks_as_it_did(&mut h, "assumptions", lavapipe, annotated);
+    (h.state_mut().opened_mut().ws).set_compare(Some("HEAD".to_owned()));
+    tile_looks_as_it_did(&mut h, "changes", lavapipe, |a| {
+        let c = a.opened().ws.comparing.compare.as_ref();
+        c.is_some_and(|c| c.loaded && c.ghosts.len() == c.wanted.len())
+    });
+    drop(h);
+
+    // A bent plate, placed twice.
+    let p = Project::new().with_sheet_metal();
+    p.ok(&["feature", "delete", "p", "u"]);
+    p.ok(&["pdm", "init"]);
+    p.ok(&["part", "create", "frame", "--assembly"]);
+    for i in ["left", "right"] {
+        p.ok(&[
+            "feature", "add", "frame", "instance", "--id", i, "--of", "p",
+        ]);
+    }
+    let mut h = editing(&p);
+    let o = h.state_mut().opened_mut();
+    o.view.chosen = Some(key("p", "plate"));
+    o.ws.set_focus(Some("p".to_owned()));
+    tile_looks_as_it_did(&mut h, "part", lavapipe, |a| {
+        let pdm = &a.opened().ws.pdm;
+        pdm.props.is_some() && pdm.where_used.is_some()
+    });
+    drop(h);
+
+    // A merge both sides changed.
+    let p = Project::new().with_part().committed().diverged();
+    assert!(!p.try_git(&["merge", "--no-edit", "theirs"]));
+    let mut h = editing(&p);
+    tile_looks_as_it_did(&mut h, "conflicts", lavapipe, |a| {
+        a.opened().ws.branches.merge.is_some()
+    });
+}
+
 /// Every piece a panel is made of (`ryu_app::panel`, ryucad 59.C) in each
 /// of its states, in a column as wide as the window's right one.
 fn pieces(ui: &mut egui::Ui) {
     use ryu_app::panel::table::{Action, Cell, Column, Kept, Kind, Line, Table, Tone};
-    use ryu_app::panel::{self, Ends, Item, Mark, Pairs};
+    use ryu_app::panel::{self, Badge, Ends, Item, Mark, Pairs};
     use ryucad_app::ui::icon::Icon;
     panel::strip(ui, Some(Icon::EXPLODE), "Exploded views", "rig");
     panel::section(ui, |ui| {
@@ -645,6 +859,24 @@ fn pieces(ui: &mut egui::Ui) {
         let _ = ui.button("Collapse");
         ui.add_enabled(false, egui::Button::new("Add step"));
     });
+    for (title, open) in [("Placement", false), ("Stable names", true)] {
+        panel::fold(ui, title, None, (title, "2"), open, |ui| {
+            let columns = [Column::new("Edge", Kind::Name)];
+            let mut kept = Kept::default();
+            kept.keep(0, || {
+                let mut out = vec![Line::new(["edge 3f2a91bc"]), Line::new(["edge 90ab17e4"])];
+                out[0].struck = true;
+                out[1].mark = Some((Tone::Bad, "it is gone".into()));
+                out
+            });
+            Table::new("edges", &columns).show(ui, &mut kept);
+        });
+    }
+    let badge = |text, fill, ink| Badge { text, fill, ink };
+    let teal = egui::Color32::from_rgb(0, 120, 120);
+    panel::badged(ui, badge("#3", teal, egui::Color32::WHITE), "dana", "open");
+    let amber = egui::Color32::from_rgb(230, 158, 0);
+    panel::badged(ui, badge("?", amber, egui::Color32::BLACK), "agent", "open");
     panel::strip(ui, None, "Nothing yet", "");
     let how = "Show an assembly to explode it.";
     let cli = Some("ryucad explode save");
@@ -668,7 +900,7 @@ fn the_panel_pieces_look_as_they_did() {
     ] {
         let (look, contrast) = (Look::parse("drafting"), Contrast::parse(contrast));
         let mut h = Harness::builder()
-            .with_size(egui::vec2(300.0, 720.0))
+            .with_size(egui::vec2(300.0, 900.0))
             .wgpu()
             .build_ui(move |ui| {
                 ryucad_app::ui::fonts::install(ui.ctx());

@@ -11,10 +11,11 @@ use crate::icon::{self, Icon, Ink};
 use crate::style::{Palette, palette, rgb};
 use egui::text::{LayoutJob, TextWrapping};
 use egui::{
-    Color32, FontId, Galley, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, vec2,
+    Color32, FontId, Galley, Rect, Response, RichText, Sense, Stroke, StrokeKind, Ui, pos2, vec2,
 };
 use std::sync::Arc;
 
+pub mod entries;
 pub mod table;
 
 /// How high every row is, in points.
@@ -56,14 +57,83 @@ fn ring(ui: &Ui, r: &Response, rect: Rect, p: &Palette) {
     }
 }
 
+/// What a heading starts with, before its title.
+enum Lead<'a> {
+    None,
+    Icon(Icon),
+    Badge(Badge<'a>),
+}
+
+/// A small sign at the start of a heading: an annotation's number in its
+/// author's colour, an assumption's `?`. High contrast draws it as an
+/// outline.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Badge<'a> {
+    pub text: &'a str,
+    pub fill: Color32,
+    /// Its text's colour on `fill`.
+    pub ink: Color32,
+}
+
 /// A section's heading across the panel: an icon, `title`, and a count or
 /// a name at the right, which is shortened before the title is. Pressing
 /// it does nothing.
 pub fn strip(ui: &mut Ui, icon: Option<Icon>, title: &str, right: &str) -> Response {
+    heading(ui, icon.map_or(Lead::None, Lead::Icon), title, right, 0.0)
+}
+
+/// A [`strip`] that starts with a badge.
+pub fn badged(ui: &mut Ui, badge: Badge, title: &str, right: &str) -> Response {
+    heading(ui, Lead::Badge(badge), title, right, 0.0)
+}
+
+/// A section that can be put away: a [`strip`] with a small arrow at its
+/// right, and `add` below it while it is open. Only the arrow is pressed.
+/// Whether it is open is kept, by `id`, while the window is.
+pub fn fold<R>(
+    ui: &mut Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    icon: Option<Icon>,
+    (title, right): (&str, &str),
+    open: bool,
+    add: impl FnOnce(&mut Ui) -> R,
+) -> Option<R> {
+    let id = ui.scope_id().with(("fold", id));
+    let mut open = ui.data_mut(|d| *d.get_temp_mut_or(id, open));
+    let size = icon::button_size(14.0);
+    let lead = icon.map_or(Lead::None, Lead::Icon);
+    let rect = heading(ui, lead, title, right, size.x + 4.0).rect;
+    let after = ui.cursor();
+    let at = pos2(rect.right() - SIDE - size.x, rect.center().y - size.y / 2.0);
+    let b = egui::UiBuilder::new().scope_id(id.with("arrow"));
+    let (glyph, verb) = match open {
+        true => (Icon::CARET_DOWN, "Close"),
+        false => (Icon::CARET_RIGHT, "Open"),
+    };
+    let name = format!("{verb} {title}");
+    let pressed = ui
+        .scope_builder(b.max_rect(Rect::from_min_size(at, size)), |ui| {
+            icon::button(ui, glyph, 14.0, &name, &name, false, Ok(())).clicked()
+        })
+        .inner;
+    ui.advance_cursor_after_rect(rect);
+    debug_assert_eq!(ui.cursor().top(), after.top());
+    if pressed {
+        open = !open;
+        ui.data_mut(|d| d.insert_temp(id, open));
+    }
+    open.then(|| add(ui))
+}
+
+fn heading(ui: &mut Ui, lead: Lead, title: &str, right: &str, room: f32) -> Response {
     let p = palette(ui);
+    let badge = match lead {
+        Lead::Badge(b) => format!("{} ", b.text),
+        _ => String::new(),
+    };
     let said = match right {
-        "" => title.to_owned(),
-        _ => format!("{title}, {right}"),
+        "" => format!("{badge}{title}"),
+        _ => format!("{badge}{title}, {right}"),
     };
     let (rect, r) = ui.allocate_exact_size(vec2(ui.available_width(), ROW), Sense::hover());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Heading, true, &said));
@@ -76,12 +146,27 @@ pub fn strip(ui: &mut Ui, icon: Option<Icon>, title: &str, right: &str) -> Respo
     ui.painter()
         .hline(rect.x_range(), rect.bottom() - 0.5, edge);
     let ink = rgb(p.strip_text);
-    let (mut x, end) = (rect.left() + SIDE, rect.right() - SIDE);
-    if let Some(i) = icon {
-        let at = egui::pos2(x + 8.0, rect.center().y);
-        let at = Rect::from_center_size(at, egui::Vec2::splat(16.0));
-        icon::paint(ui.painter(), at, i, &p, ink);
-        x += 22.0;
+    let (mut x, end) = (rect.left() + SIDE, rect.right() - SIDE - room);
+    let at = egui::pos2(x + 8.0, rect.center().y);
+    match lead {
+        Lead::None => {}
+        Lead::Icon(i) => {
+            let at = Rect::from_center_size(at, egui::Vec2::splat(16.0));
+            icon::paint(ui.painter(), at, i, &p, ink);
+            x += 22.0;
+        }
+        Lead::Badge(b) => {
+            let (fill, edge, ink) = match p.icon {
+                Some(_) => (b.fill, Stroke::NONE, b.ink),
+                None => (rgb(p.strip), Stroke::new(1.0, ink), ink),
+            };
+            let g = line(ui, b.text, true, ink, 60.0);
+            let w = (g.size().x + 8.0).max(16.0);
+            let at = Rect::from_min_size(pos2(x, at.y - 8.0), vec2(w, 16.0));
+            ui.painter().rect(at, 8.0, fill, edge, StrokeKind::Inside);
+            put(ui, rect, at.center().x - g.size().x / 2.0, g);
+            x += w + 6.0;
+        }
     }
     let title = line(ui, title, true, ink, end - x);
     let after = x + title.size().x + 8.0;
@@ -208,7 +293,7 @@ impl Pairs {
 
     /// A value that is only read.
     pub fn text(&self, ui: &mut Ui, label: &str, value: &str) -> Response {
-        self.row(ui, label, false, |ui| {
+        self.row(ui, label, false, |ui, _| {
             let value = RichText::new(value).monospace().size(TEXT);
             ui.add(egui::Label::new(value).truncate())
         })
@@ -223,7 +308,7 @@ impl Pairs {
         changed: bool,
         add: impl FnOnce(&mut Ui) -> Response,
     ) -> Response {
-        let r = self.row(ui, label, changed, add);
+        let r = self.row(ui, label, changed, |ui, _| add(ui));
         if changed {
             let edge = Stroke::new(1.5, rgb(palette(ui).accent));
             let round = ui.visuals().widgets.inactive.corner_radius;
@@ -233,33 +318,61 @@ impl Pairs {
         r
     }
 
-    fn row(
+    /// Where the values start, from the panel's text.
+    pub fn values(&self, ui: &Ui) -> f32 {
+        self.label + ui.spacing().item_spacing.x
+    }
+
+    /// `label`, with a dot when what it names was changed, and beside it
+    /// whatever `add` draws; it is given the label's id to be labelled by.
+    /// Labels are drawn with a capital and spaces for underscores, and said
+    /// as they are.
+    pub fn row<R>(
         &self,
         ui: &mut Ui,
         label: &str,
         dot: bool,
-        add: impl FnOnce(&mut Ui) -> Response,
-    ) -> Response {
+        add: impl FnOnce(&mut Ui, egui::Id) -> R,
+    ) -> R {
         let p = palette(ui);
         ui.horizontal(|ui| {
             let (rect, r) = ui.allocate_exact_size(vec2(self.label, ROW), Sense::hover());
-            let mut x = rect.left();
-            if dot {
-                let at = egui::pos2(x + 2.5, rect.center().y);
-                ui.painter().circle_filled(at, 2.5, rgb(p.accent));
-                x += 9.0;
-            }
-            let g = line(ui, label, false, rgb(p.text_weak), rect.right() - x);
+            let x = changed_dot(ui, &p, rect, dot);
+            let g = line(
+                ui,
+                &capital(&label.replace('_', " ")),
+                false,
+                rgb(p.text_weak),
+                rect.right() - x,
+            );
             let short = g.elided;
             put(ui, rect, x, g);
             r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Label, true, label));
+            let id = r.id;
             if short {
                 r.on_hover_text(label);
             }
-            add(ui)
+            add(ui, id)
         })
         .inner
     }
+}
+
+fn capital(s: &str) -> String {
+    let mut c = s.chars();
+    c.next()
+        .map_or(String::new(), |f| f.to_uppercase().chain(c).collect())
+}
+
+/// The dot before what was changed and not applied, at `rect`'s left.
+/// Returns where what follows it starts.
+fn changed_dot(ui: &Ui, p: &Palette, rect: Rect, dot: bool) -> f32 {
+    if !dot {
+        return rect.left();
+    }
+    let at = pos2(rect.left() + 2.5, rect.center().y);
+    ui.painter().circle_filled(at, 2.5, rgb(p.accent));
+    rect.left() + 9.0
 }
 
 /// A mark over a [`slider`]'s track, where it is and how it is drawn.

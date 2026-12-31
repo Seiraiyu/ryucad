@@ -164,6 +164,11 @@ fn material_colour(
     library: &crate::doc::materials::Materials,
     part: &Id,
 ) -> Option<String> {
+    // A project with no library colours nothing by its materials: no
+    // part's properties are read for it.
+    if library.materials.is_empty() {
+        return None;
+    }
     let named = crate::materials::material_of(session, part);
     library.of(named.as_deref())?.1.colour.clone()
 }
@@ -229,10 +234,20 @@ fn assemblies(session: &Session, root: &Id, path: &[Id]) -> Vec<(Id, usize)> {
     out
 }
 
-/// The file layers one request has worked out, by part: `None` for one
-/// with none, or whose `part` entry turns its layer off.
+/// What one request has worked out, each once however many solids ask.
 #[derive(Default)]
-pub struct Layers(BTreeMap<Id, Option<Arc<AppearanceFile>>>);
+pub struct Layers {
+    /// The file layers, by part: `None` for one with none, or whose
+    /// `part` entry turns its layer off.
+    files: BTreeMap<Id, Option<Arc<AppearanceFile>>>,
+    /// The assemblies over an occurrence ([`assemblies`]), by the root
+    /// and its path without the last step, which they don't turn on.
+    chains: BTreeMap<Id, BTreeMap<Vec<Id>, Chain>>,
+}
+
+/// The assemblies an occurrence lies in, from the root down, each with
+/// where its own part of the path starts.
+type Chain = Arc<Vec<(Id, usize)>>;
 
 /// Whether `part`'s own entry turns its file layer off.
 fn layer_off(session: &Session, part: &Id) -> bool {
@@ -242,10 +257,24 @@ fn layer_off(session: &Session, part: &Id) -> bool {
 }
 
 impl Layers {
+    /// [`assemblies`] over the occurrence at `path` in `root`.
+    fn chain(&mut self, session: &Session, root: &Id, path: &[Id]) -> Chain {
+        let above = &path[..path.len().saturating_sub(1)];
+        if let Some(c) = self.chains.get(root).and_then(|m| m.get(above)) {
+            return Arc::clone(c);
+        }
+        let c = Arc::new(assemblies(session, root, path));
+        self.chains
+            .entry(root.clone())
+            .or_default()
+            .insert(above.to_vec(), Arc::clone(&c));
+        c
+    }
+
     /// A part's layer, from its import features' bodies (rebuilt). A
     /// part with no import feature is never rebuilt for it.
     pub fn part(&mut self, session: &mut Session, part: &Id) -> Option<Arc<AppearanceFile>> {
-        if let Some(l) = self.0.get(part) {
+        if let Some(l) = self.files.get(part) {
             return l.clone();
         }
         let imports = session.project().parts.get(part).is_some_and(|p| {
@@ -267,13 +296,13 @@ impl Layers {
                 .filter(|f| !f.is_empty())
                 .map(Arc::new)
         };
-        self.0.insert(part.clone(), l.clone());
+        self.files.insert(part.clone(), l.clone());
         l
     }
 
     /// An assembly's layer, from its imported instances' usages.
     pub fn assembly(&mut self, session: &Session, part: &Id) -> Option<Arc<AppearanceFile>> {
-        if let Some(l) = self.0.get(part) {
+        if let Some(l) = self.files.get(part) {
             return l.clone();
         }
         let project = session.project();
@@ -288,7 +317,7 @@ impl Layers {
             })
             .filter(|f| !f.is_empty())
             .map(Arc::new);
-        self.0.insert(part.clone(), l.clone());
+        self.files.insert(part.clone(), l.clone());
         l
     }
 }
@@ -319,9 +348,9 @@ pub fn above(
     path: &[Id],
     founder: &Id,
 ) -> Vec<(Look, Source)> {
-    let chain = assemblies(session, root, path);
+    let chain = layers.chain(session, root, path);
     let mut out = Vec::new();
-    for (assembly, start) in &chain {
+    for (assembly, start) in chain.iter() {
         if let Some(f) = file(session, assembly) {
             out.extend(
                 over(f, &path[*start..], founder)
@@ -330,7 +359,7 @@ pub fn above(
             );
         }
     }
-    for (assembly, start) in &chain {
+    for (assembly, start) in chain.iter() {
         if let Some(f) = layers.assembly(session, assembly) {
             out.extend(
                 over(&f, &path[*start..], founder)
@@ -469,9 +498,17 @@ pub fn look_of(
 
 /// How every solid `part` draws is drawn, by key.
 pub fn looks(session: &mut Session, part: &Id) -> Result<BTreeMap<String, SolidLook>> {
+    looks_with(session, &mut Layers::default(), part)
+}
+
+/// [`looks`], with what the request has worked out so far.
+fn looks_with(
+    session: &mut Session,
+    layers: &mut Layers,
+    part: &Id,
+) -> Result<BTreeMap<String, SolidLook>> {
     let library = crate::materials::library(session)?;
-    let mut layers = Layers::default();
-    let drawn = drawn_with(session, &mut layers, part)?;
+    let drawn = drawn_with(session, layers, part)?;
     let mut colours: BTreeMap<Id, Option<String>> = BTreeMap::new();
     let mut out = BTreeMap::new();
     for d in &drawn {
@@ -579,12 +616,13 @@ fn escape(k: &str) -> String {
 /// doesn't place; and its file layer's face styles on faces gone
 /// (`source: file`), never an error: a file's styles follow the file
 /// (design 448). Empty for a part whose rebuild fails as a whole.
-pub fn unresolved_entries(session: &mut Session, part: &Id) -> Vec<Value> {
+pub fn unresolved_entries(session: &mut Session, layers: &mut Layers, part: &Id) -> Vec<Value> {
     let mut out = match file(session, part).cloned() {
         Some(f) => entries_unresolved(session, part, &f),
         None => Vec::new(),
     };
-    if let Some(layer) = Layers::default().part(session, part)
+    if let Some(layer) = layers.part(session, part)
+        && !layer.faces.is_empty()
         && let Ok(shown) = shown_solids(session, part)
     {
         out.extend(file_unresolved(part, &layer, &shown));
@@ -700,8 +738,9 @@ pub fn get(session: &mut Session, part: Option<&str>) -> Result<Value> {
     let mut revisions = Map::new();
     let mut warnings = Vec::new();
     let mut reached: BTreeSet<Id> = BTreeSet::new();
+    let mut layers = Layers::default();
     for p in &parts {
-        for (key, look) in looks(session, p)? {
+        for (key, look) in looks_with(session, &mut layers, p)? {
             let mut v = look.base.to_json();
             v["part"] = json!(p);
             v["solid"] = json!(key);
@@ -720,16 +759,20 @@ pub fn get(session: &mut Session, part: Option<&str>) -> Result<Value> {
             let model = session.model(p, &Rev::Working)?;
             for o in &model.occurrences {
                 // Another project's part has no revision or entries here.
-                if !matches!(o.rev, Rev::Foreign { .. }) {
+                if !matches!(o.rev, Rev::Foreign { .. }) && !reached.contains(&o.part) {
                     reached.insert(o.part.clone());
                 }
-                reached.extend(assemblies(session, p, &o.path).into_iter().map(|(a, _)| a));
+                for (a, _) in layers.chain(session, p, &o.path).iter() {
+                    if !reached.contains(a) {
+                        reached.insert(a.clone());
+                    }
+                }
             }
         }
     }
     for p in &reached {
         revisions.insert(p.to_string(), json!(session.project().part(p)?.revision));
-        warnings.extend(unresolved_entries(session, p));
+        warnings.extend(unresolved_entries(session, &mut layers, p));
     }
     Ok(json!({"solids": solids, "revisions": revisions, "warnings": warnings}))
 }

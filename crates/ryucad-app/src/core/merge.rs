@@ -122,15 +122,13 @@ impl Merge {
     }
 }
 
-/// A conflict's heading in the panel: its kind and what it concerns, in
-/// the model's terms: `value in p/base` (a feature by its part, so two
-/// parts' features of one ID read apart: issue #212), `pdm_broke in q
-/// number`, `pdm_broke in p A`.
-pub fn title(c: &Value) -> String {
+/// What a conflict concerns, in the model's terms: `p/base` (a feature by
+/// its part, so two parts' features of one ID read apart: issue #212),
+/// `q number`, `p A`.
+pub fn concerned(c: &Value) -> String {
     let concerns = &c["concerns"];
-    let kind = c["kind"].as_str().unwrap_or("conflict");
     let part = concerns["part"].as_str();
-    let what = match (
+    match (
         part,
         concerns["property"].as_str().or(concerns["label"].as_str()),
         concerns["feature"].as_str(),
@@ -144,8 +142,64 @@ pub fn title(c: &Value) -> String {
             .or(c["id"].as_str())
             .unwrap_or_default()
             .to_owned(),
+    }
+}
+
+/// What kind of conflict it is: `value`, `merge_broke`, `pdm_broke`.
+pub fn kind(c: &Value) -> &str {
+    c["kind"].as_str().unwrap_or("conflict")
+}
+
+/// A conflict in a line: `value in p/base`, `pdm_broke in q number`.
+pub fn title(c: &Value) -> String {
+    format!("{} in {}", kind(c), concerned(c))
+}
+
+/// What a person reads of a conflict, by what each is: where it is in the
+/// file, what each side has, whole, and who caused it.
+pub fn facts(c: &Value) -> Vec<(&'static str, String)> {
+    let text = |v: &Value| match v {
+        Value::String(s) => s.clone(),
+        v => v.to_string(),
     };
-    format!("{kind} in {what}")
+    let sides = [
+        ("Where", "pointer"),
+        ("Before", "base"),
+        ("Ours", "ours"),
+        ("Theirs", "theirs"),
+    ];
+    let mut out: Vec<_> = (sides.into_iter())
+        .filter_map(|(what, k)| Some((what, text(c.get(k)?))))
+        .collect();
+    let cause = c["cause"].as_str().unwrap_or("both");
+    out.push(("Caused by", cause.to_owned()));
+    out
+}
+
+/// A button of a conflict's: what it says, the choice it takes, and its
+/// repair, if it is one.
+pub type Button = (String, String, Option<String>);
+
+/// What can be pressed to settle a conflict. A value typed in is the
+/// CLI's (`--value`).
+pub fn buttons(c: &Value) -> Vec<Button> {
+    let choices = c["choices"].as_array().into_iter().flatten();
+    let mut out: Vec<Button> = (choices.filter_map(Value::as_str))
+        .filter_map(|choice| {
+            let label = match choice {
+                "ours" => "Take ours",
+                "theirs" => "Take theirs",
+                _ => return None,
+            };
+            Some((label.to_owned(), choice.to_owned(), None))
+        })
+        .collect();
+    for r in c["repairs"].as_array().into_iter().flatten() {
+        let summary = r["summary"].as_str().unwrap_or("Repair");
+        let id = r["id"].as_str().map(str::to_owned);
+        out.push((summary.to_owned(), "repair".to_owned(), id));
+    }
+    out
 }
 
 /// What a person does about a conflict that has no choice to take, if
@@ -197,6 +251,31 @@ mod tests {
     use super::*;
     use ryucad::error::Code;
     use serde_json::json;
+
+    #[test]
+    fn a_conflict_says_its_sides_whole_and_a_repair_in_its_own_words() {
+        let long = "x".repeat(300);
+        let c = json!({"id": "f", "kind": "merge_broke", "cause": "theirs",
+            "pointer": "/edges", "base": "1 mm", "ours": ["a"], "theirs": long,
+            "choices": ["ours", "value"],
+            "repairs": [{"id": "drop", "summary": "Drop the edge that is gone"}]});
+        assert_eq!(
+            facts(&c),
+            [
+                ("Where", "/edges".to_owned()),
+                ("Before", "1 mm".to_owned()),
+                ("Ours", r#"["a"]"#.to_owned()),
+                ("Theirs", long),
+                ("Caused by", "theirs".to_owned()),
+            ]
+        );
+        let repair = ("Drop the edge that is gone", "repair", Some("drop"));
+        let got = buttons(&c);
+        let got: Vec<_> = (got.iter())
+            .map(|(a, b, c)| (a.as_str(), b.as_str(), c.as_deref()))
+            .collect();
+        assert_eq!(got, [("Take ours", "ours", None), repair]);
+    }
 
     #[test]
     fn a_new_status_keeps_a_resolution_in_hand_and_its_failure() {
