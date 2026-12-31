@@ -107,7 +107,7 @@ pub struct Meshed {
 /// `source` meshed by `exe`, each run held to `cap`. The mesh is written
 /// to a file in `scratch` (a folder of the caller's) and read back.
 pub fn mesh(exe: &Path, source: &Source, scratch: &Path, cap: Duration) -> Result<Meshed> {
-    let out = scratch.join(format!("mesh-{}-{}.bin", std::process::id(), nonce()));
+    let out = scratch.join(scratch_name());
     let runs = source.runs(&out);
     let mut looks = Value::Null;
     let mut answers = Vec::new();
@@ -122,7 +122,8 @@ pub fn mesh(exe: &Path, source: &Source, scratch: &Path, cap: Duration) -> Resul
             }
         })?);
     }
-    let bytes = std::fs::read(&out).map_err(|_| failed(source, None, "output"));
+    let bytes = std::fs::read(&out)
+        .map_err(|e| failed(source, None, "output").with("cause", format!("its mesh file: {e}")));
     let _ = std::fs::remove_file(&out);
     let bytes = bytes?;
     if let Some(a) = answers.first()
@@ -133,18 +134,28 @@ pub fn mesh(exe: &Path, source: &Source, scratch: &Path, cap: Duration) -> Resul
     if let Some(a) = answers.get(1) {
         looks = a["solids"].clone();
     }
-    ryu_mcad::mesh::decode(&bytes).map_err(|_| failed(source, None, "output"))?;
+    ryu_mcad::mesh::decode(&bytes).map_err(|e| {
+        failed(source, None, "output")
+            .with("cause", format!("its mesh of {} bytes: {e:?}", bytes.len()))
+    })?;
     Ok(Meshed { bytes, looks })
 }
 
-/// A number unlikely to repeat between calls, for scratch file names.
-fn nonce() -> u128 {
+/// A scratch file's name, no two alike: the process, a count of its own,
+/// and the time, for a process of the same number before it. The count and
+/// the time were one number, one XORed with the other, so two meshers
+/// started within a few nanoseconds could take one file (#2589).
+fn scratch_name() -> String {
     use std::sync::atomic::{AtomicU64, Ordering};
     static N: AtomicU64 = AtomicU64::new(0);
-    u128::from(N.fetch_add(1, Ordering::Relaxed))
-        ^ std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map_or(0, |d| d.as_nanos())
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map_or(0, |d| d.as_nanos());
+    format!(
+        "mesh-{}-{nanos}-{}.bin",
+        std::process::id(),
+        N.fetch_add(1, Ordering::Relaxed)
+    )
 }
 
 /// `mesher_failed` for `source`: ryucad's own `error`, else `reason`.
@@ -193,6 +204,20 @@ pub fn is_too_old(e: &Error) -> bool {
     e.code == Code::MesherFailed && e.details["reason"] == TOO_OLD
 }
 
+/// Whether what `e` says may pass, so the model is worth another try: the
+/// mesher couldn't start, was killed, took too long or answered nothing
+/// readable, or a file or the disk failed, ryucad's or ryueda's own.
+/// ryucad reading the model and refusing it won't pass (#2589).
+pub fn may_pass(e: &Error) -> bool {
+    if e.code != Code::MesherFailed {
+        return e.code == Code::Io;
+    }
+    match &e.details["error"] {
+        Value::Null => e.details["reason"] != TOO_OLD,
+        own => own["code"] == "io",
+    }
+}
+
 /// Runs `exe args`, killed past `cap`; its answer's `result`, or
 /// `mesher_failed` with its `error`.
 fn run(exe: &Path, args: &[String], source: &Source, cap: Duration) -> Result<Value> {
@@ -204,7 +229,7 @@ fn run(exe: &Path, args: &[String], source: &Source, cap: Duration) -> Result<Va
         // A ryucad part is meshed in process: no daemon left behind.
         .env("RYUCAD_NO_DAEMON", "1")
         .spawn()
-        .map_err(|_| failed(source, None, "spawn"))?;
+        .map_err(|e| failed(source, None, "spawn").with("cause", e.to_string()))?;
     let mut stdout = child.stdout.take().expect("piped");
     let reader = std::thread::spawn(move || {
         let mut s = String::new();
@@ -212,9 +237,9 @@ fn run(exe: &Path, args: &[String], source: &Source, cap: Duration) -> Result<Va
         s
     });
     let start = Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(s)) => break s,
             Ok(None) if start.elapsed() < cap => std::thread::sleep(Duration::from_millis(20)),
             _ => {
                 let _ = child.kill();
@@ -222,15 +247,20 @@ fn run(exe: &Path, args: &[String], source: &Source, cap: Duration) -> Result<Va
                 return Err(failed(source, None, "timeout"));
             }
         }
-    }
+    };
     let text = reader.join().unwrap_or_default();
-    let v: Value = serde_json::from_str(text.trim()).map_err(|_| failed(source, None, "output"))?;
+    // What it said, cut short, and how it ended.
+    let unread = |why: String| {
+        let said: String = text.trim().chars().take(200).collect();
+        failed(source, None, "output").with("cause", format!("{why}; {status}; it said {said:?}"))
+    };
+    let v: Value = serde_json::from_str(text.trim()).map_err(|e| unread(e.to_string()))?;
     if v["ok"] == true {
         Ok(v["result"].clone())
     } else if v["error"].is_object() {
         Err(failed(source, Some(v["error"].clone()), ""))
     } else {
-        Err(failed(source, None, "output"))
+        Err(unread("neither a result nor an error".to_owned()))
     }
 }
 
@@ -407,6 +437,20 @@ mod tests {
         assert_ne!(ryucad_key("c1p", ""), ryucad_key("c1", "p"));
     }
 
+    /// #2589: two meshers never share a scratch file, however close they
+    /// start.
+    #[test]
+    fn no_two_scratch_files_are_named_alike() {
+        let each = 5_000;
+        let all: std::collections::BTreeSet<String> = std::thread::scope(|s| {
+            let t: Vec<_> = (0..4)
+                .map(|_| s.spawn(|| (0..each).map(|_| scratch_name()).collect::<Vec<_>>()))
+                .collect();
+            t.into_iter().flat_map(|t| t.join().unwrap()).collect()
+        });
+        assert_eq!(all.len(), 4 * each);
+    }
+
     #[test]
     fn a_missing_exe_is_not_installed_and_cant_be_run() {
         let e = not_installed("x");
@@ -439,10 +483,13 @@ mod tests {
         assert_eq!(e.code, Code::MesherFailed);
         assert_eq!(e.details["error"]["code"], "step_unreadable");
         assert_eq!(e.details["model"], "ab".repeat(32));
+        assert!(!may_pass(&e));
+        assert!(!may_pass(&too_old(None)));
         let exe = fake(dir.path(), "sleep 30");
         let t = Instant::now();
         let e = mesh(&exe, &step(), dir.path(), Duration::from_millis(300)).unwrap_err();
         assert_eq!(e.details["reason"], "timeout");
+        assert!(may_pass(&e));
         assert!(t.elapsed() < Duration::from_secs(10));
     }
 

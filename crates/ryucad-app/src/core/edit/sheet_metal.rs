@@ -580,21 +580,6 @@ impl FormForm {
         self.places.chosen.clone_from(&self.places.read);
     }
 
-    /// Takes place `id` out, or puts it back, keeping the file's order
-    /// (a bead's path is a chain in order: `Picks::toggle` puts a place
-    /// back last).
-    pub fn toggle_place(&mut self, id: &str) {
-        let chosen = &self.places.chosen;
-        let kept: Vec<String> = self
-            .places
-            .options
-            .iter()
-            .filter(|o| (o.as_str() == id) != chosen.contains(o))
-            .cloned()
-            .collect();
-        self.places.chosen = kept;
-    }
-
     /// The place whose faces `id`'s row paints: itself, or for a bead
     /// (one place along its whole path) its path's first entity, as
     /// `form_at` names it.
@@ -1248,25 +1233,25 @@ mod tests {
         let shows = form_shows();
         // A bead's path keeps its order, an entity put back included.
         let mut bead = form_of(&shows[4]);
-        bead.toggle_place("a1");
+        bead.places.toggle("a1");
         assert_eq!(bead.places.chosen, ["l1", "l2"]);
         let sent = given(&SheetMetalForm::Form(Box::new(bead.clone())));
         assert_eq!(sent, json!({"path": "l1,l2"}));
-        bead.toggle_place("a1");
+        bead.places.toggle("a1");
         assert_eq!(bead.places.chosen, ["l1", "a1", "l2"]);
         assert!(!bead.dirty());
         // A bead is one place: every entity of its path shows its faces.
         assert_eq!(bead.site("l2"), "l1");
         // A cut-out's loops; a dimple's points.
         let mut cut = form_of(&shows[6]);
-        cut.toggle_place("c2");
+        cut.places.toggle("c2");
         assert_eq!(
             given(&SheetMetalForm::Form(Box::new(cut))),
             json!({"loops": ["c3"]})
         );
         let mut dimple = form_of(&shows[1]);
         assert_eq!(dimple.site("p5"), "p5");
-        dimple.toggle_place("p1");
+        dimple.places.toggle("p1");
         assert_eq!(
             given(&SheetMetalForm::Form(Box::new(dimple.clone()))),
             json!({"points": ["p5"]})

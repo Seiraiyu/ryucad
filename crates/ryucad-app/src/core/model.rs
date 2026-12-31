@@ -1012,6 +1012,10 @@ pub struct Model {
     /// Bodies whose mesh failed in a way that may pass: how often it was
     /// tried again, and when it is due next ([`Model::retry_mesh`]).
     pub(crate) mesh_retries: BTreeMap<BodyKey, (usize, Option<Instant>)>,
+    /// The bodies a cancel left out, by hash and each part that showed
+    /// them then: no report asks for them, until the person does, they
+    /// change, or a mesh comes for another part (#2574).
+    pub(crate) left_out: BTreeMap<String, BTreeSet<String>>,
     /// The daemon went with requests unanswered: the next part list has
     /// every loaded part ask for what it lacks (#2281).
     pub(crate) lost_answers: bool,
@@ -1227,6 +1231,13 @@ impl Model {
                 self.showing.entry(h.clone()).or_default().insert(key);
             }
         }
+        let holds = |h: &String| part.solids.iter().any(|s| s.hash.as_ref() == Some(h));
+        self.left_out.retain(|h, parts| {
+            if parts.contains(&id) && !holds(h) {
+                parts.remove(&id);
+            }
+            !parts.is_empty()
+        });
         self.parts.insert(id, part);
         self.generation += 1;
         wanted
@@ -1325,8 +1336,12 @@ impl Model {
                 continue;
             };
             if let Some(m) = here.get(&hash).cloned() {
+                self.left_out.remove(&hash);
                 self.meshes.insert(key, m);
                 self.generation += 1;
+                continue;
+            }
+            if self.left_out.get(&hash).is_some_and(|p| p.contains(&key.0)) {
                 continue;
             }
             if asked.insert(hash.clone()) {
@@ -1344,6 +1359,31 @@ impl Model {
         if self.asked.get(key).is_some_and(|h| h == hash) {
             self.asked.remove(key);
         }
+    }
+
+    /// Meshing the bodies hashed so was cancelled: they are left out of
+    /// every part that shows them now, as one mesh serves them all.
+    pub(crate) fn leave_out(&mut self, hashes: impl IntoIterator<Item = String>) {
+        for hash in hashes {
+            let shown = self.showing.get(&hash).into_iter().flatten();
+            let parts: BTreeSet<String> = shown.map(|(p, _)| p.clone()).collect();
+            if !parts.is_empty() {
+                self.left_out.entry(hash).or_default().extend(parts);
+            }
+        }
+    }
+
+    /// Nothing is left out of `part` any more.
+    pub(crate) fn take_back(&mut self, part: &str) {
+        self.left_out.retain(|_, parts| {
+            parts.remove(part);
+            !parts.is_empty()
+        });
+    }
+
+    /// Whether a cancel left anything out of `part`.
+    pub(crate) fn leaves_out(&self, part: &str) -> bool {
+        self.left_out.values().any(|parts| parts.contains(part))
     }
 
     /// The bodies the loaded part `id` shows whose meshes aren't here.
@@ -1544,6 +1584,7 @@ impl Model {
         self.listed.remove(id);
         self.meshes.retain(|(p, _), _| p != id);
         self.mesh_retries.retain(|(p, _), _| p != id);
+        self.take_back(id);
         self.asked.retain(|(p, _), _| p != id);
         self.sketches.retain(|(p, _), _| p != id);
         self.sketches_asked.retain(|(p, _), _| p != id);
@@ -1570,6 +1611,7 @@ impl Model {
             0 => self.unmeshed.remove(&body.hash),
             n => self.unmeshed.insert(body.hash.clone(), n),
         };
+        self.left_out.remove(&body.hash);
         let body = Arc::new(body);
         let showing: Vec<BodyKey> = self
             .showing
@@ -1596,6 +1638,31 @@ impl Model {
             .collect();
         out.sort();
         out
+    }
+
+    /// An entity's reference as a panel's row says it: `face 3c1f09ab of
+    /// bracket/base`, what it is left out until its mesh has come. Anything
+    /// but a stable name's is itself.
+    pub fn said(&self, reference: &str) -> String {
+        let whole = || reference.to_owned();
+        let Some((of, name)) = reference.rsplit_once('/') else {
+            return whole();
+        };
+        if name.len() != 32 || !name.bytes().all(|b| b.is_ascii_hexdigit()) {
+            return whole();
+        }
+        let key = of
+            .split_once('/')
+            .map(|(p, b)| (p.to_owned(), b.to_owned()));
+        let body = key.and_then(|k| self.mesh_of(&k));
+        let mesh = body.and_then(|b| b.mesh.as_ref().ok());
+        let same = |n: &[u8; 16]| ryucad::mesh::name_hex(n) == name;
+        let what = match mesh {
+            Some(m) if m.faces.iter().any(|f| same(&f.name)) => "face ",
+            Some(m) if m.edges.iter().any(|(n, _)| same(n)) => "edge ",
+            _ => "",
+        };
+        format!("{what}{} of {of}", &name[24..])
     }
 
     /// The mesh `key` is drawn with at the user's display quality: the
@@ -1840,6 +1907,50 @@ impl Model {
             .map(|path| (asm.to_owned(), path.to_owned()))
     }
 
+    /// Every occurrence of the project's own `part` in `asm`, by reference
+    /// (`<asm>/<path>`), where the window shows `asm`; else none. An
+    /// assembly's are the instances that place it, at any depth.
+    pub fn instances_of(&self, asm: &str, part: &str) -> Vec<String> {
+        let Some(p) = self.parts.get(asm).filter(|_| self.shown().contains(&asm)) else {
+            return Vec::new();
+        };
+        let mut out = Vec::new();
+        if !self.parts.get(part).is_some_and(|p| p.assembly) {
+            let mine = |o: &&Occurrence| o.part == part && o.project.is_none();
+            out.extend(
+                p.occurrences
+                    .iter()
+                    .filter(mine)
+                    .map(|o| format!("{asm}/{}", o.path)),
+            );
+            return out;
+        }
+        // An assembly that holds itself is refused, so this ends; the
+        // depth is bounded all the same.
+        let mut next = vec![(p, asm.to_owned(), 0)];
+        while let Some((p, at, depth)) = next.pop() {
+            // An instance's own path, and those of a pattern's copies of it
+            // (`ring:1/pin`).
+            let copies = p.features.iter().flat_map(|f| &f.copies);
+            let ids = p.features.iter().map(|f| &f.id).chain(copies);
+            for path in ids {
+                let id = path.rsplit('/').next().unwrap_or(path);
+                let placed = p.feature(id).and_then(|f| f.instance.as_ref());
+                let Some(i) = placed.filter(|i| i.project.is_none()) else {
+                    continue;
+                };
+                let at = format!("{at}/{path}");
+                match self.parts.get(&i.part) {
+                    _ if i.part == part => out.push(at),
+                    Some(q) if depth < 64 => next.push((q, at, depth + 1)),
+                    _ => {}
+                }
+            }
+        }
+        out.sort();
+        out
+    }
+
     /// Sets where the explode drawn moves `part`'s occurrences (`None`
     /// for no explode); returns whether anything moved.
     pub fn explode(
@@ -1920,6 +2031,7 @@ impl Model {
         self.unmeshed.clear();
         self.asked.clear();
         self.mesh_retries.clear();
+        self.left_out.clear();
         self.levels.clear();
         self.levels_asked.clear();
         self.reindexed.clear();
@@ -2649,6 +2761,35 @@ mod tests {
         m.apply_part(&sketched("r4", true));
         assert_eq!(m.clear_sketches(), ["p"]);
         assert_eq!(m.ask_sketches("p").len(), 1);
+    }
+
+    #[test]
+    fn a_parts_instances_are_those_of_the_assembly_shown_at_any_depth() {
+        let at = |path: &str, part: &str| {
+            json!({"path": path, "part": part, "solids": [],
+                   "pose": {"origin_m": [0, 0, 0], "z": [0, 0, 1], "x": [1, 0, 0]}})
+        };
+        let places = |id: &str, part: &str| {
+            json!({"id": id, "type": "instance", "ok": true, "hash": "x",
+                   "instance": {"part": part, "rev": "working"}})
+        };
+        let mut m = Model::default();
+        m.apply_part(&json!({"part": "bolt", "revision": "r", "features": []}));
+        m.apply_part(&json!({"part": "sub", "revision": "r", "kind": "assembly",
+            "features": [places("b1", "bolt")], "occurrences": [at("b1", "bolt")]}));
+        m.apply_part(&json!({"part": "top", "revision": "r", "kind": "assembly",
+            "features": [places("s1", "sub"), places("s2", "sub"), places("b", "bolt"),
+                {"id": "row", "type": "instance_pattern", "ok": true, "hash": "x",
+                 "instance_pattern": {"copies": [{"copy": "row:1", "seed": "s2"}]}}],
+            "occurrences": [at("s1/b1", "bolt"), at("s2/b1", "bolt"), at("b", "bolt")]}));
+        m.focus = Some("top".to_owned());
+        assert_eq!(
+            m.instances_of("top", "bolt"),
+            ["top/s1/b1", "top/s2/b1", "top/b"]
+        );
+        assert_eq!(m.instances_of("top", "sub"), ["top/s1", "top/s2"]);
+        // An assembly that isn't on screen has nothing to light.
+        assert!(m.instances_of("sub", "bolt").is_empty());
     }
 
     #[test]

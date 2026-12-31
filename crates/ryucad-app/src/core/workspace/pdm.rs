@@ -30,6 +30,8 @@ pub struct Pdm {
     pub bom_export: Option<crate::core::bom::BomExport>,
     /// Where the Part section's part is used, once read, and its part.
     pub where_used: Option<crate::core::where_used::WhereUsed>,
+    /// Counts each change of `where_used`.
+    pub where_used_rev: u64,
     pub(super) where_used_part: Option<String>,
     /// The review service's organization-wide where-used on its way, for
     /// this part; and one that came before `bom.where_used` answered.
@@ -235,6 +237,7 @@ impl Workspace {
         }
         self.pdm.where_used_part = part.map(str::to_owned);
         self.pdm.where_used = None;
+        self.pdm.where_used_rev += 1;
         self.read_where_used();
     }
 
@@ -306,7 +309,10 @@ impl Workspace {
         self.pdm.org = None;
         let rows = answer.map(|v| crate::core::where_used::WhereUsed::org_rows(&v));
         match self.pdm.where_used.as_mut().filter(|w| w.part == part) {
-            Some(w) => w.org = Some(rows),
+            Some(w) => {
+                w.org = Some(rows);
+                self.pdm.where_used_rev += 1;
+            }
             None => self.pdm.org_early = Some((part, rows)),
         }
     }
@@ -346,6 +352,9 @@ impl Workspace {
     /// against the revision of its assembly the window last saw. Text
     /// that isn't an item number is refused here, and kept.
     pub fn save_item(&mut self) {
+        if self.pdm.bom.saving {
+            return;
+        }
         let Some(e) = self.pdm.bom.editing.clone() else {
             return;
         };
@@ -360,13 +369,25 @@ impl Workspace {
             self.pdm.bom.editing = None;
             return;
         }
+        self.send_item(e, n);
+    }
+
+    /// Sets the item number a refused edit sent, again.
+    pub(super) fn send_item_again(&mut self, e: crate::core::bom::ItemEdit) {
+        if let Ok(n) = crate::core::bom::item_number(&e.text) {
+            self.send_item(e, n);
+        }
+    }
+
+    fn send_item(&mut self, e: crate::core::bom::ItemEdit, n: u64) {
+        let again = self.pdm.bom.again.take();
         let mut items = serde_json::Map::new();
         items.insert(e.part.clone(), json!(n));
         let req = Request::BomRenumber {
             part: e.parent.clone(),
             items,
             compact: false,
-            expected_revision: self.part(&e.parent).map(|p| p.revision.clone()),
+            expected_revision: again.or_else(|| self.revision_of(&e.parent)),
         };
         self.pdm.bom.saving = true;
         self.pdm.bom.edit_error = None;
@@ -468,7 +489,11 @@ impl Pdm {
             }
             (Asked::Bom { flat }, r) => {
                 match r {
-                    Ok(a) => self.bom.take(&a.result),
+                    Ok(a) => {
+                        if let Some(sent) = self.bom.take(&a.result) {
+                            fx.then(Then::SendItem(sent));
+                        }
+                    }
                     Err(e) => self.bom.failed(e),
                 }
                 // The flat BOM follows the indented one, whose lines give
@@ -506,6 +531,7 @@ impl Pdm {
                         }
                     }
                     self.where_used = Some(w);
+                    self.where_used_rev += 1;
                 }
             }
             (Asked::BomExport(path), a) => {
@@ -528,12 +554,14 @@ impl Pdm {
             (Asked::BomRenumber(edit), r) => {
                 self.bom.saving = false;
                 match r {
-                    Ok(_) => self.bom.editing = None,
-                    // Someone renumbered first: read again, and say what
-                    // changed.
+                    Ok(_) => self.bom.set(&edit),
+                    // The assembly changed first: read again, and set again
+                    // at the revision the refusal names if the number
+                    // didn't, or say what it is now.
                     Err(e) if e.code == Code::Conflict => {
-                        self.bom.editing = None;
+                        self.bom.saving = true;
                         self.bom.conflict = Some(edit);
+                        self.bom.again = e.details["actual"].as_str().map(str::to_owned);
                     }
                     Err(e) => self.bom.edit_error = Some(e.message),
                 }

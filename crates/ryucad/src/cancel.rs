@@ -5,7 +5,7 @@
 //! exits at once.
 
 pub use ryu_session::interrupt::{
-    CANCEL_WAIT, Cancel, Fallback, INTERRUPTED, Interrupt, fallback, local_flag,
+    CANCEL_WAIT, Cancel, INTERRUPTED, in_process, install, local_flag, writing,
 };
 use ryu_session::job::Ask;
 use serde_json::{Value, json};

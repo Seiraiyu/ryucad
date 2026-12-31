@@ -819,6 +819,36 @@ pub struct Shown3d {
 
 /// A placeholder's colour: amber, translucent and hatched.
 pub const PLACEHOLDER: [u8; 3] = [230, 160, 40];
+/// Why a part's model isn't drawn, for its placeholder: `e`'s message,
+/// then what is behind it (ryucad's own error, or the mesher's `reason`
+/// and `cause`) and how often it was tried (#2589).
+pub fn why(e: &Value) -> String {
+    let Some(message) = e["message"].as_str() else {
+        return e.to_string();
+    };
+    let d = &e["details"];
+    let mut out = message.to_owned();
+    if let Some(own) = d["error"]["message"].as_str() {
+        out.push_str(&format!("\nryucad: {own}"));
+    } else {
+        let what = match d["reason"].as_str() {
+            Some("timeout") => Some("ryucad took too long and was stopped"),
+            Some("spawn") => Some("ryucad couldn't be started"),
+            Some("output") => Some("ryucad's answer couldn't be read"),
+            _ => None,
+        };
+        match (what, d["cause"].as_str()) {
+            (Some(w), Some(c)) => out.push_str(&format!("\n{w}: {c}")),
+            (Some(w), None) => out.push_str(&format!("\n{w}")),
+            (None, _) => {}
+        }
+    }
+    if let Some(n) = d["tries"].as_u64() {
+        out.push_str(&format!("\nTried {n} times"));
+    }
+    out
+}
+
 /// A placeholder's opacity.
 pub const PLACEHOLDER_ALPHA: u8 = 90;
 /// A ghost's opacity: a DNP part shown as a ghost.
@@ -886,11 +916,16 @@ pub const HOVERED: [u8; 3] = [90, 170, 255];
 impl Controls {
     /// The parts of `b` drawn, each with how: none without components,
     /// DNP ones as the DNP control says, those `selected` or `hovered`
-    /// marked.
+    /// marked, by themselves or by one of their pads (#2015).
     pub fn shown(&self, b: &Board3d, selected: &[String], hovered: Option<&str>) -> Vec<Shown3d> {
         if !self.components {
             return Vec::new();
         }
+        // `b:R1`, or its pad `b:R1/1`; not `b:R10`.
+        let names = |r: &str, part: &str| {
+            r.strip_prefix(part)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+        };
         b.parts
             .iter()
             .enumerate()
@@ -898,9 +933,9 @@ impl Controls {
             .map(|(part, p)| Shown3d {
                 part,
                 ghost: p.dnp && self.dnp == Dnp::Ghost,
-                marked: if selected.contains(&p.reference) {
+                marked: if selected.iter().any(|r| names(r, &p.reference)) {
                     Some(SELECTED)
-                } else if hovered == Some(p.reference.as_str()) {
+                } else if hovered.is_some_and(|r| names(r, &p.reference)) {
                     Some(HOVERED)
                 } else {
                     None
@@ -1831,6 +1866,29 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_placeholder_says_what_went_wrong() {
+        let e = |d: Value| json!({"code": "mesher_failed", "message": "no mesh", "details": d});
+        assert_eq!(
+            why(&e(
+                json!({"reason": "spawn", "cause": "Too many open files", "tries": 4})
+            )),
+            "no mesh\nryucad couldn't be started: Too many open files\nTried 4 times"
+        );
+        assert_eq!(
+            why(&e(json!({"reason": "timeout"}))),
+            "no mesh\nryucad took too long and was stopped"
+        );
+        assert_eq!(
+            why(&e(
+                json!({"error": {"code": "step_unreadable", "message": "line 3"}})
+            )),
+            "no mesh\nryucad: line 3"
+        );
+        assert_eq!(why(&e(json!({"reason": "too_old"}))), "no mesh");
+        assert_eq!(why(&json!("x")), "\"x\"");
+    }
+
+    #[test]
     fn controls_hide_parts_ghost_dnp_and_mark_the_selection() {
         let mut v = answer(false);
         v["parts"][1]["dnp"] = json!(true);
@@ -1840,6 +1898,12 @@ pub(crate) mod tests {
         assert_eq!(s.len(), 2);
         assert_eq!((s[0].ghost, s[0].marked), (false, Some(SELECTED)));
         assert_eq!((s[1].ghost, s[1].marked), (true, Some(HOVERED)));
+        // #2015: a part's pad marks the part, and no part whose name only
+        // starts alike.
+        let s = c.shown(&b, &["b1:R1/2".to_owned()], Some("b1:U1/1"));
+        assert_eq!((s[0].marked, s[1].marked), (Some(SELECTED), Some(HOVERED)));
+        let s = c.shown(&b, &["b1:R10/1".to_owned()], Some("b1:U12"));
+        assert_eq!((s[0].marked, s[1].marked), (None, None));
         c.dnp = Dnp::Hidden;
         let s = c.shown(&b, &[], None);
         assert_eq!(s.iter().map(|x| x.part).collect::<Vec<_>>(), [0]);

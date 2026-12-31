@@ -214,6 +214,12 @@ fn edits_through_the_dry_run(
     h.step();
     h.get_by_label("Board defaults").click();
     h.step();
+    // The forms come last on the page (#2089), under its fold.
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, label)
+        .scroll_to_me();
+    for _ in 0..30 {
+        h.step();
+    }
     let field = h.get_by_role_and_label(egui::accesskit::Role::TextInput, label);
     field.click();
     field.type_text(text);

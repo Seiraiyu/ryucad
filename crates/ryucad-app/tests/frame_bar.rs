@@ -9,7 +9,8 @@
 //! frame in 1 and 2, one occurrence moving every frame in 2, the motion
 //! in 6 and #1514's repro in 7: design 1384's bars. Scenario 8 is a large
 //! selection (#2428), 9 X-ray (design 1838) and 10 the Explode panel over a
-//! thousand steps (design 1835). The bars are under `RYUCAD_BARS=1`
+//! thousand steps (design 1835), 11 a thousand annotations and 12 five
+//! thousand equations, both scrolled. The bars are under `RYUCAD_BARS=1`
 //! (ten times looser without; a software adapter is refused). Ignored by
 //! default: it means something only on hardware.
 //!
@@ -999,4 +1000,124 @@ fn s10_a_thousand_steps() {
     frame_bar("the Explode panel at rest", &rest, 6.0, 16.0);
     frame_bar("a step of all 4,500 pointed at", &pointed, 6.0, 16.0);
     frame_bar("the Explode panel scrolled", &scrolled, 6.0, 16.0);
+}
+
+/// `n` frames of the wheel turning down with the pointer at `over`.
+fn scrolling(h: &mut Harness<'static, App>, over: egui::Pos2, n: usize) -> Run {
+    h.event(egui::Event::PointerMoved(over));
+    measure(h, 10, |_, _| {});
+    measure(h, n, |h, _| {
+        h.event(egui::Event::MouseWheel {
+            source: egui::MouseWheelSource::Wheel,
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -200.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+        });
+    })
+}
+
+/// The window in Direct edit, where a panel's rows have fields.
+fn editing(p: &Project) -> Harness<'static, App> {
+    use ryucad_app::core::modes::Mode;
+    let mut h = window(p);
+    wait_for(&mut h, "the project opened", |a| a.opened().ws.idle());
+    h.state_mut().opened_mut().ws.set_mode(Mode::Edit);
+    wait_for(&mut h, "Direct edit", |a| {
+        a.opened().ws.session.mode == Mode::Edit
+    });
+    h
+}
+
+/// Holds a panel's frames, but for the viewport's part of them, to 6 ms
+/// and none past 16 (ryucad 59.D).
+fn panel_bar(what: &str, run: &Run) {
+    let (m, _, w) = stats(outside_viewport(run));
+    eprintln!("   {what}, outside the viewport: median {m:.2} ms, worst {w:.2} ms");
+    assert!(
+        !run.stalled && m <= bar(6.0) && w <= bar(16.0),
+        "{what}, outside the viewport: median {m:.2} ms (bar {}), worst {w:.2} ms (bar {})",
+        bar(6.0),
+        bar(16.0)
+    );
+}
+
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s11_a_thousand_annotations() {
+    const MANY: usize = 1_000;
+    if !hardware() {
+        return;
+    }
+    let p = Project::named("frame-bar-annotations").with_part();
+    let body = "Round this one, it catches on the cable when the lid is closed.";
+    let face = format!("p/base/{}", common::face_up(&p, "p", "base", 1.0));
+    let made = p.ok(&["annotations", "add", &face, "--comment", body]);
+    let id = made["annotation"]["id"].as_str().unwrap().to_owned();
+    p.ok(&["annotations", "reply", &id, "1 mm or 2 mm?"]);
+    let folder = p.root.join("annotations");
+    let first = std::fs::read_to_string(folder.join(format!("{id}.json"))).unwrap();
+    // The rest are that one under IDs of their own, as a pull brings them.
+    let letters: Vec<char> = "abcdefghijklmnopqrstuvwxyz234567".chars().collect();
+    for k in 1..MANY {
+        let other = format!("zzzzzzzz{}{}", letters[k / 32], letters[k % 32]);
+        let text = first.replace(&id, &other);
+        std::fs::write(folder.join(format!("{other}.json")), text).unwrap();
+    }
+    let mut h = editing(&p);
+    until(&mut h, "the annotations read", |a| {
+        a.opened().ws.annotations.all.len() == MANY
+    });
+    h.state_mut().opened_mut().ws.wants_tile = Some("annotations");
+    measure(&mut h, 30, |_, _| {});
+    let over = h.get_by_label("Mine").rect().center() + egui::vec2(0.0, 80.0);
+    let rest = measure(&mut h, 120, |_, _| {});
+    report(
+        "11. the Annotations panel, 1,000 annotations, at rest",
+        &rest,
+    );
+    let scrolled = scrolling(&mut h, over, 120);
+    report("11. the panel scrolled", &scrolled);
+    assert!(
+        h.query_by_label("Mine")
+            .is_none_or(|n| n.rect().bottom() < over.y - 80.0),
+        "the panel didn't scroll"
+    );
+    panel_bar("the Annotations panel at rest", &rest);
+    panel_bar("the Annotations panel scrolled", &scrolled);
+}
+
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s12_five_thousand_equations() {
+    const MANY: usize = 5_000;
+    if !hardware() {
+        return;
+    }
+    let p = Project::named("frame-bar-equations").with_part();
+    let sets: Vec<String> = (0..MANY)
+        .map(|k| format!("size_{k:04}={k} mm + 1 mm"))
+        .collect();
+    let mut args = vec!["param", "set", "p"];
+    args.extend(sets.iter().map(String::as_str));
+    p.ok(&args);
+    let mut h = editing(&p);
+    until(&mut h, "the part drawn", |a| drawn(a, 1));
+    h.state_mut().opened_mut().ws.wants_tile = Some("equations");
+    wait_for(&mut h, "the equations listed", |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && (ws.parameters.equations.as_ref()).is_some_and(|e| e.rows.len() >= MANY)
+    });
+    measure(&mut h, 30, |_, _| {});
+    let over = h.get_by_label("p size_0000").rect().center();
+    let rest = measure(&mut h, 120, |_, _| {});
+    report("12. the Equations panel, 5,000 rows, at rest", &rest);
+    let scrolled = scrolling(&mut h, over, 120);
+    report("12. the panel scrolled", &scrolled);
+    assert!(
+        h.query_by_label("p size_0000").is_none(),
+        "the panel didn't scroll"
+    );
+    panel_bar("the Equations panel at rest", &rest);
+    panel_bar("the Equations panel scrolled", &scrolled);
 }

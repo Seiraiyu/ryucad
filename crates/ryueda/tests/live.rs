@@ -356,9 +356,21 @@ fn a_window_says_which_board_it_shows() {
     let pad = format!("{}:R1/1", breakout_board::BOARD);
     let v = h.ask(None, "view.show", json!({"ref": pad})).unwrap();
     assert_eq!(v["shown"], json!([dana]));
+    assert!(v.get("view").is_none(), "shown to everyone: {v}");
     let got = h.ask(None, "view.get", json!({})).unwrap();
     assert_eq!(got["view"]["board"]["side"], "top", "{got}");
     assert_eq!(got["view"]["board"]["camera"], v["camera"]);
+    // To one participant, the answer says where it left them (#2543).
+    let v = h
+        .ask(
+            Some(&dana),
+            "view.show",
+            json!({"ref": pad, "participant": dana}),
+        )
+        .unwrap();
+    let got = h.ask(None, "view.get", json!({})).unwrap();
+    assert_eq!(v["view"], got["view"]);
+    assert_eq!(v["view"]["board"]["side"], "top");
     let e = h
         .ask(
             None,
@@ -413,6 +425,18 @@ fn an_agent_shows_the_person_what_it_means() {
     let b = |i: usize, k: usize| c1["box"][i][k].as_i64().unwrap();
     let boxed = ryusch::geom::Rect::new([b(0, 0), b(0, 1)], [b(1, 0), b(1, 1)]);
     assert_eq!(seen.view.camera, Some(ryueda::view::Camera::framing(boxed)));
+    // Shown to one participant, the answer says where it left them (#2543).
+    let v = h
+        .ask(
+            Some(&dana),
+            "view.show",
+            json!({"ref": "sensor/c1", "participant": dana}),
+        )
+        .unwrap();
+    let got = h.ask(Some(&dana), "view.get", json!({})).unwrap();
+    assert_eq!(v["view"], got["view"]);
+    assert_eq!(v["view"]["block"], "sensor");
+    assert_eq!(v["view"]["shown_by"], dana.as_str());
     assert_eq!(v["box"], c1["box"]);
     // A pin: framed round where wires meet it.
     h.ask(None, "view.show", json!({"ref": "breakout/r1/1"}))
