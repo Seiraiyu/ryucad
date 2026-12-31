@@ -326,9 +326,10 @@ mod tests {
     /// daemon's `undo` takes the written one back.
     #[test]
     fn a_batch_stopped_partway_names_its_files_and_is_undone() {
-        let (dir, mut s, mut live) = project();
-        // As the session writes it: Windows' canonical form starts `\\?\`.
-        let root = crate::source::plain(dir.path().canonicalize().unwrap());
+        let (_dir, mut s, mut live) = project();
+        // As the session names it: Windows may spell a temporary folder
+        // two ways (`RUNNER~1`), and the stop below goes by the path.
+        let root = s.as_ref().unwrap().root().to_path_buf();
         let before = on_disk(&root);
         let ops = json!({"ops": [
             {"method": "block.create", "params": {"name": "C", "id": "c"}},
