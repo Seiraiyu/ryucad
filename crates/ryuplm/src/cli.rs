@@ -3096,23 +3096,25 @@ fn send(cli: &Cli, root: &Path, req: Request, warnings: &mut Vec<String>) -> Res
         ryu_session::client::say_waits();
         match client::request(root, &req, participant(cli).as_deref()) {
             Ok(answer) => return answer.map(|a| a.result),
-            // Never delivered: run here, unless a daemon may write too.
+            // Never delivered, so running it here is safe.
             Err(e) => {
-                warnings.push(ryu_session::client::instead(e, req.mutates())?);
+                warnings.push(ryu_session::client::ran_here(&e));
                 fell_back = true;
             }
         }
     }
     let me = participant(cli);
-    server::handle_safely(&mut None, None, me.as_deref(), root, req)
-        .map(|a| a.result)
-        .map_err(|e| {
-            if fell_back {
-                ryu_session::client::after_fallback(e)
-            } else {
-                e
-            }
-        })
+    ryu_session::lock::writing::<ryuplm::Plm, _>(root, req, &Default::default(), |req| {
+        server::handle_safely(&mut None, None, me.as_deref(), root, req)
+    })
+    .map(|a| a.result)
+    .map_err(|e| {
+        if fell_back {
+            ryu_session::client::after_fallback(e)
+        } else {
+            e
+        }
+    })
 }
 
 /// Runs the command, collecting warnings for the output.

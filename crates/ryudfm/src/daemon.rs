@@ -26,6 +26,10 @@ impl ryu_session::Serve for Dfm {
     type Request = Request;
     type Version = VersionInfo;
 
+    fn writes(req: &Request) -> bool {
+        req.mutates()
+    }
+
     fn version() -> VersionInfo {
         VersionInfo::current()
     }

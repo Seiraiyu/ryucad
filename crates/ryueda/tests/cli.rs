@@ -26972,3 +26972,44 @@ fn the_ws2812_case() {
     let f = findings_of(&p, "mitayi", "sch_level_mismatch");
     assert!(f.is_empty(), "{f:?}");
 }
+
+/// #2553: 25 ports added to one block through the daemon and 25 beside it
+/// by processes working without one: the block has every one.
+#[test]
+fn two_processes_editing_a_block_lose_nothing() {
+    let p = Pair::new();
+    let (code, v) = p.run_in(&p.daemon, "board", &["init"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = p.run_in(
+        &p.daemon,
+        "board",
+        &["block", "create", "top", "--id", "top"],
+    );
+    assert_eq!(code, 0, "{v}");
+    let add = |who: &str, alone: bool| {
+        for k in 0..25 {
+            let port = format!("{who}{k}:in");
+            let args = [
+                "block",
+                "edit",
+                "top",
+                "--add-port",
+                &port,
+                "--allow-errors",
+            ];
+            let mut cmd = p.command_in(&p.daemon, "board", &args);
+            if alone {
+                cmd.env("RYUEDA_NO_DAEMON", "1");
+            }
+            let (code, v) = parse(cmd.output().unwrap(), &p.daemon);
+            assert_eq!(code, 0, "{v}");
+        }
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| add("a", false));
+        s.spawn(|| add("b", true));
+    });
+    let text = fs::read_to_string(p.daemon.join("board/blocks/top/block.json")).unwrap();
+    let block: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(block["ports"].as_object().unwrap().len(), 50, "{block}");
+}

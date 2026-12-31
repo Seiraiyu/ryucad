@@ -550,7 +550,11 @@ pub fn write(
     for p in parts {
         let (kind, id) = match cat.find(p) {
             Ok(id) => (Kind::Item, id),
-            Err(e) => (Kind::Document, cat.find_document(p).map_err(|_| e)?),
+            Err(e) if e.code == Code::AmbiguousRef => return Err(e),
+            Err(e) => (
+                Kind::Document,
+                crate::load::or_missing(cat.find_document(p), |_| Err(e))?,
+            ),
         };
         let number = match kind {
             Kind::Item => cat.items[&id].number.clone(),

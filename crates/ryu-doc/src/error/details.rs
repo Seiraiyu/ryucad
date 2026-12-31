@@ -1226,6 +1226,15 @@ details! {
     RuleInvalid => [
         key("rule", Str, "The rule's full layered ID, when its file names one."),
     ],
+    AmbiguousRef => [
+        key("given", Str, "The reference as given."),
+        key("candidates", Arr, "Each object it names, in the form the command reads."),
+        key("param", Str, "The parameter it was given for, when one: `board` for a value that names a board and an item."),
+    ],
+    Busy => [
+        key("pid", Num, "The process writing to the project."),
+        key("method", Str, "The request it is answering, such as `import.design`."),
+    ],
     RuleOverridden => [
         key("rule", Str, "The rule whose derived instruction gave way."),
         key("instruction", Str, "That instruction, in the agent's words."),

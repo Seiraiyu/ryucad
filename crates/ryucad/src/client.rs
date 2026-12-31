@@ -12,7 +12,7 @@ use std::process::{Command, Stdio};
 use std::time::Duration;
 
 pub use ryu_session::client::{
-    Call, Connection, Subscription, after_fallback, command, detach, find_program, instead,
+    Call, Connection, Subscription, after_fallback, command, detach, find_program, ran_here,
     say_waits, spawn_detached,
 };
 
