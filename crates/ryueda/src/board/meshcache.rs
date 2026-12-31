@@ -476,7 +476,9 @@ echo '{"ok":false,"error":{"code":"usage","message":"unexpected argument --step"
         assert_eq!(m.state(&all[0]), MeshState::Pending);
         m.queue(&all);
         assert!(m.wait(std::time::Duration::from_secs(20)));
-        assert!(all.iter().all(|w| m.state(w) == MeshState::Cached));
+        // Each model's state on a failure, its error with it (#2589).
+        let states: Vec<MeshState> = all.iter().map(|w| m.state(w)).collect();
+        assert_eq!(states, vec![MeshState::Cached; all.len()]);
     }
 
     #[cfg(unix)]

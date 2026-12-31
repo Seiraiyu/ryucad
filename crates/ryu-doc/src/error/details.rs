@@ -1609,6 +1609,7 @@ details! {
         key("model", Str, "The model's BLAKE3 (a STEP file) or `<project>/<part>@<rev>` (a ryucad part)."),
         key("error", Obj, "ryucad's own error, when it gave one."),
         key("reason", Str, "`timeout` (killed past its cap), `spawn` (couldn't be started) or `output` (answered nothing readable), when ryucad gave no error; `too_old` when the ryucad found doesn't know the command (then no `model`)."),
+        key("cause", Str, "What went wrong behind `spawn` or `output`: the system's error, or what couldn't be read of the answer and how ryucad ended."),
         key("version", Str, "The ryucad found, when it is `too_old` and says its version."),
         key("needed", Str, "The first ryucad release that will do, when it is `too_old`."),
     ],

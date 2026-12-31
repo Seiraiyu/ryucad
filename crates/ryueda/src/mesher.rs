@@ -122,7 +122,8 @@ pub fn mesh(exe: &Path, source: &Source, scratch: &Path, cap: Duration) -> Resul
             }
         })?);
     }
-    let bytes = std::fs::read(&out).map_err(|_| failed(source, None, "output"));
+    let bytes = std::fs::read(&out)
+        .map_err(|e| failed(source, None, "output").with("cause", format!("its mesh file: {e}")));
     let _ = std::fs::remove_file(&out);
     let bytes = bytes?;
     if let Some(a) = answers.first()
@@ -133,7 +134,10 @@ pub fn mesh(exe: &Path, source: &Source, scratch: &Path, cap: Duration) -> Resul
     if let Some(a) = answers.get(1) {
         looks = a["solids"].clone();
     }
-    ryu_mcad::mesh::decode(&bytes).map_err(|_| failed(source, None, "output"))?;
+    ryu_mcad::mesh::decode(&bytes).map_err(|e| {
+        failed(source, None, "output")
+            .with("cause", format!("its mesh of {} bytes: {e:?}", bytes.len()))
+    })?;
     Ok(Meshed { bytes, looks })
 }
 
@@ -204,7 +208,7 @@ fn run(exe: &Path, args: &[String], source: &Source, cap: Duration) -> Result<Va
         // A ryucad part is meshed in process: no daemon left behind.
         .env("RYUCAD_NO_DAEMON", "1")
         .spawn()
-        .map_err(|_| failed(source, None, "spawn"))?;
+        .map_err(|e| failed(source, None, "spawn").with("cause", e.to_string()))?;
     let mut stdout = child.stdout.take().expect("piped");
     let reader = std::thread::spawn(move || {
         let mut s = String::new();
@@ -212,9 +216,9 @@ fn run(exe: &Path, args: &[String], source: &Source, cap: Duration) -> Result<Va
         s
     });
     let start = Instant::now();
-    loop {
+    let status = loop {
         match child.try_wait() {
-            Ok(Some(_)) => break,
+            Ok(Some(s)) => break s,
             Ok(None) if start.elapsed() < cap => std::thread::sleep(Duration::from_millis(20)),
             _ => {
                 let _ = child.kill();
@@ -222,15 +226,20 @@ fn run(exe: &Path, args: &[String], source: &Source, cap: Duration) -> Result<Va
                 return Err(failed(source, None, "timeout"));
             }
         }
-    }
+    };
     let text = reader.join().unwrap_or_default();
-    let v: Value = serde_json::from_str(text.trim()).map_err(|_| failed(source, None, "output"))?;
+    // What it said, cut short, and how it ended.
+    let unread = |why: String| {
+        let said: String = text.trim().chars().take(200).collect();
+        failed(source, None, "output").with("cause", format!("{why}; {status}; it said {said:?}"))
+    };
+    let v: Value = serde_json::from_str(text.trim()).map_err(|e| unread(e.to_string()))?;
     if v["ok"] == true {
         Ok(v["result"].clone())
     } else if v["error"].is_object() {
         Err(failed(source, Some(v["error"].clone()), ""))
     } else {
-        Err(failed(source, None, "output"))
+        Err(unread("neither a result nor an error".to_owned()))
     }
 }
 
