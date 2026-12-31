@@ -75,6 +75,19 @@ jobs:
           fi
           sh scripts/fetch-corpus.sh | tail -3
           ls -l "target/corpus/voron/V0.2R1 Master Assembly v63.step"
+      - name: Both sides compile
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: |
+          bash -n scripts/zz-load.sh
+          rm -rf target/new; git worktree prune; git worktree add -f --detach target/new origin/cox/fix-appearance-get
+          cp crates/ryucad-app/tests/zz_load.rs target/new/crates/ryucad-app/tests/
+          git log --oneline -1; git -C target/new log --oneline -1
+          for d in . target/new; do python3 scripts/zz-instrument.py $d; done
+          (cd target/new && CARGO_TARGET_DIR=$PWD/target cargo check -j 2 -p ryucad-app --test zz_load --example ryucad-test) > new.txt 2>&1 & new=$!
+          CARGO_TARGET_DIR=$PWD/target cargo check -j 2 -p ryucad-app --test zz_load --example ryucad-test
+          wait $new || { grep -A12 '^error' new.txt; exit 1; }
+          tail -1 new.txt
       - name: Build
         run: |
           lscpu | grep 'Model name'; nproc; uptime; free -g | head -2
@@ -82,11 +95,7 @@ jobs:
           j=$(nproc); [ "$j" -le 12 ] || j=12
           ! command -v apt-get || sh scripts/apt-install.sh mesa-vulkan-drivers xvfb libxkbcommon-x11-0 || echo "no xvfb here"
           command -v xvfb-run || echo "NO XVFB"
-          rm -rf target/new; git worktree prune; git worktree add -f --detach target/new origin/cox/fix-appearance-get
-          cp crates/ryucad-app/tests/zz_load.rs target/new/crates/ryucad-app/tests/
-          git -C target/new log --oneline -1
           for d in . target/new; do
-            python3 scripts/zz-instrument.py $d
             ( cd $d; rm -f target/release/deps/zz_load-*
             CARGO_TARGET_DIR=$PWD/target cargo test -j "$j" -p ryucad-app --release --test zz_load --no-run
             CARGO_TARGET_DIR=$PWD/target cargo build -j "$j" -p ryucad-app --release --example ryucad-test
