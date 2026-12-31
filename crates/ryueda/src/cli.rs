@@ -10877,9 +10877,9 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 };
                 match sent {
                     Ok(answer) => return answer.and_then(|a: Answer| deliver(cmd, &here, a)),
-                    // Never delivered: run here, unless a daemon may write too.
+                    // Never delivered, so running it here is safe.
                     Err(e) => {
-                        warnings.push(ryu_session::client::instead(e, req.writes())?);
+                        warnings.push(ryu_session::client::ran_here(&e));
                         fell_back = true;
                     }
                 }
@@ -10908,15 +10908,17 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 }
                 None => ryu_session::job::Job::default(),
             };
-            server::handle_call(&mut None, None, me.as_deref(), &root, req, &job)
-                .map_err(|e| {
-                    if fell_back {
-                        ryu_session::client::after_fallback(e)
-                    } else {
-                        e
-                    }
-                })
-                .and_then(|a| deliver(cmd, &here, a))
+            ryu_session::lock::writing::<ryueda::Eda, _>(&root, req, &job, |req| {
+                server::handle_call(&mut None, None, me.as_deref(), &root, req, &job)
+            })
+            .map_err(|e| {
+                if fell_back {
+                    ryu_session::client::after_fallback(e)
+                } else {
+                    e
+                }
+            })
+            .and_then(|a| deliver(cmd, &here, a))
         }
     }
 }

@@ -29,10 +29,6 @@ impl ryu_session::stdio::Script for Eda {
         crate::project::find_root(here)
     }
 
-    fn writes(method: &str, params: Option<&Value>) -> bool {
-        Call::from_rpc(method, params.cloned()).is_ok_and(|c| c.writes())
-    }
-
     fn local(
         slot: &mut Option<Session>,
         me: Option<&str>,
@@ -76,6 +72,10 @@ impl ryu_session::Serve for Eda {
         // ryueda 15.B: cancelled between its ops.
         "batch",
     ];
+
+    fn writes(req: &Call) -> bool {
+        req.writes()
+    }
 
     fn version() -> VersionInfo {
         VersionInfo::current()
