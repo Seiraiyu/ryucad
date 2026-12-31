@@ -21,6 +21,12 @@ pub struct Dru {
     pub defaults: RuleSet,
     pub classes: BTreeMap<String, RuleSet>,
     pub hole_min: Option<i64>,
+    /// What a rule for the whole board asks a least of, by its constraint's
+    /// kind: KiCad takes it over the project's own minimum, looser or
+    /// stricter. One that only prefers a value (`opt`) asks none.
+    pub asked: BTreeMap<String, i64>,
+    /// The same of a rule for one class, by the class and the kind.
+    pub class_asked: BTreeMap<(String, String), i64>,
     /// The last `.kicad_dru` rule that set `via_in_pad` (ryueda 23.C), by
     /// its name, for the import's note.
     pub via_in_pad_rule: Option<String>,
@@ -182,6 +188,12 @@ pub fn read(text: &str, source: &str, notes: &mut Vec<Note>) -> Result<Dru> {
         for c in rule.children("constraint") {
             let kind = c.arg(0, "the constraint").unwrap_or("");
             let (v, max) = value(c, &mut n)?;
+            if let (Some(least), Some(_)) = (v, c.child("min")) {
+                match &class {
+                    None => out.asked.insert(kind.to_owned(), least),
+                    Some(c) => out.class_asked.insert((c.clone(), kind.to_owned()), least),
+                };
+            }
             match kind {
                 "clearance" => set.clearance_nm = v,
                 "track_width" => set.track_width_nm = v,
