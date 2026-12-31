@@ -2183,6 +2183,7 @@ mod tests {
         let f = fit_branch(
             [&ps, &plane],
             &topo.branches[0],
+            Way::Told,
             // unmetered: a test
             &crate::work::Meter::free(),
         )
