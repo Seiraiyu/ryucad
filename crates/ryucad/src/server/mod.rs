@@ -696,7 +696,7 @@ pub fn answer_live(
     // Every length in the project's unit too, in every answer (#1637,
     // Q2213): a batch's ops' and rebuild's reports included. Debug builds
     // check it, so every test's request is a walk.
-    let result = result.map(|mut a| {
+    let mut result = result.map(|mut a| {
         let unit = session.project().manifest.default_unit;
         crate::measure::with_units(&mut a.result, unit, &[]);
         // A raw answer (rebuild's) is judged as its text reads.
@@ -746,6 +746,15 @@ pub fn answer_live(
             orbit_follow(l, session);
         }
         l.announce(&before);
+        // Which announcement a window's answer about a participant is as
+        // of: notifications reach it on another connection, and an older
+        // one may come after the answer (#2666).
+        if me.is_some_and(|m| l.get(m).is_ok_and(|p| p.kind == live::Kind::Human))
+            && let Ok(a) = &mut result
+            && let Some(seq) = a.result["participant"].as_str().and_then(|id| l.seq(id))
+        {
+            a.result["seq"] = json!(seq);
+        }
         // A window's own write is told before it is answered, as it was
         // before #849: the window's next write names the revision this
         // one made, so it must not wait on the watcher's quiet. A window
