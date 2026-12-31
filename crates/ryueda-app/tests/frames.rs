@@ -976,3 +976,74 @@ fn the_buck_turns_in_3d_with_its_models_at_sixty_frames() {
         );
     }
 }
+
+#[test]
+#[ignore = "scratch"]
+fn ten_agents_writes_drawn() {
+    let _one = common::one_at_a_time();
+    if !gpu() {
+        assert!(!strict(), "no adapter");
+        return;
+    }
+    let spec = board_gen::Spec::scale();
+    let root = scale_board("scale-board-ten");
+    let (mut h, info) = window_on(&root, egui::vec2(1280.0, 800.0));
+    on_hardware(&info);
+    scale_opened(&mut h);
+    for k in 0..10 {
+    let start = Instant::now();
+    while !(h.state().opened().is_some_and(|w| w.idle())
+        && board_of(&h).is_some_and(|b| b.token.is_some()))
+    {
+        assert!(start.elapsed() < Duration::from_secs(60), "no token");
+        h.step();
+    }
+    let before = board_of(&h).unwrap().revision.clone();
+    let pads = agent(&root, "board.show", json!({"board": "main", "pads": true}))["pads"].clone();
+    let p1 = pads
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["occurrence"] == spec.occurrence(1 + k * 37).as_str() && x["number"] == "2")
+        .cloned()
+        .unwrap();
+    let net = p1["net"].as_str().unwrap().to_owned();
+    let (x, y) = (p1["at"][0].as_i64().unwrap(), p1["at"][1].as_i64().unwrap());
+    let mm = |v: i64| format!("{}mm", v as f64 / 1e6);
+    agent(
+        &root,
+        "board.track.add",
+        json!({
+            "board": "main",
+            "net": net,
+            "layer": "top",
+            "width": "0.25mm",
+            "path": [[mm(x), mm(y + 100_000)], [mm(x + 300_000), mm(y + 100_000)]],
+        }),
+    );
+    let t = Instant::now();
+    let mut frames = 0;
+    while board_of(&h).is_none_or(|b| b.revision == before) {
+        assert!(
+            t.elapsed() < bar(Duration::from_millis(300)) * 10,
+            "never redrawn"
+        );
+        h.step();
+        let _ = h.render();
+        frames += 1;
+    }
+    let drawn = t.elapsed();
+    let asked = h
+        .state()
+        .opened()
+        .unwrap()
+        .board
+        .as_ref()
+        .unwrap()
+        .asked
+        .clone()
+        .unwrap();
+    println!("TEN {k} {:.1} ms, {frames} frames, since {}", drawn.as_secs_f64() * 1e3, asked["since"].is_string());
+    }
+    let _ = info;
+}
