@@ -119,6 +119,22 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         out
     }
 
+    /// Two pieces' distance on `layer`, each its item and its body
+    /// ([`Copper::piece_bodies`]), as [`Copper::clearance`] says it, and
+    /// the least it can be. `None` when either is empty.
+    pub fn piece_distance(
+        &self,
+        layer: usize,
+        a: (&K, &Body),
+        b: (&K, &Body),
+    ) -> Option<(Distance, Nm)> {
+        let uncut = (self.is_resolved(a.0) || self.is_resolved(b.0))
+            .then(|| self.uncut(layer, self.bodies.body(a.0)?, self.bodies.body(b.0)?, None))
+            .flatten();
+        self.settled(a.1, b.1, uncut.as_ref(), measure::MAX_REACH)
+            .map(|(d, least, _)| (d, least))
+    }
+
     /// Two items' distance before any cut, the whole nanometres it holds,
     /// and whether its nearest points
     /// lie clear of everything that cuts: then it is their pieces' own.
@@ -138,7 +154,11 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             self.negs.near_body(layer, &at, reach).is_empty()
                 && (self.drills.near_body(0, &at, reach).iter()).all(|n| wall == Some(&n.key))
         };
-        Some((d, floor(a, b, &d), d.nm > 0 && clear(d.a) && clear(d.b)))
+        Some((
+            d,
+            measure::floor(a, b, &d),
+            d.nm > 0 && clear(d.a) && clear(d.b),
+        ))
     }
 
     /// The distance of two pieces, the least it can be, and
@@ -161,9 +181,9 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         }
         let mut d = measure::distance(a, b)?;
         let Some((whole, under, clear)) = uncut else {
-            return Some((d, floor(a, b, &d), verdict));
+            return Some((d, measure::floor(a, b, &d), verdict));
         };
-        let least = (*under).max(floor(a, b, &d));
+        let least = (*under).max(measure::floor(a, b, &d));
         if least >= below {
             return None;
         }
@@ -178,19 +198,6 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         }
         d.nm = d.nm.max(whole.nm - whole.bound);
         Some((d, least, verdict))
-    }
-}
-
-/// The whole nanometres two bodies surely lie apart: a measured distance is
-/// rounded to the nearest, so a gap half a nanometre short of a rule reads
-/// as the rule.
-fn floor(a: &Body, b: &Body, d: &Distance) -> Nm {
-    if d.bound > 0 {
-        d.nm - d.bound - 1
-    } else if d.exact || measure::closer(a, b, d.nm) == Verdict::No {
-        d.nm
-    } else {
-        d.nm - 1
     }
 }
 
@@ -253,6 +260,10 @@ mod tests {
             assert_eq!(g.len(), 1, "{x}");
             let d = g[0].distance;
             assert_eq!((d.nm, d.exact, d.bound), (150_000, true, 0), "{x}");
+            // Asked for alone, the same.
+            let (pa, pb) = (c.piece_bodies(&"a"), c.piece_bodies(&"b"));
+            let one = c.piece_distance(0, (&"a", &pa[0].1), (&"b", &pb[0].1));
+            assert_eq!(one, Some((d, 150_000)), "{x}");
             assert!(c.clearance(0, 150_000).is_empty(), "{x}");
         }
     }

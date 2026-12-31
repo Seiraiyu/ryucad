@@ -193,12 +193,23 @@ fn copper(c: &Connectivity, keys: &[Key], mut nets: Vec<String>) -> Target {
 }
 
 /// The closest pair of bodies of two lists: its distance and whether the
-/// two touch, and whether they lie on one island.
-fn closest(c: &Connectivity, a: &[Piece], b: &[Piece]) -> Option<Value> {
-    let mut best: Option<(ryu_copper::measure::Distance, Verdict, bool)> = None;
+/// two touch, and whether they lie on one island; and the least the
+/// distance can be.
+fn closest(
+    c: &Connectivity,
+    layer: Option<usize>,
+    a: &[Piece],
+    b: &[Piece],
+) -> Option<(Value, i64)> {
+    let mut best: Option<(ryu_copper::measure::Distance, i64, Verdict, bool)> = None;
     for (x, xk) in a {
         for (y, yk) in b {
-            let Some(d) = measure::distance(x, y) else {
+            // Two pieces of copper as DRC measures them (#2708).
+            let found = match (layer, xk, yk) {
+                (Some(l), Some(p), Some(q)) => c.copper.piece_distance(l, (&p.0, x), (&q.0, y)),
+                _ => measure::distance(x, y).map(|d| (d, measure::floor(x, y, &d))),
+            };
+            let Some((d, least)) = found else {
                 continue;
             };
             if best.as_ref().is_some_and(|(e, ..)| e.nm <= d.nm) {
@@ -209,11 +220,11 @@ fn closest(c: &Connectivity, a: &[Piece], b: &[Piece]) -> Option<Value> {
                     .and_then(|(k, i)| c.copper.island_of(&Node::Piece(k.clone(), *i)))
             };
             let same = matches!((island(xk), island(yk)), (Some(p), Some(q)) if p == q);
-            best = Some((d, measure::touches(x, y), same));
+            best = Some((d, least, measure::touches(x, y), same));
         }
     }
-    let (d, t, same) = best?;
-    Some(json!({
+    let (d, least, t, same) = best?;
+    let v = json!({
         "distance_nm": d.nm,
         "exact": d.exact,
         "bound_nm": d.bound,
@@ -222,7 +233,8 @@ fn closest(c: &Connectivity, a: &[Piece], b: &[Piece]) -> Option<Value> {
         "touching": t == Verdict::Yes || same,
         "touch_uncertain": t == Verdict::Uncertain,
         "same_island": same,
-    }))
+    });
+    Some((v, least))
 }
 
 /// The nets a target's copper claims.
@@ -283,13 +295,12 @@ pub fn measure(
         }
     };
     let mut layers = Vec::new();
-    let with = |v: Option<Value>, l: Option<usize>| -> Option<Value> {
-        let mut v = v?;
+    let with = |v: Option<(Value, i64)>, l: Option<usize>| -> Option<Value> {
+        let (mut v, least) = v?;
         let need = need_at(l);
         v["layer"] = json!(l.map(|l| c.built.layer_name(l)));
         v["clearance"] = json!(need);
-        let d = v["distance_nm"].as_i64().unwrap_or(0);
-        v["under"] = json!(d < need.value && v["same_island"] != true);
+        v["under"] = json!(least < need.value && v["same_island"] != true);
         Some(v)
     };
     match (&ta, &tb) {
@@ -299,7 +310,7 @@ pub fn measure(
                     continue;
                 }
                 if let Some(ys) = y.get(l)
-                    && let Some(v) = with(closest(c, xs, ys), Some(*l))
+                    && let Some(v) = with(closest(c, Some(*l), xs, ys), Some(*l))
                 {
                     layers.push(v);
                 }
@@ -312,14 +323,17 @@ pub fn measure(
                 if only.is_some_and(|o| o != *l) {
                     continue;
                 }
-                if let Some(v) = with(closest(c, xs, &plane), Some(*l)) {
+                if let Some(v) = with(closest(c, Some(*l), xs, &plane), Some(*l)) {
                     layers.push(v);
                 }
             }
         }
         (o, t) => {
             let (p, q) = (o.plane().expect("a plane"), t.plane().expect("a plane"));
-            if let Some(v) = with(closest(c, &[(p.clone(), None)], &[(q.clone(), None)]), None) {
+            if let Some(v) = with(
+                closest(c, None, &[(p.clone(), None)], &[(q.clone(), None)]),
+                None,
+            ) {
                 layers.push(v);
             }
         }

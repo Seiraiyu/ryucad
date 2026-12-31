@@ -6,7 +6,7 @@ use std::cmp::Ordering;
 
 use ryu_board::geom::{Nm, Point};
 
-use super::{Body, MAX_REACH, compare, estimate};
+use super::{Body, MAX_REACH, Verdict, closer, compare, estimate};
 
 /// The distance between two bodies.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -79,6 +79,19 @@ pub fn distance(a: &Body, b: &Body) -> Option<Distance> {
     })
 }
 
+/// The whole nanometres two bodies surely lie apart: a measured distance is
+/// rounded to the nearest, so a gap half a nanometre short of a rule reads
+/// as the rule.
+pub fn floor(a: &Body, b: &Body, d: &Distance) -> Nm {
+    if d.bound > 0 {
+        d.nm - d.bound - 1
+    } else if d.exact || closer(a, b, d.nm) == Verdict::No {
+        d.nm
+    } else {
+        d.nm - 1
+    }
+}
+
 /// The `n` with `n - 1/2 <= distance <= n + 1/2`, by bisection: for
 /// estimates far off, which floating point never gives on a board.
 fn bisect(a: &Body, b: &Body) -> i128 {
@@ -102,7 +115,7 @@ fn bisect(a: &Body, b: &Body) -> i128 {
 mod tests {
     use super::*;
     use crate::measure::core::{self, Core};
-    use crate::measure::{BodyOptions, Solid, Verdict, closer, contains, touches, within};
+    use crate::measure::{BodyOptions, Solid, contains, touches, within};
     use ryu_board::geom::{Arc, Dir};
     use ryu_board::model::Polarity;
     use ryu_board::shape::{Shape, circle, rect};
