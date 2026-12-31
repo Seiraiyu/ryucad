@@ -43,6 +43,20 @@ use serde_json::{Map, Value, json};
 use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
+/// Scratch (#2612): milliseconds by step.
+pub static ZZ: std::sync::Mutex<BTreeMap<&'static str, (u64, f64)>> = std::sync::Mutex::new(BTreeMap::new());
+pub static ZZF: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+pub static ZZD: std::sync::Mutex<BTreeSet<String>> = std::sync::Mutex::new(BTreeSet::new());
+pub fn zz<T>(k: &'static str, f: impl FnOnce() -> T) -> T {
+    let t = std::time::Instant::now();
+    let r = f();
+    let mut z = ZZ.lock().unwrap();
+    let e = z.entry(k).or_default();
+    e.0 += 1;
+    e.1 += t.elapsed().as_secs_f64() * 1e3;
+    r
+}
+
 /// Where a look in a face's chain comes from (design 448).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Source {
@@ -307,9 +321,9 @@ impl Layers {
             .get(part)
             .filter(|_| !layer_off(session, part))
             .map(|p| {
-                crate::file_styles::of_assembly(p, &|id| project.parts.get(id), &|path| {
+                zz("  an assembly's file colours", || crate::file_styles::of_assembly(p, &|id| project.parts.get(id), &|path| {
                     project.imports.get(path)
-                })
+                }))
             })
             .filter(|f| !f.is_empty())
             .map(Arc::new);
@@ -377,7 +391,7 @@ pub fn drawn(session: &mut Session, part: &Id) -> Result<Vec<Drawn>> {
 pub fn drawn_with(session: &mut Session, layers: &mut Layers, part: &Id) -> Result<Vec<Drawn>> {
     let p = session.project().part(part)?;
     if part_kind(p) == PartKind::Assembly {
-        let model = session.model(part, &Rev::Working)?;
+        let model = zz("  solids: the model", || session.model(part, &Rev::Working))?;
         let mut out = Vec::new();
         for o in &model.occurrences {
             let path = path_text(&o.path);
@@ -388,7 +402,7 @@ pub fn drawn_with(session: &mut Session, layers: &mut Layers, part: &Id) -> Resu
                     founder: s.founder.clone(),
                     built: Arc::clone(&s.built),
                     lineage: Arc::clone(&s.lineage),
-                    above: above(session, layers, part, &o.path, &s.founder),
+                    above: zz("  solids: above", || above(session, layers, part, &o.path, &s.founder)),
                     foreign: matches!(o.rev, Rev::Foreign { .. }),
                 });
             }
@@ -475,8 +489,10 @@ pub fn look_of(
             .map(|l| (l, Source::Entry)),
     );
     let base = effective(&[above.as_slice(), tail.as_slice()].concat(), material);
-    let own_faces = faces_named(d, own);
-    let file_faces = faces_named(d, layer);
+    let own_faces = zz("  looks: own faces named", || faces_named(d, own));
+    let file_faces = zz("  looks: file faces named", || faces_named(d, layer));
+    ZZF.fetch_add((own_faces.len() + file_faces.len()) as u64, std::sync::atomic::Ordering::Relaxed);
+    ZZD.lock().unwrap().insert(format!("{} {} {:?}", d.part, d.founder, d.above));
     let names: BTreeSet<&String> = own_faces.keys().chain(file_faces.keys()).collect();
     let mut faces = BTreeMap::new();
     for name in names {
@@ -503,8 +519,8 @@ fn looks_with(
     layers: &mut Layers,
     part: &Id,
 ) -> Result<BTreeMap<String, SolidLook>> {
-    let library = crate::materials::library(session)?;
-    let drawn = drawn_with(session, layers, part)?;
+    let library = zz("materials", || crate::materials::library(session))?;
+    let drawn = zz("solids and what is over them", || drawn_with(session, layers, part))?;
     let mut colours: BTreeMap<Id, Option<String>> = BTreeMap::new();
     let mut out = BTreeMap::new();
     for d in &drawn {
@@ -515,11 +531,11 @@ fn looks_with(
                 .entry(d.part.clone())
                 .or_insert_with(|| material_colour(session, &library, &d.part))
                 .clone();
-            (m, layers.part(session, &d.part))
+            (m, zz("parts' layers", || layers.part(session, &d.part)))
         };
         out.insert(
             d.key.clone(),
-            look_of(session, d, layer.as_deref(), material.as_deref()),
+            zz("looks", || look_of(session, d, layer.as_deref(), material.as_deref())),
         );
     }
     Ok(out)
@@ -619,9 +635,9 @@ pub fn unresolved_entries(session: &mut Session, layers: &mut Layers, part: &Id)
     };
     if let Some(layer) = layers.part(session, part)
         && !layer.faces.is_empty()
-        && let Ok(shown) = shown_solids(session, part)
+        && let Ok(shown) = zz("  warnings: shown solids", || shown_solids(session, part))
     {
-        out.extend(file_unresolved(part, &layer, &shown));
+        out.extend(zz("  warnings: file's faces", || file_unresolved(part, &layer, &shown)));
     }
     out
 }
@@ -736,7 +752,9 @@ pub fn get(session: &mut Session, part: Option<&str>) -> Result<Value> {
     let mut reached: BTreeSet<Id> = BTreeSet::new();
     let mut layers = Layers::default();
     for p in &parts {
-        for (key, look) in looks_with(session, &mut layers, p)? {
+        let all = looks_with(session, &mut layers, p)?;
+        let t = std::time::Instant::now();
+        for (key, look) in all {
             let mut v = look.base.to_json();
             v["part"] = json!(p);
             v["solid"] = json!(key);
@@ -750,6 +768,8 @@ pub fn get(session: &mut Session, part: Option<&str>) -> Result<Value> {
             }
             solids.push(v);
         }
+        ZZ.lock().unwrap().insert("solids as JSON", (1, t.elapsed().as_secs_f64() * 1e3));
+        let t = std::time::Instant::now();
         reached.insert(p.clone());
         if part_kind(session.project().part(p)?) == PartKind::Assembly {
             let model = session.model(p, &Rev::Working)?;
@@ -765,10 +785,12 @@ pub fn get(session: &mut Session, part: Option<&str>) -> Result<Value> {
                 }
             }
         }
+        ZZ.lock().unwrap().insert("parts reached", (1, t.elapsed().as_secs_f64() * 1e3));
     }
     for p in &reached {
         revisions.insert(p.to_string(), json!(session.project().part(p)?.revision));
-        warnings.extend(unresolved_entries(session, &mut layers, p));
+        let w = zz("warnings", || unresolved_entries(session, &mut layers, p));
+        warnings.extend(w);
     }
     Ok(json!({"solids": solids, "revisions": revisions, "warnings": warnings}))
 }
