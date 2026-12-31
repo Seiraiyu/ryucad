@@ -302,7 +302,7 @@ The design is document 1361 in the Coxswain planning project `ryucad-ryukei`; th
 - **Restored tiles (#2202).** `Window::tile_shown` runs each frame for a Rules, Stackup or Library tile on screen, and asks what the tile shows when nothing has answered or is awaited; a refusal isn't asked again. A tile added later that reads something of its own needs its line there, or a saved layout opens it empty.
 - **3D picks (#2203).** A click takes no part behind a solid board, except through a hole; with the substrate see-through it still does.
 - **Escape (#2205).** The app's keys take Escape before any box sees it, so `App::close_box` closes the palette, Compare with or Find first, and only then does Escape clear the selection.
-- **Sheets (#2206).** A sheet chosen in the Navigator brings its tile forward (`choose_sheet`); stepping sheets and following don't go through it.
+- **Sheets (#2206).** A sheet chosen in the Navigator brings its tile forward (`choose_sheet`). Chosen or stepped to, another sheet is fitted when its scene arrives (`Window::refit`, #2247): clearing the camera at the click isn't enough, since the canvas goes on drawing the last sheet and keeps the camera it fits that one with; stepping sheets and following don't go through it.
 - **Rails in a query (#2204).** A board's rail nets go by ID (`net=rail:gnd`). `net=GND` still matches nothing, but the answer carries `warnings` naming the ID, which Find shows. The matching itself wasn't widened, because rules' scopes share it.
 
 ## Colours, band and buttons (decided in ryucad 59.A, design 1835)
