@@ -21,7 +21,7 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { v: N, ref: PUT-YOUR-FULL-COMMIT-HERE }
+          - { v: N, ref: 285e74161e9e463b5e0e5c37bb1a4c6b57efcf52 }
           - { v: B, ref: 420a1f36c214e0bea59362a91c0b9c8b3e97fdf4 }
     steps:
       - uses: actions/checkout@v4
