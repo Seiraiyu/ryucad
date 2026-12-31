@@ -1108,7 +1108,12 @@ pub(crate) fn render_scene(
                         &body,
                         &marks,
                         marked.map(|(_, color)| color),
-                        (whole, &faces, look(&format!("{path}/{}", s.founder))),
+                        (
+                            whole,
+                            &faces,
+                            look(&format!("{path}/{}", s.founder)),
+                            o.part.as_str(),
+                        ),
                         (ask.labels, ask.edges, glass),
                     );
                     if let Some((of, _)) = marked.filter(|_| ask.labels) {
@@ -1152,7 +1157,7 @@ pub(crate) fn render_scene(
                 &body,
                 &marks,
                 None,
-                (whole, &faces, look(fid.as_str())),
+                (whole, &faces, look(fid.as_str()), part.as_str()),
                 (ask.labels, ask.edges, glass(&body, &body)),
             );
             let bytes = g.bytes_with(&mut tally) + session.caches().meshes().noted_bytes();
@@ -1428,7 +1433,7 @@ pub(crate) fn render_flat(session: &mut Session, ask: RenderAsk, solid: String) 
         &format!("{}/{}", f.part, f.solid),
         &BTreeMap::new(),
         None,
-        (None, &BTreeMap::new(), None),
+        (None, &BTreeMap::new(), None, f.part.as_str()),
         (false, ask.edges, false),
     );
     let fr = &p.frame;
@@ -1601,6 +1606,7 @@ fn occurrence_mark<'a>(
 /// `glass` it is see-through, but for what is marked or painted. `body`
 /// is the colour of a highlight of the whole body, under its own faces'
 /// marks and over a compare's paint; `glass` with it is that colour.
+/// `part` is the part it is of: what its cut faces are coloured by.
 #[allow(clippy::too_many_arguments)]
 pub(crate) fn draw_body(
     g: &mut crate::render::Geometry,
@@ -1609,10 +1615,11 @@ pub(crate) fn draw_body(
     prefix: &str,
     marks: &BTreeMap<String, (crate::render::Rgb, Option<String>)>,
     body: Option<crate::render::Rgb>,
-    (whole, faces, look): (
+    (whole, faces, look, part): (
         Option<crate::render::Rgb>,
         &BTreeMap<String, crate::render::Rgb>,
         Option<&crate::appearance::SolidLook>,
+        &str,
     ),
     (labels, edges, glass): (bool, bool, bool),
 ) {
@@ -1677,8 +1684,17 @@ pub(crate) fn draw_body(
             let id = t.name(&key(name.clone()));
             t.triangles.push((start..g.triangles.len(), id));
         }
+        if g.triangles.len() > start {
+            g.solids.push(r::Solid {
+                triangles: start..g.triangles.len(),
+                closed: mesh.faults.is_empty(),
+                cut: r::cut_colour(painted, None, r::cut_tint(part)),
+            });
+        }
         return;
     }
+    let first = g.triangles.len();
+    let mut paints = Vec::with_capacity(mesh.faces.len());
     // Translucent faces by ID, with their opacities: their edges fade
     // with them.
     let mut faint: BTreeMap<ryukei::topo::FaceId, f32> = BTreeMap::new();
@@ -1694,6 +1710,7 @@ pub(crate) fn draw_body(
             .or(body)
             .or(whole)
             .or_else(|| faces.get(&name).copied());
+        paints.push(painted);
         let seen = look.map(|l| l.face(&name));
         let color = painted.unwrap_or_else(|| seen.map_or(r::SURFACE, |e| e.rgb(r::SURFACE)));
         let alpha = match (painted, seen) {
@@ -1743,6 +1760,19 @@ pub(crate) fn draw_body(
                 .collect();
             label(g, &name, text, &pts);
         }
+    }
+    if g.triangles.len() > first {
+        let own = look.filter(|l| l.base.colour.is_some());
+        g.solids.push(r::Solid {
+            triangles: first..g.triangles.len(),
+            // All of its faces, solid: a section plane finds its inside.
+            closed: g.triangles.len() - first == mesh.triangles.len() && mesh.faults.is_empty(),
+            cut: r::cut_colour(
+                r::whole_paint(paints.into_iter()),
+                own.map(|l| l.base.rgb(r::SURFACE)),
+                r::cut_tint(part),
+            ),
+        });
     }
     for e in &mesh.edges {
         let name = m.body.edge(e.edge).expect("live").name.to_string();

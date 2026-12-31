@@ -6,6 +6,7 @@
 
 use crate::core::equations::{Filter, Place};
 use crate::core::workspace::Workspace;
+use crate::ui::form::{self, Banner};
 use crate::ui::tiles::properties::{field_width, sized};
 use eframe::egui;
 
@@ -33,18 +34,10 @@ pub fn equations(ui: &mut egui::Ui, ws: &mut Workspace) {
             .response
             .labelled_by(show.id);
     });
-    if !e.changed.is_empty() {
-        let frame =
-            egui::Frame::group(ui.style()).fill(ui.visuals().warn_fg_color.gamma_multiply(0.15));
-        frame.show(ui, |ui| {
-            ui.label("Someone changed these while you edited them. They now read:");
-            for c in &e.changed {
-                ui.label(format!("{}: {} (you typed {})", c.name, c.theirs, c.yours));
-            }
-            if ui.button("OK").clicked() {
-                e.changed.clear();
-            }
-        });
+    match form::banner(ui, "the table", &e.changed) {
+        Some(Banner::Reload) => e.changed.clear(),
+        Some(Banner::KeepMine) => e.keep_mine(),
+        None => {}
     }
     let shown = e.shown();
     if shown.is_empty() {

@@ -303,6 +303,19 @@ pub struct Changed {
     pub theirs: String,
     /// What this window tried to save.
     pub yours: String,
+    /// What it was is gone (a group, a row), so nothing can be put back.
+    pub gone: bool,
+}
+
+impl Changed {
+    /// Adds what `more` lists and `to` doesn't.
+    pub fn list(to: &mut Vec<Changed>, more: &[Changed]) {
+        for c in more {
+            if !to.iter().any(|t| t.name == c.name) {
+                to.push(c.clone());
+            }
+        }
+    }
 }
 
 /// Strings of a list as `feature.show` gives them.
@@ -1076,6 +1089,53 @@ pub enum Again<T> {
     Changed(Vec<Changed>),
 }
 
+impl<T> Again<T> {
+    /// For what Apply sent, read at `was`, laid over the files read again.
+    pub fn of(laid: T, was: &str, read: (&str, bool), changed: Vec<Changed>) -> Again<T> {
+        match read {
+            _ if !changed.is_empty() => Again::Changed(changed),
+            (_, false) => Again::Done,
+            (now, true) if now != was => Again::Send(Box::new(laid)),
+            _ => Again::Changed(Vec::new()),
+        }
+    }
+}
+
+/// Why something with a form is read, with what Apply sent of the form.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Why<T> {
+    /// To show it, or follow the files.
+    Shown,
+    /// A conflict refused it.
+    Refused(Box<T>),
+    /// It was saved, at this one's revision.
+    Saved(Box<T>),
+}
+
+/// A value once `sent`, what Apply sent of it, is saved: `now` is what the
+/// file holds, if nobody changed it since. What was typed since stays
+/// typed over that; a value read anew since, and not typed in, wasn't.
+pub fn settle(mine: &mut Field, sent: &Field, now: Option<&str>) {
+    if !sent.dirty() {
+        return;
+    }
+    let applied = sent.text.trim();
+    let base = now.unwrap_or(applied);
+    if !mine.dirty() || mine.text.trim() == applied {
+        mine.text = base.to_owned();
+    }
+    mine.read = base.to_owned();
+}
+
+/// A save of `what` that someone else's change refused, its form closed
+/// meanwhile.
+pub fn closed(what: &str) -> Error {
+    Error::new(
+        ryucad::error::Code::Conflict,
+        format!("{what} changed after you opened it, so what you applied wasn't saved"),
+    )
+}
+
 /// Why a save someone else's change got in the way of wasn't made, when
 /// nothing that was typed is listed.
 pub fn not_saved(what: &str) -> Error {
@@ -1609,7 +1669,8 @@ mod tests {
             Some(Changed {
                 name: "d1".into(),
                 theirs: "25 mm".into(),
-                yours: "2 * width".into()
+                yours: "2 * width".into(),
+                gone: false,
             })
         );
     }
@@ -1777,7 +1838,8 @@ mod tests {
             [Changed {
                 name: "radius".into(),
                 theirs: "2.5 mm".into(),
-                yours: "3 mm".into()
+                yours: "3 mm".into(),
+                gone: false,
             }]
         );
     }
@@ -1993,7 +2055,8 @@ mod tests {
             [Changed {
                 name: "radius".into(),
                 theirs: "5 mm".into(),
-                yours: "4 mm".into()
+                yours: "4 mm".into(),
+                gone: false,
             }]
         );
     }

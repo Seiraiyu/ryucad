@@ -8,8 +8,9 @@
 //! over a face; nothing hidden behind a face is picked. In a compare, a
 //! face the working files no longer have is picked in the ghost, where
 //! nothing of the model is nearer. With section planes, nothing they cut
-//! away is picked, and a cap (where the nearest surface left is a back
-//! face) picks nothing and hides what is behind it. A sheet (ryucad 18)
+//! away is picked, and a cap picks nothing and hides what is behind it:
+//! where the sight line enters what they keep inside a solid, by that
+//! solid's own faces, as it is drawn (#2551). A sheet (ryucad 18)
 //! has no inside: its back faces pick as its front, and are never a cap.
 
 use crate::core::compare::Compare;
@@ -63,6 +64,8 @@ struct Body {
     hi: [f64; 3],
     /// A sheet's body: its back faces pick (ryucad 18).
     sheet: bool,
+    /// Which tint its cut faces take.
+    tint: u8,
     /// Its mesh's trees ([`MeshTrees`]), fetched the first time a ray
     /// or the pointer comes near it.
     trees: OnceLock<Option<Arc<MeshTree>>>,
@@ -109,6 +112,7 @@ impl Body {
             lo,
             hi,
             sheet: false,
+            tint: 0,
             trees: OnceLock::new(),
         })
     }
@@ -620,6 +624,8 @@ pub struct Seen<'a> {
     pub hi: [f64; 3],
     /// A sheet's body, drawn two-sided (ryucad 18).
     pub sheet: bool,
+    /// Which tint its cut faces take.
+    pub tint: u8,
 }
 
 /// Where an entity is drawn.
@@ -686,6 +692,78 @@ fn ray_triangle(o: [f64; 3], d: [f64; 3], t: [[f64; 3]; 3]) -> Option<f64> {
         return None;
     }
     Some(dot(e2, q) / det).filter(|t| *t >= 0.0)
+}
+
+/// How near a section plane a face lies in it, in metres, as it is drawn.
+const IN_PLANE: f64 = 1e-7;
+
+/// Whether `plane` cuts away a solid's face at `p`, its normal `n` there:
+/// one lying in the plane goes with its solid, however rounded.
+fn face_gone(plane: &ryucad::section::Plane, p: [f64; 3], n: impl Fn() -> [f64; 3]) -> bool {
+    let far = plane.distance(p);
+    if far.abs() > IN_PLANE {
+        return far > 0.0;
+    }
+    let n = n();
+    let along = dot(n, plane.normal);
+    // A wall that only ends at the plane doesn't lie in it.
+    if along.abs() < 0.9999 * dot(n, n).sqrt() {
+        return far > 0.0;
+    }
+    along < 0.0
+}
+
+/// A ray that counts what it goes through: past an edge or a corner that
+/// triangles share it meets one of them, or as many each way.
+struct Along {
+    o: [f64; 3],
+    d: [f64; 3],
+    /// The axis it runs along most, and the others, right-handed.
+    axes: [usize; 3],
+}
+
+impl Along {
+    fn new(o: [f64; 3], d: [f64; 3]) -> Along {
+        let z = (0..3).fold(0, |a, k| if d[k].abs() > d[a].abs() { k } else { a });
+        let axes = [(z + 1) % 3, (z + 2) % 3, z];
+        Along { o, d, axes }
+    }
+
+    /// Where the ray meets the triangle, and whether at its back. Both are
+    /// flattened along the ray, a corner to the same point in every
+    /// triangle that has it; an edge crosses the flat axis by its ends'
+    /// signs, on one side of the ray, so the same edge the other way round
+    /// says the opposite, however rounded.
+    fn meets(&self, tri: [[f64; 3]; 3]) -> Option<(f64, bool)> {
+        let ([x, y, z], d) = (self.axes, self.d);
+        let from = tri.map(|p| sub(p, self.o));
+        let flat = from.map(|p| [p[x] - p[z] * (d[x] / d[z]), p[y] - p[z] * (d[y] / d[z])]);
+        let mut round = 0;
+        for k in 0..3 {
+            let (a, b) = (flat[k], flat[(k + 1) % 3]);
+            let side = a[0] * b[1] - a[1] * b[0];
+            match (a[1] > 0.0, b[1] > 0.0) {
+                (false, true) if side > 0.0 => round += 1,
+                (true, false) if side < 0.0 => round -= 1,
+                _ => {}
+            }
+        }
+        if round == 0 {
+            return None;
+        }
+        // Edge-on, the plane may say anything: no further than its corners.
+        let n = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]));
+        let reach = from.map(|p| dot(p, d));
+        let least = reach.into_iter().fold(f64::INFINITY, f64::min);
+        let most = reach.into_iter().fold(f64::NEG_INFINITY, f64::max);
+        let t = dot(from[0], n) / dot(d, n);
+        let t = if t.is_nan() {
+            least
+        } else {
+            t.clamp(least, most)
+        };
+        Some((t, (round > 0) == (d[z] > 0.0))).filter(|(t, _)| *t >= 0.0)
+    }
 }
 
 /// Whether the ray meets the box (slab test).
@@ -914,6 +992,7 @@ impl Picker {
                 let mut body =
                     Body::placed(key.clone(), Arc::clone(b), Arc::clone(first), pose, local)?;
                 body.sheet = model.is_sheet(key);
+                body.tint = model.tint(key);
                 Some(body)
             })
             .collect();
@@ -1401,6 +1480,7 @@ impl Picker {
                     lo: b.lo,
                     hi: b.hi,
                     sheet: b.sheet,
+                    tint: b.tint,
                 }
             })
             .collect()
@@ -1437,10 +1517,102 @@ impl Picker {
             .collect()
     }
 
+    /// How far along the ray `o + t d` it enters what the section planes
+    /// keep: `None` where it starts there or never does, or another plane
+    /// has cut away where it would.
+    fn entry(&self, o: [f64; 3], d: [f64; 3]) -> Option<f64> {
+        let mut enters: Option<f64> = None;
+        for p in &self.cut {
+            let from = p.distance(o);
+            if from > 0.0 {
+                let to = -dot(p.normal, d);
+                if to <= 0.0 {
+                    return None;
+                }
+                enters = Some(enters.unwrap_or(0.0).max(from / to));
+            }
+        }
+        let e = [0, 1, 2].map(|k| o[k] + d[k] * enters.unwrap_or(0.0));
+        let kept = |p: &ryucad::section::Plane| p.distance(o) > 0.0 || p.distance(e) <= 0.0;
+        enters.filter(|_| self.cut.iter().all(kept))
+    }
+
+    /// The cap along the ray `o + t d`: its `t` and body. Each solid is
+    /// judged by its own faces, as it is drawn (`ui::scene`, #2538): where
+    /// the ray meets more of its backs than its fronts past where it
+    /// enters what is kept, it enters inside that solid. Which face is
+    /// nearest can't say: a shaft's back and the bore it fills are as far.
+    fn cap_along(&self, o: [f64; 3], d: [f64; 3], among: Among) -> Option<(f64, usize)> {
+        let t = self.entry(o, d)?;
+        let e = [0, 1, 2].map(|k| o[k] + d[k] * t);
+        let mut cap: Option<usize> = None;
+        self.tree.along(o, d, |i| {
+            let b = &self.bodies[i];
+            // It is inside a solid only inside its box. A sheet has no
+            // inside, glass is cut with no cap, and a body with a face that
+            // has no mesh bounds nothing.
+            let within = (0..3).all(|k| b.lo[k] - IN_PLANE <= e[k] && e[k] <= b.hi[k] + IN_PLANE);
+            let m = b.mesh();
+            if within
+                && cap.is_none_or(|c| i < c)
+                && self.is_among(among, i)
+                && !b.sheet
+                && !self.glass.is(&b.key)
+                && m.faults.is_empty()
+                && self.solid_there(b, o, d) > 0
+            {
+                cap = Some(i);
+            }
+        });
+        cap.map(|i| (t, i))
+    }
+
+    /// The backs of `b`'s faces the ray meets past where it enters what is
+    /// kept, less their fronts.
+    fn solid_there(&self, b: &Body, o: [f64; 3], d: [f64; 3]) -> i32 {
+        let m = b.mesh();
+        let (lo, ld) = (b.pose.unapply(o), b.pose.unturn(d));
+        let along = Along::new(lo, ld);
+        // The planes the ray starts on the cut side of: the others cut
+        // away only what is past where it leaves, which still counts.
+        let enters: Vec<_> = self.cut.iter().filter(|p| p.distance(o) > 0.0).collect();
+        let (mut count, mut tested) = (0, 0u64);
+        let mut test = |k: usize| {
+            tested += 1;
+            let tri = m.triangles[k].map(|c| at(m, m.corners[c as usize].0));
+            let Some((t, back)) = along.meets(tri) else {
+                return;
+            };
+            let p = [0, 1, 2].map(|k| o[k] + d[k] * t);
+            let n = || b.pose.turn(cross(sub(tri[1], tri[0]), sub(tri[2], tri[0])));
+            if !enters.iter().any(|plane| face_gone(plane, p, n)) {
+                count += if back { 1 } else { -1 };
+            }
+        };
+        match b.tree(&self.trees) {
+            Some(tree) => tree.triangles.visit(
+                |a, b| ray_enters(lo, ld, a, b).is_some(),
+                |k| {
+                    if tree.face_of[k as usize] != NO_FACE {
+                        test(k as usize);
+                    }
+                },
+            ),
+            None => {
+                for f in &m.faces {
+                    (f.triangles.0 as usize..f.triangles.1 as usize).for_each(&mut test);
+                }
+            }
+        }
+        TRIANGLE_TESTS.with(|c| c.set(c.get() + tested));
+        count
+    }
+
     /// The nearest face along the ray `o + t d` that the section planes
-    /// keep: its `t`, name and body, and whether the ray meets its front
-    /// (a back face nearest is a cap). Each body is hit in its own frame,
-    /// the ray taken there: a rigid move keeps `t`. Within a body, its
+    /// keep: its `t`, name and body, and whether the ray meets its front.
+    /// A cap is none of them: its `t`, no name and its body
+    /// ([`Picker::cap_along`]), as is a back face nearest. Each body is hit
+    /// in its own frame, the ray taken there: a rigid move keeps `t`. Within a body, its
     /// mesh's triangle tree ([`MeshTree`]) visits only the triangles
     /// whose boxes the ray meets before the nearest hit so far. Among
     /// equal `t`, the first body, face and triangle win, as a scan in
@@ -1452,6 +1624,9 @@ impl Picker {
         d: [f64; 3],
         among: Among,
     ) -> Option<(f64, String, BodyKey, bool)> {
+        if let Some((t, i)) = self.cap_along(o, d, among) {
+            return Some((t, String::new(), self.bodies[i].key.clone(), false));
+        }
         // The nearest: t, body, face, triangle, front.
         let mut face: Option<(f64, usize, usize, usize, bool)> = None;
         let nearest = Cell::new(f64::INFINITY);
@@ -1466,20 +1641,28 @@ impl Picker {
             let uncapped = b.sheet || self.glass.is(&b.key);
             let (wo, wd) = (o, d);
             let (o, d) = (b.pose.unapply(o), b.pose.unturn(d));
+            let seam = Along::new(o, d);
             let m = b.mesh();
             let mut test = |j: usize, k: usize| {
                 tested += 1;
                 let tri = m.triangles[k].map(|c| at(m, m.corners[c as usize].0));
-                let Some(t) = ray_triangle(o, d, tri) else {
+                // On the very edge of two, rounding may miss both.
+                let met = || seam.meets(tri).map(|(t, _)| t);
+                let Some(t) = ray_triangle(o, d, tri).or_else(met) else {
                     return;
                 };
                 let nearer = face.as_ref().is_none_or(|(best, bi, bj, bk, _)| {
                     t < *best || (t == *best && (i, j, k) < (*bi, *bj, *bk))
                 });
-                if nearer && !self.cut_away([0, 1, 2].map(|k| wo[k] + wd[k] * t)) {
-                    // Counterclockwise from outside: its normal points
-                    // out, against a ray that meets its front.
-                    let n = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]));
+                // Counterclockwise from outside: its normal points out,
+                // against a ray that meets its front.
+                let n = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]));
+                let p = [0, 1, 2].map(|k| wo[k] + wd[k] * t);
+                let gone = |s| match uncapped {
+                    true => ryucad::section::Plane::distance(s, p) > 0.0,
+                    false => face_gone(s, p, || b.pose.turn(n)),
+                };
+                if nearer && !self.cut.iter().any(gone) {
                     let front = dot(n, d) < 0.0 || uncapped;
                     face = Some((t, i, j, k, front));
                     nearest.set(t);
@@ -2361,6 +2544,37 @@ mod tests {
                 .map(|h| h.entity),
             Some(face)
         );
+    }
+
+    /// A ray along a cube's face's diagonal, or into its very corner, goes
+    /// in once and out once.
+    #[test]
+    fn a_ray_through_an_edge_or_a_corner_counts_once() {
+        let m = cube_mesh();
+        let through = |o: [f64; 3], d: [f64; 3]| {
+            let n = dot(d, d).sqrt();
+            let along = Along::new(o, d.map(|x| x / n));
+            let met = (m.triangles.iter())
+                .filter_map(|t| along.meets(t.map(|c| at(&m, m.corners[c as usize].0))))
+                .collect::<Vec<_>>();
+            let backs = met.iter().filter(|(_, back)| *back).count();
+            [met.len() - backs, backs]
+        };
+        // Its side as the mesh has it.
+        let s = f64::from(0.01f32);
+        for k in 0..3 {
+            for way in [1.0, -1.0] {
+                for at in [0.25 * s, 0.5 * s, 0.7 * s] {
+                    let (mut o, mut d) = ([at; 3], [0.0; 3]);
+                    (o[k], d[k]) = (0.5 * s - way, way);
+                    assert_eq!(through(o, d), [1, 1], "{k} {way} {at}");
+                    o[(k + 1) % 3] = 2.0 * s;
+                    assert_eq!(through(o, d), [0, 0], "{k} {way} {at}");
+                }
+            }
+        }
+        assert_eq!(through([-s; 3], [1.0; 3]), [1, 1], "corner to corner");
+        assert_eq!(through([2.0 * s; 3], [-1.0; 3]), [1, 1]);
     }
 
     #[test]

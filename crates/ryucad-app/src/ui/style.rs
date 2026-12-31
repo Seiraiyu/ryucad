@@ -143,4 +143,29 @@ mod tests {
         }
         assert!(fails.is_empty(), "{}", fails.join("\n"));
     }
+
+    /// Cut faces' tints (#2529) told apart from the selection, the pointer
+    /// and the chosen row's colour by every vision; and by most eyes from
+    /// each other and from the faces beside them.
+    #[test]
+    fn cut_faces_colours_stay_apart() {
+        use ryucad::render as r;
+        let mut fails = Vec::new();
+        for (n, (vision, m)) in vision::VISIONS.iter().enumerate() {
+            for (i, a) in r::CUT_TINTS.iter().enumerate() {
+                let marks = [("selected", SELECTED), ("hover", HOVER), ("chosen", CHOSEN)];
+                let beside = (r::CUT_TINTS[i + 1..].iter())
+                    .map(|b| ("another", *b, 12.0))
+                    .chain([("the model", r::SURFACE, 10.0)])
+                    .filter(|_| n == 0);
+                for (b, y, least) in marks.map(|(b, y)| (b, y, 10.0)).into_iter().chain(beside) {
+                    let d = vision::apart(*a, y, m);
+                    if d < least {
+                        fails.push(format!("{vision}: {i} against {b} is {d:.1}"));
+                    }
+                }
+            }
+        }
+        assert!(fails.is_empty(), "{}", fails.join("\n"));
+    }
 }

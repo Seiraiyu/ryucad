@@ -3,7 +3,7 @@
 //! dimension's, an insert's preview, and each one's save and conflict.
 
 use super::*;
-use crate::core::edit::{Again, not_saved};
+use crate::core::edit::{Again, Changed, closed, not_saved};
 
 /// The forms: what they hold, the requests they send (the `impl
 /// Workspace` below) and their answers (`Forms::answer`).
@@ -70,7 +70,7 @@ impl Workspace {
         if let Some((part, sketch, constraint)) = dimension {
             self.forms.form = None;
             self.forms.form_for = None;
-            self.read_dimension(part, sketch, constraint, DimWhy::Shown);
+            self.read_dimension(part, sketch, constraint, Why::Shown);
         }
     }
 
@@ -79,7 +79,7 @@ impl Workspace {
         part: String,
         sketch: String,
         constraint: String,
-        why: DimWhy,
+        why: Why<DimForm>,
     ) {
         let req = Request::SketchGet {
             part: part.clone(),
@@ -174,17 +174,6 @@ impl Workspace {
     }
 }
 
-/// Why a dimension is read, with what Apply sent of it.
-#[derive(Clone, Debug, PartialEq)]
-pub(crate) enum DimWhy {
-    /// To show it, or follow the files.
-    Shown,
-    /// A conflict refused it.
-    Refused(Box<DimForm>),
-    /// It was saved, at this form's revision.
-    Saved(Box<DimForm>),
-}
-
 /// What one of this sub-state's requests was for (design 541,
 /// "Typed handles"): `Workspace::answer` routes its answer here.
 #[derive(Clone, Debug, PartialEq)]
@@ -197,7 +186,7 @@ pub(crate) enum Asked {
     Save(Box<Form>),
     /// A sketch read for a dimension's form: its part, sketch and
     /// constraint, and why.
-    Dim(String, String, String, DimWhy),
+    Dim(String, String, String, Why<DimForm>),
     DimSave(Box<DimForm>),
     /// A foreign instance's form's labels (`deps.parts`), for this
     /// assembly and instance.
@@ -254,11 +243,7 @@ impl Forms {
                     match &again {
                         Some(Again::Send(_)) => form.saving = true,
                         Some(Again::Changed(clash)) => {
-                            for c in clash {
-                                if !form.changed.iter().any(|f| f.name == c.name) {
-                                    form.changed.push(c.clone());
-                                }
-                            }
+                            Changed::list(&mut form.changed, clash);
                             if clash.is_empty() {
                                 form.error = Some(not_saved(&id));
                             }
@@ -332,17 +317,17 @@ impl Forms {
             (Asked::FormLabels(..), Err(_)) => {}
             (Asked::Dim(part, sketch, constraint, why), Ok(a)) => {
                 let again = match &why {
-                    DimWhy::Refused(sent) => sent.again(&a.result),
+                    Why::Refused(sent) => sent.again(&a.result),
                     _ => None,
                 };
-                let refused = matches!(why, DimWhy::Refused(_));
+                let refused = matches!(why, Why::Refused(_));
                 // Only the dimension last asked for opens, as for features.
                 let key = (part.clone(), sketch.clone(), constraint.clone());
                 let shown = self.dimension_for.as_ref() == Some(&key);
                 match (shown, &mut self.dimension) {
                     (true, Some(now)) => {
                         let read = match &why {
-                            DimWhy::Saved(sent) => now.saved(sent, &a.result),
+                            Why::Saved(sent) => now.saved(sent, &a.result),
                             _ => now.reloaded(&a.result),
                         };
                         if let Some(mut f) = read {
@@ -382,7 +367,7 @@ impl Forms {
                     fx.then(Then::SendDimension(sent));
                 }
             }
-            (Asked::Dim(part, sketch, constraint, DimWhy::Refused(_)), Err(e)) => {
+            (Asked::Dim(part, sketch, constraint, Why::Refused(_)), Err(e)) => {
                 match self.open_dimension(&part, &sketch, &constraint) {
                     Some(f) => {
                         f.saving = false;
@@ -400,7 +385,7 @@ impl Forms {
                 );
                 if self.open_dimension(&p, &s, &c).is_some() {
                     sent.revision = a.result["revision"].as_str().unwrap_or("").to_owned();
-                    fx.then(Then::ReadDimension(p, s, c, DimWhy::Saved(sent)));
+                    fx.then(Then::ReadDimension(p, s, c, Why::Saved(sent)));
                 }
             }
             (Asked::DimSave(sent), Err(e)) => {
@@ -412,7 +397,7 @@ impl Forms {
                 if e.code == Code::Conflict {
                     // Read it again; still saving until it is known whether
                     // what was applied can go.
-                    fx.then(Then::ReadDimension(p, s, c, DimWhy::Refused(sent)));
+                    fx.then(Then::ReadDimension(p, s, c, Why::Refused(sent)));
                 } else if let Some(f) = self.open_dimension(&p, &s, &c) {
                     f.saving = false;
                     f.error = Some(e);
@@ -448,15 +433,6 @@ impl Forms {
             (_, Err(e)) => fx.fail(e),
         }
     }
-}
-
-/// A save of `what` that someone else's change refused, its form closed
-/// meanwhile.
-fn closed(what: &str) -> Error {
-    Error::new(
-        Code::Conflict,
-        format!("{what} changed after you opened it, so what you applied wasn't saved"),
-    )
 }
 
 fn gone(constraint: &str, sketch: &str) -> Error {
