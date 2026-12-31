@@ -161,6 +161,17 @@ fn a_section_is_placed_by_its_at_or_its_offset() {
     edit(json!({"op": "set", "id": "v2", "fields": {"offset": "100 mm"}}));
     let get = edit(json!({"op": "set", "id": "v2", "fields": {"at": ["300 mm", "100 mm"]}}));
     assert_eq!(view(&get, "v2")["at_mm"], json!([300.0, 100.0]));
+    // Clearing the one that isn't there leaves the other (#2296).
+    let get = edit(json!({"op": "set", "id": "v2", "fields": {"offset": null}}));
+    assert_eq!(view(&get, "v2")["at_mm"], json!([300.0, 100.0]));
+    edit(json!({"op": "move", "id": "v2", "offset": "100 mm"}));
+    let get = edit(json!({"op": "set", "id": "v2", "fields": {"at": null}}));
+    assert_eq!(get["file"]["views"]["v2"]["offset"], "100 mm");
+    // Both at once clear it: ryucad chooses its place.
+    let clear = json!({"at": null, "offset": null});
+    let get = edit(json!({"op": "set", "id": "v2", "fields": clear}));
+    assert_ne!(get["file"]["views"]["v2"]["offset"], "100 mm");
+    edit(json!({"op": "move", "id": "v2", "at": ["300 mm", "100 mm"]}));
     // Its place taken out, ryucad chooses one on the row again.
     let get = edit(json!({"op": "set", "id": "v2", "fields": {"at": null}}));
     assert_eq!(view(&get, "v1")["at_mm"][1], view(&get, "v2")["at_mm"][1]);

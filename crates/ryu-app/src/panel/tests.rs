@@ -268,7 +268,7 @@ fn a_changed_field_has_its_dot_and_edge_and_text_is_no_field() {
     }
 }
 
-use super::table::{Action, Cell, Column, Kept, Kind, Line, Seen, Table, Tone, Typed};
+use super::table::{Act, Action, Cell, Column, Kept, Kind, Line, Seen, Table, Tone, Typed};
 
 const STEPS: [Column; 3] = [
     Column {
@@ -562,9 +562,9 @@ fn a_line_taken_out_is_crossed_out_and_can_be_put_back() {
     let mut lines = steps(3);
     lines[1].struck = true;
     let icons = |k: usize, _: usize| match k {
-        0 => Some(Icon::X),
-        1 => Some(Icon::ARROW_COUNTER_CLOCKWISE),
-        _ => None,
+        0 => Act::Do(Icon::X),
+        1 => Act::Do(Icon::ARROW_COUNTER_CLOCKWISE),
+        _ => Act::No,
     };
     let name = |k: usize| match k {
         1 => "Put step 2 back".to_owned(),
@@ -580,7 +580,7 @@ fn a_line_taken_out_is_crossed_out_and_can_be_put_back() {
     kept.keep(1, || lines.clone());
     let mut seen = Vec::new();
     let mut draw = |ui: &mut Ui| {
-        let t = Table::new("steps", &STEPS).actions(&actions).icons(&icons);
+        let t = Table::new("steps", &STEPS).actions(&actions).acts(&icons);
         seen.extend(t.show(ui, &mut kept).action);
     };
     w.frame(vec![], &mut draw);
@@ -635,4 +635,307 @@ fn what_is_typed_in_a_row_marks_its_name_and_moves_nothing() {
         assert_eq!(reds, usize::from(matches!(t, Typed::Wrong(_))), "{t:?}");
     }
     assert!(wide.windows(2).all(|w| w[0] == w[1]), "{wide:?}");
+}
+
+/// The first column and a last action of a table 700 points wide at least.
+fn wide<'a>(ui: &mut Ui, kept: &mut Kept<i32>, more: impl Fn(Table<'a>) -> Table<'a>) -> Seen {
+    const WIDE: [Column; 3] = [
+        Column {
+            title: "Part",
+            kind: Kind::Text,
+        },
+        Column {
+            title: "Name",
+            kind: Kind::Name,
+        },
+        Column {
+            title: "Quantity",
+            kind: Kind::Number,
+        },
+    ];
+    more(Table::new("bom", &WIDE).actions(&REMOVE).least(700.0)).show(ui, kept)
+}
+
+fn wheel(x: f32) -> Event {
+    Event::MouseWheel {
+        source: egui::MouseWheelSource::Wheel,
+        unit: egui::MouseWheelUnit::Point,
+        delta: vec2(x, 0.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: Modifiers::NONE,
+    }
+}
+
+#[test]
+fn a_narrow_wide_table_scrolls_sideways_and_its_first_column_stays() {
+    let at = |w: &Panel, t: &str| {
+        let all = w.texts();
+        let found = all.iter().find(|x| x.0 == t);
+        found.unwrap_or_else(|| panic!("no {t} in {all:?}")).2
+    };
+    let mut kept = Kept::default();
+    let lines = || vec![Line::new(["bolt", "Bolt M6 x 20", "16"]); 3];
+    let mut seen = Vec::new();
+    let mut w = Panel::new(300.0, Contrast::Normal);
+    let mut draw = |ui: &mut Ui| {
+        kept.keep(1, lines);
+        seen.extend(wide(ui, &mut kept, |t| t).action);
+    };
+    w.frame(vec![Event::PointerMoved(pos2(200.0, ROW * 1.5))], &mut draw);
+    w.frame(vec![], &mut draw);
+    let (part, name) = (at(&w, "bolt"), at(&w, "Bolt M6 x 20"));
+    assert!(at(&w, "Quantity").left() > 300.0);
+    let rows = |w: &Panel| {
+        let of = |n: &&Node| n.role() == Role::Row;
+        (w.nodes.iter().filter(of)).all(|n| n.bounds().unwrap().x1 <= 300.5)
+    };
+    assert!(rows(&w), "a row is what is in view of it");
+    w.frame(vec![wheel(-2000.0)], &mut draw);
+    for _ in 0..20 {
+        w.frame(vec![], &mut draw);
+    }
+    assert_eq!(at(&w, "bolt"), part, "it stays");
+    assert!(at(&w, "Bolt M6 x 20").left() < name.left() - 300.0);
+    assert!(at(&w, "Quantity").right() < 300.0);
+    // The last action is in view, and pressed.
+    let press = middle(&w, Role::Button, "Remove step 2");
+    assert!(press.x < 300.0, "{press:?}");
+    w.click(press, &mut draw);
+    assert_eq!(seen, [(1, 0)]);
+    // A wide panel has no bar, and nothing moves.
+    let mut w = Panel::new(800.0, Contrast::Normal);
+    let mut kept = Kept::default();
+    let mut under = 0.0;
+    let mut draw = |ui: &mut Ui| {
+        kept.keep(1, lines);
+        wide(ui, &mut kept, |t| t);
+        under = ui.cursor().top();
+    };
+    w.frame(vec![Event::PointerMoved(pos2(200.0, ROW * 1.5))], &mut draw);
+    let name = at(&w, "Bolt M6 x 20");
+    w.frame(vec![wheel(-2000.0)], &mut draw);
+    w.frame(vec![], &mut draw);
+    assert_eq!(at(&w, "Bolt M6 x 20"), name);
+    assert!(under < ROW * 4.0 + 5.0, "no room for a bar: {under}");
+}
+
+/// Tab reaches an action out of view, and brings it in.
+/// As wide as its texts and no wider; a very long one is shortened until
+/// there is room. A cell only read is text among fields.
+#[test]
+fn a_readable_table_shortens_only_very_long_texts() {
+    let long = "a very long description ".repeat(20);
+    let columns = [
+        Column::new("Part", Kind::Text),
+        Column::new("Item", Kind::Field(60.0)),
+        Column::new("Description", Kind::Name),
+    ];
+    let lines = || {
+        vec![
+            Line::new([Cell::from("bolt"), "1".into(), long.as_str().into()]),
+            Line::new([Cell::from("frame"), Cell::from("7").fixed(), "short".into()]),
+        ]
+    };
+    for (width, whole) in [(200.0, false), (4000.0, true)] {
+        let mut kept = Kept::default();
+        let mut fields = Vec::new();
+        let mut w = Panel::new(width, Contrast::Normal);
+        w.frame(vec![], |ui| {
+            kept.keep(1, lines);
+            let mut field = |_: &mut Ui, k: usize, c: usize| fields.push((k, c));
+            Table::new("t", &columns)
+                .readable()
+                .fields(&mut field)
+                .show(ui, &mut kept);
+        });
+        let texts: Vec<String> = w.texts().into_iter().map(|t| t.0).collect();
+        for t in ["bolt", "frame", "7"] {
+            assert!(texts.iter().any(|x| x == t), "{t} in {texts:?}");
+        }
+        assert!(fields.iter().all(|f| *f == (0, 1)), "{fields:?}");
+        let all = w.texts();
+        let room = all.iter().find(|t| t.0 == long).unwrap().2.width();
+        assert_eq!(room > 300.0, whole, "{width}: {room}");
+    }
+}
+
+#[test]
+fn the_keyboard_brings_an_action_into_view() {
+    let mut kept = Kept::default();
+    let mut w = Panel::new(300.0, Contrast::Normal);
+    let mut draw = |ui: &mut Ui| {
+        kept.keep(1, || vec![Line::new(["bolt", "Bolt M6 x 20", "16"])]);
+        wide(ui, &mut kept, |t| t);
+    };
+    w.frame(vec![], &mut draw);
+    let x = |w: &Panel| middle(w, Role::Button, "Remove step 1").x;
+    assert!(x(&w) > 300.0);
+    w.key(Key::Tab, &mut draw);
+    for _ in 0..4 {
+        w.frame(vec![], &mut draw);
+    }
+    assert!(x(&w) < 300.0, "{}", x(&w));
+}
+
+#[test]
+fn an_action_is_on_or_greyed_with_its_reason() {
+    for contrast in [Contrast::Normal, Contrast::High] {
+        let p = Look::Drafting.colours(false, contrast);
+        let acts = |k: usize, _: usize| match k {
+            0 => Act::On(Icon::X),
+            1 => Act::Not(Icon::X, "it is checked out in /tmp/other".into()),
+            _ => Act::Do(Icon::X),
+        };
+        let mut kept = Kept::default();
+        kept.keep(1, || steps(3));
+        let mut seen = Vec::new();
+        let mut w = Panel::new(400.0, contrast);
+        let mut draw = |ui: &mut Ui| {
+            let t = Table::new("steps", &STEPS).actions(&REMOVE).acts(&acts);
+            seen.push(t.pick(Some(0)).show(ui, &mut kept));
+        };
+        w.frame(vec![], &mut draw);
+        let state = |label: &str| w.node(Role::Button, label).toggled();
+        assert_eq!(state("Remove step 1"), Some(egui::accesskit::Toggled::True));
+        assert_ne!(state("Remove step 3"), Some(egui::accesskit::Toggled::True));
+        assert!(w.node(Role::Button, "Remove step 2").is_disabled());
+        // On the chosen row's own fill it is seen, whatever the contrast.
+        let at = middle(&w, Role::Button, "Remove step 1");
+        let fill = (w.shapes.iter())
+            .filter_map(|s| match s {
+                Shape::Rect(r) if r.rect.contains(at) && r.rect.width() < 40.0 => Some(r.fill),
+                _ => None,
+            })
+            .next_back()
+            .unwrap();
+        let apart = crate::style::contrast(fill, rgb(p.select_bg));
+        assert!(apart >= 3.0, "{contrast:?}: {apart}");
+        let at = middle(&w, Role::Button, "Remove step 2");
+        w.frame(vec![Event::PointerMoved(at)], &mut draw);
+        for _ in 0..8 {
+            w.frame(vec![], &mut draw);
+        }
+        let why = "Remove step 2\nit is checked out in /tmp/other";
+        assert!(w.texts().iter().any(|t| t.0 == why), "{:?}", w.texts());
+        w.click(at, &mut draw);
+        assert!(seen.iter().all(|s| s.action.is_none()));
+    }
+}
+
+#[test]
+fn a_compares_lines_have_a_sign_a_colour_and_a_name() {
+    let p = Look::Drafting.palette(false);
+    let mut lines = steps(4);
+    for (k, tone) in [Tone::New, Tone::Changed, Tone::Removed]
+        .into_iter()
+        .enumerate()
+    {
+        lines[k].mark = Some((tone, String::new()));
+        lines[k].said = Some(format!("p{k}"));
+        lines[k].cells[0].tone = tone;
+        lines[k].level = k;
+    }
+    lines[2].struck = true;
+    let mut kept = Kept::default();
+    kept.keep(1, || lines.clone());
+    let mut w = Panel::new(500.0, Contrast::Normal);
+    w.frame(vec![], |ui| {
+        let t = Table::new("steps", &STEPS).actions(&REMOVE);
+        t.signs().show(ui, &mut kept);
+    });
+    for said in ["p0, new", "p1, changed", "p2, removed"] {
+        w.node(Role::Row, said);
+    }
+    let of = |glyph: Icon| {
+        let Icon::Ph(_, c) = glyph else { panic!() };
+        (w.shapes.iter())
+            .find_map(|s| match s {
+                Shape::Text(t) if t.galley.job.text == c.to_string() => {
+                    let ink = match t.override_text_color {
+                        Some(i) => i,
+                        None => t.galley.job.sections[0].format.color,
+                    };
+                    Some((ink, t.pos.x))
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    let signs = [of(Icon::PLUS), of(Icon::PENCIL_SIMPLE), of(Icon::MINUS)];
+    assert_eq!(
+        signs.map(|s| s.0),
+        [rgb(p.ok), rgb(p.warning), rgb(p.danger)]
+    );
+    assert!(signs.iter().all(|s| (s.1 - signs[0].1).abs() < 0.5));
+    // The names start past the signs, one level further in each.
+    let names: Vec<f32> = (w.texts().iter())
+        .filter(|t| t.0.starts_with("bracket_number"))
+        .map(|t| t.2.left())
+        .collect();
+    assert_eq!(names[3], names[0], "a line with no sign keeps its room");
+    assert_eq!([names[1] - names[0], names[2] - names[1]], [14.0, 14.0]);
+    // What is gone has nothing to press.
+    let buttons = |n: &&Node| n.role() == Role::Button;
+    assert_eq!(w.nodes.iter().filter(buttons).count(), 3);
+}
+
+#[test]
+fn a_double_click_opens_its_row_once() {
+    let mut kept = Kept::default();
+    kept.keep(1, || steps(3));
+    let mut w = Panel::new(400.0, Contrast::Normal);
+    let mut opened = Vec::new();
+    let mut draw = |ui: &mut Ui| {
+        let t = Table::new("steps", &STEPS).pick(None);
+        opened.extend(t.show(ui, &mut kept).opened);
+    };
+    let at = pos2(60.0, ROW * 2.5);
+    w.frame(vec![Event::PointerMoved(at)], &mut draw);
+    let event = |pressed| Event::PointerButton {
+        pos: at,
+        button: PointerButton::Primary,
+        pressed,
+        modifiers: Modifiers::NONE,
+    };
+    // Both clicks inside egui's double-click time.
+    w.frame(vec![event(true), event(false)], &mut draw);
+    w.frame(vec![event(true), event(false)], &mut draw);
+    w.frame(vec![], &mut draw);
+    assert_eq!(opened, [1]);
+}
+
+/// What is on in a chosen row, and a person's dot on a heading, are seen in
+/// every look: in high contrast the row is the accent itself, and an olive
+/// or a violet dot was lost on black.
+#[test]
+fn a_lit_button_and_a_persons_dot_are_seen_in_every_look() {
+    use crate::style::{apply, contrast};
+    let people = [
+        Color32::from_rgb(77, 107, 24),
+        Color32::from_rgb(98, 42, 240),
+    ];
+    for look in [Look::Drafting, Look::Graphite, Look::Studio] {
+        for high in [Contrast::Normal, Contrast::High] {
+            for theme in [egui::Theme::Light, egui::Theme::Dark] {
+                let ctx = egui::Context::default();
+                apply(&ctx, look, high);
+                ctx.set_theme(theme);
+                let mut seen = Vec::new();
+                let mut dots = Vec::new();
+                let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                    let (fill, ink) = table::lit(ui);
+                    let row = rgb(palette(ui).select_bg);
+                    seen = vec![contrast(fill, row), contrast(ink, fill)];
+                    let strip = rgb(palette(ui).strip);
+                    dots = (people.iter())
+                        .map(|c| contrast(held(*c, strip, ON_BACKGROUND), strip))
+                        .collect();
+                });
+                out.textures_delta.clear();
+                let at = format!("{look:?} {high:?} {theme:?}");
+                assert!(seen[0] >= 1.5 && seen[1] >= 3.0, "{at}: {seen:?}");
+                assert!(dots.iter().all(|d| *d >= 3.0), "{at}: {dots:?}");
+            }
+        }
+    }
 }

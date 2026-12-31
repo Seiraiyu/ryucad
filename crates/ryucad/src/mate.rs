@@ -2438,6 +2438,109 @@ pub(crate) mod tests {
         );
     }
 
+    /// #2514: a cylindrical face's connector is the foot of its part's
+    /// origin on its axis, wherever the face starts; the offsets the mate
+    /// help and the skill give, or the end circles, bring the ends
+    /// together. The issue's bore (from x = -30 mm, 6 mm off in y) and
+    /// shaft (from x = -40 mm).
+    #[test]
+    fn a_cylinders_connector_is_level_with_its_parts_origin() {
+        let (_dir, mut s) = project();
+        let mut faces = Vec::new();
+        for (part, solid, r, start, y) in
+            [("bored", "tube", 6, -30, 6), ("shaft", "rod", 5, -40, 0)]
+        {
+            call(&mut s, "part.create", json!({"part": part})).unwrap();
+            call(
+                &mut s,
+                "feature.add",
+                json!({"part": part, "type": "cylinder", "id": solid,
+                       "params": {"radius": r, "height": 30},
+                       "placement": {"origin": [start, y, 0], "z": [1, 0, 0], "x": [0, 0, 1]}}),
+            )
+            .unwrap();
+            let v = call(&mut s, "inspect", json!({"part": part, "feature": solid})).unwrap();
+            let body = &v["bodies"][0];
+            let side = body["faces"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|f| f["surface"]["type"] == "cylinder")
+                .unwrap()["name"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            let end = body["edges"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .find(|e| {
+                    let x = e["curve"]["frame"]["origin"][0].as_f64();
+                    e["curve"]["type"] == "circle"
+                        && x.is_some_and(|x| (x - f64::from(start) * 1e-3).abs() < 1e-9)
+                })
+                .unwrap_or_else(|| panic!("no circle at the start in {body}"))["name"]
+                .as_str()
+                .unwrap()
+                .to_owned();
+            faces.push((side, end));
+        }
+        for (i, of, fixed) in [("base", "bored", true), ("pin", "shaft", false)] {
+            call(
+                &mut s,
+                "feature.add",
+                json!({"part": "frame", "type": "instance", "id": i, "of": of, "fixed": fixed}),
+            )
+            .unwrap();
+        }
+        let at = |z: &str| json!({"origin": ["0 mm", "0 mm", z]});
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "frame", "type": "mate", "id": "m1", "form": "revolute",
+                   "a": format!("frame/base/tube/{}", faces[0].0),
+                   "b": format!("frame/pin/rod/{}", faces[1].0)}),
+        )
+        .unwrap();
+        near(occurrence_origin(&mut s, "frame", "pin"), [0.0, 0.006, 0.0]);
+        let rep = call(&mut s, "rebuild", json!({"part": "frame"})).unwrap();
+        let m1 = rep["parts"][0]["features"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|f| f["id"] == "m1")
+            .unwrap();
+        for c in ["a", "b"] {
+            let o = &m1["mate"]["frames"][c]["origin_m"];
+            near([0, 1, 2].map(|k| o[k].as_f64().unwrap()), [0.0, 0.006, 0.0]);
+        }
+        // The ends brought together by the offsets.
+        call(
+            &mut s,
+            "feature.edit",
+            json!({"part": "frame", "id": "m1",
+                   "a_offset": at("-30 mm"), "b_offset": at("-40 mm")}),
+        )
+        .unwrap();
+        near(
+            occurrence_origin(&mut s, "frame", "pin"),
+            [0.01, 0.006, 0.0],
+        );
+        // And by the circles there, with no offset.
+        call(
+            &mut s,
+            "feature.edit",
+            json!({"part": "frame", "id": "m1", "a_offset": {}, "b_offset": {},
+                   "a": format!("frame/base/tube/{}", faces[0].1),
+                   "b": format!("frame/pin/rod/{}", faces[1].1)}),
+        )
+        .unwrap();
+        near(
+            occurrence_origin(&mut s, "frame", "pin"),
+            [0.01, 0.006, 0.0],
+        );
+    }
+
     #[test]
     fn solved_poses_written_back_hold_as_stored() {
         let (dir, mut s) = hinged();

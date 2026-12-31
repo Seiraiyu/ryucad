@@ -83,7 +83,7 @@ fn search(
         .flat_map(|k| {
             n.pieces().iter().map(move |p| Piece {
                 range: p.range.map(|t| t + k * period),
-                pts: p.pts.clone(),
+                pts: p.pts.to_vec(),
             })
         })
         .filter_map(|p| p.clipped(range))

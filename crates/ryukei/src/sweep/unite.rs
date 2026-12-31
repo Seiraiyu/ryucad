@@ -199,6 +199,8 @@ fn arrangement(
     let mut used = vec![false; kept.len()];
     let mut loops: Vec<Loop> = Vec::new();
     let mut sources = BTreeMap::new();
+    // Each made loop's key, to the input loop its first segment came from.
+    let mut origins: BTreeMap<LoopKey, LoopKey> = BTreeMap::new();
     for start in 0..kept.len() {
         if used[start] {
             continue;
@@ -251,17 +253,30 @@ fn arrangement(
                     .to_u128(),
                 )
             });
+        let from = profile.loops[owner[pieces[kept[chain[0]].3].seg]].key;
+        origins.insert(lkey, from);
         loops.push(Loop {
             key: lkey,
             segments,
         });
     }
-    let back = |k: SegmentKey| sources.get(&k).map_or(k, |s: &(SegmentKey, usize)| s.0);
     let profile = ValidProfile::new(Profile {
         frame: profile.frame,
         loops,
     })
-    .map_err(|e| match e {
+    .map_err(|e| in_input_keys(e, &sources, &origins))?;
+    Ok(United { profile, sources })
+}
+
+/// A refusal of the region's profile, by the keys the caller gave: its
+/// pieces' `sources`, and the input loop each made loop starts from.
+fn in_input_keys(
+    e: Error,
+    sources: &BTreeMap<SegmentKey, (SegmentKey, usize)>,
+    origins: &BTreeMap<LoopKey, LoopKey>,
+) -> Error {
+    let back = |k: SegmentKey| sources.get(&k).map_or(k, |s| s.0);
+    match e {
         Error::InvalidProfile(ProfileError::Touching { a, b }) => touching(back(a), back(b)),
         Error::InvalidProfile(ProfileError::NotClosed { after, .. }) => {
             touching(back(after), back(after))
@@ -269,9 +284,11 @@ fn arrangement(
         Error::InvalidProfile(ProfileError::ShortSegment { segment }) => {
             touching(back(segment), back(segment))
         }
+        Error::InvalidProfile(ProfileError::Degenerate { loop_ }) => {
+            degenerate(origins.get(&loop_).copied().unwrap_or(loop_))
+        }
         other => other,
-    })?;
-    Ok(United { profile, sources })
+    }
 }
 
 pub(super) fn touching(a: SegmentKey, b: SegmentKey) -> Error {
@@ -904,6 +921,16 @@ mod tests {
         assert_eq!(u.profile.lumps()[0].holes.len(), 2);
         let a = area(&u.profile);
         assert!(a > 3.0 * core::f64::consts::PI && a < 3.0 * core::f64::consts::PI + 2.5);
+    }
+
+    #[test]
+    fn a_made_loop_that_is_refused_is_named_by_an_input_loop() {
+        let made = LoopKey(77);
+        let origins = BTreeMap::from([(made, LoopKey(2))]);
+        let say = |l| in_input_keys(degenerate(l), &BTreeMap::new(), &origins);
+        assert_eq!(say(made), degenerate(LoopKey(2)));
+        // A loop the union left whole has its own key.
+        assert_eq!(say(LoopKey(1)), degenerate(LoopKey(1)));
     }
 
     #[test]

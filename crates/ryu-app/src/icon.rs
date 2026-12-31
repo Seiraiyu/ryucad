@@ -80,6 +80,7 @@ phosphor! {
     COPY = "copy" '\u{e1ca}',
     TREE_STRUCTURE = "tree-structure" '\u{e67c}',
     SLIDERS_HORIZONTAL = "sliders-horizontal" '\u{e434}',
+    LIST_MAGNIFYING_GLASS = "list-magnifying-glass" '\u{ebe0}',
     LIST_BULLETS = "list-bullets" '\u{e2f2}',
     CLOCK_COUNTER_CLOCKWISE = "clock-counter-clockwise" '\u{e1a0}',
     KEYBOARD = "keyboard" '\u{e2d8}',
@@ -116,6 +117,8 @@ phosphor! {
     FILES = "files" '\u{e710}',
     // A panel's rows (ryucad 59.D): write one, use one, open it elsewhere.
     CHECK = "check" '\u{e182}',
+    ARROW_FAT_LINE_UP = "arrow-fat-line-up" '\u{e522}',
+    MINUS = "minus" '\u{e32a}',
     PLUS = "plus" '\u{e3d4}',
     ARROW_SQUARE_OUT = "arrow-square-out" '\u{e5de}',
 }
@@ -260,7 +263,12 @@ pub fn button(
     }
     match enabled {
         Ok(()) => r.on_hover_text(tip),
-        Err(why) => r.on_disabled_hover_text(format!("{tip}\n{why}")),
+        // Greyed by its look alone, so egui holds it enabled unless its
+        // panel isn't.
+        Err(why) => {
+            let why = format!("{tip}\n{why}");
+            r.on_hover_text(&why).on_disabled_hover_text(why)
+        }
     }
 }
 
