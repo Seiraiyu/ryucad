@@ -41,7 +41,7 @@ permissions:
 jobs:
   bars:
     runs-on: ${{ inputs.runner }}
-    timeout-minutes: 34
+    timeout-minutes: ${{ inputs.runner == 'ryucad-bars' && 34 || 100 }}
     defaults:
       run:
         shell: bash
@@ -51,7 +51,7 @@ jobs:
       ZZ_DIR: ${{ github.workspace }}/target/zz
       ZZ_MADE: ${{ github.workspace }}/target/zz-made.txt
     steps:
-      - run: echo "DEADLINE=$(( $(date +%s) + 60 * 28 ))" >> "$GITHUB_ENV"
+      - run: echo "DEADLINE=$(( $(date +%s) + 60 * ${{ inputs.runner == 'ryucad-bars' && 28 || 90 }} ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0

@@ -25,6 +25,12 @@ fn status(pid: u32, k: &str) -> f64 {
     let l = s.lines().find(|l| l.starts_with(k)).unwrap();
     l.split_whitespace().nth(1).unwrap().parse().unwrap()
 }
+/// Processor time used, in hundredths of a second.
+fn ticks(pid: u32) -> u64 {
+    let s = std::fs::read_to_string(format!("/proc/{pid}/stat")).unwrap();
+    let f: Vec<&str> = s[s.rfind(')').unwrap()..].split_whitespace().collect();
+    f[12].parse::<u64>().unwrap() + f[13].parse::<u64>().unwrap()
+}
 fn files(pid: u32) -> usize {
     std::fs::read_dir(format!("/proc/{pid}/fd")).map_or(0, |d| d.count())
 }
@@ -118,6 +124,47 @@ fn zz_load() {
         .map(|_| Workspace::open(&root, exe, "Ann", Arc::new(|| {})).unwrap())
         .collect();
     let daemon = pid(&exe.exe).unwrap();
+    if mode == "cancel" {
+        // Two seconds in: how long until the window is quiet, and until
+        // the daemon has no work left.
+        let w = &mut ws[0];
+        let opened = Instant::now();
+        while w.model.mesh_requests == 0 {
+            assert!(opened.elapsed() < Duration::from_secs(300));
+            w.pump();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(2) {
+            w.pump();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let t = Instant::now();
+        w.cancel();
+        while !w.idle() && t.elapsed() < Duration::from_secs(200) {
+            w.pump();
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let idle = t.elapsed().as_secs_f64();
+        // Quiet: under 5 ticks of processor time in half a second.
+        let mut had = ticks(daemon);
+        while t.elapsed() < Duration::from_secs(200) {
+            std::thread::sleep(Duration::from_millis(500));
+            let now = ticks(daemon);
+            if now - had < 5 {
+                break;
+            }
+            had = now;
+        }
+        println!(
+            "RESULT cancel window idle {idle:.2} s daemon quiet {:.1} s meshes {} errors {}",
+            t.elapsed().as_secs_f64(),
+            w.model.meshes.len(),
+            w.errors.len()
+        );
+        drop(ws);
+        return gone(daemon, &root);
+    }
     let (opened, mut t0) = (Instant::now(), None);
     let mut came: Vec<Came> = ws.iter().map(|_| Came::default()).collect();
     let (mut quiet, mut threads, mut fds) = (0, 0.0f64, 0);
@@ -190,7 +237,7 @@ fn agent(root: &Path, going: &AtomicBool, stop: &AtomicBool) {
             (
                 &mut wrote,
                 "feature.edit",
-                json!({"part": "zz-agent", "feature": "b", "params": {"x": 10 + n % 7}}),
+                json!({"part": "zz-agent", "id": "b", "params": {"x": 10 + n % 7}}),
             ),
         ] {
             let t = Instant::now();
@@ -219,7 +266,7 @@ fn agent(root: &Path, going: &AtomicBool, stop: &AtomicBool) {
 }
 
 /// The app itself, by its heartbeat.
-fn window(root: &Path, dir: &Path) {
+fn window(root: &Path, _dir: &Path) {
     common::ryucad_beside_app();
     let run = tempfile::tempdir().unwrap();
     // SAFETY: as above.
