@@ -22,6 +22,7 @@
 use crate::activity::Files;
 use crate::assembly::{Model, Pins, Rebuild, Store};
 use crate::doc::assembly::Rev;
+use crate::doc::files::{Feature, PartFile};
 use crate::doc::id::Id;
 use crate::doc::project::{Part, Project};
 use crate::error::{Error, Result};
@@ -105,6 +106,9 @@ pub struct Session {
     /// The project's cycles of assemblies, by the epoch and the pins they
     /// were found from.
     cycles: Option<(u64, String, Arc<crate::assembly::Cycles>)>,
+    /// The assembly a batch adds instances and mates to, as its last add
+    /// left it (#1931).
+    growing: Option<crate::growing::Growing>,
     /// Other worktrees' project files as last read, by their project
     /// folders: what a compare, diff or merge preview with a worktree
     /// reads, checked as this session's own files are.
@@ -242,6 +246,7 @@ impl Session {
             epoch: 0,
             labels: None,
             cycles: None,
+            growing: None,
             worktrees: BTreeMap::new(),
             fixed_key: None,
             job: Job::default(),
@@ -444,6 +449,7 @@ impl Session {
             epoch: 0,
             labels: None,
             cycles: None,
+            growing: None,
             worktrees: BTreeMap::new(),
             fixed_key: None,
             job: from.job.clone(),
@@ -855,6 +861,126 @@ impl Session {
                 j.op = op;
             }
         }
+    }
+
+    /// What it keeps of assembly `part` while a batch adds to it and
+    /// nothing else (#1931): `None` once anything else was written.
+    pub(crate) fn growing(&mut self, part: &Id) -> Option<&mut crate::growing::Growing> {
+        let epoch = self.epoch;
+        self.growing
+            .as_mut()
+            .filter(|g| g.epoch == epoch && g.part == *part)
+    }
+
+    /// Notes that the last write added a feature to assembly `part`, if
+    /// this session defers its solves: the next add may be cheaper.
+    pub(crate) fn grew(&mut self, part: &Id) {
+        #[cfg(test)]
+        if crate::growing::testing::OFF.get() {
+            return;
+        }
+        if self.defers_solves() {
+            self.growing = Some(crate::growing::Growing::new(part.clone(), self.epoch));
+        }
+    }
+
+    /// Writes instance or mate `f` as feature `id`, listed last, of the
+    /// assembly this session is growing, and takes both files in without
+    /// reading the assembly again (#1931): just what `save::save` leaves.
+    /// `false`, with nothing written, when it isn't growing `part` or `f`
+    /// changes more of it than its own entry (`Project::grow`).
+    pub(crate) fn grow(&mut self, part: &Id, id: &Id, f: &Feature) -> Result<bool> {
+        if self.growing(part).is_none() || !self.defers_solves() {
+            return Ok(false);
+        }
+        let Some(mut g) = self.growing.take() else {
+            return Ok(false);
+        };
+        let mut pieces = match g.pieces.take() {
+            Some(p) => p,
+            None => match self.project.pieces(&self.files(), part) {
+                Some(p) => p,
+                None => return Ok(false),
+            },
+        };
+        let p = self.project.part(part)?;
+        let Ok(file) = &p.file else {
+            return Ok(false);
+        };
+        // The item numbers `save::save` would leave: the same, but for a
+        // part the assembly places for the first time.
+        let mut items = file.items.clone();
+        let mut same = true;
+        if let Feature::Instance(i) = f {
+            let key = crate::doc::files::item_key(&i.part, &i.rev);
+            if !items.contains_key(&key) {
+                let before = ryupdm::items::placed(p);
+                let mut after = before.clone();
+                if !after.contains(&key) {
+                    after.push(key);
+                }
+                items = ryupdm::items::assigned(&items, &before, &after, true);
+                same = false;
+            }
+        }
+        let kept = g.list.take().filter(|_| same);
+        let list = match kept.and_then(|l| crate::growing::listed_after(&l, id)) {
+            Some(l) => l,
+            None => {
+                let mut list = PartFile {
+                    kind: file.kind,
+                    features: file.features.clone(),
+                    items: items.clone(),
+                };
+                list.features.push(id.clone());
+                crate::doc::canonical::to_string(&list.to_json())
+            }
+        };
+        let list_bytes = list.clone().into_bytes();
+        let bytes = crate::doc::canonical::to_string(&f.to_json()).into_bytes();
+        let one = (id, &bytes[..]);
+        if !(self.project).grow(part, &mut pieces, one, &list_bytes, items) {
+            return Ok(false);
+        }
+        let root = self.root().to_path_buf();
+        for (path, bytes) in [
+            (crate::doc::project::feature_path(&root, part, id), bytes),
+            (crate::doc::project::part_path(&root, part), list_bytes),
+        ] {
+            let rel = self.rel(&path);
+            let bytes = Bytes::from(bytes);
+            self.fresh.lay(&rel, Arc::clone(&bytes));
+            if let Sink::Capture { writes, .. } = &mut self.sink {
+                writes.insert(rel, Some(bytes));
+            }
+        }
+        self.after_change();
+        // The files read whole again say the same.
+        debug_assert!(
+            (self.project.pieces(&self.files(), part)).is_some_and(|p| p == pieces)
+                && self.project.parts[part]
+                    .file
+                    .as_ref()
+                    .is_ok_and(|f| { crate::doc::canonical::to_string(&f.to_json()) == list }),
+            "{part} grown by {id} isn't what its files hold"
+        );
+        g.epoch = self.epoch;
+        g.pieces = Some(pieces);
+        g.list = Some(list);
+        match f {
+            Feature::Instance(i) => {
+                g.placeable.insert((i.part.clone(), i.rev.clone()));
+                if let Some(s) = &mut g.scope {
+                    s.stored(i.pose.origin_m);
+                }
+            }
+            Feature::Mate(m) => crate::mate::joined(&mut g, id, m),
+            _ => g.scope = None,
+        }
+        self.growing = Some(g);
+        #[cfg(test)]
+        crate::growing::testing::GREW.set(crate::growing::testing::GREW.get() + 1);
+        Ok(true)
     }
 
     /// The features noted to be judged for having no effect, taken.
@@ -2447,7 +2573,7 @@ mod tests {
         assert!(s.project().parts.contains_key(&id("p")));
     }
 
-    use crate::doc::files::{Feature, Manifest, PartFile, Placement, Primitive, PrimitiveType};
+    use crate::doc::files::{Manifest, Placement, Primitive, PrimitiveType};
     use crate::doc::project::{MANIFEST, feature_path, part_path, write_json};
     use crate::error::Code;
     use crate::rebuild::rebuild_part;
