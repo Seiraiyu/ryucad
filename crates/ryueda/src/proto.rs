@@ -4334,6 +4334,11 @@ pub const OWN_DRY: [&str; 13] = [
 const OWN_BRIEF: [&str; 4] = ["board.drc", "board.lint", "sim.run", "check"];
 
 impl Call {
+    /// Whether it writes the project's files; a dry run doesn't.
+    pub fn writes(&self) -> bool {
+        self.req.mutates() && !self.preview.dry_run
+    }
+
     /// Reads a request and its preview from its method and params.
     pub fn from_rpc(method: &str, params: Option<Value>) -> Result<Call> {
         let mut params = params.unwrap_or_else(|| json!({}));
