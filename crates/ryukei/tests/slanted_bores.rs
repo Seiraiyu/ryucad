@@ -14,6 +14,16 @@ use ryukei::name::OpKey;
 use ryukei::primitive;
 use ryukei::topo::Body;
 
+type Shape = fn(OpKey, f64, f64, &Rigid) -> Body;
+
+fn cylinder(key: OpKey, r: f64, h: f64, at: &Rigid) -> Body {
+    primitive::cylinder(key, r, h, at).unwrap().0
+}
+
+fn cone(key: OpKey, r: f64, h: f64, at: &Rigid) -> Body {
+    primitive::cone(key, r, h, at).unwrap().0
+}
+
 fn volume(b: &Body) -> f64 {
     let opts = MassOptions {
         chord: Some(1e-2),
@@ -136,4 +146,48 @@ fn a_half_millimetre_hole_through_a_cone() {
     // summed, without the kernel.
     let summed = 1.44247196036e-8;
     assert!((common / summed - 1.0).abs() < 1e-5, "{common} of {summed}");
+}
+
+/// A part and a tool, each its radius and height about its own middle,
+/// and the tool's origin, axis and x axis.
+type Leaning = (
+    &'static str,
+    (Shape, [f64; 2]),
+    (Shape, [f64; 2]),
+    [f64; 3],
+    [f64; 3],
+    [f64; 3],
+);
+
+#[rustfmt::skip]
+const LEANING: [Leaning; 5] = [
+    ("seed 41, pose 208", (cylinder, [0.02969419027453139, 0.11351010216064271]), (cone, [0.00011714328515836422, 0.09410492345233998]),
+        [-0.015007381307434684, 0.025622713407313726, 0.010790628438051187], [0.013034183232064471, 0.03647727573782195, -0.9992494775691504], [0.7327016211766139, 0.679681626439052, 0.03436889591370204]),
+    ("seed 41, pose 308", (cylinder, [0.03816898614314346, 0.14346815941148416]), (cone, [0.0026989470627900515, 0.17810807494225664]),
+        [0.019684710611935028, -0.032701432251812, 0.03674081682201093], [-0.13643844028294558, -0.09884253580414892, -0.9857051816486321], [-0.7049277143770631, 0.708783933831882, 0.026500049904329505]),
+    ("seed 42, pose 21", (cylinder, [0.09233784538999613, 0.27524865379219826]), (cone, [0.00596046283476883, 0.3591635077687737]),
+        [0.004680916003730134, 0.09221912337814134, 0.06604742983296405], [-0.10556543174221282, 0.029547844470237394, -0.9939732715260722], [0.7739518876568044, -0.6251730714335538, -0.10078247043412858]),
+    ("seed 42, pose 472", (cone, [0.015442712926987704, 0.03696963094793559]), (cylinder, [7.870911625070414e-5, 0.11686018092204789]),
+        [-0.004674654523273883, -0.013377969289882854, -0.015440793757413213], [0.4023071255072772, 0.2337030365233807, 0.8851733544825123], [-0.8630615047701002, 0.4193575180872092, 0.28153882682093134]),
+    ("seed 42, pose 498", (cone, [0.023013526304118678, 0.053807865801443665]), (cylinder, [0.0001962179864617429, 0.1757149996125886]),
+        [0.0012484877293793496, 0.0035684231534109066, 0.018064698457594442], [0.11596447358417736, 0.40237960648968873, -0.9080985040993891], [-0.6431075908363714, -0.6663322600138489, -0.37737772307526957]),
+];
+
+/// Thin tools leaning through a cylinder and a cone. With #2355's fix and
+/// not #2583's, every boolean of them had the right shape and an edge that
+/// turned back two or three times; seven had been refused before (#2696's
+/// review).
+#[test]
+fn thin_tools_leaning_through_leave_no_edge_turned_back() {
+    for (name, (part, [pr, ph]), (tool, [tr, th]), o, z, x) in LEANING {
+        let v = |[a, b, c]: [f64; 3]| Vector3::new(a, b, c);
+        let middle = |h: f64| Rigid::translation(Vector3::new(0.0, 0.0, -h / 2.0));
+        let part = part(OpKey(1), pr, ph, &middle(ph));
+        let tool = tool(OpKey(5), tr, th, &middle(th));
+        let place = Rigid::from_frame(&Frame::new(Point3::ORIGIN + v(o), v(z), v(x)).unwrap());
+        for op in [BooleanOp::Subtract, BooleanOp::Intersect, BooleanOp::Unite] {
+            println!("{name}, {op:?}");
+            sound(&run(op, &part, &tool, place), 1e-4);
+        }
+    }
 }
