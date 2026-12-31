@@ -6618,10 +6618,12 @@ pub fn connect_off_centre(
                 board,
                 vec![track.clone()],
                 format!(
-                    "track {} touches {to} on {name} {} µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+                    "track {} touches {to} on {name}, its nearest end or bend {} µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
                     t.id,
                     off_nm / 1_000
                 ),
+                // `off_nm` is that point's distance, never the track's own
+                // (#2489): Allegro joins a track at a point of it.
                 json!({"to": to, "layer": name, "at": [x, y], "off_nm": off_nm}),
             ));
         }

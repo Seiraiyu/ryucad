@@ -279,6 +279,23 @@ impl Session {
         self
     }
 
+    /// A budget of `max` bytes for a session that has none (no daemon's),
+    /// until [`Session::hold_everything`]; whether it was given one. Passing
+    /// it says nothing: nobody set it.
+    pub(crate) fn hold_within(&mut self, max: u64) -> bool {
+        if self.store.budget.on() {
+            return false;
+        }
+        self.store.budget.max = max;
+        self.store.budget.too_small = true;
+        true
+    }
+
+    /// Takes [`Session::hold_within`]'s budget away.
+    pub(crate) fn hold_everything(&mut self) {
+        self.store.budget = Default::default();
+    }
+
     /// Lets go of what the budget doesn't cover, once a request has
     /// answered: past it, the revisions' sessions let go of their parts'
     /// rebuilds first, then this one of its parts', least recently used
