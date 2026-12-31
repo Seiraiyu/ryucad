@@ -24,6 +24,13 @@ jobs:
       - name: clippy
         if: ${{ !cancelled() }}
         run: cargo clippy -p ryu-git -p ryueda -p ryueda-app --all-targets --keep-going -- -D warnings
-      - name: the parts the trial changes
-        if: ${{ !cancelled() }}
-        run: cargo test -p ryueda --lib -- git:: board::scene pdm:: session:: server::
+  tests:
+    name: the parts the trial changes
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - name: tests
+        run: |
+          cargo test -p ryueda --lib -- git:: board::scene pdm:: session:: server::
