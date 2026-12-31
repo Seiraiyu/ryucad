@@ -1756,7 +1756,7 @@ fn faults_of(f: &[Fault]) -> String {
 }
 
 /// Where a placement puts its part.
-fn place_of(pl: &super::file::Placement) -> Place {
+pub(crate) fn place_of(pl: &super::file::Placement) -> Place {
     Place {
         at: Point::new(pl.at[0], pl.at[1]),
         rot: Mdeg::new(pl.rotation_mdeg),

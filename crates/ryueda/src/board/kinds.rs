@@ -1,10 +1,19 @@
 //! The rule catalogue (design 1360, ryueda 16.A; #1577): every rule kind
 //! a board's rules hold, with its unit, scopes, the DRC codes that judge
 //! it and its Altium, Allegro and KiCad names; and Altium's and Allegro's
-//! rule types, each covered, planned in a named plan, or not applicable
-//! with a reason. 16.J completes it: no row left planned. The rows are
-//! #1577's two tables (the owner's, ryueda 0.3.1); 16.J checks them
-//! against Altium's and Cadence's documentation and quotes it here.
+//! rule types, each covered, not applicable with a reason, or not covered
+//! yet with its issue's number. The rows are #1577's two tables (the
+//! owner's, ryueda 0.3.1), then checked (ryueda 16.J):
+//!
+//! - Altium's against the index of its documentation,
+//!   altium.com/documentation/altium-designer/pcb/design-rule-types (2026-10-13,
+//!   65 types), and its Electrical (2026-11-26), Routing and Testpoint
+//!   (2026-10-13), Manufacturing (2026-10-19) and High Speed (2026-10-25)
+//!   pages. The other categories were read from the index alone.
+//! - Allegro's electrical rows against FlowCAD's application note
+//!   "Electrical Constraining, Setup & Basics", V2.0 (2021-08-09).
+//!   Cadence's own reference wasn't reachable, so the other Allegro rows
+//!   were checked against nothing but #1577's table.
 
 use serde::Serialize;
 
@@ -100,7 +109,7 @@ pub const CATALOGUE: &[Kind] = &[
         "Same-net spacing",
         "length",
         Pair,
-        &[],
+        &["drc_same_net_spacing"],
         Pairwise,
         &["Clearance (same net)"],
         &["Same Net Spacing"],
@@ -111,11 +120,11 @@ pub const CATALOGUE: &[Kind] = &[
         "Vias in SMD pads",
         "forbidden|filled|allowed",
         Single,
-        &[],
+        &["drc_via_in_pad"],
         Pairwise,
         &["Vias Under SMD"],
         &["Allow via-in-pad", "Allow pad-pad connect"],
-        &[],
+        &["physical_clearance", "physical_hole_clearance"],
     ),
     k(
         "mask.expansion",
@@ -491,13 +500,14 @@ pub const CATALOGUE: &[Kind] = &[
         &["Differential pair primary gap"],
         &["diff_pair_gap"],
     ),
+    // The router's and the track commands'; no DRC rule judges it (#2385).
     k(
         "pair.width",
         "Pair width",
         "length",
         Single,
-        &["drc_track_width"],
-        Whole,
+        &[],
+        Not,
         &["Differential Pairs Routing"],
         &["Line width"],
         &["track_width"],
@@ -667,13 +677,14 @@ pub const CATALOGUE: &[Kind] = &[
         &["Impedance"],
         &[],
     ),
+    // The router's and the track commands'; no DRC rule judges it (#2385).
     k(
         "layer.track_width",
         "A class's width on a layer",
         "length",
         Class,
-        &["drc_track_width"],
-        PerObject,
+        &[],
+        Not,
         &["Width (layer)"],
         &["Line width by layer"],
         &["track_width"],
@@ -689,13 +700,14 @@ pub const CATALOGUE: &[Kind] = &[
         &[],
         &["diff_pair_gap"],
     ),
+    // The router's and the track commands'; no DRC rule judges it (#2385).
     k(
         "layer.pair.width",
         "A class's pair width on a layer",
         "length",
         Class,
-        &["drc_track_width"],
-        PerObject,
+        &[],
+        Not,
         &["Differential Pairs Routing"],
         &[],
         &["track_width"],
@@ -919,7 +931,7 @@ pub const CATALOGUE: &[Kind] = &[
         PerObject,
         &[],
         &["Route / via keepouts in packages, routing under parts"],
-        &[],
+        &["disallow"],
     ),
     // `part_classes`: none until defined, but the built-in
     // ryueda-fine-pitch (pitch under 0.8 mm).
@@ -971,7 +983,7 @@ pub const CATALOGUE: &[Kind] = &[
         PerObject,
         &["Routing Layers"],
         &["Min/max routing layer", "Allow etch on subclass"],
-        &[],
+        &["disallow"],
     ),
     k(
         "via_styles",
@@ -993,7 +1005,7 @@ pub const CATALOGUE: &[Kind] = &[
         Whole,
         &["Maximum Via Count"],
         &["Max via count"],
-        &[],
+        &["via_count"],
     ),
     k(
         "corners",
@@ -1200,8 +1212,9 @@ pub const CATALOGUE: &[Kind] = &[
 #[derive(Clone, Copy, Debug)]
 pub enum Status {
     Covered(&'static [&'static str]),
-    Planned(&'static str),
     NotApplicable(&'static str),
+    /// Not checked yet: the open issue that asks for it.
+    NotYet(u32),
 }
 
 /// Altium Designer's PCB rule types (#1577's table): name, category, status.
@@ -1238,11 +1251,7 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
         "Electrical",
         Status::Covered(&["creepage"]),
     ),
-    (
-        "Width",
-        "Routing",
-        Status::Covered(&["track_width", "layer.track_width"]),
-    ),
+    ("Width", "Routing", Status::Covered(&["track_width"])),
     (
         "Routing Topology",
         "Routing",
@@ -1274,13 +1283,21 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
     (
         "Differential Pairs Routing",
         "Routing",
-        Status::Covered(&["pair.gap", "pair.width", "pair.uncoupled_max"]),
+        Status::Covered(&["pair.gap", "pair.uncoupled_max"]),
     ),
     ("SMD To Corner", "SMT", Status::Covered(&["smd_to_corner"])),
     (
         "SMD To Plane",
         "SMT",
         Status::Covered(&["smd_to_plane_max"]),
+    ),
+    // Three of Altium's index that #1577's table lacks (ryueda 16.J).
+    ("Routing Neck-Down", "Routing", Status::NotYet(2382)),
+    ("Z-Axis Clearance", "Electrical", Status::NotYet(2383)),
+    (
+        "Wire Bonding",
+        "Routing",
+        Status::NotApplicable("a ryueda board holds no bond wires"),
     ),
     ("SMD Neck-Down", "SMT", Status::Covered(&["smd_neck"])),
     ("SMD Entry", "SMT", Status::Covered(&["smd_entry"])),
@@ -1344,7 +1361,7 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
         "Minimum Annular Ring",
         "Manufacturing",
         Status::NotApplicable(
-            "the preset's floor, always judged (drc_annular_ring); 16.J decides whether a scope may raise it",
+            "the preset's floor for the whole board, always judged (drc_annular_ring): no scope raises it",
         ),
     ),
     (
@@ -1498,7 +1515,8 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
         "Physical",
         Status::Covered(&["track_width"]),
     ),
-    ("Neck width/length", "Physical", Status::Covered(&["neck"])),
+    // `neck` is the router's; no DRC rule judges it (#2382).
+    ("Neck width/length", "Physical", Status::NotYet(2382)),
     (
         "Vias list per class",
         "Physical",
@@ -1575,6 +1593,11 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
         "Max via count",
         "Electrical",
         Status::Covered(&["vias_max"]),
+    ),
+    (
+        "Same via count across nets",
+        "Electrical",
+        Status::NotYet(2384),
     ),
     (
         "Impedance",
@@ -1750,11 +1773,11 @@ pub fn json(only: Option<&str>) -> serde_json::Value {
         Status::Covered(keys) => {
             json!({"rule": name, "category": cat, "status": "covered", "keys": keys})
         }
-        Status::Planned(p) => {
-            json!({"rule": name, "category": cat, "status": "planned", "plan": p})
-        }
         Status::NotApplicable(why) => {
             json!({"rule": name, "category": cat, "status": "not_applicable", "reason": why})
+        }
+        Status::NotYet(issue) => {
+            json!({"rule": name, "category": cat, "status": "not_covered_yet", "issue": issue})
         }
     };
     let kinds: Vec<&Kind> = CATALOGUE
@@ -1832,37 +1855,8 @@ mod tests {
         }
     }
 
-    /// ryueda 16.F: every row its plan named is covered, or why not.
     #[test]
-    fn no_row_is_planned_for_16f() {
-        for (name, _, st) in ALTIUM.iter().chain(ALLEGRO.iter()) {
-            assert!(
-                !matches!(st, Status::Planned("16.F")),
-                "{name} is still planned for 16.F"
-            );
-        }
-    }
-
-    /// ryueda 16.G: the testpoint and SI rows are covered, Supply Nets and
-    /// Signal Stimulus configuration.
-    #[test]
-    fn no_row_is_planned_for_16g() {
-        for (name, _, st) in ALTIUM.iter().chain(ALLEGRO.iter()) {
-            assert!(
-                !matches!(st, Status::Planned("16.G")),
-                "{name} is still planned for 16.G"
-            );
-        }
-    }
-
-    #[test]
-    fn no_row_is_left_planned_for_16e() {
-        for (name, _, st) in ALTIUM.iter().chain(ALLEGRO.iter()) {
-            assert!(
-                !matches!(st, Status::Planned("16.E")),
-                "{name} is still planned for 16.E"
-            );
-        }
+    fn the_placement_kinds_are_here() {
         for key in [
             "component_spacing",
             "orientations",
@@ -1996,7 +1990,7 @@ mod tests {
     }
 
     #[test]
-    fn every_altium_and_allegro_row_is_covered_planned_or_not_applicable() {
+    fn every_altium_and_allegro_rule_has_a_row() {
         for (name, _, st) in ALTIUM.iter().chain(ALLEGRO) {
             match st {
                 Status::Covered(keys) => {
@@ -2008,15 +2002,33 @@ mod tests {
                         );
                     }
                 }
-                Status::Planned(plan) => assert!(
-                    // ryueda 16.D: nothing waits for 16.C or 16.D any more;
-                    // 16.G: nor for 16.G.
-                    ["16.E", "16.F", "16.J", "17"].contains(plan),
-                    "{name}: {plan}"
-                ),
                 Status::NotApplicable(why) => assert!(!why.is_empty(), "{name}"),
+                Status::NotYet(issue) => assert!(*issue > 0, "{name} names no issue"),
             }
         }
         assert!(ALTIUM.len() >= 50 && ALLEGRO.len() >= 30, "#1577's tables");
+        // Altium's documentation's index (2026-10-13), each type its row's
+        // but for its spelling, and an edge's its rule's.
+        const INDEX: &str = "Clearance; Creepage Distance; Modified Polygon; Short-Circuit; \
+            Un-Connected Pin; Un-Routed Net; Z-Axis Clearance; Differential Pairs Routing; Fanout Control; \
+            Routing Corners; Routing Layers; Routing Neck-Down; Routing Priority; Routing Topology; \
+            Routing Via Style; Width; Wire Bonding; SMD Entry; SMD Neck-Down; SMD To Corner; SMD To Plane; \
+            Paste Mask Expansion; Solder Mask Expansion; Polygon Connect Style; \
+            Power Plane Clearance; Power Plane Connect Style; Fabrication Testpoint Style; \
+            Fabrication Testpoint Usage; Assembly Testpoint Style; Assembly Testpoint Usage; \
+            Acute Angle; Board Outline Clearance; Hole Size; Hole To Hole Clearance; \
+            Layer Pairs; Minimum Annular Ring; Minimum Solder Mask Sliver; Net Antennae; \
+            Silk To Silk Clearance; Silk To Solder Mask Clearance; Daisy Chain Stub Length; \
+            Length; Matched Lengths; Max Via Stub Length (Back Drilling); Maximum Via Count; \
+            Parallel Segment; Return Path; Vias Under SMD; Component Clearance; \
+            Component Orientations; Height; Nets to Ignore; Permitted Layers; Room Definition; \
+            Flight Time; Impedance; Overshoot / Undershoot; Signal Top / Base Value; \
+            Signal Stimulus; Slope; Supply Nets";
+        for name in INDEX.split("; ") {
+            assert!(
+                ALTIUM.iter().any(|(n, ..)| *n == name),
+                "Altium's {name} has no row"
+            );
+        }
     }
 }

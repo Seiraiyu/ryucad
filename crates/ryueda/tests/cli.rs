@@ -326,6 +326,84 @@ fn open_starts_the_app_named_by_ryueda_app() {
     assert_eq!(v["error"]["code"], "app_not_installed");
 }
 
+/// #1904: a window that never came is said, in the app's own words; an
+/// app that ends well at once, or stays, is opened.
+#[test]
+fn open_refuses_with_the_apps_own_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    std::fs::create_dir_all(&run).unwrap();
+    let open = |name: &str, unix: &str, windows: &str| {
+        let app = if cfg!(windows) {
+            let p = dir.path().join(format!("{name}.cmd"));
+            std::fs::write(&p, windows).unwrap();
+            p
+        } else {
+            let p = dir.path().join(name);
+            #[cfg(unix)]
+            ryu_doc::testing::write_program(&p, unix);
+            let _ = unix;
+            p
+        };
+        let out = ryueda(&run)
+            .current_dir(dir.path())
+            .env("RYUEDA_APP", &app)
+            .args(["open"])
+            .output()
+            .unwrap();
+        parse(out, dir.path())
+    };
+    let (code, v) = open(
+        "says",
+        "#!/bin/sh\necho 'some warning' >&2\necho \"ryueda-app: No display to open a window on ($RYUEDA_OPENED_BY)\" >&2\nexit 1\n",
+        "@echo some warning 1>&2\r\n@echo ryueda-app: No display to open a window on (%RYUEDA_OPENED_BY%) 1>&2\r\n@exit /b 1\r\n",
+    );
+    assert_eq!(code, 4, "{v}");
+    let e = &v["error"];
+    assert_eq!(e["code"], "app_failed", "{v}");
+    assert_eq!(e["message"], "No display to open a window on (cli)", "{v}");
+    assert_eq!(e["details"]["exit_code"], 1, "{v}");
+    let (code, v) = open("mute", "#!/bin/sh\nexit 7\n", "@exit /b 7\r\n");
+    assert_eq!(code, 4, "{v}");
+    assert_eq!(
+        v["error"]["message"], "ryueda-app exited at once (code 7)",
+        "{v}"
+    );
+    let (code, v) = open("hands-over", "#!/bin/sh\nexit 0\n", "@exit /b 0\r\n");
+    assert_eq!(code, 0, "{v}");
+    // One that stays: opened after the wait, still running, and still
+    // able to write to its stderr.
+    let done = dir.path().join("done");
+    let (code, v) = open(
+        "stays",
+        &format!(
+            "#!/bin/sh\nsleep 4\necho late >&2 && echo yes > '{}'\n",
+            done.display()
+        ),
+        &format!(
+            "@ping -n 5 127.0.0.1 >nul\r\n@echo late 1>&2\r\n@echo yes> \"{}\"\r\n",
+            done.display()
+        ),
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["result"]["opened"], "new");
+    assert!(!done.exists(), "open waited for the app to end");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !done.is_file() {
+        assert!(std::time::Instant::now() < end, "the app was stopped");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    #[cfg(unix)]
+    assert!(
+        std::fs::read_dir(&run).unwrap().all(|f| !f
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("open")),
+        "the app's stderr file is left behind"
+    );
+}
+
 #[test]
 fn version_names_ryueda() {
     let out = Command::cargo_bin("ryueda")
@@ -656,6 +734,70 @@ fn undo_runs_dry() {
     assert_ne!(ryueda_files(&p.daemon.join("board")), before);
 }
 
+/// #2566: these wrote unlisted, so undo had nothing of theirs to undo.
+#[test]
+fn title_blocks_and_locks_run_dry_and_undo() {
+    let p = Pair::with_resistor();
+    let organisation = "{\"format\":1,\"kind\":\"ryueda.style\"}\n";
+    p.write("passives/style.json", organisation);
+    p.write(
+        "board/acme.json",
+        r#"{"name": "Acme", "variants": {"first": {"size": [100000000, 20000000], "cells": [{"rect": [0, 0, 60000000, 20000000], "label": "TITLE", "text": "{title}", "size": 3500000}]}}}"#,
+    );
+    // Each written with its --dry-run (`every_write_has_a_dry_run_entry`),
+    // then run without it.
+    let steps: [(&str, &[&str]); 6] = [
+        (
+            "board",
+            &[
+                "title-block",
+                "put",
+                "acme",
+                "--json",
+                "@acme.json",
+                "--dry-run",
+            ],
+        ),
+        (
+            "board",
+            &["style", "title-block", "set", "title=T", "--dry-run"],
+        ),
+        (
+            "board",
+            &["style", "title-block", "unset", "title", "--dry-run"],
+        ),
+        ("board", &["title-block", "remove", "acme", "--dry-run"]),
+        (
+            "passives",
+            &["style", "lock", "title_block.organisation", "--dry-run"],
+        ),
+        (
+            "passives",
+            &["style", "unlock", "title_block.organisation", "--dry-run"],
+        ),
+    ];
+    for (sub, dry) in steps {
+        let args = &dry[..dry.len() - 1];
+        let run = |args: &[&str]| {
+            let (code, v) = p.run_in(&p.daemon, sub, args);
+            assert_eq!(code, 0, "{args:?}: {v}");
+            v["result"].clone()
+        };
+        let files = || ryueda_files(&p.daemon.join(sub));
+        let before = files();
+        let v = run(dry);
+        assert_eq!(v["dry_run"], json!(true), "{args:?}: {v}");
+        assert!(files() == before, "{args:?} --dry-run wrote");
+        run(args);
+        let after = files();
+        assert!(after != before, "{args:?} wrote nothing");
+        run(&["undo"]);
+        assert!(files() == before, "undo left something of {args:?}");
+        run(&["redo"]);
+        assert!(files() == after, "redo left out something of {args:?}");
+    }
+}
+
 /// ryueda 15.A: a library write that moves a board's DRC answers each
 /// board's delta in `checks.boards`; any write answers `checks`.
 #[test]
@@ -877,6 +1019,34 @@ const WRITES: &[(&str, Dry)] = &[
     (
         "style.palette",
         Dry::Run(&["style", "palette", "set", "accent", "#ff0000/#ff8888"]),
+    ),
+    (
+        "style.lock",
+        Dry::Covered(
+            "title_blocks_and_locks_run_dry_and_undo",
+            &["style", "lock"],
+        ),
+    ),
+    (
+        "style.title_block.set",
+        Dry::Covered(
+            "title_blocks_and_locks_run_dry_and_undo",
+            &["style", "title-block", "set"],
+        ),
+    ),
+    (
+        "title_block.put",
+        Dry::Covered(
+            "title_blocks_and_locks_run_dry_and_undo",
+            &["title-block", "put"],
+        ),
+    ),
+    (
+        "title_block.remove",
+        Dry::Covered(
+            "title_blocks_and_locks_run_dry_and_undo",
+            &["title-block", "remove"],
+        ),
     ),
     ("rail.delete", Dry::Run(&["rail", "delete", "spare_rail"])),
     (
@@ -2497,7 +2667,8 @@ fn the_clis_absolute_paths_are_the_path_params() {
 fn every_write_has_a_dry_run_entry() {
     let proto = include_str!("../src/proto.rs");
     let at = proto.find("    pub fn mutates(&self) -> bool {").unwrap();
-    let body = &proto[at..at + proto[at..].find("\n    }\n").unwrap()];
+    // The writes come first; the reads are named after them (#2566).
+    let body = &proto[at..at + proto[at..].find("// These read.").unwrap()];
     let mut renames = std::collections::BTreeMap::new();
     let lines: Vec<&str> = proto.lines().collect();
     for (i, l) in lines.iter().enumerate() {
@@ -20060,6 +20231,24 @@ fn a_designator_is_placed_in_board_coordinates() {
         ],
         "usage",
         2,
+    );
+    // #1946: a batch says so of its own op.
+    let ops = json!([{"ref": "R2", "ref_at": ["1", "1"], "ref_at_board": ["1", "1"]}]).to_string();
+    let e = p.fails(
+        &["board", "place", "main", "--ops", &ops],
+        "invalid_param",
+        1,
+    );
+    assert!(e.to_string().contains("ref_at_board"), "{e}");
+    // On the bottom, turned: a quarter turn of the mirrored part.
+    let ops = json!([{"ref": "R2", "side": "bottom", "rotation": "90",
+                      "ref_at_board": ["20", "15"]}])
+    .to_string();
+    let v = p.ok(&["board", "place", "main", "--ops", &ops]);
+    assert_eq!(
+        v["placed"][0]["fields"]["reference"]["at"],
+        json!([-5_000_000, -6_000_000]),
+        "{v}"
     );
 }
 

@@ -338,7 +338,7 @@ pub fn read_with_board(path: &Path, pcb: &Path, job: &Job) -> Result<(Import, Ve
     for (i, o) in board_only_at.into_iter().zip(extra) {
         occ[i] = Some(o);
     }
-    let b = build_board(
+    let mut b = build_board(
         &doc,
         &bsource,
         &bstem,
@@ -348,6 +348,15 @@ pub fn read_with_board(path: &Path, pcb: &Path, job: &Job) -> Result<(Import, Ve
         &placed,
         &occ,
         &design.rails,
+        &mut notes,
+    );
+    crate::ipc2581::impedance::apply(
+        &doc,
+        &layers,
+        &crate::ipc2581::by_refdes(&placed, &occ),
+        &mut design,
+        &mut b,
+        &bsource,
         &mut notes,
     );
     for (k, f) in fps {

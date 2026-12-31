@@ -420,6 +420,13 @@ pub fn design_with(
         let (added, reused) = planned.tally.get(k).cloned().unwrap_or_default();
         json!({"added": added, "reused": reused})
     };
+    // The checks the source had turned off, by board (ryueda 16.J).
+    let checks_off: BTreeMap<&Id, &Vec<String>> = boards
+        .iter()
+        .zip(model.boards.values())
+        .filter(|(_, b)| !b.checks_off.is_empty())
+        .map(|(id, b)| (id, &b.checks_off))
+        .collect();
     let mut notes = model.clone();
     notes.notes.extend(planned.notes.iter().cloned());
     notes
@@ -432,6 +439,7 @@ pub fn design_with(
         "revision": session.project().revision,
         "design": design,
         "boards": boards,
+        "checks_off": checks_off,
         "record": rec_path,
         "files": rec.files.keys().collect::<Vec<_>>(),
         "written": written.keys().collect::<Vec<_>>(),
@@ -962,6 +970,8 @@ pub fn check_with(session: &Session, name: &str, job: &Job, read: Reader) -> Res
             .map(|n| n.0.clone()),
     );
     let (mut opens, mut shorts) = (Vec::new(), Vec::new());
+    // The codes each board has turned off now, whoever did (ryueda 16.J).
+    let mut off: BTreeMap<Id, Vec<&String>> = BTreeMap::new();
     // Every board's findings now, for what the source carried (22.C).
     let mut here_all: Vec<crate::board::drc::Finding> = Vec::new();
     for (n, k) in model.boards.keys().enumerate() {
@@ -973,6 +983,16 @@ pub fn check_with(session: &Session, name: &str, job: &Job, read: Reader) -> Res
             opens.push(json!({"board": bid, "missing": true}));
             continue;
         };
+        let rules = nb.rules.as_ref().and_then(|l| l.item.as_ref().ok());
+        let codes: Vec<&String> = rules
+            .into_iter()
+            .flat_map(|r| &r.severity)
+            .filter(|(_, l)| **l == crate::board::rules::Level::Off)
+            .map(|(c, _)| c)
+            .collect();
+        if !codes.is_empty() {
+            off.insert(bid.clone(), codes);
+        }
         let src = crate::board::drc::check(&view, sb)?.findings;
         let here = crate::board::drc::check(now, nb)?.findings;
         let (o, s) = copper_differs(&src, &here);
@@ -987,6 +1007,9 @@ pub fn check_with(session: &Session, name: &str, job: &Job, read: Reader) -> Res
         "netlist": {"differs": crate::fault::list(&differs)},
         "copper": {"opens": opens, "shorts": shorts},
     });
+    if !off.is_empty() {
+        answer["off"] = json!(off);
+    }
     // ryueda 22.C (#1552): the source's findings still carried, worse,
     // cleared, and the findings new since the import; `ok` doesn't judge
     // them (DRC does).

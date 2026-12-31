@@ -192,6 +192,20 @@ fn shown(h: &mut Harness<'static, App>, label: &str) {
     panic!("{label} never showed");
 }
 
+/// [`shown`], for what the daemon has to answer first.
+#[track_caller]
+fn shown_soon(h: &mut Harness<'static, App>, label: &str) {
+    let t = Instant::now();
+    while h.query_by_label(label).is_none() {
+        assert!(
+            t.elapsed() < Duration::from_secs(30),
+            "{label} never showed"
+        );
+        h.step();
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}
+
 fn click(h: &Harness<'static, App>, pos: egui::Pos2) {
     h.event(egui::Event::PointerMoved(pos));
     for pressed in [true, false] {
@@ -6712,6 +6726,60 @@ fn a_section_plane_is_dragged_by_its_arrow_and_written_once() {
     }
 }
 
+/// ryucad 59.C: planes are chosen, flipped and removed by their rows, and
+/// the chosen one's offset is typed below; all of it in View too, since a
+/// section changes only what this window shows.
+#[test]
+fn section_planes_are_worked_from_their_rows_in_view_too() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::new().with_part();
+    let mut h = viewing(&p);
+    frames(&mut h, loaded);
+    menu(&mut h, "View", "Section view");
+    shown(&mut h, "No section planes: the model is drawn whole.");
+    for (k, name) in ["XY", "YZ"].into_iter().enumerate() {
+        shown(&mut h, name);
+        h.get_all_by_label(name).last().unwrap().click();
+        frames(&mut h, |a| {
+            let ws = &a.opened().ws;
+            ws.idle() && ws.view.sections.planes.len() == k + 1
+        });
+    }
+    let planes = |h: &Harness<'static, App>| h.state().opened().ws.view.sections.planes.clone();
+    // The second is chosen; its row chooses the first.
+    shown(&mut h, "Plane 1");
+    h.get_by_label("Plane 1").click();
+    shown(&mut h, "plane 1 offset");
+    // Typed: the first moves and the second doesn't.
+    let second = planes(&h)[1];
+    h.get_by_label("plane 1 offset").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("2.5".into()));
+    h.key_press(egui::Key::Enter);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && (ws.view.sections.planes[0].offset() - 0.0025).abs() < 1e-9
+    });
+    assert_eq!(planes(&h)[1], second);
+    // Flipped from its row: the same plane, cutting the other side away.
+    let up = planes(&h)[0].normal[2];
+    h.get_by_label("Flip plane 1").click();
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && ws.view.sections.planes[0].normal[2] * up < 0.0
+    });
+    h.get_by_label("Remove plane 1").click();
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && ws.view.sections.planes.len() == 1
+    });
+    assert_eq!(planes(&h)[0], second);
+}
+
 /// The window's own participant, as the session reports it.
 fn human(p: &Project) -> serde_json::Value {
     p.ok(&["participants"])["participants"]
@@ -6877,6 +6945,119 @@ fn an_explode_is_chosen_and_played_from_its_tile() {
     });
 }
 
+/// The panel over `frame`'s explode `apart`: two steps, the first naming
+/// `gone` too, which `frame` doesn't place.
+fn exploded_bolts(p: &Project) {
+    p.ok(&[
+        "explode",
+        "save",
+        "frame",
+        "apart",
+        "--steps",
+        r#"[{"instances": ["b2", "gone"], "translate": [0, 0, 30]},
+            {"instances": ["b1", "b2"], "translate": [0, "-5 mm", 0]}]"#,
+    ]);
+}
+
+/// What the panels light up, and whether the last frames changed it.
+fn lit(h: &Harness<'static, App>) -> Vec<String> {
+    let ws = &h.state().opened().ws;
+    ws.model.lit.iter().map(|(r, _)| r.clone()).collect()
+}
+
+/// Every control's name in the window now.
+fn named(h: &Harness<'static, App>, label: &str) -> bool {
+    h.query_by_label(label).is_some()
+}
+
+/// ryucad 59.C: a step's row says what it moves in short, lights up
+/// exactly that, marks what its assembly no longer places, and is taken
+/// out by its own button.
+#[test]
+fn a_step_lights_what_it_moves_and_is_taken_out_from_its_row() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    exploded_bolts(&p);
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    menu(&mut h, "View", "Exploded view");
+    frames(&mut h, |a| a.opened().ws.assembly.explodes.list.len() == 1);
+    shown(&mut h, "apart");
+    h.get_by_label("apart").click();
+    shown(&mut h, "1, b2, gone, 1, Z +30");
+    h.get_by_label("1, b2, gone, 1, Z +30").hover();
+    h.run_steps(3);
+    assert_eq!(lit(&h), ["frame/b2"]);
+    h.get_by_label("2, b1, b2, 2, Y −5").hover();
+    h.run_steps(3);
+    assert_eq!(lit(&h), ["frame/b1", "frame/b2"]);
+    h.get_by_label("Remove step 1").click();
+    frames(&mut h, |a| {
+        let x = &a.opened().ws.assembly.explodes;
+        a.opened().ws.idle() && x.list[0].resolved.len() == 1
+    });
+    shown(&mut h, "1, b1, b2, 2, Y −5");
+    let left = &h.state().opened().ws.assembly.explodes.list[0];
+    assert!(left.warnings.is_empty(), "{:?}", left.warnings);
+    let away = h.state().opened().view.rect.center();
+    h.event(egui::Event::PointerMoved(away));
+    h.run_steps(2);
+    assert!(lit(&h).is_empty());
+}
+
+/// ryucad 59.C: in View the Explode tile plays and lights, and has no
+/// control that edits, not a greyed one; Direct edit has them all.
+#[test]
+fn the_explode_tile_edits_only_where_the_mode_allows() {
+    use egui_kittest::kittest::NodeT;
+    use ryucad_app::core::modes::Mode;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    exploded_bolts(&p);
+    let mut h = viewing(&p);
+    both_bolts(&mut h);
+    menu(&mut h, "View", "Exploded view");
+    frames(&mut h, |a| a.opened().ws.assembly.explodes.list.len() == 1);
+    shown(&mut h, "apart");
+    const EDITS: [&str; 2] = ["Add step from selection", "new explode's name"];
+    for e in EDITS {
+        assert!(!named(&h, e), "{e} in View");
+    }
+    h.get_by_label("apart").click();
+    shown(&mut h, "Collapse");
+    assert!(!named(&h, "Remove step 1") && !named(&h, EDITS[0]));
+    h.get_by_label("2, b1, b2, 2, Y −5").hover();
+    h.run_steps(3);
+    assert_eq!(lit(&h).len(), 2, "View lights parts too");
+    for mode in [Mode::Annotate, Mode::Edit] {
+        h.state_mut().opened_mut().ws.set_mode(mode);
+        frames(&mut h, |a| a.opened().ws.session.mode == mode);
+        shown(&mut h, "Remove step 2");
+        // Allowed, but nothing is selected.
+        let add =
+            |h: &Harness<'static, App>| h.get_by_label(EDITS[0]).accesskit_node().is_disabled();
+        assert!(add(&h), "{mode:?}");
+    }
+    // A bolt selected, it can be pressed, and Cancel takes it back.
+    (h.state_mut().opened_mut().ws)
+        .select(vec!["frame/b1".into()], ryucad::live::SelectMode::Replace);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && ws.myself().is_some_and(|m| m.selection.len() == 1)
+    });
+    h.run_steps(2);
+    h.get_by_label(EDITS[0]).click();
+    shown(&mut h, "Cancel step");
+    h.get_by_label("Cancel step").click();
+    shown(&mut h, EDITS[0]);
+}
+
 /// #1027: the Motion list follows the shown part: an assembly's motions,
 /// then, a plain part shown, none, never the assembly it listed last.
 #[test]
@@ -6900,7 +7081,7 @@ fn the_motion_list_follows_the_shown_part() {
     both_bolts(&mut h);
     menu(&mut h, "View", "Motion");
     frames(&mut h, |a| a.opened().ws.assembly.motions.list.len() == 1);
-    shown(&mut h, "Motions of frame");
+    shown(&mut h, "slam");
     p.ok(&["focus", "bolt"]);
     frames(&mut h, |a| {
         a.opened().ws.idle() && a.opened().ws.model.focus.as_deref() == Some("bolt")
@@ -6909,12 +7090,12 @@ fn the_motion_list_follows_the_shown_part() {
         &mut h,
         "Show an assembly to play its motions (View > Show).",
     );
-    assert!(h.query_by_label("Motions of frame").is_none());
+    assert!(!named(&h, "slam"));
     p.ok(&["focus", "frame"]);
     frames(&mut h, |a| {
         a.opened().ws.idle() && a.opened().ws.model.focus.as_deref() == Some("frame")
     });
-    shown(&mut h, "Motions of frame");
+    shown(&mut h, "slam");
 }
 
 #[test]
@@ -6997,6 +7178,11 @@ fn the_motion_tile_scrubs_plays_sweeps_and_shows_a_collision() {
             .abs()
             < 1e-9
     });
+    // The session has it too: said later, it would stop a play begun.
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && (ws.assembly.motions.shown.as_ref()).is_some_and(|s| s.fraction == 1.0)
+    });
     // Play, then Pause (the button says Pause from the next frame).
     shown(&mut h, "Play");
     h.get_by_label("Play").click();
@@ -7017,8 +7203,9 @@ fn the_motion_tile_scrubs_plays_sweeps_and_shows_a_collision() {
                 .as_ref()
                 .is_some_and(|w| w.loaded)
     });
-    shown(&mut h, "Show");
-    h.get_by_label("Show").click();
+    shown(&mut h, "Show b1/shank and b2/shank colliding");
+    h.get_by_label("Show b1/shank and b2/shank colliding")
+        .click();
     frames(&mut h, |a| a.opened().ws.idle());
     let f = h
         .state()
@@ -7030,6 +7217,124 @@ fn the_motion_tile_scrubs_plays_sweeps_and_shows_a_collision() {
         .unwrap();
     assert!((f - 0.85).abs() < 0.02, "{f}");
     assert!(x(&h) < rest - 0.03, "drawn at the contact");
+}
+
+/// ryucad 59.C: a drive's range is fields where the mode lets it be saved
+/// and the file's own text in View, where what was typed waits; its Now
+/// follows the slider; and a collision lights its two parts and no more.
+#[test]
+fn a_motion_s_ranges_are_fields_only_where_they_can_be_saved() {
+    use ryucad_app::core::modes::Mode;
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = two_bolts();
+    p.ok(&[
+        "motion",
+        "save",
+        "frame",
+        "slam",
+        "--steps",
+        "11",
+        "--drives",
+        r#"[{"instances": ["b2"], "translate": {"direction": [-1, 0, 0], "from": "0 mm", "to": "40 mm"}}]"#,
+    ]);
+    let mut h = window(&p);
+    both_bolts(&mut h);
+    menu(&mut h, "View", "Motion");
+    frames(&mut h, |a| a.opened().ws.assembly.motions.list.len() == 1);
+    shown(&mut h, "slam");
+    h.get_by_label("slam").click();
+    frames(&mut h, |a| a.opened().ws.assembly.motions.frames_current());
+    const TO: &str = "drive 1 translate to";
+    shown(&mut h, TO);
+    h.get_by_label(TO).click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("55 mm".into()));
+    h.run_steps(2);
+    let typed = |h: &Harness<'static, App>| {
+        let e = h.state().opened().ws.assembly.motions.editing.clone();
+        e.map(|e| e.ranges[0].to.clone())
+    };
+    assert_eq!(typed(&h).as_deref(), Some("55 mm"));
+    h.state_mut().opened_mut().ws.set_mode(Mode::View);
+    frames(&mut h, |a| a.opened().ws.session.mode == Mode::View);
+    shown(&mut h, "b2, translate, 0 mm, 40 mm, 0 mm");
+    assert!(!named(&h, TO) && !named(&h, "Save motion") && !named(&h, "motion steps"));
+    // Its value now is the slider's.
+    h.state_mut().opened_mut().ws.jump_motion(1.0);
+    shown(&mut h, "b2, translate, 0 mm, 40 mm, 40 mm");
+    // Sweep is a read: View has it.
+    h.get_by_label("Sweep").click();
+    frames(&mut h, |a| {
+        let w = a.opened().ws.assembly.motions.sweep.as_ref();
+        a.opened().ws.idle() && w.is_some_and(|w| w.loaded)
+    });
+    shown(&mut h, "Sweep again");
+    let row = {
+        let w = h
+            .state()
+            .opened()
+            .ws
+            .assembly
+            .motions
+            .sweep
+            .clone()
+            .unwrap();
+        assert_eq!(w.pairs.len(), 1);
+        format!("b1/shank and b2/shank, {:.1}%", w.pairs[0].t * 100.0)
+    };
+    h.get_by_label(&row).hover();
+    h.run_steps(3);
+    assert_eq!(lit(&h), ["frame/b1/shank", "frame/b2/shank"]);
+    h.state_mut().opened_mut().ws.set_mode(Mode::Edit);
+    frames(&mut h, |a| a.opened().ws.session.mode == Mode::Edit);
+    shown(&mut h, TO);
+    assert_eq!(
+        typed(&h).as_deref(),
+        Some("55 mm"),
+        "typed text is still there"
+    );
+    // An agent gives it a second drive, and takes it away once a range is
+    // typed for it (#2533): what was typed goes, and saving is safe.
+    let drives = |more: &str| {
+        let own = r#"{"instances": ["b2"], "translate": {"direction": [-1, 0, 0], "from": "0 mm", "to": "40 mm"}}"#;
+        let drives = format!("[{own}{more}]");
+        let args = ["motion", "save", "frame", "slam", "--steps", "11"];
+        p.ok(&[&args[..], &["--drives", &drives]].concat());
+    };
+    const SECOND: &str = "drive 2 translate to";
+    drives(
+        r#", {"instances": ["b1"], "translate": {"direction": "z", "from": "0 mm", "to": "10 mm"}}"#,
+    );
+    frames(&mut h, |a| {
+        let m = &a.opened().ws.assembly.motions;
+        m.editing.as_ref().is_some_and(|e| e.ranges.len() == 2)
+    });
+    // Room for both drives' rows in the bottom tile.
+    h.set_size(egui::vec2(1280.0, 1600.0));
+    shown(&mut h, SECOND);
+    assert_eq!(typed(&h).as_deref(), Some("40 mm"), "another set of drives");
+    h.get_by_label(SECOND).click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("20 mm".into()));
+    h.run_steps(2);
+    let e = h.state().opened().ws.assembly.motions.editing.clone();
+    assert_eq!(e.unwrap().ranges[1].to, "20 mm");
+    drives("");
+    frames(&mut h, |a| {
+        let m = &a.opened().ws.assembly.motions;
+        a.opened().ws.idle() && m.list[0].drives.as_array().unwrap().len() == 1
+    });
+    h.run_steps(2);
+    assert!(!named(&h, SECOND) && named(&h, TO));
+    h.get_by_label("Save motion").click();
+    frames(&mut h, |a| a.opened().ws.idle());
+    let e = h.state().opened().ws.assembly.motions.editing.clone();
+    assert_eq!(e.map(|e| e.ranges.len()), Some(1));
 }
 
 #[test]
@@ -8467,8 +8772,30 @@ fn a_forms_place_under_the_pointer_paints_its_faces() {
         let ws = &h.state().opened().ws;
         let want = ws.model.made.as_ref().unwrap().place_faces(place);
         assert!(!want.is_empty(), "{form}: {place} paints nothing");
-        assert_eq!(ws.model.form_hover, want, "{form}");
+        let lit: Vec<&String> = ws.model.lit.iter().map(|(r, _)| r).collect();
+        assert_eq!(lit, want.iter().collect::<Vec<_>>(), "{form}");
     }
+    // Ten frames at rest work nothing out again and keep the same list.
+    let built = h.state().opened().ws.hover.built;
+    let list = std::sync::Arc::clone(&h.state().opened().ws.model.lit);
+    for _ in 0..10 {
+        h.step();
+    }
+    let ws = &h.state().opened().ws;
+    assert_eq!(ws.hover.built, built);
+    assert!(std::sync::Arc::ptr_eq(&ws.model.lit, &list));
+    // Another tab over it: nothing stays lit, the pointer where it was.
+    show_tab(&mut h, "parameters");
+    h.run_steps(2);
+    assert!(h.state().opened().ws.model.lit.is_empty());
+    // Back, it lights again; off the row, it goes out.
+    show_tab(&mut h, "properties");
+    h.run_steps(3);
+    assert_eq!(*h.state().opened().ws.model.lit, *list);
+    let away = h.state().opened().view.rect.center();
+    h.event(egui::Event::PointerMoved(away));
+    h.run_steps(2);
+    assert!(h.state().opened().ws.model.lit.is_empty());
 }
 
 #[test]
@@ -10122,7 +10449,11 @@ fn a_saved_measurement_is_listed_and_its_failing_is_said() {
         rows.iter()
             .any(|r| r.name == "Clear above" && r.status == "pass")
     });
-    shown(&mut h, "Clear above");
+    shown(&mut h, "Clear above, 25 mm, ✓ at least 24");
+    // Pointed at, it lights the face it measures.
+    h.get_by_label("Clear above, 25 mm, ✓ at least 24").hover();
+    h.run_steps(3);
+    assert_eq!(lit(&h), ["p/base"]);
     // The base grows to 8 mm: 22 mm is under the range, and a toast says so.
     p.ok(&["feature", "edit", "p", "base", "--param", "z=8"]);
     frames(&mut h, |a| {
@@ -10135,11 +10466,34 @@ fn a_saved_measurement_is_listed_and_its_failing_is_said() {
             .any(|r| r.status == "fail")
     });
     shown(&mut h, "Clear above fails its range");
+    shown(&mut h, "Clear above, 22 mm, × at least 24");
+    // A range typed waits while another row is chosen (59.C).
+    // The tile opens in the short row at the window's foot.
+    h.set_size(egui::vec2(1600.0, 2000.0));
+    let other = ["measures", "save", "p/base", "@15,5,40", "--name", "Other"];
+    p.ok(&other);
+    shown_soon(&mut h, "Other, 32 mm, none");
+    h.get_by_label("Clear above, 22 mm, × at least 24").click();
+    shown(&mut h, "at least");
+    h.get_by_label("at least").click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text("21".into()));
+    h.run_steps(2);
+    let typed = |h: &Harness<'static, App>| h.get_by_label("at least").value();
+    assert_eq!(typed(&h).as_deref(), Some("21"));
+    h.get_by_label("Other, 32 mm, none").click();
+    h.run_steps(3);
+    assert_ne!(typed(&h).as_deref(), Some("21"));
+    h.get_by_label("Clear above, 22 mm, × at least 24").click();
+    h.run_steps(3);
+    assert_eq!(typed(&h).as_deref(), Some("21"));
+    h.get_by_label("Set range").click();
+    shown_soon(&mut h, "Clear above, 22 mm, ✓ at least 21");
 }
 
-/// #1366: in View the Measure window's Save and the Measures tile's
-/// Delete, Set range and Add to drawing are disabled, as every write
-/// control is; in Annotate the saved measurement's own controls are
+/// #1366: in View the Measure window's Save is disabled, and the Measures
+/// tile's Delete, Set range and Add to drawing aren't drawn (59.C); in Annotate the saved measurement's own controls are
 /// enabled (they annotate), and Add to drawing suggests.
 #[test]
 fn saved_measurements_are_gated_by_the_windows_mode() {
@@ -10197,19 +10551,22 @@ fn saved_measurements_are_gated_by_the_windows_mode() {
             .iter()
             .any(|r| r.name == "Clear above")
     });
-    shown(&mut h, "Clear above");
-    h.get_by_label("Range and drawing").click();
-    h.run_steps(2);
+    const DELETE: &str = "Delete Clear above";
+    shown(&mut h, "Show Clear above");
+    let row = h.state().opened().ws.view.measures.rows[0].clone();
+    h.get_by_label(&format!("Clear above, {}, none", row.short()))
+        .click();
+    shown(&mut h, "At least");
+    for edit in [DELETE, "Set range", "Add to drawing"] {
+        assert!(!named(&h, edit), "{edit} in View");
+    }
     let disabled = |h: &Harness<'static, App>, label: &str| {
         h.get_by_label(label).accesskit_node().is_disabled()
     };
-    assert!(disabled(&h, "Delete"));
-    assert!(disabled(&h, "Set range"));
-    assert!(disabled(&h, "Add to drawing"));
     h.state_mut().opened_mut().ws.set_mode(Mode::Annotate);
     frames(&mut h, |a| a.opened().ws.session.mode == Mode::Annotate);
     h.run_steps(2);
-    assert!(!disabled(&h, "Delete"));
+    assert!(!disabled(&h, DELETE));
     assert!(!disabled(&h, "Set range"));
     // Add to drawing's own rule: a drawing and a view named first.
     assert!(disabled(&h, "Add to drawing"));
@@ -11111,7 +11468,7 @@ fn a_part_is_made_see_through_and_solid_again() {
 
 /// Design 1838: with the case made see-through, the pointer finds the peg
 /// inside it, a click selects it and Tab hides it; beside the peg, the
-/// case. In X-ray the nearest part is what is picked, as ever.
+/// case. In X-ray it finds the peg too (#2527).
 #[test]
 fn a_click_goes_through_a_see_through_case() {
     let _one = one_at_a_time();
@@ -11142,9 +11499,10 @@ fn a_click_goes_through_a_see_through_case() {
         let me = ws.myself().map(|m| m.selection.clone()).unwrap_or_default();
         ws.idle() && me.len() == 1 && me[0].starts_with("unit/peg/body/")
     });
-    // X-ray: the wall in front, though it is glass.
+    // X-ray: the peg, being inside.
     hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
-    assert_eq!(hovers(&mut h, middle), "case/body");
+    assert_eq!(hovers(&mut h, middle), "peg/body");
+    assert_eq!(hovers(&mut h, beside), "case/body");
     hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
     assert_eq!(hovers(&mut h, middle), "peg/body");
     hooked(&mut h, egui::Key::Tab, egui::Modifiers::NONE);
@@ -11152,6 +11510,106 @@ fn a_click_goes_through_a_see_through_case() {
         hidden(a) == ["unit/peg"] && a.opened().ws.idle()
     });
     assert_eq!(hovers(&mut h, middle), "case/body");
+}
+
+/// Issue #2527: in X-ray a click takes the peg inside its case; again in
+/// the same place the case, and round. Moving the pointer, turning the
+/// view or selecting something else begins anew, and with X-ray off a
+/// click again takes what it took.
+#[test]
+fn in_x_ray_clicking_again_goes_on_to_the_next_part() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let (_p, mut h) = case_and_peg();
+    let middle = h.state().opened().view.rect.center();
+    let took = |h: &mut Harness<'static, App>, at: egui::Pos2| -> String {
+        click(h, at);
+        h.run_steps(2);
+        frames(h, |a| a.opened().ws.idle());
+        let o = h.state().opened();
+        let me = &o.ws.myself().unwrap().selection;
+        assert_eq!(me.len(), 1, "{me:?}");
+        // What lights up is what was taken, while the pointer rests.
+        assert_eq!(o.view.hover.as_ref().unwrap().entity, me[0]);
+        me[0].split('/').nth(1).unwrap().to_owned()
+    };
+    assert_eq!(
+        [took(&mut h, middle), took(&mut h, middle)],
+        ["case", "case"]
+    );
+    h.key_press(egui::Key::Escape);
+    viewport_pixels(&mut h);
+    hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
+    frames(&mut h, |a| a.opened().ws.idle());
+    let round = [0, 1, 2, 3].map(|_| took(&mut h, middle));
+    assert_eq!(round, ["peg", "case", "peg", "case"]);
+    // Esc, and it begins anew.
+    h.key_press(egui::Key::Escape);
+    frames(&mut h, |a| {
+        let ws = &a.opened().ws;
+        ws.idle() && ws.myself().unwrap().selection.is_empty()
+    });
+    assert_eq!(took(&mut h, middle), "peg");
+    // Moved a little over the peg: the peg again, not the next.
+    assert_eq!(took(&mut h, middle + egui::vec2(8.0, 0.0)), "peg");
+    // Back over the middle, the peg lights up.
+    h.event(egui::Event::PointerMoved(middle));
+    h.run_steps(2);
+    let on = h.state().opened().view.hover.clone().unwrap();
+    assert_eq!(on.feature, "peg/body");
+    // Whole bodies picked, the rows go round too.
+    h.state_mut().opened_mut().view.filter.bodies = true;
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    let mut row = || {
+        click(&h, middle);
+        h.run_steps(3);
+        h.state().opened().view.chosen.clone().unwrap().1
+    };
+    assert_eq!([row(), row(), row()], ["peg", "case", "peg"]);
+}
+
+/// After a click, Tab hides what it took and the pointer, at rest, finds
+/// the next part, which Tab hides in turn: in X-ray too, where the click
+/// could be followed by another (#2527).
+#[test]
+fn after_a_click_tab_goes_on_through_the_parts() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    for xray in [false, true] {
+        let (_p, mut h) = case_and_peg();
+        let middle = h.state().opened().view.rect.center();
+        h.event(egui::Event::PointerMoved(middle));
+        viewport_pixels(&mut h);
+        if xray {
+            hooked(&mut h, egui::Key::X, egui::Modifiers::NONE);
+        }
+        h.run_steps(3);
+        assert_eq!(h.state().opened().ws.model.xray, xray);
+        click(&h, middle);
+        h.run_steps(3);
+        frames(&mut h, |a| a.opened().ws.idle());
+        let order = if xray {
+            ["peg", "case"]
+        } else {
+            ["case", "peg"]
+        };
+        let hovered = |h: &Harness<'static, App>| {
+            let hover = h.state().opened().view.hover.as_ref();
+            hover.map(|x| x.feature.trim_end_matches("/body").to_owned())
+        };
+        for next in [Some(order[0]), Some(order[1]), None] {
+            assert_eq!(hovered(&h).as_deref(), next, "X-ray {xray}");
+            hooked(&mut h, egui::Key::Tab, egui::Modifiers::NONE);
+            h.run_steps(5);
+            frames(&mut h, |a| a.opened().ws.idle());
+            h.run_steps(5);
+        }
+    }
 }
 
 /// Design 1838: an exploded see-through part is glass where the explode

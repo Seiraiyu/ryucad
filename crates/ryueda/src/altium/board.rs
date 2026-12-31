@@ -2762,6 +2762,11 @@ pub fn map(
         rules: Default::default(),
         class_rules: BTreeMap::new(),
         scoped: BTreeMap::new(),
+        severity: BTreeMap::new(),
+        checks_off: Vec::new(),
+        part_classes: BTreeMap::new(),
+        match_groups: BTreeMap::new(),
+        rooms: BTreeMap::new(),
         placements: BTreeMap::new(),
         tracks: BTreeMap::new(),
         vias: BTreeMap::new(),
@@ -2805,7 +2810,8 @@ pub fn map(
                     b.preset.annular_ring_min_nm
                 ),
             )
-            .with("constraint", "pad ring"),
+            .with("constraint", "pad ring")
+            .with("reason", "not_in_source"),
         );
         b.preset.annular_ring_min_nm = ring;
     }
@@ -4050,6 +4056,11 @@ mod tests {
             rules: Default::default(),
             class_rules: BTreeMap::new(),
             scoped: BTreeMap::new(),
+            severity: BTreeMap::new(),
+            checks_off: Vec::new(),
+            part_classes: BTreeMap::new(),
+            match_groups: BTreeMap::new(),
+            rooms: BTreeMap::new(),
             placements: BTreeMap::new(),
             tracks: BTreeMap::new(),
             vias: BTreeMap::new(),

@@ -84,7 +84,6 @@ pub(crate) fn prop_control(
 /// sheet metal features has no section.
 pub fn sheet_section(ui: &mut egui::Ui, ws: &mut Workspace, view: &View) -> bool {
     use crate::core::sheet::Shown;
-    ws.model.sheet_hover.clear();
     let Some(part) = section_part(ws, view) else {
         return false;
     };
@@ -141,7 +140,7 @@ pub fn sheet_section(ui: &mut egui::Ui, ws: &mut Workspace, view: &View) -> bool
         }
     }
     if let Some(h) = hover {
-        ws.model.sheet_hover = h;
+        ws.panel_hover("part", h.join(" "), 0, || h.clone());
     }
     if let Some(s) = select {
         ws.select(s, ryucad::live::SelectMode::Replace);

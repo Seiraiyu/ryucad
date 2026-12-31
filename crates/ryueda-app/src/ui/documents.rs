@@ -266,9 +266,19 @@ fn chosen_ui(ui: &mut egui::Ui, w: &mut Window) {
     let saving = w.documents.saving;
     let mut write = None;
     if let Some(f) = &mut w.documents.note {
-        text_row(ui, "Note text", &mut f.text);
+        let l = ui.label("Note text");
+        ui.add_enabled(
+            f.editable,
+            egui::TextEdit::multiline(&mut f.text)
+                .desired_rows(4)
+                .desired_width(f32::INFINITY),
+        )
+        .labelled_by(l.id);
+        if let Some(hint) = f.hint() {
+            ui.weak(hint);
+        }
         ui.horizontal(|ui| {
-            let dirty = f.dirty();
+            let dirty = f.dirty() && f.editable;
             if ui
                 .add_enabled(dirty && !saving, egui::Button::new("Apply to note"))
                 .clicked()

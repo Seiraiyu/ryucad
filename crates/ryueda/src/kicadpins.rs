@@ -5,7 +5,7 @@
 //! (numbers, names, types, units, alternates) and redrawn to the
 //! project's standards; KiCad's drawing is never kept.
 
-use crate::error::{Error, Result};
+use crate::error::{Code, Error, Result};
 use crate::kicad::symbol::Item;
 use crate::template::PinSpec;
 use std::path::PathBuf;
@@ -16,6 +16,8 @@ use std::path::PathBuf;
 pub enum How {
     Exact,
     Family,
+    /// The caller named it (`--symbol kicad:<lib>:<name>`, #1901).
+    Named,
 }
 
 /// The most letters and digits of packaging and reel codes a family match
@@ -160,40 +162,98 @@ pub fn find(libs: &crate::kicadlib::Libraries, mpn: &str) -> Result<Option<Found
             };
             parsed.insert(file.clone(), l);
         }
-        let l = &parsed[&file];
-        let item = |n: &str| -> Option<&Item> {
-            l.items
-                .iter()
-                .find(|(x, _)| x == n)
-                .and_then(|(_, it)| it.as_ref().ok())
-        };
-        let Some(it) = item(&name).filter(|i| !i.power) else {
+        let Some((footprint, pins)) = drawn(&parsed[&file], &name) else {
             continue;
         };
-        // A derived symbol draws its parent.
-        let drawn = match (&it.symbol, &it.extends) {
-            (Some(s), _) => Some(s.clone()),
-            (None, Some(parent)) => item(parent).and_then(|p| p.symbol.clone()),
-            _ => None,
-        };
-        let Some(s) = drawn else {
-            continue;
-        };
-        let footprint = it
-            .properties
-            .iter()
-            .find(|(k, _)| k == "Footprint")
-            .map(|(_, v)| v.clone())
-            .filter(|v| v.contains(':'));
         return Ok(Some(Found {
             name,
             library,
             how,
             footprint,
-            pins: pins_of(&s),
+            pins,
         }));
     }
     Ok(None)
+}
+
+/// Symbol `name` of `l`: the footprint it names and its pins, a derived
+/// symbol drawing its parent; `None` for a power symbol, or one that isn't
+/// there or doesn't read.
+fn drawn(l: &crate::kicad::symbol::Library, name: &str) -> Option<(Option<String>, Vec<PinSpec>)> {
+    let item = |n: &str| -> Option<&Item> {
+        l.items
+            .iter()
+            .find(|(x, _)| x == n)
+            .and_then(|(_, it)| it.as_ref().ok())
+    };
+    let it = item(name).filter(|i| !i.power)?;
+    let s = match (&it.symbol, &it.extends) {
+        (Some(s), _) => s.clone(),
+        (None, Some(parent)) => item(parent)?.symbol.clone()?,
+        _ => return None,
+    };
+    let footprint = it
+        .properties
+        .iter()
+        .find(|(k, _)| k == "Footprint")
+        .map(|(_, v)| v.clone())
+        .filter(|v| v.contains(':'));
+    Some((footprint, pins_of(&s)))
+}
+
+/// The symbol `<lib>:<name>` of `libs` (#1901). One it lacks is
+/// `not_found`, with the library's nearest names (or the nearest
+/// libraries) in `near`.
+pub fn named(libs: &crate::kicadlib::Libraries, text: &str) -> Result<Found> {
+    let refuse = |code, message: String| Error::new(code, message).with("param", "symbol");
+    let (lib, name) = text
+        .split_once(':')
+        .ok_or_else(|| refuse(Code::InvalidParam, format!("{text} isn't <lib>:<name>")))?;
+    let files = libs.symbol_files();
+    let stem = |f: &PathBuf| f.file_stem().and_then(|s| s.to_str()).map(str::to_owned);
+    let Some(file) = files.iter().find(|f| stem(f).as_deref() == Some(lib)) else {
+        let all: Vec<String> = files.iter().filter_map(stem).collect();
+        return Err(refuse(
+            Code::NotFound,
+            format!("KiCad's libraries here have no symbol library {lib}"),
+        )
+        .with("near", near(lib, &all)));
+    };
+    let found = crate::kicad::symbol::read_path(file)
+        .ok()
+        .and_then(|l| drawn(&l, name));
+    match found {
+        Some((footprint, pins)) => Ok(Found {
+            name: name.to_owned(),
+            library: lib.to_owned(),
+            how: How::Named,
+            footprint,
+            pins,
+        }),
+        None => Err(refuse(
+            Code::NotFound,
+            format!("KiCad's library {lib} has no symbol {name} to draw"),
+        )
+        .with("near", near(name, &names_of(file)?))),
+    }
+}
+
+/// Up to five of `all` nearest `name`: those starting most like it, case
+/// aside, ties in order; none that shares no start.
+fn near(name: &str, all: &[String]) -> Vec<String> {
+    let shared = |o: &String| {
+        name.chars()
+            .zip(o.chars())
+            .take_while(|(a, b)| a.eq_ignore_ascii_case(b))
+            .count()
+    };
+    let mut l: Vec<(std::cmp::Reverse<usize>, &String)> = all
+        .iter()
+        .map(|o| (std::cmp::Reverse(shared(o)), o))
+        .filter(|(n, _)| n.0 > 0)
+        .collect();
+    l.sort();
+    l.into_iter().take(5).map(|(_, o)| o.clone()).collect()
 }
 
 /// A symbol's pins as a table, in natural number order: a symbol of
@@ -260,6 +320,40 @@ mod tests {
             ("R_10k", "Ryu_Dir", How::Exact)
         );
         assert_eq!(found.pins.len(), 2);
+    }
+
+    /// #1901: a symbol is taken by its library and name, a derived one
+    /// drawing its parent; one that isn't there names its nearest.
+    #[test]
+    fn a_named_symbol_is_read() {
+        let f = named(&libs(), "Ryu_Parts:LMV358").unwrap();
+        assert_eq!((f.name.as_str(), f.how), ("LMV358", How::Named));
+        assert_eq!(f.pins.len(), 8);
+        let e = named(&libs(), "Ryu_Parts:LMV35").unwrap_err();
+        assert_eq!(
+            (e.code, e.details["near"].clone()),
+            (Code::NotFound, serde_json::json!(["LMV358"]))
+        );
+        let e = named(&libs(), "Ryu_Part:LMV358").unwrap_err();
+        assert_eq!(e.details["near"], serde_json::json!(["Ryu_Parts"]));
+        assert_eq!(
+            named(&libs(), "LMV358").unwrap_err().code,
+            Code::InvalidParam
+        );
+        // A derived symbol.
+        let d = tempfile::tempdir().unwrap();
+        let symbols = d.path().join("symbols");
+        std::fs::create_dir_all(&symbols).unwrap();
+        std::fs::create_dir_all(d.path().join("footprints")).unwrap();
+        let src = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/kicad/symbols/Ryu_Dir.kicad_symdir");
+        std::fs::create_dir_all(symbols.join("Ryu_Dir.kicad_symdir")).unwrap();
+        for f in ["R.kicad_sym", "R_10k.kicad_sym"] {
+            std::fs::copy(src.join(f), symbols.join("Ryu_Dir.kicad_symdir").join(f)).unwrap();
+        }
+        let l = crate::kicadlib::Libraries::find(&|_: &str| None, &[d.path().to_path_buf()], None)
+            .unwrap();
+        assert_eq!(named(&l, "Ryu_Dir:R_10k").unwrap().pins.len(), 2);
     }
 
     #[test]

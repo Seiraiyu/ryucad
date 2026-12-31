@@ -134,7 +134,7 @@ pub enum NoCost {
     Unlinked,
     /// A child no catalogue searched holds.
     Unresolved,
-    /// A representation whose lines can't be read.
+    /// A representation, or a placement in one, that can't be read.
     Unreadable,
     /// Rolled: a child still being walked.
     Cycle,
@@ -314,7 +314,8 @@ impl<'w, 'a> Walk<'w, 'a> {
 
     /// `key`'s lines with their children resolved in the world: its own
     /// lines alone when it links nothing, else `bom::of`'s joined lines,
-    /// then one `unreadable` per representation that can't be read.
+    /// then one `unreadable` per representation, or file of one whose
+    /// placements are missing, that can't be read.
     fn read(&mut self, key: &Key, reps: &mut dyn Reps, at: &At) -> Vec<Read> {
         let world = self.world;
         let (p, id) = key;
@@ -368,7 +369,7 @@ impl<'w, 'a> Walk<'w, 'a> {
             })
             .collect();
         for f in faults {
-            if f.error.code == Code::ItemLinkUnresolved {
+            if crate::bom::incomplete(&f) {
                 out.push(Read {
                     child: Err(NoCost::Unreadable),
                     quantity: None,

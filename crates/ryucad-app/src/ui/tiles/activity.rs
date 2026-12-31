@@ -45,7 +45,7 @@ pub fn activity(ui: &mut egui::Ui, o: &mut Opened) {
     let feed = o.ws.activity.feed();
     let (undo_gate, redo_gate) = (o.ws.control("undo"), o.ws.control("redo"));
     if feed.runs.is_empty() {
-        crate::ui::tiles::empty(
+        ryu_app::panel::empty(
             ui,
             crate::ui::icon::Icon::CLOCK,
             "No changes yet",

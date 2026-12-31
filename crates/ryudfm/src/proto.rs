@@ -203,15 +203,34 @@ impl Request {
         self.to_value()["params"].take()
     }
 
-    /// Whether the request writes the project's files.
+    /// Whether the request writes the project's files. Each says so here, by
+    /// name, so that a new one can't be left out; a debug build, and so every
+    /// test, fails one that says it doesn't and does
+    /// (`ryu_session::activity::ReadsOnly`).
     pub fn mutates(&self) -> bool {
         match self {
+            // A dry run writes nothing.
             Request::Import { dry_run, .. } => !dry_run,
             Request::BoardEdit { .. }
             | Request::BoardDelete { .. }
             | Request::Undo { .. }
             | Request::Redo { .. } => true,
-            _ => false,
+            // These read.
+            Request::ProjectInfo { .. }
+            | Request::BoardList { .. }
+            | Request::BoardShow { .. }
+            | Request::Inspect { .. }
+            | Request::Render { .. }
+            | Request::Clearance { .. }
+            | Request::Measure { .. }
+            | Request::Nets { .. }
+            | Request::Check { .. }
+            | Request::ActivityLog { .. }
+            | Request::SessionHello { .. }
+            | Request::ParticipantList { .. }
+            | Request::Subscribe { .. }
+            | Request::DaemonStatus { .. }
+            | Request::DaemonShutdown { .. } => false,
         }
     }
 }

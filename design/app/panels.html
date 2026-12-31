@@ -1,0 +1,39 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>ryucad 59.C: a panel's pieces</title>
+<link rel="stylesheet" href="vendor/phosphor.css">
+<link rel="stylesheet" href="vendor/phosphor-fill.css">
+<link rel="stylesheet" href="app.css">
+<script src="glyphs.js"></script>
+<script src="mock.js"></script>
+<style>.pieces { display: flex; gap: 24px; padding: 24px; align-items: flex-start; }</style>
+<body>
+<script>
+  // Every piece of ryu_app::panel in each of its states, as wide as the
+  // window's right-hand panels open.
+  const strip = (t, right = "") => `<div class="strip">${t}<span>${right}</span></div>`;
+  const opt = (name, cls = "") => `<div class="opt ${cls}"><i></i>${name}</div>`;
+  const pair = (label, value, cls = "") => `<div class="pair ${cls}"><span>${label}</span><span class="${cls === "ro" ? "ro" : "fd"}">${value}</span></div>`;
+  const slide = (from, to, at, marks = []) => `<div class="slide">${from}<b>${marks.map((m) => `<s style="left:${m}%"></s>`).join("")}<u style="left:${at}%"></u></b>${to}<strong>${at}%</strong></div>`;
+  const act = (name) => `<td class="act">${icon(name, 14)}</td>`;
+  const one = `<div class="pn">${strip("Exploded views", "rig")}<div class="sec">${opt("bottom_off", "on")}${opt("front_off")}${opt("broken, greyed with its reason", "no")}</div>
+    ${strip("Position")}<div class="sec">${slide("Assembled", "Exploded", 100)}<button class="btn">Collapse</button></div>
+    ${strip("Steps", "4")}<table><tr><th>#<th>Moves<th class="num">Parts<th class="num">By (mm)<th></tr>
+      <tr><td>1<td>br1–br4<td class="num">8<td class="num">Z −45${act("x")}</tr>
+      <tr class="at"><td>2<td>lid, clips<td class="num">3<td class="num">Y −120&ensp;Z +350${act("x")}</tr>
+      <tr><td><span style="color:var(--warn)">${icon("warning", 14)}</span> 3<td>top, gone<td class="num">1<td class="num">90° about Z${act("x")}</tr>
+      <tr class="on"><td>4<td>base<td class="num">1<td class="num">X +12.5${act("x")}</tr></table>
+    <div class="acts"><span class="btn primary">Add step from selection</span></div></div>`;
+  const two = `<div class="pn">${strip("Plane 1", "XY")}<div class="sec">${pair("Offset (mm)", "12")}${pair("Azimuth (°)", "30", "new")}${pair("Status", "read only", "ro")}</div>
+    ${strip("Position", "frame 61 of 120")}<div class="sec">${slide("Start", "End", 50, [78, 84, 90])}<span class="btn primary">Play</span> <span class="btn">Stop showing</span></div>
+    ${strip("Drives")}<table><tr><th>Drive<th class="num">From<th class="num">To<th class="num">Now</tr><tr><td>hinge, angle<td class="num">0 deg<td class="num">110 deg<td class="num">55°</tr></table>
+    ${strip("Collisions", "2")}<table><tr><th>Parts<th class="num">At<th></tr><tr class="old"><td>lid and frame<td class="num">78.0%<td></tr><tr class="old"><td>lid and cable<td class="num">91.5%<td></tr></table>
+    <div class="sec" style="color:var(--warn)">The assembly changed since this sweep.</div><div class="acts"><span class="btn">Sweep again</span></div></div>`;
+  const three = `<div class="pn">${strip("Saved measurements", "4")}<table><tr><th>Name<th class="num">Value<th>Range<th><th></tr>
+      <tr><td>wall<td class="num">2 mm<td style="color:var(--ok)">✓ 1.8 to 2.2${act("eye")}${act("x")}</tr>
+      <tr><td>bore gap<td class="num">0.12 mm<td style="color:var(--danger)">× at least 0.15${act("eye")}${act("x")}</tr>
+      <tr><td>pitch<td class="num">20 mm<td style="color:var(--text-weak)">none${act("eye")}${act("x")}</tr>
+      <tr><td><span style="color:var(--warn)">${icon("warning", 14)}</span> draft<td class="num">—<td style="color:var(--warn)">outdated${act("eye")}${act("x")}</tr></table></div>
+    <div class="pn" style="margin-top:24px"><div class="none">${icon("explode", 28, "weak", true)}<div>No assembly shown</div>Show an assembly to explode it (View &gt; Show).</div></div>`;
+  mock(`<div class="pieces">${one}${two}<div>${three}</div></div>`);
+</script>
