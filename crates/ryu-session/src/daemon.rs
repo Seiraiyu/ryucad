@@ -1403,7 +1403,7 @@ mod tests {
 
     /// `n` requests in flight.
     fn in_flight(state: &State<Test>, n: usize) {
-        while state.inflight.load(Ordering::SeqCst) as usize != n {
+        while state.inflight.load(Ordering::SeqCst) != n {
             std::thread::sleep(Duration::from_millis(1));
         }
     }
