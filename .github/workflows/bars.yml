@@ -96,8 +96,12 @@ jobs:
       - name: Perf
         if: (contains(inputs.args, 'looks') || contains(inputs.args, 'PERF'))
         run: |
-          sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" | tail -2 || true
-          p=$(find /usr/lib -path "*linux*tools*" -name perf 2>/dev/null | sort | head -1 || true); echo "perf: $p"
+          uname -r; sudo apt-get update -q | tail -1
+          for k in "linux-tools-$(uname -r)" linux-tools-azure linux-perf linux-tools-generic; do
+            sudo apt-get install -y -q "$k" 2>&1 | tail -2
+            p=$( (find /usr/lib /usr/bin -name 'perf*' -type f -perm -u+x 2>/dev/null || true) | sort | head -1); [ -z "$p" ] || break
+          done
+          echo "perf: $p"; [ -n "$p" ]; sudo "$p" record -q -a -e cpu-clock -F 99 -o /tmp/try.data sleep 1; sudo "$p" report -i /tmp/try.data --stdio 2>/dev/null | head -20
           echo "PERF=$p" >> "$GITHUB_ENV"
       - name: Runs
         run: bash scripts/zz-load.sh
