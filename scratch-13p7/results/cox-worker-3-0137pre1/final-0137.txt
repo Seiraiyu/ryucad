@@ -1,0 +1,16 @@
+8
+ryucad-0.13.7-aarch64-apple-darwin.tar.gz: OK
+ryucad-0.13.7-aarch64-unknown-linux-musl.tar.gz: OK
+ryucad-0.13.7-x86_64-unknown-linux-musl.tar.gz: OK
+ryucad-0.13.7.tar.gz: OK
+ryucad-0.13.7-x86_64-pc-windows-msvc.zip: OK
+{"ok":true,"result":{"commit":"d85789c14a6d","protocol":5,"ryucad":"0.13.7","ryukei":"0.13.7","skills":{"count":6,"hash":"b584b4120102"},"target":"x86_64-unknown-linux-musl"},"warnings":[]}
+latest -> https://github.com/Seiraiyu/ryucad/releases/tag/v0.13.7
+{"ok":true,"result":{"commit":"d85789c14a6d","protocol":5,"ryucad":"0.13.7","ryukei":"0.13.7","skills":{"count
+ok   #2344 the 2 mm notch is cut (1047161.559 mm3, whole cone 1047197.55)
+ok   #2344 the 0.1 mm notch is cut (314.1534158 mm3, whole cone 314.1593)
+ok         half a steep cone, 0.001 mm off its axis (1047.397551 mm3)
+ok         a quarter cut out, 0.001 mm off its axis (1570.996307 mm3)
+ok   #2327 an unchanged release with an import: no warning
+ok   #2286 check block --holes: 3 s
+ok   #2286 check housing-body --holes: 2 s
