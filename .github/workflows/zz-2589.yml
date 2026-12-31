@@ -1,0 +1,47 @@
+name: Scratch 2589 repeats, new code
+on:
+  push:
+    branches: [scratch/ryueda-2589-again]
+permissions:
+  contents: read
+jobs:
+  repeats:
+    name: ${{ matrix.what }} ${{ matrix.n }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        what: [meshcache, view3d]
+        n: [1, 2, 3, 4]
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/ci-skip.sh hide
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - run: rustup toolchain install
+      - run: |
+          cat /sys/devices/system/clocksource/clocksource0/current_clocksource; uname -r; nproc
+          rustc -O -o /tmp/n zz-n.rs; for i in 1 2 3; do /tmp/n 400000; done
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - run: cargo build --profile ci -p ryucad -p ryueda
+      - run: cargo test --profile ci --no-run -p ryueda --lib && cargo test --profile ci --no-run -p ryueda-app --test view3d
+      - name: repeats
+        env: {RYUEDA_REQUIRE_GPU: 1, RYUEDA_NO_DIALOG: 1, RYUCAD_TEST_PREBUILT: 1, RYUEDA_TEST_PREBUILT: 1, WHAT: "${{ matrix.what }}"}
+        run: |
+          lib=$(ls -t target/ci/deps/ryueda-* | grep -v '\.' | while read f; do [ -x $f ] && $f --list 2>/dev/null | grep -q a_ryucad_too_old_is_said_once && echo $f && break; done)
+          app=$(ls -t target/ci/deps/view3d-* | grep -v '\.' | head -1)
+          echo "lib $lib app $app"
+          end=$(( $(date +%s) + 2700 ))
+          one() { # which worker
+            i=0
+            while [ $(date +%s) -lt $end ]; do
+              i=$((i+1)); log=/tmp/log-$1
+              if [ $WHAT = meshcache ]; then (cd crates/ryueda; "$OLDPWD/$lib" --exact board::meshcache::tests::a_ryucad_too_old_is_said_once_and_an_upgraded_one_meshes board::meshcache::tests::a_model_asked_twice_is_meshed_once_and_told > $log 2>&1)
+              else (cd crates/ryueda-app; timeout 600 "$OLDPWD/$app" --exact a_click_on_u1_in_3d_selects_it_and_a_move_moves_it_without_a_mesh_asked > $log 2>&1); fi || { echo "HIT worker $1 run $i"; grep -vE '^$|^running' $log | cut -c1-1500; }
+            done
+            echo "RUNS worker $1: $i"
+          }
+          for w in 1 2 3 4; do one $w & done
+          # The neighbours a CI slice has: the library's own tests, over and over.
+          (while [ $(date +%s) -lt $end ]; do (cd crates/ryueda; timeout 600 "$OLDPWD/$lib" --test-threads=2 board:: > /tmp/load 2>&1) || true; done) &
+          wait
