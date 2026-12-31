@@ -1,7 +1,7 @@
 name: Scratch ryueda 29 release checks
 on:
   push:
-    branches: [scratch/ryueda-29-rel]
+    branches: [scratch/ryueda-29-rel2]
 permissions:
   contents: read
 jobs:
@@ -15,13 +15,10 @@ jobs:
       matrix:
         include:
           - name: 2708 copper
-            rev: bace61c5e146abe301194c66ba23e0bd4f4c25f1
+            rev: 71fde03ea343d09c87261f39d909bd488ed3ca61
             run: cargo test -p ryu-copper --release
           - name: 2708 ryueda
-            rev: bace61c5e146abe301194c66ba23e0bd4f4c25f1
-            run: cargo test -p ryueda --release --no-fail-fast --test determinism --test board_props --test scoped_rules
-          - name: 2707 ryueda
-            rev: d57b6741ba6f9d9ae6d648fa19c656806886c4b8
+            rev: 71fde03ea343d09c87261f39d909bd488ed3ca61
             run: cargo test -p ryueda --release --no-fail-fast --test determinism --test board_props --test scoped_rules
     steps:
       - uses: actions/checkout@v4
