@@ -1,0 +1,446 @@
+name: Release
+
+# A vX.Y.Z tag builds, tests, and publishes a release, then tests the
+# installers against it. Nothing is published unless the full tests
+# (full.yml: every test on every platform, which pull requests don't run)
+# pass on the tagged commit. Run by hand (workflow_dispatch) for a dry run
+# that builds and tests every target but publishes nothing.
+# The same tag publishes the Python client (python/, design 697) to
+# TestPyPI, verifies it on Linux, macOS and Windows against the release's
+# binaries, then publishes it to PyPI, by trusted publishing (no tokens).
+on:
+  push:
+    tags: ["v[0-9]+.[0-9]+.[0-9]+*"]
+  workflow_dispatch:
+
+env:
+  CARGO_TERM_COLOR: always
+
+permissions:
+  contents: read
+
+jobs:
+  version:
+    # The version comes from the tag; the repo's workspace version is a
+    # placeholder (0.0.0), stamped before anything is built.
+    name: version from the tag
+    runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - id: v
+        run: |
+          if [ "$GITHUB_REF_TYPE" = tag ]; then
+            version=${GITHUB_REF_NAME#v}
+            if ! printf '%s\n' "$version" | grep -Eq '^[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.-]+)?$'; then
+              echo "::error::tag $GITHUB_REF_NAME is not vX.Y.Z or vX.Y.Z-pre"
+              exit 1
+            fi
+          else
+            version=0.0.0-dev
+          fi
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+
+  gate:
+    # A tag at a commit whose full tests already passed, in any release
+    # workflow's run or one of nightly.yml started by hand, doesn't run
+    # them again: the same commit, the same full.yml, every job of it
+    # green (#253, ryucad 58.C). The page of the run that skips them names
+    # the run that passed. A run started by hand always runs them, and so
+    # does a tag when GitHub's answer is unclear.
+    name: full tests needed?
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      actions: read
+      checks: read
+    outputs:
+      full: ${{ steps.g.outputs.full }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          sparse-checkout: scripts
+      - id: g
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: python3 -I scripts/full-gate-passed.py ask
+
+  full:
+    name: full tests
+    needs: gate
+    if: needs.gate.outputs.full == 'true'
+    uses: ./.github/workflows/full.yml
+
+  build:
+    name: ${{ matrix.target }}
+    needs: version
+    strategy:
+      fail-fast: false
+      matrix:
+        # `target` is the CLI's (and the archive's); `app` is ryucad-app's.
+        # On Linux the app is a glibc build on Ubuntu 22.04 (glibc 2.35 is
+        # its baseline): winit and wgpu load the desktop's libraries at run
+        # time, which a static musl binary can't.
+        include:
+          - { os: ubuntu-22.04, target: x86_64-unknown-linux-musl, app: x86_64-unknown-linux-gnu }
+          - { os: ubuntu-22.04-arm, target: aarch64-unknown-linux-musl, app: aarch64-unknown-linux-gnu }
+          - { os: macos-latest, target: aarch64-apple-darwin, app: aarch64-apple-darwin }
+          - { os: windows-latest, target: x86_64-pc-windows-msvc, app: x86_64-pc-windows-msvc }
+    runs-on: ${{ matrix.os }}
+    env:
+      TARGET: ${{ matrix.target }}
+      APP: ${{ matrix.app }}
+      NAME: ryucad-${{ needs.version.outputs.version }}-${{ matrix.target }}
+      # Static binaries: musl links statically, and Windows needs no
+      # VC++ redistributable with the static CRT.
+      CC_x86_64_unknown_linux_musl: musl-gcc
+      CC_aarch64_unknown_linux_musl: musl-gcc
+      CARGO_TARGET_X86_64_PC_WINDOWS_MSVC_RUSTFLAGS: -C target-feature=+crt-static
+      # The app's smoke run must draw: lavapipe, Metal or WARP.
+      RYUCAD_REQUIRE_GPU: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - name: stamp the version
+        run: sh scripts/stamp-version.sh "${{ needs.version.outputs.version }}"
+        shell: bash
+      - if: runner.os == 'Linux'
+        # The app's dependencies (wgpu, egui) fill the runner's small disk.
+        name: room on the disk
+        run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /opt/hostedtoolcache/CodeQL && df -h /
+      - run: rustup toolchain install && rustup target add "$TARGET" "$APP"
+        shell: bash
+      - if: runner.os == 'Linux'
+        # musl for the CLI; lavapipe so the app's smoke run can draw.
+        run: sh scripts/apt-install.sh musl-tools mesa-vulkan-drivers
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: ${{ matrix.target }}
+      - name: golden hashes on the release target
+        run: cargo test --locked -p ryukei -p ryucad --release --target "$TARGET" --test determinism
+        shell: bash
+      - name: build
+        run: |
+          RYUCAD_COMMIT="${GITHUB_SHA::12}" cargo build --locked --release -p ryucad --target "$TARGET"
+          RYUCAD_COMMIT="${GITHUB_SHA::12}" cargo build --locked --release -p ryucad-app --target "$APP"
+        shell: bash
+      - name: stage
+        shell: bash
+        run: |
+          x=""
+          [ "$RUNNER_OS" = Windows ] && x=".exe"
+          mkdir -p "dist/$NAME"
+          cp "target/$TARGET/release/ryucad$x" "target/$APP/release/ryucad-app$x" README.md LICENSE NOTICE "dist/$NAME/"
+          # The app's embedded fonts' and icons' licences (design 199).
+          mkdir -p "dist/$NAME/licenses"
+          cp crates/ryu-app/fonts/LICENSES.md crates/ryu-app/fonts/Inter-LICENSE.txt \
+            crates/ryu-app/fonts/JetBrainsMono-OFL.txt crates/ryu-app/fonts/Phosphor-LICENSE.txt \
+            "dist/$NAME/licenses/"
+          # The SpaceMouse's HID libraries, built into the app on Windows
+          # and macOS only (35.C).
+          case "$RUNNER_OS" in
+            Windows|macOS) cp crates/ryucad-app/licenses/hidapi-rs-LICENSE.txt \
+              crates/ryucad-app/licenses/HIDAPI-LICENSE-bsd.txt "dist/$NAME/licenses/" ;;
+          esac
+          case "$RUNNER_OS" in
+            Linux) mkdir -p "dist/$NAME/share" && cp packaging/linux/ryucad.desktop packaging/linux/ryucad.xml "dist/$NAME/share/" ;;
+            macOS) mkdir -p "dist/$NAME/share" && cp packaging/macos/Info.plist "dist/$NAME/share/" ;;
+          esac
+          # Agent skills (ryucad 49), stamped with this version by the
+          # built binary itself, for agents that take them from the archive
+          # (another agent's folder, an offline install).
+          mkdir -p "dist/$NAME/share"
+          "dist/$NAME/ryucad$x" skills install --dir "dist/$NAME/share/skills" >/dev/null
+      - name: smoke test
+        shell: bash
+        run: |
+          x=""
+          [ "$RUNNER_OS" = Windows ] && x=".exe"
+          exe="dist/$NAME/ryucad$x"
+          out=$("$exe" version)
+          echo "$out"
+          echo "$out" | grep -q "\"target\":\"$TARGET\""
+          echo "$out" | grep -q "\"ryucad\":\"${{ needs.version.outputs.version }}\""
+          grep -q "ryucad-version: \"${{ needs.version.outputs.version }}\"" "dist/$NAME/share/skills/ryucad-start/SKILL.md"
+          app=$("dist/$NAME/ryucad-app$x" --version)
+          echo "$app"
+          echo "$app" | grep -q "\"commit\":\"${GITHUB_SHA::12}\""
+          # A tag's build is a release, whose cache every platform shares;
+          # a dry run's (0.0.0-dev) isn't.
+          RYUCAD_SMOKE_RELEASE=${{ github.ref_type == 'tag' && '1' || '0' }} \
+            sh scripts/smoke.sh "$exe" "dist/$NAME/ryucad-app$x"
+      - name: Defender scan
+        # Design 1068: a detection stops the release before anything is
+        # packaged or published (#1157, #1197). A runner whose Defender
+        # can't scan only warns.
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: scripts/defender-scan.ps1 "dist/$env:NAME/ryucad.exe" "dist/$env:NAME/ryucad-app.exe"
+      - name: package (Unix)
+        if: runner.os != 'Windows'
+        run: tar -czf "dist/$NAME.tar.gz" -C dist "$NAME"
+      - name: package (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: Compress-Archive -Path "dist/$env:NAME" -DestinationPath "dist/$env:NAME.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ env.NAME }}
+          path: dist/${{ env.NAME }}.*
+          if-no-files-found: error
+
+  python:
+    # The Python client (python/, design 697): the tag's version stamped in
+    # its PEP 440 form (vX.Y.Z-pre.N publishes X.Y.ZrcN; a dry run builds
+    # 0.0.0.dev0), the wheel and sdist built and checked, and the unit
+    # tests run against the installed wheel, python/src removed. Beside
+    # `build`, so it adds nothing to the critical path, and `publish`
+    # doesn't wait on it. A dry run stops here.
+    name: python package
+    needs: version
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    outputs:
+      version: ${{ steps.v.outputs.version }}
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.10"
+      # CI tools, never the package's dependencies (it has none).
+      - run: python -m pip install "build>=1.2" "twine>=6.1"
+      - name: stamp the version
+        run: sh scripts/stamp-version.sh "v${{ needs.version.outputs.version }}"
+      - id: v
+        name: the package's version
+        run: |
+          version=$(sed -n 's/^version = "\(.*\)"$/\1/p' python/pyproject.toml | head -n 1)
+          echo "the package is ryucad $version"
+          echo "version=$version" >> "$GITHUB_OUTPUT"
+      - run: sh scripts/python-dist.sh
+        env:
+          PYTHON: python
+      - run: twine check --strict python/dist/*
+      - name: unit tests against the installed wheel
+        env:
+          WANT: ${{ steps.v.outputs.version }}
+          PYTHONDONTWRITEBYTECODE: "1"
+        run: |
+          python -m pip install --no-deps python/dist/*.whl
+          rm -rf python/src
+          got=$(python -c "import ryucad; print(ryucad.__version__)")
+          if [ "$got" != "$WANT" ]; then
+            echo "::error::the wheel says $got, the stamp $WANT"
+            exit 1
+          fi
+          python -m unittest discover -v -s python/tests
+      - uses: actions/upload-artifact@v4
+        with:
+          name: python-dist
+          path: python/dist/*
+          if-no-files-found: error
+
+  publish:
+    name: publish
+    # The full tests passed, or the gate found they had at this commit.
+    if: >-
+      always() && github.ref_type == 'tag'
+      && needs.version.result == 'success' && needs.build.result == 'success'
+      && needs.gate.result == 'success'
+      && (needs.full.result == 'success'
+          || (needs.full.result == 'skipped' && needs.gate.outputs.full == 'false'))
+    needs: [version, build, gate, full]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: checksums
+        working-directory: dist
+        run: sha256sum -- *.tar.gz *.zip > SHA256SUMS && cat SHA256SUMS
+      - name: create the release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          pre=""
+          case "$GITHUB_REF_NAME" in *-*) pre="--prerelease" ;; esac
+          # Design 312: a v0.7.x patch after v0.8.0 never becomes the latest
+          # release, which install.sh and install.ps1 fetch.
+          latest=$(gh release list --limit 200 --json tagName,isPrerelease \
+            -q '.[] | select(.isPrerelease | not) | .tagName' \
+            | sh scripts/latest-release.sh "$GITHUB_REF_NAME")
+          gh release create "$GITHUB_REF_NAME" --generate-notes $pre --latest="$latest" \
+            dist/*.tar.gz dist/*.zip dist/SHA256SUMS install.sh install.ps1
+
+  installers:
+    name: install on ${{ matrix.os }}
+    # A skipped full job mustn't skip this one too.
+    if: always() && github.ref_type == 'tag' && needs.publish.result == 'success'
+    needs: [version, publish]
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RYUCAD_VERSION: ${{ github.ref_name }}
+      WANT: ${{ needs.version.outputs.version }}
+    steps:
+      # The documented private-repository form: fetch the script with gh.
+      - if: runner.os != 'Windows'
+        run: gh release download "$RYUCAD_VERSION" -R "$GITHUB_REPOSITORY" -p install.sh -O - | sh
+      - if: runner.os != 'Windows'
+        name: fresh shells find the installed version
+        run: |
+          bash -lc 'ryucad version' | grep -q "\"ryucad\":\"$WANT\""
+          bash -lc 'ryucad-app --version' | grep -q "\"ryucad\":\"$WANT\""
+          if command -v zsh >/dev/null; then zsh -c 'ryucad version' | grep -q "\"ryucad\":\"$WANT\""; fi
+      - if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          gh release download $env:RYUCAD_VERSION -R $env:GITHUB_REPOSITORY -p install.ps1 -O install.ps1
+          Get-Content -Raw install.ps1 | Invoke-Expression
+      - if: runner.os == 'Windows'
+        name: a fresh shell finds the installed version
+        shell: pwsh
+        run: |
+          $userPath = [Environment]::GetEnvironmentVariable('Path', 'User')
+          $out = powershell -NoProfile -Command "`$env:Path = '$userPath;' + `$env:Path; ryucad version"
+          $out
+          if ($out -notmatch "`"ryucad`":`"$env:WANT`"") { throw 'wrong version on PATH' }
+
+  testpypi:
+    # Design 697: the package to TestPyPI by trusted publishing (OIDC; no
+    # token or secret anywhere), once the binaries it finds are released.
+    # The owner registers the pending publisher once (project ryucad,
+    # workflow release.yml, environment testpypi); until then this job
+    # fails and a re-run finishes it. skip-existing: a re-run after a later
+    # failure doesn't fail on the upload already made.
+    name: publish to TestPyPI
+    if: >-
+      always() && github.ref_type == 'tag'
+      && needs.publish.result == 'success' && needs.python.result == 'success'
+    needs: [publish, python]
+    runs-on: ubuntu-latest
+    environment:
+      name: testpypi
+      url: https://test.pypi.org/p/ryucad
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          repository-url: https://test.pypi.org/legacy/
+          skip-existing: true
+
+  python-verify:
+    # Design 697: what ships, tested as a user gets it. ryucad installed by
+    # the release's own installer, the package from TestPyPI (--no-deps:
+    # anyone can upload to TestPyPI, and it has none), python/src removed
+    # so the installed wheel is what's imported, and the integration tests
+    # run against the installed binary, which the package's own find()
+    # locates in ~/.ryucad/bin (a step after the installer has no new PATH).
+    name: python on ${{ matrix.os }}
+    if: >-
+      always() && github.ref_type == 'tag'
+      && needs.testpypi.result == 'success' && needs.installers.result == 'success'
+    needs: [version, python, testpypi, installers]
+    strategy:
+      fail-fast: false
+      matrix:
+        # The oldest Python the package supports on Linux, the newest
+        # stable elsewhere (pinned by number, as ci.yml's, moved by hand).
+        include:
+          - { os: ubuntu-latest, python: "3.10" }
+          - { os: macos-latest, python: "3.15" }
+          - { os: windows-latest, python: "3.15" }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    env:
+      GH_TOKEN: ${{ github.token }}
+      RYUCAD_VERSION: ${{ github.ref_name }}
+      WANT: ${{ needs.version.outputs.version }}
+      PEP440: ${{ needs.python.outputs.version }}
+      PYTHONDONTWRITEBYTECODE: "1"
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: ${{ matrix.python }}
+      - if: runner.os != 'Windows'
+        name: install ryucad
+        run: gh release download "$RYUCAD_VERSION" -R "$GITHUB_REPOSITORY" -p install.sh -O - | sh
+      - if: runner.os == 'Windows'
+        name: install ryucad
+        shell: pwsh
+        run: |
+          gh release download $env:RYUCAD_VERSION -R $env:GITHUB_REPOSITORY -p install.ps1 -O install.ps1
+          Get-Content -Raw install.ps1 | Invoke-Expression
+      - name: the package from TestPyPI
+        shell: bash
+        run: |
+          # TestPyPI's index lags its uploads: retried for two minutes.
+          for i in $(seq 1 24); do
+            if python -m pip install --no-deps --no-cache-dir \
+                --index-url https://test.pypi.org/simple/ "ryucad==$PEP440"; then
+              break
+            fi
+            if [ "$i" = 24 ]; then
+              echo "::error::ryucad==$PEP440 isn't on TestPyPI after two minutes"
+              exit 1
+            fi
+            sleep 5
+          done
+      - name: the integration tests against the installed package and ryucad
+        shell: bash
+        run: |
+          rm -rf python/src
+          got=$(python -c "import ryucad; print(ryucad.__version__)")
+          if [ "$got" != "$PEP440" ]; then
+            echo "::error::the package says $got, the tag $PEP440"
+            exit 1
+          fi
+          RYUCAD_EXE=$(python -c "import ryucad; print(ryucad.find()[0])")
+          export RYUCAD_EXE
+          "$RYUCAD_EXE" version | tee version.json
+          grep -q "\"ryucad\":\"$WANT\"" version.json
+          cd "$RUNNER_TEMP"
+          python -m unittest discover -v -s "$GITHUB_WORKSPACE/python/tests" -p test_session.py 2>&1 | tee unittest.log
+          if grep -q "RYUCAD_EXE names no ryucad" unittest.log; then
+            echo "::error::the integration tests were skipped"
+            exit 1
+          fi
+
+  pypi:
+    # Design 697: the verified files to PyPI by trusted publishing (OIDC;
+    # the owner registers the pending publisher once: project ryucad,
+    # workflow release.yml, environment pypi). Nothing reaches PyPI unless
+    # the GitHub release, the installers and the TestPyPI verification on
+    # three platforms passed. Pre-releases publish as rcN, which
+    # `pip install ryucad` never picks. The action's PEP 740 attestations
+    # are kept. skip-existing: a re-run finishes a release that failed later.
+    name: publish to PyPI
+    if: always() && github.ref_type == 'tag' && needs.python-verify.result == 'success'
+    needs: [python-verify]
+    runs-on: ubuntu-latest
+    environment:
+      name: pypi
+      url: https://pypi.org/p/ryucad
+    permissions:
+      id-token: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          name: python-dist
+          path: dist
+      - uses: pypa/gh-action-pypi-publish@release/v1
+        with:
+          skip-existing: true
