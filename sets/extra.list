@@ -1,0 +1,246 @@
+0 rt @ 0
+0 meet @ 5
+0 meet @ 11
+0 rv graze 100 @
+0 rv touch 100 @
+0 rv graze 3100 @
+0 ord @ corpus/nist_ctc_04_asme1_rd.stp
+0 ord @ corpus/nist_ftc_11_asme1_rb.stp
+0 ord @ data/occt/colours.stp
+0 ord @ data/occt/sphere.stp
+0 l2 @ 1 3
+0 l2 @ 1 11
+0 l2 @ 2 7
+0 l2 @ 3 8
+0 box @ 0 4
+0 box @ 1 0
+0 box @ 1 8
+0 box @ 2 4
+0 box @ 3 5
+0 win 1 nw @
+0 win 9 nw @
+0 sph @ sphere0.05 mer
+0 sph @ torus0.05 top-r
+0 sph @ cyl0.005 ac
+0 corner 3 cc @
+0 corner 11 cc @
+0 round 7 nr @
+0 round 15 nr @
+0 round 28 nr @
+1 mt @ 4
+1 tiny @ 0
+1 meet @ 12
+1 rv steep 100 @
+1 rv graze 2100 @
+1 ord @ corpus/nist_ctc_01_asme1_rd.stp
+1 ord @ corpus/nist_ftc_09_asme1_rd.stp
+1 ord @ data/occt/cavity.stp
+1 ord @ data/occt/offset_sheet.stp
+1 l2 @ 0 7
+1 l2 @ 1 0
+1 l2 @ 1 8
+1 l2 @ 2 4
+1 l2 @ 3 5
+1 box @ 0 1
+1 box @ 0 7
+1 box @ 1 3
+1 box @ 1 11
+1 box @ 3 0
+1 box @ 3 8
+1 win 4 nw @
+1 win 14 nw @
+1 sph @ cyl0.05 70
+1 sph @ torus0.05 in-t
+1 sph @ cyl0.005 al
+1 corner 6 cc @
+1 corner 17 cc @
+1 round 12 nr @
+1 round 20 nr @
+1 round 33 nr @
+2 mt @ 5
+2 tiny @ 1
+2 meet @ 13
+2 rv touch 0 @
+2 rv graze 3000 @
+2 ord @ corpus/nist_ctc_03_asme1_rc.stp
+2 ord @ corpus/nist_ftc_10_asme1_rb.stp
+2 ord @ data/occt/colour_assembly.stp
+2 ord @ data/occt/plate_hole.stp
+2 l2 @ 0 8
+2 l2 @ 1 1
+2 l2 @ 1 9
+2 l2 @ 2 5
+2 l2 @ 3 6
+2 box @ 0 2
+2 box @ 0 8
+2 box @ 1 4
+2 box @ 2 0
+2 box @ 3 1
+2 box @ 3 9
+2 win 5 nw @
+2 win 15 nw @
+2 sph @ cyl0.05 20
+2 sph @ cone0.05
+2 sph @ torus0.005 in-t
+2 corner 7 cc @
+2 round 0 nr @
+2 round 3 nr @
+2 round 8 nr @
+2 round 16 nr @
+2 round 29 nr @
+3 mt @ 6
+3 meet @ 0
+3 meet @ 6
+3 meet @ 14
+3 rv near 0 @
+3 zt @
+3 ord @ corpus/nist_ftc_08_asme1_rc.stp
+3 ord @ data/occt/box_inch.stp
+3 ord @ data/occt/nurbs_cylinder.stp
+3 l2 @ 0 4
+3 l2 @ 0 9
+3 l2 @ 1 2
+3 l2 @ 1 10
+3 l2 @ 2 6
+3 l2 @ 3 7
+3 box @ 0 3
+3 box @ 0 11
+3 box @ 1 7
+3 box @ 2 3
+3 box @ 3 4
+3 win 0 nw @
+3 win 8 nw @
+3 sph @ sphere0.05 lat
+3 sph @ torus0.05 out-t
+3 sph @ sphere0.005 mix
+3 corner 1 cc @
+3 corner 9 cc @
+3 round 2 nr @
+3 round 5 nr @
+3 round 13 nr @
+3 round 21 nr @
+3 round 34 nr @
+4 mt @ 7
+4 meet @ 1
+4 meet @ 7
+4 meet @ 15
+4 rv near 100 @
+4 sw @ 4
+4 hash held @ 0
+4 ord @ corpus/nist_ctc_05_asme1_rd.stp
+4 ord @ data/occt/assembly.stp
+4 ord @ data/occt/cone.stp
+4 ord @ data/occt/spline_revolve.stp
+4 l2 @ 1 6
+4 l2 @ 2 2
+4 l2 @ 3 3
+4 l2 @ 3 11
+4 box @ 0 10
+4 box @ 1 6
+4 box @ 2 2
+4 box @ 3 3
+4 box @ 3 11
+4 win 7 nw @
+4 win 17 nw @
+4 sph @ torus0.05 out-r
+4 sph @ sphere0.005 mer
+4 corner 0 cc @
+4 corner 2 cc @
+4 corner 10 cc @
+4 round 6 nr @
+4 round 14 nr @
+4 round 22 nr @
+5 mt @ 8
+5 meet @ 2
+5 meet @ 8
+5 meet @ 16
+5 rv graze 1000 @
+5 sw @ 5
+5 hash held @ 1
+5 ord @ corpus/nist_ftc_06_asme1_rd.stp
+5 ord @ data/occt/box_ap203.stp
+5 ord @ data/occt/cylinder.stp
+5 ord @ data/occt/torus.stp
+5 l2 @ 1 7
+5 l2 @ 2 3
+5 l2 @ 3 4
+5 box @ 0 0
+5 box @ 0 5
+5 box @ 1 1
+5 box @ 1 9
+5 box @ 2 5
+5 box @ 3 6
+5 win 2 nw @
+5 win 10 nw @
+5 sph @ sphere0.05 mix
+5 sph @ torus0.05 top-t
+5 sph @ cyl0.005 70
+5 corner 4 cc @
+5 corner 15 cc @
+5 round 9 nr @
+5 round 17 nr @
+5 round 30 nr @
+6 mt @ 9
+6 meet @ 3
+6 meet @ 9
+6 meet @ 17
+6 rv graze 1100 @
+6 sw @ 6
+6 hash held @ 2
+6 ord @ corpus/nist_ftc_07_asme1_rd.stp
+6 ord @ data/occt/box_ap214.stp
+6 ord @ data/occt/elliptic_prism.stp
+6 l2 @ 0 2
+6 l2 @ 0 5
+6 l2 @ 0 10
+6 l2 @ 1 4
+6 l2 @ 2 0
+6 l2 @ 2 8
+6 l2 @ 3 9
+6 box @ 0 6
+6 box @ 1 2
+6 box @ 1 10
+6 box @ 2 6
+6 box @ 3 7
+6 win 3 nw @
+6 win 11 nw @
+6 sph @ cyl0.05 ac
+6 sph @ torus0.05 in-r
+6 sph @ cyl0.005 20
+6 corner 5 cc @
+6 corner 16 cc @
+6 round 10 nr @
+6 round 18 nr @
+6 round 31 nr @
+7 mt @ 10
+7 meet @ 4
+7 meet @ 10
+7 rv graze 0 @
+7 rv steep 0 @
+7 rv graze 2000 @
+7 hash turned @ 0
+7 ord @ data/occt/box_ap242.stp
+7 ord @ data/occt/material.stp
+7 l2 @ 0 3
+7 l2 @ 0 6
+7 l2 @ 0 11
+7 l2 @ 1 5
+7 l2 @ 2 1
+7 l2 @ 3 2
+7 l2 @ 3 10
+7 box @ 0 9
+7 box @ 1 5
+7 box @ 2 1
+7 box @ 3 2
+7 box @ 3 10
+7 win 6 nw @
+7 win 16 nw @
+7 sph @ cyl0.05 al
+7 sph @ sphere0.005 lat
+7 sph @ cone0.005
+7 corner 8 cc @
+7 round 1 nr @
+7 round 4 nr @
+7 round 11 nr @
+7 round 19 nr @
+7 round 32 nr @

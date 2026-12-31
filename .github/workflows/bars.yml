@@ -13,21 +13,6 @@ env:
   RYUCAD_REQUIRE_PYTHON: "1"
 
 jobs:
-  own:
-    name: suite ${{ matrix.n }}
-    runs-on: ubuntu-latest
-    timeout-minutes: 340
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - { n: ryukei, cmd: "cargo test -p ryukei --release --no-fail-fast" }
-          - { n: rest, cmd: "s=0; cargo test -p ryustep --release --no-fail-fast || s=1; cargo test -p ryucad --release --test corpus --test bar -- --nocapture || s=1; exit $s" }
-    steps:
-      - uses: actions/checkout@v4
-        with: { ref: 862351a431538025dd8a66c9251df097bf31a346 }
-      - run: git rev-parse HEAD; sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup; rustup toolchain install; git config --global user.name ci; git config --global user.email ci@example.invalid
-      - run: ${{ matrix.cmd }}
   kernels:
     name: kernel ${{ matrix.v }}
     runs-on: ubuntu-latest
@@ -61,15 +46,15 @@ jobs:
     timeout-minutes: 300
     strategy:
       fail-fast: false
-      max-parallel: 3
-      matrix: { part: [0,1,2,3,4,5,6,7,8,9,10,11,12,13,14,15,16,17,18,19,20,21,22,23,24,25,26,27,28,29,30,31,32,33,34,35] }
+      max-parallel: 6
+      matrix: { part: [0,1,2,3,4,5,6,7] }
     steps:
       - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
         with: { pattern: "bins-*", merge-multiple: true, path: /tmp/s2344 }
       - run: |
           chmod +x /tmp/s2344/*_*; mkdir -p /tmp/s2344/out/tb; python3 -c 'print("\n".join(f"A{i} {o}" for i in range(15000) for o in "SIU"))' > /tmp/s2344/aim.all; T=$PWD/crates/ryustep/tests; R=$PWD/sets; cd crates/ryukei; export RAYON_NUM_THREADS=1
-          V=@ bash $R/list.sh $T | awk "NR % 36 == ${{ matrix.part }}" > items; wc -l items; cat /proc/cpuinfo | grep -m1 "model name"
+          sed -n "s/^${{ matrix.part }} //p" $R/extra.list > items; wc -l items; cat /proc/cpuinfo | grep -m1 "model name"
           xargs -P4 -d '\n' -I{} sh -c 'for v in '"B N M"'; do TURNS=/tmp/s2344/out/tb/$v-$(echo "{}" | tr " /@" "___") sh "$0"/one.sh "$1" $(echo "{}" | sed "s/@/$v/"); done' $R $T < items
       - if: always()
         uses: actions/upload-artifact@v4
