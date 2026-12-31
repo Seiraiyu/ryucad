@@ -239,6 +239,34 @@ impl Catalogue {
         self.items.get_mut(id).map(std::sync::Arc::make_mut)
     }
 
+    /// The one of `ids` (those numbered `s`, of `what`) that is meant: the
+    /// only one whose current number it is, else the only one that had it
+    /// before. `None` when no number is `s`; two at once are refused with
+    /// their IDs, never one of them picked.
+    fn only(
+        s: &str,
+        what: &str,
+        ids: Vec<Id>,
+        current: impl Fn(&Id) -> bool,
+    ) -> Result<Option<Id>> {
+        let (now, before): (Vec<Id>, Vec<Id>) = ids.into_iter().partition(current);
+        let mut tier = if now.is_empty() { before } else { now };
+        if tier.len() < 2 {
+            return Ok(tier.pop());
+        }
+        let ids: Vec<&str> = tier.iter().map(Id::as_str).collect();
+        Err(Error::new(
+            Code::AmbiguousRef,
+            format!(
+                "{s:?} is the number of {} {what} ({}): give one of the IDs",
+                ids.len(),
+                ids.join(", ")
+            ),
+        )
+        .with("given", s)
+        .with("candidates", &ids))
+    }
+
     /// The items whose number, or else whose previous number, is `n`:
     /// current matches first, each list in ID order.
     pub fn by_number(&self, n: &str) -> Vec<Id> {
@@ -256,14 +284,15 @@ impl Catalogue {
     }
 
     /// The item `s` names: its ID, or its number (current first), or
-    /// `item_not_found`.
+    /// `item_not_found`; `ambiguous_ref` when two have that number.
     pub fn find(&self, s: &str) -> Result<Id> {
         if let Ok(id) = Id::parse(s, "item")
             && self.items.contains_key(&id)
         {
             return Ok(id);
         }
-        self.by_number(s).into_iter().next().ok_or_else(|| {
+        let current = |id: &Id| self.items[id].number == s;
+        Self::only(s, "items", self.by_number(s), current)?.ok_or_else(|| {
             Error::new(
                 Code::ItemNotFound,
                 format!("no item with ID or number {s:?}"),
@@ -288,36 +317,34 @@ impl Catalogue {
     }
 
     /// The document `s` names: its ID, or its number (current first), or
-    /// `document_not_found`.
+    /// `document_not_found`; `ambiguous_ref` when two have that number.
     pub fn find_document(&self, s: &str) -> Result<Id> {
         if let Ok(id) = Id::parse(s, "document")
             && self.documents.contains_key(&id)
         {
             return Ok(id);
         }
-        self.documents_by_number(s)
-            .into_iter()
-            .next()
-            .ok_or_else(|| {
-                Error::new(
-                    Code::DocumentNotFound,
-                    format!("no document with ID or number {s:?}"),
-                )
-                .with("document", s)
-            })
+        let current = |id: &Id| self.documents[id].number == s;
+        Self::only(s, "documents", self.documents_by_number(s), current)?.ok_or_else(|| {
+            Error::new(
+                Code::DocumentNotFound,
+                format!("no document with ID or number {s:?}"),
+            )
+            .with("document", s)
+        })
     }
 
     /// The item or document `s` names, items first: what release commands
     /// take. Neither is `item_not_found`, its message naming both.
     pub fn find_part(&self, s: &str) -> Result<Id> {
-        self.find(s).or_else(|e| {
-            self.find_document(s).map_err(|_| {
-                Error::new(
+        or_missing(self.find(s), |e| {
+            or_missing(self.find_document(s), |_| {
+                Err(Error::new(
                     Code::ItemNotFound,
                     format!("no item or document with ID or number {s:?}"),
                 )
                 .with("item", s)
-                .with("cause", &e.message)
+                .with("cause", &e.message))
             })
         })
     }
@@ -344,16 +371,26 @@ impl Catalogue {
             .collect()
     }
 
-    /// The ECO `s` names: its ID, or its number, or `eco_not_found`.
+    /// The ECO `s` names: its ID, or its number, or `eco_not_found`;
+    /// `ambiguous_ref` when two have that number.
     pub fn find_eco(&self, s: &str) -> Result<Id> {
         if let Ok(id) = Id::parse(s, "eco")
             && self.ecos.contains_key(&id)
         {
             return Ok(id);
         }
-        self.ecos_by_number(s).into_iter().next().ok_or_else(|| {
+        Self::only(s, "ECOs", self.ecos_by_number(s), |_| true)?.ok_or_else(|| {
             Error::new(Code::EcoNotFound, format!("no ECO with ID or number {s:?}")).with("eco", s)
         })
+    }
+}
+
+/// `found`, or what `other` finds when nothing had that ID or number: a
+/// number two share is refused, not looked for elsewhere.
+pub fn or_missing<T>(found: Result<T>, other: impl FnOnce(Error) -> Result<T>) -> Result<T> {
+    match found {
+        Err(e) if e.code != Code::AmbiguousRef => other(e),
+        found => found,
     }
 }
 
@@ -585,5 +622,34 @@ pub(crate) mod tests {
         );
         assert_eq!(c.find_part("DOC-1").unwrap(), d);
         assert_eq!(c.find_part("A-1").unwrap().as_str(), "0000000000001");
+    }
+
+    /// #2572: a number two items share names neither: a command would change one
+    /// of them without saying which.
+    #[test]
+    fn a_number_two_share_is_refused_with_both_ids() {
+        let [a, b, d] = ["0000000000001", "0000000000002", "k3v9q2m8x4c1p"];
+        let id = |s: &str| Id::parse(s, "item").unwrap();
+        let mut c = Catalogue::load(&files(&[(a, "A-1"), (b, "A-2")])).unwrap();
+        let refused = |c: &Catalogue, s: &str| {
+            for e in [c.find(s).unwrap_err(), c.find_part(s).unwrap_err()] {
+                assert_eq!(e.code, Code::AmbiguousRef, "{e:?}");
+                assert_eq!(e.details["candidates"], serde_json::json!([a, b]));
+            }
+        };
+        c.item_mut(&id(b)).unwrap().number = "A-1".into();
+        refused(&c, "A-1");
+        assert_eq!(c.find(b).unwrap(), id(b));
+        // Renumbered, its old number still finds the one that kept it.
+        let i = c.item_mut(&id(b)).unwrap();
+        i.number = "A-2".into();
+        i.previous_numbers = vec!["A-1".into(), "A-0".into()];
+        assert_eq!(c.find("A-1").unwrap(), id(a));
+        // A number both once had.
+        c.item_mut(&id(a)).unwrap().previous_numbers = vec!["A-0".into()];
+        refused(&c, "A-0");
+        // Nothing found is looked for elsewhere; two found aren't.
+        assert!(or_missing(c.find("A-9"), |_| Ok(id(d))).is_ok());
+        assert!(or_missing(c.find("A-0"), |_| Ok(id(d))).is_err());
     }
 }

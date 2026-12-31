@@ -757,3 +757,50 @@ fn errors_lists_every_code_and_its_keys() {
     let (code, bad) = run(false, &["errors", "nope"]);
     assert_eq!((code, &bad["error"]["code"]), (1, &json!("invalid_param")));
 }
+
+/// #2553: one board renamed through the daemon and beside it by processes
+/// working without one, each naming the revision it read (`--expect`): two
+/// writes made from one revision would be an edit lost.
+#[test]
+fn two_processes_editing_a_board_never_write_from_one_revision() {
+    let p = Pair::project();
+    let job = corpus("minimal-clean.tgz");
+    let (code, v) = p.run_in(
+        &p.daemon,
+        &["import", job.to_str().unwrap(), "--board", "mc"],
+    );
+    assert_eq!(code, 0, "{v}");
+    let ask = |alone: bool, args: &[&str]| {
+        let mut cmd = ryudfm(&p.run);
+        cmd.current_dir(p.daemon.join("p")).args(args);
+        if alone {
+            cmd.env("RYUDFM_NO_DAEMON", "1");
+        }
+        parse(cmd.output().unwrap(), &p.daemon).1
+    };
+    let edit = |who: &str, alone: bool| {
+        let mut from = Vec::new();
+        while from.len() < 25 {
+            let rev = ask(alone, &["board", "show", "mc"])["result"]["revision"].clone();
+            let rev = rev.as_str().unwrap().to_owned();
+            let name = format!("{who}{}", from.len());
+            let v = ask(
+                alone,
+                &["board", "edit", "mc", "--name", &name, "--expect", &rev],
+            );
+            match v["ok"] == true {
+                true => from.push(rev),
+                false => assert_eq!(v["error"]["code"], "conflict", "{v}"),
+            }
+        }
+        from
+    };
+    let mut from: Vec<String> = std::thread::scope(|s| {
+        let a = s.spawn(|| edit("a", false));
+        let b = s.spawn(|| edit("b", true));
+        [a.join().unwrap(), b.join().unwrap()].concat()
+    });
+    from.sort();
+    from.dedup();
+    assert_eq!(from.len(), 50, "two writes were made from one revision");
+}
