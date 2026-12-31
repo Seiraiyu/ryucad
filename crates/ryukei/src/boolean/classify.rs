@@ -506,7 +506,7 @@ fn beside_loose_ends(
             let own = pieces[i].face.op;
             // What can't be told contradicts nothing.
             let lies = |o: usize, x| far_in_body(&ops[o], x, depth, m).unwrap_or(None);
-            let wrong = either_side(ops, table, &pieces[i], g).into_iter().any(|x| {
+            let wrong = either_side(ops, table, pieces, i, g).into_iter().any(|x| {
                 if lies(by.op, x).is_none_or(|found| found == inside) {
                     return false;
                 }
@@ -528,11 +528,15 @@ fn beside_loose_ends(
         })
 }
 
-/// Points of a piece either side of the cut `g` that ends inside it, at a
-/// quarter, half and three quarters of the cut and nearer it than anything
-/// else on the piece's boundary; and points all over a closed face that
-/// only such cuts are on, which is all one piece.
-fn either_side(ops: &[Body], table: &Table, p: &Piece, g: GeId) -> Vec<Point3> {
+/// Points of a piece either side of the cut `g` that ends inside it: a
+/// quarter, half and three quarters along the cut, and from there half the
+/// way to the nearest other arc of the piece or end of the cut, so that no
+/// step leaves the piece it starts in. Each start and each point must be on
+/// the face, by [`point_in_face`]: where another tool swallows both, a cut
+/// may run on past the face's own edge. And points all over a closed face
+/// that only such cuts are on, where it is all one piece.
+fn either_side(ops: &[Body], table: &Table, pieces: &[Piece], i: usize, g: GeId) -> Vec<Point3> {
+    let p = &pieces[i];
     let e = &table.edges[g];
     let b = &ops[p.face.op];
     let surface = &b.surfaces[b.faces[p.face.face].surface];
@@ -547,15 +551,23 @@ fn either_side(ops: &[Body], table: &Table, p: &Piece, g: GeId) -> Vec<Point3> {
     }
     // The slit may be too narrow to tell its sides apart.
     let [[u0, u1], [v0, v1]] = surface.domain();
-    if uses.values().all(|&n| n == 2) && [u0, u1, v0, v1].iter().all(|x| x.is_finite()) {
+    let alone = pieces.iter().filter(|q| q.face == p.face).count() == 1;
+    if alone && uses.values().all(|&n| n == 2) && [u0, u1, v0, v1].iter().all(|x| x.is_finite()) {
         for [a, c] in [[0.37, 0.41], [0.63, 0.23], [0.13, 0.71], [0.87, 0.59]] {
             out.push(surface.point(u0 + a * (u1 - u0), v0 + c * (v1 - v0)));
         }
     }
+    let on_face = |u, v| {
+        let at = point_in_face(b, p.face.face, Point2::new(u, v));
+        !matches!(at, Ok(Place::Outside) | Err(_))
+    };
     let ends = e.interval.map(|t| e.curve.point(t));
     for x in samples(e) {
         let t = e.curve.project(x).param;
         let (u, v) = surface.project(x).param;
+        if !on_face(u, v) {
+            continue;
+        }
         let s = surface.eval(u, v);
         let across = s.du.cross(s.dv).cross(e.curve.eval(t).d1);
         let length = across.length();
@@ -572,7 +584,9 @@ fn either_side(ops: &[Body], table: &Table, p: &Piece, g: GeId) -> Vec<Point3> {
         for side in [1.0, -1.0] {
             let q = x + across * (side * room / length);
             let (u, v) = surface.project(q).param;
-            out.push(surface.point(u, v));
+            if on_face(u, v) {
+                out.push(surface.point(u, v));
+            }
         }
     }
     out
