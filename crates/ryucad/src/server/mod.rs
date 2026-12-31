@@ -671,6 +671,11 @@ pub fn answer_live(
             rebuild(s, part.as_deref(), commit.as_deref())
                 .map_err(|e| noted(Err(e), commit).expect_err("an error"))
         }),
+        Request::AppearanceGet {
+            part,
+            participant,
+            rev,
+        } => view::appearance_get(session, live.as_deref_mut(), part, participant, rev),
         req => dispatch(session, live.as_deref_mut(), me, req).map(Answer::json),
     };
     // A stale annotation's revision says so in the answer.
@@ -699,7 +704,7 @@ pub fn answer_live(
     let mut result = result.map(|mut a| {
         let unit = session.project().manifest.default_unit;
         crate::measure::with_units(&mut a.result, unit, &[]);
-        // A raw answer (rebuild's) is judged as its text reads.
+        // A raw answer (rebuild's, appearance's) is judged as its text reads.
         #[cfg(debug_assertions)]
         {
             let text = match &a.raw {
