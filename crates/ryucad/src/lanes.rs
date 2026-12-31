@@ -63,7 +63,12 @@ impl Lanes {
         s.taken += 1;
         let pool = s.free.pop();
         drop(s);
-        let width = self.most.min(WIDTH);
+        let width = self.most.min(
+            std::env::var("ZZ_WIDTH")
+                .ok()
+                .and_then(|v| v.parse().ok())
+                .unwrap_or(WIDTH),
+        );
         let build = || rayon::ThreadPoolBuilder::new().num_threads(width).build();
         Lane {
             of: self,

@@ -79,7 +79,10 @@ fn mesh_batch(n: usize) -> usize {
 /// How many connections meshes are asked for on, on a machine of `threads`:
 /// as many as it has, so that slow bodies keep each busy.
 fn mesh_connections(threads: usize) -> usize {
-    threads.clamp(1, MESH_CONNECTIONS)
+    std::env::var("ZZ_CONN")
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .unwrap_or(threads.clamp(1, MESH_CONNECTIONS))
 }
 
 /// Which sub-state an answer goes to (design 541, "Typed handles"): one
