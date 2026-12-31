@@ -2,7 +2,7 @@
 import sys, os, collections
 out, ks = sys.argv[1], sys.argv[2:]
 rows = {k: {} for k in ks}
-for d, _, fs in os.walk(out):
+for d, _, fs in os.walk(out, followlinks=True):
     if os.path.basename(d) != "tb": continue
     for f in fs:
         k, item = f.split("-", 1)
