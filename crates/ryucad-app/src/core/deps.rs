@@ -35,6 +35,15 @@ pub struct Locked {
 }
 
 impl Locked {
+    /// [`Locked::text`] without its instances: `m6-bolt B, C released`.
+    pub fn short(&self) -> String {
+        let bare = Locked {
+            instances: Vec::new(),
+            ..self.clone()
+        };
+        bare.text()
+    }
+
     /// `m6-bolt B (frame/b1)`, then `, C released` when outdated.
     pub fn text(&self) -> String {
         let mut s = format!("{} {}", self.part, self.label);
@@ -66,22 +75,19 @@ pub struct Row {
 }
 
 impl Row {
-    /// Where it comes from: `from <url>`, and `, folder <path>` when not
-    /// its root (#752).
+    /// Where it comes from: its URL, and `, folder <path>` when not its
+    /// root (#752); what reaches one the manifest hasn't.
     pub fn source(&self) -> String {
-        match self.path.as_str() {
-            "" => format!("from {}", self.url),
-            p => format!("from {}, folder {p}", self.url),
+        match (&self.name, self.path.as_str()) {
+            (None, _) if !self.via.is_empty() => format!("through {}", self.via.join(", ")),
+            (_, "") => self.url.clone(),
+            (_, p) => format!("{}, folder {p}", self.url),
         }
     }
 
-    /// Its name, else its ID and what reaches it: `bb (through fasteners)`.
-    pub fn title(&self) -> String {
-        match &self.name {
-            Some(n) => n.clone(),
-            None if self.via.is_empty() => self.project.clone(),
-            None => format!("{} (through {})", self.project, self.via.join(", ")),
-        }
+    /// Its name, else its ID.
+    pub fn title(&self) -> &str {
+        self.name.as_deref().unwrap_or(&self.project)
     }
 
     /// `fetched at <10 hex>`, or why not.
@@ -104,6 +110,9 @@ impl Row {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Deps {
     pub rows: Vec<Row>,
+    /// Bumped whenever the rows are read or marked again: the table's
+    /// lines are kept by it.
+    pub rev: u64,
     /// The project revision `deps.list` was read at: writes are guarded
     /// by it.
     pub revision: Option<String>,
@@ -204,6 +213,7 @@ impl Deps {
     }
 
     fn mark_rows(&mut self) {
+        self.rev += 1;
         for r in &mut self.rows {
             for l in &mut r.labels {
                 l.outdated = l.instances.iter().find_map(|i| {
@@ -267,6 +277,8 @@ pub struct Update {
     pub moved: Vec<String>,
     /// `frame/m1 would fail: … (code)`.
     pub failing: Vec<String>,
+    /// The tab has brought it into view.
+    pub seen: bool,
 }
 
 impl Update {
@@ -467,9 +479,9 @@ mod tests {
             "url": "file:///lib", "path": "", "via": [], "fetched": true,
             "tip": "d2e5f14193ab", "labels": [], "faults": []}]}),
         );
-        assert_eq!(d.rows[0].source(), "from file:///lib");
+        assert_eq!(d.rows[0].source(), "file:///lib");
         d.rows[0].path = "parts".into();
-        assert_eq!(d.rows[0].source(), "from file:///lib, folder parts");
+        assert_eq!(d.rows[0].source(), "file:///lib, folder parts");
     }
 
     #[test]
@@ -482,7 +494,7 @@ mod tests {
         assert_eq!(f.state(), "fetched at 0123456789");
         assert_eq!(f.labels[0].text(), "m6-bolt B (frame/b1)");
         let w = &d.rows[1];
-        assert_eq!(w.title(), "bb (through fasteners)");
+        assert_eq!((w.title(), &*w.source()), ("bb", "through fasteners"));
         assert_eq!(w.state(), "not fetched: Fetch reads it");
         assert_eq!(d.revision.as_deref(), Some("r1"));
         d.outdated(&outdated());

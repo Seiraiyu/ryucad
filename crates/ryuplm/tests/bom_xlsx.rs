@@ -136,3 +136,24 @@ fn a_forbidden_character_is_refused() {
         );
     }
 }
+
+/// #2009: Excel takes 32,767 characters a cell, counting UTF-16 units: a
+/// character past the basic plane is two.
+#[test]
+fn text_past_what_a_cell_takes_is_refused() {
+    let most = "é".repeat(xlsx::MAX_TEXT);
+    let rows = read::read(&one_cell(&most).unwrap(), Some("S")).unwrap();
+    assert_eq!(rows[1].1, [most]);
+    let pairs = "😀".repeat(xlsx::MAX_TEXT / 2);
+    one_cell(&pairs).unwrap();
+    for (long, length) in [("x".repeat(32_768), 32_768), (format!("{pairs}😀"), 32_768)] {
+        assert_eq!(
+            one_cell(&long).unwrap_err(),
+            xlsx::Refused::CellTooLong {
+                sheet: "S".into(),
+                cell: "A2".into(),
+                length
+            }
+        );
+    }
+}

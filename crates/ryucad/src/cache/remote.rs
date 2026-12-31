@@ -8,7 +8,9 @@
 //! doesn't answer within `cache.remote_timeout_ms`, answers with a server
 //! error or refuses the token is skipped for a while (doubling up to five
 //! minutes), with one warning per process, and an entry that fails its
-//! checks is dropped and counted, never used. Only `cache push` reports
+//! checks is dropped and counted, never used. One slow answer from a remote
+//! that has been answering is no reason to skip it: that read is asked once
+//! more first (#2548). Only `cache push` reports
 //! the remote's errors as its own.
 
 use super::{Kind, check, wire};
@@ -21,6 +23,10 @@ use std::time::{Duration, Instant};
 
 /// The longest a failing remote is skipped.
 const MAX_BACKOFF: Duration = Duration::from_secs(300);
+
+/// The longest skip a warm waits out ([`Remote::patiently`]): a remote
+/// skipped for longer has failed again and again, and is down.
+const MAX_WAIT: Duration = Duration::from_secs(10);
 
 /// The most a `get` batch's answer may hold.
 const MAX_BATCH_BYTES: u64 = 1 << 30;
@@ -77,6 +83,72 @@ struct Health {
     problem: Option<Error>,
     /// The codes already warned about.
     warned: Vec<Code>,
+    /// Whether it has answered since it was last skipped.
+    answered: bool,
+    /// Whether the last failure may pass by itself soon.
+    passing: bool,
+    patience: Patience,
+}
+
+/// Whether reads wait out a skip ([`Remote::patiently`]).
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+enum Patience {
+    /// They don't: a skipped remote isn't asked.
+    #[default]
+    Off,
+    /// The next skip is waited out.
+    Ready,
+    /// The skip ending then is, and no other.
+    Waiting(Instant),
+}
+
+/// Why a request failed, and what may be done about it.
+#[derive(Debug)]
+struct Fault {
+    error: Error,
+    /// Nothing was answered in time: worth asking once more.
+    slow: bool,
+    /// It may pass by itself soon (a timeout, a 5xx): worth waiting for.
+    passing: bool,
+}
+
+impl From<Error> for Fault {
+    fn from(error: Error) -> Fault {
+        Fault {
+            error,
+            slow: false,
+            passing: false,
+        }
+    }
+}
+
+/// What a remote says of one entry.
+#[derive(Debug, PartialEq)]
+pub enum Answer {
+    /// It holds a sound one.
+    Held(Vec<u8>),
+    /// It holds none, or none that is sound.
+    Lacks,
+    /// It wasn't asked, or didn't answer: it is skipped.
+    Skipped,
+}
+
+/// What [`Remote::fetch`] got.
+#[derive(Debug, Default)]
+pub struct Fetched {
+    pub entries: Vec<(Kind, String, Vec<u8>)>,
+    /// The names (`<kind>/<key>`) it couldn't be asked for: skipped.
+    pub unasked: Vec<String>,
+}
+
+/// While it lives, the remote is patient ([`Remote::patiently`]).
+#[derive(Debug)]
+pub struct Patient(Arc<Remote>);
+
+impl Drop for Patient {
+    fn drop(&mut self) {
+        self.0.health().patience = Patience::Off;
+    }
 }
 
 /// A shared cache server, as one process uses it.
@@ -219,9 +291,55 @@ impl Remote {
         self.health().skip_until.is_none_or(|t| Instant::now() >= t)
     }
 
-    /// Skips the remote for a while after `e`, warning once per code.
-    fn failed(&self, e: Error) {
+    /// Has reads wait out the next skip that may pass soon (a timeout or a
+    /// 5xx, at most [`MAX_WAIT`]) and ask again, once: for `cache warm`,
+    /// whose whole purpose is to fetch. Every read that meets that skip
+    /// waits for it; a skip after it is a skip.
+    pub fn patiently(self: &Arc<Self>) -> Patient {
+        self.health().patience = Patience::Ready;
+        Patient(Arc::clone(self))
+    }
+
+    /// Waits out the skip in force, if reads are to; whether it did.
+    fn waited(&self) -> bool {
+        let mut waited = None;
+        loop {
+            let mut h = self.health();
+            let now = Instant::now();
+            let Some(until) = h.skip_until.filter(|t| *t > now) else {
+                return waited.is_some();
+            };
+            // One that began while this waited isn't waited for.
+            if waited.is_some_and(|w| w != until) || !h.passing {
+                return false;
+            }
+            match h.patience {
+                Patience::Ready if until - now <= MAX_WAIT => {
+                    h.patience = Patience::Waiting(until);
+                }
+                Patience::Waiting(t) if t == until => {}
+                _ => return false,
+            }
+            drop(h);
+            waited = Some(until);
+            // In steps: an answer to someone else ends the skip early.
+            std::thread::sleep((until - now).min(Duration::from_millis(50)));
+        }
+    }
+
+    /// Whether reads are asked now, once a skip they wait out is over.
+    pub fn may_ask(&self) -> bool {
+        self.available() || self.waited()
+    }
+
+    /// Skips the remote for a while after `fault`, warning once per code.
+    fn failed(&self, fault: impl Into<Fault>) {
+        let Fault {
+            error: e, passing, ..
+        } = fault.into();
         let mut h = self.health();
+        h.answered = false;
+        h.passing = passing;
         let wait = match e.code {
             // A token won't start working by itself.
             Code::CacheRemoteRefused => MAX_BACKOFF,
@@ -250,6 +368,7 @@ impl Remote {
         h.skip_until = None;
         h.backoff = self.base_backoff;
         h.problem = None;
+        h.answered = true;
     }
 
     /// The last failure, while the remote is skipped for it.
@@ -322,45 +441,75 @@ impl Remote {
         &self,
         r: core::result::Result<ureq::http::Response<ureq::Body>, ureq::Error>,
         limit: u64,
-    ) -> Result<(u16, Vec<u8>)> {
-        let mut resp = r.map_err(|e| self.unreachable(&e))?;
+    ) -> core::result::Result<(u16, Vec<u8>), Fault> {
+        // Asked again only where nothing was answered: a body may take a
+        // minute to stall, and a remote never makes a request slow.
+        let mut resp = r.map_err(|e| {
+            let slow = matches!(e, ureq::Error::Timeout(_));
+            Fault {
+                error: self.unreachable(&e),
+                slow,
+                passing: slow,
+            }
+        })?;
         let status = resp.status().as_u16();
         let body = resp
             .body_mut()
             .with_config()
             .limit(limit)
             .read_to_vec()
-            .map_err(|e| self.unreachable(&e))?;
+            .map_err(|e| Fault {
+                passing: matches!(e, ureq::Error::Timeout(_)),
+                slow: false,
+                error: self.unreachable(&e),
+            })?;
         self.counters
             .bytes_in
             .fetch_add(body.len() as u64, Ordering::Relaxed);
         match self.refusal(status) {
-            Some(e) => Err(e),
+            Some(error) => Err(Fault {
+                error,
+                slow: false,
+                passing: status >= 500,
+            }),
             None => Ok((status, body)),
         }
     }
 
-    /// Runs `f` unless the remote is skipped; a failure skips it.
-    fn guarded<T>(&self, f: impl FnOnce() -> Result<T>) -> Option<T> {
-        if !self.available() {
+    /// Runs the read `f` unless the remote is skipped; a failure skips it.
+    /// One it was too slow for is asked once more first, if the remote has
+    /// answered since it was last skipped.
+    fn guarded<T>(&self, f: impl Fn() -> core::result::Result<T, Fault>) -> Option<T> {
+        if !self.may_ask() {
             return None;
         }
-        match f() {
-            Ok(v) => {
-                self.succeeded();
-                Some(v)
+        loop {
+            let mut got = f();
+            if got.as_ref().is_err_and(|e| e.slow) && self.answering() {
+                got = f();
             }
-            Err(e) => {
-                self.failed(e);
-                None
+            match got {
+                Ok(v) => {
+                    self.succeeded();
+                    return Some(v);
+                }
+                Err(e) => self.failed(e),
+            }
+            if !self.waited() {
+                return None;
             }
         }
     }
 
+    /// Whether it isn't skipped and has answered since it last was.
+    fn answering(&self) -> bool {
+        self.available() && self.health().answered
+    }
+
     /// The entry of `kind` under `key`, checked, if the remote holds a
     /// sound one and answers.
-    pub fn get(&self, kind: Kind, key: &str) -> Option<Vec<u8>> {
-        let got = self.guarded(|| {
+    pub fn get(&self, kind: Kind, key: &str) -> Answer {
+        let Some(got) = self.guarded(|| {
             let mut r = self
                 .agent
                 .get(format!("{}{}", self.url, wire::path(kind, key)));
@@ -368,12 +517,14 @@ impl Remote {
                 r = r.header("Authorization", format!("Bearer {t}"));
             }
             self.send(r.call(), wire::MAX_ENTRY)
-        })?;
+        }) else {
+            return Answer::Skipped;
+        };
         match got {
-            (200, bytes) => self.checked(bytes),
+            (200, bytes) => self.checked(bytes).map_or(Answer::Lacks, Answer::Held),
             _ => {
                 self.counters.misses.fetch_add(1, Ordering::Relaxed);
-                None
+                Answer::Lacks
             }
         }
     }
@@ -425,16 +576,20 @@ impl Remote {
     }
 
     /// The entries of `wanted` the remote holds, checked: `has` first, then
-    /// `get` for what it holds, in batches. What it doesn't hold, or can't
-    /// be asked for, is left out.
-    pub fn fetch(&self, wanted: &[(Kind, String)]) -> Vec<(Kind, String, Vec<u8>)> {
+    /// `get` for what it holds, in batches. What it doesn't hold is left
+    /// out; what it can't be asked for is said.
+    pub fn fetch(&self, wanted: &[(Kind, String)]) -> Fetched {
         let names: Vec<String> = wanted.iter().map(|(k, key)| wire::name(*k, key)).collect();
         let Some(held) = self.has(&names) else {
-            return Vec::new();
+            return Fetched {
+                entries: Vec::new(),
+                unasked: names,
+            };
         };
         let misses = names.len().saturating_sub(held.len()) as u64;
         self.counters.misses.fetch_add(misses, Ordering::Relaxed);
         let mut out = Vec::new();
+        let mut asked = 0;
         for chunk in held.chunks(wire::MAX_GET) {
             let Some(answer) = self.guarded(|| {
                 let body = serde_json::to_vec(chunk).expect("names serialize");
@@ -455,6 +610,7 @@ impl Remote {
                 self.failed(self.unreachable(&"its answer to get isn't the entries asked for"));
                 break;
             };
+            asked += chunk.len();
             for (name, e) in chunk.iter().zip(entries) {
                 let (kind, key) = wire::parse_name(name).expect("names it was given");
                 match e.and_then(|b| self.checked(b)) {
@@ -465,13 +621,20 @@ impl Remote {
                 }
             }
         }
-        out
+        Fetched {
+            entries: out,
+            unasked: held[asked..].to_vec(),
+        }
     }
 
     /// Sends one entry; whether the remote stored it (`false`: it held it
     /// already). Errors are the remote's, as `cache push` reports them; a
     /// 403 stops this process writing.
     pub fn put(&self, kind: Kind, key: &str, bytes: &[u8]) -> Result<bool> {
+        self.write(kind, key, bytes).map_err(|f| f.error)
+    }
+
+    fn write(&self, kind: Kind, key: &str, bytes: &[u8]) -> core::result::Result<bool, Fault> {
         let r = self.send(
             self.request("PUT", &wire::path(kind, key))
                 .header("Content-Type", "application/octet-stream")
@@ -495,12 +658,13 @@ impl Remote {
             )
             .with("url", &self.url)
             .with("status", status)
-            .with("key", key)),
+            .with("key", key)
+            .into()),
             Err(e) => {
                 // A read token: reading goes on, writing stops.
-                if e.details["status"] == 403 {
+                if e.error.details["status"] == 403 {
                     self.write.store(false, Ordering::Relaxed);
-                    Remote::warn(&mut self.health(), &e, "nothing more is sent");
+                    Remote::warn(&mut self.health(), &e.error, "nothing more is sent");
                 }
                 Err(e)
             }
@@ -514,7 +678,7 @@ impl Remote {
         if let Some(t) = &self.token {
             r = r.header("Authorization", format!("Bearer {t}"));
         }
-        let (status, body) = self.send(r.call(), 1 << 20)?;
+        let (status, body) = self.send(r.call(), 1 << 20).map_err(|f| f.error)?;
         let info: Value = serde_json::from_slice(&body).unwrap_or(Value::Null);
         if status != 200 || info["protocol"] != wire::PROTOCOL {
             return Err(self.unreachable(&format!(
@@ -584,15 +748,15 @@ fn write_behind(remote: Weak<Remote>) {
         q.bytes -= item.2.len() as u64;
         q.busy = true;
         drop(q);
-        let sent = r.put(item.0, &item.1, &item.2);
+        let sent = r.write(item.0, &item.1, &item.2);
         let mut q = r.queue();
         q.busy = false;
         match sent {
             Ok(_) => r.succeeded(),
             // Unsound, or refused for good: never sent again.
-            Err(e) if e.details["status"].as_u64().is_some_and(|s| s < 500) => {
+            Err(e) if e.error.details["status"].as_u64().is_some_and(|s| s < 500) => {
                 // A token refused: nothing is asked for a while either.
-                if e.details["status"] == 401 {
+                if e.error.details["status"] == 401 {
                     r.failed(e);
                 }
             }
@@ -645,16 +809,16 @@ pub(crate) mod tests {
         let e = entry(&ME, b"payload");
         assert!(r.put(Kind::Feature, &key(1), &e).unwrap(), "stored");
         assert!(!r.put(Kind::Feature, &key(1), &e).unwrap(), "held already");
-        assert_eq!(r.get(Kind::Feature, &key(1)).as_deref(), Some(&e[..]));
-        assert_eq!(r.get(Kind::Tool, &key(1)), None, "kinds are apart");
-        assert_eq!(r.get(Kind::Feature, &key(2)), None);
+        assert_eq!(r.get(Kind::Feature, &key(1)), Answer::Held(e));
+        assert_eq!(r.get(Kind::Tool, &key(1)), Answer::Lacks, "kinds are apart");
+        assert_eq!(r.get(Kind::Feature, &key(2)), Answer::Lacks);
         // Another identity's entry under this key is never used.
         let theirs = entry(&[4; 32], b"payload");
         r.put(Kind::Mesh, &key(5), &theirs).unwrap();
-        assert_eq!(r.get(Kind::Mesh, &key(5)), None);
+        assert_eq!(r.get(Kind::Mesh, &key(5)), Answer::Lacks);
         // Nor one the server garbles.
         fake.with(|s| s.garble = true);
-        assert_eq!(r.get(Kind::Feature, &key(1)), None);
+        assert_eq!(r.get(Kind::Feature, &key(1)), Answer::Lacks);
         let s = r.stats();
         assert_eq!(
             (s["hits"].as_u64(), s["misses"].as_u64()),
@@ -673,13 +837,13 @@ pub(crate) mod tests {
         w.put(Kind::Tool, &key(7), &entry(&ME, b"t")).unwrap();
         let r = Remote::new(options(&fake, Some(READ)));
         assert_eq!(r.info().unwrap()["write"], false);
-        assert!(r.get(Kind::Tool, &key(7)).is_some());
+        assert!(matches!(r.get(Kind::Tool, &key(7)), Answer::Held(_)));
         let e = r.put(Kind::Tool, &key(8), &entry(&ME, b"t")).unwrap_err();
         assert_eq!(e.code, Code::CacheRemoteRefused);
         assert_eq!(e.details["status"], 403);
         assert!(!r.writes(), "it stops writing");
         assert!(r.available(), "and goes on reading");
-        assert!(r.get(Kind::Tool, &key(7)).is_some());
+        assert!(matches!(r.get(Kind::Tool, &key(7)), Answer::Held(_)));
         // An entry the server finds unsound is refused as such.
         let mut broken = entry(&ME, b"t");
         broken[super::super::HEADER_LEN] ^= 1;
@@ -691,18 +855,18 @@ pub(crate) mod tests {
     fn a_refused_token_skips_the_remote() {
         let fake = Fake::start();
         let r = Remote::new(options(&fake, Some("not-a-token")));
-        assert_eq!(r.get(Kind::Feature, &key(1)), None);
+        assert_eq!(r.get(Kind::Feature, &key(1)), Answer::Skipped);
         assert!(!r.available());
         assert_eq!(r.stats()["problem"]["code"], "cache_remote_refused");
         let asked = fake.count("GET", "/v1/");
-        assert_eq!(r.get(Kind::Feature, &key(1)), None);
+        assert_eq!(r.get(Kind::Feature, &key(1)), Answer::Skipped);
         assert_eq!(fake.count("GET", "/v1/"), asked, "not asked while skipped");
         let none = Remote::new(options(&fake, None));
-        assert_eq!(none.get(Kind::Feature, &key(1)), None);
+        assert_eq!(none.get(Kind::Feature, &key(1)), Answer::Skipped);
         assert_eq!(none.stats()["problem"]["code"], "cache_remote_refused");
         fake.with(|s| s.anonymous_read = true);
         let anyone = Remote::new(options(&fake, None));
-        assert_eq!(anyone.get(Kind::Feature, &key(1)), None);
+        assert_eq!(anyone.get(Kind::Feature, &key(1)), Answer::Lacks);
         assert!(anyone.available(), "a miss, read anonymously");
     }
 
@@ -711,16 +875,16 @@ pub(crate) mod tests {
         let fake = Fake::start();
         fake.with(|s| s.fail = Some(503));
         let r = Remote::new(options(&fake, Some(READ)));
-        assert_eq!(r.get(Kind::Feature, &key(1)), None);
+        assert_eq!(r.get(Kind::Feature, &key(1)), Answer::Skipped);
         assert_eq!(r.stats()["problem"]["code"], "cache_remote_unreachable");
         assert_eq!(r.stats()["reachable"], false);
         assert_eq!(r.health().backoff, Duration::from_millis(200), "doubled");
         let asked = fake.count("GET", "/v1/");
-        assert_eq!(r.get(Kind::Feature, &key(1)), None);
+        assert_eq!(r.get(Kind::Feature, &key(1)), Answer::Skipped);
         assert_eq!(fake.count("GET", "/v1/"), asked);
         std::thread::sleep(Duration::from_millis(150));
         fake.with(|s| s.fail = None);
-        assert_eq!(r.get(Kind::Feature, &key(1)), None, "a miss now");
+        assert_eq!(r.get(Kind::Feature, &key(1)), Answer::Lacks, "a miss now");
         assert!(r.available());
         assert_eq!(r.stats()["reachable"], true);
         assert_eq!(r.health().backoff, Duration::from_millis(100), "reset");
@@ -732,7 +896,7 @@ pub(crate) mod tests {
         fake.with(|s| s.delay = Duration::from_secs(3));
         let r = Remote::new(options(&fake, Some(READ)));
         let start = Instant::now();
-        assert_eq!(r.get(Kind::Feature, &key(1)), None);
+        assert_eq!(r.get(Kind::Feature, &key(1)), Answer::Skipped);
         assert!(
             start.elapsed() < Duration::from_secs(2),
             "{:?}",
@@ -744,7 +908,7 @@ pub(crate) mod tests {
             url: "http://127.0.0.1:1".to_owned(),
             ..options(&fake, Some(READ))
         });
-        assert_eq!(gone.get(Kind::Feature, &key(1)), None);
+        assert_eq!(gone.get(Kind::Feature, &key(1)), Answer::Skipped);
         assert_eq!(gone.stats()["problem"]["code"], "cache_remote_unreachable");
     }
 
@@ -861,7 +1025,7 @@ pub(crate) mod tests {
         ];
         assert_eq!(r.has(&names), Some(vec![names[0].clone()]));
         // One asked for, one held: one `get` of one, no miss counted wrong.
-        let got = r.fetch(&[(Kind::Mesh, key(1))]);
+        let got = r.fetch(&[(Kind::Mesh, key(1))]).entries;
         assert_eq!(got.len(), 1);
         assert_eq!(fake.count("POST", "/v1/get"), 1);
         let s = r.stats();
@@ -933,7 +1097,7 @@ pub(crate) mod tests {
             wanted.push((Kind::Mesh, key(i)));
         }
         let r = Remote::new(options(&fake, Some(READ)));
-        let got = r.fetch(&wanted);
+        let got = r.fetch(&wanted).entries;
         assert_eq!(got.len(), 300);
         assert_eq!(got[1].1, key(2));
         assert_eq!(&got[1].2[super::super::HEADER_LEN..], &2u32.to_le_bytes());
@@ -946,10 +1110,10 @@ pub(crate) mod tests {
         );
         // Garbled in a batch: dropped, counted.
         fake.with(|s| s.garble = true);
-        assert!(r.fetch(&wanted[..4]).is_empty());
+        assert!(r.fetch(&wanted[..4]).entries.is_empty());
         assert_eq!(r.stats()["bad"], 2);
         // Nothing asked for, nothing sent.
-        assert!(r.fetch(&[]).is_empty());
+        assert!(r.fetch(&[]).entries.is_empty());
         assert_eq!(fake.count("POST", "/v1/has"), 2);
     }
 }

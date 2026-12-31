@@ -354,6 +354,19 @@ impl Fresh {
         self.owed = changes;
     }
 
+    /// What a session `loaded` after a check gave it `changes`, which are
+    /// owed when it couldn't ([`Fresh::owe`]).
+    pub fn loaded<T, E>(
+        &mut self,
+        loaded: std::result::Result<T, E>,
+        changes: &[(String, &'static str)],
+    ) -> std::result::Result<T, E> {
+        if loaded.is_err() {
+            self.owe(changes.to_vec());
+        }
+        loaded
+    }
+
     /// What a check `found`, with what is owed; a failed one is owed a
     /// full check.
     fn settled(
