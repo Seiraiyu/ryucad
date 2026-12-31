@@ -581,9 +581,11 @@ class Code(str, Enum):
     COPPER_ACUTE_ANGLE = "copper_acute_angle"
     COPPER_SLIVER = "copper_sliver"
     DRC_LAYER_PAIR = "drc_layer_pair"
+    DRC_NECK = "drc_neck"
     ROUTE_LAYER = "route_layer"
     DRC_VIA_STYLE = "drc_via_style"
     ROUTE_VIA_COUNT = "route_via_count"
+    ROUTE_VIA_MATCH = "route_via_match"
     ROUTE_CORNER = "route_corner"
     ROUTE_TOPOLOGY = "route_topology"
     ROUTE_STUB = "route_stub"
@@ -1371,9 +1373,11 @@ EXIT: dict[Code, int] = {
     Code.COPPER_ACUTE_ANGLE: 1,
     Code.COPPER_SLIVER: 1,
     Code.DRC_LAYER_PAIR: 1,
+    Code.DRC_NECK: 1,
     Code.ROUTE_LAYER: 1,
     Code.DRC_VIA_STYLE: 1,
     Code.ROUTE_VIA_COUNT: 1,
+    Code.ROUTE_VIA_MATCH: 1,
     Code.ROUTE_CORNER: 1,
     Code.ROUTE_TOPOLOGY: 1,
     Code.ROUTE_STUB: 1,
