@@ -70,6 +70,7 @@ pub mod toast;
 pub mod tree;
 pub mod tweaks;
 pub mod views;
+pub mod visited;
 pub mod where_used;
 pub mod work;
 pub mod workspace;
