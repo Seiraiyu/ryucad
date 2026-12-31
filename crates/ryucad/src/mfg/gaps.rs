@@ -15,7 +15,7 @@ use ryukei::interval::Interval;
 use ryukei::measure::{
     DistanceOptions, Entity, MeshTree, ThinKind, ThinOptions, Value, distance_with, thin_with,
 };
-use ryukei::mesh::{BodyMesh, FaceMesh};
+use ryukei::mesh::{BodyMesh, FaceMesh, MeshParams};
 use ryukei::tol::LINEAR_RESOLUTION;
 use ryukei::topo::{Body, FaceId, Sense, VertexId};
 use ryumfg::{Gap, Gaps, Unsure};
@@ -32,8 +32,29 @@ const PARALLEL: f64 = 1e-9;
 /// How finely a gap is measured, metres.
 const CLOSE: f64 = 1e-7;
 
+/// How finely it is measured first.
+const ROUGH: f64 = 1e-5;
+
+/// The meshes that pairs are told by, each finer than the last: its chord,
+/// metres, how far a normal may turn across a triangle, radians, and how
+/// many triangles it may have. The later ones are of the few faces left.
+const MESHES: [(f64, f64, u64); 2] = [(CHORD, TURN, 50_000_000), (1e-5, 0.02, 2_000_000)];
+
 /// How many of one slot's pairs are.
 const FINE: usize = 8;
+
+/// The way between two places that are a slot's sides is within 60 degrees
+/// of both normals: the cosine. Any farther and they only pass each other,
+/// as two faces of one plane do, side by side.
+const GLANCING: f64 = 0.5;
+
+/// How many pairs of triangles, whole or cut, are looked at to show that
+/// two faces only pass each other.
+const CUTS: usize = 1 << 15;
+
+/// Two places face each other squarely when the way across is within 30
+/// degrees of both normals: the cosine.
+const SQUARE: f64 = 0.866;
 
 /// Two faces, how far apart they are at least and at most, and where.
 #[derive(Clone, Copy, Debug)]
@@ -42,6 +63,8 @@ struct Close {
     points: [Point3; 2],
     lo: f64,
     hi: f64,
+    /// Where they face each other, which is not where they are nearest.
+    aside: bool,
 }
 
 impl Close {
@@ -53,8 +76,26 @@ impl Close {
             points,
             lo,
             hi,
+            aside: false,
         }
     }
+}
+
+/// What there is between two faces.
+enum Told {
+    /// Nowhere are they a slot's sides: proven.
+    Clear,
+    Gap(Close),
+    /// They are at least this far apart.
+    Unsure(f64),
+}
+
+/// Where two sides face each other, squarely enough to be a slot's.
+#[derive(Clone, Copy, Debug)]
+struct Across {
+    points: [Point3; 2],
+    /// How far apart they are there, at least as much as the slot is.
+    wide: f64,
 }
 
 /// A place on a face: a triangle's corners and their outward normals, and
@@ -74,6 +115,8 @@ struct Side {
     nodes: Vec<Node>,
     /// How far the face may be from it.
     off: f64,
+    /// How far its corners may be from the face.
+    loose: f64,
 }
 
 /// Some of a face's pieces: the box that holds them, and the cone that
@@ -99,6 +142,7 @@ impl At<'_> {
         // At the limit is clear, so what measures as the limit within the
         // resolution isn't asked for.
         let threshold = limit - LINEAR_RESOLUTION;
+        let probe = std::time::Instant::now();
         let work = crate::work::work(self.job);
         let r = thin_with(body, &ThinOptions { threshold }, &work).map_err(|e| {
             crate::work::stopped(&e, self.job)
@@ -148,18 +192,61 @@ impl At<'_> {
             !plain && !took(f)
         });
         open.extend(alone.map(|f| [f, f]));
+        eprintln!("PROBE thin {:?} open {}", probe.elapsed(), open.len());
         let mut left = Vec::new();
-        for (pair, at) in self.may_face(&open, threshold)? {
-            // Measured as finely as it can be.
-            let fine = match pair[0] == pair[1] {
-                true => None,
-                false => self.close(pair, threshold)?,
-            };
-            match fine {
-                Some(t) if t.lo >= threshold => {}
-                Some(t) if self.facing(&t) => sort(t, &mut found),
-                _ => left.push((pair, at)),
+        let sides = self.sides(&open, MESHES[0])?;
+        let near = self.may_face(&open, &sides, threshold)?;
+        let told: Result<Vec<_>> = near
+            .par_iter()
+            .map(|&(pair, _)| self.tell(pair, &sides, threshold))
+            .collect();
+        let mut undecided = Vec::new();
+        let told = told?;
+        {
+            let n = |f: fn(&Told) -> bool| told.iter().filter(|t| f(t)).count();
+            eprintln!("PROBE told {:?}: clear {} gap {} aside {} unsure {}", probe.elapsed(), n(|t| matches!(t, Told::Clear)), n(|t| matches!(t, Told::Gap(_))), n(|t| matches!(t, Told::Gap(c) if c.aside)), n(|t| matches!(t, Told::Unsure(_))));
+        }
+        for ((pair, at), told) in near.into_iter().zip(told) {
+            match told {
+                Told::Clear => {}
+                Told::Gap(t) => sort(t, &mut found),
+                Told::Unsure(lo) => undecided.push((pair, at, lo)),
             }
+        }
+        for finer in &MESHES[1..] {
+            let pairs: Vec<_> = undecided.iter().map(|x| x.0).collect();
+            let sides = self.sides(&pairs, *finer)?;
+            let told: Vec<Told> = undecided
+                .par_iter()
+                .map(|&(pair, _, lo)| self.elsewhere(pair, &sides, threshold, lo))
+                .collect();
+            let before = std::mem::take(&mut undecided);
+            for ((pair, at, _), told) in before.into_iter().zip(told) {
+                match told {
+                    Told::Clear => {}
+                    Told::Gap(t) => sort(t, &mut found),
+                    Told::Unsure(lo) => undecided.push((pair, at, lo)),
+                }
+            }
+        }
+        eprintln!("PROBE finer {:?} unsure {}", probe.elapsed(), undecided.len());
+        for (pair, at, _) in undecided {
+                {
+                    let kind = |f: FaceId| {
+                        let x = body.face(f).unwrap();
+                        let k = format!("{:?}", body.surface(x.surface).unwrap());
+                        let k: String = k.chars().take_while(|c| c.is_alphanumeric()).collect();
+                        (k, sides.get(&f).map(|s| (s.pieces.len(), s.off, s.pieces.iter().filter(|p| p.turn.is_none()).count())))
+                    };
+                    let near = if pair[0] == pair[1] { None } else { self.close(pair, threshold, ROUGH)? }.map(|t| {
+                        let m = self.outward(t.faces[0], t.points[0]);
+                        let n = self.outward(t.faces[1], t.points[1]);
+                        let d = (t.points[1] - t.points[0]).normalize().map(|d| d.get());
+                        (t.lo, t.hi, m.zip(n).map(|(m, n)| m.dot(n)), m.zip(d).map(|(m, d)| m.dot(d)), n.zip(d).map(|(n, d)| n.dot(d)))
+                    });
+                    eprintln!("PROBE left same={} near={near:?} a={:?} b={:?} at={at:?}", pair[0] == pair[1], kind(pair[0]), kind(pair[1]));
+                    left.push((pair, at))
+                }
         }
 
         // Pairs whose sides touch are one slot, as its walls and the
@@ -167,6 +254,7 @@ impl At<'_> {
         let same = |[p, q]: [FaceId; 2], [r, s]: [FaceId; 2]| {
             touch(p, r) && touch(q, s) || touch(p, s) && touch(q, r)
         };
+        let mut slots: Vec<Vec<Close>> = Vec::new();
         while let Some(first) = found.pop() {
             let mut slot = vec![first];
             let mut next = 0;
@@ -178,20 +266,28 @@ impl At<'_> {
                 found = rest;
                 next += 1;
             }
-            // The nearest are measured finely.
+            slots.push(slot);
+        }
+        // The nearest are measured finely.
+        let fine = |slot: &mut Vec<Close>| -> Result<()> {
             for _ in 0..FINE {
                 let least = slot
                     .iter_mut()
                     .min_by(|a, b| a.lo.total_cmp(&b.lo).then_with(|| a.faces.cmp(&b.faces)))
                     .expect("never empty");
-                if least.hi - least.lo <= 2.0 * CLOSE {
+                if least.aside || least.hi - least.lo <= 2.0 * CLOSE {
                     break;
                 }
-                match self.close(least.faces, f64::INFINITY)? {
+                match self.close(least.faces, f64::INFINITY, CLOSE)? {
                     Some(t) if t.hi - t.lo < least.hi - least.lo => *least = t,
                     _ => break,
                 }
             }
+            Ok(())
+        };
+        slots.par_iter_mut().map(fine).collect::<Result<()>>()?;
+        eprintln!("PROBE slots {:?}", probe.elapsed());
+        for slot in slots {
             let least = slot
                 .iter()
                 .min_by(|a, b| a.hi.total_cmp(&b.hi).then_with(|| a.faces.cmp(&b.faces)))
@@ -206,7 +302,9 @@ impl At<'_> {
                 }
                 !beside
             });
-            let lo = slot.iter().map(|t| t.lo).fold(least.lo, f64::min);
+            // Nor does one that faces the other somewhere less near.
+            let told = slot.iter().filter(|t| !t.aside || t.hi < least.hi);
+            let lo = told.map(|t| t.lo).fold(least.lo, f64::min);
             let [p, q] = least.points;
             out.gaps.push(Gap {
                 features: self.whose(faces.iter().copied(), solid),
@@ -233,9 +331,55 @@ impl At<'_> {
         Ok(())
     }
 
-    /// Two faces' distance as finely as it is measured, unless it is past
-    /// `clear`.
-    fn close(&self, faces: [FaceId; 2], clear: f64) -> Result<Option<Close>> {
+    /// What there is between two faces that may face each other across less
+    /// than `reach`.
+    fn tell(&self, pair: [FaceId; 2], sides: &BTreeMap<FaceId, Side>, reach: f64) -> Result<Told> {
+        let mut near = None;
+        if pair[0] != pair[1] {
+            // Finely only when it is too close to tell.
+            for tolerance in [ROUGH, CLOSE] {
+                near = self.close(pair, reach, tolerance)?;
+                match near {
+                    Some(t) if t.lo >= reach => return Ok(Told::Clear),
+                    Some(t) if t.hi >= reach => {}
+                    _ => break,
+                }
+            }
+        }
+        if let Some(t) = near.filter(|t| self.facing(t)) {
+            return Ok(Told::Gap(t));
+        }
+        Ok(self.elsewhere(pair, sides, reach, near.map_or(0.0, |t| t.lo)))
+    }
+
+    /// The same of two faces that are at least `lo` apart and don't face
+    /// each other where they are nearest. A place where they do, near
+    /// enough, is a gap all the same.
+    fn elsewhere(
+        &self,
+        pair: [FaceId; 2],
+        sides: &BTreeMap<FaceId, Side>,
+        reach: f64,
+        lo: f64,
+    ) -> Told {
+        if let Some(a) = self.faced(pair, sides, reach) {
+            return Told::Gap(Close {
+                faces: pair,
+                points: a.points,
+                lo,
+                hi: a.wide,
+                aside: true,
+            });
+        }
+        // Or they only pass each other, by proof.
+        match self.may_pinch(pair, sides, reach, lo) {
+            true => Told::Unsure(lo),
+            false => Told::Clear,
+        }
+    }
+
+    /// Two faces' distance to `within`, unless it is past `clear`.
+    fn close(&self, faces: [FaceId; 2], clear: f64, within: f64) -> Result<Option<Close>> {
         let body = &self.b.body;
         let size = {
             let [a, b] = faces.map(|f| face_box(body, f));
@@ -243,7 +387,7 @@ impl At<'_> {
             (all.max() - all.min()).length().max(CLOSE)
         };
         let opts = DistanceOptions {
-            tolerance: CLOSE / size,
+            tolerance: within / size,
             clear_of: clear.is_finite().then_some(clear),
             ..DistanceOptions::default()
         };
@@ -309,11 +453,12 @@ impl At<'_> {
 
     /// Which of `pairs` may face each other within `reach`, each with a
     /// place it may be; the rest certainly don't anywhere.
-    fn may_face(&self, pairs: &[[FaceId; 2]], reach: f64) -> Result<Vec<([FaceId; 2], Point3)>> {
-        if pairs.is_empty() {
-            return Ok(Vec::new());
-        }
-        let sides = self.sides(pairs)?;
+    fn may_face(
+        &self,
+        pairs: &[[FaceId; 2]],
+        sides: &BTreeMap<FaceId, Side>,
+        reach: f64,
+    ) -> Result<Vec<([FaceId; 2], Point3)>> {
         let found: Result<Vec<_>> = pairs
             .par_iter()
             .map(|&[a, b]| {
@@ -328,12 +473,46 @@ impl At<'_> {
         Ok(found?.into_iter().flatten().collect())
     }
 
-    /// The faces of `pairs` meshed, those that mesh.
-    fn sides(&self, pairs: &[[FaceId; 2]]) -> Result<BTreeMap<FaceId, Side>> {
+    /// Where `pair`'s faces squarely face each other across less than
+    /// `reach`, as near as their meshes' corners show it.
+    fn faced(
+        &self,
+        [a, b]: [FaceId; 2],
+        sides: &BTreeMap<FaceId, Side>,
+        reach: f64,
+    ) -> Option<Across> {
+        sides.get(&a)?.faced(sides.get(&b)?, a == b, reach)
+    }
+
+    /// Whether `pair`'s faces, at least `apart` everywhere, may be a slot's
+    /// sides somewhere across less than `reach`; false is proven.
+    fn may_pinch(
+        &self,
+        [a, b]: [FaceId; 2],
+        sides: &BTreeMap<FaceId, Side>,
+        reach: f64,
+        apart: f64,
+    ) -> bool {
+        match (sides.get(&a), sides.get(&b)) {
+            (Some(p), Some(q)) => p.may_pinch(q, a == b, reach, apart.max(0.0)),
+            _ => true,
+        }
+    }
+
+    /// The faces of `pairs` meshed to `chord` and `most` a turn, those
+    /// that mesh.
+    fn sides(
+        &self,
+        pairs: &[[FaceId; 2]],
+        (chord, most, triangles): (f64, f64, u64),
+    ) -> Result<BTreeMap<FaceId, Side>> {
+        if pairs.is_empty() {
+            return Ok(BTreeMap::new());
+        }
         let body = &self.b.body;
         let want: BTreeSet<FaceId> = pairs.iter().flatten().copied().collect();
         // The free-form ones are meshed already.
-        let had = self.free.get();
+        let had = self.free.get().filter(|_| chord == CHORD);
         let rest: Vec<FaceId> = want
             .iter()
             .copied()
@@ -341,7 +520,16 @@ impl At<'_> {
             .collect();
         let own = match rest.is_empty() {
             true => None,
-            false => self.meshed(&rest)?,
+            false => {
+                let params = MeshParams::new(chord, most);
+                self.meshed_to(
+                    &rest,
+                    MeshParams {
+                        max_triangles: triangles,
+                        ..params
+                    },
+                )?
+            }
         };
         let side = |(mesh, f): (&BodyMesh, &FaceMesh)| {
             let face = body.face(f.face)?;
@@ -352,7 +540,12 @@ impl At<'_> {
                 .flat_map(|l| body.loop_fins(l))
                 .filter_map(|x| Some(body.edge(body.fin(x)?.edge)?.tolerance.get()))
                 .fold(0.0, f64::max);
-            let off = CHORD + 2.0 * loose + LINEAR_RESOLUTION;
+            // A flat face's triangles are on it.
+            let far = match surface {
+                Surface::Plane(_) => 0.0,
+                _ => chord,
+            };
+            let off = far + 2.0 * loose + LINEAR_RESOLUTION;
             let range = f.triangles.start as usize..f.triangles.end as usize;
             let pieces: Vec<Piece> = mesh.triangles[range]
                 .iter()
@@ -373,7 +566,7 @@ impl At<'_> {
                         // The mesh holds it to TURN, but for pieces about as
                         // small as the chord, across or along: a small
                         // fillet's are all like that.
-                        _ if thinnest(&points) > 2.0 * off => Some(TURN),
+                        _ if thinnest(&points) > 2.0 * off => Some(most),
                         s => {
                             let range = |of: fn(&ryukei::mesh::Corner) -> f64| {
                                 let all = c.iter().map(of);
@@ -393,7 +586,7 @@ impl At<'_> {
                     }
                 })
                 .collect();
-            Some((f.face, Side::new(pieces, off)))
+            Some((f.face, Side::new(pieces, off, loose)))
         };
         let all: Vec<(&BodyMesh, &FaceMesh)> = had
             .into_iter()
@@ -406,13 +599,18 @@ impl At<'_> {
 }
 
 impl Side {
-    fn new(mut pieces: Vec<Piece>, off: f64) -> Side {
+    fn new(mut pieces: Vec<Piece>, off: f64, loose: f64) -> Side {
         let mut nodes = Vec::new();
         if !pieces.is_empty() {
             let all = [0, pieces.len()];
             Node::split(&mut pieces, all, &mut nodes);
         }
-        Side { pieces, nodes, off }
+        Side {
+            pieces,
+            nodes,
+            off,
+            loose,
+        }
     }
 
     /// Somewhere on `self` that may face a place on `o` within `reach` of
@@ -453,6 +651,100 @@ impl Side {
             }
         }
         None
+    }
+
+    /// Whether somewhere on `self` may be a slot's side with a place on `o`
+    /// within `reach`, the two being at least `apart` everywhere: false is
+    /// proven, by cutting triangles until each pair's bounds are tight.
+    fn may_pinch(&self, o: &Side, same: bool, reach: f64, apart: f64) -> bool {
+        if self.nodes.is_empty() || o.nodes.is_empty() {
+            return true;
+        }
+        let off = self.off + o.off;
+        let mut left = CUTS;
+        let mut stack = vec![(0, 0)];
+        while let Some((i, j)) = stack.pop() {
+            let (a, b) = (&self.nodes[i], &o.nodes[j]);
+            if !a.may_face(b, reach, off) {
+                continue;
+            }
+            match (a.kids, b.kids) {
+                (None, None) => {
+                    for k in a.range[0]..a.range[1] {
+                        for l in b.range[0]..b.range[1] {
+                            let (x, y) = (&self.pieces[k], &o.pieces[l]);
+                            if !(same && k == l) && x.may_pinch(y, reach, apart, off, &mut left) {
+                                return true;
+                            }
+                        }
+                    }
+                }
+                (Some([p, q]), Some(_)) if same && i == j => {
+                    stack.extend([(q, q), (p, q), (p, p)]);
+                }
+                (Some([p, q]), None) => stack.extend([(q, j), (p, j)]),
+                (None, Some([p, q])) => stack.extend([(i, q), (i, p)]),
+                (Some([p, q]), Some([r, s])) => {
+                    stack.extend([(q, s), (q, r), (p, s), (p, r)]);
+                }
+            }
+        }
+        false
+    }
+
+    /// Where a corner of `self` and one of `o` squarely face each other
+    /// across the least open space under `reach`; `same` when `o` is
+    /// `self`. Both corners are on the faces and their normals are the
+    /// faces' own, so what it finds is there; what it doesn't may be too.
+    fn faced(&self, o: &Side, same: bool, reach: f64) -> Option<Across> {
+        if self.nodes.is_empty() || o.nodes.is_empty() {
+            return None;
+        }
+        let (off, loose) = (self.off + o.off, self.loose + o.loose);
+        let mut best: Option<Across> = None;
+        let mut stack = vec![(0, 0)];
+        while let Some((i, j)) = stack.pop() {
+            let (a, b) = (&self.nodes[i], &o.nodes[j]);
+            if !a.may_face(b, best.map_or(reach, |x| x.wide), off) {
+                continue;
+            }
+            match (a.kids, b.kids) {
+                (None, None) => {
+                    let of = |s: &Side, r: [usize; 2]| -> Vec<(Point3, Vector3)> {
+                        let own = s.pieces[r[0]..r[1]].iter();
+                        own.flat_map(|p| p.points.into_iter().zip(p.normals))
+                            .collect()
+                    };
+                    for (p, m) in of(self, a.range) {
+                        for (q, n) in of(o, b.range) {
+                            let d = q - p;
+                            let l = d.length();
+                            // How squarely the worse of the two looks across.
+                            let square = m.dot(d).min(-n.dot(d));
+                            if l == 0.0 || square < SQUARE * l {
+                                continue;
+                            }
+                            // Round a slot's end the way across is a chord,
+                            // shorter than the slot is wide by that much.
+                            let wide = l * l / square + loose;
+                            if wide < best.map_or(reach, |x| x.wide) {
+                                let points = [p, q];
+                                best = Some(Across { points, wide });
+                            }
+                        }
+                    }
+                }
+                (Some([p, q]), Some(_)) if same && i == j => {
+                    stack.extend([(q, q), (p, q), (p, p)]);
+                }
+                (Some([p, q]), None) => stack.extend([(q, j), (p, j)]),
+                (None, Some([p, q])) => stack.extend([(i, q), (i, p)]),
+                (Some([p, q]), Some([r, s])) => {
+                    stack.extend([(q, s), (q, r), (p, s), (p, r)]);
+                }
+            }
+        }
+        best
     }
 }
 
@@ -576,6 +868,54 @@ impl Piece {
         self.looks_at(o, a, off) && o.looks_at(self, b, off)
     }
 
+    /// Whether somewhere on `self` and `o` the way across, at least `apart`
+    /// long, may be under `reach` and no more than glancing at neither. The
+    /// longer of two triangles is cut until they can't or `left` runs out.
+    fn may_pinch(&self, o: &Piece, reach: f64, apart: f64, off: f64, left: &mut usize) -> bool {
+        if !self.may_face(o, off) {
+            return false;
+        }
+        let (Some(a), Some(b)) = (self.turn, o.turn) else {
+            return true;
+        };
+        // How far a normal's end may be from each corner's normal's.
+        let [ta, tb] = [a, b].map(|t| 2.0 * ryukei::math::sin(t.min(PI) / 2.0));
+        let mut stack = vec![(self.points, o.points)];
+        while let Some((x, y)) = stack.pop() {
+            if *left == 0 {
+                return true;
+            }
+            *left -= 1;
+            let one = |t: [Point3; 3]| MeshTree::new(vec![t]);
+            let near = one(x).nearest(&one(y)).map_or(0.0, |n| n.distance) - off;
+            if near > reach {
+                continue;
+            }
+            let least = GLANCING * near.max(apart);
+            let ways: [Vector3; 9] = std::array::from_fn(|k| y[k / 3] - x[k % 3]);
+            // The most the way across can go along a normal.
+            let along = |n: &Vector3, sign: f64, turn: f64| {
+                let of = |d: &Vector3| sign * d.dot(*n) + turn * (d.length() + off);
+                ways.iter().map(of).fold(f64::NEG_INFINITY, f64::max) + off
+            };
+            if self.normals.iter().any(|n| along(n, 1.0, ta) < least)
+                || o.normals.iter().any(|n| along(n, -1.0, tb) < least)
+            {
+                continue;
+            }
+            let (p, q) = (longest(&x), longest(&y));
+            if p.1.max(q.1) <= 2.0 * off.max(CLOSE) {
+                // As small as what isn't known of the faces.
+                return true;
+            }
+            match p.1 >= q.1 {
+                true => stack.extend(cut(&x, p.0).map(|t| (t, y))),
+                false => stack.extend(cut(&y, q.0).map(|t| (x, t))),
+            }
+        }
+        false
+    }
+
     /// Whether its triangle and `o`'s are within `d` of each other.
     fn within(&self, o: &Piece, d: f64) -> bool {
         let one = |p: &Piece| MeshTree::new(vec![p.points]);
@@ -599,6 +939,22 @@ impl Piece {
         };
         self.normals.iter().all(|n| front(n) + off > 0.0)
     }
+}
+
+/// A triangle's longest side, by the corner it starts at, and its length.
+fn longest(t: &[Point3; 3]) -> (usize, f64) {
+    let of = |k: usize| (k, (t[(k + 1) % 3] - t[k]).length());
+    [of(1), of(2)]
+        .into_iter()
+        .fold(of(0), |m, x| if x.1 > m.1 { x } else { m })
+}
+
+/// A triangle cut in two at the middle of the side that starts at corner
+/// `k`.
+fn cut(t: &[Point3; 3], k: usize) -> [[Point3; 3]; 2] {
+    let [a, b, c] = [t[k], t[(k + 1) % 3], t[(k + 2) % 3]];
+    let m = a + (b - a) * 0.5;
+    [[a, m, c], [m, b, c]]
 }
 
 /// A triangle's least height.
@@ -646,7 +1002,7 @@ mod tests {
                 }
             })
             .collect();
-        Side::new(pieces, 1e-5)
+        Side::new(pieces, 1e-5, 0.0)
     }
 
     #[test]
@@ -676,5 +1032,67 @@ mod tests {
             }
         }
         assert!(faced > 100 && clear > 100, "{faced} {clear}");
+    }
+
+    /// Two flat patches at random: what is found is there, and where many
+    /// places are asked, none is a slot's when it is proven that none is.
+    #[test]
+    fn patches_only_pass_each_other_when_no_two_places_say_otherwise() {
+        let mut seed = 11u64;
+        let mut next = || {
+            seed = seed.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            (seed >> 33) as f64 / (1u64 << 31) as f64 - 0.5
+        };
+        let reach = 3e-3;
+        let mut counts = [0; 3];
+        for n in 0..1500 {
+            let mut patch = |facing: f64| {
+                let lean = [0.0, 0.3, 1.5][n % 3];
+                let way = Vector3::new(next() * lean, next() * lean, facing);
+                let w = way.normalize().unwrap().get();
+                let u = w
+                    .cross(Vector3::new(1.0, 0.0, 0.0))
+                    .normalize()
+                    .unwrap()
+                    .get();
+                let v = w.cross(u);
+                let mid = Point3::new(next(), next(), next()) - Point3::ORIGIN;
+                let mid = Point3::ORIGIN + mid * 8e-3;
+                let (a, b) = (1e-3 + 2e-3 * next().abs(), 1e-3 + 2e-3 * next().abs());
+                (mid, u * a, v * b, w)
+            };
+            let (p, q) = (patch(1.0), patch(-1.0));
+            let side = |(m, u, v, w): (Point3, Vector3, Vector3, Vector3)| {
+                let c = [m - u - v, m + u - v, m + u + v, m - u + v];
+                let piece = |t: [usize; 3]| Piece {
+                    points: t.map(|k| c[k]),
+                    normals: [w; 3],
+                    turn: Some(0.0),
+                };
+                Side::new(vec![piece([0, 1, 2]), piece([0, 2, 3])], 0.0, 0.0)
+            };
+            let (a, b) = (side(p), side(q));
+            let ways = || {
+                let at = |(m, u, v, _): (Point3, Vector3, Vector3, Vector3), k: i32| {
+                    let on = |k: i32| f64::from(k) / 4.0 - 1.0;
+                    m + u * on(k % 9) + v * on(k / 9)
+                };
+                (0..81).flat_map(move |k| (0..81).map(move |l| at(q, l) - at(p, k)))
+            };
+            let square = |d: &Vector3| p.3.dot(*d).min(-q.3.dot(*d)) / d.length();
+            let clear = !a.may_pinch(&b, false, reach, 0.0);
+            let slot = ways().any(|d| d.length() <= reach && square(&d) >= GLANCING);
+            assert!(!(clear && slot), "{n}");
+            let found = a.faced(&b, false, reach);
+            if let Some(f) = found {
+                let d = f.points[1] - f.points[0];
+                assert!(!clear && square(&d) >= SQUARE && f.wide < reach, "{n}");
+                assert!(d.length() <= f.wide * (1.0 + 1e-12), "{n}");
+            }
+            counts[0] += usize::from(clear);
+            counts[1] += usize::from(slot);
+            counts[2] += usize::from(found.is_some());
+        }
+        assert!(counts.iter().all(|c| *c > 50), "{counts:?}");
     }
 }

@@ -447,6 +447,10 @@ fn finding(part: &Id, f: &Finding, limits: &[Entry], all: bool, unit: Unit) -> V
     v
 }
 
+/// A size whose bounds are farther apart than this share of it isn't given
+/// as one number.
+const LOOSE: f64 = 0.01;
+
 /// One sentence: what is measured, and what the profile wants.
 fn message(f: &Finding, limit: Option<(Judged, &Entry)>, unit: Unit) -> String {
     let length = |m: f64| {
@@ -502,7 +506,17 @@ fn message(f: &Finding, limit: Option<(Judged, &Entry)>, unit: Unit) -> String {
             };
             format!("{whose}, {} deep, {has} {radius}", size("depth"))
         }
-        ("slot_width", _) => format!("{whose} {is} {} wide", size("width")),
+        ("slot_width", _) => {
+            // A gap seen where its faces aren't nearest is known from
+            // above only.
+            let width = f.measured.iter().find(|(n, _)| *n == "width");
+            match width {
+                Some((_, x)) if x.hi() - x.lo() > LOOSE * x.hi() => {
+                    format!("{whose} {is} at most {} wide", length(x.hi()))
+                }
+                _ => format!("{whose} {is} {} wide", size("width")),
+            }
+        }
         ("drill_diameter", _) => format!("{whose} {is} {} across", size("diameter")),
         ("hole_depth", _) => format!(
             "{whose}, {} across, {is} {} deep, measured right through",

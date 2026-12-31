@@ -167,6 +167,7 @@ impl At<'_> {
             .collect();
         self.job.check()?;
 
+        let probe = std::time::Instant::now();
         let mut inner = self.rounded(&inward, &bends);
         let round: BTreeSet<FaceId> = inner.iter().flat_map(|i| i.faces.iter().copied()).collect();
         // Curved inner edges, and those that can't be told, by their ends.
@@ -199,7 +200,11 @@ impl At<'_> {
                 v.for_each(|&o| joined.join(first, o));
             }
         }
+        eprintln!("PROBE corners: inner {} {:?}", inner.len(), probe.elapsed());
+        let _ = self.sight(Point3::ORIGIN, Point3::new(1e-3, 0.0, 0.0));
+        eprintln!("PROBE corners: skin {:?}", probe.elapsed());
         let run = self.runs(&inner);
+        eprintln!("PROBE corners: runs {:?}", probe.elapsed());
         let mut meets: BTreeMap<VertexId, Meet> = BTreeMap::new();
         for (k, i) in inner.iter().enumerate() {
             for v in i.ends.iter().flatten() {
@@ -286,6 +291,7 @@ impl At<'_> {
             out.corners.push(Corner { ways });
         }
 
+        eprintln!("PROBE corners: ways {:?}", probe.elapsed());
         // Those round an opening right through.
         let mut cuts = Vec::new();
         let left: BTreeSet<usize> = run
@@ -305,6 +311,7 @@ impl At<'_> {
                 (k, whole(k).iter().map(shut).collect())
             })
             .collect();
+        eprintln!("PROBE corners: shut {:?} {} runs {} heights", probe.elapsed(), left.len(), left.iter().flat_map(|x| x.1.iter()).map(Vec::len).sum::<usize>());
         for (k, shut) in left {
             self.job.check()?;
             let pieces = whole(k);
@@ -328,6 +335,7 @@ impl At<'_> {
             out.spared
                 .push((format!("{}/{}", self.prefix, name(f)), Spared::Curved));
         }
+        eprintln!("PROBE corners: enclosed {:?} {} cuts", probe.elapsed(), cuts.len());
         seen.round = round;
         Ok(seen)
     }

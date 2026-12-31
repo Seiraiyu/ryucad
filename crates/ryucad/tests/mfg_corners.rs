@@ -476,6 +476,20 @@ fn walls_that_close_in_on_a_rounded_corner_arent_a_slot() {
     }
 }
 
+/// Two faces of one plane that look opposite ways, side by side, only pass
+/// each other: the way across lies along both.
+#[test]
+fn faces_side_by_side_in_one_plane_are_no_slot() {
+    for l in lays() {
+        let (_dir, mut s) = part(&l, |l, s| {
+            l.brick(s, "back", "cut", [10.0, 20.0, 20.0], [15.0, 30.0, 30.0]);
+            l.brick(s, "front", "cut", [17.0, 10.0, 20.0], [22.0, 20.0, 30.0]);
+        });
+        let g = gaps(&mut s);
+        assert_eq!((g.gaps.len(), g.unsure.len()), (0, 0), "{l:?}: {g:?}");
+    }
+}
+
 #[test]
 fn a_ring_groove_is_a_gap_and_a_thin_wall_isnt() {
     let round = |s: &mut Session, id: &str, op: &str, r: f64| {
