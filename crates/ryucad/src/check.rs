@@ -1238,6 +1238,47 @@ mod tests {
         assert!(found.iter().all(|f| f["code"] != "faces_intersect"));
     }
 
+    /// #2353: a flat face whose outline crosses itself is reported, though
+    /// every pair of faces passes.
+    #[test]
+    fn an_outline_that_crosses_itself_is_reported() {
+        let (_dir, mut s) = fresh();
+        skinned(&mut s, "5 mm");
+        let r = s.rebuilt(&Id::parse("p", "part").unwrap()).unwrap();
+        let built = match r.output(&id("cut")).expect("the cut") {
+            Output::Solids(m) => m.solids[0].1.clone(),
+            _ => panic!("the cut makes a solid"),
+        };
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../ryukei/tests/data/crossed-lid.body");
+        let body = ryukei::codec::decode_body(&std::fs::read(file).unwrap()).unwrap();
+        let crossed = Built {
+            body,
+            ..(*built).clone()
+        };
+        let params = ryukei::mesh::MeshParams::new(1e-3, 15f64.to_radians());
+        let mesh = crate::mesh::DisplayMesh {
+            params,
+            mesh: Ok(std::sync::Arc::new(
+                ryukei::mesh::tessellate(&crossed.body, &params).unwrap(),
+            )),
+        };
+        let (memo, job) = (ThinMemo::default(), ryu_session::job::Job::default());
+        let part = Id::parse("p", "part").unwrap();
+        let found = body_findings(&part, &id("cut"), &crossed, &mesh, 0.0, &memo, &job).unwrap();
+        let f: Vec<_> = found
+            .iter()
+            .filter(|f| f["code"] == "outlines_self_intersect")
+            .collect();
+        assert_eq!(f.len(), 1, "{found:?}");
+        assert_eq!(f[0]["severity"], "error");
+        let outlines = f[0]["outlines"].as_array().unwrap();
+        assert_eq!(outlines.len(), 1);
+        assert!(outlines[0]["face"].is_string());
+        assert_eq!(outlines[0]["edges"].as_array().unwrap().len(), 2);
+        assert!(found.iter().all(|f| f["code"] != "faces_intersect"));
+    }
+
     /// #1498: a capped pass's `cannot_check {reason: "budget"}` counts the
     /// pairs the cap left unmeasured, and only those; pairs measured and
     /// refused get the `cannot_check` an uncapped body gives them.

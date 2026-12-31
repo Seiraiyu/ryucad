@@ -1862,8 +1862,8 @@ mod tests {
         );
     }
 
-    /// A prism on a quadrilateral, its corners in turn.
-    fn prism(q: [[f64; 2]; 4]) -> Body {
+    /// A post on a quadrilateral, its corners in turn.
+    fn post_on(q: [[f64; 2]; 4]) -> Body {
         let at = |z: f64| q.map(|[x, y]| Point3::new(x, y, z));
         let pts = [at(0.0), at(1.0)].concat();
         polyhedron(
@@ -1884,9 +1884,9 @@ mod tests {
     /// the two edges that do.
     #[test]
     fn an_outline_that_crosses_itself_is_reported() {
-        let sound = prism([[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.5, 0.5]]);
+        let sound = post_on([[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.5, 0.5]]);
         assert_eq!(check_intersections(&sound), []);
-        let bow = prism([[0.0, 0.0], [2.0, 2.0], [2.0, 0.0], [0.0, 2.0]]);
+        let bow = post_on([[0.0, 0.0], [2.0, 2.0], [2.0, 0.0], [0.0, 2.0]]);
         let faults = check_intersections(&bow);
         let caps: Vec<_> = faults
             .iter()
