@@ -99,13 +99,13 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         let uncut = (self.is_resolved(piece.0))
             .then(|| self.uncut(layer, self.bodies.body(piece.0)?, wall.1, Some(wall.0)))
             .flatten();
-        self.from_wall(layer, piece, wall, uncut.as_ref(), measure::MAX_REACH)
+        self.settled_at_wall(layer, piece, wall, uncut.as_ref(), measure::MAX_REACH)
             .map(|(d, least, _)| (d, least))
     }
 
     /// [`Copper::settled`] against a hole's wall: copper that hole alone
     /// cuts reaches it, exactly.
-    fn from_wall(
+    fn settled_at_wall(
         &self,
         layer: usize,
         (key, body): (&K, &Body),
@@ -157,7 +157,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
                         if joined.as_ref() == Some(&island) {
                             continue;
                         }
-                        let Some((distance, least, verdict)) = self.from_wall(
+                        let Some((distance, least, verdict)) = self.settled_at_wall(
                             layer,
                             (&near.key, body),
                             (hk, &wall),

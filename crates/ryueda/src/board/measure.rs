@@ -222,7 +222,13 @@ fn closest(
                     .and_then(|(k, i)| c.copper.island_of(&Node::Piece(k.clone(), *i)))
             };
             let same = matches!((island(xk), island(yk)), (Some(p), Some(q)) if p == q);
-            best = Some((d, least, measure::touches(x, y), same));
+            // An exact figure says it, where cut copper's polygons can't.
+            let touch = match (d.exact, d.nm) {
+                (true, 0) => Verdict::Yes,
+                (true, _) => Verdict::No,
+                _ => measure::touches(x, y),
+            };
+            best = Some((d, least, touch, same));
         }
     }
     let (d, least, t, same) = best?;
@@ -233,7 +239,7 @@ fn closest(
         "a_at": [d.a.x, d.a.y],
         "b_at": [d.b.x, d.b.y],
         "touching": t == Verdict::Yes || same,
-        "touch_uncertain": t == Verdict::Uncertain,
+        "touch_uncertain": t == Verdict::Uncertain && !same,
         "same_island": same,
     });
     Some((v, least))
@@ -435,6 +441,8 @@ mod tests {
             let on = &v["closest"];
             assert_eq!(on["distance_nm"], 0, "{v}");
             assert_eq!((&on["exact"], &on["bound_nm"]), (&json!(true), &json!(0)));
+            let touch = (&on["touching"], &on["touch_uncertain"]);
+            assert_eq!(touch, (&json!(true), &json!(false)));
         }
         let g = c.copper.hole_clearance(0, 200_000);
         assert!(!g.is_empty());
