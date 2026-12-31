@@ -1,0 +1,35 @@
+name: Scratch ryueda 29 goldens
+on:
+  push:
+    branches: [scratch/ryueda-29-goldens]
+permissions:
+  contents: read
+jobs:
+  golden:
+    name: ${{ matrix.name }} goldens
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 1
+      matrix:
+        include:
+          - {name: small, rev: f942b3239012ae610bfe133b5f472e6ed8e1c8ea}
+          - {name: router, rev: 9599c8fa53b68527aaab5b27a086cad8f5ce99ff}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - run: |
+          set -eu
+          git config user.name scratch; git config user.email scratch@example.invalid
+          git worktree add --detach /tmp/r ${{ matrix.rev }}
+          cd /tmp/r
+          git merge --no-edit 0905ea95bd2d05ae5b52a0928afcfb9653d74559
+          rustup toolchain install
+          UPDATE_GOLDEN=1 cargo test -p ryueda --release --no-fail-fast --test determinism || true
+          mkdir -p /tmp/out
+          git diff -- crates/ryueda/tests/golden > /tmp/out/goldens.diff
+          cat /tmp/out/goldens.diff
+      - uses: actions/upload-artifact@v4
+        with: {name: "goldens-${{ matrix.name }}", path: /tmp/out, retention-days: 7}
