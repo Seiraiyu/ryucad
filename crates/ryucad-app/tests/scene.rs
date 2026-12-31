@@ -1504,6 +1504,50 @@ fn inside_lines_are_fainter_than_front_ones() {
     }
 }
 
+/// A small see-through body's lines are fainter than a large one's, and
+/// lines that crowd together fade; the others are as strong as ever, and
+/// never does one go out of sight (#2528).
+#[test]
+fn small_and_crowded_glass_lines_are_fainter() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    for background in [theme::BACKGROUND, night()] {
+        for samples in [4, 1] {
+            let scene = || match samples {
+                1 => Scene::with_samples(&device, 1),
+                _ => Scene::new(&device, &adapter),
+            };
+            // The line down the left side of the first box at x.
+            let line = |boxes: &[([f64; 3], f64)], x: f64| {
+                let mut b = Boxes::new(scene(), boxes);
+                b.background = background;
+                b.xray(&[]);
+                b.line(&device, &queue, x, 0.3)
+            };
+            let large = line(&[([0.0; 3], 10.0)], -5.0);
+            // 2 mm across of 40, and beside a large one.
+            let small = line(&[([0.0; 3], 2.0)], -1.0);
+            let beside = [([-9.0, 0.0, 0.0], 10.0), ([5.0, 0.0, 0.0], 2.0)];
+            assert_eq!(line(&beside, -14.0), large, "the large one as alone");
+            let ratio = [small, line(&beside, 4.0)].map(|s| s / large);
+            // Linear light: half of a dark line darkens less than half.
+            assert!(ratio.iter().all(|r| *r > 0.3 && *r < 0.8), "{ratio:?}");
+            // Boxes one in the other, each a little nearer than the one
+            // round it, so all their lines are in front: two pixels apart.
+            let crowd: Vec<_> = (0..12)
+                .map(|k| {
+                    let side = 10.0 + 0.8 * f64::from(k);
+                    ([0.0, 0.0, -side / 2.0 - 0.1 * f64::from(k)], side)
+                })
+                .collect();
+            let crowded = line(&crowd, -7.0) / large;
+            assert!(crowded > 0.15 && crowded < 0.75, "{crowded}");
+        }
+    }
+}
+
 /// However many lines cross behind glass, they are as strong as one: what
 /// keeps a dense assembly readable.
 #[test]

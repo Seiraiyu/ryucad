@@ -595,7 +595,12 @@ pub struct OccurrenceStyle {
 
 impl crate::Opened {
     /// Every context dependent style of the file, by instance.
-    pub fn occurrence_styles(&self) -> Vec<OccurrenceStyle> {
+    pub fn occurrence_styles(&self) -> &[OccurrenceStyle] {
+        self.occurrence_styles
+            .get_or_init(|| self.read_occurrence_styles())
+    }
+
+    fn read_occurrence_styles(&self) -> Vec<OccurrenceStyle> {
         let st = self.styles();
         let mut at: BTreeMap<Id, (usize, usize)> = BTreeMap::new();
         for (k, d) in self.products.definitions.iter().enumerate() {

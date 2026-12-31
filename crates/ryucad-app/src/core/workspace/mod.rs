@@ -1463,6 +1463,10 @@ impl Workspace {
                 self.follow_draft();
             }
             "model.changed" => {
+                // Before the parts' lines are taken: what was there.
+                if self.looks_may_change(params) {
+                    self.stale.appearance = true;
+                }
                 // What the BOM reads changed, or parts went.
                 let parts = params["parts"].as_array().into_iter().flatten();
                 if parts
@@ -1526,7 +1530,6 @@ impl Workspace {
                 }
                 self.stale.doctor = true;
                 self.stale.history = true;
-                self.stale.appearance = true;
                 self.stale.branches = true;
                 self.stale.branch = true;
                 self.stale.deps = true;
