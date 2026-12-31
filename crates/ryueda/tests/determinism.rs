@@ -24,6 +24,10 @@ mod buck_bodies;
 mod buck_models;
 #[path = "support/buck_parts.rs"]
 mod buck_parts;
+#[path = "support/dogfood.rs"]
+mod dogfood;
+#[path = "support/dogfood_board.rs"]
+mod dogfood_board;
 #[path = "support/draw.rs"]
 mod draw;
 #[path = "support/enclosure_board.rs"]
@@ -1966,9 +1970,7 @@ fn rp2040_routed(golden: &mut Golden, at: &Path, key: &str, searched: bool) {
         .as_array()
         .unwrap()
         .iter()
-        .filter(|f| {
-            !(f["code"] == "drc_under_part" && f["severity"] == "warning")
-        })
+        .filter(|f| !(f["code"] == "drc_under_part" && f["severity"] == "warning"))
         .cloned()
         .collect();
         assert_eq!(rest, Vec::<serde_json::Value>::new(), "{drc}");
@@ -2252,6 +2254,41 @@ fn rules(golden: &mut Golden, at: &Path) {
     golden
         .got
         .insert("board.rules.export.manifest.json".into(), manifest);
+}
+
+/// ryueda 16.K: the dogfood board's 37 faults as `board drc` gives them,
+/// and the board mended, each asked on one thread and eight.
+fn dogfood_faults(golden: &mut Golden, at: &Path) {
+    let id = dogfood_board::BOARD;
+    let board = at.join("board");
+    std::fs::create_dir_all(&board).unwrap();
+    // The project's ID is drawn at random, and is in every revision.
+    let ask = |what: &str| {
+        let [one, eight] = [1, 8].map(|threads| {
+            let v = ryueda_out(&board, threads, &["board", what, id], &[]);
+            let mut v = match v["ok"] == true {
+                true => v["result"].clone(),
+                false => v["error"]["details"]["report"].clone(),
+            };
+            v.as_object_mut().unwrap().remove("revision");
+            v
+        });
+        assert_eq!(one, eight, "{what}");
+        one
+    };
+    ryueda(&board, 8, &["init", "--no-agents-md"]);
+    dogfood::made(&board, |args| ryueda(&board, 8, args));
+    let faults = ask("drc");
+    assert_eq!(faults["findings"].as_array().unwrap().len(), 37, "{faults}");
+    golden.json("board.dogfood.drc", &faults);
+    dogfood::batch(&board, &dogfood_board::repairs(), &[], |args| {
+        ryueda(&board, 8, args)
+    });
+    let mended = ask("drc");
+    assert_eq!(mended["findings"], serde_json::json!([]), "{mended}");
+    golden.json("board.dogfood.mended.drc", &mended);
+    golden.json("board.dogfood.mended.show", &ask("show"));
+    golden.json("board.dogfood.mended.lint", &ask("lint"));
 }
 
 /// ryueda 16.B: the breakout under opening, via and silk rules, one
@@ -4621,6 +4658,17 @@ fn dfa(golden: &mut Golden, at: &Path) {
 /// footprints and the notch. In a test of their own (#1301): in
 /// `netlists_and_erc_are_bit_exact` they took that test to 264-281 s,
 /// past nextest's 300 s on macOS and Windows' 45-minute shard.
+#[test]
+fn the_dogfood_board_is_bit_exact() {
+    let mut golden = Golden::new(concat!(
+        env!("CARGO_MANIFEST_DIR"),
+        "/tests/golden/dogfood.txt"
+    ));
+    let dir = tempfile::tempdir().unwrap();
+    dogfood_faults(&mut golden, dir.path());
+    golden.finish();
+}
+
 #[test]
 fn the_boards_are_bit_exact() {
     let mut golden = Golden::new(concat!(
