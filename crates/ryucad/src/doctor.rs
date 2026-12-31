@@ -380,25 +380,23 @@ pub(crate) struct Builds<'a> {
     /// The request's job, for a session opened here.
     job: Job,
     /// How many parts' rebuilds were asked for.
-    asked: usize,
+    built: usize,
+    /// The parts asked about, when not every one: no other is rebuilt
+    /// (#2452), so what only its rebuild says isn't said.
+    only: Option<Vec<Id>>,
 }
 
 impl<'a> Builds<'a> {
     /// Rebuilds from a session opened on `root` when one is needed.
     pub(crate) fn cold(root: &'a Path) -> Self {
-        Self::cold_for(root, &Job::default())
-    }
-
-    /// [`Builds::cold`] for a request's `job`, which the session it opens
-    /// rebuilds under.
-    pub(crate) fn cold_for(root: &'a Path, job: &Job) -> Self {
         Self {
             root,
             live: None,
             opened: None,
             deps: None,
-            job: job.clone(),
-            asked: 0,
+            job: Job::default(),
+            built: 0,
+            only: None,
         }
     }
 
@@ -425,7 +423,8 @@ impl<'a> Builds<'a> {
             opened: None,
             deps: None,
             job: Job::default(),
-            asked: 0,
+            built: 0,
+            only: None,
         }
     }
 
@@ -447,6 +446,14 @@ impl<'a> Builds<'a> {
             .as_mut()
     }
 
+    /// Whether `part` is one of those asked about.
+    fn asked(&self, part: &str) -> bool {
+        match &self.only {
+            Some(ids) => ids.iter().any(|id| id.as_str() == part),
+            None => true,
+        }
+    }
+
     /// Part `part` as loaded and its rebuild, if the project loads.
     fn rebuilt(&mut self, part: &str) -> Option<(crate::doc::project::Part, PartResult)> {
         let id = Id::parse(part, "part").ok()?;
@@ -454,8 +461,8 @@ impl<'a> Builds<'a> {
         let p = s.project().parts.get(&id)?.clone();
         let r = s.rebuilt(&id).ok()?.clone();
         // Asked of thousands of parts, their rebuilds may go as it goes.
-        self.asked += 1;
-        if self.asked.is_multiple_of(64) {
+        self.built += 1;
+        if self.built.is_multiple_of(64) {
             self.session()?.trim();
         }
         Some((p, r))
@@ -467,12 +474,15 @@ pub fn diagnose(root: &Path) -> Vec<Issue> {
     diagnose_in(&mut Builds::cold(root))
 }
 
-/// [`diagnose`] from `session`'s rebuilds, for its request (`check`'s):
-/// each part it judges is a boundary, and a cancel stops it there (the
-/// request answers `cancelled`).
-pub(crate) fn diagnose_with(session: &mut Session) -> Vec<Issue> {
+/// [`diagnose`] from `session`'s own rebuilds (#2451), for its request
+/// (`check`'s): each part it judges is a boundary, and a cancel stops it
+/// there (the request answers `cancelled`). Given `only`, no other part is
+/// rebuilt (#2452): the others' issues are what their files alone say.
+pub(crate) fn diagnose_with(session: &mut Session, only: Option<&[Id]>) -> Vec<Issue> {
     let root = session.root().to_owned();
-    diagnose_in(&mut Builds::live(&root, session))
+    let mut builds = Builds::live(&root, session);
+    builds.only = only.map(<[Id]>::to_vec);
+    diagnose_in(&mut builds)
 }
 
 /// Every issue, rebuilding through `builds`.
@@ -543,9 +553,14 @@ fn diagnose_in(builds: &mut Builds) -> Vec<Issue> {
         diagnose_part(builds, part, unit, &project, &mut issues);
     }
     drop(stage);
-    diagnose_assemblies(builds, &part_ids, &mut issues);
+    let asked: Vec<&str> = part_ids
+        .iter()
+        .copied()
+        .filter(|p| builds.asked(p))
+        .collect();
+    diagnose_assemblies(builds, &asked, &mut issues);
     diagnose_inserts(builds, &mut issues);
-    diagnose_followed(builds, &part_ids, &mut issues);
+    diagnose_followed(builds, &asked, &mut issues);
     diagnose_unused(root, &mut issues);
     diagnose_items(&mut issues, root);
     diagnose_imports(root, &part_ids, unit, &mut issues);
@@ -1623,9 +1638,12 @@ fn diagnose_part(
     );
     diagnose_views(root, &dir, issues);
     diagnose_drawings(root, &dir, issues);
-    diagnose_appearance(builds, part, issues);
-    diagnose_explodes(builds, part, issues);
-    diagnose_motions(builds, part, issues);
+    diagnose_manufacture(root, &dir, issues);
+    if builds.asked(part) {
+        diagnose_appearance(builds, part, issues);
+        diagnose_explodes(builds, part, issues);
+        diagnose_motions(builds, part, issues);
+    }
     let params = format!("{dir}/parameters.json");
     // Features are checked against the parameters; when those can't be
     // read, that is reported once, not again for every feature.
@@ -1697,7 +1715,9 @@ fn diagnose_part(
                     let reads = feature
                         .sketch()
                         .is_some_and(crate::doc::sketch::Sketch::reads_others);
-                    let stale = if reads {
+                    let stale = if !builds.asked(part) {
+                        None
+                    } else if reads {
                         let in_part = in_part.get_or_insert_with(|| stale_in_part(builds, part));
                         in_part.get(*f).cloned()
                     } else {
@@ -1882,6 +1902,23 @@ fn diagnose_drawings(root: &Path, dir: &str, issues: &mut Vec<Issue>) {
     use crate::doc::drawing::{DRAWINGS, DrawingFile, check_id};
     let ddir = format!("{dir}/{DRAWINGS}");
     json_files(root, &ddir, check_id, DrawingFile::from_json, issues);
+}
+
+/// How a part is made: a file that doesn't read is `invalid_json`,
+/// `invalid_document` or `format_too_new`, one not written canonically
+/// `non_canonical`. Nothing builds from it, so nothing else would say.
+fn diagnose_manufacture(root: &Path, dir: &str, issues: &mut Vec<Issue>) {
+    use crate::doc::manufacture::{MANUFACTURE, ManufactureFile};
+    let rel = format!("{dir}/{MANUFACTURE}");
+    match read(root, &rel) {
+        Read::Missing => {}
+        Read::Bad(i) => issues.push(i),
+        Read::Json(v, canonical) => match ManufactureFile::from_json(&v) {
+            Ok(_) if canonical => {}
+            Ok(_) => issues.push(non_canonical(&rel)),
+            Err(e) => issues.push(document_issue(&rel, &e)),
+        },
+    }
 }
 
 /// The project's drawing templates, as a part's drawings: `invalid_document`,
@@ -2140,7 +2177,7 @@ fn diagnose_appearance(builds: &mut Builds, part: &str, issues: &mut Vec<Issue>)
     if let Err(e) = file.check_kind(assembly) {
         return issues.push(document_issue(&rel, &e));
     }
-    for w in crate::appearance::unresolved_entries(s, &id) {
+    for w in crate::appearance::unresolved_entries(s, &mut Default::default(), &id) {
         let mut message = w["message"].as_str().unwrap_or_default().to_owned();
         if let Some(by) = w["removed_by"].as_str() {
             message.push_str(&format!(" (feature {by} took it away)"));

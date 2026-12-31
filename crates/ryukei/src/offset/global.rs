@@ -82,6 +82,7 @@ pub(crate) fn global_in(
     // Faces whose offsets fold in part split along their folds first
     // (ryukei 31.D): each part one way, the parts past a fold kept as
     // inverted faces are.
+    let input = body;
     let folded = super::fold::split(key, body, d, m)?;
     let (body, ways, mut all) = match &folded {
         Some(st) => (&st.body, st.ways.clone(), st.journal.clone()),
@@ -239,6 +240,14 @@ pub(crate) fn global_in(
             at: out.faces[face].name,
         }
         .into());
+    }
+    // Nor an edge that meets itself, but for the body's own (#2498).
+    if let Some(faces) =
+        crate::check::newly_folded(&out, input, m).and_then(|e| crate::check::edge_faces(&out, e))
+    {
+        let mut faces = faces.map(|f| out.faces[f].name);
+        faces.sort();
+        return Err(OffsetError::SelfIntersecting { faces }.into());
     }
     all.append(built);
     all.append(journal);

@@ -8,6 +8,8 @@
 //! own code keeps its paths.
 
 pub mod about;
+pub mod band;
+pub mod buttons;
 pub mod canvas;
 pub mod command;
 pub mod fonts;
@@ -15,10 +17,13 @@ pub mod icon;
 pub mod keys;
 pub mod layout;
 pub mod link;
+pub mod links;
 pub mod palette;
+pub mod panel;
 pub mod people;
 pub mod sheet;
 pub mod shell;
 pub mod status;
 pub mod style;
+pub mod tabs;
 pub mod toast;

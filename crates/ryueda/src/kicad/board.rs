@@ -20,6 +20,7 @@ use crate::board::file::{
 };
 use crate::board::keepout::Keepout;
 use crate::board::pour::{Connect, Islands, Pour, ThermalRule};
+use crate::board::rules::ViaRule;
 use crate::conn::{refdes_ok, refdes_placeholder};
 use crate::error::{Code, Error, Result};
 use crate::footprint::{Footprint, Keep, Shape};
@@ -50,7 +51,7 @@ pub fn copper(name: &str, n: usize) -> Option<CopperLayer> {
     }
 }
 
-fn pts_contour(points: &[(Point, Option<Point>)]) -> Option<Contour> {
+pub(super) fn pts_contour(points: &[(Point, Option<Point>)]) -> Option<Contour> {
     let mut pts: Vec<(Point, Option<Point>)> = points.to_vec();
     if pts.len() < 3 {
         return None;
@@ -174,82 +175,23 @@ fn path_to(ctx: &Ctx, target: &str) -> Option<Vec<Key>> {
     walk(ctx, &ctx.files.root, target, &mut path, 0).then_some(path)
 }
 
-/// A board text's centre, as ryueda places text, from KiCad's place and
-/// `(justify …)`: `left` starts the text at its place, `right` ends it
-/// there (the other way for a `mirror`ed one), `top` and `bottom` put its top or bottom edge there; the centre
-/// moves by half the drawn size along the text's own axes (ryueda 11.F:
-/// GB-CART256K-A's left-justified silk was centred on its place). A stroke
-/// text justified left or right also stands off its place by its line's
-/// width over 1.52, every line of it alike, the way it reads: KiCad's own
-/// Gerber of lpddr4-test-board shows it (ryueda 25.B).
-fn justified(
-    g: &super::sexpr::Sexpr,
-    at: [i64; 2],
-    rotation_mdeg: i64,
-    size_nm: [i64; 2],
-    thickness_nm: i64,
-) -> [i64; 2] {
-    let words: Vec<&str> = g
-        .child("effects")
-        .and_then(|e| e.child("justify"))
-        .map(|j| {
-            j.items()
-                .iter()
-                .filter_map(super::sexpr::Sexpr::text)
-                .collect()
+/// The edge a board text's lines align to (#2191): only one of several
+/// lines has any to align. KiCad's `left` is where a line starts, a
+/// `mirror`ed one too.
+fn lines_justified(g: &super::sexpr::Sexpr) -> Option<crate::footprint::Justify> {
+    use crate::footprint::Justify;
+    if !super::footprint::drawn_text(g.arg(0, "the text").unwrap_or("")).contains('\n') {
+        return None;
+    }
+    g.child("effects")
+        .and_then(|e| e.child("justify"))?
+        .items()
+        .iter()
+        .find_map(|w| match w.text()? {
+            "left" => Some(Justify::Left),
+            "right" => Some(Justify::Right),
+            _ => None,
         })
-        .unwrap_or_default();
-    if words.is_empty() {
-        return at;
-    }
-    let [w, h] = crate::board::text::drawn_size(
-        super::footprint::drawn_text(g.arg(0, "the text").unwrap_or("")),
-        size_nm,
-    );
-    let outline = g
-        .child("effects")
-        .and_then(|e| e.child("font"))
-        .is_some_and(|f| f.child("face").is_some());
-    let off = if outline { 0 } else { thickness_nm * 25 / 38 };
-    let dx = if words.contains(&"left") {
-        w / 2 + off
-    } else if words.contains(&"right") {
-        -w / 2 - off
-    } else {
-        0
-    };
-    // A mirrored text (back silk) runs the other way from its place: its
-    // left justification extends leftward, its right rightward (review
-    // of PR #1598).
-    let dx = if words.contains(&"mirror") { -dx } else { dx };
-    let dy = if words.contains(&"top") {
-        -h / 2
-    } else if words.contains(&"bottom") {
-        h / 2
-    } else {
-        0
-    };
-    let p = ryu_board::geom::Place {
-        at: ryu_board::geom::Point::new(at[0], at[1]),
-        rot: ryu_board::geom::Mdeg::new(rotation_mdeg),
-        mirror: false,
-        scale: None,
-    }
-    .point(ryu_board::geom::Point::new(dx, dy));
-    [p.x, p.y]
-}
-
-/// A field's rotation turned half round when, on a part turned by
-/// `placement` (on the bottom, seen from the bottom), it would read upside
-/// down: its angle as read in (90°, 270°]. `None` when it reads as it is.
-fn readable(field: i64, placement: i64, bottom: bool) -> Option<i64> {
-    let read = if bottom {
-        field - placement
-    } else {
-        field + placement
-    }
-    .rem_euclid(360_000);
-    (90_000 < read && read <= 270_000).then(|| (field + 180_000).rem_euclid(360_000))
 }
 
 fn field_place(f: &Option<crate::footprint::Field>) -> Option<FieldPlace> {
@@ -282,6 +224,8 @@ pub fn map(
     // board's own, and those the outline takes leave the footprint.
     let mut edge_owners: Vec<(String, crate::id::Id)> = Vec::new();
     let mut extras: Vec<super::outline::Extra> = Vec::new();
+    // The parts as the custom rules name them.
+    let mut parts: Vec<super::onboard::Part> = Vec::new();
     for node in &b.footprints {
         let r = kfp::read_node(node, &mut Notes::default(), true)?;
         let (f, ob, rotation) = library_form(&r);
@@ -295,6 +239,15 @@ pub fn map(
             let q = place.point(ryu_board::geom::Point::new(p[0], p[1]));
             [q.x, q.y]
         };
+        if ctx.dru.is_some() {
+            parts.push(super::onboard::Part::new(
+                node,
+                &ob.uuid,
+                &ob.reference,
+                &f,
+                &pt,
+            ));
+        }
         for (gid, g) in &f.graphics {
             if g.layer != "edge" {
                 continue;
@@ -342,6 +295,11 @@ pub fn map(
         rules: Default::default(),
         class_rules: BTreeMap::new(),
         scoped: BTreeMap::new(),
+        severity: BTreeMap::new(),
+        checks_off: Vec::new(),
+        part_classes: BTreeMap::new(),
+        match_groups: BTreeMap::new(),
+        rooms: BTreeMap::new(),
         placements: BTreeMap::new(),
         tracks: BTreeMap::new(),
         vias: BTreeMap::new(),
@@ -349,6 +307,8 @@ pub fn map(
         pours: BTreeMap::new(),
         keepouts: BTreeMap::new(),
         drawings: BTreeMap::new(),
+        in_pours: BTreeMap::new(),
+        approximate: BTreeMap::new(),
         via_in_pad_from: None,
     };
     // Footprints: bodies by key, distinct ones apart.
@@ -486,6 +446,11 @@ pub fn map(
         }
         let fp_name = node.arg(0, "the footprint's name").unwrap_or("").to_owned();
         let base = item_key(&fp_name);
+        // The footprint's own fields, and what this part shows: KiCad
+        // draws footprint text readable (the designer's Gerbers show
+        // GB-CART256K-A's C4 upright, ryueda 11.F) and by its anchor
+        // (#2398), so a part says where its designator goes when that
+        // isn't where the footprint has it.
         let fields = std::mem::take(&mut f.fields);
         let list = bodies.entry(base.clone()).or_default();
         let idx = match list.iter().position(|x| {
@@ -508,27 +473,11 @@ pub fn map(
         };
         let held = &list[idx].fields;
         let mut pf = PartFields::default();
-        if held.reference != fields.reference {
-            pf.reference = field_place(&fields.reference);
+        if held.reference != ob.shown.reference {
+            pf.reference = field_place(&ob.shown.reference);
         }
-        if held.value != fields.value {
-            pf.value = field_place(&fields.value);
-        }
-        // KiCad draws footprint text readable (the designer's Gerbers
-        // show GB-CART256K-A's C4 upright, its reference at 180° on a part
-        // at 180°): a field that would read upside down is turned half
-        // round about its centre (ryueda 11.F, round gate-kicad-1).
-        for (slot, f) in [
-            (&mut pf.reference, &fields.reference),
-            (&mut pf.value, &fields.value),
-        ] {
-            if let Some(fl) = f
-                && let Some(turned) = readable(fl.rotation_mdeg, rotation, ob.bottom)
-            {
-                let mut place = field_place(f).expect("a field");
-                place.rotation_mdeg = Some(turned);
-                *slot = Some(place);
-            }
+        if held.value != ob.shown.value {
+            pf.value = field_place(&ob.shown.value);
         }
         let occ = ob
             .path
@@ -745,7 +694,7 @@ pub fn map(
         }
     }
     // Each kept track's net, width and UUID, for the rule sets' widths.
-    let mut drawn: Vec<(String, i64, String)> = Vec::new();
+    let mut drawn: Vec<Drawn> = Vec::new();
     for s in &b.segments {
         let Some(layer) = copper(&s.layer, n) else {
             return Err(Error::new(
@@ -794,7 +743,12 @@ pub fn map(
             },
             None => Track::straight(String::new(), layer, s.width, vec![s.start, s.end]),
         };
-        drawn.push((name.clone(), s.width, s.uuid.clone()));
+        drawn.push(Drawn {
+            net: name.clone(),
+            layer: layer.short(),
+            width: s.width,
+            uuid: s.uuid.clone(),
+        });
         board
             .tracks
             .insert(Key::new("track", s.uuid.clone()), (r, t));
@@ -946,7 +900,13 @@ pub fn map(
                 shape: Shape::Text {
                     text: super::footprint::drawn_text(g.arg(0, "the text").unwrap_or(""))
                         .to_owned(),
-                    at: justified(g, fl.at, fl.rotation_mdeg, fl.size_nm, fl.thickness_nm),
+                    at: super::anchor::Hang::read(g).centre(
+                        g.arg(0, "the text").unwrap_or(""),
+                        fl.at,
+                        fl.rotation_mdeg,
+                        fl.size_nm,
+                        fl.thickness_nm,
+                    ),
                     rotation_mdeg: fl.rotation_mdeg,
                     size_nm: fl.size_nm,
                     thickness_nm: fl.thickness_nm,
@@ -957,6 +917,7 @@ pub fn map(
                         let m = super::footprint::mirror_word(g);
                         (m != fl.layer.ends_with(".bottom")).then_some(m)
                     },
+                    justify: lines_justified(g),
                 },
             })
         } else {
@@ -1033,14 +994,68 @@ pub fn map(
     }
     // Rules and the preset.
     let (mut defaults, mut classes) = rules::rules(ctx.pf);
+    let mut custom = dru::Applied::default();
     if let Some(d) = ctx.dru {
-        defaults = dru::over(&defaults, &d.defaults);
-        for (c, r) in &d.classes {
+        let on = super::onboard::OnBoard {
+            pcb: b,
+            n,
+            classes: classes
+                .keys()
+                .chain(design.classes.keys())
+                .cloned()
+                .collect(),
+            nets: b
+                .nets
+                .values()
+                .chain(net_pads.keys())
+                .filter_map(|name| Some((name.clone(), net_ref(name)?)))
+                .collect(),
+            parts,
+            least: rules::least_hole(ctx.pf),
+        };
+        custom = dru::apply(d, &on, notes);
+        defaults = dru::over(&defaults, &custom.defaults);
+        for r in classes.values_mut() {
+            under_rules(r, &custom);
+        }
+        for (c, r) in &custom.classes {
             let merged = dru::over(classes.get(c).unwrap_or(&Default::default()), r);
             classes.insert(c.clone(), merged);
             design.classes.entry(c.clone()).or_default();
         }
+        let (rooms, over) = on.rooms(&custom.scoped);
+        if !over.is_empty() {
+            notes.push(
+                Note::warning(
+                    Code::ImportRuleDropped,
+                    &d.source,
+                    "rooms",
+                    &format!(
+                        "rules inside the courtyards of {} apply to rooms drawn where those stand: a room doesn't move with its part",
+                        over.join(", ")
+                    ),
+                )
+                .with("parts", over)
+                .with("constraint", "room")
+                .with("reason", "courtyard_room"),
+            );
+        }
+        board.rooms = rooms;
+        by_query(&custom, d, &on, design, &drawn, ctx.pf, &mut board, notes);
     }
+    // The project's own least sizes, where no custom rule stands over them
+    // (#2506).
+    let base = rules::base(b, stackup.as_ref());
+    rules::own_leasts(ctx.pf, &base, &mut custom);
+    own_widths(
+        ctx.pf,
+        &base,
+        &custom,
+        &mut defaults,
+        &mut classes,
+        src,
+        notes,
+    );
     // Via protection (ryueda 23.C, #1709, plan 1561 Decision 4, Q2219):
     // the setup's, or every via's own, filling and capping lets filled
     // vias into pads; a `.kicad_dru` rule about vias in pads wins.
@@ -1051,10 +1066,27 @@ pub fn map(
     if defaults.via_in_pad.is_none() && (b.via_protected || every) {
         defaults.via_in_pad = Some(crate::board::rules::ViaInPad::Filled);
     }
+    grown_vias(&custom, &mut defaults, &mut classes, src, notes);
+    own_vias(
+        &custom,
+        ctx.dru,
+        &mut classes,
+        &mut board.scoped,
+        src,
+        notes,
+    );
+    // A custom rule's least is what KiCad's DRC asks, over the project's.
+    let floor = |class: Option<&str>| {
+        class
+            .and_then(|c| custom.class_track_min.get(c).copied())
+            .or(custom.track_min)
+            .or_else(|| rules::min_track_width(ctx.pf))
+            .unwrap_or(0)
+    };
     narrower_tracks(
         design,
         &drawn,
-        ctx.pf,
+        floor,
         &mut defaults,
         &mut classes,
         src,
@@ -1082,9 +1114,43 @@ pub fn map(
     for r in classes.values() {
         written.of_rules(r);
     }
-    let mut preset = rules::preset(b, ctx.pf, stackup.as_ref(), &written);
-    if let Some(h) = ctx.dru.and_then(|d| d.hole_min) {
-        preset.drill_min_nm = preset.drill_min_nm.min(h);
+    let spacing = !ctx.dru.is_some_and(|d| d.asks("hole_to_hole"));
+    let mut preset = rules::preset(b, ctx.pf, stackup.as_ref(), &written, spacing);
+    // KiCad's custom rules for the whole board stand over its project's
+    // least sizes, looser or stricter.
+    if let Some(h) = &custom.hole_min {
+        preset.drill_min_nm = h.nm;
+        preset.npth_drill_min_nm = preset.npth_drill_min_nm.max(h.nm);
+    }
+    if let Some(v) = &custom.via_min {
+        preset.via_diameter_min_nm = v.nm;
+    }
+    if let Some(r) = &custom.ring_min {
+        preset.annular_ring_min_nm = r.nm;
+        preset.via_annular_ring_min_nm = r.nm;
+    }
+    // Microvias have a least drill of their own and no least diameter,
+    // where ryueda's preset has one of each for every via.
+    let micro = b.vias.iter().filter(|v| v.kind.as_deref() == Some("micro"));
+    if let Some(size) = micro.map(|v| v.size).min() {
+        if custom.hole_min.as_ref().is_some_and(|h| h.project) {
+            let own = rules::min_microvia_drill(ctx.pf).unwrap_or(0);
+            preset.drill_min_nm = preset.drill_min_nm.min(own.max(base.drill_min_nm));
+        }
+        if custom.via_min.as_ref().is_some_and(|v| v.project) {
+            preset.via_diameter_min_nm = preset
+                .via_diameter_min_nm
+                .min(size.max(base.via_diameter_min_nm));
+        }
+        if custom.hole_min.as_ref().is_none_or(|h| h.project)
+            && let Some(nm) = rules::min_microvia_drill(ctx.pf).filter(|m| *m > preset.drill_min_nm)
+        {
+            custom.microvia_min = Some(dru::Least {
+                nm,
+                rule: "min_microvia_drill".into(),
+                project: true,
+            });
+        }
     }
     // Filled and capped vias (ryueda 23.C): the board's fabricator fills
     // them, so its preset offers it, as `filled` needs.
@@ -1095,10 +1161,7 @@ pub fn map(
     // said is KiCad's own default, which never judges a via in a pad of
     // its net (Q2217, option 0, the coxswain).
     board.via_in_pad_from = Some(
-        match (
-            ctx.dru.and_then(|d| d.via_in_pad_rule.clone()),
-            defaults.via_in_pad,
-        ) {
+        match (custom.via_in_pad_rule.clone(), defaults.via_in_pad) {
             (Some(rule), _) => ViaInPadFrom::Rule {
                 source: src.to_owned(),
                 said: format!(".kicad_dru rule {rule}"),
@@ -1116,6 +1179,8 @@ pub fn map(
     board.preset = preset;
     board.rules = defaults;
     board.class_rules = classes;
+    crate::import::floors::fit(&mut board);
+    kept_under(&custom, &board.preset, ctx.dru, src, notes);
     notes.extend(kn.faults(src).into_iter().map(Note));
     Ok(board)
 }
@@ -1156,32 +1221,460 @@ pub(crate) fn tidy(points: &[Point]) -> Vec<Point> {
     }
 }
 
-/// A rule set's track width as KiCad's DRC judges it (question 1661):
-/// ryueda's `track_width_nm` is both the least width and the width a new
-/// track takes, where KiCad's class width is only the router's. A rule set
-/// keeps KiCad's width where no track on its nets is narrower; else it
-/// takes the narrowest such track's width, never below KiCad's
-/// `min_track_width`, noted `import_rule_dropped` (`narrower_tracks`).
-/// Nets of a class with no width of its own are the defaults'.
-fn narrower_tracks(
-    design: &model::Design,
-    drawn: &[(String, i64, String)],
+/// A class of the project under KiCad's custom rules for the whole board:
+/// each stands over the class's own value. A least width leaves a wider
+/// class its own, which only its router takes.
+fn under_rules(class: &mut crate::board::rules::RuleSet, custom: &dru::Applied) {
+    let all = &custom.defaults;
+    if all.clearance_nm.is_some() {
+        class.clearance_nm = None;
+    }
+    let gives = |kind: &str, own: Option<i64>, rule: Option<i64>| {
+        rule.is_some_and(|r| custom.wished.contains(kind) || own.is_some_and(|o| o < r))
+    };
+    if gives("track_width", class.track_width_nm, all.track_width_nm) {
+        class.track_width_nm = None;
+    }
+    let gap = |p: Option<crate::board::rules::PairRule>| p.and_then(|p| p.gap_nm);
+    if gives("diff_pair_gap", gap(class.pair), gap(all.pair))
+        && let Some(p) = &mut class.pair
+    {
+        p.gap_nm = None;
+    }
+    if custom.wished.contains("via_diameter") {
+        class.via = None;
+    }
+}
+
+/// The project's own least track width, a pair's too, and its least
+/// clearance between a pair's two tracks, under every rule set that asks less: where a custom
+/// rule asks its own, KiCad's DRC doesn't take the project's (#2506).
+fn own_widths(
     pf: Option<&super::project::ProjectFile>,
+    base: &crate::board::preset::Preset,
+    custom: &dru::Applied,
     defaults: &mut crate::board::rules::RuleSet,
     classes: &mut BTreeMap<String, crate::board::rules::RuleSet>,
     src: &str,
     notes: &mut Vec<Note>,
 ) {
-    let class_of: BTreeMap<&str, &str> = design
+    let mut say = |of: &str, constraint: &str, key: &str, was: i64, nm: i64| {
+        notes.push(
+            Note::warning(
+                Code::ImportRuleDropped,
+                src,
+                of,
+                &format!(
+                    "its {constraint} of {was} nm is under the project's own {key}: it is {nm} nm"
+                ),
+            )
+            .with("constraint", constraint)
+            .with("reason", "under_rule")
+            .with("by", [key])
+            .with("kicad_nm", was)
+            .with("taken_nm", nm),
+        );
+    };
+    if let Some(nm) = rules::min_track_width(pf).filter(|_| custom.track_min.is_none()) {
+        // A pair's own width is its tracks' too.
+        let every = std::iter::once(("Default", &mut *defaults))
+            .chain(classes.iter_mut().map(|(c, r)| (c.as_str(), r)));
+        for (c, r) in every.filter(|(c, _)| !custom.class_track_min.contains_key(*c)) {
+            if let Some(p) = &mut r.pair
+                && let Some(was) = p.width_nm.filter(|w| *w < nm)
+            {
+                say(c, "diff_pair_width", "min_track_width", was, nm);
+                p.width_nm = Some(nm);
+            }
+        }
+        match defaults.track_width_nm {
+            Some(was) if was < nm => {
+                say("Default", "track_width", "min_track_width", was, nm);
+                defaults.track_width_nm = Some(nm);
+            }
+            None if nm > base.track_width_min_nm => defaults.track_width_nm = Some(nm),
+            _ => {}
+        }
+        for (c, r) in classes.iter_mut() {
+            if custom.class_track_min.contains_key(c) {
+                continue;
+            }
+            if let Some(was) = r.track_width_nm.filter(|w| *w < nm) {
+                say(c, "track_width", "min_track_width", was, nm);
+                r.track_width_nm = Some(nm);
+            }
+        }
+    }
+    let gap = |r: &crate::board::rules::RuleSet| r.pair.and_then(|p| p.gap_nm);
+    if let Some(nm) = rules::min_clearance(pf).filter(|_| gap(&custom.defaults).is_none()) {
+        let every = std::iter::once(("Default", defaults))
+            .chain(classes.iter_mut().map(|(c, r)| (c.as_str(), r)));
+        for (c, r) in every {
+            if custom.classes.get(c).is_some_and(|r| gap(r).is_some()) {
+                continue;
+            }
+            if let Some(p) = &mut r.pair
+                && let Some(was) = p.gap_nm.filter(|g| *g < nm)
+            {
+                say(c, "diff_pair_gap", "min_clearance", was, nm);
+                p.gap_nm = Some(nm);
+            }
+        }
+    }
+}
+
+/// The vias new tracks take, no smaller than KiCad's custom rules for the
+/// whole board ask, which would else judge every one of them a fault: the
+/// project's grow, and a class's own rule keeps the size it says.
+fn grown_vias(
+    custom: &dru::Applied,
+    defaults: &mut crate::board::rules::RuleSet,
+    classes: &mut BTreeMap<String, crate::board::rules::RuleSet>,
+    src: &str,
+    notes: &mut Vec<Note>,
+) {
+    let of = |l: &Option<dru::Least>| l.as_ref().map_or(0, |l| l.nm);
+    let (hole, size, ring) = (
+        of(&custom.hole_min),
+        of(&custom.via_min),
+        of(&custom.ring_min),
+    );
+    let by: Vec<&str> = [&custom.hole_min, &custom.via_min, &custom.ring_min]
+        .into_iter()
+        .flatten()
+        .map(|l| l.rule.as_str())
+        .collect();
+    if by.is_empty() {
+        return;
+    }
+    let asked = match [&custom.hole_min, &custom.via_min, &custom.ring_min]
+        .into_iter()
+        .flatten()
+        .any(|l| !l.project)
+    {
+        true => "the custom rules",
+        false => "the project's own minimums",
+    };
+    let grown = |v: ViaRule| grown_to(v, hole, size, ring);
+    let mut say = |of: &str, was: ViaRule, v: ViaRule| {
+        notes.push(
+            Note::warning(
+                Code::ImportRuleDropped,
+                src,
+                of,
+                &format!(
+                    "its via of {} nm with a {} nm drill is under {asked}: new vias are {} nm with a {} nm drill",
+                    was.diameter_nm, was.drill_nm, v.diameter_nm, v.drill_nm
+                ),
+            )
+            .with("constraint", "via")
+            .with("reason", "under_rule")
+            .with("by", &by),
+        );
+    };
+    // Its own, or the size ryueda's presets give a new one.
+    let was = defaults.via.unwrap_or_else(|| {
+        let p = crate::board::preset::base_for(2);
+        ViaRule {
+            drill_nm: p.default_via_drill_nm,
+            diameter_nm: p.default_via_diameter_nm,
+        }
+    });
+    let v = grown(was);
+    if v != was {
+        if custom.defaults.via.is_none() {
+            say("Default", was, v);
+        }
+        defaults.via = Some(v);
+    }
+    for (c, r) in classes {
+        if custom.classes.get(c).is_some_and(|c| c.via.is_some()) {
+            continue;
+        }
+        if let Some(was) = r.via {
+            let v = grown(was);
+            if v != was {
+                say(c, was, v);
+                r.via = Some(v);
+            }
+        }
+    }
+}
+
+/// `v` no smaller than a least hole, size and ring: a drill that grows
+/// takes its ring with it.
+fn grown_to(v: ViaRule, hole: i64, size: i64, ring: i64) -> ViaRule {
+    let drill = v.drill_nm.max(hole);
+    let own = if drill > v.drill_nm {
+        (v.diameter_nm - v.drill_nm) / 2
+    } else {
+        0
+    };
+    ViaRule {
+        drill_nm: drill,
+        diameter_nm: v.diameter_nm.max(size).max(drill + 2 * ring.max(own)),
+    }
+}
+
+/// The vias that a custom rule for some of the board makes smaller than the
+/// project's own minimums, grown to them. The preset has one least of each
+/// for every via, so the smaller ones would lower it for the whole board,
+/// where KiCad holds the rest to the project's (#2601's review).
+fn own_vias(
+    custom: &dru::Applied,
+    d: Option<&dru::Dru>,
+    classes: &mut BTreeMap<String, crate::board::rules::RuleSet>,
+    scoped: &mut BTreeMap<String, model::ScopedRule>,
+    src: &str,
+    notes: &mut Vec<Note>,
+) {
+    let own = [&custom.hole_min, &custom.via_min, &custom.ring_min]
+        .map(|l| l.as_ref().filter(|l| l.project));
+    let [hole, size, ring] = own.map(|l| l.map_or(0, |l| l.nm));
+    let by: Vec<&str> = own.iter().flatten().map(|l| l.rule.as_str()).collect();
+    let mut grow = |of: &str, src: &str, set: &mut crate::board::rules::RuleSet| {
+        let Some(was) = set.via else { return };
+        let v = grown_to(was, hole, size, ring);
+        if v == was {
+            return;
+        }
+        set.via = Some(v);
+        notes.push(
+            Note::warning(
+                Code::ImportRuleDropped,
+                src,
+                of,
+                &format!(
+                    "a rule's via of {} nm with a {} nm drill is under the project's own minimums, which ryueda's preset holds for every via: it is {} nm with a {} nm drill, stricter than in KiCad",
+                    was.diameter_nm, was.drill_nm, v.diameter_nm, v.drill_nm
+                ),
+            )
+            .with("constraint", "via_diameter")
+            .with("reason", "under_rule")
+            .with("by", &by),
+        );
+    };
+    for (c, r) in classes {
+        if custom.classes.get(c).is_some_and(|c| c.via.is_some()) {
+            grow(c, src, r);
+        }
+    }
+    for r in scoped.values_mut() {
+        let name = r.rule.label.clone().unwrap_or_default();
+        let from = d.map_or(src, |d| d.source.as_str());
+        grow(name.trim_start_matches("KiCad "), from, &mut r.rule.set);
+    }
+}
+
+/// Says which of the custom rules' least sizes the board's preset holds
+/// only in part: another rule of the board's makes smaller vias.
+fn kept_under(
+    custom: &dru::Applied,
+    p: &crate::board::preset::Preset,
+    d: Option<&dru::Dru>,
+    src: &str,
+    notes: &mut Vec<Note>,
+) {
+    let of_rules = d.map_or("", |d| d.source.as_str());
+    for (kind, asked, kept) in [
+        ("hole_size", &custom.hole_min, p.drill_min_nm),
+        ("via_diameter", &custom.via_min, p.via_diameter_min_nm),
+        ("annular_width", &custom.ring_min, p.via_annular_ring_min_nm),
+        ("microvia_drill", &custom.microvia_min, p.drill_min_nm),
+    ] {
+        if let Some(l) = asked.as_ref().filter(|l| kept < l.nm) {
+            notes.push(
+                Note::warning(
+                    Code::ImportRuleDropped,
+                    if l.project { src } else { of_rules },
+                    &l.rule,
+                    &format!(
+                        "its {kind} of {} nm at least: DRC holds the board's vias to {kept} nm, which {}",
+                        l.nm,
+                        if l.project {
+                            "its microvias or another rule's vias need"
+                        } else {
+                            "another rule's vias need"
+                        }
+                    ),
+                )
+                .with("name", &l.rule)
+                .with("constraint", kind)
+                .with("reason", "lowered")
+                .with("kicad_nm", l.nm)
+                .with("taken_nm", kept),
+            );
+        }
+    }
+}
+
+/// A track as drawn, for the rule sets' widths.
+struct Drawn {
+    net: String,
+    layer: String,
+    width: i64,
+    uuid: String,
+}
+
+/// The rules by query, the last highest. A width that is only KiCad's
+/// router's (`opt`) is taken as narrow as the narrowest track it may be
+/// for, as a class's is ([`narrower_tracks`]).
+#[allow(clippy::too_many_arguments)]
+fn by_query(
+    custom: &dru::Applied,
+    d: &dru::Dru,
+    on: &super::onboard::OnBoard,
+    design: &model::Design,
+    drawn: &[Drawn],
+    pf: Option<&super::project::ProjectFile>,
+    board: &mut model::Board,
+    notes: &mut Vec<Note>,
+) {
+    let class_of = class_of(design);
+    let floor = custom
+        .track_min
+        .or_else(|| rules::min_track_width(pf))
+        .unwrap_or(0);
+    let n = i64::try_from(custom.scoped.len()).unwrap_or(i64::MAX);
+    let top = n.max(1_000);
+    for (k, r) in (0..n).zip(&custom.scoped) {
+        let mut set = r.set.clone();
+        if r.wished
+            && let Some(kicad) = set.track_width_nm
+        {
+            let least = drawn
+                .iter()
+                .filter(|t| may_match(&r.scope, t, &class_of))
+                .min_by_key(|t| (t.width, &t.uuid));
+            if let Some(t) = least.filter(|t| t.width < kicad) {
+                let taken = t.width.max(floor);
+                set.track_width_nm = Some(taken);
+                notes.push(
+                    Note::warning(
+                        Code::ImportRuleDropped,
+                        &d.source,
+                        &r.name,
+                        &format!(
+                            "rule {}'s track width of {kicad} nm is the router's: track {} is {} nm, so its rule is {taken} nm",
+                            r.name, t.uuid, t.width
+                        ),
+                    )
+                    .with("name", &r.name)
+                    .with("constraint", "track_width")
+                    .with("reason", "narrower_tracks")
+                    .with("kicad_nm", kicad)
+                    .with("taken_nm", taken)
+                    .with("track", &t.uuid),
+                );
+            }
+        }
+        let mut id = String::from("kicad");
+        for w in r
+            .name
+            .to_ascii_lowercase()
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .filter(|w| !w.is_empty())
+        {
+            id.push('-');
+            id.push_str(w);
+        }
+        let id = (1..)
+            .map(|k| {
+                if k == 1 {
+                    id.clone()
+                } else {
+                    format!("{id}-{k}")
+                }
+            })
+            .find(|id| !board.scoped.contains_key(id))
+            .expect("some number is free");
+        board.scoped.insert(
+            id,
+            model::ScopedRule {
+                rule: crate::board::rules::Scoped {
+                    priority: top - (n - 1 - k),
+                    scope: r.scope.clone(),
+                    scope2: r.scope2.clone(),
+                    set,
+                    label: Some(format!("KiCad {}", r.name)),
+                },
+                nets: on.nets_of(r),
+            },
+        );
+    }
+}
+
+/// Whether a track may be what `q` asks for: what isn't known of one here
+/// (its pair, its room) may be.
+fn may_match(q: &crate::query::Query, t: &Drawn, class_of: &BTreeMap<&str, &str>) -> bool {
+    use crate::query::{Kind, Query};
+    // `None`: it isn't known.
+    fn is(q: &Query, t: &Drawn, class_of: &BTreeMap<&str, &str>) -> Option<bool> {
+        match q {
+            Query::Net(n) => Some(*n == t.net),
+            Query::Class(c) => Some(class_of.get(t.net.as_str()) == Some(&c.as_str())),
+            Query::Layer(l) => Some(l.contains(&t.layer)),
+            Query::Kind(k) => match k {
+                Kind::Track | Kind::Arc => None,
+                _ => Some(false),
+            },
+            Query::Everything(e) => Some(*e),
+            Query::Not(q) => is(q, t, class_of).map(|v| !v),
+            Query::All(v) => {
+                let v: Vec<_> = v.iter().map(|q| is(q, t, class_of)).collect();
+                if v.contains(&Some(false)) {
+                    Some(false)
+                } else {
+                    v.into_iter().collect::<Option<Vec<_>>>().map(|_| true)
+                }
+            }
+            Query::Any(v) => {
+                let v: Vec<_> = v.iter().map(|q| is(q, t, class_of)).collect();
+                if v.contains(&Some(true)) {
+                    Some(true)
+                } else {
+                    v.into_iter().collect::<Option<Vec<_>>>().map(|_| false)
+                }
+            }
+            _ => None,
+        }
+    }
+    is(q, t, class_of) != Some(false)
+}
+
+/// Each net's class, by the net's name.
+fn class_of(design: &model::Design) -> BTreeMap<&str, &str> {
+    design
         .blocks
         .values()
         .flat_map(|b| b.nets.values())
         .filter_map(|n| Some((n.name.as_str(), n.class.as_deref()?)))
-        .collect();
-    let floor = rules::min_track_width(pf).unwrap_or(0);
+        .collect()
+}
+
+/// A rule set's track width as KiCad's DRC judges it (question 1661):
+/// ryueda's `track_width_nm` is both the least width and the width a new
+/// track takes, where KiCad's class width is only the router's. A rule set
+/// keeps KiCad's width where no track on its nets is narrower; else it
+/// takes the narrowest such track's width, never below the class's `floor`,
+/// noted `import_rule_dropped` (`narrower_tracks`).
+/// Nets of a class with no width of its own are the defaults'.
+fn narrower_tracks(
+    design: &model::Design,
+    drawn: &[Drawn],
+    floor: impl Fn(Option<&str>) -> i64,
+    defaults: &mut crate::board::rules::RuleSet,
+    classes: &mut BTreeMap<String, crate::board::rules::RuleSet>,
+    src: &str,
+    notes: &mut Vec<Note>,
+) {
+    let class_of = class_of(design);
     // The narrowest track per rule set: None is the defaults'.
     let mut least: BTreeMap<Option<&str>, (i64, &str)> = BTreeMap::new();
-    for (net, width, uuid) in drawn {
+    for Drawn {
+        net, width, uuid, ..
+    } in drawn
+    {
         let set = class_of
             .get(net.as_str())
             .copied()
@@ -1199,10 +1692,10 @@ fn narrower_tracks(
         let Some(kicad) = rs.track_width_nm else {
             continue;
         };
-        if width >= kicad {
+        let taken = width.max(floor(set));
+        if taken >= kicad {
             continue;
         }
-        let taken = width.max(floor);
         rs.track_width_nm = Some(taken);
         let class = set.unwrap_or("Default");
         notes.push(
@@ -1214,6 +1707,7 @@ fn narrower_tracks(
                     "class {class}'s track width of {kicad} nm is the router's: track {uuid} is {width} nm, so its rule is {taken} nm"
                 ),
             )
+            .with("constraint", "track_width")
             .with("reason", "narrower_tracks")
             .with("class", class)
             .with("kicad_nm", kicad)
@@ -1741,6 +2235,45 @@ mod tests {
         assert_eq!(said, ["h3:1"]);
     }
 
+    /// #2190: lpddr4-test-board's title block in its copper. KiCad draws
+    /// the three 12.43, 6.52 and 5.75 mm long; at KiCad's own width they
+    /// came in at 19.55, 11.37 and 7.86, the second over the third.
+    #[test]
+    fn board_text_is_about_as_long_as_kicads() {
+        let text = |s: &str, at: &str| {
+            format!(
+                r#"(gr_text "{s}" (at {at} 0) (layer "F.Cu") (uuid "{s}") (effects (font (size 0.85 0.85) (thickness 0.18)) (justify left)))"#
+            )
+        };
+        let want = [
+            ("LPDDR4 Test Board", "195 54", 13_368_186),
+            ("Rev. 1.1.5", "195 55.5", 5_872_729),
+            ("02/2024", "203 55.5", 5_718_183),
+        ];
+        let items: Vec<String> = want
+            .iter()
+            .map(|(s, at, _)| text(s, at))
+            .chain([fp_on("R1", "(path \"/u1\")", 30.0, 0.0, "F.Cu", "", 0.5)])
+            .collect();
+        let (b, _, _, _) = map_items(&one_sheet(), &items.join("\n")).unwrap();
+        let ink = |s: &str| {
+            let key = format!("gr_text:{s}");
+            let (_, g) = b.drawings.iter().find(|(k, _)| k.key == key).unwrap();
+            let Shape::Text { size_nm, .. } = &g.shape else {
+                panic!("{g:?}");
+            };
+            assert_eq!(*size_nm, [618_182, 850_000]);
+            let b = crate::board::drawing::shape(g).unwrap().0.bounds().unwrap();
+            (b.min.x, b.max.x)
+        };
+        for (s, _, long) in want {
+            let (a, z) = ink(s);
+            // Its line's width more, half at either end.
+            assert!((z - a - 180_000 - long).abs() <= 3, "{s}: {}", z - a);
+        }
+        assert!(ink("Rev. 1.1.5").1 + 1_000_000 < ink("02/2024").0);
+    }
+
     #[test]
     fn a_justified_stroke_text_is_set_off_its_place_by_its_line() {
         // lpddr4-test-board's left-justified copper starts 0.18 mm / 1.52
@@ -1780,8 +2313,9 @@ mod tests {
             }
         };
         let place = [10_000_000, -5_000_000];
-        let half = crate::board::text::drawn_size("ABCD", [1_000_000, 1_000_000])[0] / 2;
-        let far = half + 118_421;
+        let half = crate::board::text::drawn_size("ABCD", [727_273, 1_000_000])[0] / 2;
+        // And KiCad's gap before a character, 4/21 of its 1 mm (#2398).
+        let far = half + 118_421 + 190_476;
         for (n, way) in [[1, 0], [0, 1], [-1, 0], [0, -1]].into_iter().enumerate() {
             for (k, along) in [0, far, -far, -far, far, 0].into_iter().enumerate() {
                 assert_eq!(
@@ -1795,6 +2329,47 @@ mod tests {
         assert_eq!(at("face"), [place[0] + half, place[1]]);
         // Every line of several is set off alike, so the block is.
         assert_eq!(at("lines"), [place[0] + far, place[1]]);
+    }
+
+    /// #2191: a text of several lines keeps which edge KiCad aligns them
+    /// to; one of a single line has none to align and never says so.
+    #[test]
+    fn several_lines_keep_the_edge_they_align_to() {
+        use crate::footprint::Justify;
+        let text = |name: &str, string: &str, justify: &str| {
+            format!(
+                r#"(gr_text "{string}" (at 10 5) (layer "F.SilkS") (uuid "{name}") (effects (font (size 1 1) (thickness 0.15)) {justify}))"#
+            )
+        };
+        let two = r"07/2025\nRev. 1.0.1";
+        let items = [
+            text("left", two, "(justify left)"),
+            text("right", two, "(justify right bottom)"),
+            text("back", two, "(justify left mirror)").replace("F.SilkS", "B.SilkS"),
+            text("top", two, "(justify top)"),
+            text("none", two, ""),
+            text("one", "07/2025", "(justify left)"),
+            text("end", r"07/2025\n", "(justify left)"),
+            fp_on("R1", "(path \"/u1\")", 30.0, 0.0, "F.Cu", "", 0.5),
+        ]
+        .join("\n");
+        let (b, _, _, _) = map_items(&one_sheet(), &items).unwrap();
+        for (uuid, want) in [
+            ("left", Some(Justify::Left)),
+            ("right", Some(Justify::Right)),
+            ("back", Some(Justify::Left)),
+            ("top", None),
+            ("none", None),
+            ("one", None),
+            ("end", None),
+        ] {
+            let key = format!("gr_text:{uuid}");
+            let (_, g) = b.drawings.iter().find(|(k, _)| k.key == key).unwrap();
+            let Shape::Text { justify, .. } = &g.shape else {
+                panic!("{g:?}")
+            };
+            assert_eq!(*justify, want, "{uuid}");
+        }
     }
 
     #[test]
@@ -1867,18 +2442,20 @@ mod tests {
                 other => panic!("{other:?}"),
             }
         };
-        let [w, h] = crate::board::text::drawn_size("ABCD", [1_000_000, 1_000_000]);
+        let [w, h] = crate::board::text::drawn_size("ABCD", [727_273, 1_000_000]);
         let c = at("c");
         assert_eq!(c, [10_000_000, -5_000_000]);
         // KiCad sets a justified stroke text off its place by its line's
         // width over 1.52: 0.15 mm / 1.52.
-        let off = 98_684;
+        // And its gap before a character, 4/21 of 1 mm (#2398).
+        let off = 98_684 + 190_476;
         assert_eq!(at("l"), [c[0] + w / 2 + off, c[1]]);
         assert_eq!(at("r"), [c[0] - w / 2 - off, c[1]]);
         // Turned 90°: its direction is up the board.
         assert_eq!(at("u"), [c[0], c[1] + w / 2 + off]);
-        // Top: the place is its top edge; its centre half a height below.
-        assert_eq!(at("t"), [c[0], c[1] - h / 2]);
+        // Top: its centre is 0.585 of a height below its place, as
+        // kicad-cli draws it (#2398; 25.B had half a height).
+        assert_eq!(at("t"), [c[0], c[1] - h / 2 - 85_000]);
         // Mirrored: left runs leftward from its place, right rightward.
         assert_eq!(at("m"), [c[0] - w / 2 - off, c[1]]);
         assert_eq!(at("n"), [c[0] + w / 2 + off, c[1]]);
@@ -2093,20 +2670,6 @@ mod tests {
     }
 
     #[test]
-    fn readable_turns_only_upside_down_text() {
-        // Top: read at field + placement.
-        assert_eq!(readable(0, 180_000, false), Some(180_000));
-        assert_eq!(readable(0, 90_000, false), None);
-        assert_eq!(readable(90_000, 90_000, false), Some(270_000));
-        // Down the page (270°) reads from below: turned to 90°.
-        assert_eq!(readable(-90_000, 0, false), Some(90_000));
-        // Bottom: mirrored, seen from the bottom: field − placement.
-        assert_eq!(readable(0, 180_000, true), Some(180_000));
-        assert_eq!(readable(0, 0, true), None);
-        assert_eq!(readable(0, 270_000, true), None);
-    }
-
-    #[test]
     fn a_turned_parts_designator_stays_readable() {
         // GB-CART256K-A's C4: the footprint at 180°, its reference at 180°
         // as KiCad writes it (the board's frame). KiCad draws footprint
@@ -2137,6 +2700,63 @@ mod tests {
                     k
                 );
             }
+        }
+    }
+
+    /// #2398: parts of one footprint keep one footprint however their
+    /// designators are called and turned; each part says where its own
+    /// goes. A user text on silkscreen that KiCad turns upright does make
+    /// a footprint of its own, and one on the Fab layer doesn't: it stays
+    /// as the footprint has it.
+    #[test]
+    fn justified_designators_split_no_footprint() {
+        let part = |r: &str, path: &str, x: f64, turn: f64, layer: &str| {
+            fp_on(r, &format!("(path \"{path}\")"), x, turn, "F.Cu", "", 0.5).replace(
+                "(attr smd",
+                &format!(
+                    "(fp_text user \"T\" (at 0 2 {turn}) (layer \"{layer}\") (uuid \"x{r}\") (effects (font (size 1 1) (thickness 0.15)) (justify left))) (attr smd"
+                ),
+            )
+            .replace("(at 0 -1 0)", &format!("(at 0 -1 {turn})"))
+            .replace("0.5 0) (size", &format!("0.5 0 {turn}) (size"))
+            .replacen(
+                "(effects (font (size 1 1) (thickness 0.15)))",
+                "(effects (font (size 1 1) (thickness 0.15)) (justify left bottom))",
+                1,
+            )
+        };
+        for (layer, footprints) in [("F.Fab", 1), ("F.SilkS", 2)] {
+            let items = [
+                part("R10", "/sa/u10", 10.0, 0.0, layer),
+                part("R11111", "/sb/u10", 20.0, 180.0, layer),
+            ]
+            .join("\n");
+            let (b, _, library, _) = map_items(&crate::kicad::hier::tests::demo(), &items).unwrap();
+            let n = library
+                .footprints
+                .keys()
+                .filter(|k| k.starts_with("Lib R"))
+                .count();
+            assert_eq!(n, footprints, "{layer}: {:?}", library.footprints.keys());
+            let at: Vec<_> = b
+                .placements
+                .values()
+                .map(|p| {
+                    let r = p.fields.reference.as_ref().unwrap();
+                    (p.rotation_mdeg, r.rotation_mdeg.unwrap(), r.at.unwrap())
+                })
+                .collect();
+            let long = |t: &str| {
+                crate::board::text::drawn_width(t, kfp::char_width(1_000_000)) / 2
+                    + 98_684
+                    + 190_476
+            };
+            // Both read rightward from their places on the board.
+            assert!(at.contains(&(0, 0, [long("R10"), 1_585_000])), "{at:?}");
+            assert!(
+                at.contains(&(180_000, 180_000, [-long("R11111"), 1_000_000 - 585_000])),
+                "{at:?}"
+            );
         }
     }
 

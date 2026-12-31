@@ -10,6 +10,9 @@
 use crate::core::edit::{Changed, Choice, Field, Flag};
 use crate::ui::icon::{self, Icon};
 use eframe::egui::{self, Color32, RichText};
+use ryu_app::panel::Pairs;
+use ryu_app::panel::table::{Tone, Typed};
+use ryu_app::style;
 
 /// What the keyboard asked of a form this frame.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
@@ -21,7 +24,7 @@ pub struct Keys {
 }
 
 impl Keys {
-    fn take(&mut self, ui: &egui::Ui, r: &egui::Response) {
+    pub fn take(&mut self, ui: &egui::Ui, r: &egui::Response) {
         // egui lets go of a single-line field on Enter and Esc.
         if r.lost_focus() {
             let (enter, esc) = ui.input(|i| {
@@ -36,9 +39,60 @@ impl Keys {
     }
 }
 
-/// The accent a dirty field's mark and frame take.
+/// An expression's field in a table's cell, `name` said for it: framed as
+/// a form's is, by what is `typed` in it.
+pub fn cell(ui: &mut egui::Ui, name: &str, f: &mut Field, typed: Typed) -> egui::Response {
+    let (dirty, wrong) = (f.dirty(), matches!(typed, Typed::Wrong(_)));
+    let edit = egui::TextEdit::singleline(&mut f.text).font(egui::TextStyle::Monospace);
+    let width = ui.available_width();
+    let r = Rows::framed(ui, edit, width, dirty, wrong);
+    ui.ctx()
+        .accesskit_node_builder(r.id, |b| b.set_label(name.to_owned()));
+    if r.changed() {
+        f.error = None;
+        // Its row's mark and ✓ are the next frame's.
+        ui.ctx().request_repaint();
+    }
+    match dirty {
+        true => r.on_hover_text(format!("was {}", f.read)),
+        false => r,
+    }
+}
+
+/// What is typed in `f`: why it can't be written, from its syntax or the
+/// daemon's refusal, or that it was changed.
+pub fn typed(f: &Field) -> Typed {
+    match (f.error.clone(), f.dirty()) {
+        (Some(e), _) => Typed::Wrong(e),
+        (None, true) => f.syntax().map_or(Typed::Changed, Typed::Wrong),
+        (None, false) => Typed::Same,
+    }
+}
+
+/// The lines under a table: each what is wrong with a row or worth
+/// knowing about it, beginning with its name.
+pub fn words(ui: &mut egui::Ui, words: &[(Tone, String)]) {
+    if words.is_empty() {
+        return;
+    }
+    ryu_app::panel::section(ui, |ui| {
+        for (tone, w) in words {
+            let v = ui.visuals();
+            let colour = match tone {
+                Tone::Bad => v.error_fg_color,
+                Tone::Warning => v.warn_fg_color,
+                Tone::Plain => v.text_color(),
+                _ => v.weak_text_color(),
+            };
+            ui.add(egui::Label::new(RichText::new(w).color(colour)).wrap());
+        }
+    });
+}
+
+/// The accent a dirty field's mark and frame take: the palette's, since
+/// in high contrast a selection's text is the background's own colour.
 fn accent(ui: &egui::Ui) -> Color32 {
-    ui.visuals().selection.stroke.color
+    style::rgb(style::palette(ui).accent)
 }
 
 fn danger(ui: &egui::Ui) -> Color32 {
@@ -61,19 +115,45 @@ impl Line {
     }
 }
 
-/// The rows of one form's grid.
+/// How a form's rows are laid out.
+enum Look {
+    /// A dialog's: a two-column grid.
+    Grid,
+    /// A panel's, on the shared pieces.
+    Panel(Pairs),
+}
+
+/// The rows of one form.
 pub struct Rows<'a> {
     ui: &'a mut egui::Ui,
     /// The fields' width.
     width: f32,
+    look: Look,
+    /// Whether anything can be typed: else each value is plain text, what
+    /// the file says.
+    edit: bool,
     pub keys: Keys,
 }
 
 impl Rows<'_> {
-    /// A label in the first column: weak, with the accent's `•` when
-    /// what it labels was changed.
-    fn label(&mut self, text: &str, dirty: bool) -> egui::Response {
-        label(self.ui, text, dirty)
+    /// `text` and, beside it, what `add` draws, given the label's id: the
+    /// label is weak, with the accent's mark when what it labels was
+    /// changed.
+    fn row<R>(
+        &mut self,
+        text: &str,
+        dirty: bool,
+        add: impl FnOnce(&mut egui::Ui, egui::Id) -> R,
+    ) -> R {
+        match &self.look {
+            Look::Grid => {
+                let name = label(self.ui, text, dirty).id;
+                let r = add(self.ui, name);
+                self.ui.end_row();
+                r
+            }
+            Look::Panel(p) => p.row(self.ui, text, dirty && self.edit, add),
+        }
     }
 
     /// A line under a field: what is wrong with it.
@@ -86,27 +166,44 @@ impl Rows<'_> {
         self.line(text, Line::Info)
     }
 
+    /// What is drawn under a field, in its column.
+    fn under(&mut self, add: impl FnOnce(&mut egui::Ui)) {
+        match &self.look {
+            Look::Grid => {
+                self.ui.label("");
+                add(self.ui);
+                self.ui.end_row();
+            }
+            Look::Panel(p) => {
+                let from = p.values(self.ui);
+                self.ui.horizontal_top(|ui| {
+                    ui.add_space(from);
+                    add(ui);
+                });
+            }
+        }
+    }
+
     /// Wrapped within the field's width, never past the tile (#743).
     fn line(&mut self, text: &str, kind: Line) {
-        self.ui.label("");
         let (glyph, colour) = kind.look(self.ui.visuals());
         let width = self.width;
-        self.ui.horizontal_top(|ui| {
-            ui.set_max_width(width);
-            icon::show(ui, glyph, 12.0, colour);
-            ui.add(egui::Label::new(RichText::new(text).small().color(colour)).wrap());
+        self.under(|ui| {
+            ui.horizontal_top(|ui| {
+                ui.set_max_width(width);
+                icon::show(ui, glyph, 12.0, colour);
+                ui.add(egui::Label::new(RichText::new(text).small().color(colour)).wrap());
+            });
         });
-        self.ui.end_row();
     }
 
     /// A weak mark under a field that is no fault (`unused`), with why
     /// on hover.
     pub fn mark(&mut self, text: &str, why: &str) {
-        self.ui.label("");
-        self.ui
-            .label(RichText::new(text).small().weak())
-            .on_hover_text(why);
-        self.ui.end_row();
+        self.under(|ui| {
+            ui.label(RichText::new(text).small().weak())
+                .on_hover_text(why);
+        });
     }
 
     /// A field framed as the mockup frames it: the accent when dirty, red
@@ -152,28 +249,40 @@ impl Rows<'_> {
     }
 
     fn text_field(&mut self, label: &str, f: &mut Field, expression: bool) -> egui::Response {
+        if !self.edit {
+            let shown = match &f.value {
+                Some(v) => format!("{} = {v}", f.read),
+                None => f.read.clone(),
+            };
+            return self.read(label, &shown);
+        }
         let dirty = f.dirty();
         let fault = if expression { f.syntax() } else { None };
         let wrong = fault.is_some() || f.error.is_some();
-        let name = self.label(label, dirty);
         let width = self.width;
         let value = f.value.clone().filter(|_| !dirty);
-        let r = self
-            .ui
-            .horizontal(|ui| {
+        let text = &mut f.text;
+        let r = self.row(label, dirty, |ui, name| {
+            ui.horizontal(|ui| {
                 let shown = value.as_ref().map(|v| format!("= {v}"));
                 let room = shown.as_ref().map_or(0.0, |_| 70.0);
-                let edit = egui::TextEdit::singleline(&mut f.text).font(egui::TextStyle::Monospace);
+                let edit = egui::TextEdit::singleline(text).font(egui::TextStyle::Monospace);
                 let r = Rows::framed(ui, edit, (width - room).max(60.0), dirty, wrong)
-                    .labelled_by(name.id);
+                    .labelled_by(name);
                 if let Some(v) = shown {
                     ui.weak(RichText::new(v).small());
                 }
                 r
             })
-            .inner;
+            .inner
+        });
         let r = if dirty {
-            r.on_hover_text(format!("was {}", f.read))
+            let was = if f.read.is_empty() {
+                "not set"
+            } else {
+                &f.read
+            };
+            r.on_hover_text(format!("was {was}"))
         } else {
             r
         };
@@ -181,7 +290,6 @@ impl Rows<'_> {
         if r.changed() {
             f.error = None;
         }
-        self.ui.end_row();
         if let Some(e) = fault.or_else(|| f.error.clone()) {
             self.note(&e);
         }
@@ -190,52 +298,99 @@ impl Rows<'_> {
 
     /// One of a list, by name.
     pub fn choice(&mut self, label: &str, c: &mut Choice) {
-        let dirty = c.dirty();
-        self.label(label, dirty);
-        let r = egui::ComboBox::from_id_salt(("choice", &c.name))
-            .selected_text(&c.chosen)
-            .width(self.width - 8.0)
-            .show_ui(self.ui, |ui| {
-                for o in &c.options {
-                    ui.selectable_value(&mut c.chosen, o.clone(), o);
-                }
-            })
-            .response;
-        let name = c.name.clone();
-        r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &name));
-        if dirty {
-            r.on_hover_text(format!("was {}", c.read));
+        if !self.edit {
+            let read = c.read.clone();
+            self.read(label, &read);
+            return;
         }
-        self.ui.end_row();
+        let dirty = c.dirty();
+        let width = match self.look {
+            Look::Grid => self.width - 8.0,
+            Look::Panel(_) => self.width,
+        };
+        self.row(label, dirty, |ui, _| {
+            let r = egui::ComboBox::from_id_salt(("choice", &c.name))
+                .selected_text(&c.chosen)
+                .width(width)
+                .show_ui(ui, |ui| {
+                    for o in &c.options {
+                        ui.selectable_value(&mut c.chosen, o.clone(), o);
+                    }
+                })
+                .response;
+            let name = c.name.clone();
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::ComboBox, true, &name));
+            if dirty {
+                r.on_hover_text(format!("was {}", c.read));
+            }
+        });
     }
 
     /// A check box, its text beside it.
     pub fn flag(&mut self, text: &str, f: &mut Flag) {
-        self.label("", f.dirty());
-        self.ui.checkbox(&mut f.chosen, text);
-        self.ui.end_row();
+        let dirty = f.dirty();
+        match self.look {
+            Look::Grid => self.row("", dirty, |ui, _| {
+                ui.checkbox(&mut f.chosen, text);
+            }),
+            Look::Panel(_) if !self.edit => {
+                let said = if f.read { "yes" } else { "no" };
+                let line = format!("{text}: {said}");
+                self.ui.add(egui::Label::new(line).truncate());
+            }
+            Look::Panel(_) => {
+                let accent = accent(self.ui);
+                self.ui.horizontal(|ui| {
+                    if dirty {
+                        let (at, _) =
+                            ui.allocate_exact_size(egui::vec2(5.0, 5.0), egui::Sense::hover());
+                        ui.painter().circle_filled(at.center(), 2.5, accent);
+                    }
+                    ui.checkbox(&mut f.chosen, text);
+                });
+            }
+        }
+    }
+
+    /// A value as the file has it, where nothing can be typed.
+    fn read(&mut self, label: &str, value: &str) -> egui::Response {
+        self.row(label, false, |ui, _| {
+            let value = RichText::new(value).monospace();
+            ui.add(egui::Label::new(value).truncate())
+        })
     }
 
     /// A value shown, not edited, in the same grid: monospace for
     /// references, revisions and hashes, with a copy button when `copy`
     /// gives what to copy.
     pub fn read_only(&mut self, label: &str, value: &str, mono: bool, copy: Option<&str>) {
-        self.label(label, false);
-        self.ui.horizontal(|ui| {
-            let text = if mono {
-                RichText::new(value).monospace()
-            } else {
-                RichText::new(value)
-            };
-            ui.label(text);
-            if let Some(c) = copy {
-                let title = format!("Copy {label}");
-                if icon::button(ui, Icon::COPY, 12.0, &title, &title, false, Ok(())).clicked() {
-                    ui.ctx().copy_text(c.to_owned());
+        let panel = matches!(self.look, Look::Panel(_));
+        self.row(label, false, |ui, _| {
+            ui.horizontal(|ui| {
+                let text = if mono {
+                    RichText::new(value).monospace()
+                } else {
+                    RichText::new(value)
+                };
+                let button = icon::button_size(12.0).x + ui.spacing().item_spacing.x;
+                if panel {
+                    // Shortened to its column, in full on hover.
+                    let room = copy.map_or(0.0, |_| button);
+                    ui.scope(|ui| {
+                        ui.set_max_width((ui.available_width() - room).max(0.0));
+                        ui.add(egui::Label::new(text).truncate());
+                    });
+                } else {
+                    ui.label(text);
                 }
-            }
+                if let Some(c) = copy {
+                    let title = format!("Copy {label}");
+                    if icon::button(ui, Icon::COPY, 12.0, &title, &title, false, Ok(())).clicked() {
+                        ui.ctx().copy_text(c.to_owned());
+                    }
+                }
+            });
         });
-        self.ui.end_row();
     }
 
     /// A control of the caller's in the field's column, its label marked
@@ -246,18 +401,12 @@ impl Rows<'_> {
         dirty: bool,
         add: impl FnOnce(&mut egui::Ui, egui::Id) -> R,
     ) -> R {
-        let name = self.label(label, dirty).id;
-        let r = add(self.ui, name);
-        self.ui.end_row();
-        r
+        self.row(label, dirty, add)
     }
 
     /// Anything else in the field's column, under `label`.
     pub fn custom<R>(&mut self, label: &str, add: impl FnOnce(&mut egui::Ui) -> R) -> R {
-        self.label(label, false);
-        let r = add(self.ui);
-        self.ui.end_row();
-        r
+        self.row(label, false, |ui, _| add(ui))
     }
 }
 
@@ -277,12 +426,57 @@ pub fn grid(
             let mut rows = Rows {
                 ui,
                 width,
+                look: Look::Grid,
+                edit: true,
                 keys: Keys::default(),
             };
             add(&mut rows);
             rows.keys
         })
         .inner
+}
+
+/// The same rows in a panel (design 1835), as a section's contents:
+/// labels and fields as [`Pairs`] lays them out. Where `edit` is false
+/// nothing can be typed: each field, choice and check box is plain text
+/// saying what the file does, and what was typed is kept. A form that
+/// draws no rows takes no room.
+pub fn pairs(
+    ui: &mut egui::Ui,
+    id: impl std::hash::Hash + std::fmt::Debug,
+    edit: bool,
+    add: impl FnOnce(&mut Rows<'_>),
+) -> Keys {
+    const PAD: f32 = 8.0;
+    let top = ui.cursor().top();
+    // Two in a row are one section: no gap but the rows' own.
+    let last = ui.scope_id().with("pairs' end");
+    let now = (ui.ctx().cumulative_pass_nr(), top);
+    let joined = ui.data(|d| d.get_temp(last)) == Some(now);
+    let spacing = ui.ctx().global_style().spacing.item_spacing;
+    let mut at = ui.available_rect_before_wrap();
+    at = at.shrink2(egui::vec2(ryu_app::panel::SIDE, 0.0));
+    at.min.y += if joined { spacing.y - PAD } else { PAD };
+    let mut inner = ui.new_child(egui::UiBuilder::new().id_salt(id).max_rect(at));
+    inner.spacing_mut().item_spacing = spacing;
+    let pairs = Pairs::new(&inner);
+    let width = (inner.available_width() - pairs.values(&inner)).max(60.0);
+    let mut rows = Rows {
+        ui: &mut inner,
+        width,
+        look: Look::Panel(pairs),
+        edit,
+        keys: Keys::default(),
+    };
+    add(&mut rows);
+    let keys = rows.keys;
+    let end = inner.min_rect().bottom();
+    if end > at.min.y {
+        let used = egui::Rect::from_x_y_ranges(ui.max_rect().x_range(), top..=end + PAD);
+        ui.advance_cursor_after_rect(used);
+        ui.data_mut(|d| d.insert_temp(last, (now.0, ui.cursor().top())));
+    }
+    keys
 }
 
 /// The form's heading: its icon, what it edits as written (the window
@@ -338,7 +532,8 @@ pub enum Banner {
 }
 
 /// The one conflict banner: who changed what while this window edited it,
-/// each change as `name: theirs (you typed yours)`, Reload and Keep mine.
+/// each change as `name: theirs (you typed yours)`, Reload, and Keep mine
+/// where what was typed still has a place.
 pub fn banner(ui: &mut egui::Ui, what: &str, changed: &[Changed]) -> Option<Banner> {
     if changed.is_empty() {
         return None;
@@ -350,7 +545,7 @@ pub fn banner(ui: &mut egui::Ui, what: &str, changed: &[Changed]) -> Option<Bann
         .stroke(egui::Stroke::new(1.0, warn.gamma_multiply(0.6)))
         .inner_margin(egui::Margin::same(8))
         .show(ui, |ui| {
-            ui.horizontal(|ui| {
+            ui.horizontal_wrapped(|ui| {
                 icon::show(ui, Icon::WARNING, 14.0, warn);
                 ui.label(
                     RichText::new(format!("Someone changed {what} while you edited it.")).strong(),
@@ -368,10 +563,12 @@ pub fn banner(ui: &mut egui::Ui, what: &str, changed: &[Changed]) -> Option<Bann
                 {
                     out = Some(Banner::Reload);
                 }
-                if ui
-                    .button("Keep mine")
-                    .on_hover_text("Put what you typed back, to apply over it")
-                    .clicked()
+                // With nothing left to put it back in, it would do nothing.
+                if changed.iter().any(|c| !c.gone)
+                    && ui
+                        .button("Keep mine")
+                        .on_hover_text("Put what you typed back, to apply over it")
+                        .clicked()
                 {
                     out = Some(Banner::KeepMine);
                 }
@@ -446,13 +643,9 @@ pub fn foot(
             .add_enabled(ok, egui::Button::new(names.1))
             .on_hover_text("Esc in a field")
             .clicked();
-        let apply = egui::Button::new(names.0);
-        let apply = if ok {
-            apply.fill(ui.visuals().selection.bg_fill)
-        } else {
-            apply
-        };
         use crate::core::modes::Gate;
+        let solid = ok && !matches!(gate, Gate::Refuse(_));
+        let apply = ryu_app::buttons::main(solid, names.0);
         let r = match gate {
             Gate::Refuse(why) => ui.add_enabled(false, apply).on_disabled_hover_text(*why),
             Gate::Propose => ui
@@ -468,11 +661,73 @@ pub fn foot(
     out
 }
 
+/// [`foot`] in a panel: Apply, the main one, then Revert, and neither
+/// where the window's mode doesn't let it write. A button shows its name's
+/// first word, the panel saying what it writes, and speaks all of it. `tip` is what Apply says
+/// on hover besides that it only suggests.
+pub fn acts(
+    ui: &mut egui::Ui,
+    dirty: bool,
+    saving: bool,
+    names: (&'static str, &'static str),
+    tip: &str,
+    gate: &crate::core::modes::Gate,
+) -> Foot {
+    let mut out = Foot::default();
+    if !crate::ui::modes::allowed(gate) {
+        return out;
+    }
+    ryu_app::panel::buttons(ui, |ui| {
+        let ok = dirty && !saving;
+        let short = |name: &'static str| name.split(' ').next().unwrap_or(name);
+        let speak = |r: &egui::Response, name: &str| {
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ok, name));
+        };
+        let apply = ryu_app::buttons::main(ok, short(names.0));
+        let tip = match crate::ui::modes::note(gate) {
+            "" => tip.to_owned(),
+            note => format!("{tip}\n{note}"),
+        };
+        let r = ui.add_enabled(ok, apply).on_hover_text(tip);
+        speak(&r, names.0);
+        out.apply = r.clicked();
+        let revert = egui::Button::new(short(names.1));
+        let r = ui.add_enabled(ok, revert).on_hover_text("Esc in a field");
+        speak(&r, names.1);
+        out.revert = r.clicked();
+        if saving {
+            ui.spinner();
+        }
+    });
+    out
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
+
+    /// In high contrast a changed field had no frame at all.
+    #[test]
+    fn a_changed_fields_frame_is_seen_in_every_look() {
+        use ryu_app::style::{Contrast, Look, contrast};
+        for look in [Look::Drafting, Look::Graphite, Look::Studio] {
+            for high in [Contrast::Normal, Contrast::High] {
+                for theme in [egui::Theme::Light, egui::Theme::Dark] {
+                    let ctx = egui::Context::default();
+                    ryu_app::style::apply(&ctx, look, high);
+                    ctx.set_theme(theme);
+                    let mut seen = 0.0;
+                    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+                        seen = contrast(accent(ui), ui.visuals().panel_fill);
+                    });
+                    out.textures_delta.clear();
+                    assert!(seen >= 3.0, "{look:?} {high:?} {theme:?}: {seen}");
+                }
+            }
+        }
+    }
 
     #[test]
     fn a_refusal_no_field_holds_offers_show_and_copy_details() {
@@ -515,6 +770,73 @@ mod tests {
         let r = h.get_by_label(why).rect();
         assert!(r.right() <= 260.0, "{r:?}");
         assert!(r.height() > 20.0, "wrapped: {r:?}");
+    }
+
+    /// A form of each kind of row, in a panel.
+    fn every_row(rows: &mut Rows<'_>, f: &mut (Field, Choice, Flag)) {
+        rows.quantity("radius", &mut f.0);
+        rows.choice("op", &mut f.1);
+        rows.flag("both ways", &mut f.2);
+        rows.read_only("target", "bracket/base", true, Some("bracket/base"));
+    }
+
+    #[test]
+    fn a_panel_s_form_that_can_t_be_edited_is_text_and_keeps_what_was_typed() {
+        use egui::accesskit::Role;
+        let mut f = Field::new("radius", "wall * 2".into()).valued(Some("6 mm".into()));
+        f.text = "4 mm".into();
+        f.error = Some("refused".into());
+        let flag = Flag {
+            name: "both".into(),
+            read: true,
+            chosen: false,
+        };
+        let state = (f, Choice::new("op", &["cut", "add"], "cut".into()), flag);
+        let edit = std::rc::Rc::new(std::cell::Cell::new(false));
+        let e = edit.clone();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(283.0, 300.0))
+            .with_context_setup(crate::ui::fonts::install)
+            .build_ui_state(
+                move |ui, state: &mut (Field, Choice, Flag)| {
+                    pairs(ui, "t", e.get(), |rows| every_row(rows, state));
+                },
+                state,
+            );
+        h.run();
+        for said in ["wall * 2 = 6 mm", "cut", "both ways: yes", "bracket/base"] {
+            h.get_by_label(said);
+        }
+        for role in [Role::TextInput, Role::ComboBox, Role::CheckBox] {
+            assert_eq!(h.query_all_by_role(role).count(), 0, "{role:?}");
+        }
+        assert!(h.query_by_label("refused").is_none());
+        edit.set(true);
+        h.run();
+        let typed = h.get_by_role(Role::TextInput);
+        assert_eq!(typed.value().as_deref(), Some("4 mm"));
+        let r = h.get_by_label("refused").rect();
+        assert!(r.left() > 110.0, "under its field: {r:?}");
+        h.get_by_role(Role::ComboBox);
+        // Everything keeps to the panel.
+        for n in h.query_all_by(|n| n.label().is_some() && n.raw_bounds().is_some()) {
+            assert!(n.rect().right() <= 283.5, "{n:?}");
+        }
+    }
+
+    #[test]
+    fn a_panel_s_form_with_no_rows_takes_no_room() {
+        let mut h = Harness::new_ui(|ui| {
+            let top = ui.cursor().top();
+            pairs(ui, "none", true, |_| {});
+            assert_eq!(ui.cursor().top(), top);
+            let mut f = Field::new("x", "1 mm".into());
+            pairs(ui, "one", true, |rows| {
+                rows.quantity("x", &mut f);
+            });
+            assert!(ui.cursor().top() > top + 16.0);
+        });
+        h.run();
     }
 
     #[test]

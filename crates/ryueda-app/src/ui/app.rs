@@ -96,7 +96,7 @@ impl App {
             compare_with: None,
             focused: true,
             recent: Vec::new(),
-            opener: Box::new(crate::ui::platform::open_url),
+            opener: ryu_app::links::opener("ryueda-app", ryueda::browse::BROWSER),
             // Unknown until the first frame, which opens the Conflicts tile
             // or closes one a saved layout kept.
             merging: None,
@@ -238,7 +238,8 @@ impl App {
 
     fn menus(&mut self, ui: &mut egui::Ui) {
         let mut chosen = None;
-        egui::MenuBar::new().ui(ui, |ui| {
+        let (look, open) = (self.look, self.open_name());
+        ryu_app::band::show(ui, look, "ryueda", &open, |ui| {
             for cat in Category::ALL {
                 let items: Vec<_> = menu(COMMANDS, cat).collect();
                 if items.is_empty() {
@@ -502,8 +503,9 @@ impl App {
         }
     }
 
-    /// The window's title: the project's folder, and a merge in progress.
-    pub fn title(&self) -> String {
+    /// What is open, as the band says it and the title begins: the
+    /// folder's name, and a merge in progress; empty when nothing is.
+    pub fn open_name(&self) -> String {
         match &self.screen {
             Screen::Opened(w) => {
                 let name = w.root.file_name().map_or_else(
@@ -511,11 +513,19 @@ impl App {
                     |n| n.to_string_lossy().into_owned(),
                 );
                 match &w.merge {
-                    Some(m) => format!("{name} ({} in progress) — ryueda", m.step()),
-                    None => format!("{name} — ryueda"),
+                    Some(m) => format!("{name} ({} in progress)", m.step()),
+                    None => name,
                 }
             }
-            Screen::Failed(_) => "ryueda".to_owned(),
+            Screen::Failed(_) => String::new(),
+        }
+    }
+
+    /// The window's title: what is open, and the app.
+    pub fn title(&self) -> String {
+        match self.open_name() {
+            n if n.is_empty() => "ryueda".to_owned(),
+            n => format!("{n} — ryueda"),
         }
     }
 
@@ -645,10 +655,8 @@ impl App {
             self.titled = Some(title);
         }
         self.keys(&ctx);
-        egui::Panel::top("menus").show(ui, |ui| {
-            self.menus(ui);
-            self.people(ui);
-        });
+        self.menus(ui);
+        egui::Panel::top("people").show(ui, |ui| self.people(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status(ui));
         let mut central: Option<egui::Rect> = None;
         egui::CentralPanel::default().show(ui, |ui| match &mut self.screen {
@@ -665,6 +673,7 @@ impl App {
                 let mut copy = None;
                 let mut b = Behavior {
                     w,
+                    look: self.look,
                     local: &mut self.local,
                     now,
                     copy: &mut copy,
@@ -782,10 +791,7 @@ impl eframe::App for App {
         self.frame(ui, gpu.as_ref());
         // Links open here, not in egui-winit: its `links` feature would
         // add a crate (#1967).
-        let urls = ui
-            .ctx()
-            .output_mut(|o| crate::ui::platform::take_urls(&mut o.commands));
-        for url in urls {
+        for url in ryu_app::links::clicked(ui.ctx()) {
             (self.opener)(&url);
         }
     }

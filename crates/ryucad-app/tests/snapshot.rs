@@ -468,6 +468,83 @@ fn an_assembly_with_a_pattern_looks_as_it_did() {
     looks_as_it_did(&adapter, &px, "assembly");
 }
 
+/// X-ray (design 1838): a case, a shaft and two wheels in it, one wheel
+/// selected and solid, in the light theme and in the dark one.
+#[test]
+fn xray_looks_as_it_did() {
+    let _one = one_at_a_time();
+    let Some((adapter, device, queue)) = gpu() else {
+        return;
+    };
+    let p = Project::named("snapshot-xray");
+    let parts: [(&str, &str, &[&str], &str); 4] = [
+        ("case", "box", &["x=60", "y=40", "z=40"], "-30,-20,-20"),
+        ("shaft", "cylinder", &["radius=3", "height=76"], "0,0,-38"),
+        ("wheel", "cylinder", &["radius=14", "height=8"], "0,0,-4"),
+        ("foot", "box", &["x=70", "y=50", "z=4"], "-35,-25,-24"),
+    ];
+    for (part, kind, params, origin) in parts {
+        p.ok(&["part", "create", part]);
+        let mut args = vec!["feature", "add", part, kind, "--id", "body"];
+        params.iter().for_each(|x| args.extend(["--param", x]));
+        args.extend(["--origin", origin]);
+        p.ok(&args);
+    }
+    p.ok(&["part", "create", "gearbox", "--assembly"]);
+    for (id, of, origin, axis) in [
+        ("case", "case", "0,0,0", "0,0,1"),
+        ("foot", "foot", "0,0,0", "0,0,1"),
+        ("shaft", "shaft", "0,0,0", "1,0,0"),
+        ("w1", "wheel", "-14,0,0", "1,0,0"),
+        ("w2", "wheel", "12,0,0", "1,0,0"),
+    ] {
+        p.ok(&[
+            "feature", "add", "gearbox", "instance", "--id", id, "--of", of, "--origin", origin,
+            "--z", axis, "--x", "0,1,0",
+        ]);
+    }
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    assert!(ws.wait_until(Duration::from_secs(30), |ws| ws.idle()
+        && ws.model.drawn().count() == 5));
+    let picker = Picker::new(&ws.model);
+    let (lo, hi) = picker.bounds().unwrap();
+    let centre = [0, 1, 2].map(|k| (lo[k] + hi[k]) / 2.0);
+    let camera = view::frame(lo, hi, StandardView::Iso, view::DEFAULT_PROJECTION);
+    let radius = (0..3)
+        .map(|k| (hi[k] - lo[k]) * (hi[k] - lo[k]))
+        .sum::<f64>()
+        .sqrt()
+        / 2.0;
+    let pr = Projector::new(&camera, f64::from(W) / f64::from(H), centre, radius);
+    ws.model.xray = true;
+    let glass = ryucad_app::core::glass::Glass::of(&ws.model, &["gearbox/w2".into()], None);
+    let selected = ryucad_app::ui::scene::linear(ryucad_app::ui::style::SELECTED);
+    let mut scene = Scene::new(&device, &adapter);
+    scene.set_glass(&Arc::new(glass));
+    scene.paint_bodies(&Arc::new(
+        [(("gearbox".into(), "w2/body".into()), selected)].into(),
+    ));
+    scene.sync(&device, &ws.model, centre);
+    scene.cut(ryucad_app::ui::scene::Cut::of(&[], &camera));
+    let look = ryucad_app::ui::style::Look::default();
+    for (name, dark) in [("xray-light", false), ("xray-dark", true)] {
+        let list = DrawList {
+            reference: centre,
+            matrix: pr.matrix(centre),
+            perspective: pr.line_pull(),
+            background: look.viewport_background(dark, ryucad_app::ui::style::Contrast::Normal),
+            light: scene::light(&camera),
+            edges: true,
+            faces: &[],
+            overlay: &[],
+            glass: &[],
+        };
+        scene.render(&device, &queue, [W, H], &list);
+        let (_, _, px) = scene.read_pixels(&device, &queue).unwrap();
+        looks_as_it_did(&adapter, &px, name);
+    }
+}
+
 /// A datum plane through the box, an axis, a point and a helix about z,
 /// as the window draws them: the plane's square translucent and outlined,
 /// the axis dashed, the point a cross, the helix a polyline.
@@ -1042,7 +1119,7 @@ fn a_coloured_translucent_part_looks_as_it_did() {
 
 /// The part cut by two planes an agent gives the window: the box's front
 /// millimetre and half the boss, and the boss's top, taken away, the caps
-/// hatched.
+/// in the part's cut colour, each with a dark line round it.
 #[test]
 fn a_cut_part_looks_as_it_did() {
     let _one = one_at_a_time();

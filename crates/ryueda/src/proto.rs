@@ -1975,6 +1975,10 @@ pub enum Request {
         /// text reads mirrored (#1814).
         #[serde(default, skip_serializing_if = "Option::is_none")]
         mirror: Option<bool>,
+        /// The edge the lines of a text of several align to, as it reads:
+        /// `left` or `right`; absent, each is centred (#2191).
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        justify: Option<crate::footprint::Justify>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         id: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -2064,6 +2068,8 @@ pub enum Request {
         explain: Option<String>,
     },
     /// `ops`: a list of `{op: add|remove|set|move, …}`, all or nothing.
+    /// `{op: set, id, line, text}` sets one line of a note, counted from
+    /// 1 (`text: null` takes it out).
     #[serde(rename = "board.document.edit")]
     BoardDocumentEdit {
         #[serde(default, skip_serializing_if = "BoardArg::is_none")]
@@ -3842,8 +3848,8 @@ pub enum Request {
     /// Shows a reference to `participant`, else to every person attached:
     /// their views move to its sheet and frame it, and their selection
     /// becomes it. A board reference (`<board>:U1/1`, the board by ID or
-    /// name) moves them to the board instead, framing what it names.
-    /// Needs the daemon.
+    /// name) moves them to the board instead, framing what it names. With
+    /// `participant` the answer has their `view` after it. Needs the daemon.
     #[serde(rename = "view.show")]
     ViewShow {
         #[serde(rename = "ref")]
@@ -3943,168 +3949,318 @@ impl Request {
         rev.filter(|r| *r != "working")
     }
 
-    /// Whether the request writes the project's files.
+    /// Whether the request writes the project's files. Each says so here, by
+    /// name, so that a new one can't be left out; a debug build, and so every
+    /// test, fails one that says it doesn't and does
+    /// (`ryu_session::activity::ReadsOnly`).
     pub fn mutates(&self) -> bool {
-        matches!(
-            self,
+        match self {
+            // A dry run writes nothing.
+            Request::LibUpdate { dry_run, .. }
+            | Request::LibcompCreate { dry_run, .. }
+            | Request::ImportAltium { dry_run, .. }
+            | Request::ImportDesign { dry_run, .. }
+            | Request::ImportUpdate { dry_run, .. } => !dry_run,
             Request::LibAdd { .. }
-                | Request::LibPin { .. }
-                | Request::LibUpdate { dry_run: false, .. }
-                | Request::DoctorRepair { .. }
-                | Request::MergeResolve { .. }
-                | Request::ProjectEdit { .. }
-                | Request::SymbolCreate { .. }
-                | Request::SymbolEdit { .. }
-                | Request::SymbolDelete { .. }
-                | Request::FootprintCreate { .. }
-                | Request::FootprintEdit { .. }
-                | Request::FootprintDelete { .. }
-                | Request::LibcompCreate { dry_run: false, .. }
-                | Request::LibcompEdit { .. }
-                | Request::LibcompSimSet { .. }
-                | Request::LibcompSimClear { .. }
-                | Request::LibcompSiSet { .. }
-                | Request::LibcompSiClear { .. }
-                | Request::LibcompDelete { .. }
-                | Request::ImportKicad { .. }
-                | Request::ImportAltium { dry_run: false, .. }
-                | Request::ImportForget { .. }
-                | Request::ImportDesign { dry_run: false, .. }
-                | Request::ImportUpdate { dry_run: false, .. }
-                | Request::RailAdd { .. }
-                | Request::RailEdit { .. }
-                | Request::Tag { .. }
-                | Request::Annotate { .. }
-                | Request::AnnotateLock { .. }
-                | Request::AnnotateUnlock { .. }
-                | Request::StyleSet { .. }
-                | Request::StyleUnset { .. }
-                | Request::StyleRule { .. }
-                | Request::StylePalette { .. }
-                | Request::RailDelete { .. }
-                | Request::ClassAdd { .. }
-                | Request::ClassEdit { .. }
-                | Request::ClassDelete { .. }
-                | Request::DesignCreate { .. }
-                | Request::DesignEdit { .. }
-                | Request::DesignDelete { .. }
-                | Request::PresetCreate { .. }
-                | Request::PresetEdit { .. }
-                | Request::PresetDelete { .. }
-                | Request::SimCreate { .. }
-                | Request::SimEdit { .. }
-                | Request::SimDelete { .. }
-                | Request::ReviewRecordAdd { .. }
-                | Request::ReviewRecordFinding { .. }
-                | Request::ReviewRecordClose { .. }
-                | Request::ReviewRecordEdit { .. }
-                | Request::ReviewRecordVerdict { .. }
-                | Request::CommentAdd { .. }
-                | Request::CommentReply { .. }
-                | Request::CommentClaim { .. }
-                | Request::CommentResolve { .. }
-                | Request::CommentReject { .. }
-                | Request::CommentReopen { .. }
-                | Request::CommentEdit { .. }
-                | Request::CommentDelete { .. }
-                | Request::CommentApply { .. }
-                | Request::Assuming { .. }
-                | Request::BoardCreate { .. }
-                | Request::BoardRulesSet { .. }
-                | Request::BoardRulesUnset { .. }
-                | Request::BoardRulesAdd { .. }
-                | Request::BoardRulesEdit { .. }
-                | Request::BoardRulesRemove { .. }
-                | Request::BoardRulesSeverity { .. }
-                | Request::BoardLintConfigure { .. }
-                | Request::BoardWaive { .. }
-                | Request::BoardWaiveImport { .. }
-                | Request::BoardGroupMove { .. }
-                | Request::BoardKeepoutAdd { .. }
-                | Request::BoardSiChannelAdd { .. }
-                | Request::BoardSiChannelEdit { .. }
-                | Request::BoardSiChannelDelete { .. }
-                | Request::BoardTextAdd { .. }
-                | Request::BoardDrawingAdd { .. }
-                | Request::BoardDocumentCreate { .. }
-                | Request::BoardDocumentEdit { .. }
-                | Request::BoardDocumentLayout { .. }
-                | Request::BoardDocumentDelete { .. }
-                | Request::BoardDocumentRename { .. }
-                | Request::BoardDrawingEdit { .. }
-                | Request::BoardDrawingDelete { .. }
-                | Request::BoardKeepoutEdit { .. }
-                | Request::BoardKeepoutDelete { .. }
-                | Request::BoardRoomAdd { .. }
-                | Request::BoardRoomEdit { .. }
-                | Request::BoardRoomDelete { .. }
-                | Request::BoardPourAdd { .. }
-                | Request::BoardPourEdit { .. }
-                | Request::BoardPourDelete { .. }
-                | Request::BoardGroupFlip { .. }
-                | Request::BoardEdit { .. }
-                | Request::BoardEnvelopeApply { .. }
-                | Request::BoardEnvelopeDetach { .. }
-                | Request::BoardDelete { .. }
-                | Request::BoardPlace { .. }
-                | Request::BoardUnplace { .. }
-                | Request::BoardRoute { .. }
-                | Request::BoardPair { .. }
-                | Request::BoardLanes { .. }
-                | Request::BoardTune { .. }
-                | Request::BoardTrackDrag { .. }
-                | Request::BoardViaMove { .. }
-                | Request::BoardTrackAdd { .. }
-                | Request::BoardTrackEdit { .. }
-                | Request::BoardTrackDelete { .. }
-                | Request::BoardUnroute { .. }
-                | Request::BoardFanout { .. }
-                | Request::BoardSwap { .. }
-                | Request::BoardViaAdd { .. }
-                | Request::BoardViaEdit { .. }
-                | Request::BoardViaDelete { .. }
-                | Request::BoardHoleAdd { .. }
-                | Request::BoardHoleDelete { .. }
-                | Request::BlockCreate { .. }
-                | Request::BlockEdit { .. }
-                | Request::HarnessCreate { .. }
-                | Request::HarnessEdit { .. }
-                | Request::HarnessRemove { .. }
-                | Request::BlockDelete { .. }
-                | Request::ComponentAdd { .. }
-                | Request::ComponentEdit { .. }
-                | Request::ComponentDelete { .. }
-                | Request::Connect { .. }
-                | Request::Disconnect { .. }
-                | Request::Nc { .. }
-                | Request::NetAdd { .. }
-                | Request::NetEdit { .. }
-                | Request::NetRename { .. }
-                | Request::NetJoin { .. }
-                | Request::NetDelete { .. }
-                | Request::InstanceAdd { .. }
-                | Request::InstanceEdit { .. }
-                | Request::InstanceDelete { .. }
-                | Request::ErcWaive { .. }
-                | Request::ErcConfigure { .. }
-                | Request::LintConfigure { .. }
-                | Request::LintRuleAdd { .. }
-                | Request::LintRuleEdit { .. }
-                | Request::LintRuleRemove { .. }
-                | Request::StandardsSet { .. }
-                | Request::PartsConfigure { .. }
-                | Request::PdmInit { .. }
-                | Request::PdmNewId { .. }
-                | Request::PdmConfigure { .. }
-                | Request::PropsSet { .. }
-                | Request::ReleasePropose { .. }
-                | Request::ReleaseObsolete { .. }
-                | Request::Layout { .. }
-                | Request::LayoutPlace { .. }
-                | Request::Batch { .. }
-                | Request::Undo { .. }
-                | Request::Redo { .. }
-        )
+            | Request::LibPin { .. }
+            | Request::DoctorRepair { .. }
+            | Request::MergeResolve { .. }
+            | Request::ProjectEdit { .. }
+            | Request::SymbolCreate { .. }
+            | Request::SymbolEdit { .. }
+            | Request::SymbolDelete { .. }
+            | Request::FootprintCreate { .. }
+            | Request::FootprintEdit { .. }
+            | Request::FootprintDelete { .. }
+            | Request::LibcompEdit { .. }
+            | Request::LibcompSimSet { .. }
+            | Request::LibcompSimClear { .. }
+            | Request::LibcompSiSet { .. }
+            | Request::LibcompSiClear { .. }
+            | Request::LibcompDelete { .. }
+            | Request::ImportKicad { .. }
+            | Request::ImportForget { .. }
+            | Request::RailAdd { .. }
+            | Request::RailEdit { .. }
+            | Request::Tag { .. }
+            | Request::Annotate { .. }
+            | Request::AnnotateLock { .. }
+            | Request::AnnotateUnlock { .. }
+            | Request::StyleSet { .. }
+            | Request::StyleUnset { .. }
+            | Request::StyleRule { .. }
+            | Request::StylePalette { .. }
+            | Request::RailDelete { .. }
+            | Request::ClassAdd { .. }
+            | Request::ClassEdit { .. }
+            | Request::ClassDelete { .. }
+            | Request::DesignCreate { .. }
+            | Request::DesignEdit { .. }
+            | Request::DesignDelete { .. }
+            | Request::PresetCreate { .. }
+            | Request::PresetEdit { .. }
+            | Request::PresetDelete { .. }
+            | Request::SimCreate { .. }
+            | Request::SimEdit { .. }
+            | Request::SimDelete { .. }
+            | Request::ReviewRecordAdd { .. }
+            | Request::ReviewRecordFinding { .. }
+            | Request::ReviewRecordClose { .. }
+            | Request::ReviewRecordEdit { .. }
+            | Request::ReviewRecordVerdict { .. }
+            | Request::CommentAdd { .. }
+            | Request::CommentReply { .. }
+            | Request::CommentClaim { .. }
+            | Request::CommentResolve { .. }
+            | Request::CommentReject { .. }
+            | Request::CommentReopen { .. }
+            | Request::CommentEdit { .. }
+            | Request::CommentDelete { .. }
+            | Request::CommentApply { .. }
+            | Request::Assuming { .. }
+            | Request::BoardCreate { .. }
+            | Request::BoardRulesSet { .. }
+            | Request::BoardRulesUnset { .. }
+            | Request::BoardRulesAdd { .. }
+            | Request::BoardRulesEdit { .. }
+            | Request::BoardRulesRemove { .. }
+            | Request::BoardRulesSeverity { .. }
+            | Request::BoardLintConfigure { .. }
+            | Request::BoardWaive { .. }
+            | Request::BoardWaiveImport { .. }
+            | Request::BoardGroupMove { .. }
+            | Request::BoardKeepoutAdd { .. }
+            | Request::BoardSiChannelAdd { .. }
+            | Request::BoardSiChannelEdit { .. }
+            | Request::BoardSiChannelDelete { .. }
+            | Request::BoardTextAdd { .. }
+            | Request::BoardDrawingAdd { .. }
+            | Request::BoardDocumentCreate { .. }
+            | Request::BoardDocumentEdit { .. }
+            | Request::BoardDocumentLayout { .. }
+            | Request::BoardDocumentDelete { .. }
+            | Request::BoardDocumentRename { .. }
+            | Request::BoardDrawingEdit { .. }
+            | Request::BoardDrawingDelete { .. }
+            | Request::BoardKeepoutEdit { .. }
+            | Request::BoardKeepoutDelete { .. }
+            | Request::BoardRoomAdd { .. }
+            | Request::BoardRoomEdit { .. }
+            | Request::BoardRoomDelete { .. }
+            | Request::BoardPourAdd { .. }
+            | Request::BoardPourEdit { .. }
+            | Request::BoardPourDelete { .. }
+            | Request::BoardGroupFlip { .. }
+            | Request::BoardEdit { .. }
+            | Request::BoardEnvelopeApply { .. }
+            | Request::BoardEnvelopeDetach { .. }
+            | Request::BoardDelete { .. }
+            | Request::BoardPlace { .. }
+            | Request::BoardUnplace { .. }
+            | Request::BoardRoute { .. }
+            | Request::BoardPair { .. }
+            | Request::BoardLanes { .. }
+            | Request::BoardTune { .. }
+            | Request::BoardTrackDrag { .. }
+            | Request::BoardViaMove { .. }
+            | Request::BoardTrackAdd { .. }
+            | Request::BoardTrackEdit { .. }
+            | Request::BoardTrackDelete { .. }
+            | Request::BoardUnroute { .. }
+            | Request::BoardFanout { .. }
+            | Request::BoardSwap { .. }
+            | Request::BoardViaAdd { .. }
+            | Request::BoardViaEdit { .. }
+            | Request::BoardViaDelete { .. }
+            | Request::BoardHoleAdd { .. }
+            | Request::BoardHoleDelete { .. }
+            | Request::BlockCreate { .. }
+            | Request::BlockEdit { .. }
+            | Request::HarnessCreate { .. }
+            | Request::HarnessEdit { .. }
+            | Request::HarnessRemove { .. }
+            | Request::BlockDelete { .. }
+            | Request::ComponentAdd { .. }
+            | Request::ComponentEdit { .. }
+            | Request::ComponentDelete { .. }
+            | Request::Connect { .. }
+            | Request::Disconnect { .. }
+            | Request::Nc { .. }
+            | Request::NetAdd { .. }
+            | Request::NetEdit { .. }
+            | Request::NetRename { .. }
+            | Request::NetJoin { .. }
+            | Request::NetDelete { .. }
+            | Request::InstanceAdd { .. }
+            | Request::InstanceEdit { .. }
+            | Request::InstanceDelete { .. }
+            | Request::ErcWaive { .. }
+            | Request::ErcConfigure { .. }
+            | Request::LintConfigure { .. }
+            | Request::LintRuleAdd { .. }
+            | Request::LintRuleEdit { .. }
+            | Request::LintRuleRemove { .. }
+            | Request::StandardsSet { .. }
+            | Request::PartsConfigure { .. }
+            | Request::PdmInit { .. }
+            | Request::PdmNewId { .. }
+            | Request::PdmConfigure { .. }
+            | Request::PropsSet { .. }
+            | Request::ReleasePropose { .. }
+            | Request::ReleaseObsolete { .. }
+            | Request::Layout { .. }
+            | Request::LayoutPlace { .. }
+            | Request::Batch { .. }
+            | Request::Undo { .. }
+            | Request::Redo { .. }
+            | Request::TitleBlockPut { .. }
+            | Request::TitleBlockRemove { .. }
+            | Request::StyleTitleBlockSet { .. }
+            | Request::StyleLock { .. } => true,
+            // These read.
+            Request::ProjectInfo { .. }
+            | Request::LibFetch { .. }
+            | Request::LibList { .. }
+            | Request::LibOutdated { .. }
+            | Request::LibUses { .. }
+            | Request::LibParts { .. }
+            | Request::BomGet { .. }
+            | Request::BomDiff { .. }
+            | Request::BomWhereUsed { .. }
+            | Request::LibCheck { .. }
+            | Request::SymbolShow { .. }
+            | Request::SymbolList { .. }
+            | Request::FootprintShow { .. }
+            | Request::FootprintList { .. }
+            | Request::FootprintScene { .. }
+            | Request::SymbolScene { .. }
+            | Request::SymbolRender { .. }
+            | Request::LibcompDatasheet { .. }
+            | Request::FootprintRender { .. }
+            | Request::LibcompShow { .. }
+            | Request::LibcompList { .. }
+            | Request::SimModelCheck { .. }
+            | Request::SimList { .. }
+            | Request::SimShow { .. }
+            | Request::SimNets { .. }
+            | Request::SimRun { .. }
+            | Request::SimNetlist { .. }
+            | Request::LibcompSimShow { .. }
+            | Request::PartsSearch { .. }
+            | Request::PartsSync { .. }
+            | Request::PartsSources { .. }
+            | Request::PartsRefresh { .. }
+            | Request::PdmConfig { .. }
+            | Request::PropsGet { .. }
+            | Request::ReleaseList { .. }
+            | Request::ReleasePackage { .. }
+            | Request::ReleasePackageVerify { .. }
+            | Request::ReleaseCheck { .. }
+            | Request::ReleaseSync { .. }
+            | Request::PartsShow { .. }
+            | Request::ImportList { .. }
+            | Request::ImportShow { .. }
+            | Request::ImportCheck { .. }
+            | Request::RailList { .. }
+            | Request::ClassList { .. }
+            | Request::DesignList { .. }
+            | Request::PresetList { .. }
+            | Request::PresetShow { .. }
+            | Request::PresetStackups { .. }
+            | Request::BoardRender { .. }
+            | Request::BoardScene { .. }
+            | Request::BoardList { .. }
+            | Request::BoardShow { .. }
+            | Request::BoardLint { .. }
+            | Request::BoardLintRuleList { .. }
+            | Request::BoardLintRuleTest { .. }
+            | Request::BoardDrc { .. }
+            | Request::BoardRulesShow { .. }
+            | Request::BoardRulesExplain { .. }
+            | Request::BoardRulesKinds { .. }
+            | Request::BoardDocumentList { .. }
+            | Request::BoardDocumentShow { .. }
+            | Request::BoardDocumentDescribe { .. }
+            | Request::BoardDocumentLint { .. }
+            | Request::BoardDocumentRender { .. }
+            | Request::BoardDocumentExport { .. }
+            | Request::BoardSiChannelList { .. }
+            | Request::BoardSiChannelShow { .. }
+            | Request::BoardSiRun { .. }
+            | Request::ReviewChecklistRun { .. }
+            | Request::ReviewBrief { .. }
+            | Request::ReviewChecklistList { .. }
+            | Request::ReviewRecordList { .. }
+            | Request::ReviewRecordShow { .. }
+            | Request::CommentList { .. }
+            | Request::CommentShow { .. }
+            | Request::BoardPiRun { .. }
+            | Request::BoardSiTouchstoneCheck { .. }
+            | Request::BoardGroupList { .. }
+            | Request::BoardRatsnest { .. }
+            | Request::BoardLength { .. }
+            | Request::BoardStackup { .. }
+            | Request::BoardImpedance { .. }
+            | Request::BoardMeasure { .. }
+            | Request::BoardNear { .. }
+            | Request::BoardOverlaps { .. }
+            | Request::BoardDescribe { .. }
+            | Request::BoardFindSite { .. }
+            | Request::BoardStatus { .. }
+            | Request::BoardMcad { .. }
+            | Request::BoardModel3d { .. }
+            | Request::BoardModelMesh { .. }
+            | Request::BoardExport { .. }
+            | Request::BlockShow { .. }
+            | Request::BlockList { .. }
+            | Request::ComponentShow { .. }
+            | Request::NetShow { .. }
+            | Request::InstanceShow { .. }
+            | Request::Netlist { .. }
+            | Request::Erc { .. }
+            | Request::LintGet { .. }
+            | Request::LintRuleShow { .. }
+            | Request::LintRuleList { .. }
+            | Request::LintRuleTest { .. }
+            | Request::LintTest { .. }
+            | Request::TitleBlockShow { .. }
+            | Request::TitleBlockList { .. }
+            | Request::HarnessShow { .. }
+            | Request::HarnessList { .. }
+            | Request::StyleTitleBlock { .. }
+            | Request::StyleGet { .. }
+            | Request::StyleExplain { .. }
+            | Request::StandardsGet { .. }
+            | Request::LayoutInstructions { .. }
+            | Request::Describe { .. }
+            | Request::Render { .. }
+            | Request::Output { .. }
+            | Request::Resolve { .. }
+            | Request::Query { .. }
+            | Request::Scene { .. }
+            | Request::Diff { .. }
+            | Request::Check { .. }
+            | Request::Doctor { .. }
+            | Request::MergeStatus { .. }
+            | Request::ActivityLog { .. }
+            | Request::SessionHello { .. }
+            | Request::ParticipantList { .. }
+            | Request::CompareSet { .. }
+            | Request::CompareGet { .. }
+            | Request::HistoryLog { .. }
+            | Request::SelectionGet { .. }
+            | Request::SelectionSet { .. }
+            | Request::HighlightSet { .. }
+            | Request::HighlightClear { .. }
+            | Request::ActivitySet { .. }
+            | Request::ViewGet { .. }
+            | Request::ViewSet { .. }
+            | Request::ViewShow { .. }
+            | Request::Subscribe { .. }
+            | Request::DaemonStatus { .. }
+            | Request::RequestCancel { .. }
+            | Request::DaemonShutdown { .. } => false,
+        }
     }
     /// [`Request::mutates`] whatever its own `dry_run` says: whether the
     /// request is a write (ryueda 15.A's preview). The requests with a dry
@@ -4185,6 +4341,10 @@ pub const WRITES: &[&str] = &[
     "style.unset",
     "style.rule",
     "style.palette",
+    "style.lock",
+    "style.title_block.set",
+    "title_block.put",
+    "title_block.remove",
     "rail.delete",
     "class.add",
     "class.edit",
@@ -4328,6 +4488,11 @@ pub const OWN_DRY: [&str; 13] = [
 const OWN_BRIEF: [&str; 4] = ["board.drc", "board.lint", "sim.run", "check"];
 
 impl Call {
+    /// Whether it writes the project's files; a dry run doesn't.
+    pub fn writes(&self) -> bool {
+        self.req.mutates() && !self.preview.dry_run
+    }
+
     /// Reads a request and its preview from its method and params.
     pub fn from_rpc(method: &str, params: Option<Value>) -> Result<Call> {
         let mut params = params.unwrap_or_else(|| json!({}));
@@ -4535,7 +4700,7 @@ mod tests {
             .split("pub fn mutates(&self) -> bool {")
             .nth(1)
             .unwrap()
-            .split("pub fn mutates_ignoring_dry")
+            .split("// These read.")
             .next()
             .unwrap();
         let mut want: Vec<String> = Vec::new();

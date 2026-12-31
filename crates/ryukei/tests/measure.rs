@@ -8,14 +8,15 @@ use ryukei::blend::{BlendKind, EdgeBlend, blend};
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::geom::{Point3, Rigid, Surface, Vector3};
 use ryukei::measure::{
-    DistanceOptions, EdgeShape, Entity, FaceShape, MassOptions, MassProperties, Properties, Value,
-    distance, mass, properties,
+    DistanceOptions, EdgeShape, Entity, ExtentOptions, FaceShape, MassOptions, MassProperties,
+    Properties, Value, distance, extent, farthest, mass, properties,
 };
 use ryukei::mesh::{MeshParams, tessellate};
 use ryukei::name::Derive;
 use ryukei::name::{FaceRole, Name, OpKey, Role};
 use ryukei::primitive;
 use ryukei::topo::Body;
+use ryukei::{Error, MeasureError};
 use ryukei_testkit::Lcg;
 use std::f64::consts::PI;
 
@@ -387,5 +388,170 @@ fn a_lens_whose_cap_holds_both_poles() {
     let caps = [2.0 * PI * rb * (rb - (d - x)), 2.0 * PI * ra * (ra - x)];
     for (got, want) in areas.iter().zip(caps) {
         assert!((got - want).abs() <= 1e-7 * want, "{got} against {want}");
+    }
+}
+
+/// #2424: a cone's cut 1e-7 to 1e-5 rad off its side is an ellipse tens of
+/// metres long. The body is 17 mm, and was weighed as if it were 260 m:
+/// a volume of minus a litre. A debug build weighs what the cone keeps at
+/// the reported angle alone: all of it is a minute there.
+#[test]
+fn a_cones_cut_near_a_parabola_is_weighed() {
+    /// What the cone keeps of the cut along its side, in cubic metres:
+    /// its slices' circular segments, integrated.
+    const KEPT: f64 = 2.764_512e-10;
+    let (r, h) = (0.01, 0.0095);
+    let half = ryukei::math::atan2(r, h);
+    let cone = primitive::cone(OpKey(1), r, h, &Rigid::IDENTITY).unwrap().0;
+    let block = primitive::block(OpKey(2), 0.03, 0.03, 0.078, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let whole = PI * r * r * h / 3.0 + 0.03 * 0.03 * 0.078;
+    for off in [1e-7, 0.0, 1e-6, 1e-5] {
+        let (s, c) = ryukei::math::sin_cos(half + off);
+        let corner = Point3::new(-0.028257073112180112, -0.015, -0.01738007617423931);
+        let (z, x) = (Vector3::new(s, 0.0, c), Vector3::new(c, 0.0, -s));
+        let place = Rigid::from_frame(&ryukei::geom::Frame::new(corner, z, x).unwrap());
+        let less = weigh(&run(BooleanOp::Subtract, &cone, &[(&block, place)]));
+        // A sliver of a third of a cubic millimetre, growing by 1,772
+        // times the angle.
+        let v = less.volume;
+        assert!(v.bound() < 0.1 * v.value(), "{off:e}: {v:?}");
+        assert!(less.centre_bound < 5e-3, "{off:e}: {}", less.centre_bound);
+        let grown = (v.value() - KEPT) / KEPT;
+        assert!(
+            (grown - 1.772e3 * off).abs() <= 10.0 * off + 2e-6,
+            "{off:e}: {grown:e}"
+        );
+        if cfg!(debug_assertions) {
+            return;
+        }
+        let both = weigh(&run(BooleanOp::Unite, &cone, &[(&block, place)]));
+        let shared = weigh(&run(BooleanOp::Intersect, &cone, &[(&block, place)]));
+        assert!(both.centre_bound < 1e-6, "{off:e}: {}", both.centre_bound);
+        let (u, i) = (both.volume, shared.volume);
+        assert!(
+            (u.value() + i.value() - whole).abs() <= 1e-8 * whole,
+            "{off:e}: {u:?} {i:?}"
+        );
+    }
+}
+
+/// #2459: a measure whose mesh would be too large says so, and by how
+/// much, rather than that its geometry isn't covered.
+#[test]
+fn a_mesh_too_large_to_measure_by_is_said() {
+    let (torus, _) = primitive::torus(OpKey(1), 2.0, 0.5, &Rigid::IDENTITY).unwrap();
+    let opts = MassOptions {
+        chord: Some(1e-7),
+        ..MassOptions::default()
+    };
+    let e = mass(&torus, 1.0, &opts).unwrap_err();
+    let Error::InvalidMeasure(MeasureError::MeshTooLarge { triangles }) = e else {
+        panic!("{e:?}");
+    };
+    assert!(triangles > 50_000_000, "{triangles}");
+    let said = e.to_string();
+    assert!(said.contains(&format!("{triangles} triangles")), "{said}");
+}
+
+/// A block of `size` at `at`, cut to between two coaxial cylinders of radii
+/// `outer` and `outer - wall` about z, and those two faces, outer first.
+fn bent(outer: f64, wall: f64, at: Vector3, size: [f64; 3]) -> (Body, [Entity; 2]) {
+    let [x, y, z] = size;
+    let block = primitive::block(OpKey(1), x, y, z, &Rigid::translation(at)).unwrap();
+    let long = |k, r| {
+        let down = Rigid::translation(Vector3::new(0.0, 0.0, -0.5));
+        primitive::cylinder(OpKey(k), r, 1.0, &down).unwrap().0
+    };
+    let b = run(
+        BooleanOp::Intersect,
+        &block.0,
+        &[(&long(2, outer), Rigid::IDENTITY)],
+    );
+    let b = run(
+        BooleanOp::Subtract,
+        &b,
+        &[(&long(3, outer - wall), Rigid::IDENTITY)],
+    );
+    let of = |r: f64| {
+        let is = |f: &_| matches!(b.surface(b.face(*f).unwrap().surface), Some(Surface::Cylinder(c)) if (c.radius() - r).abs() < 1e-9);
+        let mut found = b.faces().filter(is);
+        let f = found.next().unwrap();
+        assert!(found.next().is_none());
+        Entity::Face(f)
+    };
+    let faces = [of(outer), of(outer - wall)];
+    (b, faces)
+}
+
+/// #2427: a panel bent to a large radius is measured to its own size, not
+/// its circle's. 100 x 100 x 2 mm, inner to outer face: the wall, and the
+/// farthest corners, against their closed forms.
+#[test]
+fn a_gently_bent_panel_is_measured_by_its_own_size() {
+    let (w, wall) = (0.05, 0.002);
+    let turned = Rigid::rotation(Vector3::new(1.0, 2.0, 3.0).normalize().unwrap(), 1.1);
+    for r in [1.0, 5.0, 40.0] {
+        let place = Vector3::new(-w, r - 0.02, -w);
+        let (b, [outer, inner]) = bent(r, wall, place, [2.0 * w, 0.04, 2.0 * w]);
+        let y = |r: f64| (r * r - w * w).sqrt();
+        let rise = y(r) - y(r - wall);
+        let across = (8.0 * w * w + rise * rise).sqrt();
+        for p in [Rigid::IDENTITY, turned] {
+            let (o, i) = ((&b, outer, &p), (&b, inner, &p));
+            let opts = DistanceOptions::default();
+            for (d, want) in [
+                (distance(o, i, &opts).unwrap(), wall),
+                (distance(i, o, &opts).unwrap(), wall),
+                (farthest(o, i, &opts).unwrap(), across),
+            ] {
+                assert!(
+                    d.distance.holds(want, 1e-13),
+                    "R{r}: {d:?} doesn't hold {want}"
+                );
+                assert!((d.distance.value() - want).abs() < 1e-9, "R{r}: {d:?}");
+                // Twice a ten-thousandth of the panel's diagonal.
+                assert!(d.distance.bound() < 3e-5, "R{r}: {d:?}");
+                assert!((d.points[0].distance(d.points[1]) - d.distance.value()).abs() < 1e-12);
+            }
+        }
+    }
+}
+
+/// #2552: the extent of a face bent to a large radius, with a bore through
+/// it whose rim has no closed form, is measured to the face's own size:
+/// along the radius to its crown and corners, and across to its sides.
+#[test]
+fn a_gently_bent_face_s_extent_is_measured_by_its_own_size() {
+    let w = 0.05;
+    let turned = Rigid::rotation(Vector3::new(1.0, 2.0, 3.0).normalize().unwrap(), 1.1);
+    for r in [1.0, 5.0, 40.0] {
+        let place = Vector3::new(-w, r - 0.02, -w);
+        let (b, _) = bent(r, 0.002, place, [2.0 * w, 0.04, 2.0 * w]);
+        let along_y = Rigid::rotation(ryukei::geom::UnitVector3::X, -PI / 2.0);
+        let bore = at(0.02, r - 0.03, 0.01).then_after(&along_y);
+        let (rod, _) = primitive::cylinder(OpKey(4), 0.01, 0.06, &Rigid::IDENTITY).unwrap();
+        let b = run(BooleanOp::Subtract, &b, &[(&rod, bore)]);
+        let is = |f: &_| matches!(b.surface(b.face(*f).unwrap().surface), Some(Surface::Cylinder(c)) if (c.radius() - r).abs() < 1e-9);
+        let face = Entity::Face(b.faces().find(is).unwrap());
+        let low = (r * r - w * w).sqrt();
+        for p in [Rigid::IDENTITY, turned] {
+            for (d, lo, hi) in [
+                (Vector3::new(0.0, 1.0, 0.0), low, r),
+                (Vector3::new(1.0, 0.0, 0.0), -w, w),
+                (Vector3::new(0.0, 0.0, 1.0), -w, w),
+            ] {
+                let d = p.apply_vector(d).normalize().unwrap();
+                let e = extent((&b, face, &p), d, &ExtentOptions::default()).unwrap();
+                for (v, want) in [(e.min, lo), (e.max, hi)] {
+                    assert!(matches!(v, Value::Bounded { .. }), "R{r}: {v:?}");
+                    assert!(v.holds(want, 1e-13), "R{r}: {v:?} doesn't hold {want}");
+                    assert!((v.value() - want).abs() < 1e-7, "R{r}: {v:?} for {want}");
+                    // Twice a ten-thousandth of the face's diagonal.
+                    assert!(v.bound() < 3e-5, "R{r}: {v:?} for {want}");
+                }
+            }
+        }
     }
 }

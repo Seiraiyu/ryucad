@@ -355,16 +355,29 @@ fn section_apart(
     })
 }
 
+/// [`known_seam_by`], reading the faces' loops for every point placed.
+#[cfg(test)]
+pub(crate) fn known_seam(
+    a: (&Body, FaceId),
+    b: (&Body, FaceId),
+    seams: &[Seam],
+    m: &Meter,
+) -> Result<FaceMeet, Failure> {
+    known_seam_by(a, b, seams, &super::face::by_loops([a, b]), m)
+}
+
 /// How face `a.1` of body `a.0` and face `b.1` of body `b.0` meet, given
 /// curves their surfaces are known to share (`seams`, each with its
 /// pcurves on `a`'s surface first): met along those curves where one face
 /// is certified to keep off the other's surface beside them, or each lies
 /// on its own side of their plane ([`section_apart`]), charging
-/// `m`. Fails with `Uncertain` where it can't be.
-pub(crate) fn known_seam(
+/// `m`. Points are placed
+/// by `place`. Fails with `Uncertain` where it can't be.
+pub(crate) fn known_seam_by(
     a: (&Body, FaceId),
     b: (&Body, FaceId),
     seams: &[Seam],
+    place: super::Placer,
     m: &Meter,
 ) -> Result<FaceMeet, Failure> {
     m.charge(1)?;
@@ -426,7 +439,7 @@ pub(crate) fn known_seam(
     if !apart {
         return Err(Failure::Uncertain);
     }
-    placed([a, b], [sa, sb], branches, Vec::new(), slack, m)
+    placed([a, b], [sa, sb], branches, Vec::new(), slack, place, m)
 }
 
 /// The seam as a tangent branch run on over `region` (see [`run_on`]),

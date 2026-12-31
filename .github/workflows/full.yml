@@ -282,7 +282,7 @@ jobs:
       - if: matrix.part == 1
         run: cargo test -p ryukei --release --test loft
       - if: matrix.part == 1
-        run: cargo test -p ryukei --release --test measure_props
+        run: cargo test -p ryukei --release --no-fail-fast --test measure_props --test measure
       - if: matrix.part == 1
         run: cargo test -p ryukei --release --test extent_props
       - if: matrix.part == 1
@@ -361,6 +361,10 @@ jobs:
         run: cargo test -p ryucad --release --test reference_bar -- --nocapture
       - if: matrix.part == 2
         run: cargo test -p ryucad --release --test step
+      # Every round wall of the committed NIST parts judged, said not to
+      # be, or passed over by a named rule (ryumfg 1.A).
+      - if: matrix.part == 2
+        run: cargo test -p ryucad --release --test mfg_walls -- --nocapture
       # Sweeps along paths: the spring, the twisted square and the thread
       # take minutes in a debug build (plan 14.A).
       - if: matrix.part == 2
@@ -423,8 +427,9 @@ jobs:
         run: cargo test -p ryueda --release --test cli the_rp2040s_stackup_solves_its_pairs
       # Plan 24.A: route's search across the RP2040's board, and over a
       # plane --search-layers names (release only, as the board's replay is).
+      # Plan 27.D: 85 connections routed one by one, their bends and length.
       - if: matrix.part == 2
-        run: cargo test -p ryueda --release --test cli -- board_route_searches_across_the_board board_route_search_layers_lets_search_use_a_plane
+        run: cargo test -p ryueda --release --test cli -- board_route_searches_across_the_board board_route_search_layers_lets_search_use_a_plane the_rp2040s_connections_route_without_weaving
       # Plan 24.B: round 2's seven nets as one band of lanes, and two nets
       # laid with their entries and exits across the board.
       - if: matrix.part == 2
@@ -437,6 +442,10 @@ jobs:
       # release only.
       - if: matrix.part == 2
         run: cargo test -p ryueda --release --test scoped_rules
+      # KiCad's custom rules one at a time, against kicad-cli's findings
+      # (ryueda 16.J), release only: about 400 imports.
+      - if: matrix.part == 2
+        run: cargo test -p ryueda --release --test import_rules
       # Design 734's bars: 100,000 items loaded, checked, imported and
       # imported again, and where-used over ten checkouts (ten times looser
       # without RYUPLM_BARS). One test at a time: each bar times one
@@ -468,7 +477,15 @@ jobs:
       # and settled by their first repairs, and the buck's board (plan 14.C).
       - if: matrix.part == 2
         run: cargo test -p ryueda --release --test schematic_corpus -- corpus_branches corpus_board_branches
+      # Its orbit test (#2466) drives the real window, so it needs an
+      # adapter: lavapipe on Linux, WARP on Windows. Without one it fails
+      # rather than passing unrun; macOS runners may have none.
+      - if: matrix.part == 2 && runner.os == 'Linux'
+        name: a software graphics adapter (lavapipe) for ryucad-app's lazy test
+        run: sh scripts/apt-install.sh mesa-vulkan-drivers
       - if: matrix.part == 2
+        env:
+          RYUCAD_REQUIRE_GPU: ${{ runner.os != 'macOS' && '1' || '' }}
         run: cargo test -p ryucad-app --release --test lazy -- --nocapture
       # #400: the window's open keeps its daemon within its budget.
       - if: matrix.part == 2
@@ -539,7 +556,7 @@ jobs:
       # The live check's seeded edits about pours and a large cached state
       # (ryueda 21.C), release only in the library.
       - if: ${{ !cancelled() }}
-        run: cargo test -p ryueda --release --lib -- seeded_edits_about_pours_check_as_a_rebuild edits_after_a_large_cached_state_walk_only_what_they_change a_pours_first_gaps_are_held
+        run: cargo test -p ryueda --release --lib -- seeded_edits_about_pours_check_as_a_rebuild edits_after_a_large_cached_state_walk_only_what_they_change a_pours_first_gaps_are_held the_field_solution_gives_the_figures_the_lines_are_held_to
       # Board documents' committed corpus and seeded boards (ryueda 20.E),
       # release only.
       - if: ${{ !cancelled() }}
@@ -579,7 +596,7 @@ jobs:
     # libraries (0.7 GB fetched and 3.6 GB unpacked each; never committed),
     # imported by ryueda in release: every item imports or is a typed
     # refusal, and no fewer import than crates/ryueda/tests/kicad/pinned.txt
-    # records.
+    # records. ryustep's checks of the same models run here too.
     name: KiCad corpus
     runs-on: ubuntu-latest
     steps:
@@ -600,6 +617,22 @@ jobs:
       - run: cargo test -p ryueda --release --test kicad_corpus -- --nocapture
         env:
           RYUEDA_REQUIRE_KICAD: '1'
+      # ryustep's self-intersection checks and mass over the same files and
+      # the pinned STEP corpus: about 12 minutes, run nowhere else (#2168).
+      # Every REQUIRE variable is set, so a missing file fails.
+      - run: sh scripts/fetch-corpus.sh
+      - name: ryustep over the KiCad and pinned files
+        if: ${{ !cancelled() }}
+        run: |
+          s=0
+          cargo test -p ryustep --release --test checks -- --include-ignored --nocapture || s=1
+          cargo test -p ryustep --release --test mass smolhaj -- --include-ignored --nocapture || s=1
+          exit $s
+        env:
+          RYUEDA_REQUIRE_KICAD: '1'
+          RYUSTEP_REQUIRE_KICAD: '1'
+          RYUSTEP_REQUIRE_VORON: '1'
+          RYUCAD_REQUIRE_CORPUS: '1'
 
   cpu-levels:
     # Results must not depend on CPU-level codegen (vectorization, FMA-capable

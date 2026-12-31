@@ -134,6 +134,61 @@ fn an_agent_writes_a_gyroid_block_sees_it_and_weighs_it() {
     );
 }
 
+/// The files under `from`, copied to `to`.
+fn copy(from: &Path, to: &Path) {
+    std::fs::create_dir_all(to).unwrap();
+    for e in std::fs::read_dir(from).unwrap().map(Result::unwrap) {
+        let to = to.join(e.file_name());
+        if e.file_type().unwrap().is_dir() {
+            copy(&e.path(), &to);
+        } else {
+            std::fs::copy(e.path(), to).unwrap();
+        }
+    }
+}
+
+/// Whether `w` carries `mass`'s warning that a number says nothing (#2424).
+fn unsure(w: &Value) -> bool {
+    w["warnings"].to_string().contains("don't use its")
+}
+
+/// #2453: thin infill as it is printed is weighed with no warning, though
+/// the bounds of its centre and inertia say nothing (#2456). A wall of a
+/// cell and a half, a third off, has its volume warned of.
+#[test]
+fn printed_infill_is_weighed_without_a_warning() {
+    let corpus = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/corpus/infill-bracket");
+    let d = tempfile::tempdir().unwrap();
+    let dir = d.path();
+    copy(&corpus, dir);
+    let mass = |dir: &Path, of: &str| {
+        let bare = ok(dir, &["mass", of]);
+        assert!(!unsure(&bare), "{of}: {bare}");
+        let steel = ["materials", "set", "s", "--density", "7850 kg/m^3"];
+        ok(dir, &[&steel[..], &["--default"]].concat());
+        ok(dir, &["mass", of])
+    };
+    // Minutes in a debug build; full.yml runs it in release.
+    let bracket = ["bracket", "bracket/infill"].into_iter();
+    for of in bracket.take(if cfg!(debug_assertions) { 0 } else { 2 }) {
+        let w = mass(dir, of);
+        assert!(!unsure(&w), "{of}: {w}");
+    }
+    for thickness in ["0.4 mm", "0.8 mm"] {
+        let d = project(gyroid_block("8 mm", thickness, "16 mm"), "0.2mm");
+        let w = mass(d.path(), "p");
+        assert!(!unsure(&w), "{thickness}: {w}");
+    }
+    let wall = json!({"node": "box", "size": ["16 mm", "16 mm", "0.3 mm"]});
+    let d = project(wall, "0.2mm");
+    let w = ok(d.path(), &["mass", "p"]);
+    assert!(unsure(&w), "{w}");
+    assert!(
+        w["warnings"].to_string().contains("finer resolution"),
+        "{w}"
+    );
+}
+
 #[test]
 fn a_body_finer_than_the_octree_reaches_is_field_too_large() {
     // A 1.5 m box at 1 µm needs 21 octree levels, one more than 20: the

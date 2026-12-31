@@ -19,7 +19,7 @@
 
 use super::Entity;
 use super::Value;
-use super::distance::{At, Hint, ROUNDS, Side, mesh_of};
+use super::distance::{At, Hint, ROUNDS, Side, Sized, mesh_of, size_of, sized, smaller};
 use super::prims::Prim;
 use crate::Error;
 use crate::MeasureError;
@@ -262,18 +262,39 @@ fn meshed(
     meter: &Meter,
     rounds: &mut usize,
 ) -> Result<Extent, Error> {
-    let bb = s.bbox();
-    let size = (bb.max() - bb.min()).length().max(LINEAR_RESOLUTION);
+    let loose = size_of(&s.bbox());
+    sized(loose, |size, shrink| {
+        meshed_at(s, d, opts, [size, loose], shrink, meter, rounds)
+    })
+}
+
+/// [`meshed`]'s rounds, its chords and target from `size`; `loose` scales
+/// the rounding allowed for, as for [`super::distance`] (#2427).
+fn meshed_at(
+    s: &Side<'_>,
+    d: Vector3,
+    opts: &ExtentOptions,
+    [size, loose]: [f64; 2],
+    shrink: bool,
+    meter: &Meter,
+    rounds: &mut usize,
+) -> Result<Sized<Extent>, Error> {
     let target = opts.tolerance * size;
     // The gap is at least the chord, so no coarser round could reach the
     // target: start at half of it (a NURBS face's mesh grows fast).
     let mut chord = (target / 2.0).max(10.0 * LINEAR_RESOLUTION);
     let mut last = None;
-    for _ in 0..ROUNDS {
+    for round in 0..ROUNDS {
         *rounds += 1;
         // A mesh round.
         meter.charge(1).map_err(|_| Error::Cancelled)?;
         let m = mesh_of(s, chord, meter)?;
+        if round == 0
+            && shrink
+            && let Some(own) = smaller(&[(s, m.as_ref())], chord, size)
+        {
+            return Ok(Sized::Smaller(own));
+        }
         let (pieces, hints) = s.pieces(m.as_ref());
         meter
             .charge(pieces.len() as u64)
@@ -295,7 +316,7 @@ fn meshed(
         let (Some(lo), Some(hi)) = (lo, hi) else {
             return Err(MeasureError::Unsupported.into());
         };
-        let slack = chord + s.tolerance() + 1e-12 * size;
+        let slack = chord + s.tolerance() + 1e-12 * loose;
         let top = climb(s, hi.1, hints[hi.2], d);
         let bottom = climb(s, lo.1, hints[lo.2], -d);
         let (vt, vb) = (dot(top, d), dot(bottom, d));
@@ -319,7 +340,8 @@ fn meshed(
         }
         chord = next;
     }
-    last.ok_or_else(|| MeasureError::Unsupported.into())
+    last.map(Sized::Done)
+        .ok_or_else(|| MeasureError::Unsupported.into())
 }
 
 /// A point of the entity at least as far along `d` (placed) as the mesh

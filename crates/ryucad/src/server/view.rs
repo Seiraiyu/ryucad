@@ -326,7 +326,7 @@ fn assembly_meshes(
         .into_iter()
         .zip(made)
         .map(|((label, part, s), mesh)| {
-            // A reference's holes are warned of, as a part's are (#676).
+            // Its holes are warned of, as a part's are (#676, #2360).
             let warning = mesh::unmeshed_warning(part, &s.founder, &s.built, &mesh);
             let m = mesh::Meshed {
                 field: None,
@@ -351,8 +351,8 @@ fn is_assembly(session: &Session, part: &str) -> bool {
         == Some(PartKind::Assembly)
 }
 
-/// The warnings bodies' meshes carry (a reference's unmeshed faces), in
-/// body order.
+/// The warnings bodies' meshes carry (their unmeshed faces), in body
+/// order.
 fn mesh_warnings<K>(bodies: &[(K, Result<mesh::Meshed>)]) -> Vec<Value> {
     bodies
         .iter()
@@ -515,15 +515,19 @@ pub(crate) fn mesh_get(
         })
         .collect();
     // Each body is a solid, by its founder (`feature`, as entity
-    // references name it); a reference's holes are warned of.
+    // references name it); its holes are warned of.
     let mut v = json!({"part": pid, "quality": quality.as_str(), "bodies": bodies});
     with_warnings(&mut v, warnings);
     Ok(v)
 }
 
-/// `inspect` of an assembly: each occurrence (or the one at path `only`)
-/// with its part, revision and pose and each solid's body by stable name;
-/// with `entity`, a full reference, just that entity.
+/// `inspect` of an assembly: each occurrence with its part, revision and
+/// pose; each part it places, once, with a summary of each solid's body
+/// (#2420: listing the entities of every place filled a machine's memory
+/// at 10,000 parts); and `detail`, how to ask for the rest. `only` is one part's place, whose bodies come
+/// with every face, edge and vertex by stable name, or a subassembly's,
+/// which lists the places under it as the whole assembly's are. With
+/// `entity`, a full reference, just that entity.
 fn inspect_assembly(
     session: &mut Session,
     pid: &Id,
@@ -534,8 +538,16 @@ fn inspect_assembly(
     let chosen: Vec<&crate::assembly::Occurrence> = model
         .occurrences
         .iter()
-        .filter(|o| only.is_none_or(|p| crate::assembly::path_text(&o.path) == p))
+        .filter(|o| {
+            only.is_none_or(|p| {
+                crate::assembly::path_text(&o.path)
+                    .strip_prefix(p)
+                    .is_some_and(|under| under.is_empty() || under.starts_with('/'))
+            })
+        })
         .collect();
+    let whole = matches!((only, chosen.as_slice()),
+        (Some(p), [o]) if crate::assembly::path_text(&o.path) == p);
     if let Some(p) = only
         && chosen.is_empty()
     {
@@ -581,24 +593,88 @@ fn inspect_assembly(
         )
         .with("entity", given));
     }
-    let occurrences: Vec<Value> = chosen
-        .iter()
-        .map(|o| {
-            let bodies: Vec<Value> = o
-                .solids
-                .iter()
-                .map(|sd| {
-                    let mut v = crate::inspect::body(&sd.feature, &sd.built);
-                    v["solid"] = json!(sd.founder);
-                    v
-                })
-                .collect();
-            let mut v = o.to_json();
-            v["bodies"] = json!(bodies);
-            v
+    if whole {
+        let o = chosen[0];
+        let bodies: Vec<Value> = o
+            .solids
+            .iter()
+            .map(|sd| {
+                let mut v = crate::inspect::body(&sd.feature, &sd.built);
+                v["solid"] = json!(sd.founder);
+                v
+            })
+            .collect();
+        let mut v = o.to_json();
+        v["bodies"] = json!(bodies);
+        return Ok(json!({"part": pid, "occurrences": [v]}));
+    }
+    Ok(summed_up(pid, &chosen))
+}
+
+/// An assembly's places, each part's bodies given once, however many
+/// places it has (#2420). No instance reshapes its part today; one that
+/// did would keep its own bodies, and `detail` would say so.
+pub(super) fn summed_up(pid: &Id, chosen: &[&crate::assembly::Occurrence]) -> Value {
+    let hashes = |o: &crate::assembly::Occurrence| -> Vec<(Id, String)> {
+        let solids = o.solids.iter();
+        solids
+            .map(|sd| (sd.founder.clone(), sd.built.hash.clone()))
+            .collect()
+    };
+    let summed = |o: &crate::assembly::Occurrence| -> Vec<Value> {
+        let solids = o.solids.iter();
+        solids
+            .map(|sd| {
+                let mut v = crate::inspect::summary(&sd.feature, &sd.built);
+                v["solid"] = json!(sd.founder);
+                v
+            })
+            .collect()
+    };
+    let mut parts: BTreeMap<_, (&crate::assembly::Occurrence, _, usize)> = BTreeMap::new();
+    let mut occurrences = Vec::with_capacity(chosen.len());
+    let mut differ = 0;
+    for o in chosen {
+        let first = parts
+            .entry((&o.part, &o.rev))
+            .or_insert_with(|| (o, hashes(o), 0));
+        first.2 += 1;
+        let mut v = o.to_json();
+        // Its solids are its part's, unless they aren't: then its own.
+        if first.1 == hashes(o) {
+            v.as_object_mut().expect("an object").remove("solids");
+        } else {
+            v["bodies"] = json!(summed(o));
+            differ += 1;
+        }
+        occurrences.push(v);
+    }
+    let parts: Vec<Value> = parts
+        .into_iter()
+        .map(|((part, rev), (o, _, places))| {
+            json!({"part": part, "rev": rev.to_json(), "places": places, "bodies": summed(o)})
         })
         .collect();
-    Ok(json!({"part": pid, "occurrences": occurrences}))
+    let mut v = json!({"part": pid, "occurrences": occurrences, "parts": parts});
+    if let Some(o) = chosen.first() {
+        let mut detail = format!(
+            "`parts` has each occurrence's bodies, by its part and rev; their faces, edges and \
+             vertices are given for one place at a time, by its path: `ryucad inspect {pid} {}`",
+            crate::assembly::path_text(&o.path),
+        );
+        // A release's part isn't what its files hold now.
+        if o.rev == crate::doc::assembly::Rev::Working {
+            detail += &format!("; or of the part itself: `ryucad inspect {}`", o.part);
+        }
+        if differ > 0 {
+            detail += &format!(
+                "; {differ} of the occurrences have bodies unlike their part's, given in their \
+                 own `bodies`"
+            );
+        }
+        v["detail"] = json!(detail);
+    }
+    v
 }
 
 /// The keys of `inspect` that hold metres under a plain name (#1637):
@@ -1038,7 +1114,13 @@ pub(crate) fn inspect_request(
             "a query looks at the whole part: leave out the feature and --entity (say solid=<founder> to narrow it)",
         )),
         Some((kind, q)) => inspect_query(s, &part, kind, &q),
-        None => inspect(s, &part, feature.as_deref(), entity.as_deref()),
+        None => inspect(s, &part, feature.as_deref(), entity.as_deref()).map(|mut v| {
+            // The commands it names look where this one did.
+            if let (Some(rev), Some(d)) = (rev.filter(|r| r != "working"), v["detail"].as_str()) {
+                v["detail"] = json!(format!("{d}; add `--rev {rev}`, as this answer was asked"));
+            }
+            v
+        }),
     };
     versioned(noted(answer, commit))
 }
@@ -1382,10 +1464,30 @@ pub(crate) fn visibility_set(
         isolate,
         show,
         hide,
+        ..Default::default()
     };
     let hidden = crate::visibility::apply(session, &live.get(&id)?.view.hidden, &change)?;
     live.set_hidden(&id, hidden)?;
     Ok(json!({"participant": id, "hidden": live.get(&id)?.view.hidden}))
+}
+
+/// `xray.set`.
+pub(crate) fn xray_set(
+    session: &mut Session,
+    live: Option<&mut Live>,
+    me: Option<&str>,
+    on: Option<bool>,
+    change: crate::visibility::Change,
+    participant: Option<String>,
+) -> Result<Value> {
+    let live = live.ok_or_else(|| live::no_live_session("xray.set"))?;
+    let id = live.compare_target(participant.as_deref(), me)?;
+    let view = &live.get(&id)?.view;
+    let on = on.unwrap_or(view.xray);
+    let through = crate::visibility::apply(session, &view.see_through, &change)?;
+    live.set_xray(&id, on, through)?;
+    let view = &live.get(&id)?.view;
+    Ok(json!({"participant": id, "xray": view.xray, "see_through": view.see_through}))
 }
 
 /// `section.get`.

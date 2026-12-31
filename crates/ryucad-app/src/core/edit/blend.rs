@@ -136,6 +136,15 @@ impl FeatureForm for BlendForm {
     fn kind_dirty(&self) -> bool {
         self.dirty()
     }
+    fn kind_slots(&mut self) -> Vec<Slot<'_>> {
+        let mut out: Vec<Slot> = Vec::new();
+        for g in &mut self.groups {
+            out.extend(slots(g.sizes.iter_mut().map(|(_, f)| f)));
+            out.push((&mut g.edges).into());
+        }
+        out.push((&mut self.propagate).into());
+        out
+    }
     fn kind_revert(&mut self) {
         self.revert();
     }

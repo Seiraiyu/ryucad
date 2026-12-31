@@ -304,10 +304,11 @@ fn the_owners_altium_projects_import() {
     let c = ryueda(&root, &["import", "check", name]);
     assert_eq!(c["result"]["ok"], true, "{c}");
     // ryueda 16.B (the coxswain's ruling, Task 25): the board's own silk
-    // and mask faults, which the source carried, are `check`'s only
-    // errors. One designator sits on a pad (FD4's on its fiducial, as
-    // Altium's own ODB++ export of the board draws it), and a track runs
-    // 82 µm from its own net's R1/2 opening. Named by code and count, so
+    // fault, which the source carried, is `check`'s only error: one
+    // designator sits on a pad (FD4's on its fiducial, as Altium's own
+    // ODB++ export of the board draws it). A track 82 µm from R1/2's
+    // opening is on that pad's own island, no fault since #2339. Named by
+    // code and count, so
     // a new finding breaks this. (Until ryueda 23.B, #1685, every
     // designator was centred on its box's corner, and twelve sat on pads.)
     let k = ryueda(&root, &["check"]);
@@ -324,15 +325,7 @@ fn the_owners_altium_projects_import() {
             .entry(f["code"].as_str().unwrap().to_owned())
             .or_default() += 1;
     }
-    assert_eq!(
-        errors,
-        [
-            ("drc_mask_clearance".to_owned(), 1),
-            ("silk_over_pad".to_owned(), 1)
-        ]
-        .into(),
-        "{k}"
-    );
+    assert_eq!(errors, [("silk_over_pad".to_owned(), 1)].into(), "{k}");
     let over: Vec<&serde_json::Value> = boards
         .iter()
         .flat_map(|b| b["findings"].as_array().unwrap())
@@ -1043,4 +1036,133 @@ fn a_refused_update_says_to_edit_a_file_only_we_changed() {
         !said.contains("--take source") && !said.contains("dropped"),
         "{u}"
     );
+}
+
+/// The rules of the one board of `root`.
+fn rules_of(root: &std::path::Path) -> (String, serde_json::Value) {
+    let board = std::fs::read_dir(root.join("boards"))
+        .unwrap()
+        .map(|e| e.unwrap().file_name().into_string().unwrap())
+        .next()
+        .unwrap();
+    let text = std::fs::read(root.join("boards").join(&board).join("rules.json")).unwrap();
+    (board, serde_json::from_slice(&text).unwrap())
+}
+
+/// #1549: a rule for polygons on an inner layer, by the layer's own name,
+/// is a scoped rule on that layer (ryueda 16.J).
+#[test]
+fn inner_layer_scopes_are_scoped_rules() {
+    let (_dir, root) = project();
+    let src = tempfile::tempdir().unwrap();
+    let p = altium_project::ruled(
+        src.path(),
+        &FIXTURE,
+        &[
+            "|RULEKIND=Clearance|NAME=InnerPoly|PRIORITY=0|ENABLED=TRUE|SCOPE1EXPRESSION=InPolygon And OnLayer('Inner 3')|SCOPE2EXPRESSION=All|GAP=20mil",
+            "|RULEKIND=Width|NAME=InnerWidth|PRIORITY=0|ENABLED=TRUE|SCOPE1EXPRESSION=OnLayer('Inner 1') Or OnLayer('Inner 2')|MINLIMIT=5mil|PREFEREDWIDTH=5mil|MAXLIMIT=40mil",
+            "|RULEKIND=Width|NAME=NoLayer|PRIORITY=0|ENABLED=TRUE|SCOPE1EXPRESSION=OnLayer('Inner 9')|MINLIMIT=5mil|PREFEREDWIDTH=5mil|MAXLIMIT=40mil",
+        ],
+    );
+    let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+    assert_eq!(v["ok"], true, "{v}");
+    let (_, rules) = rules_of(&root);
+    let of = |id: &str| &rules["scoped"][id];
+    assert_eq!(
+        of("altium-innerpoly")["scope"],
+        serde_json::json!({"all": [{"kind": "pour"}, {"layer": ["in3"]}]}),
+        "{rules}"
+    );
+    assert_eq!(of("altium-innerpoly")["set"]["clearance_nm"], 508_000);
+    assert_eq!(
+        of("altium-innerwidth")["scope"],
+        serde_json::json!({"any": [{"layer": ["in1"]}, {"layer": ["in2"]}]}),
+        "{rules}"
+    );
+    assert_eq!(of("altium-innerwidth")["set"]["track_width_nm"], 127_000);
+    // A layer the board lacks: said, not guessed.
+    let notes = v["result"]["notes"]["list"].as_array().unwrap();
+    let lost = notes
+        .iter()
+        .find(|n| n["details"]["name"] == "NoLayer")
+        .expect("a note");
+    assert_eq!(lost["code"], "import_rule_dropped");
+    assert_eq!(lost["details"]["condition"], "OnLayer('Inner 9')");
+}
+
+/// What the import writes is what the board's own check judges (ryueda
+/// 16.J): a layer Altium's rule keeps tracks off is `route_layer` at each
+/// track on it, by the rule's name.
+#[test]
+fn the_import_reads_what_board_drc_judges() {
+    let (_dir, root) = project();
+    let src = tempfile::tempdir().unwrap();
+    let p = altium_project::ruled(
+        src.path(),
+        &FIXTURE,
+        &[
+            "|RULEKIND=RoutingLayers|NAME=OffTheTop|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=IsTrack And OnTop|TOP LAYER_V5=FALSE|MID LAYER 1_V5=TRUE|MID LAYER 2_V5=TRUE|MID LAYER 3_V5=TRUE|MID LAYER 4_V5=TRUE|BOTTOM LAYER_V5=TRUE",
+        ],
+    );
+    let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+    assert_eq!(v["ok"], true, "{v}");
+    let (board, rules) = rules_of(&root);
+    let rule = &rules["scoped"]["altium-offthetop"];
+    assert_eq!(
+        rule["set"]["layers_allowed"],
+        serde_json::json!(["in1", "in2", "in3", "in4", "bottom"]),
+        "{rules}"
+    );
+    let drc = ryueda(&root, &["board", "drc", &board, "--code", "route_layer"]);
+    let found = drc.to_string();
+    assert!(found.contains("route_layer"), "{drc}");
+    assert!(found.contains("altium-offthetop"), "{drc}");
+}
+
+/// One rule at a time (the review of #2386): none stops the import, and a
+/// least the preset doesn't hold the board to is said with the value it
+/// does (`preset_floor`).
+#[test]
+fn a_rule_under_or_over_the_preset_stops_no_import() {
+    use serde_json::json;
+    for (rule, said) in [
+        (
+            "|RULEKIND=Clearance|NAME=One|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|GAP=8mil|OBJECTCLEARANCES=ClearanceObj_Track-ClearanceObj_Hole:20000",
+            None,
+        ),
+        (
+            "|RULEKIND=RoutingVias|NAME=One|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=InNet('GND')|HOLEWIDTH=4mil|WIDTH=6mil",
+            None,
+        ),
+        (
+            "|RULEKIND=HoleSize|NAME=One|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|MINLIMIT=30mil|MAXLIMIT=300mil|ABSOLUTEVALUES=TRUE",
+            Some((762_000, 150_000)),
+        ),
+        (
+            "|RULEKIND=MinimumAnnularRing|NAME=One|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|MINIMUMRING=30mil",
+            Some((762_000, 50_000)),
+        ),
+        (
+            "|RULEKIND=HoleToHoleClearance|NAME=One|PRIORITY=1|ENABLED=TRUE|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|GAP=60mil",
+            Some((1_524_000, 200_000)),
+        ),
+    ] {
+        let (_dir, root) = project();
+        let src = tempfile::tempdir().unwrap();
+        let p = altium_project::ruled(src.path(), &FIXTURE, &[rule]);
+        let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+        assert_eq!(v["ok"], true, "{rule}: {v}");
+        let floors: Vec<_> = v["result"]["notes"]["list"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|n| &n["details"])
+            .filter(|d| d["name"] == "One" && d["reason"] == "preset_floor")
+            .map(|d| (d["altium_nm"].clone(), d["taken_nm"].clone()))
+            .collect();
+        let want: Vec<_> = said.iter().map(|(a, t)| (json!(a), json!(t))).collect();
+        assert_eq!(floors, want, "{rule}");
+        // Nor is anything taken out for want of a floor.
+        assert!(!v.to_string().contains("not_held"), "{rule}: {v}");
+    }
 }

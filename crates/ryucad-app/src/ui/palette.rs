@@ -136,9 +136,13 @@ pub fn show(ctx: &egui::Context, o: &mut Opened) -> Option<Action> {
                                 } else {
                                     ui.visuals().weak_text_color()
                                 };
+                                let ink = match enabled {
+                                    Ok(()) => icon::Ink::Colour(colour),
+                                    Err(_) => icon::Ink::Flat(colour),
+                                };
                                 match c.icon.and_then(crate::ui::toolbar::icon_of) {
                                     Some(ic) => {
-                                        icon::show(ui, ic, 16.0, colour);
+                                        icon::show(ui, ic, 16.0, ink);
                                     }
                                     None => {
                                         ui.add_space(16.0 + ui.spacing().item_spacing.x);

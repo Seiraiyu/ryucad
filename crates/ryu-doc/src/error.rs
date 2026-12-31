@@ -75,6 +75,9 @@ pub enum Code {
     RepairConflict,
     /// `ryucad open` found no desktop app to start (a CLI-only install).
     AppNotInstalled,
+    /// `ryueda open` started the desktop app and it exited at once with a
+    /// failure: no window came.
+    AppFailed,
     /// An expression names a parameter the part doesn't have.
     UnknownParameter,
     /// An expression mixes what can't be mixed (a length plus an angle),
@@ -536,6 +539,9 @@ pub enum Code {
     /// its source said, or the vias already in pads waived where the
     /// source's DRC never judged them (a warning; ryueda 23.C, #1709).
     ImportViaInPad,
+    /// Import: the board has blind or buried vias, so its preset was made
+    /// one that offers them (a warning: the fabricator must; #2394).
+    ImportBlindVias,
     /// Import: an embedded symbol or footprint that differs from the one
     /// the library holds under its name, imported under its own ID (a
     /// warning).
@@ -1153,6 +1159,9 @@ pub enum Code {
     DwgBottomViewMissing,
     /// Board drawing lint: an assembly document with no BOM table.
     DwgBomMissing,
+    /// Board drawing lint: an assembly document whose BOM table has parts
+    /// with no part number.
+    DwgPartNumberMissing,
     /// Board drawing lint: a note's `{field}` the document doesn't fill.
     DwgFieldMissing,
     /// Board lint (ryueda 16.H, a warning): A decoupling capacitor's loop to the pin it serves past its lint limit.
@@ -1926,6 +1935,17 @@ pub enum Code {
     /// ryuplm check finding (a warning): an item's own line names an item
     /// its representation places too; remove the line.
     BomLineTwice,
+    /// ryuplm finding: a file an item's representation is read from can't
+    /// be read (`details.path`, with its `format` and the newest one read,
+    /// `supported`, when that is why). An error when what it places is
+    /// missing from the BOM; a warning when the part it is of is a line
+    /// all the same (`child`) (#2550).
+    BomUnread,
+    /// ryuplm finding (a warning): the copies a pattern places can't be
+    /// counted here though its files read, so they are missing from the
+    /// BOM: it follows a fill, which ryucad can't do either, or a part at
+    /// a release label (#2550).
+    BomUncounted,
     /// Items whose BOM lines name each other in a loop (an error).
     BomCycle,
     /// ryuplm check finding (a warning): an item counted in anything but
@@ -2395,6 +2415,11 @@ pub enum Code {
     /// ryucad `manufacture package` warning: occurrences of the part in
     /// `--in` carry different inserts; the summary takes the first's.
     ManufactureInsertsDiffer,
+    /// ryucad: a volume, an area, a mass, a centre or an inertia whose
+    /// bound is as large as it is, so it says nothing (#2424): a warning
+    /// of `mass` and `measure`, and `manufacture package`'s refusal, a
+    /// shop never being given such a number.
+    MassUncertain,
     /// ryucad: a text's font that isn't there: a bundled name or ID ryucad
     /// doesn't know, or a project font file that doesn't exist. The IDs
     /// that exist are in the details, and the hint says to copy the file
@@ -2416,14 +2441,18 @@ pub enum Code {
     /// than it had: the letters' counters are islands. A warning, never an
     /// error: the cut builds as asked (ryucad 55.B, Q2331).
     TextIslands,
-    /// ryueda: a reference that names more than one object (ryueda 15.D,
-    /// design 1366); `details.given`, and `details.candidates`, each in
+    /// ryueda and ryuplm: a reference that names more than one object
+    /// (ryueda 15.D, design 1366), such as a number two items share; `details.given`, and `details.candidates`, each in
     /// the form the command reads.
     AmbiguousRef,
     /// ryueda warning: a reference read in another spelling than the
     /// object's own (a net's ID in another case, ryueda 15.D);
     /// `details.given` and `details.canonical`.
     RefSpelling,
+    /// Another process was writing to the project for as long as a write
+    /// waits for it (#2553): nothing was written. `details.pid` and
+    /// `details.method`.
+    Busy,
 }
 
 impl Code {
@@ -2462,6 +2491,7 @@ impl Code {
         Code::ProjectDamaged,
         Code::RepairConflict,
         Code::AppNotInstalled,
+        Code::AppFailed,
         Code::UnknownParameter,
         Code::UnitMismatch,
         Code::ParameterCycle,
@@ -2623,6 +2653,7 @@ impl Code {
         Code::ImportDropped,
         Code::ImportRuleDropped,
         Code::ImportViaInPad,
+        Code::ImportBlindVias,
         Code::ImportSymbolDiffers,
         Code::ImportSimModelDropped,
         Code::ImportPartMoved,
@@ -2809,6 +2840,7 @@ impl Code {
         Code::DwgStackupMissing,
         Code::DwgBottomViewMissing,
         Code::DwgBomMissing,
+        Code::DwgPartNumberMissing,
         Code::DwgFieldMissing,
         Code::PcbDecapFar,
         Code::PcbIdiomApart,
@@ -3077,6 +3109,8 @@ impl Code {
         Code::FastenerNeedsNut,
         Code::BomUnlinked,
         Code::BomLineTwice,
+        Code::BomUnread,
+        Code::BomUncounted,
         Code::BomCycle,
         Code::BomAmountMissing,
         Code::ImportConflict,
@@ -3205,6 +3239,7 @@ impl Code {
         Code::ManufactureUnreleased,
         Code::ManufactureNoMaterial,
         Code::ManufactureInsertsDiffer,
+        Code::MassUncertain,
         Code::FontMissing,
         Code::FontMismatch,
         Code::FontUnsupported,
@@ -3212,6 +3247,7 @@ impl Code {
         Code::TextIslands,
         Code::AmbiguousRef,
         Code::RefSpelling,
+        Code::Busy,
     ];
 
     /// The CLI's exit code: 1 the agent can fix it, 2 usage, 3 not a
@@ -3222,8 +3258,10 @@ impl Code {
             Code::ProjectNotFound | Code::FormatTooNew | Code::ProjectDamaged => 3,
             Code::Io
             | Code::Daemon
+            | Code::Busy
             | Code::Internal
             | Code::AppNotInstalled
+            | Code::AppFailed
             | Code::MesherNotInstalled
             | Code::ReviewUnreachable
             | Code::ReviewGithubUnreachable
@@ -3380,6 +3418,7 @@ mod tests {
             (Code::ManufactureUnreleased, "manufacture_unreleased"),
             (Code::ManufactureNoMaterial, "manufacture_no_material"),
             (Code::ManufactureInsertsDiffer, "manufacture_inserts_differ"),
+            (Code::MassUncertain, "mass_uncertain"),
         ] {
             assert_eq!(json!(c), json!(name));
             assert_eq!(c.exit_code(), 1);
@@ -3710,6 +3749,8 @@ mod tests {
             (Code::AmlComponentMissing, "aml_component_missing"),
             (Code::BomUnlinked, "bom_unlinked"),
             (Code::BomLineTwice, "bom_line_twice"),
+            (Code::BomUnread, "bom_unread"),
+            (Code::BomUncounted, "bom_uncounted"),
             (Code::BomCycle, "bom_cycle"),
             (Code::BomAmountMissing, "bom_amount_missing"),
             (Code::ImportConflict, "import_conflict"),
@@ -4280,6 +4321,7 @@ mod tests {
             (Code::DwgStackupMissing, "dwg_stackup_missing"),
             (Code::DwgBottomViewMissing, "dwg_bottom_view_missing"),
             (Code::DwgBomMissing, "dwg_bom_missing"),
+            (Code::DwgPartNumberMissing, "dwg_part_number_missing"),
             (Code::DwgFieldMissing, "dwg_field_missing"),
         ] {
             assert_eq!(json!(c), json!(name));
@@ -4754,6 +4796,13 @@ mod tests {
     }
 
     #[test]
+    fn a_busy_project_exits_as_an_unreachable_daemon_does() {
+        assert_eq!(json!(Code::Busy), json!("busy"));
+        assert!(Code::ALL.contains(&Code::Busy));
+        assert_eq!(Code::Busy.exit_code(), Code::Daemon.exit_code());
+    }
+
+    #[test]
     fn ryuedas_net_name_and_label_codes_read_as_snake_case() {
         assert_eq!(json!(Code::NetAmbiguous), json!("net_ambiguous"));
         assert_eq!(json!(Code::SchLabelCrowded), json!("sch_label_crowded"));
@@ -4868,6 +4917,7 @@ mod tests {
             (Code::ImportDropped, "import_dropped"),
             (Code::ImportRuleDropped, "import_rule_dropped"),
             (Code::ImportViaInPad, "import_via_in_pad"),
+            (Code::ImportBlindVias, "import_blind_vias"),
             (Code::ImportSymbolDiffers, "import_symbol_differs"),
             (Code::ImportSimModelDropped, "import_sim_model_dropped"),
             (Code::ImportPartMoved, "import_part_moved"),
@@ -4956,6 +5006,7 @@ mod tests {
         assert_eq!(Code::NoLiveSession.exit_code(), 1);
         assert_eq!(Code::AmbiguousParticipant.exit_code(), 1);
         assert_eq!(Code::AppNotInstalled.exit_code(), 4);
+        assert_eq!(Code::AppFailed.exit_code(), 4);
         assert_eq!(Code::ProjectDamaged.exit_code(), 3);
         assert_eq!(Code::UnknownParameter.exit_code(), 1);
         assert_eq!(Code::UnitMismatch.exit_code(), 1);

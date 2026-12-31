@@ -123,7 +123,7 @@ pub struct Meshed {
     pub body: Body,
     pub hash: String,
     pub mesh: Arc<DisplayMesh>,
-    /// A reference's faces its mesh left out ([`unmeshed_warning`]).
+    /// The faces its mesh left out ([`unmeshed_warning`]).
     pub warning: Option<Value>,
     /// For a moved body (an inserted solid, a flattened import's copy):
     /// the hash of the mesh its mesh is moved from and the pose that
@@ -167,19 +167,20 @@ impl Meshed {
     }
 }
 
-/// `reference_faces_unmeshed` for a reference body `b` (solid `solid` of
-/// `part`) whose display `mesh` left faces out: they draw as holes. Each
-/// face by entity reference, its fault and its STEP instance. A solid's
-/// faults are its mesh's (`mesh_faults`), never this.
+/// The most faces [`unmeshed_warning`]'s message names; `faces` has all.
+const UNMESHED_NAMED: usize = 5;
+
+/// The warning for a body `b` (solid `solid` of `part`) whose display
+/// `mesh` left faces out, or that has no mesh at all: they draw as holes.
+/// `reference_faces_unmeshed` for a reference and `mesh_faults`, as
+/// `check` calls it, for a solid (#2360). Each face by entity reference,
+/// its fault and its STEP instance.
 pub(crate) fn unmeshed_warning(
     part: &crate::doc::id::Id,
     solid: &crate::doc::id::Id,
     b: &Built,
     mesh: &DisplayMesh,
 ) -> Option<Value> {
-    if !b.reference {
-        return None;
-    }
     let faces: Vec<Value> = match &mesh.mesh {
         Ok(m) => m
             .faults
@@ -199,15 +200,39 @@ pub(crate) fn unmeshed_warning(
     if faces.is_empty() {
         return None;
     }
+    let (code, whose) = match b.reference {
+        true => ("reference_faces_unmeshed", " of the reference"),
+        false => ("mesh_faults", ""),
+    };
+    let message = match &mesh.mesh {
+        // The CLI shows a warning's message alone, so it names them.
+        Ok(_) => {
+            let named: Vec<String> = faces
+                .iter()
+                .take(UNMESHED_NAMED)
+                .map(|f| {
+                    let said = |k: &str| f[k].as_str().unwrap_or_default().to_owned();
+                    format!("{} ({})", said("entity"), said("kind"))
+                })
+                .collect();
+            let more = match faces.len() - named.len() {
+                0 => String::new(),
+                n => format!(" and {n} more"),
+            };
+            format!(
+                "{part}/{solid}: {} face(s){whose} don't mesh and draw as holes: {}{more}",
+                faces.len(),
+                named.join(", ")
+            )
+        }
+        Err(e) => format!("{part}/{solid} doesn't mesh and isn't drawn: {}", e.message),
+    };
     Some(json!({
-        "code": "reference_faces_unmeshed",
+        "code": code,
         "part": part,
         "solid": solid,
         "faces": faces,
-        "message": format!(
-            "{part}/{solid}: {} face(s) of the reference don't mesh and draw as holes",
-            faces.len()
-        ),
+        "message": message,
     }))
 }
 
@@ -630,12 +655,27 @@ impl Pending {
             .par_iter()
             .filter_map(|(f, b)| {
                 stage.step(|| b.hash.clone()).ok()?;
+                test_hold(job);
                 let m = make_with(disk, b, params(f, b), job);
                 cut_short(&m).ok()?;
                 Some((b.hash.clone(), Arc::new(m)))
             })
             .collect();
         Made { quality, meshes }
+    }
+}
+
+/// Names a file in a daemon's environment: while there is one, the bodies
+/// a `mesh.get` makes without the lock wait before they are made, unless
+/// it is cancelled. For tests of cancelling; read once.
+pub const TEST_HOLD_VAR: &str = "RYUCAD_TEST_HOLD_MESHES";
+
+fn test_hold(job: &Job) {
+    static FILE: std::sync::OnceLock<Option<std::path::PathBuf>> = std::sync::OnceLock::new();
+    if let Some(file) = FILE.get_or_init(|| std::env::var_os(TEST_HOLD_VAR).map(Into::into)) {
+        while file.exists() && !job.is_cancelled() {
+            std::thread::sleep(std::time::Duration::from_millis(5));
+        }
     }
 }
 
@@ -1251,9 +1291,36 @@ pub(crate) mod tests {
                 .unwrap()
                 .starts_with("p/r/")
         );
-        // A solid's faults stay its mesh's faults: no warning.
+        // A solid's are said as `check` says them (#2360), and so is a
+        // body with no mesh.
         b.reference = false;
-        assert!(unmeshed_warning(&p, &r, &b, &mesh).is_none());
+        assert!(unmeshed_warning(&p, &r, &b, &good).is_none());
+        let w = unmeshed_warning(&p, &r, &b, &mesh).unwrap();
+        assert_eq!(w["code"], "mesh_faults");
+        assert_eq!(w["faces"][0]["kind"], "BadDomain");
+        // Its message names the first few, all the CLI shows of it.
+        let one = |w: &Value| format!("{} (BadDomain)", w["faces"][0]["entity"].as_str().unwrap());
+        assert!(w["message"].as_str().unwrap().ends_with(&one(&w)), "{w}");
+        let mut many = mesh.mesh.as_ref().unwrap().as_ref().clone();
+        many.faults = vec![many.faults[0]; UNMESHED_NAMED + 2];
+        let many = DisplayMesh {
+            params: good.params,
+            mesh: Ok(Arc::new(many)),
+        };
+        let w = unmeshed_warning(&p, &r, &b, &many).unwrap();
+        let said = w["message"].as_str().unwrap();
+        assert_eq!(said.matches(&one(&w)).count(), UNMESHED_NAMED, "{said}");
+        assert!(said.ends_with(" and 2 more"), "{said}");
+        assert_eq!(w["faces"].as_array().unwrap().len(), UNMESHED_NAMED + 2);
+        let none = DisplayMesh {
+            params: good.params,
+            mesh: Err(crate::error::Error::new(
+                crate::error::Code::BooleanFailed,
+                "no mesh",
+            )),
+        };
+        let w = unmeshed_warning(&p, &r, &b, &none).unwrap();
+        assert!(w["message"].as_str().unwrap().contains("isn't drawn"));
     }
 
     #[test]

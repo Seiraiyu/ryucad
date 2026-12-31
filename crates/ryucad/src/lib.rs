@@ -41,6 +41,8 @@ impl ryu_session::Product for Cad {
         );
         into.insert("focus".into(), json!(view.focus));
         into.insert("hidden".into(), json!(view.hidden));
+        into.insert("xray".into(), json!(view.xray));
+        into.insert("see_through".into(), json!(view.see_through));
         into.insert("sections".into(), json!(view.sections));
         into.insert("explode".into(), json!(view.explode));
         into.insert("motion".into(), json!(view.motion));
@@ -122,6 +124,7 @@ pub mod measure;
 pub mod measures;
 pub mod merge;
 pub mod mesh;
+pub mod mfg;
 pub(crate) mod missing;
 pub mod motion;
 pub mod no_effect;

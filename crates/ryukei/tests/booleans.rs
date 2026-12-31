@@ -1554,30 +1554,27 @@ fn a_piece_at_a_cones_tip_in_one_tool_is_not_asked_of_another() {
 }
 
 /// A long box with an edge on a slim cone's axis cuts it through the tip
-/// (#2311). What is given meshes at a display's quality, in no more
-/// triangles than its size asks (it took up to two million); what can't be
-/// meshed is refused at the tip, by the faces that meet there; and the
-/// same box a hair farther out, the tip outside it, builds. One of the five
-/// in a debug build, where they take minutes.
+/// (#2311, #2354): a quarter of the cone, however long the edge, and a mesh
+/// at a display's quality in no more triangles than its size asks (it took
+/// up to two million). The search placed the tip lower the longer the edge,
+/// 30 nm a metre, so some of these were refused, and an edge metres long
+/// left nothing in both. The same box a hair farther out, the tip outside
+/// it, builds too. One of the six in a debug build, where they take minutes.
 #[test]
-fn a_slim_cone_cut_through_its_tip_meshes_or_is_refused_there() {
-    let quality = |b: &Body| {
-        let size = b
-            .faces()
-            .map(|f| ryukei::intersect::face_box(b, f))
-            .reduce(|x, y| x.union(&y))
-            .unwrap();
-        MeshParams::new((size.max() - size.min()).length() * 5e-4, PI / 12.0)
-    };
-    let (mut built, mut refused, mut touching) = (0, 0, 0);
+fn a_slim_cone_cut_through_its_tip_by_a_long_edge_is_built_and_meshes() {
     let poses = [
         (0.0025, 0.1, 2.0, 315.0_f64),
         (0.0041, 0.2202, 1.0, 60.7),
         (0.0064, 0.3045, 1.0, 180.7),
         (0.0064, 0.3045, 0.51, 90.7),
         (0.002, 0.05, 2.0, 300.0),
+        (0.0041, 0.2202, 5.0, 45.0),
     ];
-    let some = if cfg!(debug_assertions) { 1 } else { 5 };
+    let some = if cfg!(debug_assertions) {
+        1
+    } else {
+        poses.len()
+    };
     for &(r, h, half, turn) in &poses[..some] {
         let cone = primitive::cone(OpKey(1), r, h, &at(0.0, 0.0, -h))
             .unwrap()
@@ -1585,7 +1582,7 @@ fn a_slim_cone_cut_through_its_tip_meshes_or_is_refused_there() {
         let block = primitive::block(OpKey(2), 0.5, 0.5, 2.0 * half, &Rigid::IDENTITY)
             .unwrap()
             .0;
-        for op in [BooleanOp::Subtract, BooleanOp::Intersect] {
+        for (op, share) in [(BooleanOp::Subtract, 0.75), (BooleanOp::Intersect, 0.25)] {
             for off in [0.0, 1e-6] {
                 let place = Rigid::rotation(UnitVector3::Z, turn.to_radians())
                     .then_after(&at(off, off, -half));
@@ -1595,34 +1592,101 @@ fn a_slim_cone_cut_through_its_tip_meshes_or_is_refused_there() {
                     place,
                 };
                 let what = format!("r {r} h {h} half {half} turn {turn} {op:?} off {off:e}");
-                match boolean(OpKey(9), op, &cone, &[tool]) {
-                    Ok((b, _)) => {
-                        let m = tessellate(&b, &quality(&b)).unwrap();
-                        assert_eq!(m.faults, [], "{what}");
-                        assert!(m.triangles.len() < 50_000, "{what}: {}", m.triangles.len());
-                        built += 1;
-                    }
-                    Err(ryukei::Error::InvalidBoolean(ryukei::BooleanError::AtConeTip {
-                        cone: c,
-                        other,
-                        at,
-                    })) => {
-                        assert_eq!(off, 0.0, "{what}");
-                        assert!(cone.by_name(c).is_some() && block.by_name(other).is_some());
-                        assert!(at.distance(Point3::ORIGIN) < 1e-9, "{what}: {at:?}");
-                        refused += 1;
-                    }
-                    // Refused before as now: pieces that would touch at the tip.
-                    Err(ryukei::Error::InvalidBoolean(ryukei::BooleanError::NonManifold {
-                        ..
-                    })) if off == 0.0 => touching += 1,
-                    Err(e) => panic!("{what}: {e:?}"),
-                }
+                let (b, _) =
+                    boolean(OpKey(9), op, &cone, &[tool]).unwrap_or_else(|e| panic!("{what}: {e}"));
+                let got = coarse_volume(&b) / (PI * r * r * h / 3.0);
+                // `off` moves less than its share of the radius across.
+                let near = 1e-6 + 2.0 * off / r;
+                assert!((got - share).abs() < near, "{what}: {got}");
+                let size = b
+                    .faces()
+                    .map(|f| ryukei::intersect::face_box(&b, f))
+                    .reduce(|x, y| x.union(&y))
+                    .unwrap();
+                let chord = (size.max() - size.min()).length() * 5e-4;
+                let m = tessellate(&b, &MeshParams::new(chord, PI / 12.0)).unwrap();
+                assert_eq!(m.faults, [], "{what}");
+                assert!(m.triangles.len() < 50_000, "{what}: {}", m.triangles.len());
             }
         }
     }
-    if some == poses.len() {
-        assert_eq!((built, refused, touching), (14, 2, 4));
+}
+
+/// A box's corner edge leaning from a cone's tip into the cone: what is in
+/// both keeps the tip as a vertex of its own, and the cut's corner a
+/// fraction of a micron below it. The corner's tolerance reaches round so
+/// slim a cone, but it isn't the tip, and moving it there left the face
+/// with no mesh: the cut was refused, where v0.13.5 built it. Rulings that
+/// reach the corner on opposite sides of the cone asked for samples ever
+/// nearer to it, inside its tolerance, and were refused after seconds (#2397).
+#[test]
+fn a_cone_cut_just_below_the_tip_it_keeps_builds() {
+    let poses = [
+        (0.0125, 0.5, 2.0, 1, -0.9),
+        (0.0025, 0.1, 5.0, 2, -0.9),
+        (0.0041, 0.2202, 5.0, 4, -0.9),
+        (0.0064, 0.3045, 2.0, 8, -0.9),
+        (0.0125, 0.5, 2.0, 5, -0.9),
+        (0.0125, 0.5, 5.0, 7, -0.9),
+        (0.0064, 0.3045, 5.0, 17, 0.0),
+        (0.0064, 0.3045, 5.0, 21, 0.0),
+        (0.0025, 0.1, 2.0, 8, -0.9),
+        (0.0041, 0.2202, 5.0, 8, -0.9),
+        (0.0025, 0.1, 5.0, 38, -0.9),
+        (0.0125, 0.5, 2.0, 41, -0.9),
+        (0.0064, 0.3045, 1.0, 43, -0.9),
+        (0.0025, 0.1, 2.0, 44, -0.9),
+        (0.0025, 0.1, 1.0, 47, -0.9),
+        (0.0125, 0.5, 5.0, 47, -0.9),
+    ];
+    let some = if cfg!(debug_assertions) {
+        7
+    } else {
+        poses.len()
+    };
+    for &(r, h, half, turn, lean) in &poses[..some] {
+        let cone = primitive::cone(OpKey(1), r, h, &at(0.0, 0.0, -h))
+            .unwrap()
+            .0;
+        let w = 4.0 * (r + h);
+        let block = primitive::block(OpKey(2), w, w, 2.0 * half, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let place = Rigid::rotation(UnitVector3::Z, f64::from(turn) * PI / 24.0)
+            .then_after(&Rigid::rotation(
+                UnitVector3::X,
+                lean * ryukei::math::atan2(r, h),
+            ))
+            .then_after(&at(0.0, 0.0, -half));
+        let tool = Tool {
+            key: ToolKey(1),
+            body: &block,
+            place,
+        };
+        let what = format!("r {r} h {h} half {half} turn {turn} lean {lean}");
+        let (b, _) = boolean(OpKey(3), BooleanOp::Intersect, &cone, &[tool])
+            .unwrap_or_else(|e| panic!("{what}: {e}"));
+        assert_eq!(check(&b), [], "{what}");
+        let m = tessellate(&b, &MeshParams::new(h * 5e-4, PI / 12.0)).unwrap();
+        assert_eq!(m.faults, [], "{what}");
+        check_mesh(&b, &m).unwrap();
+        // The same share of the cone whichever way the box is turned, by
+        // slices integrated apart from the kernel.
+        let whole = PI * r * r * h / 3.0;
+        let share = if lean == 0.0 { 0.25 } else { 0.49065 };
+        let got = coarse_volume(&b) / whole;
+        assert!((got - share).abs() < 1e-5, "{what}: {got}");
+        // A mesh inscribed in the cone at 15 degrees falls short by 0.5%.
+        let mut drawn = 0.0;
+        for t in &m.triangles {
+            let [p, q, s] =
+                t.map(|c| m.positions[m.corners[c as usize].position as usize] - Point3::ORIGIN);
+            drawn += p.dot(q.cross(s)) / 6.0;
+        }
+        assert!(
+            (drawn / whole / share - 1.0).abs() < 0.01,
+            "{what}: {drawn}"
+        );
     }
 }
 
@@ -1905,6 +1969,98 @@ fn a_leaning_box_through_a_cones_tip_builds_every_way_or_is_refused() {
                 }
                 // Its corner is too far off the tip for the cone to mesh.
                 Err(e) => assert!(axis == UnitVector3::X && sign < 0.0, "{what}: {e}"),
+            }
+        }
+    }
+}
+
+/// #2343: a box far taller than the cone it cuts, its edge through the
+/// tip, along the axis, a hair beside it or leaning: refused as uncertain
+/// from a quarter of a metre each side of the tip.
+#[test]
+#[cfg_attr(debug_assertions, ignore = "minutes in a debug build")]
+fn a_long_box_edge_through_a_cones_tip_cuts_as_a_short_one() {
+    use ryukei::geom::UnitVector3;
+    for (r, h) in [
+        (0.001, 0.002),
+        (0.01, 0.005),
+        (0.01, 0.02),
+        (0.01, 0.1),
+        (0.1, 0.2),
+    ] {
+        // The tip at the origin.
+        let (cone, _) = primitive::cone(OpKey(1), r, h, &at(0.0, 0.0, -h)).unwrap();
+        let whole = PI * r * r * h / 3.0;
+        let half = ryukei::math::atan2(r, h);
+        for (off, lean) in [
+            (0.0, 0.0),
+            (1e-9, 0.0),
+            (1e-7, 0.0),
+            (0.0, 1e-6),
+            (0.0, 0.3 * half),
+            (0.0, 0.8),
+        ] {
+            let mut short: Option<[f64; 2]> = None;
+            // The box holds the cone's whole height at every length.
+            for long in [0.3, 1.0, 2.0, 10.0, 249.0] {
+                let what = format!("cone {r} {h}, off {off}, leaning {lean}, {long} m each side");
+                let wide = 4.0 * (r + h);
+                let (b, _) =
+                    primitive::block(OpKey(2), wide, wide, 2.0 * long, &at(0.0, 0.0, -long))
+                        .unwrap();
+                let place = at(off, 0.0, 0.0).then_after(&Rigid::rotation(UnitVector3::X, lean));
+                let mut parts = [0.0; 2];
+                let mut refused = 0;
+                for (part, op) in parts
+                    .iter_mut()
+                    .zip([BooleanOp::Subtract, BooleanOp::Intersect])
+                {
+                    let tool = Tool {
+                        key: ToolKey(1),
+                        body: &b,
+                        place,
+                    };
+                    let cut = match boolean(OpKey(9), op, &cone, &[tool]) {
+                        Ok((cut, _)) => cut,
+                        // A crossing within the touch rule's reach of the
+                        // tip may be refused (#2355), never lost.
+                        Err(ryukei::Error::InvalidBoolean(ryukei::BooleanError::Uncertain {
+                            ..
+                        })) if off == 1e-7 => {
+                            refused += 1;
+                            continue;
+                        }
+                        Err(e) => panic!("{what}, {op:?}: {e}"),
+                    };
+                    assert_eq!(check(&cut), [], "{what}, {op:?}");
+                    assert_eq!(check_intersections(&cut), [], "{what}, {op:?}");
+                    if cut.faces().next().is_none() {
+                        // Only a box leaning past the cone's side, which
+                        // touches the tip and shares nothing.
+                        assert!(op == BooleanOp::Intersect && lean > half, "{what}, {op:?}");
+                        continue;
+                    }
+                    *part = coarse_volume(&cut);
+                }
+                if refused > 0 {
+                    assert_eq!(refused, 2, "{what}: one refused, the other built");
+                    continue;
+                }
+                assert!(
+                    (parts[0] + parts[1] - whole).abs() <= 1e-6 * whole,
+                    "{what}: {parts:?} {whole}"
+                );
+                let first = *short.get_or_insert(parts);
+                for (a, b) in parts.into_iter().zip(first) {
+                    assert!((a - b).abs() <= 1e-6 * whole, "{what}: {parts:?} {first:?}");
+                }
+                if lean == 0.0 {
+                    let quarter = whole / 4.0;
+                    assert!(
+                        (parts[1] - quarter).abs() <= 1e-3 * whole,
+                        "{what}: {parts:?}"
+                    );
+                }
             }
         }
     }

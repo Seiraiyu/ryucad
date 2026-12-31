@@ -54,10 +54,11 @@ use crate::intersect::{
 use crate::topo::{Body, EdgeId, FaceId, VertexId};
 use crate::work::{Meter, Work};
 
-/// Faces that cross, overlap or can't be checked, by pair in face order.
-/// For a body that passes [`super::check`]. Once no faces cross, overlap
-/// or go unchecked, also `NotOutward` for a solid with a curved face
-/// wound inside out, which `check` can't decide (#692).
+/// Edges that meet themselves, in edge order, then faces that cross,
+/// overlap or can't be checked, by pair in face order.
+/// For a body that passes [`super::check`]. With none of these, also
+/// `NotOutward` for a solid with a curved face wound inside out, which
+/// `check` can't decide (#692).
 pub fn check_intersections(body: &Body) -> Vec<Fault> {
     match check_intersections_with(body, &Work::unlimited()) {
         Ok(faults) => faults,
@@ -71,14 +72,27 @@ pub fn check_intersections_with(body: &Body, work: &Work) -> Result<Vec<Fault>, 
     crate::work::run(work, |m| Ok(check_intersections_in(body, m)))
 }
 
-/// [`check_intersections`] with a meter, for the operations that check
-/// what they build (sweeps along paths, lofts, offsets).
-pub(crate) fn check_intersections_in(body: &Body, m: &Meter) -> Vec<Fault> {
-    let mut faults = check_pairs_in(body, m, |_, _| true);
+/// [`check_intersections`] with a meter.
+fn check_intersections_in(body: &Body, m: &Meter) -> Vec<Fault> {
+    let mut faults = edges_meeting_themselves(body, m);
+    let folded = !faults.is_empty();
+    faults.extend(if folded {
+        check_pairs_in(body, m, |_, _| true)
+    } else {
+        check_faces_in(body, m)
+    });
+    faults
+}
+
+/// [`check_intersections_in`] but for the edges that meet themselves: for
+/// the offsets, which ask whether they made one ([`super::newly_folded`]),
+/// and the self-union, which doesn't mend one.
+pub(crate) fn check_faces_in(body: &Body, m: &Meter) -> Vec<Fault> {
+    let faults = check_pairs_in(body, m, |_, _| true);
     // With no face crossing or overlapping another, a winding number
     // decides a curved solid's orientation (#692).
     if faults.is_empty() {
-        faults = super::geometry::curved_orientation(body);
+        return super::geometry::curved_orientation(body);
     }
     faults
 }
@@ -93,6 +107,9 @@ pub(crate) fn check_intersections_in(body: &Body, m: &Meter) -> Vec<Fault> {
 /// a loft refused for faces crossing in its first pairs checked a pair
 /// far down the list for 12.6 s of its 15.7 s).
 pub(crate) fn first_fault_in(body: &Body, m: &Meter) -> Option<Fault> {
+    if let Some(fault) = edges_meeting_themselves(body, m).into_iter().next() {
+        return Some(fault);
+    }
     let pairs = candidate_pairs(body, |_, _| true);
     let faces: Vec<FaceId> = body.faces().collect();
     let (mut at, mut size) = (0, 4);
@@ -110,6 +127,26 @@ pub(crate) fn first_fault_in(body: &Body, m: &Meter) -> Option<Fault> {
         size *= 2;
     }
     super::geometry::curved_orientation(body).into_iter().next()
+}
+
+/// Edges that meet themselves ([`super::meets_itself`]), in edge order;
+/// one that can't be settled is `CannotCheck` of its faces.
+fn edges_meeting_themselves(body: &Body, m: &Meter) -> Vec<Fault> {
+    let edges: Vec<EdgeId> = body.edges().collect();
+    m.par_map(&edges, |_, &e| {
+        let x = body.edge(e)?;
+        let reach = x.tolerance.get().max(crate::tol::LINEAR_RESOLUTION);
+        match super::meets_itself(body.curve(x.curve)?, x.interval, x.start == x.end, reach) {
+            Ok(at) => at.map(|at| Fault::EdgeMeetsItself { edge: e, at }),
+            Err(super::Unsettled) => {
+                let [a, b] = super::edge_faces(body, e)?;
+                Some(Fault::CannotCheck { a, b })
+            }
+        }
+    })
+    .into_iter()
+    .flatten()
+    .collect()
 }
 
 /// The pairs of faces whose boxes meet that `wanted` keeps, as indices
@@ -244,8 +281,22 @@ pub(super) fn pair(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<Fault
     // are apart, and a trace that can't settle them fails only after its
     // whole cap (ctc_05: 99.6 s for one pair that `faces_apart` then
     // certified in a unit, #302). A pair certified apart has no stretch
-    // inside either face, so the verdict is the trace's.
-    if shared.is_empty() && faces_apart((body, a), (body, b), EARLY_APART, m) {
+    // inside either face, so the verdict is the trace's. Faces that share
+    // a vertex touch there, unless its tolerance is all that joins them,
+    // so theirs is asked last of the early tries, below.
+    let touching = shared.is_empty() && !shared_vertices(body, a, b).is_empty();
+    if shared.is_empty() && !touching && faces_apart((body, a), (body, b), EARLY_APART, m) {
+        return None;
+    }
+    // One face running along the other's surface on its own edges is
+    // certified apart cheaply before any trace (#302's CP_Radial: 24 s of
+    // failed traces, then this in a few thousand units). Under the early
+    // part limit, so pairs it can't settle there cost little: the full
+    // search runs after the traces (below). Before the balls: it answers
+    // at once where no edge runs so, and where one does it settles pairs
+    // the balls spend their whole limit on (#2449: 72 of 104 in the ramp
+    // of a formed offset).
+    if touching && apart_by_own_edges(body, a, b, EARLY_VERTICES, m) {
         return None;
     }
     // Faces sharing vertices but no edge are first tried apart outside the
@@ -255,16 +306,10 @@ pub(super) fn pair(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<Fault
     // in a second). Apart outside the balls, no crossing lies outside
     // them, and a trace's touches inside them are pruned: the verdict is
     // the trace's.
-    let touching = shared.is_empty() && !shared_vertices(body, a, b).is_empty();
     if touching && apart_at_vertices(body, a, b, EARLY_VERTICES, m) {
         return None;
     }
-    // One face running along the other's surface on its own edges is
-    // certified apart cheaply before any trace (#302's CP_Radial: 24 s of
-    // failed traces, then this in a few thousand units). Under the early
-    // part limit, so pairs it can't settle there cost little: the full
-    // search runs after the traces (below).
-    if touching && apart_by_own_edges(body, a, b, EARLY_VERTICES, m) {
+    if touching && faces_apart((body, a), (body, b), EARLY_APART, m) {
         return None;
     }
     // Faces tangent along an edge they share are tried apart beside it
@@ -361,6 +406,15 @@ pub(super) fn pair(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<Fault
                 if let Ok(meet) = m.capped_by(WITHIN_FIRST, within) {
                     return Ok(meet);
                 }
+                // The last certificate, asked before the search apart
+                // spends its whole budget: a near-tangency at the vertex
+                // fails that search in seconds and this settles it in
+                // milliseconds (#2449: five pairs, 4 s each). Only where
+                // it clears the pair, under [`CLEAR_FIRST`] units; anything
+                // else is left to the tries that always answered it.
+                if m.capped_by(CLEAR_FIRST, || clear_outside_vertices(body, a, b, m)) {
+                    return Ok(FaceMeet::apart());
+                }
                 if apart_at_vertices(body, a, b, BESIDE_CELLS, m) {
                     return Ok(FaceMeet::apart());
                 }
@@ -398,13 +452,9 @@ pub(super) fn pair(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<Fault
         // the touch reach, where a near-tangency stops the trace (#264),
         // and covered where a box's trace fails (design 1454: a saddle
         // contact at the vertex, its branches beside tolerant edges).
-        Err(_) if shared.is_empty() => match outside_vertices(body, a, b, m) {
-            Some((meet, failed))
-                if failed.is_empty() || tangent_vertex_cover(body, a, b, &failed, m) =>
-            {
-                fault(a, b, &prune(body, a, b, meet))
-            }
-            _ => Some(Fault::CannotCheck { a, b }),
+        Err(_) if shared.is_empty() => match met_outside_vertices(body, a, b, m) {
+            Some(meet) => fault(a, b, &prune(body, a, b, meet)),
+            None => Some(Fault::CannotCheck { a, b }),
         },
         Err(_) => Some(Fault::CannotCheck { a, b }),
     }
@@ -566,6 +616,20 @@ fn apart_by_own_edges(body: &Body, a: FaceId, b: FaceId, cells: usize, m: &Meter
             .is_ok()
             && face_off_edges(body, y, &ex, &points, strip, 2.0 * strip, m)
     })
+}
+
+/// [`outside_vertices`], where every box it leaves is traced or covered
+/// ([`tangent_vertex_cover`]).
+fn met_outside_vertices(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> Option<FaceMeet> {
+    let (meet, failed) = outside_vertices(body, a, b, m)?;
+    (failed.is_empty() || tangent_vertex_cover(body, a, b, &failed, m)).then_some(meet)
+}
+
+/// Whether [`met_outside_vertices`] certifies the faces meet nowhere but
+/// at the vertices they share.
+fn clear_outside_vertices(body: &Body, a: FaceId, b: FaceId, m: &Meter) -> bool {
+    met_outside_vertices(body, a, b, m)
+        .is_some_and(|meet| fault(a, b, &prune(body, a, b, meet)).is_none())
 }
 
 /// How faces sharing vertices but no edge meet outside cubes round those
@@ -1386,6 +1450,12 @@ const CROSSING_ROUNDS: usize = 6;
 /// The most pieces of shared edges [`crossing_pieces`] certifies.
 const CROSSING_PIECES: usize = 1 << 12;
 
+/// The units [`clear_outside_vertices`] is given before the search apart
+/// outside the vertices' balls. An offset's near-tangent corners settle
+/// within it (#2449); uncapped, it spent 4.5 M units more on NIST CTC 04,
+/// changing no verdict.
+const CLEAR_FIRST: u64 = 1 << 14;
+
 /// The units each face's [`tangent_vertex_cover`] is given. The covers
 /// that settle take 262 (CTC 02, #264) to about 6,000 (#1688's corners);
 /// one that can't settle ran 0.9 M to 2.4 M units uncapped (CTC 02's
@@ -1953,6 +2023,70 @@ mod tests {
         assert!(apart_by_own_edges(&body, a, b, EARLY_VERTICES, &m));
         assert!(apart_by_own_edges(&body, b, a, EARLY_VERTICES, &m));
         assert_eq!(pair(&body, a, b, &m), None);
+    }
+
+    /// #2449: a formed offset's ramp, its rounded corners of 3.9 mm on
+    /// sides 8 mm apart leaving 0.2 mm between them. Its rings of narrow
+    /// faces meet at vertices they share, near tangent there: each pair
+    /// is settled by the cheap certificates (the faces' own edges, the
+    /// cubes round their vertices) before the searches apart that fail on
+    /// them after their whole limits. The verdict is the same either way;
+    /// the units are not.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "release only")]
+    fn an_offsets_near_tangent_corners_are_settled_cheaply_first() {
+        use crate::geom::{Circle2, Curve2, Frame, Frame2, Line2, Point2, Vector2};
+        use crate::sheet_metal::{FormShape, FormSpec, form_tools};
+        use crate::sweep::{Segment, SegmentKey};
+        use core::f64::consts::FRAC_PI_2;
+        let (w, h, r) = (25e-3, 8e-3, 3.9e-3);
+        let line = |k: u128, a: Point2, b: Point2| Segment {
+            key: SegmentKey(k),
+            curve: Curve2::Line2(Line2::through(a, b).unwrap()),
+            t0: 0.0,
+            t1: a.distance(b),
+        };
+        let turn = |k: u128, c: Point2, x: f64, y: f64| Segment {
+            key: SegmentKey(k),
+            curve: Curve2::Circle2(
+                Circle2::new(Frame2::new(c, Vector2::new(x, y), true).unwrap(), r).unwrap(),
+            ),
+            t0: 0.0,
+            t1: FRAC_PI_2,
+        };
+        let p = Point2::new;
+        let spec = FormSpec {
+            key: crate::name::Name::from_u128(5),
+            frame: Frame::new(
+                Point3::new(0.0, 0.0, 0.8e-3),
+                Vector3::new(0.0, 0.0, 1.0),
+                Vector3::new(1.0, 0.0, 0.0),
+            )
+            .unwrap(),
+            up: false,
+            shape: FormShape::Offset {
+                height: 1e-3,
+                run: 1e-3 / crate::math::tan(core::f64::consts::FRAC_PI_3),
+            },
+            radius: 0.5e-3,
+            chain: vec![
+                line(10, p(r, 0.0), p(w - r, 0.0)),
+                turn(11, p(w - r, r), 0.0, -1.0),
+                line(12, p(w, r), p(w, h - r)),
+                turn(13, p(w - r, h - r), 1.0, 0.0),
+                line(14, p(w - r, h), p(r, h)),
+                turn(15, p(r, h - r), 0.0, 1.0),
+                line(16, p(0.0, h - r), p(0.0, r)),
+                turn(17, p(r, r), -1.0, 0.0),
+            ],
+            open: vec![],
+        };
+        let (piece, _, _) = form_tools(&spec, 0.8e-3).unwrap();
+        let work = crate::work::Work::unlimited();
+        let faults = crate::check::check_intersections_with(&piece, &work).unwrap();
+        assert_eq!(faults, vec![]);
+        // 319,319; 738,425 with the searches first.
+        assert!(work.spent() < 400_000, "{} units", work.spent());
     }
 
     /// The bottom's edges kept off the top face: certified under no limit,

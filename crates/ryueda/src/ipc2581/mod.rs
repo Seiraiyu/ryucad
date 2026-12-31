@@ -6,6 +6,7 @@
 pub mod board;
 pub mod copper;
 pub mod footprint;
+pub mod impedance;
 
 use crate::error::{Code, Error, Result};
 use crate::fault::Fault;
@@ -112,6 +113,27 @@ pub fn load(path: &Path, job: &Job) -> Result<(ryu_ipc2581::parse::Doc, String, 
     Ok((doc, source, stem))
 }
 
+/// A plane layer that carries tracks is mixed, not a plane alone (#2393).
+fn mixed_planes(b: &mut Board) {
+    use crate::board::stackup::{Role, StackLayer};
+    let Some(s) = &mut b.stackup else {
+        return;
+    };
+    let n = s.copper();
+    let tracked: BTreeSet<usize> = (b.tracks.values())
+        .filter_map(|(_, t)| t.layer.index(n))
+        .collect();
+    let roles = s.layers.iter_mut().filter_map(|l| match l {
+        StackLayer::Copper { role, .. } => Some(role),
+        StackLayer::Dielectric { .. } => None,
+    });
+    for (l, role) in roles.enumerate() {
+        if *role == Role::Plane && tracked.contains(&l) {
+            *role = Role::Mixed;
+        }
+    }
+}
+
 /// The board of a parsed file whose placed components (`placed`) have
 /// taken the occurrences `occ` (one each, in `placed`'s order; `None` for
 /// one that took none): placements, copper on the nets those
@@ -151,6 +173,11 @@ pub fn build_board(
         rules: Default::default(),
         class_rules: BTreeMap::new(),
         scoped: BTreeMap::new(),
+        severity: BTreeMap::new(),
+        checks_off: Vec::new(),
+        part_classes: BTreeMap::new(),
+        match_groups: BTreeMap::new(),
+        rooms: BTreeMap::new(),
         placements: BTreeMap::new(),
         tracks: BTreeMap::new(),
         vias: BTreeMap::new(),
@@ -158,6 +185,8 @@ pub fn build_board(
         pours: BTreeMap::new(),
         keepouts: BTreeMap::new(),
         drawings: BTreeMap::new(),
+        in_pours: BTreeMap::new(),
+        approximate: BTreeMap::new(),
         via_in_pad_from: None,
     };
     // The holes placed pins took.
@@ -182,7 +211,9 @@ pub fn build_board(
     let pin_holes = copper::pin_holes(doc, &pin_places);
     copper::tracks(doc, layers, &refs, &mut b, source, notes);
     copper::vias(doc, layers, &refs, &pin_holes, &mut b, source, notes);
+    crate::import::model::offer_blind_vias(&mut b, source, notes);
     copper::shapes(doc, layers, &refs, &mut b, source, notes);
+    mixed_planes(&mut b);
     // IPC-4761's filled and capped vias (ryueda 23.C, #1709, plan 1561
     // Decision 5): a board that caps any via is made with filled vias in
     // pads.
@@ -206,26 +237,6 @@ pub fn build_board(
             why: "an IPC-2581 file carries no via-in-pad rule".to_owned(),
         }
     });
-    // Rules: IPC-2581 carries none ryueda reads; the preset's.
-    notes.push(Note::warning(
-        Code::ImportRuleDropped,
-        source,
-        "rules",
-        &format!(
-            "an IPC-2581 board carries no design rules ryueda reads: the {copper_count}-layer preset's"
-        ),
-    ));
-    for s in doc.stackup.iter().filter(|s| s.impedance) {
-        notes.push(
-            Note::warning(
-                Code::ImportRuleDropped,
-                source,
-                &format!("impedance {}", s.layer),
-                "an impedance spec on a stackup layer: ryueda's controlled impedance is set on its nets' classes",
-            )
-            .with("constraint", "impedance"),
-        );
-    }
     b
 }
 
@@ -296,7 +307,7 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
         .collect();
     let occ_list = add(&parts, &mut design, &mut library, &source, &mut notes);
     let occ: Vec<Option<Vec<Key>>> = occ_list.into_iter().map(Some).collect();
-    let b = build_board(
+    let mut b = build_board(
         &doc,
         &source,
         &stem,
@@ -306,6 +317,15 @@ pub fn read(path: &Path, job: &Job) -> Result<(Import, Vec<PathBuf>)> {
         &placed,
         &occ,
         &design.rails,
+        &mut notes,
+    );
+    impedance::apply(
+        &doc,
+        &layers,
+        &by_refdes(&placed, &occ),
+        &mut design,
+        &mut b,
+        &source,
         &mut notes,
     );
     let mut m = Import::new(SourceKind::Ipc2581);

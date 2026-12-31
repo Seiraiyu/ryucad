@@ -3,6 +3,7 @@
 mod common;
 
 use common::{Project, ryucad};
+use ryucad_app::core::drawings::Pick;
 use ryucad_app::core::workspace::Workspace;
 use std::sync::Arc;
 use std::time::{Duration, Instant};
@@ -126,6 +127,30 @@ fn panels_asked_for_while_the_daemon_went_come_back() {
     assert!(params.dirty());
 }
 
+/// A drawing's write that was never answered doesn't hold back the next
+/// (#2540).
+#[test]
+fn a_drawing_is_written_again_after_the_daemon_went_during_a_write() {
+    let p = Project::new().with_drawing();
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    ws.open_drawing("p", "d");
+    frames(&mut ws, |ws| ws.idle() && ws.drawings.sheet.is_some());
+    let at = |ws: &Workspace| ws.drawings.sheet.as_ref().unwrap().view("v1").unwrap().at;
+    let (v1, from) = (Pick::View("v1".into()), at(&ws));
+    p.ok(&["daemon", "stop"]);
+    ws.drag_drawing(&v1, [10.0, 0.0]);
+    assert!(ws.drawings.writing());
+    frames(&mut ws, |ws| ws.lost);
+    assert!(!ws.drawings.writing());
+    frames(&mut ws, |ws| !ws.lost && ws.idle());
+    // Connected again, a window is in View.
+    ws.set_mode(ryucad_app::core::modes::Mode::Edit);
+    ws.drag_drawing(&v1, [0.0, 7.0]);
+    frames(&mut ws, |ws| ws.idle());
+    assert_eq!(at(&ws), [from[0], from[1] + 7.0]);
+    assert_eq!(ws.drawings.note, None);
+}
+
 #[test]
 fn a_reconnected_window_keeps_its_focus() {
     // #100: the window showed the project's model again.
@@ -148,4 +173,67 @@ fn a_reconnected_window_keeps_its_focus() {
     });
     assert_eq!(ws.model.focus.as_deref(), Some("p"));
     assert_eq!(p.ok(&["focus"])["focus"], "p");
+}
+
+/// Design 1838: a window in X-ray is still when its daemon comes back,
+/// and the new session knows.
+#[test]
+fn a_reconnected_window_stays_in_xray() {
+    let p = Project::new().with_part();
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    frames(&mut ws, |ws| ws.idle());
+    ws.set_xray(true);
+    frames(&mut ws, |ws| ws.idle());
+    p.ok(&["daemon", "stop"]);
+    frames(&mut ws, |ws| ws.lost);
+    frames(&mut ws, |ws| {
+        !ws.lost && ws.idle() && ws.session.people.get(ws.me()).is_some_and(|m| m.xray)
+    });
+    assert!(ws.model.xray);
+}
+
+/// #2281: the new daemon lists the part at the revision the window has
+/// loaded, so nothing asked for its meshes again: blank for good. `end`
+/// ends the daemon with the window's requests unanswered.
+fn lost_meshes_come_back(end: impl Fn(&Project)) {
+    // The display quality is every project's here: one test at a time.
+    static QUALITY: std::sync::Mutex<()> = std::sync::Mutex::new(());
+    let _turn = QUALITY.lock().unwrap_or_else(|e| e.into_inner());
+    let p = Project::new().with_sketch();
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    let drawn = |ws: &Workspace| (ws.model.meshes.len(), ws.model.sketches.len());
+    p.ok(&["config", "set", "display.quality", "normal"]);
+    frames(&mut ws, |ws| ws.idle() && ws.model.meshes.len() == 1);
+    let before = drawn(&ws);
+    assert!(before.1 > 0);
+    // Another display quality: the window drops what it draws and asks for
+    // it all again, of a daemon that is gone by then.
+    p.ok(&["config", "set", "display.quality", "fine"]);
+    p.ok(&["part", "list"]);
+    end(&p);
+    frames(&mut ws, |ws| ws.lost);
+    assert!(ws.part("p").is_some());
+    assert_eq!(drawn(&ws), (0, 0), "the requests were answered after all");
+    frames(&mut ws, |ws| !ws.lost && ws.idle());
+    assert_eq!(drawn(&ws), before);
+    assert!(ws.model.asked.is_empty());
+}
+
+#[test]
+fn meshes_asked_for_as_the_daemon_went_are_asked_for_again() {
+    lost_meshes_come_back(|p| {
+        p.ok(&["daemon", "stop"]);
+    });
+}
+
+#[cfg(unix)]
+#[test]
+fn meshes_asked_for_as_the_daemon_was_killed_are_asked_for_again() {
+    lost_meshes_come_back(|p| {
+        let pid = p.ok(&["daemon", "status"])["pid"].as_u64().unwrap();
+        let kill = std::process::Command::new("kill")
+            .args(["-9", &pid.to_string()])
+            .status();
+        assert!(kill.unwrap().success());
+    });
 }

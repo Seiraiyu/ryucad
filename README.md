@@ -7,21 +7,42 @@
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue)](LICENSE)
 [![Downloads](https://img.shields.io/github/downloads/Seiraiyu/ryucad/total)](https://github.com/Seiraiyu/ryucad/releases)
 
-**CAD for AI agents to drive.** Agents model through a CLI and a JSON-RPC session, and people watch, point and judge in a live viewer. Underneath is **ryukei**, a B-rep kernel written from scratch in Rust for large assemblies and identical results on every platform.
+**CAD for AI agents to drive.** Agents model through a CLI and a JSON-RPC session, and people review, point and judge in a live viewer. Underneath is **ryukei**, a B-rep kernel written from scratch in Rust for large assemblies and identical results on every platform. **[ryueda](#ryueda-electronics)** does the same for circuit boards.
 
 <p align="center">
-  <img src="assets/hero.gif" alt="An agent works on a two-stage gearbox through the ryucad CLI: it reads the mates, gives the gears bronze, weighs the assembly, cuts and explodes it, rounds the housing's corners, compares the change with Git's HEAD, and exports STEP, 3MF and USDZ. Every model frame is a ryucad render">
+  <img src="assets/ryucad-motion.gif" alt="A five-cylinder radial engine, cut open, turning: the crank drives five rods and pistons; every frame is a ryucad render">
 </p>
 
-An agent works on a gearbox in the GIF above. Every step is a CLI command, and every model frame is `ryucad render`.
+The animations on this page are renders by the released ryucad and ryueda, apart from the app's window, and the caption in each frame is the command behind it. Frames are rendered one by one, and ryucad's are put on a dark background afterwards; playback isn't real time.
 
 ## Why ryucad
 
-- **Agents model, people watch.** Every operation is a command or a JSON-RPC request with structured errors and stable codes.
+- **Agents model, people review.** Every operation is a command or a JSON-RPC request with structured errors and stable codes.
 - **A model is a folder of text files in Git.** Each feature is one JSON file, and ryucad's drivers diff and merge them by value.
 - **References survive edits.** Faces and edges have stable names, so a rebuild never moves a reference to the wrong edge.
 - **Built for scale and agreement.** ryukei keeps topology in flat arrays, runs in parallel, and gives bit-identical results on every OS and CPU.
 - **Built because OCCT wasn't enough.** FreeCAD's kernel couldn't handle large assemblies, so ryukei is tested head to head against OCCT and NVIDIA's SMLib.
+
+## Prompt for your agent
+
+Paste this into Claude Code, Codex or any agent that can run commands, in an empty folder:
+
+```text
+Install ryucad, CAD you drive from the command line, and make something with it.
+
+1. Show me the install command from https://github.com/Seiraiyu/ryucad#install
+   for this computer, and run it once I agree. If `ryucad` isn't found
+   afterwards, use ~/.ryucad/bin/ryucad.
+2. Read `ryucad docs start`, then `ryucad docs parts`. They are written for you.
+3. Make an L-shaped bracket: 80 x 50 x 6 mm base, 40 mm upright, four 5 mm
+   holes, and rounded outside corners. Keep the sizes as parameters.
+4. Run `ryucad check`, render it to a PNG, and look at the picture before you
+   show it to me. If it looks wrong, fix it.
+5. Tell me the bracket's mass in aluminium, then run `ryucad open` so I can
+   watch while I ask for changes.
+```
+
+For a circuit board instead, see [ryueda's prompt](#ryueda-electronics).
 
 ## Install
 
@@ -37,7 +58,7 @@ curl -fsSL https://github.com/Seiraiyu/ryucad/releases/latest/download/install.s
 irm https://github.com/Seiraiyu/ryucad/releases/latest/download/install.ps1 | iex
 ```
 
-`RYUCAD_VERSION=v0.10.0` picks a version and `RYUCAD_HOME` a folder other than `~/.ryucad`. `RYUCAD_NO_MODIFY_PATH=1` leaves your shell profile, Git's config and the desktop alone, and `RYUCAD_NO_APP=1` installs only the command. The Python client is `pip install ryucad`, which needs `ryucad` installed.
+`RYUCAD_VERSION=v0.13.6` picks a version and `RYUCAD_HOME` a folder other than `~/.ryucad`. `RYUCAD_NO_MODIFY_PATH=1` leaves your shell profile, Git's config and the desktop alone, and `RYUCAD_NO_APP=1` installs only the command. The Python client is `pip install ryucad`, which needs `ryucad` installed.
 
 <details>
 <summary>Uninstall</summary>
@@ -50,7 +71,13 @@ Run `ryucad daemon stop --all` and delete `~/.ryucad` (`%USERPROFILE%\.ryucad` o
 
 </details>
 
-## A first session
+## ryucad: parts and assemblies
+
+<p align="center">
+  <img src="assets/ryucad-section.gif" alt="A cutting plane sweeping through the running engine and out again; every frame is a ryucad render">
+</p>
+
+### A first session
 
 ```sh
 mkdir bracket && cd bracket && git init
@@ -69,7 +96,7 @@ Every command prints one JSON document, `{"ok", "result" | "error", "warnings"}`
 
 **For agents.** `ryucad docs` prints the workflow, recipes, errors and pitfalls, and `ryucad skills install` installs them as agent skills (the installers do it for you). For a build of more than a few features, use the Python client (`pip install ryucad`, then `ryucad docs python`).
 
-## What it does
+### What it does
 
 - **Parts:** sketches with a constraint solver, then extrudes, revolves, sweeps, lofts, holes, patterns, fillets, chamfers, shells, offsets, sheet metal, surfaces, and direct edits. Parameters and equations carry units.
 - **Assemblies:** mates with each body's freedom reported, exploded views, sections and interference. 1,000 mates in 36 ms; 10,000 parts answer in under 7 s from a warm cache (Intel Core Ultra 5 250K Plus).
@@ -78,35 +105,132 @@ Every command prints one JSON document, `{"ok", "result" | "error", "warnings"}`
 - **Git:** any revision is rebuilt, `ryucad diff --model` compares face by face, and merges go by value. `ryucad worktree add` gives each agent its own branch and daemon.
 - **PDM:** part numbers, revisions, releases, BOMs and where-used, kept in the same repository. Hosted review is at [review.seiraiyu.com](https://review.seiraiyu.com), the paid service.
 
+<p align="center">
+  <img src="assets/ryucad-explode.gif" alt="The engine coming apart and going back together; every frame is a ryucad render">
+</p>
+
 ### The app
 
 <p align="center">
-  <img src="assets/app.gif" alt="The ryucad-app window on macOS following the same agent: the gearbox in its tiles, cut by the agent's section plane, exploded, and the housing's change compared with HEAD, with toasts and an activity feed that name the agent and offer Undo">
+  <img src="assets/app.gif" alt="The ryucad-app window on macOS following an agent: a gearbox in its tiles, cut by the agent's section plane, exploded, and the housing's change compared with HEAD, with toasts and an activity feed that name the agent and offer Undo">
 </p>
 
-`ryucad-app` is a viewer that follows the agent. Above, it follows the same session on a Mac, and nobody touches it. People select, measure, comment and undo there. Everything the app does is also a command, and the app writes nothing of its own.
+`ryucad-app` is a viewer that follows the agent. Above, it follows an agent working on a gearbox, on a Mac, and nobody touches it. People select, measure, comment and undo there. Everything the app does is also a command, and the app writes nothing of its own.
 
-## More in this repo
+## ryueda: electronics
 
-Each of these shares ryucad's files, sessions and CLI conventions, and has its own release line and installers.
+**Circuit boards, driven the same way.** An agent captures the schematic, places and routes the board, runs the checks and writes the files a board house needs, all by command. The project is text in Git, and people review it in `ryueda-app`.
 
-- **ryueda** is electronics CAD for agents. It covers libraries with KiCad and Altium import, schematics, and boards of any layer count, placed, routed and checked by command. It exports Gerber, IPC-2581, and a PCBA that ryucad imports as an assembly.
-- **ryuplm** is product lifecycle management beside PDM. It covers catalogues of items in Git, part numbers, AMLs, BOMs across ryucad and ryueda, ECOs, compliance and cost, and imports from any spreadsheet.
-- **ryudfm** is design for manufacturing for boards. It reads ODB++ exactly and inspects it. It hasn't been released yet.
+<p align="center">
+  <img src="assets/ryueda-board.gif" alt="A buck converter's schematic becomes a board: 20 parts are placed one by one, tracks and vias replace the thin lines of unrouted nets, and copper pours fill it. Every frame is a ryueda render">
+</p>
 
 ```sh
 # Linux, macOS and WSL
-curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.4.1/install-ryueda.sh | sh
-curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.1/install-ryuplm.sh | sh
+curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.4.3/install-ryueda.sh | sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-irm https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.4.1/install-ryueda.ps1 | iex
-irm https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.1/install-ryuplm.ps1 | iex
+irm https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.4.3/install-ryueda.ps1 | iex
 ```
 
-`RYUEDA_*` and `RYUPLM_*` variables (`VERSION`, `HOME`, `NO_MODIFY_PATH`, `NO_APP`) work as ryucad's do, and each product installs into its own `~/.ryueda` or `~/.ryuplm`.
+It installs into `~/.ryueda/bin`, with its own `RYUEDA_*` variables that work as ryucad's do. Then paste this to your agent, in an empty folder:
+
+```text
+Design a small circuit board with ryueda, electronics CAD you drive from the
+command line. Read `ryueda docs start` first: it is written for you. If
+`ryueda` isn't found, use ~/.ryueda/bin/ryueda.
+
+Make a board that turns 5 V into a 2.5 V reference with two resistors and a
+capacitor, with a 3-pin header. Get the symbols and footprints from KiCad's
+libraries: `ryueda parts sync kicad` downloads them, and `ryueda parts sources`
+says where to. Run `ryueda check` and `ryueda board drc` until
+neither has an error, render the schematic and the board, and look at both
+pictures before you show them to me.
+```
+
+### A first board, by hand
+
+Two resistors that halve a voltage, from nothing to a routed board:
+
+```sh
+mkdir divider && cd divider && git init
+ryueda init
+# a resistor: its symbol, its footprint, and the part that joins them
+ryueda symbol create R --id r --ops '[
+  {"op":"add","pin":"1","type":"passive","at":["0","3.81"],"side":"up","length":"1.27"},
+  {"op":"add","pin":"2","type":"passive","at":["0","-3.81"],"side":"down","length":"1.27"},
+  {"op":"add","graphic":"rect","start":["-1","2.54"],"end":["1","-2.54"]}]'
+ryueda footprint create R_0603 --id r_0603 --mount smd --ops '[
+  {"op":"add","pad":null,"number":"1","kind":"smd","shape":"rect","at":["-0.8","0"],"size":["0.8","0.95"],"layers":["copper.top","mask.top","paste.top"]},
+  {"op":"add","pad":null,"number":"2","kind":"smd","shape":"rect","at":["0.8","0"],"size":["0.8","0.95"],"layers":["copper.top","mask.top","paste.top"]},
+  {"op":"add","graphic":null,"type":"rect","layer":"courtyard.top","start":["-1.5","0.75"],"end":["1.5","-0.75"],"width":"0.05"},
+  {"op":"add","field":"reference","layer":"silk.top","at":["0","1.4"],"size":["1","1"],"thickness":"0.15"}]'
+ryueda libcomp create R --id r --symbol r --footprint r_0603 --prefix R
+# the circuit
+ryueda rail add VIN --voltage "5 V"
+ryueda rail add GND
+ryueda block create Divider --id top
+ryueda component add top --of r --id r1 --value 10k
+ryueda component add top --of r --id r2 --value 10k
+ryueda connect top/r1/1 rail:VIN
+ryueda connect top/r1/2 OUT --new
+ryueda connect top/r2/1 OUT
+ryueda connect top/r2/2 rail:GND
+ryueda design create Divider --root top --id divider
+ryueda check                              # the files, and the electrical rules
+ryueda render --out sheet.png --fit
+# the board
+ryueda board create Main --design divider --rect 12,6 --id main
+ryueda board place main R1 --at 3.5,3
+ryueda board place main R2 --at 8.5,3
+ryueda board route main --from R1/2 --to R2/1 --layer top
+ryueda board drc main --brief             # the design rules
+ryueda board render main --out board.png
+ryueda open                               # watch it in the app
+```
+
+An agent rarely draws a resistor: `ryueda import kicad` and `ryueda import altium` bring in the libraries you have, and `ryueda parts sync kicad` fetches KiCad's.
+
+### What ryueda does
+
+- **Libraries:** symbols, footprints and 3D models from KiCad and Altium, parts found by value and package, and JLCPCB's and DigiKey's catalogues.
+- **Schematics:** blocks, buses and harnesses. You write the connections, and ryueda draws and tidies the sheets.
+- **Boards:** any number of layers, placement by constraint, push-and-shove routing, differential pairs and impedance, pours, and rules as data. A write that would add a design rule error is refused.
+- **Checking:** electrical rules, design rules, simulation of circuits and signals, and a design review.
+- **Manufacturing:** Gerber, Excellon, IPC-2581, assembly drawings, and BOMs with offers.
+- **From other tools:** KiCad and Altium projects, and Cadence designs through IPC-2581 and EDIF.
+- **With ryucad:** `ryueda board mcad` writes the board with its parts, and `ryucad import` makes it an assembly. The enclosure's outline, holes and keepouts come back the other way.
+
+<p align="center">
+  <img src="assets/ryueda-enclosure.gif" alt="A circuit board in its enclosure, designed around it. Four screws lift out, then the white lid, the buttons and light pipes, and the green board rise off the teal base, showing its brass inserts; then it all closes again.">
+</p>
+
+Here a script reads each part's place from the file `ryueda board mcad` writes, and sets the enclosure's parameters in ryucad from it. The board follows CIRCUITSTATE's Mitayi-Pico-D1 (MIT). The parts' 3D models are from KiCad's library (CC-BY-SA 4.0 with its exception), except the micro-USB connector, which is ours, as the enclosure is.
+
+<p align="center">
+  <img src="assets/ryueda-enclosure-move.gif" alt="The board above its base, with the lid lifted off. The red LED moves across the board, then its opening in the lid and its light pipe slide over to it.">
+</p>
+
+Move the red LED on the board, and its opening and light pipe follow. ryueda and ryucad don't link by themselves: a script carries the LED's position from ryueda's board file to the enclosure's parameters.
+
+## Also in this repo
+
+- **ryuplm** is product lifecycle management beside PDM. It covers catalogues of items in Git, part numbers, approved makers, BOMs across ryucad and ryueda, engineering changes, compliance and cost, and imports from any spreadsheet.
+- **ryudfm** is design for manufacturing for boards. It reads ODB++ exactly and inspects it. It hasn't been released yet.
+
+```sh
+curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.2/install-ryuplm.sh | sh   # Linux, macOS and WSL
+```
+
+```powershell
+irm https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.2/install-ryuplm.ps1 | iex        # Windows
+```
+
+## Releases
+
+What each version brought is on the [releases page](https://github.com/Seiraiyu/ryucad/releases). Every release is tested end to end on a Mac, Linux and Windows before it is tagged. ryucad, ryueda and ryuplm have separate version numbers.
 
 ## How it is built
 
@@ -123,52 +247,6 @@ irm https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.1/install-r
 
 The default build has no C++ dependency. OCCT and SMLib are used only behind `ryukei-bench`'s features.
 
-## Where it stands
-
-### Releases
-
-| Release | Date | What it brought |
-|---|---|---|
-| [v0.1.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.1.0) | 2026-10-16 | The kernel's foundations: portable math, exact predicates, flat-array topology with stable names, NURBS and certified tessellation. Projects of feature files, the agent CLI and the daemon |
-| [v0.2.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.2.0) – [v0.2.2](https://github.com/Seiraiyu/ryucad/releases/tag/v0.2.2) | 2026-10-18 – 19 | The live session (participants, activity and undo, renders, `doctor`) and the desktop app; extrude and revolve |
-| [v0.3.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.3.0), [v0.3.1](https://github.com/Seiraiyu/ryucad/releases/tag/v0.3.1) | 2026-10-20 – 21 | Certified intersections and booleans; pipes, fillets and chamfers; parameters, the sketch solver, references by stable name, incremental recompute |
-| [v0.4.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.4.0) | 2026-10-22 | Blend corners. Git-native work: any revision rebuilt, `git diff` as values, the merge driver, the app's compare view and conflict panel |
-| [v0.5.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.5.0), [v0.5.1](https://github.com/Seiraiyu/ryucad/releases/tag/v0.5.1) | 2026-10-26 | Solids, holes and patterns as features; STEP bodies both ways and healing; assemblies, mates and the disk cache; local PDM releases and the commit guard |
-| [v0.6.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.6.0) | 2026-10-27 | Intersections of every surface, sweeps along paths and lofts, interference, and STEP import and re-import of parts and assemblies |
-| [v0.7.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.7.0) | 2026-10-30 | Booleans and blends on every surface; STEP export, STL, 3MF and USD; the daemon at scale and agents on worktrees; measure, mass and appearance; BOMs and where-used |
-| [v0.7.1](https://github.com/Seiraiyu/ryucad/releases/tag/v0.7.1) – [v0.7.3](https://github.com/Seiraiyu/ryucad/releases/tag/v0.7.3) | 2026-10-31 – 11-03 | Fixes from v0.7.0's end-to-end tests and the first `step-hunt` campaign |
-| [v0.8.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.8.0) | 2026-11-04 | The new app (tiles, palette, keymaps, accessibility); sections, explodes, equations and datums; offsets, shells, sheet bodies and unfold; approval rules; the edit at scale |
-| [v0.8.1](https://github.com/Seiraiyu/ryucad/releases/tag/v0.8.1) – [v0.8.3](https://github.com/Seiraiyu/ryucad/releases/tag/v0.8.3) | 2026-11-05 – 08 | Fixes from v0.8.0's end-to-end tests: healing of board STEP models, export, USD and the daemon at scale; v0.8.3 backported kernel and healing fixes for real-world STEP files |
-| [v0.9.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.9.0) | 2026-11-12 | Drawings (views, sections, DXF), annotations and redlines, sheet metal, surfaces, draft and face tweaks, direct editing, and STEP files imported as references |
-| [v0.9.1](https://github.com/Seiraiyu/ryucad/releases/tag/v0.9.1) | 2026-11-14 | Fixes to STEP import of boards and reference meshes, faster mass properties and in-plane booleans, mates on a hole's bore, and release tags of projects in subfolders |
-| [v0.9.2](https://github.com/Seiraiyu/ryucad/releases/tag/v0.9.2) | 2026-11-23 | The Python client and `ryucad session --stdio`; threads, fasteners and hole tables; inserts and deleted bodies; joint limits and motion; blend edits; materials |
-| [v0.10.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.10.0) | 2026-12-01 | Meshes shared across placements, following the agent's work in the window, typed error details, partial blend deletes, and NIST CTC 02's blends deleted in one operation |
-| [v0.11.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.11.0) | 2026-12-06 | Rotation like SolidWorks and SpaceMouse, Find in tree, Measure at parity with saved measurements and uncertainty marks, and ryueda's PCBA imported as an assembly |
-| [v0.11.1](https://github.com/Seiraiyu/ryucad/releases/tag/v0.11.1) | 2026-12-07 | Fixes: a PCBA part whose model is empty imports, and View > Panels runs to the window's bottom |
-| [v0.12.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.12.0) | 2026-12-13 | `check` finds thin walls and faces left too close, booleans with no effect pass with a warning, STEP exports say which features they skipped, and blend deletes that can't be done are refused faster |
-| [v0.12.1](https://github.com/Seiraiyu/ryucad/releases/tag/v0.12.1) | 2026-12-16 | Fixes: solved poses no longer leave float noise in Git, editing a base flange's sketch no longer panics, countersinks and counterbores keep a flange readable as sheet metal, and reliefs where four edge flanges meet |
-| [v0.12.2](https://github.com/Seiraiyu/ryucad/releases/tag/v0.12.2) | 2026-12-16 | A fix: the app draws every occurrence of nested inserts |
-| [v0.12.3](https://github.com/Seiraiyu/ryucad/releases/tag/v0.12.3) | 2026-12-17 | A fix: coloured bodies of more than about two million triangles no longer crash the app |
-| [v0.12.4](https://github.com/Seiraiyu/ryucad/releases/tag/v0.12.4) | 2026-12-22 | Fillet fixes: blends that stop at a free end, fillets past half an arc's radius, rails across kinks and smooth runs, and capped trims |
-| [v0.13.0](https://github.com/Seiraiyu/ryucad/releases/tag/v0.13.0) | 2026-12-24 | Sheet-metal forms (beads, louvres, bridges, dimples), fields and lattice infill, component parts with the JLCMC catalogue and fastener stacks, standards tables, coordinate systems, mate frames, motion playback, and agent skills in the binary |
-| [v0.13.1](https://github.com/Seiraiyu/ryucad/releases/tag/v0.13.1) | 2026-12-25 | Fillet fixes: fillets past half their edge's curvature, an opening's corners on a curved wall, and deleting or resizing more blends |
-| [v0.13.2](https://github.com/Seiraiyu/ryucad/releases/tag/v0.13.2) | 2026-12-27 | A patch: beads build much faster, flat beads' outlines and banded fillet pipes fixed, `sketch show`, a new sketch's frame in its answer, and cheaper writing checks on macOS |
-| [v0.13.3](https://github.com/Seiraiyu/ryucad/releases/tag/v0.13.3) | 2026-12-28 | A patch: `ryucad mesh --step` meshes a STEP file with its colours and no project, which ryueda's 3D board view uses to draw part models |
-| [v0.13.4](https://github.com/Seiraiyu/ryucad/releases/tag/v0.13.4) | 2026-12-29 | A patch: `ryucad flat` and the unfold feature work on a flange with a return beside a flange on the next edge, which used to fail as `uncertain` |
-| [v0.13.5](https://github.com/Seiraiyu/ryucad/releases/tag/v0.13.5) | 2026-12-30 | A patch: flat patterns, DXF files and exports refuse, naming the feature, where a failed one was silently left out, a blocked bend says how to clear it, more flanges and partial unfolds build, a drawing's section can be placed by `at`, and views along crossing holes draw much faster |
-| [ryueda-v0.1.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.1.0) | 2026-11-30 | ryueda's first release, with its own installers: libraries with KiCad import, the netlist and ERC, schematics laid out and drawn, the window, a first board routed and exported |
-| [ryueda-v0.2.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.2.0) | 2026-12-02 | The board: any layer count, placement by constraint, rules as data, pours, continuous DRC, footprints by command, push-and-shove routing, pairs and impedance |
-| [ryueda-v0.3.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.3.0) | 2026-12-08 | Boards with ryucad (the PCBA, envelopes, edge cuts), IPC-2581, boards in Git and PDM with merges and release packages, KiCad projects and Altium libraries imported |
-| [ryueda-v0.3.1](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.3.1) | 2026-12-09 | Fixes: DRC on a net with dangling copper and many pad islands answers in a fraction of a second instead of minutes, and Altium footprints' polygon cutouts import as pour keepouts, not copper |
-| [ryueda-v0.3.2](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.3.2) | 2026-12-27 | A patch: parts tagged `dnp` left out of BOMs and assembly files, vias kept out of surface pads, routes and vias refused when they add a DRC error, plated holes of no part, unused inner via and pad copper, organisation styles pinned from another repository, nets by name in board commands, and fixes to KiCad import |
-| [ryueda-v0.4.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.4.0) | 2026-12-29 | Written for agents end to end (skills in the binary, dry runs, batches, a session over stdin), scoped board rules, simulation and design review, Altium projects and Cadence designs imported, buses and harnesses, fabrication and assembly documents, and the window's Rules, Stackup, Library and Documents tiles and 3D board |
-| [ryueda-v0.4.1](https://github.com/Seiraiyu/ryucad/releases/tag/ryueda-v0.4.1) | 2026-12-29 | A patch: releases made by earlier versions pass their checks again, a release checks the same from every folder, and a project's own `role` or `amount` property keeps working |
-| [ryuplm-v0.1.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryuplm-v0.1.0) | 2026-12-01 | ryuplm's first release, with its own installers: catalogues of items in Git, numbering schemes, AMLs, releases, BOMs across ryucad and ryueda, where-used, imports by mapping |
-| [ryuplm-v0.2.0](https://github.com/Seiraiyu/ryucad/releases/tag/ryuplm-v0.2.0) | 2026-12-05 | The window, `ryuplm-app`; ECOs with dispositions, effectivity and approvals; compliance and cost rolled up through BOMs; change requests as GitHub issues |
-| [ryuplm-v0.2.1](https://github.com/Seiraiyu/ryucad/releases/tag/ryuplm-v0.2.1) | 2026-12-27 | A patch: BOMs through ryueda boards and PCBA-imported ryucad assemblies, import mappings with constants and incomplete AML groups, `git install` from linked worktrees, the review client's retry, streamed document bytes, writes and text filters at 100,000 items, and ledger imports without quadratic time |
-
-Every release is tested end to end on a Mac, Linux and Windows before it is tagged. The roadmaps live in the Coxswain planning project `ryucad-ryukei`, not in this repo.
-
 ## Building from source
 
 ```sh
@@ -179,6 +257,14 @@ cargo build && cargo run -p ryucad-app -- <project folder>   # the app needs ryu
 ```
 
 `rust-toolchain.toml` pins the toolchain. `CLAUDE.md` lists every test suite, benchmark and release step. The devcontainer (`devcontainer up --workspace-folder .`) adds OCCT, SMLib and the other reference tools.
+
+## Contributing
+
+You don't need to know CAD or Rust: most of ryucad is written by agents that people direct, and a contribution can be made the same way. [CONTRIBUTING.md](CONTRIBUTING.md) has a prompt to paste for each way in.
+
+- **Something broke?** Your agent writes the report, and you send it.
+- **Want to fix something?** Issues labelled [`agent-ready`](https://github.com/Seiraiyu/ryucad/issues?q=is%3Aissue+is%3Aopen+label%3Aagent-ready) are small and hold their own prompt.
+- **Something bigger?** [Start a discussion](https://github.com/Seiraiyu/ryucad/discussions) first.
 
 ## License
 

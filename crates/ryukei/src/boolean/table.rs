@@ -3,7 +3,7 @@
 //!
 //! Faces of different operands whose boxes overlap are intersected
 //! ([`face_face`]), every edge is cut with every other operand's face it
-//! may meet ([`curve_surface`], placed by [`point_in_face`]), and every
+//! may meet ([`curve_surface`], placed by [`Places`]), and every
 //! vertex is placed on the faces it may touch. The points these give
 //! (edge hits, the ends of the stretches where faces meet, the starts of
 //! closed stretches, the rims of coincident faces, touching points, the
@@ -24,11 +24,12 @@
 //! global edges that lie inside it: the stretches inside it, and other
 //! operands' edges lying in it. Every one of them has a pcurve on it.
 
+use super::places::Places;
 use super::{EdgeRef, FaceRef, Fail, VertexRef, face_tolerance};
-use crate::geom::{Box3, Curve, Curve2, Point2, Point3};
+use crate::geom::{Box3, Curve, Curve2, Point2, Point3, Surface};
 use crate::intersect::broad::BoxTree;
 use crate::intersect::{
-    CurveHit, FaceMeet, Failure, Place, curve_surface_in, face_box, face_face_in, point_in_face,
+    CurveHit, FaceMeet, Failure, Place, curve_surface_in, face_box, face_face_by,
 };
 use crate::intersect::{Glued, Seams};
 use crate::tol::LINEAR_RESOLUTION;
@@ -135,6 +136,21 @@ pub(crate) struct Table {
 }
 
 impl Table {
+    /// Whether an edge is where another operand's face meets a cone.
+    pub(crate) fn on_a_cone(&self, ops: &[Body], g: GeId) -> bool {
+        let cone = |f: FaceRef| {
+            let b = &ops[f.op];
+            matches!(b.surfaces[b.faces[f.face].surface], Surface::Cone(_))
+        };
+        self.edges[g].members.iter().any(|m| match *m {
+            Member::Stretch { pair, .. } => {
+                let (a, b) = self.pairs[pair];
+                cone(a) || cone(b)
+            }
+            Member::Edge(_) => false,
+        })
+    }
+
     /// Whether an edge's cut is looked at again: a [`Table::suspect`] one,
     /// or in a second look any where operands meet, since what that builds
     /// stands in for a refusal, this one's perhaps (#2337).
@@ -160,6 +176,8 @@ struct Hit {
     face: FaceRef,
     place: Place,
     radius: f64,
+    /// The edge touches the face, coming back to the side it was on.
+    touch: bool,
 }
 
 /// An edge lying on another operand's face's surface over `range`, its
@@ -373,12 +391,18 @@ pub(crate) fn build_capped(
         .into_iter()
         .filter(|&(i, j)| scope.faces(faces[i], faces[j]))
         .collect();
+    let places = Places::new(ops, &faces);
+    let place = |f: [FaceRef; 2]| {
+        let places = &places;
+        move |k: usize, uv: Point2, slack: f64| places.place(f[k], uv, slack)
+    };
     // Every pair's meeting, in pair order.
     let pairs: Vec<Pair> = m
         .par_map(&face_pairs, |m, &(i, j)| {
             let (a, b) = (faces[i], faces[j]);
             let meet = |m: &Meter| -> Result<FaceMeet, Failure> {
-                let trace = |m: &Meter| face_face_in((&ops[a.op], a.face), (&ops[b.op], b.face), m);
+                let trace =
+                    |m: &Meter| face_face_by(places.face(a), places.face(b), &place([a, b]), m);
                 if a.op != b.op {
                     let ka = (a.op, a.face);
                     let kb = (b.op, b.face);
@@ -393,10 +417,11 @@ pub(crate) fn build_capped(
                         // (design 1739, Decision 3); traced whole where
                         // withheld, never refused for being smooth
                         // (Decision 4).
-                        return match crate::intersect::known_seam(
-                            (&ops[x.op], x.face),
-                            (&ops[y.op], y.face),
+                        return match crate::intersect::known_seam_by(
+                            places.face(x),
+                            places.face(y),
                             known,
+                            &place([x, y]),
                             m,
                         ) {
                             Ok(meet) if !flip => Ok(meet),
@@ -418,10 +443,11 @@ pub(crate) fn build_capped(
                     return Ok(meet);
                 }
                 let (x, y) = if a.face == key.0 { (a, b) } else { (b, a) };
-                match crate::intersect::known_seam(
-                    (&ops[x.op], x.face),
-                    (&ops[y.op], y.face),
+                match crate::intersect::known_seam_by(
+                    places.face(x),
+                    places.face(y),
                     known,
+                    &place([x, y]),
                     m,
                 ) {
                     Ok(meet) if x.face == a.face => Ok(meet),
@@ -478,7 +504,7 @@ pub(crate) fn build_capped(
         .collect();
     let found: Vec<(Vec<Hit>, Vec<OnHit>)> = m
         .par_map(&edge_faces, |m, &(i, j)| {
-            edge_hits(ops, edges[i], faces[j], m)
+            edge_hits(ops, edges[i], faces[j], &places, m)
         })
         // The first failure in order, not the first a thread found.
         .into_iter()
@@ -516,7 +542,9 @@ pub(crate) fn build_capped(
         })
         .collect();
     let touches: Vec<Touch> = m
-        .par_map(&vert_faces, |_, &(i, j)| touch(ops, verts[i], faces[j]))
+        .par_map(&vert_faces, |_, &(i, j)| {
+            touch(ops, verts[i], faces[j], &places)
+        })
         // The first failure in order, not the first a thread found.
         .into_iter()
         .collect::<Result<Vec<_>, _>>()?
@@ -525,7 +553,7 @@ pub(crate) fn build_capped(
         .collect();
     // Stretches crossing a third operand's faces.
     let triples = if ops.len() >= 3 || matches!(scope, Scope::Pairs(_)) {
-        triple_points(ops, &pairs, &faces, &tree, scope, m)?
+        triple_points(ops, &pairs, &faces, (&tree, &places), scope, m)?
     } else {
         Vec::new()
     };
@@ -658,6 +686,8 @@ pub(crate) fn build_capped(
             }
         }
     }
+    // Edges' touches, and their vertices.
+    let mut touched: Vec<(usize, GvId)> = Vec::new();
     for (i, c) in cands.iter().enumerate() {
         let g = gv_of[i];
         match *c {
@@ -671,6 +701,9 @@ pub(crate) fn build_capped(
                         edge: e,
                     }];
                     add_point(&mut carriers[other], hit.point, g, &table.vertices);
+                }
+                if hit.touch {
+                    touched.push((h, g));
                 }
             }
             Cand::End { pair, index, end } => {
@@ -724,6 +757,42 @@ pub(crate) fn build_capped(
                 for k in cr.stretches {
                     let c = stretch_carrier[&(cr.pair, k)];
                     add_point(&mut carriers[c], cr.point, g, &table.vertices);
+                }
+            }
+        }
+    }
+    // An edge touching a face is within tolerance of its surface, but the
+    // curve where a face beside the edge meets it may pass the touch
+    // further off, the more the more nearly the two faces are tangent, and
+    // past the reach face-face cuts it at: 20 nm off a cone 9 nm away
+    // (#2352). The touch's vertex reaches it all the same, so it is on it,
+    // or the outline along the edge and back along the curve crosses
+    // itself between the vertices either side. Joined there, faces that
+    // only pass near one another can touch at a vertex, which refuses
+    // cuts that are right without it: so a second look's rule.
+    for (h, g) in touched {
+        let hit = &hits[h];
+        let beside = self::edge_faces(&ops[hit.edge.op], hit.edge.edge);
+        let side = |f: FaceRef| f.op == hit.edge.op && beside.contains(&f.face);
+        for (pi, p) in pairs.iter().enumerate() {
+            if !(p.a == hit.face && side(p.b) || p.b == hit.face && side(p.a)) {
+                continue;
+            }
+            let FaceMeet::Meet { stretches, .. } = &p.meet else {
+                continue;
+            };
+            for (k, s) in stretches.iter().enumerate() {
+                let reach = table.vertices[g].tolerance + SLACK;
+                // At an end, the end's own vertex is there.
+                if s.range
+                    .iter()
+                    .all(|&t| s.curve.point(t).distance(hit.point) > 2.0 * reach)
+                {
+                    let c = stretch_carrier[&(pi, k)];
+                    let at = new_point(&carriers[c], hit.point, g, &table.vertices);
+                    if let Some(t) = at.filter(|_| m.may_look_again()) {
+                        carriers[c].points.push((t, g));
+                    }
                 }
             }
         }
@@ -1023,7 +1092,9 @@ pub(crate) fn build_capped(
                 Member::Edge(e) => face_of_edge(ops, e),
                 Member::Stretch { pair, .. } => pairs[pair].a,
             };
-            point_in_face(fb, f.face, Point2::new(u, v)).map_err(|e| fail(e, own, f))
+            places
+                .place(f, Point2::new(u, v), 0.0)
+                .map_err(|e| fail(e, own, f))
         })
         // The first failure in order, not the first a thread found.
         .into_iter()
@@ -1114,6 +1185,7 @@ fn edge_hits(
     ops: &[Body],
     e: EdgeRef,
     f: FaceRef,
+    places: &Places,
     m: &Meter,
 ) -> Result<(Vec<Hit>, Vec<OnHit>), Fail> {
     let (eb, fb) = (&ops[e.op], &ops[f.op]);
@@ -1130,7 +1202,7 @@ fn edge_hits(
     let found = curve_surface_in(curve, x.interval, surface, tol, m).map_err(fail_here)?;
     let place_of = |p: Point3| -> Result<Place, Fail> {
         let (u, v) = surface.project(p).param;
-        point_in_face(fb, f.face, Point2::new(u, v)).map_err(fail_here)
+        places.place(f, Point2::new(u, v), 0.0).map_err(fail_here)
     };
     let mut hits = Vec::new();
     let mut ons = Vec::new();
@@ -1168,6 +1240,7 @@ fn edge_hits(
                         place,
                         // A touch is known only to within the rule's length.
                         radius: if touch { reach.max(tol) } else { tol },
+                        touch,
                     });
                 }
             }
@@ -1185,6 +1258,7 @@ fn edge_hits(
                             face: f,
                             place: at,
                             radius: tol,
+                            touch: false,
                         });
                     }
                 }
@@ -1203,7 +1277,7 @@ fn edge_hits(
 }
 
 /// Vertex `v` on face `f` of another operand, if it lies on the face.
-fn touch(ops: &[Body], v: VertexRef, f: FaceRef) -> Result<Option<Touch>, Fail> {
+fn touch(ops: &[Body], v: VertexRef, f: FaceRef, places: &Places) -> Result<Option<Touch>, Fail> {
     let (vb, fb) = (&ops[v.op], &ops[f.op]);
     let x = &vb.vertices[v.vertex];
     let surface = &fb.surfaces[fb.faces[f.face].surface];
@@ -1217,7 +1291,9 @@ fn touch(ops: &[Body], v: VertexRef, f: FaceRef) -> Result<Option<Touch>, Fail> 
         .and_then(|vx| vx.edge)
         .map(|e| face_of_edge(ops, EdgeRef { op: v.op, edge: e }))
         .unwrap_or(f);
-    let place = point_in_face(fb, f.face, Point2::new(u, w)).map_err(|e| fail(e, mine, f))?;
+    let place = places
+        .place(f, Point2::new(u, w), 0.0)
+        .map_err(|e| fail(e, mine, f))?;
     Ok((place != Place::Outside).then_some(Touch {
         vertex: v,
         face: f,
@@ -1231,7 +1307,7 @@ fn triple_points(
     ops: &[Body],
     pairs: &[Pair],
     faces: &[FaceRef],
-    tree: &BoxTree,
+    (tree, places): (&BoxTree, &Places),
     scope: Scope,
     m: &Meter,
 ) -> Result<Vec<Triple>, Fail> {
@@ -1283,7 +1359,8 @@ fn triple_points(
                 };
                 for point in points {
                     let (u, v) = surface.project(point).param;
-                    let place = point_in_face(fb, f.face, Point2::new(u, v))
+                    let place = places
+                        .place(f, Point2::new(u, v), 0.0)
                         .map_err(|e| fail(e, p.a, f))?;
                     if place != Place::Outside {
                         out.push(Triple {
@@ -1659,16 +1736,22 @@ fn param_on(c: &Carrier, p: Point3, reach: f64) -> Option<f64> {
 
 /// Adds global vertex `g` at `p` to a carrier, at its projection.
 fn add_point(c: &mut Carrier, p: Point3, g: GvId, gvs: &[Gv]) {
+    if let Some(t) = new_point(c, p, g, gvs) {
+        c.points.push((t, g));
+    }
+}
+
+/// Where on a carrier the global vertex `g`, at `p`, lies, if it does and
+/// isn't there yet.
+fn new_point(c: &Carrier, p: Point3, g: GvId, gvs: &[Gv]) -> Option<f64> {
     if c.points.iter().any(|x| x.1 == g) {
-        return;
+        return None;
     }
     // A global vertex lies on a carrier within the vertex's own tolerance
     // too: one on a tolerant edge reaches an exact stretch beside it
     // (design 299).
     let reach = (c.tolerance.max(LINEAR_RESOLUTION) * 4.0 + SLACK).max(gvs[g].tolerance + SLACK);
-    if let Some(t) = param_on(c, p, reach) {
-        c.points.push((t, g));
-    }
+    param_on(c, p, reach)
 }
 
 /// The operands any of whose meetings with another holds a stretch the

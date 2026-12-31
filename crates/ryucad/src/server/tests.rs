@@ -100,6 +100,72 @@ fn every_mesh_answer_warns_of_a_references_unmeshed_faces() {
     }
 }
 
+/// #2360: a render drew a solid without a face that didn't mesh, and said
+/// nothing. It names the face, as a mesh answer does, and so does an
+/// assembly's, once for the occurrences that share the body; what is
+/// hidden is not said.
+#[test]
+fn a_render_says_which_faces_it_left_out() {
+    let (_dir, mut s) = crate::assembly::tests::project();
+    let render = |s: &mut Session, part: &str, hidden: &[&str]| -> Vec<Value> {
+        let req = Request::from_rpc(
+            "render",
+            Some(json!({"part": part, "view": "iso", "width": 64, "height": 48, "hidden": hidden})),
+        )
+        .unwrap();
+        let v = answer_live(s, None, None, req).unwrap().result;
+        v["warnings"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter(|w| w["code"] == "mesh_faults")
+            .cloned()
+            .collect()
+    };
+    for id in ["i", "j"] {
+        call(
+            &mut s,
+            "feature.add",
+            json!({"part": "frame", "type": "instance", "id": id, "of": "plate"}),
+        )
+        .unwrap();
+    }
+    assert!(render(&mut s, "plate", &[]).is_empty());
+    assert!(render(&mut s, "frame", &[]).is_empty());
+    let plate = Id::parse("plate", "part").unwrap();
+    let rebuilt = s.rebuilt(&plate).unwrap();
+    let (solid, b) = rebuilt
+        .features
+        .iter()
+        .find_map(|(_, o)| {
+            let (id, b) = o.as_ref().ok()?.solids().first()?.clone();
+            Some((id, b))
+        })
+        .unwrap();
+    let face = b.body.faces().next().unwrap();
+    let name = b.body.face(face).unwrap().name;
+    s.caches_mut().meshes_mut().fault_face(&b.hash, face);
+    let got = render(&mut s, "plate", &[]);
+    assert_eq!(got.len(), 1, "{got:?}");
+    assert_eq!(
+        got[0]["faces"],
+        json!([{"entity": format!("plate/{solid}/{name}"), "kind": "BadDomain"}])
+    );
+    // As the command line prints it: the message alone (#2417).
+    let printed = crate::cli::lifted(
+        &["ryucad", "render", "plate", "--out", "x.png"],
+        json!({"warnings": got}),
+    );
+    assert_eq!(printed.len(), 1);
+    let named = format!("plate/{solid}/{name} (BadDomain)");
+    assert!(printed[0].contains(&named), "{printed:?}");
+    assert_eq!(render(&mut s, "frame", &[]), got, "an assembly's");
+    let all = call(&mut s, "mesh.get", json!({"part": "plate"})).unwrap();
+    assert_eq!(all["warnings"], json!(got), "a mesh answer");
+    let hidden = format!("plate/{solid}");
+    assert!(render(&mut s, "plate", &[&hidden]).is_empty());
+}
+
 /// #400: a render stops once its geometry passes its budget, naming
 /// how many occurrences it drew; under a budget that holds it, it
 /// draws as before.
@@ -365,8 +431,9 @@ fn a_tagged_scene_names_every_face_edge_and_vertex() {
         &ryukei::geom::Rigid::IDENTITY,
         "p/b",
         &BTreeMap::new(),
-        (None, &BTreeMap::new(), None),
-        (false, true),
+        None,
+        (None, &BTreeMap::new(), None, "p"),
+        (false, true, false),
     );
     let t = g.tags.unwrap();
     assert_eq!(t.triangles.len(), 6, "a run of triangles per face");
@@ -381,6 +448,23 @@ fn a_tagged_scene_names_every_face_edge_and_vertex() {
             .iter()
             .all(|n| n.starts_with("p/b/") && n.len() == 4 + 32)
     );
+    // See-through, a face a compare paints stays opaque; the rest is
+    // glass, its edges with it.
+    let (name, red) = (t.names[0]["p/b/".len()..].to_owned(), [1.0, 0.0, 0.0]);
+    let mut g = crate::render::Geometry::default();
+    draw_body(
+        &mut g,
+        &m,
+        &ryukei::geom::Rigid::IDENTITY,
+        "p/b",
+        &BTreeMap::new(),
+        None,
+        (None, &BTreeMap::from([(name, red)]), None, "p"),
+        (false, true, true),
+    );
+    assert_eq!((g.triangles.len(), g.xray.len()), (2, 10));
+    assert!(g.triangles.iter().all(|t| t.color == red));
+    assert_eq!((g.lines.len(), g.xray_lines.len()), (0, 12));
 }
 
 #[test]
@@ -3783,6 +3867,7 @@ fn hello_registers_a_participant() {
         r["session"]["participants"],
         json!([{"id": id, "kind": "human", "name": "Dana", "status": null, "selection": [],
                 "camera": null, "highlights": [], "compare": null, "focus": null, "hidden": [],
+                "xray": false, "see_through": [],
                 "sections": [], "explode": null, "motion": null, "mode": "view",
                 "following": null, "orbit_about": null, "measure": null}])
     );
@@ -5908,9 +5993,9 @@ fn nested_inserts_occurrences_are_named_by_instance_path() {
         json!({"part": "d", "type": "instance", "id": "c1", "of": "c"}),
     );
     let d = must("inspect", json!({"part": "d"}));
-    let o = &d["occurrences"][0];
+    let (o, c) = (&d["occurrences"][0], &d["parts"][0]);
     assert_eq!(
-        (o["path"].as_str(), o["solids"][0]["solid"].as_str()),
+        (o["path"].as_str(), c["bodies"][0]["solid"].as_str()),
         (Some("c1"), Some("ib/ia/blk")),
         "{d}"
     );
@@ -6992,4 +7077,44 @@ fn no_effect_cuts_booleans_and_patterns_alike() {
         json!({"part": "p", "type": "pattern", "id": "pat", "features": ["h"],
                "direction": "x", "spacing": 30, "count": 2}),
     );
+}
+
+/// Nothing reshapes one instance of a part yet, so the odd place is
+/// made by hand: it keeps its own bodies, and the answer says so.
+#[test]
+fn a_place_unlike_its_part_keeps_its_own_bodies() {
+    use crate::assembly::tests::{place_in, project};
+    use crate::assembly::{Occurrence, path_text};
+    use crate::doc::assembly::Rev;
+    let (dir, mut s) = project();
+    let r = dir.path();
+    place_in(r, "frame", "b1", "bolt", json!("working"), [0.0; 3]);
+    place_in(r, "frame", "b2", "bolt", json!("working"), [0.02, 0.0, 0.0]);
+    place_in(r, "frame", "pl", "plate", json!("working"), [0.0; 3]);
+    s.refresh().unwrap();
+    let frame = Id::parse("frame", "part").unwrap();
+    let model = s.model(&frame, &Rev::Working).unwrap();
+    let mut places = model.occurrences.clone();
+    let at = |k: &str| places.iter().position(|o| path_text(&o.path) == k).unwrap();
+    let (odd, plate) = (at("b2"), at("pl"));
+    let sum =
+        |places: &[Occurrence]| super::view::summed_up(&frame, &places.iter().collect::<Vec<_>>());
+    let same = sum(&places);
+    places[odd].solids = places[plate].solids.clone();
+    let v = sum(&places);
+    assert_eq!(v["parts"], same["parts"], "the part's own are as they were");
+    let own = &v["occurrences"][odd];
+    let hash = |b: &Value| b[0]["hash"].clone();
+    let of = |part: &str| {
+        let parts = v["parts"].as_array().unwrap();
+        parts.iter().find(|p| p["part"] == part).unwrap()["bodies"].clone()
+    };
+    assert_eq!(own["bodies"], of("plate"), "{own}");
+    assert_ne!(hash(&own["bodies"]), hash(&of("bolt")));
+    for (k, o) in v["occurrences"].as_array().unwrap().iter().enumerate() {
+        assert_eq!(o.get("bodies").is_some(), k == odd, "{o}");
+    }
+    let says = "1 of the occurrences have bodies unlike their part's";
+    let detail = |v: &Value| v["detail"].as_str().unwrap().contains(says);
+    assert!(detail(&v) && !detail(&same), "{v}");
 }

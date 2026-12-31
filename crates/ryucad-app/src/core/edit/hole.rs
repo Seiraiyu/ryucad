@@ -189,6 +189,13 @@ impl FeatureForm for HoleForm {
     fn kind_dirty(&self) -> bool {
         self.dirty()
     }
+    fn kind_slots(&mut self) -> Vec<Slot<'_>> {
+        let mut out = slots(self.sizes.iter_mut().map(|(_, f)| f));
+        out.push((&mut self.depth).into());
+        out.push((&mut self.length).into());
+        out.push((&mut self.points).into());
+        out
+    }
     fn kind_revert(&mut self) {
         self.revert();
     }

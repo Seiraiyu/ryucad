@@ -3,9 +3,12 @@
 //! the model into ryueda's files, IDs and one logged change; the record
 //! ([`record`]) says what an import wrote and from what bytes.
 
+pub mod account;
+pub mod areas;
 pub mod board_only;
 pub mod carried;
 pub mod check;
+pub mod floors;
 pub mod ident;
 pub mod model;
 pub mod record;

@@ -10,7 +10,7 @@
 //! allowance) reads as the founder's until it is changed here, when the
 //! feature takes its own.
 
-use super::{Choice, FeatureForm, Field, Flag, Picks, claimed, text, texts};
+use super::{Choice, FeatureForm, Field, Flag, Picks, Slot, claimed, slots, text, texts};
 use ryucad::error::Error;
 use ryucad::proto::FeatureFields;
 use serde_json::{Value, json};
@@ -24,6 +24,10 @@ pub struct AllowanceForm {
 }
 
 impl AllowanceForm {
+    fn slots(&mut self) -> Vec<Slot<'_>> {
+        vec![(&mut self.form).into(), (&mut self.value).into()]
+    }
+
     fn from_show(name: &str, v: &Value, forms: &[&str]) -> AllowanceForm {
         let read = forms
             .iter()
@@ -65,6 +69,12 @@ pub struct ReliefForm {
 pub const RELIEFS: [&str; 4] = ["none", "rectangular", "obround", "tear"];
 
 impl ReliefForm {
+    fn slots(&mut self) -> Vec<Slot<'_>> {
+        let mut out = slots([&mut self.kind]);
+        out.extend(slots([&mut self.width, &mut self.depth]));
+        out
+    }
+
     fn from_show(name: &str, v: &Value) -> ReliefForm {
         ReliefForm {
             kind: Choice::new(
@@ -570,21 +580,6 @@ impl FormForm {
         self.places.chosen.clone_from(&self.places.read);
     }
 
-    /// Takes place `id` out, or puts it back, keeping the file's order
-    /// (a bead's path is a chain in order: `Picks::toggle` puts a place
-    /// back last).
-    pub fn toggle_place(&mut self, id: &str) {
-        let chosen = &self.places.chosen;
-        let kept: Vec<String> = self
-            .places
-            .options
-            .iter()
-            .filter(|o| (o.as_str() == id) != chosen.contains(o))
-            .cloned()
-            .collect();
-        self.places.chosen = kept;
-    }
-
     /// The place whose faces `id`'s row paints: itself, or for a bead
     /// (one place along its whole path) its path's first entity, as
     /// `form_at` names it.
@@ -961,6 +956,53 @@ impl FeatureForm for SheetMetalForm {
     fn kind_dirty(&self) -> bool {
         self.dirty()
     }
+    fn kind_slots(&mut self) -> Vec<Slot<'_>> {
+        let mut out: Vec<Slot> = Vec::new();
+        match self {
+            SheetMetalForm::BaseFlange(b) => {
+                out.extend(slots([&mut b.thickness, &mut b.radius]));
+                out.extend(b.allowance.slots());
+                out.extend(b.relief.slots());
+                out.extend(slots(&mut b.depth));
+                out.push((&mut b.reverse).into());
+                out.extend(slots(&mut b.symmetric));
+            }
+            SheetMetalForm::Flange(f) => {
+                out.extend(slots([&mut f.edges, &mut f.kept]));
+                out.extend(slots([&mut f.measured, &mut f.position]));
+                out.extend(slots([
+                    &mut f.angle,
+                    &mut f.length,
+                    &mut f.radius,
+                    &mut f.setback,
+                ]));
+                out.extend(f.relief.slots());
+                for e in &mut f.ends {
+                    out.push((&mut e.setback).into());
+                    out.extend(e.relief.iter_mut().flat_map(ReliefForm::slots));
+                }
+            }
+            SheetMetalForm::Unfold(u) => {
+                out.push((&mut u.keep_fixed).into());
+                out.extend(slots([&mut u.only, &mut u.kept]));
+                out.extend(u.allowance.slots());
+                let each = u.overrides.iter_mut();
+                out.extend(each.flat_map(|o| o.allowance.slots()));
+            }
+            SheetMetalForm::Refold(r) => out.push((&mut r.only).into()),
+            SheetMetalForm::Form(f) => {
+                out.extend(slots(f.sizes.iter_mut().map(|(_, x)| x)));
+                out.push((&mut f.radius).into());
+                out.extend(slots(&mut f.rotation));
+                out.extend(slots(&mut f.place_fields));
+                let choices = [&mut f.ramp, &mut f.open_side, &mut f.profile];
+                out.extend(slots(choices.into_iter().flatten()));
+                out.push((&mut f.direction).into());
+                out.push((&mut f.places).into());
+            }
+        }
+        out
+    }
     fn kind_revert(&mut self) {
         self.revert();
     }
@@ -1191,25 +1233,25 @@ mod tests {
         let shows = form_shows();
         // A bead's path keeps its order, an entity put back included.
         let mut bead = form_of(&shows[4]);
-        bead.toggle_place("a1");
+        bead.places.toggle("a1");
         assert_eq!(bead.places.chosen, ["l1", "l2"]);
         let sent = given(&SheetMetalForm::Form(Box::new(bead.clone())));
         assert_eq!(sent, json!({"path": "l1,l2"}));
-        bead.toggle_place("a1");
+        bead.places.toggle("a1");
         assert_eq!(bead.places.chosen, ["l1", "a1", "l2"]);
         assert!(!bead.dirty());
         // A bead is one place: every entity of its path shows its faces.
         assert_eq!(bead.site("l2"), "l1");
         // A cut-out's loops; a dimple's points.
         let mut cut = form_of(&shows[6]);
-        cut.toggle_place("c2");
+        cut.places.toggle("c2");
         assert_eq!(
             given(&SheetMetalForm::Form(Box::new(cut))),
             json!({"loops": ["c3"]})
         );
         let mut dimple = form_of(&shows[1]);
         assert_eq!(dimple.site("p5"), "p5");
-        dimple.toggle_place("p1");
+        dimple.places.toggle("p1");
         assert_eq!(
             given(&SheetMetalForm::Form(Box::new(dimple.clone()))),
             json!({"points": ["p5"]})

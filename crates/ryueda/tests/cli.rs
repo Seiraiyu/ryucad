@@ -326,6 +326,84 @@ fn open_starts_the_app_named_by_ryueda_app() {
     assert_eq!(v["error"]["code"], "app_not_installed");
 }
 
+/// #1904: a window that never came is said, in the app's own words; an
+/// app that ends well at once, or stays, is opened.
+#[test]
+fn open_refuses_with_the_apps_own_message() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    std::fs::create_dir_all(&run).unwrap();
+    let open = |name: &str, unix: &str, windows: &str| {
+        let app = if cfg!(windows) {
+            let p = dir.path().join(format!("{name}.cmd"));
+            std::fs::write(&p, windows).unwrap();
+            p
+        } else {
+            let p = dir.path().join(name);
+            #[cfg(unix)]
+            ryu_doc::testing::write_program(&p, unix);
+            let _ = unix;
+            p
+        };
+        let out = ryueda(&run)
+            .current_dir(dir.path())
+            .env("RYUEDA_APP", &app)
+            .args(["open"])
+            .output()
+            .unwrap();
+        parse(out, dir.path())
+    };
+    let (code, v) = open(
+        "says",
+        "#!/bin/sh\necho 'some warning' >&2\necho \"ryueda-app: No display to open a window on ($RYUEDA_OPENED_BY)\" >&2\nexit 1\n",
+        "@echo some warning 1>&2\r\n@echo ryueda-app: No display to open a window on (%RYUEDA_OPENED_BY%) 1>&2\r\n@exit /b 1\r\n",
+    );
+    assert_eq!(code, 4, "{v}");
+    let e = &v["error"];
+    assert_eq!(e["code"], "app_failed", "{v}");
+    assert_eq!(e["message"], "No display to open a window on (cli)", "{v}");
+    assert_eq!(e["details"]["exit_code"], 1, "{v}");
+    let (code, v) = open("mute", "#!/bin/sh\nexit 7\n", "@exit /b 7\r\n");
+    assert_eq!(code, 4, "{v}");
+    assert_eq!(
+        v["error"]["message"], "ryueda-app exited at once (code 7)",
+        "{v}"
+    );
+    let (code, v) = open("hands-over", "#!/bin/sh\nexit 0\n", "@exit /b 0\r\n");
+    assert_eq!(code, 0, "{v}");
+    // One that stays: opened after the wait, still running, and still
+    // able to write to its stderr.
+    let done = dir.path().join("done");
+    let (code, v) = open(
+        "stays",
+        &format!(
+            "#!/bin/sh\nsleep 4\necho late >&2 && echo yes > '{}'\n",
+            done.display()
+        ),
+        &format!(
+            "@ping -n 5 127.0.0.1 >nul\r\n@echo late 1>&2\r\n@echo yes> \"{}\"\r\n",
+            done.display()
+        ),
+    );
+    assert_eq!(code, 0, "{v}");
+    assert_eq!(v["result"]["opened"], "new");
+    assert!(!done.exists(), "open waited for the app to end");
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while !done.is_file() {
+        assert!(std::time::Instant::now() < end, "the app was stopped");
+        std::thread::sleep(std::time::Duration::from_millis(50));
+    }
+    #[cfg(unix)]
+    assert!(
+        std::fs::read_dir(&run).unwrap().all(|f| !f
+            .unwrap()
+            .file_name()
+            .to_string_lossy()
+            .starts_with("open")),
+        "the app's stderr file is left behind"
+    );
+}
+
 #[test]
 fn version_names_ryueda() {
     let out = Command::cargo_bin("ryueda")
@@ -656,6 +734,70 @@ fn undo_runs_dry() {
     assert_ne!(ryueda_files(&p.daemon.join("board")), before);
 }
 
+/// #2566: these wrote unlisted, so undo had nothing of theirs to undo.
+#[test]
+fn title_blocks_and_locks_run_dry_and_undo() {
+    let p = Pair::with_resistor();
+    let organisation = "{\"format\":1,\"kind\":\"ryueda.style\"}\n";
+    p.write("passives/style.json", organisation);
+    p.write(
+        "board/acme.json",
+        r#"{"name": "Acme", "variants": {"first": {"size": [100000000, 20000000], "cells": [{"rect": [0, 0, 60000000, 20000000], "label": "TITLE", "text": "{title}", "size": 3500000}]}}}"#,
+    );
+    // Each written with its --dry-run (`every_write_has_a_dry_run_entry`),
+    // then run without it.
+    let steps: [(&str, &[&str]); 6] = [
+        (
+            "board",
+            &[
+                "title-block",
+                "put",
+                "acme",
+                "--json",
+                "@acme.json",
+                "--dry-run",
+            ],
+        ),
+        (
+            "board",
+            &["style", "title-block", "set", "title=T", "--dry-run"],
+        ),
+        (
+            "board",
+            &["style", "title-block", "unset", "title", "--dry-run"],
+        ),
+        ("board", &["title-block", "remove", "acme", "--dry-run"]),
+        (
+            "passives",
+            &["style", "lock", "title_block.organisation", "--dry-run"],
+        ),
+        (
+            "passives",
+            &["style", "unlock", "title_block.organisation", "--dry-run"],
+        ),
+    ];
+    for (sub, dry) in steps {
+        let args = &dry[..dry.len() - 1];
+        let run = |args: &[&str]| {
+            let (code, v) = p.run_in(&p.daemon, sub, args);
+            assert_eq!(code, 0, "{args:?}: {v}");
+            v["result"].clone()
+        };
+        let files = || ryueda_files(&p.daemon.join(sub));
+        let before = files();
+        let v = run(dry);
+        assert_eq!(v["dry_run"], json!(true), "{args:?}: {v}");
+        assert!(files() == before, "{args:?} --dry-run wrote");
+        run(args);
+        let after = files();
+        assert!(after != before, "{args:?} wrote nothing");
+        run(&["undo"]);
+        assert!(files() == before, "undo left something of {args:?}");
+        run(&["redo"]);
+        assert!(files() == after, "redo left out something of {args:?}");
+    }
+}
+
 /// ryueda 15.A: a library write that moves a board's DRC answers each
 /// board's delta in `checks.boards`; any write answers `checks`.
 #[test]
@@ -877,6 +1019,34 @@ const WRITES: &[(&str, Dry)] = &[
     (
         "style.palette",
         Dry::Run(&["style", "palette", "set", "accent", "#ff0000/#ff8888"]),
+    ),
+    (
+        "style.lock",
+        Dry::Covered(
+            "title_blocks_and_locks_run_dry_and_undo",
+            &["style", "lock"],
+        ),
+    ),
+    (
+        "style.title_block.set",
+        Dry::Covered(
+            "title_blocks_and_locks_run_dry_and_undo",
+            &["style", "title-block", "set"],
+        ),
+    ),
+    (
+        "title_block.put",
+        Dry::Covered(
+            "title_blocks_and_locks_run_dry_and_undo",
+            &["title-block", "put"],
+        ),
+    ),
+    (
+        "title_block.remove",
+        Dry::Covered(
+            "title_blocks_and_locks_run_dry_and_undo",
+            &["title-block", "remove"],
+        ),
     ),
     ("rail.delete", Dry::Run(&["rail", "delete", "spare_rail"])),
     (
@@ -1900,10 +2070,27 @@ fn a_batch_is_judged_on_its_end_state() {
 #[cfg(unix)]
 #[test]
 fn ctrl_c_cancels_a_batch_and_writes_nothing() {
+    cancelled_batch(true);
+}
+
+/// #2587: and here, when no daemon could be reached.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_cancels_a_batch_that_fell_back_to_this_process() {
+    cancelled_batch(false);
+}
+
+#[cfg(unix)]
+fn cancelled_batch(reached: bool) {
     use std::io::{BufRead, Read, Write};
     let p = Pair::breakout();
+    // A runtime folder that can't be created: no daemon is possible.
+    let run = match reached {
+        true => p.run.clone(),
+        false => p.daemon.join("board/ryueda.json/run"),
+    };
     let before = ryueda_files(&p.daemon.join("board"));
-    let mut child = ryueda_std(&p.run)
+    let mut child = ryueda_std(&run)
         .current_dir(p.daemon.join("board"))
         .args(["batch", "-", "--progress"])
         .stdin(std::process::Stdio::piped())
@@ -1933,8 +2120,12 @@ fn ctrl_c_cancels_a_batch_and_writes_nothing() {
     // before it was sent (#2135); a fixed wait raced a loaded machine.
     let mut said = std::io::BufReader::new(child.stderr.take().unwrap());
     let mut line = String::new();
-    said.read_line(&mut line).unwrap();
-    assert!(line.starts_with("batch: "), "no progress first: {line:?}");
+    // Where no runtime folder can be made, a warning of the write lock's
+    // comes before it.
+    while !line.starts_with("batch: ") {
+        line.clear();
+        assert!(said.read_line(&mut line).unwrap() > 0, "no progress");
+    }
     unsafe { libc::kill(child.id() as i32, libc::SIGINT) };
     let rest = std::thread::spawn(move || {
         let mut rest = String::new();
@@ -1950,8 +2141,145 @@ fn ctrl_c_cancels_a_batch_and_writes_nothing() {
     );
     let (code, v) = parse(out, &p.daemon);
     assert_eq!(v["error"]["code"], json!("cancelled"), "{v}");
+    // The batch's own answer, not the CLI's once it has waited 5 s for one.
+    assert_eq!(v["error"]["details"]["answered"], Value::Null, "{v}");
     assert_eq!(code, 4, "{v}");
     assert_eq!(ryueda_files(&p.daemon.join("board")), before);
+}
+
+/// A command held at a point of its request (`ryu_session`'s
+/// `TEST_PAUSE_VAR`), and what its stderr says from there.
+#[cfg(unix)]
+struct Held {
+    child: std::process::Child,
+    err: std::io::BufReader<std::process::ChildStderr>,
+    hold: PathBuf,
+}
+
+#[cfg(unix)]
+impl Held {
+    /// `cmd` once it is `at` (`check`, its first boundary, or `write`).
+    fn at(at: &str, mut cmd: std::process::Command, hold: PathBuf) -> Held {
+        cmd.env("RYU_SESSION_TEST_PAUSE", format!("{at}:{}", hold.display()));
+        if at == "write" {
+            // The wait for a cancel is over long before the write is.
+            cmd.env("RYU_SESSION_TEST_CANCEL_WAIT", "1");
+        }
+        let mut child = cmd
+            .stdout(std::process::Stdio::piped())
+            .stderr(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        while !hold.exists() {
+            assert!(child.try_wait().unwrap().is_none(), "it never got to {at}");
+            std::thread::sleep(std::time::Duration::from_millis(1));
+        }
+        let err = std::io::BufReader::new(child.stderr.take().unwrap());
+        Held { child, err, hold }
+    }
+
+    fn interrupt(&self) {
+        // SAFETY: a signal to a child this test spawned.
+        let sent = unsafe { libc::kill(i32::try_from(self.child.id()).unwrap(), libc::SIGINT) };
+        assert_eq!(sent, 0);
+    }
+
+    /// Reads stderr up to a line with `text`.
+    fn says(&mut self, text: &str) {
+        use std::io::BufRead;
+        let mut all = String::new();
+        while !all.contains(text) {
+            assert!(
+                self.err.read_line(&mut all).unwrap() > 0,
+                "no {text:?} in {all:?}"
+            );
+        }
+    }
+
+    /// Its exit code and answer, let go.
+    fn ends(self) -> (i32, Value) {
+        let _ = fs::remove_file(&self.hold);
+        let out = self.child.wait_with_output().unwrap();
+        let v = serde_json::from_slice(&out.stdout).unwrap_or_default();
+        (out.status.code().unwrap(), v)
+    }
+}
+
+/// #2587: Ctrl+C on a batch run in the CLI's own process, asked for or
+/// because no daemon could be reached. Before it writes it is cancelled
+/// and the project is as it was; once it writes it is waited for and
+/// finishes whole; a second Ctrl+C stops it.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_on_a_batch_run_in_process() {
+    for fell_back in [false, true] {
+        let p = Pair::breakout();
+        let op = |n: &str| {
+            json!({"method": "net.add",
+                   "params": {"block": "breakout", "name": n, "id": n.to_lowercase()}})
+        };
+        p.write("board/ops.json", &json!([op("N1"), op("N2")]).to_string());
+        let (here, there) = (p.direct.join("board"), p.daemon.join("board"));
+        let before = ryueda_files(&here);
+        let there_before = ryueda_files(&there);
+        let hold = p.run.with_file_name("hold");
+        let held = |at: &str| {
+            let run = match fell_back {
+                // A runtime folder that can't be created.
+                true => here.join("ryueda.json/run"),
+                false => p.run.clone(),
+            };
+            let mut cmd = ryueda_std(&run);
+            cmd.current_dir(&here).args(["batch", "ops.json"]);
+            cmd.env("RYUEDA_CONFIG_DIR", p.run.with_file_name("config"))
+                .env("RYUEDA_CACHE_DIR", p.run.with_file_name("cache"));
+            if !fell_back {
+                cmd.env("RYUEDA_NO_DAEMON", "1");
+            }
+            Held::at(at, cmd, hold.clone())
+        };
+        let h = held("check");
+        h.interrupt();
+        // It goes on by itself once cancelled.
+        let out = h.child.wait_with_output().unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(
+            (out.status.code(), &v["error"]["code"]),
+            (Some(4), &json!("cancelled"))
+        );
+        assert_eq!(ryueda_files(&here), before);
+        fs::remove_file(&hold).unwrap();
+
+        let mut h = held("write");
+        h.interrupt();
+        h.says("waiting for it to finish");
+        h.interrupt();
+        h.says("some files may have been changed; `ryueda doctor`");
+        assert_eq!(h.child.wait().unwrap().code(), Some(130));
+        fs::remove_file(&hold).unwrap();
+
+        let mut h = held("write");
+        h.interrupt();
+        h.says("waiting for it to finish");
+        let (code, v) = h.ends();
+        assert_eq!((code, &v["ok"]), (0, &json!(true)), "{v}");
+        assert_eq!(
+            v["warnings"].as_array().unwrap().len(),
+            usize::from(fell_back),
+            "{v}"
+        );
+        // What the same batch leaves when nothing interrupts it.
+        assert_eq!(p.run_in(&p.daemon, "board", &["batch", "ops.json"]).0, 0);
+        let changed = |at: &Path, was: &std::collections::BTreeMap<String, Vec<u8>>| {
+            let mut now = ryueda_files(at);
+            assert!(was.keys().all(|k| now.contains_key(k)));
+            now.retain(|k, v| was.get(k) != Some(v));
+            now
+        };
+        let made = changed(&here, &before);
+        assert_eq!(made, changed(&there, &there_before));
+        assert!(!made.is_empty());
+    }
 }
 
 /// `batch --progress` says which op it is at (#2135), through a daemon and
@@ -2497,7 +2825,8 @@ fn the_clis_absolute_paths_are_the_path_params() {
 fn every_write_has_a_dry_run_entry() {
     let proto = include_str!("../src/proto.rs");
     let at = proto.find("    pub fn mutates(&self) -> bool {").unwrap();
-    let body = &proto[at..at + proto[at..].find("\n    }\n").unwrap()];
+    // The writes come first; the reads are named after them (#2566).
+    let body = &proto[at..at + proto[at..].find("// These read.").unwrap()];
     let mut renames = std::collections::BTreeMap::new();
     let lines: Vec<&str> = proto.lines().collect();
     for (i, l) in lines.iter().enumerate() {
@@ -10979,6 +11308,46 @@ fn boards_render_to_png_and_svg() {
     );
 }
 
+/// `--layer a,b` draws what `--layer a --layer b` draws (#2033).
+#[test]
+fn board_render_layers_come_by_commas_or_repeats() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    p.ok(&["board", "place", "main", "U1", "--at", "10,10"]);
+    let repeated = p.ok(&[
+        "board",
+        "render",
+        "main",
+        "--out",
+        "repeated.svg",
+        "--layer",
+        "copper.top",
+        "--layer",
+        "outline",
+    ]);
+    assert_eq!(repeated["layers"], json!(["copper.top", "outline"]));
+    let commas = p.ok(&[
+        "board",
+        "render",
+        "main",
+        "--out",
+        "commas.svg",
+        "--layer",
+        "copper.top,outline",
+    ]);
+    assert_eq!(commas["layers"], repeated["layers"]);
+    for top in [&p.direct, &p.daemon] {
+        let read = |name: &str| fs::read(top.join("board").join(name)).unwrap();
+        assert!(
+            read("commas.svg") == read("repeated.svg"),
+            "the two renders differ in {}",
+            top.display()
+        );
+    }
+}
+
 #[test]
 fn routes_are_added_edited_and_deleted_from_the_cli() {
     let p = Pair::breakout();
@@ -11995,6 +12364,70 @@ fn brief_answers_count_by_code_and_show_five() {
     );
     assert!(short["findings"].as_array().unwrap().len() <= 5);
     assert_eq!(short["counts"], full["counts"]);
+}
+
+/// #2000: a write says which of the findings it added are errors, by code,
+/// and whether an export would refuse the board it leaves; `board export`
+/// then does as it said. The dry run's `ok` stays true either way.
+#[test]
+fn a_write_counts_the_errors_it_adds_and_says_what_export_would_do() {
+    let p = Pair::buck_board();
+    let board = p.ok(&["board", "list"])["boards"][0]["id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let show = p.ok(&["board", "show", &board]);
+    let u1 = show["occurrences"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|x| x["refdes"] == "U1")
+        .unwrap()["placement"]["at"]
+        .clone();
+    let mm = |i: usize| u1[i].as_i64().unwrap() as f64 / 1e6;
+    let onto = format!("{},{}", mm(0), mm(1));
+    // The board as it is: nothing added, and it exports.
+    let d = p.ok(&["board", "edit", &board, "--name", "Other", "--dry-run"])["drc"].clone();
+    assert_eq!(d["added_errors"]["count"], 0, "{d}");
+    assert_eq!(d["export"], "ok", "{d}");
+    p.ok(&["board", "export", &board, "--out", "fab"]);
+    // C1 put where U1 is: errors, and the counts are the list's own.
+    for brief in [false, true] {
+        let mut args = vec!["board", "place", &board, "C1", "--at", &onto, "--dry-run"];
+        if brief {
+            args.push("--brief");
+        }
+        let d = p.ok(&args)["drc"].clone();
+        let n = d["added_errors"]["count"].as_u64().unwrap();
+        assert!(n > 0, "{d}");
+        let codes = d["added_errors"]["codes"].as_object().unwrap();
+        assert_eq!(codes.values().map(|v| v.as_u64().unwrap()).sum::<u64>(), n);
+        assert_eq!(d["export"], "refused", "{d}");
+        if !brief {
+            let listed = d["added"].as_array().unwrap();
+            let errors = listed.iter().filter(|f| f["severity"] == "error").count();
+            assert_eq!(errors as u64, n, "{d}");
+        }
+    }
+    p.ok(&[
+        "board",
+        "place",
+        &board,
+        "C1",
+        "--at",
+        &onto,
+        "--allow-errors",
+    ]);
+    p.fails(
+        &["board", "export", &board, "--out", "fab"],
+        "drc_failed",
+        1,
+    );
+    // A write that adds none, on a board that still has them: no added
+    // error, and an export is refused all the same.
+    let d = p.ok(&["board", "edit", &board, "--name", "Other"])["drc"].clone();
+    assert_eq!(d["added_errors"], json!({"count": 0, "codes": {}}), "{d}");
+    assert_eq!(d["export"], "refused", "{d}");
 }
 
 /// #1363: a brief write's `by_code` counts every finding its totals count,
@@ -13233,18 +13666,123 @@ fn the_rp2040_board_is_routed_clean_and_exports() {
     }
 }
 
+/// ryueda 27.D: 85 connections of three states of the RP2040, each routed
+/// alone as `board route` does by itself: laid, and in all no longer and
+/// with no more bends than a little over what they take (361 bends,
+/// 1,160 mm, 10 vias). DRC passes a route that weaves and doubles back
+/// (445 bends and 1,187 mm once), so only the totals show it.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test cli the_rp2040s_connections_route"
+)]
+fn the_rp2040s_connections_route_without_weaving() {
+    let one = |name: &str| {
+        let p = Pair::fixture(name);
+        let run = |args: &[&str]| p.run_in(&p.daemon, "board", args).1;
+        let board = rp2040_board::BOARD;
+        let nets = run(&["board", "ratsnest", board]);
+        let mut seen: std::collections::BTreeMap<String, usize> = Default::default();
+        let mut sum = [0usize; 4];
+        let mut length = 0i64;
+        for c in (nets["result"]["connections"].as_array().unwrap().iter()).take(40) {
+            let net = c["net"].as_str().unwrap();
+            let k = seen.entry(net.to_owned()).or_default();
+            let v = run(&[
+                "board",
+                "route",
+                board,
+                "--connection",
+                &format!("ratsnest:{net}:{k}"),
+                "--width",
+                "0.15",
+                "--dry-run",
+            ]);
+            *k += 1;
+            if v["ok"] != json!(true) {
+                assert_eq!(v["error"]["code"], "route_blocked", "{name} {net}: {v}");
+                continue;
+            }
+            let r = &v["result"];
+            let bends: usize = (r["tracks"].as_array().unwrap().iter())
+                .map(|t| t["track"]["points"].as_array().unwrap().len() - 2)
+                .sum();
+            let long: i64 = (r["length_nm"].as_object().unwrap().values())
+                .map(|l| l.as_i64().unwrap())
+                .sum();
+            let vias = r["vias"].as_array().map_or(0, Vec::len);
+            let acute = r["checks"]["boards"][0]["drc"]["added"]
+                .to_string()
+                .matches("copper_acute_angle")
+                .count();
+            println!("{name} {net}: {bends} bends, {vias} vias, {long} nm, {acute} acute");
+            for (s, n) in sum.iter_mut().zip([1, bends, vias, acute]) {
+                *s += n;
+            }
+            length += long;
+        }
+        (sum, length)
+    };
+    let (mut sum, mut length) = ([0usize; 4], 0i64);
+    std::thread::scope(|s| {
+        let runs = ["rp2040-round", "rp2040-searched-open", "rp2040-tc-placed"]
+            .map(|name| s.spawn(move || one(name)));
+        for r in runs {
+            let (n, l) = r.join().unwrap();
+            for (s, n) in sum.iter_mut().zip(n) {
+                *s += n;
+            }
+            length += l;
+        }
+    });
+    let [laid, bends, vias, acute] = sum;
+    let all = format!("{laid} laid, {bends} bends, {vias} vias, {length} nm, {acute} acute");
+    println!("{all}");
+    assert_eq!(laid, 85, "{all}");
+    assert_eq!(acute, 0, "{all}");
+    assert!(bends <= 420, "{all}");
+    assert!(length <= 1_180_000_000, "{all}");
+    assert!(vias <= 20, "{all}");
+}
+
+/// ryueda 27.D: a route past a connector's row of pins doesn't thread them
+/// one by one and double back; the walk stops there and the search finds
+/// the way (11 bends, 30.7 mm; threaded, it was 33 bends and 37.4 mm).
+#[test]
+fn a_route_past_a_row_of_pins_does_not_thread_them() {
+    let p = Pair::fixture("rp2040-round");
+    let v = p.ok(&[
+        "board",
+        "route",
+        rp2040_board::BOARD,
+        "--connection",
+        "ratsnest:gpio18:0",
+        "--width",
+        "0.15",
+        "--dry-run",
+    ]);
+    let bends: usize = (v["tracks"].as_array().unwrap().iter())
+        .map(|t| t["track"]["points"].as_array().unwrap().len() - 2)
+        .sum();
+    assert!(bends <= 15, "{bends} bends: {}", v["tracks"]);
+    let added = &v["checks"]["boards"][0]["drc"]["added"];
+    assert!(!added.to_string().contains("copper_acute_angle"), "{added}");
+}
+
 /// The four warnings 8.D's routed RP2040 carries since ryueda 22.B added
 /// The RP2040's warnings under ryueda 16.D's default rules, by code: what
 /// 16.F's router is to clear (#1883).
 const RP2040_16D: &[(&str, usize)] = &[
-    ("copper_acute_angle", 9),
-    ("smd_entry", 39),
+    ("copper_acute_angle", 7),
+    ("smd_entry", 37),
     ("smd_neck", 2),
     // 29 since ryueda 16.E: the router keeps off parts' courtyards, so
     // r40's search (C2/1 to via/v23) takes a path whose first corner is
     // 127 µm from C2/1; and r207's (D3/2 to via/v3led) bends near D3/2
-    // now that v3led sits clear of J6.
-    ("smd_to_corner", 29),
+    // now that v3led sits clear of J6. 24 since ryueda 27.D, with two
+    // fewer acute angles and pad entries: `--corners 90` leaves no
+    // diagonal beside a pad.
+    ("smd_to_corner", 24),
     ("smd_to_plane", 4),
 ];
 
@@ -13262,7 +13800,7 @@ const RP2040_UNDER_PART: &[(&str, usize)] = &[
 
 /// `drc_connect_off_centre` (#1664): each by its message, sorted.
 const RP2040_OFF_CENTRE: [&str; 4] = [
-    "drc_connect_off_centre track r112-0 touches vdosv2vn6l:J7/1 on bottom 762 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r112-0 touches vdosv2vn6l:J7/1 on bottom 1708 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
     "drc_connect_off_centre track r114-0 touches vdosv2vn6l:C13/1 on top 3257 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
     "drc_connect_off_centre track r218-0 touches vdosv2vn6l:J6/6@p6 on top 600 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
     "drc_connect_off_centre track r219-0 touches vdosv2vn6l:J6/6@p13 on top 600 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
@@ -13880,26 +14418,200 @@ fn the_rounds_usage_is_taken_or_explained() {
     let a = p.ok(&["board", "describe", id, "U2"]);
     let b = p.ok(&["board", "describe", id, "--ref", "U2"]);
     assert_eq!(a, b);
-    let (_, v) = p.both_in(
+    // ryueda 27.D (#1998): a point does for a part's --near, the places
+    // nearest it first. It was refused, "a part or pad".
+    let v = p.ok(&[
         "board",
-        &[
-            "board",
-            "find-site",
-            id,
-            "--part",
-            "R10",
-            "--near",
-            "28.4,12.8",
-        ],
-    );
-    assert_eq!(v["error"]["code"], "invalid_param", "{v}");
-    assert!(
-        v["error"]["message"]
-            .as_str()
-            .unwrap()
-            .contains("part or pad"),
-        "{v}"
-    );
+        "find-site",
+        id,
+        "--part",
+        "R10",
+        "--near",
+        "28.4,12.8",
+    ]);
+    let far: Vec<i64> = (v["sites"].as_array().unwrap().iter())
+        .filter(|s| s["legal"] == true)
+        .map(|s| {
+            let d = |i: usize, c: i64| (s["at"][i].as_i64().unwrap() - c) as f64;
+            let nm = ryu_math::hypot(d(0, 28_400_000), d(1, 12_800_000)).round() as i64;
+            assert_eq!(s["distance_nm"], nm, "{s}");
+            nm
+        })
+        .collect();
+    assert!(far.len() >= 3 && far.is_sorted(), "{v}");
+    assert!(far[0] <= 5_000_000, "{v}");
+}
+
+/// The dry run of each site `find-site` offers `part`, its current place
+/// left out.
+fn sites_placed(p: &Pair, id: &str, part: &str, near: &str) -> Vec<Value> {
+    let v = p.ok(&["board", "find-site", id, "--part", part, "--near", near]);
+    (v["sites"].as_array().unwrap().iter())
+        .filter(|s| s["current"] != true && s["legal"] == true)
+        .map(|s| {
+            let ops = s["ops"].to_string();
+            p.ok(&["--dry-run", "board", "place", id, "--ops", &ops])
+        })
+        .collect()
+}
+
+/// ryueda 27.D (#1914): copper shorted to the part's net away from the
+/// part names the part's pad, wherever it stands: that is no fault of a
+/// site's, and find-site offered none. A short the part's own place makes
+/// is still its fault.
+#[test]
+fn find_site_part_is_judged_by_what_it_adds() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let v = p.ok(&[
+        "board",
+        "track",
+        "add",
+        id,
+        "--net",
+        "ss",
+        "--layer",
+        "top",
+        "--path",
+        "11.35,7.095",
+        "11.35,8.365",
+        "--width",
+        "0.2",
+        "--allow-errors",
+    ]);
+    let short = &v["drc"]["added"][0];
+    assert_eq!(short["code"], "net_short", "{v}");
+    assert!(short["refs"].to_string().contains(":C4/2"), "{v}");
+    // Each passes the guard too: what is left is C4's own connection
+    // open, and the short, now named without C4.
+    let placed = sites_placed(&p, id, "C4", "U1");
+    assert!(placed.len() >= 3, "{placed:?}");
+    for v in &placed {
+        let codes = &v["drc"]["added_errors"]["codes"];
+        assert_eq!(*codes, json!({"net_open": 1, "net_short": 1}), "{v}");
+    }
+    // C4 on R1's pads, joining their nets itself.
+    let r1 = "25,7";
+    p.ok(&["board", "place", id, "C4", "--at", r1, "--allow-errors"]);
+    let v = p.ok(&["board", "find-site", id, "--part", "C4", "--near", "U1"]);
+    let sites = v["sites"].as_array().unwrap();
+    let cur = sites.iter().find(|s| s["current"] == true).unwrap();
+    assert_eq!(cur["legal"], false, "{v}");
+    assert!(cur["findings"].to_string().contains("net_short"), "{v}");
+    assert!(sites.iter().any(|s| s["legal"] == true), "{v}");
+}
+
+/// ryueda 27.D (#1914): with nowhere to go, find-site says what stopped
+/// the places it tried, each counted once: a placed part beside its
+/// current place, an unplaced one in `site_none`, and a via too.
+#[test]
+fn find_site_says_what_blocked_every_place() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    let counted = |v: &Value| {
+        let b = v["blocked"].as_array().unwrap().clone();
+        let n: Vec<u64> = b.iter().map(|x| x["count"].as_u64().unwrap()).collect();
+        assert!(n.is_sorted_by(|a, b| a >= b), "{v}");
+        assert_eq!(n.iter().sum::<u64>(), v["tried"].as_u64().unwrap(), "{v}");
+        for x in &b {
+            assert!(
+                (1..=3).contains(&x["refs"].as_array().unwrap().len()),
+                "{v}"
+            );
+        }
+        b.iter()
+            .map(|x| x["code"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    // Between J4's courtyard and the board's edge.
+    let ask = [
+        "board",
+        "find-site",
+        id,
+        "--part",
+        "C4",
+        "--near",
+        "J4",
+        "--within",
+        "0.1",
+    ];
+    let v = p.ok(&ask);
+    assert_eq!(v["sites"].as_array().unwrap().len(), 1, "{v}");
+    let codes = counted(&v);
+    for c in ["drc_edge_clearance", "drc_courtyard_overlap"] {
+        assert!(codes.iter().any(|x| x == c), "{c}: {v}");
+    }
+    p.ok(&["board", "unplace", id, "C4"]);
+    let e = p.fails(&ask, "site_none", 1);
+    assert_eq!(counted(&e["details"]), codes, "{e}");
+    // Under U1, whose own pad is another net's.
+    let via = [
+        "board",
+        "find-site",
+        id,
+        "--via",
+        "--net",
+        "ss",
+        "--near",
+        "14,9",
+        "--within",
+        "0.6",
+    ];
+    let e = p.fails(&via, "site_none", 1);
+    assert_eq!(counted(&e["details"]), ["drc_clearance"], "{e}");
+    assert_eq!(e["details"]["blocked_by"], json!([format!("{id}:U1/9")]));
+}
+
+/// ryueda 27.D (#1998): find-site offers no via that would void another
+/// net's controlled reference, as `board route` refuses: on the routed
+/// RP2040 one of C11/1's five, at (19.25, 11.4), did.
+#[test]
+fn find_site_vias_keep_other_nets_references() {
+    let p = Pair::fixture("rp2040-round");
+    let id = rp2040_board::BOARD;
+    let net = "rail:v3v3";
+    let pads = p.ok(&[
+        "board",
+        "find-site",
+        id,
+        "--via",
+        "--net",
+        net,
+        "--for",
+        "C11/1",
+        "--count",
+        "8",
+    ]);
+    let sites = pads["sites"].as_array().unwrap();
+    assert!(sites.len() >= 4, "{pads}");
+    for s in sites {
+        assert_ne!(s["at"], json!([19_250_000, 11_400_000]), "{pads}");
+        let ops = s["ops"].to_string();
+        p.ok(&["--dry-run", "board", "route", id, "--ops", &ops]);
+    }
+}
+
+/// ryueda 27.D (#1998): no site beside a close neighbour overlaps its
+/// courtyard once placed. The issue's overlap was never seen again; this
+/// keeps it so.
+#[test]
+fn find_site_parts_overlap_no_courtyard() {
+    let p = Pair::fixture("rp2040-placed");
+    let id = rp2040_board::BOARD;
+    let mut some = 0;
+    for part in ["C11", "C16", "R9"] {
+        for v in sites_placed(&p, id, part, "U3") {
+            assert!(
+                !v["drc"]["added"]
+                    .to_string()
+                    .contains("drc_courtyard_overlap"),
+                "{v}"
+            );
+            assert_eq!(v["drc"]["added_errors"]["count"], 0, "{v}");
+            some += 1;
+        }
+    }
+    assert!(some > 0, "no site to place");
 }
 
 /// ryueda 24.A (#1708, design 1731): round 3's connections searched
@@ -14211,11 +14923,21 @@ fn a_route_necks_between_pins_by_the_rule() {
         "--layer",
         "top",
         "--width",
-        "0.4",
+        "0.5",
         "--search",
         "off",
     ];
-    p.fails(&ask, "route_blocked", 1);
+    // #1999: one pad in the way: what its copper asks, by which rule, and
+    // what the route had: U3's 0.4 mm pitch less half a pad and half of it.
+    let e = p.fails(&ask, "route_blocked", 1);
+    let short = &e["details"]["shortfall"];
+    assert_eq!(short["what"], "copper", "{e}");
+    assert_eq!(
+        (&short["had_nm"], &short["needed_nm"], &short["short_nm"]),
+        (&json!(50_000), &json!(90_000), &json!(40_000)),
+        "{e}"
+    );
+    assert_eq!(short["clearance"]["source"], "preset", "{e}");
     p.ok(&["board", "rules", "set", id, "neck=width=0.15,length=3"]);
     let v = p.ok(&ask);
     let t = v["tracks"].as_array().unwrap();
@@ -14223,19 +14945,115 @@ fn a_route_necks_between_pins_by_the_rule() {
         .iter()
         .map(|x| x["track"]["width_nm"].as_i64().unwrap())
         .collect();
-    assert_eq!(widths, [400_000, 150_000, 400_000], "{v}");
-    let narrow = t[1]["length_nm"].as_i64().unwrap();
+    // Narrow out of U3's row, and once more between J5's pins.
+    assert_eq!(widths, [150_000, 500_000, 150_000, 500_000], "{v}");
+    let narrow = (t.iter())
+        .filter(|x| x["track"]["width_nm"] == 150_000)
+        .map(|x| x["length_nm"].as_i64().unwrap())
+        .sum::<i64>();
     assert!(narrow > 0 && narrow <= 3_000_000, "{v}");
     // A neck shorter than the stretch the full width can't pass: refused.
     p.ok(&["board", "rules", "set", id, "neck=width=0.15,length=0.5"]);
     p.fails(&ask, "route_blocked", 1);
 }
 
+/// #1999: a track refused beside one unplated hole on an inner layer
+/// says the hole clearance it was held to, by which rule, and the room it
+/// had, both as `board measure` gives them; at the figure it is laid. (The
+/// router held it to a plated hole's 0.3 mm.)
+#[test]
+fn a_track_refused_beside_a_hole_says_what_it_needs() {
+    let p = searched_round_start();
+    let id = rp2040_board::BOARD;
+    let route = |x: &str| -> (String, String) { (format!("{x},10"), format!("{x},12.5")) };
+    let ask = |ends: &(String, String), mode: &'static str| -> Vec<String> {
+        [
+            "--dry-run",
+            "board",
+            "route",
+            id,
+            "--net",
+            "swdio",
+            "--from",
+            &ends.0,
+            "--to",
+            &ends.1,
+            "--layer",
+            "in2",
+            "--width",
+            "0.15",
+            "--search",
+            "off",
+            "--mode",
+            mode,
+        ]
+        .map(str::to_owned)
+        .to_vec()
+    };
+    let refused = |x: &str| -> Value {
+        let a = ask(&route(x), "strict");
+        let a: Vec<&str> = a.iter().map(String::as_str).collect();
+        p.fails(&a, "route_blocked", 1)
+    };
+    let e = refused("14.8");
+    let hole = format!("{id}:J11/@p3#hole");
+    let short = &e["details"]["shortfall"];
+    assert_eq!(short["between"], json!(["the route", hole]), "{e}");
+    assert_eq!(
+        (&short["what"], &short["layer"]),
+        (&json!("hole"), &json!("in2")),
+        "{e}"
+    );
+    assert_eq!(
+        (&short["had_nm"], &short["needed_nm"], &short["short_nm"]),
+        (&json!(77_500), &json!(200_000), &json!(122_500)),
+        "{e}"
+    );
+    assert_eq!(
+        short["clearance"],
+        json!({"value_nm": 200_000, "source": "preset", "id": "jlc-4l"}),
+        "{e}"
+    );
+    let said = e["message"].as_str().unwrap();
+    assert!(
+        said.contains("needs 0.2 mm from its hole on in2 (preset jlc-4l), has 0.0775 mm"),
+        "{said}"
+    );
+    // A micrometre short, and at the figure.
+    let near = refused("14.9215");
+    assert_eq!(near["details"]["shortfall"]["short_nm"], 1_000, "{near}");
+    for mode in ["strict", "walkaround"] {
+        let a = ask(&route("14.9225"), mode);
+        p.ok(&a.iter().map(String::as_str).collect::<Vec<_>>());
+    }
+    // The room it had is what `board measure` gives.
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        id,
+        "--net",
+        "swdio",
+        "--layer",
+        "in2",
+        "--width",
+        "0.15",
+        "--path",
+        "14.8,10",
+        "14.8,12.5",
+        "--id",
+        "near",
+        "--allow-errors",
+    ]);
+    let m = p.ok(&["board", "measure", id, "track/near", "J11/@p3#hole"]);
+    let closest = &m["closest"];
+    assert_eq!(closest["distance_nm"], 77_500, "{m}");
+    assert_eq!(closest["clearance"]["value"], 200_000, "{m}");
+}
+
 /// ryueda 16.F: with no --corners the router takes the net's corners
 /// rule's style: the rule's 90 lays what `--corners 90` lays, not what
-/// 45 lays, and `--corners` wins over the rule. (That 90 lays no
-/// diagonal is #2100's: smoothing still chamfers its L-legs, on every
-/// route of this round; `corners_of_90_lay_no_diagonal` pins it.)
+/// 45 lays, and `--corners` wins over the rule.
 #[test]
 fn the_router_takes_the_rules_corner_style() {
     let p = searched_round_start();
@@ -14285,11 +15103,9 @@ fn the_router_takes_the_rules_corner_style() {
     );
 }
 
-/// #2100: with corners of 90 the route lays no diagonal, its first track
-/// or any other. It doesn't yet: smoothing cuts the L-legs' right angles
-/// with 45° chords whatever the corners. Unignore with the fix.
+/// #2100, #2002: with corners of 90 the route lays no diagonal, its first
+/// track or any other, round an obstacle too.
 #[test]
-#[ignore = "#2100: corners=90 still chamfers"]
 fn corners_of_90_lay_no_diagonal() {
     let p = searched_round_start();
     let id = rp2040_board::BOARD;
@@ -14316,6 +15132,11 @@ fn corners_of_90_lay_no_diagonal() {
             "axis-parallel only: {v}"
         );
     }
+    let codes = &v["checks"]["boards"][0]["drc"]["added"];
+    assert!(
+        (codes.as_array().unwrap().iter()).all(|f| f["code"] != "route_corner"),
+        "{v}"
+    );
 }
 
 /// ryueda 16.F: `board route` and `board via add` take `--via-style`,
@@ -15781,6 +16602,90 @@ fn a_pair_takes_a_pad_per_half_at_each_end() {
         std::collections::BTreeSet::from(["usb_dp", "usb_dm"]),
         "{v}"
     );
+    // #2001: its own tracks leave the four pads straight, or it names the
+    // pad where they don't.
+    let bent: Vec<&str> = v["straight"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .map(|x| {
+            assert_eq!(x["laid"], false, "{v}");
+            assert!(!x["why"].as_str().unwrap().is_empty(), "{v}");
+            x["pad"].as_str().unwrap()
+        })
+        .collect();
+    assert!(bent.len() < 4, "{v}");
+    p.ok(&[
+        "board",
+        "pair",
+        "b",
+        "usb_dp",
+        "--from",
+        "J2/A6,J2/A7",
+        "--to",
+        "R5/1,R6/1",
+    ]);
+    let drc = p.fails(&["board", "drc", "b"], "check_failed", 1)["details"]["report"].clone();
+    for f in drc["findings"].as_array().unwrap() {
+        let code = f["code"].as_str().unwrap();
+        if code != "smd_entry" && code != "smd_to_corner" {
+            continue;
+        }
+        let refs: Vec<&str> = f["refs"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|r| r.as_str().unwrap())
+            .collect();
+        for pad in ["b:J2/A6", "b:J2/A7", "b:R5/1", "b:R6/1"] {
+            assert!(
+                !refs.contains(&pad) || bent.contains(&pad),
+                "{pad} left bent and not named: {f}"
+            );
+        }
+    }
+    // Pads nearer than the pair's gap can't both be left straight and keep
+    // it: the end stays bent and is named, and no gap error is added.
+    for net in ["mitayi/usb_dp", "mitayi/usb_dm"] {
+        p.ok(&["net", "edit", net, "--impedance", "", "--allow-errors"]);
+    }
+    p.ok(&["board", "unroute", "b", "--net", "usb_dp,usb_dm"]);
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        "b",
+        "pair.gap=0.6mm",
+        "pair.width=0.15mm",
+        "--allow-errors",
+    ]);
+    let apart = [
+        "--dry-run",
+        "board",
+        "pair",
+        "b",
+        "usb_dp",
+        "--from",
+        "J2/A6,J2/A7",
+        "--to",
+        "R5/1,R6/1",
+    ];
+    // An attempt the pair rule alone refuses costs no whole check (a debug
+    // build runs it all the same, and holds the two to each other).
+    let stages = |stage: &str| p.stage_count("board", &apart, stage);
+    let (tried, early) = (stages("route.certify"), stages("route.refused_early"));
+    assert!((1..tried).contains(&early), "{early} of {tried} tries");
+    let skipped = if cfg!(debug_assertions) { 0 } else { early };
+    assert_eq!(stages("route.whole_check"), tried - skipped);
+    let v = p.ok(&apart);
+    let added = &v["checks"]["boards"][0]["drc"]["added"];
+    assert!(!added.to_string().contains("drc_pair_gap"), "{added}");
+    let whys: Vec<&str> = (v["straight"].as_array().unwrap().iter())
+        .filter(|x| x["pad"].as_str().unwrap().contains("J2/"))
+        .map(|x| x["why"].as_str().unwrap())
+        .collect();
+    assert_eq!(whys.len(), 2, "{v}");
+    assert!(whys[0].contains("apart"), "{whys:?}");
 }
 
 /// 8.C's form, one pad naming its part (`--from C7/1`), answers as the
@@ -16062,6 +16967,7 @@ fn board_impedance_answers_a_nets_lines_and_the_calculator() {
     assert_eq!(c["single"]["model"], "coated-microstrip", "{c}");
     assert_eq!(c["single"]["impedance_mohm"], 65_889, "{c}");
     assert_eq!(c["inputs"]["h_nm"], 210_400, "{c}");
+    assert_eq!(c["references"], json!(["in1"]), "{c}");
     assert_eq!(c["inputs"]["mask"]["thickness_nm"], 25_400, "{c}");
     let c = p.ok(&[
         "board",
@@ -18899,6 +19805,71 @@ fn a_legalised_place_passes_the_guard() {
     );
 }
 
+/// #2191: a text of several lines aligns them to an edge (`--justify`, a
+/// drawing's `--ops` too), at format 3; one line has none to align, and an
+/// edit down to one takes the alignment off. A footprint's text refuses it.
+#[test]
+fn a_drawings_lines_align_left_or_right() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+    ]);
+    let two = "07/2025\nRev. 1.0.1";
+    let add = |text: &str| {
+        vec![
+            "board".to_owned(),
+            "text".into(),
+            "add".into(),
+            "main".into(),
+            "--layer".into(),
+            "silk.top".into(),
+            "--at".into(),
+            "10,5".into(),
+            "--text".into(),
+            text.into(),
+            "--justify".into(),
+            "left".into(),
+            "--id".into(),
+            "rev".into(),
+        ]
+    };
+    let args = add("07/2025");
+    let e = p.fails(
+        &args.iter().map(String::as_str).collect::<Vec<_>>(),
+        "invalid_param",
+        1,
+    );
+    assert_eq!(e["details"]["param"], "justify", "{e}");
+    let args = add(two);
+    let t = p.ok(&args.iter().map(String::as_str).collect::<Vec<_>>());
+    let d = &t["drawings"][0]["drawing"];
+    assert_eq!(
+        (&d["justify"], &d["format"]),
+        (&json!("left"), &json!(3)),
+        "{t}"
+    );
+    let edit = |ops: &str| {
+        let t = p.ok(&["board", "drawing", "edit", "main", "rev", "--ops", ops]);
+        t["drawings"][0]["drawing"].clone()
+    };
+    assert_eq!(edit(r#"{"justify": "right"}"#)["justify"], "right");
+    let d = edit(r#"{"justify": null}"#);
+    assert!(d.get("justify").is_none(), "{d}");
+    assert_eq!(d["format"], 1, "{d}");
+    assert_eq!(edit(r#"{"justify": "left"}"#)["format"], 3);
+    let d = edit(r#"{"text": "07/2025"}"#);
+    assert!(d.get("justify").is_none(), "{d}");
+    let t = p.ok(&[
+        "board",
+        "drawing",
+        "add",
+        "main",
+        "--ops",
+        r#"{"layer": "copper.top", "type": "text", "text": "A\nBCD", "at": ["3", "3"], "size_nm": ["1", "1"], "justify": "right"}"#,
+    ]);
+    assert_eq!(t["drawings"][0]["drawing"]["justify"], "right", "{t}");
+}
+
 /// #1814: board text says whether it reads mirrored (`--mirror`), a
 /// drawing's `--ops` too, and a placement its designator's
 /// (`--ref-mirror`); left out, nothing is written and the file keeps its
@@ -19418,6 +20389,24 @@ fn a_designator_is_placed_in_board_coordinates() {
         ],
         "usage",
         2,
+    );
+    // #1946: a batch says so of its own op.
+    let ops = json!([{"ref": "R2", "ref_at": ["1", "1"], "ref_at_board": ["1", "1"]}]).to_string();
+    let e = p.fails(
+        &["board", "place", "main", "--ops", &ops],
+        "invalid_param",
+        1,
+    );
+    assert!(e.to_string().contains("ref_at_board"), "{e}");
+    // On the bottom, turned: a quarter turn of the mirrored part.
+    let ops = json!([{"ref": "R2", "side": "bottom", "rotation": "90",
+                      "ref_at_board": ["20", "15"]}])
+    .to_string();
+    let v = p.ok(&["board", "place", "main", "--ops", &ops]);
+    assert_eq!(
+        v["placed"][0]["fields"]["reference"]["at"],
+        json!([-5_000_000, -6_000_000]),
+        "{v}"
     );
 }
 
@@ -20686,6 +21675,78 @@ fn a_class_change_rebuilds_the_kept_openings() {
         kept.1["error"]["details"]["report"]["by_code"]["drc_mask_clearance"].as_u64() > Some(0),
         "{kept:?}"
     );
+}
+
+/// #1922: a kept board's plated hole is opened again when a mask rule
+/// changes, and when its net moves to a class a rule names; each answer
+/// is held to a process that builds the board fresh.
+#[test]
+fn a_kept_plated_holes_opening_follows_the_rules() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&[
+        "board",
+        "hole",
+        "add",
+        id,
+        "--at",
+        "2.5,2.5",
+        "--drill",
+        "1",
+        "--plated",
+        "--pad",
+        "2",
+        "--net",
+        "rail:gnd",
+        "--id",
+        "h1",
+        "--allow-errors",
+    ]);
+    // From a point 1.5 mm off the hole's centre to its opening.
+    let gap = || {
+        let v = p.ok(&[
+            "board", "near", id, "4,2.5", "--within", "2mm", "--kind", "mask",
+        ]);
+        (v["items"].as_array().unwrap().iter())
+            .find(|i| i["reference"].as_str().unwrap().contains("hole/h1"))
+            .map(|i| i["distance_nm"].as_i64().unwrap())
+    };
+    assert_eq!(gap(), Some(500_000), "the preset opens 1:1");
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "mask.expansion=0.1mm",
+        "--allow-errors",
+    ]);
+    assert_eq!(gap(), Some(400_000), "the board's rule");
+    p.ok(&["class", "add", "Wide", "--id", "wide"]);
+    p.ok(&[
+        "board",
+        "rules",
+        "add",
+        id,
+        "wide",
+        "--scope",
+        r#"{"all":[{"kind":"hole"},{"class":"wide"}]}"#,
+        "--priority",
+        "5",
+        "mask.expansion=0.3mm",
+    ]);
+    assert_eq!(gap(), Some(400_000), "gnd isn't of the class yet");
+    p.ok(&["rail", "edit", "gnd", "--class", "wide", "--allow-errors"]);
+    assert_eq!(gap(), Some(200_000), "the class's holes");
+    p.ok(&[
+        "board",
+        "rules",
+        "set",
+        id,
+        "mask.none=true",
+        "--allow-errors",
+    ]);
+    p.ok(&["rail", "edit", "gnd", "--class", "", "--allow-errors"]);
+    assert_eq!(gap(), None, "no opening at all");
 }
 
 /// The same for a pair (the review of 16.B): pair membership is no part
@@ -26372,6 +27433,10 @@ fn board_near_lists_what_lies_round_a_pad_and_a_point() {
         .collect();
     assert!(d.windows(2).all(|w| w[0] <= w[1]), "{d:?}");
     assert!(d.iter().all(|x| *x <= 1_000_000));
+    // A pad's answer has no part's shape to name; a part's does (#1915).
+    assert_eq!(v["by"], Value::Null, "{v}");
+    let part = p.ok(&["board", "near", id, "C4", "--within", "1mm"]);
+    assert_eq!(part["by"], "courtyard", "{part}");
     // A point, one kind.
     let v = p.ok(&[
         "board",
@@ -26613,6 +27678,102 @@ fn board_swap_keeps_what_still_reaches_and_answers_the_rest_as_ratsnest() {
     assert!(c.to_string().contains("c_0_1uf"), "{c}");
 }
 
+/// #1916: each track or via an unroute keeps names the commands that take
+/// it off the board, and run as written they do, whatever held it.
+#[test]
+fn unroute_names_the_commands_that_remove_what_it_kept() {
+    let p = Pair::buck_board();
+    let id = buck_board::BOARD;
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        id,
+        "--ops",
+        r#"[{"net":"ss","layer":"top","width":"0.1mm","path":[["8.8mm","6.2mm"],["8.8mm","5.0mm"]],"id":"stubsabcde"}]"#,
+    ]);
+    p.ok(&["board", "track", "edit", id, "stubsabcde", "--lock"]);
+    let mut seen = std::collections::BTreeSet::new();
+    for part in ["C4", "C1", "C2", "U1", "L1"] {
+        let v = p.ok(&["board", "unroute", id, part, "--dry-run"]);
+        for k in v["kept"].as_array().unwrap() {
+            if !seen.insert(k["why"].as_str().unwrap().to_owned()) {
+                continue;
+            }
+            let item = k["ref"].as_str().unwrap().split_once(':').unwrap().1;
+            let (kind, name) = item.split_once('/').unwrap();
+            let run: Vec<Vec<&str>> = k["run"]
+                .as_array()
+                .unwrap_or_else(|| panic!("no run: {k}"))
+                .iter()
+                .map(|c| c.as_str().unwrap().split(' ').skip(1).collect())
+                .collect();
+            assert_eq!(run.len(), if k["why"] == "locked" { 2 } else { 1 }, "{k}");
+            for (i, c) in run.iter().enumerate() {
+                let mut c = c.clone();
+                c.push("--allow-errors");
+                let done = p.ok(&c);
+                assert!(done["drc"].is_object(), "{i}: {done}");
+            }
+            let gone = p.fails(&["board", kind, "delete", id, name], "not_found", 1);
+            assert!(gone.to_string().contains(name), "{gone}");
+        }
+    }
+    assert!(seen.contains("locked") && seen.contains("pour"), "{seen:?}");
+}
+
+/// #1917: a swap says which files it wrote, those that differ and no
+/// other, and that the board's own didn't change when none did.
+#[test]
+fn board_swap_says_which_files_it_wrote() {
+    fn files(root: &Path) -> std::collections::BTreeMap<String, Vec<u8>> {
+        fixture_files(root)
+            .into_iter()
+            .filter(|(k, _)| k.ends_with(".json"))
+            .collect()
+    }
+    let id = buck_board::BOARD;
+    // With a stub that goes, and without: the board changes only with it.
+    for stub in [false, true] {
+        let p = Pair::buck_board();
+        if stub {
+            p.ok(&[
+                "board",
+                "track",
+                "add",
+                id,
+                "--ops",
+                r#"[{"net":"ss","layer":"top","width":"0.1mm","path":[["8.8mm","6.2mm"],["8.8mm","5.0mm"]],"id":"stubsabcde"}]"#,
+            ]);
+        }
+        let root = p.direct.join("board");
+        let before = files(&root);
+        let revision = p.ok(&["board", "show", id])["revision"].clone();
+        let v = p.ok(&[
+            "board",
+            "swap",
+            id,
+            "C4",
+            "--of",
+            "c_47uf",
+            "--allow-errors",
+        ]);
+        let after = files(&root);
+        let differs: Vec<&String> = before
+            .keys()
+            .chain(after.keys())
+            .collect::<std::collections::BTreeSet<_>>()
+            .into_iter()
+            .filter(|k| before.get(*k) != after.get(*k))
+            .collect();
+        assert_eq!(v["wrote"], json!(differs), "{v}");
+        let track = format!("boards/{id}/tracks/stubsabcde.json");
+        assert_eq!(differs.contains(&&track), stub, "{v}");
+        assert_eq!(v["board_changed"], stub, "{v}");
+        assert_eq!(v["revision"] != revision, stub, "{v}");
+    }
+}
+
 #[test]
 fn board_swap_refuses_a_part_the_board_doesnt_place() {
     let p = Pair::buck_board();
@@ -26737,11 +27898,15 @@ fn board_swap_keeps_locked_copper_and_names_it_stranded() {
     assert_eq!(
         v["stranded_why"],
         json!([
-            {"ref": stub, "why": "locked"},
+            {"ref": stub, "why": "locked", "run": [
+                format!("ryueda board track edit {id} stubsabcde --unlock"),
+                format!("ryueda board track delete {id} stubsabcde"),
+            ]},
             {
                 "ref": format!("{id}:via/c4padvia"),
                 "why": "pour",
                 "by": [format!("{id}:pour/gnd_in1"), format!("{id}:pour/gnd_top")],
+                "run": [format!("ryueda board via delete {id} c4padvia")],
             },
         ]),
         "{v}"
@@ -28053,7 +29218,7 @@ fn record_of(p: &Pair, name: &str) -> Value {
 }
 
 /// #1552: an import records the DRC findings its source's board carries
-/// (ryueda 22.C): format 3, sorted by ID, each its code, references and
+/// (ryueda 22.C): sorted by ID, each its code, references and
 /// measurement; a clean board's record says so with an empty list.
 #[test]
 fn an_import_records_the_findings_its_source_carried() {
@@ -28061,7 +29226,11 @@ fn an_import_records_the_findings_its_source_carried() {
     let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
     let name = a["name"].as_str().unwrap().to_owned();
     let rec = record_of(&p, &name);
-    assert_eq!(rec["format"], 3, "{rec}");
+    assert_eq!(rec["format"], 4, "{rec}");
+    // The parts they name, each with its footprint (ryueda 27.C).
+    let parts = rec["footprints"].as_object().unwrap();
+    let r3 = parts.keys().find(|k| k.ends_with(":R3")).unwrap();
+    assert_eq!(parts[r3], "lib/self/footprint/ryu_test_r_0402", "{rec}");
     let f = rec["findings"].as_array().unwrap();
     assert!(
         f.iter()
@@ -28266,6 +29435,240 @@ fn import_check_says_what_the_source_carried_and_what_is_new() {
         .collect();
     assert_eq!(c["findings"]["carried"], json!(ids), "{c}");
     assert_eq!(c["findings"]["new"], json!([]), "{c}");
+}
+
+/// #1918: a part's footprint swapped, a finding on it has the same ID (its
+/// code and references), but isn't the source's any longer: `board drc`
+/// doesn't mark it, `import check` says it is new, and `--from-import`
+/// leaves it. An update keeps the swap, and swapped back it is the
+/// source's again.
+#[test]
+fn a_finding_on_a_swapped_footprint_isnt_the_sources() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let board = only_board(&p);
+    let root = p.direct.join("board");
+    // TP1's own silk lies over its pad, in the source and on a wider twin
+    // of its footprint.
+    let over_pad = |p: &Pair| -> Value {
+        let r = report_of(p, &["board", "drc", &board]);
+        let f = r["findings"].as_array().unwrap().iter();
+        let f = f.clone().find(|f| f["code"] == "silk_over_pad").unwrap();
+        json!([f["id"], f["from_source"], r["from_source"][&name]])
+    };
+    let was = over_pad(&p);
+    assert_eq!(was[1], true, "{was}");
+    let read = |path: &str| -> Value {
+        serde_json::from_str(&fs::read_to_string(root.join(path)).unwrap()).unwrap()
+    };
+    let mut big = read("library/footprints/ryu_test_tp.json");
+    big["name"] = json!("TP big");
+    big["pads"]["p1"]["size"] = json!([1_100_000, 1_100_000]);
+    let of = "library/components/ryu_test_tp_generated.json";
+    let mut tp = read(of);
+    tp["footprints"]
+        .as_array_mut()
+        .unwrap()
+        .push(json!({"footprint": {"id": "tp_big"}}));
+    p.write(
+        "board/library/footprints/tp_big.json",
+        &ryueda::canonical::to_string(&big),
+    );
+    p.write(&format!("board/{of}"), &ryueda::canonical::to_string(&tp));
+    let part = {
+        let at = |k: &str| root.join("blocks").join(k);
+        let mut found = Vec::new();
+        for b in fs::read_dir(at("")).unwrap() {
+            let b = b.unwrap().file_name().into_string().unwrap();
+            for c in fs::read_dir(at(&b).join("components"))
+                .into_iter()
+                .flatten()
+            {
+                let c = c.unwrap().path();
+                if fs::read_to_string(&c).unwrap().contains("\"TP1\"") {
+                    let id = c.file_stem().unwrap().to_str().unwrap().to_owned();
+                    found.push(format!("{b}/{id}"));
+                }
+            }
+        }
+        assert_eq!(found.len(), 1);
+        found.remove(0)
+    };
+    p.ok(&["component", "edit", &part, "--footprint", "tp_big"]);
+    let now = over_pad(&p);
+    assert_eq!(now[0], was[0], "its ID is its code and references");
+    assert_eq!(now[1], Value::Null, "{now}");
+    // Both of TP1's findings are cleared for the import.
+    assert_eq!(now[2]["cleared"], 2, "{now}");
+    assert_eq!(now[2]["count"], 2, "{now}");
+    let c = report_of(&p, &["import", "check", &name]);
+    for k in ["cleared", "new"] {
+        let ids = c["findings"][k].as_array().unwrap();
+        assert!(ids.contains(&was[0]), "{k}: {c}");
+    }
+    assert!(
+        !c["findings"]["carried"]
+            .as_array()
+            .unwrap()
+            .contains(&was[0])
+    );
+    let w = p.ok(&["board", "waive", &board, "--from-import", &name]);
+    let waived = w["waived"].as_array().unwrap();
+    assert!(!waived.is_empty() && !waived.contains(&was[0]), "{w}");
+    // An update keeps the user's part, and what the record says it had.
+    let u = p.ok(&["import", "update", &name]);
+    assert_eq!(u["changed"], json!([]), "{u}");
+    assert_eq!(over_pad(&p)[1], Value::Null);
+    p.ok(&["component", "edit", &part, "--footprint", "ryu_test_tp"]);
+    let back = over_pad(&p);
+    assert_eq!((&back[0], &back[1]), (&was[0], &was[1]));
+}
+
+/// #2190: KiCad's texts come in at 8/11 of its character width. An update
+/// of a board imported before that takes the new width, but for a text
+/// edited since, which stays as it is with a conflict.
+#[test]
+fn an_update_takes_the_narrower_text_where_it_wasnt_edited() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let rec = record_of(&p, &name);
+    let path = rec["written"]
+        .as_object()
+        .unwrap()
+        .keys()
+        .find(|k| k.contains("/drawings/"))
+        .unwrap()
+        .clone();
+    let read = |p: &Pair| -> Value {
+        serde_json::from_str(&fs::read_to_string(p.direct.join("board").join(&path)).unwrap())
+            .unwrap()
+    };
+    let new = read(&p);
+    assert_eq!(new["size_nm"], json!([727_273, 1_000_000]), "{new}");
+    // As ryueda 0.4 imported it.
+    let mut old = new.clone();
+    old["size_nm"] = json!([1_000_000, 1_000_000]);
+    let was = ryueda::canonical::to_string(&old);
+    let mut rec = rec;
+    rec["written"][&path] = json!(blake3::hash(was.as_bytes()).to_hex().to_string());
+    let rec = ryueda::canonical::to_string(&rec);
+    let older = |text: &str| {
+        p.write(&format!("board/{path}"), text);
+        p.write(&format!("board/imports/{name}.json"), &rec);
+    };
+    older(&was);
+    let u = p.ok(&["import", "update", &name]);
+    assert_eq!(u["changed"], json!([path]), "{u}");
+    assert_eq!(read(&p), new);
+    let mut mine = old;
+    mine["at"][0] = json!(131_000_000);
+    older(&ryueda::canonical::to_string(&mine));
+    let u = p.ok(&["import", "update", &name]);
+    assert_eq!(u["changed"], json!([]), "{u}");
+    assert_eq!(u["conflicts"][0]["code"], "import_conflict", "{u}");
+    assert_eq!(read(&p), mine);
+}
+
+/// #2398: a designator that hangs from its corner in KiCad came in centred
+/// there. An update of a board imported then moves it to where KiCad has
+/// it; one moved here since stays where it was put, with a conflict.
+#[test]
+fn an_update_hangs_a_designator_as_kicad_does_unless_it_was_moved() {
+    let p = with_kicad_demo();
+    let plain = "(effects (font (size 1 1) (thickness 0.15)))";
+    for uuid in [
+        "a6cff6a3-5519-586c-95cf-72d987371979",
+        "071a3b2f-35d7-5212-b1d4-d75653dcfc3c",
+    ] {
+        let at = format!("(uuid \"{uuid}\") {plain}");
+        let to = at.replace("0.15)))", "0.15)) (justify left bottom))");
+        edit_src(&p, "ryu_demo.kicad_pcb", &at, &to);
+    }
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let mut rec = record_of(&p, &name);
+    let read = |path: &str| -> Value {
+        serde_json::from_str(&fs::read_to_string(p.direct.join("board").join(path)).unwrap())
+            .unwrap()
+    };
+    // R3's and R12's placements, by where their parts are.
+    let placed = |x: i64, y: i64| -> String {
+        rec["written"]
+            .as_object()
+            .unwrap()
+            .keys()
+            .filter(|k| k.contains("/placements/"))
+            .find(|k| read(k)["at"] == json!([x, y]))
+            .unwrap_or_else(|| panic!("no part at {x} {y}"))
+            .clone()
+    };
+    let (r3, r12) = (
+        placed(133_000_000, -110_000_000),
+        placed(137_500_000, -114_000_000),
+    );
+    let (new3, new12) = (read(&r3), read(&r12));
+    for new in [&new3, &new12] {
+        // Its place is (0, 1.17 mm): the centre is up it by 0.585 mm, and
+        // along it by half its length.
+        let at = &new["fields"]["reference"]["at"];
+        assert_eq!(at[1], 1_755_000, "{new}");
+        assert!(at[0].as_i64().unwrap() > 900_000, "{new}");
+    }
+    // As ryueda 0.4 imported them: nothing said, so the footprint's place.
+    for (path, new) in [(&r3, &new3), (&r12, &new12)] {
+        let mut old = new.clone();
+        old["fields"].as_object_mut().unwrap().remove("reference");
+        if old["fields"] == json!({}) {
+            old.as_object_mut().unwrap().remove("fields");
+        }
+        let was = ryueda::canonical::to_string(&old);
+        rec["written"][path] = json!(blake3::hash(was.as_bytes()).to_hex().to_string());
+        if path == &r12 {
+            // Moved here since.
+            old["fields"]["reference"]["at"] = json!([0, -2_000_000]);
+        }
+        p.write(
+            &format!("board/{path}"),
+            &ryueda::canonical::to_string(&old),
+        );
+    }
+    p.write(
+        &format!("board/imports/{name}.json"),
+        &ryueda::canonical::to_string(&rec),
+    );
+    let mine = read(&r12);
+    let u = p.ok(&["import", "update", &name]);
+    assert_eq!(u["changed"], json!([r3]), "{u}");
+    assert_eq!(read(&r3), new3);
+    let c = u["conflicts"].as_array().unwrap();
+    assert_eq!(c.len(), 1, "{u}");
+    assert_eq!(c[0]["code"], "import_conflict");
+    assert_eq!(c[0]["details"]["path"], json!(r12), "{u}");
+    assert_eq!(read(&r12), mine);
+}
+
+/// A record from before ryueda 27.C holds no footprints: it marks as it
+/// did, and the next update writes them, its findings kept.
+#[test]
+fn an_older_record_gains_its_footprints_on_update() {
+    let p = with_kicad_demo();
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let name = a["name"].as_str().unwrap().to_owned();
+    let rec = record_of(&p, &name);
+    let mut old = rec.clone();
+    old["format"] = json!(3);
+    old.as_object_mut().unwrap().remove("footprints").unwrap();
+    p.write(
+        &format!("board/imports/{name}.json"),
+        &ryueda::canonical::to_string(&old),
+    );
+    let drc = report_of(&p, &["board", "drc", &only_board(&p)]);
+    assert_eq!(drc["from_source"][&name]["count"], 4, "{drc}");
+    let u = p.ok(&["import", "update", &name]);
+    assert_eq!(u["changed"], json!([]), "{u}");
+    assert_eq!(record_of(&p, &name), rec);
 }
 
 /// #1552, question 1928: `board waive --from-import` waives what the
@@ -35801,4 +37204,45 @@ fn candidates_and_sites_say_their_lint() {
     let s = s["sites"].as_array().unwrap();
     assert!(!s.is_empty());
     assert!(s.iter().all(|s| s["lint_points"].is_i64()), "{s:?}");
+}
+
+/// #2553: 25 ports added to one block through the daemon and 25 beside it
+/// by processes working without one: the block has every one.
+#[test]
+fn two_processes_editing_a_block_lose_nothing() {
+    let p = Pair::new();
+    let (code, v) = p.run_in(&p.daemon, "board", &["init"]);
+    assert_eq!(code, 0, "{v}");
+    let (code, v) = p.run_in(
+        &p.daemon,
+        "board",
+        &["block", "create", "top", "--id", "top"],
+    );
+    assert_eq!(code, 0, "{v}");
+    let add = |who: &str, alone: bool| {
+        for k in 0..25 {
+            let port = format!("{who}{k}:in");
+            let args = [
+                "block",
+                "edit",
+                "top",
+                "--add-port",
+                &port,
+                "--allow-errors",
+            ];
+            let mut cmd = p.command_in(&p.daemon, "board", &args);
+            if alone {
+                cmd.env("RYUEDA_NO_DAEMON", "1");
+            }
+            let (code, v) = parse(cmd.output().unwrap(), &p.daemon);
+            assert_eq!(code, 0, "{v}");
+        }
+    };
+    std::thread::scope(|s| {
+        s.spawn(|| add("a", false));
+        s.spawn(|| add("b", true));
+    });
+    let text = fs::read_to_string(p.daemon.join("board/blocks/top/block.json")).unwrap();
+    let block: Value = serde_json::from_str(&text).unwrap();
+    assert_eq!(block["ports"].as_object().unwrap().len(), 50, "{block}");
 }

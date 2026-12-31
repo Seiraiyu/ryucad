@@ -15,11 +15,12 @@
 //!
 //! Section planes cut everything away on their far side, sample by sample:
 //! each position's distance from each plane is interpolated over the
-//! triangle or line, as depth is. With planes, back faces are drawn too,
-//! and a sample whose nearest kept surface is a back face looks into a
-//! cut solid: it is a cap, in that face's colour, lit as the plane the
-//! view enters the kept side through, and hatched lightly. Lines,
-//! translucent faces and ghosts are never drawn over a cap.
+//! triangle or line, as depth is. Each solid a plane passes through is
+//! counted by itself: where the sight line leaves it more often than it
+//! enters it on the kept side, the sample is its cut face (a cap), in the
+//! solid's one colour ([`cut_colour`]) with no light on it, and a dark line
+//! goes round each. Lines, translucent faces and ghosts are never drawn
+//! over a cap.
 
 use crate::error::{Code, Error, Result};
 use crate::view::{Camera, Projection};
@@ -33,6 +34,36 @@ const SS: usize = 2;
 const BAND: usize = 32;
 
 pub type Rgb = [f32; 3];
+
+/// X-ray (design 1838), the window's and `render`'s: a glass face's
+/// opacity, before its rim.
+pub const XRAY_FACE: f32 = 0.16;
+/// Times that: `XRAY_RIM[0]` where the face looks at the eye, and
+/// `XRAY_RIM[1]` more where it turns away, by the square of how far. A
+/// shaft's sides have no edges and would vanish without it.
+pub const XRAY_RIM: [f32; 2] = [0.25, 2.75];
+/// The most that every glass face over a point covers together.
+pub const XRAY_COVER: f32 = 0.45;
+/// How opaque a glass face under the pointer is, looked at straight on:
+/// denser glass, in the hover's colour.
+pub const XRAY_HOVER: f32 = 0.35;
+/// How strong a line behind a glass face is, beside one in front: a dark
+/// line, and a light one.
+pub const XRAY_INSIDE: f32 = 0.28;
+pub const XRAY_INSIDE_LIGHT: f32 = 0.25;
+/// How strong a small see-through body's lines are, beside a large one's:
+/// as its box on the screen is across to the height of the picture over
+/// `XRAY_SMALL`, but no fainter than `XRAY_FAINT`, so that a bolt can
+/// still be found ([`xray_strength`]).
+pub const XRAY_SMALL: f32 = 6.0;
+pub const XRAY_FAINT: f32 = 0.5;
+/// Where lines crowd together they fade: over the square `XRAY_REACH`
+/// pixels to every side of one they cover at most `XRAY_CROWD` of it.
+pub const XRAY_CROWD: f32 = 0.22;
+pub const XRAY_REACH: usize = 6;
+/// Glass's lines over a dark background, linear; over a light one they
+/// are [`EDGE`].
+pub const XRAY_LINE_LIGHT: Rgb = [0.75, 0.80, 0.85];
 
 pub const BACKGROUND: Rgb = [0.961, 0.965, 0.973];
 pub const SURFACE: Rgb = [0.78, 0.80, 0.84];
@@ -53,6 +84,10 @@ pub const GHOST_ALPHA: f32 = 0.35;
 /// How far a ghost is pushed back, as a fraction of its depth, so a face
 /// it shares with the model shows the model.
 const GHOST_PUSH: f32 = 1e-3;
+/// How far behind the nearest glass a line still lies on it, a fraction of
+/// its depth, as the window draws it. Tighter than an opaque line's slack:
+/// what is just inside a glass wall is inside.
+const GLASS_SLACK: f32 = 1e-3;
 /// Sketch colours by solve state: nothing can move, something can, some
 /// constraint is redundant, some constraint can't hold. They stay apart
 /// for colour-blind eyes too (the app's colour-blindness test).
@@ -68,6 +103,9 @@ const DIFFUSE: f32 = 0.7;
 pub struct Geometry {
     pub positions: Vec<[f64; 3]>,
     pub triangles: Vec<Triangle>,
+    /// The bodies whose triangles `triangles` holds, in order: how each is
+    /// cut.
+    pub solids: Vec<Solid>,
     /// Sheets' triangles: drawn from both sides, the back lit with its
     /// normal flipped and tinted towards [`SHEET_BACK`], never a cap.
     pub sheets: Vec<Triangle>,
@@ -85,6 +123,18 @@ pub struct Geometry {
     /// Lines on translucent faces, each with its opacity, blended among
     /// them just in front of the faces they lie on.
     pub translucent_lines: Vec<(Line, f32)>,
+    /// See-through bodies' faces (X-ray): glass, thin where it looks at
+    /// the eye, over everything but the lines below, together covering
+    /// at most [`XRAY_COVER`].
+    pub xray: Vec<Glass>,
+    /// See-through bodies' edges, in [`EDGE`] whatever their colour: one
+    /// behind a glass face at [`XRAY_INSIDE`] of its strength, however
+    /// many cross there; a small body's fainter ([`XRAY_SMALL`]), and all
+    /// where they crowd together ([`XRAY_CROWD`]).
+    pub xray_lines: Vec<Line>,
+    /// Whose those lines are: what is of no body here is drawn at its full
+    /// strength.
+    pub xray_bodies: Vec<Lined>,
     /// Section planes: what lies on the side their normals point to is
     /// cut away from everything above (but labels). At most
     /// [`crate::section::MAX_PLANES`].
@@ -96,6 +146,42 @@ pub struct Geometry {
     /// Which entity each triangle, line and point is, for [`pick`];
     /// `None` (renders) records nothing.
     pub tags: Option<Tags>,
+}
+
+/// A see-through body's lines, as [`Geometry::xray_lines`] holds them.
+#[derive(Clone, Debug)]
+pub struct Lined {
+    pub lines: std::ops::Range<usize>,
+    /// Its mesh's box, placed: how large it is on the screen.
+    pub corners: [[f64; 3]; 8],
+}
+
+/// The corners of the box from `lo` to `hi`.
+pub fn box_corners(lo: [f64; 3], hi: [f64; 3]) -> [[f64; 3]; 8] {
+    std::array::from_fn(|i| [0, 1, 2].map(|k| if i >> k & 1 == 0 { lo[k] } else { hi[k] }))
+}
+
+/// How strong a see-through body's lines are ([`XRAY_SMALL`]), its box's
+/// `corners` in pixels in a picture `height` pixels high; `None` for one
+/// that isn't in front of the eye, whose body is as near as can be.
+pub fn xray_strength(corners: [Option<[f32; 2]>; 8], height: f32) -> f32 {
+    let (mut lo, mut hi) = ([f32::INFINITY; 2], [f32::NEG_INFINITY; 2]);
+    for c in corners {
+        let Some(c) = c else { return 1.0 };
+        for k in 0..2 {
+            lo[k] = lo[k].min(c[k]);
+            hi[k] = hi[k].max(c[k]);
+        }
+    }
+    let [x, y] = [hi[0] - lo[0], hi[1] - lo[1]];
+    let across = (x * x + y * y).sqrt();
+    let strength = across * XRAY_SMALL / height;
+    // What isn't a number is drawn as ever.
+    if strength < 1.0 {
+        strength.max(XRAY_FAINT)
+    } else {
+        1.0
+    }
 }
 
 /// Redline marks on the glass: drawn over everything else, never hidden
@@ -184,6 +270,92 @@ pub struct Triangle {
     pub color: Rgb,
 }
 
+/// A body's run of [`Geometry::triangles`], and how a section shows it.
+#[derive(Clone, Debug)]
+pub struct Solid {
+    pub triangles: core::ops::Range<usize>,
+    /// Its triangles bound it by themselves, so what a plane cuts through
+    /// is counted. With a face that has no mesh, or is drawn otherwise,
+    /// they don't: where its back is nearest is a cut face.
+    pub closed: bool,
+    /// Its cut face's colour, the same whichever way that faces.
+    pub cut: Rgb,
+}
+
+/// The colours parts' cut faces take ([`cut_tint`]): soft, all told apart
+/// from each other, and from the selection's and the pointer's blues by
+/// colour-blind eyes too (`ryucad-app`'s `ui::style` tests them).
+pub const CUT_TINTS: [Rgb; 10] = [
+    [0.97, 0.79, 0.48],
+    [0.70, 0.86, 0.80],
+    [0.91, 0.56, 0.56],
+    [0.90, 0.88, 0.73],
+    [0.63, 0.71, 0.39],
+    [0.98, 0.75, 0.81],
+    [0.74, 0.66, 0.53],
+    [0.72, 0.94, 0.67],
+    [0.89, 0.59, 0.42],
+    [0.98, 0.84, 0.76],
+];
+
+/// Which of [`CUT_TINTS`] the cut faces of the part named `part` take: by
+/// its name alone, so every copy of it, in every assembly, render and
+/// window, is cut in one colour, whatever is drawn beside it. Parts share
+/// a colour now and then: the line round each cut face parts them.
+pub fn cut_tint(part: &str) -> u8 {
+    // FNV-1a, its bits then mixed: names mostly differ in their last
+    // letter. It starts a little past FNV's own start, where the corpus's
+    // gearbox has no two parts of a colour, nor its printer frame, nor two
+    // cylinders of its engine side by side.
+    let mut h = 0xcbf2_9ce4_8422_23c8_u64;
+    for b in part.bytes() {
+        h = (h ^ u64::from(b)).wrapping_mul(0x0100_0000_01b3);
+    }
+    h ^= h >> 33;
+    h = h.wrapping_mul(0xff51_afd7_ed55_8ccd);
+    h ^= h >> 33;
+    (h % CUT_TINTS.len() as u64) as u8
+}
+
+/// The colour of a cut face: `paint`, the selection's or a compare's, over
+/// the whole body as it is; else a light shade of the body's `own` colour;
+/// else its part's tint.
+pub fn cut_colour(paint: Option<Rgb>, own: Option<Rgb>, tint: u8) -> Rgb {
+    paint
+        .or(own.map(|c| c.map(|x| x + CUT_LIGHTER * (1.0 - x))))
+        .unwrap_or(CUT_TINTS[usize::from(tint) % CUT_TINTS.len()])
+}
+
+/// What a body whose faces are painted in `faces` is painted as a whole:
+/// nothing if one of them isn't, else the paint most of them have, the
+/// first of two as many. So a selected body's cut face is the selection's
+/// while the pointer paints one of its faces over.
+pub fn whole_paint<T: Copy + PartialEq>(faces: impl Iterator<Item = Option<T>>) -> Option<T> {
+    let mut found: Vec<(T, usize)> = Vec::new();
+    for paint in faces {
+        let paint = paint?;
+        match found.iter_mut().find(|(p, _)| *p == paint) {
+            Some((_, n)) => *n += 1,
+            None => found.push((paint, 1)),
+        }
+    }
+    let most = found.iter().map(|(_, n)| *n).max()?;
+    found.iter().find(|(_, n)| *n == most).map(|(p, _)| *p)
+}
+
+/// How far a body's own colour is taken towards white where it is cut.
+pub const CUT_LIGHTER: f32 = 0.5;
+
+/// A triangle of a see-through body.
+#[derive(Clone, Debug)]
+pub struct Glass {
+    pub triangle: Triangle,
+    /// Its appearance's opacity, 1 for most: glass is that much thinner.
+    pub opacity: f32,
+    /// A sheet's, drawn from both sides.
+    pub sheet: bool,
+}
+
 /// A polyline of positions drawn `width` output pixels wide, dashed if
 /// `dash`.
 #[derive(Clone, Debug)]
@@ -267,6 +439,7 @@ pub fn origin_lines(size: f64) -> (Vec<[f64; 3]>, Vec<OriginLine>) {
 pub struct Tally {
     lines: usize,
     translucent_lines: usize,
+    xray_lines: usize,
     labels: usize,
     bytes: usize,
 }
@@ -293,16 +466,23 @@ impl Geometry {
             .iter()
             .map(|(l, _)| line(l) + size_of::<f32>())
             .sum::<usize>();
+        tally.bytes += self.xray_lines[tally.xray_lines.min(self.xray_lines.len())..]
+            .iter()
+            .map(line)
+            .sum::<usize>();
         tally.bytes += self.labels[tally.labels.min(self.labels.len())..]
             .iter()
             .map(|l| size_of::<Label>() + l.text.len())
             .sum::<usize>();
         tally.lines = self.lines.len();
         tally.translucent_lines = self.translucent_lines.len();
+        tally.xray_lines = self.xray_lines.len();
         tally.labels = self.labels.len();
         self.positions.len() * size_of::<[f64; 3]>()
             + (self.triangles.len() + self.sheets.len() + self.ghosts.len()) * size_of::<Triangle>()
             + self.translucent.len() * size_of::<(Triangle, f32)>()
+            + self.xray.len() * size_of::<Glass>()
+            + self.xray_bodies.len() * size_of::<Lined>()
             + self
                 .overlay
                 .iter()
@@ -894,6 +1074,18 @@ impl View {
         (dot(d, self.right) as f32, -dot(d, self.up) as f32)
     }
 
+    /// How opaque glass is at `p`, its normal `n`: thin where it looks at
+    /// the eye, denser where it turns away.
+    fn glass(&self, p: [f64; 3], n: [f32; 3]) -> f32 {
+        let to = if self.perspective {
+            unit(sub(self.eye, p))
+        } else {
+            self.forward.map(|x| -x)
+        };
+        let away = 1.0 - dot(n.map(f64::from), to).abs().min(1.0) as f32;
+        (XRAY_FACE * (XRAY_RIM[0] + XRAY_RIM[1] * away * away)).min(1.0)
+    }
+
     /// The light: from over the viewer's left shoulder, in model space.
     fn light(&self) -> [f32; 3] {
         let l = unit([0, 1, 2].map(|k| -0.4 * self.right[k] + 0.5 * self.up[k] - self.forward[k]));
@@ -927,17 +1119,57 @@ struct Band {
     /// there are no ghosts.
     ghost: Vec<Rgb>,
     ghost_depth: Vec<f32>,
-    /// Where translucent samples stop: the model's depth, brought forward
-    /// by the opaque lines drawn over it. Empty when nothing is
-    /// translucent.
+    /// Where translucent and glass samples stop: the model's depth,
+    /// brought forward by the opaque lines drawn over it. Empty when
+    /// nothing is either.
     stop: Vec<f32>,
     /// Each sample's translucent fragments; empty when nothing is
     /// translucent.
     frags: Vec<Vec<Frag>>,
+    /// The glass over each sample ([`Geometry::xray`]): its faces' colours
+    /// by their opacities, added up; the opacities; and how much shows
+    /// through them all. Empty when nothing is glass, as the next two.
+    glass: Vec<[f32; 5]>,
+    /// The nearest glass at each sample.
+    glass_depth: Vec<f32>,
+    /// How strong glass's strongest line is at each sample.
+    ink: Vec<f32>,
     /// The section planes, as caps are lit by them; `None` with none.
     section: Option<Section>,
-    /// Whether each sample is a cap; empty with no section planes.
-    cap: Vec<bool>,
+    /// Whose cap each sample is, and in which plane ([`cap_of`]): 0 where
+    /// it is none. Empty with no section planes.
+    cap: Vec<u32>,
+    /// What a section plane cuts of the solid being counted.
+    inside: Vec<Inside>,
+}
+
+/// One solid at a sample while it is counted: the backs of its faces the
+/// sight line meets once it has entered the kept side, less their fronts,
+/// those another plane cuts away further on too. More backs, and it
+/// enters the kept side inside the solid. Counted a solid at a time and never
+/// judged by the nearest face of all: where two solids touch, one's back
+/// lies on the other's front and neither is nearer (#2538).
+#[derive(Clone, Copy, Debug)]
+struct Inside {
+    count: i32,
+    /// Its nearest back counted, the depth its cap keeps, so a wall below
+    /// the cut has its outline against it.
+    back: f32,
+    /// The plane the sight line enters the kept side through, if any.
+    entry: Option<usize>,
+}
+
+impl Inside {
+    const NONE: Inside = Inside {
+        count: 0,
+        back: f32::INFINITY,
+        entry: None,
+    };
+}
+
+/// The number of the first cap of the `i`th solid, one a plane following.
+fn cap_of(i: usize) -> u32 {
+    1 + (i * PLANES) as u32
 }
 
 /// What a band needs of the section planes to draw caps.
@@ -945,16 +1177,13 @@ struct Band {
 struct Section {
     planes: Vec<CapPlane>,
     perspective: bool,
-    light: [f32; 3],
 }
 
-/// One section plane as caps see it: its normal (towards the cut side,
-/// so towards an eye looking into a cut solid), the eye's distance from
-/// it (perspective), and how fast the view direction runs towards its cut
+/// One section plane as caps see it: the eye's distance from it
+/// (perspective), and how fast the view direction runs towards its cut
 /// side.
 #[derive(Clone, Copy, Debug)]
 struct CapPlane {
-    normal: [f32; 3],
     eye: f32,
     along: f32,
 }
@@ -965,41 +1194,47 @@ impl Section {
         d[..self.planes.len()].iter().any(|x| *x > 0.0)
     }
 
-    /// A cap's colour at a sample of depth `z` and plane distances `d`
-    /// (output pixel `px`): `color` lit as the plane the sight line from
-    /// the eye enters the kept side through last, hatched.
-    fn cap(&self, color: Rgb, d: &[f32; PLANES], z: f32, px: [usize; 2]) -> Rgb {
+    /// How far on plane `k`'s cut side the sight line starts, through a
+    /// sample `d` from it at depth `z`: from the eye, or in orthographic
+    /// from the foot of the sample on the eye's plane.
+    fn start(&self, k: usize, d: f32, z: f32) -> f32 {
+        let p = &self.planes[k];
+        if self.perspective {
+            p.eye
+        } else {
+            d - z * p.along
+        }
+    }
+
+    /// Where the sight line through a sample of depth `z` and plane
+    /// distances `d` enters the kept side, before the sample: the last
+    /// plane it crosses into it. `None` when it starts there,
+    /// or another plane has cut away where it would enter.
+    fn entry(&self, d: &[f32; PLANES], z: f32) -> Option<usize> {
+        let from: [f32; PLANES] = std::array::from_fn(|k| match self.planes.get(k) {
+            Some(_) => self.start(k, d[k], z),
+            None => -1.0,
+        });
         let mut best: Option<(f32, usize)> = None;
-        for (k, p) in self.planes.iter().enumerate() {
-            // Where the sight line starts: the eye, or in orthographic the
-            // foot of the sample on the eye's plane.
-            let from = if self.perspective {
-                p.eye
-            } else {
-                d[k] - z * p.along
-            };
-            if from <= 0.0 || from <= d[k] {
+        for k in 0..self.planes.len() {
+            if from[k] <= 0.0 || from[k] <= d[k] {
                 continue;
             }
-            let s = from / (from - d[k]);
+            let s = from[k] / (from[k] - d[k]);
             if best.is_none_or(|(b, _)| s > b) {
                 best = Some((s, k));
             }
         }
-        let n = best.map_or(self.planes[0].normal, |(_, k)| self.planes[k].normal);
-        let lit = color.map(|c| c * shade(n, self.light));
-        if (px[0] + px[1]).is_multiple_of(HATCH) {
-            lit.map(|c| c * HATCH_SHADE)
-        } else {
-            lit
-        }
+        let (s, k) = best?;
+        let gone =
+            (0..self.planes.len()).any(|j| from[j] <= 0.0 && from[j] + s * (d[j] - from[j]) > 0.0);
+        (!gone).then_some(k)
     }
 }
 
-/// Caps' hatching: a diagonal line every so many output pixels, this much
-/// darker.
-pub const HATCH: usize = 8;
-pub const HATCH_SHADE: f32 = 0.8;
+/// How near a section plane, in metres, a face's corners all are when the
+/// face lies in it: rounding, a tenth of the kernel's resolution.
+const IN_PLANE: f32 = 1e-9;
 
 /// A translucent sample: its depth, the order its triangle or line was
 /// given in, its colour and its opacity.
@@ -1023,26 +1258,47 @@ impl Band {
             ghost_depth: Vec::new(),
             stop: Vec::new(),
             frags: Vec::new(),
+            glass: Vec::new(),
+            glass_depth: Vec::new(),
+            ink: Vec::new(),
             section: None,
             cap: Vec::new(),
+            inside: Vec::new(),
         }
     }
 
     /// Whether sample `i` is a cap.
     fn is_cap(&self, i: usize) -> bool {
-        !self.cap.is_empty() && self.cap[i]
+        !self.cap.is_empty() && self.cap[i] != 0
     }
 
-    /// Calls `put(band, sample, depth, light, front)` for every sample a
-    /// triangle covers that no section plane cuts away, as `facing` says:
-    /// front-facing ones, back-facing ones (`front` false) where a section
-    /// plane cuts, or back-facing ones only.
+    /// [`Band::fill_with`] of the light at each corner.
     fn fill(
         &mut self,
         s: [Screen; 3],
         shade: [f32; 3],
         facing: Facing,
         mut put: impl FnMut(&mut Band, usize, f32, f32, bool, &[f32; PLANES]),
+    ) {
+        self.fill_with(
+            s,
+            shade.map(|x| [x]),
+            facing,
+            |b, i, z, [light], front, d| put(b, i, z, light, front, d),
+        );
+    }
+
+    /// Calls `put(band, sample, depth, values, front)` for every sample a
+    /// triangle covers that no section plane cuts away, as `facing` says:
+    /// front-facing ones, back-facing ones (`front` false) where a section
+    /// plane cuts, or back-facing ones only. The corners' `values` are
+    /// interpolated between them.
+    fn fill_with<const N: usize>(
+        &mut self,
+        s: [Screen; 3],
+        values: [[f32; N]; 3],
+        facing: Facing,
+        mut put: impl FnMut(&mut Band, usize, f32, [f32; N], bool, &[f32; PLANES]),
     ) {
         // Counterclockwise from outside stays counterclockwise on screen,
         // which with y down has negative area: anything else faces away
@@ -1059,10 +1315,10 @@ impl Band {
             return;
         }
         let front = area < 0.0;
-        let (s, shade, area) = if front {
-            ([s[0], s[2], s[1]], [shade[0], shade[2], shade[1]], -area)
+        let (s, values, area) = if front {
+            ([s[0], s[2], s[1]], [values[0], values[2], values[1]], -area)
         } else {
-            (s, shade, area)
+            (s, values, area)
         };
         let min_y = s.iter().map(|v| v.y).fold(f32::INFINITY, f32::min);
         let max_y = s.iter().map(|v| v.y).fold(f32::NEG_INFINITY, f32::max);
@@ -1102,27 +1358,148 @@ impl Band {
                     }
                 }
                 let i = (y - self.y0) * self.width + x;
-                put(self, i, z, lerp(shade), front, &d);
+                let at = std::array::from_fn(|n| lerp(values.map(|v| v[n])));
+                put(self, i, z, at, front, &d);
             }
         }
     }
 
-    fn triangle(&mut self, s: [Screen; 3], shade: [f32; 3], color: Rgb) {
+    /// A triangle of a body that isn't counted, whose caps are numbered
+    /// from `cap` and coloured `cut`.
+    fn triangle(&mut self, s: [Screen; 3], shade: [f32; 3], color: Rgb, (cap, cut): (u32, Rgb)) {
         self.fill(s, shade, Facing::Cut, |b, i, z, light, front, d| {
             if z < b.depth[i] {
                 b.depth[i] = z;
                 if front {
                     b.color[i] = color.map(|c| c * light);
                     if !b.cap.is_empty() {
-                        b.cap[i] = false;
+                        b.cap[i] = 0;
                     }
                 } else if let Some(sec) = &b.section {
-                    let px = [(i % b.width) / SS, (i / b.width + b.y0) / SS];
-                    b.color[i] = sec.cap(color, d, z, px);
-                    b.cap[i] = true;
+                    b.cap[i] = cap + sec.entry(d, z).unwrap_or(0) as u32;
+                    b.color[i] = cut;
                 }
             }
         });
+    }
+
+    /// Counts a triangle at each sample it covers past where
+    /// the sight line enters the kept side: past every plane it starts on
+    /// the cut side of. A sample on an edge is its triangle's by the edge's
+    /// direction, so it is counted once of the two that share the edge,
+    /// however rounded.
+    fn count(&mut self, s: &[Screen; 3]) {
+        let Some(sec) = &self.section else { return };
+        let planes = sec.planes.len();
+        let at = s.map(|v| [f64::from(v.x), f64::from(v.y)]);
+        let side = |a: [f64; 2], b: [f64; 2], p: [f64; 2]| {
+            (b[0] - a[0]) * (p[1] - a[1]) - (b[1] - a[1]) * (p[0] - a[0])
+        };
+        // The same number from both sides of the edge, but for its sign.
+        let edge = |a: [f64; 2], b: [f64; 2], p: [f64; 2]| match a <= b {
+            true => side(a, b, p),
+            false => -side(b, a, p),
+        };
+        let area = side(at[0], at[1], at[2]);
+        if area == 0.0 {
+            return;
+        }
+        // As in `fill_with`: a front has negative area.
+        let (o, by) = match area < 0.0 {
+            true => ([0, 2, 1], -1),
+            false => ([0, 1, 2], 1),
+        };
+        let (q, area) = (o.map(|k| at[k]), area.abs());
+        let ends = [(q[1], q[2]), (q[2], q[0]), (q[0], q[1])];
+        let mine = ends.map(|(a, b)| a < b);
+        let inv = o.map(|k| 1.0 / f64::from(s[k].w));
+        let [columns, rows] = self.around(s.iter().copied());
+        for y in rows {
+            // Only between where the row crosses the edges, and a sample
+            // more: a long thin triangle covers little of its box.
+            let row = y as f64 + 0.5;
+            let mut span = [f64::INFINITY, f64::NEG_INFINITY];
+            for (a, b) in ends {
+                if (a[1] < row) != (b[1] < row) {
+                    let x = a[0] + (row - a[1]) / (b[1] - a[1]) * (b[0] - a[0]);
+                    span = [span[0].min(x), span[1].max(x)];
+                } else if a[1] == row {
+                    span = [span[0].min(a[0]), span[1].max(a[0])];
+                }
+            }
+            let from = columns.start.max((span[0] - 1.5).max(0.0) as usize);
+            let to = columns.end.min((span[1] + 1.5).max(0.0) as usize);
+            for x in from..to {
+                let p = [x as f64 + 0.5, row];
+                let w = ends.map(|(a, b)| edge(a, b, p));
+                if (0..3).any(|k| w[k] < 0.0 || (w[k] == 0.0 && !mine[k])) {
+                    continue;
+                }
+                let b = [0, 1, 2].map(|k| w[k] / area * inv[k]);
+                let iw = b[0] + b[1] + b[2];
+                let lerp = |of: &dyn Fn(&Screen) -> f32| {
+                    ((0..3).map(|c| b[c] * f64::from(of(&s[o[c]]))).sum::<f64>() / iw) as f32
+                };
+                let z = lerp(&|v| v.z);
+                let mut d = [-1.0; PLANES];
+                for (k, d) in d.iter_mut().enumerate().take(planes) {
+                    *d = lerp(&|v| v.cut[k]);
+                }
+                if (0..planes).any(|k| d[k] > 0.0 && sec.start(k, d[k], z) > 0.0) {
+                    continue;
+                }
+                let c = &mut self.inside[(y - self.y0) * self.width + x];
+                c.count += by;
+                if by > 0 && z < c.back {
+                    (c.back, c.entry) = (z, sec.entry(&d, z));
+                }
+            }
+        }
+    }
+
+    /// Draws the caps of the solid counted, numbered from `cap` and
+    /// coloured `cut`, all of it on the columns and rows `at`, and forgets
+    /// it for the next.
+    fn cap_solid(&mut self, at: [core::ops::Range<usize>; 2], (cap, cut): (u32, Rgb)) {
+        for y in at[1].clone() {
+            for i in at[0].clone().map(|x| (y - self.y0) * self.width + x) {
+                let c = std::mem::replace(&mut self.inside[i], Inside::NONE);
+                // Where solids overlap, the first of them ([`first_shown`]).
+                if let (Some(plane), true, 0) = (c.entry, c.count > 0, self.cap[i]) {
+                    (self.depth[i], self.color[i]) = (c.back, cut);
+                    self.cap[i] = cap + plane as u32;
+                }
+            }
+        }
+    }
+
+    /// A solid's front, once every cap is drawn: a cap is all there is to
+    /// see where it is.
+    fn front_triangle(&mut self, s: [Screen; 3], shade: [f32; 3], color: Rgb) {
+        self.fill(s, shade, Facing::Front, |b, i, z, light, _, _| {
+            if z < b.depth[i] && b.cap[i] == 0 {
+                b.depth[i] = z;
+                b.color[i] = color.map(|c| c * light);
+            }
+        });
+    }
+
+    /// The columns and rows of this band that `corners` lie between.
+    fn around(&self, corners: impl Iterator<Item = Screen>) -> [core::ops::Range<usize>; 2] {
+        let mut b = [[f32::INFINITY, f32::NEG_INFINITY]; 2];
+        for c in corners {
+            for (b, x) in b.iter_mut().zip([c.x, c.y]) {
+                *b = [b[0].min(x), b[1].max(x)];
+            }
+        }
+        let range = |[lo, hi]: [f32; 2], from: usize, to: usize| {
+            let from = lo.floor().max(from as f32) as usize;
+            from..(hi.ceil().min(to as f32).max(0.0) as usize).max(from)
+        };
+        [
+            range(b[0], 0, self.width),
+            range(b[1], self.y0, self.y0 + self.rows),
+        ]
     }
 
     /// A sheet's triangle: its front lit as a solid's, its back lit by
@@ -1136,7 +1513,7 @@ impl Band {
                     b.depth[i] = z;
                     b.color[i] = c.map(|x| x * light);
                     if !b.cap.is_empty() {
-                        b.cap[i] = false;
+                        b.cap[i] = 0;
                     }
                 }
             });
@@ -1192,6 +1569,77 @@ impl Band {
         }
     }
 
+    /// A see-through body's triangle, the light and the opacity at each
+    /// corner: added to the glass wherever nothing opaque is in front of
+    /// it.
+    fn glass_triangle(
+        &mut self,
+        s: [Screen; 3],
+        light: [f32; 3],
+        alpha: [f32; 3],
+        facing: Facing,
+        color: Rgb,
+    ) {
+        let values = [0, 1, 2].map(|k| [light[k], alpha[k]]);
+        self.fill_with(s, values, facing, |b, i, z, [light, a], _, _| {
+            if z < b.stop[i] && !b.is_cap(i) {
+                let g = &mut b.glass[i];
+                for k in 0..3 {
+                    g[k] += color[k] * light * a;
+                }
+                g[3] += a;
+                g[4] *= 1.0 - a;
+                b.glass_depth[i] = b.glass_depth[i].min(z);
+            }
+        });
+    }
+
+    /// Lays each sample's glass over it, covering at most [`XRAY_COVER`].
+    fn blend_glass(&mut self) {
+        for (c, g) in self.color.iter_mut().zip(&self.glass) {
+            if g[3] > 0.0 {
+                let most = (1.0 - g[4]).min(XRAY_COVER);
+                *c = mix(*c, [0, 1, 2].map(|k| g[k] / g[3]), most);
+            }
+        }
+    }
+
+    /// Fades glass's lines where they crowd together ([`XRAY_CROWD`]): the
+    /// band holds the rows this looks at outside its own. An ink has 24
+    /// bits below 1 and none is under `2^-8`, so a band's sums are exact,
+    /// wherever it starts.
+    fn thin_ink(&mut self) {
+        let (w, h, reach) = (self.width, self.rows, XRAY_REACH * SS);
+        let mut sums = vec![0.0f64; (w + 1) * (h + 1)];
+        for y in 0..h {
+            let mut row = 0.0;
+            for x in 0..w {
+                row += f64::from(self.ink[y * w + x]);
+                sums[(y + 1) * (w + 1) + x + 1] = sums[y * (w + 1) + x + 1] + row;
+            }
+        }
+        let at = |x: usize, y: usize| sums[y * (w + 1) + x];
+        for (i, a) in self.ink.iter_mut().enumerate().filter(|(_, a)| **a > 0.0) {
+            let (x, y) = (i % w, i / w);
+            let (x0, x1) = (x.saturating_sub(reach), (x + reach + 1).min(w));
+            let (y0, y1) = (y.saturating_sub(reach), (y + reach + 1).min(h));
+            let sum = at(x1, y1) - at(x0, y1) - at(x1, y0) + at(x0, y0);
+            let covered = (sum / ((x1 - x0) * (y1 - y0)) as f64) as f32;
+            if covered > XRAY_CROWD {
+                *a *= XRAY_CROWD / covered;
+            }
+        }
+    }
+
+    /// Lays each sample's strongest glass line over it.
+    fn blend_ink(&mut self) {
+        for (c, a) in self.color.iter_mut().zip(&self.ink) {
+            if *a > 0.0 {
+                *c = mix(*c, EDGE, *a);
+            }
+        }
+    }
+
     /// Mixes each sample's nearest ghost into it.
     fn blend_ghosts(&mut self) {
         for (i, gz) in self.ghost_depth.iter().enumerate() {
@@ -1203,12 +1651,21 @@ impl Band {
     }
 }
 
+/// How a line is drawn.
+#[derive(Clone, Copy)]
+enum Ink {
+    /// Over what it lies on, in its colour.
+    Solid,
+    /// On a translucent face: fragments of this opacity and order.
+    Faint(f32, u32),
+    /// A see-through body's, this strong: into [`Band::ink`].
+    Glass(f32),
+}
+
 impl Band {
     /// A line segment `width` samples wide, drawn where it isn't behind a
     /// surface (with a little slack, so lines on a surface show).
-    /// With `alpha`, the opacity and order of a line on a translucent
-    /// face, it leaves translucent fragments instead.
-    fn segment(&mut self, a: Screen, b: Screen, half: f32, color: Rgb, alpha: Option<(f32, u32)>) {
+    fn segment(&mut self, a: Screen, b: Screen, half: f32, color: Rgb, ink: Ink) {
         let lo_y = (a.y.min(b.y) - half).floor().max(self.y0 as f32) as usize;
         let hi_y = ((a.y.max(b.y) + half)
             .ceil()
@@ -1235,30 +1692,36 @@ impl Band {
                 let iw = (1.0 - t) / a.w + t / b.w;
                 let z = ((1.0 - t) * a.z / a.w + t * b.z / b.w) / iw;
                 let i = (y - self.y0) * self.width + x;
-                if z > self.depth[i] + 4e-3 * z.abs() + 1e-9 {
+                let slack = 4e-3 * z.abs() + 1e-9;
+                if z > self.depth[i] + slack {
                     continue;
                 }
                 if let Some(sec) = &self.section {
                     let d =
                         [0, 1, 2].map(|k| ((1.0 - t) * a.cut[k] / a.w + t * b.cut[k] / b.w) / iw);
-                    if sec.cuts(&d) || self.cap[i] {
+                    if sec.cuts(&d) || self.cap[i] != 0 {
                         continue;
                     }
                 }
-                match alpha {
-                    None => {
+                match ink {
+                    Ink::Solid => {
                         self.color[i] = color;
                         if !self.stop.is_empty() {
                             self.stop[i] = self.stop[i].min(z);
                         }
                     }
                     // In front of the translucent face it lies on.
-                    Some((alpha, order)) => self.frags[i].push(Frag {
+                    Ink::Faint(alpha, order) => self.frags[i].push(Frag {
                         z: z - 4e-3 * z.abs() - 1e-9,
                         order,
                         color,
                         alpha,
                     }),
+                    Ink::Glass(strength) => {
+                        let inside = z > self.glass_depth[i] + GLASS_SLACK * z.abs();
+                        let a = strength * if inside { XRAY_INSIDE } else { 1.0 };
+                        self.ink[i] = self.ink[i].max(a);
+                    }
                 }
             }
         }
@@ -1266,19 +1729,12 @@ impl Band {
 }
 
 impl Band {
-    /// A polyline, dashed or not, on a screen `size` samples big: drawn,
-    /// or with `alpha` left as translucent fragments.
-    fn line(
-        &mut self,
-        l: &Line,
-        screen: &[Option<Screen>],
-        alpha: Option<(f32, u32)>,
-        size: [usize; 2],
-    ) {
+    /// A polyline, dashed or not, on a screen `size` samples big.
+    fn line(&mut self, l: &Line, screen: &[Option<Screen>], ink: Ink, size: [usize; 2]) {
         let half = l.width * SS as f32 / 2.0;
         let pts: Vec<Option<Screen>> = l.points.iter().map(|p| screen[*p as usize]).collect();
         if let [Some(p)] = pts[..] {
-            self.segment(p, p, half, l.color, alpha);
+            self.segment(p, p, half, l.color, ink);
         }
         if l.dash {
             // Each run of points in front of the eye is dashed on its own.
@@ -1287,14 +1743,14 @@ impl Band {
                 let run: Vec<Screen> = run.iter().flatten().copied().collect();
                 let size = [size[0] as f32, size[1] as f32];
                 for (p, q) in dashes(&run, on, off, size, half + 1.0) {
-                    self.segment(p, q, half, l.color, alpha);
+                    self.segment(p, q, half, l.color, ink);
                 }
             }
             return;
         }
         for pair in pts.windows(2) {
             if let [Some(p), Some(q)] = pair {
-                self.segment(*p, *q, half, l.color, alpha);
+                self.segment(*p, *q, half, l.color, ink);
             }
         }
     }
@@ -1506,6 +1962,29 @@ fn dashes(
 }
 
 impl Band {
+    /// A dark line round every cut face, inside it and an output pixel
+    /// wide: against whatever else is beside it, another solid's cut face
+    /// and its own in another plane too, whatever their colours.
+    fn cut_lines(&mut self) {
+        let (w, h) = (self.width, self.rows);
+        for i in (0..self.cap.len()).filter(|i| self.cap[*i] != 0) {
+            let (x, y) = (i % w, i / w);
+            let near = [
+                (x >= SS).then(|| i - SS),
+                (x + SS < w).then_some(i + SS),
+                (y >= SS).then(|| i - SS * w),
+                (y + SS < h).then_some(i + SS * w),
+            ];
+            if near
+                .into_iter()
+                .flatten()
+                .any(|j| self.cap[j] != self.cap[i])
+            {
+                self.color[i] = EDGE;
+            }
+        }
+    }
+
     /// Darkens covered samples next to the background or to a surface much
     /// farther away.
     fn silhouettes(&mut self) {
@@ -1564,8 +2043,85 @@ fn shade(n: [f32; 3], light: [f32; 3]) -> f32 {
     AMBIENT + DIFFUSE * d.max(0.0)
 }
 
+/// `a` of `to` over `from`, mixed as light and not as display values, so
+/// glass and its lines are as strong here as in the window (which mixes on
+/// the graphics card). A square root stands in for the display's curve:
+/// within a hundredth or so of it, exact on every platform, and cheap.
+fn mix(from: Rgb, to: Rgb, a: f32) -> Rgb {
+    [0, 1, 2].map(|k| {
+        let (f, t) = (from[k] * from[k], to[k] * to[k]);
+        (f + a * (t - f)).max(0.0).sqrt()
+    })
+}
+
 fn to_u8(c: f32) -> u8 {
     (c.clamp(0.0, 1.0) * 255.0 + 0.5) as u8
+}
+
+/// Where solids overlap, a section shows the one of the least surface: a
+/// pin pressed into a hole too small for it is seen whole. Of two as
+/// large, the one whose first corner is lower, then farther back, then
+/// farther left. Never the nearer, which would change over the overlap and
+/// with the view, nor the order they are drawn in. The least of these keys
+/// shows; `triangles` are a solid's, each by its corners.
+pub fn first_shown(triangles: impl Iterator<Item = [[f64; 3]; 3]>) -> (u32, [i64; 3]) {
+    let mut area = 0.0;
+    let mut first = None;
+    for [a, b, c] in triangles {
+        first.get_or_insert(a);
+        let n = cross(sub(b, a), sub(c, a));
+        area += dot(n, n).sqrt();
+    }
+    // A positive float's bits are in its order.
+    (
+        (area as f32).to_bits(),
+        first_shown_at(first.unwrap_or_default()),
+    )
+}
+
+/// The rest of [`first_shown`]'s key, of a solid's first corner: to the
+/// nearest micrometre.
+pub fn first_shown_at([x, y, z]: [f64; 3]) -> [i64; 3] {
+    [z, y, x].map(|v| (v * 1e6).round() as i64)
+}
+
+/// `geometry`'s positions on the screen, `ss` samples to a unit, with how
+/// far each is on every plane's cut side. A solid the planes leave nothing
+/// of, but perhaps a face lying in one, is cut away whole, its edges too:
+/// no other body has its positions (#2538).
+fn on_screen(
+    geometry: &Geometry,
+    view: &View,
+    planes: &[crate::section::Plane],
+    ss: f32,
+) -> Vec<Option<Screen>> {
+    let mut screen: Vec<Option<Screen>> = geometry
+        .positions
+        .iter()
+        .map(|p| {
+            let mut s = view.project(*p)?;
+            s.x /= ss;
+            s.y /= ss;
+            for (k, plane) in planes.iter().enumerate() {
+                s.cut[k] = plane.distance(*p) as f32;
+            }
+            Some(s)
+        })
+        .collect();
+    for r in geometry.solids.iter().filter(|r| r.closed) {
+        let at = || (geometry.triangles[r.triangles.clone()].iter()).flat_map(|t| t.p);
+        for (k, plane) in planes.iter().enumerate() {
+            let d = |p: u32| plane.distance(geometry.positions[p as usize]) as f32;
+            if at().all(|p| d(p) >= -IN_PLANE) {
+                for p in at() {
+                    if let Some(s) = &mut screen[p as usize] {
+                        s.cut[k] = 1.0;
+                    }
+                }
+            }
+        }
+    }
+    screen
 }
 
 /// Renders `geometry` seen by `camera` into a `width`×`height` image.
@@ -1580,59 +2136,159 @@ pub fn render(
     camera.check()?;
     let view = View::new(camera, width, height);
     let planes = &geometry.sections[..geometry.sections.len().min(PLANES)];
-    let screen: Vec<Option<Screen>> = geometry
-        .positions
-        .iter()
-        .map(|p| {
-            let mut s = view.project(*p)?;
-            for (k, plane) in planes.iter().enumerate() {
-                s.cut[k] = plane.distance(*p) as f32;
-            }
-            Some(s)
-        })
-        .collect();
+    let screen = on_screen(geometry, &view, planes, 1.0);
     let light = view.light();
     let section = (!planes.is_empty()).then(|| Section {
         planes: planes
             .iter()
             .map(|p| CapPlane {
-                normal: p.normal.map(|x| x as f32),
                 eye: p.distance(view.eye) as f32,
                 along: dot(p.normal, view.forward) as f32,
             })
             .collect(),
         perspective: view.perspective,
-        light,
     });
+    // The solids a plane passes through and none cuts away whole: only
+    // they have caps. In the order they show where they overlap.
+    let mut crossed: Vec<_> = (geometry.solids.iter().enumerate())
+        .filter(|(_, r)| r.closed)
+        .filter(|(_, r)| {
+            let r = &r.triangles;
+            let side = |k: usize| {
+                let cut = || {
+                    (geometry.triangles[r.clone()].iter().flat_map(|t| t.p))
+                        .map(|p| planes[k].distance(geometry.positions[p as usize]) as f32)
+                };
+                [cut().any(|d| d > IN_PLANE), cut().any(|d| d < -IN_PLANE)]
+            };
+            let sides: Vec<_> = (0..planes.len()).map(side).collect();
+            sides.contains(&[true; 2]) && sides.iter().all(|[_, kept]| *kept)
+        })
+        .collect();
+    crossed.sort_by_cached_key(|(_, r)| {
+        let t = &geometry.triangles[r.triangles.clone()];
+        first_shown(
+            t.iter()
+                .map(|t| t.p.map(|p| geometry.positions[p as usize])),
+        )
+    });
+    // A triangle's corners, unless one is behind the eye or a plane cuts
+    // all three away. A face lying in a plane is its solid's whole outside
+    // there: kept with the solid, or cut away with it.
+    let corners = |t: &Triangle| {
+        let mut s = [
+            screen[t.p[0] as usize]?,
+            screen[t.p[1] as usize]?,
+            screen[t.p[2] as usize]?,
+        ];
+        for (k, plane) in planes.iter().enumerate() {
+            if s.iter().all(|s| s.cut[k].abs() <= IN_PLANE) {
+                if dot(plane.normal, t.n[0].map(f64::from)) < 0.0 {
+                    return None;
+                }
+                s.iter_mut().for_each(|s| s.cut[k] = 0.0);
+            }
+        }
+        let gone = (0..planes.len()).any(|k| s.iter().all(|s| s.cut[k] > 0.0));
+        (!gone).then_some(s)
+    };
+    // The same for counting: a plane cuts a triangle away only where every
+    // sight line to it starts on its cut side. Past one they leave the
+    // kept side through, it still says what they are inside of.
+    let counted = |t: &Triangle| {
+        let mut s = [
+            screen[t.p[0] as usize]?,
+            screen[t.p[1] as usize]?,
+            screen[t.p[2] as usize]?,
+        ];
+        let sec = section.as_ref()?;
+        for (k, plane) in planes.iter().enumerate() {
+            if s.iter().any(|s| sec.start(k, s.cut[k], s.z) <= 0.0) {
+                continue;
+            }
+            if s.iter().all(|s| s.cut[k].abs() <= IN_PLANE) {
+                if dot(plane.normal, t.n[0].map(f64::from)) < 0.0 {
+                    return None;
+                }
+                s.iter_mut().for_each(|s| s.cut[k] = 0.0);
+            }
+            if s.iter().all(|s| s.cut[k] > 0.0) {
+                return None;
+            }
+        }
+        Some(s)
+    };
+    // What is counted of each, once for every band.
+    let crossed: Vec<_> = (crossed.into_par_iter())
+        .map(|(i, r)| {
+            let t = geometry.triangles[r.triangles.clone()].iter();
+            (
+                t.filter_map(counted).collect::<Vec<_>>(),
+                (cap_of(i), r.cut),
+            )
+        })
+        .collect();
     let (w, h) = (width as usize, height as usize);
     let sw = w * SS;
+    let mut strengths = vec![1.0f32; geometry.xray_lines.len()];
+    for of in &geometry.xray_bodies {
+        let corners = of.corners.map(|p| view.pixel(p).map(|(x, y)| [x, y]));
+        if let Some(own) = strengths.get_mut(of.lines.clone()) {
+            own.fill(xray_strength(corners, height as f32));
+        }
+    }
     let mut rgba = vec![0u8; w * h * 4];
     rgba.par_chunks_mut(BAND * w * 4)
         .enumerate()
         .for_each(|(band, out)| {
             let rows_out = out.len() / (w * 4);
             let own = band * BAND * SS;
-            let top = usize::from(own > 0);
-            let bottom = usize::from(own + rows_out * SS < h * SS);
+            // Cut faces' lines look a whole output pixel across the edge.
+            let more = if section.is_some() { SS } else { 1 };
+            // And how crowded glass's lines are, as far as that looks.
+            let more = match geometry.xray_lines.is_empty() {
+                true => more,
+                false => more.max(XRAY_REACH * SS),
+            };
+            let top = more.min(own);
+            let bottom = more.min(h * SS - own - rows_out * SS);
             let mut b = Band::new(own - top, rows_out * SS + top + bottom, sw);
             if let Some(sec) = &section {
-                b.cap = vec![false; b.color.len()];
+                b.cap = vec![0; b.color.len()];
                 b.section = Some(sec.clone());
+                b.inside = vec![Inside::NONE; b.color.len()];
             }
-            for t in &geometry.triangles {
-                let (Some(a), Some(c), Some(d)) = (
-                    screen[t.p[0] as usize],
-                    screen[t.p[1] as usize],
-                    screen[t.p[2] as usize],
-                ) else {
+            let lit = |t: &Triangle| t.n.map(|n| shade(n, light));
+            // The caps first, a solid at a time, then the solids' fronts.
+            for (solid, cap) in &crossed {
+                let at = b.around(solid.iter().copied().flatten());
+                if at[1].is_empty() {
                     continue;
-                };
-                let s = [
-                    shade(t.n[0], light),
-                    shade(t.n[1], light),
-                    shade(t.n[2], light),
-                ];
-                b.triangle([a, c, d], s, t.color);
+                }
+                for s in solid {
+                    if !b.around(s.iter().copied())[1].is_empty() {
+                        b.count(s);
+                    }
+                }
+                b.cap_solid(at, *cap);
+            }
+            let mut solids = geometry.solids.iter().enumerate().peekable();
+            for (i, t) in geometry.triangles.iter().enumerate() {
+                while solids.next_if(|(_, r)| r.triangles.end <= i).is_some() {}
+                let of = solids.peek().filter(|(_, r)| r.triangles.contains(&i));
+                if let Some(s) = corners(t) {
+                    match of {
+                        Some((_, r)) if section.is_some() && r.closed => {
+                            b.front_triangle(s, lit(t), t.color);
+                        }
+                        _ => {
+                            let last = geometry.solids.len();
+                            let cap =
+                                of.map_or((cap_of(last), t.color), |(i, r)| (cap_of(*i), r.cut));
+                            b.triangle(s, lit(t), t.color, cap);
+                        }
+                    }
+                }
             }
             for t in &geometry.sheets {
                 let (Some(a), Some(c), Some(d)) = (
@@ -1647,6 +2303,7 @@ pub fn render(
                 let back = [0, 1, 2].map(|k| shade(flip(t.n[k]), light));
                 b.sheet_triangle([a, c, d], front, back, t.color);
             }
+            b.cut_lines();
             if options.silhouettes {
                 b.silhouettes();
             }
@@ -1672,12 +2329,15 @@ pub fn render(
                 b.blend_ghosts();
             }
             let glass = !geometry.translucent.is_empty() || !geometry.translucent_lines.is_empty();
-            if glass {
+            let xray = !geometry.xray.is_empty() || !geometry.xray_lines.is_empty();
+            if glass || xray {
                 b.stop = b.depth.clone();
+            }
+            if glass {
                 b.frags = vec![Vec::new(); b.color.len()];
             }
             for l in &geometry.lines {
-                b.line(l, &screen, None, [sw, h * SS]);
+                b.line(l, &screen, Ink::Solid, [sw, h * SS]);
             }
             if glass {
                 for (k, (t, alpha)) in geometry.translucent.iter().enumerate() {
@@ -1697,9 +2357,45 @@ pub fn render(
                 }
                 let after = geometry.translucent.len() as u32;
                 for (k, (l, alpha)) in geometry.translucent_lines.iter().enumerate() {
-                    b.line(l, &screen, Some((*alpha, after + k as u32)), [sw, h * SS]);
+                    b.line(
+                        l,
+                        &screen,
+                        Ink::Faint(*alpha, after + k as u32),
+                        [sw, h * SS],
+                    );
                 }
                 b.blend_translucent();
+            }
+            if xray {
+                b.glass = vec![[0.0, 0.0, 0.0, 0.0, 1.0]; b.color.len()];
+                b.glass_depth = vec![f32::INFINITY; b.color.len()];
+                b.ink = vec![0.0; b.color.len()];
+                for g in &geometry.xray {
+                    let t = &g.triangle;
+                    let (Some(a), Some(c), Some(d)) = (
+                        screen[t.p[0] as usize],
+                        screen[t.p[1] as usize],
+                        screen[t.p[2] as usize],
+                    ) else {
+                        continue;
+                    };
+                    let alpha = [0, 1, 2].map(|k| {
+                        let p = geometry.positions[t.p[k] as usize];
+                        view.glass(p, t.n[k]) * g.opacity
+                    });
+                    let lit = t.n.map(|n| shade(n, light));
+                    b.glass_triangle([a, c, d], lit, alpha, Facing::Front, t.color);
+                    if g.sheet {
+                        let lit = t.n.map(|n| shade(n.map(|x| -x), light));
+                        b.glass_triangle([a, c, d], lit, alpha, Facing::Back, t.color);
+                    }
+                }
+                b.blend_glass();
+                for (l, strength) in geometry.xray_lines.iter().zip(&strengths) {
+                    b.line(l, &screen, Ink::Glass(*strength), [sw, h * SS]);
+                }
+                b.thin_ink();
+                b.blend_ink();
             }
             for item in &geometry.overlay {
                 b.overlay(item, &screen);
@@ -1908,19 +2604,7 @@ pub fn pick(geometry: &Geometry, camera: &Camera, width: u32, height: u32) -> Re
     let view = View::new(camera, width, height);
     let planes = &geometry.sections[..geometry.sections.len().min(PLANES)];
     let ss = SS as f32;
-    let screen: Vec<Option<Screen>> = geometry
-        .positions
-        .iter()
-        .map(|p| {
-            let mut s = view.project(*p)?;
-            s.x /= ss;
-            s.y /= ss;
-            for (k, plane) in planes.iter().enumerate() {
-                s.cut[k] = plane.distance(*p) as f32;
-            }
-            Some(s)
-        })
-        .collect();
+    let screen = on_screen(geometry, &view, planes, ss);
     let (w, h) = (width as usize, height as usize);
     let empty = Tags::default();
     let tags = geometry.tags.as_ref().unwrap_or(&empty);
@@ -2605,12 +3289,20 @@ pub(crate) mod tests {
         Geometry {
             positions,
             triangles,
+            solids: vec![Solid {
+                triangles: 0..12,
+                closed: true,
+                cut: CUT_TINTS[0],
+            }],
             sheets: Vec::new(),
             lines: Vec::new(),
             labels: Vec::new(),
             ghosts: Vec::new(),
             translucent: Vec::new(),
             translucent_lines: Vec::new(),
+            xray: Vec::new(),
+            xray_lines: Vec::new(),
+            xray_bodies: Vec::new(),
             sections: Vec::new(),
             overlay: Vec::new(),
             notes: Vec::new(),
@@ -2736,6 +3428,326 @@ pub(crate) mod tests {
         let a = one.install(|| render(&g, &c, 200, 150, Options::default()).unwrap());
         let b = many.install(|| render(&g, &c, 200, 150, Options::default()).unwrap());
         assert_eq!(a, b);
+    }
+
+    /// A cube of side `size` about the unit cube's middle, moved by `by`,
+    /// see-through with its edges.
+    fn see_through(g: &mut Geometry, size: f64, by: [f64; 3]) {
+        let base = g.positions.len() as u32;
+        let plain = cube();
+        g.positions.extend(
+            (plain.positions.iter()).map(|p| [0, 1, 2].map(|k| 0.5 + (p[k] - 0.5) * size + by[k])),
+        );
+        g.xray.extend(plain.triangles.iter().map(|t| Glass {
+            triangle: Triangle {
+                p: t.p.map(|i| base + i),
+                n: t.n,
+                color: t.color,
+            },
+            opacity: 1.0,
+            sheet: false,
+        }));
+        for i in 0..8u32 {
+            for bit in [1, 2, 4] {
+                if i & bit == 0 {
+                    g.xray_lines.push(Line {
+                        points: vec![base + i, base + (i | bit)],
+                        color: EDGE,
+                        width: 2.0,
+                        dash: false,
+                    });
+                }
+            }
+        }
+    }
+
+    /// Looking along +y, `size` high, square on to the cubes.
+    fn square_on(height: f64) -> Camera {
+        ortho_at([0.5, -5.0, 0.5], height)
+    }
+
+    fn ortho_at(eye: [f64; 3], height: f64) -> Camera {
+        Camera {
+            projection: Projection::Orthographic { height },
+            ..camera(eye)
+        }
+    }
+
+    /// The darkest red in row `y` between columns `x`.
+    fn darkest(img: &Image, x: core::ops::Range<u32>, y: u32) -> u8 {
+        x.map(|x| at(img, x, y)[0]).min().unwrap()
+    }
+
+    #[test]
+    fn glass_shows_the_lines_inside_it_fainter() {
+        // A cube of side 0.5 in one of side 1, over 2 of height in 200
+        // pixels: their left edges at columns 50 and 75.
+        let mut g = Geometry::default();
+        see_through(&mut g, 1.0, [0.0; 3]);
+        see_through(&mut g, 0.5, [0.0; 3]);
+        let img = render(&g, &square_on(2.0), 200, 200, bare()).unwrap();
+        let glass = at(&img, 85, 100)[0];
+        let (front, inside) = (darkest(&img, 45..55, 100), darkest(&img, 70..80, 100));
+        assert_eq!(front, to_u8(EDGE[0]));
+        // Two pixels wide on a pixel's border: it covers both whole.
+        let want = 255.0 * mix([f32::from(glass) / 255.0; 3], EDGE, XRAY_INSIDE)[0];
+        assert!(
+            (f32::from(inside) - want).abs() < 4.0,
+            "{inside}, not {want}"
+        );
+        // The glass itself hardly shows, and more over the inner cube.
+        let bg = to_u8(BACKGROUND[0]);
+        let outer = at(&img, 60, 100)[0];
+        assert!(
+            glass < outer && outer < bg && bg - glass < 30,
+            "{glass} {outer} {bg}"
+        );
+    }
+
+    /// 12 mm behind a wall 5 m away.
+    #[test]
+    fn a_line_just_inside_glass_is_inside() {
+        let mut g = Geometry::default();
+        see_through(&mut g, 1.0, [0.0; 3]);
+        let base = g.positions.len() as u32;
+        g.positions.extend([[0.5, 0.012, 0.1], [0.5, 0.012, 0.9]]);
+        g.xray_lines.push(Line {
+            points: vec![base, base + 1],
+            color: EDGE,
+            width: 2.0,
+            dash: false,
+        });
+        let img = render(&g, &square_on(2.0), 200, 200, bare()).unwrap();
+        assert!(darkest(&img, 95..105, 100) > 180);
+    }
+
+    #[test]
+    fn ten_inside_lines_are_no_darker_than_one() {
+        let inner = |n: usize| {
+            let mut g = Geometry::default();
+            see_through(&mut g, 1.0, [0.0; 3]);
+            // Ten wires, one behind another, in the cube.
+            for k in 0..n {
+                let base = g.positions.len() as u32;
+                let y = 0.2 + 0.05 * k as f64;
+                g.positions.extend([[0.5, y, 0.1], [0.5, y, 0.9]]);
+                g.xray_lines.push(Line {
+                    points: vec![base, base + 1],
+                    color: [1.0, 0.0, 0.0],
+                    width: 2.0,
+                    dash: false,
+                });
+            }
+            render(&g, &square_on(2.0), 200, 200, bare()).unwrap()
+        };
+        let one = inner(1);
+        assert_eq!(one, inner(10));
+        assert!(darkest(&one, 95..105, 100) < at(&one, 80, 100)[0]);
+    }
+
+    #[test]
+    fn many_glass_walls_cover_at_most_the_cover() {
+        // A dark model behind 60 cubes of white glass.
+        let mut g = cube();
+        for t in &mut g.triangles {
+            t.color = [0.0; 3];
+        }
+        for k in 0..60 {
+            see_through(&mut g, 1.0, [0.0, -1.5 - 0.01 * f64::from(k), 0.0]);
+        }
+        for t in &mut g.xray {
+            t.triangle.color = [1.0; 3];
+        }
+        g.xray_lines.clear();
+        let img = render(&g, &square_on(2.0), 200, 200, bare()).unwrap();
+        // Square on, the light falls the same on every wall.
+        let light = View::new(&square_on(2.0), 200, 200).light();
+        let white = [shade([0.0, -1.0, 0.0], light); 3];
+        let want = to_u8(mix([0.0; 3], white, XRAY_COVER)[0]);
+        assert!(at(&img, 100, 100)[0].abs_diff(want) <= 1);
+    }
+
+    #[test]
+    fn a_solid_keeps_its_place_inside_glass_and_hides_what_is_behind() {
+        let mut g = cube();
+        see_through(&mut g, 1.6, [0.0; 3]);
+        // A see-through cube wholly behind the solid.
+        let plain = render(&g, &square_on(2.0), 200, 200, bare()).unwrap();
+        see_through(&mut g, 0.3, [0.0, 0.65, 0.0]);
+        let img = render(&g, &square_on(2.0), 200, 200, bare()).unwrap();
+        assert_eq!(img, plain);
+        // The solid itself shows through the wall in front, barely paler.
+        let alone = render(&cube(), &square_on(2.0), 200, 200, bare()).unwrap();
+        let (a, b) = (at(&alone, 100, 100)[0], at(&img, 100, 100)[0]);
+        assert!(a.abs_diff(b) < 12, "{a} {b}");
+    }
+
+    #[test]
+    fn glass_is_cut_with_no_cap() {
+        let mut g = Geometry::default();
+        see_through(&mut g, 1.0, [0.0; 3]);
+        g.xray_lines.clear();
+        g.sections = vec![plane([0.5, 0.5, 0.5], [0.0, -1.0, 0.0])];
+        // The front half gone, nothing faces the eye.
+        let img = render(&g, &square_on(2.0), 64, 64, bare()).unwrap();
+        let bg = BACKGROUND.map(to_u8);
+        assert!(img.rgba.chunks(4).all(|p| p[..3] == bg));
+        // A solid beside it keeps its cap, under the glass kept.
+        let solid = Geometry {
+            sections: g.sections.clone(),
+            ..cube()
+        };
+        let capped = render(&solid, &square_on(2.0), 64, 64, bare()).unwrap();
+        (g.triangles, g.solids) = (cube().triangles, cube().solids);
+        assert_eq!(render(&g, &square_on(2.0), 64, 64, bare()).unwrap(), capped);
+    }
+
+    #[test]
+    fn a_glass_sheet_shows_from_both_sides() {
+        let mut g = Geometry {
+            positions: cube().positions,
+            ..Geometry::default()
+        };
+        for t in &cube().triangles[4..6] {
+            g.xray.push(Glass {
+                triangle: t.clone(),
+                opacity: 1.0,
+                sheet: true,
+            });
+        }
+        let bg = BACKGROUND.map(to_u8);
+        for y in [-5.0, 6.0] {
+            let c = ortho_at([0.5, y, 0.5], 2.0);
+            let both = render(&g, &c, 64, 64, bare()).unwrap();
+            assert_ne!(at(&both, 32, 32)[..3], bg, "from y = {y}");
+        }
+        g.xray.iter_mut().for_each(|t| t.sheet = false);
+        let back = render(&g, &ortho_at([0.5, 6.0, 0.5], 2.0), 64, 64, bare()).unwrap();
+        assert_eq!(at(&back, 32, 32)[..3], bg);
+    }
+
+    #[test]
+    fn a_bodys_lines_are_as_strong_as_it_is_large() {
+        let square = |side: f32| {
+            std::array::from_fn(|i| Some([i & 1, i >> 1 & 1].map(|k| 40.0 + side * k as f32)))
+        };
+        let across = |d: f32| xray_strength(square(d / 2.0f32.sqrt()), 900.0);
+        assert_eq!([across(151.0), across(5000.0)], [1.0; 2]);
+        assert!((across(120.0) - 0.8).abs() < 1e-5);
+        assert_eq!([across(60.0), across(0.0)], [XRAY_FAINT; 2]);
+        let mut near = square(1.0);
+        near[3] = None;
+        assert_eq!(xray_strength(near, 900.0), 1.0);
+        assert_eq!(xray_strength(square(f32::NAN), 900.0), 1.0);
+    }
+
+    /// Whose lines `from..` of `g` are, their box the one they span.
+    fn owned(g: &mut Geometry, from: usize) {
+        let points = || (g.xray_lines[from..].iter()).flat_map(|l| l.points.iter());
+        let side = |of: fn(f64, f64) -> f64, from: f64| {
+            [0, 1, 2].map(|k| points().fold(from, |m, p| of(m, g.positions[*p as usize][k])))
+        };
+        let (lo, hi) = (side(f64::min, f64::MAX), side(f64::max, f64::MIN));
+        g.xray_bodies.push(Lined {
+            lines: from..g.xray_lines.len(),
+            corners: box_corners(lo, hi),
+        });
+    }
+
+    #[test]
+    fn a_small_see_through_bodys_lines_are_fainter() {
+        // Over 2 of height in 200 pixels, a cube of side 1 and one of 0.1
+        // above it: the small one's left edge at column 95, row 25.
+        let drawn = |small: bool| {
+            let mut g = Geometry::default();
+            see_through(&mut g, 1.0, [0.0; 3]);
+            owned(&mut g, 0);
+            if small {
+                see_through(&mut g, 0.1, [0.0, 0.0, 0.75]);
+                owned(&mut g, 12);
+            }
+            render(&g, &square_on(2.0), 200, 200, bare()).unwrap()
+        };
+        let (img, alone) = (drawn(true), drawn(false));
+        let want = 255.0 * mix(BACKGROUND, EDGE, XRAY_FAINT)[0];
+        let small = f32::from(darkest(&img, 90..100, 25));
+        assert!((small - want).abs() < 12.0, "{small}, not {want}");
+        assert_eq!(darkest(&img, 45..55, 100), to_u8(EDGE[0]));
+        let below = |i: &Image| i.rgba[4 * 200 * 45..].to_vec();
+        assert_eq!(below(&img), below(&alone), "the large one as ever");
+    }
+
+    /// Upright lines `pitch` pixels apart, each a pixel wide, on nothing.
+    fn upright(n: usize, pitch: f64) -> Image {
+        let mut g = Geometry::default();
+        for k in 0..n as u32 {
+            let x = 0.5 + 0.01 * (0.5 + pitch * f64::from(k));
+            g.positions.extend([[x, 0.0, -2.0], [x, 0.0, 3.0]]);
+            g.xray_lines.push(Line {
+                points: vec![2 * k, 2 * k + 1],
+                color: EDGE,
+                width: 1.0,
+                dash: false,
+            });
+        }
+        render(&g, &square_on(2.0), 200, 200, bare()).unwrap()
+    }
+
+    #[test]
+    fn crowded_glass_lines_fade_and_others_do_not() {
+        // One, and lines six pixels apart, are as strong as can be.
+        for img in [upright(1, 1.0), upright(9, 6.0)] {
+            assert_eq!(darkest(&img, 95..150, 100), to_u8(EDGE[0]));
+        }
+        // Every other pixel: half covered, so each fades until the whole
+        // is XRAY_CROWD dark, lines and gaps together.
+        let dense = upright(30, 2.0);
+        let want = to_u8(mix(BACKGROUND, EDGE, 2.0 * XRAY_CROWD)[0]);
+        for x in 120..140 {
+            let own = at(&dense, x, 100)[0];
+            let near = own.min(at(&dense, x + 1, 100)[0]);
+            assert!(near.abs_diff(want) < 8, "{near} at {x}, not {want}");
+        }
+        // The same in every row, whichever band drew it.
+        let row = |y: usize| &dense.rgba[y * 800..][..800];
+        for y in 1..200 {
+            assert_eq!(row(y), row(0), "row {y}");
+        }
+    }
+
+    #[test]
+    fn glass_is_the_same_on_any_number_of_threads() {
+        let mut g = cube();
+        see_through(&mut g, 1.7, [0.1, 0.0, 0.0]);
+        see_through(&mut g, 0.6, [0.9, -0.4, 0.2]);
+        see_through(&mut g, 0.05, [0.3, -0.4, 0.2]);
+        owned(&mut g, 24);
+        glass(&mut g, -0.6, [0.2, 0.6, 0.9], 0.4);
+        g.sections = vec![plane([0.9, 0.5, 0.5], [1.0, 0.2, 0.1])];
+        let one = rayon::ThreadPoolBuilder::new()
+            .num_threads(1)
+            .build()
+            .unwrap();
+        let many = rayon::ThreadPoolBuilder::new()
+            .num_threads(7)
+            .build()
+            .unwrap();
+        for c in [camera([2.0, -3.0, 1.5]), ortho_at([2.0, -3.0, 1.5], 3.0)] {
+            let a = one.install(|| render(&g, &c, 200, 150, Options::default()).unwrap());
+            let b = many.install(|| render(&g, &c, 200, 150, Options::default()).unwrap());
+            assert_eq!(a, b);
+        }
+    }
+
+    #[test]
+    fn glass_counts_its_bytes_once() {
+        let mut g = Geometry::default();
+        see_through(&mut g, 1.0, [0.0; 3]);
+        let mut tally = Tally::default();
+        let first = g.bytes_with(&mut tally);
+        assert!(first > g.positions.len() * 24 + 12 * std::mem::size_of::<Glass>());
+        assert_eq!(g.bytes_with(&mut tally), first);
+        assert_eq!(g.bytes(), first);
     }
 
     /// Surfaces only.
@@ -3046,29 +4058,341 @@ pub(crate) mod tests {
         g.sections = vec![plane([0.5, 0.5, 0.5], [1.0, 0.0, 0.0])];
         let c = camera([4.0, 0.5, 0.5]);
         let img = render(&g, &c, 64, 64, bare()).unwrap();
-        let view = View::new(&c, 64, 64);
-        let lit = SURFACE.map(|x| x * shade([1.0, 0.0, 0.0], view.light()));
-        let hatched = lit.map(|x| x * HATCH_SHADE);
-        let mut caps = 0;
-        let mut hatches = 0;
-        for y in 26..38u32 {
-            for x in 26..38u32 {
-                let px = &at(&img, x, y)[..3];
-                if px == lit.map(to_u8) {
-                    caps += 1;
-                } else if px == hatched.map(to_u8) {
-                    hatches += 1;
-                    assert_eq!((x + y) as usize % HATCH, 0, "({x}, {y})");
+        // One bright colour, whichever way it faces: no light, no hatching.
+        let cut = CUT_TINTS[0].map(to_u8);
+        let middle = || (26..38u32).flat_map(|y| (26..38u32).map(move |x| (x, y)));
+        assert!(middle().all(|(x, y)| at(&img, x, y)[..3] == cut));
+        // Its line: dark, inside its edge and a pixel or two wide.
+        let row: Vec<_> = (0..64).map(|x| at(&img, x, 32)[..3].to_vec()).collect();
+        let first = row.iter().position(|p| p[..] != BACKGROUND.map(to_u8));
+        let clean = row.iter().position(|p| p[..] == cut).unwrap();
+        assert!((1..=2).contains(&(clean - first.unwrap())), "{row:?}");
+        assert!(row[clean - 1][0] < 150, "{:?}", row[clean - 1]);
+        // Without the plane, the +x face is drawn there, lit.
+        g.sections.clear();
+        let whole = render(&g, &c, 64, 64, bare()).unwrap();
+        let lit = SURFACE.map(|x| x * shade([1.0, 0.0, 0.0], View::new(&c, 64, 64).light()));
+        assert_eq!(&at(&whole, 32, 33)[..3], &lit.map(to_u8));
+    }
+
+    /// Two planes cut two faces that meet in an edge: both the solid's one
+    /// colour, and a line where they meet.
+    #[test]
+    fn two_cut_faces_of_a_solid_meet_in_a_line() {
+        let mut g = cube();
+        g.sections = vec![
+            plane([0.5; 3], [1.0, 0.0, 0.0]),
+            plane([0.5; 3], [0.0, -1.0, 0.0]),
+        ];
+        let c = camera([4.0, -3.0, 0.5]);
+        let img = render(&g, &c, 200, 200, bare()).unwrap();
+        let view = View::new(&c, 200, 200);
+        let seen = |p| {
+            let (x, y) = view.pixel(p).unwrap();
+            at(&img, x as u32, y as u32)[..3].to_vec()
+        };
+        let cut = CUT_TINTS[0].map(to_u8);
+        assert_eq!(seen([0.5, 0.75, 0.5]), cut);
+        assert_eq!(seen([0.25, 0.5, 0.5]), cut);
+        assert!(seen([0.5, 0.5, 0.5])[0] < 80, "{:?}", seen([0.5; 3]));
+    }
+
+    /// The colour comes from the part's name, the same everywhere, over
+    /// which its own colour goes, and paint over both.
+    #[test]
+    fn a_cut_face_is_coloured_by_its_part() {
+        // Fixed: a change recolours every section anyone has seen.
+        let names = [
+            "m6-bolt",
+            "plate",
+            "shaft-middle",
+            "wheel-1",
+            "pinion-2",
+            "",
+        ];
+        assert_eq!(names.map(cut_tint), [6, 8, 7, 9, 1, 1]);
+        let gearbox = [
+            "housing",
+            "pinion-1",
+            "pinion-2",
+            "shaft-input",
+            "shaft-middle",
+            "shaft-output",
+            "wheel-1",
+            "wheel-2",
+        ];
+        let apart = std::collections::BTreeSet::from(gearbox.map(cut_tint));
+        assert_eq!(apart.len(), gearbox.len(), "the gearbox's parts");
+        // Nothing crowds: a thousand names spread over them all.
+        let mut n = [0; CUT_TINTS.len()];
+        (0..1000).for_each(|i| n[usize::from(cut_tint(&format!("part-{i}")))] += 1);
+        assert!(n.iter().all(|n| (60..=140).contains(n)), "{n:?}");
+        let (red, blue) = ([0.8, 0.0, 0.2], [0.0, 0.0, 1.0]);
+        assert_eq!(cut_colour(None, None, 3), CUT_TINTS[3]);
+        assert_eq!(cut_colour(None, Some(red), 3), [0.9, 0.5, 0.6]);
+        assert_eq!(cut_colour(Some(blue), Some(red), 3), blue);
+        let paint = |f: &[Option<Rgb>]| whole_paint(f.iter().copied());
+        assert_eq!(paint(&[Some(red), Some(blue), Some(blue)]), Some(blue));
+        assert_eq!(paint(&[Some(red), Some(blue)]), Some(red));
+        assert_eq!([paint(&[Some(red), None]), paint(&[])], [None; 2]);
+    }
+
+    /// A round bar of `n` sides about z, `radii` outside and, for a
+    /// tube, inside, its first corner turned by `turn` of a side.
+    pub(crate) fn round(
+        g: &mut Geometry,
+        (outer, inner): (f64, Option<f64>),
+        (z0, z1): (f64, f64),
+        (n, turn): (u32, f64),
+        color: Rgb,
+    ) {
+        let (base, first) = (g.positions.len() as u32, g.triangles.len());
+        for r in [outer, inner.unwrap_or(0.0)] {
+            for z in [z0, z1] {
+                g.positions.extend((0..n).map(|k| {
+                    let a = (f64::from(k) + turn) * std::f64::consts::TAU / f64::from(n);
+                    let (sin, cos) = (ryukei::math::sin(a), ryukei::math::cos(a));
+                    [r * cos, r * sin, z]
+                }));
+            }
+        }
+        let mut quad = |q: [u32; 4]| {
+            for p in [[q[0], q[1], q[2]], [q[0], q[2], q[3]]] {
+                let at = p.map(|i| g.positions[i as usize]);
+                let normal = cross(sub(at[1], at[0]), sub(at[2], at[0]));
+                let long = dot(normal, normal).sqrt();
+                if long > 1e-12 {
+                    let n = [normal.map(|x| (x / long) as f32); 3];
+                    g.triangles.push(Triangle { p, n, color });
+                }
+            }
+        };
+        for k in 0..n {
+            let j = (k + 1) % n;
+            let at = |ring: u32, k: u32| base + ring * n + k;
+            quad([at(0, k), at(0, j), at(1, j), at(1, k)]);
+            quad([at(1, k), at(1, j), at(3, j), at(3, k)]);
+            quad([at(0, j), at(0, k), at(2, k), at(2, j)]);
+            if inner.is_some() {
+                quad([at(2, j), at(2, k), at(3, k), at(3, j)]);
+            }
+        }
+        g.solids.push(Solid {
+            triangles: first..g.triangles.len(),
+            closed: true,
+            cut: color,
+        });
+    }
+
+    /// Issue #2538: a shaft in a bore of its own size, cut along both.
+    /// Their faces lie on each other, so neither is nearer: every pixel
+    /// of each part's cut shows that part's cut face, whichever is drawn
+    /// first and however their meshes meet.
+    #[test]
+    fn a_shaft_in_a_bore_of_its_size_is_cut_clean() {
+        let (red, blue) = ([0.8, 0.2, 0.2], [0.2, 0.3, 0.8]);
+        let shaft = |g: &mut Geometry, m| round(g, (0.3, None), (-1.0, 1.0), m, red);
+        let housing = |g: &mut Geometry, m| round(g, (0.8, Some(0.3)), (-1.0, 1.0), m, blue);
+        let cameras = [
+            ([0.0, -6.0, 0.0], Projection::Orthographic { height: 2.4 }),
+            ([0.0, -6.0, 0.0], Projection::Perspective { fov_deg: 25.0 }),
+            ([2.5, -5.0, 2.0], Projection::Perspective { fov_deg: 25.0 }),
+        ];
+        // The same corners, corners half a side apart, and other corners.
+        for bore in [(48, 0.0), (48, 0.5), (60, 0.25)] {
+            for swap in [false, true] {
+                let mut g = Geometry::default();
+                if swap {
+                    housing(&mut g, bore);
+                    shaft(&mut g, (48, 0.0));
+                } else {
+                    shaft(&mut g, (48, 0.0));
+                    housing(&mut g, bore);
+                }
+                g.sections = vec![plane([0.0; 3], [0.0, -1.0, 0.0])];
+                for (eye, projection) in cameras {
+                    let c = Camera {
+                        eye,
+                        target: [0.0; 3],
+                        up: [0.0, 0.0, 1.0],
+                        projection,
+                    };
+                    let img = render(&g, &c, 320, 320, bare()).unwrap();
+                    let view = View::new(&c, 320, 320);
+                    let mut wrong = 0;
+                    for (lo, hi, color) in
+                        [(-0.27, 0.27, red), (0.33, 0.77, blue), (-0.77, -0.33, blue)]
+                    {
+                        let cut = color.map(to_u8);
+                        for i in 0..=200 {
+                            for k in 0..=200 {
+                                let x = lo + (hi - lo) * f64::from(i) / 200.0;
+                                let z = 0.95 * (f64::from(k) / 100.0 - 1.0);
+                                let (px, py) = view.pixel([x, 0.0, z]).unwrap();
+                                let seen = &at(&img, px as u32, py as u32)[..3];
+                                wrong += usize::from(seen != cut);
+                            }
+                        }
+                    }
+                    assert_eq!(wrong, 0, "bore {bore:?}, housing first {swap}, {c:?}");
                 }
             }
         }
-        assert_eq!(caps + hatches, 144, "the middle is all cap");
-        assert!(hatches >= 12, "{hatches} hatched");
-        // Without the plane, the +x face is drawn there, lit the same way
-        // but never hatched.
-        g.sections.clear();
-        let whole = render(&g, &c, 64, 64, bare()).unwrap();
-        assert_eq!(&at(&whole, 32, 33)[..3], &lit.map(to_u8));
+    }
+
+    /// A solid that fills the slice two planes keep has no face in it, and
+    /// is still cut where they pass: from either side, and through a third
+    /// plane; nothing is where a plane has cut away what another shows.
+    #[test]
+    fn a_solid_that_fills_the_slice_between_planes_is_capped() {
+        let mut g = cube();
+        let slice = [
+            plane([0.6, 0.0, 0.0], [1.0, 0.0, 0.0]),
+            plane([0.4, 0.0, 0.0], [-1.0, 0.0, 0.0]),
+        ];
+        for projection in [
+            Projection::Orthographic { height: 1.6 },
+            Projection::Perspective { fov_deg: 25.0 },
+        ] {
+            for side in [1.0, -1.0] {
+                let c = Camera {
+                    eye: [0.5 + 4.0 * side, 0.5, 0.5],
+                    target: [0.5; 3],
+                    up: [0.0, 0.0, 1.0],
+                    projection,
+                };
+                let view = View::new(&c, 160, 160);
+                let mut see = |planes: &[crate::section::Plane], y: f64, z: f64| {
+                    g.sections = planes.to_vec();
+                    let (px, py) = view.pixel([0.5 + 0.1 * side, y, z]).unwrap();
+                    let img = render(&g, &c, 160, 160, bare()).unwrap();
+                    at(&img, px as u32, py as u32)[..3].to_vec()
+                };
+                let cap = CUT_TINTS[0].map(to_u8).to_vec();
+                for (y, z) in [(0.1, 0.2), (0.5, 0.5), (0.9, 0.8)] {
+                    assert_eq!(see(&slice, y, z), cap, "{side} {y} {z}");
+                }
+                // A third plane takes the upper half.
+                let mut three = slice.to_vec();
+                three.push(plane([0.0, 0.0, 0.5], [0.0, 0.0, 1.0]));
+                assert_eq!(see(&three, 0.5, 0.3), cap);
+                let bg = BACKGROUND.map(to_u8).to_vec();
+                assert_eq!(see(&three, 0.5, 0.8), bg);
+                // Planes that keep nothing leave nothing.
+                let none = [slice[0], plane([0.7, 0.0, 0.0], [-1.0, 0.0, 0.0])];
+                assert_eq!(see(&none, 0.5, 0.5), bg);
+            }
+        }
+    }
+
+    /// Issue #2538: where two parts touch at the plane itself, the one
+    /// kept shows its face there, and nothing of the one cut away.
+    #[test]
+    fn a_plane_where_two_parts_touch_shows_the_one_kept() {
+        let (red, blue) = ([0.8, 0.2, 0.2], [0.2, 0.3, 0.8]);
+        for swap in [false, true] {
+            let mut g = Geometry::default();
+            // The tenth of a metre no float holds exactly.
+            let top = 0.1 + 0.2;
+            let mut parts = [((-1.0, top), blue), ((0.3, 1.0), red)];
+            if swap {
+                parts.reverse();
+            }
+            for (z, color) in parts {
+                round(&mut g, (0.8, None), z, (48, 0.0), color);
+            }
+            g.sections = vec![plane([0.0, 0.0, 0.3], [0.0, 0.0, 1.0])];
+            let c = Camera {
+                eye: [0.0, -2.0, 6.0],
+                target: [0.0, 0.0, 0.3],
+                up: [0.0, 1.0, 0.0],
+                projection: Projection::Orthographic { height: 2.4 },
+            };
+            let img = render(&g, &c, 200, 200, bare()).unwrap();
+            let lit = shade([0.0, 0.0, 1.0], View::new(&c, 200, 200).light());
+            let face = blue.map(|x| to_u8(x * lit));
+            for (x, y) in (60..140).flat_map(|x| (60..140).map(move |y| (x, y))) {
+                assert_eq!(&at(&img, x, y)[..3], &face, "({x}, {y}), swapped {swap}");
+            }
+        }
+    }
+
+    /// Issue #2538: where two solids overlap, the smaller shows all over
+    /// the overlap, from anywhere and whichever is drawn first.
+    #[test]
+    fn where_solids_overlap_the_smaller_is_shown() {
+        let (red, blue) = ([0.8, 0.2, 0.2], [0.2, 0.3, 0.8]);
+        for swap in [false, true] {
+            let mut g = Geometry::default();
+            // The bar half in the block, which ends nearer on one side.
+            let mut parts = [
+                ((0.9, None), (-1.0, 0.4), blue),
+                ((0.4, None), (-0.2, 1.0), red),
+            ];
+            if swap {
+                parts.reverse();
+            }
+            for (radii, z, color) in parts {
+                round(&mut g, radii, z, (48, 0.0), color);
+            }
+            g.sections = vec![plane([0.0; 3], [0.0, -1.0, 0.0])];
+            for eye in [[0.0, -6.0, 0.0], [4.0, -3.0, 3.0], [-3.0, -2.0, -5.0]] {
+                let c = Camera {
+                    eye,
+                    target: [0.0; 3],
+                    up: [0.0, 0.0, 1.0],
+                    projection: Projection::Perspective { fov_deg: 25.0 },
+                };
+                let img = render(&g, &c, 240, 240, bare()).unwrap();
+                let view = View::new(&c, 240, 240);
+                for (i, k) in (0..=60).flat_map(|i| (0..=60).map(move |k| (i, k))) {
+                    let (x, z) = (f64::from(i) / 60.0 - 0.5, f64::from(k) / 60.0);
+                    let (px, py) = view.pixel([x * 0.6, 0.0, z * 1.05 - 0.13]).unwrap();
+                    let seen = &at(&img, px as u32, py as u32)[..3];
+                    assert_eq!(seen, red.map(to_u8), "{eye:?} {x} {z}");
+                }
+            }
+        }
+    }
+
+    /// Issue #2538: a solid all on the cut side leaves nothing, not even
+    /// its face and edges lying in the plane.
+    #[test]
+    fn a_solid_cut_away_to_its_last_face_leaves_nothing() {
+        let mut g = cube();
+        g.lines.push(Line {
+            points: vec![0, 2, 6, 4, 0],
+            color: EDGE,
+            width: 2.0,
+            dash: false,
+        });
+        g.sections = vec![plane([0.0; 3], [1.0, 0.0, 0.0])];
+        for eye in [[4.0, 1.5, 2.0], [-4.0, 1.5, 2.0]] {
+            let img = render(&g, &camera(eye), 64, 64, bare()).unwrap();
+            let bg = BACKGROUND.map(to_u8);
+            assert!(img.rgba.chunks(4).all(|p| p[..3] == bg), "{eye:?}");
+        }
+    }
+
+    /// Issue #2538: samples lying exactly on the edge two triangles share
+    /// are counted once, so a plane that cuts nothing changes nothing.
+    #[test]
+    fn a_sample_on_a_shared_edge_counts_once() {
+        let mut g = cube();
+        for size in [32, 48, 64, 100] {
+            for eye in [[0.5, -5.0, 0.5], [0.5, 0.5, 6.0], [5.0, 0.5, 0.5]] {
+                let c = Camera {
+                    eye,
+                    target: [0.5; 3],
+                    up: [0.0, if eye[2] > 5.0 { 1.0 } else { 0.0 }, 1.0],
+                    projection: Projection::Orthographic { height: 2.0 },
+                };
+                g.sections.clear();
+                let whole = render(&g, &c, size, size, bare()).unwrap();
+                g.sections = vec![plane([0.5, 0.5, 9.0], [0.0, 0.0, 1.0])];
+                assert_eq!(render(&g, &c, size, size, bare()).unwrap(), whole);
+            }
+        }
     }
 
     #[test]

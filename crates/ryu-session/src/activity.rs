@@ -18,7 +18,7 @@ use ryu_doc::source::write_atomic;
 use serde::Serialize;
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, VecDeque};
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -131,6 +131,50 @@ impl Entry {
 }
 
 pub use ryu_doc::source::{keep_found_under, take_found};
+
+/// Holds a request that says it writes nothing to its word, in a debug
+/// build, so in every test: one that writes a project file is missing from
+/// its product's list of writes (`Request::mutates`), so it can't be undone
+/// and two processes may write at once (#2566). Release builds do nothing.
+pub struct ReadsOnly(Option<PathBuf>);
+
+impl ReadsOnly {
+    /// Watches what this process writes under `root` until [`Self::end`],
+    /// for a request that doesn't write.
+    pub fn begin(root: &Path, writes: bool) -> ReadsOnly {
+        // Already kept: a read inside a write, whose record it is.
+        if !cfg!(debug_assertions) || writes || ryu_doc::source::keeping(root) {
+            return ReadsOnly(None);
+        }
+        keep_found_under(root);
+        ReadsOnly(Some(root.to_path_buf()))
+    }
+
+    /// Panics, naming `method`, if a project file isn't what it was.
+    pub fn end<P: crate::fresh::Tracked>(mut self, method: &str) {
+        let Some(root) = self.0.take() else {
+            return;
+        };
+        let changed: Vec<String> = take_found(&root)
+            .into_iter()
+            .filter(|(path, was)| std::fs::read(path).ok().as_deref() != was.as_deref())
+            .map(|(path, _)| ryu_doc::source::relative(&root, &path))
+            .filter(|rel| P::tracks(rel))
+            .collect();
+        assert!(
+            changed.is_empty(),
+            "{method} says it writes nothing and wrote {changed:?}: `Request::mutates` must list it"
+        );
+    }
+}
+
+impl Drop for ReadsOnly {
+    fn drop(&mut self) {
+        if let Some(root) = &self.0 {
+            take_found(root);
+        }
+    }
+}
 
 /// `before` (a request's files as its stamps had them) corrected by
 /// `found` (what the disk held as the request first wrote or removed
@@ -824,5 +868,40 @@ mod tests {
         let left: Vec<u64> = log.entries().map(|e| e.seq).collect();
         assert_eq!(left, [last]);
         assert_eq!(log.held_bytes(), (0, 300));
+    }
+
+    /// #2566: a request that says it writes nothing is held to it.
+    #[test]
+    fn a_request_that_writes_unsaid_is_caught() {
+        use ryu_doc::source::write_atomic;
+        struct Json;
+        impl crate::fresh::Tracked for Json {
+            const NAME: &'static str = "ryutest";
+            fn listed(_: &Path) -> Result<Vec<(PathBuf, std::fs::Metadata)>> {
+                Ok(Vec::new())
+            }
+            fn tracks(rel: &str) -> bool {
+                rel.ends_with(".json")
+            }
+            fn keep(rel: &str) -> bool {
+                Self::tracks(rel)
+            }
+        }
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let run = |writes: bool, name: &str, text: &str| {
+            let reads = ReadsOnly::begin(root, writes);
+            write_atomic(&root.join(name), text).unwrap();
+            std::panic::catch_unwind(|| reads.end::<Json>("x.set")).is_ok()
+        };
+        assert!(run(true, "a.json", "1"), "a write writes");
+        assert!(run(false, "a.svg", "1"), "an export isn't the project's");
+        assert!(run(false, "a.json", "1"), "nothing changed");
+        assert!(!run(false, "a.json", "2"));
+        assert!(!run(false, "b.json", "1"));
+        // Inside a write, what is kept is the write's.
+        keep_found_under(root);
+        assert!(run(false, "a.json", "3"));
+        assert_eq!(take_found(root).len(), 1);
     }
 }

@@ -3,7 +3,7 @@
 //! are inverted into it.
 
 use super::bound::{Metric, Targets};
-use crate::geom::{Point2, Point3, Surface};
+use crate::geom::{Curve, Point2, Point3, Surface};
 use crate::tol::LINEAR_RESOLUTION;
 use crate::topo::{Body, FaceId, Sense, VertexId};
 
@@ -39,6 +39,10 @@ pub(crate) struct FaceGeom<'a> {
     /// on the row (see [`FaceGeom::on_row`]): a second try's, never the
     /// first's.
     pub(crate) tube_rows: bool,
+    /// Whether the tolerances of the face's edges at a vertex reach as
+    /// its own does in [`FaceGeom::on_row`], and an edge is sampled from
+    /// its end there ([`FaceGeom::at_tips`], #2405).
+    pub(crate) tube_ends: bool,
     /// The body's coincident vertices, each to the one standing for them
     /// ([`super::coincident`]); `None` where no two coincide.
     pub(crate) weld: Option<std::sync::Arc<Vec<VertexId>>>,
@@ -389,6 +393,7 @@ impl<'a> FaceGeom<'a> {
             domain,
             collapsed,
             tube_rows: false,
+            tube_ends: false,
             weld: None,
         }
     }
@@ -477,6 +482,95 @@ impl<'a> FaceGeom<'a> {
             .then_some(g)
     }
 
+    /// A second try for a face one of whose edges stalled: an edge that
+    /// ends beside a collapsed row, not on it, but within its own
+    /// tolerance of it, ends on it (#2405). The vertex there projects to
+    /// one side of the parameter plane and the curve beside it to the
+    /// other, and no bisection closes that jump. `None` where no edge
+    /// ends so.
+    pub(crate) fn at_tips(&self, b: &Body) -> Option<Self> {
+        let mut g = self.clone();
+        g.tube_rows = true;
+        g.tube_ends = true;
+        b.face_loops(self.face)
+            .flat_map(|l| b.loop_fins(l))
+            .any(|fin| {
+                let e = &b.edges[b.fins[fin].edge];
+                [e.start, e.end].into_iter().any(|v| {
+                    let uv = g.invert(b.vertices[v].point).0;
+                    g.pole(uv).is_none() && g.on_row(b, v, uv) != uv
+                })
+            })
+            .then_some(g)
+    }
+
+    /// How far vertex `v` may lie from its true place on the face: its
+    /// tolerance, or with [`Self::tube_ends`] the largest of its own and
+    /// those of the face's curved edges that end at it. Only a curved
+    /// edge's tube waives the tests of the triangles in it (`mesh_face`'s
+    /// `tube`), so a straight edge's end stays where it is: its samples
+    /// beside the tip would be asked for ever nearer it.
+    pub(crate) fn reach(&self, b: &Body, v: crate::topo::VertexId) -> f64 {
+        let own = b.vertices[v].tolerance.get();
+        if !self.tube_ends {
+            return own;
+        }
+        self.ends_at(b, v)
+            .filter(|(e, _)| !matches!(b.curves[e.curve], Curve::Line(_)))
+            .map(|(e, _)| e.tolerance.get())
+            .fold(own, f64::max)
+    }
+
+    /// The face's edges that end at vertex `v`, each with whether it
+    /// starts there.
+    fn ends_at<'b>(
+        &self,
+        b: &'b Body,
+        v: crate::topo::VertexId,
+    ) -> impl Iterator<Item = (&'b crate::topo::Edge, bool)> {
+        b.face_loops(self.face)
+            .flat_map(|l| b.loop_fins(l))
+            .map(|fin| &b.edges[b.fins[fin].edge])
+            .filter(move |e| e.start == v || e.end == v)
+            .map(move |e| (e, e.start == v))
+    }
+
+    /// Whether another vertex of the face within reach of the tip `row`
+    /// is nearer to it than `v` is (the lower of two as near): the tip is
+    /// that one, and a short edge runs from it to `v`.
+    fn nearer(&self, b: &Body, v: crate::topo::VertexId, row: Point3) -> bool {
+        let far = |w: VertexId| b.vertices[w].point.distance(row);
+        let own = far(v);
+        b.face_loops(self.face)
+            .flat_map(|l| b.loop_fins(l))
+            .flat_map(|fin| {
+                let e = &b.edges[b.fins[fin].edge];
+                [e.start, e.end]
+            })
+            .filter(|&w| self.canon(w) != self.canon(v))
+            .any(|w| {
+                let d = far(w);
+                d <= self.reach(b, w) + LINEAR_RESOLUTION && (d < own || (d == own && w < v))
+            })
+    }
+
+    /// The parameters of vertex `v` beside a tip another vertex is at:
+    /// where its loosest edge's curve ends (the first of the loosest).
+    /// The vertex may project to the far side of the parameter plane from
+    /// it, and every edge of the face must agree which way round the
+    /// vertex lies.
+    fn beside(&self, b: &Body, v: crate::topo::VertexId) -> Option<Point2> {
+        let (e, start) = self.ends_at(b, v).reduce(|x, y| {
+            if y.0.tolerance.get() > x.0.tolerance.get() {
+                y
+            } else {
+                x
+            }
+        })?;
+        let t = e.interval[usize::from(!start)];
+        Some(self.invert(b.curves[e.curve].point(t)).0)
+    }
+
     /// The parameters `uv` of vertex `v`, on the collapsed row its point
     /// lies within its tolerance of (and resolution) if [`Self::tube_rows`]
     /// is set, else as they are. In the tube model a vertex lies within
@@ -486,12 +580,15 @@ impl<'a> FaceGeom<'a> {
     /// (issue #348). So is one whose tolerance reaches the whole circle
     /// round a cone there, however far down a slim cone from its apex
     /// that is: which way round the vertex lies means nothing (#2311).
+    /// Not where the face keeps the apex as another vertex of its own: a
+    /// cut's corner just below it is a second point, and with two on one
+    /// row the face can have no domain (#2397).
     pub(crate) fn on_row(&self, b: &Body, v: crate::topo::VertexId, uv: Point2) -> Point2 {
         if !self.tube_rows {
             return uv;
         }
         let vertex = &b.vertices[v];
-        let reach = vertex.tolerance.get() + LINEAR_RESOLUTION;
+        let reach = self.reach(b, v) + LINEAR_RESOLUTION;
         for k in 0..2 {
             for end in 0..2 {
                 if !self.collapsed[k][end] {
@@ -500,13 +597,29 @@ impl<'a> FaceGeom<'a> {
                 let mut x = [uv.x, uv.y];
                 x[k] = self.domain[k][end];
                 let row = self.surface.point(x[0], x[1]);
-                if row.distance(vertex.point) <= reach || self.around(vertex.point, uv, k) <= reach
+                if row.distance(vertex.point) <= reach
+                    || (self.around(vertex.point, uv, k) <= reach && !self.keeps(b, v, row))
                 {
+                    if self.tube_ends && self.nearer(b, v, row) {
+                        return self.beside(b, v).unwrap_or(uv);
+                    }
                     return Point2::new(x[0], x[1]);
                 }
             }
         }
         uv
+    }
+
+    /// Whether the face has a vertex other than `v` alone in a loop at
+    /// `row`, the point of a collapsed row.
+    fn keeps(&self, b: &Body, v: crate::topo::VertexId, row: Point3) -> bool {
+        b.face_loops(self.face)
+            .filter_map(|l| b.loops[l].vertex)
+            .filter(|&x| self.canon(x) != self.canon(v))
+            .any(|x| {
+                let x = &b.vertices[x];
+                row.distance(x.point) <= x.tolerance.get() + LINEAR_RESOLUTION
+            })
     }
 
     /// The farthest point of a cone's circle through `uv` from `p`, where

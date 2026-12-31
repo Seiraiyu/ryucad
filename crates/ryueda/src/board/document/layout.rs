@@ -109,7 +109,7 @@ pub fn place(doc: &Document, inp: &Inputs) -> Document {
             let Some(kind) = d.annotations[&tk].table else {
                 continue;
             };
-            let sz = super::tables::size(&super::tables::table_of(kind, &d, inp));
+            let sz = super::tables::size(kind, &super::tables::table_of(kind, &d, inp));
             if y - sz[1] < floor && col_w > 0.0 {
                 x_right -= col_w + GAP;
                 y = f.area[1][1] - 4.0;

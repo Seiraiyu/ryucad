@@ -559,32 +559,43 @@ pub fn pour_outlines(
 /// A layer's entry: the layer, its owner and the shape drawn.
 pub type LayerEntry = (String, String, Arc<Shape>);
 
+/// A board hole's drill, through every layer.
+fn hole_info(board: &str, hid: &crate::id::Id, h: &super::file::Hole, n: usize) -> HoleInfo {
+    HoleInfo {
+        backdrilled: None,
+        owner: format!("{board}:hole/{hid}"),
+        shape: HoleShape::Round {
+            at: Point::new(h.at[0], h.at[1]),
+            d: h.drill_nm,
+        },
+        plated: h.plated,
+        of: HoleOf::Hole(hid.clone()),
+        span: (0, n - 1),
+    }
+}
+
 /// A board hole as drawn (#1383): its drill and, when plated with a
 /// ring, the ring as a pad of no part on every copper layer, its mask
 /// opening the ring grown by `mask` on both sides (none when tented,
-/// ryueda 25.B), and the layers'
+/// ryueda 25.B, or when the rules take it away), and the layers'
 /// entries that draw them (owner `<board>:hole/<id>`).
 pub fn board_hole(
     board: &str,
     hid: &crate::id::Id,
     h: &super::file::Hole,
-    mask: &super::opening::Change,
+    mask: Option<&super::opening::Change>,
     n: usize,
 ) -> (HoleInfo, Option<PadInfo>, Vec<LayerEntry>) {
-    let owner = format!("{board}:hole/{hid}");
     let at = Point::new(h.at[0], h.at[1]);
-    let hole = HoleInfo {
-        backdrilled: None,
-        owner: owner.clone(),
-        shape: HoleShape::Round { at, d: h.drill_nm },
-        plated: h.plated,
-        of: HoleOf::Hole(hid.clone()),
-        span: (0, n - 1),
-    };
+    let hole = hole_info(board, hid, h, n);
+    let owner = hole.owner.clone();
     let Some(d) = h.pad_nm.filter(|_| h.plated) else {
         return (hole, None, Vec::new());
     };
-    let change = (!h.tented).then(|| mask.clone());
+    // Shrunk to nothing, it opens nothing.
+    let change = mask
+        .filter(|c| !h.tented && d + 2 * c.change_nm > 0)
+        .cloned();
     let copper = Arc::new(disc(at, d));
     let mask = change
         .as_ref()
@@ -764,7 +775,7 @@ impl PadInfo {
 }
 
 /// The outline region (cutouts as holes) and its boundary.
-fn outline_of_file(b: &Board) -> (Shape, Shape) {
+pub(crate) fn outline_of_file(b: &Board) -> (Shape, Shape) {
     let Ok(outer) = super::outline::contour(&b.outline) else {
         return (Shape::default(), Shape::default());
     };
@@ -1320,6 +1331,7 @@ fn one(
                 thickness_nm,
                 hidden,
                 mirrored,
+                justify: _,
             } => {
                 if *hidden {
                     continue;
@@ -1744,7 +1756,7 @@ fn faults_of(f: &[Fault]) -> String {
 }
 
 /// Where a placement puts its part.
-fn place_of(pl: &super::file::Placement) -> Place {
+pub(crate) fn place_of(pl: &super::file::Placement) -> Place {
     Place {
         at: Point::new(pl.at[0], pl.at[1]),
         rot: Mdeg::new(pl.rotation_mdeg),
@@ -2021,16 +2033,45 @@ fn file_entry(
             let (Ok(hole), true) = (&l.item, fine(&l.faults)) else {
                 return None;
             };
-            let h = hash(b"hole", &l.faults);
+            // A plated hole's ring is a pad of no part (#1383), opened by
+            // the rules a hole matches (#1922), else by the preset.
+            let mask = open
+                .and_then(|r| {
+                    let info = hole_info(board, hid, hole, n);
+                    let s = r.subject_hole(&info, hole.net.as_deref());
+                    if r.mask_none_of(&s) {
+                        return Some(None);
+                    }
+                    r.mask_expansion_of(&s).map(|v| {
+                        Some(super::opening::Change {
+                            change_nm: v.value,
+                            source: v.source,
+                        })
+                    })
+                })
+                .unwrap_or_else(|| {
+                    Some(super::opening::Change {
+                        change_nm: preset.mask_expansion_nm,
+                        source: format!("preset:{}", preset.name),
+                    })
+                });
+            // Where the rules speak of openings, the one it takes is in its
+            // hash: its net may move to another class.
+            let h = if open.is_some() {
+                hash_of(&[
+                    b"hole",
+                    base,
+                    file,
+                    faults_of(&l.faults).as_bytes(),
+                    format!("{mask:?}").as_bytes(),
+                ])
+            } else {
+                hash(b"hole", &l.faults)
+            };
             if let Some(piece) = kept(&h) {
                 return Some((h, piece));
             }
-            // A plated hole's ring is a pad of no part (#1383).
-            let mask = super::opening::Change {
-                change_nm: preset.mask_expansion_nm,
-                source: format!("preset:{}", preset.name),
-            };
-            let (info, ring, layers) = board_hole(board, hid, hole, &mask, n);
+            let (info, ring, layers) = board_hole(board, hid, hole, mask.as_ref(), n);
             made(
                 h,
                 ObjShapes {
@@ -2293,9 +2334,9 @@ fn carried(
         let Some(k) = obj_of(&rel) else { continue };
         let file = b.hashes.get(rel.as_str()).copied().unwrap_or_default();
         // ryueda 16.B: the rules openings are built through, read once and
-        // only when a placement or a via changed and the rules say anything
-        // of openings.
-        if matches!(k, Obj::Placement(_) | Obj::Via(_)) && open.is_none() {
+        // only when a placement, a via or a hole changed and the rules say
+        // anything of openings.
+        if matches!(k, Obj::Placement(_) | Obj::Via(_) | Obj::Hole(_)) && open.is_none() {
             let file_rules = b.rules.as_ref().and_then(|l| l.item.as_ref().ok());
             open = Some(match file_rules.filter(|f| super::rules::has_openings(f)) {
                 Some(f) => {
@@ -4241,7 +4282,7 @@ pub(crate) mod tests {
             change_nm: 50_000,
             source: "preset:jlc-2l".into(),
         };
-        let (hole, ring, layers) = board_hole("b", &id, &h, &mask, 4);
+        let (hole, ring, layers) = board_hole("b", &id, &h, Some(&mask), 4);
         assert!(hole.plated);
         assert_eq!((hole.owner.as_str(), hole.span), ("b:hole/m1", (0, 3)));
         let ring = ring.expect("a ring");
@@ -4272,7 +4313,7 @@ pub(crate) mod tests {
             tented: true,
             ..h.clone()
         };
-        let (_, ring, layers) = board_hole("b", &id, &tented, &mask, 4);
+        let (_, ring, layers) = board_hole("b", &id, &tented, Some(&mask), 4);
         let ring = ring.expect("a ring");
         assert!((0..4).all(|l| ring.on(l, 4)));
         assert_eq!(
@@ -4286,7 +4327,7 @@ pub(crate) mod tests {
             net: None,
             ..h
         };
-        let (hole, ring, layers) = board_hole("b", &id, &plain, &mask, 2);
+        let (hole, ring, layers) = board_hole("b", &id, &plain, Some(&mask), 2);
         assert!(!hole.plated && ring.is_none() && layers.is_empty());
     }
 
@@ -5236,6 +5277,57 @@ pub(crate) mod tests {
                 .flatten()
                 .all(|(o, _)| o != "b:via/v1")
         );
+    }
+
+    /// #1922: a plated hole's ring is opened as the mask rules say of it,
+    /// the board's or one scoped to holes; its own `tented` wins over both.
+    #[test]
+    fn a_plated_holes_opening_follows_the_mask_rules() {
+        let with = |tented: bool, rules: &str| {
+            let hole = format!(
+                r#"{{"at":[30000000,30000000],"drill_nm":3200000,"format":{},"kind":"ryueda.hole","pad_nm":6000000,"plated":true{}}}"#,
+                if tented { 4 } else { 1 },
+                if tented { r#","tented":true"# } else { "" }
+            );
+            let mut extra = vec![("boards/b/holes/h1.json".to_owned(), hole)];
+            if !rules.is_empty() {
+                extra.push((
+                    "boards/b/rules.json".to_owned(),
+                    format!(r#"{{"format":3,"kind":"ryueda.board-rules",{rules}}}"#),
+                ));
+            }
+            let (_d, p, id) = placed_with(&extra);
+            let s = build(&p, &p.boards[&id]).unwrap();
+            let ring = s
+                .pads
+                .iter()
+                .find(|x| x.reference == "b:hole/h1")
+                .expect("the hole's ring");
+            // Its opening's width and source on each side.
+            [0, 1].map(|side| {
+                ring.mask[side].as_ref().map(|m| {
+                    let b = m.bounds().unwrap();
+                    (
+                        b.max.x - b.min.x,
+                        ring.openings.mask[side].as_ref().unwrap().source.clone(),
+                    )
+                })
+            })
+        };
+        let both = |w: i64, by: &str| [Some((w, by.to_owned())), Some((w, by.to_owned()))];
+        let board = r#""defaults":{"mask":{"expansion_nm":100000}}"#;
+        let holes = r#""scoped":{"h":{"priority":1,"scope":{"kind":"hole"},"set":{"mask":{"expansion_nm":100000}}}}"#;
+        let none = r#""defaults":{"mask":{"none":true}}"#;
+        assert_eq!(with(false, ""), both(6_000_000, "preset:jlc-2l"));
+        assert_eq!(with(false, board), both(6_200_000, "board"));
+        assert_eq!(with(false, holes), both(6_200_000, "rule:h"));
+        assert_eq!(with(false, none), [None, None]);
+        for rules in ["", board, holes, none] {
+            assert_eq!(with(true, rules), [None, None], "{rules}");
+        }
+        // Rules that say nothing of openings leave it the preset's.
+        let other = r#""defaults":{"clearance_nm":150000}"#;
+        assert_eq!(with(false, other), with(false, ""));
     }
 
     /// ryueda 16.B: a scoped mask rule grows one part's openings,

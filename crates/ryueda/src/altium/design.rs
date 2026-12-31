@@ -617,7 +617,8 @@ fn apply_directives(
                                 "a schematic rule directive: ryueda's rules are the board's",
                             )
                             .with("name", name)
-                            .with("kind", "directive"),
+                            .with("kind", "directive")
+                            .with("reason", "schematic"),
                         );
                     }
                 }

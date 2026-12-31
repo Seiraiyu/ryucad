@@ -1433,8 +1433,9 @@ enum FootprintCmd {
         out: PathBuf,
         /// Layers bottom first: copper.top, mask.top, paste.top, silk.top,
         /// fab.top, courtyard.top, their .bottom, keepout, drill, and any
-        /// layer the footprint draws on.
-        #[arg(long = "layer")]
+        /// layer the footprint draws on. Several by commas
+        /// (copper.top,mask.top), or repeat --layer.
+        #[arg(long = "layer", value_delimiter = ',')]
         layers: Vec<String>,
         /// top (the default) or bottom, seen from below.
         #[arg(long)]
@@ -1456,9 +1457,10 @@ struct CompArgs {
     /// parameters. Fields given win.
     #[arg(long, value_name = "SOURCE:KEY")]
     from: Option<String>,
-    /// <id>, or lib/<alias>/symbol/<id>. With --from, the one the
-    /// library's components of the record's category and package use most
-    /// when left out.
+    /// <id>, or lib/<alias>/symbol/<id>. With create --from, also
+    /// kicad:<lib>:<name>, KiCad's symbol redrawn to the project's
+    /// standards; and the one the library's components of the record's
+    /// category and package use most when left out.
     #[arg(long)]
     symbol: Option<String>,
     /// The reference designator's letters: R, C, U.
@@ -2027,7 +2029,9 @@ enum PartsCmd {
     Sources,
     /// Download a catalogue into this machine's parts cache, replacing
     /// the one there once it is whole. A long request: --token names it
-    /// for `ryueda cancel`, --progress prints its progress on stderr.
+    /// for `ryueda cancel`, --progress prints its progress on stderr. The
+    /// cache is `parts` in ryueda's cache folder (`ryueda parts sources`
+    /// answers its path); RYUEDA_CACHE_DIR moves that folder.
     Sync {
         /// The catalogue's name (`ryueda parts sources` lists them).
         source: String,
@@ -2070,7 +2074,9 @@ enum LibcompCmd {
         with: Option<Vec<String>>,
         /// With --from, the part's pins from its datasheet, a JSON or CSV
         /// table (number, name, type, and optional group, side, unit), for
-        /// a part KiCad has no symbol for.
+        /// a part KiCad has no symbol for: `number,name,type,side`, then
+        /// `2,VIN,power_in,left`, a row a pin. `ryueda docs
+        /// ryueda-parts/footprints-and-symbols` shows a whole one.
         #[arg(long, value_name = "FILE", requires = "from")]
         pins: Option<PathBuf>,
         /// Write a part made with --from even with library errors or
@@ -2607,7 +2613,7 @@ enum RulesCmd {
         #[arg(required = true, num_args = 1..=2)]
         refs: Vec<String>,
     },
-    /// Every rule kind with its unit, scopes, DRC codes and Altium, Allegro and KiCad names; and Altium's and Allegro's rule types, each covered, planned or not applicable.
+    /// Every rule kind with its unit, scopes, DRC codes and Altium, Allegro and KiCad names; and Altium's and Allegro's rule types, each covered, not applicable, or not covered yet with its issue.
     Kinds {
         #[arg(long, value_parser = ["altium", "allegro", "kicad"])]
         only: Option<String>,
@@ -2931,8 +2937,9 @@ enum BoardCmd {
         /// eco.2, user.N). Each copper layer draws over itself, unasked: with
         /// --net the net's copper (<layer>:net), then the holes that span it
         /// (<layer>:holes), then its pads' and vias' edges (<layer>:edge), so a
-        /// via in its own net's pour shows as its ring and its hole.
-        #[arg(long = "layer")]
+        /// via in its own net's pour shows as its ring and its hole. Several by
+        /// commas (copper.top,outline), or repeat --layer.
+        #[arg(long = "layer", value_delimiter = ',')]
         layers: Vec<String>,
         /// top (the default) or bottom, seen from below.
         #[arg(long)]
@@ -3024,8 +3031,8 @@ enum BoardCmd {
         /// The board's ID; the project's only board when left out.
         board: Option<String>,
         /// Only these layers (`copper.top`, `mask.bottom`); every layer by
-        /// default.
-        #[arg(long = "layer")]
+        /// default. Several by commas, or repeat --layer.
+        #[arg(long = "layer", value_delimiter = ',')]
         layers: Vec<String>,
         /// Owner hashes already held: those owners come without polygons.
         #[arg(long = "have")]
@@ -3567,7 +3574,8 @@ enum BoardCmd {
         within: String,
         #[arg(long = "kind")]
         kinds: Vec<String>,
-        #[arg(long = "layer")]
+        /// Only on these layers. Several by commas, or repeat --layer.
+        #[arg(long = "layer", value_delimiter = ',')]
         layers: Vec<String>,
         #[arg(long = "net")]
         nets: Vec<String>,
@@ -3591,9 +3599,10 @@ enum BoardCmd {
     /// via sites off every pad, with --for each with its stub from the pad,
     /// shortest stub first; --designator REF: places round the part, 0°
     /// then 90°, clear of pads' mask, other silk and the outline; --part
-    /// REF --near T [--within D]: the legaliser's places at each quarter
-    /// turn, shortest routing to its nets' other pads first. --count K
-    /// (1 to 8, 3 by default).
+    /// REF --near (REF | PAD | X,Y) [--within D]: the legaliser's places at
+    /// each quarter turn, shortest routing to its nets' other pads first,
+    /// nearest first for a point. Where there is none, `blocked` counts
+    /// what stopped the places tried. --count K (1 to 8, 3 by default).
     FindSite {
         /// The board's ID; the project's only board when left out.
         board: Option<String>,
@@ -4137,6 +4146,11 @@ enum TextCmd {
         /// out, a bottom layer's text reads mirrored, from below (#1814).
         #[arg(long, value_name = "true|false")]
         mirror: Option<bool>,
+        /// Align the lines of a text of several to its left or right edge,
+        /// as it reads; left out, each is centred. --at stays the centre
+        /// of them all (#2191).
+        #[arg(long, value_name = "left|right")]
+        justify: Option<ryueda::footprint::Justify>,
         #[arg(long)]
         id: Option<String>,
         #[command(flatten)]
@@ -4730,7 +4744,9 @@ enum KeepoutCmd {
         contour: Option<String>,
         #[arg(long, value_name = "X0,Y0,X1,Y1", allow_hyphen_values = true)]
         rect: Option<String>,
-        #[arg(long = "layer")]
+        /// The layers it keeps clear: top, in1 …, bottom, or all (the default).
+        /// Several by commas, or repeat --layer.
+        #[arg(long = "layer", value_delimiter = ',')]
         layers: Vec<String>,
         #[arg(long = "keep")]
         keeps: Vec<String>,
@@ -4764,7 +4780,9 @@ enum KeepoutCmd {
         contour: Option<String>,
         #[arg(long, value_name = "X0,Y0,X1,Y1", allow_hyphen_values = true)]
         rect: Option<String>,
-        #[arg(long = "layer")]
+        /// The layers it keeps clear, in place of those it has: top, in1 …,
+        /// bottom, or all. Several by commas, or repeat --layer.
+        #[arg(long = "layer", value_delimiter = ',')]
         layers: Vec<String>,
         #[arg(long = "keep")]
         keeps: Vec<String>,
@@ -7419,6 +7437,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             if kicad_fp.is_some() {
                 fields.footprints = None;
             }
+            // `--symbol kicad:<lib>:<name>` likewise its symbol, redrawn
+            // to the project's standards (#1901).
+            let kicad_sym = fields
+                .symbol
+                .take_if(|s| s.starts_with("kicad:"))
+                .map(|s| s["kicad:".len()..].to_owned());
             let w = with
                 .clone()
                 .unwrap_or_else(|| vec!["symbol".into(), "footprint".into(), "model".into()]);
@@ -7449,6 +7473,8 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                         model: w.iter().any(|x| x == "model"),
                         pins: pin_table,
                         footprint_name: kicad_fp,
+                        symbol_name: kicad_sym,
+                        has_symbol: false,
                     },
                     allow_findings: *allow_findings,
                     dry_run: *dry_run,
@@ -7459,6 +7485,12 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
                     "a kicad: footprint is made with --from",
                 )
                 .with("param", "footprint"));
+            } else if kicad_sym.is_some() {
+                return Err(Error::new(
+                    Code::InvalidParam,
+                    "a kicad: symbol is made with --from",
+                )
+                .with("param", "symbol"));
             } else {
                 None
             };
@@ -9612,6 +9644,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             thickness,
             rotation,
             mirror,
+            justify,
             id,
             expect,
         })) => Request::BoardTextAdd {
@@ -9623,6 +9656,7 @@ fn request(cmd: &Command, here: &std::path::Path) -> Result<Option<Request>> {
             thickness: thickness.clone(),
             rotation: rotation.clone(),
             mirror: *mirror,
+            justify: *justify,
             id: id.clone(),
             expected_revision: expect.expect.clone(),
         },
@@ -10826,28 +10860,25 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             };
             let long = long_ask(cmd);
             let print = long.as_ref().is_some_and(|a| a.progress);
+            let mut fell_back = false;
             if !no_daemon(cli) {
+                ryu_session::client::say_waits();
                 // Ctrl+C sends `request.cancel` on a connection of its own.
-                let _interrupt = long
-                    .as_ref()
-                    .and_then(|ask| ask.token.clone())
-                    .map(|token| {
-                        let root = root.clone();
-                        let name = participant(cli);
-                        ryu_session::interrupt::Interrupt::install(
-                            Box::new(move || {
-                                ryu_session::client::cancel::<ryueda::Eda>(
-                                    &root,
-                                    name.as_deref(),
-                                    &token,
-                                )
-                                .ok()
-                                .and_then(|v| v["writing"].as_bool())
-                                .unwrap_or(false)
-                            }),
-                            cli.pretty,
-                        )
-                    });
+                if let Some(token) = long.as_ref().and_then(|ask| ask.token.clone()) {
+                    let root = root.clone();
+                    let name = participant(cli);
+                    ryu_session::interrupt::install(
+                        Box::new(move || {
+                            ryu_session::client::cancel::<ryueda::Eda>(
+                                &root,
+                                name.as_deref(),
+                                &token,
+                            )
+                            .is_ok_and(|v| v["writing"] == true)
+                        }),
+                        cli.pretty,
+                    );
+                }
                 let sent = match &long {
                     Some(ask) => client::request_noting(
                         &root,
@@ -10861,35 +10892,34 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 match sent {
                     Ok(answer) => return answer.and_then(|a: Answer| deliver(cmd, &here, a)),
                     // Never delivered, so running it here is safe.
-                    Err(e) => warnings.push(format!("{}; ran in process", e.message)),
+                    Err(e) => {
+                        warnings.push(ryu_session::client::ran_here(&e));
+                        fell_back = true;
+                    }
                 }
             }
             let me = participant(cli);
-            // In process, Ctrl+C sets the job's flag.
-            let mut _interrupt = None;
             let job = match &long {
-                Some(ask) => {
-                    let flag = ryu_session::interrupt::local_flag();
-                    let set = std::sync::Arc::clone(&flag);
-                    _interrupt = Some(ryu_session::interrupt::Interrupt::install(
-                        Box::new(move || {
-                            set.store(true, std::sync::atomic::Ordering::SeqCst);
-                            false
-                        }),
-                        cli.pretty,
-                    ));
-                    ryu_session::job::Job::new(
-                        ask.token.as_deref().unwrap_or("cli"),
-                        me.as_deref().unwrap_or("agent"),
-                        &req.method(),
-                        flag,
-                    )
-                    .with_line(Box::new(move |p: &Value| progress_line(print, p)))
-                }
+                Some(ask) => ryu_session::interrupt::in_process::<ryueda::Eda>(
+                    ask.token.as_deref().unwrap_or("cli"),
+                    me.as_deref().unwrap_or("agent"),
+                    &req.method(),
+                    cli.pretty,
+                )
+                .with_line(Box::new(move |p: &Value| progress_line(print, p))),
                 None => ryu_session::job::Job::default(),
             };
-            server::handle_call(&mut None, None, me.as_deref(), &root, req, &job)
-                .and_then(|a| deliver(cmd, &here, a))
+            ryu_session::lock::writing::<ryueda::Eda, _>(&root, req, &job, |req| {
+                server::handle_call(&mut None, None, me.as_deref(), &root, req, &job)
+            })
+            .map_err(|e| {
+                if fell_back {
+                    ryu_session::client::after_fallback(e)
+                } else {
+                    e
+                }
+            })
+            .and_then(|a| deliver(cmd, &here, a))
         }
     }
 }
@@ -10995,6 +11025,9 @@ fn sheet_at(at: &str) -> Result<[String; 2]> {
 }
 
 fn deliver(cmd: &Command, here: &std::path::Path, a: Answer) -> Result<Value> {
+    // What this writes from the answer (a package's folder, a testbench's
+    // files) isn't cut short (#2587).
+    ryu_session::interrupt::writing::<ryueda::Eda>();
     // A report written as text (lib check's, #711) is read back here, in
     // a process that ends once it prints it.
     let a = a.into_json()?;

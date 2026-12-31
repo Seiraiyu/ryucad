@@ -27,7 +27,7 @@ use super::names::{self, Names};
 use super::pcurves::{self, MaybePcurves};
 use super::{Loop, Shape, Shell, Use, build, orient, pieces, unseam, validate};
 use crate::check::check_topology;
-use crate::geom::Curve;
+use crate::geom::{Curve, NurbsSurface, Point3, Projection, Surface};
 use crate::name::Derive;
 use crate::name::{Name, OpKey, Role};
 use crate::tol::{LINEAR_RESOLUTION, TOLERANCE_CAP};
@@ -266,9 +266,10 @@ fn attempt(
     if unoriented {
         report.unoriented = names.faces.clone();
     }
-    tolerate(&mut s, cap, m);
+    let strays = tolerate(&mut s, cap, m);
     let pcurves = find_pcurves(&s, m);
     tolerate_pcurves(&mut s, &pcurves, cap, m);
+    tolerate_strays(&mut s, &strays, cap);
     let failed = Failed { unoriented };
     let body = build::assemble_reference(key, &s, &names, &pcurves).map_err(|_| failed)?;
     if !check_topology(&body).is_empty() {
@@ -300,8 +301,10 @@ const UNSAMPLED: f64 = 1.5;
 /// Every edge's and vertex's tolerance grown to cover how far it lies
 /// from what it bounds: an edge from its faces' surfaces at 33 samples, a
 /// vertex from its faces' surfaces and its edges' ends; uncertified, and
-/// held to `cap` (a tolerance the file gave stays as it is).
-fn tolerate(s: &mut Shape, cap: f64, m: &Meter) {
+/// held to `cap` (a tolerance the file gave stays as it is). Gives each
+/// edge's largest [`stray`] its samples didn't see (0 for none), for
+/// [`tolerate_strays`].
+fn tolerate(s: &mut Shape, cap: f64, m: &Meter) -> Vec<f64> {
     let mut edge_faces: Vec<Vec<usize>> = vec![Vec::new(); s.edges.len()];
     let mut vertex_faces: Vec<Vec<usize>> = vec![Vec::new(); s.vertices.len()];
     let mut vertex_ends: Vec<Vec<(usize, bool)>> = vec![Vec::new(); s.vertices.len()];
@@ -324,19 +327,26 @@ fn tolerate(s: &mut Shape, cap: f64, m: &Meter) {
     }
     let edges: Vec<usize> = (0..s.edges.len()).collect();
     let shape: &Shape = s;
-    let edge_gaps: Vec<f64> = m.par_map(&edges, |m, &g| {
+    let edge_gaps: Vec<(f64, f64)> = m.par_map(&edges, |m, &g| {
         // An edge's samples, on each of its faces.
         let _ = m.charge(edge_faces[g].len() as u64);
         let e = &shape.edges[g];
         let curve = &shape.curves[e.curve];
         let at = params(curve, e.interval);
-        edge_faces[g]
-            .iter()
-            .map(|&k| {
-                let surface = &shape.surfaces[shape.faces[k].surface];
-                worst(&at, false, |t| surface.distance(curve.point(t)))
-            })
-            .fold(0.0, f64::max)
+        let (mut gap, mut past): (f64, f64) = (0.0, 0.0);
+        for &k in &edge_faces[g] {
+            gap = gap.max(match &shape.surfaces[shape.faces[k].surface] {
+                Surface::Nurbs(n) => {
+                    let feet: Vec<_> = at.iter().map(|&(t, _)| n.project(curve.point(t))).collect();
+                    let gaps = feet.iter().map(|f| f.distance).collect();
+                    let gap = worst_of(&at, gaps, false, |t| n.project(curve.point(t)).distance);
+                    past = past.max(stray(n, curve, &at, &feet, gap * UNSAMPLED, m));
+                    gap
+                }
+                surface => worst(&at, false, |t| surface.distance(curve.point(t))),
+            });
+        }
+        (gap, past)
     });
     let vertex_gaps: Vec<f64> = (0..shape.vertices.len())
         .map(|v| {
@@ -355,14 +365,32 @@ fn tolerate(s: &mut Shape, cap: f64, m: &Meter) {
                 .fold(on_faces, f64::max)
         })
         .collect();
-    // As healing covers a gap, with room for rounding, held to the cap; an
-    // edge's grown for what lies between its samples.
-    let cover = |gap: f64| (gap * 1.0001 + 1e-12).min(cap);
-    for (e, gap) in s.edges.iter_mut().zip(edge_gaps) {
-        e.tolerance = e.tolerance.max(cover(gap * UNSAMPLED));
+    // An edge's grown for what lies between its samples.
+    let mut strays = Vec::with_capacity(edge_gaps.len());
+    for (e, (gap, past)) in s.edges.iter_mut().zip(edge_gaps) {
+        e.tolerance = e.tolerance.max(cover(gap * UNSAMPLED, cap));
+        strays.push(past);
     }
     for (v, gap) in s.vertices.iter_mut().zip(vertex_gaps) {
-        v.tolerance = v.tolerance.max(cover(gap));
+        v.tolerance = v.tolerance.max(cover(gap, cap));
+    }
+    strays
+}
+
+/// `gap` as healing covers it, with room for rounding, held to `cap`.
+fn cover(gap: f64, cap: f64) -> f64 {
+    (gap * 1.0001 + 1e-12).min(cap)
+}
+
+/// Every edge whose stray its tolerance doesn't cover grown to the stray,
+/// and for what lies past its largest sample. Last, once the file, every
+/// face's samples and the pcurves have given an edge what they do: one
+/// that covers its stray by any of them keeps its tolerance.
+fn tolerate_strays(s: &mut Shape, strays: &[f64], cap: f64) {
+    for (e, &stray) in s.edges.iter_mut().zip(strays) {
+        if stray > e.tolerance {
+            e.tolerance = e.tolerance.max(cover(stray * UNSAMPLED, cap));
+        }
     }
 }
 
@@ -408,6 +436,11 @@ fn params(curve: &Curve, [t0, t1]: [f64; 2]) -> Vec<(f64, bool)> {
 /// wherever its maximum lies).
 fn worst(at: &[(f64, bool)], always: bool, gap: impl Fn(f64) -> f64) -> f64 {
     let gaps: Vec<f64> = at.iter().map(|&(t, _)| gap(t)).collect();
+    worst_of(at, gaps, always, gap)
+}
+
+/// [`worst`], given the gaps at `at`.
+fn worst_of(at: &[(f64, bool)], gaps: Vec<f64>, always: bool, gap: impl Fn(f64) -> f64) -> f64 {
     let Some((i, &most)) = gaps
         .iter()
         .enumerate()
@@ -418,8 +451,13 @@ fn worst(at: &[(f64, bool)], always: bool, gap: impl Fn(f64) -> f64) -> f64 {
     if !(always || at[i].1) {
         return most;
     }
-    let (mut a, mut b) = (at[i.saturating_sub(1)].0, at[(i + 1).min(at.len() - 1)].0);
-    let mut best = most;
+    let ends = [at[i.saturating_sub(1)].0, at[(i + 1).min(at.len() - 1)].0];
+    refined(ends, most, gap)
+}
+
+/// The largest of `gap` a golden-section search between `a` and `b`
+/// finds, at least `best`.
+fn refined([mut a, mut b]: [f64; 2], mut best: f64, gap: impl Fn(f64) -> f64) -> f64 {
     const PHI: f64 = 0.618_033_988_749_894_8;
     let (mut c, mut d) = (b - PHI * (b - a), a + PHI * (b - a));
     let (mut gc, mut gd) = (gap(c), gap(d));
@@ -440,6 +478,60 @@ fn worst(at: &[(f64, bool)], always: bool, gap: impl Fn(f64) -> f64) -> f64 {
         }
     }
     best.max(gc).max(gd)
+}
+
+/// How far an edge strays from a spline surface between two of its
+/// samples, inside a knot span of the surface neither of them lies in,
+/// where a span's middle is farther off than `covered`, what the samples
+/// on this face cover; 0 where none is (#2405: a file's edge on a face whose spans near its border
+/// are shorter than the samples' spacing; #795 is the same of the edge's
+/// own spans). `feet` are the samples `at` projected.
+fn stray(
+    n: &NurbsSurface,
+    curve: &Curve,
+    at: &[(f64, bool)],
+    feet: &[Projection<(f64, f64), Point3>],
+    covered: f64,
+    m: &Meter,
+) -> f64 {
+    let gap = |t: f64| n.project(curve.point(t)).distance;
+    let mut most = covered;
+    let mut inside: Vec<f64> = Vec::new();
+    for (w, f) in at.windows(2).zip(feet.windows(2)) {
+        inside.clear();
+        for (k, knots) in n.knots().iter().enumerate() {
+            let x = |i: usize| [f[i].param.0, f[i].param.1][k];
+            let (a, b) = (x(0), x(1));
+            let (lo, hi) = (a.min(b), a.max(b));
+            let knots = knots.knots();
+            // Across a seam, or beside a collapsed row, the two feet's
+            // parameters jump: what lies between them isn't the edge's.
+            if hi - lo > 0.5 * (knots[knots.len() - 1] - knots[0]) {
+                continue;
+            }
+            let from = knots.partition_point(|&t| t <= lo);
+            let to = knots.partition_point(|&t| t < hi);
+            for s in knots[from..to.max(from)].windows(2) {
+                let mid = 0.5 * (s[0] + s[1]);
+                inside.push(w[0].0 + (w[1].0 - w[0].0) * ((mid - a) / (b - a)));
+            }
+        }
+        inside.sort_by(f64::total_cmp);
+        inside.dedup();
+        // A span's middle projected.
+        let _ = m.charge(inside.len() as u64);
+        for i in 0..inside.len() {
+            let t = inside[i];
+            let d = gap(t);
+            if d <= most {
+                continue;
+            }
+            let lo = if i == 0 { w[0].0 } else { inside[i - 1] };
+            let hi = inside.get(i + 1).copied().unwrap_or(w[1].0);
+            most = refined([lo, hi], d, gap);
+        }
+    }
+    if most > covered { most } else { 0.0 }
 }
 
 /// Every edge's tolerance grown where one of its pcurves' images lies

@@ -26,7 +26,7 @@ use super::prims::{Prim, point_segment, point_triangle};
 use super::tree::{Piece, Tree};
 use crate::Error;
 use crate::MeasureError;
-use crate::geom::{Curve, Point2, Point3, Rigid, Surface};
+use crate::geom::{Box3, Curve, Point2, Point3, Rigid, Surface};
 use crate::intersect::{
     CurveHit, FaceMeet, Failure, Inclusion, Place, curve_surface_in, face_box, face_face_in,
     point_in_body_in, point_in_face,
@@ -140,10 +140,10 @@ impl<'a> Side<'a> {
     }
 
     /// A box holding the entity, placed.
-    pub(super) fn bbox(&self) -> crate::geom::Box3 {
+    pub(super) fn bbox(&self) -> Box3 {
         let b = self.body;
         let local = match self.entity {
-            Entity::Vertex(v) => crate::geom::Box3::from_point(b.vertices[v].point),
+            Entity::Vertex(v) => Box3::from_point(b.vertices[v].point),
             Entity::Edge(e) => {
                 let edge = &b.edges[e];
                 b.curves[edge.curve].bounds(edge.interval)
@@ -156,6 +156,36 @@ impl<'a> Side<'a> {
                 .expect("a body with faces"),
         };
         local.transform_rigid(&self.place)
+    }
+
+    /// The box of the entity's own mesh, placed: `None` where the mesh holds
+    /// none of it.
+    fn mesh_box(&self, mesh: Option<&BodyMesh>) -> Option<Box3> {
+        let Some(m) = mesh else {
+            return Some(self.bbox());
+        };
+        let of = |i: u32| {
+            let p = self.world(m.positions[i as usize]);
+            Box3::new(p, p)
+        };
+        match self.entity {
+            Entity::Vertex(_) => Some(self.bbox()),
+            Entity::Edge(e) => {
+                let p = m.edges.iter().find(|p| p.edge == e)?;
+                p.positions
+                    .iter()
+                    .map(|&i| of(i))
+                    .reduce(|x, y| x.union(&y))
+            }
+            Entity::Face(_) | Entity::Body => m
+                .faces
+                .iter()
+                .filter(|fm| self.entity == Entity::Body || self.entity == Entity::Face(fm.face))
+                .flat_map(|fm| &m.triangles[fm.triangles.start as usize..fm.triangles.end as usize])
+                .flatten()
+                .map(|&k| of(m.corners[k as usize].position))
+                .reduce(|x, y| x.union(&y)),
+        }
     }
 
     /// The most a mesh piece may lie from the entity beyond the chord:
@@ -475,9 +505,79 @@ pub(super) fn distance_in(
     if opts.closed_only {
         return Err(MeasureError::Unsupported.into());
     }
-    let (ba, bb) = (a.bbox(), b.bbox());
-    let all = ba.union(&bb);
-    let size = (all.max() - all.min()).length().max(LINEAR_RESOLUTION);
+    let loose = size_of(&a.bbox().union(&b.bbox()));
+    sized(loose, |size, shrink| {
+        nearest_at(&a, &b, opts, [size, loose], shrink, meter)
+    })
+}
+
+/// The diagonal of a box, never below the resolution.
+pub(super) fn size_of(b: &Box3) -> f64 {
+    (b.max() - b.min()).length().max(LINEAR_RESOLUTION)
+}
+
+/// What a measure sized by some length found: its answer, or that the
+/// entities' own meshes are less than half that long, and how long.
+#[derive(Clone, Copy, Debug)]
+pub(super) enum Sized<T> {
+    Done(T),
+    Smaller(f64),
+}
+
+/// The size of the measured entities, from their own meshes at `chord`,
+/// where it is less than half of `size` (#2427). A face's box holds its
+/// arcs' whole circles, so a gently bent panel's is many times the panel;
+/// its mesh's box, grown by the chord and the tolerances, holds it closely.
+/// A size only chooses chords and targets: every bound holds at any.
+pub(super) fn smaller(
+    sides: &[(&Side<'_>, Option<&BodyMesh>)],
+    chord: f64,
+    size: f64,
+) -> Option<f64> {
+    let all = sides
+        .iter()
+        .map(|(s, m)| Some(s.mesh_box(*m)?.grow(chord + s.tolerance())))
+        .reduce(|x, y| Some(x?.union(&y?)))??;
+    let own = size_of(&all);
+    (own < 0.5 * size).then_some(own)
+}
+
+/// A measure `at` a size: `loose`, the faces' boxes', then the entities'
+/// own while their meshes say it is less than half ([`smaller`]). Where the
+/// finer chords of such a size are refused (too many triangles, say), the
+/// answer is the one at `loose`, as it was before #2427: `at`'s second
+/// argument is then false, and it keeps the size it is given.
+pub(super) fn sized<T>(
+    loose: f64,
+    mut at: impl FnMut(f64, bool) -> Result<Sized<T>, Error>,
+) -> Result<T, Error> {
+    let mut size = loose;
+    loop {
+        match at(size, true) {
+            Ok(Sized::Done(d)) => return Ok(d),
+            // Less than half the last, and never below the resolution.
+            Ok(Sized::Smaller(own)) => size = own,
+            Err(e) if e == Error::Cancelled || size == loose => return Err(e),
+            Err(_) => break,
+        }
+    }
+    match at(loose, false)? {
+        Sized::Done(d) => Ok(d),
+        Sized::Smaller(_) => Err(MeasureError::Unsupported.into()),
+    }
+}
+
+/// [`distance_in`]'s mesh rounds, its chords and target from `size`.
+/// `loose`, never less, scales the rounding allowed for: the coordinates of
+/// a small part of a large circle are the circle's.
+fn nearest_at(
+    a: &Side<'_>,
+    b: &Side<'_>,
+    opts: &DistanceOptions,
+    [size, loose]: [f64; 2],
+    shrink: bool,
+    meter: &Meter,
+) -> Result<Sized<Distance>, Error> {
     let target = opts.tolerance * size;
     let mut chord = (size * 1e-3)
         .max(target / 2.0)
@@ -486,26 +586,44 @@ pub(super) fn distance_in(
     for round in 0..ROUNDS {
         // A mesh round.
         meter.charge(1).map_err(|_| Error::Cancelled)?;
-        let ma = mesh_of(&a, chord, meter)?;
-        let mb = mesh_of(&b, chord, meter)?;
+        let ma = mesh_of(a, chord, meter)?;
+        let mb = mesh_of(b, chord, meter)?;
         if round == 0
-            && let Some(d) = contained(&a, &b, ma.as_ref(), mb.as_ref(), meter)?
+            && let Some(d) = contained(a, b, ma.as_ref(), mb.as_ref(), meter)?
         {
-            return Ok(d);
+            return Ok(Sized::Done(d));
         }
-        let at = Round {
-            chord,
-            size,
-            target,
-            clear_of: opts.clear_of,
-            meets: true,
+        let own = if round == 0 && shrink {
+            smaller(&[(a, ma.as_ref()), (b, mb.as_ref())], chord, size)
+        } else {
+            None
         };
-        let (pa, pb) = (
-            Prep::of(&a, ma.as_ref(), None),
-            Prep::of(&b, mb.as_ref(), None),
-        );
-        match at.step(&a, &b, &pa, &pb, meter)? {
-            Step::Done(d) => return Ok(d),
+        let step = |clear_of, meets| {
+            let at = Round {
+                chord,
+                size: loose,
+                target,
+                clear_of,
+                meets,
+            };
+            let (pa, pb) = (
+                Prep::of(a, ma.as_ref(), None),
+                Prep::of(b, mb.as_ref(), None),
+            );
+            at.step(a, b, &pa, &pb, meter)
+        };
+        if let Some(own) = own {
+            // Surely clear already, and nothing finer matters.
+            if let Some(c) = opts.clear_of
+                && let Step::Done(d) = step(Some(c), false)?
+                && d.distance.value() - d.distance.bound() > c
+            {
+                return Ok(Sized::Done(d));
+            }
+            return Ok(Sized::Smaller(own));
+        }
+        match step(opts.clear_of, true)? {
+            Step::Done(d) => return Ok(Sized::Done(d)),
             Step::Again(d) => last = Some(d),
         }
         let next = chord / 4.0;
@@ -514,11 +632,12 @@ pub(super) fn distance_in(
         }
         chord = next;
     }
-    last.ok_or_else(|| MeasureError::Unsupported.into())
+    last.map(Sized::Done)
+        .ok_or_else(|| MeasureError::Unsupported.into())
 }
 
-/// One mesh round of a measure: its chord, and the size and target of
-/// the measure.
+/// One mesh round of a measure: its chord, the size its rounding is
+/// allowed for by, and its target.
 #[derive(Clone, Copy, Debug)]
 pub(super) struct Round {
     pub(super) chord: f64,
@@ -706,7 +825,7 @@ impl Round {
 /// triangles are as close to it as the whole body's are, and the cost no
 /// longer grows with the body. The whole body is meshed for a body, for an
 /// edge, and for a face that doesn't mesh whole alone. A mesh that would
-/// be too large or leaves faces out is `Unsupported`.
+/// be too large or leaves the entity's faces out is refused, saying which.
 pub(super) fn mesh_of(s: &Side<'_>, chord: f64, meter: &Meter) -> Result<Option<BodyMesh>, Error> {
     if matches!(s.entity, Entity::Vertex(_)) {
         return Ok(None);
@@ -721,13 +840,14 @@ pub(super) fn mesh_of(s: &Side<'_>, chord: f64, meter: &Meter) -> Result<Option<
     {
         return Ok(Some(m));
     }
-    let m = tessellate_in(s.body, &params, meter).map_err(|_| MeasureError::Unsupported)?;
+    let m = tessellate_in(s.body, &params, meter).map_err(super::unmeshed)?;
     let faces = s.faces();
-    if m.faults
+    if let Some(f) = m
+        .faults
         .iter()
-        .any(|f| faces.contains(&f.face) || faces.is_empty())
+        .find(|f| faces.contains(&f.face) || faces.is_empty())
     {
-        return Err(MeasureError::Unsupported.into());
+        return Err(super::face_unmeshed(s.body, f));
     }
     Ok(Some(m))
 }
@@ -1399,5 +1519,72 @@ mod tests {
             Err(MeasureError::NotAnEntity.into())
         );
         c.compact();
+    }
+
+    /// #2427: a measure at the entities' own size that is refused falls
+    /// back to the faces' boxes' size, and says that one's answer or
+    /// refusal; a cancel ends it at once.
+    #[test]
+    fn a_smaller_size_refused_leaves_the_larger_ones_answer() {
+        let big = Error::MeshTooLarge { triangles: 9 };
+        let go = |fine: Error, loose: Result<Sized<u8>, Error>| {
+            let mut calls = Vec::new();
+            let r = sized(8.0, |size, shrink| {
+                calls.push((size, shrink));
+                match (size == 8.0, shrink) {
+                    (true, true) => Ok(Sized::Smaller(3.0)),
+                    (true, false) => loose.clone(),
+                    _ => Err(fine.clone()),
+                }
+            });
+            (r, calls)
+        };
+        let tried = vec![(8.0, true), (3.0, true), (8.0, false)];
+        assert_eq!(go(big.clone(), Ok(Sized::Done(7))), (Ok(7), tried.clone()));
+        let other = Error::Degenerate;
+        assert_eq!(go(big, Err(other.clone())), (Err(other), tried.clone()));
+        let (r, calls) = go(Error::Cancelled, Ok(Sized::Done(7)));
+        assert_eq!((r, calls), (Err(Error::Cancelled), tried[..2].to_vec()));
+    }
+
+    /// A measure asked only whether its pair is clear of a length says so
+    /// from its first meshes, as before #2427.
+    #[test]
+    fn a_pair_surely_clear_is_not_measured_again() {
+        use crate::boolean::{BooleanOp, Tool, ToolKey, boolean};
+        use crate::name::OpKey;
+        let (block, _) = crate::primitive::block(
+            OpKey(1),
+            0.1,
+            0.04,
+            0.1,
+            &Rigid::translation(crate::geom::Vector3::new(-0.05, 4.98, 0.0)),
+        )
+        .unwrap();
+        let (round, _) = crate::primitive::cylinder(OpKey(2), 5.0, 0.1, &Rigid::IDENTITY).unwrap();
+        let tools = [Tool {
+            body: &round,
+            place: Rigid::IDENTITY,
+            key: ToolKey(1),
+        }];
+        let b = boolean(OpKey(9), BooleanOp::Intersect, &block, &tools)
+            .unwrap()
+            .0;
+        let far = Rigid::translation(crate::geom::Vector3::new(0.0, 0.2, 0.0));
+        let at = |clear_of| {
+            let opts = DistanceOptions {
+                clear_of,
+                ..DistanceOptions::default()
+            };
+            let whole = (&b, Entity::Body, &Rigid::IDENTITY);
+            distance(whole, (&b, Entity::Body, &far), &opts).unwrap()
+        };
+        let (quick, full) = (at(Some(0.05)).distance, at(None).distance);
+        assert!(quick.value() - quick.bound() > 0.05, "{quick:?}");
+        assert!(
+            full.bound() < 1e-4 && full.bound() < quick.bound() / 10.0,
+            "{full:?} {quick:?}"
+        );
+        assert!((full.value() - quick.value()).abs() <= quick.bound());
     }
 }

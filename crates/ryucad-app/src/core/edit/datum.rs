@@ -225,6 +225,15 @@ impl FeatureForm for DatumForm {
     fn kind_dirty(&self) -> bool {
         self.dirty()
     }
+    fn kind_slots(&mut self) -> Vec<Slot<'_>> {
+        let mut out = slots(&mut self.sizes);
+        out.extend(slots(self.coordinates.iter_mut().flatten()));
+        out.extend(slots(self.translate.iter_mut().flatten()));
+        out.extend(slots(self.turns.iter_mut().map(|(_, f)| f)));
+        out.extend(slots(&mut self.flag));
+        out.extend(slots(&mut self.hand));
+        out
+    }
     fn kind_revert(&mut self) {
         self.revert();
     }
@@ -240,7 +249,7 @@ pub(crate) fn icon(ty: &str, _op: Option<&str>, _form: Option<&str>) -> Option<&
         "plane" => "datum-plane",
         "axis" => "datum-axis",
         "point" => "datum-point",
-        "coordinate_system" => "crosshair",
+        "coordinate_system" => "coordinate-system",
         "path" | "helix" => "path",
         _ => return None,
     })

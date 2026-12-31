@@ -321,8 +321,7 @@ impl Workspace {
         );
     }
 
-    /// Sends the dialog's mate (`feature.add`; proposed in Annotate)
-    /// against the assembly's revision as the window last saw it.
+    /// Sends the dialog's mate (`feature.add`; proposed in Annotate).
     pub fn add_mate(&mut self) {
         let Some(d) = self.assembly.mating.take() else {
             return;
@@ -331,12 +330,11 @@ impl Workspace {
             self.assembly.mating = Some(d);
             return;
         }
-        let revision = self.model.parts.get(&d.part).map(|p| p.revision.clone());
         let part = d.part.clone();
-        let Some(req) = d.add(revision) else { return };
+        let Some(req) = d.add() else { return };
         self.model.preview.retain(|(p, _), _| *p != part);
         self.model.generation += 1;
-        self.send(req, Route::Assembly(assembly::Asked::MateAdd(part)));
+        self.send(req, Route::Assembly(assembly::Asked::MateAdd(Box::new(d))));
     }
 
     /// Closes the Mate dialog and drops its preview.
@@ -533,6 +531,7 @@ impl Workspace {
         let Some(s) = self.assembly.motions.shown.clone() else {
             return;
         };
+        self.assembly.motions.sweeps += 1;
         self.assembly.motions.sweep = Some(crate::core::motion::Sweep::asked(&s.part, &s.motion));
         let req = Request::AssemblySweep {
             part: s.part.clone(),
@@ -565,7 +564,7 @@ impl Workspace {
     /// Writes the shown motion's ranges and steps as edited
     /// (`motion.save`); a refusal is the daemon's, shown as any.
     pub fn save_motion(&mut self) {
-        let (Some(part), Some((id, ranges, steps))) = (
+        let (Some(part), Some(typed)) = (
             self.assembly.motions.part.clone(),
             self.assembly.motions.editing.clone(),
         ) else {
@@ -576,17 +575,17 @@ impl Workspace {
             .motions
             .list
             .iter()
-            .find(|e| e.id == id)
+            .find(|e| e.id == typed.motion)
             .cloned()
         else {
             return;
         };
         match crate::core::motion::save(
             &part,
-            &id,
+            &typed.motion,
             &entry.drives,
-            &ranges,
-            &steps,
+            &typed.ranges,
+            &typed.steps,
             self.assembly.motions.revision.clone(),
         ) {
             Ok(req) => self.send(req, Route::Assembly(assembly::Asked::MotionSaved(part))),
@@ -638,7 +637,9 @@ pub(crate) enum Asked {
     MoveWrite(String),
     /// The Mate dialog's preview of an assembly, and its add.
     MatePreview(String, u64),
-    MateAdd(String),
+    /// The Mate dialog's mate added: the dialog, to open again as it was
+    /// if the mate is refused.
+    MateAdd(Box<crate::core::mating::Mating>),
     /// An assembly's explodes (`explode.list`).
     Explodes(String),
     /// An assembly's explode written or deleted, to show `explode` next
@@ -715,7 +716,12 @@ impl Assembly {
                     }
                 }
             }
-            (Asked::MateAdd(_), Err(e)) => fx.fail(e),
+            (Asked::MateAdd(d), Err(e)) => {
+                if self.mating.is_none() {
+                    self.mating = Some(*d);
+                }
+                fx.fail(e);
+            }
             (Asked::MateAdd(_), Ok(_)) => {}
             (Asked::MoveWrite(part), a) => {
                 fx.drop_preview(&part);
@@ -775,6 +781,7 @@ impl Assembly {
                 else {
                     return;
                 };
+                self.motions.sweeps += 1;
                 match r {
                     Ok(a) => *w = crate::core::motion::Sweep::from_json(&a.result),
                     Err(e) => {

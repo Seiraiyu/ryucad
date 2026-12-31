@@ -174,6 +174,8 @@ struct FaceWork {
     /// A face narrower than the chord drawn as a strip ([`strip`]).
     strip: Option<strip::Strip>,
     fault: Option<MeshFaultKind>,
+    /// Whether the fault is an edge whose samples stalled.
+    stalled_edge: bool,
     requests: Vec<(EdgeId, f64)>,
     /// Edges asked for samples matched across a cusp (see
     /// `domain::cusp_requests`): never halved all along, which would
@@ -255,7 +257,7 @@ pub(crate) fn tessellate_turns_in(
     params: &MeshParams,
     m: &Meter,
 ) -> Result<(BodyMesh, Vec<f64>), Error> {
-    tessellate_on(body, params, None, [ROUNDS, LOCAL_ROUNDS], m)
+    tessellate_on(body, params, None, [ROUNDS, LOCAL_ROUNDS], true, m)
 }
 
 /// [`tessellate_in`] of `faces` alone (sorted, no repeats), for a measure
@@ -282,6 +284,7 @@ pub(crate) fn tessellate_faces_in(
         params,
         Some(faces),
         [FACE_ROUNDS, FACE_LOCAL_ROUNDS],
+        true,
         m,
     )
     .map(|(mesh, _)| mesh)
@@ -290,15 +293,17 @@ pub(crate) fn tessellate_faces_in(
 /// Whether each of `faces` meshes on its own, in the order given, by
 /// the rounds, second tries and limit the body's mesh gives it. For a
 /// boolean that must not give a face no display can draw (#2311). Fails
-/// with [`Error::MeshTooLarge`] as the body's mesh would, which says
-/// nothing of whether the faces mesh.
+/// with [`Error::MeshTooLarge`] by the first estimate alone, which says
+/// nothing of whether the faces mesh: the boolean passes over them, and
+/// the closer estimate would have it mesh them, slowly, and refuse what it
+/// built before (#2459).
 pub(crate) fn faces_mesh_in(
     body: &Body,
     faces: &[FaceId],
     params: &MeshParams,
     m: &Meter,
 ) -> Result<Vec<bool>, Error> {
-    let (mesh, _) = tessellate_on(body, params, Some(faces), [ROUNDS, LOCAL_ROUNDS], m)?;
+    let (mesh, _) = tessellate_on(body, params, Some(faces), [ROUNDS, LOCAL_ROUNDS], false, m)?;
     Ok(faces
         .iter()
         .map(|&f| mesh.faults.iter().all(|x| x.face != f))
@@ -313,12 +318,14 @@ const FACE_ROUNDS: usize = 6;
 
 /// [`tessellate_turns_in`] of every face, or of `only`'s, in at most
 /// `rounds` rounds of boundary requests, and `local` local ones
-/// ([`LOCAL_ROUNDS`]) besides.
+/// ([`LOCAL_ROUNDS`]) besides. A mesh too large by its estimate is
+/// estimated again if `closer` ([`closer_estimate`]).
 fn tessellate_on(
     body: &Body,
     params: &MeshParams,
     only: Option<&[FaceId]>,
     [rounds, local]: [usize; 2],
+    closer: bool,
     m: &Meter,
 ) -> Result<(BodyMesh, Vec<f64>), Error> {
     let targets = params.targets()?;
@@ -376,7 +383,11 @@ fn tessellate_on(
     }) {
         samples[e.index()] = Some(s);
     }
-    let triangles = estimate(body, &faces, &geoms, &samples, params, m);
+    let boxes = boxes(&faces, &geoms, &samples);
+    let mut triangles = estimate(&boxes, params, m);
+    if closer && triangles > params.max_triangles && !m.halted() {
+        triangles = triangles.min(closer_estimate(&boxes, params, m));
+    }
     if m.halted() {
         // `run` says which stop it was.
         return Err(Error::Cancelled);
@@ -466,6 +477,21 @@ fn tessellate_on(
                         .flat_map(|l| body.loop_fins(l).map(|fin| body.fins[fin].edge)),
                 );
                 last = ROUNDS + SECOND_TRY_ROUNDS;
+            } else if w.stalled_edge
+                && !reseamed[f.index()]
+                && round < last
+                && let Some(g) = geoms[f.index()].as_ref().and_then(|g| g.at_tips(body))
+            {
+                // An edge that runs to its depth limit beside a tip of the
+                // face it ends within its tolerance of: once, it ends on
+                // the tip (#2405). Every edge that is sampled whole is
+                // sampled as it was.
+                reseamed[f.index()] = true;
+                let old = geoms[f.index()].replace(g);
+                if let Some(s) = &mut saved {
+                    s.geoms.entry(f.index()).or_insert(old);
+                }
+                moved.extend(face_edges(body, f));
             }
             let old = work[f.index()].replace(w);
             if let Some(s) = &mut saved {
@@ -495,7 +521,22 @@ fn tessellate_on(
                 continue;
             }
         }
-        let settled = requests.is_empty() && moved.is_empty();
+        let mut settled = requests.is_empty() && moved.is_empty();
+        // What the local rounds still ask for inside a vertex's tolerance
+        // is that vertex: no sample there ends the asking (#2397's corner
+        // a fraction of a micron below its cone's tip, which two rulings
+        // reach on opposite sides). The mesh stands as if nothing were asked.
+        if !settled
+            && saved.is_some()
+            && round == last
+            && moved.is_empty()
+            && requests.iter().all(|&(e, t)| in_its_vertex(body, e, t))
+        {
+            settled = true;
+            for f in &todo {
+                work[f.index()].as_mut().expect("meshed").requests.clear();
+            }
+        }
         if (settled || round == last)
             && let Some(s) = saved.take()
         {
@@ -666,6 +707,17 @@ fn tessellate_on(
     ))
 }
 
+/// Whether the point of edge `e` at `t` lies within the tolerance of a
+/// vertex the edge ends at.
+fn in_its_vertex(body: &Body, e: EdgeId, t: f64) -> bool {
+    let edge = &body.edges[e];
+    let p = body.curves[edge.curve].point(t);
+    [edge.start, edge.end].into_iter().any(|v| {
+        let v = &body.vertices[v];
+        p.distance(v.point) <= v.tolerance.get()
+    })
+}
+
 /// The edges of `f`'s loops.
 fn face_edges(body: &Body, f: FaceId) -> impl Iterator<Item = EdgeId> + '_ {
     body.face_loops(f)
@@ -767,24 +819,35 @@ pub(crate) fn coincident(b: &Body) -> Option<Vec<VertexId>> {
 /// Cells per direction a face's box is cut into for the estimate.
 const CELLS: usize = 8;
 
-/// A rough count of the triangles a body's mesh will have, from each
-/// face's parameter box (its edges' samples, or its domain when it has
-/// none) and the bounds over it: equilateral triangles at the size the
-/// chord allows (`M R² / 2 = chord`, area `1.3 R²`), the turn the angle
-/// allows, and the edge limit, plus two per boundary sample. It bounds the
-/// box cell by cell (halving cells whose bounds were loose, see
-/// [`cell_estimate`]) and errs high; it is there to refuse a runaway
-/// request before meshing, not to predict exactly.
-fn estimate(
-    b: &Body,
+/// A face to estimate: its parameter box (its edges' samples, or its
+/// domain when it has none) and its boundary's samples.
+struct EstimateBox<'a> {
+    g: &'a FaceGeom<'a>,
+    range: [[f64; 2]; 2],
+    boundary: f64,
+}
+
+impl EstimateBox<'_> {
+    /// The box cut into [`CELLS`] each way. One bound over a whole NURBS
+    /// face can let a derivative's interval reach zero and its turning
+    /// rate blow up.
+    fn cells(&self) -> impl Iterator<Item = [[f64; 2]; 2]> + '_ {
+        let cut = |k: usize, c: usize| {
+            let [a, b] = self.range[k];
+            let at = |c: usize| a + (b - a) * c as f64 / CELLS as f64;
+            [at(c), at(c + 1)]
+        };
+        (0..CELLS * CELLS).map(move |n| [cut(0, n / CELLS), cut(1, n % CELLS)])
+    }
+}
+
+/// Every face's box to estimate; none for a face without a finite one.
+fn boxes<'a>(
     faces: &[FaceId],
-    geoms: &[Option<FaceGeom>],
+    geoms: &'a [Option<FaceGeom<'a>>],
     samples: &[Option<EdgeSamples>],
-    params: &MeshParams,
-    m: &Meter,
-) -> u64 {
-    let _ = b;
-    let mut total: f64 = 0.0;
+) -> Vec<EstimateBox<'a>> {
+    let mut out = Vec::with_capacity(faces.len());
     for &f in faces {
         let g = geoms[f.index()].as_ref().expect("live face");
         let mut lo = [f64::INFINITY; 2];
@@ -809,31 +872,196 @@ fn estimate(
                 [lo[k], hi[k]]
             }
         });
-        if range
-            .iter()
-            .any(|r| !(r[0].is_finite() && r[1].is_finite()))
-        {
-            continue;
+        if range.iter().all(|r| r[0].is_finite() && r[1].is_finite()) {
+            out.push(EstimateBox { g, range, boundary });
         }
-        // Cell by cell: one bound over a whole NURBS face can let a
-        // derivative's interval reach zero and its turning rate blow up.
-        let mut face = 0.0;
-        for i in 0..CELLS {
-            for j in 0..CELLS {
-                let cut = |k: usize, c: usize| {
-                    let [a, b] = range[k];
-                    let at = |c: usize| a + (b - a) * c as f64 / CELLS as f64;
-                    [at(c), at(c + 1)]
-                };
-                face += cell_estimate(g, [cut(0, i), cut(1, j)], params, 0, m);
-            }
-        }
-        total += face + 2.0 * boundary;
     }
+    out
+}
+
+/// A count of triangles from an estimate.
+fn counted(total: f64) -> u64 {
     if total.is_finite() && total < u64::MAX as f64 {
         total as u64
     } else {
         u64::MAX
+    }
+}
+
+/// A rough count of the triangles a body's mesh will have, from the
+/// bounds over each face's box: equilateral triangles at the size the
+/// chord allows (`M R² / 2 = chord`, area `1.3 R²`), the turn the angle
+/// allows, and the edge limit, plus two per boundary sample. It bounds the
+/// box cell by cell (halving cells whose bounds were loose, see
+/// [`cell_estimate`]) and errs high; it is there to refuse a runaway
+/// request before meshing, not to predict exactly.
+fn estimate(boxes: &[EstimateBox], params: &MeshParams, m: &Meter) -> u64 {
+    let mut total: f64 = 0.0;
+    for b in boxes {
+        let face: f64 = b
+            .cells()
+            .map(|c| cell_estimate(b.g, c, params, 0, m))
+            .fold(0.0, |a, x| a + x);
+        total += face + 2.0 * b.boundary;
+    }
+    counted(total)
+}
+
+/// Cells [`closer_estimate`] may halve.
+const LOOKS: usize = 4096;
+
+/// How often it may halve one cell of the first cut.
+const LOOK_DEPTH: u32 = 40;
+
+/// A second estimate for a mesh [`estimate`] would refuse (#2459). A
+/// spline fitted on hundreds of knots may bend hard over a hundred
+/// thousandth of its length (a ruled chamfer's rails), and the bounds over
+/// a cell hold the hardest bend anywhere in it, so the first estimate came
+/// to a hundred times the mesh: its quarters, five deep, never set such a
+/// bend apart. Here the cell estimated highest is always the next halved,
+/// in the one direction that lowers its estimate more, while that takes a
+/// quarter off it. It stops once the sum is within the most triangles
+/// allowed, so what it answers then is no closer than it need be.
+///
+/// Only a mesh about to be refused pays for it, and every other is made
+/// and charged as it was. Meshing stops at the most triangles whatever
+/// was estimated.
+fn closer_estimate(boxes: &[EstimateBox], params: &MeshParams, m: &Meter) -> u64 {
+    /// A cell to halve: the highest estimate first, then the earliest.
+    struct Cell {
+        here: f64,
+        order: usize,
+        face: usize,
+        cell: [[f64; 2]; 2],
+        depth: u32,
+    }
+    impl PartialEq for Cell {
+        fn eq(&self, o: &Self) -> bool {
+            self.cmp(o).is_eq()
+        }
+    }
+    impl Eq for Cell {}
+    impl PartialOrd for Cell {
+        fn partial_cmp(&self, o: &Self) -> Option<core::cmp::Ordering> {
+            Some(self.cmp(o))
+        }
+    }
+    impl Ord for Cell {
+        fn cmp(&self, o: &Self) -> core::cmp::Ordering {
+            self.here.total_cmp(&o.here).then(o.order.cmp(&self.order))
+        }
+    }
+    let of = |face: usize, cell| {
+        let _ = m.charge(1);
+        let x = estimate_once(boxes[face].g, cell, params);
+        // Not a number is no estimate: as high as can be.
+        if x.is_nan() { f64::INFINITY } else { x }
+    };
+    // The finite estimates' sum, and how many aren't finite.
+    let boundary: f64 = boxes.iter().map(|b| 2.0 * b.boundary).sum();
+    let mut total = boundary;
+    let mut wild = 0usize;
+    // The finite estimates of cells no longer in the heap.
+    let mut settled = 0.0f64;
+    let mut heap = std::collections::BinaryHeap::new();
+    let mut order = 0;
+    for (face, b) in boxes.iter().enumerate() {
+        for cell in b.cells() {
+            let here = of(face, cell);
+            if here.is_finite() {
+                total += here;
+            } else {
+                wild += 1;
+            }
+            heap.push(Cell {
+                here,
+                order,
+                face,
+                cell,
+                depth: 0,
+            });
+            order += 1;
+        }
+    }
+    let sum = |heap: &std::collections::BinaryHeap<Cell>, rest: f64| {
+        let finite = heap.iter().map(|c| c.here).filter(|x| x.is_finite());
+        finite.fold(rest, |a, x| a + x)
+    };
+    let within = |total: f64, wild: usize| wild == 0 && counted(total) <= params.max_triangles;
+    for _ in 0..LOOKS {
+        if m.halted() {
+            break;
+        }
+        if within(total, wild) {
+            // Added up afresh: what a huge cell's estimate rounded off the
+            // running sum doesn't come back when the cell is halved.
+            total = sum(&heap, boundary + settled);
+            if within(total, wild) {
+                break;
+            }
+        }
+        let Some(Cell {
+            here,
+            face,
+            cell,
+            depth,
+            ..
+        }) = heap.pop()
+        else {
+            break;
+        };
+        let mut settle = || {
+            if here.is_finite() {
+                settled += here;
+            }
+        };
+        if depth == LOOK_DEPTH {
+            settle();
+            continue;
+        }
+        // Halved each way: how many of the halves aren't finite, their
+        // sum, and them.
+        let halved = |k: usize| {
+            let mid = (cell[k][0] + cell[k][1]) / 2.0;
+            let half = |r: [f64; 2]| {
+                let mut c = cell;
+                c[k] = r;
+                (of(face, c), c)
+            };
+            let halves = [half([cell[k][0], mid]), half([mid, cell[k][1]])];
+            let wild = halves.iter().filter(|h| !h.0.is_finite()).count();
+            let sum: f64 = halves.iter().map(|h| h.0).filter(|x| x.is_finite()).sum();
+            (wild, sum, halves)
+        };
+        let (u, v) = (halved(0), halved(1));
+        let best = if (v.0, v.1) < (u.0, u.1) { v } else { u };
+        if here.is_finite() && (best.0 > 0 || best.1 > 0.75 * here) {
+            // Its bounds are as close as halving gets them.
+            settle();
+            continue;
+        }
+        if here.is_finite() {
+            total -= here;
+        } else {
+            wild -= 1;
+        }
+        total += best.1;
+        wild += best.0;
+        for (here, cell) in best.2 {
+            heap.push(Cell {
+                here,
+                order,
+                face,
+                cell,
+                depth: depth + 1,
+            });
+            order += 1;
+        }
+    }
+    if wild > 0 {
+        u64::MAX
+    } else {
+        counted(sum(&heap, boundary + settled))
     }
 }
 
@@ -985,6 +1213,7 @@ fn mesh_face(
         domain: None,
         strip: None,
         fault: None,
+        stalled_edge: false,
         requests: Vec::new(),
         cusp: Vec::new(),
         too_large: false,
@@ -1004,6 +1233,7 @@ fn mesh_face(
             return w;
         }
         if s.stalled {
+            w.stalled_edge = true;
             w.fault = Some(MeshFaultKind::RefinementStalled);
             return w;
         }

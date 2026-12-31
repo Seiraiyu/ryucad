@@ -71,7 +71,10 @@ fn put(out: &mut dyn Write, v: &Value, n: &mut Written) -> std::io::Result<()> {
 ///   1 as `bom show` gives a line, plus `child`, the child item as
 ///   `<catalogue>:<item>` whichever catalogue holds it), `state`,
 ///   `labels` (its release records as `release list` gives them), and
-///   its `errors` and `warnings` counted.
+///   its `errors` and `warnings` counted, with `findings`, only when
+///   there are any: each `bom_unread` and `bom_uncounted` as `check`
+///   gives it, so a reader can say what the lines are missing (#2550).
+///   They stay counted; `schema` stays 1.
 /// - Last: `{faults}`, those naming no item.
 pub fn render(
     p: &Parts,
@@ -119,6 +122,7 @@ pub fn render(
     // Faults by the item they name: counts, and why a link didn't resolve.
     let mut counts: BTreeMap<&str, (u64, u64)> = BTreeMap::new();
     let mut unresolved: BTreeMap<(&str, &str), &str> = BTreeMap::new();
+    let mut short: BTreeMap<&str, Vec<Value>> = BTreeMap::new();
     let mut loose = Vec::new();
     for f in p.faults {
         let Some(item) = f.error.details["item"].as_str() else {
@@ -130,6 +134,9 @@ pub fn render(
             c.0 += 1;
         } else {
             c.1 += 1;
+        }
+        if matches!(f.error.code, Code::BomUnread | Code::BomUncounted) {
+            short.entry(item).or_default().push(f.to_json());
         }
         if f.error.code == Code::ItemLinkUnresolved
             && let Some(product) = f.error.details["product"].as_str()
@@ -251,6 +258,9 @@ pub fn render(
         let (errors, warnings) = counts.get(id.as_str()).copied().unwrap_or((0, 0));
         o.insert("errors".into(), json!(errors));
         o.insert("warnings".into(), json!(warnings));
+        if let Some(f) = short.remove(id.as_str()) {
+            o.insert("findings".into(), json!(f));
+        }
         let ecos = crate::items::ecos_of(cat, id);
         if !ecos.is_empty() {
             o.insert("ecos".into(), json!(ecos));

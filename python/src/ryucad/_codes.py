@@ -41,6 +41,7 @@ class Code(str, Enum):
     PROJECT_DAMAGED = "project_damaged"
     REPAIR_CONFLICT = "repair_conflict"
     APP_NOT_INSTALLED = "app_not_installed"
+    APP_FAILED = "app_failed"
     UNKNOWN_PARAMETER = "unknown_parameter"
     UNIT_MISMATCH = "unit_mismatch"
     PARAMETER_CYCLE = "parameter_cycle"
@@ -202,6 +203,7 @@ class Code(str, Enum):
     IMPORT_DROPPED = "import_dropped"
     IMPORT_RULE_DROPPED = "import_rule_dropped"
     IMPORT_VIA_IN_PAD = "import_via_in_pad"
+    IMPORT_BLIND_VIAS = "import_blind_vias"
     IMPORT_SYMBOL_DIFFERS = "import_symbol_differs"
     IMPORT_SIM_MODEL_DROPPED = "import_sim_model_dropped"
     IMPORT_PART_MOVED = "import_part_moved"
@@ -388,6 +390,7 @@ class Code(str, Enum):
     DWG_STACKUP_MISSING = "dwg_stackup_missing"
     DWG_BOTTOM_VIEW_MISSING = "dwg_bottom_view_missing"
     DWG_BOM_MISSING = "dwg_bom_missing"
+    DWG_PART_NUMBER_MISSING = "dwg_part_number_missing"
     DWG_FIELD_MISSING = "dwg_field_missing"
     PCB_DECAP_FAR = "pcb_decap_far"
     PCB_IDIOM_APART = "pcb_idiom_apart"
@@ -656,6 +659,8 @@ class Code(str, Enum):
     FASTENER_NEEDS_NUT = "fastener_needs_nut"
     BOM_UNLINKED = "bom_unlinked"
     BOM_LINE_TWICE = "bom_line_twice"
+    BOM_UNREAD = "bom_unread"
+    BOM_UNCOUNTED = "bom_uncounted"
     BOM_CYCLE = "bom_cycle"
     BOM_AMOUNT_MISSING = "bom_amount_missing"
     IMPORT_CONFLICT = "import_conflict"
@@ -784,6 +789,7 @@ class Code(str, Enum):
     MANUFACTURE_UNRELEASED = "manufacture_unreleased"
     MANUFACTURE_NO_MATERIAL = "manufacture_no_material"
     MANUFACTURE_INSERTS_DIFFER = "manufacture_inserts_differ"
+    MASS_UNCERTAIN = "mass_uncertain"
     FONT_MISSING = "font_missing"
     FONT_MISMATCH = "font_mismatch"
     FONT_UNSUPPORTED = "font_unsupported"
@@ -791,6 +797,7 @@ class Code(str, Enum):
     TEXT_ISLANDS = "text_islands"
     AMBIGUOUS_REF = "ambiguous_ref"
     REF_SPELLING = "ref_spelling"
+    BUSY = "busy"
 
 
 #: Each code's exit class.
@@ -825,6 +832,7 @@ EXIT: dict[Code, int] = {
     Code.PROJECT_DAMAGED: 3,
     Code.REPAIR_CONFLICT: 1,
     Code.APP_NOT_INSTALLED: 4,
+    Code.APP_FAILED: 4,
     Code.UNKNOWN_PARAMETER: 1,
     Code.UNIT_MISMATCH: 1,
     Code.PARAMETER_CYCLE: 1,
@@ -986,6 +994,7 @@ EXIT: dict[Code, int] = {
     Code.IMPORT_DROPPED: 1,
     Code.IMPORT_RULE_DROPPED: 1,
     Code.IMPORT_VIA_IN_PAD: 1,
+    Code.IMPORT_BLIND_VIAS: 1,
     Code.IMPORT_SYMBOL_DIFFERS: 1,
     Code.IMPORT_SIM_MODEL_DROPPED: 1,
     Code.IMPORT_PART_MOVED: 1,
@@ -1172,6 +1181,7 @@ EXIT: dict[Code, int] = {
     Code.DWG_STACKUP_MISSING: 1,
     Code.DWG_BOTTOM_VIEW_MISSING: 1,
     Code.DWG_BOM_MISSING: 1,
+    Code.DWG_PART_NUMBER_MISSING: 1,
     Code.DWG_FIELD_MISSING: 1,
     Code.PCB_DECAP_FAR: 1,
     Code.PCB_IDIOM_APART: 1,
@@ -1440,6 +1450,8 @@ EXIT: dict[Code, int] = {
     Code.FASTENER_NEEDS_NUT: 1,
     Code.BOM_UNLINKED: 1,
     Code.BOM_LINE_TWICE: 1,
+    Code.BOM_UNREAD: 1,
+    Code.BOM_UNCOUNTED: 1,
     Code.BOM_CYCLE: 1,
     Code.BOM_AMOUNT_MISSING: 1,
     Code.IMPORT_CONFLICT: 1,
@@ -1568,6 +1580,7 @@ EXIT: dict[Code, int] = {
     Code.MANUFACTURE_UNRELEASED: 1,
     Code.MANUFACTURE_NO_MATERIAL: 1,
     Code.MANUFACTURE_INSERTS_DIFFER: 1,
+    Code.MASS_UNCERTAIN: 1,
     Code.FONT_MISSING: 1,
     Code.FONT_MISMATCH: 1,
     Code.FONT_UNSUPPORTED: 1,
@@ -1575,4 +1588,5 @@ EXIT: dict[Code, int] = {
     Code.TEXT_ISLANDS: 1,
     Code.AMBIGUOUS_REF: 1,
     Code.REF_SPELLING: 1,
+    Code.BUSY: 4,
 }

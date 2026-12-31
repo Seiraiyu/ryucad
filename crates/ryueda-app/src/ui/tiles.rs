@@ -1,11 +1,12 @@
 //! ryueda's tiles (design 519, The window) and what each draws.
 
-use crate::core::lists::Finding;
 use crate::core::window::Window;
 use crate::ui::board_tile;
 use crate::ui::canvas::{self, Kept};
+use crate::ui::rows::Heights;
 use eframe::egui;
 use egui_tiles::TileId;
+use ryu_app::icon::{Icon, glyphs::Glyph};
 use ryu_app::layout::{Dir, Home, Node, Spec, tabs};
 use ryu_app::shell::Pane;
 use std::time::Instant;
@@ -40,6 +41,17 @@ fn home(id: &str) -> Home {
         "properties" | "conflicts" | "comments" | "rules" | "stackup" => Home::Right,
         _ => Home::Bottom,
     }
+}
+
+/// The icon on a centre tile's tab; the others have none.
+fn tab_icon(id: &str) -> Option<Icon> {
+    Some(match id {
+        "canvas" => Icon::Glyph(Glyph::SchematicSheet),
+        "board" => Icon::Glyph(Glyph::Board),
+        "board3d" => Icon::Glyph(Glyph::Board3d),
+        "documents" => Icon::Glyph(Glyph::Document),
+        _ => return None,
+    })
 }
 
 fn default() -> Node {
@@ -81,6 +93,7 @@ pub struct Local {
     pub board: board_tile::Kept,
     pub board3d: crate::ui::view3d::Kept,
     pub library: crate::ui::library::Kept,
+    pub findings: FindingRows,
     pub component_filter: String,
     pub net_filter: String,
     /// A layout area's pick in its group's Apply.
@@ -95,6 +108,7 @@ pub struct Behavior<'a> {
     pub copy: &'a mut Option<String>,
     /// The window's wgpu state, which the Board tile draws with.
     pub gpu: Option<&'a eframe::egui_wgpu::RenderState>,
+    pub look: (ryu_app::style::Look, ryu_app::style::Contrast),
 }
 
 impl egui_tiles::Behavior<Pane> for Behavior<'_> {
@@ -107,7 +121,7 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
                 "board3d" => crate::ui::view3d::show(ui, self.w, self.gpu, &mut self.local.board3d),
                 "navigator" => navigator(ui, self.w, self.local),
                 "properties" => properties(ui, self.w, self.copy),
-                "findings" => findings(ui, self.w),
+                "findings" => findings(ui, self.w, &mut self.local.findings),
                 "instructions" => instructions(ui, self.w),
                 "activity" => activity(ui, self.w),
                 "changes" => changes(ui, self.w),
@@ -147,6 +161,32 @@ impl egui_tiles::Behavior<Pane> for Behavior<'_> {
             _ => return,
         };
         crate::ui::filter::strip(ui, self.w, canvas);
+    }
+
+    fn tab_bar_color(&self, visuals: &egui::Visuals) -> egui::Color32 {
+        ryu_app::tabs::bar(visuals)
+    }
+
+    fn tab_bar_height(&self, _: &egui::Style) -> f32 {
+        ryu_app::tabs::HEIGHT
+    }
+
+    fn tab_ui(
+        &mut self,
+        tiles: &mut egui_tiles::Tiles<Pane>,
+        ui: &mut egui::Ui,
+        id: egui::Id,
+        tile: TileId,
+        state: &egui_tiles::TabState,
+    ) -> egui::Response {
+        let p = self.look.0.colours(ui.visuals().dark_mode, self.look.1);
+        let icon = match tiles.get(tile) {
+            Some(egui_tiles::Tile::Pane(p)) => tab_icon(p),
+            _ => None,
+        };
+        let extra = ryu_app::tabs::Extra { icon, spoken: None };
+        let (r, _) = ryu_app::tabs::tab(self, &p, tiles, ui, id, tile, state, extra);
+        self.on_tab_button(tiles, tile, r)
     }
 
     fn tab_title_for_pane(&mut self, pane: &Pane) -> egui::WidgetText {
@@ -274,7 +314,8 @@ fn tree_node(ui: &mut egui::Ui, w: &mut Window, n: &crate::core::nav::Node) {
                         .rsplit_once("region:")
                         .map_or(r.as_str(), |(_, x)| x)
                         .to_owned();
-                    if ui.small_button(format!("  {label}")).clicked() {
+                    let row = egui::Button::selectable(false, format!("  {label}")).small();
+                    if ui.add(row).clicked() {
                         w.go_to(&r);
                     }
                 }
@@ -459,18 +500,24 @@ fn properties(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
     // The reference wraps, and its button sits under it, so neither is
     // cut off in a narrow tile.
     // A name people read heads it, its reference under it (#1218).
-    match &p.title {
-        Some(t) => {
-            ui.add(egui::Label::new(egui::RichText::new(t).strong()).wrap());
-            ui.add(
-                egui::Label::new(egui::RichText::new(&p.reference).monospace().small().weak())
-                    .wrap(),
-            );
+    // What it is, before it.
+    ui.horizontal_top(|ui| {
+        if let Some(icon) = p.icon() {
+            ryu_app::icon::show(ui, icon, 18.0, ui.visuals().text_color());
         }
-        None => {
-            ui.add(egui::Label::new(egui::RichText::new(&p.reference).monospace()).wrap());
-        }
-    }
+        ui.vertical(|ui| match &p.title {
+            Some(t) => {
+                ui.add(egui::Label::new(egui::RichText::new(t).strong()).wrap());
+                ui.add(
+                    egui::Label::new(egui::RichText::new(&p.reference).monospace().small().weak())
+                        .wrap(),
+                );
+            }
+            None => {
+                ui.add(egui::Label::new(egui::RichText::new(&p.reference).monospace()).wrap());
+            }
+        });
+    });
     if ui.button("Copy reference").clicked() {
         *copy = Some(p.reference.clone());
     }
@@ -711,7 +758,14 @@ fn show_button(ui: &mut egui::Ui, w: &mut Window, refs: &[String], label: &str) 
     }
 }
 
-fn findings(ui: &mut egui::Ui, w: &mut Window) {
+/// What the Findings tile keeps between frames: its rows' heights.
+#[derive(Default)]
+pub struct FindingRows {
+    board: Heights,
+    sheet: Heights,
+}
+
+fn findings(ui: &mut egui::Ui, w: &mut Window, kept: &mut FindingRows) {
     ui.horizontal(|ui| {
         let running = w.checked == Some(false);
         if ui
@@ -727,75 +781,92 @@ fn findings(ui: &mut egui::Ui, w: &mut Window) {
             ui.weak(format!("Sheet score {s}"));
         }
     });
-    let all: Vec<Finding> = w.findings.all();
     let board = w
         .board
         .as_ref()
         .and_then(|b| b.scene.as_ref())
         .map(crate::core::lists::board_group);
+    // Only the rows in sight are laid out: a board can have thousands, and
+    // laying out all of them took every frame's time (#2594).
     egui::ScrollArea::vertical()
         .id_salt("findings")
         .show(ui, |ui| {
-            if let Some((title, rows)) = board {
+            if let Some((title, n)) = board {
                 ui.push_id("board", |ui| {
                     ui.strong(title);
-                    if rows.is_empty() {
+                    if n == 0 {
                         ui.weak("No findings");
                     }
-                    for (i, (head, f)) in rows.iter().enumerate() {
-                        ui.push_id(i, |ui| {
-                            ui.horizontal(|ui| {
-                                let b = ui.add(egui::Button::new("Show").small());
-                                if b.on_hover_text(&f.code).clicked() {
-                                    w.show_board_finding(f);
-                                }
-                                // The rule that judged it (ryueda 19.D).
-                                if f.rule.is_some()
-                                    && ui
-                                        .add(egui::Button::new("Rule").small())
-                                        .on_hover_text("Open the rule that judged it")
-                                        .clicked()
-                                {
-                                    w.show_rule_of(f);
-                                }
-                                ui.strong(head);
-                                ui.label(&f.message);
-                            });
-                            let words = crate::core::lists::board_words(f, &w.lint_rules);
-                            if let Some([what, why, fix]) = words {
-                                ui.collapsing("What, why, fix", |ui| {
-                                    ui.label(what);
-                                    ui.label(why);
-                                    ui.monospace(fix);
-                                });
-                            }
-                        });
-                    }
+                    kept.board.show(ui, n, |ui, i| board_finding(ui, w, i));
                 });
                 ui.separator();
             }
-            for (i, f) in all.iter().enumerate() {
-                ui.push_id(i, |ui| {
-                    ui.horizontal(|ui| {
-                        let refs: Vec<String> = f.refs.iter().map(|r| w.nav.local(r)).collect();
-                        show_button(ui, w, &refs, &f.code);
-                        ui.strong(format!("{} {}", f.severity, f.code));
-                        ui.label(&f.message);
-                        if let Some(rule) = &f.rule {
-                            ui.weak(egui::RichText::new(rule).monospace())
-                                .on_hover_text("A user rule's: the Lint rules tile lists it");
-                        }
-                    });
-                    if !f.what.is_empty() {
-                        ui.collapsing("What, why, fix", |ui| {
-                            ui.label(&f.what);
-                            ui.label(&f.why);
-                            ui.monospace(&f.fix);
-                        });
-                    }
-                });
+            let n = w.findings.len();
+            kept.sheet.show(ui, n, |ui, i| sheet_finding(ui, w, i));
+        });
+}
+
+/// The `i`th row of the shown board's findings.
+fn board_finding(ui: &mut egui::Ui, w: &mut Window, i: usize) {
+    let row = (w.board.as_ref())
+        .and_then(|b| b.scene.as_ref())
+        .and_then(|b| crate::core::lists::board_row(b, i));
+    let Some((head, f)) = row else {
+        return;
+    };
+    ui.push_id(i, |ui| {
+        ui.horizontal(|ui| {
+            let b = ui.add(egui::Button::new("Show").small());
+            if b.on_hover_text(&f.code).clicked() {
+                w.show_board_finding(&f);
+            }
+            // The rule that judged it (ryueda 19.D).
+            if f.rule.is_some()
+                && ui
+                    .add(egui::Button::new("Rule").small())
+                    .on_hover_text("Open the rule that judged it")
+                    .clicked()
+            {
+                w.show_rule_of(&f);
+            }
+            ui.strong(head);
+            ui.label(&f.message);
+        });
+        let words = crate::core::lists::board_words(&f, &w.lint_rules);
+        if let Some([what, why, fix]) = words {
+            ui.collapsing("What, why, fix", |ui| {
+                ui.label(what);
+                ui.label(why);
+                ui.monospace(fix);
+            });
+        }
+    });
+}
+
+/// The `i`th row of the sheet's lint, ERC and check.
+fn sheet_finding(ui: &mut egui::Ui, w: &mut Window, i: usize) {
+    let Some(f) = w.findings.get(i) else {
+        return;
+    };
+    ui.push_id(i, |ui| {
+        ui.horizontal(|ui| {
+            let refs: Vec<String> = f.refs.iter().map(|r| w.nav.local(r)).collect();
+            show_button(ui, w, &refs, &f.code);
+            ui.strong(format!("{} {}", f.severity, f.code));
+            ui.label(&f.message);
+            if let Some(rule) = &f.rule {
+                ui.weak(egui::RichText::new(rule).monospace())
+                    .on_hover_text("A user rule's: the Lint rules tile lists it");
             }
         });
+        if !f.what.is_empty() {
+            ui.collapsing("What, why, fix", |ui| {
+                ui.label(&f.what);
+                ui.label(&f.why);
+                ui.monospace(&f.fix);
+            });
+        }
+    });
 }
 
 fn instructions(ui: &mut egui::Ui, w: &mut Window) {
@@ -1130,6 +1201,49 @@ mod tests {
         // The Board tile opens beside the sheet when a board is opened.
         assert_eq!((SPEC.home)("board"), Home::Centre);
         assert_eq!(SPEC.title("board"), Some("Board"));
+    }
+
+    /// #2594: laying out every finding took each frame's time once a board
+    /// had thousands. Counted, not timed, so any machine can check it.
+    #[test]
+    fn a_board_s_thousands_of_findings_lay_out_only_those_in_sight() {
+        let finding = |i: usize| crate::core::board::Finding {
+            id: format!("f{i}"),
+            code: "drc_clearance".into(),
+            severity: "error".into(),
+            message: format!("finding {i}"),
+            refs: vec!["b:R1/1".into()],
+            at: None,
+            waived: false,
+            rule: None,
+        };
+        let mut w = Window::for_test_as("me");
+        w.show_board("b");
+        w.board.as_mut().unwrap().scene = Some(crate::core::board::Board {
+            id: "b".into(),
+            findings: (0..5_000).map(finding).collect(),
+            ..Default::default()
+        });
+        let ctx = egui::Context::default();
+        ctx.enable_accesskit();
+        let mut kept = FindingRows::default();
+        for _ in 0..2 {
+            let input = egui::RawInput {
+                screen_rect: Some(egui::Rect::from_min_size(
+                    egui::Pos2::ZERO,
+                    egui::vec2(600.0, 240.0),
+                )),
+                ..Default::default()
+            };
+            let mut out = ctx.run_ui(input, |ui| findings(ui, &mut w, &mut kept));
+            out.textures_delta.clear();
+            let nodes = out.platform_output.accesskit_update.unwrap().nodes;
+            let shows = nodes
+                .iter()
+                .filter(|(_, n)| n.label() == Some("Show"))
+                .count();
+            assert!((5..60).contains(&shows), "{shows} rows laid out");
+        }
     }
 
     #[test]

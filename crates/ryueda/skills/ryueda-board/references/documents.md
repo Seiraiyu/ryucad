@@ -20,6 +20,12 @@ ryueda board document edit main fab --ops '[{"op":"set","fields":{"fields":{"fin
 
 A field with no value prints `{finish}?` in orange on the sheet. `missing_fields` empty is done.
 
+A note made from a template (`fab-notes`, `assembly-notes`) holds no text of its own: `show` gives its `template` and prints its lines. To change one line, set it by its number, counted from 1 as the sheet prints them (`NOTES:` is line 1); `"text": null` takes the line out. The other lines and their fields stay, and the note then keeps its own text instead of following the template, which the answer's `notices` says.
+
+```sh run=divider
+ryueda board document edit main fab --ops '[{"op":"set","id":"n1","line":6,"text":"5. BREAK ALL SHARP EDGES 0.3 MAX."}]'
+```
+
 ## Edit by ops
 
 `edit --ops` takes a list, all or nothing: `add` (`kind`: sheet, view or annotation, and its `value`), `remove` (`id`), `set` (`id`, or none for the document, and `fields`; `null` clears one) and `move` (`id`, and `at` or `offset`). Shortcuts add one annotation each:
@@ -57,7 +63,7 @@ A view can also draw named layers in line form: `"content": {"layers": ["silk.to
 
 ## The lint
 
-`ryueda board document lint main [D]` answers each document's findings and each sheet's score (100 less the findings' points). Each finding's `details.fixes` holds op batches: pass one to `board document edit … --ops` to fix it. `--explain CODE` explains a rule. Weights and severities are `lint.json`'s (`ryueda lint configure --severity dwg_field_missing=error`). `check` counts the same findings in its `documents` section.
+`ryueda board document lint main [D]` answers each document's findings and each sheet's score (100 less the findings' points). Each finding's `details.fixes` holds op batches: pass one to `board document edit … --ops` to fix it. `--explain CODE` explains a rule. `dwg_part_number_missing` names every fitted part the BOM table prints with no part number, in one finding with no fix: give the library component its number. Weights and severities are `lint.json`'s (`ryueda lint configure --severity dwg_field_missing=error`). `check` counts the same findings in its `documents` section.
 
 ## In packages
 
