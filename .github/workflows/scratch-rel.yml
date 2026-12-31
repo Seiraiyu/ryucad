@@ -1,0 +1,31 @@
+name: Scratch ryueda 29 release checks
+on:
+  push:
+    branches: [scratch/ryueda-29-rel]
+permissions:
+  contents: read
+jobs:
+  rel:
+    name: ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - name: 2708 copper
+            rev: bace61c5e146abe301194c66ba23e0bd4f4c25f1
+            run: cargo test -p ryu-copper --release
+          - name: 2708 ryueda
+            rev: bace61c5e146abe301194c66ba23e0bd4f4c25f1
+            run: cargo test -p ryueda --release --no-fail-fast --test determinism --test board_props --test scoped_rules
+          - name: 2707 ryueda
+            rev: d57b6741ba6f9d9ae6d648fa19c656806886c4b8
+            run: cargo test -p ryueda --release --no-fail-fast --test determinism --test board_props --test scoped_rules
+    steps:
+      - uses: actions/checkout@v4
+        with: {ref: "${{ matrix.rev }}"}
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - run: rustup toolchain install
+      - run: ${{ matrix.run }}
