@@ -366,7 +366,9 @@ fn causes(e: &(dyn std::error::Error + 'static)) -> Vec<String> {
         }
     };
     if let Some(g) = e.downcast_ref::<gix::Error>() {
-        g.iter_errors().for_each(|e| add(e));
+        for e in g.iter_errors() {
+            add(e);
+        }
     } else {
         let mut next = e.source();
         while let Some(e) = next {
