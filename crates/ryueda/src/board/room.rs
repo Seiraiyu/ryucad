@@ -12,6 +12,7 @@ use ryu_board::geom::{Pen, Rect, Stroke};
 use ryu_board::model::Polarity;
 use ryu_board::shape::{Part, Piece, Shape};
 use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
+use ryu_copper::poly::Polygons;
 use serde::{Deserialize, Serialize};
 use serde_json::json;
 use std::collections::{BTreeMap, BTreeSet};
@@ -175,6 +176,86 @@ pub fn membership(s: &BoardShapes) -> Membership {
     judged(s, None).0
 }
 
+/// Each item's rooms before the pours are filled (#2216), for the rules a
+/// fill is made with: [`membership`], each pour's by the outline it is
+/// filled in (`outlines`: its ID, layer and area).
+pub(crate) fn before_fill(
+    s: &BoardShapes,
+    outlines: &[(crate::id::Id, usize, Polygons)],
+) -> Membership {
+    let mut out = membership(s);
+    if s.rooms.is_empty() {
+        return out;
+    }
+    let opts = BodyOptions::default();
+    let areas = areas_of(s, &opts);
+    for (id, layer, area) in outlines {
+        let shapes: Vec<Shape> = (area.polygons.iter())
+            .filter_map(super::pour::region)
+            .collect();
+        let got = pour_rooms(&areas, sides_of(*layer, s.n()), shapes.iter(), &opts);
+        if !got.touching.is_empty() {
+            out.by.insert(format!("{}:pour/{id}", s.id), got);
+        }
+    }
+    out
+}
+
+fn areas_of<'a>(s: &'a BoardShapes, opts: &BodyOptions) -> Vec<(&'a RoomInfo, Area)> {
+    (s.rooms.iter())
+        .map(|r| (r, Area::of(&r.shape, opts)))
+        .collect()
+}
+
+/// The sides copper layer `l` of `n` is on: an inner one is on both.
+fn sides_of(l: usize, n: usize) -> [bool; 2] {
+    match l {
+        0 => [true, false],
+        l if l + 1 >= n => [false, true],
+        _ => [true, true],
+    }
+}
+
+/// A pour's rooms (ryueda 27.A), of its pieces: in a room when every one
+/// is, touching when any is.
+fn pour_rooms<'a>(
+    areas: &[(&RoomInfo, Area)],
+    sides: [bool; 2],
+    pieces: impl Iterator<Item = &'a Shape> + Clone,
+    opts: &BodyOptions,
+) -> Rooms {
+    let mut got = Rooms::default();
+    for (r, a) in areas {
+        if pieces.clone().next().is_none() || !holds_sides(r, sides) {
+            continue;
+        }
+        let (mut inside, mut touching) = (true, false);
+        for p in pieces.clone() {
+            if !inside && touching {
+                break;
+            }
+            if !a.near(p) {
+                inside = false;
+                continue;
+            }
+            let b = Body::of_shape(p, opts);
+            if inside && a.holds(&b) {
+                touching = true;
+            } else {
+                inside = false;
+                touching = touching || a.touches(&b);
+            }
+        }
+        if inside {
+            got.inside.push(r.id.clone());
+        }
+        if touching {
+            got.touching.push(r.id.clone());
+        }
+    }
+    got
+}
+
 /// [`membership`], given the last check's and what the edit since changed,
 /// and every reference whose rooms aren't the last one's (ryueda 27.B,
 /// #2124). An item's rooms are its own shape's, side's and the rooms', so
@@ -244,11 +325,7 @@ fn judged(s: &BoardShapes, last: Option<(Membership, &Dirty)>) -> (Membership, V
         return (out, was.unwrap_or_default());
     }
     let opts = BodyOptions::default();
-    let areas: Vec<(&RoomInfo, Area)> = s
-        .rooms
-        .iter()
-        .map(|r| (r, Area::of(&r.shape, &opts)))
-        .collect();
+    let areas = areas_of(s, &opts);
     let board = s.rooms[0]
         .reference
         .split_once(":room/")
@@ -323,52 +400,13 @@ fn judged(s: &BoardShapes, last: Option<(Membership, &Dirty)>) -> (Membership, V
     // part's.
     for g in &s.copper_graphics {
         if g.occurrence().is_none() && again(&g.reference) {
-            let sides = match g.layer {
-                0 => [true, false],
-                l if l + 1 >= n => [false, true],
-                _ => [true, true],
-            };
-            judge(g.reference.clone(), &g.shape, sides);
+            judge(g.reference.clone(), &g.shape, sides_of(g.layer, n));
         }
     }
-    // A pour's fill (ryueda 27.A): in a room when every piece of it is,
-    // touching when any is.
     let pours = asked.as_ref().map(|a| &a.pours);
     for f in s.pours.iter().filter(|f| asks(pours, f.id.as_str())) {
-        let sides = match f.layer {
-            0 => [true, false],
-            l if l + 1 >= n => [false, true],
-            _ => [true, true],
-        };
-        let mut got = Rooms::default();
-        for (r, a) in &areas {
-            if f.regions.is_empty() || !holds_sides(r, sides) {
-                continue;
-            }
-            let (mut inside, mut touching) = (true, false);
-            for p in &f.regions {
-                if !inside && touching {
-                    break;
-                }
-                if !a.near(p) {
-                    inside = false;
-                    continue;
-                }
-                let b = Body::of_shape(p, &opts);
-                if inside && a.holds(&b) {
-                    touching = true;
-                } else {
-                    inside = false;
-                    touching = touching || a.touches(&b);
-                }
-            }
-            if inside {
-                got.inside.push(r.id.clone());
-            }
-            if touching {
-                got.touching.push(r.id.clone());
-            }
-        }
+        let pieces = f.regions.iter().map(|r| &**r);
+        let got = pour_rooms(&areas, sides_of(f.layer, n), pieces, &opts);
         if !got.touching.is_empty() {
             now.insert(format!("{board}:pour/{}", f.id), got);
         }

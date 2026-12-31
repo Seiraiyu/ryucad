@@ -1438,6 +1438,34 @@ pub fn has_planes(f: &RulesFile) -> bool {
         .any(|s| s.connect.is_some() || s.plane_clearance_nm.is_some())
 }
 
+/// Whether a scoped rule asks for rooms of what a pour's fill is made with
+/// (#2216): only then are they worked out before the pours are filled.
+pub fn fill_asks_rooms(f: &RulesFile) -> bool {
+    f.scoped.values().any(|r| {
+        let s = &r.set;
+        (s.clearance_nm.is_some()
+            || !s.clearance_by.is_empty()
+            || s.plane_clearance_nm.is_some()
+            || s.connect.is_some()
+            || s.hole_clearance_nm.is_some()
+            || s.edge_clearance_nm.is_some()
+            || s.edge_clearance_by.is_some())
+            && asks_rooms(r)
+    })
+}
+
+/// Whether a rule's scope, or its second, names a room.
+fn asks_rooms(r: &Scoped) -> bool {
+    use crate::query::Query;
+    let mut asks = false;
+    for q in std::iter::once(&r.scope).chain(&r.scope2) {
+        q.walk("", &mut |_, t| {
+            asks |= matches!(t, Query::Region(_) | Query::Touching(_));
+        });
+    }
+    asks
+}
+
 pub fn has_fanout(v: &serde_json::Value) -> bool {
     let set = |s: &serde_json::Value| {
         s.get("fanout").is_some()
@@ -1833,25 +1861,26 @@ pub enum Honours {
 /// but `Yes` warn (`rule_scope_unreliable`). `tests/scoped_rules.rs` holds
 /// each `Yes` to a board, and each row to what its setting judges. What
 /// isn't `Yes`:
-/// - used while pours, masks and pastes are made, before rooms are known
-///   (#2216): nothing of `mask`, `via_mask` and `paste` follows, and of
-///   the clearances, `connect` and the edge clearances a pour's fill
-///   doesn't;
+/// - used while masks and pastes are made, before rooms are known (#2216):
+///   nothing of `mask`, `via_mask` and `paste` follows;
+/// - used to fill pours, before anything is known to be in one: of the
+///   clearances, `connect` and the edge clearances, a fill doesn't follow
+///   `in_pour`;
 /// - judged for a whole net, which is in no room and no pour;
 /// - judged of a part or its silk, which is in no pour;
 /// - drawn with and judged by no check, so shown neither way.
 pub const ROOM_POUR: &[(&str, Honours, Honours)] = {
     use Honours::*;
     &[
-        ("clearance_nm", InPart, InPart),
+        ("clearance_nm", Yes, InPart),
         ("track_width_nm", Yes, Yes),
         ("via", Unshown, Unshown),
         ("hole_clearance_nm", Yes, Yes),
-        ("edge_clearance_nm", InPart, InPart),
+        ("edge_clearance_nm", Yes, InPart),
         ("pair", Never, Never),
         ("tune", Unshown, Unshown),
         ("impedance_tolerance_ppm", Never, Never),
-        ("clearance_by", InPart, InPart),
+        ("clearance_by", Yes, InPart),
         ("same_net", Yes, Yes),
         ("via_in_pad", Yes, Yes),
         ("mask", Never, Never),
@@ -1864,15 +1893,15 @@ pub const ROOM_POUR: &[(&str, Honours, Honours)] = {
         ("silk_to_edge_nm", Yes, Never),
         ("silk_text", Yes, Never),
         ("designator_orientation", Yes, Never),
-        ("connect", InPart, InPart),
-        ("plane_clearance_nm", InPart, InPart),
+        ("connect", Yes, InPart),
+        ("plane_clearance_nm", Yes, InPart),
         ("plane_neck_min_nm", Yes, Yes),
         ("return_path", Yes, Yes),
         ("return_stitch_max_nm", Yes, Yes),
         ("acute_angle_min_mdeg", Yes, Yes),
         ("copper_sliver_min_nm", Yes, Yes),
         ("layer_pairs", Yes, Yes),
-        ("edge_clearance_by", InPart, InPart),
+        ("edge_clearance_by", Yes, InPart),
         ("smd_to_corner_nm", Yes, Yes),
         ("smd_neck", Yes, Yes),
         ("smd_entry", Yes, Yes),
@@ -5481,18 +5510,26 @@ mod tests {
             "set": {"track_width_nm": 1, "vias_max": 1, "clearance_nm": 1, "neck": every["neck"], "sides": ["top"]}}}}))
         .unwrap();
         let w = unreliable(&f);
-        assert_eq!(w[0].names(), ["clearance", "neck", "vias_max"]);
+        assert_eq!(w[0].names(), ["neck", "vias_max"]);
         let m = w[0].message();
         for part in [
             "rule r is scoped by region",
             "vias_max (no effect)",
-            "clearance (a pour's fill is made without it)",
             "neck (not reliably applied)",
             "by net or class instead, and a silk or placement one by part or footprint",
         ] {
             assert!(m.contains(part), "{part:?} isn't in {m:?}");
         }
-        assert!(!m.contains("sides") && !m.contains("track_width"), "{m}");
+        for quiet in ["sides", "track_width", "clearance ("] {
+            assert!(!m.contains(quiet), "{quiet:?} is in {m:?}");
+        }
+        // A fill can't know what is in a pour (#2216).
+        let w = warns(json!({"in_pour": true}), None, "clearance_nm");
+        let m = w[0].message();
+        assert!(
+            m.contains("clearance (a pour's fill is made without it)"),
+            "{m}"
+        );
     }
 
     #[test]

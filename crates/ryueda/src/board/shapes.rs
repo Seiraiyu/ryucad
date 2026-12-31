@@ -3213,8 +3213,16 @@ pub fn assemble_edit_with(
     // none of it comes near is kept whole. The copper flash takes off or
     // gives back is added below, once flashed.
     let mut reached: Option<Vec<super::pour::Reached>> = Some(Vec::new());
+    // A room's edit may move what any pour keeps from (#2216).
+    let by_rooms = (b.rules.as_ref())
+        .and_then(|l| l.item.as_ref().ok())
+        .is_some_and(super::rules::fill_asks_rooms);
     for st in &steps {
         if let (Step::Drop(x) | Step::Add(x), Some(r)) = (st, reached.as_mut()) {
+            if by_rooms && !x.rooms.is_empty() {
+                reached = None;
+                continue;
+            }
             match reached_of(x, n) {
                 Some(more) => r.extend(more),
                 None => reached = None,
@@ -3468,8 +3476,20 @@ fn finish(
     let st = crate::profile::stage("assemble.flash");
     flash(&mut out, b, n, reuse.as_ref());
     drop(st);
-    if let Some(rules) = rules {
+    if let Some(mut rules) = rules {
         let stage = crate::profile::stage("assemble.pours");
+        // The rooms a fill's rules ask for (#2216), before any pour is.
+        if super::rules::fill_asks_rooms(&rules.file) {
+            let _s = crate::profile::stage("pour.rooms");
+            let outline = super::pour::flat(&out.outline);
+            let areas: Vec<_> = (pours.iter())
+                .filter_map(|(id, x)| {
+                    let l = x.layer.index(n)?;
+                    Some((id.clone(), l, super::pour::boundary(x, &outline)))
+                })
+                .collect();
+            rules.rooms = Arc::new(super::room::before_fill(&out, &areas));
+        }
         // Where the edit reached, read once flash has run; `None` (no
         // edit, or copper of no box) fills every pour.
         let reached = reached.and_then(|f| f(&out));
