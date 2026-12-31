@@ -167,3 +167,56 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, kept: &mut Lines, copy: &mut Opti
         w.pick(Some(r), false);
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    /// #2610: a net with thousands of pins, values and members draws those
+    /// in view; a member picked is what is selected.
+    #[test]
+    fn thousands_of_pins_and_values_draw_those_in_view_and_a_member_is_picked() {
+        let many = |a: &str, b: &str| -> Vec<(String, String)> {
+            (0..5_000)
+                .map(|k| (format!("{a}{k}"), format!("{b}{k}")))
+                .collect()
+        };
+        let mut p = crate::core::lists::Properties::new("top/n1");
+        p.members = many("M", "top/m");
+        p.rows = many("Row ", "value ");
+        p.pins = many("U1.", "");
+        p.naming = (0..5_000).map(|k| format!("text {k}")).collect();
+        let mut w = Window::for_test_as("me");
+        w.props = Some(p).into();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(300.0, 400.0))
+            .with_context_setup(ryu_app::fonts::install)
+            .build_ui_state(
+                |ui, (w, kept): &mut (Window, Lines)| {
+                    egui::ScrollArea::vertical()
+                        .show(ui, |ui| panel::stack(ui, |ui| show(ui, w, kept, &mut None)));
+                },
+                (w, Lines::default()),
+            );
+        h.run_steps(6);
+        let drawn = |h: &Harness<'_, (Window, Lines)>, part: &str| {
+            h.query_all_by_label_contains(part).count()
+        };
+        let rows = drawn(&h, "Row ");
+        assert!((3..60).contains(&rows), "{rows} values drawn");
+        assert_eq!(drawn(&h, "text "), 0, "the last section is out of view");
+        // Only members, so they are in view.
+        let p = &mut h.state_mut().0.props;
+        let p = (**p).as_mut().unwrap();
+        (p.rows, p.pins) = (Vec::new(), Vec::new());
+        h.run_steps(4);
+        let members = h.query_all_by_label("M3").count();
+        assert_eq!(members, 1);
+        assert_eq!(drawn(&h, "M4999"), 0);
+        h.get_by_label("M3").click();
+        h.run_steps(2);
+        assert_eq!(h.state().0.selection, ["top/m3"]);
+    }
+}

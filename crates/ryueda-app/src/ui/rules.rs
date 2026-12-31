@@ -866,3 +866,64 @@ fn why(ui: &mut egui::Ui, w: &mut Window) {
         w.rules.explained = None;
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+
+    fn tile(width: f32) -> Harness<'static, (Window, Lines)> {
+        let mut w = Window::for_test_as("me");
+        w.rules = crate::core::rules::tests::buck();
+        w.rules.choose(Node::Board);
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(width, 500.0))
+            .with_context_setup(ryu_app::fonts::install)
+            .build_ui_state(
+                |ui, (w, kept): &mut (Window, Lines)| {
+                    panel::stack(ui, |ui| show(ui, w, kept));
+                },
+                (w, Lines::default()),
+            );
+        h.run_steps(4);
+        h
+    }
+
+    /// The tree is above its page in a narrow tile, beside it in a wide
+    /// one (ryucad 59.F).
+    #[test]
+    fn the_tree_is_above_the_page_in_a_narrow_tile() {
+        let places = |width: f32| {
+            let h = tile(width);
+            let tree = h.get_by_label("New rule…").rect();
+            let page = h.get_by_label("Revert").rect();
+            assert!(page.right() <= width, "Revert is cut off at {width}");
+            (tree, page)
+        };
+        let (tree, page) = places(400.0);
+        assert!(tree.bottom() <= page.top(), "{tree} {page}");
+        let (tree, page) = places(700.0);
+        assert!(tree.right() < page.left(), "{tree} {page}");
+    }
+
+    /// A changed rule has the dot before its name until Revert (ryucad
+    /// 59.F).
+    #[test]
+    fn a_changed_rule_has_a_dot_until_reverted() {
+        let mut h = tile(700.0);
+        let dots = |h: &Harness<'static, (Window, Lines)>| {
+            let small = |s: &&egui::epaint::ClippedShape| matches!(&s.shape, egui::Shape::Circle(c) if c.radius == 2.5);
+            h.output().shapes.iter().filter(small).count()
+        };
+        assert_eq!(dots(&h), 0);
+        let edits = &mut h.state_mut().0.rules.edits;
+        edits.insert("clearance".into(), "0.2 mm".into());
+        h.run_steps(3);
+        assert_eq!(dots(&h), 1);
+        h.get_by_label("Revert").click();
+        h.run_steps(3);
+        assert_eq!(dots(&h), 0);
+        assert!(h.state().0.rules.edits.is_empty());
+    }
+}

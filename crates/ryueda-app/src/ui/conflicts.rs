@@ -433,3 +433,42 @@ fn finish(ui: &mut egui::Ui, stamp: u64, f: &mut Finish, pressed: &mut Pressed) 
         command(ui, "Commit them:", "git commit", pressed);
     });
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use egui_kittest::Harness;
+    use egui_kittest::kittest::Queryable;
+    use serde_json::json;
+
+    /// #2610: a merge with thousands of conflicts, and as many areas of
+    /// one sheet, draws those in view.
+    #[test]
+    fn thousands_of_conflicts_draw_those_in_view() {
+        let one = |k: usize| {
+            json!({"id": format!("boards/b/placements/a.r{k}.json#/at"), "kind": "value",
+                   "cause": "both", "message": format!("moved {k}"), "pointer": "/at",
+                   "files": [format!("boards/b/placements/a.r{k}.json")],
+                   "ours": [1_000_000, k], "theirs": [2_000_000, k],
+                   "choices": ["ours", "theirs"], "repairs": [],
+                   "concerns": {"board": "b", "refs": [format!("b:R{k}")]}})
+        };
+        let mut w = Window::for_test_as("me");
+        let all: Vec<_> = (0..3_000).map(one).collect();
+        w.merge = Some(Merge::of(json!({"step": "merge", "conflicts": all}))).into();
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(300.0, 500.0))
+            .with_context_setup(ryu_app::fonts::install)
+            .build_ui_state(
+                |ui, (w, kept): &mut (Window, Items)| {
+                    egui::ScrollArea::vertical()
+                        .show(ui, |ui| panel::stack(ui, |ui| show(ui, w, kept, &mut None)));
+                },
+                (w, Items::default()),
+            );
+        h.run_steps(8);
+        let shows = h.query_all_by_label("Show").count();
+        assert!((1..15).contains(&shows), "{shows} conflicts drawn");
+        assert_eq!(h.query_all_by_label_contains("b:R2999").count(), 0);
+    }
+}
