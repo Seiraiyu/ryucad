@@ -431,7 +431,8 @@ impl Joined {
 /// (`linked`, from [`crate::links::linked`]). Faults, warnings but one: a
 /// link whose lines can't be read (`item_link_unresolved`), a placed part
 /// whose own file can't be (`bom_unread`; an error for a file whose
-/// placements are missing from the lines, #2550), the children
+/// placements are missing from the lines), a pattern whose copies can't
+/// be counted here (`bom_uncounted`, #2550), the children
 /// no item links (`bom_unlinked`, one listing them), and each own line
 /// naming an item a representation places too (`bom_line_twice`).
 /// An item linking a ryucad PCBA assembly and a ryueda design reads the
@@ -589,13 +590,14 @@ pub fn of(
 }
 
 /// Whether `f`, one of [`of`]'s, says the lines may be short: a file that
-/// can't be read whose placements are missing (`bom_unread`, an error), or
-/// a representation that can't be read at all (`item_link_unresolved`).
+/// can't be read whose placements are missing (`bom_unread`, an error), a
+/// pattern whose copies can't be counted here (`bom_uncounted`), or a
+/// representation that can't be read at all (`item_link_unresolved`).
 /// What builds on the BOM says it is incomplete by these (#2550).
 pub fn incomplete(f: &Fault) -> bool {
     match f.error.code {
         Code::BomUnread => f.is_error(),
-        c => c == Code::ItemLinkUnresolved,
+        c => matches!(c, Code::BomUncounted | Code::ItemLinkUnresolved),
     }
 }
 

@@ -226,7 +226,7 @@ fn children_of(
             let d = |k: &str| f.error.details[k].as_str().unwrap_or("");
             // The representation it is of, when only a file of it is unread.
             let child = match f.error.code {
-                crate::error::Code::BomUnread => {
+                crate::error::Code::BomUnread | crate::error::Code::BomUncounted => {
                     format!("{}:{}:{}", d("product"), d("project"), d("part"))
                 }
                 _ => d("product").to_owned(),
