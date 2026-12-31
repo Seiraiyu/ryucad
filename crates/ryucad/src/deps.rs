@@ -589,6 +589,8 @@ pub fn add(
     let cache = session.deps_cache()?;
     let fetched = fetched(&cache, &mut pre, url, &[path])?;
     session.deps_fetched();
+    // What the manifest keeps: a verbatim Windows path without its prefix.
+    let url = ryupdm::deps::plain(url);
     let repo = cache.open(url)?.expect("just fetched");
     let found = ryupdm::deps::manifest_at(&repo, ryupdm::deps::HEAD_REF, path)?;
     let Some(id) = found.and_then(|m| m.project) else {

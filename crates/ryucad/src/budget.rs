@@ -45,8 +45,9 @@ pub const NAME_BYTES: u64 = 96;
 /// What a session holds of each occurrence an assembly's model places,
 /// with the assembly's rebuild (its instances, mates and solve): 124 MiB
 /// for the benchmark project's 300,000 (its root's 100,000, and its
-/// subassemblies' and modules' 200,000).
-pub const OCCURRENCE_BYTES: u64 = 432;
+/// subassemblies' and modules' 200,000), 432 bytes each, and eight for the
+/// lookup by path of a model asked for some of its occurrences (#2507).
+pub const OCCURRENCE_BYTES: u64 = 440;
 
 /// What a session holds of each verdict it keeps (`interference`,
 /// `clearance` and `mass`, by bodies and poses, and `blends`, by body): 22 MiB for the benchmark

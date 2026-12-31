@@ -115,7 +115,7 @@ The design is document 541 in the Coxswain planning project `ryucad-ryukei`: ryu
 - **How a build change is judged.**
   - On Windows, in pairs (base, variant, base on one runner), by the sum of unit times. It holds to about ±4% within a job.
   - macOS runners vary by about ±25% even within one job, and the same cold build varies by about ±30% between runners, so macOS and wall times are judged over a week of runs, never one.
-- **opt-level 0 for the three crates was dropped** (run 50723964734). It halves their build, but the tests take 2.7-3.7 times as long (`ryukei codec::tests::bytes_cut_short_or_added_to_are_refused` passes nextest's 300 s), so build + tests is 13-33% slower.
+- **opt-level 0 for the three crates was dropped** (run 50723964734). It halves their build, but the tests take 2.7-3.7 times as long (`ryukei codec::tests::bytes_cut_short_or_added_to_are_refused` times out at nextest's 300 s), so build + tests is 13-33% slower.
 - **Not compiling them twice is kept for a fix plan.** Without the three `lib (test)` units, 0.66-0.73 of the work would remain on every base build measured. That is a bound: moving unit tests into `tests/` costs some of it back, so the fix measures each crate as it goes.
 - **`[lib] test = false` doesn't skip a library's test build when `--lib` is named.** cargo builds it anyway, so a probe of a build without unit tests must leave those packages out of the `--lib` selection.
 
