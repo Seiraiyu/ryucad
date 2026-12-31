@@ -1196,14 +1196,15 @@ fn clearance_by(
             }
             // The pair's own clearance: the engine was asked the widest.
             // ryueda 16.A: two items of one net each are judged by what
-            // they are; islands carrying several nets (a short) as before.
+            // they are, and so is copper with no net (#2707); islands
+            // carrying several nets (a short) as before.
             let (sa, sb) = (
                 nets.get(&g.islands.0).unwrap_or_default(),
                 nets.get(&g.islands.1).unwrap_or_default(),
             );
             let na: Vec<&str> = sa.iter().map(String::as_str).collect();
             let nb: Vec<&str> = sb.iter().map(String::as_str).collect();
-            let (need, kind) = if by_subject && na.len() == 1 && nb.len() == 1 {
+            let (need, kind) = if by_subject && na.len() <= 1 && nb.len() <= 1 {
                 rules.pair_need_kind(
                     &subject_of(c, rules, &g.a.0, layer),
                     &subject_of(c, rules, &g.b.0, layer),

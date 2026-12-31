@@ -1491,7 +1491,8 @@ pub fn fill_all_reached(
 
 /// What another net's copper needs of a pour (ryueda 16.C): by subject
 /// (scoped rules, the clearance matrix, plane clearance) when the rules
-/// call for it, else by net as before; never under the pour's own.
+/// call for it, copper with no net too (#2707), else by net as before;
+/// never under the pour's own.
 #[allow(clippy::too_many_arguments)]
 fn other_need(
     rules: &Rules,
@@ -1505,7 +1506,7 @@ fn other_need(
     occ: Option<&str>,
     reference: &str,
 ) -> i64 {
-    let need = if by_subject && their.is_some() {
+    let need = if by_subject {
         let it = item_subject(rules, their, kind, layer, occ, reference);
         rules.pair_need(me, &it).value
     } else {
@@ -2211,6 +2212,77 @@ mod tests {
             "scope": {"kind": "hole"}, "set": {"hole_clearance_nm": MM}}}}));
         assert!(g.iter().all(|g| near(*g, MM)), "{g:?}");
         assert_eq!(faults, 0);
+    }
+
+    /// #2707: a clearance rule reaches copper with no net, in the fill and
+    /// in DRC alike: each kept the nets' clearance of it before, so neither
+    /// said the rule was broken.
+    #[test]
+    fn a_clearance_rule_reaches_copper_with_no_net() {
+        use crate::board::{connect::connect, drc};
+        let mut s = board(40 * MM, 10 * MM);
+        // A pad and a plated hole's ring, each once with a net and once
+        // with none.
+        s.smd("r1", "1", (5 * MM, 5 * MM), (MM, MM), Some("a"))
+            .smd("r1", "2", (12 * MM, 5 * MM), (MM, MM), None)
+            .plated_hole("h1", (20 * MM, 5 * MM), MM, 2 * MM, Some("a"))
+            .plated_hole("h2", (28 * MM, 5 * MM), MM, 2 * MM, None);
+        s.id = "b".into();
+        let mut pour = plane("gnd");
+        pour.islands = Islands::Keep;
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), pour)];
+        let fill = |r: &Rules| fill_all(&pours, &s, r, &JLC_2L, &[]);
+        let of = |file: serde_json::Value| {
+            Rules::from_parts(
+                std::sync::Arc::new(JLC_2L),
+                Some(serde_json::from_value(file).unwrap()),
+                Default::default(),
+            )
+        };
+        let plain = fill(&of(json!({})));
+        let rule = |scope: serde_json::Value, set: serde_json::Value| {
+            of(json!({"scoped": {"x": {"priority": 1, "scope": scope, "set": set}}}))
+        };
+        let wide = json!({"clearance_nm": 1_500 * UM});
+        let by = json!({"clearance_by": {"pour/smd_pad": 1_500 * UM, "pour/th_pad": 1_500 * UM}});
+        for (scope, set) in [
+            (json!({"layer": ["top"]}), wide.clone()),
+            (json!({"kind": "pad"}), wide),
+            (json!({"layer": ["top"]}), by),
+            (
+                json!({"everything": true}),
+                json!({"plane_clearance_nm": 1_500 * UM}),
+            ),
+        ] {
+            let r = rule(scope.clone(), set.clone());
+            let mut s = s.clone();
+            // Filled by the rule: both of a kind lie as far off, and DRC
+            // finds nothing.
+            s.pours = fill(&r);
+            let at = |layer: usize, shape: &Shape| {
+                let f = s.pours.iter().find(|p| p.layer == layer).unwrap();
+                let b = Body::of_shape(shape, &BodyOptions::default());
+                measure::distance(&f.polygons.body(), &b).unwrap().nm
+            };
+            let gaps: Vec<i64> = s.pads.iter().map(|p| at(0, &p.copper)).collect();
+            assert!(
+                gaps.iter().all(|g| (1_500 * UM..1_505 * UM).contains(g)),
+                "{scope} {set} {gaps:?}"
+            );
+            let judged = |s: &BoardShapes| drc::clearance(&connect("b", s), &r, drc::Scope::All);
+            assert!(judged(&s).is_empty(), "{scope} {set}");
+            // Filled without it, DRC says so of each, net or none.
+            s.pours = plain.clone();
+            let said = judged(&s);
+            assert_eq!(said.len(), s.pads.len(), "{scope} {set} {said:?}");
+            assert!(said.iter().all(|f| f.details["rule_nm"] == 1_500 * UM));
+        }
+        // A scope that asks for a net is of copper that has one.
+        let r = rule(json!({"net": "a"}), json!({"clearance_nm": 1_500 * UM}));
+        let mut s = s.clone();
+        s.pours = plain;
+        let said = drc::clearance(&connect("b", &s), &r, drc::Scope::All);
+        assert_eq!(said.len(), 2, "{said:?}");
     }
 
     /// ryueda 16.C: the fill's subjects are DRC's, so a rule the fill
