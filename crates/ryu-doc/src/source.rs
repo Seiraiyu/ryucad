@@ -1052,16 +1052,18 @@ mod tests {
         };
         let dir = Path::new(&dir);
         defer_syncs();
-        let t = Instant::now();
+        // The sync thread is held back, so a write that waited for its sync
+        // would never return: every one has, with no sync done. No clock:
+        // on a busy disk plain writes alone take seconds (#2585).
+        let held = hold_syncs();
         for i in 0..50 {
             write_atomic(&dir.join(format!("f{i}.json")), format!("{{\"i\": {i}}}")).unwrap();
         }
-        // The writes answered at once; their syncs wait on the file
-        // system's other writeback, which on a busy disk is seconds.
-        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert_eq!((pending_syncs(), sync_stats().files), (50, 0));
+        // Let go, the thread drains them by itself.
+        drop(held);
         flush_syncs();
         assert_eq!(pending_syncs(), 0);
-        assert!(t.elapsed() < Duration::from_secs(120), "{:?}", t.elapsed());
         for i in 0..50 {
             let got = fs::read_to_string(dir.join(format!("f{i}.json"))).unwrap();
             assert_eq!(got, format!("{{\"i\": {i}}}"));

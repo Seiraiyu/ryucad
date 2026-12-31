@@ -1538,8 +1538,9 @@ fn a_square_and_ramp_ended_bead_patterned_and_mirrored() {
 /// A square or ramp end after an arc is led out straight along the arc's
 /// tangent and warned `bead_end_led_out` (ryucad 52.F, #1715): here a
 /// square end, led out the sheet's thickness, said in the project's unit.
-/// (The kernel's tests cover a ramp's longer lead-out; this sketch's
-/// 8 mm arc is too tight for a flat bead deep enough to ramp.)
+/// (`a_ramp_end_after_an_arc_is_led_out_and_flattens` covers a ramp's
+/// longer lead-out: this sketch's 8 mm arc is too tight for a flat bead
+/// deep enough to ramp.)
 #[test]
 fn a_square_end_after_an_arc_is_led_out_and_warned() {
     let (_dir, mut s) = project();
@@ -1576,6 +1577,57 @@ fn a_square_end_after_an_arc_is_led_out_and_warned() {
         "{v}"
     );
     assert_eq!(w[0]["length"], "2 mm", "{v}");
+}
+
+/// A flat bead's ramp end after an arc of 20 mm radius (#2011): led out by
+/// the sheet's thickness and the ramp's back, warned once, its outline in
+/// the flat reaching past the path's end by the lead-out and the ramp.
+#[test]
+fn a_ramp_end_after_an_arc_is_led_out_and_flattens() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[]);
+    fixed_line(&mut s, "n", [15.0, 15.0], [40.0, 15.0]);
+    must(
+        &mut s,
+        "sketch.edit",
+        json!({"part": "p", "sketch": "t", "ops": [
+            {"op": "add", "id": "nc", "type": "point", "at": [40, 35]},
+            {"op": "add", "type": "fix", "a": "nc"},
+            {"op": "add", "id": "nd", "type": "point", "at": [60, 35]},
+            {"op": "add", "id": "na1", "type": "arc", "center": "nc",
+             "start": "nb", "end": "nd"}]}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "b", "sketch": "t", "path": "n,na1", "shape": "bead",
+               "profile": "flat", "width": "10 mm", "depth": "3 mm",
+               "ends": ["square", "ramp"], "ramp": {"angle": "45 deg"}}),
+    );
+    let v = must(&mut s, "rebuild", json!({"part": "p"}));
+    let led: Vec<&Value> = v["warnings"]
+        .as_array()
+        .into_iter()
+        .flatten()
+        .filter(|w| w["code"] == "bead_end_led_out")
+        .collect();
+    assert_eq!(led.len(), 1, "{v}");
+    assert_eq!(led[0]["end"], "end", "{v}");
+    let length = led[0]["length_m"].as_f64().unwrap();
+    assert!(length > 0.002 + 1e-9, "{v}");
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(outer_loops(&f), 1, "{f}");
+    let b = &f["forms"][0];
+    assert_eq!(b["ends"], json!(["square", "ramp"]), "{b}");
+    let top = b["outline_mm"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|p| p[1].as_f64().unwrap())
+        .fold(f64::MIN, f64::max);
+    // The path ends at y = 35 mm, going up; the ramp runs 3 mm at 45 deg.
+    assert!(top > 35.0 + length * 1e3 + 3.0 - 1e-6, "{top} {b}");
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(v["forms"].as_array().unwrap().len(), 1, "{v}");
 }
 
 /// No `length` refusal tells a path to end in a line now that a bead's
