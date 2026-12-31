@@ -99,7 +99,13 @@ The design is document 551 in the Coxswain planning project `ryucad-ryukei`; thi
 - **The rule.** `classify::contradicted`, after classification: every piece of an edge of the piece's own body, with nothing of another body along it, must lie where the piece does. One whose point (at a quarter, half or three quarters) is certified on the other side, farther from that body's boundary than `touch_reach` of the edge's tolerance, means a cut is missing: `Uncertain`. Nothing is built differently. Pieces lying on another body's face are not asked. Nor is a piece whose own edges are all certified in another tool: selection settles it by that tool, whatever its other classes are.
 - **Where.** Only between bodies where a cone's tip, on its own face, is in the other's box (`Tips`): elsewhere nothing is computed but the cones' tips.
 - **Testing.** `tests/booleans.rs`' `a_small_box_at_a_cones_tip_is_never_wholly_in_or_lost`: 14 poses, each result held to the cone's own formula at the box's deepest and farthest points. Over 8,638 seeded poses (three booleans each), 92 results in 49 poses are refused, each wrong before, and every other body keeps its bytes.
-- **Left.** Building these cuts instead of refusing them, and cuts lost where the edges' three points don't show it (#2355 stays open).
+- **Left.** Building these cuts instead of refusing them, and cuts lost where the edges' three points don't show it (#2355 stays open; the next section builds two of them).
+
+## A step off an arc never crosses its own far side (decided in the v0.13.x burn-down, #2355)
+
+- **The fault.** `classify::inner_point` steps off the middle of a piece's longest arc by up to a hundredth of its length, held to half the way to the other arcs and to the arc near its own ends, but not to the arc beside its middle. A cut that is one closed oval 0.8 mm long and 10 µm wide (a needle grazing a cone, a bore leaning over) was stepped right over: the point lay outside and spoke for the inside, so the pieces either side of the cut got one class and the cut was lost, or turned inside out, as a success that passes `check`.
+- **The rule.** Points along the step, each half as far as the last down to resolution, are held to the arc's own edge. One nearer to it than half as far as it has come has met or passed the far side, and the step becomes a quarter of the way to the nearest such point: with a far side `w` away that point is between `2w/3` and `2w` off, so the step ends between `w/6` and `w/2`, never over. Halving can't miss one, however narrow. Lines and circles aren't asked: neither comes back beside itself within a hundredth of its length. Every other step is the same number as before, so nothing else moves.
+- **Testing.** `tests/narrow_cuts.rs`: the two needles and a leaning bore, all three booleans held to the solids' own formulas at points about the tool.
 
 ## Cuts with a curve the samples missed are looked at again (#2344, v0.13.6)
 
