@@ -1,0 +1,33 @@
+name: scratch plm in turn
+on:
+  push:
+    branches: ["scratch/plm-turns"]
+permissions:
+  contents: read
+jobs:
+  turns:
+    runs-on: ryucad-bars
+    timeout-minutes: 90
+    env:
+      CARGO_BUILD_JOBS: 4
+      RYUPLM_BARS: "1"
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: s }
+      - uses: actions/checkout@v4
+        with: { path: old, ref: f13995bb4b03da6a578fa6c6388f0e6276495974 }
+      - uses: actions/checkout@v4
+        with: { path: new, ref: a7e3d1409ef14cb22676d15174fecb50076698f8 }
+      - run: |
+          for v in old new; do (cd $v && rustup toolchain install && cargo test -p ryuplm --release --test bar --no-run); done
+          sha256sum old/target/release/ryuplm new/target/release/ryuplm
+      - run: |
+          bash s/scripts/own-processes.sh guard "$GITHUB_WORKSPACE" 16384 & guard=$!
+          trap 'kill $guard 2>/dev/null || true' EXIT
+          one() {
+            echo "== $1 load $(cut -d' ' -f1 /proc/loadavg)"
+            (cd $1 && cargo test -q -p ryuplm --release --test bar -- --nocapture --test-threads=1 compliance_of_a_hundred_thousand_items ten_thousand_documents 2>&1 | grep -E 'regulations: |warm check of|^test result') || true
+          }
+          for k in 1 2 3 4 5; do echo "== round $k"; one old; one new; one new; one old; done
+      - if: always()
+        run: bash s/scripts/own-processes.sh end "$GITHUB_WORKSPACE"
