@@ -1,0 +1,32 @@
+name: scratch bar warns
+on:
+  push:
+    branches: ["scratch/bar-warns"]
+permissions:
+  contents: read
+jobs:
+  run:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 150
+    env:
+      CARGO_INCREMENTAL: "0"
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - if: runner.os == 'Linux'
+        run: cargo fmt --all --check && cargo clippy -p ryueda --test bar -- -D warnings
+      - run: cargo build -p ryucad -p ryueda --release
+      - name: the gate's line
+        run: cargo test -p ryueda --release --test bar -- --nocapture --exact --skip an_edited_sheet_is_drawn_again_within_its_bar --skip a_redraw_while_comparing_is_within_its_bar --skip scoped_rules_cost_little --skip a_scale_board_is_checked_and_edited_within_its_bars --skip a_buck_write_answers_its_delta_within_its_bar --skip the_rp2040s_pair_and_route_are_within_their_bars --skip the_bucks_queries_and_swap_are_within_their_bars --skip ten_thousand_occurrences_flatten_and_check_within_the_bars --skip the_round_2_band_is_within_its_bar --skip testpoints_at_scale_under_their_bar
+      - name: a bar no machine meets warns
+        if: ${{ !cancelled() && runner.os == 'Linux' }}
+        run: |
+          sed -i 's/^const BATCH_BAR: Duration = .*/const BATCH_BAR: Duration = Duration::from_nanos(1);/' crates/ryueda/tests/bar.rs
+          grep -n '^const BATCH_BAR' crates/ryueda/tests/bar.rs
+          T=$(grep -B400 'batch_judged(batch, strict()' crates/ryueda/tests/bar.rs | grep '^fn ' | tail -1 | sed 's/fn \([a-z0-9_]*\).*/\1/')
+          cargo test -p ryueda --release --test bar -- --nocapture --exact "$T" | tee out.txt
+          grep -q '^::warning file=crates/ryueda' out.txt
