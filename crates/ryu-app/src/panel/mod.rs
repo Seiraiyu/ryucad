@@ -325,7 +325,8 @@ impl Pairs {
 
     /// `label`, with a dot when what it names was changed, and beside it
     /// whatever `add` draws; it is given the label's id to be labelled by.
-    /// Labels are drawn with a capital, and said as they are.
+    /// Labels are drawn with a capital and spaces for underscores, and said
+    /// as they are.
     pub fn row<R>(
         &self,
         ui: &mut Ui,
@@ -339,7 +340,7 @@ impl Pairs {
             let x = changed_dot(ui, &p, rect, dot);
             let g = line(
                 ui,
-                &capital(label),
+                &capital(&label.replace('_', " ")),
                 false,
                 rgb(p.text_weak),
                 rect.right() - x,

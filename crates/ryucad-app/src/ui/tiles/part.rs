@@ -256,7 +256,7 @@ fn sheet(
         Column::new("Way", Kind::Text),
         Column::new("Angle", Kind::Number),
         Column::new("Radius", Kind::Number),
-        Column::new("Flat length", Kind::Number),
+        Column::new("Flat", Kind::Number),
     ];
     let eye = [Action {
         icon: Icon::EYE,

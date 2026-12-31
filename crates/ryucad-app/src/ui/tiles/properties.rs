@@ -356,7 +356,7 @@ fn mate(ui: &mut egui::Ui, d: &mut Draw<'_>, m: &mut crate::core::edit::MateForm
 /// coordinates, a helix's hand and a plane's or axis's flip or a path's
 /// reverse.
 fn datum(ui: &mut egui::Ui, d: &mut Draw<'_>, x: &mut crate::core::edit::DatumForm) -> Keys {
-    let keys = d.rows(ui, "datum", |rows| {
+    d.rows(ui, "datum", |rows| {
         if !x.by.is_empty() {
             rows.read_only("by", &x.by, false, None);
         }
@@ -383,8 +383,7 @@ fn datum(ui: &mut egui::Ui, d: &mut Draw<'_>, x: &mut crate::core::edit::DatumFo
             };
             rows.flag(label, f);
         }
-    });
-    keys
+    })
 }
 
 /// A sweep's profile and path, and a binormal law's direction (changing

@@ -175,7 +175,7 @@ impl Rows<'_> {
             Look::Panel(p) => {
                 let from = p.values(self.ui);
                 self.ui.horizontal_top(|ui| {
-                    ui.add_space(from - ui.spacing().item_spacing.x);
+                    ui.add_space(from);
                     add(ui);
                 });
             }
@@ -660,13 +660,14 @@ pub fn foot(
 }
 
 /// [`foot`] in a panel: Apply, the main one, then Revert, and neither
-/// where the window's mode doesn't let it write. `tip` is what Apply says
+/// where the window's mode doesn't let it write. A button shows its name's
+/// first word, the panel saying what it writes, and speaks all of it. `tip` is what Apply says
 /// on hover besides that it only suggests.
 pub fn acts(
     ui: &mut egui::Ui,
     dirty: bool,
     saving: bool,
-    names: (&str, &str),
+    names: (&'static str, &'static str),
     tip: &str,
     gate: &crate::core::modes::Gate,
 ) -> Foot {
@@ -676,16 +677,22 @@ pub fn acts(
     }
     ryu_app::panel::buttons(ui, |ui| {
         let ok = dirty && !saving;
-        let apply = ryu_app::buttons::main(ok, names.0);
+        let short = |name: &'static str| name.split(' ').next().unwrap_or(name);
+        let speak = |r: &egui::Response, name: &str| {
+            r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Button, ok, name));
+        };
+        let apply = ryu_app::buttons::main(ok, short(names.0));
         let tip = match crate::ui::modes::note(gate) {
             "" => tip.to_owned(),
             note => format!("{tip}\n{note}"),
         };
-        out.apply = ui.add_enabled(ok, apply).on_hover_text(tip).clicked();
-        out.revert = ui
-            .add_enabled(ok, egui::Button::new(names.1))
-            .on_hover_text("Esc in a field")
-            .clicked();
+        let r = ui.add_enabled(ok, apply).on_hover_text(tip);
+        speak(&r, names.0);
+        out.apply = r.clicked();
+        let revert = egui::Button::new(short(names.1));
+        let r = ui.add_enabled(ok, revert).on_hover_text("Esc in a field");
+        speak(&r, names.1);
+        out.revert = r.clicked();
         if saving {
             ui.spinner();
         }
