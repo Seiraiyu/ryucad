@@ -620,6 +620,17 @@ fn a_slanting_way_across_is_as_wide_as_the_tool_that_cuts_both_sides() {
                 let hi = g.width.hi() * 1e3;
                 assert!((2.6..3.175).contains(&hi), "{l:?}: {g:?}");
                 assert!(g.straight.is_none_or(|d| d < g.width.hi()), "{g:?}");
+                // Known from above only, which its message says.
+                assert!(g.width.lo() < 0.99 * g.width.hi(), "{l:?}: {g:?}");
+                let v = check(&mut s, "milled", "generic");
+                let all = v["findings"].as_array().unwrap();
+                let slot = all.iter().find(|f| f["rule"] == "slot_width").unwrap();
+                let said = slot["message"].as_str().unwrap();
+                assert!(said.contains(" is at most "), "{said}");
+                assert!(
+                    said.contains(", and how much narrower isn't settled; generic"),
+                    "{said}"
+                );
             }
         }
     }

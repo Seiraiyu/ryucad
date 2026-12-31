@@ -531,24 +531,27 @@ fn message(f: &Finding, limit: Option<(Judged, &Entry)>, unit: Unit) -> String {
             // A gap seen where its faces aren't nearest is known from
             // above only.
             let of = |k: &str| f.measured.iter().find(|(n, _)| *n == k).map(|(_, x)| *x);
-            let wide = match of("width") {
-                Some(x) if x.hi() - x.lo() > LOOSE * x.hi() => {
-                    format!("{whose} {is} at most {} wide", length(x.hi()))
-                }
-                _ => format!("{whose} {is} {} wide", size("width")),
+            let loose = of("width").filter(|x| x.hi() - x.lo() > LOOSE * x.hi());
+            let wide = match loose {
+                Some(x) => format!("{whose} {is} at most {} wide", length(x.hi())),
+                None => format!("{whose} {is} {} wide", size("width")),
             };
             // The width is a tool's, which a slanting way across is short of.
             let wide = match of("straight") {
                 Some(d) => format!("{wide} for a tool, {} straight across", length(mid(d))),
                 None => wide,
             };
-            match of("apart_deg").zip(of("off_deg")) {
+            let wide = match of("apart_deg").zip(of("off_deg")) {
                 Some((a, b)) => format!(
                     "{wide}, between sides that only nearly face each other (their normals {} \
                      degrees apart, the way across {} off one)",
                     mid(a),
                     mid(b)
                 ),
+                None => wide,
+            };
+            match loose {
+                Some(_) => format!("{wide}, and how much narrower isn't settled"),
                 None => wide,
             }
         }
