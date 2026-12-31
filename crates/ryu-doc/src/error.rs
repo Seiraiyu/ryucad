@@ -1935,6 +1935,11 @@ pub enum Code {
     /// missing from the BOM; a warning when the part it is of is a line
     /// all the same (`child`) (#2550).
     BomUnread,
+    /// ryuplm finding (a warning): the copies a pattern places can't be
+    /// counted here though its files are sound, so they are missing from
+    /// the BOM: it follows a fill, which only a rebuild knows, or a part
+    /// at a release label (#2550).
+    BomUncounted,
     /// Items whose BOM lines name each other in a loop (an error).
     BomCycle,
     /// ryuplm check finding (a warning): an item counted in anything but
@@ -3093,6 +3098,7 @@ impl Code {
         Code::BomUnlinked,
         Code::BomLineTwice,
         Code::BomUnread,
+        Code::BomUncounted,
         Code::BomCycle,
         Code::BomAmountMissing,
         Code::ImportConflict,
@@ -3729,6 +3735,7 @@ mod tests {
             (Code::BomUnlinked, "bom_unlinked"),
             (Code::BomLineTwice, "bom_line_twice"),
             (Code::BomUnread, "bom_unread"),
+            (Code::BomUncounted, "bom_uncounted"),
             (Code::BomCycle, "bom_cycle"),
             (Code::BomAmountMissing, "bom_amount_missing"),
             (Code::ImportConflict, "import_conflict"),

@@ -269,6 +269,146 @@ fn copies_of_a_placement_that_cant_be_read_are_said() {
     assert_eq!(paths, [I2, "parts/top/features/ring.json"], "{bom}");
 }
 
+/// Assembly `top` with a pattern `ring` copying `i2` along `on`.
+fn ring(f: &Fix, on: Value) {
+    f.put(
+        "parts/top/features/ring.json",
+        json!({"format": 24, "kind": "ryucad.feature", "type": "instance_pattern",
+               "form": "feature", "instances": ["i2"], "on": on}),
+    );
+    f.put(
+        "parts/top/part.json",
+        json!({"features": ["i1", "i2", "i3", "ring"], "format": 2, "kind": "ryucad.part", "part_kind": "assembly"}),
+    );
+}
+
+/// Copies nobody can count here, though every file is sound: said, naming
+/// the pattern, but `check` passes and the release goes.
+#[test]
+fn copies_that_cant_be_counted_here_are_said_and_stop_nothing() {
+    for (follows, cause) in [
+        ("a fill", "not_found"),
+        ("a label", "dependency_not_fetched"),
+    ] {
+        let f = Fix::new();
+        if follows == "a fill" {
+            f.put(
+                "parts/a/part.json",
+                json!({"features": ["x", "h", "fl"], "format": 1, "kind": "ryucad.part"}),
+            );
+            f.put(
+                "parts/a/features/h.json",
+                json!({"format": 26, "kind": "ryucad.feature", "type": "hole", "form": "simple",
+                       "places": {"a": {"at": "origin"}}, "diameter": "3 mm",
+                       "depth": "through_all", "targets": ["x"]}),
+            );
+            f.put(
+                "parts/a/features/fl.json",
+                json!({"format": 26, "kind": "ryucad.feature", "type": "pattern", "form": "fill",
+                       "features": ["h"], "targets": ["x"], "spacing": "10 mm",
+                       "face": {"feature": "x", "name": "0123456789abcdef0123456789abcdef"}}),
+            );
+        } else {
+            let mut v = instance("a");
+            v["format"] = json!(8);
+            v["project"] = json!("44444444444444444444444444444444");
+            v["rev"] = json!({"label": "A"});
+            f.put("parts/top/features/i1.json", v);
+        }
+        ring(&f, json!({"instance": ["i1"], "feature": "fl"}));
+        let bom = f.bom("TOP");
+        assert_eq!(
+            unread(&bom["findings"]),
+            Vec::<Value>::new(),
+            "{follows}: {bom}"
+        );
+        let said: Vec<&Value> = bom["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|x| x["code"] == "bom_uncounted")
+            .collect();
+        assert_eq!(said.len(), 1, "{follows}: {bom}");
+        assert_eq!(said[0]["severity"], "warning");
+        assert_eq!(said[0]["details"]["feature"], "ring");
+        assert_eq!(said[0]["details"]["cause"]["code"], cause, "{bom}");
+        let m = said[0]["message"].as_str().unwrap();
+        assert!(
+            m.contains("pattern ring") && m.contains("unknown, not zero"),
+            "{m}"
+        );
+        assert!(
+            m.contains("ryucad inspect top") && !m.contains("can't be read"),
+            "{m}"
+        );
+        let c = f.check();
+        assert_eq!(c["errors"], 0, "{follows}: {c}");
+        assert!(c["warnings"].as_u64().unwrap() >= 1, "{c}");
+        let cost = f.ok("bom.get", json!({"item": "TOP", "cost": true}));
+        assert_eq!(
+            cost["sum"]["no_cost"].as_u64().unwrap(),
+            cost["lines"].as_array().unwrap().len() as u64 + 1,
+            "{cost}"
+        );
+        f.commit("a ring");
+        git(&f.top, &["checkout", "-q", "-b", "rel"]);
+        let v = f.ok("release.propose", json!({"items": ["TOP"]}));
+        assert_eq!(
+            v["proposed"][0]["findings"][0]["code"], "bom_uncounted",
+            "{v}"
+        );
+    }
+}
+
+/// Copies that can't be counted here never hide a file that can't be read:
+/// both are said, and the release is still refused.
+#[test]
+fn an_unreadable_file_beside_uncounted_copies_still_stops_a_release() {
+    let f = Fix::new();
+    let mut v = instance("a");
+    v["format"] = json!(8);
+    v["project"] = json!("44444444444444444444444444444444");
+    v["rev"] = json!({"label": "A"});
+    f.put("parts/top/features/i1.json", v);
+    ring(&f, json!({"instance": ["i1"], "feature": "h"}));
+    f.newer("parts/top/features/i3.json");
+    let bom = f.bom("TOP");
+    let has = |code: &str| {
+        let all = bom["findings"].as_array().unwrap();
+        all.iter().any(|x| x["code"] == code)
+    };
+    assert!(has("bom_unread") && has("bom_uncounted"), "{bom}");
+    assert_eq!(f.check()["errors"], 1);
+    f.commit("both");
+    git(&f.top, &["checkout", "-q", "-b", "rel"]);
+    let e = f
+        .ask("release.propose", json!({"items": ["TOP"]}))
+        .unwrap_err();
+    let said = e.details.to_string();
+    assert!(said.contains("bom_unread"), "{said}");
+    assert!(!said.contains("bom_uncounted"), "{said}");
+}
+
+/// A pattern following a feature whose file doesn't read, or that isn't
+/// there, can be mended: an error, at the file to mend.
+#[test]
+fn copies_that_follow_a_broken_file_are_an_error() {
+    let f = Fix::new();
+    ring(&f, json!({"instance": ["i1"], "feature": "x"}));
+    f.newer("parts/a/features/x.json");
+    let said = unread(&f.bom("TOP")["findings"]);
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0]["severity"], "error");
+    assert_eq!(said[0]["details"]["path"], "parts/a/features/x.json");
+    let m = said[0]["message"].as_str().unwrap();
+    assert!(m.contains("pattern ring") && m.contains("format 99"), "{m}");
+    let f = Fix::new();
+    ring(&f, json!({"instance": ["i1"], "feature": "gone"}));
+    let said = unread(&f.bom("TOP")["findings"]);
+    assert_eq!(said[0]["severity"], "error", "{said:?}");
+    assert_eq!(said[0]["details"]["path"], "parts/top/features/ring.json");
+}
+
 /// The assembly's own file: nothing it places is known, and an empty BOM
 /// isn't given as a whole one.
 #[test]
@@ -366,6 +506,28 @@ fn a_bom_diff_says_which_side_is_short() {
         "{d}"
     );
     assert_eq!(d["items"][0]["changed"], json!([]));
+    // A short side counts too few, never too many: more is a change.
+    for (j, part) in [("j3", "a"), ("j4", "a")] {
+        f.put(&format!("parts/sub/features/{j}.json"), instance(part));
+    }
+    let sub = |ids: &[&str]| {
+        f.put(
+            "parts/sub/part.json",
+            json!({"features": ids, "format": 2, "kind": "ryucad.part", "part_kind": "assembly"}),
+        )
+    };
+    sub(&["j1", "j2", "j3", "j4"]);
+    let d = f.ok("bom.diff", json!({"item": "SUB"}));
+    assert_eq!(
+        d["items"][0]["changed"][0]["quantity"],
+        json!({"from": "2", "to": "3"}),
+        "{d}"
+    );
+    assert_eq!(d["items"][0].get("unread"), None, "{d}");
+    sub(&["j1", "j2"]);
+    for j in ["j3", "j4"] {
+        std::fs::remove_file(f.top.join(format!("cad/parts/sub/features/{j}.json"))).unwrap();
+    }
     f.put("parts/sub/features/j2.json", instance("a"));
     // Another item's diff isn't short.
     let d = f.ok("bom.diff", json!({"item": "SUB"}));

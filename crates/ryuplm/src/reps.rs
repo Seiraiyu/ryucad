@@ -246,21 +246,38 @@ pub struct RepLine {
     pub refdes: Option<String>,
 }
 
-/// A file of a representation that couldn't be read (#2550).
+/// What reading a representation lost, or couldn't judge (#2550).
 #[derive(Clone, Debug, PartialEq)]
 pub struct Unread {
-    /// The file, in the representation's project.
+    /// The file it is about, in the representation's project.
     pub path: String,
-    /// The placed part it is of, when that is a line all the same; `None`
-    /// when what the file places is missing from the lines.
-    pub child: Option<Id>,
+    pub what: Lost,
     /// The reader's error.
     pub cause: Error,
 }
 
+/// What an [`Unread`] means for the lines.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum Lost {
+    /// The file can't be read: what it places is missing.
+    File,
+    /// This pattern reads, but what it follows or copies doesn't, or isn't
+    /// there: its copies are missing until the files are mended.
+    Copies(Id),
+    /// This pattern's files are sound, but its copies can't be counted
+    /// here: only a rebuild knows a fill's, and a part at a release label
+    /// isn't resolved. Missing, with nothing to mend.
+    Uncounted(Id),
+    /// This placed part is a line all the same: only its own file doesn't
+    /// read.
+    Listed(Id),
+}
+
 impl Unread {
-    /// `bom_unread` for item `id`'s link, saying which file and why: an
-    /// error when the lines are short of what the file places.
+    /// Its fault on item `id`, whose link it was read through:
+    /// `bom_unread`, an error when the lines are short, a warning when the
+    /// part is listed; `bom_uncounted`, a warning, for copies nobody can
+    /// mend.
     pub fn fault(&self, id: &Id, link: &crate::item::Link, rev: &str) -> crate::fault::Fault {
         use crate::fault::{Fault, Severity};
         let d = &self.cause.details;
@@ -276,28 +293,48 @@ impl Unread {
             _ => self.cause.message.clone(),
         };
         let of = format!("item {id}: {} {}", link.product, link.part);
-        let (severity, message) = match &self.child {
-            None => (
+        let path = &self.path;
+        let (code, severity, message) = match &self.what {
+            Lost::File => (
+                Code::BomUnread,
                 Severity::Error,
                 format!(
-                    "{of}: {} can't be read, so what it places is missing from the BOM: {why}",
-                    self.path
+                    "{of}: {path} can't be read, so what it places is missing from the BOM: {why}"
                 ),
             ),
-            Some(c) => (
-                Severity::Warning,
+            Lost::Copies(p) => (
+                Code::BomUnread,
+                Severity::Error,
                 format!(
-                    "{of}: places {c}, whose {} can't be read; its line is counted: {why}",
-                    self.path
+                    "{of}: the copies pattern {p} places are missing from the BOM, because of {path}: {why}"
                 ),
+            ),
+            Lost::Uncounted(p) => {
+                let at = match rev {
+                    "working" => String::new(),
+                    commit => format!(" --rev {commit}"),
+                };
+                (
+                    Code::BomUncounted,
+                    Severity::Warning,
+                    format!(
+                        "{of}: how many copies pattern {p} places is unknown, not zero, and they are missing from the BOM: {why}; `ryucad inspect {}{at}` in its project rebuilds the assembly and lists every place",
+                        link.part
+                    ),
+                )
+            }
+            Lost::Listed(c) => (
+                Code::BomUnread,
+                Severity::Warning,
+                format!("{of}: places {c}, whose {path} can't be read; its line is counted: {why}"),
             ),
         };
-        let mut e = Error::new(Code::BomUnread, message)
+        let mut e = Error::new(code, message)
             .with("item", id)
             .with("product", &link.product)
             .with("project", &link.project)
             .with("part", &link.part)
-            .with("path", &self.path)
+            .with("path", path)
             .with("rev", rev)
             .with("cause", &self.cause);
         // `supported` only beside a newer format: a reader tells a file
@@ -311,7 +348,7 @@ impl Unread {
                 e = e.with(k, v);
             }
         }
-        if let Some(c) = &self.child {
+        if let Lost::Listed(c) = &self.what {
             e = e.with("child", c);
         }
         Fault::of(severity, e)
@@ -504,7 +541,7 @@ pub fn eda_answer(stdout: &[u8], own: &ProjectId) -> Result<(Vec<RepLine>, Vec<U
         let path = cause.details["path"].as_str().unwrap_or("a file");
         unread.push(Unread {
             path: path.to_owned(),
-            child: None,
+            what: Lost::File,
             cause,
         });
     }
@@ -573,9 +610,9 @@ pub fn cad_lines(
     use ryucad_doc::doc::assembly::Rev;
     let mut reader = ryupdm::structure::Reader::new(src, project, None, None, cache);
     let tree = ryupdm::bom::tree(&mut reader, part, &Rev::Working, Some(1))?;
-    let unread = |e: &Error, fallback: String, child: Option<&Id>| Unread {
+    let unread = |e: &Error, fallback: String, what: Lost| Unread {
         path: e.details["path"].as_str().map_or(fallback, str::to_owned),
-        child: child.cloned(),
+        what,
         cause: e.clone(),
     };
     let mut lost = Vec::new();
@@ -583,12 +620,12 @@ pub fn cad_lines(
     if let Ok(n) = &tree.node
         && let Err(e) = &n.part.file
     {
-        lost.push(unread(e, format!("parts/{part}/part.json"), None));
+        lost.push(unread(e, format!("parts/{part}/part.json"), Lost::File));
     }
     for e in &tree.problems {
         let feature = e.details["feature"].as_str().unwrap_or_default();
         let at = format!("parts/{part}/features/{feature}.json");
-        lost.push(unread(e, at, None));
+        lost.push(unread(e, at, lost_by(project, part, feature, e)));
     }
     for c in tree.children.iter().filter(|c| c.rev == Rev::Working) {
         let (e, file) = match &c.node {
@@ -600,7 +637,8 @@ pub fn cad_lines(
                 _ => continue,
             },
         };
-        lost.push(unread(e, format!("parts/{}/{file}", c.part), Some(&c.part)));
+        let at = format!("parts/{}/{file}", c.part);
+        lost.push(unread(e, at, Lost::Listed(c.part.clone())));
     }
     let lines = tree
         .children
@@ -615,6 +653,51 @@ pub fn cad_lines(
         })
         .collect();
     Ok((lines, lost))
+}
+
+/// What the structure reader's problem `e` with `feature` of `part` lost:
+/// the feature's own file, or the copies of a pattern that reads.
+#[cfg(feature = "cad")]
+fn lost_by(
+    project: &ryucad_doc::doc::project::Project,
+    part: &Id,
+    feature: &str,
+    e: &Error,
+) -> Lost {
+    use ryucad_doc::doc::files::Feature;
+    use ryucad_doc::doc::pattern::Kind;
+    let (Ok(p), Ok(fid)) = (project.part(part), Id::parse(feature, "feature")) else {
+        return Lost::File;
+    };
+    let Some(Ok(Feature::InstancePattern(pattern))) = p.features.get(&fid) else {
+        return Lost::File;
+    };
+    // The feature it follows, through parts of this project; one at a
+    // release label the reader couldn't resolve says so itself.
+    let follows_a_fill = || {
+        let on = pattern.form.driver()?;
+        let mut at = p;
+        for step in &on.instance {
+            let Some(Ok(Feature::Instance(i))) = at.features.get(step) else {
+                return None;
+            };
+            at = project.part(&i.part).ok()?;
+        }
+        match at.features.get(&on.feature) {
+            Some(Ok(Feature::Pattern(x))) => Some(matches!(x.kind, Kind::Fill { .. })),
+            _ => None,
+        }
+    };
+    let here = match e.code {
+        Code::LabelNotOfficial | Code::DependencyNotFetched => true,
+        Code::NotFound => follows_a_fill() == Some(true),
+        _ => false,
+    };
+    if here {
+        Lost::Uncounted(fid)
+    } else {
+        Lost::Copies(fid)
+    }
 }
 
 /// The PCBA document a ryucad part's instances place occurrences of,

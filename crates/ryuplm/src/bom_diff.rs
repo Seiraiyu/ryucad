@@ -208,11 +208,22 @@ pub fn between_with(
         if !short_a.is_empty() || !short_b.is_empty() {
             unread.extend(added.extract_if(.., |(k, _)| about(&short_a, k)));
             unread.extend(removed.extract_if(.., |(k, _)| about(&short_b, k)));
-            // A count is unknown on a short side; what else changed isn't.
+            // A short side counts too few, never too many: only a count
+            // lower on one may be no change.
+            let fewer = |v: &Value, side: &str, than: &str| {
+                let n = |k: &str| {
+                    v["quantity"][k]
+                        .as_str()
+                        .and_then(|q| q.parse::<u64>().ok())
+                };
+                n(side) < n(than)
+            };
             let counts: Vec<String> = changed
                 .iter()
                 .filter(|(k, v)| {
-                    v["quantity"].is_object() && (about(&short_a, k) || about(&short_b, k))
+                    v["quantity"].is_object()
+                        && (about(&short_a, k) && fewer(v, "from", "to")
+                            || about(&short_b, k) && fewer(v, "to", "from"))
                 })
                 .map(|(k, _)| k.clone())
                 .collect();

@@ -377,8 +377,10 @@ pub fn incomplete(v: &Value) -> Vec<String> {
         .flatten()
     {
         let code = f["code"].as_str().unwrap_or("");
-        if matches!(code, "bom_unread" | "item_link_unresolved")
-            && let Some(m) = text(&f["message"])
+        if matches!(
+            code,
+            "bom_unread" | "bom_uncounted" | "item_link_unresolved"
+        ) && let Some(m) = text(&f["message"])
             && !out.contains(&m)
         {
             out.push(m);

@@ -333,7 +333,8 @@ pub fn propose(
         });
     // A BOM short of what a file it can't read places isn't released
     // (#2550). A link that can't be read at all may only be of a project
-    // that isn't here: it is said beside the proposal, not refused.
+    // that isn't here, and nothing mends copies that can't be counted
+    // here: both are said beside the proposal, not refused.
     let short = incomplete(session, &ids);
     let told = |id: &Id, v: &mut Value| {
         if let Some(f) = short.get(id) {
