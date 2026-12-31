@@ -752,7 +752,8 @@ fn holes(
     let (flush, lift) = tools::plate(OpKey(hole), s, t, 0.0).ok()??;
     let plug = boolean(OpKey(hole), BooleanOp::Subtract, &flush, &[tool(2, body)]);
     let plug = plug.ok()?.0;
-    (plug.faces().next().is_some()).then_some(Holes {
+    let some = plug.faces().next().is_some();
+    some.then_some(Holes {
         form: s.key,
         key: ToolKey(hole),
         plug,

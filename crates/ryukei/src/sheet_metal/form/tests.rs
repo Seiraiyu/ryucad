@@ -1628,7 +1628,7 @@ fn an_offset_pressed_over_holes_is_as_if_they_were_cut_after() {
     .0;
     let options = SheetOptions::default();
     let vol = |b: &Body| {
-        let m = crate::mass::mass(b, 1.0, &crate::mass::MassOptions::default());
+        let m = crate::measure::mass(b, 1.0, &crate::measure::MassOptions::default());
         m.unwrap().volume.value()
     };
     for up in [true, false] {
