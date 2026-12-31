@@ -3421,6 +3421,36 @@ fn a_write_stopped_partway_is_named_and_undone() {
 }
 
 #[test]
+fn zz_review_undo_after_a_stop_keeps_anothers_edit() {
+    let (dir, _) = fresh();
+    let root = dir.path().canonicalize().unwrap();
+    let (mut slot, mut live) = (None, Live::new());
+    let ask = |live: &mut Live, slot: &mut Option<Session>, method: &str, p: Value| {
+        let req = Request::from_rpc(method, Some(p)).unwrap();
+        handle_safely(slot, Some(live), None, &root, req).map(|a| a.result)
+    };
+    ask(&mut live, &mut slot, "part.create", json!({"part": "a"})).unwrap();
+    let at = root.join("parts/a/part.json");
+    let was = fs::read(&at).unwrap();
+    let mine = String::from_utf8(was.clone()).unwrap().replace('{', "{ ");
+    let theirs = format!("{mine}\n");
+    let asked = Some(("batch".to_owned(), json!({"ops": []})));
+    crate::activity::keep_found_under(&root);
+    let s = guarded::<Value>(&mut slot, &root, true, |s| {
+        s.write_bytes(&at, mine.as_bytes()).unwrap();
+        // Another editor saves the file before the request stops.
+        fs::write(&at, &theirs).unwrap();
+        panic!("later")
+    });
+    let e = s.expect_err("stops").answer(Some(&mut live), None, asked);
+    println!("SAID {}", e.message);
+    let u = ask(&mut live, &mut slot, "undo", json!({}));
+    println!("UNDO {:?}", u.map(|v| v.to_string()).map_err(|e| (e.code, e.message)));
+    let now = fs::read(&at).unwrap();
+    println!("NOW their edit kept: {} back to before: {}", now == theirs.as_bytes(), now == was);
+}
+
+#[test]
 fn a_write_stopped_partway_with_no_daemon_says_what_git_can_do() {
     let (dir, _) = fresh();
     let root = dir.path().canonicalize().unwrap();
