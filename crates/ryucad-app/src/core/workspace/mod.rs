@@ -918,6 +918,9 @@ impl Workspace {
     /// time. Call it every frame.
     pub fn tick(&mut self, now: Instant) {
         self.toasts.expire(now);
+        let left_out = &self.model.left_out;
+        self.toasts
+            .keep_loads(|part| left_out.iter().any(|(p, _)| p == part));
         self.doctor_tick(now);
         self.take_org();
         if self.lost {

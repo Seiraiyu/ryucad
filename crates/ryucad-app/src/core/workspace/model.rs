@@ -444,6 +444,7 @@ impl Workspace {
     /// Fetches what the loaded part `id` is drawn with and lacks: what a
     /// lost daemon never answered (#2281), or a cancel left out (#2574).
     pub fn fetch_lacking(&mut self, id: &str) {
+        self.model.left_out.retain(|(p, _)| p != id);
         let lacking = self.model.lacking(id);
         if !lacking.is_empty() {
             self.fetch(lacking);
@@ -1055,9 +1056,13 @@ impl Model {
                     fx.fail(e);
                 }
             }
-            // Cancelled: none is asked for again until someone does
+            // Cancelled: none is asked for again until the person does
             // (#2574).
-            Err(e) if e.code == Code::Cancelled => fx.then(Then::MeshesCancelled(part, e)),
+            Err(e) if e.code == Code::Cancelled => {
+                let hashes = asked.into_iter().map(|(_, h)| (part.clone(), h));
+                self.left_out.extend(hashes);
+                fx.then(Then::MeshesCancelled(part, e));
+            }
             // A batch that failed is asked again a body at a time: one
             // body the daemon refuses fails alone (#1661).
             Err(_) if asked.len() > 1 => fx.then(Then::FetchAlone(asked)),
@@ -1112,6 +1117,7 @@ impl Model {
         self.lost_answers = true;
         self.asked.clear();
         self.mesh_retries.clear();
+        self.left_out.clear();
         self.levels_asked.clear();
         self.sketches_asked.clear();
         self.paths_asked.clear();
