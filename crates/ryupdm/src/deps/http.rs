@@ -412,8 +412,8 @@ pub(crate) mod tests {
         ] {
             assert_eq!(super::told(&e), told);
         }
-        // A redirect ureq can't follow: its error quotes the header.
-        let (base, _) = answering(&["HTTP/1.1 302 Found", "Location: http://[s3cret"]);
+        // A redirect ureq can't read: its error quotes the header.
+        let (base, _) = answering(&["HTTP/1.1 302 Found", "Location: s3cret-é"]);
         let e = ureq::get(&base).call().unwrap_err();
         assert!(e.to_string().contains("s3cret"), "{e}");
         assert!(!super::told(&e).contains("s3cret"), "{e}");

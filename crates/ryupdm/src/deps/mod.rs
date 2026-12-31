@@ -711,11 +711,8 @@ pub(crate) mod tests {
             seen.contains("s3cret-path"),
             "the redirect was followed: {seen}"
         );
-        // One nothing can follow.
-        let (base, _) = http::tests::answering(&[
-            "HTTP/1.1 302 Found",
-            "Location: http://s3cret-user:s3cret-pass@[s3cret-path?s3cret-query",
-        ]);
+        // One that can't be read: ureq's error quotes it.
+        let (base, _) = http::tests::answering(&["HTTP/1.1 302 Found", "Location: s3cret-path-é"]);
         refused(&format!("{base}/lib.git"));
     }
 
