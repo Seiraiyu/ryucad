@@ -1389,6 +1389,7 @@ mod tests {
 
     const A: &str = "aaaaaaaaaaaaa";
     const B: &str = "bbbbbbbbbbbbb";
+    const C: &str = "ccccccccccccc";
 
     /// A window on no daemon, as the participant `me`.
     fn alone() -> Window {
@@ -1419,25 +1420,72 @@ mod tests {
         w.answered(Why::GoTo(reference.to_owned()), Ok(v));
     }
 
-    /// The window opens A and sends that, then goes to B, before the
-    /// session's word of A is back (#2602).
-    fn gone_from_a_to_b() -> Window {
+    /// Where the window is: its item and selection.
+    fn at(w: &Window) -> (&str, Vec<&str>) {
+        let picked = w.selection.iter().map(String::as_str).collect();
+        (w.item.as_deref().unwrap_or(""), picked)
+    }
+
+    /// #2602: the session's word of a view the window sent, come back
+    /// after its Go to was sent and before that is answered, moves nothing.
+    #[test]
+    fn a_late_echo_after_a_go_to_moves_nothing() {
+        let (a, b, c) = (
+            format!("item/{A}"),
+            format!("item/{B}"),
+            format!("item/{C}"),
+        );
         let mut w = alone();
         w.open_item(Some(A.into()));
         w.tick(Instant::now());
-        w.go_to(&format!("item/{B}"));
-        w
+        // On to C before the next view may go, then to B.
+        w.open_item(Some(C.into()));
+        w.pick(Some(c.clone()), false);
+        w.go_to(&b);
+        word(&mut w, A, "bom", "me", &a);
+        assert_eq!(
+            at(&w),
+            (C, vec![c.as_str()]),
+            "its own view, come back late"
+        );
+        went(&mut w, &b, B, None);
+        assert_eq!(at(&w), (B, vec![b.as_str()]));
     }
 
+    /// The two requests go on connections of their own, so the session can
+    /// take the view after the Go to: its last word is then the view.
     #[test]
-    fn a_late_echo_does_not_undo_a_go_to() {
+    fn a_view_the_session_takes_after_a_go_to_does_not_undo_it() {
         let (a, b) = (format!("item/{A}"), format!("item/{B}"));
-        let mut w = gone_from_a_to_b();
-        went(&mut w, &b, B, None);
-        word(&mut w, A, "bom", "me", &a);
-        assert_eq!((w.item.as_deref(), &w.selection), (Some(B), &vec![b.clone()]));
+        let mut w = alone();
+        w.open_item(Some(A.into()));
+        w.tick(Instant::now());
+        w.go_to(&b);
         word(&mut w, B, "bom", "me", &b);
-        assert_eq!((w.item.as_deref(), &w.selection), (Some(B), &vec![b]));
+        went(&mut w, &b, B, None);
+        word(&mut w, A, "bom", "me", &b);
+        assert_eq!(at(&w), (B, vec![b.as_str()]), "not back to {a}");
+    }
+
+    /// The answer says where a Go to landed; the session's word of it,
+    /// after, moves nothing: the person may have moved on. The same Go to
+    /// again moves back.
+    #[test]
+    fn a_go_to_lands_where_its_answer_says() {
+        let (line, c) = (format!("item/{B}/line/l1"), format!("item/{C}"));
+        let mut w = alone();
+        for _ in 0..2 {
+            w.go_to(&line);
+            went(&mut w, &line, B, Some("bom"));
+            assert_eq!(at(&w), (B, vec![line.as_str()]));
+            assert_eq!(w.open_tab.take().as_deref(), Some("bom"));
+            w.open_item(Some(C.into()));
+            w.pick(Some(c.clone()), false);
+            w.tab = Some("findings".into());
+            word(&mut w, B, "bom", "me", &line);
+            assert_eq!(at(&w), (C, vec![c.as_str()]));
+            assert_eq!(w.tab.as_deref(), Some("findings"));
+        }
     }
 
     #[test]
