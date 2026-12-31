@@ -6,7 +6,7 @@ use common::ryucad;
 use ryucad::bench::scale::{Spec, race_file, write};
 use ryucad::view::{self, StandardView};
 use ryucad_app::core::nav::{Projector, Sight};
-use ryucad_app::core::pick::{Filter, MeshTrees, Picker, triangle_tests};
+use ryucad_app::core::pick::{Filter, MeshTrees, Picker, boxes_looked_at, triangle_tests};
 use std::fmt::Write as _;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -59,12 +59,21 @@ fn pick_times() {
             }
         }
         for v in [StandardView::Iso, StandardView::Front, StandardView::Top, StandardView::Right] {
+            if std::env::var("ZZ_ONLY").is_ok_and(|o| o != format!("{name} {v:?}")) {
+                continue;
+            }
+            let mut perf = std::env::var("ZZ_PERF").ok().map(|p| {
+                let me = std::process::id().to_string();
+                let c = std::process::Command::new(p).args(["record", "-q", "-g", "--call-graph", "fp", "-F", "999", "-o", "pick.data", "-p", &me]).spawn().unwrap();
+                std::thread::sleep(Duration::from_secs(2));
+                c
+            });
             let camera = view::frame(lo, hi, v, view::DEFAULT_PROJECTION);
             let (blo, bhi) = picker.bounds().unwrap();
             let c = [0, 1, 2].map(|k| (blo[k] + bhi[k]) / 2.0);
             let r = (0..3).map(|k| (bhi[k] - blo[k]).powi(2)).sum::<f64>().sqrt() / 2.0;
             let pr = Projector::new(&camera, size[0] / size[1], c, r);
-            let (mut times, before) = (Vec::new(), triangle_tests());
+            let (mut times, before, boxes) = (Vec::new(), triangle_tests(), boxes_looked_at());
             for n in 0..60 {
                 let b = &all[ids[(n * 7919) % ids.len()]];
                 let mid = [0, 1, 2].map(|k| (b.lo[k] + b.hi[k]) / 2.0);
@@ -80,6 +89,11 @@ fn pick_times() {
                 }
                 times.push(best);
             }
+            if let Some(c) = &mut perf {
+                let _ = std::process::Command::new("kill").args(["-INT", &c.id().to_string()]).status();
+                let _ = c.wait();
+            }
+            println!("BOXES {name} {v:?} {} a pick", (boxes_looked_at() - boxes) / 180);
             times.sort_by(f64::total_cmp);
             let at = |q: f64| times[((times.len() - 1) as f64 * q).round() as usize];
             println!(
