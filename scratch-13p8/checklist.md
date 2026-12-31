@@ -2,10 +2,10 @@
 
 Nothing is tagged without the coxswain's word.
 
-1. **Merge.** #2665 (head 56eab8e8a): CI green, Mac run 52987046174 green, the reviewer's verdict recorded. The coxswain merges; note the squash commit on `release/0.13`.
-2. **Pre-release.** On the word: tag `v0.13.8-pre.1` at that squash commit. The release run does the full gate, then publishes, then e2e.yml runs on Mac, Linux x64, Linux ARM and Windows. A red job: its test and cause before any rerun.
+1. **Merge. Done 2026-12-31.** #2665 is on `release/0.13` as `0d432a22094f5401019b06412a44f4b40665ceb5`, the same tree as its reviewed head 56eab8e8a (CI 27/27, Mac run 52987046174, review passed). Nothing else goes into `release/0.13` before v0.13.8 is final. Epic 27118 is closed.
+2. **Pre-release.** On the word: tag `v0.13.8-pre.1` at `0d432a22094f5401019b06412a44f4b40665ceb5`. Only after ryuplm v0.2.3's gate (52969539869) is over. The release run does the full gate, then publishes, then e2e.yml runs on Mac, Linux x64, Linux ARM and Windows. A red job: its test and cause before any rerun.
 3. **Assets.** 8 assets; the 5 archives match SHA256SUMS; `ryucad --version` gives 0.13.8-pre.1 and the tag's commit.
-4. **By hand on the Linux x64 archive, v0.13.7's beside it.**
+4. **By hand on the Linux x64 archive, v0.13.7's beside it.** On cox-worker-3: not between 08:00 and 12:00Z on 2027-01-01 (the box may be power-cycled); finish by 07:30Z or start after 12:00Z.
    - #2553: two loops adding 25 features each to one part, one through the daemon and one with `--no-daemon`: 50 in the part, `doctor` clean. v0.13.7 loses some.
    - `busy`: another process holds the project past 30 s: exit 4, `pid` and `method` named, nothing written, reads answered meanwhile.
    - #2587: no daemon reachable, Ctrl+C on a long command: cancelled, files unchanged. During the write: finishes.
