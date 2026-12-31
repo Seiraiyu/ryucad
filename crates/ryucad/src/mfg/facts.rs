@@ -101,14 +101,7 @@ pub fn measure(s: &mut Session, part: &Id, slot: Option<f64>) -> Result<Facts> {
             .iter()
             .filter(|r| r.solid == *solid.solid)
             .collect();
-        let body = At {
-            b,
-            job: &job,
-            prefix: format!("{part}/{}", solid.solid),
-            boxes: OnceLock::new(),
-            skin: OnceLock::new(),
-            free: OnceLock::new(),
-        };
+        let body = At::new(b, &job, format!("{part}/{}", solid.solid));
         let key = key(&body, &rows, slot);
         let own = match s.caches().mfg().get(&key) {
             Some(kept) => kept,
@@ -209,6 +202,8 @@ pub(super) struct At<'a> {
     skin: OnceLock<Option<Skin>>,
     /// Its free-form faces' mesh, once they are looked at.
     pub(super) free: OnceLock<BodyMesh>,
+    /// The most one search for how near two faces come may spend.
+    pub(super) nearest: u64,
 }
 
 /// A solid's mesh, to tell which faces a line comes near.
@@ -353,6 +348,20 @@ struct Bore {
     walls: Vec<Wall>,
     /// Along its first wall's axis, from the model's origin.
     span: [Interval; 2],
+}
+
+impl<'a> At<'a> {
+    pub(super) fn new(b: &'a Built, job: &'a Job, prefix: String) -> Self {
+        At {
+            b,
+            job,
+            prefix,
+            boxes: OnceLock::new(),
+            skin: OnceLock::new(),
+            free: OnceLock::new(),
+            nearest: super::gaps::NEAREST,
+        }
+    }
 }
 
 impl At<'_> {

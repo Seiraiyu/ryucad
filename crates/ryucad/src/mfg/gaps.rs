@@ -83,6 +83,18 @@ const HOLLOW: f64 = 0.98;
 /// kernel has measured how near they are.
 const CUTS: [usize; 2] = [1 << 15, 1 << 18];
 
+/// What a piece counts for beyond its own cut when, cut, it still can't be
+/// told how it bends: asking a free-form face that is most of what a cut
+/// costs, and near a fold every smaller piece asks in vain again. Without it
+/// the cuts above are no bound on the time (one pair of the Voron's took
+/// minutes). A search that runs out of cuts this way can't tell, as any.
+const RETRY: usize = 16;
+
+/// The most one search of the kernel's for how near two faces come may
+/// spend, in its units of work. The dearest that ever found a gap on the
+/// Switchwire's parts took 129,882; one past this can't tell.
+pub(super) const NEAREST: u64 = 200_000;
+
 /// How many more, once some place can't be told: one that can be shown may
 /// still be found.
 const AFTER: usize = 1 << 11;
@@ -807,7 +819,7 @@ impl At<'_> {
             ..DistanceOptions::default()
         };
         let side = |f: FaceId| (body, Entity::Face(f), &Rigid::IDENTITY);
-        let work = crate::work::work(self.job);
+        let work = crate::work::work(self.job).with_budget(self.nearest);
         match distance_with(side(faces[0]), side(faces[1]), &opts, &work) {
             Ok(d) => Ok(Some(Close::of(faces, d.distance, d.points))),
             Err(e) => match crate::work::stopped(&e, self.job) {
@@ -1420,10 +1432,21 @@ impl<'a> Side<'a> {
                 continue;
             }
             let (p, q) = (x.worst(&y), y.worst(&x));
-            match p.1 >= q.1 {
-                true => stack.extend(self.cut(&x, p.0).map(|t| (t, y))),
-                false => stack.extend(o.cut(&y, q.0).map(|t| (x, t))),
-            }
+            let failed = match p.1 >= q.1 {
+                true => {
+                    let (halves, failed) = self.cut(&x, p.0);
+                    stack.extend(halves.map(|t| (t, y)));
+                    failed
+                }
+                false => {
+                    let (halves, failed) = o.cut(&y, q.0);
+                    stack.extend(halves.map(|t| (x, t)));
+                    failed
+                }
+            };
+            // A piece whose bend can't be told costs far more to cut, and
+            // tells little.
+            *left = left.saturating_sub(RETRY * failed);
         }
         if maybe { Pinch::Maybe } else { Pinch::No }
     }
@@ -1458,7 +1481,8 @@ impl<'a> Side<'a> {
 
     /// A piece cut in two at the middle of the side that starts at corner
     /// `k`, on the face itself, each half's turn told anew.
-    fn cut(&self, t: &Piece, k: usize) -> [Piece; 2] {
+    fn cut(&self, t: &Piece, k: usize) -> ([Piece; 2], usize) {
+        let mut failed = 0;
         let [a, b, c] = [k, (k + 1) % 3, (k + 2) % 3];
         let flat = t.points[a] + (t.points[b] - t.points[a]) * 0.5;
         let uv = self.middle(t, a, b);
@@ -1488,7 +1512,7 @@ impl<'a> Side<'a> {
                 },
             ))
         });
-        let half = |first: bool| {
+        let mut half = |first: bool| {
             let mut h = *t;
             let k = if first { b } else { a };
             h.uv[k] = uv;
@@ -1503,6 +1527,7 @@ impl<'a> Side<'a> {
             h.bend = t
                 .bend
                 .or_else(|| Bend::of(self.of?.surface, &h.uv, past(&h.rim)?));
+            failed += usize::from(h.bend.is_none() && past(&h.rim).is_some() && self.of.is_some());
             if let Some((turn, off)) = held_to(h.bend.as_ref(), &h.uv, &h.rim, self.loose) {
                 h.turn = least(Some(turn), t.turn);
                 h.off = off;
@@ -1513,7 +1538,8 @@ impl<'a> Side<'a> {
             }
             h
         };
-        [half(true), half(false)]
+        let halves = [half(true), half(false)];
+        (halves, failed)
     }
 
     /// The parameters in the middle of a piece's side. At a pole one of them
@@ -1598,8 +1624,8 @@ impl<'a> Side<'a> {
                     (1..3).fold(0, |m, k| if long(k) > long(m) { k } else { m })
                 };
                 match p >= q {
-                    true => self.cut(x, side(x)).map(|t| (t, *y)),
-                    false => o.cut(y, side(y)).map(|t| (*x, t)),
+                    true => self.cut(x, side(x)).0.map(|t| (t, *y)),
+                    false => o.cut(y, side(y)).0.map(|t| (*x, t)),
                 }
             };
             pairs = pairs.iter().flat_map(halves).collect();
@@ -2153,10 +2179,14 @@ fn vertices(body: &Body, f: FaceId) -> BTreeSet<VertexId> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::rebuild::Built;
+    use ryu_session::job::Job;
     use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+    use ryukei::geom::{Frame, KnotVector, NurbsSurface, Plane};
     use ryukei::mesh::{MeshParams, tessellate};
     use ryukei::name::OpKey;
-    use ryukei::primitive::{cylinder, sphere};
+    use ryukei::primitive::{block, cylinder, sphere};
+    use std::sync::Arc;
 
     /// Small triangles about `at`, over a box `wide` across, their normals
     /// about `way`, each turned by up to `lean`.
@@ -2258,6 +2288,102 @@ mod tests {
         assert!(a.may_face(&b, false, 1e-9).is_some());
     }
 
+    /// A free-form face whose bend can't be told by its pole: cutting there
+    /// runs out of cuts, and what ran out of them isn't let go. A plane in
+    /// its place is told, by as many.
+    #[test]
+    fn cuts_that_tell_no_bend_run_out_and_let_nothing_go() {
+        let at = |x: f64, y: f64, z: f64| Point3::new(x, y, z);
+        let ends = [at(0.0, 0.0, 0.0), at(0.0, 4e-3, 0.0), at(4e-3, 0.0, 0.0)];
+        let knots = || KnotVector::clamped(1, &[0.0, 1.0], &[2, 2]).unwrap();
+        let poled = vec![ends[0], ends[1], ends[2], ends[2]];
+        let poled = NurbsSurface::new([knots(), knots()], poled, None).unwrap();
+        let poled = Surface::Nurbs(Arc::new(poled));
+        let flat = Surface::Plane(Plane::new(Frame::WORLD));
+        let (body, _) = block(OpKey(1), 1e-2, 1e-2, 1e-2, &Rigid::IDENTITY).unwrap();
+        let up = Vector3::new(0.0, 0.0, 1.0);
+        let piece = |points: [Point3; 3], uv: [Point2; 3], turn| Piece {
+            points,
+            uv,
+            normals: [up * -1.0; 3],
+            turn,
+            off: 0.0,
+            rim: [Rim::Within; 3],
+            bend: None,
+        };
+        let side = |surface: &Surface, uv: [[f64; 2]; 3]| {
+            let on = On {
+                body: &body,
+                face: body.faces().next().unwrap(),
+                surface,
+                sense: Sense::Reversed,
+            };
+            // Which way it looks isn't known until it is cut.
+            let uv = uv.map(|[u, v]| Point2::new(u, v));
+            let a = Side::new(Some(on), vec![piece(ends, uv, None)], 0.0, 0.0);
+            // One above looks down at its back: they only pass each other,
+            // which nothing but the way the first looks can show.
+            let over = ends.map(|p| p + up * 1e-3);
+            let over = piece(over, [Point2::ORIGIN; 3], Some(0.0));
+            let b = Side::new(None, vec![over], 0.0, 0.0);
+            let ask = Ask {
+                reach: 3e-3,
+                apart: 0.0,
+                nearest: false,
+                cuts: 200,
+            };
+            let mut left = ask.cuts;
+            let told = a.pinches(&b, [&a.pieces[0], &b.pieces[0]], ask, &mut left);
+            (told, a.pinch(&b, false, ask), left)
+        };
+        let (told, all, left) = side(&flat, [[0.0, 0.0], [0.0, 4e-3], [4e-3, 0.0]]);
+        assert!(matches!((told, all), (Pinch::No, Pinch::No)) && left > 100);
+        let (told, all, left) = side(&poled, [[0.0, 0.0], [0.0, 1.0], [1.0, 0.0]]);
+        assert!(matches!((told, all), (Pinch::Maybe, Pinch::Maybe)));
+        // It was the cuts that ran out, not the pieces that got small.
+        assert_eq!(left, 0);
+    }
+
+    /// Two faces that a finished search shows to be too far apart for a slot
+    /// aren't let go by one that ran out of work.
+    #[test]
+    fn a_search_that_runs_out_of_work_lets_nothing_go() {
+        // A tube 6 mm thick. Two flat faces would be told in closed form.
+        let down = Rigid::translation(Vector3::new(0.0, 0.0, -1e-3));
+        let (post, _) = cylinder(OpKey(1), 9e-3, 1e-2, &Rigid::IDENTITY).unwrap();
+        let (bore, _) = cylinder(OpKey(2), 3e-3, 2e-2, &down).unwrap();
+        let tool = Tool {
+            key: ToolKey(1),
+            body: &bore,
+            place: Rigid::IDENTITY,
+        };
+        let (body, _) = boolean(OpKey(3), BooleanOp::Subtract, &post, &[tool]).unwrap();
+        let built = Built {
+            body,
+            journal: Default::default(),
+            origins: Default::default(),
+            hash: String::new(),
+            reference: false,
+            moved: None,
+        };
+        let job = Job::default();
+        let round = |f: &FaceId| {
+            let face = built.body.face(*f).unwrap();
+            let surface = built.body.surface(face.surface);
+            matches!(surface, Some(Surface::Cylinder(_)))
+        };
+        let two: Vec<FaceId> = built.body.faces().filter(round).collect();
+        let two = [two[0], two[1]];
+        for (nearest, clear) in [(NEAREST, true), (1, false)] {
+            let mut at = At::new(&built, &job, String::new());
+            at.nearest = nearest;
+            let sides = at.sides(&[two]).unwrap();
+            let told = at.measured(two, &sides, 3e-3).unwrap();
+            assert_eq!(matches!(told, Told::Clear), clear, "{nearest}");
+            assert_eq!(matches!(told, Told::Unsure), !clear, "{nearest}");
+        }
+    }
+
     /// Every place on a face is as near one of its pieces as they say, and
     /// its normal within their turn, whole or cut, up to the rim and past
     /// the mesh's sides there.
@@ -2326,7 +2452,7 @@ mod tests {
                     .iter()
                     .filter(|p| super::past(&p.rim) > Some(1e-6))
                     .count();
-                let cut = |p: &Piece| side.cut(p, p.worst(p).0);
+                let cut = |p: &Piece| side.cut(p, p.worst(p).0).0;
                 pieces = pieces.iter().flat_map(cut).collect();
             }
         }
