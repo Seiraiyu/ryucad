@@ -19,7 +19,7 @@ use ryukei::intersect::{
     CurveHit, Inclusion, Place, Side, curve_surface, face_box, point_in_body, point_in_face,
 };
 use ryukei::interval::Interval;
-use ryukei::measure::{Entity, ExtentOptions, extent_with};
+use ryukei::measure::{Entity, ExtentOptions, MeshTree, extent_with};
 use ryukei::mesh::{BodyMesh, MeshParams, tessellate_faces_with};
 use ryukei::tol::LINEAR_RESOLUTION;
 use ryukei::topo::{BodyKind, FaceId, FinId, Sense, VertexId};
@@ -106,6 +106,7 @@ pub fn measure(s: &mut Session, part: &Id, slot: Option<f64>) -> Result<Facts> {
             job: &job,
             prefix: format!("{part}/{}", solid.solid),
             boxes: OnceLock::new(),
+            skin: OnceLock::new(),
             free: OnceLock::new(),
         };
         let key = key(&body, &rows, slot);
@@ -202,8 +203,86 @@ pub(super) struct At<'a> {
     pub prefix: String,
     /// Its faces' boxes, once a line is held against them.
     boxes: OnceLock<Vec<(FaceId, Box3)>>,
+    /// Its mesh, once a line is looked along; none when it is too large.
+    skin: OnceLock<Option<Skin>>,
     /// Its free-form faces' mesh, once they are looked at.
     pub(super) free: OnceLock<BodyMesh>,
+}
+
+/// A solid's mesh, to tell which faces a line comes near.
+pub(super) struct Skin {
+    tree: MeshTree,
+    /// Each triangle, and its face.
+    triangles: Vec<[Point3; 3]>,
+    of: Vec<FaceId>,
+    /// How far a face may be from its triangles.
+    off: f64,
+    /// The faces that don't mesh.
+    rest: BTreeSet<FaceId>,
+    /// Across the whole of it.
+    size: f64,
+}
+
+impl Skin {
+    /// Every face the line from `a` to `b` may touch, and between which
+    /// distances along it: the others, and the rest of the line, certainly
+    /// aren't near each other. A face is within `off` of its triangles, so
+    /// the line is as near one of them wherever it touches the face.
+    fn near(&self, a: Point3, b: Point3) -> BTreeMap<FaceId, [f64; 2]> {
+        let d = b - a;
+        let length = d.length();
+        let steps = (32.0 * length / self.size).ceil().clamp(1.0, 256.0) as u32;
+        let along = |n: u32| f64::from(n) / f64::from(steps);
+        let mut out: BTreeMap<FaceId, [f64; 2]> =
+            self.rest.iter().map(|f| (*f, [0.0, length])).collect();
+        let mut hits = Vec::new();
+        for n in 0..steps {
+            let (p, q) = (a + d * along(n), a + d * along(n + 1));
+            let (lo, hi) = around(&[p, q], self.off);
+            self.tree.in_box(lo, hi, &mut hits);
+            for t in &hits {
+                if self.passes(*t as usize, p, q) {
+                    let [from, to] = [n.saturating_sub(1), (n + 2).min(steps)].map(along);
+                    let part = out.entry(self.of[*t as usize]);
+                    let part = part.or_insert([from * length, to * length]);
+                    part[1] = part[1].max(to * length);
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether the line from `p` to `q` may come within `off` of triangle
+    /// `t`: not when it stays to one side of it, or misses the box round it.
+    fn passes(&self, t: usize, p: Point3, q: Point3) -> bool {
+        let c = self.triangles[t];
+        let (lo, hi) = around(&c, self.off);
+        if !meets(&Box3::new(lo, hi), p, q) {
+            return false;
+        }
+        let Some(n) = (c[1] - c[0]).cross(c[2] - c[0]).normalize() else {
+            return true;
+        };
+        let above = |p: Point3| (p - c[0]).dot(n.get());
+        let [x, y] = [above(p), above(q)];
+        // A sliver's own normal may be off by rounding: it rules nothing out.
+        let slack = 0.01 * self.off;
+        let off = self.off + slack;
+        let sliver = above(c[1]).abs().max(above(c[2]).abs()) > slack;
+        sliver || x.abs() <= off || y.abs() <= off || (x > 0.0) != (y > 0.0)
+    }
+}
+
+/// The box round `points`, grown by `by`.
+fn around(points: &[Point3], by: f64) -> (Point3, Point3) {
+    let of = |f: fn(f64, f64) -> f64, from: f64, by: f64| {
+        let all = |x: fn(&Point3) -> f64| points.iter().map(x).fold(from, f) + by;
+        Point3::new(all(|p| p.x), all(|p| p.y), all(|p| p.z))
+    };
+    (
+        of(f64::min, f64::INFINITY, -by),
+        of(f64::max, f64::NEG_INFINITY, by),
+    )
 }
 
 /// A mesh's chord, metres.
@@ -232,12 +311,16 @@ impl At<'_> {
     /// All the rules read of this solid.
     fn facts(&self, rows: &[&Row], solid: &Id, slot: Option<f64>) -> Result<Facts> {
         let mut out = Facts::default();
+        let probe = std::time::Instant::now();
         self.featured(rows, &mut out.holes)?;
         self.found(rows, solid, &mut out.holes)?;
+        let holes = probe.elapsed();
         let seen = self.corners(rows, &out.holes, solid, &mut out.corners)?;
+        let corners = probe.elapsed();
         if let Some(limit) = slot {
             self.gaps(limit, &seen, solid, &mut out.gaps)?;
         }
+        eprintln!("PROBE {} faces {} holes {holes:?} corners {corners:?} all {:?}", self.prefix, self.b.body.faces().count(), probe.elapsed());
         Ok(out)
     }
 
@@ -330,10 +413,12 @@ impl At<'_> {
             .flat_map(|r| r.faces.values().flatten())
             .map(String::as_str)
             .collect();
+        let probe = std::time::Instant::now();
         let mut bores = Vec::new();
         let mut open = Vec::new();
         let mut loose = Vec::new();
         let groups = self.touching(self.candidates(&taken, solid, &mut loose, out)?);
+        eprintln!("PROBE holes candidates {:?}", probe.elapsed());
         // Whether each is a bore, and how long that is: apart from the
         // others', and most of the work.
         let measured: Result<Vec<_>> = groups
@@ -355,8 +440,11 @@ impl At<'_> {
                 }
             }
         }
+        eprintln!("PROBE holes measured {:?}", probe.elapsed());
         self.opened(open, &bores, solid, &mut loose, out)?;
+        eprintln!("PROBE holes opened {:?}", probe.elapsed());
         self.rings(loose, solid, out)?;
+        eprintln!("PROBE holes rings {:?}", probe.elapsed());
         let reaches: Vec<Interval> = (0..bores.len())
             .into_par_iter()
             .map(|i| self.reach(&bores, i))
@@ -629,14 +717,30 @@ impl At<'_> {
                 turns.into_values().collect()
             }
         };
-        let inside = |p: Point3| matches!(point_in_body(&self.b.body, p), Ok(Inclusion::Inside));
+        // The faces themselves are asked: whether the body is solid on one
+        // side and open on the other takes all of its faces, each time.
+        let body = &self.b.body;
+        let wall = |p: Point3, r: f64| {
+            faces.iter().any(|&f| {
+                let surface = body.face(f).and_then(|x| body.surface(x.surface));
+                surface.is_some_and(|s| {
+                    let on = s.project(p);
+                    let (u, v) = on.param;
+                    on.distance <= r * 1e-3
+                        && !matches!(
+                            point_in_face(body, f, Point2::new(u, v)),
+                            Ok(Place::Outside) | Err(_)
+                        )
+                })
+            })
+        };
         let (mut seen, mut free) = (0, 0);
         for (d, r) in rays {
             // Only at the heights where the wall itself is.
             let mut here = [2, 4, 6]
                 .into_iter()
                 .map(|j| on.at(part(lo, hi, j)))
-                .filter(|p| !inside(*p + d * (r * 0.999)) && inside(*p + d * (r * 1.001)))
+                .filter(|p| wall(*p + d * r, r))
                 .peekable();
             if here.peek().is_some() {
                 seen += 1;
@@ -661,14 +765,32 @@ impl At<'_> {
         let boxes = self.boxes.get_or_init(|| {
             let edges = |f| body.face_loops(f).flat_map(|l| body.loop_fins(l)).count();
             let mut all: Vec<_> = body.faces().map(|f| (f, face_box(body, f))).collect();
-            // A face with few edges is soon asked, and may settle it.
-            all.sort_by_cached_key(|(f, _)| (edges(*f), *f));
+            // A plain face with few edges is soon asked, and may settle it.
+            let free = |f: FaceId| {
+                let surface = body.face(f).and_then(|x| body.surface(x.surface));
+                match surface {
+                    Some(Surface::Plane(_)) => 0,
+                    Some(Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)) => 1,
+                    Some(Surface::Torus(_)) => 2,
+                    _ => 3,
+                }
+            };
+            all.sort_by_cached_key(|(f, _)| (free(*f), edges(*f), *f));
             all
         });
+        // Exactly, but only of those the line comes near.
+        let near = self.skin().map(|s| s.near(a, b));
+        let near = |f: &FaceId| match &near {
+            Some(n) => n.get(f).copied(),
+            None => Some([0.0, length]),
+        };
         let mut clear = Some(true);
-        for (f, _) in boxes.iter().filter(|(_, x)| meets(x, a, b)) {
+        for (f, x) in boxes {
+            let Some(part) = near(f).filter(|_| meets(x, a, b)) else {
+                continue;
+            };
             let surface = body.surface(body.face(*f)?.surface)?;
-            let Ok(hits) = curve_surface(&line, [0.0, length], surface, LINEAR_RESOLUTION) else {
+            let Ok(hits) = curve_surface(&line, part, surface, LINEAR_RESOLUTION) else {
                 clear = None;
                 continue;
             };
@@ -811,7 +933,9 @@ impl At<'_> {
         }
         if !free.is_empty() {
             let faces: Vec<FaceId> = free.iter().map(|(f, _)| *f).collect();
+            let probe = std::time::Instant::now();
             let mut seen = self.sampled(&faces)?;
+            eprintln!("PROBE holes sampled {} faces {:?}", faces.len(), probe.elapsed());
             for (f, name) in free {
                 let why = match seen.get(&f).map(|s| walls::fitted(s)) {
                     Some(Fitted::Is(Kind::Passed(why))) => {
@@ -878,10 +1002,67 @@ impl At<'_> {
             .collect())
     }
 
+    /// The whole solid as a mesh to look along lines with.
+    ///
+    /// Made before a parallel loop that looks along lines, and never inside
+    /// the lock: meshing shares the loop's threads, and one that waits on the
+    /// lock for work stolen from its own loop waits for ever.
+    pub(super) fn skin(&self) -> Option<&Skin> {
+        if let Some(had) = self.skin.get() {
+            return had.as_ref();
+        }
+        let make = || {
+            let body = &self.b.body;
+            // The free-form ones are meshed already.
+            let free = self.free.get();
+            let had: BTreeSet<FaceId> = free
+                .into_iter()
+                .flat_map(|m| {
+                    let faults = m.faults.iter().map(|x| x.face);
+                    m.faces.iter().map(|x| x.face).chain(faults)
+                })
+                .collect();
+            let rest: Vec<FaceId> = body.faces().filter(|f| !had.contains(f)).collect();
+            // One cut short says nothing: the job's next check stops it.
+            let rest = self.meshed(&rest).ok()??;
+            let loose = body
+                .edges()
+                .filter_map(|e| Some(body.edge(e)?.tolerance.get()));
+            let loose = loose.fold(0.0, f64::max);
+            let (mut of, mut triangles) = (Vec::new(), Vec::new());
+            for mesh in free.into_iter().chain([&rest]) {
+                let own = |t: &[u32; 3]| {
+                    t.map(|c| mesh.positions[mesh.corners[c as usize].position as usize])
+                };
+                for f in &mesh.faces {
+                    let range = f.triangles.start as usize..f.triangles.end as usize;
+                    of.extend(range.clone().map(|_| f.face));
+                    triangles.extend(mesh.triangles[range].iter().map(own));
+                }
+            }
+            let tree = MeshTree::new(triangles.clone());
+            let (lo, hi) = tree.bounds()?;
+            Some(Skin {
+                tree,
+                triangles,
+                of,
+                off: CHORD + 2.0 * loose + LINEAR_RESOLUTION,
+                rest: free
+                    .into_iter()
+                    .chain([&rest])
+                    .flat_map(|m| m.faults.iter().map(|x| x.face))
+                    .collect(),
+                size: (hi - lo).length().max(CHORD),
+            })
+        };
+        let made = make();
+        self.skin.get_or_init(|| made).as_ref()
+    }
+
     /// `faces`, in order, as a mesh; none when they are too many triangles.
     pub(super) fn meshed(&self, faces: &[FaceId]) -> Result<Option<BodyMesh>> {
-        let work = crate::work::work(self.job);
         let params = MeshParams::new(CHORD, TURN);
+        let work = crate::work::work(self.job);
         match tessellate_faces_with(&self.b.body, faces, &params, &work) {
             Ok(m) => Ok(Some(m)),
             Err(e) => match crate::work::stopped(&e, self.job) {

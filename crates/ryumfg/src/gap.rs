@@ -13,7 +13,14 @@ pub struct Gap {
     pub members: Vec<String>,
     /// Halfway across, where it is narrowest.
     pub at: [f64; 3],
+    /// The widest tool that goes between them there.
     pub width: Interval,
+    /// How far apart its sides are there, metres, when that is less.
+    pub straight: Option<f64>,
+    /// How far apart its sides' outward normals are and how far the way
+    /// across is off the worse of the two, degrees, when nowhere found are
+    /// they 120 and 60: it is reported for its room of 2 degrees.
+    pub lean: Option<[f64; 2]>,
 }
 
 /// A part's narrow gaps.
