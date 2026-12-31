@@ -2258,6 +2258,179 @@ fn kicad_board(text: &str) -> KicadBoard {
     }
 }
 
+/// The boxes of what a KiCad board draws on copper layer `layer` but its
+/// own texts, read from its file (#2207): tracks, vias, footprints' pads,
+/// graphics and texts, and the board's graphics, y up, each at least as
+/// large as its copper. An import that lost one still answers for it here.
+fn kicad_copper(text: &str, layer: &str) -> Vec<(String, Rect)> {
+    use ryueda::kicad::sexpr::{self, Sexpr};
+    let num = |s: &Sexpr, i: usize| -> f64 {
+        (s.arg(i, "a number").ok())
+            .and_then(|t| t.parse().ok())
+            .unwrap_or(0.0)
+    };
+    let on = |s: &Sexpr| {
+        let mut names = (s.child("layer").into_iter())
+            .chain(s.child("layers"))
+            .flat_map(|l| l.items().iter().filter_map(Sexpr::text));
+        names.any(|n| n == layer || n == "*.Cu" || n == "F&B.Cu" && !layer.starts_with("In"))
+    };
+    // The points of a drawn thing in its own frame, and how far its ink
+    // reaches from them: an arc or a circle within twice its span.
+    let drawn = |s: &Sexpr| -> (Vec<[f64; 2]>, f64) {
+        let mut pts: Vec<[f64; 2]> = ["start", "mid", "end", "center"]
+            .iter()
+            .filter_map(|k| s.child(k))
+            .map(|p| [num(p, 0), num(p, 1)])
+            .collect();
+        if let Some(p) = s.child("pts") {
+            pts.extend(p.children("xy").map(|p| [num(p, 0), num(p, 1)]));
+        }
+        let wide = s
+            .child("width")
+            .map_or(0.0, |w| num(w, 0))
+            .max((s.child("stroke").and_then(|k| k.child("width"))).map_or(0.0, |w| num(w, 0)))
+            / 2.0;
+        let round = s
+            .head()
+            .is_some_and(|h| h.ends_with("arc") || h.ends_with("circle"));
+        let span = pts
+            .iter()
+            .flat_map(|a| pts.iter().map(move |b| (a[0] - b[0]).hypot(a[1] - b[1])));
+        let reach = if round { span.fold(0.0, f64::max) } else { 0.0 };
+        (pts, wide + reach)
+    };
+    let boxed = |pts: &[[f64; 2]], by: f64| -> Rect {
+        let nm = |v: f64| (v * 1e6).round() as i64;
+        let least = |k: usize| pts.iter().map(|p| p[k]).fold(f64::MAX, f64::min) - by;
+        let most = |k: usize| pts.iter().map(|p| p[k]).fold(f64::MIN, f64::max) + by;
+        // KiCad's y runs down.
+        Rect {
+            min: ryu_board::geom::Point::new(nm(least(0)), -nm(most(1))),
+            max: ryu_board::geom::Point::new(nm(most(0)), -nm(least(1))),
+        }
+    };
+    let mut out = Vec::new();
+    let root = sexpr::parse(text).unwrap();
+    for s in root.items() {
+        let Some(head) = s.head() else { continue };
+        match head {
+            "segment" | "arc" | "gr_line" | "gr_rect" | "gr_arc" | "gr_circle" | "gr_poly"
+            | "gr_curve"
+                if on(s) =>
+            {
+                let (pts, by) = drawn(s);
+                out.push((head.to_owned(), boxed(&pts, by)));
+            }
+            "via" => {
+                let at = s.child("at").map_or([0.0; 2], |a| [num(a, 0), num(a, 1)]);
+                let size = s.child("size").map_or(0.0, |w| num(w, 0));
+                out.push((head.to_owned(), boxed(&[at], size / 2.0)));
+            }
+            "footprint" | "module" => {
+                let at = s
+                    .child("at")
+                    .map_or([0.0; 3], |a| [num(a, 0), num(a, 1), num(a, 2)]);
+                let (sin, cos) = at[2].to_radians().sin_cos();
+                let place = |p: [f64; 2]| {
+                    [
+                        at[0] + p[0] * cos + p[1] * sin,
+                        at[1] - p[0] * sin + p[1] * cos,
+                    ]
+                };
+                for i in s.items() {
+                    let Some(kind) = i.head() else { continue };
+                    if !(kind == "pad" || kind.starts_with("fp_")) || !on(i) {
+                        continue;
+                    }
+                    let (pts, by) = if kind == "pad" {
+                        // Its angle is the board's; a custom one's shapes
+                        // are drawn about its place.
+                        let own = i
+                            .child("at")
+                            .map_or([0.0; 3], |a| [num(a, 0), num(a, 1), num(a, 2)]);
+                        let c = place([own[0], own[1]]);
+                        let half = i
+                            .child("size")
+                            .map_or([0.0; 2], |z| [num(z, 0) / 2.0, num(z, 1) / 2.0]);
+                        let (sin, cos) = own[2].to_radians().sin_cos();
+                        let mut pts = vec![
+                            [-half[0], -half[1]],
+                            [half[0], -half[1]],
+                            [half[0], half[1]],
+                            [-half[0], half[1]],
+                        ];
+                        let mut by = 0.0;
+                        for g in i.child("primitives").map(Sexpr::items).unwrap_or_default() {
+                            let (p, b) = drawn(g);
+                            pts.extend(p);
+                            by = b.max(by);
+                        }
+                        let turned = |p: &[f64; 2]| {
+                            [
+                                c[0] + p[0] * cos + p[1] * sin,
+                                c[1] - p[0] * sin + p[1] * cos,
+                            ]
+                        };
+                        (pts.iter().map(turned).collect::<Vec<_>>(), by)
+                    } else {
+                        let (pts, by) = drawn(i);
+                        (pts.into_iter().map(place).collect(), by)
+                    };
+                    if !pts.is_empty() {
+                        out.push((kind.to_owned(), boxed(&pts, by)));
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    out
+}
+
+/// #2207: what a board file draws beside its texts is read from the file,
+/// placed as KiCad places it, a text of the board's never among it.
+#[test]
+fn a_board_files_own_copper_is_read_for_its_texts() {
+    let pcb = r#"(kicad_pcb (version 20241229) (generator "pcbnew")
+  (segment (start 10 10) (end 12 10) (width 0.2) (layer "F.Cu") (net 1))
+  (segment (start 10 20) (end 12 20) (width 0.2) (layer "B.Cu") (net 1))
+  (via (at 5 5) (size 0.6) (drill 0.3) (layers "F.Cu" "B.Cu") (net 1))
+  (gr_line (start 1 2) (end 1 3) (stroke (width 0.1) (type solid)) (layer "F.Cu"))
+  (gr_text "T" (at 30 30) (layer "F.Cu"))
+  (footprint "x:R" (layer "F.Cu") (at 100 50 90)
+    (fp_line (start 0 0) (end 2 0) (stroke (width 0.2) (type solid)) (layer "F.Cu"))
+    (pad "1" smd rect (at 1 0 90) (size 2 1) (layers "F.Cu" "F.Mask"))
+    (pad "2" thru_hole circle (at -1 0 90) (size 1 1) (drill 0.5) (layers "*.Cu" "*.Mask"))))"#;
+    let mm = |v: [f64; 4]| v.map(|x| (x * 1e6).round() as i64);
+    let read = |layer: &str| -> Vec<(String, [i64; 4])> {
+        (kicad_copper(pcb, layer).into_iter())
+            .map(|(k, r)| (k, [r.min.x, r.min.y, r.max.x, r.max.y]))
+            .collect()
+    };
+    let of = |k: &str, v: [f64; 4]| (k.to_owned(), mm(v));
+    assert_eq!(
+        read("F.Cu"),
+        [
+            of("segment", [9.9, -10.1, 12.1, -9.9]),
+            of("via", [4.7, -5.3, 5.3, -4.7]),
+            of("gr_line", [0.95, -3.05, 1.05, -1.95]),
+            // Turned a quarter: along x becomes up the board.
+            of("fp_line", [99.9, -50.1, 100.1, -47.9]),
+            of("pad", [99.5, -50.0, 100.5, -48.0]),
+            of("pad", [99.5, -51.5, 100.5, -50.5]),
+        ]
+    );
+    assert_eq!(
+        read("B.Cu"),
+        [
+            of("segment", [9.9, -20.1, 12.1, -19.9]),
+            of("via", [4.7, -5.3, 5.3, -4.7]),
+            of("pad", [99.5, -51.5, 100.5, -50.5]),
+        ]
+    );
+}
+
 /// `board:R1/2` as `R1.2`.
 fn pad_key(reference: &str) -> String {
     let r = reference.split_once(':').map_or(reference, |(_, x)| x);
@@ -2331,7 +2504,8 @@ fn pinned_projects_against_kicad() {
         // board's auxiliary origin and its names cut to 14 characters, so
         // the nets are the board file's own, whole.
         let pcb_path = project.with_extension("kicad_pcb");
-        let kb = kicad_board(&std::fs::read_to_string(&pcb_path).unwrap());
+        let pcb_text = std::fs::read_to_string(&pcb_path).unwrap();
+        let kb = kicad_board(&pcb_text);
         let kicad = d356::pads(&std::fs::read_to_string(out.join("netlist.d356")).unwrap());
         let net_of: BTreeMap<String, String> = kb
             .pads
@@ -2570,9 +2744,10 @@ fn pinned_projects_against_kicad() {
             // grown by a third of a character, no other copper of the
             // board may lie, so all the ink there is the text's; ours and
             // KiCad's must start, top and end within that third of each
-            // other. Only the box round both inks is then left out: ink of
-            // a text outside it still fails below. Texts ryueda draws into
-            // each other (its font is the wider) are judged as one.
+            // other, and stop within it and a tenth of the length. Only the
+            // box round both inks is then left out: ink of a text outside
+            // it still fails below. Texts ryueda draws into each other (its
+            // font is the wider) are judged as one.
             let texts = copper_texts(&root, &board, &our_layer(layer));
             let in_kicad = pcb
                 .graphics
@@ -2585,10 +2760,21 @@ fn pinned_projects_against_kicad() {
                     texts.len()
                 ));
             }
+            // The board file's own copper too, so a track the import lost
+            // beside a text isn't hidden with the text's ink (#2207).
+            let source = match texts.is_empty() {
+                true => Vec::new(),
+                false => kicad_copper(&pcb_text, layer),
+            };
             for t in joined(&texts) {
                 let third = t.char_h / 3;
                 let near = grown(t.drawn, third);
                 let mut others: Vec<String> = t.others(near);
+                others.extend(
+                    (source.iter())
+                        .filter(|(_, r)| meet(*r, near))
+                        .map(|(k, r)| format!("KiCad's {k} at {r:?}")),
+                );
                 others.extend(
                     zones
                         .iter()
@@ -2624,9 +2810,12 @@ fn pinned_projects_against_kicad() {
                     ));
                     continue;
                 };
-                if [0, 2, 3]
+                // The two fonts' lengths differ, so the right edge is held to
+                // a tenth of the text's length more (#2207).
+                let long = (t.drawn.max.x - t.drawn.min.x) / 10;
+                if [(0, 0), (1, long), (2, 0), (3, 0)]
                     .iter()
-                    .any(|k| a[*k].abs_diff(b[*k]) as f64 * npp > third as f64)
+                    .any(|(k, more)| a[*k].abs_diff(b[*k]) as f64 * npp > (third + more) as f64)
                 {
                     failed.push(format!(
                         "{name}: {layer}: text {:?} isn't where KiCad draws it",
