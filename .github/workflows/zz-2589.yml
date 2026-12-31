@@ -1,0 +1,52 @@
+name: Scratch 2589 suites
+on:
+  push:
+    branches: [scratch/ryueda-2589-check]
+permissions:
+  contents: read
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - run: cargo clippy -p ryueda -p ryueda-app -p ryu-doc --all-targets -- -D warnings
+      - run: cargo test -p ryucad --test python
+      - run: cargo test -p ryueda --release --no-fail-fast --test determinism
+  suites:
+    name: ${{ matrix.profile }} ${{ matrix.slice }}/4
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        profile: [ci, release]
+        slice: [1, 2, 3, 4]
+        include:
+          - {profile: ci, limits: ci}
+          - {profile: release, limits: default}
+    steps:
+      - uses: actions/checkout@v4
+      - run: bash scripts/ci-skip.sh hide
+      - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+      - run: rustup toolchain install
+      - uses: taiki-e/install-action@v2
+        with: {tool: nextest@0.9.154}
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - run: cargo build --profile ${{ matrix.profile }} -p ryucad -p ryueda -p ryuplm
+      - run: >-
+          sh scripts/no-enclosing-install.sh
+          cargo nextest run --no-fail-fast --profile ${{ matrix.limits }} --cargo-profile ${{ matrix.profile }}
+          -p ryueda -p ryueda-app -p ryu-doc
+          -E 'not binary(bar) and not binary(determinism) and not binary(document_corpus)'
+          --partition slice:${{ matrix.slice }}/4
+        env:
+          RYUEDA_REQUIRE_GPU: 1
+          RYUCAD_REQUIRE_GPU: 1
+          RYUPLM_REQUIRE_GPU: 1
+          RYUEDA_NO_DIALOG: 1
+          RYUCAD_TEST_PREBUILT: 1
+          RYUEDA_TEST_PREBUILT: 1
+          RYUPLM_TEST_PREBUILT: 1
