@@ -69,18 +69,19 @@ jobs:
         env:
           CARGO_PROFILE_DEV_DEBUG: 0
         run: |
-          rm -rf target/new; git worktree prune; git worktree add -f --detach target/new origin/cox/fix-2537-pick
+          rm -rf target/new; git worktree prune; git worktree add -f --detach target/new origin/cox/fix-2474-trees
           cp crates/ryucad-app/tests/zz_pick.rs target/new/crates/ryucad-app/tests/
           git log --oneline -1; git -C target/new log --oneline -1
-          (cd target/new && CARGO_TARGET_DIR=$PWD/target cargo check -j 2 -p ryucad-app --test zz_pick) > new.txt 2>&1 & new=$!
-          CARGO_TARGET_DIR=$PWD/target cargo check -j 2 -p ryucad-app --test zz_pick
+          (cd target/new && CARGO_TARGET_DIR=$PWD/target cargo check -j 2 -p ryucad-app --test zz_pick --test lazy) > new.txt 2>&1 & new=$!
+          CARGO_TARGET_DIR=$PWD/target cargo check -j 2 -p ryucad-app --test zz_pick --test lazy
           wait $new || { grep -A12 '^error' new.txt; exit 1; }
           tail -1 new.txt
       - name: Build
         run: |
+          sh scripts/apt-install.sh mesa-vulkan-drivers libxkbcommon-x11-0
           lscpu | grep 'Model name'; nproc; uptime; free -g | head -2
           for d in . target/new; do
-            ( cd $d; CARGO_TARGET_DIR=$PWD/target cargo test -p ryucad-app --release --test zz_pick --example ryucad-test --no-run
+            ( cd $d; CARGO_TARGET_DIR=$PWD/target cargo test -p ryucad-app --release --test zz_pick --test lazy --example ryucad-test --no-run
             cp "$(ls -t target/release/deps/zz_pick-* | grep -v '\.d$' | head -1)" target/zz_pick )
           done
           sha256sum target/zz_pick target/new/target/zz_pick
@@ -88,15 +89,19 @@ jobs:
       - name: Runs
         run: |
           mkdir -p "$ZZ_DIR"
+          bin() { realpath $1/target/release/deps/$(basename "$(ls -t $1/target/release/deps/$2-* | grep -v '\.d$' | head -1)"); }
+          sha256sum $(bin . lazy) $(bin target/new lazy)
+          t=$(bin . zz_pick)
+          (cd crates/ryucad-app && ZZ_HITS=$GITHUB_WORKSPACE/target/hits.txt ZZ_PARTS=$ARGS "$t" --ignored --nocapture) | grep -v PICK
+          failed=""
           for k in $(seq 1 "$RUNS"); do for side in main new; do
             d=.; [ $side = main ] || d=target/new
             echo "== $side round $k: $(uptime)"
-            t=$(realpath $d/target/release/deps/$(basename "$(ls -t $d/target/release/deps/zz_pick-* | grep -v '\.d$' | head -1)"))
-            (cd $d/crates/ryucad-app && ZZ_HITS=$GITHUB_WORKSPACE/target/hits-$side.txt ZZ_PARTS=$ARGS "$t" --ignored --nocapture) 2>&1 | tee run.txt
-            grep -q 'test result: ok. 1 passed' run.txt
+            t=$(bin $d lazy)
+            (cd $d/crates/ryucad-app && RYUCAD_REQUIRE_GPU=1 RYUCAD_SCALE_KEEP=$ZZ_DIR "$t" picking_tree arriving_meshes --nocapture) 2>&1 | tee run.txt
+            grep -q 'test result: ok. 1 passed' run.txt || failed="$failed $side$k"
           done; done
-          sha256sum target/hits-*.txt; wc -l target/hits-main.txt
-          cmp target/hits-main.txt target/hits-new.txt && echo "ANSWERS IDENTICAL" || { diff target/hits-main.txt target/hits-new.txt | head -20; exit 1; }
+          echo "failed:$failed"; test -z "$failed"
       - name: Clean up
         if: always()
         run: rm -rf "$ZZ_DIR" target/new
@@ -111,21 +116,22 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: cox/fix-2537-pick
+          ref: cox/fix-2474-trees
       - run: rustup toolchain install
       - run: cargo fmt --all -- --check
       - run: sh scripts/apt-install.sh mesa-vulkan-drivers libxkbcommon-x11-0
-      - name: The new tests, and the same with the change broken
+      - name: The new test, and the same with the change broken
         run: |
           f=crates/ryucad-app/src/core/pick.rs
           t() { cargo test -p ryucad-app --lib -- --exact core::pick::tests::$1 2>&1 | tee t.txt | tail -25; grep -q '1 passed' t.txt; }
-          a=leaving_bodies_out_changes_no_answer b=a_pick_among_many_bodies_looks_at_few
-          t $a; t $b
+          a=trees_are_built_by_another_thread_and_a_pick_needs_none_ready
+          t $a; t trees_outlive_pickers_and_go_with_their_meshes
           m() { sed -i "$2" $f; ! git diff --quiet $f; if t $1; then echo "SURVIVED: $2"; exit 1; fi; grep -q 'panicked' t.txt; git checkout $f; echo "CAUGHT: $2"; }
-          m $a 's/is_none_or(|t| t > nearest.get())/is_none_or(|t| t + 0.004 > nearest.get())/'
-          m $a '/fn within(/,/^    }/s/out.sort_unstable();/out.reverse();/'
-          m $b '/fn within(/,/^    }/s/if !enter((node.lo, node.hi))/if !enter((node.lo, node.hi)) \&\& false/'
+          m $a 's/let _ = kept.ahead.get_or_insert_with(tree_thread).send(job);/grown(m, \&job.1);/'
+          m $a 's/^    let _ = std::thread::Builder::new()/    let _ = std::thread::Builder::new()/; s/^                grown(&m, &cell);/                let _ = (\&m, \&cell);/'
       - run: cargo clippy -p ryucad-app --all-targets -- -D warnings
+        if: always()
+      - run: RYUCAD_REQUIRE_GPU=1 cargo test -p ryucad-app --release --test lazy no_frame -- --nocapture
         if: always()
       - run: RYUCAD_REQUIRE_GPU=1 cargo test -p ryucad-app 2>&1 | tee all.txt | grep -E '^test result|FAILED|failed|panicked|^error' ; test "${PIPESTATUS[0]}" = 0
         if: always()
