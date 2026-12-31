@@ -352,8 +352,9 @@ fn copies_that_cant_be_counted_here_are_said_and_stop_nothing() {
         );
         // Whether a label is official was never looked up (#2562).
         assert!(!m.contains("official"), "{m}");
+        // Whether what it says to do is true: `tests/advice.rs`.
         assert!(
-            m.contains("ryucad inspect top") && !m.contains("can't be read"),
+            !m.contains("inspect") && !m.contains("can't be read"),
             "{m}"
         );
         let c = f.check();

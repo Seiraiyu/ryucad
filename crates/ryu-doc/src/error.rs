@@ -1859,9 +1859,9 @@ pub enum Code {
     /// all the same (`child`) (#2550).
     BomUnread,
     /// ryuplm finding (a warning): the copies a pattern places can't be
-    /// counted here though its files are sound, so they are missing from
-    /// the BOM: it follows a fill, which only a rebuild knows, or a part
-    /// at a release label (#2550).
+    /// counted here though its files read, so they are missing from the
+    /// BOM: it follows a fill, which ryucad can't do either, or a part at
+    /// a release label (#2550).
     BomUncounted,
     /// Items whose BOM lines name each other in a loop (an error).
     BomCycle,
