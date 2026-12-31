@@ -33,7 +33,7 @@ for word in $ARGS; do
         [ "$(date +%s)" -lt "${DEADLINE:-9999999999}" ] || { echo "$name $m $b round $r SKIPPED: out of time"; continue; }
         # `reopen`: the model with every mesh in the cache.
         [ "$m" = reopen ] || rm -rf "$ZZ_DIR/cache/v1/meshes"
-        wrap=; export ZZ_MADE=$ZZ_DIR/made ZZ_DRAW=; rm -f "$ZZ_MADE"
+        wrap=; export ZZ_MADE=$ZZ_DIR/made ZZ_DRAW=; rm -f "$ZZ_MADE" "$ZZ_MADE.sent"
         case $m in window*) wrap="${XVFB-xvfb-run -a}"; ZZ_DRAW=${m#window} ;; esac
         [ "$m" != looks ] || wrap="${PERF:+sudo -E $PERF record -q -g --call-graph fp -F 299 -o $top/target/perf.data}"
         rec=

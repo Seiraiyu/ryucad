@@ -53,7 +53,8 @@ impl Came {
                 .map_or(0.0, |c| c.0)
         };
         format!(
-            "n {all} t50 {:.2} t90 {:.2} last {:.2}",
+            "n {all} first {:.2} t50 {:.2} t90 {:.2} last {:.2}",
+            at(1.0 / all.max(1) as f64),
             at(0.5),
             at(0.9),
             at(1.0)
@@ -273,6 +274,7 @@ fn zz_load() {
             status(daemon, "VmHWM:") / 1024.0
         );
     }
+    sent();
     println!(
         "RESULT {mode} cpu daemon {:.1} s",
         ticks(daemon) as f64 / 100.0
@@ -398,6 +400,7 @@ fn window(root: &Path, _dir: &Path) {
     };
     let (opened, mut t0, mut came, mut quiet) = (Instant::now(), None, Came::default(), 0);
     let mut last = String::new();
+    let (mut asked_at, mut last_at) = (None, None);
     while quiet < 40 && opened.elapsed() < Duration::from_secs(600) {
         std::thread::sleep(Duration::from_millis(50));
         assert!(child.try_wait().unwrap().is_none(), "the window went");
@@ -415,6 +418,13 @@ fn window(root: &Path, _dir: &Path) {
         if let Some(t0) = t0 {
             came.at(t0.elapsed().as_secs_f64(), n);
         }
+        let now = (ticks(child.id()), daemon_pid(root).map_or(0, ticks));
+        if asked > 0 && asked_at.is_none() {
+            asked_at = Some(now);
+        }
+        if asked > 0 || last_at.is_none() {
+            last_at = Some(now);
+        }
         quiet = if t0.is_some() && asked == 0 && n > 0 {
             quiet + 1
         } else {
@@ -430,18 +440,30 @@ fn window(root: &Path, _dir: &Path) {
         ticks(child.id()) as f64 / 100.0,
         ticks(daemon) as f64 / 100.0
     );
+    let s = |t: Option<(u64, u64)>| t.map(|t| (t.0 as f64 / 100.0, t.1 as f64 / 100.0));
+    println!(
+        "RESULT cpu so far (window, daemon): meshes first asked {:?}, last came {:?}",
+        s(asked_at),
+        s(last_at)
+    );
     println!("RESULT window threads {}", by_thread(child.id()));
     println!("RESULT daemon threads {}", by_thread(daemon));
     for (m, v) in d["timings"]["methods"].as_object().unwrap() {
-        if v["count"].as_u64().unwrap_or(0) > 20 || v["held_ms"].as_f64().unwrap_or(0.0) > 500.0 {
-            println!("RESULT window asked {m} {v}");
-        }
+        println!(
+            "RESULT window asked {m} {} held {:.0} ms publishes {}",
+            v["count"],
+            v["held_ms"].as_f64().unwrap_or(0.0),
+            v["publishes"]
+        );
     }
     if let Ok(f) = std::env::var("ZZ_MADE") {
         let text = std::fs::read_to_string(&f).unwrap_or_default();
         let mut by: std::collections::BTreeMap<String, (usize, f64)> = Default::default();
         for l in text.lines() {
-            let Some((k, ms)) = l.rsplit_once(' ') else { println!("RESULT odd line {l:?}"); continue };
+            let Some((k, ms)) = l.rsplit_once(' ') else {
+                println!("RESULT odd line {l:?}");
+                continue;
+            };
             let e = by.entry(k.to_owned()).or_default();
             e.0 += 1;
             e.1 += ms.parse::<f64>().unwrap();
@@ -456,9 +478,54 @@ fn window(root: &Path, _dir: &Path) {
         );
         let _ = std::fs::remove_file(&f);
     }
+    sent();
     let _ = child.kill();
     let _ = child.wait();
     let _ = client::stop(root);
+}
+
+/// What the daemon sent, by how each line begins.
+fn sent() {
+    let Ok(f) = std::env::var("ZZ_MADE") else {
+        return;
+    };
+    let text = std::fs::read_to_string(f.clone() + ".sent").unwrap_or_default();
+    let mut by: std::collections::BTreeMap<&str, (usize, usize)> = Default::default();
+    for l in text.lines() {
+        let Some((n, k)) = l.split_once(' ') else {
+            continue;
+        };
+        let end = k.char_indices().nth(44).map_or(k.len(), |c| c.0);
+        let e = by.entry(&k[..end]).or_default();
+        e.0 += 1;
+        e.1 += n.parse::<usize>().unwrap_or(0);
+    }
+    let mut v: Vec<_> = by.into_iter().collect();
+    v.sort_by_key(|(_, e)| std::cmp::Reverse(e.1));
+    let all: usize = v.iter().map(|(_, e)| e.1).sum();
+    println!(
+        "RESULT sent {:.2} MB in {} lines",
+        all as f64 / 1e6,
+        text.lines().count()
+    );
+    for (k, (n, b)) in v.iter().take(12) {
+        println!("RESULT sent {n} x {k} {:.3} MB", *b as f64 / 1e6);
+    }
+    let _ = std::fs::remove_file(f + ".sent");
+}
+
+fn daemon_pid(root: &Path) -> Option<u32> {
+    static PID: std::sync::OnceLock<u32> = std::sync::OnceLock::new();
+    if let Some(p) = PID.get() {
+        return Some(*p);
+    }
+    let _ = root;
+    let p = std::fs::read_dir("/proc").ok()?.flatten().find_map(|e| {
+        let p: u32 = e.file_name().to_str()?.parse().ok()?;
+        let exe = std::fs::read_link(e.path().join("exe")).ok()?;
+        (exe.file_name()? == "ryucad").then_some(p)
+    })?;
+    Some(*PID.get_or_init(|| p))
 }
 
 fn gone(pid: u32, root: &Path) {
