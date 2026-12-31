@@ -1,4 +1,4 @@
-X=$1; export RYUCAD_NO_DAEMON=1; D=$(mktemp -d /tmp/c13p7/b2583.XXXX); cd $D; export RYUCAD_CACHE_DIR=$D/c; $X init --no-agents-md >/dev/null
+X=$1; export RYUCAD_NO_DAEMON=1; D=$(mktemp -d /home/stonelyd/rel13p7/tmp/b2583.XXXX); cd $D; export RYUCAD_CACHE_DIR=$D/c; $X init --no-agents-md >/dev/null
 for m in cols rows; do
 python3 - $m > pl <<'P'
 import sys

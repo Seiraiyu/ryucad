@@ -1,7 +1,7 @@
 # round.py <ryucad>: #2504 on a sphere, a cylinder and a torus, with moves off the surface
 import json,math,os,subprocess,sys,tempfile
 from concurrent.futures import ThreadPoolExecutor
-X=os.path.realpath(sys.argv[1]); W=tempfile.mkdtemp(prefix='round.',dir='/tmp/c13p7'); E=dict(os.environ,RYUCAD_NO_DAEMON='1',RAYON_NUM_THREADS='1')
+X=os.path.realpath(sys.argv[1]); W=tempfile.mkdtemp(prefix='round.',dir='/home/stonelyd/rel13p7/tmp'); E=dict(os.environ,RYUCAD_NO_DAEMON='1',RAYON_NUM_THREADS='1')
 dot=lambda a,b:sum(p*q for p,q in zip(a,b)); cr=lambda a,b:(a[1]*b[2]-a[2]*b[1],a[2]*b[0]-a[0]*b[2],a[0]*b[1]-a[1]*b[0])
 L=lambda *t:tuple(sum(k*v[i] for k,v in t) for i in range(3))
 def graze(S,p,n,t,phi,off):

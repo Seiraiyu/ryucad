@@ -1,0 +1,27 @@
+1798705047 2365947 ryucad-app 0.13.6 started: /home/stonelyd/rel13p7/out136/w2281/proj
+1798705047 2365947 WARN winit::platform_impl::linux::x11::xdisplay: error setting XSETTINGS; Xft options won't reload automatically
+1798705047 2365947 WARN winit::platform_impl::linux::x11::util::randr: XRandR reported that the display's 0mm in size, which is certifiably insane
+1798705047 2365947 adapter: llvmpipe (LLVM 22.1.2, 256 bits) (Vulkan)
+1798705047 2365947 WARN egui_wgpu: Software rasterizer detected - loss of performance expected. backend: Vulkan, device_type: Cpu, name: "llvmpipe (LLVM 22.1.2, 256 bits)", driver: "llvmpipe", driver_info: "Mesa 26.2.4-1ubuntu1~26.04.1 (LLVM 22.1.2)", vendor: Mesa (0x10005), subgroup_size: 8..=8, transient_saves_memory: Some(false), limit_bucket: None
+1798705048 2365947 alive: frames 49 (the last began 0 s ago), parts 0/1, meshes 0, asked 0, memory 237 MiB (peak 237 MiB)
+1798705049 2365947 alive: frames 59 (the last began 0 s ago), parts 0/1, meshes 0, asked 0, memory 237 MiB (peak 237 MiB)
+1798705050 2365947 alive: frames 69 (the last began 0 s ago), parts 0/1, meshes 0, asked 0, memory 237 MiB (peak 237 MiB)
+1798705051 2365947 alive: frames 145 (the last began 0 s ago), parts 1/1, meshes 0, asked 8, memory 237 MiB (peak 237 MiB)
+1798705052 2365947 alive: frames 157 (the last began 0 s ago), parts 1/1, meshes 0, asked 0, memory 270 MiB (peak 270 MiB)
+1798705053 2365947 alive: frames 157 (the last began 1 s ago), parts 1/1, meshes 0, asked 0, memory 270 MiB (peak 270 MiB)
+1798705054 2365947 alive: frames 160 (the last began 0 s ago), parts 1/1, meshes 0, asked 0, memory 270 MiB (peak 270 MiB)
+1798705055 2365947 alive: frames 160 (the last began 1 s ago), parts 1/1, meshes 0, asked 0, memory 270 MiB (peak 270 MiB)
+1798705056 2365947 alive: frames 160 (the last began 2 s ago), parts 1/1, meshes 0, asked 0, memory 270 MiB (peak 270 MiB)
+1798705057 2365947 alive: frames 161 (the last began 0 s ago), parts 1/1, meshes 0, asked 0, memory 270 MiB (peak 270 MiB)
+1798705058 2365947 alive: frames 162 (the last began 0 s ago), parts 1/1, meshes 0, asked 0, memory 270 MiB (peak 270 MiB)
+1798705059 2365947 alive: frames 162 (the last began 1 s ago), parts 1/1, meshes 0, asked 0, memory 270 MiB (peak 270 MiB)
+1798705060 2365947 alive: frames 162 (the last began 2 s ago), parts 1/1, meshes 0, asked 0, memory 270 MiB (peak 270 MiB)
+1798705061 2365947 alive: frames 162 (the last began 3 s ago), parts 1/1, meshes 0, asked 0, memory 270 MiB (peak 270 MiB)
+1798705062 2365947 alive: frames 162 (the last began 4 s ago), parts 1/1, meshes 0, asked 0, memory 270 MiB (peak 270 MiB)
+1798705063 2365947 alive: frames 162 (the last began 5 s ago), parts 1/1, meshes 0, asked 0, memory 270 MiB (peak 270 MiB)
+1798705064 2365947 alive: frames 162 (the last began 6 s ago), parts 1/1, meshes 0, asked 0, memory 270 MiB (peak 270 MiB)
+1798705065 2365947 alive: frames 162 (the last began 7 s ago), parts 1/1, meshes 0, asked 0, memory 270 MiB (peak 270 MiB)
+1798705066 2365947 alive: frames 162 (the last began 8 s ago), parts 1/1, meshes 0, asked 0, memory 270 MiB (peak 270 MiB)
+1798705067 2365947 alive: frames 162 (the last began 9 s ago), parts 1/1, meshes 0, asked 0, memory 270 MiB (peak 270 MiB)
+1798705068 2365947 alive: frames 162 (the last began 10 s ago), parts 1/1, meshes 0, asked 0, memory 270 MiB (peak 270 MiB)
+1798705069 2365947 alive: frames 162 (the last began 11 s ago), parts 1/1, meshes 0, asked 0, memory 270 MiB (peak 270 MiB)

@@ -1,0 +1,10 @@
+cols rebuild {"ok":true,"w":[],"e":[]}
+  check {"ok":false,"f":[["mesh_faults","error"],["cannot_check","warning"]]}
+  mass {"ok":false,"v":null,"e":"measure_failed","m":"can't measure cols: can't measure: geometry no measure covers"}
+  stl {"ok":false,"e":"export_mesh_faults"}
+  render {"ok":true,"w":[],"e":null}
+rows rebuild {"ok":true,"w":[],"e":[]}
+  check {"ok":true,"f":[]}
+  mass {"ok":true,"v":{"bound_m3":0.00002539655853212966,"m3":0.00006221229488692915,"value":"62212.29489 mm^3"},"e":null,"m":null}
+  stl {"ok":true,"e":null}
+  render {"ok":true,"w":[],"e":null}

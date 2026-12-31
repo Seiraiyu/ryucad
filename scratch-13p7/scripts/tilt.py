@@ -1,5 +1,5 @@
 import json,math,os,subprocess,sys,tempfile
-X=os.path.realpath(sys.argv[1]);os.chdir(tempfile.mkdtemp(dir='/tmp/c13p7'));E=dict(os.environ,RYUCAD_NO_DAEMON='1',RYUCAD_CACHE_DIR=os.getcwd()+'/c',RAYON_NUM_THREADS='2')
+X=os.path.realpath(sys.argv[1]);os.chdir(tempfile.mkdtemp(dir='/home/stonelyd/rel13p7/tmp'));E=dict(os.environ,RYUCAD_NO_DAEMON='1',RYUCAD_CACHE_DIR=os.getcwd()+'/c',RAYON_NUM_THREADS='2')
 def r(*a):
     p=subprocess.run([X,*a],capture_output=True,text=True,env=E); return json.loads((p.stdout.strip() or p.stderr.strip()).splitlines()[-1])
 r('init','--no-agents-md')

@@ -3,7 +3,7 @@ import json,subprocess,sys,os,math,tempfile
 X=sys.argv[1]; os.environ['RYUCAD_NO_DAEMON']='1'
 R=.03584746616503467; S=(.002895433158304283,.0032331036508861373,.0016910196653428706)
 O=(-.021823376556176874,.011841557357686208,.02215688856096608);x=(-.5739145031527818,.8168800619000149,.05769841887888535);z=(-.5945731504613199,-.4641041959572131,.6565744923810317)
-os.chdir(tempfile.mkdtemp(prefix='b.',dir='/tmp/c13p7'));os.environ['RYUCAD_CACHE_DIR']=os.getcwd()+'/c'
+os.chdir(tempfile.mkdtemp(prefix='b.',dir='/home/stonelyd/rel13p7/tmp'));os.environ['RYUCAD_CACHE_DIR']=os.getcwd()+'/c'
 def r(*a):
     o=subprocess.run([X,*a],capture_output=True,text=True).stdout
     return json.loads(o)

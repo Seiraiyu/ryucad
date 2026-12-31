@@ -1,6 +1,6 @@
 import json,subprocess,sys,os,tempfile
 X=sys.argv[1]; os.environ['RYUCAD_NO_DAEMON']='1'
-os.chdir(tempfile.mkdtemp(prefix='cone.',dir='/tmp/c13p7')); os.environ['RYUCAD_CACHE_DIR']=os.getcwd()+'/c'
+os.chdir(tempfile.mkdtemp(prefix='cone.',dir='/home/stonelyd/rel13p7/tmp')); os.environ['RYUCAD_CACHE_DIR']=os.getcwd()+'/c'
 def r(*a):
     p=subprocess.run([X,*a],capture_output=True,text=True); return json.loads(p.stdout)
 print(r('--version')['result']['commit']); r('init','--no-agents-md')

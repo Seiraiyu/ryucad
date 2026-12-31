@@ -1,0 +1,49 @@
++0.0000 mm sphere, issue repro: cut refused:boolean_failed; join WRONG -3.54 mm3 of box 66.0 +warning; intersect WRONG +3.54 mm3 of box 66.0 silent
++0.0000 mm cylinder 7 nm: cut refused:boolean_failed; join WRONG -5.67 mm3 of box 64.3 +warning; intersect WRONG +5.67 mm3 of box 64.3 silent
++0.0000 mm torus 7 nm: cut refused:body_emptied; join WRONG -222031.17 mm3 of box 64.3 silent; intersect WRONG +222031.17 mm3 of box 64.3 +warning
++0.0000 mm cylinder 13 nm: cut refused:boolean_failed; join WRONG -5.67 mm3 of box 64.3 +warning; intersect WRONG +5.67 mm3 of box 64.3 silent
++0.0000 mm torus 13 nm: cut refused:body_emptied; join WRONG -222031.17 mm3 of box 64.3 silent; intersect WRONG +222031.17 mm3 of box 64.3 +warning
++0.0000 mm cylinder 20 nm: cut refused:boolean_failed; join WRONG -5.67 mm3 of box 64.3 +warning; intersect WRONG +5.67 mm3 of box 64.3 silent
++0.0000 mm torus 20 nm: cut refused:body_emptied; join WRONG -222031.17 mm3 of box 64.3 silent; intersect WRONG +222031.17 mm3 of box 64.3 +warning
++0.0001 mm sphere, issue repro: cut right; join right; intersect right
++0.0001 mm cylinder 7 nm: cut right; join right; intersect right
++0.0001 mm torus 7 nm: cut right; join right; intersect right
++0.0001 mm cylinder 13 nm: cut right; join right; intersect right
++0.0001 mm torus 13 nm: cut right; join right; intersect right
++0.0001 mm cylinder 20 nm: cut right; join right; intersect right
++0.0001 mm torus 20 nm: cut right; join right; intersect right
+-0.0001 mm sphere, issue repro: cut right; join right; intersect right
+-0.0001 mm cylinder 7 nm: cut right; join right; intersect right
+-0.0001 mm torus 7 nm: cut right; join right; intersect right
+-0.0001 mm cylinder 13 nm: cut right; join right; intersect right
+-0.0001 mm torus 13 nm: cut right; join right; intersect right
+-0.0001 mm cylinder 20 nm: cut right; join right; intersect right
+-0.0001 mm torus 20 nm: cut right; join right; intersect right
++0.0010 mm sphere, issue repro: cut right; join right; intersect right
++0.0010 mm cylinder 7 nm: cut right; join right; intersect right
++0.0010 mm torus 7 nm: cut right; join right; intersect right
++0.0010 mm cylinder 13 nm: cut right; join right; intersect right
++0.0010 mm torus 13 nm: cut right; join right; intersect right
++0.0010 mm cylinder 20 nm: cut right; join right; intersect right
++0.0010 mm torus 20 nm: cut right; join right; intersect right
+-0.0010 mm sphere, issue repro: cut right; join right; intersect right
+-0.0010 mm cylinder 7 nm: cut right; join right; intersect right
+-0.0010 mm torus 7 nm: cut right; join right; intersect right
+-0.0010 mm cylinder 13 nm: cut right; join right; intersect right
+-0.0010 mm torus 13 nm: cut right; join right; intersect right
+-0.0010 mm cylinder 20 nm: cut right; join right; intersect right
+-0.0010 mm torus 20 nm: cut right; join right; intersect right
++0.0100 mm sphere, issue repro: cut right; join right; intersect right
++0.0100 mm cylinder 7 nm: cut right; join right; intersect right
++0.0100 mm torus 7 nm: cut right; join right; intersect right
++0.0100 mm cylinder 13 nm: cut right; join right; intersect right
++0.0100 mm torus 13 nm: cut right; join right; intersect right
++0.0100 mm cylinder 20 nm: cut right; join right; intersect right
++0.0100 mm torus 20 nm: cut right; join right; intersect right
+-0.0100 mm sphere, issue repro: cut right; join right; intersect right
+-0.0100 mm cylinder 7 nm: cut right; join right; intersect right
+-0.0100 mm torus 7 nm: cut right; join right; intersect right
+-0.0100 mm cylinder 13 nm: cut right; join right; intersect right
+-0.0100 mm torus 13 nm: cut right; join right; intersect right
+-0.0100 mm cylinder 20 nm: cut right; join right; intersect right
+-0.0100 mm torus 20 nm: cut right; join right; intersect right
