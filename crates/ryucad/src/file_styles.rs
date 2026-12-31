@@ -87,6 +87,15 @@ impl Kept {
         layer
     }
 
+    /// How many colours it holds, for the memory budget
+    /// ([`crate::budget::Fixed`]).
+    pub fn looks(&self) -> u64 {
+        let layers = self.0.values().filter_map(|(_, l)| l.as_ref());
+        layers
+            .map(|l| (l.solids.len() + l.faces.len()) as u64)
+            .sum()
+    }
+
     /// Lets go of the parts `there` says are gone.
     pub fn retain(&mut self, there: impl Fn(&Id) -> bool) {
         self.0.retain(|id, _| there(id));
@@ -842,6 +851,11 @@ pub(crate) mod tests {
         let (first, n) = read(&mut s);
         assert!(n > 0);
         assert_eq!(read(&mut s), (first.clone(), 0));
+        // What is kept counts against the memory budget.
+        s = s.with_budget(1 << 30);
+        s.trim();
+        let fixed = s.budget_status()["fixed"].clone();
+        assert!(fixed["file_looks"].as_u64().unwrap() > 0, "{fixed}");
         // A colour moves its part's revision, not what its file gives it.
         let blue = json!({"entities": [block.as_str()], "colour": "#0000ff"});
         call(&mut s, "appearance.set", blue).unwrap();

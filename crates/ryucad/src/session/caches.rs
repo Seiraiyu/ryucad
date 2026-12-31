@@ -189,6 +189,10 @@ impl Caches {
         &mut self.sections
     }
 
+    pub(crate) fn file_styles(&self) -> &crate::file_styles::Kept {
+        &self.file_styles
+    }
+
     pub(crate) fn file_styles_mut(&mut self) -> &mut crate::file_styles::Kept {
         &mut self.file_styles
     }
