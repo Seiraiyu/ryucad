@@ -959,6 +959,8 @@ impl Session {
             .summaries
             .retain(|id, (key, ..)| current(id, key));
         self.store.budget.retain(|id| live.contains_key(id));
+        let styles = self.caches.file_styles_mut();
+        styles.retain(|id| live.contains_key(id));
         self.caches.changed(Moved::Files);
     }
 

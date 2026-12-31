@@ -290,11 +290,11 @@ impl Layers {
                 .ok()
                 .cloned()
                 .and_then(|r| {
-                    let p = session.project().parts.get(part)?;
-                    Some(crate::file_styles::of_part(p, &r))
+                    let mut kept = std::mem::take(session.caches_mut().file_styles_mut());
+                    let l = session.project().parts.get(part).map(|p| kept.part(p, &r));
+                    *session.caches_mut().file_styles_mut() = kept;
+                    l?
                 })
-                .filter(|f| !f.is_empty())
-                .map(Arc::new)
         };
         self.files.insert(part.clone(), l.clone());
         l
