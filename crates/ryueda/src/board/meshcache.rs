@@ -183,7 +183,12 @@ fn sweep(dir: &Path, unused: Duration) {
             .and_then(|m| m.modified().ok()?.elapsed().ok())
             .is_some_and(|t| t >= unused)
     };
-    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+    let mut all: Vec<_> = std::fs::read_dir(dir).into_iter().flatten().flatten().collect();
+    all.sort_by_key(std::fs::DirEntry::file_name); // k.looks.json before k.mesh
+    if std::env::var("ZZ_ORDER").as_deref() == Ok("mesh") {
+        all.reverse();
+    }
+    for e in all {
         let name = e.file_name().to_string_lossy().into_owned();
         let mesh = match (name.strip_suffix(".mesh"), name.strip_suffix(".looks.json")) {
             (Some(_), _) => e.path(),

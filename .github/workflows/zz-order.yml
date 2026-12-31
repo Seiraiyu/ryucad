@@ -1,0 +1,23 @@
+# Throwaway: #2604's own test on main's own sweep, the listing order forced both ways. Never merged.
+name: zz sweep order
+on:
+  push:
+    branches: [scratch/ryueda-sweep-order]
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  order:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo test -p ryueda --lib --no-run
+      - name: colours listed first passes, mesh listed first fails
+        run: |
+          T=meshes_an_older_ryueda_kept_are_never_read_and_go_once_unused
+          ZZ_ORDER=colours cargo test -p ryueda --lib $T 2>&1 | tee good.txt
+          grep -q '1 passed' good.txt
+          ZZ_ORDER=mesh cargo test -p ryueda --lib $T 2>&1 | tee bad.txt || true
+          grep -q '1 failed' bad.txt
+          grep -q 'assertion failed: !v1.exists() && beside.is_file()' bad.txt
