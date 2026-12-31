@@ -2294,9 +2294,10 @@ fn kicad_copper(text: &str, layer: &str) -> Vec<(String, Rect)> {
         let round = s
             .head()
             .is_some_and(|h| h.ends_with("arc") || h.ends_with("circle"));
-        let span = pts
-            .iter()
-            .flat_map(|a| pts.iter().map(move |b| (a[0] - b[0]).hypot(a[1] - b[1])));
+        let span = pts.iter().flat_map(|a| {
+            pts.iter()
+                .map(move |b| ryu_math::hypot(a[0] - b[0], a[1] - b[1]))
+        });
         let reach = if round { span.fold(0.0, f64::max) } else { 0.0 };
         (pts, wide + reach)
     };
@@ -2331,7 +2332,7 @@ fn kicad_copper(text: &str, layer: &str) -> Vec<(String, Rect)> {
                 let at = s
                     .child("at")
                     .map_or([0.0; 3], |a| [num(a, 0), num(a, 1), num(a, 2)]);
-                let (sin, cos) = at[2].to_radians().sin_cos();
+                let (sin, cos) = ryu_math::sin_cos(at[2].to_radians());
                 let place = |p: [f64; 2]| {
                     [
                         at[0] + p[0] * cos + p[1] * sin,
@@ -2353,7 +2354,7 @@ fn kicad_copper(text: &str, layer: &str) -> Vec<(String, Rect)> {
                         let half = i
                             .child("size")
                             .map_or([0.0; 2], |z| [num(z, 0) / 2.0, num(z, 1) / 2.0]);
-                        let (sin, cos) = own[2].to_radians().sin_cos();
+                        let (sin, cos) = ryu_math::sin_cos(own[2].to_radians());
                         let mut pts = vec![
                             [-half[0], -half[1]],
                             [half[0], -half[1]],
