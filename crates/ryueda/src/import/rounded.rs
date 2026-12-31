@@ -114,9 +114,12 @@ pub fn of_board(name: &Id, bid: &Id, b: &super::model::Board, check: &BoardCheck
         let files = vec![bf::placement_path(bid, occ), fp];
         let at = || ((*path).clone(), pad.clone());
         let (p, n) = at();
-        ends.insert(format!("{r}#hole"), (End::PadDrill(p, n), files.clone()));
+        ends.insert(
+            format!("{}#hole", r.reference),
+            (End::PadDrill(p, n), files.clone()),
+        );
         let (p, n) = at();
-        ends.insert(r.clone(), (End::Pad(p, n), files));
+        ends.insert(r.reference.clone(), (End::Pad(p, n), files));
     }
     let mut out: Vec<Rounded> = short
         .into_iter()
