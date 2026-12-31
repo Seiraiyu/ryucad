@@ -163,6 +163,7 @@ duplicate_id exit 1 "Duplicate ID"
   from str The check finding's ID a review already adopted, under `id` (ryueda 22.F).
 
 not_found exit 1 "Not found"
+  near arr The names nearest the one asked for (KiCad's symbols and libraries), nearest first.
   part str The part asked for.
   pad str The footprint pad asked for, by ID.
   feature str The feature asked for.
@@ -265,6 +266,10 @@ internal exit 4 "Internal error"
   moved any What was moved.
   layer str The layer at fault.
   file str An older spelling of `path`, carried beside it.
+
+app_failed exit 4 "The app didn't open its window"
+  path str The app that was started.
+  exit_code num What it exited with; absent when a signal ended it.
 
 profile_invalid exit 1 "Profile invalid"
   entities arr The sketch entities at fault.
@@ -583,7 +588,9 @@ sch_label_crowded exit 1 "Sch label crowded"
 parts_footprint_ambiguous exit 1 "Parts footprint ambiguous"
   package str The record's package, as it gives it.
   candidates arr The KiCad footprints it maps to, `kicad:<lib>:<name>`, sorted.
-  fix str The `--footprint kicad:…` to give, naming the first candidate.
+  others arr Other makers' names for the same exposed-pad package, `kicad:<lib>:<name>`, sorted.
+  needs_review arr What else the part lacks, each with its `reason`: `no_pin_source` where KiCad has no symbol for it.
+  fix str The flags to give, with no candidate named: only the datasheet's land pattern tells them apart.
 
 parts_package_unmapped exit 1 "Parts package unmapped"
   package str The record's package, as it gives it.
@@ -688,6 +695,15 @@ dwg_bom_missing exit 1 "Dwg BOM missing"
   lint bool Always true: a drawing lint finding.
   points num What the finding takes from its sheet's score.
   fixes arr Op batches for `board document edit` that each fix it.
+
+dwg_part_number_missing exit 1 "Dwg part number missing"
+  board str The board the document is of.
+  document str The board document.
+  sheet str The sheet, by key.
+  parts arr Every fitted part with no part number, by designator.
+  lint bool Always true: a drawing lint finding.
+  points num What the finding takes from its sheet's score.
+  fixes arr Empty: only the designer knows the number.
 
 dwg_field_missing exit 1 "Dwg field missing"
   board str The board the document is of.
@@ -1256,8 +1272,9 @@ swap_not_placed exit 1 "Swap not placed"
 
 site_none exit 1 "Site none"
   searched_nm num How far round its target the search went.
-  tried num How many candidate places it judged.
-  blocked_by arr What blocked the nearest candidate, by board reference, when known.
+  tried num How many candidate places it turned down.
+  blocked arr What stopped them, most frequent first: {code, count, refs}, each place counted once, with up to three references.
+  blocked_by arr The references in `blocked`, in its order.
 
 fanout_none exit 1 "Fanout none"
   considered num How many pads the request named, before those already on a via or track were set aside.
@@ -1281,6 +1298,8 @@ mesher_failed exit 1 "Mesher failed"
   model str The model's BLAKE3 (a STEP file) or `<project>/<part>@<rev>` (a ryucad part).
   error obj ryucad's own error, when it gave one.
   reason str `timeout` (killed past its cap), `spawn` (couldn't be started) or `output` (answered nothing readable), when ryucad gave no error; `too_old` when the ryucad found doesn't know the command (then no `model`).
+  cause str What went wrong behind `spawn` or `output`: the system's error, or what couldn't be read of the answer and how ryucad ended.
+  tries num How many times it was tried, when more than once: a failure that may pass is tried again.
   version str The ryucad found, when it is `too_old` and says its version.
   needed str The first ryucad release that will do, when it is `too_old`.
 
@@ -1799,7 +1818,7 @@ route_blocked exit 1 "Route blocked"
   at arr Where the route can't be made, [x, y] nm.
   fix str What would let the route through.
   searched obj When the search ran and found nothing: how far, `{tried, expanded, windows, repairs, layers, pitch_nm}`, with `best` (`{steps, blocked_by, shortfall?}`, the refused guide that got nearest) when it tried guides, else `enclosed` (`{at, layer, distance_nm, blocked_by}`, where it got nearest the end) (ryueda 24.A).
-  shortfall obj The narrowest gap the route couldn't use (ryueda 23.D): `{between: [A, B], had_nm, needed_nm, width_nm, clearances_nm: [a, b], short_nm}`, A and B by board reference, a drill as its owner's `#hole`.
+  shortfall obj The narrowest gap the route couldn't use (ryueda 23.D): `{between: [A, B], had_nm, needed_nm, width_nm, clearances_nm: [a, b], short_nm}`, A and B by board reference, a drill as its owner's `#hole`. Beside one obstacle (ryueda 27.D): `{between: ["the route", A], had_nm, needed_nm, width_nm, short_nm, layer, what, clearance}`, `needed_nm` the clearance it asks, `what` its `hole`, `copper`, `edge`, `keepout` or `courtyard`, and `clearance` where that comes from.
   vias arr The write's own vias that void another net's reference, when that refused it (ryueda 23.D), by board reference.
   net str The lane's net, when `board lanes` was refused (ryueda 24.B).
   part str Which part of that lane: `entry`, `band` or `exit` (ryueda 24.B).
@@ -2196,6 +2215,29 @@ bom_line_twice exit 1 "BOM line twice"
   line str The line that names the child.
   child str The item its representation places too.
   first str Two own lines alike: the earlier line (#1164).
+
+bom_unread exit 1 "BOM unread"
+  item str The item whose BOM it is.
+  product str The product of the representation.
+  project str The project ID of the representation.
+  part str The representation's part: the assembly or design read.
+  path str The file that can't be read, in the representation's project.
+  format num The file's format, when it is newer than what is read.
+  supported num The newest format read, when the file's is newer.
+  feature str The assembly's feature the file is.
+  child str The placed part the file is of, when it is a line all the same.
+  rev str What it was read at: `working` or a commit.
+  cause obj The reader's own error.
+
+bom_uncounted exit 1 "BOM uncounted"
+  item str The item whose BOM it is.
+  product str The product of the representation.
+  project str The project ID of the representation.
+  part str The representation's part: the assembly read.
+  path str The pattern's file, in the representation's project.
+  feature str The pattern.
+  rev str What it was read at: `working` or a commit.
+  cause obj Why its copies can't be counted, the reader's own error.
 
 bom_cycle exit 1 "BOM cycle"
   item str The first item of the cycle.
@@ -2970,3 +3012,7 @@ ambiguous_ref exit 1 "Ambiguous ref"
 ref_spelling exit 1 "Ref spelling"
   given str The reference as given.
   canonical str The object's own spelling, which it was read as.
+
+busy exit 4 "Busy"
+  pid num The process writing to the project.
+  method str The request it is answering, such as `import.design`.

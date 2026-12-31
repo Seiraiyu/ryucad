@@ -442,13 +442,23 @@ impl Workspace {
     }
 
     /// Fetches what the loaded part `id` is drawn with and lacks: what a
-    /// lost daemon never answered (#2281).
-    pub(super) fn fetch_lacking(&mut self, id: &str) {
+    /// lost daemon never answered (#2281), or a cancel left out (#2574).
+    pub fn fetch_lacking(&mut self, id: &str) {
+        self.model.take_back(id);
         let lacking = self.model.lacking(id);
         if !lacking.is_empty() {
             self.fetch(lacking);
         }
         self.fetch_sketches(id);
+    }
+
+    /// `part`'s meshes were cancelled, as the window asked: said once,
+    /// with a way to load the rest (#2574).
+    pub(super) fn meshes_cancelled(&mut self, part: &str, e: Error) {
+        let now = Instant::now();
+        self.toasts.cancelled(part, now);
+        self.errors.push(e);
+        self.error_at = Some(now);
     }
 
     /// Each of a failed batch's bodies asked for again in a request of
@@ -1046,6 +1056,12 @@ impl Model {
                     fx.fail(e);
                 }
             }
+            // Cancelled: none is asked for again until the person does
+            // (#2574).
+            Err(e) if e.code == Code::Cancelled => {
+                self.leave_out(asked.into_iter().map(|(_, h)| h));
+                fx.then(Then::MeshesCancelled(part, e));
+            }
             // A batch that failed is asked again a body at a time: one
             // body the daemon refuses fails alone (#1661).
             Err(_) if asked.len() > 1 => fx.then(Then::FetchAlone(asked)),
@@ -1080,14 +1096,8 @@ impl Model {
         let Some(instances) = result["instances"].as_object() else {
             return;
         };
-        let triple = |v: &Value| [0, 1, 2].map(|k| v[k].as_f64().unwrap_or_default());
         for (id, i) in instances {
-            let p = &i["pose"];
-            let pose = crate::core::model::Pose::of(
-                triple(&p["origin_m"]),
-                triple(&p["z"]),
-                triple(&p["x"]),
-            );
+            let pose = Pose::from_json(&i["pose"]);
             self.preview.insert((part.to_owned(), id.clone()), pose);
         }
         self.generation += 1;
@@ -1100,6 +1110,7 @@ impl Model {
         self.lost_answers = true;
         self.asked.clear();
         self.mesh_retries.clear();
+        self.left_out.clear();
         self.levels_asked.clear();
         self.sketches_asked.clear();
         self.paths_asked.clear();

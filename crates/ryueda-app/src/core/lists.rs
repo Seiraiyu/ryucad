@@ -6,6 +6,7 @@
 
 use crate::core::activity::{can_redo, can_undo};
 use crate::core::scene::Finding as SheetFinding;
+use ryu_app::icon::{Icon, glyphs::Glyph};
 use ryu_app::people::strings;
 use serde_json::Value;
 use std::collections::BTreeMap;
@@ -33,6 +34,17 @@ pub enum Subject {
     },
     /// Nothing more than the reference and the instructions naming it.
     Other,
+}
+
+/// The icon of a kind of thing on a sheet or a board (ryucad 59.B).
+fn kind_icon(kind: &str) -> Option<Icon> {
+    Some(Icon::Glyph(match kind {
+        "component" | "pin" => Glyph::SchematicComponent,
+        "part" | "pad" => Glyph::Footprint,
+        "net" | "bus" | "label" | "port" | "rail" | "harness" => Glyph::Net,
+        "track" | "via" => Glyph::Track,
+        _ => return None,
+    }))
 }
 
 /// The subject of `reference`, an owner of `kind` (or `pin`).
@@ -103,6 +115,12 @@ impl Properties {
             reference: reference.to_owned(),
             ..Default::default()
         }
+    }
+
+    /// The icon of what is selected, by its kind.
+    pub fn icon(&self) -> Option<Icon> {
+        let (_, kind) = self.rows.iter().find(|(k, _)| k == "Kind")?;
+        kind_icon(kind)
     }
 
     fn row(&mut self, k: &str, v: &Value) {
@@ -556,7 +574,20 @@ impl Findings {
 
     /// Lint, then ERC, then check, each with its rule's words where known.
     pub fn all(&self) -> Vec<Finding> {
-        let lint = self.lint.iter().map(|f| {
+        (0..self.len()).filter_map(|i| self.get(i)).collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.lint.len() + self.erc.len() + self.check.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The `i`th of [`Self::all`], alone: a list asks only those it shows.
+    pub fn get(&self, i: usize) -> Option<Finding> {
+        let lint = |f: &SheetFinding| {
             let (what, why, fix) = f.words.clone().unwrap_or_default();
             Finding {
                 source: "lint",
@@ -569,16 +600,19 @@ impl Findings {
                 fix,
                 rule: f.rule.clone(),
             }
-        });
-        lint.chain(self.erc.iter().cloned())
-            .chain(self.check.iter().cloned())
-            .map(|mut f| {
-                if let Some((what, why, fix)) = self.rules.get(&f.code) {
-                    (f.what, f.why, f.fix) = (what.clone(), why.clone(), fix.clone());
-                }
-                f
-            })
-            .collect()
+        };
+        let (l, e) = (self.lint.len(), self.erc.len());
+        let mut f = if i < l {
+            lint(&self.lint[i])
+        } else if i < l + e {
+            self.erc[i - l].clone()
+        } else {
+            self.check.get(i - l - e)?.clone()
+        };
+        if let Some((what, why, fix)) = self.rules.get(&f.code) {
+            (f.what, f.why, f.fix) = (what.clone(), why.clone(), fix.clone());
+        }
+        Some(f)
     }
 }
 
@@ -604,35 +638,37 @@ pub fn board_words<'a>(
     }
 }
 
-/// The Findings tab's group of the shown board: its title, and each
-/// finding with the words its row leads with (severity, code, and
-/// "waived"), its DRC's, a mandatory lint rule's among them by its rule's
-/// name, and then its lint's, which lead with `lint`.
-pub fn board_group(
-    b: &crate::core::board::Board,
-) -> (String, Vec<(String, crate::core::board::Finding)>) {
+/// The Findings tab's group of the shown board: its title and how many
+/// rows it has ([`board_row`]).
+pub fn board_group(b: &crate::core::board::Board) -> (String, usize) {
     let name = if b.name.is_empty() { &b.id } else { &b.name };
-    let rows = b
-        .findings
-        .iter()
-        .map(|f| {
-            let mut head = format!("{} {}", f.severity, lint_rule_of(f));
-            if f.code == "lint_mandatory" {
-                head.push_str(" mandatory");
-            }
-            if f.waived {
-                head.push_str(" waived");
-            }
-            (head, f.clone())
-        })
-        .chain(b.lint.iter().flat_map(|l| &l.findings).map(|f| {
-            (
-                format!("lint {} {}", f.severity, lint_rule_of(f)),
-                f.clone(),
-            )
-        }))
-        .collect();
-    (format!("Board {name}"), rows)
+    let lint = b.lint.as_ref().map_or(0, |l| l.findings.len());
+    (format!("Board {name}"), b.findings.len() + lint)
+}
+
+/// The `i`th row of a board's group: its finding with the words it leads
+/// with (severity, code, and "waived"), its DRC's, a mandatory lint rule's
+/// among them by its rule's name, and then its lint's, which lead with
+/// `lint`.
+pub fn board_row(
+    b: &crate::core::board::Board,
+    i: usize,
+) -> Option<(String, crate::core::board::Finding)> {
+    if let Some(f) = b.findings.get(i) {
+        let mut head = format!("{} {}", f.severity, lint_rule_of(f));
+        if f.code == "lint_mandatory" {
+            head.push_str(" mandatory");
+        }
+        if f.waived {
+            head.push_str(" waived");
+        }
+        return Some((head, f.clone()));
+    }
+    let f = b.lint.as_ref()?.findings.get(i - b.findings.len())?;
+    Some((
+        format!("lint {} {}", f.severity, lint_rule_of(f)),
+        f.clone(),
+    ))
 }
 
 /// A lasting instruction as the Instructions tile lists it.
@@ -713,6 +749,30 @@ mod tests {
 
     /// #1218: a component's connections in Properties name what each pin
     /// meets; an older daemon's answer falls back to the references.
+    /// Every kind a sheet's scene gives (`ryueda::scene`'s `kind_of`), a
+    /// pin, and every one [`board_kind`] does.
+    #[test]
+    fn what_is_selected_has_its_kind_s_icon() {
+        let mut p = Properties::new("div/r1");
+        assert_eq!(p.icon(), None);
+        p.rows.push(("Kind".into(), "component".into()));
+        assert_eq!(p.icon().unwrap().name(), "schematic-component");
+        for (kinds, icon) in [
+            ("component pin", Some("schematic-component")),
+            ("part pad", Some("footprint")),
+            ("net bus label port rail harness", Some("net")),
+            ("track via", Some("track")),
+            (
+                "instance region note hole pour drawing keepout outline",
+                None,
+            ),
+        ] {
+            for kind in kinds.split(' ') {
+                assert_eq!(kind_icon(kind).map(Icon::name), icon, "{kind}");
+            }
+        }
+    }
+
     #[test]
     fn a_components_pins_are_named() {
         let mut p = Properties::new("div/r1");
@@ -1008,13 +1068,19 @@ mod tests {
             ],
             ..Default::default()
         };
+        let group = |b: &crate::core::board::Board| {
+            let (title, n) = board_group(b);
+            assert!(board_row(b, n).is_none(), "{n} rows and no more");
+            let rows: Vec<_> = (0..n).map(|i| board_row(b, i).unwrap()).collect();
+            (title, rows)
+        };
         // Its lint after them, as `lint` with its rule's words (16.H).
         let mut linted = b.clone();
         linted.lint = Some(crate::core::board::Lint {
             score: 90,
             findings: vec![finding("l1", "pcb_jog", &["b:track/t1"], false)],
         });
-        let (_, rows) = board_group(&linted);
+        let (_, rows) = group(&linted);
         assert_eq!(rows.len(), 4);
         assert_eq!(rows[3].0, "lint error pcb_jog");
         // A user rule's leads with its name and a mandatory one's says so
@@ -1036,7 +1102,7 @@ mod tests {
             by("d1", "drc_clearance", "class:power"),
         ];
         ruled.lint.as_mut().unwrap().findings = vec![by("u1", "lint_rule", "project:passives")];
-        let (_, rows) = board_group(&ruled);
+        let (_, rows) = group(&ruled);
         let heads: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
         assert_eq!(
             heads,
@@ -1054,7 +1120,7 @@ mod tests {
         assert_eq!(words(&rows[1].1), Some(["W", "Y", "F"]));
         assert_eq!(words(&rows[2].1), None);
         assert_eq!(words(&rows[3].1), Some(["W", "Y", "F"]));
-        let (title, rows) = board_group(&b);
+        let (title, rows) = group(&b);
         assert_eq!(title, "Board buck");
         assert_eq!(rows[0].0, "error drc_clearance");
         assert_eq!(rows[1].0, "error drc_clearance waived");

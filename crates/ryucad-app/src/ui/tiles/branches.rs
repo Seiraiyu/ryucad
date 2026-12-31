@@ -3,7 +3,6 @@
 //! one per agent's branch, each previewed and compared.
 
 use crate::core::workspace::Workspace;
-use crate::ui::tiles::conflicts::side;
 use eframe::egui;
 
 /// The repository's branches (design 447): Check out (a dialog first,
@@ -297,5 +296,17 @@ pub(crate) fn preview_conflicts(ui: &mut egui::Ui, v: &serde_json::Value) {
             ui.visuals().warn_fg_color,
             w["message"].as_str().unwrap_or_default(),
         );
+    }
+}
+
+/// A value of a conflict's side, short enough for the panel.
+fn side(v: &serde_json::Value) -> String {
+    let text = match v {
+        serde_json::Value::String(s) => s.clone(),
+        v => v.to_string(),
+    };
+    match text.char_indices().nth(120) {
+        Some((i, _)) => format!("{}…", &text[..i]),
+        None => text,
     }
 }

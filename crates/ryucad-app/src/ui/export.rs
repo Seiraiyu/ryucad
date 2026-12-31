@@ -196,7 +196,10 @@ pub fn dialog(
             let entered = file_row(ui, "Save as", &mut e.path, browse, Browse::Save);
             let typed = !e.path.trim().is_empty();
             go = ui
-                .add_enabled(typed && !e.waiting, egui::Button::new("Export"))
+                .add_enabled(
+                    typed && !e.waiting,
+                    ryu_app::buttons::main(typed && !e.waiting, "Export"),
+                )
                 .clicked()
                 || (entered && typed && !e.waiting);
             if e.waiting {

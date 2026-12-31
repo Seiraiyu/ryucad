@@ -151,6 +151,7 @@ pub fn answer_live(
         _ => None,
     };
     let mut refused = refused;
+    let reads = activity::ReadsOnly::begin(session.root(), mutates || switches);
     let result = match req {
         _ if refused.is_some() => Err(refused.take().expect("checked")),
         Request::MeshGet {
@@ -717,6 +718,7 @@ pub fn answer_live(
     // that is logged too, so `undo` takes it back (design 603). A refused
     // batch wrote nothing, so logs nothing.
     // So is an ensure, which is one batch.
+    reads.end::<crate::Cad>(&method);
     let logged = result.is_ok() || method == "batch" || method == "part.ensure";
     let found = files_before
         .as_ref()
@@ -915,6 +917,32 @@ pub fn prepare_job(
             let got = root
                 .and_then(|r| crate::components::sync::sync(&r, &series, from.as_deref(), &job));
             Box::new(move |s: &mut Session| *s.synced_mut() = Some(got))
+        }));
+    }
+    if let Request::BranchList {} = req {
+        let session = slot.as_ref()?;
+        let root = session.root().to_path_buf();
+        let known = session.caches().apart().clone();
+        return Some(Box::new(move || {
+            let got = crate::branch::count_ahead(&root, known);
+            Box::new(move |s: &mut Session| s.caches_mut().apart_mut().join(got))
+        }));
+    }
+    if let Request::HistoryLog { part, limit } = req {
+        let session = slot.as_mut()?;
+        let known = session.caches_mut().walks_mut().known();
+        let root = session.root().to_path_buf();
+        let part = part.as_deref().map(crate::part::part_id);
+        let part = part.transpose().ok()?;
+        let limit = limit.unwrap_or(crate::git::HISTORY);
+        return Some(Box::new(move || {
+            let part = part.as_ref().map(Id::as_str);
+            let got = crate::git::walk_ahead(&root, &known, part, limit);
+            Box::new(move |s: &mut Session| {
+                if let Some(walk) = got {
+                    s.caches_mut().walks_mut().put(walk);
+                }
+            })
         }));
     }
     let Request::MeshGet {

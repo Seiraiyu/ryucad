@@ -13,8 +13,10 @@
 
 use super::table::{Boundary, Ge, GeId, Member, Table};
 use super::{FaceRef, Fail, face_tolerance};
-use crate::geom::{Box3, Point2, Point3, Surface, Vector2, Vector3};
-use crate::intersect::{Inclusion, Place, face_box, far_in_body, point_in_body_in, point_in_face};
+use crate::geom::{Box3, Curve, Point2, Point3, Surface, Vector2, Vector3};
+use crate::intersect::{
+    Inclusion, Place, edge_distance, face_box, far_in_body, point_in_body_in, point_in_face,
+};
 use crate::split::Piece;
 use crate::tol::{LINEAR_RESOLUTION, Tolerance};
 use crate::topo::{Body, Sense};
@@ -415,6 +417,10 @@ fn group_classes(
     Ok(out)
 }
 
+/// What becomes of a piece of the operand's face with these classes:
+/// dropped, or kept, reversed or not.
+pub(crate) type Keeps<'a> = &'a dyn Fn(usize, &[Option<Class>]) -> Option<bool>;
+
 /// Pieces whose class their own edges contradict, between bodies where a
 /// cone's face reaches the other's box: the first such piece's face, and a
 /// face of the body it was classed against (#2355, #2351).
@@ -433,13 +439,20 @@ fn group_classes(
 /// Nor does a contradiction matter where the piece lies in another tool,
 /// every one of its own edges certified in it: [`super::select`] settles
 /// such a piece by that tool, whatever its other classes are.
+///
+/// `keeps` says what a piece of an operand's face with such classes
+/// becomes: [`super::select`]'s rule.
 pub(crate) fn contradicted(
     ops: &[Body],
     table: &Table,
     pieces: &[Piece],
     classes: &[Vec<Option<Class>>],
+    keeps: Keeps,
     m: &Meter,
 ) -> Option<Fail> {
+    if let Some(f) = beside_loose_ends(ops, table, pieces, classes, keeps, m) {
+        return Some(f);
+    }
     let cones = Cones::of(ops);
     let own = |i: usize| {
         pieces[i]
@@ -507,6 +520,121 @@ pub(crate) fn contradicted(
         };
         (wrong && !settled()).then_some(Fail::Uncertain(pieces[piece].face, face))
     })
+}
+
+/// The refusal where a cut ends inside a piece's face and the piece lies on
+/// both sides of the body that made the cut: some of the cut is missing,
+/// and one point speaks for all of the piece (#2504). A box's edge 10 nm
+/// off a sphere left the sphere's face with such a cut, and the whole
+/// sphere came back, or none of it. A loose end contradicts nothing by
+/// itself: right bodies have them, where what is missing is a sliver.
+/// Nor does a piece on both sides, where the part on the other side is
+/// kept or dropped as the piece is: with several tools, faces of two that
+/// touch along a line can leave such a piece inside a third.
+fn beside_loose_ends(
+    ops: &[Body],
+    table: &Table,
+    pieces: &[Piece],
+    classes: &[Vec<Option<Class>>],
+    keeps: Keeps,
+    m: &Meter,
+) -> Option<Fail> {
+    super::divide::loose_ends(table, pieces)
+        .into_iter()
+        .find_map(|(i, g, by)| {
+            let inside = match classes[i][by.op] {
+                Some(Class::In) => true,
+                Some(Class::Out) => false,
+                Some(Class::On { .. }) | None => return None,
+            };
+            let depth = crate::tol::touch_reach(table.edges[g].tolerance);
+            let own = pieces[i].face.op;
+            // What can't be told contradicts nothing.
+            let lies = |o: usize, x| far_in_body(&ops[o], x, depth, m).unwrap_or(None);
+            let wrong = either_side(ops, table, pieces, i, g).into_iter().any(|x| {
+                if lies(by.op, x).is_none_or(|found| found == inside) {
+                    return false;
+                }
+                let there: Vec<Option<Class>> = classes[i]
+                    .iter()
+                    .enumerate()
+                    .map(|(o, &class)| match class {
+                        Some(_) if o != own => match lies(o, x) {
+                            Some(true) => Some(Class::In),
+                            Some(false) => Some(Class::Out),
+                            None => class,
+                        },
+                        _ => class,
+                    })
+                    .collect();
+                keeps(own, &there) != keeps(own, &classes[i])
+            });
+            wrong.then_some(Fail::Uncertain(pieces[i].face, by))
+        })
+}
+
+/// Points of a piece either side of the cut `g` that ends inside it: a
+/// quarter, half and three quarters along the cut, and from there half the
+/// way to the nearest other arc of the piece or end of the cut, so that no
+/// step leaves the piece it starts in. Each start and each point must be on
+/// the face, by [`point_in_face`]: where another tool swallows both, a cut
+/// may run on past the face's own edge. And points all over a closed face
+/// that only such cuts are on, where it is all one piece.
+fn either_side(ops: &[Body], table: &Table, pieces: &[Piece], i: usize, g: GeId) -> Vec<Point3> {
+    let p = &pieces[i];
+    let e = &table.edges[g];
+    let b = &ops[p.face.op];
+    let surface = &b.surfaces[b.faces[p.face.face].surface];
+    let mut out = Vec::new();
+    let mut uses: BTreeMap<GeId, usize> = BTreeMap::new();
+    for l in &p.loops {
+        if let Boundary::Arcs(arcs) = l {
+            for &(h, _) in arcs {
+                *uses.entry(h).or_default() += 1;
+            }
+        }
+    }
+    // The slit may be too narrow to tell its sides apart.
+    let [[u0, u1], [v0, v1]] = surface.domain();
+    let alone = pieces.iter().filter(|q| q.face == p.face).count() == 1;
+    if alone && uses.values().all(|&n| n == 2) && [u0, u1, v0, v1].iter().all(|x| x.is_finite()) {
+        for [a, c] in [[0.37, 0.41], [0.63, 0.23], [0.13, 0.71], [0.87, 0.59]] {
+            out.push(surface.point(u0 + a * (u1 - u0), v0 + c * (v1 - v0)));
+        }
+    }
+    let on_face = |u, v| {
+        let at = point_in_face(b, p.face.face, Point2::new(u, v));
+        !matches!(at, Ok(Place::Outside) | Err(_))
+    };
+    let ends = e.interval.map(|t| e.curve.point(t));
+    for x in samples(e) {
+        let t = e.curve.project(x).param;
+        let (u, v) = surface.project(x).param;
+        if !on_face(u, v) {
+            continue;
+        }
+        let s = surface.eval(u, v);
+        let across = s.du.cross(s.dv).cross(e.curve.eval(t).d1);
+        let length = across.length();
+        if length == 0.0 || !length.is_finite() {
+            continue;
+        }
+        let room = uses
+            .keys()
+            .filter(|&&h| h != g)
+            .map(|&h| edge_distance(&table.edges[h].curve, table.edges[h].interval, x))
+            .chain(ends.map(|q| q.distance(x)))
+            .fold(f64::INFINITY, f64::min)
+            / 2.0;
+        for side in [1.0, -1.0] {
+            let q = x + across * (side * room / length);
+            let (u, v) = surface.project(q).param;
+            if on_face(u, v) {
+                out.push(surface.point(u, v));
+            }
+        }
+    }
+    out
 }
 
 /// The bodies' boxes, and which bodies a cone of one brings together.
@@ -786,9 +914,31 @@ fn inner_point_at(
         .map(|(_, h)| from(h, at.point))
         .fold(ends, f64::min);
     let step = (length * [1e-2, 1e-3, 1e-4, 3e-3][attempt.min(3)]).min(room * 0.5);
-    let delta = step / speed;
+    let mut delta = step / speed;
     if !delta.is_finite() || delta <= 0.0 {
         return None;
+    }
+    // Nor may it cross the arc's own far side beside its middle: a long
+    // thin oval, or the hairpin a plane cuts from a slender cone, is
+    // narrower than a hundredth of its length, and a step over it landed
+    // outside and spoke for the inside (#2355). Halving the step, some
+    // point of it comes nearer to the far side than half as far as it has
+    // gone, for a far side a third under to a half past it; a quarter of
+    // the way to the nearest such point stays short of the middle.
+    if !matches!(own.curve, Curve::Line(_) | Curve::Circle(_)) {
+        let mut near = None;
+        let mut k = 1.0;
+        while step * k > LINEAR_RESOLUTION {
+            let w = mid + off * (delta * k);
+            let x = surface.point(w.x, w.y);
+            if from(g, x) < 0.5 * x.distance(at.point) {
+                near = Some(k);
+            }
+            k *= 0.5;
+        }
+        if let Some(k) = near {
+            delta *= k / 4.0;
+        }
     }
     let q = mid + off * delta;
     let point = surface.point(q.x, q.y);

@@ -35,6 +35,10 @@ pub struct App {
     titled: Option<String>,
     /// Whether About ryuplm is open (ryueda 19.B).
     pub about: bool,
+    /// Opens a link clicked (#1967); the window tests record it.
+    pub opener: Box<dyn FnMut(&str)>,
+    /// Holds the window's close while a write is unanswered (#2628).
+    closing: ryu_app::closing::Closing,
 }
 
 /// The tile a `view.tile_<id>` toggle opens and closes.
@@ -81,6 +85,8 @@ impl App {
             recent: Vec::new(),
             titled: None,
             about: false,
+            opener: ryu_app::links::opener("ryuplm-app", "RYUPLM_BROWSER"),
+            closing: Default::default(),
         }
     }
 
@@ -203,7 +209,8 @@ impl App {
 
     fn menus(&mut self, ui: &mut egui::Ui) {
         let mut chosen = None;
-        egui::MenuBar::new().ui(ui, |ui| {
+        let (look, open) = (self.look, self.open_name());
+        ryu_app::band::show(ui, look, "ryuplm", &open, |ui| {
             for cat in Category::ALL {
                 let items: Vec<_> = menu(COMMANDS, cat).collect();
                 if items.is_empty() {
@@ -407,17 +414,23 @@ impl App {
         }
     }
 
-    /// The window's title: the catalogue's folder.
-    pub fn title(&self) -> String {
+    /// What is open, as the band says it and the title begins: the
+    /// folder's name; empty when nothing is.
+    pub fn open_name(&self) -> String {
         match &self.screen {
-            Screen::Opened(w) => {
-                let name = w.root.file_name().map_or_else(
-                    || w.root.display().to_string(),
-                    |n| n.to_string_lossy().into_owned(),
-                );
-                format!("{name} — ryuplm")
-            }
-            Screen::Failed(_) => "ryuplm".to_owned(),
+            Screen::Opened(w) => w.root.file_name().map_or_else(
+                || w.root.display().to_string(),
+                |n| n.to_string_lossy().into_owned(),
+            ),
+            Screen::Failed(_) => String::new(),
+        }
+    }
+
+    /// The window's title: what is open, and the app.
+    pub fn title(&self) -> String {
+        match self.open_name() {
+            n if n.is_empty() => "ryuplm".to_owned(),
+            n => format!("{n} — ryuplm"),
         }
     }
 
@@ -451,10 +464,8 @@ impl App {
             self.titled = Some(title);
         }
         self.keys(&ctx);
-        egui::Panel::top("menus").show(ui, |ui| {
-            self.menus(ui);
-            self.people(ui);
-        });
+        self.menus(ui);
+        egui::Panel::top("people").show(ui, |ui| self.people(ui));
         egui::Panel::bottom("status").show(ui, |ui| self.status(ui));
         egui::CentralPanel::default().show(ui, |ui| match &mut self.screen {
             Screen::Failed(e) => {
@@ -465,6 +476,7 @@ impl App {
                 let mut copy = None;
                 let mut b = Behavior {
                     w,
+                    look: self.look,
                     local: &mut self.local,
                     now,
                     copy: &mut copy,
@@ -520,8 +532,20 @@ impl App {
 }
 
 impl eframe::App for App {
+    /// Runs for a hidden window too, which `ui` doesn't.
+    fn logic(&mut self, ctx: &egui::Context, _frame: &mut eframe::Frame) {
+        let writes = self.opened().map(|w| w.writes());
+        self.closing.logic(ctx, writes, Instant::now());
+    }
+
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
+        self.closing.shield(ui.ctx());
         self.frame(ui);
+        let writes = self.opened().map(|w| w.writes());
+        self.closing.window(ui.ctx(), writes, Instant::now());
+        for url in ryu_app::links::clicked(ui.ctx()) {
+            (self.opener)(&url);
+        }
     }
 
     fn on_exit(&mut self) {

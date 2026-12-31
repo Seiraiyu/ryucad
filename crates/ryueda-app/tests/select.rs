@@ -14,10 +14,12 @@ use serde_json::json;
 use std::path::Path;
 use std::time::{Duration, Instant};
 
-fn window(root: &Path) -> Harness<'static, App> {
+/// The window, a frame every `dt` seconds.
+fn window(root: &Path, dt: f32) -> Harness<'static, App> {
     let root = root.to_owned();
     Harness::builder()
         .with_size(egui::vec2(1400.0, 900.0))
+        .with_step_dt(dt)
         .wgpu()
         .build_eframe(move |cc| App::open(&cc.egui_ctx, &root, daemon()))
 }
@@ -47,7 +49,11 @@ fn frames(h: &mut Harness<'static, App>, what: &str, done: impl Fn(&App) -> bool
 }
 
 fn opened(root: &Path) -> Harness<'static, App> {
-    let mut h = window(root);
+    opened_at(root, 0.25)
+}
+
+fn opened_at(root: &Path, dt: f32) -> Harness<'static, App> {
+    let mut h = window(root, dt);
     frames(&mut h, "the navigator", |a| {
         a.opened()
             .is_some_and(|w| w.nav.boards_of("supply").next().is_some())
@@ -332,4 +338,106 @@ fn on_board(h: &Harness<'static, App>, reference: &str) -> egui::Pos2 {
         px,
     );
     rect.left_top() + egui::vec2(q[0] as f32, q[1] as f32)
+}
+
+/// #2016: clicks on one spot of the board step through what is there; a
+/// fast double click fits the board and a fast triple does no more, both
+/// leaving the first click's selection.
+#[test]
+fn clicks_on_one_spot_step_through_what_is_there() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("select-steps");
+    // The person's filter, which another test here narrows to vias.
+    ryueda_app::core::prefs::set("ui.select_filter", json!(null)).unwrap();
+    // Each event is a frame of its own: at 50 ms, a press and a release
+    // are a click fast enough for a double one.
+    let mut h = opened_at(&root, 0.05);
+    let rect = tile(&h).expect("the Board tile");
+    // A pad's middle with the pad, its part and a pour there.
+    let find = |h: &Harness<'static, App>, away: Option<egui::Pos2>| {
+        let b = h.state().opened().unwrap().board.as_ref().unwrap();
+        let (scene, cam) = (b.scene.as_ref().unwrap(), b.camera.unwrap());
+        let visible: Vec<String> = b
+            .layers
+            .visible(scene, b.side)
+            .iter()
+            .map(|l| l.name.clone())
+            .collect();
+        let current = b.layers.current(scene, b.side);
+        let reach = (ryueda_app::ui::canvas::REACH / cam.zoom * 1e6).round() as i64;
+        let px = [f64::from(rect.width()), f64::from(rect.height())];
+        scene
+            .owners
+            .values()
+            .filter(|o| o.kind == "pad")
+            .find_map(|o| {
+                let at = [(o.bbox[0] + o.bbox[2]) / 2, (o.bbox[1] + o.bbox[3]) / 2];
+                let s =
+                    ryueda_app::core::board::stack_at(scene, &visible, current, at, reach, &|_| {
+                        true
+                    });
+                let kinds: Vec<&str> = s.iter().map(|r| scene.owners[r].kind.as_str()).collect();
+                let q = cam.to_screen([at[0] as f64 / 1e6, at[1] as f64 / 1e6], px);
+                let q = rect.min + egui::vec2(q[0] as f32, q[1] as f32);
+                (kinds == ["pad", "part", "pour"]
+                    && rect.shrink(20.0).contains(q)
+                    && away.is_none_or(|a| a.distance(q) > 20.0))
+                .then_some((q, s))
+            })
+            .expect("a pad on a part on a pour")
+    };
+    let (at, there) = find(&h, None);
+    // `n` clicks at once, as fast as clicks come, then a pause.
+    let click = |h: &mut Harness<'static, App>, at: egui::Pos2, n: usize| -> Vec<String> {
+        h.event(egui::Event::PointerMoved(at));
+        h.step();
+        for _ in 0..n {
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton {
+                    pos: at,
+                    button: egui::PointerButton::Primary,
+                    pressed,
+                    modifiers: egui::Modifiers::NONE,
+                });
+            }
+            h.step();
+        }
+        h.run_steps(12);
+        h.state().opened().unwrap().selection.clone()
+    };
+    for want in there.iter().chain(&there[..1]) {
+        assert_eq!(click(&mut h, at, 1), std::slice::from_ref(want));
+    }
+    // Further than a few points, and back: from the first again.
+    click(&mut h, at, 1);
+    let (other, others) = find(&h, Some(at));
+    assert_eq!(click(&mut h, other, 1), [others[0].clone()]);
+    assert_eq!(click(&mut h, at, 1), [there[0].clone()]);
+    // A nudge within them steps on.
+    assert_eq!(
+        click(&mut h, at + egui::vec2(0.5, 0.5), 1),
+        [there[1].clone()]
+    );
+    // Fast ones, the camera first moved off the fit.
+    for n in [2, 3] {
+        let fitted = {
+            let b = h.state_mut().opened_mut().unwrap().board.as_mut().unwrap();
+            let was = b.camera.unwrap();
+            let mut c = was;
+            c.zoom *= 1.25;
+            b.camera = Some(c);
+            was
+        };
+        h.run_steps(8);
+        let (at, there) = find(&h, None);
+        assert_eq!(click(&mut h, at, n), [there[0].clone()], "{n} at once");
+        let now = h.state().opened().unwrap().board.as_ref().unwrap().camera;
+        assert_eq!(now, Some(fitted), "{n} at once fit the board");
+        // The next click starts again from the first thing under it.
+        let (at, there) = find(&h, None);
+        assert_eq!(click(&mut h, at, 1), [there[0].clone()], "after {n}");
+    }
 }

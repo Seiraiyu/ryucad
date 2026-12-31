@@ -1202,14 +1202,32 @@ fn seeded_offset(seed: usize) -> (Body, ryukei::offset::OffsetSpec) {
 /// which nothing looked at the cancel: `global_offset_props`' seed 36 ran
 /// 94 s past its deadline and still answered. Cancelled before it starts
 /// or partway, it stops within a second. And those cells are charged, so
-/// a budget stops it too.
+/// a budget stops it too. Seed 36's own chamfer, 46.9 mm on a rim that
+/// bends 35.3 mm tight, is refused since #2459: this is its wall under one
+/// of 30 mm, offset as far.
 #[test]
 #[cfg_attr(debug_assertions, ignore = "timed, release builds only")]
 fn a_fold_stops_when_cancelled() {
     use ryukei::offset::offset_body_with;
     use std::sync::atomic::Ordering;
     use std::time::{Duration, Instant};
-    let (body, spec) = seeded_offset(36);
+    let mut rng = ryukei_testkit::Lcg::new(0x14d);
+    let bytes: Vec<u8> = (0..64 * 37)
+        .map(|_| (rng.next_u64() >> 56) as u8)
+        .skip(64 * 36 + 1)
+        .collect();
+    let mut case = ryukei_testkit::blend_bytes::blend_case(&bytes).unwrap();
+    for b in &mut case.blends {
+        b.kind =
+            ryukei::blend::BlendKind::Chamfer(ryukei::blend::Chamfer::Equal { distance: 0.03 });
+    }
+    let body = ryukei::blend::blend(OpKey(0x0ff), &case.body, &case.blends)
+        .unwrap()
+        .0;
+    let spec = ryukei::offset::OffsetSpec {
+        distance: -0.023_257_933_899_521_303,
+        faces: Vec::new(),
+    };
     let run = |w: &Work| offset_body_with(OpKey(0x14d0 + 36), &body, &spec, w).map(|_| ());
     for after in [0, 50, 200, 400].map(Duration::from_millis) {
         let flag = AtomicBool::new(after.is_zero());

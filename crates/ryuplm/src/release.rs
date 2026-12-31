@@ -67,10 +67,9 @@ pub fn commit_of(session: &mut Session, rev: &str, item: Option<&str>) -> Result
         .with("param", "rev")
         .with("rev", rev));
     };
-    let id = session
-        .catalogue()
-        .find_part(named)
-        .or_else(|e| Id::parse(named, "item").map_err(|_| e))?;
+    let id = crate::load::or_missing(session.catalogue().find_part(named), |e| {
+        Id::parse(named, "item").map_err(|_| e)
+    })?;
     let path = ryupdm::record::path(&id, label, ryupdm::record::Kind::Release);
     let (_, releases) = history(session)?;
     if let Some(o) = releases.official.get(&path) {
@@ -88,6 +87,34 @@ pub fn commit_of(session: &mut Session, rev: &str, item: Option<&str>) -> Result
             .with("label", label)
             .with("rev", rev),
     )
+}
+
+/// What makes each of `ids`' BOMs incomplete ([`crate::bom::incomplete`]),
+/// at the working files. Representations are looked for only when one of
+/// them has links.
+fn incomplete(
+    session: &Session,
+    ids: &[Id],
+) -> std::collections::BTreeMap<Id, Vec<crate::fault::Fault>> {
+    let cat = session.catalogue();
+    let linking: Vec<&Id> = ids
+        .iter()
+        .filter(|id| cat.items.get(*id).is_some_and(|i| !i.links.is_empty()))
+        .collect();
+    if linking.is_empty() {
+        return Default::default();
+    }
+    let linked = crate::links::linked(cat);
+    let mut reps = crate::bom::disk(session, &[]);
+    linking
+        .into_iter()
+        .map(|id| {
+            let (_, mut f) = crate::bom::of(cat, &linked, id, &mut reps, &crate::reps::At::Working);
+            f.retain(crate::bom::incomplete);
+            (id.clone(), f)
+        })
+        .filter(|(_, f)| !f.is_empty())
+        .collect()
 }
 
 /// The release branch, or nothing official outside a repository.
@@ -303,9 +330,27 @@ pub fn propose(
                 &crate::reps::At::Working,
             )
         });
+    // A BOM short of what a file it can't read places isn't released
+    // (#2550). A link that can't be read at all may only be of a project
+    // that isn't here, and nothing mends copies that can't be counted
+    // here: both are said beside the proposal, not refused.
+    let short = incomplete(session, &ids);
+    let told = |id: &Id, v: &mut Value| {
+        if let Some(f) = short.get(id) {
+            v["findings"] = crate::fault::list(f);
+        }
+    };
     for id in docs.into_iter().chain(items) {
         let next = ryupdm::release::next_for::<Plm>(&files, &config, &records, &releases, id);
-        let p = problems(session, &config, id, &ready_docs, rolled.as_ref());
+        let mut p = problems(session, &config, id, &ready_docs, rolled.as_ref());
+        p.extend(
+            short
+                .get(id)
+                .into_iter()
+                .flatten()
+                .filter(|f| f.is_error())
+                .map(crate::fault::Fault::to_json),
+        );
         let outcome = match next {
             Err(e) => Err(e),
             Ok(_) if !p.is_empty() => Err(not_ready(id, p)),
@@ -328,7 +373,11 @@ pub fn propose(
     if dry_run {
         let mut out: Vec<Value> = ready
             .iter()
-            .map(|(id, n)| json!({"item": id, "kind": kind_of(session, id), "label": n.label, "supersedes": n.supersedes, "ready": true, "problems": []}))
+            .map(|(id, n)| {
+                let mut v = json!({"item": id, "kind": kind_of(session, id), "label": n.label, "supersedes": n.supersedes, "ready": true, "problems": []});
+                told(id, &mut v);
+                v
+            })
             .collect();
         for (id, e) in &refused {
             let problems = match e.code {
@@ -395,6 +444,7 @@ pub fn propose(
             if let Some(a) = ryupdm::release::required(r.part(), &releases) {
                 v["approval"] = a;
             }
+            told(r.part(), &mut v);
             v
         })
         .collect();
@@ -415,10 +465,9 @@ pub fn obsolete(
 ) -> Result<Value> {
     check_expected(session, expected)?;
     // The item may be gone: an ID names it then.
-    let id = session
-        .catalogue()
-        .find_part(item)
-        .or_else(|e| Id::parse(item, "item").map_err(|_| e))?;
+    let id = crate::load::or_missing(session.catalogue().find_part(item), |e| {
+        Id::parse(item, "item").map_err(|_| e)
+    })?;
     let (repo, releases) = history(session)?;
     ryupdm::history::check_folder(repo.prefix())?;
     let files = session.snapshot();
@@ -450,10 +499,9 @@ pub fn obsolete(
 pub fn list(session: &mut Session, item: Option<&str>) -> Result<Value> {
     let id = item
         .map(|s| {
-            session
-                .catalogue()
-                .find_part(s)
-                .or_else(|e| Id::parse(s, "item").map_err(|_| e))
+            crate::load::or_missing(session.catalogue().find_part(s), |e| {
+                Id::parse(s, "item").map_err(|_| e)
+            })
         })
         .transpose()?;
     let (has_repo, releases, missing) = match history(session) {

@@ -213,6 +213,17 @@ mod tests {
     use crate::testing::{call, fresh};
     use serde_json::json;
 
+    /// Whether every see-through line is some body's, once.
+    fn owned(g: &crate::render::Geometry) -> bool {
+        let mut own: Vec<_> = g.xray_bodies.iter().map(|b| b.lines.clone()).collect();
+        own.sort_by_key(|r| r.start);
+        let ends = own.iter().fold(0, |at, r| {
+            assert_eq!(r.start, at);
+            r.end
+        });
+        ends == g.xray_lines.len()
+    }
+
     /// Part `bolt` (a shank), part `plate` (a base and a boss), assembly
     /// `pair` (two bolts) and assembly `frame` (the plate and two pairs).
     fn project() -> (tempfile::TempDir, Session) {
@@ -657,6 +668,7 @@ mod tests {
         let g = scene(true, &[], &[]);
         assert!(g.triangles.is_empty() && g.lines.is_empty());
         assert_eq!((g.xray.len(), g.xray_lines.len()), (faces, edges));
+        assert!(owned(&g));
         // The bolt pointed at is solid whole, and no other.
         let g = scene(true, &[], &[&face]);
         let one = scene(false, &["frame/p1/left"], &[]);
@@ -668,6 +680,85 @@ mod tests {
         assert!(!g.triangles.is_empty() && g.triangles.len() < one.xray.len());
         assert_eq!(g.triangles.len() + g.xray.len(), faces);
         assert!(g.triangles.iter().all(|t| t.color == crate::render::NOTE));
+    }
+
+    /// A whole occurrence pointed at is painted, X-ray or not, and solid
+    /// in X-ray; a sub-assembly's reference is all it places.
+    #[test]
+    fn a_highlight_of_an_occurrence_paints_it_and_keeps_it_solid() {
+        use crate::render::{CHANGED, Geometry, NOTE, Rgb};
+        let (_dir, mut s) = project();
+        let face = {
+            let ask = json!({"part": "bolt", "feature": "shank"});
+            let v = call(&mut s, "inspect", ask).unwrap();
+            let name = v["bodies"][0]["faces"][0]["name"].as_str().unwrap();
+            format!("frame/p1/left/shank/{name}")
+        };
+        let camera = crate::view::frame(
+            [0.0; 3],
+            [1.0; 3],
+            crate::view::StandardView::Iso,
+            crate::view::DEFAULT_PROJECTION,
+        );
+        let mut scene =
+            |xray: bool, through: &[&str], highlight: &[&str], shown: &[&str]| -> Geometry {
+                let mut ask = crate::scene::RenderAsk::pick(
+                    "frame",
+                    camera.clone(),
+                    Vec::new(),
+                    Default::default(),
+                );
+                (ask.pick, ask.xray, ask.labels) = (false, xray, true);
+                ask.see_through = set(through);
+                ask.highlight = highlight.iter().map(|h| h.to_string()).collect();
+                let shown = (shown.iter())
+                    .map(|e| crate::live::Highlight {
+                        entities: vec![crate::entity::EntityRef::parse(e).unwrap()],
+                        style: crate::live::Style::Changed,
+                        label: Some("new".into()),
+                    })
+                    .collect();
+                crate::scene::render_scene(&mut s, None, shown, ask)
+                    .unwrap()
+                    .g
+            };
+        let painted = |g: &Geometry, c: Rgb| g.triangles.iter().filter(|t| t.color == c).count();
+        let all = scene(false, &[], &[], &[]);
+        let faces = all.triangles.len();
+        assert_eq!(painted(&all, NOTE), 0);
+        let one = scene(false, &["frame/p1/left"], &[], &[]).xray.len();
+        let both = scene(false, &["frame/p1/left", "frame/p1/right"], &[], &[])
+            .xray
+            .len();
+        assert!(one > 0 && both == 2 * one && both < faces);
+        // Painted whole, the rest as ever, and labelled once.
+        let g = scene(false, &[], &["frame/p1/left"], &[]);
+        assert_eq!((painted(&g, NOTE), g.triangles.len()), (one, faces));
+        assert_eq!(g.lines.len(), all.lines.len());
+        assert_eq!(g.labels.len(), 1);
+        assert_eq!(g.labels[0].text, "p1/left");
+        // In X-ray it alone is solid, its lines too.
+        let g = scene(true, &[], &["frame/p1/left"], &[]);
+        assert_eq!((painted(&g, NOTE), g.triangles.len()), (one, one));
+        assert_eq!(g.xray.len(), faces - one);
+        assert!(!g.lines.is_empty() && !g.xray_lines.is_empty());
+        // A sub-assembly's reference: all under it, labelled once.
+        let g = scene(true, &[], &["frame/p1"], &[]);
+        assert_eq!((painted(&g, NOTE), g.triangles.len()), (both, both));
+        assert_eq!(g.labels.len(), 1);
+        // A participant's, with its style and label; the nearer wins.
+        let g = scene(true, &[], &["frame/p1"], &["frame/p1/left"]);
+        assert_eq!((painted(&g, NOTE), painted(&g, CHANGED)), (one, one));
+        assert!(g.labels.iter().any(|l| l.text == "new"));
+        // A face's own mark goes over it.
+        let g = scene(true, &[], &["frame/p1/left"], &[&face]);
+        let on = painted(&g, CHANGED);
+        assert!(on > 0 && painted(&g, NOTE) + on == one);
+        // Asked for by name it is see-through all the same, in its colour.
+        let g = scene(true, &["frame/p1/left"], &["frame/p1/left"], &[]);
+        assert!(g.triangles.is_empty());
+        let clear = |t: &&crate::render::Glass| t.triangle.color == NOTE;
+        assert_eq!(g.xray.iter().filter(clear).count(), one);
     }
 
     /// A tapped hole's rings and a hidden solid follow their body.
@@ -722,6 +813,7 @@ mod tests {
         assert_eq!((rings(&g.lines), rings(&g.xray_lines)), (2, 0));
         let g = scene(&["p/b"], &[]);
         assert_eq!((rings(&g.lines), rings(&g.xray_lines)), (0, 2));
+        assert!(owned(&g), "the thread's rings too");
         assert_eq!(g.triangles.len(), 12, "the far box, solid");
         let g = scene(&["p/b"], &["p/b"]);
         assert!(g.xray.is_empty() && g.xray_lines.is_empty());
@@ -740,6 +832,41 @@ mod tests {
         assert_eq!(v["refs"].as_array().unwrap().len(), 20);
         assert_eq!(v["more"], 5);
         assert!(v["message"].as_str().unwrap().contains(" and 5 more; name"));
+    }
+
+    /// With two people about, whose window a render means isn't known: it
+    /// draws, and says nothing until one is named.
+    #[test]
+    fn a_plain_render_with_two_people_says_nothing_of_x_ray() {
+        use crate::live::{CadLive, Kind, Live};
+        let (dir, s) = project();
+        let r = dir.path();
+        drop(s);
+        let mut live = Live::new();
+        let ann = live.hello(Kind::Human, Some("ann"), None).unwrap();
+        live.hello(Kind::Human, Some("bob"), None).unwrap();
+        live.set_xray(&ann, true, BTreeSet::new()).unwrap();
+        let mut slot = Some(Session::open(r).unwrap());
+        let mut ask = |me: Option<&str>, m: &str, v: serde_json::Value| {
+            let req = crate::proto::Request::from_rpc(m, Some(v)).unwrap();
+            crate::server::handle_safely(&mut slot, Some(&mut live), me, r, req).unwrap()
+        };
+        let small = json!({"part": "frame", "width": 64, "height": 48});
+        let plain = ask(None, "render", small.clone());
+        assert!(plain.result["warnings"].is_null(), "{}", plain.result);
+        assert!(plain.binary.is_some_and(|b| !b.is_empty()));
+        // Named, a render is from that person's camera.
+        ask(
+            Some(&ann),
+            "camera.set",
+            json!({"view": "iso", "part": "frame"}),
+        );
+        let mut named = small;
+        named["participant"] = json!(ann);
+        let named = ask(None, "render", named);
+        let w = &named.result["warnings"];
+        assert_eq!(w[0]["code"], "render_window_xray", "{w}");
+        assert_eq!(w[0]["participant"], ann.as_str());
     }
 
     #[test]

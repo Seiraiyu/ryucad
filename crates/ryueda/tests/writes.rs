@@ -36,6 +36,10 @@ const ALLOWED: &[(&str, &str)] = &[
         "parts.rs",
         "the parts cache: a downloaded model that doesn't parse is removed from it",
     ),
+    (
+        "client.rs",
+        "`open`'s file of what the app says on stderr, in the run folder (#1904)",
+    ),
     ("si/cache.rs", "the SI results cache, outside the project"),
     (
         "board/meshcache.rs",

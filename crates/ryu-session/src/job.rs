@@ -162,6 +162,25 @@ impl Inner {
     }
 }
 
+/// Where a request waits, for tests of what interrupts it: `check:<path>`
+/// at its first boundary, `write:<path>` as it begins writing. It makes the
+/// file and goes on once that is gone, or, at a boundary, once cancelled.
+pub const TEST_PAUSE_VAR: &str = "RYU_SESSION_TEST_PAUSE";
+
+fn pause(at: &str, over: impl Fn() -> bool) {
+    let Ok(v) = std::env::var(TEST_PAUSE_VAR) else {
+        return;
+    };
+    let Some(path) = v.strip_prefix(at).and_then(|v| v.strip_prefix(':')) else {
+        return;
+    };
+    let path = std::path::Path::new(path);
+    std::fs::write(path, "").expect("the test's file");
+    while path.exists() && !over() {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
 fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
     m.lock().unwrap_or_else(|p| p.into_inner())
 }
@@ -257,7 +276,9 @@ impl Job {
         let Some(i) = self.inner.as_deref() else {
             return Ok(());
         };
-        i.checks.fetch_add(1, Ordering::SeqCst);
+        if i.checks.fetch_add(1, Ordering::SeqCst) == 0 {
+            pause("check", || self.is_cancelled());
+        }
         if !self.is_cancelled() {
             return Ok(());
         }
@@ -292,8 +313,10 @@ impl Job {
     /// The request is about to write its first file: from now on a cancel
     /// is ignored, and [`Job::ignored`] says whether one came.
     pub fn writing(&self) {
-        if let Some(i) = self.inner.as_deref() {
-            i.writing.store(true, Ordering::SeqCst);
+        if let Some(i) = self.inner.as_deref()
+            && !i.writing.swap(true, Ordering::SeqCst)
+        {
+            pause("write", || false);
         }
     }
 

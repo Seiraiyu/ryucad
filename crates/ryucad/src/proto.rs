@@ -1295,6 +1295,10 @@ pub enum Request {
         part: String,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         process: Option<String>,
+        /// `milled` or `turned` for `cnc`, `powder` or `filament` for
+        /// `print`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        method: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         material: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1305,6 +1309,32 @@ pub enum Request {
         note: Option<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         expected_revision: Option<String>,
+    },
+    /// Judges a part, or every part that states a process, against what
+    /// its process can make (ryumfg 1): limits from a profile, each with
+    /// its page and date.
+    #[serde(rename = "mfg.check")]
+    MfgCheck {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        part: Option<String>,
+        /// Tried in place of `manufacture.json`'s, saved nowhere.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        process: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        method: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        profile: Option<String>,
+        /// Every face and hole of each finding, not the first ten.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        all: bool,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        rev: Option<String>,
+    },
+    /// The manufacturing profiles, or one with every limit it judges by.
+    #[serde(rename = "mfg.profiles")]
+    MfgProfiles {
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
     },
     /// Writes the record of a part's next revision, as a proposal.
     #[serde(rename = "release.propose")]
@@ -2056,7 +2086,9 @@ pub enum Request {
     /// density, mass and the inertia tensor about the centre with its
     /// principal moments and axes; per part, its solids, material and
     /// mass. `tolerance` is the relative agreement the integration
-    /// reaches (1e-9). A part with a failing feature is weighed as the last
+    /// reaches (1e-9). An imported reference is weighed from its display
+    /// mesh, which `tolerance` doesn't change: the answer says so with a
+    /// `mass_estimated` warning. A part with a failing feature is weighed as the last
     /// shape that built, with a `feature_failed` warning.
     #[serde(rename = "mass")]
     Mass {
@@ -3290,7 +3322,7 @@ pub enum Request {
         width: Option<u32>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         height: Option<u32>,
-        /// Entities to point out, drawn as notes.
+        /// Entities or whole occurrences to point out, drawn as notes.
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         highlight: Vec<String>,
         /// Draw edges and silhouettes (default true).
@@ -3468,84 +3500,204 @@ impl Request {
         self.to_value()["params"].take()
     }
 
-    /// Whether the request writes the project's files.
+    /// Whether the request writes the project's files. Each says so here, by
+    /// name, so that a new one can't be left out; a debug build, and so every
+    /// test, fails one that says it doesn't and does
+    /// (`ryu_session::activity::ReadsOnly`).
     pub fn mutates(&self) -> bool {
-        if let Request::Assuming { request, .. } = self {
-            return request.mutates();
-        }
-        if let Request::ConfigSet { key, .. } = self {
-            return crate::config::scope_of(key).is_ok_and(|s| s == crate::config::Scope::Project);
-        }
-        matches!(
-            self,
+        match self {
+            Request::Assuming { request, .. } => request.mutates(),
+            Request::ConfigSet { key, .. } => {
+                crate::config::scope_of(key).is_ok_and(|s| s == crate::config::Scope::Project)
+            }
+            // A dry run writes nothing.
+            Request::FeatureAdd { dry_run, .. }
+            | Request::FeatureEdit { dry_run, .. }
+            | Request::ComponentsPlace { dry_run, .. }
+            | Request::FastenersPlace { dry_run, .. }
+            | Request::ComponentsUpdate { dry_run, .. }
+            | Request::DepsUpdate { dry_run, .. }
+            | Request::InsertUpdate { dry_run, .. }
+            | Request::DrawingLayout { dry_run, .. }
+            | Request::ReleasePropose { dry_run, .. }
+            | Request::Import { dry_run, .. }
+            | Request::Batch { dry_run, .. } => !dry_run,
             Request::ProjectInit { .. }
-                | Request::PartCreate { .. }
-                | Request::PartDelete { .. }
-                | Request::PartEnsure { .. }
-                // A dry run reads the model without taking the write lock.
-                | Request::FeatureAdd { dry_run: false, .. }
-                | Request::FeatureEdit { dry_run: false, .. }
-                | Request::FeatureDelete { .. }
-                | Request::FeatureMove { .. }
-                | Request::ParamSet { .. }
-                | Request::ParamDelete { .. }
-                | Request::ParamRename { .. }
-                | Request::PdmInit { .. }
-                | Request::PdmNewId { .. }
-                | Request::PdmConfigure { .. }
-                | Request::PropsSet { .. }
-                | Request::ManufactureSet { .. }
-                | Request::ComponentsPlace { dry_run: false, .. }
-                | Request::FastenersPlace { dry_run: false, .. }
-                | Request::ComponentsUpdate { dry_run: false, .. }
-                | Request::BomRenumber { .. }
-                | Request::MaterialsSet { .. }
-                | Request::MaterialsDelete { .. }
-                | Request::AppearanceSet { .. }
-                | Request::AppearanceClear { .. }
-                | Request::DepsAdd { .. }
-                | Request::DepsUpdate { dry_run: false, .. }
-                | Request::InsertUpdate { dry_run: false, .. }
-                | Request::DepsRemove { .. }
-                | Request::ViewSave { .. }
-                | Request::ViewDelete { .. }
-                | Request::ViewRename { .. }
-                | Request::ExplodeSave { .. }
-                | Request::ExplodeDelete { .. }
-                | Request::MotionSave { .. }
-                | Request::MotionDelete { .. }
-                | Request::DrawingCreate { .. }
-                | Request::DrawingEdit { .. }
-                | Request::DrawingDelete { .. }
-                | Request::DrawingRename { .. }
-                | Request::DrawingLayout { dry_run: false, .. }
-                | Request::DrawingLintConfigure { .. }
-                | Request::AnnotationPropose { .. }
-                | Request::AnnotationApply { .. }
-                | Request::AnnotationCreate { .. }
-                | Request::AnnotationReply { .. }
-                | Request::AnnotationClaim { .. }
-                | Request::AnnotationResolve { .. }
-                | Request::AnnotationReject { .. }
-                | Request::AnnotationReopen { .. }
-                | Request::AnnotationEdit { .. }
-                | Request::AnnotationDelete { .. }
-                | Request::MeasureSave { .. }
-                | Request::MeasureEdit { .. }
-                | Request::MeasureDelete { .. }
-                | Request::ReleasePropose { dry_run: false, .. }
-                | Request::Import { dry_run: false, .. }
-                | Request::ImportConvert { .. }
-                | Request::ReleaseObsolete { .. }
-                | Request::ReleaseSync { .. }
-                | Request::SketchEdit { .. }
-                | Request::AssemblyMove { .. }
-                | Request::Undo { .. }
-                | Request::Redo { .. }
-                | Request::DoctorRepair { .. }
-                | Request::MergeResolve { .. }
-                | Request::Batch { dry_run: false, .. }
-        )
+            | Request::PartCreate { .. }
+            | Request::PartDelete { .. }
+            | Request::PartEnsure { .. }
+            | Request::FeatureDelete { .. }
+            | Request::FeatureMove { .. }
+            | Request::ParamSet { .. }
+            | Request::ParamDelete { .. }
+            | Request::ParamRename { .. }
+            | Request::PdmInit { .. }
+            | Request::PdmNewId { .. }
+            | Request::PdmConfigure { .. }
+            | Request::PropsSet { .. }
+            | Request::ManufactureSet { .. }
+            | Request::BomRenumber { .. }
+            | Request::MaterialsSet { .. }
+            | Request::MaterialsDelete { .. }
+            | Request::AppearanceSet { .. }
+            | Request::AppearanceClear { .. }
+            | Request::DepsAdd { .. }
+            | Request::DepsRemove { .. }
+            | Request::ViewSave { .. }
+            | Request::ViewDelete { .. }
+            | Request::ViewRename { .. }
+            | Request::ExplodeSave { .. }
+            | Request::ExplodeDelete { .. }
+            | Request::MotionSave { .. }
+            | Request::MotionDelete { .. }
+            | Request::DrawingCreate { .. }
+            | Request::DrawingEdit { .. }
+            | Request::DrawingDelete { .. }
+            | Request::DrawingRename { .. }
+            | Request::DrawingLintConfigure { .. }
+            | Request::AnnotationPropose { .. }
+            | Request::AnnotationApply { .. }
+            | Request::AnnotationCreate { .. }
+            | Request::AnnotationReply { .. }
+            | Request::AnnotationClaim { .. }
+            | Request::AnnotationResolve { .. }
+            | Request::AnnotationReject { .. }
+            | Request::AnnotationReopen { .. }
+            | Request::AnnotationEdit { .. }
+            | Request::AnnotationDelete { .. }
+            | Request::MeasureSave { .. }
+            | Request::MeasureEdit { .. }
+            | Request::MeasureDelete { .. }
+            | Request::ImportConvert { .. }
+            | Request::ReleaseObsolete { .. }
+            | Request::ReleaseSync { .. }
+            | Request::SketchEdit { .. }
+            | Request::AssemblyMove { .. }
+            | Request::Undo { .. }
+            | Request::Redo { .. }
+            | Request::DoctorRepair { .. }
+            | Request::MergeResolve { .. } => true,
+            // It rewrites the project's files, but as no undoable change:
+            // [`Request::needs`] names it apart.
+            Request::BranchSwitch { .. } => false,
+            // These read.
+            Request::ProjectInfo { .. }
+            | Request::PartList { .. }
+            | Request::FeatureList { .. }
+            | Request::FeatureShow { .. }
+            | Request::FeatureTypes { .. }
+            | Request::ParamList { .. }
+            | Request::PdmConfig { .. }
+            | Request::PropsGet { .. }
+            | Request::MfgCheck { .. }
+            | Request::MfgProfiles { .. }
+            | Request::BomGet { .. }
+            | Request::BomDiff { .. }
+            | Request::BomWhereUsed { .. }
+            | Request::ReleaseList { .. }
+            | Request::ReleaseCheck { .. }
+            | Request::ReleasePackage { .. }
+            | Request::ReleasePackageVerify { .. }
+            | Request::ManufacturePackage { .. }
+            | Request::SketchSolve { .. }
+            | Request::SketchGet { .. }
+            | Request::PathGet { .. }
+            | Request::SweepGet { .. }
+            | Request::AssemblySolve { .. }
+            | Request::AssemblySweep { .. }
+            | Request::AssemblyTree { .. }
+            | Request::FormsList { .. }
+            | Request::HolesList { .. }
+            | Request::HolesCheck { .. }
+            | Request::FastenersList { .. }
+            | Request::FastenersCheck { .. }
+            | Request::ComponentsFamilies { .. }
+            | Request::ComponentsSync { .. }
+            | Request::ComponentsSources { .. }
+            | Request::ComponentsSearch { .. }
+            | Request::ComponentsShow { .. }
+            | Request::StandardsList { .. }
+            | Request::HoleDerive { .. }
+            | Request::Interference { .. }
+            | Request::Measure(..)
+            | Request::MeasureHide { .. }
+            | Request::MeasureList { .. }
+            | Request::MeasureGet { .. }
+            | Request::Clearance { .. }
+            | Request::SheetGet { .. }
+            | Request::Envelope { .. }
+            | Request::FeatureFacesGet { .. }
+            | Request::BlendsGet { .. }
+            | Request::FlatGet { .. }
+            | Request::Mass { .. }
+            | Request::DepsFetch { .. }
+            | Request::DepsList { .. }
+            | Request::DepsParts { .. }
+            | Request::DepsOutdated { .. }
+            | Request::DepsUses { .. }
+            | Request::EquationsList { .. }
+            | Request::MaterialsList { .. }
+            | Request::AppearanceGet { .. }
+            | Request::ImportReport { .. }
+            | Request::Export { .. }
+            | Request::Rebuild { .. }
+            | Request::Inspect { .. }
+            | Request::CheckFormat { .. }
+            | Request::Check { .. }
+            | Request::Diff { .. }
+            | Request::MergeStatus { .. }
+            | Request::MergePreview { .. }
+            | Request::WorktreeList { .. }
+            | Request::BranchList { .. }
+            | Request::DaemonStatus { .. }
+            | Request::RequestCancel { .. }
+            | Request::SessionHello { .. }
+            | Request::ParticipantList { .. }
+            | Request::Subscribe { .. }
+            | Request::SelectionGet { .. }
+            | Request::SelectionSet { .. }
+            | Request::CameraGet { .. }
+            | Request::CameraSet { .. }
+            | Request::ViewList { .. }
+            | Request::CompareGet { .. }
+            | Request::CompareSet { .. }
+            | Request::ViewFocus { .. }
+            | Request::ViewFollow { .. }
+            | Request::ParticipantMode { .. }
+            | Request::VisibilitySet { .. }
+            | Request::XraySet { .. }
+            | Request::ExplodeList { .. }
+            | Request::MotionList { .. }
+            | Request::MotionFrames { .. }
+            | Request::DrawingList { .. }
+            | Request::DrawingGet { .. }
+            | Request::DrawingDescribe { .. }
+            | Request::DrawingRender { .. }
+            | Request::DrawingExport { .. }
+            | Request::DrawingLint { .. }
+            | Request::AnnotationList { .. }
+            | Request::AnnotationShow { .. }
+            | Request::ExplodeShow { .. }
+            | Request::MotionShow { .. }
+            | Request::SectionGet { .. }
+            | Request::SectionSet { .. }
+            | Request::HighlightSet { .. }
+            | Request::HighlightClear { .. }
+            | Request::ActivityLog { .. }
+            | Request::ConfigGet { .. }
+            | Request::CacheStats { .. }
+            | Request::CacheClear { .. }
+            | Request::CacheLogin { .. }
+            | Request::CacheLogout { .. }
+            | Request::CacheWarm { .. }
+            | Request::HistoryLog { .. }
+            | Request::MeshGet { .. }
+            | Request::Render { .. }
+            | Request::Doctor { .. }
+            | Request::ActivitySet { .. }
+            | Request::AppOpen { .. }
+            | Request::DaemonShutdown { .. } => false,
+        }
     }
 
     /// The modes a human participant must be in to send this request:
@@ -3563,6 +3715,12 @@ impl Request {
         } else {
             None
         }
+    }
+
+    /// Whether the request writes anything of the project's: a change, an
+    /// annotation, or a branch switched to.
+    pub fn writes(&self) -> bool {
+        self.needs().is_some()
     }
 
     /// Whether the request writes only annotations: what View mode
@@ -3997,6 +4155,7 @@ mod tests {
             Request::ManufactureSet {
                 part: "p".into(),
                 process: Some("cnc".into()),
+                method: None,
                 material: Some(String::new()),
                 finish: None,
                 colour: None,

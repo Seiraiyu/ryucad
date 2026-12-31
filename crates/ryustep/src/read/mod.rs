@@ -153,6 +153,9 @@ pub struct Opened {
     /// Its styled items, read the first time they are asked for
     /// ([`crate::styles`]): a file opened to build bodies never reads them.
     pub(crate) styles: std::sync::OnceLock<crate::styles::Styles>,
+    /// Its context dependent styles, resolved when first asked for: each
+    /// is looked up among the bodies of the product it styles.
+    pub(crate) occurrence_styles: std::sync::OnceLock<Vec<crate::styles::OccurrenceStyle>>,
     /// Its materials and attributes, read the first time they are asked
     /// for ([`crate::properties`], design 448 plan 24.C).
     pub(crate) properties: std::sync::OnceLock<crate::properties::Properties>,
@@ -224,6 +227,7 @@ pub fn open(bytes: &[u8]) -> Result<Opened, StepError> {
         entities,
         census,
         styles: std::sync::OnceLock::new(),
+        occurrence_styles: std::sync::OnceLock::new(),
         properties: std::sync::OnceLock::new(),
     })
 }

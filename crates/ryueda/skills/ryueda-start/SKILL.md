@@ -23,7 +23,7 @@ Repeat after every few writes:
 1. **Write.** One change per command: `component add`, `connect`, `board place`, `board route`.
 2. **Check.** `ryueda check` covers files and ERC; its answer's `passed` is `false` on any error, and it exits 1. On a board, also run `ryueda board drc main --brief`.
 3. **Look.** Render, then open the PNG and look at it: `ryueda render --out sheet.png` for a schematic, `ryueda board render main --out board.png` for a board. A check can pass on a picture a person would reject.
-4. **A person can watch.** `ryueda open` shows the project live in the desktop app.
+4. **A person can watch.** `ryueda open` shows the project live in the desktop app; `app_failed` says why no window came.
 
 Many writes at once: `ryueda batch ops.jsonl` runs them as one write, judged at its end, one undo. A script: `ryueda session --stdio` takes one JSON-RPC request a line. See [daemon and live](references/daemon-and-live.md).
 
@@ -82,7 +82,7 @@ Every command takes every form ryueda prints for a thing, and answers the one it
 
 ## Safety
 
-- **`--dry-run`.** Every write takes it, `undo` and `redo` too: it answers what the write would do and writes nothing. Its `checks.boards` is each board's DRC delta (`drc.added`), and `checks.erc` each design's ERC delta. On a read it is refused (`invalid_param`).
+- **`--dry-run`.** Every write takes it, `undo` and `redo` too: it answers what the write would do and writes nothing. Its `checks.boards` is each board's DRC delta (`drc.added`; `drc.added_errors` counts its errors), and `checks.erc` each design's ERC delta. On a read it is refused (`invalid_param`).
 - **Writes that add DRC errors are refused.** Any write that adds a DRC error to a board (a placement overlapping another part, a footprint edit shorting two nets, a pin moved onto copper of another net) is refused with `route_blocked`, its `findings` and the `board`, and nothing is written. Unrouted nets and unplaced parts don't count. `--allow-errors` writes it anyway and lists what it let through in `allowed`; use it only for an error a later write settles. Rules, waivers, presets, imports and envelopes are never refused: `board drc` reports what they find.
 - **`ryueda undo`, `ryueda redo` and `ryueda history`.** Every write is one undo step. They work through the project's daemon (it starts by itself). Under `--no-daemon` or `RYUEDA_NO_DAEMON=1` they are refused with `no_live_session`, so keep the daemon if you want undo.
 - **`--expect <revision>`.** A write is refused with `conflict` if the files changed since you read them. Use it when a person or another agent works on the same project.

@@ -58,7 +58,7 @@ curl -fsSL https://github.com/Seiraiyu/ryucad/releases/latest/download/install.s
 irm https://github.com/Seiraiyu/ryucad/releases/latest/download/install.ps1 | iex
 ```
 
-`RYUCAD_VERSION=v0.13.5` picks a version and `RYUCAD_HOME` a folder other than `~/.ryucad`. `RYUCAD_NO_MODIFY_PATH=1` leaves your shell profile, Git's config and the desktop alone, and `RYUCAD_NO_APP=1` installs only the command. The Python client is `pip install ryucad`, which needs `ryucad` installed.
+`RYUCAD_VERSION=v0.13.7` picks a version and `RYUCAD_HOME` a folder other than `~/.ryucad`. `RYUCAD_NO_MODIFY_PATH=1` leaves your shell profile, Git's config and the desktop alone, and `RYUCAD_NO_APP=1` installs only the command. The Python client is `pip install ryucad`, which needs `ryucad` installed.
 
 <details>
 <summary>Uninstall</summary>
@@ -127,12 +127,12 @@ Every command prints one JSON document, `{"ok", "result" | "error", "warnings"}`
 
 ```sh
 # Linux, macOS and WSL
-curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.4.1/install-ryueda.sh | sh
+curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.4.3/install-ryueda.sh | sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-irm https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.4.1/install-ryueda.ps1 | iex
+irm https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.4.3/install-ryueda.ps1 | iex
 ```
 
 It installs into `~/.ryueda/bin`, with its own `RYUEDA_*` variables that work as ryucad's do. Then paste this to your agent, in an empty folder:
@@ -209,17 +209,23 @@ An agent rarely draws a resistor: `ryueda import kicad` and `ryueda import altiu
 
 Here a script reads each part's place from the file `ryueda board mcad` writes, and sets the enclosure's parameters in ryucad from it. The board follows CIRCUITSTATE's Mitayi-Pico-D1 (MIT). The parts' 3D models are from KiCad's library (CC-BY-SA 4.0 with its exception), except the micro-USB connector, which is ours, as the enclosure is.
 
+<p align="center">
+  <img src="assets/ryueda-enclosure-move.gif" alt="The board above its base, with the lid lifted off. The red LED moves across the board, then its opening in the lid and its light pipe slide over to it.">
+</p>
+
+Move the red LED on the board, and its opening and light pipe follow. ryueda and ryucad don't link by themselves: a script carries the LED's position from ryueda's board file to the enclosure's parameters.
+
 ## Also in this repo
 
 - **ryuplm** is product lifecycle management beside PDM. It covers catalogues of items in Git, part numbers, approved makers, BOMs across ryucad and ryueda, engineering changes, compliance and cost, and imports from any spreadsheet.
 - **ryudfm** is design for manufacturing for boards. It reads ODB++ exactly and inspects it. It hasn't been released yet.
 
 ```sh
-curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.1/install-ryuplm.sh | sh   # Linux, macOS and WSL
+curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.2/install-ryuplm.sh | sh   # Linux, macOS and WSL
 ```
 
 ```powershell
-irm https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.1/install-ryuplm.ps1 | iex        # Windows
+irm https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.2/install-ryuplm.ps1 | iex        # Windows
 ```
 
 ## Releases

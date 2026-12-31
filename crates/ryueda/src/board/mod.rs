@@ -78,6 +78,7 @@ pub mod sliver;
 pub mod smd;
 pub mod stackup;
 pub mod stackupcmd;
+pub mod tally;
 #[cfg(test)]
 pub(crate) mod testing;
 pub mod testpoint;

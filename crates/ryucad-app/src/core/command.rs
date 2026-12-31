@@ -237,7 +237,7 @@ pub const COMMANDS: &[Command] = &[
     // The Branches tab's list in the palette (design 447); a project
     // command, in the File menu as the design has it.
     cmd("project.switch_branch", "Switch branch…", File),
-    cmd("file.import_step", "Import STEP…", File).icon("file-arrow-down"),
+    cmd("file.import_step", "Import STEP…", File).icon("import"),
     cmd("file.update_import", "Update import…", File),
     cmd("file.export", "Export…", File).icon("export"),
     cmd("file.close", "Close", File).keys(&["Mod+W"]).in_text(),
@@ -347,11 +347,11 @@ pub const COMMANDS: &[Command] = &[
         .toolbar()
         .toggle(),
     cmd("select.bodies", "Select whole bodies", Edit)
-        .icon("cube-focus")
+        .icon("solid")
         .toolbar()
         .toggle(),
     cmd("select.sketches", "Select sketch entities", Edit)
-        .icon("pencil-simple-line")
+        .icon("sketch")
         .toolbar()
         .toggle(),
     cmd("select.datums", "Select datums, paths and helices", Edit)
@@ -454,9 +454,9 @@ pub const COMMANDS: &[Command] = &[
     )
     .toggle()
     .context(&[Context::Ghost]),
-    cmd("section.edit", "Section view", View).icon("knife"),
+    cmd("section.edit", "Section view", View).icon("section"),
     cmd("section.clear", "Remove section planes", View),
-    cmd("explode.edit", "Exploded view", View).icon("arrows-out-cardinal"),
+    cmd("explode.edit", "Exploded view", View).icon("explode"),
     cmd("explode.collapse", "Collapse exploded view", View),
     cmd("motion.edit", "Motion", View).icon("arrow-counter-clockwise"),
     cmd("motion.stop", "Stop showing the motion", View),
@@ -526,7 +526,9 @@ pub const COMMANDS: &[Command] = &[
         .context(&[Context::Tab])
         .hidden(),
     cmd("view.reset_layout", "Reset layout", View).context(&[Context::Tab]),
-    cmd("measure.tool", "Measure", Tools).icon("ruler").toggle(),
+    cmd("measure.tool", "Measure", Tools)
+        .icon("measure")
+        .toggle(),
     cmd("measure.points", "Points only", Tools)
         .icon("dot-outline")
         .toggle(),
@@ -560,7 +562,7 @@ pub const COMMANDS: &[Command] = &[
         .toggle()
         .context(&MOVABLE),
     cmd("edit.mate", "Mate…", Edit)
-        .icon("link-simple")
+        .icon("mates")
         .context(&MOVABLE),
     cmd("tools.interference", "Check interference", Tools)
         .icon("intersect-square")
@@ -606,7 +608,7 @@ pub const COMMANDS: &[Command] = &[
     // Redline marks (design 423): the Markup bar, after the modes it works in, and its
     // tools, whose keys work only while it is open.
     cmd("annotation.markup", "Markup", Tools)
-        .icon("pencil-line")
+        .icon("markup")
         .toolbar()
         .toggle(),
     cmd("markup.arrow", "Arrow", Tools)
@@ -1221,7 +1223,7 @@ mod tests {
         s.mode = Mode::View;
         assert!(enabled("edit.mate", &s).is_err());
         let c = get("edit.mate").unwrap();
-        assert_eq!((c.title, c.icon), ("Mate…", Some("link-simple")));
+        assert_eq!((c.title, c.icon), ("Mate…", Some("mates")));
     }
 
     #[test]

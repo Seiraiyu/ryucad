@@ -22,9 +22,13 @@ mod face;
 mod fit;
 mod general;
 pub(crate) mod implicit;
-mod inface;
+pub(crate) mod inface;
 mod known;
-pub(crate) use known::{Glue, Glued, Seam, SeamKind, Seams, glued_seams, known_seam, seam_strip};
+#[cfg(test)]
+pub(crate) use known::known_seam;
+pub(crate) use known::{
+    Glue, Glued, Seam, SeamKind, Seams, glued_seams, known_seam_by, seam_strip,
+};
 mod pipe;
 mod pipe_cs;
 mod seam;
@@ -52,8 +56,8 @@ pub(crate) use contour::fit_contour;
 pub(crate) use cs::curve_surface_in;
 pub use cs::{CurveHit, Side, curve_surface};
 pub(crate) use face::coarse_box;
-pub(crate) use face::face_face_in;
 pub use face::{Contact, FaceMeet, Rim, Stretch, face_box, face_face};
+pub(crate) use face::{Placer, face_face_by, face_face_in};
 pub(crate) use face::{
     face_face_over, face_face_within, face_rect, max_tolerance, region_outside,
     region_outside_boxes, shifted, shifts,
@@ -64,8 +68,8 @@ pub(crate) use fit::{
 };
 pub(crate) use implicit::curve_distance;
 pub(crate) use inface::FaceIndex;
-pub(crate) use inface::point_in_face_near;
 pub use inface::{Place, point_in_face};
+pub(crate) use inface::{edge_distance, point_in_face_near};
 pub use pipe::Cell;
 pub use pipe_cs::curve_pipe;
 pub(crate) use pipe_cs::curve_pipe_in;

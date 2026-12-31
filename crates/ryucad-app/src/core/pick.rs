@@ -8,8 +8,9 @@
 //! over a face; nothing hidden behind a face is picked. In a compare, a
 //! face the working files no longer have is picked in the ghost, where
 //! nothing of the model is nearer. With section planes, nothing they cut
-//! away is picked, and a cap (where the nearest surface left is a back
-//! face) picks nothing and hides what is behind it. A sheet (ryucad 18)
+//! away is picked, and a cap picks nothing and hides what is behind it:
+//! where the sight line enters what they keep inside a solid, by that
+//! solid's own faces, as it is drawn (#2551). A sheet (ryucad 18)
 //! has no inside: its back faces pick as its front, and are never a cap.
 
 use crate::core::compare::Compare;
@@ -63,6 +64,8 @@ struct Body {
     hi: [f64; 3],
     /// A sheet's body: its back faces pick (ryucad 18).
     sheet: bool,
+    /// Which tint its cut faces take.
+    tint: u8,
     /// Its mesh's trees ([`MeshTrees`]), fetched the first time a ray
     /// or the pointer comes near it.
     trees: OnceLock<Option<Arc<MeshTree>>>,
@@ -109,6 +112,7 @@ impl Body {
             lo,
             hi,
             sheet: false,
+            tint: 0,
             trees: OnceLock::new(),
         })
     }
@@ -590,6 +594,25 @@ pub struct Picker {
     glass: Arc<Glass>,
 }
 
+/// Whose entities a pick takes.
+#[derive(Clone, Copy)]
+enum Among {
+    Every,
+    /// None of the see-through bodies'.
+    Solid,
+    /// One body's alone, by its place among the picker's.
+    Body(usize),
+}
+
+/// How far behind the front part's wall one inside begins, at least, as a
+/// share of the front part's size: parts closer than this are stacked (a
+/// washer under a bolt's head), not one inside the other.
+const INSIDE_GAP: f64 = 0.005;
+
+/// How large a part inside another is at most, as a share of the other's
+/// size: twins turned differently have boxes a little apart.
+const INSIDE_SIZE: f64 = 0.85;
+
 /// A body in view ([`Picker::seen`]): its key, the mesh picking reads
 /// and the one fetched first, where it is and the box around it there.
 pub struct Seen<'a> {
@@ -601,6 +624,8 @@ pub struct Seen<'a> {
     pub hi: [f64; 3],
     /// A sheet's body, drawn two-sided (ryucad 18).
     pub sheet: bool,
+    /// Which tint its cut faces take.
+    pub tint: u8,
 }
 
 /// Where an entity is drawn.
@@ -646,6 +671,11 @@ fn cross(a: [f64; 3], b: [f64; 3]) -> [f64; 3] {
     ]
 }
 
+/// The viewport's pixel `q` in normalized device coordinates.
+fn to_ndc(q: [f64; 2], size: [f64; 2]) -> [f64; 2] {
+    [2.0 * q[0] / size[0] - 1.0, 1.0 - 2.0 * q[1] / size[1]]
+}
+
 /// Where the ray `o + t d` meets the triangle, as `t` (Möller-Trumbore).
 fn ray_triangle(o: [f64; 3], d: [f64; 3], t: [[f64; 3]; 3]) -> Option<f64> {
     let (e1, e2) = (sub(t[1], t[0]), sub(t[2], t[0]));
@@ -662,6 +692,78 @@ fn ray_triangle(o: [f64; 3], d: [f64; 3], t: [[f64; 3]; 3]) -> Option<f64> {
         return None;
     }
     Some(dot(e2, q) / det).filter(|t| *t >= 0.0)
+}
+
+/// How near a section plane a face lies in it, in metres, as it is drawn.
+const IN_PLANE: f64 = 1e-7;
+
+/// Whether `plane` cuts away a solid's face at `p`, its normal `n` there:
+/// one lying in the plane goes with its solid, however rounded.
+fn face_gone(plane: &ryucad::section::Plane, p: [f64; 3], n: impl Fn() -> [f64; 3]) -> bool {
+    let far = plane.distance(p);
+    if far.abs() > IN_PLANE {
+        return far > 0.0;
+    }
+    let n = n();
+    let along = dot(n, plane.normal);
+    // A wall that only ends at the plane doesn't lie in it.
+    if along.abs() < 0.9999 * dot(n, n).sqrt() {
+        return far > 0.0;
+    }
+    along < 0.0
+}
+
+/// A ray that counts what it goes through: past an edge or a corner that
+/// triangles share it meets one of them, or as many each way.
+struct Along {
+    o: [f64; 3],
+    d: [f64; 3],
+    /// The axis it runs along most, and the others, right-handed.
+    axes: [usize; 3],
+}
+
+impl Along {
+    fn new(o: [f64; 3], d: [f64; 3]) -> Along {
+        let z = (0..3).fold(0, |a, k| if d[k].abs() > d[a].abs() { k } else { a });
+        let axes = [(z + 1) % 3, (z + 2) % 3, z];
+        Along { o, d, axes }
+    }
+
+    /// Where the ray meets the triangle, and whether at its back. Both are
+    /// flattened along the ray, a corner to the same point in every
+    /// triangle that has it; an edge crosses the flat axis by its ends'
+    /// signs, on one side of the ray, so the same edge the other way round
+    /// says the opposite, however rounded.
+    fn meets(&self, tri: [[f64; 3]; 3]) -> Option<(f64, bool)> {
+        let ([x, y, z], d) = (self.axes, self.d);
+        let from = tri.map(|p| sub(p, self.o));
+        let flat = from.map(|p| [p[x] - p[z] * (d[x] / d[z]), p[y] - p[z] * (d[y] / d[z])]);
+        let mut round = 0;
+        for k in 0..3 {
+            let (a, b) = (flat[k], flat[(k + 1) % 3]);
+            let side = a[0] * b[1] - a[1] * b[0];
+            match (a[1] > 0.0, b[1] > 0.0) {
+                (false, true) if side > 0.0 => round += 1,
+                (true, false) if side < 0.0 => round -= 1,
+                _ => {}
+            }
+        }
+        if round == 0 {
+            return None;
+        }
+        // Edge-on, the plane may say anything: no further than its corners.
+        let n = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]));
+        let reach = from.map(|p| dot(p, d));
+        let least = reach.into_iter().fold(f64::INFINITY, f64::min);
+        let most = reach.into_iter().fold(f64::NEG_INFINITY, f64::max);
+        let t = dot(from[0], n) / dot(d, n);
+        let t = if t.is_nan() {
+            least
+        } else {
+            t.clamp(least, most)
+        };
+        Some((t, (round > 0) == (d[z] > 0.0))).filter(|(t, _)| *t >= 0.0)
+    }
 }
 
 /// Whether the ray meets the box (slab test).
@@ -841,6 +943,16 @@ fn bounds(points: impl IntoIterator<Item = [f64; 3]>) -> Option<([f64; 3], [f64;
     (lo[0] <= hi[0]).then_some((lo, hi))
 }
 
+/// A body drawn: its mesh, where it is, and its box there (which may be a
+/// little larger than its points').
+#[derive(Clone, Copy)]
+pub struct Drawn<'a> {
+    pub mesh: &'a Arc<WireBody>,
+    pub pose: Pose,
+    pub lo: [f64; 3],
+    pub hi: [f64; 3],
+}
+
 impl Picker {
     /// The model's meshes and sketches.
     pub fn new(model: &Model) -> Picker {
@@ -880,6 +992,7 @@ impl Picker {
                 let mut body =
                     Body::placed(key.clone(), Arc::clone(b), Arc::clone(first), pose, local)?;
                 body.sheet = model.is_sheet(key);
+                body.tint = model.tint(key);
                 Some(body)
             })
             .collect();
@@ -935,7 +1048,7 @@ impl Picker {
 
     /// Which bodies are see-through from now on (design 1838). Out of
     /// X-ray, a pick takes what is behind them first; in X-ray, where all
-    /// is glass, it takes the nearest as ever. Neither hides a pin or a
+    /// is glass, what is inside them ([`Picker::inside`]). Neither hides a pin or a
     /// label ([`Picker::hidden`]), nor has a section's cap.
     pub fn set_glass(&mut self, glass: &Arc<Glass>) {
         if Arc::ptr_eq(&self.glass, glass) {
@@ -945,11 +1058,6 @@ impl Picker {
             self.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         }
         self.glass = Arc::clone(glass);
-    }
-
-    /// Whether a pick looks behind the see-through bodies first.
-    fn picks_through(&self) -> bool {
-        self.glass.any() && !self.glass.all
     }
 
     /// Whether `model` has moved past what it was made from: its
@@ -1281,6 +1389,27 @@ impl Picker {
         self.bodies.iter().map(|b| (&b.mesh, b.pose))
     }
 
+    /// How many bodies [`Picker::drawn`] gives.
+    pub fn len(&self) -> usize {
+        self.bodies.len()
+    }
+
+    /// Whether it holds no body.
+    pub fn is_empty(&self) -> bool {
+        self.bodies.is_empty()
+    }
+
+    /// The `i`th of [`Picker::body_meshes`], with its box where it is.
+    pub fn drawn(&self, i: usize) -> Drawn<'_> {
+        let b = &self.bodies[i];
+        Drawn {
+            mesh: &b.mesh,
+            pose: b.pose,
+            lo: b.lo,
+            hi: b.hi,
+        }
+    }
+
     /// The mesh points of one body, or the points of one sketch, or of
     /// them all.
     pub fn points(&self, body: Option<&BodyKey>) -> Vec<[f64; 3]> {
@@ -1351,6 +1480,7 @@ impl Picker {
                     lo: b.lo,
                     hi: b.hi,
                     sheet: b.sheet,
+                    tint: b.tint,
                 }
             })
             .collect()
@@ -1387,28 +1517,123 @@ impl Picker {
             .collect()
     }
 
+    /// How far along the ray `o + t d` it enters what the section planes
+    /// keep: `None` where it starts there or never does, or another plane
+    /// has cut away where it would.
+    fn entry(&self, o: [f64; 3], d: [f64; 3]) -> Option<f64> {
+        let mut enters: Option<f64> = None;
+        for p in &self.cut {
+            let from = p.distance(o);
+            if from > 0.0 {
+                let to = -dot(p.normal, d);
+                if to <= 0.0 {
+                    return None;
+                }
+                enters = Some(enters.unwrap_or(0.0).max(from / to));
+            }
+        }
+        let e = [0, 1, 2].map(|k| o[k] + d[k] * enters.unwrap_or(0.0));
+        let kept = |p: &ryucad::section::Plane| p.distance(o) > 0.0 || p.distance(e) <= 0.0;
+        enters.filter(|_| self.cut.iter().all(kept))
+    }
+
+    /// The cap along the ray `o + t d`: its `t` and body. Each solid is
+    /// judged by its own faces, as it is drawn (`ui::scene`, #2538): where
+    /// the ray meets more of its backs than its fronts past where it
+    /// enters what is kept, it enters inside that solid. Which face is
+    /// nearest can't say: a shaft's back and the bore it fills are as far.
+    fn cap_along(&self, o: [f64; 3], d: [f64; 3], among: Among) -> Option<(f64, usize)> {
+        let t = self.entry(o, d)?;
+        let e = [0, 1, 2].map(|k| o[k] + d[k] * t);
+        let mut cap: Option<usize> = None;
+        self.tree.along(o, d, |i| {
+            let b = &self.bodies[i];
+            // It is inside a solid only inside its box. A sheet has no
+            // inside, glass is cut with no cap, and a body with a face that
+            // has no mesh bounds nothing.
+            let within = (0..3).all(|k| b.lo[k] - IN_PLANE <= e[k] && e[k] <= b.hi[k] + IN_PLANE);
+            let m = b.mesh();
+            if within
+                && cap.is_none_or(|c| i < c)
+                && self.is_among(among, i)
+                && !b.sheet
+                && !self.glass.is(&b.key)
+                && m.faults.is_empty()
+                && self.solid_there(b, o, d) > 0
+            {
+                cap = Some(i);
+            }
+        });
+        cap.map(|i| (t, i))
+    }
+
+    /// The backs of `b`'s faces the ray meets past where it enters what is
+    /// kept, less their fronts.
+    fn solid_there(&self, b: &Body, o: [f64; 3], d: [f64; 3]) -> i32 {
+        let m = b.mesh();
+        let (lo, ld) = (b.pose.unapply(o), b.pose.unturn(d));
+        let along = Along::new(lo, ld);
+        // The planes the ray starts on the cut side of: the others cut
+        // away only what is past where it leaves, which still counts.
+        let enters: Vec<_> = self.cut.iter().filter(|p| p.distance(o) > 0.0).collect();
+        let (mut count, mut tested) = (0, 0u64);
+        let mut test = |k: usize| {
+            tested += 1;
+            let tri = m.triangles[k].map(|c| at(m, m.corners[c as usize].0));
+            let Some((t, back)) = along.meets(tri) else {
+                return;
+            };
+            let p = [0, 1, 2].map(|k| o[k] + d[k] * t);
+            let n = || b.pose.turn(cross(sub(tri[1], tri[0]), sub(tri[2], tri[0])));
+            if !enters.iter().any(|plane| face_gone(plane, p, n)) {
+                count += if back { 1 } else { -1 };
+            }
+        };
+        match b.tree(&self.trees) {
+            Some(tree) => tree.triangles.visit(
+                |a, b| ray_enters(lo, ld, a, b).is_some(),
+                |k| {
+                    if tree.face_of[k as usize] != NO_FACE {
+                        test(k as usize);
+                    }
+                },
+            ),
+            None => {
+                for f in &m.faces {
+                    (f.triangles.0 as usize..f.triangles.1 as usize).for_each(&mut test);
+                }
+            }
+        }
+        TRIANGLE_TESTS.with(|c| c.set(c.get() + tested));
+        count
+    }
+
     /// The nearest face along the ray `o + t d` that the section planes
-    /// keep: its `t`, name and body, and whether the ray meets its front
-    /// (a back face nearest is a cap). Each body is hit in its own frame,
-    /// the ray taken there: a rigid move keeps `t`. Within a body, its
+    /// keep: its `t`, name and body, and whether the ray meets its front.
+    /// A cap is none of them: its `t`, no name and its body
+    /// ([`Picker::cap_along`]), as is a back face nearest. Each body is hit
+    /// in its own frame, the ray taken there: a rigid move keeps `t`. Within a body, its
     /// mesh's triangle tree ([`MeshTree`]) visits only the triangles
     /// whose boxes the ray meets before the nearest hit so far. Among
     /// equal `t`, the first body, face and triangle win, as a scan in
-    /// that order would choose: the trees' order mustn't. With `through`,
-    /// the see-through bodies aren't there.
+    /// that order would choose: the trees' order mustn't. The bodies not
+    /// `among` aren't there.
     fn face_along(
         &self,
         o: [f64; 3],
         d: [f64; 3],
-        through: bool,
+        among: Among,
     ) -> Option<(f64, String, BodyKey, bool)> {
+        if let Some((t, i)) = self.cap_along(o, d, among) {
+            return Some((t, String::new(), self.bodies[i].key.clone(), false));
+        }
         // The nearest: t, body, face, triangle, front.
         let mut face: Option<(f64, usize, usize, usize, bool)> = None;
         let nearest = Cell::new(f64::INFINITY);
         let mut tested = 0u64;
         self.tree.along(o, d, |i| {
             let b = &self.bodies[i];
-            if !ray_box(o, d, b.lo, b.hi) || (through && self.glass.is(&b.key)) {
+            if !ray_box(o, d, b.lo, b.hi) || !self.is_among(among, i) {
                 return;
             }
             // A sheet has no inside, and glass is cut with no cap: their
@@ -1416,20 +1641,28 @@ impl Picker {
             let uncapped = b.sheet || self.glass.is(&b.key);
             let (wo, wd) = (o, d);
             let (o, d) = (b.pose.unapply(o), b.pose.unturn(d));
+            let seam = Along::new(o, d);
             let m = b.mesh();
             let mut test = |j: usize, k: usize| {
                 tested += 1;
                 let tri = m.triangles[k].map(|c| at(m, m.corners[c as usize].0));
-                let Some(t) = ray_triangle(o, d, tri) else {
+                // On the very edge of two, rounding may miss both.
+                let met = || seam.meets(tri).map(|(t, _)| t);
+                let Some(t) = ray_triangle(o, d, tri).or_else(met) else {
                     return;
                 };
                 let nearer = face.as_ref().is_none_or(|(best, bi, bj, bk, _)| {
                     t < *best || (t == *best && (i, j, k) < (*bi, *bj, *bk))
                 });
-                if nearer && !self.cut_away([0, 1, 2].map(|k| wo[k] + wd[k] * t)) {
-                    // Counterclockwise from outside: its normal points
-                    // out, against a ray that meets its front.
-                    let n = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]));
+                // Counterclockwise from outside: its normal points out,
+                // against a ray that meets its front.
+                let n = cross(sub(tri[1], tri[0]), sub(tri[2], tri[0]));
+                let p = [0, 1, 2].map(|k| wo[k] + wd[k] * t);
+                let gone = |s| match uncapped {
+                    true => ryucad::section::Plane::distance(s, p) > 0.0,
+                    false => face_gone(s, p, || b.pose.turn(n)),
+                };
+                if nearer && !self.cut.iter().any(gone) {
                     let front = dot(n, d) < 0.0 || uncapped;
                     face = Some((t, i, j, k, front));
                     nearest.set(t);
@@ -1504,7 +1737,7 @@ impl Picker {
         let (o, d) = pr.ray(n);
         let (_, _, forward) = pr.camera.basis();
         let depth = |q: [f64; 3]| dot(sub(q, pr.camera.eye), forward);
-        self.face_along(o, d, true).is_some_and(|(t, ..)| {
+        self.face_along(o, d, Among::Solid).is_some_and(|(t, ..)| {
             let f = depth([0, 1, 2].map(|k| o[k] + d[k] * t));
             depth(p) > f + 1e-3 * f.abs().max(pr.camera.distance())
         })
@@ -1544,15 +1777,15 @@ impl Picker {
 
     /// The points and curves within reach of `px` that `filter` allows,
     /// each with where on screen it is nearest the mouse: vertices and
-    /// sketch points, then edges and sketch curves. Visible or not; with
-    /// `through`, none of the see-through bodies'.
+    /// sketch points, then edges and sketch curves. Visible or not; of the
+    /// bodies, only those `among`.
     fn near(
         &self,
         pr: &Projector,
         size: [f64; 2],
         px: [f64; 2],
         filter: Filter,
-        through: bool,
+        among: Among,
     ) -> (Candidates, Candidates) {
         let screen = |p: [f64; 3]| {
             pr.ndc(p)
@@ -1631,8 +1864,8 @@ impl Picker {
         };
         let mut points: Candidates = Vec::new();
         let mut curves: Candidates = Vec::new();
-        for b in &self.bodies {
-            if !Picker::within_reach(b, screen, px) || (through && self.glass.is(&b.key)) {
+        for (i, b) in self.bodies.iter().enumerate() {
+            if !self.is_among(among, i) || !Picker::within_reach(b, screen, px) {
                 continue;
             }
             let m = b.mesh();
@@ -1725,7 +1958,8 @@ impl Picker {
     /// those over a face; nothing hidden behind a face is picked, whatever
     /// the filter lets through (faces always hide). With `bodies` on,
     /// every kind is picked, for its body. What is behind a body made
-    /// see-through comes before it ([`Picker::set_glass`]).
+    /// see-through comes before it, and in X-ray what is inside another
+    /// ([`Picker::set_glass`]).
     pub fn pick_with(
         &self,
         pr: &Projector,
@@ -1746,40 +1980,183 @@ impl Picker {
         px: [f64; 2],
         filter: Filter,
     ) -> Option<Hit> {
-        (self.picks_through())
-            .then(|| self.pick_among(pr, size, px, filter, true))
-            .flatten()
-            .or_else(|| self.pick_among(pr, size, px, filter, false))
+        let first = if self.glass.all {
+            let (o, d) = pr.ray(to_ndc(px, size));
+            let along = self.along(o, d);
+            // The front one is what a pick of everything takes, with an
+            // edge of another beside it.
+            (self.inside(&along, o, d))
+                .filter(|i| *i != along[0].0)
+                .map(Among::Body)
+        } else {
+            self.glass.any().then_some(Among::Solid)
+        };
+        first
+            .and_then(|among| self.pick_among(pr, size, px, filter, among))
+            .or_else(|| self.pick_among(pr, size, px, filter, Among::Every))
     }
 
-    /// [`Picker::pick_check`] among every body, or with `through` those
-    /// that aren't see-through.
+    /// Whether it picks from `body`: one hidden or gone it doesn't.
+    pub fn has(&self, body: &BodyKey) -> bool {
+        self.by_key.contains_key(body)
+    }
+
+    /// What a pick takes of `body` alone, as if no other were there: a
+    /// click again where the last one was ([`Picker::under`]).
+    pub fn pick_body(
+        &self,
+        pr: &Projector,
+        size: [f64; 2],
+        px: [f64; 2],
+        filter: Filter,
+        body: &BodyKey,
+    ) -> Option<Hit> {
+        let i = *self.by_key.get(body)?;
+        self.pick_among(pr, size, px, filter, Among::Body(i))
+    }
+
+    /// The bodies under `px`, in the order clicking again there takes
+    /// them in X-ray: the one a pick takes, those behind it, then from
+    /// the front.
+    pub fn under(&self, pr: &Projector, size: [f64; 2], px: [f64; 2]) -> Vec<BodyKey> {
+        let (o, d) = pr.ray(to_ndc(px, size));
+        let mut along = self.along(o, d);
+        if let Some(i) = self.inside(&along, o, d) {
+            let at = along.iter().position(|a| a.0 == i).expect("one of them");
+            along.rotate_left(at);
+        }
+        (along.iter())
+            .map(|a| self.bodies[a.0].key.clone())
+            .collect()
+    }
+
+    /// Whether the body `i` is `among`.
+    fn is_among(&self, among: Among, i: usize) -> bool {
+        match among {
+            Among::Every => true,
+            Among::Solid => !self.glass.is(&self.bodies[i].key),
+            Among::Body(one) => i == one,
+        }
+    }
+
+    /// Every `t` where the ray `o + t d` crosses body `i`, in no order.
+    fn crossings(&self, i: usize, o: [f64; 3], d: [f64; 3], mut each: impl FnMut(f64)) {
+        let b = &self.bodies[i];
+        let (lo, ld) = (b.pose.unapply(o), b.pose.unturn(d));
+        let m = b.mesh();
+        let mut tested = 0u64;
+        let mut test = |k: usize| {
+            tested += 1;
+            let tri = m.triangles[k].map(|c| at(m, m.corners[c as usize].0));
+            if let Some(t) = ray_triangle(lo, ld, tri)
+                && !self.cut_away([0, 1, 2].map(|k| o[k] + d[k] * t))
+            {
+                each(t);
+            }
+        };
+        match b.tree(&self.trees) {
+            Some(tree) => (tree.triangles).visit(
+                |a, b| ray_box(lo, ld, a, b),
+                |k| {
+                    if tree.face_of[k as usize] != NO_FACE {
+                        test(k as usize);
+                    }
+                },
+            ),
+            None => (0..m.triangles.len()).for_each(test),
+        }
+        TRIANGLE_TESTS.with(|c| c.set(c.get() + tested));
+    }
+
+    /// The bodies the ray `o + t d` crosses, with the first and last `t`
+    /// of each: nearest first, among equals in the picker's order.
+    fn along(&self, o: [f64; 3], d: [f64; 3]) -> Vec<(usize, f64, f64)> {
+        let mut out = Vec::new();
+        self.tree.along(o, d, |i| {
+            if !ray_box(o, d, self.bodies[i].lo, self.bodies[i].hi) {
+                return;
+            }
+            let (mut first, mut last) = (f64::INFINITY, f64::NEG_INFINITY);
+            self.crossings(i, o, d, |t| {
+                (first, last) = (first.min(t), last.max(t));
+            });
+            if first <= last {
+                out.push((i, first, last));
+            }
+        });
+        out.sort_by(|a, b| a.1.total_cmp(&b.1).then(a.0.cmp(&b.0)));
+        out
+    }
+
+    /// Which of the bodies `along` a ray a pick takes in X-ray (#2527):
+    /// the nearest one between two clearly larger ones ([`INSIDE_SIZE`]),
+    /// the front one and one that ends behind it (the same one, for a
+    /// housing), with a gap behind the front one's wall ([`INSIDE_GAP`]);
+    /// else the front one.
+    /// One that isn't see-through, being selected or highlighted, is
+    /// taken before anything behind it. Sizes are the boxes' diagonals.
+    fn inside(&self, along: &[(usize, f64, f64)], o: [f64; 3], d: [f64; 3]) -> Option<usize> {
+        let &(front, ..) = along.first()?;
+        let solid = |i: usize| !self.glass.is(&self.bodies[i].key);
+        if solid(front) || along.len() == 1 {
+            return Some(front);
+        }
+        let length = |i: usize| {
+            let b = &self.bodies[i];
+            let v = sub(b.hi, b.lo);
+            dot(v, v).sqrt()
+        };
+        let sizes: Vec<f64> = along.iter().map(|a| length(a.0)).collect();
+        let mut walls = Vec::new();
+        self.crossings(front, o, d, |t| walls.push(t));
+        // Faces that touch are met a rounding apart, either first.
+        let gap = |t: f64| {
+            let wall = (walls.iter())
+                .filter(|w| **w <= t + 1e-6 * t.abs())
+                .fold(f64::NEG_INFINITY, |a, w| a.max(*w));
+            t - wall
+        };
+        for (k, &(i, first, last)) in along.iter().enumerate().skip(1) {
+            let ends = || {
+                (along.iter().zip(&sizes)).any(|(a, s)| a.2 > last && sizes[k] < INSIDE_SIZE * s)
+            };
+            if solid(i)
+                || (sizes[k] < INSIDE_SIZE * sizes[0]
+                    && ends()
+                    && gap(first) > INSIDE_GAP * sizes[0])
+            {
+                return Some(i);
+            }
+        }
+        Some(front)
+    }
+
+    /// [`Picker::pick_check`] of the bodies `among`.
     fn pick_among(
         &self,
         pr: &Projector,
         size: [f64; 2],
         px: [f64; 2],
         filter: Filter,
-        through: bool,
+        among: Among,
     ) -> Option<Hit> {
         let filter = filter.effective();
-        let to_ndc = |q: [f64; 2]| [2.0 * q[0] / size[0] - 1.0, 1.0 - 2.0 * q[1] / size[1]];
-        let (o, d) = pr.ray(to_ndc(px));
+        let (o, d) = pr.ray(to_ndc(px, size));
         let (_, _, forward) = pr.camera.basis();
         let depth = |p: [f64; 3]| dot(sub(p, pr.camera.eye), forward);
         // The nearest face along the ray.
-        let face = self.face_along(o, d, through);
+        let face = self.face_along(o, d, among);
         // Is `p`, at screen position `s`, in front of whatever face is
         // there? Judged at its own pixel, not the mouse's: beside an edge
         // the mouse is over a face that may slope well away from it.
         let visible = |p: [f64; 3], s: [f64; 2]| {
-            let (o, d) = pr.ray(to_ndc(s));
-            self.face_along(o, d, through).is_none_or(|(t, ..)| {
+            let (o, d) = pr.ray(to_ndc(s, size));
+            self.face_along(o, d, among).is_none_or(|(t, ..)| {
                 let f = depth([0, 1, 2].map(|k| o[k] + d[k] * t));
                 depth(p) <= f + 1e-3 * f.abs().max(pr.camera.distance())
             })
         };
-        let (points, curves) = self.near(pr, size, px, filter, through);
+        let (points, curves) = self.near(pr, size, px, filter, among);
         // Points and curves within reach, nearest first; the first visible
         // one wins.
         // Only the nearest [`VISIBLE_TRIES`] are tried (#1514): past
@@ -1802,7 +2179,7 @@ impl Picker {
         // one's neither.
         if filter.datums
             && face.is_none()
-            && !(through && self.face_along(o, d, false).is_some())
+            && !(matches!(among, Among::Solid) && self.face_along(o, d, Among::Every).is_some())
             && let Some(near) = self.plane_along(o, d)
         {
             return Some(near.hit(None));
@@ -1855,7 +2232,7 @@ impl Picker {
         let (o, d) = pr.ray([2.0 * px[0] / size[0] - 1.0, 1.0 - 2.0 * px[1] / size[1]]);
         let (_, _, forward) = pr.camera.basis();
         let depth = |p: [f64; 3]| dot(sub(p, pr.camera.eye), forward);
-        let (points, curves) = self.near(pr, size, px, filter, false);
+        let (points, curves) = self.near(pr, size, px, filter, Among::Every);
         let mut all: Vec<(f64, usize, Hit)> = Vec::new();
         for (rank, list) in [(0, points), (1, curves)] {
             for (n, _) in list {
@@ -2167,6 +2544,37 @@ mod tests {
                 .map(|h| h.entity),
             Some(face)
         );
+    }
+
+    /// A ray along a cube's face's diagonal, or into its very corner, goes
+    /// in once and out once.
+    #[test]
+    fn a_ray_through_an_edge_or_a_corner_counts_once() {
+        let m = cube_mesh();
+        let through = |o: [f64; 3], d: [f64; 3]| {
+            let n = dot(d, d).sqrt();
+            let along = Along::new(o, d.map(|x| x / n));
+            let met = (m.triangles.iter())
+                .filter_map(|t| along.meets(t.map(|c| at(&m, m.corners[c as usize].0))))
+                .collect::<Vec<_>>();
+            let backs = met.iter().filter(|(_, back)| *back).count();
+            [met.len() - backs, backs]
+        };
+        // Its side as the mesh has it.
+        let s = f64::from(0.01f32);
+        for k in 0..3 {
+            for way in [1.0, -1.0] {
+                for at in [0.25 * s, 0.5 * s, 0.7 * s] {
+                    let (mut o, mut d) = ([at; 3], [0.0; 3]);
+                    (o[k], d[k]) = (0.5 * s - way, way);
+                    assert_eq!(through(o, d), [1, 1], "{k} {way} {at}");
+                    o[(k + 1) % 3] = 2.0 * s;
+                    assert_eq!(through(o, d), [0, 0], "{k} {way} {at}");
+                }
+            }
+        }
+        assert_eq!(through([-s; 3], [1.0; 3]), [1, 1], "corner to corner");
+        assert_eq!(through([2.0 * s; 3], [-1.0; 3]), [1, 1]);
     }
 
     #[test]
@@ -2988,7 +3396,10 @@ mod tests {
                         walls += 1;
                     }
                     assert_eq!(got, want.or_else(|| pick(&plain)), "{v:?} {px:?}");
-                    assert_eq!(pick(&xray), pick(&plain), "{v:?} {px:?}");
+                    // In X-ray the peg alone, where the pointer is on it.
+                    let on_peg = !alone.under(&pr, size, px).is_empty();
+                    let want = if on_peg { pick(&alone) } else { pick(&plain) };
+                    assert_eq!(pick(&xray), want, "{v:?} {px:?}");
                 }
                 let every = |p: &Picker| p.pick_all(&pr, size, px, Filter::default());
                 assert_eq!(every(&case), every(&plain), "Select other lists all");
@@ -3006,6 +3417,96 @@ mod tests {
         }
         assert_eq!(kinds.len(), 3, "a face, an edge and a vertex: {kinds:?}");
         assert!(walls > 100, "{walls} picks of the case beside the peg");
+    }
+
+    /// Issue #2527: in X-ray a pick takes the nearest part between two
+    /// larger ones, past a gap; clicking again goes on behind it and
+    /// round. Seen from above, along z.
+    #[test]
+    fn in_x_ray_a_pick_reaches_what_is_inside() {
+        // Blocks by name: their corner, and their size in centimetres.
+        let model = |blocks: &[(&str, [f64; 3], [f32; 3])]| {
+            let mut m = model_of(block(0.0, 1.0));
+            m.meshes.clear();
+            for (id, at, size) in blocks {
+                let mut mesh = block(0.0, 1.0);
+                mesh.origin = *at;
+                for p in &mut mesh.positions {
+                    *p = [0, 1, 2].map(|k| p[k] * size[k]);
+                }
+                let body = WireBody {
+                    feature: (*id).into(),
+                    hash: "h".into(),
+                    mesh: Ok(mesh),
+                };
+                (m.meshes).insert(("p".into(), (*id).into()), Arc::new(body));
+            }
+            m
+        };
+        let size = [400.0, 400.0];
+        let under = |m: &Model, solid: &[&str]| -> Vec<String> {
+            let mut p = Picker::new(m);
+            p.set_glass(&Arc::new(Glass {
+                all: true,
+                solid: (solid.iter().map(|s| ("p".into(), (*s).into()))).collect(),
+                through: Default::default(),
+            }));
+            let top = view::frame(
+                [0.0; 3],
+                [0.1; 3],
+                StandardView::Top,
+                view::DEFAULT_PROJECTION,
+            );
+            let pr = Projector::new(&top, 1.0, [0.05; 3], 0.1);
+            let px = [203.0, 197.0];
+            let all = p.under(&pr, size, px);
+            let hit = p.pick_with(&pr, size, px, Filter::faces()).unwrap();
+            assert_eq!(hit.feature, all[0].1, "a click takes the first");
+            for k in &all {
+                let one = p.pick_body(&pr, size, px, Filter::faces(), k).unwrap();
+                assert_eq!(one.feature, k.1);
+            }
+            all.into_iter().map(|k| k.1).collect()
+        };
+        // A housing round a gear over a pin: the gear, the pin, the
+        // housing, round again.
+        let housing = ("housing", [0.0; 3], [10.0; 3]);
+        let gear = ("gear", [0.03, 0.03, 0.06], [4.0, 4.0, 1.0]);
+        let pin = ("pin", [0.045, 0.045, 0.03], [1.0, 1.0, 1.0]);
+        let m = model(&[housing, gear, pin]);
+        assert_eq!(under(&m, &[]), ["gear", "pin", "housing"]);
+        // A solid one is taken before what is behind it.
+        assert_eq!(under(&m, &["housing"]), ["housing", "gear", "pin"]);
+        assert_eq!(under(&m, &["gear"]), ["gear", "pin", "housing"]);
+        // Glass over the solid pin: still the gear, which is nearer.
+        assert_eq!(under(&m, &["pin"]), ["gear", "pin", "housing"]);
+        // In two halves, a shaft standing out below: the shaft, though
+        // nothing encloses it.
+        let lid = ("lid", [0.0, 0.0, 0.09], [10.0, 10.0, 1.0]);
+        let base = ("base", [0.0; 3], [10.0, 10.0, 1.0]);
+        let m = model(&[lid, base, gear]);
+        assert_eq!(under(&m, &[]), ["gear", "base", "lid"]);
+        // Nothing inside: the housing, and a knob on it itself.
+        assert_eq!(under(&model(&[housing]), &[]), ["housing"]);
+        let knob = ("knob", [0.045, 0.045, 0.1], [1.0; 3]);
+        assert_eq!(under(&model(&[housing, knob]), &[]), ["knob", "housing"]);
+        // What sticks out behind is behind, not inside.
+        let foot = ("foot", [0.045, 0.045, -0.02], [1.0; 3]);
+        assert_eq!(under(&model(&[housing, foot]), &[]), ["housing", "foot"]);
+        // Three much the same, apart: the front one.
+        let row = [0.08, 0.04, 0.0].map(|z| [0.03, 0.03, z]);
+        let m = model(&[
+            ("near", row[0], [4.0, 4.0, 1.0]),
+            ("mid", row[1], [3.9, 3.9, 1.0]),
+            ("far", row[2], [4.0, 4.0, 1.0]),
+        ]);
+        assert_eq!(under(&m, &[]), ["near", "mid", "far"]);
+        // Stacked, touching: a head over a washer over a plate.
+        let head = ("head", [0.03, 0.03, 0.06], [4.0, 4.0, 4.0]);
+        let washer = ("washer", [0.03, 0.03, 0.05], [4.0, 4.0, 1.0]);
+        let plate = ("plate", [0.0; 3], [10.0, 10.0, 5.0]);
+        let m = model(&[head, washer, plate]);
+        assert_eq!(under(&m, &[]), ["head", "washer", "plate"]);
     }
 
     /// Glass is cut with no cap, so looking in at a cut picks the wall
@@ -3115,7 +3616,7 @@ mod tests {
         let size = [400.0, 400.0];
         let n = pr.ndc([0.5, 0.5, 0.0]).unwrap();
         let px = [(n[0] + 1.0) / 2.0 * size[0], (1.0 - n[1]) / 2.0 * size[1]];
-        let (points, curves) = picker.near(&pr, size, px, Filter::default(), false);
+        let (points, curves) = picker.near(&pr, size, px, Filter::default(), Among::Every);
         assert!(
             points.len() > 500 && curves.len() > 500,
             "{} {}",

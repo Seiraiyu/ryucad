@@ -13,13 +13,30 @@ use ryu_doc::error::{Code, Error, Result};
 use serde_json::{Value, json};
 use std::io::{BufRead, BufReader, Write};
 use std::path::{Path, PathBuf};
-use std::process::{Command, Stdio};
+use std::process::{Child, Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, mpsc};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, mpsc};
 use std::time::{Duration, Instant};
 
-/// How long the CLI waits for a daemon it started.
-const START_WAIT: Duration = Duration::from_secs(5);
+/// How long a client waits for the daemon it started once that has died:
+/// another client's may be the one coming up. Also how long before a CLI
+/// says that it waits ([`say_waits`]), and the wait for a daemon to go.
+pub(crate) const START_WAIT: Duration = Duration::from_secs(5);
+
+/// How long a client waits for the daemon it started while that is alive:
+/// a busy machine can take far longer than [`START_WAIT`] to start one
+/// (#1875).
+const ALIVE_WAIT: Duration = Duration::from_secs(60);
+
+/// Milliseconds in place of [`ALIVE_WAIT`], for tests.
+pub const TEST_ALIVE_WAIT_VAR: &str = "RYU_SESSION_TEST_ALIVE_WAIT";
+
+fn alive_wait() -> Duration {
+    std::env::var(TEST_ALIVE_WAIT_VAR)
+        .ok()
+        .and_then(|v| v.parse().ok())
+        .map_or(ALIVE_WAIT, Duration::from_millis)
+}
 
 /// A log larger than this is moved aside when a daemon starts.
 const LOG_LIMIT: u64 = 10 * 1024 * 1024;
@@ -271,6 +288,79 @@ impl Drop for Subscription {
     }
 }
 
+/// A daemon this process started that hasn't taken a connection yet, kept
+/// so that another request waits for it rather than start a second.
+struct Started {
+    address: String,
+    child: Child,
+    at: Instant,
+    /// Whether [`say_waits`]'s line was said of it.
+    said: bool,
+}
+
+static STARTED: Mutex<Vec<Started>> = Mutex::new(Vec::new());
+static SAYS: AtomicBool = AtomicBool::new(false);
+
+fn held<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
+    m.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// From now on this process says on stderr, once, that it is waiting for a
+/// daemon that takes more than [`START_WAIT`] to start. For the CLIs; a
+/// window says nothing there.
+pub fn say_waits() {
+    SAYS.store(true, Ordering::Relaxed);
+}
+
+/// Says on stderr what this process waits for, if it is a CLI
+/// ([`say_waits`]).
+pub(crate) fn says_waits<P: crate::Product>(what: &str) {
+    if SAYS.load(Ordering::Relaxed) {
+        eprintln!("{}: {what}", P::NAME);
+    }
+}
+
+/// Where a CLI's one long request is, for its Ctrl+C.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Sending {
+    /// No request is on its way to a daemon.
+    No,
+    /// One is, and nothing of it has been sent.
+    Before,
+}
+
+static SENDING: Mutex<Sending> = Mutex::new(Sending::No);
+
+/// Runs `f` if a request is on its way to a daemon and nothing of it has
+/// been sent, holding it back meanwhile: `f` ends the process, so a
+/// request it calls cancelled is never sent.
+pub(crate) fn before_sending(f: impl FnOnce()) {
+    let sending = held(&SENDING);
+    if *sending == Sending::Before {
+        f();
+    }
+}
+
+/// The warning of a CLI whose request reached no daemon (`e`) and which
+/// answered it itself.
+pub fn ran_here(e: &Error) -> String {
+    format!("{}; ran in process", e.message)
+}
+
+/// An answer from this process after no daemon was reached: a request that
+/// needs the live session says so, not to drop a flag that wasn't given.
+pub fn after_fallback(e: Error) -> Error {
+    if e.code != Code::NoLiveSession {
+        return e;
+    }
+    let mut e = e;
+    e.message = match e.details.get("method").and_then(Value::as_str) {
+        Some(m) => format!("{m} needs the project's daemon, which couldn't be reached; try again"),
+        None => return e,
+    };
+    e
+}
+
 fn unavailable(why: impl std::fmt::Display) -> Error {
     Error::new(Code::Daemon, format!("daemon unavailable: {why}"))
 }
@@ -393,7 +483,10 @@ pub fn request_noting<P: Serve>(
     ask: &Ask,
     note: &mut dyn FnMut(&Value),
 ) -> Result<Result<Answer>> {
-    let mut conn = match hello_connection::<P>(root, name)? {
+    *held(&SENDING) = Sending::Before;
+    let conn = hello_connection::<P>(root, name);
+    *held(&SENDING) = Sending::No;
+    let mut conn = match conn? {
         Ok(c) => c,
         // A refused hello (a bad name) is the agent's to fix; nothing else ran.
         Err(e) => return Ok(Err(e)),
@@ -471,8 +564,12 @@ fn ready<P: Serve>(root: &Path, endpoint: &Endpoint<P>, daemon: &Daemon<P>) -> R
         let mut conn = match Connection::connect(endpoint) {
             Ok(c) => c,
             Err(_) => {
-                spawn(root, endpoint, &daemon.exe)?;
-                wait_for(endpoint)?
+                let at = start(root, endpoint, &daemon.exe)?;
+                let got = wait_for(endpoint, at, alive_wait(), &mut || alive(endpoint));
+                if got.is_ok() {
+                    held(&STARTED).retain(|s| s.address != endpoint.address);
+                }
+                got?
             }
         };
         let status = conn
@@ -543,18 +640,75 @@ fn ready<P: Serve>(root: &Path, endpoint: &Endpoint<P>, daemon: &Daemon<P>) -> R
     }
 }
 
-fn wait_for<P>(endpoint: &Endpoint<P>) -> Result<Connection> {
-    let start = Instant::now();
+/// Starts the daemon at `exe` for `root`, unless one this process started
+/// for the endpoint is still starting. Returns when that one was started.
+fn start<P: Serve>(root: &Path, endpoint: &Endpoint<P>, exe: &Path) -> Result<Instant> {
+    let mut started = held(&STARTED);
+    if let Some(s) = started.iter_mut().find(|s| s.address == endpoint.address)
+        && matches!(s.child.try_wait(), Ok(None))
+    {
+        return Ok(s.at);
+    }
+    started.retain(|s| s.address != endpoint.address);
+    let child = spawn(root, endpoint, exe)?;
+    let at = Instant::now();
+    started.push(Started {
+        address: endpoint.address.clone(),
+        child,
+        at,
+        said: false,
+    });
+    Ok(at)
+}
+
+/// The process ID of the daemon this process started for `endpoint`, while
+/// it runs. Says once that it is waited for, after [`START_WAIT`].
+fn alive<P: Serve>(endpoint: &Endpoint<P>) -> Option<u32> {
+    let mut started = held(&STARTED);
+    let s = started.iter_mut().find(|s| s.address == endpoint.address)?;
+    if !matches!(s.child.try_wait(), Ok(None)) {
+        return None;
+    }
+    if !s.said && s.at.elapsed() >= START_WAIT && SAYS.load(Ordering::Relaxed) {
+        s.said = true;
+        eprintln!("{}: waiting for the project's daemon to start", P::NAME);
+    }
+    Some(s.child.id())
+}
+
+/// Connects to the daemon started at `at`, waiting until `limit` after
+/// that while `alive` gives its process ID, and [`START_WAIT`] otherwise.
+/// At the limit the error's details say `starting`, for a session, which asks again.
+fn wait_for<P>(
+    endpoint: &Endpoint<P>,
+    at: Instant,
+    limit: Duration,
+    alive: &mut dyn FnMut() -> Option<u32>,
+) -> Result<Connection> {
     let mut pause = Duration::from_millis(10);
     loop {
-        match Connection::connect(endpoint) {
+        // Asked before connecting: a daemon that died had its chance.
+        let pid = alive();
+        let waited = at.elapsed();
+        let e = match Connection::connect(endpoint) {
             Ok(c) => return Ok(c),
-            Err(e) if start.elapsed() >= START_WAIT => return Err(unavailable(e)),
-            Err(_) => {
-                std::thread::sleep(pause);
-                pause = (pause * 2).min(Duration::from_millis(200));
+            Err(e) => e,
+        };
+        match pid {
+            Some(pid) if waited >= limit => {
+                return Err(unavailable(format!(
+                    "the project's daemon (process {pid}) is still starting after {} s",
+                    limit.as_secs()
+                ))
+                .with("starting", true)
+                .with("pid", pid)
+                .with("log", &endpoint.log));
             }
+            None if waited >= START_WAIT => return Err(unavailable(e)),
+            _ => {}
         }
+        std::thread::sleep(pause);
+        pause = (pause * 2).min(Duration::from_millis(200));
     }
 }
 
@@ -579,7 +733,7 @@ const STOP_WAIT: Duration = Duration::from_secs(30);
 
 /// Starts `<exe> daemon run` for `root`, detached, logging to the
 /// endpoint's log file.
-fn spawn<P: Serve>(root: &Path, endpoint: &Endpoint<P>, exe: &Path) -> Result<()> {
+fn spawn<P: Serve>(root: &Path, endpoint: &Endpoint<P>, exe: &Path) -> Result<Child> {
     if std::fs::metadata(&endpoint.log).is_ok_and(|m| m.len() > LOG_LIMIT) {
         let _ = std::fs::rename(&endpoint.log, endpoint.log.with_extension("log.1"));
     }
@@ -597,8 +751,7 @@ fn spawn<P: Serve>(root: &Path, endpoint: &Endpoint<P>, exe: &Path) -> Result<()
         cmd.args(["--idle-timeout", &secs]);
     }
     cmd.stdin(Stdio::null()).stdout(Stdio::null()).stderr(log);
-    spawn_detached(&mut cmd).map_err(unavailable)?;
-    Ok(())
+    spawn_detached(&mut cmd).map_err(unavailable)
 }
 
 /// A command that runs `exe` and waits for it: what a program without a
@@ -901,7 +1054,6 @@ mod tests {
     use super::*;
     use crate::testing::Test;
     use interprocess::local_socket::ListenerOptions;
-    use std::sync::Mutex;
 
     /// A daemon on `endpoint` that answers `daemon.status` with `version`
     /// and notes every method it is asked.
@@ -948,6 +1100,45 @@ mod tests {
             log: dir.join(format!("{name}.log")),
             product: std::marker::PhantomData,
         }
+    }
+
+    /// #1875: on a busy machine a daemon takes longer than 5 s to start.
+    #[test]
+    fn a_daemon_still_starting_is_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = endpoint_in(dir.path(), "late");
+        let at = Instant::now();
+        std::thread::scope(|s| {
+            s.spawn(|| {
+                std::thread::sleep(START_WAIT + Duration::from_secs(1));
+                fake_daemon(&e, json!({}));
+            });
+            let c = wait_for(&e, at, Duration::from_secs(60), &mut || Some(7));
+            assert!(c.is_ok());
+            assert!(at.elapsed() > START_WAIT);
+        });
+    }
+
+    #[test]
+    fn a_daemon_that_died_is_given_up_on_at_5_s() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = endpoint_in(dir.path(), "dead");
+        let at = Instant::now();
+        let got = wait_for(&e, at, Duration::from_secs(60), &mut || None);
+        let e = got.map(|_| ()).unwrap_err();
+        assert!(at.elapsed() >= START_WAIT && at.elapsed() < Duration::from_secs(30));
+        assert!(e.details.get("starting").is_none(), "{e:?}");
+    }
+
+    #[test]
+    fn a_daemon_that_never_answers_is_given_up_on() {
+        let dir = tempfile::tempdir().unwrap();
+        let e = endpoint_in(dir.path(), "hung");
+        let limit = Duration::from_millis(300);
+        let got = wait_for(&e, Instant::now(), limit, &mut || Some(7));
+        let e = got.map(|_| ()).unwrap_err();
+        assert_eq!((e.code, &e.details["pid"]), (Code::Daemon, &json!(7)));
+        assert_eq!(e.details["starting"], true, "a session asks again");
     }
 
     fn this_build(dir: &Path) -> Daemon<Test> {

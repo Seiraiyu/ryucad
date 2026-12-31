@@ -9,8 +9,9 @@ license.workspace = true
 [dependencies]
 # eframe 0.37's egui and egui_tiles, so ryucad-app's and ryueda-app's
 # types are these crates' own. No eframe here: a product's app picks the
-# window backend.
-egui = { version = "0.37", default-features = false, features = ["default_fonts"] }
+# window backend. `experimental` is egui's name for its widget styles
+# (`buttons`): no dependency of its own.
+egui = { version = "0.37", default-features = false, features = ["default_fonts", "experimental"] }
 egui_tiles = "0.18"
 ryu-doc = { path = "../ryu-doc" }
 # Icons, palettes' vision checks and the canvas cut curves by the same
@@ -18,3 +19,7 @@ ryu-doc = { path = "../ryu-doc" }
 ryu-math = { path = "../ryu-math" }
 ryu-session = { path = "../ryu-session" }
 serde_json = { version = "1", features = ["float_roundtrip"] }
+
+# Quit's answer to AppKit (`quit`); eframe already brings it in.
+[target.'cfg(target_os = "macos")'.dependencies]
+objc2 = "0.6"

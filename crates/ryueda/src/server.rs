@@ -404,6 +404,7 @@ pub fn answer(
             .map(|l| format!("{}/", l.base)),
         _ => None,
     };
+    let reads = ryu_session::activity::ReadsOnly::begin(session.root(), writes);
     let result = match req.rev().map(str::to_owned) {
         Some(rev) => match session.at(&rev) {
             Ok((commit, p)) => read_at(session, &p, &commit, req)
@@ -500,6 +501,8 @@ pub fn answer(
                 });
                 match r {
                     Ok(a) => {
+                        // Every previewed write's files: a batch's too.
+                        job.writing();
                         crate::write::keep(session).map(|()| batch_revision(session, &method, a))
                     }
                     Err(e) => {
@@ -524,6 +527,7 @@ pub fn answer(
         }
         a
     });
+    reads.end::<Eda>(&method);
     // A write's phases (#1050), in the daemon's timings beside the method.
     let phases = session.take_phases();
     if let Some(l) = live.as_deref_mut() {
@@ -4720,7 +4724,8 @@ fn dispatch(
             if let Some((board, reference)) =
                 crate::refs::board_reference(session.project(), &reference)?
             {
-                return show_on_board(session, live, &board, &reference, &who, &by);
+                let answer = show_on_board(session, live, &board, &reference, &who, &by)?;
+                return with_view(answer, live, participant.as_deref());
             }
             let p = session.project();
             let reference = crate::refs::canonical(p, &reference);
@@ -4768,14 +4773,15 @@ fn dispatch(
                 v.board = None;
                 v.shown_by = Some(by.clone());
             }
-            Ok(json!({
+            let answer = json!({
                 "ref": reference,
                 "shown": who,
                 "block": at.shown.block,
                 "sheet": at.shown.sheet,
                 "box": [at.boxed.min, at.boxed.max],
                 "camera": at.camera,
-            }))
+            });
+            with_view(answer, live, participant.as_deref())
         }
         Request::Subscribe { .. } => match live {
             None => Err(live::no_live_session("subscribe")),
@@ -4904,6 +4910,15 @@ fn show_on_board(
         "box": [[x0, y0], [x1, y1]],
         "camera": camera,
     }))
+}
+
+/// A `view.show`'s answer with `view`, where it left `participant`, when it
+/// was for one: a window adopts its own Go to from it.
+fn with_view(mut answer: Value, live: &mut Live<Eda>, participant: Option<&str>) -> Result<Value> {
+    if let Some(id) = participant {
+        answer["view"] = crate::view::to_json(&live.get(id)?.view);
+    }
+    Ok(answer)
 }
 
 /// The name of the participant asking: through the daemon, the attached

@@ -1629,6 +1629,7 @@ fn diagnose_part(
     );
     diagnose_views(root, &dir, issues);
     diagnose_drawings(root, &dir, issues);
+    diagnose_manufacture(root, &dir, issues);
     if builds.asked(part) {
         diagnose_appearance(builds, part, issues);
         diagnose_explodes(builds, part, issues);
@@ -1894,6 +1895,23 @@ fn diagnose_drawings(root: &Path, dir: &str, issues: &mut Vec<Issue>) {
     json_files(root, &ddir, check_id, DrawingFile::from_json, issues);
 }
 
+/// How a part is made: a file that doesn't read is `invalid_json`,
+/// `invalid_document` or `format_too_new`, one not written canonically
+/// `non_canonical`. Nothing builds from it, so nothing else would say.
+fn diagnose_manufacture(root: &Path, dir: &str, issues: &mut Vec<Issue>) {
+    use crate::doc::manufacture::{MANUFACTURE, ManufactureFile};
+    let rel = format!("{dir}/{MANUFACTURE}");
+    match read(root, &rel) {
+        Read::Missing => {}
+        Read::Bad(i) => issues.push(i),
+        Read::Json(v, canonical) => match ManufactureFile::from_json(&v) {
+            Ok(_) if canonical => {}
+            Ok(_) => issues.push(non_canonical(&rel)),
+            Err(e) => issues.push(document_issue(&rel, &e)),
+        },
+    }
+}
+
 /// The project's drawing templates, as a part's drawings: `invalid_document`,
 /// `non_canonical` and `unknown_file`.
 fn diagnose_templates(root: &Path, issues: &mut Vec<Issue>) {
@@ -2150,7 +2168,7 @@ fn diagnose_appearance(builds: &mut Builds, part: &str, issues: &mut Vec<Issue>)
     if let Err(e) = file.check_kind(assembly) {
         return issues.push(document_issue(&rel, &e));
     }
-    for w in crate::appearance::unresolved_entries(s, &id) {
+    for w in crate::appearance::unresolved_entries(s, &mut Default::default(), &id) {
         let mut message = w["message"].as_str().unwrap_or_default().to_owned();
         if let Some(by) = w["removed_by"].as_str() {
             message.push_str(&format!(" (feature {by} took it away)"));

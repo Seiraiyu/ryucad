@@ -33,11 +33,12 @@ use ryu_session::job::Phase;
 use serde_json::{Value, json};
 
 /// Every finding's code and severity: `doctor`'s issues keep their own.
-pub const CODES: [(&str, &str); 41] = [
+pub const CODES: [(&str, &str); 42] = [
     ("feature_failed", "error"),
     ("assembly_unsolved", "error"),
     ("mate_out_of_limits", "error"),
     ("faces_intersect", "error"),
+    ("edges_self_intersect", "error"),
     ("faces_too_close", "warning"),
     ("cannot_check", "warning"),
     ("mesh_faults", "error"),
@@ -236,7 +237,7 @@ fn body_findings(
     }
     use ryukei::check::Fault;
     let name = |f| b.body.face(f).expect("live").name.to_string();
-    let (mut crossing, mut unchecked) = (Vec::new(), Vec::new());
+    let (mut crossing, mut unchecked, mut folded) = (Vec::new(), Vec::new(), Vec::new());
     // A cancel stops the check inside the kernel: the request answers
     // `cancelled` (plan 15.A).
     let found =
@@ -253,6 +254,9 @@ fn body_findings(
                 crossing.push(json!({"kind": "overlap", "faces": [name(a), name(b)]}));
             }
             Fault::CannotCheck { a, b } => unchecked.push(json!([name(a), name(b)])),
+            Fault::EdgeMeetsItself { edge, .. } => {
+                folded.push(json!(b.body.edge(edge).expect("live").name.to_string()));
+            }
             other => crossing.push(json!({"kind": format!("{other:?}")})),
         }
     }
@@ -268,6 +272,19 @@ fn body_findings(
             ),
         );
         f["faults"] = json!(crossing);
+        out.push(f);
+    }
+    if !folded.is_empty() {
+        let mut f = finding(
+            "edges_self_intersect",
+            part,
+            feature,
+            format!(
+                "{part}/{feature}: {} edge(s) cross or run back along themselves",
+                folded.len()
+            ),
+        );
+        f["edges"] = json!(folded);
         out.push(f);
     }
     if !unchecked.is_empty() {
@@ -1160,6 +1177,46 @@ mod tests {
             .clone();
         assert_eq!(f["severity"], "warning");
         assert_eq!(f["feature"], "component");
+    }
+
+    /// #2459: an edge that crosses itself is reported, though every pair
+    /// of faces passes: race body 482, whose chamfer's rail runs back
+    /// along itself for half a micrometre.
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "slow in a debug build: run it in release")]
+    fn an_edge_that_crosses_itself_is_reported() {
+        let (_dir, mut s) = fresh();
+        skinned(&mut s, "5 mm");
+        let r = s.rebuilt(&Id::parse("p", "part").unwrap()).unwrap();
+        let built = match r.output(&id("cut")).expect("the cut") {
+            Output::Solids(m) => m.solids[0].1.clone(),
+            _ => panic!("the cut makes a solid"),
+        };
+        let file = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../ryukei/tests/data/race-482.body");
+        let body = ryukei::codec::decode_body(&std::fs::read(file).unwrap()).unwrap();
+        let folded = Built {
+            body,
+            ..(*built).clone()
+        };
+        let params = ryukei::mesh::MeshParams::new(1e-3, 15f64.to_radians());
+        let mesh = crate::mesh::DisplayMesh {
+            params,
+            mesh: Ok(std::sync::Arc::new(
+                ryukei::mesh::tessellate(&folded.body, &params).unwrap(),
+            )),
+        };
+        let (memo, job) = (ThinMemo::default(), ryu_session::job::Job::default());
+        let part = Id::parse("p", "part").unwrap();
+        let found = body_findings(&part, &id("cut"), &folded, &mesh, 0.0, &memo, &job).unwrap();
+        let f: Vec<_> = found
+            .iter()
+            .filter(|f| f["code"] == "edges_self_intersect")
+            .collect();
+        assert_eq!(f.len(), 1, "{found:?}");
+        assert_eq!(f[0]["severity"], "error");
+        assert_eq!(f[0]["edges"].as_array().unwrap().len(), 1);
+        assert!(found.iter().all(|f| f["code"] != "faces_intersect"));
     }
 
     /// #1498: a capped pass's `cannot_check {reason: "budget"}` counts the

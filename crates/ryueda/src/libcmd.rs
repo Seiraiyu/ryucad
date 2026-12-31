@@ -17,7 +17,7 @@ use crate::session::{Session, path_of};
 use crate::symbol::{self, Symbol};
 use serde::Serialize;
 use serde_json::{Value, json};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The library and ID a request names an object of `kind` by: `<id>` in
 /// this project's library, or `lib/<alias>/<kind>/<id>`.
@@ -660,13 +660,44 @@ pub fn footprint_create(
         f.height_nm = height_param(h, p.manifest.default_unit)?;
     }
     let root = session.root().to_path_buf();
+    let copied: Vec<crate::footprint::Model> = f.models.iter().map(|m| m.model.clone()).collect();
     let applied = crate::fpedit::apply(&mut f, ops, p.manifest.default_unit, &|path| {
         model_hash(&root, path)
     })?;
     // A copy from another library keeps a model only where this project
     // has the same file: its path is the other library's.
     if other {
+        // A ryucad project's path is relative to the library it is written
+        // in: kept only where it is the same folder from here (#1946).
+        let theirs = from
+            .and_then(|t| self::target(t, ObjKind::Footprint).ok())
+            .and_then(|(alias, _)| Id::parse(&alias, "library alias").ok())
+            .and_then(|a| p.manifest.libraries.get(&a))
+            .filter(|a| a.url.is_none())
+            .map(|a| root.join(&a.path));
         for (i, m) in f.models.iter().enumerate() {
+            // One the ops set is from here already.
+            if let crate::footprint::Model::Ryucad(r) = &m.model
+                && copied.contains(&m.model)
+            {
+                let real = |base: &std::path::Path| base.join(&r.project).canonicalize().ok();
+                let same = theirs
+                    .as_deref()
+                    .and_then(real)
+                    .is_some_and(|t| real(&root) == Some(t));
+                if !same {
+                    return Err(Error::new(
+                        Code::InvalidParam,
+                        format!(
+                            "the copy's model is the ryucad project {}, a path from its own library; \
+                             add {{\"op\": \"remove\", \"model\": {i}}} to --ops, and set the \
+                             model from here",
+                            r.project
+                        ),
+                    )
+                    .with("pointer", format!("/models/{i}")));
+                }
+            }
             if let crate::footprint::Model::Step(st) = &m.model
                 && model_hash(&root, &st.path).ok().as_deref() != Some(st.blake3.as_str())
             {
@@ -1376,6 +1407,13 @@ fn lib_ref(text: &str, kind: ObjKind) -> Result<crate::libcomp::LibRef> {
 /// `c` with `f`'s fields written over it.
 fn fill(c: &mut crate::libcomp::LibComp, f: &CompFields) -> Result<()> {
     if let Some(s) = &f.symbol {
+        if s.starts_with("kicad:") {
+            return Err(Error::new(
+                Code::InvalidParam,
+                "a kicad: symbol is made by libcomp create --from: name one of a library here",
+            )
+            .with("param", "symbol"));
+        }
         c.symbol = lib_ref(s, ObjKind::Symbol).map_err(|e| e.with("param", "symbol"))?;
     }
     for (field, into) in [
@@ -1624,6 +1662,31 @@ pub fn record_from(
     let (mut recs, warnings, mut searched) = crate::parts::records_of(p, from, cats)?;
     let library = ryueda_parts::library::Library::NAME;
     recs.retain(|r| r.source != library);
+    // By part number, only the number asked for makes a part: a source
+    // compares letters and digits alone, and what it drops may be what
+    // tells two parts apart (#1902, question 2646).
+    let k = ryueda_parts::source::Key::parse(from)?;
+    if k.is_mpn() && !recs.is_empty() {
+        let (exact, near): (Vec<_>, Vec<_>) = recs.into_iter().partition(|r| r.is_mpn(&k.key));
+        if exact.is_empty() {
+            let near: Vec<Value> = near
+                .iter()
+                .map(|r| json!({"key": r.key_text(), "mpn": r.mpn}))
+                .collect();
+            return Err(Error::new(
+                Code::PartsNotFound,
+                format!(
+                    "no source here has a part numbered exactly {}; {} near it: name one by its key if it is the part",
+                    k.key,
+                    near.len()
+                ),
+            )
+            .with("key", from)
+            .with("near", near)
+            .with("warnings", warnings));
+        }
+        recs = exact;
+    }
     searched.retain(|n| *n != library);
     // A distributor's records are fetched by `parts show` (with the
     // daemon's lock released) and kept a day; a write reads only those.
@@ -1655,9 +1718,7 @@ pub fn record_from(
         .with("param", "from")
         .with(
             "keys",
-            recs.iter()
-                .map(|r| format!("{}:{}", r.source, r.key))
-                .collect::<Vec<_>>(),
+            recs.iter().map(|r| r.key_text()).collect::<Vec<_>>(),
         )),
     }
 }
@@ -1771,13 +1832,18 @@ fn proposed(
 
 /// What `libcomp create --from` and `edit --from` answer of the record.
 fn from_json(r: &ryueda_parts::record::Record) -> Value {
-    json!({
-        "key": format!("{}:{}", r.source, r.key),
+    let mut v = json!({
+        "key": r.key_text(),
         "source": r.source,
         "parameters": r.parameters,
         "attribution": r.attribution,
         "fetched_at": r.fetched_at,
-    })
+    });
+    if !r.parameters.is_empty() {
+        v["note"] =
+            json!("the record's parameters aren't copied: give those you want with --param");
+    }
+    v
 }
 
 /// `libcomp.create`: a library component, its ID made from `name` unless
@@ -1960,7 +2026,11 @@ pub fn libcomp_create_made(
     if let Some(m) = &fields.mpn {
         r.mpn = m.clone();
     }
-    let d = crate::partmake::decide(&r, &make.ask, libs)?;
+    let ask = crate::partmake::Ask {
+        has_symbol: fields.symbol.is_some(),
+        ..make.ask.clone()
+    };
+    let d = crate::partmake::decide(&r, &ask, libs)?;
     let review = serde_json::to_value(&d.needs_review).expect("reviews serialize");
     let mut f = from_record(fields, &r);
     let mut made = serde_json::Map::new();
@@ -2102,15 +2172,33 @@ pub fn libcomp_create_made(
         } => {
             let s = crate::template::from_pins(sname, *class, pins, &st)?;
             let lib = session.project().library(SELF)?;
-            let sid = name::free(sname, |x| lib.has(ObjKind::Symbol, x));
+            // A named symbol the library drew before is that one: a second
+            // header doesn't bring a second `conn_01x02`.
+            let first = name::free(sname, |_| false);
+            let have = make.ask.symbol_name.is_some()
+                && lib
+                    .symbols
+                    .get(&first)
+                    .is_some_and(|l| l.item.as_ref().is_ok_and(|x| *x == s));
+            let sid = if have {
+                first
+            } else {
+                name::free(sname, |x| lib.has(ObjKind::Symbol, x))
+            };
             let mut v = serde_json::to_value(pins_from).expect("serializes");
+            if have {
+                v = json!({"from": "library"});
+            }
             v["name"] = json!(sname);
             v["reference"] = json!(ref_text(SELF, ObjKind::Symbol, &sid));
             made.insert("symbol".into(), v);
             f.symbol = Some(sid.to_string());
-            new_symbol = Some((sid, s));
+            if !have {
+                new_symbol = Some((sid, s));
+            }
         }
     }
+    let mut noted = Vec::new();
     // The new symbol's lint, before anything is written.
     if let Some((sid, s)) = &new_symbol {
         let prefs = crate::lint::prefs(session.project());
@@ -2119,7 +2207,20 @@ pub fn libcomp_create_made(
             prefs: &prefs,
             from: &from,
         };
-        let findings = crate::symlint::lint(s, s.class, &cx);
+        // A side the pin table gives is the caller's: what the lint says
+        // of it alone is answered, never a refusal (#1901).
+        let sided: BTreeSet<&str> = (make.ask.pins.iter().flatten())
+            .filter(|p| p.side.is_some())
+            .map(|p| p.number.as_str())
+            .collect();
+        let (kept, findings): (Vec<_>, Vec<_>) = crate::symlint::lint(s, s.class, &cx)
+            .into_iter()
+            .partition(|x| {
+                x.code == "sym_pin_side"
+                    && !x.pins.is_empty()
+                    && x.pins.iter().all(|n| sided.contains(n.as_str()))
+            });
+        noted = kept;
         if !findings.is_empty() && !make.allow_findings {
             return Err(Error::new(
                 Code::InvalidParam,
@@ -2188,6 +2289,9 @@ pub fn libcomp_create_made(
     v["from"] = from_json(&r);
     v["made"] = Value::Object(made);
     v["needs_review"] = review;
+    if !noted.is_empty() {
+        v["findings"] = json!(noted);
+    }
     v["dry_run"] = json!(make.dry_run);
     v["files"] = written["files"].clone();
     v["faults"] = written["faults"].clone();
@@ -2579,6 +2683,53 @@ pub(crate) mod part_data_tests {
         assert_eq!(f["models"].as_array().map(Vec::len), Some(1), "{f}");
     }
 
+    /// #1946: a ryucad model's path is relative to the library it is
+    /// written in, so a copy keeps it only where it is the same project.
+    #[test]
+    fn a_copy_of_another_librarys_ryucad_model_is_refused() {
+        use crate::project::tests::{library_in, manifest};
+        let dir = tempfile::tempdir().unwrap();
+        let (board, lib) = (dir.path().join("board"), dir.path().join("parts/lib"));
+        std::fs::create_dir_all(&lib).unwrap();
+        manifest(&lib, crate::project::ProjectKind::Library, &[]);
+        library_in(&lib);
+        std::fs::create_dir_all(dir.path().join("parts/case")).unwrap();
+        std::fs::create_dir_all(dir.path().join("case")).unwrap();
+        let at = lib.join("library/footprints/r_0402_1005metric.json");
+        let mut f: Value = serde_json::from_str(&std::fs::read_to_string(&at).unwrap()).unwrap();
+        f["models"] = json!([{"model": {"ryucad": {
+            "project": "../case", "part": "case", "rev": "A"}}}]);
+        f["format"] = json!(2);
+        crate::source::write_atomic(&at, f.to_string().as_bytes()).unwrap();
+        manifest(
+            &board,
+            crate::project::ProjectKind::Design,
+            &[("passives", "../parts/lib")],
+        );
+        library_in(&board);
+        let mut s = Session::open(&board).unwrap();
+        let from = "lib/passives/footprint/r_0402_1005metric";
+        let create = |s: &mut Session, name: &str, ops: &[Value]| {
+            footprint_create(s, name, None, Some(from), None, None, ops, None)
+        };
+        // `../case` is another folder from here.
+        let e = create(&mut s, "Copy", &[]).unwrap_err();
+        assert_eq!(e.code, Code::InvalidParam, "{e:?}");
+        assert_eq!(e.details["pointer"], "/models/0", "{e:?}");
+        create(&mut s, "Bare", &[json!({"op": "remove", "model": 0})]).unwrap();
+        // One folder by both paths: kept.
+        let near = dir.path().join("lib");
+        std::fs::rename(&lib, &near).unwrap();
+        manifest(
+            &board,
+            crate::project::ProjectKind::Design,
+            &[("passives", "../lib")],
+        );
+        let mut s = Session::open(&board).unwrap();
+        let v = create(&mut s, "Kept", &[]).unwrap();
+        assert!(v.to_string().contains("../case"), "{v}");
+    }
+
     /// A footprint's height (ryueda 9.C): set on create and edit, taken off
     /// with `none`, written at format 2 only while it has one.
     #[test]
@@ -2783,6 +2934,87 @@ pub(crate) mod part_data_tests {
         let v =
             libcomp_create_made(&mut s, "x", None, &f, None, &cats, &m, &kicad_fixture()).unwrap();
         assert_eq!(v["made"]["symbol"]["from"], "pin_table", "{v}");
+        assert!(v.get("findings").is_none(), "{v}");
+    }
+
+    /// #1901: a side the pin table gives is kept, what the lint says of it
+    /// answered; any other finding still refuses.
+    #[test]
+    fn a_side_the_pin_table_gives_is_a_warning() {
+        let (_c, cats) = synced_catalogue();
+        let (_d, mut s) = session_with_capacitor();
+        let f = fields(json!({"from": "lcsc:C5446", "mpn": "ZZTOP1234"}));
+        let mut made = |name: &str, table: &str| {
+            let mut m = make();
+            m.ask.pins = Some(crate::pintable::read(table).unwrap());
+            libcomp_create_made(&mut s, name, None, &f, None, &cats, &m, &kicad_fixture())
+        };
+        let v = made(
+            "x",
+            "number,name,type,side\n1,IN,pwr,bottom\n2,GND,pwr,\n3,EN,in,\n4,NC,nc,\n5,OUT,power_out,\n",
+        )
+        .unwrap();
+        let l = v["findings"].as_array().unwrap();
+        assert_eq!(l.len(), 1, "{v}");
+        assert_eq!(
+            (l[0]["code"].as_str(), l[0]["pins"].clone()),
+            (Some("sym_pin_side"), json!(["1"]))
+        );
+        // A finding no side explains: an active-low name written another way.
+        let e = made(
+            "y",
+            "number,name,type,side\n1,IN,pwr,bottom\n2,GND,pwr,\n3,EN#,in,\n4,NC,nc,\n5,OUT,power_out,\n",
+        )
+        .unwrap_err();
+        assert_eq!(e.details["param"], "allow_findings");
+        let codes: Vec<&str> = e.details["findings"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|x| x["code"].as_str().unwrap())
+            .collect();
+        assert!(
+            !codes.is_empty() && !codes.contains(&"sym_pin_side"),
+            "{codes:?}"
+        );
+    }
+
+    /// #1901: `--symbol kicad:<lib>:<name>` draws KiCad's symbol, once.
+    #[test]
+    fn a_part_takes_kicads_symbol_by_name() {
+        let (_c, cats) = synced_catalogue();
+        let (_d, mut s) = session_with_capacitor();
+        let f = fields(json!({"from": "lcsc:C5446", "mpn": "ZZTOP1234"}));
+        let mut m = make();
+        m.ask.symbol_name = Some("Ryu_Parts:LMV358".into());
+        m.allow_findings = true;
+        let v =
+            libcomp_create_made(&mut s, "a", None, &f, None, &cats, &m, &kicad_fixture()).unwrap();
+        assert_eq!(v["made"]["symbol"]["how"], "named", "{v}");
+        assert_eq!(v["made"]["symbol"]["reference"], "lib/self/symbol/lmv358");
+        // Again: the library's own, not a second one.
+        let v =
+            libcomp_create_made(&mut s, "b", None, &f, None, &cats, &m, &kicad_fixture()).unwrap();
+        assert_eq!(v["made"]["symbol"]["from"], "library", "{v}");
+        assert_eq!(v["made"]["symbol"]["reference"], "lib/self/symbol/lmv358");
+        // One source of pins.
+        m.ask.pins = Some(crate::pintable::read("number,name,type\n1,A,in\n").unwrap());
+        let e = libcomp_create_made(&mut s, "c", None, &f, None, &cats, &m, &kicad_fixture())
+            .unwrap_err();
+        assert_eq!(e.details["param"], "pins");
+        // Only `create --from` makes one.
+        let e = libcomp_edit(
+            &mut s,
+            "a",
+            &fields(json!({"symbol": "kicad:Ryu_Parts:LMV358"})),
+            None,
+            &cats,
+        )
+        .unwrap_err();
+        assert_eq!(
+            (e.code, &e.details["param"]),
+            (Code::InvalidParam, &json!("symbol"))
+        );
     }
 
     #[test]
@@ -2810,7 +3042,14 @@ pub(crate) mod part_data_tests {
             "they are listed for the agent"
         );
         assert_eq!(v["from"]["attribution"], ryueda_parts::jlc::ATTRIBUTION);
-        assert_eq!(v["from"]["key"], "jlc:C1525");
+        assert_eq!(v["from"]["key"], "lcsc:C1525");
+        assert!(
+            v["from"]["note"]
+                .as_str()
+                .unwrap()
+                .contains("aren't copied"),
+            "{v}"
+        );
         assert_eq!(v["chose"]["symbol"]["reference"], "lib/self/symbol/r");
         assert_eq!(v["chose"]["symbol"]["uses"], 1);
         assert_eq!(
@@ -2852,6 +3091,30 @@ pub(crate) mod part_data_tests {
         // Without --from a symbol is still needed.
         let e = libcomp_create(&mut s, "y", None, &CompFields::default(), None, &cats).unwrap_err();
         assert_eq!(e.details["param"], "symbol");
+    }
+
+    /// #1902: only the part number asked for makes a part.
+    #[test]
+    fn a_near_part_number_makes_nothing() {
+        let c = tempfile::tempdir().unwrap();
+        let root = c.path().join("jlc");
+        let female = ("C49661", "2.54-1*2P母", 5, false);
+        ryueda_parts::jlc::testing::catalogue_of(&root, &[female], 5_000);
+        let cats = crate::parts::Catalogues::at(c.path(), 5_000, crate::parts::MAX_AGE);
+        let (_d, mut s) = session_with_capacitor();
+        let f = fields(json!({"from": "mpn:2.54-1*2P针", "symbol": "r", "prefix": "J"}));
+        let e = libcomp_create(&mut s, "h", None, &f, None, &cats).unwrap_err();
+        assert_eq!(e.code, Code::PartsNotFound);
+        assert_eq!(
+            e.details["near"],
+            json!([{"key": "lcsc:C49661", "mpn": "2.54-1*2P母"}])
+        );
+        // With the exact one there too, it is taken, no longer one of two.
+        let male = ("C49662", "2.54-1*2P针", 5, false);
+        ryueda_parts::jlc::testing::catalogue_of(&root, &[female, male], 5_000);
+        let cats = crate::parts::Catalogues::at(c.path(), 5_000, crate::parts::MAX_AGE);
+        let v = libcomp_create(&mut s, "h", None, &f, None, &cats).unwrap();
+        assert_eq!(v["from"]["key"], "lcsc:C49662", "{v}");
     }
 
     #[test]

@@ -52,6 +52,7 @@ mate_frames 49d808f5f78504da
 mates 7b4a6663b5b8785b
 measure 9c3dbe6ade18bed1
 merge 3371fdad9581a0bf
+mfg 1a66a3b46a4a0707
 mirror_drops 3219fe6b36adfed4
 mirrors d8177d124205e78c
 motion_renders c5a83234114f3fcc
@@ -74,7 +75,7 @@ reference_interference 93775ec1227353ac
 references 29596b1cfa8e2715
 render a6ff1eba45dd6beb
 script c441290042f8db71
-sections 06863f4090bbb71a
+sections e3b51d8da0fef837
 sews d52e4f1cb171681f
 sheet_metal e5df461d80fdeb92
 sheet_metal_flat 8eb380ded15092af

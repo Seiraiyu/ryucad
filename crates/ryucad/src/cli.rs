@@ -228,6 +228,10 @@ enum Command {
     /// metal) and JLC3DP (print), with a quote-ready summary.
     #[command(subcommand)]
     Manufacture(ManufactureCmd),
+    /// Whether a part can be made by its process: its holes against published limits,
+    /// each with its page and date.
+    #[command(subcommand)]
+    Mfg(MfgCmd),
     /// Propose a part's next revision, or make its latest one obsolete. Records are files
     /// under releases/, official once the release branch holds them.
     #[command(subcommand)]
@@ -608,10 +612,12 @@ enum Command {
     },
     /// Mass properties of a part or assembly, a solid (<part>/<solid>) or an occurrence
     /// (<assembly>/<instance>/…): volume, area, centre of mass, and where every part has a
-    /// material in materials.json, mass and inertia.
+    /// material in materials.json, mass and inertia. An imported reference is an estimate
+    /// from its mesh (`mass_estimated`); `import convert` heals it for the exact numbers.
     Mass {
         of: String,
-        /// The relative agreement the integration reaches (1e-9).
+        /// The relative agreement the integration reaches (1e-9). An imported reference's
+        /// estimate doesn't change with it.
         #[arg(long, value_name = "REL")]
         tolerance: Option<f64>,
         #[command(flatten)]
@@ -1007,7 +1013,7 @@ enum Command {
         /// The image size, WIDTHxHEIGHT.
         #[arg(long, value_name = "WxH", value_parser = size, default_value = "800x600")]
         size: (u32, u32),
-        /// Point out an entity.
+        /// Point out an entity, or a whole instance.
         #[arg(long = "highlight", value_name = "REF")]
         highlight: Vec<String>,
         /// Label highlighted entities and sketches' dimensions.
@@ -3300,14 +3306,17 @@ enum PropsCmd {
 
 #[derive(Subcommand)]
 enum ManufactureCmd {
-    /// Set how a part is made (parts/<part>/manufacture.json): its process, the shop's words
-    /// for its material, its finish, colour and a note. "" clears one; the file goes when
+    /// Set how a part is made (parts/<part>/manufacture.json): its process and
+    /// method, the shop's words for its material, its finish, colour and a note. "" clears one; the file goes when
     /// none is left.
     Set {
         part: String,
         /// cnc, sheet_metal or print.
         #[arg(long)]
         process: Option<String>,
+        /// milled or turned for cnc, powder or filament for print.
+        #[arg(long)]
+        method: Option<String>,
         /// The shop's words, such as "Aluminum 6061-T6"; the PDM material when left out.
         #[arg(long)]
         material: Option<String>,
@@ -3346,6 +3355,33 @@ enum ManufactureCmd {
         #[arg(long, value_name = "FILE.zip|DIR")]
         out: Option<PathBuf>,
     },
+}
+
+#[derive(Subcommand)]
+enum MfgCmd {
+    /// Judge a part, or every part that states a process, against a profile's limits. It
+    /// says fault, clear or cannot_say, never a guess, and writes nothing; an error makes it
+    /// fail with check_failed.
+    Check {
+        part: Option<String>,
+        /// Try a process (cnc, sheet_metal, print) without saving it.
+        #[arg(long, requires = "part")]
+        process: Option<String>,
+        /// Try a method (milled, turned, powder, filament) without saving it.
+        #[arg(long, requires = "part")]
+        method: Option<String>,
+        /// Whose limits: see `ryucad mfg profiles`; generic if left out.
+        #[arg(long)]
+        profile: Option<String>,
+        /// List every face and hole of each finding, not the first ten.
+        #[arg(long)]
+        all: bool,
+        #[command(flatten)]
+        rev: RevArg,
+    },
+    /// List the profiles, or show one with every limit it judges by, its page and the day it
+    /// was read.
+    Profiles { name: Option<String> },
 }
 
 #[derive(Subcommand)]
@@ -6765,6 +6801,7 @@ fn request(cmd: &Command) -> Option<Request> {
         Command::Manufacture(ManufactureCmd::Set {
             part,
             process,
+            method,
             material,
             finish,
             colour,
@@ -6773,12 +6810,29 @@ fn request(cmd: &Command) -> Option<Request> {
         }) => Request::ManufactureSet {
             part: part.clone(),
             process: process.clone(),
+            method: method.clone(),
             material: material.clone(),
             finish: finish.clone(),
             colour: colour.clone(),
             note: note.clone(),
             expected_revision: expect.revision.clone(),
         },
+        Command::Mfg(MfgCmd::Check {
+            part,
+            process,
+            method,
+            profile,
+            all,
+            rev,
+        }) => Request::MfgCheck {
+            part: part.clone(),
+            process: process.clone(),
+            method: method.clone(),
+            profile: profile.clone(),
+            all: *all,
+            rev: rev.rev.clone(),
+        },
+        Command::Mfg(MfgCmd::Profiles { name }) => Request::MfgProfiles { name: name.clone() },
         Command::Manufacture(ManufactureCmd::Package {
             part,
             service,
@@ -8484,10 +8538,12 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             let long = daemon::LONG.contains(&method.as_str());
             let ask = cancel::ask(cli.progress && long);
             let printer = cancel::Printer::new(&method);
+            let mut fell_back = false;
             if !no_daemon(cli) {
+                client::say_waits();
                 if long {
                     let (root, me, token) = (root.clone(), me.clone(), ask.token.clone());
-                    cancel::Interrupt::install(
+                    cancel::install(
                         Box::new(move || {
                             // Whether the daemon says it has begun writing.
                             token.is_some_and(|t| {
@@ -8507,29 +8563,19 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 match client::request_noting(&root, &req, me.as_deref(), &ask, note) {
                     Ok(answer) => return deliver(cmd, answer?).map(|r| lift(cmd, r, warnings)),
                     // Never delivered, so running it here is safe.
-                    Err(e) => warnings.push(format!("{}; ran in process", e.message)),
+                    Err(e) => {
+                        warnings.push(client::ran_here(&e));
+                        fell_back = true;
+                    }
                 }
             }
             // As the participant asked for, as through the daemon.
             let job = match long {
                 false => Job::default(),
                 true => {
-                    let flag = cancel::local_flag();
-                    let writing = cancel::local_flag();
-                    let (set, wrote) = (
-                        std::sync::Arc::clone(&flag),
-                        std::sync::Arc::clone(&writing),
-                    );
-                    cancel::Interrupt::install(
-                        Box::new(move || {
-                            set.store(true, std::sync::atomic::Ordering::SeqCst);
-                            wrote.load(std::sync::atomic::Ordering::SeqCst)
-                        }),
-                        cli.pretty,
-                    );
                     let token = ask.token.clone().unwrap_or_default();
                     let who = me.clone().unwrap_or_else(|| "agent".into());
-                    let job = Job::new(&token, &who, &method, flag).with_writing(writing);
+                    let job = cancel::in_process::<ryucad::Cad>(&token, &who, &method, cli.pretty);
                     match ask.progress {
                         true => job.with_line(Box::new(move |p| printer.print(p))),
                         false => job,
@@ -8537,7 +8583,16 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
                 }
             };
             let mut slot = None;
-            let answer = server::handle_job(&mut slot, None, me.as_deref(), &root, req, &job);
+            let answer = ryu_session::lock::writing::<ryucad::Cad, _>(&root, req, &job, |req| {
+                server::handle_job(&mut slot, None, me.as_deref(), &root, req, &job)
+            })
+            .map_err(|e| {
+                if fell_back {
+                    client::after_fallback(e)
+                } else {
+                    e
+                }
+            });
             // Its last progress line, as a daemon sends it.
             job.finish();
             // A daemon sends what it built to the shared cache behind its
@@ -8616,6 +8671,8 @@ pub(crate) fn lifted(args: &[&str], result: Value) -> Vec<String> {
 /// The result to print; bytes the answer carries go to the command's
 /// `--out` file.
 fn deliver(cmd: &Command, a: Answer) -> Result<Value> {
+    // What this writes from the answer isn't cut short (#2587).
+    cancel::writing::<ryucad::Cad>();
     let Some(bytes) = a.binary else {
         return written(cmd, a.result);
     };
@@ -9219,6 +9276,7 @@ const HELP_TOPICS: &[(&str, &str)] = &[
     ("pdm", "deliver/git-and-releases"),
     ("props", "deliver/git-and-releases"),
     ("manufacture", "deliver/manufacture"),
+    ("mfg", "deliver/manufacture"),
     ("diff", "deliver/git-and-releases"),
     ("merge", "deliver/git-and-releases"),
     ("git", "deliver/git-and-releases"),

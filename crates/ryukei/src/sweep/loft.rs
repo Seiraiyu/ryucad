@@ -427,6 +427,12 @@ fn self_check(b: &Body, m: &Meter) -> Result<(), Error> {
             faces: names(*a, *c),
         }
         .into()),
+        // An edge that crosses itself: its faces do there.
+        Some(&check::Fault::EdgeMeetsItself { edge, .. })
+            if let Some([a, c]) = check::edge_faces(b, edge) =>
+        {
+            Err(LoftError::SelfIntersecting { faces: names(a, c) }.into())
+        }
         Some(_) => Err(Error::Degenerate),
     }
 }

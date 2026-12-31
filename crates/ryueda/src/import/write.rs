@@ -347,7 +347,12 @@ fn plan_boards(
             },
             bf::BOARD_KIND,
         );
-        let rules = RulesFile {
+        let rooms: BTreeMap<&str, Id> = b
+            .rooms
+            .keys()
+            .map(|k| (k.key.as_str(), id_of(name, k)))
+            .collect();
+        let mut rules = RulesFile {
             defaults: b.rules.clone(),
             classes: b
                 .class_rules
@@ -364,33 +369,73 @@ fn plan_boards(
                         .iter()
                         .map(|(n, r)| Some((n.as_str(), net_of(r)?)))
                         .collect::<Option<_>>()?;
-                    let ok = named_ids(&mut rule.scope, &nets, &class_ids)
+                    let ok = named_ids(&mut rule.scope, &nets, &class_ids, &rooms)
                         && rule
                             .scope2
                             .as_mut()
-                            .is_none_or(|q| named_ids(q, &nets, &class_ids));
+                            .is_none_or(|q| named_ids(q, &nets, &class_ids, &rooms));
                     if !ok {
                         return None;
                     }
                     Some((Id::parse(id, "rule").ok()?, rule))
                 })
                 .collect(),
+            severity: b.severity.clone(),
+            part_classes: b
+                .part_classes
+                .iter()
+                .filter_map(|(id, q)| Some((Id::parse(id, "part class").ok()?, q.clone())))
+                .collect(),
+            match_groups: b
+                .match_groups
+                .iter()
+                .filter_map(|(id, g)| {
+                    let of =
+                        |v: &[model::NetRef]| v.iter().map(&net_of).collect::<Option<Vec<_>>>();
+                    Some((
+                        Id::parse(id, "match group").ok()?,
+                        crate::board::rules::MatchGroup {
+                            nets: of(&g.nets)?,
+                            pairs: of(&g.pairs)?,
+                            tolerance_nm: Some(g.tolerance_nm),
+                            tolerance_ps: None,
+                        },
+                    ))
+                })
+                .collect(),
             waivers: BTreeMap::new(),
-            ..RulesFile::default()
         };
-        for id in b.scoped.keys() {
-            if !rules.scoped.keys().any(|k| k.as_str() == id) {
-                out.notes.push(
-                    Note::warning(
-                        Code::ImportRuleDropped,
-                        &bk.key,
-                        id,
-                        "a scoped rule naming a net or class the design doesn't have: left out",
-                    )
-                    .with("reason", "no_net"),
-                );
-            }
+        let lost = b
+            .scoped
+            .keys()
+            .filter(|id| !rules.scoped.keys().any(|k| k.as_str() == *id))
+            .chain(
+                b.match_groups
+                    .keys()
+                    .filter(|id| !rules.match_groups.keys().any(|k| k.as_str() == *id)),
+            );
+        for id in lost {
+            out.notes.push(
+                Note::warning(
+                    Code::ImportRuleDropped,
+                    &bk.key,
+                    id,
+                    "a rule naming a net, class or room the design doesn't have: left out",
+                )
+                .with("constraint", "scope")
+                .with("reason", "no_net"),
+            );
         }
+        super::floors::settle(
+            &mut rules,
+            &pr,
+            &after.conn.classes.keys().cloned().collect(),
+            b.stackup
+                .as_ref()
+                .map_or_else(|| pr.stackup().copper(), |s| s.copper()),
+            &bk.key,
+            &mut out.notes,
+        );
         if rules != RulesFile::default() {
             out.writes.put(
                 join(&bf::board_dir(&bid), bf::RULES_FILE),
@@ -481,6 +526,9 @@ fn plan_boards(
                 bf::KEEPOUTS,
                 crate::board::file::value(x, bf::KEEPOUT_KIND),
             ));
+        }
+        for (k, x) in &b.rooms {
+            routes.push((k, bf::ROOMS, crate::board::file::value(x, bf::ROOM_KIND)));
         }
         for (k, g) in &b.drawings {
             routes.push((
@@ -858,7 +906,7 @@ fn plan_design(
                     class: n.class.as_ref().and_then(|c| classes.get(c).cloned()),
                     voltage: None,
                     current: None,
-                    impedance: None,
+                    impedance: n.impedance.clone(),
                     pair: n
                         .pair
                         .as_ref()
@@ -1318,6 +1366,7 @@ fn named_ids(
     q: &mut crate::query::Query,
     nets: &BTreeMap<&str, String>,
     classes: &BTreeMap<String, Id>,
+    rooms: &BTreeMap<&str, Id>,
 ) -> bool {
     use crate::query::Query;
     match q {
@@ -1335,8 +1384,15 @@ fn named_ids(
             }
             None => false,
         },
-        Query::All(v) | Query::Any(v) => v.iter_mut().all(|q| named_ids(q, nets, classes)),
-        Query::Not(q) => named_ids(q, nets, classes),
+        Query::Region(r) | Query::Touching(r) => match rooms.get(r.as_str()) {
+            Some(id) => {
+                *r = id.to_string();
+                true
+            }
+            None => false,
+        },
+        Query::All(v) | Query::Any(v) => v.iter_mut().all(|q| named_ids(q, nets, classes, rooms)),
+        Query::Not(q) => named_ids(q, nets, classes, rooms),
         _ => true,
     }
 }
@@ -1662,6 +1718,132 @@ pub(crate) mod tests {
         assert!(text.as_deref().unwrap().contains("held_gnd"), "{text:?}");
     }
 
+    /// `with_board` holding every kind of rule a source can state
+    /// (ryueda 16.J).
+    fn with_rules() -> Import {
+        use crate::board::rules::{Level, Scoped};
+        use crate::query::Query;
+        let mut m = with_board();
+        let b = m.boards.values_mut().next().unwrap();
+        let mid = b.tracks.values().next().unwrap().0.clone();
+        b.rooms.insert(
+            k("room", "Analog"),
+            crate::board::room::Room {
+                contour: rect(10_000_000, 10_000_000),
+                sides: Vec::new(),
+                parts: Query::Part("R1".into()),
+                strict: false,
+            },
+        );
+        b.part_classes
+            .insert("passives".into(), Query::Part("R*".into()));
+        b.severity.insert("silk_over_pad".into(), Level::Off);
+        b.match_groups.insert(
+            "ddr".into(),
+            model::Matched {
+                nets: vec![mid],
+                pairs: Vec::new(),
+                tolerance_nm: 100_000,
+            },
+        );
+        b.scoped.insert(
+            "in-room".into(),
+            model::ScopedRule {
+                rule: Scoped {
+                    priority: 1,
+                    scope: Query::All(vec![
+                        Query::Touching("Analog".into()),
+                        Query::PartClass("passives".into()),
+                    ]),
+                    scope2: None,
+                    set: crate::board::rules::RuleSet {
+                        track_width_nm: Some(300_000),
+                        ..Default::default()
+                    },
+                    label: None,
+                },
+                nets: BTreeMap::new(),
+            },
+        );
+        for n in m
+            .design
+            .as_mut()
+            .unwrap()
+            .blocks
+            .values_mut()
+            .flat_map(|b| b.nets.values_mut())
+        {
+            n.impedance = Some("50 Ohm".into());
+        }
+        m
+    }
+
+    #[test]
+    fn a_board_with_every_kind_of_rule_is_written() {
+        let (_dir, mut s) = project();
+        let p = plan(&s, &id("demo"), &with_rules(), &Options::default()).unwrap();
+        let said: Vec<_> = p
+            .notes
+            .iter()
+            .filter(|n| n.0.error.code == Code::ImportRuleDropped)
+            .collect();
+        assert!(said.is_empty(), "{said:?}");
+        crate::write::commit_with(&mut s, "t", p.writes, p.blobs).unwrap();
+        let b = s.project().boards.values().next().unwrap();
+        let rules = b.rules.as_ref().unwrap().item.as_ref().unwrap();
+        let room = derived("demo", "room", "Analog").to_string();
+        assert_eq!(
+            b.rooms.keys().map(|r| r.to_string()).collect::<Vec<_>>(),
+            std::slice::from_ref(&room)
+        );
+        let scoped = &rules.scoped.values().next().unwrap().scope;
+        assert!(
+            serde_json::to_string(scoped).unwrap().contains(&room),
+            "the rule names the room by its ID: {scoped:?}"
+        );
+        assert_eq!(rules.part_classes.len(), 1);
+        assert_eq!(
+            rules.severity["silk_over_pad"],
+            crate::board::rules::Level::Off
+        );
+        let g = rules.match_groups.values().next().unwrap();
+        assert_eq!((g.nets.len(), g.tolerance_nm), (1, Some(100_000)));
+        let design = b.board.item.as_ref().unwrap().design.clone();
+        let nets = crate::board::occ::occurrences(s.project(), &design)
+            .unwrap()
+            .1;
+        assert!(
+            nets.iter()
+                .any(|o| o.nets.values().any(|n| *n == g.nets[0]))
+        );
+        let net = s
+            .project()
+            .conn
+            .blocks
+            .values()
+            .flat_map(|b| b.nets.values())
+            .find_map(|n| n.item.as_ref().ok()?.impedance.clone());
+        assert_eq!(net.as_deref(), Some("50 Ohm"));
+    }
+
+    #[test]
+    fn a_rule_naming_what_the_design_lacks_is_said() {
+        let (_dir, s) = project();
+        let mut m = with_rules();
+        let b = m.boards.values_mut().next().unwrap();
+        b.rooms.clear();
+        b.match_groups.get_mut("ddr").unwrap().nets = vec![model::NetRef::Rail("NOPE".into())];
+        let p = plan(&s, &id("demo"), &m, &Options::default()).unwrap();
+        let mut said: Vec<String> = p
+            .notes
+            .iter()
+            .filter(|n| n.0.error.code == Code::ImportRuleDropped)
+            .map(|n| n.0.error.details["item"].as_str().unwrap().to_owned())
+            .collect();
+        said.sort();
+        assert_eq!(said, ["ddr", "in-room"]);
+    }
+
     #[test]
     fn a_key_no_block_declares_is_an_internal_error_not_a_panic() {
         let (_dir, s) = project();
@@ -1790,6 +1972,11 @@ pub(crate) mod tests {
             rules: Default::default(),
             class_rules: BTreeMap::new(),
             scoped: BTreeMap::new(),
+            severity: BTreeMap::new(),
+            checks_off: Vec::new(),
+            part_classes: BTreeMap::new(),
+            match_groups: BTreeMap::new(),
+            rooms: BTreeMap::new(),
             placements: BTreeMap::new(),
             tracks: BTreeMap::new(),
             vias: BTreeMap::new(),

@@ -46,6 +46,13 @@ pub fn definitions() -> FontDefinitions {
     d
 }
 
+/// Bold text: Inter is a variable font, so its own semibold.
+pub fn bold(font: egui::FontId, colour: egui::Color32) -> egui::TextFormat {
+    let mut f = egui::TextFormat::simple(font, colour);
+    f.coords = egui::epaint::text::VariationCoords::new([("wght", 600.0)]);
+    f
+}
+
 /// Gives `ctx` the window's fonts.
 pub fn install(ctx: &egui::Context) {
     ctx.set_fonts(definitions());

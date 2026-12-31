@@ -231,22 +231,20 @@ fn coincident_faces_use_their_own_pcurves() {
     assert!(w.spent() < CTC_05_UNITS, "{} units", w.spent());
 }
 
-/// The pinned corpus's folder (`scripts/fetch-corpus.sh`), if fetched;
-/// `RYUCAD_REQUIRE_CORPUS=1` makes a missing one fail.
-fn pinned(name: &str) -> Option<PathBuf> {
+/// A file of the pinned corpus (`scripts/fetch-corpus.sh`). A missing one
+/// fails: only ignored tests read these, so whoever runs one asked for it,
+/// and a pass would say it was checked (#2168).
+fn pinned(name: &str) -> PathBuf {
     let dir = std::env::var_os("RYUCAD_CORPUS")
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/corpus"));
     let path = dir.join(name);
-    if path.exists() {
-        return Some(path);
-    }
     assert!(
-        std::env::var("RYUCAD_REQUIRE_CORPUS").as_deref() != Ok("1"),
+        path.exists(),
         "{} missing: run scripts/fetch-corpus.sh",
         path.display()
     );
-    None
+    path
 }
 
 /// #264: ftc_06's AP242 edition splits tori and spheres into halves on
@@ -259,31 +257,26 @@ fn pinned(name: &str) -> Option<PathBuf> {
 #[ignore = "needs the pinned corpus (scripts/fetch-corpus.sh)"]
 fn coincident_halves_sharing_their_meridians_check() {
     let _serial = serial();
-    let Some(path) = pinned("NIST-PMI-STEP-Files/nist_ftc_06_asme1_ap242-e2.stp") else {
-        return;
-    };
+    let path = pinned("NIST-PMI-STEP-Files/nist_ftc_06_asme1_ap242-e2.stp");
     let (rep, body) = bodies(&path).remove(0);
     assert_eq!(rep, 2155);
     assert_eq!(named(&body, &check_intersections(&body)), []);
 }
 
 /// KiCad's 3D models, fetched by `scripts/fetch-kicad.sh` (CC-BY-SA-4.0
-/// with KiCad's exception: never committed). `None` (or a panic with
-/// `RYUEDA_REQUIRE_KICAD=1`) when they aren't there.
-fn kicad(name: &str) -> Option<PathBuf> {
+/// with KiCad's exception: never committed). A missing one fails, as
+/// [`pinned`]'s does.
+fn kicad(name: &str) -> PathBuf {
     let dir = std::env::var_os("RYUEDA_KICAD_CORPUS")
         .map(PathBuf::from)
         .unwrap_or_else(|| Path::new(env!("CARGO_MANIFEST_DIR")).join("../../target/kicad"));
     let path = dir.join("kicad-packages3D-9.0.9").join(name);
-    if path.exists() {
-        return Some(path);
-    }
     assert!(
-        std::env::var("RYUEDA_REQUIRE_KICAD").as_deref() != Ok("1"),
+        path.exists(),
         "{} missing: run scripts/fetch-kicad.sh",
         path.display()
     );
-    None
+    path
 }
 
 /// #302: KiCad's CP_Radial_D12.5mm can. Its rim spline is tangent to the
@@ -296,9 +289,7 @@ fn kicad(name: &str) -> Option<PathBuf> {
 #[ignore = "needs the KiCad corpus (scripts/fetch-kicad.sh)"]
 fn cp_radial_rims_and_rounds_check() {
     let _serial = serial();
-    let Some(path) = kicad("Capacitor_THT.3dshapes/CP_Radial_D12.5mm_P5.00mm.step") else {
-        return;
-    };
+    let path = kicad("Capacitor_THT.3dshapes/CP_Radial_D12.5mm_P5.00mm.step");
     // Healed as ryucad imports it (part `body`, feature `body`), as
     // step-hunt found it; it heals alike under `OpKey(7)` (#693,
     // `cp_radial_heals_alike_under_both_keys`).
@@ -329,9 +320,7 @@ fn cp_radial_rims_and_rounds_check() {
 #[ignore = "needs the KiCad corpus (scripts/fetch-kicad.sh)"]
 fn cp_radial_heals_alike_under_both_keys() {
     let _serial = serial();
-    let Some(path) = kicad("Capacitor_THT.3dshapes/CP_Radial_D12.5mm_P5.00mm.step") else {
-        return;
-    };
+    let path = kicad("Capacitor_THT.3dshapes/CP_Radial_D12.5mm_P5.00mm.step");
     let ryucad = OpKey::from_bytes(b"ryucad.feature\0body\0body");
     let mut kinds = Vec::new();
     for key in [OpKey(7), ryucad] {
@@ -369,9 +358,7 @@ fn cp_radial_d8_cans_heal_and_check() {
         "Capacitor_THT.3dshapes/CP_Radial_D8.0mm_P2.50mm.step",
         "Capacitor_THT.3dshapes/CP_Radial_D8.0mm_P5.00mm.step",
     ] {
-        let Some(path) = kicad(name) else {
-            return;
-        };
+        let path = kicad(name);
         let bodies = bodies_keyed(&path, key);
         assert_eq!(bodies.len(), 1, "{name}");
         let body = &bodies[0].1;
@@ -401,9 +388,7 @@ fn cp_radial_d8_cans_heal_and_check() {
 #[ignore = "needs the KiCad corpus (scripts/fetch-kicad.sh)"]
 fn coilcraft_coils_mesh_whole_as_references() {
     let _serial = serial();
-    let Some(dir) = kicad("Inductor_SMD.3dshapes") else {
-        return;
-    };
+    let dir = kicad("Inductor_SMD.3dshapes");
     let mut coils: Vec<PathBuf> = std::fs::read_dir(&dir)
         .unwrap()
         .map(|e| e.unwrap().path())
@@ -464,11 +449,7 @@ fn coilcraft_coils_mesh_whole_as_references() {
 #[ignore = "needs the KiCad corpus (scripts/fetch-kicad.sh)"]
 fn msop_8_1ep_checks_in_time() {
     let _serial = serial();
-    let Some(path) =
-        kicad("Package_SO.3dshapes/MSOP-8-1EP_3x3mm_P0.65mm_EP2.5x3mm_Mask1.73x2.36mm.step")
-    else {
-        return;
-    };
+    let path = kicad("Package_SO.3dshapes/MSOP-8-1EP_3x3mm_P0.65mm_EP2.5x3mm_Mask1.73x2.36mm.step");
     let key = OpKey::from_bytes(b"ryucad.feature\0body\0body");
     let (_, body) = bodies_keyed(&path, key).remove(0);
     let pool = rayon::ThreadPoolBuilder::new()
@@ -516,9 +497,7 @@ fn kicads_shared_edge_bodies_check_in_time() {
             4,
         ),
     ] {
-        let Some(path) = kicad(name) else {
-            return;
-        };
+        let path = kicad(name);
         let (_, body) = bodies_keyed(&path, key).remove(0);
         let pool = rayon::ThreadPoolBuilder::new()
             .num_threads(1)
@@ -559,11 +538,7 @@ fn kicads_shared_edge_bodies_check_in_time() {
 #[ignore = "needs the KiCad corpus (scripts/fetch-kicad.sh)"]
 fn the_wurth_inductors_union_refuses_in_bounded_time() {
     let _serial = serial();
-    let Some(path) =
-        kicad("Inductor_THT_Wurth.3dshapes/L_Wurth_WE-HCFT-2012_LeadDiameter1.5mm.step")
-    else {
-        return;
-    };
+    let path = kicad("Inductor_THT_Wurth.3dshapes/L_Wurth_WE-HCFT-2012_LeadDiameter1.5mm.step");
     let opts = ReadOptions {
         key: OpKey::from_bytes(b"ryucad.feature\0body\0body"),
         heal: Default::default(),
@@ -594,9 +569,7 @@ fn the_wurth_inductors_union_refuses_in_bounded_time() {
 #[ignore = "needs the pinned corpus (scripts/fetch-corpus.sh)"]
 fn saddle_tangencies_at_shared_vertices_check() {
     let _serial = serial();
-    let Some(path) = pinned("NIST-PMI-STEP-Files/nist_ftc_07_asme1_ap242-e2.stp") else {
-        return;
-    };
+    let path = pinned("NIST-PMI-STEP-Files/nist_ftc_07_asme1_ap242-e2.stp");
     let (rep, body) = bodies(&path).remove(0);
     assert_eq!(rep, 13541);
     assert_eq!(named(&body, &check_intersections(&body)), []);
@@ -611,9 +584,7 @@ fn saddle_tangencies_at_shared_vertices_check() {
 #[ignore = "needs the pinned corpus (scripts/fetch-corpus.sh)"]
 fn ctc_02s_saddle_contact_checks() {
     let _serial = serial();
-    let Some(path) = pinned("NIST-PMI-STEP-Files/nist_ctc_02_asme1_ap242-e2.stp") else {
-        return;
-    };
+    let path = pinned("NIST-PMI-STEP-Files/nist_ctc_02_asme1_ap242-e2.stp");
     for (rep, body) in bodies(&path) {
         assert_eq!(named(&body, &check_intersections(&body)), [], "#{rep}");
     }

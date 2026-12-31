@@ -28,9 +28,9 @@ struct Dragging {
 pub fn drawings(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
     ws.show_drawings(None);
     let Some(part) = ws.drawings.part.clone() else {
-        crate::ui::tiles::empty(
+        ryu_app::panel::empty(
             ui,
-            Icon::Glyph(crate::ui::icon::glyphs::Glyph::Drawing),
+            Icon::DRAWING,
             "No part shown",
             "Show a part (View > Show) to see its drawings.",
             None,
@@ -45,9 +45,9 @@ pub fn drawings(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
     };
     if list.entries.is_empty() {
         let line = format!("ryucad drawing create {part} main --views standard");
-        crate::ui::tiles::empty(
+        ryu_app::panel::empty(
             ui,
-            Icon::Glyph(crate::ui::icon::glyphs::Glyph::Drawing),
+            Icon::DRAWING,
             &format!("{part} has no drawings"),
             "An agent makes them; they are drawn here.",
             Some(&line),
@@ -249,7 +249,7 @@ fn header(ui: &mut egui::Ui, ws: &mut Workspace, list: &crate::core::drawings::L
         {
             ui.weak(format!("score {score}"));
         }
-        if ws.drawings.loading || ws.drawings.saving {
+        if ws.drawings.loading || ws.drawings.writing() {
             ui.spinner();
         }
     });
@@ -300,7 +300,7 @@ fn chosen_ui(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
                 }
             }
             let gate = ws.control("drawing.edit");
-            let saving = ws.drawings.saving;
+            let saving = ws.drawings.writing();
             let mut keys = form::Keys::default();
             let mut dirty = false;
             if let Some(f) = &mut ws.drawings.form {

@@ -58,6 +58,23 @@ pub fn write_next(
     fetched_at: u64,
     created: &str,
 ) -> Result<PathBuf> {
+    write_next_with(root, records, fetched_at, created, &mut |_| Ok(()))
+}
+
+/// The steps [`write_next_with`] names: each category, then the part
+/// numbers.
+pub const STEPS: usize = crate::category::ALL.len() + 1;
+
+/// [`write_next`], calling `step` with what it is about to write
+/// ([`STEPS`] times; an error stops it): a real catalogue takes a minute
+/// or more here, with nothing else to show (#1902).
+pub fn write_next_with(
+    root: &Path,
+    records: &[Record],
+    fetched_at: u64,
+    created: &str,
+    step: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<PathBuf> {
     let next = root.join("next");
     if next.exists() {
         std::fs::remove_dir_all(&next).map_err(io(&next))?;
@@ -71,7 +88,11 @@ pub fn write_next(
     }
     let mut counts = BTreeMap::new();
     let mut keys: Vec<(String, Category, String)> = Vec::new();
-    for (c, mut list) in by {
+    for c in crate::category::ALL {
+        step(&format!("index: {}", c.as_str()))?;
+        let Some(mut list) = by.remove(&c) else {
+            continue;
+        };
         list.sort_by(|a, b| a.key.cmp(&b.key));
         list.dedup_by(|a, b| a.key == b.key);
         let path = file(&next, c);
@@ -94,6 +115,7 @@ pub fn write_next(
                 .map(|r| (r.key.clone(), c, crate::record::squash(&r.mpn))),
         );
     }
+    step("index: part numbers")?;
     keys.sort();
     let path = next.join(KEYS);
     let f = std::fs::File::create(&path).map_err(io(&path))?;
@@ -144,9 +166,15 @@ pub fn lock(root: &Path) -> Result<SyncLock> {
 
 /// `records` written as the index and swapped in under the sync lock, so
 /// two syncs of one index at once leave one of them whole.
-pub fn install(root: &Path, records: &[Record], fetched_at: u64, created: &str) -> Result<()> {
+pub fn install(
+    root: &Path,
+    records: &[Record],
+    fetched_at: u64,
+    created: &str,
+    step: &mut dyn FnMut(&str) -> Result<()>,
+) -> Result<()> {
     let _held = lock(root)?;
-    write_next(root, records, fetched_at, created)?;
+    write_next_with(root, records, fetched_at, created, step)?;
     swap(root)
 }
 
@@ -336,8 +364,8 @@ mod tests {
         let (a, b) = (batch("a", 3_000), batch("b", 1_500));
         for round in 0..8 {
             std::thread::scope(|s| {
-                let ha = s.spawn(|| install(&root, &a, 1, "a"));
-                let hb = s.spawn(|| install(&root, &b, 2, "b"));
+                let ha = s.spawn(|| install(&root, &a, 1, "a", &mut |_| Ok(())));
+                let hb = s.spawn(|| install(&root, &b, 2, "b", &mut |_| Ok(())));
                 ha.join().unwrap().unwrap();
                 hb.join().unwrap().unwrap();
             });
