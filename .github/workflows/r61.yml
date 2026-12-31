@@ -1,0 +1,24 @@
+name: scratch 61 can fail
+on:
+  push:
+    branches: [scratch-r61-can-fail]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+jobs:
+  can-fail:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo test --release -p ryukei --test unite_props -- --nocapture
+      - name: a wrong area is caught
+        run: |
+          sed -i 's/let area = region_area(&united.profile);/let area = 1.01 * region_area(\&united.profile);/; s/let one = a + b - 2.0 \* shared;/let one = a + b - shared;/' crates/ryukei/tests/unite_props.rs
+          git diff --stat
+          cargo test --release -p ryukei --test unite_props --no-fail-fast > out.txt 2>&1 && exit 1
+          grep -E "^test |panicked|^case|test result" out.txt
+          test "$(grep -c '^test .*FAILED' out.txt)" = 3 && echo "CANFAIL all three"
