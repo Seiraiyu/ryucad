@@ -12,7 +12,7 @@ use crate::core::interference::Interference;
 use crate::core::link::{Event, Link, Wake};
 use crate::core::measure::{Clearance, Mass, Tool};
 use crate::core::merge::Merge;
-use crate::core::model::{BodyKey, Listed, Model, Part, Pose};
+use crate::core::model::{BodyKey, Listed, Model, Opened, Part, Pose};
 use crate::core::params::Params;
 use crate::core::pdm::States;
 use crate::core::people::{People, Person};
@@ -45,6 +45,7 @@ pub mod drawings;
 pub mod exchange;
 pub mod forms;
 pub mod model;
+pub mod opening;
 pub mod parameters;
 pub mod pdm;
 mod route;
@@ -417,6 +418,8 @@ pub struct Workspace {
     /// The tree's rows, kept while what they are built from is unchanged
     /// (`ui::tiles::tree::rows`, #1503).
     pub(crate) tree_rows: std::sync::Mutex<crate::core::tree::Cached>,
+    /// What the window opens and had open.
+    pub opening: opening::Opening,
 }
 
 impl Workspace {
@@ -470,7 +473,9 @@ impl Workspace {
             retry: None,
             hover: Default::default(),
             tree_rows: Default::default(),
+            opening: Default::default(),
         };
+        ws.opening.found = ws.myself().and_then(|m| m.focus.clone());
         ws.load();
         Ok(ws)
     }
@@ -532,16 +537,18 @@ impl Workspace {
         self.model.unit()
     }
 
-    /// Shows `part` in this window, or (with `None`) the project's model,
+    /// Shows `part` in this window, or (with `None`) the whole project,
     /// through `view.focus`: the window follows when the session says so,
-    /// as it does when an agent sets it.
+    /// as it does when an agent sets it. What the person opens goes by
+    /// [`Workspace::open`], which remembers the way.
     pub fn set_focus(&mut self, part: Option<String>) {
         let req = Request::ViewFocus {
             project: part.is_none(),
             part,
             participant: Some(self.link.participant.clone()),
         };
-        self.send(req, Route::Quiet);
+        self.session.focus_asked += 1;
+        self.send(req, Route::Session(session::Asked::Focus));
     }
 
     /// Whether View > Follow agents' work is on (`view.follow_work`, off
@@ -594,7 +601,7 @@ impl Workspace {
     /// not shown: choosing its feature shows the part itself.
     pub fn show_part(&mut self, part: &str) {
         if !self.model.shown().contains(&part) {
-            self.set_focus(Some(part.to_owned()));
+            self.open(Some(part.to_owned()), None);
         }
     }
 
@@ -706,20 +713,7 @@ impl Workspace {
     /// Shows what this window's participant's focus says, and hides what
     /// its hidden set says.
     fn follow_focus(&mut self) {
-        let want = self.myself().and_then(|m| m.focus.clone());
-        if self.model.focus != want {
-            if let Some(f) = &want {
-                let f = f.clone();
-                self.load_part(&f);
-            }
-            self.model.focus = want;
-            self.model.generation += 1;
-            self.view.refocused = true;
-            // The BOM tab shows what the window shows, and so does the
-            // appearance.
-            self.reload_bom();
-            self.read_appearance();
-        }
+        self.follow_open();
         let hidden: std::collections::BTreeSet<String> = self
             .myself()
             .map(|m| m.hidden.iter().cloned().collect())
@@ -729,6 +723,36 @@ impl Workspace {
             self.model.generation += 1;
         }
         self.follow_xray();
+    }
+
+    /// Opens what this window's participant's focus says: at once when it
+    /// is loaded, else once its report comes (#2403), or its failure. Not
+    /// while a request of the window's own is on its way: its answer says.
+    pub(super) fn follow_open(&mut self) {
+        if self.session.focus_asked > 0 {
+            return;
+        }
+        let want = self.myself().and_then(|m| m.focus.clone());
+        let waited = self.model.opening.clone();
+        let was = self.model.focus.clone();
+        match self.model.open(want) {
+            Opened::Already => self.arrived(was, false),
+            Opened::Waits => {
+                if self.model.opening != waited
+                    && let Some(f) = self.model.opening.clone()
+                {
+                    self.load_part(&f);
+                }
+            }
+            Opened::Now => {
+                self.view.refocused = true;
+                self.arrived(was, true);
+                // The BOM tab shows what the window shows, and so does the
+                // appearance.
+                self.reload_bom();
+                self.read_appearance();
+            }
+        }
     }
 
     /// Sends `req`, as the window's mode allows: as it is, as a proposed
@@ -1130,6 +1154,7 @@ impl Workspace {
         // …nor that it is in X-ray: told once the rest is, below.
         let xray = self.model.xray;
         self.session.xray_asked = 0;
+        self.session.focus_asked = 0;
         self.session.sections_asked = 0;
         self.session.selection_asked = 0;
         self.session.moved_asked = 0;
@@ -1162,7 +1187,8 @@ impl Workspace {
         if let Some(f) = self.session.following.clone() {
             self.follow(Some(f));
         }
-        if let Some(part) = self.model.focus.clone() {
+        let opening = self.model.opening.take();
+        if let Some(part) = opening.or_else(|| self.model.focus.clone()) {
             self.set_focus(Some(part));
         }
         if xray {
@@ -1227,6 +1253,7 @@ impl Workspace {
     /// not one per notification. In the order `model.changed` asked
     /// before.
     fn flush_stale(&mut self) {
+        self.model.follow_uses();
         let s = std::mem::take(&mut self.stale);
         if self.lost {
             return; // reconnecting asks for everything
@@ -1599,7 +1626,16 @@ impl Workspace {
                     };
                     let mut l = Listed::from_json(report);
                     l.features = report["features"].as_array().map_or(0, Vec::len);
+                    // One that doesn't say what it uses uses what it did.
+                    let was = self.model.listed.get(id).and_then(|l| l.uses.clone());
+                    if l.uses.is_none() {
+                        l.uses = was.clone();
+                    }
+                    let moved = l.uses != was || !self.model.listed.contains_key(id);
                     self.model.listed.insert(id.to_owned(), l);
+                    if moved {
+                        self.model.uses_moved = true;
+                    }
                     // What the window hasn't loaded and doesn't show stays
                     // a line in the tree.
                     let shown = self.model.shown().contains(&id);
@@ -1621,6 +1657,10 @@ impl Workspace {
                 for id in params["removed"].as_array().into_iter().flatten() {
                     self.stale.parts.remove(id.as_str().unwrap_or_default());
                     self.model.remove_part(id.as_str().unwrap_or_default());
+                    // The project's model shows in the open part's place.
+                    if self.model.gone.is_some() && self.model.gone.as_deref() == id.as_str() {
+                        self.view.refocused = true;
+                    }
                 }
                 // What the working files differ by changed with them, and
                 // so may their damage (a conflict record comes and goes
@@ -1952,6 +1992,10 @@ impl Workspace {
         }
         if let Some(part) = report["part"].as_str() {
             self.fetch_sketches(part);
+        }
+        // What waited for it opens.
+        if self.model.opening.is_some() {
+            self.follow_open();
         }
     }
 }

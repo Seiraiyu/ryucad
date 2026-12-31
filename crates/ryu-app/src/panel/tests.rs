@@ -939,3 +939,296 @@ fn a_lit_button_and_a_persons_dot_are_seen_in_every_look() {
         }
     }
 }
+
+mod path {
+    use super::super::path::{Before, Chosen, HEIGHT, Here, Notice, Path, Step, show};
+    use super::*;
+
+    const VIOLET: Color32 = Color32::from_rgb(98, 42, 240);
+
+    fn go(name: &str) -> Step<'_> {
+        Step::Go {
+            icon: Some(Icon::PACKAGE),
+            name,
+        }
+    }
+
+    fn told(back: Option<&str>) -> Option<Notice<'_>> {
+        Some(Notice {
+            colour: VIOLET,
+            who: "agent",
+            did: "opened this",
+            back,
+        })
+    }
+
+    /// `bezel`, four steps down, opened by an agent.
+    const DEEP: [&str; 4] = ["lamp", "arm", "joint", "head"];
+
+    fn bezel<'a>(steps: &'a [Step<'a>]) -> Path<'a> {
+        Path {
+            steps,
+            here: Here {
+                icon: Some(Icon::PACKAGE),
+                name: "bezel",
+                note: "",
+            },
+            back: Some("lamp"),
+            recent: &[
+                Before {
+                    icon: None,
+                    name: "shade",
+                    note: "in head",
+                },
+                Before {
+                    icon: None,
+                    name: "tube",
+                    note: "",
+                },
+            ],
+            notice: told(Some("lamp")),
+            ..Path::default()
+        }
+    }
+
+    /// A strip `width` wide after a frame, with what it drew as text.
+    fn drawn(width: f32, path: &Path) -> (Panel, Vec<(String, bool)>) {
+        let mut w = Panel::new(width, Contrast::Normal);
+        w.frame(vec![], |ui| {
+            show(ui, path);
+        });
+        let texts = w.texts();
+        for (t, _, r) in &texts {
+            assert!(
+                r.left() >= 0.0 && r.right() <= width && r.bottom() <= HEIGHT,
+                "{t} at {r:?} in {width}"
+            );
+        }
+        // egui lays out the empty text of a button drawn here.
+        let mut across: Vec<_> = texts.into_iter().filter(|t| !t.0.is_empty()).collect();
+        across.sort_by(|a, b| a.2.left().total_cmp(&b.2.left()));
+        for k in across.windows(2) {
+            assert!(k[0].2.right() <= k[1].2.left() + 0.5, "{k:?} overlap");
+        }
+        // Icons are letters of their own font.
+        let texts = (across.into_iter())
+            .filter(|(t, ..)| t.is_ascii() || t == "…")
+            .map(|(t, short, _)| (t, short))
+            .collect();
+        (w, texts)
+    }
+
+    fn said(texts: &[(String, bool)]) -> Vec<&str> {
+        texts.iter().map(|(t, _)| t.as_str()).collect()
+    }
+
+    #[test]
+    fn a_narrow_path_keeps_its_ends_and_its_buttons() {
+        let steps = DEEP.map(go);
+        let path = bezel(&steps);
+        let (_, wide) = drawn(1040.0, &path);
+        let all = ["lamp", "arm", "joint", "head", "bezel"];
+        let notice = ["agent opened this", "Back to lamp"];
+        assert_eq!(said(&wide), [&all[..], &notice[..]].concat());
+        // The words go first, then the middle folds.
+        let (_, half) = drawn(500.0, &path);
+        assert_eq!(said(&half), ["lamp", "…", "head", "bezel", "agent", "Back"]);
+        // With no notice, the ends show where there is hardly any room.
+        let quiet = Path {
+            notice: None,
+            ..path
+        };
+        let (w, least) = drawn(340.0, &quiet);
+        assert_eq!((least.len(), &*least[1].0), (4, "…"), "{least:?}");
+        for name in ["Open lamp", "More steps", "Open head"] {
+            w.node(Role::Button, name);
+        }
+        // With one, they are all in the list, and Back is the strip's.
+        let (w, least) = drawn(280.0, &path);
+        assert_eq!(said(&least), ["…", "bezel"]);
+        for name in [
+            "Back to lamp",
+            "Recent",
+            "Whole project",
+            "More steps",
+            "Close the notice",
+        ] {
+            w.node(Role::Button, name);
+        }
+        w.node(Role::Heading, "bezel");
+        // What is open is named whole however little of it shows.
+        let long = "a-very-long-part-name-that-has-no-room-here-at-all";
+        let mut path = path;
+        path.here.name = long;
+        let (w, t) = drawn(500.0, &path);
+        assert!(t.iter().any(|(t, short)| t == long && *short), "{t:?}");
+        w.node(Role::Heading, long);
+    }
+
+    #[test]
+    fn each_control_says_what_was_pressed() {
+        let ways = ["arm", "socket"];
+        let steps = [
+            go("lamp"),
+            Step::Pick {
+                label: "used in 2 places",
+                from: &ways,
+            },
+            go("head"),
+        ];
+        let path = bezel(&steps);
+        let mut w = Panel::new(1040.0, Contrast::Normal);
+        let press = |w: &mut Panel, role: Role, name: &str| {
+            w.frame(vec![], |ui| {
+                show(ui, &path);
+            });
+            let at = middle(w, role, name);
+            let mut chosen = None;
+            w.click(at, |ui| chosen = show(ui, &path).or(chosen));
+            // A list opens on the next frame, and is laid out on one more.
+            for _ in 0..2 {
+                w.frame(vec![], |ui| {
+                    show(ui, &path);
+                });
+            }
+            chosen
+        };
+        let button = Role::Button;
+        assert_eq!(press(&mut w, button, "Recent"), None);
+        let shade = (w.nodes.iter())
+            .filter_map(|n| n.label())
+            .find(|l| l.starts_with("shade"))
+            .expect("in the list")
+            .to_owned();
+        assert_eq!(press(&mut w, button, &shade), Some(Chosen::Recent(0)));
+        assert_eq!(press(&mut w, button, "used in 2 places"), None);
+        assert_eq!(press(&mut w, button, "socket"), Some(Chosen::Pick(1, 1)));
+        assert_eq!(press(&mut w, button, "Whole project"), Some(Chosen::Whole));
+        assert_eq!(press(&mut w, button, "Open lamp"), Some(Chosen::Step(0)));
+        assert_eq!(press(&mut w, button, "Open head"), Some(Chosen::Step(2)));
+        let close = press(&mut w, button, "Close the notice");
+        assert_eq!(close, Some(Chosen::NoticeClose));
+        // Back is at the left; the notice has one of its own.
+        let backs: Vec<Pos2> = (w.nodes.iter())
+            .filter(|n| n.label() == Some("Back to lamp"))
+            .map(|n| n.bounds().expect("placed"))
+            .map(|b| pos2((b.x0 + 4.0) as f32, ((b.y0 + b.y1) / 2.0) as f32))
+            .collect();
+        let mut got = Vec::new();
+        for at in backs {
+            w.click(at, |ui| got.extend(show(ui, &path)));
+        }
+        got.sort_by_key(|c| *c == Chosen::NoticeBack);
+        assert_eq!(got, [Chosen::Back, Chosen::NoticeBack]);
+    }
+
+    #[test]
+    fn a_step_is_pressed_from_the_keyboard() {
+        let steps = [go("lamp")];
+        let path = Path {
+            back: None,
+            recent: &[],
+            whole: true,
+            notice: None,
+            ..bezel(&steps)
+        };
+        let mut w = Panel::new(600.0, Contrast::Normal);
+        let mut chosen = None;
+        for key in [Key::Tab, Key::Enter] {
+            w.key(key, |ui| chosen = show(ui, &path).or(chosen));
+        }
+        assert_eq!(chosen, Some(Chosen::Step(0)), "the rest is greyed");
+        w.node(Role::Button, "Back");
+        w.node(Role::Button, "Whole project");
+    }
+
+    #[test]
+    fn a_strip_that_waits_does_nothing_but_close_its_notice() {
+        let steps = DEEP.map(go);
+        let mut path = bezel(&steps);
+        path.refused = Some("Finish the markup first");
+        let mut w = Panel::new(1040.0, Contrast::Normal);
+        w.frame(vec![], |ui| {
+            show(ui, &path);
+        });
+        for (name, want) in [
+            ("Open lamp", None),
+            ("Whole project", None),
+            ("Back to lamp", None),
+            ("Close the notice", Some(Chosen::NoticeClose)),
+        ] {
+            let at = middle(&w, Role::Button, name);
+            let mut got = None;
+            w.click(at, |ui| got = show(ui, &path).or(got));
+            assert_eq!(got, want, "{name}");
+        }
+        assert!(w.node(Role::Button, "Open lamp").is_disabled());
+    }
+
+    #[test]
+    fn a_note_is_said_with_the_name() {
+        let path = Path {
+            here: Here {
+                name: "old-shade",
+                note: "not used anywhere",
+                icon: None,
+            },
+            ..Path::default()
+        };
+        let (w, t) = drawn(500.0, &path);
+        assert_eq!(said(&t), ["old-shade", "not used anywhere"]);
+        w.node(Role::Heading, "old-shade, not used anywhere");
+    }
+
+    /// Its words and the notice's dot are seen in every look, with the
+    /// notice's fill under them and, in high contrast, without.
+    #[test]
+    fn the_strip_is_read_in_every_look() {
+        use crate::style::{apply, contrast};
+        let steps = [go("lamp")];
+        let path = bezel(&steps);
+        for look in [Look::Drafting, Look::Graphite, Look::Studio] {
+            for high in [Contrast::Normal, Contrast::High] {
+                for theme in [egui::Theme::Light, egui::Theme::Dark] {
+                    let mut w = Panel::new(1040.0, high);
+                    apply(&w.ctx, look, high);
+                    w.ctx.set_theme(theme);
+                    let mut p = None;
+                    w.frame(vec![], |ui| {
+                        p = Some(palette(ui));
+                        show(ui, &path);
+                    });
+                    let p = p.unwrap();
+                    let at = format!("{look:?} {high:?} {theme:?}");
+                    let fill = rgb(if high == Contrast::High {
+                        p.app
+                    } else {
+                        p.strip
+                    });
+                    assert!(w.fills().contains(&fill), "{at}");
+                    let ink = |text: &str| {
+                        (w.shapes.iter())
+                            .find_map(|s| match s {
+                                Shape::Text(t) if t.galley.job.text == text => {
+                                    Some(t.galley.job.sections[0].format.color)
+                                }
+                                _ => None,
+                            })
+                            .unwrap_or_else(|| panic!("{at}: no {text}"))
+                    };
+                    for text in ["bezel", "agent opened this"] {
+                        let c = contrast(ink(text), fill);
+                        assert!(c >= 4.5, "{at}: {text} {c}");
+                    }
+                    let dot = (w.shapes.iter())
+                        .find_map(|s| match s {
+                            Shape::Circle(c) => Some(c.fill),
+                            _ => None,
+                        })
+                        .expect("the dot");
+                    assert!(contrast(dot, fill) >= 3.0, "{at}");
+                }
+            }
+        }
+    }
+}

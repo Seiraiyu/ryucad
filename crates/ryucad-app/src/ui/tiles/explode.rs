@@ -26,7 +26,7 @@ pub fn explode(ui: &mut egui::Ui, ws: &mut Workspace, kept: &mut Steps) {
         .clone()
         .or_else(|| ws.shown_assembly())
     else {
-        let how = "Show an assembly to explode it (View > Show).";
+        let how = "Open an assembly to explode it (View > Open).";
         panel::empty(ui, Icon::EXPLODE, "No assembly shown", how, None, |_| {});
         return;
     };

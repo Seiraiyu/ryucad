@@ -81,5 +81,9 @@
       ${typed("Track width", "0.05 mm", "0.5 mm (class:power)", "0.09 mm", "bad")}
       ${typed("Via drill", "", "0.3 mm (preset)", "0.2 mm")}</table></div>
     <div class="pn" style="margin-top:24px">${strip("People")}<div class="sec" style="display:flex;gap:16px">${person("dana", "#007878", true)}${person("agent", "#8a8a00", false)}</div></div>`;
-  mock(`<div class="pieces">${one}${two}<div>${three}</div><div>${four}</div><div>${five}</div><div>${six}</div></div>`);
+  // ryucad 60.A: the path over a view, alone, with a notice, and narrow.
+  const st = (name, i = "package") => `<span class="btn" style="padding:0 7px">${i ? icon(i, 14) : ""} ${name}</span>${icon("caret-right", 10, "weak")}`;
+  const path = (steps, here, said = "", w = 1040) => `<div style="display:flex;align-items:center;gap:6px;height:30px;width:${w}px;padding:0 8px;margin-top:16px;background:var(--${said ? "strip" : "app"});border-bottom:1px solid var(--border)">${["arrow-left", "clock-counter-clockwise", "house"].map((i) => icon(i, 14)).join("&ensp;")}<i style="width:1px;height:18px;background:var(--border-strong)"></i>${steps}<b>${here}</b><span style="flex:1"></span>${said && `<i class="dot" style="background:#4d7c0f;margin:0"></i>${said}${icon("x", 14)}`}</div>`;
+  const seven = path(st("lamp") + st("used in 3 places &#9662;", ""), "screw-m3") + path(st("lamp") + st("head"), "bezel", `agent opened this <span class="btn">Back to lamp</span>`) + path(st("lamp") + st("&hellip; &#9662;", "") + st("head"), "bezel", `agent <span class="btn">Back</span>`, 500);
+  mock(`<div class="pieces">${one}${two}<div>${three}</div><div>${four}</div><div>${five}</div><div>${six}</div></div><div style="padding:0 24px 24px">${seven}</div>`);
 </script>

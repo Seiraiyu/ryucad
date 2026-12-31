@@ -356,7 +356,7 @@ fn where_used(
     }
     organization(ui, w, rev, org);
     if let Some(a) = show {
-        ws.set_focus(Some(a));
+        ws.open(Some(a), None);
     }
     if let Some(f) = open {
         ws.open_worktree(&f);

@@ -3698,13 +3698,13 @@ fn an_assembly_lists_its_instances_and_offers_what_to_show() {
     common::expand_all(&mut h);
     let under = h.get_all_by_label("left (bolt @ working)").count();
     assert_eq!(under, 2, "in the frame, and in the pair itself");
-    // View > Show offers the project's model and each part.
+    // View > Open offers the whole project and each part.
     h.get_by_label("View").click();
-    shown(&mut h, "Show");
+    shown(&mut h, "Open");
     // View flows into columns from its second frame (#728).
     h.run_steps(3);
-    h.get_by_label("Show").click();
-    shown(&mut h, "The project's model");
+    h.get_by_label("Open").click();
+    shown(&mut h, "Whole project");
     h.get_by_label("frame (assembly)");
 }
 
@@ -6214,8 +6214,8 @@ fn view_show_scrolls_to_every_part() {
         h.query_all_by_label(id).map(|n| n.rect()).collect()
     };
     let (first, last) = (in_tree(&h, "p00"), in_tree(&h, "p79"));
-    menu(&mut h, "View", "Show");
-    shown(&mut h, "The project's model");
+    menu(&mut h, "View", "Open");
+    shown(&mut h, "Whole project");
     let in_menu = |h: &Harness<'static, App>, id: &str, tree: &[egui::Rect]| {
         h.query_all_by_label(id)
             .map(|n| n.rect())
@@ -6295,7 +6295,7 @@ fn showing_a_part_frames_it() {
     // The project's model is both parts: the camera looks between them.
     let t = target(&h);
     assert!(t[0] > 0.1 && t[0] < 0.9, "{t:?}");
-    // Shown as View > Show shows it (`view.focus` for this window), the
+    // Shown as View > Open shows it (`view.focus` for this window), the
     // far part is framed: the camera turns to it, not left where it was.
     p.ok(&["focus", "far"]);
     frames(&mut h, |a| {
@@ -6312,6 +6312,21 @@ fn showing_a_part_frames_it() {
     h.run_steps(4);
     let t = target(&h);
     assert!(t[0] > -0.01 && t[0] < 0.02, "{t:?}");
+    // Told where to look from (Back, #2403), it lands there exactly and
+    // frames nothing.
+    let mut left = h.state().opened().view.nav.camera.clone();
+    left.eye[2] += 0.25;
+    left.target[2] += 0.25;
+    let o = h.state_mut().opened_mut();
+    o.ws.view.land_on = Some(left.clone());
+    o.ws.set_focus(Some("far".into()));
+    frames(&mut h, |a| {
+        a.opened().ws.idle() && a.opened().ws.model.focus.as_deref() == Some("far")
+    });
+    h.run_steps(4);
+    let o = h.state().opened();
+    assert_eq!(o.view.nav.camera, left);
+    assert_eq!(o.ws.view.land_on, None);
 }
 
 /// #673: a part shown while it is empty is framed as its geometry comes
@@ -7546,7 +7561,7 @@ fn the_motion_list_follows_the_shown_part() {
     });
     shown(
         &mut h,
-        "Show an assembly to play its motions (View > Show).",
+        "Open an assembly to play its motions (View > Open).",
     );
     assert!(!named(&h, "slam"));
     p.ok(&["focus", "frame"]);

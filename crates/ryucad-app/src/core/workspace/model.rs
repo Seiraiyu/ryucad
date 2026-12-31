@@ -746,6 +746,14 @@ impl Model {
                 for id in gone {
                     self.remove_part(&id);
                 }
+                // So does one that waits to open, unless it is so new that
+                // its own report is on its way.
+                let waits = self.opening.clone();
+                if let Some(id) =
+                    waits.filter(|o| !listed.contains_key(o) && !self.loading.contains(o))
+                {
+                    self.remove_part(&id);
+                }
                 self.model_parts = a.result["model"]
                     .as_array()
                     .into_iter()
@@ -772,7 +780,11 @@ impl Model {
                                 fx.then(Then::FetchLacking(id.clone()));
                             }
                         }
-                        None if whole || shown.contains(id) || self.parts.contains_key(id) => {
+                        None if whole
+                            || shown.contains(id)
+                            || self.opening.as_ref() == Some(id)
+                            || self.parts.contains_key(id) =>
+                        {
                             fx.then(Then::AskPart(id.clone()));
                         }
                         None => {}
@@ -780,6 +792,7 @@ impl Model {
                 }
                 self.lost_answers = false;
                 self.listed = listed;
+                self.uses_moved = true;
                 self.generation += 1;
             }
             // One rebuild of the project for several parts: each part's

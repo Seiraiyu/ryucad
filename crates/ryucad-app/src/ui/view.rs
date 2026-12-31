@@ -170,6 +170,8 @@ pub struct View {
     /// A row to bring into view when the tree is next drawn (its id): the
     /// palette's choice (#782).
     pub tree_reveal: Option<String>,
+    /// The way down to the body right-clicked, for its menu's Open.
+    pub way: Option<Vec<String>>,
     /// Find in tree's occurrence path (or `<part>/<feature>`) and when it
     /// was asked, in seconds: sought each frame the tree is drawn until
     /// its own row is there (#1272).
@@ -875,6 +877,7 @@ impl View {
             tree_menu_opening: false,
             tree_note: None,
             tree_reveal: None,
+            way: None,
             tree_seek: None,
             tree_shown: Default::default(),
             dimension_labels: Vec::new(),
@@ -1396,7 +1399,7 @@ impl View {
             .filter(|p| !ws.model.shown().contains(p) && ws.model.listed.contains_key(*p))
             .map(str::to_owned);
         if let Some(part) = away {
-            ws.set_focus(Some(part));
+            ws.open(Some(part), None);
             return;
         }
         let refs: Vec<String> = e.pins.iter().filter_map(|p| p.reference.clone()).collect();
@@ -2417,8 +2420,14 @@ impl View {
         // Showing another part frames it, as the first view frames the
         // model: whatever the camera was, the shown part may be elsewhere.
         if std::mem::take(&mut ws.view.refocused) {
-            self.framed = false;
             self.landing = None;
+            let left = ws.view.land_on.take();
+            self.framed = left.is_some();
+            if let Some(c) = left {
+                self.nav.turn = None;
+                self.nav.camera = c;
+                ws.share_camera(&self.nav.camera);
+            }
         }
         // Meshes arrive a body at a time: frame what has come so far, and
         // again as more comes, until it has all come. A part shown empty
@@ -3476,7 +3485,10 @@ impl View {
                     // What acts on the whole body takes its part, or what
                     // Tab over it hides, not the entity.
                     .map(|(id, entity)| match id {
-                        "view.show_row" => (id, opens),
+                        "view.show_row" => {
+                            self.way = ws.way_to(&key);
+                            (id, opens)
+                        }
                         "view.hide_picked" | "view.isolate" | "view.see_through"
                         | "view.make_solid" => (id, Some(part)),
                         _ => (id, entity),

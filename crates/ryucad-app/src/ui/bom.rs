@@ -147,7 +147,7 @@ pub fn tab(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View, kept: &mut Li
     let name = root.as_deref().unwrap_or("");
     panel::strip(ui, Some(Icon::ASSEMBLY), "BOM", name);
     if let Some(r) = head(ui, ws) {
-        ws.set_focus(Some(r));
+        ws.open(Some(r), None);
         return;
     }
     let t = &mut ws.pdm.bom;

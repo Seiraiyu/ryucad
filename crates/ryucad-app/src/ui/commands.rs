@@ -27,6 +27,7 @@ pub fn state(o: &mut Opened) -> State {
         chosen: o.view.chosen.is_some(),
         chosen_import,
         one_shown: o.ws.model.shown().len() == 1,
+        back: o.ws.before().is_some(),
         assembly_shown: o.ws.shown_assembly().is_some(),
         planar_face: o.view.selected_face(&o.ws).is_some(),
         weighable: o.ws.mass_target().is_some(),
@@ -164,7 +165,7 @@ pub fn choices(o: &Opened, id: &str) -> Vec<Choice> {
             let focus = o.ws.model.focus.as_deref();
             let mut out = vec![choice(
                 "",
-                crate::core::model::PROJECTS_MODEL,
+                crate::core::model::WHOLE_PROJECT,
                 focus.is_none(),
             )];
             out.extend(o.ws.model.parts.values().map(|p| {
@@ -177,6 +178,9 @@ pub fn choices(o: &Opened, id: &str) -> Vec<Choice> {
             }));
             out
         }
+        "view.recent" => (o.ws.strip().recent.into_iter().enumerate())
+            .map(|(i, b)| choice(i.to_string(), b.name, false))
+            .collect(),
         "view.orbit_axis" => {
             let now = o.ws.orbit_about().cloned();
             let axis = |d: [f64; 3]| {
@@ -204,7 +208,12 @@ pub fn choose(o: &mut Opened, id: &str, key: &str) -> Option<Action> {
                 o.ws.set_config("display.quality", json!(key));
             }
         }
-        "view.show" => o.ws.set_focus((!key.is_empty()).then(|| key.to_owned())),
+        "view.show" => o.ws.open((!key.is_empty()).then(|| key.to_owned()), None),
+        "view.recent" => {
+            if let Ok(i) = key.parse() {
+                o.ws.open_recent(i);
+            }
+        }
         // A world axis through the middle of what the view shows.
         "view.orbit_axis" => {
             let axis = match key {
@@ -446,9 +455,17 @@ pub fn run(o: &mut Opened, ctx: &egui::Context, id: &str, target: Option<&str>) 
         }
         // The part a part's row is, or an instance's row places.
         "view.show_row" => {
-            if let Some(part) = target.and_then(|t| o.ws.model.part_of_row(t)) {
-                o.ws.set_focus(Some(part));
+            let way = o.view.way.take();
+            if let Some(t) = target
+                && let Some(part) = o.ws.model.part_of_row(t)
+            {
+                let came = way.or_else(|| o.ws.way_of_row(t));
+                o.ws.open(Some(part), came);
             }
+        }
+        "view.go_back" => o.ws.go_back(),
+        "view.whole_project" => {
+            o.ws.open(None, None);
         }
         // The whole tree, or a row (by its id) and what is under it.
         "tree.expand_all" | "tree.collapse_all" | "tree.expand_below" | "tree.collapse_below" => {
