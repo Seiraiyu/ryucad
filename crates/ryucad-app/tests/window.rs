@@ -579,7 +579,8 @@ fn the_tree_groups_features_by_solid() {
     h.get_by(|n| {
         n.role() == egui::accesskit::Role::ComboBox && n.label().as_deref() == Some("operation")
     });
-    h.get_by_label("targets: base");
+    h.get_by_label("Targets, 1 of 2");
+    h.get_by_label("base");
 }
 
 #[test]
@@ -5549,9 +5550,13 @@ fn an_organizations_use_opens_its_repository() {
         .unwrap()
         .org = Some(Ok(vec![used]));
     h.step();
-    h.get_by_label("Open acme/crane").scroll_to_me();
-    for _ in 0..30 {
-        h.step();
+    // A table draws the rows in view: its heading first, then the row.
+    for label in ["Organization, 1", "Open acme/crane"] {
+        shown(&mut h, label);
+        h.get_by_label(label).scroll_to_me();
+        for _ in 0..30 {
+            h.step();
+        }
     }
     h.get_by_label("Open acme/crane").click();
     h.step();
