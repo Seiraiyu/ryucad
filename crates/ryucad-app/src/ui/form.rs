@@ -11,7 +11,8 @@ use crate::core::edit::{Changed, Choice, Field, Flag};
 use crate::ui::icon::{self, Icon};
 use eframe::egui::{self, Color32, RichText};
 use ryu_app::panel::Pairs;
-use ryu_app::panel::table::{Tone, Typed};
+use ryu_app::panel::table::Typed;
+pub use ryu_app::panel::words;
 use ryu_app::style;
 
 /// What the keyboard asked of a form this frame.
@@ -67,26 +68,6 @@ pub fn typed(f: &Field) -> Typed {
         (None, true) => f.syntax().map_or(Typed::Changed, Typed::Wrong),
         (None, false) => Typed::Same,
     }
-}
-
-/// The lines under a table: each what is wrong with a row or worth
-/// knowing about it, beginning with its name.
-pub fn words(ui: &mut egui::Ui, words: &[(Tone, String)]) {
-    if words.is_empty() {
-        return;
-    }
-    ryu_app::panel::section(ui, |ui| {
-        for (tone, w) in words {
-            let v = ui.visuals();
-            let colour = match tone {
-                Tone::Bad => v.error_fg_color,
-                Tone::Warning => v.warn_fg_color,
-                Tone::Plain => v.text_color(),
-                _ => v.weak_text_color(),
-            };
-            ui.add(egui::Label::new(RichText::new(w).color(colour)).wrap());
-        }
-    });
 }
 
 /// The accent a dirty field's mark and frame take: the palette's, since
