@@ -566,7 +566,7 @@ pub fn add(
     use crate::doc::deps::{Dependency, path_fault, url_fault};
     session.check_project_revision(expected)?;
     if let Some(why) = url_fault(url) {
-        return Err(invalid("url", why).with("url", url));
+        return Err(invalid("url", why).with("url", ryupdm::deps::secret::url(url)));
     }
     if let Some(why) = path_fault(path) {
         return Err(invalid("path", why).with("path", path));

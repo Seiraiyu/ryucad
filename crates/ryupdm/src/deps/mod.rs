@@ -19,6 +19,7 @@ pub mod http;
 pub mod lock;
 pub mod parts;
 pub mod read;
+pub mod secret;
 
 /// Where the cache keeps what a fetch found at the remote's `HEAD`.
 pub const HEAD_REF: &str = "refs/ryucad/head";
@@ -265,28 +266,7 @@ fn fetch_into(
     branches: &BTreeSet<String>,
     stall: Duration,
 ) -> Result<gix::Repository> {
-    let failed = |e: &dyn std::fmt::Display| {
-        let reason = e.to_string();
-        // Credential helpers never prompt (#382): say how to sign in.
-        let lower = reason.to_lowercase();
-        let hint = if ["credential", "authenticat", "401", "403"]
-            .iter()
-            .any(|w| lower.contains(w))
-        {
-            format!(
-                "; sign in once with `git ls-remote {url}` in a terminal, and Git's \
-                 credential helper keeps it"
-            )
-        } else {
-            String::new()
-        };
-        Error::new(
-            Code::DependencyFetchFailed,
-            format!("fetching {url} failed: {e}{hint}"),
-        )
-        .with("url", url)
-        .with("reason", e.to_string())
-    };
+    let failed = |e: &(dyn std::error::Error + 'static)| failure(url, e);
     let mut specs = vec![
         format!("+HEAD:{HEAD_REF}"),
         "+refs/tags/ryupdm/*:refs/tags/ryupdm/*".to_owned(),
@@ -336,6 +316,65 @@ fn fetch_into(
     let path = repo.path().to_owned();
     drop(repo);
     gix::open(path).map_err(git_error)
+}
+
+/// `dependency_fetch_failed` for `url` and what stopped the fetch: the
+/// error's own words first, then each cause under it (#2186), and never a
+/// credential ([`secret::reason`]).
+fn failure(url: &str, e: &(dyn std::error::Error + 'static)) -> Error {
+    let causes = causes(e);
+    let first = causes[0].to_lowercase();
+    // Credential helpers never prompt (#382): say how to sign in. A bare
+    // number counts only in the error's own words: a cause holds ports
+    // and system error numbers.
+    let sign_in = ["credential", "authenticat", "401", "403"]
+        .iter()
+        .any(|w| first.contains(w))
+        || causes[1..].iter().any(|c| {
+            let c = c.to_lowercase();
+            ["credential", "authenticat", "http 403", "http status 401"]
+                .iter()
+                .any(|w| c.contains(w))
+        });
+    let reason = secret::reason(&causes.join(": "), url);
+    let shown = secret::url(url);
+    let hint = if sign_in {
+        format!(
+            "; sign in once with `git ls-remote {shown}` in a terminal, and Git's \
+             credential helper keeps it"
+        )
+    } else {
+        String::new()
+    };
+    Error::new(
+        Code::DependencyFetchFailed,
+        format!("fetching {shown} failed: {reason}{hint}"),
+    )
+    .with("url", shown)
+    .with("reason", reason)
+}
+
+/// `e` in its own words, then those of each error under it, leaving out
+/// what an earlier one already says. gix keeps its causes beside the
+/// error it displays, so its own are asked for.
+fn causes(e: &(dyn std::error::Error + 'static)) -> Vec<String> {
+    let mut out = vec![e.to_string()];
+    let mut add = |e: &dyn std::error::Error| {
+        let text = e.to_string();
+        if !text.is_empty() && !out.iter().any(|had| had.contains(&text)) {
+            out.push(text);
+        }
+    };
+    if let Some(g) = e.downcast_ref::<gix::Error>() {
+        g.iter_errors().for_each(|e| add(e));
+    } else {
+        let mut next = e.source();
+        while let Some(e) = next {
+            add(e);
+            next = e.source();
+        }
+    }
+    out
 }
 
 /// Negotiates and receives a pack over `connection`, whatever carries it.
@@ -500,6 +539,130 @@ pub(crate) mod tests {
         assert_eq!(e.code, Code::DependencyFetchFailed, "{e:?}");
         assert_eq!(e.code.exit_code(), 4);
         assert!(started.elapsed() < Duration::from_secs(30));
+    }
+
+    /// Every secret the tests below hide in what a fetch is given starts
+    /// with `s3cret`.
+    fn no_secret(e: &Error) {
+        let all = format!("{} {} {e:?} {e}", e.message, e.details);
+        assert!(!all.contains("s3cret"), "{all}");
+    }
+
+    /// Fetches `url` into a fresh cache, with `header` in Git's
+    /// configuration as `http.extraHeader`.
+    fn refused(url: &str, header: Option<&str>) -> Error {
+        let cached = tempfile::tempdir().unwrap();
+        let cache = Cache::new(cached.path());
+        if let Some(h) = header {
+            let path = cache.path(url);
+            std::fs::create_dir_all(&path).unwrap();
+            git(&path, &["init", "-q", "--bare"]);
+            git(&path, &["config", "http.extraHeader", h]);
+        }
+        let e = cache.fetch(url, &[""]).unwrap_err();
+        assert_eq!(e.code, Code::DependencyFetchFailed, "{e:?}");
+        let reason = e.details["reason"].as_str().unwrap();
+        assert!(e.message.contains(reason), "{e:?}");
+        no_secret(&e);
+        e
+    }
+
+    fn reason(e: &Error) -> &str {
+        e.details["reason"].as_str().unwrap()
+    }
+
+    /// A failed fetch says what is under Git's own words (#2186).
+    #[test]
+    fn a_failed_fetch_gives_the_cause_under_gits_words() {
+        let (base, _) = http::tests::answering(&["HTTP/1.1 503 Unavailable"]);
+        let e = refused(&format!("{base}/lib.git"), None);
+        assert!(
+            reason(&e).starts_with("Transport handshake failed: "),
+            "{e:?}"
+        );
+        assert!(
+            reason(&e).ends_with("the server answered HTTP 503"),
+            "{e:?}"
+        );
+        assert!(!e.message.contains("git ls-remote"), "{e:?}");
+        // Nobody listens: the system's words, whatever they are here.
+        let port = {
+            let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+            l.local_addr().unwrap().port()
+        };
+        let e = refused(&format!("http://127.0.0.1:{port}/lib.git"), None);
+        assert!(reason(&e).contains("handshake failed: "), "{e:?}");
+        assert!(reason(&e).contains("io: "), "{e:?}");
+        // No right to it: how to sign in.
+        let (base, _) = http::tests::answering(&["HTTP/1.1 403 Forbidden"]);
+        let e = refused(&format!("{base}/lib.git"), None);
+        assert!(e.message.contains("git ls-remote"), "{e:?}");
+    }
+
+    /// A credential in the URL reaches neither message nor details, sent
+    /// or not.
+    #[test]
+    fn a_failed_fetch_hides_a_credential_in_its_url() {
+        let (base, _) = http::tests::answering(&["HTTP/1.1 503 Unavailable"]);
+        let host = base.strip_prefix("http://").unwrap();
+        for who in [
+            "s3cret-user@",
+            "s3cret-user:s3cret-pass@",
+            "s3cret-user:s3cret/s3cret-pass@",
+        ] {
+            let e = refused(&format!("http://{who}{host}/lib.git"), None);
+            assert_eq!(e.details["url"], format!("http://***@{host}/lib.git"));
+        }
+        let e = refused(&format!("{base}/lib.git?token=s3cret-query"), None);
+        assert_eq!(e.details["url"], format!("{base}/lib.git?***"));
+        let e = refused(&format!("{base}/lib.git"), None);
+        assert_eq!(e.details["url"], format!("{base}/lib.git"));
+    }
+
+    /// A credential in a header Git's configuration adds: the server gets
+    /// it, and the error doesn't.
+    #[test]
+    fn a_failed_fetch_hides_a_credential_in_a_header() {
+        let (base, seen) = http::tests::answering(&["HTTP/1.1 503 Unavailable"]);
+        refused(
+            &format!("{base}/lib.git"),
+            Some("Authorization: Bearer s3cret-pass"),
+        );
+        let seen = seen.lock().unwrap().join("\n");
+        assert!(seen.contains("s3cret-pass"), "the header was sent: {seen}");
+        // One no request can carry.
+        let e = refused(
+            &format!("{base}/lib.git"),
+            Some("Authorization: Bearer s3cret-pass\u{1}"),
+        );
+        assert!(
+            reason(&e).starts_with("Transport handshake failed: "),
+            "{e:?}"
+        );
+    }
+
+    /// A credential in where a server redirects to: the host is told,
+    /// nothing else of it.
+    #[test]
+    fn a_failed_fetch_hides_a_credential_in_a_redirect() {
+        let (there, seen) = http::tests::answering(&["HTTP/1.1 503 Unavailable"]);
+        let host = there.strip_prefix("http://").unwrap();
+        let to = format!(
+            "http://s3cret-user:s3cret-pass@{host}/s3cret-path/lib.git/info/refs?service=git-upload-pack&t=s3cret-query"
+        );
+        let (base, _) = http::tests::answering(&["HTTP/1.1 302 Found", &format!("Location: {to}")]);
+        refused(&format!("{base}/lib.git"), None);
+        let seen = seen.lock().unwrap().join("\n");
+        assert!(
+            seen.contains("s3cret-path"),
+            "the redirect was followed: {seen}"
+        );
+        // One nothing can follow.
+        let (base, _) = http::tests::answering(&[
+            "HTTP/1.1 302 Found",
+            "Location: http://s3cret-user:s3cret-pass@[s3cret-path?s3cret-query",
+        ]);
+        refused(&format!("{base}/lib.git"), None);
     }
 
     #[test]
