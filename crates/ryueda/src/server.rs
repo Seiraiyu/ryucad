@@ -261,6 +261,19 @@ pub fn prepare(
             Box::new(move |s: &mut Session| s.fetched = Some(made))
         }));
     }
+    if let Request::HistoryLog { limit } = req {
+        let (root, files) = (session.root().to_path_buf(), session.files());
+        let known = session.histories.known();
+        let limit = limit.unwrap_or(crate::git::HISTORY);
+        return Some(Box::new(move || {
+            let made = crate::git::ahead(&root, files, known, limit);
+            Box::new(move |s: &mut Session| {
+                if let Some(made) = made {
+                    s.histories.put(made);
+                }
+            })
+        }));
+    }
     let work = crate::parts::prepare(session, req, job)?;
     Some(Box::new(move || {
         let made = work();
@@ -4373,7 +4386,9 @@ fn dispatch(
         }
         req @ (Request::SessionHello { .. } | Request::ParticipantList {}) => live_only(live, req),
         Request::HistoryLog { limit } => {
-            crate::git::history(session.root(), &session.files(), limit.unwrap_or(50))
+            let (root, files) = (session.root().to_path_buf(), session.files());
+            let limit = limit.unwrap_or(crate::git::HISTORY);
+            crate::git::history(&root, &files, &mut session.histories, limit)
         }
         Request::CompareGet { participant } => {
             // Whose compare.set would change: `participant`, else the one
@@ -4600,7 +4615,8 @@ fn dispatch(
             if let Some((board, reference)) =
                 crate::refs::board_reference(session.project(), &reference)?
             {
-                return show_on_board(session, live, &board, &reference, &who, &by);
+                let answer = show_on_board(session, live, &board, &reference, &who, &by)?;
+                return with_view(answer, live, participant.as_deref());
             }
             let p = session.project();
             let reference = crate::refs::canonical(p, &reference);
@@ -4648,14 +4664,15 @@ fn dispatch(
                 v.board = None;
                 v.shown_by = Some(by.clone());
             }
-            Ok(json!({
+            let answer = json!({
                 "ref": reference,
                 "shown": who,
                 "block": at.shown.block,
                 "sheet": at.shown.sheet,
                 "box": [at.boxed.min, at.boxed.max],
                 "camera": at.camera,
-            }))
+            });
+            with_view(answer, live, participant.as_deref())
         }
         Request::Subscribe { .. } => match live {
             None => Err(live::no_live_session("subscribe")),
@@ -4784,6 +4801,15 @@ fn show_on_board(
         "box": [[x0, y0], [x1, y1]],
         "camera": camera,
     }))
+}
+
+/// A `view.show`'s answer with `view`, where it left `participant`, when it
+/// was for one: a window adopts its own Go to from it.
+fn with_view(mut answer: Value, live: &mut Live<Eda>, participant: Option<&str>) -> Result<Value> {
+    if let Some(id) = participant {
+        answer["view"] = crate::view::to_json(&live.get(id)?.view);
+    }
+    Ok(answer)
 }
 
 /// The name of the participant asking: through the daemon, the attached

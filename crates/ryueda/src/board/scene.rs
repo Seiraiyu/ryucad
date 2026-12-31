@@ -4,6 +4,7 @@
 use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 use rayon::prelude::*;
 use ryu_board::geom::Point as PPoint;
@@ -47,9 +48,20 @@ pub struct Owner {
 pub struct Flattened {
     /// By [`key`]: the shapes of that key and their polygons. Each
     /// shape's `Arc` is its own, so one is found again by pointer.
-    by: HashMap<u64, Vec<(Shape, Flat)>>,
+    by: HashMap<u64, Vec<Kept>>,
+    /// How many scenes were built from these.
+    scene: u64,
     /// Sorted by reference.
     built: Vec<(Drawn, Owner)>,
+}
+
+/// A shape kept flattened.
+struct Kept {
+    shape: Shape,
+    flat: Flat,
+    /// The last scene that drew it, by [`Flattened::scene`]: set while the
+    /// shapes are looked up side by side.
+    drawn: AtomicU64,
 }
 
 /// A shape's polygons, flattened.
@@ -80,7 +92,7 @@ impl Flattened {
             return p.clone();
         }
         let p = flatten(s);
-        self.by.entry(k).or_default().push((s.clone(), p.clone()));
+        self.keep(k, s.clone(), p.clone());
         p
     }
 
@@ -89,13 +101,43 @@ impl Flattened {
         self.by.values().map(Vec::len).sum()
     }
 
+    fn keep(&mut self, k: u64, shape: Shape, flat: Flat) {
+        self.by.entry(k).or_default().push(Kept {
+            shape,
+            flat,
+            drawn: AtomicU64::new(self.scene),
+        });
+    }
+
     /// `s`'s polygons, `k` being its [`key`].
-    fn find(&self, k: u64, s: &Shape) -> Option<&Arc<Vec<Polygon>>> {
-        self.by
-            .get(&k)?
-            .iter()
-            .find(|(x, _)| x == s)
-            .map(|(_, p)| p)
+    fn find(&self, k: u64, s: &Shape) -> Option<&Flat> {
+        self.kept(k, s).map(|x| &x.flat)
+    }
+
+    fn kept(&self, k: u64, s: &Shape) -> Option<&Kept> {
+        self.by.get(&k)?.iter().find(|x| x.shape == *s)
+    }
+
+    /// [`Flattened::find`], the shape marked as drawn by this scene.
+    fn draw(&self, k: u64, s: &Shape) -> Option<&Flat> {
+        let x = self.kept(k, s)?;
+        // Many owners draw one shape: written once, so the threads don't
+        // take its line from each other.
+        if x.drawn.load(Ordering::Relaxed) != self.scene {
+            x.drawn.store(self.scene, Ordering::Relaxed);
+        }
+        Some(&x.flat)
+    }
+
+    /// Drops every shape this scene didn't draw. The others stay where
+    /// they are: moving each to a map of its own cost 23 ms a scene on the
+    /// scale board (#2618).
+    fn prune(&mut self) {
+        let scene = self.scene;
+        self.by.retain(|_, list| {
+            list.retain_mut(|x| *x.drawn.get_mut() == scene);
+            !list.is_empty()
+        });
     }
 }
 
@@ -198,17 +240,12 @@ struct Put<'a> {
     shape: Cow<'a, Shape>,
 }
 
-/// Every owner of `s`, sorted by reference.
-pub fn owners(s: &BoardShapes, f: &mut Flattened) -> Vec<Owner> {
-    owners_with(s, f, &mut Flattened::default())
-}
-
-/// [`owners`], each shape's polygons taken from `from` when it has them,
-/// else flattened (in parallel); every shape the owners draw is moved to
-/// `used`, as is every owner built, so a caller keeping only `used`
-/// keeps only this board's. An owner drawing the very same flattened
-/// shapes as `from`'s is taken as built.
-pub fn owners_with(s: &BoardShapes, from: &mut Flattened, used: &mut Flattened) -> Vec<Owner> {
+/// Every owner of `s`, sorted by reference, each shape's polygons taken
+/// from `kept` when it has them, else flattened (in parallel). After it
+/// `kept` holds the shapes these owners draw and no others, and each owner
+/// as built; an owner drawing the very same flattened shapes as last time
+/// is taken as built.
+pub fn owners(s: &BoardShapes, kept: &mut Flattened) -> Vec<Owner> {
     let stage = crate::profile::stage("scene.nets");
     let nets = super::scene_nets(s);
     drop(stage);
@@ -216,13 +253,14 @@ pub fn owners_with(s: &BoardShapes, from: &mut Flattened, used: &mut Flattened) 
     let puts = puts(s, &nets);
     drop(stage);
     let stage = crate::profile::stage("scene.flatten");
+    kept.scene += 1;
     let keys: Vec<u64> = puts.par_iter().map(|p| key(&p.shape)).collect();
     let found: Vec<Option<Arc<Vec<Polygon>>>> = puts
         .par_iter()
         .zip(&keys)
-        .map(|(p, &k)| from.find(k, &p.shape).cloned())
+        .map(|(p, &k)| kept.draw(k, &p.shape).cloned())
         .collect();
-    // The shapes `from` lacks, each once, in the order first drawn: each
+    // The shapes `kept` lacks, each once, in the order first drawn: each
     // one's polygons depend only on the shape, so the thread count can't
     // move them.
     let mut firsts: HashMap<u64, Vec<usize>> = HashMap::new();
@@ -241,17 +279,14 @@ pub fn owners_with(s: &BoardShapes, from: &mut Flattened, used: &mut Flattened) 
         .map(|&i| flatten(&puts[i].shape))
         .collect();
     for (&i, p) in missing.iter().zip(flat) {
-        from.by
-            .entry(keys[i])
-            .or_default()
-            .push((puts[i].shape.as_ref().clone(), p));
+        kept.keep(keys[i], puts[i].shape.as_ref().clone(), p);
     }
     let polys: Vec<Arc<Vec<Polygon>>> = found
         .into_iter()
         .enumerate()
         .map(|(i, f)| {
             f.unwrap_or_else(|| {
-                from.find(keys[i], &puts[i].shape)
+                kept.find(keys[i], &puts[i].shape)
                     .expect("flattened above")
                     .clone()
             })
@@ -259,19 +294,7 @@ pub fn owners_with(s: &BoardShapes, from: &mut Flattened, used: &mut Flattened) 
         .collect();
     drop(stage);
     let stage = crate::profile::stage("scene.gather");
-    // Each shape drawn moved to `used`, found by its pointer.
-    let mut moved: HashSet<*const Vec<Polygon>> = HashSet::new();
-    for (i, p) in polys.iter().enumerate() {
-        if moved.insert(Arc::as_ptr(p)) {
-            let bucket = from.by.get_mut(&keys[i]).expect("kept");
-            let at = bucket
-                .iter()
-                .position(|(_, x)| Arc::ptr_eq(x, p))
-                .expect("kept");
-            let e = bucket.swap_remove(at);
-            used.by.entry(keys[i]).or_default().push(e);
-        }
-    }
+    kept.prune();
     drop(stage);
     let stage = crate::profile::stage("scene.drawn");
     // The puts by owner then layer, each layer's in drawing order (the
@@ -319,7 +342,7 @@ pub fn owners_with(s: &BoardShapes, from: &mut Flattened, used: &mut Flattened) 
     drop(stage);
     let stage = crate::profile::stage("scene.hash");
     // Each owner paired with its last build, both sorted by reference.
-    let mut old = std::mem::take(&mut from.built).into_iter().peekable();
+    let mut old = std::mem::take(&mut kept.built).into_iter().peekable();
     let paired: Vec<Paired> = drawn
         .into_iter()
         .map(|(r, d)| {
@@ -353,7 +376,7 @@ pub fn owners_with(s: &BoardShapes, from: &mut Flattened, used: &mut Flattened) 
     drop(stage);
     let _stage = crate::profile::stage("scene.keep");
     let owners = out.par_iter().map(|(_, o)| o.clone()).collect();
-    used.built = out;
+    kept.built = out;
     owners
 }
 
@@ -776,11 +799,12 @@ pub(crate) fn assemble(
         .filter(|l| keep(l))
         .map(|l| layer_json(&l))
         .collect();
+    let places = super::cmd::Places::of(s, c.findings.iter().map(|f| &f.refs));
     let findings: Vec<Value> = c
         .findings
         .iter()
         .map(|f| {
-            let at = super::cmd::place_of(s, &f.refs).map(|p| json!([p.x, p.y]));
+            let at = places.at(&f.refs).map(|p| json!([p.x, p.y]));
             let mut v = json!({
                 "id": f.id,
                 "code": f.code,
@@ -1649,6 +1673,77 @@ mod tests {
             answer(&mut s, &b, &ask(&tokens[4], "drill")).unwrap()["whole"],
             true
         );
+    }
+
+    /// Where a finding is, looked up alone: every shape of the board asked
+    /// for each reference (what [`crate::board::cmd::Places`] replaced).
+    fn place_alone(s: &BoardShapes, refs: &[String]) -> Option<[i64; 2]> {
+        let mut all = Vec::new();
+        for r in refs {
+            let r = strip_sub(r);
+            let pads = s.pads.iter().filter(|p| p.reference == r);
+            all.extend(pads.filter_map(|p| p.copper.bounds()));
+            let courts = s.courtyards.iter().filter(|c| c.owner == r);
+            all.extend(courts.filter_map(|c| c.shape.bounds()));
+            let drawn = s.layers.values().flatten().filter(|(o, _)| o == r);
+            all.extend(drawn.filter_map(|(_, x)| x.bounds()));
+        }
+        let b = all.into_iter().reduce(|a, b| a.union(b))?;
+        Some([(b.min.x + b.max.x) / 2, (b.min.y + b.max.y) / 2])
+    }
+
+    #[test]
+    fn findings_places_looked_up_together_are_each_ones_alone() {
+        use crate::board::cmd::Places;
+        use crate::board::shapes::tests::{BOARD, placed_session, session_with_via_in_pour};
+        let (_d1, mut pour) = session_with_via_in_pour();
+        let (_d2, mut parts, id) = placed_session();
+        let board = crate::id::Id::parse(BOARD, "board").unwrap();
+        let (mut shapes, mut pads) = (0, 0);
+        for s in [pour.board_shapes(&board), parts.board_shapes(&id)] {
+            let s = s.unwrap();
+            let mut names: Vec<String> = s.pads.iter().map(|p| p.reference.clone()).collect();
+            names.extend(s.courtyards.iter().map(|c| c.owner.clone()));
+            names.extend(s.layers.values().flatten().map(|(o, _)| o.clone()));
+            names.sort();
+            names.dedup();
+            assert!(!names.is_empty());
+            (shapes, pads) = (shapes + names.len(), pads + s.pads.len());
+            // Each alone, a part of each, one named with the next, one no
+            // shape has, and none.
+            let mut refs: Vec<Vec<String>> = vec![vec![], vec!["main:gone".into()]];
+            for (i, n) in names.iter().enumerate() {
+                refs.push(vec![n.clone()]);
+                refs.push(vec![format!("{n}#1"), "main:gone".into()]);
+                refs.push(vec![n.clone(), names[(i + 1) % names.len()].clone()]);
+            }
+            let places = Places::of(&s, &refs);
+            let mut somewhere = 0;
+            for r in &refs {
+                let at = places.at(r).map(|p| [p.x, p.y]);
+                assert_eq!(at, place_alone(&s, r), "{r:?}");
+                somewhere += usize::from(at.is_some());
+            }
+            assert!(somewhere > names.len(), "{somewhere} of {}", refs.len());
+        }
+        assert!(shapes > 5 && pads > 1, "{shapes} shapes, {pads} pads");
+    }
+
+    /// #2618: the scale board's 1,000 findings each looked over all its
+    /// shapes, 150 ms of every scene.
+    #[test]
+    fn a_scene_looks_over_the_boards_shapes_once_however_many_findings() {
+        use crate::board::cmd::PASSES;
+        use crate::board::shapes::tests::{BOARD, session_with_via_in_pour};
+        let (_dir, mut s) = session_with_via_in_pour();
+        let b = crate::id::Id::parse(BOARD, "board").unwrap();
+        let before = PASSES.with(|n| n.get());
+        let v = answer(&mut s, &b, &Ask::default()).unwrap();
+        let found = v["findings"].as_array().unwrap().len();
+        assert!(found > 2, "{found} findings: too few to tell");
+        // One, for the board's findings.
+        let passes = PASSES.with(|n| n.get()) - before;
+        assert_eq!(passes, 1, "{passes} passes for {found} findings");
     }
 
     #[test]

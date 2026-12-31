@@ -1413,51 +1413,69 @@ fn note(w: &Window, has_gpu: bool) -> Option<String> {
 }
 
 /// The strip over the view: the views, components, DNP, layers and the
-/// substrate's opacity. Every control has a name.
-fn strip(ui: &mut egui::Ui, v: &mut crate::core::view3d::View3d, aspect: f64) {
-    ui.horizontal_wrapped(|ui| {
-        for view in View::ALL {
-            if ui
-                .button(view.title())
-                .on_hover_text(format!(
-                    "Look at the board from the {}",
-                    view.title().to_lowercase()
-                ))
-                .clicked()
-            {
-                let mut o = v.orbit.unwrap_or_default();
-                o.view(view);
-                if let Some(m) = &v.model {
-                    let meshes = |k: &str| v.meshes.get(k).map(|m| &m.geom);
-                    let (lo, hi) = m.bounds(&meshes);
-                    o.fit(lo, hi, aspect);
-                }
-                v.orbit = Some(o);
-            }
+/// substrate's opacity. Every control has a name. Laid out in the caller's
+/// wrapped row; the view clicked, which the caller fits, comes back.
+fn strip(ui: &mut egui::Ui, v: &mut crate::core::view3d::View3d) -> Option<View> {
+    let mut chosen = None;
+    for view in View::ALL {
+        if ui
+            .button(view.title())
+            .on_hover_text(format!(
+                "Look at the board from the {}",
+                view.title().to_lowercase()
+            ))
+            .clicked()
+        {
+            chosen = Some(view);
         }
-        ui.separator();
-        ui.checkbox(&mut v.controls.components, "Components");
-        egui::ComboBox::from_label("DNP")
-            .selected_text(v.controls.dnp.title())
-            .show_ui(ui, |ui| {
-                for d in Dnp::ALL {
-                    ui.selectable_value(&mut v.controls.dnp, d, d.title());
-                }
-            });
-        ui.menu_button("Layers", |ui| {
-            for name in SKIN_LAYERS {
-                let mut on = !v.controls.layer_hidden(name);
-                if ui.checkbox(&mut on, name).changed() {
-                    v.controls.set_layer(name, on);
-                }
+    }
+    ui.separator();
+    ui.checkbox(&mut v.controls.components, "Components");
+    let combo = ui.spacing().combo_width + 2.0 * ui.spacing().button_padding.x;
+    row_for(ui, combo, "DNP");
+    egui::ComboBox::from_label("DNP")
+        .selected_text(v.controls.dnp.title())
+        .show_ui(ui, |ui| {
+            for d in Dnp::ALL {
+                ui.selectable_value(&mut v.controls.dnp, d, d.title());
             }
         });
-        ui.add(
-            egui::Slider::new(&mut v.controls.substrate, 0.1..=1.0)
-                .text("Substrate opacity")
-                .fixed_decimals(2),
-        );
+    ui.menu_button("Layers", |ui| {
+        for name in SKIN_LAYERS {
+            let mut on = !v.controls.layer_hidden(name);
+            if ui.checkbox(&mut on, name).changed() {
+                v.controls.set_layer(name, on);
+            }
+        }
     });
+    // The slider and its number.
+    let slider = ui.spacing().slider_width + ui.spacing().interact_size.x;
+    let slider = slider + ui.spacing().item_spacing.x;
+    row_for(ui, slider, "Substrate opacity");
+    ui.add(
+        egui::Slider::new(&mut v.controls.substrate, 0.1..=1.0)
+            .text("Substrate opacity")
+            .fixed_decimals(2),
+    );
+    chosen
+}
+
+/// Starts a new row of a wrapped strip when a control of `width` with
+/// `label` after it doesn't fit in what is left of this one. egui wraps
+/// single widgets by itself, but lays a control with its label out in the
+/// room left, and past the tile's edge (#2248).
+fn row_for(ui: &mut egui::Ui, width: f32, label: &str) {
+    let font = egui::TextStyle::Body.resolve(ui.style());
+    let label = ui
+        .painter()
+        .layout_no_wrap(label.to_owned(), font, egui::Color32::WHITE)
+        .size()
+        .x;
+    let need = width + ui.spacing().item_spacing.x + label;
+    let started = ui.cursor().left() > ui.max_rect().left() + 0.5;
+    if started && ui.available_size_before_wrap().x < need {
+        ui.end_row();
+    }
 }
 
 /// The placeholders: each part no model draws, with its reason, and its
@@ -1486,11 +1504,7 @@ fn placeholders(ui: &mut egui::Ui, v: &crate::core::view3d::View3d) {
                             .as_ref()
                             .or_else(|| p.models.iter().find_map(|i| v.mesh_errors.get(&i.key)));
                         if let Some(e) = error {
-                            r.on_hover_text(
-                                e["message"]
-                                    .as_str()
-                                    .map_or_else(|| e.to_string(), str::to_owned),
-                            );
+                            r.on_hover_text(crate::core::view3d::why(e));
                         }
                     }
                 });
@@ -1503,12 +1517,15 @@ fn placeholders(ui: &mut egui::Ui, v: &crate::core::view3d::View3d) {
 /// click selects the part under it, as the Board tile does.
 pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: &mut Kept) {
     w.show_3d();
-    let size = ui.available_size();
-    let aspect = f64::from(size.x.max(1.0)) / f64::from(size.y.max(1.0));
-    ui.horizontal(|ui| {
-        strip(ui, &mut w.view3d, aspect);
-        open_in_ryucad(ui, w, kept);
-    });
+    // The tile's own width: nothing laid out above the view widens it.
+    let width = ui.available_width();
+    let chosen = ui
+        .horizontal_wrapped(|ui| {
+            let chosen = strip(ui, &mut w.view3d);
+            open_in_ryucad(ui, w, kept);
+            chosen
+        })
+        .inner;
     let mut again = false;
     if let Some(why) = w.view3d.no_models() {
         ui.horizontal_wrapped(|ui| {
@@ -1524,7 +1541,7 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
         w.retry_3d();
     }
     placeholders(ui, &w.view3d);
-    let size = ui.available_size();
+    let size = egui::vec2(width, ui.available_height());
     let (rect, r) = ui.allocate_exact_size(size, egui::Sense::click_and_drag());
     r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::Image, true, "Board in 3D"));
     let px = [
@@ -1532,6 +1549,18 @@ pub fn show(ui: &mut egui::Ui, w: &mut Window, gpu: Option<&RenderState>, kept: 
         f64::from(rect.height().max(1.0)),
     ];
     let aspect = px[0] / px[1];
+    if let Some(view) = chosen {
+        // Fitted to the view itself, under however many rows the strip took.
+        let v = &mut w.view3d;
+        let mut o = v.orbit.unwrap_or_default();
+        o.view(view);
+        if let Some(m) = &v.model {
+            let meshes = |k: &str| v.meshes.get(k).map(|m| &m.geom);
+            let (lo, hi) = m.bounds(&meshes);
+            o.fit(lo, hi, aspect);
+        }
+        v.orbit = Some(o);
+    }
     let mut drawn = false;
     if let Some(model) = w.view3d.model.as_ref() {
         let v = &w.view3d;
@@ -1739,6 +1768,66 @@ fn side_frames<'a>(w: &'a Window, model: &Board3d, long: u32) -> [Option<SideFra
 mod tests {
     use super::*;
     use crate::core::view3d::tests::answer;
+
+    /// #2248: in a narrow tile every control is whole, on as many rows as it
+    /// takes, and the board's view is as wide as the tile and no wider.
+    #[test]
+    fn a_narrow_tile_holds_its_controls_and_its_board() {
+        use egui_kittest::kittest::Queryable;
+        for width in [300.0, 450.0, 620.0, 1000.0] {
+            let mut w = Window::for_test();
+            w.nav.boards = vec![("b1".into(), "Main".into(), "d1".into())];
+            w.view3d.board = Some("b1".into());
+            w.view3d.model = Some(Board3d::build(&answer(false)).unwrap());
+            let kept = Kept {
+                ryucad: Some(Some("ryucad".into())),
+                ..Kept::default()
+            };
+            let mut h = egui_kittest::Harness::builder()
+                .with_size(egui::vec2(width, 600.0))
+                .build_ui_state(
+                    |ui, (w, k, tile): &mut (Window, Kept, egui::Rect)| {
+                        *tile = ui.max_rect();
+                        show(ui, w, None, k);
+                    },
+                    (w, kept, egui::Rect::NOTHING),
+                );
+            h.run_steps(2);
+            h.get_by_label("Top").click();
+            h.run_steps(2);
+            let tile = h.state().2;
+            assert!(tile.width() > width - 20.0, "{tile:?}");
+            for label in [
+                "Top",
+                "Bottom",
+                "Iso",
+                "Side",
+                "Components",
+                "DNP",
+                "Layers",
+                "Substrate opacity",
+                "Open in ryucad",
+                "Board in 3D",
+            ] {
+                let mut n = 0;
+                for found in h.query_all_by_label(label) {
+                    let r = found.rect();
+                    assert!(
+                        r.left() >= tile.left() - 0.5 && r.right() <= tile.right() + 0.5,
+                        "{label} at {r:?} in a tile {width} wide"
+                    );
+                    n += 1;
+                }
+                assert!(n > 0, "nothing named {label}");
+            }
+            let view = h.get_by_label("Board in 3D").rect();
+            assert!(
+                (view.width() - tile.width()).abs() <= 1.0,
+                "the view is {view:?} in a tile {width} wide"
+            );
+            assert!(view.height() > 300.0, "{view:?}");
+        }
+    }
 
     #[test]
     fn the_board_draws_in_its_colours_over_the_background() {

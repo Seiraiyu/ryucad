@@ -135,9 +135,71 @@ fn minimum(pf: Option<&ProjectFile>, key: &str) -> Option<i64> {
         .filter(|v| *v > 0)
 }
 
-/// KiCad's least track width (`min_track_width`), if the project gives one.
-pub fn min_track_width(pf: Option<&ProjectFile>) -> Option<i64> {
-    minimum(pf, "min_track_width")
+/// A least size, and what asks it: the project's setting, or the kind of a
+/// `.kicad_dru` rule's constraint.
+pub type Least = (i64, &'static str);
+
+/// What a KiCad project holds its whole board to (#2605): its own minimums
+/// (Board Setup, Constraints), or where a `.kicad_dru` rule for the whole
+/// board asks that size, the rule's, looser or stricter, as in KiCad. The
+/// preset's kinds are here only where they are stricter than its floors.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct Minimums {
+    pub track_width: Option<Least>,
+    pub clearance: Option<Least>,
+    pub gap: Option<Least>,
+    pub via_diameter: Option<Least>,
+    pub hole: Option<Least>,
+    pub ring: Option<Least>,
+    pub hole_to_hole: Option<Least>,
+}
+
+/// JLC's preset for the board's copper count.
+pub fn base(b: &Pcb, stackup: Option<&Stackup>) -> Preset {
+    base_for(stackup.map_or(b.copper.len().max(2), Stackup::copper))
+}
+
+/// The project's [`Minimums`] over `base`.
+pub fn minimums(
+    pf: Option<&ProjectFile>,
+    base: &Preset,
+    dru: Option<&super::dru::Dru>,
+) -> Minimums {
+    let project = |key: &'static str| minimum(pf, key).map(|v| (v, key));
+    let of = |kind: &'static str, key: &'static str| {
+        dru.and_then(|d| d.asked.get(kind))
+            .map(|v| (*v, kind))
+            .or_else(|| project(key))
+    };
+    let over = |l: Option<Least>, floor: i64| l.filter(|(v, _)| *v > floor);
+    // `annular_width` and `hole_to_hole` aren't read from a `.kicad_dru`:
+    // the rule is dropped by name, and the project's own minimum stands.
+    Minimums {
+        track_width: of("track_width", "min_track_width"),
+        clearance: of("clearance", "min_clearance"),
+        gap: of("diff_pair_gap", "min_clearance"),
+        via_diameter: over(
+            of("via_diameter", "min_via_diameter"),
+            base.via_diameter_min_nm,
+        ),
+        hole: over(
+            of("hole_size", "min_through_hole_diameter"),
+            base.drill_min_nm,
+        ),
+        ring: over(
+            project("min_via_annular_width"),
+            base.via_annular_ring_min_nm,
+        ),
+        hole_to_hole: over(
+            project("min_hole_to_hole"),
+            base.via_hole_spacing_nm.min(base.hole_spacing_nm),
+        ),
+    }
+}
+
+/// The project's least microvia drill.
+pub fn min_microvia_drill(pf: Option<&ProjectFile>) -> Option<i64> {
+    minimum(pf, "min_microvia_drill")
 }
 
 /// A design rule's value as the project gives it, zero included.
@@ -213,8 +275,7 @@ impl Written {
 /// The board's preset: JLC's for its copper count, each floor the least
 /// of JLC's, KiCad's stated minimum and what the import writes.
 pub fn preset(b: &Pcb, pf: Option<&ProjectFile>, stackup: Option<&Stackup>, w: &Written) -> Preset {
-    let copper = stackup.map_or(b.copper.len().max(2), Stackup::copper);
-    let mut p = base_for(copper);
+    let mut p = base(b, stackup);
     let least = |base: i64, keys: &[&str], more: &mut dyn Iterator<Item = i64>| -> i64 {
         let mut v = base;
         for k in keys {

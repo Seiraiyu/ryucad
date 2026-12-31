@@ -515,6 +515,10 @@ jobs:
         run: cargo test -p ryueda --release --test document_corpus
       - if: ${{ !cancelled() }}
         run: cargo test -p ryueda --release --test document_props
+      # A KiCad project's own minimums against kicad-cli's findings
+      # (#2605): about 190 imports.
+      - if: ${{ !cancelled() }}
+        run: cargo test -p ryueda --release --test import_minimums
       # The schematic corpus's release-only tests; the release suites run
       # its from-nothing and branch cases.
       - if: ${{ !cancelled() }}

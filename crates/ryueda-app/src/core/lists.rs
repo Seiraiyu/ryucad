@@ -547,7 +547,20 @@ impl Findings {
 
     /// Lint, then ERC, then check, each with its rule's words where known.
     pub fn all(&self) -> Vec<Finding> {
-        let lint = self.lint.iter().map(|f| {
+        (0..self.len()).filter_map(|i| self.get(i)).collect()
+    }
+
+    pub fn len(&self) -> usize {
+        self.lint.len() + self.erc.len() + self.check.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.len() == 0
+    }
+
+    /// The `i`th of [`Self::all`], alone: a list asks only those it shows.
+    pub fn get(&self, i: usize) -> Option<Finding> {
+        let lint = |f: &SheetFinding| {
             let (what, why, fix) = f.words.clone().unwrap_or_default();
             Finding {
                 source: "lint",
@@ -560,38 +573,41 @@ impl Findings {
                 fix,
                 rule: f.rule.clone(),
             }
-        });
-        lint.chain(self.erc.iter().cloned())
-            .chain(self.check.iter().cloned())
-            .map(|mut f| {
-                if let Some((what, why, fix)) = self.rules.get(&f.code) {
-                    (f.what, f.why, f.fix) = (what.clone(), why.clone(), fix.clone());
-                }
-                f
-            })
-            .collect()
+        };
+        let (l, e) = (self.lint.len(), self.erc.len());
+        let mut f = if i < l {
+            lint(&self.lint[i])
+        } else if i < l + e {
+            self.erc[i - l].clone()
+        } else {
+            self.check.get(i - l - e)?.clone()
+        };
+        if let Some((what, why, fix)) = self.rules.get(&f.code) {
+            (f.what, f.why, f.fix) = (what.clone(), why.clone(), fix.clone());
+        }
+        Some(f)
     }
 }
 
-/// The Findings tab's group of the shown board: its title, and each
-/// finding with the words its row leads with (severity, code, and
-/// "waived").
-pub fn board_group(
-    b: &crate::core::board::Board,
-) -> (String, Vec<(String, crate::core::board::Finding)>) {
+/// The Findings tab's group of the shown board: its title and how many
+/// rows it has ([`board_row`]).
+pub fn board_group(b: &crate::core::board::Board) -> (String, usize) {
     let name = if b.name.is_empty() { &b.id } else { &b.name };
-    let rows = b
-        .findings
-        .iter()
-        .map(|f| {
-            let mut head = format!("{} {}", f.severity, f.code);
-            if f.waived {
-                head.push_str(" waived");
-            }
-            (head, f.clone())
-        })
-        .collect();
-    (format!("Board {name}"), rows)
+    (format!("Board {name}"), b.findings.len())
+}
+
+/// The `i`th row of a board's group: its finding with the words it leads
+/// with (severity, code, and "waived").
+pub fn board_row(
+    b: &crate::core::board::Board,
+    i: usize,
+) -> Option<(String, crate::core::board::Finding)> {
+    let f = b.findings.get(i)?;
+    let mut head = format!("{} {}", f.severity, f.code);
+    if f.waived {
+        head.push_str(" waived");
+    }
+    Some((head, f.clone()))
 }
 
 /// A lasting instruction as the Instructions tile lists it.
@@ -967,7 +983,10 @@ mod tests {
             ],
             ..Default::default()
         };
-        let (title, rows) = board_group(&b);
+        let (title, n) = board_group(&b);
+        assert_eq!(n, 3);
+        assert!(board_row(&b, n).is_none(), "{n} rows and no more");
+        let rows: Vec<_> = (0..n).map(|i| board_row(&b, i).unwrap()).collect();
         assert_eq!(title, "Board buck");
         assert_eq!(rows[0].0, "error drc_clearance");
         assert_eq!(rows[1].0, "error drc_clearance waived");

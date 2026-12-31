@@ -316,24 +316,70 @@ pub fn pin_supply(
         .map(|(v, rail)| (v, format!("supply {who} ({rail}, its highest)")))
 }
 
+/// A design's levels, by what a block's answer asks for: every rail's, and
+/// each block's nets', one per distinct level in its occurrences' order.
+/// Kept in the project's memo ([`design_levels`]) and carried by a write
+/// that only renames nets ([`Project::carry_levels`]): a level comes from
+/// rails, pins and occurrences, never from a net's name.
+#[derive(Debug, Default, PartialEq)]
+pub struct DesignLevels {
+    rails: Vec<(Id, Level)>,
+    nets: BTreeMap<Id, BTreeMap<Id, Vec<Level>>>,
+}
+
+/// Design `design`'s levels, worked out once a project value (#1975);
+/// `None` for a design that doesn't flatten.
+fn design_levels(p: &Project, design: &Id) -> Option<std::sync::Arc<DesignLevels>> {
+    if let Some(l) = p.memo.levels(design) {
+        return Some(l);
+    }
+    let nl = flattened(p, design).ok()?;
+    let mut out = DesignLevels::default();
+    for n in &nl.nets {
+        let Some(l) = &n.level else { continue };
+        match (&n.rail, &n.net) {
+            (Some(r), _) => out.rails.push((r.clone(), l.clone())),
+            (None, Some((b, id))) => {
+                let have = out
+                    .nets
+                    .entry(b.clone())
+                    .or_default()
+                    .entry(id.clone())
+                    .or_default();
+                if !have.contains(l) {
+                    have.push(l.clone());
+                }
+            }
+            _ => {}
+        }
+    }
+    let out = std::sync::Arc::new(out);
+    p.memo
+        .put_levels(design.clone(), std::sync::Arc::clone(&out));
+    Some(out)
+}
+
 /// The levels of block `block`'s nets (by net ID) and of every rail
 /// (`rail:<id>`), over each design that flattens (ryueda 18.E): one per
 /// distinct level, as the block's occurrences give them.
 pub fn block_levels(p: &Project, block: &Id) -> BTreeMap<String, Vec<Level>> {
     let mut out: BTreeMap<String, Vec<Level>> = BTreeMap::new();
+    let mut add = |key: String, l: &Level| {
+        let have = out.entry(key).or_default();
+        if !have.contains(l) {
+            have.push(l.clone());
+        }
+    };
     for d in p.conn.designs.keys() {
-        let Ok(nl) = flatten(p, d) else { continue };
-        for n in nl.nets {
-            let key = match (&n.rail, &n.net) {
-                (Some(r), _) => format!("rail:{r}"),
-                (None, Some((b, id))) if b == block => id.to_string(),
-                _ => continue,
-            };
-            if let Some(l) = n.level {
-                let have = out.entry(key).or_default();
-                if !have.contains(&l) {
-                    have.push(l);
-                }
+        let Some(levels) = design_levels(p, d) else {
+            continue;
+        };
+        for (r, l) in &levels.rails {
+            add(format!("rail:{r}"), l);
+        }
+        for (id, list) in levels.nets.get(block).into_iter().flatten() {
+            for l in list {
+                add(id.to_string(), l);
             }
         }
     }
@@ -1319,6 +1365,196 @@ pub(crate) mod tests {
         c["format"] = json!(5);
         write_atomic(&path, crate::canonical::to_string(&c)).unwrap();
         Project::load(&board).unwrap()
+    }
+
+    /// Every block's levels, as `net show` and `schematic show` ask them.
+    fn all_levels(p: &Project) -> BTreeMap<Id, BTreeMap<String, Vec<Level>>> {
+        p.conn
+            .blocks
+            .keys()
+            .map(|b| (b.clone(), block_levels(p, b)))
+            .collect()
+    }
+
+    /// The CLI fixture `name` in a session, with one block and one net of
+    /// it that has a level and isn't a rail.
+    fn leveled(name: &str) -> (tempfile::TempDir, crate::session::Session, Id, Id) {
+        let (dir, p, _) = fixture(name);
+        let (b, n) = all_levels(&p)
+            .iter()
+            .find_map(|(b, l)| {
+                let n = l.keys().find(|k| !k.starts_with("rail:"))?;
+                Some((b.clone(), Id::parse(n, "net").unwrap()))
+            })
+            .expect("a driven net");
+        let s = crate::session::Session::open(&dir.path().join("board")).unwrap();
+        (dir, s, b, n)
+    }
+
+    /// #1975: once a project's levels were asked, renaming a net and
+    /// showing it flattens no design; an edit of anything else about the
+    /// net does. With the block drawn, the write lays the drawing out
+    /// again, which reads designators, and the show still flattens nothing.
+    #[test]
+    fn a_rename_and_a_show_flatten_nothing() {
+        let (_dir, mut s, b, n) = leveled("rp2040");
+        let at = format!("{b}/{n}");
+        let count = || FLATTENS.with(|c| c.get());
+        crate::partcmd::net_show(s.project(), &at).unwrap();
+        let shown = count();
+        crate::partcmd::net_show(s.project(), &at).unwrap();
+        assert_eq!(count(), shown, "a second show flattened again");
+        let before = block_levels(s.project(), &b);
+        crate::partcmd::net_rename(&mut s, &at, "RENAMED", None).unwrap();
+        let renamed = count();
+        let v = crate::partcmd::net_show(s.project(), &at).unwrap();
+        assert_eq!(count(), renamed, "the show after a rename flattened");
+        assert_eq!(renamed, shown, "the rename flattened");
+        assert_eq!(v["net"]["name"], "RENAMED");
+        assert!(v["level"].is_object(), "{v}");
+        assert_eq!(block_levels(s.project(), &b), before);
+        // A tag isn't a name: nothing is carried.
+        let mut net = s.project().conn.blocks[&b].nets[&n].item.clone().unwrap();
+        net.tags.insert("critical".into());
+        let mut w = crate::write::Writes::default();
+        w.put(
+            crate::design::part_path(&b, crate::design::Part::Net, &n),
+            &net,
+            crate::conn::NET_KIND,
+        );
+        crate::write::commit(&mut s, "a tag", w).unwrap();
+        crate::partcmd::net_show(s.project(), &at).unwrap();
+        assert!(count() > renamed, "an edit that isn't a rename carried");
+        // Drawn: the rename writes the drawing too.
+        crate::schemcmd::layout(&mut s, None, None, None, false, None, None).unwrap();
+        crate::partcmd::net_show(s.project(), &at).unwrap();
+        let drawn = s.project().conn.blocks[&b].layout.clone();
+        assert!(drawn.is_some());
+        crate::partcmd::net_rename(&mut s, &at, "RENAMED_AGAIN", None).unwrap();
+        let renamed = count();
+        crate::partcmd::net_show(s.project(), &at).unwrap();
+        assert_eq!(count(), renamed, "the show after a drawn rename flattened");
+    }
+
+    /// Kept and carried levels are a freshly loaded project's, after
+    /// seeded renames, class changes, pin moves and rail edits.
+    #[test]
+    fn carried_levels_are_a_fresh_projects() {
+        for (name, steps) in [("rp2040", 24), ("breakout", 40)] {
+            let (dir, mut s, ..) = leveled(name);
+            let board = dir.path().join("board");
+            let mut seed = 0x27b2_u64;
+            let mut next = |n: usize| {
+                seed = seed
+                    .wrapping_mul(6_364_136_223_846_793_005)
+                    .wrapping_add(1_442_695_040_888_963_407);
+                (seed >> 33) as usize % n
+            };
+            let mut done = [0; 5];
+            for step in 0..steps {
+                // Asked before every write, so there is something to carry.
+                all_levels(s.project());
+                let p = s.project();
+                let blocks: Vec<&Id> = p
+                    .conn
+                    .blocks
+                    .iter()
+                    .filter(|(_, b)| !b.nets.is_empty() && !b.components.is_empty())
+                    .map(|(id, _)| id)
+                    .collect();
+                let bid = blocks[next(blocks.len())].clone();
+                let b = &p.conn.blocks[&bid];
+                let nid = b.nets.keys().nth(next(b.nets.len())).unwrap().clone();
+                let mut net = b.nets[&nid].item.clone().unwrap();
+                let net_path = crate::design::part_path(&bid, crate::design::Part::Net, &nid);
+                let mut w = crate::write::Writes::default();
+                let kind = step % 5;
+                match kind {
+                    // Two of five are renames, one straight after another.
+                    0 | 1 => {
+                        net.name = format!("N_{step}");
+                        w.put(net_path, &net, crate::conn::NET_KIND);
+                    }
+                    2 => {
+                        net.tags.insert(format!("t{step}"));
+                        w.put(net_path, &net, crate::conn::NET_KIND);
+                    }
+                    3 => {
+                        // A pin of the part with most, moved to another net.
+                        let wired = |c: &crate::conn::Component| {
+                            c.pins
+                                .values()
+                                .filter(|n| matches!(n, Node::Net(_)))
+                                .count()
+                        };
+                        let (cid, c) = b
+                            .components
+                            .iter()
+                            .max_by_key(|(_, c)| c.item.as_ref().map_or(0, wired))
+                            .unwrap();
+                        let mut c = c.item.clone().unwrap();
+                        let on: Vec<String> = c
+                            .pins
+                            .iter()
+                            .filter(|(_, n)| matches!(n, Node::Net(_)))
+                            .map(|(k, _)| k.clone())
+                            .collect();
+                        let pin = on[next(on.len())].clone();
+                        c.pins.insert(pin, Node::Net(nid.clone()));
+                        w.put(
+                            crate::design::part_path(&bid, crate::design::Part::Component, cid),
+                            &c,
+                            crate::conn::COMPONENT_KIND,
+                        );
+                    }
+                    _ => {
+                        let rails: Vec<(&Id, crate::conn::Rail)> = p
+                            .conn
+                            .rails
+                            .iter()
+                            .filter_map(|(id, r)| Some((id, r.item.clone().ok()?)))
+                            .filter(|(_, r)| r.voltage.is_some())
+                            .collect();
+                        let (id, mut r) = rails[next(rails.len())].clone();
+                        r.voltage = Some(format!("{}.{} V", 1 + next(5), next(10)));
+                        w.put(crate::topcmd::rail_path(id), &r, crate::conn::RAIL_KIND);
+                    }
+                }
+                crate::write::commit_own(&mut s, "a step", w).unwrap();
+                done[kind] += 1;
+                let fresh = Project::load(&board).unwrap();
+                assert_eq!(
+                    all_levels(s.project()),
+                    all_levels(&fresh),
+                    "{name}, step {step} (kind {kind})"
+                );
+            }
+            assert!(done.iter().all(|n| *n > 3), "{done:?}");
+            // A rename onto another net's name is a fault, so the design
+            // flattens no longer: its levels aren't carried past that.
+            all_levels(s.project());
+            let (bid, b) = s
+                .project()
+                .conn
+                .blocks
+                .iter()
+                .find(|(_, b)| b.nets.len() > 1)
+                .unwrap();
+            let mut nets = b.nets.iter();
+            let (nid, net) = nets.next().unwrap();
+            let mut net = net.item.clone().unwrap();
+            net.name = nets.next().unwrap().1.item.clone().unwrap().name;
+            let mut w = crate::write::Writes::default();
+            w.put(
+                crate::design::part_path(bid, crate::design::Part::Net, nid),
+                &net,
+                crate::conn::NET_KIND,
+            );
+            crate::write::commit_own(&mut s, "a clash", w).unwrap();
+            let clashed = all_levels(s.project());
+            assert_eq!(clashed, all_levels(&Project::load(&board).unwrap()));
+            assert!(clashed.values().all(BTreeMap::is_empty), "{clashed:?}");
+        }
     }
 
     /// ryueda 18.E: a rail's level is its voltage; a driven net's is its
