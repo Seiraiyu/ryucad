@@ -116,6 +116,7 @@ phosphor! {
     FILES = "files" '\u{e710}',
     // A panel's rows (ryucad 59.D): write one, use one, open it elsewhere.
     CHECK = "check" '\u{e182}',
+    MINUS = "minus" '\u{e32a}',
     PLUS = "plus" '\u{e3d4}',
     ARROW_SQUARE_OUT = "arrow-square-out" '\u{e5de}',
 }
@@ -260,7 +261,12 @@ pub fn button(
     }
     match enabled {
         Ok(()) => r.on_hover_text(tip),
-        Err(why) => r.on_disabled_hover_text(format!("{tip}\n{why}")),
+        // Greyed by its look alone, so egui holds it enabled unless its
+        // panel isn't.
+        Err(why) => {
+            let why = format!("{tip}\n{why}");
+            r.on_hover_text(&why).on_disabled_hover_text(why)
+        }
     }
 }
 

@@ -2,7 +2,8 @@
 //! shaded, and row actions in one fixed last column. Its lines are kept
 //! ([`Kept`]) until the caller's data changes, and only those in view are
 //! drawn, so ten thousand cost what thirty do. The table takes its whole
-//! height in the panel, whose scroll area it is in.
+//! height in the panel, whose scroll area it is in; one with a
+//! [`Table::least`] width scrolls sideways in a panel narrower than it.
 
 use super::{ROW, SIDE, changed_dot, line, put, ring};
 use crate::icon::{self, Icon};
@@ -18,6 +19,10 @@ const ACTION: f32 = 14.0;
 const LEAST: f32 = 40.0;
 /// The room a status mark takes before its line's first cell.
 const MARK: f32 = 18.0;
+/// How far each of a line's levels moves its first cell in.
+const LEVEL: f32 = 14.0;
+/// The room a sideways bar takes under a table.
+const BAR: f32 = 10.0;
 
 /// How a column is laid out.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -55,6 +60,11 @@ pub enum Tone {
     Good,
     Warning,
     Bad,
+    /// A compare's: only this side has it, both have it and it differs,
+    /// or only the other side has it.
+    New,
+    Changed,
+    Removed,
 }
 
 impl Tone {
@@ -62,10 +72,31 @@ impl Tone {
         rgb(match self {
             Tone::Plain => p.text,
             Tone::Weak => p.text_weak,
-            Tone::Good => p.ok,
-            Tone::Warning => p.warning,
-            Tone::Bad => p.danger,
+            Tone::Good | Tone::New => p.ok,
+            Tone::Warning | Tone::Changed => p.warning,
+            Tone::Bad | Tone::Removed => p.danger,
         })
+    }
+
+    /// The sign a line marked so has.
+    fn sign(self) -> Icon {
+        match self {
+            Tone::Bad => Icon::X_CIRCLE,
+            Tone::New => Icon::PLUS,
+            Tone::Changed => Icon::PENCIL_SIMPLE,
+            Tone::Removed => Icon::MINUS,
+            _ => Icon::WARNING,
+        }
+    }
+
+    /// What a compare's sign says to a screen reader.
+    fn said(self) -> Option<&'static str> {
+        match self {
+            Tone::New => Some("new"),
+            Tone::Changed => Some("changed"),
+            Tone::Removed => Some("removed"),
+            _ => None,
+        }
     }
 }
 
@@ -106,10 +137,15 @@ pub struct Line {
     pub said: Option<String>,
     /// A sign before its first cell and why, said on hover.
     pub mark: Option<(Tone, String)>,
+    /// How deep it is in a tree: its first cell is moved in.
+    pub level: usize,
+    /// Its first cell is bold: the one checked out, a BOM's own assembly.
+    pub strong: bool,
     /// Drawn weak, with no actions.
     pub greyed: bool,
     /// Taken out and not yet written: weak and crossed out, its actions
-    /// kept, so it can be put back.
+    /// kept, so it can be put back. One marked [`Tone::Removed`] is
+    /// crossed out in its own colours, with no actions.
     pub struck: bool,
 }
 
@@ -126,10 +162,15 @@ impl Line {
             let cells: Vec<&str> = self.cells.iter().map(|c| c.text.as_str()).collect();
             cells.join(", ")
         });
-        match self.struck {
-            true => format!("{said}, taken out"),
-            false => said,
+        match (self.mark.as_ref().and_then(|(t, _)| t.said()), self.struck) {
+            (Some(sign), _) => format!("{said}, {sign}"),
+            (None, true) => format!("{said}, taken out"),
+            (None, false) => said,
         }
+    }
+
+    fn removed(&self) -> bool {
+        matches!(self.mark, Some((Tone::Removed, _)))
     }
 }
 
@@ -207,7 +248,12 @@ impl<K: PartialEq> Kept<K> {
                             } else {
                                 0.0
                             };
-                            l.cells.get(k).map(|c| of(&c.text) + mark)
+                            let (level, bold) = match k == marks {
+                                true => (l.level as f32 * LEVEL, l.strong),
+                                false => (0.0, false),
+                            };
+                            let bold = if bold { 1.08 } else { 1.0 };
+                            (l.cells.get(k)).map(|c| of(&c.text) * bold + mark + level)
                         })
                         .fold(title, f32::max)
                         .ceil()
@@ -220,7 +266,7 @@ impl<K: PartialEq> Kept<K> {
     }
 }
 
-/// A small icon at a row's end ([`Table::icons`] for one that differs by
+/// A small icon at a row's end ([`Table::acts`] for one that differs by
 /// row).
 pub struct Action<'a> {
     pub icon: Icon,
@@ -228,6 +274,25 @@ pub struct Action<'a> {
     pub name: &'a dyn Fn(usize) -> String,
     /// More for the tooltip, such as that Annotate only suggests.
     pub note: &'a str,
+}
+
+/// A row's own state of an [`Action`].
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub enum Act {
+    /// The row hasn't got it.
+    #[default]
+    No,
+    Do(Icon),
+    /// It is on, such as the compare with this commit: filled.
+    On(Icon),
+    /// Greyed, and why.
+    Not(Icon, String),
+}
+
+impl From<Option<Icon>> for Act {
+    fn from(icon: Option<Icon>) -> Act {
+        icon.map_or(Act::No, Act::Do)
+    }
 }
 
 /// What is typed in a row's field, which its kept line doesn't know.
@@ -250,6 +315,8 @@ pub struct Seen {
     pub pointed: Option<usize>,
     /// The row just picked, where rows can be.
     pub picked: Option<usize>,
+    /// The row just double-clicked, where rows can be picked.
+    pub opened: Option<usize>,
     /// The action just pressed: its row, and which it is.
     pub action: Option<(usize, usize)>,
 }
@@ -264,8 +331,10 @@ pub struct Table<'a> {
     pick: bool,
     chosen: Option<usize>,
     fields: Option<Fields<'a>>,
-    icons: Option<&'a dyn Fn(usize, usize) -> Option<Icon>>,
+    acts: Option<&'a dyn Fn(usize, usize) -> Act>,
     marks: usize,
+    signs: bool,
+    least: f32,
     typed: Option<&'a dyn Fn(usize) -> Typed>,
 }
 
@@ -320,8 +389,10 @@ impl<'a> Table<'a> {
             pick: false,
             chosen: None,
             fields: None,
-            icons: None,
+            acts: None,
             marks: 0,
+            signs: false,
+            least: 0.0,
             typed: None,
         }
     }
@@ -338,10 +409,24 @@ impl<'a> Table<'a> {
         self
     }
 
-    /// Actions that differ by row: given the row and which action, the icon
-    /// it has there, or `None` where it has none.
-    pub fn icons(mut self, icons: &'a dyn Fn(usize, usize) -> Option<Icon>) -> Table<'a> {
-        self.icons = Some(icons);
+    /// Actions that differ by row: given the row and which action, its
+    /// state there.
+    pub fn acts(mut self, acts: &'a dyn Fn(usize, usize) -> Act) -> Table<'a> {
+        self.acts = Some(acts);
+        self
+    }
+
+    /// Every line keeps the room of a mark, and they stand in a column of
+    /// their own before the levels, as a compare's signs do.
+    pub fn signs(mut self) -> Table<'a> {
+        self.signs = true;
+        self
+    }
+
+    /// In a panel narrower than this the table keeps this width and
+    /// scrolls sideways, its first column staying in view.
+    pub fn least(mut self, width: f32) -> Table<'a> {
+        self.least = width;
         self
     }
 
@@ -364,11 +449,68 @@ impl<'a> Table<'a> {
         self
     }
 
-    pub fn show<K: PartialEq>(mut self, ui: &mut Ui, kept: &mut Kept<K>) -> Seen {
+    pub fn show<K: PartialEq>(self, ui: &mut Ui, kept: &mut Kept<K>) -> Seen {
+        let shown = ui.available_width();
+        if shown >= self.least {
+            return self.draw(ui, kept, 0.0).0;
+        }
+        // The bar stays in view while the table's own foot isn't.
+        let rows = ROW * (kept.lines.len() + 1) as f32;
+        let at = ui.cursor().left_top();
+        let foot = (at.y + rows + BAR).min(ui.clip_rect().bottom());
+        let bar = Rect::from_min_max(at, pos2(at.x + shown, foot.max(at.y + BAR)));
+        let least = self.least;
+        let id = ui.scope_id().with(("sideways", self.id));
+        // Where the keyboard last asked it to be.
+        let to = ui.data_mut(|d| d.remove_temp::<f32>(id));
+        let mut area = egui::ScrollArea::horizontal();
+        if let Some(to) = to {
+            area = area.horizontal_scroll_offset(to);
+        }
+        let out = area
+            .id_salt(("sideways", self.id))
+            .auto_shrink([false, true])
+            .scroll_bar_rect(bar)
+            .show_viewport(ui, |ui, view| {
+                ui.set_width(least);
+                let drawn = self.draw(ui, kept, view.left());
+                ui.add_space(BAR);
+                drawn
+            });
+        let ((seen, held), view) = (out.inner, out.inner_rect);
+        // The keyboard reaches what is out of view, and brings it in.
+        let focused = ui.memory(|m| m.focused());
+        let last = ui.data(|d| d.get_temp::<Option<egui::Id>>(id)).flatten();
+        if focused != last {
+            ui.data_mut(|d| {
+                d.insert_temp(id, focused);
+            });
+            let r = focused.and_then(|f| ui.ctx().read_response(f));
+            // A row is as wide as the view; what is in one is narrower.
+            if let Some(r) = r.map(|r| r.rect)
+                && view.y_range().contains(r.center().y)
+                && r.width() < view.right() - held
+            {
+                let by = (r.right() + SIDE - view.right()).max(0.0) - (held - r.left()).max(0.0);
+                if by != 0.0 {
+                    let to = (out.state.clamped_offset().x + by).clamp(0.0, least - view.width());
+                    ui.data_mut(|d| {
+                        d.insert_temp(id, to);
+                    });
+                    ui.ctx().request_repaint();
+                }
+            }
+        }
+        seen
+    }
+
+    /// The table, `off` of it scrolled out to the left, and where the column
+    /// that stays ends.
+    fn draw<K: PartialEq>(mut self, ui: &mut Ui, kept: &mut Kept<K>, off: f32) -> (Seen, f32) {
         let p = palette(ui);
         let mut seen = Seen::default();
         let mut wants = kept.wants(ui, self.columns, self.marks);
-        if self.typed.is_some()
+        if (self.typed.is_some() || self.signs)
             && let Some(w) = wants.get_mut(self.marks)
         {
             // Room for a mark that comes with typing, so nothing moves.
@@ -379,11 +521,17 @@ impl<'a> Table<'a> {
         let ends = each * self.actions.len() as f32;
         let height = ROW * (lines.len() + 1) as f32;
         let (all, _) = ui.allocate_exact_size(vec2(ui.available_width(), height), Sense::hover());
+        // What is in view of each row, sideways too.
+        let clip = ui.clip_rect();
+        let wide = match self.least > 0.0 {
+            true => all.x_range().intersection(clip.x_range()),
+            false => all.x_range(),
+        };
         // The actions sit where a panel's text ends.
         let inner = all.x_range().shrink(SIDE);
         let room = inner.span() - if ends > 0.0 { ends + GAP } else { 0.0 };
         let mut x = inner.min;
-        let spans: Vec<Rangef> = share(self.columns, &wants, room)
+        let mut spans: Vec<Rangef> = share(self.columns, &wants, room)
             .into_iter()
             .map(|w| {
                 let s = Rangef::new(x, x + w);
@@ -391,23 +539,33 @@ impl<'a> Table<'a> {
                 s
             })
             .collect();
+        // The first column stays, in half the panel at most.
+        let sideways = wide.span() < all.width() - 0.5;
+        let mut held = f32::NEG_INFINITY;
+        if sideways && let Some(s) = spans.first_mut() {
+            let most = wide.span() / 2.0;
+            *s = Rangef::new(s.min + off, s.min + off + s.span().min(most));
+            held = s.max + GAP / 2.0;
+        }
         let row = |k: usize| {
-            Rect::from_min_size(
-                pos2(all.left(), all.top() + ROW * k as f32),
-                vec2(all.width(), ROW),
-            )
+            let y = all.top() + ROW * k as f32;
+            Rect::from_x_y_ranges(wide, y..=y + ROW)
+        };
+        // Where a column is drawn: past the one that stays.
+        let part = |c: usize| match c {
+            0 => clip,
+            _ => Rect::from_min_max(pos2(clip.left().max(held), clip.top()), clip.max),
         };
         let id = ui.scope_id().with(("table", self.id));
-        for (c, s) in self.columns.iter().zip(&spans) {
-            let g = line(ui, c.title, true, rgb(p.text_weak), s.span());
-            let x = match c.kind {
+        for (c, (col, s)) in self.columns.iter().zip(&spans).enumerate() {
+            let g = line(ui, col.title, true, rgb(p.text_weak), s.span());
+            let x = match col.kind {
                 Kind::Number => s.max - g.size().x,
                 _ => s.min,
             };
-            put(ui, row(0), x, g);
+            within(ui, part(c), |ui| put(ui, row(0), x, g));
         }
         // The rows the panel shows.
-        let clip = ui.clip_rect();
         let from = ((clip.top() - all.top()) / ROW).floor().max(1.0) as usize - 1;
         let to = ((clip.bottom() - all.top()) / ROW).ceil().max(1.0) as usize - 1;
         for (k, l) in lines.iter().enumerate().take(to).skip(from) {
@@ -431,6 +589,9 @@ impl<'a> Table<'a> {
             if r.clicked() {
                 seen.picked = Some(k);
             }
+            if r.double_clicked() {
+                seen.opened = Some(k);
+            }
             let fill = match (on, pointed) {
                 (true, _) => rgb(p.select_bg),
                 (_, true) => rgb(p.hover),
@@ -451,17 +612,22 @@ impl<'a> Table<'a> {
                         let at = Rect::from_x_y_ranges(*s, rect.y_range().shrink(1.0));
                         let salt = id.with((k, c));
                         let b = egui::UiBuilder::new().id_salt(salt).max_rect(at);
-                        ui.scope_builder(b, |ui| f(ui, k, c));
+                        within(ui, part(c), |ui| ui.scope_builder(b, |ui| f(ui, k, c)));
                     }
                     continue;
                 }
-                let colour = match (on, l.greyed || l.struck) {
+                let weak = l.greyed || (l.struck && !l.removed());
+                let colour = match (on, weak) {
                     (true, _) => rgb(p.select_fg),
                     (_, true) => rgb(p.text_weak),
                     _ => cell.tone.colour(&p),
                 };
                 let mut x = s.min;
                 if c == self.marks {
+                    let level = l.level as f32 * LEVEL;
+                    if !self.signs {
+                        x += level;
+                    }
                     if let Some(tone) = tone {
                         let at = Rect::from_center_size(
                             pos2(x + 7.0, rect.center().y),
@@ -472,28 +638,29 @@ impl<'a> Table<'a> {
                         } else {
                             tone.colour(&p)
                         };
-                        let sign = match tone {
-                            Tone::Bad => Icon::X_CIRCLE,
-                            _ => Icon::WARNING,
-                        };
-                        icon::paint(ui.painter(), at, sign, &p, ink);
+                        icon::paint(ui.painter(), at, tone.sign(), &p, ink);
                         x += MARK;
                     } else {
                         let at = Rect::from_x_y_ranges(x..=s.max, rect.y_range());
-                        x = changed_dot(ui, &p, at, typed == Typed::Changed);
+                        let after = changed_dot(ui, &p, at, typed == Typed::Changed);
+                        x = if self.signs { x + MARK } else { after };
+                    }
+                    if self.signs {
+                        x += level;
                     }
                 }
-                let wide = match kind {
+                let room = match kind {
                     Kind::Number => f32::INFINITY,
-                    _ => s.max - x,
+                    _ => (s.max - x).max(0.0),
                 };
-                let g = line(ui, &cell.text, false, colour, wide);
+                let strong = l.strong && c == self.marks;
+                let g = line(ui, &cell.text, strong, colour, room);
                 if kind == Kind::Number {
                     x = s.max - g.size().x;
                 }
-                let over = ui
-                    .pointer_latest_pos()
-                    .is_some_and(|q| pointed && s.expand(GAP / 2.0).contains(q.x));
+                let over = ui.pointer_latest_pos().is_some_and(|q| {
+                    pointed && s.expand(GAP / 2.0).contains(q.x) && (c == 0 || q.x > held)
+                });
                 if over {
                     match &cell.full {
                         Some(f) => hover.push(f),
@@ -501,30 +668,38 @@ impl<'a> Table<'a> {
                         None => {}
                     }
                 }
-                if l.struck && !g.is_empty() {
-                    let across = Rangef::new(x, x + g.size().x);
-                    let y = rect.center().y + 0.5;
-                    ui.painter()
-                        .hline(across, y, egui::Stroke::new(1.0, colour));
-                }
-                put(ui, rect, x, g);
+                within(ui, part(c), |ui| {
+                    if l.struck && !g.is_empty() {
+                        let across = Rangef::new(x, x + g.size().x);
+                        let y = rect.center().y + 0.5;
+                        ui.painter()
+                            .hline(across, y, egui::Stroke::new(1.0, colour));
+                    }
+                    put(ui, rect, x, g);
+                });
             }
             if let Typed::Wrong(why) = &typed {
                 hover.push(why);
             }
-            if let Some((_, why)) = &l.mark {
+            if let Some((_, why)) = &l.mark
+                && !why.is_empty()
+            {
                 hover.push(why);
             }
             ring(ui, &r, rect, &p);
             if !hover.is_empty() {
                 r.on_hover_text(hover.join("\n"));
             }
-            if l.greyed {
+            if l.greyed || l.removed() {
                 continue;
             }
             for (n, a) in self.actions.iter().enumerate() {
-                let glyph = self.icons.map_or(Some(a.icon), |f| f(k, n));
-                let Some(glyph) = glyph else { continue };
+                let (glyph, lit, able) = match self.acts.map_or(Act::Do(a.icon), |f| f(k, n)) {
+                    Act::No => continue,
+                    Act::Do(i) => (i, false, Ok(())),
+                    Act::On(i) => (i, true, Ok(())),
+                    Act::Not(i, why) => (i, false, Err(why)),
+                };
                 let x = inner.max - ends + each * n as f32;
                 let size = icon::button_size(ACTION);
                 let at = Rect::from_min_size(pos2(x, rect.center().y - size.y / 2.0), size);
@@ -536,15 +711,21 @@ impl<'a> Table<'a> {
                 // By its row and place, so it keeps the keyboard as the
                 // rows scroll.
                 let b = egui::UiBuilder::new().scope_id(id.with((k, "action", n)));
-                let r = ui
-                    .scope_builder(b.max_rect(at), |ui| {
+                let r = within(ui, part(1), |ui| {
+                    ui.scope_builder(b.max_rect(at), |ui| {
+                        let v = ui.visuals_mut();
                         if on {
                             // In the row's own ink, on the row's fill.
-                            ui.visuals_mut().hyperlink_color = rgb(p.select_fg);
+                            v.hyperlink_color = rgb(p.select_fg);
                         }
-                        icon::button(ui, glyph, ACTION, &name, &tip, false, Ok(()))
+                        let (fill, ink) = filled(&p, on);
+                        v.selection.bg_fill = fill;
+                        v.selection.stroke.color = ink;
+                        let able = able.as_ref().map(|_| ()).map_err(String::as_str);
+                        icon::button(ui, glyph, ACTION, &name, &tip, lit, able)
                     })
-                    .inner;
+                    .inner
+                });
                 if r.has_focus() && seen.pointed.is_none() {
                     seen.pointed = Some(k);
                 }
@@ -553,8 +734,31 @@ impl<'a> Table<'a> {
                 }
             }
         }
+        if sideways && off > 0.0 {
+            let edge = egui::Stroke::new(1.0, rgb(p.border));
+            ui.painter().vline(held, all.y_range(), edge);
+        }
         // The rows' own controls moved it to where the last of them is.
         ui.advance_cursor_after_rect(all);
-        seen
+        (seen, held)
     }
+}
+
+/// An action that is on: the accent, or the chosen row's colours turned
+/// round where that is the row's own fill (high contrast).
+fn filled(p: &Palette, on: bool) -> (Color32, Color32) {
+    let (accent, row) = (rgb(p.accent), rgb(p.select_bg));
+    match on && crate::style::contrast(accent, row) < 1.5 {
+        true => (rgb(p.select_fg), row),
+        false => (accent, rgb(p.on_accent)),
+    }
+}
+
+/// `add`, drawn and pointed at only inside `clip`.
+fn within<R>(ui: &mut Ui, clip: Rect, add: impl FnOnce(&mut Ui) -> R) -> R {
+    let was = ui.clip_rect();
+    ui.set_clip_rect(clip);
+    let out = add(ui);
+    ui.set_clip_rect(was);
+    out
 }
