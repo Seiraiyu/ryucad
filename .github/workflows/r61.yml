@@ -1,0 +1,38 @@
+name: scratch 61 proof
+on:
+  push:
+    branches: [scratch-r61-proof]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  RYUCAD_REQUIRE_GPU: 1
+  CARGO_TERM_COLOR: never
+jobs:
+  proof:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - run: cargo test --release -p ryucad-app --test window --no-run
+      - name: "#2634, the load finished before the switch"
+        run: |
+          mkdir -p out
+          for i in 1 2 3 4 5; do
+            cargo test --release -p ryucad-app --test window -- --exact forced_new >> out/new.log 2>&1 || true
+            cargo test --release -p ryucad-app --test window -- --exact forced_old >> out/old.log 2>&1 || true
+          done
+          grep -hE "^test forced|panicked|never framed" out/new.log out/old.log
+      - name: pictures
+        if: always()
+        run: |
+          BAR_DIR=$PWD/out/after cargo test --release -p ryucad-app --test window -- --exact bar_pictures
+          git fetch -q --depth 1 origin a854ed53949f7c6bbacc83e48383e6bf288a8349
+          git checkout FETCH_HEAD -- crates/ryucad-app/src/ui/panels.rs
+          touch crates/ryucad-app/src/ui/panels.rs
+          BAR_DIR=$PWD/out/before cargo test --release -p ryucad-app --test window -- --exact bar_pictures
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: proof, path: out, retention-days: 7 }

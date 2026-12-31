@@ -12446,3 +12446,130 @@ fn the_last_paint_wins_whole_or_face() {
     let c = paint(&mut h, &[("frame/b1", r)]);
     assert!(red(c), "lit over the selection: {c:?}");
 }
+
+fn load_all(h: &mut Harness<'static, App>) {
+    let t = Instant::now();
+    loop {
+        h.step();
+        let o = h.state().opened();
+        let root = o.ws.part("root").map_or(0, |r| r.solids.len());
+        if root >= 1000 && o.ws.model.meshes.len() >= root && o.ws.idle() && !o.view.landing() {
+            break;
+        }
+        assert!(t.elapsed() < Duration::from_secs(120), "timed out");
+    }
+    h.run_steps(3);
+}
+
+#[test]
+fn forced_old() {
+    use ryucad::bench::scale::{Spec, write};
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::named("framed-load");
+    let spec = Spec {
+        races: false,
+        ..Spec::parts(100)
+    };
+    let stage = tempfile::tempdir().unwrap();
+    write(stage.path(), &spec, &[]);
+    common::copy_project(stage.path(), &p.root);
+    for work in [20, 16_384] {
+        let mut h = viewing(&p);
+        load_all(&mut h);
+        h.state_mut()
+            .opened_mut()
+            .ws
+            .set_mode(ryucad_app::core::modes::Mode::Edit);
+        h.state_mut().opened_mut().view.landing_work = work;
+        let from = h.state().opened().view.nav.camera.clone();
+        let t = Instant::now();
+        loop {
+            h.step();
+            let o = h.state().opened();
+            let root = o.ws.part("root").map_or(0, |r| r.solids.len());
+            if root >= 1000 && o.ws.model.meshes.len() >= root && o.ws.idle() && !o.view.landing() {
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(120), "timed out");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let c = h.state().opened().view.nav.camera.clone();
+        assert!(c != from, "never framed");
+        assert!(same_camera(&c, &whole_fit(&h, &c)), "{work} a frame: {c:?}");
+    }
+}
+
+#[test]
+fn forced_new() {
+    use ryucad::bench::scale::{Spec, write};
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let p = Project::named("framed-load");
+    let spec = Spec {
+        races: false,
+        ..Spec::parts(100)
+    };
+    let stage = tempfile::tempdir().unwrap();
+    write(stage.path(), &spec, &[]);
+    common::copy_project(stage.path(), &p.root);
+    for work in [20, 16_384] {
+        // In View throughout: Direct edit's bar would make the view shorter,
+        // and a load already framed by then isn't framed again (#2634).
+        let mut h = viewing_from(&p, egui::vec2(1600.0, 1000.0), 1.0, move |a| {
+            a.opened_mut().view.landing_work = work;
+        });
+        load_all(&mut h);
+        let t = Instant::now();
+        loop {
+            h.step();
+            let o = h.state().opened();
+            let root = o.ws.part("root").map_or(0, |r| r.solids.len());
+            if root >= 1000 && o.ws.model.meshes.len() >= root && o.ws.idle() && !o.view.landing() {
+                break;
+            }
+            assert!(t.elapsed() < Duration::from_secs(120), "timed out");
+            std::thread::sleep(Duration::from_millis(2));
+        }
+        let c = h.state().opened().view.nav.camera.clone();
+        assert!(same_camera(&c, &whole_fit(&h, &c)), "{work} a frame: {c:?}");
+    }
+}
+
+#[test]
+fn bar_pictures() {
+    let _one = one_at_a_time();
+    assert!(gpu());
+    let dir = std::path::PathBuf::from(std::env::var("BAR_DIR").unwrap());
+    std::fs::create_dir_all(&dir).unwrap();
+    let p = Project::named("bracket-demo").with_part().committed();
+    p.ok(&["feature", "edit", "p", "base", "--param", "x=30"]);
+    let mut h = window(&p);
+    frames(&mut h, loaded);
+    menu(&mut h, "View", "Compare with HEAD");
+    frames(&mut h, compared);
+    for (name, loaded) in [("came", true), ("coming", false)] {
+        let c = h
+            .state_mut()
+            .opened_mut()
+            .ws
+            .comparing
+            .compare
+            .as_mut()
+            .unwrap();
+        c.loaded = loaded;
+        if !loaded {
+            c.commit = None;
+        }
+        h.event(egui::Event::PointerGone);
+        h.run_steps(4);
+        h.render()
+            .unwrap()
+            .save(dir.join(format!("{name}.png")))
+            .unwrap();
+    }
+}
