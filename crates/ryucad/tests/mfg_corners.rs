@@ -382,6 +382,55 @@ fn a_windows_corners_are_as_deep_as_the_part() {
     }
 }
 
+/// A notch right through whose mouth is bridged at one height alone, wherever
+/// that is: walls go all round its inner edges there (the Switchwire's
+/// `guilder_a`, whose bridge a look at three heights went past).
+#[test]
+fn an_opening_closed_over_little_of_its_height_has_its_corners() {
+    let notch = |l: &Lay, s: &mut Session| {
+        l.brick(s, "w", "cut", [-1.0, 10.0, -1.0], [20.0, 24.0, 31.0]);
+    };
+    let deep = |s: &mut Session| {
+        let t = told(&corners(s));
+        t.iter().flatten().filter(|w| w.1 == 30.0).count()
+    };
+    for l in lays() {
+        let (_dir, mut s) = part(&l, notch);
+        assert_eq!(deep(&mut s), 0, "{l:?}");
+        for (lo, hi) in [(7.0, 8.4), (0.3, 0.4), (13.0, 14.0), (28.0, 29.9)] {
+            let (_dir, mut s) = part(&l, |l, s| {
+                notch(l, s);
+                l.brick(s, "bar", "join", [0.0, 10.0, lo], [5.0, 24.0, hi]);
+            });
+            assert_eq!(deep(&mut s), 2, "{l:?} {lo} to {hi}");
+        }
+        // A round bar has no corners of its own.
+        let (_dir, mut s) = part(&l, |l, s| {
+            notch(l, s);
+            let y = if l.mirror { -25.0 } else { 9.0 };
+            let bar = json!({"part": "p", "type": "cylinder", "id": "bar",
+                "operation": "join", "targets": ["b"],
+                "params": {"radius": 0.5, "height": 16},
+                "placement": {"origin": l.at([3.0, y, 7.5]), "z": l.y, "x": l.x}});
+            must(s, "feature.add", bar);
+        });
+        assert_eq!(deep(&mut s), 2, "{l:?} round");
+    }
+}
+
+/// Edges a few micrometres long, with a corner elsewhere halfway along them
+/// (the Voron's motor has 138): however thin, they are looked at.
+#[test]
+fn an_opening_through_foil_has_its_corners() {
+    for l in lays() {
+        let (_dir, mut s) = project();
+        l.brick(&mut s, "b", "new", [0.0; 3], [60.0, 40.0, 0.004]);
+        l.brick(&mut s, "w", "cut", [10.0, 10.0, -1.0], [30.0, 24.0, 1.0]);
+        l.brick(&mut s, "n", "cut", [50.0, -1.0, 0.002], [61.0, 41.0, 1.0]);
+        assert_eq!(told(&corners(&mut s)).len(), 4, "{l:?}");
+    }
+}
+
 /// What a flat-ended mill makes with its side and its end at once.
 #[test]
 fn a_step_a_boss_and_an_open_slot_have_no_corner() {
