@@ -700,15 +700,16 @@ pub fn scopes_of_u1() -> [serde_json::Value; 5] {
     ]
 }
 
-/// jlc-2l's rules with one more: `clearance_nm` for `scope`, on a board
-/// `b` whose part `u1` has a designator, a footprint, a category and a room.
+/// A built-in preset's rules with one more: `clearance_nm` for `scope`, on a
+/// board `b` whose part `u1` has a designator, a footprint, a category and a
+/// room.
 pub fn rules_for_u1(scope: &serde_json::Value, clearance_nm: i64) -> super::rules::Rules {
     use super::{room, rules};
     let file = serde_json::json!({"scoped": {"x": {
         "priority": 1, "scope": scope, "set": {"clearance_nm": clearance_nm}
     }}});
     let mut r = rules::Rules::from_parts(
-        std::sync::Arc::new(super::preset::JLC_2L),
+        std::sync::Arc::new(super::preset::ALL[0].clone()),
         Some(serde_json::from_value(file).unwrap()),
         Default::default(),
     );
