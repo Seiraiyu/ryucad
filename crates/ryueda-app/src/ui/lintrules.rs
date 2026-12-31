@@ -135,7 +135,7 @@ fn rows(
 ) -> panel::table::Seen {
     let columns = [
         Column::new("", Kind::Field(20.0)),
-        Column::new("Severity", Kind::Field(76.0)),
+        Column::new("Severity", Kind::Field(92.0)),
         Column::new("Weight", Kind::Field(52.0)),
         Column::new("Findings", Kind::Number),
         Column::new("Rule", Kind::Name),
@@ -178,6 +178,7 @@ fn field(ui: &mut egui::Ui, rules: &LintRules, r: &Row, column: usize) -> Option
             egui::ComboBox::from_id_salt("severity")
                 .selected_text(&severity)
                 .width(ui.available_width())
+                .truncate()
                 .show_ui(ui, |ui| {
                     for s in ["error", "warning", "off"] {
                         ui.selectable_value(&mut severity, s.to_owned(), s);
@@ -258,5 +259,23 @@ mod tests {
         let h = tile(&(0..5_000).map(|k| rule(k, "on")).collect::<Vec<_>>());
         let edits = h.query_all_by_label("Edit").count();
         assert!((4..60).contains(&edits), "{edits} rows laid out");
+    }
+
+    /// The longest severity is read whole, on one line inside its field.
+    #[test]
+    fn a_severity_is_read_whole() {
+        let mut r = rule(0, "on");
+        r["severity"] = json!("warning");
+        let h = tile(&[r]);
+        let list = h.get_by_role(egui::accesskit::Role::ComboBox).rect();
+        let texts = h.output().shapes.iter().filter_map(|s| match &s.shape {
+            egui::Shape::Text(t) if t.galley.text() == "warning" => Some(t),
+            _ => None,
+        });
+        let drawn: Vec<_> = texts.collect();
+        assert_eq!(drawn.len(), 1);
+        let (g, at) = (&drawn[0].galley, drawn[0].pos);
+        assert!(!g.elided && g.rows.len() == 1, "shortened or wrapped");
+        assert!(list.contains_rect(g.rect.translate(at.to_vec2())), "{list}");
     }
 }
