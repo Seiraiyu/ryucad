@@ -23,6 +23,7 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
+      max-parallel: 2
       matrix:
         # Every target the nightly runs; a dispatch may name fewer.
         target: ${{ fromJSON(inputs.targets || '["predicates", "interval", "field", "euler", "nurbs", "mesh", "feature", "merge", "sweep", "intersect", "general", "boolean", "blend", "offset", "tweak", "edit", "heal", "tolerant", "self_union", "expr", "sketch", "font", "unite", "step", "measure", "eda", "rule", "eda_merge", "eda_pdm", "board", "footprint", "kicad", "kicad_project", "import_write", "cfb", "altium", "odb", "shapes", "export", "schematic", "parts", "sheet", "sheet_metal", "projection", "drawing", "style", "hole_spec", "copper", "plm", "pcba", "envelope", "board_document", "sim", "touchstone"]') }}
@@ -164,7 +165,7 @@ jobs:
           done) &
           s=$!
           trap 'kill $s' EXIT
-          cargo +nightly fuzz run ${{ matrix.target }} ${CORPUS:-} -- -max_total_time=600 \
+          cargo +nightly fuzz run ${{ matrix.target }} ${CORPUS:-} -- -max_total_time=900 \
             -rss_limit_mb=$RSS_LIMIT_MB -malloc_limit_mb=2048 -timeout=$TIMEOUT_S \
             2>&1 | tee "$RUNNER_TEMP/fuzz.log"
       - name: Upload crashes
