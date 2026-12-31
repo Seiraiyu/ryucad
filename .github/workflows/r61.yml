@@ -1,0 +1,43 @@
+name: scratch 61 drawings compared
+on:
+  push:
+    branches: [scratch-r61-drawcmp]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_TERM_COLOR: never
+jobs:
+  compare:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 5 }
+      - run: rustup toolchain install
+      - name: both builds
+        run: |
+          mkdir -p out
+          cargo build --release -p ryucad --bin ryucad && cp target/release/ryucad out/ryucad-new
+          cp crates/ryu-draw/src/geom.rs /tmp/new.rs
+          git checkout 643c3e7fc -- crates/ryu-draw/src/geom.rs && touch crates/ryu-draw/src/geom.rs
+          cargo build --release -p ryucad --bin ryucad && cp target/release/ryucad out/ryucad-old
+          cp /tmp/new.rs crates/ryu-draw/src/geom.rs
+          sha256sum out/ryucad-*
+      - run: python3 scratch/cmp.py | tee out/compared.txt
+      - name: files the scripts write now
+        if: always()
+        run: |
+          for n in gearbox printer_frame radial_engine; do
+            python3 -I -B crates/ryucad/tests/corpus/$n.py $PWD/out/ryucad-new $PWD/made-$n > /dev/null || true
+            diff -r crates/ryucad/tests/corpus/$(echo $n | tr _ -) made-$n | tee -a out/scripts.diff || true
+          done
+          rm -f out/ryucad-*
+      - name: the manifest
+        if: always()
+        run: |
+          UPDATE_MANIFEST=1 cargo test --release -p ryucad --test corpus -- --exact the_committed_projects_build_as_the_manifest_says || true
+          git diff -- crates/ryucad/tests | tee out/manifest.diff
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: compared, path: out, retention-days: 7 }
