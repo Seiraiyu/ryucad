@@ -305,9 +305,9 @@ impl Session {
         if !self.store.budget.on() {
             return;
         }
-        self.note_fixed();
-        let meshes = self.caches.mesh_bytes();
-        if self.store.held(&self.project, meshes) > self.store.budget.max {
+        crate::appearance::zz("  trim: the fixed share", || self.note_fixed());
+        let meshes = crate::appearance::zz("  trim: meshes counted", || self.caches.mesh_bytes());
+        if crate::appearance::zz("  trim: parts counted", || self.store.held(&self.project, meshes)) > self.store.budget.max {
             for (_, r) in &mut self.revisions {
                 let project = &r.project;
                 r.store

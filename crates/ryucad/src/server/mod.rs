@@ -118,7 +118,7 @@ pub fn answer_live(
     if live.is_some() && req.mutates() {
         ryu_session::fresh::next_check_writes();
     }
-    let external = session.refresh_changes()?;
+    let external = crate::appearance::zz("A files checked", || session.refresh_changes())?;
     let changed = !external.is_empty();
     let epoch = session.epoch();
     let before = live.as_deref().map(Live::snapshot);
@@ -787,12 +787,11 @@ pub fn answer_live(
             // changes from then on. Or a window's own write, told now,
             // with whatever the watcher had yet to publish.
             let t = std::time::Instant::now();
-            publish(l, session);
+            crate::appearance::zz("C published", || publish(l, session));
             l.coalesce.clear();
             l.timings.publish(&method, t.elapsed());
         }
-        // What the request used may go now that it has answered.
-        session.trim();
+        crate::appearance::zz("D trimmed to the budget", || session.trim());
     }
     result
 }

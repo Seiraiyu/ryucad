@@ -11,9 +11,11 @@ fn zz_steps() {
     let root = dir.path().join("p");
     std::fs::create_dir_all(&root).unwrap();
     ryucad::server::init(&root, None).unwrap();
-    let mut s = Session::open(&root).unwrap();
+    let mut s = Session::open(&root).unwrap().with_budget(4 << 30).with_watch(&dir.path().join("m.watch"));
+    let mut live = ryucad::live::Live::new();
+    let _watching = live.hub.subscribe("someone", &[]);
     let mut call = |m: &str, p| {
-        ryucad::server::handle(&mut s, Request::from_rpc(m, Some(p)).unwrap()).unwrap()
+        ryucad::server::handle_live(&mut s, Some(&mut live), None, Request::from_rpc(m, Some(p)).unwrap()).unwrap()
     };
     call("import", json!({"solid": true, "path": std::env::var("ZZ_FILE").unwrap()}));
     let a = call("appearance.get", json!({}));
@@ -25,18 +27,18 @@ fn zz_steps() {
     let parts: Vec<String> = a["revisions"].as_object().unwrap().keys().cloned().collect();
     let leaf = parts.iter().find(|p| {
         let r = Request::from_rpc("appearance.set", Some(json!({"entities": [p], "colour": "#123456"}))).unwrap();
-        ryucad::server::handle(&mut s, r).is_ok()
+        ryucad::server::handle_live(&mut s, Some(&mut live), None, r).is_ok()
     });
     let leaf = leaf.unwrap().clone();
     let mut all: std::collections::BTreeMap<&str, Vec<f64>> = Default::default();
     let mut counts: std::collections::BTreeMap<&str, u64> = Default::default();
     for i in 0..15 {
         let r = Request::from_rpc("appearance.set", Some(json!({"entities": [leaf], "colour": format!("#0000{:02x}", i)}))).unwrap();
-        ryucad::server::handle(&mut s, r).unwrap();
+        ryucad::server::handle_live(&mut s, Some(&mut live), None, r).unwrap();
         ryucad::appearance::ZZ.lock().unwrap().clear();
         let r = Request::from_rpc("appearance.get", Some(json!({}))).unwrap();
         let t = Instant::now();
-        let a = ryucad::server::handle(&mut s, r).unwrap();
+        let a = ryucad::server::handle_live(&mut s, Some(&mut live), None, r).unwrap();
         all.entry("0 the whole request").or_default().push(t.elapsed().as_secs_f64() * 1e3);
         let t = Instant::now();
         let n = a.to_string().len();

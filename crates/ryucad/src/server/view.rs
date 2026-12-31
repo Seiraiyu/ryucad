@@ -1056,7 +1056,7 @@ pub(crate) fn appearance_get(
         )
     });
     let (commit, s) = session.at(rev.as_deref())?;
-    noted(crate::appearance::get(s, part.as_deref()), commit)
+    noted(crate::appearance::zz("B the answer", || crate::appearance::get(s, part.as_deref())), commit)
 }
 
 /// `appearance.set`.
