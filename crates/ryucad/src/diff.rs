@@ -114,7 +114,7 @@ pub fn textconv_named(bytes: &[u8], names: &BTreeMap<String, String>) -> Vec<u8>
                     let name = own.get(id).cloned().unwrap_or_else(|| named(id));
                     lines.push(format!(
                         "dependency {name} = {id} {} (path {:?})",
-                        d["url"].as_str().unwrap_or_default(),
+                        ryu_doc::address::masked(d["url"].as_str().unwrap_or_default()),
                         d["path"].as_str().unwrap_or_default()
                     ));
                 }
@@ -140,7 +140,7 @@ pub fn textconv_named(bytes: &[u8], names: &BTreeMap<String, String>) -> Vec<u8>
                         .collect();
                     let mut line = format!(
                         "project {name} = {id} {} (path {:?}) on {}",
-                        p["url"].as_str().unwrap_or_default(),
+                        ryu_doc::address::masked(p["url"].as_str().unwrap_or_default()),
                         p["path"].as_str().unwrap_or_default(),
                         p["release_branch"].as_str().unwrap_or_default()
                     );

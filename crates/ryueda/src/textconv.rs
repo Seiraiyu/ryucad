@@ -37,6 +37,10 @@ pub fn textconv_named(bytes: &[u8], name: Option<&str>) -> Vec<u8> {
     if ryupdm::git::textconv(kind, &mut body, &mut lines, &mut last, &flat) {
         flatten("", &Value::Object(body), &mut lines);
     } else {
+        // Another repository's address without its credentials (#2687).
+        if matches!(kind, crate::project::KIND | crate::project::LOCK_KIND) {
+            body.values_mut().for_each(mask_addresses);
+        }
         others(kind, key_of(name), body, &mut lines);
     }
     lines.sort();
@@ -46,6 +50,17 @@ pub fn textconv_named(bytes: &[u8], name: Option<&str>) -> Vec<u8> {
         out.push('\n');
     }
     out.into_bytes()
+}
+
+/// Masks each `url` in `v`, a part of a manifest or a lock.
+fn mask_addresses(v: &mut Value) {
+    let Value::Object(o) = v else { return };
+    for (k, x) in o.iter_mut() {
+        match x {
+            Value::String(url) if k == "url" => *url = ryu_doc::address::masked(url),
+            x => mask_addresses(x),
+        }
+    }
 }
 
 /// The lines of a ryueda file of `kind`, unsorted.

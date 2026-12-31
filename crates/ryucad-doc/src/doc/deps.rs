@@ -6,6 +6,7 @@
 use super::files::{Obj, invalid};
 use super::id::{Id, ProjectId};
 use crate::error::{Code, Error, Result};
+use ryu_doc::address;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
 
@@ -48,6 +49,7 @@ impl Dependency {
         };
         let name = text("name")?;
         let url = text("url")?;
+        address::note(&url);
         let path = text("path")?;
         o.finish()?;
         Ok(Dependency { name, url, path })
@@ -111,7 +113,7 @@ pub fn from_json(v: &Value) -> Result<Dependencies> {
 /// Why `url` can't name a dependency's repository, if it can't: it must
 /// be a URL Git takes (`https://`, `http://`, `ssh://`, `git://`,
 /// `file://`, `user@host:path`, or an absolute path), on one line, with
-/// no password in it (the manifest is committed).
+/// no password in it (the manifest is committed), but for an SSH one.
 pub fn url_fault(url: &str) -> Option<&'static str> {
     if url.is_empty() {
         return Some("a dependency's url is empty");
@@ -123,7 +125,9 @@ pub fn url_fault(url: &str) -> Option<&'static str> {
     if let Some(scheme) = schemes.iter().find(|s| url.starts_with(**s)) {
         let rest = &url[scheme.len()..];
         let authority = rest.split('/').next().unwrap_or_default();
-        if authority.contains(':') && authority.contains('@') && *scheme != "ssh://" {
+        // An SSH password is a warning in a file, and refused when added
+        // (`address::password_fault`).
+        if *scheme != "ssh://" && address::held(url) == Some(address::Held::Password) {
             return Some("a dependency's url holds a password: use Git's credential helper");
         }
         if rest.is_empty() || (*scheme != "file://" && authority.is_empty()) {
@@ -250,7 +254,11 @@ mod tests {
             "https://github.com/acme/fasteners.git",
             "http://git.local/x",
             "ssh://git@github.com/acme/x.git",
+            "ssh://git@host:22/x",
+            // Refused when added, and a warning in a file.
             "ssh://git:22@host/x",
+            "https://me@github.com/x",
+            "https://me@git.local:8443/x",
             "git://host/x",
             "file:///srv/git/x.git",
             "git@github.com:acme/fasteners.git",
@@ -263,6 +271,9 @@ mod tests {
             "",
             "https://",
             "https://me:secret@github.com/x",
+            "https://me:secret@git.local:8443/x",
+            "https://me:@github.com/x",
+            "https://me:p%40q@github.com/x",
             "fasteners",
             "https://github.com/a b",
             "relative/path",

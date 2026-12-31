@@ -2923,6 +2923,134 @@ fn library_writes_preview_their_boards_drc() {
     assert_eq!(ryueda_files(&p.direct.join("board")), before);
 }
 
+/// #2687: a password in an address is refused when it is added, however it
+/// is written, before anything is fetched, and is never repeated; what
+/// holds none is taken (each fetch then fails here: nothing answers).
+#[test]
+fn an_address_with_a_password_is_refused() {
+    let p = Pair::new();
+    for top in p.tops() {
+        assert_eq!(p.run_in(top, "board", &["init"]).0, 0);
+    }
+    let say = |root: &Path, args: &[&str]| {
+        let out = p
+            .command_in(root, "board", args)
+            .env("RYUEDA_DEPS_DIR", root.with_extension("deps"))
+            .env("GIT_SSH_COMMAND", "no-such-ssh")
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!said.contains("s3cret"), "{args:?}: {said}");
+        (out.status.code(), said)
+    };
+    let add = |root: &Path, url: &str| say(root, &["lib", "add", "parts", "--url", url]);
+    for url in [
+        "https://me:s3cret@git.example.invalid/lib.git",
+        "https://me:s3cret@git.example.invalid:8443/lib.git",
+        "https://me:s3cret%2F%40@git.example.invalid/lib.git",
+        "https://me:s3cret/s3cret@git.example.invalid/lib.git",
+        "https://me:s3cret s3cret@git.example.invalid/lib.git",
+        "https://s3cret:@git.example.invalid/lib.git",
+        "ssh://me:s3cret@git.example.invalid/lib.git",
+        "me:s3cret@git.example.invalid:lib.git",
+    ] {
+        for root in p.tops() {
+            let (code, said) = add(root, url);
+            assert_eq!(code, Some(1), "{said}");
+            assert!(said.contains("dependency_invalid"), "{said}");
+            assert!(said.contains("Git's stored login"), "{said}");
+            let kept = fs::read_to_string(root.join("board/ryueda.json")).unwrap();
+            assert!(!kept.contains("s3cret"), "{kept}");
+        }
+    }
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    for url in [
+        &format!("http://me@127.0.0.1:{port}/lib.git"),
+        "ssh://git@git.example.invalid:2222/lib.git",
+        "git@git.example.invalid:lib.git",
+    ] {
+        for root in p.tops() {
+            let (code, said) = add(root, url);
+            assert_eq!(code, Some(4), "{said}");
+            assert!(said.contains("dependency_fetch_failed"), "{said}");
+        }
+    }
+}
+
+/// #2687: a project already holding a credential in an address opens and
+/// works; `check` warns, naming the field; and no answer, line on stderr
+/// or daemon's log shows the credential.
+#[test]
+fn a_credential_already_in_a_project_is_warned_of_and_masked() {
+    let p = Pair::new();
+    let say = |root: &Path, args: &[&str]| {
+        let out = p
+            .command_in(root, "board", args)
+            .env("RYUEDA_DEPS_DIR", root.with_extension("deps"))
+            .env("GIT_SSH_COMMAND", "no-such-ssh")
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!said.contains("s3cret"), "{args:?}: {said}");
+        (out.status.code(), said)
+    };
+    for root in p.tops() {
+        assert_eq!(p.run_in(root, "board", &["init"]).0, 0);
+        let at = root.join("board/ryueda.json");
+        let mut m: Value = serde_json::from_slice(&fs::read(&at).unwrap()).unwrap();
+        m["format"] = json!(3);
+        m["libraries"] = json!({
+            "web": {"path": "", "project": "1".repeat(32), "url": "http://s3cret-user@127.0.0.1:1/a.git"},
+            "ssh": {"path": "", "project": "2".repeat(32), "url": "ssh://git:s3cret@git.example.invalid/a.git"},
+        });
+        fs::write(&at, serde_json::to_string_pretty(&m).unwrap()).unwrap();
+        let (code, said) = say(root, &["lib", "list"]);
+        assert_eq!(code, Some(0), "{said}");
+        assert!(said.contains("http://***@127.0.0.1:1/a.git"), "{said}");
+        assert!(
+            said.contains("ssh://git:***@git.example.invalid/a.git"),
+            "{said}"
+        );
+        let (_, said) = say(root, &["check"]);
+        for alias in ["web", "ssh"] {
+            assert!(said.contains(&format!("/libraries/{alias}/url")), "{said}");
+        }
+        assert_eq!(
+            said.matches("\"dependency_url_credential\"").count(),
+            2,
+            "{said}"
+        );
+        let (code, said) = say(root, &["lib", "fetch"]);
+        assert_eq!(code, Some(4), "{said}");
+        let (code, said) = say(root, &["git", "textconv", "ryueda.json"]);
+        assert_eq!(code, Some(0), "{said}");
+        assert!(said.contains("ssh://git:***@"), "{said}");
+        // The file keeps what the fetch needs.
+        assert!(fs::read_to_string(&at).unwrap().contains("s3cret-user@"));
+    }
+    let mut logs = 0;
+    for f in fs::read_dir(&p.run).unwrap() {
+        let f = f.unwrap().path();
+        logs += usize::from(f.extension().is_some_and(|e| e == "log"));
+        if f.is_file() {
+            let text = String::from_utf8_lossy(&fs::read(&f).unwrap()).into_owned();
+            assert!(!text.contains("s3cret"), "{}: {text}", f.display());
+        }
+    }
+    assert!(logs > 0, "the daemon has a log in {}", p.run.display());
+}
+
 /// ryueda 15.A: `lib add` and `doctor repair` take --dry-run, answer as
 /// the write would, and write nothing.
 #[test]

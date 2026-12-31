@@ -3,18 +3,11 @@
 //! cause under gix's own error can quote any URL the fetch met. Errors
 //! reach agents, logs and issue reports, so URLs in them go through here.
 
-/// `url`, the whole of it one URL, with its credentials written `***`: an
-/// HTTP URL's user and password, another scheme's password
-/// (`ssh://git@host` names no secret), and any query.
-pub fn url(url: &str) -> String {
-    match url.contains("://") {
-        true => hidden(url),
-        false => url.to_owned(),
-    }
-}
+pub use ryu_doc::address::masked as url;
+use ryu_doc::address::{is_http, user_part};
 
 /// `text`, a failed fetch's words, without the credentials of `own`, the
-/// URL asked for: `own` as [`url()`] writes it, and what it holds taken
+/// URL asked for: `own` as [`url`] writes it, and what it holds taken
 /// out wherever else it stands. Every other HTTP URL (a redirect's, or one
 /// Git's configuration put in its place) is cut to its scheme and host:
 /// any part of such a URL may be a token.
@@ -30,7 +23,7 @@ pub(super) fn reason(text: &str, own: &str) -> String {
         let asked = u
             .strip_prefix(shown.as_str())
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']));
-        let hidden = hidden(u);
+        let hidden = url(u);
         if asked || !is_http(u) {
             return hidden;
         }
@@ -122,11 +115,6 @@ fn without_word(text: &str, word: &str) -> String {
     out
 }
 
-fn is_http(url: &str) -> bool {
-    let scheme = url.split("://").next().unwrap_or_default();
-    scheme.eq_ignore_ascii_case("https") || scheme.eq_ignore_ascii_case("http")
-}
-
 /// `text` with each `scheme://…` in it, up to a space or a quote, as
 /// `with` writes it.
 fn each_url(text: &str, with: impl Fn(&str) -> String) -> String {
@@ -156,85 +144,8 @@ fn each_url(text: &str, with: impl Fn(&str) -> String) -> String {
     out
 }
 
-/// Where the `@` ending `url`'s user and password is, counted from after
-/// its `://`. As Git reads a URL, its host ends at the first `/`, and a
-/// `?` or `#` before the `@` is part of a password. A password holding a
-/// bare `/` moves the `@` past the first one: what stands before it is
-/// then no host, as it holds a `?` or `#`, or its port is no number.
-fn user_part(url: &str) -> Option<usize> {
-    let rest = &url[url.find("://")? + 3..];
-    let authority = rest.split('/').next().unwrap_or_default();
-    authority.rfind('@').or_else(|| {
-        let port = |p: &str| p.ends_with(']') || p.bytes().all(|b| b.is_ascii_digit());
-        let no_host = authority.contains(['?', '#'])
-            || authority.rsplit_once(':').is_some_and(|(_, p)| !port(p));
-        rest.rfind('@').filter(|_| no_host)
-    })
-}
-
-/// One URL as [`url()`] writes it.
-fn hidden(url: &str) -> String {
-    let (scheme, rest) = url.split_at(url.find("://").expect("a URL") + 3);
-    let (user, rest) = match user_part(url) {
-        None => (String::new(), rest),
-        Some(i) => {
-            let user = match rest[..i].split_once(':') {
-                _ if is_http(url) => "***".to_owned(),
-                Some((name, _)) => format!("{name}:***"),
-                None => rest[..i].to_owned(),
-            };
-            (user, &rest[i..])
-        }
-    };
-    let rest = match rest.find(['?', '#']) {
-        Some(i) => format!("{}***", &rest[..=i]),
-        None => rest.to_owned(),
-    };
-    format!("{scheme}{user}{rest}")
-}
-
 #[cfg(test)]
 mod tests {
-    #[test]
-    fn urls_lose_their_credentials_and_nothing_else() {
-        for (from, to) in [
-            (
-                "https://github.com/acme/lib.git",
-                "https://github.com/acme/lib.git",
-            ),
-            ("https://tok@github.com/a/b", "https://***@github.com/a/b"),
-            ("https://u:p@h:8443/a@b", "https://***@h:8443/a@b"),
-            ("https://u:p@q@h/a", "https://***@h/a"),
-            ("https://u:p/q@h/a", "https://***@h/a"),
-            ("HTTPS://u:p@h/a", "HTTPS://***@h/a"),
-            ("http://127.0.0.1:80/a@b", "http://127.0.0.1:80/a@b"),
-            ("https://h/a?token=x#y", "https://h/a?***"),
-            // What ends a URL in a text is part of this one.
-            ("https://t'k@h/a", "https://***@h/a"),
-            ("https://u:p'q@h/a", "https://***@h/a"),
-            ("https://u:p\"q@h/a", "https://***@h/a"),
-            ("https://u:p`<q>@h/a", "https://***@h/a"),
-            ("https://u:p q@h/a", "https://***@h/a"),
-            ("https://u:p?q@h/a", "https://***@h/a"),
-            ("https://u:p#q@h/a", "https://***@h/a"),
-            ("https://u:p#q/r@h/a", "https://***@h/a"),
-            ("https://u?p/r@h/a", "https://***@h/a"),
-            ("https://h/a?t=x'y z", "https://h/a?***"),
-            ("https://u%27:p%40q@h/a", "https://***@h/a"),
-            ("http://[::1]:80/a@b", "http://[::1]:80/a@b"),
-            ("http://[::1]/a@b", "http://[::1]/a@b"),
-            ("ssh://git@h/a", "ssh://git@h/a"),
-            ("ssh://git:p@h/a", "ssh://git:***@h/a"),
-            ("ssh://git:p'q r@h/a", "ssh://git:***@h/a"),
-            ("ssh://git:p?q@h/a", "ssh://git:***@h/a"),
-            ("git@github.com:acme/lib.git", "git@github.com:acme/lib.git"),
-            ("/srv/lib", "/srv/lib"),
-            ("", ""),
-        ] {
-            assert_eq!(super::url(from), to, "{from}");
-        }
-    }
-
     #[test]
     fn a_reason_keeps_the_url_asked_for_and_only_the_host_of_others() {
         let own = "https://t@h/a";
