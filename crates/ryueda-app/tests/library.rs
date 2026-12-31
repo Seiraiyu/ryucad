@@ -253,3 +253,26 @@ fn a_search_follows_the_library_and_a_uses_show_brings_the_sheet() {
     });
     assert!(h.query_by_label("Schematic sheet").is_some(), "the Sheet");
 }
+
+/// #1969: a library whose folder isn't there says so in its row, not as
+/// an empty library.
+#[test]
+fn a_missing_librarys_row_says_so() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("library-missing");
+    let at = root.join("ryueda.json");
+    let mut v: serde_json::Value =
+        serde_json::from_str(&std::fs::read_to_string(&at).unwrap()).unwrap();
+    v["libraries"]["passives"] = json!({"path": "../passives"});
+    std::fs::write(&at, serde_json::to_string(&v).unwrap()).unwrap();
+    let h = library_open(&root);
+    assert!(
+        h.query_by_label_contains("no folder at ../passives")
+            .is_some(),
+        "the row doesn't say why"
+    );
+    assert!(texts(h.state()).is_empty(), "{:?}", texts(h.state()));
+}
