@@ -21,7 +21,7 @@ pub(crate) use surface::PATCHES_CUT;
 pub(crate) mod third;
 
 pub use basis::Basis;
-pub(crate) use bezier::{BezierCurve, BezierPatch};
+pub(crate) use bezier::{BezierCurve, BezierPatch, PieceRef};
 pub use convert::Reparam;
 pub(crate) use convert::{TURN, turn_knots};
 pub use curve::NurbsCurve;

@@ -79,7 +79,7 @@ impl Sets {
 }
 
 /// Whether two planes are one within `eps`.
-fn same(a: &Flat, c: &Flat, eps: f64, scale: f64) -> bool {
+pub(super) fn same(a: &Flat, c: &Flat, eps: f64, scale: f64) -> bool {
     a.normal.get().dot(c.normal.get()) > 0.0
         && shape::parallel(a.normal, c.normal, ANGULAR_RESOLUTION + eps / scale)
         && a.height(c.origin).abs() <= eps

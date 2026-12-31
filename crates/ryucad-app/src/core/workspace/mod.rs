@@ -12,7 +12,7 @@ use crate::core::interference::Interference;
 use crate::core::link::{Event, Link, Wake};
 use crate::core::measure::{Clearance, Mass, Tool};
 use crate::core::merge::Merge;
-use crate::core::model::{BodyKey, Listed, Model, Part};
+use crate::core::model::{BodyKey, Listed, Model, Part, Pose};
 use crate::core::params::Params;
 use crate::core::pdm::States;
 use crate::core::people::{People, Person};

@@ -1096,14 +1096,8 @@ impl Model {
         let Some(instances) = result["instances"].as_object() else {
             return;
         };
-        let triple = |v: &Value| [0, 1, 2].map(|k| v[k].as_f64().unwrap_or_default());
         for (id, i) in instances {
-            let p = &i["pose"];
-            let pose = crate::core::model::Pose::of(
-                triple(&p["origin_m"]),
-                triple(&p["z"]),
-                triple(&p["x"]),
-            );
+            let pose = Pose::from_json(&i["pose"]);
             self.preview.insert((part.to_owned(), id.clone()), pose);
         }
         self.generation += 1;

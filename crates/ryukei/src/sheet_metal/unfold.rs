@@ -226,7 +226,7 @@ fn plan(b: &Body, model: &SheetModel, spec: &UnfoldSpec) -> Result<Plan, SheetMe
     }
     // A form moves with the flange it was given to (ryucad 42.B).
     for x in &model.forms {
-        for &n in &x.faces {
+        for &n in x.faces.iter().chain(&x.cuts) {
             region.insert(face_named(b, n)?, Region::Flange(x.flange));
         }
     }

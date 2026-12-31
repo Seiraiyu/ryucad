@@ -537,12 +537,20 @@ fn default_balloons_keep_clear_of_the_views_lines() {
 }
 
 /// #1610: a balloon's automatic place moves with its instance, never by a
-/// jump: the plate at a pose and at the pose rounded by about 2e-15 m
-/// gives the same anchor.
+/// jump: a box at a pose and at the pose rounded by about 2e-15 m gives
+/// the same anchor. Two of the box's long edges are drawn equally long, and
+/// at each of these poses the rounding changes which is longer by an ulp
+/// (#1833): a strict "longer than" jumps from one to the other.
 #[test]
 fn a_balloons_place_holds_under_a_poses_float_noise() {
     let place = |origin: Value| -> Value {
-        let (d, mut s) = plate();
+        let (d, mut s) = common::project();
+        must(
+            &mut s,
+            "feature.add",
+            json!({"part": "p", "type": "box", "id": "b",
+                   "params": {"x": "40 mm", "y": "10 mm", "z": "20 mm"}}),
+        );
         must(
             &mut s,
             "part.create",
@@ -573,13 +581,13 @@ fn a_balloons_place_holds_under_a_poses_float_noise() {
         .unwrap();
         file["annotations"]["b1"]["at"].clone()
     };
-    let exact = place(json!([20, 1, 20]));
-    assert!(exact.is_array(), "no place written: {exact}");
-    for noisy in [
-        json!([19.999999999998, 0.9999999999999, 19.999999999998]),
-        json!([20.000000000002, 1.0000000000001, 20.000000000002]),
-    ] {
-        assert_eq!(place(noisy.clone()), exact, "{noisy}");
+    for [x, y, z] in [[40.3, 32.2, 98.1], [66.1, 55.8, 92.0], [11.1, 44.3, 64.5]] {
+        let exact = place(json!([x, y, z]));
+        assert!(exact.is_array(), "no place written: {exact}");
+        for e in [2e-12, -2e-12] {
+            let noisy = json!([x + e, y - e, z + e]);
+            assert_eq!(place(noisy.clone()), exact, "{noisy}");
+        }
     }
 }
 

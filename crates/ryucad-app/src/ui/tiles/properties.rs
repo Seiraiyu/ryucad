@@ -10,7 +10,7 @@ use crate::ui::modes::allowed;
 use crate::ui::tiles::capital;
 use eframe::egui;
 use ryu_app::panel;
-use ryu_app::panel::table::{Action, Cell, Column, Kept, Kind, Line, Table, Tone};
+use ryu_app::panel::table::{Act, Action, Cell, Column, Kept, Kind, Line, Table, Tone};
 use std::collections::BTreeMap;
 
 /// What the tile keeps between frames: its lists' tables, for the
@@ -92,9 +92,9 @@ impl Draw<'_> {
             };
             format!("{verb} {}", short(what, o))
         };
-        let icons = |k: usize, _: usize| {
+        let acts = |k: usize, _: usize| {
             let o = &shown[k];
-            Some(match (p.chosen.contains(o), p.read.contains(o)) {
+            Act::Do(match (p.chosen.contains(o), p.read.contains(o)) {
                 (true, _) => Icon::X,
                 (false, true) => Icon::ARROW_COUNTER_CLOCKWISE,
                 (false, false) => Icon::PLUS,
@@ -107,7 +107,7 @@ impl Draw<'_> {
         }];
         let seen = Table::new(&p.name, &columns)
             .actions(if self.edit { &actions } else { &[] })
-            .icons(&icons)
+            .acts(&acts)
             .show(ui, kept);
         if let Some(k) = seen.pointed {
             self.pointed = Some(shown[k].clone());
