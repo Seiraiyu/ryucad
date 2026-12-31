@@ -10,7 +10,7 @@ use rayon::prelude::*;
 use ryu_board::geom::Nm;
 
 use super::{Copper, IslandId, Node};
-use crate::measure::{self, Body, Distance, Verdict};
+use crate::measure::{Body, Distance, Verdict};
 
 /// A piece of copper closer to a hole's wall than asked, on a layer
 /// where the hole doesn't join it.
