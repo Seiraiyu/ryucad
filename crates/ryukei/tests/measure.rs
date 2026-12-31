@@ -9,7 +9,7 @@ use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::geom::{Point3, Rigid, Surface, Vector3};
 use ryukei::measure::{
     DistanceOptions, EdgeShape, Entity, FaceShape, MassOptions, MassProperties, Properties, Value,
-    distance, mass, properties,
+    distance, farthest, mass, properties,
 };
 use ryukei::mesh::{MeshParams, tessellate};
 use ryukei::name::Derive;
@@ -453,4 +453,68 @@ fn a_mesh_too_large_to_measure_by_is_said() {
     assert!(triangles > 50_000_000, "{triangles}");
     let said = e.to_string();
     assert!(said.contains(&format!("{triangles} triangles")), "{said}");
+}
+
+/// A block of `size` at `at`, cut to between two coaxial cylinders of radii
+/// `outer` and `outer - wall` about z, and those two faces, outer first.
+fn bent(outer: f64, wall: f64, at: Vector3, size: [f64; 3]) -> (Body, [Entity; 2]) {
+    let [x, y, z] = size;
+    let block = primitive::block(OpKey(1), x, y, z, &Rigid::translation(at)).unwrap();
+    let long = |k, r| {
+        let down = Rigid::translation(Vector3::new(0.0, 0.0, -0.5));
+        primitive::cylinder(OpKey(k), r, 1.0, &down).unwrap().0
+    };
+    let b = run(
+        BooleanOp::Intersect,
+        &block.0,
+        &[(&long(2, outer), Rigid::IDENTITY)],
+    );
+    let b = run(
+        BooleanOp::Subtract,
+        &b,
+        &[(&long(3, outer - wall), Rigid::IDENTITY)],
+    );
+    let of = |r: f64| {
+        let is = |f: &_| matches!(b.surface(b.face(*f).unwrap().surface), Some(Surface::Cylinder(c)) if (c.radius() - r).abs() < 1e-9);
+        let mut found = b.faces().filter(is);
+        let f = found.next().unwrap();
+        assert!(found.next().is_none());
+        Entity::Face(f)
+    };
+    let faces = [of(outer), of(outer - wall)];
+    (b, faces)
+}
+
+/// #2427: a panel bent to a large radius is measured to its own size, not
+/// its circle's. 100 x 100 x 2 mm, inner to outer face: the wall, and the
+/// farthest corners, against their closed forms.
+#[test]
+fn a_gently_bent_panel_is_measured_by_its_own_size() {
+    let (w, wall) = (0.05, 0.002);
+    let turned = Rigid::rotation(Vector3::new(1.0, 2.0, 3.0).normalize().unwrap(), 1.1);
+    for r in [1.0, 5.0, 40.0] {
+        let place = Vector3::new(-w, r - 0.02, -w);
+        let (b, [outer, inner]) = bent(r, wall, place, [2.0 * w, 0.04, 2.0 * w]);
+        let y = |r: f64| (r * r - w * w).sqrt();
+        let rise = y(r) - y(r - wall);
+        let across = (8.0 * w * w + rise * rise).sqrt();
+        for p in [Rigid::IDENTITY, turned] {
+            let (o, i) = ((&b, outer, &p), (&b, inner, &p));
+            let opts = DistanceOptions::default();
+            for (d, want) in [
+                (distance(o, i, &opts).unwrap(), wall),
+                (distance(i, o, &opts).unwrap(), wall),
+                (farthest(o, i, &opts).unwrap(), across),
+            ] {
+                assert!(
+                    d.distance.holds(want, 1e-13),
+                    "R{r}: {d:?} doesn't hold {want}"
+                );
+                assert!((d.distance.value() - want).abs() < 1e-9, "R{r}: {d:?}");
+                // Twice a ten-thousandth of the panel's diagonal.
+                assert!(d.distance.bound() < 3e-5, "R{r}: {d:?}");
+                assert!((d.points[0].distance(d.points[1]) - d.distance.value()).abs() < 1e-12);
+            }
+        }
+    }
 }
