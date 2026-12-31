@@ -685,6 +685,48 @@ fn a_gap_only_the_imports_rounding_made_short_is_no_error() {
     );
 }
 
+/// #2501: the same for copper beside a hole: a track exactly at the file's
+/// rule from the fixture's via's drill, and one a single step under it.
+#[test]
+fn a_hole_gap_only_the_imports_rounding_made_short_is_no_error() {
+    let (_dir, root) = project();
+    let src = tempfile::tempdir().unwrap();
+    // 15.0053 mil comes in as 381,135 nm. The via is at 300, 200 mil, its
+    // drill 12 mil.
+    const RULE: i32 = 150_053;
+    const OFF: i32 = 60_000 + 30_009 + RULE;
+    let across = |y| (1u8, "R2_S1.2", [2_950_000, y], [3_050_000, y], 60_018);
+    let p = altium_project::ruled_drawn(
+        src.path(),
+        &FIXTURE,
+        &[
+            "|RULEKIND=Clearance|NAME=Tight|PRIORITY=2|ENABLED=TRUE|SCOPE1EXPRESSION=All|SCOPE2EXPRESSION=All|GAP=5mil|OBJECTCLEARANCES=ClearanceObj_Track-ClearanceObj_Hole:150053",
+        ],
+        // At the rule below the via, 1 nm short here; a step under it
+        // above, 3 nm short here.
+        &[across(2_000_000 - OFF), across(2_000_000 + OFF - 1)],
+    );
+    let v = ryueda(&root, &["import", "design", p.to_str().unwrap()]);
+    assert_eq!(v["ok"], true, "{v}");
+    let board = v["result"]["boards"][0].as_str().unwrap();
+    let rec: serde_json::Value =
+        serde_json::from_slice(&std::fs::read(root.join("imports/gen.json")).unwrap()).unwrap();
+    let rounded = rec["rounded"].as_array().unwrap_or_else(|| panic!("{rec}"));
+    assert_eq!(rounded.len(), 1, "{rounded:?}");
+    assert_eq!(rounded[0]["distance_nm"], 381_134);
+    assert_eq!(rounded[0]["rule_nm"], 381_135);
+    let v = ryueda(&root, &["board", "drc", board]);
+    let gaps: Vec<i64> = v["result"]["findings"]
+        .as_array()
+        .or_else(|| v["error"]["details"]["report"]["findings"].as_array())
+        .unwrap_or_else(|| panic!("{v}"))
+        .iter()
+        .filter(|f| f["code"] == "drc_hole_clearance")
+        .map(|f| f["details"]["distance_nm"].as_i64().unwrap())
+        .collect();
+    assert_eq!(gaps, [381_132], "{v}");
+}
+
 /// gbpp's polygon rules (#1549): `InPolygon`, `OnTop` and `OnBottom` are
 /// queries, and a connect rule's second scope is the polygon's.
 #[test]
