@@ -11,7 +11,8 @@
 // sign.
 
 use proptest::prelude::*;
-use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+use ryukei::boolean::{BooleanOp, Tool, ToolKey};
+#[path = "turns/mod.rs"] mod turns; use turns::boolean;
 use ryukei::check::{check, check_intersections};
 use ryukei::geom::{Frame, Point3, Rigid, Vector3};
 use ryukei::math;

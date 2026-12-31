@@ -1,6 +1,7 @@
 #![allow(warnings)]
 // Boxes LO..HI um on spheres of 10 to 50 mm, an edge or corner near the surface: is the sphere lost, or the box's part?
-use ryukei::boolean::{BooleanOp::*, Tool, ToolKey, boolean}; use ryukei::geom::*; use ryukei::intersect::{Inclusion, point_in_body}; use ryukei::name::OpKey; use ryukei::{check, math, primitive}; use ryukei_testkit::Lcg;
+use ryukei::boolean::{BooleanOp::*, Tool, ToolKey};
+#[path = "turns/mod.rs"] mod turns; use turns::boolean; use ryukei::geom::*; use ryukei::intersect::{Inclusion, point_in_body}; use ryukei::name::OpKey; use ryukei::{check, math, primitive}; use ryukei_testkit::Lcg;
 #[test] fn l2() { let g = |k: &str, d: u64| std::env::var(k).map_or(d, |x| x.parse().unwrap()); let (part, parts, n, lo, hi, dmax) = (g("PART", 0), g("PARTS", 5), g("N", 1 << 40), g("LO", 50) as f64 * 1e-6, g("HI", 10000) as f64 * 1e-6, g("DNM", 3000) as f64 * 1e-9); let kinds = g("KIND", 9); let bk = g("BODY", 0);
  let id = Rigid::IDENTITY; let t0 = std::time::Instant::now(); let secs = g("SECS", 50); let mut tried = std::collections::BTreeMap::<(u64, i32), [u64; 4]>::new(); let only = g("ONLY", u64::MAX);
  let mut seed = part; while seed < n { if only != u64::MAX { seed = only; } else if t0.elapsed().as_secs() > secs { break; }

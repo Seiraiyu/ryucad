@@ -1,6 +1,7 @@
 #![allow(warnings)]
 // Two to four overlapping tools at once, round sizes on a grid of the target's radius: every result, one line a layout. LIST=<file> with seeds: volumes against a count of points.
-use ryukei::boolean::{BooleanOp::*, Tool, ToolKey, boolean}; use ryukei::geom::*; use ryukei::measure::*; use ryukei::name::OpKey; use ryukei::topo::Body; use ryukei::{check, math, primitive}; use ryukei_testkit::Lcg;
+use ryukei::boolean::{BooleanOp::*, Tool, ToolKey};
+#[path = "turns/mod.rs"] mod turns; use turns::boolean; use ryukei::geom::*; use ryukei::measure::*; use ryukei::name::OpKey; use ryukei::topo::Body; use ryukei::{check, math, primitive}; use ryukei_testkit::Lcg;
 fn vol(b: &Body) -> f64 { if b.faces().next().is_none() { return 0.0 } mass(b, 1.0, &MassOptions { chord: Some(1e-2), ..Default::default() }).map_or(f64::NAN, |m| m.volume.value()) }
 type Shape = (Body, Box<dyn Fn(Point3) -> bool>, Point3, Point3, String);
 fn make(kind: usize, key: u128, s: [f64; 3]) -> Option<Shape> { let id = Rigid::IDENTITY; let k = OpKey(key); let [x, y, z] = s; let p = Point3::new; let hyp = |q: Point3| q.x.hypot(q.y);

@@ -1,4 +1,5 @@
-use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+use ryukei::boolean::{BooleanOp, Tool, ToolKey};
+#[path = "turns/mod.rs"] mod turns; use turns::boolean;
 use ryukei::geom::{Rigid, Vector3};
 use ryukei::topo::Body;
 use ryukei::{name::OpKey, primitive};

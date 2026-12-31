@@ -1,6 +1,7 @@
 #![allow(warnings)]
 // Boxes from 50 nm to 30 um at a cone's tip: every result, one line, with what quadrature says is common.
-use ryukei::boolean::{BooleanOp::*, Tool, ToolKey, boolean};
+use ryukei::boolean::{BooleanOp::*, Tool, ToolKey};
+#[path = "turns/mod.rs"] mod turns; use turns::boolean;
 use ryukei::geom::{Point3, Rigid, UnitVector3, Vector3};
 use ryukei::measure::{MassOptions, mass}; use ryukei::name::OpKey; use ryukei::topo::Body; use ryukei::{check, primitive}; use ryukei_testkit::Lcg;
 fn vol(b: &Body) -> f64 { if b.faces().next().is_none() { return 0.0; } mass(b, 1.0, &MassOptions { chord: Some(1e-7), ..Default::default() }).map_or(f64::NAN, |m| m.volume.value()) }

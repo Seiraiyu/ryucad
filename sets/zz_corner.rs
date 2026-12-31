@@ -2,7 +2,8 @@
 //! that must lie in or out of it and by its shells, not by volume: a thin
 //! corner left out is far below what the volume can tell.
 //! P=<0..17> runs one of the 18 cells. Prints CASE <op> <name> <state>.
-use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+use ryukei::boolean::{BooleanOp, Tool, ToolKey};
+#[path = "turns/mod.rs"] mod turns; use turns::boolean;
 use ryukei::geom::{Point3, Rigid, Vector3};
 use ryukei::intersect::{Inclusion, point_in_body};
 use ryukei::name::OpKey;

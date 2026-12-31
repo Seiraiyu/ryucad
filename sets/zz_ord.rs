@@ -1,5 +1,6 @@
 #![allow(warnings)]
-use ryukei::blend::{BlendKind, EdgeBlend, blend}; use ryukei::boolean::{BooleanOp::*, Tool, ToolKey, boolean}; use ryukei::geom::*; use ryukei::name::OpKey; use ryukei::primitive; use ryukei::topo::Body; use ryustep::{ReadOptions, read};
+use ryukei::blend::{BlendKind, EdgeBlend, blend}; use ryukei::boolean::{BooleanOp::*, Tool, ToolKey};
+#[path = "turns/mod.rs"] mod turns; use turns::boolean; use ryukei::geom::*; use ryukei::name::OpKey; use ryukei::primitive; use ryukei::topo::Body; use ryustep::{ReadOptions, read};
 fn h(b: &Body) -> u64 { format!("{b:?}").bytes().fold(0xcbf29ce484222325u64, |h, x| (h ^ x as u64).wrapping_mul(0x100000001b3)) }
 fn show(r: Result<Body, String>) -> String { match r { Ok(b) => format!("{} {:016x}", b.faces().count(), h(&b)), Err(e) => format!("E {}", e.chars().take(60).collect::<String>().replace(' ', "_")) } }
 #[test] fn ord() { let file = std::env::var("FILE").unwrap(); let n: usize = std::env::var("N").map_or(12, |x| x.parse().unwrap()); let short = file.rsplit('/').next().unwrap().to_string();

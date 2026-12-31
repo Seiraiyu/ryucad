@@ -1,7 +1,8 @@
 //! Boxes with an edge down a cone's axis, through its tip (#2354), whose
 //! floor's corner stands within nanometres of the cone's side (#2351).
 //! Judged by points beside the box's corners, by shells and by volume.
-use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+use ryukei::boolean::{BooleanOp, Tool, ToolKey};
+#[path = "turns/mod.rs"] mod turns; use turns::boolean;
 use ryukei::geom::{Point3, Rigid, UnitVector3, Vector3};
 use ryukei::intersect::{Inclusion, point_in_body};
 use ryukei::measure::{MassOptions, mass};

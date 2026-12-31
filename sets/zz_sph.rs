@@ -1,5 +1,6 @@
 #![allow(warnings)]
-use ryukei::boolean::{BooleanOp::*, Tool, ToolKey, boolean}; use ryukei::geom::*; use ryukei::intersect::{Inclusion, point_in_body}; use ryukei::name::OpKey; use ryukei::topo::Body; use ryukei::{check, primitive}; use ryukei_testkit::Lcg;
+use ryukei::boolean::{BooleanOp::*, Tool, ToolKey};
+#[path = "turns/mod.rs"] mod turns; use turns::boolean; use ryukei::geom::*; use ryukei::intersect::{Inclusion, point_in_body}; use ryukei::name::OpKey; use ryukei::topo::Body; use ryukei::{check, primitive}; use ryukei_testkit::Lcg;
 #[test] fn sph() { let one = std::env::var("KIND").ok(); let list: std::collections::BTreeSet<String> = std::env::var("LIST").ok().map(|f| std::fs::read_to_string(f).unwrap().lines().map(|x| x.to_string()).collect()).unwrap_or_default(); let verbose = std::env::var("V").is_ok(); let v3 = Vector3::new; let id = Rigid::IDENTITY; let tr = |x, y, z| Rigid::translation(v3(x, y, z));
  // kind, body, inside by formula, a point of it, the outward normal and a tangent there
  let mut kinds: Vec<(String, Body, Box<dyn Fn(Point3) -> f64>, Point3, Vector3, Vector3)> = vec![];

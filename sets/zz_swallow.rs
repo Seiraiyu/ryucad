@@ -1,5 +1,6 @@
 // the reviewer's probe: one box grazing a round solid, and a second tool that swallows it, or half of it, or stands clear
-use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+use ryukei::boolean::{BooleanOp, Tool, ToolKey};
+#[path = "turns/mod.rs"] mod turns; use turns::boolean;
 use ryukei::geom::{Frame, Point3, Rigid, Vector3};
 use ryukei::measure::{Entity, Properties, properties};
 use ryukei::name::OpKey;

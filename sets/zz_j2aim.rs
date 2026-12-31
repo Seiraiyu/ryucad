@@ -1,6 +1,7 @@
 #![allow(warnings)]
 #[path = "j2/mod.rs"] mod j2;
-use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
+use ryukei::boolean::{BooleanOp, Tool, ToolKey};
+#[path = "turns/mod.rs"] mod turns; use turns::boolean;
 use ryukei::geom::{Frame, Point3, Rigid, Vector3};
 use ryukei::measure::{Entity, Properties, properties};
 use ryukei::name::OpKey;

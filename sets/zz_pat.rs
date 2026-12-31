@@ -1,5 +1,6 @@
 #![allow(warnings)]
-use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean}; use ryukei::geom::{Rigid, Vector3}; use ryukei::{name::OpKey, primitive};
+use ryukei::boolean::{BooleanOp, Tool, ToolKey};
+#[path = "turns/mod.rs"] mod turns; use turns::boolean; use ryukei::geom::{Rigid, Vector3}; use ryukei::{name::OpKey, primitive};
 // CASE holes|sinks|pockets, N, REPS, THREADS (0: as rayon has it)
 #[test] fn pat() { let g = |k: &str, d: usize| std::env::var(k).map_or(d, |x| x.parse().unwrap()); let case = std::env::var("CASE").unwrap_or("holes".into()); let (n, reps, th) = (g("N", 1000), g("REPS", 5), g("THREADS", 1));
  let id = Rigid::IDENTITY; let plate = primitive::block(OpKey(1), 0.41, 0.26, 0.01, &id).unwrap().0;
