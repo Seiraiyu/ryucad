@@ -1,9 +1,0 @@
-//! Manufacturability (ryumfg 1, design 1820): the profiles a part is
-//! judged against, what is measured of it, and the requests. The limits,
-//! verdicts and rules are `ryumfg`'s.
-
-pub mod facts;
-pub mod formula;
-pub mod profile;
-pub mod request;
-mod walls;

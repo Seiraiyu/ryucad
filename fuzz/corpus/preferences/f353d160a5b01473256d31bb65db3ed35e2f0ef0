@@ -1,7 +1,0 @@
-{
-  "format": 1,
- "kind": "ryucad.preferences",
-  "vlues": {
-    "ui.theme": "dark"
-  }
-}

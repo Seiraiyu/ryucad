@@ -1,4 +1,0 @@
-# ryueda's golden hashes: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism
-rules.rp2040.correctness 8d7953f8dc776559b52a3cf81acc6f2b
-rules.rp2040.describe cd11bb2a29b0363badc5dc6c6592257e
-rules.rp2040.layout d6fef97297f52fa777998d254bafb3c3
