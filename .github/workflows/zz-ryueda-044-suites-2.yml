@@ -1,0 +1,189 @@
+name: zz ryueda 0.4.4 suites 2
+env:
+  CARGO_TERM_COLOR: never
+  PROPTEST_RNG_SEED: '7275'
+jobs:
+  clippy:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4
+    - run: rustup toolchain install
+    - uses: Swatinem/rust-cache@v2
+      with:
+        add-rust-environment-hash-key: false
+        shared-key: clippy-${{ hashFiles('**/Cargo.lock') }}-
+        save-if: false
+    - run: cargo fmt --all --check
+    - run: cargo clippy -p ryu-doc -p ryueda -p ryueda-app --all-targets -- -D warnings
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+    - uses: actions/checkout@v4
+    - run: sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup
+    - run: rustup toolchain install
+    - uses: Swatinem/rust-cache@v2
+      with:
+        add-rust-environment-hash-key: false
+        shared-key: test-${{ hashFiles('**/Cargo.lock') }}-
+        save-if: false
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: nextest@0.9.154
+    - run: cargo nextest archive --cargo-profile ci -p ryu-doc -p ryueda -p ryueda-app -p ryucad --archive-file a.tar.zst
+    - uses: actions/upload-artifact@v4
+      with:
+        name: archive
+        path: a.tar.zst
+        retention-days: 1
+        compression-level: 0
+  test:
+    name: test (${{ matrix.name }})
+    needs: build
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - name: 1/4
+          part: slice:1/4
+          filter: not binary(window)
+        - name: 2/4
+          part: slice:2/4
+          filter: not binary(window)
+        - name: 3/4
+          part: slice:3/4
+          filter: not binary(window)
+        - name: 4/4
+          part: slice:4/4
+          filter: not binary(window)
+        - name: window
+          part: slice:1/1
+          filter: binary(window)
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+    - uses: actions/checkout@v4
+    - run: rustup toolchain install
+    - uses: taiki-e/install-action@v2
+      with:
+        tool: nextest@0.9.154
+    - run: sudo apt-get update && sudo apt-get install -y mesa-vulkan-drivers
+    - uses: actions/download-artifact@v4
+      with:
+        name: archive
+    - run: sh scripts/no-enclosing-install.sh cargo nextest run --profile ci --archive-file a.tar.zst --extract-to "${{ github.workspace }}" --workspace-remap "${{ github.workspace }}" -E 'not package(ryucad) and (${{ matrix.filter }})' --partition ${{ matrix.part }}
+      env:
+        RYUCAD_REQUIRE_GPU: 1
+        RYUCAD_TEST_PREBUILT: 1
+        RYUEDA_TEST_PREBUILT: 1
+    - if: failure()
+      uses: actions/upload-artifact@v4
+      with:
+        name: drawn-${{ strategy.job-index }}
+        path: crates/ryueda-app/tests/snapshots/*.new.png
+        if-no-files-found: ignore
+  kicad-cli:
+    name: import read by kicad-cli
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+    - uses: actions/checkout@v4
+    - name: room on the disk
+      run: 'df -h /
+
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift /usr/local/share/chromium /opt/microsoft /opt/google /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/go /opt/hostedtoolcache/node /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/Ruby /opt/hostedtoolcache/Java_* /usr/lib/jvm /usr/local/share/powershell /usr/share/miniconda /usr/lib/google-cloud-sdk /opt/az /usr/local/julia*
+
+        docker image prune --all --force
+
+        sudo apt-get clean
+
+        df -h /
+
+        '
+    - id: debs
+      uses: actions/cache/restore@v4
+      with:
+        path: .devcontainer/debs/*.deb
+        key: devcontainer-debs-${{ hashFiles('.devcontainer/debs.txt') }}
+    - if: steps.debs.outputs.cache-hit != 'true'
+      run: sh .devcontainer/fetch-debs.sh .devcontainer/debs amd64
+    - if: steps.debs.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: .devcontainer/debs/*.deb
+        key: devcontainer-debs-${{ hashFiles('.devcontainer/debs.txt') }}
+    - name: ryueda's design import read by KiCad
+      uses: devcontainers/ci@v0.3
+      with:
+        runCmd: 'set -e
+
+          export CARGO_BUILD_JOBS=2
+
+          export CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0
+
+          kicad-cli version
+
+          RYUEDA_REQUIRE_KICAD_CLI=1 cargo test -p ryueda --release --test import_kicad_cli -- --ignored --nocapture
+
+          '
+        push: never
+  corpus:
+    name: pinned KiCad projects and Altium
+    runs-on: ubuntu-latest
+    timeout-minutes: 345
+    steps:
+    - uses: actions/checkout@v4
+    - name: room on the disk
+      run: 'df -h /
+
+        sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift /usr/local/share/chromium /opt/microsoft /opt/google /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/go /opt/hostedtoolcache/node /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/Ruby /opt/hostedtoolcache/Java_* /usr/lib/jvm /usr/local/share/powershell /usr/share/miniconda /usr/lib/google-cloud-sdk /opt/az /usr/local/julia*
+
+        docker image prune --all --force
+
+        sudo apt-get clean
+
+        df -h /
+
+        '
+    - id: debs
+      uses: actions/cache/restore@v4
+      with:
+        path: .devcontainer/debs/*.deb
+        key: devcontainer-debs-${{ hashFiles('.devcontainer/debs.txt') }}
+    - if: steps.debs.outputs.cache-hit != 'true'
+      run: sh .devcontainer/fetch-debs.sh .devcontainer/debs amd64
+    - if: steps.debs.outputs.cache-hit != 'true'
+      uses: actions/cache/save@v4
+      with:
+        path: .devcontainer/debs/*.deb
+        key: devcontainer-debs-${{ hashFiles('.devcontainer/debs.txt') }}
+    - name: ryueda's pinned KiCad projects and Altium libraries
+      uses: devcontainers/ci@v0.3
+      with:
+        runCmd: 'set -e
+
+          export CARGO_BUILD_JOBS=2
+
+          export CARGO_PROFILE_DEV_DEBUG=line-tables-only CARGO_INCREMENTAL=0
+
+          kicad-cli version
+
+          sh scripts/fetch-import-corpus.sh
+
+          RYUEDA_REQUIRE_KICAD_CLI=1 RYUEDA_REQUIRE_ALTIUM=1 RYUEDA_REQUIRE_GERBV=1 cargo test -p ryueda --release --test import_corpus -- --ignored --nocapture
+
+          '
+        push: never
+  release:
+    name: import tests in release
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+    - uses: actions/checkout@v4
+    - run: rustup toolchain install
+    - run: cargo test -p ryueda --release --no-fail-fast --test import_minimums --test import_props --test determinism -- --nocapture
+'on':
+  push:
+    branches:
+    - scratch/ryueda-0.4.4-suites-2
