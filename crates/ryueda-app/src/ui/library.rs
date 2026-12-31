@@ -110,6 +110,11 @@ fn list(ui: &mut egui::Ui, w: &mut Window, used: &BTreeSet<String>) {
         ui.label("Searching…");
     }
     for lib in &w.library.libs {
+        // One that can't be read holds nothing to open (#1969).
+        if let Some(e) = &lib.error {
+            ui.colored_label(ui.visuals().warn_fg_color, format!("⚠ {}: {e}", lib.alias));
+            continue;
+        }
         let title = format!(
             "{} ({})",
             lib.alias,
