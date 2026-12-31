@@ -100,6 +100,8 @@ fn zz_load() {
             "params": {"x": 10, "y": 10, "z": 10}}),
         )
         .unwrap();
+        drop(s);
+        repository(&root, &std::env::var("ZZ_REPO").unwrap_or_default());
     }
     let root = ryucad::doc::project::plain(root.canonicalize().unwrap());
     if mode == "setup" || mode == "warm" {
@@ -222,6 +224,20 @@ fn zz_load() {
             status(daemon, "VmHWM:") / 1024.0
         );
     }
+    if after {
+        // The History tab's reading, for the part, twice.
+        let exe = ryucad();
+        let mut c = exe.connect(&root).unwrap();
+        for _ in 0..2 {
+            let t = Instant::now();
+            let r = Request::from_rpc("history.log", Some(json!({"part": "zz-agent"}))).unwrap();
+            c.call(&r).unwrap().unwrap();
+            println!(
+                "RESULT history.log {:.0} ms",
+                t.elapsed().as_secs_f64() * 1e3
+            );
+        }
+    }
     // What held the daemon's lock longest, by method.
     if mode == "agent" || after {
         let s = client::status_with(&root, true).unwrap();
@@ -241,6 +257,68 @@ fn zz_load() {
     }
     drop(ws);
     gone(daemon, &root);
+}
+
+/// The project's own repository: `one` branch and 50 commits, `many` (146
+/// branches over 2,500 commits) or `long` (11 branches over 50,000).
+fn repository(root: &Path, kind: &str) {
+    let (branches, commits) = match kind {
+        "one" => (1, 50),
+        "many" => (146, 2_500),
+        "long" => (11, 50_000),
+        _ => return,
+    };
+    let git = |args: &[&str], stdin: &str| {
+        use std::io::Write;
+        let mut c = std::process::Command::new("git")
+            .args(["-c", "user.name=T", "-c", "user.email=t@example.com"])
+            .args(args)
+            .current_dir(root)
+            .stdin(std::process::Stdio::piped())
+            .spawn()
+            .unwrap();
+        c.stdin.take().unwrap().write_all(stdin.as_bytes()).unwrap();
+        assert!(c.wait().unwrap().success(), "git {args:?}");
+    };
+    git(&["init", "-q", "-b", "main"], "");
+    git(&["add", "-A"], "");
+    git(&["commit", "-q", "-m", "all"], "");
+    let mut s = String::new();
+    let commit = |s: &mut String, on: &str, mark: usize, at: usize, from: &str| {
+        *s += &format!(
+            "commit refs/heads/{on}\nmark :{mark}\ncommitter T <t@example.com> {} +0000\ndata 0\n{from}\n",
+            1_800_000_000 + at
+        );
+    };
+    for n in 1..=commits {
+        commit(
+            &mut s,
+            "main",
+            n,
+            n,
+            if n == 1 {
+                "from refs/heads/main^0\n"
+            } else {
+                ""
+            },
+        );
+    }
+    for b in 1..branches {
+        let from = b * commits / branches;
+        for k in 0..3 {
+            let first = format!("from :{from}\n");
+            let mark = commits + 3 * b + k;
+            commit(
+                &mut s,
+                &format!("b{b}"),
+                mark,
+                from + k,
+                if k == 0 { &first } else { "" },
+            );
+        }
+    }
+    git(&["fast-import", "--quiet"], &s);
+    println!("SETUP repository {kind}: {branches} branches, {commits} commits");
 }
 
 /// Small reads and small writes of a part of its own, one after another as

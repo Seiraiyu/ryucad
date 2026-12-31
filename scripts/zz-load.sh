@@ -22,7 +22,7 @@ for word in $ARGS; do
   if [ "$name" != "$last" ]; then
     rm -rf "$ZZ_DIR"; mkdir -p "$ZZ_DIR"; last=$name
     case "$name" in V0.2) file="$top/target/corpus/voron/V0.2R1 Master Assembly v63.step" ;; *) file=$name ;; esac
-    save=$pin; pin=; t main ZZ_MODE=setup ZZ_FILE="$file"; t new ZZ_MODE=warm; pin=$save
+    repo=${name#*+}; file=${file%+*}; save=$pin; pin=; t main ZZ_REPO="$repo" ZZ_MODE=setup ZZ_FILE="$file"; t new ZZ_MODE=warm; pin=$save
   fi
   echo "== $word $(date -u +%T) $(uptime)"
   for r in $(seq "$rounds"); do
