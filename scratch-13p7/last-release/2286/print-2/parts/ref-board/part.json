@@ -1,0 +1,20 @@
+{
+  "features": [
+    "pcb",
+    "above",
+    "below",
+    "post-room0",
+    "hole0",
+    "post-room1",
+    "hole1",
+    "post-room2",
+    "hole2",
+    "post-room3",
+    "hole3",
+    "switch-room",
+    "usb-sk",
+    "usb"
+  ],
+  "format": 1,
+  "kind": "ryucad.part"
+}

@@ -1,0 +1,108 @@
+{
+  "format": 3,
+  "groups": [
+    {
+      "edges": [
+        {
+          "feature": "outer",
+          "name": "0b1a9288178967ec9766542cabb2d9a2"
+        },
+        {
+          "feature": "outer",
+          "name": "8e0025c1121d3cab0d76d67be908bad7"
+        },
+        {
+          "feature": "outer",
+          "name": "4c1559c8c26d9f61db5e5d5178bce2f9"
+        },
+        {
+          "feature": "outer",
+          "name": "aa817c013e762a0987ff79de90cb1b5c"
+        },
+        {
+          "feature": "outer",
+          "name": "5a2659075088730eb635c69127b74178"
+        },
+        {
+          "feature": "outer",
+          "name": "95426b59ae1bef4e6551aa5146f12c49"
+        },
+        {
+          "feature": "outer",
+          "name": "7f3d45b43455e85a383555b8f2c9b236"
+        },
+        {
+          "feature": "outer",
+          "name": "42f74769c245be151c3f316812f26e36"
+        },
+        {
+          "feature": "outer",
+          "name": "239ca3003bcd36c64ea6b1adf47f436b"
+        },
+        {
+          "feature": "outer",
+          "name": "a177dc2e610fe140a3112078025fa408"
+        },
+        {
+          "feature": "outer",
+          "name": "50af9167ba099341809657b9d20b3f53"
+        },
+        {
+          "feature": "outer",
+          "name": "bd7252854ff3e9ca583b58556400438f"
+        },
+        {
+          "feature": "outer",
+          "name": "cd252d7a5efff298f04a7dc3d98ad8c9"
+        },
+        {
+          "feature": "outer",
+          "name": "2e7bb86a11791f30c4b390a02e4424a9"
+        },
+        {
+          "feature": "outer",
+          "name": "3a8a0ddcfc872a47107f7437f3c774b8"
+        },
+        {
+          "feature": "outer",
+          "name": "3acce67b8c7ac583c7562504e9b298e6"
+        },
+        {
+          "feature": "outer",
+          "name": "00376f4cbb31e9ed8a030190e53579cc"
+        },
+        {
+          "feature": "outer",
+          "name": "a2bc73fc8c3e6f5a612b9be41216a21e"
+        },
+        {
+          "feature": "outer",
+          "name": "32ca6b8e6bb45248abcb9b397581504e"
+        },
+        {
+          "feature": "outer",
+          "name": "755a11358e72b2a30af9ea6d22fb14f0"
+        },
+        {
+          "feature": "outer",
+          "name": "ee887c314be2aa117fd209aca6ffa8a0"
+        },
+        {
+          "feature": "outer",
+          "name": "e93828cc8f989d58be4e938e3b5a11ae"
+        },
+        {
+          "feature": "outer",
+          "name": "1d590e373963e33ea1a465f67572a52b"
+        },
+        {
+          "feature": "outer",
+          "name": "f3af7f51e9b3f351a2276959a42d0025"
+        }
+      ],
+      "radius": "1.0 mm"
+    }
+  ],
+  "kind": "ryucad.feature",
+  "type": "fillet"
+}

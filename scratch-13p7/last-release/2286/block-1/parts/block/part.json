@@ -1,0 +1,30 @@
+{
+  "features": [
+    "plan",
+    "body",
+    "flange-top",
+    "relief-sk",
+    "relief",
+    "rebate-sk",
+    "rebate",
+    "pocket-sk",
+    "pocket",
+    "cable-slot",
+    "under-sk",
+    "under",
+    "pilot-sk",
+    "shaft",
+    "motor-sk",
+    "motor-screws",
+    "supply-sk",
+    "supply",
+    "outlet-sk",
+    "outlets",
+    "mount-sk",
+    "mount",
+    "cover-screw-sk",
+    "cover-threads"
+  ],
+  "format": 1,
+  "kind": "ryucad.part"
+}
