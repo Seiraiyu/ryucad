@@ -88,7 +88,15 @@ pub struct Mine {
     pub started: Instant,
     /// Cancel was pressed: the request still runs to its next boundary.
     pub cancelling: bool,
+    /// When to ask the daemon again to cancel it ([`CANCEL_AGAIN`]).
+    again: Option<Instant>,
 }
+
+/// How long after asking the daemon to cancel a request it is asked again,
+/// while the request has no answer. The daemon cancels only a request that
+/// has reached it, and this one may still wait behind another of the
+/// window's when Cancel is pressed.
+pub const CANCEL_AGAIN: Duration = Duration::from_millis(250);
 
 /// What the window knows of long requests.
 #[derive(Clone, Debug, Default)]
@@ -118,19 +126,16 @@ impl Progress {
                 running: Running::new(token, method, now),
                 started: now,
                 cancelling: false,
+                again: None,
             },
         );
     }
 
-    /// A progress line for the window's request `ticket`. If Cancel was
-    /// pressed, its token, to be cancelled again: the daemon cancels only
-    /// what has reached it, and a request may have waited behind another
-    /// when Cancel was pressed. Its first line says it is there now.
-    #[must_use]
-    pub fn line(&mut self, ticket: u64, p: &Value, now: Instant) -> Option<String> {
-        let m = self.mine.get_mut(&ticket)?;
-        m.running.update(p, now);
-        m.cancelling.then(|| m.running.token.clone())
+    /// A progress line for the window's request `ticket`.
+    pub fn line(&mut self, ticket: u64, p: &Value, now: Instant) {
+        if let Some(m) = self.mine.get_mut(&ticket) {
+            m.running.update(p, now);
+        }
     }
 
     /// Request `ticket` answered: it is no longer running. Returns it,
@@ -147,10 +152,31 @@ impl Progress {
 
     /// Marks the window's oldest running request (the one the status
     /// line shows, once it shows) as cancelling and gives its token.
-    pub fn cancel(&mut self) -> Option<String> {
+    pub fn cancel(&mut self, now: Instant) -> Option<String> {
         let m = self.mine.values_mut().next()?;
         m.cancelling = true;
+        m.again = Some(now + CANCEL_AGAIN);
         Some(m.running.token.clone())
+    }
+
+    /// The tokens of the requests to cancel again by `now`: cancelled a
+    /// while ago and still without an answer.
+    pub fn cancel_again(&mut self, now: Instant) -> Vec<String> {
+        let due = |m: &&mut Mine| m.again.is_some_and(|at| now >= at);
+        self.mine
+            .values_mut()
+            .filter(due)
+            .map(|m| {
+                m.again = Some(now + CANCEL_AGAIN);
+                m.running.token.clone()
+            })
+            .collect()
+    }
+
+    /// When the next of them is due.
+    pub fn cancel_due(&self, now: Instant) -> Option<Duration> {
+        let at = self.mine.values().filter_map(|m| m.again).min()?;
+        Some(at.saturating_duration_since(now))
     }
 
     /// The window's oldest running request, shown or not yet.
@@ -251,6 +277,30 @@ mod tests {
                "unit": "features", "item": item})
     }
 
+    /// #2574: a request cancelled before the daemon has it is cancelled
+    /// again, now and then, with no word from it, until it is answered;
+    /// one asked for since never is.
+    #[test]
+    fn a_cancelled_request_is_cancelled_again_until_answered() {
+        let t0 = Instant::now();
+        let mut p = Progress::default();
+        for ticket in [7, 8] {
+            let token = p.token();
+            p.started(ticket, &token, "rebuild", String::new(), t0);
+        }
+        assert!(p.cancel_again(t0 + CANCEL_AGAIN).is_empty());
+        assert_eq!(p.cancel(t0), Some("w1".to_owned()));
+        assert_eq!(p.cancel_due(t0), Some(CANCEL_AGAIN));
+        assert!(p.cancel_again(t0).is_empty(), "not at once");
+        let later = t0 + CANCEL_AGAIN;
+        assert_eq!(p.cancel_again(later), ["w1"]);
+        assert!(p.cancel_again(later).is_empty(), "once a while");
+        assert_eq!(p.cancel_again(later + CANCEL_AGAIN), ["w1"]);
+        p.answered(7);
+        assert_eq!(p.cancel_due(later), None);
+        assert!(p.cancel_again(later + CANCEL_AGAIN * 9).is_empty());
+    }
+
     #[test]
     fn the_windows_own_request_shows_once_it_has_run_a_while() {
         let t0 = Instant::now();
@@ -260,17 +310,14 @@ mod tests {
         assert!(p.shown(t0).is_none());
         assert_eq!(p.due(t0), Some(SHOW_AFTER));
         let later = t0 + SHOW_AFTER;
-        let again = p.line(7, &line(12, 40, "bracket/fillet1"), later);
-        assert_eq!(again, None, "nobody pressed Cancel");
+        p.line(7, &line(12, 40, "bracket/fillet1"), later);
         let m = p.shown(later).unwrap();
         assert_eq!(m.label, "Rebuilding bracket");
         assert_eq!(m.running.count(), "12 / 40 features");
         assert_eq!(m.running.fraction(), Some(0.3));
-        assert_eq!(p.cancel(), Some("w1".to_owned()));
+        assert_eq!(p.cancel_due(later), None, "nobody pressed Cancel");
+        assert_eq!(p.cancel(later), Some("w1".to_owned()));
         assert!(p.shown(later).unwrap().cancelling);
-        // It runs on: the daemon hadn't got it when Cancel was pressed.
-        let again = p.line(7, &line(13, 40, "bracket/fillet2"), later);
-        assert_eq!(again, Some("w1".to_owned()));
         assert_eq!(p.answered(7).unwrap().ticket, 7);
         assert!(p.shown(later).is_none());
     }
