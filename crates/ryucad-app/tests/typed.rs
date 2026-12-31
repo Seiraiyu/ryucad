@@ -11,6 +11,7 @@ mod common;
 use common::{Project, ryucad};
 use ryucad_app::core::drawings::Pick;
 use ryucad_app::core::edit::{Changed, Field, Form};
+use ryucad_app::core::mover::Grip;
 use ryucad_app::core::workspace::Workspace;
 use serde_json::Value;
 use std::sync::Arc;
@@ -837,6 +838,74 @@ fn an_item_number_someone_changed_is_said_and_stays_typed() {
     assert!(said.contains("is now 3 (you typed 5)"), "{said}");
     assert_eq!(ws.pdm.bom.editing.as_ref().unwrap().text, "5");
     assert!(!ws.pdm.bom.saving);
+}
+
+/// Two bolts in assembly `frame`, `b2` free at 40 mm along x.
+fn bolts(p: &Project) -> Workspace {
+    let mut ws = open(p);
+    assert!(ws.wait_until(WAIT, |ws| ws.idle()
+        && ws.model.middles("frame").contains_key("b2")));
+    ws
+}
+
+/// Moves `b2` 20 mm along x: by the Move tool, or dragged and dropped.
+fn moved_by(ws: &mut Workspace, tool: bool) {
+    if tool {
+        ws.start_move("frame", "b2").expect("b2 is free");
+        ws.assembly.mover.as_mut().unwrap().grip = Some(Grip::Arrow(0));
+        ws.type_move("20");
+        ws.send_move();
+    } else {
+        ws.drag_to("frame", "b2", [0.02, 0.0, 0.0]);
+        ws.drop_drag();
+    }
+}
+
+fn along_x(p: &Project) -> f64 {
+    let b2 = p.ok(&["feature", "show", "frame", "b2"]);
+    b2["pose"]["origin_m"][0].as_f64().unwrap()
+}
+
+/// #2541: a move refused for a change to something else is made again.
+#[test]
+fn a_move_is_made_after_a_dependency_is_added() {
+    for tool in [true, false] {
+        let p = common::two_bolts();
+        let mut ws = bolts(&p);
+        let _lib = dependency_added(&p, &mut ws);
+        moved_by(&mut ws, tool);
+        settled(&mut ws);
+        assert!(ws.errors.is_empty(), "{:?}", ws.errors);
+        assert!((along_x(&p) - 0.06).abs() < 1e-9, "{}", along_x(&p));
+    }
+}
+
+/// One of an instance someone else moved, or deleted, is said, and leaves
+/// theirs.
+#[test]
+fn a_move_of_an_instance_someone_moved_is_said_and_leaves_theirs() {
+    for tool in [true, false] {
+        let p = common::two_bolts();
+        let mut ws = bolts(&p);
+        ws.deaf = true;
+        p.ok(&["assembly", "move", "frame", "b2", "--translate", "0,5,0"]);
+        moved_by(&mut ws, tool);
+        settled(&mut ws);
+        assert_eq!(ws.errors.len(), 1, "{:?}", ws.errors);
+        let said = &ws.errors[0].message;
+        assert_eq!(
+            said,
+            "b2 moved while you moved it, so your move wasn't made"
+        );
+        assert!(ws.model.preview.is_empty());
+        assert!((along_x(&p) - 0.04).abs() < 1e-9);
+
+        p.ok(&["feature", "delete", "frame", "b2"]);
+        moved_by(&mut ws, tool);
+        settled(&mut ws);
+        let said = &ws.errors.last().unwrap().message;
+        assert_eq!(said, "b2 is gone from frame, so your move wasn't made");
+    }
 }
 
 /// `p`'s drawing `d` shown, its dimension's form open with a tolerance of
