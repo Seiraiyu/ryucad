@@ -92,7 +92,8 @@ jobs:
           fetch-depth: 0
       - run: rustup toolchain install
       - run: sh scripts/apt-install.sh mesa-vulkan-drivers xvfb libxkbcommon-x11-0
-      - run: cargo test -p ryucad --no-fail-fast --lib -- lanes:: mesh:: server:: cache:: scene:: render::
+      - run: |
+          cargo test -p ryucad --no-fail-fast --lib -- lanes:: mesh:: server:: cache:: scene:: render::
       - if: always()
         run: cargo test -p ryu-app
       - if: always()
