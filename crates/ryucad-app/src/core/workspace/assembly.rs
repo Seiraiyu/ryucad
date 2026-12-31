@@ -681,7 +681,8 @@ impl Moving {
             let why = format!("{instance} is gone from {part}, so your move wasn't made");
             return Err(Error::new(Code::NotFound, why));
         }
-        if self.was != Some(Pose::from_json(now)) {
+        let now = Pose::from_json(now);
+        if !self.was.is_some_and(|was| was.is_at(&now)) {
             let why = format!("{instance} moved while you moved it, so your move wasn't made");
             return Err(Error::new(Code::Conflict, why));
         }

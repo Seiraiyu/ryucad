@@ -520,6 +520,20 @@ impl Pose {
         Pose { origin, x, y, z }
     }
 
+    /// Whether both are one placement, as two of the daemon's answers give
+    /// it: one may write the axes as they are stored and another made unit,
+    /// so [`Pose::of`] rounds them differently (#2541).
+    pub fn is_at(&self, other: &Pose) -> bool {
+        const NEAR: f64 = 1e-9;
+        [
+            (self.origin, other.origin),
+            (self.x, other.x),
+            (self.z, other.z),
+        ]
+        .iter()
+        .all(|(a, b)| (0..3).all(|k| (a[k] - b[k]).abs() <= NEAR))
+    }
+
     /// A direction in the part's frame, in the model's.
     pub fn turn(&self, v: [f64; 3]) -> [f64; 3] {
         [0, 1, 2].map(|k| self.x[k] * v[0] + self.y[k] * v[1] + self.z[k] * v[2])

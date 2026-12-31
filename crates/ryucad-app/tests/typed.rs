@@ -938,22 +938,38 @@ fn moved_by(ws: &mut Workspace, tool: bool) {
     }
 }
 
-fn along_x(p: &Project) -> f64 {
+fn origin(p: &Project) -> [f64; 3] {
     let b2 = p.ok(&["feature", "show", "frame", "b2"]);
-    b2["pose"]["origin_m"][0].as_f64().unwrap()
+    [0, 1, 2].map(|k| b2["pose"]["origin_m"][k].as_f64().unwrap())
 }
 
-/// #2541: a move refused for a change to something else is made again.
+fn along_x(p: &Project) -> f64 {
+    origin(p)[0]
+}
+
+/// #2541: a move refused for a change to something else is made again: of
+/// an instance as it was placed, and of turned ones, whose axes the
+/// daemon's answers write to a different last bit.
 #[test]
 fn a_move_is_made_after_a_dependency_is_added() {
-    for tool in [true, false] {
+    let turns = [None, Some(("1,2,3", "37deg")), Some(("3,-1,2", "101deg"))];
+    for (turn, tool) in turns.into_iter().flat_map(|t| [(t, true), (t, false)]) {
         let p = common::two_bolts();
+        if let Some((axis, angle)) = turn {
+            p.ok(&[
+                "assembly", "move", "frame", "b2", "--axis", axis, "--angle", angle,
+            ]);
+        }
+        let from = origin(&p);
         let mut ws = bolts(&p);
         let _lib = dependency_added(&p, &mut ws);
         moved_by(&mut ws, tool);
         settled(&mut ws);
-        assert!(ws.errors.is_empty(), "{:?}", ws.errors);
-        assert!((along_x(&p) - 0.06).abs() < 1e-9, "{}", along_x(&p));
+        assert!(ws.errors.is_empty(), "{turn:?}: {:?}", ws.errors);
+        let to = origin(&p);
+        let far = [0, 1, 2].map(|k| to[k] - from[k]);
+        let far = far.iter().map(|d| d * d).sum::<f64>().sqrt();
+        assert!((far - 0.02).abs() < 1e-9, "{turn:?}: {from:?} to {to:?}");
     }
 }
 
