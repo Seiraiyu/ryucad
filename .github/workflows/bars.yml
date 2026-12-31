@@ -57,6 +57,16 @@ jobs:
       - uses: actions/checkout@v4
         with:
           fetch-depth: 0
+      - name: Perf
+        if: (contains(inputs.args, 'looks') || contains(inputs.args, 'PERF'))
+        run: |
+          uname -r; sudo apt-get update -q | tail -1
+          for k in "linux-tools-$(uname -r)" linux-tools-azure linux-perf linux-tools-generic; do
+            sudo apt-get install -y -q "$k" 2>&1 | tail -2
+            p=$( (find /usr/lib /usr/bin -name 'perf*' -type f -perm -u+x 2>/dev/null || true) | sort | head -1); [ -z "$p" ] || break
+          done
+          echo "perf: $p"; [ -n "$p" ]; sudo "$p" record -q -a -e cpu-clock -F 99 -o /tmp/try.data sleep 1; sudo "$p" report -i /tmp/try.data --stdio 2>/dev/null | head -20
+          echo "PERF=$p" >> "$GITHUB_ENV"
       - name: Toolchain
         run: |
           if ! command -v rustup >/dev/null; then
@@ -93,16 +103,6 @@ jobs:
             rm -f target/release/ryucad; cp target/release/examples/ryucad-test target/release/ryucad
             target/release/ryucad version )
           done
-      - name: Perf
-        if: (contains(inputs.args, 'looks') || contains(inputs.args, 'PERF'))
-        run: |
-          uname -r; sudo apt-get update -q | tail -1
-          for k in "linux-tools-$(uname -r)" linux-tools-azure linux-perf linux-tools-generic; do
-            sudo apt-get install -y -q "$k" 2>&1 | tail -2
-            p=$( (find /usr/lib /usr/bin -name 'perf*' -type f -perm -u+x 2>/dev/null || true) | sort | head -1); [ -z "$p" ] || break
-          done
-          echo "perf: $p"; [ -n "$p" ]; sudo "$p" record -q -a -e cpu-clock -F 99 -o /tmp/try.data sleep 1; sudo "$p" report -i /tmp/try.data --stdio 2>/dev/null | head -20
-          echo "PERF=$p" >> "$GITHUB_ENV"
       - name: Runs
         run: bash scripts/zz-load.sh
       - name: No daemon left
