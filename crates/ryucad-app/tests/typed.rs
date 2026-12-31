@@ -9,6 +9,7 @@
 mod common;
 
 use common::{Project, ryucad};
+use ryucad_app::core::drawings::Pick;
 use ryucad_app::core::edit::{Changed, Field, Form};
 use ryucad_app::core::workspace::Workspace;
 use serde_json::Value;
@@ -795,4 +796,246 @@ fn a_panel_opened_again_before_its_save_lands_shows_what_was_saved() {
     ws.show_props(Some("p"));
     settled(&mut ws);
     assert_eq!(number(&mut ws, None), ("101".into(), "101".into()));
+}
+
+/// Two bolts in assembly `frame`, its BOM shown, and `5` being typed as
+/// the bolt's item number.
+fn item_typed(p: &Project) -> (Workspace, String) {
+    let mut ws = open(p);
+    ws.load_bom();
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && !ws.pdm.bom.tree.is_empty()));
+    let line = ws.pdm.bom.tree[0].clone();
+    ws.pdm.bom.edit(&line);
+    ws.pdm.bom.editing.as_mut().unwrap().text = "5".into();
+    (ws, line.part)
+}
+
+#[test]
+fn an_item_number_is_set_after_a_dependency_is_added() {
+    let p = common::two_bolts();
+    let (mut ws, part) = item_typed(&p);
+    let _lib = dependency_added(&p, &mut ws);
+    ws.save_item();
+    settled(&mut ws);
+    assert_eq!(ws.pdm.bom.changed, None);
+    assert!(ws.pdm.bom.editing.is_none() && !ws.pdm.bom.saving);
+    let bom = p.ok(&["bom", "frame"]);
+    let lines = bom["tree"]["children"].as_array().unwrap();
+    let line = lines.iter().find(|l| l["part"] == part.as_str()).unwrap();
+    assert_eq!(line["item"], 5, "{bom}");
+}
+
+#[test]
+fn an_item_number_someone_changed_is_said_and_stays_typed() {
+    let p = common::two_bolts();
+    let (mut ws, part) = item_typed(&p);
+    ws.deaf = true;
+    p.ok(&["bom", "renumber", "frame", &format!("{part}=3")]);
+    ws.save_item();
+    settled(&mut ws);
+    let said = ws.pdm.bom.changed.as_deref().expect("said");
+    assert!(said.contains("is now 3 (you typed 5)"), "{said}");
+    assert_eq!(ws.pdm.bom.editing.as_ref().unwrap().text, "5");
+    assert!(!ws.pdm.bom.saving);
+}
+
+/// `p`'s drawing `d` shown, its dimension's form open with a tolerance of
+/// 0.2 mm typed over 0.1 mm.
+fn tolerance_typed(p: &Project) -> Workspace {
+    let mut ws = open(p);
+    ws.open_drawing("p", "d");
+    ws.show_drawings(Some("p"));
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && ws.drawings.sheet.is_some()));
+    ws.drawings.choose(Some(Pick::Annotation("d1".into())));
+    ws.drawings.form.as_mut().unwrap().value.text = "0.2 mm".into();
+    ws
+}
+
+fn dimension(p: &Project) -> Value {
+    let file = std::fs::read_to_string(p.root.join("parts/p/drawings/d.json")).unwrap();
+    serde_json::from_str::<Value>(&file).unwrap()["annotations"]["d1"].clone()
+}
+
+#[test]
+fn a_drawings_dimension_is_written_after_a_dependency_is_added() {
+    let p = Project::new().with_drawing();
+    let mut ws = tolerance_typed(&p);
+    let _lib = dependency_added(&p, &mut ws);
+    ws.save_drawing_dimension();
+    settled(&mut ws);
+    assert_eq!(dimension(&p)["tolerance"]["symmetric"], "0.2 mm");
+    assert_eq!(ws.drawings.note, None);
+}
+
+#[test]
+fn a_drawings_dimension_someone_changed_is_said_and_stays_typed() {
+    let p = Project::new().with_drawing();
+    let mut ws = tolerance_typed(&p);
+    ws.deaf = true;
+    let ops = r#"[{"op": "set", "id": "d1", "fields": {"tolerance": {"symmetric": "0.3 mm"}}}]"#;
+    p.ok(&["drawing", "edit", "p", "d", "--ops", ops]);
+    ws.save_drawing_dimension();
+    settled(&mut ws);
+    assert_eq!(dimension(&p)["tolerance"]["symmetric"], "0.3 mm");
+    let note = ws.drawings.note.as_deref().expect("said");
+    assert!(note.contains("is now 0.3 mm (you typed 0.2 mm)"), "{note}");
+    assert_eq!(ws.drawings.form.as_ref().unwrap().value.text, "0.2 mm");
+}
+
+#[test]
+fn a_mate_is_added_after_a_dependency_is() {
+    let (p, top, foot) = common::plate_and_bolt();
+    let mut ws = open(&p);
+    let middles = |ws: &Workspace| ws.idle() && ws.model.middles("frame").len() == 2;
+    assert!(ws.wait_until(WAIT, middles));
+    ws.open_mate("frame", Some("pin"));
+    ws.mate_pick(&foot).unwrap();
+    ws.mate_pick(&top).unwrap();
+    ws.assembly.mating.as_mut().unwrap().flip = true;
+    ws.preview_mate();
+    let addable = |ws: &Workspace| ws.assembly.mating.as_ref().is_some_and(|d| d.addable());
+    assert!(ws.wait_until(WAIT, addable));
+    let _lib = dependency_added(&p, &mut ws);
+    ws.add_mate();
+    settled(&mut ws);
+    let features = p.ok(&["feature", "list", "frame"]).to_string();
+    assert!(features.contains("\"mate\""), "{features}");
+}
+
+/// The number set is the one typed when it was applied; one typed since
+/// stays typed, refused or not.
+#[test]
+fn an_item_number_typed_after_apply_stays_typed() {
+    let p = common::two_bolts();
+    let (mut ws, part) = item_typed(&p);
+    for (refused, sent, since) in [(true, "5", "50"), (false, "6", "60")] {
+        ws.pdm.bom.editing.as_mut().unwrap().text = sent.into();
+        let _lib = refused.then(|| dependency_added(&p, &mut ws));
+        ws.save_item();
+        ws.pdm.bom.editing.as_mut().unwrap().text = since.into();
+        settled(&mut ws);
+        assert_eq!(ws.pdm.bom.changed, None);
+        let e = ws.pdm.bom.editing.as_ref().expect("still typed");
+        assert_eq!((e.was, &*e.text), (sent.parse().ok(), since));
+        assert!(!ws.pdm.bom.saving);
+        let bom = p.ok(&["bom", "frame"]);
+        let lines = bom["tree"]["children"].as_array().unwrap();
+        let line = lines.iter().find(|l| l["part"] == part.as_str()).unwrap();
+        assert_eq!(line["item"].to_string(), sent, "{bom}");
+    }
+}
+
+#[test]
+fn what_is_typed_after_a_drawings_apply_stays_typed() {
+    let p = Project::new().with_drawing();
+    let mut ws = tolerance_typed(&p);
+    for (refused, sent, since) in [(true, "0.2 mm", "0"), (false, "0.3 mm", "0.4 mm")] {
+        ws.drawings.form.as_mut().unwrap().value.text = sent.into();
+        let _lib = refused.then(|| dependency_added(&p, &mut ws));
+        ws.save_drawing_dimension();
+        let form = ws.drawings.form.as_mut().unwrap();
+        form.value.text = since.into();
+        form.precision.text = "1".into();
+        settled(&mut ws);
+        let d = dimension(&p);
+        assert_eq!(d["tolerance"]["symmetric"], sent);
+        assert_eq!(d["precision"], Value::Null);
+        assert_eq!(ws.drawings.note, None);
+        let form = ws.drawings.form.as_mut().expect("still open");
+        assert_eq!((&*form.value.read, &*form.value.text), (sent, since));
+        assert_eq!(form.precision.text, "1");
+        form.precision.text = form.precision.read.clone();
+    }
+    // Nothing typed since: the form reads as the file, nothing to apply.
+    ws.save_drawing_dimension();
+    settled(&mut ws);
+    assert_eq!(dimension(&p)["tolerance"]["symmetric"], "0.4 mm");
+    let form = ws.drawings.form.as_ref();
+    assert!(form.is_some_and(|f| !f.dirty() && f.value.read == "0.4 mm"));
+}
+
+/// Another dimension chosen and this one again before its save lands: its
+/// form shows what was saved, with nothing to apply.
+#[test]
+fn a_drawings_form_opened_again_before_its_save_lands_shows_what_was_saved() {
+    let p = Project::new().with_drawing();
+    let mut ws = tolerance_typed(&p);
+    let _lib = dependency_added(&p, &mut ws);
+    ws.save_drawing_dimension();
+    ws.drawings.choose(None);
+    ws.drawings.choose(Some(Pick::Annotation("d1".into())));
+    settled(&mut ws);
+    assert_eq!(dimension(&p)["tolerance"]["symmetric"], "0.2 mm");
+    let form = ws.drawings.form.as_ref().expect("open");
+    assert_eq!((&*form.value.read, form.dirty()), ("0.2 mm", false));
+}
+
+/// Where the shown sheet has view `v1`.
+fn view_at(ws: &Workspace) -> [f64; 2] {
+    ws.drawings.sheet.as_ref().unwrap().view("v1").unwrap().at
+}
+
+/// A second drag before the first is saved isn't made, and says so; the
+/// first is, refused or not (#2540).
+#[test]
+fn a_drag_made_while_one_is_saved_is_said_and_loses_neither() {
+    let p = Project::new().with_drawing();
+    let mut ws = tolerance_typed(&p);
+    ws.drawings.choose(None);
+    let v1 = Pick::View("v1".into());
+    for refused in [true, false] {
+        let from = view_at(&ws);
+        let _lib = refused.then(|| dependency_added(&p, &mut ws));
+        ws.drag_drawing(&v1, [10.0, 0.0]);
+        ws.drag_drawing(&v1, [0.0, 7.0]);
+        // Nor while the first is answered but the sheet not read again.
+        let answered = |ws: &Workspace| !ws.drawings.saving && ws.drawings.writing();
+        assert!(ws.wait_until(WAIT, answered));
+        ws.drag_drawing(&v1, [0.0, 7.0]);
+        settled(&mut ws);
+        assert_eq!(view_at(&ws), [from[0] + 10.0, from[1]]);
+        let note = ws.drawings.note.as_deref().expect("said");
+        assert!(note.contains("still being saved"), "{note}");
+        assert!(ws.drawings.error.is_none() && !ws.drawings.writing());
+        ws.drag_drawing(&v1, [0.0, 7.0]);
+        settled(&mut ws);
+        assert_eq!(view_at(&ws), [from[0] + 10.0, from[1] + 7.0]);
+        assert_eq!(ws.drawings.note, None);
+    }
+}
+
+/// The same of a drag and an Apply, either first: what was typed stays.
+#[test]
+fn a_drag_and_an_apply_in_a_row_lose_neither() {
+    for (refused, drag_first) in [(true, true), (true, false), (false, true), (false, false)] {
+        let p = Project::new().with_drawing();
+        let mut ws = tolerance_typed(&p);
+        let (v1, from) = (Pick::View("v1".into()), view_at(&ws));
+        let _lib = refused.then(|| dependency_added(&p, &mut ws));
+        let drag = |ws: &mut Workspace| ws.drag_drawing(&v1, [10.0, 0.0]);
+        let apply = Workspace::save_drawing_dimension;
+        if drag_first {
+            drag(&mut ws);
+            apply(&mut ws);
+        } else {
+            apply(&mut ws);
+            drag(&mut ws);
+        }
+        settled(&mut ws);
+        let tolerance = |p: &Project| dimension(p)["tolerance"]["symmetric"].clone();
+        let made = (view_at(&ws)[0] == from[0] + 10.0, tolerance(&p) == "0.2 mm");
+        assert_eq!(made, (drag_first, !drag_first));
+        let note = ws.drawings.note.as_deref().expect("said");
+        assert!(note.contains("still being saved"), "{note}");
+        if drag_first {
+            assert_eq!(ws.drawings.form.as_ref().unwrap().value.text, "0.2 mm");
+            apply(&mut ws);
+        } else {
+            drag(&mut ws);
+        }
+        settled(&mut ws);
+        assert_eq!(view_at(&ws), [from[0] + 10.0, from[1]]);
+        assert_eq!(tolerance(&p), "0.2 mm");
+        assert_eq!(ws.drawings.note, None);
+    }
 }
