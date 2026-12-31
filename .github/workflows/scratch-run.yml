@@ -1,0 +1,18 @@
+name: scratch release bars
+on:
+  push:
+    branches: ["scratch/release-bars"]
+permissions:
+  contents: read
+jobs:
+  run:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cox/release-bars
+      - run: rustup toolchain install && cargo fmt --all --check
+      - run: shellcheck scripts/release-bars.sh
+      - run: cargo test -p ryu-doc --test release_only
+      - run: cargo clippy -p ryu-doc --all-targets -- -D warnings
