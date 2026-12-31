@@ -285,16 +285,12 @@ impl Layers {
         let l = if !imports || layer_off(session, part) {
             None
         } else {
-            session
-                .rebuilt(part)
-                .ok()
-                .cloned()
-                .and_then(|r| {
-                    let p = session.project().parts.get(part)?;
-                    Some(crate::file_styles::of_part(p, &r))
-                })
-                .filter(|f| !f.is_empty())
-                .map(Arc::new)
+            session.rebuilt(part).ok().cloned().and_then(|r| {
+                let mut kept = std::mem::take(session.caches_mut().file_styles_mut());
+                let l = session.project().parts.get(part).map(|p| kept.part(p, &r));
+                *session.caches_mut().file_styles_mut() = kept;
+                l?
+            })
         };
         self.files.insert(part.clone(), l.clone());
         l

@@ -1044,6 +1044,28 @@ fn a_drawings_dimension_someone_changed_is_said_and_stays_typed() {
     assert_eq!(ws.drawings.form.as_ref().unwrap().value.text, "0.2 mm");
 }
 
+/// Another drawing opened while a refused write waits for its drawing to be
+/// read again: it isn't made, and nobody is said to have changed anything.
+#[test]
+fn a_refused_change_to_a_drawing_left_since_says_it_wasnt_saved() {
+    let p = Project::new().with_drawing();
+    p.ok(&["drawing", "create", "p", "e", "--name", "Other"]);
+    let mut ws = tolerance_typed(&p);
+    let _lib = dependency_added(&p, &mut ws);
+    ws.save_drawing_dimension();
+    let list = ws.drawings.list.as_ref().expect("listed");
+    let other = list.entries.iter().find(|e| e.drawing == "e").unwrap();
+    let sheet = other.sheets[0].0.clone();
+    ws.choose_drawing("e", &sheet);
+    settled(&mut ws);
+    assert_eq!(ws.drawings.sheet.as_ref().unwrap().drawing, "e");
+    let note = ws.drawings.note.as_deref().expect("said");
+    assert!(note.contains("change to d wasn't saved"), "{note}");
+    assert!(!note.contains("Someone"), "{note}");
+    assert_eq!(dimension(&p)["tolerance"]["symmetric"], "0.1 mm");
+    assert!(!ws.drawings.writing());
+}
+
 #[test]
 fn a_mate_is_added_after_a_dependency_is() {
     let (p, top, foot) = common::plate_and_bolt();

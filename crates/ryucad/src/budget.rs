@@ -54,6 +54,11 @@ pub const OCCURRENCE_BYTES: u64 = 440;
 /// root's 92,703 pairs.
 pub const VERDICT_BYTES: u64 = 256;
 
+/// What a session holds of each colour a part's STEP file gives it
+/// ([`crate::file_styles::Kept`]): Voron V0.2's 390 parts hold 2.9 MB of
+/// them, 11,157 colours.
+pub const FILE_LOOK_BYTES: u64 = 260;
+
 /// What an imported STEP file kept open ([`crate::import::opened`]: parsed,
 /// decoded, its product tree read) holds for each byte of its source:
 /// 116 MiB for the benchmark project's 41 MB file.
@@ -77,6 +82,8 @@ pub struct Fixed {
     pub opened_bytes: u64,
     /// The verdicts kept: interference's, clearance's, mass's and blends'.
     pub verdicts: u64,
+    /// The colours kept that parts' imported files give them.
+    pub file_looks: u64,
 }
 
 impl Fixed {
@@ -88,6 +95,7 @@ impl Fixed {
             + OCCURRENCE_BYTES * self.occurrences
             + OPENED_RESIDENT * self.opened_bytes
             + VERDICT_BYTES * self.verdicts
+            + FILE_LOOK_BYTES * self.file_looks
     }
 
     pub fn to_json(&self) -> serde_json::Value {
@@ -99,6 +107,7 @@ impl Fixed {
             "occurrences": self.occurrences,
             "opened_bytes": self.opened_bytes,
             "verdicts": self.verdicts,
+            "file_looks": self.file_looks,
         })
     }
 }
@@ -473,6 +482,7 @@ mod tests {
             occurrences: 3,
             opened_bytes: 200,
             verdicts: 4,
+            file_looks: 5,
         };
         assert_eq!(
             f.bytes(),
@@ -482,6 +492,7 @@ mod tests {
                 + 3 * OCCURRENCE_BYTES
                 + 200 * OPENED_RESIDENT
                 + 4 * VERDICT_BYTES
+                + 5 * FILE_LOOK_BYTES
         );
         assert_eq!(Fixed::default().bytes(), 0);
         assert_eq!(f.to_json()["bytes"], f.bytes());
