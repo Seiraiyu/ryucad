@@ -482,10 +482,10 @@ pub fn member_edit(member: &str, class: &str) -> (&'static str, Value) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
 
-    fn buck() -> Rules {
+    pub(crate) fn buck() -> Rules {
         let mut r = Rules::default();
         r.read(&json!({
             "board": "board/mi637mewmf", "revision": "r1",
