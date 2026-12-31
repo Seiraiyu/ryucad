@@ -2004,7 +2004,7 @@ mod tests {
             // The fill's nearest corner to the hole's centre.
             let near = (got[0].polygons.polygons.iter())
                 .flat_map(|p| std::iter::once(&p.outer).chain(&p.holes).flatten())
-                .map(|q| ((q.x - at.x) as f64).hypot((q.y - at.y) as f64))
+                .map(|q| ryu_math::hypot((q.x - at.x) as f64, (q.y - at.y) as f64))
                 .fold(f64::MAX, f64::min);
             s.pours = got;
             let c = crate::board::connect::connect("b", &s);
