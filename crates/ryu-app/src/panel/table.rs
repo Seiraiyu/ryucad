@@ -9,7 +9,9 @@ use super::{ROW, SIDE, changed_dot, code, line, put, ring};
 use crate::icon::{self, Icon};
 use crate::style::{Palette, palette, rgb};
 use egui::{Color32, FontId, Rangef, Rect, Sense, Ui, pos2, vec2};
+use std::ops::{Deref, DerefMut};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicU64, Ordering};
 
 /// The room between two columns.
 const GAP: f32 = 10.0;
@@ -192,6 +194,63 @@ impl Line {
 
     fn removed(&self) -> bool {
         matches!(self.mark, Some((Tone::Removed, _)))
+    }
+}
+
+/// Data with a number of its own, new each time it is changed or could
+/// have been: what a table's lines are kept by ([`Kept`]) where the data
+/// itself counts nothing. No two changes share a number, so another
+/// window's or another board's data never passes for this one's.
+#[derive(Clone, Debug, Default)]
+pub struct Counted<T> {
+    data: T,
+    stamp: u64,
+}
+
+impl<T> Counted<T> {
+    pub fn stamp(&self) -> u64 {
+        self.stamp
+    }
+}
+
+fn next_stamp() -> u64 {
+    static LAST: AtomicU64 = AtomicU64::new(0);
+    LAST.fetch_add(1, Ordering::Relaxed) + 1
+}
+
+impl<T> From<T> for Counted<T> {
+    fn from(data: T) -> Counted<T> {
+        Counted {
+            data,
+            stamp: next_stamp(),
+        }
+    }
+}
+
+impl<A, T: FromIterator<A>> FromIterator<A> for Counted<T> {
+    fn from_iter<I: IntoIterator<Item = A>>(items: I) -> Counted<T> {
+        items.into_iter().collect::<T>().into()
+    }
+}
+
+/// By the data alone.
+impl<T: PartialEq> PartialEq for Counted<T> {
+    fn eq(&self, other: &Counted<T>) -> bool {
+        self.data == other.data
+    }
+}
+
+impl<T> Deref for Counted<T> {
+    type Target = T;
+    fn deref(&self) -> &T {
+        &self.data
+    }
+}
+
+impl<T> DerefMut for Counted<T> {
+    fn deref_mut(&mut self) -> &mut T {
+        self.stamp = next_stamp();
+        &mut self.data
     }
 }
 

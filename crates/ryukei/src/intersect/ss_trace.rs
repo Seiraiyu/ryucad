@@ -154,12 +154,6 @@ fn attempt(p: &Surface, imp: &Implicit, region: &Box3, m: &Meter) -> Result<Topo
     let (nurbs, _) = p.to_nurbs(ranges).map_err(|_| Failure::Uncertain)?;
     let periodic = [p.periods().0.is_some(), p.periods().1.is_some()];
     let mut topo = Tracer::new(&nurbs, imp, periodic, region, m).run()?;
-    // A cone's implicit form holds its other nappe too. A branch can pass
-    // from one nappe to the other only through the apex, a singular
-    // point that ends it, so a branch with a point past the apex lies
-    // wholly on the other nappe.
-    topo.branches
-        .retain(|b| !b.points.iter().any(|&x| imp.beyond_apex(x)));
     topo.points.retain(|&x| !imp.beyond_apex(x));
     Ok(topo)
 }
@@ -625,6 +619,7 @@ impl<'a> Tracer<'a> {
                 continue;
             }
             let (chain, _) = walk(c, k, &mut used);
+            let other = self.on_other_nappe(&chain);
             let mut points: Vec<Point3> = chain.iter().map(|&i| self.crossings[i].point).collect();
             if let Some(&ci) = at_singular.get(&chain[0]) {
                 points.insert(0, clusters[ci].1);
@@ -633,6 +628,9 @@ impl<'a> Tracer<'a> {
             if let Some(&ci) = at_singular.get(chain.last().expect("a chain has a start")) {
                 points.push(clusters[ci].1);
                 touched[ci] = true;
+            }
+            if other {
+                continue;
             }
             out.branches.push(Traced {
                 points,
@@ -646,6 +644,9 @@ impl<'a> Tracer<'a> {
             }
             let (chain, closed) = walk(arcs[k][0], k, &mut used);
             debug_assert!(closed);
+            if self.on_other_nappe(&chain) {
+                continue;
+            }
             let points = chain.iter().map(|&i| self.crossings[i].point).collect();
             out.branches.push(Traced {
                 points,
@@ -659,6 +660,19 @@ impl<'a> Tracer<'a> {
             }
         }
         Ok(out)
+    }
+
+    /// Whether a chain of crossings lies on a cone's other nappe, which its
+    /// implicit form holds too. A branch passes from one nappe to the other
+    /// only through the apex, a singular point that ends it, so one crossing
+    /// past the apex tells. The singular point itself doesn't: it is the
+    /// curve's within resolution only, and where the other surface passes
+    /// the apex by a few nanometres it can lie that far past it, at the end
+    /// of a branch on this nappe (#2641).
+    fn on_other_nappe(&self, chain: &[usize]) -> bool {
+        chain
+            .iter()
+            .any(|&i| self.imp.beyond_apex(self.crossings[i].point))
     }
 
     /// The singular leaves grouped by touching, each group with its one

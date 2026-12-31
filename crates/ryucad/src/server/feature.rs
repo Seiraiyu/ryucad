@@ -367,20 +367,23 @@ pub(crate) fn feature_add(
     // What its references follow: a split face or edge (design 447).
     let mut followed = Vec::new();
     if !f.connectors().is_empty() || f.instance_pattern().is_some() {
-        crate::mate::check(session, &pid, &list, &fid, &f)?;
-        let r = session.rebuilt(&pid)?;
-        followed.extend(crate::mate::followed(&pid, &fid, &f, r));
+        followed.extend(crate::mate::checked(session, &pid, &list, &fid, &f)?);
     }
     let p = session.project().part(&pid)?;
     if !f.profiles().is_empty() {
         check_sweep(p, &list, &fid, &f)?;
     }
-    check_solids(&proposed(p, &list, &[(&fid, &f)]), &[&fid])?;
+    // Nothing to judge where neither it nor any feature acts on a solid:
+    // an assembly of thousands isn't copied for it (#1931).
+    let acts = |g: &Feature| !g.targets().is_empty();
+    if acts(&f) || p.features.values().flatten().any(acts) {
+        check_solids(&proposed(p, &list, &[(&fid, &f)]), &[&fid])?;
+    }
     if let Feature::Pattern(x) = &f {
         crate::pattern::check_seeds(&proposed(p, &list, &[(&fid, &f)]), &fid, x)?;
     }
     followed.extend(check_references(session, &pid, &list, &fid, &f)?);
-    if crate::assembly::assembles(&f) {
+    if crate::assembly::assembles(&f) && !session.note_deferred(&pid, true) {
         let p = session.project().part(&pid)?;
         let q = proposed(p, &list, &[(&fid, &f)]);
         crate::mate::refuse_overconstrained(session, q)?;
@@ -392,8 +395,18 @@ pub(crate) fn feature_add(
         return dry(session, &pid, &fid, &f);
     }
     let assemblies = crate::mate::current(session, &pid)?;
-    let before = session.project().part(&pid)?.clone();
-    save(session, &pid, &[(&fid, &f)], list)?;
+    // Read below only by a session that rebuilds what it wrote.
+    let before = match session.defers_solves() {
+        true => None,
+        false => Some(session.project().part(&pid)?.clone()),
+    };
+    let last = at + 1 == list.len();
+    if !(last && session.grow(&pid, &fid, &f)?) {
+        save(session, &pid, &[(&fid, &f)], list)?;
+        if last && crate::assembly::assembles(&f) {
+            session.grew(&pid);
+        }
+    }
     let assemblies = crate::mate::keep_current(session, &assemblies)?;
     let saved = session.project().part(&pid)?;
     let revision = &saved.revision;
@@ -409,7 +422,9 @@ pub(crate) fn feature_add(
         v["frame"] = frame;
     }
     followed.extend(no_effect_of(session, &pid, &fid, &f));
-    followed.extend(newly_failing(session, before, &fid, "add", &[]));
+    if let Some(before) = before {
+        followed.extend(newly_failing(session, before, &fid, "add", &[]));
+    }
     if !followed.is_empty() {
         v["warnings"] = json!(followed);
     }
