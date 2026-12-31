@@ -1416,7 +1416,7 @@ pub use crate::doc::source::write_atomic;
 /// Deletes a project file, then the folders above it that are left empty,
 /// up to `parts/`.
 pub fn remove_file(root: &Path, path: &Path) -> Result<()> {
-    crate::doc::source::keep_found(path);
+    crate::doc::source::keep_found(path)?;
     fs::remove_file(path).map_err(|e| Error::io(path, &e))?;
     crate::doc::source::note_removed(path);
     let stop = root.join("parts");

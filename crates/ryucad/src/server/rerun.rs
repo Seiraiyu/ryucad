@@ -1,0 +1,466 @@
+//! A write that meets a file somebody saved since it was read (#2747):
+//! the person's file is kept, what the try wrote is taken back, and the
+//! request runs again on top, at most [`TRIES`] times. The files are
+//! judged as each is written, by `ryu_doc::source::expect_under`.
+
+use super::Answer;
+use crate::activity::{self, FileChange, Files};
+use crate::error::{Code, Error, Result};
+use crate::session::Session;
+use ryu_doc::source;
+use std::path::{Path, PathBuf};
+
+/// How many times a request is tried before it gives up.
+pub(super) const TRIES: u32 = 3;
+
+/// Runs every write twice, the first time taken back,
+/// and panics unless both do the same: what makes running one again safe
+/// (#2747).
+const CHECK_TWICE: &str = "RYUCAD_CHECK_TWICE";
+
+/// Whether what `method` writes holds a new ID or the time, so two tries
+/// don't write the same bytes, nor always the same name.
+fn new_each_time(method: &str) -> bool {
+    ["annotation.", "measure.", "release.", "pdm."]
+        .iter()
+        .any(|m| method.starts_with(m))
+}
+
+/// Judges the session's writes by its files as it last read them.
+pub(super) fn expect(session: &Session) {
+    source::expect_under(session.root(), session.files(), crate::session::tracks);
+}
+
+/// What the first of two tries did, where every write is run twice.
+pub(super) struct Check {
+    method: String,
+    twice: bool,
+    first: Option<Did>,
+}
+
+/// What a try answered, and the files it changed.
+struct Did {
+    code: Option<Code>,
+    files: Vec<FileChange>,
+}
+
+impl Did {
+    /// What the next try must do too: each file changed, and how.
+    fn shown(&self, method: &str) -> (Option<Code>, Vec<(String, String)>) {
+        let file = |f: &FileChange| {
+            if new_each_time(method) {
+                let folder = f.path.rsplit_once('/').map_or("", |(d, _)| d);
+                return (folder.to_owned(), f.change().to_owned());
+            }
+            let after = f.after.as_deref().map(String::from_utf8_lossy);
+            let after = after.map_or_else(|| "deleted".to_owned(), Into::into);
+            (f.path.clone(), after)
+        };
+        (self.code, self.files.iter().map(file).collect())
+    }
+}
+
+impl Check {
+    pub(super) fn new(method: &str, writes: bool) -> Check {
+        Check {
+            method: method.to_owned(),
+            twice: writes && twice(),
+            first: None,
+        }
+    }
+}
+
+fn twice() -> bool {
+    #[cfg(test)]
+    if tests::TWICE.get() {
+        return true;
+    }
+    std::env::var_os(CHECK_TWICE).is_some_and(|v| v == "1")
+}
+
+/// Whether the try is to be taken back: `Some` with the file it met
+/// changed, or with none for the first of two.
+pub(super) fn changed(
+    session: &mut Session,
+    check: &mut Check,
+    before: &Files,
+    result: &Result<Answer>,
+) -> Option<Option<PathBuf>> {
+    if let Some(path) = source::changed_under(session.root()) {
+        // The next try starts from other files.
+        check.first = None;
+        return Some(Some(path));
+    }
+    if !check.twice {
+        return None;
+    }
+    let did = Did {
+        code: result.as_ref().err().map(|e| e.code),
+        files: activity::diff(before, &session.files()),
+    };
+    let Some(first) = &check.first else {
+        check.first = Some(did);
+        return Some(None);
+    };
+    assert_eq!(
+        first.shown(&check.method),
+        did.shown(&check.method),
+        "{} run again doesn't do what it did (#2747)",
+        check.method
+    );
+    None
+}
+
+/// Takes back what the try wrote, reads the files again, and gives what
+/// others changed since `before`.
+pub(super) fn take_back(
+    session: &mut Session,
+    before: &Files,
+) -> Result<Vec<(String, &'static str)>> {
+    let back = source::put_back(session.root());
+    session.rescan()?;
+    // What the try had to say of its answer goes with it.
+    let _ = session.caches_mut().take_rev_warnings();
+    back?;
+    let theirs = activity::diff(before, &session.files());
+    Ok(theirs
+        .iter()
+        .map(|f| (f.path.clone(), f.change()))
+        .collect())
+}
+
+/// The answer once every try met a change.
+pub(super) fn conflict(root: &Path, path: &Path) -> Error {
+    let file = source::relative(root, path);
+    Error::new(
+        Code::Conflict,
+        format!(
+            "Changed since you read it: {file}. Each of {TRIES} tries found it, or another file, saved meanwhile, so what was saved is kept and nothing of this request is. Ask again once nobody is saving the project's files"
+        ),
+    )
+    .with("path", file)
+    .with("tries", TRIES)
+}
+
+#[cfg(test)]
+pub(super) mod tests {
+    use super::*;
+    use crate::activity::EntryKind;
+    use crate::annotation::propose::tests::{on_disk, proposable_requests, twin};
+    use crate::live::Live;
+    use crate::testing::{call, call_live};
+    use ryu_doc::testing::save_before_writing;
+    use serde_json::{Value, json};
+    use std::cell::Cell;
+    use std::collections::BTreeSet;
+
+    thread_local! {
+        /// Whether this thread runs every write twice.
+        pub(in crate::server) static TWICE: Cell<bool> = const { Cell::new(false) };
+    }
+
+    const SLAB: &str = "parts/plate/features/slab.json";
+
+    fn at(s: &Session, rel: &str) -> PathBuf {
+        rel.split('/')
+            .fold(s.root().to_path_buf(), |p, x| p.join(x))
+    }
+
+    fn json_at(s: &Session, rel: &str) -> Value {
+        serde_json::from_slice(&std::fs::read(at(s, rel)).unwrap()).unwrap()
+    }
+
+    /// `rel` as an editor would save it with `change` made.
+    fn edited(s: &Session, rel: &str, change: impl FnOnce(&mut Value)) -> Vec<u8> {
+        let mut v = json_at(s, rel);
+        change(&mut v);
+        crate::doc::canonical::to_string(&v).into_bytes()
+    }
+
+    /// Has an editor save slab.json `n` times, each as a request is about
+    /// to write it: `z` 6, then 7, …. Gives the last.
+    fn saves(s: &Session, n: u32) -> Vec<u8> {
+        let mut last = Vec::new();
+        for k in 0..n {
+            last = edited(s, SLAB, |v| v["params"]["z"] = json!(6 + k));
+            save_before_writing(&at(s, SLAB), last.clone());
+        }
+        last
+    }
+
+    fn kinds(live: &Live) -> Vec<EntryKind> {
+        live.log.entries().map(|e| e.kind).collect()
+    }
+
+    /// #2747: a file saved after the request read it was replaced, and the
+    /// person's edit lost. Now both are there, and `undo` takes back the
+    /// request's alone.
+    #[test]
+    fn an_edit_saved_meanwhile_is_kept_and_the_request_runs_on_top() {
+        let (_dir, mut s) = twin();
+        let mut live = Live::new();
+        let theirs = saves(&s, 1);
+        call_live(
+            &mut s,
+            &mut live,
+            None,
+            "feature.edit",
+            json!({"part": "plate", "id": "slab", "params": {"y": 25}}),
+        )
+        .unwrap();
+        let p = json_at(&s, SLAB)["params"].clone();
+        assert_eq!((&p["y"], &p["z"]), (&json!(25), &json!(6)), "{p}");
+        assert_eq!(kinds(&live), [EntryKind::External, EntryKind::Change]);
+        call_live(&mut s, &mut live, None, "undo", json!({})).unwrap();
+        assert_eq!(std::fs::read(at(&s, SLAB)).unwrap(), theirs);
+    }
+
+    /// The same with no daemon.
+    #[test]
+    fn a_request_in_process_keeps_the_edit_too() {
+        let (_dir, mut s) = twin();
+        saves(&s, 2);
+        let ask = json!({"part": "plate", "id": "slab", "params": {"y": 25}});
+        call(&mut s, "feature.edit", ask).unwrap();
+        let p = json_at(&s, SLAB)["params"].clone();
+        assert_eq!((&p["y"], &p["z"]), (&json!(25), &json!(7)), "{p}");
+    }
+
+    /// Three tries that each meet a change: `conflict`, the last edit
+    /// kept, every other file as it was, and nothing to undo.
+    #[test]
+    fn the_third_change_met_is_a_conflict_that_keeps_nothing_of_the_request() {
+        let (dir, mut s) = twin();
+        let mut live = Live::new();
+        let mut want = on_disk(dir.path());
+        let last = saves(&s, 3);
+        want.insert(SLAB.to_owned(), last);
+        // Written in this order: pin's shank is in place when slab's is met.
+        let e = call_live(
+            &mut s,
+            &mut live,
+            None,
+            "batch",
+            json!({"ops": [
+                {"method": "feature.add", "params": {"part": "pin", "type": "sphere",
+                    "id": "ball", "params": {"radius": 1}}},
+                {"method": "feature.edit", "params": {"part": "pin", "id": "shank",
+                    "params": {"height": 12}}},
+                {"method": "feature.edit", "params": {"part": "plate", "id": "slab",
+                    "params": {"y": 25}}}]}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::Conflict);
+        assert_eq!(
+            (&e.details["path"], &e.details["tries"]),
+            (&json!(SLAB), &json!(3))
+        );
+        assert!(e.message.starts_with("Changed since you read it"), "{e:?}");
+        assert_eq!(on_disk(dir.path()), want);
+        assert!(
+            !kinds(&live).contains(&EntryKind::Change),
+            "{:?}",
+            kinds(&live)
+        );
+        let e = call_live(&mut s, &mut live, None, "undo", json!({})).unwrap_err();
+        assert_eq!(e.code, Code::NothingToUndo);
+        // And the session goes on from the files as they are.
+        let ask = json!({"part": "plate", "id": "slab", "params": {"y": 25}});
+        call_live(&mut s, &mut live, None, "feature.edit", ask).unwrap();
+        assert_eq!(json_at(&s, SLAB)["params"]["z"], json!(8));
+    }
+
+    /// A file somebody makes under the name the request is about to use is
+    /// theirs: run again, the request finds it.
+    #[test]
+    fn a_file_made_meanwhile_is_not_replaced() {
+        let (_dir, mut s) = twin();
+        let theirs = std::fs::read(at(&s, "parts/plate/features/extra.json")).unwrap();
+        let boss = at(&s, "parts/plate/features/boss.json");
+        save_before_writing(&boss, theirs.clone());
+        let e = call(
+            &mut s,
+            "feature.add",
+            json!({"part": "plate", "type": "cylinder", "id": "boss",
+                   "params": {"radius": 2, "height": 3}}),
+        )
+        .unwrap_err();
+        assert_eq!(e.code, Code::DuplicateId, "{e:?}");
+        assert_eq!(std::fs::read(&boss).unwrap(), theirs);
+    }
+
+    /// An undo that meets a change leaves it, and says so as it does for
+    /// one saved before it was asked.
+    #[test]
+    fn an_undo_leaves_what_was_saved_meanwhile() {
+        let (_dir, mut s) = twin();
+        let mut live = Live::new();
+        let ask = json!({"part": "plate", "id": "slab", "params": {"y": 25}});
+        call_live(&mut s, &mut live, None, "feature.edit", ask).unwrap();
+        let theirs = saves(&s, 1);
+        let e = call_live(&mut s, &mut live, None, "undo", json!({})).unwrap_err();
+        assert_eq!(e.code, Code::UndoConflict, "{e:?}");
+        assert_eq!(std::fs::read(at(&s, SLAB)).unwrap(), theirs);
+    }
+
+    /// A deleted part's folder goes with what somebody put in it
+    /// meanwhile, and `undo` gives that back too.
+    #[test]
+    fn a_deleted_part_takes_what_was_saved_in_it_and_undo_gives_it_back() {
+        let (dir, mut s) = twin();
+        let mut live = Live::new();
+        let mut want = on_disk(dir.path());
+        let rel = "parts/rig/features/base.json";
+        let theirs = edited(&s, rel, |v| v["fixed"] = json!(false));
+        save_before_writing(&at(&s, rel), theirs.clone());
+        want.insert(rel.to_owned(), theirs);
+        call_live(
+            &mut s,
+            &mut live,
+            None,
+            "part.delete",
+            json!({"part": "rig"}),
+        )
+        .unwrap();
+        assert!(!at(&s, "parts/rig").exists());
+        call_live(&mut s, &mut live, None, "undo", json!({})).unwrap();
+        assert_eq!(on_disk(dir.path()), want);
+    }
+
+    /// Writes run twice by the tests of this module's `twin`.
+    fn asked_here() -> Vec<(&'static str, Value)> {
+        let mut asks = proposable_requests();
+        let camera = json!({"eye": [100, -100, 100], "target": [0, 0, 0], "up": [0, 0, 1],
+                            "projection": {"perspective": {"fov_deg": 40}}});
+        asks.extend([
+            ("part.create", json!({"part": "bolt", "kind": "assembly"})),
+            ("part.delete", json!({"part": "rig"})),
+            (
+                "part.ensure",
+                json!({"part": "pin", "features": [
+                    {"id": "shank", "type": "cylinder", "params": {"radius": 3, "height": 10}}]}),
+            ),
+            (
+                "batch",
+                json!({"ops": [
+                    {"method": "part.delete", "params": {"part": "rig"}},
+                    {"method": "feature.delete", "params": {"part": "plate", "id": "extra"}}]}),
+            ),
+            ("pdm.new_id", json!({})),
+            (
+                "pdm.configure",
+                json!({"properties": {"finish": {"type": "string", "required": true}}}),
+            ),
+            (
+                "annotation.create",
+                json!({"comment": "here", "camera": camera}),
+            ),
+        ]);
+        asks
+    }
+
+    /// The other writes: each needs a repository, a remote or files of its
+    /// own, which its own tests make. `RYUCAD_CHECK_TWICE=1` runs every
+    /// write of theirs twice (full.yml does before a release).
+    const ELSEWHERE: &[&str] = &[
+        "annotation.apply",
+        "annotation.claim",
+        "annotation.delete",
+        "annotation.edit",
+        "annotation.propose",
+        "annotation.reject",
+        "annotation.reopen",
+        "annotation.reply",
+        "annotation.resolve",
+        "components.place",
+        "components.update",
+        "config.set",
+        "deps.add",
+        "deps.remove",
+        "deps.update",
+        "doctor.repair",
+        "drawing.lint.configure",
+        "fasteners.place",
+        "import",
+        "import.convert",
+        "insert.update",
+        "manufacture.set",
+        "measure.delete",
+        "measure.edit",
+        "measure.save",
+        "merge.resolve",
+        "pdm.init",
+        "project.init",
+        "release.obsolete",
+        "release.propose",
+        "release.sync",
+        "view.delete",
+        "view.rename",
+    ];
+
+    /// Every write does the second time, its first taken back, what it did
+    /// the first: so running one again after somebody's save is safe.
+    #[test]
+    fn every_write_run_twice_does_the_same() {
+        struct Off;
+        impl Drop for Off {
+            fn drop(&mut self) {
+                TWICE.set(false);
+            }
+        }
+        for (method, params) in asked_here() {
+            let ((a, mut once), (b, mut again)) = (twin(), twin());
+            let was = on_disk(b.path());
+            call(&mut once, method, params.clone()).unwrap_or_else(|e| panic!("{method}: {e:?}"));
+            TWICE.set(true);
+            let off = Off;
+            call(&mut again, method, params).unwrap_or_else(|e| panic!("{method}: {e:?}"));
+            drop(off);
+            if new_each_time(method) {
+                assert_ne!(on_disk(b.path()), was, "{method}");
+                continue;
+            }
+            let mut left = [on_disk(a.path()), on_disk(b.path())];
+            // The two projects' own IDs.
+            left.iter_mut().for_each(|f| drop(f.remove("ryucad.json")));
+            assert!(left[0] == left[1], "{method}");
+        }
+    }
+
+    /// A new write is run twice here, or named with those that are run
+    /// twice where they are tested.
+    #[test]
+    fn every_write_is_run_twice_somewhere() {
+        let src = include_str!("../proto.rs");
+        let list = &src[src.find("pub fn mutates(&self)").unwrap()..];
+        let list = &list[..list.find("Request::BranchSwitch").unwrap()];
+        let named: BTreeSet<&str> = list
+            .split("Request::")
+            .skip(1)
+            .map(|t| &t[..t.find(' ').unwrap()])
+            .collect();
+        let variants = &src[src.find("pub enum Request {").unwrap()..];
+        let mut writes: BTreeSet<&str> = variants
+            .split("#[serde(rename = \"")
+            .skip(1)
+            .filter_map(|t| {
+                let (method, rest) = t.split_once('"')?;
+                let line = rest.lines().skip(1).find(|l| {
+                    l.starts_with("    ") && l.trim_start().starts_with(char::is_uppercase)
+                })?;
+                let name = line.trim().split(|c: char| !c.is_alphanumeric()).next()?;
+                named.contains(name).then_some(method)
+            })
+            .collect();
+        // They move the log, which a try that is taken back never reaches:
+        // run again, each asks the log afresh.
+        for m in ["undo", "redo"] {
+            assert!(writes.remove(m));
+        }
+        let mut here: BTreeSet<&str> = asked_here().iter().map(|(m, _)| *m).collect();
+        for m in ELSEWHERE {
+            assert!(here.insert(m), "{m} is run twice here");
+        }
+        assert_eq!(here, writes);
+    }
+}

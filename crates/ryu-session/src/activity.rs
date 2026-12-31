@@ -64,7 +64,8 @@ pub struct FileChange {
 }
 
 impl FileChange {
-    fn change(&self) -> &'static str {
+    /// `created`, `modified` or `deleted`.
+    pub fn change(&self) -> &'static str {
         match (&self.before, &self.after) {
             (None, _) => "created",
             (_, None) => "deleted",
