@@ -7,6 +7,7 @@ use crate::doc::id::Id;
 use crate::error::Result;
 use crate::holes::Row;
 use crate::mfg::facts::{At, array, wall};
+use crate::mfg::rings::Rings;
 use crate::mfg::walls::{self, Kind, Wall};
 use rayon::prelude::*;
 use ryukei::geom::{Curve, Frame, Plane, Point3, UnitVector3, Vector3};
@@ -257,6 +258,9 @@ impl At<'_> {
                 .collect()
         };
         let far = self.far();
+        if !inner.is_empty() {
+            self.skin();
+        }
         let mut judged: BTreeSet<usize> = BTreeSet::new();
         let ways: Vec<Vec<Way>> = meets
             .values()
@@ -287,36 +291,28 @@ impl At<'_> {
         }
 
         // Those round an opening right through.
-        let mut cuts = Vec::new();
         let left: BTreeSet<usize> = run
             .iter()
             .copied()
             .filter(|k| !judged.contains(k))
             .collect();
-        let left: Vec<(usize, Vec<Vec<f64>>)> = left
-            .into_iter()
-            .collect::<Vec<_>>()
-            .into_par_iter()
-            .map(|k| {
-                let shut = |i: &&Inner| match self.job.check() {
-                    Ok(()) => self.shut(i, far),
-                    Err(_) => Vec::new(),
-                };
-                (k, whole(k).iter().map(shut).collect())
+        let left: Vec<(usize, Vec<&Inner>)> = left.into_iter().map(|k| (k, whole(k))).collect();
+        let all: Vec<&Inner> = left.iter().flat_map(|(_, p)| p).copied().collect();
+        let shut: Vec<Vec<f64>> = all
+            .par_iter()
+            .zip(self.levels(&all))
+            .map(|(i, levels)| match self.job.check() {
+                Ok(()) => self.shut(i, far, &levels),
+                Err(_) => Vec::new(),
             })
             .collect();
-        for (k, shut) in left {
-            self.job.check()?;
-            let pieces = whole(k);
-            let round = pieces
-                .iter()
-                .zip(&shut)
-                .map(|(i, at)| self.enclosed(i, at, &mut cuts))
-                .collect::<Result<Vec<_>>>()?;
-            let way = || self.way(&pieces, &BTreeSet::new(), solid, far);
-            if round.contains(&Some(true)) {
+        self.job.check()?;
+        let rings = self.enclosed(&left, &shut)?;
+        for ((_, pieces), ring) in left.iter().zip(rings) {
+            let way = || self.way(pieces, &BTreeSet::new(), solid, far);
+            if ring == Some(true) {
                 out.corners.push(Corner { ways: vec![way()] });
-            } else if round.contains(&None) {
+            } else if ring.is_none() {
                 let why = "whether an opening goes all round an inner edge can't be told";
                 out.unsure.push(doubt(vec![way()], why));
             } else {
@@ -563,7 +559,7 @@ impl At<'_> {
 
     /// The heights at which no line sideways leaves the body, of the few
     /// asked: a closed ring of walls may go round `i` there.
-    fn shut(&self, i: &Inner, far: f64) -> Vec<f64> {
+    fn shut(&self, i: &Inner, far: f64, levels: &[f64]) -> Vec<f64> {
         let u = i.axis.get();
         let side = i.wall.normalize().map_or(Vector3::ZERO, |w| w.get());
         let up = u.cross(side);
@@ -575,60 +571,217 @@ impl At<'_> {
                 self.sight(from, from + (side * cos + up * sin) * far) == Some(true)
             })
         };
-        [0.5, 0.23, 0.81]
-            .map(|k| i.span[0] + (i.span[1] - i.span[0]) * k)
-            .into_iter()
-            .filter(|h| !escapes(i.at(*h)))
-            .collect()
+        let shut = levels.iter().filter(|h| !escapes(i.at(**h)));
+        shut.copied().collect()
     }
 
-    /// Whether a closed ring of walls goes round `i` at one of the heights
-    /// `shut`: an opening it is a corner of. The body is cut there, and `i`
-    /// is on an inner loop or not.
-    fn enclosed(&self, i: &Inner, shut: &[f64], cuts: &mut Vec<Cut>) -> Result<Option<bool>> {
-        let mut unsure = false;
-        for &h in shut {
-            let from = i.at(h);
-            let cut = match cuts.iter().position(|c| c.holds(i.axis, from)) {
-                Some(c) => c,
-                None => {
-                    cuts.push(self.cut(i.axis, from)?);
-                    cuts.len() - 1
+    /// Three heights along each of `inner` to ask at: about its middle, then
+    /// nearer either end. A cut across the body is dear, so edges that run
+    /// alike share what heights they can, each as far from the body's own
+    /// corners as it may be.
+    fn levels(&self, inner: &[&Inner]) -> Vec<[f64; 3]> {
+        let mut out = vec![[0.0; 3]; inner.len()];
+        let mut left: Vec<usize> = (0..inner.len()).collect();
+        while let Some(&first) = left.first() {
+            let u = inner[first].axis.get();
+            let (own, rest): (Vec<usize>, _) = left
+                .into_iter()
+                .partition(|k| u.cross(inner[*k].axis.get()).length() <= ALONG);
+            left = rest;
+            // Along the first one's axis, whichever way each one points.
+            let sign = |k: usize| inner[k].axis.get().dot(u).signum();
+            let mut bands: Vec<([f64; 2], usize, usize)> = Vec::new();
+            for &k in &own {
+                let [a, b] = inner[k].span;
+                for (n, at) in [0.5, 0.23, 0.81].into_iter().enumerate() {
+                    let ends = [at - 0.14, at + 0.14].map(|x| sign(k) * (a + (b - a) * x));
+                    bands.push(([ends[0].min(ends[1]), ends[0].max(ends[1])], k, n));
                 }
-            };
-            match cuts[cut].inner(from + i.wall) {
-                Some(true) => return Ok(Some(true)),
-                Some(false) => {}
-                None => unsure = true,
+            }
+            bands.sort_by(|a, b| {
+                let ends = a.0[1].total_cmp(&b.0[1]).then(a.0[0].total_cmp(&b.0[0]));
+                ends.then((a.1, a.2).cmp(&(b.1, b.2)))
+            });
+            let mut corners: Vec<f64> = (self.b.body.vertices())
+                .filter_map(|v| self.b.body.vertex(v))
+                .map(|v| (v.point - Point3::ORIGIN).dot(u))
+                .collect();
+            corners.sort_by(f64::total_cmp);
+            let mut next = 0;
+            while next < bands.len() {
+                let (mut lo, hi) = (bands[next].0[0], bands[next].0[1]);
+                let from = next;
+                while next < bands.len() && bands[next].0[0] <= hi {
+                    lo = lo.max(bands[next].0[0]);
+                    next += 1;
+                }
+                let level = clearest(lo, hi, &corners);
+                for &(_, k, n) in &bands[from..next] {
+                    out[k][n] = sign(k) * level;
+                }
             }
         }
-        Ok((!unsure).then_some(false))
+        out
     }
 
-    /// The body cut across `axis` through `p`.
-    fn cut(&self, axis: UnitVector3, p: Point3) -> Result<Cut> {
-        let u = axis.get();
+    /// For each run, whether a closed ring of walls goes round one of its
+    /// pieces at one of the heights in `shut`, which has each piece's in
+    /// turn: an opening it is a corner of. The body is cut there, and the
+    /// piece is on an inner loop or not. None when that can't be told.
+    fn enclosed(
+        &self,
+        runs: &[(usize, Vec<&Inner>)],
+        shut: &[Vec<f64>],
+    ) -> Result<Vec<Option<bool>>> {
+        let mut out = vec![Some(false); runs.len()];
+        // Each piece with its run.
+        let pieces: Vec<(usize, &Inner)> = runs
+            .iter()
+            .enumerate()
+            .flat_map(|(r, (_, p))| p.iter().map(move |i| (r, *i)))
+            .collect();
+        let mut cuts: Vec<Cut> = Vec::new();
+        let mut dear = false;
+        for n in 0..shut.iter().map(Vec::len).max().unwrap_or(0) {
+            self.job.check()?;
+            let here: Vec<(usize, &Inner, Point3)> = pieces
+                .iter()
+                .zip(shut)
+                .filter(|((r, _), _)| out[*r] != Some(true))
+                .filter_map(|((r, i), s)| Some((*r, *i, i.at(*s.get(n)?))))
+                .collect();
+            // By plane, traced from its edges where that is certain.
+            let mut planes: Vec<(Cut, Vec<usize>)> = Vec::new();
+            for (k, (_, i, p)) in here.iter().enumerate() {
+                match planes.iter_mut().find(|(c, _)| c.holds(i.axis, *p)) {
+                    Some((_, own)) => own.push(k),
+                    None => planes.push((Cut::at(i.axis, *p), vec![k])),
+                }
+            }
+            let traced: Vec<(usize, Option<bool>)> = planes
+                .par_iter()
+                .flat_map_iter(|(c, own)| {
+                    let mut rings = Rings::new(&self.b.body, c.on, c.axis.get());
+                    let mut one = |k: usize| {
+                        let (_, i, p) = here[k];
+                        let ring = match (self.job.check(), i.edges.first()) {
+                            (Err(_), _) => None,
+                            (_, Some(e)) => rings.round_edge(*e, p + i.wall, i.loose),
+                            (_, None) => rings.round_face(&i.faces, p + i.wall),
+                        };
+                        (k, ring)
+                    };
+                    own.iter().map(|k| one(*k)).collect::<Vec<_>>()
+                })
+                .collect();
+            self.job.check()?;
+            // The rest by cutting the body, which is dear.
+            let mut told: Vec<Option<bool>> = vec![None; here.len()];
+            for (k, ring) in traced {
+                told[k] = ring;
+                let (r, i, p) = here[k];
+                if ring == Some(true) {
+                    out[r] = Some(true);
+                } else if ring.is_none() && !cuts.iter().any(|c| c.holds(i.axis, p)) {
+                    cuts.push(Cut::at(i.axis, p));
+                }
+            }
+            let wanted = |c: &Cut| {
+                let asks = |(k, (r, i, p)): (usize, &(usize, &Inner, Point3))| {
+                    told[k].is_none() && out[*r] != Some(true) && c.holds(i.axis, *p)
+                };
+                !c.tried && here.iter().enumerate().any(asks)
+            };
+            // One first: a body that is too dear to cut there is too dear
+            // to cut anywhere.
+            if !dear && let Some(c) = cuts.iter_mut().find(|c| wanted(c)) {
+                dear = self.cut(c)?;
+            }
+            if !dear {
+                let made: Result<Vec<bool>> = cuts
+                    .par_iter_mut()
+                    .map(|c| if wanted(c) { self.cut(c) } else { Ok(false) })
+                    .collect();
+                dear = made?.contains(&true);
+            }
+            for (k, (r, i, p)) in here.into_iter().enumerate() {
+                if out[r] == Some(true) {
+                    continue;
+                }
+                let ring = told[k].or_else(|| {
+                    let cut = cuts.iter().find(|c| c.holds(i.axis, p));
+                    cut.and_then(|c| c.inner(p + i.wall))
+                });
+                match ring {
+                    Some(true) => out[r] = Some(true),
+                    None if out[r] == Some(false) => out[r] = None,
+                    _ => {}
+                }
+            }
+        }
+        Ok(out)
+    }
+
+    /// `out` made, if it can be, and whether it took too much; an error only
+    /// when the job is over.
+    fn cut(&self, out: &mut Cut) -> Result<bool> {
+        let work = crate::work::work(self.job).with_budget(CUT);
+        match out.make(&self.b.body, &work) {
+            Ok(()) => Ok(false),
+            Err(e) => match crate::work::stopped(&e, self.job) {
+                Some(e) => Err(e),
+                None => Ok(work.spent() > CUT),
+            },
+        }
+    }
+}
+
+/// What one cut may spend, in the kernel's units of work: seconds. After one
+/// that is dearer the body isn't cut again, and what the trace left untold
+/// stays so.
+const CUT: u64 = 1 << 16;
+
+/// A loop's curves, each with points along it.
+type Curves = Vec<(Curve, Vec<Point3>)>;
+
+/// The body cut across an axis.
+pub(super) struct Cut {
+    axis: UnitVector3,
+    on: Point3,
+    at: f64,
+    /// Whether it was made, or couldn't be.
+    tried: bool,
+    /// Each loop of the faces the cut made, and whether it is round a hole
+    /// in one: it runs the other way. None when it couldn't be cut.
+    loops: Option<Vec<(bool, Curves)>>,
+}
+
+impl Cut {
+    /// The one through `p` square to `axis`, not made yet.
+    pub(super) fn at(axis: UnitVector3, p: Point3) -> Cut {
+        Cut {
+            axis,
+            on: p,
+            at: (p - Point3::ORIGIN).dot(axis.get()),
+            tried: false,
+            loops: None,
+        }
+    }
+
+    /// Cuts `body`. It is tried once: an error leaves no loops.
+    pub(super) fn make(
+        &mut self,
+        body: &Body,
+        work: &ryukei::work::Work,
+    ) -> std::result::Result<(), ryukei::Error> {
+        self.tried = true;
+        let u = self.axis.get();
         let least = match u.x.abs() < 0.9 {
             true => Vector3::new(1.0, 0.0, 0.0),
             false => Vector3::new(0.0, 1.0, 0.0),
         };
-        let mut out = Cut {
-            axis,
-            at: (p - Point3::ORIGIN).dot(u),
-            loops: None,
-        };
-        let Ok(frame) = Frame::new(p, u, least) else {
-            return Ok(out);
-        };
-        let work = crate::work::work(self.job);
-        let made = section_with(OpKey(0x6d66_6700), &self.b.body, &Plane::new(frame), &work);
-        let s = match made {
-            Ok(s) => s,
-            Err(e) => match crate::work::stopped(&e, self.job) {
-                Some(e) => return Err(e),
-                None => return Ok(out),
-            },
-        };
+        let plane = Plane::new(Frame::new(self.on, u, least)?);
+        let s = section_with(OpKey(0x6d66_6700), body, &plane, work)?;
         let mut loops = Vec::new();
         for l in s.faces.iter().flat_map(|f| s.body.face_loops(*f)) {
             let mut turn = Vector3::ZERO;
@@ -654,7 +807,7 @@ impl At<'_> {
                     .collect();
                 for q in &points {
                     if let Some(l) = last {
-                        turn += (l - p).cross(*q - p);
+                        turn += (l - self.on).cross(*q - self.on);
                     }
                     last = Some(*q);
                 }
@@ -662,31 +815,17 @@ impl At<'_> {
             }
             loops.push((turn.dot(u) < 0.0, curves));
         }
-        out.loops = Some(loops);
-        Ok(out)
+        self.loops = Some(loops);
+        Ok(())
     }
-}
 
-/// A loop's curves, each with points along it.
-type Curves = Vec<(Curve, Vec<Point3>)>;
-
-/// The body cut across an axis.
-struct Cut {
-    axis: UnitVector3,
-    at: f64,
-    /// Each loop of the faces the cut made, and whether it is round a hole
-    /// in one: it runs the other way. None when it couldn't be cut.
-    loops: Option<Vec<(bool, Curves)>>,
-}
-
-impl Cut {
     fn holds(&self, axis: UnitVector3, p: Point3) -> bool {
         self.axis.get().cross(axis.get()).length() <= ALONG
             && ((p - Point3::ORIGIN).dot(self.axis.get()) - self.at).abs() <= LINEAR_RESOLUTION
     }
 
     /// Whether `p`, on the body's skin, is on a loop round a hole.
-    fn inner(&self, p: Point3) -> Option<bool> {
+    pub(super) fn inner(&self, p: Point3) -> Option<bool> {
         let near = |(c, points): &(Curve, Vec<Point3>)| {
             // Between two of the points, and on the curve itself.
             let between = points
@@ -702,6 +841,22 @@ impl Cut {
         let first = on.next()?.0;
         on.all(|l| l.0 == first).then_some(first)
     }
+}
+
+/// The height from `lo` to `hi` farthest from any of `corners`, sorted: the
+/// middle of the widest space between them.
+fn clearest(lo: f64, hi: f64, corners: &[f64]) -> f64 {
+    let from = corners.partition_point(|c| *c <= lo);
+    let inside = corners[from..].iter().copied().take_while(|c| *c < hi);
+    let mut last = lo;
+    let mut best = (-1.0, lo);
+    for c in inside.chain([hi]) {
+        if c - last > best.0 {
+            best = (c - last, (c + last) / 2.0);
+        }
+        last = c;
+    }
+    best.1
 }
 
 /// A corner nobody can judge, for `why`.
