@@ -2162,7 +2162,7 @@ fn a_solid_that_fills_the_slice_between_planes_is_capped() {
         let one = draw(std::slice::from_ref(&near));
         let bg = srgb(theme::BACKGROUND);
         let on = |px: &[u8], z: f64| px[at([0.0, 0.0, z])..][..3].to_vec();
-        for planes in [[near.clone(), far.clone()], [far.clone(), near.clone()]] {
+        for planes in [[near, far], [far, near]] {
             let slice = draw(&planes);
             let differ = (one.chunks(4).zip(slice.chunks(4)))
                 .filter(|(a, b)| !close(&a[..3], [b[0], b[1], b[2]], 2))
@@ -2170,11 +2170,11 @@ fn a_solid_that_fills_the_slice_between_planes_is_capped() {
             assert!(differ < 400, "{differ} pixels differ");
             assert!(!close(&on(&slice, 0.01), bg, 20));
             let [a, b] = planes;
-            let half = draw(&[a, above.clone(), b]);
+            let half = draw(&[a, above, b]);
             assert_eq!(on(&half, -0.01), on(&one, -0.01));
             assert!(close(&on(&half, 0.01), bg, 2));
         }
-        let none = draw(&[near.clone(), plane(-0.004, 1.0)]);
+        let none = draw(&[near, plane(-0.004, 1.0)]);
         assert!(close(&on(&none, 0.01), bg, 2));
     });
 }
