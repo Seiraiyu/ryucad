@@ -29,11 +29,11 @@ class | clearance (min 0.25mm) |  |  |
 inner | clearance (min 0.25mm) |  |  |
 outer | clearance (min 0.25mm) |  |  |
 two | clearance (min 0.25mm) |  |  |
-all | clearance (min 2.5mm) | clearance=111 | copper_antenna=1 drc_clearance=106 net_open=1 |
-project | clearance (min 2.5mm) | clearance=111 | copper_antenna=1 drc_clearance=106 net_open=1 |
-class | clearance (min 2.5mm) | clearance=24 | drc_clearance=23 |
+all | clearance (min 2.5mm) | clearance=111 | copper_antenna=1 drc_clearance=109 net_open=1 |
+project | clearance (min 2.5mm) | clearance=111 | copper_antenna=1 drc_clearance=109 net_open=1 |
+class | clearance (min 2.5mm) | clearance=24 | drc_clearance=24 |
 inner | clearance (min 2.5mm) | clearance=2 | copper_antenna=1 drc_clearance=1 net_open=1 |
-outer | clearance (min 2.5mm) | clearance=109 | drc_clearance=102 |
+outer | clearance (min 2.5mm) | clearance=109 | drc_clearance=105 |
 two | clearance (min 2.5mm) | clearance=16 | drc_clearance=16 |
 all | hole_clearance (min 0mm) |  |  |
 class | hole_clearance (min 0mm) |  |  |
