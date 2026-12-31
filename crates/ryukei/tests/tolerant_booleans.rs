@@ -7,6 +7,7 @@
 
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::geom::{Rigid, Vector3};
+use ryukei::math;
 use ryukei::mesh::{MeshParams, tessellate};
 use ryukei::name::OpKey;
 use ryukei::primitive;
@@ -123,7 +124,10 @@ fn right_volume(kind: Kind, op: Op) -> f64 {
         // The lens of two circles, the rod's centre on the cylinder's side.
         (Kind::Cylinder, Op::DrillSide) => {
             let c = S / 2.0;
-            let (rod, side) = ((r / (2.0 * c)).acos(), (1.0 - r * r / (2.0 * c * c)).acos());
+            let (rod, side) = (
+                math::acos(r / (2.0 * c)),
+                math::acos(1.0 - r * r / (2.0 * c * c)),
+            );
             let kite = r * (4.0 * c * c - r * r).sqrt() / 2.0;
             (r * r * rod + c * c * side - kite) * S
         }
@@ -131,7 +135,7 @@ fn right_volume(kind: Kind, op: Op) -> f64 {
         // A strip 0.2 S wide across the middle of a circle.
         (Kind::Cylinder, Op::Slot) => {
             let (c, half) = (S / 2.0, S / 10.0);
-            let strip = 2.0 * (half * (c * c - half * half).sqrt() + c * c * (half / c).asin());
+            let strip = 2.0 * (half * (c * c - half * half).sqrt() + c * c * math::asin(half / c));
             strip * S / 2.0
         }
         // The flush block holds the half of the body past its middle.
@@ -449,7 +453,7 @@ fn a_fan_of_edges_at_a_tolerant_corner() {
     // Turned 30 degrees about the box's corner, the block's square loses
     // the triangle past the box's side: S/2 by S/2 tan 30.
     let side = S / 2.0;
-    let square = side * side - side * side * (core::f64::consts::PI / 6.0).tan() / 2.0;
+    let square = side * side - side * side * math::tan(core::f64::consts::PI / 6.0) / 2.0;
     let (got, right) = (volume(&b), S * S * S - square * side);
     assert!(
         (got - right).abs() <= slack(Some(3e-5)),
