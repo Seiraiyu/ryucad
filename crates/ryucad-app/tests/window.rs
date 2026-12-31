@@ -1772,7 +1772,16 @@ fn the_activity_tab_undoes_and_ctrl_z_does_too() {
     let mut h = window(&p);
     frames(&mut h, loaded);
     p.ok(&["feature", "edit", "p", "boss", "--param", "radius=5"]);
-    frames(&mut h, |a| !a.opened().ws.activity.entries.is_empty());
+    // The edit's own entry: the part's making may be listed before it
+    // comes (#2573).
+    frames(&mut h, |a| {
+        a.opened()
+            .ws
+            .activity
+            .entries
+            .iter()
+            .any(|e| e["method"] == "feature.edit")
+    });
     h.step();
     // It names what it changed, as a chip (the part's making has one too).
     assert!(h.get_all_by_label("p/boss").count() >= 2);

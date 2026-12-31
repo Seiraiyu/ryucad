@@ -597,16 +597,12 @@ pub(crate) mod tests {
         let empty = dir.path().join("empty");
         git(
             &top,
-            &[
-                "worktree",
-                "add",
-                "-q",
-                "--orphan",
-                "-b",
-                "nothing",
-                empty.to_str().unwrap(),
-            ],
+            &["worktree", "add", "-q", "--detach", empty.to_str().unwrap()],
         );
+        // On a branch with no commit. `worktree add --orphan` needs Git 2.42
+        // (#2495).
+        git(&empty, &["checkout", "-q", "--orphan", "nothing"]);
+        git(&empty, &["rm", "-r", "-f", "-q", "."]);
         git(&top, &["worktree", "lock", "bare"]);
 
         let canon = |p: &Path| crate::doc::project::plain(p.canonicalize().unwrap());
