@@ -907,6 +907,84 @@ fn every_kind_of_change_to_a_shown_colour_reaches_the_window() {
     shows("put back by Git", BLUE);
 }
 
+/// Sends `calls` one after another through one `ryucad session --stdio`,
+/// each once the last is answered.
+fn run_script(root: &std::path::Path, calls: &[(&str, serde_json::Value)]) {
+    use std::io::{BufRead, Write};
+    let mut child = common::ryucad_cmd(&ryucad().exe)
+        .args(["session", "--stdio"])
+        .current_dir(root)
+        .stdin(std::process::Stdio::piped())
+        .stdout(std::process::Stdio::piped())
+        .spawn()
+        .unwrap();
+    let mut stdin = child.stdin.take().unwrap();
+    let mut out = std::io::BufReader::new(child.stdout.take().unwrap());
+    for (i, (method, params)) in calls.iter().enumerate() {
+        let line = json!({"jsonrpc": "2.0", "id": i, "method": method, "params": params});
+        writeln!(stdin, "{line}").unwrap();
+        let mut a = String::new();
+        out.read_line(&mut a).unwrap();
+        assert!(a.contains("\"result\""), "{method}: {a}");
+    }
+    drop(stdin);
+    assert!(child.wait().unwrap().success());
+}
+
+/// A script sets a parameter, then makes and colours a part, faster than
+/// the window reads: the part list the parameter had it ask for names the
+/// part before `model.changed` does. Its colour shows all the same, and so
+/// does the next (#2612).
+#[test]
+fn a_part_a_script_makes_and_colours_is_drawn_so() {
+    let p = Project::new();
+    for part in ["a", "b"] {
+        p.ok(&["part", "create", part]);
+    }
+    let mut ws = open(&p);
+    assert!(ws.wait_until(WAIT, |w| w.idle() && w.model.listed.len() == 2));
+    for round in 0..4 {
+        let part = format!("made{round}");
+        let calls = [
+            (
+                "param.set",
+                json!({"scope": "project", "parameters": {"unused": format!("{} mm", round + 1)}}),
+            ),
+            ("part.create", json!({"part": part})),
+            (
+                "feature.add",
+                json!({"part": part, "type": "sphere", "id": "s", "params": {"radius": 5}}),
+            ),
+            (
+                "appearance.set",
+                json!({"entities": [part], "colour": "#ff0000"}),
+            ),
+        ];
+        let root = p.root.clone();
+        let script = std::thread::spawn(move || run_script(&root, &calls));
+        while !script.is_finished() {
+            ws.pump();
+            ws.tick(Instant::now());
+            std::thread::sleep(Duration::from_millis(16));
+        }
+        script.join().unwrap();
+        let key = (part.clone(), "s".to_owned());
+        let mut drawn = |what: &str, colour: [f32; 3]| {
+            assert!(
+                ws.wait_until(WAIT, |w| {
+                    let look = w.model.looks.get(&key);
+                    w.idle() && look.is_some_and(|l| l.base.colour == Some(colour))
+                }),
+                "{part} {what}: {:?}",
+                ws.model.looks
+            );
+        };
+        drawn("as the script coloured it", [1.0, 0.0, 0.0]);
+        p.ok(&["colour", &part, "--colour", "#0000ff"]);
+        drawn("coloured again", [0.0, 0.0, 1.0]);
+    }
+}
+
 /// Runs `n` box writes (cheap to mesh, #1138) through one `ryucad
 /// session --stdio`, spread over `parts`, while `ws` is polled as a
 /// window's frames poll it; then waits
