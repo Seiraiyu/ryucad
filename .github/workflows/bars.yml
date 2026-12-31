@@ -40,7 +40,6 @@ permissions:
 
 jobs:
   bars:
-    if: inputs.args != 'tests'
     runs-on: ${{ inputs.runner }}
     timeout-minutes: ${{ inputs.runner == 'ryucad-bars' && 34 || 100 }}
     defaults:
@@ -89,6 +88,7 @@ jobs:
           CARGO_TARGET_DIR=$PWD/target cargo check -j 2 -p ryucad-app --test zz_load --example ryucad-test
           wait $new || { grep -A12 '^error' new.txt; exit 1; }
           tail -1 new.txt
+          (cd target/new && cat ../../scripts/zz/patch.rs >> crates/ryucad/src/file_styles.rs && cp ../../scripts/zz/zz_size.rs crates/ryucad/tests/ && CARGO_TARGET_DIR=$PWD/target cargo check -p ryucad --test zz_size && rm crates/ryucad/tests/zz_size.rs && git checkout crates/ryucad/src/file_styles.rs)
       - name: Build
         run: |
           lscpu | grep 'Model name'; nproc; uptime; free -g | head -2
@@ -113,6 +113,12 @@ jobs:
           echo "PERF=$p" >> "$GITHUB_ENV"
       - name: Runs
         run: bash scripts/zz-load.sh
+      - name: Size
+        if: always()
+        run: |
+          cd target/new; cat ../../scripts/zz/patch.rs >> crates/ryucad/src/file_styles.rs; cp ../../scripts/zz/zz_size.rs crates/ryucad/tests/
+          export ZZ_FILE="$GITHUB_WORKSPACE/target/corpus/voron/V0.2R1 Master Assembly v63.step"
+          CARGO_TARGET_DIR=$PWD/target cargo test -p ryucad --release --test zz_size -- --ignored --nocapture 2>&1 | grep -E 'SIZE|panicked|test result|^error|^ +-->'
       - name: No daemon left
         if: always()
         run: |
@@ -121,6 +127,7 @@ jobs:
           done
           rm -rf "$ZZ_DIR" target/new
   tests:
+    if: inputs.args == 'tests'
     runs-on: ubuntu-latest
     timeout-minutes: 90
     defaults:
