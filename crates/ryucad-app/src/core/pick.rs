@@ -699,7 +699,13 @@ fn face_gone(plane: &ryucad::section::Plane, p: [f64; 3], n: impl Fn() -> [f64; 
     if far.abs() > IN_PLANE {
         return far > 0.0;
     }
-    dot(n(), plane.normal) < 0.0
+    let n = n();
+    let along = dot(n, plane.normal);
+    // A wall that only ends at the plane doesn't lie in it.
+    if along.abs() < 0.9999 * dot(n, n).sqrt() {
+        return far > 0.0;
+    }
+    along < 0.0
 }
 
 /// A ray that counts what it goes through: past an edge or a corner that
@@ -1628,11 +1634,14 @@ impl Picker {
             let uncapped = b.sheet || self.glass.is(&b.key);
             let (wo, wd) = (o, d);
             let (o, d) = (b.pose.unapply(o), b.pose.unturn(d));
+            let seam = Along::new(o, d);
             let m = b.mesh();
             let mut test = |j: usize, k: usize| {
                 tested += 1;
                 let tri = m.triangles[k].map(|c| at(m, m.corners[c as usize].0));
-                let Some(t) = ray_triangle(o, d, tri) else {
+                // On the very edge of two, rounding may miss both.
+                let met = || seam.meets(tri).map(|(t, _)| t);
+                let Some(t) = ray_triangle(o, d, tri).or_else(met) else {
                     return;
                 };
                 let nearer = face.as_ref().is_none_or(|(best, bi, bj, bk, _)| {
