@@ -207,6 +207,181 @@ fn a_netless_via_touching_two_nets_stays_out() {
     assert_eq!(m.boards.values().next().unwrap().vias.len(), 2);
 }
 
+/// ryueda 16.J: a `LogicalNet`'s impedance spec is its net's target, and
+/// a tolerance that isn't ryueda's own a rule on those nets; what can't be
+/// taken is named.
+#[test]
+fn impedance_specs_are_the_nets_targets() {
+    let dir = tempfile::tempdir().unwrap();
+    let (xml, _) = ipc_gen::write(
+        dir.path(),
+        &ipc_gen::Spec {
+            parts: 8,
+            layers: 4,
+            seed: 7,
+        },
+    );
+    let mut text = std::fs::read_to_string(&xml).unwrap();
+    text = text.replace(
+        "<CadHeader units=\"MILLIMETER\"/>",
+        "<CadHeader units=\"MILLIMETER\">\
+         <Spec name=\"Z50\"><Impedance value=\"50.000000\" unit=\"OHMS\" tolPlus=\"10\" tolMinus=\"10\" tolPercent=\"true\"/></Spec>\
+         <Spec name=\"Z60\"><Impedance value=\"60.4\" unit=\"OHMS\" tolPlus=\"5\" tolMinus=\"3\" tolPercent=\"true\"/></Spec>\
+         <Spec name=\"D90\"><Impedance value=\"90\" unit=\"OHMS\"><EdgeCoupled structure=\"STRIPLINE\"/></Impedance></Spec>\
+         </CadHeader>",
+    );
+    for (net, spec) in [("N0", "Z50"), ("N1", "Z60"), ("N2", "D90")] {
+        text = text.replace(
+            &format!("<LogicalNet name=\"{net}\">"),
+            &format!("<LogicalNet name=\"{net}\"><SpecRef id=\"{spec}\"/>"),
+        );
+    }
+    std::fs::write(&xml, text).unwrap();
+    let (m, _) = ryueda::ipc2581::read(&xml, &Job::default()).unwrap();
+    let d = m.design.as_ref().unwrap();
+    let target = |name: &str| {
+        d.blocks[&d.root]
+            .nets
+            .values()
+            .find(|n| n.name == name)
+            .unwrap()
+            .impedance
+            .clone()
+    };
+    assert_eq!(target("N0").as_deref(), Some("50 Ohm"));
+    assert_eq!(target("N1").as_deref(), Some("60.4 Ohm"));
+    assert_eq!((target("N2"), target("N3")), (None, None));
+    let b = m.boards.values().next().unwrap();
+    // 10 % is ryueda's own; the wider side of the other's.
+    assert_eq!(b.scoped.len(), 1, "{:?}", b.scoped);
+    let r = &b.scoped["ipc2581-impedance-50000ppm"];
+    assert_eq!(r.rule.set.impedance_tolerance_ppm, Some(50_000));
+    assert_eq!(r.nets.keys().collect::<Vec<_>>(), ["N1"]);
+    let reasons: BTreeSet<String> = m
+        .notes
+        .iter()
+        .filter(|n| n.0.error.details["constraint"] == "impedance")
+        .filter_map(|n| n.0.error.details["reason"].as_str().map(str::to_owned))
+        .collect();
+    assert_eq!(reasons, ["one_sided".to_owned(), "pair".to_owned()].into());
+
+    // Imported, the board's rules answer with the nets' targets.
+    let root = dir.path().join("p");
+    std::fs::create_dir_all(&root).unwrap();
+    let run = |args: &[&str]| -> Value {
+        let out = assert_cmd::Command::cargo_bin("ryueda")
+            .unwrap()
+            .current_dir(&root)
+            .env("RYUEDA_NO_DAEMON", "1")
+            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+            .args(args)
+            .output()
+            .unwrap();
+        serde_json::from_slice(&out.stdout).unwrap()
+    };
+    assert_eq!(run(&["init"])["ok"], true);
+    let v = run(&["import", "design", xml.to_str().unwrap()]);
+    assert_eq!(v["ok"], true, "{v}");
+    let board = v["result"]["boards"][0].as_str().unwrap();
+    for (net, mohm) in [("n0", 50_000), ("n1", 60_400)] {
+        let z = run(&["board", "impedance", board, "--net", net]);
+        assert_eq!(z["ok"], true, "{z}");
+        assert!(z.to_string().contains(&mohm.to_string()), "{z}");
+    }
+}
+
+/// ryueda 16.J: a plane drawn as negative artwork comes in with no copper
+/// (#2477), so on a board with targets `drc_reference_void` is turned off
+/// and the import says so first. A plane whose areas are its copper is one
+/// whatever its polarity says (testcase5), and a board with no target
+/// keeps the check.
+#[test]
+fn a_negative_plane_with_no_copper_turns_the_reference_check_off() {
+    use ryueda::board::rules::Level;
+    let dir = tempfile::tempdir().unwrap();
+    let (xml, _) = ipc_gen::write(
+        dir.path(),
+        &ipc_gen::Spec {
+            parts: 8,
+            layers: 4,
+            seed: 7,
+        },
+    );
+    let plain = std::fs::read_to_string(&xml).unwrap();
+    // The generator pours BOTTOM and draws nothing on the inner layer GND.
+    let import = |negative: &str, target: bool| {
+        let mut text = plain.clone();
+        for side in ["INTERNAL", "BOTTOM"] {
+            text = text.replace(
+                &format!(
+                    "<Layer name=\"{negative}\" layerFunction=\"CONDUCTOR\" side=\"{side}\" polarity=\"POSITIVE\"/>"
+                ),
+                &format!(
+                    "<Layer name=\"{negative}\" layerFunction=\"PLANE\" side=\"{side}\" polarity=\"NEGATIVE\"/>"
+                ),
+            );
+        }
+        assert_ne!(text, plain);
+        if target {
+            text = text
+                .replace(
+                    "<CadHeader units=\"MILLIMETER\"/>",
+                    "<CadHeader units=\"MILLIMETER\"><Spec name=\"Z50\"><Impedance value=\"50\" unit=\"OHMS\"/></Spec></CadHeader>",
+                )
+                .replace(
+                    "<LogicalNet name=\"N0\">",
+                    "<LogicalNet name=\"N0\"><SpecRef id=\"Z50\"/>",
+                );
+        }
+        std::fs::write(&xml, text).unwrap();
+        ryueda::ipc2581::read(&xml, &Job::default()).unwrap().0
+    };
+    let m = import("GND", true);
+    let b = m.boards.values().next().unwrap();
+    assert_eq!(b.severity["drc_reference_void"], Level::Off);
+    assert_eq!(b.checks_off, ["drc_reference_void"]);
+    let first = &m.notes_json()["list"][0];
+    assert_eq!(first["details"]["reason"], "checks_off", "{first}");
+    assert_eq!(first["details"]["layers"], serde_json::json!(["GND"]));
+    assert!(first["message"].as_str().unwrap().contains("#2477"));
+    // `import check` goes on saying so, until the check is on again.
+    let root = dir.path().join("p");
+    std::fs::create_dir_all(&root).unwrap();
+    let run = |args: &[&str]| -> Value {
+        let out = assert_cmd::Command::cargo_bin("ryueda")
+            .unwrap()
+            .current_dir(&root)
+            .env("RYUEDA_NO_DAEMON", "1")
+            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+            .args(args)
+            .output()
+            .unwrap();
+        let v: Value = serde_json::from_slice(&out.stdout).unwrap();
+        assert_eq!(v["ok"], true, "{args:?}: {v}");
+        v["result"].clone()
+    };
+    run(&["init"]);
+    let a = run(&["import", "design", xml.to_str().unwrap()]);
+    let board = a["boards"][0].as_str().unwrap();
+    let off = serde_json::json!(["drc_reference_void"]);
+    assert_eq!(a["checks_off"][board], off);
+    assert_eq!(run(&["import", "check"])["off"][board], off);
+    run(&[
+        "board",
+        "rules",
+        "severity",
+        board,
+        "drc_reference_void=error",
+    ]);
+    assert!(run(&["import", "check"]).get("off").is_none());
+    for (negative, target) in [("BOTTOM", true), ("GND", false)] {
+        let m = import(negative, target);
+        let b = m.boards.values().next().unwrap();
+        assert!(b.severity.is_empty(), "{negative} {target}");
+        assert!(b.checks_off.is_empty(), "{negative} {target}");
+    }
+}
+
 /// A track, its taper, a neck, a taper and a track again, as Zuken draws
 /// a neck (#2118): SIG's way down from its via on the bottom, whose tracks
 /// stop short of each other and are joined by the small areas alone.

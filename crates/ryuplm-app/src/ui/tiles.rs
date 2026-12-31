@@ -162,6 +162,21 @@ fn failed(ui: &mut egui::Ui, e: Option<&Error>) {
     }
 }
 
+/// What `key`'s answer couldn't read, when it couldn't read everything
+/// (#2550): `says`, then each file or representation and why.
+fn incomplete(ui: &mut egui::Ui, w: &Window, key: &str, says: &str) {
+    let Some(why) = w.short.get(key) else {
+        return;
+    };
+    ui.colored_label(ui.visuals().error_fg_color, says);
+    for m in why.iter().take(8) {
+        ui.label(m);
+    }
+    if why.len() > 8 {
+        ui.weak(format!("…and {} more", why.len() - 8));
+    }
+}
+
 /// What fills an empty tile: the command that would, with Copy.
 fn command(ui: &mut egui::Ui, copy: &mut Option<String>, says: &str, cmd: String) {
     ui.weak(says);
@@ -1118,6 +1133,12 @@ fn line_row(
         if let Some(e) = &g.error {
             ui.colored_label(ui.visuals().error_fg_color, &e.message);
         }
+        incomplete(
+            ui,
+            w,
+            &format!("child:{id}"),
+            "This item's BOM is incomplete:",
+        );
         above.push(id.clone());
         for (k, c) in g.value.iter().flatten().enumerate() {
             ui.push_id(k, |ui| {
@@ -1141,8 +1162,14 @@ fn bom(
     };
     failed(ui, w.bom.error.as_ref());
     let lines = w.bom.value.clone().unwrap_or_default();
+    incomplete(
+        ui,
+        w,
+        "bom",
+        "This BOM is incomplete: not everything placed could be read.",
+    );
     if lines.is_empty() {
-        if w.bom.value.is_some() {
+        if w.bom.value.is_some() && !w.short.contains_key("bom") {
             let number = w
                 .card
                 .value
@@ -1212,8 +1239,14 @@ fn where_used(ui: &mut egui::Ui, w: &mut Window) {
         return;
     }
     failed(ui, w.used.error.as_ref());
+    incomplete(
+        ui,
+        w,
+        "used",
+        "Some BOMs couldn't be read whole, so a parent may be missing:",
+    );
     let rows = w.used.value.clone().unwrap_or_default();
-    if rows.is_empty() && w.used.value.is_some() {
+    if rows.is_empty() && w.used.value.is_some() && !w.short.contains_key("used") {
         ui.weak("Nothing uses it, here or in the catalogues searched.");
     }
     let own = w
@@ -1288,8 +1321,14 @@ fn changes(ui: &mut egui::Ui, w: &mut Window) {
         }
         failed(ui, Some(e));
     }
+    incomplete(
+        ui,
+        w,
+        "bom_diff",
+        "Some BOMs couldn't be read whole, so changes may be missing:",
+    );
     let all = w.changes.value.clone().unwrap_or_default();
-    if all.is_empty() && w.changes.value.is_some() {
+    if all.is_empty() && w.changes.value.is_some() && !w.short.contains_key("bom_diff") {
         ui.weak("No changes since HEAD.");
     }
     egui::ScrollArea::vertical()
@@ -1582,6 +1621,12 @@ fn eco(ui: &mut egui::Ui, w: &mut Window, copy: &mut Option<String>) {
                 }
             }
         }
+        incomplete(
+            ui,
+            w,
+            "impact",
+            "Some BOMs couldn't be read whole, so a parent may be missing:",
+        );
         if let Some(imp) = w.impact.value.as_ref()
             && imp.iter().any(|i| !i.parents.is_empty())
         {

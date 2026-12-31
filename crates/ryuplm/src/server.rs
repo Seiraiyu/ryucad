@@ -169,7 +169,9 @@ pub fn answer(
     if logged {
         ryu_session::activity::keep_found_under(session.root());
     }
+    let reads = ryu_session::activity::ReadsOnly::begin(session.root(), writes);
     let result = dispatch(session, live.as_deref_mut(), me, req);
+    reads.end::<Plm>(&method);
     let found = logged.then(|| ryu_session::activity::take_found(session.root()));
     // What the write's own check found that it didn't make is a change
     // from outside, as a check before the request would have said.

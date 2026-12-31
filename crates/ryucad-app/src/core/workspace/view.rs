@@ -434,12 +434,7 @@ impl Workspace {
         self.view.measure.set(true);
         self.view.measure.open_spec(spec);
         self.measure_now();
-        let refs: Vec<String> = spec["picks"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(|p| p.as_str().or_else(|| p["ref"].as_str()).map(str::to_owned))
-            .collect();
+        let refs = crate::core::measures::picks(spec);
         if !refs.is_empty() {
             self.select(refs, ryucad::live::SelectMode::Replace);
         }

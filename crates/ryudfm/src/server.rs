@@ -158,7 +158,9 @@ pub fn answer(
         }
         _ => None,
     };
+    let reads = ryu_session::activity::ReadsOnly::begin(session.root(), req.mutates());
     let result = dispatch(session, live.as_deref_mut(), me, req);
+    reads.end::<Dfm>(&method);
     let found = files_before
         .as_ref()
         .map(|_| ryu_session::activity::take_found(session.root()));

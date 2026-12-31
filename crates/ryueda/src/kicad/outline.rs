@@ -79,6 +79,23 @@ fn contour(loop_: &[Piece]) -> Contour {
     Contour { start, edges }
 }
 
+/// The one closed loop `pieces` make, in any order and either way round;
+/// `None` where they leave a gap or make several.
+pub(super) fn closed(mut pieces: Vec<Piece>) -> Option<Contour> {
+    let mut chain = vec![pieces.pop()?];
+    while !pieces.is_empty() {
+        let end = chain.last()?.b;
+        let j = pieces
+            .iter()
+            .position(|p| near(p.a, end) || near(p.b, end))?;
+        let p = pieces.swap_remove(j);
+        let mut p = if near(p.a, end) { p } else { p.reversed() };
+        p.a = end;
+        chain.push(p);
+    }
+    (chain.len() > 1 && near(chain.last()?.b, chain[0].a)).then(|| contour(&chain))
+}
+
 fn mm2(n: &Sexpr, name: &str, notes: &mut Notes) -> Result<Point> {
     point_of(n, name, notes)
 }

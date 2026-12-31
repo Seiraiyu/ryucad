@@ -143,17 +143,20 @@ fn frames<T>(h: &mut Harness<'static, T>, done: impl Fn(&T) -> bool, seen: impl 
     }
 }
 
-/// One test, so the preferences each variant sets and the window's user
-/// name stay this test's alone.
+/// The preferences a test sets and the window's user name are the whole
+/// process's: one test at a time.
+static ALONE: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 #[test]
 fn the_window_and_the_icon_sheet_look_as_they_did() {
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
     let Some((adapter, _, _)) = gpu() else {
         return;
     };
     let info = adapter.get_info();
     let lavapipe = format!("{} {}", info.name, info.driver).contains("llvmpipe");
     // The window's name is the OS user's: the same in every picture.
-    // SAFETY: set before any window reads it, in this binary's one test.
+    // SAFETY: set before any window reads it, the tests one at a time.
     unsafe { std::env::set_var("USER", "dana") };
     // The sample, as Open sample… writes it.
     let p = Project::named("sample");
@@ -420,4 +423,268 @@ fn the_window_and_the_icon_sheet_look_as_they_did() {
         |a| format!("idle {}", a.opened().ws.idle()),
     );
     looks_as_it_did(lavapipe, &drawn_afresh(&mut h), "drawings");
+}
+
+/// Explode, Section, Motion and Measures (ryucad 59.C) over two bolts,
+/// one sliding into the other: each tile with all it can hold, in Direct
+/// edit, Drafting light. Only the tile is the picture.
+#[test]
+fn the_four_view_panels_look_as_they_did() {
+    use egui_kittest::kittest::Queryable;
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((adapter, _, _)) = gpu() else {
+        return;
+    };
+    let info = adapter.get_info();
+    let lavapipe = format!("{} {}", info.name, info.driver).contains("llvmpipe");
+    // SAFETY: set before any window reads it, the tests one at a time.
+    unsafe { std::env::set_var("USER", "dana") };
+    let p = common::two_bolts();
+    let steps = r#"[{"instances": ["b1", "b2"], "translate": [0, 0, 30]},
+        {"instances": ["b2", "washer"], "translate": [0, "-5 mm", "12.5 mm"]},
+        {"instances": ["b2"], "rotate": {"axis": [0, 0, 1], "angle": "90 deg"}}]"#;
+    p.ok(&["explode", "save", "frame", "apart", "--steps", steps]);
+    let lifted = r#"[{"instances": ["b2"], "translate": [0, 0, 30]}]"#;
+    p.ok(&["explode", "save", "frame", "lifted", "--steps", lifted]);
+    let drives = r#"[{"instances": ["b2"],
+        "translate": {"direction": [-1, 0, 0], "from": "0 mm", "to": "40 mm"},
+        "rotate": {"axis": {"origin": [40, 0, 0], "direction": [0, 0, 1]}, "from": "0 deg", "to": "45 deg"}}]"#;
+    p.ok(&[
+        "motion", "save", "frame", "slam", "--steps", "11", "--drives", drives,
+    ]);
+    let (b1, b2) = ("frame/b1", "frame/b2");
+    for (name, more) in [
+        ("Between the shanks", &["--min", "30", "--max", "36"][..]),
+        ("Room for a washer", &["--min", "35"]),
+        ("Pitch", &[]),
+    ] {
+        p.ok(&[&["measures", "save", b1, b2, "--name", name][..], more].concat());
+    }
+    for (key, value) in [
+        ("ui.style", "drafting"),
+        ("ui.theme", "light"),
+        ("ui.contrast", "normal"),
+        ("ui.layout", "{}"),
+    ] {
+        p.ok(&["config", "set", key, value]);
+    }
+    let root = p.root.clone();
+    let mut h = Harness::builder()
+        .with_size(egui::vec2(1600.0, 1000.0))
+        .wgpu()
+        .build_eframe(move |cc| App::open(&cc.egui_ctx, Some(&root), ryucad()));
+    let idle = |h: &mut Harness<'static, App>, done: &dyn Fn(&App) -> bool| {
+        frames(
+            h,
+            |a| matches!(&a.screen, Screen::Opened(o) if o.ws.idle()) && done(a),
+            |_| "a panel never had what it shows".into(),
+        );
+    };
+    idle(&mut h, &|a| a.opened().ws.model.meshes.len() >= 2);
+    (h.state_mut().opened_mut().ws).set_mode(ryucad_app::core::modes::Mode::Edit);
+    let press = |h: &mut Harness<'static, App>, label: &str| {
+        for _ in 0..40 {
+            h.step();
+            if h.query_by_label(label).is_some() {
+                break;
+            }
+        }
+        h.get_by_label(label).click();
+        h.run_steps(2);
+    };
+    for (id, first) in [
+        ("explode", "Exploded views, "),
+        ("section", "Cutting planes, "),
+        ("motion", "Motions, "),
+        ("measures", "Saved measurements, "),
+    ] {
+        ryucad_app::ui::shell::open(&mut h.state_mut().opened_mut().tiles, id);
+        match id {
+            "explode" => {
+                press(&mut h, "apart");
+                let shown = |a: &App| a.opened().ws.assembly.explodes.shown.is_some();
+                idle(&mut h, &shown);
+            }
+            "section" => {
+                let ws = &mut h.state_mut().opened_mut().ws;
+                ws.show_explode(None, None, true);
+                let planes = [([0.0, 0.0, 1.0], 0.012), ([0.0, 0.6, 0.8], -0.0025)];
+                ws.set_sections(
+                    (planes.iter())
+                        .map(|(n, d)| {
+                            let p = ryucad::section::Plane::new([0.0; 3], *n).unwrap();
+                            p.with_offset(*d)
+                        })
+                        .collect::<Vec<_>>(),
+                );
+                idle(&mut h, &|a| a.opened().ws.view.sections.planes.len() == 2);
+            }
+            "motion" => {
+                press(&mut h, "slam");
+                idle(&mut h, &|a| a.opened().ws.assembly.motions.frames_current());
+                press(&mut h, "Sweep");
+                let swept = |a: &App| {
+                    let w = a.opened().ws.assembly.motions.sweep.as_ref();
+                    w.is_some_and(|w| w.loaded)
+                };
+                idle(&mut h, &swept);
+                h.state_mut().opened_mut().ws.jump_motion(0.5);
+            }
+            _ => {
+                // It opens in the short row at the window's foot.
+                h.set_size(egui::vec2(1000.0, 2000.0));
+                let row = "Room for a washer, 34 mm, × at least 35";
+                press(&mut h, row);
+            }
+        }
+        h.event(egui::Event::PointerGone);
+        for _ in 0..20 {
+            h.step();
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        idle(&mut h, &|_| true);
+        let img = drawn_afresh(&mut h);
+        // From its first heading, as wide as its tile.
+        let head = h.get_by(|n| n.label().is_some_and(|l| l.starts_with(first)));
+        let head = head.rect();
+        let (x, y) = (head.left().floor() as u32, head.top().floor() as u32);
+        let (wide, high) = (head.width() as u32, 480.min(img.height() - y - 30));
+        let tile = image::imageops::crop_imm(&img, x, y, wide, high).to_image();
+        looks_as_it_did(lavapipe, &tile, &format!("panel-{id}"));
+    }
+}
+
+/// Every piece a panel is made of (`ryu_app::panel`, ryucad 59.C) in each
+/// of its states, in a column as wide as the window's right one.
+fn pieces(ui: &mut egui::Ui) {
+    use ryu_app::panel::table::{Action, Cell, Column, Kept, Kind, Line, Table, Tone};
+    use ryu_app::panel::{self, Ends, Item, Mark, Pairs};
+    use ryucad_app::ui::icon::Icon;
+    panel::strip(ui, Some(Icon::EXPLODE), "Exploded views", "rig");
+    panel::section(ui, |ui| {
+        let item = |name, on, refused| Item { name, on, refused };
+        panel::choice(
+            ui,
+            [
+                item("bottom_off", true, None),
+                item("front_off", false, None),
+                item("broken", false, Some("step 1 names nothing")),
+            ],
+        );
+    });
+    panel::strip(ui, None, "Position", "frame 61 of 120");
+    panel::section(ui, |ui| {
+        let bad = ui.visuals().error_fg_color;
+        let marks = [0.78, 0.84, 0.9].map(|at| Mark {
+            at,
+            colour: bad,
+            width: 1.5,
+        });
+        let ends = Ends {
+            from: "Start",
+            to: "End",
+            value: "50%",
+            spoken: "how far",
+            marks: &marks,
+        };
+        panel::slider(ui, &mut 0.5, ends);
+        ui.add(ryu_app::buttons::main(true, "Play"));
+    });
+    panel::strip(ui, None, "Plane 1", "XY");
+    panel::section(ui, |ui| {
+        let pairs = Pairs::new(ui);
+        pairs.text(ui, "Status", "read only");
+        for (label, new) in [("Offset (mm)", false), ("Azimuth (°)", true)] {
+            pairs.field(ui, label, new, |ui| {
+                let mut text = "12".to_owned();
+                let r = ui.add(egui::TextEdit::singleline(&mut text).desired_width(80.0));
+                r.widget_info(|| egui::WidgetInfo::labeled(egui::Role::TextInput, true, label));
+                r
+            });
+        }
+        panel::chip(ui, "rig/lid#e1");
+    });
+    panel::strip(ui, None, "Steps", "5");
+    let columns = [
+        Column::new("#", Kind::Number),
+        Column::new("Moves", Kind::Name),
+        Column::new("Range", Kind::Text),
+        Column::new("By (mm)", Kind::Number),
+    ];
+    let mut kept = Kept::default();
+    kept.keep(0, || {
+        let row = |k: &str, moves: &str, range: Cell, by: &str| {
+            Line::new([Cell::from(k), Cell::from(moves), range, Cell::from(by)])
+        };
+        let good = Cell::from("✓ 1 to 2").tone(Tone::Good);
+        let bad = Cell::from("× over 3").tone(Tone::Bad);
+        let old = Cell::from("outdated").tone(Tone::Warning);
+        let weak = Cell::from("none").tone(Tone::Weak);
+        let long = "a name far too long for its column";
+        let mut out = vec![
+            row("1", "br1–br4", good, "Z −45"),
+            row("2", long, bad, "Y −120"),
+            row("3", "top, gone", old, "90° about Z"),
+            row("4", "base", weak.clone(), "X +12.5"),
+            row("5", "was", weak, "0"),
+        ];
+        out[2].mark = Some((Tone::Warning, "names gone".into()));
+        out[4].greyed = true;
+        out
+    });
+    let actions = [Action {
+        icon: Icon::X,
+        name: &|k| format!("Remove step {}", k + 1),
+        note: "",
+    }];
+    Table::new("steps", &columns)
+        .actions(&actions)
+        .pick(Some(3))
+        .show(ui, &mut kept);
+    panel::buttons(ui, |ui| {
+        let _ = ui.button("Collapse");
+        ui.add_enabled(false, egui::Button::new("Add step"));
+    });
+    panel::strip(ui, None, "Nothing yet", "");
+    let how = "Show an assembly to explode it.";
+    let cli = Some("ryucad explode save");
+    panel::empty(ui, Icon::EXPLODE, "No assembly shown", how, cli, |_| {});
+}
+
+#[test]
+fn the_panel_pieces_look_as_they_did() {
+    use ryucad_app::ui::style::{self, Contrast, Look};
+    let _alone = ALONE.lock().unwrap_or_else(|e| e.into_inner());
+    let Some((adapter, _, _)) = gpu() else {
+        return;
+    };
+    let info = adapter.get_info();
+    let lavapipe = format!("{} {}", info.name, info.driver).contains("llvmpipe");
+    for (dark, contrast, name) in [
+        (false, "normal", "light"),
+        (true, "normal", "dark"),
+        (false, "high", "high-light"),
+        (true, "high", "high-dark"),
+    ] {
+        let (look, contrast) = (Look::parse("drafting"), Contrast::parse(contrast));
+        let mut h = Harness::builder()
+            .with_size(egui::vec2(300.0, 720.0))
+            .wgpu()
+            .build_ui(move |ui| {
+                ryucad_app::ui::fonts::install(ui.ctx());
+                style::apply(ui.ctx(), look, contrast);
+                ui.ctx().set_theme(match dark {
+                    true => egui::Theme::Dark,
+                    false => egui::Theme::Light,
+                });
+                egui::Frame::new()
+                    .fill(style::rgb(look.colours(dark, contrast).app))
+                    .show(ui, |ui| {
+                        ui.set_min_size(ui.available_size());
+                        ryu_app::panel::stack(ui, pieces);
+                    });
+            });
+        h.run_steps(3);
+        looks_as_it_did(lavapipe, &drawn_afresh(&mut h), &format!("panels-{name}"));
+    }
 }
