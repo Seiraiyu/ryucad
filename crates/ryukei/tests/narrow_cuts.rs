@@ -135,7 +135,9 @@ fn a_needle_grazing_a_cone_is_cut_where_it_enters() {
 }
 
 /// A bore through a cone's side beside its axis (seed 941 of #2583's
-/// survey): its cut is an oval 0.23 m long.
+/// survey): its cut is an oval 0.23 m long. Turned about its own axis the
+/// bore is the same solid, but the cut is traced from elsewhere: at 15
+/// degrees and at 330 v0.13.7 gave the whole cone back.
 #[test]
 fn a_bore_leaning_over_in_a_cone_is_not_lost() {
     let (big, r) = (0.051096800203035767, 0.0012068676585803445);
@@ -146,27 +148,39 @@ fn a_bore_leaning_over_in_a_cone_is_not_lost() {
         .0;
     let middle = Rigid::translation(Vector3::new(0.0, 0.0, -len / 2.0));
     let rod = primitive::cylinder(OpKey(5), r, len, &middle).unwrap().0;
-    let place = placed(
-        [big, 0.0, 0.0],
-        [0.7745661839611685, 0.25514226217125574, -0.5787483500779657],
+    for x in [
         [
             -0.6324928668877091,
             0.31245343421761507,
             -0.7087493384700865,
         ],
-    );
-    let back = place.inverse();
-    let in_rod = |p: Point3| {
-        let q = back.apply_point(p);
-        (r - (q.x * q.x + q.y * q.y).sqrt()).min(len / 2.0 - q.z.abs())
-    };
-    let points = about(&place.then_after(&middle), [0.0, len], |_| r, 400);
-    right(
-        &cone,
-        &rod,
-        place,
-        [&|p| in_cone(base, tall, p - down), &in_rod],
-        1e-6,
-        &points,
-    );
+        // Turned 15 degrees.
+        [-0.6109411950704521, 0.5386333785912858, -0.5801938810718573],
+        // Turned 330 degrees.
+        [
+            -0.5477548904372053,
+            -0.1869211252834166,
+            -0.8154906945667171,
+        ],
+    ] {
+        let place = placed(
+            [big, 0.0, 0.0],
+            [0.7745661839611685, 0.25514226217125574, -0.5787483500779657],
+            x,
+        );
+        let back = place.inverse();
+        let in_rod = |p: Point3| {
+            let q = back.apply_point(p);
+            (r - (q.x * q.x + q.y * q.y).sqrt()).min(len / 2.0 - q.z.abs())
+        };
+        let points = about(&place.then_after(&middle), [0.0, len], |_| r, 400);
+        right(
+            &cone,
+            &rod,
+            place,
+            [&|p| in_cone(base, tall, p - down), &in_rod],
+            1e-6,
+            &points,
+        );
+    }
 }

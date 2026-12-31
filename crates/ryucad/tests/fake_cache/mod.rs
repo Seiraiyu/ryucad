@@ -29,6 +29,9 @@ pub struct State {
     pub fail: Option<u16>,
     /// Wait this long before answering.
     pub delay: Duration,
+    /// Reads (all but `PUT`s, counted from 0 as they come) never answered,
+    /// their connections held open: a client only learns by timing out.
+    pub mute: std::ops::Range<usize>,
     /// Flip a payload byte of every entry served.
     pub garble: bool,
     /// Answer `has` with each held name twice (a server that does is
@@ -55,6 +58,7 @@ impl Fake {
             anonymous_read: false,
             fail: None,
             delay: Duration::ZERO,
+            mute: 0..0,
             garble: false,
             has_twice: false,
             max_entry: 256 << 20,
@@ -169,11 +173,19 @@ fn answer(
     auth: Option<&str>,
     body: Vec<u8>,
 ) -> (u16, Vec<u8>) {
-    let (delay, fail) = {
+    let (delay, fail, mute) = {
         let mut s = state.lock().unwrap();
+        let nth = s.seen.iter().filter(|(m, _)| m != "PUT").count();
         s.seen.push((method.to_owned(), path.to_owned()));
-        (s.delay, s.fail)
+        let mute = method != "PUT" && s.mute.contains(&nth);
+        (s.delay, s.fail, mute)
     };
+    if mute {
+        // Until the test's process ends.
+        loop {
+            std::thread::sleep(Duration::from_secs(3600));
+        }
+    }
     std::thread::sleep(delay);
     if let Some(code) = fail {
         return (code, Vec::new());
