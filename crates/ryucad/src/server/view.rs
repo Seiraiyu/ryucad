@@ -39,10 +39,13 @@ pub(crate) fn mesh_pending(
         // Each body once, before anything is copied: a root places
         // 100,000 occurrences of 10,000 bodies.
         let mut seen = BTreeSet::new();
-        let items = model
-            .occurrences
-            .iter()
-            .filter(|o| only.is_none_or(|w| w.contains(&crate::assembly::path_text(&o.path))))
+        // A path that places nothing is the request's to refuse.
+        let chosen = match only {
+            Some(w) => model.at_paths(w).ok()?,
+            None => model.occurrences.iter().collect(),
+        };
+        let items = chosen
+            .into_iter()
             .flat_map(|o| &o.solids)
             .filter(|s| seen.insert(s.built.hash.clone()))
             .filter(|s| !session.caches().meshes().has(&s.built.hash, quality))
@@ -291,25 +294,17 @@ fn assembly_meshes(
     quality: mesh::Quality,
 ) -> Result<(Labelled, Vec<Value>)> {
     let model = session.model(pid, &crate::doc::assembly::Rev::Working)?;
-    let mut found = BTreeSet::new();
-    let chosen: Vec<&crate::assembly::Occurrence> = model
-        .occurrences
-        .iter()
-        .filter(|o| {
-            only.is_none_or(|w| {
-                let path = crate::assembly::path_text(&o.path);
-                w.contains(&path) && found.insert(path)
-            })
-        })
-        .collect();
-    if let Some(p) = only.and_then(|w| w.iter().find(|p| !found.contains(*p))) {
-        return Err(Error::new(
-            Code::NotFound,
-            format!("no occurrence {p} in assembly {pid}"),
-        )
-        .with("part", pid)
-        .with("occurrence", p));
-    }
+    let chosen: Vec<&crate::assembly::Occurrence> = match only {
+        Some(w) => model.at_paths(w).map_err(|p| {
+            Error::new(
+                Code::NotFound,
+                format!("no occurrence {p} in assembly {pid}"),
+            )
+            .with("part", pid)
+            .with("occurrence", p)
+        })?,
+        None => model.occurrences.iter().collect(),
+    };
     let mut seen = std::collections::BTreeSet::new();
     let mut solids: Vec<(String, &Id, &crate::assembly::Solid)> = Vec::new();
     for o in &chosen {

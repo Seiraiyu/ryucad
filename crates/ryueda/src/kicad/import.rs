@@ -432,7 +432,8 @@ enum Found {
 /// Where a model's file is, by KiCad's path: a `${NAME}` path under each
 /// place `vars` gives the name (ryueda 22.C), a relative one beside the
 /// `.pretty` folder then each given folder, an absolute one itself; and
-/// `<Lib>.3dshapes/<file>` in a `.3dshapes` folder given itself.
+/// `<Lib>.3dshapes/<file>` in a `.3dshapes` folder given itself, as a path
+/// or to `--models`.
 fn find_model(
     m: &ModelRef,
     pretty_dir: Option<&Path>,
@@ -473,6 +474,14 @@ fn find_model(
         .collect();
     if let Some((folder, file)) = rel.rsplit_once('/') {
         let folder = folder.rsplit('/').next().unwrap_or(folder);
+        // `--models` given that library's folder itself (#2213), before the
+        // environment's places, as every folder it names is.
+        let own = |d: &&PathBuf| {
+            folder.ends_with(".3dshapes") && d.file_name().is_some_and(|n| n == folder)
+        };
+        for d in vars.given.iter().filter(own).rev() {
+            candidates.insert(0, (d.join(file), From::Given));
+        }
         for sh in &s.shapes {
             if sh.file_name().is_some_and(|n| n == folder) {
                 candidates.push((sh.join(file), From::Given));

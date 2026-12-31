@@ -46,7 +46,7 @@ impl Who {
     pub fn name(&self) -> &str {
         match self {
             Who::Agent { name, .. } | Who::Human { name, .. } => name,
-            Who::External => "external",
+            Who::External => "outside ryucad",
         }
     }
 }
@@ -64,6 +64,8 @@ pub struct Row {
     pub features: bool,
     pub undo: bool,
     pub redo: bool,
+    /// It was undone since.
+    pub undone: bool,
 }
 
 /// One participant's entries in a row, newest first.
@@ -105,6 +107,15 @@ pub fn runs(entries: &[Value], only: Option<&str>) -> Vec<Run> {
 pub const CHIPS: usize = 8;
 
 impl Row {
+    /// What it did, for its button: `edited bracket/base`.
+    pub fn said(&self) -> String {
+        match self.chips.as_slice() {
+            [] => self.what.clone(),
+            [one] => format!("{} {one}", self.what),
+            [one, rest @ ..] => format!("{} {one} and {} more", self.what, rest.len()),
+        }
+    }
+
     /// The chips the entry shows, and how many more it has.
     pub fn shown_chips(&self) -> (&[String], usize) {
         let n = self.chips.len().min(CHIPS);
@@ -175,6 +186,7 @@ fn row(e: &Value) -> Row {
         features: are_features,
         undo: crate::core::activity::can_undo(e),
         redo: crate::core::activity::can_redo(e),
+        undone: !e["undone_by"].is_null(),
     }
 }
 
@@ -239,7 +251,7 @@ mod tests {
         assert_eq!(
             shape,
             [
-                ("external", vec!["changed on disk"]),
+                ("outside ryucad", vec!["changed on disk"]),
                 ("agent", vec!["edited", "added", "set parameters"]),
                 ("reviewer", vec!["moved"]),
             ]

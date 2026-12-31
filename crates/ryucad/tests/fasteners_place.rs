@@ -675,6 +675,165 @@ fn a_hundred_hole_pattern_places_one_seed_and_the_bom_counts_a_hundred() {
     assert_eq!(bom_count(&mut s, "acme-m3-l6"), 100);
 }
 
+/// `top` (40 × 20 × 5, counterbored for an ISO 4762 M3 at (10, 10) and,
+/// by a pattern, at (30, 10)) over two 20 mm square bases, each tapped as
+/// `taps` says.
+fn two_bases(s: &mut Session, taps: [&str; 2]) {
+    let cbore = spec("CBORE ISO4762 M3 THRU");
+    plate(s, "top", [40.0, 20.0, 5.0], [10.0, 10.0], cbore);
+    must(
+        s,
+        "feature.add",
+        json!({"part": "top", "type": "pattern", "id": "row", "features": ["h"],
+               "direction": "x", "spacing": 20, "count": 2}),
+    );
+    frame(s);
+    for (id, tap, x) in [("left", taps[0], 0.0), ("right", taps[1], 20.0)] {
+        plate(s, id, [20.0, 20.0, 10.0], [10.0, 10.0], spec(tap));
+        place(s, &id[..1], id, [x, 0.0, 0.0], true);
+    }
+    place(s, "t", "top", [0.0, 0.0, 10.0], false);
+}
+
+/// `two_bases` placed with ACME screws at `lengths`: each stack its own,
+/// with no pattern following a seed, and each screw's length in mm.
+fn placed_apart(taps: [&str; 2], lengths: &[&str]) -> Vec<f64> {
+    let (dir, mut s) = project();
+    two_bases(&mut s, taps);
+    write_table(dir.path(), &table_of(2, Some(lengths)));
+    let v = place_all(&mut s, json!({"screw": "ACME"})).unwrap();
+    let placed = v["placed"].as_array().unwrap();
+    assert_eq!(placed.len(), 2, "{v}");
+    for p in placed {
+        assert_eq!((&p["count"], &p["follows"]), (&json!(1), &Value::Null));
+    }
+    let list = must(&mut s, "feature.list", json!({"part": "frame"}));
+    let of = |kind: &str| {
+        let all = list["features"].as_array().unwrap();
+        all.iter().filter(|f| f["type"] == kind).count()
+    };
+    assert_eq!(of("instance_pattern"), 0, "{list}");
+    assert_eq!(of("instance"), 5, "three plates and two screws: {list}");
+    assert_eq!(findings(&mut s), json!([]));
+    let mut mm: Vec<f64> = placed
+        .iter()
+        .map(|p| p["length_mm"].as_f64().unwrap())
+        .collect();
+    mm.sort_by(f64::total_cmp);
+    mm
+}
+
+/// #1935: a pattern's copies over holes that differ aren't one stack
+/// followed, though one length suits both.
+#[test]
+fn a_patterns_joints_through_unlike_holes_are_placed_apart() {
+    let mm = placed_apart(
+        [
+            "M3x0.5-6H 6 DEEP, DRILL 8 DEEP 118DEG",
+            "M3x0.5-6H 6 DEEP, DRILL 9 DEEP 118DEG",
+        ],
+        &["6 mm", "8 mm"],
+    );
+    assert_eq!(mm.len(), 2);
+    assert!(mm.iter().all(|l| (l - 6.0).abs() < 1e-9), "{mm:?}");
+}
+
+/// #1935: nor are copies whose holes span the same but whose screws
+/// differ. Over 1.6 mm of grip, the 6 mm thread takes a screw of 4.6 mm or
+/// more; the 2.6 mm one, shorter than a diameter, takes 4.2 mm alone.
+#[test]
+fn a_patterns_joints_of_unlike_lengths_are_placed_apart() {
+    let mm = placed_apart(
+        [
+            "M3x0.5-6H 6 DEEP, DRILL 8 DEEP 118DEG",
+            "M3x0.5-6H 2.6 DEEP, DRILL 8 DEEP 118DEG",
+        ],
+        &["4.2 mm", "6 mm"],
+    );
+    assert!((mm[0] - 4.2).abs() < 1e-9, "{mm:?}");
+    assert!((mm[1] - 6.0).abs() < 1e-9, "{mm:?}");
+}
+
+/// #1935: a stack in the plates' side faces, along their y: its mate's
+/// offset is turned about z and then y, and is the frame its instance is
+/// placed at.
+#[test]
+fn a_stack_in_a_side_face_is_turned_to_it() {
+    let (dir, mut s) = project();
+    frame(&mut s);
+    for (id, thick, hole, at) in [
+        (
+            "base",
+            10.0,
+            "M3x0.5-6H 6 DEEP, DRILL 8 DEEP 118DEG",
+            [0.0, 0.0, 0.0],
+        ),
+        ("top", 5.0, "CBORE ISO4762 M3 THRU", [0.0, 10.0, 0.0]),
+    ] {
+        must(&mut s, "part.create", json!({"part": id}));
+        for f in [
+            json!({"type": "box", "id": "b", "params": {"x": 20.0, "y": thick, "z": 20.0}}),
+            json!({"type": "point", "id": "c", "by": "coordinates",
+                   "coordinates": [8.0, thick, 12.0]}),
+            json!({"type": "hole", "id": "h", "targets": ["b"], "spec": hole,
+                   "places": {"a": {"at": format!("{id}/c")}}}),
+        ] {
+            let mut f = f;
+            f["part"] = json!(id);
+            must(&mut s, "feature.add", f);
+        }
+        place(&mut s, &id[..1], id, at, id == "base");
+    }
+    table(dir.path());
+    let v = place_all(&mut s, json!({})).unwrap();
+    let screw = v["placed"][0]["pieces"][0]["instance"]
+        .as_str()
+        .unwrap_or_else(|| panic!("a screw in {v}"))
+        .to_owned();
+    let numbers = |v: &Value| -> Vec<f64> {
+        let one = |x: &Value| match x.as_str() {
+            Some(t) => t.split(' ').next().unwrap().parse().unwrap(),
+            None => x.as_f64().unwrap(),
+        };
+        v.as_array().unwrap().iter().map(one).collect()
+    };
+    // As the files hold them.
+    let file = |id: &str| -> Value {
+        let at = snapshot(dir.path());
+        let end = format!("/{id}.json");
+        let (_, text) = at.iter().find(|(k, _)| k.ends_with(&end)).unwrap();
+        serde_json::from_slice(text).unwrap()
+    };
+    let (instance, mate) = (file(&screw), file(&format!("{screw}-mate")));
+    let (at, offset) = (&instance["pose"], &mate["a"]["offset"]);
+    assert_eq!(mate["a"]["instance"], json!(["t"]), "{mate}");
+    // `t` is `top` moved 10 mm along y; the offset is in mm, a pose in m.
+    let (o, p) = (numbers(&offset["origin"]), numbers(&at["origin_m"]));
+    for (k, by) in [0.0, 10.0, 0.0].iter().enumerate() {
+        assert!((o[k] + by - p[k] * 1e3).abs() < 1e-6, "{instance} {mate}");
+    }
+    let turns = offset["rotate"].as_array().unwrap();
+    assert_eq!(
+        turns.iter().map(|t| &t["about"]).collect::<Vec<_>>(),
+        ["z", "y"]
+    );
+    let angle = |k: usize| {
+        let t = turns[k]["angle"].as_str().unwrap();
+        let t = t.strip_suffix(" deg").unwrap();
+        t.parse::<f64>().unwrap().to_radians()
+    };
+    let [(sf, cf), (st, ct)] = [angle(0), angle(1)].map(ryukei::math::sin_cos);
+    let near = |got: Vec<f64>, want: [f64; 3]| {
+        let off = got.iter().zip(want).map(|(a, b)| (a - b).abs());
+        assert!(off.fold(0.0, f64::max) < 1e-9, "{got:?} is not {want:?}");
+    };
+    // The head looks out of `top`'s far side; both axes are the offset's.
+    near(numbers(&at["z"]), [0.0, 1.0, 0.0]);
+    near(numbers(&at["z"]), [cf * st, sf * st, ct]);
+    near(numbers(&at["x"]), [cf * ct, sf * ct, -st]);
+    assert_eq!(findings(&mut s), json!([]));
+}
+
 // Task 22: undo, dry run, the same bytes twice and plates moved.
 
 fn call_live(s: &mut Session, live: &mut ryucad::live::Live, m: &str, p: Value) -> Value {
