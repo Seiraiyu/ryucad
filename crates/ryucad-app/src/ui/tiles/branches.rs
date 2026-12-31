@@ -242,11 +242,13 @@ pub fn branch_dialogs(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect)
                 if r.clicked() {
                     go = true;
                 }
-                if c.busy {
-                    ui.spinner();
-                }
                 if ui.button("Cancel").clicked() {
                     cancel = true;
+                }
+                // Last, so it comes and goes without moving Cancel from
+                // under a press (#2195).
+                if c.busy {
+                    ui.spinner();
                 }
             });
         });
