@@ -114,7 +114,7 @@ pub fn textconv_named(bytes: &[u8], names: &BTreeMap<String, String>) -> Vec<u8>
                     let name = own.get(id).cloned().unwrap_or_else(|| named(id));
                     lines.push(format!(
                         "dependency {name} = {id} {} (path {:?})",
-                        ryu_doc::address::masked(d["url"].as_str().unwrap_or_default()),
+                        ryu_doc::address::noted(d["url"].as_str().unwrap_or_default(), "ryucad"),
                         d["path"].as_str().unwrap_or_default()
                     ));
                 }
@@ -140,7 +140,7 @@ pub fn textconv_named(bytes: &[u8], names: &BTreeMap<String, String>) -> Vec<u8>
                         .collect();
                     let mut line = format!(
                         "project {name} = {id} {} (path {:?}) on {}",
-                        ryu_doc::address::masked(p["url"].as_str().unwrap_or_default()),
+                        ryu_doc::address::noted(p["url"].as_str().unwrap_or_default(), "ryucad"),
                         p["path"].as_str().unwrap_or_default(),
                         p["release_branch"].as_str().unwrap_or_default()
                     );
@@ -1601,7 +1601,7 @@ fn unit(files: &Files) -> crate::units::Unit {
 /// A file's JSON, or `None` when it is missing or unreadable.
 fn json_at(files: &Files, path: &str) -> Option<Value> {
     let text = std::str::from_utf8(files.get(path)?).ok()?;
-    serde_json::from_str(text).ok()
+    crate::doc::canonical::parse(text).ok()
 }
 
 /// `added`, `removed`, `changed` or `same`, for something on either side.
@@ -1634,6 +1634,11 @@ fn changes(at: &str, a: Option<&Value>, b: Option<&Value>, out: &mut Vec<Value>)
             }
             if let Some(b) = b {
                 c["to"] = b.clone();
+            }
+            if let (Some(a), Some(b)) = (a, b)
+                && let Some(note) = ryu_doc::address::credential_changed(at, a, b)
+            {
+                c["note"] = json!(note);
             }
             out.push(c);
         }
@@ -4179,6 +4184,41 @@ mod tests {
         let width =
             |s: &Value| s["box_m"][1][0].as_f64().unwrap() - s["box_m"][0][0].as_f64().unwrap();
         assert!(width(&flat["to"]) < width(&flat["from"]), "{flat}");
+    }
+
+    /// #2687: a change of the credential in an address alone is said, and
+    /// neither side's is shown, though neither is this project's own.
+    #[test]
+    fn a_change_of_a_credential_alone_is_said_and_not_shown() {
+        let side = |password: &str| {
+            let url = format!("ssh://git:{password}@diff.example.invalid/a.git");
+            let v =
+                json!({"format": 1, "kind": "ryucad.project", "dependencies": {"x": {"url": url}}});
+            Files::from([(
+                crate::doc::project::MANIFEST.to_owned(),
+                v.to_string().into_bytes().into(),
+            )])
+        };
+        let (a, b) = (side("s3cret-one"), side("s3cret-two"));
+        let v =
+            super::structural(&a, &b, &Options::default(), &Releases::default())["manifest"].take();
+        let c = &v["changes"][0];
+        assert_eq!(c["at"], "/dependencies/x/url", "{v}");
+        assert_eq!(
+            c["note"],
+            "the credential in the address changed; neither one is shown"
+        );
+        let said = ryu_session::rpc::rpc_response(json!(1), &Ok(v));
+        assert!(!said.contains("s3cret"), "{said}");
+        // `git diff` is given one side at a time: it says where to look.
+        let text = |f: &Files| {
+            String::from_utf8(super::textconv(&f[crate::doc::project::MANIFEST])).unwrap()
+        };
+        assert_eq!(text(&a), text(&b));
+        for t in [text(&a), text(&b)] {
+            assert!(t.contains("ssh://git:***@") && !t.contains("s3cret"), "{t}");
+            assert!(t.contains("credential hidden; `ryucad diff` says"), "{t}");
+        }
     }
 
     #[test]

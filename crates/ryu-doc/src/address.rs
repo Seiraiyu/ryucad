@@ -8,6 +8,7 @@
 //! short `[user@]host:path`, or a path.
 
 use crate::error::{Code, Error};
+use serde_json::Value;
 use std::borrow::Cow;
 use std::collections::BTreeMap;
 use std::sync::RwLock;
@@ -128,6 +129,45 @@ pub fn warning(url: &str) -> Option<Error> {
 /// write for it.
 static MET: RwLock<BTreeMap<String, String>> = RwLock::new(BTreeMap::new());
 
+/// [`note`]s every address in `v`, a file read as JSON, if it is a
+/// product's manifest or lock: this project's, or another revision's or
+/// side's in a diff or a merge, whose conflicts hold values of their own.
+pub(crate) fn note_file(v: &Value) {
+    let kind = v.get("kind").and_then(Value::as_str).unwrap_or_default();
+    if kind.ends_with(".project") || kind.ends_with(".lock") {
+        note_in("", v);
+    }
+}
+
+fn note_in(key: &str, v: &Value) {
+    match v {
+        Value::String(s) if key == "url" || held(s).is_some() => note(s),
+        Value::Array(a) => a.iter().for_each(|x| note_in(key, x)),
+        Value::Object(o) => o.iter().for_each(|(k, x)| note_in(k, x)),
+        _ => {}
+    }
+}
+
+/// What to say of a change at the pointer `at` of a manifest, from `a` to
+/// `b`, that looks like none once both are masked.
+pub fn credential_changed(at: &str, a: &Value, b: &Value) -> Option<&'static str> {
+    let of_repository = at.starts_with("/dependencies/") || at.starts_with("/libraries/");
+    let (a, b) = (a.as_str()?, b.as_str()?);
+    (of_repository && at.ends_with("/url") && a != b && masked(a) == masked(b))
+        .then_some("the credential in the address changed; neither one is shown")
+}
+
+/// `url` for `git diff`, which is given one side at a time and so can't
+/// say that the credential changed: masked, with a note that `product`'s
+/// own `diff` can. Nothing derived from the credential is shown.
+pub fn noted(url: &str, product: &str) -> String {
+    let shown = masked(url);
+    if shown == url {
+        return shown;
+    }
+    format!("{shown} (credential hidden; `{product} diff` says whether it changed)")
+}
+
 /// Has [`redact`] mask `url` from now on, if it holds a credential: every
 /// address read from a manifest, a lock or a request comes here.
 pub fn note(url: &str) {
@@ -149,7 +189,7 @@ pub fn note(url: &str) {
     }
     // As JSON writes them.
     let json = |s: &str| {
-        let q = serde_json::Value::from(s).to_string();
+        let q = Value::from(s).to_string();
         q[1..q.len() - 1].to_owned()
     };
     for (from, to) in met.clone() {
@@ -267,6 +307,47 @@ mod tests {
         ] {
             assert_eq!(masked(from), to, "{from}");
         }
+    }
+
+    #[test]
+    fn a_manifests_addresses_are_noted_as_it_is_read() {
+        let v = serde_json::json!({
+            "kind": "ryux.project",
+            "dependencies": {"a": {"url": "ssh://git:file-pw@h/a"}},
+            "conflicts": {"c1": {"ours": "https://file-user@h/a", "at": "/x"}},
+            "properties": {"site": "https://h/file?page=2"},
+        });
+        let read = |v: &Value| crate::canonical::parse(&v.to_string()).unwrap();
+        let other = serde_json::json!({"kind": "ryux.part", "url": "ssh://git:part-pw@h/a"});
+        for (v, told) in [(&v, "https://h/file?page=2"), (&other, "part-pw")] {
+            let text = read(v).to_string();
+            let said = redact(&text);
+            assert!(
+                !said.contains("file-pw") && !said.contains("file-user"),
+                "{said}"
+            );
+            assert!(said.contains(told), "{said}");
+        }
+    }
+
+    #[test]
+    fn a_change_of_the_credential_alone_is_told_and_not_shown() {
+        let (a, b) = ("https://u:one@h/a", "https://u:two@h/a");
+        let told = |at: &str, a: &str, b: &str| credential_changed(at, &a.into(), &b.into());
+        assert!(told("/dependencies/x/url", a, b).is_some());
+        assert!(told("/libraries/x/url", a, b).is_some());
+        assert_eq!(told("/libraries/x/url", a, a), None);
+        assert_eq!(told("/libraries/x/url", a, "https://h/a"), None);
+        assert_eq!(
+            told("/properties/x", "https://h/a?p=1", "https://h/a?p=2"),
+            None
+        );
+        assert_eq!(
+            noted(a, "ryux"),
+            "https://***@h/a (credential hidden; `ryux diff` says whether it changed)"
+        );
+        assert_eq!(noted(a, "ryux"), noted(b, "ryux"));
+        assert_eq!(noted("ssh://git@h/a", "ryux"), "ssh://git@h/a");
     }
 
     #[test]

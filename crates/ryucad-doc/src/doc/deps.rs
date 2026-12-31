@@ -49,7 +49,6 @@ impl Dependency {
         };
         let name = text("name")?;
         let url = text("url")?;
-        address::note(&url);
         let path = text("path")?;
         o.finish()?;
         Ok(Dependency { name, url, path })

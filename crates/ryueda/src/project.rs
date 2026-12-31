@@ -344,9 +344,6 @@ impl Manifest {
     /// project, outside the activity log.
     pub fn read(bytes: &[u8]) -> Result<Manifest> {
         let m: Manifest = doc::read(bytes, MANIFEST, KIND, FORMAT_3)?;
-        for url in m.libraries.values().filter_map(|a| a.url.as_deref()) {
-            ryu_doc::address::note(url);
-        }
         if let Some(f) = crate::props::faults(&m.properties, "/properties").first() {
             return Err(f.error.clone().with("path", MANIFEST));
         }

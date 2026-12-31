@@ -144,7 +144,6 @@ impl Locked {
                 .ok_or_else(|| invalid(&format!("{at}/{key}"), &format!("{key} is a string")))
         };
         let url = text(&mut o, "url")?;
-        crate::address::note(&url);
         let path = text(&mut o, "path")?;
         let release_branch = text(&mut o, "release_branch")?;
         let via_at = format!("{at}/via");

@@ -57,7 +57,9 @@ fn mask_addresses(v: &mut Value) {
     let Value::Object(o) = v else { return };
     for (k, x) in o.iter_mut() {
         match x {
-            Value::String(url) if k == "url" => *url = ryu_doc::address::masked(url),
+            Value::String(url) if k == "url" => {
+                *url = ryu_doc::address::noted(url, crate::pdm::NAME)
+            }
             x => mask_addresses(x),
         }
     }
