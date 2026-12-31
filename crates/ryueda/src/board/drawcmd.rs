@@ -132,6 +132,7 @@ pub fn edit(
             .with("drawing", drawing)
         })?;
     let mut v = serde_json::to_value(&g).expect("serialises");
+    let before_shape = g.shape;
     let Some(c) = changes.as_object() else {
         return Err(Error::new(
             Code::InvalidParam,
@@ -153,16 +154,30 @@ pub fn edit(
     {
         o.remove("justify");
     }
-    let g = graphic(&v, unit)?;
+    let mut g = graphic(&v, unit)?;
+    // An outline is of the words and sizes it was drawn for (#2331): once
+    // they change it goes, and the answer says so.
+    let had = matches!(
+        before_shape,
+        crate::footprint::Shape::Text {
+            outline: Some(_),
+            ..
+        }
+    );
+    if g.shape.outline().is_none()
+        && let crate::footprint::Shape::Text { outline, .. } = &mut g.shape
+    {
+        *outline = None;
+    }
+    let gone = had && g.shape.outline().is_none();
     let mut w = Writes::default();
     w.put(route_path(&id, DRAWINGS, &did), &g, DRAWING_KIND);
     commit(session, &format!("board {id} drawing {did}"), w)?;
-    Ok(answer(
-        session,
-        &id,
-        json!({"drawings": [{"id": did, "reference": format!("{id}:drawing/{did}"), "drawing": super::file::value(&g, DRAWING_KIND)}]}),
-        before,
-    ))
+    let mut said = json!({"id": did, "reference": format!("{id}:drawing/{did}"), "drawing": super::file::value(&g, DRAWING_KIND)});
+    if gone {
+        said["outline_dropped"] = json!(true);
+    }
+    Ok(answer(session, &id, json!({"drawings": [said]}), before))
 }
 
 pub fn delete(

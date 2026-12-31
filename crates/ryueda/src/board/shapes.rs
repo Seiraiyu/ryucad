@@ -1344,6 +1344,7 @@ fn one(
                 hidden,
                 mirrored,
                 justify: _,
+                outline: _,
             } => {
                 if *hidden {
                     continue;

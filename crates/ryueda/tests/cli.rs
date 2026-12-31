@@ -19925,6 +19925,51 @@ fn a_drawings_lines_align_left_or_right() {
     assert_eq!(t["drawings"][0]["drawing"]["justify"], "right", "{t}");
 }
 
+/// #2331: an imported text's own outline goes with it as it is moved or
+/// turned, and goes away, the answer saying so, once its words or its size
+/// are others: it never shows the old words.
+#[test]
+fn a_texts_outline_goes_when_its_words_change() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+    ]);
+    let files = [&p.direct, &p.daemon].map(|d| d.join("board/boards/main/drawings/rev.json"));
+    let put = || {
+        let j = json!({"at": [10_000_000, 5_000_000], "format": 4, "kind": "ryueda.board-drawing",
+            "layer": "silk.top", "outline": {"polygons": [[[[0, 0], [600_000, 0], [0, 900_000]]]],
+            "size_nm": [1_000_000, 1_000_000], "text": "REV A", "thickness_nm": 150_000},
+            "rotation_mdeg": 0, "size_nm": [1_000_000, 1_000_000], "text": "REV A",
+            "thickness_nm": 150_000, "type": "text"});
+        for file in &files {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, serde_json::to_string_pretty(&j).unwrap() + "\n").unwrap();
+        }
+    };
+    let edit = |ops: &str| {
+        let t = p.ok(&["board", "drawing", "edit", "main", "rev", "--ops", ops]);
+        t["drawings"][0].clone()
+    };
+    for (ops, kept) in [
+        (r#"{"at": ["12", "6"]}"#, true),
+        (r#"{"rotation": "90"}"#, true),
+        (r#"{"layer": "silk.bottom"}"#, true),
+        (r#"{"text": "REV B"}"#, false),
+        (r#"{"size_nm": ["2", "2"]}"#, false),
+        (r#"{"thickness_nm": "0.2"}"#, false),
+    ] {
+        put();
+        let d = edit(ops);
+        assert_eq!(d["drawing"].get("outline").is_some(), kept, "{ops} {d}");
+        assert_eq!(
+            d["drawing"]["format"],
+            if kept { 4 } else { 1 },
+            "{ops} {d}"
+        );
+        assert_eq!(d.get("outline_dropped").is_some(), !kept, "{ops} {d}");
+    }
+}
+
 /// #1814: board text says whether it reads mirrored (`--mirror`), a
 /// drawing's `--ops` too, and a placement its designator's
 /// (`--ref-mirror`); left out, nothing is written and the file keeps its
