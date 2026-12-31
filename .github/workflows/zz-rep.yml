@@ -1,0 +1,26 @@
+name: zz ryueda 0.4.4 repro scripts
+on:
+  push:
+    branches: [scratch/ryueda-0.4.4-repros]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  repros:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - run: shellcheck scripts/e2e/ryueda/2605-project-minimums.sh scripts/e2e/ryueda/2589-model-tried-again.sh
+      - env: {GH_TOKEN: "${{ github.token }}"}
+        run: |
+          mkdir "$RUNNER_TEMP/new" && cd "$RUNNER_TEMP/new"
+          gh run download 52994867077 -R "$GITHUB_REPOSITORY" -n frames-picka -D .
+          tar --zstd -xf picka.tar.zst ryueda
+          ./ryueda version
+      - run: |
+          r=0
+          for s in "$GITHUB_WORKSPACE"/scripts/e2e/ryueda/2605-*.sh "$GITHUB_WORKSPACE"/scripts/e2e/ryueda/2589-*.sh; do
+            d=$(mktemp -d); (cd "$d" && sh "$s" "$RUNNER_TEMP/new/ryueda") || { echo "FAILED $s"; r=1; }
+          done
+          exit $r
