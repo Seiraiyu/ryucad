@@ -14,6 +14,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
+pub mod headers;
 pub mod http;
 #[cfg(feature = "cad")]
 pub mod lock;
@@ -317,7 +318,7 @@ fn fetch_into(
     if url.starts_with("https://") || url.starts_with("http://") {
         let parsed = gix::Url::try_from(url).map_err(|e| failed(&e))?;
         let transport = gix::protocol::transport::client::blocking_io::http::connect_http(
-            http::Ureq::stalling_after(stall),
+            http::Ureq::stalling_after(stall).with_headers(headers::of(&repo, url)),
             parsed,
             gix::protocol::transport::Protocol::V2,
             false,
@@ -419,6 +420,8 @@ fn receive<T: gix::protocol::transport::client::blocking_io::Transport>(
 
 #[cfg(test)]
 pub(crate) mod tests {
+    use std::sync::{Arc, Mutex};
+
     use super::*;
     use crate::history::tests::git;
 
@@ -741,6 +744,108 @@ pub(crate) mod tests {
         // One that can't be read: ureq's error quotes it.
         let (base, _) = http::tests::answering(&["HTTP/1.1 302 Found", "Location: s3cret-path-é"]);
         refused(&format!("{base}/lib.git"));
+    }
+
+    /// Fetches `url` into a fresh repository whose configuration ends with
+    /// `config`.
+    fn fetched_with(config: &str, url: &str) -> Result<()> {
+        use std::io::Write;
+        let folder = tempfile::tempdir().unwrap();
+        gix::init_bare(folder.path()).unwrap();
+        let file = folder.path().join("config");
+        let mut file = std::fs::OpenOptions::new().append(true).open(file).unwrap();
+        file.write_all(config.as_bytes()).unwrap();
+        let repo = gix::open(folder.path()).unwrap();
+        fetch_into(repo, url, &BTreeSet::new(), Duration::from_secs(60)).map(drop)
+    }
+
+    /// A served repository, its server's URL and the requests it gets.
+    fn served() -> (tempfile::TempDir, String, Arc<Mutex<Vec<String>>>) {
+        let folder = tempfile::tempdir().unwrap();
+        let up = folder.path().join("lib");
+        std::fs::create_dir(&up).unwrap();
+        upstream(&up, "", "main");
+        let (base, seen) = http::tests::serve_seen(folder.path());
+        (folder, base, seen)
+    }
+
+    /// `http.extraHeader`, plain and for a URL, goes with every request of
+    /// a fetch to the repository's server, after a move on it too (#2689).
+    #[test]
+    fn a_fetch_sends_the_headers_git_is_set_to() {
+        let (_folder, base, seen) = served();
+        let config = format!(
+            "[http]\n\textraHeader = X-Plain: one\n\
+             [http \"{base}/\"]\n\textraHeader = \"Authorization: Basic s3cret\"\n\
+             [http \"https://other.invalid/\"]\n\textraHeader = X-Other: no\n"
+        );
+        for path in ["/lib/.git", "/moved/lib/.git"] {
+            seen.lock().unwrap().clear();
+            fetched_with(&config, &format!("{base}{path}")).unwrap();
+            let seen = seen.lock().unwrap();
+            assert!(seen.iter().any(|h| h.starts_with("POST ")), "{seen:?}");
+            for h in seen.iter() {
+                assert!(h.contains("x-plain: one\n"), "{h}");
+                assert!(h.contains("authorization: Basic s3cret\n"), "{h}");
+                assert!(!h.contains("x-other"), "{h}");
+            }
+        }
+        // An empty value takes them back.
+        seen.lock().unwrap().clear();
+        let config = "[http]\n\textraHeader = X-Plain: one\n\textraHeader =\n";
+        fetched_with(config, &format!("{base}/lib/.git")).unwrap();
+        assert!(!seen.lock().unwrap().join("").contains("x-plain"));
+    }
+
+    /// The other server a redirect leads to gets none of them, in the
+    /// request redirected or those after it.
+    #[test]
+    fn a_redirect_to_another_server_takes_no_header_with_it() {
+        let (_folder, there, seen) = served();
+        let to = format!("Location: {there}/lib/.git/info/refs?service=git-upload-pack");
+        let (base, first) = http::tests::answering(&["HTTP/1.1 302 Found", &to]);
+        let config = "[http]\n\textraHeader = X-Token: s3cret\n\
+                      \textraHeader = \"Authorization: Basic s3cret\"\n";
+        fetched_with(config, &format!("{base}/lib/.git")).unwrap();
+        let first = first.lock().unwrap().join("").to_lowercase();
+        assert!(first.contains("x-token: s3cret"), "{first}");
+        assert!(first.contains("authorization: basic s3cret"), "{first}");
+        let seen = seen.lock().unwrap();
+        assert!(seen.iter().any(|h| h.starts_with("POST ")), "{seen:?}");
+        assert!(!seen.join("").contains("s3cret"), "{seen:?}");
+    }
+
+    /// No refusal says what a header held, sent or not.
+    #[test]
+    fn a_failed_fetch_hides_the_headers_git_is_set_to() {
+        let config = "[http]\n\textraHeader = \"Authorization: Basic s3cret\"\n";
+        let unsendable = "[http]\n\textraHeader = \"X-Token: s3cret\\b\"\n";
+        let badly_named = "[http]\n\textraHeader = \"s3cret name: s3cret\"\n";
+        let refusals: [&[&str]; 4] = [
+            &["HTTP/1.1 503 Unavailable"],
+            &[
+                "HTTP/1.1 401 Unauthorized",
+                "WWW-Authenticate: Basic realm=\"x\"",
+            ],
+            &["HTTP/1.1 302 Found", "Location: /round"],
+            &[
+                "HTTP/1.1 302 Found",
+                "Location: ssh://s3cret@h.invalid/s3cret",
+            ],
+        ];
+        for refusal in refusals {
+            let (base, seen) = http::tests::answering(refusal);
+            let u = format!("{base}/lib.git");
+            let e = fetched_with(config, &u).unwrap_err();
+            assert_eq!(e.code, Code::DependencyFetchFailed);
+            no_secret(&e);
+            let sent = seen.lock().unwrap().len();
+            assert!(sent > 0 && seen.lock().unwrap()[0].contains("s3cret"));
+            for config in [unsendable, badly_named] {
+                no_secret(&fetched_with(config, &u).unwrap_err());
+            }
+            assert_eq!(seen.lock().unwrap().len(), sent, "neither can be sent");
+        }
     }
 
     #[test]
