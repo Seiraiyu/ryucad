@@ -18,6 +18,8 @@ pub struct Activity {
     pub generation: u64,
     /// The project's Git history (`history.log`), once asked for.
     pub history: Option<Value>,
+    /// Bumped whenever it is read again.
+    pub history_rev: u64,
     /// When it was last asked for, whether an answer is on its way, and
     /// whether it was wanted again meanwhile.
     pub(crate) history_at: Option<Instant>,

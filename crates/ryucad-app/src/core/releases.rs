@@ -26,6 +26,9 @@ pub struct ReleaseTab {
     pub confirm: Option<Confirm>,
     /// The note typed into the open dialog.
     pub note: String,
+    /// Bumped whenever the list is read again: the table's lines are kept
+    /// by it.
+    pub rev: u64,
     /// `release.list` for the whole project, once read.
     pub list: Option<Value>,
     /// The release checks' findings, once read.
@@ -42,7 +45,7 @@ pub struct ReleaseTab {
 }
 
 /// A short commit for people.
-fn short(c: &str) -> &str {
+pub fn short(c: &str) -> &str {
     &c[..c.len().min(10)]
 }
 
@@ -61,21 +64,27 @@ impl ReleaseTab {
     /// The label `release.obsolete` would take for `part`: its latest
     /// official release, unless that is obsolete already or a record is
     /// still proposed.
-    pub fn obsoletable(&self, part: &str) -> Option<String> {
+    /// Else why it takes none.
+    pub fn obsoletable(&self, part: &str) -> Result<String, &'static str> {
         let records = self.records(part);
+        let none = "No revision is official yet";
+        let latest = (records.iter().rev())
+            .find(|r| r["kind"] == "release")
+            .and_then(|r| r["label"].as_str())
+            .ok_or(none)?;
         if records.iter().any(|r| r["status"] != "official") {
-            return None;
+            return Err(match records.iter().any(|r| r["status"] == "official") {
+                true => "A record isn't official yet",
+                false => none,
+            });
         }
-        let latest = records
-            .iter()
-            .rev()
-            .find(|r| r["kind"] == "release")?
-            .get("label")?
-            .as_str()?;
         let gone = records
             .iter()
             .any(|r| r["kind"] == "obsolete" && r["label"] == latest);
-        (!gone).then(|| latest.to_owned())
+        match gone {
+            true => Err("Its latest official revision is obsolete already"),
+            false => Ok(latest.to_owned()),
+        }
     }
 
     /// The tags `release.sync` would write, over the whole project: each
@@ -162,6 +171,45 @@ pub fn record_line(r: &Value) -> String {
         s.push_str(&format!(" ({who})"));
     }
     s
+}
+
+/// One record as the tab's table shows it.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Shown {
+    pub label: String,
+    /// `official`, `proposed`, or of an obsolete record `obsolete`, with
+    /// what its tag lacks.
+    pub state: String,
+    pub official: bool,
+    pub commit: String,
+    pub note: String,
+    /// Who released it.
+    pub by: Option<String>,
+    /// Why it can't be read.
+    pub error: Option<String>,
+}
+
+pub fn shown(r: &Value) -> Shown {
+    let text = |v: &Value| v.as_str().map(str::to_owned);
+    let status = text(&r["status"]).unwrap_or_default();
+    let mut state = match (&r["kind"], status.as_str()) {
+        (k, "official") if k == "obsolete" => "obsolete".to_owned(),
+        (k, s) if k == "obsolete" => format!("obsolete, {s}"),
+        (_, s) => s.to_owned(),
+    };
+    if let Some(t) = r["tag"]["status"].as_str().filter(|t| *t != "ok") {
+        state.push_str(&format!(", tag {t}"));
+    }
+    let by = &r["released_by"];
+    Shown {
+        label: text(&r["label"]).unwrap_or("?".to_owned()),
+        state,
+        official: r["kind"] != "obsolete" && status == "official",
+        commit: text(&r["commit"]).unwrap_or_default(),
+        note: text(&r["note"]).unwrap_or_default(),
+        by: text(&by["name"]).or(text(&by["participant"])),
+        error: text(&r["error"]["message"]),
+    }
 }
 
 /// The approvers' logins, joined.
@@ -324,14 +372,14 @@ mod tests {
             list: Some(list()),
             ..ReleaseTab::default()
         };
-        assert_eq!(t.obsoletable("p").as_deref(), Some("B"));
+        assert_eq!(t.obsoletable("p").as_deref(), Ok("B"));
         // A proposal pending: nothing to make obsolete yet.
-        assert_eq!(t.obsoletable("q"), None);
+        assert_eq!(t.obsoletable("q"), Err("No revision is official yet"));
         t.list.as_mut().unwrap()["records"]
             .as_array_mut()
             .unwrap()
             .push(json!({"part": "p", "label": "B", "kind": "obsolete", "status": "official"}));
-        assert_eq!(t.obsoletable("p"), None);
+        assert!(t.obsoletable("p").is_err());
     }
 
     #[test]

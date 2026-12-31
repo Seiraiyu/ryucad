@@ -40,9 +40,10 @@ one, or it is refused `reference_query_ambiguous` with the matches.
 | `one` | exactly one match, even where a list is taken: a tie is refused `reference_query_ambiguous` (inspect still lists every match) |
 
 Lengths are in the project unit unless they say (`30mm`), and may be
-parameters (`z=t`). Terms join with spaces or commas, so a unit goes
-against its number: `radius=25mm`, never `radius=25 mm` (#1987). Comparisons are within
-the kernel's resolution, so `z=10mm` matches what is at 10 mm.
+parameters (`z=t`). Terms join with spaces or commas; a number's unit may
+follow a space (`radius=25 mm`). Comparisons are within the kernel's
+resolution, so `z=10mm` matches what is at 10 mm. In a list, a name matched
+twice is written once.
 
 A query reads the part as the features before the one being written leave
 it, so one `batch` or `part.ensure` can make a box and fillet its edges.

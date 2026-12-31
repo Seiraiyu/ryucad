@@ -200,8 +200,8 @@ fn about(
         name: &|k| format!("Show {}", pin_words(ws, &e.pins[k])),
         note: "Selects and frames it",
     }];
-    let icons = |k: usize, _: usize| lights(k).map(|_| Icon::EYE);
-    let table = Table::new("about", &columns).actions(&eye).icons(&icons);
+    let acts = |k: usize, _: usize| lights(k).map(|_| Icon::EYE).into();
+    let table = Table::new("about", &columns).actions(&eye).acts(&acts);
     let seen = table.show(ui, kept);
     if let Some(r) = seen.pointed.and_then(lights) {
         (ws.hover).point(&ws.model, "assumptions", r.as_str(), 0, || vec![r.clone()]);
