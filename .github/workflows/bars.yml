@@ -1,99 +1,126 @@
 name: Bars
 
-# Dispatch only: a crate's strict bars on the persistent self-hosted runner,
-# a quieter machine than a shared worker (ryuplm-release 1.A, design 934).
-# Each run prints the load and the CPU beside its numbers. windows-latest
-# and macos-latest (hosted, so indicative only) measure what only they show
-# (#1050, #1389).
-
+# Scratch, never merged: the OCCT race for #2544 and again for #2523 (its first one never ran main's kernel), then #2544's timing.
 on:
   workflow_dispatch:
-    inputs:
-      crate:
-        description: The crate whose bar test runs
-        default: ryuplm
-      test:
-        description: The test target
-        default: bar
-      bars:
-        description: The strict switch's variable
-        default: RYUPLM_BARS
-      runs:
-        description: How many times to run it
-        default: "5"
-      args:
-        description: Arguments after the test binary's `--` (a filter, `--ignored`)
-        default: ""
-      runner:
-        description: The self-hosted runner's label
-        type: choice
-        default: ryucad-bars
-        options:
-          - ryucad-bars
-          - arc-runner-x86
-          - windows-latest
-          - macos-latest
 
 permissions:
   contents: read
 
+env:
+  PROPTEST_RNG_SEED: "7275"
+  CARGO_TERM_COLOR: never
+  RYUCAD_REQUIRE_PYTHON: "1"
+
 jobs:
-  bars:
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 120
-    defaults:
-      run:
-        shell: bash
-    env:
-      CRATE: ${{ inputs.crate }}
-      TEST: ${{ inputs.test }}
-      BARS: ${{ inputs.bars }}
-      RUNS: ${{ inputs.runs }}
-      ARGS: ${{ inputs.args }}
-      # The self-hosted runner's memory is shared with the jobs beside this
-      # one: on 2026-12-30 one job filled it and took every other down.
-      CARGO_BUILD_JOBS: 4
-      MEMORY_MIB: 16384
+  occt-race:
+    # The OCCT, SMLib, lib3mf, USD and ngspice comparisons, apart from the
+    # devcontainer's own tests. Together they ran 5 h 46 min (release
+    # 10.A's dry run 46190509117) and 5 h 50 min (10.B's 46326438408) of
+    # GitHub's 6 h, the references alone 1 h 32 min. This runner builds
+    # the image from Docker's cache and ryukei-bench from nothing
+    # (release 10.B, plan 1040 Task 4; question 1409).
+    name: OCCT race ${{ matrix.k }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { k: "0.13", ref: a830fae2b9e42291e7ae58ab81f0dc186459ff59 }
+          - { k: "main", ref: 8caa454c03fa9d23468054e321343442660c7352 }
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
     steps:
       - uses: actions/checkout@v4
-      - name: End what an earlier job left
-        run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
-      - name: Toolchain
+        with: { ref: "${{ matrix.ref }}" }
+      - if: runner.os == 'Linux'
+        # The app's dependencies (wgpu, egui) fill the runner's small disk.
+        name: room on the disk
+        # The image, its build and the workspace's builds ran a runner out of
+        # disk 20 minutes in (v0.9.0-pre.1, job 130230791872: the runner
+        # died, so no log): more room, and Docker's cached images, none of
+        # which the devcontainer uses.
         run: |
-          if ! command -v rustup >/dev/null; then
-            curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          fi
-          rustup toolchain install
-      - name: Build
+          df -h /
+          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift /usr/local/share/chromium /opt/microsoft /opt/google /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/go /opt/hostedtoolcache/node /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/Ruby /opt/hostedtoolcache/Java_* /usr/lib/jvm /usr/local/share/powershell /usr/share/miniconda /usr/lib/google-cloud-sdk /opt/az /usr/local/julia*
+          docker image prune --all --force
+          sudo apt-get clean
+          df -h /
+      # The image's pinned .debs (KiCad's, from snapshot.debian.org) from
+      # an Actions cache keyed by their SHA-256s, fetched with retries
+      # only when the cache lacks them and saved at once, so a run never
+      # waits on the snapshot service answering (#557). main saves it for
+      # every tag (debs.yml); a tag's own save serves only re-runs of that
+      # tag (#677).
+      - id: debs
+        uses: actions/cache/restore@v4
+        with:
+          path: .devcontainer/debs/*.deb
+          key: devcontainer-debs-${{ hashFiles('.devcontainer/debs.txt') }}
+      - if: steps.debs.outputs.cache-hit != 'true'
+        run: sh .devcontainer/fetch-debs.sh .devcontainer/debs amd64
+      - if: steps.debs.outputs.cache-hit != 'true'
+        uses: actions/cache/save@v4
+        with:
+          path: .devcontainer/debs/*.deb
+          key: devcontainer-debs-${{ hashFiles('.devcontainer/debs.txt') }}
+      - name: the OCCT, SMLib, lib3mf, USD, ngspice and scikit-rf references
+        uses: devcontainers/ci@v0.3
+        with:
+          # The references, which only the devcontainer (with all of them
+          # installed) builds.
+          runCmd: |
+            set -e
+            export PROPTEST_RNG_SEED=7275 CARGO_BUILD_JOBS=2
+            t() { echo "RACE $1"; CARGO_TARGET_DIR=$PWD/t-$1 cargo test -p ryukei-bench --features occt,smlib --release --test booleans -- --nocapture --test-threads=1; }
+            swap() { mv crates/ryukei/src hold; mv kernel.other crates/ryukei/src; mv hold kernel.other; }
+            t new; swap; t old
+            sha256sum t-new/release/deps/booleans-* t-old/release/deps/booleans-* | grep -v '[.]d$'
+            a=$(ls t-new/release/deps/booleans-* | grep -v '[.]d$' | head -1); b=$(ls t-old/release/deps/booleans-* | grep -v '[.]d$' | head -1)
+            if cmp -s "$a" "$b"; then echo "RACE void: the same binary"; exit 1; fi
+            for round in 1 2 3; do swap; t new; swap; t old; done
+          push: never
+
+  build:
+    needs: occt-race
+    if: ${{ !cancelled() }}
+    name: build ${{ matrix.v }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { v: OLD, ref: d85789c14a6d77e1628329ae970af0412f740131 }
+          - { v: NEW, ref: 3d257d7d4319e6bee5cb0d98258818fd0f84fd92 }
+    steps:
+      - uses: actions/checkout@v4
+        with: { path: s }
+      - uses: actions/checkout@v4
+        with: { path: k, ref: "${{ matrix.ref }}" }
+      - if: matrix.off
         run: |
-          # `lib` names the crate's unit tests (ryu-session's race, #1389).
-          if [ "$TEST" = lib ]; then target=--lib; else target="--test $TEST"; fi
-          echo "TARGET=$target" >> "$GITHUB_ENV"
-          cargo test -p "$CRATE" --release $target --no-run
-      - name: Bars
-        run: |
-          lscpu | grep 'Model name' || sysctl -n machdep.cpu.brand_string 2>/dev/null || wmic cpu get name 2>/dev/null || true
-          nproc 2>/dev/null || sysctl -n hw.ncpu
-          # Every run runs; the job ends red if any failed (#1899).
-          bash scripts/own-processes.sh guard "$GITHUB_WORKSPACE" "$MEMORY_MIB" & guard=$!
-          trap 'kill $guard 2>/dev/null || true' EXIT
-          failed=""
-          for k in $(seq 1 "$RUNS"); do
-            echo "== run $k: $(uptime 2>/dev/null || date)"
-            free -m 2>/dev/null || true
-            if ! env "$BARS=1" cargo test -p "$CRATE" --release $TARGET -- --nocapture --test-threads=1 $ARGS; then
-              echo "== run $k FAILED"
-              failed="$failed $k"
-            fi
-          done
-          if [ -n "$failed" ]; then
-            echo "== runs failed:$failed (of $RUNS)"
-            exit 1
-          fi
-          echo "== all $RUNS runs passed"
-      # Tests end their own daemons; a test that failed or was cancelled may not.
-      - name: End what this job started
-        if: always()
-        run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
+          cd k; sed -i 's/^    if let Some(f) = beside_loose_ends(/    if std::hint::black_box(false) \&\& let Some(f) = beside_loose_ends(/' crates/ryukei/src/boolean/classify.rs
+          git diff --stat | grep "1 file changed, 1 insertion"
+      - run: |
+          cp s/sets/zz_pat.rs k/crates/ryukei/tests/; cd k; rustup toolchain install; mkdir ../b
+          cargo test -p ryukei --release --test zz_pat --no-run; cp $(ls -t target/release/deps/zz_pat-* | grep -v '\.d$' | head -1) ../b/${{ matrix.v }}
+          CARGO_PROFILE_RELEASE_DEBUG=1 CARGO_TARGET_DIR=dbg cargo test -p ryukei --release --test zz_pat --no-run; cp $(ls -t dbg/release/deps/zz_pat-* | grep -v '\.d$' | head -1) ../b/${{ matrix.v }}.dbg
+      - uses: actions/upload-artifact@v4
+        with: { name: "pat-${{ matrix.v }}", path: b, retention-days: 3 }
+
+  time:
+    name: time ${{ matrix.k }}
+    needs: build
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix: { k: [1, 2, 3] }
+    steps:
+      - uses: actions/download-artifact@v4
+        with: { pattern: "pat-*", merge-multiple: true, path: b }
+      - run: |
+          chmod +x b/*; sha256sum b/*; if cmp -s b/OLD b/NEW; then echo SAME BINARY; exit 1; fi; lscpu | grep Model; nproc
+          for round in 1 2 3 4 5 6 7; do for c in "holes 100" "holes 400" "holes 1000" "sinks 1000" "pockets 1000"; do set -- $c; for t in 1 0; do for v in OLD NEW; do echo "$v $(CASE=$1 N=$2 THREADS=$t REPS=5 b/$v --nocapture | grep PAT)"; done; done; done; done
+
