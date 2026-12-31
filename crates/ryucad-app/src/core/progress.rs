@@ -299,6 +299,12 @@ mod tests {
         p.answered(7);
         assert_eq!(p.cancel_due(later), None);
         assert!(p.cancel_again(later + CANCEL_AGAIN * 9).is_empty());
+        // Nor is anything once the daemon is lost: no answer will come.
+        assert_eq!(p.cancel(t0), Some("w2".to_owned()));
+        p.lost();
+        assert_eq!(p.cancel_due(later), None);
+        assert!(p.cancel_again(later).is_empty());
+        assert_eq!(p.token(), "w3", "an ID is never used again");
     }
 
     #[test]
