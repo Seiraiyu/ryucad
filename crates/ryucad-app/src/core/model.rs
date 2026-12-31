@@ -588,6 +588,9 @@ pub struct Solid {
     pub boundaries: Option<u64>,
     /// A reference import's body, here or in an insert's source.
     pub reference: bool,
+    /// Which tint its cut faces take: its part's
+    /// (`ryucad::render::cut_tint`), an occurrence's the part it places.
+    pub tint: u8,
 }
 
 impl Solid {
@@ -762,6 +765,7 @@ impl Part {
                 d.named = n;
             }
         }
+        let tint = ryucad::render::cut_tint(v["part"].as_str().unwrap_or_default());
         let solids: Vec<Solid> = v["solids"]
             .as_array()
             .into_iter()
@@ -776,6 +780,7 @@ impl Part {
                 sheet: s["kind"] == "sheet" && s["reference"] != true,
                 boundaries: s["boundaries"].as_u64(),
                 reference: s["reference"] == true,
+                tint,
             })
             .collect();
         let assembly = v["kind"] == "assembly";
@@ -799,6 +804,7 @@ impl Part {
                         .next()
                         .unwrap_or_default()
                         .to_owned();
+                    let tint = ryucad::render::cut_tint(&o.part);
                     o.solids.iter().map(move |(s, h)| Solid {
                         id: format!("{}/{s}", o.path),
                         features: vec![top.clone()],
@@ -807,6 +813,7 @@ impl Part {
                         sheet: o.sheets.contains(s),
                         boundaries: None,
                         reference: false,
+                        tint,
                     })
                 })
                 .collect(),
@@ -2115,6 +2122,12 @@ impl Model {
             .get(&key.0)
             .and_then(|p| p.solid(&key.1))
             .is_some_and(|s| s.sheet)
+    }
+
+    /// Which tint `key`'s cut faces take ([`Solid::tint`]).
+    pub fn tint(&self, key: &BodyKey) -> u8 {
+        let solid = self.parts.get(&key.0).and_then(|p| p.solid(&key.1));
+        solid.map_or(0, |s| s.tint)
     }
 
     /// The meshes of the parts the window shows that it hides: what

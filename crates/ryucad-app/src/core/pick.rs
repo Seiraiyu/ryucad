@@ -63,6 +63,8 @@ struct Body {
     hi: [f64; 3],
     /// A sheet's body: its back faces pick (ryucad 18).
     sheet: bool,
+    /// Which tint its cut faces take.
+    tint: u8,
     /// Its mesh's trees ([`MeshTrees`]), fetched the first time a ray
     /// or the pointer comes near it.
     trees: OnceLock<Option<Arc<MeshTree>>>,
@@ -109,6 +111,7 @@ impl Body {
             lo,
             hi,
             sheet: false,
+            tint: 0,
             trees: OnceLock::new(),
         })
     }
@@ -601,6 +604,8 @@ pub struct Seen<'a> {
     pub hi: [f64; 3],
     /// A sheet's body, drawn two-sided (ryucad 18).
     pub sheet: bool,
+    /// Which tint its cut faces take.
+    pub tint: u8,
 }
 
 /// Where an entity is drawn.
@@ -890,6 +895,7 @@ impl Picker {
                 let mut body =
                     Body::placed(key.clone(), Arc::clone(b), Arc::clone(first), pose, local)?;
                 body.sheet = model.is_sheet(key);
+                body.tint = model.tint(key);
                 Some(body)
             })
             .collect();
@@ -1382,6 +1388,7 @@ impl Picker {
                     lo: b.lo,
                     hi: b.hi,
                     sheet: b.sheet,
+                    tint: b.tint,
                 }
             })
             .collect()
