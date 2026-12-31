@@ -940,6 +940,67 @@ fuzz_target!(|data: &[u8]| {
         v["format"] = json!(2);
         files.insert(format!("rules/u{i}.json"), ryueda::canonical::to_string(&v).into_bytes());
     }
+    // ryueda 16.K: a neck, a clearance between layers, and track and pair
+    // widths by layer, on the
+    // defaults, the power class and a rule scoped by net; and equal via
+    // counts, of the class and of a match group. Drawn last so older
+    // inputs read as they did.
+    if b.next() % 2 == 0 {
+        let path = "boards/f/rules.json";
+        let mut rules = read(&files, path).unwrap_or_else(|| json!({"defaults": {}}));
+        let widths = |b: &mut Bytes, set: &mut Value| {
+            let width = |b: &mut Bytes| (b.next() as i64 - 4) * 5_000;
+            if set.is_null() {
+                *set = json!({});
+            }
+            if b.next() % 2 == 0 {
+                set["track_width_nm"] = json!(width(b));
+            }
+            if b.next() % 2 == 0 {
+                set["neck"] = json!({"width_min_nm": width(b), "length_max_nm": (b.next() as i64 - 4) * 40_000});
+            }
+            if b.next() % 2 == 0 {
+                set["pair"]["width_nm"] = json!(width(b));
+            }
+            if b.next() % 3 == 0 {
+                set["layer_clearance_nm"] = json!((b.next() as i64 - 4) * 10_000);
+            }
+            for _ in 0..b.next() % 3 {
+                let on = ["top", "bottom", "in1", "in2", "in7"][b.next() % 5];
+                let mut layer = json!({"track_width_nm": width(b)});
+                if b.next() % 2 == 0 {
+                    layer["pair"] = json!({"gap_nm": width(b), "width_nm": width(b)});
+                }
+                set["layers"][on] = layer;
+            }
+        };
+        widths(&mut b, &mut rules["defaults"]);
+        if b.next() % 2 == 0 {
+            widths(&mut b, &mut rules["classes"]["power"]);
+        }
+        if b.next() % 2 == 0 {
+            let mut set = json!({});
+            widths(&mut b, &mut set);
+            // A scoped rule has no layers of its own.
+            if b.next() % 4 != 0 {
+                set.as_object_mut().unwrap().remove("layers");
+            }
+            let net = ["N1", "N2", "GND", "*"][b.next() % 4];
+            rules["scoped"]["widths"] = json!({"priority": b.next() as i64, "scope": {"net": net}, "set": set});
+        }
+        if b.next() % 3 == 0 {
+            rules["classes"]["power"]["length"]["vias_match"] = json!(b.next() % 4 != 0);
+        }
+        if b.next() % 3 == 0 {
+            let nets: Vec<&str> = (0..b.next() % 4).map(|_| ["N1", "N2", "N*", "GND"][b.next() % 4]).collect();
+            rules["match_groups"]["v"] = json!({"nets": nets, "vias_match": b.next() % 4 != 0});
+        }
+        if let Some(o) = rules.as_object_mut() {
+            o.remove("format");
+            o.remove("kind");
+        }
+        put(&mut files, path, "ryueda.board-rules", rules);
+    }
     let p = load(&files);
     let _ = p.faults();
     let (one, eight) = pools();
