@@ -49,7 +49,7 @@ fn properties(ui: &mut egui::Ui, ws: &mut Workspace, part: Option<&str>) {
     });
     if let Some(p) = &ws.pdm.props {
         let state = state.as_deref().unwrap_or_default();
-        panel::strip(ui, Some(Icon::PACKAGE), &p.part, state);
+        panel::strip(ui, Some(Icon::PART), &p.part, state);
     }
     if ws.pdm.pdm_config.is_some() && !ws.pdm_ready() {
         let init = ws.control("pdm.init");

@@ -693,6 +693,7 @@ fn the_eight_edit_panels_look_as_they_did() {
         let g = &mut f.blend.as_mut().unwrap().groups[0];
         let out = g.edges.chosen[1].clone();
         g.edges.toggle(&out);
+        g.sizes[0].1.text = "soft_r * 3".into();
     }
     tile_looks_as_it_did(&mut h, "properties", lavapipe, |_| true);
     h.state_mut()
@@ -703,9 +704,16 @@ fn the_eight_edit_panels_look_as_they_did() {
         .as_mut()
         .unwrap()
         .revert();
-    tile_looks_as_it_did(&mut h, "parameters", lavapipe, |a| {
-        a.opened().ws.parameters.params.is_some()
-    });
+    ryucad_app::ui::shell::open(&mut h.state_mut().opened_mut().tiles, "parameters");
+    settled(&mut h, |a| a.opened().ws.parameters.params.is_some());
+    let gap = |h: &mut Harness<'static, App>, text: Option<&str>| {
+        let list = &mut h.state_mut().opened_mut().ws.parameters.params;
+        let f = &mut list.as_mut().unwrap().params[0].field;
+        f.text = text.map_or(f.read.clone(), str::to_owned);
+    };
+    gap(&mut h, Some("0.4 mm"));
+    tile_looks_as_it_did(&mut h, "parameters", lavapipe, |_| true);
+    gap(&mut h, None);
     tile_looks_as_it_did(&mut h, "equations", lavapipe, |_| true);
     let annotated = |a: &App| a.opened().ws.annotations.all.len() == 2;
     settled(&mut h, annotated);

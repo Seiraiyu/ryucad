@@ -47,7 +47,7 @@ pub fn changes(ui: &mut egui::Ui, ws: &Workspace, view: &View, kept: &mut Lines)
     // The part's properties, records and state, beside its features'.
     if let Some(m) = c.pdm.get(&key.0) {
         let title = format!("Part {}", key.0);
-        panel::strip(ui, Some(Icon::PACKAGE), &title, &m.marks.join(", "));
+        panel::strip(ui, Some(Icon::PART), &title, &m.marks.join(", "));
         table(ui, "part", c, &m.values, &[], part);
         say(ui, &m.lines);
     }
