@@ -1085,7 +1085,7 @@ impl Workspace {
         if let Some((part, sketch, constraint)) = self.forms.dimension_for.clone()
             && self.forms.dimension.is_none()
         {
-            self.read_dimension(part, sketch, constraint, None);
+            self.read_dimension(part, sketch, constraint, forms::DimWhy::Shown);
         }
     }
 
@@ -1779,7 +1779,7 @@ impl Workspace {
             && !f.saving
         {
             let (p, s, c) = (f.part.clone(), f.sketch.clone(), f.constraint.clone());
-            self.read_dimension(p, s, c, None);
+            self.read_dimension(p, s, c, forms::DimWhy::Shown);
         }
         let wanted = self.model.apply_part(report);
         self.fetch(wanted);

@@ -193,6 +193,13 @@ impl FeatureForm for PatternForm {
     fn kind_dirty(&self) -> bool {
         self.dirty()
     }
+    fn kind_slots(&mut self) -> Vec<Slot<'_>> {
+        let mut out = slots(self.sizes.iter_mut().map(|(_, f)| f));
+        out.extend(slots(self.reverse.iter_mut().map(|(_, f)| f)));
+        out.extend(slots([&mut self.skip, &mut self.from, &mut self.points]));
+        out.push((&mut self.seeds).into());
+        out
+    }
     fn kind_revert(&mut self) {
         self.revert();
     }
