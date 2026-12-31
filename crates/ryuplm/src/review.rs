@@ -9,6 +9,7 @@ use serde_json::{Value, json};
 // ryuplm as the service's client names it: the ledger's (design 936),
 // one `review.url` and one token for both.
 use crate::ledger::PLM;
+use crate::load::or_missing;
 
 /// Runs `action` for the clone holding `here`. A comment's reference is
 /// read here first, so a mistyped one never reaches the service.
@@ -33,9 +34,9 @@ pub fn run(here: &std::path::Path, action: ryu_review::Action) -> Result<Value> 
 /// has is still asked about.
 pub fn where_used_org(root: &std::path::Path, item: &str) -> Result<Value> {
     let cat = crate::load::Catalogue::load(&crate::source::Folder(root))?;
-    let id = cat
-        .find(item)
-        .or_else(|e| crate::id::Id::parse(item, "item").map_err(|_| e))?;
+    let id = or_missing(cat.find(item), |e| {
+        crate::id::Id::parse(item, "item").map_err(|_| e)
+    })?;
     let client = PLM.client()?;
     let v = client.get(&format!(
         "/where-used?project={}&item={}",
@@ -72,9 +73,10 @@ pub fn eco(
 ) -> Result<Value> {
     let s = ryu_review::Session::<crate::Plm>::open(here, &PLM)?;
     let local = match (target, root) {
-        (Some(t), Some(root)) => crate::load::Catalogue::load(&crate::source::Folder(root))
-            .ok()
-            .and_then(|cat| cat.find_eco(t).ok()),
+        (Some(t), Some(root)) => match crate::load::Catalogue::load(&crate::source::Folder(root)) {
+            Ok(cat) => or_missing(cat.find_eco(t).map(Some), |_| Ok(None))?,
+            Err(_) => None,
+        },
         _ => None,
     };
     if let Some(id) = local {
@@ -180,14 +182,16 @@ pub fn requests(
             let cat =
                 root.and_then(|r| crate::load::Catalogue::load(&crate::source::Folder(r)).ok());
             let found = match &cat {
-                Some(c) => c.find(i).or_else(|e| c.find_document(i).map_err(|_| e)),
+                Some(c) => or_missing(c.find(i), |e| or_missing(c.find_document(i), |_| Err(e))),
                 None => Err(Error::new(
                     Code::ItemNotFound,
                     format!("no item with ID or number {i:?}"),
                 )
                 .with("item", i)),
             };
-            Some(found.or_else(|e| crate::id::Id::parse(i, "item").map_err(|_| e))?)
+            Some(or_missing(found, |e| {
+                crate::id::Id::parse(i, "item").map_err(|_| e)
+            })?)
         }
     };
     let s = ryu_review::Session::<crate::Plm>::open(here, &PLM)?;

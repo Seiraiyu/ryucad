@@ -917,6 +917,9 @@ fn lines(
                 .cloned()
                 .map_or_else(|| cat.find(r), Ok)
                 .map_err(|e| {
+                    if e.code == Code::AmbiguousRef {
+                        return e;
+                    }
                     Error::new(
                         Code::InvalidParam,
                         format!(

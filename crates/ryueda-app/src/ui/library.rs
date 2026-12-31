@@ -205,38 +205,56 @@ fn page(
             );
         }
     });
-    if let Some(e) = &w.library.page.error {
-        ui.colored_label(
-            ui.visuals().error_fg_color,
-            format!("{}: {}", crate::ui::canvas::code_word(e.code), e.message),
-        );
-    }
     if matches!(kind, Kind::Libcomp | Kind::Symbol) {
         symbol(ui, w, kept);
     }
     if matches!(kind, Kind::Libcomp | Kind::Footprint) {
         footprint(ui, w, gpu, kept);
-        if let Some(f) = &w.library.page.facts {
-            for line in f.lines() {
-                ui.label(line);
-            }
+    }
+    if let Some(v) = w.library.page.show.clone() {
+        component(ui, w, &reference, &v);
+    }
+    late(ui, w);
+}
+
+/// What arrives after the page is up: a refusal, the footprint's facts and
+/// a component's release. It comes last, so nothing above it moves: a
+/// button that moved between a click's press and release lost the click
+/// (#2543).
+fn late(ui: &mut egui::Ui, w: &Window) {
+    let p = &w.library.page;
+    if let Some(e) = &p.error {
+        ui.colored_label(
+            ui.visuals().error_fg_color,
+            format!("{}: {}", crate::ui::canvas::code_word(e.code), e.message),
+        );
+    }
+    if let Some(state) = &p.release {
+        ui.label(format!("Release: {state}"));
+    }
+    if let Some(f) = &p.facts {
+        if p.kind == Some(Kind::Libcomp) {
+            ui.separator();
+            ui.strong("Footprint");
+        }
+        for line in f.lines() {
+            ui.label(line);
         }
     }
-    let Some(v) = w.library.page.show.clone() else {
-        return;
-    };
-    fields(ui, &v);
-    let links = datasheets(&v);
+}
+
+/// What a component's `libcomp.show` says: its fields, datasheets, uses in
+/// this design and faults.
+fn component(ui: &mut egui::Ui, w: &mut Window, reference: &str, v: &Value) {
+    fields(ui, v);
+    let links = datasheets(v);
     if !links.is_empty() {
         ui.separator();
         for (title, url) in links {
             ui.hyperlink_to(title, url);
         }
     }
-    if let Some(state) = &w.library.page.release {
-        ui.label(format!("Release: {state}"));
-    }
-    let placed = w.library_where_used(&reference);
+    let placed = w.library_where_used(reference);
     ui.separator();
     ui.strong(format!("Used in this design ({})", placed.len()));
     let mut go = None;
