@@ -444,6 +444,7 @@ fn check_pinned(files: Vec<(usize, String)>) {
             println!("  more than pinned.txt's {at_least}: raise its count");
         }
         if file == SWITCHWIRE {
+            faults.extend(mfg_cancels(&mut s));
             faults.extend(mfg_lines(&mut s, &built));
         }
         // Every part that builds, through STEP and back.
@@ -515,6 +516,50 @@ const SWITCHWIRE: &str = "voron/Switchwire_Assembly_v1_STEP.step";
 /// How many seconds its check may take: the job it runs in has little to
 /// spare. `RYUCAD_MFG_CAP` is another, to write the whole table.
 const MFG_CAP: u64 = 600;
+
+/// The Switchwire's part whose check takes longest, and how soon after a
+/// cancel it has to answer, seconds. It takes less than a second in the
+/// check's own loops, whose unit test counts steps and not time; the
+/// kernel's mesher finishes the faces it is at, a few seconds on a busy
+/// machine.
+const SLOWEST: &str = "toolhead-revo-voron-front";
+const SOON: f64 = 10.0;
+
+/// A cancel in the middle of the slowest part's check, early in it and late,
+/// stops it at once and keeps nothing: the next one starts over.
+fn mfg_cancels(s: &mut Session) -> Vec<String> {
+    use ryu_session::job::Job;
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+    let mut faults = Vec::new();
+    for after in [1, 5, 15, 45] {
+        let cancel = Arc::new(AtomicBool::new(false));
+        s.set_job(Job::new("mfg", "corpus", "mfg.check", cancel.clone()));
+        let clock = std::thread::spawn(move || {
+            std::thread::sleep(std::time::Duration::from_secs(after));
+            cancel.store(true, Ordering::SeqCst);
+            std::time::Instant::now()
+        });
+        let ask = json!({"part": SLOWEST, "process": "cnc", "method": "milled"});
+        let answer = call(s, "mfg.check", ask);
+        let ended = std::time::Instant::now();
+        let asked = clock.join().unwrap();
+        s.set_job(Job::default());
+        let cancelled = matches!(&answer, Err(e) if json!(e.code) == "cancelled");
+        if !cancelled && ended < asked {
+            println!("  mfg check {SLOWEST}: done before a cancel after {after} s");
+            break;
+        }
+        let took = ended.saturating_duration_since(asked).as_secs_f64();
+        println!("  mfg check {SLOWEST}: a cancel after {after} s answered in {took:.2} s");
+        if (answer.is_err() && !cancelled) || took > SOON {
+            faults.push(format!(
+                "mfg check {SLOWEST}: a cancel after {after} s took {took:.2} s: {answer:?}"
+            ));
+        }
+    }
+    faults
+}
 
 /// `mfg check` on each of `parts` in order, until [`MFG_CAP`] is spent,
 /// which stops the part being checked: each reached is held to its line of
@@ -589,7 +634,8 @@ fn the_switchwires_parts_are_judged_as_recorded() {
     let mut s = Session::open(dir.path()).unwrap();
     call(&mut s, "import", json!({"solid": true, "path": path})).unwrap();
     let built = built_parts(&mut s);
-    let faults = mfg_lines(&mut s, &built);
+    let mut faults = mfg_cancels(&mut s);
+    faults.extend(mfg_lines(&mut s, &built));
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
