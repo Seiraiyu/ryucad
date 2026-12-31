@@ -195,7 +195,7 @@ fn show(ctx: &Context, left: usize, lost: bool, first: bool) -> Option<Choice> {
         }
         ui.add_space(8.0);
         ui.horizontal(|ui| {
-            let stay = ui.add(crate::buttons::main(true, STAY));
+            let stay = ui.button(STAY);
             // Enter pressed without looking loses nothing.
             if first {
                 stay.request_focus();
