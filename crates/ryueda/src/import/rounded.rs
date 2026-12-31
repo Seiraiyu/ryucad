@@ -57,8 +57,11 @@ fn measured(f: &Finding) -> Option<(i64, i64)> {
     ))
 }
 
-fn footprint_path(id: &str) -> String {
-    format!("library/footprints/{id}.json")
+/// The file of a footprint of the project's own library, by a part's
+/// reference to it; an import writes no other library's.
+fn footprint_path(of: &str) -> Option<String> {
+    let id = of.strip_prefix("lib/self/footprint/")?;
+    Some(format!("library/footprints/{id}.json"))
 }
 
 /// The gaps of board `bid`, checked as the import wrote it, that `b`'s
@@ -104,11 +107,11 @@ pub fn of_board(name: &Id, bid: &Id, b: &super::model::Board, check: &BoardCheck
                 .rules
                 .parts
                 .get(occ)
-                .and_then(|p| p.footprint.as_ref()),
+                .and_then(|p| footprint_path(p.footprint.as_ref()?)),
         ) else {
             continue;
         };
-        let files = vec![bf::placement_path(bid, occ), footprint_path(fp)];
+        let files = vec![bf::placement_path(bid, occ), fp];
         let at = || ((*path).clone(), pad.clone());
         let (p, n) = at();
         ends.insert(format!("{r}#hole"), (End::PadDrill(p, n), files.clone()));
@@ -175,7 +178,8 @@ pub fn held(imports: &BTreeMap<Id, Loaded<Record>>, b: &BoardFiles, occs: &[Occ]
                     by_occ
                         .get(occ.as_str())
                         .and_then(|o| o.footprint_ref.as_deref())
-                        .is_some_and(|f| g.files.contains(&footprint_path(f)))
+                        .and_then(footprint_path)
+                        .is_some_and(|f| g.files.contains(&f))
                 });
             if whole {
                 out.insert(g.id.clone(), (g.rule_nm, g.distance_nm));
@@ -188,12 +192,15 @@ pub fn held(imports: &BTreeMap<Id, Loaded<Record>>, b: &BoardFiles, occs: &[Occ]
 /// The hash of a footprint's file, from the footprint as the board places
 /// it: its canonical text is the file an import writes.
 fn footprint_hash(path: &str, occs: &[Occ]) -> Option<String> {
-    let id = path
-        .strip_prefix("library/footprints/")?
-        .strip_suffix(".json")?;
     let f = occs
         .iter()
-        .find(|o| o.footprint_ref.as_deref() == Some(id))?
+        .find(|o| {
+            o.footprint_ref
+                .as_deref()
+                .and_then(footprint_path)
+                .as_deref()
+                == Some(path)
+        })?
         .footprint?;
     let text = crate::doc::to_string(f, crate::footprint::KIND, crate::footprint::format_of(f));
     Some(blake3::hash(text.as_bytes()).to_hex().to_string())
