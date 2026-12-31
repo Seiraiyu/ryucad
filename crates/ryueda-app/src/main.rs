@@ -20,6 +20,7 @@ Options:
   -h, --help     Print this help";
 
 fn main() -> ExitCode {
+    platform::started();
     let args: Vec<String> = std::env::args().skip(1).collect();
     if args.iter().any(|a| a == "--version" || a == "-V") {
         let v = serde_json::json!({"ok": true, "result": ryueda::proto::VersionInfo::current(), "warnings": []});

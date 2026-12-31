@@ -115,3 +115,14 @@ The design is document 1357 in the Coxswain planning project `ryucad-ryukei`; th
 
 - `parts search` and part classes' queries take three record fields beside the vocabulary, matched without regard to ASCII case: `mpn` (`=`, `~`, and `^` for starts with), `manufacturer` (`=`, `~`) and `description` (`~`). Any other operator on them is refused, and `^` is refused on parameters. An unknown name's refusal lists them after the vocabulary. A record that leaves the field empty is unknown there, not a miss (`Condition::text_of`).
 - Every source judges them through `Query::judge` or `judge_typed`. DigiKey sends a `^` value as a keyword, as it sends `=` and `~` values.
+
+## Answers that say what to do next (decided in ryueda 27.E)
+
+- **An ambiguous footprint** (#1901). `parts_footprint_ambiguous` names every candidate. `others` lists the same exposed-pad package under other makers' names (`package::others`: the same library, pin count, exposed pad and body), and `needs_review` says in the same refusal when KiCad has no symbol either. `fix` gives the flags with no candidate suggested: only the datasheet's land pattern tells them apart.
+- **`--symbol kicad:<LIB>:<NAME>`** on `libcomp create --from` draws the KiCad symbol named, to the project's standards, when its name isn't the part number's (`from: named`). A name that isn't there is `not_found` with the nearest in `near`. The library's identical symbol is used again, not drawn twice. `libcomp fill` refuses it.
+- **A side given in `--pins` is kept.** The symbol lint's `sym_pin_side` on a pin whose side the table gives is answered in `findings` and doesn't refuse the part. Every other lint finding still does.
+- **Keys** (#1902). A JLC part's key is answered as `lcsc:C1525`, the spelling the guides use; `jlc:` still reads. `from.note` says parameters aren't copied from the catalogue.
+- **`mpn:` puts the number asked for first.** `parts show mpn:X` lists the exact part number first and notes each other as only near it (`inexact`). `libcomp create --from mpn:X` makes nothing of a near one: `parts_not_found` with `near` (question 2646).
+- **A sync goes on reporting while it indexes**: `parts sync jlc`'s progress counts the index's steps in its total.
+- **`parts sources`** says where 3D models come from: `models_from` is `installed` (a KiCad on this machine) or `fetched` (one at a time, when a part first needs it).
+- **A copied footprint's ryucad model** (#1946). `footprint create --from` another library's footprint is refused where its model is a ryucad project whose path from here isn't the same folder, with the op that removes the model, as a STEP model was. A model the same batch adds is judged as any other.

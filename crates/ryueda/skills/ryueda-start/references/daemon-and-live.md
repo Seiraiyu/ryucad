@@ -35,7 +35,7 @@ ryueda history --limit 5
 
 ## A person watching
 
-`ryueda open` opens the project in the desktop app. The person sees every write as you make it and can select, highlight and comment. They don't model in it. To point them at something:
+`ryueda open` opens the project in the desktop app. The person sees every write as you make it and can select, highlight and comment. They don't model in it. It answers after about 2 seconds, once the window has stayed open; `app_failed` gives the app's own reason (no display, no graphics adapter), and renders still work without it. To point them at something:
 
 ```sh
 ryueda highlight top/r1
