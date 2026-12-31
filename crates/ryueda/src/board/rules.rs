@@ -13,8 +13,8 @@ use std::collections::{BTreeMap, BTreeSet};
 /// The newest format read: 2 holds `pi` (ryueda 12.E), 3 `fanout`
 /// (ryueda 17.C) and `scoped`, `severity`, `clearance_by`, `same_net` and
 /// `via_in_pad` (ryueda 16.A), each written only by files that have it
-/// (`conn::format_of`).
-pub const FORMAT: u64 = 3;
+/// (`conn::format_of`); 4 holds `vias_match` (ryueda 16.K, #2384).
+pub const FORMAT: u64 = 4;
 
 /// A via's size.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
@@ -94,6 +94,10 @@ pub struct LengthRule {
     /// Every net of the class within this of the class's slowest.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub delay_match_ps: Option<i64>,
+    /// Every routed net of the class has the same number of vias (ryueda
+    /// 16.K, #2384, format 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vias_match: Option<bool>,
 }
 
 impl LengthRule {
@@ -1005,6 +1009,10 @@ pub struct MatchGroup {
     pub tolerance_nm: Option<i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tolerance_ps: Option<i64>,
+    /// Every routed net of the group, a pair's halves each one, has the
+    /// same number of vias (ryueda 16.K, #2384, format 4).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub vias_match: Option<bool>,
 }
 
 /// A match group's member: a net, or a pair's halves (P first).
@@ -1438,6 +1446,16 @@ pub fn has_planes(f: &RulesFile) -> bool {
         .any(|s| s.connect.is_some() || s.plane_clearance_nm.is_some())
 }
 
+/// Whether a rules file's JSON holds what format 4 brings (ryueda 16.K):
+/// `vias_match` of a match group or a class's length rule (#2384).
+pub fn needs_4(v: &serde_json::Value) -> bool {
+    let any = |k: &str, f: &dyn Fn(&serde_json::Value) -> bool| {
+        v[k].as_object().is_some_and(|m| m.values().any(f))
+    };
+    any("match_groups", &|g| g.get("vias_match").is_some())
+        || any("classes", &|c| c["length"].get("vias_match").is_some())
+}
+
 pub fn has_fanout(v: &serde_json::Value) -> bool {
     let set = |s: &serde_json::Value| {
         s.get("fanout").is_some()
@@ -1777,8 +1795,8 @@ pub fn judge(r: &RulesFile, preset: &Preset, classes: &BTreeSet<Id>, copper: usi
         if g.nets.is_empty() && g.pairs.is_empty() {
             out.push(bad("names no nets or pairs"));
         }
-        if g.tolerance_nm.is_none() && g.tolerance_ps.is_none() {
-            out.push(bad("needs tolerance_nm, tolerance_ps or both"));
+        if g.tolerance_nm.is_none() && g.tolerance_ps.is_none() && g.vias_match != Some(true) {
+            out.push(bad("needs tolerance_nm, tolerance_ps or vias_match"));
         }
         if g.tolerance_nm.is_some_and(|x| x < 0) || g.tolerance_ps.is_some_and(|x| x < 0) {
             out.push(bad("has a negative tolerance"));
@@ -1877,7 +1895,7 @@ pub const ROOM_POUR: &[(&str, Honours, Honours)] = {
         ("smd_neck", Yes, Yes),
         ("smd_entry", Yes, Yes),
         ("smd_to_plane_max_nm", Yes, Yes),
-        ("neck", Unshown, Unshown),
+        ("neck", Yes, Yes),
         ("component_spacing", Yes, Never),
         ("orientations", Yes, Never),
         ("polarised_same", Yes, Never),
@@ -2961,7 +2979,19 @@ impl Rules {
     /// class's per-layer width, else the solve for a controlled unpaired
     /// net, else the board's per-layer width (ryueda 15.E), else
     /// [`Rules::track_width_default`].
+    ///
+    /// Never under what a scoped rule asks of the net's tracks there
+    /// (ryueda 16.K): what a command draws, DRC accepts.
     pub fn track_width_on(&self, net: Option<&str>, l: usize) -> Resolved {
+        let set = self.track_width_set(net, l);
+        if self.file.scoped.is_empty() || set.source.starts_with("impedance:") {
+            return set;
+        }
+        let least = self.least_on(net, l);
+        if least.value > set.value { least } else { set }
+    }
+
+    fn track_width_set(&self, net: Option<&str>, l: usize) -> Resolved {
         // A class's layer width outranks the solve; the board's layer
         // width ranks below it, as the board's plain width does (15.E's
         // review).
@@ -3025,8 +3055,15 @@ impl Rules {
         let (width, gap) = match solved {
             Some(Solved::Pair { width, gap, .. }) => (width.clone(), gap.clone()),
             _ => (
-                self.pair_width_rule(Some(net), l)
-                    .unwrap_or_else(|| both(&|n| self.track_width_default(n))),
+                {
+                    let set = self
+                        .pair_width_rule(Some(net), l)
+                        .unwrap_or_else(|| both(&|n| self.track_width_default(n)));
+                    // What a command draws, DRC accepts (ryueda 16.K): a
+                    // class's or a layer's track width may ask more.
+                    let least = both(&|n| self.least_on(n, l));
+                    if least.value > set.value { least } else { set }
+                },
                 self.pair_gap_rule(Some(net), l)
                     .unwrap_or_else(|| both(&|n| self.clearance(n))),
             ),
@@ -3621,14 +3658,81 @@ impl Rules {
         self.pick_for(s, |x| x.clearance_nm, p.clearance_nm, p.clearance_nm)
     }
 
+    /// [`Rules::track_width_min_for`] for any track of `net` on layer `l`.
+    fn least_on(&self, net: Option<&str>, l: usize) -> Resolved {
+        let mut s = self.subject_net(net);
+        s.kind = Some(crate::query::Kind::Track);
+        s.layer = self.layer_names.get(l).map(String::as_str);
+        self.track_width_min_for(&s)
+    }
+
+    /// The least width of the track `s` describes: the first set of a
+    /// scoped rule's, its class's on the layer, its class's, the board's
+    /// on the layer, the board's, the preset's (ryueda 16.K, #2385). For a
+    /// paired net each level's pair width comes before its plain one, as
+    /// [`Rules::pair_on`] draws it: a level's layer pair width, its pair
+    /// width, its layer's plain width, its plain width. A width the
+    /// impedance solve draws past ([`Rules::track_width_on`],
+    /// [`Rules::width_overridden`]) isn't judged. Never under the preset's.
     pub fn track_width_min_for(&self, s: &crate::query::Subject) -> Resolved {
-        let p = &self.preset;
-        self.pick_for(
-            s,
-            |x| x.track_width_nm,
-            p.track_width_min_nm,
-            p.track_width_min_nm,
-        )
+        let floor = self.preset.track_width_min_nm;
+        let pair_width = |r: &RuleSet| r.pair.and_then(|p| p.width_nm);
+        let l = s
+            .layer
+            .and_then(|l| self.layer_names.iter().position(|n| n == l));
+        let solved = s
+            .net
+            .zip(l)
+            .and_then(|(n, l)| self.solved.get(&(n.to_owned(), l)));
+        // Whether the solve's width is what is drawn, and so which of the
+        // set widths it passes over.
+        let single = matches!(solved, Some(Solved::Single { .. }));
+        let pair = matches!(solved, Some(Solved::Pair { width, .. })
+            if width.source.starts_with("impedance:"));
+        let paired = !pair && s.net.is_some_and(|n| self.pair_of.contains_key(n));
+        let scoped = |r: &RuleSet| {
+            paired
+                .then(|| pair_width(r))
+                .flatten()
+                .map(|v| (v, " pair.width"))
+                .or(r.track_width_nm.map(|v| (v, "")))
+        };
+        let level = |r: &RuleSet, board: bool| -> Option<(i64, String)> {
+            let on = l.and_then(|l| self.on_layer(&r.layers, l));
+            let name = s.layer.unwrap_or("");
+            if paired {
+                if let Some(v) = on.and_then(|o| o.pair).and_then(|p| p.width_nm) {
+                    return Some((v, format!(" layers.{name}.pair.width")));
+                }
+                if let Some(v) = pair_width(r) {
+                    return Some((v, " pair.width".to_owned()));
+                }
+            }
+            if !(pair || single && board)
+                && let Some(v) = on.and_then(|o| o.track_width_nm)
+            {
+                return Some((v, format!(" layers.{name}.track_width")));
+            }
+            r.track_width_nm.map(|v| (v, String::new()))
+        };
+        let found = self
+            .scoped_single(s, &scoped)
+            .map(|((v, what), source)| (v, format!("{source}{what}")))
+            .or_else(|| {
+                let (id, set) = self.class_set(s.net)?;
+                level(set, false).map(|(v, what)| (v, format!("class:{id}{what}")))
+            })
+            .or_else(|| {
+                level(&self.file.defaults, true).map(|(v, what)| (v, format!("board{what}")))
+            });
+        match found {
+            Some((value, source)) if value >= floor => Resolved { value, source },
+            // Under the floor: a fault of the file; DRC applies the floor.
+            _ => Resolved {
+                value: floor,
+                source: format!("preset:{}", self.preset.name),
+            },
+        }
     }
 
     /// An item's edge clearance: the first level (scoped rule, class,
@@ -3851,7 +3955,14 @@ impl Rules {
         std::iter::once(&self.file.defaults)
             .chain(self.file.classes.values())
             .chain(self.order.iter().map(|(_, r)| &r.set))
-            .any(|s| s.track_width_nm.is_some())
+            .any(|s| {
+                let pair = |p: Option<PairRule>| p.is_some_and(|p| p.width_nm.is_some());
+                s.track_width_nm.is_some()
+                    || pair(s.pair)
+                    || (s.layers.values()).any(|l| {
+                        l.track_width_nm.is_some() || l.pair.is_some_and(|p| p.width_nm.is_some())
+                    })
+            })
     }
 
     pub fn has_hole_rules(&self) -> bool {
@@ -5478,16 +5589,16 @@ mod tests {
         // scopes and settings that do.
         let f: RulesFile = serde_json::from_value(json!({"scoped": {"r": {"priority": 1,
             "scope": {"region": "a"},
-            "set": {"track_width_nm": 1, "vias_max": 1, "clearance_nm": 1, "neck": every["neck"], "sides": ["top"]}}}}))
+            "set": {"track_width_nm": 1, "vias_max": 1, "clearance_nm": 1, "via": every["via"], "sides": ["top"]}}}}))
         .unwrap();
         let w = unreliable(&f);
-        assert_eq!(w[0].names(), ["clearance", "neck", "vias_max"]);
+        assert_eq!(w[0].names(), ["clearance", "via", "vias_max"]);
         let m = w[0].message();
         for part in [
             "rule r is scoped by region",
             "vias_max (no effect)",
             "clearance (a pour's fill is made without it)",
-            "neck (not reliably applied)",
+            "via (not reliably applied)",
             "by net or class instead, and a silk or placement one by part or footprint",
         ] {
             assert!(m.contains(part), "{part:?} isn't in {m:?}");
@@ -5512,6 +5623,33 @@ mod tests {
             ptrs,
             ["/defaults/testpoint_pads", "/scoped/tp/set/testpoint_pads"]
         );
+    }
+
+    /// #2384: only a file that says `vias_match` is format 4.
+    #[test]
+    fn rules_that_dont_use_format_4_keep_their_bytes() {
+        use serde_json::json;
+        let format = |v: serde_json::Value| crate::conn::format_of(super::super::RULES_KIND, &v);
+        assert_eq!(format(json!({"defaults": {"clearance_nm": 1}})), 1);
+        for (old, at) in [
+            (
+                json!({"match_groups": {"g": {"nets": ["a"], "tolerance_nm": 1}}}),
+                "/match_groups/g",
+            ),
+            (
+                json!({"classes": {"c": {"length": {"match_nm": 1}}}}),
+                "/classes/c/length",
+            ),
+            (
+                json!({"scoped": {}, "classes": {"c": {"length": {"max_nm": 1}}}}),
+                "/classes/c/length",
+            ),
+        ] {
+            assert!(format(old.clone()) < 4, "{old}");
+            let mut new = old;
+            new.pointer_mut(at).unwrap()["vias_match"] = json!(true);
+            assert_eq!(format(new.clone()), 4, "{new}");
+        }
     }
 
     #[test]
@@ -6631,6 +6769,171 @@ mod tests {
             f[0].error.details["pointer"],
             "/defaults/fanout/stub_max_nm"
         );
+    }
+
+    /// #2385: every level in turn, highest first, each taken away for the
+    /// next to be used.
+    #[test]
+    fn a_tracks_least_width_goes_by_level_and_a_pairs_before_the_plain() {
+        let hs = Id::parse("hs", "class").unwrap();
+        let mut file: RulesFile = serde_json::from_value(serde_json::json!({
+            "defaults": {
+                "track_width_nm": 210_000, "pair": {"width_nm": 220_000},
+                "layers": {"top": {"track_width_nm": 230_000, "pair": {"width_nm": 240_000}}}
+            },
+            "classes": {"hs": {
+                "track_width_nm": 250_000, "pair": {"width_nm": 260_000},
+                "layers": {"top": {"track_width_nm": 270_000, "pair": {"width_nm": 280_000}}}
+            }},
+            "scoped": {"r": {"priority": 1, "scope": {"kind": "track"},
+                             "set": {"track_width_nm": 290_000, "pair": {"width_nm": 300_000}}}}
+        }))
+        .unwrap();
+        let mut seen = [Vec::new(), Vec::new(), Vec::new()];
+        type Take = fn(&mut RulesFile);
+        let takes: [Take; 10] = [
+            |f| f.scoped.values_mut().next().unwrap().set.pair = None,
+            |f| f.scoped.clear(),
+            |f| set_of(f, true).layers.get_mut("top").unwrap().pair = None,
+            |f| set_of(f, true).pair = None,
+            |f| set_of(f, true).layers.clear(),
+            |f| set_of(f, true).track_width_nm = None,
+            |f| set_of(f, false).layers.get_mut("top").unwrap().pair = None,
+            |f| set_of(f, false).pair = None,
+            |f| set_of(f, false).layers.clear(),
+            |f| set_of(f, false).track_width_nm = None,
+        ];
+        fn set_of(f: &mut RulesFile, class: bool) -> &mut RuleSet {
+            if class {
+                f.classes.values_mut().next().unwrap()
+            } else {
+                &mut f.defaults
+            }
+        }
+        for k in 0..=takes.len() {
+            let mut r = Rules::from_parts(
+                std::sync::Arc::new(crate::board::preset::JLC_4L.clone()),
+                Some(file.clone()),
+                ["dp", "dn", "sig"]
+                    .map(|n| (n.to_owned(), hs.clone()))
+                    .into(),
+            );
+            for (a, b, p) in [
+                ("dp", "dn", crate::conn::Polarity::P),
+                ("dn", "dp", crate::conn::Polarity::N),
+            ] {
+                r.pair_of.insert(a.into(), (b.into(), p));
+            }
+            assert_eq!(r.has_width_rules(), k < takes.len());
+            for (seen, (net, layer)) in
+                seen.iter_mut()
+                    .zip([("dp", "top"), ("sig", "top"), ("dp", "bottom")])
+            {
+                let s = r.subject_object(
+                    Some(net),
+                    crate::query::Kind::Track,
+                    On::One(layer),
+                    None,
+                    "board/b:track/t",
+                );
+                let w = r.track_width_min_for(&s);
+                seen.push(format!("{} {}", w.value / 1000, w.source));
+                // What the commands draw is never under what DRC asks.
+                if net == "dp" {
+                    let l = if layer == "top" { 0 } else { 3 };
+                    assert!(r.pair_on("dp", l).width.value >= w.value, "{k}: {w:?}");
+                } else {
+                    assert!(
+                        r.track_width_on(Some(net), 0).value >= w.value,
+                        "{k}: {w:?}"
+                    );
+                }
+            }
+            if let Some(take) = takes.get(k) {
+                take(&mut file);
+            }
+        }
+        for s in &mut seen {
+            s.dedup();
+        }
+        let floor = format!(
+            "{} preset:{}",
+            crate::board::preset::JLC_4L.track_width_min_nm / 1000,
+            crate::board::preset::JLC_4L.name
+        );
+        assert_eq!(
+            seen[0],
+            [
+                "300 rule:r pair.width",
+                "290 rule:r",
+                "280 class:hs layers.top.pair.width",
+                "260 class:hs pair.width",
+                "270 class:hs layers.top.track_width",
+                "250 class:hs",
+                "240 board layers.top.pair.width",
+                "220 board pair.width",
+                "230 board layers.top.track_width",
+                "210 board",
+                &floor
+            ]
+        );
+        assert_eq!(
+            seen[1],
+            [
+                "290 rule:r",
+                "270 class:hs layers.top.track_width",
+                "250 class:hs",
+                "230 board layers.top.track_width",
+                "210 board",
+                &floor
+            ]
+        );
+        assert_eq!(
+            seen[2],
+            [
+                "300 rule:r pair.width",
+                "290 rule:r",
+                "260 class:hs pair.width",
+                "250 class:hs",
+                "220 board pair.width",
+                "210 board",
+                &floor
+            ]
+        );
+    }
+
+    /// A width the solve draws past isn't judged (#2385): the board's on a
+    /// layer for a single net, and a pair's set width at a set gap.
+    #[test]
+    fn a_solved_width_isnt_judged_by_what_it_outranks() {
+        let mut r = controlled();
+        r.target_of.insert("dp".into(), 90_000);
+        r.target_of.insert("dn".into(), 90_000);
+        r.file = serde_json::from_value(serde_json::json!({"defaults": {
+            "pair": {"width_nm": 600_000, "gap_nm": 150_000},
+            "layers": {"top": {"track_width_nm": 700_000}}
+        }}))
+        .unwrap();
+        let r = r.with_stackup(&stack());
+        for net in ["sig", "dp", "dn"] {
+            let s = r.subject_object(
+                Some(net),
+                crate::query::Kind::Track,
+                On::One("top"),
+                None,
+                "board/b:track/t",
+            );
+            let least = r.track_width_min_for(&s);
+            assert!(least.source.starts_with("preset:"), "{net}: {least:?}");
+        }
+        let s = r.subject_object(
+            Some("other"),
+            crate::query::Kind::Track,
+            On::One("top"),
+            None,
+            "board/b:track/t",
+        );
+        assert_eq!(r.track_width_min_for(&s).value, 700_000);
     }
 
     #[test]

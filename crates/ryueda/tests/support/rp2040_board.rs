@@ -47,7 +47,17 @@ pub fn script() -> Vec<Vec<String>> {
             "--id",
             "vdosv2vn6l",
         ],
-        &["board", "rules", "set", "pico", "pair.width=0.3mm"],
+        // 16.K (#2385): a pair's width is judged, and the pair's own ties
+        // to J2's second row and to J8 and J9 are 0.2 mm wide: the longest
+        // is 12.85 mm.
+        &[
+            "board",
+            "rules",
+            "set",
+            "pico",
+            "pair.width=0.3mm",
+            "neck=width=0.2mm,length=13mm",
+        ],
         &[
             "board",
             "rules",

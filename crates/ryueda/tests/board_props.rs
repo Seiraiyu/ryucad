@@ -1750,9 +1750,9 @@ fn kept_sums_equal_fresh_ones_after_every_edit() {
             ];
             let mut scoped = serde_json::Map::new();
             for (k, x) in lint::RULES.iter().enumerate() {
-                for s in 0..scopes.len() {
+                for (s, scope) in scopes.iter().enumerate() {
                     let n = scoped.len();
-                    let mut one = json!({"priority": n + 1, "rule": x.code(), "scope": scopes[s],
+                    let mut one = json!({"priority": n + 1, "rule": x.code(), "scope": scope,
                         "weight": 2 + board_gen::next(r) % 90});
                     if (k + s) % 5 == 0 {
                         one["severity"] = json!("off");
@@ -1809,7 +1809,7 @@ fn kept_sums_equal_fresh_ones_after_every_edit() {
             let b = &p.boards[&id];
             live.update(&p, b).unwrap();
             // Some writes are never summed: their edits add up.
-            if board_gen::next(&mut r) % 4 == 0 {
+            if board_gen::next(&mut r).is_multiple_of(4) {
                 continue;
             }
             let prefs = lint::prefs(&p, b);
@@ -4370,6 +4370,10 @@ fn strict_rules(r: &mut u64) -> serde_json::Value {
         ("testpoint_pads", json!({"kind": "via"})),
         ("testpoint", json!({"size_min_nm": 2 * MM})),
         ("impedance_tolerance_ppm", json!(1000)),
+        (
+            "neck",
+            json!({"width_min_nm": 250_000, "length_max_nm": 2 * MM}),
+        ),
     ];
     let scopes = [
         json!({"region": "a"}),

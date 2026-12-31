@@ -209,7 +209,7 @@ rows! {
         By::One
     ),
     smd_to_plane_max_nm: Row::Judged(Code::SmdToPlane, json!(10_000), &[Pad], By::One),
-    neck: Row::Not(DRAWN),
+    neck: Row::Not("asks nothing of a track unless its least width does; see `SEEDED_BY`"),
     component_spacing: Row::Judged(Code::DrcComponentSpacing, json!({"side_nm": 3 * MM, "end_nm": 3 * MM, "side_end_nm": 3 * MM}),
         &[Part],
         By::Two
@@ -631,6 +631,8 @@ fn the_scope_warnings_rows_are_what_each_setting_judges() {
                 "region" => Honours::Yes,
                 _ => Honours::Never,
             }),
+            // Each track is asked, with the rooms and pours it is in.
+            Row::Not(_) if name == "neck" => Some(Honours::Yes),
             Row::Not(DRAWN) => Some(Honours::Unshown),
             Row::Not(_) => Some(match name {
                 "mask" | "via_mask" | "paste" => Honours::Never,
@@ -1086,6 +1088,31 @@ fn seeds() -> Vec<(&'static str, Value, Code)> {
 
 /// Judged kinds a test of their own seeds, with the file it is in.
 const SEEDED_BY: &[(&str, &str, &str)] = &[
+    (
+        "length.vias_match",
+        "src/board/length.rs",
+        "a_groups_nets_have_the_same_vias",
+    ),
+    (
+        "neck",
+        "src/board/drc.rs",
+        "a_neck_is_judged_by_its_width_and_its_length",
+    ),
+    (
+        "layer.track_width",
+        "src/board/drc.rs",
+        "a_layers_width_and_a_pairs_width_are_judged",
+    ),
+    (
+        "pair.width",
+        "src/board/drc.rs",
+        "a_layers_width_and_a_pairs_width_are_judged",
+    ),
+    (
+        "layer.pair.width",
+        "src/board/drc.rs",
+        "a_layers_width_and_a_pairs_width_are_judged",
+    ),
     (
         "paste.none",
         "src/board/drc.rs",

@@ -500,14 +500,13 @@ pub const CATALOGUE: &[Kind] = &[
         &["Differential pair primary gap"],
         &["diff_pair_gap"],
     ),
-    // The router's and the track commands'; no DRC rule judges it (#2385).
     k(
         "pair.width",
         "Pair width",
         "length",
         Single,
-        &[],
-        Not,
+        &["drc_track_width"],
+        PerObject,
         &["Differential Pairs Routing"],
         &["Line width"],
         &["track_width"],
@@ -605,7 +604,7 @@ pub const CATALOGUE: &[Kind] = &[
         "Match groups across classes",
         "group",
         Board,
-        &["drc_length", "drc_delay"],
+        &["drc_length", "drc_delay", "route_via_match"],
         Whole,
         &["Matched Lengths (by xSignal)"],
         &["Match groups"],
@@ -645,6 +644,17 @@ pub const CATALOGUE: &[Kind] = &[
         &[],
     ),
     k(
+        "length.vias_match",
+        "Same via count",
+        "flag",
+        Class,
+        &["route_via_match"],
+        Whole,
+        &[],
+        &["Same via count across nets"],
+        &[],
+    ),
+    k(
         "tune.amplitude",
         "Meander amplitude",
         "length",
@@ -677,14 +687,13 @@ pub const CATALOGUE: &[Kind] = &[
         &["Impedance"],
         &[],
     ),
-    // The router's and the track commands'; no DRC rule judges it (#2385).
     k(
         "layer.track_width",
         "A class's width on a layer",
         "length",
         Class,
-        &[],
-        Not,
+        &["drc_track_width"],
+        PerObject,
         &["Width (layer)"],
         &["Line width by layer"],
         &["track_width"],
@@ -700,14 +709,13 @@ pub const CATALOGUE: &[Kind] = &[
         &[],
         &["diff_pair_gap"],
     ),
-    // The router's and the track commands'; no DRC rule judges it (#2385).
     k(
         "layer.pair.width",
         "A class's pair width on a layer",
         "length",
         Class,
-        &[],
-        Not,
+        &["drc_track_width"],
+        PerObject,
         &["Differential Pairs Routing"],
         &[],
         &["track_width"],
@@ -858,11 +866,11 @@ pub const CATALOGUE: &[Kind] = &[
     ),
     k(
         "neck",
-        "Track neck-down (used by the router, and excusing a pad's neck from drc_impedance, 16.F)",
+        "Track neck-down (drawn by the router, and excusing a pad's neck from drc_impedance)",
         "width, length",
         Single,
-        &[],
-        Not,
+        &["drc_neck"],
+        PerObject,
         &[],
         &["Neck width", "Neck length"],
         &[],
@@ -1292,7 +1300,7 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
         Status::Covered(&["smd_to_plane_max"]),
     ),
     // Three of Altium's index that #1577's table lacks (ryueda 16.J).
-    ("Routing Neck-Down", "Routing", Status::NotYet(2382)),
+    ("Routing Neck-Down", "Routing", Status::Covered(&["neck"])),
     ("Z-Axis Clearance", "Electrical", Status::NotYet(2383)),
     (
         "Wire Bonding",
@@ -1515,8 +1523,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
         "Physical",
         Status::Covered(&["track_width"]),
     ),
-    // `neck` is the router's; no DRC rule judges it (#2382).
-    ("Neck width/length", "Physical", Status::NotYet(2382)),
+    ("Neck width/length", "Physical", Status::Covered(&["neck"])),
     (
         "Vias list per class",
         "Physical",
@@ -1597,7 +1604,7 @@ pub const ALLEGRO: &[(&str, &str, Status)] = &[
     (
         "Same via count across nets",
         "Electrical",
-        Status::NotYet(2384),
+        Status::Covered(&["match_groups", "length.vias_match"]),
     ),
     (
         "Impedance",

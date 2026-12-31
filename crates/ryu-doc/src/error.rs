@@ -1689,6 +1689,9 @@ pub enum Code {
     /// ryueda DRC finding (an error): a via spanning two layers that the
     /// board's layer pairs don't list (ryueda 16.D).
     DrcLayerPair,
+    /// ryueda DRC finding (an error): a track necked down narrower or for
+    /// longer than its neck rule allows (ryueda 16.K).
+    DrcNeck,
     /// ryueda DRC finding (an error): a track on a copper layer its net's
     /// routing layers don't allow (ryueda 16.F).
     RouteLayer,
@@ -1698,6 +1701,9 @@ pub enum Code {
     /// ryueda DRC finding (a warning): a net holding more vias than its
     /// rule's `vias_max` (ryueda 16.F).
     RouteViaCount,
+    /// ryueda DRC finding (a warning): the nets of a match group or class
+    /// held to one via count hold different numbers (ryueda 16.K).
+    RouteViaMatch,
     /// ryueda DRC finding (a warning): a track turning in a way its
     /// corners rule doesn't allow (ryueda 16.F).
     RouteCorner,
@@ -3027,9 +3033,11 @@ impl Code {
         Code::CopperAcuteAngle,
         Code::CopperSliver,
         Code::DrcLayerPair,
+        Code::DrcNeck,
         Code::RouteLayer,
         Code::DrcViaStyle,
         Code::RouteViaCount,
+        Code::RouteViaMatch,
         Code::RouteCorner,
         Code::RouteTopology,
         Code::RouteStub,
@@ -3866,9 +3874,11 @@ mod tests {
             (Code::CopperAcuteAngle, "copper_acute_angle"),
             (Code::CopperSliver, "copper_sliver"),
             (Code::DrcLayerPair, "drc_layer_pair"),
+            (Code::DrcNeck, "drc_neck"),
             (Code::RouteLayer, "route_layer"),
             (Code::DrcViaStyle, "drc_via_style"),
             (Code::RouteViaCount, "route_via_count"),
+            (Code::RouteViaMatch, "route_via_match"),
             (Code::RouteCorner, "route_corner"),
             (Code::RouteTopology, "route_topology"),
             (Code::RouteStub, "route_stub"),

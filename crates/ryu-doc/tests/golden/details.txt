@@ -1638,6 +1638,17 @@ drc_layer_pair exit 1 "Via span outside the layer pairs"
   rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
   rule_kind str `layer_pairs`.
 
+drc_neck exit 1 "Track neck past its rule"
+  net str The net.
+  layer str The copper layer.
+  width_nm num The run's least width against its rule.
+  width_min_nm num The least a neck may be.
+  length_nm num The run's length outside pads.
+  length_max_nm num The longest a neck may run.
+  broke arr Which limits it breaks: `width`, `length`.
+  rule str Where the first came from: `rule:<id>`, `class:<id>` or `board`.
+  rule_kind str `neck`.
+
 route_layer exit 1 "Track off its routing layers"
   layer str The track's layer.
   allowed arr The layers its net may be routed on.
@@ -1658,6 +1669,11 @@ route_via_count exit 1 "Net over its via count"
   max num The most its rule allows.
   rule str Where that came from: `rule:<id>`, `class:<id>` or `board`.
   rule_kind str `vias_max`.
+
+route_via_match exit 1 "Matched nets with different via counts"
+  vias obj Each routed net of the group or class, and how many vias it holds.
+  rule str Where that came from: `group:<id>` or `class:<id>`.
+  rule_kind str `vias_match`.
 
 route_corner exit 1 "Track corner off its style"
   net str The track's net.

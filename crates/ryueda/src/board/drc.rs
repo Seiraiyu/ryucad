@@ -2801,12 +2801,14 @@ fn widths_in(find: &Find, board: &str, rules: &Rules, scope: Scope) -> Vec<Findi
                 .index(n)
                 .map(|l| super::file::CopperLayer::at(l, n).short());
             let r = format!("{board}:track/{}", t.id);
-            let rule = rules.track_width_min_for(&rules.subject_track(
-                t,
-                lname.as_deref().unwrap_or(""),
-                &r,
-            ));
+            let subject = rules.subject_track(t, lname.as_deref().unwrap_or(""), &r);
+            let rule = rules.track_width_min_for(&subject);
             if t.width_nm >= rule.value {
+                return None;
+            }
+            // Where its level sets `neck`, that judges it ([`track_necks`]),
+            // down to what the fab can make.
+            if t.width_nm >= rules.preset.track_width_min_nm && rules.neck_of(&subject).is_some() {
                 return None;
             }
             let mut details = json!({"width_nm": t.width_nm, "rule_nm": rule.value});
@@ -2827,6 +2829,194 @@ fn widths_in(find: &Find, board: &str, rules: &Rules, scope: Scope) -> Vec<Findi
             ))
         })
         .collect()
+}
+
+/// Tracks necked down, a run at a time (ryueda 16.K, #2382): the tracks of
+/// a net on one layer that join end to end, each narrower than its least
+/// width and of a level that sets `neck`. Within the rule a run is no
+/// finding; past its least width or its longest length it is one. A via
+/// or a pad of the net at a joint ends a run there, as it is wide copper;
+/// what of a track lies in its net's pads isn't in the length.
+fn track_necks(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> Vec<Finding> {
+    use super::file::CopperLayer;
+    use ryu_board::geom::Point;
+    if !rules.sets(|x| x.neck.is_some()) {
+        return Vec::new();
+    }
+    let n = s.n();
+    struct Thin<'a> {
+        t: &'a super::shapes::TrackInfo,
+        rule: super::rules::NeckRule,
+        source: String,
+    }
+    let mut thin: BTreeMap<(&str, usize), Vec<Thin>> = BTreeMap::new();
+    for t in s.tracks.iter().filter(|t| scope.net(&t.net)) {
+        let Some(l) = t.layer.index(n) else {
+            continue;
+        };
+        scope.judging();
+        let (name, r) = (
+            CopperLayer::at(l, n).short(),
+            format!("{board}:track/{}", t.id),
+        );
+        let subject = rules.subject_track(t, &name, &r);
+        if t.width_nm < rules.preset.track_width_min_nm
+            || t.width_nm >= rules.track_width_min_for(&subject).value
+        {
+            continue;
+        }
+        if let Some((rule, source)) = rules.neck_of(&subject) {
+            thin.entry((t.net.as_str(), l))
+                .or_default()
+                .push(Thin { t, rule, source });
+        }
+    }
+    let mut out = Vec::new();
+    for ((net, l), of) in thin {
+        let pads: Vec<_> = (s.pads.iter())
+            .filter(|p| p.net.as_deref() == Some(net))
+            .filter(|p| match CopperLayer::at(l, n) {
+                CopperLayer::Top => p.top,
+                CopperLayer::Bottom => p.bottom,
+                _ => p.inner,
+            })
+            .map(|p| (super::pad_frame::frame(p), p))
+            .collect();
+        let vias: Vec<_> = (s.vias.iter())
+            .filter(|v| v.net == net && v.from <= l && l <= v.to)
+            .collect();
+        let wide = |at: Point| {
+            pads.iter().any(|(f, _)| super::pad_frame::holds(f, at))
+                || vias.iter().any(|v| {
+                    let (dx, dy) = (i128::from(v.at.x - at.x), i128::from(v.at.y - at.y));
+                    4 * (dx * dx + dy * dy) <= i128::from(v.diameter_nm).pow(2)
+                })
+        };
+        // Each track's run, by the first track of it.
+        let mut run: Vec<usize> = (0..of.len()).collect();
+        fn root(run: &[usize], mut i: usize) -> usize {
+            while run[i] != i {
+                i = run[i];
+            }
+            i
+        }
+        let mut ends: BTreeMap<Point, usize> = BTreeMap::new();
+        let mut lengths = Vec::with_capacity(of.len());
+        for (i, x) in of.iter().enumerate() {
+            let path = super::pairs::edges(x.t);
+            let (Some(a), Some(b)) = (path.first(), path.last()) else {
+                lengths.push(0);
+                continue;
+            };
+            let (a, b) = (a.start(), b.end());
+            let mut length = ryu_route::length::edges(&path);
+            for (f, p) in &pads {
+                match super::pad_frame::entry(p, x.t) {
+                    // In the pad to its crossing.
+                    Some(e) => {
+                        let edge = &path[e.edge];
+                        let from = if e.from_end { edge.end() } else { edge.start() };
+                        let (dx, dy) = (
+                            (from.x - e.crossing.x) as f64,
+                            (from.y - e.crossing.y) as f64,
+                        );
+                        let whole = if e.from_end {
+                            &path[e.edge + 1..]
+                        } else {
+                            &path[..e.edge]
+                        };
+                        length -= ryu_math::sqrt(dx * dx + dy * dy).round() as i64
+                            + ryu_route::length::edges(whole);
+                    }
+                    None if super::pad_frame::holds(f, a) && super::pad_frame::holds(f, b) => {
+                        length = 0;
+                    }
+                    None => {}
+                }
+            }
+            lengths.push(length.max(0));
+            for at in [a, b] {
+                if wide(at) {
+                    continue;
+                }
+                match ends.entry(at) {
+                    std::collections::btree_map::Entry::Vacant(e) => {
+                        e.insert(i);
+                    }
+                    std::collections::btree_map::Entry::Occupied(e) => {
+                        let (x, y) = (root(&run, i), root(&run, *e.get()));
+                        let (lo, hi) = (x.min(y), x.max(y));
+                        run[hi] = lo;
+                    }
+                }
+            }
+        }
+        let mut runs: BTreeMap<usize, Vec<usize>> = BTreeMap::new();
+        for i in 0..of.len() {
+            runs.entry(root(&run, i)).or_default().push(i);
+        }
+        let layer = CopperLayer::at(l, n).short();
+        for of_run in runs.into_values() {
+            let length: i64 = of_run.iter().map(|&i| lengths[i]).sum();
+            // The track furthest under its own least neck, and the
+            // shortest any of them allows.
+            let slim = (of_run.iter())
+                .min_by_key(|&&i| (of[i].t.width_nm - of[i].rule.width_min_nm, &of[i].t.id))
+                .expect("a run holds a track");
+            let short = (of_run.iter())
+                .min_by_key(|&&i| (of[i].rule.length_max_nm, &of[i].t.id))
+                .expect("a run holds a track");
+            let (slim, short) = (&of[*slim], &of[*short]);
+            let mut broke = Vec::new();
+            if slim.t.width_nm < slim.rule.width_min_nm {
+                broke.push("width");
+            }
+            if length > short.rule.length_max_nm {
+                broke.push("length");
+            }
+            let Some(first) = broke.first() else {
+                continue;
+            };
+            let source = if *first == "width" { slim } else { short }.source.clone();
+            let mut refs: Vec<String> = (of_run.iter())
+                .map(|&i| format!("{board}:track/{}", of[i].t.id))
+                .collect();
+            refs.sort();
+            let limit = |k: &str| match k {
+                "width" => format!(
+                    "is {} nm wide at its narrowest, under the {} nm",
+                    slim.t.width_nm, slim.rule.width_min_nm
+                ),
+                _ => format!(
+                    "runs {length} nm outside pads, over the {} nm",
+                    short.rule.length_max_nm
+                ),
+            };
+            let said: Vec<String> = broke.iter().map(|k| limit(k)).collect();
+            out.push(finding(
+                Code::DrcNeck,
+                Severity::Error,
+                board,
+                refs,
+                format!(
+                    "{net}'s neck on {layer} {} its neck rule allows",
+                    said.join(" and ")
+                ),
+                json!({
+                    "net": net,
+                    "layer": layer,
+                    "width_nm": slim.t.width_nm,
+                    "width_min_nm": slim.rule.width_min_nm,
+                    "length_nm": length,
+                    "length_max_nm": short.rule.length_max_nm,
+                    "broke": broke,
+                    "rule": source,
+                    "rule_kind": "neck",
+                }),
+            ));
+        }
+    }
+    out
 }
 
 fn drill_of(h: &HoleShape) -> Nm {
@@ -3676,6 +3866,15 @@ impl Dirty {
         more.retain(|r| !self.refs.contains(r));
         if more.is_empty() {
             return;
+        }
+        // A net rule that asks a room or a pour ([`track_necks`]) judges
+        // the whole net of a track whose answer changed.
+        if rules.sets(|x| x.neck.is_some()) {
+            self.nets.extend(
+                (s.tracks.iter())
+                    .filter(|t| more.contains(&format!("{board}:track/{}", t.id)))
+                    .map(|t| t.net.clone()),
+            );
         }
         // What a rule reads of a place it judges is judged there again too.
         // By ID: no reference is made of each of the board's objects.
@@ -5407,6 +5606,8 @@ pub(crate) const KEPT: &[KeptRule] = {
             &[OwnCopper, Nearby, Pours, Islands, Rooms, Rules, Served],
         ),
         // A net.
+        // A run of necked tracks, along its net's joints (ryueda 16.K).
+        kept_rule(Code::DrcNeck, Netwise, &[NetCopper, Rooms, InPour, Rules]),
         kept_rule(Code::PcbDetour, Netwise, &[NetCopper, Rules]),
         kept_rule(Code::PcbBends, Netwise, &[NetCopper, Rules]),
         kept_rule(Code::PcbJog, Netwise, &[NetCopper, Rules]),
@@ -5507,6 +5708,7 @@ const WHOLE: &[Code] = &[
     Code::PourThermalStarved,
     Code::PourNeck,
     Code::RouteViaCount,
+    Code::RouteViaMatch,
     Code::RouteTopology,
     Code::RouteStub,
     Code::RouteExposed,
@@ -7609,7 +7811,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 58] = [
+const RULES: [Rule; 60] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -7623,6 +7825,7 @@ const RULES: [Rule; 58] = [
         let f = Find::new(&c.conn.built, c.shapes, c.scope);
         widths_in(&f, c.board, c.rules, c.scope)
     },
+    |c| track_necks(c.shapes, c.board, c.rules, c.scope),
     |c| {
         let f = Find::new(&c.conn.built, c.shapes, c.scope);
         drills_in(&f, c.board, c.preset, c.scope)
@@ -7735,6 +7938,11 @@ const RULES: [Rule; 58] = [
     // Whole-board: its findings aren't kept across an edit (not in
     // `KEPT`), so it counts every via, not the dirty ones.
     |c| via_counts(&Find::whole(c.shapes), c.board, c.rules),
+    // Whole-board too (ryueda 16.K): a net's opens are the report's.
+    |c| {
+        let open = c.conn.report.opens.iter().map(|o| o.net.as_str());
+        super::length::via_match(c.shapes, &open.collect(), c.board, c.rules)
+    },
     |c| {
         let f = Find::new(&c.conn.built, c.shapes, c.scope);
         corners_in(&f, c.shapes.n(), c.board, c.rules, c.scope)
@@ -7783,6 +7991,7 @@ pub const RAISES: &[Code] = &[
     Code::ViaStub,
     Code::RouteCorner,
     Code::RouteViaCount,
+    Code::RouteViaMatch,
     Code::DrcViaStyle,
     Code::BoardEdgeCutOutside,
     Code::BoardFootprintUnsupported,
@@ -7818,6 +8027,7 @@ pub const RAISES: &[Code] = &[
     Code::DrcKeepout,
     Code::DrcKeepoutHeight,
     Code::DrcLayerPair,
+    Code::DrcNeck,
     Code::DrcLength,
     Code::DrcDelay,
     Code::DrcPairPhase,
@@ -8203,6 +8413,7 @@ fn check_by(
         "rule.same_net",
         "rule.via_in_pad",
         "rule.widths",
+        "rule.track_necks",
         "rule.drills",
         "rule.via_spans",
         "rule.planes",
@@ -8237,6 +8448,7 @@ fn check_by(
         "rule.route_layers",
         "rule.via_styles",
         "rule.via_counts",
+        "rule.via_match",
         "rule.corners",
         "rule.topology",
         "rule.exposed",
@@ -11309,6 +11521,137 @@ mod tests {
                 .map(|(n, c)| ((*n).to_owned(), crate::id::Id::parse(c, "class").unwrap()))
                 .collect(),
         )
+    }
+
+    /// #2382: a run at both limits and a nanometre past each, across two
+    /// tracks, split by a via, and with no rule.
+    #[test]
+    fn a_neck_is_judged_by_its_width_and_its_length() {
+        let rules = |neck: Value| {
+            let f: super::super::rules::RulesFile = serde_json::from_value(json!({
+                "defaults": {"track_width_nm": 300_000, "neck": neck}
+            }))
+            .unwrap();
+            rules_with(f, &[])
+        };
+        let within = || json!({"width_min_nm": 200_000, "length_max_nm": 3 * MM});
+        // Wide, two necked tracks of 3 mm together, wide.
+        let shapes = |w: i64, via: bool, extra: i64| {
+            let mut s = board(20 * MM, 10 * MM);
+            let y = 5 * MM;
+            s.track(
+                "t1",
+                "a",
+                CopperLayer::Top,
+                300 * UM,
+                &[(2 * MM, y), (5 * MM, y)],
+            );
+            s.track("n1", "a", CopperLayer::Top, w, &[(5 * MM, y), (6 * MM, y)]);
+            s.track(
+                "n2",
+                "a",
+                CopperLayer::Top,
+                200 * UM,
+                &[(6 * MM, y), (8 * MM + extra, y)],
+            );
+            s.track(
+                "t2",
+                "a",
+                CopperLayer::Top,
+                300 * UM,
+                &[(8 * MM + extra, y), (12 * MM, y)],
+            );
+            if via {
+                s.via("v", "a", (6 * MM, y), 600 * UM, 300 * UM);
+            }
+            s
+        };
+        let found = |s: &BoardShapes, r: &Rules| {
+            let mut f = widths(s, "b", r, Scope::All);
+            f.extend(track_necks(s, "b", r, Scope::All));
+            f
+        };
+        let r = rules(within());
+        assert!(found(&shapes(200 * UM, false, 0), &r).is_empty());
+        for (w, extra, broke) in [
+            (200 * UM - 1, 0, json!(["width"])),
+            (200 * UM, 1, json!(["length"])),
+            (200 * UM - 1, 1, json!(["width", "length"])),
+        ] {
+            let f = found(&shapes(w, false, extra), &r);
+            assert_eq!(codes(&f), [Code::DrcNeck], "{f:?}");
+            assert_eq!(f[0].refs, ["b:track/n1", "b:track/n2"]);
+            assert_eq!(f[0].details["broke"], broke);
+            assert_eq!(f[0].details["width_nm"], w);
+            assert_eq!(f[0].details["length_nm"], 3 * MM + extra);
+            assert_eq!(f[0].details["rule"], "board");
+        }
+        // A via between them: two runs, each short enough.
+        assert!(found(&shapes(200 * UM, true, MM / 2), &r).is_empty());
+        let f = found(&shapes(200 * UM, true, MM + 1), &r);
+        assert_eq!(codes(&f), [Code::DrcNeck], "{f:?}");
+        assert_eq!(f[0].refs, ["b:track/n2"]);
+        // No rule: each track is under its least width.
+        let f = found(&shapes(200 * UM, false, 0), &rules(Value::Null));
+        assert_eq!(codes(&f), [Code::DrcTrackWidth, Code::DrcTrackWidth]);
+        // Under what the fab makes, whatever the neck rule says.
+        let thin = preset::JLC_2L.track_width_min_nm - 1;
+        let f = found(
+            &shapes(thin, false, 0),
+            &rules(json!({"width_min_nm": 1, "length_max_nm": 9 * MM})),
+        );
+        assert_eq!(codes(&f), [Code::DrcTrackWidth], "{f:?}");
+        assert_eq!(f[0].refs, ["b:track/n1"]);
+        // What lies in the net's own pad isn't in the length.
+        let mut s = shapes(200 * UM, false, 1);
+        s.smd("r1", "1", (8 * MM, 5 * MM), (400 * UM, 400 * UM), Some("a"));
+        assert!(found(&s, &r).is_empty());
+    }
+
+    /// #2385: a nanometre either side of a layer's width and a pair's,
+    /// and the finding names the setting.
+    #[test]
+    fn a_layers_width_and_a_pairs_width_are_judged() {
+        let f: super::super::rules::RulesFile = serde_json::from_value(json!({"classes": {
+            "sig": {"layers": {"top": {"track_width_nm": 200_000}}},
+            "usb": {"pair": {"width_nm": 180_000},
+                    "layers": {"bottom": {"pair": {"width_nm": 220_000}}}}
+        }}))
+        .unwrap();
+        let mut rules = rules_with(f, &[("a", "sig"), ("dp", "usb"), ("dn", "usb")]);
+        for (a, b, p) in [
+            ("dp", "dn", crate::conn::Polarity::P),
+            ("dn", "dp", crate::conn::Polarity::N),
+        ] {
+            rules.pair_of.insert(a.into(), (b.into(), p));
+        }
+        let (top, bottom) = (CopperLayer::Top, CopperLayer::Bottom);
+        for (net, layer, least, rule) in [
+            ("a", top, 200_000, "class:sig layers.top.track_width"),
+            ("dp", top, 180_000, "class:usb pair.width"),
+            ("dn", bottom, 220_000, "class:usb layers.bottom.pair.width"),
+        ] {
+            for (w, found) in [(least - 1, true), (least, false), (least + 1, false)] {
+                let mut s = board(20 * MM, 10 * MM);
+                s.track("t1", net, layer, w, &[(2 * MM, 5 * MM), (8 * MM, 5 * MM)]);
+                let got = widths(&s, "b", &rules, Scope::All);
+                assert_eq!(got.len(), usize::from(found), "{net} {w}: {got:?}");
+                if found {
+                    assert_eq!(got[0].details["rule"], rule);
+                    assert_eq!(got[0].details["rule_nm"], least);
+                }
+            }
+        }
+        // The class's layer width is that layer's only.
+        let mut s = board(20 * MM, 10 * MM);
+        s.track(
+            "t1",
+            "a",
+            bottom,
+            199_999,
+            &[(2 * MM, 5 * MM), (8 * MM, 5 * MM)],
+        );
+        assert!(widths(&s, "b", &rules, Scope::All).is_empty());
     }
 
     #[test]

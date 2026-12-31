@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 95] = [
+pub const KEYS: [&str; 96] = [
     "clearance",
     "track_width",
     "via",
@@ -43,6 +43,7 @@ pub const KEYS: [&str; 95] = [
     "length.delay_min",
     "length.delay_max",
     "length.delay_match",
+    "length.vias_match",
     "tune.amplitude",
     "tune.spacing",
     "impedance_tolerance",
@@ -383,6 +384,7 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
                 "delay_min" => r.delay_min_ps = v.map(ps).transpose()?,
                 "delay_max" => r.delay_max_ps = v.map(ps).transpose()?,
                 "delay_match" => r.delay_match_ps = v.map(ps).transpose()?,
+                "vias_match" => r.vias_match = v.map(|t| boolean(t, k)).transpose()?,
                 _ => return Err(unknown(k)),
             }
             s.length = (r != LengthRule::default()).then_some(r);
@@ -1250,7 +1252,7 @@ fn group(f: &mut RulesFile, class: Option<&str>, id: &str, value: Option<&str>) 
             let g: rules::MatchGroup = serde_json::from_str(v).map_err(|e| {
                 invalid(
                     format!(
-                        "{key} is a JSON object of nets, pairs, tolerance_nm and tolerance_ps: {e}"
+                        "{key} is a JSON object of nets, pairs, tolerance_nm, tolerance_ps and vias_match: {e}"
                     ),
                     &key,
                 )
@@ -2727,6 +2729,12 @@ mod tests {
         assert!(apply(&mut s, "length.delay_min", Some("1.5ns"), mm).is_err());
         apply(&mut s, "length.delay_max", None, mm).unwrap();
         apply(&mut s, "length.delay_match", None, mm).unwrap();
+        assert_eq!(s.length, None);
+        // ryueda 16.K, #2384.
+        apply(&mut s, "length.vias_match", Some("true"), mm).unwrap();
+        assert_eq!(s.length.unwrap().vias_match, Some(true));
+        assert!(apply(&mut s, "length.vias_match", Some("3"), mm).is_err());
+        apply(&mut s, "length.vias_match", None, mm).unwrap();
         assert_eq!(s.length, None);
     }
 

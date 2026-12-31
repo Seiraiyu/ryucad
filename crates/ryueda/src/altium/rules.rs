@@ -607,6 +607,14 @@ pub fn apply(
             *e = (*e).min(w);
         }
     }
+    // The nets of a pair, whose pair width is their least (ryueda 16.K).
+    let paired: BTreeSet<String> = design
+        .blocks
+        .values()
+        .flat_map(|b| b.nets.values())
+        .filter(|n| n.pair.is_some())
+        .map(|n| n.name.to_uppercase())
+        .collect();
     let class_nets = |c: &str, design: &Design| -> Vec<String> {
         design
             .blocks
@@ -740,6 +748,16 @@ pub fn apply(
                     uncoupled_max_nm: len(p, "MAXUNCOUPLEDLENGTH", r).filter(|v| *v > 0),
                     ..set.pair.unwrap_or_default()
                 });
+                let nets: Vec<String> = match s1 {
+                    Scope::Class(c) => class_nets(c, design),
+                    _ => paired.iter().cloned().collect(),
+                };
+                let least = nets
+                    .iter()
+                    .filter(|n| paired.contains(*n))
+                    .filter_map(|n| narrow.get(n))
+                    .min();
+                narrow_pair(set, p, least.copied(), source, notes, r);
             }
             "HoleSize" if all => {
                 if !p
@@ -824,12 +842,52 @@ pub fn apply(
         }
     });
     pours(doc, &chosen, b, refs, source, notes, r);
-    scoped(compound, b, &by_name, &mut took, source, notes, r);
+    let least = paired.iter().filter_map(|n| narrow.get(n)).min().copied();
+    scoped(compound, b, &by_name, least, &mut took, source, notes, r);
     b.part_classes.extend(words.used.into_inner());
     preset(b, r);
     floors_kept(b, &chosen, source, notes);
     settle(doc, account, &took, notes);
     ring_rule
+}
+
+/// A pair rule's width is the least its tracks may be, where Altium's
+/// preferred one is only the router's (ryueda 16.K, #2385): with a track
+/// drawn narrower (`drawn`, the narrowest of the nets it may be for), the
+/// rule takes that track's width, never under Altium's own least.
+fn narrow_pair(
+    set: &mut RuleSet,
+    p: &Props,
+    drawn: Option<i64>,
+    source: &str,
+    notes: &mut Vec<Note>,
+    r: &mut Rounding,
+) {
+    let min = ["MINLIMIT", "TOPLAYER_MINWIDTH"]
+        .into_iter()
+        .find_map(|k| len(p, k, r))
+        .unwrap_or(0);
+    let (Some(pair), Some(drawn)) = (&mut set.pair, drawn) else {
+        return;
+    };
+    let Some(w) = pair.width_nm.filter(|w| drawn < *w) else {
+        return;
+    };
+    let taken = drawn.max(min.min(w));
+    pair.width_nm = Some(taken);
+    let name = p.get("NAME").unwrap_or("");
+    notes.push(
+        Note::warning(
+            Code::ImportRuleDropped,
+            source,
+            name,
+            &format!("a pair's tracks are drawn {drawn} nm wide, under the rule's preferred {w} nm: its least is {taken} nm"),
+        )
+        .with("name", name)
+        .with("kind", "DiffPairsRouting")
+        .with("reason", "narrower_tracks")
+        .with("taken_nm", taken),
+    );
 }
 
 /// Which rules are the board's (`true`), and which aren't yet; one that
@@ -1569,6 +1627,7 @@ fn scoped(
     mut compound: Vec<Compound>,
     b: &mut Board,
     by_name: &BTreeMap<String, NetRef>,
+    pairs_drawn: Option<i64>,
     took: &mut Took,
     source: &str,
     notes: &mut Vec<Note>,
@@ -1642,6 +1701,7 @@ fn scoped(
             notes.push(rule_note(p, source, "scope").with("condition", format!("InNet('{n}')")));
             continue;
         }
+        narrow_pair(&mut set, p, pairs_drawn, source, notes, r);
         // What ryueda wouldn't judge in a room isn't written as if it
         // would be (ryueda 16.J, #2214).
         let never = unhonoured(&scope, scope2.as_ref(), &mut set);
@@ -2459,6 +2519,84 @@ mod tests {
             "the room of a class the board lacks"
         );
         assert!(b.preset.clearance_nm <= 152_400);
+    }
+
+    /// #2385: a pair's preferred width is lowered to its narrowest track,
+    /// never under Altium's own least, and only by a pair's tracks.
+    #[test]
+    fn a_pairs_width_is_no_more_than_its_narrowest_track() {
+        // 10 mil preferred, 6 mil at least; widths drawn in 0.0001 mil.
+        for (drawn, scope, want) in [
+            (100_000, "All", 254_000),
+            (80_000, "All", 203_200),
+            (50_000, "All", 152_400),
+            (80_000, "InNet('VCC')", 203_200),
+            (50_000, "InNet('VCC')", 152_400),
+        ] {
+            let prim = |net: u16, width: i32| {
+                (
+                    Default::default(),
+                    Default::default(),
+                    super::super::pcblib::Prefix {
+                        layer: 1,
+                        flags: 0,
+                        net: Some(net),
+                        polygon: None,
+                        component: None,
+                    },
+                    super::super::pcblib::Prim::Track {
+                        layer: 1,
+                        a: [0, 0],
+                        b: [1_000_000, 0],
+                        width,
+                    },
+                )
+            };
+            let doc = PcbDoc {
+                nets: ["VCC", "GND", "SIG"]
+                    .map(|n| props(&format!("|NAME={n}")))
+                    .into(),
+                rules: vec![props(&format!(
+                    "|RULEKIND=DiffPairsRouting|NAME=DP|PRIORITY=1|SCOPE1EXPRESSION={scope}|MINLIMIT=6mil|PREFEREDWIDTH=10mil|MOSTFREQGAP=8mil",
+                ))],
+                // The single net's thinner track says nothing of the pair's.
+                prims: vec![prim(0, drawn), prim(1, 100_000), prim(2, 40_000)],
+                ..PcbDoc::default()
+            };
+            let mut d = design();
+            for (n, q, p) in [
+                ("VCC", "GND", crate::conn::Polarity::P),
+                ("GND", "VCC", crate::conn::Polarity::N),
+            ] {
+                let nets = &mut d.blocks.values_mut().next().unwrap().nets;
+                nets.get_mut(&Key::new("net", n)).unwrap().pair = Some((Key::new("net", q), p));
+            }
+            let mut b = board();
+            let mut notes = Vec::new();
+            apply(
+                &doc,
+                &mut d,
+                &mut b,
+                &[(
+                    0,
+                    NetRef::Pad(vec![Key::new("component", "U1")], "1".into()),
+                )]
+                .into(),
+                "b",
+                &mut notes,
+                &mut Rounding::default(),
+            );
+            let set = match b.scoped.values().next() {
+                Some(x) => &x.rule.set,
+                None => &b.rules,
+            };
+            let width = set.pair.and_then(|p| p.width_nm);
+            assert_eq!(width, Some(want), "{drawn} {scope}: {notes:?}");
+            let said = notes
+                .iter()
+                .any(|n| n.0.error.details["reason"] == "narrower_tracks");
+            assert_eq!(said, want < 254_000, "{drawn} {scope}");
+        }
     }
 
     #[test]

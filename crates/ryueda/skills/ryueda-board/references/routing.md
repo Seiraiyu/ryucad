@@ -89,7 +89,7 @@ ryueda board tune main clk --target 30mm --side both
 
 ## Copper and SMT pad findings
 
-Warnings unless a severity says otherwise; `drc_layer_pair` is an error. Rules in `stackup-and-rules.md`.
+Warnings unless a severity says otherwise; `drc_layer_pair` and `drc_neck` are errors. Rules in `stackup-and-rules.md`.
 
 | Code | It means | Do this |
 |---|---|---|
@@ -97,6 +97,7 @@ Warnings unless a severity says otherwise; `drc_layer_pair` is an error. Rules i
 | `copper_acute_angle` | a joint or a pour's drawn corner is sharper than `acute_angle_min` (`details.angle_mdeg`, `details.with`) | round the joint with another vertex, or reshape the pour's corner |
 | `copper_sliver` | merged copper is narrower than `copper_sliver_min` somewhere (`details.at`, `details.width_nm`) | move the items apart or together so no thin strip is left |
 | `drc_layer_pair` | a via spans layers `layer_pairs` doesn't name | delete it and `board via add` it again with `--from`/`--to` of a named pair, or name its span in the rules |
+| `drc_neck` | a run of tracks narrower than their least width is narrower or longer than the `neck` rule lets it be (`details.broke`, `details.length_nm`) | widen or shorten the run, or put a via or its pad nearer; loosen `neck` only if the fab and the current allow it |
 | `smd_to_corner` | a track bends nearer the pad than `smd_to_corner` (`details.at`) | leave the pad straight for that far before the bend |
 | `smd_neck` | a track is wider than `smd_neck` of the pad face it enters | narrow the track at the pad (`board track edit --width`), or relax `smd_neck` for the part |
 | `smd_entry` | a track enters a pad at a corner, a side the rule forbids, or off its axis by more than 1 µm (`details.broken`) | enter through the middle of a face the rule allows, along the pad's axis |
@@ -111,6 +112,7 @@ Warnings but `route_layer`, `drc_via_style` and `drc_creepage`, which are errors
 | `route_layer` | a track is on a layer its net's `layers_allowed` leaves out | move it (`board unroute`, then `board route --layer`) |
 | `drc_via_style` | a via is none of its net's `via_styles` | delete it and add it with `--via-style` |
 | `route_via_count` | a net holds more vias than `vias_max` | route it with fewer layer changes |
+| `route_via_match` | nets of a group or class with `vias_match` hold different numbers of vias (`details.vias`) | route the odd ones with as many layer changes as the rest |
 | `route_corner` | a track turns other than `corners` allows | re-route it (`board route` takes the net's corners) |
 | `route_topology` | the net's copper isn't its `topology` (`details.expected`, `details.found`) | unroute it and route the pads in the schedule's order |
 | `route_stub` | a chain's branch to a pad is longer than `stub_max` | bring the chain past the pad |

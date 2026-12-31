@@ -73,14 +73,23 @@ fn items_of(s: &BoardShapes, keep: impl Fn(&str) -> bool) -> Vec<(&str, NetItems
 /// group's, by its name or its pair's. Its detours and meanders are wanted.
 fn tuned(r: &Rules, net: &str) -> bool {
     let other = r.pair_of.get(net).map(|(q, _)| q.as_str());
-    r.length_of(net).is_some()
+    let lengths = |l: crate::board::rules::LengthRule| {
+        let vias = crate::board::rules::LengthRule {
+            vias_match: l.vias_match,
+            ..Default::default()
+        };
+        l != vias
+    };
+    r.length_of(net).is_some_and(|(_, l)| lengths(l))
         || r.file.match_groups.values().any(|g| {
-            g.nets
-                .iter()
-                .any(|p| crate::rulelang::pattern::matches(p, net))
-                || g.pairs
+            (g.tolerance_nm.is_some() || g.tolerance_ps.is_some())
+                && (g
+                    .nets
                     .iter()
-                    .any(|p| p == net || Some(p.as_str()) == other)
+                    .any(|p| crate::rulelang::pattern::matches(p, net))
+                    || g.pairs
+                        .iter()
+                        .any(|p| p == net || Some(p.as_str()) == other))
         })
 }
 
