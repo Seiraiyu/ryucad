@@ -68,6 +68,19 @@ pub struct Classified {
     pub upper: Vec<Vec<(u64, Arc<Tape>)>>,
 }
 
+/// How far a solid's moments can be from its mesh's ([`Field::doubt`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Doubt {
+    /// The mixed leaves' volume times each's furthest distance, summed.
+    pub first: f64,
+    /// The same by the distance squared.
+    pub second: f64,
+    /// The furthest any point of the solid can be: the furthest corner of
+    /// the mixed leaves' box, which holds the solid, since its outermost
+    /// cells are mixed.
+    pub reach: f64,
+}
+
 /// Levels whose mixed cells [`Classified::upper`] keeps: a stencil or a
 /// triangle up to eight leaves wide finds a short tape.
 pub const TAPE_LEVELS: u32 = 4;
@@ -306,6 +319,44 @@ impl Field {
         Volume {
             value: lo + (hi - lo) / 2.0,
             bound: (hi - lo) / 2.0,
+        }
+    }
+
+    /// How far the solid can be from its mesh, about `p`: the two differ
+    /// only inside the mixed leaves, each by at most its whole cell. Only
+    /// `+ - * /` and `sqrt`, in the leaves' order: the same bits everywhere.
+    pub fn doubt(&self, c: &Classified, p: [f64; 3]) -> Doubt {
+        let cell = self.resolution * self.resolution * self.resolution;
+        let (mut first, mut second) = (0.0, 0.0);
+        let (mut lo, mut hi) = ([u32::MAX; 3], [0u32; 3]);
+        for leaf in &c.leaves {
+            let mut far = 0.0;
+            for a in 0..3 {
+                lo[a] = lo[a].min(leaf[a]);
+                hi[a] = hi[a].max(leaf[a] + 1);
+                let d = (self.at(a, leaf[a]) - p[a])
+                    .abs()
+                    .max((self.at(a, leaf[a] + 1) - p[a]).abs());
+                far += d * d;
+            }
+            first += cell * far.sqrt();
+            second += cell * far;
+        }
+        let mut reach = 0.0;
+        if !c.leaves.is_empty() {
+            for a in 0..3 {
+                let d = (self.at(a, lo[a]) - p[a])
+                    .abs()
+                    .max((self.at(a, hi[a]) - p[a]).abs());
+                reach += d * d;
+            }
+        }
+        // The sums' own rounding: far below this for any count of leaves.
+        const ROUNDING: f64 = 1.0 + 1e-6;
+        Doubt {
+            first: first * ROUNDING,
+            second: second * ROUNDING,
+            reach: reach.sqrt() * ROUNDING,
         }
     }
 
