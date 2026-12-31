@@ -706,7 +706,19 @@ fn a_notched_box_against_its_copy_turned_12_degrees() {
             )
         });
         near(v / w, 1.0);
-        assert!(v > 0.0);
+        let tool = [Tool {
+            key: ToolKey(1),
+            body: &notched,
+            place: moved,
+        }];
+        let both = run(BooleanOp::Intersect, &notched, &[(&notched, moved)]);
+        ryukei_testkit::right::assert_right(
+            &format!("{deg} degrees"),
+            BooleanOp::Intersect,
+            &notched,
+            &tool,
+            &both,
+        );
     }
 }
 
@@ -1252,6 +1264,11 @@ fn a_box_cornered_on_a_needles_axis_cuts_a_quarter() {
         let cut = quarter(BooleanOp::Subtract, &cone, 0.0, &Rigid::IDENTITY, h)
             .unwrap_or_else(|e| panic!("{ratio} times: {e}"));
         assert_eq!(check(&cut), [], "{ratio} times");
+        let (got, right) = (coarse_volume(&cut), PI * r * r * h / 4.0);
+        assert!(
+            (got - right).abs() <= 1e-9 * right,
+            "{ratio} times: {got:e}, not {right:e}"
+        );
     }
 }
 

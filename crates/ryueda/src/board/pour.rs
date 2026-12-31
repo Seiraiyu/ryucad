@@ -66,6 +66,7 @@ pub(crate) fn pour_subject<'a>(
     rules: &'a Rules,
     p: &'a Pour,
     layer: &'a str,
+    reference: &str,
 ) -> crate::query::Subject<'a> {
     let mut s = rules.subject_net(Some(p.net.as_str()));
     s.kind = Some(if p.whole {
@@ -74,17 +75,19 @@ pub(crate) fn pour_subject<'a>(
         crate::query::Kind::Pour
     });
     s.layer = Some(layer);
+    rules.in_rooms(&mut s, reference);
     s
 }
 
-/// A pad's or via's subject on a layer, as DRC's `subject_of` makes it
-/// (ryueda 16.C).
+/// An item's subject on a layer, as DRC's `subject_of` makes it (ryueda
+/// 16.C), its rooms by its reference (#2216).
 pub(crate) fn item_subject<'a>(
     rules: &'a Rules,
     net: Option<&'a str>,
     kind: crate::query::Kind,
     layer: &'a str,
     occ: Option<&str>,
+    reference: &str,
 ) -> crate::query::Subject<'a> {
     let mut s = rules.subject_net(net);
     s.kind = Some(kind);
@@ -95,6 +98,7 @@ pub(crate) fn item_subject<'a>(
         s.category = p.category.as_deref();
         s.part_classes = Some(&p.classes);
     }
+    rules.in_rooms(&mut s, reference);
     s
 }
 
@@ -813,9 +817,28 @@ fn fill_one(
     let prep = crate::profile::stage("pour.prep");
     let r = rules.pour(p);
     let inner = l != 0 && l + 1 != n;
-    // The area.
+    // The pour's and its items' layer, by position (`top`, `in1`, …),
+    // and whether its neighbours' needs are judged by subject (ryueda 16.C).
+    let lname_owned = position_name(l, n);
+    let lname = lname_owned.as_str();
+    // References only where some rule asks for rooms (#2216).
+    let named = |kind: &str, id: &dyn std::fmt::Display| -> String {
+        if rules.rooms.known {
+            format!("{}:{kind}/{id}", s.id)
+        } else {
+            String::new()
+        }
+    };
+    let me = pour_subject(rules, p, lname, &named("pour", id));
+    let by_subject = rules.by_subject() || rules.has_planes();
+    // The area, its edge kept back as DRC asks of the pour.
     let boundary = boundary(p, outline);
-    let limit = poly::shrink(outline, reach(rules.edge_clearance(Some(net)).value), &opts);
+    let edge = if by_subject || rules.has_edge_by() {
+        rules.edge_clearance_for(&me)
+    } else {
+        rules.edge_clearance(Some(net))
+    };
+    let limit = poly::shrink(outline, reach(edge.value), &opts);
     let mut area = poly::intersection(&boundary, &limit);
     let mut cut: Vec<Polygons> = Vec::new();
     let mut kept_out: Vec<Polygons> = Vec::new();
@@ -836,21 +859,15 @@ fn fill_one(
     } else {
         poly::difference(&boundary, &fill::union_all(&kept_out))
     };
-    // The pour's and its items' layer, by position (`top`, `in1`, …),
-    // and whether its neighbours' needs are judged by subject (ryueda 16.C).
-    let lname_owned = position_name(l, n);
-    let lname = lname_owned.as_str();
-    let me = pour_subject(rules, p, lname);
-    let by_subject = rules.by_subject() || rules.has_planes();
-    let need_of = |their: Option<&str>, kind: Kind, occ: Option<&str>| -> i64 {
-        other_need(rules, &r, net, &me, by_subject, lname, their, kind, occ)
+    let need_of = |their: Option<&str>, kind: Kind, occ: Option<&str>, of: &str| -> i64 {
+        other_need(rules, &r, net, &me, by_subject, lname, their, kind, occ, of)
     };
     for d in done {
         if d.net == net {
             cut.push(d.polygons.clone());
         } else {
             let kind = if d.whole { Kind::Plane } else { Kind::Pour };
-            let need = need_of(Some(d.net.as_str()), kind, None);
+            let need = need_of(Some(d.net.as_str()), kind, None, &named("pour", &d.id));
             cut.push(poly::grow(&d.polygons, reach(need), &opts));
         }
     }
@@ -901,7 +918,12 @@ fn fill_one(
             } else {
                 Kind::SmdPad
             };
-            let need = need_of(pd.net.as_deref(), kind, Some(pd.occurrence.as_str()));
+            let need = need_of(
+                pd.net.as_deref(),
+                kind,
+                Some(pd.occurrence.as_str()),
+                &pd.reference,
+            );
             others.push((pc, need));
             continue;
         }
@@ -912,7 +934,8 @@ fn fill_one(
         } else {
             Kind::SmdPad
         };
-        let item = item_subject(rules, Some(net), kind, lname, Some(pd.occurrence.as_str()));
+        let occ = Some(pd.occurrence.as_str());
+        let item = item_subject(rules, Some(net), kind, lname, occ, &pd.reference);
         let c = rules.connect_of(&item, &me, p, pd.connect, pd.thermal);
         let (gap, spoke) = (c.gap_nm, c.spoke_nm);
         if c.style == Connect::None {
@@ -946,7 +969,10 @@ fn fill_one(
         if t.net == net {
             own.push(Body::of_shape(&t.shape, &body_opts));
         } else {
-            others.push((&t.shape, need_of(Some(&t.net), Kind::Track, None)));
+            others.push((
+                &t.shape,
+                need_of(Some(&t.net), Kind::Track, None, &named("track", &t.id)),
+            ));
         }
     }
     for v in s.vias.iter() {
@@ -954,12 +980,22 @@ fn fill_one(
             continue;
         };
         if v.net != net {
-            others.push((vc, need_of(Some(&v.net), Kind::Via, None)));
+            others.push((
+                vc,
+                need_of(Some(&v.net), Kind::Via, None, &named("via", &v.id)),
+            ));
             continue;
         }
         own.push(Body::of_shape(vc, &body_opts));
         // ryueda 16.C: a via is solid unless the rules say otherwise.
-        let item = item_subject(rules, Some(net), Kind::Via, lname, None);
+        let item = item_subject(
+            rules,
+            Some(net),
+            Kind::Via,
+            lname,
+            None,
+            &named("via", &v.id),
+        );
         let c = rules.connect_of(&item, &me, p, None, None);
         match c.style {
             Connect::Solid => {}
@@ -995,7 +1031,7 @@ fn fill_one(
     }
     // Copper graphics (#1381, #2053) claim no net: another's copper.
     for g in s.copper_graphics.iter().filter(|g| g.layer == l) {
-        others.push((&g.shape, need_of(None, Kind::Graphic, None)));
+        others.push((&g.shape, need_of(None, Kind::Graphic, None, &g.reference)));
     }
     drop(pads_stage);
     let others_stage = crate::profile::stage("pour.others");
@@ -1051,6 +1087,18 @@ fn fill_one(
         .filter(|x| x.net.as_deref() == Some(net))
         .filter_map(|x| x.hole.as_ref())
         .collect();
+    // Each hole's net, where a rule may ask by it (#2608): DRC judges a gap
+    // by the wider of the copper's rule and the hole's, and so must the fill.
+    let ruled = rules.has_hole_rules();
+    let mut pad_nets: std::collections::HashMap<(&str, &str), &str> = Default::default();
+    let mut via_nets: std::collections::HashMap<&Id, &str> = Default::default();
+    if ruled {
+        pad_nets.extend(s.pads.iter().filter_map(|x| {
+            let net = x.net.as_deref()?;
+            Some(((x.occurrence.as_str(), x.pad.as_str()), net))
+        }));
+        via_nets.extend(s.vias.iter().map(|x| (&x.id, x.net.as_str())));
+    }
     for h in s.holes.iter().filter(|h| h.span.0 <= l && l <= h.span.1) {
         let owned = h.plated
             && match &h.of {
@@ -1066,9 +1114,25 @@ fn fill_one(
             (HoleOf::Pad { .. }, true) => HoleKind::Pth,
             _ => HoleKind::Npth,
         };
-        let rule = rules
-            .hole_clearance(Some(net))
-            .map_or(0, |x| x.value)
+        let hole = ruled.then(|| {
+            let (theirs, occ) = match &h.of {
+                HoleOf::Pad { occ, pad } if h.plated => (
+                    pad_nets.get(&(occ.as_str(), pad.as_str())).copied(),
+                    Some(occ.as_str()),
+                ),
+                HoleOf::Pad { occ, .. } => (None, Some(occ.as_str())),
+                HoleOf::Via(id) => (via_nets.get(id).copied(), None),
+                // A plated hole of no part has its ring's net (#1383).
+                HoleOf::Hole(_) => (pad_nets.get(&(h.owner.as_str(), "")).copied(), None),
+            };
+            [
+                me,
+                item_subject(rules, theirs, Kind::Hole, lname, occ, &h.owner),
+            ]
+        });
+        let of = hole.as_ref().map_or(&[][..], |x| x.as_slice());
+        let rule = super::drc::hole_need(rules, kind, inner, of)
+            .value
             .max(preset.hole_clearance(kind, inner));
         let hb = match h.shape {
             ryu_copper::layout::HoleShape::Round { at, d } => Some(Rect::new(
@@ -1215,6 +1279,13 @@ fn deps_with(
     rules: &Rules,
 ) -> Vec<Vec<usize>> {
     let mut pair: std::collections::HashMap<(&str, &str), i64> = Default::default();
+    // A scoped rule or a matrix may widen a gap by more than the nets say
+    // (#2216): waiting for a pour further off changes nothing.
+    let widest = if rules.by_subject() {
+        rules.widest_clearance()
+    } else {
+        0
+    };
     (0..list.len())
         .map(|j| {
             (0..j)
@@ -1233,7 +1304,7 @@ fn deps_with(
                                 .pair_clearance(&[lower.net.as_str()], &[higher.net.as_str()])
                                 .value
                         });
-                    let need = pc.max(rs[j].clearance.value);
+                    let need = pc.max(rs[j].clearance.value).max(widest);
                     let g = reach(need);
                     hb.min.x - g <= lb.max.x
                         && hb.max.x + g >= lb.min.x
@@ -1437,9 +1508,10 @@ fn other_need(
     their: Option<&str>,
     kind: Kind,
     occ: Option<&str>,
+    reference: &str,
 ) -> i64 {
     let need = if by_subject && their.is_some() {
-        let it = item_subject(rules, their, kind, layer, occ);
+        let it = item_subject(rules, their, kind, layer, occ, reference);
         rules.pair_need(me, &it).value
     } else {
         rules
@@ -2123,6 +2195,70 @@ mod tests {
         assert_eq!(measure::touches(&f[0].polygons.body(), &pad), Verdict::No);
     }
 
+    /// #2608: the fill keeps from a hole what DRC asks there, the wider of
+    /// the pour's rule and the hole's. Taking the pour's alone, a looser
+    /// rule on its net brought it nearer another net's hole than allowed.
+    #[test]
+    fn the_fill_keeps_the_wider_of_its_rule_and_the_holes() {
+        use crate::board::{connect::connect, drc};
+        let mut s = board(40 * MM, 10 * MM);
+        s.layers(4);
+        s.via("v1", "a", (5 * MM, 5 * MM), 300 * UM, 600 * UM)
+            .through("j1", "1", (15 * MM, 5 * MM), 1_700 * UM, MM, Some("a"))
+            .hole("h1", (25 * MM, 5 * MM), 2 * MM)
+            .plated_hole("h2", (35 * MM, 5 * MM), MM, 1_700 * UM, Some("a"))
+            // The plane's own, which it keeps its copper for.
+            .via("v2", "gnd", (39 * MM, 9 * MM), 300 * UM, 600 * UM);
+        s.id = "b".into();
+        let inner = CopperLayer::Inner(1);
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), Pour::whole("gnd", inner))];
+        let gaps = |file: serde_json::Value| -> (Vec<i64>, usize) {
+            let r = Rules::from_parts(
+                std::sync::Arc::new(JLC_2L),
+                Some(serde_json::from_value(file).unwrap()),
+                Default::default(),
+            );
+            let mut s = s.clone();
+            s.pours = fill_all(&pours, &s, &r, &JLC_2L, &[]);
+            let fill = s.pours[0].polygons.body();
+            let gaps = (s.holes[..4].iter())
+                .map(|h| {
+                    let wall = poly::flatten_hole(&h.shape, &fill::opts());
+                    let wall = poly::simplify(&wall, poly::FillRule::NonZero).body();
+                    measure::distance(&fill, &wall).unwrap().nm
+                })
+                .collect();
+            let c = connect("b", &s);
+            (gaps, drc::hole_clearance(&c, &s, &r, drc::Scope::All).len())
+        };
+        let loose = |scope: serde_json::Value| {
+            json!({"defaults": {"hole_clearance_nm": 1_500 * UM},
+                "scoped": {"x": {"priority": 1, "scope": scope,
+                    "set": {"hole_clearance_nm": 50 * UM}}}})
+        };
+        let near = |got: i64, want: i64| (want..want + 5 * UM).contains(&got);
+        // The pour's net asks less; the via's and the pad's ask 1.5 mm.
+        for scope in [json!({"net": "gnd"}), json!({"kind": "pour"})] {
+            let (g, faults) = gaps(loose(scope.clone()));
+            assert!(
+                near(g[0], 1_500 * UM) && near(g[1], 1_500 * UM),
+                "{scope} {g:?}"
+            );
+            // A hole of no net asks nothing of its own: the preset's floor.
+            assert!(g[2] < 1_500 * UM, "{scope} {g:?}");
+            assert_eq!(faults, 0, "{scope}");
+        }
+        // Both ask less: the preset's floors.
+        let (g, faults) = gaps(loose(json!({"everything": true})));
+        assert!(g.iter().all(|g| *g < 1_500 * UM), "{g:?}");
+        assert_eq!(faults, 0);
+        // A rule on the holes alone is kept too, a hole's of no net with it.
+        let (g, faults) = gaps(json!({"scoped": {"x": {"priority": 1,
+            "scope": {"kind": "hole"}, "set": {"hole_clearance_nm": MM}}}}));
+        assert!(g.iter().all(|g| near(*g, MM)), "{g:?}");
+        assert_eq!(faults, 0);
+    }
+
     /// ryueda 16.C: the fill's subjects are DRC's, so a rule the fill
     /// obeys is the rule DRC judges by.
     #[test]
@@ -2158,10 +2294,10 @@ mod tests {
             let drc = rule_part(crate::board::drc::subject_of(&c, &r, k, 0));
             let ours = match k {
                 Key::Pad { occ, .. } => {
-                    item_subject(&r, Some("gnd"), Kind::SmdPad, "top", Some(occ.as_str()))
+                    item_subject(&r, Some("gnd"), Kind::SmdPad, "top", Some(occ.as_str()), "")
                 }
-                Key::Via(..) => item_subject(&r, Some("gnd"), Kind::Via, "top", None),
-                Key::Pour { .. } => pour_subject(&r, &pours[0].1, "top"),
+                Key::Via(..) => item_subject(&r, Some("gnd"), Kind::Via, "top", None, ""),
+                Key::Pour { .. } => pour_subject(&r, &pours[0].1, "top", ""),
                 _ => continue,
             };
             assert_eq!(drc, rule_part(ours), "{k:?}");

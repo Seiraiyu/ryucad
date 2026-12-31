@@ -1,6 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
-<title>ryucad 59.C and 59.D: a panel's pieces</title>
+<title>ryucad 59.C, 59.D and 59.E: a panel's pieces</title>
 <link rel="stylesheet" href="vendor/phosphor.css">
 <link rel="stylesheet" href="vendor/phosphor-fill.css">
 <link rel="stylesheet" href="app.css">
@@ -9,7 +9,10 @@
 <style>.pieces { display: flex; gap: 24px; padding: 24px; align-items: flex-start; }
   .who { display: inline-block; min-width: 16px; padding: 0 4px; margin-right: 6px; border-radius: 8px; color: #fff; text-align: center; }
   .entry { border-left: 3px solid var(--accent); }
-  .gone { color: var(--text-weak); text-decoration: line-through; }</style>
+  .gone { color: var(--text-weak); text-decoration: line-through; }
+  .pn td.a2 { width: 22px; padding: 0 3px; } .pn td.a2 b { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; margin: -3px; vertical-align: middle; border-radius: var(--r); background: var(--accent); color: var(--on-accent); }
+  .scr { overflow: hidden; } .scr table { width: max-content; } .slip { height: 10px; padding: 2px 10px; } .slip i { display: block; width: 40%; height: 6px; border-radius: 3px; background: var(--text-weak); opacity: .55; }
+  .dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; }</style>
 <body>
 <script>
   // Every piece of ryu_app::panel in each of its states, as wide as the
@@ -52,5 +55,19 @@
       <table><tr><th>Pins<th></tr><tr class="at"><td>face 3f2a91bc of bracket/base${act("eye")}</tr></table>
       <div class="acts"><span class="btn">Reply</span><span class="btn">Stop showing</span></div></div>
       ${strip(who("?", "#e69e00", "#000") + "agent", "open")}<div class="sec"><b>The wall is 3 mm</b>${pair("Would confirm", "the drawing", "ro")}</div></div>`;
-  mock(`<div class="pieces">${one}${two}<div>${three}</div><div>${four}</div></div>`);
+  // 59.E: someone's turn, icons that differ by row (on, off, greyed), and
+  // what a compare says of a line, in a table that scrolls sideways.
+  const own = (name, on = "") => `<td class="act a2">${on === "on" ? `<b>${icon(name, 14)}</b>` : `<span style="${on === "no" ? "color:var(--text-weak);opacity:.5" : ""}">${icon(name, 14)}</span>`}`;
+  const line = (sign, name, n, colour, cls = "") => `<tr style="color:${colour}"><td>${sign ? icon(sign, 14) : ""}<td class="${cls}">${name}<td class="num ${cls}">${n}<td class="${cls}">Steel 8.8<td class="${cls}">Hexagon head, plated</tr>`;
+  const five = `<div class="pn">${strip('<i class="dot" style="background:#007878"></i>' + icon("user", 14) + "&nbsp;dana", "2 changes")}
+    <table><tr><th>Branch<th>Against this one<th><th></tr>
+      <tr><td><b>main (checked out)</b><td>even<td><td></tr>
+      <tr class="on"><td>lid-hinge<td>3 ahead${own("git-branch")}${own("git-diff", "on")}</tr>
+      <tr><td>thicker-walls<td>1 ahead${own("git-branch", "no")}${own("git-diff")}</tr></table></div>
+    <div class="pn" style="margin-top:24px">${strip("BOM", "frame")}<div class="scr"><table><tr><th><th>Part<th class="num">Quantity<th>Material<th>Description</tr>
+      ${line("", "<b>frame</b>", "1", "inherit")}
+      ${line("pencil-simple", "bracket", "2 (was 1)", "var(--warn)")}
+      ${line("plus", "washer", "16", "var(--ok)")}
+      ${line("minus", "<s>spacer</s>", "<s>4</s>", "var(--danger)")}</table></div><div class="slip"><i></i></div></div>`;
+  mock(`<div class="pieces">${one}${two}<div>${three}</div><div>${four}</div><div>${five}</div></div>`);
 </script>

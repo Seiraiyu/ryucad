@@ -337,6 +337,8 @@ pub fn add_url(
     }
     crate::server::check_revision("the project", &p.revision, expected)?;
     let fetched = take_or_fetch(session, url, &[path.to_owned()])?;
+    // What the manifest keeps: a verbatim Windows path without its prefix.
+    let url = ryupdm::deps::plain(url);
     let (manifest, head) = crate::pin::with_reader(&*session.pins, |r| {
         let repo = r.repo(url)?.ok_or_else(|| {
             Error::new(Code::DependencyNotFetched, format!("{url} wasn't fetched"))
