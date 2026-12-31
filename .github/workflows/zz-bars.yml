@@ -1,0 +1,60 @@
+# Throwaway: v0.4.3 against v0.4.4's picks with #2653, strict bars in turn. Never merged.
+name: zz ryueda 0.4.4 bars
+on:
+  push:
+    branches: [scratch/ryueda-0.4.4-bars]
+permissions:
+  contents: read
+env:
+  CARGO_TERM_COLOR: never
+jobs:
+  compare:
+    runs-on: ryucad-bars
+    timeout-minutes: 120
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - name: build
+        run: |
+          set -e
+          if ! command -v rustup >/dev/null; then echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; export PATH="$HOME/.cargo/bin:$PATH"; fi
+          rustup toolchain install
+          for x in v043:5da83df3625709dcda566430b3baa43a9bd5e649 pick:27f7ab68b23407fd4c2ec71e578e8a7eb7cde42e; do
+            n=${x%%:*}; rm -rf "$RUNNER_TEMP/$n"; git worktree prune; git worktree add --detach "$RUNNER_TEMP/$n" ${x##*:}
+            # main's paired version of the scoped bar, as v0.4.3 was measured with.
+            git show 1038f380259a6a749127e1865eb6ac934a4a2486:crates/ryueda/tests/bar.rs > "$RUNNER_TEMP/$n/crates/ryueda/tests/bar.rs"
+            (cd "$RUNNER_TEMP/$n" && CARGO_TARGET_DIR="$RUNNER_TEMP/$n/target" cargo test -p ryueda --release --test bar --no-run 2>&1 | tail -2; sha256sum target/release/ryueda)
+          done
+      - name: the two known misses, ten rounds in turn
+        run: |
+          lscpu | grep 'Model name'; nproc; uptime
+          for r in 1 2 3 4 5 6 7 8 9 10; do
+            if [ $((r % 2)) = 1 ]; then o="v043 pick"; else o="pick v043"; fi
+            for n in $o; do for t in a_buck_write_answers_its_delta_within_its_bar scoped_rules_cost_little; do
+              (cd "$RUNNER_TEMP/$n" && CARGO_TARGET_DIR="$RUNNER_TEMP/$n/target" RYUEDA_BARS=1 timeout 300 cargo test -q -p ryueda --release --test bar -- --exact $t --nocapture --test-threads=1 2>&1 | sed "s/^/ROUND $r $n $t /") || true
+            done; done
+          done; uptime
+      - name: every bar, up to three rounds in turn
+        if: ${{ !cancelled() }}
+        run: |
+          t0=$SECONDS
+          for r in 1 2 3; do
+            [ $((SECONDS - t0)) -gt 2700 ] && { echo "== stopped before round $r at $((SECONDS - t0)) s"; break; }
+            if [ $((r % 2)) = 1 ]; then o="v043 pick"; else o="pick v043"; fi
+            for n in $o; do
+              echo "== all $r $n: $(uptime)"; s=$SECONDS
+              (cd "$RUNNER_TEMP/$n" && CARGO_TARGET_DIR="$RUNNER_TEMP/$n/target" RYUEDA_BARS=1 timeout 1500 cargo test -p ryueda --release --test bar --no-fail-fast -- --nocapture --test-threads=1 2>&1 | sed "s/^/ALL $r $n /") || true
+              echo "== all $r $n took $((SECONDS - s)) s"
+            done
+          done
+      - if: always()
+        name: end what this job started
+        run: |
+          for p in /proc/[0-9]*; do
+            x=$(readlink "$p/exe" 2>/dev/null) || continue
+            case $x in "$RUNNER_TEMP/v043/"*|"$RUNNER_TEMP/pick/"*) kill "${p#/proc/}" && echo "ended $x" ;; esac
+          done
+          for n in v043 pick; do git worktree remove --force "$RUNNER_TEMP/$n" || true; done
