@@ -119,7 +119,8 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         out
     }
 
-    /// Two items' distance before any cut, and whether its nearest points
+    /// Two items' distance before any cut, the whole nanometres it holds,
+    /// and whether its nearest points
     /// lie clear of everything that cuts: then it is their pieces' own.
     /// `wall` is the hole `b` is, which cuts nothing it doesn't touch.
     pub(super) fn uncut(
@@ -128,7 +129,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         a: &Body,
         b: &Body,
         wall: Option<&K>,
-    ) -> Option<(Distance, bool)> {
+    ) -> Option<(Distance, Nm, bool)> {
         let d = measure::distance(a, b)?;
         // Past what a resolved piece's bound can blur, both ways.
         let reach = 2 * FlattenOptions::new(self.opts.bound()).bound() + 2;
@@ -137,7 +138,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             self.negs.near_body(layer, &at, reach).is_empty()
                 && (self.drills.near_body(0, &at, reach).iter()).all(|n| wall == Some(&n.key))
         };
-        Some((d, d.nm > 0 && clear(d.a) && clear(d.b)))
+        Some((d, floor(a, b, &d), d.nm > 0 && clear(d.a) && clear(d.b)))
     }
 
     /// The distance of two pieces, the least it can be, and
@@ -151,7 +152,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         &self,
         a: &Body,
         b: &Body,
-        uncut: Option<&(Distance, bool)>,
+        uncut: Option<&(Distance, Nm, bool)>,
         below: Nm,
     ) -> Option<(Distance, Nm, Verdict)> {
         let verdict = measure::closer(a, b, below);
@@ -159,10 +160,10 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             return None;
         }
         let mut d = measure::distance(a, b)?;
-        let Some((whole, clear)) = uncut else {
-            return Some((d, d.nm - d.bound, verdict));
+        let Some((whole, under, clear)) = uncut else {
+            return Some((d, floor(a, b, &d), verdict));
         };
-        let least = (whole.nm - whole.bound).max(d.nm - d.bound);
+        let least = (*under).max(floor(a, b, &d));
         if least >= below {
             return None;
         }
@@ -173,10 +174,23 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             } else {
                 verdict
             };
-            return Some((*whole, whole.nm - whole.bound, v));
+            return Some((*whole, *under, v));
         }
         d.nm = d.nm.max(whole.nm - whole.bound);
         Some((d, least, verdict))
+    }
+}
+
+/// The whole nanometres two bodies surely lie apart: a measured distance is
+/// rounded to the nearest, so a gap half a nanometre short of a rule reads
+/// as the rule.
+fn floor(a: &Body, b: &Body, d: &Distance) -> Nm {
+    if d.bound > 0 {
+        d.nm - d.bound - 1
+    } else if d.exact || measure::closer(a, b, d.nm) == Verdict::No {
+        d.nm
+    } else {
+        d.nm - 1
     }
 }
 
@@ -184,7 +198,8 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
 mod tests {
     use crate::connect::Copper;
     use crate::connect::fixtures::*;
-    use crate::measure::BodyOptions;
+    use crate::layout::Hole;
+    use crate::measure::{BodyOptions, Verdict};
 
     #[test]
     fn gaps_between_islands_and_not_within_one() {
@@ -202,6 +217,15 @@ mod tests {
         assert_eq!((g[0].a, g[0].b), (("a", 0), ("b", 0)));
         assert_eq!((g[0].distance.nm, g[0].distance.exact), (100_000, true));
         assert_ne!(g[0].islands.0, g[0].islands.1);
+        // Half a nanometre short reads as the rule, and is still under it.
+        let mut h = board(1);
+        h.items
+            .insert("a", trace(0, p(0, 0), p(9_000, 0), 100, None));
+        h.items
+            .insert("b", trace(0, p(0, 1_100), p(9_000, 1_100), 101, None));
+        let g = Copper::new(&h, BodyOptions::default()).clearance(0, 1_000);
+        assert_eq!((g[0].distance.nm, g[0].distance.exact), (1_000, false));
+        assert_eq!((g[0].least, g[0].verdict), (999, Verdict::Yes));
         // Closer than, not at: a gap of exactly 100 µm isn't under 100 µm.
         assert!(c.clearance(0, 100_000).is_empty());
         assert!(c.clearance(0, 0).is_empty());
@@ -254,5 +278,112 @@ mod tests {
         // Uncut they are 149 µm apart; the copper left begins further off.
         assert!(!d.exact && d.bound > 0, "{d:?}");
         assert!(d.nm > 149_000 && g[0].least >= 149_000, "{d:?}");
+    }
+
+    /// A gap truly under its rule is always said, and never as wider than
+    /// it is: seeded traces, drilled at random, against points walked round
+    /// the copper that is left.
+    #[test]
+    fn no_gap_is_said_wider_than_it_is() {
+        const HALF: f64 = 75_000.0;
+        let mut state = 7u64;
+        let mut next = |n: i64| {
+            state = state
+                .wrapping_mul(6_364_136_223_846_793_005)
+                .wrapping_add(1);
+            ((state >> 33) as i64).rem_euclid(n)
+        };
+        let (mut exact, mut bounded) = (0, 0);
+        for case in 0..300 {
+            let (dy, end) = (
+                180_000 + next(200_000),
+                p(1_000_000, next(120_000) - 60_000),
+            );
+            let from = p(0, dy);
+            let to = p(end.x, end.y + dy);
+            let mut l = board(1);
+            l.items.insert(
+                "a",
+                trace(0, p(-50_000, 0), p(1_100_000, 0), 150_000, Some("A")),
+            );
+            l.items.insert("b", trace(0, from, to, 150_000, Some("B")));
+            let mut holes = Vec::new();
+            for h in ["h0", "h1"] {
+                let d = 60_000 + 2 * next(60_000);
+                // Clear of `a`, which stays whole.
+                let y = (dy + next(200_000) - 130_000).max(77_000 + d / 2);
+                // Every other board's first takes b's nearest copper.
+                let low = if to.y < from.y { to } else { from };
+                let at = if case % 2 == 1 && h == "h0" {
+                    p(
+                        low.x + next(40_000) - 20_000,
+                        (low.y - 75_000).max(77_000 + d / 2),
+                    )
+                } else {
+                    p(next(1_100_000) - 50_000, y)
+                };
+                holes.push((at, d as f64 / 2.0));
+                l.holes.insert(
+                    h,
+                    Hole {
+                        plated: false,
+                        ..via(at, d, (0, 0))
+                    },
+                );
+            }
+            let c = Copper::new(&l, BodyOptions::default());
+            // How far a point lies from a segment.
+            let off = |x: f64, y: f64, a: crate::connect::Point, b: crate::connect::Point| {
+                let (ux, uy) = ((b.x - a.x) as f64, (b.y - a.y) as f64);
+                let (vx, vy) = (x - a.x as f64, y - a.y as f64);
+                let t = ((vx * ux + vy * uy) / (ux * ux + uy * uy)).clamp(0.0, 1.0);
+                ryu_math::hypot(vx - t * ux, vy - t * uy)
+            };
+            // The copper left of b, walked: its sides, its caps, and the
+            // drills' walls inside it.
+            let mut near = f64::INFINITY;
+            let mut walk = |x: f64, y: f64| {
+                let drilled = (holes.iter())
+                    .any(|(o, r)| ryu_math::hypot(x - o.x as f64, y - o.y as f64) < r - 1e-6);
+                if !drilled && off(x, y, from, to) <= HALF + 1e-6 {
+                    near = near.min(off(x, y, p(-50_000, 0), p(1_100_000, 0)) - HALF);
+                }
+            };
+            let rings = [(from, HALF), (to, HALF)];
+            for (o, r) in rings.iter().chain(&holes) {
+                for k in 0..20_000 {
+                    let (sin, cos) = ryu_math::sin_cos(f64::from(k) * 3.141592653589793 / 10_000.0);
+                    walk(o.x as f64 + r * cos, o.y as f64 + r * sin);
+                }
+            }
+            let (ux, uy) = ((to.x - from.x) as f64, (to.y - from.y) as f64);
+            let len = ryu_math::hypot(ux, uy);
+            for k in 0..=20_000 {
+                let t = f64::from(k) / 20_000.0;
+                for side in [-HALF, HALF] {
+                    walk(
+                        from.x as f64 + t * ux - side * uy / len,
+                        from.y as f64 + t * uy + side * ux / len,
+                    );
+                }
+            }
+            for below in [150_000, 200_000, 250_000] {
+                let said = (c.clearance(0, below).iter())
+                    .map(|g| (g.distance.nm - g.distance.bound, g.least, g.distance))
+                    .min_by_key(|g| g.0);
+                // Overlapping, the two are one island.
+                if near > 1.0 && near < below as f64 - 1e-3 {
+                    let (low, least, d) = said.unwrap_or_else(|| panic!("{case}: {near} missed"));
+                    assert!(low as f64 <= near + 1.0, "{case}: {near} said {d:?}");
+                    assert!(least as f64 <= near + 1.0, "{case}: {near} least {least}");
+                    if d.exact || d.bound == 0 {
+                        exact += 1
+                    } else {
+                        bounded += 1
+                    }
+                }
+            }
+        }
+        assert!(exact > 100 && bounded > 20, "{exact} {bounded}");
     }
 }

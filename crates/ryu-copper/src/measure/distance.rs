@@ -13,7 +13,7 @@ use super::{Body, MAX_REACH, compare, estimate};
 pub struct Distance {
     /// The distance rounded to the nearest nanometre, ties to even.
     pub nm: Nm,
-    /// Whether the distance is exactly `nm`.
+    /// Whether the distance is exactly `nm`: never when a body is bounded.
     pub exact: bool,
     /// How far the true distance may lie from the measured one: 0 unless
     /// a body is bounded.
@@ -69,7 +69,8 @@ pub fn distance(a: &Body, b: &Body) -> Option<Distance> {
     } else if n > 0 && at(2 * n - 1) == Ordering::Equal && n % 2 == 1 {
         n -= 1;
     }
-    let exact = at(2 * n) == Ordering::Equal;
+    // A bounded body's own distance is only as near as its bound.
+    let exact = a.bound + b.bound == 0 && at(2 * n) == Ordering::Equal;
     Some(Distance {
         nm: n as Nm,
         exact,
