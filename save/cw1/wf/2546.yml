@@ -1,0 +1,44 @@
+name: Bars
+
+# Scratch, never merged: #2546's nine test files in release (e58aa5841)
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PROPTEST_RNG_SEED: "7275"
+  CARGO_TERM_COLOR: never
+  RYUCAD_REQUIRE_PYTHON: "1"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 3
+      matrix:
+        include:
+          - { name: "2546 a", args: "-p ryukei --test lost_cuts --test tolerant_booleans --test seams", after: "", ref: "e58aa5841e00582d64481ef5b84372c11531b6c6" }
+          - { name: "2546 b", args: "-p ryukei --test booleans --test boolean_props --test thin", after: "", ref: "e58aa5841e00582d64481ef5b84372c11531b6c6" }
+          - { name: "2546 c", args: "-p ryukei --test snug_fits --test mirror --test fuzz_regressions", after: "", ref: "e58aa5841e00582d64481ef5b84372c11531b6c6" }
+    name: ${{ matrix.name }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ matrix.ref }}" }
+      - run: git rev-parse HEAD; sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup && df -h /
+      - run: rustup toolchain install
+      - if: matrix.only
+        run: |
+          sh scripts/fetch-corpus.sh
+          echo RYUCAD_REQUIRE_CORPUS=1 >> "$GITHUB_ENV"
+          echo RYUSTEP_REQUIRE_VORON=1 >> "$GITHUB_ENV"
+          echo "RYUCAD_PINNED=${{ matrix.only }}" >> "$GITHUB_ENV"
+      - run: |
+          git config --global user.name ci; git config --global user.email ci@example.invalid
+          cargo test --release --no-fail-fast ${{ matrix.args }} -- ${{ matrix.after }}

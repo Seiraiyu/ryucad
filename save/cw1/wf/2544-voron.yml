@@ -1,0 +1,44 @@
+name: Bars
+
+# Scratch, never merged: the three pinned Vorons on 3d257d7d4 (#2544)
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  PROPTEST_RNG_SEED: "7275"
+  CARGO_TERM_COLOR: never
+  RYUCAD_REQUIRE_PYTHON: "1"
+
+jobs:
+  release:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    strategy:
+      fail-fast: false
+      max-parallel: 2
+      matrix:
+        include:
+          - { name: "pinned Switchwire", args: "-p ryucad --test corpus", after: "--nocapture --include-ignored pinned", only: "Switchwire", ref: "3d257d7d4319e6bee5cb0d98258818fd0f84fd92" }
+          - { name: "pinned V0.2R1", args: "-p ryucad --test corpus", after: "--nocapture --include-ignored pinned", only: "V0.2R1", ref: "3d257d7d4319e6bee5cb0d98258818fd0f84fd92" }
+          - { name: "pinned Voron_2.4", args: "-p ryucad --test corpus", after: "--nocapture --include-ignored pinned", only: "Voron_2.4", ref: "3d257d7d4319e6bee5cb0d98258818fd0f84fd92" }
+    name: ${{ matrix.name }}
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+        with: { ref: "${{ matrix.ref }}" }
+      - run: git rev-parse HEAD; sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup && df -h /
+      - run: rustup toolchain install
+      - if: matrix.only
+        run: |
+          sh scripts/fetch-corpus.sh
+          echo RYUCAD_REQUIRE_CORPUS=1 >> "$GITHUB_ENV"
+          echo RYUSTEP_REQUIRE_VORON=1 >> "$GITHUB_ENV"
+          echo "RYUCAD_PINNED=${{ matrix.only }}" >> "$GITHUB_ENV"
+      - run: |
+          git config --global user.name ci; git config --global user.email ci@example.invalid
+          cargo test --release --no-fail-fast ${{ matrix.args }} -- ${{ matrix.after }}
