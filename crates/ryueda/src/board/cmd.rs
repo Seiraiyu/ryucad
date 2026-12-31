@@ -858,6 +858,15 @@ pub fn near(
         super::route::nets_named(p, &board_of(&p.boards[&id])?.design, nets)?
     };
     let c = session.board_check(&id)?;
+    // A copper layer goes by its short name too (`top`, `in1`).
+    let known = super::render::known(&c.shapes);
+    let whole: Vec<String> = (layers.iter())
+        .map(|l| match format!("copper.{l}") {
+            copper if known.contains(&copper) => copper,
+            _ => l.clone(),
+        })
+        .collect();
+    super::render::known_layers(&whole, &known)?;
     let f = Filter {
         kinds: kinds.iter().cloned().collect(),
         layers: layers.iter().cloned().collect(),

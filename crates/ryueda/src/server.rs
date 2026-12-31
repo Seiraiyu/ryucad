@@ -1535,6 +1535,10 @@ fn read_at(session: &mut Session, p: &Project, commit: &str, req: Request) -> Re
             crate::board::scene::check(&ask)?;
             let b = crate::board::cmd::find(p, &board)?;
             let c = crate::board::drc::check(p, b)?;
+            crate::board::render::known_layers(
+                &ask.layers,
+                &crate::board::render::known(&c.shapes),
+            )?;
             let owners = std::sync::Arc::new(crate::board::scene::owners(
                 &c.shapes,
                 &mut Default::default(),
