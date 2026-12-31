@@ -1610,6 +1610,9 @@ fn signed_after_halving(f: &crate::geom::bernstein2::Bernstein2, depth: u32) -> 
 /// parameter to the pcurve's, and the edge's interval.
 type Edge2 = (EdgeId, Curve2, [f64; 2], [f64; 2]);
 
+/// A pcurve and the map from its edge's parameter to its own.
+type Mapped = (Curve2, [f64; 2]);
+
 /// Faces on one surface: each face's boundary cut where it crosses the
 /// other's, in the first face's parameter plane, and the pieces inside or
 /// along the other face kept as rims.
@@ -1651,7 +1654,7 @@ fn coincident_by(
     // Each edge's line or conic there, where it has one: its own pcurve,
     // or the exact one of an edge whose own is a fitted spline (an edge
     // held to resolution: a wider one's spline may lie closer to it).
-    let mut closed: [Vec<Option<(Curve2, [f64; 2])>>; 2] = [Vec::new(), Vec::new()];
+    let mut closed: [Vec<Option<Mapped>>; 2] = [Vec::new(), Vec::new()];
     for (k, &(body, face)) in faces.iter().enumerate() {
         for e in edges((body, face)) {
             let edge = &body.edges[e];
