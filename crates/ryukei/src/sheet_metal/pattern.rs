@@ -11,7 +11,8 @@
 //! fin's pcurve carried rigidly into the pattern's frame.
 
 use super::curve2;
-use super::recognize::viewer;
+use super::cuts;
+use super::recognize::{size, viewer};
 use super::shape;
 use super::unfold::{Plan, inner_normal};
 use super::{Allowance, BendDirection, SheetModel};
@@ -165,7 +166,13 @@ pub(super) fn pattern(
     }
     let mut aside: BTreeSet<FaceId> = BTreeSet::new();
     let mut open: BTreeSet<FaceId> = BTreeSet::new();
+    let mut cuts: BTreeSet<FaceId> = BTreeSet::new();
     for x in &model.forms {
+        for &n in &x.cuts {
+            if let Some(EntityId::Face(f)) = b.by_name(n) {
+                cuts.insert(f);
+            }
+        }
         for &n in &x.faces {
             if let Some(EntityId::Face(f)) = b.by_name(n) {
                 aside.insert(f);
@@ -177,7 +184,7 @@ pub(super) fn pattern(
             }
         }
     }
-    let (loops, bounds) = draw(b, &frame, &drawn, &aside, &open, &fallback)?;
+    let (loops, bounds) = draw(b, &frame, &drawn, &aside, &open, &cuts, &fallback)?;
     let bend_lines = p
         .walk
         .order
@@ -266,7 +273,8 @@ pub fn redraw(
 
 /// [`redraw`] of a flat holding `forms` (ryucad 42.B): their faces are
 /// never drawn (a dimple's floor lies parallel to the plane), and a loop
-/// any of whose edges borders them is their rim, not a hole.
+/// any of whose edges borders them is their rim, not a hole. A cut through
+/// a form's floor is drawn as a hole.
 pub fn redraw_with(
     body: &Body,
     earlier: &FlatPattern,
@@ -275,12 +283,18 @@ pub fn redraw_with(
 ) -> Result<FlatPattern, crate::Error> {
     let mut aside: BTreeSet<FaceId> = BTreeSet::new();
     let mut open: BTreeSet<FaceId> = BTreeSet::new();
+    let mut owns: Vec<BTreeSet<FaceId>> = Vec::with_capacity(forms.len());
     for x in forms {
-        for &n in &x.faces {
-            if let Some(EntityId::Face(f)) = body.by_name(n) {
-                aside.insert(f);
-            }
-        }
+        let own: BTreeSet<FaceId> = x
+            .faces
+            .iter()
+            .filter_map(|&n| match body.by_name(n) {
+                Some(EntityId::Face(f)) => Some(f),
+                _ => None,
+            })
+            .collect();
+        aside.extend(&own);
+        owns.push(own);
         for &n in &x.open {
             if let Some(EntityId::Face(f)) = body.by_name(n) {
                 open.insert(f);
@@ -312,7 +326,11 @@ pub fn redraw_with(
     if drawn.is_empty() {
         return Err(fallback.into());
     }
-    let (loops, bounds) = draw(body, &frame, &drawn, &aside, &open, &fallback)?;
+    let cuts: BTreeSet<FaceId> = cuts::cuts(body, &owns, tol, size(body))
+        .into_iter()
+        .flat_map(|c| c.walls)
+        .collect();
+    let (loops, bounds) = draw(body, &frame, &drawn, &aside, &open, &cuts, &fallback)?;
     let bend_lines = earlier
         .bend_lines
         .iter()
@@ -338,13 +356,16 @@ pub fn redraw_with(
 
 /// The boundary of the `drawn` faces of `b` as loops in `frame`'s plane,
 /// outlines first then holes, each group by its least edge name, and
-/// their box: what [`pattern`] and [`redraw`] both draw.
+/// their box: what [`pattern`] and [`redraw`] both draw. `cuts` are the
+/// walls of cuts through the floors of forms (whose faces are `aside`):
+/// each is a hole, drawn by its edges on the floor's face the viewer sees.
 fn draw(
     b: &Body,
     frame: &Frame,
     drawn: &BTreeSet<FaceId>,
     aside: &BTreeSet<FaceId>,
     open: &BTreeSet<FaceId>,
+    cuts: &BTreeSet<FaceId>,
     fallback: &SheetMetalError,
 ) -> Result<(Vec<PatternLoop>, Box2), SheetMetalError> {
     // Boundary fins, each from its start vertex.
@@ -355,6 +376,25 @@ fn draw(
             let inside = shape::across(b, e, f).is_some_and(|g| drawn.contains(&g));
             if !inside {
                 from.entry(b.start_of(fin)).or_default().push(fin);
+            }
+        }
+    }
+    if !cuts.is_empty() {
+        let formed = formed(b, drawn, aside);
+        for &w in cuts {
+            for e in shape::edges_of(b, w) {
+                let Some(f) = shape::across(b, e, w).filter(|f| formed.contains(f)) else {
+                    continue;
+                };
+                let seen = shape::flat(b, f)
+                    .is_some_and(|p| p.normal.get().dot(frame.z().get()) >= 1.0 - PARALLEL);
+                if !seen {
+                    continue;
+                }
+                let on = b.edge_fins(e).find(|&fin| shape::face_of(b, fin) == f);
+                if let Some(fin) = on {
+                    from.entry(b.start_of(fin)).or_default().push(fin);
+                }
             }
         }
     }
@@ -428,6 +468,21 @@ fn draw(
         loops,
         bounds.unwrap_or_else(|| Box2::from_point(Point2::ORIGIN)),
     ))
+}
+
+/// The faces of the forms pressed into the `drawn` faces: those of `aside`
+/// joined to one that borders them.
+fn formed(b: &Body, drawn: &BTreeSet<FaceId>, aside: &BTreeSet<FaceId>) -> BTreeSet<FaceId> {
+    let mut out: BTreeSet<FaceId> = BTreeSet::new();
+    let mut next: Vec<FaceId> = drawn.iter().copied().collect();
+    while let Some(f) = next.pop() {
+        for g in shape::neighbours(b, f) {
+            if aside.contains(&g) && out.insert(g) {
+                next.push(g);
+            }
+        }
+    }
+    out
 }
 
 /// What a pattern segment's edge borders beyond the drawn faces.
