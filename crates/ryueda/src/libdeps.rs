@@ -258,7 +258,7 @@ pub(crate) fn prepare(
     job: &ryu_session::job::Job,
 ) -> Option<Box<dyn FnOnce() -> Prefetched + Send>> {
     let repos = wanted(session, req)?;
-    let cache = cache().ok()?;
+    let cache = cache().ok()?.with_project(session.root());
     let job = job.clone();
     Some(Box::new(move || fetch_all(&cache, &repos, &job)))
 }
@@ -411,7 +411,14 @@ fn take_or_fetch(
         return got;
     }
     let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-    crate::pin::with_reader(&*session.pins, |r| r.cache.fetch(url, &refs))
+    fetching(session)?.fetch(url, &refs)
+}
+
+/// The pins' cache, a fetch signing in as the project's repository says
+/// (#2740).
+fn fetching(session: &Session) -> Result<ryupdm::deps::Cache> {
+    let cache = crate::pin::with_reader(&*session.pins, |r| Ok(r.cache.clone()))?;
+    Ok(cache.with_project(session.root()))
 }
 
 /// `lib.fetch`: each url alias's repository (or those named) fetched into
@@ -455,8 +462,7 @@ fn fetch_repos(
                 .iter()
                 .map(|(u, (_, p))| (u.clone(), p.clone()))
                 .collect();
-            let cache = crate::pin::with_reader(&*session.pins, |r| Ok(r.cache.clone()))?;
-            fetch_all(&cache, &repos, job)
+            fetch_all(&fetching(session)?, &repos, job)
         }
     };
     let mut out = Vec::new();
@@ -465,7 +471,7 @@ fn fetch_repos(
             Some((_, r)) => r,
             None => {
                 let refs: Vec<&str> = paths.iter().map(String::as_str).collect();
-                crate::pin::with_reader(&*session.pins, |r| r.cache.fetch(&url, &refs))
+                fetching(session)?.fetch(&url, &refs)
             }
         };
         let f = match r {

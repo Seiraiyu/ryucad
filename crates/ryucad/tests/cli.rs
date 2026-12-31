@@ -10910,6 +10910,16 @@ fn a_fetch_sends_the_users_git_header_and_never_tells_it() {
     assert!(!said.contains("s3cret"), "{said}");
     let head = heads.try_recv().unwrap().to_lowercase();
     assert!(head.contains("x-token: s3cret"), "{head}");
+    // The project's own repository holds one, as a CI checkout's does.
+    fs::remove_file(&config).unwrap();
+    git(&root, &["init", "-q"]);
+    let key = format!("http.{base}/.extraHeader");
+    git(&root, &["config", &key, "X-Own: s3cret"]);
+    let out = run(&["deps", "add", &format!("{base}/lib.git")]);
+    let said = String::from_utf8_lossy(&out.stdout) + std::str::from_utf8(&out.stderr).unwrap();
+    assert!(!said.contains("s3cret"), "{said}");
+    let head = heads.try_recv().unwrap().to_lowercase();
+    assert!(head.contains("x-own: s3cret"), "{head}");
 }
 
 /// #2186: a failed fetch says what the server answered, and a token in its

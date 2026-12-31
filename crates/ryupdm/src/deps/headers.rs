@@ -5,6 +5,7 @@
 //! server alone: [`Extra::go_to`].
 
 use std::cmp::Ordering;
+use std::path::Path;
 
 /// A header's name and value.
 pub type Header = (String, String);
@@ -214,12 +215,29 @@ pub fn chosen<'a>(
 
 /// The headers `repo`'s configuration (the system's, the user's, the
 /// environment's and its own) has for `url`; `None` for no header.
-pub fn of(repo: &gix::Repository, url: &str) -> Option<Extra> {
+///
+/// Fetching for a `project` in a repository, they are that repository's
+/// (#2740): a CI checkout keeps its login there. What it includes from its
+/// own work tree doesn't count: that could be a committed file, and a
+/// project must not choose what a reader's machine sends.
+pub fn of(repo: &gix::Repository, project: Option<&Path>, url: &str) -> Option<Extra> {
     let url = Address::parse(url)?;
+    let project = project.and_then(|p| ryu_git::discover_upwards(p, false));
+    let repo = project.as_ref().unwrap_or(repo);
+    let real = |p: &Path| p.canonicalize().unwrap_or_else(|_| p.to_owned());
+    let (tree, git) = (repo.workdir().map(real), real(repo.common_dir()));
+    let own = real(repo.git_dir());
+    let committed = |p: &Path| {
+        let p = real(p);
+        tree.as_ref().is_some_and(|t| p.starts_with(t))
+            && !p.starts_with(&git)
+            && !p.starts_with(&own)
+    };
     let config = repo.config_snapshot();
     // A repository's own settings count only where gix trusts it.
     let sections = config.plumbing().sections_by_name_and_filter("http", |m| {
-        m.trust == gix::sec::Trust::Full || m.source.kind() != gix::config::source::Kind::Repository
+        m.source.kind() != gix::config::source::Kind::Repository
+            || m.trust == gix::sec::Trust::Full && !m.path.as_deref().is_some_and(committed)
     });
     let settings: Vec<(Option<String>, String)> = sections
         .into_iter()

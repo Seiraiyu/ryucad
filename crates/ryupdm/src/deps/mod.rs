@@ -32,6 +32,9 @@ pub struct Cache {
     /// How long a read or write over HTTP may wait before the fetch
     /// fails as stalled ([`http::STALL`] unless set).
     pub stall: Duration,
+    /// The project fetched for: its repository's own configuration signs
+    /// in too ([`headers::of`]).
+    pub project: Option<PathBuf>,
 }
 
 /// What a fetch of one URL found.
@@ -93,7 +96,14 @@ impl Cache {
         Cache {
             dir: dir.into(),
             stall: http::STALL,
+            project: None,
         }
+    }
+
+    /// This cache, fetching for the project at `root` (#2740).
+    pub fn with_project(mut self, root: &Path) -> Cache {
+        self.project = Some(root.to_owned());
+        self
     }
 
     /// This cache, its HTTP fetches failing when a read or write waits
@@ -153,7 +163,7 @@ impl Cache {
             .iter()
             .filter_map(|b| Some((b.clone(), tip(&repo, b).ok()??)))
             .collect();
-        let mut repo = fetch_into(repo, url, &branches, self.stall)?;
+        let mut repo = fetch_into(repo, url, &branches, self)?;
         // The release branches the projects name at HEAD; fetched again
         // when one is new.
         let mut wanted = BTreeMap::new();
@@ -168,7 +178,7 @@ impl Cache {
             .collect();
         if !new.is_empty() {
             branches.extend(new);
-            repo = fetch_into(repo, url, &branches, self.stall)?;
+            repo = fetch_into(repo, url, &branches, self)?;
         }
         let head = tip_of(&repo, HEAD_REF)?.unwrap_or_default();
         let branches = wanted
@@ -275,13 +285,13 @@ pub fn prefix_of(path: &str) -> String {
 
 /// Fetches `url` into `repo`: `HEAD`, the `ryupdm/` tags and `branches`,
 /// each to the same name; returns the repository opened again, so it
-/// sees the new refs. Over HTTP a read or write waiting longer than
-/// `stall` fails the fetch.
+/// sees the new refs. `cache` says how long a read or write over HTTP may
+/// wait, and for which project it is.
 fn fetch_into(
     mut repo: gix::Repository,
     url: &str,
     branches: &BTreeSet<String>,
-    stall: Duration,
+    cache: &Cache,
 ) -> Result<gix::Repository> {
     let failed = |e: &(dyn std::error::Error + 'static)| failure(url, e);
     let mut specs = vec![
@@ -318,7 +328,11 @@ fn fetch_into(
     if url.starts_with("https://") || url.starts_with("http://") {
         let parsed = gix::Url::try_from(url).map_err(|e| failed(&e))?;
         let transport = gix::protocol::transport::client::blocking_io::http::connect_http(
-            http::Ureq::stalling_after(stall).with_headers(headers::of(&repo, url)),
+            http::Ureq::stalling_after(cache.stall).with_headers(headers::of(
+                &repo,
+                cache.project.as_deref(),
+                url,
+            )),
             parsed,
             gix::protocol::transport::Protocol::V2,
             false,
@@ -756,7 +770,7 @@ pub(crate) mod tests {
         let mut file = std::fs::OpenOptions::new().append(true).open(file).unwrap();
         file.write_all(config.as_bytes()).unwrap();
         let repo = gix::open(folder.path()).unwrap();
-        fetch_into(repo, url, &BTreeSet::new(), Duration::from_secs(60)).map(drop)
+        fetch_into(repo, url, &BTreeSet::new(), &Cache::new(folder.path())).map(drop)
     }
 
     /// A served repository, its server's URL and the requests it gets.
@@ -813,6 +827,48 @@ pub(crate) mod tests {
         let seen = seen.lock().unwrap();
         assert!(seen.iter().any(|h| h.starts_with("POST ")), "{seen:?}");
         assert!(!seen.join("").contains("s3cret"), "{seen:?}");
+    }
+
+    /// The project's own repository configuration signs in, where a CI
+    /// checkout puts its header (#2740), and in a file it includes from
+    /// elsewhere; one included from the checkout itself, which could be a
+    /// committed file, doesn't.
+    #[test]
+    fn a_fetch_reads_the_projects_own_repository_configuration() {
+        let (_folder, base, seen) = served();
+        let folder = tempfile::tempdir().unwrap();
+        let project = folder.path().join("checkout");
+        std::fs::create_dir_all(project.join("cad")).unwrap();
+        git(&project, &["init", "-q", "-b", "main"]);
+        let header = |n: &str| format!("[http \"{base}/\"]\n\textraHeader = \"{n}: s3cret\"\n");
+        std::fs::write(folder.path().join("beside"), header("X-Beside")).unwrap();
+        std::fs::write(project.join("committed"), header("X-Committed")).unwrap();
+        let own = project.join(".git/config");
+        let mut config = std::fs::read_to_string(&own).unwrap();
+        config += &header("X-Own");
+        config += "[include]\n\tpath = ../../beside\n\tpath = ../committed\n";
+        std::fs::write(&own, config).unwrap();
+        let cached = tempfile::tempdir().unwrap();
+        let cache = Cache::new(cached.path());
+        let heads = || {
+            let heads = seen.lock().unwrap().join("");
+            seen.lock().unwrap().clear();
+            heads
+        };
+        let u = format!("{base}/lib/.git");
+        cache.fetch(&u, &[""]).unwrap();
+        assert!(!heads().contains("s3cret"), "no project was named");
+        let cache = cache.with_project(&project.join("cad"));
+        cache.fetch(&u, &[""]).unwrap();
+        let sent = heads();
+        assert!(sent.contains("x-own: s3cret"), "{sent}");
+        assert!(sent.contains("x-beside: s3cret"), "{sent}");
+        assert!(!sent.contains("x-committed"), "{sent}");
+        // Only to the server it is set for, and never told.
+        let (other, seen) = http::tests::answering(&["HTTP/1.1 503 Unavailable"]);
+        let e = cache.fetch(&format!("{other}/lib.git"), &[""]).unwrap_err();
+        no_secret(&e);
+        assert!(!seen.lock().unwrap().join("").contains("s3cret"));
     }
 
     /// No refusal says what a header held, sent or not.

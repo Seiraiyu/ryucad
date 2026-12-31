@@ -608,6 +608,50 @@ fn check_against_a_revision_says_what_changed_electrically() {
     }
 }
 
+/// #2740: a library's fetch sends the header the project's own repository
+/// is set to send, as a CI checkout's is, and a refusal doesn't repeat it.
+#[test]
+fn a_librarys_fetch_signs_in_as_the_projects_repository_says() {
+    use std::io::{BufRead, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (send, heads) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let lines = std::io::BufReader::new(stream.try_clone().unwrap()).lines();
+            let head = lines.map_while(|l| l.ok().filter(|l| !l.is_empty()));
+            let _ = send.send(head.collect::<Vec<_>>().join("\n"));
+            let _ = stream.write_all(
+                b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let board = dir.path().join("repo").join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        git(&board, &["init", "-q"]);
+        let key = format!("http.{base}/.extraHeader");
+        git(&board, &["config", &key, "X-Own: s3cret"]);
+        assert_eq!(ryueda(&board, &run, daemon, &["init"]).0, 0);
+        let url = format!("{base}/lib.git");
+        let (code, v) = ryueda(
+            &board,
+            &run,
+            daemon,
+            &["lib", "add", "parts", "--url", &url],
+        );
+        assert_eq!(code, 4, "{v}");
+        assert!(!v.to_string().contains("s3cret"), "{v}");
+        let head = heads.try_recv().unwrap().to_lowercase();
+        assert!(head.contains("x-own: s3cret"), "{head}");
+        if daemon {
+            ryueda(&board, &run, true, &["daemon", "stop"]);
+        }
+    }
+}
+
 #[test]
 fn an_unfinished_merge_fails_check() {
     let dir = tempfile::tempdir().unwrap();

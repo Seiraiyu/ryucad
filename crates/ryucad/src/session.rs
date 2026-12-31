@@ -1588,7 +1588,9 @@ impl Session {
         if self.deps_cache.is_none() {
             self.deps_cache = Some(crate::deps::cache()?);
         }
-        Ok(self.deps_cache.clone().expect("just set"))
+        let cache = self.deps_cache.clone().expect("just set");
+        // A fetch signs in as this project's repository says (#2740).
+        Ok(cache.with_project(self.root()))
     }
 
     /// The reader of the dependency cache, made on first use.
