@@ -7,10 +7,12 @@
 
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
 use ryukei::geom::{Rigid, Vector3};
+use ryukei::measure::{MassOptions, mass};
 use ryukei::mesh::{MeshParams, tessellate};
 use ryukei::name::OpKey;
 use ryukei::primitive;
 use ryukei::topo::Body;
+use ryukei::{BooleanError, Error};
 use ryukei_testkit::tolerant_bytes::tolerant_with;
 
 /// The side of the box, and the cylinder's height and diameter.
@@ -297,35 +299,70 @@ fn a_micron_step_leaves_no_sliver() {
     }
 }
 
-/// A drill crossing a tolerant edge at 5°: a branch reaching the edge at
-/// a shallow angle (design 299's branch ends).
+/// A drill along a box's top, crossing its edge at a shallow angle (design
+/// 299's branch ends). At 3° and 5° it breaks through the side face by up
+/// to half a millimetre over part of the edge's length, and at 7° it stays in.
+/// The exact box is cut right at each. Of a tolerant one the cut across
+/// the side face is lost at 3° and 5°, and what came back was the box
+/// uncut, or nothing at all: now it is refused (#2504), and must be right
+/// if it is ever built. The volumes drilled out are from exact chords.
 #[test]
 fn a_shallow_drill_across_a_tolerant_edge() {
-    let target = body(Kind::Box, Some(3e-5));
+    let volume = |b: &Body| {
+        let options = MassOptions {
+            chord: Some(1e-2),
+            ..MassOptions::default()
+        };
+        mass(b, 1.0, &options).unwrap().volume.value()
+    };
     let along = Rigid::rotation(
         Vector3::new(0.0, 1.0, 0.0).normalize().unwrap(),
         core::f64::consts::FRAC_PI_2,
     );
-    let tilt = Rigid::rotation(
-        Vector3::new(0.0, 0.0, 1.0).normalize().unwrap(),
-        5.0 * core::f64::consts::PI / 180.0,
-    );
-    let place =
-        Rigid::translation(Vector3::new(-S, 0.1 * S, S)).then_after(&tilt.then_after(&along));
-    let rod = primitive::cylinder(OpKey(2), S / 5.0, 3.0 * S, &place)
-        .unwrap()
-        .0;
-    let tools = [Tool {
-        key: ToolKey(1),
-        body: &rod,
-        place: Rigid::IDENTITY,
-    }];
-    let (b, _) = boolean(OpKey(41), BooleanOp::Subtract, &target, &tools).unwrap();
-    assert_eq!(ryukei::check::check(&b), []);
-    assert_eq!(
-        tessellate(&b, &MeshParams::new(1e-5, 0.3)).unwrap().faults,
-        []
-    );
+    for (degrees, drilled) in [(3.0, 6.1348e-8), (5.0, 6.3033e-8), (7.0, 6.3304e-8)] {
+        let tilt = Rigid::rotation(
+            Vector3::new(0.0, 0.0, 1.0).normalize().unwrap(),
+            degrees * core::f64::consts::PI / 180.0,
+        );
+        let place =
+            Rigid::translation(Vector3::new(-S, 0.1 * S, S)).then_after(&tilt.then_after(&along));
+        let rod = primitive::cylinder(OpKey(2), S / 5.0, 3.0 * S, &place)
+            .unwrap()
+            .0;
+        let tools = [Tool {
+            key: ToolKey(1),
+            body: &rod,
+            place: Rigid::IDENTITY,
+        }];
+        for tolerance in [None, Some(1e-6), Some(3e-5)] {
+            let target = body(Kind::Box, tolerance);
+            for (op, right) in [
+                (BooleanOp::Subtract, volume(&target) - drilled),
+                (BooleanOp::Intersect, drilled),
+                (BooleanOp::Unite, volume(&target) + volume(&rod) - drilled),
+            ] {
+                let case = format!("{op:?}, {degrees} degrees, {tolerance:?}");
+                let b = match boolean(OpKey(41), op, &target, &tools) {
+                    Ok((b, _)) => b,
+                    Err(Error::InvalidBoolean(BooleanError::Uncertain { .. }))
+                        if tolerance.is_some() && degrees < 7.0 =>
+                    {
+                        continue;
+                    }
+                    Err(e) => panic!("{case}: {e:?}"),
+                };
+                assert!(b.faces().next().is_some(), "{case}: nothing is left");
+                assert_eq!(ryukei::check::check(&b), [], "{case}");
+                let mesh = tessellate(&b, &MeshParams::new(1e-5, 0.3)).unwrap();
+                assert_eq!(mesh.faults, [], "{case}");
+                let got = volume(&b);
+                assert!(
+                    (got - right).abs() < 5e-10,
+                    "{case}: {got:e}, not {right:e}"
+                );
+            }
+        }
+    }
 }
 
 /// A block turned 30° whose corner sits on the tolerant box's corner
