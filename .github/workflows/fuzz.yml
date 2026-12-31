@@ -181,7 +181,7 @@ jobs:
           done) &
           s=$!
           trap 'kill $s' EXIT
-          cargo +nightly fuzz run ${{ matrix.target }} ${CORPUS:-} -- -max_total_time=600 \
+          cargo +nightly fuzz run ${{ matrix.target }} ${CORPUS:-} -- -max_total_time=900 \
             -rss_limit_mb=$RSS_LIMIT_MB -malloc_limit_mb=2048 -timeout=$TIMEOUT_S \
             2>&1 | tee "$RUNNER_TEMP/fuzz.log"
       - name: Upload crashes
