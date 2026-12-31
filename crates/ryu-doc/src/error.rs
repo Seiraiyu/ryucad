@@ -1732,6 +1732,9 @@ pub enum Code {
     /// ryueda DRC finding (an error): two nets' copper nearer over an outer layer's
     /// surface, round the board's cut-outs, than their creepage_nm (ryueda 16.F).
     DrcCreepage,
+    /// ryueda DRC finding (an error): two nets' copper on two layers nearer
+    /// through the board than their layer_clearance_nm (ryueda 16.K, #2383).
+    DrcLayerClearance,
     /// ryueda DRC finding (an error): a test point breaking its testpoint
     /// style: its size, side, grid, distance to the edge or another part,
     /// sitting under a part, or two too close (ryueda 16.G).
@@ -3047,6 +3050,7 @@ impl Code {
         Code::DrcDelay,
         Code::DrcPairPhase,
         Code::DrcCreepage,
+        Code::DrcLayerClearance,
         Code::TestpointStyle,
         Code::TestpointMissing,
         Code::TestpointExtra,
@@ -3888,6 +3892,7 @@ mod tests {
             (Code::DrcDelay, "drc_delay"),
             (Code::DrcPairPhase, "drc_pair_phase"),
             (Code::DrcCreepage, "drc_creepage"),
+            (Code::DrcLayerClearance, "drc_layer_clearance"),
             (Code::TestpointStyle, "testpoint_style"),
             (Code::TestpointMissing, "testpoint_missing"),
             (Code::TestpointExtra, "testpoint_extra"),

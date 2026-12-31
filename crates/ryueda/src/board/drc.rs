@@ -8,7 +8,7 @@ use super::layout::Key;
 use super::load::BoardFiles;
 use super::occ::{self, Occ};
 use super::preset::{self, HoleKind, Preset};
-use super::rules::{On, Rules};
+use super::rules::{Apart, On, Rules};
 use super::shapes::BoardShapes;
 use crate::error::{Code, Result};
 use crate::fault::Severity;
@@ -5717,6 +5717,7 @@ const WHOLE: &[Code] = &[
     Code::DrcDelay,
     Code::DrcPairPhase,
     Code::DrcCreepage,
+    Code::DrcLayerClearance,
     Code::TestpointStyle,
     Code::TestpointMissing,
     Code::TestpointExtra,
@@ -7325,7 +7326,7 @@ pub(crate) fn creepage(
     rules: &Rules,
 ) -> Vec<Finding> {
     use ryu_board::geom::{Point, Rect};
-    let Some(widest) = rules.widest_creepage() else {
+    let Some(widest) = rules.widest_apart(Apart::Surface) else {
         return Vec::new();
     };
     let _stage = crate::profile::stage("drc.creepage");
@@ -7336,7 +7337,7 @@ pub(crate) fn creepage(
     // without merging any copper.
     // Where a rule asks more than the net (ryueda 27.A), copper of one
     // net is judged by each group its scopes answer alike for.
-    let by_object = rules.creepage_by_object();
+    let by_object = rules.apart_by_object(Apart::Surface);
     if !by_object {
         let mut named: BTreeSet<&str> = BTreeSet::new();
         for it in layout.items.values() {
@@ -7346,7 +7347,7 @@ pub(crate) fn creepage(
         }
         if !named
             .into_iter()
-            .any(|net| rules.creepage_reaches(&rules.subject_net(Some(net))))
+            .any(|net| rules.apart_reaches(Apart::Surface, &rules.subject_net(Some(net))))
         {
             return Vec::new();
         }
@@ -7388,7 +7389,7 @@ pub(crate) fn creepage(
                     .filter(|(_, it)| it.layer == li && it.net.is_some())
                     .map(|(k, _)| kind_of(conn, k))
                     .collect();
-                if !rules.creepage_possible(&kinds, &lname) {
+                if !rules.apart_possible(Apart::Surface, &kinds, &lname) {
                     return Vec::new();
                 }
             }
@@ -7403,7 +7404,7 @@ pub(crate) fn creepage(
                 if let Some(net) = it.net.as_deref() {
                     let (s, answers) = if by_object {
                         let s = subject_of(conn, rules, k, li);
-                        let a = rules.creepage_answers(&s);
+                        let a = rules.apart_answers(Apart::Surface, &s);
                         (s, a)
                     } else {
                         (rules.subject_net(Some(net)), Vec::new())
@@ -7428,11 +7429,11 @@ pub(crate) fn creepage(
                 .collect();
             let sides: Vec<_> = raw
                 .iter()
-                .map(|(_, s, ..)| rules.creepage_sides(s))
+                .map(|(_, s, ..)| rules.apart_sides(Apart::Surface, s))
                 .collect();
             // Nothing here on both sides of any rule (vias against pads on
             // a board with no via): no pair to look for.
-            let mut all = super::rules::CreepageSides::default();
+            let mut all = super::rules::ApartSides::default();
             sides.iter().for_each(|x| all.join(x));
             if !all.binds(&all) {
                 return Vec::new();
@@ -7482,7 +7483,7 @@ pub(crate) fn creepage(
                     continue;
                 }
                 let (a, b) = (raw[i].0, raw[j].0);
-                let Some((min, source)) = rules.creepage_of(&raw[i].1, &raw[j].1) else {
+                let Some((min, source)) = rules.apart_of(Apart::Surface, &raw[i].1, &raw[j].1) else {
                     continue;
                 };
                 let Some(path) = ryu_copper::measure::creepage::creepage(ra, rb, &obstacles, min)
@@ -7811,7 +7812,7 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 60] = [
+const RULES: [Rule; 61] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
@@ -7959,6 +7960,7 @@ const RULES: [Rule; 60] = [
         via_stubs(c.shapes, &c.stackup, &pours, c.board, c.rules)
     },
     |c| creepage(c.conn, c.shapes, c.board, c.rules),
+    super::zclear::findings,
     |c| pins_unconnected(c.board, c.design, c.occs, c.shapes, &c.erc),
     // ryueda 16.G: whole-board, as via_counts (spacing is pairwise).
     |c| super::testpoint::style_findings(c.shapes, c.board, c.rules),
@@ -8032,6 +8034,7 @@ pub const RAISES: &[Code] = &[
     Code::DrcDelay,
     Code::DrcPairPhase,
     Code::DrcCreepage,
+    Code::DrcLayerClearance,
     Code::PinUnconnected,
     Code::DrcMaskClearance,
     Code::DrcMaskOnPad,
@@ -8455,6 +8458,7 @@ fn check_by(
         "rule.parallel",
         "rule.via_stubs",
         "rule.creepage",
+        "rule.layer_clearance",
         "rule.pins_unconnected",
         "rule.testpoint_style",
         "rule.testpoint_usage",
@@ -14251,7 +14255,7 @@ mod tests {
         rules: &Rules,
     ) -> Vec<Finding> {
         use ryu_board::geom::{Point, Rect};
-        let Some(widest) = rules.widest_creepage() else {
+        let Some(widest) = rules.widest_apart(Apart::Surface) else {
             return Vec::new();
         };
         let _stage = crate::profile::stage("drc.creepage");
@@ -14312,7 +14316,7 @@ mod tests {
                             continue;
                         }
                         let (sa, sb) = (rules.subject_net(Some(a)), rules.subject_net(Some(b)));
-                        let Some((min, source)) = rules.creepage_of(&sa, &sb) else {
+                        let Some((min, source)) = rules.apart_of(Apart::Surface, &sa, &sb) else {
                             continue;
                         };
                         let Some(path) = ryu_copper::measure::creepage::creepage(ra, rb, &obstacles, min)
@@ -14393,7 +14397,7 @@ mod tests {
             assert_eq!(format!("{new:?}"), format!("{whole:?}"), "rules {k}");
             let reaches = ["hv", "lv", "x", "y"]
                 .iter()
-                .any(|n| r.creepage_reaches(&r.subject_net(Some(n))));
+                .any(|n| r.apart_reaches(Apart::Surface, &r.subject_net(Some(n))));
             if k < applies.len() {
                 assert!(!new.is_empty(), "rules {k} found nothing");
                 assert!(reaches, "rules {k}");
@@ -14440,13 +14444,15 @@ mod tests {
                 };
                 for ka in kinds {
                     for kb in kinds {
-                        let possible = r.creepage_possible(&BTreeSet::from([ka, kb]), layer);
+                        let possible =
+                            r.apart_possible(Apart::Surface, &BTreeSet::from([ka, kb]), layer);
                         ruled_out += usize::from(!possible);
                         for (na, nb) in [("hv", "lv"), ("lv", "hv"), ("hv", "x"), ("x", "y")] {
                             let (a, b) = (subject(na, ka), subject(nb, kb));
-                            let has = r.creepage_of(&a, &b).is_some();
+                            let has = r.apart_of(Apart::Surface, &a, &b).is_some();
                             assert_eq!(
-                                r.creepage_sides(&a).binds(&r.creepage_sides(&b)),
+                                r.apart_sides(Apart::Surface, &a)
+                                    .binds(&r.apart_sides(Apart::Surface, &b)),
                                 has,
                                 "{na} {ka:?}, {nb} {kb:?} on {layer}"
                             );

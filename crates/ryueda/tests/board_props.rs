@@ -536,6 +536,7 @@ fn routing_faults_give_exactly_their_findings() {
             (&four, Fault::ViaStub(inner), Code::ViaStub),
             (&base, Fault::Delay(within), Code::DrcDelay),
             (&base, Fault::Creepage(straight), Code::DrcCreepage),
+            (&four, Fault::LayerClearance(inner), Code::DrcLayerClearance),
             (&one, Fault::Unconnected, Code::PinUnconnected),
         ];
         for (spec, fault, code) in cases {

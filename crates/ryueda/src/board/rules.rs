@@ -411,6 +411,11 @@ pub struct RuleSet {
     /// a level, it holds a net against every other.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub creepage_nm: Option<i64>,
+    /// The least distance between two nets' copper on different layers,
+    /// through the board (ryueda 16.K, #2383, format 4): nearer is
+    /// `drc_layer_clearance`. Said as `creepage_nm` is.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub layer_clearance_nm: Option<i64>,
     /// The order the router takes nets in, higher first (ryueda 16.F):
     /// stored and shown, judged by no rule; stage 17's router reads it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1447,13 +1452,17 @@ pub fn has_planes(f: &RulesFile) -> bool {
 }
 
 /// Whether a rules file's JSON holds what format 4 brings (ryueda 16.K):
-/// `vias_match` of a match group or a class's length rule (#2384).
+/// `vias_match` of a match group or a class's length rule (#2384), and
+/// `layer_clearance_nm` on any level (#2383).
 pub fn needs_4(v: &serde_json::Value) -> bool {
     let any = |k: &str, f: &dyn Fn(&serde_json::Value) -> bool| {
         v[k].as_object().is_some_and(|m| m.values().any(f))
     };
     any("match_groups", &|g| g.get("vias_match").is_some())
         || any("classes", &|c| c["length"].get("vias_match").is_some())
+        || v["defaults"].get("layer_clearance_nm").is_some()
+        || any("classes", &|c| c.get("layer_clearance_nm").is_some())
+        || any("scoped", &|r| r["set"].get("layer_clearance_nm").is_some())
 }
 
 pub fn has_fanout(v: &serde_json::Value) -> bool {
@@ -1552,6 +1561,7 @@ fn judge_planes(s: &RuleSet, at: &str, out: &mut Vec<Fault>) {
         ("exposed_max_nm".to_owned(), s.exposed_max_nm),
         ("via_stub_max_nm".to_owned(), s.via_stub_max_nm),
         ("creepage_nm".to_owned(), s.creepage_nm),
+        ("layer_clearance_nm".to_owned(), s.layer_clearance_nm),
     ];
     if let Some(t) = &s.testpoint {
         for (k, v) in [
@@ -1911,6 +1921,7 @@ pub const ROOM_POUR: &[(&str, Honours, Honours)] = {
         ("parallel", Never, Never),
         ("via_stub_max_nm", Yes, Yes),
         ("creepage_nm", Yes, Yes),
+        ("layer_clearance_nm", Yes, Yes),
         ("routing_priority", Unshown, Unshown),
         ("testpoint_pads", Yes, Yes),
         ("testpoint", Yes, Yes),
@@ -2049,9 +2060,10 @@ fn unscopable(s: &RuleSet) -> (Vec<&'static str>, RuleSet) {
 
 /// What a pair rule (`scope2`) may hold: clearances, and a connection
 /// and a plane's clearance, judged item against pour (ryueda 16.C).
-const PAIRWISE: [&str; 8] = [
+const PAIRWISE: [&str; 9] = [
     "parallel",
     "creepage_nm",
+    "layer_clearance_nm",
     "component_spacing",
     "clearance_nm",
     "clearance_by",
@@ -2589,25 +2601,44 @@ pub struct Rules {
     pub lint_must: Vec<String>,
 }
 
-/// What binds copper to a creepage (ryueda 27.A): its own level's, and the
+/// A least distance two nets' copper keep that isn't a clearance: which
+/// key says it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Apart {
+    /// `creepage_nm`: over an outer layer's surface (ryueda 16.F).
+    Surface,
+    /// `layer_clearance_nm`: between two layers (ryueda 16.K).
+    Layers,
+}
+
+impl Apart {
+    pub fn of(self, s: &RuleSet) -> Option<i64> {
+        match self {
+            Apart::Surface => s.creepage_nm,
+            Apart::Layers => s.layer_clearance_nm,
+        }
+    }
+}
+
+/// What binds copper to an [`Apart`] distance (ryueda 27.A): its own level's, and the
 /// sides it is on of each pair rule that sets one.
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
-pub struct CreepageSides {
+pub struct ApartSides {
     pub level: bool,
     /// By pair rule: whether its `scope` holds it, and its `scope2`.
     pub first: Vec<bool>,
     pub second: Vec<bool>,
 }
 
-impl CreepageSides {
-    /// Whether [`Rules::creepage_of`] gives these two a creepage.
-    pub fn binds(&self, o: &CreepageSides) -> bool {
+impl ApartSides {
+    /// Whether [`Rules::apart_of`] gives these two a distance.
+    pub fn binds(&self, o: &ApartSides) -> bool {
         let across = |a: &[bool], b: &[bool]| a.iter().zip(b).any(|(x, y)| *x && *y);
         self.level || o.level || across(&self.first, &o.second) || across(&self.second, &o.first)
     }
 
     /// Takes in another's: what binds either.
-    pub fn join(&mut self, o: &CreepageSides) {
+    pub fn join(&mut self, o: &ApartSides) {
         self.level |= o.level;
         for (a, b) in [(&mut self.first, &o.first), (&mut self.second, &o.second)] {
             a.resize(a.len().max(b.len()), false);
@@ -3668,6 +3699,22 @@ impl Rules {
         self.track_width_min_for(&s)
     }
 
+    /// What refuses a track of `net` `width` wide wherever it runs (ryueda
+    /// 16.K, #2385): the least DRC judges it by on layer `l`, where `width`
+    /// is under the least on every layer. `None` where a place or a rule
+    /// could still allow it: a scoped rule or a `neck` is set, or the board
+    /// doesn't make `drc_track_width` an error.
+    pub fn too_narrow_for(&self, net: &str, width: i64, l: usize) -> Option<Resolved> {
+        if !self.file.scoped.is_empty()
+            || self.sets(|s| s.neck.is_some())
+            || self.file.severity.contains_key("drc_track_width")
+            || (0..self.layer_names.len()).any(|l| self.least_on(Some(net), l).value <= width)
+        {
+            return None;
+        }
+        Some(self.least_on(Some(net), l))
+    }
+
     /// The least width of the track `s` describes: the first set of a
     /// scoped rule's, its class's on the layer, its class's, the board's
     /// on the layer, the board's, the preset's (ryueda 16.K, #2385). For a
@@ -3699,22 +3746,6 @@ impl Rules {
                 .map(|v| (v, " pair.width"))
                 .or(r.track_width_nm.map(|v| (v, "")))
         };
-    /// What refuses a track of `net` `width` wide wherever it runs (ryueda
-    /// 16.K, #2385): the least DRC judges it by on layer `l`, where `width`
-    /// is under the least on every layer. `None` where a place or a rule
-    /// could still allow it: a scoped rule or a `neck` is set, or the board
-    /// doesn't make `drc_track_width` an error.
-    pub fn too_narrow_for(&self, net: &str, width: i64, l: usize) -> Option<Resolved> {
-        if !self.file.scoped.is_empty()
-            || self.sets(|s| s.neck.is_some())
-            || self.file.severity.contains_key("drc_track_width")
-            || (0..self.layer_names.len()).any(|l| self.least_on(Some(net), l).value <= width)
-        {
-            return None;
-        }
-        Some(self.least_on(Some(net), l))
-    }
-
         let level = |r: &RuleSet, board: bool| -> Option<(i64, String)> {
             let on = l.and_then(|l| self.on_layer(&r.layers, l));
             let name = s.layer.unwrap_or("");
@@ -4385,59 +4416,65 @@ impl Rules {
             .or_else(|| self.level_of(&sb, get))
     }
 
-    /// The least creepage between two nets' copper (ryueda 16.F): a pair
+    /// The least of a distance between two nets' copper ([`Apart`]): a pair
     /// rule naming both first, else either's level (the first's first),
     /// and its source.
-    pub fn creepage_of(
+    pub fn apart_of(
         &self,
+        w: Apart,
         a: &crate::query::Subject,
         b: &crate::query::Subject,
     ) -> Option<(i64, String)> {
-        let get = |x: &RuleSet| x.creepage_nm;
+        let get = |x: &RuleSet| w.of(x);
         self.scoped_pair(a, b, &get)
             .or_else(|| self.level_of(a, get))
             .or_else(|| self.level_of(b, get))
     }
 
-    /// The scopes of the rules that set a creepage, `scope2` too.
-    fn creepage_scopes(&self) -> impl Iterator<Item = &crate::query::Query> {
+    /// The scopes of the rules that set such a distance, `scope2` too.
+    fn apart_scopes(&self, w: Apart) -> impl Iterator<Item = &crate::query::Query> {
         self.order
             .iter()
-            .filter(|(_, r)| r.set.creepage_nm.is_some())
+            .filter(move |(_, r)| w.of(&r.set).is_some())
             .flat_map(|(_, r)| std::iter::once(&r.scope).chain(r.scope2.as_ref()))
     }
 
-    /// Whether a creepage rule asks more of copper than its net: its
+    /// Whether such a distance rule asks more of copper than its net: its
     /// kind, its layer, its part or its room (ryueda 27.A). Then one net's
     /// copper may be under several.
-    pub fn creepage_by_object(&self) -> bool {
-        self.creepage_scopes().any(|q| !q.of_nets())
+    pub fn apart_by_object(&self, w: Apart) -> bool {
+        self.apart_scopes(w).any(|q| !q.of_nets())
     }
 
-    /// Which creepage scopes hold an object: copper of a net that answers
+    /// Which of those scopes hold an object: copper of a net that answers
     /// alike is held alike.
-    pub fn creepage_answers(&self, s: &crate::query::Subject) -> Vec<bool> {
-        self.creepage_scopes().map(|q| q.matches(s)).collect()
+    pub fn apart_answers(&self, w: Apart, s: &crate::query::Subject) -> Vec<bool> {
+        self.apart_scopes(w).map(|q| q.matches(s)).collect()
     }
 
-    /// Whether any creepage can bind copper to another net's (ryueda 16.F):
+    /// Whether any such distance can bind copper to another net's (ryueda 16.F):
     /// its level sets one, or a pair rule setting one has a side matching
-    /// it. [`Rules::creepage_of`] gives nothing for two neither of which
+    /// it. [`Rules::apart_of`] gives nothing for two neither of which
     /// this holds for, so DRC needn't merge their copper.
-    pub fn creepage_reaches(&self, s: &crate::query::Subject) -> bool {
-        self.level_of(s, |x| x.creepage_nm).is_some()
+    pub fn apart_reaches(&self, w: Apart, s: &crate::query::Subject) -> bool {
+        self.level_of(s, |x| w.of(x)).is_some()
             || self.order.iter().any(|(_, r)| {
-                r.set.creepage_nm.is_some()
+                w.of(&r.set).is_some()
                     && r.scope2
                         .as_ref()
                         .is_some_and(|s2| r.scope.matches(s) || s2.matches(s))
             })
     }
 
-    /// Whether a creepage could bind copper of these kinds on a layer,
+    /// Whether such a distance could bind copper of these kinds on a layer,
     /// whatever its nets, parts and rooms: a query nothing else is known
     /// for answers `false` only where it is for every such object.
-    pub fn creepage_possible(&self, kinds: &BTreeSet<crate::query::Kind>, layer: &str) -> bool {
+    pub fn apart_possible(
+        &self,
+        w: Apart,
+        kinds: &BTreeSet<crate::query::Kind>,
+        layer: &str,
+    ) -> bool {
         use crate::query::{Kind, Query, Subject};
         let may = |q: &Query| {
             kinds.iter().any(|&k| {
@@ -4452,33 +4489,33 @@ impl Rules {
         };
         std::iter::once(&self.file.defaults)
             .chain(self.file.classes.values())
-            .any(|s| s.creepage_nm.is_some())
+            .any(|s| w.of(s).is_some())
             || (self.order.iter())
-                .filter(|(_, r)| r.set.creepage_nm.is_some())
+                .filter(|(_, r)| w.of(&r.set).is_some())
                 .any(|(_, r)| may(&r.scope) && r.scope2.as_ref().is_none_or(may))
     }
 
-    /// What of an object binds it to a creepage (ryueda 27.A).
-    pub fn creepage_sides(&self, s: &crate::query::Subject) -> CreepageSides {
+    /// What of an object binds it to such a distance (ryueda 27.A).
+    pub fn apart_sides(&self, w: Apart, s: &crate::query::Subject) -> ApartSides {
         let (first, second) = self
             .order
             .iter()
-            .filter(|(_, r)| r.set.creepage_nm.is_some())
+            .filter(|(_, r)| w.of(&r.set).is_some())
             .filter_map(|(_, r)| Some((r.scope.matches(s), r.scope2.as_ref()?.matches(s))))
             .unzip();
-        CreepageSides {
-            level: self.level_of(s, |x| x.creepage_nm).is_some(),
+        ApartSides {
+            level: self.level_of(s, |x| w.of(x)).is_some(),
             first,
             second,
         }
     }
 
-    /// The longest creepage any rule asks (ryueda 16.F).
-    pub fn widest_creepage(&self) -> Option<i64> {
+    /// The longest any rule asks (ryueda 16.F).
+    pub fn widest_apart(&self, w: Apart) -> Option<i64> {
         std::iter::once(&self.file.defaults)
             .chain(self.file.classes.values())
             .chain(self.order.iter().map(|(_, r)| &r.set))
-            .filter_map(|s| s.creepage_nm)
+            .filter_map(|s| w.of(s))
             .max()
     }
 
@@ -5137,7 +5174,8 @@ pub fn measurement(code: Code, details: &serde_json::Value) -> Option<(i64, bool
         | Code::DrcEdgeClearance
         | Code::DrcHoleSpacing
         | Code::DrcComponentSpacing
-        | Code::DrcCreepage => Some((get("distance_nm")?, false)),
+        | Code::DrcCreepage
+        | Code::DrcLayerClearance => Some((get("distance_nm")?, false)),
         Code::DrcTrackWidth | Code::DrcMaskSliver => Some((get("width_nm")?, false)),
         // 8.C's: worse is past the bound broken, further off the gap or
         // target, or more skew or uncoupled length.
@@ -5536,7 +5574,7 @@ mod tests {
             "layers_allowed": ["top"], "vias_max": 1, "corners": {"style": "any"},
             "topology": {"kind": "star"}, "stub_max_nm": 1, "exposed_max_nm": 1,
             "parallel": [{"gap_nm": 1, "length_max_nm": 1}], "via_stub_max_nm": 1,
-            "creepage_nm": 1, "routing_priority": 1, "testpoint_pads": {"kind": "via"},
+            "creepage_nm": 1, "layer_clearance_nm": 1, "routing_priority": 1, "testpoint_pads": {"kind": "via"},
             "testpoint": {"size_min_nm": 1}, "testpoint_required": "one", "testpoint_max": 1}"#,
         )
         .unwrap();
@@ -6861,6 +6899,18 @@ mod tests {
                     let l = if layer == "top" { 0 } else { 3 };
                     assert!(r.pair_on("dp", l).width.value >= w.value, "{k}: {w:?}");
                 }
+                // Half of a pair on its own too.
+                let l = if layer == "top" { 0 } else { 3 };
+                let own = r.track_width_on(Some(net), l);
+                assert!(own.value >= w.value, "{k}: {own:?} {w:?}");
+                // A width under the least everywhere is refused before any
+                // search; one the net may take somewhere never is, nor any
+                // while a scoped rule could allow it.
+                let least = (0..4).map(|l| r.least_on(Some(net), l).value).min();
+                let least = least.unwrap();
+                assert!(r.too_narrow_for(net, least, l).is_none(), "{k}");
+                let no = r.too_narrow_for(net, least - 1, l);
+                assert_eq!(no.is_some(), r.file.scoped.is_empty(), "{k}: {no:?}");
             }
             if let Some(take) = takes.get(k) {
                 take(&mut file);
@@ -6899,18 +6949,6 @@ mod tests {
                 "230 board layers.top.track_width",
                 "210 board",
                 &floor
-                // Half of a pair on its own too.
-                let l = if layer == "top" { 0 } else { 3 };
-                let own = r.track_width_on(Some(net), l);
-                assert!(own.value >= w.value, "{k}: {own:?} {w:?}");
-                // A width under the least everywhere is refused before any
-                // search; one the net may take somewhere never is, nor any
-                // while a scoped rule could allow it.
-                let least = (0..4).map(|l| r.least_on(Some(net), l).value).min();
-                let least = least.unwrap();
-                assert!(r.too_narrow_for(net, least, l).is_none(), "{k}");
-                let no = r.too_narrow_for(net, least - 1, l);
-                assert_eq!(no.is_some(), r.file.scoped.is_empty(), "{k}: {no:?}");
             ]
         );
         assert_eq!(

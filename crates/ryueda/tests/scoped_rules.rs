@@ -233,6 +233,7 @@ rows! {
     parallel: Row::Judged(Code::RouteParallel, json!([{"gap_nm": 3 * MM, "length_max_nm": 1000}]), &[Net], By::Two),
     via_stub_max_nm: Row::Judged(Code::ViaStub, json!(1), &[Via], By::One),
     creepage_nm: Row::Judged(Code::DrcCreepage, json!(2 * MM), &[Copper], By::Two),
+    layer_clearance_nm: Row::Judged(Code::DrcLayerClearance, json!(2 * MM), &[Copper], By::Two),
     routing_priority: Row::Not(DRAWN),
     // Its findings are those of the board's `testpoint` ([`beside`]).
     testpoint_pads: Row::Judged(Code::TestpointStyle, json!({"any": [{"kind": "smd_pad"}, {"kind": "via"}]}), &[Pad, Via], By::One),

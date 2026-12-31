@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 96] = [
+pub const KEYS: [&str; 97] = [
     "clearance",
     "track_width",
     "via",
@@ -111,6 +111,7 @@ pub const KEYS: [&str; 96] = [
     "parallel",
     "via_stub_max",
     "creepage",
+    "layer_clearance",
     "routing_priority",
     "match_groups.<ID>",
     // ryueda 16.G.
@@ -647,6 +648,7 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
         ("exposed_max", v) => s.exposed_max_nm = v.map(len).transpose()?,
         ("via_stub_max", v) => s.via_stub_max_nm = v.map(len).transpose()?,
         ("creepage", v) => s.creepage_nm = v.map(len).transpose()?,
+        ("layer_clearance", v) => s.layer_clearance_nm = v.map(len).transpose()?,
         // ryueda 16.F: GAP,LENGTH[,adjacent] by semicolons.
         ("parallel", v) => {
             let bad = || {
@@ -1618,7 +1620,7 @@ type Explained = (&'static str, fn(&RuleSet) -> bool);
 /// (`yes`, `no`, or `depends` on a fact the reference doesn't fix) and
 /// which of the explained fields each won.
 fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
-    let fields: [Explained; 34] = [
+    let fields: [Explained; 35] = [
         ("clearance_nm", |s| s.clearance_nm.is_some()),
         ("track_width_nm", |s| s.track_width_nm.is_some()),
         ("edge_clearance_nm", |s| s.edge_clearance_nm.is_some()),
@@ -1651,6 +1653,7 @@ fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
         ("parallel", |s| s.parallel.is_some()),
         ("via_stub_max", |s| s.via_stub_max_nm.is_some()),
         ("creepage", |s| s.creepage_nm.is_some()),
+        ("layer_clearance", |s| s.layer_clearance_nm.is_some()),
         ("routing_priority", |s| s.routing_priority.is_some()),
         // ryueda 16.G.
         ("testpoint_pads", |s| s.testpoint_pads.is_some()),

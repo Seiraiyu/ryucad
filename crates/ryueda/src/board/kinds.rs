@@ -1093,6 +1093,17 @@ pub const CATALOGUE: &[Kind] = &[
         &["creepage"],
     ),
     k(
+        "layer_clearance",
+        "Clearance between layers",
+        "length",
+        Pair,
+        &["drc_layer_clearance"],
+        Pairwise,
+        &["Z-Axis Clearance"],
+        &[],
+        &[],
+    ),
+    k(
         "routing_priority",
         "Routing order",
         "count",
@@ -1301,7 +1312,11 @@ pub const ALTIUM: &[(&str, &str, Status)] = &[
     ),
     // Three of Altium's index that #1577's table lacks (ryueda 16.J).
     ("Routing Neck-Down", "Routing", Status::Covered(&["neck"])),
-    ("Z-Axis Clearance", "Electrical", Status::NotYet(2383)),
+    (
+        "Z-Axis Clearance",
+        "Electrical",
+        Status::Covered(&["layer_clearance"]),
+    ),
     (
         "Wire Bonding",
         "Routing",

@@ -2156,15 +2156,53 @@ fn the_scoped_bar_is_asserted_on_linux_and_printed_elsewhere() {
     ignore = "release only: cargo test -p ryueda --release --test bar"
 )]
 fn ten_hv_nets_creepage_under_its_bar() {
+    let code = ryueda::error::Code::DrcCreepage;
+    ten_hv_nets(
+        "creepage",
+        ("creepage_nm", 2_500_000),
+        code,
+        board_gen::Spec::bar(),
+    );
+}
+
+/// The same for the clearance between layers (ryueda 16.K, #2383), held to
+/// creepage's bar: 3.5 mm through the board, which its whole height is
+/// under, so every HV net is judged against all that passes it (rows are
+/// 3 mm apart), with every fourth part and its tracks on the bottom.
+#[test]
+#[cfg_attr(
+    debug_assertions,
+    ignore = "release only: cargo test -p ryueda --release --test bar"
+)]
+fn ten_hv_nets_layer_clearance_under_its_bar() {
+    let code = ryueda::error::Code::DrcLayerClearance;
+    let spec = board_gen::Spec {
+        bottom_every: 4,
+        ..board_gen::Spec::bar()
+    };
+    ten_hv_nets(
+        "layer clearance",
+        ("layer_clearance_nm", 3_500_000),
+        code,
+        spec,
+    );
+}
+
+fn ten_hv_nets(
+    what: &str,
+    (key, nm): (&str, i64),
+    code: ryueda::error::Code,
+    spec: board_gen::Spec,
+) {
     let id = ryueda::id::Id::parse("main", "board").unwrap();
     let mut scoped = serde_json::json!({});
     for k in 0..10 {
         scoped[format!("hv{k}")] = serde_json::json!({"priority": k,
-            "scope": {"net": format!("c{k}/n50")}, "set": {"creepage_nm": 2_500_000}});
+            "scope": {"net": format!("c{k}/n50")}, "set": {key: nm}});
     }
     let spec = board_gen::Spec {
         rules: Some(serde_json::json!({"scoped": scoped})),
-        ..board_gen::Spec::bar()
+        ..spec
     };
     let dir = tempfile::tempdir().unwrap();
     board_gen::write(dir.path(), &spec);
@@ -2178,7 +2216,7 @@ fn ten_hv_nets_creepage_under_its_bar() {
         hv = c
             .findings
             .iter()
-            .filter(|f| f.code == ryueda::error::Code::DrcCreepage)
+            .filter(|f| f.code == code)
             .flat_map(|f| f.details["nets"].as_array().cloned().unwrap_or_default())
             .filter_map(|n| {
                 n.as_str()
@@ -2188,7 +2226,7 @@ fn ten_hv_nets_creepage_under_its_bar() {
             .collect();
     }
     let best = *rounds.iter().min().unwrap();
-    println!("ten HV nets' creepage on Spec::bar(), checked cold: {best:?} (rounds {rounds:?})");
+    println!("ten HV nets' {what} on Spec::bar(), checked cold: {best:?} (rounds {rounds:?})");
     assert_eq!(hv.len(), 10, "{hv:?}");
     assert!(best < bar(Duration::from_millis(500)), "{best:?}");
 }

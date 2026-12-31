@@ -105,6 +105,7 @@ ryueda board rules add main gndpads --scope '{"all":[{"net":"rail:gnd"},{"kind":
   - `length.delay_min`, `length.delay_max`, `length.delay_match` (a class's, picoseconds through each layer's phase velocity: `drc_delay`); `pair.neck=gap=G,length=L` and `pair.phase_max` (`drc_pair_phase`).
   - `match_groups.bus={"nets":["d*"],"pairs":["clk"],"tolerance_nm":100000}`: the board's (no `--class`); a member longer or shorter than the group allows is `drc_length`. `"vias_match":true` there, or `length.vias_match=true` on a class, holds its routed nets (each half of a pair) to one number of vias: `route_via_match`.
   - `creepage=3mm`, best as a pair rule (`--scope '{"net":"rail:vin"}' --scope2 '{"net":"rail:gnd"}'`): the two nets nearer than that over the outer surface, round slots, is `drc_creepage` (an error), its path in `details.points`.
+  - `layer_clearance=0.3mm`, best as a pair rule too: the two nets' copper on two different layers nearer than that through the board (the stackup's height and the gap across) is `drc_layer_clearance` (an error), one a pair of nets and layers, with how many `places`. Pours don't keep back from it.
   - `routing_priority=3`: stored for the router, judged by nothing.
 
 ```sh run=divider

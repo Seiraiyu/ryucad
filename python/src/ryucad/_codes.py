@@ -595,6 +595,7 @@ class Code(str, Enum):
     DRC_DELAY = "drc_delay"
     DRC_PAIR_PHASE = "drc_pair_phase"
     DRC_CREEPAGE = "drc_creepage"
+    DRC_LAYER_CLEARANCE = "drc_layer_clearance"
     TESTPOINT_STYLE = "testpoint_style"
     TESTPOINT_MISSING = "testpoint_missing"
     TESTPOINT_EXTRA = "testpoint_extra"
@@ -1387,6 +1388,7 @@ EXIT: dict[Code, int] = {
     Code.DRC_DELAY: 1,
     Code.DRC_PAIR_PHASE: 1,
     Code.DRC_CREEPAGE: 1,
+    Code.DRC_LAYER_CLEARANCE: 1,
     Code.TESTPOINT_STYLE: 1,
     Code.TESTPOINT_MISSING: 1,
     Code.TESTPOINT_EXTRA: 1,

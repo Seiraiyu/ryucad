@@ -50,6 +50,49 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         self.gaps_of(layer, below, pairs)
     }
 
+    /// The items on `layer` whose copper may lie within `d` of `key`'s,
+    /// whatever layer that is on, by key (ryueda 16.K).
+    pub fn beside(&self, key: &K, layer: usize, d: Nm) -> Vec<K> {
+        let Some(body) = self.bodies.body(key) else {
+            return Vec::new();
+        };
+        let near = self.bodies.near_body(layer, body, d);
+        near.into_iter().map(|n| n.key).collect()
+    }
+
+    /// The closest pieces of each pair of items, seen flat, where they are
+    /// closer than the pair's distance, and whether that is certain. The
+    /// two may be on different layers (ryueda 16.K).
+    pub fn flat_gaps(&self, pairs: &[(K, K, Nm)]) -> Vec<Option<(Distance, Verdict)>> {
+        let resolved: BTreeSet<&K> = (pairs.iter())
+            .flat_map(|(a, b, _)| [a, b])
+            .filter(|k| self.is_resolved(k))
+            .collect();
+        let made: BTreeMap<&K, Vec<(u32, Body)>> = resolved
+            .into_par_iter()
+            .map(|k| (k, self.piece_bodies(k)))
+            .collect();
+        let pieces = |k: &K| -> Vec<(u32, &Body)> {
+            match made.get(k) {
+                Some(v) => v.iter().map(|(i, b)| (*i, b)).collect(),
+                None => self.own(k),
+            }
+        };
+        (pairs.par_iter())
+            .map(|(a, b, below)| {
+                let (pa, pb) = (pieces(a), pieces(b));
+                (pa.iter())
+                    .flat_map(|(_, x)| pb.iter().map(move |(_, y)| (x, y)))
+                    .filter_map(|(x, y)| {
+                        let v = measure::closer(x, y, *below);
+                        (v != Verdict::No).then_some(())?;
+                        Some((measure::distance(x, y)?, v))
+                    })
+                    .min_by_key(|(d, v)| (*v != Verdict::Yes, d.nm))
+            })
+            .collect()
+    }
+
     fn gaps_of(&self, layer: usize, below: Nm, pairs: Vec<crate::index::Pair<K>>) -> Vec<Gap<K>> {
         let resolved: BTreeSet<&K> = pairs
             .iter()
@@ -132,5 +175,28 @@ mod tests {
         assert!(c.clearance(0, 100_000).is_empty());
         assert!(c.clearance(0, 0).is_empty());
         assert!(c.clearance(5, 150_000).is_empty());
+    }
+
+    /// ryueda 16.K: items on two layers, measured flat.
+    #[test]
+    fn a_flat_gap_is_across_layers() {
+        let mut l = board(2);
+        l.items.insert("a", pad(0, p(0, 0), 300_000, Some("A")));
+        l.items
+            .insert("b", pad(1, p(700_000, 0), 300_000, Some("B")));
+        l.items
+            .insert("c", trace(1, p(0, 0), p(0, 900_000), 100_000, Some("C")));
+        let c = Copper::new(&l, BodyOptions::default());
+        assert_eq!(c.beside(&"a", 1, 100_000), ["b", "c"]);
+        assert_eq!(c.beside(&"a", 1, 99_999), ["c"]);
+        assert!(c.beside(&"a", 0, 100_000).iter().all(|k| *k == "a"));
+        let g = c.flat_gaps(&[
+            ("a", "b", 100_001),
+            ("a", "b", 100_000),
+            ("a", "c", 1),
+            ("b", "c", 1_000_000),
+        ]);
+        let nm: Vec<Option<i64>> = g.iter().map(|g| g.as_ref().map(|(d, _)| d.nm)).collect();
+        assert_eq!(nm, [Some(100_000), None, Some(0), Some(350_000)]);
     }
 }

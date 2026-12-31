@@ -1464,3 +1464,11 @@ Design 1791, plan 1843. #1914, #1915, #1916, #1917, #1922, #1998, #1999, #2000, 
 - **`vias_match`** (#2384) on a match group or on a class's `length` holds its nets to one number of vias, a pair's halves counting as a net each. `length::via_match` gives one warning a group or class, `route_via_match`, with every net's count in `details.vias`; `severity` can raise it. It is Allegro's rule; KiCad and Altium have none, so no import sets it.
 - **Only routed nets are judged**: one in the connectivity report's opens, or with fewer than two pads, is left out, so a group half routed isn't a finding. Whole-board, as `route_via_count` is.
 - **It is the first of `rules.json`'s format 4** (`rules::needs_4`): a file without it keeps its format and its bytes. A group may hold it with no tolerance, and then its nets' lengths aren't tuned (`lint::routing::tuned`).
+
+## Clearance between layers (decided in ryueda 16.K)
+
+- **`layer_clearance_nm`** (#2383, Altium's Z-Axis Clearance; the owner asked for it off until a rule sets it) is said as `creepage_nm` is: on any level, or by a pair rule. Both go through `Rules::apart_of` and its neighbours, by `Apart`. The second thing in `rules.json`'s format 4.
+- **The distance** (`board::zclear`) is the root of the gap across the board squared plus the height squared, the height being everything between the two copper faces in the stackup. The gap a rule leaves is rounded up to the nanometre, so nothing under the rule passes.
+- **One `drc_layer_clearance` a pair of nets and pair of layers**, an error, at the nearest place, with how many pairs of tracks, pads, vias and pours are under it. A pair of layers whose height alone reaches the rule is never looked at, nor is anything on a board with no such rule.
+- **On an imported board the finding says its heights are the import's** (`stackup_imported`): an import assumes the heights its source lacks, and its record doesn't keep that it did (#2635).
+- **Judged whole at each write, by nothing else**: pours don't keep back from another layer's copper, and the router doesn't ask.

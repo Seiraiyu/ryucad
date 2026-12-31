@@ -105,7 +105,7 @@ Warnings unless a severity says otherwise; `drc_layer_pair` and `drc_neck` are e
 
 ## Routing rule findings
 
-Warnings but `route_layer`, `drc_via_style` and `drc_creepage`, which are errors. Rules in `stackup-and-rules.md`.
+Warnings but `route_layer`, `drc_via_style`, `drc_creepage` and `drc_layer_clearance`, which are errors. Rules in `stackup-and-rules.md`.
 
 | Code | It means | Do this |
 |---|---|---|
@@ -121,3 +121,4 @@ Warnings but `route_layer`, `drc_via_style` and `drc_creepage`, which are errors
 | `via_stub` | a via's barrel runs past its last connected layer | `board via edit --backdrill`, or a blind via |
 | `drc_delay` | a net's delay is outside its class's (`details.delay_ps`); uncertain where a layer has no εr | tune it, or give the stackup's `er_ppm` |
 | `drc_creepage` | two nets are nearer than `creepage` over the surface (`details.points`) | move them apart, or cut a slot between them |
+| `drc_layer_clearance` | two nets' copper on two layers is nearer through the board than `layer_clearance` (`details.points`) | move one aside, or a layer further away; keep a pour back with an area |
