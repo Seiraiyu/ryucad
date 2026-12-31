@@ -10,7 +10,9 @@
 //! in 6 and #1514's repro in 7: design 1384's bars. Scenario 8 is a large
 //! selection (#2428), 9 X-ray (design 1838) and 10 the Explode panel over a
 //! thousand steps (design 1835), 11 a thousand annotations and 12 five
-//! thousand equations, both scrolled. The bars are under `RYUCAD_BARS=1`
+//! thousand equations, both scrolled; 13 is a scene too heavy on purpose,
+//! which must miss (#2607). A whole frame's worst is until the graphics
+//! card has drawn it. The bars are under `RYUCAD_BARS=1`
 //! (ten times looser without; a software adapter is refused). Ignored by
 //! default: it means something only on hardware.
 //!
@@ -245,16 +247,38 @@ fn outside_viewport(run: &Run) -> Vec<f64> {
         .collect()
 }
 
-/// Asserts a bar of design 1384's on `run`'s whole frames: their median
-/// and worst, in milliseconds (44.D).
-fn frame_bar(what: &str, run: &Run, median: f64, worst: f64) {
-    let (m, _, w) = stats(run.frames.iter().map(|f| ms(f.total)).collect());
-    assert!(
-        !run.stalled && m <= bar(median) && w <= bar(worst),
-        "{what}: the frame's median {m:.2} ms (bar {}), worst {w:.2} ms (bar {})",
+/// Each frame until the graphics card has drawn it, in milliseconds: its
+/// own time and what the card still took after. What a person waits for,
+/// so a scene too heavy for the card is as late as one too heavy for the
+/// processor (#2607).
+fn drawn_in(run: &Run) -> Vec<f64> {
+    assert_eq!(run.frames.len(), run.card.len(), "every frame waited for");
+    (run.frames.iter().zip(&run.card))
+        .map(|(f, card)| ms(f.total + *card))
+        .collect()
+}
+
+/// Whether `run` meets a bar of design 1384's on its whole frames: their
+/// median, in milliseconds (44.D), and the worst until the card has drawn
+/// it. What misses, if it doesn't.
+fn judged(run: &Run, median: f64, worst: f64) -> Result<(), String> {
+    let (m, ..) = stats(run.frames.iter().map(|f| ms(f.total)).collect());
+    let (.., w) = stats(drawn_in(run));
+    if !run.stalled && m <= bar(median) && w <= bar(worst) {
+        return Ok(());
+    }
+    Err(format!(
+        "the frame's median {m:.2} ms (bar {}), worst until the card has drawn it {w:.2} ms (bar {})",
         bar(median),
         bar(worst)
-    );
+    ))
+}
+
+/// Asserts [`judged`].
+fn frame_bar(what: &str, run: &Run, median: f64, worst: f64) {
+    if let Err(e) = judged(run, median, worst) {
+        panic!("{what}: {e}");
+    }
 }
 
 /// The median, 95th percentile and worst of `v`, in milliseconds.
@@ -269,8 +293,8 @@ fn stats(mut v: Vec<f64>) -> (f64, f64, f64) {
 
 /// Prints the run: the whole frame, then each phase anything was spent
 /// in (a top-level one with the phases under it), median, p95 and worst,
-/// and what the graphics card still took after the frame, which no bar
-/// counts. Returns the whole frame's.
+/// what the graphics card still took after the frame, and the two
+/// together, whose worst [`frame_bar`] judges. Returns the whole frame's.
 fn report(name: &str, run: &Run) -> (f64, f64, f64) {
     let total = stats(run.frames.iter().map(|f| ms(f.total)).collect());
     eprintln!(
@@ -308,12 +332,32 @@ fn report(name: &str, run: &Run) -> (f64, f64, f64) {
         };
         eprintln!("   {name:<14} {:>8.2} {:>8.2} {:>8.2}", s.0, s.1, s.2);
     }
-    let s = stats(run.card.iter().copied().map(ms).collect());
-    eprintln!(
-        "   {:<14} {:>8.2} {:>8.2} {:>8.2}",
-        "(card, after)", s.0, s.1, s.2
-    );
+    let card = run.card.iter().copied().map(ms).collect();
+    for (name, v) in [("(card, after)", card), ("frame and card", drawn_in(run))] {
+        let s = stats(v);
+        eprintln!("   {name:<14} {:>8.2} {:>8.2} {:>8.2}", s.0, s.1, s.2);
+    }
     total
+}
+
+#[test]
+fn a_frame_the_card_draws_late_misses_the_bar() {
+    let run = |frame: u64, card: u64| Run {
+        frames: vec![
+            Frame {
+                total: Duration::from_millis(frame),
+                own: Vec::new(),
+            };
+            3
+        ],
+        card: vec![Duration::from_millis(card); 3],
+        stalled: false,
+    };
+    // Past the bars whether or not they are ten times looser.
+    let late = bar(16.0) as u64 + 1;
+    assert_eq!(judged(&run(2, 3), 6.0, 16.0), Ok(()));
+    assert!(judged(&run(2, late), 6.0, 16.0).is_err());
+    assert!(judged(&run(late, 0), 16.0, 16.0).is_err());
 }
 
 /// The process's CPU time so far (user and system), on Linux.
@@ -796,7 +840,7 @@ fn s7_a_motion_and_the_pointer_after_three_rebuilds() {
     report("7. after three rebuilds, motion and pointer, 2 min", &run);
     processor("after three rebuilds, motion and pointer", used, 0.5);
     // Design 1384's bar: no frame over 50 ms in two minutes.
-    let worst = stats(run.frames.iter().map(|f| ms(f.total)).collect()).2;
+    let worst = stats(drawn_in(&run)).2;
     assert!(
         !run.stalled && worst <= bar(50.0),
         "after three rebuilds, motion and pointer: worst {worst:.2} ms (bar {})",
@@ -960,6 +1004,37 @@ fn s9_x_ray() {
         frame_bar(what, run, 6.0, 16.0);
     }
     frame_bar("X pressed", &presses, 16.0, 16.0);
+}
+
+/// The bars catch a scene too heavy for the graphics card (#2607): X-ray
+/// over 4,500 instances is drawn with more and more pixels, until the card
+/// alone needs longer than a frame may take, and that run misses the bar.
+#[test]
+#[ignore = "a bar for hardware adapters: run with --ignored where it is recorded"]
+fn s13_a_scene_too_heavy_for_the_card_misses() {
+    if !hardware() {
+        return;
+    }
+    let p = Project::named("frame-bar-heavy");
+    let summary = generate_into(&p);
+    let mut h = window(&p);
+    until(&mut h, "4,500 occurrences drawn", |a| listed(a, &summary));
+    h.state_mut().opened_mut().ws.set_xray(true);
+    wait_for(&mut h, "X-ray", |a| a.opened().ws.idle());
+    for ppp in [1.0, 2.0, 3.0, 4.0, 5.0] {
+        h.set_pixels_per_point(ppp);
+        until(&mut h, "drawn at the new scale", |_| true);
+        measure(&mut h, 10, |_, _| {});
+        let run = measure(&mut h, 60, |_, _| {});
+        report(&format!("13. X-ray, {ppp} pixels a point"), &run);
+        let card = stats(run.card.iter().copied().map(ms).collect()).0;
+        if card > bar(16.0) {
+            let e = judged(&run, 6.0, 16.0).expect_err("a scene too heavy passes");
+            eprintln!("   misses, as it should: {e}");
+            return;
+        }
+    }
+    panic!("this card draws even the heaviest scene here within the bar: make it heavier");
 }
 
 /// Design 1835: an explode of 1,000 steps over 4,500 instances shown, the
