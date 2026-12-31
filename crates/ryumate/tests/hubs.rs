@@ -163,15 +163,15 @@ fn spoil(asm: &mut Assembly, g: &mut Lcg, fault: Fault, size: f64) {
 }
 
 /// `asm` read densely and with pieces past `past` variables read by their
-/// hubs, which must say the same; and how many were.
-fn alike(asm: &Assembly, past: usize) -> usize {
+/// hubs, which must say the same; how many were, and how far apart the
+/// two tell the free motions.
+fn alike(asm: &Assembly, past: usize) -> (usize, f64) {
     let (dense, none) = solve_hubs_past(asm, usize::MAX).unwrap();
     assert_eq!(none, 0);
     let (hubs, by) = solve_hubs_past(asm, past).unwrap();
     assert_eq!(said(&dense), said(&hubs));
     let apart = apart(&dense, &hubs);
-    assert!(by > 0 || apart == 0.0, "{apart:e}");
-    by
+    (by, apart)
 }
 
 /// A free plate with `n` screws fastened to it, in rows of 20.
@@ -218,17 +218,30 @@ proptest! {
     }
 }
 
+/// How many pieces were read by their hubs, the free motions told alike.
+fn by_hubs(asm: &Assembly, past: usize) -> usize {
+    let (by, apart) = alike(asm, past);
+    assert!(apart < 1e-9, "{apart:e}");
+    by
+}
+
+/// `asm` with nothing on its fixed base, so its hubs are free.
+fn afloat(mut asm: Assembly) -> Assembly {
+    asm.mates.retain(|_, m| m.a.on != ryumate::On::Body(0));
+    asm
+}
+
 /// The random comparison above does read by hubs: screws on one plate, on
 /// two with a third between them, and a crank well clear of dead centre.
 #[test]
 fn small_groups_can_be_read_by_their_hubs() {
-    assert_eq!(alike(&plate(20), 0), 1);
+    assert_eq!(by_hubs(&plate(20), 0), 1);
     let mut g = Lcg::new(2729);
     for hubs in 1..4 {
-        let mut asm = hung(&mut g, hubs, 24, 0.1, true);
-        assert_eq!(alike(&asm, 0), 1, "{hubs} hubs");
+        let mut asm = afloat(hung(&mut g, hubs, 24, 0.1, true));
+        assert_eq!(by_hubs(&asm, 0), 1, "{hubs} hubs");
         spoil(&mut asm, &mut g, Fault::DeadCentre(1.0), 0.1);
-        assert_eq!(alike(&asm, 0), 1, "{hubs} hubs and a crank");
+        assert_eq!(by_hubs(&asm, 0), 1, "{hubs} hubs and a crank");
     }
 }
 
@@ -237,7 +250,7 @@ fn small_groups_can_be_read_by_their_hubs() {
 #[test]
 fn the_limit_decides() {
     let (under, past) = (plate(165), plate(166));
-    assert_eq!(alike(&under, WHOLE_LIMIT), 0);
+    assert_eq!(by_hubs(&under, WHOLE_LIMIT), 0);
     let (s, by) = solve_hubs_past(&past, WHOLE_LIMIT).unwrap();
     assert_eq!(by, 1);
     assert_eq!(solve(&past).unwrap(), s);
@@ -260,9 +273,9 @@ fn large_groups_say_what_the_whole_piece_does() {
         (Fault::Nearly(1e-9), 0),
     ] {
         for fastened in [true, false] {
-            let mut asm = hung(&mut g, 2, 100, 0.2, fastened);
+            let mut asm = afloat(hung(&mut g, 2, 100, 0.2, fastened));
             spoil(&mut asm, &mut g, fault, 0.2);
-            let got = alike(&asm, WHOLE_LIMIT);
+            let got = by_hubs(&asm, WHOLE_LIMIT);
             assert!(!fastened || got == by, "{fault:?}: {got}");
         }
     }

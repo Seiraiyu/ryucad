@@ -220,9 +220,6 @@ pub fn read(
         }
         let t = triangle(a, n);
         if t.rank < b.rows.len().min(n) {
-            if std::env::var_os("SHOW").is_some() {
-                eprintln!("HUBR 0 block");
-            } // TEMP
             return None;
         }
         inverse = inverse.max(t.inverse_norm());
@@ -247,9 +244,6 @@ pub fn read(
         nh,
     );
     if top.rank < nl {
-        if std::env::var_os("SHOW").is_some() {
-            eprintln!("HUBR 0 top");
-        } // TEMP
         return None;
     }
     // The whole piece's smallest singular value is at least
@@ -258,9 +252,6 @@ pub fn read(
     let above = top.inverse_norm();
     let whole = inverse + above + inverse * above * math::sqrt(coupling);
     let short = whole * MARGIN * floor * math::sqrt(vars as f64);
-    if std::env::var_os("SHOW").is_some() {
-        eprintln!("HUBR {:e} eqs {} vars {}", MARGIN / short, rows.len(), vars);
-    } // TEMP
     if short.is_nan() || short >= 1.0 {
         return None;
     }
@@ -352,7 +343,10 @@ mod tests {
                 cols: vars,
                 data: null.concat(),
             };
-            assert_eq!(crate::core::linalg::qr(&independent, 1e-8).rank, vars - rows.len());
+            assert_eq!(
+                crate::core::linalg::qr(&independent, 1e-8).rank,
+                vars - rows.len()
+            );
         }
     }
 

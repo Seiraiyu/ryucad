@@ -39,9 +39,7 @@ impl Solved {
 /// what isn't there or holds geometry it can't use
 /// ([`Assembly::validate`]).
 pub fn solve(asm: &Assembly) -> Result<Solved, MateError> {
-    let mut how = How::DEFAULT; // TEMP
-    if let Some(p) = std::env::var("PAST").ok().and_then(|p| p.parse().ok()) { how.hubs_past = p; } // TEMP
-    solve_with(asm, how).map(|(s, _)| s)
+    solve_with(asm, How::DEFAULT).map(|(s, _)| s)
 }
 
 /// [`solve`] with each component solved and diagnosed whole, never in

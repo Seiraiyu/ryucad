@@ -166,7 +166,6 @@ pub fn by_pieces(
 ) -> Option<Part> {
     let cols = norms(sys, comp, x);
     let factor = |m: &Mat| qr_against(m, RANK_TOL, Some(cols));
-    if std::env::var_os("SHOW").is_some() { eprintln!("PIECE vars {} under {} hubs {}", comp.vars.len(), b.under.vars.len(), sys.hubs(&b.under).len()); } // TEMP
     let mut part = Part::default();
     // Each piece with rows and columns, and the smallest diagonal entry of
     // its `R` that counts for its rank.
@@ -192,16 +191,6 @@ pub fn by_pieces(
         if n > 0 {
             floors.push((blk, f.diagonal(n - 1)));
         }
-    }
-    if std::env::var_os("SHOW").is_some() && !sys.hubs(&b.under).is_empty() {
-        // TEMP
-        let f = factor(&jacobian(sys, &b.under, x).0);
-        let m = b.under.eqs.len();
-        eprintln!(
-            "DENSE {:e} rank short {}",
-            f.diagonal(m - 1) / (RANK_TOL * cols),
-            m - f.rank
-        );
     }
     if let Some((null, floor)) = by_hubs(sys, &b.under, x, RANK_TOL * cols) {
         floors.push((&b.under, floor));

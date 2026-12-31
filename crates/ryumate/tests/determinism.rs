@@ -134,7 +134,10 @@ fn hub(golden: &mut Golden) {
         let (kind, motion) = common::kind(&mut g, 0.02);
         let (a, b) = (common::pose(&mut g, 0.3), common::pose(&mut g, 0.02));
         let hub = asm.bodies[&0].pose;
-        let at = hub.then_after(&a).then_after(&motion).then_after(&b.inverse());
+        let at = hub
+            .then_after(&a)
+            .then_after(&motion)
+            .then_after(&b.inverse());
         asm.bodies.insert(k, free(at));
         asm.mates.insert(
             k,
