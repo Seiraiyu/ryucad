@@ -370,13 +370,22 @@ fn failure(url: &str, e: &(dyn std::error::Error + 'static)) -> Error {
     .with("reason", reason)
 }
 
+/// `e`'s text on one line, without the request to a credential helper
+/// that gix ends one with (`Could not obtain identity for context: …`):
+/// it names the user, which may be a token.
+fn own_words(e: &dyn std::error::Error) -> String {
+    let text = e.to_string();
+    let own = text.split(" for context:").next().unwrap_or_default();
+    own.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 /// `e` in its own words, then those of each error under it, leaving out
 /// what an earlier one already says. gix keeps its causes beside the
 /// error it displays, so its own are asked for.
 fn causes(e: &(dyn std::error::Error + 'static)) -> Vec<String> {
-    let mut out = vec![e.to_string()];
+    let mut out = vec![own_words(e)];
     let mut add = |e: &dyn std::error::Error| {
-        let text = e.to_string();
+        let text = own_words(e);
         if !text.is_empty() && !out.iter().any(|had| had.contains(&text)) {
             out.push(text);
         }
@@ -662,6 +671,24 @@ pub(crate) mod tests {
         assert_eq!(e.details["url"], format!("{base}/lib.git?***"));
         let e = refused(&format!("{base}/lib.git"));
         assert_eq!(e.details["url"], format!("{base}/lib.git"));
+    }
+
+    /// A 401 has gix ask Git's credential helpers for the URL's user, and
+    /// where they have no login its error names that user, a token's place.
+    #[test]
+    fn a_refused_login_hides_the_user_it_was_for() {
+        let (base, seen) = http::tests::answering(&[
+            "HTTP/1.1 401 Unauthorized",
+            "WWW-Authenticate: Basic realm=\"x\"",
+        ]);
+        let host = base.strip_prefix("http://").unwrap();
+        for who in ["s3cret-user@", "s3cret'user@", "s3cret%27user@"] {
+            let e = refused(&format!("http://{who}{host}/lib.git"));
+            assert_eq!(e.details["url"], format!("http://***@{host}/lib.git"));
+            assert!(e.message.contains("git ls-remote"), "{e:?}");
+            assert!(!e.message.contains('\n'), "{e:?}");
+        }
+        assert!(seen.lock().unwrap().len() >= 3, "each was sent");
     }
 
     /// A credential in a header, as gix sends one a helper gave: the server

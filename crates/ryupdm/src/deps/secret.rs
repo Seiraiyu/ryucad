@@ -3,21 +3,32 @@
 //! cause under gix's own error can quote any URL the fetch met. Errors
 //! reach agents, logs and issue reports, so URLs in them go through here.
 
-/// `url` with its credentials written `***`: an HTTP URL's user and
-/// password, another scheme's password (`ssh://git@host` names no secret),
-/// and any query.
+/// `url`, the whole of it one URL, with its credentials written `***`: an
+/// HTTP URL's user and password, another scheme's password
+/// (`ssh://git@host` names no secret), and any query.
 pub fn url(url: &str) -> String {
-    each_url(url, hidden)
+    match url.contains("://") {
+        true => hidden(url),
+        false => url.to_owned(),
+    }
 }
 
-/// `text`, a failed fetch's words, with `own`, the URL asked for, as
-/// [`url()`] writes it, and every other HTTP URL (a redirect's, or one Git's
-/// configuration put in its place) cut to its scheme and host: any part of
-/// such a URL may be a token.
+/// `text`, a failed fetch's words, without the credentials of `own`, the
+/// URL asked for: `own` as [`url()`] writes it, and what it holds taken
+/// out wherever else it stands. Every other HTTP URL (a redirect's, or one
+/// Git's configuration put in its place) is cut to its scheme and host:
+/// any part of such a URL may be a token.
 pub(super) fn reason(text: &str, own: &str) -> String {
-    each_url(text, |u| {
+    let shown = url(own);
+    // First, as written: it may hold what ends a URL in a text.
+    let text = if shown == own {
+        text.to_owned()
+    } else {
+        text.replace(own, &shown)
+    };
+    let text = each_url(&text, |u| {
         let asked = u
-            .strip_prefix(own)
+            .strip_prefix(shown.as_str())
             .is_some_and(|rest| rest.is_empty() || rest.starts_with(['/', '?', '#']));
         let hidden = hidden(u);
         if asked || !is_http(u) {
@@ -28,7 +39,87 @@ pub(super) fn reason(text: &str, own: &str) -> String {
             Some(i) => format!("{}/***", &hidden[..start + i]),
             None => hidden,
         }
-    })
+    });
+    secrets(own)
+        .iter()
+        .fold(text, |text, s| without_word(&text, s))
+}
+
+/// The shortest user name or query value taken out of a text wherever it stands: a token
+/// is longer, and a name such as `git` is a word of the text's own.
+const TOKEN: usize = 12;
+
+/// What in `url` may be a secret, as written and percent-decoded, longest
+/// first: its password, its query, and an HTTP URL's user name and the
+/// query's values where long enough for a token ([`TOKEN`]).
+fn secrets(url: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let Some(start) = url.find("://").map(|i| i + 3) else {
+        return out;
+    };
+    let rest = &url[start..];
+    let at = user_part(url);
+    if let Some(at) = at {
+        let (user, password) = rest[..at].split_once(':').unwrap_or((&rest[..at], ""));
+        out.push(password.to_owned());
+        if is_http(url) && user.len() >= TOKEN {
+            out.push(user.to_owned());
+        }
+    }
+    let after = &rest[at.map_or(0, |i| i + 1)..];
+    if let Some((_, query)) = after.split_once(['?', '#']) {
+        out.push(query.to_owned());
+        out.extend(
+            query
+                .split(['&', '#'])
+                .filter_map(|q| Some(q.split_once('=')?.1.to_owned()))
+                .filter(|v| v.len() >= TOKEN),
+        );
+    }
+    let decoded: Vec<String> = out.iter().map(|s| decoded(s)).collect();
+    out.extend(decoded);
+    out.retain(|s| !s.is_empty());
+    out.sort_by_key(|s| std::cmp::Reverse(s.len()));
+    out.dedup();
+    out
+}
+
+/// `s` with each `%XX` the byte it writes.
+fn decoded(s: &str) -> String {
+    let b = s.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        let hex = (b[i] == b'%')
+            .then(|| b.get(i + 1..i + 3))
+            .flatten()
+            .filter(|h| h.iter().all(u8::is_ascii_hexdigit))
+            .and_then(|h| std::str::from_utf8(h).ok())
+            .and_then(|h| u8::from_str_radix(h, 16).ok());
+        out.push(hex.unwrap_or(b[i]));
+        i += if hex.is_some() { 3 } else { 1 };
+    }
+    String::from_utf8_lossy(&out).into_owned()
+}
+
+/// `text` with `***` for each `word` that isn't part of a longer one.
+fn without_word(text: &str, word: &str) -> String {
+    let mut out = String::new();
+    let mut done = 0;
+    for (i, _) in text.match_indices(word) {
+        let end = i + word.len();
+        let inside = text[..i].ends_with(char::is_alphanumeric)
+            && word.starts_with(char::is_alphanumeric)
+            || text[end..].starts_with(char::is_alphanumeric)
+                && word.ends_with(char::is_alphanumeric);
+        if !inside {
+            out.push_str(&text[done..i]);
+            out.push_str("***");
+            done = end;
+        }
+    }
+    out.push_str(&text[done..]);
+    out
 }
 
 fn is_http(url: &str) -> bool {
@@ -47,9 +138,16 @@ fn each_url(text: &str, with: impl Fn(&str) -> String) -> String {
             .map_or(0, |i| {
                 i + rest[i..].chars().next().map_or(1, char::len_utf8)
             });
-        let end = rest[at..]
-            .find(|c: char| c.is_whitespace() || c.is_control() || "\"'`<>".contains(c))
-            .map_or(rest.len(), |i| at + i);
+        let ends = |c: char| c.is_whitespace() || c.is_control() || "\"'`<>".contains(c);
+        let end = |from: usize| rest[from..].find(ends).map_or(rest.len(), |i| from + i);
+        // A user or password may hold a quote: the URL then goes on past
+        // it to its `@`, before any space or `/`.
+        let host = at + 3;
+        let user = rest[host..]
+            .find(|c: char| c == '/' || c.is_whitespace() || c.is_control())
+            .map_or(&rest[host..], |i| &rest[host..host + i])
+            .rfind('@');
+        let end = end(user.map_or(at, |i| host + i));
         out.push_str(&rest[..scheme]);
         out.push_str(&with(&rest[scheme..end]));
         rest = &rest[end..];
@@ -58,33 +156,41 @@ fn each_url(text: &str, with: impl Fn(&str) -> String) -> String {
     out
 }
 
+/// Where the `@` ending `url`'s user and password is, counted from after
+/// its `://`. As Git reads a URL, its host ends at the first `/`, and a
+/// `?` or `#` before the `@` is part of a password. A password holding a
+/// bare `/` moves the `@` past the first one: what stands before it is
+/// then no host, as it holds a `?` or `#`, or its port is no number.
+fn user_part(url: &str) -> Option<usize> {
+    let rest = &url[url.find("://")? + 3..];
+    let authority = rest.split('/').next().unwrap_or_default();
+    authority.rfind('@').or_else(|| {
+        let port = |p: &str| p.ends_with(']') || p.bytes().all(|b| b.is_ascii_digit());
+        let no_host = authority.contains(['?', '#'])
+            || authority.rsplit_once(':').is_some_and(|(_, p)| !port(p));
+        rest.rfind('@').filter(|_| no_host)
+    })
+}
+
 /// One URL as [`url()`] writes it.
 fn hidden(url: &str) -> String {
-    let start = url.find("://").expect("a URL") + 3;
-    let (scheme, rest) = url.split_at(start);
-    let (rest, more) = match rest.find(['?', '#']) {
-        Some(i) => (&rest[..i], format!("{}***", &rest[i..=i])),
-        None => (rest, String::new()),
+    let (scheme, rest) = url.split_at(url.find("://").expect("a URL") + 3);
+    let (user, rest) = match user_part(url) {
+        None => (String::new(), rest),
+        Some(i) => {
+            let user = match rest[..i].split_once(':') {
+                _ if is_http(url) => "***".to_owned(),
+                Some((name, _)) => format!("{name}:***"),
+                None => rest[..i].to_owned(),
+            };
+            (user, &rest[i..])
+        }
     };
-    let slash = rest.find('/').unwrap_or(rest.len());
-    let authority = &rest[..slash];
-    // Where `user:password` ends. A password holding a bare `/` moves the
-    // `@` past the first one: what stands before it is then no host, as
-    // its port is no number.
-    let at = authority.rfind('@').or_else(|| {
-        let (_, port) = authority.rsplit_once(':')?;
-        let port = port.bytes().all(|b| b.is_ascii_digit());
-        rest.rfind('@').filter(|_| !port)
-    });
-    let rest = match at {
-        Some(i) if is_http(url) => format!("***{}", &rest[i..]),
-        Some(i) => match rest[..i].split_once(':') {
-            Some((user, _)) => format!("{user}:***{}", &rest[i..]),
-            None => rest.to_owned(),
-        },
+    let rest = match rest.find(['?', '#']) {
+        Some(i) => format!("{}***", &rest[..=i]),
         None => rest.to_owned(),
     };
-    format!("{scheme}{rest}{more}")
+    format!("{scheme}{user}{rest}")
 }
 
 #[cfg(test)]
@@ -103,8 +209,24 @@ mod tests {
             ("HTTPS://u:p@h/a", "HTTPS://***@h/a"),
             ("http://127.0.0.1:80/a@b", "http://127.0.0.1:80/a@b"),
             ("https://h/a?token=x#y", "https://h/a?***"),
+            // What ends a URL in a text is part of this one.
+            ("https://t'k@h/a", "https://***@h/a"),
+            ("https://u:p'q@h/a", "https://***@h/a"),
+            ("https://u:p\"q@h/a", "https://***@h/a"),
+            ("https://u:p`<q>@h/a", "https://***@h/a"),
+            ("https://u:p q@h/a", "https://***@h/a"),
+            ("https://u:p?q@h/a", "https://***@h/a"),
+            ("https://u:p#q@h/a", "https://***@h/a"),
+            ("https://u:p#q/r@h/a", "https://***@h/a"),
+            ("https://u?p/r@h/a", "https://***@h/a"),
+            ("https://h/a?t=x'y z", "https://h/a?***"),
+            ("https://u%27:p%40q@h/a", "https://***@h/a"),
+            ("http://[::1]:80/a@b", "http://[::1]:80/a@b"),
+            ("http://[::1]/a@b", "http://[::1]/a@b"),
             ("ssh://git@h/a", "ssh://git@h/a"),
             ("ssh://git:p@h/a", "ssh://git:***@h/a"),
+            ("ssh://git:p'q r@h/a", "ssh://git:***@h/a"),
+            ("ssh://git:p?q@h/a", "ssh://git:***@h/a"),
             ("git@github.com:acme/lib.git", "git@github.com:acme/lib.git"),
             ("/srv/lib", "/srv/lib"),
             ("", ""),
@@ -129,6 +251,50 @@ mod tests {
             ("over ssh://git@h/a", "over ssh://git@h/a"),
         ] {
             assert_eq!(super::reason(from, own), to, "{from}");
+        }
+    }
+
+    /// What the URL asked for holds, out of any URL: as written, decoded,
+    /// and past what ends a URL in a text. A short user name is a word.
+    #[test]
+    fn a_reason_loses_what_the_url_asked_for_holds() {
+        for (own, from, to) in [
+            (
+                "https://longtoken-1234@h/a",
+                "username=longtoken-1234 at h",
+                "username=*** at h",
+            ),
+            (
+                "https://long%27token-1@h/a",
+                "for long'token-1, long%27token-1",
+                "for ***, ***",
+            ),
+            ("https://me:p%40q@h/a", "p@q or p%40q", "*** or ***"),
+            (
+                "https://git:pw@h/a",
+                "git says pw, not pws",
+                "git says ***, not pws",
+            ),
+            (
+                "https://h/a?t=longtoken-1234&v=2",
+                "2: longtoken-1234; t=longtoken-1234&v=2",
+                "2: ***; ***",
+            ),
+            ("ssh://git:pw@h/a", "git: pw", "git: ***"),
+            (
+                "https://t'k@h/a",
+                "no \"https://t'k@h/a/info/refs\"",
+                "no \"https://***@h/a/info/refs\"",
+            ),
+            (
+                "https://h/a",
+                "to 'https://u:p'q@h/b' now",
+                "to 'https://***@h/***' now",
+            ),
+            ("", "as it was", "as it was"),
+            ("/srv/a", "/srv/a isn't there", "/srv/a isn't there"),
+        ] {
+            assert_eq!(super::reason(from, own), to, "{own}: {from}");
         }
     }
 }
