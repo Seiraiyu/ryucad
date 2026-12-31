@@ -1,6 +1,7 @@
 #![allow(warnings)]
 // Two judges of a boolean's body: point_in_body, and the winding number of a fine mesh, against where a point lies by
 // the operands' own surfaces (each operand convex, or one closed face). TAG names the row; J2LIST holds the rows wanted.
+#[path = "../turns/pm.rs"] mod pm; use pm::Pm as _;
 use ryukei::boolean::{BooleanOp, Tool, boolean}; use ryukei::geom::*; use ryukei::name::OpKey; use ryukei::topo::{Body, Sense}; use ryukei::intersect::{Inclusion, point_in_body}; use ryukei_testkit::Lcg;
 use std::cell::RefCell; use std::collections::HashSet; use std::sync::OnceLock;
 thread_local! { static TAG: RefCell<String> = RefCell::new(String::new()); }
@@ -38,13 +39,13 @@ pub fn judge(tag: &str, x: &Body, op: BooleanOp, a: &Body, tools: &[Tool]) -> St
     let ab = a.faces().map(|f| ryukei::intersect::face_box(a, f)).reduce(|a, b| a.union(&b)).unwrap(); let al = (ab.max() - ab.min()).length();
     let chord = std::env::var("CHORD").map_or((2e-4 * least).max(5e-6 * al).max(1e-7), |c| c.parse::<f64>().unwrap()); let extra = extra(tag); let mesh = if empty { None } else { ryukei::mesh::tessellate(x, &ryukei::mesh::MeshParams::new(chord, 0.5)).ok() }; let faults = mesh.as_ref().map_or(0, |m| m.faults.len());
     let tris: Vec<[Point3; 3]> = mesh.as_ref().map_or(vec![], |m| m.welded_triangles().map(|t| t.map(|i| m.positions[i as usize])).collect());
-    let wind = |p: Point3| tris.iter().map(|t| { let [a, b, c] = t.map(|q| [q.x - p.x, q.y - p.y, q.z - p.z]); let (la, lb, lc) = (dt(a, a).sqrt(), dt(b, b).sqrt(), dt(c, c).sqrt()); 2.0 * dt(a, cr(b, c)).atan2(la * lb * lc + dt(a, b) * lc + dt(b, c) * la + dt(c, a) * lb) }).sum::<f64>() / (4.0 * std::f64::consts::PI);
+    let wind = |p: Point3| tris.iter().map(|t| { let [a, b, c] = t.map(|q| [q.x - p.x, q.y - p.y, q.z - p.z]); let (la, lb, lc) = (dt(a, a).sqrt(), dt(b, b).sqrt(), dt(c, c).sqrt()); 2.0 * dt(a, cr(b, c)).patan2(la * lb * lc + dt(a, b) * lc + dt(b, c) * la + dt(c, a) * lb) }).sum::<f64>() / (4.0 * std::f64::consts::PI);
     let (mut good, mut pw, mut asked, mut both, mut pib_only, mut mesh_only, mut close, mut deep, mut eg) = (0, 0, 0, 0, 0, 0, 0, 0.0f64, String::new());
     for k in 0..4000 + extra.len() {
         let i = (u() * vs.len() as f64) as usize; let v = &vs[i]; let c = { let s: Vector3 = v.iter().fold(Vector3::new(0., 0., 0.), |s, p| s + (*p - Point3::ORIGIN)); Point3::ORIGIN + s * (1.0 / v.len() as f64) }; let r = Vector3::new(2. * u() - 1., 2. * u() - 1., 2. * u() - 1.);
         // in or about the tool (a mix of its corners), beside one of its corners, or beside the target's side
-        let mix = { let w: Vec<f64> = v.iter().map(|_| -(u().max(1e-300)).ln()).collect(); let t: f64 = w.iter().sum(); let s = v.iter().zip(&w).fold(Vector3::new(0., 0., 0.), |s, (p, w)| s + (*p - Point3::ORIGIN) * (w / t)); c + ((Point3::ORIGIN + s) - c) * 2.2 };
-        let far = size(i); let small = far * 10f64.powf(-5.0 * u());
+        let mix = { let w: Vec<f64> = v.iter().map(|_| -(u().max(1e-300)).pln()).collect(); let t: f64 = w.iter().sum(); let s = v.iter().zip(&w).fold(Vector3::new(0., 0., 0.), |s, (p, w)| s + (*p - Point3::ORIGIN) * (w / t)); c + ((Point3::ORIGIN + s) - c) * 2.2 };
+        let far = size(i); let small = far * 10f64.ppowf(-5.0 * u());
         let p = if k >= 4000 { extra[k - 4000] } else { match k % 4 { 0 => mix, 1 => v[(u() * v.len() as f64) as usize] + r * small, 2 => { let q = mix; let f = a.faces().map(|f| a.surface(a.face(f).unwrap().surface).unwrap().project(q)).min_by(|x, y| x.distance.total_cmp(&y.distance)).unwrap(); f.point + r * small } _ => { let (p, q) = (v[(u() * v.len() as f64) as usize], v[(u() * v.len() as f64) as usize]); p + (q - p) * u() + r * small } } };
         let ds = ta.d(p); let dts: Vec<f64> = tt.iter().map(|t| t.d(p)).collect(); let _ = (); let near = dts.iter().fold(ds.abs(), |m, d| m.min(d.abs())); if near < 2e-8 { continue; }
         let (is, any) = (ds < 0.0, dts.iter().any(|&d| d < 0.0)); let should = match op { BooleanOp::Subtract => is && !any, BooleanOp::Intersect => is && any, _ => is || any };

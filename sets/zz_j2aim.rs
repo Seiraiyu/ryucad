@@ -1,4 +1,5 @@
 #![allow(warnings)]
+#[path = "turns/pm.rs"] mod pm; use pm::Pm as _;
 #[path = "j2/mod.rs"] mod j2;
 use ryukei::boolean::{BooleanOp, Tool, ToolKey};
 #[path = "turns/mod.rs"] mod turns; use turns::boolean;
@@ -12,27 +13,27 @@ struct R(u64);
 impl R {
     fn n(&mut self) -> f64 { self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15); let mut z = self.0; z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9); z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb); ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64 }
     fn u(&mut self, a: f64, b: f64) -> f64 { a + (b - a) * self.n() }
-    fn l(&mut self, a: f64, b: f64) -> f64 { (a.ln() + (b.ln() - a.ln()) * self.n()).exp() }
+    fn l(&mut self, a: f64, b: f64) -> f64 { (a.pln() + (b.pln() - a.pln()) * self.n()).pexp() }
     fn k(&mut self, n: usize) -> usize { ((self.n() * n as f64) as usize).min(n - 1) }
 }
 type V = [f64; 3];
 #[derive(Clone, Copy, Debug)]
 enum S { Sphere(f64), Cyl(f64, f64), Cone(f64, f64), Fru(f64, f64, f64), Tor(f64, f64) }
 impl S {
-    fn d(self, p: V) -> f64 { let q = p[0].hypot(p[1]); match self {
-        S::Sphere(r) => q.hypot(p[2]) - r, S::Tor(a, b) => (q - a).hypot(p[2]) - b,
+    fn d(self, p: V) -> f64 { let q = p[0].phypot(p[1]); match self {
+        S::Sphere(r) => q.phypot(p[2]) - r, S::Tor(a, b) => (q - a).phypot(p[2]) - b,
         S::Cyl(r, h) => (q - r).max(-p[2]).max(p[2] - h),
-        S::Cone(r, h) => { let l = r.hypot(h); (((q - r) * h + p[2] * r) / l).max(-p[2]) }
-        S::Fru(a, b, h) => { let l = (a - b).hypot(h); (((q - a) * h + p[2] * (a - b)) / l).max(-p[2]).max(p[2] - h) } } }
+        S::Cone(r, h) => { let l = r.phypot(h); (((q - r) * h + p[2] * r) / l).max(-p[2]) }
+        S::Fru(a, b, h) => { let l = (a - b).phypot(h); (((q - a) * h + p[2] * (a - b)) / l).max(-p[2]).max(p[2] - h) } } }
     fn vol(self) -> f64 { let pi = std::f64::consts::PI; match self { S::Sphere(r) => 4.0 / 3.0 * pi * r * r * r, S::Cyl(r, h) => pi * r * r * h, S::Cone(r, h) => pi * r * r * h / 3.0, S::Fru(a, b, h) => pi * h * (a * a + a * b + b * b) / 3.0, S::Tor(a, b) => 2.0 * pi * pi * a * b * b } }
     fn body(self) -> Body { let i = Rigid::IDENTITY; let k = OpKey(1); match self { S::Sphere(r) => primitive::sphere(k, r, &i), S::Cyl(r, h) => primitive::cylinder(k, r, h, &i), S::Cone(r, h) => primitive::cone(k, r, h, &i), S::Fru(a, b, h) => primitive::frustum(k, a, b, h, &i), S::Tor(a, b) => primitive::torus(k, a, b, &i) }.unwrap().0 }
     // a point of the curved side, its outward normal and two tangents
-    fn at(self, t: f64, u: f64) -> (V, V, V) { let (s, c) = t.sin_cos(); let ring = [-s, c, 0.0]; match self {
+    fn at(self, t: f64, u: f64) -> (V, V, V) { let (s, c) = t.psin_cos(); let ring = [-s, c, 0.0]; match self {
         S::Sphere(r) => { let z = 2.0 * u - 1.0; let q = (1.0 - z * z).max(0.0).sqrt(); let n = [q * c, q * s, z]; ([n[0] * r, n[1] * r, n[2] * r], n, ring) }
         S::Cyl(r, h) => ([r * c, r * s, u * h], [c, s, 0.0], ring),
-        S::Cone(r, h) => { let l = r.hypot(h); let q = r * (1.0 - u); ([q * c, q * s, u * h], [c * h / l, s * h / l, r / l], ring) }
-        S::Fru(a, b, h) => { let l = (a - b).hypot(h); let q = a + (b - a) * u; ([q * c, q * s, u * h], [c * h / l, s * h / l, (a - b) / l], ring) }
-        S::Tor(a, b) => { let (v, w) = (std::f64::consts::TAU * u).sin_cos(); let q = a + b * w; ([q * c, q * s, b * v], [w * c, w * s, v], ring) } } }
+        S::Cone(r, h) => { let l = r.phypot(h); let q = r * (1.0 - u); ([q * c, q * s, u * h], [c * h / l, s * h / l, r / l], ring) }
+        S::Fru(a, b, h) => { let l = (a - b).phypot(h); let q = a + (b - a) * u; ([q * c, q * s, u * h], [c * h / l, s * h / l, (a - b) / l], ring) }
+        S::Tor(a, b) => { let (v, w) = (std::f64::consts::TAU * u).psin_cos(); let q = a + b * w; ([q * c, q * s, b * v], [w * c, w * s, v], ring) } } }
 }
 fn cross(a: V, b: V) -> V { [a[1] * b[2] - a[2] * b[1], a[2] * b[0] - a[0] * b[2], a[0] * b[1] - a[1] * b[0]] }
 fn mix(a: V, x: f64, b: V, y: f64) -> V { [a[0] * x + b[0] * y, a[1] * x + b[1] * y, a[2] * x + b[2] * y] }
@@ -40,7 +41,7 @@ fn mix(a: V, x: f64, b: V, y: f64) -> V { [a[0] * x + b[0] * y, a[1] * x + b[1] 
 fn shared(s: S, o: V, e: [V; 3], w: V) -> (f64, f64) {
     let mut cells = vec![[0.5f64, 0.5, 0.5]]; let mut h = 0.5f64; let vb = w[0] * w[1] * w[2]; let mut v = 0.0;
     loop {
-        let rad = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt() * h; let cv = vb * (2.0 * h).powi(3); let mut left = vec![];
+        let rad = (w[0] * w[0] + w[1] * w[1] + w[2] * w[2]).sqrt() * h; let cv = vb * (2.0 * h).ppowi(3); let mut left = vec![];
         for c in &cells { let p = [0, 1, 2].map(|i| o[i] + (0..3).map(|j| e[j][i] * w[j] * c[j]).sum::<f64>()); let d = s.d(p); if d > rad { } else if d < -rad { v += cv } else { left.push((*c, d)) } }
         if left.len() > 12000 || h < 1e-9 || left.is_empty() { let near: f64 = left.iter().map(|(_, d)| cv * (0.5 - d / rad).clamp(0.0, 1.0)).sum(); return (v + near, left.len() as f64 * cv * 0.05); }
         h /= 2.0; cells = left.iter().flat_map(|(c, _)| (0..8).map(move |k| [0, 1, 2].map(|i| c[i] + if k >> i & 1 == 1 { h } else { -h }))).collect();
@@ -54,7 +55,7 @@ fn boxed(k: u128, o: V, e: [V; 3], f: &Frame, w: V) -> Option<T> {
     let place = Rigid::translation(Vector3::new(o[0], o[1], o[2])).then_after(&Rigid::from_frame(f));
     let b = primitive::block(OpKey(k), w[0], w[1], w[2], &place).ok()?.0;
     let c = [0, 1, 2].map(|i| o[i] + (0..3).map(|j| e[j][i] * w[j] * 0.5).sum::<f64>());
-    Some(T { b, c, r: 0.7 * (w[0].hypot(w[1]).hypot(w[2])), d: Box::new(move |p| { let q = [0, 1, 2].map(|k| p[k] - o[k]); (0..3).map(|j| { let l: f64 = (0..3).map(|k| e[j][k] * q[k]).sum(); (-l).max(l - w[j]) }).fold(f64::MIN, f64::max) }) })
+    Some(T { b, c, r: 0.7 * (w[0].phypot(w[1]).phypot(w[2])), d: Box::new(move |p| { let q = [0, 1, 2].map(|k| p[k] - o[k]); (0..3).map(|j| { let l: f64 = (0..3).map(|k| e[j][k] * q[k]).sum(); (-l).max(l - w[j]) }).fold(f64::MIN, f64::max) }) })
 }
 #[test]
 fn zz_aim() {
@@ -68,9 +69,9 @@ fn zz_aim() {
         let mut q = R(i * 6007 + 101); let r = q.l(0.002, 0.05); let h = q.u(1.0, 3.0) * r;
         let s = match q.k(8) { 0 | 1 | 2 => S::Sphere(r), 3 | 4 => S::Cyl(r, h), 5 => S::Cone(r, h), 6 => S::Fru(r, r * 0.5, h), _ => S::Tor(r, r * 0.3) };
         let (p, nn, tt) = s.at(q.u(0.0, 6.28), q.u(0.1, 0.9)); let bb = cross(nn, tt);
-        let a = [0.0, std::f64::consts::FRAC_PI_2, q.u(0.0, 3.1)][q.k(3)]; let along = mix(tt, a.cos(), bb, a.sin()); let side = cross(nn, along);
+        let a = [0.0, std::f64::consts::FRAC_PI_2, q.u(0.0, 3.1)][q.k(3)]; let along = mix(tt, a.pcos(), bb, a.psin()); let side = cross(nn, along);
         // the edge's two faces slope into the solid, so the box is cut along an arc and not only touched
-        let g = q.u(1.7, 4.5); let x = mix(nn, g.cos(), side, g.sin()); let Some(fr) = frame(along, x) else { continue };
+        let g = q.u(1.7, 4.5); let x = mix(nn, g.pcos(), side, g.psin()); let Some(fr) = frame(along, x) else { continue };
         let w = [q.l(0.05, 0.8) * r, q.l(0.05, 0.8) * r, q.l(0.05, 0.8) * r];
         let off = q.l(2e-9, 1.2e-7) * if q.k(5) == 0 { -1.0 } else { 1.0 }; let back = [0.5, 0.0, q.n()][q.k(3)] * w[2];
         let o = [0, 1, 2].map(|k| p[k] + nn[k] * off - fr.0[2][k] * back);
@@ -79,7 +80,7 @@ fn zz_aim() {
             // about the graze, an end of the edge, or somewhere on the box
             let c: V = match q.k(5) { 0 | 1 => p, 2 => o, 3 => [0, 1, 2].map(|k| o[k] + fr.0[2][k] * w[2]), _ => { let f = [q.n(), q.n(), q.n()]; [0, 1, 2].map(|k| o[k] + (0..3).map(|j| fr.0[j][k] * w[j] * f[j]).sum::<f64>()) } };
             let size = q.l(0.02, 1.0) * r; let c = [0, 1, 2].map(|k| c[k] + q.u(-0.9, 0.9) * size); let key = 20 + t as u128;
-            let made = if q.k(2) == 0 { let b = primitive::sphere(OpKey(key), size, &Rigid::translation(Vector3::new(c[0], c[1], c[2]))); b.ok().map(|b| T { b: b.0, c, r: size, d: Box::new(move |p| (p[0] - c[0]).hypot(p[1] - c[1]).hypot(p[2] - c[2]) - size) }) }
+            let made = if q.k(2) == 0 { let b = primitive::sphere(OpKey(key), size, &Rigid::translation(Vector3::new(c[0], c[1], c[2]))); b.ok().map(|b| T { b: b.0, c, r: size, d: Box::new(move |p| (p[0] - c[0]).phypot(p[1] - c[1]).phypot(p[2] - c[2]) - size) }) }
             else { let v = [q.u(-1.0, 1.0), q.u(-1.0, 1.0), q.u(-1.0, 1.0)]; let u = [q.u(-1.0, 1.0), q.u(-1.0, 1.0), q.u(-1.0, 1.0)]; frame(v, u).and_then(|(e, f)| { let w = [q.u(0.5, 2.0) * size, q.u(0.5, 2.0) * size, q.u(0.5, 2.0) * size]; let o = [0, 1, 2].map(|k| c[k] - (0..3).map(|j| e[j][k] * w[j] * 0.5).sum::<f64>()); boxed(key, o, e, &f, w) }) };
             if let Some(m) = made { tools.push(m); }
         }

@@ -1,21 +1,22 @@
 #![allow(warnings)]
+#[path = "turns/pm.rs"] mod pm; use pm::Pm as _;
 use ryukei::boolean::{BooleanOp::*, Tool, ToolKey};
 #[path = "turns/mod.rs"] mod turns; use turns::boolean; use ryukei::geom::*; use ryukei::intersect::{Inclusion, point_in_body}; use ryukei::name::OpKey; use ryukei::topo::Body; use ryukei::{check, primitive}; use ryukei_testkit::Lcg;
 #[test] fn sph() { let one = std::env::var("KIND").ok(); let list: std::collections::BTreeSet<String> = std::env::var("LIST").ok().map(|f| std::fs::read_to_string(f).unwrap().lines().map(|x| x.to_string()).collect()).unwrap_or_default(); let verbose = std::env::var("V").is_ok(); let v3 = Vector3::new; let id = Rigid::IDENTITY; let tr = |x, y, z| Rigid::translation(v3(x, y, z));
  // kind, body, inside by formula, a point of it, the outward normal and a tangent there
  let mut kinds: Vec<(String, Body, Box<dyn Fn(Point3) -> f64>, Point3, Vector3, Vector3)> = vec![];
- for r in [0.005, 0.05] { let s = 0.3f64; let n = v3(s.cos()*0.8, s.sin()*0.8, 0.6); let a = v3(-s.sin(), s.cos(), 0.0); let b = n.cross(a); for (k, t) in [("lat", a), ("mer", b), ("mix", a*0.6+b*0.8)] {
+ for r in [0.005, 0.05] { let s = 0.3f64; let n = v3(s.pcos()*0.8, s.psin()*0.8, 0.6); let a = v3(-s.psin(), s.pcos(), 0.0); let b = n.cross(a); for (k, t) in [("lat", a), ("mer", b), ("mix", a*0.6+b*0.8)] {
    kinds.push((format!("sphere{r} {k}"), primitive::sphere(OpKey(1), r, &id).unwrap().0, Box::new(move |q: Point3| r - (q.x*q.x+q.y*q.y+q.z*q.z).sqrt()), Point3::ORIGIN + n*r, n, t)); }
-  for (k, w) in [("across", 1.0f64), ("70deg", 1.2217), ("20deg", 0.349), ("along", 0.0)] { let n = v3(s.cos(), s.sin(), 0.0); let a = v3(-s.sin(), s.cos(), 0.0); let w = if k == "across" { core::f64::consts::FRAC_PI_2 } else { w }; let h = 4.0*r;
-   kinds.push((format!("cyl{r} {k}"), primitive::cylinder(OpKey(1), r, h, &tr(0.0,0.0,-h/2.0)).unwrap().0, Box::new(move |q: Point3| (r - q.x.hypot(q.y)).min(h/2.0 - q.z.abs())), Point3::ORIGIN + n*r, n, a*w.sin() + v3(0.0,0.0,1.0)*w.cos())); }
-  let (big, sm) = (r, r*0.3); for (k, al) in [("out", 0.4f64), ("top", 1.4), ("in", 2.6)] { let e = v3(s.cos(), s.sin(), 0.0); let n = e*al.cos() + v3(0.0,0.0,1.0)*al.sin(); let ring = v3(-s.sin(), s.cos(), 0.0); for (tk, t) in [("ring", ring), ("tube", n.cross(ring))] {
-   kinds.push((format!("torus{r} {k}-{tk}"), primitive::torus(OpKey(1), big, sm, &id).unwrap().0, Box::new(move |q: Point3| sm - (q.x.hypot(q.y) - big).hypot(q.z)), Point3::ORIGIN + e*big + n*sm, n, t)); } } 
-  let hh = 2.0*r; let sl = (r*r+hh*hh).sqrt(); let n = v3(hh/sl*s.cos(), hh/sl*s.sin(), r/sl); kinds.push((format!("cone{r}"), primitive::cone(OpKey(1), r, hh, &id).unwrap().0, Box::new(move |q: Point3| ((hh - q.z - q.x.hypot(q.y)*hh/r)*r/sl).min(q.z)), Point3::ORIGIN + v3(r*0.6*s.cos(), r*0.6*s.sin(), hh*0.4), n, v3(-s.sin(), s.cos(), 0.0))); }
+  for (k, w) in [("across", 1.0f64), ("70deg", 1.2217), ("20deg", 0.349), ("along", 0.0)] { let n = v3(s.pcos(), s.psin(), 0.0); let a = v3(-s.psin(), s.pcos(), 0.0); let w = if k == "across" { core::f64::consts::FRAC_PI_2 } else { w }; let h = 4.0*r;
+   kinds.push((format!("cyl{r} {k}"), primitive::cylinder(OpKey(1), r, h, &tr(0.0,0.0,-h/2.0)).unwrap().0, Box::new(move |q: Point3| (r - q.x.phypot(q.y)).min(h/2.0 - q.z.abs())), Point3::ORIGIN + n*r, n, a*w.psin() + v3(0.0,0.0,1.0)*w.pcos())); }
+  let (big, sm) = (r, r*0.3); for (k, al) in [("out", 0.4f64), ("top", 1.4), ("in", 2.6)] { let e = v3(s.pcos(), s.psin(), 0.0); let n = e*al.pcos() + v3(0.0,0.0,1.0)*al.psin(); let ring = v3(-s.psin(), s.pcos(), 0.0); for (tk, t) in [("ring", ring), ("tube", n.cross(ring))] {
+   kinds.push((format!("torus{r} {k}-{tk}"), primitive::torus(OpKey(1), big, sm, &id).unwrap().0, Box::new(move |q: Point3| sm - (q.x.phypot(q.y) - big).phypot(q.z)), Point3::ORIGIN + e*big + n*sm, n, t)); } } 
+  let hh = 2.0*r; let sl = (r*r+hh*hh).sqrt(); let n = v3(hh/sl*s.pcos(), hh/sl*s.psin(), r/sl); kinds.push((format!("cone{r}"), primitive::cone(OpKey(1), r, hh, &id).unwrap().0, Box::new(move |q: Point3| ((hh - q.z - q.x.phypot(q.y)*hh/r)*r/sl).min(q.z)), Point3::ORIGIN + v3(r*0.6*s.pcos(), r*0.6*s.psin(), hh*0.4), n, v3(-s.psin(), s.pcos(), 0.0))); }
  for (name, a, f, at, n, t) in &kinds { if one.as_ref().is_some_and(|o| !name.starts_with(o.as_str())) { continue; } let u = n.cross(*t); let mut line = String::new(); let scale = if name.contains("0.05") { 0.05 } else { 0.005 };
   for d in [-50.0, -12.0, -5.0, 0.0, 4.0, 7.0, 10.0, 13.0, 16.0, 20.0, 30.0, 100.0f64] { let mut tally = std::collections::BTreeMap::<String, usize>::new();
    for phi in [0.3f64, 0.9] { for (w, l, h) in [(0.018, 0.22, 0.13), (0.3, 0.2, 0.15)] { for part in [0.0, 0.5] {
     // e1, e2 the outward normals of the two faces at the edge
-    let e1 = *n*phi.cos() + u*phi.sin(); let e2 = *n*phi.sin() - u*phi.cos(); let (w, l, h) = (w*scale, l*scale, h*scale); let q0 = *at + *n*(d*1e-9) - e1*w - e2*h - *t*(l*part);
+    let e1 = *n*phi.pcos() + u*phi.psin(); let e2 = *n*phi.psin() - u*phi.pcos(); let (w, l, h) = (w*scale, l*scale, h*scale); let q0 = *at + *n*(d*1e-9) - e1*w - e2*h - *t*(l*part);
     // frame: x = e1, z = e2, y = z cross x
     let z = e2; let y = z.cross(e1); let y0 = if y.dot(*t) > 0.0 { q0 } else { q0 + *t*l }; let fr = Rigid::from_frame(&Frame::new(y0, z, e1).unwrap()); let b = primitive::block(OpKey(2), w, l, h, &id).unwrap().0;
     let mut g = Lcg::new(5); let mut rn = || (g.next_u64() >> 11) as f64 / (1u64 << 53) as f64; let mut pts = vec![]; for _ in 0..200 { let q = Point3::new(w*(1.2*rn()-0.1), l*(1.2*rn()-0.1), h*(1.2*rn()-0.1)); let ib = [q.x, w-q.x, q.y, l-q.y, q.z, h-q.z].into_iter().fold(f64::INFINITY, f64::min); let p = fr.apply_point(q); let ia = f(p); if ib.abs() > 1e-6 && ia.abs() > 1e-6 { pts.push((p, ia > 0.0, ib > 0.0)); } }

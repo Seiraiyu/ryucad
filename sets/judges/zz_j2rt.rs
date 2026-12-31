@@ -1,4 +1,5 @@
 #![allow(warnings)]
+#[path = "turns/pm.rs"] mod pm; use pm::Pm as _;
 #[path = "j2/mod.rs"] mod j2;
 // Boxes from 50 nm to 30 um at a cone's tip: every result, one line, with what quadrature says is common.
 use ryukei::boolean::{BooleanOp::*, Tool, ToolKey, boolean};
@@ -12,7 +13,7 @@ fn vol(b: &Body) -> f64 { if b.faces().next().is_none() { return 0.0; } mass(b, 
   let under = s[2]*(0.05+0.9*u()); let half = ryukei::math::atan2(r, hh);
   let turn = if u()<0.4 {0.0} else {6.28*u()}; let lean = if u()<0.5 {0.0} else {half*(2.4*u()-1.2)}; let (dx,dy) = if u()<0.4 {(0.0,0.0)} else {(-s[0]*u(), if u()<0.5 {0.0} else {-s[1]*u()})};
   let kind = seed / 6 % 5; let (c, at, n) = match kind { 0 | 1 => { let n = Vector3::new(0.6, 0.0, 0.8); (primitive::sphere(OpKey(1), r, &Rigid::IDENTITY).unwrap().0, Point3::ORIGIN + n * r, n) }, 2 => { let n = Vector3::new(0.8, 0.6, 0.0); (primitive::cylinder(OpKey(1), r, 4.0 * r, &t(0.0,0.0,-2.0*r)).unwrap().0, Point3::ORIGIN + n * r, n) }, k => { let e = Vector3::new(0.8, 0.6, 0.0); let n = if k == 3 { e * 0.6 + Vector3::new(0.0,0.0,0.8) } else { e * -0.8 + Vector3::new(0.0,0.0,0.6) }; (primitive::torus(OpKey(1), r, 0.3 * r, &Rigid::IDENTITY).unwrap().0, Point3::ORIGIN + e * r + n * (0.3 * r), n) } };
-  let inside = |q: Point3| match kind { 0 | 1 => (q - Point3::ORIGIN).length() < r, 2 => q.x.hypot(q.y) < r, _ => (q.x.hypot(q.y) - r).hypot(q.z) < 0.3 * r };
+  let inside = |q: Point3| match kind { 0 | 1 => (q - Point3::ORIGIN).length() < r, 2 => q.x.phypot(q.y) < r, _ => (q.x.phypot(q.y) - r).phypot(q.z) < 0.3 * r };
   let tilt = if u() < 0.4 { 0.0 } else { 1.5 * u() }; let p = Rigid::from_frame(&ryukei::geom::Frame::new(at, n, n.cross(Vector3::new(0.36, -0.48, 0.8))).unwrap()).then_after(&Rigid::rotation(UnitVector3::X, tilt)).then_after(&Rigid::rotation(UnitVector3::Z, turn)).then_after(&t(dx, dy, -under));
   let b = match primitive::block(OpKey(2), s[0], s[1], s[2], &Rigid::IDENTITY) { Ok(b) => b.0, _ => continue };
   let ip = p.inverse(); let ib = |w: Point3| { let q = ip.apply_point(w); q.x > 0.0 && q.y > 0.0 && q.z > 0.0 && q.x < s[0] && q.y < s[1] && q.z < s[2] };

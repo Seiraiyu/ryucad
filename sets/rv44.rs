@@ -1,3 +1,4 @@
+#[path = "turns/pm.rs"] mod pm; use pm::Pm as _;
 use ryukei::boolean::{BooleanOp, Tool, ToolKey};
 #[path = "turns/mod.rs"] mod turns; use turns::boolean;
 use ryukei::geom::{Frame, Point3, Rigid, Vector3};
@@ -8,11 +9,11 @@ use ryukei::{check, math, primitive};
 fn vol(b: &Body) -> f64 { if b.faces().count() == 0 { return 0.0; } match properties(b, Entity::Body) { Ok(Properties::Body { volume, .. }) => volume.value(), Ok(_) => f64::NAN, Err(e) => { println!("    no volume: {e:?}"); f64::NAN } } }
 struct R(u64);
 impl R { fn n(&mut self) -> f64 { self.0 = self.0.wrapping_add(0x9e37_79b9_7f4a_7c15); let mut z = self.0; z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9); z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb); ((z ^ (z >> 31)) >> 11) as f64 / (1u64 << 53) as f64 }
-  fn u(&mut self, a: f64, b: f64) -> f64 { a + (b - a) * self.n() } fn l(&mut self, a: f64, b: f64) -> f64 { (self.u(a.ln(), b.ln())).exp() } fn k(&mut self, n: usize) -> usize { (self.n() * n as f64) as usize } }
+  fn u(&mut self, a: f64, b: f64) -> f64 { a + (b - a) * self.n() } fn l(&mut self, a: f64, b: f64) -> f64 { (self.u(a.pln(), b.pln())).pexp() } fn k(&mut self, n: usize) -> usize { (self.n() * n as f64) as usize } }
 // length of the box's lines inside the solid cone (base z=0, radius r, height h), analytic roots
 fn shared(r: f64, h: f64, [w, d, l]: [f64; 3], g: &Frame) -> f64 {
     #[allow(non_snake_case)] let N: usize = std::env::var("GRID").map_or(120, |x| x.parse().unwrap()); let (o, x, y, z) = (g.origin(), g.x().get(), g.y().get(), g.z().get()); let k = r / h; let mut s = 0.0;
-    let ins = |p: Point3| p.z >= 0.0 && p.z <= h && p.x.hypot(p.y) <= k * (h - p.z);
+    let ins = |p: Point3| p.z >= 0.0 && p.z <= h && p.x.phypot(p.y) <= k * (h - p.z);
     for i in 0..N { for j in 0..N { let p = o + x * (w * (i as f64 + 0.5) / N as f64) + y * (d * (j as f64 + 0.5) / N as f64);
         let mut c = vec![0.0, l]; if z.z.abs() > 1e-12 { c.push(-p.z / z.z); c.push((h - p.z) / z.z); }
         let q = h - p.z; let (a, b, e) = (z.x * z.x + z.y * z.y - k * k * z.z * z.z, p.x * z.x + p.y * z.y + k * k * q * z.z, p.x * p.x + p.y * p.y - k * k * q * q);
@@ -31,7 +32,7 @@ fn selfx(b: &Body) -> Option<f64> {
         for &li in &es { let le = b.edge(li).unwrap(); if !matches!(b.curve(le.curve).unwrap(), Curve::Line(_)) { continue; }
             let (p, q) = (b.vertex(le.start).unwrap().point, b.vertex(le.end).unwrap().point); let v = q - p; let len = v.dot(v).sqrt(); let dir = v * (1.0 / len); let side = nz.cross(dir);
             for &oi in &es { if oi == li { continue; } let oe = b.edge(oi).unwrap(); let c = b.curve(oe.curve).unwrap(); let [t0, t1] = oe.interval;
-                let d = |t: f64| (c.point(t) - p).dot(side); let mut ts = vec![t0, t1]; for i in 1..400 { ts.push(t0 + (t1 - t0) * i as f64 / 400.0); } for i in 1..34 { let k = 0.5f64.powi(i); ts.push(t0 + (t1 - t0) * k); ts.push(t1 - (t1 - t0) * k); } ts.sort_by(f64::total_cmp); ts.dedup();
+                let d = |t: f64| (c.point(t) - p).dot(side); let mut ts = vec![t0, t1]; for i in 1..400 { ts.push(t0 + (t1 - t0) * i as f64 / 400.0); } for i in 1..34 { let k = 0.5f64.ppowi(i); ts.push(t0 + (t1 - t0) * k); ts.push(t1 - (t1 - t0) * k); } ts.sort_by(f64::total_cmp); ts.dedup();
                 let ds: Vec<f64> = ts.iter().map(|t| d(*t)).collect(); let mut br = vec![];
                 for i in 1..ts.len() { if ds[i - 1] * ds[i] < 0.0 { br.push((ts[i - 1], ts[i])); }
                     if i + 1 < ts.len() && ds[i - 1] * ds[i] > 0.0 && ds[i] * ds[i + 1] > 0.0 && ds[i].abs() <= ds[i - 1].abs() && ds[i].abs() <= ds[i + 1].abs() { let sg = ds[i].signum(); let (mut a, mut z) = (ts[i - 1], ts[i + 1]);
@@ -51,8 +52,8 @@ fn selfx(b: &Body) -> Option<f64> {
 fn dropped(n: &str, a: &Body, b: &Body, c: &Body) -> usize {
     use ryukei::intersect::{Inclusion, point_in_body};
     let h: f64 = a.vertices().map(|v| a.vertex(v).unwrap().point.z).fold(f64::MIN, f64::max);
-    let r: f64 = a.vertices().map(|v| a.vertex(v).unwrap().point).map(|p| p.x.hypot(p.y)).fold(0.0, f64::max);
-    let out = |p: Point3| ((p.z - h * (1.0 - p.x.hypot(p.y) / r)) / (1.0 + (h / r) * (h / r)).sqrt()).max(-p.z);
+    let r: f64 = a.vertices().map(|v| a.vertex(v).unwrap().point).map(|p| p.x.phypot(p.y)).fold(0.0, f64::max);
+    let out = |p: Point3| ((p.z - h * (1.0 - p.x.phypot(p.y) / r)) / (1.0 + (h / r) * (h / r)).sqrt()).max(-p.z);
     let mut wrong = 0;
     for v in b.vertices() {
         let p0 = b.vertex(v).unwrap().point; let away = out(p0); if away.abs() < 5e-8 { continue; }
@@ -79,9 +80,9 @@ fn rv44() {
     let sh: u64 = std::env::var("SHARD").map_or(0, |x| x.parse().unwrap()); for s in std::env::var("FROM").map_or(sh * 1000, |x| x.parse().unwrap())..std::env::var("TO").map_or(100000u64, |x| x.parse().unwrap()) { if t0.elapsed().as_secs() > secs { break; } if let Ok(o) = std::env::var("ONLY") { if !o.split(',').any(|x| x == s.to_string()) { if s > 3000 { break; } continue; } } let mut q = R(s * 7919 + 17);
         match part.as_str() {
         // a block of any size, standing or tilted, at a point of a cone's side
-        "side" | "pit" => { let r = [0.01, 0.1, 1.0][q.k(3)]; let hh = r * q.l(0.05, 20.0); let t = q.u(0.02, 0.98); let u = q.u(0.0, 6.28); let (su, cu) = u.sin_cos(); let e = Vector3::new(cu, su, 0.0);
+        "side" | "pit" => { let r = [0.01, 0.1, 1.0][q.k(3)]; let hh = r * q.l(0.05, 20.0); let t = q.u(0.02, 0.98); let u = q.u(0.0, 6.28); let (su, cu) = u.psin_cos(); let e = Vector3::new(cu, su, 0.0);
             let p = Point3::ORIGIN + e * (r * t) + up * (hh * (1.0 - t)); let big = r.min(hh); let (w, d, l) = (q.l(1e-3, 1.5) * big, q.l(1e-3, 1.5) * big, q.l(1e-2, 2.0) * big);
-            let z = match q.k(3) { 0 => up, 1 => (e * hh + up * r) * (1.0 / hh.hypot(r)), _ => Vector3::new(q.u(-1.0, 1.0), q.u(-1.0, 1.0), q.u(-1.0, 1.0)) };
+            let z = match q.k(3) { 0 => up, 1 => (e * hh + up * r) * (1.0 / hh.phypot(r)), _ => Vector3::new(q.u(-1.0, 1.0), q.u(-1.0, 1.0), q.u(-1.0, 1.0)) };
             let x = if q.k(2) == 0 { Vector3::new(-su, cu, 0.0) } else { Vector3::new(q.u(-1.0, 1.0), q.u(-1.0, 1.0), 0.1) };
             let Ok(f) = Frame::new(p, z, x) else { continue }; let o = p - f.x().get() * (w * q.n()) - f.y().get() * (d * q.n()) - f.z().get() * (l * q.u(0.1, 0.9));
             let g = Frame::new(o, z, x).unwrap(); let b = primitive::block(OpKey(2), w, d, l, &Rigid::from_frame(&g)).unwrap().0; let c = primitive::cone(OpKey(1), r, hh, &Rigid::IDENTITY).unwrap().0;
@@ -95,16 +96,16 @@ fn rv44() {
                 judge(&format!("pit{s} r{r} h{hh:.4} {w:.1e}x{d:.1e}x{l:.1e}"), &pit, &b, w * d * l - both, m * m * (bot - top) - vc, w * d * l, area); } }
         // blocks with a side 0 to 0.2 mm past the plane through the axis
         "axis" => { let r = [0.01, 0.1][q.k(2)]; let hh = r * q.l(0.1, 5.0); let past = [0.0, 1e-7, 1e-6, 1e-5, 5e-5, 1e-4, 1.5e-4, 2e-4, -1e-6, -1e-5, -1e-4][q.k(11)]; let (w, d) = (q.u(0.05, 0.6) * r, q.u(0.05, 1.2) * r); let x0 = [q.u(0.02, 0.9) * r, -0.3 * r][q.k(5) / 4]; let z0 = [q.u(0.01, 0.4) * hh, -0.1 * hh][q.k(3) / 2]; let l = [2.0 * hh, 0.3 * hh][q.k(4) / 3];
-            let u = [0.0f64, 0.7][q.k(2)]; let (su, cu) = u.sin_cos(); let (ex, ey) = (Vector3::new(cu, su, 0.0), Vector3::new(-su, cu, 0.0));
+            let u = [0.0f64, 0.7][q.k(2)]; let (su, cu) = u.psin_cos(); let (ex, ey) = (Vector3::new(cu, su, 0.0), Vector3::new(-su, cu, 0.0));
             let g = Frame::new(Point3::ORIGIN + ex * x0 - ey * past + up * z0, up, ex).unwrap(); let b = primitive::block(OpKey(2), w, d, l, &Rigid::from_frame(&g)).unwrap().0; let c = primitive::cone(OpKey(1), r, hh, &Rigid::IDENTITY).unwrap().0;
             judge(&format!("axis{s} r{r} h{hh:.4} past{past:e} at{x0:.4}"), &c, &b, shared(r, hh, [w, d, l], &g), std::f64::consts::PI * r * r * hh / 3.0, w * d * l, w * d + d * l + l * w); }
         // closed forms that used to drop a curve: equal cylinders whose axes nearly line up, and planes nearly along a ruling
-        "cyl" => { let r = q.l(1e-3, 0.1); let ang = q.l(1e-7, 0.3); let (la, lb) = (r * q.l(1.0, 20.0), r * q.l(1.0, 20.0)); let (sa, ca) = ang.sin_cos(); let a = primitive::cylinder(OpKey(1), r, la, &Rigid::IDENTITY).unwrap().0;
+        "cyl" => { let r = q.l(1e-3, 0.1); let ang = q.l(1e-7, 0.3); let (la, lb) = (r * q.l(1.0, 20.0), r * q.l(1.0, 20.0)); let (sa, ca) = ang.psin_cos(); let a = primitive::cylinder(OpKey(1), r, la, &Rigid::IDENTITY).unwrap().0;
             let z = Vector3::new(sa, 0.0, ca); let o = Point3::ORIGIN + up * (la * q.u(0.0, 1.0)) - z * (lb * q.u(-0.1, 1.0)); let b = primitive::cylinder(OpKey(2), r, lb, &Rigid::from_frame(&Frame::new(o, z, Vector3::new(ca, 0.0, -sa)).unwrap())).unwrap().0;
             let (va, vb) = (vol(&a), vol(&b)); let rs: Vec<_> = [BooleanOp::Intersect, BooleanOp::Subtract, BooleanOp::Unite].into_iter().map(|o| op(o, &a, &b)).collect();
             let v: Vec<f64> = rs.iter().map(|x| x.as_ref().map_or(f64::NAN, vol)).collect();
             for (i, n) in ["int", "sub", "uni"].iter().enumerate() { println!("RV cyl{s} r{r:.4} ang{ang:.1e} {n} | {}", match &rs[i] { Err(e) => format!("ERR {e}"), Ok(c) => { let bad = !v[0].is_nan() && ((n == &"sub" && (v[1] + v[0] - va).abs() > 1e-6 * va) || (n == &"uni" && (v[2] + v[0] - va - vb).abs() > 1e-6 * va)); format!("{} {} faces={} off=0 of {:.3e}{}", if bad { "WRONG" } else { "OK" }, h(c), c.faces().count(), v[i], if check::check(c).is_empty() { "" } else { " FAULTY" }) } }); } }
-        "ruling" => { let r = [0.01, 0.1][q.k(2)]; let hh = r * q.l(0.1, 10.0); let al = r.atan2(hh); let ti = al + [0.0, 1e-9, -1e-9, 1e-7, -1e-7, 1e-5, -1e-5, 1e-3, -1e-3, 0.03, -0.03][q.k(11)]; let (st, ct) = ti.sin_cos();
+        "ruling" => { let r = [0.01, 0.1][q.k(2)]; let hh = r * q.l(0.1, 10.0); let al = r.patan2(hh); let ti = al + [0.0, 1e-9, -1e-9, 1e-7, -1e-7, 1e-5, -1e-5, 1e-3, -1e-3, 0.03, -0.03][q.k(11)]; let (st, ct) = ti.psin_cos();
             // a big block whose lower face leans along the side opposite, cutting an ellipse, parabola or hyperbola
             let along = Vector3::new(st, 0.0, ct); let nn = Vector3::new(ct, 0.0, -st); let off = r * q.l(1e-3, 0.6); let (w, d, l) = (4.0 * (r + hh), 3.0 * r, 3.0 * r); let p = Point3::ORIGIN + up * hh + Vector3::new(1.0, 0.0, 0.0) * 0.0 + nn * off;
             let g = Frame::new(p - along * (w / 2.0) - Vector3::new(0.0, d / 2.0, 0.0), nn, along).unwrap(); let y = g.y().get().y; let g = if y < 0.0 { Frame::new(p - along * (w / 2.0) + Vector3::new(0.0, d / 2.0, 0.0), nn, along).unwrap() } else { g };

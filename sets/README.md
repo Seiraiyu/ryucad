@@ -38,3 +38,9 @@ ryustep's). Environment:
 `judges/*.sh` are the scripts I ran, as examples; their paths are my machine's. `point_in_body` is itself wrong beside slivers
 and small pockets (#2416), so where the judges disagree, look at an exact point by hand. On #2523 the mesh was right
 each time.
+
+## The same cases on every machine
+
+The harnesses place their tools with `turns/pm.rs` (`psin`, `pln` and so on, `ryukei::math` underneath), never with
+f64's own methods, which come from the operating system. Before that, one last bit made a few layouts refused on Linux
+build on macOS (A5618 and A9411). Rows from before the change don't match rows after it: compare like with like.

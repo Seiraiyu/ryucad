@@ -1,6 +1,7 @@
 //! Boxes with an edge down a cone's axis, through its tip (#2354), whose
 //! floor's corner stands within nanometres of the cone's side (#2351).
 //! Judged by points beside the box's corners, by shells and by volume.
+#[path = "turns/pm.rs"] mod pm; use pm::Pm as _;
 use ryukei::boolean::{BooleanOp, Tool, ToolKey};
 #[path = "turns/mod.rs"] mod turns; use turns::boolean;
 use ryukei::geom::{Point3, Rigid, UnitVector3, Vector3};
@@ -25,13 +26,13 @@ fn volume(b: &Body) -> f64 {
 fn shared(r: f64, h: f64, w: f64, d: f64, z0: f64) -> f64 {
     let (up, k) = (h - z0, h / r);
     let r0 = up / k;
-    let corner = d.atan2(w);
+    let corner = d.patan2(w);
     let mut cuts = vec![0.0, corner, std::f64::consts::FRAC_PI_2];
-    if r0 > w { cuts.push((w / r0).acos()); }
-    if r0 > d { cuts.push((d / r0).asin()); }
+    if r0 > w { cuts.push((w / r0).pacos()); }
+    if r0 > d { cuts.push((d / r0).pasin()); }
     cuts.sort_by(f64::total_cmp);
     let f = |t: f64| {
-        let q = if t < corner { w / t.cos() } else { d / t.sin() }.min(r0);
+        let q = if t < corner { w / t.pcos() } else { d / t.psin() }.min(r0);
         up * q * q / 2.0 - k * q * q * q / 3.0
     };
     cuts.windows(2).map(|c| {

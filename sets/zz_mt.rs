@@ -1,16 +1,17 @@
 #![allow(warnings)]
 // Two to four overlapping tools at once, round sizes on a grid of the target's radius: every result, one line a layout. LIST=<file> with seeds: volumes against a count of points.
+#[path = "turns/pm.rs"] mod pm; use pm::Pm as _;
 use ryukei::boolean::{BooleanOp::*, Tool, ToolKey};
 #[path = "turns/mod.rs"] mod turns; use turns::boolean; use ryukei::geom::*; use ryukei::measure::*; use ryukei::name::OpKey; use ryukei::topo::Body; use ryukei::{check, math, primitive}; use ryukei_testkit::Lcg;
 fn vol(b: &Body) -> f64 { if b.faces().next().is_none() { return 0.0 } mass(b, 1.0, &MassOptions { chord: Some(1e-2), ..Default::default() }).map_or(f64::NAN, |m| m.volume.value()) }
 type Shape = (Body, Box<dyn Fn(Point3) -> bool>, Point3, Point3, String);
-fn make(kind: usize, key: u128, s: [f64; 3]) -> Option<Shape> { let id = Rigid::IDENTITY; let k = OpKey(key); let [x, y, z] = s; let p = Point3::new; let hyp = |q: Point3| q.x.hypot(q.y);
+fn make(kind: usize, key: u128, s: [f64; 3]) -> Option<Shape> { let id = Rigid::IDENTITY; let k = OpKey(key); let [x, y, z] = s; let p = Point3::new; let hyp = |q: Point3| q.x.phypot(q.y);
  Some(match kind { 0 => (primitive::block(k, x, y, z, &id).ok()?.0, Box::new(move |q: Point3| q.x > 0.0 && q.x < x && q.y > 0.0 && q.y < y && q.z > 0.0 && q.z < z), p(0., 0., 0.), p(x, y, z), format!("block {x:?} {y:?} {z:?}")),
   1 => (primitive::cylinder(k, x, z, &id).ok()?.0, Box::new(move |q: Point3| hyp(q) < x && q.z > 0.0 && q.z < z), p(-x, -x, 0.), p(x, x, z), format!("cylinder {x:?} {z:?}")),
   2 => (primitive::sphere(k, x, &id).ok()?.0, Box::new(move |q: Point3| (q - Point3::ORIGIN).length() < x), p(-x, -x, -x), p(x, x, x), format!("sphere {x:?}")),
   3 => (primitive::cone(k, x, z, &id).ok()?.0, Box::new(move |q: Point3| q.z > 0.0 && hyp(q) < x * (1.0 - q.z / z)), p(-x, -x, 0.), p(x, x, z), format!("cone {x:?} {z:?}")),
   4 => (primitive::frustum(k, x, x / 2.0, z, &id).ok()?.0, Box::new(move |q: Point3| q.z > 0.0 && q.z < z && hyp(q) < x * (1.0 - q.z / z / 2.0)), p(-x, -x, 0.), p(x, x, z), format!("frustum {x:?} {z:?}")),
-  _ => (primitive::torus(k, x, x / 4.0, &id).ok()?.0, Box::new(move |q: Point3| (hyp(q) - x).hypot(q.z) < x / 4.0), p(-1.25 * x, -1.25 * x, -x / 4.0), p(1.25 * x, 1.25 * x, x / 4.0), format!("torus {x:?}")) }) }
+  _ => (primitive::torus(k, x, x / 4.0, &id).ok()?.0, Box::new(move |q: Point3| (hyp(q) - x).phypot(q.z) < x / 4.0), p(-1.25 * x, -1.25 * x, -x / 4.0), p(1.25 * x, 1.25 * x, x / 4.0), format!("torus {x:?}")) }) }
 #[test] fn mt() { let g = |k: &str, d: u64| std::env::var(k).map_or(d, |x| x.parse().unwrap()); let (part, parts, n) = (g("PART", 0), g("PARTS", 12), g("N", 90000)); let list: Vec<u64> = std::env::var("LIST").map_or(vec![], |f| std::fs::read_to_string(f).unwrap().split_whitespace().map(|x| x.parse().unwrap()).collect()); let t0 = std::time::Instant::now(); let secs = g("SECS", 1 << 30);
  let seeds: Vec<u64> = if list.is_empty() { (part..n).step_by(parts as usize).collect() } else { list.iter().copied().filter(|s| s % parts == part).collect() };
  for seed in seeds { if t0.elapsed().as_secs() > secs { break; } let mut rng = Lcg::new(seed * 6841 + 29); let mut u = |m: usize| (rng.next_u64() >> 20) as usize % m; let r = [0.002, 0.005, 0.0125, 0.02, 0.04][u(5)]; let q = r / 8.0;
