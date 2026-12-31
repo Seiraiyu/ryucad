@@ -80,7 +80,7 @@ jobs:
           CARGO_PROFILE_DEV_DEBUG: 0
         run: |
           bash -n scripts/zz-load.sh
-          rm -rf target/new; git worktree prune; git worktree add -f --detach target/new origin/cox/fix-appearance-get
+          rm -rf target/new; git worktree prune; git worktree add -f --detach target/new origin/cox/fix-2612-kept-styles
           cp crates/ryucad-app/tests/zz_load.rs target/new/crates/ryucad-app/tests/
           git log --oneline -1; git -C target/new log --oneline -1
           for d in . target/new; do python3 scripts/zz-instrument.py $d; done
@@ -119,3 +119,32 @@ jobs:
             { [ "$(readlink "$p/exe")" != "$PWD/target/release/ryucad" ] && [ "$(readlink "$p/exe")" != "$PWD/target/new/target/release/ryucad" ]; } || kill -9 "${p#/proc/}"
           done
           rm -rf "$ZZ_DIR" target/new
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: bash
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: cox/fix-2612-kept-styles
+      - run: rustup toolchain install
+      - run: cargo fmt --all -- --check
+      - name: The new test, and the same with nothing kept
+        run: |
+          t() { cargo test -p ryucad --lib -- --exact file_styles::tests::$1 2>&1 | tee t.txt | tail -25; grep -q '1 passed' t.txt; }
+          t a_parts_file_colours_are_worked_out_once
+          f=crates/ryucad/src/file_styles.rs
+          sed -i 's/&& from.len() == now.len()/\&\& false/' $f; ! git diff --quiet $f
+          if t a_parts_file_colours_are_worked_out_once; then echo "PASSES WITH NOTHING KEPT"; exit 1; fi
+          git checkout $f
+          sed -i 's/&& self.file == now.file/\&\& true/' $f; ! git diff --quiet $f
+          if t a_parts_file_colours_are_worked_out_once; then echo "NOTE: the test passes when the file is not looked at"; fi
+          git checkout $f; echo MUTATION-FAILED-AS-IT-SHOULD
+      - run: cargo clippy -p ryucad --all-targets -- -D warnings
+        if: always()
+      - run: cargo test -p ryucad --lib 2>&1 | tail -40
+        if: always()

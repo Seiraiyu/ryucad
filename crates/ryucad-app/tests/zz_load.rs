@@ -270,8 +270,8 @@ fn agent(root: &Path, going: &AtomicBool, stop: &AtomicBool, most: usize) {
     // `afternow` leaves no pause between commands; `aftershown` colours a
     // part the window shows instead of editing one it doesn't.
     let mode = std::env::var("ZZ_MODE").unwrap();
-    let pause = if mode == "afternow" { 0 } else { 100 };
-    let shown = (mode == "aftershown").then(|| {
+    let pause = if mode.ends_with("now") { 0 } else { 100 };
+    let shown = mode.starts_with("aftershown").then(|| {
         let s = ryucad::session::Session::open(root).unwrap();
         let p = s.project();
         let k = |f: &ryucad::doc::files::PartFile| f.kind == ryucad::doc::files::PartKind::Part;
