@@ -846,6 +846,67 @@ fn colours_are_read_again_only_for_what_is_shown() {
     }));
 }
 
+/// Whatever changes a colour the window shows reaches it, though it asks
+/// only when one may have changed (#2612): the shown part's own, an entry
+/// of an assembly inside the shown one, the shown assembly's own over an
+/// instance, an undo, a branch checked out, and a file edited by hand.
+#[test]
+fn every_kind_of_change_to_a_shown_colour_reaches_the_window() {
+    let p = Project::new().committed();
+    p.ok(&["part", "create", "in"]);
+    p.ok(&[
+        "feature", "add", "in", "sphere", "--id", "s", "--param", "radius=5",
+    ]);
+    for (part, id, of) in [("mid", "one", "in"), ("top", "sub", "mid")] {
+        p.ok(&["part", "create", part, "--assembly"]);
+        p.ok(&["feature", "add", part, "instance", "--id", id, "--of", of]);
+    }
+    let mut ws = open(&p);
+    assert!(ws.wait_until(WAIT, |w| w.idle() && w.model.shown() == ["top"]));
+    assert!(ws.model.looks.is_empty(), "plain: no looks");
+    let mut shows = |what: &str, colour: [f32; 3]| {
+        assert!(
+            ws.wait_until(WAIT, |w| {
+                let mut looks = w.model.looks.values().peekable();
+                w.idle() && looks.peek().is_some() && looks.all(|l| l.base.colour == Some(colour))
+            }),
+            "{what}: {:?}, {}",
+            ws.model.looks,
+            ws.waiting_on()
+        );
+    };
+    const RED: [f32; 3] = [1.0, 0.0, 0.0];
+    const GREEN: [f32; 3] = [0.0, 1.0, 0.0];
+    const BLUE: [f32; 3] = [0.0, 0.0, 1.0];
+    p.ok(&["colour", "in", "--colour", "#ff0000"]);
+    shows("the part's own", RED);
+    p.ok(&["colour", "mid/one", "--colour", "#00ff00"]);
+    shows("the inner assembly's entry", GREEN);
+    p.ok(&["colour", "top/sub", "--colour", "#0000ff"]);
+    shows("the shown assembly's over its instance", BLUE);
+    let commit = |m: &str| {
+        p.git(&["add", "-A"]);
+        p.git(&["commit", "-q", "-m", m]);
+    };
+    commit("blue");
+    p.git(&["branch", "arm"]);
+    let log = p.ok(&["activity"]);
+    let last = log["entries"].as_array().unwrap().last().unwrap();
+    p.ok(&["undo", "--entry", &last["seq"].to_string()]);
+    shows("undone", GREEN);
+    commit("green");
+    p.ok(&["switch", "arm"]);
+    shows("the branch checked out", BLUE);
+    let file = p.root.join("parts/top/appearance.json");
+    let text = std::fs::read_to_string(&file).unwrap();
+    assert!(text.contains("#0000ff"), "{text}");
+    std::fs::write(&file, text.replace("#0000ff", "#ff0000")).unwrap();
+    shows("edited by hand", RED);
+    // The part's own file, as Git leaves it: the same way.
+    p.git(&["checkout", "-q", "--", "."]);
+    shows("put back by Git", BLUE);
+}
+
 /// Runs `n` box writes (cheap to mesh, #1138) through one `ryucad
 /// session --stdio`, spread over `parts`, while `ws` is polled as a
 /// window's frames poll it; then waits
