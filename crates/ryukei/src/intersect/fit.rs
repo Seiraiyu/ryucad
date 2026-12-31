@@ -1218,7 +1218,10 @@ impl Branch<'_> {
         if (0..2).any(|k| self.off(k, x, a.uv[k])) {
             return Err(Failure::Uncertain);
         }
-        self.sample(x, chord, Some(a.uv), None, a.way.or(b.way))
+        // The way both ends say; where one says nothing (beside a pole or
+        // an apex, where the normals are parallel), as the chord runs.
+        let way = a.way.and(b.way);
+        self.sample(x, chord, Some(a.uv), None, way)
     }
 
     /// Checks that the samples run along the branch one way: each chord
