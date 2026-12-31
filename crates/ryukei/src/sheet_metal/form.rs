@@ -1,8 +1,9 @@
 //! Pressing forms (ryucad 42.B): each [`FormSpec`]'s piece and cut
 //! ([`tools`]); every cut subtracted at once, every piece united, as
 //! flanges are. A footprint must lie inside one flange's side, clear of
-//! every other form's; the result must recognize with the forms already
-//! in it and the new ones.
+//! every other form's, or over holes that lie wholly under an offset's
+//! raised plate, which go up with it (#2639); the result must recognize
+//! with the forms already in it and the new ones.
 
 pub(crate) mod chain;
 pub(crate) mod section;
@@ -11,11 +12,13 @@ pub(crate) mod tools;
 #[cfg(test)]
 mod tests;
 
+use super::cells::Verdict;
 use super::flange::plan::SHORTEST;
 use super::recognize::read;
+use super::slab::{self, Slab};
 use super::{Form, FormShape, FormSpec, OpenSide, SheetModel, SheetOptions};
 use crate::boolean::{BooleanOp, Tool, boolean};
-use crate::geom::{Point3, Rigid};
+use crate::geom::{Point3, Rigid, Vector3};
 use crate::name::Derive;
 use crate::name::{Event, Journal, Name, OpKey, Role, SheetMetalRole, ToolKey};
 use crate::topo::Body;
@@ -183,17 +186,41 @@ pub fn form(
         pieces.push((ToolKey(k), piece));
     }
     meets(&specs, &reach, t)?;
-    inside(key, body, &sides, &open_walls, &specs, &cuts)?;
+    let holes = inside(key, body, &sides, &open_walls, &specs, &cuts, &model)?;
     let mut journal = Journal::new();
     let cut_op = OpKey(Name::derive(key, Role::SheetMetal(SheetMetalRole::FormCut), &[]).to_u128());
     let (base, j) = boolean(cut_op, BooleanOp::Subtract, body, &placed(&cuts))?;
     journal.append(j);
     let (out, j) = boolean(key, BooleanOp::Unite, &base, &placed(&pieces))?;
-    let made = forms_made(&out, &j, specs.iter().copied());
+    let mut made = forms_made(&out, &j, specs.iter().copied());
     journal.append(j);
+    // The holes under a raised plate, cut through it where they now lie:
+    // what cutting them after the form would have made.
+    let out = match holes.first() {
+        None => out,
+        Some(first) => {
+            let tools: Vec<Tool<'_>> = holes
+                .iter()
+                .map(|h| Tool {
+                    key: h.key,
+                    body: &h.plug,
+                    place: Rigid::translation(h.lift),
+                })
+                .collect();
+            let hole_op = OpKey(form_hole(key, first.form));
+            let (cut, j) =
+                boolean(hole_op, BooleanOp::Subtract, &out, &tools).map_err(|_| first.refusal())?;
+            made = made.iter().map(|x| form_renamed(x, &j)).collect();
+            journal.append(j);
+            cut
+        }
+    };
     let mut after: Vec<Form> = forms.iter().map(|x| form_renamed(x, &journal)).collect();
     after.extend(made);
     if let Err(fault) = read(&out, options, &after) {
+        if let Some(h) = holes.first() {
+            return Err(h.refusal());
+        }
         return Err(SheetMetalError::NotSheetAfter {
             fault: Box::new(fault),
         }
@@ -620,10 +647,37 @@ fn side_faces(model: &SheetModel) -> BTreeSet<Name> {
         .collect()
 }
 
+/// The holes already in the sheet under one form's raised plate (#2639).
+struct Holes {
+    form: Name,
+    key: ToolKey,
+    /// What the holes are missing of the sheet, and how far the plate
+    /// lifts it.
+    plug: Body,
+    lift: Vector3,
+    /// A wall of theirs, for a refusal.
+    wall: Name,
+}
+
+impl Holes {
+    fn refusal(&self) -> Error {
+        off_flange(self.form, self.wall)
+    }
+}
+
+fn off_flange(form: Name, face: Name) -> Error {
+    SheetMetalError::FormOffFlange { form, face }.into()
+}
+
+/// The key, under `op`, of the holes `form` takes with it.
+fn form_hole(op: OpKey, form: Name) -> u128 {
+    let role = Role::SheetMetal(SheetMetalRole::FormCut);
+    Name::derive(op, role, &[form]).to_u128()
+}
+
 /// Refuses a footprint that reaches anything of `body` but its flanges'
-/// sides and the walls it runs out through (`open_walls`, ryucad 45.A):
-/// each cut intersected with the body may keep, of the body's own faces,
-/// only those (or pieces split from them).
+/// sides, the walls it runs out through (`open_walls`, ryucad 45.A) and
+/// the holes wholly under its raised plate, which it gives.
 fn inside(
     key: OpKey,
     body: &Body,
@@ -631,51 +685,131 @@ fn inside(
     open_walls: &[BTreeSet<Name>],
     specs: &[&FormSpec],
     cuts: &[(ToolKey, Body)],
-) -> Result<(), Error> {
-    for ((s, (k, cut)), walls) in specs.iter().zip(cuts).zip(open_walls) {
-        let tool = [Tool {
-            key: *k,
-            body: cut,
-            place: Rigid::IDENTITY,
-        }];
-        let (common, j) = boolean(key, BooleanOp::Intersect, body, &tool)?;
-        let mut parent: BTreeMap<Name, Name> = BTreeMap::new();
-        let mut from_tool = BTreeSet::new();
-        for e in j.events() {
-            match e {
-                Event::Placed { to, .. } => {
-                    from_tool.insert(*to);
-                }
-                Event::Split {
-                    parent: p,
-                    children,
-                } => {
-                    for c in children {
-                        parent.insert(*c, *p);
-                    }
-                }
-                _ => {}
-            }
-        }
-        for f in common.faces() {
-            let n = common.faces[f].name;
-            if from_tool.contains(&n) {
-                continue;
-            }
-            let mut root = n;
-            while let Some(&p) = parent.get(&root) {
-                root = p;
-            }
-            if !sides.contains(&root) && !walls.contains(&root) {
-                return Err(SheetMetalError::FormOffFlange {
-                    form: s.key,
-                    face: root,
-                }
-                .into());
-            }
+    model: &SheetModel,
+) -> Result<Vec<Holes>, Error> {
+    let mut out = Vec::new();
+    for ((s, cut), walls) in specs.iter().zip(cuts).zip(open_walls) {
+        let met = reached(key, body, sides, walls, cut)?;
+        if let Some(&wall) = met.first() {
+            let holes = holes(key, body, sides, walls, s, cut, &met, model);
+            out.push(holes.ok_or_else(|| off_flange(s.key, wall))?);
         }
     }
-    Ok(())
+    Ok(out)
+}
+
+/// The holes of `body` that `s`'s footprint `cut` covers, reaching their
+/// walls `met`, where all it covers but the sheet's sides certainly lies
+/// under its raised plate; `None` for a form without one, or where
+/// anything is in doubt. The plate is the sheet there moved straight up or
+/// down, so its holes keep their shape; round it the sheet is bent.
+#[allow(clippy::too_many_arguments)]
+fn holes(
+    key: OpKey,
+    body: &Body,
+    sides: &BTreeSet<Name>,
+    walls: &BTreeSet<Name>,
+    s: &FormSpec,
+    cut: &(ToolKey, Body),
+    met: &[Name],
+    model: &SheetModel,
+) -> Option<Holes> {
+    let t = model.thickness;
+    // Each is a wall within the sheet: an earlier form's stands out of it.
+    let within = Slab {
+        origin: s.frame.origin(),
+        up: -s.frame.z(),
+        thickness: t,
+    };
+    if model
+        .forms
+        .iter()
+        .any(|x| met.iter().any(|n| x.faces.contains(n)))
+    {
+        return None;
+    }
+    for n in met {
+        let Some(crate::topo::EntityId::Face(f)) = body.by_name(*n) else {
+            return None;
+        };
+        if slab::face_within(body, f, &within, model.tolerance) != Verdict::Yes {
+            return None;
+        }
+    }
+    let hole = form_hole(OpKey(s.key.to_u128()), s.key);
+    let tool = |k: u128, body| Tool {
+        key: ToolKey(k),
+        body,
+        place: Rigid::IDENTITY,
+    };
+    // The plate's place in the sheet, reaching past both its sides.
+    let (tall, _) = tools::plate(OpKey(hole), s, t, 2.0 * t).ok()??;
+    let round = boolean(OpKey(hole), BooleanOp::Subtract, &cut.1, &[tool(1, &tall)]);
+    let round = (cut.0, round.ok()?.0);
+    if !reached(key, body, sides, walls, &round).ok()?.is_empty() {
+        return None;
+    }
+    let (flush, lift) = tools::plate(OpKey(hole), s, t, 0.0).ok()??;
+    let plug = boolean(OpKey(hole), BooleanOp::Subtract, &flush, &[tool(2, body)]);
+    let plug = plug.ok()?.0;
+    (plug.faces().next().is_some()).then_some(Holes {
+        form: s.key,
+        key: ToolKey(hole),
+        plug,
+        lift,
+        wall: *met.first()?,
+    })
+}
+
+/// The faces of `body` that `cut` reaches, its flanges' `sides` and `walls`
+/// apart: `cut` intersected with the body may keep, of the body's own
+/// faces, only those (or pieces split from them).
+fn reached(
+    key: OpKey,
+    body: &Body,
+    sides: &BTreeSet<Name>,
+    walls: &BTreeSet<Name>,
+    (k, cut): &(ToolKey, Body),
+) -> Result<Vec<Name>, Error> {
+    let tool = [Tool {
+        key: *k,
+        body: cut,
+        place: Rigid::IDENTITY,
+    }];
+    let (common, j) = boolean(key, BooleanOp::Intersect, body, &tool)?;
+    let mut parent: BTreeMap<Name, Name> = BTreeMap::new();
+    let mut from_tool = BTreeSet::new();
+    for e in j.events() {
+        match e {
+            Event::Placed { to, .. } => {
+                from_tool.insert(*to);
+            }
+            Event::Split {
+                parent: p,
+                children,
+            } => {
+                for c in children {
+                    parent.insert(*c, *p);
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut out = Vec::new();
+    for f in common.faces() {
+        let n = common.faces[f].name;
+        if from_tool.contains(&n) {
+            continue;
+        }
+        let mut root = n;
+        while let Some(&p) = parent.get(&root) {
+            root = p;
+        }
+        if !sides.contains(&root) && !walls.contains(&root) {
+            out.push(root);
+        }
+    }
+    Ok(out)
 }
 
 /// The thickness walls `s` runs out through (ryucad 45.A): for each open
