@@ -2,7 +2,7 @@
 //! kept on disk under ryueda's cache folder, and made by a pool of
 //! meshers off the request thread.
 //!
-//! [`Cache`] is `meshes/v1/<key>.mesh` (`ryucad.mesh.1` bytes) and
+//! [`Cache`] is `meshes/v2/<key>.mesh` (`ryucad.mesh.1` bytes) and
 //! `<key>.looks.json` (the colours), written atomically, kept to
 //! [`MAX_BYTES`] by dropping the least recently used (a read touches its
 //! entry). An entry that doesn't decode is a miss, removed.
@@ -19,12 +19,19 @@ use super::model3d::{MeshState, Wanted};
 use crate::error::{Error, Result};
 use serde_json::{Value, json};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, Instant};
 
 /// The cache's folder below ryueda's cache folder.
-pub const LAYOUT: &str = "meshes/v1";
+pub const LAYOUT: &str = "meshes/v2";
+/// The folder before it, never read: until #2589 two meshers could share a
+/// scratch file, so it may hold one model's mesh under another's key.
+const OLD_LAYOUT: &str = "meshes/v1";
+/// How long a mesh in the older folder goes unused before it is removed.
+/// An older ryueda still running takes a mesh it once saw for kept, and
+/// shows a placeholder where it has gone; each use touches it.
+const OLD_UNUSED: Duration = Duration::from_secs(30 * 24 * 3600);
 /// The most the cache holds before it drops the least recently used.
 pub const MAX_BYTES: u64 = 1 << 30;
 /// Meshers at most at once.
@@ -48,22 +55,38 @@ fn lock<T>(m: &Mutex<T>) -> MutexGuard<'_, T> {
 pub struct Cache {
     dir: PathBuf,
     max: u64,
+    /// An older layout's folder, swept when this one is written.
+    old: Option<PathBuf>,
 }
 
 impl Cache {
     /// The cache in `dir`, kept to `max` bytes.
     pub fn at(dir: PathBuf, max: u64) -> Cache {
-        Cache { dir, max }
+        Cache {
+            dir,
+            max,
+            old: None,
+        }
     }
 
-    /// The user's: `meshes/v1` under ryueda's cache folder, else this
-    /// process's own folder under the system's temporary one.
+    /// The user's: under ryueda's cache folder, else this process's own
+    /// folder under the system's temporary one.
     pub fn for_user() -> Cache {
-        let dir = crate::parts::cache_root().map_or_else(
-            |_| std::env::temp_dir().join(format!("ryueda-meshes-{}", std::process::id())),
-            |r| r.join(LAYOUT),
-        );
-        Cache::at(dir, MAX_BYTES)
+        crate::parts::cache_root().map_or_else(
+            |_| {
+                let own = format!("ryueda-meshes-{}", std::process::id());
+                Cache::at(std::env::temp_dir().join(own), MAX_BYTES)
+            },
+            |r| Cache::under(&r),
+        )
+    }
+
+    /// The one kept in `root`, ryueda's cache folder: [`LAYOUT`].
+    fn under(root: &Path) -> Cache {
+        Cache {
+            old: Some(root.join(OLD_LAYOUT)),
+            ..Cache::at(root.join(LAYOUT), MAX_BYTES)
+        }
     }
 
     /// Where `key`'s mesh is (or would be).
@@ -111,6 +134,9 @@ impl Cache {
         std::fs::create_dir_all(&self.dir).map_err(|e| Error::io(&self.dir, &e))?;
         crate::source::write_atomic(&self.looks_path(key), looks.to_string().as_bytes())?;
         crate::source::write_atomic(&self.path(key), bytes)?;
+        if let Some(old) = &self.old {
+            sweep(old, OLD_UNUSED);
+        }
         self.trim();
         Ok(())
     }
@@ -141,6 +167,38 @@ impl Cache {
             total -= n;
         }
     }
+}
+
+/// Removes the meshes in `dir` that nothing used for `unused`, and `dir`
+/// once it is empty. Only a cache's own files, and only in a folder: where
+/// `dir` is a link, what it leads to is left alone.
+fn sweep(dir: &Path, unused: Duration) {
+    if !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let old = |p: &Path| {
+        std::fs::symlink_metadata(p)
+            .ok()
+            .filter(std::fs::Metadata::is_file)
+            .and_then(|m| m.modified().ok()?.elapsed().ok())
+            .is_some_and(|t| t >= unused)
+    };
+    for e in std::fs::read_dir(dir).into_iter().flatten().flatten() {
+        let name = e.file_name().to_string_lossy().into_owned();
+        let mesh = match (name.strip_suffix(".mesh"), name.strip_suffix(".looks.json")) {
+            (Some(_), _) => e.path(),
+            // The colours go with their mesh, whose use alone is touched.
+            (None, Some(key)) => {
+                let mesh = dir.join(format!("{key}.mesh"));
+                if mesh.exists() { mesh } else { e.path() }
+            }
+            (None, None) => continue,
+        };
+        if old(&mesh) {
+            let _ = std::fs::remove_file(e.path());
+        }
+    }
+    let _ = std::fs::remove_dir(dir);
 }
 
 /// Which program a path holds: another once ryucad is upgraded.
@@ -498,6 +556,85 @@ mod tests {
         std::fs::write(c.path("k"), b"RYMS junk").unwrap();
         assert!(c.get("k").is_none());
         assert!(!c.path("k").exists() && !c.has("k"));
+    }
+
+    fn aged(path: &Path, by: Duration) {
+        std::fs::File::options()
+            .append(true)
+            .open(path)
+            .unwrap()
+            .set_modified(std::time::SystemTime::now() - by)
+            .unwrap();
+    }
+
+    /// #2589: an older ryueda may have kept one model's mesh under
+    /// another's key, so none it kept is read.
+    #[test]
+    fn meshes_an_older_ryueda_kept_are_never_read_and_go_once_unused() {
+        let root = tempfile::tempdir().unwrap();
+        let v1 = root.path().join("meshes/v1");
+        let old = Cache::at(v1.clone(), MAX_BYTES);
+        for k in ["used", "unused"] {
+            old.put(k, &mesh_bytes(), &json!([])).unwrap();
+        }
+        // Both colours' files are old: a use touches the mesh alone.
+        for p in [
+            old.path("unused"),
+            old.looks_path("unused"),
+            old.looks_path("used"),
+        ] {
+            aged(&p, OLD_UNUSED + Duration::from_secs(60));
+        }
+        let beside = root.path().join("meshes/notes.mesh");
+        std::fs::write(&beside, "mine").unwrap();
+        aged(&beside, OLD_UNUSED * 2);
+        std::fs::write(v1.join("notes.txt"), "mine").unwrap();
+        aged(&v1.join("notes.txt"), OLD_UNUSED * 2);
+
+        let c = Cache::under(root.path());
+        assert!(!c.has("used") && c.get("used").is_none());
+        c.put("new", &mesh_bytes(), &json!([])).unwrap();
+        assert!(c.has("new") && !c.has("used"));
+        assert!(c.path("new").starts_with(root.path().join("meshes/v2")));
+        // An older ryueda still running keeps what it uses, and can write.
+        assert!(old.get("used").is_some(), "in use");
+        assert!(!old.path("unused").exists() && !old.looks_path("unused").exists());
+        old.put("later", &mesh_bytes(), &json!([])).unwrap();
+        assert!(old.get("later").is_some());
+        // Nothing but a cache's own files goes.
+        assert!(beside.is_file() && v1.join("notes.txt").is_file());
+        // The folder goes with its last mesh.
+        std::fs::remove_file(v1.join("notes.txt")).unwrap();
+        for k in ["used", "later"] {
+            aged(&old.path(k), OLD_UNUSED * 2);
+        }
+        c.put("newer", &mesh_bytes(), &json!([])).unwrap();
+        assert!(!v1.exists() && beside.is_file());
+    }
+
+    #[cfg(unix)]
+    #[test]
+    fn an_older_folder_that_is_a_link_is_left_alone() {
+        let (root, other) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let there = Cache::at(other.path().to_path_buf(), MAX_BYTES);
+        there.put("k", &mesh_bytes(), &json!([])).unwrap();
+        aged(&there.path("k"), OLD_UNUSED * 2);
+        std::fs::create_dir(root.path().join("meshes")).unwrap();
+        let v1 = root.path().join("meshes/v1");
+        std::os::unix::fs::symlink(other.path(), &v1).unwrap();
+        let c = Cache::under(root.path());
+        c.put("j", &mesh_bytes(), &json!([])).unwrap();
+        assert!(c.has("j") && there.has("k"));
+        assert!(v1.is_symlink());
+        // A cache folder that is itself a link: its own `v1` is swept.
+        let (home, disk) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let old = Cache::at(disk.path().join("meshes/v1"), MAX_BYTES);
+        old.put("k", &mesh_bytes(), &json!([])).unwrap();
+        aged(&old.path("k"), OLD_UNUSED * 2);
+        std::os::unix::fs::symlink(disk.path(), home.path().join("ryueda")).unwrap();
+        let c = Cache::under(&home.path().join("ryueda"));
+        c.put("j", &mesh_bytes(), &json!([])).unwrap();
+        assert!(!old.has("k") && c.has("j"));
     }
 
     #[test]

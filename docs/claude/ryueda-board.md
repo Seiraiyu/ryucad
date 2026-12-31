@@ -1193,7 +1193,7 @@ Design 1361 phases 11 and 12, #1581.
   - Each run is killed past `mesher::CAP` (60 s).
   - Codes: `mesher_not_installed` (exit 4, `model`) and `mesher_failed` (`model`, and ryucad's own `error` or `reason` `timeout`, `spawn` or `output` with its `cause`; `tries` when more than one).
 - **The mesh format is ryu-mcad's.** `ryucad.mesh.1` and `.2`'s constants, writer and checked decoder live in `ryu_mcad::mesh` and are re-exported by `ryucad::mesh`, byte for byte. Colours travel beside the bytes, never in them (Q2407).
-- **The cache.** `board::meshcache::Cache` is `meshes/v1/<key>.mesh` and `<key>.looks.json` under ryueda's cache folder (`RYUEDA_CACHE_DIR`).
+- **The cache.** `board::meshcache::Cache` is `meshes/v2/<key>.mesh` and `<key>.looks.json` under ryueda's cache folder (`RYUEDA_CACHE_DIR`). `meshes/v1` is never read: until #2589 two meshers could share a scratch file, so it may hold one model's mesh under another's key. Its meshes go once unused for 30 days (`sweep`, as a mesh is kept), never sooner: an older ryueda still running takes one it once saw for kept, and shows a placeholder where it has gone. A `v1` that is a link is left alone.
   - Entries are written atomically and kept to 1 GiB, least recently used first; a read touches the entry.
   - An entry that doesn't decode is a miss, and is removed.
   - A STEP model's key is its BLAKE3; a ryucad part's is `mesher::ryucad_key` over its project, revision and part.
