@@ -346,3 +346,34 @@ fn what_is_typed_after_a_dimensions_apply_isnt_saved_with_it() {
     let f = ws.forms.dimension.as_ref().unwrap();
     assert_eq!(f.value.text, "36 mm");
 }
+
+/// A form closed and opened again before its refused save lands was never
+/// typed in: it shows what was saved.
+#[test]
+fn a_form_opened_again_before_its_save_lands_shows_what_was_saved() {
+    let p = Project::new().with_part();
+    let mut ws = form_open(&p);
+    param(&mut ws, "radius").text = "4 mm".into();
+    let _lib = dependency_added(&p, &mut ws);
+    ws.save_form();
+    ws.open_form(Some(("p".into(), "base".into())));
+    ws.open_form(Some(("p".into(), "boss".into())));
+    settled(&mut ws);
+    assert_eq!(boss(&p, "radius"), "4 mm");
+    let f = param(&mut ws, "radius");
+    assert_eq!((&*f.read, &*f.text), ("4 mm", "4 mm"));
+
+    let p = Project::new().with_sketch();
+    let d1 = || Some(("p".into(), "s".into(), "d1".into()));
+    let mut ws = open(&p);
+    ws.open_dimension(d1());
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && ws.forms.dimension.is_some()));
+    ws.forms.dimension.as_mut().unwrap().value.text = "30 mm".into();
+    let _lib = dependency_added(&p, &mut ws);
+    ws.save_dimension();
+    ws.open_dimension(None);
+    ws.open_dimension(d1());
+    settled(&mut ws);
+    let f = &ws.forms.dimension.as_ref().unwrap().value;
+    assert_eq!((&*f.read, &*f.text), ("30 mm", "30 mm"));
+}

@@ -1166,11 +1166,14 @@ impl DimForm {
         if fresh.revision != sent.revision {
             // Someone changed the part since, the value perhaps.
             let mut now = self.clone();
+            if !self.value.dirty() {
+                now.value.text = applied.to_owned();
+            }
             now.value.read = applied.to_owned();
             now.changed = None;
             return now.reloaded(v);
         }
-        if typed != applied {
+        if self.value.dirty() && typed != applied {
             fresh.value.text = typed.to_owned();
         }
         Some(fresh)

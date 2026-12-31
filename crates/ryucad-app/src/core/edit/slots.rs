@@ -162,7 +162,8 @@ pub fn since(sent: &[Slot], mine: &[Slot], theirs: &mut [Slot]) -> Vec<Changed> 
     // Both are the one form, so their slots are the same.
     for (i, (s, m)) in sent.iter().zip(mine).enumerate() {
         let typed = m.typed();
-        if typed == s.typed() {
+        // Not typed in: as sent, or as a form opened anew since reads it.
+        if !m.dirty() || typed == s.typed() {
             continue;
         }
         let now = match same {
