@@ -145,10 +145,10 @@ fn no_frame_builds_a_picking_tree() {
         loop {
             let o = h.state_mut().opened_mut();
             let trees = o.view.picker(&o.ws).trees();
-            if trees.ready() == trees.len() {
+            if trees.waiting() == 0 {
                 return (trees.len(), ms(t.elapsed()));
             }
-            assert!(t.elapsed() < WAIT, "{} of {}", trees.ready(), trees.len());
+            assert!(t.elapsed() < WAIT, "{} left", trees.waiting());
             std::thread::sleep(Duration::from_millis(2));
         }
     };

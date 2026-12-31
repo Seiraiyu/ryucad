@@ -23,7 +23,7 @@ use ryucad::entity::{EntityKind, Target};
 use ryucad::mesh::{WireBody, WireMesh, name_hex};
 use std::cell::Cell;
 use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
 use std::sync::mpsc::{Sender, channel};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
@@ -468,6 +468,8 @@ struct KeptTrees {
     of: HashMap<usize, (Arc<WireBody>, TreeCell)>,
     /// To the thread that builds them ahead, which ends with this.
     ahead: Option<Sender<(Weak<WireBody>, TreeCell)>>,
+    /// How many it was sent and isn't done with.
+    waiting: Arc<AtomicUsize>,
 }
 
 /// `mesh`'s trees in `cell`, built by this thread unless they are there
@@ -513,8 +515,13 @@ impl MeshTrees {
             let cell = TreeCell::default();
             let job = (Arc::downgrade(m), Arc::clone(&cell));
             kept.of.insert(key, (Arc::clone(m), cell));
+            let waiting = Arc::clone(&kept.waiting);
+            waiting.fetch_add(1, Ordering::Relaxed);
+            let ahead = (kept.ahead).get_or_insert_with(|| tree_thread(Arc::clone(&waiting)));
             // With no thread to be had, picks build what they need.
-            let _ = kept.ahead.get_or_insert_with(tree_thread).send(job);
+            if ahead.send(job).is_err() {
+                waiting.fetch_sub(1, Ordering::Release);
+            }
         }
     }
 
@@ -529,11 +536,9 @@ impl MeshTrees {
         self.kept().of.len()
     }
 
-    /// How many of those trees are built.
-    pub fn ready(&self) -> usize {
-        (self.kept().of.values())
-            .filter(|(_, t)| t.get().is_some())
-            .count()
+    /// How many meshes the thread that builds ahead isn't done with.
+    pub fn waiting(&self) -> usize {
+        self.kept().waiting.load(Ordering::Acquire)
     }
 
     pub fn is_empty(&self) -> bool {
@@ -542,8 +547,9 @@ impl MeshTrees {
 }
 
 /// A thread that builds the trees it is sent until nothing can send any:
-/// a mesh gone meanwhile is passed over.
-fn tree_thread() -> Sender<(Weak<WireBody>, TreeCell)> {
+/// a mesh gone meanwhile is passed over. Each is taken off `waiting` once
+/// it is done with, its mesh let go.
+fn tree_thread(waiting: Arc<AtomicUsize>) -> Sender<(Weak<WireBody>, TreeCell)> {
     let (send, jobs) = channel::<(Weak<WireBody>, TreeCell)>();
     let work = move || {
         for (mesh, cell) in jobs {
@@ -552,6 +558,7 @@ fn tree_thread() -> Sender<(Weak<WireBody>, TreeCell)> {
             {
                 grown(&m, &cell);
             }
+            waiting.fetch_sub(1, Ordering::Release);
         }
     };
     let _ = std::thread::Builder::new()
@@ -2494,6 +2501,7 @@ mod tests {
         let mut picker = picker.with_trees(&trees);
         drop(fresh);
         assert_eq!(trees.len(), 1, "the display mesh's");
+        until("built ahead", || trees.waiting() == 0);
         assert!(model.take_level(at(Quality::Normal, 3.0), Quality::Normal));
         picker.refresh(&model);
         assert_eq!(trees.len(), 1, "the new display mesh's alone");
@@ -3733,16 +3741,13 @@ mod tests {
         a.pick(&pr, [300.0, 300.0], [150.0, 150.0]);
         b.pick(&pr, [300.0, 300.0], [150.0, 150.0]);
         assert_eq!(trees.len(), 1, "one mesh, one tree, built once");
-        assert_eq!(trees.ready(), 1);
+        until("built ahead", || trees.waiting() == 0);
         drop((a, b));
         trees.prune();
         assert_eq!(trees.len(), 1, "the model still holds the mesh");
         model.meshes.clear();
-        // The thread that builds ahead may be holding it still.
-        until("the tree gone", || {
-            trees.prune();
-            trees.is_empty()
-        });
+        trees.prune();
+        assert!(trees.is_empty());
     }
 
     #[test]
@@ -3888,7 +3893,7 @@ mod tests {
         let trees = MeshTrees::default();
         let picker = Picker::new(&model).with_trees(&trees);
         assert_eq!(trees.len(), 40);
-        until("every tree", || trees.ready() == 40);
+        until("every tree", || trees.waiting() == 0);
         let got: Vec<_> = pixels
             .iter()
             .map(|px| picker.pick(&pr, size, *px))
