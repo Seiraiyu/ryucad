@@ -4609,6 +4609,10 @@ fn a_board_crossing_search_is_within_its_bar() {
 /// the RP2040's QFN as one band, `--ends free`, a dry run through a warm
 /// daemon, worst of five, under 2 s. The two-net band with its entries
 /// and exits is timed and printed; the design set no bar for it.
+///
+/// Its middle is at 16.5, not round 2's 16.08: since ryueda 16.K (#2385)
+/// USB's two lanes are as wide as the board's `pair.width`, 0.3 mm, so the
+/// band is 2.65 mm wide, not 2.0, and would meet C9/1 there.
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -4645,9 +4649,9 @@ fn the_round_2_band_is_within_its_bar() {
         "--net",
         "swclk",
         "--through",
-        "19.6,16.08",
+        "19.6,16.5",
         "--through",
-        "29.3,16.08",
+        "29.3,16.5",
         "--layer",
         "bottom",
         "--ends",

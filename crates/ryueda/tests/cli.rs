@@ -17664,9 +17664,9 @@ fn the_round_2_band_is_one_command() {
         &nets,
         &[
             "--through",
-            "19.6,16.08",
+            "19.6,16.5",
             "--through",
-            "29.3,16.08",
+            "29.3,16.5",
             "--layer",
             "bottom",
             "--ends",
@@ -17675,13 +17675,21 @@ fn the_round_2_band_is_one_command() {
             "b",
         ],
     ));
-    assert_eq!(v["pitch_nm"]["value"], 300_000, "{v}");
+    // USB's lanes at the board's `pair.width`, 0.3 mm (ryueda 16.K, #2385),
+    // set the pitch; round 2's 16.08 would put the wider band on C9/1.
+    assert_eq!(v["pitch_nm"]["value"], 400_000, "{v}");
     assert_eq!(v["pitch_nm"]["source"], "rules", "{v}");
     let lanes = v["lanes"].as_array().unwrap();
     assert_eq!(lanes.len(), 7, "{v}");
     for (k, (l, net)) in lanes.iter().zip(nets).enumerate() {
         assert_eq!(l["net"], net, "{v}");
-        let want = 16_980_000 - 300_000 * k as i64;
+        let want = 17_700_000 - 400_000 * k as i64;
+        let width = if net.starts_with("usb") {
+            300_000
+        } else {
+            200_000
+        };
+        assert_eq!(l["tracks"][0]["track"]["width_nm"], width, "{v}");
         let pts = l["tracks"][0]["track"]["points"].as_array().unwrap();
         assert_eq!(pts.len(), 2, "{v}");
         for q in pts {
@@ -17700,6 +17708,43 @@ fn the_round_2_band_is_one_command() {
         .collect();
     assert_eq!(errors.len(), 1, "{errors:?}");
     assert_eq!(errors[0]["code"], "drc_pair_gap", "{errors:?}");
+    // Where round 2 laid it, at 16.08, the wider band meets C9: refused,
+    // naming its width and the rule that sets it.
+    let e = p.fails(
+        &lanes_args(
+            &nets,
+            &[
+                "--through",
+                "19.6,16.08",
+                "--through",
+                "29.3,16.08",
+                "--layer",
+                "bottom",
+                "--ends",
+                "free",
+                "--dry-run",
+            ],
+        ),
+        "route_blocked",
+        1,
+    );
+    assert_eq!(
+        e["message"],
+        format!(
+            "nothing legal goes round {id}:C9/1; the band is 2.65 mm wide, 7 lanes 0.4 mm apart \
+             centre to centre, set by usb_dp at 0.3 mm (board pair.width) beside usb_dm at \
+             0.3 mm (board pair.width)"
+        )
+    );
+    let band = &e["details"]["band"];
+    assert_eq!(band["width_nm"], 2_650_000, "{e}");
+    assert_eq!(band["pitch_nm"]["pair"], json!(["usb_dp", "usb_dm"]), "{e}");
+    assert_eq!(
+        band["lanes"][0],
+        json!({"net": "usb_dp", "width_nm": 300_000, "rule": "board pair.width"}),
+        "{e}"
+    );
+    assert_eq!(band["lanes"][6]["width_nm"], 200_000, "{e}");
     // How an agent carries on: an end of the band to its pad.
     p.ok(&[
         "board",

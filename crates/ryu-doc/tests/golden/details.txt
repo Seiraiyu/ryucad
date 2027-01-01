@@ -1867,6 +1867,7 @@ route_blocked exit 1 "Route blocked"
   width obj When `--width` is under what the net's rules ask on every layer (ryueda 16.K): `{given_nm, least_nm, rule}`, `rule` the level that sets the least (`board pair.width`, `class:usb`).
   net str The lane's net, when `board lanes` was refused (ryueda 24.B).
   part str Which part of that lane: `entry`, `band` or `exit` (ryueda 24.B).
+  band obj When `board lanes`' band was refused (ryueda 16.K): `{width_nm, pitch_nm, lanes: [{net, width_nm, rule}]}`, `width_nm` the whole band's, `rule` what sets each lane's width (`board pair.width`, `preset:jlc-4l`, `--width`).
 
 route_ambiguous exit 1 "Route ambiguous"
   by str The obstacle, by its board reference.
@@ -1875,6 +1876,7 @@ route_ambiguous exit 1 "Route ambiguous"
   fix str What settles it.
   net str The lane's net, when `board lanes` was refused (ryueda 24.B).
   part str Which part of that lane: `entry`, `band` or `exit` (ryueda 24.B).
+  band obj When `board lanes`' band was refused (ryueda 16.K): `{width_nm, pitch_nm, lanes: [{net, width_nm, rule}]}`, `width_nm` the whole band's, `rule` what sets each lane's width (`board pair.width`, `preset:jlc-4l`, `--width`).
 
 route_no_room exit 1 "Route no room"
   blocked_by str What blocked the nearest candidate.
@@ -1883,6 +1885,7 @@ route_no_room exit 1 "Route no room"
   allowed arr The layers that rule routes the net on (ryueda 16.F).
   net str The lane's net, when `board lanes` was refused (ryueda 24.B).
   part str Which part of that lane: `entry`, `band` or `exit` (ryueda 24.B).
+  band obj When `board lanes`' band was refused (ryueda 16.K): `{width_nm, pitch_nm, lanes: [{net, width_nm, rule}]}`, `width_nm` the whole band's, `rule` what sets each lane's width (`board pair.width`, `preset:jlc-4l`, `--width`).
 
 route_net_mismatch exit 1 "Route net mismatch"
   anchor str The anchor.
@@ -1894,6 +1897,7 @@ route_crosses exit 1 "Route crosses"
   fix str What would resolve it.
   net str The lane's net, when `board lanes` was refused (ryueda 24.B).
   part str Which part of that lane: `entry`, `band` or `exit` (ryueda 24.B).
+  band obj When `board lanes`' band was refused (ryueda 16.K): `{width_nm, pitch_nm, lanes: [{net, width_nm, rule}]}`, `width_nm` the whole band's, `rule` what sets each lane's width (`board pair.width`, `preset:jlc-4l`, `--width`).
   pairs arr The nets whose lanes would cross, two by two (`board lanes`, ryueda 24.B).
 
 board_layer_empty exit 1 "Board layer empty"

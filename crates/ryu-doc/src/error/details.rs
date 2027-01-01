@@ -2000,6 +2000,7 @@ details! {
         key("width", Obj, "When `--width` is under what the net's rules ask on every layer (ryueda 16.K): `{given_nm, least_nm, rule}`, `rule` the level that sets the least (`board pair.width`, `class:usb`)."),
         key("net", Str, "The lane's net, when `board lanes` was refused (ryueda 24.B)."),
         key("part", Str, "Which part of that lane: `entry`, `band` or `exit` (ryueda 24.B)."),
+        key("band", Obj, "When `board lanes`' band was refused (ryueda 16.K): `{width_nm, pitch_nm, lanes: [{net, width_nm, rule}]}`, `width_nm` the whole band's, `rule` what sets each lane's width (`board pair.width`, `preset:jlc-4l`, `--width`)."),
     ],
     RouteAmbiguous => [
         key("by", Str, "The obstacle, by its board reference."),
@@ -2008,6 +2009,7 @@ details! {
         key("fix", Str, "What settles it."),
         key("net", Str, "The lane's net, when `board lanes` was refused (ryueda 24.B)."),
         key("part", Str, "Which part of that lane: `entry`, `band` or `exit` (ryueda 24.B)."),
+        key("band", Obj, "When `board lanes`' band was refused (ryueda 16.K): `{width_nm, pitch_nm, lanes: [{net, width_nm, rule}]}`, `width_nm` the whole band's, `rule` what sets each lane's width (`board pair.width`, `preset:jlc-4l`, `--width`)."),
     ],
     RouteNoRoom => [
         key("blocked_by", Str, "What blocked the nearest candidate."),
@@ -2016,12 +2018,14 @@ details! {
         key("allowed", Arr, "The layers that rule routes the net on (ryueda 16.F)."),
         key("net", Str, "The lane's net, when `board lanes` was refused (ryueda 24.B)."),
         key("part", Str, "Which part of that lane: `entry`, `band` or `exit` (ryueda 24.B)."),
+        key("band", Obj, "When `board lanes`' band was refused (ryueda 16.K): `{width_nm, pitch_nm, lanes: [{net, width_nm, rule}]}`, `width_nm` the whole band's, `rule` what sets each lane's width (`board pair.width`, `preset:jlc-4l`, `--width`)."),
     ],
     RouteCrosses => [
         key("by", Str, "The track the new copper crosses, by its board reference."),
         key("fix", Str, "What would resolve it."),
         key("net", Str, "The lane's net, when `board lanes` was refused (ryueda 24.B)."),
         key("part", Str, "Which part of that lane: `entry`, `band` or `exit` (ryueda 24.B)."),
+        key("band", Obj, "When `board lanes`' band was refused (ryueda 16.K): `{width_nm, pitch_nm, lanes: [{net, width_nm, rule}]}`, `width_nm` the whole band's, `rule` what sets each lane's width (`board pair.width`, `preset:jlc-4l`, `--width`)."),
         key("pairs", Arr, "The nets whose lanes would cross, two by two (`board lanes`, ryueda 24.B)."),
     ],
     RouteNetMismatch => [
