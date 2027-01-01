@@ -456,6 +456,8 @@ impl<'a> Builds<'a> {
 
     /// Part `part` as loaded and its rebuild, if the project loads.
     fn rebuilt(&mut self, part: &str) -> Option<(crate::doc::project::Part, PartResult)> {
+        let began = std::time::Instant::now();
+        let _add = Add(began);
         let id = Id::parse(part, "part").ok()?;
         let s = self.session()?;
         let p = s.project().parts.get(&id)?.clone();
@@ -485,10 +487,39 @@ pub(crate) fn diagnose_with(session: &mut Session, only: Option<&[Id]>) -> Vec<I
     diagnose_in(&mut builds)
 }
 
+/// Scratch.
+struct Add(std::time::Instant);
+impl Drop for Add {
+    fn drop(&mut self) {
+        let ns = self.0.elapsed().as_nanos() as u64;
+        SESSION_NS.fetch_add(ns, std::sync::atomic::Ordering::Relaxed);
+    }
+}
+static SESSION_NS: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+struct Lap(std::time::Instant);
+impl Lap {
+    fn new() -> Self {
+        SESSION_NS.store(0, std::sync::atomic::Ordering::Relaxed);
+        Self(std::time::Instant::now())
+    }
+    fn lap(&mut self, what: &str) {
+        use std::io::Write;
+        let ms = self.0.elapsed().as_millis();
+        let held = SESSION_NS.swap(0, std::sync::atomic::Ordering::Relaxed) / 1_000_000;
+        if let Some(p) = std::env::var_os("ZZ_STAGES")
+            && let Ok(mut f) = fs::OpenOptions::new().append(true).create(true).open(p)
+        {
+            let _ = writeln!(f, "STAGE {what}: {ms} ms, rebuilds {held} ms");
+        }
+        self.0 = std::time::Instant::now();
+    }
+}
+
 /// Every issue, rebuilding through `builds`.
 fn diagnose_in(builds: &mut Builds) -> Vec<Issue> {
     let root = builds.root;
     let mut issues = Vec::new();
+    let mut lap = Lap::new();
     if let Some(name) = cloud_folder(root) {
         issues.push(issue(
             "cloud_sync_folder",
@@ -553,30 +584,50 @@ fn diagnose_in(builds: &mut Builds) -> Vec<Issue> {
         diagnose_part(builds, part, unit, &project, &mut issues);
     }
     drop(stage);
+    lap.lap("parts");
     let asked: Vec<&str> = part_ids
         .iter()
         .copied()
         .filter(|p| builds.asked(p))
         .collect();
     diagnose_assemblies(builds, &asked, &mut issues);
+    lap.lap("assemblies");
     diagnose_inserts(builds, &mut issues);
+    lap.lap("inserts");
     diagnose_followed(builds, &asked, &mut issues);
+    lap.lap("followed");
     diagnose_unused(root, &mut issues);
+    lap.lap("unused");
     diagnose_items(&mut issues, root);
+    lap.lap("items");
     diagnose_imports(root, &part_ids, unit, &mut issues);
+    lap.lap("imports");
     diagnose_fonts(root, &part_ids, &mut issues);
+    lap.lap("fonts");
     diagnose_annotations(root, &mut issues);
+    lap.lap("annotations");
     diagnose_measures(root, &mut issues);
+    lap.lap("measures");
     diagnose_templates(root, &mut issues);
+    lap.lap("templates");
     diagnose_placements(root, &mut issues);
+    lap.lap("placements");
     diagnose_pdm(root, manifest.as_ref(), &part_ids, &mut issues);
+    lap.lap("pdm");
     diagnose_deps(builds, manifest.as_ref(), &mut issues);
+    lap.lap("deps");
     diagnose_materials(root, &part_ids, &mut issues);
+    lap.lap("materials");
     diagnose_drawing_lint(root, &mut issues);
+    lap.lap("drawing_lint");
     diagnose_hole_standards(root, &mut issues);
+    lap.lap("hole_standards");
     diagnose_components(root, &mut issues);
+    lap.lap("components");
     diagnose_releases(root, &mut issues);
+    lap.lap("releases");
     diagnose_git(root, &mut issues);
+    lap.lap("git");
     issues
 }
 
