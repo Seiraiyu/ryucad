@@ -628,6 +628,26 @@ impl<L: Layout> Repo<L> {
         Ok(out)
     }
 
+    /// The product's files the index holds settled in the folder `prefix`
+    /// of the work tree (`""`, or ending in `/`), by path relative to it.
+    pub fn staged_in(&self, prefix: &str) -> Result<BTreeMap<String, Vec<u8>>> {
+        use gix::index::entry::Stage;
+        let mut out = BTreeMap::new();
+        let Ok(index) = self.repo.open_index() else {
+            return Ok(out);
+        };
+        for e in index.entries() {
+            let path = e.path(&index).to_string();
+            if let Some(rel) = path.strip_prefix(prefix)
+                && e.stage() == Stage::Unconflicted
+                && L::project_file(rel)
+            {
+                out.insert(rel.to_owned(), self.read(e.id)?);
+            }
+        }
+        Ok(out)
+    }
+
     /// Every folder with the product's manifest in the commit `id` (hex),
     /// relative to the work tree: `""`, or ending in `/`.
     pub fn projects_at(&self, id: &str) -> Result<Vec<String>> {

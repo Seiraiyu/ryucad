@@ -1494,6 +1494,70 @@ fn a_folder_both_sides_moved_the_project_from_holds_no_change() {
     }
 }
 
+/// #2894: one side moved the project and the other added a part, which Git
+/// leaves in the old folder with no conflict. The merge commits as ever,
+/// its hook saying so; `merge status` warns of it, whichever side is merged
+/// into which, and calls the merge clean. Moved into the project, it is
+/// warned of no more.
+#[test]
+fn a_part_added_where_a_moved_project_was_is_a_warning() {
+    for (onto, branch) in [("main", "move"), ("move", "main")] {
+        let r = Repo::new("cad");
+        r.ryucad(&["part", "create", "pin"]);
+        r.ryucad(&["git", "install"]);
+        r.commit("base");
+        r.git(&["checkout", "-q", "-b", "move"]);
+        r.git(&["mv", "cad", "mech"]);
+        r.commit("move");
+        r.git(&["checkout", "-q", "main"]);
+        r.ryucad(&["part", "create", "bolt"]);
+        r.commit("a bolt");
+        r.git(&["checkout", "-q", onto]);
+        let bolt = "parts/bolt/part.json";
+        let left = format!("../cad/{bolt}");
+        // Stopped before the commit, to ask.
+        r.git(&["merge", "-q", "--no-commit", "--no-ff", branch]);
+        let mech = at(&r, "mech");
+        let v = mech.ryucad(&["merge", "status"]);
+        assert_eq!(v["clean"], true, "{onto}: {v}");
+        assert_eq!(v["conflicts"], json!([]));
+        let w = v["warnings"].as_array().unwrap();
+        assert_eq!(w.len(), 1, "{v}");
+        assert_eq!(w[0]["code"], "merge_files_left");
+        assert_eq!(w[0]["details"]["files"], json!([left]));
+        // Put in the project, there is nothing to say.
+        fs::create_dir_all(mech.root.join("parts/bolt")).unwrap();
+        r.git(&["mv", &format!("cad/{bolt}"), &format!("mech/{bolt}")]);
+        let v = mech.ryucad(&["merge", "status"]);
+        assert!(v.get("warnings").is_none(), "{v}");
+        // The merge as people make it commits, and says so.
+        r.git(&["merge", "--abort"]);
+        let text = r.git(&["merge", "--no-edit", "--no-ff", branch]);
+        assert!(text.contains(&left), "{onto}: {text}");
+        assert!(r.top.join("cad").join(bolt).is_file());
+        let (_, head) = r.git_status(&["rev-parse", "-q", "--verify", "MERGE_HEAD"]);
+        assert_eq!(head, "", "the merge committed");
+    }
+}
+
+/// #2894: a file left unmerged where a moved project was (#2886), then
+/// staged there as it is, no longer unmerged: its change still isn't in
+/// the project, until someone makes it there.
+#[test]
+fn a_change_staged_where_a_moved_project_was_is_a_warning() {
+    let r = moved();
+    merge_following_nothing(&r, "move");
+    r.git(&["add", "-A"]);
+    let mech = at(&r, "mech");
+    let v = mech.ryucad(&["merge", "status"]);
+    assert_eq!(v["clean"], true, "{v}");
+    let left = json!([format!("../cad/{PROPERTIES}")]);
+    assert_eq!(v["warnings"][0]["details"]["files"], left, "{v}");
+    mech.ryucad(&["props", "set", "pin", "number=100-2"]);
+    let v = mech.ryucad(&["merge", "status"]);
+    assert!(v.get("warnings").is_none(), "{v}");
+}
+
 /// An imported file one side changed and the other moved with the project
 /// is shown by its hashes: it may be many megabytes.
 #[test]

@@ -462,6 +462,7 @@ class Code(str, Enum):
     ANNOTATE_CONFLICT = "annotate_conflict"
     GITATTRIBUTES_MISSING = "gitattributes_missing"
     GIT_DRIVERS_MISSING = "git_drivers_missing"
+    MERGE_FILES_LEFT = "merge_files_left"
     NON_CANONICAL = "non_canonical"
     UNKNOWN_FILE = "unknown_file"
     MODEL_ORPHANED = "model_orphaned"
@@ -1260,6 +1261,7 @@ EXIT: dict[Code, int] = {
     Code.ANNOTATE_CONFLICT: 1,
     Code.GITATTRIBUTES_MISSING: 1,
     Code.GIT_DRIVERS_MISSING: 1,
+    Code.MERGE_FILES_LEFT: 1,
     Code.NON_CANONICAL: 1,
     Code.UNKNOWN_FILE: 1,
     Code.MODEL_ORPHANED: 1,
