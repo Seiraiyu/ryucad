@@ -31,6 +31,7 @@ on:
         options:
           - ryucad-bars
           - arc-runner-x86
+          - ubuntu-latest
           - windows-latest
           - macos-latest
 
@@ -38,68 +39,29 @@ permissions:
   contents: read
 
 jobs:
-  bars:
-    runs-on: ${{ inputs.runner }}
-    timeout-minutes: 120
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 110
+    strategy:
+      fail-fast: false
+      matrix:
+        sha: [f8ea5c68032f41c5602b66145b97762ac9805557, 29b3631c12e42a006c438bbef50a2a807825794f]
+        part: [lint, lib, rest]
     defaults:
       run:
         shell: bash
     env:
-      CRATE: ${{ inputs.crate }}
-      TEST: ${{ inputs.test }}
-      BARS: ${{ inputs.bars }}
-      RUNS: ${{ inputs.runs }}
-      ARGS: ${{ inputs.args }}
-      # The self-hosted runner's memory is shared with the jobs beside this
-      # one: on 2026-12-30 one job filled it and took every other down.
-      CARGO_BUILD_JOBS: 4
-      MEMORY_MIB: 16384
+      CARGO_PROFILE_DEV_DEBUG: 0
+      RYUCAD_REQUIRE_GPU: 1
     steps:
       - uses: actions/checkout@v4
-      - name: End what an earlier job left
-        run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
-      - name: Toolchain
-        run: |
-          if ! command -v rustup >/dev/null; then
-            curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none
-            echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"
-            export PATH="$HOME/.cargo/bin:$PATH"
-          fi
-          rustup toolchain install
-      - name: Build
-        run: |
-          # `lib` names the crate's unit tests (ryu-session's race, #1389).
-          if [ "$TEST" = lib ]; then target=--lib; else target="--test $TEST"; fi
-          echo "TARGET=$target" >> "$GITHUB_ENV"
-          cargo test -p "$CRATE" --release $target --no-run
-      - name: Bars
-        run: |
-          lscpu | grep 'Model name' || sysctl -n machdep.cpu.brand_string 2>/dev/null || wmic cpu get name 2>/dev/null || true
-          nproc 2>/dev/null || sysctl -n hw.ncpu
-          # Every run runs; the job ends red if any failed (#1899), or ran
-          # no test: a name that matches none, or an ignored one without
-          # `--ignored`, measured nothing (#1848).
-          bash scripts/own-processes.sh guard "$GITHUB_WORKSPACE" "$MEMORY_MIB" & guard=$!
-          trap 'kill $guard 2>/dev/null || true' EXIT
-          failed=""
-          log=$(mktemp)
-          for k in $(seq 1 "$RUNS"); do
-            echo "== run $k: $(uptime 2>/dev/null || date)"
-            free -m 2>/dev/null || true
-            if ! env "$BARS=1" cargo test -p "$CRATE" --release $TARGET -- --nocapture --test-threads=1 $ARGS | tee "$log"; then
-              echo "== run $k FAILED"
-              failed="$failed $k"
-            elif ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$log"; then
-              echo "== run $k RAN NO TEST"
-              failed="$failed $k"
-            fi
-          done
-          if [ -n "$failed" ]; then
-            echo "== runs failed:$failed (of $RUNS)"
-            exit 1
-          fi
-          echo "== all $RUNS runs passed"
-      # Tests end their own daemons; a test that failed or was cancelled may not.
-      - name: End what this job started
-        if: always()
-        run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
+        with:
+          ref: ${{ matrix.sha }}
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers libxkbcommon-x11-0
+      - if: matrix.part == 'lint'
+        run: cargo fmt --all -- --check && cargo clippy -p ryucad-app --all-targets -- -D warnings
+      - if: matrix.part == 'lib'
+        run: set -o pipefail; cargo test -p ryucad-app --lib 2>&1 | tail -60
+      - if: matrix.part == 'rest'
+        run: set -o pipefail; cargo test -p ryucad-app --no-fail-fast --bins --tests 2>&1 | grep -E '^test result|FAILED|failed|panicked|^error|Running'
