@@ -386,3 +386,103 @@ fn another_projects_release_is_inserted_at_its_newest_label() {
     assert_eq!(u["inserts"][0]["part"], "enc", "{u}");
     assert_eq!(u["inserts"][0]["label"], "A", "{u}");
 }
+
+/// The top face of cylinder `solid` of `part`, by name: the plane facing up.
+fn top_face(dir: &Path, cache: &Path, part: &str, solid: &str) -> String {
+    let v = ok(dir, cache, &["inspect", part, solid]);
+    v["bodies"][0]["faces"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|f| {
+            let sign = if f["reversed"] == true { -1.0 } else { 1.0 };
+            f["surface"]["type"] == "plane"
+                && f["surface"]["frame"]["z"][2].as_f64().unwrap() * sign > 0.5
+        })
+        .map(|f| f["name"].as_str().unwrap().to_owned())
+        .unwrap()
+}
+
+/// An update whose new release lacks a mate's face says so in its dry run,
+/// naming the release by its structured revision (#2848): the window asks
+/// this before it writes, and its tests skip where nothing can draw.
+#[test]
+fn an_update_that_breaks_a_mate_answers_its_dry_run() {
+    let top = tempfile::tempdir().unwrap();
+    let cache = top.path().join("machine");
+    let (lib, product) = (top.path().join("fasteners"), top.path().join("rig"));
+    repo(&lib, &cache);
+    ok(&lib, &cache, &["part", "create", "p"]);
+    for (id, height) in [("base", "height=5"), ("boss", "height=8")] {
+        ok(
+            &lib,
+            &cache,
+            &[
+                "feature", "add", "p", "cylinder", "--id", id, "--param", "radius=3", "--param",
+                height,
+            ],
+        );
+    }
+    ok(&lib, &cache, &["props", "set", "p", "number=B-6"]);
+    commit(&lib, "p");
+    release(&lib, &cache, "p");
+
+    repo(&product, &cache);
+    ok(&product, &cache, &["deps", "add", &url(&lib)]);
+    ok(&product, &cache, &["part", "create", "frame", "--assembly"]);
+    for id in ["b", "c"] {
+        ok(
+            &product,
+            &cache,
+            &[
+                "feature",
+                "add",
+                "frame",
+                "instance",
+                "--id",
+                id,
+                "--of",
+                "fasteners:p",
+                "--rev",
+                "A",
+            ],
+        );
+    }
+    let face = top_face(&lib, &cache, "p", "boss");
+    let side = |i: &str| format!("frame/{i}/boss/{face}");
+    ok(
+        &product,
+        &cache,
+        &[
+            "feature",
+            "add",
+            "frame",
+            "mate",
+            "--id",
+            "m",
+            "--form",
+            "planar",
+            "--a",
+            &side("b"),
+            "--b",
+            &side("c"),
+        ],
+    );
+    commit(&product, "frame");
+
+    ok(&lib, &cache, &["feature", "delete", "p", "boss"]);
+    commit(&lib, "no boss");
+    release(&lib, &cache, "p");
+
+    let v = ok(&product, &cache, &["deps", "update", "--dry-run"]);
+    assert_eq!(v["moved"].as_array().unwrap().len(), 2, "{v}");
+    let failing = v["failing"].as_array().unwrap();
+    assert_eq!(failing.len(), 1, "{v}");
+    let e = &failing[0]["error"];
+    assert_eq!(
+        (&failing[0]["feature"], &e["code"]),
+        (&json!("m"), &json!("reference_wrong_kind")),
+        "{v}"
+    );
+    assert_eq!(e["details"]["rev"]["label"], "B", "{v}");
+}

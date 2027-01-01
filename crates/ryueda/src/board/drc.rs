@@ -5465,6 +5465,10 @@ pub struct BoardCheck {
     /// The findings past [`CAP`] of a code, left out of `findings` and
     /// counted here by code (#1358).
     pub truncated: BTreeMap<String, Truncated>,
+    /// The gaps left out of `findings` because only an import's rounding
+    /// made them short (#2501), sorted: every answer that gives DRC's
+    /// verdict says them ([`BoardCheck::import_rounding`]).
+    pub rounded: Vec<Arc<Finding>>,
     /// Notes on the rules: an old code's name read as its new one
     /// (ryueda 16.B).
     pub notes: Vec<String>,
@@ -6536,6 +6540,7 @@ impl BoardCheck {
             .raw
             .iter()
             .filter(|f| cut.contains(&f.code) && !listed.contains(f.id.as_str()))
+            .filter(|f| !crate::import::rounded::is_held(&self.rules.rounded, f))
             .cloned()
             .collect();
         // As the listed ones were made: duplicates folded, then the
@@ -6656,6 +6661,56 @@ impl BoardCheck {
     pub fn waived(&self) -> usize {
         self.findings.iter().filter(|f| f.waived.is_some()).count()
             + self.truncated.values().map(|t| t.waived).sum::<usize>()
+    }
+
+    /// What DRC leaves out for an import's rounding (#2501), said: how
+    /// many gaps (of `codes`, when given), a sentence, and up to `most` of
+    /// them with their gap and rule; `truncated` counts those not listed.
+    /// `None` without any, so every other board answers as before. `most`
+    /// 0 gives the total and the sentence alone.
+    pub fn import_rounding(&self, codes: &[Code], most: usize) -> Option<Value> {
+        let of: Vec<&Arc<Finding>> = self
+            .rounded
+            .iter()
+            .filter(|f| codes.is_empty() || codes.contains(&f.code))
+            .collect();
+        let n = of.len();
+        if n == 0 {
+            return None;
+        }
+        let (gaps, each) = if n == 1 {
+            ("gap is", "it meets its rule")
+        } else {
+            ("gaps are", "each meets its rule")
+        };
+        let mut v = json!({
+            "count": n,
+            "message": format!(
+                "{n} {gaps} under the rule here only because the import rounded to whole \
+                 nanometres: {each} in the source file's own units, so DRC counts no error \
+                 for it. Change either item, its footprint or the rule and it is judged as \
+                 any other gap."
+            ),
+        });
+        if most > 0 {
+            v["gaps"] = of
+                .iter()
+                .take(most)
+                .map(|f| {
+                    json!({
+                        "id": f.id,
+                        "code": f.code,
+                        "refs": f.refs,
+                        "distance_nm": f.details["distance_nm"],
+                        "rule_nm": f.details["rule_nm"],
+                    })
+                })
+                .collect();
+            if n > most {
+                v["truncated"] = json!(n - most);
+            }
+        }
+        Some(v)
     }
 }
 
@@ -8579,6 +8634,8 @@ fn check_by(
             (p, r, None)
         }
     };
+    // Never held between edits: an edit may be to one of their items.
+    rules.rounded = Arc::new(crate::import::rounded::held(&p.imports, b, &occs));
     let lint = super::lint::prefs(p, b);
     rules.lint_asks = lint.asks();
     rules.lint_mandatory = lint.mandatories();
@@ -8816,6 +8873,7 @@ fn check_by(
         off,
         truncated,
         findings,
+        rounded,
     } = merged(&raw, &rules, &rules.file, &board, given);
     drop(merge);
     let gaps = ctx.pours.made.into_inner().expect("pour gaps");
@@ -8852,6 +8910,7 @@ fn check_by(
         necks: Default::default(),
         off,
         truncated,
+        rounded,
         notes,
         uncapped: Default::default(),
         sums: Default::default(),
@@ -8867,6 +8926,7 @@ struct Merged {
     off: Vec<String>,
     truncated: BTreeMap<String, Truncated>,
     findings: Vec<Finding>,
+    rounded: Vec<Arc<Finding>>,
 }
 
 /// The raw findings (sorted) folded, given `file`'s severities and
@@ -8883,6 +8943,21 @@ fn merged(
     let (lint, mut out): (Vec<Arc<Finding>>, Vec<Arc<Finding>>) = unique_arcs(raw)
         .into_iter()
         .partition(|f| super::lint::is_lint(f.code));
+    // Gaps only an import's rounding made short (#2501): kept in `raw`, so
+    // one is back as soon as it no longer holds.
+    // Kept apart, never dropped without a word.
+    let mut rounded = Vec::new();
+    if !rules.rounded.is_empty() {
+        (rounded, out) = out
+            .into_iter()
+            .partition(|f| crate::import::rounded::is_held(&rules.rounded, f));
+        // One whose code is off is no finding either way.
+        rounded.retain(|f| {
+            let code = json!(f.code);
+            let set = code.as_str().and_then(|c| file.severity.get(c));
+            set != Some(&super::rules::Level::Off)
+        });
+    }
     drop(uniq);
     let severing = crate::profile::stage("check.severity");
     // The board's severities (ryueda 16.A), before the waivers. A code's
@@ -8930,6 +9005,7 @@ fn merged(
         off,
         truncated,
         findings,
+        rounded,
     }
 }
 
@@ -9149,7 +9225,7 @@ pub fn delta_json(
     removed: &[&str],
     cut: bool,
 ) -> Value {
-    let v = json!({
+    let mut v = json!({
         "added": added,
         "removed": removed,
         "errors": after.errors(),
@@ -9157,6 +9233,9 @@ pub fn delta_json(
         "added_errors": added_errors(added),
         "export": if after.errors() > 0 || !whole { "refused" } else { "ok" },
     });
+    if let Some(r) = after.import_rounding(&[], 0) {
+        v["import_rounding"] = r;
+    }
     // ryueda 8.A (#1170): counts and the first five, when asked. By code,
     // every finding the totals count, not only those this write added: a
     // part still unplaced is an error the write didn't add (#1363).
@@ -9236,6 +9315,17 @@ pub fn brief(full: &Value) -> Value {
     if let Some(w) = full.get("waived") {
         out["waived"] = w.clone();
     }
+    // #2501: the total always, and the first five with the findings'.
+    if let Some(r) = full.get("import_rounding") {
+        let mut r = r.clone();
+        if let Some(l) = r["gaps"].as_array_mut()
+            && l.len() > 5
+        {
+            l.truncate(5);
+            r["truncated"] = json!(r["count"].as_u64().unwrap_or(0).saturating_sub(5));
+        }
+        out["import_rounding"] = r;
+    }
     let count = |k: &str| json!(full[k].as_array().map_or(0, Vec::len));
     if listed == "added" {
         out["added"] = pick(&full["added"]);
@@ -9308,6 +9398,9 @@ pub fn section(p: &Project) -> Vec<Value> {
                 });
                 if c.waived() > 0 {
                     v["waived"] = json!(c.waived());
+                }
+                if let Some(r) = c.import_rounding(&[], CAP) {
+                    v["import_rounding"] = r;
                 }
                 // #2769: what the cap left out of `findings`.
                 if !c.truncated.is_empty() {

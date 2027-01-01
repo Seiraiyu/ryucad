@@ -16,6 +16,16 @@ common
   class str The net class the request read: a class's refusal, whatever its code, names it.
   alias str The library alias the request read through: a library's refusal, whatever its code, names it.
   component str The library component the request read: a pinned component's refusal, whatever its code, names it.
+  feature str The feature the request read or built: a feature's refusal, whatever its code, names it.
+  sketch str The sketch the request read: a sketch's refusal, whatever its code, names it.
+  param str The request parameter that named what was refused, whatever the refusal's code.
+  reference str The reference the request read, as text: its refusal, whatever its code, names it.
+  transfer obj What was read of an imported STEP file before it was refused: its transfer report.
+  parameters any The parameters file whose fault stopped what reads it; or the parameters concerned.
+  sheet str The sheet the finding is on, or the request read.
+  refs arr What the finding is about, by reference.
+  review str The design review that holds the finding, when `check` repeats one.
+  finding any The ID of the finding concerned: a review's, when `check` repeats one.
 
 invalid_document exit 1 "Invalid document"
   entity str The entity at fault.
@@ -27,13 +37,29 @@ invalid_document exit 1 "Invalid document"
   eco str The ECO whose file is at fault.
   design str The design whose file is at fault.
   block str The block whose file is at fault (ryueda: a block laid out or drawn).
+  import str The import mapping read.
+  refusals arr The rows refused: `{row, column?, place?, message}` each.
+  row num The row at fault (0 for the file as a whole).
+  column str The column at fault.
+  place str The row's place in a tree file.
+  file str The file read.
+  constraint str The sketch constraint at fault.
+  document str The document whose file is at fault (ryuplm).
+  item str The item whose file is at fault (ryuplm).
+  names arr The dimensions missing.
+  part str The part whose file is at fault.
+  pin str The pin at fault.
+  terms arr The query terms a rule may ask of its subject.
   unreadable arr Every file of a board that can't be read, each as its own error, where nothing is made from it (ryueda).
+  instance str The instance that places the release being read.
+  insert str The insert that takes the release being read.
+  rev any The revision being read, as an object with its `label` and `project`.
 
 invalid_param exit 1 "Invalid param"
   param str The parameter at fault, by its name in the request or the file.
   from str The check finding's ID a review was asked to adopt, which no check reports now (ryueda 22.F).
   family str A component's family.
-  series str A component series in components.json.
+  series any A component series in components.json.
   datasheet str A component series' catalogue PDF, where the numbers it needs are.
   parameter str An older spelling of `param`, carried beside it.
   field str An older spelling of `param`, carried beside it.
@@ -54,7 +80,7 @@ invalid_param exit 1 "Invalid param"
   ref str An older spelling of `reference`, carried beside it.
   file str An older spelling of `path`, carried beside it.
   first str Where the clashing value was first given.
-  rev str The revision asked for.
+  rev any The revision asked for: as text, or as an object with its `label` and, for another project's, its `project`.
   annotation str The annotation at fault.
   measure str The saved measurement at fault.
   participant str The participant at fault.
@@ -93,7 +119,7 @@ invalid_param exit 1 "Invalid param"
   choice any The choice at fault.
   conflict any The conflict the choice is for.
   latest str The latest label.
-  token str The token at fault.
+  token any The token at fault, as given.
   topic str The topic at fault.
   source str The source at fault.
   library str The library at fault.
@@ -146,6 +172,42 @@ invalid_param exit 1 "Invalid param"
   net str The net at fault (`board lanes`, ryueda 24.B).
   nets arr The two neighbouring lanes' nets that need more pitch (ryueda 24.B).
   at arr The corner a band can't turn, [x, y] nm (ryueda 24.B).
+  axis arr The axis given, [x, y, z].
+  comment str The review comment at fault, by ID.
+  document str The document at fault, by ID.
+  effectivity str The effectivity given.
+  entities arr The sketch entities at fault (a form's path), or the entity types accepted (`sketch edit`).
+  constraints arr The constraint types accepted (`sketch edit`).
+  frame str The measuring frame given.
+  harness str The harness name already taken.
+  import str The import mapping read.
+  item str The item at fault, by ID or as given.
+  joint str The screw joint at fault, by ID.
+  libraries arr The part libraries accepted, beside `catalogues`.
+  media_type str The media type given.
+  model str The 3D model's path in its library.
+  number str The part number given.
+  onto any What to measure onto, as given.
+  pick any The pick at fault, as given.
+  places arr The made parts the assembly places, to check one at a time.
+  precision num The decimals asked for.
+  scheme str The numbering scheme named.
+  spec any The saved measurement's spec, as written.
+  storage str The storage given.
+  with arr The conflicts settled together with `conflict`, by one choice.
+  copy any The pattern copy at fault: its index, or its two.
+  eco str The ECO at fault, as given.
+  issue str The change request given.
+  refold str The feature that already folds it back.
+  row str The BOM row at fault, by its key.
+  sheet str The workbook's sheet at fault (`bom` as XLSX).
+  sheets arr The sheets there are.
+  cell str The workbook's cell at fault.
+  char str The character a cell can't hold, as U+XXXX.
+  length num The cell's length, in characters.
+  max num The most characters a cell holds.
+  unplaced str What the mate names that couldn't be placed.
+  suggested str A value that would do (a tapped hole's depth).
 
 duplicate_id exit 1 "Duplicate ID"
   id str The ID already taken.
@@ -162,6 +224,7 @@ duplicate_id exit 1 "Duplicate ID"
   project str The project ID taken.
   view str The view taken.
   from str The check finding's ID a review already adopted, under `id` (ryueda 22.F).
+  mpn str The manufacturer part number already in the library.
 
 not_found exit 1 "Not found"
   near arr The names nearest the one asked for (KiCad's symbols and libraries), nearest first.
@@ -219,7 +282,7 @@ not_found exit 1 "Not found"
   step any The step asked for.
   steps arr The steps there are.
   standard str The standard asked for.
-  rev str The revision asked for.
+  rev any The revision asked for: as text, or as an object with its `label` and, for another project's, its `project`.
   material str The material asked for.
   input str The input asked for.
   of str What it was looked for in.
@@ -245,6 +308,25 @@ not_found exit 1 "Not found"
   axis any The axis asked for.
   known arr The names there are, for one that matched nothing: a guide's topics.
   candidates arr The names it could mean, when it named several.
+  bus str The bus asked for.
+  channel str The signal integrity channel asked for.
+  eco str The ECO searched, by ID.
+  for str The pad asked for, by its board reference.
+  harness str The harness, or harness type, asked for.
+  joint str The screw joint asked for.
+  line str The BOM line asked for, by ID.
+  member str The harness type's member asked for.
+  name str The import asked for, by name.
+  pour str The pour asked for.
+  series str The component series searched.
+  root str The project searched, by its folder.
+  annotation str The annotation asked for.
+  a str The first thing to measure, as given (ryudfm).
+  b str The second thing to measure, as given (ryudfm).
+  connector str The connector whose parts aren't there, as text.
+  entities arr The sketch entities there are.
+  kind str The kind of the part named, when it can't hold what was asked for (`assembly`).
+  pin str The pin asked for.
 
 rebuild_failed exit 1 "Rebuild failed"
   feature str The feature that failed.
@@ -269,6 +351,9 @@ internal exit 4 "Internal error"
   moved any What was moved.
   layer str The layer at fault.
   file str An older spelling of `path`, carried beside it.
+  key str The import model's key no block declares.
+  kind str The kind of that key.
+  code str The code another ryu tool gave that this build doesn't know.
 
 app_failed exit 4 "The app didn't open its window"
   path str The app that was started.
@@ -290,6 +375,7 @@ invalid_extent exit 1 "Invalid extent"
   role str The role at fault (`axis`).
   reference str The reference it extends to.
   kernel str What ryukei said, as text.
+  length num How far the reference is along the sweep, in metres: not past the sketch's plane.
 
 reference_wrong_kind exit 1 "Reference wrong kind"
   feature str The feature whose reference it is.
@@ -306,7 +392,8 @@ reference_wrong_kind exit 1 "Reference wrong kind"
   names any The names it could take.
   axis any The axis given.
   connector str The connector, as text.
-  rev str The revision of the part it is in.
+  rev any The revision of the part it is in: `working`, or an object with the `label` and, for another project's, its `project`.
+  solids arr The solids founded there, to name instead.
 
 dependency_failed exit 1 "Dependency failed"
   feature str The feature that couldn't be built.
@@ -317,6 +404,7 @@ dependency_failed exit 1 "Dependency failed"
   view str The view it reads.
   role str The role that holds the reference, when a reference reads it.
   reference str The reference, as <part>/<feature>/<name>.
+  connector str The connector that reads it, as text.
 
 property_invalid exit 1 "Property invalid"
   property str The property at fault.
@@ -324,6 +412,7 @@ property_invalid exit 1 "Property invalid"
   value any The value given.
   missing any What is missing.
   parts arr The parts still setting it, when its declaration can't be removed.
+  item str The item it is on.
 
 operation_no_effect exit 1 "Operation no effect"
   part str The part of the feature that would change nothing.
@@ -334,6 +423,10 @@ operation_no_effect exit 1 "Operation no effect"
   side str The side kept.
   point str The point at fault.
   annotation str The annotation that would change nothing.
+  seed str The pattern seed that applied nothing.
+  instance any The pattern instance whose axis misses.
+  operation str What the feature does to its target (`cut`).
+  rev any The revision of the part it is in: `working`, or an object with the `label` and, for another project's, its `project`.
 
 feature_no_effect exit 1 "Feature no effect"
   part str The part.
@@ -372,7 +465,9 @@ label_not_found exit 1 "Label not found"
   param str The request parameter that named the label.
   item str The item whose label is missing (ryuplm).
   document str The document whose label is missing (ryuplm).
-  rev str The revision asked for, as written.
+  rev any The revision asked for: as written, or as an object with its `label` and `project`.
+  instance str The instance that places it.
+  insert str The insert that takes it.
 
 net_ambiguous exit 1 "Net ambiguous"
   reference str The net as written.
@@ -464,6 +559,9 @@ import_unsupported exit 1 "Import unsupported"
   item str The source item at fault, when one is.
   files arr The source files concerned.
   reason str What ryueda can't hold yet, when the item says it: `square_hole`, `slot_rotation`, `pad_shape`, `pad_layer`, `pad_hole` (an Altium footprint); `not_ipc2581` (an `.xml` file whose root isn't IPC-2581), `copper_count` (an IPC-2581 board of more than 32 copper layers).
+  count num The most ryueda imports of what `reason` names.
+  name str The import asked for.
+  value any The source's value ryueda doesn't know.
 
 import_dropped exit 1 "Import dropped"
   source str The source file, as the import names it.
@@ -474,12 +572,37 @@ import_dropped exit 1 "Import dropped"
   port str `bus_member_out_of_range`: the array port's name.
   entry str `bus_range`: the harness entry not joined, a range (ryueda 25.C).
   label str `bus_range`: the label of the bus it sits on.
+  count num How many were left out, when counted.
+  layer str Its layer, as the source names it.
+  nets arr The nets concerned, as the source names them.
+  pins arr The stacked pins merged.
+  at arr Where, [x, y] nm.
 
 import_rule_dropped exit 1 "Import rule dropped"
   source str The source file, as the import names it.
   item str The rule's name.
   condition str Its condition as written, when that is what ryueda can't say.
-  constraint str Its constraint, when that is what ryueda can't say.
+  constraint any Its constraint, when that is what ryueda can't say.
+  name str The rule's name, as the source gives it.
+  kind str The rule's kind in the source (`Width`, `directive`).
+  reason str Why, as a word agents branch on (`under_rule`, `drawn_gap`, `not_in_source`).
+  expression str Its scope as written.
+  clause str The clause of its condition ryueda's queries can't say.
+  severity str Its own severity, which ryueda sets by check.
+  entries arr The entries of its table ryueda can't say.
+  settings arr The settings left out of it.
+  by any What overrides it: the rules, or the one.
+  left any What of it was left out.
+  layer str The layer it was for.
+  nets arr The nets it was for.
+  parts arr The parts it was for.
+  track str The source's ID of the track that decided the value.
+  value_nm num Its value, in nanometres.
+  altium_nm num Altium's value, in nanometres.
+  kicad_nm num KiCad's value, in nanometres.
+  drawn_nm num The value as drawn, in nanometres.
+  taken_nm num The value ryueda took instead, in nanometres.
+  impedance_nets num How many nets its impedance was for.
 
 import_via_in_pad exit 1 "Import via in pad"
   source str The source file, as the import names it.
@@ -499,6 +622,8 @@ import_symbol_differs exit 1 "Import symbol differs"
   source str The source file, as the import names it.
   item str The library item, as `<library> <name>`.
   id str The ID it was imported under.
+  kind str What differs: `symbol`, `footprint` or `drill`.
+  symbol str The symbol it was compared with.
 
 import_sim_model_dropped exit 1 "Import sim model dropped"
   source str The source file, as the import names it.
@@ -528,23 +653,33 @@ import_renamed exit 1 "Import renamed"
   item str What was renamed, as the source names it.
   to str The name ryueda writes.
   names arr Every name the source gives it, when it gives several.
+  count num How many were renamed, when counted.
+  reason str Why, as a word agents branch on (`designator_reused`).
 
 import_stackup_guessed exit 1 "Import stackup guessed"
   source str The source file, as the import names it.
   copper num Its copper layers.
+  item str What was guessed (`stackup`).
+  reason str Why, as a word agents branch on (`legacy_dielectrics`).
 
 import_netlist_differs exit 1 "Import netlist differs"
   pins arr The pins (`<designator>.<pin>`) on another net than the source's.
-  source arr The source's net they were on: its pins.
+  source any The source's net they were on: its pins.
   now arr The project's net the first of them is on now: its pins; null when it is on none.
+  item str The board's net, as the source names it.
 
 import_unreadable exit 1 "Import unreadable"
   stream str The stream inside a compound file (`Comp/Data`); empty for the file itself.
   offset num Where in the stream, or the file, the fault is, in bytes.
   reason str What is wrong: `not_compound`, `corrupt`, `record`, `text`, `inflate`; an IPC-2581 file's `not_xml`, `not_ipc2581`, `too_large`, `missing`, `number`, `reference`.
+  line num The line at fault, from 1.
+  column num The column at fault.
+  item str The source item at fault (a sheet symbol).
 
 import_codepage_assumed exit 1 "Import codepage assumed"
   count num How many values held bytes outside ASCII.
+  source str The source file, as the import names it.
+  item str What was read in it (`text`).
 
 import_connection_ambiguous exit 1 "Import connection ambiguous"
   source str The source file, as the import names it.
@@ -570,6 +705,7 @@ import_feature_dropped exit 1 "Import feature dropped"
   layer str Its layer, as the source names it.
   reason str Why, as a word agents branch on (`teardrop`, `text`, `thieving`, `primitive`, `slot`).
   count num How many of the kind were left out.
+  texts arr The texts concerned: `{text, layer, why, drawing?}` each.
 
 import_via_net_inferred exit 1 "Import via net inferred"
   source str The source file, as the import names it.
@@ -593,6 +729,10 @@ dependency_project_mismatch exit 1 "Dependency project mismatch"
   got str The project ID found there.
   found str An older spelling of `got`, carried beside it.
   url str The dependency's URL.
+  part str The part whose release was being read.
+  instance str The instance that places the release being read.
+  insert str The insert that takes the release being read.
+  rev any The revision being read, as an object with its `label` and `project`.
 
 sch_label_crowded exit 1 "Sch label crowded"
   distance_nm num How far apart the two labels stand.
@@ -1165,6 +1305,7 @@ lint_mandatory exit 1 "Lint mandatory"
 
 rule_invalid exit 1 "Rule invalid"
   rule str The rule's full layered ID, when its file names one.
+  layer str The rule layer whose file it is in (`org`, `lib`, `project`, `me`).
 
 rule_overridden exit 1 "Rule overridden"
   rule str The rule whose derived instruction gave way.
@@ -1613,6 +1754,7 @@ waiver_exceeded exit 1 "Waiver exceeded"
 
 finding_not_found exit 1 "Finding not found"
   finding str The finding asked for.
+  import str The import asked for.
 
 finding_not_waivable exit 1 "Finding not waivable"
   finding str The finding asked for.
@@ -1908,6 +2050,7 @@ route_blocked exit 1 "Route blocked"
   net str The lane's net, when `board lanes` was refused (ryueda 24.B).
   part str Which part of that lane: `entry`, `band` or `exit` (ryueda 24.B).
   band obj When `board lanes`' band was refused (ryueda 16.K): `{width_nm, pitch_nm, lanes: [{net, width_nm, rule}]}`, `width_nm` the whole band's, `rule` what sets each lane's width (`board pair.width`, `preset:jlc-4l`, `--width`).
+  joins str The item of its own net the fanout would join, by board reference.
 
 route_ambiguous exit 1 "Route ambiguous"
   by str The obstacle, by its board reference.
@@ -2147,6 +2290,8 @@ drc_failed exit 1 "DRC failed"
 
 item_not_found exit 1 "Item not found"
   item str The item ID or part number asked for.
+  cause str What the search for it as a document said.
+  document_path str The document file looked for too.
 
 item_class_unknown exit 1 "Item class unknown"
   item str The item whose class it is.
@@ -2154,10 +2299,15 @@ item_class_unknown exit 1 "Item class unknown"
 part_number_unschemed exit 1 "Part number unschemed"
   item str The item whose number matches no scheme.
   value str The number.
+  document str The document whose number matches no scheme.
+  eco str The ECO whose number matches no scheme.
+  kind str What is numbered: `document` or `eco` (absent for an item).
+  schemes arr The names of the schemes of its kind.
 
 part_number_duplicate_elsewhere exit 1 "Part number duplicate elsewhere"
   item str The item whose number is taken elsewhere.
   value str The number.
+  elsewhere obj Who has the number: `{catalogue, item, path}`.
 
 item_link_duplicate exit 1 "Item link duplicate"
   item str The item whose link it is.
@@ -2172,6 +2322,8 @@ item_link_unresolved exit 1 "Item link unresolved"
   searched arr The folders searched for the project.
   folder str The folder that holds the project.
   exe str The program that couldn't be run.
+  cause obj The reader's error: its code, message and details.
+  ryueda obj ryueda's error, as it gave it.
 
 item_number_mismatch exit 1 "Item number mismatch"
   item str The item whose number it is.
@@ -2350,6 +2502,10 @@ import_conflict exit 1 "Import conflict"
   source any The value in the source (ryueda: the BLAKE3 of the source's version; null when it dropped the file).
   ours any ryueda: the BLAKE3 of the project's file now; null when it was deleted.
   taken bool ryueda: whether `--take source` took the source's version.
+  layer str ryueda: the layer of copper areas the source has and the import never wrote.
+  reason str ryueda: why, as a word agents branch on.
+  count num ryueda: how many copper areas the source has that the import never wrote.
+  paths arr ryueda: those areas' files.
 
 import_missing exit 1 "Import missing"
   item str The item the source no longer has, or whose line it lost.
@@ -2374,6 +2530,11 @@ document_not_found exit 1 "Document not found"
 
 document_bytes_missing exit 1 "Document bytes missing"
   document str The document at fault.
+  blake3 str The bytes' BLAKE3 hash.
+  size num The bytes' size.
+  storage str Where the record says they are stored (`service`).
+  missing arr The documents whose bytes nobody holds: `{id, number, blake3}` each.
+  uploaded arr The BLAKE3 hashes uploaded all the same.
 
 document_bytes_changed exit 1 "Document bytes changed"
   document str The document at fault.
@@ -2391,6 +2552,8 @@ document_too_large exit 1 "Document too large"
   document str The document at fault.
   file str The file given.
   size num The file's size, in bytes.
+  blake3 str The bytes' BLAKE3 hash.
+  service obj The service's refusal: its code, message and details.
 
 document_missing exit 1 "Document missing"
   item str The item whose record names the document.
@@ -2405,6 +2568,7 @@ document_unresolved exit 1 "Document unresolved"
 document_in_use exit 1 "Document in use"
   document str The document at fault.
   items arr The items whose records name it.
+  evidence_for arr The compliance declarations it is evidence for: `{item, number, regulation, aml?}` each.
 
 document_released exit 1 "Document released"
   document str The document at fault.
@@ -3003,6 +3167,9 @@ field_too_large exit 1 "Field too large"
   max_depth num The most ryufield takes.
   spent num The cells judged before the level that would pass the budget.
   budget num The cells a field body's sampling may judge.
+  names str The reused field whose expansion passes the limit.
+  nodes num The nodes there would be with it expanded.
+  max_nodes num The most nodes a field may hold.
 
 export_field_unsupported exit 1 "Export field unsupported"
   part str The part exported.

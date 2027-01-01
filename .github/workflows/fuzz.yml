@@ -270,6 +270,7 @@ jobs:
           [ $red = 1 ] || exit 0
           find "$finds" -type f -newer "$RUNNER_TEMP/began" | while read -r f; do
             echo "Failing input: ${f#"$PWD/"}"
+            rm -f "$RUNNER_TEMP/shown"
             RUST_LIBFUZZER_DEBUG_PATH=$RUNNER_TEMP/shown timeout 60 "$RUNNER_TEMP/$TARGET" "$f" \
               < /dev/null > /dev/null 2>&1 || true
             if [ -s "$RUNNER_TEMP/shown" ]; then head -c 20000 "$RUNNER_TEMP/shown"; echo; fi
