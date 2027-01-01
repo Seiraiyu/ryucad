@@ -212,6 +212,26 @@ fn a_stale_socket_is_replaced() {
     assert!(exited(&mut again, Duration::from_secs(10)));
 }
 
+/// #2818: the runtime folder deleted under a daemon leaves it running with
+/// no socket, and the next command starts another at the same address. The
+/// first, going idle, leaves the other's socket alone.
+#[cfg(unix)]
+#[test]
+fn a_daemon_going_idle_leaves_anothers_socket() {
+    let f = fixture();
+    let mut first = f.start(3);
+    std::fs::remove_dir_all(&f.run).unwrap();
+    assert!(f.connect().is_none());
+    let mut second = f.start(60);
+    assert!(first.try_wait().unwrap().is_none(), "both run");
+    assert!(exited(&mut first, Duration::from_secs(20)));
+    let conn = f.connect().expect("the second still answers");
+    ask(&conn, &Request::DaemonShutdown {}).unwrap();
+    assert!(exited(&mut second, Duration::from_secs(10)));
+    // And it takes its own with it.
+    assert!(!Path::new(&f.endpoint().address).exists());
+}
+
 /// Runs the CLI in the fixture's project with its runtime folder.
 fn cli(f: &Fixture, args: &[&str]) -> Value {
     let out = Command::new(cargo_bin("ryucad"))
