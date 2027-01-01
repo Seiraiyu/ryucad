@@ -25,7 +25,7 @@ jobs:
       - uses: actions/checkout@v4
         with: { path: L, ref: 9975e7eb5649af3446f00ebcb182ce07e03355b7 }
       - uses: actions/checkout@v4
-        with: { path: N, ref: 0accb777f4ffe1a21c346e131de267a0fde857bc }
+        with: { path: N, ref: df416d9fd31e5c6c3851207f507893f8ad651ead }
       - run: |
           mkdir -p bins
           for k in B L N; do
