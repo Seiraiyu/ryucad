@@ -6620,7 +6620,7 @@ fn figure(d: &measure::Distance, rule: Nm) -> String {
 }
 
 /// [`figure`] in millimetres, with its unit: "0.098994949 mm".
-fn figure_mm(d: &measure::Distance, rule: Nm) -> String {
+pub(crate) fn figure_mm(d: &measure::Distance, rule: Nm) -> String {
     let whole = crate::textconv::mm(d.nm);
     if reads_as_kept(d, rule) {
         let under = format!("{}.{:09}", d.pm / 1_000_000_000, d.pm % 1_000_000_000);
