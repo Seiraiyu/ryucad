@@ -2046,6 +2046,114 @@ fn diff_lists_a_boards_objects_both_ways() {
     }
 }
 
+/// DRC lists 1,000 findings of a code (#1358). `diff --drc` compares every
+/// finding all the same, a design review's brief counts them, and one
+/// adopted in a review is still reported once the list leaves it out
+/// (#2853).
+#[test]
+fn findings_past_drcs_cap_neither_appear_nor_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    let board = breakout_in_git(&top, &run);
+    let ok = |args: &[&str]| -> Value {
+        let (c, v) = ryueda(&board, &run, false, args);
+        assert_eq!(c, 0, "{args:?}: {v}");
+        v["result"].clone()
+    };
+    let commit = |m: &str| {
+        git(&top, &["add", "-A"]);
+        git(&top, &["commit", "-qm", m]);
+    };
+    // Holes under the least drill, off the board: an error each.
+    let holes = |name: &str, n: i64, y: i64| {
+        let ops: Vec<Value> = (0..n)
+            .map(|i| {
+                json!({
+                    "at": [-5_000_000 - (i % 50) * 1_000_000, y + (i / 50) * 1_000_000],
+                    "drill": "0.3",
+                    "id": format!("{name}{i:04}"),
+                })
+            })
+            .collect();
+        std::fs::write(board.join("holes.json"), json!(ops).to_string()).unwrap();
+        ok(&[
+            "board",
+            "hole",
+            "add",
+            "main",
+            "--ops",
+            "@holes.json",
+            "--allow-errors",
+            "--brief",
+        ]);
+        std::fs::remove_file(board.join("holes.json")).unwrap();
+    };
+    // The drill findings `board drc` lists, in its order.
+    let listed = || -> Vec<String> {
+        let (_, v) = ryueda(&board, &run, false, &["board", "drc", "main"]);
+        v["error"]["details"]["report"]["findings"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{v}"))
+            .iter()
+            .filter(|f| f["code"] == "drc_drill")
+            .map(|f| f["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let drill = |l: &Value| -> usize {
+        l.as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "drc_drill")
+            .count()
+    };
+    ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    commit("board");
+    holes("h", 1_000, 0);
+    let last = listed().pop().unwrap();
+    ok(&["review", "record", "add", "--id", "r1", "--board", "main"]);
+    ok(&[
+        "review", "record", "finding", "r1", "--from", &last, "--board", "main",
+    ]);
+    commit("as many as DRC lists");
+    // Thirty more, listed first: thirty of the old ones are left out.
+    holes("a", 30, 30_000_000);
+    let now = listed();
+    assert_eq!(now.len(), 1_000);
+    assert!(!now.contains(&last), "the adopted one is past the cap");
+
+    let d = ok(&["diff", "--board", "main", "--drc"])["boards"][0]["drc"].clone();
+    assert_eq!(drill(&d["appeared"]), 30, "{d}");
+    assert_eq!(drill(&d["gone"]), 0, "{d}");
+    assert!(d.get("truncated").is_none(), "{d}");
+    // Past the cap itself, the answer says how many it leaves out.
+    let d =
+        ok(&["diff", "--from", "HEAD~1", "--board", "main", "--drc"])["boards"][0]["drc"].clone();
+    assert_eq!(drill(&d["appeared"]), 1_000);
+    assert_eq!(
+        d["truncated"]["appeared"]["drc_drill"], 30,
+        "{}",
+        d["truncated"]
+    );
+    assert!(d["truncated"].get("gone").is_none(), "{}", d["truncated"]);
+
+    let shown = ok(&["review", "record", "show", "r1"]);
+    assert_eq!(shown["findings"][0]["cleared"], false, "{shown}");
+    let b = ok(&["review", "brief", "--board", "main"]);
+    let list = b["board"]["drc"].as_array().unwrap().len() as u64;
+    assert_eq!(b["board"]["truncated"]["drc_drill"], 30);
+    let past: u64 = b["board"]["truncated"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|n| n.as_u64().unwrap())
+        .sum();
+    assert_eq!(b["coverage"]["board"]["drc"]["findings"], list + past);
+}
+
 /// `board scene --compare` marks the working board against a revision,
 /// both ways (plan 14.B): R1 moved since the commit is `moved`, with its
 /// old place a ghost and a leader; `--rev` and `working` are refused.
