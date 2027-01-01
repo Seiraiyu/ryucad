@@ -658,7 +658,8 @@ fn answer_once(
                 // error is refused, nothing kept, unless --allow-errors;
                 // with it, the answer lists what was let through.
                 let found = if crate::guard::judges(method) {
-                    crate::guard::violations(&boards)
+                    let found = crate::guard::violations(&boards);
+                    crate::guard::made(session, &boards, found)
                 } else {
                     Vec::new()
                 };

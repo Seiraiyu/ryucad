@@ -31583,6 +31583,161 @@ fn a_mandatory_rules_errors_are_judged_past_the_cap() {
     assert_eq!(mandatory(&v["drc"]["added"]), [z], "{v}");
 }
 
+/// A row of five overlapping 1 mm holes on a bare board, `a1` to `a5`, each
+/// overlapping the next: one error. Answers its ID.
+fn a_row_of_holes(p: &Pair) -> String {
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "40,30", "--id", "main",
+    ]);
+    let ops: Vec<Value> = (0..5_i64)
+        .map(|i| json!({"at": [5_000_000 + i * 900_000, 5_000_000], "drill": "1", "id": format!("a{}", i + 1)}))
+        .collect();
+    let ops = json!(ops).to_string();
+    let v = p.ok(&[
+        "board",
+        "hole",
+        "add",
+        "main",
+        "--ops",
+        &ops,
+        "--allow-errors",
+    ]);
+    assert_eq!(
+        hole_spacing(&v["drc"]["added"]),
+        [row(&[1, 2, 3, 4, 5])],
+        "{v}"
+    );
+    v["drc"]["added"][0]["id"].as_str().unwrap().to_owned()
+}
+
+/// What each `drc_hole_spacing` of a list of findings names.
+fn hole_spacing(findings: &Value) -> Vec<Value> {
+    (findings.as_array().unwrap().iter())
+        .filter(|f| f["code"] == "drc_hole_spacing")
+        .map(|f| f["refs"].clone())
+        .collect()
+}
+
+fn row(n: &[u8]) -> Value {
+    json!(
+        n.iter()
+            .map(|n| format!("main:hole/a{n}"))
+            .collect::<Vec<_>>()
+    )
+}
+
+/// #2922: deleting an item of a larger error is no new error, though what
+/// is left of it is a finding of its own; DRC says what is left as before.
+#[test]
+fn deleting_part_of_an_error_goes_through() {
+    let p = Pair::breakout();
+    a_row_of_holes(&p);
+    let v = p.ok(&["board", "hole", "delete", "main", "a5"]);
+    assert_eq!(
+        hole_spacing(&v["drc"]["added"]),
+        [row(&[1, 2, 3, 4])],
+        "{v}"
+    );
+    assert!(v.get("allowed").is_none(), "{v}");
+    // One old error falls into two: both are left of it.
+    p.ok(&[
+        "board",
+        "hole",
+        "add",
+        "main",
+        "--at",
+        "8.6,5",
+        "--drill",
+        "1",
+        "--id",
+        "a5",
+        "--allow-errors",
+    ]);
+    let v = p.ok(&["board", "hole", "delete", "main", "a3"]);
+    let two = [row(&[1, 2]), row(&[4, 5])];
+    assert_eq!(hole_spacing(&v["drc"]["added"]), two, "{v}");
+}
+
+/// #2922: what is left is judged by what the write put on the board, too:
+/// an item it added or moved into the trouble is its own error, one it put
+/// elsewhere isn't.
+#[test]
+fn an_error_made_while_deleting_part_of_another_is_refused() {
+    let p = Pair::breakout();
+    a_row_of_holes(&p);
+    let delete = |id: &str| json!({"method": "board.hole.delete", "params": {"board": "main", "holes": [id]}});
+    let add = |id: &str, x: &str| json!({"method": "board.hole.add", "params": {"board": "main", "at": [x, "5"], "drill": "1", "id": id}});
+    let batch = |ops: Value| p.write("board/b.json", &ops.to_string());
+    // Another bad hole in the deleted one's stead, at the row's other end.
+    batch(json!([delete("a5"), add("z1", "4.1")]));
+    p.fails(&["batch", "b.json"], "route_blocked", 1);
+    // `a2` moved off `a1` and nearly onto `a3`: of fewer holes, and deeper.
+    batch(json!([delete("a2"), add("a2", "6.7")]));
+    p.fails(&["batch", "b.json"], "route_blocked", 1);
+    // `a5` moved clear of the row: what is left was there.
+    batch(json!([delete("a5"), add("a5", "20")]));
+    p.ok(&["batch", "b.json"]);
+}
+
+/// #2922 with copper: a track that shorts two nets is deleted though the
+/// third stays shorted, and one moved that still shorts is refused.
+#[test]
+fn a_short_loses_a_track_but_a_moved_one_is_judged() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "40,30", "--id", "main",
+    ]);
+    let track = |id: &str, net: &str, a: [&str; 2], b: [&str; 2]| json!({"id": id, "net": net, "layer": "top", "width": "0.2", "path": [a, b]});
+    let ops = json!([
+        track("t1", "sda", ["10", "10"], ["20", "10"]),
+        track("t2", "scl", ["15", "5"], ["15", "15"]),
+        track("t3", "rail:gnd", ["17", "5"], ["17", "15"]),
+    ])
+    .to_string();
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "main",
+        "--ops",
+        &ops,
+        "--allow-errors",
+    ]);
+    // `t1` drawn back from ground's track, still across `scl`'s.
+    p.fails(
+        &[
+            "board", "track", "edit", "main", "t1", "--path", "10,10", "16,10",
+        ],
+        "route_blocked",
+        1,
+    );
+    p.ok(&["board", "track", "delete", "main", "t3"]);
+    // The last two nets come apart.
+    p.ok(&["board", "track", "delete", "main", "t2"]);
+}
+
+/// #2922: a waiver holds one finding, by its ID. Once the finding is gone
+/// the waiver is unused, and what is left of it is an error nobody waived.
+#[test]
+fn what_is_left_of_a_waived_error_is_not_waived() {
+    let p = Pair::breakout();
+    let id = a_row_of_holes(&p);
+    p.ok(&["board", "waive", "main", &id, "--reason", "seeded"]);
+    let v = p.ok(&["board", "hole", "delete", "main", "a5"]);
+    let left = (v["drc"]["added"].as_array().unwrap().iter())
+        .find(|f| f["code"] == "drc_hole_spacing")
+        .unwrap();
+    assert_eq!(left["refs"], row(&[1, 2, 3, 4]), "{v}");
+    assert_eq!(left["waived"], Value::Null, "{v}");
+    let e = p.fails(&["board", "drc", "main"], "check_failed", 1);
+    let codes: Vec<&Value> = (e["details"]["report"]["findings"].as_array().unwrap())
+        .iter()
+        .map(|f| &f["code"])
+        .collect();
+    assert!(codes.contains(&&json!("waiver_unused")), "{e}");
+    assert!(codes.contains(&&json!("drc_hole_spacing")), "{e}");
+}
+
 /// ryueda 25.B (#2053): board text goes on a copper layer the board has,
 /// through the direct path and the daemon alike.
 #[test]
