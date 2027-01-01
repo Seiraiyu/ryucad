@@ -1,0 +1,27 @@
+name: review-probe
+on: {push: {branches: [scratch/review-2765-probe]}}
+permissions: {contents: read}
+jobs:
+  bins:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy: {fail-fast: false, matrix: {v: ["main:1db0cf2a66c251b191cf60a9a17c6d58b671e5a3", "pr:643695892b92d1fa2b80821757b6e7ef38245a7c"]}}
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: |
+          V="${{ matrix.v }}"; git fetch -q origin ${V#*:}; git checkout -q -f ${V#*:}
+          cargo build --release -p ryueda; mkdir out; cp target/release/ryueda out/ryueda-${V%%:*}; echo "NAME=${V%%:*}" >> $GITHUB_ENV
+      - uses: actions/upload-artifact@v4
+        with: {name: "bin-${{ env.NAME }}", path: out}
+      - name: pinned KiCad boards
+        run: |
+          sh scripts/fetch-import-corpus.sh --no-kicad > /tmp/f.log 2>&1 || tail -5 /tmp/f.log
+          mkdir res; for p in target/import-corpus/*/PROJECT; do n=$(basename $(dirname $p)); w=/tmp/w/$n; mkdir -p $w; pro=$(cat $p)
+            ( cd $w; B=$GITHUB_WORKSPACE/out/ryueda-$NAME; timeout 1500 $B import design "$pro" > i.json 2> i.err; b=$(ls */boards boards 2>/dev/null | grep -v : | head -1)
+              timeout 900 $B board drc "$b" > d.json 2> d.err; timeout 900 $B import check > c.json 2>c.err
+              P=$(ls -d */boards/* boards/* 2>/dev/null | head -1); mkdir -p $GITHUB_WORKSPACE/res/$n; cp i.json d.json c.json *.err $GITHUB_WORKSPACE/res/$n/; cp $P/board.json $GITHUB_WORKSPACE/res/$n/
+              grep -l '"outline": {' $P/drawings/* > $GITHUB_WORKSPACE/res/$n/outlined.txt; find . -name '*.json' -path '*boards*' | sort | xargs sha256sum > $GITHUB_WORKSPACE/res/$n/hashes.txt; tail -c 300 i.err ) ; done; ls -la res/*| head -50
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with: {name: "res-${{ env.NAME }}", path: res}
