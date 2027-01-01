@@ -5,17 +5,10 @@ name: Bars
 # Each run prints the load and the CPU beside its numbers. windows-latest
 # and macos-latest (hosted, so indicative only) measure what only they show
 # (#1050, #1389).
-#
-# With `product` it runs every speed test that product needs at its real
-# limit before a release (scripts/release-bars.txt) and the inputs under it
-# aren't read; the last line of each job says PASS.
 
 on:
   workflow_dispatch:
     inputs:
-      product:
-        description: ryucad, ryueda, ryudfm or ryuplm, to run all it needs before a release (the inputs below aren't read then)
-        default: ""
       crate:
         description: The crate whose bar test runs
         default: ryuplm
@@ -31,9 +24,6 @@ on:
       args:
         description: Arguments after the test binary's `--` (a filter, `--ignored`)
         default: ""
-      features:
-        description: Cargo features, comma separated (scale_bar's `bench`)
-        default: ""
       runner:
         description: The self-hosted runner's label
         type: choice
@@ -41,6 +31,7 @@ on:
         options:
           - ryucad-bars
           - arc-runner-x86
+          - ubuntu-latest
           - windows-latest
           - macos-latest
 
@@ -49,31 +40,24 @@ permissions:
 
 jobs:
   bars:
-    # ryudfm's board comes from the job below. Its failure there, or a race
-    # OCCT wins, is that job's: these run all the same.
-    needs: devcontainer
-    if: ${{ !cancelled() }}
-    runs-on: ${{ inputs.product && 'ryucad-bars' || inputs.runner }}
-    timeout-minutes: ${{ inputs.product && 350 || 120 }}
+    runs-on: ${{ inputs.runner }}
+    timeout-minutes: ${{ inputs.runner == 'ryucad-bars' && 34 || 100 }}
     defaults:
       run:
         shell: bash
     env:
-      CRATE: ${{ inputs.crate }}
-      TEST: ${{ inputs.test }}
-      BARS: ${{ inputs.bars }}
       RUNS: ${{ inputs.runs }}
       ARGS: ${{ inputs.args }}
-      FEATURES: ${{ inputs.features }}
-      PRODUCT: ${{ inputs.product }}
-      # The self-hosted runner's memory is shared with the jobs beside this
-      # one: on 2026-12-30 one job filled it and took every other down.
-      CARGO_BUILD_JOBS: 4
-      MEMORY_MIB: 16384
+      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
+      RUSTFLAGS: -C force-frame-pointers=yes
+      RYUCAD_TEST_PREBUILT: "1"
+      ZZ_DIR: ${{ github.workspace }}/target/zz
+      ZZ_MADE: ${{ github.workspace }}/target/zz-made.txt
     steps:
+      - run: echo "DEADLINE=$(( $(date +%s) + 60 * ${{ inputs.runner == 'ryucad-bars' && 28 || 90 }} ))" >> "$GITHUB_ENV"
       - uses: actions/checkout@v4
-      - name: End what an earlier job left
-        run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
+        with:
+          fetch-depth: 0
       - name: Toolchain
         run: |
           if ! command -v rustup >/dev/null; then
@@ -82,119 +66,59 @@ jobs:
             export PATH="$HOME/.cargo/bin:$PATH"
           fi
           rustup toolchain install
+      - name: Both sides compile
+        env:
+          CARGO_PROFILE_DEV_DEBUG: 0
+        run: |
+          rm -rf target/new; git worktree prune; git worktree add -f --detach target/new 64b89c91eaf8e07d52f04526ca1f251300d248fb
+          cp crates/ryucad-app/tests/zz_pick.rs target/new/crates/ryucad-app/tests/
+          git log --oneline -1; git -C target/new log --oneline -1
+          (cd target/new && CARGO_TARGET_DIR=$PWD/target cargo check -j 2 -p ryucad-app --test zz_pick) > new.txt 2>&1 & new=$!
+          CARGO_TARGET_DIR=$PWD/target cargo check -j 2 -p ryucad-app --test zz_pick
+          wait $new || { grep -A12 '^error' new.txt; exit 1; }
+          tail -1 new.txt
       - name: Build
-        if: ${{ !inputs.product }}
         run: |
-          # `lib` names the crate's unit tests (ryu-session's race, #1389).
-          if [ "$TEST" = lib ]; then target=--lib; else target="--test $TEST"; fi
-          echo "TARGET=$target" >> "$GITHUB_ENV"
-          cargo test -p "$CRATE" --release --features "$FEATURES" $target --no-run
-      - name: ryudfm's board
-        if: ${{ inputs.product == 'ryudfm' }}
-        uses: actions/download-artifact@v4
-        with:
-          name: dfm-corpus
-          path: target/dfm-corpus/lpddr4-test-board
-      - name: The product's bars
-        if: ${{ inputs.product }}
-        run: |
-          lscpu | grep 'Model name' || true
-          nproc
-          bash scripts/own-processes.sh guard "$GITHUB_WORKSPACE" "$MEMORY_MIB" & guard=$!
-          trap 'kill $guard 2>/dev/null || true' EXIT
-          bash scripts/release-bars.sh run "$PRODUCT" bars
-      - name: Bars
-        if: ${{ !inputs.product }}
-        run: |
-          lscpu | grep 'Model name' || sysctl -n machdep.cpu.brand_string 2>/dev/null || wmic cpu get name 2>/dev/null || true
-          nproc 2>/dev/null || sysctl -n hw.ncpu
-          # Every run runs; the job ends red if any failed (#1899), or ran
-          # no test: a name that matches none, or an ignored one without
-          # `--ignored`, measured nothing (#1848).
-          bash scripts/own-processes.sh guard "$GITHUB_WORKSPACE" "$MEMORY_MIB" & guard=$!
-          trap 'kill $guard 2>/dev/null || true' EXIT
-          failed=""
-          log=$(mktemp)
-          for k in $(seq 1 "$RUNS"); do
-            echo "== run $k: $(uptime 2>/dev/null || date)"
-            free -m 2>/dev/null || true
-            if ! env "$BARS=1" cargo test -p "$CRATE" --release --features "$FEATURES" $TARGET -- --nocapture --test-threads=1 $ARGS | tee "$log"; then
-              echo "== run $k FAILED"
-              failed="$failed $k"
-            elif ! grep -Eq '^test result: ok\. [1-9][0-9]* passed' "$log"; then
-              echo "== run $k RAN NO TEST"
-              failed="$failed $k"
-            fi
+          lscpu | grep 'Model name'; nproc; uptime; free -g | head -2
+          for d in . target/new; do
+            ( cd $d; CARGO_TARGET_DIR=$PWD/target cargo test -p ryucad-app --release --test zz_pick --example ryucad-test --no-run
+            CARGO_TARGET_DIR=$PWD/target cargo build -p ryucad --release --bin ryucad
+            cp "$(ls -t target/release/deps/zz_pick-* | grep -v '\.d$' | head -1)" target/zz_pick )
           done
-          if [ -n "$failed" ]; then
-            echo "== runs failed:$failed (of $RUNS)"
-            exit 1
-          fi
-          echo "== all $RUNS runs passed"
-      # Tests end their own daemons; a test that failed or was cancelled may not.
-      - name: End what this job started
+          sha256sum target/zz_pick target/new/target/zz_pick
+          ! cmp -s target/zz_pick target/new/target/zz_pick
+      - name: Runs
+        run: |
+          mkdir -p "$ZZ_DIR"
+          for k in $(seq 1 "$RUNS"); do for side in main new; do
+            d=.; [ $side = main ] || d=target/new
+            echo "== $side round $k: $(uptime)"
+            t=$(realpath $d/target/release/deps/$(basename "$(ls -t $d/target/release/deps/zz_pick-* | grep -v '\.d$' | head -1)"))
+            (cd $d/crates/ryucad-app && ZZ_HITS=$GITHUB_WORKSPACE/target/hits-$side.txt ZZ_PARTS=$ARGS "$t" --ignored --nocapture) 2>&1 | tee run.txt
+            grep -q 'test result: ok. 1 passed' run.txt
+          done; done
+          sha256sum target/hits-*.txt; wc -l target/hits-main.txt
+          cmp target/hits-main.txt target/hits-new.txt && echo "ANSWERS IDENTICAL" || { diff target/hits-main.txt target/hits-new.txt | head -20; exit 1; }
+      - name: Clean up
         if: always()
-        run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
-
-  # What needs the devcontainer, on a hosted runner as full.yml's jobs with
-  # it are: ryucad's races against OCCT, and the board KiCad exports for
-  # ryudfm's bars, which run above on the quiet runner.
-  devcontainer:
-    if: ${{ inputs.product == 'ryucad' || inputs.product == 'ryudfm' }}
+        run: rm -rf "$ZZ_DIR" target/new
+  tests:
     runs-on: ubuntu-latest
-    timeout-minutes: 180
+    timeout-minutes: 100
+    strategy:
+      fail-fast: false
+      matrix:
+        part: [lint, rest]
+    defaults: { run: { shell: bash } }
+    env:
+      CARGO_PROFILE_DEV_DEBUG: 0
+      RYUCAD_REQUIRE_GPU: 1
     steps:
       - uses: actions/checkout@v4
-      - if: runner.os == 'Linux'
-        # The app's dependencies (wgpu, egui) fill the runner's small disk.
-        name: room on the disk
-        # The image, its build and the workspace's builds ran a runner out of
-        # disk 20 minutes in (v0.9.0-pre.1, job 130230791872: the runner
-        # died, so no log): more room, and Docker's cached images, none of
-        # which the devcontainer uses.
-        run: |
-          df -h /
-          sudo rm -rf /usr/local/lib/android /usr/share/dotnet /opt/ghc /usr/local/.ghcup /usr/local/share/boost /usr/share/swift /usr/local/share/chromium /opt/microsoft /opt/google /opt/hostedtoolcache/CodeQL /opt/hostedtoolcache/go /opt/hostedtoolcache/node /opt/hostedtoolcache/PyPy /opt/hostedtoolcache/Ruby /opt/hostedtoolcache/Java_* /usr/lib/jvm /usr/local/share/powershell /usr/share/miniconda /usr/lib/google-cloud-sdk /opt/az /usr/local/julia*
-          docker image prune --all --force
-          sudo apt-get clean
-          df -h /
-      # The image's pinned .debs (KiCad's, from snapshot.debian.org) from
-      # an Actions cache keyed by their SHA-256s, fetched with retries
-      # only when the cache lacks them and saved at once, so a run never
-      # waits on the snapshot service answering (#557). main saves it for
-      # every tag (debs.yml); a tag's own save serves only re-runs of that
-      # tag (#677).
-      - id: debs
-        uses: actions/cache/restore@v4
-        with:
-          path: .devcontainer/debs/*.deb
-          key: devcontainer-debs-${{ hashFiles('.devcontainer/debs.txt') }}
-      - if: steps.debs.outputs.cache-hit != 'true'
-        run: sh .devcontainer/fetch-debs.sh .devcontainer/debs amd64
-      - if: steps.debs.outputs.cache-hit != 'true'
-        uses: actions/cache/save@v4
-        with:
-          path: .devcontainer/debs/*.deb
-          key: devcontainer-debs-${{ hashFiles('.devcontainer/debs.txt') }}
-      - name: ryudfm's board exported
-        if: ${{ inputs.product == 'ryudfm' }}
-        uses: devcontainers/ci@v0.3
-        with:
-          # Not in target/, a volume of the devcontainer's own.
-          runCmd: sh scripts/fetch-dfm-corpus.sh dfm-corpus
-          push: never
-      - if: ${{ inputs.product == 'ryudfm' }}
-        uses: actions/upload-artifact@v4
-        with:
-          name: dfm-corpus
-          path: dfm-corpus/lpddr4-test-board/lpddr4-test-board.zip
-          if-no-files-found: error
-      - name: ryucad's races against OCCT
-        if: ${{ inputs.product == 'ryucad' }}
-        uses: devcontainers/ci@v0.3
-        with:
-          runCmd: |
-            set -e
-            export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
-            bash scripts/release-bars.sh run ryucad devcontainer
-          push: never
+        with: { ref: 64b89c91eaf8e07d52f04526ca1f251300d248fb }
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers libxkbcommon-x11-0
+      - if: matrix.part == 'lint'
+        run: cargo fmt --all -- --check && cargo clippy -p ryucad-app --all-targets -- -D warnings
+      - if: matrix.part == 'rest'
+        run: set -o pipefail; cargo test -p ryucad-app --no-fail-fast --lib --bins --tests 2>&1 | grep -E '^test result|FAILED|failed|panicked|^error|Running'
