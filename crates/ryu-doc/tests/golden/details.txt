@@ -1400,6 +1400,9 @@ sch_part_sourcing exit 1 "Sch part sourcing"
   mpn str Its manufacturer part number.
   supply_code str The supply finding's code, when one is carried.
 
+merge_files_left exit 1 "Merge files left"
+  files arr The files left, by path from the project (`../cad/parts/p/part.json`).
+
 board_clash exit 1 "Board clash"
   board str The board, by ID.
   finding obj The merged board's DRC finding neither side had.

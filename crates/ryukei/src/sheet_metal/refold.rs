@@ -299,7 +299,7 @@ fn run(
         .faces()
         .next()
         .map_or(Name::from_u128(0), |f| out.faces[f].name);
-    if let Some(fault) = check::check(&out).first() {
+    if let Some(fault) = check::unsound(&out).first() {
         return Err(SheetMetalError::Uncertain {
             at: fault_at(&out, fault).unwrap_or(fallback),
         });

@@ -6,10 +6,10 @@
 #![no_main]
 
 use libfuzzer_sys::fuzz_target;
-use ryukei::check::{check, check_topology};
+use ryukei::check::check_topology;
 use ryukei::name::OpKey;
 use ryukei::topo::Body;
-use ryukei_testkit::euler_script::{Bytes, Pool, start, valid_step, wild_step};
+use ryukei_testkit::euler_script::{Bytes, Pool, faults, start, valid_step, wild_step};
 
 fn exact(b: &Body) -> String {
     let mut b = b.clone();
@@ -31,7 +31,7 @@ fuzz_target!(|data: &[u8]| {
         if mode % 2 == 0 {
             if let Some(step) = valid_step(&mut b, key, &mut bytes) {
                 ryukei::pcurve::fill(&mut b).unwrap();
-                let faults = check(&b);
+                let faults = faults(&b);
                 assert!(faults.is_empty(), "after {}: {faults:?}", step.op);
             }
         } else {
