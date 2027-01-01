@@ -16,12 +16,13 @@ jobs:
         with: {name: "bin-${{ env.NAME }}", path: out}
       - name: pinned KiCad boards
         run: |
-          sh scripts/fetch-import-corpus.sh --no-kicad > /tmp/f.log 2>&1 || tail -5 /tmp/f.log
+          set +e
+          sh scripts/fetch-import-corpus.sh --no-kicad > /tmp/f.log 2>&1; tail -5 /tmp/f.log; ls target/import-corpus
           mkdir res; for p in target/import-corpus/*/PROJECT; do n=$(basename $(dirname $p)); w=/tmp/w/$n; mkdir -p $w; pro=$(cat $p)
             ( cd $w; B=$GITHUB_WORKSPACE/out/ryueda-$NAME; timeout 1500 $B import design "$pro" > i.json 2> i.err; b=$(ls */boards boards 2>/dev/null | grep -v : | head -1)
               timeout 900 $B board drc "$b" > d.json 2> d.err; timeout 900 $B import check > c.json 2>c.err
               P=$(ls -d */boards/* boards/* 2>/dev/null | head -1); mkdir -p $GITHUB_WORKSPACE/res/$n; cp i.json d.json c.json *.err $GITHUB_WORKSPACE/res/$n/; cp $P/board.json $GITHUB_WORKSPACE/res/$n/
-              grep -l '"outline": {' $P/drawings/* > $GITHUB_WORKSPACE/res/$n/outlined.txt; find . -name '*.json' -path '*boards*' | sort | xargs sha256sum > $GITHUB_WORKSPACE/res/$n/hashes.txt; tail -c 300 i.err ) ; done; ls -la res/*| head -50
+              grep -l '"outline": {' $P/drawings/* > $GITHUB_WORKSPACE/res/$n/outlined.txt; find . -name '*.json' -path '*boards*' | sort | xargs sha256sum > $GITHUB_WORKSPACE/res/$n/hashes.txt; tail -c 300 i.err ) ; done; ls -la res/* | head -50; true
       - uses: actions/upload-artifact@v4
         if: always()
         with: {name: "res-${{ env.NAME }}", path: res}
