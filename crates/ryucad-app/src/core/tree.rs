@@ -45,7 +45,7 @@ pub struct Badge {
 }
 
 impl Badge {
-    fn new(icon: &'static str, tint: Tint, tip: impl Into<String>) -> Badge {
+    pub(crate) fn new(icon: &'static str, tint: Tint, tip: impl Into<String>) -> Badge {
         Badge {
             icon,
             tint,
@@ -115,10 +115,13 @@ pub struct Row {
     /// A drawing's row: its part and ID, which choosing opens in the
     /// Drawings tile.
     pub drawing: Option<(String, String)>,
+    /// What stands at the row's right, in the Files tab: how many the top
+    /// assemblies hold, or that it is open.
+    pub side: Option<String>,
 }
 
 impl Row {
-    fn new(id: String, depth: usize, icon: &'static str, text: String) -> Row {
+    pub(crate) fn new(id: String, depth: usize, icon: &'static str, text: String) -> Row {
         Row {
             id,
             depth,
@@ -147,6 +150,7 @@ impl Row {
             body: None,
             import: None,
             drawing: None,
+            side: None,
         }
     }
 
@@ -162,7 +166,7 @@ impl Row {
     }
 
     /// Failed: a red badge, and its icon and text red.
-    fn fail(&mut self, why: &str) {
+    pub(crate) fn fail(&mut self, why: &str) {
         self.failed = true;
         self.tint = Tint::Danger;
         self.badges.push(Badge::new("x-circle", Tint::Danger, why));
@@ -434,7 +438,7 @@ fn mark_badges(m: &Mark, text: &str) -> Vec<Badge> {
 }
 
 /// An error's message, as rows say why they failed.
-fn message(e: &Value) -> String {
+pub(crate) fn message(e: &Value) -> String {
     e["message"].as_str().unwrap_or("failed").to_owned()
 }
 
@@ -830,7 +834,7 @@ pub fn same_rows(kept: &[Row], fresh: &[Row], inputs: &Inputs) {
 
 /// The parts and features a merge's conflicts concern: `(part, None)`
 /// for a part's own file, `(part, Some(feature))` for a feature's.
-fn conflicted(merge: Option<&Value>) -> BTreeSet<(String, Option<String>)> {
+pub(crate) fn conflicted(merge: Option<&Value>) -> BTreeSet<(String, Option<String>)> {
     merge
         .and_then(|m| m["conflicts"].as_array())
         .into_iter()
@@ -844,7 +848,7 @@ fn conflicted(merge: Option<&Value>) -> BTreeSet<(String, Option<String>)> {
 
 /// A part's release state as badges: released, modified, proposed,
 /// obsolete.
-fn release_badges(state: &Value, text: &str) -> (Vec<Badge>, bool) {
+pub(crate) fn release_badges(state: &Value, text: &str) -> (Vec<Badge>, bool) {
     let mut out = Vec::new();
     let mut weak = false;
     match state["state"].as_str() {

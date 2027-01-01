@@ -20,6 +20,7 @@ pub mod explode;
 pub mod export;
 pub mod feed;
 pub mod feedback;
+pub mod files;
 pub mod flat;
 pub mod focus;
 pub mod geometry;
