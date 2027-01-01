@@ -218,7 +218,7 @@ impl Side {
 /// of each other all the way from the vertex are sound however they turn.
 ///
 /// Two edges an operand's face had as they are ([`Had`]) are held only to
-/// passing through each other ([`outline_passes_through`]): a cut made
+/// passing through each other ([`pass_through`]): a cut made
 /// elsewhere in a large face isn't refused for a pair of its edges that
 /// can't be told, or that only come within tolerance of each other (#2803).
 pub(crate) fn outline_crosses(
