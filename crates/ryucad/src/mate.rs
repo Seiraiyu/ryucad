@@ -113,6 +113,9 @@ pub struct Solve {
     /// What was solved, with each body where the rebuild placed it: what
     /// a preview of a drag solves again, in part ([`component_request`]).
     pub asm: ryumate::Assembly,
+    /// Whether some mates held only from a second start
+    /// (`ryumate::solve_starting_anew`, #2748).
+    pub anew: bool,
 }
 
 impl Solve {
@@ -1169,7 +1172,7 @@ pub fn settle(part: &Part, features: &mut BTreeMap<Id, Result<Output>>) -> Optio
             mated.insert(id.clone(), r);
         }
     }
-    let mut solved = match ryumate::solve(&asm) {
+    let mut solved = match ryumate::solve_starting_anew(&asm) {
         Ok(s) => s,
         Err(e) => {
             // Every value a file or a path sets was checked above, feature
@@ -1414,6 +1417,7 @@ pub fn settle(part: &Part, features: &mut BTreeMap<Id, Result<Output>>) -> Optio
         keys,
         moved,
         asm: at,
+        anew: solved.anew,
     }))
 }
 
@@ -1490,7 +1494,8 @@ impl Moved {
 /// Assembly `part` solved with `moves` applied: first with each moved
 /// instance held where it was put (fixed), as `sketch.edit` holds what it
 /// moves, then, if its mates can't hold that way, with them free from
-/// there. Writes nothing. A move that leaves mates unable to hold that
+/// there. A hold that takes a second start doesn't count: what moves then
+/// goes where it always went, free. Writes nothing. A move that leaves mates unable to hold that
 /// held before is `assembly_overconstrained`.
 pub fn after_moves(
     session: &mut crate::session::Session,
@@ -1523,7 +1528,8 @@ pub fn after_moves(
         held: true,
         moves: moves.to_vec(),
     };
-    if held.converged() {
+    let anew = held.result.solve.as_ref().is_some_and(|s| s.anew);
+    if held.converged() && !anew {
         return Ok(held);
     }
     let free = Moved {
@@ -1830,7 +1836,14 @@ fn component_request(
         for k in &roots {
             a.bodies.get_mut(k).expect("a body").fixed |= held;
         }
-        ryumate::solve(&a.component(&roots)).map_err(|e| {
+        let a = a.component(&roots);
+        // Held, from where they are only, as `after_moves` has it.
+        let solved = if held {
+            ryumate::solve(&a)
+        } else {
+            ryumate::solve_starting_anew(&a)
+        };
+        solved.map_err(|e| {
             Error::new(
                 Code::Internal,
                 format!("{}: the solver refused a component: {e}", p.id),
@@ -1851,6 +1864,7 @@ fn component_request(
         keys: s.keys.clone(),
         moved: Vec::new(),
         asm: asm.component(&roots),
+        anew: solved.anew,
     };
     if !solved.report.converged && s.report.converged {
         return Err(Error::new(
@@ -2622,6 +2636,83 @@ pub(crate) mod tests {
             occurrence_origin(&mut s, "frame", "pin"),
             [0.01, 0.006, 0.0],
         );
+    }
+
+    /// `project`'s empty assembly with a fixed `base`, a `rod` and a `far`
+    /// in it, all at the origin.
+    fn rods() -> (tempfile::TempDir, Session) {
+        let (dir, mut s) = project();
+        for i in ["base", "rod", "far"] {
+            call(
+                &mut s,
+                "feature.add",
+                json!({"part": "frame", "type": "instance", "id": i, "of": "plate",
+                       "fixed": i == "base"}),
+            )
+            .unwrap();
+        }
+        (dir, s)
+    }
+
+    /// A ball mate between points along x of two instances of `rods`.
+    fn ball(id: &str, a: (&str, &str), b: (&str, &str)) -> Value {
+        let at = |x: &str| json!({"origin": [x, "0 mm", "0 mm"]});
+        json!({"part": "frame", "type": "mate", "id": id, "form": "ball",
+               "a": format!("frame/{}", a.0), "a_offset": at(a.1),
+               "b": format!("frame/{}", b.0), "b_offset": at(b.1)})
+    }
+
+    #[test]
+    fn a_mate_half_a_turn_from_holding_is_taken_in_either_order() {
+        // The rod's 100 mm along -x is to meet the base's along x.
+        let first = ball("m1", ("base", "0 mm"), ("rod", "0 mm"));
+        let second = ball("m2", ("base", "100 mm"), ("rod", "-100 mm"));
+        let check = |s: &mut Session| {
+            let r = s.rebuilt(&id("frame")).unwrap();
+            let solve = r.solve.as_ref().unwrap();
+            assert!(solve.report.converged && !solve.stale(), "{solve:?}");
+        };
+        for order in [[&first, &second], [&second, &first]] {
+            let (_dir, mut s) = rods();
+            for m in order {
+                call(&mut s, "feature.add", m.clone()).unwrap();
+                check(&mut s);
+            }
+        }
+        // One that can't hold with the first is refused as it was.
+        let (_dir, mut s) = rods();
+        call(&mut s, "feature.add", first).unwrap();
+        let far = ball("m2", ("base", "110 mm"), ("rod", "-100 mm"));
+        let e = call(&mut s, "feature.add", far).unwrap_err();
+        assert_eq!(e.code, Code::AssemblyOverconstrained);
+        assert_eq!(e.details["conflicting"], json!([["m1", "m2"]]));
+    }
+
+    #[test]
+    fn a_move_that_could_hold_only_by_a_half_turn_solves_free_as_before() {
+        let (_dir, mut s) = rods();
+        for m in [
+            ball("m1", ("base", "0 mm"), ("rod", "0 mm")),
+            ball("m2", ("rod", "100 mm"), ("far", "100 mm")),
+        ] {
+            call(&mut s, "feature.add", m).unwrap();
+        }
+        for component in [false, true] {
+            // `far`'s point goes to -100 mm: the rod reaches it only
+            // turned half round.
+            let v = call(
+                &mut s,
+                "assembly.solve",
+                json!({"part": "frame", "component": component,
+                       "moves": [{"instance": "far", "translate": ["-200 mm", "0 mm", "0 mm"]}]}),
+            )
+            .unwrap();
+            assert_eq!(
+                (&v["converged"], &v["held"]),
+                (&json!(true), &json!(false)),
+                "{component}: {v}"
+            );
+        }
     }
 
     #[test]
