@@ -73,8 +73,11 @@ fn settle_marks(current: &Files, files: &mut Vec<FileChange>) {
         .collect();
     for id in boards {
         let path = format!("{}/{id}/{}", bf::BOARDS, bf::BOARD_FILE);
-        let at = files.iter().position(|f| f.path == path);
         let now = current.get(&path);
+        // The entry's own part of `board.json` was the mark alone: nothing of
+        // it to put back, whatever another has done to the board since.
+        files.retain(|f| f.path != path || !only_the_mark(f));
+        let at = files.iter().position(|f| f.path == path);
         if let Some(f) = at.map(|i| &mut files[i])
             && let (Some(a), Some(n)) = (&f.after, now)
             && let (Some(mut a), Some(n_read)) = (bf::read_board(a), bf::read_board(n))
@@ -121,6 +124,21 @@ fn settle_marks(current: &Files, files: &mut Vec<FileChange>) {
         files.retain(|f| f.path != path || f.before != f.after);
     }
     files.sort_by(|a, b| a.path.cmp(&b.path));
+}
+
+/// Whether a change of a `board.json` moved nothing but its mark of an
+/// outlined text (and the format that follows it).
+fn only_the_mark(f: &FileChange) -> bool {
+    use crate::board::file::read_board;
+    let (Some(b), Some(a)) = (&f.before, &f.after) else {
+        return false;
+    };
+    let (Some(mut b), Some(a)) = (read_board(b), read_board(a)) else {
+        return false;
+    };
+    let moved = b.outlined_texts != a.outlined_texts;
+    b.outlined_texts = a.outlined_texts;
+    moved && b == a
 }
 
 /// Deletes the file at `path`, and the folders under `root` that leaves

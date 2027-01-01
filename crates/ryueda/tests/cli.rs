@@ -20298,6 +20298,62 @@ fn an_undo_brings_back_the_boards_outline_mark() {
     );
 }
 
+/// #2331: an entry whose only part of `board.json` is the mark is undone,
+/// and redone, over another's change of the board: Ann deletes or rewords
+/// the last outlined text, Bob renames the board, and Ann takes hers back.
+#[test]
+fn an_undo_of_the_last_outline_keeps_anothers_change_of_the_board() {
+    for change in [
+        &["board", "drawing", "delete", "main", "rev"][..],
+        &[
+            "board",
+            "drawing",
+            "edit",
+            "main",
+            "rev",
+            "--ops",
+            r#"{"text": "REV B"}"#,
+        ],
+    ] {
+        let p = Pair::breakout();
+        p.ok(&[
+            "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+        ]);
+        let text = "board/boards/main/drawings/rev.json";
+        let j = json!({"at": [10_000_000, 5_000_000], "format": 4, "kind": "ryueda.board-drawing",
+            "layer": "silk.top", "outline": {"polygons": [[[[0, 0], [600_000, 0], [0, 900_000]]]],
+            "size_nm": [1_000_000, 1_000_000], "text": "REV A", "thickness_nm": 150_000},
+            "rotation_mdeg": 0, "size_nm": [1_000_000, 1_000_000], "text": "REV A",
+            "thickness_nm": 150_000, "type": "text"});
+        p.write(text, &(serde_json::to_string_pretty(&j).unwrap() + "\n"));
+        p.ok(&["board", "edit", "main", "--name", "Main"]);
+        let run = |args: &[&str]| {
+            let (code, v) = p.run_in(&p.daemon, "board", args);
+            assert_eq!(code, 0, "{args:?}: {v}");
+        };
+        let now = || {
+            let file = p.daemon.join("board/boards/main/board.json");
+            let b: Value = serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
+            (
+                b["name"].as_str().unwrap().to_owned(),
+                b["format"].as_u64().unwrap(),
+                b.get("outlined_texts").is_some(),
+            )
+        };
+        let as_ann: Vec<&str> = ["--as", "ann"].iter().chain(change).copied().collect();
+        run(&as_ann);
+        assert_eq!(now(), ("Main".into(), 1, false));
+        run(&["--as", "bob", "board", "edit", "main", "--name", "Bob's"]);
+        run(&["--as", "ann", "undo"]);
+        assert_eq!(now(), ("Bob's".into(), 7, true));
+        run(&["--as", "bob", "board", "edit", "main", "--name", "Again"]);
+        run(&["--as", "ann", "redo"]);
+        assert_eq!(now(), ("Again".into(), 1, false));
+        run(&["--as", "ann", "undo"]);
+        assert_eq!(now(), ("Again".into(), 7, true));
+    }
+}
+
 /// The demo's board with a text in a font of its own, or as an older
 /// ryueda read it, without the outline its file holds.
 fn demo_text(outline: bool) -> String {
