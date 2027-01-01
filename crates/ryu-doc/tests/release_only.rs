@@ -1117,88 +1117,481 @@ fn no_workflow_installs_packages_by_itself() {
     );
 }
 
-/// scripts/release-bars.txt's rows, each its eight columns.
-fn release_bars() -> Vec<Vec<String>> {
-    let text = std::fs::read_to_string(root().join("scripts/release-bars.txt")).unwrap();
+/// `text` as long as it was, its comments blank, and its strings and
+/// characters too unless `strings` stay, so braces and calls found in it
+/// are code's.
+fn blanked(text: &str, strings: bool) -> String {
+    let b = text.as_bytes();
+    let mut out = b.to_vec();
+    let mut blank = |from: usize, to: usize| {
+        for c in &mut out[from..to] {
+            if *c != b'\n' {
+                *c = b' ';
+            }
+        }
+    };
+    let word = |i: usize| b[i].is_ascii_alphanumeric() || b[i] == b'_';
+    let mut i = 0;
+    while i < b.len() {
+        let rest = &b[i..];
+        let end = if rest.starts_with(b"//") {
+            i + rest.iter().position(|c| *c == b'\n').unwrap_or(rest.len())
+        } else if rest.starts_with(b"/*") {
+            i + text[i..].find("*/").map_or(rest.len(), |n| n + 2)
+        } else {
+            let raw = b[i] == b'r' && (i == 0 || !word(i - 1) || b[i - 1] == b'b');
+            let hashes = rest[1..].iter().take_while(|c| **c == b'#').count();
+            let end = if raw && rest.get(1 + hashes) == Some(&b'"') {
+                let close = format!("\"{}", "#".repeat(hashes));
+                let from = i + hashes + 2;
+                from + text[from..].find(&close).unwrap() + close.len()
+            } else if b[i] == b'"' {
+                let mut j = i + 1;
+                while b[j] != b'"' {
+                    j += if b[j] == b'\\' { 2 } else { 1 };
+                }
+                j + 1
+            } else if rest.starts_with(b"'\\") {
+                i + 3 + rest[3..].iter().position(|c| *c == b'\'').unwrap() + 1
+            } else if b[i] == b'\'' {
+                // A character, unless it is a lifetime.
+                let c = text[i + 1..].chars().next().map_or(1, char::len_utf8);
+                if b.get(i + 1 + c) != Some(&b'\'') {
+                    i += 1;
+                    continue;
+                }
+                i + c + 2
+            } else {
+                i += 1;
+                continue;
+            };
+            if strings {
+                i = end;
+                continue;
+            }
+            end
+        };
+        blank(i, end);
+        i = end;
+    }
+    String::from_utf8(out).unwrap()
+}
+
+/// How a test is kept out of a plain `cargo test --release`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum Ignored {
+    /// It isn't (one ignored in debug builds alone runs there).
+    No,
+    Always,
+}
+
+/// A test that reads a strict switch, itself or by what it calls in its
+/// file.
+#[derive(Debug, PartialEq, Eq)]
+struct Strict {
+    name: String,
+    switch: String,
+    ignored: Ignored,
+}
+
+/// What a test file holds.
+struct Scan {
+    /// Its functions' and macros' names.
+    names: Vec<String>,
+    /// Its tests that are always ignored.
+    ignored: Vec<String>,
+    strict: Vec<Strict>,
+}
+
+/// A test file's tests that read a strict switch (`RYU…_BARS`); a `main`
+/// is one, for a target with no harness. Calls are found by name, so a test may be listed that only
+/// calls a method of a reader's name, never the other way.
+fn strict_tests(text: &str) -> Scan {
+    struct Item {
+        name: String,
+        attributes: String,
+        body: std::ops::Range<usize>,
+        switches: Vec<String>,
+    }
+    let code = blanked(text, false);
+    let said = blanked(text, true);
+    let ident = |c: char| c.is_alphanumeric() || c == '_';
+    let mut items: Vec<Item> = Vec::new();
+    for key in ["fn ", "macro_rules! "] {
+        for (at, _) in code.match_indices(key) {
+            if code[..at].ends_with(ident) {
+                continue;
+            }
+            let rest = &code[at + key.len()..];
+            let name: String = rest.chars().take_while(|c| ident(*c)).collect();
+            if name.is_empty() {
+                continue;
+            }
+            // The body opens at the first brace outside the signature's
+            // brackets; a declaration ends at a semicolon first.
+            let (mut depth, mut open) = (0, None);
+            for (i, c) in rest.char_indices() {
+                match c {
+                    '(' | '[' => depth += 1,
+                    ')' | ']' => depth -= 1,
+                    '{' if depth == 0 => {
+                        open = Some(at + key.len() + i);
+                        break;
+                    }
+                    ';' if depth == 0 => break,
+                    _ => {}
+                }
+            }
+            let Some(open) = open else { continue };
+            let mut depth = 0;
+            let close = code[open..]
+                .char_indices()
+                .find(|(_, c)| {
+                    depth += i32::from(*c == '{') - i32::from(*c == '}');
+                    depth == 0
+                })
+                .map_or(code.len(), |(i, _)| open + i);
+            let before = code[..at].rfind(['{', '}', ';']).map_or(0, |i| i + 1);
+            items.push(Item {
+                name,
+                attributes: code[before..at].split_whitespace().collect(),
+                body: open..close,
+                switches: Vec::new(),
+            });
+        }
+    }
+    for (at, _) in said.match_indices("\"RYU") {
+        let word = said[at + 1..].split('"').next().unwrap();
+        if !word.ends_with("_BARS") {
+            continue;
+        }
+        let mut inside = false;
+        for item in items.iter_mut().filter(|i| i.body.contains(&at)) {
+            inside = true;
+            if !item.switches.iter().any(|s| s == word) {
+                item.switches.push(word.to_owned());
+            }
+        }
+        assert!(inside, "{word} is read outside every function");
+    }
+    // What each item calls: the names before `(` or `!`.
+    let called: Vec<std::collections::BTreeSet<&str>> = items
+        .iter()
+        .map(|i| {
+            let body = &code[i.body.clone()];
+            body.match_indices(['(', '!'])
+                .map(|(at, _)| {
+                    let before = body[..at].trim_end();
+                    &before[before.trim_end_matches(ident).len()..]
+                })
+                .collect()
+        })
+        .collect();
+    loop {
+        let readers: Vec<(String, Vec<String>)> = items
+            .iter()
+            .filter(|i| !i.switches.is_empty())
+            .map(|i| (i.name.clone(), i.switches.clone()))
+            .collect();
+        let mut grew = false;
+        for (item, called) in items.iter_mut().zip(&called) {
+            for (name, switches) in &readers {
+                if !called.contains(name.as_str()) {
+                    continue;
+                }
+                for s in switches {
+                    if !item.switches.contains(s) {
+                        item.switches.push(s.clone());
+                        grew = true;
+                    }
+                }
+            }
+        }
+        if !grew {
+            break;
+        }
+    }
+    let strict = items
+        .iter()
+        .filter(|i| i.attributes.contains("#[test]") || i.name == "main")
+        .flat_map(|i| {
+            i.switches.iter().map(|switch| Strict {
+                name: i.name.clone(),
+                switch: switch.clone(),
+                ignored: if i.attributes.contains("#[ignore") {
+                    Ignored::Always
+                } else {
+                    Ignored::No
+                },
+            })
+        })
+        .collect();
+    let always = |i: &&Item| i.attributes.contains("#[ignore");
+    Scan {
+        ignored: items
+            .iter()
+            .filter(always)
+            .map(|i| i.name.clone())
+            .collect(),
+        names: items.into_iter().map(|i| i.name).collect(),
+        strict,
+    }
+}
+
+/// A row of scripts/release-bars.txt.
+#[derive(Debug)]
+struct Row {
+    product: String,
+    place: String,
+    package: String,
+    target: String,
+    switch: String,
+    /// The tests it names; none is the whole target.
+    tests: Vec<String>,
+    /// `--ignored`, the tests always ignored and only those, or
+    /// `--include-ignored`, all; empty, the others.
+    which: String,
+    why: String,
+}
+
+impl Row {
+    /// Whether this row runs `t`, or names it as left to a person.
+    fn covers(&self, t: &Strict) -> bool {
+        self.switch == t.switch
+            && (self.tests.is_empty() || self.tests.contains(&t.name))
+            && (self.place == "hand"
+                || match self.which.as_str() {
+                    "" => t.ignored == Ignored::No,
+                    "--ignored" => t.ignored == Ignored::Always,
+                    _ => true,
+                })
+    }
+}
+
+fn rows_of(text: &str) -> Vec<Row> {
     text.lines()
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(|l| {
-            let row: Vec<String> = l.split('|').map(|c| c.trim().to_owned()).collect();
-            assert_eq!(row.len(), 8, "release-bars.txt: {l}");
-            row
+            let c: Vec<&str> = l.split('|').map(str::trim).collect();
+            let [
+                product,
+                place,
+                package,
+                target,
+                switch,
+                _features,
+                _corpus,
+                tests,
+                why,
+            ] = c[..]
+            else {
+                panic!("release-bars.txt: not nine columns: {l}");
+            };
+            let (flags, tests): (Vec<&str>, Vec<&str>) =
+                tests.split_whitespace().partition(|w| w.starts_with("--"));
+            assert!(
+                ["", "--ignored", "--include-ignored"].contains(&flags.join(" ").as_str()),
+                "release-bars.txt: {l}"
+            );
+            Row {
+                product: product.into(),
+                place: place.into(),
+                package: package.into(),
+                target: target.into(),
+                switch: switch.into(),
+                tests: tests.into_iter().map(str::to_owned).collect(),
+                which: flags.join(" "),
+                why: why.into(),
+            }
         })
         .collect()
 }
 
-/// Every test file that reads a strict switch is among the runs a release
-/// needs (or among those left to a person, with the reason): the gate's
-/// shared runners may only warn about a time, so a file missing there is
-/// judged nowhere. And every row names a test file that reads its switch,
-/// and tests that are in it.
+/// Every test that reads a strict switch is among the runs a release
+/// needs, or among those left to a person, with the reason: the gate's
+/// shared runners may only warn about a time, so a test missing there is
+/// judged nowhere. It goes by test, so an ignored one beside others that
+/// run is seen. And every row names a target that reads its switch, and
+/// tests that are in it.
 #[test]
 fn every_strict_switch_is_run_before_a_release() {
-    let rows = release_bars();
+    let list = std::fs::read_to_string(root().join("scripts/release-bars.txt")).unwrap();
+    let rows = rows_of(&list);
+    let script = std::fs::read_to_string(root().join("scripts/release-bars.sh")).unwrap();
     let bars = workflow("bars.yml");
     let mut missing = Vec::new();
-    let mut read = 0;
+    let mut found = 0;
+    let mut targets = std::collections::BTreeMap::new();
     for (dir, package) in packages() {
+        if package == "ryu-doc" {
+            continue;
+        }
         let mut files = Vec::new();
         rust_files(&dir.join("tests"), &mut files);
         for file in files {
-            let rel = file.strip_prefix(&dir).unwrap();
-            let (Some(Target::Test(target)), _) = target_of(rel) else {
+            let text = std::fs::read_to_string(&file).unwrap();
+            let scan = strict_tests(&text);
+            let (Some(Target::Test(target)), _) = target_of(file.strip_prefix(&dir).unwrap())
+            else {
+                assert!(
+                    !text.contains(concat!("_BARS", "\"")),
+                    "{}: read a strict switch in the test's own file, where this finds the \
+                     tests that do",
+                    file.display()
+                );
                 continue;
             };
-            if package == "ryu-doc" {
-                continue;
-            }
-            let text = std::fs::read_to_string(&file).unwrap();
-            for word in text.split('"') {
-                if !(word.starts_with("RYU") && word.ends_with("_BARS")) {
-                    continue;
-                }
-                read += 1;
+            found += scan.strict.len();
+            for t in &scan.strict {
                 if !rows
                     .iter()
-                    .any(|r| r[2] == package && r[3] == target && r[4] == word)
+                    .any(|r| r.package == package && r.target == target && r.covers(t))
                 {
-                    missing.push(format!("  {package} {target} {word}"));
+                    missing.push(format!(
+                        "  {package} {target} {} ({}{})",
+                        t.name,
+                        t.switch,
+                        if t.ignored == Ignored::Always {
+                            ", ignored"
+                        } else {
+                            ""
+                        }
+                    ));
                 }
             }
+            targets.insert((package.clone(), target), (scan, text));
         }
     }
     assert!(
-        read >= 40,
-        "only {read} switches found: is the scan broken?"
+        found >= 150,
+        "only {found} strict tests found: is the scan broken?"
     );
     assert!(
         missing.is_empty(),
-        "scripts/release-bars.txt lacks these; add a row for each:\n{}",
+        "no row of scripts/release-bars.txt runs these, or names them as run by hand:\n{}",
         missing.join("\n")
     );
+    let mut unnamed = Vec::new();
     for r in &rows {
         assert!(
-            ["bars", "devcontainer", "hand"].contains(&r[1].as_str()),
+            ["bars", "devcontainer", "hand"].contains(&r.place.as_str()),
             "{r:?}"
         );
-        assert!(bars.contains(&r[0]), "bars.yml takes no product {}", r[0]);
-        let dir = packages().into_iter().find(|p| p.1 == r[2]).unwrap().0;
-        let text = std::fs::read_to_string(dir.join(format!("tests/{}.rs", r[3])))
-            .unwrap_or_else(|e| panic!("{r:?}: {e}"));
+        assert_eq!(r.place == "hand", !r.why.is_empty(), "{r:?}: the reason");
         assert!(
-            text.contains(&format!("\"{}\"", r[4])),
-            "{r:?}: never reads {}",
-            r[4]
+            bars.contains(&r.product),
+            "bars.yml takes no product {}",
+            r.product
         );
-        if r[1] == "hand" {
-            assert!(!r[7].is_empty(), "{r:?} gives no reason");
+        let (scan, text) = targets
+            .get(&(r.package.clone(), r.target.clone()))
+            .unwrap_or_else(|| panic!("{r:?}: no such test target"));
+        assert!(
+            // One left to a person by name may print a time and judge nothing.
+            scan.strict.iter().any(|t| r.covers(t)) || (r.place == "hand" && !r.tests.is_empty()),
+            "{r:?}: no strict test of it reads {}",
+            r.switch
+        );
+        for name in &r.tests {
+            assert!(scan.names.contains(name), "{r:?}: no test {name}");
+        }
+        if r.place == "hand" {
             continue;
         }
-        for name in r[7].split_whitespace().filter(|w| *w != "--ignored") {
+        // The script's judge fails on a test left ignored that no other row
+        // names, so what this run leaves out is always written down.
+        if r.tests.is_empty() && r.which.is_empty() {
+            for name in &scan.ignored {
+                if !rows.iter().any(|o| {
+                    o.package == r.package && o.target == r.target && o.tests.contains(name)
+                }) {
+                    unnamed.push(format!("  {} {} {name}", r.package, r.target));
+                }
+            }
+        }
+        // A test whose files are missing fails there rather than skip.
+        for (at, _) in text.match_indices("_REQUIRE_") {
+            let word = |c: char| c.is_ascii_uppercase() || c.is_ascii_digit() || c == '_';
+            let from = text[..at].trim_end_matches(word).len();
+            let name: String = text[from..].chars().take_while(|c| word(*c)).collect();
             assert!(
-                text.contains(&format!("fn {name}")),
-                "{r:?}: no test {name}"
+                script.contains(&format!("{name}=1")),
+                "{r:?}: scripts/release-bars.sh doesn't set {name}"
             );
         }
     }
+    assert!(
+        unnamed.is_empty(),
+        "ignored in a row that names no tests, and named by no other:\n{}",
+        unnamed.join("\n")
+    );
+}
+
+/// The scan above sees a switch through a helper and a macro, an ignored
+/// test beside one that runs, and nothing in a string or a comment.
+#[test]
+fn a_strict_test_left_out_is_found() {
+    let text = r##"
+        fn strict() -> bool { std::env::var("RYUX_BARS").is_ok() }
+        macro_rules! in_time { ($m:expr) => { assert!($m || !strict()) }; }
+        fn plain<'a>(x: &'a [u8; 2]) -> char { '}' }
+        #[test]
+        fn runs() { in_time!(true); }
+        #[test]
+        #[ignore = "a quiet machine; } by hand"]
+        fn left_out() { let s = "{"; if strict() {} }
+        #[test]
+        #[cfg_attr(IN_DEBUG, ignore = "slow")]
+        fn released() { strict(); }
+        // strict()
+        #[test]
+        fn neither() { let strict = "strict()"; plain(b"ab"); }
+    "##;
+    let Scan {
+        names,
+        ignored,
+        strict,
+    } = strict_tests(text);
+    assert_eq!(ignored, ["left_out"]);
+    assert!(names.contains(&"neither".to_owned()));
+    let t = |name: &str, ignored| Strict {
+        name: name.into(),
+        switch: "RYUX_BARS".into(),
+        ignored,
+    };
+    assert_eq!(
+        strict,
+        [
+            t("runs", Ignored::No),
+            t("left_out", Ignored::Always),
+            t("released", Ignored::No)
+        ]
+    );
+    let covered = |row: &str| -> Vec<bool> {
+        let rows = rows_of(row);
+        strict
+            .iter()
+            .map(|t| rows.iter().any(|r| r.covers(t)))
+            .collect()
+    };
+    let whole = "p | bars | c | t | RYUX_BARS | | | |";
+    assert_eq!(covered(whole), [true, false, true]);
+    assert_eq!(
+        covered("p | bars | c | t | RYUX_BARS | | | --ignored |"),
+        [false, true, false]
+    );
+    assert_eq!(
+        covered("p | bars | c | t | RYUX_BARS | | | --include-ignored |"),
+        [true; 3]
+    );
+    assert_eq!(
+        covered("p | bars | c | t | RYUX_BARS | | | left_out |"),
+        [false; 3]
+    );
+    assert_eq!(
+        covered(&format!(
+            "{whole}\np | hand | c | t | RYUX_BARS | | | left_out | why"
+        )),
+        [true; 3]
+    );
 }
