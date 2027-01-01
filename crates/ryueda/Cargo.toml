@@ -69,6 +69,7 @@ tempfile = "3"
 [dev-dependencies]
 # Stand-in programs the tests write and run (`ryu_doc::testing`).
 ryu-doc = { path = "../ryu-doc", features = ["testing"] }
+ryu-session = { path = "../ryu-session", features = ["testing"] }
 # Altium fixtures written by our own writer (ryueda 11.C).
 ryu-cfb = { path = "../ryu-cfb", features = ["testing"] }
 # Its reader of its own output, for the export's tests.

@@ -35,7 +35,7 @@ fn the_details_golden() {
 /// `crates/ryu-doc/src/error/details.rs`, never gets a line here, and
 /// declaring an old one takes its line out and this down with it (design
 /// 698, question 1014).
-const MOST: usize = 365;
+const MOST: usize = 363;
 
 #[test]
 fn the_undeclared_list_only_shrinks() {

@@ -54,8 +54,9 @@ use crate::intersect::{
 use crate::topo::{Body, EdgeId, FaceId, VertexId};
 use crate::work::{Meter, Work};
 
-/// Edges that meet themselves, in edge order, then faces that cross,
-/// overlap or can't be checked, by pair in face order.
+/// Edges that meet themselves, in edge order, flat faces whose outlines
+/// cross themselves, in face order, then faces that cross, overlap or
+/// can't be checked, by pair in face order.
 /// For a body that passes [`super::check`]. With none of these, also
 /// `NotOutward` for a solid with a curved face wound inside out, which
 /// `check` can't decide (#692).
@@ -75,6 +76,7 @@ pub fn check_intersections_with(body: &Body, work: &Work) -> Result<Vec<Fault>, 
 /// [`check_intersections`] with a meter.
 fn check_intersections_in(body: &Body, m: &Meter) -> Vec<Fault> {
     let mut faults = edges_meeting_themselves(body, m);
+    faults.extend(outlines_crossing_themselves(body, m));
     let folded = !faults.is_empty();
     faults.extend(if folded {
         check_pairs_in(body, m, |_, _| true)
@@ -143,6 +145,26 @@ fn edges_meeting_themselves(body: &Body, m: &Meter) -> Vec<Fault> {
                 Some(Fault::CannotCheck { a, b })
             }
         }
+    })
+    .into_iter()
+    .flatten()
+    .collect()
+}
+
+/// Flat faces whose outlines cross themselves, in face order, each by the
+/// first two edges that pass through each other
+/// ([`super::outline_passes_through`]): intersecting pairs of faces never
+/// compares one face's edges with each other (#2353). Only a crossing is a
+/// fault. An outline that comes within its tolerance of itself is sound,
+/// and one that can't be told is not reported.
+fn outlines_crossing_themselves(body: &Body, m: &Meter) -> Vec<Fault> {
+    let flat: Vec<FaceId> = body
+        .faces()
+        .filter(|&f| matches!(body.surfaces[body.faces[f].surface], Surface::Plane(_)))
+        .collect();
+    m.par_map(&flat, |m, &f| {
+        let edges = super::outline_passes_through(body, f, m)?;
+        Some(Fault::OutlineCrossesItself { face: f, edges })
     })
     .into_iter()
     .flatten()
@@ -1691,6 +1713,7 @@ fn fault(a: FaceId, b: FaceId, meet: &FaceMeet) -> Option<Fault> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::check::marked;
     use crate::geom::{Point3, Rigid, Vector3};
     use crate::name::OpKey;
     use crate::primitive;
@@ -1829,6 +1852,102 @@ mod tests {
             faults.iter().all(|f| matches!(f, Fault::FacesCross { .. })),
             "{faults:?}"
         );
+    }
+
+    /// A post on a quadrilateral, its corners in turn.
+    /// A post over the outline `q`, counterclockwise, its first corner but
+    /// one convex.
+    fn post_on(q: &[[f64; 2]]) -> Body {
+        let n = q.len();
+        let at = |z: f64| q.iter().map(move |&[x, y]| Point3::new(x, y, z));
+        let pts: Vec<Point3> = at(0.0).chain(at(1.0)).collect();
+        let mut faces: Vec<Vec<usize>> = vec![
+            (0..n).map(|i| (n + 2 - i) % n).collect(),
+            (n..2 * n).collect(),
+        ];
+        faces.extend((0..n).map(|i| vec![i, (i + 1) % n, n + (i + 1) % n, n + i]));
+        polyhedron(&pts, &faces.iter().map(Vec::as_slice).collect::<Vec<_>>())
+    }
+
+    /// Whether the wider rule booleans refuse by takes an outline.
+    fn met_caps(q: &[[f64; 2]]) -> bool {
+        let post = post_on(q);
+        // unmetered: a test, its fixture small and bounded
+        let m = Meter::free();
+        let flat = |f| marked::outline_crosses(&post, f, false, &|_| vec![], &m).is_some();
+        post.faces().take(2).all(flat)
+    }
+
+    fn crossed_caps(q: &[[f64; 2]]) -> usize {
+        check_intersections(&post_on(q))
+            .iter()
+            .filter(|f| matches!(f, Fault::OutlineCrossesItself { .. }))
+            .count()
+    }
+
+    /// An outline that only comes within its tolerance of itself, as one of
+    /// KiCad's models does: two tabs joined by a strip a nanometre wide. The
+    /// rule booleans refuse by takes it, but nothing of it crosses.
+    #[test]
+    fn an_outline_pinched_within_tolerance_does_not_cross() {
+        const NM: f64 = 1e-9;
+        let strip = [
+            [-1.2 * NM, 0.5],
+            [-0.2, 0.5],
+            [-0.2, 0.4],
+            [0.0, 0.4],
+            [0.0, 3.6],
+            [-0.2, 3.6],
+            [-0.2, 3.5],
+            [-1.2 * NM, 3.5],
+        ];
+        assert!(met_caps(&strip));
+        assert_eq!(crossed_caps(&strip), 0);
+        // The strip turned inside out by as little is within tolerance too.
+        let turned = strip.map(|[x, y]| [if x == -1.2 * NM { -x } else { x }, y]);
+        assert_eq!(crossed_caps(&turned), 0);
+    }
+
+    /// A corner through the side across from it: a crossing once it is
+    /// past it by more than the two edges' tolerances, 10 nm each.
+    #[test]
+    fn a_corner_through_a_side_crosses_past_the_tolerances() {
+        let through = |d: f64| crossed_caps(&[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [1.0, -d]]);
+        for d in [-1e-6, -5e-9, 0.0, 5e-9, 1.5e-8] {
+            assert_eq!(through(d), 0, "{d}");
+        }
+        for d in [2.5e-8, 1e-7, 1e-6, 1e-3] {
+            assert_eq!(through(d), 2, "{d}");
+        }
+    }
+
+    /// #2353: a flat face whose outline crosses itself, which no pair of
+    /// faces shows: here the walls cross too, and both caps are named with
+    /// the two edges that do.
+    #[test]
+    fn an_outline_that_crosses_itself_is_reported() {
+        let sound = post_on(&[[0.0, 0.0], [2.0, 0.0], [2.0, 2.0], [0.5, 0.5]]);
+        assert_eq!(check_intersections(&sound), []);
+        let bow = post_on(&[[0.0, 0.0], [2.0, 2.0], [2.0, 0.0], [0.0, 2.0]]);
+        let faults = check_intersections(&bow);
+        let caps: Vec<_> = faults
+            .iter()
+            .filter_map(|f| match f {
+                Fault::OutlineCrossesItself { face, edges } => Some((*face, *edges)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(caps.len(), 2, "{faults:?}");
+        for (f, edges) in caps {
+            let mine: Vec<EdgeId> = bow
+                .face_loops(f)
+                .flat_map(|l| bow.loop_fins(l))
+                .map(|fin| bow.fins[fin].edge)
+                .collect();
+            assert!(edges[0] != edges[1] && edges.iter().all(|e| mine.contains(e)));
+            let ends = edges.map(|e| [bow.edges[e].start, bow.edges[e].end]);
+            assert!(ends[0].iter().all(|v| !ends[1].contains(v)), "{faults:?}");
+        }
     }
 
     /// #934: a loft refused for faces crossing in its first pairs checked
