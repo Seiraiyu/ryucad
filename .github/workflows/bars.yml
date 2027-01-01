@@ -1,57 +1,307 @@
 name: Bars
 
-# Scratch, never merged: #2783 (F) against its base (B), the nine tenths of the repeated-tools set the first run left out. One machine at a time, about an hour a part.
+# Scratch, never merged: two kernels over the comparison sets, for #2522. See sets/README.md.
 on:
   workflow_dispatch:
     inputs:
-      parallel: { description: machines at once, default: "1" }
+      parallel: { description: "machines at once", default: "1" }
 
 permissions:
   contents: read
 
 env:
+  PROPTEST_RNG_SEED: "7275"
   CARGO_TERM_COLOR: never
 
 jobs:
-  build:
-    name: build both
+  kernels:
+    name: both kernels
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
         with: { path: s }
       - uses: actions/checkout@v4
-        with: { path: B, ref: a186942519d6451f374c1c0788486141a69577d2 }
+        with: { path: B, ref: 94bc74234f0ee1d3dcf458af5e198460f8264a2e }
       - uses: actions/checkout@v4
-        with: { path: F, ref: a35ad65e8a7f241de153a66d514f5c21e5d7693e }
+        with: { path: N, ref: afd104d1ba1c1063ebecadbe7dac83a8af342f55 }
       - run: |
-          mkdir -p bins
-          for k in B F; do
-            cp -r s/sets/turns s/sets/zz_mt.rs $k/crates/ryukei/tests/
-            (cd $k; rustup toolchain install; cargo test -p ryukei --release --test zz_mt --no-run)
-            cp $(ls -t $k/target/release/deps/zz_mt-* | grep -v '\.d$' | head -1) bins/${k}_mt
+          mkdir bins
+          for v in B N; do
+            cp s/sets/*.rs $v/crates/ryukei/tests/; mv $v/crates/ryukei/tests/zz_ord.rs $v/crates/ryustep/tests/; cp -r s/sets/j2 $v/crates/ryukei/tests/
+            (cd $v; rustup toolchain install
+            for f in zz_swallow zz_mt zz_meet zz_hash zz_tiny zz_rt zz_t rv44 zz_j2aim zz_j2l2 zz_sph zz_round zz_corner zz_win; do
+              n=${f#zz_}; [ $f = rv44 ] && n=rv
+              cargo test -p ryukei --release --test $f --no-run 2>$f.log || { tail -40 $f.log; echo "NO $f"; exit 1; }
+              cp $(ls -t target/release/deps/$f-* | grep -v '\.d$' | head -1) ../bins/${v}_$n
+            done
+            cargo test -p ryustep --release --test zz_ord --no-run && cp $(ls -t target/release/deps/zz_ord-* | grep -v '\.d$' | head -1) ../bins/${v}_ord)
           done
           sha256sum bins/*
+          test $(ls bins | wc -l) -eq 30
+          for f in bins/B_*; do ! cmp -s $f bins/N_${f#bins/B_} || { echo "the same program: $f"; exit 1; }; done
       - uses: actions/upload-artifact@v4
-        with: { name: bins, path: bins, retention-days: 3 }
-  sets:
-    name: ninths ${{ matrix.rest }}
-    needs: build
+        with: { name: bins, path: bins, retention-days: 5 }
+
+  p1:
+    name: part 1, tiny boxes on round bodies, near touches
+    needs: kernels
+    if: ${{ needs.kernels.result == 'success' && !cancelled() }}
     runs-on: ubuntu-latest
-    timeout-minutes: 120
-    strategy:
-      fail-fast: false
-      max-parallel: ${{ fromJSON(inputs.parallel) }}
-      matrix: { rest: [1, 2, 3, 4, 5, 6, 7, 8, 9] }
+    timeout-minutes: 200
     steps:
+      - uses: actions/checkout@v4
       - uses: actions/download-artifact@v4
-        with: { name: bins, path: bins }
-      - name: layouts that leave ${{ matrix.rest }} when divided by ten
-        timeout-minutes: 105
+        with: { name: bins, path: /tmp/s2344 }
+      - name: layouts
+        timeout-minutes: 180
         run: |
-          chmod +x bins/*; mkdir -p out; export RAYON_NUM_THREADS=1 PARTS=360 N=90000
-          seq ${{ matrix.rest }} 10 359 | xargs -P4 -I{} sh -c 'for k in B F; do PART={} bins/${k}_mt --nocapture > out/mt-$k-{} 2>&1 || echo "nonzero mt $k {}"; done'
-          cat out/mt-B-* | grep -c "^MT"; cat out/mt-F-* | grep -c "^MT"
+          cat > want <<'EOF'
+          rt @ 0
+          rt @ 1
+          rt @ 2
+          mt @ 2
+          mt @ 8
+          EOF
+          sh sets/part.sh 1
+      - if: always()
+        run: cd /tmp/s2344 && python3 $GITHUB_WORKSPACE/sets/all.py B N . && grep -a "built->refused" diff-BN.txt | head -50 || true
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: "out-${{ matrix.rest }}", path: out, retention-days: 7 }
+        with: { name: "out-1", path: /tmp/s2344/out-1, retention-days: 7 }
+
+  p2:
+    name: part 2, tiny boxes on round bodies, near touches, 2
+    needs: [kernels, p1]
+    if: ${{ needs.kernels.result == 'success' && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: bins, path: /tmp/s2344 }
+      - name: layouts
+        timeout-minutes: 180
+        run: |
+          cat > want <<'EOF'
+          rt @ 3
+          rt @ 4
+          rt @ 5
+          mt @ 14
+          mt @ 20
+          EOF
+          sh sets/part.sh 2
+      - if: always()
+        run: cd /tmp/s2344 && python3 $GITHUB_WORKSPACE/sets/all.py B N . && grep -a "built->refused" diff-BN.txt | head -50 || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "out-2", path: /tmp/s2344/out-2, retention-days: 7 }
+
+  p3:
+    name: part 3, small boxes and tangent places
+    needs: [kernels, p2]
+    if: ${{ needs.kernels.result == 'success' && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: bins, path: /tmp/s2344 }
+      - name: layouts
+        timeout-minutes: 180
+        run: |
+          cat > want <<'EOF'
+          KIND box
+          KIND sph
+          EOF
+          sh sets/part.sh 3
+      - if: always()
+        run: cd /tmp/s2344 && python3 $GITHUB_WORKSPACE/sets/all.py B N . && grep -a "built->refused" diff-BN.txt | head -50 || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "out-3", path: /tmp/s2344/out-3, retention-days: 7 }
+
+  p4:
+    name: part 4, near touches
+    needs: [kernels, p3]
+    if: ${{ needs.kernels.result == 'success' && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: bins, path: /tmp/s2344 }
+      - name: layouts
+        timeout-minutes: 180
+        run: |
+          cat > want <<'EOF'
+          mt @ 26
+          mt @ 32
+          mt @ 5
+          mt @ 11
+          mt @ 17
+          mt @ 23
+          EOF
+          sh sets/part.sh 4
+      - if: always()
+        run: cd /tmp/s2344 && python3 $GITHUB_WORKSPACE/sets/all.py B N . && grep -a "built->refused" diff-BN.txt | head -50 || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "out-4", path: /tmp/s2344/out-4, retention-days: 7 }
+
+  p5:
+    name: part 5, aimed at tangencies, near touches
+    needs: [kernels, p4]
+    if: ${{ needs.kernels.result == 'success' && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: bins, path: /tmp/s2344 }
+      - name: layouts
+        timeout-minutes: 180
+        run: |
+          cat > want <<'EOF'
+          mt @ 29
+          mt @ 35
+          KIND aim
+          EOF
+          sh sets/part.sh 5
+      - if: always()
+        run: cd /tmp/s2344 && python3 $GITHUB_WORKSPACE/sets/all.py B N . && grep -a "built->refused" diff-BN.txt | head -50 || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "out-5", path: /tmp/s2344/out-5, retention-days: 7 }
+
+  p6:
+    name: part 6, rims, tips and corners
+    needs: [kernels, p5]
+    if: ${{ needs.kernels.result == 'success' && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: bins, path: /tmp/s2344 }
+      - name: layouts
+        timeout-minutes: 180
+        run: |
+          cat > want <<'EOF'
+          KIND rv
+          KIND sw
+          KIND round
+          KIND corner
+          KIND win
+          KIND zt
+          KIND ord
+          EOF
+          sh sets/part.sh 6
+      - if: always()
+        run: cd /tmp/s2344 && python3 $GITHUB_WORKSPACE/sets/all.py B N . && grep -a "built->refused" diff-BN.txt | head -50 || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "out-6", path: /tmp/s2344/out-6, retention-days: 7 }
+
+  p7:
+    name: part 7, meets
+    needs: [kernels, p6]
+    if: ${{ needs.kernels.result == 'success' && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: bins, path: /tmp/s2344 }
+      - name: layouts
+        timeout-minutes: 180
+        run: |
+          cat > want <<'EOF'
+          meet @ 0
+          meet @ 1
+          meet @ 2
+          meet @ 3
+          meet @ 4
+          meet @ 5
+          meet @ 6
+          meet @ 7
+          meet @ 8
+          meet @ 9
+          meet @ 10
+          meet @ 11
+          EOF
+          sh sets/part.sh 7
+      - if: always()
+        run: cd /tmp/s2344 && python3 $GITHUB_WORKSPACE/sets/all.py B N . && grep -a "built->refused" diff-BN.txt | head -50 || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "out-7", path: /tmp/s2344/out-7, retention-days: 7 }
+
+  p8:
+    name: part 8, meets and held hashes
+    needs: [kernels, p7]
+    if: ${{ needs.kernels.result == 'success' && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: bins, path: /tmp/s2344 }
+      - name: layouts
+        timeout-minutes: 180
+        run: |
+          cat > want <<'EOF'
+          meet @ 12
+          meet @ 13
+          meet @ 14
+          meet @ 15
+          meet @ 16
+          meet @ 17
+          hash held @ 0
+          hash held @ 1
+          hash held @ 2
+          hash held @ 3
+          hash held @ 4
+          hash held @ 5
+          EOF
+          sh sets/part.sh 8
+      - if: always()
+        run: cd /tmp/s2344 && python3 $GITHUB_WORKSPACE/sets/all.py B N . && grep -a "built->refused" diff-BN.txt | head -50 || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "out-8", path: /tmp/s2344/out-8, retention-days: 7 }
+
+  p9:
+    name: part 9, turned and old hashes, tiny boxes on a cone
+    needs: [kernels, p8]
+    if: ${{ needs.kernels.result == 'success' && !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 200
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with: { name: bins, path: /tmp/s2344 }
+      - name: layouts
+        timeout-minutes: 180
+        run: |
+          cat > want <<'EOF'
+          hash turned @ 0
+          hash turned @ 1
+          hash turned @ 2
+          hash turned @ 3
+          hash turned @ 4
+          hash turned @ 5
+          hash old @ 0
+          hash old @ 1
+          hash old @ 2
+          hash old @ 3
+          hash old @ 4
+          hash old @ 5
+          KIND tiny
+          EOF
+          sh sets/part.sh 9
+      - if: always()
+        run: cd /tmp/s2344 && python3 $GITHUB_WORKSPACE/sets/all.py B N . && grep -a "built->refused" diff-BN.txt | head -50 || true
+      - if: always()
+        uses: actions/upload-artifact@v4
+        with: { name: "out-9", path: /tmp/s2344/out-9, retention-days: 7 }
