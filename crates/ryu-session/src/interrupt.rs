@@ -4,13 +4,14 @@
 //! to [`CANCEL_WAIT`] for its answer, or, once the request is writing, for
 //! as long as it takes (#268, #2587); the second exits at once.
 
-use crate::Product;
 use crate::job::Job;
+use crate::{Product, Serve};
 use ryu_doc::error::{Code, Error};
 use serde_json::json;
+use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 /// How long the CLI waits for a cancelled request's own answer.
 pub const CANCEL_WAIT: Duration = Duration::from_secs(5);
@@ -22,13 +23,52 @@ pub const INTERRUPTED: i32 = 130;
 /// What stderr says when the first Ctrl+C finds the request writing, and
 /// waits for it: the daemon finishes what it began whatever this process
 /// does.
-const DAEMON_WRITES: &str = "the daemon is writing the request's files and will finish; waiting for its answer (Ctrl+C again stops only the waiting)";
+const DAEMON_WRITES: &str = "the daemon is writing the request's files; waiting for it to finish, or to stop if a file saved meanwhile makes it start again (Ctrl+C again stops only the waiting)";
 /// The same for a request run in this process, which ends with it.
-const WRITES_HERE: &str = "the request is writing its files; waiting for it to finish (Ctrl+C again stops it now, and may leave only some of them changed)";
+const WRITES_HERE: &str = "the request is writing its files; waiting for it to finish, or to stop if a file saved meanwhile makes it start again (Ctrl+C again stops it now, and may leave only some of them changed)";
 
-/// The cancel the first Ctrl+C sends: it answers whether the request had
-/// begun writing, so a cancel no longer stops it.
-pub type Cancel = Box<dyn FnOnce() -> bool + Send>;
+/// How long a Ctrl+C waits before it asks the daemon again to cancel a
+/// request that hadn't reached it.
+const ASK_AGAIN: Duration = Duration::from_millis(50);
+
+/// What a cancel found of its request.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Found {
+    /// Nothing: it is still on its way to the daemon, or has its answer.
+    Nothing,
+    /// It runs, and is cancelled.
+    Running,
+    /// It had begun writing, so a cancel no longer stops it.
+    Writing,
+}
+
+/// The cancel the first Ctrl+C sends, again while it finds [`Found::Nothing`].
+pub type Cancel = Box<dyn FnMut() -> Found + Send>;
+
+/// The cancel of the agent `name`'s request `token` in the daemon of the
+/// project at `root`, on a connection of its own.
+pub fn in_daemon<P: Serve>(root: PathBuf, name: Option<String>, token: String) -> Cancel {
+    Box::new(
+        move || match crate::client::cancel::<P>(&root, name.as_deref(), &token) {
+            Ok(v) if v["writing"] == true => Found::Writing,
+            Ok(v) if v["cancelled"] == true => Found::Running,
+            _ => Found::Nothing,
+        },
+    )
+}
+
+/// Has `cancel` ask until it finds its request or the asking is `over`, and
+/// says what it found: one that came before the daemon had the request
+/// isn't lost (#2591, #2768).
+pub(crate) fn ask_until(cancel: &mut Cancel, over: impl Fn() -> bool) -> Found {
+    loop {
+        let found = cancel();
+        if found != Found::Nothing || over() {
+            return found;
+        }
+        std::thread::sleep(ASK_AGAIN);
+    }
+}
 
 /// What Ctrl+C does in this process now. One for the whole process, as its
 /// handler is: a request that reached no daemon runs here, and Ctrl+C is
@@ -39,6 +79,8 @@ struct State {
     /// How many requests it has been for: a wait for an earlier one's
     /// answer ends nothing once another took its place.
     installed: u64,
+    /// How many of a daemon's answers have come.
+    answered: u64,
     cancel: Option<Cancel>,
     here: Option<Here>,
 }
@@ -54,6 +96,7 @@ struct Here {
 static STATE: Mutex<State> = Mutex::new(State {
     count: 0,
     installed: 0,
+    answered: 0,
     cancel: None,
     here: None,
 });
@@ -81,7 +124,10 @@ pub fn in_process<P: Product>(token: &str, participant: &str, method: &str, pret
     };
     let cancel = move || {
         flag.store(true, Ordering::SeqCst);
-        writing.load(Ordering::SeqCst)
+        match writing.load(Ordering::SeqCst) {
+            true => Found::Writing,
+            false => Found::Running,
+        }
     };
     set(Box::new(cancel), Some(here), pretty);
     job
@@ -92,11 +138,16 @@ pub fn in_process<P: Product>(token: &str, participant: &str, method: &str, pret
 pub fn writing<P: Product>() {
     let mut s = state();
     s.installed += 1;
-    s.cancel = Some(Box::new(|| true));
+    s.cancel = Some(Box::new(|| Found::Writing));
     s.here = Some(Here {
         product: P::NAME,
         writing: Arc::new(AtomicBool::new(true)),
     });
+}
+
+/// A daemon has answered the request: it is cancelled no more.
+pub(crate) fn answered() {
+    state().answered += 1;
 }
 
 fn set(cancel: Cancel, here: Option<Here>, pretty: bool) {
@@ -152,23 +203,43 @@ fn stopped(product: &str) -> String {
 /// Sends the cancel installed last, and waits for its answer no longer
 /// than [`CANCEL_WAIT`] unless the request is writing.
 fn send(pretty: bool) {
-    let (cancel, mine, here) = {
+    let (cancel, mine, answered, here) = {
         let mut s = state();
-        (s.cancel.take(), s.installed, s.here.clone())
+        (s.cancel.take(), s.installed, s.answered, s.here.clone())
     };
-    if cancel.is_some_and(|c| c()) {
-        eprintln!(
-            "{}",
-            if here.is_some() {
-                WRITES_HERE
-            } else {
-                DAEMON_WRITES
-            }
-        );
+    let writes = match here {
+        Some(_) => WRITES_HERE,
+        None => DAEMON_WRITES,
+    };
+    // One in this process is found at once: it hasn't begun, and must not.
+    let (mut cancel, found) = match cancel {
+        Some(mut c) => {
+            let found = c();
+            (Some(c), found)
+        }
+        None => (None, Found::Running),
+    };
+    if found == Found::Writing {
+        eprintln!("{writes}");
         return;
     }
+    let (since, wait) = (Instant::now(), cancel_wait());
+    // On a thread of its own, so that a second Ctrl+C is heard meanwhile.
     std::thread::spawn(move || {
-        std::thread::sleep(cancel_wait());
+        if found == Found::Nothing
+            && let Some(cancel) = &mut cancel
+        {
+            let over = || {
+                let s = state();
+                since.elapsed() >= wait || (s.installed, s.answered) != (mine, answered)
+            };
+            if ask_until(cancel, over) == Found::Writing {
+                eprintln!("{writes}");
+                return;
+            }
+        }
+        drop(cancel);
+        std::thread::sleep(wait.saturating_sub(since.elapsed()));
         // Held, so no other request takes this one's place meanwhile.
         let s = state();
         if s.installed != mine {
@@ -223,6 +294,7 @@ mod tests {
     use std::io::{BufRead, BufReader, Read};
     use std::path::Path;
     use std::process::{Child, Command, Stdio};
+    use std::sync::mpsc;
 
     const CHILD: &str = "RYU_SESSION_TEST_INTERRUPT_CHILD";
 
@@ -234,7 +306,11 @@ mod tests {
             return;
         };
         let daemon_writes = what == "daemon";
-        install(Box::new(move || daemon_writes), false);
+        let found = match daemon_writes {
+            true => Found::Writing,
+            false => Found::Running,
+        };
+        install(Box::new(move || found), false);
         let job = match daemon_writes {
             true => Job::new("t", "agent", "edit", local_flag()),
             false => in_process::<Test>("t", "agent", "edit", false),
@@ -246,6 +322,59 @@ mod tests {
         }
         job.writing();
         println!("\nwritten");
+    }
+
+    /// Not a test of its own either: it interrupts itself, its request
+    /// still on its way to the daemon.
+    #[test]
+    fn the_early_interrupted() {
+        let Ok(what) = std::env::var(CHILD) else {
+            return;
+        };
+        let (asks, asked) = mpsc::channel();
+        let (late, mut n) = (what == "late", 0);
+        let cancel = move || {
+            n += 1;
+            asks.send(n).unwrap();
+            match late && n == 4 {
+                true => Found::Running,
+                false => Found::Nothing,
+            }
+        };
+        install(Box::new(cancel), false);
+        // SAFETY: a signal to this process.
+        assert_eq!(unsafe { libc::raise(libc::SIGINT) }, 0);
+        if !late {
+            // Its answer comes as the cancel does.
+            asked.recv().unwrap();
+            answered();
+        }
+        // The channel closes as the asking ends.
+        let asks = asked.iter().last();
+        println!("\nasked {asks:?}");
+    }
+
+    /// #2768: a cancel that comes before the daemon has the request is
+    /// asked again until it has it, or the request has its answer.
+    #[test]
+    fn a_cancel_before_the_daemon_has_the_request_is_asked_again() {
+        for what in ["late", "ends"] {
+            let out = Command::new(std::env::current_exe().unwrap())
+                .args([
+                    "--exact",
+                    "interrupt::tests::the_early_interrupted",
+                    "--nocapture",
+                ])
+                .env(CHILD, what)
+                .env(TEST_CANCEL_WAIT_VAR, "60000")
+                .output()
+                .unwrap();
+            let said = String::from_utf8_lossy(&out.stdout);
+            assert!(out.status.success(), "{what}: {out:?}");
+            assert!(said.contains("\nasked "), "{said}");
+            assert!(what != "late" || said.contains("asked Some(4)"), "{said}");
+            assert!(!said.contains("cancelled"), "{said}");
+        }
     }
 
     /// The child, once it pauses.

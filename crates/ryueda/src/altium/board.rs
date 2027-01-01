@@ -1620,6 +1620,9 @@ fn free_copper(
                         e[1]
                     ),
                 );
+                if let Some(piece) = super::gap::Piece::track(*a, *e, *width) {
+                    b.in_file.items.insert(key.clone(), piece);
+                }
                 let t = Track::straight(String::new(), *l, nm(*width, r), vec![pa, pb]);
                 if b.tracks.insert(key, (nr.clone(), t)).is_some() {
                     tracks.add("duplicate");
@@ -1786,6 +1789,15 @@ fn free_copper(
                         span[1]
                     ),
                 );
+                // A via whose copper differs by layer isn't judged.
+                if stack.mode == 0
+                    && let Some(piece) = super::gap::Piece::disc(*c, *diameter)
+                {
+                    b.in_file.items.insert(key.clone(), piece);
+                }
+                if let Some(piece) = super::gap::Piece::disc(*c, *hole) {
+                    b.in_file.drills.insert(key.clone(), piece);
+                }
                 let diameter_nm = nm(*diameter, r);
                 // Its stack: only layers of its span hold a diameter.
                 let (fi, ti) = (
@@ -2459,6 +2471,7 @@ fn shapes(
                         hidden: false,
                         mirrored: own,
                         justify: None,
+                        outline: None,
                     };
                     if on.is_some() {
                         if let Some(why) = drawn_here(*font, &shape) {
@@ -2776,6 +2789,7 @@ pub fn map(
         drawings: BTreeMap::new(),
         in_pours: BTreeMap::new(),
         approximate: BTreeMap::new(),
+        in_file: Default::default(),
         via_in_pad_from: None,
     };
     let refs = net_refs(doc, &occ, &design.rails);
@@ -2852,6 +2866,8 @@ pub fn map(
         }
         b.placements.insert(path.clone(), pl);
     }
+    b.in_file.read_pads(doc, &occ);
+    b.in_file.read_rules(doc);
     Ok(Mapped {
         board: b,
         footprints,
@@ -3226,6 +3242,7 @@ mod tests {
                     hidden: false,
                     mirrored: None,
                     justify: None,
+                    outline: None,
                 },
             };
             let (shape, _) = crate::board::drawing::shape(&g).unwrap();
@@ -3823,6 +3840,7 @@ mod tests {
                     hidden: false,
                     mirrored: None,
                     justify: None,
+                    outline: None,
                 },
             )
         };
@@ -4070,6 +4088,7 @@ mod tests {
             drawings: BTreeMap::new(),
             in_pours: BTreeMap::new(),
             approximate: BTreeMap::new(),
+            in_file: Default::default(),
             via_in_pad_from: None,
         }
     }

@@ -361,11 +361,12 @@ pub fn design_with(
         super::carried::of_planned(session, &name, &model, &opts, &planned, built)?
     };
     job.check()?;
-    let (findings, footprints) = super::carried::recorded(findings);
+    let (findings, footprints, rounded) = super::carried::recorded(findings);
     let rec = Record {
         findings,
         footprints,
         texts: super::areas::fates(&planned.texts),
+        rounded,
         source: model.kind,
         files,
         options: opts,
@@ -389,7 +390,7 @@ pub fn design_with(
             .collect()
     };
     let faults = if ask.dry_run {
-        let after = crate::write::proposed_with(session, &planned.writes, &blobs)?;
+        let after = crate::write::marked(session, &mut planned.writes, &blobs)?;
         let added = crate::write::added_errors(&session.project().faults(), &after.faults());
         if !added.is_empty() {
             return Err(crate::write::refused(&format!("import {name}"), &added));
@@ -577,7 +578,7 @@ pub fn update_with(
         .map(|(p, h)| (p.clone(), h.clone()))
         .collect();
     let held = session.files();
-    let now_of = |p: &str| held.get(p).map(|b| hash(b));
+    let now_of = |p: &str| held.get(p).map(|b| super::update::hash_held(p, b));
     let now: BTreeMap<String, String> = rec_text
         .keys()
         .chain(src.keys())
@@ -663,6 +664,7 @@ pub fn update_with(
             session,
             f,
             r.footprints.as_ref(),
+            &r.rounded,
             &planned,
         )?)
     } else {
@@ -670,11 +672,12 @@ pub fn update_with(
         super::carried::of_planned(session, &id, &model, &r.options, &planned, built)?
     };
     job.check()?;
-    let (findings, footprints) = super::carried::recorded(findings);
+    let (findings, footprints, rounded) = super::carried::recorded(findings);
     let rec = Record {
         findings,
         footprints,
         texts: super::areas::fates(&planned.texts),
+        rounded,
         source: r.source,
         files,
         options: Options {
@@ -719,7 +722,7 @@ pub fn update_with(
             w.put(rec_path.clone(), &rec, record::KIND);
         }
         if ask.dry_run {
-            let after = crate::write::proposed_with(session, &w, &blobs)?;
+            let after = crate::write::marked(session, &mut w, &blobs)?;
             let added_errors =
                 crate::write::added_errors(&session.project().faults(), &after.faults());
             if !added_errors.is_empty() {
@@ -1306,6 +1309,7 @@ mod tests {
             findings: None,
             footprints: None,
             texts: Default::default(),
+            rounded: Vec::new(),
             source: SourceKind::Kicad,
             files: [(
                 "../src/demo.kicad_pro".to_owned(),
@@ -1558,6 +1562,7 @@ mod tests {
                         hidden: false,
                         mirrored: None,
                         justify: None,
+                        outline: None,
                     },
                 },
             );
@@ -1902,6 +1907,7 @@ mod tests {
                         hidden: false,
                         mirrored: None,
                         justify: None,
+                        outline: None,
                     },
                 },
             );

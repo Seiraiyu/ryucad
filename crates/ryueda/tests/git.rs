@@ -608,6 +608,115 @@ fn check_against_a_revision_says_what_changed_electrically() {
     }
 }
 
+/// #2687: while an address is in conflict, its three sides' credentials
+/// are in no `git diff` and no answer, whatever form they have; nor when
+/// the manifest holds Git's own conflict markers.
+#[test]
+fn a_conflict_over_an_address_shows_no_sides_credential() {
+    // Each side's own credential: a password, a user name, and a token in
+    // a query, under a name `check` knows and under one it doesn't.
+    let url = |form: usize, side: &str| {
+        let s = format!("s3cret-{side}");
+        match form {
+            0 => format!("ssh://git:{s}@h.invalid/a.git"),
+            1 => format!("https://{s}@h.invalid/a.git"),
+            2 => format!("https://h.invalid/a.git?token={s}"),
+            3 => format!("https://h.invalid/a.git?key={s}"),
+            _ => format!("git:{s}@h.invalid:a.git"),
+        }
+    };
+    for daemon in [false, true] {
+        let dir = tempfile::tempdir().unwrap();
+        let run = dir.path().join("run");
+        let top = dir.path().join("repo");
+        let board = top.join("board");
+        std::fs::create_dir_all(&board).unwrap();
+        git(&top, &["init", "-q", "-b", "main"]);
+        assert_eq!(ryueda(&board, &run, daemon, &["init"]).0, 0);
+        assert_eq!(ryueda(&board, &run, daemon, &["git", "install"]).0, 0);
+        let at = board.join("ryueda.json");
+        let write = |side: &str| {
+            let mut m: Value = serde_json::from_slice(&std::fs::read(&at).unwrap()).unwrap();
+            m["format"] = json!(3);
+            m["libraries"] = (0..5)
+                .map(|i| {
+                    let id = format!("{i}").repeat(32);
+                    let l = json!({"path": "", "project": id, "url": url(i, side)});
+                    (format!("l{i}"), l)
+                })
+                .collect::<serde_json::Map<_, _>>()
+                .into();
+            std::fs::write(&at, serde_json::to_string_pretty(&m).unwrap() + "\n").unwrap();
+            git(&top, &["add", "-A"]);
+            git(&top, &["commit", "-q", "-m", side]);
+        };
+        write("base");
+        git(&top, &["checkout", "-q", "-b", "theirs"]);
+        write("theirs");
+        git(&top, &["checkout", "-q", "main"]);
+        write("ours");
+        let (clean, said) = git_try(&top, &[], &["merge", "--no-edit", "theirs"]);
+        assert!(!clean, "{said}");
+        let kept = std::fs::read_to_string(&at).unwrap();
+        for side in ["base", "ours", "theirs"] {
+            assert!(
+                kept.matches(&format!("s3cret-{side}")).count() >= 5,
+                "{kept}"
+            );
+        }
+        let said_by_git = |args: &[&str]| {
+            let out = git_command(&top).args(args).output().unwrap();
+            format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            )
+        };
+        for args in [
+            &["diff"][..],
+            &["diff", "HEAD"],
+            &["diff", "--base"],
+            &["diff", "--ours"],
+            &["diff", "--theirs"],
+            &["log", "-p", "--all"],
+        ] {
+            let said = said_by_git(args);
+            assert!(said.contains("credential hidden"), "{args:?}: {said}");
+            assert!(!said.contains("s3cret"), "{args:?}: {said}");
+        }
+        for args in [
+            &["merge", "status"][..],
+            &["check"],
+            &["doctor"],
+            &["diff"],
+            &["lib", "list"],
+            &["git", "textconv", "ryueda.json"],
+        ] {
+            let out = ryueda_cmd(&board, &run, daemon, args).output().unwrap();
+            let said = format!(
+                "{}{}",
+                String::from_utf8_lossy(&out.stdout),
+                String::from_utf8_lossy(&out.stderr)
+            );
+            assert!(!said.contains("s3cret"), "{args:?}: {said}");
+            if args[0] == "merge" {
+                assert_eq!(out.status.code(), Some(0), "{said}");
+                assert!(said.matches("h.invalid").count() >= 15, "{args:?}: {said}");
+            }
+        }
+        let marked = kept.replacen('{', "{\n<<<<<<< ours", 1);
+        std::fs::write(&at, marked).unwrap();
+        let said = said_by_git(&["diff"]);
+        assert!(
+            said.contains("credential hidden") && !said.contains("s3cret"),
+            "{said}"
+        );
+        if daemon {
+            ryueda(&board, &run, true, &["daemon", "stop"]);
+        }
+    }
+}
+
 #[test]
 fn an_unfinished_merge_fails_check() {
     let dir = tempfile::tempdir().unwrap();
@@ -1935,6 +2044,114 @@ fn diff_lists_a_boards_objects_both_ways() {
         assert_eq!(one["boards"][0]["board"], "main", "{one}");
         assert!(one["boards"][0]["drc"]["appeared"].is_array(), "{one}");
     }
+}
+
+/// DRC lists 1,000 findings of a code (#1358). `diff --drc` compares every
+/// finding all the same, a design review's brief counts them, and one
+/// adopted in a review is still reported once the list leaves it out
+/// (#2853).
+#[test]
+fn findings_past_drcs_cap_neither_appear_nor_go() {
+    let dir = tempfile::tempdir().unwrap();
+    let run = dir.path().join("run");
+    let top = dir.path().join("repo");
+    std::fs::create_dir_all(&top).unwrap();
+    let board = breakout_in_git(&top, &run);
+    let ok = |args: &[&str]| -> Value {
+        let (c, v) = ryueda(&board, &run, false, args);
+        assert_eq!(c, 0, "{args:?}: {v}");
+        v["result"].clone()
+    };
+    let commit = |m: &str| {
+        git(&top, &["add", "-A"]);
+        git(&top, &["commit", "-qm", m]);
+    };
+    // Holes under the least drill, off the board: an error each.
+    let holes = |name: &str, n: i64, y: i64| {
+        let ops: Vec<Value> = (0..n)
+            .map(|i| {
+                json!({
+                    "at": [-5_000_000 - (i % 50) * 1_000_000, y + (i / 50) * 1_000_000],
+                    "drill": "0.3",
+                    "id": format!("{name}{i:04}"),
+                })
+            })
+            .collect();
+        std::fs::write(board.join("holes.json"), json!(ops).to_string()).unwrap();
+        ok(&[
+            "board",
+            "hole",
+            "add",
+            "main",
+            "--ops",
+            "@holes.json",
+            "--allow-errors",
+            "--brief",
+        ]);
+        std::fs::remove_file(board.join("holes.json")).unwrap();
+    };
+    // The drill findings `board drc` lists, in its order.
+    let listed = || -> Vec<String> {
+        let (_, v) = ryueda(&board, &run, false, &["board", "drc", "main"]);
+        v["error"]["details"]["report"]["findings"]
+            .as_array()
+            .unwrap_or_else(|| panic!("{v}"))
+            .iter()
+            .filter(|f| f["code"] == "drc_drill")
+            .map(|f| f["id"].as_str().unwrap().to_owned())
+            .collect()
+    };
+    let drill = |l: &Value| -> usize {
+        l.as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["code"] == "drc_drill")
+            .count()
+    };
+    ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "30,20", "--id", "main",
+    ]);
+    commit("board");
+    holes("h", 1_000, 0);
+    let last = listed().pop().unwrap();
+    ok(&["review", "record", "add", "--id", "r1", "--board", "main"]);
+    ok(&[
+        "review", "record", "finding", "r1", "--from", &last, "--board", "main",
+    ]);
+    commit("as many as DRC lists");
+    // Thirty more, listed first: thirty of the old ones are left out.
+    holes("a", 30, 30_000_000);
+    let now = listed();
+    assert_eq!(now.len(), 1_000);
+    assert!(!now.contains(&last), "the adopted one is past the cap");
+
+    let d = ok(&["diff", "--board", "main", "--drc"])["boards"][0]["drc"].clone();
+    assert_eq!(drill(&d["appeared"]), 30, "{d}");
+    assert_eq!(drill(&d["gone"]), 0, "{d}");
+    assert!(d.get("truncated").is_none(), "{d}");
+    // Past the cap itself, the answer says how many it leaves out.
+    let d =
+        ok(&["diff", "--from", "HEAD~1", "--board", "main", "--drc"])["boards"][0]["drc"].clone();
+    assert_eq!(drill(&d["appeared"]), 1_000);
+    assert_eq!(
+        d["truncated"]["appeared"]["drc_drill"], 30,
+        "{}",
+        d["truncated"]
+    );
+    assert!(d["truncated"].get("gone").is_none(), "{}", d["truncated"]);
+
+    let shown = ok(&["review", "record", "show", "r1"]);
+    assert_eq!(shown["findings"][0]["cleared"], false, "{shown}");
+    let b = ok(&["review", "brief", "--board", "main"]);
+    let list = b["board"]["drc"].as_array().unwrap().len() as u64;
+    assert_eq!(b["board"]["truncated"]["drc_drill"], 30);
+    let past: u64 = b["board"]["truncated"]
+        .as_object()
+        .unwrap()
+        .values()
+        .map(|n| n.as_u64().unwrap())
+        .sum();
+    assert_eq!(b["coverage"]["board"]["drc"]["findings"], list + past);
 }
 
 /// `board scene --compare` marks the working board against a revision,

@@ -48,6 +48,7 @@ pub mod near;
 pub mod occ;
 pub mod opening;
 pub mod outline;
+pub mod outlined;
 pub mod pad;
 pub mod pad_frame;
 pub mod paircmd;
@@ -70,6 +71,7 @@ pub mod routeworld;
 pub mod rulecmd;
 pub mod rules;
 pub mod scene;
+pub mod scopes;
 pub mod select;
 pub mod shapes;
 pub(crate) mod silkguard;
@@ -87,6 +89,7 @@ pub mod topology;
 pub mod tunecmd;
 pub mod under;
 pub mod unroute;
+pub mod zclear;
 pub mod zcmd;
 
 pub use file::{

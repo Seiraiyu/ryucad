@@ -21,6 +21,7 @@
 pub mod board;
 pub mod connect;
 pub mod design;
+pub mod gap;
 pub mod harness_file;
 pub mod import;
 pub mod intlib;

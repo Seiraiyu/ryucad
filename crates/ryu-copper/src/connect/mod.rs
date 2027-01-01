@@ -570,7 +570,11 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             Some(g) => g
                 .iter()
                 .enumerate()
-                .map(|(i, p)| (i as u32, p.body()))
+                .map(|(i, p)| {
+                    let mut b = p.body();
+                    b.bound = p.bound;
+                    (i as u32, b)
+                })
                 .collect(),
             None => self
                 .own(key)

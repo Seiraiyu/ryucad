@@ -1,9 +1,9 @@
-connect.clearance.1 128d6eb776247a49
-connect.clearance.8 128d6eb776247a49
+connect.clearance.1 9695f8fb0fbe16ad
+connect.clearance.8 9695f8fb0fbe16ad
 connect.contacts.1 cbf29ce484222325
 connect.contacts.8 cbf29ce484222325
-connect.hole_clearance.1 6e9563b332f25674
-connect.hole_clearance.8 6e9563b332f25674
+connect.hole_clearance.1 99a729add354bca4
+connect.hole_clearance.8 99a729add354bca4
 connect.islands.1 a32ce4e50c24ea52
 connect.islands.8 a32ce4e50c24ea52
 connect.uncertain.1 37959b289744654a
@@ -24,8 +24,8 @@ fill.tiled.4 5bd24d09b5daf859
 fill.tiled.5 20dbf8f218decdc6
 fill.tiled.6 943195b220995411
 fill.tiled.7 c55f4e44987a9fac
-index.nearest.1 22aa57a0c23e8c25
-index.nearest.8 22aa57a0c23e8c25
+index.nearest.1 558645a57c8d2374
+index.nearest.8 558645a57c8d2374
 index.pairs.1 6edd87113e8db6e9
 index.pairs.8 6edd87113e8db6e9
 netlist.compare.1 44ef1cdc5716ca0f
@@ -38,4 +38,4 @@ poly.layers.1 95731bc6e79fb9c8
 poly.layers.8 95731bc6e79fb9c8
 poly.offsets 3f939ed2016fee80
 shapes.contains 137cdc16a8572bd9
-shapes.distance 615488693b433ffc
+shapes.distance 8d03d79aee662a74

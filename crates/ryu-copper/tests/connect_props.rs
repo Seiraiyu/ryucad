@@ -16,7 +16,7 @@ use ryu_board::shape::{Part, Piece, Shape, feature_shape, polygon};
 use ryu_board::testing::{Lcg, seeded_features};
 use ryu_copper::connect::{Copper, Node};
 use ryu_copper::layout::{Hole, HoleShape, Item, Layer, Layout};
-use ryu_copper::measure::{self, Body, BodyOptions, Verdict};
+use ryu_copper::measure::{self, Body, BodyOptions, Distance, Verdict};
 use ryu_copper::poly::{self, FlattenOptions};
 
 /// Debug builds run a quarter of the cases.
@@ -428,6 +428,49 @@ fn one_thread_and_eight_agree() {
     assert_eq!(run(1), run(8));
 }
 
+/// An item as it is drawn, before any cut.
+fn uncut(l: &Layout<u32>, k: &u32) -> Body {
+    Body::of_shape(&l.items[k].shape, &BodyOptions::default())
+}
+
+/// Holds what a query says of each gap to every pair judged: `want` has the
+/// pieces' own distance, a cut one's polygons being within its bound, the
+/// items' before any cut, and whether either is cut.
+fn settled<P: Ord + Copy + std::fmt::Debug>(
+    got: &[(P, Distance, Nm)],
+    want: &BTreeMap<P, (Distance, Distance, bool)>,
+    below: Nm,
+    what: &str,
+) {
+    assert!(
+        got.is_sorted_by_key(|(p, d, _)| (d.nm, *p)),
+        "{what}: in order"
+    );
+    let said: BTreeMap<P, (Distance, Nm)> = got.iter().map(|(p, d, l)| (*p, (*d, *l))).collect();
+    assert_eq!(said.len(), got.len(), "{what}: each once");
+    assert!(said.keys().all(|p| want.contains_key(p)), "{what}");
+    for (p, (own, whole, cut)) in want {
+        let Some((d, least)) = said.get(p) else {
+            // Only a gap that may be under `below` and surely isn't.
+            let surely = *cut && own.nm + own.bound + 1 >= below;
+            assert!(surely, "{what}: {p:?} missed, {own:?}");
+            continue;
+        };
+        if !cut {
+            assert_eq!(d, own, "{what}: {p:?}");
+        }
+        assert!(
+            d.bound <= own.bound && (d.nm - own.nm).abs() <= own.bound + d.bound + 1,
+            "{what}: {p:?}, {d:?} {own:?}"
+        );
+        assert!(
+            d.nm + 1 >= whole.nm - whole.bound,
+            "{what}: {p:?}, {d:?} {whole:?}"
+        );
+        assert!(*least <= d.nm && *least < below, "{what}: {p:?}");
+    }
+}
+
 #[test]
 #[cfg_attr(
     debug_assertions,
@@ -448,7 +491,7 @@ fn clearance_matches_every_pair_judged() {
                 .filter(|(_, it)| it.layer == layer)
                 .map(|(k, _)| *k)
                 .collect();
-            let mut want = Vec::new();
+            let mut want = BTreeMap::new();
             for (x, &a) in keys.iter().enumerate() {
                 for &b in &keys[x + 1..] {
                     for (i, pa) in c.piece_bodies(&a) {
@@ -458,18 +501,19 @@ fn clearance_matches_every_pair_judged() {
                             if ia == ib || measure::closer(&pa, &pb, d) == Verdict::No {
                                 continue;
                             }
-                            want.push(((a, i), (b, j), measure::distance(&pa, &pb).unwrap().nm));
+                            let own = measure::distance(&pa, &pb).unwrap();
+                            let cut = c.is_resolved(&a) || c.is_resolved(&b);
+                            // Uncut, an item is no farther than its pieces.
+                            let whole = measure::distance(&uncut(&l, &a), &uncut(&l, &b));
+                            want.insert(((a, i), (b, j)), (own, whole.unwrap(), cut));
                         }
                     }
                 }
             }
-            want.sort_by_key(|x| (x.2, x.0, x.1));
-            let got: Vec<_> = c
-                .clearance(layer, d)
-                .iter()
-                .map(|g| (g.a, g.b, g.distance.nm))
+            let got: Vec<_> = (c.clearance(layer, d).iter())
+                .map(|g| ((g.a, g.b), g.distance, g.least))
                 .collect();
-            assert_eq!(got, want, "case {case}, layer {layer}");
+            settled(&got, &want, d, &format!("case {case}, layer {layer}"));
             assert!(!got.is_empty(), "case {case}: the seeds must have gaps");
         }
     }
@@ -496,7 +540,7 @@ fn hole_clearance_matches_every_wall_judged() {
                         .map(|layer| {
                             c.hole_clearance(layer, d)
                                 .iter()
-                                .map(|g| (g.hole, g.piece, g.distance.nm, g.joined))
+                                .map(|g| ((g.hole, g.piece, g.joined), g.distance, g.least))
                                 .collect()
                         })
                         .collect();
@@ -506,7 +550,7 @@ fn hole_clearance_matches_every_wall_judged() {
         let (c, got) = run(1);
         assert_eq!(got, run(8).1, "case {case}: one thread and eight");
         for (layer, got) in got.iter().enumerate() {
-            let mut want = Vec::new();
+            let mut want = BTreeMap::new();
             for (hk, h) in &l.holes {
                 if !(h.span.0 <= layer && layer <= h.span.1) {
                     continue;
@@ -535,12 +579,12 @@ fn hole_clearance_matches_every_wall_judged() {
                         let Some(dist) = measure::distance(&body, &wall) else {
                             continue;
                         };
-                        want.push((*hk, (*k, i), dist.nm, joined));
+                        let whole = measure::distance(&uncut(&l, k), &wall).unwrap();
+                        want.insert((*hk, (*k, i), joined), (dist, whole, c.is_resolved(k)));
                     }
                 }
             }
-            want.sort_by_key(|x| (x.2, x.0, x.1));
-            assert_eq!(*got, want, "case {case}, layer {layer}");
+            settled(got, &want, d, &format!("case {case}, layer {layer}"));
         }
     }
 }

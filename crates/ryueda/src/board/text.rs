@@ -10,10 +10,22 @@ use ryu_board::geom::{Mdeg, Place, Point};
 use ryu_board::model::Text;
 use ryu_board::shape::{BUILTIN_FONT, Shape, ShapeError, builtin_font, char_places, text_shape};
 
-/// Lines of a text are 5/3 of a character height apart: GB-CART256K-A's
-/// designer's own silkscreen Gerber has its two-line board text's
-/// baselines 2.0 mm apart at 1.2 mm (ryueda 11.F, round gate-kicad-1).
-const LINE_PITCH: (i64, i64) = (5, 3);
+/// Lines of a text are 1.61 of a character height apart (#2402), what
+/// kicad-cli 9 draws of a board's text at every height and justification
+/// measured. It was 5/3, from a Gerber KiCad 5.1.6 wrote.
+const LINE_PITCH: (i64, i64) = (161, 100);
+
+/// How much further a text on `layer` is turned about its centre so that it
+/// doesn't read upside down (#2415): half a turn when it reads at more than
+/// 90° and up to 270° on a fabrication or documentation layer, which people
+/// read and nothing is made from. Silkscreen, copper and mask are drawn as
+/// they are placed, since they are what is made.
+pub fn upright(layer: &str, reading_mdeg: i64) -> i64 {
+    let kind = layer.split('.').next().unwrap_or(layer);
+    let read = matches!(kind, "fab" | "drawings" | "comments" | "eco" | "user");
+    let upside_down = (90_001..=270_000).contains(&reading_mdeg.rem_euclid(360_000));
+    if read && upside_down { 180_000 } else { 0 }
+}
 
 /// A centred text in the footprint's frame. A text of several lines
 /// (`\n`) stacks them down the text's own frame, the first on top, each
@@ -219,6 +231,38 @@ pub fn substitute(text: &str, refdes: &str, value: &str) -> String {
 mod tests {
     use super::*;
 
+    #[test]
+    fn only_a_layer_people_read_is_kept_upright() {
+        for layer in [
+            "fab.top",
+            "fab.bottom",
+            "drawings",
+            "comments",
+            "eco.1",
+            "user.45",
+        ] {
+            for (deg, turn) in [(0, 0), (90, 0), (91, 180), (180, 180), (270, 180), (271, 0)] {
+                assert_eq!(upright(layer, deg * 1000), turn * 1000, "{layer} {deg}");
+                assert_eq!(
+                    upright(layer, (deg - 360) * 1000),
+                    turn * 1000,
+                    "{layer} {deg}"
+                );
+            }
+            assert_eq!(upright(layer, 90_001), 180_000);
+            assert_eq!(upright(layer, 270_001), 0);
+        }
+        for layer in [
+            "silk.top",
+            "silk.bottom",
+            "copper.top",
+            "copper.in1",
+            "mask.top",
+        ] {
+            assert_eq!(upright(layer, 180_000), 0, "{layer}");
+        }
+    }
+
     /// #1814: a mirrored string is the plain one reflected about its own
     /// vertical axis through its centre, at any turn and over several
     /// lines. At 0°, 90°, 270° and 45° that axis is axis-aligned or
@@ -412,6 +456,21 @@ mod tests {
             .bounds()
             .unwrap();
         assert!(second.max.y < 0 && second.max.x - second.min.x < one.max.x - one.min.x);
+    }
+
+    #[test]
+    fn lines_are_1_61_of_a_height_apart() {
+        let foot = |text: &str, h: i64| {
+            let s = centred(text, [0, 0], 0, [h, h], 100_000, false).unwrap();
+            s.bounds().unwrap().min.y
+        };
+        for (h, pitch) in [(1_000_000, 1_610_000), (1_200_000, 1_932_000)] {
+            // Each line drawn alone in its place among the others.
+            for (upper, lower) in [("H\n", "\nH"), ("H\n\n", "\nH\n"), ("\nH\n", "\n\nH")] {
+                assert_eq!(foot(upper, h) - foot(lower, h), pitch, "{upper:?} at {h}");
+            }
+            assert_eq!(drawn_size("H\nH\nH", [h, h])[1], h + 2 * pitch);
+        }
     }
 
     #[test]

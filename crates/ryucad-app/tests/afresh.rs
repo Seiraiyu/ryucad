@@ -2,9 +2,10 @@
 
 mod common;
 
-use common::{drawn_afresh, gpu};
+use common::gpu;
 use eframe::egui;
 use egui_kittest::Harness;
+use ryu_app::testing::drawn_afresh;
 use std::{cell::Cell, rc::Rc};
 
 /// #1878: the same page, after other letters were laid out first, is the

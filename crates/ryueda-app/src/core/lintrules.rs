@@ -3,6 +3,7 @@
 //! project's, the person's), and the writes a row's toggle and weight
 //! make. No egui here: `ui::lintrules` draws what this holds.
 
+use ryu_app::panel::table::Counted;
 use serde_json::{Value, json};
 
 /// One rule's row.
@@ -92,7 +93,7 @@ pub struct Ask {
 /// What `lint.rule.list` answered, and how many rules it left out.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct LintRules {
-    pub layers: Vec<LayerRows>,
+    pub layers: Counted<Vec<LayerRows>>,
     pub faults: usize,
     /// Read at least once.
     pub read: bool,

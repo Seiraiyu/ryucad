@@ -28,6 +28,7 @@ use crate::import::model::{
     self, Key, LibCompSpec, LibFootprint, Library, NetRef, Note, To, ViaInPadFrom,
 };
 use crate::symbol::{Fill, Graphic as SymGraphic, Pin, PinShape, PinType, Side, Symbol};
+use ryu_board::geom::{Mdeg, Place};
 use std::collections::{BTreeMap, BTreeSet};
 
 /// What the mapping reads besides the board.
@@ -178,6 +179,95 @@ fn path_to(ctx: &Ctx, target: &str) -> Option<Vec<Key>> {
 /// The edge a board text's lines align to (#2191): only one of several
 /// lines has any to align. KiCad's `left` is where a line starts, a
 /// `mirror`ed one too.
+/// The outline KiCad keeps beside a text in a font of its own
+/// (`render_cache`): its words, the angle it was drawn at, and its polygons
+/// where they lie on the board.
+struct Cached {
+    text: String,
+    mdeg: i64,
+    polygons: Vec<Vec<[i64; 2]>>,
+}
+
+fn cached_outline(g: &super::sexpr::Sexpr, notes: &mut Notes) -> Result<Option<Cached>> {
+    let Some(c) = g.child("render_cache") else {
+        return Ok(None);
+    };
+    let Some(turned) = c.items().get(1) else {
+        return Ok(None);
+    };
+    let turned = notes.deg(turned)?;
+    let mut polygons = Vec::new();
+    for p in c.children("polygon") {
+        for pts in p.children("pts") {
+            let ring = pts
+                .children("xy")
+                .map(|xy| super::pcb::point(xy, notes))
+                .collect::<Result<Vec<_>>>()?;
+            // An arc in one isn't read: the text is drawn as before.
+            if ring.len() != pts.items().iter().filter(|x| x.head().is_some()).count() {
+                return Ok(None);
+            }
+            polygons.push(ring);
+        }
+    }
+    Ok(Some(Cached {
+        text: super::footprint::drawn_text(c.arg(0, "the words")?).to_owned(),
+        mdeg: turned,
+        polygons,
+    }))
+}
+
+/// `text` with the outline its file kept, brought into the text's own frame
+/// (#2331): as it is, where the outline is of other words or can't be drawn.
+fn with_outline(mut shape: Shape, layer: &str, cached: Option<Cached>) -> Shape {
+    let (
+        Some(c),
+        Shape::Text {
+            text,
+            at,
+            size_nm,
+            thickness_nm,
+            mirrored,
+            justify,
+            outline,
+            ..
+        },
+    ) = (cached, &mut shape)
+    else {
+        return shape;
+    };
+    if c.text != *text {
+        return shape;
+    }
+    let mirror = mirrored.unwrap_or(layer.ends_with(".bottom"));
+    // A drawing's text is mirrored, then turned (`drawing::shape`): undone
+    // in the other order.
+    let back = Place {
+        rot: Mdeg::new(if mirror { c.mdeg } else { -c.mdeg }),
+        ..Place::IDENTITY
+    };
+    let own = |p: &[i64; 2]| {
+        let q = back.point(ryu_board::geom::Point::new(p[0] - at[0], p[1] - at[1]));
+        [if mirror { -q.x } else { q.x }, q.y]
+    };
+    let made = crate::footprint::Outline {
+        text: text.clone(),
+        size_nm: *size_nm,
+        thickness_nm: *thickness_nm,
+        justify: *justify,
+        polygons: (c.polygons.iter())
+            .map(|p| crate::board::outlined::unbridged(p))
+            // One of fewer than three points fills nothing (a space's).
+            .filter(|rings| rings[0].len() > 2)
+            .map(|rings| (rings.iter().map(|r| r.iter().map(own).collect())).collect())
+            .collect(),
+    };
+    if crate::board::outlined::fault(&made).is_none() {
+        *outline = Some(Box::new(made));
+    }
+    shape
+}
+
 fn lines_justified(g: &super::sexpr::Sexpr) -> Option<crate::footprint::Justify> {
     use crate::footprint::Justify;
     if !super::footprint::drawn_text(g.arg(0, "the text").unwrap_or("")).contains('\n') {
@@ -309,6 +399,7 @@ pub fn map(
         drawings: BTreeMap::new(),
         in_pours: BTreeMap::new(),
         approximate: BTreeMap::new(),
+        in_file: Default::default(),
         via_in_pad_from: None,
     };
     // Footprints: bodies by key, distinct ones apart.
@@ -748,6 +839,7 @@ pub fn map(
             layer: layer.short(),
             width: s.width,
             uuid: s.uuid.clone(),
+            track: t.clone(),
         });
         board
             .tracks
@@ -894,6 +986,7 @@ pub fn map(
             );
             continue;
         }
+        let cached = cached_outline(g, &mut kn)?;
         let drawn = if head == "gr_text" {
             field(g, &mut kn)?.map(|fl| crate::footprint::Graphic {
                 layer: fl.layer.clone(),
@@ -918,6 +1011,7 @@ pub fn map(
                         (m != fl.layer.ends_with(".bottom")).then_some(m)
                     },
                     justify: lines_justified(g),
+                    outline: None,
                 },
             })
         } else {
@@ -929,6 +1023,11 @@ pub fn map(
                 _ => None,
             }
         };
+        // Drawn in a font of its own: as its file drew it (#2331).
+        let drawn = drawn.map(|mut d| {
+            d.shape = with_outline(d.shape, &d.layer, cached);
+            d
+        });
         let drawn = match (drawn, on) {
             // `In2.Cu` alone reads as a footprint's `copper.inner`.
             (Some(d), Some(l)) => Some(crate::footprint::Graphic {
@@ -1083,6 +1182,15 @@ pub fn map(
             .or_else(|| rules::min_track_width(ctx.pf))
             .unwrap_or(0)
     };
+    pair_widths(
+        design,
+        &drawn,
+        floor,
+        &mut defaults,
+        &mut classes,
+        src,
+        notes,
+    );
     narrower_tracks(
         design,
         &drawn,
@@ -1090,6 +1198,14 @@ pub fn map(
         &mut defaults,
         &mut classes,
         src,
+        notes,
+    );
+    drawn_gaps(
+        design,
+        &drawn,
+        &custom.wished_gaps,
+        &mut classes,
+        ctx.dru.map_or(src, |d| &d.source),
         notes,
     );
     // The preset's largest drill holds every drill written: holes, and
@@ -1514,11 +1630,13 @@ struct Drawn {
     layer: String,
     width: i64,
     uuid: String,
+    track: Track,
 }
 
 /// The rules by query, the last highest. A width that is only KiCad's
 /// router's (`opt`) is taken as narrow as the narrowest track it may be
-/// for, as a class's is ([`narrower_tracks`]).
+/// for, as a class's is ([`narrower_tracks`]), and no narrower than what
+/// KiCad's DRC asks of any track.
 #[allow(clippy::too_many_arguments)]
 fn by_query(
     custom: &dru::Applied,
@@ -1546,26 +1664,40 @@ fn by_query(
                 .iter()
                 .filter(|t| may_match(&r.scope, t, &class_of))
                 .min_by_key(|t| (t.width, &t.uuid));
-            if let Some(t) = least.filter(|t| t.width < kicad) {
-                let taken = t.width.max(floor);
+            let least = least.filter(|t| t.width < kicad);
+            // KiCad's DRC still asks the least of the project or of a rule
+            // for every track: a rule that only wishes doesn't lift it.
+            let taken = least.map_or(kicad, |t| t.width).max(floor);
+            if taken != kicad {
+                let (why, reason) = match least {
+                    Some(t) => (
+                        format!("the router's: track {} is {} nm", t.uuid, t.width),
+                        "narrower_tracks",
+                    ),
+                    None => (
+                        format!("under the {floor} nm asked of any track"),
+                        "under_rule",
+                    ),
+                };
                 set.track_width_nm = Some(taken);
-                notes.push(
-                    Note::warning(
-                        Code::ImportRuleDropped,
-                        &d.source,
-                        &r.name,
-                        &format!(
-                            "rule {}'s track width of {kicad} nm is the router's: track {} is {} nm, so its rule is {taken} nm",
-                            r.name, t.uuid, t.width
-                        ),
-                    )
-                    .with("name", &r.name)
-                    .with("constraint", "track_width")
-                    .with("reason", "narrower_tracks")
-                    .with("kicad_nm", kicad)
-                    .with("taken_nm", taken)
-                    .with("track", &t.uuid),
-                );
+                let mut n = Note::warning(
+                    Code::ImportRuleDropped,
+                    &d.source,
+                    &r.name,
+                    &format!(
+                        "rule {}'s track width of {kicad} nm is {why}, so its rule is {taken} nm",
+                        r.name
+                    ),
+                )
+                .with("name", &r.name)
+                .with("constraint", "track_width")
+                .with("reason", reason)
+                .with("kicad_nm", kicad)
+                .with("taken_nm", taken);
+                if let Some(t) = least {
+                    n = n.with("track", &t.uuid);
+                }
+                notes.push(n);
             }
         }
         let mut id = String::from("kicad");
@@ -1650,6 +1782,194 @@ fn class_of(design: &model::Design) -> BTreeMap<&str, &str> {
         .flat_map(|b| b.nets.values())
         .filter_map(|n| Some((n.name.as_str(), n.class.as_deref()?)))
         .collect()
+}
+
+/// The nets of a pair, by name, with their class.
+fn paired(design: &model::Design) -> BTreeMap<&str, Option<&str>> {
+    design
+        .blocks
+        .values()
+        .flat_map(|b| b.nets.values())
+        .filter(|n| n.pair.is_some())
+        .map(|n| (n.name.as_str(), n.class.as_deref()))
+        .collect()
+}
+
+/// A rule set's pair width, KiCad's router's, as [`narrower_tracks`] takes
+/// its plain one: DRC holds a pair's tracks to it (ryueda 16.K, #2385), so
+/// it is no more than the narrowest of its pairs' tracks, and no less than
+/// what KiCad's DRC asks of any track (`floor`).
+fn pair_widths(
+    design: &model::Design,
+    drawn: &[Drawn],
+    floor: impl Fn(Option<&str>) -> i64,
+    defaults: &mut crate::board::rules::RuleSet,
+    classes: &mut BTreeMap<String, crate::board::rules::RuleSet>,
+    src: &str,
+    notes: &mut Vec<Note>,
+) {
+    let pairs = paired(design);
+    // The narrowest track of each rule set's pairs: a class that sets
+    // neither width leaves its pairs to the defaults'.
+    let mut least: BTreeMap<Option<&str>, (i64, &str)> = BTreeMap::new();
+    for d in drawn {
+        let Some(class) = pairs.get(d.net.as_str()) else {
+            continue;
+        };
+        let set = class.filter(|c| {
+            classes.get(*c).is_some_and(|r| {
+                r.track_width_nm.is_some() || r.pair.is_some_and(|p| p.width_nm.is_some())
+            })
+        });
+        let this = (d.width, d.uuid.as_str());
+        let e = least.entry(set).or_insert(this);
+        *e = this.min(*e);
+    }
+    let every = std::iter::once((None, &mut *defaults))
+        .chain(classes.iter_mut().map(|(c, r)| (Some(c.as_str()), r)));
+    for (set, r) in every {
+        let Some(pair) = r.pair.as_mut() else {
+            continue;
+        };
+        let Some(kicad) = pair.width_nm else {
+            continue;
+        };
+        let narrowest = least.get(&set).filter(|(w, _)| *w < kicad);
+        let floor = floor(set);
+        let taken = narrowest.map_or(kicad, |(w, _)| *w).max(floor);
+        if taken == kicad {
+            continue;
+        }
+        pair.width_nm = Some(taken);
+        let class = set.unwrap_or("Default");
+        let (why, reason) = match narrowest {
+            Some((w, uuid)) => (
+                format!("the router's: track {uuid} of a pair is {w} nm"),
+                "narrower_tracks",
+            ),
+            None => (
+                format!("under the {floor} nm a rule asks of any track"),
+                "under_rule",
+            ),
+        };
+        let mut n = Note::warning(
+            Code::ImportRuleDropped,
+            src,
+            class,
+            &format!(
+                "class {class}'s pair width of {kicad} nm is {why}, so its rule is {taken} nm"
+            ),
+        )
+        .with("constraint", "diff_pair_width")
+        .with("reason", reason)
+        .with("class", class)
+        .with("kicad_nm", kicad)
+        .with("taken_nm", taken);
+        if let Some((_, uuid)) = narrowest {
+            n = n.with("track", *uuid);
+        }
+        notes.push(n);
+    }
+}
+
+/// The pair gaps of a class on a layer that only KiCad's router takes
+/// (`opt`; #2517): KiCad's DRC judges none, so one a pair of the class is
+/// drawn apart from there is left out and said.
+fn drawn_gaps(
+    design: &model::Design,
+    drawn: &[Drawn],
+    wished: &[dru::WishedGap],
+    classes: &mut BTreeMap<String, crate::board::rules::RuleSet>,
+    src: &str,
+    notes: &mut Vec<Note>,
+) {
+    use crate::board::pairs::stretches;
+    use crate::board::shapes::{TrackInfo, track_shape};
+    if wished.is_empty() {
+        return;
+    }
+    let grid = crate::board::routecmd::ROUTING_GRID_NM;
+    let info = |d: &Drawn| {
+        let shape = track_shape(&d.track)?;
+        Some(TrackInfo::new(
+            crate::id::Id::parse("t", "track").expect("an ID"),
+            d.net.clone(),
+            d.track.layer,
+            d.width,
+            std::sync::Arc::new(shape),
+            false,
+        ))
+    };
+    // Each pair's tracks by class and layer: its two halves'.
+    type Halves = [Vec<TrackInfo>; 2];
+    let mut by: BTreeMap<(&str, &str), BTreeMap<&str, Halves>> = BTreeMap::new();
+    let mut half: BTreeMap<&str, (&str, &str, usize)> = BTreeMap::new();
+    for b in design.blocks.values() {
+        for n in b.nets.values() {
+            let (Some(class), Some((other, pol))) = (n.class.as_deref(), &n.pair) else {
+                continue;
+            };
+            let Some(other) = b.nets.get(other) else {
+                continue;
+            };
+            let (p, i) = match pol {
+                crate::conn::Polarity::P => (n.name.as_str(), 0),
+                crate::conn::Polarity::N => (other.name.as_str(), 1),
+            };
+            half.insert(n.name.as_str(), (class, p, i));
+        }
+    }
+    for d in drawn {
+        if let Some((class, p, i)) = half.get(d.net.as_str())
+            && wished
+                .iter()
+                .any(|g| g.class == *class && g.layer == d.layer)
+            && let Some(t) = info(d)
+        {
+            by.entry((class, d.layer.as_str()))
+                .or_default()
+                .entry(p)
+                .or_default()[*i]
+                .push(t);
+        }
+    }
+    for g in wished {
+        let off = by
+            .get(&(g.class.as_str(), g.layer.as_str()))
+            .into_iter()
+            .flatten()
+            .find_map(|(p, [a, b])| {
+                a.iter()
+                    .flat_map(|x| b.iter().flat_map(|y| stretches(x, y, 2.0 * g.nm as f64)))
+                    .map(|(gap, _)| (gap + 0.5) as i64)
+                    .find(|gap| (gap - g.nm).abs() > grid)
+                    .map(|gap| (*p, gap))
+            });
+        let Some((net, gap)) = off else {
+            continue;
+        };
+        if let Some(r) = classes.get_mut(&g.class) {
+            r.layers.remove(&g.layer);
+        }
+        notes.push(
+            Note::warning(
+                Code::ImportRuleDropped,
+                src,
+                &g.rule,
+                &format!(
+                    "its gap for class {}'s pairs on {} is only what KiCad prefers, and {net}'s pair is drawn {gap} nm apart there: left out",
+                    g.class, g.layer
+                ),
+            )
+            .with("name", &g.rule)
+            .with("constraint", "diff_pair_gap")
+            .with("reason", "drawn_gap")
+            .with("class", &g.class)
+            .with("layer", &g.layer)
+            .with("kicad_nm", g.nm)
+            .with("drawn_nm", gap),
+        );
+    }
 }
 
 /// A rule set's track width as KiCad's DRC judges it (question 1661):
@@ -2372,6 +2692,100 @@ mod tests {
         }
     }
 
+    /// #2331: a text in a font of its own is drawn by the outline its file
+    /// kept, where the file has it, turned and mirrored as it is; one of
+    /// other words, or one that can't be drawn, by ryueda's font.
+    #[test]
+    fn a_text_in_its_own_font_is_drawn_by_its_outline() {
+        // An `L` with a hole, joined to it by a bridge: no turn or mirror
+        // brings it onto itself.
+        let list: [(f64, f64); 13] = [
+            (0.0, 0.0),
+            (6.0, 0.0),
+            (6.0, -2.0),
+            (4.0, -2.0),
+            (4.0, -1.5),
+            (3.0, -1.5),
+            (3.0, -0.5),
+            (4.0, -0.5),
+            (4.0, -1.5),
+            (4.0, -2.0),
+            (2.0, -2.0),
+            (2.0, -9.0),
+            (0.0, -9.0),
+        ];
+        let at = [(40.25, 30.5), (12.0, 21.0)];
+        let text = |name: &str, layer: &str, mdeg: &str, words: &str, cut: usize, place: usize| {
+            let (x, y) = at[place];
+            let pts: String = list[..cut]
+                .iter()
+                .map(|(a, b)| format!("(xy {} {}) ", x + a, y + b))
+                .collect();
+            let mirror = if layer.starts_with('B') { "mirror" } else { "" };
+            format!(
+                r#"(gr_text "L" (at {x} {y} {mdeg}) (layer "{layer}") (uuid "{name}") (effects (font (face "Lato") (size 1 1) (thickness 0.15)) (justify left {mirror})) (render_cache "{words}" {mdeg} (polygon (pts {pts}))))"#
+            )
+        };
+        let items = [
+            text("plain", "F.SilkS", "0", "L", 13, 0),
+            text("quarter", "F.SilkS", "90", "L", 13, 1),
+            text("turned", "F.Cu", "37.5", "L", 13, 0),
+            text("back", "B.SilkS", "0", "L", 13, 0),
+            text("back-turned", "B.SilkS", "120", "L", 13, 1),
+            text("other", "F.SilkS", "0", "M", 13, 0),
+            text("short", "F.SilkS", "0", "L", 2, 0),
+            fp_on("R1", "(path \"/u1\")", 30.0, 0.0, "F.Cu", "", 0.5),
+        ]
+        .join("\n");
+        let (b, _, _, _) = map_items(&one_sheet(), &items).unwrap();
+        let of = |uuid: &str| {
+            let key = format!("gr_text:{uuid}");
+            let (_, g) = b.drawings.iter().find(|(k, _)| k.key == key).unwrap();
+            g
+        };
+        for (uuid, place) in [
+            ("plain", 0),
+            ("quarter", 1),
+            ("turned", 0),
+            ("back", 0),
+            ("back-turned", 1),
+        ] {
+            let g = of(uuid);
+            assert!(g.shape.outline().is_some(), "{uuid}");
+            let (shape, missing) = crate::board::drawing::shape(g).unwrap();
+            assert!(missing.is_empty());
+            let [part] = &shape.parts[..] else {
+                panic!("{uuid}: {shape:?}")
+            };
+            let ryu_board::shape::Piece::Region(r) = &part.piece else {
+                panic!("{uuid}: {shape:?}")
+            };
+            assert_eq!(r.holes.len(), 1, "{uuid}");
+            let mut got: Vec<_> = std::iter::once(&r.outer)
+                .chain(&r.holes)
+                .flat_map(|c| c.edges().iter().map(|e| e.start()))
+                .collect();
+            // The bridge's own point on the boundary stays.
+            assert_eq!(got.len(), 11, "{uuid}");
+            got.sort_unstable();
+            for (a, c) in &list {
+                let want = [
+                    ((at[place].0 + a) * 1e6).round() as i64,
+                    (-(at[place].1 + c) * 1e6).round() as i64,
+                ];
+                assert!(
+                    got.iter()
+                        .any(|p| (p.x - want[0]).abs() <= 1 && (p.y - want[1]).abs() <= 1),
+                    "{uuid} {want:?} {got:?}"
+                );
+            }
+        }
+        for uuid in ["other", "short"] {
+            assert!(of(uuid).shape.outline().is_none(), "{uuid}");
+            assert!(crate::board::drawing::shape(of(uuid)).is_some());
+        }
+    }
+
     #[test]
     fn a_texts_last_line_break_starts_no_line() {
         // lpddr4-test-board's copper reads "LPDDR4 Test Board\n": KiCad
@@ -2913,6 +3327,78 @@ mod tests {
         // A track under KiCad's own minimum doesn't take the rule below it.
         let (b, _, _, _) = map_with(&one_sheet(), edges, &track("0.15"), Some(&pf)).unwrap();
         assert_eq!(b.rules.track_width_nm, Some(200_000));
+    }
+
+    /// #2385: DRC holds a pair to its pair width, which KiCad's DRC never
+    /// judges: it is lowered to the narrowest track of a pair, and never
+    /// under what KiCad's DRC asks of any track.
+    #[test]
+    fn a_pairs_width_is_no_more_than_its_narrowest_track() {
+        use crate::board::rules::{PairRule, RuleSet};
+        use crate::conn::Polarity;
+        let key = |n: &str| Key::new("net", n);
+        let net = |n: &str, class: Option<&str>, pair: Option<(&str, Polarity)>| {
+            let net = model::Net {
+                name: n.to_owned(),
+                class: class.map(str::to_owned),
+                pair: pair.map(|(o, p)| (key(o), p)),
+                impedance: None,
+            };
+            (key(n), net)
+        };
+        let block = model::Block {
+            nets: BTreeMap::from([
+                net("DP", Some("usb"), Some(("DN", Polarity::P))),
+                net("DN", Some("usb"), Some(("DP", Polarity::N))),
+                net("VBUS", Some("usb"), None),
+                net("CP", None, Some(("CN", Polarity::P))),
+                net("CN", None, Some(("CP", Polarity::N))),
+            ]),
+            ..Default::default()
+        };
+        let design = model::Design {
+            name: "d".into(),
+            root: Key::new("sheet", "r"),
+            blocks: BTreeMap::from([(Key::new("sheet", "r"), block)]),
+            rails: BTreeSet::new(),
+            classes: BTreeMap::new(),
+            harnesses: BTreeMap::new(),
+        };
+        let drawn = |net: &str, width: i64| Drawn {
+            net: net.into(),
+            layer: "top".into(),
+            width,
+            uuid: format!("{net}{width}"),
+            track: Track::straight(String::new(), CopperLayer::Top, width, vec![[0, 0], [1, 0]]),
+        };
+        let set = |w: i64| RuleSet {
+            pair: Some(PairRule {
+                width_nm: Some(w),
+                ..PairRule::default()
+            }),
+            ..RuleSet::default()
+        };
+        let run = |tracks: &[Drawn], floor: i64| {
+            let (mut d, mut c) = (set(200), BTreeMap::from([("usb".to_owned(), set(300))]));
+            let mut notes = Vec::new();
+            pair_widths(&design, tracks, |_| floor, &mut d, &mut c, "b", &mut notes);
+            let w = |r: &RuleSet| r.pair.unwrap().width_nm.unwrap();
+            let why: Vec<_> = notes
+                .iter()
+                .map(|n| n.0.error.details["reason"].as_str().unwrap().to_owned())
+                .collect();
+            (w(&d), w(&c["usb"]), why)
+        };
+        // As wide as the rule, or a net of no pair narrower: kept.
+        let kept = [drawn("DP", 300), drawn("VBUS", 100), drawn("CN", 250)];
+        assert_eq!(run(&kept, 0), (200, 300, vec![]));
+        // Each set by its own pairs' tracks.
+        let narrow = [drawn("DP", 300), drawn("DN", 150), drawn("CN", 180)];
+        let both = vec!["narrower_tracks".to_owned(); 2];
+        assert_eq!(run(&narrow, 0), (180, 150, both.clone()));
+        // Never under what KiCad asks of any track, drawn or not.
+        assert_eq!(run(&narrow[1..2], 170), (200, 170, both[..1].to_vec()));
+        assert_eq!(run(&[], 250), (250, 300, vec!["under_rule".to_owned()]));
     }
 
     #[test]

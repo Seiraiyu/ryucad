@@ -2,6 +2,7 @@
 # where it applies, its constraint, what kicad-cli 9.0.8 finds by it beyond
 # the board with no rule, what ryueda finds beyond the same, and the reasons
 # the import names it for.
+# `class-inner` and `class-outer`: the class USB's on those layers.
 #
 # at | constraint | kicad | ryueda | said
 
@@ -33,7 +34,7 @@ all | clearance (min 2.5mm) | clearance=111 | copper_antenna=1 drc_clearance=109
 project | clearance (min 2.5mm) | clearance=111 | copper_antenna=1 drc_clearance=109 net_open=1 |
 class | clearance (min 2.5mm) | clearance=24 | drc_clearance=24 |
 inner | clearance (min 2.5mm) | clearance=2 | copper_antenna=1 drc_clearance=1 net_open=1 |
-outer | clearance (min 2.5mm) | clearance=109 | drc_clearance=105 |
+outer | clearance (min 2.5mm) | clearance=109 | drc_clearance=109 |
 two | clearance (min 2.5mm) | clearance=16 | drc_clearance=16 |
 all | hole_clearance (min 0mm) |  |  |
 class | hole_clearance (min 0mm) |  |  |
@@ -85,10 +86,10 @@ class | silk_clearance (min 0mm) |  |  | scope
 inner | silk_clearance (min 0mm) |  |  | partial
 outer | silk_clearance (min 0mm) | silk_overlap=10 |  | partial
 two | silk_clearance (min 0mm) |  |  | scope
-all | silk_clearance (min 0.3mm) | silk_over_copper=18 silk_overlap=77 | silk_over_pad=45 | partial
+all | silk_clearance (min 0.3mm) | silk_over_copper=18 silk_overlap=77 | silk_over_pad=45 silk_overlap=14 | partial
 class | silk_clearance (min 0.3mm) | silk_overlap=3 |  | scope
 inner | silk_clearance (min 0.3mm) |  |  | partial
-outer | silk_clearance (min 0.3mm) | silk_overlap=49 | silk_over_pad=45 | partial
+outer | silk_clearance (min 0.3mm) | silk_overlap=49 | silk_over_pad=45 silk_overlap=14 | partial
 two | silk_clearance (min 0.3mm) |  |  | scope
 all | courtyard_clearance (min -1mm) |  |  | partial
 class | courtyard_clearance (min -1mm) |  |  | scope
@@ -225,6 +226,18 @@ class | diff_pair_gap (max 0.1mm) | diff_pair_gap_out_of_range=1 |  | constraint
 inner | diff_pair_gap (max 0.1mm) |  |  | scope
 outer | diff_pair_gap (max 0.1mm) | diff_pair_gap_out_of_range=1 |  | scope
 two | diff_pair_gap (max 0.1mm) |  |  | scope
+class-inner | diff_pair_gap (min 0mm) |  |  | value
+class-inner | diff_pair_gap (min 0.5mm) |  |  |
+class-inner | diff_pair_gap (max 0.1mm) |  |  | constraint
+class-inner | diff_pair_gap (opt 2mm) |  |  |
+class-outer | diff_pair_gap (min 0mm) |  |  | value
+class-outer | diff_pair_gap (min 0.05mm) |  |  |
+class-outer | diff_pair_gap (min 0.5mm) |  |  |
+class-outer | diff_pair_gap (min 3mm) | diff_pair_gap_out_of_range=1 | drc_pair_gap=1 |
+class-outer | diff_pair_gap (max 0.1mm) | diff_pair_gap_out_of_range=1 |  | constraint
+class-outer | diff_pair_gap (opt 0.14mm) |  |  |
+class-outer | diff_pair_gap (opt 2mm) |  |  | drawn_gap
+class-outer | diff_pair_gap (opt 2.24mm) |  |  |
 all | diff_pair_uncoupled (max 0mm) | diff_pair_uncoupled_length_too_long=1 | drc_pair_uncoupled=1 |
 class | diff_pair_uncoupled (max 0mm) | diff_pair_uncoupled_length_too_long=1 | drc_pair_uncoupled=1 |
 inner | diff_pair_uncoupled (max 0mm) |  |  | scope
