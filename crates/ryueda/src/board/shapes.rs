@@ -1240,7 +1240,7 @@ fn one(
         } else {
             crate::query::Kind::SmdPad
         };
-        let rooms = open.and_then(|r| r.rooms(&placed, super::room::pad_sides(bottom)));
+        let rooms = open.and_then(|r| r.rooms(&placed, super::room::pad_sides(top, bottom)));
         for (i, side) in ["top", "bottom"].into_iter().enumerate() {
             // `i` is the footprint's side; the mask's index the board's.
             let on_board = if flipped { 1 - i } else { i };
@@ -2183,7 +2183,7 @@ fn file_entry(
             // the rules a hole matches (#1922), else by the preset.
             let rooms = open.and_then(|r| {
                 let ring = disc(Point::new(hole.at[0], hole.at[1]), hole.pad_nm?);
-                r.rooms(&ring, super::room::pad_sides(true))
+                r.rooms(&ring, super::room::pad_sides(true, true))
             });
             let mask = open
                 .and_then(|r| {
