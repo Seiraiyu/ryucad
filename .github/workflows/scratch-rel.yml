@@ -1,20 +1,20 @@
 name: Scratch ryueda 29 pinned counts
 on:
   push:
-    branches: [scratch/ryueda-29-2728d]
+    branches: [scratch/ryueda-29-2728l]
 permissions:
   contents: read
 jobs:
   pins:
     name: pins ${{ matrix.name }}
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       max-parallel: 3
       matrix:
         include:
-          - {name: "2728 findings"}
+          - {name: "2728 limesdr"}
     steps:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
@@ -23,15 +23,17 @@ jobs:
       - run: |
           sh scripts/fetch-import-corpus.sh --no-kicad
           git worktree add --detach ../base 7f9e86b57
-          for d in . ../base; do sed -i 's/^pub const CAP: usize = 1_000;/pub const CAP: usize = 10_000_000;/' $d/crates/ryueda/src/board/drc.rs; grep -n '^pub const CAP' $d/crates/ryueda/src/board/drc.rs; done
+          for d in . ../base; do
+            sed -i 's/^pub const CAP: usize = 1_000;/pub const CAP: usize = 10_000_000;/' $d/crates/ryueda/src/board/drc.rs; grep -n '^pub const CAP' $d/crates/ryueda/src/board/drc.rs; done; date
           cargo build --release -p ryueda
           (cd ../base && cargo build --release -p ryueda)
+          date
           sha256sum target/release/ryueda ../base/target/release/ryueda
           mkdir -p out; C=$PWD/target/import-corpus/altium-projects
-          for s in sniffy-bug gbpp mems-instrumentation mirocard titan odrive-v3 us-plus-cpm limesdr-usb; do
-            python3 -I scripts/scratch-fd.py $s "$(find $C/$s -iname '*.prjpcb' | head -1)" $PWD/../base/target/release/ryueda $PWD/target/release/ryueda $PWD/out 2>&1 | tee out/$s.txt
-          done
-          echo FD-DONE; tar cJf out.tar.xz out
+          for s in limesdr-usb; do
+            python3 -I -u scripts/scratch-fd.py $s "$(find $C/$s -iname '*.prjpcb' | head -1)" $PWD/../base/target/release/ryueda $PWD/target/release/ryueda $PWD/out 2>&1 | tee out/$s.txt
+          done; date
+          rm -rf out/*/; echo FD-DONE
       - uses: actions/upload-artifact@v4
         if: always()
-        with: {name: findings, path: out.tar.xz, retention-days: 7}
+        with: {name: findings, path: out, retention-days: 7}

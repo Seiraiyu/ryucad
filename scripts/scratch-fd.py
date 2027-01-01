@@ -8,6 +8,8 @@ def run(x,*a):
 run(A,'init'); run(A,'import','design',pro)
 b=sorted(os.listdir(p+'/boards'))[0]
 def drc(x,n):
+    import time; t=time.time(); r=drc_(x,n); print('drc',n,round(time.time()-t),'s'); return r
+def drc_(x,n):
     v=run(x,'board','drc',b); json.dump(v,open(f'{out}/{s}.{n}.json','w'))
     return v.get('result') or v['error']['details'].get('report') or v
 ra,rb=drc(A,'base'),drc(B,'new')
