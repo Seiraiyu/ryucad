@@ -9,6 +9,7 @@ fn board() -> (tempfile::TempDir, Session) {
     let (dir, p) = crate::netlist::tests::project(&[]);
     let design = crate::netlist::one_design(&p, None).unwrap();
     let b = Board {
+        outlined_texts: false,
         mcad: None,
         name: "B".into(),
         design,

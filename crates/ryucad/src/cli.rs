@@ -8551,16 +8551,10 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             let mut fell_back = false;
             client::say_waits();
             if !no_daemon(cli) {
-                if long {
-                    let (root, me, token) = (root.clone(), me.clone(), ask.token.clone());
+                if long && let Some(token) = ask.token.clone() {
+                    let (root, me) = (root.clone(), me.clone());
                     cancel::install(
-                        Box::new(move || {
-                            // Whether the daemon says it has begun writing.
-                            token.is_some_and(|t| {
-                                client::cancel(&root, me.as_deref(), &t)
-                                    .is_ok_and(|v| v["writing"] == true)
-                            })
-                        }),
+                        cancel::in_daemon::<ryucad::Cad>(root, me, token),
                         cli.pretty,
                     );
                 }

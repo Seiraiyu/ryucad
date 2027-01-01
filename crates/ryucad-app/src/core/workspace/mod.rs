@@ -1069,10 +1069,7 @@ impl Workspace {
             self.reconnect(now);
             return;
         }
-        let again = self.model.take_mesh_retries(now);
-        if !again.is_empty() {
-            self.fetch(again);
-        }
+        self.mesh_tick(now);
         self.follow_views();
         // What others show in Measure (35.D).
         self.others_measured();
@@ -1095,6 +1092,14 @@ impl Workspace {
                 orbit_about: None,
             };
             self.send(req, Route::Quiet);
+        }
+    }
+
+    /// Asks again for the meshes that failed in passing and are due.
+    fn mesh_tick(&mut self, now: Instant) {
+        let again = self.model.take_mesh_retries(now);
+        if !again.is_empty() {
+            self.fetch(again);
         }
     }
 
@@ -1329,7 +1334,8 @@ impl Workspace {
     }
 
     /// Handles events until `done` holds or `timeout` passes; returns
-    /// whether it holds. For tests and the smoke run.
+    /// whether it holds. It gives up at once when the daemon is lost. For
+    /// tests and the smoke run.
     pub fn wait_until(
         &mut self,
         timeout: Duration,
@@ -1340,6 +1346,11 @@ impl Workspace {
             if done(self) {
                 return true;
             }
+            // Lost in this wait or before it: only `tick` reconnects, so
+            // nothing more would come (#2818).
+            if self.lost {
+                return false;
+            }
             let mut left = timeout.saturating_sub(start.elapsed());
             // A deferred doctor's report is asked when due (#849).
             if let Some(due) = self.session.doctor_due {
@@ -1348,6 +1359,11 @@ impl Workspace {
             self.cancel_again();
             let again = self.progress.cancel_due(Instant::now());
             left = again.map_or(left, |d| left.min(d));
+            // And a mesh that failed in passing, as `tick` does (#2799).
+            self.mesh_tick(Instant::now());
+            if let Some(at) = self.model.mesh_retry_at() {
+                left = left.min(at.saturating_duration_since(Instant::now()));
+            }
             match self.link.wait_event(left) {
                 Some(e) => {
                     self.handle(e);
@@ -1357,15 +1373,9 @@ impl Workspace {
                     }
                     self.flush_stale();
                 }
-                None if (self.session.doctor_due.is_some() || again.is_some())
-                    && start.elapsed() < timeout =>
-                {
-                    self.doctor_tick(Instant::now());
-                }
+                // Something came due before the time was up.
+                None if start.elapsed() < timeout => self.doctor_tick(Instant::now()),
                 None => return done(self),
-            }
-            if self.lost {
-                return done(self);
             }
         }
     }

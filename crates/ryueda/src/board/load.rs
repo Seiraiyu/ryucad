@@ -945,6 +945,59 @@ fn placement_faults(p: &Placement) -> Vec<Fault> {
 }
 
 impl BoardFiles {
+    /// Why each of the board's files that can't be read can't be (#2746).
+    /// What such a file holds is missing from the board's shapes, or its
+    /// rules from DRC, so DRC reports each and nothing is made from it.
+    pub fn unreadable(&self) -> Vec<&Error> {
+        let mut out: Vec<&Error> = Vec::new();
+        out.extend(self.board.item.as_ref().err());
+        out.extend(self.rules.iter().filter_map(|x| x.item.as_ref().err()));
+        out.extend(self.lint.iter().filter_map(|x| x.item.as_ref().err()));
+        macro_rules! each {
+            ($($of:ident)*) => {
+                $(out.extend(self.$of.values().filter_map(|x| x.item.as_ref().err()));)*
+            };
+        }
+        each!(placements tracks vias holes keepouts rooms drawings pours channels documents);
+        out
+    }
+
+    /// Whether a drawing of it holds a text's own outline, which
+    /// `outlined_texts` says (#2331).
+    pub fn outlined(&self) -> bool {
+        (self.drawings.values())
+            .filter_map(|d| d.item.as_ref().ok())
+            .any(|g| g.shape.has_outline())
+    }
+
+    /// `board.json`'s mark of an outlined text, where a merge left it
+    /// behind the drawings.
+    fn mark_fault(&self) -> Option<Fault> {
+        let file = self.board.item.as_ref().ok()?;
+        let outlined = self.outlined();
+        if file.outlined_texts == outlined {
+            return None;
+        }
+        let why = if outlined {
+            "holds a text with its own outline but isn't marked as holding one: an older ryueda would export it without that text"
+        } else {
+            "is marked as holding a text with its own outline but holds none: an older ryueda refuses it for nothing"
+        };
+        let id = &self.id;
+        Some(
+            Fault::warning(
+                Code::BoardOutlineMarkStale,
+                format!(
+                    "board {} ({id}) {why}. Any write to the board sets it right: `ryueda board edit {id} --name {:?}`",
+                    file.name, file.name
+                ),
+            )
+            .with("board", id)
+            .with("path", super::file::board_path(id))
+            .with("outlined_texts", outlined),
+        )
+    }
+
     /// Every fault of the board's files: unreadable files as errors, and
     /// what each file's checks find.
     pub fn faults(&self) -> Vec<Fault> {
@@ -995,6 +1048,7 @@ impl BoardFiles {
         for d in self.documents.values() {
             one(d.item.as_ref().err(), &d.faults);
         }
+        out.extend(self.mark_fault());
         out
     }
 }

@@ -98,6 +98,8 @@ pub struct View {
     /// The model generation and whether sketches were shown, when the
     /// picker was made.
     picked_at: (u64, bool, bool),
+    /// How many times the picker was made anew ([`View::picker_builds`]).
+    picker_builds: u64,
     /// Every mesh's picking trees, kept across pickers (#1506).
     trees: crate::core::pick::MeshTrees,
     /// What the hover last picked, and what that pick read (#1506): a
@@ -845,6 +847,7 @@ impl View {
             ran: None,
             picker: None,
             picked_at: (0, true, true),
+            picker_builds: 0,
             trees: Default::default(),
             hovered_at: None,
             step: None,
@@ -1022,6 +1025,18 @@ impl View {
     pub fn picker(&mut self, ws: &Workspace) -> &Picker {
         let glass = self.glass(ws);
         let wanted = (ws.model.generation, self.sketches, self.datums);
+        let mut took = false;
+        // Only meshes came: it takes their bodies (#2474).
+        if let Some(p) = &mut self.picker
+            && self.picked_at != wanted
+            && (self.picked_at.1, self.picked_at.2) == (wanted.1, wanted.2)
+        {
+            let _p = crate::core::clock::enter("picker");
+            if p.take_arrived(&ws.model, self.datums) {
+                self.picked_at = wanted;
+                took = true;
+            }
+        }
         if let Some(p) = &mut self.picker
             && self.picked_at == wanted
             && !p.stale(&ws.model)
@@ -1031,6 +1046,9 @@ impl View {
                 p.repose(&ws.model, self.datums);
             }
             p.refresh(&ws.model);
+            if cfg!(debug_assertions) && took {
+                p.check_fresh(&ws.model, "a picker that took what came");
+            }
         }
         if self.picker.is_none() || self.picked_at != wanted {
             let _p = crate::core::clock::enter("picker");
@@ -1042,12 +1060,19 @@ impl View {
                     .with_sections(&ws.view.sections.planes),
             );
             self.picked_at = wanted;
+            self.picker_builds += 1;
             // The old picker is gone: trees of meshes nothing holds go.
             self.trees.prune();
         }
         let picker = self.picker.as_mut().expect("just made");
         picker.set_glass(&glass);
         picker
+    }
+
+    /// How many times the picker was made over every body, rather than
+    /// taking the meshes that came ([`Picker::take_arrived`], #2474).
+    pub fn picker_builds(&self) -> u64 {
+        self.picker_builds
     }
 
     /// How many times the painted instances' bodies were found, and how

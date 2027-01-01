@@ -3,10 +3,12 @@
 use crate::error::Result;
 use crate::session::Session;
 use crate::{Eda, project};
-use ryu_session::activity::Files;
+use ryu_session::activity::{FileChange, Files};
 use ryu_session::live::Live;
 use serde_json::{Value, json};
+use std::collections::BTreeSet;
 use std::path::Path;
+use std::sync::Arc;
 
 /// The project as undo sees it: the session over it.
 struct Undone<'a>(&'a mut Session);
@@ -34,6 +36,10 @@ impl ryu_session::activity::Project for Undone<'_> {
     fn reload(&mut self) -> Result<()> {
         self.0.reload()
     }
+
+    fn settle(&self, current: &Files, files: &mut Vec<FileChange>) {
+        settle_marks(current, files);
+    }
 }
 
 /// Whether the file at `p` lists others (a manifest, a block's file, a
@@ -49,12 +55,98 @@ pub fn is_index(p: &str) -> bool {
         )
 }
 
+/// Each board's mark of an outlined text (`outlined_texts`, #2331) as its
+/// drawings will be once `files` are put back over `current`. Undo writes
+/// its files itself, past `write::commit`, and another's write may have
+/// moved the mark since the entry: that is no change of theirs to keep, and
+/// what the entry held of it may no longer be so.
+fn settle_marks(current: &Files, files: &mut Vec<FileChange>) {
+    use crate::board::file as bf;
+    let boards: BTreeSet<String> = files
+        .iter()
+        .filter_map(|f| {
+            let (id, rest) = (f.path.strip_prefix(bf::BOARDS)?)
+                .strip_prefix('/')?
+                .split_once('/')?;
+            (rest == bf::BOARD_FILE || rest.starts_with(bf::DRAWINGS)).then(|| id.to_owned())
+        })
+        .collect();
+    for id in boards {
+        let path = format!("{}/{id}/{}", bf::BOARDS, bf::BOARD_FILE);
+        let now = current.get(&path);
+        // The entry's own part of `board.json` was the mark alone: nothing of
+        // it to put back, whatever another has done to the board since.
+        files.retain(|f| f.path != path || !only_the_mark(f));
+        let at = files.iter().position(|f| f.path == path);
+        if let Some(f) = at.map(|i| &mut files[i])
+            && let (Some(a), Some(n)) = (&f.after, now)
+            && let (Some(mut a), Some(n_read)) = (bf::read_board(a), bf::read_board(n))
+            && a.outlined_texts != n_read.outlined_texts
+        {
+            a.outlined_texts = n_read.outlined_texts;
+            if a == n_read {
+                f.after = Some(n.clone());
+            }
+        }
+        let Some(mut board) = (match at {
+            Some(i) => files[i].before.as_ref(),
+            None => now,
+        })
+        .and_then(|b| bf::read_board(b)) else {
+            continue;
+        };
+        let folder = format!("{}/{id}/{}/", bf::BOARDS, bf::DRAWINGS);
+        let put: BTreeSet<&str> = files.iter().map(|f| f.path.as_str()).collect();
+        let outlined = current
+            .range(folder.clone()..)
+            .take_while(|(p, _)| p.starts_with(&folder))
+            .filter(|(p, _)| !put.contains(p.as_str()))
+            .map(|(_, b)| b)
+            .chain(
+                files
+                    .iter()
+                    .filter(|f| f.path.starts_with(&folder))
+                    .filter_map(|f| f.before.as_ref()),
+            )
+            .any(|b| bf::holds_outline(b));
+        if board.outlined_texts != outlined {
+            board.outlined_texts = outlined;
+            let right = Some(Arc::from(bf::board_text(&board).as_bytes()));
+            match at {
+                Some(i) => files[i].before = right,
+                None => files.push(FileChange {
+                    path: path.clone(),
+                    before: right,
+                    after: now.cloned(),
+                }),
+            }
+        }
+        files.retain(|f| f.path != path || f.before != f.after);
+    }
+    files.sort_by(|a, b| a.path.cmp(&b.path));
+}
+
+/// Whether a change of a `board.json` moved nothing but its mark of an
+/// outlined text (and the format that follows it).
+fn only_the_mark(f: &FileChange) -> bool {
+    use crate::board::file::read_board;
+    let (Some(b), Some(a)) = (&f.before, &f.after) else {
+        return false;
+    };
+    let (Some(mut b), Some(a)) = (read_board(b), read_board(a)) else {
+        return false;
+    };
+    let moved = b.outlined_texts != a.outlined_texts;
+    b.outlined_texts = a.outlined_texts;
+    moved && b == a
+}
+
 /// Deletes the file at `path`, and the folders under `root` that leaves
 /// empty: undoing a block's creation takes its folder too. The delete is
 /// noted for a daemon's watch, as writes are (`ryu_doc::source`), so the
 /// next narrowed check takes it whatever events say (#263, #1221).
 pub fn remove_file(root: &Path, path: &Path) -> Result<()> {
-    crate::source::keep_found(path);
+    crate::source::keep_found(path)?;
     std::fs::remove_file(path).map_err(|e| crate::error::Error::io(path, &e))?;
     crate::source::note_removed(path);
     let mut dir = path.parent();

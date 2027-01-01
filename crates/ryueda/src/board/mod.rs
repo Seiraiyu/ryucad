@@ -48,6 +48,7 @@ pub mod near;
 pub mod occ;
 pub mod opening;
 pub mod outline;
+pub mod outlined;
 pub mod pad;
 pub mod pad_frame;
 pub mod paircmd;
@@ -87,6 +88,7 @@ pub mod topology;
 pub mod tunecmd;
 pub mod under;
 pub mod unroute;
+pub mod zclear;
 pub mod zcmd;
 
 pub use file::{

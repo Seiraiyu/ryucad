@@ -607,6 +607,14 @@ pub fn apply(
             *e = (*e).min(w);
         }
     }
+    // The nets of a pair, whose pair width is their least (ryueda 16.K).
+    let paired: BTreeSet<String> = design
+        .blocks
+        .values()
+        .flat_map(|b| b.nets.values())
+        .filter(|n| n.pair.is_some())
+        .map(|n| n.name.to_uppercase())
+        .collect();
     let class_nets = |c: &str, design: &Design| -> Vec<String> {
         design
             .blocks
@@ -740,6 +748,16 @@ pub fn apply(
                     uncoupled_max_nm: len(p, "MAXUNCOUPLEDLENGTH", r).filter(|v| *v > 0),
                     ..set.pair.unwrap_or_default()
                 });
+                let nets: Vec<String> = match s1 {
+                    Scope::Class(c) => class_nets(c, design),
+                    _ => paired.iter().cloned().collect(),
+                };
+                let least = nets
+                    .iter()
+                    .filter(|n| paired.contains(*n))
+                    .filter_map(|n| narrow.get(n))
+                    .min();
+                narrow_pair(set, p, least.copied(), source, notes, r);
             }
             "HoleSize" if all => {
                 if !p
@@ -824,12 +842,68 @@ pub fn apply(
         }
     });
     pours(doc, &chosen, b, refs, source, notes, r);
-    scoped(compound, b, &by_name, &mut took, source, notes, r);
+    let least = paired.iter().filter_map(|n| narrow.get(n)).min().copied();
+    scoped(compound, b, &by_name, least, &mut took, source, notes, r);
     b.part_classes.extend(words.used.into_inner());
+    let stated = b.rules.same_net.contains_key("smd_pad/via");
     preset(b, r);
+    // The source states no such rule, so the import says where the value
+    // comes from (#2429).
+    if !stated && let Some(v) = b.rules.same_net.get("smd_pad/via") {
+        notes.push(
+            Note::warning(
+                Code::ImportRuleDropped,
+                source,
+                "the board's rules",
+                "the board states no spacing between a via and an SMD pad of its own net, and its mask sliver rule isn't one: the preset's mask expansion and bridge set it",
+            )
+            .with("constraint", "same_net.smd_pad/via")
+            .with("value_nm", *v)
+            .with("reason", "from_preset"),
+        );
+    }
     floors_kept(b, &chosen, source, notes);
     settle(doc, account, &took, notes);
     ring_rule
+}
+
+/// A pair rule's width is the least its tracks may be, where Altium's
+/// preferred one is only the router's (ryueda 16.K, #2385): with a track
+/// drawn narrower (`drawn`, the narrowest of the nets it may be for), the
+/// rule takes that track's width, never under Altium's own least.
+fn narrow_pair(
+    set: &mut RuleSet,
+    p: &Props,
+    drawn: Option<i64>,
+    source: &str,
+    notes: &mut Vec<Note>,
+    r: &mut Rounding,
+) {
+    let min = ["MINLIMIT", "TOPLAYER_MINWIDTH"]
+        .into_iter()
+        .find_map(|k| len(p, k, r))
+        .unwrap_or(0);
+    let (Some(pair), Some(drawn)) = (&mut set.pair, drawn) else {
+        return;
+    };
+    let Some(w) = pair.width_nm.filter(|w| drawn < *w) else {
+        return;
+    };
+    let taken = drawn.max(min.min(w));
+    pair.width_nm = Some(taken);
+    let name = p.get("NAME").unwrap_or("");
+    notes.push(
+        Note::warning(
+            Code::ImportRuleDropped,
+            source,
+            name,
+            &format!("a pair's tracks are drawn {drawn} nm wide, under the rule's preferred {w} nm: its least is {taken} nm"),
+        )
+        .with("name", name)
+        .with("kind", "DiffPairsRouting")
+        .with("reason", "narrower_tracks")
+        .with("taken_nm", taken),
+    );
 }
 
 /// Which rules are the board's (`true`), and which aren't yet; one that
@@ -1569,6 +1643,7 @@ fn scoped(
     mut compound: Vec<Compound>,
     b: &mut Board,
     by_name: &BTreeMap<String, NetRef>,
+    pairs_drawn: Option<i64>,
     took: &mut Took,
     source: &str,
     notes: &mut Vec<Note>,
@@ -1642,6 +1717,7 @@ fn scoped(
             notes.push(rule_note(p, source, "scope").with("condition", format!("InNet('{n}')")));
             continue;
         }
+        narrow_pair(&mut set, p, pairs_drawn, source, notes, r);
         // What ryueda wouldn't judge in a room isn't written as if it
         // would be (ryueda 16.J, #2214).
         let never = unhonoured(&scope, scope2.as_ref(), &mut set);
@@ -2461,6 +2537,84 @@ mod tests {
         assert!(b.preset.clearance_nm <= 152_400);
     }
 
+    /// #2385: a pair's preferred width is lowered to its narrowest track,
+    /// never under Altium's own least, and only by a pair's tracks.
+    #[test]
+    fn a_pairs_width_is_no_more_than_its_narrowest_track() {
+        // 10 mil preferred, 6 mil at least; widths drawn in 0.0001 mil.
+        for (drawn, scope, want) in [
+            (100_000, "All", 254_000),
+            (80_000, "All", 203_200),
+            (50_000, "All", 152_400),
+            (80_000, "InNet('VCC')", 203_200),
+            (50_000, "InNet('VCC')", 152_400),
+        ] {
+            let prim = |net: u16, width: i32| {
+                (
+                    Default::default(),
+                    Default::default(),
+                    super::super::pcblib::Prefix {
+                        layer: 1,
+                        flags: 0,
+                        net: Some(net),
+                        polygon: None,
+                        component: None,
+                    },
+                    super::super::pcblib::Prim::Track {
+                        layer: 1,
+                        a: [0, 0],
+                        b: [1_000_000, 0],
+                        width,
+                    },
+                )
+            };
+            let doc = PcbDoc {
+                nets: ["VCC", "GND", "SIG"]
+                    .map(|n| props(&format!("|NAME={n}")))
+                    .into(),
+                rules: vec![props(&format!(
+                    "|RULEKIND=DiffPairsRouting|NAME=DP|PRIORITY=1|SCOPE1EXPRESSION={scope}|MINLIMIT=6mil|PREFEREDWIDTH=10mil|MOSTFREQGAP=8mil",
+                ))],
+                // The single net's thinner track says nothing of the pair's.
+                prims: vec![prim(0, drawn), prim(1, 100_000), prim(2, 40_000)],
+                ..PcbDoc::default()
+            };
+            let mut d = design();
+            for (n, q, p) in [
+                ("VCC", "GND", crate::conn::Polarity::P),
+                ("GND", "VCC", crate::conn::Polarity::N),
+            ] {
+                let nets = &mut d.blocks.values_mut().next().unwrap().nets;
+                nets.get_mut(&Key::new("net", n)).unwrap().pair = Some((Key::new("net", q), p));
+            }
+            let mut b = board();
+            let mut notes = Vec::new();
+            apply(
+                &doc,
+                &mut d,
+                &mut b,
+                &[(
+                    0,
+                    NetRef::Pad(vec![Key::new("component", "U1")], "1".into()),
+                )]
+                .into(),
+                "b",
+                &mut notes,
+                &mut Rounding::default(),
+            );
+            let set = match b.scoped.values().next() {
+                Some(x) => &x.rule.set,
+                None => &b.rules,
+            };
+            let width = set.pair.and_then(|p| p.width_nm);
+            assert_eq!(width, Some(want), "{drawn} {scope}: {notes:?}");
+            let said = notes
+                .iter()
+                .any(|n| n.0.error.details["reason"] == "narrower_tracks");
+            assert_eq!(said, want < 254_000, "{drawn} {scope}");
+        }
+    }
+
     #[test]
     fn vias_under_smd_is_the_via_in_pad_rule_at_its_scope() {
         // ryueda 16.A (work item 21385): Allowed becomes `allowed`, not
@@ -2614,7 +2768,15 @@ mod tests {
             &mut notes,
             &mut Rounding::default(),
         );
-        assert!(notes.is_empty(), "{notes:?}");
+        // J1's 2 mil sliver lowers the preset's bridge, so the via beside
+        // a pad keeps the spacing it had (#2429), and nothing else is said.
+        assert!(
+            notes
+                .iter()
+                .all(|n| n.0.error.details["reason"] == "from_preset"),
+            "{notes:?}"
+        );
+        assert_eq!(notes.len(), 1);
         assert_eq!(b.rules.silk_to_silk_nm, Some(254_000));
         assert_eq!(b.rules.mask_sliver_min_nm, Some(254_000));
         let ssj = &b.scoped["altium-ssj"].rule;
@@ -2702,7 +2864,47 @@ mod tests {
             ..PcbDoc::default()
         };
         let mut b = board();
+        let mut notes = Vec::new();
         assert!(b.preset.mask_bridge_nm > 0);
+        apply(
+            &doc,
+            &mut design(),
+            &mut b,
+            &BTreeMap::new(),
+            "b",
+            &mut notes,
+            &mut Rounding::default(),
+        );
+        assert_eq!(b.rules.mask_sliver_min_nm, Some(0));
+        assert_eq!(b.preset.mask_bridge_nm, 0);
+        // The rule says nothing of a via beside a pad of its net: that
+        // spacing is what it was before the floor came down (#2429).
+        let before = board().preset;
+        assert_eq!(
+            b.rules.same_net.get("smd_pad/via"),
+            Some(&(before.mask_expansion_nm + before.mask_bridge_nm))
+        );
+        // And the import says where the value comes from.
+        let said: Vec<_> = notes
+            .iter()
+            .filter(|n| n.0.error.details.get("reason") == Some(&serde_json::json!("from_preset")))
+            .collect();
+        assert_eq!(said.len(), 1);
+        assert_eq!(
+            said[0].0.error.details["constraint"],
+            "same_net.smd_pad/via"
+        );
+    }
+
+    #[test]
+    fn a_sliver_rule_no_lower_than_the_preset_leaves_the_same_net_default() {
+        let doc = PcbDoc {
+            rules: vec![props(
+                "|RULEKIND=MinimumSolderMaskSliver|NAME=MS|PRIORITY=1|SCOPE1EXPRESSION=All|MINSOLDERMASKWIDTH=10mil",
+            )],
+            ..PcbDoc::default()
+        };
+        let mut b = board();
         apply(
             &doc,
             &mut design(),
@@ -2712,8 +2914,8 @@ mod tests {
             &mut Vec::new(),
             &mut Rounding::default(),
         );
-        assert_eq!(b.rules.mask_sliver_min_nm, Some(0));
-        assert_eq!(b.preset.mask_bridge_nm, 0);
+        assert_eq!(b.rules.mask_sliver_min_nm, Some(254_000));
+        assert!(b.rules.same_net.is_empty());
     }
 
     // ryueda 16.J: every scope word and every kind.

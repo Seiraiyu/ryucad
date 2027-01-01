@@ -13,7 +13,8 @@ use super::cond::{self, Names, Scopes};
 use super::sexpr::{self, Sexpr};
 use crate::board::pour::Connect;
 use crate::board::rules::{
-    ConnectRule, LengthRule, PairRule, RuleSet, SilkTextRule, UnderParts, ViaInPad, ViaRule,
+    ConnectRule, LayerPair, LengthRule, PairRule, RuleSet, SilkTextRule, UnderParts, ViaInPad,
+    ViaRule,
 };
 use crate::error::{Code, Result};
 use crate::import::account::Account;
@@ -67,12 +68,25 @@ pub struct Applied {
     /// which its tracks' own widths never lower.
     pub track_min: Option<i64>,
     pub class_track_min: BTreeMap<String, i64>,
+    /// The pair gaps on a class's layers that only KiCad's router takes
+    /// (`opt`), in `classes` too: a pair drawn at another breaks no rule
+    /// of KiCad's (#2517).
+    pub wished_gaps: Vec<WishedGap>,
     /// The constraints for the whole board that only say what KiCad's
     /// router prefers.
     pub wished: BTreeSet<String>,
     /// The last rule that set `via_in_pad` (ryueda 23.C), by its name,
     /// for the import's note.
     pub via_in_pad_rule: Option<String>,
+}
+
+/// One of [`Applied::wished_gaps`].
+#[derive(Clone, Debug, PartialEq)]
+pub struct WishedGap {
+    pub rule: String,
+    pub class: String,
+    pub layer: String,
+    pub nm: i64,
 }
 
 /// A least size of the whole board's, and the rule that asks it: a custom
@@ -597,6 +611,10 @@ fn reach(c: &Constraint, at: &Where) -> Result<(Option<Query>, Option<Query>), S
             (a, b) = (b, None);
         }
     }
+    // A class's pairs on some layers have a gap of their own (#2517).
+    if c.kind == "diff_pair_gap" && b.is_none() && a.as_ref().and_then(class_layers).is_some() {
+        return Ok((a, b));
+    }
     let mut wrong = None;
     for q in [&a, &b].into_iter().flatten() {
         q.walk("", &mut |_, t| {
@@ -625,6 +643,47 @@ fn reach(c: &Constraint, at: &Where) -> Result<(Option<Query>, Option<Query>), S
     }
 }
 
+/// The classes and the copper layers `q` names, where that is all it asks:
+/// a pair is what a pair's gap is of, so asking for one says no more.
+fn class_layers(q: &Query) -> Option<(Vec<String>, Vec<String>)> {
+    let Query::All(terms) = q else {
+        return None;
+    };
+    let class = |q: &Query| match q {
+        Query::Class(c) => Some(c.clone()),
+        _ => None,
+    };
+    let (mut classes, mut layers) = (None, None);
+    for t in terms {
+        let (into, of) = match t {
+            Query::DiffPair(p) if p == "*" => continue,
+            Query::Layer(l) => (&mut layers, l.clone()),
+            Query::Any(v) => (&mut classes, v.iter().map(class).collect::<Option<_>>()?),
+            q => (&mut classes, vec![class(q)?]),
+        };
+        if into.replace(of).is_some() {
+            return None;
+        }
+    }
+    classes.zip(layers)
+}
+
+/// The one class whose pairs `q` asks for, which is the class where what is
+/// set is a pair's.
+fn pairs_of(q: &Query) -> Option<String> {
+    match q {
+        Query::All(v) => match v.as_slice() {
+            [Query::Class(c), Query::DiffPair(p)] | [Query::DiffPair(p), Query::Class(c)]
+                if p == "*" =>
+            {
+                Some(c.clone())
+            }
+            _ => None,
+        },
+        _ => None,
+    }
+}
+
 /// Whether two items' queries are a via and a pad (ryueda 23.C, #1709).
 fn via_and_pad(s: &Scopes) -> bool {
     fn pad(q: &Query) -> bool {
@@ -646,6 +705,8 @@ fn via_and_pad(s: &Scopes) -> bool {
 enum To {
     Board,
     Class(String),
+    /// Classes' pairs on some layers.
+    Layers(Vec<String>, Vec<String>),
     Query(Query, Option<Query>),
 }
 
@@ -873,6 +934,13 @@ pub fn apply(d: &Dru, names: &dyn Names, notes: &mut Vec<Note>) -> Applied {
                 (Some(q), ..) => To::Query(q, None),
                 (None, None, _) => To::Board,
                 (None, Some(Query::Class(c)), None) => To::Class(c.clone()),
+                (None, Some(q), None) if set.pair.is_some() && pairs_of(q).is_some() => {
+                    To::Class(pairs_of(q).expect("asked above"))
+                }
+                (None, Some(q), None) if c.kind == "diff_pair_gap" && class_layers(q).is_some() => {
+                    let (classes, layers) = class_layers(q).expect("asked above");
+                    To::Layers(classes, layers)
+                }
                 (None, Some(q), two) => To::Query(q.clone(), two),
             };
             // Lengths are a class's alone.
@@ -917,34 +985,80 @@ pub fn apply(d: &Dru, names: &dyn Names, notes: &mut Vec<Note>) -> Applied {
             }
             // KiCad takes the last rule that matches.
             let mut over: Vec<usize> = Vec::new();
+            let mut by_query: Vec<usize> = Vec::new();
             let mut ranked = false;
             for k in &mut kept {
                 if k.rule == i || !k.parts.contains_key(&kind) {
                     continue;
                 }
-                if to == To::Board || k.to == to {
+                // A class's gap on a layer outranks its plain one and a
+                // query's, so a later one of those takes its place.
+                let covered = match (&mut k.to, &to) {
+                    (To::Layers(of, _), To::Class(c)) => {
+                        let had = of.len();
+                        of.retain(|x| x != c);
+                        if had > of.len() && !of.is_empty() {
+                            notes.push(
+                                Note::warning(
+                                    Code::ImportRuleDropped,
+                                    &d.source,
+                                    &d.rules[k.rule].name,
+                                    &format!(
+                                        "its {kind} never applies to class {c}: the later rule {:?} covers it",
+                                        rule.name
+                                    ),
+                                )
+                                .with("name", &d.rules[k.rule].name)
+                                .with("constraint", &kind)
+                                .with("by", &rule.name)
+                                .with("reason", "partial"),
+                            );
+                        }
+                        of.is_empty()
+                    }
+                    (To::Layers(..), To::Query(..)) => {
+                        k.parts.remove(&kind);
+                        by_query.push(k.rule);
+                        continue;
+                    }
+                    _ => false,
+                };
+                if covered || to == To::Board || k.to == to {
                     k.parts.remove(&kind);
                     over.push(k.rule);
                 } else {
                     ranked |= matches!((&k.to, &to), (To::Query(..), To::Class(_)));
                 }
             }
+            let of = |r: usize, message: String| {
+                Note::warning(
+                    Code::ImportRuleDropped,
+                    &d.source,
+                    &d.rules[r].name,
+                    &message,
+                )
+                .with("name", &d.rules[r].name)
+                .with("constraint", &kind)
+                .with("by", &rule.name)
+                .with("reason", "lower_priority")
+            };
+            for r in by_query {
+                notes.push(of(
+                    r,
+                    format!(
+                        "its {kind} on a class's layers would outrank the later rule {:?}, which may be for the same pairs: left out",
+                        rule.name
+                    ),
+                ));
+            }
             for r in over {
-                notes.push(
-                    Note::warning(
-                        Code::ImportRuleDropped,
-                        &d.source,
-                        &d.rules[r].name,
-                        &format!(
-                            "its {kind} never applies: the later rule {:?} covers all it does",
-                            rule.name
-                        ),
-                    )
-                    .with("name", &d.rules[r].name)
-                    .with("constraint", &kind)
-                    .with("by", &rule.name)
-                    .with("reason", "lower_priority"),
-                );
+                notes.push(of(
+                    r,
+                    format!(
+                        "its {kind} never applies: the later rule {:?} covers all it does",
+                        rule.name
+                    ),
+                ));
             }
             // A class's rule after one by query ranks above it only as one
             // by query itself.
@@ -975,6 +1089,23 @@ pub fn apply(d: &Dru, names: &dyn Names, notes: &mut Vec<Note>) -> Applied {
             // A track's alone is lowered to what is drawn.
             wished |= *w && kind == "track_width";
             match (&k.to, *w) {
+                (To::Layers(classes, layers), wish) => {
+                    // The later rule's, wished or asked.
+                    out.wished_gaps
+                        .retain(|g| !(classes.contains(&g.class) && layers.contains(&g.layer)));
+                    let gap = s.pair.and_then(|p| p.gap_nm).filter(|_| wish);
+                    for (c, l) in classes
+                        .iter()
+                        .flat_map(|c| layers.iter().map(move |l| (c, l)))
+                    {
+                        out.wished_gaps.extend(gap.map(|nm| WishedGap {
+                            rule: d.rules[k.rule].name.clone(),
+                            class: c.clone(),
+                            layer: l.clone(),
+                            nm,
+                        }));
+                    }
+                }
                 (To::Board, true) => _ = out.wished.insert(kind.clone()),
                 (To::Board, false) => {
                     out.track_min = s.track_width_nm.or(out.track_min);
@@ -1000,6 +1131,18 @@ pub fn apply(d: &Dru, names: &dyn Names, notes: &mut Vec<Note>) -> Applied {
             To::Class(c) => {
                 let e = out.classes.entry(c).or_default();
                 *e = over(e, &set);
+            }
+            To::Layers(classes, layers) => {
+                let gap_nm = set.pair.and_then(|p| p.gap_nm);
+                for c in classes {
+                    let e = out.classes.entry(c).or_default();
+                    for l in &layers {
+                        e.layers.entry(l.clone()).or_default().pair = Some(LayerPair {
+                            gap_nm,
+                            ..LayerPair::default()
+                        });
+                    }
+                }
             }
             To::Query(scope, scope2) => {
                 let never = crate::altium::rules::unhonoured(&scope, scope2.as_ref(), &mut set);
@@ -1370,6 +1513,74 @@ mod tests {
         let names: Vec<&str> = d.scoped.iter().map(|s| s.name.as_str()).collect();
         assert_eq!(names, ["layer", "class"]);
         assert_eq!(d.scoped[1].scope, Query::Class("HV".into()));
+    }
+
+    /// #2517: a pair's gap for classes on some layers is each class's own
+    /// there; the later of two rules wins, and what isn't classes and
+    /// layers alone is dropped.
+    #[test]
+    fn a_pair_gap_on_a_layer_is_its_classs() {
+        let gaps = |d: &Applied| -> Vec<String> {
+            d.classes
+                .iter()
+                .flat_map(|(c, r)| {
+                    r.layers.iter().map(move |(l, x)| {
+                        format!("{c} {l} {}", x.pair.unwrap().gap_nm.unwrap() / 1_000)
+                    })
+                })
+                .collect()
+        };
+        let rule = |name: &str, on: &str, gap: &str| {
+            format!("(rule \"{name}\" {on} (constraint diff_pair_gap ({gap})))")
+        };
+        let of = |c: &str| format!("(condition \"A.NetClass == '{c}' && A.inDiffPair('*')\")");
+        let run = |rules: &[String]| on(&format!("(version 1) {}", rules.join(" ")));
+        let outer = |c: &str| format!("(layer outer) {}", of(c));
+        // A pattern matching two classes, wished.
+        let (d, notes) = run(&[rule("o", &outer("*0hm*"), "opt 0.14mm")]);
+        assert!(d.classes.is_empty() && !dropped(&notes).is_empty());
+        let (d, notes) = run(&[rule("o", &outer("*Ohm-*"), "opt 0.14mm")]);
+        assert_eq!(
+            gaps(&d),
+            [
+                "45Ohm-se bottom 140",
+                "45Ohm-se top 140",
+                "90Ohm-diff bottom 140",
+                "90Ohm-diff top 140"
+            ]
+        );
+        assert_eq!(dropped(&notes), []);
+        assert_eq!(d.wished_gaps.len(), 4);
+        assert!(d.scoped.is_empty());
+        // A least isn't wished.
+        let asked = rule("a", &outer("HV"), "min 0.2mm");
+        let (d, _) = run(std::slice::from_ref(&asked));
+        assert_eq!(gaps(&d), ["HV bottom 200", "HV top 200"]);
+        assert!(d.wished_gaps.is_empty());
+        // The later rule wins: on a layer, for the class, for one of two.
+        let top = format!("(layer \"F.Cu\") {}", of("HV"));
+        let (d, _) = run(&[asked.clone(), rule("t", &top, "min 0.3mm")]);
+        assert_eq!(gaps(&d), ["HV bottom 200", "HV top 300"]);
+        let (d, notes) = run(&[asked.clone(), rule("c", &of("HV"), "min 0.3mm")]);
+        assert_eq!(gaps(&d), [] as [String; 0]);
+        assert_eq!(dropped(&notes), [("a".into(), "lower_priority".into())]);
+        let two = rule("o", &outer("*Ohm-*"), "min 0.14mm");
+        let (d, notes) = run(&[two, rule("c", &of("45Ohm-se"), "min 0.3mm")]);
+        assert_eq!(gaps(&d), ["90Ohm-diff bottom 140", "90Ohm-diff top 140"]);
+        assert_eq!(dropped(&notes), [("o".into(), "partial".into())]);
+        let net = "(condition \"A.NetName == 'USB_P'\")";
+        let (d, notes) = run(&[asked, rule("n", net, "min 0.3mm")]);
+        assert_eq!(gaps(&d), [] as [String; 0]);
+        assert_eq!(dropped(&notes)[0], ("a".into(), "lower_priority".into()));
+        // Layers alone, or a net on them, are no class's.
+        for on in [
+            "(layer outer)",
+            "(layer outer) (condition \"A.NetName == 'USB_P'\")",
+        ] {
+            let (d, notes) = run(&[rule("x", on, "min 0.2mm")]);
+            assert_eq!(gaps(&d), [] as [String; 0], "{on}");
+            assert_eq!(dropped(&notes), [("x".into(), "scope".into())], "{on}");
+        }
     }
 
     /// What kicad-cli 9.0.8 does with them: a preferred value is asked of

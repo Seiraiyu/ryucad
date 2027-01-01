@@ -218,6 +218,9 @@ struct Triple {
     index: usize,
     point: Point3,
     face: FaceRef,
+    /// How far off another crossing of the same three faces is proved to be
+    /// of the same point ([`super::corner::same_within`]), 0 if none is.
+    alone: f64,
 }
 
 /// A point to cluster into a global vertex, by priority: an operand's
@@ -582,7 +585,8 @@ pub(crate) fn build_capped(
         Scope::Operands => a.op == b.op,
         Scope::Pairs(_) => a == b,
     };
-    let cluster = clusters(&cands, &points, &joins, apart);
+    let same = same_triples(&cands, &pairs, &triples);
+    let cluster = clusters(&cands, &points, &joins, &same, apart);
     let mut gv_of = vec![0; cands.len()];
     let mut roots: BTreeMap<usize, GvId> = BTreeMap::new();
     for (i, &r) in cluster.iter().enumerate() {
@@ -1363,11 +1367,18 @@ fn triple_points(
                         .place(f, Point2::new(u, v), 0.0)
                         .map_err(|e| fail(e, p.a, f))?;
                     if place != Place::Outside {
+                        let of = |x: FaceRef| {
+                            let b = &ops[x.op];
+                            &b.surfaces[b.faces[x.face].surface]
+                        };
+                        let all = [of(p.a), of(p.b), surface];
+                        let alone = super::corner::same_within(all, point).unwrap_or(0.0);
                         out.push(Triple {
                             pair: pi,
                             index: k,
                             point,
                             face: f,
+                            alone,
                         });
                     }
                 }
@@ -1634,14 +1645,48 @@ fn candidates(
     (cands, points, reach)
 }
 
+/// Pairs of candidates proved to be one point of three faces.
+///
+/// Where three faces of three operands meet, each two of them have a
+/// stretch and the third crosses it, so the point is found three times.
+/// Each crossing lies within a stretch's tolerance of all three surfaces,
+/// but where two of them are nearly tangent the three lie further apart
+/// than that (60 nm, a torus and a ball 0.08 rad apart cutting a ball,
+/// #2760), and as three vertices they leave the faces' arcs unjoined:
+/// pieces that should part there run on into each other, and one was lost.
+fn same_triples(cands: &[Cand], pairs: &[Pair], triples: &[Triple]) -> Vec<(usize, usize)> {
+    let mut of: BTreeMap<[FaceRef; 3], Vec<(usize, &Triple)>> = BTreeMap::new();
+    for (i, c) in cands.iter().enumerate() {
+        if let Cand::Triple(t) = *c {
+            let t = &triples[t];
+            let mut faces = [pairs[t.pair].a, pairs[t.pair].b, t.face];
+            faces.sort_unstable();
+            of.entry(faces).or_default().push((i, t));
+        }
+    }
+    let mut same = Vec::new();
+    for found in of.values() {
+        for (k, (i, a)) in found.iter().enumerate() {
+            for (j, b) in &found[k + 1..] {
+                // By the proof for whichever lies further off the surfaces.
+                if a.point.distance(b.point) < a.alone.min(b.alone) {
+                    same.push((*i, *j));
+                }
+            }
+        }
+    }
+    same
+}
+
 /// Each candidate's cluster, as the index of its cluster's first member.
 /// Two candidates are one when closer than the sum of their reaches (each
-/// at least its radius); two operand vertices `apart` says are distinct
-/// never are.
+/// at least its radius) or where `same` lists them ([`same_triples`]); two
+/// operand vertices `apart` says are distinct never are.
 fn clusters(
     cands: &[Cand],
     points: &[(Point3, f64)],
     reach: &[f64],
+    same: &[(usize, usize)],
     apart: impl Fn(VertexRef, VertexRef) -> bool,
 ) -> Vec<usize> {
     let n = cands.len();
@@ -1665,12 +1710,11 @@ fn clusters(
         .enumerate()
         .map(|(i, &(p, _))| (Box3::from_point(p).grow(reach[i] + SLACK), i))
         .collect();
-    for (i, j) in BoxTree::new(boxes).self_pairs() {
-        let (pi, ri) = (points[i].0, reach[i]);
-        let (pj, rj) = (points[j].0, reach[j]);
-        if pi.distance(pj) > ri + rj + SLACK {
-            continue;
-        }
+    let near = BoxTree::new(boxes)
+        .self_pairs()
+        .into_iter()
+        .filter(|&(i, j)| points[i].0.distance(points[j].0) <= reach[i] + reach[j] + SLACK);
+    for (i, j) in near.chain(same.iter().copied()) {
         let (a, b) = (find(&mut parent, i), find(&mut parent, j));
         if a == b || ops[a].iter().any(|&x| ops[b].iter().any(|&y| apart(x, y))) {
             continue;
