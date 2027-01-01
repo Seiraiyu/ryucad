@@ -185,6 +185,39 @@ mod tests {
         );
     }
 
+    /// SendCutSend asks for a fifth of the depth and never less than a
+    /// sixteenth of an inch: they meet at 7.9375 mm. JLCCNC steps at 3 mm.
+    #[test]
+    fn corner_radii_are_what_the_pages_ask() {
+        for (name, by) in [
+            (
+                "generic",
+                [(5.0, 1.5875), (7.9375, 1.5875), (8.0, 1.6), (20.0, 4.0)],
+            ),
+            ("jlccnc", [(1.0, 0.5), (3.0, 0.5), (3.1, 0.81), (20.0, 2.5)]),
+        ] {
+            let p = resolve(name).unwrap();
+            let l = &p.limits[&("cnc".to_owned(), "inner_corner_radius".to_owned())][0];
+            assert_eq!(l.profile, name);
+            for (depth, radius) in by {
+                let v = ryumfg::Vars::default()
+                    .with(Var::Depth, ryukei::interval::Interval::point(depth * 1e-3));
+                let r = l.limit.at(&v).unwrap();
+                assert!(
+                    (r.lo() - radius * 1e-3).abs() < 1e-12 && r.hi() - r.lo() < 1e-12,
+                    "{name} {depth}: {r:?}"
+                );
+            }
+        }
+        // No page of JLCCNC's gives a slot's width.
+        let p = resolve("jlccnc").unwrap();
+        let l = &p.limits[&("cnc".to_owned(), "slot_width".to_owned())][0];
+        assert_eq!(
+            (l.profile.as_str(), l.file.level.as_str()),
+            ("generic", "advised")
+        );
+    }
+
     /// Every built-in limit is the catalogue's: value, level, page, date.
     #[test]
     fn no_limit_ships_without_its_catalogue_row() {

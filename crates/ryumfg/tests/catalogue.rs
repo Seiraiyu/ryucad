@@ -92,3 +92,25 @@ fn no_limit_is_without_its_page_and_date() {
         assert_eq!(sources.is_empty(), unsourced, "{}", c["check"]);
     }
 }
+
+/// A cutter's size says nothing of what a shop refuses, so a source that
+/// gives only that backs no limit.
+#[test]
+fn no_limit_cites_a_page_for_a_tools_size() {
+    let mut sizes = 0;
+    for c in checks() {
+        for s in c["sources"].as_array().unwrap() {
+            let Some(gives) = s.get("gives") else {
+                continue;
+            };
+            assert!(gives == "limit" || gives == "tool_size", "{s}");
+            if gives == "tool_size" {
+                sizes += 1;
+                for l in c["limits"].as_array().unwrap() {
+                    assert_ne!(text(l, "source"), text(s, "url"), "{}: {l}", c["check"]);
+                }
+            }
+        }
+    }
+    assert_eq!(sizes, 3);
+}

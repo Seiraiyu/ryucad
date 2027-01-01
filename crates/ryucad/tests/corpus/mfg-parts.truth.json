@@ -76,6 +76,150 @@
         "value": 4
       }
     ],
+    "corners-bad": [
+      {
+        "check": "inner_corner_radius",
+        "fault": true,
+        "feature": "window",
+        "unit": "mm",
+        "value": 1.5
+      },
+      {
+        "check": "inner_corner_radius",
+        "fault": true,
+        "feature": "shut",
+        "unit": "mm",
+        "value": 0
+      },
+      {
+        "check": "inner_corner_radius",
+        "fault": true,
+        "feature": "stepped",
+        "unit": "mm",
+        "value": 2
+      },
+      {
+        "check": "inner_corner_radius",
+        "fault": true,
+        "feature": "floored",
+        "unit": "mm",
+        "value": 2
+      },
+      {
+        "check": "inner_corner_radius",
+        "fault": false,
+        "feature": "step",
+        "unit": "mm",
+        "value": null
+      },
+      {
+        "check": "inner_corner_radius",
+        "fault": false,
+        "feature": "down",
+        "unit": "mm",
+        "value": null
+      },
+      {
+        "check": "inner_corner_radius",
+        "fault": false,
+        "feature": "boss",
+        "unit": "mm",
+        "value": null
+      },
+      {
+        "check": "inner_corner_radius",
+        "fault": false,
+        "feature": "open",
+        "unit": "mm",
+        "value": null
+      },
+      {
+        "check": "slot_width",
+        "fault": false,
+        "feature": "open",
+        "unit": "mm",
+        "value": null
+      },
+      {
+        "check": "inner_corner_radius",
+        "fault": false,
+        "feature": "floor",
+        "unit": "mm",
+        "value": null
+      }
+    ],
+    "corners-good": [
+      {
+        "check": "inner_corner_radius",
+        "fault": false,
+        "feature": "window",
+        "unit": "mm",
+        "value": 6
+      },
+      {
+        "check": "inner_corner_radius",
+        "fault": false,
+        "feature": "shut",
+        "unit": "mm",
+        "value": 5
+      },
+      {
+        "check": "inner_corner_radius",
+        "fault": false,
+        "feature": "stepped",
+        "unit": "mm",
+        "value": 4
+      },
+      {
+        "check": "inner_corner_radius",
+        "fault": false,
+        "feature": "floored",
+        "unit": "mm",
+        "value": 3
+      },
+      {
+        "check": "inner_corner_radius",
+        "fault": false,
+        "feature": "step",
+        "unit": "mm",
+        "value": null
+      },
+      {
+        "check": "inner_corner_radius",
+        "fault": false,
+        "feature": "down",
+        "unit": "mm",
+        "value": null
+      },
+      {
+        "check": "inner_corner_radius",
+        "fault": false,
+        "feature": "boss",
+        "unit": "mm",
+        "value": null
+      },
+      {
+        "check": "inner_corner_radius",
+        "fault": false,
+        "feature": "open",
+        "unit": "mm",
+        "value": null
+      },
+      {
+        "check": "slot_width",
+        "fault": false,
+        "feature": "open",
+        "unit": "mm",
+        "value": null
+      },
+      {
+        "check": "inner_corner_radius",
+        "fault": false,
+        "feature": "floor",
+        "unit": "mm",
+        "value": null
+      }
+    ],
     "holes-bad": [
       {
         "check": "drill_diameter",
@@ -152,6 +296,80 @@
         "unit": "mm",
         "value": 3,
         "what": "plain"
+      }
+    ],
+    "limits-bad": [
+      {
+        "check": "inner_corner_radius",
+        "fault": true,
+        "feature": "shallow",
+        "unit": "mm",
+        "value": 1.5865
+      },
+      {
+        "check": "inner_corner_radius",
+        "fault": true,
+        "feature": "deep",
+        "unit": "mm",
+        "value": 3.999
+      },
+      {
+        "check": "inner_corner_radius",
+        "fault": true,
+        "feature": "past",
+        "unit": "mm",
+        "value": 3.5
+      },
+      {
+        "check": "slot_width",
+        "fault": true,
+        "feature": "slot",
+        "unit": "mm",
+        "value": 3.174
+      },
+      {
+        "check": "slot_width",
+        "fault": true,
+        "feature": "wide",
+        "unit": "mm",
+        "value": 3
+      }
+    ],
+    "limits-good": [
+      {
+        "check": "inner_corner_radius",
+        "fault": false,
+        "feature": "shallow",
+        "unit": "mm",
+        "value": 1.5875
+      },
+      {
+        "check": "inner_corner_radius",
+        "fault": false,
+        "feature": "deep",
+        "unit": "mm",
+        "value": 4
+      },
+      {
+        "check": "inner_corner_radius",
+        "fault": false,
+        "feature": "past",
+        "unit": "mm",
+        "value": 4.001
+      },
+      {
+        "check": "slot_width",
+        "fault": false,
+        "feature": "slot",
+        "unit": "mm",
+        "value": 3.175
+      },
+      {
+        "check": "slot_width",
+        "fault": false,
+        "feature": "wide",
+        "unit": "mm",
+        "value": 3.176
       }
     ],
     "print-bad": [

@@ -44,6 +44,10 @@ pub struct Raw {
     /// The one judged first, then those its limit reads, metres.
     pub measured: Vec<(&'static str, Interval)>,
     pub limit: Option<Judged>,
+    /// No tool of the process can make it, whatever the profile says.
+    pub impossible: bool,
+    /// Its depth is a tool's reach from each of two sides.
+    pub each_side: bool,
     pub at: Option<[f64; 3]>,
 }
 
@@ -62,6 +66,10 @@ pub struct Finding {
     /// The worst place's measurements and limit.
     pub measured: Vec<(&'static str, Interval)>,
     pub limit: Option<Judged>,
+    /// No tool of the process can make it, whatever the profile says.
+    pub impossible: bool,
+    /// Its depth is a tool's reach from each of two sides.
+    pub each_side: bool,
     /// The first place, by name.
     pub at: Option<[f64; 3]>,
 }

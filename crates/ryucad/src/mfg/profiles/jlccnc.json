@@ -4,6 +4,25 @@
   "kind": "ryucad.mfg_profile",
   "limits": {
     "cnc": {
+      "inner_corner_radius": [
+        {
+          "bound": "min",
+          "level": "least",
+          "read": "2026-12-30",
+          "source": "https://jlccnc.com/help/article/CNC-Machining-Design-Guideline",
+          "value": {
+            "above": "depth / 10 + 0.5 mm",
+            "between": "next_up",
+            "by": "depth",
+            "rows": [
+              [
+                "3 mm",
+                "0.5 mm"
+              ]
+            ]
+          }
+        }
+      ],
       "thread_depth": [
         {
           "bound": "max",

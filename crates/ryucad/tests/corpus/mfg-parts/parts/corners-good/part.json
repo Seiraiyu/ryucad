@@ -1,0 +1,21 @@
+{
+  "features": [
+    "body",
+    "window",
+    "window-corners",
+    "shut",
+    "shut-corners",
+    "stepped",
+    "stepped-corners",
+    "step",
+    "floored",
+    "floored-corners",
+    "floor",
+    "down",
+    "across",
+    "boss",
+    "open"
+  ],
+  "format": 1,
+  "kind": "ryucad.part"
+}

@@ -21,6 +21,24 @@
           "value": "10 * diameter"
         }
       ],
+      "inner_corner_radius": [
+        {
+          "bound": "min",
+          "level": "advised",
+          "read": "2026-12-30",
+          "source": "https://sendcutsend.com/guidelines/cnc-machining/",
+          "value": "max(depth / 5, 0.0625 in)"
+        }
+      ],
+      "slot_width": [
+        {
+          "bound": "min",
+          "level": "advised",
+          "read": "2026-12-30",
+          "source": "https://sendcutsend.com/guidelines/cnc-machining/",
+          "value": "0.125 in"
+        }
+      ],
       "thread_depth": [
         {
           "bound": "max",

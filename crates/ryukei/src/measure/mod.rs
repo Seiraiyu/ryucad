@@ -12,6 +12,7 @@
 //! order, so results are the same bits on one thread or many.
 
 mod angle;
+mod bend;
 mod distance;
 mod extent;
 mod farthest;
@@ -25,6 +26,7 @@ mod thin;
 mod tree;
 
 pub use angle::{Angle, angle};
+pub use bend::{BendRefusal, EdgeBend, edge_bend};
 pub use distance::{Distance, DistanceOptions, distance, distance_with};
 pub use extent::{Extent, ExtentOptions, extent, extent_with};
 pub use farthest::{farthest, farthest_with};

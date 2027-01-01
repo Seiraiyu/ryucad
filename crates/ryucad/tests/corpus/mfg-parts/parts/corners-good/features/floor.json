@@ -1,0 +1,44 @@
+{
+  "format": 3,
+  "groups": [
+    {
+      "edges": [
+        {
+          "feature": "body",
+          "name": "3215abf0bccca2e8cee10fd4bd79d201"
+        },
+        {
+          "feature": "body",
+          "name": "db024a961104b32b0f946b464d3eaf10"
+        },
+        {
+          "feature": "body",
+          "name": "78f02ca803a59ad5e4b6b9808abfafd8"
+        },
+        {
+          "feature": "body",
+          "name": "b0956ab0948dc060bddcf934e6de698d"
+        },
+        {
+          "feature": "body",
+          "name": "544348391139461f5b026e956a119027"
+        },
+        {
+          "feature": "body",
+          "name": "f1af2b106545f77706d8a93cb02bfe7a"
+        },
+        {
+          "feature": "body",
+          "name": "ef96d094478ce51f482cf5ab0cdab68b"
+        },
+        {
+          "feature": "body",
+          "name": "61c27e4af91ada04c78a2d6798d78100"
+        }
+      ],
+      "radius": "0.5 mm"
+    }
+  ],
+  "kind": "ryucad.feature",
+  "type": "fillet"
+}

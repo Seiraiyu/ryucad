@@ -662,6 +662,40 @@
             }
           }
         },
+        "corners-bad": {
+          "dependency_failed": 0,
+          "failed": {},
+          "features": 14,
+          "kind": "part",
+          "solids": {
+            "body": {
+              "counts": {
+                "edges": 156,
+                "faces": 63,
+                "vertices": 102
+              },
+              "hash": "cfeebaccb8175c1380c02a2924910a44",
+              "shown": "open"
+            }
+          }
+        },
+        "corners-good": {
+          "dependency_failed": 0,
+          "failed": {},
+          "features": 15,
+          "kind": "part",
+          "solids": {
+            "body": {
+              "counts": {
+                "edges": 168,
+                "faces": 66,
+                "vertices": 110
+              },
+              "hash": "a587a9216460fd31cf43cbec8a7c2e50",
+              "shown": "open"
+            }
+          }
+        },
         "holes-bad": {
           "dependency_failed": 0,
           "failed": {},
@@ -693,6 +727,40 @@
               },
               "hash": "d6d8412768e526c3cba878f0dc66d64f",
               "shown": "milled"
+            }
+          }
+        },
+        "limits-bad": {
+          "dependency_failed": 0,
+          "failed": {},
+          "features": 9,
+          "kind": "part",
+          "solids": {
+            "body": {
+              "counts": {
+                "edges": 108,
+                "faces": 41,
+                "vertices": 72
+              },
+              "hash": "d1bd9de155371b3cb62e72e7794ad37c",
+              "shown": "wide"
+            }
+          }
+        },
+        "limits-good": {
+          "dependency_failed": 0,
+          "failed": {},
+          "features": 9,
+          "kind": "part",
+          "solids": {
+            "body": {
+              "counts": {
+                "edges": 108,
+                "faces": 41,
+                "vertices": 72
+              },
+              "hash": "023bd5637bc8845a6d77764599397f88",
+              "shown": "wide"
             }
           }
         },

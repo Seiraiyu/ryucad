@@ -106,13 +106,30 @@ impl Limit {
     }
 }
 
+/// How far a key's bounds may reach either way and still be read as the size
+/// in their middle, metres: what the tolerances of a modelled part's edges
+/// leave, far below any shop's step.
+const DRAWN: f64 = 1e-7;
+
+/// Whether `key` is the size `row`: all of it within the resolution of that,
+/// or its middle, when its bounds are no wider than a drawn size's. A size a
+/// hair past the row isn't on it, however wide its bounds.
+fn on(key: Interval, row: f64) -> bool {
+    let r = ryukei::tol::LINEAR_RESOLUTION;
+    let (middle, half) = ((key.lo() + key.hi()) / 2.0, (key.hi() - key.lo()) / 2.0);
+    key.lo() >= row - r && key.hi() <= row + r || (middle - row).abs() <= r && half <= DRAWN
+}
+
 impl Table {
-    /// The value of every row the measured key may be on, together. A key
-    /// within the resolution of a row is on it.
+    /// The value of the row the measured key is on, or of every row it may
+    /// be on, together.
     fn at(&self, vars: &Vars) -> Result<Interval, NoLimit> {
         let key = vars.get(self.by).ok_or(NoLimit::Unmeasured(self.by))?;
         let none = NoLimit::NotInTable(self.by);
         let r = ryukei::tol::LINEAR_RESOLUTION;
+        if let Some((_, l)) = self.rows.iter().find(|(k, _)| on(key, *k)) {
+            return l.as_ref().ok_or(none)?.at(vars);
+        }
         let mut out: Option<Interval> = None;
         let mut take = |l: Option<&Limit>| -> Result<(), NoLimit> {
             let x = l.ok_or(none)?.at(vars)?;
@@ -121,15 +138,8 @@ impl Table {
         };
         match self.between {
             Between::CannotSay => {
-                // The whole key on one row, or past the last where a value
-                // stands for that.
-                if let Some((_, l)) = self
-                    .rows
-                    .iter()
-                    .find(|(k, _)| key.lo() >= k - r && key.hi() <= k + r)
-                {
-                    take(l.as_ref())?;
-                } else if self.rows.last().is_none_or(|(k, _)| key.lo() > k + r) {
+                // Past the last row, where a value stands for that.
+                if self.rows.last().is_none_or(|(k, _)| key.lo() > k + r) {
                     take(self.above.as_deref())?;
                 }
             }

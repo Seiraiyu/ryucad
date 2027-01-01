@@ -12,31 +12,38 @@ use crate::mfg::walls::{self, Fitted, Kind, Ring, Round, SAME, Wall};
 use crate::rebuild::Built;
 use crate::session::Session;
 use crate::solid::Solids;
+use rayon::prelude::*;
 use ryu_session::job::Job;
 use ryukei::geom::{Box3, Curve, Line, Point2, Point3, Rigid, Surface, UnitVector3, Vector3};
 use ryukei::intersect::{
     CurveHit, Inclusion, Place, Side, curve_surface, face_box, point_in_body, point_in_face,
 };
 use ryukei::interval::Interval;
-use ryukei::measure::{Entity, ExtentOptions, extent_with};
-use ryukei::mesh::MeshParams;
+use ryukei::measure::{Entity, ExtentOptions, MeshTree, extent_with};
+use ryukei::mesh::{BodyMesh, MeshParams, tessellate_faces_with};
 use ryukei::tol::LINEAR_RESOLUTION;
 use ryukei::topo::{BodyKind, FaceId, FinId, Sense, VertexId};
 use ryukei::work::Work;
-use ryumfg::{Hole, Holes, Passed, Plain, Thread, Unsure};
-use std::cell::OnceCell;
-use std::collections::{BTreeMap, BTreeSet};
+use ryumfg::{Facts, Hole, Holes, Passed, Plain, Thread, Unsure};
+use std::collections::{BTreeMap, BTreeSet, VecDeque};
+use std::sync::{Arc, OnceLock};
 
-/// The holes of `part` as `s` has it (a session at the revision asked).
-/// It stops when the request is cancelled.
+/// The holes of `part`, as [`measure`] finds them.
 pub fn holes(s: &mut Session, part: &Id) -> Result<Holes> {
+    Ok(measure(s, part, None)?.holes)
+}
+
+/// What the rules read of `part` as `s` has it (a session at the revision
+/// asked), its gaps those narrower than `slot`, metres, if given. It stops
+/// when the request is cancelled.
+pub fn measure(s: &mut Session, part: &Id, slot: Option<f64>) -> Result<Facts> {
     let job = s.job().clone();
     let listed = crate::holes::list(s, part, None)?;
     let p = s.project().part(part)?.clone();
     let solids = Solids::of(&p);
     let result = s.rebuilt(part)?.clone();
     let founders = crate::field::founders(&p);
-    let mut out = Holes::default();
+    let mut out = Facts::default();
     let whole = |reason: String, features: Vec<String>| Unsure {
         reason,
         features,
@@ -46,11 +53,12 @@ pub fn holes(s: &mut Session, part: &Id) -> Result<Holes> {
     };
     for (f, _) in crate::field::bodies(&founders, &result) {
         let why = "field bodies aren't judged".to_owned();
-        out.unsure.push(whole(why, vec![f.to_string()]));
+        out.holes.unsure.push(whole(why, vec![f.to_string()]));
     }
     let shown = result.shown(&solids);
     if shown.is_empty() && founders.is_empty() {
-        out.unsure
+        out.holes
+            .unsure
             .push(whole("the part has no solid".into(), Vec::new()));
     }
     for solid in shown {
@@ -77,13 +85,15 @@ pub fn holes(s: &mut Session, part: &Id) -> Result<Holes> {
                     solid.solid
                 ),
             };
-            out.unsure.push(whole(why, features));
+            out.holes.unsure.push(whole(why, features));
             continue;
         }
         let b = built.expect("checked above");
         if b.body.kind() == BodyKind::Sheet {
             let why = "a sheet body has no inside, so its holes aren't judged".to_owned();
-            out.unsure.push(whole(why, vec![solid.solid.to_string()]));
+            out.holes
+                .unsure
+                .push(whole(why, vec![solid.solid.to_string()]));
             continue;
         }
         let rows: Vec<&Row> = listed
@@ -91,27 +101,238 @@ pub fn holes(s: &mut Session, part: &Id) -> Result<Holes> {
             .iter()
             .filter(|r| r.solid == *solid.solid)
             .collect();
-        let body = At {
-            b,
-            job: &job,
-            prefix: format!("{part}/{}", solid.solid),
-            boxes: OnceCell::new(),
+        let body = At::new(b, &job, format!("{part}/{}", solid.solid));
+        let key = key(&body, &rows, slot);
+        let own = match s.caches().mfg().get(&key) {
+            Some(kept) => kept,
+            None => {
+                let own = Arc::new(body.facts(&rows, solid.solid, slot)?);
+                // What gave up on a cancel told nothing that may be kept.
+                job.check()?;
+                s.caches_mut().mfg_mut().keep(key, own.clone());
+                own
+            }
         };
-        body.featured(&rows, &mut out)?;
-        body.found(&rows, solid.solid, &mut out)?;
+        out.join(Facts::clone(&own));
     }
     Ok(out)
 }
 
-/// One solid.
-struct At<'a> {
-    b: &'a Built,
-    job: &'a Job,
-    /// Its faces' references begin with it.
-    prefix: String,
-    /// Its faces' boxes, once a line is held against them.
-    boxes: OnceCell<Vec<(FaceId, Box3)>>,
+/// What one solid's facts are made from: the body bit for bit with its
+/// names, the features they are of, the hole rows on it, and how wide a
+/// gap is asked for.
+fn key(body: &At, rows: &[&Row], slot: Option<f64>) -> String {
+    let mut h = blake3::Hasher::new();
+    let mut add = |t: &str| {
+        h.update(&(t.len() as u64).to_le_bytes());
+        h.update(t.as_bytes());
+    };
+    add(&body.b.hash);
+    add(&body.prefix);
+    add(&format!("{:?}", slot.map(f64::to_bits)));
+    for (name, from) in body.b.origins.iter() {
+        add(name);
+        add(from
+            .get("feature")
+            .and_then(|f| f.as_str())
+            .unwrap_or_default());
+    }
+    for r in rows {
+        add(&r.reference);
+        add(r.feature.as_str());
+        add(&format!("{:?}", (&r.faces, r.position, r.axis, r.depth)));
+        add(&format!("{:?}", r.sizes));
+    }
+    h.finalize().to_hex().to_string()
 }
+
+/// How many solids' facts a session keeps.
+const KEPT: usize = 1024;
+
+/// Solids' facts already measured, by [`key`]: never stale, the oldest let
+/// go first.
+#[derive(Clone, Debug, Default)]
+pub struct Cache {
+    found: BTreeMap<String, Arc<Facts>>,
+    order: VecDeque<String>,
+    made: u64,
+}
+
+impl Cache {
+    pub fn len(&self) -> usize {
+        self.found.len()
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.found.is_empty()
+    }
+
+    /// How many solids were measured, kept still or not.
+    pub fn made(&self) -> u64 {
+        self.made
+    }
+
+    fn get(&self, key: &str) -> Option<Arc<Facts>> {
+        self.found.get(key).cloned()
+    }
+
+    fn keep(&mut self, key: String, facts: Arc<Facts>) {
+        self.made += 1;
+        if self.found.insert(key.clone(), facts).is_none() {
+            self.order.push_back(key);
+        }
+        while self.found.len() > KEPT {
+            let Some(old) = self.order.pop_front() else {
+                break;
+            };
+            self.found.remove(&old);
+        }
+    }
+}
+
+/// One solid.
+pub(super) struct At<'a> {
+    pub b: &'a Built,
+    pub job: &'a Job,
+    /// Its faces' references begin with it.
+    pub prefix: String,
+    /// Its faces' boxes, once a line is held against them.
+    boxes: OnceLock<Vec<(FaceId, Box3)>>,
+    /// Its mesh, once a line is looked along; none when it is too large.
+    skin: OnceLock<Option<Skin>>,
+    /// Its free-form faces' mesh, once they are looked at.
+    pub(super) free: OnceLock<BodyMesh>,
+    /// The most one search for how near two faces come may spend.
+    pub(super) nearest: u64,
+}
+
+/// A solid's mesh, to tell which faces a line comes near.
+pub(super) struct Skin {
+    tree: MeshTree,
+    /// Each triangle, and its face.
+    triangles: Vec<[Point3; 3]>,
+    of: Vec<FaceId>,
+    /// How far a face may be from its triangles.
+    off: f64,
+    /// The faces that don't mesh.
+    rest: BTreeSet<FaceId>,
+    /// Across the whole of it.
+    size: f64,
+}
+
+impl Skin {
+    /// Every face the line from `a` to `b` may touch, and between which
+    /// distances along it: the others, and the rest of the line, certainly
+    /// aren't near each other. A face is within `off` of its triangles, so
+    /// the line is as near one of them wherever it touches the face.
+    fn near(&self, a: Point3, b: Point3) -> BTreeMap<FaceId, [f64; 2]> {
+        let d = b - a;
+        let length = d.length();
+        let steps = (32.0 * length / self.size).ceil().clamp(1.0, 256.0) as u32;
+        let along = |n: u32| f64::from(n) / f64::from(steps);
+        let mut out: BTreeMap<FaceId, [f64; 2]> =
+            self.rest.iter().map(|f| (*f, [0.0, length])).collect();
+        let mut hits = Vec::new();
+        for n in 0..steps {
+            let (p, q) = (a + d * along(n), a + d * along(n + 1));
+            let (lo, hi) = around(&[p, q], self.off);
+            self.tree.in_box(lo, hi, &mut hits);
+            for t in &hits {
+                if self.passes(*t as usize, p, q) {
+                    let [from, to] = [n.saturating_sub(1), (n + 2).min(steps)].map(along);
+                    let part = out.entry(self.of[*t as usize]);
+                    let part = part.or_insert([from * length, to * length]);
+                    part[1] = part[1].max(to * length);
+                }
+            }
+        }
+        out
+    }
+
+    /// Whether the line between two places, one on each of `faces`, goes
+    /// through some triangle on its way, `last` first: only by the mesh, so
+    /// not certain either way.
+    pub(super) fn struck(
+        &self,
+        [p, q]: [Point3; 2],
+        faces: [FaceId; 2],
+        last: &mut Option<u32>,
+    ) -> bool {
+        let d = q - p;
+        let length = d.length();
+        // Near its ends it may be behind the mesh of the faces it is on.
+        let ends = (4.0 * self.off / length).min(0.25);
+        let through = |t: u32| {
+            let [x, y, z] = self.triangles[t as usize];
+            let n = (y - x).cross(z - x);
+            let six = |a: Point3, b: Point3| (a - p).cross(b - p).dot(d);
+            let around = [six(x, y), six(y, z), six(z, x)];
+            let (from, to) = (n.dot(p - x), n.dot(q - x));
+            let at = from / (from - to);
+            let near = match faces.contains(&self.of[t as usize]) {
+                true => ends,
+                false => 0.0,
+            };
+            (from > 0.0) != (to > 0.0)
+                && near < at
+                && at < 1.0 - near
+                && (around.iter().all(|s| *s >= 0.0) || around.iter().all(|s| *s <= 0.0))
+        };
+        if last.is_some_and(through) {
+            return true;
+        }
+        let steps = (32.0 * length / self.size).ceil().clamp(1.0, 256.0) as u32;
+        let along = |n: u32| p + (q - p) * (f64::from(n) / f64::from(steps));
+        let mut hits = Vec::new();
+        for n in 0..steps {
+            let (lo, hi) = around(&[along(n), along(n + 1)], 0.0);
+            self.tree.in_box(lo, hi, &mut hits);
+            if let Some(t) = hits.iter().copied().find(|t| through(*t)) {
+                *last = Some(t);
+                return true;
+            }
+        }
+        false
+    }
+
+    /// Whether the line from `p` to `q` may come within `off` of triangle
+    /// `t`: not when it stays to one side of it, or misses the box round it.
+    fn passes(&self, t: usize, p: Point3, q: Point3) -> bool {
+        let c = self.triangles[t];
+        let (lo, hi) = around(&c, self.off);
+        if !meets(&Box3::new(lo, hi), p, q) {
+            return false;
+        }
+        let Some(n) = (c[1] - c[0]).cross(c[2] - c[0]).normalize() else {
+            return true;
+        };
+        let above = |p: Point3| (p - c[0]).dot(n.get());
+        let [x, y] = [above(p), above(q)];
+        // A sliver's own normal may be off by rounding: it rules nothing out.
+        let slack = 0.01 * self.off;
+        let off = self.off + slack;
+        let sliver = above(c[1]).abs().max(above(c[2]).abs()) > slack;
+        sliver || x.abs() <= off || y.abs() <= off || (x > 0.0) != (y > 0.0)
+    }
+}
+
+/// The box round `points`, grown by `by`.
+fn around(points: &[Point3], by: f64) -> (Point3, Point3) {
+    let of = |f: fn(f64, f64) -> f64, from: f64, by: f64| {
+        let all = |x: fn(&Point3) -> f64| points.iter().map(x).fold(from, f) + by;
+        Point3::new(all(|p| p.x), all(|p| p.y), all(|p| p.z))
+    };
+    (
+        of(f64::min, f64::INFINITY, -by),
+        of(f64::max, f64::NEG_INFINITY, by),
+    )
+}
+
+/// A mesh's chord, metres.
+pub(super) const CHORD: f64 = 1e-4;
+
+/// How far its normal may turn across one triangle, radians.
+pub(super) const TURN: f64 = 0.1;
 
 /// A wall no rule alone takes for a hole's, or proves isn't one.
 struct Loose {
@@ -129,7 +350,33 @@ struct Bore {
     span: [Interval; 2],
 }
 
+impl<'a> At<'a> {
+    pub(super) fn new(b: &'a Built, job: &'a Job, prefix: String) -> Self {
+        At {
+            b,
+            job,
+            prefix,
+            boxes: OnceLock::new(),
+            skin: OnceLock::new(),
+            free: OnceLock::new(),
+            nearest: super::gaps::NEAREST,
+        }
+    }
+}
+
 impl At<'_> {
+    /// All the rules read of this solid.
+    fn facts(&self, rows: &[&Row], solid: &Id, slot: Option<f64>) -> Result<Facts> {
+        let mut out = Facts::default();
+        self.featured(rows, &mut out.holes)?;
+        self.found(rows, solid, &mut out.holes)?;
+        let seen = self.corners(rows, &out.holes, solid, &mut out.corners)?;
+        if let Some(limit) = slot {
+            self.gaps(limit, &seen, solid, &mut out.gaps)?;
+        }
+        Ok(out)
+    }
+
     /// Each hole its features made, on the wall that is left of it.
     fn featured(&self, rows: &[&Row], out: &mut Holes) -> Result<()> {
         let faces: BTreeMap<String, FaceId> = self
@@ -222,26 +469,37 @@ impl At<'_> {
         let mut bores = Vec::new();
         let mut open = Vec::new();
         let mut loose = Vec::new();
-        for walls in self.touching(self.candidates(&taken, solid, &mut loose, out)?) {
-            self.job.check()?;
-            let faces: Vec<FaceId> = walls.iter().map(|w| w.face).collect();
-            if !(walls[0].plain && self.trace(&faces, &walls[0]).closed) {
-                open.push(walls);
-                continue;
-            }
-            match self.span(&faces, walls[0].axis)? {
-                Some(span) => bores.push(Bore { walls, span }),
-                None => out
-                    .unsure
-                    .push(self.unsure(&walls, solid, "its wall can't be measured")),
+        let groups = self.touching(self.candidates(&taken, solid, &mut loose, out)?);
+        // Whether each is a bore, and how long that is: apart from the
+        // others', and most of the work.
+        let measured: Result<Vec<_>> = groups
+            .par_iter()
+            .map(|walls| {
+                self.job.check()?;
+                let faces: Vec<FaceId> = walls.iter().map(|w| w.face).collect();
+                let bore = walls[0].plain && self.trace(&faces, &walls[0]).closed;
+                bore.then(|| self.span(&faces, walls[0].axis)).transpose()
+            })
+            .collect();
+        for (walls, span) in groups.into_iter().zip(measured?) {
+            match span {
+                None => open.push(walls),
+                Some(Some(span)) => bores.push(Bore { walls, span }),
+                Some(None) => {
+                    out.unsure
+                        .push(self.unsure(&walls, solid, "its wall can't be measured"))
+                }
             }
         }
         self.opened(open, &bores, solid, &mut loose, out)?;
         self.rings(loose, solid, out)?;
-        for (i, b) in bores.iter().enumerate() {
+        let reaches: Vec<Interval> = (0..bores.len())
+            .into_par_iter()
+            .map(|i| self.reach(&bores, i))
+            .collect();
+        for (b, reach) in bores.iter().zip(reaches) {
             let [lo, hi] = b.span;
             let own = positive(hi - lo);
-            let reach = self.reach(&bores, i);
             out.holes.push(Hole {
                 features: self.features(&b.walls, solid),
                 members: self.names(&b.walls),
@@ -258,7 +516,7 @@ impl At<'_> {
     }
 
     /// `walls` as something that can't be judged.
-    fn unsure(&self, walls: &[Wall], solid: &Id, why: &str) -> Unsure {
+    pub(super) fn unsure(&self, walls: &[Wall], solid: &Id, why: &str) -> Unsure {
         let faces: Vec<FaceId> = walls.iter().map(|w| w.face).collect();
         Unsure {
             reason: why.into(),
@@ -507,14 +765,30 @@ impl At<'_> {
                 turns.into_values().collect()
             }
         };
-        let inside = |p: Point3| matches!(point_in_body(&self.b.body, p), Ok(Inclusion::Inside));
+        // The faces themselves are asked: whether the body is solid on one
+        // side and open on the other takes all of its faces, each time.
+        let body = &self.b.body;
+        let wall = |p: Point3, r: f64| {
+            faces.iter().any(|&f| {
+                let surface = body.face(f).and_then(|x| body.surface(x.surface));
+                surface.is_some_and(|s| {
+                    let on = s.project(p);
+                    let (u, v) = on.param;
+                    on.distance <= r * 1e-3
+                        && !matches!(
+                            point_in_face(body, f, Point2::new(u, v)),
+                            Ok(Place::Outside) | Err(_)
+                        )
+                })
+            })
+        };
         let (mut seen, mut free) = (0, 0);
         for (d, r) in rays {
             // Only at the heights where the wall itself is.
             let mut here = [2, 4, 6]
                 .into_iter()
                 .map(|j| on.at(part(lo, hi, j)))
-                .filter(|p| !inside(*p + d * (r * 0.999)) && inside(*p + d * (r * 1.001)))
+                .filter(|p| wall(*p + d * r, r))
                 .peekable();
             if here.peek().is_some() {
                 seen += 1;
@@ -526,37 +800,77 @@ impl At<'_> {
 
     /// Whether the line from `a` to `b` certainly crosses the body's skin.
     fn crossed(&self, a: Point3, b: Point3) -> bool {
+        self.sight(a, b) == Some(false)
+    }
+
+    /// Whether the line from `a`, in the open, to `b` certainly meets
+    /// nothing of the body; `Some(false)` when it certainly crosses its
+    /// skin.
+    pub(super) fn sight(&self, a: Point3, b: Point3) -> Option<bool> {
         let body = &self.b.body;
-        let (Some(way), length) = ((b - a).normalize(), (b - a).length()) else {
-            return false;
-        };
-        let Ok(line) = Line::new(a, way.get()).map(Curve::Line) else {
-            return false;
-        };
-        let around = Box3::new(a, b);
-        let boxes = self
-            .boxes
-            .get_or_init(|| body.faces().map(|f| (f, face_box(body, f))).collect());
-        boxes.iter().any(|(f, b)| {
-            let f = *f;
-            let surface = body.face(f).and_then(|x| body.surface(x.surface));
-            let Some(surface) = surface.filter(|_| b.intersects(&around)) else {
-                return false;
+        let (way, length) = ((b - a).normalize()?, (b - a).length());
+        let line = Line::new(a, way.get()).map(Curve::Line).ok()?;
+        let boxes = self.boxes.get_or_init(|| {
+            let edges = |f| body.face_loops(f).flat_map(|l| body.loop_fins(l)).count();
+            let mut all: Vec<_> = body.faces().map(|f| (f, face_box(body, f))).collect();
+            // A plain face with few edges is soon asked, and may settle it.
+            let free = |f: FaceId| {
+                let surface = body.face(f).and_then(|x| body.surface(x.surface));
+                match surface {
+                    Some(Surface::Plane(_)) => 0,
+                    Some(Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_)) => 1,
+                    Some(Surface::Torus(_)) => 2,
+                    _ => 3,
+                }
             };
-            let hits = curve_surface(&line, [0.0, length], surface, LINEAR_RESOLUTION);
-            hits.unwrap_or_default().iter().any(|h| match h {
-                CurveHit::Point {
+            all.sort_by_cached_key(|(f, _)| (free(*f), edges(*f), *f));
+            all
+        });
+        // Exactly, but only of those the line comes near.
+        let near = self.skin().map(|s| s.near(a, b));
+        let near = |f: &FaceId| match &near {
+            Some(n) => n.get(f).copied(),
+            None => Some([0.0, length]),
+        };
+        let mut clear = Some(true);
+        for (f, x) in boxes {
+            let Some(part) = near(f).filter(|_| meets(x, a, b)) else {
+                continue;
+            };
+            // Whoever asked looks at the job before believing it.
+            if self.job.check().is_err() {
+                return None;
+            }
+            let surface = body.surface(body.face(*f)?.surface)?;
+            let Ok(hits) = curve_surface(&line, part, surface, LINEAR_RESOLUTION) else {
+                clear = None;
+                continue;
+            };
+            for h in hits {
+                // Along the surface: beside the face, for all that is asked.
+                let CurveHit::Point {
                     point,
                     before,
                     after,
                     ..
-                } if before != after && *before != Side::Beyond && *after != Side::Beyond => {
-                    let (u, v) = surface.project(*point).param;
-                    matches!(point_in_face(body, f, Point2::new(u, v)), Ok(Place::Inside))
+                } = h
+                else {
+                    clear = None;
+                    continue;
+                };
+                let (u, v) = surface.project(point).param;
+                match point_in_face(body, *f, Point2::new(u, v)) {
+                    Ok(Place::Outside) => {}
+                    Ok(Place::Inside)
+                        if before != after && before != Side::Beyond && after != Side::Beyond =>
+                    {
+                        return Some(false);
+                    }
+                    _ => clear = None,
                 }
-                _ => false,
-            })
-        })
+            }
+        }
+        clear
     }
 
     /// Whether `line` is one whole round pocket of free-form walls with a
@@ -670,7 +984,8 @@ impl At<'_> {
             }
         }
         if !free.is_empty() {
-            let mut seen = self.sampled()?;
+            let faces: Vec<FaceId> = free.iter().map(|(f, _)| *f).collect();
+            let mut seen = self.sampled(&faces)?;
             for (f, name) in free {
                 let why = match seen.get(&f).map(|s| walls::fitted(s)) {
                     Some(Fitted::Is(Kind::Passed(why))) => {
@@ -717,18 +1032,13 @@ impl At<'_> {
         Ok(walls)
     }
 
-    /// Points on each face with its outward normals there, from a coarse
-    /// mesh; a face it can't mesh is left out.
-    fn sampled(&self) -> Result<BTreeMap<FaceId, Vec<(Point3, Vector3)>>> {
-        let body = &self.b.body;
-        let work = crate::work::work(self.job);
-        let mesh = match ryukei::mesh::tessellate_with(body, &MeshParams::new(1e-4, 0.1), &work) {
-            Ok(m) => m,
-            Err(e) => match crate::work::stopped(&e, self.job) {
-                Some(e) => return Err(e),
-                None => return Ok(BTreeMap::new()),
-            },
+    /// Points on each of `free`, free-form faces, with its outward normals
+    /// there, from a coarse mesh; a face it can't mesh is left out.
+    fn sampled(&self, free: &[FaceId]) -> Result<BTreeMap<FaceId, Vec<(Point3, Vector3)>>> {
+        let Some(mesh) = self.meshed(free)? else {
+            return Ok(BTreeMap::new());
         };
+        let mesh = self.free.get_or_init(|| mesh);
         let points = |r: &std::ops::Range<u32>| {
             mesh.corners[r.start as usize..r.end as usize]
                 .iter()
@@ -742,8 +1052,78 @@ impl At<'_> {
             .collect())
     }
 
+    /// The whole solid as a mesh to look along lines with.
+    ///
+    /// Made before a parallel loop that looks along lines, and never inside
+    /// the lock: meshing shares the loop's threads, and one that waits on the
+    /// lock for work stolen from its own loop waits for ever.
+    pub(super) fn skin(&self) -> Option<&Skin> {
+        if let Some(had) = self.skin.get() {
+            return had.as_ref();
+        }
+        let make = || {
+            let body = &self.b.body;
+            // The free-form ones are meshed already.
+            let free = self.free.get();
+            let had: BTreeSet<FaceId> = free
+                .into_iter()
+                .flat_map(|m| {
+                    let faults = m.faults.iter().map(|x| x.face);
+                    m.faces.iter().map(|x| x.face).chain(faults)
+                })
+                .collect();
+            let rest: Vec<FaceId> = body.faces().filter(|f| !had.contains(f)).collect();
+            // One cut short says nothing: the job's next check stops it.
+            let rest = self.meshed(&rest).ok()??;
+            let loose = body
+                .edges()
+                .filter_map(|e| Some(body.edge(e)?.tolerance.get()));
+            let loose = loose.fold(0.0, f64::max);
+            let (mut of, mut triangles) = (Vec::new(), Vec::new());
+            for mesh in free.into_iter().chain([&rest]) {
+                let own = |t: &[u32; 3]| {
+                    t.map(|c| mesh.positions[mesh.corners[c as usize].position as usize])
+                };
+                for f in &mesh.faces {
+                    let range = f.triangles.start as usize..f.triangles.end as usize;
+                    of.extend(range.clone().map(|_| f.face));
+                    triangles.extend(mesh.triangles[range].iter().map(own));
+                }
+            }
+            let tree = MeshTree::new(triangles.clone());
+            let (lo, hi) = tree.bounds()?;
+            Some(Skin {
+                tree,
+                triangles,
+                of,
+                off: CHORD + 2.0 * loose + LINEAR_RESOLUTION,
+                rest: free
+                    .into_iter()
+                    .chain([&rest])
+                    .flat_map(|m| m.faults.iter().map(|x| x.face))
+                    .collect(),
+                size: (hi - lo).length().max(CHORD),
+            })
+        };
+        let made = make();
+        self.skin.get_or_init(|| made).as_ref()
+    }
+
+    /// `faces`, in order, as a mesh; none when they are too many triangles.
+    pub(super) fn meshed(&self, faces: &[FaceId]) -> Result<Option<BodyMesh>> {
+        let params = MeshParams::new(CHORD, TURN);
+        let work = crate::work::work(self.job);
+        match tessellate_faces_with(&self.b.body, faces, &params, &work) {
+            Ok(m) => Ok(Some(m)),
+            Err(e) => match crate::work::stopped(&e, self.job) {
+                Some(e) => Err(e),
+                None => Ok(None),
+            },
+        }
+    }
+
     /// `walls`, joined where they touch on one axis.
-    fn touching(&self, walls: Vec<Wall>) -> Vec<Vec<Wall>> {
+    pub(super) fn touching(&self, walls: Vec<Wall>) -> Vec<Vec<Wall>> {
         let index: BTreeMap<FaceId, usize> =
             walls.iter().enumerate().map(|(i, w)| (w.face, i)).collect();
         let mut left: BTreeMap<usize, Wall> = walls.into_iter().enumerate().collect();
@@ -767,7 +1147,7 @@ impl At<'_> {
 
     /// How `faces` go round `on`'s axis: all the way when a circuit of
     /// their outline does.
-    fn trace(&self, faces: &[FaceId], on: &Wall) -> Trace {
+    pub(super) fn trace(&self, faces: &[FaceId], on: &Wall) -> Trace {
         let body = &self.b.body;
         let own: BTreeSet<FaceId> = faces.iter().copied().collect();
         let of = |fin: FinId| {
@@ -841,7 +1221,7 @@ impl At<'_> {
     }
 
     /// Points along a fin's edge, its way: a line's ends, or 65.
-    fn points(&self, fin: FinId) -> Vec<Point3> {
+    pub(super) fn points(&self, fin: FinId) -> Vec<Point3> {
         let body = &self.b.body;
         let Some((sense, edge)) = body
             .fin(fin)
@@ -993,7 +1373,7 @@ impl At<'_> {
         positive(line[last][1] - line[first][0])
     }
 
-    fn names(&self, walls: &[Wall]) -> Vec<String> {
+    pub(super) fn names(&self, walls: &[Wall]) -> Vec<String> {
         walls
             .iter()
             .map(|w| format!("{}/{}", self.prefix, w.name))
@@ -1002,20 +1382,32 @@ impl At<'_> {
 
     /// The features whose faces they are; the solid's founder for one
     /// with no origin.
-    fn features(&self, walls: &[Wall], solid: &Id) -> Vec<String> {
-        let of = |w: &Wall| {
-            let f = self.b.origins.get(&w.name)?.get("feature")?.as_str()?;
+    pub(super) fn features(&self, walls: &[Wall], solid: &Id) -> Vec<String> {
+        self.whose(walls.iter().map(|w| w.face), solid)
+    }
+
+    /// [`At::features`] of any faces.
+    pub(super) fn whose(&self, faces: impl IntoIterator<Item = FaceId>, solid: &Id) -> Vec<String> {
+        let of = |f: FaceId| {
+            let name = self.b.body.face(f)?.name.to_string();
+            let f = self.b.origins.get(&name)?.get("feature")?.as_str()?;
             Some(f.to_owned())
         };
-        let all: BTreeSet<String> = walls
-            .iter()
-            .map(|w| of(w).unwrap_or_else(|| solid.to_string()))
+        let all: BTreeSet<String> = faces
+            .into_iter()
+            .map(|f| of(f).unwrap_or_else(|| solid.to_string()))
             .collect();
         all.into_iter().collect()
     }
 
+    /// The faces' references.
+    pub(super) fn faces_named(&self, faces: impl IntoIterator<Item = FaceId>) -> Vec<String> {
+        let name = |f: FaceId| Some(format!("{}/{}", self.prefix, self.b.body.face(f)?.name));
+        faces.into_iter().filter_map(name).collect()
+    }
+
     /// The middle of the faces' corners.
-    fn middle(&self, faces: &[FaceId]) -> Point3 {
+    pub(super) fn middle(&self, faces: &[FaceId]) -> Point3 {
         let body = &self.b.body;
         let points: Vec<Point3> = faces
             .iter()
@@ -1030,7 +1422,32 @@ impl At<'_> {
     }
 }
 
-fn wall(face: FaceId, name: String, r: Round) -> Wall {
+/// Whether the line from `a` to `b` may come into `x`, a little over.
+fn meets(x: &Box3, a: Point3, b: Point3) -> bool {
+    let (lo, hi) = (x.min(), x.max());
+    let (mut from, mut to) = (0.0f64, 1.0f64);
+    for (a, b, lo, hi) in [
+        (a.x, b.x, lo.x, hi.x),
+        (a.y, b.y, lo.y, hi.y),
+        (a.z, b.z, lo.z, hi.z),
+    ] {
+        let (lo, hi, d) = (lo - 1e-7, hi + 1e-7, b - a);
+        // Along the slab, or as good as.
+        if d.abs() < 1e-7 {
+            if a.max(b) < lo || a.min(b) > hi {
+                return false;
+            }
+            continue;
+        }
+        let (s, t) = ((lo - a) / d, (hi - a) / d);
+        from = from.max(s.min(t));
+        to = to.min(s.max(t));
+    }
+    // Room for rounding.
+    from <= to + 1e-9
+}
+
+pub(super) fn wall(face: FaceId, name: String, r: Round) -> Wall {
     Wall {
         face,
         name,
@@ -1043,16 +1460,16 @@ fn wall(face: FaceId, name: String, r: Round) -> Wall {
 }
 
 /// How some faces lie round an axis.
-struct Trace {
-    closed: bool,
+pub(super) struct Trace {
+    pub closed: bool,
     /// Radians from the axis's first direction across, one a circuit of
     /// the outline.
-    arcs: Vec<[f64; 2]>,
+    pub arcs: Vec<[f64; 2]>,
     /// From the lowest to the highest of the outline.
-    along: [f64; 2],
+    pub along: [f64; 2],
 }
 
-fn array(p: Point3) -> [f64; 3] {
+pub(super) fn array(p: Point3) -> [f64; 3] {
     [p.x, p.y, p.z]
 }
 

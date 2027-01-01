@@ -11,6 +11,9 @@ pub mod scripted;
 // #813's seeded board of repeated components, as STEP.
 pub mod board;
 
+// What `mfg.check` says of real parts, held to a table.
+pub mod mfg;
+
 use ryucad::proto::Request;
 use ryucad::server::handle;
 use ryucad::session::Session;
