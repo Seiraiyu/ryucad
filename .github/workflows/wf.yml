@@ -1,0 +1,20 @@
+name: scratch-wf-bom-unidentified
+on:
+  push:
+    branches: [scratch-wf-bom-unidentified]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+jobs:
+  package:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - run: cargo clippy -p ryueda --all-targets -- -D warnings
+      - run: cargo test -p ryueda --lib pdm::bom
+      - run: UPDATE_GOLDEN=1 cargo test -p ryueda --test determinism the_bucks_packages
+      - run: git diff --no-color | sed 's/^/GOLDEN /'
