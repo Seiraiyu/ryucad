@@ -72,7 +72,7 @@ jobs:
           mkdir -p $ZZ_DIR; $(ls -t target/release/deps/zz_make-* | grep -v '\.d$' | head -1) --ignored
       - name: Runs
         run: |
-          P=$(ls /usr/bin/perf /usr/lib/linux-tools*/*/perf 2>/dev/null | while read p; do $p --version >/dev/null 2>&1 && echo $p && break; done); echo "perf: $P"
+          P=$(ls /usr/bin/perf /usr/lib/linux-tools*/*/perf 2>/dev/null | while read p; do $p --version >/dev/null 2>&1 && echo $p && break; done || true); echo "perf: $P"
           for k in main new new main main new; do
             r=$PWD/target/release/ryucad; [ $k = new ] && r=$PWD/target/new/target/release/ryucad
             export RYUCAD_CACHE_DIR=$PWD/target/cache-$k
@@ -85,12 +85,12 @@ jobs:
             wait $w; tail -2 /tmp/e
             t $r doctor --json > /tmp/d2-$k.json 2> /tmp/e; tail -2 /tmp/e
             $r daemon status --json > /tmp/s-$k.json; python3 -c "import json,sys; print('$k', json.dumps(json.load(open('/tmp/s-$k.json')).get('memory') or json.load(open('/tmp/s-$k.json')))[:900])"
-            $r daemon stop | head -2; sleep 3; cd - >/dev/null
+            $r daemon stop | head -2 || true; sleep 3; cd - >/dev/null
             echo "$k sums"; sha256sum /tmp/rb-$k.json /tmp/d1-$k.json /tmp/d2-$k.json
           done
           for f in rb d1 d2; do cmp /tmp/$f-main.json /tmp/$f-new.json && echo "ANSWERS $f THE SAME"; done
           wc -c /tmp/d1-new.json; head -c 400 /tmp/d1-new.json
-          for k in main new; do [ -e /tmp/perf.$k ] && echo "PERF $k" && sudo $P report -i /tmp/perf.$k --no-children --percent-limit 2 --stdio -g none 2>/dev/null | grep -v '^#' | head -25; done; true
+          for k in main new; do [ -e /tmp/perf.$k ] && echo "PERF $k" && sudo $P report -i /tmp/perf.$k --no-children --percent-limit 2 --stdio -g none 2>/dev/null | grep -v '^#' | head -25 || true; done; true
   window:
     runs-on: ubuntu-latest
     timeout-minutes: 140
@@ -129,5 +129,5 @@ jobs:
             (cd $d/crates/ryucad-app; RYUCAD_SCALE_KEEP=$ZZ_DIR timeout 900 "$b" --nocapture) > out.txt 2>&1 && ok=ok || ok=FAILED
             grep -E '^(LATE|CAME|DONE|thread|assertion)' out.txt | cut -c1-330 | sed "s/^/$k /"
             echo "$k $ok"
-            pkill -x ryucad; sleep 5
+            pkill -x ryucad || true; sleep 5
           done
