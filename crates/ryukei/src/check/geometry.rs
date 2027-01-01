@@ -270,12 +270,12 @@ fn polygon(b: &Body, f: FaceId) -> Option<Vec<[Point3; 3]>> {
 /// Faces wind the way their normals say, and each solid has one shell
 /// enclosing positive volume (its outside) and any others negative
 /// volume (its cavities). Decided exactly; only for planar faces with
-/// straight edges. A planar face that certainly encloses no area is
-/// reported as that alone: which way it winds is only rounding.
-pub(super) fn orientation(b: &Body, out: &mut Vec<Fault>) {
+/// straight edges. With `no_area`, a planar face that certainly encloses no
+/// area is reported as that alone: which way it winds is only rounding.
+pub(super) fn orientation(b: &Body, no_area: bool, out: &mut Vec<Fault>) {
     let mut polygons = vec![None; b.faces.slot_count()];
     for f in b.faces() {
-        let flat = no_area::no_area(b, f);
+        let flat = no_area && no_area::no_area(b, f);
         if flat {
             out.push(Fault::NoArea { face: f });
         }

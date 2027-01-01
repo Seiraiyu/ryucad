@@ -27,7 +27,8 @@
 //!
 //! It is a fault to tell of, not one to refuse a body for
 //! ([`super::unsound`]): a solid of Voron's V0.2 has a slit a micrometre
-//! long between two edges on one line, and imports.
+//! long between two edges on one line, and imports. One that rounding has
+//! winding against its normal is refused as `FaceInsideOut`, as ever.
 //!
 //! The edges' own tolerances play no part, so a loosely imported body
 //! isn't condemned for them.
@@ -609,6 +610,64 @@ mod tests {
         assert!(!named(&crate::check::unsound(&slit)));
         assert!(!named(&crate::check::unsound_made(&slit, &slit)));
         assert!(named(&crate::check::unsound_made(&slit, &sound)));
+    }
+
+    /// What an operation is told of a flat face is what it was told before
+    /// faces of no area were: nothing, or that it is inside out, by the way
+    /// rounding has it wind. Three corners on a line, and one of them a hair
+    /// to either side.
+    #[test]
+    fn a_flat_face_wound_the_wrong_way_is_still_refused() {
+        for (hair, refused) in [(0.0, false), (1e-17, false), (-1e-17, true)] {
+            let corners = [[0.0, 0.0], [20.0 * MM, 0.0], [7.0 * MM, hair]];
+            let (b, face) = lines(Frame::WORLD, &corners);
+            let want = if refused {
+                vec![Fault::FaceInsideOut { face }]
+            } else {
+                vec![]
+            };
+            assert_eq!(check(&b), [Fault::NoArea { face }], "{hair}");
+            assert_eq!(crate::check::unsound(&b), want, "{hair}");
+            assert_eq!(crate::check::unsound_made(&b, &b), want, "{hair}");
+        }
+    }
+
+    /// The same of a solid an operation made, as an offset judges its
+    /// result: a slit in a block, its middle a hair to either side of its
+    /// line.
+    #[test]
+    fn a_solid_with_a_slit_wound_the_wrong_way_is_refused() {
+        for (hair, refused) in [(0.0, false), (1e-17, false), (-1e-17, true)] {
+            let (mut b, face) = slit_block();
+            let l = b.face_loops(face).next().unwrap();
+            let fin = b.loop_fins(l).next().unwrap();
+            let e = b.fins[fin].edge;
+            let [t0, t1] = b.edges[e].interval;
+            let t = 0.5 * (t0 + t1);
+            let p = b.curves[b.edges[e].curve].point(t);
+            let (s, _) = crate::euler::semv(&mut b, OpKey(9), e, t, p).unwrap();
+            let Surface::Plane(plane) = &b.surfaces[b.faces[face].surface] else {
+                panic!("a block's faces are planes");
+            };
+            let across = plane
+                .frame()
+                .z()
+                .get()
+                .cross(b.curves[b.edges[e].curve].tangent(t).unwrap().get());
+            b.vertices[s.vertex].point = p + across * hair;
+            crate::pcurve::fill(&mut b).unwrap();
+            assert_eq!(check(&b), [Fault::NoArea { face }], "{hair}");
+            let want = if refused {
+                vec![Fault::FaceInsideOut { face }]
+            } else {
+                vec![]
+            };
+            assert_eq!(crate::check::unsound(&b), want, "{hair}");
+            let judged = crate::work::run(&crate::work::Work::default(), |m| {
+                crate::offset::build::judge(&b, &b, m)
+            });
+            assert_eq!(judged.is_err(), refused, "{hair}: {judged:?}");
+        }
     }
 
     /// A 1 µm slit between two edges on one line, as a body of Voron's

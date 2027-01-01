@@ -148,24 +148,28 @@ pub enum Fault {
 /// Every check: structure, then (for a structurally sound body) geometry
 /// and orientation.
 pub fn check(body: &Body) -> Vec<Fault> {
+    judged(body, true)
+}
+
+/// [`check`] but for the faces of no area ([`Fault::NoArea`]), which are
+/// judged as every other face: what makes a body unfit to build or to work
+/// on. CAD files hold bodies with such a face, a slit a micrometre long
+/// between two edges say, that import, cut and mesh as well as others
+/// (#2425), so operations pass it over; but one that rounding has winding
+/// against its normal is `FaceInsideOut` here, and refused.
+pub fn unsound(body: &Body) -> Vec<Fault> {
+    judged(body, false)
+}
+
+fn judged(body: &Body, no_area: bool) -> Vec<Fault> {
     let mut out = check_topology(body);
     if out.is_empty() {
         if body.kind() == crate::topo::BodyKind::Mixed {
             out.push(Fault::MixedKinds);
         }
         geometry::geometry(body, &mut out);
-        geometry::orientation(body, &mut out);
+        geometry::orientation(body, no_area, &mut out);
     }
-    out
-}
-
-/// [`check`] but for the faces of no area ([`Fault::NoArea`]): what makes
-/// a body unfit to build or to work on. CAD files hold bodies with such a
-/// face, a slit a micrometre long between two edges say, that import, cut
-/// and mesh as well as others (#2425), so operations pass them over.
-pub fn unsound(body: &Body) -> Vec<Fault> {
-    let mut out = check(body);
-    out.retain(|f| !matches!(f, Fault::NoArea { .. }));
     out
 }
 
@@ -173,14 +177,17 @@ pub fn unsound(body: &Body) -> Vec<Fault> {
 /// `given`: [`unsound`]'s faults, and each face of no area that wasn't one
 /// in `given`, by name.
 pub(crate) fn unsound_made(out: &Body, given: &Body) -> Vec<Fault> {
-    let mut faults = check(out);
-    faults.retain(|f| {
+    let mut faults = unsound(out);
+    if !check_topology(out).is_empty() {
+        return faults;
+    }
+    faults.extend(no_area::faces(out).into_iter().filter(|f| {
         let Fault::NoArea { face } = *f else {
             return true;
         };
         let was = given.names.get(&out.faces[face].name);
-        !matches!(was, Some(&crate::topo::EntityId::Face(g)) if no_area::no_area(given, g))
-    });
+        !matches!(was, Some(&EntityId::Face(g)) if no_area::no_area(given, g))
+    }));
     faults
 }
 
@@ -590,7 +597,7 @@ mod tests {
         let mut out = check_topology(body);
         if out.is_empty() {
             geometry::geometry_with(body, &mut out, false);
-            geometry::orientation(body, &mut out);
+            geometry::orientation(body, true, &mut out);
         }
         out
     }

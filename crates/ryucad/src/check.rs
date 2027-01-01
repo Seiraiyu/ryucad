@@ -40,7 +40,7 @@ pub const CODES: [(&str, &str); 43] = [
     ("mate_out_of_limits", "error"),
     ("faces_intersect", "error"),
     ("edges_self_intersect", "error"),
-    ("face_without_area", "error"),
+    ("face_without_area", "warning"),
     ("faces_too_close", "warning"),
     ("cannot_check", "warning"),
     ("mesh_faults", "error"),
@@ -1448,7 +1448,7 @@ mod tests {
             .filter(|f| f["code"] == "face_without_area")
             .collect();
         assert_eq!(f.len(), 1, "{found:?}");
-        assert_eq!(f[0]["severity"], "error");
+        assert_eq!(f[0]["severity"], "warning");
         assert_eq!(f[0]["faces"].as_array().unwrap().len(), 2);
     }
 
