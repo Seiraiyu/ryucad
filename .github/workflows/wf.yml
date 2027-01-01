@@ -1,0 +1,52 @@
+name: scratch-wf-pad-kind
+on:
+  push:
+    branches: [scratch-wf-pad-kind]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+jobs:
+  altium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: rustup toolchain install
+      - run: |
+          git checkout c30d490537d5c7c6077e9827eb3e34f781896716 -- crates
+          cargo build --release -p ryueda --bin ryueda && cp target/release/ryueda /tmp/old
+          git checkout HEAD -- crates
+          cargo build --release -p ryueda --bin ryueda && cp target/release/ryueda /tmp/new
+          sha256sum /tmp/old /tmp/new
+      - run: sh scripts/fetch-import-corpus.sh --no-kicad
+      - name: main against the branch
+        shell: bash
+        run: |
+          set +e
+          cat > /tmp/one.sh <<'E'
+          f=$1; n=$(basename "$f" .PrjPcb | tr ' ' _); w=$(mktemp -d /tmp/w.XXXX)
+          for s in old new; do
+            mkdir -p $w/$s/p; cd $w/$s/p
+            /tmp/$s init >/dev/null 2>&1
+            timeout 1200 /tmp/$s import design "$f" > ../import.json 2>&1 || echo "ODD $n $s import $(head -c 300 ../import.json)"
+          done
+          diff -rq $w/old/p $w/new/p > $w/d; echo "PK $n import files $(find $w/new/p -type f | wc -l) differ $(wc -l < $w/d)"; head -5 $w/d
+          cd $w/new/p; echo "PK $n rules naming a pad kind: $(grep -rhoE '"(smd_pad|th_pad)[^"]*"' boards presets 2>/dev/null | sort | uniq -c | tr '\n' ';')"
+          for s in old new; do cd $w/$s/p
+            for d in boards/*/; do b=$(basename $d)
+              timeout 1200 /tmp/$s board drc $b --brief > ../drc.json 2>../err; x=$?
+              timeout 1200 /tmp/$s board export $b --allow-errors --out $w/$s/fab-$b > ../ex.json 2>../err2; y=$?
+              echo "PK $n $b $s drc=$x export=$y files=$(find $w/$s/fab-$b -type f 2>/dev/null | wc -l) $(jq -c '(.error.details.report // .result) | {errors, warnings, by_code: (.by_code|add)}' ../drc.json)"
+              [ $y = 0 ] || head -c 400 ../ex.json
+            done
+          done
+          for d in $w/new/fab-*; do b=$(basename $d); diff -rq $w/old/$b $d > $w/d; echo "PK $n $b export files differ: $(wc -l < $w/d)"; cat $w/d; done
+          echo "PK $n done"
+          E
+          find "$PWD/target/import-corpus/altium-projects" -iname '*.PrjPcb' | sort | xargs -d '\n' -P 2 -n 1 bash /tmp/one.sh
+      - name: the manifests, on the branch
+        if: always()
+        env: {RYUEDA_REQUIRE_ALTIUM: "1"}
+        run: cargo test -p ryueda --release --test import_corpus -- --ignored pinned_altium --nocapture
