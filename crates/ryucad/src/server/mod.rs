@@ -120,7 +120,7 @@ pub fn answer_live(
     if live.is_some() && req.mutates() {
         ryu_session::fresh::next_check_writes();
     }
-    let external = session.refresh_changes()?;
+    let external = ryu_session::fresh::before_request(|| session.refresh_changes())?;
     let mut changed = !external.is_empty();
     let epoch = session.epoch();
     let before = live.as_deref().map(Live::snapshot);
@@ -146,7 +146,7 @@ pub fn answer_live(
     let logs_itself = matches!(req, Request::Undo { .. } | Request::Redo { .. });
     let writes = mutates && refused.is_none();
     let reads = activity::ReadsOnly::begin(session.root(), mutates || switches);
-    let mut first = rerun::Check::new(&method, writes && !logs_itself);
+    let mut first = rerun::check(&method, writes && !logs_itself);
     let mut tries = 1;
     let (result, files_before, found) = loop {
         if !writes {
@@ -162,7 +162,7 @@ pub fn answer_live(
         rerun::expect(session);
         let ask = (req.clone(), session.prefetched_mut().clone());
         let result = answer_once(session, live.as_deref_mut(), me, req);
-        let Some(met) = rerun::changed(session, &mut first, &files_before, &result) else {
+        let Some(met) = rerun::changed(session, &mut first, &method, &files_before, &result) else {
             let found = activity::take_found(session.root());
             break (result, Some(files_before), found);
         };
@@ -793,6 +793,11 @@ fn answer_once(
             rebuild(s, part.as_deref(), commit.as_deref())
                 .map_err(|e| noted(Err(e), commit).expect_err("an error"))
         }),
+        Request::AppearanceGet {
+            part,
+            participant,
+            rev,
+        } => view::appearance_get(session, live, part, participant, rev),
         req => dispatch(session, live, me, req).map(Answer::json),
     }
 }
@@ -830,7 +835,7 @@ fn noted_and_measured(
     result.map(|mut a| {
         let unit = session.project().manifest.default_unit;
         crate::measure::with_units(&mut a.result, unit, &[]);
-        // A raw answer (rebuild's) is judged as its text reads.
+        // A raw answer (rebuild's, appearance's) is judged as its text reads.
         #[cfg(debug_assertions)]
         {
             let text = match &a.raw {
@@ -1362,7 +1367,7 @@ pub fn flush(live: &mut Live, session: &mut Session) {
 pub fn settle(slot: &mut Option<Session>, live: &mut Live, root: &Path) {
     let _ = guarded(slot, root, true, |s| {
         let before = live.snapshot();
-        let external = s.refresh_changes()?;
+        let external = ryu_session::fresh::before_request(|| s.refresh_changes())?;
         if !external.is_empty() {
             activity::record_external(live, external);
             live.prune(|r| r.resolve(s).is_ok());

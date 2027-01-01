@@ -184,6 +184,56 @@ pub fn commit_laying(session: &mut Session, what: &str, writes: Writes) -> Resul
         .collect())
 }
 
+/// The board files whose `outlined_texts` isn't what their drawings are
+/// after `writes`, set right (#2331).
+fn outline_marks(after: &Project, writes: &Writes) -> Writes {
+    use crate::board::file as bf;
+    let touched: std::collections::BTreeSet<&str> = (writes.0.iter())
+        .filter_map(|(p, _)| {
+            let (id, rest) = p
+                .strip_prefix(bf::BOARDS)?
+                .strip_prefix('/')?
+                .split_once('/')?;
+            (rest == bf::BOARD_FILE || rest.starts_with(bf::DRAWINGS)).then_some(id)
+        })
+        .collect();
+    let mut out = Writes::default();
+    for id in touched {
+        let Some(b) = Id::parse(id, "board")
+            .ok()
+            .and_then(|id| after.boards.get(&id))
+        else {
+            continue;
+        };
+        let Ok(file) = &b.board.item else { continue };
+        let outlined = b.outlined();
+        if file.outlined_texts != outlined {
+            let file = bf::Board {
+                outlined_texts: outlined,
+                ..file.clone()
+            };
+            out.put(bf::board_path(&b.id), &file, bf::BOARD_KIND);
+        }
+    }
+    out
+}
+
+/// The project as it would be after `writes` and `blobs`, the boards' own
+/// marks of an outlined text (#2331) added to `writes`.
+pub(crate) fn marked(
+    session: &Session,
+    writes: &mut Writes,
+    blobs: &[(String, Arc<[u8]>)],
+) -> Result<Project> {
+    let after = proposed_with(session, writes, blobs)?;
+    let marks = outline_marks(&after, writes);
+    if marks.0.is_empty() {
+        return Ok(after);
+    }
+    writes.0.extend(marks.0);
+    proposed_with(session, writes, blobs)
+}
+
 fn commit_judged(
     session: &mut Session,
     what: &str,
@@ -195,7 +245,7 @@ fn commit_judged(
     let t = std::time::Instant::now();
     let mut after = {
         let _s = crate::profile::stage("proposed");
-        proposed_with(session, &writes, &blobs)?
+        marked(session, &mut writes, &blobs)?
     };
     // Blocks laid out whose drawing this changes are laid out again, in
     // the same change, so no agent meets a stale sheet.
@@ -342,8 +392,11 @@ pub fn keep(session: &mut Session) -> Result<()> {
     if let Err(e) = put {
         // Part way (ryueda 15.B): the session takes in what is on disk, so
         // the log sees the files that did change and undo takes them back;
-        // the failure is the answer.
-        let _ = session.reload();
+        // the failure is the answer. A file somebody saved meanwhile
+        // (#2747) is the server's to take in, once it has taken this back.
+        if ryu_doc::source::changed_under(&root).is_none() {
+            let _ = session.reread();
+        }
         return Err(e);
     }
     session.phase("write.files", t.elapsed());

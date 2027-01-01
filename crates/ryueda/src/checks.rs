@@ -62,16 +62,17 @@ pub fn boards(session: &mut Session) -> Vec<BoardDelta> {
                 let removed: Vec<&str> = removed.iter().map(String::as_str).collect();
                 drop(sets);
                 let answering = crate::profile::stage("checks.json");
+                let whole = crate::board::cmd::readable(session.project(), &id);
                 // A brief answer shows the added without their fixes.
                 let brief = (!session.batching && session.brief)
-                    .then(|| drc::delta_json(&c, &added, &removed, true));
+                    .then(|| drc::delta_json(&c, whole, &added, &removed, true));
                 // ryueda 16.B: the guard's refusal shows these, fixes and all.
                 drc::with_fixes(&c, id.as_str(), &mut added);
                 // A batch's op: the end state is checked once (ryueda 15.B).
                 let drc = if session.batching {
                     Value::Null
                 } else {
-                    brief.unwrap_or_else(|| drc::delta_json(&c, &added, &removed, false))
+                    brief.unwrap_or_else(|| drc::delta_json(&c, whole, &added, &removed, false))
                 };
                 drop(answering);
                 (added, drc)

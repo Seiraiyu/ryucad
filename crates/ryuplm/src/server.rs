@@ -144,21 +144,17 @@ pub fn answer(
     session: &mut Session,
     mut live: Option<&mut Live<Plm>>,
     me: Option<&str>,
-    req: Request,
+    mut req: Request,
 ) -> Result<Answer> {
     // A write starts from the disk as it is, events late or not (#1373).
     if live.is_some() && req.mutates() {
         ryu_session::fresh::next_check_writes();
     }
-    let external = session.refresh_changes()?;
+    let external = ryu_session::fresh::before_request(|| session.refresh_changes())?;
     let before = live.as_deref().map(Live::snapshot);
     if let Some(l) = live.as_deref_mut() {
         if !external.is_empty() {
-            ryu_session::activity::record_external(l, external);
-            // What a change from outside took away leaves every
-            // selection, highlight and status before the request reads
-            // them (design 938).
-            l.prune(|t| crate::refs::stands(session, t));
+            changed_outside(l, session, external);
         }
         if let Some(me) = me {
             l.touch(me);
@@ -173,13 +169,42 @@ pub fn answer(
     // touched, kept (#1373): the record's before. No snapshot is held
     // across the request, so a write taken in copies no file map (#1310).
     let logged = live.is_some() && writes && !logs_itself;
-    if logged {
-        ryu_session::activity::keep_found_under(session.root());
-    }
     let reads = ryu_session::activity::ReadsOnly::begin(session.root(), writes);
-    let result = dispatch(session, live.as_deref_mut(), me, req);
+    let mut check = crate::rerun::check(&method, writes && !logs_itself);
+    let mut tries = 1;
+    let (result, found) = loop {
+        if !writes {
+            break (dispatch(session, live.as_deref_mut(), me, req), None);
+        }
+        // Each file is replaced only while it holds what the session read
+        // (#2747).
+        check.begin(session, logs_itself);
+        let given = req.clone();
+        let result = dispatch(session, live.as_deref_mut(), me, req);
+        let Some(met) = check.met(session, &result) else {
+            let found = ryu_session::activity::take_found(session.root());
+            break (result, logged.then_some(found));
+        };
+        // Somebody saved a file since it was read: theirs is kept, what
+        // this try wrote is taken back, and the request runs again on top.
+        match crate::rerun::take_back(session) {
+            Ok(external) => {
+                if let (Some(l), false) = (live.as_deref_mut(), external.is_empty()) {
+                    changed_outside(l, session, external);
+                }
+            }
+            Err(e) => break (Err(e), None),
+        }
+        if let Some(path) = met {
+            if tries == crate::rerun::TRIES {
+                let e = crate::rerun::conflict(session.root(), &path);
+                break (Err(e), None);
+            }
+            tries += 1;
+        }
+        req = given;
+    };
     reads.end::<Plm>(&method);
-    let found = logged.then(|| ryu_session::activity::take_found(session.root()));
     // What the write's own check found that it didn't make is a change
     // from outside, as a check before the request would have said.
     let outside = session.take_outside();
@@ -203,6 +228,14 @@ pub fn answer(
         publish(l, session);
     }
     result
+}
+
+/// Records what others changed. What that took away leaves every
+/// selection, highlight and status before the request reads them (design
+/// 938).
+fn changed_outside(l: &mut Live<Plm>, session: &Session, external: Vec<(String, &'static str)>) {
+    ryu_session::activity::record_external(l, external);
+    l.prune(|t| crate::refs::stands(session, t));
 }
 
 fn dispatch(
@@ -1057,7 +1090,7 @@ fn told(live: &mut Live<Plm>, session: &Session, keep: bool) {
 pub fn settle(slot: &mut Option<Session>, live: &mut Live<Plm>, root: &Path) {
     let _ = guarded(slot, root, true, |s| {
         let before = live.snapshot();
-        let external = s.refresh_changes()?;
+        let external = ryu_session::fresh::before_request(|| s.refresh_changes())?;
         if !external.is_empty() {
             ryu_session::activity::record_external(live, external);
             live.prune(|t| crate::refs::stands(s, t));
