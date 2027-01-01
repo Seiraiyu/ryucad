@@ -1382,7 +1382,13 @@ pub fn same_net(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> {
             if measure::touches(ba, bb) == Verdict::Yes {
                 continue;
             }
-            let Some(d) = measure::distance(ba, bb) else {
+            // Between their copper as it is, which another's drill may have
+            // cut, as `board measure` measures it.
+            let (pa, pb) = (c.copper.piece_bodies(&a), c.copper.piece_bodies(&b));
+            let Some(d) = (pa.iter())
+                .flat_map(|(_, x)| pb.iter().filter_map(|(_, y)| measure::distance(x, y)))
+                .min_by_key(|d| d.nm)
+            else {
                 continue;
             };
             let verdict = under(&d, need.value);
@@ -9957,6 +9963,30 @@ mod tests {
             )
             .smd("r3", "1", (6 * MM, 8 * MM), (600 * UM, 600 * UM), Some("b"));
         s
+    }
+
+    /// Same-net spacing goes from a pad's copper as another via's drill
+    /// has cut it, not from its outline (odrive-v3, #2750): v2's drill
+    /// takes a bite out of R1/1's edge just where v1 is nearest it.
+    #[test]
+    fn same_net_spacing_goes_from_the_copper_a_drill_left() {
+        let spacing = |bite: bool| {
+            let mut s = board(20 * MM, 10 * MM);
+            s.smd("R1", "1", (6 * MM, 5 * MM), (2 * MM, 2 * MM), Some("a"))
+                .via("v1", "a", (4_600 * UM, 5 * MM), 300 * UM, 700 * UM);
+            if bite {
+                s.via("v2", "a", (5_100 * UM, 5 * MM), 300 * UM, 700 * UM);
+            }
+            let c = connect::connect("b", &s);
+            let f = same_net(&c, &Rules::plain(&preset::JLC_2L), Scope::All);
+            let f = (f.iter().find(|f| f.refs.contains(&"b:via/v1".into()))).unwrap();
+            f.details["distance_nm"].as_i64().unwrap()
+        };
+        assert_eq!(spacing(false), 50 * UM);
+        // The edge is whole again 111.8 µm either side of y 5 mm, 415.33 µm
+        // from v1's centre: 65.33 from its ring.
+        let d = spacing(true);
+        assert!((65_320..=65_340).contains(&d), "{d}");
     }
 
     /// Per-object rules (ryueda 7.E) scoped to nothing find nothing, and
