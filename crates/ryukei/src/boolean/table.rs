@@ -126,6 +126,7 @@ pub(crate) struct Table {
     pub(crate) off: Vec<(GvId, FaceRef)>,
     /// The edges where a tool meets another operand, any of whose such
     /// curves the samples along its section missed
+    /// or that was taken for a touch along an edge
     /// ([`crate::intersect::Stretch`]'s `unsampled`), whatever else the
     /// edges stand for. All of the tool's, not that curve's alone: without
     /// it the tool's cut failed or came out wrong, so with it the whole cut

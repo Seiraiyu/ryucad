@@ -322,19 +322,25 @@ pub(super) fn loose_ends(table: &Table, pieces: &[Piece]) -> Vec<(usize, GeId, F
                 if seen.insert(g, s).is_none_or(|t| t == s) {
                     continue;
                 }
-                let e = &table.edges[g];
-                let from = e.members.iter().flat_map(|m| match *m {
-                    Member::Stretch { pair, .. } => <[FaceRef; 2]>::from(table.pairs[pair]),
-                    Member::Edge(_) => [p.face; 2],
-                });
-                let mut others = e.pcurves.keys().copied().chain(from);
-                if let Some(f) = others.find(|f| f.op != p.face.op) {
+                if let Some(f) = made_by(table, g, p.face.op) {
                     out.push((i, g, f));
                 }
             }
         }
     }
     out
+}
+
+/// A face of another operand than `op` a cut lies on, or else one of the
+/// pair of faces it came from.
+pub(super) fn made_by(table: &Table, g: GeId, op: usize) -> Option<FaceRef> {
+    let e = &table.edges[g];
+    let from = e.members.iter().filter_map(|m| match *m {
+        Member::Stretch { pair, .. } => Some(<[FaceRef; 2]>::from(table.pairs[pair])),
+        Member::Edge(_) => None,
+    });
+    let mut others = e.pcurves.keys().copied().chain(from.flatten());
+    others.find(|f| f.op != op)
 }
 
 /// Tools crossing inside a solid target: an edge more than two of the
