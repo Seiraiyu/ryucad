@@ -20,7 +20,6 @@ use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, AtomicU8, AtomicU64, Ordering};
 use std::sync::mpsc;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
 
 /// What a product's `session --stdio` needs beside its daemon's `Serve`
 /// (ryueda 15.B, design 1366 phase 5): one loop for ryucad and ryueda,
@@ -721,6 +720,7 @@ pub fn main<S: Script>(
 mod tests {
     use super::*;
     use crate::testing::Test;
+    use std::time::Duration;
 
     impl Script for Test {
         fn absolute(method: &str, params: &mut Value, here: &Path) {
