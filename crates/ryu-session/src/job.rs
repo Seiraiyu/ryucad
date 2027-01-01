@@ -323,6 +323,15 @@ impl Job {
         }
     }
 
+    /// What the request wrote is taken back and it is about to run again
+    /// (#2747): it is writing no more, so a cancel counts again, one that
+    /// came while it wrote too, until it next writes.
+    pub fn starts_again(&self) {
+        if let Some(i) = self.inner.as_deref() {
+            i.writing.store(false, Ordering::SeqCst);
+        }
+    }
+
     /// Whether a cancel came after the request began writing.
     pub fn ignored(&self) -> bool {
         self.inner
@@ -611,6 +620,24 @@ mod tests {
         flag.store(true, Ordering::SeqCst);
         assert!(job.check().is_ok());
         assert!(job.ignored());
+    }
+
+    /// A request that starts over after a save it met (#2747) has written
+    /// nothing: a cancel counts again, the one that came while it wrote too.
+    #[test]
+    fn a_cancel_counts_again_once_the_request_starts_over() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let writing = Arc::new(AtomicBool::new(false));
+        let job = Job::new("t", "p", "import", Arc::clone(&flag)).with_writing(writing.clone());
+        job.writing();
+        job.starts_again();
+        assert!(job.check().is_ok() && !writing.load(Ordering::SeqCst));
+        job.writing();
+        flag.store(true, Ordering::SeqCst);
+        assert!(job.check().is_ok());
+        job.starts_again();
+        assert_eq!(job.check().unwrap_err().code, Code::Cancelled);
+        assert!(!job.ignored());
     }
 
     #[test]

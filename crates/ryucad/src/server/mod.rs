@@ -184,6 +184,11 @@ pub fn answer_live(
                 );
             }
             tries += 1;
+            // It has written nothing now, so a cancel stops it.
+            session.job().starts_again();
+            if let Err(e) = session.job().check() {
+                break (Err(e), None, Default::default());
+            }
         }
         req = ask.0;
         *session.prefetched_mut() = ask.1;

@@ -456,6 +456,11 @@ pub fn answer(
                 break (Err(e), None, Default::default());
             }
             tries += 1;
+            // It has written nothing now, so a cancel stops it.
+            job.starts_again();
+            if let Err(e) = job.check() {
+                break (Err(e), None, Default::default());
+            }
         }
         (req, session.fetched, session.prepared) = given;
         crate::refs::begin();

@@ -322,6 +322,40 @@ mod tests {
         assert!(v.to_string().contains("voltage"), "{v}");
     }
 
+    /// A cancel that comes while the request writes doesn't stop it, but
+    /// once a save it met has it start over, it does: nothing of the
+    /// request is kept, and the save is.
+    #[test]
+    fn a_cancel_stops_a_request_before_it_runs_again() {
+        let op = json!({"method": "rail.edit", "params": volts()});
+        // Cancels itself at its `n`th boundary, or while it writes.
+        let run = |n: u64, saved: bool| {
+            let (dir, mut s) = project();
+            let mut live = Live::<Eda>::default();
+            let root = s.root().to_path_buf();
+            let was = on_disk(&root);
+            let theirs = saved.then(|| saves(&s, 1));
+            let c = Call::from_rpc("batch", Some(json!({"ops": [op.clone()]}))).unwrap();
+            let job = ryu_session::job::Job::cancelled_at(n);
+            let out = crate::server::answer(&mut s, Some(&mut live), None, c, &job);
+            (
+                dir,
+                out.map(|a| a.result),
+                was,
+                on_disk(&root),
+                theirs,
+                kinds(&live),
+            )
+        };
+        // The first boundary it only reaches once it writes.
+        let n = (1..100).find(|n| run(*n, false).1.is_ok()).unwrap();
+        let (_dir, out, mut was, now, theirs, kinds) = run(n, true);
+        assert_eq!(out.unwrap_err().code, Code::Cancelled);
+        was.insert(VIN.into(), theirs.unwrap());
+        assert!(was == now, "only the save is there");
+        assert_eq!(kinds, [EntryKind::External]);
+    }
+
     /// Three tries that each meet a change: `conflict`, the last edit kept,
     /// every other file as it was, nothing to undo, and the session holding
     /// what the files do.

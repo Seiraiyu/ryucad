@@ -120,6 +120,7 @@ pub(super) mod tests {
     use crate::notify::Topic;
     use crate::testing::{call, call_live};
     use ryu_doc::testing::{save_anew_before_writing, save_before_writing};
+    use ryu_session::job::Job;
     use serde_json::{Value, json};
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeSet;
@@ -215,6 +216,32 @@ pub(super) mod tests {
         call(&mut s, "feature.edit", ask).unwrap();
         let p = json_at(&s, SLAB)["params"].clone();
         assert_eq!((&p["y"], &p["z"]), (&json!("25 mm"), &json!("7 mm")), "{p}");
+    }
+
+    /// A cancel that comes while the request writes doesn't stop it, but
+    /// once a save it met has it start over, it does: nothing of the
+    /// request is kept, and the save is.
+    #[test]
+    fn a_cancel_stops_a_request_before_it_runs_again() {
+        let ask = json!({"part": "plate", "id": "slab", "params": {"y": 25}});
+        // Cancels itself at its `n`th boundary, or while it writes.
+        let run = |n: u64, saved: bool| {
+            let (dir, mut s) = twin();
+            let mut live = Live::new();
+            let root = s.root().to_path_buf();
+            let was = on_disk(&root);
+            let theirs = saved.then(|| saves(&s, 1));
+            s.set_job(Job::cancelled_at(n));
+            let out = call_live(&mut s, &mut live, None, "feature.edit", ask.clone());
+            (dir, out, was, on_disk(&root), theirs, kinds(&live))
+        };
+        // The first boundary it only reaches once it writes.
+        let n = (1..100).find(|n| run(*n, false).1.is_ok()).unwrap();
+        let (_dir, out, mut was, now, theirs, kinds) = run(n, true);
+        assert_eq!(out.unwrap_err().code, Code::Cancelled);
+        was.insert(SLAB.into(), theirs.unwrap());
+        assert!(was == now, "only the save is there");
+        assert_eq!(kinds, [EntryKind::External]);
     }
 
     /// Three tries that each meet a change: `conflict`, the last edit
