@@ -45,6 +45,26 @@ pub fn panic_after_writing_and(path: &std::path::Path, saves: Saves) {
     stops.push((path.to_path_buf(), saves));
 }
 
+static SAVES: std::sync::Mutex<Saves> = std::sync::Mutex::new(Vec::new());
+
+/// Has somebody else save `bytes` at `path` just before the next write or
+/// removal of it by a request whose files are kept
+/// ([`crate::source::keep_found_under`]), once: a hand edit that lands
+/// after the request read the file. Called again for the same path, the
+/// write after that meets the next.
+pub fn save_before_writing(path: &std::path::Path, bytes: impl Into<Vec<u8>>) {
+    let mut saves = SAVES.lock().unwrap_or_else(|p| p.into_inner());
+    saves.push((path.to_path_buf(), bytes.into()));
+}
+
+pub(crate) fn save_before(path: &std::path::Path) {
+    let mut saves = SAVES.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(i) = saves.iter().position(|(p, _)| p == path) {
+        let (p, bytes) = saves.remove(i);
+        std::fs::write(p, bytes).unwrap();
+    }
+}
+
 pub(crate) fn stop_after(path: &std::path::Path) {
     let mut stops = STOPS.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(i) = stops.iter().position(|(p, _)| p == path) {
