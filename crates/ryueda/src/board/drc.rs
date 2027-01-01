@@ -1168,8 +1168,6 @@ pub(crate) struct Needs<'a> {
     /// Whether pairs are judged by what they are (ryueda 16.C: a plane
     /// clearance is too).
     by_subject: bool,
-    /// The widest clearance any pair needs: what the engine is asked.
-    widest: Nm,
 }
 
 impl<'a> Needs<'a> {
@@ -1179,48 +1177,7 @@ impl<'a> Needs<'a> {
             rules,
             nets: IslandNets::new(c),
             by_subject: rules.by_subject() || rules.has_planes(),
-            widest: rules.widest_clearance(),
         }
-    }
-
-    /// Whether two pieces of copper are closer than their clearance: the
-    /// widest, which the engine is asked, by `exact` (its own compare of
-    /// the bodies), a lesser one by the distance as measured.
-    pub(crate) fn copper_under(
-        &self,
-        need: Nm,
-        d: &ryu_copper::measure::Distance,
-        exact: impl FnOnce() -> Verdict,
-    ) -> Verdict {
-        if need == self.widest {
-            exact()
-        } else {
-            under(d, need)
-        }
-    }
-
-    /// [`Needs::copper_under`] for a hole's clearance on a layer.
-    pub(crate) fn hole_under(
-        &self,
-        (need, layer): (Nm, usize),
-        d: &ryu_copper::measure::Distance,
-        exact: impl FnOnce() -> Verdict,
-    ) -> Verdict {
-        // Without hole rules each kind's floor is asked by itself.
-        if !self.rules.has_hole_rules() || need == self.widest_hole(layer) {
-            exact()
-        } else {
-            under(d, need)
-        }
-    }
-
-    /// The widest clearance any hole asks on a layer.
-    fn widest_hole(&self, layer: usize) -> Nm {
-        let inner = layer != 0 && layer + 1 != self.c.built.layout.layers.len();
-        [HoleKind::Via, HoleKind::Pth, HoleKind::Npth]
-            .into_iter()
-            .map(|k| self.rules.preset.hole_clearance(k, inner))
-            .fold(self.rules.widest_hole_clearance(), Nm::max)
     }
 
     /// The clearance of two items' copper on a layer, on the islands
@@ -1420,7 +1377,7 @@ fn clearance_by(
     // on both layers): the closest gap, with every layer it is under on.
     let mut best: BTreeMap<(String, String), Closest> = BTreeMap::new();
     let mut layers: BTreeMap<(String, String), BTreeSet<usize>> = BTreeMap::new();
-    let widest = needs.widest;
+    let widest = rules.widest_clearance();
     for layer in 0..c.built.layout.layers.len() {
         let gaps = match (pours, scope) {
             (Some(p), _) => p.clear(c, layer, widest, scope),
@@ -1435,7 +1392,7 @@ fn clearance_by(
             else {
                 continue;
             };
-            let verdict = needs.copper_under(need.value, &g.distance, || g.verdict);
+            let verdict = short(&g.distance, g.least, need.value);
             if verdict == Verdict::No {
                 continue;
             }
@@ -1577,13 +1534,14 @@ pub fn same_net(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> {
             // Between their copper as it is, which another's drill may have
             // cut (#2750), as `board measure` measures it.
             let (pa, pb) = (c.copper.piece_bodies(&a), c.copper.piece_bodies(&b));
-            let Some(d) = (pa.iter())
-                .flat_map(|(_, x)| pb.iter().filter_map(|(_, y)| measure::distance(x, y)))
-                .min_by_key(|d| d.nm)
+            let Some((d, least)) = (pa.iter())
+                .flat_map(|(_, x)| pb.iter().map(move |(_, y)| (x, y)))
+                .filter_map(|(x, y)| c.copper.piece_distance(layer, (&a, x), (&b, y)))
+                .min_by_key(|(d, _)| d.nm)
             else {
                 continue;
             };
-            let verdict = under(&d, need.value);
+            let verdict = short(&d, least, need.value);
             if verdict == Verdict::No {
                 continue;
             }
@@ -1621,21 +1579,14 @@ pub fn same_net(c: &Connectivity, rules: &Rules, scope: Scope) -> Vec<Finding> {
     best.into_values().map(|(f, _)| f).collect()
 }
 
-/// Whether a measured distance is under `rule`: exact distances compare
-/// directly, bounded ones by their bound either way, else uncertain.
-pub(crate) fn under(d: &ryu_copper::measure::Distance, rule: Nm) -> Verdict {
-    if d.exact {
-        if d.nm < rule {
-            Verdict::Yes
-        } else {
-            Verdict::No
-        }
-    } else if d.nm + d.bound < rule {
-        Verdict::Yes
-    } else if d.nm - d.bound >= rule {
+/// Whether a gap is short of its own rule, `least` the least it can be (a
+/// drilled track's bound reaches no further): the same whatever else the
+/// board's rules ask, so no other rule decides it (#2761).
+pub(crate) fn short(d: &ryu_copper::measure::Distance, least: Nm, rule: Nm) -> Verdict {
+    if least >= rule {
         Verdict::No
     } else {
-        Verdict::Uncertain
+        d.under(rule)
     }
 }
 
@@ -1836,7 +1787,7 @@ fn sliver_hit(
         return None;
     }
     let d = measure::distance(a.body, b.body)?;
-    let v = under(&d, need.value);
+    let v = d.under(need.value);
     if v == Verdict::No {
         return None;
     }
@@ -3675,7 +3626,7 @@ pub fn courtyards(
             return None;
         }
         let d = measure::distance(ba, bb)?;
-        let verdict = under(&d, need.value);
+        let verdict = d.under(need.value);
         if verdict == Verdict::No {
             return None;
         }
@@ -6559,7 +6510,7 @@ fn hole_clearance_by(
                 let Some(need) = needs.hole(hole, (&g.piece.0, &g.island), layer) else {
                     continue;
                 };
-                let verdict = needs.hole_under((need.value, layer), &g.distance, || g.verdict);
+                let verdict = short(&g.distance, g.least, need.value);
                 if verdict == Verdict::No {
                     continue;
                 }
@@ -10113,6 +10064,76 @@ mod tests {
         // from v1's centre: 65.33 from its ring.
         let d = spacing(true);
         assert!((65_320..=65_340).contains(&d), "{d}");
+    }
+
+    /// #2761: a gap a fraction of a nanometre short of its rule, which
+    /// rounds to the rule's own figure, is found whatever else the board's
+    /// rules ask: copper's gap, a hole's and a same-net spacing. A hair
+    /// over, none is.
+    #[test]
+    fn an_unrelated_rule_never_decides_a_gap_a_hair_short() {
+        // Centres (284,964; 284,964) apart are 402,999.95 nm apart; one
+        // nanometre more on an axis is 403,000.66.
+        let found = |over: i64, file: serde_json::Value| {
+            let mut s = board(20 * MM, 10 * MM);
+            let (x, y) = (2 * MM + 284_964 + over, 2 * MM + 284_964);
+            s.layers(4)
+                .track(
+                    "t1",
+                    "a",
+                    CopperLayer::Top,
+                    200 * UM,
+                    &[(MM, 2 * MM), (2 * MM, 2 * MM)],
+                )
+                .track(
+                    "t2",
+                    "b",
+                    CopperLayer::Top,
+                    200 * UM,
+                    &[(x, y), (x + MM, y)],
+                )
+                // The same from a track's end to a hole's wall.
+                .hole("h1", (2 * MM, 7 * MM), 100 * UM)
+                .track(
+                    "t3",
+                    "c",
+                    CopperLayer::Top,
+                    200 * UM,
+                    &[
+                        (2 * MM + 284_964 + over, 7 * MM + 284_964),
+                        (4 * MM, 7 * MM + 284_964),
+                    ],
+                )
+                .via("v1", "a", (12 * MM, 2 * MM), 100 * UM, 200 * UM)
+                .via(
+                    "v2",
+                    "a",
+                    (12 * MM + 284_964 + over, 2 * MM + 284_964),
+                    100 * UM,
+                    200 * UM,
+                );
+            let c = connect::connect("b", &s);
+            let r = rules_16f(file);
+            [
+                clearance(&c, &r, Scope::All).len(),
+                hole_clearance(&c, &s, &r, Scope::All).len(),
+                same_net(&c, &r, Scope::All).len(),
+            ]
+        };
+        let file = |other: bool| {
+            let mut f = json!({"defaults": {"clearance_nm": 203 * UM, "hole_clearance_nm": 253 * UM,
+                "same_net": {"via/via": 203 * UM}}});
+            if other {
+                // Nothing on this board is of net `hv`.
+                f["scoped"] = json!({"hv": {"priority": 1, "scope": {"net": "hv"},
+                    "set": {"clearance_nm": 900 * UM, "hole_clearance_nm": 900 * UM}}});
+            }
+            f
+        };
+        for other in [false, true] {
+            assert_eq!(found(0, file(other)), [1, 1, 1], "{other}");
+            assert_eq!(found(1, file(other)), [0, 0, 0], "{other}");
+        }
     }
 
     /// Per-object rules (ryueda 7.E) scoped to nothing find nothing, and

@@ -66,15 +66,7 @@ impl Target {
 /// A hole as a target: its body, kind and net.
 fn hole(s: &BoardShapes, h: &super::shapes::HoleInfo) -> Target {
     let (kind, net) = super::near::hole_kind_net(s, h);
-    use super::shapes::HoleOf;
-    let key = match &h.of {
-        HoleOf::Via(v) => Key::ViaDrill(v.to_string()),
-        HoleOf::Pad { occ, pad } => Key::PadDrill {
-            occ: occ.clone(),
-            pad: pad.clone(),
-        },
-        HoleOf::Hole(id) => Key::Hole(id.to_string()),
-    };
+    let key = super::layout::hole_key(h);
     let info = h.clone();
     let at = HoleAt {
         key,
@@ -238,28 +230,26 @@ type Asked = std::result::Result<(Resolved, Verdict), NoNeed>;
 
 /// What DRC asks of two pieces `d` apart on a layer, by the functions it
 /// judges with (#2750), and whether they are too close: their clearance,
-/// or their net's spacing between kinds. `exact` compares the pieces
-/// themselves with a figure.
+/// or their net's spacing between kinds. `short` says whether the two are
+/// under a figure.
 fn copper_need(
     c: &Connectivity,
     needs: &Needs,
     (x, y): (&(Key, u32), &(Key, u32)),
     layer: usize,
-    (d, exact): (&measure::Distance, &dyn Fn(i64) -> Verdict),
+    short: &dyn Fn(i64) -> Verdict,
 ) -> Asked {
     let island = |(k, i): &(Key, u32)| c.copper.island_of(&Node::Piece(k.clone(), *i));
+    let judged = |n: Resolved| {
+        let v = short(n.value);
+        (n, v)
+    };
     let apart = match (island(x), island(y)) {
         (Some(p), Some(q)) => needs.copper((&x.0, &p), (&y.0, &q), layer),
         _ => Err(NoNeed::OneNet),
     };
-    let apart = apart.map(|(n, _)| {
-        let v = needs.copper_under(n.value, d, || exact(n.value));
-        (n, v)
-    });
-    let spaced = needs.same_net(&x.0, &y.0, layer).map(|n| {
-        let v = super::drc::under(d, n.value);
-        (n, v)
-    });
+    let apart = apart.map(|(n, _)| judged(n));
+    let spaced = needs.same_net(&x.0, &y.0, layer).map(judged);
     match (apart, spaced) {
         (Ok(a), Some(b)) => Ok(std::cmp::max_by_key(a, b, |(n, v)| {
             (*v != Verdict::No, n.value)
@@ -270,19 +260,22 @@ fn copper_need(
     }
 }
 
-/// What a pair of bodies is asked, given their items, their distance and
-/// an exact compare of the two with a figure; and whether it is short.
-type Need<'a> = dyn Fn(
-        (&Option<(Key, u32)>, &Option<(Key, u32)>),
-        &measure::Distance,
-        &dyn Fn(i64) -> Verdict,
-    ) -> Asked
-    + 'a;
+/// What a pair of bodies is asked, given their items and whether the two
+/// are under a figure; and whether they are under what is asked.
+type Need<'a> =
+    dyn Fn((&Option<(Key, u32)>, &Option<(Key, u32)>), &dyn Fn(i64) -> Verdict) -> Asked + 'a;
 
 /// Every pair of bodies of two lists measured, `need` giving what each is
 /// asked: the closest, and the closest DRC finds too close when that is
-/// another pair.
-fn closest(c: &Connectivity, a: &[Piece], b: &[Piece], reach: i64, need: &Need) -> Option<Value> {
+/// another pair. `wall` is the hole `b` is.
+fn closest(
+    c: &Connectivity,
+    layer: Option<usize>,
+    (a, b): (&[Piece], &[Piece]),
+    wall: Option<&Key>,
+    reach: i64,
+    need: &Need,
+) -> Option<Value> {
     let (mut best, mut short): (Option<Gap>, Option<Gap>) = (None, None);
     let island = |k: &Option<(Key, u32)>| {
         k.as_ref()
@@ -290,7 +283,13 @@ fn closest(c: &Connectivity, a: &[Piece], b: &[Piece], reach: i64, need: &Need) 
     };
     for (x, xk) in a {
         for (y, yk) in b {
-            let Some(d) = measure::distance(x, y) else {
+            // Copper from copper or a hole as DRC measures it (#2708).
+            let found = match (layer, xk, yk, wall) {
+                (Some(l), Some(p), None, Some(h)) => c.copper.wall_distance(l, (&p.0, x), (h, y)),
+                (Some(l), Some(p), Some(q), _) => c.copper.piece_distance(l, (&p.0, x), (&q.0, y)),
+                _ => measure::distance(x, y).map(|d| (d, measure::floor(x, y, &d))),
+            };
+            let Some((d, least)) = found else {
                 continue;
             };
             let nearest = best.as_ref().is_none_or(|e| d.nm < e.d.nm);
@@ -298,8 +297,13 @@ fn closest(c: &Connectivity, a: &[Piece], b: &[Piece], reach: i64, need: &Need) 
             if !nearest && d.nm - d.bound > reach {
                 continue;
             }
-            let touches = measure::touches(x, y);
-            let (need, under) = match need((xk, yk), &d, &|n| measure::closer(x, y, n)) {
+            // An exact figure says it, where cut copper's polygons can't.
+            let touches = match (d.exact, d.nm) {
+                (true, 0) => Verdict::Yes,
+                (true, _) => Verdict::No,
+                _ => measure::touches(x, y),
+            };
+            let (need, under) = match need((xk, yk), &|n| super::drc::short(&d, least, n)) {
                 Ok((need, v)) => (Ok(need), v != Verdict::No),
                 Err(why) => (Err(why), false),
             };
@@ -330,7 +334,7 @@ fn closest(c: &Connectivity, a: &[Piece], b: &[Piece], reach: i64, need: &Need) 
         "a_at": [g.d.a.x, g.d.a.y],
         "b_at": [g.d.b.x, g.d.b.y],
         "touching": g.touches == Verdict::Yes || g.same,
-        "touch_uncertain": g.touches == Verdict::Uncertain,
+        "touch_uncertain": g.touches == Verdict::Uncertain && !g.same,
         "same_island": g.same,
         "clearance": g.need.as_ref().ok(),
         "under": g.under || short.is_some(),
@@ -397,7 +401,7 @@ pub fn measure(
     let inner = |l: Option<usize>| l.is_some_and(|l| l != 0 && l + 1 != n);
     // What a pair with a shape on no copper layer is asked (ryueda 23.D):
     // a keepout's 0, a hole's own clearance, else its nets'.
-    let by_nets = |l: Option<usize>, d: &measure::Distance| -> Asked {
+    let by_nets = |l: Option<usize>, short: &dyn Fn(i64) -> Verdict| -> Asked {
         let need = match (&ta, &tb) {
             (Target::Keepout(_), _) | (_, Target::Keepout(_)) => Resolved {
                 value: 0,
@@ -411,7 +415,7 @@ pub fn measure(
             }
             _ => rules.pair_clearance(&nets(&ta), &nets(&tb)),
         };
-        let under = super::drc::under(d, need.value);
+        let under = short(need.value);
         Ok((need, under))
     };
     let mut layers = Vec::new();
@@ -427,13 +431,14 @@ pub fn measure(
                 if only.is_some_and(|o| o != *l) {
                     continue;
                 }
-                let need: &Need = &|(x, y), d, exact| {
+                let need: &Need = &|(x, y), short| {
                     (x.as_ref().zip(y.as_ref())).map_or(Err(NoNeed::OneNet), |p| {
-                        copper_need(c, &needs, p, *l, (d, exact))
+                        copper_need(c, &needs, p, *l, short)
                     })
                 };
                 if let Some(ys) = y.get(l)
-                    && let Some(v) = with(closest(c, xs, ys, reach, need), Some(*l))
+                    && let Some(v) =
+                        with(closest(c, Some(*l), (xs, ys), None, reach, need), Some(*l))
                 {
                     layers.push(v);
                 }
@@ -442,6 +447,10 @@ pub fn measure(
         (Target::Copper(x, _), o) | (o, Target::Copper(x, _)) => {
             let p = o.plane().expect("not copper");
             let plane = vec![(p.clone(), None)];
+            let wall = match o {
+                Target::Hole(_, h) => Some(&h.key),
+                _ => None,
+            };
             for (l, xs) in x {
                 if only.is_some_and(|o| o != *l) {
                     continue;
@@ -450,7 +459,7 @@ pub fn measure(
                     Target::Hole(_, h) => c.copper.hole_island(&h.key, *l),
                     _ => None,
                 };
-                let need: &Need = &|(x, _), d, exact| match (o, x) {
+                let need: &Need = &|(x, _), short| match (o, x) {
                     (Target::Hole(_, h), Some((k, i))) => {
                         if !(h.info.span.0..=h.info.span.1).contains(l) {
                             return Err(NoNeed::NoSharedLayer);
@@ -462,31 +471,34 @@ pub fn measure(
                                 needs.hole((&h.key, h.kind, joined.as_ref()), (k, &i), *l)
                             })
                             .ok_or(NoNeed::OneNet)?;
-                        let v = needs.hole_under((n.value, *l), d, || exact(n.value));
+                        let v = short(n.value);
                         Ok((n, v))
                     }
-                    _ => by_nets(Some(*l), d),
+                    _ => by_nets(Some(*l), short),
                 };
-                if let Some(v) = with(closest(c, xs, &plane, i64::MAX, need), Some(*l)) {
+                if let Some(v) = with(
+                    closest(c, Some(*l), (xs, &plane), wall, i64::MAX, need),
+                    Some(*l),
+                ) {
                     layers.push(v);
                 }
             }
         }
         (o, t) => {
             let (p, q) = (o.plane().expect("a plane"), t.plane().expect("a plane"));
-            let need: &Need = &|_, d, exact| {
+            let need: &Need = &|_, short| {
                 let (Target::Hole(_, a), Target::Hole(_, b)) = (o, t) else {
-                    return by_nets(None, d);
+                    return by_nets(None, short);
                 };
                 let Some(value) = super::drc::hole_spacing_need(&rules.preset, &a.info, &b.info)
                 else {
                     return Err(NoNeed::NoSharedLayer);
                 };
                 let source = format!("preset:{}", rules.preset.name);
-                Ok((Resolved { value, source }, exact(value)))
+                Ok((Resolved { value, source }, short(value)))
             };
             let (p, q) = ([(p.clone(), None)], [(q.clone(), None)]);
-            if let Some(v) = with(closest(c, &p, &q, i64::MAX, need), None) {
+            if let Some(v) = with(closest(c, None, (&p, &q), None, i64::MAX, need), None) {
                 layers.push(v);
             }
         }
@@ -561,6 +573,33 @@ mod tests {
         assert_eq!(on["clearance"]["source"], "preset:jlc-2l");
         assert_eq!(on["under"], false);
         assert_eq!(v["closest"]["distance_nm"], 750_000);
+    }
+
+    /// #2708: a hole drilled through a track: the copper left reaches its
+    /// wall, exactly, as DRC says.
+    #[test]
+    fn copper_a_hole_cuts_is_exactly_at_its_wall() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            2 * MM,
+            &[(2 * MM, 5 * MM), (18 * MM, 5 * MM)],
+        )
+        .hole("h1", (10 * MM, 5 * MM), MM);
+        let c = crate::board::connect::connect("b", &s);
+        for (a, b) in [("track/t1", "hole/h1"), ("hole/h1", "track/t1")] {
+            let v = measure(&c, &s, &rules(), a, b, None).unwrap();
+            let on = &v["closest"];
+            assert_eq!(on["distance_nm"], 0, "{v}");
+            assert_eq!((&on["exact"], &on["bound_nm"]), (&json!(true), &json!(0)));
+            let touch = (&on["touching"], &on["touch_uncertain"]);
+            assert_eq!(touch, (&json!(true), &json!(false)));
+        }
+        let g = c.copper.hole_clearance(0, 200_000);
+        assert!(!g.is_empty());
+        assert!(g.iter().all(|g| g.distance.nm == 0 && g.distance.exact));
     }
 
     #[test]
