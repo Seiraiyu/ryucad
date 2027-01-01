@@ -6583,6 +6583,25 @@ impl BoardCheck {
             + self.truncated.values().map(|t| t.errors).sum::<usize>()
     }
 
+    /// Its findings counted by code, those past the cap too (#2769).
+    pub fn by_code(&self) -> BTreeMap<String, usize> {
+        let mut out = self.cut();
+        for f in &self.findings {
+            let code = json!(f.code).as_str().unwrap_or_default().to_owned();
+            *out.entry(code).or_default() += 1;
+        }
+        out
+    }
+
+    /// How many findings of each code are past the cap, and so not listed:
+    /// an answer's `truncated`.
+    pub fn cut(&self) -> BTreeMap<String, usize> {
+        self.truncated
+            .iter()
+            .map(|(code, t)| (code.clone(), t.count))
+            .collect()
+    }
+
     /// Its warnings, those past the cap too (#1358).
     pub fn warnings(&self) -> usize {
         self.findings
@@ -9099,7 +9118,7 @@ pub fn delta_json(
     // part still unplaced is an error the write didn't add (#1363).
     if cut {
         let mut b = brief(&v);
-        b["by_code"] = super::cmd::counts(&after.findings);
+        b["by_code"] = json!(after.by_code());
         b
     } else {
         v
@@ -9161,6 +9180,15 @@ pub fn brief(full: &Value) -> Value {
     }
     let mut out =
         json!({"by_code": by_code, "errors": full["errors"], "warnings": full["warnings"]});
+    // #2769: a report's list is cut at [`CAP`] of a code, and its own
+    // counts aren't.
+    if listed == "findings" {
+        for k in ["by_code", "truncated"] {
+            if let Some(x) = full.get(k) {
+                out[k] = x.clone();
+            }
+        }
+    }
     if let Some(w) = full.get("waived") {
         out["waived"] = w.clone();
     }
@@ -9236,6 +9264,10 @@ pub fn section(p: &Project) -> Vec<Value> {
                 });
                 if c.waived() > 0 {
                     v["waived"] = json!(c.waived());
+                }
+                // #2769: what the cap left out of `findings`.
+                if !c.truncated.is_empty() {
+                    v["truncated"] = json!(c.cut());
                 }
                 // ryueda 16.H: its lint, counted at the severities
                 // `lint.json` gives.

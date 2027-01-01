@@ -296,12 +296,16 @@ pub fn package(
     let drc = json!({
         "errors": errors,
         "warnings": check.warnings(),
-        "counts": cmd::counts(&check.findings),
+        "counts": check.by_code(),
         "incomplete": check.incomplete,
     });
     let mut drc = drc;
     if check.waived() > 0 {
         drc["waived"] = json!(check.waived());
+    }
+    // #2769: what a refusal's `findings` leave out, and its counts don't.
+    if !check.truncated.is_empty() {
+        drc["truncated"] = json!(check.cut());
     }
     if errors > 0 && !allow_errors {
         return Err(Error::new(
