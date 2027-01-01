@@ -2551,12 +2551,11 @@ mod tests {
             params: Vec::new(),
         };
         assert_eq!(
-            // unmetered: a test
             fit_branch(
                 [&cyl, &sphere],
                 &folded,
                 Way::Told,
-                &crate::work::Meter::free()
+                &crate::work::Meter::free() // unmetered: a test
             )
             .err(),
             Some(Failure::Uncertain)
