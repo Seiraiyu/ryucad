@@ -2320,8 +2320,8 @@ fn rules(golden: &mut Golden, at: &Path) {
         .insert("board.rules.export.manifest.json".into(), manifest);
 }
 
-/// ryueda 16.K: the dogfood board's faults as `board drc` gives them, 28 of
-/// its 37 (lint says the rest), and the board mended, each asked on one thread and eight.
+/// ryueda 16.K: the dogfood board's faults as `board drc` gives them, 30 of
+/// its 39 (lint says the rest), and the board mended, each asked on one thread and eight.
 fn dogfood_faults(golden: &mut Golden, at: &Path) {
     let id = dogfood_board::BOARD;
     let board = at.join("board");

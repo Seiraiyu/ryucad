@@ -4698,9 +4698,11 @@ fn frame_words(mdeg: i64, bottom: bool) -> String {
 
 /// Silk of two owners on one layer touching, or nearer than the larger of
 /// their `silk_to_silk_nm` (ryueda 16.B; #1095's `silk_ref_overlap`
-/// widened from designators to all silk). An owner's own art and fields
-/// are never judged against each other. A warning naming both, nearest
-/// piece's distance.
+/// widened from designators to all silk). A part's designator is held to
+/// the rest of its own part's silk by the same rule (#2753), a warning
+/// naming the part once; that silk's own pieces are never judged against
+/// each other, being one footprint's drawing. A warning naming both,
+/// nearest piece's distance.
 pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -> Vec<Finding> {
     let items = silk_items(s);
     if items.len() < 2 {
@@ -4773,7 +4775,9 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
             .into_par_iter()
             .filter_map(|p| {
                 let (a, b) = (&items[p.a], &items[p.b]);
-                if a.owner == b.owner {
+                // Its own part's silk is one drawing, but for its designator.
+                let own = a.owner == b.owner;
+                if own && a.designator == b.designator {
                     return None;
                 }
                 if !scope.reference(a.owner) && !scope.reference(b.owner) {
@@ -4801,7 +4805,13 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
                     return None;
                 }
                 let d = measure::distance(body(p.a), body(p.b)).map_or(0, |d| d.nm);
-                let (a, b) = if a.owner <= b.owner { (a, b) } else { (b, a) };
+                // By owner; of one part's, its designator second.
+                let first = if own {
+                    b.designator
+                } else {
+                    a.owner <= b.owner
+                };
+                let (a, b) = if first { (a, b) } else { (b, a) };
                 let label = |o: &str| o.split_once(':').map_or(o, |x| x.1).to_owned();
                 // The designator moved, as its part places it: `--ref-at` is
                 // in the part's frame, so the advice names the turn and the
@@ -4824,6 +4834,22 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
                     ),
                     None => String::new(),
                 };
+                let refs = match own {
+                    true => vec![b.owner.to_owned()],
+                    false => vec![a.owner.to_owned(), b.owner.to_owned()],
+                };
+                let mut details = json!({
+                    "layer": layer,
+                    "distance_nm": d,
+                    "rule_nm": need.value,
+                    "rule": need.source,
+                    "rule_kind": "silk_to_silk",
+                    "designators": [a.designator, b.designator],
+                    "uncertain": v == Verdict::Uncertain,
+                });
+                if own {
+                    details["own_part"] = json!(true);
+                }
                 Some((
                     (a.owner.to_owned(), b.owner.to_owned(), layer),
                     (
@@ -4832,11 +4858,17 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
                             Code::SilkOverlap,
                             Severity::Warning,
                             board,
-                            vec![a.owner.to_owned(), b.owner.to_owned()],
+                            refs,
                             format!(
-                                "{} and {}'s silk {} on {layer} of {}{fix}",
-                                label(a.owner),
-                                label(b.owner),
+                                "{} {} on {layer} of {}{fix}",
+                                match own {
+                                    true => format!(
+                                        "{}'s designator and the rest of its part's silk",
+                                        label(b.owner)
+                                    ),
+                                    false =>
+                                        format!("{} and {}'s silk", label(a.owner), label(b.owner)),
+                                },
                                 if d == 0 {
                                     "overlap".to_owned()
                                 } else {
@@ -4847,16 +4879,7 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
                                 },
                                 s.name
                             ),
-                            json!({
-                                "layer": layer,
-                                "distance_nm": d,
-                                "rule_nm": need.value,
-                                "rule": need.source,
-                                "rule_kind": "silk_to_silk",
-                                "designators": [a.designator, b.designator],
-                                "uncertain": v == Verdict::Uncertain,
-                            })
-                            .with_moved(moved),
+                            details.with_moved(moved),
                         ),
                     ),
                 ))
@@ -5268,6 +5291,7 @@ fn fix_about(f: &Finding) -> Option<&str> {
             .iter()
             .find(|r| f.details["under"] != r.as_str())
             .map(String::as_str),
+        Code::SilkOverlap if f.refs.len() == 1 => f.refs.first().map(String::as_str),
         Code::SilkOverlap => {
             let ds = &f.details["designators"];
             [1, 0]
@@ -10971,8 +10995,9 @@ mod tests {
             .silk("b:R2", (5 * MM, 5 * MM), (2 * MM, 100 * UM), "silk.top")
             .silk("b:R3", (15 * MM, 5 * MM), (MM, MM), "silk.top")
             .silk("b:R4", (16 * MM + 50 * UM, 5 * MM), (MM, MM), "silk.top")
-            // A part's own art and designator never meet.
-            .silk("b:R1", (5 * MM, 5 * MM), (MM, 100 * UM), "silk.top");
+            // Two pieces of one part's art are one drawing.
+            .silk("b:R5", (25 * MM, 5 * MM), (MM, 100 * UM), "silk.top")
+            .silk("b:R5", (25 * MM, 5 * MM), (100 * UM, MM), "silk.top");
         let rules = Rules::plain(&preset::JLC_2L);
         let f = silk_overlap(&s, "b", &rules, Scope::All);
         assert_eq!(f.len(), 1, "{f:#?}");
@@ -10984,6 +11009,68 @@ mod tests {
             serde_json::from_str(r#"{"defaults":{"silk_to_silk_nm":100000}}"#).unwrap();
         let f = silk_overlap(&s, "b", &rules_with(file, &[]), Scope::All);
         assert_eq!(f.len(), 2, "{f:#?}");
+    }
+
+    /// #2753: a designator is held to its own part's silk by
+    /// `silk_to_silk`, touching alone unless it is set, to the nanometre.
+    #[test]
+    fn a_designator_on_its_own_parts_silk_is_one_overlap() {
+        let found = |gap: i64, rule: Option<i64>, scope: Scope| {
+            let mut s = board(30 * MM, 20 * MM);
+            // A level top edge, exact: a millimetre square for strokes.
+            s.designator("T1", (5 * MM, 5 * MM), "silk.top");
+            let top = 5 * MM + MM / 2;
+            let square =
+                crate::board::testing::rect(ryu_board::geom::Point::new(5 * MM, 5 * MM), MM, MM);
+            s.designators[0].shape = square.clone();
+            s.layers.get_mut("silk.top").unwrap()[0].1 = square.into();
+            let bar = 100 * UM;
+            s.silk(
+                "b:T1",
+                (5 * MM, top + gap + bar / 2),
+                (4 * MM, bar),
+                "silk.top",
+            )
+            // Its art's own pieces cross, and one is on the other side.
+            .silk(
+                "b:T1",
+                (5 * MM, top + MM),
+                (bar, 2 * MM - 2 * gap),
+                "silk.top",
+            )
+            .silk("b:T1", (5 * MM, 5 * MM), (4 * MM, bar), "silk.bottom");
+            let rules = match rule {
+                None => Rules::plain(&preset::JLC_2L),
+                Some(nm) => {
+                    let file = json!({"defaults": {"silk_to_silk_nm": nm}});
+                    rules_with(serde_json::from_value(file).unwrap(), &[])
+                }
+            };
+            silk_overlap(&s, "b", &rules, scope)
+        };
+        let f = found(0, None, Scope::All);
+        assert_eq!(f.len(), 1, "{f:#?}");
+        assert_eq!(
+            (f[0].code, f[0].severity),
+            (Code::SilkOverlap, Severity::Warning)
+        );
+        assert_eq!(f[0].refs, ["b:T1"]);
+        assert_eq!(f[0].details["own_part"], true);
+        assert_eq!(f[0].details["designators"], json!([false, true]));
+        assert_eq!(f[0].details["distance_nm"], 0);
+        assert!(
+            f[0].message
+                .starts_with("T1's designator and the rest of its part's silk overlap on silk.top"),
+            "{}",
+            f[0].message
+        );
+        assert_eq!(fix_about(&f[0]), Some("b:T1"));
+        assert_eq!(found(-1, None, Scope::All).len(), 1);
+        assert_eq!(found(1, None, Scope::All).len(), 0);
+        // The rule set: nearer than it, not at it.
+        let set = Some(50 * UM);
+        assert_eq!(found(50 * UM - 1, set, Scope::All).len(), 1);
+        assert_eq!(found(50 * UM, set, Scope::All).len(), 0);
     }
 
     #[test]

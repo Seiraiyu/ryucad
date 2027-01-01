@@ -1,8 +1,9 @@
 //! The dogfood board (ryueda 16.K, #1577): four layers with a split
 //! supply plane, a microcontroller, a buffer, an LDO, a Tag-Connect and
-//! their passives, made up for this test and laid with the 37 faults of
+//! their passives, made up for this test and laid with the 39 faults of
 //! the kinds #1577 and its sub-issues describe, which DRC once let
-//! through; nine of them, vias 0.1 mm from a pad, are lint's to say. [`script`] lays the board as it was, [`repairs`] mends it.
+//! through, and #2753's two; nine of them, vias 0.1 mm from a pad, are
+//! lint's to say. [`script`] lays the board as it was, [`repairs`] mends it.
 
 #![allow(dead_code)]
 
@@ -309,6 +310,8 @@ const REPAIRS: &[&str] = &[
     "via move lights g_c1 --to 14.7,25.95",
     "via move lights g_u3 --to 5.5,25.95",
     "via move lights g_c2 --to 3.5,27.2",
+    "place lights J2 --ref-at 0,-5.585001 --ref-rotation 0",
+    "place lights U3 --ref-at 2.600001,2.862501 --ref-rotation 90",
     "place lights C6 --ref-at 0,2.337501 --ref-rotation 270",
     "place lights C7 --ref-at 2.8375,1.400001 --ref-rotation 0",
     "place lights U1 --ref-at 0,4.050001 --ref-rotation 0",

@@ -3394,8 +3394,11 @@ enum BoardCmd {
     Hole(HoleCmd),
     /// The board's DRC findings; exits 1 when any is an error.
     ///
-    /// Two owners' silk touching on one layer is a warning (`silk_overlap`;
-    /// `silk_ref_overlap`, its old name, still selects it);
+    /// Two owners' silk touching on one layer, or a part's designator
+    /// touching the rest of its own part's silk, is a warning
+    /// (`silk_overlap`; `silk_ref_overlap`, its old name, still selects
+    /// it), and nearer than `silk_to_silk` where a rule sets one. One
+    /// footprint's own silk pieces are never judged against each other;
     /// `board place BOARD REF --ref-at X,Y` moves a designator.
     Drc {
         /// The board's ID; the project's only board when left out.
