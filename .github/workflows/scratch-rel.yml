@@ -1,7 +1,7 @@
 name: Scratch ryueda 29 routes
 on:
   push:
-    branches: [scratch/ryueda-29-2865h]
+    branches: [scratch/ryueda-29-2865i]
 permissions:
   contents: read
 jobs:
