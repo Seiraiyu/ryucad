@@ -339,6 +339,40 @@ pub fn placements(board: &str, b: &BoardFiles, occs: &[Occ], s: &BoardShapes) ->
     out
 }
 
+/// Each track, via, pour, keepout and copper drawing on a copper layer the
+/// board doesn't have, and each via whose layers run upwards (#2808), as a clean merge of a branch that took
+/// layers away with one that drew on them leaves it. It is in no shape, so
+/// no other rule sees it and a package would lack it without a word.
+pub fn off_layer(board: &str, b: &BoardFiles) -> Vec<Finding> {
+    let mut out = Vec::new();
+    let mut of = |kind: &str, id: &crate::id::Id, faults: &[crate::fault::Fault]| {
+        for f in faults {
+            let upwards = f.error.code == Code::InvalidDocument
+                && kind == "via"
+                && f.error.details["pointer"] == "/from";
+            if f.error.code == Code::BoardLayerNotFound || upwards {
+                out.push(finding(
+                    f.error.code,
+                    Severity::Error,
+                    board,
+                    vec![format!("{board}:{kind}/{id}")],
+                    format!("{kind} {id} can't be made: {}", f.error.message),
+                    f.error.details.clone(),
+                ));
+            }
+        }
+    };
+    macro_rules! each {
+        ($($kind:literal $of:ident)*) => {
+            $(for (id, x) in b.$of.iter() {
+                of($kind, id, &x.faults);
+            })*
+        };
+    }
+    each!("track" tracks "via" vias "pour" pours "keepout" keepouts "drawing" drawings);
+    out
+}
+
 /// A point's reference.
 fn point_refs(c: &Connectivity, keys: &[Key]) -> Vec<String> {
     keys.iter().map(|k| c.built.reference(k)).collect()
@@ -5481,6 +5515,8 @@ const WHOLE: &[Code] = &[
     Code::KeepoutHeightUnknown,
     Code::BoardTextMissingGlyph,
     Code::BoardUnplaced,
+    Code::InvalidDocument,
+    Code::BoardLayerNotFound,
     Code::BoardPlacementOrphan,
     Code::DrcHoleSpacing,
     Code::PlacementOrientation,
@@ -7598,8 +7634,9 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 58] = [
+const RULES: [Rule; 59] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
+    |c| off_layer(c.board, c.files),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
     |c| mask_clearance(c.conn, c.shapes, c.preset, c.scope),
@@ -7776,6 +7813,7 @@ pub const RAISES: &[Code] = &[
     Code::BoardEdgeCutOutside,
     Code::BoardFootprintUnsupported,
     Code::BoardLayerEmpty,
+    Code::BoardLayerNotFound,
     Code::BoardOutlineInvalid,
     Code::BoardPlacementOrphan,
     Code::BoardTextMissingGlyph,
@@ -7826,6 +7864,7 @@ pub const RAISES: &[Code] = &[
     Code::DrcTrackWidth,
     Code::DrcViaInPad,
     Code::DrcViaSpan,
+    Code::InvalidDocument,
     Code::KeepoutHeightUnknown,
     Code::NetClaimMismatch,
     Code::NetOpen,
@@ -8183,6 +8222,7 @@ fn check_by(
     // (a shorter list would leave the rules past it unrun).
     const NAMES: [&str; RULES.len()] = [
         "rule.placements",
+        "rule.off_layer",
         "rule.copper",
         "rule.clearance",
         "rule.mask_clearance",
@@ -11582,6 +11622,53 @@ mod tests {
             finding_id(Code::DrcClearance, "c", &["x".into(), "y".into()])
         );
         assert_eq!(a.len(), 16);
+    }
+
+    /// #2808: what is on a layer the board doesn't have is an error that
+    /// neither a severity nor a waiver takes away, for it is in no package.
+    #[test]
+    fn an_item_on_a_layer_the_board_lacks_is_an_error() {
+        let at = |f: &str| format!("boards/b/{f}.json");
+        let via = |from: &str, to: &str| {
+            format!(
+                r#"{{"at":[1000000,1000000],"diameter_nm":600000,"drill_nm":300000,"format":2,"from":"{from}","kind":"ryueda.via","net":"sda","to":"{to}"}}"#
+            )
+        };
+        let track = |layer: &str| {
+            format!(
+                r#"{{"format":2,"kind":"ryueda.track","layer":"{layer}","net":"sda","points":[[0,0],[1000000,0]],"width_nm":250000}}"#
+            )
+        };
+        let line = r#"{"end":[1000000,0],"format":1,"kind":"ryueda.board-drawing","layer":"copper.in1","start":[0,0],"type":"line","width_nm":200000}"#;
+        let (_d, p, id) = crate::board::shapes::tests::placed_with(&[
+            (at("tracks/on"), track("top")),
+            (at("tracks/off"), track("in2")),
+            (at("vias/on"), via("top", "bottom")),
+            (at("vias/off"), via("top", "in9")),
+            (at("vias/up"), via("bottom", "top")),
+            (at("drawings/off"), line.into()),
+        ]);
+        let b = &p.boards[&id];
+        let f = off_layer("b", b);
+        let said: Vec<(Code, &str)> = f.iter().map(|x| (x.code, x.refs[0].as_str())).collect();
+        assert_eq!(
+            said,
+            [
+                (Code::BoardLayerNotFound, "b:track/off"),
+                (Code::BoardLayerNotFound, "b:via/off"),
+                (Code::InvalidDocument, "b:via/up"),
+                (Code::BoardLayerNotFound, "b:drawing/off"),
+            ],
+            "{f:?}"
+        );
+        assert!(f.iter().all(|x| x.severity == Severity::Error));
+        assert!(f[0].message.contains("no in2"), "{}", f[0].message);
+        let c = check(&p, b).unwrap();
+        for x in &f {
+            assert!(c.findings.iter().any(|y| y.id == x.id), "{}", x.message);
+            assert!(crate::board::rules::NOT_WAIVABLE.contains(&x.code));
+            assert!(crate::board::rules::NOT_SEVERABLE.contains(&x.code));
+        }
     }
 
     #[test]
