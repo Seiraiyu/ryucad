@@ -142,10 +142,10 @@ fn layers_of(v: &Value) -> Vec<Layer> {
         .collect()
 }
 
-/// A number with no trailing zeros (`4.4`, `35`), to a millionth: every
-/// layer is written when one is edited, so what a field shows must be all
-/// of what the board has.
+/// A number with no trailing zeros (`4.4`, `35`).
 fn trim(x: f64) -> String {
+    // To a millionth: every layer is written when one is edited, so what a
+    // field shows must be all of what the board has (#2809).
     let s = format!("{x:.6}");
     s.trim_end_matches('0').trim_end_matches('.').to_owned()
 }
