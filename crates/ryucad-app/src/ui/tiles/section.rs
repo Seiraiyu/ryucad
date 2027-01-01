@@ -184,7 +184,7 @@ fn chosen(
                 let mut x = (kept.as_ref()).map_or_else(|| now(p, factor), |t| t.value);
                 let unread = std::cell::Cell::new(false);
                 // A field with no number in it is the plane's as it was.
-                let shown = ryu_app::number::Shown::default();
+                let shown = ryu_app::number::Shown::new(kept.is_some());
                 let read = |text: &str| {
                     let n = shown.read(text);
                     unread.set(n.is_none());
@@ -457,6 +457,27 @@ mod tests {
             h.run_steps(3);
         }
         assert_eq!((h.state().0, h.state().2), (start, 0), "Tab through all");
+    }
+
+    /// A digit typed past what the field shows and deleted again is gone:
+    /// what is written is what the field says.
+    #[test]
+    fn a_digit_deleted_is_not_kept() {
+        for (what, text, want) in [
+            ("offset", "1.23456<", [1.2345, 0.0, 0.0]),
+            ("azimuth", "30.1234<", [0.0, 30.123, 0.0]),
+            ("elevation", "15.1234<", [0.0, 0.0, 15.123]),
+        ] {
+            for (how, leave) in &WAYS[..3] {
+                let mut h = tile(x_plane());
+                typed(&mut h, what, text);
+                leave(&mut h);
+                h.run_steps(4);
+                let (_, _, writes, written) = h.state();
+                assert!(is_at(written, want), "{what}, {how}: {written:?}");
+                assert_eq!(*writes, 1, "{what}, {how}");
+            }
+        }
     }
 
     /// A field left with no number in it leaves the plane as it was.

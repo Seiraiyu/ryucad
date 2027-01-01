@@ -855,13 +855,17 @@ pub fn measure(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect) {
 /// passed through stays as it is (#2809).
 fn opacity(ui: &mut egui::Ui, opacity: &mut f32) -> egui::Response {
     let name = ui.label("Opacity");
-    let shown = ryu_app::number::Shown::default();
-    ui.add(
+    let id = ui.id().with("opacity typed");
+    let shown = ryu_app::number::Shown::new(ui.data(|d| d.get_temp(id)).unwrap_or(false));
+    let r = ui.add(
         egui::Slider::new(opacity, 0.05..=1.0)
             .custom_formatter(|n, decimals| shown.write(n, decimals))
             .custom_parser(|text| shown.read(text)),
-    )
-    .labelled_by(name.id)
+    );
+    // What was typed counts until the number is left.
+    let typed = shown.typed() && r.has_focus();
+    ui.data_mut(|d| d.insert_temp(id, typed));
+    r.labelled_by(name.id)
 }
 
 /// Tools > Appearance: the colour and opacity of what is selected (a
@@ -1188,6 +1192,42 @@ mod tests {
         h.key_press(egui::Key::Enter);
         h.run_steps(3);
         assert_eq!(h.state().0, 0.5);
+    }
+
+    /// A digit typed past what the opacity shows and deleted again is gone.
+    /// The next pass through leaves what was typed whole.
+    /// (0.5625 is exact as an `f32`: egui takes any other for a number
+    /// changed by something else, and shows it rounded at once.)
+    #[test]
+    fn a_digit_deleted_from_an_opacity_is_not_kept() {
+        for (text, want) in [("0.5625<", 0.562), ("0.5625", 0.5625)] {
+            let mut h = Harness::builder().build_ui_state(
+                |ui, o: &mut f32| {
+                    opacity(ui, o);
+                },
+                1.0,
+            );
+            h.run_steps(2);
+            (h.get_all_by_role(egui::accesskit::Role::SpinButton).last())
+                .unwrap()
+                .click();
+            h.run_steps(3);
+            for c in text.chars() {
+                match c {
+                    '<' => h.key_press(egui::Key::Backspace),
+                    c => h.event(egui::Event::Text(c.to_string())),
+                }
+                h.run_steps(2);
+            }
+            h.key_press(egui::Key::Enter);
+            h.run_steps(3);
+            assert_eq!(*h.state(), want, "{text}");
+            for _ in 0..4 {
+                h.key_press(egui::Key::Tab);
+                h.run_steps(3);
+            }
+            assert_eq!(*h.state(), want, "{text}, passed through");
+        }
     }
 
     /// A field left empty leaves the setting as it was.
