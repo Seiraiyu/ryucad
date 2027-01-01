@@ -4,51 +4,27 @@ on:
     branches: ['cox/scratch-r60c-*']
 permissions:
   contents: read
+  actions: read
 concurrency:
   group: scratch-r60c
   cancel-in-progress: true
-env:
-  CARGO_INCREMENTAL: 0
 jobs:
-  binaries:
+  hang:
     strategy:
       fail-fast: false
       matrix:
         side: [branch, main]
+        parts: [1000, 10000]
     runs-on: ubuntu-22.04
-    timeout-minutes: 120
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-        with:
-          fetch-depth: 0
-      - if: matrix.side == 'main'
-        run: |
-          cp crates/ryucad-app/tests/frame_bar.rs /tmp/fb.rs
-          git checkout -q 1db0cf2a66c251b191cf60a9a17c6d58b671e5a3
-          sed -e 's/ws\.open_part(Some(\([a-z]*\)\.clone()), None)/ws.set_focus(Some(\1.clone()))/' -e 's/ws\.go_back()/ws.set_focus(Some(module.clone()))/' /tmp/fb.rs > crates/ryucad-app/tests/frame_bar.rs
-          git diff HEAD --stat
-          ! grep -n "open_part\|go_back" crates/ryucad-app/tests/frame_bar.rs
-      - run: rustup toolchain install
-      - run: cargo build --release -p ryucad
-      - run: cargo test --release --no-run -p ryucad-app --test frame_bar --test first_frame
-      - run: cargo build --release -p ryucad
-      - name: package
-        run: |
-          mkdir -p /tmp/out/release/deps
-          cp target/release/ryucad /tmp/out/release/
-          for t in frame_bar first_frame; do
-            cp "$(ls -t target/release/deps/$t-* | grep -v '\.d$' | head -1)" /tmp/out/release/deps/$t
-          done
-          git rev-parse HEAD > /tmp/out/commit
-          (cd /tmp/out && sha256sum release/ryucad release/deps/* | tee sums)
-      - name: the package works away from its build
-        run: |
-          mv target /tmp/gone
-          cd /tmp/out
-          RYUCAD_TEST_PREBUILT=1 RYUCAD_SCALE_PARTS=100 timeout 900 release/deps/first_frame --ignored --nocapture
-          release/deps/frame_bar --list --ignored | grep s16
-      - run: tar czf /tmp/${{ matrix.side }}.tgz -C /tmp/out .
-      - uses: actions/upload-artifact@v4
+      - run: sudo apt-get update -q && sudo apt-get install -y -q gdb
+      - uses: actions/download-artifact@v4
         with:
           name: ${{ matrix.side }}
-          path: /tmp/${{ matrix.side }}.tgz
+          run-id: 53067472575
+          github-token: ${{ github.token }}
+          path: /tmp/dl
+      - run: mkdir -p /tmp/w/${{ matrix.side }} target/tmp && tar xzf /tmp/dl/${{ matrix.side }}.tgz -C /tmp/w/${{ matrix.side }}
+      - run: bash scratch-hang.sh ${{ matrix.side }} ${{ matrix.parts }}
