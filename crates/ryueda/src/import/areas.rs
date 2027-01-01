@@ -9,6 +9,7 @@ use crate::board::file as bf;
 use crate::board::layout::Key;
 use crate::board::load::BoardFiles;
 use crate::board::pour::Pour;
+use crate::board::shapes::{self, BoardShapes};
 use crate::error::{Code, Result};
 use crate::id::Id;
 use crate::import::model::Note;
@@ -58,6 +59,37 @@ impl Text {
     }
 }
 
+/// The pours of a planned board as last filled, for its next build to
+/// start from (#2348). Nothing is taken on trust: each tile of a fill is
+/// kept only where all it is made from is the same, so the shapes are
+/// `shapes::build`'s. The objects are made anew, as what they were built
+/// from can't be told here: `shapes::pieces` reads what moved from the
+/// board's files, and a drawing is taken out of the board alone.
+#[derive(Clone, Debug)]
+pub struct Filled(Vec<crate::board::pour::PourInfo>);
+
+impl Filled {
+    /// `shapes::build(view, b)`, its pours filled from `was`.
+    pub fn build(view: &Project, b: &BoardFiles, was: Option<&Filled>) -> Result<BoardShapes> {
+        #[cfg(test)]
+        BUILDS.with(|c| c.borrow_mut().push(was.is_some()));
+        let pours = was.map_or(&[][..], |w| &w.0);
+        shapes::assemble(view, b, &shapes::pieces(view, b, None)?, pours)
+    }
+
+    /// The fills of shapes done with.
+    pub fn of(mut s: BoardShapes) -> Filled {
+        Filled(std::mem::take(&mut s.pours))
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// This thread's builds by [`Filled::build`]: whether each started
+    /// from an earlier one.
+    static BUILDS: std::cell::RefCell<Vec<bool>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
 /// What became of each text, for the import's record.
 pub(crate) fn fates(texts: &[Text]) -> BTreeMap<String, TextFate> {
     texts.iter().map(|t| (t.path(), t.fate)).collect()
@@ -82,7 +114,9 @@ pub(crate) fn clear_texts(session: &Session, out: &mut Planned) -> Result<()> {
         .sort_by(|a, b| (&a.board, &a.drawing).cmp(&(&b.board, &b.drawing)));
     for of in out.texts.chunk_by_mut(|a, b| a.board == b.board) {
         if let Some(b) = view.boards.get(&of[0].board) {
-            clear(&view, b, of)?;
+            let mut filled = None;
+            clear(&view, b, of, &mut filled)?;
+            out.filled.extend(filled.map(|f| (b.id.clone(), f)));
         }
     }
     let gone: BTreeSet<String> = out
@@ -97,26 +131,32 @@ pub(crate) fn clear_texts(session: &Session, out: &mut Planned) -> Result<()> {
     Ok(())
 }
 
-/// Settles one board's texts.
-fn clear(view: &Project, b: &BoardFiles, of: &mut [Text]) -> Result<()> {
-    let built = |of: &[Text], none: bool| {
+/// Settles one board's texts, leaving its last build in `filled`.
+fn clear(
+    view: &Project,
+    b: &BoardFiles,
+    of: &mut [Text],
+    filled: &mut Option<Filled>,
+) -> Result<()> {
+    let built = |of: &[Text], none: bool, filled: &Option<Filled>| {
         let mut b = b.clone();
         for t in of {
             if none || t.fate == TextFate::LeftOut {
                 b.drawings.remove(&t.drawing);
             }
         }
-        crate::board::shapes::build(view, &b).map(|s| {
+        Filled::build(view, &b, filled.as_ref()).map(|s| {
             let c = connect(b.id.as_str(), &s);
             (s, c)
         })
     };
     // A board that can't be built is judged by the writes' check.
-    let Ok((shapes, conn)) = built(of, false) else {
+    let Ok((s, conn)) = built(of, false, filled) else {
         return Ok(());
     };
     let ids: BTreeSet<&Id> = of.iter().map(|t| &t.drawing).collect();
-    let crowds = crate::board::drc::crowding(view, b, &shapes, &conn, &ids)?;
+    let crowds = crate::board::drc::crowding(view, b, &s, &conn, &ids)?;
+    *filled = Some(Filled::of(s));
     for t in of.iter_mut() {
         if crowds.contains(&t.drawing) {
             t.fate = TextFate::LeftOut;
@@ -125,13 +165,15 @@ fn clear(view: &Project, b: &BoardFiles, of: &mut [Text]) -> Result<()> {
     if of.iter().all(|t| t.fate == TextFate::LeftOut) {
         return Ok(());
     }
-    let Ok((_, first)) = built(of, true) else {
+    let Ok((s, first)) = built(of, true, filled) else {
         return Ok(());
     };
+    *filled = Some(Filled::of(s));
     while of.iter().any(|t| t.fate == TextFate::Kept) {
-        let Ok((_, now)) = built(of, false) else {
+        let Ok((s, now)) = built(of, false, filled) else {
             return Ok(());
         };
+        *filled = Some(Filled::of(s));
         let split = cut_off(&first, &now);
         if split.is_empty() {
             break;
@@ -261,7 +303,9 @@ pub(crate) fn add_nothing(session: &Session, out: &mut Planned) -> Result<()> {
     fates.sort_by_key(|(a, _)| (&a.board, &a.drawing));
     for of in fates.chunk_by_mut(|a, b| a.0.board == b.0.board) {
         if let Some(b) = view.boards.get(&of[0].0.board) {
-            settle(&view, b, of);
+            let mut filled = out.filled.remove(&b.id);
+            settle(&view, b, of, &mut filled);
+            out.filled.extend(filled.map(|f| (b.id.clone(), f)));
         }
     }
     let gone: BTreeSet<String> = fates
@@ -316,16 +360,21 @@ pub(crate) fn add_nothing(session: &Session, out: &mut Planned) -> Result<()> {
     Ok(())
 }
 
-/// Settles one board's areas, every one left out to begin with.
-fn settle(view: &Project, b: &BoardFiles, of: &mut [(&InPour, Fate)]) {
-    let connected = |of: &[(&InPour, Fate)]| {
+/// Settles one board's areas, every one left out to begin with, its last
+/// build left in `filled`.
+fn settle(view: &Project, b: &BoardFiles, of: &mut [(&InPour, Fate)], filled: &mut Option<Filled>) {
+    let connected = |of: &[(&InPour, Fate)], filled: &mut Option<Filled>| {
         let mut b = b.clone();
         for (a, f) in of {
             if *f != Fate::Kept {
                 b.drawings.remove(&a.drawing);
             }
         }
-        crate::board::shapes::build(view, &b).map(|s| connect(b.id.as_str(), &s))
+        Filled::build(view, &b, filled.as_ref()).map(|s| {
+            let c = connect(b.id.as_str(), &s);
+            *filled = Some(Filled::of(s));
+            c
+        })
     };
     let graphic = |a: &InPour| {
         b.drawings
@@ -333,7 +382,7 @@ fn settle(view: &Project, b: &BoardFiles, of: &mut [(&InPour, Fate)]) {
             .and_then(|l| l.item.as_ref().ok())
     };
     // A board that can't be built is judged by the writes' check.
-    let Ok(first) = connected(of) else {
+    let Ok(first) = connected(of, filled) else {
         return;
     };
     of.par_iter_mut().for_each(|(a, f)| {
@@ -349,7 +398,7 @@ fn settle(view: &Project, b: &BoardFiles, of: &mut [(&InPour, Fate)]) {
     });
     let mut round = 0;
     while of.iter().any(|(_, f)| *f == Fate::Kept) {
-        let Ok(now) = connected(of) else {
+        let Ok(now) = connected(of, filled) else {
             return;
         };
         let bared: Vec<bool> = of
@@ -699,4 +748,97 @@ fn judge(
         })
         .any(|x| !of.on(&x.key).is_subset(nets));
     short.then_some(SHORT)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::import::record::Options;
+    use ryu_session::job::Job;
+
+    /// #2348: a board built from the build before it is the board built
+    /// from nothing, whichever areas went in between; and an import fills
+    /// a new board's pours from nothing once, before its via-in-pad step
+    /// and its check.
+    #[test]
+    fn a_planned_board_built_from_its_last_build_is_a_fresh_one() {
+        let data = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/data/ipc2581/allegro-small.xml");
+        let text = std::fs::read_to_string(data).unwrap();
+        let area = |[x, y, r, t]: [f64; 4]| {
+            format!(
+                r#"<Set net="GND"><Features><Contour><Polygon><PolyBegin x="{x}" y="{y}"/><PolyStepSegment x="{r}" y="{y}"/><PolyStepSegment x="{r}" y="{t}"/><PolyStepSegment x="{x}" y="{t}"/><PolyStepSegment x="{x}" y="{y}"/></Polygon></Contour></Features></Set>"#
+            )
+        };
+        // On the fill, over a void, on another net's pad and across a
+        // thermal's spokes (`tests/import_cadence.rs`).
+        let areas = [
+            [0.3, 0.2, 0.35, 0.25],
+            [1.49, 0.783, 1.5, 0.8],
+            [1.49, 0.77, 1.5, 0.8],
+            [1.6, 0.7, 1.65, 0.75],
+        ]
+        .map(area)
+        .concat();
+        let bottom = r#"<LayerFeature layerRef="BOTTOM">"#;
+        let dir = tempfile::tempdir().unwrap();
+        let source = dir.path().join("poured.xml");
+        let with = text.replacen(bottom, &format!("{bottom}{areas}"), 1);
+        std::fs::write(&source, with).unwrap();
+        let root = dir.path().join("p");
+        std::fs::create_dir_all(&root).unwrap();
+        crate::server::init(&root, None, false).unwrap();
+        let mut s = Session::open(&root).unwrap();
+
+        let (m, _) = crate::ipc2581::read(&source, &Job::default()).unwrap();
+        let name = Id::parse("poured", "name").unwrap();
+        let mut plan = crate::import::write::plan(&s, &name, &m, &Options::default()).unwrap();
+        assert_eq!(plan.filled.len(), 1);
+        let (bid, filled) = plan.filled.pop_first().unwrap();
+        let view = crate::import::carried::source_view(&s, &plan.writes, &plan.blobs).unwrap();
+        let b = &view.boards[&bid];
+        assert!(!b.pours.is_empty());
+        let drawn = |s: &BoardShapes| {
+            let pours: Vec<_> = s
+                .pours
+                .iter()
+                .map(|p| {
+                    (
+                        &p.id,
+                        p.layer,
+                        &p.polygons,
+                        &p.regions,
+                        &p.places,
+                        &p.thermals,
+                    )
+                })
+                .collect();
+            format!("{:?} {:?} {:?} {pours:?}", s.layers, s.holes, s.notices)
+        };
+        let fresh = drawn(&shapes::build(&view, b).unwrap());
+        assert_eq!(
+            drawn(&Filled::build(&view, b, Some(&filled)).unwrap()),
+            fresh
+        );
+        // With every drawing gone, and back again.
+        let mut bare = b.clone();
+        bare.drawings = Default::default();
+        let less = Filled::build(&view, &bare, Some(&filled)).unwrap();
+        assert_eq!(drawn(&less), drawn(&shapes::build(&view, &bare).unwrap()));
+        let back = Filled::build(&view, b, Some(&Filled::of(less))).unwrap();
+        assert_eq!(drawn(&back), fresh);
+
+        BUILDS.with(|c| c.borrow_mut().clear());
+        let ask = crate::import::request::Ask {
+            path: source,
+            ..Default::default()
+        };
+        crate::import::request::design(&mut s, &ask, None, &Job::default()).unwrap();
+        let builds = BUILDS.with(|c| c.borrow().clone());
+        assert!(builds.len() > 2, "{builds:?}");
+        assert!(
+            !builds[0] && builds[1..].iter().all(|from| *from),
+            "{builds:?}"
+        );
+    }
 }

@@ -48,6 +48,9 @@ pub struct Planned {
     /// The planned copper texts whose outline here isn't the source's, and
     /// what `import::areas::clear_texts` made of each.
     pub(crate) texts: Vec<super::areas::Text>,
+    /// Each board `import::areas` built, as it last did, for the steps
+    /// after it (#2348).
+    pub(crate) filled: BTreeMap<Id, super::areas::Filled>,
 }
 
 /// The ID of a design or board object.

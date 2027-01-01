@@ -3,6 +3,7 @@
 //! planned them (never the project's, so the user's own findings are
 //! never the source's), and marked on every list of findings after.
 
+use super::areas::Filled;
 use super::record::{Carried, Options};
 use super::rounded::Rounded;
 use crate::board::rules::RulesFile;
@@ -26,6 +27,18 @@ pub enum Prepared {
     Fork(Box<crate::board::live::Live>),
     /// Shapes built whole, for a board the project doesn't have yet.
     Shapes(Arc<BoardShapes>),
+    /// What the plan last built of such a board, for its next build to
+    /// start from (#2348).
+    Filled(Box<Filled>),
+}
+
+impl Prepared {
+    fn filled(self) -> Option<Filled> {
+        match self {
+            Prepared::Filled(f) => Some(*f),
+            _ => None,
+        }
+    }
 }
 
 #[cfg(test)]
@@ -547,12 +560,17 @@ fn planned_check(
     b: &crate::board::load::BoardFiles,
     prepared: Option<Prepared>,
 ) -> Result<Planned> {
+    let mut filled = None;
     let shapes = match prepared {
         Some(Prepared::Fork(mut live)) => {
             live.update(view, b)?;
             return Ok(Planned::Carried(live));
         }
         Some(Prepared::Shapes(s)) => Some(s),
+        Some(Prepared::Filled(f)) => {
+            filled = Some(f);
+            None
+        }
         None => None,
     };
     if let Some(live) = fork_to(session, view, b)? {
@@ -560,7 +578,11 @@ fn planned_check(
     }
     Ok(Planned::Whole(Box::new(match shapes {
         Some(s) => crate::board::drc::check_shapes(view, b, s)?,
-        None => crate::board::drc::check(view, b)?,
+        None => {
+            let s = Filled::build(view, b, filled.as_deref())?;
+            drop(filled);
+            crate::board::drc::check_shapes(view, b, Arc::new(s))?
+        }
     })))
 }
 
@@ -622,7 +644,13 @@ pub fn via_in_pad(
             None => {}
         }
     }
-    let mut built = Built::new();
+    // A board the project has is judged by its kept check, carried.
+    let held = &session.project().boards;
+    let mut built: Built = std::mem::take(&mut planned.filled)
+        .into_iter()
+        .filter(|(b, _)| !held.contains_key(b))
+        .map(|(b, f)| (b, Prepared::Filled(Box::new(f))))
+        .collect();
     if todo.is_empty() {
         return Ok(built);
     }
@@ -676,7 +704,10 @@ pub fn via_in_pad(
                 let Some(b) = view.boards.get(&bid) else {
                     continue;
                 };
-                let s = Arc::new(crate::board::shapes::build(view, b)?);
+                let was = built.remove(&bid).and_then(Prepared::filled);
+                let s = Filled::build(view, b, was.as_ref())?;
+                drop(was);
+                let s = Arc::new(s);
                 let found = crate::board::drc::via_in_pad_of(view, b, &s)?;
                 (Prepared::Shapes(s), found)
             }
