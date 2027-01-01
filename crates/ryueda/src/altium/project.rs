@@ -631,6 +631,7 @@ pub(crate) mod tests {
                     "|RECORD=41|OwnerIndex=1|Name=Value|Text=10k",
                     "|RECORD=17|Location.X=100|Location.Y=0|Text=+5V",
                     "|RECORD=17|Location.X=120|Location.Y=0|Text=GND",
+                    "|RECORD=41|Name=PCBNumber|Text=the sheet's",
                 ],
                 None,
             ),
@@ -682,6 +683,18 @@ pub(crate) mod tests {
     /// [`with_board`] with its board's `Board6` record and its vias given
     /// (ryueda 22.B).
     pub fn with_board_vias(dir: &Path, des: &str, uid: &str, board: &str, vias: &[u8]) -> PathBuf {
+        with_board_texts(dir, des, uid, board, vias, &[])
+    }
+
+    /// [`with_board_vias`] with texts of the caller's.
+    fn with_board_texts(
+        dir: &Path,
+        des: &str,
+        uid: &str,
+        board: &str,
+        vias: &[u8],
+        texts: &[u8],
+    ) -> PathBuf {
         use crate::altium::pcb::tests::{props_data, text, track};
         let p = small(dir);
         let mut b = ryu_cfb::testing::Builder::default();
@@ -693,7 +706,9 @@ pub(crate) mod tests {
                 "|PATTERN=R0402|SOURCEDESIGNATOR=R1|SOURCEUNIQUEID={uid}|X=1000mil|Y=500mil|ROTATION= 9.00000000000000E+0001|LAYER=BOTTOM"
             )]),
         );
-        b.stream("Texts6/Data", &text(34, 0, [0, 0], des, true));
+        let mut all = text(34, 0, [0, 0], des, true);
+        all.extend(texts);
+        b.stream("Texts6/Data", &all);
         let mut tracks = track(1, 0, [0, 0], [1_000_000, 0], 100_000);
         tracks.extend(track(1, 0xFFFF, [0, 0], [0, 1_000_000], 100_000));
         tracks.extend(track(1, 0, [0, 0], [1_000_000, 0], 100_000));
@@ -863,6 +878,51 @@ pub(crate) mod tests {
                 .iter()
                 .any(|n| n.0.error.details["reason"] == "generated_symbol")
         );
+    }
+
+    /// #2330: a board's special string reads the project's parameter, not
+    /// one of the same name on a sheet (`small`'s): Altium's boards hold no
+    /// parameters and a sheet's don't reach them.
+    #[test]
+    fn a_boards_special_string_reads_the_project_over_a_sheet() {
+        use crate::altium::pcb::tests::{board6, text, via};
+        let read_with = |parameter: &str| {
+            let dir = tempfile::tempdir().unwrap();
+            let p = with_board_texts(
+                dir.path(),
+                "R1",
+                "\\RU",
+                &board6(2000, 1000),
+                &via(1, [500_000, 500_000], 240_000, 120_000, [1, 32]),
+                &text(1, 0xFFFF, [6_000_000, 6_000_000], ".PCBNumber", false),
+            );
+            let mut t = std::fs::read_to_string(&p).unwrap();
+            t.push_str(parameter);
+            std::fs::write(&p, t).unwrap();
+            let (m, _) = read(&p, &Job::default()).unwrap();
+            let texts: Vec<String> = m
+                .boards
+                .values()
+                .flat_map(|b| b.drawings.values())
+                .filter_map(|g| match &g.shape {
+                    crate::footprint::Shape::Text { text, .. } if g.layer == "copper.top" => {
+                        Some(text.clone())
+                    }
+                    _ => None,
+                })
+                .collect();
+            let said = |reason: &str| {
+                let mut of = m.notes.iter().map(|n| &n.0.error.details);
+                of.any(|d| d["reason"] == reason)
+            };
+            (texts, said("special_string_value"), said("special_string"))
+        };
+        assert_eq!(
+            read_with("\r\n[Parameter1]\r\nName=PCBNumber\r\nValue=P-2\r\n"),
+            (vec!["P-2".to_owned()], true, false)
+        );
+        // The sheet's alone is no value of the board's.
+        assert_eq!(read_with(""), (vec![".PCBNumber".to_owned()], false, true));
     }
 
     /// `with_board`'s board with an embedded model on R1's body, its

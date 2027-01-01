@@ -20,8 +20,8 @@ altium mems-instrumentation
   rules-dropped AssemblyTestPointUsage:unused_default=1 AssemblyTestpoint:unused_default=1 FabricationTestPointUsage:unused_default=1 FabricationTestpoint:unused_default=1 Height:unused_default=1 HoleSize:preset_floor=1 HoleToHoleClearance:preset_floor=1 RoomDefinition:scope=17 RoutingCorners:field=1
   board-check errors 3143 warnings 762
 altium mirocard
-  written blocks/*=10 blocks/*/components=115 blocks/*/instances=4 blocks/*/nets=67 boards/*=2 boards/*/drawings=28 boards/*/keepouts=1 boards/*/placements=115 boards/*/pours=16 boards/*/tracks=1292 boards/*/vias=747 classes=2 designs=1 library/components=57 library/footprints=33 library/models=20 library/symbols=35 presets=1 rails=8
-  notes import_codepage_assumed=1 import_dropped=2 import_feature_dropped=1 import_ignored=11 import_model_skipped=1 import_part_moved=12 import_renamed=4 import_rounded=1 import_rule_dropped=10 import_shape_as_pour=7 import_symbol_differs=3 import_via_in_pad=1 template_not_found=2
+  written blocks/*=10 blocks/*/components=115 blocks/*/instances=4 blocks/*/nets=67 boards/*=2 boards/*/drawings=29 boards/*/keepouts=1 boards/*/placements=115 boards/*/pours=16 boards/*/tracks=1292 boards/*/vias=747 classes=2 designs=1 library/components=57 library/footprints=33 library/models=20 library/symbols=35 presets=1 rails=8
+  notes import_codepage_assumed=1 import_dropped=2 import_ignored=12 import_model_skipped=1 import_part_moved=12 import_renamed=4 import_rounded=1 import_rule_dropped=10 import_shape_as_pour=7 import_symbol_differs=3 import_via_in_pad=1 template_not_found=2
   rules-dropped AssemblyTestPointUsage:unused_default=1 AssemblyTestpoint:unused_default=1 BoardOutlineClearance:lower_priority=1 FabricationTestPointUsage:unused_default=1 FabricationTestpoint:unused_default=1 Height:unused_default=1 HoleSize:preset_floor=1 HoleToHoleClearance:preset_floor=1 RoutingCorners:field=1 same_net.smd_pad/via:from_preset=1
   board-check errors 462 warnings 1023
 altium odrive-v3

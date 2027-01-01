@@ -2209,6 +2209,8 @@ fn shapes(
     let mut ko_lines: Vec<Piece> = Vec::new();
     // Special strings no parameter gives, drawn as their names.
     let mut literal: BTreeMap<String, usize> = BTreeMap::new();
+    // Copper texts that are a parameter's value: (name, value, layer).
+    let mut valued: Vec<(String, String, String)> = Vec::new();
     let mut region_i = 0usize;
     for (storage, i, pre, p) in &doc.prims {
         let this_region = if *storage == "Regions6" {
@@ -2452,6 +2454,7 @@ fn shapes(
                 // (#2330), nothing where that is empty.
                 let value = special(&t).map(|n| (n, doc.parameters.get(&n.to_lowercase())));
                 let unread = matches!(value, Some((_, None))).then(|| t.trim().to_owned());
+                let named = matches!(value, Some((_, Some(_)))).then(|| t.trim().to_owned());
                 let t = match value {
                     Some((_, Some(v))) if v.trim().is_empty() => continue,
                     Some((_, Some(v))) => v.clone(),
@@ -2497,7 +2500,10 @@ fn shapes(
                     };
                     if on.is_some() {
                         if let Some(why) = drawn_here(*font, &shape) {
+                            // `areas::texts_said` names it, kept or not.
                             b.approximate.insert(Key::new("drawing", key.clone()), why);
+                        } else if let (Some(name), Shape::Text { text, .. }) = (named, &shape) {
+                            valued.push((name, text.clone(), l));
                         }
                         draw(b, *layer, key, shape);
                     } else {
@@ -2587,6 +2593,32 @@ fn shapes(
             .with("reason", "special_string")
             .with("fields", &names)
             .with("count", literal.values().sum::<usize>()),
+        );
+    }
+    if !valued.is_empty() {
+        let named: Vec<String> = valued
+            .iter()
+            .map(|(name, value, layer)| format!("{value:?} on {layer} ({name})"))
+            .collect();
+        let texts: Vec<serde_json::Value> = valued
+            .iter()
+            .map(|(name, value, layer)| {
+                serde_json::json!({"text": value, "layer": layer, "name": name})
+            })
+            .collect();
+        notes.push(
+            Note::warning(
+                Code::ImportIgnored,
+                source,
+                "copper special strings",
+                &format!(
+                    "drawn as copper, on the board and in its fabrication files: {}. Each is the project's parameter of that name; a sheet's own parameter of the same name isn't read",
+                    named.join(", ")
+                ),
+            )
+            .with("reason", "special_string_value")
+            .with("count", valued.len())
+            .with("texts", texts),
         );
     }
     left.notes(source, "shapes", notes);
@@ -4214,6 +4246,27 @@ mod tests {
         assert_eq!(
             said[0].0.error.details["fields"],
             serde_json::json!([".Print_Date"])
+        );
+        // Copper that comes of a value is named: what it reads and where.
+        let copper: Vec<_> = notes
+            .iter()
+            .filter(|n| n.0.error.details["reason"] == "special_string_value")
+            .collect();
+        assert_eq!(copper.len(), 1, "{notes:?}");
+        assert_eq!(copper[0].0.error.details["count"], 1);
+        assert_eq!(
+            copper[0].0.error.details["texts"],
+            serde_json::json!([{"text": "P3137001-02", "layer": "copper.top",
+                "name": ".PCBNumberMiromico"}])
+        );
+        assert!(
+            copper[0]
+                .0
+                .error
+                .message
+                .contains("\"P3137001-02\" on copper.top"),
+            "{}",
+            copper[0].0.error.message
         );
     }
 
