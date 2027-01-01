@@ -928,3 +928,77 @@ mod wrap_tests {
         assert_eq!(encode_body(&wb), encode_body(&db));
     }
 }
+
+#[cfg(test)]
+mod back_tests {
+    use super::*;
+    use crate::geom::{Curve, KnotVector, NurbsCurve, Vector3};
+
+    /// A curve through 17 points of `c`'s stretch along their tangents, as
+    /// a fit's Hermite pieces are, the tangent at `flipped` turned about.
+    fn refitted(c: &NurbsCurve, [t0, t1]: [f64; 2], flipped: Option<usize>) -> NurbsCurve {
+        let n = 16;
+        let step = (t1 - t0) / f64::from(n);
+        let at = |k: i32| c.eval(t0 + step * f64::from(k));
+        let tangent = |k: i32| {
+            let way = if flipped == Some(k as usize) {
+                -1.0
+            } else {
+                1.0
+            };
+            at(k).d1 * (way * step / 3.0)
+        };
+        let mut points = vec![at(0).point];
+        for k in 0..n {
+            points.push(at(k).point + tangent(k));
+            points.push(at(k + 1).point - tangent(k + 1));
+            points.push(at(k + 1).point);
+        }
+        let knots: Vec<f64> = (0..=n).map(|k| t0 + step * f64::from(k)).collect();
+        let mut mults = vec![3; knots.len()];
+        mults[0] = 4;
+        mults[n as usize] = 4;
+        let knots = KnotVector::clamped(3, &knots, &mults).unwrap();
+        NurbsCurve::new(knots, points, None).unwrap()
+    }
+
+    /// A second look's body is refused where an edge runs back along itself,
+    /// which neither the check nor the mesh need tell (#2727): a cylinder
+    /// bored across, its oval drawn again through its own points, and then
+    /// with one point's tangent turned about.
+    #[test]
+    fn an_edge_that_runs_back_is_told() {
+        let (a, _) = crate::primitive::cylinder(OpKey(1), 0.01, 0.04, &Rigid::IDENTITY).unwrap();
+        let across = crate::geom::Frame::new(
+            crate::geom::Point3::new(0.0, 0.0, 0.02),
+            Vector3::new(1.0, 0.2, 0.4),
+            Vector3::new(0.0, 0.0, 1.0),
+        )
+        .unwrap();
+        let (b, _) =
+            crate::primitive::cylinder(OpKey(2), 0.004, 0.03, &Rigid::from_frame(&across)).unwrap();
+        let tool = Tool {
+            key: ToolKey(1),
+            body: &b,
+            place: Rigid::IDENTITY,
+        };
+        let (body, _) = boolean(OpKey(3), BooleanOp::Subtract, &a, &[tool]).unwrap();
+        let ovals: Vec<(EdgeId, NurbsCurve)> = body
+            .edges()
+            .filter_map(|e| match &body.curves[body.edges[e].curve] {
+                Curve::Nurbs(c) => Some((e, NurbsCurve::clone(c))),
+                _ => None,
+            })
+            .collect();
+        assert!(!ovals.is_empty());
+        for (e, c) in ovals {
+            assert!(!runs_back(&body, e));
+            let (curve, interval) = (body.edges[e].curve, body.edges[e].interval);
+            for flipped in [None, Some(1), Some(7), Some(15)] {
+                let mut drawn = body.clone();
+                drawn.curves[curve] = Curve::Nurbs(refitted(&c, interval, flipped).into());
+                assert_eq!(runs_back(&drawn, e), flipped.is_some(), "{flipped:?}");
+            }
+        }
+    }
+}
