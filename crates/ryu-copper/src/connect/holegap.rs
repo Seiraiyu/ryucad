@@ -7,7 +7,7 @@
 use std::hash::Hash;
 
 use rayon::prelude::*;
-use ryu_board::geom::Nm;
+use ryu_board::geom::{Nm, Point};
 
 use super::{Copper, IslandId, Node};
 use crate::measure::{self, Body, Distance, Verdict};
@@ -25,6 +25,8 @@ pub struct HoleGap<K> {
     pub joined: Option<IslandId<K>>,
     /// From the piece (`a`) to the wall (`b`).
     pub distance: Distance,
+    /// No less than this, as a [`super::Gap`]'s.
+    pub least: Nm,
     pub verdict: Verdict,
 }
 
@@ -84,6 +86,44 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         out
     }
 
+    /// A piece's distance from a hole's wall on `layer`, its item and its
+    /// body ([`Copper::piece_bodies`]) and the hole and its shape's body,
+    /// as [`Copper::hole_clearance`] says it, and the least it can be.
+    /// `None` when either is empty.
+    pub fn wall_distance(
+        &self,
+        layer: usize,
+        piece: (&K, &Body),
+        wall: (&K, &Body),
+    ) -> Option<(Distance, Nm)> {
+        let uncut = (self.is_resolved(piece.0))
+            .then(|| self.uncut(layer, self.bodies.body(piece.0)?, wall.1, Some(wall.0)))
+            .flatten();
+        self.settled_at_wall(layer, piece, wall, uncut.as_ref(), measure::MAX_REACH)
+            .map(|(d, least, _)| (d, least))
+    }
+
+    /// [`Copper::settled`] against a hole's wall: copper that hole alone
+    /// cuts reaches it, exactly.
+    fn settled_at_wall(
+        &self,
+        layer: usize,
+        (key, body): (&K, &Body),
+        (hole, wall): (&K, &Body),
+        uncut: Option<&(Distance, Nm, bool)>,
+        below: Nm,
+    ) -> Option<(Distance, Nm, Verdict)> {
+        let (mut d, least, mut verdict) = self.settled(body, wall, uncut, below)?;
+        let reaches = |p: Point| {
+            self.is_uncut_at(layer, p, Some(hole))
+                && (self.bodies.body(key)).is_some_and(|b| measure::contains(b, p) == Verdict::Yes)
+        };
+        if self.is_resolved(key) && d.bound > 0 && d.nm <= d.bound && reaches(d.b) {
+            (d.nm, d.exact, d.bound, verdict) = (0, true, 0, Verdict::Yes);
+        }
+        Some((d, least, verdict))
+    }
+
     fn hole_gaps(&self, layer: usize, below: Nm, holes: Vec<&K>) -> Vec<HoleGap<K>> {
         let holes: Vec<(&K, &crate::layout::Hole)> =
             holes.into_iter().map(|k| (k, &self.holes[k])).collect();
@@ -101,6 +141,9 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
                 let mut found = Vec::new();
                 for near in self.bodies.near_body(layer, &wall, below) {
                     let made;
+                    let uncut = (self.is_resolved(&near.key))
+                        .then(|| self.uncut(layer, self.bodies.body(&near.key)?, &wall, Some(hk)))
+                        .flatten();
                     let pieces: Vec<(u32, &Body)> = if self.is_resolved(&near.key) {
                         made = self.piece_bodies(&near.key);
                         made.iter().map(|(i, b)| (*i, b)).collect()
@@ -114,11 +157,13 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
                         if joined.as_ref() == Some(&island) {
                             continue;
                         }
-                        let verdict = measure::closer(body, &wall, below);
-                        if verdict == Verdict::No {
-                            continue;
-                        }
-                        let Some(distance) = measure::distance(body, &wall) else {
+                        let Some((distance, least, verdict)) = self.settled_at_wall(
+                            layer,
+                            (&near.key, body),
+                            (hk, &wall),
+                            uncut.as_ref(),
+                            below,
+                        ) else {
                             continue;
                         };
                         found.push(HoleGap {
@@ -128,6 +173,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
                             island,
                             joined: joined.clone(),
                             distance,
+                            least,
                             verdict,
                         });
                     }
@@ -147,7 +193,7 @@ mod tests {
     use crate::connect::fixtures::*;
     use crate::connect::{Copper, Node};
     use crate::layout::{Hole, HoleShape};
-    use crate::measure::BodyOptions;
+    use crate::measure::{BodyOptions, Distance};
     use ryu_board::model::Polarity;
 
     #[test]
@@ -279,7 +325,8 @@ mod tests {
             let g = c.hole_clearance(0, 200_000);
             assert_eq!(g.len(), gaps, "plated {plated}: {g:?}");
             if let Some(g) = g.first() {
-                assert_eq!(g.distance.nm, 0);
+                let d = g.distance;
+                assert_eq!((d.nm, d.exact, d.bound, g.least), (0, true, 0, 0));
             }
         }
     }
@@ -312,6 +359,8 @@ mod tests {
             let c = Copper::new(&l, BodyOptions::default());
             let g = c.hole_clearance(2, 200_000);
             assert_eq!(g.len(), gaps, "{back:?}: {g:?}");
+            let plain = |d: Distance| (d.nm, d.exact, d.bound) == (0, true, 0);
+            assert!(g.iter().all(|g| plain(g.distance)), "{g:?}");
         }
     }
 }

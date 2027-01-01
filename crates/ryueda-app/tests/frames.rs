@@ -16,12 +16,16 @@ use board_gen::generated;
 
 use common::{agent, daemon, gpu};
 use eframe::egui;
-use egui_kittest::Harness;
+use eframe::egui_wgpu::{RenderState, ScreenDescriptor};
 use egui_kittest::kittest::Queryable;
+use egui_kittest::wgpu::WgpuTestRenderer;
+use egui_kittest::{Harness, TestRenderer};
 use ryueda_app::core::merge::{Batch, rows};
 use ryueda_app::ui::app::App;
 use serde_json::json;
+use std::cell::Cell;
 use std::path::{Path, PathBuf};
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 fn strict() -> bool {
@@ -71,6 +75,15 @@ fn hardware_first() -> eframe::egui_wgpu::WgpuSetup {
 /// A window on `root`, drawn on the adapter [`hardware_first`] picks, and
 /// that adapter.
 fn window_on(root: &Path, size: egui::Vec2) -> (Harness<'static, App>, eframe::wgpu::AdapterInfo) {
+    window_drawn(root, size, WgpuTestRenderer::from_render_state)
+}
+
+/// [`window_on`], drawn by the renderer `by` makes.
+fn window_drawn<R: TestRenderer + 'static>(
+    root: &Path,
+    size: egui::Vec2,
+    by: impl FnOnce(RenderState) -> R,
+) -> (Harness<'static, App>, eframe::wgpu::AdapterInfo) {
     let root = root.to_owned();
     let rs = egui_kittest::wgpu::create_render_state(
         hardware_first(),
@@ -79,7 +92,7 @@ fn window_on(root: &Path, size: egui::Vec2) -> (Harness<'static, App>, eframe::w
     let info = rs.adapter.get_info();
     let h = Harness::builder()
         .with_size(size)
-        .renderer(egui_kittest::wgpu::WgpuTestRenderer::from_render_state(rs))
+        .renderer(by(rs))
         .build_eframe(move |cc| App::open(&cc.egui_ctx, &root, daemon()));
     (h, info)
 }
@@ -977,28 +990,121 @@ fn the_buck_turns_in_3d_with_its_models_at_sixty_frames() {
     }
 }
 
+/// Draws as egui_kittest's renderer does and waits for the card to finish,
+/// but copies the picture back only while `read` is set: a person's window
+/// never reads its frames back, and the copy of a 1600 × 1000 picture was
+/// much of what the lists' bars timed. Without it, `Harness::render`
+/// answers a picture of one pixel.
+struct Drawn {
+    state: RenderState,
+    whole: WgpuTestRenderer,
+    read: Rc<Cell<bool>>,
+}
+
+impl TestRenderer for Drawn {
+    fn setup_eframe(&self, cc: &mut eframe::CreationContext<'_>, frame: &mut eframe::Frame) {
+        self.whole.setup_eframe(cc, frame);
+    }
+
+    fn handle_delta(&mut self, delta: &mut egui::TexturesDelta) {
+        self.whole.handle_delta(delta);
+    }
+
+    fn render(
+        &mut self,
+        ctx: &egui::Context,
+        output: &egui::FullOutput,
+    ) -> Result<image::RgbaImage, String> {
+        use eframe::wgpu;
+        if self.read.get() {
+            return self.whole.render(ctx, output);
+        }
+        let (device, queue) = (&self.state.device, &self.state.queue);
+        let mut renderer = self.state.renderer.write();
+        let size = ctx.content_rect().size() * ctx.pixels_per_point();
+        let screen = ScreenDescriptor {
+            pixels_per_point: ctx.pixels_per_point(),
+            size_in_pixels: [size.x.round() as u32, size.y.round() as u32],
+        };
+        let shapes = ctx.tessellate(output.shapes.clone(), ctx.pixels_per_point());
+        let mut encoder = device.create_command_encoder(&wgpu::CommandEncoderDescriptor::default());
+        let first = renderer.update_buffers(device, queue, &mut encoder, &shapes, &screen);
+        let texture = device.create_texture(&wgpu::TextureDescriptor {
+            label: None,
+            size: wgpu::Extent3d {
+                width: screen.size_in_pixels[0],
+                height: screen.size_in_pixels[1],
+                depth_or_array_layers: 1,
+            },
+            mip_level_count: 1,
+            sample_count: 1,
+            dimension: wgpu::TextureDimension::D2,
+            format: self.state.target_format,
+            usage: wgpu::TextureUsages::RENDER_ATTACHMENT,
+            view_formats: &[],
+        });
+        let view = texture.create_view(&wgpu::TextureViewDescriptor::default());
+        let mut pass = encoder
+            .begin_render_pass(&wgpu::RenderPassDescriptor {
+                color_attachments: &[Some(wgpu::RenderPassColorAttachment {
+                    view: &view,
+                    resolve_target: None,
+                    ops: wgpu::Operations {
+                        load: wgpu::LoadOp::Clear(wgpu::Color::TRANSPARENT),
+                        store: wgpu::StoreOp::Store,
+                    },
+                    depth_slice: None,
+                })],
+                ..Default::default()
+            })
+            .forget_lifetime();
+        renderer.render(&mut pass, &shapes, &screen);
+        drop(pass);
+        queue.submit(first.into_iter().chain([encoder.finish()]));
+        // The card's own work is the frame's too: wait until it is done.
+        let wait = wgpu::PollType::Wait {
+            submission_index: None,
+            timeout: Some(Duration::from_secs(10)),
+        };
+        device.poll(wait).map_err(|e| e.to_string())?;
+        Ok(image::RgbaImage::new(1, 1))
+    }
+}
+
+/// The window's next frame, its picture read back.
+fn picture(h: &mut Harness<'static, App>, read: &Cell<bool>) -> image::RgbaImage {
+    // A frame already drawn isn't drawn again.
+    h.step();
+    read.set(true);
+    let drawn = h.render().unwrap();
+    read.set(false);
+    assert!(drawn.width() > 1, "the picture wasn't read back");
+    drawn
+}
+
 /// `tile` scrolled down and back up with the pointer on it, 240 frames of
 /// the whole window: a median of 6 ms and none over 16 (ryucad 59.F, as
-/// ryucad's lists are held to). What a frame has beside the list is the
-/// breakout's sheet, still.
-fn list_scrolls(h: &mut Harness<'static, App>, what: &str, info: &eframe::wgpu::AdapterInfo) {
+/// ryucad's lists are held to). A frame is timed until the card has drawn
+/// it, its picture not copied back ([`Drawn`]). What a frame has beside
+/// the list is the breakout's sheet, still.
+fn list_scrolls((h, info, read): &mut AtRest, what: &str) {
     // The same window, nothing moving: what a frame costs without the
-    // scroll, the picture read back from the GPU included.
+    // scroll, timed the same way.
     let mut at_rest: Vec<f64> = (0..60)
         .map(|_| {
             let begin = Instant::now();
             h.step();
-            let _ = h.render();
+            h.render().unwrap();
             begin.elapsed().as_secs_f64() * 1e3
         })
         .collect();
     at_rest.sort_by(f64::total_cmp);
     let at_rest = at_rest[at_rest.len() / 2];
     let (mut times, mut laid) = (Vec::new(), Vec::new());
-    let still = h.render().unwrap();
+    let still = picture(h, read);
     for f in 0..240 {
         if f == 120 {
-            let moved = h.render().unwrap();
+            let moved = picture(h, read);
             assert!(moved.as_raw() != still.as_raw(), "{what}: nothing moved");
         }
         h.event(egui::Event::MouseWheel {
@@ -1011,7 +1117,7 @@ fn list_scrolls(h: &mut Harness<'static, App>, what: &str, info: &eframe::wgpu::
         let begin = Instant::now();
         h.step();
         laid.push(begin.elapsed().as_secs_f64() * 1e3);
-        let _ = h.render();
+        h.render().unwrap();
         times.push(begin.elapsed().as_secs_f64() * 1e3);
     }
     let mut steady = times[10..].to_vec();
@@ -1032,10 +1138,24 @@ fn list_scrolls(h: &mut Harness<'static, App>, what: &str, info: &eframe::wgpu::
     );
 }
 
-/// The breakout's window with nothing waited for.
-fn at_rest(name: &str) -> (Harness<'static, App>, eframe::wgpu::AdapterInfo) {
+/// A window, the adapter it is drawn on, and whether its pictures are
+/// read back.
+type AtRest = (
+    Harness<'static, App>,
+    eframe::wgpu::AdapterInfo,
+    Rc<Cell<bool>>,
+);
+
+/// The breakout's window with nothing waited for, drawn by [`Drawn`].
+fn at_rest(name: &str) -> AtRest {
     let root = common::breakout(name);
-    let (mut h, info) = window_on(&root, egui::vec2(1600.0, 1000.0));
+    let read = Rc::new(Cell::new(false));
+    let reads = read.clone();
+    let (mut h, info) = window_drawn(&root, egui::vec2(1600.0, 1000.0), |state| Drawn {
+        whole: WgpuTestRenderer::from_render_state(state.clone()),
+        state,
+        read: reads,
+    });
     on_hardware(&info);
     loaded(&mut h, "breakout", Duration::from_secs(30));
     let end = Instant::now() + Duration::from_secs(60);
@@ -1043,7 +1163,7 @@ fn at_rest(name: &str) -> (Harness<'static, App>, eframe::wgpu::AdapterInfo) {
         assert!(Instant::now() < end, "never idle");
         h.step();
     }
-    (h, info)
+    (h, info, read)
 }
 
 #[test]
@@ -1054,7 +1174,8 @@ fn a_thousand_findings_scroll_within_6_ms() {
         assert!(!strict(), "no adapter");
         return;
     }
-    let (mut h, info) = at_rest("frames-findings");
+    let mut window = at_rest("frames-findings");
+    let h = &mut window.0;
     let all: Vec<_> = (0..1_000)
         .map(|k| {
             json!({"code": "format_too_new", "severity": "error",
@@ -1067,8 +1188,8 @@ fn a_thousand_findings_scroll_within_6_ms() {
     h.run_steps(5);
     let at = h.get_by_label("Run check").rect().center() + egui::vec2(0.0, 80.0);
     h.hover_at(at);
-    list_scrolls(&mut h, "1,000 findings scrolled", &info);
-    let w = h.state().opened().unwrap();
+    list_scrolls(&mut window, "1,000 findings scrolled");
+    let w = window.0.state().opened().unwrap();
     assert!(w.findings.len() >= 1_000, "the findings were read again");
 }
 
@@ -1080,7 +1201,8 @@ fn a_thousand_comments_scroll_within_6_ms() {
         assert!(!strict(), "no adapter");
         return;
     }
-    let (mut h, info) = at_rest("frames-comments");
+    let mut window = at_rest("frames-comments");
+    let h = &mut window.0;
     let all: Vec<_> = (0..1_000)
         .map(|k| {
             json!({"comment": format!("c{k}"), "number": k + 1, "type": "comment",
@@ -1103,5 +1225,5 @@ fn a_thousand_comments_scroll_within_6_ms() {
     h.run_steps(5);
     let at = h.get_by_label("Reply to #1").rect().center();
     h.hover_at(at);
-    list_scrolls(&mut h, "1,000 comments scrolled", &info);
+    list_scrolls(&mut window, "1,000 comments scrolled");
 }

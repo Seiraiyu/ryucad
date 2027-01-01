@@ -754,6 +754,7 @@ fn start<P: Serve>(
     method: &str,
     ask: Ask,
 ) -> Result<(Job, Option<(String, String)>)> {
+    crate::job::pause("start", || false);
     let who = me.unwrap_or_default().to_owned();
     let token = ask
         .token
