@@ -315,7 +315,7 @@ fn closest(c: &Connectivity, a: &[Piece], b: &[Piece], reach: i64, need: &Need) 
                     .map(|(x, y)| (x.0.clone(), y.0.clone())),
             };
             if under && short.as_ref().is_none_or(|e| d.nm < e.d.nm) {
-                short = Some(gap(d.clone()));
+                short = Some(gap(d));
             }
             if nearest {
                 best = Some(gap(d));
