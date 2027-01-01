@@ -54,7 +54,7 @@ ryueda-schematic/references/rules.md e8c3465578a12d79b9fb68973fa9815a4ccfa4d7f25
 
 ryueda-start/SKILL.md 5d84004b1a0260429b08c0434dc051fe2346058ad1d901a847e81217ee987fa8
 
-ryueda-start/references/answers-and-errors.md 9b150abff2a9fced50a382a776886010e7e5d00ffc2f8b12266aeae7baf19cc2
+ryueda-start/references/answers-and-errors.md 5755b06c7ddf7984902d2e81db44bed30fa281fa8b9eb5264a486ee401d8c01e
 
 ryueda-start/references/daemon-and-live.md 06704a9055e3f2b7824ab5088d0bffc8918ed377fb14a52267a649bc8fe59f20
 

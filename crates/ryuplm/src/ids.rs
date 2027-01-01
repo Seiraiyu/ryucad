@@ -37,6 +37,10 @@ pub fn generated(s: &str) -> bool {
 /// A random ID that `taken` doesn't refuse; the seed's sequence with
 /// `RYUPLM_ID_SEED` set, the same in any process, daemon or not.
 pub fn random(taken: impl Fn(&str) -> bool) -> Result<Id> {
+    #[cfg(test)]
+    if crate::rerun::tests::UNSEEDED.get() {
+        return random_from(None, taken);
+    }
     random_from(std::env::var(SEED_VAR).ok().as_deref(), taken)
 }
 
@@ -96,6 +100,7 @@ pub fn random_from(seed: Option<&str>, taken: impl Fn(&str) -> bool) -> Result<I
         };
         let t = text(bits);
         if !taken(&t) {
+            crate::rerun::made(&t);
             return Id::parse(&t, "item");
         }
     }

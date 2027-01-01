@@ -1055,7 +1055,7 @@ fn read_once(path: &Path) -> std::io::Result<Arc<[u8]>> {
 struct Expect {
     root: PathBuf,
     files: Arc<BTreeMap<String, Arc<[u8]>>>,
-    tracks: fn(&str) -> bool,
+    tracks: Box<dyn Fn(&str) -> bool + Send>,
     /// What it wrote or removed itself.
     made: Made,
     /// The first file somebody else changed since it was read.
@@ -1079,7 +1079,7 @@ static EXPECTS: AtomicBool = AtomicBool::new(false);
 pub fn expect_under(
     root: &Path,
     files: Arc<BTreeMap<String, Arc<[u8]>>>,
-    tracks: fn(&str) -> bool,
+    tracks: impl Fn(&str) -> bool + Send + 'static,
 ) {
     keep_found_under(root);
     let mut e = EXPECTED.lock().unwrap_or_else(|p| p.into_inner());
@@ -1087,11 +1087,22 @@ pub fn expect_under(
     e.push(Expect {
         root: root.to_path_buf(),
         files,
-        tracks,
+        tracks: Box::new(tracks),
         made: Made::new(),
         changed: None,
     });
     EXPECTS.store(true, Ordering::Relaxed);
+}
+
+/// Adds `files` (by relative path) to what the request under `root` read,
+/// if it is judged by that ([`expect_under`]): a session too large to hold
+/// its whole map across a request says what it read of each file as it is
+/// about to write it.
+pub fn expect_also(root: &Path, files: impl IntoIterator<Item = (String, Arc<[u8]>)>) {
+    let mut e = EXPECTED.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(e) = e.iter_mut().find(|e| e.root == root) {
+        Arc::make_mut(&mut e.files).extend(files);
+    }
 }
 
 /// The file somebody else changed since the request under `root` read it,
@@ -1118,10 +1129,11 @@ fn expected<T>(path: &Path, f: impl FnOnce(&mut Expect) -> T) -> Option<T> {
 /// Takes back what a request judged by what it read ([`expect_under`])
 /// wrote and removed under `root`, and stops judging it. A file somebody
 /// has saved since is theirs and stays. The first failure is the error,
-/// the other files still put back.
-pub fn put_back(root: &Path) -> Result<()> {
+/// the other files still put back; else the paths put back.
+pub fn put_back(root: &Path) -> Result<Vec<PathBuf>> {
     let made = take_expected(root).map(|e| e.made).unwrap_or_default();
     let mut first = Ok(());
+    let mut back = Vec::new();
     for (path, was) in take_found(root) {
         let ours = match made.get(&path) {
             None => continue,
@@ -1147,6 +1159,7 @@ pub fn put_back(root: &Path) -> Result<()> {
         if first.is_ok() {
             first = done;
         }
+        back.push(path);
     }
     // Followed no more: nothing of the request is left written.
     if TRACKS.load(Ordering::Relaxed) {
@@ -1156,7 +1169,7 @@ pub fn put_back(root: &Path) -> Result<()> {
             t.planned.clear();
         }
     }
-    first
+    first.map(|()| back)
 }
 
 /// Whether `path` holds exactly `bytes`, read a piece at a time.

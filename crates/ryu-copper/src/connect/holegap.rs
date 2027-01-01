@@ -119,7 +119,8 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
                 && (self.bodies.body(key)).is_some_and(|b| measure::contains(b, p) == Verdict::Yes)
         };
         if self.is_resolved(key) && d.bound > 0 && d.nm <= d.bound && reaches(d.b) {
-            (d.nm, d.exact, d.bound, verdict) = (0, true, 0, Verdict::Yes);
+            (d.nm, d.pm, d.exact, d.bound) = (0, 0, true, 0);
+            verdict = Verdict::Yes;
         }
         Some((d, least, verdict))
     }
