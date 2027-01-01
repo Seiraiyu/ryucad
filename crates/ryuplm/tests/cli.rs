@@ -230,6 +230,41 @@ fn items_from_the_cli() {
     assert_eq!(p.files(&p.direct), p.files(&p.daemon));
 }
 
+/// #2572: two items at one number (what #2553 left behind): every command given
+/// the number refuses with both IDs and writes nothing, and an ID mends it.
+#[test]
+fn a_shared_number_is_refused_and_mended_by_id() {
+    let p = numbered();
+    p.ok(&["item", "create", "MECH-00001"]);
+    let b = p.ok(&["item", "create", "MECH-00002"]);
+    let (id, path) = (&b["item"]["id"], b["path"].as_str().unwrap());
+    let id = id.as_str().unwrap();
+    for top in [&p.direct, &p.daemon] {
+        let f = top.join("p").join(path);
+        let text = fs::read_to_string(&f).unwrap();
+        fs::write(&f, text.replace("MECH-00002", "MECH-00001")).unwrap();
+    }
+    p.fails(&["check"], "check_failed", 1);
+    let n = "MECH-00001";
+    for args in [
+        &["item", "show", n][..],
+        &["item", "renumber", n, "--next"],
+        &["item", "edit", n, "--name", "x"],
+        &["item", "delete", n],
+        &["bom", "show", n],
+    ] {
+        let e = p.fails(args, "ambiguous_ref", 1);
+        let ids = e["details"]["candidates"].as_array().unwrap();
+        assert_eq!(ids.len(), 2, "{e}");
+        assert!(ids.contains(&json!(id)), "{e}");
+    }
+    p.fails(&["check"], "check_failed", 1);
+    let mended = p.ok(&["item", "renumber", id, "--next"]);
+    assert_eq!(mended["item"]["number"], "MECH-00002");
+    assert_ne!(p.ok(&["item", "show", n])["item"]["id"], id);
+    p.ok(&["check"]);
+}
+
 #[test]
 fn ecos_from_the_cli() {
     let p = Pair::project();
@@ -2050,4 +2085,82 @@ fn config_gets_and_sets_a_preference() {
         config(&["get", "pdm.dependents"]).1["result"]["default"],
         true
     );
+}
+
+/// A catalogue whose items take the next number, in the pair's daemon
+/// folder.
+fn numbered() -> Pair {
+    let p = Pair::project();
+    let set = ["settings", "edit", "--scheme", "mech", "--pattern"];
+    p.ok(&[
+        &set[..],
+        &[r"MECH-\d{5}", "--next-template", "MECH-{seq:5}"],
+    ]
+    .concat());
+    p.ok(&["settings", "edit", "--class", "machined"]);
+    p
+}
+
+/// `per` items created one after another on each of `writers` at once, the
+/// command as `each` makes it; every number given out, in order.
+fn numbers_given(p: &Pair, writers: usize, per: usize, each: &(dyn Fn(usize) -> Command + Sync)) {
+    let made: Vec<Value> = std::thread::scope(|s| {
+        let run = |w: usize| {
+            let one = move |k: usize| {
+                let name = format!("w{w}k{k}");
+                let mut cmd = each(w);
+                cmd.current_dir(p.daemon.join("p"));
+                cmd.args([
+                    "item", "create", "--next", "--class", "machined", "--name", &name,
+                ]);
+                parse(cmd.output().unwrap(), &p.daemon).1
+            };
+            (0..per).map(one).collect::<Vec<_>>()
+        };
+        let threads: Vec<_> = (0..writers).map(|w| s.spawn(move || run(w))).collect();
+        threads
+            .into_iter()
+            .flat_map(|t| t.join().unwrap())
+            .collect()
+    });
+    let given: std::collections::BTreeSet<String> = made
+        .iter()
+        .map(|v| {
+            assert_eq!(v["ok"], true, "{v}");
+            v["result"]["item"]["number"].as_str().unwrap().to_owned()
+        })
+        .collect();
+    let want: Vec<String> = (1..=writers * per)
+        .map(|n| format!("MECH-{n:05}"))
+        .collect();
+    assert_eq!(given.into_iter().collect::<Vec<_>>(), want);
+    let (code, v) = p.run_in(&p.daemon, &["check"]);
+    assert_eq!(code, 0, "{v}");
+}
+
+/// #2553: a process working without the daemon beside one that has it.
+#[test]
+fn no_part_number_is_given_out_twice() {
+    let p = numbered();
+    numbers_given(&p, 2, 25, &|w| {
+        let mut cmd = ryuplm(&p.run);
+        if w == 0 {
+            cmd.env("RYUPLM_NO_DAEMON", "1");
+        }
+        cmd
+    });
+}
+
+/// #2553: plain commands whose daemon can't start each work alone, which
+/// gave 20 items 12 numbers. No socket's path may be this long; a pipe's
+/// may, so not on Windows.
+#[cfg(unix)]
+#[test]
+fn no_part_number_is_given_out_twice_without_a_daemon() {
+    let p = numbered();
+    let run = p.run.with_file_name("r".repeat(120));
+    let at = std::time::Instant::now();
+    numbers_given(&p, 4, 5, &|_| ryuplm(&run));
+    // Each waited for its daemon, so each did try.
+    assert!(at.elapsed() > std::time::Duration::from_secs(5));
 }
