@@ -108,4 +108,9 @@ fn pick_times() {
     }
     println!("{hits} picks hit something");
     std::fs::write(std::env::var_os("ZZ_HITS").unwrap(), out).unwrap();
+    drop(picker);
+    drop(ws);
+    ryucad::client::stop(&root).unwrap();
+    // Gone before the next run takes its socket's folder away.
+    std::thread::sleep(Duration::from_secs(5));
 }
