@@ -29,7 +29,9 @@ jobs:
           git diff HEAD --stat
           ! grep -n "open_part\|go_back" crates/ryucad-app/tests/frame_bar.rs
       - run: rustup toolchain install
-      - run: cargo test --release --no-run -p ryucad -p ryucad-app --bin ryucad --test frame_bar --test first_frame
+      - run: cargo build --release -p ryucad
+      - run: cargo test --release --no-run -p ryucad-app --test frame_bar --test first_frame
+      - run: cargo build --release -p ryucad
       - name: package
         run: |
           mkdir -p /tmp/out/release/deps
