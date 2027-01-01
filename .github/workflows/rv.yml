@@ -1,0 +1,21 @@
+name: scratch review probe
+on:
+  push:
+    branches: [scratch/review-2821b]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_TERM_COLOR: never
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - run: cargo test -p ryu-app --lib
+      - run: cargo test -p ryucad-app --lib -- rv_ --nocapture --test-threads=1
+      - run: cargo test -p ryucad-app --lib
