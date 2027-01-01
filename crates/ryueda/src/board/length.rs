@@ -9,7 +9,7 @@
 //! through a pour has no length (`through_pour`); an open one has none
 //! either (it is judged as `net_open`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use ryu_board::geom::{Edge, Point};
 use ryu_copper::measure::{Body, BodyOptions, Verdict, contains};
@@ -713,13 +713,7 @@ fn groups(
     if rules.file.match_groups.is_empty() {
         return out;
     }
-    let nets: std::collections::BTreeSet<String> = s
-        .pads
-        .iter()
-        .filter_map(|p| p.net.clone())
-        .chain(s.tracks.iter().map(|t| t.net.clone()))
-        .chain(s.vias.iter().map(|v| v.net.clone()))
-        .collect();
+    let nets = nets_of(s);
     let mask = rules.preset.solder_mask;
     for (id, g) in &rules.file.match_groups {
         let at = format!("/match_groups/{id}");
@@ -827,6 +821,99 @@ fn groups(
             }
             out.extend(judge(Code::DrcDelay, vals, tol * 1000));
         }
+    }
+    out
+}
+
+/// The nets `s` has any pad, track or via of.
+fn nets_of(s: &BoardShapes) -> BTreeSet<String> {
+    s.pads
+        .iter()
+        .filter_map(|p| p.net.clone())
+        .chain(s.tracks.iter().map(|t| t.net.clone()))
+        .chain(s.vias.iter().map(|v| v.net.clone()))
+        .collect()
+}
+
+/// `route_via_match` (ryueda 16.K, #2384): the routed nets of a match
+/// group or of a class whose rule says `vias_match` hold the same number
+/// of vias, a pair's halves counting as a net each; one warning a group
+/// or class, naming every net's count. A net in `open`, or one with
+/// fewer than two pads, isn't routed yet and isn't judged. Whole-board,
+/// as `drc::via_counts` is.
+pub(crate) fn via_match(
+    s: &BoardShapes,
+    open: &BTreeSet<&str>,
+    board: &str,
+    rules: &Rules,
+) -> Vec<Finding> {
+    let mut sets: Vec<(String, String, BTreeSet<String>)> = Vec::new();
+    let asks = |g: Option<bool>| g == Some(true);
+    if rules.file.match_groups.values().any(|g| asks(g.vias_match)) {
+        let nets = nets_of(s);
+        for (id, g) in &rules.file.match_groups {
+            if !asks(g.vias_match) {
+                continue;
+            }
+            let at = format!("/match_groups/{id}");
+            let (members, _) = super::rules::members(g, &nets, &rules.pair_of, &at);
+            let of = members
+                .into_iter()
+                .flat_map(|m| match m {
+                    super::rules::Member::Net(n) => vec![n],
+                    super::rules::Member::Pair(p, q) => vec![p, q],
+                })
+                .collect();
+            sets.push((format!("match group {id}"), format!("group:{id}"), of));
+        }
+    }
+    for (id, c) in &rules.file.classes {
+        if asks(c.length.and_then(|l| l.vias_match)) {
+            let of = rules.class_of.iter().filter(|(_, c)| *c == id);
+            let of = of.map(|(n, _)| n.clone()).collect();
+            sets.push((format!("class {id}"), format!("class:{id}"), of));
+        }
+    }
+    if sets.is_empty() {
+        return Vec::new();
+    }
+    let (mut pads, mut vias) = (BTreeMap::new(), BTreeMap::new());
+    for net in s.pads.iter().filter_map(|p| p.net.as_deref()) {
+        *pads.entry(net).or_insert(0usize) += 1;
+    }
+    for v in &s.vias {
+        *vias.entry(v.net.as_str()).or_insert(0usize) += 1;
+    }
+    let mut out = Vec::new();
+    for (what, source, nets) in sets {
+        let counts: Vec<(&str, usize)> = nets
+            .iter()
+            .map(String::as_str)
+            .filter(|n| !open.contains(n) && pads.get(n).is_some_and(|k| *k >= 2))
+            .map(|n| (n, vias.get(n).copied().unwrap_or(0)))
+            .collect();
+        if counts.windows(2).all(|w| w[0].1 == w[1].1) {
+            continue;
+        }
+        let said: Vec<String> = counts.iter().map(|(n, k)| format!("{n} {k}")).collect();
+        let by_net: serde_json::Map<String, serde_json::Value> = counts
+            .iter()
+            .map(|(n, k)| ((*n).to_owned(), json!(k)))
+            .collect();
+        out.push(finding(
+            Code::RouteViaMatch,
+            Severity::Warning,
+            board,
+            counts
+                .iter()
+                .map(|(n, _)| format!("{board}:net:{n}"))
+                .collect(),
+            format!(
+                "{what}'s nets hold different numbers of vias: {}",
+                said.join(", ")
+            ),
+            json!({"vias": by_net, "rule": source, "rule_kind": "vias_match"}),
+        ));
     }
     out
 }
@@ -1226,6 +1313,89 @@ pub(crate) mod tests {
             );
         }
         r
+    }
+
+    /// #2384: a group's, a pair's and a class's nets with as many vias
+    /// each are clean; one more on any is one warning naming every count;
+    /// an open net and one with a single pad aren't judged.
+    #[test]
+    fn a_groups_nets_have_the_same_vias() {
+        let lens = [("a", 5_000_000), ("b", 5_000_000), ("c", 5_000_000)];
+        let board = |vias: &[&str]| {
+            let mut s = nets(&lens);
+            for (k, n) in vias.iter().enumerate() {
+                s.vias.push(via(&format!("v{k}"), n, [1_000_000, 0], 0, 1));
+            }
+            s
+        };
+        let of = |s: &BoardShapes, open: &[&str], r: &Rules| {
+            let f = via_match(s, &open.iter().copied().collect(), "b", r);
+            f.iter()
+                .map(|f| (f.details["vias"].clone(), f.refs.clone()))
+                .collect::<Vec<_>>()
+        };
+        let every = |on: Option<bool>| {
+            grouped(
+                &lens,
+                crate::board::rules::MatchGroup {
+                    nets: vec!["a".into(), "b".into(), "c".into()],
+                    tolerance_nm: Some(0),
+                    vias_match: on,
+                    ..Default::default()
+                },
+            )
+        };
+        let r = every(Some(true));
+        assert!(of(&board(&[]), &[], &r).is_empty());
+        assert!(of(&board(&["a", "b", "c"]), &[], &r).is_empty());
+        let one = board(&["a", "b", "c", "b"]);
+        let f = via_match(&one, &BTreeSet::new(), "b", &r);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].code, Code::RouteViaMatch);
+        assert_eq!(f[0].severity, Severity::Warning);
+        assert_eq!(f[0].refs, ["b:net:a", "b:net:b", "b:net:c"]);
+        assert_eq!(f[0].details["vias"], json!({"a": 1, "b": 2, "c": 1}));
+        assert_eq!(f[0].details["rule"], "group:dq");
+        // Off, and never said: nothing.
+        for on in [None, Some(false)] {
+            assert!(of(&one, &[], &every(on)).is_empty());
+        }
+        // The odd one open, or with one pad so far.
+        assert!(of(&one, &["b"], &r).is_empty());
+        let mut single = one.clone();
+        let at = single
+            .pads
+            .iter()
+            .position(|p| p.net.as_deref() == Some("b"));
+        single.pads.remove(at.unwrap());
+        assert!(of(&single, &[], &r).is_empty());
+        // A pair by one name: each half a net.
+        let mut r = grouped(
+            &lens,
+            crate::board::rules::MatchGroup {
+                pairs: vec!["a".into()],
+                vias_match: Some(true),
+                ..Default::default()
+            },
+        );
+        r.pair_of
+            .insert("a".into(), ("b".into(), crate::conn::Polarity::P));
+        r.pair_of
+            .insert("b".into(), ("a".into(), crate::conn::Polarity::N));
+        assert_eq!(of(&one, &[], &r)[0].0, json!({"a": 1, "b": 2}));
+        assert!(of(&board(&["a", "b", "c", "c"]), &[], &r).is_empty());
+        // A class.
+        let r = classed(
+            &lens,
+            crate::board::rules::LengthRule {
+                vias_match: Some(true),
+                ..Default::default()
+            },
+        );
+        let f = via_match(&one, &BTreeSet::new(), "b", &r);
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert_eq!(f[0].details["rule"], "class:qspi");
+        assert!(of(&board(&["a", "b", "c"]), &[], &r).is_empty());
     }
 
     /// ryueda 16.F: a match group spans classes; a micron over its
