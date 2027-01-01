@@ -1,0 +1,2054 @@
+ Current runner version: '2.338.2'
+Runner name: 'cpp-v3-runner-3'
+Runner group name: 'ryucad-bars'
+Machine name: 'cpp-v3-runner-3'
+##[group]GITHUB_TOKEN Permissions
+Contents: read
+Metadata: read
+##[endgroup]
+Secret source: Actions
+Cache mode: write
+Prepare workflow directory
+Prepare all required actions
+Getting action download info
+Download action repository 'actions/checkout@v4' (SHA:11d5960a326750d5838078e36cf38b85af677262)
+Download action repository 'actions/download-artifact@v4' (SHA:d3f86a106a0bac45b974a628896c90dbdf5c8093)
+Complete job name: bars
+ ##[group]Run actions/checkout@v4
+with:
+  repository: Seiraiyu/ryucad
+  token: ***
+  ssh-strict: true
+  ssh-user: git
+  persist-credentials: true
+  clean: true
+  sparse-checkout-cone-mode: true
+  fetch-depth: 1
+  fetch-tags: false
+  show-progress: true
+  lfs: false
+  submodules: false
+  set-safe-directory: true
+  allow-unsafe-pr-checkout: false
+env:
+  CRATE: ryuplm
+  TEST: bar
+  BARS: RYUPLM_BARS
+  RUNS: 5
+  ARGS: 
+  FEATURES: 
+  PRODUCT: ryucad
+  CARGO_BUILD_JOBS: 4
+  MEMORY_MIB: 16384
+##[endgroup]
+Syncing repository: Seiraiyu/ryucad
+##[group]Getting Git version info
+Working directory is '/home/stonelyd/_work/ryucad/ryucad'
+[command]/usr/bin/git version
+git version 2.47.3
+##[endgroup]
+Temporarily overriding HOME='/home/stonelyd/_work/_temp/a5c3e3ff-cbc1-4f79-9e5e-a0b6bd09de73' before making global git config changes
+Adding repository directory to the temporary git global config as a safe directory
+[command]/usr/bin/git config --global --add safe.directory /home/stonelyd/_work/ryucad/ryucad
+[command]/usr/bin/git config --local --get remote.origin.url
+https://github.com/Seiraiyu/ryucad
+##[group]Removing previously created refs, to avoid conflicts
+[command]/usr/bin/git rev-parse --symbolic-full-name --verify --quiet HEAD
+refs/heads/scratch/ryumfg-1b-bars4
+[command]/usr/bin/git checkout --detach
+HEAD is now at 47dab6f2b scratch: scratch/ryumfg-1b-bars4 on 075bb4069e31622d48080b9b9a2f0697739a3e9d
+[command]/usr/bin/git branch --delete --force scratch/ryumfg-1b-bars4
+Deleted branch scratch/ryumfg-1b-bars4 (was 47dab6f2b).
+##[endgroup]
+[command]/usr/bin/git submodule status
+##[group]Cleaning the repository
+[command]/usr/bin/git clean -ffdx
+Removing target/
+[command]/usr/bin/git reset --hard HEAD
+HEAD is now at 47dab6f2b scratch: scratch/ryumfg-1b-bars4 on 075bb4069e31622d48080b9b9a2f0697739a3e9d
+##[endgroup]
+##[group]Disabling automatic garbage collection
+[command]/usr/bin/git config --local gc.auto 0
+##[endgroup]
+##[group]Setting up auth
+[command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+[command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+[command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+[command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+[command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+[command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+[command]/usr/bin/git config --local http.https://github.com/.extraheader AUTHORIZATION: basic ***
+##[endgroup]
+##[group]Fetching the repository
+[command]/usr/bin/git -c protocol.version=2 fetch --no-tags --prune --no-recurse-submodules --depth=1 origin +b747f915dcb9d2c551b257b49c58336fcab5e280:refs/remotes/origin/scratch/ryucad-0.13.8-strict
+From https://github.com/Seiraiyu/ryucad
+ + efca4d018...b747f915d b747f915dcb9d2c551b257b49c58336fcab5e280 -> origin/scratch/ryucad-0.13.8-strict  (forced update)
+##[endgroup]
+##[group]Determining the checkout info
+##[endgroup]
+[command]/usr/bin/git sparse-checkout disable
+[command]/usr/bin/git config --local --unset-all extensions.worktreeConfig
+##[group]Checking out the ref
+[command]/usr/bin/git checkout --progress --force -B scratch/ryucad-0.13.8-strict refs/remotes/origin/scratch/ryucad-0.13.8-strict
+Previous HEAD position was 47dab6f2b scratch: scratch/ryumfg-1b-bars4 on 075bb4069e31622d48080b9b9a2f0697739a3e9d
+Switched to a new branch 'scratch/ryucad-0.13.8-strict'
+branch 'scratch/ryucad-0.13.8-strict' set up to track 'origin/scratch/ryucad-0.13.8-strict'.
+##[endgroup]
+[command]/usr/bin/git log -1 --format=%H
+b747f915dcb9d2c551b257b49c58336fcab5e280
+ ##[group]Run bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
+[36;1mbash scripts/own-processes.sh end "$GITHUB_WORKSPACE"[0m
+shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+env:
+  CRATE: ryuplm
+  TEST: bar
+  BARS: RYUPLM_BARS
+  RUNS: 5
+  ARGS: 
+  FEATURES: 
+  PRODUCT: ryucad
+  CARGO_BUILD_JOBS: 4
+  MEMORY_MIB: 16384
+##[endgroup]
+ ##[group]Run if ! command -v rustup >/dev/null; then
+[36;1mif ! command -v rustup >/dev/null; then[0m
+[36;1m  curl -fsSL https://sh.rustup.rs | sh -s -- -y --default-toolchain none[0m
+[36;1m  echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"[0m
+[36;1m  export PATH="$HOME/.cargo/bin:$PATH"[0m
+[36;1mfi[0m
+[36;1mrustup toolchain install[0m
+shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+env:
+  CRATE: ryuplm
+  TEST: bar
+  BARS: RYUPLM_BARS
+  RUNS: 5
+  ARGS: 
+  FEATURES: 
+  PRODUCT: ryucad
+  CARGO_BUILD_JOBS: 4
+  MEMORY_MIB: 16384
+##[endgroup]
+info: downloading installer
+info: profile set to default
+info: default host tuple is x86_64-unknown-linux-gnu
+info: skipping toolchain installation
+
+
+Rust is installed now. Great!
+
+To get started you may need to restart your current shell.
+This would reload your PATH environment variable to include
+Cargo's bin directory ($HOME/.cargo/bin).
+
+To configure your current shell, you need to source the
+corresponding env file under $HOME/.cargo.
+
+Consider running the right command for your shell (note the leading DOT):
+. "$HOME/.cargo/env" # For sh/ash/dash/pdksh
+cargo:rerun-if-env-changed=CC_x86_64-unknown-linux-gnu
+CC_x86_64-unknown-linux-gnu = None
+cargo:rerun-if-env-changed=CC_x86_64_unknown_linux_gnu
+CC_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=HOST_CC
+HOST_CC = None
+cargo:rerun-if-env-changed=CC
+CC = None
+cargo:rerun-if-env-changed=CC_ENABLE_DEBUG_OUTPUT
+cargo:rerun-if-env-changed=CPATH
+cargo:rerun-if-env-changed=C_INCLUDE_PATH
+cargo:rerun-if-env-changed=CPLUS_INCLUDE_PATH
+cargo:rerun-if-env-changed=OBJC_INCLUDE_PATH
+cargo:rerun-if-env-changed=OBJCPLUS_INCLUDE_PATH
+cargo:rerun-if-env-changed=COMPILER_PATH
+cargo:rerun-if-env-changed=SOURCE_DATE_EPOCH
+cargo:rerun-if-env-changed=GCC_EXEC_PREFIX
+cargo:rerun-if-env-changed=CRATE_CC_NO_DEFAULTS
+CRATE_CC_NO_DEFAULTS = None
+cargo:rerun-if-env-changed=CPPFLAGS
+CPPFLAGS = None
+cargo:rerun-if-env-changed=HOST_CPPFLAGS
+HOST_CPPFLAGS = None
+cargo:rerun-if-env-changed=CPPFLAGS_x86_64_unknown_linux_gnu
+CPPFLAGS_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=CPPFLAGS_x86_64-unknown-linux-gnu
+CPPFLAGS_x86_64-unknown-linux-gnu = None
+cargo:rerun-if-env-changed=CFLAGS
+CFLAGS = None
+cargo:rerun-if-env-changed=HOST_CFLAGS
+HOST_CFLAGS = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64_unknown_linux_gnu
+CFLAGS_x86_64_unknown_linux_gnu = None
+cargo:rerun-if-env-changed=CFLAGS_x86_64-unknown-linux-gnu
+CFLAGS_x86_64-unknown-linux-gnu = None
+info: using existing install for 1.99.0-x86_64-unknown-linux-gnu
+info: the active toolchain `1.99.0-x86_64-unknown-linux-gnu` has been installed
+info: it's active because: overridden by '/home/stonelyd/_work/ryucad/ryucad/rust-toolchain.toml'
+ ##[group]Run lscpu | grep 'Model name' || true
+[36;1mlscpu | grep 'Model name' || true[0m
+[36;1mnproc[0m
+[36;1mbash scripts/own-processes.sh guard "$GITHUB_WORKSPACE" "$MEMORY_MIB" & guard=$![0m
+[36;1mtrap 'kill $guard 2>/dev/null || true' EXIT[0m
+[36;1mbash scripts/release-bars.sh run "$PRODUCT" bars[0m
+shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+env:
+  CRATE: ryuplm
+  TEST: bar
+  BARS: RYUPLM_BARS
+  RUNS: 5
+  ARGS: 
+  FEATURES: 
+  PRODUCT: ryucad
+  CARGO_BUILD_JOBS: 4
+  MEMORY_MIB: 16384
+##[endgroup]
+Model name:                              Intel(R) Core(TM) Ultra 7 265KF
+10
+== ryukei sheet_metal_bar (RYUKEI_BARS=1):  00:15:16 up 21:35,  0 users,  load average: 0.02, 0.12, 0.31
+   Compiling autocfg v1.5.1
+   Compiling libc v0.2.190
+   Compiling cfg-if v1.0.5
+   Compiling crossbeam-utils v0.8.23
+   Compiling rand_core v0.10.1
+   Compiling crossbeam-epoch v0.9.21
+   Compiling libm v0.2.16
+   Compiling num-traits v0.2.19
+   Compiling getrandom v0.4.3
+   Compiling bitflags v2.13.2
+   Compiling crossbeam-deque v0.8.8
+   Compiling shlex v2.0.1
+   Compiling rustix v1.1.5
+   Compiling rayon-core v1.13.0
+   Compiling find-msvc-tools v0.1.14
+   Compiling num-integer v0.1.47
+   Compiling cc v1.8.0
+   Compiling cpufeatures v0.3.1
+   Compiling linux-raw-sys v0.12.1
+   Compiling num-bigint v0.4.8
+   Compiling blake3 v1.8.7
+   Compiling ryu-math v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-math)
+   Compiling once_cell v1.21.4
+   Compiling either v1.19.0
+   Compiling fastrand v2.5.0
+   Compiling tempfile v3.27.0
+   Compiling rayon v1.12.0
+   Compiling wait-timeout v0.2.1
+   Compiling rustc-hash v2.1.3
+   Compiling fnv v1.0.7
+   Compiling memchr v2.8.3
+   Compiling arrayvec v0.7.8
+   Compiling itoa v1.0.18
+   Compiling bit-vec v0.10.1
+   Compiling ryu-name v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-name)
+   Compiling constant_time_eq v0.4.2
+   Compiling adler2 v2.0.1
+   Compiling quick-error v1.2.3
+   Compiling ryu v1.0.23
+   Compiling rusty-fork v0.3.1
+   Compiling miniz_oxide v0.8.9
+   Compiling pdf-writer v0.15.0
+   Compiling ryukei v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryukei)
+   Compiling bit-set v0.11.1
+   Compiling subsetter v0.2.6
+   Compiling num-rational v0.4.2
+   Compiling chacha20 v0.10.2
+   Compiling rand v0.10.3
+   Compiling rand_xorshift v0.5.0
+   Compiling unarray v0.1.4
+   Compiling regex-syntax v0.8.11
+   Compiling ttf-parser v0.25.1
+   Compiling core_detect v1.0.0
+   Compiling proptest v1.12.0
+   Compiling ryu-draw v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-draw)
+   Compiling ryukei-testkit v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryukei-testkit)
+    Finished `release` profile [optimized] target(s) in 53.65s
+     Running tests/sheet_metal_bar.rs (target/release/deps/sheet_metal_bar-7f08926da2734107)
+
+running 2 tests
+test a_round_beads_tools_bar ... a round bead's tools, one thread: [0.249060662, 0.248823039, 0.248344004] s
+ok
+test the_bar ... built the flanged plate and its flat in 129.970544ms
+drilled the flat in 2.580529047s
+faces 2826 edges 7972; refold 1.05378787s; recognize 26.20059ms; unfold 311.672006ms
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 5.13s
+
+== ryukei corner_props (RYUKEI_BARS=1):  00:16:15 up 21:36,  0 users,  load average: 2.04, 0.70, 0.50
+   Compiling ryukei v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryukei)
+    Finished `release` profile [optimized] target(s) in 0.39s
+     Running tests/corner_props.rs (target/release/deps/corner_props-35f501b6c023f6f2)
+
+running 1 test
+test case_6_builds_under_the_trace_cap ... case 6 in 0.30 s
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 0.68s
+
+== ryukei offsets (RYUKEI_BARS=1):  00:16:16 up 21:36,  0 users,  load average: 2.04, 0.70, 0.50
+   Compiling ryukei v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryukei)
+    Finished `release` profile [optimized] target(s) in 0.47s
+     Running tests/offsets.rs (target/release/deps/offsets-5bda77537119b972)
+
+running 1 test
+test a_closing_edge_on_a_spline_offset_traces_quickly ... seed 3 by -0.0225: 14.1 s, 260822 units, 350 projections, Err(InvalidOffset(Uncertain { at: Name(ca9c24e6575d9656fff5fb8699989baa) }))
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 14 filtered out; finished in 14.87s
+
+== ryukei spline_blends (RYUKEI_BARS=1):  00:16:31 up 21:37,  0 users,  load average: 1.95, 0.75, 0.52
+   Compiling ryukei v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryukei)
+    Finished `release` profile [optimized] target(s) in 0.38s
+     Running tests/spline_blends.rs (target/release/deps/spline_blends-e69d516612cd9bd5)
+
+running 2 tests
+test lofts::a_twisted_loft_s_every_edge_checks_clean ... every edge checked in 0.93 s
+ok
+test lofts::a_twisted_loft_s_top_rim_trims_at_its_corners ... top rim in 0.49 s
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 4.75s
+
+== ryukei tangent_crossings (RYUKEI_BARS=1):  00:16:36 up 21:37,  0 users,  load average: 2.11, 0.80, 0.54
+   Compiling ryukei v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryukei)
+    Finished `release` profile [optimized] target(s) in 0.31s
+     Running tests/tangent_crossings.rs (target/release/deps/tangent_crossings-4477ef97bab0be09)
+
+running 1 test
+test footed_pipes_at_a_ball_corner_meet_through_their_tangent_points ... FaceId(16) FaceId(17) met in 0.237 s
+FaceId(16) FaceId(25) met in 0.218 s
+FaceId(17) FaceId(22) met in 0.235 s
+FaceId(18) FaceId(19) met in 0.239 s
+FaceId(18) FaceId(24) met in 0.269 s
+FaceId(19) FaceId(23) met in 0.238 s
+FaceId(22) FaceId(25) met in 0.236 s
+FaceId(23) FaceId(24) met in 0.240 s
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 2.23s
+
+== ryukei work (RYUKEI_BARS=1):  00:16:39 up 21:37,  0 users,  load average: 2.03, 0.81, 0.54
+   Compiling ryukei v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryukei)
+    Finished `release` profile [optimized] target(s) in 1.62s
+     Running tests/work.rs (target/release/deps/work-9a381f25b3858c69)
+
+running 1 test
+test units_follow_time_across_surfaces ... spline 1032296/s, analytic 1244666/s, ratio 1.21
+sweep 658794/s, analytic 1244666/s, ratio 1.89
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 30 filtered out; finished in 1.46s
+
+== ryukei hidden_lines (RYUKEI_BARS=1):  00:16:42 up 21:37,  0 users,  load average: 2.03, 0.81, 0.54
+   Compiling ryukei v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryukei)
+    Finished `release` profile [optimized] target(s) in 0.65s
+     Running tests/hidden_lines.rs (target/release/deps/hidden_lines-87bd597cea7d6822)
+
+running 1 test
+test race_views_refuse_quickly ... race 8: refused on face Name(6e6d0c4a079721d4c87d92d3ad2c89c8): Nurbs in 0.03 s
+race 55: refused on face Name(6e6d0c4a079721d4c87d92d3ad2c89c8): Nurbs in 0.02 s
+race 56: drawn in 13.02 s
+race 89: refused on face Name(6e6d0c4a079721d4c87d92d3ad2c89c8): Nurbs in 0.01 s
+race 109: refused on face Name(17a437c56c65bec5d80180675c62ca7a): Nurbs in 0.03 s
+race 197: refused on face Name(900834d782e6e0728d050130549f5841): Nurbs in 0.73 s
+race 203: drawn in 10.05 s
+race 252: drawn in 18.75 s
+race 292: refused on face Name(d69e39026e841bdc1ca7e60da8c5ec8c): Nurbs in 0.25 s
+race 305: drawn in 14.16 s
+race bodies iso, one thread: 362 drawn, 169.9 s in all
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 17 filtered out; finished in 208.85s
+
+== ryukei fuzz_regressions (RYUKEI_BARS=1):  00:20:12 up 21:40,  0 users,  load average: 1.17, 1.01, 0.68
+   Compiling ryukei v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryukei)
+    Finished `release` profile [optimized] target(s) in 0.75s
+     Running tests/fuzz_regressions.rs (target/release/deps/fuzz_regressions-98de21d40e755241)
+
+running 46 tests
+test a_blob_turned_part_way ... ok
+test a_cancel_stops_an_edits_working_sheets ... ok
+test a_cone_rim_along_a_torus_equator_is_merged_away ... ok
+test a_cone_wedge_along_its_seam ... ok
+test a_cylinder_minus_a_cone_touching_it ... ok
+test a_dome_shrunk_nearly_to_its_centre_is_empty ... ok
+test a_far_point_and_an_edge_crushed_by_its_weights ... ok
+test a_general_boolean_with_thousands_of_singular_leaves ... 38.719746489s
+ok
+test a_hemisphere_cut_through_both_poles ... ok
+test a_hemisphere_through_one_pole_across_the_seam ... ok
+test a_lone_periodic_spline_carried_round_an_arc_meshes ... ok
+test a_minimum_on_a_fold_along_the_first_split ... ok
+test a_point_on_a_crushed_corner ... ok
+test a_profile_carried_back_over_itself_round_a_bend ... 848.816µs
+ok
+test a_slot_swept_along_three_collinear_legs ... ok
+test a_slot_turned_part_way ... ok
+test a_slot_whose_cap_meets_a_torus_side ... ok
+test a_spline_fillet_whose_rails_took_half_an_hour ... 29.515991048s
+ok
+test a_sweep_carried_backwards_whole_is_refused ... ok
+test a_tolerant_boolean_whose_face_lost_its_domain ... ok
+test a_tolerant_cone_on_a_torus_whose_face_meshed_with_a_bad_domain ... ok
+test a_tolerant_cone_on_a_torus_whose_faces_crossed ... ok
+test a_tolerant_cone_on_a_torus_whose_faces_overlapped ... ok
+test a_tolerant_intersect_mutant_whose_face_meshed_with_a_bad_domain ... ok
+test a_tolerant_intersect_whose_face_meshed_with_a_bad_domain ... ok
+test a_tolerant_subtract_whose_torus_band_closed_along_its_own_arcs ... ok
+test a_tolerant_vertex_beside_a_pole_meshes ... ok
+test a_torus_face_whose_loop_passes_a_vertex_twice ... ok
+test a_torus_touched_all_round_by_a_cone ... ok
+test a_vertex_in_the_plane_of_another_shells_face ... ok
+test an_edge_lying_on_a_face_out_of_a_tangent_tip ... ok
+test neighbouring_legs_part_at_their_straight_section ... ok
+test offset_past_curvature_stops_soon_after_its_cancel ... #746: Err(Cancelled) in 2.001 s, the cancel at 2 s
+ok
+test projection_finds_view_and_cut_cleanly ... ok
+test runaway_finds_end_under_the_caps ... 0adfdfdf…: 0.5 s
+8c8c8c8c…: 0.4 s
+boolean: 38.7 s
+ok
+test self_unions_that_ran_out_of_memory_end_typed ... 840a: Built (built) in 2.4 s
+f52b: Built (built) in 2.7 s
+ac0a25: Built (built) in 2.3 s
+9e: Built (built) in 2.5 s
+c6310a2b: Built (built) in 2.3 s
+ff: Built (built) in 2.3 s
+ok
+test the_edit_targets_first_find_answers ... #647: Err(InvalidTweak(HealAmbiguous { face: Name(048b282f4da11affcee00a827db31ba3) })) in 2.7 s, 3274185 units
+ok
+test the_edit_targets_inward_region_find_answers ... edit 2026-11-11: Err(InvalidTweak(HealAmbiguous { face: Name(f195c3fd32ad3ded330efcc157399710) })) in 0.0 s
+ok
+test the_runaway_sweeps_build_and_check_clean ... 0adfdfdf…: 2.3 s
+8c8c8c8c…: 0.6 s
+ok
+test the_same_tip_seen_from_the_other_side ... ok
+test the_slow_sheet_metal_input_is_bounded_and_holds ... sheet_metal within 500ms: 0.3 s
+ok
+test the_sweep_143f5e74_checks_itself_quickly ... 143f5e74: 3.0 s
+ok
+test the_sweep_56382b47_searches_quickly ... 56382b47: 1.8 s
+ok
+test the_tolerant_boolean_of_the_third_dispatch_ends ... fefefe0a…: Built in 0.1 s
+ok
+test the_tolerant_boolean_that_ran_out_of_memory_ends_typed ... 0a276266…: Refused(InvalidBoolean(NonManifold { at: Point3 { x: -0.7297762007474673, y: -0.5000173205080757, z: 0.4732302620479464 }, faces: [Name(9c2359beed3f2a89e7619511b56cb062), Name(2f688f29e5118e3da92f19ed163edce9), Name(bf64e206cfb425b5060e6a729023cf5d), Name(bf64e206cfb425b5060e6a729023cf5d)] })) (boolean) in 0.1 s
+ok
+test tolerant_unions_whose_meshes_opened ... ok
+
+test result: ok. 46 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 155.56s
+
+== ryustep checks (RYUKEI_BARS=1):  00:22:48 up 21:43,  0 users,  load average: 1.92, 1.45, 0.91
+fetching kicad-packages3D-9.0.9.tar.gz
+unpacking kicad-packages3D-9.0.9.tar.gz
+KiCad corpus in target/kicad
+fetching nist-pmi-step-files.zip
+fetching occt/linkrods.step
+fetching occt/screw.step
+fetching voron/Voron_2.4r2_Assembly_STEP.zip
+fetching voron/V0.2R1_Master_Assembly_STEP.zip
+fetching voron/Switchwire_Assembly_v1_STEP.zip
+corpus in /home/stonelyd/_work/ryucad/ryucad/target/corpus
+   Compiling ryu-part21 v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-part21)
+   Compiling ryustep v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryustep)
+    Finished `release` profile [optimized] target(s) in 5.14s
+     Running tests/checks.rs (target/release/deps/checks-cec51fbeb5a5963a)
+
+running 18 tests
+test coilcraft_coils_mesh_whole_as_references ... L_Coilcraft_1515SQ-47N.step: 52722 triangles in 2.2 s
+L_Coilcraft_1515SQ-68N.step: 88902 triangles in 2.9 s
+L_Coilcraft_1515SQ-82N.step: 89652 triangles in 2.9 s
+L_Coilcraft_2222SQ-111.step: 121782 triangles in 3.4 s
+L_Coilcraft_2222SQ-131.step: 121176 triangles in 3.4 s
+L_Coilcraft_2222SQ-161.step: 145448 triangles in 4.7 s
+L_Coilcraft_2222SQ-181.step: 143646 triangles in 4.7 s
+L_Coilcraft_2222SQ-221.step: 192038 triangles in 5.9 s
+L_Coilcraft_2222SQ-271.step: 242274 triangles in 12.2 s
+L_Coilcraft_2222SQ-301.step: 244622 triangles in 12.2 s
+L_Coilcraft_2222SQ-90N.step: 93988 triangles in 3.0 s
+L_Coilcraft_2929SQ-331.step: 245518 triangles in 6.9 s
+L_Coilcraft_2929SQ-361.step: 277972 triangles in 7.6 s
+L_Coilcraft_2929SQ-391.step: 300182 triangles in 12.9 s
+L_Coilcraft_2929SQ-431.step: 305156 triangles in 13.5 s
+L_Coilcraft_2929SQ-501.step: 335554 triangles in 14.3 s
+ok
+test coincident_faces_use_their_own_pcurves ... ctc_05's check: 1424922 units
+ok
+test coincident_halves_sharing_their_meridians_check ... ok
+test cp_radial_d8_cans_heal_and_check ... Capacitor_THT.3dshapes/CP_Radial_D8.0mm_P2.50mm.step: 1.987446069s
+Capacitor_THT.3dshapes/CP_Radial_D8.0mm_P5.00mm.step: 1.452346347s
+ok
+test cp_radial_heals_alike_under_both_keys ... ok
+test cp_radial_rims_and_rounds_check ... CP_Radial_D12.5mm: 3.594353432s
+ok
+test ctc_02s_saddle_contact_checks ... ok
+test ctc_05_checks_in_under_a_minute ... ctc_05: 1.426155819s
+ok
+test ftc_07_encloses_each_patch_once ... ftc_07: 1.375827148s
+ok
+test imported_bodies_check_clean ... assembly.stp #40: 0.0 s
+assembly.stp #394: 0.0 s
+box_ap203.stp #10: 0.0 s
+box_ap214.stp #10: 0.0 s
+box_ap242.stp #10: 0.0 s
+box_inch.stp #10: 0.0 s
+cavity.stp #10: 0.0 s
+colour_assembly.stp #36: 0.0 s
+colours.stp #10: 0.0 s
+colours.stp #358: 0.0 s
+cone.stp #10: 0.0 s
+cylinder.stp #10: 0.0 s
+elliptic_prism.stp #10: 0.0 s
+material.stp #10: 0.0 s
+nurbs_cylinder.stp #10: 0.0 s
+plate_hole.stp #10: 0.0 s
+sphere.stp #10: 0.0 s
+spline_revolve.stp #10: 0.1 s
+torus.stp #10: 0.0 s
+nist_ctc_01_asme1_rd.stp #13: 0.4 s
+nist_ctc_03_asme1_rc.stp #13: 0.2 s
+nist_ctc_04_asme1_rd.stp #14149: 3.2 s
+nist_ctc_05_asme1_rd.stp #6603: 1.4 s
+nist_ftc_06_asme1_rd.stp #13: 0.3 s
+nist_ftc_07_asme1_rd.stp #7830: 1.4 s
+nist_ftc_08_asme1_rc.stp #7969: 1.5 s
+nist_ftc_09_asme1_rd.stp #5785: 0.1 s
+nist_ftc_10_asme1_rb.stp #6468: 1.5 s
+nist_ftc_11_asme1_rb.stp #199: 0.0 s
+ok
+test kicads_1428_bodies_check_as_occt_judges_them ... ok
+test kicads_shared_edge_bodies_check_in_time ... Package_DirectFET.3dshapes/DirectFET_ST.step: 20.2 s, 2964089 units
+Capacitor_THT.3dshapes/CP_Radial_Tantal_D8.0mm_P2.50mm.step: 13.6 s, 6899558 units
+Package_DIP.3dshapes/DIP-24_W7.62mm_SMDSocket.step: 3.5 s, 6921520 units
+Converter_DCDC.3dshapes/Converter_DCDC_Murata_OKI-78SR_Vertical.step: 1.6 s, 845503 units
+ok
+test msop_8_1ep_checks_in_time ... MSOP-8-1EP: 14.0 s, 4000366 units
+ok
+test saddle_tangencies_at_shared_vertices_check ... ok
+test tangent_pairs_pass_on_the_face_that_keeps_off ... ok
+test the_wurth_inductors_union_refuses_in_bounded_time ... L_Wurth_WE-HCFT-2012: 12.2 s
+ok
+test vertex_touching_pairs_are_traced_before_searched_apart ... ftc_10: 1549305 units
+ok
+test vorons_molex_body_heals_and_checks ... molex: healed in 5.6 s
+ok
+
+test result: ok. 18 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 231.98s
+
+== ryustep defeature (RYUKEI_BARS=1):  00:27:05 up 21:47,  0 users,  load average: 1.26, 1.54, 1.09
+corpus in /home/stonelyd/_work/ryucad/ryucad/target/corpus
+   Compiling ryustep v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryustep)
+    Finished `release` profile [optimized] target(s) in 0.99s
+     Running tests/defeature.rs (target/release/deps/defeature-82c91009fe8bdc6e)
+
+running 2 tests
+test imported_bodies_lose_their_small_blends ... nist_ctc_01_asme1_rd.stp #0: 3 blends deleted, 139 faces to 136, in 0.17 s
+nist_ctc_03_asme1_rc.stp #0: 3 blends deleted, 139 faces to 136, in 0.13 s
+nist_ctc_04_asme1_rd.stp #0: 3 blends deleted, 517 faces to 514, in 0.96 s
+nist_ctc_05_asme1_rd.stp #0: 3 blends deleted, 208 faces to 205, in 20.82 s
+nist_ftc_06_asme1_rd.stp #0: 3 blends deleted, 144 faces to 141, in 0.25 s
+nist_ftc_07_asme1_rd.stp #0: 87 blends, refused Uncertain { at: Name(02a3b1aa34183a9dd7836253dbe2ee9f) } in 7.62 s
+nist_ftc_08_asme1_rc.stp #0: 33 blends deleted, 270 faces to 237, in 1.66 s
+nist_ftc_09_asme1_rd.stp #0: 11 blends deleted, 158 faces to 143, in 0.42 s
+nist_ftc_10_asme1_rb.stp #0: 86 blends, refused HealAmbiguous { face: Name(b627be14b81d24ae0e3096a265199e3c) } in 7.31 s
+nist_ftc_11_asme1_rb.stp #0: no blend under 2 mm
+assembly.stp #0: no blend under 2 mm
+assembly.stp #1: no blend under 2 mm
+box_ap203.stp #0: no blend under 2 mm
+box_ap214.stp #0: no blend under 2 mm
+box_ap242.stp #0: no blend under 2 mm
+box_inch.stp #0: no blend under 2 mm
+cavity.stp #0: no blend under 2 mm
+colour_assembly.stp #0: no blend under 2 mm
+colours.stp #0: no blend under 2 mm
+colours.stp #1: no blend under 2 mm
+cone.stp #0: no blend under 2 mm
+cylinder.stp #0: no blend under 2 mm
+elliptic_prism.stp #0: no blend under 2 mm
+material.stp #0: no blend under 2 mm
+nurbs_cylinder.stp #0: no blend under 2 mm
+plate_hole.stp #0: no blend under 2 mm
+sphere.stp #0: no blend under 2 mm
+spline_revolve.stp #0: no blend under 2 mm
+torus.stp #0: no blend under 2 mm
+7 bodies defeatured, 2 refused, 0 past the deadline, 20 with no small blend
+ok
+test pinned_bodies_defeature ... NIST-PMI-STEP-Files/nist_ctc_05_asme1_ap242-e1.stp #1177: 3 blends deleted, 156 faces to 153 in 3.16 s
+NIST-PMI-STEP-Files/nist_ftc_06_asme1_ap242-e2.stp #2155: 3 blends deleted, 187 faces to 184 in 0.35 s
+NIST-PMI-STEP-Files/nist_ftc_07_asme1_ap242-e2.stp #13541: 87 blends, refused Uncertain { at: Name(49d0545c7a4c7c0f788709ae7bd4ec17) } in 2.31 s
+NIST-PMI-STEP-Files/nist_ftc_08_asme1_ap242-e2.stp #1711: 33 blends deleted, 247 faces to 211 in 4.25 s
+NIST-PMI-STEP-Files/nist_ftc_09_asme1_ap242-e1.stp #6016: 11 blends, refused GapNotHealed { face: Name(6be7a5e14e4f613aad9c21e4235cb1a7) } in 11.22 s
+NIST-PMI-STEP-Files/nist_ftc_10_asme1_ap242-e2.stp #17967: 86 blends, refused HealAmbiguous { face: Name(8b55af6c9434cf9602e85b25b10f0842) } in 13.82 s
+NIST-PMI-STEP-Files/nist_ftc_11_asme1_ap242-e2.stp #466: 10 blends, refused Uncertain { at: Name(05591ef9b7453a3a94a346638d8802ec) } in 1.60 s
+NIST-PMI-STEP-Files/nist_stc_06_asme1_ap242-e3.stp #5079: 3 blends deleted, 144 faces to 141 in 0.26 s
+NIST-PMI-STEP-Files/nist_stc_07_asme1_ap242-e3.stp #11020: 87 blends, refused Uncertain { at: Name(0d6bd515454c8de9cd31b9115670b0fb) } in 4.51 s
+NIST-PMI-STEP-Files/nist_stc_08_asme1_ap242-e3.stp #1781: 33 blends deleted, 270 faces to 236 in 2.57 s
+NIST-PMI-STEP-Files/nist_stc_09_asme1_ap242-e3.stp #4622: 7 blends deleted, 125 faces to 118 in 0.42 s
+NIST-PMI-STEP-Files/nist_stc_10_asme1_ap242-e2.stp #3044: 100 blends, refused HealAmbiguous { face: Name(110f9ca8b0256b9fb5fc2df108276213) } in 9.42 s
+NIST-PMI-STEP-Files/AP203 geometry only/nist_ctc_01_asme1_rd.stp #13: 3 blends deleted, 139 faces to 136 in 0.16 s
+NIST-PMI-STEP-Files/AP203 geometry only/nist_ctc_02_asme1_rc.stp #20754: 3 blends deleted, 663 faces to 660 in 6.50 s
+NIST-PMI-STEP-Files/AP203 geometry only/nist_ctc_03_asme1_rc.stp #13: 3 blends deleted, 139 faces to 136 in 0.13 s
+NIST-PMI-STEP-Files/AP203 geometry only/nist_ctc_04_asme1_rd.stp #14149: 3 blends deleted, 517 faces to 514 in 0.81 s
+NIST-PMI-STEP-Files/AP203 geometry only/nist_ctc_05_asme1_rd.stp #6603: 3 blends deleted, 208 faces to 205 in 17.05 s
+NIST-PMI-STEP-Files/AP203 geometry only/nist_ftc_06_asme1_rd.stp #13: 3 blends deleted, 144 faces to 141 in 0.24 s
+NIST-PMI-STEP-Files/AP203 geometry only/nist_ftc_07_asme1_rd.stp #7830: 87 blends, refused Uncertain { at: Name(02a3b1aa34183a9dd7836253dbe2ee9f) } in 7.62 s
+NIST-PMI-STEP-Files/AP203 geometry only/nist_ftc_08_asme1_rc.stp #7969: 33 blends deleted, 270 faces to 237 in 1.66 s
+NIST-PMI-STEP-Files/AP203 geometry only/nist_ftc_09_asme1_rd.stp #5785: 11 blends deleted, 158 faces to 143 in 0.42 s
+NIST-PMI-STEP-Files/AP203 geometry only/nist_ftc_10_asme1_rb.stp #6468: 86 blends, refused HealAmbiguous { face: Name(b627be14b81d24ae0e3096a265199e3c) } in 7.11 s
+NIST-PMI-STEP-Files/AP203 with PMI/nist_ctc_01_asme1_ap203.stp #148: 3 blends deleted, 139 faces to 136 in 0.17 s
+NIST-PMI-STEP-Files/AP203 with PMI/nist_ctc_02_asme1_ap203.stp #295: 3 blends deleted, 487 faces to 484 in 1.63 s
+NIST-PMI-STEP-Files/AP203 with PMI/nist_ctc_03_asme1_ap203.stp #154: 3 blends deleted, 139 faces to 136 in 0.13 s
+NIST-PMI-STEP-Files/AP203 with PMI/nist_ctc_04_asme1_ap203.stp #559: 3 blends deleted, 405 faces to 402 in 0.56 s
+NIST-PMI-STEP-Files/AP203 with PMI/nist_ctc_05_asme1_ap203.stp #91: 3 blends deleted, 156 faces to 153 in 2.51 s
+occt/linkrods.step #11: 8 blends, refused Uncertain { at: Name(756ee0b8c1aab4b0dd94ae17f52a248c) } in 19.93 s
+pinned corpus: 19 defeatured, 9 refused, 0 past the deadline, 5 with no blend under 2 mm, in 128.9 s
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 10 filtered out; finished in 168.98s
+
+== ryustep mass (RYUKEI_BARS=1):  00:29:57 up 21:50,  0 users,  load average: 1.30, 1.45, 1.13
+KiCad corpus in target/kicad
+   Compiling ryustep v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryustep)
+    Finished `release` profile [optimized] target(s) in 0.46s
+     Running tests/mass.rs (target/release/deps/mass-7bd971993a97b79d)
+
+running 2 tests
+test smolhaj_body_5_weighs_in_bit_for_bit ... Smolhaj body 5: mass 19.22 s, Bounded { value: 2.142340501647174e-6, bound: 3.8340781540240637e-8 }, area Bounded { value: 0.002160448098681901, bound: 5.225879978971496e-5 }
+
+thread 'smolhaj_body_5_weighs_in_bit_for_bit' (2867779) panicked at crates/ryustep/tests/mass.rs:142:5:
+assertion `left == right` failed
+  left: (4522168884742543866, 4495882723581909619)
+ right: (4522168884720195785, 4495882719372391177)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+test the_corpus_weighs_in_under_the_mark ... nist_ctc_01_asme1_rd.stp #13: 0.13 s, 1.4642817647778408e-2 m³ ± 2.943775310858324e-6, OCCT 1.4642823557384423e-2
+nist_ctc_03_asme1_rc.stp #13: 0.10 s, 3.3193826114102346e-4 m³ ± 5.090518030025329e-7, OCCT 3.319382721181821e-4
+nist_ctc_04_asme1_rd.stp #14149: 0.70 s, 1.751908790994043e-2 m³ ± 3.522239908032649e-6, OCCT 1.751908770382275e-2
+nist_ctc_05_asme1_rd.stp #6603: 0.58 s, 1.2694912348344575e-2 m³ ± 2.0427453560009533e-5, OCCT 1.2694921730095678e-2
+nist_ftc_06_asme1_rd.stp #13: 0.59 s, 3.323546070918186e-3 m³ ± 4.4213336235427547e-7, OCCT 3.323546070780539e-3
+nist_ftc_07_asme1_rd.stp #7830: 0.59 s, 1.7262471100702812e-3 m³ ± 7.26927382158324e-7, OCCT 1.7262475791699167e-3
+nist_ftc_08_asme1_rc.stp #7969: 0.27 s, 5.035921751676943e-4 m³ ± 1.7160205396966467e-7, OCCT 5.035921753531928e-4
+nist_ftc_09_asme1_rd.stp #5785: 0.17 s, 1.3644510482466044e-4 m³ ± 1.8990075302846946e-8, OCCT 1.3644510482466174e-4
+nist_ftc_10_asme1_rb.stp #6468: 0.69 s, 1.8831802382943122e-4 m³ ± 2.758556420201308e-7, OCCT 1.883180666989932e-4
+nist_ftc_11_asme1_rb.stp #199: 0.34 s, 5.129386136422597e-6 m³ ± 3.387615962331975e-9, OCCT 5.12938613642268e-6
+ok
+
+failures:
+
+failures:
+    smolhaj_body_5_weighs_in_bit_for_bit
+
+test result: FAILED. 1 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 35.38s
+
+error: test failed, to rerun pass `-p ryustep --test mass`
+== ryustep reference (RYUCAD_BARS=1):  00:30:33 up 21:51,  0 users,  load average: 1.16, 1.40, 1.12
+   Compiling ryustep v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryustep)
+    Finished `release` profile [optimized] target(s) in 0.56s
+     Running tests/reference.rs (target/release/deps/reference-b65e692403a2ea70)
+
+running 2 tests
+test every_body_builds_and_meshes_as_a_reference ... nist_ctc_01_asme1_rd.stp #13: 139 faces, 0 split, 0 dropped, 0 unmeshed, 0.010 s
+nist_ctc_03_asme1_rc.stp #13: 139 faces, 0 split, 0 dropped, 0 unmeshed, 0.010 s
+nist_ctc_04_asme1_rd.stp #14149: 517 faces, 0 split, 0 dropped, 0 unmeshed, 0.041 s
+nist_ctc_04_asme1_rd.stp #14185: 1 faces, 0 split, 0 dropped, 0 unmeshed, 0.000 s
+nist_ctc_05_asme1_rd.stp #6603: 208 faces, 0 split, 0 dropped, 0 unmeshed, 0.105 s
+nist_ctc_05_asme1_rd.stp #6604: 1 faces, 0 split, 0 dropped, 0 unmeshed, 0.000 s
+nist_ftc_06_asme1_rd.stp #13: 144 faces, 0 split, 0 dropped, 0 unmeshed, 0.010 s
+nist_ftc_07_asme1_rd.stp #7830: 269 faces, 0 split, 0 dropped, 0 unmeshed, 0.246 s
+nist_ftc_08_asme1_rc.stp #7969: 270 faces, 0 split, 0 dropped, 0 unmeshed, 0.019 s
+nist_ftc_09_asme1_rd.stp #5785: 158 faces, 0 split, 0 dropped, 0 unmeshed, 0.012 s
+nist_ftc_10_asme1_rb.stp #6468: 214 faces, 0 split, 0 dropped, 0 unmeshed, 0.040 s
+nist_ftc_11_asme1_rb.stp #199: 6 faces, 0 split, 0 dropped, 0 unmeshed, 0.000 s
+assembly.stp #40: 6 faces, 0 split, 0 dropped, 0 unmeshed, 0.000 s
+assembly.stp #394: 3 faces, 0 split, 0 dropped, 0 unmeshed, 0.000 s
+box_ap203.stp #10: 6 faces, 0 split, 0 dropped, 0 unmeshed, 0.000 s
+box_ap214.stp #10: 6 faces, 0 split, 0 dropped, 0 unmeshed, 0.000 s
+box_ap242.stp #10: 6 faces, 0 split, 0 dropped, 0 unmeshed, 0.000 s
+box_inch.stp #10: 6 faces, 0 split, 0 dropped, 0 unmeshed, 0.000 s
+cavity.stp #10: 12 faces, 0 split, 0 dropped, 0 unmeshed, 0.001 s
+colour_assembly.stp #36: 6 faces, 0 split, 0 dropped, 0 unmeshed, 0.000 s
+colours.stp #10: 6 faces, 0 split, 0 dropped, 0 unmeshed, 0.000 s
+colours.stp #358: 3 faces, 0 split, 0 dropped, 0 unmeshed, 0.000 s
+cone.stp #10: 3 faces, 0 split, 0 dropped, 0 unmeshed, 0.000 s
+cylinder.stp #10: 3 faces, 0 split, 0 dropped, 0 unmeshed, 0.000 s
+elliptic_prism.stp #10: 3 faces, 0 split, 0 dropped, 0 unmeshed, 0.000 s
+material.stp #10: 6 faces, 0 split, 0 dropped, 0 unmeshed, 0.000 s
+nurbs_cylinder.stp #10: 3 faces, 0 split, 0 dropped, 0 unmeshed, 0.002 s
+plate_hole.stp #10: 7 faces, 0 split, 0 dropped, 0 unmeshed, 0.000 s
+sphere.stp #10: 1 faces, 0 split, 0 dropped, 0 unmeshed, 0.000 s
+spline_revolve.stp #10: 5 faces, 0 split, 0 dropped, 0 unmeshed, 0.001 s
+torus.stp #10: 1 faces, 0 split, 0 dropped, 0 unmeshed, 0.000 s
+references built in 0.50 s on one thread
+ok
+test references_keep_the_face_names_healing_gives ... ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 1.73s
+
+== ryupdm api (RYUCAD_BARS=1):  00:30:35 up 21:51,  0 users,  load average: 1.15, 1.40, 1.12
+   Compiling libc v0.2.190
+   Compiling regex-automata v0.4.18
+   Compiling scopeguard v1.2.0
+   Compiling parking_lot_core v0.9.12
+   Compiling smallvec v1.16.3
+   Compiling lock_api v0.4.14
+   Compiling bytes v1.12.1
+   Compiling getrandom v0.4.3
+   Compiling tinyvec v1.13.3
+   Compiling bstr v1.13.1
+   Compiling unicode-normalization v0.1.26
+   Compiling gix-error v0.5.1
+   Compiling parking_lot v0.12.5
+   Compiling gix-trace v0.3.0
+   Compiling once_cell v1.21.4
+   Compiling gix-validate v0.13.0
+   Compiling prodash v31.0.1
+   Compiling gix-utils v0.5.1
+   Compiling gix-path v0.14.0
+   Compiling byteorder v1.5.0
+   Compiling heapless v0.8.0
+   Compiling faster-hex v0.10.1
+   Compiling hash32 v0.3.1
+   Compiling same-file v1.0.6
+   Compiling stable_deref_trait v1.2.1
+   Compiling rustix v1.1.5
+   Compiling walkdir v2.5.0
+   Compiling gix-parallel v0.50.0
+   Compiling gix-fs v0.24.0
+   Compiling gix-quote v0.10.0
+   Compiling jiff-core v0.1.1
+   Compiling sha1dc v0.1.5
+   Compiling foldhash v0.2.0
+   Compiling hashbrown v0.14.5
+   Compiling gix-hash v0.28.0
+   Compiling jiff v0.2.38
+   Compiling equivalent v1.0.3
+   Compiling allocator-api2 v0.2.21
+   Compiling tempfile v3.27.0
+   Compiling dashmap v6.2.1
+   Compiling gix-command v0.12.0
+   Compiling gix-tempfile v26.0.0
+   Compiling hashbrown v0.17.1
+   Compiling gix-hashtable v0.18.0
+   Compiling proc-macro2 v1.0.107
+   Compiling memmap2 v0.9.11
+   Compiling quote v1.0.47
+   Compiling unicode-ident v1.0.27
+   Compiling gix-chunk v0.10.0
+   Compiling nonempty v0.12.0
+   Compiling gix-lock v26.0.0
+   Compiling rustversion v1.0.23
+   Compiling gix-commitgraph v0.41.0
+   Compiling gix-glob v0.29.0
+   Compiling gix-date v0.18.0
+   Compiling gix-actor v0.44.0
+   Compiling gix-config-value v0.21.0
+   Compiling gix-object v0.66.0
+   Compiling version_check v0.9.5
+   Compiling unicode-bom v2.0.3
+   Compiling generic-array v0.14.7
+   Compiling gix-revwalk v0.37.0
+   Compiling gix-sec v0.16.0
+   Compiling serde_core v1.0.229
+   Compiling percent-encoding v2.3.2
+   Compiling syn v2.0.119
+   Compiling typenum v1.20.1
+   Compiling zmij v1.0.23
+   Compiling zeroize v1.9.1
+   Compiling gix-url v0.40.0
+   Compiling gix-attributes v0.37.0
+   Compiling gix-ref v0.69.0
+   Compiling syn v3.0.9
+   Compiling ring v0.17.14
+   Compiling cfg_aliases v0.2.2
+   Compiling serde_json v1.0.154
+   Compiling serde v1.0.229
+   Compiling crc32fast v1.5.2
+   Compiling nix v0.31.3
+   Compiling serde_derive v1.0.229
+   Compiling encoding_rs v0.8.42
+   Compiling gix-prompt v0.19.0
+   Compiling hashbrown v0.16.1
+   Compiling gix-packetline v0.24.0
+   Compiling zlib-rs v0.6.8
+   Compiling semver v1.0.28
+   Compiling inotify-sys v0.1.8
+   Compiling rustc_version v0.4.1
+   Compiling clru v0.6.3
+   Compiling gix-credentials v0.42.0
+   Compiling gix-zlib v0.3.0
+   Compiling crypto-common v0.1.7
+   Compiling block-buffer v0.10.4
+   Compiling rustls-pki-types v1.15.1
+   Compiling gix-traverse v0.63.0
+   Compiling gix-refspec v0.47.0
+   Compiling gix-bitmap v0.6.0
+   Compiling filetime v0.2.29
+   Compiling getrandom v0.2.17
+   Compiling simdutf8 v0.1.5
+   Compiling httparse v1.10.1
+   Compiling base64 v0.22.1
+   Compiling untrusted v0.9.0
+   Compiling multiversion_no_op v1.0.0
+   Compiling subtle v2.6.1
+   Compiling gix-index v0.57.0
+   Compiling gix-transport v0.61.0
+   Compiling digest v0.10.7
+   Compiling gix-pack v0.76.0
+   Compiling ryu-doc v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-doc)
+   Compiling curve25519-dalek v4.1.3
+   Compiling gix-config v0.62.0
+   Compiling gix-pathspec v0.22.0
+   Compiling gix-macros v0.2.0
+   Compiling arc-swap v1.9.2
+   Compiling gix-negotiate v0.37.0
+   Compiling gix-ignore v0.24.0
+   Compiling gix-shallow v0.15.0
+   Compiling log v0.4.34
+   Compiling cpufeatures v0.2.17
+   Compiling doctest-file v1.1.1
+   Compiling rustls v0.23.46
+   Compiling gix-protocol v0.67.0
+   Compiling interprocess v2.4.5
+   Compiling gix-worktree v0.58.0
+   Compiling gix-odb v0.86.0
+   Compiling gix-submodule v0.36.0
+   Compiling ctrlc v3.5.2
+   Compiling inotify v0.11.5
+   Compiling rustls-webpki v0.103.16
+   Compiling gix-filter v0.36.0
+   Compiling gix-discover v0.57.0
+   Compiling curve25519-dalek-derive v0.1.1
+   Compiling gix-revision v0.51.0
+   Compiling gix-diff v0.69.0
+   Compiling http v1.5.0
+   Compiling signature v2.2.0
+   Compiling getrandom v0.3.4
+   Compiling base64 v0.23.1
+   Compiling ed25519 v2.2.3
+   Compiling gix v0.89.0
+   Compiling ureq-proto v0.6.5
+   Compiling ryu-session v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-session)
+   Compiling sha2 v0.10.9
+   Compiling webpki-roots v1.0.11
+   Compiling ryu-standards v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-standards)
+   Compiling utf8-zero v0.8.1
+   Compiling ryucad-doc v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad-doc)
+   Compiling ureq v3.5.0
+   Compiling ryu-git v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-git)
+   Compiling ed25519-dalek v2.2.0
+   Compiling regex-lite v0.1.9
+   Compiling ryupdm v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryupdm)
+    Finished `release` profile [optimized] target(s) in 44.43s
+     Running tests/api.rs (target/release/deps/api-c33079d2442fd875)
+
+running 1 test
+test where_used_over_a_hundred_released_assemblies_is_quick ... where-used over 100 released assemblies: cold 18.6 ms, read 1.1 ms
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 0.83s
+
+== ryucad bar (RYUCAD_BARS=1):  00:31:20 up 21:51,  0 users,  load average: 2.47, 1.73, 1.25
+   Compiling smallvec v1.16.3
+   Compiling getrandom v0.4.3
+   Compiling syn v3.0.9
+   Compiling simd-adler32 v0.3.10
+   Compiling parking_lot_core v0.9.12
+   Compiling tempfile v3.27.0
+   Compiling typenum v1.20.1
+   Compiling parking_lot v0.12.5
+   Compiling prodash v31.0.1
+   Compiling dashmap v6.2.1
+   Compiling gix-utils v0.5.1
+   Compiling log v0.4.34
+   Compiling gix-fs v0.24.0
+   Compiling gix-quote v0.10.0
+   Compiling gix-hash v0.28.0
+   Compiling gix-command v0.12.0
+   Compiling gix-tempfile v26.0.0
+   Compiling gix-hashtable v0.18.0
+   Compiling gix-lock v26.0.0
+   Compiling gix-object v0.66.0
+   Compiling gix-commitgraph v0.41.0
+   Compiling gix-glob v0.29.0
+   Compiling gix-config-value v0.21.0
+   Compiling gix-revwalk v0.37.0
+   Compiling bytemuck_derive v1.12.1
+   Compiling serde_derive v1.0.229
+   Compiling gix-url v0.40.0
+   Compiling bytemuck v1.25.2
+   Compiling gix-attributes v0.37.0
+   Compiling serde v1.0.229
+   Compiling gix-ref v0.69.0
+   Compiling ryu-doc v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-doc)
+   Compiling generic-array v0.14.7
+   Compiling gix-prompt v0.19.0
+   Compiling miniz_oxide v0.8.9
+   Compiling hybrid-array v0.4.15
+   Compiling gix-credentials v0.42.0
+   Compiling gix-traverse v0.63.0
+   Compiling gix-refspec v0.47.0
+   Compiling miniz_oxide v0.9.1
+   Compiling base64 v0.23.1
+   Compiling anstyle v1.0.14
+   Compiling gix-transport v0.61.0
+   Compiling gix-index v0.57.0
+   Compiling flate2 v1.1.10
+   Compiling gix-pack v0.76.0
+   Compiling block-buffer v0.10.4
+   Compiling crypto-common v0.1.7
+   Compiling gix-config v0.62.0
+   Compiling gix-pathspec v0.22.0
+   Compiling font-types v0.12.7
+   Compiling gix-negotiate v0.37.0
+   Compiling gix-ignore v0.24.0
+   Compiling gix-shallow v0.15.0
+   Compiling slotmap v1.1.1
+   Compiling float-cmp v0.9.0
+   Compiling utf8parse v0.2.2
+   Compiling anstyle-parse v1.0.0
+   Compiling strict-num v0.1.1
+   Compiling gix-protocol v0.67.0
+   Compiling gix-worktree v0.58.0
+   Compiling gix-odb v0.86.0
+   Compiling read-fonts v0.41.0
+   Compiling gix-submodule v0.36.0
+   Compiling digest v0.10.7
+   Compiling gix-filter v0.36.0
+   Compiling block-buffer v0.12.1
+   Compiling crypto-common v0.2.2
+   Compiling gix-discover v0.57.0
+   Compiling gix-revision v0.51.0
+   Compiling gix-diff v0.69.0
+   Compiling polycool v0.4.0
+   Compiling const-oid v0.10.2
+   Compiling is_terminal_polyfill v1.70.2
+   Compiling colorchoice v1.0.5
+   Compiling anstyle-query v1.1.5
+   Compiling arrayref v0.3.9
+   Compiling anstream v1.0.0
+   Compiling tiny-skia-path v0.12.0
+   Compiling digest v0.11.3
+   Compiling ureq-proto v0.6.5
+   Compiling kurbo v0.13.1
+   Compiling gix v0.89.0
+   Compiling rustls v0.23.46
+   Compiling ryu-session v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-session)
+   Compiling fdeflate v0.3.7
+   Compiling libmimalloc-sys v0.1.49
+   Compiling terminal_size v0.4.4
+   Compiling siphasher v1.0.4
+   Compiling heck v0.5.0
+   Compiling clap_lex v1.1.1
+   Compiling cfg-if v1.0.5
+   Compiling cpufeatures v0.3.1
+   Compiling strsim v0.11.1
+   Compiling ureq v3.5.0
+   Compiling clap_builder v4.6.7
+   Compiling sha2 v0.11.1
+   Compiling ryu-draw v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-draw)
+   Compiling clap_derive v4.6.7
+   Compiling svgtypes v0.16.1
+   Compiling png v0.18.1
+   Compiling curve25519-dalek v4.1.3
+   Compiling fontdb v0.24.0
+   Compiling ryu-git v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-git)
+   Compiling sha2 v0.10.9
+   Compiling skrifa v0.44.0
+   Compiling harfrust v0.12.0
+   Compiling simplecss v0.2.2
+   Compiling roxmltree v0.21.2
+   Compiling data-url v0.3.2
+   Compiling pico-args v0.5.0
+   Compiling xmlwriter v0.1.0
+   Compiling unicode-script v0.5.8
+   Compiling imagesize v0.15.0
+   Compiling unicode-vo v0.1.0
+   Compiling unicode-bidi v0.3.18
+   Compiling usvg v0.49.0
+   Compiling ryucad-doc v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad-doc)
+   Compiling ed25519-dalek v2.2.0
+   Compiling tiny-skia v0.12.0
+   Compiling clap v4.6.7
+   Compiling ryucad v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad)
+   Compiling ryusketch v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryusketch)
+   Compiling tar v0.4.46
+   Compiling rgb v0.8.53
+   Compiling wait-timeout v0.2.1
+   Compiling lz4_flex v0.14.0
+   Compiling predicates-core v1.0.10
+   Compiling ryuformats v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryuformats)
+   Compiling resvg v0.49.0
+   Compiling ryueda-parts v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryueda-parts)
+   Compiling ryumate v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryumate)
+   Compiling ryupdm v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryupdm)
+   Compiling mimalloc v0.1.52
+   Compiling ryu-review v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-review)
+   Compiling ryufield v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryufield)
+   Compiling ryu-mcad v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-mcad)
+   Compiling zip v2.6.1
+   Compiling termtree v0.5.1
+   Compiling font8x8 v0.3.1
+   Compiling bumpalo v3.20.3
+   Compiling difflib v0.4.0
+   Compiling assert_cmd v2.2.2
+   Compiling predicates v3.1.4
+   Compiling zopfli v0.8.4
+   Compiling rusty-fork v0.3.1
+   Compiling predicates-tree v1.0.13
+   Compiling divan-macros v0.1.21
+   Compiling rand v0.10.3
+   Compiling indexmap v2.14.2
+   Compiling condtype v1.3.0
+   Compiling proptest v1.12.0
+   Compiling divan v0.1.21
+    Finished `release` profile [optimized] target(s) in 2m 11s
+     Running tests/bar.rs (target/release/deps/bar-593c57ed4bcdc3c0)
+
+running 1 test
+test a_1000_hole_pattern_rebuilds_within_twice_ryukeis_own_boolean ... 1000 holes, one thread, linux x86_64 with 10 cores: ryucad 549 ms; ryukei 556 ms flush, 488 ms out of both faces; ryukei units 40006 flush, 36006 out
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.56s
+
+== ryucad sheet_metal_flat_bar (RYUCAD_BARS=1):  00:33:37 up 21:54,  0 users,  load average: 3.22, 2.37, 1.56
+   Compiling ryucad v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad)
+    Finished `release` profile [optimized] target(s) in 1.57s
+     Running tests/sheet_metal_flat_bar.rs (target/release/deps/sheet_metal_flat_bar-da116b112672e388)
+
+running 1 test
+test the_bar ... the enclosure: ryucad cold 8.57 s, the kernel's own 6.47 s (1.32 times); DXF 0.018 s, 69878 bytes; refolded and drilled, DXF 0.451 s, 3603508 bytes
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 18.96s
+
+== ryucad forms_bar (RYUCAD_BARS=1):  00:33:57 up 21:54,  0 users,  load average: 2.59, 2.28, 1.54
+   Compiling ryucad v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad)
+    Finished `release` profile [optimized] target(s) in 1.54s
+     Running tests/forms_bar.rs (target/release/deps/forms_bar-502cb207bd4d0618)
+
+running 2 tests
+test the_300_mm_bead_bar ... the 300 mm bead rebuilt cold on one thread in 0.807 s
+ok
+test the_forms_bar ... forms bar: ryucad cold 13.699 s, the kernel's own 12.525 s (ratio 1.09, bar 1.5), warm flat.get 0.003 s (bar 0.5 s)
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 33.27s
+
+== ryucad drawing_bar (RYUCAD_BARS=1):  00:34:32 up 21:55,  0 users,  load average: 2.17, 2.21, 1.55
+   Compiling ryucad v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad)
+    Finished `release` profile [optimized] target(s) in 1.52s
+     Running tests/drawing_bar.rs (target/release/deps/drawing_bar-0f5255fcd1de82c2)
+
+running 1 test
+test the_1000_hole_plates_drawing_builds_within_its_bars ... the 1,000-hole plate's standard drawing, one thread, linux x86_64 with 10 cores: cold 49.87 s against ryukei's own views 49.65 s (31210 pieces; 1.00 times), warm 0.089 s, PDF 0.081 s (878449 bytes)
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 100.13s
+
+== ryucad assembly_bar (RYUCAD_BARS=1):  00:36:14 up 21:56,  0 users,  load average: 1.70, 2.02, 1.55
+   Compiling ryucad v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad)
+    Finished `release` profile [optimized] target(s) in 2.52s
+     Running tests/assembly_bar.rs (target/release/deps/assembly_bar-56b5f89d00a800cf)
+
+running 8 tests
+test a_batch_solves_the_assembly_once_per_op ... ignored, a measurement for plan 31.C: --ignored --nocapture
+test a_cold_daemon_over_a_warm_cache_answers_within_two_seconds ... a cold daemon's rebuild of 1,001 occurrences, on linux x86_64, 10 cores, Intel(R) Core(TM) Ultra 7 265KF: 146 ms filling the cache, 145 ms over it; then 3 ms a `part list`
+ok
+test a_thousand_mates_solve_held_and_jostled ... 1,000 mates over 1,001 occurrences of 20 parts, on linux x86_64, 10 cores, Intel(R) Core(TM) Ultra 7 265KF: held 42.8 ms, jostled 66.1 ms
+ok
+test a_thousand_pins_from_a_dependency_give_their_bom_as_fast_as_their_own ... flat BOM of 1,001 occurrences of 20 parts, on linux x86_64, 10 cores, Intel(R) Core(TM) Ultra 7 265KF: their own 2.2 ms, from a dependency 2.6 ms
+ok
+test a_thousand_pins_from_a_dependency_rebuild_as_fast_as_their_own ... 1,000 mates over 1,001 occurrences of 20 parts, on linux x86_64, 10 cores, Intel(R) Core(TM) Ultra 7 265KF: their own 42.5 ms, from a dependency 44.7 ms
+ok
+test a_thousand_pins_give_their_bom_and_where_used_within_fifty_ms ... BOM of 1,001 occurrences of 20 parts, on linux x86_64, 10 cores, Intel(R) Core(TM) Ultra 7 265KF: flat 2.1 ms, where-used 1.8 ms
+ok
+test one_pin_moved_checks_a_twentieth_of_the_pairs ... interference since a commit, one pin of 1,001 occurrences moved, on linux x86_64, 10 cores, Intel(R) Core(TM) Ultra 7 265KF: 1 of 1000 pairs examined
+ok
+test where_used_over_ten_checkouts_of_a_hundred_releases_within_a_second ... where-used over 10 checkouts of 100 released assemblies, on linux x86_64, 10 cores, Intel(R) Core(TM) Ultra 7 265KF: 109 ms cold
+ok
+
+test result: ok. 7 passed; 0 failed; 1 ignored; 0 measured; 0 filtered out; finished in 3.86s
+
+== ryucad fastener_bar (RYUCAD_BARS=1):  00:36:20 up 21:56,  0 users,  load average: 1.80, 2.04, 1.56
+   Compiling ryucad v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad)
+    Finished `release` profile [optimized] target(s) in 1.53s
+     Running tests/fastener_bar.rs (target/release/deps/fastener_bar-85076b957391aa8a)
+
+running 2 tests
+test a_thousand_joints_list_and_check_warm_within_their_bars ... fasteners.list cold: 3.154 s (linux x86_64 with 10 cores)
+fasteners.list warm: 0.0117 s, fasteners.check warm: 0.0111 s (linux x86_64 with 10 cores)
+ok
+test a_thousand_joints_place_as_one_write_within_their_bars ... fasteners.place --all (patterned): 0.016 s (linux x86_64 with 10 cores)
+fasteners.place --all --no-pattern (100 stacks, 300 instances): 7.591 s (linux x86_64 with 10 cores)
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 16.36s
+
+== ryucad motion_bar (RYUCAD_BARS=1):  00:36:38 up 21:57,  0 users,  load average: 1.85, 2.03, 1.57
+   Compiling ryucad v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad)
+    Finished `release` profile [optimized] target(s) in 1.52s
+     Running tests/motion_bar.rs (target/release/deps/motion_bar-b1a9f8ee6ad588a8)
+
+running 2 tests
+test a_thousand_pins_one_revolute_swept_over_101_steps ... one revolute of 1,000 mates over 101 steps, on linux x86_64, 10 cores, Intel(R) Core(TM) Ultra 7 265KF: 28.0 ms
+ok
+test nine_layer_twists_sweep_with_interference_cold_and_warm ... nine layer twists of 13 steps over 27 occurrences, with interference, on linux x86_64, 10 cores, Intel(R) Core(TM) Ultra 7 265KF: cold 0.63 s, warm 1.4 ms
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.89s
+
+== ryucad step_bar (RYUCAD_BARS=1):  00:36:41 up 21:57,  0 users,  load average: 1.86, 2.03, 1.57
+   Compiling ryucad v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad)
+    Finished `release` profile [optimized] target(s) in 1.69s
+     Running tests/step_bar.rs (target/release/deps/step_bar-55b96dedb4f4e155)
+
+running 4 tests
+test properties_add_at_most_five_percent_to_opening ... properties: 1601 products read; open 0.45 s, properties 0.010 s (+2.3%)
+ok
+test styles_add_at_most_five_percent_to_opening ... styles: 4250 styled items; open 0.44 s, styles 0.008 s (+1.9%)
+ok
+test the_census_adds_at_most_five_percent_to_reading ... census: 1771869 instances; parse and decode 0.35 s, with the census 0.35 s (-0.3%); census 37.8 MB beside the file's 142.5 MB
+ok
+test the_race_imports_rebuilds_and_exports_within_its_bars ... 1600 parts placed 3 times (142.5 MB), on linux x86_64, 10 cores, Intel(R) Core(TM) Ultra 7 265KF: ryustep read 5.7 s, wrote 0.9 s; import 6.2 s; a cold daemon's rebuild 5.1 s (0.90 times the read), over the warm cache 0.77 s; export 1.0 s (1.14 times the write)
+at 1 mm and 15 deg, 20964900 triangles: usdc 37.0 s (36.83 times the STEP export, 1044.9 MB); 3MF 40.6 s from the meshes usdc made (40.48 times, 329.1 MB)
+ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 170.66s
+
+== ryucad reference_bar (RYUCAD_BARS=1):  00:39:33 up 22:00,  0 users,  load average: 4.35, 3.85, 2.40
+corpus in /home/stonelyd/_work/ryucad/ryucad/target/corpus
+   Compiling ryucad v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad)
+    Finished `release` profile [optimized] target(s) in 1.43s
+     Running tests/reference_bar.rs (target/release/deps/reference_bar-71013c29ca15a9bc)
+
+running 2 tests
+test the_committed_corpus_imports_as_references_under_a_second ...   nist_ctc_01_asme1_rd.stp: 0.017 s
+  nist_ctc_03_asme1_rc.stp: 0.017 s
+  nist_ctc_04_asme1_rd.stp: 0.048 s
+  nist_ctc_05_asme1_rd.stp: 0.106 s
+  nist_ftc_06_asme1_rd.stp: 0.013 s
+  nist_ftc_07_asme1_rd.stp: 0.242 s
+  nist_ftc_08_asme1_rc.stp: 0.022 s
+  nist_ftc_09_asme1_rd.stp: 0.014 s
+  nist_ftc_10_asme1_rb.stp: 0.038 s
+  nist_ftc_11_asme1_rb.stp: 0.002 s
+reference_bar: 12 bodies of 10 files in 0.520 s, one thread
+ok
+test the_switchwire_imports_as_references_under_5_minutes ... switchwire: 470 parts, 1181 bodies, 0 refused, in 7.9 s
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 1 filtered out; finished in 8.49s
+
+== ryucad hole_bar (RYUCAD_BARS=1):  00:39:45 up 22:00,  0 users,  load average: 4.67, 3.94, 2.45
+   Compiling ryucad v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad)
+    Finished `release` profile [optimized] target(s) in 2.48s
+     Running tests/hole_bar.rs (target/release/deps/hole_bar-16f1e52f1d181009)
+
+running 4 tests
+test a_10000_place_fill_clips_within_half_a_second ... a 10,000-place fill clipped, one thread, linux x86_64 with 10 cores: 41 ms
+ok
+test a_tapped_1000_hole_plate_rebuilds_within_1_1_times_a_plain_one ... 1000 holes, one thread, linux x86_64 with 10 cores: tapped M6 558 ms, plain ⌀5 556 ms (1.003×)
+ok
+test holes_answer_within_50_ms_warm_on_the_1000_hole_plate ... holes on 1000 holes, one thread, linux x86_64 with 10 cores: 35.4 ms warm (103 ms cold)
+ok
+test thin_walls_add_at_most_a_tenth_to_check_of_the_1000_hole_plate ... check of the 1,000-hole plate on linux x86_64 with 10 cores: thin walls off 1.37 s, on 1.37 s
+ok
+
+test result: ok. 4 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 9.97s
+
+== ryucad script_bar (RYUCAD_BARS=1):  00:39:57 up 22:00,  0 users,  load average: 4.26, 3.88, 2.45
+   Compiling ryucad v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad)
+    Finished `release` profile [optimized] target(s) in 0.74s
+     Running tests/script_bar.rs (target/release/deps/script_bar-bbddcbe298128779)
+
+running 1 test
+test a_build_script_rebuilds_810s_project ... #810's project (56 parts, 209 instances, 922 single requests), on linux x86_64, 10 cores: from scratch 0.25 s, again 0.07 s, one constant 0.08 s, the review round 0.09 s
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.72s
+
+== ryucad fuzz_regressions (RYUCAD_BARS=1):  00:39:59 up 22:00,  0 users,  load average: 4.00, 3.83, 2.44
+   Compiling ryucad v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad)
+    Finished `release` profile [optimized] target(s) in 1.21s
+     Running tests/fuzz_regressions.rs (target/release/deps/fuzz_regressions-f1c418779720661d)
+
+running 6 tests
+test a_feature_seed_277051ee_rebuilds_quickly ... 277051ee: 0.3 s
+ok
+test a_feature_seed_e5a86bea_rebuilds_quickly ... e5a86bea: 1.4 s
+ok
+test a_form_seed_is_refused_or_builds_clean ... ok
+test a_spotface_as_wide_as_its_near_chamfer_is_refused ... ok
+test the_loft_851_stops_soon_after_a_cancel ... whole rebuild 0.35 s
+cancel at 0.02 s: stopped 0.001 s later
+cancel at 0.04 s: stopped 0.001 s later
+cancel at 0.06 s: stopped 0.001 s later
+cancel at 0.08 s: stopped 0.001 s later
+cancel at 0.10 s: stopped 0.004 s later
+cancel at 0.12 s: stopped 0.001 s later
+cancel at 0.14 s: stopped 0.005 s later
+cancel at 0.16 s: stopped 0.000 s later
+cancel at 0.18 s: stopped 0.004 s later
+cancel at 0.21 s: stopped 0.005 s later
+cancel at 0.23 s: stopped 0.004 s later
+cancel at 0.25 s: stopped 0.002 s later
+cancel at 0.27 s: stopped 0.005 s later
+cancel at 0.29 s: stopped 0.006 s later
+cancel at 0.31 s: stopped 0.007 s later
+cancel at 0.33 s: stopped 0.001 s later
+ok
+test the_revolute_mate_769_finds_its_interference ... asm: 4 interferences, 0 unchecked, at 0.0 s
+sub: 4 interferences, 0 unchecked, at 0.0 s
+ok
+
+test result: ok. 6 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 4.92s
+
+== ryucad shared_meshes (RYUCAD_BARS=1):  00:40:05 up 22:00,  0 users,  load average: 4.08, 3.85, 2.45
+   Compiling ryucad v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad)
+    Finished `release` profile [optimized] target(s) in 1.94s
+     Running tests/shared_meshes.rs (target/release/deps/shared_meshes-8d87a74cd609ac85)
+
+running 1 test
+test a_board_of_forty_components_placed_a_thousand_times_meshes_forty ... shared-mesh bar on linux x86_64, 10 cores, Intel(R) Core(TM) Ultra 7 265KF: 1000 placements of 40 components, 4811250 triangles; flattened 0.242 s (40 meshes made), per product 0.150 s (40 made), 1.61 times
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 6 filtered out; finished in 25.09s
+
+== ryucad pcba_bar (RYUCAD_BARS=1):  00:40:32 up 22:01,  0 users,  load average: 3.31, 3.68, 2.44
+   Compiling ryucad v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad)
+    Finished `release` profile [optimized] target(s) in 1.49s
+     Running tests/pcba_bar.rs (target/release/deps/pcba_bar-a791c4ab2296280a)
+
+running 2 tests
+test a_2000_hole_blank_builds_alone ... linux x86_64 with 10 cores: the 2,000-hole blank built in 0.06 s
+ok
+test the_scale_pcba_imports_cold_and_updates_warm ... linux x86_64 with 10 cores: the 5,000-part PCBA imported cold in 0.40 s
+linux x86_64 with 10 cores: one part moved, updated warm in 0.25 s
+ok
+
+test result: ok. 2 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 0.80s
+
+== ryucad fields (RYUFIELD_BARS=1):  00:40:34 up 22:01,  0 users,  load average: 3.20, 3.65, 2.43
+   Compiling ryucad v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad)
+    Finished `release` profile [optimized] target(s) in 1.92s
+     Running tests/fields.rs (target/release/deps/fields-39aa1a5b548e2f2a)
+
+running 1 test
+test the_field_rebuild_bar ... field rebuild: median 0.02 ms
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 3 filtered out; finished in 0.02s
+
+== ryucad infill_bar (RYUFIELD_BARS=1):  00:40:36 up 22:01,  0 users,  load average: 3.20, 3.65, 2.43
+   Compiling ryucad v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad)
+    Finished `release` profile [optimized] target(s) in 2.47s
+     Running tests/infill_bar.rs (target/release/deps/infill_bar-a60c992988ad7ffc)
+
+running 1 test
+test the_infill_brackets_bars ... part rebuild: first 47.7 ms, median 13.9 ms
+field rebuild: median 9.4 µs
+classify: 0.63 s, 1404730 leaves
+3mf: cold 12.5 s, warm 0.72 s, peak 1.44 GiB, [{"chord":0.00002,"feature":"infill","part":"bracket","resolution":0.0002,"rev":"working","triangles":479022,"unresolved":0}]
+ok
+
+test result: ok. 1 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out; finished in 58.34s
+
+== ryucad-app script_burst (RYUCAD_BARS=1):  00:41:37 up 22:02,  0 users,  load average: 2.49, 3.40, 2.43
+   Compiling serde_core v1.0.229
+   Compiling serde v1.0.229
+   Compiling syn v3.0.9
+   Compiling rustix v1.1.5
+   Compiling linux-raw-sys v0.12.1
+   Compiling syn v2.0.119
+   Compiling num-traits v0.2.19
+   Compiling libloading v0.8.9
+   Compiling pkg-config v0.3.34
+   Compiling wayland-sys v0.31.11
+   Compiling dlib v0.5.3
+   Compiling pin-project-lite v0.2.17
+   Compiling serde_derive v1.0.229
+   Compiling bytemuck_derive v1.12.1
+   Compiling bytemuck v1.25.2
+   Compiling tempfile v3.27.0
+   Compiling wayland-backend v0.3.17
+   Compiling winnow v1.0.4
+   Compiling thiserror v2.0.21
+   Compiling unicode-ident v1.0.27
+   Compiling either v1.19.0
+   Compiling smallvec v1.16.3
+   Compiling thiserror-impl v2.0.21
+   Compiling memchr v2.8.3
+   Compiling parking_lot_core v0.9.12
+   Compiling parking_lot v0.12.5
+   Compiling dashmap v6.2.1
+   Compiling prodash v31.0.1
+   Compiling equivalent v1.0.3
+   Compiling hashbrown v0.17.1
+   Compiling gix-utils v0.5.1
+   Compiling downcast-rs v1.2.1
+   Compiling scoped-tls v1.0.1
+   Compiling gix-fs v0.24.0
+   Compiling gix-quote v0.10.0
+   Compiling gix-hash v0.28.0
+   Compiling gix-command v0.12.0
+   Compiling gix-tempfile v26.0.0
+   Compiling indexmap v2.14.2
+   Compiling quick-xml v0.41.0
+   Compiling toml_parser v1.1.5+spec-1.1.0
+   Compiling polling v3.11.0
+   Compiling toml_datetime v1.1.2+spec-1.1.0
+   Compiling wayland-client v0.31.15
+   Compiling enumflags2_derive v0.7.12
+   Compiling toml_edit v0.25.17+spec-1.1.0
+   Compiling gix-hashtable v0.18.0
+   Compiling wayland-scanner v0.31.11
+   Compiling zvariant_utils v4.2.0
+   Compiling parking v2.2.1
+   Compiling slab v0.4.12
+   Compiling gix-object v0.66.0
+   Compiling proc-macro-crate v3.5.0
+   Compiling zerocopy v0.8.63
+   Compiling futures-core v0.3.34
+   Compiling zvariant_derive v5.15.1
+   Compiling zerocopy-derive v0.8.63
+   Compiling rayon v1.12.0
+   Compiling proc-macro2 v1.0.107
+   Compiling wayland-protocols v0.32.13
+   Compiling tracing-attributes v0.1.31
+   Compiling uuid v1.28.0
+   Compiling tracing-core v0.1.36
+   Compiling quote v1.0.47
+   Compiling futures-io v0.3.34
+   Compiling tracing v0.1.44
+   Compiling event-listener v5.4.2
+   Compiling enumflags2 v0.7.12
+   Compiling zcheapstr v1.1.0
+   Compiling concurrent-queue v2.5.0
+   Compiling endi v1.1.1
+   Compiling static_assertions v1.1.0
+   Compiling zvariant v5.15.1
+   Compiling kurbo v0.13.1
+   Compiling event-listener-strategy v0.5.4
+   Compiling futures-lite v2.6.1
+   Compiling zbus_names v4.3.5
+   Compiling font-types v0.12.7
+   Compiling async-io v2.6.0
+   Compiling read-fonts v0.41.0
+   Compiling gix-lock v26.0.0
+   Compiling enumn v0.1.14
+   Compiling errno v0.3.14
+   Compiling ttf-parser v0.25.1
+   Compiling raw-window-handle v0.6.2
+   Compiling async-task v4.7.1
+   Compiling signal-hook-registry v1.4.8
+   Compiling accesskit v0.25.1
+   Compiling gix-commitgraph v0.41.0
+   Compiling wayland-protocols-wlr v0.3.12
+   Compiling async-channel v2.5.0
+   Compiling gix-glob v0.29.0
+   Compiling gix-config-value v0.21.0
+   Compiling ahash v0.8.12
+   Compiling profiling v1.0.18
+   Compiling rustix v0.38.44
+   Compiling thiserror v1.0.69
+   Compiling atomic-waker v1.1.2
+   Compiling unicode-width v0.2.2
+   Compiling piper v0.2.5
+   Compiling gix-revwalk v0.37.0
+   Compiling serde_json v1.0.154
+   Compiling async-signal v0.2.14
+   Compiling harfrust v0.12.0
+   Compiling skrifa v0.44.0
+   Compiling zbus_xml v5.2.1
+   Compiling async-lock v3.4.2
+   Compiling color v0.3.3
+   Compiling thiserror-impl v1.0.69
+   Compiling euclid v0.22.14
+   Compiling xkeysym v0.2.1
+   Compiling linux-raw-sys v0.4.15
+   Compiling xcursor v0.3.11
+   Compiling linebender_resource_handle v0.1.1
+   Compiling rustc-hash v1.1.0
+   Compiling cursor-icon v1.2.0
+   Compiling wayland-csd-frame v0.3.0
+   Compiling naga-types v30.0.1
+   Compiling peniko v0.6.1
+   Compiling wayland-cursor v0.31.14
+   Compiling guillotiere v0.7.0
+   Compiling async-process v2.5.0
+   Compiling zbus-lockstep v0.5.2
+   Compiling blocking v1.7.0
+   Compiling async-executor v1.14.0
+   Compiling zbus_macros v5.19.0
+   Compiling async-broadcast v0.7.2
+   Compiling ordered-stream v0.2.0
+   Compiling async-trait v0.1.92
+   Compiling serde_repr v0.1.21
+   Compiling async-recursion v1.2.0
+   Compiling naga v30.0.1
+   Compiling num-integer v0.1.47
+   Compiling fearless_simd v0.4.1
+   Compiling unicode-general-category v1.1.0
+   Compiling hex v0.4.3
+   Compiling siphasher v1.0.4
+   Compiling ash v0.38.0+1.3.281
+   Compiling bit-vec v0.9.1
+   Compiling zbus v5.19.0
+   Compiling bit-set v0.10.0
+   Compiling phf_shared v0.14.0
+   Compiling num-bigint v0.4.8
+   Compiling zbus-lockstep-macros v0.5.2
+   Compiling calloop v0.13.0
+   Compiling vello_common v0.2.0
+   Compiling ryu-doc v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-doc)
+   Compiling codespan-reporting v0.13.1
+   Compiling gix-attributes v0.37.0
+   Compiling gix-ref v0.69.0
+   Compiling half v2.7.1
+   Compiling gix-url v0.40.0
+   Compiling emath v0.37.0
+   Compiling spirv v0.4.0+sdk-1.4.341.0
+   Compiling smithay-client-toolkit v0.19.2
+   Compiling khronos-egl v6.0.0
+   Compiling fastrand v2.5.0
+   Compiling phf_generator v0.14.0
+   Compiling ecolor v0.37.0
+   Compiling atspi-common v0.13.0
+   Compiling vello_cpu v0.2.0
+   Compiling calloop-wayland-source v0.3.0
+   Compiling wgpu-types v30.0.1
+   Compiling gix-prompt v0.19.0
+   Compiling owned_ttf_parser v0.25.1
+   Compiling tiny-skia-path v0.11.4
+   Compiling gethostname v1.1.0
+   Compiling wgpu-hal v30.0.1
+   Compiling x11-dl v2.21.0
+   Compiling unicode-segmentation v1.13.3
+   Compiling as-raw-xcb-connection v1.0.1
+   Compiling presser v0.3.1
+   Compiling nohash-hasher v0.2.0
+   Compiling foldhash v0.1.5
+   Compiling epaint_default_fonts v0.37.0
+   Compiling unicode-properties v0.1.4
+   Compiling self_cell v1.3.0
+   Compiling ab_glyph_rasterizer v0.1.10
+   Compiling x11rb-protocol v0.13.2
+   Compiling gpu-allocator v0.28.0
+   Compiling ab_glyph v0.2.32
+   Compiling epaint v0.37.0
+   Compiling hashbrown v0.15.5
+   Compiling tiny-skia v0.11.4
+   Compiling x11rb v0.13.2
+   Compiling gix-credentials v0.42.0
+   Compiling wgpu-naga-bridge v30.0.1
+   Compiling phf_macros v0.14.0
+   Compiling ryukei v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryukei)
+   Compiling gix-traverse v0.63.0
+   Compiling accesskit_consumer v0.39.1
+   Compiling gix-refspec v0.47.0
+   Compiling itertools v0.15.0
+   Compiling winit v0.30.13
+   Compiling ordered-float v5.5.0
+   Compiling glow v0.17.0
+   Compiling fixedbitset v0.5.7
+   Compiling renderdoc-sys v1.1.0
+   Compiling pxfm v0.1.30
+   Compiling gix-index v0.57.0
+   Compiling moxcms v0.8.1
+   Compiling gix-transport v0.61.0
+   Compiling petgraph v0.8.3
+   Compiling egui v0.37.0
+   Compiling gix-pack v0.76.0
+   Compiling phf v0.14.0
+   Compiling sctk-adwaita v0.10.1
+   Compiling atspi-proxies v0.13.0
+   Compiling gix-config v0.62.0
+   Compiling gix-pathspec v0.22.0
+   Compiling xkbcommon-dl v0.4.2
+   Compiling gix-negotiate v0.37.0
+   Compiling gix-ignore v0.24.0
+   Compiling gix-shallow v0.15.0
+   Compiling wayland-protocols-plasma v0.3.12
+   Compiling calloop v0.14.5
+   Compiling gix-macros v0.2.0
+   Compiling futures-macro v0.3.34
+   Compiling wgpu-core v30.0.1
+   Compiling nom v8.0.0
+   Compiling futures-task v0.3.34
+   Compiling byteorder-lite v0.1.0
+   Compiling smol_str v0.2.2
+   Compiling litrs v1.0.1
+   Compiling dpi v0.1.2
+   Compiling smithay-client-toolkit v0.20.0
+   Compiling document-features v0.2.12
+   Compiling image v0.25.10
+   Compiling futures-util v0.3.34
+   Compiling tree_magic_mini v3.2.2
+   Compiling gix-protocol v0.67.0
+   Compiling calloop-wayland-source v0.4.1
+   Compiling gix-worktree v0.58.0
+   Compiling gix-odb v0.86.0
+   Compiling gix-submodule v0.36.0
+   Compiling atspi v0.29.0
+   Compiling ryu-session v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-session)
+   Compiling accesskit_atspi_common v0.21.0
+   Compiling wgpu-core-deps-windows-linux-android v30.0.1
+   Compiling gix-filter v0.36.0
+   Compiling gix-discover v0.57.0
+   Compiling gix-revision v0.51.0
+   Compiling wayland-protocols-experimental v20250721.0.1
+   Compiling wayland-protocols-misc v0.3.12
+   Compiling gix-diff v0.69.0
+   Compiling wgpu v30.0.1
+   Compiling os_pipe v1.2.3
+   Compiling wl-clipboard-rs v0.9.4
+   Compiling gix v0.89.0
+   Compiling accesskit_unix v0.24.0
+   Compiling tiny-skia-path v0.12.0
+   Compiling terminal_size v0.4.4
+   Compiling curve25519-dalek-derive v0.1.1
+   Compiling web-time v1.1.0
+   Compiling clap_builder v4.6.7
+   Compiling clap_derive v4.6.7
+   Compiling curve25519-dalek v4.1.3
+   Compiling ryu-draw v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-draw)
+   Compiling accesskit_winit v0.34.1
+   Compiling smithay-clipboard v0.7.3
+   Compiling ryu-git v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-git)
+   Compiling arboard v3.7.0
+   Compiling type-map v0.5.1
+   Compiling svgtypes v0.16.1
+   Compiling usvg v0.49.0
+   Compiling ryucad-doc v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad-doc)
+   Compiling egui-wgpu v0.37.0
+   Compiling ed25519-dalek v2.2.0
+   Compiling egui-winit v0.37.0
+   Compiling clap v4.6.7
+   Compiling ryucad v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad)
+   Compiling tiny-skia v0.12.0
+   Compiling ryusketch v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryusketch)
+   Compiling num-rational v0.4.2
+   Compiling ryu-part21 v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-part21)
+   Compiling rgb v0.8.53
+   Compiling rfd v0.17.2
+   Compiling pollster v1.0.1
+   Compiling anyhow v1.0.104
+   Compiling eframe v0.37.0
+   Compiling ryuformats v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryuformats)
+   Compiling resvg v0.49.0
+   Compiling ryustep v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryustep)
+   Compiling ryukei-testkit v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryukei-testkit)
+   Compiling ryumate v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryumate)
+   Compiling ryueda-parts v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryueda-parts)
+   Compiling ryupdm v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryupdm)
+   Compiling ryu-review v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-review)
+   Compiling egui_tiles v0.18.0
+   Compiling ryufield v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryufield)
+   Compiling ryu-mcad v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-mcad)
+   Compiling is-docker v0.2.0
+   Compiling lazy_static v1.5.1
+   Compiling pollster v0.4.0
+   Compiling colored v2.2.0
+   Compiling is-wsl v0.4.0
+   Compiling ryu-app v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-app)
+   Compiling getopts v0.2.24
+   Compiling serde_spanned v1.1.2
+   Compiling toml v1.1.8+spec-1.1.0
+   Compiling dify v0.8.0
+   Compiling open v5.4.4
+   Compiling kittest v0.5.0
+   Compiling divan-macros v0.1.21
+   Compiling divan v0.1.21
+   Compiling egui_kittest v0.37.0
+   Compiling ryucad-app v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad-app)
+    Finished `release` profile [optimized] target(s) in 4m 17s
+     Running tests/script_burst.rs (target/release/deps/script_burst-ed39defd0154547b)
+
+running 1 test
+test a_window_costs_a_script_little ... round 1 of 3
+   Compiling gix-utils v0.5.1
+   Compiling num-traits v0.2.19
+   Compiling clap_builder v4.6.7
+   Compiling ryucad-doc v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad-doc)
+   Compiling gix-fs v0.24.0
+   Compiling gix-quote v0.10.0
+   Compiling gix-hash v0.28.0
+   Compiling gix-command v0.12.0
+   Compiling gix-tempfile v26.0.0
+   Compiling gix-hashtable v0.18.0
+   Compiling gix-object v0.66.0
+   Compiling gix-lock v26.0.0
+   Compiling gix-commitgraph v0.41.0
+   Compiling gix-glob v0.29.0
+   Compiling gix-config-value v0.21.0
+   Compiling gix-revwalk v0.37.0
+   Compiling gix-attributes v0.37.0
+   Compiling gix-ref v0.69.0
+   Compiling gix-url v0.40.0
+   Compiling gix-prompt v0.19.0
+   Compiling num-integer v0.1.47
+   Compiling gix-credentials v0.42.0
+   Compiling num-bigint v0.4.8
+   Compiling gix-traverse v0.63.0
+   Compiling gix-refspec v0.47.0
+   Compiling gix-index v0.57.0
+   Compiling ryukei v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryukei)
+   Compiling gix-transport v0.61.0
+   Compiling gix-config v0.62.0
+   Compiling gix-pathspec v0.22.0
+   Compiling gix-negotiate v0.37.0
+   Compiling gix-ignore v0.24.0
+   Compiling gix-pack v0.76.0
+   Compiling gix-shallow v0.15.0
+   Compiling gix-protocol v0.67.0
+   Compiling gix-odb v0.86.0
+   Compiling gix-worktree v0.58.0
+   Compiling gix-submodule v0.36.0
+   Compiling gix-discover v0.57.0
+   Compiling gix-filter v0.36.0
+   Compiling gix-revision v0.51.0
+   Compiling gix-diff v0.69.0
+   Compiling gix v0.89.0
+   Compiling clap v4.6.7
+   Compiling ryu-mcad v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-mcad)
+   Compiling ryu-git v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-git)
+   Compiling ryu-review v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryu-review)
+   Compiling ryupdm v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryupdm)
+   Compiling ryusketch v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryusketch)
+   Compiling ryumate v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryumate)
+   Compiling ryuformats v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryuformats)
+   Compiling ryustep v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryustep)
+   Compiling ryufield v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryufield)
+   Compiling ryucad v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad)
+    Finished `release` profile [optimized] target(s) in 2m 36s
+{"ok":true,"result":{"config":{"diff.ryucad.textconv":"'/home/stonelyd/_work/ryucad/ryucad/target/release/ryucad' git textconv","merge.renames":"false","merge.ryucad.driver":"'/home/stonelyd/_work/ryucad/ryucad/target/release/ryucad' git merge-driver %O %A %B %P","merge.ryucad.name":"ryucad"},"hooks":{"pre-commit":{"path":"/home/stonelyd/_work/ryucad/ryucad/target/tmp/script_burst-ed39defd0154547b/.git/hooks/pre-commit","status":"installed"},"pre-merge-commit":{"path":"/home/stonelyd/_work/ryucad/ryucad/target/tmp/script_burst-ed39defd0154547b/.git/hooks/pre-merge-commit","status":"installed"}},"scope":"local"},"warnings":[]}
+#849 on linux x86_64, Intel(R) Core(TM) Ultra 7 265KF, 10 cores: through one stdio session (922 calls)
+  no subscriber: 1.40 s (1.00x)
+    feature.add: 713 requests, held 1124 ms, waited 0 ms, 713 publishes 158 ms
+    props.set: 61 requests, held 49 ms, waited 0 ms, 61 publishes 10 ms
+    sketch.edit: 28 requests, held 39 ms, waited 0 ms, 28 publishes 6 ms
+    part.create: 61 requests, held 24 ms, waited 0 ms, 61 publishes 11 ms
+    param.set: 56 requests, held 19 ms, waited 0 ms, 56 publishes 9 ms
+    session.hello: 2 requests, held 2 ms, waited 0 ms, 2 publishes 1 ms
+    materials.set: 3 requests, held 1 ms, waited 0 ms, 3 publishes 1 ms
+    part.list: 1 requests, held 0 ms, waited 0 ms, 1 publishes 0 ms
+  a watch subscriber: 1.39 s (1.00x)
+    feature.add: 713 requests, held 1129 ms, waited 7 ms, 0 publishes 0 ms
+    props.set: 61 requests, held 48 ms, waited 0 ms, 0 publishes 0 ms
+    sketch.edit: 28 requests, held 46 ms, waited 0 ms, 0 publishes 0 ms
+    part.create: 61 requests, held 19 ms, waited 0 ms, 0 publishes 0 ms
+    param.set: 56 requests, held 9 ms, waited 0 ms, 0 publishes 0 ms
+    daemon.publish: 0 requests, held 0 ms, waited 0 ms, 2 publishes 8 ms
+    session.hello: 3 requests, held 2 ms, waited 0 ms, 2 publishes 1 ms
+    materials.set: 3 requests, held 2 ms, waited 1 ms, 0 publishes 0 ms
+    part.list: 1 requests, held 0 ms, waited 0 ms, 1 publishes 0 ms
+  a window's workspace: 3.05 s (2.18x)
+    feature.add: 713 requests, held 2321 ms, waited 31 ms, 0 publishes 0 ms
+    sketch.edit: 28 requests, held 427 ms, waited 0 ms, 0 publishes 0 ms
+    props.set: 61 requests, held 55 ms, waited 20 ms, 0 publishes 0 ms
+    daemon.publish: 0 requests, held 0 ms, waited 0 ms, 3 publishes 22 ms
+    part.create: 61 requests, held 16 ms, waited 1 ms, 0 publishes 0 ms
+    param.set: 56 requests, held 16 ms, waited 1 ms, 0 publishes 0 ms
+    mesh.get: 54 requests, held 15 ms, waited 294 ms, 0 publishes 0 ms
+    holes.list: 59 requests, held 14 ms, waited 163 ms, 0 publishes 0 ms
+    sketch.get: 28 requests, held 8 ms, waited 104 ms, 0 publishes 0 ms
+    rebuild: 2 requests, held 6 ms, waited 3 ms, 0 publishes 0 ms
+    session.hello: 5 requests, held 5 ms, waited 0 ms, 4 publishes 1 ms
+    appearance.get: 5 requests, held 4 ms, waited 3 ms, 0 publishes 0 ms
+    deps.outdated: 4 requests, held 3 ms, waited 242 ms, 0 publishes 0 ms
+    materials.set: 3 requests, held 2 ms, waited 1 ms, 0 publishes 0 ms
+    deps.list: 4 requests, held 2 ms, waited 3 ms, 0 publishes 0 ms
+    branch.list: 4 requests, held 1 ms, waited 13 ms, 0 publishes 0 ms
+    part.list: 4 requests, held 1 ms, waited 5 ms, 1 publishes 0 ms
+    drawing.list: 3 requests, held 0 ms, waited 14 ms, 0 publishes 0 ms
+    pdm.config: 3 requests, held 0 ms, waited 11 ms, 0 publishes 0 ms
+    config.get: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    doctor: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    merge.status: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    release.list: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    project.info: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    participant.mode: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    annotation.list: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    measure.list: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    activity.log: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+#849 on linux x86_64, Intel(R) Core(TM) Ultra 7 265KF, 10 cores: one process a call (200 calls)
+  no subscriber: 1.35 s (1.00x)
+    feature.add: 143 requests, held 292 ms, waited 0 ms, 143 publishes 36 ms
+    session.hello: 201 requests, held 99 ms, waited 0 ms, 201 publishes 64 ms
+    props.set: 15 requests, held 16 ms, waited 0 ms, 15 publishes 3 ms
+    param.set: 16 requests, held 9 ms, waited 0 ms, 16 publishes 4 ms
+    part.create: 16 requests, held 9 ms, waited 0 ms, 16 publishes 4 ms
+    sketch.edit: 7 requests, held 9 ms, waited 0 ms, 7 publishes 2 ms
+    materials.set: 3 requests, held 1 ms, waited 0 ms, 3 publishes 1 ms
+    part.list: 1 requests, held 0 ms, waited 0 ms, 1 publishes 0 ms
+  a watch subscriber: 1.27 s (0.94x)
+    feature.add: 143 requests, held 285 ms, waited 0 ms, 0 publishes 0 ms
+    session.hello: 202 requests, held 38 ms, waited 2 ms, 2 publishes 1 ms
+    props.set: 15 requests, held 12 ms, waited 0 ms, 0 publishes 0 ms
+    sketch.edit: 7 requests, held 8 ms, waited 0 ms, 0 publishes 0 ms
+    daemon.publish: 0 requests, held 0 ms, waited 0 ms, 2 publishes 6 ms
+    part.create: 16 requests, held 5 ms, waited 0 ms, 0 publishes 0 ms
+    param.set: 16 requests, held 5 ms, waited 0 ms, 0 publishes 0 ms
+    materials.set: 3 requests, held 1 ms, waited 0 ms, 0 publishes 0 ms
+    part.list: 1 requests, held 0 ms, waited 0 ms, 1 publishes 0 ms
+  a window's workspace: 1.75 s (1.29x)
+    feature.add: 143 requests, held 761 ms, waited 0 ms, 0 publishes 0 ms
+    session.hello: 204 requests, held 39 ms, waited 1 ms, 4 publishes 1 ms
+    sketch.edit: 7 requests, held 15 ms, waited 0 ms, 0 publishes 0 ms
+    props.set: 15 requests, held 11 ms, waited 0 ms, 0 publishes 0 ms
+    param.set: 16 requests, held 11 ms, waited 0 ms, 0 publishes 0 ms
+    daemon.publish: 0 requests, held 0 ms, waited 0 ms, 2 publishes 6 ms
+    part.create: 16 requests, held 5 ms, waited 0 ms, 0 publishes 0 ms
+    mesh.get: 10 requests, held 2 ms, waited 11 ms, 0 publishes 0 ms
+    holes.list: 10 requests, held 2 ms, waited 0 ms, 0 publishes 0 ms
+    appearance.get: 4 requests, held 1 ms, waited 0 ms, 0 publishes 0 ms
+    rebuild: 1 requests, held 1 ms, waited 2 ms, 0 publishes 0 ms
+    materials.set: 3 requests, held 1 ms, waited 0 ms, 0 publishes 0 ms
+    sketch.get: 4 requests, held 1 ms, waited 0 ms, 0 publishes 0 ms
+    part.list: 3 requests, held 0 ms, waited 0 ms, 1 publishes 0 ms
+    config.get: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    branch.list: 2 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    deps.outdated: 2 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    doctor: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    merge.status: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    deps.list: 2 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    release.list: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    pdm.config: 2 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    drawing.list: 2 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    project.info: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    participant.mode: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    annotation.list: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    measure.list: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    activity.log: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+round 2 of 3
+#849 on linux x86_64, Intel(R) Core(TM) Ultra 7 265KF, 10 cores: through one stdio session (922 calls)
+  no subscriber: 2.72 s (1.00x)
+    feature.add: 713 requests, held 2265 ms, waited 0 ms, 713 publishes 178 ms
+    sketch.edit: 28 requests, held 143 ms, waited 0 ms, 28 publishes 7 ms
+    props.set: 61 requests, held 71 ms, waited 0 ms, 61 publishes 11 ms
+    part.create: 61 requests, held 36 ms, waited 0 ms, 61 publishes 12 ms
+    param.set: 56 requests, held 32 ms, waited 0 ms, 56 publishes 10 ms
+    materials.set: 3 requests, held 7 ms, waited 0 ms, 3 publishes 1 ms
+    session.hello: 2 requests, held 2 ms, waited 0 ms, 2 publishes 1 ms
+    part.list: 1 requests, held 0 ms, waited 0 ms, 1 publishes 0 ms
+  a watch subscriber: 1.98 s (0.73x)
+    feature.add: 713 requests, held 1617 ms, waited 16 ms, 0 publishes 0 ms
+    sketch.edit: 28 requests, held 106 ms, waited 0 ms, 0 publishes 0 ms
+    props.set: 61 requests, held 55 ms, waited 0 ms, 0 publishes 0 ms
+    part.create: 61 requests, held 24 ms, waited 0 ms, 0 publishes 0 ms
+    daemon.publish: 0 requests, held 0 ms, waited 0 ms, 2 publishes 16 ms
+    param.set: 56 requests, held 10 ms, waited 0 ms, 0 publishes 0 ms
+    materials.set: 3 requests, held 3 ms, waited 1 ms, 0 publishes 0 ms
+    session.hello: 3 requests, held 2 ms, waited 0 ms, 2 publishes 1 ms
+    part.list: 1 requests, held 0 ms, waited 0 ms, 1 publishes 0 ms
+  a window's workspace: 1.68 s (0.62x)
+    feature.add: 713 requests, held 1316 ms, waited 31 ms, 0 publishes 0 ms
+    props.set: 61 requests, held 61 ms, waited 1 ms, 0 publishes 0 ms
+    part.create: 61 requests, held 44 ms, waited 1 ms, 0 publishes 0 ms
+    sketch.edit: 28 requests, held 40 ms, waited 0 ms, 0 publishes 0 ms
+    materials.set: 3 requests, held 28 ms, waited 1 ms, 0 publishes 0 ms
+    param.set: 56 requests, held 16 ms, waited 0 ms, 0 publishes 0 ms
+    holes.list: 57 requests, held 12 ms, waited 142 ms, 0 publishes 0 ms
+    daemon.publish: 0 requests, held 0 ms, waited 0 ms, 2 publishes 10 ms
+    mesh.get: 10 requests, held 8 ms, waited 36 ms, 0 publishes 0 ms
+    sketch.get: 28 requests, held 6 ms, waited 72 ms, 0 publishes 0 ms
+    session.hello: 5 requests, held 5 ms, waited 0 ms, 4 publishes 1 ms
+    rebuild: 1 requests, held 3 ms, waited 2 ms, 0 publishes 0 ms
+    deps.outdated: 3 requests, held 2 ms, waited 4 ms, 0 publishes 0 ms
+    deps.list: 3 requests, held 1 ms, waited 9 ms, 0 publishes 0 ms
+    appearance.get: 4 requests, held 1 ms, waited 21 ms, 0 publishes 0 ms
+    part.list: 3 requests, held 0 ms, waited 9 ms, 1 publishes 0 ms
+    doctor: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    config.get: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    branch.list: 2 requests, held 0 ms, waited 4 ms, 0 publishes 0 ms
+    merge.status: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    pdm.config: 2 requests, held 0 ms, waited 2 ms, 0 publishes 0 ms
+    release.list: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    drawing.list: 2 requests, held 0 ms, waited 3 ms, 0 publishes 0 ms
+    view.list: 2 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    project.info: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    participant.mode: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    annotation.list: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    activity.log: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    measure.list: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+#849 on linux x86_64, Intel(R) Core(TM) Ultra 7 265KF, 10 cores: one process a call (200 calls)
+  no subscriber: 1.32 s (1.00x)
+    feature.add: 143 requests, held 227 ms, waited 0 ms, 143 publishes 36 ms
+    session.hello: 201 requests, held 102 ms, waited 0 ms, 201 publishes 64 ms
+    sketch.edit: 7 requests, held 32 ms, waited 0 ms, 7 publishes 2 ms
+    props.set: 15 requests, held 16 ms, waited 0 ms, 15 publishes 3 ms
+    part.create: 16 requests, held 8 ms, waited 0 ms, 16 publishes 4 ms
+    param.set: 16 requests, held 8 ms, waited 0 ms, 16 publishes 4 ms
+    materials.set: 3 requests, held 1 ms, waited 0 ms, 3 publishes 1 ms
+    part.list: 1 requests, held 0 ms, waited 0 ms, 1 publishes 0 ms
+  a watch subscriber: 1.29 s (0.98x)
+    feature.add: 143 requests, held 300 ms, waited 0 ms, 0 publishes 0 ms
+    session.hello: 202 requests, held 37 ms, waited 5 ms, 2 publishes 1 ms
+    props.set: 15 requests, held 11 ms, waited 0 ms, 0 publishes 0 ms
+    sketch.edit: 7 requests, held 9 ms, waited 0 ms, 0 publishes 0 ms
+    daemon.publish: 0 requests, held 0 ms, waited 0 ms, 2 publishes 6 ms
+    param.set: 16 requests, held 5 ms, waited 0 ms, 0 publishes 0 ms
+    part.create: 16 requests, held 5 ms, waited 0 ms, 0 publishes 0 ms
+    materials.set: 3 requests, held 1 ms, waited 0 ms, 0 publishes 0 ms
+    part.list: 1 requests, held 0 ms, waited 0 ms, 1 publishes 0 ms
+  a window's workspace: 1.79 s (1.35x)
+    feature.add: 143 requests, held 797 ms, waited 0 ms, 0 publishes 0 ms
+    session.hello: 204 requests, held 41 ms, waited 7 ms, 4 publishes 1 ms
+    sketch.edit: 7 requests, held 14 ms, waited 0 ms, 0 publishes 0 ms
+    mesh.get: 9 requests, held 13 ms, waited 90 ms, 0 publishes 0 ms
+    props.set: 15 requests, held 11 ms, waited 0 ms, 0 publishes 0 ms
+    part.create: 16 requests, held 5 ms, waited 0 ms, 0 publishes 0 ms
+    daemon.publish: 0 requests, held 0 ms, waited 0 ms, 2 publishes 5 ms
+    param.set: 16 requests, held 4 ms, waited 0 ms, 0 publishes 0 ms
+    holes.list: 9 requests, held 2 ms, waited 1 ms, 0 publishes 0 ms
+    appearance.get: 4 requests, held 2 ms, waited 0 ms, 0 publishes 0 ms
+    part.list: 3 requests, held 0 ms, waited 26 ms, 1 publishes 0 ms
+    sketch.get: 4 requests, held 1 ms, waited 0 ms, 0 publishes 0 ms
+    materials.set: 3 requests, held 1 ms, waited 0 ms, 0 publishes 0 ms
+    rebuild: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    branch.list: 2 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    config.get: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    doctor: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    merge.status: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    deps.outdated: 2 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    pdm.config: 2 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    deps.list: 2 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    release.list: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    project.info: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    drawing.list: 2 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    participant.mode: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    annotation.list: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    measure.list: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    activity.log: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+round 3 of 3
+#849 on linux x86_64, Intel(R) Core(TM) Ultra 7 265KF, 10 cores: through one stdio session (922 calls)
+  no subscriber: 2.80 s (1.00x)
+    feature.add: 713 requests, held 2372 ms, waited 0 ms, 713 publishes 182 ms
+    sketch.edit: 28 requests, held 108 ms, waited 0 ms, 28 publishes 7 ms
+    props.set: 61 requests, held 80 ms, waited 0 ms, 61 publishes 11 ms
+    part.create: 61 requests, held 36 ms, waited 0 ms, 61 publishes 12 ms
+    param.set: 56 requests, held 22 ms, waited 0 ms, 56 publishes 11 ms
+    materials.set: 3 requests, held 8 ms, waited 0 ms, 3 publishes 1 ms
+    session.hello: 2 requests, held 2 ms, waited 0 ms, 2 publishes 1 ms
+    part.list: 1 requests, held 0 ms, waited 0 ms, 1 publishes 0 ms
+  a watch subscriber: 3.31 s (1.19x)
+    feature.add: 713 requests, held 2895 ms, waited 20 ms, 0 publishes 0 ms
+    sketch.edit: 28 requests, held 143 ms, waited 0 ms, 0 publishes 0 ms
+    props.set: 61 requests, held 69 ms, waited 0 ms, 0 publishes 0 ms
+    daemon.publish: 0 requests, held 0 ms, waited 0 ms, 4 publishes 21 ms
+    part.create: 61 requests, held 16 ms, waited 0 ms, 0 publishes 0 ms
+    param.set: 56 requests, held 10 ms, waited 0 ms, 0 publishes 0 ms
+    materials.set: 3 requests, held 4 ms, waited 1 ms, 0 publishes 0 ms
+    session.hello: 3 requests, held 2 ms, waited 0 ms, 2 publishes 1 ms
+    part.list: 1 requests, held 0 ms, waited 0 ms, 1 publishes 0 ms
+  a window's workspace: 1.52 s (0.54x)
+    feature.add: 713 requests, held 1212 ms, waited 32 ms, 0 publishes 0 ms
+    props.set: 61 requests, held 62 ms, waited 1 ms, 0 publishes 0 ms
+    sketch.edit: 28 requests, held 32 ms, waited 0 ms, 0 publishes 0 ms
+    part.create: 61 requests, held 20 ms, waited 1 ms, 0 publishes 0 ms
+    param.set: 56 requests, held 16 ms, waited 0 ms, 0 publishes 0 ms
+    holes.list: 58 requests, held 13 ms, waited 164 ms, 0 publishes 0 ms
+    daemon.publish: 0 requests, held 0 ms, waited 0 ms, 2 publishes 9 ms
+    mesh.get: 7 requests, held 7 ms, waited 18 ms, 0 publishes 0 ms
+    sketch.get: 28 requests, held 7 ms, waited 70 ms, 0 publishes 0 ms
+    session.hello: 5 requests, held 3 ms, waited 0 ms, 4 publishes 1 ms
+    rebuild: 1 requests, held 3 ms, waited 2 ms, 0 publishes 0 ms
+    appearance.get: 4 requests, held 3 ms, waited 8 ms, 0 publishes 0 ms
+    deps.list: 2 requests, held 1 ms, waited 1 ms, 0 publishes 0 ms
+    deps.outdated: 2 requests, held 1 ms, waited 0 ms, 0 publishes 0 ms
+    part.list: 3 requests, held 1 ms, waited 1 ms, 1 publishes 0 ms
+    branch.list: 2 requests, held 1 ms, waited 5 ms, 0 publishes 0 ms
+    materials.set: 3 requests, held 0 ms, waited 1 ms, 0 publishes 0 ms
+    config.get: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    doctor: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    merge.status: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    pdm.config: 2 requests, held 0 ms, waited 3 ms, 0 publishes 0 ms
+    release.list: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    drawing.list: 2 requests, held 0 ms, waited 1 ms, 0 publishes 0 ms
+    project.info: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    participant.mode: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    annotation.list: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    measure.list: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    activity.log: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+#849 on linux x86_64, Intel(R) Core(TM) Ultra 7 265KF, 10 cores: one process a call (200 calls)
+  no subscriber: 1.93 s (1.00x)
+    feature.add: 143 requests, held 622 ms, waited 0 ms, 143 publishes 35 ms
+    sketch.edit: 7 requests, held 250 ms, waited 0 ms, 7 publishes 2 ms
+    session.hello: 201 requests, held 104 ms, waited 0 ms, 201 publishes 63 ms
+    props.set: 15 requests, held 12 ms, waited 0 ms, 15 publishes 3 ms
+    param.set: 16 requests, held 8 ms, waited 0 ms, 16 publishes 4 ms
+    part.create: 16 requests, held 8 ms, waited 0 ms, 16 publishes 3 ms
+    materials.set: 3 requests, held 1 ms, waited 0 ms, 3 publishes 1 ms
+    part.list: 1 requests, held 0 ms, waited 0 ms, 1 publishes 0 ms
+  a watch subscriber: 1.16 s (0.60x)
+    feature.add: 143 requests, held 175 ms, waited 0 ms, 0 publishes 0 ms
+    session.hello: 202 requests, held 45 ms, waited 5 ms, 2 publishes 1 ms
+    props.set: 15 requests, held 12 ms, waited 0 ms, 0 publishes 0 ms
+    sketch.edit: 7 requests, held 7 ms, waited 0 ms, 0 publishes 0 ms
+    daemon.publish: 0 requests, held 0 ms, waited 0 ms, 2 publishes 6 ms
+    param.set: 16 requests, held 6 ms, waited 0 ms, 0 publishes 0 ms
+    part.create: 16 requests, held 5 ms, waited 0 ms, 0 publishes 0 ms
+    materials.set: 3 requests, held 1 ms, waited 0 ms, 0 publishes 0 ms
+    part.list: 1 requests, held 0 ms, waited 0 ms, 1 publishes 0 ms
+  a window's workspace: 1.30 s (0.67x)
+    feature.add: 143 requests, held 321 ms, waited 0 ms, 0 publishes 0 ms
+    session.hello: 204 requests, held 37 ms, waited 1 ms, 4 publishes 1 ms
+    param.set: 16 requests, held 21 ms, waited 0 ms, 0 publishes 0 ms
+    sketch.edit: 7 requests, held 12 ms, waited 0 ms, 0 publishes 0 ms
+    props.set: 15 requests, held 11 ms, waited 0 ms, 0 publishes 0 ms
+    daemon.publish: 0 requests, held 0 ms, waited 0 ms, 2 publishes 6 ms
+    part.create: 16 requests, held 5 ms, waited 0 ms, 0 publishes 0 ms
+    mesh.get: 13 requests, held 4 ms, waited 10 ms, 0 publishes 0 ms
+    holes.list: 13 requests, held 2 ms, waited 0 ms, 0 publishes 0 ms
+    appearance.get: 4 requests, held 1 ms, waited 0 ms, 0 publishes 0 ms
+    rebuild: 1 requests, held 1 ms, waited 0 ms, 0 publishes 0 ms
+    sketch.get: 6 requests, held 1 ms, waited 0 ms, 0 publishes 0 ms
+    materials.set: 3 requests, held 1 ms, waited 0 ms, 0 publishes 0 ms
+    part.list: 3 requests, held 0 ms, waited 0 ms, 1 publishes 0 ms
+    doctor: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    config.get: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    branch.list: 2 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    merge.status: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    deps.outdated: 2 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    deps.list: 2 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    release.list: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    pdm.config: 2 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    drawing.list: 2 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    project.info: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    participant.mode: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    annotation.list: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    measure.list: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+    activity.log: 1 requests, held 0 ms, waited 0 ms, 0 publishes 0 ms
+#849 stdio: a window's runs took 2.18x, 0.62x, 0.54x the unwatched ones; median 0.62x (bar 1.25)
+#849 one process a call: a window's runs took 1.29x, 1.35x, 0.67x the unwatched ones; median 1.29x (bar 1.25)
+
+thread 'a_window_costs_a_script_little' (2912112) panicked at crates/ryucad-app/tests/script_burst.rs:486:9:
+one process a call: a window's median run took 1.29x the unwatched one (bar 1.25)
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    a_window_costs_a_script_little
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 191.09s
+
+error: test failed, to rerun pass `-p ryucad-app --test script_burst`
+== ryucad scale_bar (RYUCAD_BARS=1):  00:49:06 up 22:09,  0 users,  load average: 39.45, 30.08, 14.40
+   Compiling ryucad v0.0.0 (/home/stonelyd/_work/ryucad/ryucad/crates/ryucad)
+    Finished `release` profile [optimized] target(s) in 1m 27s
+     Running tests/scale_bar.rs (target/release/deps/scale_bar-3903b91e3a927303)
+
+running 1 test
+test the_benchmark_project_measured ... the benchmark project (10000 parts, 221 assemblies, 100000 occurrences, 97276 features, 107500 files), on linux x86_64, 10 cores, Intel(R) Core(TM) Ultra 7 265KF, 10 rayon threads:
+  generated in 3.3 s
+  a cold daemon's rebuild of the root: 32.5 s (peak 4466 MiB)
+  a daemon over the warm cache: 5.1 s (peak 4114 MiB)
+  a daemon over the warm cache: 5.0 s (peak 4099 MiB)
+  the daemon's watch: {"barrier_max_ms":0.164,"barrier_ms":0.742,"barriers":7,"full_checks":1,"last_full":"the watch started","late":0,"missed":0,"narrowed_checks":6,"watching":true,"write_checks":0} (0 full check(s) over five requests)
+  a request that builds nothing (one part's features): 2.3 ms on an open connection; every part listed: 42.6 ms on an open connection, 65 ms through the CLI
+  subscribing: 0.6 s; then a request that builds nothing: 0.1 ms on an open connection
+  one feature edited: 115 ms, heard by a subscriber after 189 ms; the next request 75 ms
+  one feature edited: 124 ms, heard by a subscriber after 190 ms; the next request 71 ms
+  one feature edited: 103 ms, heard by a subscriber after 178 ms; the next request 73 ms
+  the first edit after a warm daemon's rebuild: heard after 189 ms
+  the window's open (meshed now): the root's report in 0.7 s, every one of its 10000 bodies' coarse meshes in 5.9 s, 125 MB (peak 4863 MiB)
+  the window's open (from the cache): the root's report in 4.6 s, every one of its 10000 bodies' coarse meshes in 6.4 s, 125 MB (peak 4775 MiB)
+  interference from nothing: 129.1 s (93526 pairs)
+  interference after one move: 0.5 s
+  peak memory: 4663 MiB
+  the daemon's session: {"budget":{"evictions":6882,"fixed":{"bytes":656988896,"file_bytes":35035239,"import_bytes":40748050,"names":626793,"occurrences":300000,"opened_bytes":40748050,"verdicts":93526},"held_bytes":4093331873,"max_bytes":4294967296,"meshes_bytes":0,"parts_held":3118},"watch":{"barrier_max_ms":0.288,"barrier_ms":1.518,"barriers":9,"full_checks":2,"last_full":"the time came to check every file","late":0,"missed":0,"narrowed_checks":8,"watching":true,"write_checks":0}}
+  bar met: a daemon over the warm cache 5.0 s (bar 10.0 s)
+  bar met: a request that builds nothing 2.3 ms (bar 20.0 ms)
+  bar met: the first edit after a warm daemon's rebuild until a subscriber hears 189.0 ms (bar 300.0 ms)
+  bar met: one feature edited until a subscriber hears (the median of three) 189.0 ms (bar 300.0 ms)
+  bar MISSED: interference from nothing 129.1 s (bar 120.0 s)
+  bar met: interference after one move 0.5 s (bar 1.0 s)
+  bar met: the daemon's peak memory 4662.9 MiB (bar 4710.4 MiB)
+  bar met: the daemon's peak memory with the window open 4863.0 MiB (bar 5990.4 MiB)
+
+thread 'the_benchmark_project_measured' (2962779) panicked at crates/ryucad/tests/scale_bar.rs:207:9:
+bars missed: ["interference from nothing: 129.1 s, bar 120.0 s"]
+note: run with `RUST_BACKTRACE=1` environment variable to display a backtrace
+FAILED
+
+failures:
+
+failures:
+    the_benchmark_project_measured
+
+test result: FAILED. 0 passed; 1 failed; 0 ignored; 0 measured; 0 filtered out; finished in 236.44s
+
+error: test failed, to rerun pass `-p ryucad --test scale_bar`
+== passed:
+  ryukei sheet_metal_bar
+  ryukei corner_props
+  ryukei offsets
+  ryukei spline_blends
+  ryukei tangent_crossings
+  ryukei work
+  ryukei hidden_lines
+  ryukei fuzz_regressions
+  ryustep checks
+  ryustep defeature
+  ryustep reference
+  ryupdm api
+  ryucad bar
+  ryucad sheet_metal_flat_bar
+  ryucad forms_bar
+  ryucad drawing_bar
+  ryucad assembly_bar
+  ryucad fastener_bar
+  ryucad motion_bar
+  ryucad step_bar
+  ryucad reference_bar
+  ryucad hole_bar
+  ryucad script_bar
+  ryucad fuzz_regressions
+  ryucad shared_meshes
+  ryucad pcba_bar
+  ryucad fields
+  ryucad infill_bar
+== FAILED:
+  ryustep mass
+  NEW: smolhaj_body_5_weighs_in_bit_for_bit
+    assertion `left == right` failed
+      left: (4522168884742543866, 4495882723581909619)
+  ryucad-app script_burst
+  NEW: a_window_costs_a_script_little
+    one process a call: a window's median run took 1.29x the unwatched one (bar 1.25)
+  ryucad scale_bar
+  NEW: the_benchmark_project_measured
+    bars missed: ["interference from nothing: 129.1 s, bar 120.0 s"]
+release bars ryucad (bars) at b747f915dcb9d2c551b257b49c58336fcab5e280 — FAIL; not run, by hand: ryustep defeature (ftc_07s_and_ftc_10s_blends_are_deleted), ryustep defeature (the_refused_bodies_are_deleted_partially pinned_refused_bodies_are_deleted_partially), ryucad reference_bar (the_nucleo_board_flattens_and_a_cold_daemon_rebuilds_it_under_30_s), ryucad assembly_bar (a_batch_solves_the_assembly_once_per_op), ryukei-bench defeaturing (deleting_holes_scales), ryucad insert_bar, ryucad-app first_frame, ryucad-app frame_bar, ryucad-app frames
+##[error]Process completed with exit code 1.
+ ##[group]Run bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
+[36;1mbash scripts/own-processes.sh end "$GITHUB_WORKSPACE"[0m
+shell: /usr/bin/bash --noprofile --norc -e -o pipefail {0}
+env:
+  CRATE: ryuplm
+  TEST: bar
+  BARS: RYUPLM_BARS
+  RUNS: 5
+  ARGS: 
+  FEATURES: 
+  PRODUCT: ryucad
+  CARGO_BUILD_JOBS: 4
+  MEMORY_MIB: 16384
+##[endgroup]
+ Post job cleanup.
+[command]/usr/bin/git version
+git version 2.47.3
+Temporarily overriding HOME='/home/stonelyd/_work/_temp/4d858ac5-30a5-4bdb-b9be-63bdc8756a11' before making global git config changes
+Adding repository directory to the temporary git global config as a safe directory
+[command]/usr/bin/git config --global --add safe.directory /home/stonelyd/_work/ryucad/ryucad
+[command]/usr/bin/git config --local --name-only --get-regexp core\.sshCommand
+[command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'core\.sshCommand' && git config --local --unset-all 'core.sshCommand' || :"
+[command]/usr/bin/git config --local --name-only --get-regexp http\.https\:\/\/github\.com\/\.extraheader
+http.https://github.com/.extraheader
+[command]/usr/bin/git config --local --unset-all http.https://github.com/.extraheader
+[command]/usr/bin/git submodule foreach --recursive sh -c "git config --local --name-only --get-regexp 'http\.https\:\/\/github\.com\/\.extraheader' && git config --local --unset-all 'http.https://github.com/.extraheader' || :"
+[command]/usr/bin/git config --local --name-only --get-regexp ^includeIf\.gitdir:
+[command]/usr/bin/git submodule foreach --recursive git config --local --show-origin --name-only --get-regexp remote.origin.url
+ Cleaning up orphan processes
+##[warning]Node.js 20 is deprecated. The following actions target Node.js 20 but are being forced to run on Node.js 24: actions/checkout@v4. For more information see: https://github.blog/changelog/2025-09-19-deprecation-of-node-20-on-github-actions-runners/
