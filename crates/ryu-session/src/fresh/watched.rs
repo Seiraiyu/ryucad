@@ -2,7 +2,7 @@
 //! every product's session makes before a request (ryucad 34, design
 //! 1022), lifted from ryucad's and ryueda's sessions.
 
-use super::{Changes, Files, Stamps, Watch, WatchStats};
+use super::{Bytes, Changes, Files, Stamps, Watch, WatchStats};
 use ryu_doc::error::{Error, Result};
 use ryu_doc::source::relative;
 use std::collections::BTreeSet;
@@ -343,6 +343,15 @@ impl Fresh {
     /// than written (ryucad's capture sink).
     pub fn freeze(&mut self, files: Files) {
         self.stamps = Stamps::frozen(&self.root, files);
+        self.owed.clear();
+        self.failed = false;
+    }
+
+    /// [`Fresh::freeze`] of the files it holds with `rel`'s now `bytes`: a
+    /// capture's writes taken in one at a time, not every file stamped
+    /// again for each (issue #1931).
+    pub fn lay(&mut self, rel: &str, bytes: Bytes) {
+        self.stamps.lay(&self.root, rel, bytes);
         self.owed.clear();
         self.failed = false;
     }

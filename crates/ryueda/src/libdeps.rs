@@ -5,6 +5,7 @@ use crate::error::{Code, Error, Result};
 use crate::id::{Id, ProjectId};
 use crate::project::{Alias, LOCK, LOCK_KIND, MANIFEST, Manifest};
 use crate::session::Session;
+use ryu_doc::address;
 use ryu_doc::lock::{Lock, Locked};
 use serde_json::{Value, json};
 use std::collections::BTreeSet;
@@ -239,7 +240,13 @@ fn wanted(session: &Session, req: &crate::proto::Request) -> Option<Vec<(String,
             url: Some(url),
             path,
             ..
-        } => Some(vec![(url.clone(), vec![path.clone()])]),
+        } => {
+            address::note(url);
+            // Refused before any fetch.
+            address::password_fault(url)
+                .is_none()
+                .then(|| vec![(url.clone(), vec![path.clone()])])
+        }
         Request::LibFetch { aliases } => Some(repos(aliases)),
         Request::LibUpdate {
             aliases,
@@ -274,7 +281,7 @@ pub(crate) fn fetch_all(
         .then(|| job.begin(ryu_session::job::Phase::Fetch, "repositories", repos.len()));
     for (url, paths) in repos {
         if let Some(s) = &stage
-            && let Err(e) = s.step(|| url.clone())
+            && let Err(e) = s.step(|| address::guarded(url).0)
         {
             out.insert(url.clone(), (paths.clone(), Err(e)));
             break;
@@ -327,6 +334,12 @@ pub fn add_url(
             Error::new(Code::DependencyInvalid, "a library's URL can't be empty")
                 .with("param", "url"),
         );
+    }
+    address::note(url);
+    if let Some(why) = address::password_fault(url) {
+        return Err(Error::new(Code::DependencyInvalid, why)
+            .with("param", "url")
+            .with("url", address::guarded(url).0));
     }
     if !path.is_empty() && (!crate::project::path_ok(path) || path.split('/').any(|s| s == "..")) {
         return Err(Error::new(
@@ -392,11 +405,15 @@ pub fn add_url(
         .branches
         .get(path)
         .map(|(b, t)| json!({"release_branch": b, "tip": t}));
-    Ok(json!({
+    let mut v = json!({
         "library": {"alias": alias, "url": url, "path": path, "project": m.project},
         "fetched": {"url": url, "head": head, "branch": branch},
         "revision": session.project().revision,
-    }))
+    });
+    if let Some(e) = address::warning(url) {
+        v["warnings"] = json!([e.with("param", "url")]);
+    }
+    Ok(v)
 }
 
 /// What the daemon fetched without the lock for `url`, else a fetch now.
@@ -1014,7 +1031,8 @@ fn finding(code: Code, severity: &str, message: String, details: Value) -> Value
     json!({"code": code, "severity": severity, "source": "deps", "message": message, "details": details})
 }
 
-/// `check`'s `deps` findings for the working files: the lock's
+/// `check`'s `deps` findings for the working files: each address holding a
+/// credential (`dependency_url_credential`, a warning), the lock's
 /// (`lock_invalid`, `dependency_unlocked`, `lock_unused`), then each pin
 /// that doesn't resolve (an error, naming what to run), each obsolete one
 /// (`component_obsolete`), each older than its component's latest
@@ -1022,6 +1040,16 @@ fn finding(code: Code, severity: &str, message: String, details: Value) -> Value
 pub fn findings(session: &mut Session) -> Result<Vec<Value>> {
     let mut out = Vec::new();
     let m = session.project().manifest.clone();
+    for (alias, a) in &m.libraries {
+        if let Some(e) = a.url.as_deref().and_then(address::warning) {
+            out.push(finding(
+                e.code,
+                "warning",
+                format!("library {alias}: {}", e.message),
+                json!({"alias": alias, "path": MANIFEST, "pointer": format!("/libraries/{alias}/url")}),
+            ));
+        }
+    }
     match session.files().get(LOCK).map(|b| read_lock(b)) {
         Some(Err(e)) => out.push(finding(
             e.code,
@@ -1441,6 +1469,60 @@ pub(crate) mod tests {
         let lock = s.lock().expect("a lock written");
         assert_eq!(lock.label(&t.2, &id("r_100k"), "A").unwrap().commit, t.3);
         assert!(s.project().pinned[&("passives".into(), id("r_100k"))].is_ok());
+    }
+
+    /// #2687: an address with a user name alone is added, the answer
+    /// warning of it, and is no password.
+    #[test]
+    fn an_address_with_a_user_name_is_added_with_a_warning() {
+        use crate::project::ProjectKind;
+        use crate::project::tests::manifest;
+        let t = crate::pin::tests::foreign_library();
+        let board = t.0.path().join("board");
+        manifest(&board, ProjectKind::Design, &[]);
+        let cache = ryupdm::deps::Cache::new(t.0.path().join("cache"));
+        // As if fetched from there: no server answers this test.
+        let u = "https://s3cret-user@eda.example.invalid:8443/lib.git";
+        let got = cache.fetch(&t.1, &["lib"]).unwrap();
+        std::fs::rename(cache.path(&t.1), cache.path(u)).unwrap();
+        let pins = crate::pin::Pins::with_cache(cache);
+        let mut s = Session::open_with_pins(&board, Box::new(pins)).unwrap();
+        s.fetched = Some(Prefetched::from([(
+            u.to_owned(),
+            (vec!["lib".to_owned()], Ok(got)),
+        )]));
+        let a = add_url(&mut s, "passives", u, "lib", None).unwrap();
+        let w = &a["warnings"][0];
+        assert_eq!(w["code"], "dependency_url_credential", "{a}");
+        assert_eq!(w["details"]["param"], "url");
+        assert!(!w.to_string().contains("s3cret"), "{w}");
+        let m = &s.project().manifest;
+        assert_eq!(m.libraries[&id("passives")].url.as_deref(), Some(u));
+        // As it is sent, the whole answer keeps it back.
+        let line = ryu_session::rpc::rpc_response(json!(1), &Ok(a));
+        assert!(!line.contains("s3cret"), "{line}");
+        assert!(line.contains("https://***@eda.example.invalid:8443/lib.git"));
+    }
+
+    /// #2687: a fetch's progress names the repository without its
+    /// credential.
+    #[test]
+    fn a_fetchs_progress_masks_the_address() {
+        use ryu_session::job::Job;
+        use std::sync::{Arc, Mutex};
+        let dir = tempfile::tempdir().unwrap();
+        let u = "http://s3cret-user@127.0.0.1:1/lib.git";
+        let lines = Arc::new(Mutex::new(Vec::new()));
+        let into = Arc::clone(&lines);
+        let job = Job::new("t", "agent", "lib.fetch", Default::default())
+            .with_line(Box::new(move |v| into.lock().unwrap().push(v.clone())))
+            .unthrottled();
+        let cache = ryupdm::deps::Cache::new(dir.path());
+        let got = fetch_all(&cache, &[(u.to_owned(), vec![String::new()])], &job);
+        assert!(got[u].1.is_err());
+        let lines = lines.lock().unwrap();
+        assert_eq!(lines[0]["item"], "http://***@127.0.0.1:1/lib.git");
+        assert!(!serde_json::to_string(&*lines).unwrap().contains("s3cret"));
     }
 
     #[test]

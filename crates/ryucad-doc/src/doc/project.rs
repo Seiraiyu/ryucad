@@ -637,26 +637,7 @@ impl Project {
             // decide which parts it has (plan 31.B).
             if src.is_dir(&format!("parts/{id}"))? {
                 let mut unknown = Vec::new();
-                let scope = Scope {
-                    file: self.parameters.clone(),
-                    env: self.env.clone(),
-                    bytes: self.parameters_bytes.clone(),
-                    standards: self.hole_standards.clone(),
-                    standards_bytes: self.hole_standards_bytes.clone(),
-                };
-                let part = load_part(
-                    src,
-                    &self.manifest,
-                    self.manifest_fault.as_ref(),
-                    &self.manifest_bytes,
-                    self.lock_bytes.as_deref(),
-                    &scope,
-                    &self.imports,
-                    &self.fonts,
-                    &self.templates,
-                    id.clone(),
-                    &mut unknown,
-                )?;
+                let part = self.load_again(src, &id, &mut unknown, None)?;
                 self.parts.insert(id, part);
                 self.unknown.splice(at..at, unknown);
             } else {
@@ -664,6 +645,101 @@ impl Project {
             }
         }
         Ok(())
+    }
+
+    /// Part `id` as `src` has it now, over the rest of this project.
+    fn load_again(
+        &self,
+        src: &dyn Source,
+        id: &Id,
+        unknown: &mut Vec<String>,
+        kept: Option<&mut Pieces>,
+    ) -> Result<Part> {
+        let scope = Scope {
+            file: self.parameters.clone(),
+            env: self.env.clone(),
+            bytes: self.parameters_bytes.clone(),
+            standards: self.hole_standards.clone(),
+            standards_bytes: self.hole_standards_bytes.clone(),
+        };
+        load_part(
+            src,
+            &self.manifest,
+            self.manifest_fault.as_ref(),
+            &self.manifest_bytes,
+            self.lock_bytes.as_deref(),
+            &scope,
+            &self.imports,
+            &self.fonts,
+            &self.templates,
+            id.clone(),
+            unknown,
+            kept,
+        )
+    }
+
+    /// What part `id`'s revision hashes, read from `src`, for
+    /// [`Project::grow`]: `None` unless `src` has the part as this project
+    /// does, every one of its features an instance or a mate that reads.
+    pub fn pieces(&self, src: &dyn Source, id: &Id) -> Option<Pieces> {
+        let mut pieces = Pieces::default();
+        let part = self.load_again(src, id, &mut Vec::new(), Some(&mut pieces));
+        let part = part.ok()?;
+        let plain = part.file.is_ok()
+            && part
+                .features
+                .values()
+                .all(|f| matches!(f, Ok(Feature::Instance(_) | Feature::Mate(_))));
+        let same =
+            self.part(id).ok()?.revision == part.revision && pieces.revision() == part.revision;
+        (plain && same).then_some(pieces)
+    }
+
+    /// Takes in feature `fid`, whose new file holds `bytes`, listed last in
+    /// part `id`, whose list now holds `list` with item numbers `items`:
+    /// the part [`Project::reload_from`] would load from those files, its
+    /// revision included, without reading its other features again (#1931).
+    /// `pieces` are the part's ([`Project::pieces`]) and move with it.
+    /// `false`, with nothing changed, for a feature that changes more of
+    /// the part than its own entry: one that isn't an instance or a mate,
+    /// reads a parameter or places another project's part, or one the part
+    /// already has a file for.
+    pub fn grow(
+        &mut self,
+        id: &Id,
+        pieces: &mut Pieces,
+        (fid, bytes): (&Id, &[u8]),
+        list: &[u8],
+        items: super::files::Items,
+    ) -> bool {
+        let unit = self.manifest.default_unit;
+        let Some(part) = self.parts.get_mut(id) else {
+            return false;
+        };
+        let Ok(file) = &mut part.file else {
+            return false;
+        };
+        let Ok(v) = parse(bytes, fid.as_str()) else {
+            return false;
+        };
+        if !super::files::feature_names(&v).is_empty() || part.features.contains_key(fid) {
+            return false;
+        }
+        let feature = match Feature::from_json(&v, unit, &part.env) {
+            Ok(f @ Feature::Mate(_)) => f,
+            Ok(Feature::Instance(i)) if i.rev.project().is_none() => Feature::Instance(i),
+            _ => return false,
+        };
+        file.features.push(fid.clone());
+        file.items = items;
+        part.features.insert(fid.clone(), Ok(feature));
+        part.uses.insert(fid.clone(), BTreeSet::new());
+        pieces.0[LIST_PIECE].clear();
+        pieces.piece(LIST_PIECE, list);
+        pieces.piece(FEATURE_PIECES, fid.as_str().as_bytes());
+        pieces.piece(FEATURE_PIECES, bytes);
+        part.revision = pieces.revision();
+        true
     }
 
     pub fn part(&self, id: &Id) -> Result<&Part> {
@@ -898,6 +974,7 @@ impl Begun {
                     &self.templates,
                     id,
                     &mut unknown,
+                    None,
                 );
                 Listed::Part(Box::new(part), unknown)
             }
@@ -940,6 +1017,54 @@ impl Begun {
     }
 }
 
+/// Where a part's revision hash takes each piece ([`Pieces`]).
+const MANIFEST_PIECE: usize = 0;
+const LIST_PIECE: usize = 1;
+const OWN_PIECES: usize = 2;
+const FEATURE_PIECES: usize = 3;
+const LATER_PIECES: usize = 4;
+
+/// What a part's revision hashes, in order: the manifest, `part.json`, the
+/// part's parameters, its listed features, and everything after them. Kept
+/// by a session appending features to one assembly thousands of times
+/// ([`Project::grow`]), so an append reads and parses only what it adds
+/// (issue #1931).
+#[derive(Clone, Debug, Default, PartialEq, Eq)]
+pub struct Pieces([Vec<u8>; 5]);
+
+impl Pieces {
+    /// The revision of the part these are the pieces of.
+    pub fn revision(&self) -> String {
+        let mut h = blake3::Hasher::new();
+        for p in &self.0 {
+            h.update(p);
+        }
+        h.finalize().to_hex()[..32].to_owned()
+    }
+
+    fn piece(&mut self, at: usize, bytes: &[u8]) {
+        self.0[at].extend_from_slice(&(bytes.len() as u64).to_le_bytes());
+        self.0[at].extend_from_slice(bytes);
+    }
+}
+
+/// A part's revision as [`load_part`] hashes it, its pieces kept if asked.
+struct Hashed<'a> {
+    h: blake3::Hasher,
+    kept: Option<&'a mut Pieces>,
+    at: usize,
+}
+
+impl Hashed<'_> {
+    fn piece(&mut self, bytes: &[u8]) {
+        self.h.update(&(bytes.len() as u64).to_le_bytes());
+        self.h.update(bytes);
+        if let Some(k) = &mut self.kept {
+            k.piece(self.at, bytes);
+        }
+    }
+}
+
 #[allow(clippy::too_many_arguments)]
 fn load_part(
     src: &dyn Source,
@@ -953,15 +1078,18 @@ fn load_part(
     templates: &BTreeMap<String, TemplateFile>,
     id: Id,
     unknown: &mut Vec<String>,
+    kept: Option<&mut Pieces>,
 ) -> Result<Part> {
     let dir = join("parts", id.as_str());
     // Each piece is length-prefixed, so no two sets of files hash alike.
-    let mut hasher = blake3::Hasher::new();
-    let piece = |h: &mut blake3::Hasher, bytes: &[u8]| {
-        h.update(&(bytes.len() as u64).to_le_bytes());
-        h.update(bytes);
+    let mut hasher = Hashed {
+        h: blake3::Hasher::new(),
+        kept,
+        at: MANIFEST_PIECE,
     };
+    let piece = |h: &mut Hashed<'_>, bytes: &[u8]| h.piece(bytes);
     piece(&mut hasher, manifest_bytes);
+    hasher.at = LIST_PIECE;
     // The files that can't be read, hashed last (#2199).
     let unread = std::cell::RefCell::new(Vec::new());
     let read_own = |at: &str| -> Result<(Vec<u8>, Value)> {
@@ -978,6 +1106,7 @@ fn load_part(
         piece(&mut hasher, &bytes);
         PartFile::from_json(&v).map_err(|e| e.with("path", &part_at))
     });
+    hasher.at = OWN_PIECES;
     let mut has_parameters = false;
     let mut has_properties = false;
     let mut has_appearance = false;
@@ -1048,6 +1177,7 @@ fn load_part(
             _ => unknown.push(at),
         }
     }
+    hasher.at = FEATURE_PIECES;
     if let Ok(f) = &file {
         for fid in &f.features {
             // A listed feature with no file is an error in its place.
@@ -1069,6 +1199,7 @@ fn load_part(
             }
         }
     }
+    hasher.at = LATER_PIECES;
     // The files the listed imports read, as they are: a feature names its
     // file only by the hash it was written against, and a file replaced
     // by hand must rebuild the part. Tagged, so a part with no import
@@ -1381,7 +1512,7 @@ fn load_part(
             }
         }
     }
-    let revision = hasher.finalize().to_hex()[..32].to_owned();
+    let revision = hasher.h.finalize().to_hex()[..32].to_owned();
     // A conflicted manifest leaves no part usable.
     let file = match manifest_fault {
         Some(e) => Err(e.clone()),

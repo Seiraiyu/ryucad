@@ -958,6 +958,84 @@ mod tests {
         })
     }
 
+    /// Review of #2718: what a route keeps from copper with no net is what
+    /// DRC judges it by, for a rule scoped by a part, its footprint,
+    /// category or room too, so a fresh route never breaks one.
+    #[test]
+    fn a_fresh_route_clears_copper_with_no_net_as_drc_asks() {
+        use crate::board::testing::{MM, UM, board, rules_for_u1, scopes_of_u1};
+        use crate::board::{connect::connect, drc, file::CopperLayer, shapes::BoardShapes};
+        let (_d, p, id) = placed();
+        let mut check = drc::check(&p, &p.boards[&id]).unwrap();
+        let mut s = board(40 * MM, 20 * MM);
+        // Off the line between the pads, so one way round is shorter.
+        s.smd("r1", "1", (5 * MM, 10 * MM), (MM, MM), Some("sig"))
+            .smd("r1", "2", (35 * MM, 10 * MM), (MM, MM), Some("sig"))
+            .copper_graphic("u1", "g1", 0, (15 * MM, 9_800 * UM), (MM, MM))
+            .smd("u1", "1", (25 * MM, 9_800 * UM), (MM, MM), None);
+        s.id = "b".into();
+        check.shapes = std::sync::Arc::new(s.clone());
+        check.conn = std::sync::Arc::new(connect("b", &s));
+        let bodies = [&s.copper_graphics[0].shape, &s.pads[2].copper]
+            .map(|x| Body::of_shape(x, &BodyOptions::default()));
+        for scope in scopes_of_u1() {
+            check.rules = rules_for_u1(&scope, 1_500 * UM);
+            let w = RouteWorld::new(&check);
+            let sig = w.net("sig").unwrap();
+            let logo = (w.near(0, &probe(15 * MM, 10 * MM), 0).into_iter())
+                .find(|i| matches!(&i.key, RouteKey::Copper(Key::Graphic { .. })))
+                .unwrap();
+            for placing in [Placing::Track, Placing::Via] {
+                assert_eq!(
+                    w.need_placing(sig, placing, &logo, 0),
+                    1_500 * UM,
+                    "{scope}"
+                );
+            }
+            let ask = ryu_route::route::Ask {
+                net: sig,
+                from: Point::new(5 * MM, 10 * MM),
+                to: Point::new(35 * MM, 10 * MM),
+                layer: 0,
+                steps: vec![],
+                corners: ryu_route::leg::Corners::Deg45,
+                posture: ryu_route::leg::Posture::Straight,
+                radius: 0,
+                width: vec![150_000; w.copper_layers],
+                via_diameter: 600_000,
+                grid: super::super::routecmd::ROUTING_GRID_NM,
+                via_search: super::super::routecmd::VIA_SEARCH_NM,
+                sides: Vec::new(),
+                detour_factor: super::super::routecmd::DETOUR_FACTOR,
+                mode: ryu_route::route::Mode::Walkaround,
+                caps: ryu_route::shove::Caps::DEFAULT,
+                via_prefer: None,
+            };
+            let routed = ryu_route::route::route(&ask, &w, &w)
+                .unwrap_or_else(|e| panic!("{scope}: no route: {e:?}"));
+            let mut laid = s.clone();
+            for (i, run) in routed.runs.iter().enumerate() {
+                let pts: Vec<_> = run.pts.iter().map(|p| (p.x, p.y)).collect();
+                laid.track(&format!("t{i}"), "sig", CopperLayer::Top, run.width, &pts);
+            }
+            let judged =
+                |s: &BoardShapes| drc::clearance(&connect("b", s), &check.rules, drc::Scope::All);
+            assert!(judged(&laid).is_empty(), "{scope} {:?}", judged(&laid));
+            // The logo is kept off by the rule, not by luck.
+            let near = (laid.tracks.iter())
+                .map(|t| Body::of_shape(&t.shape, &BodyOptions::default()))
+                .filter_map(|t| measure::distance(&t, &bodies[0]).map(|d| d.nm))
+                .min()
+                .unwrap();
+            assert!(near >= 1_500 * UM, "{scope} {near}");
+            // Straight across, DRC says so.
+            let mut across = s.clone();
+            let straight = [(5 * MM, 10 * MM + 700 * UM), (35 * MM, 10 * MM + 700 * UM)];
+            across.track("t", "sig", CopperLayer::Top, 150_000, &straight);
+            assert!(!judged(&across).is_empty(), "{scope}");
+        }
+    }
+
     /// ryueda 16.E: the first pass goes round a part's courtyard, and
     /// without courtyards the same route runs straight under it.
     #[test]
