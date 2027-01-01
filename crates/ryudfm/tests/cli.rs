@@ -559,6 +559,23 @@ fn writes_are_logged_and_undone_through_the_daemon() {
     assert!(s["result"]["version"]["ryudfm"].is_string());
 }
 
+/// `daemon status`, as `ask` runs it, once the daemon isn't busy. Status
+/// never waits: while anything holds the session, if only the goodbye of a
+/// client that has just left, it answers `busy` and nothing of the
+/// session. Anything else missing from it isn't waited for.
+fn status_of(ask: impl Fn() -> (i32, Value)) -> Value {
+    let start = std::time::Instant::now();
+    loop {
+        let (code, v) = ask();
+        assert_eq!(code, 0, "{v}");
+        if v["result"]["busy"] != true {
+            return v;
+        }
+        assert!(start.elapsed().as_secs() < 10, "always busy: {v}");
+        std::thread::sleep(std::time::Duration::from_millis(20));
+    }
+}
+
 /// A daemon's session watches its project (ryucad 34.B, #1018): after the
 /// first request each checks only what events name, and a board removed
 /// from outside is gone from the next answer.
@@ -576,8 +593,7 @@ fn a_daemon_watches_its_project() {
     let (code, v) = run(&["info"]);
     assert_eq!(code, 0, "{v}");
     assert_eq!(v["result"]["boards"], json!({}), "{v}");
-    let (code, v) = run(&["daemon", "status"]);
-    assert_eq!(code, 0, "{v}");
+    let v = status_of(|| run(&["daemon", "status"]));
     let w = &v["result"]["session"]["watch"];
     assert_eq!(w["watching"], true, "{v}");
     assert_eq!(w["full_checks"], 1, "{v}");
@@ -601,8 +617,7 @@ fn ryudfm_no_watch_checks_every_file_and_says_why() {
     };
     let (code, v) = run(&["info"]);
     assert_eq!(code, 0, "{v}");
-    let (code, v) = run(&["daemon", "status"]);
-    assert_eq!(code, 0, "{v}");
+    let v = status_of(|| run(&["daemon", "status"]));
     let w = &v["result"]["session"]["watch"];
     assert_eq!(w["watching"], false, "{v}");
     assert_eq!(w["unavailable"], "RYUDFM_NO_WATCH is set", "{v}");
