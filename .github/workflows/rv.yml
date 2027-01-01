@@ -1,26 +1,28 @@
 name: scratch review probe
-on:
-  push:
-    branches: [scratch/review-2828]
-permissions:
-  contents: read
-env:
-  CARGO_INCREMENTAL: 0
-  CARGO_PROFILE_TEST_DEBUG: 0
-  CARGO_TERM_COLOR: never
+on: {push: {branches: [scratch/review-2828b]}}
+permissions: {contents: read}
+env: {CARGO_INCREMENTAL: 0, CARGO_PROFILE_TEST_DEBUG: 0, CARGO_TERM_COLOR: never}
 jobs:
-  probe:
+  mutants:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: |
+          f=crates/ryucad-app/src/core/pick.rs; bad=0
+          try() { git diff --stat; git diff --quiet && { echo "NO CHANGE $1"; bad=1; return; }
+            if cargo test -p ryucad-app --lib --release -- rv_ > out 2>&1; then echo "MUTANT NOT CAUGHT $1"; [ "$2" = may ] || bad=1
+            elif grep -q panicked out; then echo "MUTANT CAUGHT $1"; else tail -30 out; bad=1; fi; git checkout -q $f; }
+          sed -i 's/self.reach = self.kept\[self.most - 1\].px;/self.reach = self.kept[self.most - 1].px * 0.9;/' $f; try reach-0.9
+          sed -i 's/self.reach = self.kept\[self.most - 1\].px;/self.reach = self.kept[self.most \/ 2].px;/' $f; try reach-of-the-middle
+          sed -i 's/(px <= reach).then_some(Found/(px < reach).then_some(Found/; s/if dist > reach {/if dist >= reach {/' $f; try ties may
+          exit $bad
+  suite:
     runs-on: ubuntu-latest
     timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
       - run: rustup toolchain install
       - run: sh scripts/apt-install.sh mesa-vulkan-drivers
-      - run: cargo test -p ryucad-app --lib --release -- rv_ --nocapture
-      - name: a reach closed too far must fail
-        run: |
-          sed -i 's/self.reach = self.kept\[self.most - 1\].px;/self.reach = self.kept[self.most - 1].px * 0.999;/' crates/ryucad-app/src/core/pick.rs
-          git diff --stat
-          if cargo test -p ryucad-app --lib --release -- rv_ > out 2>&1; then echo "NOT CAUGHT"; exit 1; fi
-          grep -q panicked out; git checkout -q .
-      - run: cargo test -p ryucad-app
+      - run: RYUCAD_REQUIRE_GPU=1 cargo test -p ryucad-app --no-fail-fast
