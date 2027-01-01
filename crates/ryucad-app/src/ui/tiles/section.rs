@@ -20,13 +20,14 @@ use ryucad::units::Unit;
 pub type Planes = Kept<(Vec<Plane>, &'static str)>;
 
 /// What the tile keeps between frames.
-#[derive(Default)]
+#[derive(Debug, Default)]
 pub struct Tile {
     lines: Planes,
     typing: Option<Typing>,
 }
 
 /// A value being typed, and not written yet.
+#[derive(Debug)]
 struct Typing {
     plane: usize,
     /// Which of its values, as a screen reader is told it.
