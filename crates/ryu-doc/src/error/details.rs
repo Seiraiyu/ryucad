@@ -1009,6 +1009,11 @@ details! {
         key("settings", Arr, "Its settings that may not be applied where it says, as `board rules add` names them."),
         key("scopes", Arr, "The scope keys they don't honour yet: region, touching, in_pour."),
     ],
+    RuleScopeEmpty => [
+        key("applies", Bool, "Whether the rule still applies to something."),
+        key("rule", Str, "The scoped rule's ID."),
+        key("terms", Arr, "Its scope's terms that match nothing on the board, each `{key, value}`, with `nets` where the value is a net's name: the IDs to write instead."),
+    ],
     RuleBelowPreset => [
         key("floor_nm", Num, "The preset's floor, in nanometres."),
         key("max_nm", Num, "The preset's greatest drill, in nanometres."),

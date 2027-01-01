@@ -33081,6 +33081,134 @@ fn a_rule_its_scope_may_not_reach_says_so_and_blocks_nothing() {
     assert_eq!(of(&exported["warnings"]).len(), 1, "{exported}");
 }
 
+/// #2837: a rule whose scope names a net, pair, part, footprint or room the
+/// board doesn't have is said to apply to nothing as it is added and
+/// edited, by `board drc` and by `check`. It is still written, matches
+/// nothing still, and blocks nothing.
+#[test]
+fn a_rule_whose_scope_matches_nothing_says_so() {
+    let p = Pair::buck_board();
+    let board = "mi637mewmf";
+    let code = "rule_scope_empty";
+    let of = |v: &Value| -> Vec<Value> {
+        v.as_array()
+            .into_iter()
+            .flatten()
+            .filter(|f| f["code"] == code)
+            .cloned()
+            .collect()
+    };
+    let ok = |args: &[&str]| -> Value {
+        let (exit, v) = p.both_in("board", args);
+        assert_eq!(exit, 0, "{args:?}: {v}");
+        v["result"].clone()
+    };
+    ok(&[
+        "board",
+        "room",
+        "add",
+        board,
+        "--id",
+        "all",
+        "--rect",
+        "-100,-100,200,200",
+        "--parts",
+        r#"{"everything":true}"#,
+    ]);
+    let add = |scope: &str| -> Value {
+        ok(&[
+            "board",
+            "rules",
+            "add",
+            board,
+            "r",
+            "--dry-run",
+            "--priority",
+            "1",
+            "--scope",
+            scope,
+            "track_width=0.3mm",
+        ])
+    };
+    for scope in [
+        r#"{"net":"rail:*"}"#,
+        r#"{"net":"rail:gnd"}"#,
+        r#"{"part":"U#"}"#,
+        r#"{"footprint":"*"}"#,
+        r#"{"region":"all"}"#,
+        r#"{"touching":"all"}"#,
+        r#"{"kind":"via"}"#,
+        r#"{"any":[{"part":"U1"},{"part":"R999"}]}"#,
+        r#"{"not":{"part":"R999"}}"#,
+    ] {
+        let v = add(scope);
+        assert!(of(&v["drc"]["added"]).is_empty(), "{scope}: {v}");
+        assert!(v.get("warnings").is_none(), "{scope}: {v}");
+    }
+    for (scope, applies) in [
+        (r#"{"net":"NOSUCH"}"#, false),
+        (r#"{"diff_pair":"NOSUCH"}"#, false),
+        (r#"{"part":"R999"}"#, false),
+        (r#"{"footprint":"*9999*"}"#, false),
+        (r#"{"region":"nosuch"}"#, false),
+        (r#"{"touching":"nosuch"}"#, false),
+        (r#"{"all":[{"kind":"via"},{"part":"R999"}]}"#, false),
+        (r#"{"any":[{"part":"R998"},{"part":"R999"}]}"#, false),
+        // A net given by its name, where the rest still applies.
+        (r#"{"any":[{"part":"U1"},{"net":"GND"}]}"#, true),
+        (r#"{"not":{"net":"GND"}}"#, true),
+    ] {
+        let v = add(scope);
+        let w = of(&v["drc"]["added"]);
+        assert_eq!(w.len(), 1, "{scope}: {v}");
+        assert_eq!(w[0]["severity"], "warning", "{scope}");
+        assert_eq!(w[0]["details"]["applies"], applies, "{scope}: {v}");
+        assert_eq!(of(&v["warnings"]).len(), 1, "{scope}: {v}");
+    }
+    // Written, with GND by its name: told its ID, and nothing is refused.
+    let v = ok(&[
+        "board",
+        "rules",
+        "add",
+        board,
+        "wide",
+        "--priority",
+        "1",
+        "--scope",
+        r#"{"net":"GND"}"#,
+        "track_width=3mm",
+    ]);
+    let w = of(&v["warnings"]);
+    assert_eq!(w.len(), 1, "{v}");
+    assert_eq!(
+        w[0]["details"]["terms"],
+        json!([{"key": "net", "value": "GND", "nets": ["rail:gnd"]}])
+    );
+    assert!(
+        w[0]["message"]
+            .as_str()
+            .unwrap()
+            .contains(r#"{"net":"rail:gnd"}"#),
+        "{v}"
+    );
+    assert!(!v["drc"].to_string().contains("drc_track_width"), "{v}");
+    let drc = ok(&["board", "drc", board]);
+    assert_eq!(of(&drc["findings"]).len(), 1, "{drc}");
+    let (_, check) = p.both_in("board", &["check"]);
+    assert!(check.to_string().contains(code), "{check}");
+    ok(&["board", "export", board, "--out", "fab"]);
+    // An edit that leaves it so says so again, though DRC's answer adds
+    // nothing; the ID ends it.
+    let v = ok(&["board", "rules", "edit", board, "wide", "--label", "x"]);
+    assert!(of(&v["drc"]["added"]).is_empty(), "{v}");
+    assert_eq!(of(&v["warnings"]).len(), 1, "{v}");
+    let id = ["--scope", r#"{"net":"rail:gnd"}"#, "track_width=0.1mm"];
+    let v = ok(&[&["board", "rules", "edit", board, "wide"], &id[..]].concat());
+    assert!(v.get("warnings").is_none(), "{v}");
+    let drc = ok(&["board", "drc", board]);
+    assert!(of(&drc["findings"]).is_empty(), "{drc}");
+}
+
 /// A scoped rule's hole clearance finds what the same value found as the
 /// board's default, whole and after an edit, fresh and through a daemon.
 /// It was looked for only as far as the preset, the board and the classes
