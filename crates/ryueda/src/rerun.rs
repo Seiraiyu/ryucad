@@ -168,9 +168,10 @@ impl Check {
 pub(crate) fn take_back(
     session: &mut Session,
     before: &Files,
+    met: bool,
 ) -> Result<Vec<(String, &'static str)>> {
     let back = source::put_back(session.root());
-    session.reread()?;
+    ryu_session::rerun::read_again(met, || session.reread())?;
     // What the try had to say of its answer goes with it.
     session.differed.clear();
     back?;
@@ -187,7 +188,7 @@ mod tests {
     use crate::error::Code;
     use crate::notify::Topic;
     use crate::proto::Call;
-    use ryu_doc::testing::save_before_writing;
+    use ryu_doc::testing::{save_anew_before_writing, save_before_writing};
     use ryu_session::activity::{EntryKind, FileChange};
     use ryu_session::live::Live;
     use ryu_session::notify::Topics;
@@ -293,6 +294,23 @@ mod tests {
         assert_eq!(std::fs::read(at(&s, VIN)).unwrap(), theirs);
     }
 
+    /// Some tools save a file by deleting it and writing it again: gone
+    /// just as the request comes to write it, it is waited for, and the
+    /// request runs on top of it (#2779, #2747).
+    #[test]
+    fn a_file_deleted_and_written_again_meanwhile_is_waited_for() {
+        let (_dir, mut s) = project();
+        let mut live = Live::<Eda>::default();
+        let mut v = json_at(&s, VIN);
+        v["name"] = json!("THEIRS");
+        save_anew_before_writing(&at(&s, VIN), crate::canonical::to_string(&v));
+        call(&mut s, Some(&mut live), "rail.edit", volts()).unwrap();
+        let v = json_at(&s, VIN);
+        assert_eq!(v["name"], "THEIRS", "{v}");
+        assert!(v.to_string().contains("voltage"), "{v}");
+        assert_eq!(kinds(&live), [EntryKind::External, EntryKind::Change]);
+    }
+
     /// The same with no daemon.
     #[test]
     fn a_request_in_process_keeps_the_edit_too() {
@@ -302,6 +320,40 @@ mod tests {
         let v = json_at(&s, VIN);
         assert_eq!(v["name"], "VIN1", "{v}");
         assert!(v.to_string().contains("voltage"), "{v}");
+    }
+
+    /// A cancel that comes while the request writes doesn't stop it, but
+    /// once a save it met has it start over, it does: nothing of the
+    /// request is kept, and the save is.
+    #[test]
+    fn a_cancel_stops_a_request_before_it_runs_again() {
+        let op = json!({"method": "rail.edit", "params": volts()});
+        // Cancels itself at its `n`th boundary, or while it writes.
+        let run = |n: u64, saved: bool| {
+            let (dir, mut s) = project();
+            let mut live = Live::<Eda>::default();
+            let root = s.root().to_path_buf();
+            let was = on_disk(&root);
+            let theirs = saved.then(|| saves(&s, 1));
+            let c = Call::from_rpc("batch", Some(json!({"ops": [op.clone()]}))).unwrap();
+            let job = ryu_session::job::Job::cancelled_at(n);
+            let out = crate::server::answer(&mut s, Some(&mut live), None, c, &job);
+            (
+                dir,
+                out.map(|a| a.result),
+                was,
+                on_disk(&root),
+                theirs,
+                kinds(&live),
+            )
+        };
+        // The first boundary it only reaches once it writes.
+        let n = (1..100).find(|n| run(*n, false).1.is_ok()).unwrap();
+        let (_dir, out, mut was, now, theirs, kinds) = run(n, true);
+        assert_eq!(out.unwrap_err().code, Code::Cancelled);
+        was.insert(VIN.into(), theirs.unwrap());
+        assert!(was == now, "only the save is there");
+        assert_eq!(kinds, [EntryKind::External]);
     }
 
     /// Three tries that each meet a change: `conflict`, the last edit kept,

@@ -1646,6 +1646,9 @@ pub enum Code {
     /// honour one yet (#2214): a warning, as the rule may not apply where
     /// it says.
     RuleScopeUnreliable,
+    /// A scoped rule names a net, pair, part, footprint or room the board
+    /// doesn't have (#2837): a warning, as the rule applies to nothing.
+    RuleScopeEmpty,
     /// An export's check from scratch said otherwise than the check the
     /// session kept (ryueda 27.A): a warning, and a fault of ryueda's to
     /// report. The files are written from the one from scratch.
@@ -3034,6 +3037,7 @@ impl Code {
         Code::StackupRole,
         Code::StackupPlaneEmpty,
         Code::RuleScopeUnreliable,
+        Code::RuleScopeEmpty,
         Code::KeptCheckDiffered,
         Code::RuleBelowPreset,
         Code::WaiverExceeded,
@@ -4004,6 +4008,7 @@ mod tests {
             (Code::StackupRole, "stackup_role"),
             (Code::StackupPlaneEmpty, "stackup_plane_empty"),
             (Code::RuleScopeUnreliable, "rule_scope_unreliable"),
+            (Code::RuleScopeEmpty, "rule_scope_empty"),
             (Code::KeptCheckDiffered, "kept_check_differed"),
         ] {
             assert_eq!(json!(c), json!(s));
