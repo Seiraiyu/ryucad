@@ -442,56 +442,149 @@ pub(crate) fn placed(
     }
 }
 
-/// Which pin each capacitor serves (`of`, by index into `pins`), changed
-/// until no change helps: two trade pins where the further of them ends
-/// nearer (or as near, and the other nearer), and one that isn't its pin's
-/// only capacitor goes to a nearer pin. Each change lowers the distances
-/// taken furthest first, so it ends; taken in the capacitors' order, it is
-/// the same everywhere.
+/// Which pin each capacitor serves (`of`, by index into `pins`, each pin
+/// some capacitor's already), by where they stand. What was given stays if
+/// no change helps it. Else they are first shared out afresh: each asks for its nearest pin and then the next, a pin keeping the
+/// nearest that asked, until every pin has one; those left go to their
+/// nearest. Then changed until no change helps: two trade pins where the
+/// further of them ends nearer (or as near, and the other nearer), and one
+/// that isn't its pin's only capacitor goes to a nearer pin. Each change
+/// lowers the distances taken furthest first, so it ends; taken in the
+/// capacitors' order, it is the same everywhere.
 fn by_place(caps: &[Point], pins: &[Point], of: &mut [usize]) {
-    // Squared; past 3 m apart is all one distance.
-    let d2 = |c: usize, p: usize| {
-        let ax = |a: i64, b: i64| a.abs_diff(b).min(3_000_000_000).pow(2);
-        ax(caps[c].x, pins[p].x) + ax(caps[c].y, pins[p].y)
-    };
-    let mut on: Vec<Vec<usize>> = vec![Vec::new(); pins.len()];
-    for (c, p) in of.iter().enumerate() {
-        on[*p].push(c);
+    let near = Nearby::of(caps, pins);
+    if near.change(of, true) {
+        near.share(of);
+        near.change(of, false);
     }
-    loop {
-        let mut changed = false;
-        for c in 0..caps.len() {
-            // Only a nearer pin can be worth a change that helps this one;
-            // a change that helps the other is found from the other.
-            let mut now = d2(c, of[c]);
-            for to in 0..pins.len() {
-                let there = d2(c, to);
-                if there >= now {
-                    continue;
+}
+
+/// A rail's capacitors and pins, the pins also from left to right.
+struct Nearby<'a> {
+    caps: &'a [Point],
+    pins: &'a [Point],
+    along: Vec<(i64, usize)>,
+}
+
+impl<'a> Nearby<'a> {
+    fn of(caps: &'a [Point], pins: &'a [Point]) -> Self {
+        let mut along: Vec<(i64, usize)> = pins.iter().enumerate().map(|(k, p)| (p.x, k)).collect();
+        along.sort_unstable();
+        Nearby { caps, pins, along }
+    }
+
+    /// How far a capacitor is from a pin, squared; past 3 m is all one.
+    fn d2(&self, c: usize, p: usize) -> u64 {
+        let ax = |a: i64, b: i64| a.abs_diff(b).min(3_000_000_000).pow(2);
+        ax(self.caps[c].x, self.pins[p].x) + ax(self.caps[c].y, self.pins[p].y)
+    }
+
+    /// The pins nearer a capacitor than `d2`, nearest first.
+    fn within(&self, c: usize, d2: u64) -> Vec<(u64, usize)> {
+        let (x, r) = (self.caps[c].x, d2.isqrt() as i64 + 1);
+        let from = self.along.partition_point(|a| a.0 < x - r);
+        let mut out: Vec<(u64, usize)> = (self.along[from..].iter())
+            .take_while(|a| a.0 <= x + r)
+            .map(|a| (self.d2(c, a.1), a.1))
+            .filter(|a| a.0 < d2)
+            .collect();
+        out.sort_unstable();
+        out
+    }
+
+    /// Nearest first, whatever was given.
+    fn share(&self, of: &mut [usize]) {
+        // What each has yet to ask, nearest last, within a distance that
+        // grows when it has asked them all.
+        let mut asks: Vec<(u64, Vec<(u64, usize)>)> = vec![(0, Vec::new()); of.len()];
+        let mut held: Vec<Option<(u64, usize)>> = vec![None; self.pins.len()];
+        let mut open = self.pins.len();
+        let mut free: Vec<usize> = (0..of.len()).rev().collect();
+        while open > 0
+            && let Some(c) = free.pop()
+        {
+            let (reach, left) = &mut asks[c];
+            while left.is_empty() {
+                let last = *reach;
+                // All of them asked: a spare.
+                if last == u64::MAX {
+                    break;
                 }
-                let from = of[c];
-                let spare = on[from].len() > 1;
-                let trade = (on[to].iter().copied()).find(|o| {
-                    let (theirs, after) = (d2(*o, to), d2(*o, from));
-                    (there.max(after), there.min(after)) < (now.max(theirs), now.min(theirs))
-                });
-                if !spare && trade.is_none() {
-                    continue;
+                *reach = match last {
+                    0 => 4_000_000_000_000,
+                    _ => last.checked_mul(16).unwrap_or(u64::MAX),
+                };
+                *left = self.within(c, *reach);
+                left.retain(|a| last == 0 || a.0 >= last);
+                left.reverse();
+            }
+            let Some((d, p)) = left.pop() else { continue };
+            match held[p] {
+                Some(h) if h <= (d, c) => free.push(c),
+                last => {
+                    held[p] = Some((d, c));
+                    match last {
+                        Some((_, other)) => free.push(other),
+                        None => open -= 1,
+                    }
                 }
-                on[from].retain(|x| *x != c);
-                if let (false, Some(o)) = (spare, trade) {
-                    on[to].retain(|x| *x != o);
-                    on[from].push(o);
-                    of[o] = from;
-                }
-                on[to].push(c);
-                of[c] = to;
-                now = there;
-                changed = true;
             }
         }
-        if !changed {
-            return;
+        let mut whose: Vec<Option<usize>> = vec![None; of.len()];
+        for (p, h) in held.iter().enumerate() {
+            whose[h.expect("as many capacitors as pins").1] = Some(p);
+        }
+        for (c, p) in whose.into_iter().enumerate() {
+            of[c] = p.unwrap_or_else(|| {
+                let all = (0..self.pins.len()).map(|p| (self.d2(c, p), p));
+                all.min().expect("a pin").1
+            });
+        }
+    }
+
+    /// Changed until no change helps, or, to `ask`, not at all; whether any
+    /// does.
+    fn change(&self, of: &mut [usize], ask: bool) -> bool {
+        let mut on: Vec<Vec<usize>> = vec![Vec::new(); self.pins.len()];
+        for (c, p) in of.iter().enumerate() {
+            on[*p].push(c);
+        }
+        let mut any = false;
+        loop {
+            let mut changed = false;
+            for c in 0..of.len() {
+                // Only a nearer pin can be worth a change that helps this
+                // one; one that helps the other is found from the other.
+                let now = self.d2(c, of[c]);
+                for (there, to) in self.within(c, now) {
+                    let from = of[c];
+                    let spare = on[from].len() > 1;
+                    let trade = (on[to].iter().copied()).find(|o| {
+                        let (theirs, after) = (self.d2(*o, to), self.d2(*o, from));
+                        (there.max(after), there.min(after)) < (now.max(theirs), now.min(theirs))
+                    });
+                    if !spare && trade.is_none() {
+                        continue;
+                    }
+                    if ask {
+                        return true;
+                    }
+                    on[from].retain(|x| *x != c);
+                    if let (false, Some(o)) = (spare, trade) {
+                        on[to].retain(|x| *x != o);
+                        on[from].push(o);
+                        of[o] = from;
+                    }
+                    on[to].push(c);
+                    of[c] = to;
+                    changed = true;
+                    break;
+                }
+            }
+            if !changed {
+                return any;
+            }
+            any = true;
         }
     }
 }
@@ -969,5 +1062,28 @@ mod tests {
             }
         }
         assert!(moved > 100, "{moved}");
+    }
+
+    /// A rail as a board has it: each capacitor within 3 mm of a pin of its
+    /// own, pins given any way round. Nearly all get their own pin, where
+    /// trades of two alone would leave half in rings of three and more.
+    #[test]
+    fn a_rail_of_capacitors_finds_its_own_pins() {
+        let mut state = 7u64;
+        let mut next = |n: i64| {
+            state = (state.wrapping_mul(6_364_136_223_846_793_005)).wrapping_add(1);
+            ((state >> 33) as i64).rem_euclid(n)
+        };
+        let n = 300;
+        let pins: Vec<Point> = (0..n)
+            .map(|_| Point::new(next(300 * MM), next(300 * MM)))
+            .collect();
+        let caps: Vec<Point> = (pins.iter())
+            .map(|p| Point::new(p.x + next(3 * MM), p.y + next(3 * MM)))
+            .collect();
+        let mut of: Vec<usize> = (0..n).map(|i| (i * 7 + 3) % n).collect();
+        by_place(&caps, &pins, &mut of);
+        let own = (0..n).filter(|i| of[*i] == *i).count();
+        assert!(own > 280, "{own}");
     }
 }
