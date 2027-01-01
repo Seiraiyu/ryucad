@@ -64,7 +64,7 @@ pub(crate) fn point_in_face_near(
         // Only lone vertices, or no loops at all: the whole surface.
         return Ok(Place::Inside);
     };
-    l.locate(uv, &targets(&l.chains), None, &Cell::new(0))
+    l.locate(body, surface, uv, &targets(&l.chains), None, &Cell::new(0))
 }
 
 /// Where a tolerant loop turns at a tolerant vertex: the end of one
@@ -155,6 +155,11 @@ struct Loops {
     corners: Vec<Corner>,
     periods: [Option<f64>; 2],
     left_is_inside: bool,
+    /// Two crossings closer than this on the surface can't be ordered:
+    /// twice the largest tolerance of the face's edges.
+    pair: f64,
+    /// Each chain's edge; the gaps after them have none.
+    edges: Vec<EdgeId>,
 }
 
 #[cfg(test)]
@@ -175,6 +180,8 @@ fn loops(body: &Body, face: FaceId) -> Result<Option<Loops>, Failure> {
     let mut gaps = Vec::new();
     let mut joints = Vec::new();
     let mut corners = Vec::new();
+    let mut pair = crate::tol::LINEAR_RESOLUTION;
+    let mut edges = Vec::new();
     for l in body.face_loops(face) {
         let first = chains.len();
         let mut tolerant = false;
@@ -183,6 +190,8 @@ fn loops(body: &Body, face: FaceId) -> Result<Option<Loops>, Failure> {
             let pc = fi.pcurve.ok_or(Failure::Uncertain)?;
             let e = &body.edges[fi.edge];
             tolerant |= e.tolerance.get() > crate::tol::TOUCH_TOLERANCE;
+            pair = pair.max(e.tolerance.get());
+            edges.push(fi.edge);
             let [s0, s1] = e.interval.map(|t| pc.param(t));
             let (a, b) = match fi.sense {
                 Sense::Forward => (s0, s1),
@@ -211,6 +220,8 @@ fn loops(body: &Body, face: FaceId) -> Result<Option<Loops>, Failure> {
         corners,
         periods: [pu, pv],
         left_is_inside: f.sense == Sense::Forward,
+        pair: 2.0 * pair,
+        edges,
     }))
 }
 
@@ -220,6 +231,8 @@ impl Loops {
     /// chains a ray can't reach.
     fn locate(
         &self,
+        body: &Body,
+        surface: &crate::geom::Surface,
         uv: Point2,
         targets: &[Point2],
         tree: Option<&BoxTree>,
@@ -242,6 +255,43 @@ impl Loops {
             tested,
         };
         for &target in targets {
+            let d = moved(target, uv, self.periods) - uv;
+            let d = (d.length() > 0.0).then(|| d / d.length());
+            // Whether two crossings this far along the ray are one place.
+            let same = |(a, i): (f64, usize), (b, j): (f64, usize)| {
+                let Some(d) = d else { return false };
+                let at = |t: f64| surface.point(uv.x + d.x * t, uv.y + d.y * t);
+                let (p, q) = (at(a), at(b));
+                if p.distance(q) <= self.pair {
+                    return true;
+                }
+                // Lines that close cross a grazing ray far apart: what
+                // counts is how near each crossing is to the other edge.
+                // A crossing is on a pcurve, within its edge's tolerance
+                // of the edge, and the edge within that of where the
+                // faces meet: twice its own, and once the other's.
+                let near = |p: Point3, own: usize, other: usize| {
+                    let (Some(&e), Some(&f)) = (self.edges.get(own), self.edges.get(other)) else {
+                        return false;
+                    };
+                    let g = &body.edges[f];
+                    let reach = 2.0 * body.edges[e].tolerance.get().max(crate::tol::LINEAR_RESOLUTION)
+                        + g.tolerance.get().max(crate::tol::LINEAR_RESOLUTION);
+                    edge_reach(body, f).grow(reach).intersects(&Box3::from_point(p))
+                        && edge_distance(&body.curves[g.curve], g.interval, p) <= reach
+                };
+                i != j && near(p, i, j) && near(q, j, i)
+            };
+            if PINCH.load(core::sync::atomic::Ordering::Relaxed) {
+                let (new, old) = (ray.crossing(uv, target, &same), ray.first_crossing(uv, target));
+                if let (Some(a), Some(b)) = (new, old) && a != b {
+                    FLIPS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
+                }
+                if let Some(left) = new {
+                    return Ok(if left == self.left_is_inside { Place::Inside } else { Place::Outside });
+                }
+                continue;
+            }
             if let Some(left) = ray.first_crossing(uv, target) {
                 return Ok(if left == self.left_is_inside {
                     Place::Inside
@@ -337,7 +387,7 @@ impl FaceIndex {
     pub(crate) fn place(&self, body: &Body, uv: Point2, slack: f64) -> Result<Place, Failure> {
         match self.on_boundary(body, uv, slack)? {
             Some(near) => Ok(near),
-            None => self.by_loops(uv, &Cell::new(0)),
+            None => self.by_loops(body, uv, &Cell::new(0)),
         }
     }
 
@@ -347,14 +397,16 @@ impl FaceIndex {
     /// nearest point of each edge costs more than a ray (#2189). `tested`
     /// counts the boundary pieces the rays read.
     pub(crate) fn is_outside(&self, body: &Body, uv: Point2, tested: &Cell<u64>) -> bool {
-        matches!(self.by_loops(uv, tested), Ok(Place::Outside))
+        matches!(self.by_loops(body, uv, tested), Ok(Place::Outside))
             && matches!(self.on_boundary(body, uv, 0.0), Ok(None))
     }
 
     /// Where the loops alone put the point at `uv`.
-    fn by_loops(&self, uv: Point2, tested: &Cell<u64>) -> Result<Place, Failure> {
+    fn by_loops(&self, body: &Body, uv: Point2, tested: &Cell<u64>) -> Result<Place, Failure> {
+        let f = body.face(self.face).ok_or(Failure::Uncertain)?;
+        let surface = body.surface(f.surface).ok_or(Failure::Uncertain)?;
         match &self.loops {
-            Ok(Some(l)) => l.locate(uv, &self.targets, Some(&self.chain_tree), tested),
+            Ok(Some(l)) => l.locate(body, surface, uv, &self.targets, Some(&self.chain_tree), tested),
             Ok(None) => Ok(Place::Inside),
             Err(e) => Err(*e),
         }
@@ -608,6 +660,76 @@ fn to_one_side(lo: Vector2, hi: Vector2, p: Point2, n: Vector2) -> bool {
     (c.x * n.x + c.y * n.y).abs() > h + 1e-13 * most
 }
 
+#[doc(hidden)]
+pub static PINCH: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+#[doc(hidden)]
+pub static FLIPS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// `target` moved by whole periods next to `p`.
+fn moved(target: Point2, p: Point2, periods: [Option<f64>; 2]) -> Point2 {
+    let shift = |x: f64, near: f64, per: Option<f64>| match per {
+        Some(q) => x + ((near - x) / q).round() * q,
+        None => x,
+    };
+    Point2::new(shift(target.x, p.x, periods[0]), shift(target.y, p.y, periods[1]))
+}
+
+/// Scratch (#2416): the pairs of a face's edges whose pcurves cross over
+/// each other within what the edges promise, each with the length in
+/// metres over which they lie the wrong way round.
+#[doc(hidden)]
+pub fn crossed(body: &Body, face: FaceId) -> Vec<(EdgeId, EdgeId, f64)> {
+    let f = &body.faces[face];
+    let surface = &body.surfaces[f.surface];
+    let (pu, pv) = surface.periods();
+    let fins: Vec<_> = body.face_loops(face).flat_map(|l| body.loop_fins(l)).collect();
+    let near = |x: f64, to: f64, per: Option<f64>| per.map_or(x, |q| x + ((to - x) / q).round() * q);
+    let mut out = Vec::new();
+    for (i, &a) in fins.iter().enumerate() {
+        for &b in fins.iter().skip(i + 1) {
+            let (ea, eb) = (body.fins[a].edge, body.fins[b].edge);
+            if ea == eb { continue; }
+            let (ga, gb) = (&body.edges[ea], &body.edges[eb]);
+            let bound = 2.0 * ga.tolerance.get() + gb.tolerance.get();
+            if !edge_reach(body, ea).grow(bound).intersects(&edge_reach(body, eb)) { continue; }
+            let (Some(pa), Some(pb)) = (body.fins[a].pcurve, body.fins[b].pcurve) else { continue };
+            let on = |pc: &crate::topo::Pcurve, t: f64| body.curves2[pc.curve].point(pc.param(t));
+            let [b0, b1] = gb.interval;
+            let back = if body.fins[b].sense == Sense::Forward { 1.0 } else { -1.0 };
+            let [a0, a1] = ga.interval;
+            // 129 places, closer together towards the ends.
+            let at = |k: usize| { let x = k as f64 / 128.0; a0 + (a1 - a0) * (0.5 - 0.5 * crate::math::cos(core::f64::consts::PI * x)) };
+            let (mut left, mut right, mut last) = (0.0f64, 0.0f64, None::<Point3>);
+            for k in 1..128 {
+                let q = on(&pa, at(k));
+                let p = surface.point(q.x, q.y);
+                let step = last.map_or(0.0, |l: Point3| l.distance(p));
+                last = Some(p);
+                if !edge_reach(body, eb).grow(bound).intersects(&Box3::from_point(p)) { continue; }
+                let c = &body.curves[gb.curve];
+                let foot = |t: f64| c.point(t).distance(p);
+                // The nearest of 33 places, then halved down on.
+                let (mut best, mut h) = (b0, (b1 - b0) / 32.0);
+                for m in 0..=32 { let t = b0 + h * f64::from(m); if foot(t) < foot(best) { best = t; } }
+                for _ in 0..60 { for t in [best - h, best + h] { let t = t.clamp(b0, b1); if foot(t) < foot(best) { best = t; } } h *= 0.6; }
+                if foot(best) > bound || best - b0 < 1e-6 * (b1 - b0) || b1 - best < 1e-6 * (b1 - b0) { continue; }
+                let d = 1e-4 * (b1 - b0);
+                let (lo, hi, mid) = (on(&pb, (best - d).max(b0)), on(&pb, (best + d).min(b1)), on(&pb, best));
+                let (q, _) = (Point2::new(near(q.x, mid.x, pu), near(q.y, mid.y, pv)), ());
+                let (_, du, dv) = surface.eval_first(mid.x, mid.y);
+                let to3 = |w: Vector2| du * w.x + dv * w.y;
+                let (along, off) = (to3((hi - lo) * back), to3(q - mid));
+                let Some(along) = along.normalize() else { continue };
+                // Left of `b`, by the surface's natural normal.
+                let side = du.cross(dv).normalize().map_or(0.0, |n| n.get().cross(along.get()).dot(off));
+                if side > 2e-10 { left += step; } else if side < -2e-10 { right += step; }
+            }
+            if left > 0.0 && right > 0.0 { out.push((ea, eb, left.min(right))); }
+        }
+    }
+    out
+}
+
 struct Rays<'a> {
     chains: &'a [Chain2],
     /// Where consecutive pcurves of a loop within `TOUCH_TOLERANCE` end
@@ -635,6 +757,10 @@ impl Rays<'_> {
     /// (so `p` is on the pcurve's left), `None` when the ray settles
     /// nothing.
     fn first_crossing(&self, p: Point2, target: Point2) -> Option<bool> {
+        self.crossing(p, target, &|_, _| false)
+    }
+
+    fn crossing(&self, p: Point2, target: Point2, same: &dyn Fn((f64, usize), (f64, usize)) -> bool) -> Option<bool> {
         crate::timing::count_ray(crate::timing::Ray::Cast);
         let shift = |x: f64, near: f64, per: Option<f64>| match per {
             Some(q) => x + ((near - x) / q).round() * q,
@@ -666,7 +792,7 @@ impl Rays<'_> {
         );
         // (along the ray, as an interval; left), and whether anything
         // left unsettled lies in reach.
-        let mut hits: Vec<(Interval, bool)> = Vec::new();
+        let mut hits: Vec<(Interval, bool, usize)> = Vec::new();
         let mut unsettled: Vec<Interval> = Vec::new();
         let picked: Vec<usize> = match self.tree {
             Some(t) if self.periods == [None, None] => {
@@ -682,7 +808,7 @@ impl Rays<'_> {
             }
             _ => (0..self.chains.len()).collect(),
         };
-        for c in picked.iter().map(|&k| &self.chains[k]) {
+        for (k, c) in picked.iter().map(|&k| (k, &self.chains[k])) {
             for (du, dv) in self.shifts(c, lo, hi) {
                 let off = Vector2::new(du, dv);
                 // A ray through a joint between pcurves settles nothing
@@ -764,7 +890,7 @@ impl Rays<'_> {
                             Root::Simple { rising, .. }
                                 if span.lo() > 0.0 && pinned && !cornered() =>
                             {
-                                hits.push((span, rising))
+                                hits.push((span, rising, k))
                             }
                             _ => unsettled.push(span),
                         }
@@ -798,9 +924,16 @@ impl Rays<'_> {
             }
         }
         hits.sort_by(|x, y| x.0.lo().total_cmp(&y.0.lo()));
-        let (first, left) = *hits.first()?;
+        // Opposite crossings nearer each other than their edges are known
+        // cancel, in whichever order they came.
+        let mid = |x: &Interval| 0.5 * (x.lo() + x.hi());
+        let mut k = 0;
+        while k + 1 < hits.len() && hits[k].1 != hits[k + 1].1 && same((mid(&hits[k].0), hits[k].2), (mid(&hits[k + 1].0), hits[k + 1].2)) {
+            k += 2;
+        }
+        let (first, left, _) = *hits.get(k)?;
         let clear = |x: &Interval| x.lo() > first.hi();
-        if hits[1..].iter().all(|h| clear(&h.0)) && unsettled.iter().all(clear) {
+        if hits[k + 1..].iter().all(|h| clear(&h.0)) && unsettled.iter().all(clear) {
             Some(left)
         } else {
             None
