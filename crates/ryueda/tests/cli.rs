@@ -31,6 +31,8 @@ mod buck_parts;
 mod draw;
 #[path = "support/enclosure_board.rs"]
 mod enclosure_board;
+#[path = "support/gitrepo.rs"]
+mod gitrepo;
 #[path = "support/kicad_gen.rs"]
 mod kicad_gen;
 #[path = "support/notch_board.rs"]
@@ -2282,6 +2284,40 @@ fn ctrl_c_on_a_batch_run_in_process() {
     }
 }
 
+/// #2768: Ctrl+C before the daemon has registered the batch still cancels
+/// it: the CLI asks again until the daemon has it.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_before_the_daemon_has_the_batch_cancels_it() {
+    let p = Pair::breakout();
+    let op = json!({"method": "net.add",
+                    "params": {"block": "breakout", "name": "N1", "id": "n1"}});
+    p.write("board/ops.json", &json!([op]).to_string());
+    let here = p.daemon.join("board");
+    let before = ryueda_files(&here);
+    let hold = p.run.with_file_name("hold");
+    // The daemon the batch starts is the one held.
+    p.run_in(&p.daemon, "board", &["daemon", "stop"]);
+    let mut cmd = ryueda_std(&p.run);
+    cmd.current_dir(&here)
+        .args(["batch", "ops.json"])
+        .env("RYUEDA_CONFIG_DIR", p.run.with_file_name("config"))
+        .env("RYUEDA_CACHE_DIR", p.run.with_file_name("cache"))
+        .env("RYU_SESSION_TEST_CANCEL_WAIT", "20000");
+    // Held at its first boundary too, until a cancel has come.
+    let mut h = Held::at("start+check", cmd, hold);
+    h.interrupt();
+    // Time for the first cancel to find nothing. On a machine too slow for
+    // that, the first finds the batch, and the answer is the same.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(h.child.try_wait().unwrap().is_none(), "it gave up");
+    let (code, v) = h.ends();
+    assert_eq!((code, &v["error"]["code"]), (4, &json!("cancelled")), "{v}");
+    // The batch's own answer, not the CLI's once it has waited for one.
+    assert_eq!(v["error"]["details"]["answered"], Value::Null, "{v}");
+    assert_eq!(ryueda_files(&here), before);
+}
+
 /// `batch --progress` says which op it is at (#2135), through a daemon and
 /// in process; without it, nothing.
 #[test]
@@ -2921,6 +2957,155 @@ fn library_writes_preview_their_boards_drc() {
     ]);
     assert_eq!(v["dry_run"], json!(true), "{v}");
     assert_eq!(ryueda_files(&p.direct.join("board")), before);
+}
+
+/// #2687: a password in an address is refused when it is added, however it
+/// is written, before anything is fetched, and is never repeated; what
+/// holds none is taken (each fetch then fails here: nothing answers).
+#[test]
+fn an_address_with_a_password_is_refused() {
+    let p = Pair::new();
+    for top in p.tops() {
+        assert_eq!(p.run_in(top, "board", &["init"]).0, 0);
+    }
+    let say = |root: &Path, args: &[&str]| {
+        let out = p
+            .command_in(root, "board", args)
+            .env("RYUEDA_DEPS_DIR", root.with_extension("deps"))
+            .env("GIT_SSH_COMMAND", "no-such-ssh")
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!said.contains("s3cret"), "{args:?}: {said}");
+        (out.status.code(), said)
+    };
+    let add = |root: &Path, url: &str| say(root, &["lib", "add", "parts", "--url", url]);
+    for url in [
+        "https://me:s3cret@git.example.invalid/lib.git",
+        "https://me:s3cret@git.example.invalid:8443/lib.git",
+        "https://me:s3cret%2F%40@git.example.invalid/lib.git",
+        "https://me:s3cret/s3cret@git.example.invalid/lib.git",
+        "https://me:s3cret s3cret@git.example.invalid/lib.git",
+        "https://s3cret:@git.example.invalid/lib.git",
+        "ssh://me:s3cret@git.example.invalid/lib.git",
+        "me:s3cret@git.example.invalid:lib.git",
+    ] {
+        for root in p.tops() {
+            let (code, said) = add(root, url);
+            assert_eq!(code, Some(1), "{said}");
+            assert!(said.contains("dependency_invalid"), "{said}");
+            assert!(said.contains("Git's stored login"), "{said}");
+            let kept = fs::read_to_string(root.join("board/ryueda.json")).unwrap();
+            assert!(!kept.contains("s3cret"), "{kept}");
+        }
+    }
+    let port = {
+        let l = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        l.local_addr().unwrap().port()
+    };
+    for url in [
+        &format!("http://me@127.0.0.1:{port}/lib.git"),
+        "ssh://git@git.example.invalid:2222/lib.git",
+        "git@git.example.invalid:lib.git",
+    ] {
+        for root in p.tops() {
+            let (code, said) = add(root, url);
+            assert_eq!(code, Some(4), "{said}");
+            assert!(said.contains("dependency_fetch_failed"), "{said}");
+        }
+    }
+    // Mistyped, so read as something else: `say` holds what is echoed.
+    for url in [
+        "me:s3cret@git.example.invalid/path",
+        "me:p/s3cret@git.example.invalid:path",
+        "me:p\\s3cret@git.example.invalid:path",
+        ":s3cret@git.example.invalid:path",
+        "s3cret@git.example.invalid/path",
+        "me@example.invalid:s3cret@git.example.invalid:path",
+        "ssh://me%3As3cret@git.example.invalid/x",
+        "https:/me:s3cret@git.example.invalid/x",
+        "https:me:s3cret@git.example.invalid/x",
+        "https:///me:s3cret@git.example.invalid/x",
+        "htps://s3cret@git.example.invalid/x?token=s3cret",
+        "git.example.invalid/x?token=s3cret",
+    ] {
+        for root in p.tops() {
+            let (code, said) = add(root, url);
+            assert_ne!(code, Some(0), "{said}");
+            assert!(said.contains("***"), "{said}");
+        }
+    }
+}
+
+/// #2687: a project already holding a credential in an address opens and
+/// works; `check` warns, naming the field; and no answer, line on stderr
+/// or daemon's log shows the credential.
+#[test]
+fn a_credential_already_in_a_project_is_warned_of_and_masked() {
+    let p = Pair::new();
+    let say = |root: &Path, args: &[&str]| {
+        let out = p
+            .command_in(root, "board", args)
+            .env("RYUEDA_DEPS_DIR", root.with_extension("deps"))
+            .env("GIT_SSH_COMMAND", "no-such-ssh")
+            .output()
+            .unwrap();
+        let said = format!(
+            "{}{}",
+            String::from_utf8_lossy(&out.stdout),
+            String::from_utf8_lossy(&out.stderr)
+        );
+        assert!(!said.contains("s3cret"), "{args:?}: {said}");
+        (out.status.code(), said)
+    };
+    for root in p.tops() {
+        assert_eq!(p.run_in(root, "board", &["init"]).0, 0);
+        let at = root.join("board/ryueda.json");
+        let mut m: Value = serde_json::from_slice(&fs::read(&at).unwrap()).unwrap();
+        m["format"] = json!(3);
+        m["libraries"] = json!({
+            "web": {"path": "", "project": "1".repeat(32), "url": "http://s3cret-user@127.0.0.1:1/a.git"},
+            "ssh": {"path": "", "project": "2".repeat(32), "url": "ssh://git:s3cret@git.example.invalid/a.git"},
+        });
+        fs::write(&at, serde_json::to_string_pretty(&m).unwrap()).unwrap();
+        let (code, said) = say(root, &["lib", "list"]);
+        assert_eq!(code, Some(0), "{said}");
+        assert!(said.contains("http://***@127.0.0.1:1/a.git"), "{said}");
+        assert!(
+            said.contains("ssh://git:***@git.example.invalid/a.git"),
+            "{said}"
+        );
+        let (_, said) = say(root, &["check"]);
+        for alias in ["web", "ssh"] {
+            assert!(said.contains(&format!("/libraries/{alias}/url")), "{said}");
+        }
+        assert_eq!(
+            said.matches("\"dependency_url_credential\"").count(),
+            2,
+            "{said}"
+        );
+        let (code, said) = say(root, &["lib", "fetch"]);
+        assert_eq!(code, Some(4), "{said}");
+        let (code, said) = say(root, &["git", "textconv", "ryueda.json"]);
+        assert_eq!(code, Some(0), "{said}");
+        assert!(said.contains("ssh://git:***@"), "{said}");
+        // The file keeps what the fetch needs.
+        assert!(fs::read_to_string(&at).unwrap().contains("s3cret-user@"));
+    }
+    let mut logs = 0;
+    for f in fs::read_dir(&p.run).unwrap() {
+        let f = f.unwrap().path();
+        logs += usize::from(f.extension().is_some_and(|e| e == "log"));
+        if f.is_file() {
+            let text = String::from_utf8_lossy(&fs::read(&f).unwrap()).into_owned();
+            assert!(!text.contains("s3cret"), "{}: {text}", f.display());
+        }
+    }
+    assert!(logs > 0, "the daemon has a log in {}", p.run.display());
 }
 
 /// ryueda 15.A: `lib add` and `doctor repair` take --dry-run, answer as
@@ -13800,10 +13985,10 @@ const RP2040_UNDER_PART: &[(&str, usize)] = &[
 
 /// `drc_connect_off_centre` (#1664): each by its message, sorted.
 const RP2040_OFF_CENTRE: [&str; 4] = [
-    "drc_connect_off_centre track r112-0 touches vdosv2vn6l:J7/1 on bottom 1708 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
-    "drc_connect_off_centre track r114-0 touches vdosv2vn6l:C13/1 on top 3257 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
-    "drc_connect_off_centre track r218-0 touches vdosv2vn6l:J6/6@p6 on top 600 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
-    "drc_connect_off_centre track r219-0 touches vdosv2vn6l:J6/6@p13 on top 600 µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r112-0 touches vdosv2vn6l:J7/1 on bottom, its nearest end or bend 1708 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r114-0 touches vdosv2vn6l:C13/1 on top, its nearest end or bend 3257 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r218-0 touches vdosv2vn6l:J6/6@p6 on top, its nearest end or bend 600 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+    "drc_connect_off_centre track r219-0 touches vdosv2vn6l:J6/6@p13 on top, its nearest end or bend 600 µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
 ];
 
 /// The RP2040 with its Tag-Connect as agent round 23.D routed it
@@ -15998,6 +16183,59 @@ fn an_agent_shows_a_person_a_pad_on_the_board() {
     assert!(view()["board"].is_null());
 }
 
+/// #2464: `board near` and `board scene` refuse a layer the board doesn't
+/// have, in `board render`'s words; one that is there and empty answers.
+#[test]
+fn near_and_scene_refuse_a_layer_the_board_lacks() {
+    let p = Pair::buck_board();
+    let near = |l: &'static str| {
+        [
+            "board", "near", "buck", "10,10", "--within", "10", "--layer", l,
+        ]
+    };
+    let scene = |l: &'static str| ["board", "scene", "buck", "--layer", l];
+    let want = p.fails(
+        &[
+            "board", "render", "buck", "--out", "x.svg", "--layer", "nope",
+        ],
+        "invalid_param",
+        1,
+    );
+    assert_eq!(want["details"]["layer"], "nope");
+    assert_eq!(p.fails(&near("nope"), "invalid_param", 1), want);
+    assert_eq!(p.fails(&scene("nope"), "invalid_param", 1), want);
+    // The buck has two inner layers.
+    p.fails(&near("in9"), "invalid_param", 1);
+    // `near` takes a copper layer by its short name, `scene` doesn't.
+    assert_eq!(
+        p.ok(&near("top"))["items"],
+        p.ok(&near("copper.top"))["items"]
+    );
+    p.ok(&near("in1"));
+    p.fails(&scene("top"), "invalid_param", 1);
+    assert_eq!(p.ok(&near("room"))["items"], json!([]));
+    assert_eq!(p.ok(&scene("room"))["owners"], json!([]));
+    // A revision's scene and a compare against one refuse it too. The two
+    // folders' commits differ, so each is asked alone.
+    for top in p.tops() {
+        let git = |args: &[&str]| gitrepo::git(&top.join("board"), args);
+        git(&["init", "-q"]);
+        git(&["add", "-A"]);
+        git(&["commit", "-q", "-m", "buck"]);
+        for flag in ["--rev", "--compare"] {
+            let ask = |l: &str| {
+                let args = ["board", "scene", "buck", flag, "HEAD", "--layer", l];
+                p.run_in(top, "board", &args)
+            };
+            let (code, v) = ask("nope");
+            assert_eq!(code, 1, "{flag}: {v}");
+            assert_eq!(v["error"]["message"], want["message"], "{flag}: {v}");
+            let (code, v) = ask("copper.top");
+            assert_eq!((code, &v["ok"]), (0, &json!(true)), "{flag}: {v}");
+        }
+    }
+}
+
 /// The buck's board as ryueda-app draws it, alike in process and through
 /// the daemon: its four copper layers, and owners sent without polygons
 /// once their hashes are held.
@@ -16410,6 +16648,91 @@ fn a_scoped_pour_clearance_is_filled() {
         "plane_clearance=0.6mm",
     ]);
     assert!(clearance(&p).is_empty(), "{:?}", clearance(&p));
+}
+
+/// #2707: a scoped clearance keeps a pour from a plated hole's ring with no
+/// net, and a track beside one is an error, in a session and in a fresh
+/// process alike: each edit runs both ways, and the answers are held equal.
+#[test]
+fn a_scoped_clearance_reaches_a_ring_with_no_net() {
+    let p = Pair::breakout();
+    for args in breakout_board::script() {
+        let args: Vec<&str> = args.iter().map(String::as_str).collect();
+        p.ok(&args);
+    }
+    let id = breakout_board::BOARD;
+    let run = |args: &[&str]| {
+        let all = [&["board"], args, &["--allow-errors"]].concat();
+        p.ok(&all)
+    };
+    run(&[
+        "hole", "add", id, "--at", "6,9", "--drill", "1mm", "--plated", "--pad", "1.6mm", "--id",
+        "h1",
+    ]);
+    run(&[
+        "pour",
+        "add",
+        id,
+        "--net",
+        "rail:gnd",
+        "--layer",
+        "bottom",
+        "--whole",
+        "--islands",
+        "keep",
+        "--id",
+        "g",
+    ]);
+    // The drill's gap to the pour, the ring's 0.3 mm within it, and what
+    // DRC says of the ring.
+    let gap = || {
+        let v = p.ok(&[
+            "board", "measure", id, "pour/g", "hole/h1", "--layer", "bottom",
+        ]);
+        v["closest"]["distance_nm"].as_i64().unwrap()
+    };
+    let of_ring = || -> Vec<Value> {
+        let (_, v) = p.both_in("board", &["board", "drc", id]);
+        let report = match v["ok"] == true {
+            true => &v["result"],
+            false => &v["error"]["details"]["report"],
+        };
+        (report["findings"].as_array().unwrap().iter())
+            .filter(|f| f["code"] == "drc_clearance" && f["refs"].to_string().contains("hole/h1"))
+            .cloned()
+            .collect()
+    };
+    let before = gap();
+    p.ok(&[
+        "board",
+        "rules",
+        "add",
+        id,
+        "wide",
+        "--scope",
+        r#"{"layer":["bottom"]}"#,
+        "--priority",
+        "1",
+        "clearance=0.7mm",
+    ]);
+    let after = gap();
+    assert!(
+        before < 900_000 && (1_000_000..1_010_000).contains(&after),
+        "{before} {after}"
+    );
+    assert!(of_ring().is_empty(), "{:?}", of_ring());
+    // A track nearer the ring than the rule, of a net or none, is an error.
+    run(&[
+        "track", "add", id, "--net", "rail:gnd", "--layer", "bottom", "--path", "7.3,8.6",
+        "7.3,9.4", "--width", "0.2mm", "--id", "near",
+    ]);
+    let said = of_ring();
+    assert_eq!(said.len(), 1, "{said:?}");
+    assert_eq!(said[0]["details"]["distance_nm"], 400_000, "{said:?}");
+    assert_eq!(said[0]["details"]["rule"], "rule:wide", "{said:?}");
+    // And neither once the rule is gone.
+    p.ok(&["board", "rules", "remove", id, "wide"]);
+    assert!(of_ring().is_empty(), "{:?}", of_ring());
 }
 
 /// ryueda 16.C: a pour states its spokes, their angle, and `connect none`;
@@ -19868,6 +20191,384 @@ fn a_drawings_lines_align_left_or_right() {
         r#"{"layer": "copper.top", "type": "text", "text": "A\nBCD", "at": ["3", "3"], "size_nm": ["1", "1"], "justify": "right"}"#,
     ]);
     assert_eq!(t["drawings"][0]["drawing"]["justify"], "right", "{t}");
+}
+
+/// #2331: a merge can leave a board's mark of an outlined text behind its
+/// drawings, either way. `check` says so, and the write it names clears it.
+#[test]
+fn a_boards_stale_outline_mark_is_said_and_cleared() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+    ]);
+    let (board, text) = (
+        "board/boards/main/board.json",
+        "board/boards/main/drawings/rev.json",
+    );
+    let read = |rel: &str| fs::read_to_string(p.direct.join(rel)).unwrap();
+    let plain = read(board);
+    let mut marked: Value = serde_json::from_str(&plain).unwrap();
+    marked["outlined_texts"] = json!(true);
+    marked["format"] = json!(7);
+    let marked = serde_json::to_string_pretty(&marked).unwrap() + "\n";
+    let outlined = json!({"at": [10_000_000, 5_000_000], "format": 4, "kind": "ryueda.board-drawing",
+        "layer": "silk.top", "outline": {"polygons": [[[[0, 0], [600_000, 0], [0, 900_000]]]],
+        "size_nm": [1_000_000, 1_000_000], "text": "REV A", "thickness_nm": 150_000},
+        "rotation_mdeg": 0, "size_nm": [1_000_000, 1_000_000], "text": "REV A",
+        "thickness_nm": 150_000, "type": "text"});
+    let stale = || -> Vec<Value> {
+        fn walk(v: &Value, out: &mut Vec<Value>) {
+            match v {
+                Value::Object(o) if o.get("code") == Some(&json!("board_outline_mark_stale")) => {
+                    out.push(v.clone());
+                }
+                Value::Object(o) => o.values().for_each(|v| walk(v, out)),
+                Value::Array(a) => a.iter().for_each(|v| walk(v, out)),
+                _ => {}
+            }
+        }
+        let mut out = Vec::new();
+        walk(&p.both_in("board", &["check"]).1, &mut out);
+        out
+    };
+    assert_eq!(stale(), Vec::<Value>::new());
+    // The mark, and no such text.
+    p.write(board, &marked);
+    let said = stale();
+    assert!(!said.is_empty());
+    assert_eq!(said[0]["severity"], "warning", "{said:?}");
+    let message = said[0]["message"].as_str().unwrap();
+    assert!(
+        message.contains("board edit main --name \"Main\""),
+        "{message}"
+    );
+    p.ok(&["board", "edit", "main", "--name", "Main"]);
+    assert_eq!(read(board), plain);
+    assert_eq!(stale(), Vec::<Value>::new());
+    // Such a text, and no mark.
+    p.write(
+        text,
+        &(serde_json::to_string_pretty(&outlined).unwrap() + "\n"),
+    );
+    assert!(!stale().is_empty());
+    p.ok(&["board", "edit", "main", "--name", "Main"]);
+    assert_eq!(read(board), marked);
+    assert_eq!(stale(), Vec::<Value>::new());
+}
+
+/// #2331: undo writes its files itself, so it sets the board's mark of an
+/// outlined text too. Ann deletes one such text, Bob the last, and the mark
+/// goes; when Ann takes hers back the board is format 7 again and its text
+/// format 4, so an older ryueda refuses it. Bob's undo then isn't stopped by
+/// the mark Ann's moved.
+#[test]
+fn an_undo_brings_back_the_boards_outline_mark() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+    ]);
+    let (board, a, b) = (
+        "board/boards/main/board.json",
+        "board/boards/main/drawings/rev_a.json",
+        "board/boards/main/drawings/rev_b.json",
+    );
+    let read = |rel: &str| fs::read_to_string(p.daemon.join(rel)).unwrap();
+    let plain = read(board);
+    for (path, text, y) in [(a, "REV A", 5_000_000), (b, "REV B", 12_000_000)] {
+        let j = json!({"at": [10_000_000, y], "format": 4, "kind": "ryueda.board-drawing",
+            "layer": "silk.top", "outline": {"polygons": [[[[0, 0], [600_000, 0], [0, 900_000]]]],
+            "size_nm": [1_000_000, 1_000_000], "text": text, "thickness_nm": 150_000},
+            "rotation_mdeg": 0, "size_nm": [1_000_000, 1_000_000], "text": text,
+            "thickness_nm": 150_000, "type": "text"});
+        p.write(path, &(serde_json::to_string_pretty(&j).unwrap() + "\n"));
+    }
+    p.ok(&["board", "edit", "main", "--name", "Main"]);
+    let (marked, of_a) = (read(board), read(a));
+    assert!(marked.contains("\"format\": 7"), "{marked}");
+    let run = |args: &[&str]| {
+        let (code, v) = p.run_in(&p.daemon, "board", args);
+        assert_eq!(code, 0, "{args:?}: {v}");
+        v["result"].clone()
+    };
+    run(&["--as", "ann", "board", "drawing", "delete", "main", "rev_a"]);
+    assert_eq!(read(board), marked, "one is left");
+    run(&["--as", "bob", "board", "drawing", "delete", "main", "rev_b"]);
+    assert_eq!(read(board), plain, "none is");
+    // Said before it is done.
+    let dry = run(&["--as", "ann", "undo", "--dry-run"]);
+    let paths: Vec<&Value> = dry["files"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| &f["path"])
+        .collect();
+    assert_eq!(
+        paths,
+        [
+            &json!("boards/main/board.json"),
+            &json!("boards/main/drawings/rev_a.json")
+        ]
+    );
+    assert_eq!(read(board), plain);
+    run(&["--as", "ann", "undo"]);
+    assert_eq!(read(board), marked);
+    assert_eq!(read(a), of_a);
+    // Redone, and undone again: each way the mark is what the texts are.
+    run(&["--as", "ann", "redo"]);
+    assert_eq!(read(board), plain);
+    run(&["--as", "ann", "undo"]);
+    assert_eq!(read(board), marked);
+    run(&["--as", "bob", "undo"]);
+    assert_eq!(read(board), marked);
+    assert!(p.daemon.join(b).exists() && p.daemon.join(a).exists());
+    // A change of the board's own by another still stops an undo.
+    run(&["--as", "ann", "board", "edit", "main", "--name", "Mine"]);
+    run(&["--as", "bob", "board", "edit", "main", "--name", "Yours"]);
+    let (code, v) = p.run_in(&p.daemon, "board", &["--as", "ann", "undo"]);
+    assert_eq!(
+        (code, &v["error"]["code"]),
+        (1, &json!("undo_conflict")),
+        "{v}"
+    );
+}
+
+/// #2331: an entry whose only part of `board.json` is the mark is undone,
+/// and redone, over another's change of the board: Ann deletes or rewords
+/// the last outlined text, Bob renames the board, and Ann takes hers back.
+#[test]
+fn an_undo_of_the_last_outline_keeps_anothers_change_of_the_board() {
+    for change in [
+        &["board", "drawing", "delete", "main", "rev"][..],
+        &[
+            "board",
+            "drawing",
+            "edit",
+            "main",
+            "rev",
+            "--ops",
+            r#"{"text": "REV B"}"#,
+        ],
+    ] {
+        let p = Pair::breakout();
+        p.ok(&[
+            "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+        ]);
+        let text = "board/boards/main/drawings/rev.json";
+        let j = json!({"at": [10_000_000, 5_000_000], "format": 4, "kind": "ryueda.board-drawing",
+            "layer": "silk.top", "outline": {"polygons": [[[[0, 0], [600_000, 0], [0, 900_000]]]],
+            "size_nm": [1_000_000, 1_000_000], "text": "REV A", "thickness_nm": 150_000},
+            "rotation_mdeg": 0, "size_nm": [1_000_000, 1_000_000], "text": "REV A",
+            "thickness_nm": 150_000, "type": "text"});
+        p.write(text, &(serde_json::to_string_pretty(&j).unwrap() + "\n"));
+        p.ok(&["board", "edit", "main", "--name", "Main"]);
+        let run = |args: &[&str]| {
+            let (code, v) = p.run_in(&p.daemon, "board", args);
+            assert_eq!(code, 0, "{args:?}: {v}");
+        };
+        let now = || {
+            let file = p.daemon.join("board/boards/main/board.json");
+            let b: Value = serde_json::from_str(&fs::read_to_string(file).unwrap()).unwrap();
+            (
+                b["name"].as_str().unwrap().to_owned(),
+                b["format"].as_u64().unwrap(),
+                b.get("outlined_texts").is_some(),
+            )
+        };
+        let as_ann: Vec<&str> = ["--as", "ann"].iter().chain(change).copied().collect();
+        run(&as_ann);
+        assert_eq!(now(), ("Main".into(), 1, false));
+        run(&["--as", "bob", "board", "edit", "main", "--name", "Bob's"]);
+        run(&["--as", "ann", "undo"]);
+        assert_eq!(now(), ("Bob's".into(), 7, true));
+        run(&["--as", "bob", "board", "edit", "main", "--name", "Again"]);
+        run(&["--as", "ann", "redo"]);
+        assert_eq!(now(), ("Again".into(), 1, false));
+        run(&["--as", "ann", "undo"]);
+        assert_eq!(now(), ("Again".into(), 7, true));
+    }
+}
+
+/// The demo's board with a text in a font of its own, or as an older
+/// ryueda read it, without the outline its file holds.
+fn demo_text(outline: bool) -> String {
+    let cache = if outline {
+        " (render_cache \"REV A\" 0 (polygon (pts (xy 110 130) (xy 114 130) (xy 110 126))))"
+    } else {
+        ""
+    };
+    format!(
+        "(gr_text \"REV A\" (at 110 130 0) (layer \"F.SilkS\") (uuid \"5b0e7a52-7d0f-4b52-9d0e-6a1f0c2b3d4e\") (effects (font (face \"Lato\") (size 1 1) (thickness 0.15)) (justify left)){cache})"
+    )
+}
+
+/// The demo's board made 2 mm wider in the source.
+fn widen_demo(p: &Pair) {
+    let pcb = "ryu_demo.kicad_pcb";
+    for (from, to) in [
+        (
+            "(gr_line (start 100 100) (end 160 100)",
+            "(gr_line (start 100 100) (end 162 100)",
+        ),
+        (
+            "(gr_line (start 160 100) (end 160 135)",
+            "(gr_line (start 162 100) (end 162 135)",
+        ),
+        (
+            "(gr_line (start 155 140) (end 100 140)",
+            "(gr_line (start 157 140) (end 100 140)",
+        ),
+        (
+            "(gr_arc (start 160 135) (mid 158.535534 138.535534) (end 155 140)",
+            "(gr_arc (start 162 135) (mid 160.535534 138.535534) (end 157 140)",
+        ),
+    ] {
+        edit_src(p, pcb, from, to);
+    }
+}
+
+/// #2331: the mark of an outlined text isn't an edit of `board.json`. The
+/// last such text deleted here, then the board widened in the source: the
+/// update takes the new outline, with no conflict.
+#[test]
+fn an_update_doesnt_take_the_outline_mark_for_an_edit() {
+    let p = with_kicad_demo();
+    let line = "(gr_line (start 100 100) (end 160 100)";
+    edit_src(
+        &p,
+        "ryu_demo.kicad_pcb",
+        line,
+        &format!("{}\n\t{line}", demo_text(true)),
+    );
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let file = format!("board/boards/{board}/board.json");
+    let read = |top: &Path| -> Value {
+        serde_json::from_str(&fs::read_to_string(top.join(&file)).unwrap()).unwrap()
+    };
+    for top in p.tops() {
+        assert_eq!(read(top)["format"], 7);
+    }
+    let u = p.ok(&["import", "update", "ryu_demo"]);
+    assert_eq!(u["revision"], a["revision"], "nothing moved: {u}");
+    let list = fs::read_dir(p.direct.join(format!("board/boards/{board}/drawings"))).unwrap();
+    let text = list
+        .map(|e| e.unwrap().path())
+        .find(|f| fs::read_to_string(f).unwrap().contains("\"outline\""))
+        .expect("the text comes in with its outline");
+    let text = text.file_stem().unwrap().to_str().unwrap().to_owned();
+    p.ok(&["board", "drawing", "delete", &board, &text]);
+    for top in p.tops() {
+        assert!(read(top).get("outlined_texts").is_none());
+    }
+    widen_demo(&p);
+    let u = p.ok(&["import", "update", "ryu_demo"]);
+    assert_eq!(u["conflicts"], json!([]), "{u}");
+    for top in p.tops() {
+        let b = read(top);
+        assert!(b["outline"].to_string().contains("162000000"), "{b}");
+        assert!(b.get("outlined_texts").is_none(), "{b}");
+    }
+}
+
+/// The same at the first update after upgrading: the board renamed here,
+/// its text imported without the outline this ryueda reads. The name stays,
+/// the outline comes in and marks the board, and nothing is a conflict.
+#[test]
+fn an_update_that_brings_the_first_outline_keeps_a_renamed_board() {
+    let p = with_kicad_demo();
+    let line = "(gr_line (start 100 100) (end 160 100)";
+    edit_src(
+        &p,
+        "ryu_demo.kicad_pcb",
+        line,
+        &format!("{}\n\t{line}", demo_text(false)),
+    );
+    let a = p.ok(&["import", "design", "../src/ryu_demo.kicad_pro"]);
+    let board = a["boards"][0].as_str().unwrap().to_owned();
+    let file = format!("board/boards/{board}/board.json");
+    p.ok(&["board", "edit", &board, "--name", "Ours"]);
+    edit_src(
+        &p,
+        "ryu_demo.kicad_pcb",
+        &demo_text(false),
+        &demo_text(true),
+    );
+    // Previewed as it will be, the mark included.
+    let d = p.ok(&["import", "update", "ryu_demo", "--dry-run"]);
+    assert_eq!(d["conflicts"], json!([]), "{d}");
+    assert!(
+        !d["faults"].to_string().contains("board_outline_mark_stale"),
+        "{d}"
+    );
+    let u = p.ok(&["import", "update", "ryu_demo"]);
+    assert_eq!(u["conflicts"], json!([]), "{u}");
+    for top in p.tops() {
+        let b: Value = serde_json::from_str(&fs::read_to_string(top.join(&file)).unwrap()).unwrap();
+        assert_eq!(
+            (&b["name"], &b["format"], &b["outlined_texts"]),
+            (&json!("Ours"), &json!(7), &json!(true)),
+            "{b}"
+        );
+    }
+}
+
+/// #2331: an imported text's own outline goes with it as it is moved or
+/// turned, and goes away, the answer saying so, once its words or its size
+/// are others: it never shows the old words.
+#[test]
+fn a_texts_outline_goes_when_its_words_change() {
+    let p = Pair::breakout();
+    p.ok(&[
+        "board", "create", "Main", "--design", "board", "--rect", "26,20", "--id", "main",
+    ]);
+    let board = "board/boards/main/board.json";
+    let plain = std::fs::read_to_string(p.direct.join(board)).unwrap();
+    let files = [&p.direct, &p.daemon].map(|d| d.join("board/boards/main/drawings/rev.json"));
+    let put = || {
+        let j = json!({"at": [10_000_000, 5_000_000], "format": 4, "kind": "ryueda.board-drawing",
+            "layer": "silk.top", "outline": {"polygons": [[[[0, 0], [600_000, 0], [0, 900_000]]]],
+            "size_nm": [1_000_000, 1_000_000], "text": "REV A", "thickness_nm": 150_000},
+            "rotation_mdeg": 0, "size_nm": [1_000_000, 1_000_000], "text": "REV A",
+            "thickness_nm": 150_000, "type": "text"});
+        for file in &files {
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, serde_json::to_string_pretty(&j).unwrap() + "\n").unwrap();
+        }
+    };
+    let edit = |ops: &str| {
+        let t = p.ok(&["board", "drawing", "edit", "main", "rev", "--ops", ops]);
+        t["drawings"][0].clone()
+    };
+    for (ops, kept) in [
+        (r#"{"at": ["12", "6"]}"#, true),
+        (r#"{"rotation": "90"}"#, true),
+        (r#"{"layer": "silk.bottom"}"#, true),
+        (r#"{"text": "REV B"}"#, false),
+        (r#"{"size_nm": ["2", "2"]}"#, false),
+        (r#"{"thickness_nm": "0.2"}"#, false),
+    ] {
+        put();
+        let d = edit(ops);
+        assert_eq!(d["drawing"].get("outline").is_some(), kept, "{ops} {d}");
+        assert_eq!(
+            d["drawing"]["format"],
+            if kept { 4 } else { 1 },
+            "{ops} {d}"
+        );
+        assert_eq!(d.get("outline_dropped").is_some(), !kept, "{ops} {d}");
+        // The board says it holds one, so an older ryueda refuses it, and
+        // is as it was once none is left.
+        for top in p.tops() {
+            let now = std::fs::read_to_string(top.join(board)).unwrap();
+            let v: Value = serde_json::from_str(&now).unwrap();
+            if kept {
+                assert_eq!(v["format"], 7, "{ops} {now}");
+                assert_eq!(v["outlined_texts"], true, "{ops} {now}");
+            } else {
+                assert_eq!(now, plain, "{ops}");
+            }
+        }
+    }
 }
 
 /// #1814: board text says whether it reads mirrored (`--mirror`), a

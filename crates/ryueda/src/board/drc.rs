@@ -1064,15 +1064,8 @@ fn kind_of(c: &Connectivity, k: &Key) -> crate::query::Kind {
         Key::Track(_) => Kind::Track,
         Key::Via(..) => Kind::Via,
         Key::Pad { occ, pad, .. } => {
-            let drill = Key::PadDrill {
-                occ: occ.clone(),
-                pad: pad.clone(),
-            };
-            if c.copper.hole(&drill).is_some() {
-                Kind::ThPad
-            } else {
-                Kind::SmdPad
-            }
+            let name = c.built.pads.get(&(occ.clone(), pad.clone()));
+            name.map_or(Kind::SmdPad, |p| p.kind)
         }
         Key::Pour { id, .. } if c.built.planes.contains(id) => Kind::Plane,
         Key::Pour { .. } => Kind::Pour,
@@ -1117,7 +1110,8 @@ pub(crate) fn subject_of<'a>(
         let board = c.built.board.as_str();
         match k {
             Key::Pad { occ, pad, .. } | Key::PadDrill { occ, pad } => {
-                c.built.pads.get(&(occ.clone(), pad.clone())).cloned()
+                let name = c.built.pads.get(&(occ.clone(), pad.clone()));
+                name.map(|p| p.reference.clone())
             }
             Key::Track(id) => Some(format!("{board}:track/{id}")),
             Key::Via(id, _) | Key::ViaDrill(id) => Some(format!("{board}:via/{id}")),
@@ -1196,14 +1190,15 @@ fn clearance_by(
             }
             // The pair's own clearance: the engine was asked the widest.
             // ryueda 16.A: two items of one net each are judged by what
-            // they are; islands carrying several nets (a short) as before.
+            // they are, and so is copper with no net (#2707); islands
+            // carrying several nets (a short) as before.
             let (sa, sb) = (
                 nets.get(&g.islands.0).unwrap_or_default(),
                 nets.get(&g.islands.1).unwrap_or_default(),
             );
             let na: Vec<&str> = sa.iter().map(String::as_str).collect();
             let nb: Vec<&str> = sb.iter().map(String::as_str).collect();
-            let (need, kind) = if by_subject && na.len() == 1 && nb.len() == 1 {
+            let (need, kind) = if by_subject && na.len() <= 1 && nb.len() <= 1 {
                 rules.pair_need_kind(
                     &subject_of(c, rules, &g.a.0, layer),
                     &subject_of(c, rules, &g.b.0, layer),
@@ -1211,7 +1206,10 @@ fn clearance_by(
             } else {
                 (rules.pair_clearance(&na, &nb), "clearance")
             };
-            let verdict = if need.value == widest {
+            let verdict = if g.least >= need.value {
+                // No less than the rule, whatever the bound (a drilled track).
+                Verdict::No
+            } else if need.value == widest {
                 g.verdict
             } else {
                 under(&g.distance, need.value)
@@ -2724,14 +2722,9 @@ pub(crate) fn pad_subject<'a>(
     pd: &'a super::shapes::PadInfo,
     layer: &'a str,
 ) -> crate::query::Subject<'a> {
-    let kind = if pd.inner || (pd.top && pd.bottom) {
-        crate::query::Kind::ThPad
-    } else {
-        crate::query::Kind::SmdPad
-    };
     rules.subject_object(
         pd.net.as_deref(),
-        kind,
+        pd.kind(),
         On::One(layer.strip_prefix("copper.").unwrap_or(layer)),
         Some(&pd.occurrence),
         &pd.reference,
@@ -6426,7 +6419,10 @@ fn hole_clearance_by(
                         }
                     }
                 }
-                let verdict = if need.value == r {
+                let verdict = if g.least >= need.value {
+                    // No less than the rule, whatever the bound (a drilled track).
+                    Verdict::No
+                } else if need.value == r {
                     g.verdict
                 } else {
                     under(&g.distance, need.value)
@@ -6612,10 +6608,12 @@ pub fn connect_off_centre(
                 board,
                 vec![track.clone()],
                 format!(
-                    "track {} touches {to} on {name} {} µm from its centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
+                    "track {} touches {to} on {name}, its nearest end or bend {} µm from the centre: connected here and in Altium and KiCad; only a board handed to Allegro needs it at the centre",
                     t.id,
                     off_nm / 1_000
                 ),
+                // `off_nm` is that point's distance, never the track's own
+                // (#2489): Allegro joins a track at a point of it.
                 json!({"to": to, "layer": name, "at": [x, y], "off_nm": off_nm}),
             ));
         }

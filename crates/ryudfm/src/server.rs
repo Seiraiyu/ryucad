@@ -12,6 +12,7 @@ use crate::units::Unit;
 use crate::{Dfm, activity, boards};
 use ryu_session::activity::EntryKind;
 use ryu_session::live::{self, Live};
+use ryu_session::stopped::{self, Stopped};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -85,16 +86,18 @@ pub fn handle_safely(
 ) -> Result<Answer> {
     // A daemon's session lives on: file events narrow its checks.
     let watch = live.is_some();
-    guarded(slot, root, watch, |s| answer(s, live, me, req))
+    let mut live = live;
+    let asked = req.mutates().then(|| (req.method(), req.params()));
+    guarded(slot, root, watch, |s| {
+        answer(s, live.as_deref_mut(), me, req)
+    })
+    .unwrap_or_else(|s| Err(s.answer(live, me, asked)))
 }
 
-fn guarded<T>(
-    slot: &mut Option<Session>,
-    root: &Path,
-    watch: bool,
-    f: impl FnOnce(&mut Session) -> Result<T>,
-) -> Result<T> {
-    let session = match slot {
+/// The session in `slot`, opened when there is none; a daemon's (`watch`)
+/// with its watch.
+fn opened<'a>(slot: &'a mut Option<Session>, root: &Path, watch: bool) -> Result<&'a mut Session> {
+    Ok(match slot {
         Some(s) => s,
         None => {
             let mut s = Session::open(root)?;
@@ -108,19 +111,23 @@ fn guarded<T>(
             }
             slot.insert(s)
         }
+    })
+}
+
+/// What `f` gives, or how it panicked: `slot` is then empty, so the next
+/// request starts again from the files.
+fn guarded<T>(
+    slot: &mut Option<Session>,
+    root: &Path,
+    watch: bool,
+    f: impl FnOnce(&mut Session) -> Result<T>,
+) -> std::result::Result<Result<T>, Box<Stopped>> {
+    let session = match opened(slot, root, watch) {
+        Ok(s) => s,
+        Err(e) => return Ok(Err(e)),
     };
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(session))) {
-        Ok(r) => r,
-        Err(panic) => {
-            *slot = None;
-            let msg = panic
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| panic.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "unknown panic".to_owned());
-            Err(Error::new(Code::Internal, format!("internal error: {msg}")).with("panic", msg))
-        }
-    }
+    let at = session.root().to_path_buf();
+    stopped::caught(&at, || f(session)).inspect_err(|_| *slot = None)
 }
 
 /// Answers one request against `session`, after bringing it up to date
@@ -136,7 +143,7 @@ pub fn answer(
     if live.is_some() && req.mutates() {
         ryu_session::fresh::next_check_writes();
     }
-    let external = session.refresh_changes()?;
+    let external = ryu_session::fresh::before_request(|| session.refresh_changes())?;
     let before = live.as_deref().map(Live::snapshot);
     if let Some(l) = live.as_deref_mut() {
         if !external.is_empty() {
@@ -360,7 +367,7 @@ pub fn publish(live: &mut Live<Dfm>, session: &Session) {
 pub fn settle(slot: &mut Option<Session>, live: &mut Live<Dfm>, root: &Path) {
     let _ = guarded(slot, root, true, |s| {
         let before = live.snapshot();
-        let external = s.refresh_changes()?;
+        let external = ryu_session::fresh::before_request(|| s.refresh_changes())?;
         if !external.is_empty() {
             ryu_session::activity::record_external(live, external);
         }

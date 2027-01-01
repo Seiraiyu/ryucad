@@ -2,6 +2,7 @@
 //! meaningful exit code.
 
 use clap::{Args, Parser, Subcommand};
+use ryu_doc::address::redact;
 use ryu_session::job::Job;
 use ryucad::doc::project::{find_project, find_root, plain};
 use ryucad::error::{Code, Error, Result};
@@ -4138,7 +4139,9 @@ struct FieldArgs {
     /// <assembly>/<instance>/.../<solid>/<name> as inspect gives it; a datum of the part
     /// at its end, <assembly>/<instance>/.../<datum>; or an occurrence's own frame,
     /// <assembly>/<instance>/..., a part's origin or a subassembly's own frame. A
-    /// pattern's copy is <pattern>:<i>/<seed>.
+    /// pattern's copy is <pattern>:<i>/<seed>. A cylindrical or conical face's connector is
+    /// on its axis level with the part's origin, not at the face's end: --a-offset or
+    /// --b-offset moves it along the axis, and a circular edge's is at its centre.
     #[arg(long, value_name = "CONNECTOR")]
     a: Option<String>,
     /// A mate's second connector, as --a: its frame follows --a's.
@@ -4147,7 +4150,9 @@ struct FieldArgs {
     /// --a's offset in its own axes as JSON: {"origin": ["0", "0", "2 mm"], "rotate":
     /// "90 deg", "flip": true}, any part; rotate is a turn about z, or a list of turns
     /// about the frame's own axes in order, [{"about": "y", "angle": "90 deg"}, …]; {}
-    /// for none. Or @FILE holding it, or - to read it from stdin.
+    /// for none. On a cylindrical or conical face the origin's third value runs along its
+    /// axis from level with the part's origin. Or @FILE holding it, or - to read it from
+    /// stdin.
     #[arg(long, value_name = "JSON", value_parser = json_object)]
     a_offset: Option<Json<Value>>,
     /// --b's offset, as --a-offset (@FILE or - for stdin too).
@@ -8539,18 +8544,12 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             let ask = cancel::ask(cli.progress && long);
             let printer = cancel::Printer::new(&method);
             let mut fell_back = false;
+            client::say_waits();
             if !no_daemon(cli) {
-                client::say_waits();
-                if long {
-                    let (root, me, token) = (root.clone(), me.clone(), ask.token.clone());
+                if long && let Some(token) = ask.token.clone() {
+                    let (root, me) = (root.clone(), me.clone());
                     cancel::install(
-                        Box::new(move || {
-                            // Whether the daemon says it has begun writing.
-                            token.is_some_and(|t| {
-                                client::cancel(&root, me.as_deref(), &t)
-                                    .is_ok_and(|v| v["writing"] == true)
-                            })
-                        }),
+                        cancel::in_daemon::<ryucad::Cad>(root, me, token),
                         cli.pretty,
                     );
                 }
@@ -9461,7 +9460,7 @@ fn hook_check(here: &std::path::Path) -> ExitCode {
     let projects = match ryucad::git::merging_projects(here) {
         Ok(p) => p,
         Err(e) => {
-            eprintln!("ryucad: checking the merge: {}", e.message);
+            eprintln!("ryucad: checking the merge: {}", redact(&e.message));
             return ExitCode::from(1);
         }
     };
@@ -9476,13 +9475,16 @@ fn hook_check(here: &std::path::Path) -> ExitCode {
                     root.display()
                 );
                 for f in &list {
-                    eprintln!("  {}: {}", f.code, f.message);
+                    eprintln!("  {}: {}", f.code, redact(&f.message));
                 }
             }
         }
         Err(e) => {
             failed = true;
-            eprintln!("ryucad: checking the release records staged: {}", e.message);
+            eprintln!(
+                "ryucad: checking the release records staged: {}",
+                redact(&e.message)
+            );
         }
     }
     for root in projects {
@@ -9505,14 +9507,14 @@ fn hook_check(here: &std::path::Path) -> ExitCode {
                         c["id"].as_str().unwrap_or_default(),
                         c["kind"].as_str().unwrap_or_default(),
                         c["cause"].as_str().unwrap_or_default(),
-                        c["message"].as_str().unwrap_or_default()
+                        redact(c["message"].as_str().unwrap_or_default())
                     );
                 }
             }
             Err(e) if e.code == Code::NotMerging => {}
             Err(e) => {
                 failed = true;
-                eprintln!("ryucad: checking the merge in {at}: {}", e.message);
+                eprintln!("ryucad: checking the merge in {at}: {}", redact(&e.message));
             }
         }
         // The check read the work tree; the commit takes the index.
@@ -9534,7 +9536,7 @@ fn hook_check(here: &std::path::Path) -> ExitCode {
             }
             Err(e) => {
                 failed = true;
-                eprintln!("ryucad: reading the index in {at}: {}", e.message);
+                eprintln!("ryucad: reading the index in {at}: {}", redact(&e.message));
             }
         }
     }
@@ -9600,7 +9602,7 @@ fn finish(outcome: Result<Value>, warnings: Vec<String>, pretty: bool) -> ExitCo
     let _ = writeln!(
         std::io::stdout().lock(),
         "{}",
-        s.expect("JSON values always serialize")
+        redact(&s.expect("JSON values always serialize"))
     );
     ExitCode::from(code)
 }

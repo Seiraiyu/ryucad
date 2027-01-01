@@ -71,8 +71,8 @@ pub fn people(ui: &mut egui::Ui, ws: &mut Workspace) {
     }
 }
 
-/// A compare: the revision, what differs and the colours that say so,
-/// and Stop; or, while one is typed (`typed`), the revision to compare
+/// A compare: its buttons, the revision, what differs and the colours that
+/// say so; or, while one is typed (`typed`), the revision to compare
 /// with.
 pub fn compare_bar(ui: &mut egui::Ui, ws: &mut Workspace, typed: &mut Option<String>) {
     ui.horizontal_wrapped(|ui| {
@@ -103,28 +103,9 @@ pub fn compare_bar(ui: &mut egui::Ui, ws: &mut Workspace, typed: &mut Option<Str
             (None, Some(c)) => format!(" ({})", &c[..c.len().min(10)]),
             _ => String::new(),
         };
-        ui.label(blink.says(&named, &commit));
-        ui.separator();
-        match &c.error {
-            Some(e) => {
-                ui.colored_label(ui.visuals().error_fg_color, &e.message);
-            }
-            None if !c.loaded => {
-                ui.spinner();
-            }
-            None => {
-                let (added, removed, changed) = c.counts();
-                for (n, what, colour) in [
-                    (added, "added", style::NEW),
-                    (removed, "removed", style::REMOVED),
-                    (changed, "changed", style::CHANGED),
-                ] {
-                    let text = RichText::new(format!("{n} {what}")).color(style::color32(colour));
-                    ui.label(text);
-                }
-            }
-        }
-        ui.separator();
+        // The buttons come first: what follows them changes as the diff
+        // comes and as sides are swapped, and before them it moved them
+        // between a press and its release, losing the click (#2195).
         // Both sides, one alone, and the swap (B): the window's own view,
         // for a compare with a revision (not a draft's).
         use crate::core::compare::Front;
@@ -155,7 +136,30 @@ pub fn compare_bar(ui: &mut egui::Ui, ws: &mut Workspace, typed: &mut Option<Str
             }
             ui.separator();
         }
-        if ui.button("Stop comparing").clicked() {
+        let stop = ui.button("Stop comparing").clicked();
+        ui.separator();
+        ui.label(blink.says(&named, &commit));
+        ui.separator();
+        match &c.error {
+            Some(e) => {
+                ui.colored_label(ui.visuals().error_fg_color, &e.message);
+            }
+            None if !c.loaded => {
+                ui.spinner();
+            }
+            None => {
+                let (added, removed, changed) = c.counts();
+                for (n, what, colour) in [
+                    (added, "added", style::NEW),
+                    (removed, "removed", style::REMOVED),
+                    (changed, "changed", style::CHANGED),
+                ] {
+                    let text = RichText::new(format!("{n} {what}")).color(style::color32(colour));
+                    ui.label(text);
+                }
+            }
+        }
+        if stop {
             ws.set_compare(None);
         }
         match act {

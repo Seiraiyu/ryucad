@@ -82,6 +82,9 @@ pub struct Caches {
     /// The last merge previews, by the key of what each was made from,
     /// most recently made first.
     previews: Vec<(String, serde_json::Value)>,
+    /// The colours parts' imported files give them, by part, each checked
+    /// against what it was made from when read.
+    file_styles: crate::file_styles::Kept,
     /// Warnings the revision a request named gives its answer (a stale
     /// `annotation:<id>`), taken by `server::answer_live`.
     rev_warnings: Vec<Value>,
@@ -113,6 +116,7 @@ impl Caches {
             apart: Default::default(),
             walks: Default::default(),
             previews: Vec::new(),
+            file_styles: Default::default(),
             rev_warnings: Vec::new(),
         }
     }
@@ -190,6 +194,14 @@ impl Caches {
 
     pub fn sections_mut(&mut self) -> &mut crate::drawing::section::Cache {
         &mut self.sections
+    }
+
+    pub(crate) fn file_styles(&self) -> &crate::file_styles::Kept {
+        &self.file_styles
+    }
+
+    pub(crate) fn file_styles_mut(&mut self) -> &mut crate::file_styles::Kept {
+        &mut self.file_styles
     }
 
     pub fn mass(&self) -> &crate::mass::Cache {

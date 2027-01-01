@@ -68,6 +68,20 @@ pub fn hash(t: &str) -> String {
     blake3::hash(t.as_bytes()).to_hex().to_string()
 }
 
+/// The file at `p` as a record holds it: a `board.json` without its mark of
+/// an outlined text (#2331), which its drawings decide and no one edits.
+pub fn hash_held(p: &str, bytes: &[u8]) -> String {
+    use crate::board::file as bf;
+    if p.starts_with(bf::BOARDS)
+        && p.ends_with(&format!("/{}", bf::BOARD_FILE))
+        && let Some(mut b) = bf::read_board(bytes)
+        && std::mem::take(&mut b.outlined_texts)
+    {
+        return hash(&bf::board_text(&b));
+    }
+    blake3::hash(bytes).to_hex().to_string()
+}
+
 /// The outcome of `rec` (the record's hashes), `now` (each file's hash as
 /// the project holds it) and `src` (each path the source plans, its text;
 /// `None` for a path it plans to delete), refusing a path new to the

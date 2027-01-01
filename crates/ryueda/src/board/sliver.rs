@@ -184,11 +184,7 @@ pub fn slivers<'s>(s: &'s BoardShapes, board: &str, rules: &Rules, scope: &Scope
             if let Some(b) = c.bounds() {
                 at.push(Part {
                     net,
-                    kind: if p.inner || (p.top && p.bottom) {
-                        Kind::ThPad
-                    } else {
-                        Kind::SmdPad
-                    },
+                    kind: p.kind(),
                     occ: Some(&p.occurrence),
                     reference: p.reference.clone(),
                     copper: Copper::Shape(c),

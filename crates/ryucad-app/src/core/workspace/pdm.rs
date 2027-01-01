@@ -458,6 +458,7 @@ impl Pdm {
             (Asked::States, Ok(a)) => {
                 self.states.reset(&a.result);
                 self.releases.list = Some(a.result);
+                self.releases.rev += 1;
             }
             (Asked::ReleaseCheck, r) => match r {
                 Ok(a) => self.releases.findings = findings(&a.result),

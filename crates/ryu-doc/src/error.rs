@@ -743,6 +743,9 @@ pub enum Code {
     /// Fetching a dependency failed (its URL and Git's reason in the
     /// details; credentials are never shown).
     DependencyFetchFailed,
+    /// A warning: a dependency's or library's address, in a committed
+    /// file, holds a password, or a user name that may be a token (#2687).
+    DependencyUrlCredential,
     /// A dependency's folder holds no project, or one with another ID, or
     /// a record there names another project.
     DependencyProjectMismatch,
@@ -1629,6 +1632,9 @@ pub enum Code {
     /// 19.D): a warning, since a custom stackup is legitimate, but the
     /// fab may not build it.
     BoardStackupUnoffered,
+    /// A board's `outlined_texts` isn't what its drawings are (#2331): a
+    /// merge left it behind them. Any write to the board sets it right.
+    BoardOutlineMarkStale,
     /// A plane copper layer carries tracks of a net that isn't one of its
     /// plane's nets (ryueda 19.D): a warning.
     StackupRole,
@@ -2716,6 +2722,7 @@ impl Code {
         Code::DependencyMissing,
         Code::DependencyNotFetched,
         Code::DependencyFetchFailed,
+        Code::DependencyUrlCredential,
         Code::DependencyProjectMismatch,
         Code::DependencyRewritten,
         Code::DependencyUnlocked,
@@ -3011,6 +3018,7 @@ impl Code {
         Code::BoardPresetNotFound,
         Code::PresetLayersMismatch,
         Code::BoardStackupUnoffered,
+        Code::BoardOutlineMarkStale,
         Code::StackupRole,
         Code::StackupPlaneEmpty,
         Code::RuleScopeUnreliable,

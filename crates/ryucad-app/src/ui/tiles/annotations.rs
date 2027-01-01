@@ -274,8 +274,8 @@ fn pinned(
         name: &name,
         note: "Selects and frames it",
     }];
-    let icons = |k: usize, _: usize| rows[k].reference.as_ref().map(|_| Icon::EYE);
-    let table = Table::new("pins", columns).actions(&eye).icons(&icons);
+    let acts = |k: usize, _: usize| rows[k].reference.as_ref().map(|_| Icon::EYE).into();
+    let table = Table::new("pins", columns).actions(&eye).acts(&acts);
     let seen = table.show(ui, kept);
     if let Some(r) = seen.pointed.and_then(|k| rows[k].reference.as_ref()) {
         (ws.hover).point(&ws.model, "annotations", r.as_str(), 0, || vec![r.clone()]);

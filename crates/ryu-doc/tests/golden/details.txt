@@ -260,6 +260,8 @@ internal exit 4 "Internal error"
   kernel str What ryukei said, as text.
   feature str The feature being built.
   panic str The panic's message.
+  written arr The project's files already written or removed when a panic stopped a write partway.
+  unwritten arr The files that write hadn't reached, where it said which it meant to write.
   part str The part being built.
   tag str The tag at fault.
   created any What was created.
@@ -574,6 +576,13 @@ import_join_missing exit 1 "Import join missing"
   source str The source file, as the import names it.
   item str The designator.
   side str Where it is missing from: `design` or `board`.
+
+dependency_url_credential exit 1 "Dependency url credential"
+  param str The parameter that holds the address, when it is being added: `url`.
+  project str The dependency's project ID.
+  alias str The library's alias.
+  path str The file that holds the address.
+  pointer str The address's JSON pointer in the project's file.
 
 dependency_project_mismatch exit 1 "Dependency project mismatch"
   project str The project ID locked or expected.
@@ -1529,6 +1538,10 @@ preset_layers_mismatch exit 1 "Preset layers mismatch"
 board_stackup_unoffered exit 1 "Board stackup unoffered"
   preset str The board's preset.
   offered arr The builds it offers: `board edit --stackup template:<id>` takes one.
+
+board_outline_mark_stale exit 1 "Board outline mark stale"
+  board str The board, by its ID.
+  outlined_texts bool What its `board.json` should say: whether a drawing of it holds a text's own outline.
 
 stackup_role exit 1 "Stackup role"
   layer str The plane layer.

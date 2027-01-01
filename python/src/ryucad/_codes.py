@@ -266,6 +266,7 @@ class Code(str, Enum):
     DEPENDENCY_MISSING = "dependency_missing"
     DEPENDENCY_NOT_FETCHED = "dependency_not_fetched"
     DEPENDENCY_FETCH_FAILED = "dependency_fetch_failed"
+    DEPENDENCY_URL_CREDENTIAL = "dependency_url_credential"
     DEPENDENCY_PROJECT_MISMATCH = "dependency_project_mismatch"
     DEPENDENCY_REWRITTEN = "dependency_rewritten"
     DEPENDENCY_UNLOCKED = "dependency_unlocked"
@@ -561,6 +562,7 @@ class Code(str, Enum):
     BOARD_PRESET_NOT_FOUND = "board_preset_not_found"
     PRESET_LAYERS_MISMATCH = "preset_layers_mismatch"
     BOARD_STACKUP_UNOFFERED = "board_stackup_unoffered"
+    BOARD_OUTLINE_MARK_STALE = "board_outline_mark_stale"
     STACKUP_ROLE = "stackup_role"
     STACKUP_PLANE_EMPTY = "stackup_plane_empty"
     RULE_SCOPE_UNRELIABLE = "rule_scope_unreliable"
@@ -1057,6 +1059,7 @@ EXIT: dict[Code, int] = {
     Code.DEPENDENCY_MISSING: 1,
     Code.DEPENDENCY_NOT_FETCHED: 1,
     Code.DEPENDENCY_FETCH_FAILED: 4,
+    Code.DEPENDENCY_URL_CREDENTIAL: 1,
     Code.DEPENDENCY_PROJECT_MISMATCH: 1,
     Code.DEPENDENCY_REWRITTEN: 1,
     Code.DEPENDENCY_UNLOCKED: 1,
@@ -1352,6 +1355,7 @@ EXIT: dict[Code, int] = {
     Code.BOARD_PRESET_NOT_FOUND: 1,
     Code.PRESET_LAYERS_MISMATCH: 1,
     Code.BOARD_STACKUP_UNOFFERED: 1,
+    Code.BOARD_OUTLINE_MARK_STALE: 1,
     Code.STACKUP_ROLE: 1,
     Code.STACKUP_PLANE_EMPTY: 1,
     Code.RULE_SCOPE_UNRELIABLE: 1,

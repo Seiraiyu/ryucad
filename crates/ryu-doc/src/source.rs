@@ -2,10 +2,11 @@
 //! files held in memory (a Git revision's, a snapshot). Paths are relative
 //! to the project root, with `/`; the root itself is `""`.
 
-use crate::error::{Error, Result};
+use crate::error::{Code, Error, Result};
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs;
-use std::io::Write;
+use std::hash::{DefaultHasher, Hasher};
+use std::io::{Read, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
@@ -304,7 +305,8 @@ pub fn is_temporary(name: &str) -> bool {
 /// Writes `contents` to `path` so that readers see the old file or the new
 /// one, never a mix: a temporary file in the same folder, then a rename.
 pub fn write_atomic(path: &Path, contents: impl AsRef<[u8]>) -> Result<()> {
-    write_atomic_with(path, |f| f.write_all(contents.as_ref()))
+    let bytes = contents.as_ref();
+    atomic(path, |f| f.write_all(bytes), |_| Ok(Print::of(bytes)))
 }
 
 /// [`write_atomic`] for contents `write` streams into the temporary file,
@@ -316,27 +318,43 @@ pub fn write_atomic_with<T>(
     path: &Path,
     write: impl FnOnce(&mut fs::File) -> std::io::Result<T>,
 ) -> Result<T> {
+    atomic(path, write, Print::of_file)
+}
+
+/// [`write_atomic_with`], `print` giving the [`Print`] of the temporary
+/// file it is given, asked only where that is kept ([`keeps_made`]).
+fn atomic<T>(
+    path: &Path,
+    write: impl FnOnce(&mut fs::File) -> std::io::Result<T>,
+    print: impl FnOnce(&Path) -> std::io::Result<Print>,
+) -> Result<T> {
     let dir = path.parent().expect("a file path has a parent");
     fs::create_dir_all(dir).map_err(|e| Error::io(dir, &e))?;
-    keep_found(path);
     let name = path.file_name().expect("a file path has a name");
     let tmp = dir.join(temporary_name(&name.to_string_lossy()));
     let deferred = SYNCER.get().copied();
-    let run = || -> std::io::Result<T> {
+    let run = || -> std::io::Result<(T, Option<Print>)> {
         let mut f = fs::File::create(&tmp)?;
         let made = write(&mut f)?;
         if deferred.is_none() {
             f.sync_all()?;
         }
         drop(f);
-        fs::rename(&tmp, path)?;
-        Ok(made)
+        let after = keeps_made(path).then(|| print(&tmp)).transpose()?;
+        Ok((made, after))
     };
-    let made = run().map_err(|e| {
-        let _ = fs::remove_file(&tmp);
-        Error::io(path, &e)
-    })?;
-    note_written(path);
+    let (made, after) = run()
+        .map_err(|e| Error::io(path, &e))
+        // Last, so what somebody saves meanwhile is seen (#2747).
+        .and_then(|done| keep_found(path).map(|()| done))
+        .and_then(|done| match fs::rename(&tmp, path) {
+            Ok(()) => Ok(done),
+            Err(e) => Err(Error::io(path, &e)),
+        })
+        .inspect_err(|_| {
+            let _ = fs::remove_file(&tmp);
+        })?;
+    note(path, after);
     if let Some(s) = deferred {
         s.queue(path);
     }
@@ -542,6 +560,7 @@ fn take_first(first: &First) -> Option<Error> {
 /// that defers syncs ([`defer_syncs`]) each file is [`write_atomic`]'s,
 /// under [`hold_syncs`], as before.
 pub fn write_batch(files: &[(PathBuf, &[u8])]) -> Result<Batch> {
+    plan_writes(files.iter().map(|(p, _)| p.clone()));
     if SYNCER.get().is_some() {
         let _hold = hold_syncs();
         for (p, b) in files {
@@ -588,14 +607,21 @@ pub fn write_batch(files: &[(PathBuf, &[u8])]) -> Result<Batch> {
         }
     };
     // 3: into place.
+    let kept = Mutex::new(BTreeSet::new());
     in_parallel(files, |(p, _)| {
-        if let Err(e) = fs::rename(tmp(p), p) {
+        let placed =
+            keep_found(p).and_then(|()| fs::rename(tmp(p), p).map_err(|e| Error::io(p, &e)));
+        if let Err(e) = placed {
             let _ = fs::remove_file(tmp(p));
-            fail_first(&first, p, Error::io(p, &e));
+            kept.lock()
+                .unwrap_or_else(|p| p.into_inner())
+                .insert(p.clone());
+            fail_first(&first, p, e);
         }
     });
-    for (p, _) in files {
-        note_written(p);
+    let kept = kept.into_inner().unwrap_or_else(|p| p.into_inner());
+    for (p, b) in files.iter().filter(|(p, _)| !kept.contains(p)) {
+        note(p, keeps_made(p).then(|| Print::of(b)));
     }
     if let Some(e) = take_first(&first) {
         return Err(e);
@@ -782,16 +808,161 @@ pub fn note_writes() {
     NOTING.store(true, Ordering::Relaxed);
 }
 
-/// Notes that this process wrote or removed `path`, if anything takes the
-/// notes ([`note_writes`]).
-pub fn note_written(path: &Path) {
-    if !NOTING.load(Ordering::Relaxed) {
+/// Notes that this process removed `path`, a file or a folder, if anything
+/// takes the notes ([`note_writes`]). A file is written only by this
+/// module, which notes it with what it wrote.
+pub fn note_removed(path: &Path) {
+    note(path, None);
+}
+
+/// Whether the [`Print`] of what a request writes to `path` is kept: only
+/// for a file under the project whose request is followed, or judged by
+/// what it read ([`expect_under`]), and whose files' contents are kept,
+/// never for one elsewhere (a cache's, an export's).
+fn keeps_made(path: &Path) -> bool {
+    if EXPECTS.load(Ordering::Relaxed) && expected(path, |_| ()).is_some() {
+        return true;
+    }
+    if !TRACKS.load(Ordering::Relaxed) || !KEEPS.load(Ordering::Relaxed) {
+        return false;
+    }
+    let tracked = {
+        let t = TRACKING.lock().unwrap_or_else(|p| p.into_inner());
+        t.iter().any(|t| path.starts_with(&t.root))
+    };
+    let k = KEEPING.lock().unwrap_or_else(|p| p.into_inner());
+    let kept = |k: &Keeping| k.roots.iter().any(|r| path.starts_with(r));
+    tracked && k.as_ref().is_some_and(kept)
+}
+
+/// What tells whether a file still holds what was written to it: its
+/// length and a hash, so no file is held whole for it. Good within this
+/// process only.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct Print {
+    len: u64,
+    hash: u64,
+}
+
+impl Print {
+    /// How much is read and hashed at once.
+    const PIECE: usize = 1 << 16;
+
+    pub fn of(bytes: &[u8]) -> Print {
+        Self::of_read(bytes).expect("bytes in memory read")
+    }
+
+    fn of_file(path: &Path) -> std::io::Result<Print> {
+        Self::of_read(fs::File::open(path)?)
+    }
+
+    fn of_read(mut from: impl Read) -> std::io::Result<Print> {
+        let (mut len, mut h) = (0, DefaultHasher::new());
+        let mut piece = Vec::with_capacity(Self::PIECE);
+        loop {
+            piece.clear();
+            let next = from.by_ref().take(Self::PIECE as u64);
+            let n = { next }.read_to_end(&mut piece)?;
+            if n == 0 {
+                let hash = h.finish();
+                return Ok(Print { len, hash });
+            }
+            h.write(&piece);
+            len += n as u64;
+        }
+    }
+}
+
+/// Notes that this process wrote `path`, with the print of what it wrote
+/// where that is kept, or removed it.
+fn note(path: &Path, after: Option<Print>) {
+    if TRACKS.load(Ordering::Relaxed) {
+        let mut t = TRACKING.lock().unwrap_or_else(|p| p.into_inner());
+        for t in t.iter_mut().filter(|t| path.starts_with(&t.root)) {
+            t.planned.remove(path);
+            t.written.insert(path.to_path_buf(), after);
+        }
+    }
+    if EXPECTS.load(Ordering::Relaxed) {
+        expected(path, |e| e.made.insert(path.to_path_buf(), after));
+    }
+    if NOTING.load(Ordering::Relaxed) {
+        WRITTEN
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .insert(path.to_path_buf());
+    }
+    #[cfg(any(test, feature = "testing"))]
+    crate::testing::stop_after(path);
+}
+
+/// The files a request wrote or removed, each with the print of
+/// what it wrote last, whatever the disk holds by now: `None` for one it removed, and for
+/// every one unless its folder's files are kept ([`keep_found_under`]).
+pub type Made = BTreeMap<PathBuf, Option<Print>>;
+
+/// What one request has written under `root`, and what it still means to.
+struct Tracked {
+    root: PathBuf,
+    written: Made,
+    planned: BTreeSet<PathBuf>,
+}
+
+static TRACKING: Mutex<Vec<Tracked>> = Mutex::new(Vec::new());
+/// Whether any request is tracked: other writes pay nothing.
+static TRACKS: AtomicBool = AtomicBool::new(false);
+
+/// Follows what this process writes and removes under a folder while a
+/// request runs, so a panic partway through a write can say which files
+/// were written and which weren't (#2662).
+pub struct Tracking(PathBuf);
+
+impl Tracking {
+    /// Follows `root` until [`Self::end`] or a drop.
+    pub fn begin(root: &Path) -> Tracking {
+        let mut t = TRACKING.lock().unwrap_or_else(|p| p.into_inner());
+        t.push(Tracked {
+            root: root.to_path_buf(),
+            written: Made::new(),
+            planned: BTreeSet::new(),
+        });
+        TRACKS.store(true, Ordering::Relaxed);
+        Tracking(root.to_path_buf())
+    }
+
+    /// The files written or removed, and those planned ([`plan_writes`])
+    /// and never reached.
+    pub fn end(self) -> (Made, BTreeSet<PathBuf>) {
+        self.take().unwrap_or_default()
+    }
+
+    fn take(&self) -> Option<(Made, BTreeSet<PathBuf>)> {
+        let mut t = TRACKING.lock().unwrap_or_else(|p| p.into_inner());
+        let i = t.iter().rposition(|t| t.root == self.0)?;
+        let t0 = t.remove(i);
+        TRACKS.store(!t.is_empty(), Ordering::Relaxed);
+        Some((t0.written, t0.planned))
+    }
+}
+
+impl Drop for Tracking {
+    fn drop(&mut self) {
+        self.take();
+    }
+}
+
+/// Says which files a write of several is about to write or remove, for a
+/// request [`Tracking`] follows: called before the first of them.
+pub fn plan_writes(paths: impl IntoIterator<Item = PathBuf>) {
+    if !TRACKS.load(Ordering::Relaxed) {
         return;
     }
-    WRITTEN
-        .lock()
-        .unwrap_or_else(|p| p.into_inner())
-        .insert(path.to_path_buf());
+    let paths: Vec<PathBuf> = paths.into_iter().collect();
+    let mut t = TRACKING.lock().unwrap_or_else(|p| p.into_inner());
+    for t in t.iter_mut() {
+        let here = paths.iter().filter(|p| p.starts_with(&t.root));
+        t.planned.extend(here.cloned());
+    }
 }
 
 /// Takes the noted paths at or under any of `roots`, leaving the rest
@@ -849,8 +1020,10 @@ pub fn keeping(root: &Path) -> bool {
         .is_some_and(|k| k.roots.iter().any(|r| r == root))
 }
 
-/// Stops keeping `root`'s files and gives what was kept of them.
+/// Stops keeping `root`'s files and gives what was kept of them. What was
+/// expected of them ([`expect_under`]) goes too.
 pub fn take_found(root: &Path) -> Found {
+    take_expected(root);
     let mut k = KEEPING.lock().unwrap_or_else(|p| p.into_inner());
     let Some(k) = k.as_mut() else {
         return Found::new();
@@ -864,42 +1037,281 @@ pub fn take_found(root: &Path) -> Found {
     taken
 }
 
+/// The file at `path`, shared, read straight to where it stays: reading it
+/// and then sharing it would hold it twice for a moment.
+fn read_once(path: &Path) -> std::io::Result<Arc<[u8]>> {
+    let mut f = fs::File::open(path)?;
+    let len = usize::try_from(f.metadata()?.len()).map_err(std::io::Error::other)?;
+    let mut bytes: Arc<[u8]> = std::iter::repeat_n(0, len).collect();
+    let into = Arc::get_mut(&mut bytes).expect("not shared yet");
+    // Its length changed meanwhile: read as it is.
+    if f.read_exact(into).is_err() || f.read(&mut [0])? != 0 {
+        return fs::read(path).map(Arc::from);
+    }
+    Ok(bytes)
+}
+
+/// What a request read, which its writes are judged by.
+struct Expect {
+    root: PathBuf,
+    files: Arc<BTreeMap<String, Arc<[u8]>>>,
+    tracks: fn(&str) -> bool,
+    /// What it wrote or removed itself.
+    made: Made,
+    /// The first file somebody else changed since it was read.
+    changed: Option<PathBuf>,
+}
+
+static EXPECTED: Mutex<Vec<Expect>> = Mutex::new(Vec::new());
+/// Whether any request is judged so: other writes pay nothing.
+static EXPECTS: AtomicBool = AtomicBool::new(false);
+
+/// [`keep_found_under`], and each file `tracks` says is the project's is
+/// replaced or removed only while it still holds what the request read,
+/// `files` (by relative path), or what the request itself wrote (#2747).
+/// The first that doesn't is left as it is and fails its write, as does
+/// every later write of the project's files; [`changed_under`] then names
+/// it, and [`put_back`] takes back what was written before it.
+///
+/// Between the look and the rename there is still a moment, some tens of
+/// microseconds (a tenth of a millisecond at times), in which a save is
+/// lost: no system replaces a file only if it holds given bytes.
+pub fn expect_under(
+    root: &Path,
+    files: Arc<BTreeMap<String, Arc<[u8]>>>,
+    tracks: fn(&str) -> bool,
+) {
+    keep_found_under(root);
+    let mut e = EXPECTED.lock().unwrap_or_else(|p| p.into_inner());
+    e.retain(|e| e.root != root);
+    e.push(Expect {
+        root: root.to_path_buf(),
+        files,
+        tracks,
+        made: Made::new(),
+        changed: None,
+    });
+    EXPECTS.store(true, Ordering::Relaxed);
+}
+
+/// The file somebody else changed since the request under `root` read it,
+/// if a write met one.
+pub fn changed_under(root: &Path) -> Option<PathBuf> {
+    let e = EXPECTED.lock().unwrap_or_else(|p| p.into_inner());
+    e.iter().find(|e| e.root == root)?.changed.clone()
+}
+
+fn take_expected(root: &Path) -> Option<Expect> {
+    let mut e = EXPECTED.lock().unwrap_or_else(|p| p.into_inner());
+    let i = e.iter().position(|e| e.root == root)?;
+    let taken = e.remove(i);
+    EXPECTS.store(!e.is_empty(), Ordering::Relaxed);
+    Some(taken)
+}
+
+/// What `f` gives of the request `path` is judged by, if any.
+fn expected<T>(path: &Path, f: impl FnOnce(&mut Expect) -> T) -> Option<T> {
+    let mut e = EXPECTED.lock().unwrap_or_else(|p| p.into_inner());
+    e.iter_mut().find(|e| path.starts_with(&e.root)).map(f)
+}
+
+/// Takes back what a request judged by what it read ([`expect_under`])
+/// wrote and removed under `root`, and stops judging it. A file somebody
+/// has saved since is theirs and stays. The first failure is the error,
+/// the other files still put back.
+pub fn put_back(root: &Path) -> Result<()> {
+    let made = take_expected(root).map(|e| e.made).unwrap_or_default();
+    let mut first = Ok(());
+    for (path, was) in take_found(root) {
+        let ours = match made.get(&path) {
+            None => continue,
+            Some(Some(print)) => Print::of_file(&path).is_ok_and(|now| now == *print),
+            Some(None) => fs::symlink_metadata(&path).is_err(),
+        };
+        if !ours {
+            continue;
+        }
+        let done = match was {
+            Some(bytes) => write_atomic(&path, bytes),
+            None => remove_file(&path).map(|()| {
+                // The folders its write made, but none at the top.
+                let mut dir = path.parent();
+                while let Some(d) = dir.filter(|d| d.parent().is_some_and(|p| p != root)) {
+                    if !d.starts_with(root) || fs::remove_dir(d).is_err() {
+                        break;
+                    }
+                    dir = d.parent();
+                }
+            }),
+        };
+        if first.is_ok() {
+            first = done;
+        }
+    }
+    // Followed no more: nothing of the request is left written.
+    if TRACKS.load(Ordering::Relaxed) {
+        let mut t = TRACKING.lock().unwrap_or_else(|p| p.into_inner());
+        for t in t.iter_mut().filter(|t| t.root == root) {
+            t.written.clear();
+            t.planned.clear();
+        }
+    }
+    first
+}
+
+/// Whether `path` holds exactly `bytes`, read a piece at a time.
+fn holds(path: &Path, bytes: &[u8]) -> std::io::Result<bool> {
+    let mut f = fs::File::open(path)?;
+    if f.metadata()?.len() != bytes.len() as u64 {
+        return Ok(false);
+    }
+    let mut piece = vec![0; Print::PIECE.min(bytes.len().max(1))];
+    let mut rest = bytes;
+    loop {
+        let n = f.read(&mut piece)?;
+        if n == 0 {
+            return Ok(rest.is_empty());
+        }
+        if !rest.starts_with(&piece[..n]) {
+            return Ok(false);
+        }
+        rest = &rest[n..];
+    }
+}
+
 /// Keeps what `path` holds before it is first written or removed, if a
 /// folder it is under is kept. A file that can't be read is left out:
 /// the write that follows says why, or the record keeps what the stamps
-/// said.
-fn keep_found(path: &Path) {
+/// said. [`note_removed`]'s callers call it before they remove a file.
+/// Fails, and the file must be left, when it isn't what the request read
+/// ([`expect_under`]).
+pub fn keep_found(path: &Path) -> Result<()> {
     if !KEEPS.load(Ordering::Relaxed) {
-        return;
+        return Ok(());
     }
+    #[cfg(any(test, feature = "testing"))]
+    crate::testing::save_before(path);
+    // What the disk must hold: what the request wrote, or else read.
+    let judged = expected(path, |e| {
+        let rel = relative(&e.root, path);
+        (e.tracks)(&rel).then(|| {
+            let made = e.made.get(path).copied();
+            (e.changed.clone(), made, e.files.get(&rel).cloned())
+        })
+    });
+    let read = match judged.flatten() {
+        Some((Some(changed), ..)) => return Err(changed_since(&changed)),
+        Some((None, Some(made), _)) => {
+            let now = match Print::of_file(path) {
+                Ok(p) => Some(p),
+                Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                Err(_) => return Ok(()),
+            };
+            if now != made {
+                return Err(found_changed(path));
+            }
+            return Ok(());
+        }
+        Some((None, None, read)) => {
+            let same = match (holds(path, read.as_deref().unwrap_or_default()), &read) {
+                (Ok(same), Some(_)) => same,
+                (Ok(_), None) => false,
+                (Err(e), _) if e.kind() == std::io::ErrorKind::NotFound => read.is_none(),
+                (Err(_), _) => return Ok(()),
+            };
+            if !same {
+                return Err(found_changed(path));
+            }
+            Some(read)
+        }
+        None => None,
+    };
     {
         let k = KEEPING.lock().unwrap_or_else(|p| p.into_inner());
-        let Some(k) = k.as_ref() else { return };
+        let Some(k) = k.as_ref() else { return Ok(()) };
         if !k.roots.iter().any(|r| path.starts_with(r)) || k.found.contains_key(path) {
-            return;
+            return Ok(());
         }
     }
-    let bytes = match fs::read(path) {
-        Ok(b) => Some(Arc::from(b)),
-        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
-        Err(_) => return,
+    // As the request holds it, not a second copy of it.
+    let bytes = match read {
+        Some(read) => read,
+        None => match read_once(path) {
+            Ok(b) => Some(b),
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+            Err(_) => return Ok(()),
+        },
     };
     let mut k = KEEPING.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(k) = k.as_mut() {
         k.found.entry(path.to_path_buf()).or_insert(bytes);
     }
+    Ok(())
+}
+
+/// Notes that `path` isn't what its request read, and says so.
+fn found_changed(path: &Path) -> Error {
+    expected(path, |e| {
+        e.changed.get_or_insert_with(|| path.to_path_buf());
+    });
+    changed_since(path)
+}
+
+fn changed_since(path: &Path) -> Error {
+    Error::new(
+        Code::Conflict,
+        format!("Changed since you read it: {}", path.display()),
+    )
+    .with("path", path)
 }
 
 /// Removes the file at `path` and notes it; a file already gone is no
 /// error.
 pub fn remove_file(path: &Path) -> Result<()> {
-    keep_found(path);
+    keep_found(path)?;
     match fs::remove_file(path) {
         Ok(()) => {}
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
         Err(e) => return Err(Error::io(path, &e)),
     }
-    note_written(path);
+    note_removed(path);
+    Ok(())
+}
+
+/// Removes the folder at `dir` with all that is left in it, each file
+/// kept first and noted as [`remove_file`] does; one already gone is no
+/// error.
+pub fn remove_dir_all(dir: &Path) -> Result<()> {
+    let mut files = Vec::new();
+    let mut walk = vec![dir.to_path_buf()];
+    while let Some(d) = walk.pop() {
+        let entries = match fs::read_dir(&d) {
+            Ok(e) => e,
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => continue,
+            Err(e) => return Err(Error::io(&d, &e)),
+        };
+        for entry in entries {
+            let entry = entry.map_err(|e| Error::io(&d, &e))?;
+            let kind = entry.file_type().map_err(|e| Error::io(&d, &e))?;
+            if kind.is_dir() {
+                walk.push(entry.path());
+            } else if kind.is_file() && !is_temporary(&entry.file_name().to_string_lossy()) {
+                files.push(entry.path());
+            }
+        }
+    }
+    for f in &files {
+        keep_found(f)?;
+    }
+    match fs::remove_dir_all(dir) {
+        Ok(()) => {}
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+        Err(e) => return Err(Error::io(dir, &e)),
+    }
+    for f in &files {
+        note_removed(f);
+    }
+    note_removed(dir);
     Ok(())
 }
 
@@ -932,6 +1344,46 @@ pub fn plain(p: PathBuf) -> PathBuf {
 mod tests {
     use super::*;
     use std::time::{Duration, Instant};
+
+    /// What a tracked request wrote is told from what anybody writes later,
+    /// however it wrote it; a file elsewhere, a cache's, isn't read for it.
+    #[test]
+    fn a_request_knows_what_it_wrote() {
+        let dir = tempfile::tempdir().unwrap();
+        let (root, cache) = (dir.path().join("p"), dir.path().join("cache"));
+        fs::create_dir(&root).unwrap();
+        let at = |n: &str| root.join(n);
+        fs::write(at("gone"), "old").unwrap();
+        keep_found_under(&root);
+        let tracking = Tracking::begin(&root);
+        let big = "0123456789".repeat(Print::PIECE / 4);
+        write_atomic(&at("one"), "first").unwrap();
+        write_atomic(&at("one"), "last").unwrap();
+        write_atomic_with(&at("streamed"), |f| f.write_all(big.as_bytes())).unwrap();
+        write_batch(&[(at("batch"), b"batch")]).unwrap();
+        remove_file(&at("gone")).unwrap();
+        assert!(keeps_made(&at("one")) && !keeps_made(&cache));
+        for n in ["one", "streamed", "batch", "gone"] {
+            fs::write(at(n), "somebody else's").unwrap();
+        }
+        let (made, _) = tracking.end();
+        assert!(!keeps_made(&at("one")), "nothing is tracked under it now");
+        let found = take_found(&root);
+        let wrote = [
+            ("one", Some("last")),
+            ("streamed", Some(big.as_str())),
+            ("batch", Some("batch")),
+            ("gone", None),
+        ];
+        for (n, want) in wrote {
+            let want = want.map(|t| Print::of(t.as_bytes()));
+            assert_eq!(made[&at(n)], want, "{n}");
+        }
+        assert_eq!(made.len(), 4);
+        assert_eq!(found[&at("gone")].as_deref(), Some(&b"old"[..]));
+        let other = big.replacen('9', "8", 1);
+        assert_ne!(Print::of(big.as_bytes()), Print::of(other.as_bytes()));
+    }
 
     /// An overlay reads as the files it stands for, copied and changed.
     #[test]
@@ -1052,16 +1504,29 @@ mod tests {
         };
         let dir = Path::new(&dir);
         defer_syncs();
-        let t = Instant::now();
+        // The sync thread is held back, so a write that waited for its sync
+        // would never return: every one has, with no sync done. No clock:
+        // on a busy disk plain writes alone take seconds (#2585).
+        let held = hold_syncs();
         for i in 0..50 {
             write_atomic(&dir.join(format!("f{i}.json")), format!("{{\"i\": {i}}}")).unwrap();
         }
-        // The writes answered at once; their syncs wait on the file
-        // system's other writeback, which on a busy disk is seconds.
-        assert!(t.elapsed() < Duration::from_secs(5), "{:?}", t.elapsed());
+        assert_eq!((pending_syncs(), sync_stats().files), (50, 0));
+        // Let go, the thread syncs all fifty by itself: no `flush_syncs`
+        // asks it to. The two minutes only end a hang with a message.
+        drop(held);
+        let let_go = Instant::now();
+        while (pending_syncs(), sync_stats().files) != (0, 50) {
+            assert!(
+                let_go.elapsed() < Duration::from_secs(120),
+                "two minutes after its hold ended the sync thread still has {} of 50 to do: {:?}",
+                pending_syncs(),
+                sync_stats()
+            );
+            std::thread::sleep(Duration::from_millis(5));
+        }
         flush_syncs();
         assert_eq!(pending_syncs(), 0);
-        assert!(t.elapsed() < Duration::from_secs(120), "{:?}", t.elapsed());
         for i in 0..50 {
             let got = fs::read_to_string(dir.join(format!("f{i}.json"))).unwrap();
             assert_eq!(got, format!("{{\"i\": {i}}}"));

@@ -62,7 +62,7 @@ impl Layer {
 
 /// One rule in effect: its layer, its full ID and the settings after
 /// `lint.json`, locks and mandatory.
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct Effective {
     pub layer: Layer,
     pub full: String,
