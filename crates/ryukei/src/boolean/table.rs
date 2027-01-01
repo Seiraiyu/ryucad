@@ -1807,8 +1807,9 @@ fn new_point(c: &Carrier, p: Point3, g: GvId, gvs: &[Gv]) -> Option<f64> {
 }
 
 /// Whether a cut placed on an edge of a face is a curve of its own there: no
-/// operand's edge runs with it, and no piece of the face's boundary joins the
-/// same two vertices. Where a box's lid stands 20 to 80 nm out of a cylinder,
+/// operand's edge runs with it, and it joins two vertices of the face's
+/// boundary that no one piece of the boundary does. (One that ends elsewhere
+/// runs past the face, off its corner.) Where a box's lid stands 20 to 80 nm out of a cylinder,
 /// the cut across its end wall leaves the lid's corner, microns long and with
 /// its middle within tolerance of the lid's edge; taken for that edge, it cut
 /// the wall nowhere (#2592).
@@ -1820,8 +1821,9 @@ fn runs_apart(table: &Table, f: FaceRef, g: GeId) -> bool {
         Boundary::Arcs(a) => &a[..],
         Boundary::Lone(_) => &[],
     });
-    let mut on = boundary.map(|a| &table.edges[a.0]);
-    !own(e) && e.start != e.end && !on.any(|h| ends(h) == ends(e))
+    let on: Vec<_> = boundary.map(|a| ends(&table.edges[a.0])).collect();
+    let met = |v: GvId| on.iter().any(|h| h.contains(&v));
+    !own(e) && e.start != e.end && met(e.start) && met(e.end) && !on.contains(&ends(e))
 }
 
 /// The operands any of whose meetings with another holds a stretch the

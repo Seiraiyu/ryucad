@@ -290,9 +290,10 @@ fn an_edge_just_outside_a_round_surface_is_no_lost_cut() {
     let p = Point3::ORIGIN + out * r + n * 0.015;
     let place = grazing(slim, p, n, round, 0.9, 30e-9);
     refused.extend(held("torus's hole", &ring, &in_ring, slim, &place));
-    // Refused, all three operations: the most outside, and the sliver.
-    let want = ["cylinder 20 nm", "torus 20 nm", "torus's hole"];
-    assert_eq!(refused.len(), 9, "{refused:#?}");
+    // Refused, all three operations: the cylinder's most outside, and the
+    // sliver. The torus's was too, before #2592.
+    let want = ["cylinder 20 nm", "torus's hole"];
+    assert_eq!(refused.len(), 6, "{refused:#?}");
     for w in want {
         assert_eq!(refused.iter().filter(|r| r.starts_with(w)).count(), 3);
     }
@@ -480,6 +481,60 @@ fn a_sliver_of_a_boxs_edge_out_of_a_cylinder_is_cut() {
         let b = run(op, &rod, &tool).unwrap();
         assert_eq!(b.faces().count(), faces, "{op:?}");
         assert_eq!(point_in_body(&b, out).unwrap(), want, "{op:?}");
+    }
+}
+
+/// A post up through a cylinder's side, its lid's corners 21 nm out of it
+/// and the lid's middle 300 nm in (L580 of #2592's comparison). Along each
+/// of the lid's long edges a sliver of the post stands out, 3 µm wide and
+/// 21 nm deep. Its cut down the post's side, 21 nm from that edge, was a
+/// touch, the post was found wholly inside, and uniting gave the bare
+/// cylinder.
+#[test]
+fn a_lid_whose_corners_stand_21_nm_out_of_a_cylinder_is_cut() {
+    let r = 0.012927356917370111;
+    let h = 4.0 * r;
+    let rod = primitive::cylinder(OpKey(1), r, h, &Rigid::IDENTITY)
+        .unwrap()
+        .0;
+    let inside = move |p: Point3| (r - math::hypot(p.x, p.y)).min(p.z).min(h - p.z);
+    let size = [
+        0.0002998294060592822,
+        0.000206918211016036,
+        0.00018251935585403314,
+    ];
+    let (c, s) = (-0.637627831426678, 0.770344564847518);
+    let place = Rigid::from_frame(
+        &Frame::new(
+            Point3::new(
+                -0.007981169598812073,
+                0.009785504948140953,
+                0.011909417768454857,
+            ),
+            Vector3::new(-s, c, 0.0),
+            Vector3::new(c, s, 0.0),
+        )
+        .unwrap(),
+    );
+    assert_eq!(
+        held("lid", &rod, &inside, size, &place),
+        Vec::<String>::new()
+    );
+    let [w, d, l] = size;
+    let post = primitive::block(OpKey(2), w, d, l, &place).unwrap().0;
+    for (op, faces) in [
+        // The cylinder's three faces and the cavity's six.
+        (BooleanOp::Subtract, 9),
+        // The post's six, and the cylinder's over its two long edges.
+        (BooleanOp::Intersect, 8),
+        // The cylinder's three, and each sliver's lid, side and two ends.
+        (BooleanOp::Unite, 11),
+    ] {
+        assert_eq!(
+            run(op, &rod, &post).unwrap().faces().count(),
+            faces,
+            "{op:?}"
+        );
     }
 }
 
