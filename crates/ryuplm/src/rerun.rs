@@ -171,11 +171,11 @@ impl Check {
 
 /// Takes back what the try wrote, reads the files again, and gives what
 /// others changed since the request first read them.
-pub(crate) fn take_back(session: &mut Session) -> Result<Vec<(String, &'static str)>> {
+pub(crate) fn take_back(session: &mut Session, met: bool) -> Result<Vec<(String, &'static str)>> {
     let back = source::put_back(session.root());
     // A write of many files left its syncs to a thread: done by now.
     source::flush_syncs();
-    let mut theirs = session.reread()?;
+    let mut theirs = ryu_session::rerun::read_again(met, || session.reread())?;
     let root = session.root();
     let ours: std::collections::HashSet<String> = back?
         .iter()

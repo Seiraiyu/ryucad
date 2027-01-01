@@ -418,6 +418,11 @@ details! {
         key("eco", Str, "The ECO whose file is at fault."),
         key("design", Str, "The design whose file is at fault."),
         key("block", Str, "The block whose file is at fault (ryueda: a block laid out or drawn)."),
+        key(
+            "unreadable",
+            Arr,
+            "Every file of a board that can't be read, each as its own error, where nothing is made from it (ryueda).",
+        ),
     ],
     ReferenceWrongKind => [
         key("feature", Str, "The feature whose reference it is."),
@@ -559,6 +564,9 @@ details! {
         key("label", Str, "The label asked for."),
         key("project", Str, "The project ID the label was looked for in."),
         key("param", Str, "The request parameter that named the label."),
+        key("item", Str, "The item whose label is missing (ryuplm)."),
+        key("document", Str, "The document whose label is missing (ryuplm)."),
+        key("rev", Str, "The revision asked for, as written."),
     ],
     DrcFailed => [
         key("report", Obj, "The board's DRC report: `board`, `findings` and `drc`."),

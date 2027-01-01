@@ -60,9 +60,10 @@ pub(crate) fn met(
 pub(crate) fn take_back(
     session: &mut Session,
     before: &Files,
+    met: bool,
 ) -> Result<Vec<(String, &'static str)>> {
     let back = source::put_back(session.root());
-    session.reread()?;
+    ryu_session::rerun::read_again(met, || session.reread())?;
     back?;
     Ok(activity::diff(before, &session.files())
         .iter()
@@ -77,7 +78,7 @@ mod tests {
     use crate::error::Code;
     use crate::import::tests::{corpus, project};
     use crate::proto::Request;
-    use ryu_doc::testing::save_before_writing;
+    use ryu_doc::testing::{save_anew_before_writing, save_before_writing};
     use ryu_session::activity::EntryKind;
     use ryu_session::live::Live;
     use serde_json::{Value, json};
@@ -163,6 +164,29 @@ mod tests {
                 assert!(!at(&s, "boards/mc/input").exists());
             }
         }
+    }
+
+    /// Some tools save a file by deleting it and writing it again: gone
+    /// just as the request comes to write it, it is waited for, and the
+    /// request runs on top of it (#2779, #2747).
+    #[test]
+    fn a_file_deleted_and_written_again_meanwhile_is_waited_for() {
+        let (_dir, mut s) = with_board();
+        let mut live = Live::<Dfm>::default();
+        let mut v: Value = serde_json::from_slice(&std::fs::read(at(&s, BOARD)).unwrap()).unwrap();
+        v["name"] = json!("theirs");
+        let theirs = crate::canonical::to_string(&v).into_bytes();
+        save_anew_before_writing(&at(&s, BOARD), theirs);
+        call(
+            &mut s,
+            Some(&mut live),
+            "import",
+            job("minimal-clean", true),
+        )
+        .unwrap();
+        assert_eq!(name(&s), "theirs");
+        assert!(at(&s, "boards/mc/input").is_dir());
+        assert_eq!(kinds(&live), [EntryKind::External, EntryKind::Change]);
     }
 
     /// Three tries that each meet a change: `conflict`, the last edit kept,
