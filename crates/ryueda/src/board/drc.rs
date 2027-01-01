@@ -8651,21 +8651,29 @@ pub fn delta(
         with_fixes(&after, id.as_str(), &mut added);
     }
     let removed: Vec<&str> = removed.iter().map(String::as_str).collect();
-    delta_json(&after, &added, &removed, session.brief)
+    let whole = super::cmd::readable(session.project(), id);
+    delta_json(&after, whole, &added, &removed, session.brief)
 }
 
 /// [`delta`]'s answer from the findings a write added and the IDs it
 /// removed, `cut` to counts and the first five when the answer is brief
 /// (ryueda 21.D: factored out so the guard's deltas build it the same
-/// way, without the findings cloned).
-pub fn delta_json(after: &BoardCheck, added: &[Finding], removed: &[&str], cut: bool) -> Value {
+/// way, without the findings cloned). `whole`: every file of the board can
+/// be read, without which an export refuses (#2746).
+pub fn delta_json(
+    after: &BoardCheck,
+    whole: bool,
+    added: &[Finding],
+    removed: &[&str],
+    cut: bool,
+) -> Value {
     let v = json!({
         "added": added,
         "removed": removed,
         "errors": after.errors(),
         "warnings": after.warnings(),
         "added_errors": added_errors(added),
-        "export": if after.errors() > 0 { "refused" } else { "ok" },
+        "export": if after.errors() > 0 || !whole { "refused" } else { "ok" },
     });
     // ryueda 8.A (#1170): counts and the first five, when asked. By code,
     // every finding the totals count, not only those this write added: a

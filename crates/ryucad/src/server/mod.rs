@@ -793,6 +793,11 @@ fn answer_once(
             rebuild(s, part.as_deref(), commit.as_deref())
                 .map_err(|e| noted(Err(e), commit).expect_err("an error"))
         }),
+        Request::AppearanceGet {
+            part,
+            participant,
+            rev,
+        } => view::appearance_get(session, live, part, participant, rev),
         req => dispatch(session, live, me, req).map(Answer::json),
     }
 }
@@ -830,7 +835,7 @@ fn noted_and_measured(
     result.map(|mut a| {
         let unit = session.project().manifest.default_unit;
         crate::measure::with_units(&mut a.result, unit, &[]);
-        // A raw answer (rebuild's) is judged as its text reads.
+        // A raw answer (rebuild's, appearance's) is judged as its text reads.
         #[cfg(debug_assertions)]
         {
             let text = match &a.raw {
