@@ -1601,6 +1601,41 @@ pub(crate) mod tests {
         }
     }
 
+    /// #2664: openings follow a part class's members when only they change.
+    #[test]
+    fn openings_follow_an_edited_part_class() {
+        use serde_json::json;
+        let (_d0, p0, id) = placed();
+        let first = Live::build(&p0, &p0.boards[&id]).unwrap();
+        let mut parts: Vec<String> = (first.check().shapes.pads.iter())
+            .filter_map(|x| Some(x.reference.split_once(':')?.1.split_once('/')?.0.to_owned()))
+            .collect();
+        parts.dedup();
+        let with = |part: &str| {
+            let rules = json!({"format": 3, "kind": "ryueda.board-rules",
+                "part_classes": {"c": {"part": part}},
+                "scoped": {"grow": {"priority": 1, "scope": {"part_class": "c"},
+                    "set": {"mask": {"expansion_nm": 123_000}}}}});
+            placed_with(&[("boards/b/rules.json".into(), rules.to_string())])
+        };
+        let (_d1, one, _) = with(&parts[0]);
+        let (_d2, other, _) = with(&parts[1]);
+        let mut live = Live::build(&one, &one.boards[&id]).unwrap();
+        for (p, part) in [(&other, &parts[1]), (&one, &parts[0])] {
+            live.update(p, &p.boards[&id]).unwrap();
+            as_rebuilt(&live, p, &id, part);
+            let mut opened: Vec<&str> = (live.check().shapes.pads.iter())
+                .filter(|x| {
+                    let mut by = x.openings.mask.iter().flatten();
+                    by.any(|c| c.source == "rule:grow")
+                })
+                .filter_map(|x| Some(x.reference.split_once(':')?.1.split_once('/')?.0))
+                .collect();
+            opened.dedup();
+            assert_eq!(opened, [part]);
+        }
+    }
+
     /// #2216: a pour is filled by the rooms its neighbours, its own vias
     /// and itself are in, so DRC finds nothing of its gaps; and a room
     /// moved over the others refills it as a rebuild does.
