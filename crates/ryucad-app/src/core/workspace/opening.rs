@@ -18,6 +18,8 @@ pub struct Opening {
     /// What this window's participant showed before the window came: no
     /// one has just opened it.
     pub(super) found: Option<String>,
+    /// `part.uses` has been asked of this daemon.
+    pub(super) asked_uses: bool,
     /// Bumped whenever anything here changes.
     pub generation: u64,
 }
@@ -72,7 +74,7 @@ pub struct Strip {
 
 /// What nothing in the strip but its words is worked out again for while
 /// it stays the same.
-pub type StripKey = (u64, u64, Option<String>, bool);
+pub type StripKey = (u64, u64, [Option<String>; 2], bool);
 
 fn named(part: Option<&str>) -> String {
     part.unwrap_or(crate::core::model::WHOLE_PROJECT).to_owned()
@@ -252,7 +254,7 @@ impl Workspace {
         (
             m.generation,
             self.opening.generation,
-            m.opening.clone(),
+            [m.focus.clone(), m.opening.clone()],
             self.lost,
         )
     }

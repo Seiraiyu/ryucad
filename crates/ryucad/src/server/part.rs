@@ -121,15 +121,13 @@ pub(crate) fn part_delete(
             fs::remove_dir_all(&dir).map_err(|e| Error::io(&dir, &e))?;
         }
         // A daemon sees its own removal whatever file events say (#263).
-        crate::doc::source::note_written(&dir);
+        crate::doc::source::note_removed(&dir);
     }
     session.reload()?;
     Ok(json!({"part": id, "deleted": true}))
 }
 
-pub(crate) fn part_list(session: &mut Session) -> Value {
-    let uses = crate::uses::all(session);
-    let session = &*session;
+pub(crate) fn part_list(session: &Session) -> Value {
     let parts: Vec<Value> = session
         .project()
         .parts
@@ -140,12 +138,6 @@ pub(crate) fn part_list(session: &mut Session) -> Value {
                                "features": p.order().len(), "revision": p.revision});
             if let Err(e) = &p.file {
                 v["error"] = json!(e);
-            }
-            // What it places, for the way up from what is open (#2403): an
-            // assembly always says, so one that places nothing is told
-            // from a daemon that doesn't say.
-            if let Some(u) = uses.get(&p.id) {
-                v["uses"] = json!(**u);
             }
             // What its rebuild was, where this session built it at its
             // revision: a window lists 10,000 parts without asking each.
@@ -160,6 +152,17 @@ pub(crate) fn part_list(session: &mut Session) -> Value {
     // assembly, else every part that isn't an assembly.
     let model = crate::assembly::shown_parts(session.project());
     json!({ "parts": parts, "model": model })
+}
+
+/// `part.uses`: how many of each part every part places, for the way up
+/// from what is open (#2403). Apart from `part.list`, which it would make
+/// more than a quarter slower at 10,000 parts.
+pub(crate) fn part_uses(session: &mut Session) -> Value {
+    let uses: serde_json::Map<String, Value> = crate::uses::all(session)
+        .into_iter()
+        .map(|(id, u)| (id.to_string(), json!(*u)))
+        .collect();
+    json!({ "uses": uses })
 }
 
 /// An object's JSON text with `extra`, a member already written as text,

@@ -486,6 +486,7 @@ impl Workspace {
         self.model.loading.clear();
         self.model.again.clear();
         self.model.asked_at.clear();
+        self.opening.asked_uses = false;
         self.send(Request::ProjectInfo {}, Route::Model(model::Asked::Info));
         self.send(Request::PartList {}, Route::Model(model::Asked::Parts));
         self.read_drawn();
@@ -1261,6 +1262,16 @@ impl Workspace {
         if s.part_list {
             self.send(Request::PartList {}, Route::Model(model::Asked::Parts));
         }
+        // Who uses what, for the strip: first once something is drawn, so
+        // the window's first picture waits for nothing, then whenever it
+        // moved.
+        let first = !self.opening.asked_uses
+            && !self.model.listed.is_empty()
+            && (self.model.drawn().next().is_some() || self.idle());
+        if first || (s.uses && self.opening.asked_uses) {
+            self.opening.asked_uses = true;
+            self.send(Request::PartUses {}, Route::Model(model::Asked::Uses));
+        }
         if s.pdm_config {
             self.send(Request::PdmConfig {}, Route::Pdm(pdm::Asked::PdmConfig));
         }
@@ -1626,14 +1637,7 @@ impl Workspace {
                     };
                     let mut l = Listed::from_json(report);
                     l.features = report["features"].as_array().map_or(0, Vec::len);
-                    // One that doesn't say what it uses uses what it did.
-                    let was = self.model.listed.get(id).and_then(|l| l.uses.clone());
-                    if l.uses.is_none() {
-                        l.uses = was.clone();
-                    }
-                    let moved = l.uses != was || !self.model.listed.contains_key(id);
-                    self.model.listed.insert(id.to_owned(), l);
-                    if moved {
+                    if self.model.listed.insert(id.to_owned(), l).is_none() {
                         self.model.uses_moved = true;
                     }
                     // What the window hasn't loaded and doesn't show stays
@@ -1661,6 +1665,9 @@ impl Workspace {
                     if self.model.gone.is_some() && self.model.gone.as_deref() == id.as_str() {
                         self.view.refocused = true;
                     }
+                }
+                if params["uses_changed"] == true {
+                    self.stale.uses = true;
                 }
                 // What the working files differ by changed with them, and
                 // so may their damage (a conflict record comes and goes

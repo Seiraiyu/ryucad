@@ -1,8 +1,8 @@
 //! Service-stored documents' bytes cost bounded memory (ryuplm 9,
 //! #1059): a 64 MiB document added, uploaded, fetched into an empty cache
-//! and written out, and written out again from a warm cache, each step's
-//! heap peak under 8 MiB above the live bytes it began with. Its own
-//! binary with one test, so nothing else allocates beside it; the
+//! and written out, and written out again from a warm cache, outside the
+//! catalogue and inside it, each step's heap peak under 8 MiB above the
+//! live bytes it began with. Its own binary with one test, so nothing else allocates beside it; the
 //! session answers in process, as `--no-daemon` does, against
 //! `ryu_review::testing::Spool`, which streams.
 
@@ -168,13 +168,13 @@ fn a_large_service_stored_document_goes_up_and_down_in_bounded_memory() {
     // Another machine: an empty cache, so get fetches, then writes out.
     cache_at(&top.path().join("cache-b"));
     let out = top.path().join("got.pdf");
-    let get = || Request::DocumentGet {
+    let get = |out: &Path| Request::DocumentGet {
         document: "D-1".into(),
         rev: None,
         out: out.display().to_string(),
     };
     let ((), over) = peak(|| {
-        around(&mut send, &open, get(), &mut warnings).unwrap();
+        around(&mut send, &open, get(&out), &mut warnings).unwrap();
     });
     assert_eq!(hashed(&out), h);
     assert_eq!(hashed(&top.path().join("cache-b/documents").join(&h)), h);
@@ -183,9 +183,18 @@ fn a_large_service_stored_document_goes_up_and_down_in_bounded_memory() {
     // The same machine again: the warm cache, copied out only.
     std::fs::remove_file(&out).unwrap();
     let ((), over) = peak(|| {
-        around(&mut send, &open, get(), &mut warnings).unwrap();
+        around(&mut send, &open, get(&out), &mut warnings).unwrap();
     });
     assert_eq!(hashed(&out), h);
     bounded("get from a warm cache", over);
+
+    // Into the catalogue's own folder, where what a request writes is
+    // followed (#2662).
+    let inside = root.join("got.pdf");
+    let ((), over) = peak(|| {
+        around(&mut send, &open, get(&inside), &mut warnings).unwrap();
+    });
+    assert_eq!(hashed(&inside), h);
+    bounded("get into the catalogue", over);
     assert!(warnings.is_empty(), "{warnings:?}");
 }

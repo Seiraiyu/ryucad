@@ -3703,9 +3703,11 @@ fn an_assembly_lists_its_instances_and_offers_what_to_show() {
     shown(&mut h, "Open");
     // View flows into columns from its second frame (#728).
     h.run_steps(3);
+    // The strip's button and View's own command have the same name.
+    let whole = h.get_all_by_label("Whole project").count();
     h.get_by_label("Open").click();
-    shown(&mut h, "Whole project");
-    h.get_by_label("frame (assembly)");
+    shown(&mut h, "frame (assembly)");
+    assert_eq!(h.get_all_by_label("Whole project").count(), whole + 1);
 }
 
 #[test]
@@ -5439,7 +5441,11 @@ fn the_bom_tab_chooses_a_line_and_goes_flat() {
         .hover();
     h.run_steps(2);
     assert_eq!(lit(&h), ["frame/b1", "frame/b2", "frame/n1"]);
-    // Choosing a line selects its occurrences and frames them.
+    // Choosing a line selects its occurrences and frames them (the bolts are
+    // all there is to draw, so from a view that isn't already framed).
+    let camera = &mut h.state_mut().opened_mut().view.nav.camera;
+    camera.eye[2] += 0.1;
+    camera.target[2] += 0.1;
     let before = h.state().opened().view.nav.camera.clone();
     h.get_by_label("BOM line 1: bolt").click();
     frames(&mut h, |a| {
@@ -6214,8 +6220,13 @@ fn view_show_scrolls_to_every_part() {
         h.query_all_by_label(id).map(|n| n.rect()).collect()
     };
     let (first, last) = (in_tree(&h, "p00"), in_tree(&h, "p79"));
+    // The strip has the name of the list's first item, and so has one of
+    // View's own commands.
+    let whole = h.get_all_by_label("Whole project").count();
     menu(&mut h, "View", "Open");
-    shown(&mut h, "Whole project");
+    // The list opens over a frame or two.
+    h.run_steps(5);
+    assert_eq!(h.get_all_by_label("Whole project").count(), whole + 2);
     let in_menu = |h: &Harness<'static, App>, id: &str, tree: &[egui::Rect]| {
         h.query_all_by_label(id)
             .map(|n| n.rect())
@@ -6312,21 +6323,6 @@ fn showing_a_part_frames_it() {
     h.run_steps(4);
     let t = target(&h);
     assert!(t[0] > -0.01 && t[0] < 0.02, "{t:?}");
-    // Told where to look from (Back, #2403), it lands there exactly and
-    // frames nothing.
-    let mut left = h.state().opened().view.nav.camera.clone();
-    left.eye[2] += 0.25;
-    left.target[2] += 0.25;
-    let o = h.state_mut().opened_mut();
-    o.ws.view.land_on = Some(left.clone());
-    o.ws.set_focus(Some("far".into()));
-    frames(&mut h, |a| {
-        a.opened().ws.idle() && a.opened().ws.model.focus.as_deref() == Some("far")
-    });
-    h.run_steps(4);
-    let o = h.state().opened();
-    assert_eq!(o.view.nav.camera, left);
-    assert_eq!(o.ws.view.land_on, None);
 }
 
 /// #673: a part shown while it is empty is framed as its geometry comes

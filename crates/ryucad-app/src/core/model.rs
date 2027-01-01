@@ -984,9 +984,6 @@ pub struct Listed {
     pub failed: Option<u64>,
     /// Why its list can't be read.
     pub error: Option<Value>,
-    /// The parts it places or inserts, and how many of each (#2403):
-    /// `None` for a part that uses none, and from an older daemon.
-    pub uses: Option<BTreeMap<String, u64>>,
 }
 
 impl Listed {
@@ -997,11 +994,6 @@ impl Listed {
             revision: v["revision"].as_str().unwrap_or_default().to_owned(),
             failed: v["failed"].as_u64(),
             error: v.get("error").cloned(),
-            uses: v["uses"].as_object().map(|u| {
-                (u.iter())
-                    .map(|(p, n)| (p.clone(), n.as_u64().unwrap_or(0)))
-                    .collect()
-            }),
         }
     }
 }
@@ -1018,8 +1010,12 @@ pub struct Model {
     pub parts: BTreeMap<String, Part>,
     /// Every part the daemon lists, loaded or not.
     pub listed: BTreeMap<String, Listed>,
-    /// Who uses what, from `listed`, made again ([`Model::follow_uses`])
-    /// when what it is made from moved.
+    /// The parts each part places or inserts, and how many of each, as
+    /// `part.uses` last had them (#2403): `None` until it answers, and
+    /// with an older daemon.
+    pub placing: Option<BTreeMap<String, BTreeMap<String, u64>>>,
+    /// Who uses what, from `listed` and `placing`, made again
+    /// ([`Model::follow_uses`]) when what it is made from moved.
     pub uses: crate::core::route::Uses,
     pub(crate) uses_moved: bool,
     /// The keys that show each body, by its hash: where a mesh fetched
@@ -2194,7 +2190,9 @@ impl Model {
     pub(crate) fn follow_uses(&mut self) {
         if std::mem::take(&mut self.uses_moved) {
             let parts = self.listed.iter().map(|(id, l)| {
-                let uses = l.uses.as_ref().map(|u| u.keys().map(String::as_str));
+                // One that came since places nothing yet.
+                let uses = (self.placing.as_ref())
+                    .map(|p| p.get(id).into_iter().flatten().map(|(p, _)| p.as_str()));
                 (id.as_str(), l.assembly, uses)
             });
             self.uses = crate::core::route::Uses::new(parts);

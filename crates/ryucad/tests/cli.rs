@@ -1929,6 +1929,7 @@ fn every_protocol_method_has_a_command() {
         ("part.delete", &["part", "delete"]),
         ("part.ensure", &["part", "ensure"]),
         ("part.list", &["part", "list"]),
+        ("part.uses", &["part", "uses"]),
         ("feature.add", &["feature", "add"]),
         ("feature.edit", &["feature", "edit"]),
         ("feature.delete", &["feature", "delete"]),
@@ -10862,6 +10863,54 @@ fn credential_helpers_are_told_not_to_prompt() {
     assert!(env.contains("GIT_TERMINAL_PROMPT=0"), "{env}");
     let message = v["error"]["message"].as_str().unwrap();
     assert!(message.contains(&format!("git ls-remote {url}")), "{v}");
+}
+
+/// #2689: a header the user's Git configuration holds goes to the server
+/// a dependency is fetched from, and a refusal doesn't repeat it.
+#[test]
+fn a_fetch_sends_the_users_git_header_and_never_tells_it() {
+    use std::io::{BufRead, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (send, heads) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let lines = std::io::BufReader::new(stream.try_clone().unwrap()).lines();
+            let head = lines.map_while(|l| l.ok().filter(|l| !l.is_empty()));
+            let _ = send.send(head.collect::<Vec<_>>().join("\n"));
+            let _ = stream.write_all(
+                b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    let t = tempfile::tempdir().unwrap();
+    let config = t.path().join("gitconfig");
+    let header = "extraHeader = \"X-Token: s3cret\"";
+    fs::write(&config, format!("[http \"{base}/\"]\n\t{header}\n")).unwrap();
+    let root = t.path().join("p");
+    fs::create_dir(&root).unwrap();
+    let run = |args: &[&str]| {
+        Command::cargo_bin("ryucad")
+            .unwrap()
+            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+            .current_dir(&root)
+            .args(args)
+            .env("RYUCAD_NO_DAEMON", "1")
+            .env("RYUCAD_CONFIG_DIR", t.path().join("config"))
+            .env("RYUCAD_CACHE_DIR", t.path().join("cache"))
+            .env("RYUCAD_DEPS_DIR", t.path().join("deps"))
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .output()
+            .unwrap()
+    };
+    assert!(run(&["init", "--unit", "mm"]).status.success());
+    let out = run(&["deps", "add", &format!("{base}/lib.git")]);
+    let said = String::from_utf8_lossy(&out.stdout) + std::str::from_utf8(&out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(4), "{said}");
+    assert!(said.contains("the server answered HTTP 503"), "{said}");
+    assert!(!said.contains("s3cret"), "{said}");
+    let head = heads.try_recv().unwrap().to_lowercase();
+    assert!(head.contains("x-token: s3cret"), "{head}");
 }
 
 /// #2186: a failed fetch says what the server answered, and a token in its
