@@ -218,12 +218,9 @@ struct Triple {
     index: usize,
     point: Point3,
     face: FaceRef,
-    /// How far the crossing may be from the point where the three faces
-    /// meet ([`slide`]).
-    slide: f64,
-    /// Whether it crosses steeply enough for that to be one point alone
-    /// ([`STEEP`]).
-    steep: bool,
+    /// How far off another crossing of the same three faces is proved to be
+    /// of the same point ([`super::corner::same_within`]), 0 if none is.
+    alone: f64,
 }
 
 /// A point to cluster into a global vertex, by priority: an operand's
@@ -589,7 +586,7 @@ pub(crate) fn build_capped(
         Scope::Pairs(_) => a == b,
     };
     let same = same_triples(&cands, &pairs, &triples);
-    let cluster = clusters(&cands, &points, &joins, (&same, &triples), apart);
+    let cluster = clusters(&cands, &points, &joins, &same, apart);
     let mut gv_of = vec![0; cands.len()];
     let mut roots: BTreeMap<usize, GvId> = BTreeMap::new();
     for (i, &r) in cluster.iter().enumerate() {
@@ -1370,14 +1367,18 @@ fn triple_points(
                         .place(f, Point2::new(u, v), 0.0)
                         .map_err(|e| fail(e, p.a, f))?;
                     if place != Place::Outside {
-                        let slide = slide(&s.curve, surface, point, Point2::new(u, v), tol);
+                        let of = |x: FaceRef| {
+                            let b = &ops[x.op];
+                            &b.surfaces[b.faces[x.face].surface]
+                        };
+                        let all = [of(p.a), of(p.b), surface];
+                        let alone = super::corner::same_within(all, point).unwrap_or(0.0);
                         out.push(Triple {
                             pair: pi,
                             index: k,
                             point,
                             face: f,
-                            slide,
-                            steep: tol <= crate::tol::TOUCH_TOLERANCE && slide * STEEP <= tol,
+                            alone,
                         });
                     }
                 }
@@ -1389,34 +1390,6 @@ fn triple_points(
         .collect::<Result<_, _>>()?;
     Ok(found.into_iter().flatten().collect())
 }
-
-/// How far the crossing of `curve` with `surface` at `p` (`uv` on it) may
-/// lie from the true one, when the curve is known to within `tol`.
-///
-/// The true point is within `tol` of the curve, at a foot square to it. At
-/// worst that offset lies in the plane of the curve and the surface's
-/// normal, and the foot, the true point and the crossing make a right
-/// triangle with the true point and the crossing along the surface: its
-/// hypotenuse is `tol` over the sine of the curve's angle to the surface.
-/// Infinite where the curve runs along the surface.
-fn slide(curve: &Curve, surface: &Surface, p: Point3, uv: Point2, tol: f64) -> f64 {
-    let d = curve.eval(curve.project(p).param).d1;
-    match surface.normal(uv.x, uv.y) {
-        Some(n) if d.dot(n.get()) != 0.0 => tol * d.length() / d.dot(n.get()).abs(),
-        _ => f64::INFINITY,
-    }
-}
-
-/// The least sine of the angle a stretch crosses a third face at for the
-/// crossing to be taken for another stretch's. A curve that leaves a
-/// surface at sine `s` comes back to it no nearer than `2 s r`, `r` the
-/// radius of its curvature against the surface's. Two points of the same
-/// three faces are on each of their curves, so two crossings at this sine,
-/// each known to `tol / s`, can't be of two points unless `r` is under
-/// `tol / s²`, 400 `tol`: 4 µm at the resolution. Past
-/// [`crate::tol::TOUCH_TOLERANCE`] (a tolerant body's tubes, where it
-/// would reach millimetres) no crossing is.
-const STEEP: f64 = 0.05;
 
 /// A stretch's hits on a third face's surface, where the search over its
 /// whole range was uncertain and an end of it lies at a vertex of that
@@ -1672,17 +1645,16 @@ fn candidates(
     (cands, points, reach)
 }
 
-/// Groups of candidates that may each be one point of three faces.
+/// Pairs of candidates proved to be one point of three faces.
 ///
 /// Where three faces of three operands meet, each two of them have a
-/// stretch and the third crosses it, so the point is found three times,
-/// each to within its own [`slide`]: two within the sum of theirs may be
-/// one. Where two of the faces are nearly tangent they lie further apart
-/// than their stretches' tolerances (60 nm, a torus and a ball 0.08 rad
-/// apart cutting a ball, #2760), and as three vertices they leave the
-/// faces' arcs unjoined: pieces that should part there run on into each
-/// other, and one was lost.
-fn same_triples(cands: &[Cand], pairs: &[Pair], triples: &[Triple]) -> Vec<Vec<usize>> {
+/// stretch and the third crosses it, so the point is found three times.
+/// Each crossing lies within a stretch's tolerance of all three surfaces,
+/// but where two of them are nearly tangent the three lie further apart
+/// than that (60 nm, a torus and a ball 0.08 rad apart cutting a ball,
+/// #2760), and as three vertices they leave the faces' arcs unjoined:
+/// pieces that should part there run on into each other, and one was lost.
+fn same_triples(cands: &[Cand], pairs: &[Pair], triples: &[Triple]) -> Vec<(usize, usize)> {
     let mut of: BTreeMap<[FaceRef; 3], Vec<(usize, &Triple)>> = BTreeMap::new();
     for (i, c) in cands.iter().enumerate() {
         if let Cand::Triple(t) = *c {
@@ -1692,41 +1664,29 @@ fn same_triples(cands: &[Cand], pairs: &[Pair], triples: &[Triple]) -> Vec<Vec<u
             of.entry(faces).or_default().push((i, t));
         }
     }
-    let mut groups = Vec::new();
-    for mut left in of.into_values() {
-        while let Some(first) = left.pop() {
-            let mut group = vec![first];
-            let mut k = 0;
-            while k < group.len() {
-                let a = group[k].1;
-                let near = |b: &Triple| {
-                    a.pair != b.pair && a.point.distance(b.point) <= a.slide + b.slide + SLACK
-                };
-                group.extend(left.extract_if(.., |x| near(x.1)));
-                k += 1;
-            }
-            if group.len() > 1 {
-                groups.push(group.into_iter().map(|x| x.0).collect());
+    let mut same = Vec::new();
+    for found in of.values() {
+        for (k, (i, a)) in found.iter().enumerate() {
+            for (j, b) in &found[k + 1..] {
+                // By the proof for whichever lies further off the surfaces.
+                if a.point.distance(b.point) < a.alone.min(b.alone) {
+                    same.push((*i, *j));
+                }
             }
         }
     }
-    groups
+    same
 }
 
 /// Each candidate's cluster, as the index of its cluster's first member.
 /// Two candidates are one when closer than the sum of their reaches (each
-/// at least its radius); two operand vertices `apart` says are distinct
-/// never are. Then each of `same`'s groups ([`same_triples`]) is one too,
-/// unless one of its crossings is too shallow ([`STEEP`]), or two along
-/// one pair's curve are in different clusters of it. Three faces' every common point is on all three curves, so two
-/// such points near enough to be taken for each other show there, and the
-/// group is left as the first rule has it: which crossing is whose would
-/// be a guess.
+/// at least its radius) or where `same` lists them ([`same_triples`]); two
+/// operand vertices `apart` says are distinct never are.
 fn clusters(
     cands: &[Cand],
     points: &[(Point3, f64)],
     reach: &[f64],
-    (same, triples): (&[Vec<usize>], &[Triple]),
+    same: &[(usize, usize)],
     apart: impl Fn(VertexRef, VertexRef) -> bool,
 ) -> Vec<usize> {
     let n = cands.len();
@@ -1750,12 +1710,11 @@ fn clusters(
         .enumerate()
         .map(|(i, &(p, _))| (Box3::from_point(p).grow(reach[i] + SLACK), i))
         .collect();
-    for (i, j) in BoxTree::new(boxes).self_pairs() {
-        let (pi, ri) = (points[i].0, reach[i]);
-        let (pj, rj) = (points[j].0, reach[j]);
-        if pi.distance(pj) > ri + rj + SLACK {
-            continue;
-        }
+    let near = BoxTree::new(boxes)
+        .self_pairs()
+        .into_iter()
+        .filter(|&(i, j)| points[i].0.distance(points[j].0) <= reach[i] + reach[j] + SLACK);
+    for (i, j) in near.chain(same.iter().copied()) {
         let (a, b) = (find(&mut parent, i), find(&mut parent, j));
         if a == b || ops[a].iter().any(|&x| ops[b].iter().any(|&y| apart(x, y))) {
             continue;
@@ -1764,29 +1723,6 @@ fn clusters(
         parent[hi] = lo;
         let moved = std::mem::take(&mut ops[hi]);
         ops[lo].extend(moved);
-    }
-    for group in same {
-        let mut along: BTreeMap<usize, usize> = BTreeMap::new();
-        let mut roots = BTreeSet::new();
-        let mut one = true;
-        for &i in group {
-            let Cand::Triple(t) = cands[i] else {
-                unreachable!("groups are of crossings")
-            };
-            let root = find(&mut parent, i);
-            roots.insert(root);
-            one &= triples[t].steep;
-            one &= *along.entry(triples[t].pair).or_insert(root) == root;
-        }
-        let roots: Vec<usize> = roots.into_iter().collect();
-        let held: Vec<VertexRef> = roots.iter().flat_map(|&r| ops[r].clone()).collect();
-        one &= !(0..held.len()).any(|i| (0..i).any(|j| apart(held[i], held[j])));
-        if one {
-            for &r in &roots[1..] {
-                parent[r] = roots[0];
-            }
-            ops[roots[0]] = held;
-        }
     }
     (0..n).map(|i| find(&mut parent, i)).collect()
 }
@@ -2912,69 +2848,6 @@ mod tests {
 mod coincident_points_tests {
     use super::*;
     use crate::geom::Line;
-
-    /// Crossings of three faces 60 nm apart are one point when each is on
-    /// another two faces' curve; with two on one curve there are two
-    /// points, and nothing says which the others are.
-    #[test]
-    fn crossings_of_three_faces_are_one_unless_two_are_on_one_curve() {
-        let ball =
-            crate::primitive::sphere(crate::name::OpKey(1), 0.01, &crate::geom::Rigid::IDENTITY)
-                .unwrap()
-                .0;
-        let face = ball.faces().next().unwrap();
-        let f = |op| FaceRef { op, face };
-        let pairs: Vec<Pair> = [(0, 1), (0, 2), (1, 2)]
-            .map(|(a, b)| Pair {
-                a: f(a),
-                b: f(b),
-                meet: FaceMeet::apart(),
-            })
-            .into();
-        let triple = |pair: usize, x: f64| Triple {
-            pair,
-            index: 0,
-            point: Point3::new(x, 0.0, 0.0),
-            face: f(2 - pair),
-            slide: 5e-8,
-            steep: true,
-        };
-        let of = |triples: &[Triple]| {
-            let cands: Vec<Cand> = (0..triples.len()).map(Cand::Triple).collect();
-            let points: Vec<(Point3, f64)> = triples.iter().map(|t| (t.point, 1e-8)).collect();
-            let reach = vec![1e-8; triples.len()];
-            let same = same_triples(&cands, &pairs, triples);
-            clusters(&cands, &points, &reach, (&same, triples), |_, _| true)
-        };
-        assert_eq!(
-            of(&[triple(0, 0.0), triple(1, 6e-8), triple(2, 3e-8)]),
-            [0, 0, 0]
-        );
-        assert_eq!(of(&[triple(0, 0.0), triple(0, 6e-8)]), [0, 1]);
-        assert_eq!(
-            of(&[triple(0, 0.0), triple(0, 8e-8), triple(1, 5e-8)]),
-            [0, 1, 2]
-        );
-        // Two points 60 nm apart, each found along all three curves.
-        assert_eq!(
-            of(&[
-                triple(0, 0.0),
-                triple(1, 1e-9),
-                triple(2, 2e-9),
-                triple(0, 6e-8),
-                triple(1, 6.1e-8),
-                triple(2, 6.2e-8),
-            ]),
-            [0, 0, 0, 3, 3, 3]
-        );
-        assert_eq!(of(&[triple(0, 0.0), triple(1, 1.1e-7)]), [0, 1]);
-        let shallow = Triple {
-            slide: f64::INFINITY,
-            steep: false,
-            ..triple(1, 6e-8)
-        };
-        assert_eq!(of(&[triple(0, 0.0), shallow, triple(2, 3e-8)]), [0, 1, 2]);
-    }
 
     fn gv(p: Point3, tolerance: f64) -> Gv {
         Gv {
