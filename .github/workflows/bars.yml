@@ -28,7 +28,7 @@ jobs:
       - run: |
           mkdir bins
           for v in B N; do
-            cp s/sets/*.rs $v/crates/ryukei/tests/; mv $v/crates/ryukei/tests/zz_ord.rs $v/crates/ryustep/tests/; cp -r s/sets/j2 $v/crates/ryukei/tests/
+            cp s/sets/*.rs $v/crates/ryukei/tests/; mv $v/crates/ryukei/tests/zz_ord.rs $v/crates/ryustep/tests/; cp -r s/sets/j2 s/sets/turns $v/crates/ryukei/tests/; cp -r s/sets/turns $v/crates/ryustep/tests/
             (cd $v; rustup toolchain install
             for f in zz_swallow zz_mt zz_meet zz_hash zz_tiny zz_rt zz_t rv44 zz_j2aim zz_j2l2 zz_sph zz_round zz_corner zz_win; do
               n=${f#zz_}; [ $f = rv44 ] && n=rv
