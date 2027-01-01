@@ -862,6 +862,37 @@ fn who_uses_what_is_asked_after_the_first_report() {
     panic!("part.uses was never asked for: {}", ws.waiting_on());
 }
 
+/// #2403: `part.uses` is asked after every change that may move it; an
+/// answer that says what was known draws nothing again, and one that
+/// doesn't, does.
+#[test]
+fn the_same_uses_again_draw_nothing_again() {
+    let (link, _jobs, _aside) = Link::detached("me");
+    let none = Daemon {
+        exe: PathBuf::new(),
+        version: <ryucad::Cad as ryu_session::Serve>::version(),
+    };
+    let mut ws = Workspace::with_link(Path::new("."), &none, "me", Arc::new(|| {}), link);
+    for (id, kind) in [("rig", "assembly"), ("pin", "part")] {
+        let listed = Listed::from_json(&json!({"part": id, "kind": kind, "revision": "r"}));
+        ws.model.listed.insert(id.to_owned(), listed);
+    }
+    let mut told = |uses: Value| {
+        let answer = Answer {
+            result: json!({"uses": uses}),
+            binary: None,
+            raw: None,
+        };
+        let before = ws.model.generation;
+        ws.answered(Route::Model(model::Asked::Uses), Ok(answer));
+        ws.flush_stale();
+        ws.model.generation != before
+    };
+    assert!(told(json!({"rig": {"pin": 1}})));
+    assert!(!told(json!({"rig": {"pin": 1}})), "the same again");
+    assert!(told(json!({"rig": {}})));
+}
+
 /// #2799: a window that only waits asks again for a mesh that failed in
 /// passing, as one that ticks does.
 #[test]

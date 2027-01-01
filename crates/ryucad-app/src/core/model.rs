@@ -2224,7 +2224,7 @@ impl Model {
         }
     }
 
-    /// Works out who uses what again, where it moved.
+    /// Works out who uses what again, where it may have moved.
     pub(crate) fn follow_uses(&mut self) {
         if std::mem::take(&mut self.uses_moved) {
             let parts = self.listed.iter().map(|(id, l)| {
@@ -2233,8 +2233,13 @@ impl Model {
                     .map(|p| p.get(id).into_iter().flatten().map(|(p, _)| p.as_str()));
                 (id.as_str(), l.assembly, uses)
             });
-            self.uses = crate::core::route::Uses::new(parts);
-            self.generation += 1;
+            let uses = crate::core::route::Uses::new(parts);
+            // `part.uses` is asked again after any change that may move it,
+            // and mostly says the same: nothing is drawn again for that.
+            if self.uses != uses {
+                self.uses = uses;
+                self.generation += 1;
+            }
         }
     }
 
