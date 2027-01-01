@@ -388,12 +388,17 @@ pub fn export_warning(lines: &[Line]) -> Option<Value> {
         .count();
     let refdes = |l: &Line| l.columns.get("refdes").cloned().unwrap_or_default();
     let parts: std::collections::BTreeSet<&str> = bad.iter().map(|l| l.part.as_str()).collect();
+    // The first few are named; `refdes` holds them all.
+    let mut named: Vec<String> = bad.iter().take(3).map(|l| refdes(l)).collect();
+    if bad.len() > named.len() {
+        named.push(format!("and {} more", bad.len() - named.len()));
+    }
     Some(serde_json::json!({
         "code": crate::error::Code::BomUnidentified,
         "message": format!(
             "{} of the BOM's {of} lines have no maker part number ({}): the bare board can be ordered, an assembled one can't",
             bad.len(),
-            bad.iter().map(|l| refdes(l)).collect::<Vec<_>>().join("; "),
+            named.join("; "),
         ),
         "lines": bad.len(),
         "parts": parts,
@@ -773,9 +778,17 @@ mod tests {
         );
         let message = w["message"].as_str().unwrap();
         assert!(
-            message.starts_with("2 of the BOM's 3 lines") && message.contains("U1; C1,C2"),
+            message.starts_with("2 of the BOM's 3 lines") && message.contains("(U1; C1,C2)"),
             "{message}"
         );
+        // More than three: the message names the first, `refdes` them all.
+        let many: Vec<Line> = (1..=9)
+            .map(|n| line("libcomp/u", &format!("U{n}"), "", 1))
+            .collect();
+        let w = export_warning(&many).unwrap();
+        let message = w["message"].as_str().unwrap();
+        assert!(message.contains("(U1; U2; U3; and 6 more)"), "{message}");
+        assert_eq!(w["refdes"].as_array().unwrap().len(), 9);
     }
     use crate::netlist::tests::project;
 
