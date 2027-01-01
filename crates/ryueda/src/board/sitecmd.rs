@@ -618,10 +618,9 @@ fn without_part(
         let mut w = Writes::default();
         w.delete(placement_path(id, reference));
         base.extend(as_if(session, id, w, |off| {
-            (off.findings.iter())
+            (off.every().iter())
                 .filter(|f| super::routecmd::JOINS.contains(&f.code))
                 .cloned()
-                .map(std::sync::Arc::new)
                 .collect::<Vec<_>>()
         })?);
     }
