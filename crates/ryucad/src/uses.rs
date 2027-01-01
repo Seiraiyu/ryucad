@@ -311,7 +311,7 @@ mod tests {
 
     #[test]
     fn a_change_of_what_is_placed_is_told_and_no_other() {
-        use crate::proto::Topic;
+        use crate::notify::Topic;
         use crate::testing::{call_live, drain};
         let (_dir, mut s) = tray();
         let mut live = crate::live::Live::new();
