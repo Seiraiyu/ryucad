@@ -49,6 +49,10 @@ pub struct BoardFiles {
     /// `lint.json`, the board's lint preferences, when it has one (ryueda
     /// 16.H).
     pub lint: Option<Loaded<super::lint::Prefs>>,
+    /// The paths in its folder that look like files of its own but have a
+    /// name none has (`Rules.json`, `t1 (1).json`, a folder `Tracks`):
+    /// what they hold isn't read (#2808).
+    pub unknown: Vec<String>,
 }
 
 fn unknown(path: &str) -> Fault {
@@ -206,6 +210,8 @@ fn load_one(
     let mut channels = BTreeMap::new();
     let mut documents = BTreeMap::new();
     let mut any = false;
+    // Folders of no kind, whatever they hold.
+    let mut folders = std::collections::BTreeSet::new();
     for (name, kind) in src.list(dir)? {
         let path = join(dir, &name);
         match (name.as_str(), kind) {
@@ -394,7 +400,12 @@ fn load_one(
                     },
                 });
             }
-            _ => faults.push(unknown(&path)),
+            (_, kind) => {
+                if kind == Kind::Dir {
+                    folders.insert(name.clone());
+                }
+                faults.push(unknown(&path));
+            }
         }
     }
     if !any {
@@ -428,8 +439,19 @@ fn load_one(
         .with("path", join(dir, BOARD_FILE))),
         faults: Vec::new(),
     });
+    let of_ours = |path: &str| {
+        let name = path.rsplit('/').next().unwrap_or(path);
+        name.to_ascii_lowercase().ends_with(".json") || folders.contains(name)
+    };
+    let unknown = (faults.iter())
+        .filter(|f| f.error.code == Code::UnknownFile)
+        .filter_map(|f| f.error.details["path"].as_str())
+        .filter(|p| of_ours(p))
+        .map(str::to_owned)
+        .collect();
     Ok(Some(BoardFiles {
         id,
+        unknown,
         revision: revision_of(&digest, hashes.len()),
         digest,
         hashes: hashes.into(),

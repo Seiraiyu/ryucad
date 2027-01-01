@@ -1827,7 +1827,7 @@ pub fn judge(r: &RulesFile, preset: &Preset, classes: &BTreeSet<Id>, copper: usi
 /// Codes whose severity a board can't change (ryueda 16.A): a short, an
 /// open and a missing footprint are the circuit, not a preference; nor
 /// can it silence that a rule may not apply.
-pub const NOT_SEVERABLE: [Code; 7] = [
+pub const NOT_SEVERABLE: [Code; 8] = [
     // A limit of ryueda's own (#2214): never an error, never hidden.
     Code::RuleScopeUnreliable,
     Code::NetShort,
@@ -1837,6 +1837,7 @@ pub const NOT_SEVERABLE: [Code; 7] = [
     // What is on it is in no shape and no package (#2808).
     Code::BoardLayerNotFound,
     Code::InvalidDocument,
+    Code::UnknownFile,
 ];
 
 /// The codes a board's `severity` can set (#1746): DRC's, but those that
@@ -5034,11 +5035,12 @@ pub fn of(p: &crate::project::Project, b: &super::load::BoardFiles) -> crate::er
 /// Codes a waiver can't waive: a short is a different circuit from the
 /// schematic; an unbuildable footprint, or an item on no layer of the
 /// board's, leaves copper out of the check.
-pub const NOT_WAIVABLE: [Code; 4] = [
+pub const NOT_WAIVABLE: [Code; 5] = [
     Code::NetShort,
     Code::BoardFootprintUnsupported,
     Code::BoardLayerNotFound,
     Code::InvalidDocument,
+    Code::UnknownFile,
 ];
 
 /// A finding's measurement, for codes that have one, and whether a larger

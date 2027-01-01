@@ -373,6 +373,27 @@ pub fn off_layer(board: &str, b: &BoardFiles) -> Vec<Finding> {
     out
 }
 
+/// Each file or folder of the board's under a name ryueda doesn't know
+/// (#2808): `Rules.json` leaves the board on its preset's rules, and a
+/// copy `t1 (1).json` or a file in `Tracks` is in no shape.
+pub fn unknown_files(board: &str, b: &BoardFiles) -> Vec<Finding> {
+    (b.unknown.iter())
+        .map(|path| {
+            finding(
+                Code::UnknownFile,
+                Severity::Error,
+                board,
+                vec![path.clone()],
+                format!(
+                    "{path} isn't a file ryueda's boards hold, so what it says isn't on the board; \
+                     rename it or take it away"
+                ),
+                json!({"path": path}),
+            )
+        })
+        .collect()
+}
+
 /// A point's reference.
 fn point_refs(c: &Connectivity, keys: &[Key]) -> Vec<String> {
     keys.iter().map(|k| c.built.reference(k)).collect()
@@ -5483,6 +5504,7 @@ pub fn kept_reads() -> BTreeSet<String> {
 /// Every other code a board's rules give: judged whole by every check.
 #[cfg(test)]
 const WHOLE: &[Code] = &[
+    Code::InvalidDocument,
     Code::PinUnconnected,
     Code::NetOpen,
     Code::NetShort,
@@ -5508,6 +5530,7 @@ const WHOLE: &[Code] = &[
     Code::PcbDesignatorStyle,
     Code::PcbPolarityMarkMissing,
     Code::PcbBoardTextMissing,
+    Code::UnknownFile,
     Code::BoardOutlineInvalid,
     Code::BoardFootprintUnsupported,
     Code::BoardEdgeCutOutside,
@@ -5515,14 +5538,13 @@ const WHOLE: &[Code] = &[
     Code::KeepoutHeightUnknown,
     Code::BoardTextMissingGlyph,
     Code::BoardUnplaced,
-    Code::InvalidDocument,
-    Code::BoardLayerNotFound,
     Code::BoardPlacementOrphan,
     Code::DrcHoleSpacing,
     Code::PlacementOrientation,
     Code::PlacementSide,
     Code::JumperStateMismatch,
     Code::SilkRefOverlap,
+    Code::BoardLayerNotFound,
     Code::RuleScopeUnreliable,
     Code::PlacementConstraintUnmet,
     Code::PlacementNoRoom,
@@ -7634,9 +7656,10 @@ thread_local! {
 #[cfg(test)]
 pub(crate) const RULES_LEN: usize = RULES.len();
 
-const RULES: [Rule; 59] = [
+const RULES: [Rule; 60] = [
     |c| placements(c.board, c.files, c.occs, c.shapes),
     |c| off_layer(c.board, c.files),
+    |c| unknown_files(c.board, c.files),
     |c| copper(c.conn, c.incomplete),
     |c| clearance_by(c.conn, c.rules, c.scope, Some(&c.pours)),
     |c| mask_clearance(c.conn, c.shapes, c.preset, c.scope),
@@ -7865,6 +7888,7 @@ pub const RAISES: &[Code] = &[
     Code::DrcViaInPad,
     Code::DrcViaSpan,
     Code::InvalidDocument,
+    Code::UnknownFile,
     Code::KeepoutHeightUnknown,
     Code::NetClaimMismatch,
     Code::NetOpen,
@@ -8223,6 +8247,7 @@ fn check_by(
     const NAMES: [&str; RULES.len()] = [
         "rule.placements",
         "rule.off_layer",
+        "rule.unknown_files",
         "rule.copper",
         "rule.clearance",
         "rule.mask_clearance",
@@ -11669,6 +11694,36 @@ mod tests {
             assert!(crate::board::rules::NOT_WAIVABLE.contains(&x.code));
             assert!(crate::board::rules::NOT_SEVERABLE.contains(&x.code));
         }
+    }
+
+    /// #2808: a board file under a name ryueda doesn't know is said, and
+    /// one that is plainly no board file isn't.
+    #[test]
+    fn a_board_file_under_an_unknown_name_is_an_error() {
+        let file = |name: &str| (format!("boards/b/{name}"), "{}".to_owned());
+        let (_d, p, id) = crate::board::shapes::tests::placed_with(&[
+            file("Rules.json"),
+            file("tracks/t1 (1).json"),
+            file("tracks/t1.JSON"),
+            file("Vias/v1.json"),
+            file("notes.md"),
+            file("tracks/t1.json~"),
+        ]);
+        let c = check(&p, &p.boards[&id]).unwrap();
+        let mut said: Vec<&str> = (c.findings.iter())
+            .filter(|f| f.code == Code::UnknownFile && f.severity == Severity::Error)
+            .map(|f| f.refs[0].as_str())
+            .collect();
+        said.sort_unstable();
+        assert_eq!(
+            said,
+            [
+                "boards/b/Rules.json",
+                "boards/b/Vias",
+                "boards/b/tracks/t1 (1).json",
+                "boards/b/tracks/t1.JSON",
+            ]
+        );
     }
 
     #[test]
