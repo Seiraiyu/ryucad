@@ -109,8 +109,9 @@ pub struct World {
 enum What {
     Mask,
     Via,
-    /// Another owner's silk, with its own silk_to_silk and silk_to_mask.
-    Silk(i64, i64),
+    /// An owner's silk, with its silk_to_silk and silk_to_mask, and
+    /// whether it is its designator.
+    Silk(i64, i64, bool),
     Courtyard,
 }
 
@@ -121,6 +122,7 @@ impl World {
         let labels = rules.labels();
         let mut widest_theirs = 0;
         let mut widest_mask = 0;
+        let silk = super::drc::silk_items(s);
         let mut side_of = |side: usize| {
             let layer = ["silk.top", "silk.bottom"][side];
             let mut v: Vec<(String, What, Body)> = Vec::new();
@@ -141,16 +143,17 @@ impl World {
                     ));
                 }
             }
-            for (owner, sh) in s.layers.get(layer).into_iter().flatten() {
+            for item in silk.iter().filter(|i| i.side == side) {
+                let owner = item.owner;
                 let subject = rules.subject_part(owner, Kind::Silk, layer, &labels);
                 let theirs = rules.silk_to_silk_of(&subject).value;
                 let to_mask = rules.silk_to_mask_of(&subject).value;
                 widest_theirs = widest_theirs.max(theirs);
                 widest_mask = widest_mask.max(to_mask);
                 v.push((
-                    owner.clone(),
-                    What::Silk(theirs, to_mask),
-                    Body::of_shape(sh, &opts),
+                    owner.to_owned(),
+                    What::Silk(theirs, to_mask, item.designator),
+                    Body::of_shape(item.shape, &opts),
                 ));
             }
             for c in s.courtyards.iter().filter(|c| c.bottom == (side == 1)) {
@@ -195,7 +198,8 @@ impl World {
 /// part's box in its own frame (north, south, east, west, then the
 /// corners), reading at 0° then 90°, stepping out by `STEP_NM`. Each is
 /// clear of every mask opening by `silk_to_mask`, tented vias by
-/// `silk_to_via`, other owners' silk by `silk_to_silk`, other parts'
+/// `silk_to_via`, other silk, the rest of its own part's too (#2753), by
+/// `silk_to_silk`, other parts'
 /// courtyards on its side, and inside the outline by `silk_to_edge`.
 pub fn sites(
     s: &BoardShapes,
@@ -239,7 +243,7 @@ pub fn own_of(s: &BoardShapes, d: &DesignatorInfo) -> Option<Own> {
         .flat_map(corners)
         .map(|p| to_part(p, &place))
         .collect();
-    Own::of(&own, Vec::new(), false)
+    Own::of(&own, Vec::new(), Vec::new(), false)
 }
 
 fn corners(b: ryu_board::geom::Rect) -> [Point; 4] {
@@ -252,37 +256,42 @@ fn corners(b: ryu_board::geom::Rect) -> [Point; 4] {
 }
 
 /// The part a designator belongs to, as a site judges it: its box in its
-/// own frame, its own pads' mask openings on the designator's side, and
-/// whether it is judged away from where the board has it (ryueda 26.B,
+/// own frame, its own pads' mask openings and the rest of its own silk on
+/// the designator's side, and whether it is judged away from where the board has it (ryueda 26.B,
 /// #1813: the legaliser's candidates). Moved, the board's openings of
-/// its occurrence are stale and skipped, and `masks` stand for them.
+/// its occurrence and its silk are stale and skipped, and `masks` and
+/// `silk` stand for them.
 pub struct Own {
     x0: i64,
     x1: i64,
     y0: i64,
     y1: i64,
     masks: Vec<Body>,
+    silk: Vec<Body>,
     moved: bool,
 }
 
 impl Own {
-    fn of(own: &[Point], masks: Vec<Body>, moved: bool) -> Option<Own> {
+    fn of(own: &[Point], masks: Vec<Body>, silk: Vec<Body>, moved: bool) -> Option<Own> {
         Some(Own {
             x0: own.iter().map(|p| p.x).min()?,
             x1: own.iter().map(|p| p.x).max()?,
             y0: own.iter().map(|p| p.y).min()?,
             y1: own.iter().map(|p| p.y).max()?,
             masks,
+            silk,
             moved,
         })
     }
 
     /// A part drawn at a place it isn't on the board (the legaliser's
-    /// candidate): its pads and courtyard as `shapes::part` draws them.
+    /// candidate): its pads, courtyard and the rest of its silk on `d`'s
+    /// layer as `shapes::part_drawn` draws them.
     pub fn drawn(
         d: &DesignatorInfo,
         pads: &[super::shapes::PadInfo],
         courtyard: Option<&super::shapes::CourtyardInfo>,
+        silk: &[ryu_board::shape::Shape],
     ) -> Option<Own> {
         let opts = BodyOptions::default();
         let place = place_of(d);
@@ -299,7 +308,8 @@ impl Own {
             .filter_map(|p| p.mask[side].as_ref())
             .map(|m| Body::of_shape(m, &opts))
             .collect();
-        Own::of(&own, masks, true)
+        let silk = silk.iter().map(|x| Body::of_shape(x, &opts)).collect();
+        Own::of(&own, masks, silk, true)
     }
 }
 
@@ -333,7 +343,7 @@ impl Need {
         match what {
             What::Mask => self.to_mask,
             What::Via => self.to_via,
-            What::Silk(theirs, _) => self.to_silk.max(theirs),
+            What::Silk(theirs, ..) => self.to_silk.max(theirs),
             What::Courtyard => 0,
         }
     }
@@ -369,9 +379,14 @@ fn stops(
     let (avoid, occ) = (&w.avoid[side], &w.occ[side]);
     let met = w.index[side].in_box(0, &q).into_iter().find(|&k| {
         let (owner, what, b) = &avoid[k];
-        // Its own silk and courtyard are its own; moved, its own
-        // openings on the board are where it was.
-        !((matches!(what, What::Silk(..) | What::Courtyard) && *owner == d.owner)
+        // Itself and its courtyard are its own; moved, its own openings
+        // and silk on the board are where it was.
+        let its = match what {
+            What::Silk(.., designator) => *designator || own.moved,
+            What::Courtyard => true,
+            What::Mask | What::Via => false,
+        };
+        !((its && *owner == d.owner)
             || (own.moved && occ.get(k).and_then(Option::as_deref) == Some(d.occurrence.as_str()))
             || near_rule(&body, b, need.of_what(*what)) == Verdict::No)
     });
@@ -388,6 +403,9 @@ fn stops(
     let clear_of_own = (own.masks.iter()).all(|m| near_rule(&body, m, need.to_mask) == Verdict::No);
     if !clear_of_own {
         return Some((Code::SilkOverPad, d.owner.clone()));
+    }
+    if (own.silk.iter()).any(|x| near_rule(&body, x, need.to_silk) != Verdict::No) {
+        return Some((Code::SilkOverlap, d.owner.clone()));
     }
     let inside = (body.solids.iter()).all(|x| measure::contains(&w.outline, x.probe()).is_yes())
         && near_rule(&body, &w.edges, need.to_edge) == Verdict::No;
@@ -444,7 +462,7 @@ pub fn masks_in_silk<'a>(
         let q = grown(&bb, w.widest_mask + 2 * body.bound + 2 * opts.bound());
         for k in w.index[side].in_box(0, &q) {
             let (them, what, b) = &w.avoid[side][k];
-            if let What::Silk(_, to_mask) = what
+            if let What::Silk(_, to_mask, _) = what
                 && them != owner
                 && near_rule(&body, b, *to_mask) != Verdict::No
             {
@@ -561,6 +579,36 @@ mod tests {
     use super::*;
     use crate::board::preset;
     use crate::board::testing::{MM, UM, board};
+
+    /// #2753: no site is on the part's own silk, where the board has the
+    /// part or drawn as a candidate, whose silk on the board is stale.
+    #[test]
+    fn a_site_is_clear_of_its_own_parts_silk() {
+        let at = |bar_y: i64| {
+            let mut s = board(30 * MM, 20 * MM);
+            s.courtyard("R1", (10 * MM, 10 * MM), (2 * MM, MM), false)
+                .designator("R1", (10 * MM, 10 * MM), "silk.top")
+                .silk("b:R1", (10 * MM, bar_y), (4 * MM, 100 * UM), "silk.top");
+            s
+        };
+        let rules = Rules::plain(&preset::JLC_2L);
+        let north = |got: &[Site]| got[0].board_at[1] > 10 * MM;
+        // The bar well off: north is the first site. On it: another is.
+        let off = at(2 * MM);
+        let d = off.designators[0].clone();
+        assert!(north(&sites(&off, "b", &rules, &d, 1)));
+        let on = at(11 * MM);
+        let got = sites(&on, "b", &rules, &d, 1);
+        assert!(!north(&got), "{got:#?}");
+        // A candidate: the silk it is drawn with counts, the board's not.
+        let bar = |y: i64| at(y).layers["silk.top"][1].1.as_ref().clone();
+        let drawn = |silk: &[ryu_board::shape::Shape]| {
+            let own = Own::drawn(&d, &[], on.courtyards.first(), silk).unwrap();
+            sites_with(&World::new(&on, "b", &rules), &rules, &d, &own, 1)
+        };
+        assert!(north(&drawn(&[bar(2 * MM)])));
+        assert!(!north(&drawn(&[bar(11 * MM)])));
+    }
 
     #[test]
     fn a_designator_on_a_pad_gets_sites_clear_of_every_silk_rule() {

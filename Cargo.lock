@@ -4819,7 +4819,9 @@ name = "ryu-app"
 version = "0.0.0"
 dependencies = [
  "egui",
+ "egui_kittest",
  "egui_tiles",
+ "image",
  "objc2 0.6.5",
  "ryu-doc",
  "ryu-math",
@@ -5413,6 +5415,7 @@ version = "0.0.0"
 dependencies = [
  "divan",
  "proptest",
+ "rayon",
  "ryukei",
  "ryukei-testkit",
 ]

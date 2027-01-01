@@ -603,25 +603,39 @@ impl Context<'_> {
     /// surface: as a whole, or halved until every part is (the bound is
     /// loose over a long stretch, and near a cone's apex), using up at
     /// most `budget` parts.
+    ///
+    /// This and the three like it below halve in a loop, the first half
+    /// next and the second kept for later: a budget spent closing in on one
+    /// place is 2,048 halvings, too many calls for a thread's stack (#2730).
     fn within(&self, poly: &Bernstein, piece: &Piece3, wd: f64, budget: &mut u32) -> bool {
-        if self.meter.charge(1).is_err() {
-            return false;
+        let mut later: Vec<(Bernstein, Piece3)> = Vec::new();
+        let mut half: Option<(Bernstein, Piece3)> = None;
+        loop {
+            let (poly, piece) = half.as_ref().map_or((poly, piece), |(f, c)| (f, c));
+            if self.meter.charge(1).is_err() {
+                return false;
+            }
+            let local = hull_local(self.imp, piece);
+            let f_max = (poly.range().mag() / wd).next_up();
+            if self.imp.distance_bound(f_max, local) <= self.tolerance {
+                match later.pop() {
+                    Some(next) => half = Some(next),
+                    None => return true,
+                }
+                continue;
+            }
+            // A middle plainly beyond the tolerance can't be brought in by
+            // halving: give up at once.
+            let mid = Point3::ORIGIN + piece.split(0.5)[1].pts[0].p;
+            if *budget < 2 || self.surface.distance(mid) > 2.0 * self.tolerance {
+                return false;
+            }
+            *budget -= 2;
+            let (p0, p1) = poly.split(0.5);
+            let [c0, c1] = piece.split(0.5);
+            later.push((p1, c1));
+            half = Some((p0, c0));
         }
-        let local = hull_local(self.imp, piece);
-        let f_max = (poly.range().mag() / wd).next_up();
-        if self.imp.distance_bound(f_max, local) <= self.tolerance {
-            return true;
-        }
-        // A middle plainly beyond the tolerance can't be brought in by
-        // halving: give up at once.
-        let mid = Point3::ORIGIN + piece.split(0.5)[1].pts[0].p;
-        if *budget < 2 || self.surface.distance(mid) > 2.0 * self.tolerance {
-            return false;
-        }
-        *budget -= 2;
-        let (p0, p1) = poly.split(0.5);
-        let [c0, c1] = piece.split(0.5);
-        self.within(&p0, &c0, wd, budget) && self.within(&p1, &c1, wd, budget)
     }
 
     /// The parts of the stretch `[lo, hi]` of a piece (whose polynomial
@@ -637,22 +651,34 @@ impl Context<'_> {
         wd: f64,
         budget: &mut u32,
     ) -> Option<Vec<[f64; 2]>> {
-        self.meter.charge(1).ok()?;
-        let local = hull_local(self.imp, piece);
-        if self.imp.box_beyond_apex(local) {
-            return Some(Vec::new());
+        let mut out = Vec::new();
+        let mut later: Vec<(Bernstein, Piece3, [f64; 2])> = Vec::new();
+        let mut half: Option<(Bernstein, Piece3, [f64; 2])> = None;
+        loop {
+            let (poly, piece, [lo, hi]) = half
+                .as_ref()
+                .map_or((poly, piece, [lo, hi]), |(f, c, ends)| (f, c, *ends));
+            self.meter.charge(1).ok()?;
+            let local = hull_local(self.imp, piece);
+            let past = self.imp.box_beyond_apex(local);
+            let f_max = (poly.range().mag() / wd).next_up();
+            if past || self.imp.distance_bound(f_max, local) <= self.tolerance {
+                if !past {
+                    out.push([lo, hi]);
+                }
+                match later.pop() {
+                    Some(next) => half = Some(next),
+                    None => return Some(out),
+                }
+                continue;
+            }
+            *budget = budget.checked_sub(2)?;
+            let mid = (lo + hi) / 2.0;
+            let (p0, p1) = poly.split(0.5);
+            let [c0, c1] = piece.split(0.5);
+            later.push((p1, c1, [mid, hi]));
+            half = Some((p0, c0, [lo, mid]));
         }
-        let f_max = (poly.range().mag() / wd).next_up();
-        if self.imp.distance_bound(f_max, local) <= self.tolerance {
-            return Some(vec![[lo, hi]]);
-        }
-        *budget = budget.checked_sub(2)?;
-        let mid = (lo + hi) / 2.0;
-        let (p0, p1) = poly.split(0.5);
-        let [c0, c1] = piece.split(0.5);
-        let mut out = self.near_parts(&p0, &c0, [lo, mid], wd, budget)?;
-        out.extend(self.near_parts(&p1, &c1, [mid, hi], wd, budget)?);
-        Some(out)
     }
 
     /// [`Context::near_parts`] by each part's own polynomial, where the
@@ -672,24 +698,34 @@ impl Context<'_> {
         [lo, hi]: [f64; 2],
         budget: &mut u32,
     ) -> Option<Vec<[f64; 2]>> {
-        self.meter.charge(1).ok()?;
-        let (f, local, distance) = self.bound_alone(own)?;
-        if self.imp.box_beyond_apex(local) {
-            return Some(Vec::new());
+        let mut out = Vec::new();
+        let mut later: Vec<([Bernstein; 4], [f64; 2])> = Vec::new();
+        let mut half: Option<([Bernstein; 4], [f64; 2])> = None;
+        loop {
+            let (own, [lo, hi]) = half
+                .as_ref()
+                .map_or((own, [lo, hi]), |(own, ends)| (own, *ends));
+            self.meter.charge(1).ok()?;
+            let (f, local, distance) = self.bound_alone(own)?;
+            let past = self.imp.box_beyond_apex(local);
+            let on = !past && distance <= self.tolerance;
+            if past || on || f.sign().is_some_and(|s| s != Sign::Zero) {
+                if on {
+                    out.push([lo, hi]);
+                }
+                match later.pop() {
+                    Some(next) => half = Some(next),
+                    None => return Some(out),
+                }
+                continue;
+            }
+            *budget = budget.checked_sub(2)?;
+            let mid = (lo + hi) / 2.0;
+            let halves = own.each_ref().map(|c| c.split(0.5));
+            let first = halves.each_ref().map(|h| h.0.clone());
+            later.push((halves.map(|h| h.1), [mid, hi]));
+            half = Some((first, [lo, mid]));
         }
-        if distance <= self.tolerance {
-            return Some(vec![[lo, hi]]);
-        }
-        if f.sign().is_some_and(|s| s != Sign::Zero) {
-            return Some(Vec::new());
-        }
-        *budget = budget.checked_sub(2)?;
-        let mid = (lo + hi) / 2.0;
-        let halves = own.each_ref().map(|c| c.split(0.5));
-        let mut out =
-            self.near_parts_alone(&halves.each_ref().map(|h| h.0.clone()), [lo, mid], budget)?;
-        out.extend(self.near_parts_alone(&halves.map(|h| h.1), [mid, hi], budget)?);
-        Some(out)
     }
 
     /// Whether `f` has exactly one root over `[lo, hi]` of piece `i`, a
@@ -746,25 +782,36 @@ impl Context<'_> {
         [lo, hi]: [f64; 2],
         budget: &mut u32,
     ) -> bool {
-        if self.meter.charge(1).is_err() {
-            return false;
+        let mut later: Vec<([Bernstein; 4], [f64; 2])> = Vec::new();
+        let mut half: Option<([Bernstein; 4], [f64; 2])> = None;
+        loop {
+            let (own, [lo, hi]) = half
+                .as_ref()
+                .map_or((own, [lo, hi]), |(own, ends)| (own, *ends));
+            if self.meter.charge(1).is_err() {
+                return false;
+            }
+            if self
+                .bound_alone(own)
+                .is_some_and(|(_, _, d)| d <= self.tolerance)
+            {
+                match later.pop() {
+                    Some(next) => half = Some(next),
+                    None => return true,
+                }
+                continue;
+            }
+            let mid = (lo + hi) / 2.0;
+            let at = self.curve.point(chain.param(i, mid));
+            if *budget < 2 || self.surface.distance(at) > 2.0 * self.tolerance {
+                return false;
+            }
+            *budget -= 2;
+            let halves = own.each_ref().map(|c| c.split(0.5));
+            let first = halves.each_ref().map(|h| h.0.clone());
+            later.push((halves.map(|h| h.1), [mid, hi]));
+            half = Some((first, [lo, mid]));
         }
-        if self
-            .bound_alone(own)
-            .is_some_and(|(_, _, d)| d <= self.tolerance)
-        {
-            return true;
-        }
-        let mid = (lo + hi) / 2.0;
-        let at = self.curve.point(chain.param(i, mid));
-        if *budget < 2 || self.surface.distance(at) > 2.0 * self.tolerance {
-            return false;
-        }
-        *budget -= 2;
-        let halves = own.each_ref().map(|c| c.split(0.5));
-        let first = halves.each_ref().map(|h| h.0.clone());
-        self.within_alone((chain, i), &first, [lo, mid], budget)
-            && self.within_alone((chain, i), &halves.map(|h| h.1), [mid, hi], budget)
     }
 
     /// A simple root's bracket `[a, b]` narrowed by bisection on the
@@ -975,6 +1022,48 @@ mod tests {
                 .unwrap()
                 .is_empty()
         );
+    }
+
+    /// The four that halve a stretch, spending their whole budgets on one
+    /// place that is never certified (nothing is within no tolerance at
+    /// all), on a stack that 2,048 calls of any of them would overflow
+    /// (#2730). They charge what one call a halving did.
+    #[test]
+    fn a_whole_budget_spent_on_one_place_fits_a_small_stack() {
+        let run = || {
+            let curve = line((0.0, 0.0, 0.0), (1.0, 0.0, 0.0));
+            let surface = Surface::Plane(Plane::new(Frame::WORLD));
+            let imp = Implicit::of(&surface).unwrap();
+            let chain = Chain3::new(&curve, 0.0, 1.0);
+            let piece = &chain.pieces[0];
+            let (poly, wd) = imp.on_piece(piece);
+            let own = imp.coordinates(piece);
+            let (work, all) = (crate::work::Work::unlimited(), [0.0, 1.0]);
+            type Halve<'a> = &'a dyn Fn(&Context<'_>, &mut u32) -> bool;
+            let four: [Halve<'_>; 4] = [
+                &|c, b| c.within(&poly, piece, wd, b),
+                &|c, b| c.near_parts(&poly, piece, all, wd, b).is_some(),
+                &|c, b| c.near_parts_alone(&own, all, b).is_some(),
+                &|c, b| c.within_alone((&chain, 0), &own, all, b),
+            ];
+            for halve in four {
+                let meter = Meter::new(&work);
+                let context = Context {
+                    curve: &curve,
+                    range: all,
+                    surface: &surface,
+                    imp: &imp,
+                    tolerance: 0.0,
+                    meter: &meter,
+                };
+                let mut budget = MAX_PARTS;
+                assert!(!halve(&context, &mut budget));
+                let halvings = u64::from(MAX_PARTS) / 2;
+                assert_eq!((budget, meter.spent()), (0, halvings + 1));
+            }
+        };
+        let thread = std::thread::Builder::new().stack_size(256 << 10);
+        thread.spawn(run).unwrap().join().unwrap();
     }
 
     fn line(o: (f64, f64, f64), d: (f64, f64, f64)) -> Curve {

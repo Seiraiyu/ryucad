@@ -166,6 +166,16 @@ impl Session {
         self.refresh_changes().map(drop)
     }
 
+    /// Reads the project again from the files as they are, every one
+    /// checked, though none changed: a write taken back left the session
+    /// holding what it would have made.
+    pub(crate) fn reread(&mut self) -> Result<()> {
+        let changes = self.fresh.check_all::<crate::Dfm>()?;
+        let loaded = load(&self.root, self.fresh.stamps());
+        self.project = self.fresh.loaded(loaded, &changes)?;
+        Ok(())
+    }
+
     /// Every file the project's state depends on, as last read.
     pub fn snapshot(&self) -> Files {
         Files::clone(&self.fresh.stamps().snapshot())
@@ -253,8 +263,9 @@ pub fn read(input: &crate::input::Input, id: &str, step: &str) -> Result<Board> 
 /// noted for a daemon's watch, as writes are (`ryu_doc::source`), so the
 /// next narrowed check takes it whatever events say (#263, #1221).
 pub fn remove_file(root: &Path, path: &Path) -> Result<()> {
+    crate::source::keep_found(path)?;
     std::fs::remove_file(path).map_err(|e| Error::io(path, &e))?;
-    crate::source::note_written(path);
+    crate::source::note_removed(path);
     let mut dir = path.parent();
     while let Some(d) = dir {
         if d == root || !d.starts_with(root) || std::fs::remove_dir(d).is_err() {

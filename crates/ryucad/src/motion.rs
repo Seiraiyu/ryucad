@@ -435,7 +435,7 @@ pub fn list(session: &mut Session, part: Option<&str>) -> Result<Value> {
     Ok(json!({"motions": motions, "revisions": revisions}))
 }
 
-fn path(session: &Session, part: &Id, motion: &Id) -> std::path::PathBuf {
+pub(crate) fn path(session: &Session, part: &Id, motion: &Id) -> std::path::PathBuf {
     crate::doc::project::part_dir(session.root(), part)
         .join(crate::doc::motion::motion_file(motion))
 }

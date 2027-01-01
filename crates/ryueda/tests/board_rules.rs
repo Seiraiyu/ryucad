@@ -492,6 +492,23 @@ fn comps(f: &Fixture) -> (ryueda::id::Id, Value) {
     (id.clone(), v)
 }
 
+/// A part's distance to a pour: every capacitor of the buck stands on or by
+/// one, and the one moved off the board is the one finding.
+#[test]
+fn a_part_far_from_every_pour_is_found() {
+    let mut f = buck();
+    let id = f.b.id.to_string();
+    let caps = json!({"all": [{"kind": "part"}, {"part": "C*"}]});
+    let near = json!({"distance": {"of": {"kind": "pour"}, "max": "0.5mm", "by": "edge"}});
+    assert_eq!(f.said(caps.clone(), near.clone()), []);
+    f.place("c7", |v| {
+        v["at"][0] = json!(v["at"][0].as_i64().unwrap() + 100_000_000);
+    });
+    let said = f.said(caps, near);
+    assert_eq!(on(&said), BTreeSet::from([format!("{id}:C7")]), "{said:?}");
+    assert_eq!(said.len(), 1);
+}
+
 /// One seeded fault for every requirement a board rule may make: the buck
 /// meets the rule, then breaks it in one place, which is its one finding,
 /// on one thread and on eight.

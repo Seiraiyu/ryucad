@@ -8,9 +8,11 @@ use crate::pose::Pose;
 use crate::report::MateState;
 use crate::report::{Report, diagnose};
 use crate::system::{System, pose_at};
-use ryusketch::core::solve::{component, in_pieces};
+use ryusketch::core::Equations;
+use ryusketch::core::diagnose::WHOLE_LIMIT;
+use ryusketch::core::solve::{component, component_within, in_pieces};
 use ryusketch::{ANGLE_TOL, SOLVE_TOL};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// A solved assembly: every body's pose, and what the solve found.
 #[derive(Clone, Debug, PartialEq)]
@@ -19,6 +21,9 @@ pub struct Solved {
     /// the bit.
     pub poses: BTreeMap<Id, Pose>,
     pub report: Report,
+    /// Whether some mates held only after a second start
+    /// ([`solve_starting_anew`]).
+    pub anew: bool,
 }
 
 impl Solved {
@@ -38,14 +43,74 @@ impl Solved {
 /// what isn't there or holds geometry it can't use
 /// ([`Assembly::validate`]).
 pub fn solve(asm: &Assembly) -> Result<Solved, MateError> {
-    solve_with(asm, true)
+    solve_with(asm, How::DEFAULT).map(|(s, _)| s)
+}
+
+/// [`solve`], but mates it can't make hold are tried from a few other
+/// starts before they are said to fail. A start can be one no step leads
+/// away from though the mates can hold: a point held to a pivot and
+/// exactly opposite its target, where every small turn leaves the distance
+/// the same (#2748). What [`solve`] solves is solved to the same bits, and
+/// what no start solves is reported as it reports it.
+pub fn solve_starting_anew(asm: &Assembly) -> Result<Solved, MateError> {
+    let how = How {
+        anew: true,
+        ..How::DEFAULT
+    };
+    if asm.mates.values().all(|m| m.limits.is_none()) {
+        return solve_with(asm, how).map(|(s, _)| s);
+    }
+    // With limits it takes rounds, each from where the last one showed a
+    // value past its stop, so another start in one could lead the rest
+    // somewhere else: only where the plain rounds fail.
+    let plain = solve(asm)?;
+    if plain.report.converged {
+        return Ok(plain);
+    }
+    let (s, _) = solve_with(asm, how)?;
+    Ok(if s.report.converged { s } else { plain })
 }
 
 /// [`solve`] with each component solved and diagnosed whole, never in
 /// pieces: for comparing the two in tests and fuzzing.
 #[doc(hidden)]
 pub fn solve_whole(asm: &Assembly) -> Result<Solved, MateError> {
-    solve_with(asm, false)
+    let how = How {
+        staged: false,
+        ..How::DEFAULT
+    };
+    solve_with(asm, how).map(|(s, _)| s)
+}
+
+/// [`solve`] with under-determined pieces of more than `past` variables
+/// diagnosed by their hubs, and how many were: for comparing the two readings.
+#[doc(hidden)]
+pub fn solve_hubs_past(asm: &Assembly, past: usize) -> Result<(Solved, usize), MateError> {
+    let how = How {
+        hubs_past: past,
+        ..How::DEFAULT
+    };
+    solve_with(asm, how)
+}
+
+/// How components are solved and read.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct How {
+    /// In pieces where they can be.
+    pub staged: bool,
+    /// From other starts too where the first fails.
+    pub anew: bool,
+    /// Under-determined pieces of more variables than this diagnosed by
+    /// their hubs; smaller ones keep the reading, and every bit, they had.
+    pub hubs_past: usize,
+}
+
+impl How {
+    const DEFAULT: How = How {
+        staged: true,
+        anew: false,
+        hubs_past: WHOLE_LIMIT,
+    };
 }
 
 /// The turn a body takes before solving when a mate on it starts with its
@@ -72,19 +137,95 @@ fn unflip(sys: &System, comp: &ryusketch::core::Component, x: &mut [f64]) {
     }
 }
 
-fn solve_round(asm: &Assembly, staged: bool) -> Result<Solved, MateError> {
+/// The turns the other starts begin with, rotation vectors a few
+/// hundredths of a radian long: off every axis, and no direction square to
+/// all of them.
+const TURNS: [[f64; 3]; 3] = [[0.01, 0.02, 0.03], [0.03, -0.01, 0.02], [-0.02, 0.03, 0.01]];
+
+/// Steps another start is given to show that it leads somewhere.
+const TRIAL: u32 = 25;
+
+/// Solves a component that [`in_pieces`] left failing at `x` from there
+/// with some bodies turned a little: first those the failing mates are
+/// on, then all of its, each unlike the one before so they turn against
+/// one another. Mates that can't all hold bring every start back to about
+/// the misfit it left, so one not clearly nearer after [`TRIAL`] steps is
+/// given up. Returns the steps it took, or `None`, `x` as it was, when
+/// no start holds.
+fn start_anew(sys: &System, comp: &ryusketch::core::Component, x: &mut [f64]) -> Option<u32> {
+    let stuck: Vec<f64> = comp.vars.iter().map(|&v| x[v]).collect();
+    let failing: BTreeSet<Id> = comp
+        .eqs
+        .iter()
+        .filter(|&&e| sys.misfit_at(e, x) > 1.0)
+        .flat_map(|&e| sys.eqs[e].bodies.iter().copied())
+        .collect();
+    // The steps can run out of damping with every mate within tolerance but
+    // not as far inside it as they aim: that holds, and is left as it is.
+    if failing.is_empty() {
+        return None;
+    }
+    let all: BTreeSet<Id> = comp.vars.iter().map(|&v| sys.owner[v].0).collect();
+    let misfit = |x: &[f64]| -> f64 {
+        let squares = comp.eqs.iter().map(|&e| {
+            let r = sys.residual(e, x);
+            r * r
+        });
+        squares.sum()
+    };
+    let before = misfit(x);
+    let mut steps = 0;
+    for (bodies, first) in [(&failing, 0), (&failing, 1), (&all, 2)] {
+        for (k, b) in bodies.iter().enumerate() {
+            let v = sys.var_of[b];
+            let turn = TURNS[(first + k) % TURNS.len()];
+            let way = if (k / TURNS.len()).is_multiple_of(2) {
+                1.0
+            } else {
+                -1.0
+            };
+            for (at, t) in x[v + 3..v + 6].iter_mut().zip(turn) {
+                *at += way * t;
+            }
+        }
+        let (mut ok, n) = component_within(sys, comp, x, TRIAL);
+        steps += n;
+        if !ok && misfit(x) < 0.5 * before {
+            let (held, n, _) = in_pieces(sys, comp, x);
+            ok = held;
+            steps += n;
+        }
+        if ok {
+            return Some(steps);
+        }
+        for (&v, &s) in comp.vars.iter().zip(&stuck) {
+            x[v] = s;
+        }
+    }
+    None
+}
+
+fn solve_round(asm: &Assembly, how: How) -> Result<(Solved, usize), MateError> {
     asm.validate()?;
     let sys = System::new(asm);
     let mut x = vec![0.0; sys.owner.len()];
     let mut iterations = 0;
+    let mut anew = false;
     for comp in &sys.components {
         unflip(&sys, comp, &mut x);
-        let (_, steps) = if staged {
+        let (ok, mut steps) = if how.staged {
             let (ok, steps, _) = in_pieces(&sys, comp, &mut x);
             (ok, steps)
         } else {
             component(&sys, comp, &mut x)
         };
+        if !ok
+            && how.anew
+            && let Some(more) = start_anew(&sys, comp, &mut x)
+        {
+            steps += more;
+            anew = true;
+        }
         iterations += steps;
     }
     let poses: BTreeMap<Id, Pose> = asm
@@ -96,12 +237,14 @@ fn solve_round(asm: &Assembly, staged: bool) -> Result<Solved, MateError> {
     let mut solved = Solved {
         poses,
         report: Report::default(),
+        anew,
     };
     // Read where the bodies now are, so what moves is told from there, and
     // whether each component holds is judged at the poses given back.
     let at = solved.assembly(asm);
-    solved.report = diagnose(&at, staged, iterations, changed);
-    Ok(solved)
+    let (report, by_hubs) = diagnose(&at, how, iterations, changed);
+    solved.report = report;
+    Ok((solved, by_hubs))
 }
 
 /// The driven angle and distance of a kind, if it drives them.
@@ -159,10 +302,10 @@ fn past(asm: &Assembly, solved: &Solved) -> Vec<(Id, bool, f64)> {
     out
 }
 
-fn solve_with(asm: &Assembly, staged: bool) -> Result<Solved, MateError> {
-    let mut solved = solve_round(asm, staged)?;
+fn solve_with(asm: &Assembly, how: How) -> Result<(Solved, usize), MateError> {
+    let (mut solved, mut by_hubs) = solve_round(asm, how)?;
     if asm.mates.values().all(|m| m.limits.is_none()) {
-        return Ok(solved);
+        return Ok((solved, by_hubs));
     }
     // Each round pins at least one more value at its stop and solves
     // again from the stored poses; a pinned value is never released.
@@ -180,7 +323,9 @@ fn solve_with(asm: &Assembly, staged: bool) -> Result<Solved, MateError> {
                 bound,
             );
         }
-        solved = solve_round(&pinned, staged)?;
+        let anew = solved.anew;
+        (solved, by_hubs) = solve_round(&pinned, how)?;
+        solved.anew |= anew;
         iterations += solved.report.iterations;
     }
     solved.report.iterations = iterations;
@@ -188,7 +333,7 @@ fn solve_with(asm: &Assembly, staged: bool) -> Result<Solved, MateError> {
         // Held at its stops: freedom, states and stops as the mates say
         // without the pins (a limit takes no freedom away).
         let at = solved.assembly(asm);
-        solved.report = diagnose(&at, staged, iterations, solved.report.changed);
+        (solved.report, by_hubs) = diagnose(&at, how, iterations, solved.report.changed);
     }
-    Ok(solved)
+    Ok((solved, by_hubs))
 }

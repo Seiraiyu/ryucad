@@ -589,6 +589,23 @@ impl Session {
         self.refresh_changes().map(drop)
     }
 
+    /// Reads the catalogue again from the files as they are, every one
+    /// checked, though none changed: a write taken back left the session
+    /// holding what it would have made. Gives what changed, what the
+    /// writes' own checks found included.
+    pub(crate) fn reread(&mut self) -> Result<Vec<(String, &'static str)>> {
+        let mut told = self.take_outside();
+        let changes = self.fresh.check_all::<crate::Plm>()?;
+        let loaded = load(&self.root, self.fresh.stamps());
+        self.catalogue = self.fresh.loaded(loaded, &changes)?;
+        self.generation += 1;
+        self.judged = None;
+        self.last_write = None;
+        told.retain(|(p, _)| changes.iter().all(|(q, _)| p != q));
+        told.extend(changes);
+        Ok(told)
+    }
+
     pub fn snapshot(&self) -> Files {
         Files::clone(&self.fresh.stamps().snapshot())
     }

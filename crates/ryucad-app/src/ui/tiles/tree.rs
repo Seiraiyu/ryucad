@@ -263,7 +263,7 @@ pub fn rows(ws: &Workspace) -> (Arc<Vec<Row>>, bool) {
     let whole = ws.model.listed.len() <= crate::core::workspace::LOAD_WHOLE;
     let shown: Vec<String> = ws.model.shown().into_iter().map(str::to_owned).collect();
     let inputs = Inputs {
-        model: ws.model.generation,
+        model: ws.model.tree_rev(),
         compare: ws.comparing.compare.as_ref().map(|c| c.generation),
         states: ws.pdm.states.generation,
         doctor: ws.session.doctor_rev,
@@ -637,7 +637,9 @@ pub fn tree(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View) {
         .filter(|id| view.tree.reveal(&rows, id));
     let shown = view
         .tree_shown
-        .shown(&view.tree, &rows, &|b, q| names(ws, b, q));
+        .shown(&view.tree, &rows, ws.model.generation, &|b, q| {
+            names(ws, b, q)
+        });
     let narrowed_by =
         |t: &crate::core::tree::Tree| (t.query.clone(), t.failing, t.changed, t.hidden);
     let before = narrowed_by(&view.tree);

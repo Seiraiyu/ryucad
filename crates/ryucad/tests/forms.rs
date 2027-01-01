@@ -1699,6 +1699,59 @@ fn a_forms_show_gives_the_founders_radius_until_it_has_its_own() {
     );
 }
 
+/// #2639: an offset pressed over a hole and a square already in the plate
+/// takes them up with it, and the flat draws both. One its ramp reaches is
+/// refused, and the hint names what cut it.
+#[test]
+fn issue_2639_an_offset_pressed_over_holes_keeps_them() {
+    let (_dir, mut s) = project();
+    plate_with_points(&mut s, &[[22.0, 40.0], [80.0, 20.0]]);
+    chains(&mut s);
+    add(
+        &mut s,
+        json!({"type": "hole", "id": "h", "sketch": "t", "points": ["p1"], "diameter": 3,
+               "depth": "through_all", "targets": ["plate"]}),
+    );
+    add(
+        &mut s,
+        json!({"type": "box", "id": "k", "operation": "cut", "targets": ["plate"],
+               "params": {"x": 4, "y": 4, "z": 10},
+               "placement": {"origin": ["27 mm", "38 mm", "-1 mm"]}}),
+    );
+    add(
+        &mut s,
+        json!({"type": "form", "id": "o", "sketch": "t", "loops": ["r1"], "shape": "offset",
+               "height": "3 mm", "ramp": {"angle": "45 deg"}}),
+    );
+    let v = must(&mut s, "sheet.get", json!({"part": "p", "solid": "plate"}));
+    assert_eq!(v["forms"].as_array().unwrap().len(), 1, "{v}");
+    let v = must(&mut s, "forms.list", json!({"part": "p"}));
+    assert_eq!(v["forms"].as_array().unwrap().len(), 1, "{v}");
+    let f = must(&mut s, "flat.get", json!({"part": "p", "solid": "plate"}));
+    let loops = f["loops"].as_array().unwrap().iter();
+    let holes = loops.filter(|l| l["outer"] == false);
+    let mut got: Vec<f64> = holes.map(|l| -l["area_mm2"].as_f64().unwrap()).collect();
+    got.sort_by(f64::total_cmp);
+    assert_eq!(got.len(), 2, "{f}");
+    for (g, w) in got.iter().zip([core::f64::consts::PI * 2.25, 16.0]) {
+        assert!((g - w).abs() < 1e-6, "{got:?}");
+    }
+    // The square moved out under the ramp.
+    must(
+        &mut s,
+        "feature.edit",
+        json!({"part": "p", "id": "k",
+               "placement": {"origin": ["10 mm", "38 mm", "-1 mm"]}}),
+    );
+    let part = ryucad::doc::id::Id::parse("p", "part").unwrap();
+    let r = s.rebuilt(&part).unwrap();
+    let (_, out) = r.features.iter().find(|(i, _)| i.as_str() == "o").unwrap();
+    let e = out.as_ref().unwrap_err();
+    assert_eq!(e.details["reason"], "form_off_flange", "{e:?}");
+    let hint = e.details["hint"].as_str().unwrap_or_default();
+    assert!(hint.contains("`k`") && hint.contains("`o`"), "{e:?}");
+}
+
 /// #2244: a hole and a square cut through an offset's flat floor leave the
 /// part a sheet: `sheet.get`, `forms.list` and `flat.get` read it, and the
 /// flat draws both cuts. A second form still presses in after them.
