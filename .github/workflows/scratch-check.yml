@@ -1,48 +1,39 @@
 name: scratch check
 on:
   push:
-    branches: ['cox/scratch-r60a-*']
+    branches: ['cox/scratch-r60f-*']
 permissions:
   contents: read
 concurrency:
-  group: scratch-r60a
+  group: scratch-r60f
   cancel-in-progress: true
 env:
   CARGO_INCREMENTAL: 0
-  CARGO_PROFILE_DEV_DEBUG: 0
-  CARGO_PROFILE_TEST_DEBUG: 0
 jobs:
-  clippy:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install
-      - run: cargo fmt --all --check
-      - run: cargo clippy -p ryu-app -p ryucad-app --all-targets -- -D warnings
-  unit:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install
-      - run: cargo test --no-fail-fast -p ryu-app -p ryucad-app --lib --test panels
-  daemon:
-    runs-on: ubuntu-latest
-    timeout-minutes: 90
-    steps:
-      - uses: actions/checkout@v4
-      - run: rustup toolchain install
-      - run: cargo build -p ryucad
-      - run: cargo test --no-fail-fast -p ryucad-app --test opening --test assemblies --test reconnect --test annotations --test deps --test compare --test people --test workspace --test bom --test smoke
-  window:
-    runs-on: ubuntu-latest
+  again:
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [branch, main]
+    runs-on: ubuntu-22.04
     timeout-minutes: 120
     steps:
       - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+      - if: matrix.side == 'main'
+        run: cp scratch-diag.py scratch-pressure.sh /tmp/ && git checkout -q 1db0cf2a66c251b191cf60a9a17c6d58b671e5a3 && cp /tmp/scratch-diag.py /tmp/scratch-pressure.sh .
+      - run: python3 scratch-diag.py && git diff --stat
       - run: rustup toolchain install
-      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
-      - run: cargo build -p ryucad
-      - run: cargo test --no-fail-fast -p ryucad-app --test window --test strip
-        env:
-          RYUCAD_REQUIRE_GPU: 1
+      - run: cargo build --release -p ryucad
+      - run: cargo test --release --no-run -p ryucad-app --test first_frame
+      - name: package
+        run: |
+          mkdir -p /tmp/out/release/deps && cp target/release/ryucad /tmp/out/release/
+          cp "$(ls -t target/release/deps/first_frame-* | grep -v '\.d$' | head -1)" /tmp/out/release/deps/first_frame
+          tar czf /tmp/diag-${{ matrix.side }}.tgz -C /tmp/out .
+      - uses: actions/upload-artifact@v4
+        with:
+          name: diag-${{ matrix.side }}
+          path: /tmp/diag-${{ matrix.side }}.tgz
+      - run: bash scratch-pressure.sh ${{ matrix.side }}
