@@ -1145,9 +1145,11 @@ fn beside_edge(
 /// What a curve beside the edge `e` of a face is, asked at the middle of the
 /// edge by distances against explicit tolerances.
 ///
-/// A touch where the edge is within tolerance of the surface `other`, both
-/// its ends as well as its middle: an edge 1.6 micrometres long that crossed
-/// a sphere, 459 nm out to 477 nm in, had its middle 9 nm from it (#2522).
+/// A touch where that middle is within tolerance of the surface `other`, and
+/// the edge doesn't cross `other` there: an edge 48 micrometres long that
+/// grazes a torus, 6 nm out at its middle and 30 and 9 at its ends, is a
+/// touch. One 1.6 micrometres long that goes through a sphere, 459 nm out to
+/// 477 nm in with its middle 9 nm from it, is not (#2522).
 ///
 /// A cut where the edge stands clear of `other` by more than four times its
 /// tolerance, and its next face is still as clear of it on the same side
@@ -1172,14 +1174,12 @@ fn runs_on((body, face): (&Body, FaceId), e: EdgeId, other: &Surface, reach: f64
     let [t0, t1] = body.edges[e].interval;
     let edge = &body.curves[body.edges[e].curve];
     let mid = edge.point(0.5 * (t0 + t1));
-    let within = |p: Point3| off(p).is_none_or(|d| d.abs() <= tolerance);
-    if [mid, edge.point(t0), edge.point(t1)]
-        .into_iter()
-        .all(within)
-    {
-        return Beside::Touch;
-    }
     let out = off(mid).unwrap_or(0.0);
+    if out.abs() <= tolerance {
+        let [a, b] = [t0, t1].map(|t| off(edge.point(t)).unwrap_or(0.0));
+        let crosses = a.min(b) < -tolerance && a.max(b) > tolerance;
+        return if crosses { Beside::Near } else { Beside::Touch };
+    }
     let clear = 4.0 * tolerance;
     let on = out.abs() > clear
         && body
