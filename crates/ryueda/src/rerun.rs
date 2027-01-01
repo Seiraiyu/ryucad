@@ -168,9 +168,10 @@ impl Check {
 pub(crate) fn take_back(
     session: &mut Session,
     before: &Files,
+    met: bool,
 ) -> Result<Vec<(String, &'static str)>> {
     let back = source::put_back(session.root());
-    session.reread()?;
+    ryu_session::rerun::read_again(met, || session.reread())?;
     // What the try had to say of its answer goes with it.
     session.differed.clear();
     back?;
@@ -187,7 +188,7 @@ mod tests {
     use crate::error::Code;
     use crate::notify::Topic;
     use crate::proto::Call;
-    use ryu_doc::testing::save_before_writing;
+    use ryu_doc::testing::{save_anew_before_writing, save_before_writing};
     use ryu_session::activity::{EntryKind, FileChange};
     use ryu_session::live::Live;
     use ryu_session::notify::Topics;
@@ -291,6 +292,23 @@ mod tests {
         assert_eq!(kinds(&live), [EntryKind::External, EntryKind::Change]);
         call(&mut s, Some(&mut live), "undo", json!({})).unwrap();
         assert_eq!(std::fs::read(at(&s, VIN)).unwrap(), theirs);
+    }
+
+    /// Some tools save a file by deleting it and writing it again: gone
+    /// just as the request comes to write it, it is waited for, and the
+    /// request runs on top of it (#2779, #2747).
+    #[test]
+    fn a_file_deleted_and_written_again_meanwhile_is_waited_for() {
+        let (_dir, mut s) = project();
+        let mut live = Live::<Eda>::default();
+        let mut v = json_at(&s, VIN);
+        v["name"] = json!("THEIRS");
+        save_anew_before_writing(&at(&s, VIN), crate::canonical::to_string(&v));
+        call(&mut s, Some(&mut live), "rail.edit", volts()).unwrap();
+        let v = json_at(&s, VIN);
+        assert_eq!(v["name"], "THEIRS", "{v}");
+        assert!(v.to_string().contains("voltage"), "{v}");
+        assert_eq!(kinds(&live), [EntryKind::External, EntryKind::Change]);
     }
 
     /// The same with no daemon.

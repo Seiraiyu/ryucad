@@ -168,7 +168,7 @@ pub fn answer_live(
         };
         // Somebody saved a file since it was read: theirs is kept, what
         // this try wrote is taken back, and the request runs again on top.
-        let external = rerun::take_back(session, &files_before)?;
+        let external = rerun::take_back(session, &files_before, met.is_some())?;
         if !external.is_empty() {
             changed = true;
             if let Some(l) = live.as_deref_mut() {

@@ -96,9 +96,10 @@ pub(super) fn changed(
 pub(super) fn take_back(
     session: &mut Session,
     before: &Files,
+    met: bool,
 ) -> Result<Vec<(String, &'static str)>> {
     let back = source::put_back(session.root());
-    session.rescan()?;
+    ryu_session::rerun::read_again(met, || session.rescan())?;
     // What the try had to say of its answer goes with it.
     let _ = session.caches_mut().take_rev_warnings();
     back?;
@@ -118,7 +119,7 @@ pub(super) mod tests {
     use crate::live::Live;
     use crate::notify::Topic;
     use crate::testing::{call, call_live};
-    use ryu_doc::testing::save_before_writing;
+    use ryu_doc::testing::{save_anew_before_writing, save_before_writing};
     use serde_json::{Value, json};
     use std::cell::{Cell, RefCell};
     use std::collections::BTreeSet;
@@ -187,6 +188,22 @@ pub(super) mod tests {
         assert_eq!(kinds(&live), [EntryKind::External, EntryKind::Change]);
         call_live(&mut s, &mut live, None, "undo", json!({})).unwrap();
         assert_eq!(std::fs::read(at(&s, SLAB)).unwrap(), theirs);
+    }
+
+    /// Some tools save a file by deleting it and writing it again: gone
+    /// just as the request comes to write it, it is waited for, and the
+    /// request runs on top of it (#2779, #2747).
+    #[test]
+    fn a_file_deleted_and_written_again_meanwhile_is_waited_for() {
+        let (_dir, mut s) = twin();
+        let mut live = Live::new();
+        let theirs = edited(&s, SLAB, |v| v["params"]["z"] = json!("6 mm"));
+        save_anew_before_writing(&at(&s, SLAB), theirs);
+        let ask = json!({"part": "plate", "id": "slab", "params": {"y": 25}});
+        call_live(&mut s, &mut live, None, "feature.edit", ask).unwrap();
+        let p = json_at(&s, SLAB)["params"].clone();
+        assert_eq!((&p["y"], &p["z"]), (&json!("25 mm"), &json!("6 mm")), "{p}");
+        assert_eq!(kinds(&live), [EntryKind::External, EntryKind::Change]);
     }
 
     /// The same with no daemon.
