@@ -31420,18 +31420,32 @@ fn a_write_is_refused_an_error_past_the_cap() {
 }
 
 /// So is a route, which the router's own check judges: one narrower than
-/// the board allows, where 1,030 tracks already are.
+/// the board's rule for its net, where 1,030 tracks already are. (A width
+/// under the least of a board with no scoped rule is refused before DRC.)
 #[test]
 fn a_route_is_refused_an_error_past_the_cap() {
     let p = Pair::breakout();
     p.ok(&[
         "board", "create", "Main", "--design", "board", "--rect", "40,30", "--id", "main",
     ]);
+    let scope = json!({"net": "sda"}).to_string();
+    p.ok(&[
+        "board",
+        "rules",
+        "add",
+        "main",
+        "wide",
+        "track_width=0.2",
+        "--scope",
+        &scope,
+        "--priority",
+        "1",
+    ]);
     let ops: Vec<Value> = (0..1_030_i64)
         .map(|i| {
             let (x, y) = (-5_000_000 - (i % 50) * 1_000_000, (i / 50) * 1_000_000);
             json!({
-                "net": "sda", "layer": "top", "width": "0.05",
+                "net": "sda", "layer": "top", "width": "0.15",
                 "path": [[x, y], [x - 500_000, y]], "id": format!("t{i:04}"),
             })
         })
@@ -31450,12 +31464,12 @@ fn a_route_is_refused_an_error_past_the_cap() {
     let route = |width: &'static str| {
         [
             "board", "route", "main", "--net", "sda", "--from", "10,10", "--to", "20,10",
-            "--layer", "top", "--id", "z0000", "--width", width,
+            "--layer", "top", "--id", "z0000", "--search", "off", "--width", width,
         ]
     };
-    let e = p.fails(&route("0.05"), "route_blocked", 1);
+    let e = p.fails(&route("0.15"), "route_blocked", 1);
     assert!(
-        e["message"].to_string().contains("100000 nm minimum"),
+        e["message"].to_string().contains("200000 nm minimum"),
         "{e}"
     );
     // As wide as the board asks, it is written.
