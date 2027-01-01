@@ -10867,19 +10867,9 @@ fn run(cli: &Cli, warnings: &mut Vec<String>) -> Result<Value> {
             if !no_daemon(cli) {
                 // Ctrl+C sends `request.cancel` on a connection of its own.
                 if let Some(token) = long.as_ref().and_then(|ask| ask.token.clone()) {
-                    let root = root.clone();
-                    let name = participant(cli);
-                    ryu_session::interrupt::install(
-                        Box::new(move || {
-                            ryu_session::client::cancel::<ryueda::Eda>(
-                                &root,
-                                name.as_deref(),
-                                &token,
-                            )
-                            .is_ok_and(|v| v["writing"] == true)
-                        }),
-                        cli.pretty,
-                    );
+                    let (root, me) = (root.clone(), participant(cli));
+                    let cancel = ryu_session::interrupt::in_daemon::<ryueda::Eda>(root, me, token);
+                    ryu_session::interrupt::install(cancel, cli.pretty);
                 }
                 let sent = match &long {
                     Some(ask) => client::request_noting(

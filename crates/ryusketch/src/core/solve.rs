@@ -93,12 +93,22 @@ pub fn in_pieces(
 /// Solves one component (or one piece of one) in place. Returns whether
 /// it converged and the steps tried.
 pub fn component(sys: &impl Equations, comp: &Component, x: &mut [f64]) -> (bool, u32) {
+    component_within(sys, comp, x, MAX_STEPS)
+}
+
+/// [`component`] in at most `most` steps; `x` is where they left it.
+pub fn component_within(
+    sys: &impl Equations,
+    comp: &Component,
+    x: &mut [f64],
+    most: u32,
+) -> (bool, u32) {
     if worst(sys, comp, x) <= 1.0 {
         return (true, 0);
     }
     let mut damp = DAMP_START;
     let mut current = norm2(sys, comp, x);
-    for step in 1..=MAX_STEPS {
+    for step in 1..=most {
         let (jac, r) = jacobian(sys, comp, x);
         let mut a = jac.gram();
         for i in 0..a.rows {
@@ -149,5 +159,5 @@ pub fn component(sys: &impl Equations, comp: &Component, x: &mut [f64]) -> (bool
             }
         }
     }
-    (worst(sys, comp, x) <= 1.0, MAX_STEPS)
+    (worst(sys, comp, x) <= 1.0, most)
 }

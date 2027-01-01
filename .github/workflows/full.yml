@@ -731,7 +731,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: false
-      - run: cargo test -p ryueda --release --no-fail-fast --lib --test cli --test writes --test deps --test merge --test pdm
+      # The one skipped builds ryucad (13 minutes) to mesh models, which
+      # writes no project file; its project's writes are another test's too.
+      - run: cargo test -p ryueda --release --no-fail-fast --lib --test cli --test writes --test deps --test merge --test pdm -- --skip the_buck_in_3d_with_its_models_meshed_by_ryucad
         env:
           RYUEDA_CHECK_TWICE: 1
 
@@ -1104,6 +1106,7 @@ jobs:
           shellcheck install-ryudfm.sh scripts/test-install-ryudfm.sh scripts/smoke-ryudfm.sh
           shellcheck install-ryuplm.sh scripts/test-install-ryuplm.sh scripts/smoke-ryuplm.sh
           shellcheck scripts/e2e/*/*.sh
+          shellcheck scripts/release-bars.sh
           shellcheck scripts/e2e-summary.sh scripts/test-e2e-summary.sh scripts/e2e-skills.sh scripts/test-e2e-skills.sh
           sh scripts/test-e2e-summary.sh
           sh scripts/test-e2e-skills.sh
