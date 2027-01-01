@@ -734,8 +734,6 @@ mod tests {
         }
     }
 
-    /// Review of 8.A: a hull meeting the first's box near a corner off its
-    /// diagonal is gathered too (the probe is the whole box).
     /// A pad of key 2 asks 1 mm, and 0.1 mm where a path is looked for
     /// again; any other 0.1 mm.
     struct Wide {
@@ -786,6 +784,8 @@ mod tests {
         assert!(go(925_000, true).is_err());
     }
 
+    /// Review of 8.A: a hull meeting the first's box near a corner off its
+    /// diagonal is gathered too (the probe is the whole box).
     #[test]
     fn hulls_meeting_off_the_diagonal_are_gathered() {
         let w = Pads(vec![

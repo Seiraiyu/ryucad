@@ -53,6 +53,11 @@ impl<'a, K: Clone + Ord, O: Obstacles<K>> Trial<'a, K, O> {
         self.moved.values().cloned().collect()
     }
 
+    /// The keys of every object moved.
+    pub(crate) fn moved_keys(&self) -> BTreeSet<K> {
+        self.moved.keys().cloned().collect()
+    }
+
     pub fn moved_count(&self) -> usize {
         self.moved.len()
     }

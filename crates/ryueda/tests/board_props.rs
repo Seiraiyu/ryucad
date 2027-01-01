@@ -2832,6 +2832,11 @@ fn hole_rules_of_nets_are_kept_by_routes_and_moves() {
                 shoved += usize::from(v.get("shoved").is_some());
                 let after = errors(&mut s);
                 assert!(after.is_empty(), "seed {seed} {mode} {ask}: {after:?}");
+                if mode == "move" {
+                    // Where it was asked for: what it pushed never pushes
+                    // it back.
+                    assert_eq!(v["via"]["now"]["at"], ask["to"], "seed {seed} {ask}");
+                }
             }
             Err(e) => {
                 refused += 1;
@@ -2848,6 +2853,62 @@ fn hole_rules_of_nets_are_kept_by_routes_and_moves() {
     }
     println!("{done} done, {shoved} of them by a shove, {refused} refused");
     assert!(done >= 60 && shoved >= 10, "{done} done, {shoved} shoved");
+}
+
+/// A via move that can't have its via where it was asked for is refused,
+/// naming what holds it, and writes nothing. Here the via it pushes is held
+/// by a track whose end can't move. It used to answer success with the via
+/// 0.25 mm away (#2865). Without that track it goes where it was asked.
+#[test]
+fn a_via_move_held_by_what_it_pushes_is_refused() {
+    use serde_json::{Value, json};
+    for held in [true, false] {
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &board_gen::seeded_multilayer(42));
+        let b = d.path().join("boards/main");
+        let put = |file: &str, v: Value| {
+            std::fs::write(b.join(file), ryueda::canonical::to_string(&v)).unwrap();
+        };
+        let via = json!({"format": 3, "kind": "ryueda.via", "at": [15_500_000, 3_000_000],
+            "diameter_nm": 600_000, "drill_nm": 300_000, "net": "c0/n3", "unused": "remove"});
+        put("vias/v2_m.json", via.clone());
+        put(
+            "vias/zz0.json",
+            json!({"format": 1, "kind": "ryueda.via", "at": [16_150_000, 1_750_000],
+                "diameter_nm": 900_000, "drill_nm": 300_000, "net": "c0/n1"}),
+        );
+        if held {
+            put(
+                "tracks/zz1.json",
+                json!({"format": 1, "kind": "ryueda.track", "layer": "top", "net": "c0/n7",
+                    "width_nm": 200_000, "points": [[16_150_000, 1_050_000], [17_650_000, 1_050_000]]}),
+            );
+        }
+        put(
+            "rules.json",
+            json!({"format": 3, "kind": "ryueda.board-rules", "scoped": {"h0": {"priority": 0,
+                "scope": {"not": {"net": "c0/n8"}}, "set": {"hole_clearance_nm": 350_000}}}}),
+        );
+        let mut s = ryueda::session::Session::open(d.path()).unwrap();
+        let ask = json!({"via": "v2_m", "to": [15_800_000, 2_500_000]});
+        let got = ryueda::board::routecmd::via_move(&mut s, "main", &ask, None);
+        let file = std::fs::read(b.join("vias/v2_m.json")).unwrap();
+        let now: Value = serde_json::from_slice(&file).unwrap();
+        if held {
+            let e = got.unwrap_err();
+            assert_eq!(e.code, Code::RouteBlocked);
+            assert_eq!(
+                e.message,
+                "a shove reaches main:track/zz1, which can't move"
+            );
+            assert_eq!(e.details["by"], "main:track/zz1");
+            println!("{}", serde_json::to_string(&e.details).unwrap());
+            assert_eq!(now, via);
+        } else {
+            assert_eq!(got.unwrap()["via"]["now"]["at"], ask["to"]);
+            assert_eq!(now["at"], ask["to"]);
+        }
+    }
 }
 
 /// What a written fanout's copper touches of its own net, beyond its
