@@ -3107,6 +3107,7 @@ mod swap_tests {
                 places: [Place::Inside, Place::Outside],
                 reach: 0.0,
             }],
+            skipped: false,
         };
         let s = meet.clone().swapped();
         let FaceMeet::Meet {

@@ -1899,6 +1899,7 @@ fn apart_over_near_boxes(input: &[u8], work: &[u8], meets: bool) {
         let Ok(crate::intersect::FaceMeet::Meet {
             stretches,
             contacts,
+            ..
         }) = met
         else {
             panic!("not met over the rung's box: {met:?}");

@@ -1903,6 +1903,7 @@ mod tests {
                 places,
                 reach: 0.0,
             }],
+            skipped: false,
         };
         assert_eq!(
             fault(a, b, &touch([Place::OnVertex(v), Place::OnVertex(v)])),
