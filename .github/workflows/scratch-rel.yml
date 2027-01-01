@@ -1,0 +1,24 @@
+name: Scratch ryueda 29 routes
+on:
+  push:
+    branches: [scratch/ryueda-29-2865h]
+permissions:
+  contents: read
+jobs:
+  routes:
+    name: routes ${{ matrix.name }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - {name: "properties", run: "cargo test -p ryu-route --release --no-fail-fast; cargo test -p ryueda --release --no-fail-fast --test board_props"}
+          - {name: "goldens and boards", run: "cargo test -p ryueda --release --no-fail-fast --test determinism; cargo test -p ryueda --release --no-fail-fast --test cli -- route shove via drag pair band fanout rp2040 buck"}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: |
+          set +e
+          bash -c '${{ matrix.run }}' 2>&1 | tee out.log
+          grep -aE 'FAILED|panicked|test result: F|^error' out.log && exit 1; exit 0
