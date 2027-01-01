@@ -1059,6 +1059,24 @@ impl TestRenderer for Drawn {
             })
             .forget_lifetime();
         renderer.render(&mut pass, &shapes, &screen);
+        // Scratch: a frame slowed on purpose, by the card or the processor.
+        let slow = |what: &str| {
+            std::env::var(what)
+                .ok()
+                .and_then(|n| n.parse::<u32>().ok())
+                .unwrap_or(0)
+        };
+        let turns = slow("SLOW_CARD_TURNS");
+        if turns > 0 {
+            thread_local!(static P: std::cell::OnceCell<wgpu::RenderPipeline> = const { std::cell::OnceCell::new() });
+            P.with(|p| {
+                pass.set_pipeline(
+                    p.get_or_init(|| slow_pipeline(device, self.state.target_format, turns)),
+                );
+            });
+            pass.draw(0..3, 0..1);
+        }
+        std::thread::sleep(Duration::from_millis(slow("SLOW_CPU_MS").into()));
         drop(pass);
         queue.submit(first.into_iter().chain([encoder.finish()]));
         // The card's own work is the frame's too: wait until it is done.
@@ -1069,6 +1087,55 @@ impl TestRenderer for Drawn {
         device.poll(wait).map_err(|e| e.to_string())?;
         Ok(image::RgbaImage::new(1, 1))
     }
+}
+
+/// Scratch: every pixel worked on for `turns` turns.
+fn slow_pipeline(
+    device: &eframe::wgpu::Device,
+    format: eframe::wgpu::TextureFormat,
+    turns: u32,
+) -> eframe::wgpu::RenderPipeline {
+    use eframe::wgpu;
+    let code = format!(
+        "@vertex fn v(@builtin(vertex_index) i: u32) -> @builtin(position) vec4<f32> {{
+            let p = vec2<f32>(f32((i << 1u) & 2u), f32(i & 2u));
+            return vec4<f32>(p * 2.0 - 1.0, 0.0, 1.0);
+        }}
+        @fragment fn f(@builtin(position) p: vec4<f32>) -> @location(0) vec4<f32> {{
+            var x = p.x;
+            for (var i = 0u; i < {turns}u; i = i + 1u) {{ x = sin(x + p.y) * 1.5; }}
+            return vec4<f32>(x * 0.001, 0.0, 0.0, 0.001);
+        }}"
+    );
+    let m = device.create_shader_module(wgpu::ShaderModuleDescriptor {
+        label: None,
+        source: wgpu::ShaderSource::Wgsl(code.into()),
+    });
+    device.create_render_pipeline(&wgpu::RenderPipelineDescriptor {
+        label: None,
+        layout: None,
+        vertex: wgpu::VertexState {
+            module: &m,
+            entry_point: Some("v"),
+            compilation_options: Default::default(),
+            buffers: &[],
+        },
+        fragment: Some(wgpu::FragmentState {
+            module: &m,
+            entry_point: Some("f"),
+            compilation_options: Default::default(),
+            targets: &[Some(wgpu::ColorTargetState {
+                format,
+                blend: Some(wgpu::BlendState::ALPHA_BLENDING),
+                write_mask: wgpu::ColorWrites::ALL,
+            })],
+        }),
+        primitive: Default::default(),
+        depth_stencil: None,
+        multisample: Default::default(),
+        multiview_mask: None,
+        cache: None,
+    })
 }
 
 /// The window's next frame, its picture read back.
