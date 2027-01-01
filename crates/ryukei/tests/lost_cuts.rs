@@ -667,35 +667,65 @@ fn a_pocket_about_a_micrometre_wide_is_cut_into_a_cone() {
 /// A post square to a sphere, its lid's corners 312 nm out and the middle of
 /// its longer edges 10 nm in (L101 of #2592's comparison). Those dips are
 /// taken for touches (#2446), so the lid isn't cut, and with the walls' cuts
-/// alone 140 nm of the sphere over the lid would be lost: refused.
+/// alone 140 nm of the sphere over the lid would be lost: refused. So is the
+/// same of a smaller sphere, 62 nm of it over the lid (L5829), where points near
+/// the walls' cuts are too little in to tell.
 #[test]
 fn a_lid_whose_own_cut_is_missing_is_refused() {
-    let r = 0.04083653501446184;
-    let ball = primitive::sphere(OpKey(1), r, &Rigid::IDENTITY).unwrap().0;
-    let place = Rigid::from_frame(
-        &Frame::new(
-            Point3::new(
+    for (r, size, [x, y, z], t, n) in [
+        (
+            0.04083653501446184,
+            [
+                0.00022553846816318073,
+                0.00020583564083937695,
+                0.00032438876653970335,
+            ],
+            [
                 0.03469385119738731,
                 0.012893837173120901,
                 0.016714193191068965,
-            ),
-            Vector3::new(
+            ],
+            [
                 0.44954845778691266,
                 -0.8443651472621035,
                 -0.2914681495300202,
-            ),
-            Vector3::new(0.8554436789180635, 0.313023083806713, 0.41259260924459684),
-        )
-        .unwrap(),
-    );
-    let (w, d, h) = (
-        0.00022553846816318073,
-        0.00020583564083937695,
-        0.00032438876653970335,
-    );
-    let post = primitive::block(OpKey(2), w, d, h, &place).unwrap().0;
-    for op in [BooleanOp::Subtract, BooleanOp::Intersect, BooleanOp::Unite] {
-        uncertain(run(op, &ball, &post), &format!("{op:?}"));
+            ],
+            [0.8554436789180635, 0.313023083806713, 0.41259260924459684],
+        ),
+        (
+            0.018657470003728208,
+            [
+                0.00011862676527021182,
+                8.912237541487102e-5,
+                0.0001246247625246028,
+            ],
+            [
+                -0.01421826158082939,
+                -0.004175900725860395,
+                0.011139799910184506,
+            ],
+            [0.31017887273749123, 0.6934976402501776, 0.650269244140252],
+            [
+                -0.7645462555575648,
+                -0.22456667609562012,
+                0.6041844346722876,
+            ],
+        ),
+    ] {
+        let ball = primitive::sphere(OpKey(1), r, &Rigid::IDENTITY).unwrap().0;
+        let place = Rigid::from_frame(
+            &Frame::new(
+                Point3::new(x, y, z),
+                Vector3::new(t[0], t[1], t[2]),
+                Vector3::new(n[0], n[1], n[2]),
+            )
+            .unwrap(),
+        );
+        let [w, d, h] = size;
+        let post = primitive::block(OpKey(2), w, d, h, &place).unwrap().0;
+        for op in [BooleanOp::Subtract, BooleanOp::Intersect, BooleanOp::Unite] {
+            uncertain(run(op, &ball, &post), &format!("{r} {op:?}"));
+        }
     }
 }
 
