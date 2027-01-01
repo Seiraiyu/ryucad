@@ -14,7 +14,6 @@ use ryu_board::geom::{Nm, Point};
 
 use super::{Copper, IslandId, Node};
 use crate::measure::{self, Body, Distance, Verdict};
-use crate::poly::FlattenOptions;
 
 /// Two pieces of different islands closer than asked.
 #[derive(Clone, Debug, PartialEq, Eq, Hash)]
@@ -199,9 +198,10 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
     }
 
     /// Whether nothing cuts the copper of `layer` near `p`, but `wall`.
+    /// A carried check relies on [`Copper::take_beside`] for what this
+    /// reads beyond the gap's own ends.
     pub(super) fn is_uncut_at(&self, layer: usize, p: Point, wall: Option<&K>) -> bool {
-        // Past what a resolved piece's bound can blur, both ways.
-        let reach = 2 * FlattenOptions::new(self.opts.bound()).bound() + 2;
+        let reach = super::blur(&self.opts);
         let at = Body::point(p);
         self.negs.near_body(layer, &at, reach).is_empty()
             && (self.drills.near_body(0, &at, reach).iter()).all(|n| wall == Some(&n.key))

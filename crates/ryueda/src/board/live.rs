@@ -2940,6 +2940,201 @@ pub(crate) mod tests {
         (edited, found)
     }
 
+    /// Two nets of the netlist fixture's parts.
+    fn two_nets(c: &BoardCheck) -> [String; 2] {
+        let nets: std::collections::BTreeSet<&String> = c
+            .shapes
+            .pads
+            .iter()
+            .filter_map(|p| p.net.as_ref())
+            .collect();
+        let mut nets = nets.into_iter().cloned();
+        [nets.next().unwrap(), nets.next().expect("two nets")]
+    }
+
+    fn track_file(net: &str, a: [i64; 2], b: [i64; 2]) -> String {
+        format!(
+            r#"{{"format":1,"kind":"ryueda.track","layer":"top","net":"{net}","points":[[{},{}],[{},{}]],"width_nm":200000}}"#,
+            a[0], a[1], b[0], b[1]
+        )
+    }
+
+    fn hole_file(at: [i64; 2], drill: i64) -> String {
+        format!(
+            r#"{{"at":[{},{}],"drill_nm":{drill},"format":1,"kind":"ryueda.hole"}}"#,
+            at[0], at[1]
+        )
+    }
+
+    /// #2930: a track a hole cuts in two, one half of which joins two
+    /// pairs of tracks whose far ends lie too close. Joined they are a
+    /// short and no gap; apart, a gap again. What the half touches is
+    /// resolved again by the copper's edit, so judged anyway; the far ends
+    /// are only on its island.
+    #[test]
+    fn a_track_cut_in_two_joins_what_either_half_touches() {
+        use crate::board::shapes::tests::placed_on;
+        use crate::error::Code;
+        const MM: i64 = 1_000_000;
+        // Either half may be the track's first piece: one way, and mirrored
+        // about the hole.
+        for way in [-1, 1] {
+            let (_d0, p0, id) = placed_on(2, &[]);
+            let [a, b] = two_nets(&drc::check(&p0, &p0.boards[&id]).unwrap());
+            let at = |x: i64, y: i64| [15 * MM + way * x, 30 * MM + y];
+            let (near_y, far_y) = (3 * MM, 3 * MM + 250_000);
+            let mut files: std::collections::BTreeMap<String, String> = [
+                ("holes/h", hole_file(at(0, 0), MM)),
+                (
+                    "tracks/m1",
+                    track_file(&a, at(2 * MM, 0), at(2 * MM, near_y)),
+                ),
+                (
+                    "tracks/m2",
+                    track_file(&b, at(4 * MM, 0), at(4 * MM, far_y)),
+                ),
+                // Their far ends, 50 um apart.
+                (
+                    "tracks/n1",
+                    track_file(&a, at(2 * MM, near_y), at(3_500_000, near_y)),
+                ),
+                (
+                    "tracks/n2",
+                    track_file(&b, at(4 * MM, far_y), at(2_500_000, far_y)),
+                ),
+            ]
+            .into_iter()
+            .map(|(k, v)| (format!("boards/b/{k}.json"), v))
+            .collect();
+            let cut = track_file(&a, at(-5 * MM, 0), at(5 * MM, 0));
+            let list = |f: &std::collections::BTreeMap<String, String>| -> Vec<(String, String)> {
+                f.clone().into_iter().collect()
+            };
+            let (_d1, p1, _) = placed_on(2, &list(&files));
+            let mut live = Live::build(&p1, &p1.boards[&id]).unwrap();
+            let near = |c: &BoardCheck| {
+                c.findings
+                    .iter()
+                    .any(|f| f.code == Code::DrcClearance && f.refs == ["b:track/n1", "b:track/n2"])
+            };
+            assert!(near(live.check()));
+            let path = "boards/b/tracks/a1.json";
+            for on in [true, false, true, false] {
+                if on {
+                    files.insert(path.to_owned(), cut.clone());
+                } else {
+                    files.remove(path);
+                }
+                let (_d, p, _) = placed_on(2, &list(&files));
+                let bf = &p.boards[&id];
+                assert_eq!(live.update(&p, bf).unwrap(), Update::Edited);
+                let fresh = drc::check(&p, bf).unwrap();
+                assert_eq!(
+                    near(&fresh),
+                    !on,
+                    "a fresh check, {way}, the track there: {on}"
+                );
+                assert_eq!(
+                    said(live.check()),
+                    said(&fresh),
+                    "{way}, the track there: {on}"
+                );
+            }
+        }
+    }
+
+    /// #2930: tracks of two nets, vias and bare holes crowded into five
+    /// millimetres by three, so holes cut tracks in pieces that touch
+    /// different copper: after each edit the live check equals a fresh
+    /// one, findings kept too long and findings missed alike.
+    /// `RYUEDA_SEED` and `RYUEDA_SEEDS` run others, as `board_props` does.
+    #[test]
+    fn seeded_edits_of_tracks_cut_by_holes_check_as_a_rebuild() {
+        use crate::board::shapes::tests::placed_on;
+        use rayon::prelude::*;
+        let (_d0, p0, id) = placed_on(2, &[]);
+        let nets = two_nets(&drc::check(&p0, &p0.boards[&id]).unwrap());
+        let var = |n: &str| std::env::var(n).ok().and_then(|v| v.parse::<u64>().ok());
+        let first = var("RYUEDA_SEED").unwrap_or(0);
+        let seeds = var("RYUEDA_SEEDS").unwrap_or(if cfg!(debug_assertions) { 8 } else { 64 });
+        let run = |seed: u64| -> (usize, Vec<String>) {
+            let mut state = seed.wrapping_mul(0x9e37_79b9_7f4a_7c15) | 1;
+            let mut next = move |m: usize| {
+                state ^= state << 13;
+                state ^= state >> 7;
+                state ^= state << 17;
+                (state % m as u64) as usize
+            };
+            let mut files: std::collections::BTreeMap<String, String> = Default::default();
+            let (_d, p, _) = placed_on(2, &[]);
+            let mut live = Live::build(&p, &p.boards[&id]).unwrap();
+            let (mut cut, mut wrong) = (0, Vec::new());
+            for step in 0..60 {
+                for _ in 0..1 + next(3) {
+                    let mut at = || {
+                        [
+                            20_000_000 + next(500) as i64 * 10_000,
+                            30_000_000 + next(300) as i64 * 10_000,
+                        ]
+                    };
+                    let (from, to) = (at(), at());
+                    let net = &nets[next(2)];
+                    let k = next(10);
+                    let (name, text) = match next(8) {
+                        0 | 1 => (
+                            format!("holes/h{}", k % 5),
+                            hole_file(from, [600_000, 1_000_000, 1_400_000][next(3)]),
+                        ),
+                        2..=4 => (format!("tracks/t{k}"), track_file(net, from, to)),
+                        5 => (
+                            format!("vias/v{}", k % 4),
+                            format!(
+                                r#"{{"format":1,"kind":"ryueda.via","net":"{net}","at":[{},{}],"drill_nm":300000,"diameter_nm":600000}}"#,
+                                from[0], from[1]
+                            ),
+                        ),
+                        _ => {
+                            if !files.is_empty() {
+                                let k = files.keys().nth(next(files.len())).cloned().unwrap();
+                                files.remove(&k);
+                            }
+                            continue;
+                        }
+                    };
+                    files.insert(format!("boards/b/{name}.json"), text);
+                }
+                let list: Vec<(String, String)> = files.clone().into_iter().collect();
+                let (_d, p, _) = placed_on(2, &list);
+                let b = &p.boards[&id];
+                live.update(&p, b).unwrap();
+                let fresh = drc::check(&p, b).unwrap();
+                let copper = &fresh.conn.copper;
+                cut += usize::from(copper.items().any(|(k, _)| copper.pieces(k) > 1));
+                if said(live.check()) != said(&fresh) {
+                    let [kept, anew] = [live.check(), &fresh].map(|c| {
+                        let all = c.findings.iter().chain(c.lint.iter().map(|f| &**f));
+                        all.map(|f| format!("{:?} {:?} {}", f.code, f.refs, f.details))
+                            .collect::<std::collections::BTreeSet<String>>()
+                    });
+                    wrong.push(format!(
+                        "seed {seed}, step {step}: kept too long {:#?}, missed {:#?}",
+                        kept.difference(&anew).collect::<Vec<_>>(),
+                        anew.difference(&kept).collect::<Vec<_>>(),
+                    ));
+                    live = Live::build(&p, b).unwrap();
+                }
+            }
+            (cut, wrong)
+        };
+        let runs: Vec<(usize, Vec<String>)> =
+            (first..first + seeds).into_par_iter().map(run).collect();
+        let wrong: Vec<&String> = runs.iter().flat_map(|r| &r.1).collect();
+        assert!(wrong.is_empty(), "{} steps differ: {wrong:#?}", wrong.len());
+        // Most steps have an item in pieces, or the property says little.
+        let cut: usize = runs.iter().map(|r| r.0).sum();
+        assert!(cut > seeds as usize * 30, "{cut} steps with a cut item");
+    }
+
     /// ryueda 16.D under 21.C: `copper_sliver` is regional too; an 80 µm
     /// track (under the preset's least) made and taken away says what a
     /// rebuild says.
