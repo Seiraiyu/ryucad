@@ -152,9 +152,17 @@ enum Slot {
 /// A box tree over bodies: each node holds the box around its bodies,
 /// split at the middle body along its box's longest side, down to a few
 /// bodies a leaf. A ray visits only the bodies whose boxes it meets.
+///
+/// Bodies added later ([`Tree::add`]) get a tree of their own beside it,
+/// built together with the last ones while those hold no more than twice
+/// as many: there are few trees, and a body is sorted into a new one only
+/// a few times however many additions there are (#2474).
 #[derive(Debug, Default)]
 struct Tree {
     nodes: Vec<Node>,
+    /// Each tree's first node, which its others follow, and how many
+    /// bodies it holds: each has over twice the next one's.
+    roots: Vec<(usize, usize)>,
 }
 
 #[derive(Debug)]
@@ -201,10 +209,42 @@ impl Tree {
     /// The tree over boxes `boxes`, by their indices.
     fn new(boxes: &[([f64; 3], [f64; 3])]) -> Tree {
         let mut t = Tree::default();
-        if !boxes.is_empty() {
-            t.build(boxes, (0..boxes.len()).collect());
-        }
+        t.add(boxes, (0..boxes.len()).collect());
         t
+    }
+
+    /// Adds the bodies `ids`, `boxes` being every body's.
+    fn add(&mut self, boxes: &[([f64; 3], [f64; 3])], mut ids: Vec<usize>) {
+        if ids.is_empty() {
+            return;
+        }
+        while let Some(&(at, n)) = self.roots.last()
+            && n <= 2 * ids.len()
+        {
+            self.roots.pop();
+            for node in self.nodes.drain(at..) {
+                if let NodeKind::Leaf(of) = node.kind {
+                    ids.extend(of);
+                }
+            }
+        }
+        let n = ids.len();
+        let at = self.build(boxes, ids);
+        self.roots.push((at, n));
+    }
+
+    /// Calls body `i` `to[i]` from now on.
+    fn renumber(&mut self, to: &[usize]) {
+        for n in &mut self.nodes {
+            if let NodeKind::Leaf(ids) = &mut n.kind {
+                ids.iter_mut().for_each(|i| *i = to[*i]);
+            }
+        }
+    }
+
+    /// Where every search begins: each tree's first node.
+    fn starts(&self) -> impl DoubleEndedIterator<Item = usize> {
+        self.roots.iter().map(|r| r.0)
     }
 
     /// Adds the node over `ids`; returns its index.
@@ -237,9 +277,6 @@ impl Tree {
         at
     }
 
-    /// The bodies whose boxes may be in view, in index order: a node's
-    /// whole subtree left out when its box is out of view, and taken
-    /// without judging its bodies when its box is all in view.
     /// Works every node's box out again from `boxes`, keeping the tree's
     /// shape: children come after their parent, so one pass from the
     /// end has every child's box before its parent's.
@@ -257,6 +294,9 @@ impl Tree {
         }
     }
 
+    /// The bodies whose boxes may be in view, in index order: a node's
+    /// whole subtree left out when its box is out of view, and taken
+    /// without judging its bodies when its box is all in view.
     fn seen(
         &self,
         boxes: impl Fn(usize) -> ([f64; 3], [f64; 3]),
@@ -264,11 +304,7 @@ impl Tree {
     ) -> Vec<usize> {
         let mut out = Vec::new();
         // Nodes, and whether their boxes are known to be all in view.
-        let mut stack = if self.nodes.is_empty() {
-            vec![]
-        } else {
-            vec![(0, false)]
-        };
+        let mut stack: Vec<_> = self.starts().map(|n| (n, false)).collect();
         while let Some((n, all)) = stack.pop() {
             let node = &self.nodes[n];
             let all = all
@@ -293,11 +329,7 @@ impl Tree {
     /// The bodies of every leaf whose box the ray `o + t d` (`t >= 0`)
     /// meets, each once: every body whose own box it meets is among them.
     fn along(&self, o: [f64; 3], d: [f64; 3], mut visit: impl FnMut(usize)) {
-        let mut stack = if self.nodes.is_empty() {
-            vec![]
-        } else {
-            vec![0]
-        };
+        let mut stack: Vec<_> = self.starts().collect();
         while let Some(n) = stack.pop() {
             let node = &self.nodes[n];
             if !ray_box(o, d, node.lo, node.hi) {
@@ -331,10 +363,7 @@ impl Tree {
             let (lo, hi) = padded((self.nodes[n].lo, self.nodes[n].hi));
             ray_enters(o, d, lo, hi).map(|t| Reverse(Ahead(t, n)))
         };
-        let mut open = BinaryHeap::new();
-        if !self.nodes.is_empty() {
-            open.extend(enters(0));
-        }
+        let mut open: BinaryHeap<_> = self.starts().filter_map(enters).collect();
         while let Some(Reverse(Ahead(t, n))) = open.pop() {
             if t > until() {
                 break;
@@ -349,11 +378,7 @@ impl Tree {
     /// The bodies of every leaf whose box `enter` takes, in index order.
     fn within(&self, enter: impl Fn(Aabb) -> bool) -> Vec<usize> {
         let mut out = Vec::new();
-        let mut stack = if self.nodes.is_empty() {
-            vec![]
-        } else {
-            vec![0]
-        };
+        let mut stack: Vec<_> = self.starts().collect();
         while let Some(n) = stack.pop() {
             let node = &self.nodes[n];
             BOXES.with(|c| c.set(c.get() + 1));
@@ -707,14 +732,14 @@ pub struct Picker {
     trees: MeshTrees,
     /// How much of [`Model::reindexed`] it has taken.
     reindexed: usize,
+    /// In their keys' order, as the model's meshes are: a body is found
+    /// by its key ([`Picker::at`]), and its entities in its own mesh
+    /// ([`Picker::slot`]), since naming every entity of 100,000
+    /// occurrences took seconds.
     bodies: Vec<Body>,
     /// A box tree over `bodies`.
     tree: Tree,
     sketches: Vec<(BodyKey, Arc<Drawing>)>,
-    /// Each body's place in `bodies`, by key: a body's entities are found
-    /// in its own mesh ([`Picker::slot`]), since naming every entity of
-    /// 100,000 occurrences took seconds.
-    by_key: HashMap<BodyKey, usize>,
     /// Every sketch entity's reference, and where it is.
     index: HashMap<String, Slot>,
     /// A compare's ghosts, each with the indices of its faces the working
@@ -1112,27 +1137,8 @@ impl Picker {
         drawn: impl Iterator<Item = (&'a BodyKey, &'a Arc<WireBody>, Pose)>,
         sketches: bool,
     ) -> Picker {
-        // Each mesh's own box once, however many occurrences share it.
-        let mut boxes: HashMap<*const WireBody, ([f64; 3], [f64; 3])> = HashMap::new();
-        let bodies: Vec<Body> = drawn
-            .filter_map(|(key, b, pose)| {
-                let local = match boxes.get(&Arc::as_ptr(b)) {
-                    Some(l) => *l,
-                    None => {
-                        let l = local_box(mesh_of(b)?);
-                        boxes.insert(Arc::as_ptr(b), l);
-                        l
-                    }
-                };
-                let first = model.mesh_of(key).unwrap_or(b);
-                let mut body =
-                    Body::placed(key.clone(), Arc::clone(b), Arc::clone(first), pose, local)?;
-                body.sheet = model.is_sheet(key);
-                body.tint = model.tint(key);
-                Some(body)
-            })
-            .collect();
-        drop(boxes);
+        let bodies = Picker::placed(model, drawn);
+        debug_assert!(bodies.is_sorted_by(|a, b| a.key < b.key));
         let sketches: Vec<(BodyKey, Arc<Drawing>)> = if sketches {
             model
                 .drawn_sketches()
@@ -1141,11 +1147,6 @@ impl Picker {
         } else {
             Vec::new()
         };
-        let by_key = bodies
-            .iter()
-            .enumerate()
-            .map(|(i, b)| (b.key.clone(), i))
-            .collect();
         let mut index = HashMap::new();
         for (i, (key, d)) in sketches.iter().enumerate() {
             let named = |e: &str| format!("{}/{}/{e}", key.0, key.1);
@@ -1172,13 +1173,107 @@ impl Picker {
             tree: Tree::new(&boxes),
             bodies,
             sketches,
-            by_key,
             index,
             ghosts: Vec::new(),
             ghost_rev: None,
             cut: Vec::new(),
             marks: Vec::new(),
             glass: Arc::default(),
+        }
+    }
+
+    /// The bodies `drawn` gives, where they are: those with a mesh.
+    fn placed<'a>(
+        model: &'a Model,
+        drawn: impl Iterator<Item = (&'a BodyKey, &'a Arc<WireBody>, Pose)>,
+    ) -> Vec<Body> {
+        // Each mesh's own box once, however many occurrences share it.
+        let mut boxes: HashMap<*const WireBody, Aabb> = HashMap::new();
+        drawn
+            .filter_map(|(key, b, pose)| {
+                let local = match boxes.get(&Arc::as_ptr(b)) {
+                    Some(l) => *l,
+                    None => {
+                        let l = local_box(mesh_of(b)?);
+                        boxes.insert(Arc::as_ptr(b), l);
+                        l
+                    }
+                };
+                let first = model.mesh_of(key).unwrap_or(b);
+                let mut body =
+                    Body::placed(key.clone(), Arc::clone(b), Arc::clone(first), pose, local)?;
+                body.sheet = model.is_sheet(key);
+                body.tint = model.tint(key);
+                Some(body)
+            })
+            .collect()
+    }
+
+    /// The place of `key`'s body in `bodies`.
+    fn at(&self, key: &BodyKey) -> Option<usize> {
+        self.bodies.binary_search_by(|b| b.key.cmp(key)).ok()
+    }
+
+    /// Takes the bodies whose first meshes came since it was made, when
+    /// nothing else of the model moved ([`Model::arrived`]), and says
+    /// whether it did: while a large assembly loads, each batch of meshes
+    /// adds its own bodies to those there, where a new picker placed all
+    /// of them again and took 460 ms of a frame at 100,000 (#2474). It
+    /// then picks as a new one does: the bodies are in the same order, and
+    /// how the box tree splits only orders the search. `datums` as in
+    /// [`Picker::repose`]. Only the window's pickers of what is drawn
+    /// ([`Picker::of`]) may be asked.
+    pub fn take_arrived(&mut self, model: &Model, datums: bool) -> bool {
+        let Some(arrived) = model.arrived(self.generation) else {
+            return false;
+        };
+        let mut keys: Vec<&BodyKey> = arrived.collect();
+        keys.sort_unstable();
+        keys.dedup();
+        // Another mesh for a body it has: it goes, and a new picker comes.
+        if keys.iter().any(|k| self.at(k).is_some()) {
+            return false;
+        }
+        let fresh = Picker::placed(model, model.drawn_of(keys.into_iter()));
+        self.generation = model.generation;
+        self.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        if fresh.is_empty() {
+            return true;
+        }
+        self.trees.build(fresh.iter().map(|b| &b.mesh));
+        // Both are in order: merged, each old body's new place noted.
+        let mut bodies = Vec::with_capacity(self.bodies.len() + fresh.len());
+        let mut to = Vec::with_capacity(self.bodies.len());
+        let mut added = Vec::with_capacity(fresh.len());
+        let mut fresh = fresh.into_iter().peekable();
+        for b in std::mem::take(&mut self.bodies) {
+            while let Some(f) = fresh.next_if(|f| f.key < b.key) {
+                added.push(bodies.len());
+                bodies.push(f);
+            }
+            to.push(bodies.len());
+            bodies.push(b);
+        }
+        for f in fresh {
+            added.push(bodies.len());
+            bodies.push(f);
+        }
+        self.bodies = bodies;
+        self.tree.renumber(&to);
+        let boxes: Vec<Aabb> = self.bodies.iter().map(|b| (b.lo, b.hi)).collect();
+        self.tree.add(&boxes, added);
+        if datums {
+            self.lay_datums(model);
+        }
+        true
+    }
+
+    /// The datums, paths and helices `model` draws, sized to what it holds.
+    fn lay_datums(&mut self, model: &Model) {
+        self.index.retain(|_, s| !matches!(s, Slot::Datum(_)));
+        self.marks = crate::core::datums::marks(model, self.bounds());
+        for (i, m) in self.marks.iter().enumerate() {
+            self.index.insert(m.reference.clone(), Slot::Datum(i));
         }
     }
 
@@ -1282,28 +1377,27 @@ impl Picker {
         let boxes: Vec<Aabb> = self.bodies.iter().map(|b| (b.lo, b.hi)).collect();
         self.tree.refit(&boxes);
         if datums {
-            self.index.retain(|_, s| !matches!(s, Slot::Datum(_)));
-            self.marks = crate::core::datums::marks(model, self.bounds());
-            for (i, m) in self.marks.iter().enumerate() {
-                self.index.insert(m.reference.clone(), Slot::Datum(i));
-            }
+            self.lay_datums(model);
         }
         self.poses = model.poses;
         self.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         if cfg!(debug_assertions) {
-            let fresh = Picker::of(model, false);
-            let mine: Vec<_> = self
-                .bodies
-                .iter()
-                .map(|b| (&b.key, b.pose, b.lo, b.hi))
-                .collect();
-            let theirs: Vec<_> = fresh
-                .bodies
-                .iter()
-                .map(|b| (&b.key, b.pose, b.lo, b.hi))
-                .collect();
-            assert_eq!(mine, theirs, "a re-posed picker differs from a fresh one");
+            self.check_fresh(model, "a re-posed picker");
         }
+    }
+
+    /// Panics, naming `what` this one is, when a new picker of `model`
+    /// would hold other bodies: what debug builds check.
+    pub fn check_fresh(&self, model: &Model, what: &str) {
+        let fresh = Picker::of(model, false);
+        let held = |p: &Picker| -> Vec<_> {
+            let of = |b: &Body| (b.key.clone(), b.pose, b.lo, b.hi, b.sheet, b.tint);
+            p.bodies.iter().map(of).collect()
+        };
+        assert!(
+            held(self) == held(&fresh),
+            "{what} differs from a fresh one"
+        );
     }
 
     /// The same, every body scanned as before the trees: what tests
@@ -1341,10 +1435,7 @@ impl Picker {
     /// sketches ([`crate::core::datums::marks`]).
     pub fn with_datums(mut self, model: &Model, on: bool) -> Picker {
         if on {
-            self.marks = crate::core::datums::marks(model, self.bounds());
-            for (i, m) in self.marks.iter().enumerate() {
-                self.index.insert(m.reference.clone(), Slot::Datum(i));
-            }
+            self.lay_datums(model);
         }
         self
     }
@@ -1451,7 +1542,7 @@ impl Picker {
             return None;
         }
         let name = u128::from_str_radix(name, 16).ok()?.to_be_bytes();
-        let i = *self.by_key.get(&(part.to_owned(), solid.to_owned()))?;
+        let i = self.at(&(part.to_owned(), solid.to_owned()))?;
         let m = self.bodies[i].mesh();
         let found = |kind, j: Option<usize>| j.map(|j| Slot::Body(i, kind, j));
         found(
@@ -1519,9 +1610,8 @@ impl Picker {
     /// One body's mesh, as picking reads it, and where it is, found by
     /// its key (#1505).
     pub fn body_mesh(&self, key: &BodyKey) -> Option<(&Arc<WireBody>, Pose)> {
-        self.by_key
-            .get(key)
-            .map(|i| (&self.bodies[*i].mesh, self.bodies[*i].pose))
+        self.at(key)
+            .map(|i| (&self.bodies[i].mesh, self.bodies[i].pose))
     }
 
     /// Every body's mesh, as picking reads it, and where it is, in the
@@ -1591,14 +1681,13 @@ impl Picker {
 
     /// The faces of a body, by index: to paint it whole.
     pub fn faces(&self, key: &BodyKey) -> usize {
-        self.by_key
-            .get(key)
-            .map_or(0, |i| self.bodies[*i].mesh().faces.len())
+        self.at(key)
+            .map_or(0, |i| self.bodies[i].mesh().faces.len())
     }
 
     /// The box around one body, or one sketch.
     pub fn body_bounds(&self, key: &BodyKey) -> Option<([f64; 3], [f64; 3])> {
-        match self.by_key.get(key).map(|i| &self.bodies[*i]) {
+        match self.at(key).map(|i| &self.bodies[i]) {
             Some(b) => Some((b.lo, b.hi)),
             None => bounds(self.points(Some(key))),
         }
@@ -2161,7 +2250,7 @@ impl Picker {
 
     /// Whether it picks from `body`: one hidden or gone it doesn't.
     pub fn has(&self, body: &BodyKey) -> bool {
-        self.by_key.contains_key(body)
+        self.at(body).is_some()
     }
 
     /// What a pick takes of `body` alone, as if no other were there: a
@@ -2174,7 +2263,7 @@ impl Picker {
         filter: Filter,
         body: &BodyKey,
     ) -> Option<Hit> {
-        let i = *self.by_key.get(body)?;
+        let i = self.at(body)?;
         self.pick_among(pr, size, px, filter, Among::Body(i))
     }
 
@@ -4056,6 +4145,101 @@ mod tests {
         let s = n as f64 * 0.01;
         let camera = view::frame([0.0; 3], [s; 3], view, projection);
         Projector::new(&camera, 1.0, [s / 2.0; 3], s)
+    }
+
+    #[test]
+    fn bodies_that_come_in_batches_pick_as_all_at_once() {
+        // #2474: 300 bodies of 100 different meshes, which come in any
+        // order, some without a mesh; blocks that touch, so that picks
+        // meet many at one distance, and their order decides.
+        use serde_json::json;
+        let occurrences: Vec<_> = (0..300)
+            .map(|i| {
+                let at = [i % 7, i / 7 % 7, i / 49].map(|k| k as f64 * 0.01);
+                json!({"path": format!("c{i}"), "part": "cube",
+                    "solids": [{"solid": "s", "hash": format!("h{}", i * 7 % 100)}],
+                    "pose": {"origin_m": at, "z": [0, 0, 1], "x": [1, 0, 0]}})
+            })
+            .collect();
+        let report = json!({"part": "row", "revision": "r", "kind": "assembly",
+            "features": [], "solids": [], "occurrences": occurrences});
+        let mut r = seeded(11);
+        for round in 0..4 {
+            let mut model = Model::default();
+            let want = model.apply_part(&report);
+            model.ask(want);
+            model.hidden.insert("row/c9".into());
+            let mut left: Vec<usize> = (0..100).collect();
+            let mut picker = Picker::new(&model);
+            let mut trees = 0;
+            while !left.is_empty() {
+                // One at a time at first, then many.
+                let n = (r() * [3.0, 10.0, 30.0, 120.0][round]) as usize + 1;
+                for _ in 0..n.min(left.len()) {
+                    let h = left.swap_remove((r() * left.len() as f64) as usize);
+                    let mesh = if h == 42 {
+                        Err(json!({"code": "mesh.failed", "message": "none"}))
+                    } else {
+                        Ok(cube_mesh())
+                    };
+                    assert!(model.take_mesh(
+                        "row",
+                        WireBody {
+                            feature: format!("c{}/s", h * 43 % 100),
+                            hash: format!("h{h}"),
+                            mesh,
+                        }
+                    ));
+                }
+                assert!(picker.stale(&model));
+                assert!(picker.take_arrived(&model, true), "only meshes came");
+                assert!(!picker.stale(&model));
+                picker.check_fresh(&model, "a picker that took what came");
+                trees = trees.max(picker.tree.roots.len());
+                let fresh = Picker::new(&model);
+                assert_eq!(picker.bounds(), fresh.bounds());
+                for view in [StandardView::Iso, StandardView::Top] {
+                    let pr = blocks_seen(7, view, view::DEFAULT_PROJECTION);
+                    let size = [300.0, 300.0];
+                    for _ in 0..40 {
+                        let px = [r() * size[0], r() * size[1]];
+                        assert_eq!(picker.pick(&pr, size, px), fresh.pick(&pr, size, px));
+                        assert_eq!(
+                            picker.bodies_under(&pr, size, px),
+                            fresh.bodies_under(&pr, size, px)
+                        );
+                    }
+                }
+            }
+            // Few trees, however many batches.
+            assert!((1..=8).contains(&trees), "{trees}");
+            assert_eq!(picker.len(), 300 - 3 - 1);
+            let every: usize = (picker.tree.nodes.iter())
+                .map(|n| match &n.kind {
+                    NodeKind::Leaf(ids) => ids.len(),
+                    NodeKind::Split(..) => 0,
+                })
+                .sum();
+            assert_eq!(every, picker.len());
+            // A body coming again, or anything else, makes a new one.
+            let again = |model: &mut Model| {
+                model.take_mesh(
+                    "row",
+                    WireBody {
+                        feature: "c43/s".into(),
+                        hash: "h1".into(),
+                        mesh: Ok(cube_mesh()),
+                    },
+                )
+            };
+            assert!(again(&mut model));
+            assert!(!picker.take_arrived(&model, true));
+            let mut picker = Picker::new(&model);
+            model.generation += 1;
+            assert!(!picker.take_arrived(&model, true));
+            assert!(again(&mut model));
+            assert!(!picker.take_arrived(&model, true));
+        }
     }
 
     #[test]

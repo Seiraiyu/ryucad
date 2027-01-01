@@ -1094,6 +1094,13 @@ pub struct Model {
     pub flat: Option<(BodyKey, Arc<WireBody>)>,
     /// Bumped whenever anything here changes, so views know to redraw.
     pub generation: u64,
+    /// How many of its bumps were meshes the tree's rows say nothing of
+    /// ([`Model::tree_rev`]).
+    quiet: u64,
+    /// The latest bumps in a row that were only bodies' meshes coming
+    /// ([`Model::take_mesh`]), oldest first: each generation, and the keys
+    /// that show the body ([`Model::arrived`]).
+    arrivals: Vec<(u64, Vec<BodyKey>)>,
     /// Bumped whenever only where occurrences sit changed (an explode, a
     /// playing motion): the picker follows it, the tree doesn't (#1515).
     pub poses: u64,
@@ -1635,11 +1642,42 @@ impl Model {
             .get(&body.hash)
             .map(|k| k.iter().cloned().collect())
             .unwrap_or_default();
-        for key in showing {
-            self.meshes.insert(key, Arc::clone(&body));
+        let faults = |b: &WireBody| b.mesh.as_ref().map_or(0, |m| m.faults.len());
+        let mut quiet = true;
+        for key in &showing {
+            let was = self.meshes.insert(key.clone(), Arc::clone(&body));
+            quiet &= was.map_or(0, |b| faults(&b)) == faults(&body);
+        }
+        if self.arrivals.last().is_some_and(|a| a.0 != self.generation) {
+            self.arrivals.clear();
         }
         self.generation += 1;
+        self.quiet += u64::from(quiet);
+        self.arrivals.push((self.generation, showing));
         true
+    }
+
+    /// The bodies whose meshes came since `generation`, when nothing else
+    /// moved it: what a picker made then takes
+    /// ([`crate::core::pick::Picker::take_arrived`]). `None` when
+    /// something else did, or nothing came.
+    pub fn arrived(&self, generation: u64) -> Option<impl Iterator<Item = &BodyKey>> {
+        let n = usize::try_from(self.generation.checked_sub(generation)?).ok()?;
+        let since = self.arrivals.get(self.arrivals.len().checked_sub(n)?..)?;
+        // Generations only rise, so these two being in place the rest are.
+        if since.first()?.0 != generation + 1 || since.last()?.0 != self.generation {
+            return None;
+        }
+        Some(since.iter().flat_map(|(_, keys)| keys))
+    }
+
+    /// Moves whenever something the tree's rows are built from may have
+    /// changed: the generation, less the meshes that came. Of a mesh the
+    /// rows say only how many faces it left out, so one that leaves out as
+    /// many as what it replaces (none, for the first) isn't counted, and
+    /// the rows aren't built again for every batch that comes (#2474).
+    pub fn tree_rev(&self) -> u64 {
+        self.generation - self.quiet
     }
 
     /// The solids whose meshes left faces out, which draw as holes, and
@@ -2274,6 +2312,16 @@ impl Model {
     /// Shift+Tab may show again.
     pub fn hidden_drawn(&self) -> impl Iterator<Item = (&BodyKey, &Arc<WireBody>, Pose)> {
         self.shown_meshes(true)
+    }
+
+    /// Those of [`Model::drawn`] whose keys are `keys`, in their order.
+    pub fn drawn_of<'a>(
+        &'a self,
+        keys: impl Iterator<Item = &'a BodyKey>,
+    ) -> impl Iterator<Item = (&'a BodyKey, &'a Arc<WireBody>, Pose)> {
+        let shown = self.shown();
+        keys.filter(move |k| shown.contains(&k.0.as_str()) && !self.is_hidden(k))
+            .filter_map(|k| Some((k, self.indexed(self.mesh_of(k)?), self.pose(k))))
     }
 
     fn shown_meshes(&self, hidden: bool) -> impl Iterator<Item = (&BodyKey, &Arc<WireBody>, Pose)> {
