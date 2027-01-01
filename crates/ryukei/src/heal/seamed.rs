@@ -37,8 +37,8 @@
 
 use super::{Edge, Face, Loop, Shape, Shell, Solid, Use, Vertex};
 use crate::geom::{
-    Circle, Curve, Curve2, Direction, Frame, KnotVector, Line, Line2, NurbsCurve, NurbsSurface,
-    Point2, Point3, Rigid, Surface, Vector2,
+    Box3, Circle, Curve, Curve2, Direction, Frame, KnotVector, Line, Line2, NurbsCurve,
+    NurbsSurface, Point2, Point3, Rigid, Surface, Vector2,
 };
 use crate::mesh::uv::collapsed_rows;
 use crate::name::Name;
@@ -49,7 +49,11 @@ use std::collections::BTreeMap;
 use std::sync::Arc;
 
 /// Samples taken along each use to find where loops wind and cross.
+/// Steps turning too far are halved ([`samples`]).
 const SAMPLES: usize = 32;
+
+/// The most samples a use takes when its steps are halved.
+const MAX_SAMPLES: usize = 1 << 14;
 
 /// The shape being cut, with each face's name in the body, for
 /// refusals, and where each entity comes from.
@@ -60,6 +64,20 @@ struct Cut {
     /// Seams never run through a vertex two winding loops share (a
     /// loop cut at a vertex it touches itself at: [`unpinched`]).
     unpinching: bool,
+    /// How closely loops are looked at ([`cut_open`]).
+    look: Look,
+}
+
+/// Which even steps along an edge are halved ([`samples`]).
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Look {
+    /// None.
+    Even,
+    /// Those over which the curve is seen to turn too far ([`bearing`]).
+    Seen,
+    /// Those, and where a surface has no bearing (a spline, a sweep) those
+    /// whose ends lie too far apart in its parameters.
+    Closer,
 }
 
 /// Where each entity of a [`seamed_with_origins`] shape comes from in the
@@ -104,8 +122,29 @@ pub fn seamed_with_origins_unpinched(
     cut_open(body, pipe_tolerance, true)
 }
 
+/// Even steps choose the seams, as long as the curves agree: a line they
+/// choose is held to the curves themselves ([`holds`]). Only a body they
+/// can't cut open rightly is looked at closer from the start (#2706), so a
+/// body they cut rightly keeps its seams. Halving always would move some:
+/// a thin tip hides a good line from the even steps, which then take
+/// another, and where a point projects to another foot a spline's
+/// parameters jump.
 fn cut_open(body: &Body, pipe_tolerance: f64, unpinch: bool) -> Result<(Shape, Origins), Error> {
+    let first = cut_open_at(body, pipe_tolerance, unpinch, Look::Even);
+    if !matches!(first, Err(Error::InvalidHeal(HealError::BadDomain { .. }))) {
+        return first;
+    }
+    cut_open_at(body, pipe_tolerance, unpinch, Look::Closer).or(first)
+}
+
+fn cut_open_at(
+    body: &Body,
+    pipe_tolerance: f64,
+    unpinch: bool,
+    look: Look,
+) -> Result<(Shape, Origins), Error> {
     let mut cut = copy(body);
+    cut.look = look;
     // Faces are cut in the order of the names their geometry gives them:
     // a seam may split an edge another face then ends its own seam on,
     // so the order must not depend on the body's arrays.
@@ -376,6 +415,7 @@ fn copy(b: &Body) -> Cut {
         names,
         origins,
         unpinching: false,
+        look: Look::Even,
     }
 }
 
@@ -431,7 +471,7 @@ fn pipe_to_nurbs(cut: &mut Cut, k: usize, tolerance: f64) -> Result<(), Error> {
     let pipe = pipe.clone();
     let period = pipe.spine().period();
     let [d0, d1] = pipe.spine().domain();
-    let info = loops(cut, k, (period, None));
+    let info = loops(cut, k, (period, None), cut.look);
     let (lo, hi) = info
         .iter()
         .fold((f64::INFINITY, f64::NEG_INFINITY), |a, l| {
@@ -484,7 +524,7 @@ fn sweep_to_nurbs(cut: &mut Cut, k: usize, tolerance: f64) -> Result<(), Error> 
     let sweep = sweep.clone();
     let periods = sweep.periods();
     let [d0, d1] = sweep.path_range();
-    let info = loops(cut, k, periods);
+    let info = loops(cut, k, periods, cut.look);
     let (lo, hi) = info
         .iter()
         .fold((f64::INFINITY, f64::NEG_INFINITY), |a, l| {
@@ -537,7 +577,7 @@ fn offset_to_nurbs(cut: &mut Cut, k: usize, tolerance: f64) -> Result<(), Error>
     let o = o.clone();
     let periods = o.periods();
     let domain = o.domain();
-    let info = loops(cut, k, periods);
+    let info = loops(cut, k, periods, cut.look);
     let mut range = [[0.0; 2]; 2];
     let mut whole = [false; 2];
     for d in 0..2 {
@@ -585,7 +625,7 @@ fn bent_to_nurbs(cut: &mut Cut, k: usize, tolerance: f64) -> Result<(), Error> {
     let o = o.clone();
     let periods = o.periods();
     let domain = o.domain();
-    let info = loops(cut, k, periods);
+    let info = loops(cut, k, periods, cut.look);
     let mut range = [[0.0; 2]; 2];
     let mut whole = [false; 2];
     for d in 0..2 {
@@ -697,27 +737,146 @@ struct Info {
     lone: Option<usize>,
 }
 
-/// A use's parameters on its face's export surface at `n + 1` samples,
-/// running the way the loop does.
-fn samples(cut: &Cut, k: usize, l: usize, i: usize) -> Vec<(f64, Point2)> {
+/// A use's parameters on its face's export surface at samples running the
+/// way the loop does: [`SAMPLES`] even steps, and but for [`Look::Even`]
+/// each halved until the curve over it turns by less than a quarter period
+/// each periodic way, so that unwrapping one sample next to the last never
+/// takes it the wrong way round. The curve itself says so ([`bearing`]),
+/// not the step's ends: a long thin oval, where a hole leaves at a shallow
+/// angle, goes nearly half way round the hole at its tip, between two even
+/// samples (#2706). A step ending on a pole is left whole: the parameter is
+/// free there ([`on_pole`]).
+fn samples(cut: &Cut, k: usize, l: usize, i: usize, look: Look) -> Vec<(f64, Point2)> {
     let Loop::Edges(uses) = &cut.s.faces[k].loops[l] else {
         return Vec::new();
     };
     let u = uses[i];
     let e = &cut.s.edges[u.edge];
+    let curve = &cut.s.curves[e.curve];
+    let surface = &cut.s.surfaces[cut.s.faces[k].surface];
+    let (periods, domain) = (surface.periods(), surface.domain());
+    let collapsed = collapsed_rows(surface);
     let [t0, t1] = e.interval;
-    (0..=SAMPLES)
-        .map(|m| {
-            let f = m as f64 / SAMPLES as f64;
-            let f = if u.sense == crate::topo::Sense::Forward {
-                f
-            } else {
-                1.0 - f
-            };
-            let t = t0 + (t1 - t0) * f;
-            (t, uv(cut, k, l, i, t))
-        })
-        .collect()
+    let at = |f: f64| {
+        let f = if u.sense == crate::topo::Sense::Forward {
+            f
+        } else {
+            1.0 - f
+        };
+        let t = t0 + (t1 - t0) * f;
+        (t, uv(cut, k, l, i, t))
+    };
+    let polar = |p: Point2| {
+        [(0, periods.0), (1, periods.1)]
+            .iter()
+            .any(|&(d, x)| x.is_some() && on_pole(surface, domain, collapsed, [p.x, p.y], d))
+    };
+    let whole = |a: (f64, Point2), b: (f64, Point2)| {
+        if look == Look::Even {
+            return true;
+        }
+        let bounds = stretch_bounds(curve, [a.0.min(b.0), a.0.max(b.0)]);
+        bounds.min().distance(bounds.max()) <= LINEAR_RESOLUTION
+            || polar(a.1)
+            || polar(b.1)
+            || [(0, periods.0, b.1.x - a.1.x), (1, periods.1, b.1.y - a.1.y)]
+                .iter()
+                .all(|&(d, period, step)| {
+                    period.is_none_or(|p| match bearing(surface, d, &bounds) {
+                        Some(seen) => seen.is_some(),
+                        None => look == Look::Seen || offset(step, 0.0, p).abs() < p / 4.0,
+                    })
+                })
+    };
+    let mut ahead: Vec<f64> = (0..=SAMPLES)
+        .rev()
+        .map(|m| m as f64 / SAMPLES as f64)
+        .collect();
+    let mut out: Vec<(f64, Point2)> = Vec::with_capacity(SAMPLES + 1);
+    let mut last = 0.0;
+    while let Some(f) = ahead.pop() {
+        let (t, p) = at(f);
+        if let Some(&(t0, p0)) = out.last()
+            && out.len() < MAX_SAMPLES
+            && f - last > 1e-12
+            && !whole((t0, p0), (t, p))
+        {
+            ahead.push(f);
+            ahead.push(0.5 * (last + f));
+            continue;
+        }
+        out.push((t, p));
+        last = f;
+    }
+    out
+}
+
+/// A box holding `curve` over a stretch, tight for a short one: as
+/// [`Curve::piece_bounds`], but for an ellipse, which that bounds whole.
+/// Its arc lies within an eighth of its angle's square times its larger
+/// radius, a bound on its second derivative, of its chord.
+fn stretch_bounds(curve: &Curve, [a, b]: [f64; 2]) -> Box3 {
+    let Curve::Ellipse(e) = curve else {
+        return curve.piece_bounds([a, b]);
+    };
+    if b - a >= core::f64::consts::PI {
+        return curve.bounds([a, b]);
+    }
+    Box3::new(curve.point(a), curve.point(b)).grow(e.major() * ((b - a) * (b - a) / 8.0 + 1e-15))
+}
+
+/// The stretch of `surface`'s periodic parameter `j` that holds everything
+/// in `bounds`, its middle and half its width, where that is less than a
+/// quarter turn (`Some(None)` where it isn't): seen from the axis the
+/// surface turns about, or for a torus's tube from the circle it is round.
+/// `None` where a surface has no such middle.
+fn bearing(surface: &Surface, j: usize, bounds: &Box3) -> Option<Option<(f64, f64)>> {
+    let revolved = matches!(
+        surface,
+        Surface::Cylinder(_) | Surface::Cone(_) | Surface::Sphere(_) | Surface::Torus(_)
+    );
+    if !revolved || (j == 1 && !matches!(surface, Surface::Torus(_))) {
+        return None;
+    }
+    let f = surface.frame()?;
+    let local = |p: Point3| f.to_local(p);
+    let middle = local(bounds.min() + (bounds.max() - bounds.min()) * 0.5);
+    let corners = bounds.corners().map(local);
+    // The corners' turns from the middle's: within 45 degrees each way
+    // they bound the whole box's, a wedge that narrow being convex.
+    let spread = |o: [f64; 2], points: &[[f64; 2]]| {
+        let size = math::hypot(o[0], o[1]);
+        if size == 0.0 {
+            return None;
+        }
+        let half = points
+            .iter()
+            .map(|q| {
+                let (along, across) = (q[0] * o[0] + q[1] * o[1], q[1] * o[0] - q[0] * o[1]);
+                math::atan2(across, along).abs()
+            })
+            .fold(0.0, f64::max);
+        (half < core::f64::consts::FRAC_PI_4).then(|| (math::atan2(o[1], o[0]), half))
+    };
+    let round = spread([middle.x, middle.y], &corners.map(|p| [p.x, p.y]));
+    let Surface::Torus(t) = surface else {
+        return Some(round);
+    };
+    if j == 0 || round.is_none() {
+        return Some(round);
+    }
+    // The box's distances from the axis and its heights, as a rectangle
+    // seen from the tube's middle.
+    let size = math::hypot(middle.x, middle.y);
+    let mut at = [[f64::INFINITY, f64::NEG_INFINITY]; 2];
+    for p in corners {
+        let least = (p.x * middle.x + p.y * middle.y) / size;
+        at[0] = [at[0][0].min(least), at[0][1].max(math::hypot(p.x, p.y))];
+        at[1] = [at[1][0].min(p.z), at[1][1].max(p.z)];
+    }
+    let [[a, b], [low, high]] = [at[0].map(|r| r - t.major()), at[1]];
+    let points = [[a, low], [a, high], [b, low], [b, high]];
+    Some(spread([0.5 * (a + b), 0.5 * (low + high)], &points))
 }
 
 /// A use's parameters at edge parameter `t`: its curve's point there,
@@ -772,7 +931,7 @@ fn on_pole(
 }
 
 /// Each loop's windings, extent and side, over periods `periods`.
-fn loops(cut: &Cut, k: usize, periods: (Option<f64>, Option<f64>)) -> Vec<Info> {
+fn loops(cut: &Cut, k: usize, periods: (Option<f64>, Option<f64>), look: Look) -> Vec<Info> {
     let period = [periods.0, periods.1];
     let forward = cut.s.faces[k].sense == crate::topo::Sense::Forward;
     let surface = &cut.s.surfaces[cut.s.faces[k].surface];
@@ -794,7 +953,11 @@ fn loops(cut: &Cut, k: usize, periods: (Option<f64>, Option<f64>)) -> Vec<Info> 
         };
         let mut raw: Vec<[f64; 2]> = Vec::new();
         for i in 0..n {
-            raw.extend(samples(cut, k, l, i).into_iter().map(|(_, p)| [p.x, p.y]));
+            raw.extend(
+                samples(cut, k, l, i, look)
+                    .into_iter()
+                    .map(|(_, p)| [p.x, p.y]),
+            );
         }
         let on_pole = |q: &[f64; 2], d: usize| on_pole(surface, domain, collapsed, *q, d);
         // Across a pole the free parameter's jump is free, so a loop
@@ -939,6 +1102,7 @@ fn crossings(
     j: usize,
     c: f64,
     period: f64,
+    look: Look,
 ) -> (Vec<Crossing>, f64, bool) {
     let Loop::Edges(uses) = &cut.s.faces[k].loops[l] else {
         return (Vec::new(), f64::INFINITY, false);
@@ -947,7 +1111,7 @@ fn crossings(
     // (use, sample, edge parameter, signed offset), each vertex once.
     let mut walk: Vec<(usize, usize, f64, f64)> = Vec::new();
     for i in 0..uses.len() {
-        let s = samples(cut, k, l, i);
+        let s = samples(cut, k, l, i, look);
         for (m, (t, p)) in s.iter().enumerate().take(s.len() - 1) {
             let g = offset([p.x, p.y][j], c, period);
             walk.push((i, m, *t, if g.abs() <= eps { 0.0 } else { g }));
@@ -1065,7 +1229,7 @@ fn seam(cut: &mut Cut, k: usize) -> Result<(), Error> {
         return Ok(());
     }
     let period = [periods.0, periods.1];
-    let info = loops(cut, k, periods);
+    let info = loops(cut, k, periods, cut.look);
     let winds: [bool; 2] = core::array::from_fn(|d| info.iter().any(|x| x.wind[d] != 0));
     if winds[0] && winds[1] {
         return Err(bad(cut, k));
@@ -1084,6 +1248,14 @@ fn seam(cut: &mut Cut, k: usize) -> Result<(), Error> {
         );
     }
     if !covers {
+        // A loop the even steps saw wind nowhere may wind after all.
+        if cut.look == Look::Even
+            && loops(cut, k, periods, Look::Seen)
+                .iter()
+                .any(|x| x.wind != [0, 0])
+        {
+            return Err(bad(cut, k));
+        }
         return Ok(());
     }
     // Every loop a hole: the face covers its surface.
@@ -1110,7 +1282,7 @@ fn unpinched(cut: &mut Cut, k: usize) -> Result<bool, Error> {
     if periods == (None, None) {
         return Ok(false);
     }
-    let info = loops(cut, k, periods);
+    let info = loops(cut, k, periods, cut.look);
     if info.iter().any(|x| x.wind != [0, 0]) {
         return Ok(false);
     }
@@ -1131,11 +1303,12 @@ fn unpinched(cut: &mut Cut, k: usize) -> Result<bool, Error> {
             names: cut.names.clone(),
             origins: cut.origins.clone(),
             unpinching: true,
+            look: cut.look,
         };
         let face = &mut trial.s.faces[k];
         face.loops[l] = Loop::Edges(a);
         face.loops.insert(l + 1, Loop::Edges(b));
-        let split = loops(&trial, k, periods);
+        let split = loops(&trial, k, periods, cut.look);
         let winds = |x: &Info| x.wind != [0, 0];
         if !(winds(&split[l]) && winds(&split[l + 1])) {
             continue;
@@ -1237,7 +1410,7 @@ fn choose(cut: &Cut, k: usize, info: &[Info], j: usize, period: f64) -> Option<f
             d.min(period - d) <= clear
         })
     };
-    candidates(cut, k, info, j, period).into_iter().find(|&c| {
+    let line = candidates(cut, k, info, j, period).into_iter().find(|&c| {
         if through(c) {
             return false;
         }
@@ -1252,12 +1425,42 @@ fn choose(cut: &Cut, k: usize, info: &[Info], j: usize, period: f64) -> Option<f
                 return (c - (lo - clear)).rem_euclid(period) > hi - lo + 2.0 * clear
                     && clear_of(cut, k, l, j, c, period, clear);
             }
-            let (found, nearest, runs) = crossings(cut, k, l, j, c, period);
+            let (found, nearest, runs) = crossings(cut, k, l, j, c, period, cut.look);
             if x.wind[j] != 0 {
                 found.len() == 1 && !runs
             } else {
                 found.is_empty() && nearest > clear && clear_of(cut, k, l, j, c, period, clear)
             }
+        })
+    })?;
+    (cut.look != Look::Even || holds(cut, k, info, j, line, period)).then_some(line)
+}
+
+/// Whether the line `j = c` that the even steps chose does cross each
+/// winding loop once, where they saw it cross, and no other loop, by the
+/// curves themselves: between two steps a thin tip can cross it and come
+/// back unseen (#2706).
+fn holds(cut: &Cut, k: usize, info: &[Info], j: usize, c: f64, period: f64) -> bool {
+    info.iter().enumerate().all(|(l, x)| {
+        let Loop::Edges(uses) = &cut.s.faces[k].loops[l] else {
+            return true;
+        };
+        if x.wind[j] != 0 && !x.through[j] {
+            let at = |look: Look| {
+                let (found, _, runs) = crossings(cut, k, l, j, c, period, look);
+                match found.as_slice() {
+                    [Crossing::Vertex(i)] if !runs => Some((*i, false)),
+                    [Crossing::Inside(i, _)] if !runs => Some((*i, true)),
+                    _ => None,
+                }
+            };
+            let seen = at(Look::Seen);
+            return seen.is_some() && seen == at(Look::Even);
+        }
+        let surface = &cut.s.surfaces[cut.s.faces[k].surface];
+        uses.iter().all(|u| {
+            let e = &cut.s.edges[u.edge];
+            curve_clears(surface, &cut.s.curves[e.curve], e.interval, j, c, period)
         })
     })
 }
@@ -1304,6 +1507,44 @@ fn clear_of(cut: &Cut, k: usize, l: usize, j: usize, c: f64, period: f64, clear:
             side = Some(g < 0.0);
             last = Some(g);
         }
+        if cut.look != Look::Even && !curve_clears(surface, curve, [t0, t1], j, c, period) {
+            return false;
+        }
+    }
+    true
+}
+
+/// Whether the curve itself keeps to one side of `j = c`, or passes only
+/// the far side, wherever the surface tells ([`bearing`]): a tip thinner
+/// than the samples of [`clear_of`] would cross the line unseen (#2706).
+/// Each stretch is halved until its box is clear of the line; one no
+/// longer than resolution is left to the samples.
+fn curve_clears(
+    surface: &Surface,
+    curve: &Curve,
+    [t0, t1]: [f64; 2],
+    j: usize,
+    c: f64,
+    period: f64,
+) -> bool {
+    let mut ahead = vec![[t0, t1]];
+    let mut taken = 0;
+    while let Some([a, b]) = ahead.pop() {
+        let bounds = stretch_bounds(curve, [a, b]);
+        match bearing(surface, j, &bounds) {
+            None => return true,
+            Some(Some((middle, half))) if offset(middle, c, period).abs() > half => continue,
+            _ => {}
+        }
+        if bounds.min().distance(bounds.max()) <= LINEAR_RESOLUTION {
+            continue;
+        }
+        taken += 1;
+        let m = 0.5 * (a + b);
+        if taken > MAX_SAMPLES || m <= a || m >= b {
+            return false;
+        }
+        ahead.extend([[m, b], [a, m]]);
     }
     true
 }
@@ -1394,7 +1635,7 @@ fn start_at(cut: &Cut, k: usize, l: usize, v: usize) -> Vec<Use> {
 /// The vertex where loop `l` crosses `j = c`, splitting an edge there if
 /// the crossing is inside it.
 fn crossing_vertex(cut: &mut Cut, k: usize, l: usize, j: usize, c: f64, period: f64) -> usize {
-    let (found, ..) = crossings(cut, k, l, j, c, period);
+    let (found, ..) = crossings(cut, k, l, j, c, period, cut.look);
     let Loop::Edges(uses) = &cut.s.faces[k].loops[l] else {
         unreachable!("a loop of edges")
     };
@@ -1588,8 +1829,9 @@ fn one_seam(
                     return false;
                 }
                 // The free parameter a sample either side of the pole.
-                let came = samples(cut, k, l, (i + n - 1) % n)[SAMPLES - 1].1;
-                let goes = samples(cut, k, l, i)[1].1;
+                let came = samples(cut, k, l, (i + n - 1) % n, cut.look);
+                let came = came[came.len() - 2].1;
+                let goes = samples(cut, k, l, i, cut.look)[1].1;
                 let (came, goes) = ([came.x, came.y][j], [goes.x, goes.y][j]);
                 (dir * (c - came)).rem_euclid(period) < (dir * (goes - came)).rem_euclid(period)
             })?;

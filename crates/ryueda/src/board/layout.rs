@@ -58,9 +58,8 @@ pub enum Key {
 pub struct Built {
     pub board: String,
     pub layout: Layout<Key>,
-    /// Each pad's reference (`<board>:<refdes>/<pad>`) by occurrence and
-    /// pad name.
-    pub pads: BTreeMap<(String, String), String>,
+    /// Each pad's reference and kind by occurrence and pad name.
+    pub pads: BTreeMap<(String, String), PadName>,
     /// The copper layers' names, by index (`copper.top`, `copper.in1`,
     /// …, `copper.bottom`).
     pub layers: Vec<String>,
@@ -79,6 +78,24 @@ pub struct Built {
     pub planes: std::collections::BTreeSet<String>,
     /// The parts' jumper and net-tie pad groups (ryueda 16.E).
     pub ties: Vec<super::shapes::TieInfo>,
+}
+
+/// What a pad's key prints as and is to a rule.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PadName {
+    /// `<board>:<refdes>/<pad>`.
+    pub reference: String,
+    /// [`PadInfo::kind`].
+    pub kind: crate::query::Kind,
+}
+
+impl PadName {
+    pub fn of(pd: &PadInfo) -> PadName {
+        PadName {
+            reference: pd.reference.clone(),
+            kind: pd.kind(),
+        }
+    }
 }
 
 /// Whether `it` puts copper on a layer of `n`: what [`Built::used`]
@@ -170,7 +187,7 @@ impl Built {
             Key::Pad { occ, pad, .. } | Key::PadDrill { occ, pad } => self
                 .pads
                 .get(&(occ.clone(), pad.clone()))
-                .cloned()
+                .map(|p| p.reference.clone())
                 .unwrap_or_else(|| format!("{b}:{occ}/{pad}")),
             Key::Track(id) => format!("{b}:track/{id}"),
             Key::Via(id, _) | Key::ViaDrill(id) => format!("{b}:via/{id}"),
@@ -468,12 +485,7 @@ pub fn build(board: &str, s: &BoardShapes) -> Built {
     let pads = s
         .pads
         .iter()
-        .map(|pd| {
-            (
-                (pd.occurrence.clone(), pd.pad.clone()),
-                pd.reference.clone(),
-            )
-        })
+        .map(|pd| ((pd.occurrence.clone(), pd.pad.clone()), PadName::of(pd)))
         .collect();
     let mut b = Built {
         board: board.to_owned(),

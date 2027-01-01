@@ -646,6 +646,15 @@ pub fn board_group(b: &crate::core::board::Board) -> (String, usize) {
     (format!("Board {name}"), b.findings.len() + lint)
 }
 
+/// The `i`th finding of a board's group: its DRC's, then its lint's.
+pub fn board_finding(
+    b: &crate::core::board::Board,
+    i: usize,
+) -> Option<&crate::core::board::Finding> {
+    let lint = b.lint.as_ref().map_or(&[][..], |l| &l.findings[..]);
+    (b.findings.get(i)).or_else(|| lint.get(i.checked_sub(b.findings.len())?))
+}
+
 /// The `i`th row of a board's group: its finding with the words it leads
 /// with (severity, code, and "waived"), its DRC's, a mandatory lint rule's
 /// among them by its rule's name, and then its lint's, which lead with
@@ -1065,7 +1074,8 @@ mod tests {
                     &["b:R1", "b:edge/left"],
                     false,
                 ),
-            ],
+            ]
+            .into(),
             ..Default::default()
         };
         let group = |b: &crate::core::board::Board| {
@@ -1078,7 +1088,7 @@ mod tests {
         let mut linted = b.clone();
         linted.lint = Some(crate::core::board::Lint {
             score: 90,
-            findings: vec![finding("l1", "pcb_jog", &["b:track/t1"], false)],
+            findings: vec![finding("l1", "pcb_jog", &["b:track/t1"], false)].into(),
         });
         let (_, rows) = group(&linted);
         assert_eq!(rows.len(), 4);
@@ -1096,12 +1106,12 @@ mod tests {
             ..finding(id, code, &["b:R1"], false)
         };
         let mut ruled = linted.clone();
-        ruled.findings = vec![
+        *ruled.findings = vec![
             by("m1", "lint_mandatory", "pcb_jog"),
             by("m2", "lint_mandatory", "project:passives"),
             by("d1", "drc_clearance", "class:power"),
         ];
-        ruled.lint.as_mut().unwrap().findings = vec![by("u1", "lint_rule", "project:passives")];
+        *ruled.lint.as_mut().unwrap().findings = vec![by("u1", "lint_rule", "project:passives")];
         let (_, rows) = group(&ruled);
         let heads: Vec<&str> = rows.iter().map(|r| r.0.as_str()).collect();
         assert_eq!(
