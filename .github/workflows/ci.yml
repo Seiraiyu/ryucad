@@ -258,6 +258,9 @@ jobs:
     # builds.
     name: ubuntu-latest (${{ matrix.half }} ${{ matrix.slice }}/3)
     needs: build-linux-x64
+    # One half that fails to build fails its own test jobs, at their
+    # download; the other half's still run.
+    if: ${{ !cancelled() && needs.build-linux-x64.result != 'skipped' }}
     strategy:
       fail-fast: false
       matrix:
@@ -283,6 +286,8 @@ jobs:
           name: nextest-linux-x64-${{ matrix.half }}
       - if: matrix.half == 'rest'
         name: the other half's ryucad
+        # Without it the tests that start it fail by name and the rest report.
+        continue-on-error: true
         uses: actions/download-artifact@v4
         timeout-minutes: 5
         with:
@@ -290,7 +295,7 @@ jobs:
           path: target/ci
       # An artifact doesn't keep the mode.
       - if: matrix.half == 'rest'
-        run: chmod +x target/ci/ryucad
+        run: if [ -e target/ci/ryucad ]; then chmod +x target/ci/ryucad; fi
       # Extracted into this checkout's target/, at the path it was built
       # at, so paths the tests baked in at build time hold. Run with
       # TMPDIR inside a fresh repository, which no test may install
@@ -351,6 +356,7 @@ jobs:
     # workspace's, as in the slices.
     name: ubuntu-latest (${{ matrix.name }})
     needs: build-linux-x64
+    if: ${{ !cancelled() && needs.build-linux-x64.result != 'skipped' }}
     strategy:
       fail-fast: false
       matrix:
@@ -382,6 +388,8 @@ jobs:
           name: nextest-linux-x64-${{ matrix.half }}
       - if: matrix.half == 'rest'
         name: the other half's ryucad
+        # Without it the tests that start it fail by name and the rest report.
+        continue-on-error: true
         uses: actions/download-artifact@v4
         timeout-minutes: 5
         with:
@@ -389,7 +397,7 @@ jobs:
           path: target/ci
       # An artifact doesn't keep the mode.
       - if: matrix.half == 'rest'
-        run: chmod +x target/ci/ryucad
+        run: if [ -e target/ci/ryucad ]; then chmod +x target/ci/ryucad; fi
       - run: >-
           cargo nextest run --profile ci
           --archive-file nextest-linux-x64.tar.zst
@@ -477,6 +485,8 @@ jobs:
     # half's archive.
     name: windows-latest (${{ matrix.half }} ${{ matrix.slice }}/2)
     needs: build-windows
+    # As Linux's: a half that isn't built doesn't stop the other's tests.
+    if: ${{ !cancelled() && needs.build-windows.result != 'skipped' }}
     strategy:
       fail-fast: false
       matrix:
