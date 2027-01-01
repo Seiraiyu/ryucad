@@ -86,6 +86,16 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
         out
     }
 
+    /// The island a hole's plating joins on a layer; `None` for an
+    /// unplated hole, one joining no copper, and where a back-drill takes
+    /// the plating.
+    pub fn hole_island(&self, hole: &K, layer: usize) -> Option<IslandId<K>> {
+        let h = self.holes.get(hole)?;
+        (h.plated && !h.backdrilled.iter().any(|s| s.0 <= layer && layer <= s.1))
+            .then(|| self.island_of(&Node::Hole(hole.clone())))
+            .flatten()
+    }
+
     /// A piece's distance from a hole's wall on `layer`, its item and its
     /// body ([`Copper::piece_bodies`]) and the hole and its shape's body,
     /// as [`Copper::hole_clearance`] says it, and the least it can be.
@@ -131,13 +141,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             .par_iter()
             .flat_map_iter(|(hk, h)| {
                 let wall: Body = h.shape.body();
-                // A back-drill takes the plating, and so the join, from the
-                // layers it spans.
-                let plated_here =
-                    h.plated && !h.backdrilled.iter().any(|s| s.0 <= layer && layer <= s.1);
-                let joined = plated_here
-                    .then(|| self.island_of(&Node::Hole((*hk).clone())))
-                    .flatten();
+                let joined = self.hole_island(hk, layer);
                 let mut found = Vec::new();
                 for near in self.bodies.near_body(layer, &wall, below) {
                     let made;
