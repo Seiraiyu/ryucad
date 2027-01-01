@@ -1290,6 +1290,13 @@ details! {
         key("rule_kind", Str, "The rule's catalogue key: `same_net`."),
         key("uncertain", Bool, "Whether a bound kept the verdict from being exact."),
     ],
+    DrcHoleSpacing => [
+        key("distance_nm", Num, "The gap between the holes' walls, in nanometres: 0 when they overlap."),
+        key("rule_nm", Num, "The hole spacing asked for, in nanometres."),
+        key("uncertain", Bool, "Whether a bound kept the verdict from being exact."),
+        key("overlapping", Num, "How many holes overlap, when it is three or more."),
+        key("at", Arr, "The gap's two ends, in nanometres, in the references' order; for overlapping holes, where two of them do."),
+    ],
     DrcHoleClearance => [
         key("layer", Str, "The copper layer the gap was measured on."),
         key("layers", Arr, "The copper layers the item is on."),

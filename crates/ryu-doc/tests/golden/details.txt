@@ -1457,6 +1457,13 @@ drc_paste_off_pad exit 1 "DRC paste off pad"
   rule str Where the change came from, as `drc_mask_on_pad`'s.
   rule_kind str `paste.margin`.
 
+drc_hole_spacing exit 1 "DRC hole spacing"
+  distance_nm num The gap between the holes' walls, in nanometres: 0 when they overlap.
+  rule_nm num The hole spacing asked for, in nanometres.
+  uncertain bool Whether a bound kept the verdict from being exact.
+  overlapping num How many holes overlap, when it is three or more.
+  at arr The gap's two ends, in nanometres, in the references' order; for overlapping holes, where two of them do.
+
 drc_component_spacing exit 1 "DRC component spacing"
   parts arr The two parts, as `<board>:<designator>`.
   facing str `side`, `end` or `side_end`: how the two bodies face.

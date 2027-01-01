@@ -358,7 +358,6 @@ drc_mask_clearance
 drc_track_width
 drc_drill
 drc_annular_ring
-drc_hole_spacing
 drc_edge_clearance
 drc_courtyard_overlap
 drc_courtyard_open
