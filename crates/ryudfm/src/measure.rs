@@ -127,7 +127,8 @@ fn sets(cb: &CopperBoard, prefix: Option<&str>, text: &str, what: &str) -> Resul
             if out.is_empty() {
                 for n in cb.copper.bodies().near_body(layer, &pt, 0) {
                     for (i, b) in cb.copper.piece_bodies(&n.key) {
-                        if m::contains(&b, at) == Verdict::Yes {
+                        // On a cut piece's edge the bound can't say: it is on it.
+                        if m::contains(&b, at) != Verdict::No {
                             out.entry(layer)
                                 .or_default()
                                 .push((cb.island_name(prefix, &(n.key, i)), b));

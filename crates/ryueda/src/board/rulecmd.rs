@@ -18,7 +18,7 @@ use crate::write::{Writes, commit};
 use serde_json::{Value, json};
 
 /// Every key `set` and `unset` take.
-pub const KEYS: [&str; 95] = [
+pub const KEYS: [&str; 97] = [
     "clearance",
     "track_width",
     "via",
@@ -43,6 +43,7 @@ pub const KEYS: [&str; 95] = [
     "length.delay_min",
     "length.delay_max",
     "length.delay_match",
+    "length.vias_match",
     "tune.amplitude",
     "tune.spacing",
     "impedance_tolerance",
@@ -110,6 +111,7 @@ pub const KEYS: [&str; 95] = [
     "parallel",
     "via_stub_max",
     "creepage",
+    "layer_clearance",
     "routing_priority",
     "match_groups.<ID>",
     // ryueda 16.G.
@@ -383,6 +385,7 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
                 "delay_min" => r.delay_min_ps = v.map(ps).transpose()?,
                 "delay_max" => r.delay_max_ps = v.map(ps).transpose()?,
                 "delay_match" => r.delay_match_ps = v.map(ps).transpose()?,
+                "vias_match" => r.vias_match = v.map(|t| boolean(t, k)).transpose()?,
                 _ => return Err(unknown(k)),
             }
             s.length = (r != LengthRule::default()).then_some(r);
@@ -645,6 +648,7 @@ fn apply(s: &mut RuleSet, key: &str, value: Option<&str>, unit: crate::units::Un
         ("exposed_max", v) => s.exposed_max_nm = v.map(len).transpose()?,
         ("via_stub_max", v) => s.via_stub_max_nm = v.map(len).transpose()?,
         ("creepage", v) => s.creepage_nm = v.map(len).transpose()?,
+        ("layer_clearance", v) => s.layer_clearance_nm = v.map(len).transpose()?,
         // ryueda 16.F: GAP,LENGTH[,adjacent] by semicolons.
         ("parallel", v) => {
             let bad = || {
@@ -1251,7 +1255,7 @@ fn group(f: &mut RulesFile, class: Option<&str>, id: &str, value: Option<&str>) 
             let g: rules::MatchGroup = serde_json::from_str(v).map_err(|e| {
                 invalid(
                     format!(
-                        "{key} is a JSON object of nets, pairs, tolerance_nm and tolerance_ps: {e}"
+                        "{key} is a JSON object of nets, pairs, tolerance_nm, tolerance_ps and vias_match: {e}"
                     ),
                     &key,
                 )
@@ -1279,11 +1283,29 @@ fn query_of(v: &Value, param: &str) -> Result<crate::query::Query> {
         .map_err(|e| invalid(format!("{param} isn't a query: {e}"), param))
 }
 
-fn commit_rules(session: &mut Session, id: &Id, f: &RulesFile, what: &str) -> Result<Value> {
+fn commit_rules(
+    session: &mut Session,
+    id: &Id,
+    f: &RulesFile,
+    rule: Option<&Id>,
+    what: &str,
+) -> Result<Value> {
     let before = super::drc::before(session, id);
     write(session, id, f, what)?;
     let mut v = show(session.project(), id.as_str(), false)?;
     v["drc"] = super::drc::delta(session, id, before);
+    // #2837: of the rule written, whether or not it was so before.
+    if let Some(rule) = rule.filter(|_| !session.batching)
+        && let Ok(c) = session.board_check(id)
+    {
+        let w: Vec<Value> = (c.findings.iter())
+            .filter(|f| f.code == Code::RuleScopeEmpty && f.details["rule"] == rule.as_str())
+            .map(|f| json!({"code": f.code, "message": f.message, "details": f.details}))
+            .collect();
+        if !w.is_empty() {
+            v["warnings"] = json!(w);
+        }
+    }
     Ok(v)
 }
 
@@ -1341,7 +1363,13 @@ pub fn add(
             label: label.map(str::to_owned),
         },
     );
-    commit_rules(session, &id, &f, &format!("board {id} rule {rid}"))
+    commit_rules(
+        session,
+        &id,
+        &f,
+        Some(&rid),
+        &format!("board {id} rule {rid}"),
+    )
 }
 
 /// `board.rules.edit`: a scoped rule's scope, priority, label or keys.
@@ -1394,7 +1422,13 @@ pub fn edit(
             "unset",
         ));
     }
-    commit_rules(session, &id, &f, &format!("board {id} rule {rid}"))
+    commit_rules(
+        session,
+        &id,
+        &f,
+        Some(&rid),
+        &format!("board {id} rule {rid}"),
+    )
 }
 
 /// `board.rules.remove`: scoped rules by ID.
@@ -1413,7 +1447,7 @@ pub fn remove(
             );
         }
     }
-    commit_rules(session, &id, &f, &format!("board {id} rules removed"))
+    commit_rules(session, &id, &f, None, &format!("board {id} rules removed"))
 }
 
 /// `board.rules.severity`: `CODE=error|warning|off`, or `CODE=default`.
@@ -1464,7 +1498,7 @@ pub fn severity(
             }
         }
     }
-    commit_rules(session, &id, &f, &format!("board {id} severities"))
+    commit_rules(session, &id, &f, None, &format!("board {id} severities"))
 }
 
 /// The nets a reference's copper claims: a pad's, a track's, a via's, or
@@ -1547,19 +1581,13 @@ struct Facts {
 fn facts_of(s: &super::shapes::BoardShapes, board: &str, full: &str) -> Facts {
     use crate::query::Kind;
     if let Some(pd) = s.pads.iter().find(|p| p.reference == full) {
-        let through = s.holes.iter().any(|h| {
-            h.of == super::shapes::HoleOf::Pad {
-                occ: pd.occurrence.clone(),
-                pad: pd.pad.clone(),
-            }
-        });
         let layer = match (pd.top, pd.bottom, pd.inner) {
             (true, false, false) => Some("top".to_owned()),
             (false, true, false) => Some("bottom".to_owned()),
             _ => None,
         };
         return Facts {
-            kind: Some(if through { Kind::ThPad } else { Kind::SmdPad }),
+            kind: Some(pd.kind()),
             layer,
             occ: Some(pd.occurrence.clone()),
         };
@@ -1617,7 +1645,7 @@ type Explained = (&'static str, fn(&RuleSet) -> bool);
 /// (`yes`, `no`, or `depends` on a fact the reference doesn't fix) and
 /// which of the explained fields each won.
 fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
-    let fields: [Explained; 34] = [
+    let fields: [Explained; 35] = [
         ("clearance_nm", |s| s.clearance_nm.is_some()),
         ("track_width_nm", |s| s.track_width_nm.is_some()),
         ("edge_clearance_nm", |s| s.edge_clearance_nm.is_some()),
@@ -1650,6 +1678,7 @@ fn scoped_json(r: &rules::Rules, sub: &crate::query::Subject) -> Vec<Value> {
         ("parallel", |s| s.parallel.is_some()),
         ("via_stub_max", |s| s.via_stub_max_nm.is_some()),
         ("creepage", |s| s.creepage_nm.is_some()),
+        ("layer_clearance", |s| s.layer_clearance_nm.is_some()),
         ("routing_priority", |s| s.routing_priority.is_some()),
         // ryueda 16.G.
         ("testpoint_pads", |s| s.testpoint_pads.is_some()),
@@ -2743,6 +2772,12 @@ mod tests {
         assert!(apply(&mut s, "length.delay_min", Some("1.5ns"), mm).is_err());
         apply(&mut s, "length.delay_max", None, mm).unwrap();
         apply(&mut s, "length.delay_match", None, mm).unwrap();
+        assert_eq!(s.length, None);
+        // ryueda 16.K, #2384.
+        apply(&mut s, "length.vias_match", Some("true"), mm).unwrap();
+        assert_eq!(s.length.unwrap().vias_match, Some(true));
+        assert!(apply(&mut s, "length.vias_match", Some("3"), mm).is_err());
+        apply(&mut s, "length.vias_match", None, mm).unwrap();
         assert_eq!(s.length, None);
     }
 

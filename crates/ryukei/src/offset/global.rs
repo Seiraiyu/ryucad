@@ -213,7 +213,7 @@ pub(crate) fn global_in(
     // `resolve` leaves an inside-out result to its caller (#704); a
     // global offset's is a bug, as every other fault of it is.
     debug_assert!(
-        !crate::check::check(&out)
+        !crate::check::unsound(&out)
             .iter()
             .any(crate::check::inside_out),
         "a resolved offset is inside out"

@@ -747,6 +747,68 @@ pub(crate) fn boundary(p: &Pour, outline: &Polygons) -> Polygons {
     }
 }
 
+/// How far a fill grows an obstacle at most (#2519): no two points of a
+/// board are farther apart than its box's diagonal, so grown by that much
+/// or more it covers the board either way, and a rule of kilometres is no
+/// slower than one of the board's size.
+struct Extent<'a> {
+    s: &'a BoardShapes,
+    diagonal: std::sync::OnceLock<i64>,
+}
+
+impl<'a> Extent<'a> {
+    /// What no board need be measured for.
+    const NEAR: i64 = 100_000_000;
+
+    fn new(s: &'a BoardShapes) -> Extent<'a> {
+        Extent {
+            s,
+            diagonal: std::sync::OnceLock::new(),
+        }
+    }
+
+    fn cap(&self, by: i64) -> i64 {
+        if by <= Extent::NEAR {
+            return by;
+        }
+        let far = *self.diagonal.get_or_init(|| {
+            let s = self.s;
+            let copper = (s.pads.iter())
+                .map(|x| &x.copper)
+                .chain(s.pads.iter().flat_map(|x| x.layers.iter().flatten()))
+                .chain(s.vias.iter().map(|x| &x.shape))
+                .chain(s.vias.iter().flat_map(|x| x.layers.iter().flatten()))
+                .chain(s.tracks.iter().map(|x| &x.shape));
+            let all = (copper.filter_map(|x| x.bounds()))
+                .chain(s.copper_graphics.iter().filter_map(|x| x.shape.bounds()))
+                .chain(s.holes.iter().map(|x| hole_box(&x.shape)))
+                .chain(s.outline.bounds())
+                .reduce(|a, b| a.union(b));
+            // Both sides are more than the diagonal.
+            all.map_or(0, |b| {
+                (b.max.x - b.min.x)
+                    .saturating_add(b.max.y - b.min.y)
+                    .saturating_add(2 * reach(0))
+            })
+        });
+        by.min(far.max(Extent::NEAR))
+    }
+}
+
+/// A box that holds a hole's wall.
+fn hole_box(h: &ryu_copper::layout::HoleShape) -> Rect {
+    match *h {
+        ryu_copper::layout::HoleShape::Round { at, d } => Rect::new(
+            Point::new(at.x - d, at.y - d),
+            Point::new(at.x + d, at.y + d),
+        ),
+        ryu_copper::layout::HoleShape::Slot { a, b, d } => Rect::new(
+            Point::new(a.x.min(b.x) - d, a.y.min(b.y) - d),
+            Point::new(a.x.max(b.x) + d, a.y.max(b.y) + d),
+        ),
+    }
+}
+
 /// One pour filled on its layer, after `done` (the layer's higher pours).
 #[allow(clippy::too_many_arguments)]
 fn fill_one(
@@ -760,6 +822,7 @@ fn fill_one(
     done: &[&PourInfo],
     prev: Option<&PourInfo>,
     shared: &std::sync::Mutex<Grown>,
+    extent: &Extent,
     crop: bool,
 ) -> PourInfo {
     let made: std::sync::Mutex<Grown> = Default::default();
@@ -795,6 +858,11 @@ fn fill_one(
         g
     };
     let grow = |k: GrowRef| -> std::sync::Arc<Polygons> {
+        let k = match k {
+            GrowRef::Shape(shape, d) => GrowRef::Shape(shape, extent.cap(d)),
+            GrowRef::Hole(h, d) => GrowRef::Hole(h, extent.cap(d)),
+            k => k,
+        };
         cached(k, &|| match k {
             GrowRef::Shape(shape, d) => {
                 let f = cached(GrowRef::Flat(shape), &|| flat(shape));
@@ -838,7 +906,7 @@ fn fill_one(
     } else {
         rules.edge_clearance(Some(net))
     };
-    let limit = poly::shrink(outline, reach(edge.value), &opts);
+    let limit = poly::shrink(outline, extent.cap(reach(edge.value)), &opts);
     let mut area = poly::intersection(&boundary, &limit);
     let mut cut: Vec<Polygons> = Vec::new();
     let mut kept_out: Vec<Polygons> = Vec::new();
@@ -868,7 +936,7 @@ fn fill_one(
         } else {
             let kind = if d.whole { Kind::Plane } else { Kind::Pour };
             let need = need_of(Some(d.net.as_str()), kind, None, &named("pour", &d.id));
-            cut.push(poly::grow(&d.polygons, reach(need), &opts));
+            cut.push(poly::grow(&d.polygons, extent.cap(reach(need)), &opts));
         }
     }
     if !cut.is_empty() {
@@ -913,14 +981,9 @@ fn fill_one(
             continue;
         };
         if pd.net.as_deref() != Some(net) {
-            let kind = if pd.top && pd.bottom {
-                Kind::ThPad
-            } else {
-                Kind::SmdPad
-            };
             let need = need_of(
                 pd.net.as_deref(),
-                kind,
+                pd.kind(),
                 Some(pd.occurrence.as_str()),
                 &pd.reference,
             );
@@ -929,11 +992,7 @@ fn fill_one(
         }
         own.push(Body::of_shape(pc, &body_opts));
         // ryueda 16.C: the rules decide each connection, field by field.
-        let kind = if pd.top && pd.bottom {
-            Kind::ThPad
-        } else {
-            Kind::SmdPad
-        };
+        let kind = pd.kind();
         let occ = Some(pd.occurrence.as_str());
         let item = item_subject(rules, Some(net), kind, lname, occ, &pd.reference);
         let c = rules.connect_of(&item, &me, p, pd.connect, pd.thermal);
@@ -1031,7 +1090,8 @@ fn fill_one(
     }
     // Copper graphics (#1381, #2053) claim no net: another's copper.
     for g in s.copper_graphics.iter().filter(|g| g.layer == l) {
-        others.push((&g.shape, need_of(None, Kind::Graphic, None, &g.reference)));
+        let need = need_of(None, Kind::Graphic, g.occurrence(), g.owner());
+        others.push((&g.shape, need));
     }
     drop(pads_stage);
     let others_stage = crate::profile::stage("pour.others");
@@ -1082,6 +1142,11 @@ fn fill_one(
         .filter(|x| x.net == net)
         .map(|x| &x.id)
         .collect();
+    // A plated board hole's ring is a pad of no part (#2663).
+    let net_holes: std::collections::HashSet<&Id> = (s.pads.iter())
+        .filter(|x| x.net.as_deref() == Some(net))
+        .filter_map(|x| x.hole.as_ref())
+        .collect();
     // Each hole's net, where a rule may ask by it (#2608): DRC judges a gap
     // by the wider of the copper's rule and the hole's, and so must the fill.
     let ruled = rules.has_hole_rules();
@@ -1099,7 +1164,7 @@ fn fill_one(
             && match &h.of {
                 HoleOf::Pad { occ, pad } => net_pads.contains(&(occ.as_str(), pad.as_str())),
                 HoleOf::Via(vid) => net_vias.contains(vid),
-                HoleOf::Hole(_) => false,
+                HoleOf::Hole(id) => net_holes.contains(id),
             };
         if owned {
             continue;
@@ -1129,17 +1194,7 @@ fn fill_one(
         let rule = super::drc::hole_need(rules, kind, inner, of)
             .value
             .max(preset.hole_clearance(kind, inner));
-        let hb = match h.shape {
-            ryu_copper::layout::HoleShape::Round { at, d } => Some(Rect::new(
-                Point::new(at.x - d, at.y - d),
-                Point::new(at.x + d, at.y + d),
-            )),
-            ryu_copper::layout::HoleShape::Slot { a, b, d } => Some(Rect::new(
-                Point::new(a.x.min(b.x) - d, a.y.min(b.y) - d),
-                Point::new(a.x.max(b.x) + d, a.y.max(b.y) + d),
-            )),
-        };
-        if !reaches(hb, reach(rule) + 1) {
+        if !reaches(Some(hole_box(&h.shape)), reach(rule) + 1) {
             continue;
         }
         // In the spokes' way too: a thermal spoke of a pad beside the hole
@@ -1425,6 +1480,7 @@ pub fn fill_all_reached(
     drop(st);
     let mut kept = vec![false; list.len()];
     let shared: std::sync::Mutex<Grown> = Default::default();
+    let extent = Extent::new(s);
     for w in 0..=wave.iter().copied().max().unwrap_or(0) {
         let now: Vec<usize> = (0..list.len()).filter(|&j| wave[j] == w).collect();
         const WAVES: [&str; 5] = [
@@ -1456,7 +1512,7 @@ pub fn fill_all_reached(
                         .collect();
                     let old = prev.iter().find(|x| &x.id == id && x.layer == l);
                     fill_one(
-                        id, p, l, s, rules, preset, &outline, &before, old, &shared, true,
+                        id, p, l, s, rules, preset, &outline, &before, old, &shared, &extent, true,
                     )
                 })
                 .collect()
@@ -1473,7 +1529,7 @@ pub fn fill_all_reached(
                 later.par_iter().for_each(|&j| {
                     let (l, id, p) = list[j];
                     let old = prev.iter().find(|x| &x.id == id && x.layer == l);
-                    warm(p, l, s, rules, &outline, old, &shared);
+                    warm(p, l, s, rules, &outline, old, &shared, &extent);
                 })
             })
             .0
@@ -1491,7 +1547,8 @@ pub fn fill_all_reached(
 
 /// What another net's copper needs of a pour (ryueda 16.C): by subject
 /// (scoped rules, the clearance matrix, plane clearance) when the rules
-/// call for it, else by net as before; never under the pour's own.
+/// call for it, copper with no net too (#2707), else by net as before;
+/// never under the pour's own.
 #[allow(clippy::too_many_arguments)]
 fn other_need(
     rules: &Rules,
@@ -1505,7 +1562,7 @@ fn other_need(
     occ: Option<&str>,
     reference: &str,
 ) -> i64 {
-    let need = if by_subject && their.is_some() {
+    let need = if by_subject {
         let it = item_subject(rules, their, kind, layer, occ, reference);
         rules.pair_need(me, &it).value
     } else {
@@ -1529,6 +1586,7 @@ fn position_name(l: usize, n: usize) -> String {
 /// `shared` ahead of its fill (ryueda 8.B): the same keys
 /// [`fill_one`] asks, judged by the area before the higher pours' cuts
 /// (a box that holds the cut area's), so the fill finds them made.
+#[allow(clippy::too_many_arguments)]
 fn warm(
     p: &Pour,
     l: usize,
@@ -1537,6 +1595,7 @@ fn warm(
     outline: &Polygons,
     prev: Option<&PourInfo>,
     shared: &std::sync::Mutex<Grown>,
+    extent: &Extent,
 ) {
     let n = s.n();
     let net = p.net.as_str();
@@ -1598,7 +1657,7 @@ fn warm(
             .pair_clearance(&[net], &their.iter().copied().collect::<Vec<_>>())
             .value
             .max(r.clearance.value);
-        let by = reach(need);
+        let by = extent.cap(reach(need));
         let Some(b) = shape.bounds() else { return };
         let apart = |a: Rect| {
             b.min.x - by - 1 > a.max.x
@@ -1658,11 +1717,12 @@ pub fn fill_in_order(
     let list = order(pours, s.n());
     let mut out: Vec<PourInfo> = Vec::new();
     let shared: std::sync::Mutex<Grown> = Default::default();
+    let extent = Extent::new(s);
     for &(l, id, p) in &list {
         let before: Vec<&PourInfo> = out.iter().filter(|x| x.layer == l).collect();
         let old = prev.iter().find(|x| &x.id == id && x.layer == l);
         let f = fill_one(
-            id, p, l, s, rules, preset, &outline, &before, old, &shared, false,
+            id, p, l, s, rules, preset, &outline, &before, old, &shared, &extent, false,
         );
         out.push(f);
     }
@@ -1914,6 +1974,47 @@ mod tests {
                 g.id
             );
             assert!(g.polygons.bound <= w.polygons.bound, "{}", g.id);
+        }
+    }
+
+    /// #2663: a pour joins a plated board hole of its net as it does a
+    /// through pad, a narrow ring too, and keeps its clearance from one of
+    /// another net or none.
+    #[test]
+    fn a_pour_joins_its_nets_plated_board_hole_and_no_other() {
+        use crate::board::drc;
+        let at = Point::new(10 * MM, 5 * MM);
+        let mut s = board(20 * MM, 10 * MM);
+        s.plated_hole("h", (at.x, at.y), 800 * UM, MM, Some("a"))
+            .smd("r1", "1", (2 * MM, 5 * MM), (MM, MM), Some("a"));
+        let mut filled = |net: Option<&str>| {
+            s.pads[0].net = net.map(Into::into);
+            let pours = [(Id::parse("p", "pour").unwrap(), plane("a"))];
+            let got = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+            let spokes = (got[0].thermals.iter())
+                .find(|t| t.pad == "b:hole/h")
+                .map(|t| t.kept);
+            // The fill's nearest corner to the hole's centre.
+            let near = (got[0].polygons.polygons.iter())
+                .flat_map(|p| std::iter::once(&p.outer).chain(&p.holes).flatten())
+                .map(|q| ryu_math::hypot((q.x - at.x) as f64, (q.y - at.y) as f64))
+                .fold(f64::MAX, f64::min);
+            s.pours = got;
+            let c = crate::board::connect::connect("b", &s);
+            let near_hole = drc::hole_clearance(&c, &s, &rules(), drc::Scope::All);
+            assert!(near_hole.is_empty(), "{net:?}: {near_hole:?}");
+            s.pours.clear();
+            (spokes, near)
+        };
+        let (spokes, near) = filled(Some("a"));
+        assert_eq!(spokes, Some(4));
+        assert!(near < 500_000.0, "the spokes reach the ring: {near}");
+        // From the wall, a hole's clearance as DRC judges it.
+        let wall = 400_000 + JLC_2L.hole_clearance(HoleKind::Npth, false);
+        for net in [Some("b"), None] {
+            let (spokes, near) = filled(net);
+            assert_eq!(spokes, None, "{net:?}");
+            assert!(near >= wall as f64, "{net:?}: {near} within {wall}");
         }
     }
 
@@ -2211,6 +2312,337 @@ mod tests {
             "scope": {"kind": "hole"}, "set": {"hole_clearance_nm": MM}}}}));
         assert!(g.iter().all(|g| near(*g, MM)), "{g:?}");
         assert_eq!(faults, 0);
+    }
+
+    /// #2707: a clearance rule reaches copper with no net, in the fill and
+    /// in DRC alike: each kept the nets' clearance of it before, so neither
+    /// said the rule was broken.
+    #[test]
+    fn a_clearance_rule_reaches_copper_with_no_net() {
+        use crate::board::{connect::connect, drc};
+        let mut s = board(40 * MM, 10 * MM);
+        // A pad and a plated hole's ring, each once with a net and once
+        // with none.
+        s.smd("r1", "1", (5 * MM, 5 * MM), (MM, MM), Some("a"))
+            .smd("r1", "2", (12 * MM, 5 * MM), (MM, MM), None)
+            .plated_hole("h1", (20 * MM, 5 * MM), MM, 2 * MM, Some("a"))
+            .plated_hole("h2", (28 * MM, 5 * MM), MM, 2 * MM, None);
+        s.id = "b".into();
+        let mut pour = plane("gnd");
+        pour.islands = Islands::Keep;
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), pour)];
+        let fill = |r: &Rules| fill_all(&pours, &s, r, &JLC_2L, &[]);
+        let of = |file: serde_json::Value| {
+            Rules::from_parts(
+                std::sync::Arc::new(JLC_2L),
+                Some(serde_json::from_value(file).unwrap()),
+                Default::default(),
+            )
+        };
+        let plain = fill(&of(json!({})));
+        let rule = |scope: serde_json::Value, set: serde_json::Value| {
+            of(json!({"scoped": {"x": {"priority": 1, "scope": scope, "set": set}}}))
+        };
+        let wide = json!({"clearance_nm": 1_500 * UM});
+        let by = json!({"clearance_by": {"pour/smd_pad": 1_500 * UM, "pour/th_pad": 1_500 * UM}});
+        for (scope, set) in [
+            (json!({"layer": ["top"]}), wide.clone()),
+            (json!({"kind": "pad"}), wide),
+            (json!({"layer": ["top"]}), by),
+            (
+                json!({"everything": true}),
+                json!({"plane_clearance_nm": 1_500 * UM}),
+            ),
+        ] {
+            let r = rule(scope.clone(), set.clone());
+            let mut s = s.clone();
+            // Filled by the rule: both of a kind lie as far off, and DRC
+            // finds nothing.
+            s.pours = fill(&r);
+            let at = |layer: usize, shape: &Shape| {
+                let f = s.pours.iter().find(|p| p.layer == layer).unwrap();
+                let b = Body::of_shape(shape, &BodyOptions::default());
+                measure::distance(&f.polygons.body(), &b).unwrap().nm
+            };
+            let gaps: Vec<i64> = s.pads.iter().map(|p| at(0, &p.copper)).collect();
+            assert!(
+                gaps.iter().all(|g| (1_500 * UM..1_505 * UM).contains(g)),
+                "{scope} {set} {gaps:?}"
+            );
+            let judged = |s: &BoardShapes| drc::clearance(&connect("b", s), &r, drc::Scope::All);
+            assert!(judged(&s).is_empty(), "{scope} {set}");
+            // Filled without it, DRC says so of each, net or none.
+            s.pours = plain.clone();
+            let said = judged(&s);
+            assert_eq!(said.len(), s.pads.len(), "{scope} {set} {said:?}");
+            assert!(said.iter().all(|f| f.details["rule_nm"] == 1_500 * UM));
+        }
+        // A scope that asks for a net is of copper that has one.
+        let r = rule(json!({"net": "a"}), json!({"clearance_nm": 1_500 * UM}));
+        let mut s = s.clone();
+        s.pours = plain;
+        let said = drc::clearance(&connect("b", &s), &r, drc::Scope::All);
+        assert_eq!(said.len(), 2, "{said:?}");
+    }
+
+    /// Review of #2718: a rule scoped by a part, its footprint, category
+    /// or room is of the part's copper graphic too, in the fill as in DRC,
+    /// so a fresh fill never breaks it. A board drawing is no part's.
+    #[test]
+    fn a_rule_scoped_by_a_part_reaches_its_copper_graphic() {
+        use crate::board::testing::{rules_for_u1, scopes_of_u1};
+        use crate::board::{connect::connect, drc};
+        let mut s = board(40 * MM, 10 * MM);
+        s.smd("r1", "1", (5 * MM, 5 * MM), (MM, MM), Some("gnd"))
+            .copper_graphic("u1", "g1", 0, (15 * MM, 5 * MM), (MM, MM))
+            .copper_drawing("d1", 0, (30 * MM, 5 * MM), (MM, MM));
+        s.id = "b".into();
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        let plain = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        for scope in scopes_of_u1() {
+            let r = rules_for_u1(&scope, 1_500 * UM);
+            let mut s = s.clone();
+            s.pours = fill_all(&pours, &s, &r, &JLC_2L, &[]);
+            let f = s.pours.iter().find(|p| p.layer == 0).unwrap();
+            let gap = |i: usize| {
+                let b = Body::of_shape(&s.copper_graphics[i].shape, &BodyOptions::default());
+                measure::distance(&f.polygons.body(), &b).unwrap().nm
+            };
+            assert!(
+                (1_500 * UM..1_505 * UM).contains(&gap(0)),
+                "{scope} {}",
+                gap(0)
+            );
+            assert!(gap(1) < 200 * UM, "{scope} {}", gap(1));
+            let judged = |s: &BoardShapes| drc::clearance(&connect("b", s), &r, drc::Scope::All);
+            assert!(judged(&s).is_empty(), "{scope} {:?}", judged(&s));
+            // Filled without the rule, DRC says so.
+            s.pours = plain.clone();
+            assert_eq!(judged(&s).len(), 1, "{scope}");
+        }
+    }
+
+    /// #2519: a clearance of kilometres fills as one of the board's size
+    /// does, and grows nothing further than that: its growing was what
+    /// took tens of seconds.
+    #[test]
+    fn a_huge_rule_fills_as_the_boards_size_does() {
+        let mut s = board(40 * MM, 20 * MM);
+        s.via("v1", "a", (5 * MM, 5 * MM), 300 * UM, 600 * UM)
+            .smd("r1", "1", (30 * MM, 5 * MM), (MM, 600 * UM), Some("gnd"))
+            .hole("h1", (25 * MM, 5 * MM), 2 * MM);
+        s.id = "b".into();
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), plane("gnd"))];
+        let km = 1_000_000 * MM;
+        for (what, at) in [
+            (
+                "clearance_nm",
+                json!({"scoped": {"x": {"priority": 1, "scope": {"net": "a"}}}}),
+            ),
+            ("hole_clearance_nm", json!({"defaults": {}})),
+            ("edge_clearance_nm", json!({"defaults": {}})),
+        ] {
+            let filled = |nm: i64| {
+                let mut file = at.clone();
+                match file.pointer_mut("/scoped/x") {
+                    Some(x) => x["set"] = json!({what: nm}),
+                    None => file["defaults"][what] = json!(nm),
+                }
+                let file = serde_json::from_value(file).unwrap();
+                let r =
+                    Rules::from_parts(std::sync::Arc::new(JLC_2L), Some(file), Default::default());
+                let f = fill_all(&pours, &s, &r, &JLC_2L, &[]).remove(0);
+                let far = (f.grown.0.values().flatten())
+                    .map(|(g, _)| match g {
+                        Grow::Shape(_, d) | Grow::Hole(_, d) => *d,
+                        Grow::Flat(_) => 0,
+                    })
+                    .max();
+                (f.polygons.polygons.clone(), f.regions.clone(), far)
+            };
+            let (huge, wide) = (filled(km), filled(90 * MM));
+            assert_eq!((&huge.0, &huge.1), (&wide.0, &wide.1), "{what}");
+            assert!(huge.2.unwrap() <= Extent::NEAR, "{what}: {:?}", huge.2);
+        }
+    }
+
+    /// Review of #2718: a plated board hole's ring is a through pad to the
+    /// fill and to DRC, with a net or none, and a pad with no name beside
+    /// it is still the surface pad it is: a rule for one kind alone, or for
+    /// each kind its own distance, is kept by a fresh fill.
+    #[test]
+    fn a_plated_holes_ring_is_a_through_pad_to_the_fill_and_drc() {
+        use crate::board::{connect::connect, drc};
+        let mut s = board(50 * MM, 10 * MM);
+        s.plated_hole("h1", (5 * MM, 5 * MM), MM, 2 * MM, Some("a"))
+            .plated_hole("h2", (13 * MM, 5 * MM), MM, 2 * MM, None)
+            // A mounting tab, as a footprint's pad with no number is named.
+            .smd("u1", "@p3", (21 * MM, 5 * MM), (MM, MM), None)
+            .smd("u1", "2", (29 * MM, 5 * MM), (MM, MM), Some("a"))
+            // Copper on both sides and no drill; a drill and copper on one.
+            .smd("u1", "3", (37 * MM, 5 * MM), (MM, MM), None)
+            .last_on(true, true, None)
+            .smd("u1", "4", (45 * MM, 5 * MM), (MM, MM), None)
+            .last_on(true, false, Some(500 * UM));
+        s.pads[2].number = None;
+        s.id = "b".into();
+        let mut pour = plane("gnd");
+        pour.islands = Islands::Keep;
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), pour)];
+        let through = [true, true, false, false, true, false];
+        for (scope, set, th, smd) in [
+            (
+                json!({"kind": "smd_pad"}),
+                json!({"clearance_nm": 850 * UM}),
+                100,
+                850,
+            ),
+            (
+                json!({"kind": "th_pad"}),
+                json!({"clearance_nm": 850 * UM}),
+                850,
+                100,
+            ),
+            (
+                json!({"everything": true}),
+                json!({"clearance_by": {"pour/smd_pad": 700 * UM, "pour/th_pad": 1_300 * UM}}),
+                1_300,
+                700,
+            ),
+        ] {
+            let file = json!({"scoped": {"x": {"priority": 1, "scope": scope, "set": set}}});
+            let r = Rules::from_parts(
+                std::sync::Arc::new(JLC_2L),
+                Some(serde_json::from_value(file).unwrap()),
+                Default::default(),
+            );
+            let mut s = s.clone();
+            s.pours = fill_all(&pours, &s, &r, &JLC_2L, &[]);
+            let f = s.pours.iter().find(|p| p.layer == 0).unwrap();
+            for (p, through) in s.pads.iter().zip(through) {
+                let b = Body::of_shape(&p.copper, &BodyOptions::default());
+                let gap = measure::distance(&f.polygons.body(), &b).unwrap().nm;
+                let need = if through { th } else { smd } * UM;
+                assert!(
+                    (need..need + 5 * UM).contains(&gap),
+                    "{scope} {} {gap}",
+                    p.reference
+                );
+            }
+            let said = drc::clearance(&connect("b", &s), &r, drc::Scope::All);
+            assert!(said.is_empty(), "{scope} {said:?}");
+        }
+    }
+
+    /// Review of #2718: whatever two scoped rules say, a fresh fill keeps
+    /// them as DRC judges them. Seeded boards of pads of every sort,
+    /// plated holes, copper graphics and drawings, with a net and with
+    /// none; a fill made without the rules breaks them on most.
+    #[test]
+    fn a_fresh_fill_keeps_every_scoped_rule() {
+        let cases: Vec<(u64, bool)> = (0..400u64)
+            .into_par_iter()
+            .map(|seed| (seed, fresh_fill_bites(seed)))
+            .collect();
+        let bites = cases.iter().filter(|(_, b)| *b).count();
+        assert!(bites >= 250, "the rules bite on {bites} boards of 400");
+    }
+
+    /// One board of [`a_fresh_fill_keeps_every_scoped_rule`]; whether a
+    /// fill made without its rules breaks them.
+    fn fresh_fill_bites(seed: u64) -> bool {
+        use crate::board::testing::rules_for_u1;
+        use crate::board::{connect::connect, drc};
+        let mut st = 0x2718 ^ seed.wrapping_mul(0x9e37_79b9_7f4a_7c15);
+        let mut next = move |n: i64| -> i64 {
+            st = st.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1);
+            ((st >> 33) as i64).rem_euclid(n)
+        };
+        let mut s = board(60 * MM, 30 * MM);
+        for k in 0..8i64 {
+            let at = ((5 + 7 * k) * MM + next(MM), 8 * MM + next(14) * MM);
+            let net = [None, Some("a"), Some("gnd"), None][next(4) as usize];
+            let part = ["u1", "r1", "ch/u2"][next(3) as usize];
+            let size = (300 * UM + next(MM), 300 * UM + next(MM));
+            let side = next(2) as usize;
+            let name = [k.to_string(), format!("@p{k}")][next(2) as usize].clone();
+            match next(8) {
+                0 | 1 => s.smd(part, &name, at, size, net),
+                2 => s.smd(part, &name, at, size, net).last_on(true, true, None),
+                3 => (s.smd(part, &name, at, size, net)).last_on(
+                    side == 0,
+                    side == 1,
+                    Some(200 * UM),
+                ),
+                4 => s.plated_hole(&format!("h{k}"), at, 400 * UM, 900 * UM, net),
+                5 | 6 => s.copper_graphic(part, &format!("g{k}"), side, at, size),
+                _ => s.copper_drawing(&format!("d{k}"), side, at, size),
+            };
+        }
+        s.id = "b".into();
+        let scopes = [
+            json!({"part": "U1"}),
+            json!({"footprint": "lib:*"}),
+            json!({"category": "module"}),
+            json!({"region": "rf"}),
+            json!({"layer": ["top"]}),
+            json!({"kind": "graphic"}),
+            json!({"kind": "pad"}),
+            json!({"kind": "smd_pad"}),
+            json!({"kind": "th_pad"}),
+            json!({"net": "a"}),
+            json!({"not": {"part": "U1"}}),
+            json!({"any": [{"kind": "graphic"}, {"net": "a"}]}),
+            json!({"all": [{"layer": ["bottom"]}, {"part": "U1"}]}),
+            json!({"not": {"net": "a"}}),
+            json!({"everything": true}),
+        ];
+        let mut some = || 50 * UM + next(1_400) * UM;
+        let [a, b, c, d] = [some(), some(), some(), some()];
+        let set = match next(4) {
+            0 => json!({"plane_clearance_nm": a}),
+            1 => json!({"clearance_by": {
+                "pour/graphic": a, "pour/smd_pad": b, "pour/th_pad": c
+            }}),
+            _ => json!({"clearance_nm": a}),
+        };
+        let mut scope = || scopes[next(scopes.len() as i64) as usize].clone();
+        let (one, two, pair) = (scope(), scope(), scope());
+        let mut one = json!({"priority": 1 + next(3), "scope": one, "set": set});
+        if next(3) == 0 {
+            one["scope2"] = pair;
+        }
+        let two = json!({"priority": 2, "scope": two, "set": {"clearance_nm": d}});
+        let file = json!({"scoped": {"x": one, "y": two}});
+        let made = Rules::from_parts(
+            std::sync::Arc::new(JLC_2L),
+            Some(serde_json::from_value(file.clone()).unwrap()),
+            Default::default(),
+        );
+        // The parts' and rooms' facts, with these rules.
+        let mut r = rules_for_u1(&json!({"everything": true}), 200 * UM);
+        (r.file, r.order) = (made.file, made.order);
+        let mut u2 = r.parts["u1"].clone();
+        u2.refdes = Some("U2".into());
+        u2.footprint = Some("other:x".into());
+        r.parts.insert("ch/u2".into(), u2);
+        let mut pour = plane("gnd");
+        pour.islands = Islands::Keep;
+        if next(2) == 0 {
+            pour.layer = crate::board::file::CopperLayer::Bottom;
+        }
+        let pours = vec![(Id::parse("p1", "pour").unwrap(), pour)];
+        let broken = |s: &BoardShapes| -> Vec<_> {
+            let mut said = drc::clearance(&connect("b", s), &r, drc::Scope::All);
+            said.retain(|f| f.refs.iter().any(|x| x.contains(":pour/")));
+            said
+        };
+        let plain = fill_all(&pours, &s, &rules(), &JLC_2L, &[]);
+        s.pours = fill_all(&pours, &s, &r, &JLC_2L, &[]);
+        let said = broken(&s);
+        assert!(said.is_empty(), "seed {seed}: {file} {said:?}");
+        s.pours = plain;
+        !broken(&s).is_empty()
     }
 
     /// ryueda 16.C: the fill's subjects are DRC's, so a rule the fill

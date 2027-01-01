@@ -127,12 +127,12 @@ Every command prints one JSON document, `{"ok", "result" | "error", "warnings"}`
 
 ```sh
 # Linux, macOS and WSL
-curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.4.3/install-ryueda.sh | sh
+curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.4.4/install-ryueda.sh | sh
 ```
 
 ```powershell
 # Windows (PowerShell)
-irm https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.4.3/install-ryueda.ps1 | iex
+irm https://github.com/Seiraiyu/ryucad/releases/download/ryueda-v0.4.4/install-ryueda.ps1 | iex
 ```
 
 It installs into `~/.ryueda/bin`, with its own `RYUEDA_*` variables that work as ryucad's do. Then paste this to your agent, in an empty folder:
@@ -221,11 +221,11 @@ Move the red LED on the board, and its opening and light pipe follow. ryueda and
 - **ryudfm** is design for manufacturing for boards. It reads ODB++ exactly and inspects it. It hasn't been released yet.
 
 ```sh
-curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.2/install-ryuplm.sh | sh   # Linux, macOS and WSL
+curl -fsSL https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.3/install-ryuplm.sh | sh   # Linux, macOS and WSL
 ```
 
 ```powershell
-irm https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.2/install-ryuplm.ps1 | iex        # Windows
+irm https://github.com/Seiraiyu/ryucad/releases/download/ryuplm-v0.2.3/install-ryuplm.ps1 | iex        # Windows
 ```
 
 ## Releases

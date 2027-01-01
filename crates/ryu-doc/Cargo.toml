@@ -19,3 +19,7 @@ serde_json = { version = "1", features = ["float_roundtrip"] }
 
 [dev-dependencies]
 tempfile = "3"
+
+# cargo-fuzz sets `fuzzing`, which switches one check off (error/details.rs).
+[lints.rust]
+unexpected_cfgs = { level = "warn", check-cfg = ["cfg(fuzzing)"] }

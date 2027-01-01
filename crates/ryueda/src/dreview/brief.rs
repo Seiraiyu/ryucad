@@ -267,7 +267,7 @@ pub fn brief(
         covered["board"] = json!({
             "drc": {"pads": s.pads.len(), "tracks": s.tracks.len(), "vias": s.vias.len(),
                     "holes": s.holes.len(), "pours": s.pours.len(),
-                    "findings": check.findings.len()},
+                    "findings": check.findings.len() + check.cut().values().sum::<usize>()},
             "si": {"channels": p.boards[bid].channels.len(), "findings": si.len()},
             "pi": {"rails": rails.len(),
                    "solved": rails.iter().filter(|r| r["solved"] == true).count(),
@@ -281,7 +281,8 @@ pub fn brief(
             .map(|r| r.waivers.clone())
             .unwrap_or_default();
         // ryueda 22.C: what each import's source carried, marked.
-        let mut drc = check.findings.clone();
+        let mut drc = crate::board::cmd::lost(p, &p.boards[bid]);
+        drc.extend(check.findings.iter().cloned());
         crate::import::carried::mark(p, bid, &mut drc);
         out["board"] = json!({
             "board": format!("board/{bid}"),
@@ -296,6 +297,10 @@ pub fn brief(
             },
             "waivers": waivers,
         });
+        // #2853: what DRC's cap left out of `drc`.
+        if !check.truncated.is_empty() {
+            out["board"]["truncated"] = json!(check.cut());
+        }
     }
     out["coverage"] = covered;
     if files {

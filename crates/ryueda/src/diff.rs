@@ -105,6 +105,11 @@ pub(crate) fn changes(at: &str, a: Option<&Value>, b: Option<&Value>, out: &mut 
             if let Some(b) = b {
                 c["to"] = b.clone();
             }
+            if let (Some(a), Some(b)) = (a, b)
+                && let Some(note) = ryu_doc::address::credential_changed(at, a, b)
+            {
+                c["note"] = json!(note);
+            }
             out.push(c);
         }
     }
@@ -1159,6 +1164,35 @@ mod tests {
                 json!({"at": "/new", "to": 2}),
             ]
         );
+    }
+
+    /// #2687: a change of the credential in an address alone is said, and
+    /// neither side's is shown, though neither is this project's own.
+    #[test]
+    fn a_change_of_a_credential_alone_is_said_and_not_shown() {
+        let side = |password: &str| {
+            let url = format!("ssh://git:{password}@diff.example.invalid/a.git");
+            let v =
+                json!({"format": 1, "kind": "ryueda.project", "libraries": {"x": {"url": url}}});
+            Files::from([(MANIFEST.to_owned(), v.to_string().into_bytes().into())])
+        };
+        let (a, b) = (side("s3cret-one"), side("s3cret-two"));
+        let v = file(&a, &b, MANIFEST);
+        let c = &v["changes"][0];
+        assert_eq!(c["at"], "/libraries/x/url", "{v}");
+        assert_eq!(
+            c["note"],
+            "the credential in the address changed; neither one is shown"
+        );
+        let said = ryu_session::rpc::rpc_response(json!(1), &Ok(v));
+        assert!(!said.contains("s3cret"), "{said}");
+        // `git diff` is given one side at a time: it says where to look.
+        let text = |f: &Files| String::from_utf8(crate::textconv::textconv(&f[MANIFEST])).unwrap();
+        assert_eq!(text(&a), text(&b));
+        for t in [text(&a), text(&b)] {
+            assert!(t.contains("ssh://git:***@") && !t.contains("s3cret"), "{t}");
+            assert!(t.contains("credential hidden; `ryueda diff` says"), "{t}");
+        }
     }
 
     #[test]

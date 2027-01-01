@@ -217,7 +217,7 @@ pub fn tracks(
 
 /// A primitive's width across: a pad's size where it is one, else its
 /// outline's box.
-fn primitive_width(doc: &Doc, id: &str, user: bool) -> Option<i64> {
+pub(crate) fn primitive_width(doc: &Doc, id: &str, user: bool) -> Option<i64> {
     if user {
         return None;
     }
@@ -291,7 +291,7 @@ fn near_path(p: Point, pts: &[Point], r: i64) -> bool {
 
 /// Whether `p` is inside a closed path (its arcs as chords), by the
 /// crossings of a ray to +x, exact in integers.
-fn inside(p: Point, pts: &[Point]) -> bool {
+pub(crate) fn inside(p: Point, pts: &[Point]) -> bool {
     let mut odd = false;
     let n = pts.len();
     for i in 0..n {
@@ -1048,6 +1048,7 @@ mod tests {
             drawings: BTreeMap::new(),
             in_pours: BTreeMap::new(),
             approximate: BTreeMap::new(),
+            in_file: Default::default(),
             via_in_pad_from: None,
         }
     }

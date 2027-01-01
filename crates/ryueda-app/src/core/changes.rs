@@ -90,6 +90,14 @@ impl Changes {
         self.got_layout && self.got_netlist && (self.got_boards || !self.wants_boards)
     }
 
+    /// The tab's groups: the blocks, then each board (plan 14.B), as its
+    /// heading, whether it is a board and its rows.
+    pub fn groups(&self) -> Vec<(String, bool, &[Row])> {
+        let blocks = (self.blocks.iter()).map(|(b, r)| (b.clone(), false, &r[..]));
+        let boards = (self.boards.iter()).map(|(b, r)| (format!("Board {b}"), true, &r[..]));
+        blocks.chain(boards).collect()
+    }
+
     /// `diff --boards`' answer (plan 14.B): per board, a row per object
     /// (moved, rotated and flipped as words, other members by pointer),
     /// then the occurrences it left unplaced and the placements orphaned.

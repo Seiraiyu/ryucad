@@ -26,6 +26,7 @@
 
 pub(crate) mod build;
 pub(crate) mod classify;
+mod corner;
 mod divide;
 pub(crate) mod flat;
 #[cfg(test)]
@@ -288,7 +289,7 @@ fn boolean_neutral_in(
 /// tolerances off a cone's tip can leave the cone's loop no region of the
 /// parameter plane, which only the mesh tells (#2337).
 fn usable(body: &Body, m: &Meter) -> bool {
-    if !crate::check::check(body).is_empty() {
+    if !crate::check::unsound(body).is_empty() {
         return false;
     }
     let bbox = body
@@ -336,7 +337,7 @@ fn boolean_look_in(
             if m.poll().is_err() {
                 return Err(Error::Cancelled);
             }
-            let faults = crate::check::check(b);
+            let faults = crate::check::unsound(b);
             assert!(
                 faults.is_empty(),
                 "a boolean's input is invalid: {faults:?}"
@@ -434,7 +435,7 @@ fn checked(body: &Body) -> Result<(), Error> {
         return Err(BooleanError::ToleranceTooLarge { at, needed }.into());
     }
     if cfg!(debug_assertions) {
-        let faults = crate::check::check(body);
+        let faults = crate::check::unsound(body);
         assert!(
             faults.is_empty(),
             "a boolean's result is invalid: {faults:?}"
@@ -572,15 +573,50 @@ fn sound_beside(
     if edges.is_empty() || !crate::check::check_topology(body).is_empty() {
         return Ok(());
     }
+    let had = |e: EdgeId| had_as_it_is(ops, table, body, sources, e);
     let fault = if whole {
-        crate::check::first_fault_beside(body, &edges, m)
+        crate::check::first_fault_beside(body, &edges, &had, m)
     } else {
-        crate::check::first_outline_fault(body, &edges, m)
+        crate::check::first_outline_fault(body, &edges, &had, m)
     };
     match fault {
         None => Ok(()),
         Some((a, b)) => Err(Fail::Uncertain(from(a), from(b))),
     }
+}
+
+/// The operands' faces that the body's edge `e` bounded just as it is: it
+/// is one operand's whole edge and no part of where operands meet, and its
+/// curve, its ends and their tolerances are what they were.
+fn had_as_it_is(
+    ops: &[Body],
+    table: &table::Table,
+    body: &Body,
+    sources: &merge::Sources,
+    e: EdgeId,
+) -> Vec<(usize, FaceId)> {
+    let Some([g]) = sources.edges.get(&e).map(|from| &from[..]) else {
+        return Vec::new();
+    };
+    let [table::Member::Edge(r)] = table.edges[*g].members[..] else {
+        return Vec::new();
+    };
+    let (op, now) = (&ops[r.op], &body.edges[e]);
+    let was = &op.edges[r.edge];
+    let end = |now: VertexId, was: VertexId| {
+        let (now, was) = (&body.vertices[now], &op.vertices[was]);
+        now.point == was.point && now.tolerance == was.tolerance
+    };
+    let same = now.interval == was.interval
+        && now.tolerance == was.tolerance
+        && end(now.start, was.start)
+        && end(now.end, was.end)
+        && body.curves[now.curve] == op.curves[was.curve];
+    if !same {
+        return Vec::new();
+    }
+    let face = |fin| (r.op, op.loops[op.fins[fin].loop_].face);
+    op.edge_fins(r.edge).map(face).collect()
 }
 
 /// The body's edges any part of which is a global edge `wanted` takes.

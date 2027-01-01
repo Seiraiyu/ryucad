@@ -22,9 +22,11 @@ use crate::core::sketch::Drawing;
 use ryucad::entity::{EntityKind, Target};
 use ryucad::mesh::{WireBody, WireMesh, name_hex};
 use std::cell::Cell;
-use std::collections::HashMap;
-use std::sync::atomic::{AtomicU64, Ordering};
-use std::sync::{Arc, Mutex, OnceLock};
+use std::cmp::Reverse;
+use std::collections::{BinaryHeap, HashMap};
+use std::sync::atomic::{AtomicU64, AtomicUsize, Ordering};
+use std::sync::mpsc::{Sender, channel};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
 
 /// How close, in pixels, the mouse must be to an edge or vertex.
 pub const EDGE_REACH: f64 = 5.0;
@@ -150,9 +152,17 @@ enum Slot {
 /// A box tree over bodies: each node holds the box around its bodies,
 /// split at the middle body along its box's longest side, down to a few
 /// bodies a leaf. A ray visits only the bodies whose boxes it meets.
+///
+/// Bodies added later ([`Tree::add`]) get a tree of their own beside it,
+/// built together with the last ones while those hold no more than twice
+/// as many: there are few trees, and a body is sorted into a new one only
+/// a few times however many additions there are (#2474).
 #[derive(Debug, Default)]
 struct Tree {
     nodes: Vec<Node>,
+    /// Each tree's first node, which its others follow, and how many
+    /// bodies it holds: each has over twice the next one's.
+    roots: Vec<(usize, usize)>,
 }
 
 #[derive(Debug)]
@@ -172,14 +182,69 @@ enum NodeKind {
 /// Bodies per leaf at most.
 const LEAF: usize = 4;
 
+/// A node by where a ray enters it ([`Tree::nearest`]).
+struct Ahead(f64, usize);
+
+impl Ord for Ahead {
+    fn cmp(&self, other: &Ahead) -> std::cmp::Ordering {
+        self.0.total_cmp(&other.0).then(self.1.cmp(&other.1))
+    }
+}
+
+impl PartialOrd for Ahead {
+    fn partial_cmp(&self, other: &Ahead) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl PartialEq for Ahead {
+    fn eq(&self, other: &Ahead) -> bool {
+        self.cmp(other).is_eq()
+    }
+}
+
+impl Eq for Ahead {}
+
 impl Tree {
     /// The tree over boxes `boxes`, by their indices.
     fn new(boxes: &[([f64; 3], [f64; 3])]) -> Tree {
         let mut t = Tree::default();
-        if !boxes.is_empty() {
-            t.build(boxes, (0..boxes.len()).collect());
-        }
+        t.add(boxes, (0..boxes.len()).collect());
         t
+    }
+
+    /// Adds the bodies `ids`, `boxes` being every body's.
+    fn add(&mut self, boxes: &[([f64; 3], [f64; 3])], mut ids: Vec<usize>) {
+        if ids.is_empty() {
+            return;
+        }
+        while let Some(&(at, n)) = self.roots.last()
+            && n <= 2 * ids.len()
+        {
+            self.roots.pop();
+            for node in self.nodes.drain(at..) {
+                if let NodeKind::Leaf(of) = node.kind {
+                    ids.extend(of);
+                }
+            }
+        }
+        let n = ids.len();
+        let at = self.build(boxes, ids);
+        self.roots.push((at, n));
+    }
+
+    /// Calls body `i` `to[i]` from now on.
+    fn renumber(&mut self, to: &[usize]) {
+        for n in &mut self.nodes {
+            if let NodeKind::Leaf(ids) = &mut n.kind {
+                ids.iter_mut().for_each(|i| *i = to[*i]);
+            }
+        }
+    }
+
+    /// Where every search begins: each tree's first node.
+    fn starts(&self) -> impl DoubleEndedIterator<Item = usize> {
+        self.roots.iter().map(|r| r.0)
     }
 
     /// Adds the node over `ids`; returns its index.
@@ -212,9 +277,6 @@ impl Tree {
         at
     }
 
-    /// The bodies whose boxes may be in view, in index order: a node's
-    /// whole subtree left out when its box is out of view, and taken
-    /// without judging its bodies when its box is all in view.
     /// Works every node's box out again from `boxes`, keeping the tree's
     /// shape: children come after their parent, so one pass from the
     /// end has every child's box before its parent's.
@@ -232,6 +294,9 @@ impl Tree {
         }
     }
 
+    /// The bodies whose boxes may be in view, in index order: a node's
+    /// whole subtree left out when its box is out of view, and taken
+    /// without judging its bodies when its box is all in view.
     fn seen(
         &self,
         boxes: impl Fn(usize) -> ([f64; 3], [f64; 3]),
@@ -239,11 +304,7 @@ impl Tree {
     ) -> Vec<usize> {
         let mut out = Vec::new();
         // Nodes, and whether their boxes are known to be all in view.
-        let mut stack = if self.nodes.is_empty() {
-            vec![]
-        } else {
-            vec![(0, false)]
-        };
+        let mut stack: Vec<_> = self.starts().map(|n| (n, false)).collect();
         while let Some((n, all)) = stack.pop() {
             let node = &self.nodes[n];
             let all = all
@@ -268,11 +329,7 @@ impl Tree {
     /// The bodies of every leaf whose box the ray `o + t d` (`t >= 0`)
     /// meets, each once: every body whose own box it meets is among them.
     fn along(&self, o: [f64; 3], d: [f64; 3], mut visit: impl FnMut(usize)) {
-        let mut stack = if self.nodes.is_empty() {
-            vec![]
-        } else {
-            vec![0]
-        };
+        let mut stack: Vec<_> = self.starts().collect();
         while let Some(n) = stack.pop() {
             let node = &self.nodes[n];
             if !ray_box(o, d, node.lo, node.hi) {
@@ -283,6 +340,58 @@ impl Tree {
                 NodeKind::Split(l, r) => stack.extend([*r, *l]),
             }
         }
+    }
+
+    /// The bodies of the leaves the ray `o + t d` (`t >= 0`) enters no
+    /// further than `until`, nearest first (#2537): one at a time, not a
+    /// child and all below it, since a ray at a corner, as those that say
+    /// whether a corner shows are, runs along the seam of what touches
+    /// there and may meet none of one side however deep. `until` is
+    /// asked again as the walk goes, so what `visit` meets leaves out
+    /// everything behind it: only bodies whose boxes begin past it are
+    /// missed. The boxes are [`padded`], so one that begins where the
+    /// nearest hit is is visited, however rounded.
+    fn nearest(
+        &self,
+        o: [f64; 3],
+        d: [f64; 3],
+        until: impl Fn() -> f64,
+        mut visit: impl FnMut(usize),
+    ) {
+        let enters = |n: usize| {
+            BOXES.with(|c| c.set(c.get() + 1));
+            let (lo, hi) = padded((self.nodes[n].lo, self.nodes[n].hi));
+            ray_enters(o, d, lo, hi).map(|t| Reverse(Ahead(t, n)))
+        };
+        let mut open: BinaryHeap<_> = self.starts().filter_map(enters).collect();
+        while let Some(Reverse(Ahead(t, n))) = open.pop() {
+            if t > until() {
+                break;
+            }
+            match &self.nodes[n].kind {
+                NodeKind::Leaf(ids) => ids.iter().for_each(|&i| visit(i)),
+                NodeKind::Split(l, r) => open.extend(enters(*l).into_iter().chain(enters(*r))),
+            }
+        }
+    }
+
+    /// The bodies of every leaf whose box `enter` takes, in index order.
+    fn within(&self, enter: impl Fn(Aabb) -> bool) -> Vec<usize> {
+        let mut out = Vec::new();
+        let mut stack: Vec<_> = self.starts().collect();
+        while let Some(n) = stack.pop() {
+            let node = &self.nodes[n];
+            BOXES.with(|c| c.set(c.get() + 1));
+            if !enter((node.lo, node.hi)) {
+                continue;
+            }
+            match &node.kind {
+                NodeKind::Leaf(ids) => out.extend(ids),
+                NodeKind::Split(l, r) => stack.extend([*r, *l]),
+            }
+        }
+        out.sort_unstable();
+        out
     }
 }
 
@@ -450,77 +559,120 @@ impl MeshTree {
 }
 
 /// Every mesh's trees, kept across pickers (design 1384, #1506): built
-/// the first time a ray or the pointer comes near a mesh, shared by its
-/// occurrences, and dropped when nothing else holds the mesh
-/// ([`MeshTrees::prune`]). Keyed by the mesh itself, which the entry
+/// on a thread of their own as the meshes come (#2474), or by the first
+/// ray or pointer that comes near a mesh whose tree isn't there yet.
+/// Shared by its occurrences, and dropped when nothing else holds the
+/// mesh ([`MeshTrees::prune`]). Keyed by the mesh itself, which the entry
 /// holds, so a key is never another mesh's.
 #[derive(Clone, Default)]
 pub struct MeshTrees(Arc<Mutex<KeptTrees>>);
 
-/// Each mesh's trees by its address, with the mesh.
-type KeptTrees = HashMap<usize, (Arc<WireBody>, Option<Arc<MeshTree>>)>;
+/// A mesh's trees, or their place: `None` in it past [`TREE_MAX`].
+type TreeCell = Arc<OnceLock<Option<Arc<MeshTree>>>>;
+
+#[derive(Default)]
+struct KeptTrees {
+    /// Each mesh's trees by its address, with the mesh.
+    of: HashMap<usize, (Arc<WireBody>, TreeCell)>,
+    /// To the thread that builds them ahead, which ends with this.
+    ahead: Option<Sender<(Weak<WireBody>, TreeCell)>>,
+    /// How many it was sent and isn't done with.
+    waiting: Arc<AtomicUsize>,
+}
+
+/// `mesh`'s trees in `cell`, built by this thread unless they are there
+/// or another is building them, which it then waits for.
+fn grown(mesh: &WireBody, cell: &OnceLock<Option<Arc<MeshTree>>>) -> Option<Arc<MeshTree>> {
+    cell.get_or_init(|| {
+        TREES.with(|n| n.set(n.get() + 1));
+        mesh_of(mesh).and_then(MeshTree::new).map(Arc::new)
+    })
+    .clone()
+}
 
 impl MeshTrees {
-    /// `mesh`'s trees, built now if they aren't kept.
+    fn kept(&self) -> MutexGuard<'_, KeptTrees> {
+        self.0.lock().unwrap_or_else(|e| e.into_inner())
+    }
+
+    /// `mesh`'s trees, built now if they aren't kept. The others can be
+    /// asked for meanwhile.
     fn of(&self, mesh: &Arc<WireBody>) -> Option<Arc<MeshTree>> {
-        let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        let key = Arc::as_ptr(mesh) as usize;
-        if let Some((_, t)) = kept.get(&key) {
-            return t.clone();
-        }
-        TREES.with(|n| n.set(n.get() + 1));
-        let t = mesh_of(mesh).and_then(MeshTree::new).map(Arc::new);
-        kept.insert(key, (Arc::clone(mesh), t.clone()));
-        t
-    }
-
-    /// Builds the trees of every mesh in `meshes` it doesn't keep, in
-    /// parallel, once each: what a new picker asks for its bodies, so
-    /// no hover builds one inside its frame.
-    fn build<'a>(&self, meshes: impl Iterator<Item = &'a Arc<WireBody>>) {
-        use rayon::prelude::*;
-        let missing: Vec<Arc<WireBody>> = {
-            let kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
-            let mut seen = std::collections::HashSet::new();
-            meshes
-                .filter(|m| {
-                    let key = Arc::as_ptr(m) as usize;
-                    !kept.contains_key(&key) && seen.insert(key)
-                })
-                .cloned()
-                .collect()
+        let cell = {
+            let mut kept = self.kept();
+            let entry = (kept.of)
+                .entry(Arc::as_ptr(mesh) as usize)
+                .or_insert_with(|| (Arc::clone(mesh), TreeCell::default()));
+            Arc::clone(&entry.1)
         };
-        if missing.is_empty() {
-            return;
-        }
-        TREES.with(|n| n.set(n.get() + missing.len() as u64));
-        let built: Vec<(Arc<WireBody>, Option<Arc<MeshTree>>)> = missing
-            .into_par_iter()
-            .map(|m| {
-                let t = mesh_of(&m).and_then(MeshTree::new).map(Arc::new);
-                (m, t)
-            })
-            .collect();
-        let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        for (m, t) in built {
-            kept.insert(Arc::as_ptr(&m) as usize, (m, t));
+        grown(mesh, &cell)
+    }
+
+    /// Has the trees of every mesh in `meshes` it doesn't keep built on
+    /// their own thread, once each, and doesn't wait: what a new picker
+    /// asks for its bodies, so that neither the frame a mesh comes in nor,
+    /// a moment later, a hover builds them. One thread, since the window
+    /// and the daemon want the others while a model loads.
+    fn build<'a>(&self, meshes: impl Iterator<Item = &'a Arc<WireBody>>) {
+        let mut kept = self.kept();
+        for m in meshes {
+            let key = Arc::as_ptr(m) as usize;
+            if kept.of.contains_key(&key) {
+                continue;
+            }
+            let cell = TreeCell::default();
+            let job = (Arc::downgrade(m), Arc::clone(&cell));
+            kept.of.insert(key, (Arc::clone(m), cell));
+            let waiting = Arc::clone(&kept.waiting);
+            waiting.fetch_add(1, Ordering::Relaxed);
+            let ahead = (kept.ahead).get_or_insert_with(|| tree_thread(Arc::clone(&waiting)));
+            // With no thread to be had, picks build what they need.
+            if ahead.send(job).is_err() {
+                waiting.fetch_sub(1, Ordering::Release);
+            }
         }
     }
 
-    /// Drops the trees of meshes nothing but this holds any more.
+    /// Drops the trees of meshes nothing but this holds any more. One
+    /// being built at that moment stays until the next time.
     pub fn prune(&self) {
-        let mut kept = self.0.lock().unwrap_or_else(|e| e.into_inner());
-        kept.retain(|_, (m, _)| Arc::strong_count(m) > 1);
+        self.kept().of.retain(|_, (m, _)| Arc::strong_count(m) > 1);
     }
 
     /// How many meshes it keeps trees for.
     pub fn len(&self) -> usize {
-        self.0.lock().unwrap_or_else(|e| e.into_inner()).len()
+        self.kept().of.len()
+    }
+
+    /// How many meshes the thread that builds ahead isn't done with.
+    pub fn waiting(&self) -> usize {
+        self.kept().waiting.load(Ordering::Acquire)
     }
 
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+}
+
+/// A thread that builds the trees it is sent until nothing can send any:
+/// a mesh gone meanwhile is passed over. Each is taken off `waiting` once
+/// it is done with, its mesh let go.
+fn tree_thread(waiting: Arc<AtomicUsize>) -> Sender<(Weak<WireBody>, TreeCell)> {
+    let (send, jobs) = channel::<(Weak<WireBody>, TreeCell)>();
+    let work = move || {
+        for (mesh, cell) in jobs {
+            if cell.get().is_none()
+                && let Some(m) = mesh.upgrade()
+            {
+                grown(&m, &cell);
+            }
+            waiting.fetch_sub(1, Ordering::Release);
+        }
+    };
+    let _ = std::thread::Builder::new()
+        .name("pick-trees".into())
+        .spawn(work);
+    send
 }
 
 /// How many candidates, nearest first, the hover tries for visibility
@@ -532,10 +684,13 @@ static NEXT_ID: AtomicU64 = AtomicU64::new(1);
 thread_local! {
     /// [`Picker::pick_with`]s run on this thread.
     static PICKS: Cell<u64> = const { Cell::new(0) };
-    /// Meshes this thread asked [`MeshTrees`] to build trees for (#2466).
+    /// Meshes' trees this thread has built (#2466).
     static TREES: Cell<u64> = const { Cell::new(0) };
     /// Triangles tested by `face_along` on this thread (#1514's count).
     static TRIANGLE_TESTS: Cell<u64> = const { Cell::new(0) };
+    /// Boxes of bodies, and of the tree over them, that picks on this
+    /// thread have looked at (#2537).
+    static BOXES: Cell<u64> = const { Cell::new(0) };
 }
 
 /// How many picks the hover (or anything) has run on this thread: what
@@ -545,8 +700,8 @@ pub fn picks() -> u64 {
     PICKS.with(Cell::get)
 }
 
-/// How many meshes' trees this thread has built, or waited for: a frame
-/// of an orbit builds the arriving meshes' alone (#2466).
+/// How many meshes' trees this thread has built: the window's builds none
+/// but those a ray or the pointer needs before they are ready (#2474).
 pub fn trees_built() -> u64 {
     TREES.with(Cell::get)
 }
@@ -554,6 +709,12 @@ pub fn trees_built() -> u64 {
 /// How many triangles rays have been tested against on this thread.
 pub fn triangle_tests() -> u64 {
     TRIANGLE_TESTS.with(Cell::get)
+}
+
+/// How many boxes, of bodies and of the tree over them, picks on this
+/// thread have looked at: a few hundred, however many bodies there are.
+pub fn boxes_looked_at() -> u64 {
+    BOXES.with(Cell::get)
 }
 
 /// The model's meshes and sketches prepared for picking. Rebuild it when
@@ -571,14 +732,14 @@ pub struct Picker {
     trees: MeshTrees,
     /// How much of [`Model::reindexed`] it has taken.
     reindexed: usize,
+    /// In their keys' order, as the model's meshes are: a body is found
+    /// by its key ([`Picker::at`]), and its entities in its own mesh
+    /// ([`Picker::slot`]), since naming every entity of 100,000
+    /// occurrences took seconds.
     bodies: Vec<Body>,
     /// A box tree over `bodies`.
     tree: Tree,
     sketches: Vec<(BodyKey, Arc<Drawing>)>,
-    /// Each body's place in `bodies`, by key: a body's entities are found
-    /// in its own mesh ([`Picker::slot`]), since naming every entity of
-    /// 100,000 occurrences took seconds.
-    by_key: HashMap<BodyKey, usize>,
     /// Every sketch entity's reference, and where it is.
     index: HashMap<String, Slot>,
     /// A compare's ghosts, each with the indices of its faces the working
@@ -814,19 +975,59 @@ fn to_segment(p: [f64; 2], a: [f64; 2], b: [f64; 2]) -> (f64, f64) {
     ((q[0] * q[0] + q[1] * q[1]).sqrt(), s)
 }
 
-/// A candidate point or curve: how far from the mouse on screen, its
-/// point, and what it is.
+/// A candidate point or curve: its point, and what it is.
 struct Near {
-    px: f64,
     point: [f64; 3],
     entity: String,
     key: BodyKey,
     kind: Target,
 }
 
-/// A segment within reach of the mouse: how far on screen, the point
-/// along it under that pixel, and where that is on screen.
-type SegmentNear = (f64, [f64; 3], [f64; 2]);
+/// A candidate not named yet: how far from the mouse on screen, its point,
+/// where that is on screen, and its place in the picker: the body, sketch
+/// or datum, counted on in that order, and which of its vertices or edges.
+struct Found {
+    px: f64,
+    point: [f64; 3],
+    at: [f64; 2],
+    of: (usize, usize),
+}
+
+impl Found {
+    /// By how far from the mouse, among equals in the picker's order.
+    fn cmp(&self, other: &Found) -> std::cmp::Ordering {
+        (self.px.total_cmp(&other.px)).then(self.of.cmp(&other.of))
+    }
+}
+
+/// What [`Picker::found`] holds: at least the nearest `most` so far, and how
+/// far from the mouse a candidate may still be to be one of those.
+struct Founds {
+    kept: Vec<Found>,
+    reach: f64,
+    most: usize,
+}
+
+impl Founds {
+    fn take(&mut self, f: Found) {
+        self.kept.push(f);
+        // Cut once it holds twice as many, so each costs little.
+        if self.kept.len() / 2 >= self.most {
+            self.cut();
+        }
+    }
+
+    /// Lets go all but the nearest `most`, and closes the reach to the last
+    /// of them: one as far may still come before it.
+    fn cut(&mut self) {
+        if self.kept.len() <= self.most {
+            return;
+        }
+        self.kept.select_nth_unstable_by(self.most - 1, Found::cmp);
+        self.kept.truncate(self.most);
+        self.reach = self.kept[self.most - 1].px;
+    }
+}
 
 /// Points or curves within reach, each with where on screen it is
 /// nearest the mouse.
@@ -976,27 +1177,8 @@ impl Picker {
         drawn: impl Iterator<Item = (&'a BodyKey, &'a Arc<WireBody>, Pose)>,
         sketches: bool,
     ) -> Picker {
-        // Each mesh's own box once, however many occurrences share it.
-        let mut boxes: HashMap<*const WireBody, ([f64; 3], [f64; 3])> = HashMap::new();
-        let bodies: Vec<Body> = drawn
-            .filter_map(|(key, b, pose)| {
-                let local = match boxes.get(&Arc::as_ptr(b)) {
-                    Some(l) => *l,
-                    None => {
-                        let l = local_box(mesh_of(b)?);
-                        boxes.insert(Arc::as_ptr(b), l);
-                        l
-                    }
-                };
-                let first = model.mesh_of(key).unwrap_or(b);
-                let mut body =
-                    Body::placed(key.clone(), Arc::clone(b), Arc::clone(first), pose, local)?;
-                body.sheet = model.is_sheet(key);
-                body.tint = model.tint(key);
-                Some(body)
-            })
-            .collect();
-        drop(boxes);
+        let bodies = Picker::placed(model, drawn);
+        debug_assert!(bodies.is_sorted_by(|a, b| a.key < b.key));
         let sketches: Vec<(BodyKey, Arc<Drawing>)> = if sketches {
             model
                 .drawn_sketches()
@@ -1005,11 +1187,6 @@ impl Picker {
         } else {
             Vec::new()
         };
-        let by_key = bodies
-            .iter()
-            .enumerate()
-            .map(|(i, b)| (b.key.clone(), i))
-            .collect();
         let mut index = HashMap::new();
         for (i, (key, d)) in sketches.iter().enumerate() {
             let named = |e: &str| format!("{}/{}/{e}", key.0, key.1);
@@ -1036,13 +1213,107 @@ impl Picker {
             tree: Tree::new(&boxes),
             bodies,
             sketches,
-            by_key,
             index,
             ghosts: Vec::new(),
             ghost_rev: None,
             cut: Vec::new(),
             marks: Vec::new(),
             glass: Arc::default(),
+        }
+    }
+
+    /// The bodies `drawn` gives, where they are: those with a mesh.
+    fn placed<'a>(
+        model: &'a Model,
+        drawn: impl Iterator<Item = (&'a BodyKey, &'a Arc<WireBody>, Pose)>,
+    ) -> Vec<Body> {
+        // Each mesh's own box once, however many occurrences share it.
+        let mut boxes: HashMap<*const WireBody, Aabb> = HashMap::new();
+        drawn
+            .filter_map(|(key, b, pose)| {
+                let local = match boxes.get(&Arc::as_ptr(b)) {
+                    Some(l) => *l,
+                    None => {
+                        let l = local_box(mesh_of(b)?);
+                        boxes.insert(Arc::as_ptr(b), l);
+                        l
+                    }
+                };
+                let first = model.mesh_of(key).unwrap_or(b);
+                let mut body =
+                    Body::placed(key.clone(), Arc::clone(b), Arc::clone(first), pose, local)?;
+                body.sheet = model.is_sheet(key);
+                body.tint = model.tint(key);
+                Some(body)
+            })
+            .collect()
+    }
+
+    /// The place of `key`'s body in `bodies`.
+    fn at(&self, key: &BodyKey) -> Option<usize> {
+        self.bodies.binary_search_by(|b| b.key.cmp(key)).ok()
+    }
+
+    /// Takes the bodies whose first meshes came since it was made, when
+    /// nothing else of the model moved ([`Model::arrived`]), and says
+    /// whether it did: while a large assembly loads, each batch of meshes
+    /// adds its own bodies to those there, where a new picker placed all
+    /// of them again and took 460 ms of a frame at 100,000 (#2474). It
+    /// then picks as a new one does: the bodies are in the same order, and
+    /// how the box tree splits only orders the search. `datums` as in
+    /// [`Picker::repose`]. Only the window's pickers of what is drawn
+    /// ([`Picker::of`]) may be asked.
+    pub fn take_arrived(&mut self, model: &Model, datums: bool) -> bool {
+        let Some(arrived) = model.arrived(self.generation) else {
+            return false;
+        };
+        let mut keys: Vec<&BodyKey> = arrived.collect();
+        keys.sort_unstable();
+        keys.dedup();
+        // Another mesh for a body it has: it goes, and a new picker comes.
+        if keys.iter().any(|k| self.at(k).is_some()) {
+            return false;
+        }
+        let fresh = Picker::placed(model, model.drawn_of(keys.into_iter()));
+        self.generation = model.generation;
+        self.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+        if fresh.is_empty() {
+            return true;
+        }
+        self.trees.build(fresh.iter().map(|b| &b.mesh));
+        // Both are in order: merged, each old body's new place noted.
+        let mut bodies = Vec::with_capacity(self.bodies.len() + fresh.len());
+        let mut to = Vec::with_capacity(self.bodies.len());
+        let mut added = Vec::with_capacity(fresh.len());
+        let mut fresh = fresh.into_iter().peekable();
+        for b in std::mem::take(&mut self.bodies) {
+            while let Some(f) = fresh.next_if(|f| f.key < b.key) {
+                added.push(bodies.len());
+                bodies.push(f);
+            }
+            to.push(bodies.len());
+            bodies.push(b);
+        }
+        for f in fresh {
+            added.push(bodies.len());
+            bodies.push(f);
+        }
+        self.bodies = bodies;
+        self.tree.renumber(&to);
+        let boxes: Vec<Aabb> = self.bodies.iter().map(|b| (b.lo, b.hi)).collect();
+        self.tree.add(&boxes, added);
+        if datums {
+            self.lay_datums(model);
+        }
+        true
+    }
+
+    /// The datums, paths and helices `model` draws, sized to what it holds.
+    fn lay_datums(&mut self, model: &Model) {
+        self.index.retain(|_, s| !matches!(s, Slot::Datum(_)));
+        self.marks = crate::core::datums::marks(model, self.bounds());
+        for (i, m) in self.marks.iter().enumerate() {
+            self.index.insert(m.reference.clone(), Slot::Datum(i));
         }
     }
 
@@ -1084,7 +1355,7 @@ impl Picker {
         }
         let fresh: std::collections::HashSet<&str> = fresh.iter().map(String::as_str).collect();
         let mut boxes: HashMap<*const WireBody, Option<Aabb>> = HashMap::new();
-        let mut moved = false;
+        let mut taken = Vec::new();
         for b in &mut self.bodies {
             if !fresh.contains(b.first.hash.as_str()) {
                 continue;
@@ -1109,15 +1380,15 @@ impl Picker {
                 continue;
             };
             (b.mesh, b.local, b.lo, b.hi) = (placed.mesh, placed.local, placed.lo, placed.hi);
+            taken.push(Arc::clone(&b.mesh));
             b.trees = OnceLock::new();
-            moved = true;
         }
-        if moved {
+        if !taken.is_empty() {
             self.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
             // The meshes it let go, and their trees, go now rather than
             // at the next picker.
             self.trees.prune();
-            self.trees.build(self.bodies.iter().map(|b| &b.mesh));
+            self.trees.build(taken.iter());
             let boxes: Vec<([f64; 3], [f64; 3])> =
                 self.bodies.iter().map(|b| (b.lo, b.hi)).collect();
             self.tree.refit(&boxes);
@@ -1146,28 +1417,27 @@ impl Picker {
         let boxes: Vec<Aabb> = self.bodies.iter().map(|b| (b.lo, b.hi)).collect();
         self.tree.refit(&boxes);
         if datums {
-            self.index.retain(|_, s| !matches!(s, Slot::Datum(_)));
-            self.marks = crate::core::datums::marks(model, self.bounds());
-            for (i, m) in self.marks.iter().enumerate() {
-                self.index.insert(m.reference.clone(), Slot::Datum(i));
-            }
+            self.lay_datums(model);
         }
         self.poses = model.poses;
         self.id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
         if cfg!(debug_assertions) {
-            let fresh = Picker::of(model, false);
-            let mine: Vec<_> = self
-                .bodies
-                .iter()
-                .map(|b| (&b.key, b.pose, b.lo, b.hi))
-                .collect();
-            let theirs: Vec<_> = fresh
-                .bodies
-                .iter()
-                .map(|b| (&b.key, b.pose, b.lo, b.hi))
-                .collect();
-            assert_eq!(mine, theirs, "a re-posed picker differs from a fresh one");
+            self.check_fresh(model, "a re-posed picker");
         }
+    }
+
+    /// Panics, naming `what` this one is, when a new picker of `model`
+    /// would hold other bodies: what debug builds check.
+    pub fn check_fresh(&self, model: &Model, what: &str) {
+        let fresh = Picker::of(model, false);
+        let held = |p: &Picker| -> Vec<_> {
+            let of = |b: &Body| (b.key.clone(), b.pose, b.lo, b.hi, b.sheet, b.tint);
+            p.bodies.iter().map(of).collect()
+        };
+        assert!(
+            held(self) == held(&fresh),
+            "{what} differs from a fresh one"
+        );
     }
 
     /// The same, every body scanned as before the trees: what tests
@@ -1186,12 +1456,18 @@ impl Picker {
         self.id
     }
 
-    /// The same, finding its meshes' trees in `trees` and keeping the
-    /// ones it builds there: the window's, which outlive its pickers.
+    /// The same, finding its meshes' trees in `trees`, which builds the
+    /// ones it lacks on a thread of its own ([`MeshTrees::build`]): the
+    /// window's, which outlive its pickers.
     pub fn with_trees(mut self, trees: &MeshTrees) -> Picker {
         self.trees = trees.clone();
         self.trees.build(self.bodies.iter().map(|b| &b.mesh));
         self
+    }
+
+    /// Its meshes' trees.
+    pub fn trees(&self) -> &MeshTrees {
+        &self.trees
     }
 
     /// The same, with the datums, paths and helices `model` draws when
@@ -1199,10 +1475,7 @@ impl Picker {
     /// sketches ([`crate::core::datums::marks`]).
     pub fn with_datums(mut self, model: &Model, on: bool) -> Picker {
         if on {
-            self.marks = crate::core::datums::marks(model, self.bounds());
-            for (i, m) in self.marks.iter().enumerate() {
-                self.index.insert(m.reference.clone(), Slot::Datum(i));
-            }
+            self.lay_datums(model);
         }
         self
     }
@@ -1309,7 +1582,7 @@ impl Picker {
             return None;
         }
         let name = u128::from_str_radix(name, 16).ok()?.to_be_bytes();
-        let i = *self.by_key.get(&(part.to_owned(), solid.to_owned()))?;
+        let i = self.at(&(part.to_owned(), solid.to_owned()))?;
         let m = self.bodies[i].mesh();
         let found = |kind, j: Option<usize>| j.map(|j| Slot::Body(i, kind, j));
         found(
@@ -1377,9 +1650,8 @@ impl Picker {
     /// One body's mesh, as picking reads it, and where it is, found by
     /// its key (#1505).
     pub fn body_mesh(&self, key: &BodyKey) -> Option<(&Arc<WireBody>, Pose)> {
-        self.by_key
-            .get(key)
-            .map(|i| (&self.bodies[*i].mesh, self.bodies[*i].pose))
+        self.at(key)
+            .map(|i| (&self.bodies[i].mesh, self.bodies[i].pose))
     }
 
     /// Every body's mesh, as picking reads it, and where it is, in the
@@ -1449,14 +1721,13 @@ impl Picker {
 
     /// The faces of a body, by index: to paint it whole.
     pub fn faces(&self, key: &BodyKey) -> usize {
-        self.by_key
-            .get(key)
-            .map_or(0, |i| self.bodies[*i].mesh().faces.len())
+        self.at(key)
+            .map_or(0, |i| self.bodies[i].mesh().faces.len())
     }
 
     /// The box around one body, or one sketch.
     pub fn body_bounds(&self, key: &BodyKey) -> Option<([f64; 3], [f64; 3])> {
-        match self.by_key.get(key).map(|i| &self.bodies[*i]) {
+        match self.at(key).map(|i| &self.bodies[i]) {
             Some(b) => Some((b.lo, b.hi)),
             None => bounds(self.points(Some(key))),
         }
@@ -1611,7 +1882,9 @@ impl Picker {
     /// The nearest face along the ray `o + t d` that the section planes
     /// keep: its `t`, name and body, and whether the ray meets its front.
     /// A cap is none of them: its `t`, no name and its body
-    /// ([`Picker::cap_along`]), as is a back face nearest. Each body is hit
+    /// ([`Picker::cap_along`]), as is a back face nearest. The bodies are
+    /// met from the front, those behind the nearest hit left out
+    /// ([`Tree::nearest`]). Each body is hit
     /// in its own frame, the ray taken there: a rigid move keeps `t`. Within a body, its
     /// mesh's triangle tree ([`MeshTree`]) visits only the triangles
     /// whose boxes the ray meets before the nearest hit so far. Among
@@ -1631,9 +1904,15 @@ impl Picker {
         let mut face: Option<(f64, usize, usize, usize, bool)> = None;
         let nearest = Cell::new(f64::INFINITY);
         let mut tested = 0u64;
-        self.tree.along(o, d, |i| {
+        let visit = |i: usize| {
             let b = &self.bodies[i];
-            if !ray_box(o, d, b.lo, b.hi) || !self.is_among(among, i) {
+            BOXES.with(|c| c.set(c.get() + 1));
+            // One that begins behind the nearest hit has none nearer.
+            let (lo, hi) = padded((b.lo, b.hi));
+            if !ray_box(o, d, b.lo, b.hi)
+                || ray_enters(o, d, lo, hi).is_none_or(|t| t > nearest.get())
+                || !self.is_among(among, i)
+            {
                 return;
             }
             // A sheet has no inside, and glass is cut with no cap: their
@@ -1686,7 +1965,11 @@ impl Picker {
                     }
                 }
             }
-        });
+        };
+        match among {
+            Among::Body(i) => [i].into_iter().for_each(visit),
+            _ => self.tree.nearest(o, d, || nearest.get(), visit),
+        }
         TRIANGLE_TESTS.with(|c| c.set(c.get() + tested));
         face.map(|(t, i, j, _, front)| {
             let b = &self.bodies[i];
@@ -1694,37 +1977,31 @@ impl Picker {
         })
     }
 
-    /// Whether the mouse at `px` is within reach of what the box `lo`,
-    /// `hi` (in the frame `pose` places, if any) may show on screen: its
-    /// corners, projected, grown by the reach. A box partly behind the
-    /// eye is always.
-    fn box_within_reach(
+    /// How far on screen the mouse at `px` is at least from anything in the
+    /// box `lo`, `hi` (in the frame `pose` places, if any): from the box
+    /// around its corners, projected, less a hair for rounding. Nothing for
+    /// a box partly behind the eye.
+    fn box_gap(
         (lo, hi): Aabb,
         pose: Option<&Pose>,
         screen: impl Fn([f64; 3]) -> Option<[f64; 2]>,
         px: [f64; 2],
-    ) -> bool {
+    ) -> f64 {
         let mut slo = [f64::INFINITY; 2];
         let mut shi = [f64::NEG_INFINITY; 2];
         for c in 0..8 {
             let p = [0, 1, 2].map(|k| if c >> k & 1 == 0 { lo[k] } else { hi[k] });
             let p = pose.map_or(p, |pose| pose.apply(p));
             let Some(s) = screen(p) else {
-                return true;
+                return 0.0;
             };
             for k in 0..2 {
                 slo[k] = slo[k].min(s[k]);
                 shi[k] = shi[k].max(s[k]);
             }
         }
-        let r = VERTEX_REACH.max(EDGE_REACH);
-        (0..2).all(|k| px[k] >= slo[k] - r && px[k] <= shi[k] + r)
-    }
-
-    /// Whether the mouse at `px` is within reach of what body `b` may
-    /// show on screen.
-    fn within_reach(b: &Body, screen: impl Fn([f64; 3]) -> Option<[f64; 2]>, px: [f64; 2]) -> bool {
-        Picker::box_within_reach((b.lo, b.hi), None, screen, px)
+        let [x, y] = [0, 1].map(|k| (slo[k] - px[k]).max(px[k] - shi[k]).max(0.0));
+        ((x * x + y * y).sqrt() - 1e-6).max(0.0)
     }
 
     /// Whether a face hides `p` from the eye (or it is behind the eye):
@@ -1762,7 +2039,6 @@ impl Picker {
         }
         let (t, m) = best?;
         Some(Near {
-            px: 0.0,
             point: [0, 1, 2].map(|k| o[k] + d[k] * t),
             entity: String::new(),
             key: (m.part.clone(), m.feature.clone()),
@@ -1778,7 +2054,7 @@ impl Picker {
     /// The points and curves within reach of `px` that `filter` allows,
     /// each with where on screen it is nearest the mouse: vertices and
     /// sketch points, then edges and sketch curves. Visible or not; of the
-    /// bodies, only those `among`.
+    /// bodies, only those `among`, in the picker's order.
     fn near(
         &self,
         pr: &Projector,
@@ -1787,39 +2063,119 @@ impl Picker {
         filter: Filter,
         among: Among,
     ) -> (Candidates, Candidates) {
+        let of = |curves| {
+            let mut found = self.found(pr, size, px, filter, among, curves, usize::MAX);
+            found.kept.sort_by_key(|f| f.of);
+            self.named(found, curves)
+        };
+        (of(false), of(true))
+    }
+
+    /// The first `most` of [`Picker::near`]'s points, or of its curves, by
+    /// how far from the mouse they are, among equals in its order: what it
+    /// would give sorted and cut short. Once it holds so many, nothing
+    /// further than the last of them is looked at (#2537): along a dense
+    /// assembly thousands of edges lie within reach, each behind another,
+    /// and only the nearest [`VISIBLE_TRIES`] are ever tried.
+    fn nearest_of(
+        &self,
+        pr: &Projector,
+        size: [f64; 2],
+        px: [f64; 2],
+        filter: Filter,
+        among: Among,
+        curves: bool,
+    ) -> Candidates {
+        let mut found = self.found(pr, size, px, filter, among, curves, VISIBLE_TRIES);
+        found.cut();
+        found.kept.sort_by(Found::cmp);
+        self.named(found, curves)
+    }
+
+    /// What was `found`, in its order, by its name.
+    fn named(&self, found: Founds, curves: bool) -> Candidates {
+        let (bodies, sketches) = (self.bodies.len(), self.sketches.len());
+        let name = |(i, j): (usize, usize)| {
+            if i < bodies {
+                let b = &self.bodies[i];
+                let (name, kind) = if curves {
+                    (&b.mesh().edges[j].0, EntityKind::Edge)
+                } else {
+                    (&b.mesh().vertices[j].0, EntityKind::Vertex)
+                };
+                return (name_hex(name), b.key.clone(), Target::Body(kind));
+            }
+            if i < bodies + sketches {
+                let (key, d) = &self.sketches[i - bodies];
+                let (entity, kind) = if curves {
+                    (&d.curves[j].entity, Target::Sketch(d.curves[j].ty))
+                } else {
+                    (&d.dots[j].entity, Target::Sketch("point"))
+                };
+                return (entity.clone(), key.clone(), kind);
+            }
+            let m = &self.marks[i - bodies - sketches];
+            let key = (m.part.clone(), m.feature.clone());
+            (String::new(), key, Target::Datum(m.kind))
+        };
+        (found.kept.into_iter())
+            .map(|f| {
+                let (entity, key, kind) = name(f.of);
+                let n = Near {
+                    point: f.point,
+                    entity,
+                    key,
+                    kind,
+                };
+                (n, f.at)
+            })
+            .collect()
+    }
+
+    /// The points within reach of `px`, or the curves, of [`Picker::near`]:
+    /// at least the nearest `most` of them.
+    #[allow(clippy::too_many_arguments)]
+    fn found(
+        &self,
+        pr: &Projector,
+        size: [f64; 2],
+        px: [f64; 2],
+        filter: Filter,
+        among: Among,
+        curves: bool,
+        most: usize,
+    ) -> Founds {
+        let mut found = Founds {
+            kept: Vec::new(),
+            reach: if curves { EDGE_REACH } else { VERTEX_REACH },
+            most,
+        };
+        let view = pr.cull();
         let screen = |p: [f64; 3]| {
-            pr.ndc(p)
+            view.ndc(p)
                 .map(|n| [(n[0] + 1.0) / 2.0 * size[0], (1.0 - n[1]) / 2.0 * size[1]])
         };
         let (_, _, forward) = pr.camera.basis();
         let depth = |p: [f64; 3]| dot(sub(p, pr.camera.eye), forward);
         // A point within reach of the mouse.
-        let point_near = |p: [f64; 3], entity: String, key: &BodyKey, kind: Target| {
+        let point_near = |p: [f64; 3], of: (usize, usize), reach: f64| {
             if self.cut_away(p) {
                 return None;
             }
-            let s = screen(p)?;
-            let (dx, dy) = (s[0] - px[0], s[1] - px[1]);
-            let dist = (dx * dx + dy * dy).sqrt();
-            (dist <= VERTEX_REACH).then(|| {
-                let n = Near {
-                    px: dist,
-                    point: p,
-                    entity,
-                    key: key.clone(),
-                    kind,
-                };
-                (n, s)
-            })
+            let at = screen(p)?;
+            let (dx, dy) = (at[0] - px[0], at[1] - px[1]);
+            let px = (dx * dx + dy * dy).sqrt();
+            let point = p;
+            (px <= reach).then_some(Found { px, point, at, of })
         };
         // A segment `a`..`c` within reach of the mouse: how far, the
         // point along it under that pixel, and where on screen.
-        let segment_near = |a: [f64; 3], c: [f64; 3]| {
+        let segment_near = |a: [f64; 3], c: [f64; 3], of: (usize, usize), reach: f64| {
             let (Some(sa), Some(sc)) = (screen(a), screen(c)) else {
                 return None;
             };
             let (dist, s) = to_segment(px, sa, sc);
-            if dist > EDGE_REACH {
+            if dist > reach {
                 return None;
             }
             // The point along the curve under that pixel. In
@@ -1832,125 +2188,153 @@ impl Picker {
                 }
                 ryucad::view::Projection::Orthographic { .. } => s,
             };
-            let p = [0, 1, 2].map(|k| a[k] + (c[k] - a[k]) * t);
-            if self.cut_away(p) {
+            let point = [0, 1, 2].map(|k| a[k] + (c[k] - a[k]) * t);
+            if self.cut_away(point) {
                 return None;
             }
-            let at_s = [sa[0] + (sc[0] - sa[0]) * s, sa[1] + (sc[1] - sa[1]) * s];
-            Some((dist, p, at_s))
-        };
-        let near_of = |(dist, p, at_s): SegmentNear, entity: &str, key: &BodyKey, kind: Target| {
-            let n = Near {
-                px: dist,
-                point: p,
-                entity: entity.to_owned(),
-                key: key.clone(),
-                kind,
-            };
-            (n, at_s)
+            let at = [sa[0] + (sc[0] - sa[0]) * s, sa[1] + (sc[1] - sa[1]) * s];
+            let px = dist;
+            Some(Found { px, point, at, of })
         };
         // A polyline's nearest segment within reach of the mouse: the
         // first of the nearest.
-        let curve_near = |ps: &[[f64; 3]], entity: &str, key: &BodyKey, kind: Target| {
-            let mut best: Option<SegmentNear> = None;
+        let curve_near = |ps: &[[f64; 3]], of: (usize, usize), reach: f64| {
+            let mut best: Option<Found> = None;
             for w in ps.windows(2) {
-                if let Some(n) = segment_near(w[0], w[1])
-                    && best.is_none_or(|b| n.0 < b.0)
+                if let Some(n) = segment_near(w[0], w[1], of, reach)
+                    && best.as_ref().is_none_or(|b| n.px < b.px)
                 {
                     best = Some(n);
                 }
             }
-            best.map(|n| near_of(n, entity, key, kind))
+            best
         };
-        let mut points: Candidates = Vec::new();
-        let mut curves: Candidates = Vec::new();
-        for (i, b) in self.bodies.iter().enumerate() {
-            if !self.is_among(among, i) || !Picker::within_reach(b, screen, px) {
-                continue;
+        // Only the tree's nodes whose boxes come within reach (#2537): what
+        // is in a box shows within what the box does. The nearest boxes
+        // first, so that the reach soon closes in.
+        let first = found.reach;
+        let gap = |b: Aabb, pose: Option<&Pose>| Picker::box_gap(b, pose, screen, px);
+        let wanted = if curves {
+            filter.edges
+        } else {
+            filter.vertices
+        };
+        let mut bodies: Vec<(f64, usize)> = match among {
+            _ if !wanted => Vec::new(),
+            Among::Body(i) => vec![(0.0, i)],
+            _ => (self
+                .tree
+                .within(|b| gap(padded(b), None) <= first)
+                .into_iter())
+            .filter(|i| self.is_among(among, *i))
+            .map(|i| {
+                BOXES.with(|c| c.set(c.get() + 1));
+                (gap((self.bodies[i].lo, self.bodies[i].hi), None), i)
+            })
+            .collect(),
+        };
+        bodies.sort_unstable_by(|a, b| a.0.total_cmp(&b.0).then(a.1.cmp(&b.1)));
+        for (away, i) in bodies {
+            if away > found.reach {
+                break;
             }
+            let b = &self.bodies[i];
             let m = b.mesh();
             let tree = b.tree(&self.trees);
-            // Only the tree's nodes whose boxes come within reach.
-            let reach = |lo, hi| Picker::box_within_reach((lo, hi), Some(&b.pose), screen, px);
-            if filter.vertices {
-                let vertex = Target::Body(EntityKind::Vertex);
-                let mut ids: Vec<u32> = Vec::new();
-                match tree {
-                    Some(t) => t.vertices.visit(reach, |v| ids.push(v)),
-                    None => ids.extend(0..m.vertices.len() as u32),
-                }
-                ids.sort_unstable();
-                for v in ids {
-                    let (name, i) = &m.vertices[v as usize];
-                    points.extend(point_near(b.at(*i), name_hex(name), &b.key, vertex));
-                }
-            }
-            if filter.edges {
-                let edge = Target::Body(EntityKind::Edge);
+            if !curves {
+                let point = |v: usize, reach| point_near(b.at(m.vertices[v].1), (i, v), reach);
                 match tree {
                     Some(t) => {
-                        // Each edge's nearest segment, the first of equals.
-                        let mut best: Vec<(u32, u32, SegmentNear)> = Vec::new();
-                        t.segments.visit(reach, |s| {
-                            let (e, i) = t.segment_of[s as usize];
-                            let ps = &m.edges[e as usize].1;
-                            let (a, c) = (ps[i as usize], ps[i as usize + 1]);
-                            if let Some(n) = segment_near(b.at(a), b.at(c)) {
-                                best.push((e, i, n));
-                            }
-                        });
-                        best.sort_by(|x, y| {
-                            x.0.cmp(&y.0)
-                                .then(x.2.0.total_cmp(&y.2.0))
-                                .then(x.1.cmp(&y.1))
-                        });
-                        best.dedup_by_key(|x| x.0);
-                        for (e, _, n) in best {
-                            let name = name_hex(&m.edges[e as usize].0);
-                            curves.push(near_of(n, &name, &b.key, edge));
-                        }
+                        let all = Cell::new(found.reach);
+                        t.vertices.visit(
+                            |lo, hi| gap((lo, hi), Some(&b.pose)) <= all.get(),
+                            |v| {
+                                if let Some(f) = point(v as usize, found.reach) {
+                                    found.take(f);
+                                    all.set(found.reach);
+                                }
+                            },
+                        );
                     }
-                    None => {
-                        for (name, ps) in &m.edges {
-                            let ps: Vec<[f64; 3]> = ps.iter().map(|p| b.at(*p)).collect();
-                            curves.extend(curve_near(&ps, &name_hex(name), &b.key, edge));
+                    None => (0..m.vertices.len()).for_each(|v| {
+                        if let Some(f) = point(v, found.reach) {
+                            found.take(f);
+                        }
+                    }),
+                }
+                continue;
+            }
+            match tree {
+                Some(t) => {
+                    // Each edge's nearest segment, the first of equals.
+                    let mut best: Vec<(u32, Found)> = Vec::new();
+                    t.segments.visit(
+                        |lo, hi| gap((lo, hi), Some(&b.pose)) <= found.reach,
+                        |s| {
+                            let (e, k) = t.segment_of[s as usize];
+                            let ps = &m.edges[e as usize].1;
+                            let (a, c) = (ps[k as usize], ps[k as usize + 1]);
+                            let of = (i, e as usize);
+                            if let Some(n) = segment_near(b.at(a), b.at(c), of, found.reach) {
+                                best.push((k, n));
+                            }
+                        },
+                    );
+                    best.sort_by(|x, y| {
+                        (x.1.of.cmp(&y.1.of))
+                            .then(x.1.px.total_cmp(&y.1.px))
+                            .then(x.0.cmp(&y.0))
+                    });
+                    best.dedup_by_key(|x| x.1.of);
+                    best.into_iter().for_each(|(_, f)| found.take(f));
+                }
+                None => {
+                    for (e, (_, ps)) in m.edges.iter().enumerate() {
+                        let ps: Vec<[f64; 3]> = ps.iter().map(|p| b.at(*p)).collect();
+                        if let Some(f) = curve_near(&ps, (i, e), found.reach) {
+                            found.take(f);
                         }
                     }
                 }
             }
         }
         if filter.sketches {
-            for (key, d) in &self.sketches {
-                for p in &d.dots {
-                    points.extend(point_near(
-                        p.at,
-                        p.entity.clone(),
-                        key,
-                        Target::Sketch("point"),
-                    ));
-                }
-                for c in &d.curves {
-                    curves.extend(curve_near(&c.points, &c.entity, key, Target::Sketch(c.ty)));
+            for (i, (_, d)) in self.sketches.iter().enumerate() {
+                let i = self.bodies.len() + i;
+                if curves {
+                    for (j, c) in d.curves.iter().enumerate() {
+                        let f = curve_near(&c.points, (i, j), found.reach);
+                        f.into_iter().for_each(|f| found.take(f));
+                    }
+                } else {
+                    for (j, p) in d.dots.iter().enumerate() {
+                        let f = point_near(p.at, (i, j), found.reach);
+                        f.into_iter().for_each(|f| found.take(f));
+                    }
                 }
             }
         }
         // A point datum as a vertex, every datum's, path's and helix's
         // lines (a plane's outline) as edges.
         if filter.datums {
-            for m in &self.marks {
-                let key = (m.part.clone(), m.feature.clone());
-                let kind = Target::Datum(m.kind);
+            for (i, m) in self.marks.iter().enumerate() {
+                let i = self.bodies.len() + self.sketches.len() + i;
                 match m.dot {
-                    Some(q) => points.extend(point_near(q, String::new(), &key, kind)),
-                    None => {
-                        for (ps, _) in &m.lines {
-                            curves.extend(curve_near(ps, "", &key, kind));
+                    Some(q) if !curves => {
+                        let f = point_near(q, (i, 0), found.reach);
+                        f.into_iter().for_each(|f| found.take(f));
+                    }
+                    None if curves => {
+                        for (j, (ps, _)) in m.lines.iter().enumerate() {
+                            let f = curve_near(ps, (i, j), found.reach);
+                            f.into_iter().for_each(|f| found.take(f));
                         }
                     }
+                    _ => {}
                 }
             }
         }
-        (points, curves)
+        found
     }
 
     /// What is under `px` among the kinds `filter` allows: within reach,
@@ -1998,7 +2382,7 @@ impl Picker {
 
     /// Whether it picks from `body`: one hidden or gone it doesn't.
     pub fn has(&self, body: &BodyKey) -> bool {
-        self.by_key.contains_key(body)
+        self.at(body).is_some()
     }
 
     /// What a pick takes of `body` alone, as if no other were there: a
@@ -2011,7 +2395,7 @@ impl Picker {
         filter: Filter,
         body: &BodyKey,
     ) -> Option<Hit> {
-        let i = *self.by_key.get(body)?;
+        let i = self.at(body)?;
         self.pick_among(pr, size, px, filter, Among::Body(i))
     }
 
@@ -2156,23 +2540,15 @@ impl Picker {
                 depth(p) <= f + 1e-3 * f.abs().max(pr.camera.distance())
             })
         };
-        let (points, curves) = self.near(pr, size, px, filter, among);
-        // Points and curves within reach, nearest first; the first visible
-        // one wins.
+        // Points, then curves, within reach, nearest first; the first
+        // visible one wins.
         // Only the nearest [`VISIBLE_TRIES`] are tried (#1514): past
         // them, the face under the pointer.
-        let first_visible = |mut v: Candidates| {
-            v.sort_by(|a, b| a.0.px.total_cmp(&b.0.px));
-            v.into_iter()
-                .take(VISIBLE_TRIES)
-                .find(|(n, s)| visible(n.point, *s))
-                .map(|(n, _)| n)
-        };
-        if let Some(p) = first_visible(points) {
-            return Some(p.hit(None));
-        }
-        if let Some(c) = first_visible(curves) {
-            return Some(c.hit(None));
+        for curves in [false, true] {
+            let near = self.nearest_of(pr, size, px, filter, among, curves);
+            if let Some((n, _)) = (near.into_iter()).find(|(n, s)| visible(n.point, *s)) {
+                return Some(n.hit(None));
+            }
         }
         // Inside a datum plane's square, where no face is under the
         // pointer: a plane never takes a face's click, a see-through
@@ -2193,7 +2569,6 @@ impl Picker {
         {
             let point = [0, 1, 2].map(|k| o[k] + d[k] * t);
             let near = Near {
-                px: 0.0,
                 point,
                 entity: name,
                 key,
@@ -2208,7 +2583,6 @@ impl Picker {
         }
         let point = [0, 1, 2].map(|k| o[k] + d[k] * t);
         let near = Near {
-            px: 0.0,
             point,
             entity: name,
             key,
@@ -2272,7 +2646,6 @@ impl Picker {
             for (t, name, key) in faces {
                 let point = [0, 1, 2].map(|k| o[k] + d[k] * t);
                 let near = Near {
-                    px: 0.0,
                     point,
                     entity: name,
                     key,
@@ -2447,10 +2820,13 @@ mod tests {
         assert_eq!(picker.bounds(), fresh.bounds());
         // A display mesh that comes again supersedes the last: its trees
         // go with the refresh that lets it go, not at the next picker.
+        // The thread of its first trees holds the mesh while it builds.
+        until("built ahead", || picker.trees().waiting() == 0);
         let trees = MeshTrees::default();
         let mut picker = picker.with_trees(&trees);
         drop(fresh);
         assert_eq!(trees.len(), 1, "the display mesh's");
+        until("built ahead", || trees.waiting() == 0);
         assert!(model.take_level(at(Quality::Normal, 3.0), Quality::Normal));
         picker.refresh(&model);
         assert_eq!(trees.len(), 1, "the new display mesh's alone");
@@ -3664,6 +4040,15 @@ mod tests {
         assert!(Items::new(&[]).nodes.is_empty());
     }
 
+    /// Waits for another thread's work, which takes a moment.
+    fn until(what: &str, done: impl Fn() -> bool) {
+        let start = std::time::Instant::now();
+        while !done() {
+            assert!(start.elapsed().as_secs() < 60, "{what}: not in a minute");
+            std::thread::yield_now();
+        }
+    }
+
     #[test]
     fn trees_outlive_pickers_and_go_with_their_meshes() {
         let mut model = model_of(soup(4, 50));
@@ -3681,6 +4066,7 @@ mod tests {
         a.pick(&pr, [300.0, 300.0], [150.0, 150.0]);
         b.pick(&pr, [300.0, 300.0], [150.0, 150.0]);
         assert_eq!(trees.len(), 1, "one mesh, one tree, built once");
+        until("built ahead", || trees.waiting() == 0);
         drop((a, b));
         trees.prune();
         assert_eq!(trees.len(), 1, "the model still holds the mesh");
@@ -3786,5 +4172,372 @@ mod tests {
         assert_eq!(picks(), before + 1);
         assert_eq!(picker.pick_check(&pr, size, px, Filter::default()), hit);
         assert_eq!(picks(), before + 1, "a check is no pick");
+    }
+
+    #[test]
+    fn trees_are_built_by_another_thread_and_a_pick_needs_none_ready() {
+        // #2474: however few trees are ready, a pick says the same, and
+        // once they are this thread has built none.
+        let mut model = Model::default();
+        for part in 0..40u8 {
+            let id = format!("p{part}");
+            model.parts.insert(
+                id.clone(),
+                crate::core::model::Part::from_report(&serde_json::json!({"part": id})),
+            );
+            let body = WireBody {
+                feature: "f".into(),
+                hash: format!("h{part}"),
+                mesh: Ok(soup(u64::from(part) + 1, 60)),
+            };
+            (model.meshes).insert((format!("p{part}"), "f".into()), Arc::new(body));
+        }
+        let camera = view::frame(
+            [0.0; 3],
+            [1.0; 3],
+            StandardView::Iso,
+            view::DEFAULT_PROJECTION,
+        );
+        let pr = Projector::new(&camera, 1.0, [0.5; 3], 0.9);
+        let size = [300.0, 300.0];
+        let scan = Picker::new(&model).scanning();
+        let mut r = seeded(3);
+        let pixels: Vec<[f64; 2]> = (0..20).map(|_| [r() * 300.0, r() * 300.0]).collect();
+        let want: Vec<_> = pixels.iter().map(|px| scan.pick(&pr, size, *px)).collect();
+        assert!(want.iter().flatten().count() > 5);
+        // At once, with whatever is ready; the picks may build some here.
+        let trees = MeshTrees::default();
+        let picker = Picker::new(&model).with_trees(&trees);
+        let got: Vec<_> = pixels
+            .iter()
+            .map(|px| picker.pick(&pr, size, *px))
+            .collect();
+        assert_eq!(got, want);
+        // And none here when nothing is asked before they are ready.
+        let before = trees_built();
+        let trees = MeshTrees::default();
+        let picker = Picker::new(&model).with_trees(&trees);
+        assert_eq!(trees.len(), 40);
+        until("every tree", || trees.waiting() == 0);
+        let got: Vec<_> = pixels
+            .iter()
+            .map(|px| picker.pick(&pr, size, *px))
+            .collect();
+        assert_eq!(got, want);
+        assert_eq!(trees_built(), before, "built by the thread that picks");
+    }
+
+    /// `n`³ cubes face to face, every seventh twice in the same place.
+    fn blocks(n: usize) -> Picker {
+        use serde_json::json;
+        let mut occurrences = Vec::new();
+        for i in 0..n * n * n {
+            let at = [i % n, i / n % n, i / n / n].map(|k| k as f64 * 0.01);
+            for twin in 0..=usize::from(i % 7 == 0) {
+                occurrences.push(json!({"path": format!("c{i}x{twin}"), "part": "cube",
+                    "solids": [{"solid": "s", "hash": "h"}],
+                    "pose": {"origin_m": at, "z": [0, 0, 1], "x": [1, 0, 0]}}));
+            }
+        }
+        let mut model = Model::default();
+        let want = model.apply_part(&json!({"part": "row", "revision": "r", "kind": "assembly",
+            "features": [], "solids": [], "occurrences": occurrences}));
+        model.ask(want);
+        let mut mesh = cube_mesh();
+        mesh.vertices = (0..8).map(|i| ([i as u8 + 10; 16], i)).collect();
+        mesh.edges = [(0, 1), (1, 3), (3, 7), (7, 5), (4, 0), (2, 6)]
+            .iter()
+            .enumerate()
+            .map(|(i, (a, b))| ([i as u8 + 20; 16], vec![*a, *b]))
+            .collect();
+        let body = WireBody {
+            feature: "c0x0/s".into(),
+            hash: "h".into(),
+            mesh: Ok(mesh),
+        };
+        assert!(model.take_mesh("row", body));
+        Picker::new(&model)
+    }
+
+    /// Looking at `blocks(n)` from `view`.
+    fn blocks_seen(
+        n: usize,
+        view: StandardView,
+        projection: ryucad::view::Projection,
+    ) -> Projector {
+        let s = n as f64 * 0.01;
+        let camera = view::frame([0.0; 3], [s; 3], view, projection);
+        Projector::new(&camera, 1.0, [s / 2.0; 3], s)
+    }
+
+    #[test]
+    fn bodies_that_come_in_batches_pick_as_all_at_once() {
+        // #2474: 300 bodies of 100 different meshes, which come in any
+        // order, some without a mesh; blocks that touch, so that picks
+        // meet many at one distance, and their order decides.
+        use serde_json::json;
+        let occurrences: Vec<_> = (0..300)
+            .map(|i| {
+                let at = [i % 7, i / 7 % 7, i / 49].map(|k| k as f64 * 0.01);
+                json!({"path": format!("c{i}"), "part": "cube",
+                    "solids": [{"solid": "s", "hash": format!("h{}", i * 7 % 100)}],
+                    "pose": {"origin_m": at, "z": [0, 0, 1], "x": [1, 0, 0]}})
+            })
+            .collect();
+        let report = json!({"part": "row", "revision": "r", "kind": "assembly",
+            "features": [], "solids": [], "occurrences": occurrences});
+        let mut r = seeded(11);
+        for round in 0..4 {
+            let mut model = Model::default();
+            let want = model.apply_part(&report);
+            model.ask(want);
+            model.hidden.insert("row/c9".into());
+            let mut left: Vec<usize> = (0..100).collect();
+            let mut picker = Picker::new(&model);
+            let mut trees = 0;
+            while !left.is_empty() {
+                // One at a time at first, then many.
+                let n = (r() * [3.0, 10.0, 30.0, 120.0][round]) as usize + 1;
+                for _ in 0..n.min(left.len()) {
+                    let h = left.swap_remove((r() * left.len() as f64) as usize);
+                    let mesh = if h == 42 {
+                        Err(json!({"code": "mesh.failed", "message": "none"}))
+                    } else {
+                        Ok(cube_mesh())
+                    };
+                    assert!(model.take_mesh(
+                        "row",
+                        WireBody {
+                            feature: format!("c{}/s", h * 43 % 100),
+                            hash: format!("h{h}"),
+                            mesh,
+                        }
+                    ));
+                }
+                assert!(picker.stale(&model));
+                assert!(picker.take_arrived(&model, true), "only meshes came");
+                assert!(!picker.stale(&model));
+                picker.check_fresh(&model, "a picker that took what came");
+                trees = trees.max(picker.tree.roots.len());
+                let fresh = Picker::new(&model);
+                assert_eq!(picker.bounds(), fresh.bounds());
+                for view in [StandardView::Iso, StandardView::Top] {
+                    let pr = blocks_seen(7, view, view::DEFAULT_PROJECTION);
+                    let size = [300.0, 300.0];
+                    for _ in 0..40 {
+                        let px = [r() * size[0], r() * size[1]];
+                        assert_eq!(picker.pick(&pr, size, px), fresh.pick(&pr, size, px));
+                        assert_eq!(
+                            picker.bodies_under(&pr, size, px),
+                            fresh.bodies_under(&pr, size, px)
+                        );
+                    }
+                }
+            }
+            // Few trees, however many batches.
+            assert!((1..=8).contains(&trees), "{trees}");
+            assert_eq!(picker.len(), 300 - 3 - 1);
+            let every: usize = (picker.tree.nodes.iter())
+                .map(|n| match &n.kind {
+                    NodeKind::Leaf(ids) => ids.len(),
+                    NodeKind::Split(..) => 0,
+                })
+                .sum();
+            assert_eq!(every, picker.len());
+            // A body coming again, or anything else, makes a new one.
+            let again = |model: &mut Model| {
+                model.take_mesh(
+                    "row",
+                    WireBody {
+                        feature: "c43/s".into(),
+                        hash: "h1".into(),
+                        mesh: Ok(cube_mesh()),
+                    },
+                )
+            };
+            assert!(again(&mut model));
+            assert!(!picker.take_arrived(&model, true));
+            let mut picker = Picker::new(&model);
+            model.generation += 1;
+            assert!(!picker.take_arrived(&model, true));
+            assert!(again(&mut model));
+            assert!(!picker.take_arrived(&model, true));
+        }
+    }
+
+    #[test]
+    fn leaving_bodies_out_changes_no_answer() {
+        // Against every body asked alone (#2537): the face along a ray,
+        // where touching and doubled faces are met at one distance, and
+        // what is near the pointer, in its order; whole, then cut.
+        let mut picker = blocks(6);
+        let plane = ryucad::section::Plane {
+            normal: [1.0, 0.0, 0.0],
+            origin_m: [0.033, 0.0, 0.0],
+        };
+        let size = [300.0, 300.0];
+        let mut r = seeded(5);
+        for cut in [vec![], vec![plane]] {
+            picker.cut = cut;
+            let (mut met, mut close) = (0, 0);
+            for view in [
+                StandardView::Iso,
+                StandardView::Top,
+                StandardView::Front,
+                StandardView::Right,
+            ] {
+                for projection in [
+                    view::DEFAULT_PROJECTION,
+                    ryucad::view::Projection::Orthographic { height: 0.08 },
+                ] {
+                    let pr = blocks_seen(6, view, projection);
+                    for _ in 0..25 {
+                        let px = [r() * size[0], r() * size[1]];
+                        let (o, d) = pr.ray(to_ndc(px, size));
+                        let alone: Vec<_> = (0..picker.bodies.len())
+                            .filter_map(|i| picker.face_along(o, d, Among::Body(i)))
+                            .collect();
+                        // The first cap, or the first of the nearest.
+                        let want = alone
+                            .iter()
+                            .find(|f| f.1.is_empty())
+                            .or_else(|| alone.iter().reduce(|a, b| if b.0 < a.0 { b } else { a }));
+                        assert_eq!(picker.face_along(o, d, Among::Every).as_ref(), want);
+                        met += alone.len();
+                        let of = |among| {
+                            let (p, c) = picker.near(&pr, size, px, Filter::default(), among);
+                            [p, c].map(|l| {
+                                (l.into_iter())
+                                    .map(|(n, s)| (n.key, n.entity, n.point, s))
+                                    .collect::<Vec<_>>()
+                            })
+                        };
+                        let mut want = [vec![], vec![]];
+                        for i in 0..picker.bodies.len() {
+                            let one = of(Among::Body(i));
+                            want.iter_mut().zip(one).for_each(|(w, o)| w.extend(o));
+                        }
+                        let all = of(Among::Every);
+                        close += all[0].len() + all[1].len();
+                        assert_eq!(all, want);
+                    }
+                }
+            }
+            assert!(met > 300 && close > 500, "{met} {close}");
+        }
+    }
+
+    #[test]
+    fn what_is_tried_is_the_nearest_of_all_that_is_near() {
+        // #2537: what a pick tries is what the whole list, sorted, begins
+        // with, in views so small that hundreds lie within reach, many at
+        // one distance (each block of a row behind another); whole, then cut.
+        let mut picker = blocks(6);
+        let plane = ryucad::section::Plane {
+            normal: [1.0, 0.0, 0.0],
+            origin_m: [0.033, 0.0, 0.0],
+        };
+        let mut r = seeded(6);
+        for cut in [vec![], vec![plane]] {
+            picker.cut = cut;
+            let mut more = [0, 0];
+            for view in [StandardView::Iso, StandardView::Top, StandardView::Right] {
+                for projection in [
+                    view::DEFAULT_PROJECTION,
+                    ryucad::view::Projection::Orthographic { height: 0.08 },
+                ] {
+                    let pr = blocks_seen(6, view, projection);
+                    for side in [30.0, 80.0, 200.0] {
+                        for _ in 0..12 {
+                            let size = [side, side];
+                            let px = [r() * side, r() * side];
+                            let every = Filter::default();
+                            let (points, edges) = picker.near(&pr, size, px, every, Among::Every);
+                            for (curves, all) in [(false, points), (true, edges)] {
+                                let of = |v: Candidates| -> Vec<_> {
+                                    (v.into_iter())
+                                        .map(|(n, s)| (n.key, n.entity, n.point, s))
+                                        .collect()
+                                };
+                                let mut want = of(all);
+                                more[usize::from(curves)] +=
+                                    usize::from(want.len() > 2 * VISIBLE_TRIES);
+                                let away = |s: [f64; 2]| {
+                                    let (x, y) = (s[0] - px[0], s[1] - px[1]);
+                                    (x * x + y * y).sqrt()
+                                };
+                                want.sort_by(|a, b| away(a.3).total_cmp(&away(b.3)));
+                                want.truncate(VISIBLE_TRIES);
+                                let tried =
+                                    picker.nearest_of(&pr, size, px, every, Among::Every, curves);
+                                assert_eq!(of(tried), want);
+                            }
+                        }
+                    }
+                }
+            }
+            assert!(more.iter().all(|m| *m > 20), "{more:?} held many more");
+        }
+    }
+
+    #[test]
+    fn what_is_exactly_as_far_as_the_reach_is_near() {
+        // #2537: the edge of the reach is within it, for the boxes looked
+        // in as for the points and edges themselves.
+        let n = 2;
+        let picker = blocks(n);
+        let flat = ryucad::view::Projection::Orthographic { height: 0.05 };
+        let pr = blocks_seen(n, StandardView::Front, flat);
+        let size = [400.0, 400.0];
+        let view = pr.cull();
+        let screen = |p: [f64; 3]| {
+            let n = view.ndc(p).unwrap();
+            [(n[0] + 1.0) / 2.0 * 400.0, (1.0 - n[1]) / 2.0 * 400.0]
+        };
+        let mut met = [0, 0];
+        // The blocks' left side, with nothing further left of it, seen from
+        // the front; its corners, and half way up between them.
+        for (curves, reach, up) in [(false, VERTEX_REACH, 0.0), (true, EDGE_REACH, 0.005)] {
+            for k in 0..n {
+                let at = screen([0.0, 0.0, k as f64 * 0.01 + up]);
+                for nudge in 0..40 {
+                    // Not every place is a whole reach away in floats.
+                    let px = [at[0] - reach, at[1] + f64::from(nudge) * 1e-9];
+                    let away = |x: f64| {
+                        let d = [at[0] - x, at[1] - px[1]];
+                        (d[0] * d[0] + d[1] * d[1]).sqrt()
+                    };
+                    if (curves || nudge == 0) && at[0] - px[0] == reach && away(px[0]) == reach {
+                        let near = |px| {
+                            let every = Filter::default();
+                            picker
+                                .nearest_of(&pr, size, px, every, Among::Every, curves)
+                                .len()
+                        };
+                        met[usize::from(curves)] += 1;
+                        assert!(near(px) > 0, "at the reach: {curves} {at:?}");
+                        assert_eq!(near([px[0] - 1e-6, px[1]]), 0, "past it: {curves} {at:?}");
+                    }
+                }
+            }
+        }
+        assert!(met.iter().all(|m| *m > 0), "{met:?} were a reach away");
+    }
+
+    #[test]
+    fn a_pick_among_many_bodies_looks_at_few() {
+        let n = 22;
+        let picker = blocks(n);
+        assert!(picker.bodies.len() > 12_000);
+        let size = [900.0, 900.0];
+        for view in [StandardView::Iso, StandardView::Top, StandardView::Right] {
+            let pr = blocks_seen(n, view, view::DEFAULT_PROJECTION);
+            let before = boxes_looked_at();
+            assert!(picker.pick(&pr, size, [450.0, 450.0]).is_some());
+            let looked = boxes_looked_at() - before;
+            // At a corner of the front blocks: 64 rays say what shows, each
+            // down a seam of four stacks.
+            assert!(looked < 8_000, "{looked} boxes from {view:?}");
+        }
     }
 }

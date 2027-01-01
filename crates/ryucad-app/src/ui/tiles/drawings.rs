@@ -16,7 +16,7 @@ use crate::ui::view::View;
 use eframe::egui::{self, Color32, Pos2, Rect, Sense};
 use ryu_app::panel;
 use ryu_app::panel::table::{Act, Action, Cell, Column, Kept, Kind, Line, Table, Tone};
-use ryu_app::sheet::paint;
+use ryu_app::sheet::{on_paper, paint};
 
 /// The findings' lines, kept while they stay the same.
 pub type Lines = Kept<Vec<Finding>>;
@@ -29,13 +29,6 @@ const REACH: f64 = 6.0;
 struct Dragging {
     pick: Pick,
     from: [f64; 2],
-}
-
-/// The accent in a shade seen on white paper: a selection's own text
-/// colour isn't, in high contrast.
-fn on_paper(ui: &egui::Ui) -> Color32 {
-    use ryu_app::style::{ON_BACKGROUND, held, palette, rgb};
-    held(rgb(palette(ui).accent), Color32::WHITE, ON_BACKGROUND)
 }
 
 pub fn drawings(ui: &mut egui::Ui, ws: &mut Workspace, view: &mut View, kept: &mut Lines) {
@@ -478,27 +471,5 @@ mod tests {
         h.run();
         h.get_by_label("dwg_b: dwg_b says what is wrong");
         assert_eq!(h.state().0.selected, None);
-    }
-
-    /// What is chosen is drawn on white paper in every look, high contrast
-    /// ones included.
-    #[test]
-    fn what_is_chosen_is_seen_on_the_paper_in_every_look() {
-        use ryu_app::style::{Contrast, Look, apply, contrast};
-        for look in [Look::Drafting, Look::Graphite, Look::Studio] {
-            for high in [Contrast::Normal, Contrast::High] {
-                for theme in [egui::Theme::Light, egui::Theme::Dark] {
-                    let ctx = egui::Context::default();
-                    apply(&ctx, look, high);
-                    ctx.set_theme(theme);
-                    let mut seen = 0.0;
-                    let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
-                        seen = contrast(on_paper(ui), Color32::WHITE);
-                    });
-                    out.textures_delta.clear();
-                    assert!(seen >= 3.0, "{look:?} {high:?} {theme:?}: {seen}");
-                }
-            }
-        }
     }
 }

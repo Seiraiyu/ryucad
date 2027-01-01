@@ -29,7 +29,7 @@ use ryu_board::geom::{Nm, Point, Rect};
 use crate::tree::{Packed, grown};
 pub use body::{BodyOptions, chords, shell as shell_of};
 use core::{Core, SegP};
-pub use distance::{Distance, distance};
+pub use distance::{Distance, distance, floor};
 
 /// The largest distance a question takes: no two points within the board's
 /// ±2^40 nm are farther apart, so larger thresholds answer alike.

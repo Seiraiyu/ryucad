@@ -22,8 +22,10 @@ pub mod lock;
 pub mod notify;
 pub mod prefs;
 pub mod publish;
+pub mod rerun;
 pub mod rpc;
 pub mod stdio;
+pub mod stopped;
 pub mod timings;
 
 use serde::Serialize;
@@ -313,8 +315,11 @@ pub(crate) mod testing {
             match req.0.as_str() {
                 "panic" => panic!("lost the thread"),
                 "undeclared" => {
-                    let e = ryu_doc::error::Error::new(INTERNAL, "refused");
-                    return Err(e.with("no_such_detail", 1));
+                    // Set whole, past `with`, which would refuse it
+                    // before the answer is written (#2848).
+                    let mut e = ryu_doc::error::Error::new(INTERNAL, "refused");
+                    e.details = json!({"no_such_detail": 1});
+                    return Err(e);
                 }
                 "undeclared_raw" => {
                     return Ok(crate::rpc::Answer {

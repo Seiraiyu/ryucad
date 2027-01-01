@@ -11,8 +11,8 @@
 
 use proptest::prelude::*;
 use ryukei::boolean::{BooleanOp, Tool, ToolKey, boolean};
-use ryukei::check::{check, check_intersections};
-use ryukei::geom::{Frame, Point3, Rigid, UnitVector3, Vector3};
+use ryukei::check::{Fault, check, check_intersections};
+use ryukei::geom::{Frame, Point3, Rigid, Surface, UnitVector3, Vector3};
 use ryukei::math;
 use ryukei::measure::{MassOptions, mass};
 use ryukei::name::OpKey;
@@ -209,6 +209,27 @@ fn a_lid_just_under_a_touch_is_cut_and_joined() {
     }
 }
 
+/// Two bodies booleans made of a cone and a post before they looked at
+/// their own cuts (#2353): the post's lid crosses its own outline, `check`
+/// passes them, and no two faces cross. The checker says which face.
+#[test]
+fn a_crossed_lid_is_reported() {
+    for bytes in [
+        &include_bytes!("data/crossed-lid.body")[..],
+        include_bytes!("data/crossed-lid-low.body"),
+    ] {
+        let body = ryukei::codec::decode_body(bytes).unwrap();
+        assert_eq!(check(&body), []);
+        let faults = check_intersections(&body);
+        let [Fault::OutlineCrossesItself { face, edges }] = faults[..] else {
+            panic!("{faults:?}");
+        };
+        let flat = body.surface(body.face(face).unwrap().surface);
+        assert!(matches!(flat, Some(Surface::Plane(_))));
+        assert!(edges[0] != edges[1]);
+    }
+}
+
 /// The place of a box whose edge starts `off` metres outside a surface at
 /// `p`, whose normal is `n`, and runs along the tangent `t`: its two sides
 /// there are `phi` and a right angle less `phi` from the tangent plane.
@@ -303,8 +324,10 @@ fn an_edge_just_outside_a_round_surface_is_no_lost_cut() {
 /// first has a corner 35 nm outside a sphere of 36 mm, the second an edge
 /// along it 0.7 micrometres outside, the third a corner 19 nm outside; the
 /// fourth is a post square to the sphere, its lid's corners half a
-/// micrometre out. The last stands 0.6 mm out of its sphere: a union
-/// dropped it and an intersection gave it back whole.
+/// micrometre out. The fifth stands 0.6 mm out of its sphere: a union
+/// dropped it and an intersection gave it back whole. The last is a post
+/// again, its lid's corners 37 nm out, whose cuts lie on the box's own edges
+/// and so on no face of it (#2580).
 #[test]
 fn a_box_near_a_spheres_surface_does_not_lose_the_sphere() {
     // Radius, size, corner, and the box's x and z.
@@ -395,6 +418,26 @@ fn a_box_near_a_spheres_surface_does_not_lose_the_sphere() {
                 -0.09257518542243716,
             ],
             [0.7007442435306661, -0.5961755810620653, 0.3918318283446911],
+            3,
+        ),
+        (
+            0.04258448981281034,
+            [
+                0.00023598959516925295,
+                0.00011835187491951144,
+                0.0001637155063194805,
+            ],
+            [
+                0.004260519247395004,
+                -0.009049987213527042,
+                0.041150265516940294,
+            ],
+            [0.09825433245594428, -0.2134392980098014, 0.9720029589557431],
+            [
+                -0.877631977641449,
+                -0.47905173525775174,
+                -0.016478676151201174,
+            ],
             3,
         ),
     ];

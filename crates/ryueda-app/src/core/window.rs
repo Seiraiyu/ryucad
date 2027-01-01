@@ -16,6 +16,7 @@ use crate::core::people::{BoardView, People, SheetView};
 use crate::core::product::Eda;
 use crate::core::scene::{P, Scene};
 use ryu_app::canvas::Camera;
+use ryu_app::panel::table::Counted;
 use ryu_doc::error::{Code, Error, Result};
 use ryu_session::rpc::Answer;
 use ryueda::proto::{Call, Request};
@@ -399,10 +400,10 @@ pub struct Window {
     /// Frames, notes, intent, pin numbers: `ryusch::paint::Layer::ALL`'s
     /// order.
     pub layers: [bool; 4],
-    pub findings: Findings,
-    pub instructions: Vec<Instruction>,
-    pub activity: Vec<Entry>,
-    pub props: Option<Properties>,
+    pub findings: Counted<Findings>,
+    pub instructions: Counted<Vec<Instruction>>,
+    pub activity: Counted<Vec<Entry>>,
+    pub props: Counted<Option<Properties>>,
     /// The last `check`'s state: `None` never run, `Some(false)` running.
     pub checked: Option<bool>,
     /// The participant's compare and the side drawn (design 688).
@@ -412,13 +413,13 @@ pub struct Window {
     /// A ghost or a revision's pick shown in Properties, never selected.
     pub described: Option<String>,
     /// The Changes tab: the compare's changes, while comparing.
-    pub changes: Option<Changes>,
+    pub changes: Counted<Option<Changes>>,
     changes_asked: bool,
     changes_again: bool,
     /// The History tab: `history.log`'s commits, or its refusal.
-    pub history: Option<History>,
+    pub history: Counted<Option<History>>,
     /// The merge in progress, if any (design 688, Conflict panel).
-    pub merge: Option<Merge>,
+    pub merge: Counted<Option<Merge>>,
     /// The revisions `--expect` names, from `project.info`.
     pub revisions: Revisions,
     /// A resolve was answered and the `project.info` after it isn't yet:
@@ -623,19 +624,19 @@ impl Window {
             flash: Flash::default(),
             flash_on: crate::core::prefs::flag("ui.flash_changes"),
             layers: [true; 4],
-            findings: Findings::default(),
-            instructions: Vec::new(),
-            activity: Vec::new(),
-            props: None,
+            findings: Counted::default(),
+            instructions: Counted::default(),
+            activity: Counted::default(),
+            props: Counted::default(),
             checked: None,
             blink: Blink::default(),
             compare_polled: None,
             described: None,
-            changes: None,
+            changes: Counted::default(),
             changes_asked: false,
             changes_again: false,
-            history: None,
-            merge: None,
+            history: Counted::default(),
+            merge: Counted::default(),
             revisions: Revisions::default(),
             revisions_due: false,
             held: None,
@@ -1272,7 +1273,7 @@ impl Window {
     /// --netlist` from the compared revision, one read at a time.
     pub fn ask_changes(&mut self) {
         let Some(rev) = self.blink.of.clone() else {
-            self.changes = None;
+            self.changes = None.into();
             return;
         };
         if self.changes_asked {
@@ -1281,7 +1282,7 @@ impl Window {
         }
         self.changes_asked = true;
         if self.changes.as_ref().is_none_or(|c| c.rev != rev) {
-            self.changes = Some(Changes::new(&rev));
+            self.changes = Some(Changes::new(&rev)).into();
         }
         // The boards' objects only when the project has a board (plan
         // 14.B).
@@ -1439,7 +1440,7 @@ impl Window {
     /// back to the working sheet (a commit writes no file, so nothing
     /// else redraws it) and a held resolve is dropped.
     fn merge_now(&mut self, m: Option<Merge>) {
-        self.merge = m;
+        self.merge = m.into();
         if self.merge.is_none() {
             self.held = None;
             self.back_to_working();
@@ -2180,7 +2181,7 @@ impl Window {
             .map_or_else(|| lists::board_kind(r).to_owned(), |o| o.kind.clone());
         let mut props = Properties::new(r);
         props.rows.push(("Kind".into(), kind));
-        self.props = Some(props);
+        self.props = Some(props).into();
         self.send(
             req(
                 "board.show",
@@ -2684,7 +2685,8 @@ impl Window {
                 .map(|p| p.side.as_str())
                 .or(self.blink.of.as_deref()),
             ghost,
-        ));
+        ))
+        .into();
         self.described = Some(r);
     }
 
@@ -2741,7 +2743,7 @@ impl Window {
 
     fn ask_props(&mut self) {
         let Some(r) = self.selection.last().cloned() else {
-            self.props = None;
+            self.props = None.into();
             return;
         };
         if self.board_of(&r).is_some() {
@@ -2756,7 +2758,7 @@ impl Window {
             .as_ref()
             .and_then(|sc| sc.name_of(&r))
             .map(str::to_owned);
-        self.props = Some(props);
+        self.props = Some(props).into();
         // A label, port flag or rail symbol names its net in the scene;
         // its reference holds IDs (`label:port:<id>@u4/10`), not the net.
         let drawn_net = self
@@ -3077,7 +3079,7 @@ impl Window {
                     Why::Changes { .. } => self.changes_read(),
                     Why::History => {
                         self.history =
-                            Some(History::failed(&crate::core::scene::code_word(e.code)));
+                            Some(History::failed(&crate::core::scene::code_word(e.code))).into();
                     }
                     Why::MergeStatus => {
                         self.merge_now(Merge::answered(self.merge.as_ref(), Err(e)));
@@ -3226,11 +3228,11 @@ impl Window {
             }
             Why::Instructions(b) => {
                 if self.shown.block.as_deref() == Some(b.as_str()) {
-                    self.instructions = lists::instructions(&v);
+                    self.instructions = lists::instructions(&v).into();
                 }
             }
             Why::Drop => self.dropped(&v),
-            Why::Activity => self.activity = lists::activity(&v),
+            Why::Activity => self.activity = lists::activity(&v).into(),
             Why::Comments => self.comments.read(&v),
             Why::BoardRules => {
                 self.rules.read(&v);
@@ -3290,8 +3292,9 @@ impl Window {
                 if self.documents.board.as_deref() == Some(b.as_str())
                     && self.documents.chosen.as_deref() == Some(d.as_str()) =>
             {
-                (self.documents.findings, self.documents.scores) =
-                    crate::core::documents::findings(&v, &d);
+                let (found, scores) = crate::core::documents::findings(&v, &d);
+                self.documents.findings = found.into();
+                self.documents.scores = scores;
             }
             Why::DocEdit(_) => {
                 self.documents.saving = false;
@@ -3409,7 +3412,7 @@ impl Window {
                     p.board_owner(
                         &v,
                         scene.and_then(|s| s.owners.get(&r)),
-                        scene.map_or(&[], |s| &s.findings),
+                        scene.map_or(&[][..], |s| &s.findings[..]),
                     );
                 }
             }
@@ -3428,7 +3431,7 @@ impl Window {
                 }
                 self.landed(&v["view"]);
             }
-            Why::History => self.history = Some(History::read(&v)),
+            Why::History => self.history = Some(History::read(&v)).into(),
             Why::Changes { rev, part } => {
                 if let Some(c) = self.changes.as_mut().filter(|c| c.rev == rev) {
                     match part {
@@ -3669,6 +3672,7 @@ impl Window {
         }
         if let Some(scene) = b.scene.as_mut() {
             scene.checked(&params["delta"]);
+            scene.rounded(params);
             scene.linted(&params["lint"]);
             if let Some(cut) = b.cut.as_mut() {
                 cut.overlays = crate::core::board::overlays(scene);
@@ -4809,7 +4813,7 @@ pub(crate) mod tests {
             ], "revision": "b"})
         };
         let mut w = on_a_sheet();
-        w.instructions = lists::instructions(&list("held"));
+        w.instructions = lists::instructions(&list("held")).into();
         w.start_drag("top/r1", [5.0, 0.0]);
         w.drop_drag([4, 0]);
         w.answer_for_test("layout.place", list("not_held"));
@@ -5893,7 +5897,7 @@ pub(crate) mod tests {
     #[test]
     fn show_theirs_on_a_board_row_asks_the_board_at_their_commit() {
         let mut w = Window::for_test();
-        w.merge = Some(Merge::of(
+        *w.merge = Some(Merge::of(
             json!({"step": "merge", "clean": false, "conflicts": [],
             "ours": {"commit": "o1"}, "theirs": {"commit": "t1"}, "base": {"commit": null}}),
         ));

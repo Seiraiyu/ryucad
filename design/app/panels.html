@@ -1,6 +1,6 @@
 <!doctype html>
 <meta charset="utf-8">
-<title>ryucad 59.C, 59.D and 59.E: a panel's pieces</title>
+<title>ryucad 59.C to 59.F: a panel's pieces</title>
 <link rel="stylesheet" href="vendor/phosphor.css">
 <link rel="stylesheet" href="vendor/phosphor-fill.css">
 <link rel="stylesheet" href="app.css">
@@ -12,6 +12,7 @@
   .gone { color: var(--text-weak); text-decoration: line-through; }
   .pn td.a2 { width: 22px; padding: 0 3px; } .pn td.a2 b { display: inline-flex; align-items: center; justify-content: center; width: 20px; height: 20px; margin: -3px; vertical-align: middle; border-radius: var(--r); background: var(--accent); color: var(--on-accent); }
   .scr { overflow: hidden; } .scr table { width: max-content; } .slip { height: 10px; padding: 2px 10px; } .slip i { display: block; width: 40%; height: 6px; border-radius: 3px; background: var(--text-weak); opacity: .55; }
+  .in { display: inline-block; box-sizing: border-box; width: 84px; padding: 1px 5px; border: 1px solid var(--field-border); border-radius: var(--r); background: var(--raised); height: 18px; line-height: 14px; vertical-align: middle; } .in.new { border-color: var(--accent); } .in.bad { border-color: var(--danger); color: var(--danger); }
   .dot { display: inline-block; width: 8px; height: 8px; margin-right: 6px; border-radius: 50%; }</style>
 <body>
 <script>
@@ -69,5 +70,16 @@
       ${line("pencil-simple", "bracket", "2 (was 1)", "var(--warn)")}
       ${line("plus", "washer", "16", "var(--ok)")}
       ${line("minus", "<s>spacer</s>", "<s>4</s>", "var(--danger)")}</table></div><div class="slip"><i></i></div></div>`;
-  mock(`<div class="pieces">${one}${two}<div>${three}</div><div>${four}</div><div>${five}</div></div>`);
+  // 59.F: a table that is typed in, its changed row marked and what is
+  // wrong said once above it, plain lines of words, and the People strip.
+  const typed = (name, value, by, floor, cls = "") => `<tr><td>${cls === "new" ? '<i class="dot" style="width:5px;height:5px;background:var(--accent)"></i>' : ""}${name}<td><span class="in ${cls}">${value}</span><td>${by}<td class="num" style="color:var(--text-weak)">${floor}</tr>`;
+  const person = (name, colour, on) => `<span><i class="dot" style="background:${colour}"></i>${name}&ensp;<span class="btn ${on ? "on" : ""}" ${on ? 'style="background:var(--accent);color:var(--on-accent)"' : ""}>Follow</span></span>`;
+  const six = `<div class="pn" style="width:390px">${strip("Class Power", "2 nets")}<div class="sec" style="color:var(--danger)">Track width: 0.05 mm is under the floor, 0.09 mm</div>
+    <div class="acts"><span class="btn primary" style="opacity:.5">Apply</span><span class="btn">Revert</span></div>
+    ${strip("Values")}<table><tr><th>Rule<th>Value<th>Resolved<th class="num">Floor</tr>
+      ${typed("Clearance", "0.2 mm", "0.15 mm (board)", "0.09 mm", "new")}
+      ${typed("Track width", "0.05 mm", "0.5 mm (class:power)", "0.09 mm", "bad")}
+      ${typed("Via drill", "", "0.3 mm (preset)", "0.2 mm")}</table></div>
+    <div class="pn" style="margin-top:24px">${strip("People")}<div class="sec" style="display:flex;gap:16px">${person("dana", "#007878", true)}${person("agent", "#8a8a00", false)}</div></div>`;
+  mock(`<div class="pieces">${one}${two}<div>${three}</div><div>${four}</div><div>${five}</div><div>${six}</div></div>`);
 </script>

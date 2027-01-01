@@ -29,7 +29,7 @@ pub(crate) enum Target {
     /// #1915): its `courtyard`, or the box of its `pads`, or of its
     /// `body` as drawn.
     Part(Body, &'static str),
-    Hole(Body, super::preset::HoleKind, Option<String>),
+    Hole(Body, super::preset::HoleKind, Option<String>, Key),
     Keepout(Body),
 }
 
@@ -56,7 +56,7 @@ impl Target {
 /// A hole as a target: its body, kind and net.
 fn hole(s: &BoardShapes, h: &super::shapes::HoleInfo) -> Target {
     let (kind, net) = super::near::hole_kind_net(s, h);
-    Target::Hole(h.shape.body(), kind, net)
+    Target::Hole(h.shape.body(), kind, net, super::layout::hole_key(h))
 }
 
 pub(crate) fn full(board: &str, r: &str) -> String {
@@ -193,12 +193,25 @@ fn copper(c: &Connectivity, keys: &[Key], mut nets: Vec<String>) -> Target {
 }
 
 /// The closest pair of bodies of two lists: its distance and whether the
-/// two touch, and whether they lie on one island.
-fn closest(c: &Connectivity, a: &[Piece], b: &[Piece]) -> Option<Value> {
-    let mut best: Option<(ryu_copper::measure::Distance, Verdict, bool)> = None;
+/// two touch, and whether they lie on one island; and the least the
+/// distance can be. `wall` is the hole `b` is.
+fn closest(
+    c: &Connectivity,
+    layer: Option<usize>,
+    a: &[Piece],
+    b: &[Piece],
+    wall: Option<&Key>,
+) -> Option<(Value, i64, ryu_copper::measure::Distance)> {
+    let mut best: Option<(ryu_copper::measure::Distance, i64, Verdict, bool)> = None;
     for (x, xk) in a {
         for (y, yk) in b {
-            let Some(d) = measure::distance(x, y) else {
+            // Copper from copper or a hole as DRC measures it (#2708).
+            let found = match (layer, xk, yk, wall) {
+                (Some(l), Some(p), None, Some(h)) => c.copper.wall_distance(l, (&p.0, x), (h, y)),
+                (Some(l), Some(p), Some(q), _) => c.copper.piece_distance(l, (&p.0, x), (&q.0, y)),
+                _ => measure::distance(x, y).map(|d| (d, measure::floor(x, y, &d))),
+            };
+            let Some((d, least)) = found else {
                 continue;
             };
             if best.as_ref().is_some_and(|(e, ..)| e.nm <= d.nm) {
@@ -209,27 +222,34 @@ fn closest(c: &Connectivity, a: &[Piece], b: &[Piece]) -> Option<Value> {
                     .and_then(|(k, i)| c.copper.island_of(&Node::Piece(k.clone(), *i)))
             };
             let same = matches!((island(xk), island(yk)), (Some(p), Some(q)) if p == q);
-            best = Some((d, measure::touches(x, y), same));
+            // An exact figure says it, where cut copper's polygons can't.
+            let touch = match (d.exact, d.nm) {
+                (true, 0) => Verdict::Yes,
+                (true, _) => Verdict::No,
+                _ => measure::touches(x, y),
+            };
+            best = Some((d, least, touch, same));
         }
     }
-    let (d, t, same) = best?;
-    Some(json!({
+    let (d, least, t, same) = best?;
+    let v = json!({
         "distance_nm": d.nm,
         "exact": d.exact,
         "bound_nm": d.bound,
         "a_at": [d.a.x, d.a.y],
         "b_at": [d.b.x, d.b.y],
         "touching": t == Verdict::Yes || same,
-        "touch_uncertain": t == Verdict::Uncertain,
+        "touch_uncertain": t == Verdict::Uncertain && !same,
         "same_island": same,
-    }))
+    });
+    Some((v, least, d))
 }
 
 /// The nets a target's copper claims.
 fn nets(t: &Target) -> Vec<&str> {
     match t {
         Target::Copper(_, n) => n.iter().map(String::as_str).collect(),
-        Target::Hole(_, _, Some(n)) => vec![n.as_str()],
+        Target::Hole(_, _, Some(n), _) => vec![n.as_str()],
         Target::Plane(_) | Target::Part(..) | Target::Hole(..) | Target::Keepout(_) => Vec::new(),
     }
 }
@@ -273,7 +293,7 @@ pub fn measure(
                 value: 0,
                 source: "ryueda".into(),
             },
-            (Target::Hole(_, k, _), _) | (_, Target::Hole(_, k, _)) => {
+            (Target::Hole(_, k, ..), _) | (_, Target::Hole(_, k, ..)) => {
                 let mut ns = nets(&ta);
                 ns.extend(nets(&tb));
                 let of: Vec<_> = ns.iter().map(|n| rules.subject_net(Some(n))).collect();
@@ -283,13 +303,19 @@ pub fn measure(
         }
     };
     let mut layers = Vec::new();
-    let with = |v: Option<Value>, l: Option<usize>| -> Option<Value> {
-        let mut v = v?;
+    let with = |v: Option<(Value, i64, ryu_copper::measure::Distance)>,
+                l: Option<usize>|
+     -> Option<Value> {
+        let (mut v, least, d) = v?;
         let need = need_at(l);
         v["layer"] = json!(l.map(|l| c.built.layer_name(l)));
         v["clearance"] = json!(need);
-        let d = v["distance_nm"].as_i64().unwrap_or(0);
-        v["under"] = json!(d < need.value && v["same_island"] != true);
+        let under = least < need.value && v["same_island"] != true;
+        v["under"] = json!(under);
+        // #2791: as DRC's finding says it.
+        if under {
+            super::drc::finer(&mut v, &d, need.value);
+        }
         Some(v)
     };
     match (&ta, &tb) {
@@ -299,7 +325,7 @@ pub fn measure(
                     continue;
                 }
                 if let Some(ys) = y.get(l)
-                    && let Some(v) = with(closest(c, xs, ys), Some(*l))
+                    && let Some(v) = with(closest(c, Some(*l), xs, ys, None), Some(*l))
                 {
                     layers.push(v);
                 }
@@ -308,18 +334,25 @@ pub fn measure(
         (Target::Copper(x, _), o) | (o, Target::Copper(x, _)) => {
             let p = o.plane().expect("not copper");
             let plane = vec![(p.clone(), None)];
+            let wall = match o {
+                Target::Hole(.., k) => Some(k),
+                _ => None,
+            };
             for (l, xs) in x {
                 if only.is_some_and(|o| o != *l) {
                     continue;
                 }
-                if let Some(v) = with(closest(c, xs, &plane), Some(*l)) {
+                if let Some(v) = with(closest(c, Some(*l), xs, &plane, wall), Some(*l)) {
                     layers.push(v);
                 }
             }
         }
         (o, t) => {
             let (p, q) = (o.plane().expect("a plane"), t.plane().expect("a plane"));
-            if let Some(v) = with(closest(c, &[(p.clone(), None)], &[(q.clone(), None)]), None) {
+            if let Some(v) = with(
+                closest(c, None, &[(p.clone(), None)], &[(q.clone(), None)], None),
+                None,
+            ) {
                 layers.push(v);
             }
         }
@@ -394,6 +427,33 @@ mod tests {
         assert_eq!(on["clearance"]["source"], "preset:jlc-2l");
         assert_eq!(on["under"], false);
         assert_eq!(v["closest"]["distance_nm"], 750_000);
+    }
+
+    /// #2708: a hole drilled through a track: the copper left reaches its
+    /// wall, exactly, as DRC says.
+    #[test]
+    fn copper_a_hole_cuts_is_exactly_at_its_wall() {
+        let mut s = board(20 * MM, 10 * MM);
+        s.track(
+            "t1",
+            "a",
+            CopperLayer::Top,
+            2 * MM,
+            &[(2 * MM, 5 * MM), (18 * MM, 5 * MM)],
+        )
+        .hole("h1", (10 * MM, 5 * MM), MM);
+        let c = crate::board::connect::connect("b", &s);
+        for (a, b) in [("track/t1", "hole/h1"), ("hole/h1", "track/t1")] {
+            let v = measure(&c, &s, &rules(), a, b, None).unwrap();
+            let on = &v["closest"];
+            assert_eq!(on["distance_nm"], 0, "{v}");
+            assert_eq!((&on["exact"], &on["bound_nm"]), (&json!(true), &json!(0)));
+            let touch = (&on["touching"], &on["touch_uncertain"]);
+            assert_eq!(touch, (&json!(true), &json!(false)));
+        }
+        let g = c.copper.hole_clearance(0, 200_000);
+        assert!(!g.is_empty());
+        assert!(g.iter().all(|g| g.distance.nm == 0 && g.distance.exact));
     }
 
     #[test]
