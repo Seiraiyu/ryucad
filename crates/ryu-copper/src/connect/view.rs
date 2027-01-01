@@ -20,6 +20,37 @@ pub struct IslandView<K: Ord + Hash> {
     member: HashMap<K, BTreeSet<IslandId<K>>>,
 }
 
+/// What [`IslandView::apply`] did.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Moves<K: Ord> {
+    /// Every island gone or built again.
+    pub redone: BTreeSet<IslandId<K>>,
+    /// Every item and hole with a piece that is on an island of another ID
+    /// or other claims than before, or that came or went (#2930): an item
+    /// cut in pieces is here whichever of them moved.
+    pub moved: BTreeSet<K>,
+}
+
+/// What of two sorted lists is in one of them only.
+fn apart<'a, T: Ord>(a: &'a [T], b: &'a [T], mut f: impl FnMut(&'a T)) {
+    use std::cmp::Ordering::{Equal, Greater, Less};
+    let (mut i, mut j) = (0, 0);
+    while i < a.len() && j < b.len() {
+        match a[i].cmp(&b[j]) {
+            Equal => (i, j) = (i + 1, j + 1),
+            Less => {
+                f(&a[i]);
+                i += 1;
+            }
+            Greater => {
+                f(&b[j]);
+                j += 1;
+            }
+        }
+    }
+    a[i..].iter().chain(&b[j..]).for_each(f);
+}
+
 impl<K: Ord + Hash + Clone + Send + Sync> IslandView<K> {
     /// Every island of `copper`.
     pub fn new(copper: &Copper<K>) -> IslandView<K> {
@@ -58,8 +89,10 @@ impl<K: Ord + Hash + Clone + Send + Sync> IslandView<K> {
 
     /// Carried to `copper` after edits that changed `changed`: the IDs of
     /// every island gone or built again, so a cache keyed by island drops
-    /// them.
-    pub fn apply(&mut self, copper: &Copper<K>, changed: &BTreeSet<K>) -> BTreeSet<IslandId<K>> {
+    /// them, and the items and holes now on another island.
+    pub fn apply(&mut self, copper: &Copper<K>, changed: &BTreeSet<K>) -> Moves<K> {
+        // The islands taken out, as they were.
+        let mut old: Vec<Arc<Island<K>>> = Vec::new();
         let mut redone: BTreeSet<IslandId<K>> = BTreeSet::new();
         // Islands holding a changed key go; their keys and the changed
         // ones seed the islands built again (a split's parts hold no
@@ -74,6 +107,7 @@ impl<K: Ord + Hash + Clone + Send + Sync> IslandView<K> {
         for id in gone {
             if let Some(i) = self.take(&id) {
                 seeds.extend(i.items.iter().chain(&i.holes).cloned());
+                old.push(i);
             }
             redone.insert(id);
         }
@@ -118,16 +152,51 @@ impl<K: Ord + Hash + Clone + Send + Sync> IslandView<K> {
                     .cloned()
                     .collect();
                 for id in merged {
-                    self.take(&id);
+                    old.extend(self.take(&id));
                     redone.insert(id);
                 }
-                self.take(&i.id);
+                old.extend(self.take(&i.id));
                 redone.insert(i.id.clone());
                 fresh.insert(i.id.clone());
                 self.put(i);
             }
         }
-        redone
+        let moved = self.moved(&old, &fresh);
+        Moves { redone, moved }
+    }
+
+    /// The items and holes whose island's ID or claims differ between the
+    /// islands taken out and those built, piece by piece.
+    fn moved(&self, old: &[Arc<Island<K>>], fresh: &BTreeSet<IslandId<K>>) -> BTreeSet<K> {
+        let mut moved: BTreeSet<K> = BTreeSet::new();
+        let was: BTreeMap<&IslandId<K>, &Arc<Island<K>>> = old.iter().map(|i| (&i.id, i)).collect();
+        let whole = |i: &Island<K>, moved: &mut BTreeSet<K>| {
+            moved.extend(i.items.iter().chain(&i.holes).cloned());
+        };
+        for (id, o) in &was {
+            match self.by.get(*id) {
+                // The same island with more or less on it.
+                Some(n) if n.claims == o.claims => {
+                    apart(&o.pieces, &n.pieces, |p| {
+                        moved.insert(p.0.clone());
+                    });
+                    apart(&o.holes, &n.holes, |h| {
+                        moved.insert(h.clone());
+                    });
+                }
+                Some(n) => {
+                    whole(o, &mut moved);
+                    whole(n, &mut moved);
+                }
+                None => whole(o, &mut moved),
+            }
+        }
+        for id in fresh.iter().filter(|id| !was.contains_key(id)) {
+            if let Some(n) = self.by.get(id) {
+                whole(n, &mut moved);
+            }
+        }
+        moved
     }
 
     /// The island with this ID.
