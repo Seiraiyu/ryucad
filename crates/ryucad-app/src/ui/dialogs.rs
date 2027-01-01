@@ -1196,11 +1196,11 @@ mod tests {
 
     /// A digit typed past what the opacity shows and deleted again is gone.
     /// The next pass through leaves what was typed whole.
-    /// (0.5625 is exact as an `f32`: egui takes any other for a number
+    /// (0.53125 is exact as an `f32`: egui takes any other for a number
     /// changed by something else, and shows it rounded at once.)
     #[test]
     fn a_digit_deleted_from_an_opacity_is_not_kept() {
-        for (text, want) in [("0.5625<", 0.562), ("0.5625", 0.5625)] {
+        for (text, want) in [("0.53125<", 0.5312), ("0.53125", 0.53125)] {
             let mut h = Harness::builder().build_ui_state(
                 |ui, o: &mut f32| {
                     opacity(ui, o);
