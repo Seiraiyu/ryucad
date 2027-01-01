@@ -540,7 +540,7 @@ impl Session {
                     Ok(a) => {
                         if let Some(p) = mine {
                             p.focus = a.result["focus"].as_str().map(str::to_owned);
-                            p.focus_by = Some(me.to_owned());
+                            p.focus_by = Some(Some(me.to_owned()));
                             self.people.generation += 1;
                         }
                     }

@@ -6,47 +6,13 @@
 mod common;
 
 use common::{Project, ryucad};
+use ryucad_app::core::workspace::opening::{Step, Strip};
 use ryucad_app::core::workspace::{LOAD_WHOLE, Workspace};
 use std::collections::BTreeSet;
 use std::sync::Arc;
 use std::time::Duration;
 
 const WAIT: Duration = Duration::from_secs(120);
-
-/// `lamp` places `head` and `arm`, each a `bulb`; and as many empty parts
-/// as make the window load only what it shows.
-fn lamp() -> Project {
-    let p = Project::named("lamp");
-    p.ok(&["part", "create", "bulb"]);
-    p.ok(&[
-        "feature",
-        "add",
-        "bulb",
-        "sphere",
-        "--id",
-        "glass",
-        "--param",
-        "radius=20",
-    ]);
-    for (asm, places) in [
-        ("head", &["bulb"][..]),
-        ("arm", &["bulb"]),
-        ("lamp", &["head", "arm"]),
-    ] {
-        p.ok(&["part", "create", asm, "--assembly"]);
-        for of in places {
-            p.ok(&["feature", "add", asm, "instance", "--id", of, "--of", of]);
-        }
-    }
-    p.ok(&["part", "create", "pad"]);
-    let parts = p.root.join("parts");
-    for i in 0..LOAD_WHOLE {
-        let copy = parts.join(format!("pad-{i:03}"));
-        std::fs::create_dir(&copy).unwrap();
-        assert!(common::copy_project(&parts.join("pad"), &copy) > 0);
-    }
-    p
-}
 
 fn window(p: &Project) -> Workspace {
     let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
@@ -70,7 +36,7 @@ fn until_open(ws: &mut Workspace, name: &str) -> BTreeSet<String> {
 
 #[test]
 fn what_was_open_stays_until_the_new_one_is_in() {
-    let p = lamp();
+    let p = common::lamp(LOAD_WHOLE);
     let mut ws = window(&p);
     let two = |a: &str, b: &str| BTreeSet::from([a.to_owned(), b.to_owned()]);
     // From one part not loaded to another: never the whole project between.
@@ -88,7 +54,7 @@ fn what_was_open_stays_until_the_new_one_is_in() {
 
 #[test]
 fn an_open_part_that_goes_says_so() {
-    let p = lamp();
+    let p = common::lamp(LOAD_WHOLE);
     let mut ws = window(&p);
     ws.set_focus(Some("pad-007".into()));
     until_open(&mut ws, "pad-007");
@@ -101,4 +67,142 @@ fn an_open_part_that_goes_says_so() {
     ws.set_focus(Some("head".into()));
     until_open(&mut ws, "head");
     assert_eq!(ws.model.gone, None);
+}
+
+/// A window on a lamp small enough to load whole.
+fn small(p: &Project) -> Workspace {
+    let mut ws = common::open_editing(&p.root, ryucad(), "Dana", Arc::new(|| {})).unwrap();
+    assert!(ws.wait_until(WAIT, |ws| ws.idle() && ws.model.parts.len() == 5));
+    ws
+}
+
+fn opens(ws: &mut Workspace, name: &str) -> Strip {
+    until_open(ws, name);
+    ws.strip()
+}
+
+fn asks(ws: &mut Workspace, part: &str) -> Strip {
+    ws.open_part(Some(part.into()), None);
+    opens(ws, part)
+}
+
+fn go(part: &str) -> Step {
+    Step::Go {
+        part: part.into(),
+        assembly: true,
+    }
+}
+
+fn used_twice() -> Step {
+    Step::Pick {
+        label: "used in 2 places".into(),
+        from: vec!["arm".into(), "head".into()],
+    }
+}
+
+#[test]
+fn the_strip_names_what_is_open() {
+    let p = common::lamp(0);
+    let mut ws = small(&p);
+    // The project's one top assembly is what the whole project shows.
+    let s = ws.strip();
+    assert_eq!((&*s.name, &*s.note), ("lamp", "top assembly"));
+    assert_eq!((s.steps.len(), s.assembly, s.whole), (0, Some(true), true));
+    assert_eq!((s.back, s.recent.len()), (None, 0));
+    let s = asks(&mut ws, "head");
+    assert_eq!((&s.steps[..], &*s.note), (&[go("lamp")][..], ""));
+    assert_eq!((s.whole, s.back.as_deref()), (false, Some("lamp")));
+    let s = asks(&mut ws, "bulb");
+    assert_eq!(s.steps, [go("lamp"), used_twice()]);
+    assert_eq!(s.assembly, Some(false));
+    let s = asks(&mut ws, "pad");
+    assert_eq!((s.steps.len(), &*s.note), (0, "not used anywhere"));
+    let recent: Vec<(&str, &str)> = (s.recent.iter()).map(|b| (&*b.name, &*b.note)).collect();
+    assert_eq!(
+        recent,
+        [("bulb", ""), ("head", "in lamp"), ("lamp", "top assembly")]
+    );
+    // What uses it now is said without asking.
+    p.ok(&[
+        "feature", "add", "arm", "instance", "--id", "pad", "--of", "pad",
+    ]);
+    assert!(ws.wait_until(WAIT, |ws| ws.strip().steps.len() == 2));
+    assert_eq!(ws.strip().steps, [go("lamp"), go("arm")]);
+    // With two top assemblies the whole project is neither.
+    p.ok(&["part", "create", "stand", "--assembly"]);
+    ws.open_part(None, None);
+    let s = opens(&mut ws, "Whole project");
+    assert_eq!(&*s.note, "2 top assemblies, see Tree");
+    assert_eq!((s.assembly, s.whole), (None, true));
+}
+
+#[test]
+fn a_part_used_in_two_assemblies_offers_both() {
+    let p = common::lamp(0);
+    let mut ws = small(&p);
+    let s = asks(&mut ws, "bulb");
+    ws.open_step(&s, 1, 1);
+    let s = opens(&mut ws, "head");
+    assert_eq!(s.steps, [go("lamp")]);
+    // From where the window knows the way, it names it.
+    ws.open_part(
+        Some("bulb".into()),
+        Some(vec!["lamp".into(), "head".into()]),
+    );
+    let s = opens(&mut ws, "bulb");
+    assert_eq!(s.steps, [go("lamp"), go("head")]);
+    ws.open_step(&s, 1, 0);
+    assert_eq!(opens(&mut ws, "head").steps, [go("lamp")]);
+    // Back is to the bulb by the way it was come to.
+    ws.go_back();
+    assert_eq!(opens(&mut ws, "bulb").steps, [go("lamp"), go("head")]);
+}
+
+#[test]
+fn an_agents_openings_are_told_and_one_back_undoes_them() {
+    let p = common::lamp(0);
+    let mut ws = small(&p);
+    asks(&mut ws, "arm");
+    assert_eq!(ws.opening.told, None, "the person's own");
+    for part in ["head", "bulb", "pad"] {
+        p.ok(&["--as", "scout", "focus", part]);
+        opens(&mut ws, part);
+        assert_eq!(ws.opening.told.as_ref().unwrap().name, "scout");
+    }
+    assert_eq!(ws.strip().back.as_deref(), Some("arm"));
+    ws.go_back();
+    let s = opens(&mut ws, "arm");
+    assert_eq!(ws.opening.told, None);
+    assert_eq!(s.back.as_deref(), Some("lamp"));
+    assert_eq!(s.recent[0].note, "opened by scout");
+    // Closed by hand, and by opening something.
+    p.ok(&["--as", "scout", "focus", "head"]);
+    opens(&mut ws, "head");
+    ws.close_told();
+    assert_eq!(ws.opening.told, None);
+    p.ok(&["--as", "scout", "focus", "pad"]);
+    opens(&mut ws, "pad");
+    assert!(ws.opening.told.is_some());
+    asks(&mut ws, "arm");
+    assert_eq!(ws.opening.told, None);
+}
+
+#[test]
+fn a_window_that_comes_back_is_told_of_no_opening() {
+    let p = common::lamp(0);
+    let mut ws = small(&p);
+    asks(&mut ws, "head");
+    p.ok(&["daemon", "stop"]);
+    let t = std::time::Instant::now();
+    let mut lost = false;
+    while !lost || ws.lost || !ws.idle() {
+        assert!(t.elapsed() < WAIT, "timed out");
+        ws.pump();
+        ws.tick(std::time::Instant::now());
+        lost |= ws.lost;
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(opens(&mut ws, "head").back.as_deref(), Some("lamp"));
+    assert_eq!(ws.opening.told, None);
+    assert_eq!(p.ok(&["focus"])["focus"], "head");
 }
