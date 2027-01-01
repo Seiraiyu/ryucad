@@ -1523,6 +1523,13 @@ impl Window {
         self.open_documents = true;
     }
 
+    /// Document `document` of board `board` in the Documents tile, which
+    /// opens (`ryueda open --document`, #2516).
+    pub fn show_document(&mut self, board: &str, document: &str) {
+        self.show_documents(board);
+        self.choose_document(document);
+    }
+
     /// View > Documents: the Board tile's board's, else the first board
     /// listed; a note when the project has none.
     pub fn open_documents(&mut self) {
@@ -4340,6 +4347,33 @@ pub(crate) mod tests {
             methods.contains(&"board.document.list".to_owned()),
             "{methods:?}"
         );
+    }
+
+    /// `ryueda open --document` (#2516): the document named is asked and
+    /// shown, not the board's first; one gone by then leaves the first.
+    #[test]
+    fn a_window_opened_on_a_document_shows_it() {
+        for (ids, shown) in [(["asm", "fab"], "fab"), (["asm", "other"], "asm")] {
+            let mut w = Window::for_test();
+            w.sent_for_test();
+            w.show_document("buck", "fab");
+            assert!(w.take_open_documents(), "the tile opens");
+            let asked = |w: &mut Window| -> Vec<Value> {
+                (w.sent_for_test().into_iter())
+                    .filter(|a| a.method == "board.document.show")
+                    .map(|a| a.params["document"].clone())
+                    .collect()
+            };
+            assert_eq!(asked(&mut w), ["fab"]);
+            let docs = ids.map(|i| json!({"id": i, "name": i, "type": "custom", "sheets": 1}));
+            w.answer_for_test(
+                "board.document.list",
+                json!({"board": "board/buck", "documents": docs}),
+            );
+            assert_eq!(w.documents.chosen.as_deref(), Some(shown));
+            let again: &[&str] = if shown == "fab" { &[] } else { &[shown] };
+            assert_eq!(asked(&mut w), again);
+        }
     }
 
     /// #2185: what waits for an answer that the lost link took with it, or

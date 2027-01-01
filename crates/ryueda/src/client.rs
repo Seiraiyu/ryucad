@@ -71,7 +71,8 @@ pub fn stop_all() -> Result<Value> {
 /// `ryueda-app`: for tests and unusual installs.
 pub const APP_VAR: &str = "RYUEDA_APP";
 
-/// Starts the desktop app on folder `dir`: [`APP_VAR`]'s if it names a
+/// Starts the desktop app on folder `dir`, and on board document
+/// `BOARD/DOCUMENT` if one is given: [`APP_VAR`]'s if it names a
 /// file, else `ryueda-app` beside this binary or on `PATH`; detached.
 /// The app sends no signal that its window came, so it is watched for
 /// [`WATCH`]: one that fails by then is [`Code::AppFailed`] with what it
@@ -79,7 +80,7 @@ pub const APP_VAR: &str = "RYUEDA_APP";
 /// break its later writes once this process has gone.
 ///
 /// [`Code::AppFailed`]: crate::error::Code::AppFailed
-pub fn open(dir: &Path) -> Result<Value> {
+pub fn open(dir: &Path, document: Option<&str>) -> Result<Value> {
     use crate::error::{Code, Error};
     use std::process::{Command, Stdio};
     let app = match std::env::var_os(APP_VAR) {
@@ -94,8 +95,11 @@ pub fn open(dir: &Path) -> Result<Value> {
     };
     let app = app.ok_or_else(missing)?;
     let mut cmd = Command::new(&app);
-    cmd.arg(dir)
-        .stdin(Stdio::null())
+    cmd.arg(dir);
+    if let Some(d) = document {
+        cmd.args(["--document", d]);
+    }
+    cmd.stdin(Stdio::null())
         .stdout(Stdio::null())
         .env(OPENED_BY_VAR, "cli");
     let said = ryu_session::endpoint::runtime_dir::<Eda>()
@@ -129,7 +133,11 @@ pub fn open(dir: &Path) -> Result<Value> {
         }
         return Err(e);
     }
-    Ok(serde_json::json!({"opened": "new", "app": app, "pid": pid, "dir": dir}))
+    let mut v = serde_json::json!({"opened": "new", "app": app, "pid": pid, "dir": dir});
+    if let Some(d) = document {
+        v["document"] = d.into();
+    }
+    Ok(v)
 }
 
 /// Set by [`open`] for the app it starts: while `open` still watches, the

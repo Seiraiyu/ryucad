@@ -328,6 +328,63 @@ fn open_starts_the_app_named_by_ryueda_app() {
     assert_eq!(v["error"]["code"], "app_not_installed");
 }
 
+/// #2516: `open --document` names a board document to the app, checked
+/// first: one the project hasn't is refused and no window opens.
+#[test]
+fn open_shows_a_board_document() {
+    let p = Pair::breakout();
+    for id in ["main", "two"] {
+        p.ok(&[
+            "board", "create", id, "--design", "board", "--rect", "30,20", "--id", id,
+        ]);
+        p.ok(&["board", "document", "create", id, "--type", "fabrication"]);
+        if id == "two" {
+            break;
+        }
+        for top in p.tops() {
+            let said = top.join("opened");
+            let app = if cfg!(windows) {
+                let app = top.join("app.cmd");
+                fs::write(&app, format!("@echo %2 %3> \"{}\"\r\n", said.display())).unwrap();
+                app
+            } else {
+                let app = top.join("app");
+                let text = format!("#!/bin/sh\necho \"$2 $3\" > '{}'\n", said.display());
+                #[cfg(unix)]
+                ryu_doc::testing::write_program(&app, &text);
+                let _ = text;
+                app
+            };
+            let open = |document: &str| {
+                let _ = fs::remove_file(&said);
+                let mut cmd = p.command_in(top, "board", &["open", "--document", document]);
+                parse(cmd.env("RYUEDA_APP", &app).output().unwrap(), top)
+            };
+            for named in ["fab", "main/fab", "board/main/fab"] {
+                let (code, v) = open(named);
+                assert_eq!((code, &v["ok"]), (0, &json!(true)), "{named}: {v}");
+                assert_eq!(v["result"]["document"], "main/fab", "{named}");
+                let got = fs::read_to_string(&said).unwrap();
+                assert_eq!(got.trim(), "--document main/fab", "{named}");
+            }
+            for (named, why) in [
+                ("asm", "board_document_not_found"),
+                ("main/asm", "board_document_not_found"),
+                ("other/fab", "board_not_found"),
+            ] {
+                let (code, v) = open(named);
+                assert_ne!(code, 0, "{named}: {v}");
+                assert_eq!(v["error"]["code"], why, "{named}: {v}");
+                assert!(!said.exists(), "{named}: a window opened");
+            }
+        }
+    }
+    // Two boards: which one has to be said.
+    let (code, v) = p.both_in("board", &["open", "--document", "fab"]);
+    assert_ne!(code, 0, "{v}");
+    assert!(v["error"]["details"]["boards"].is_array(), "{v}");
+}
+
 /// #1904: a window that never came is said, in the app's own words; an
 /// app that ends well at once, or stays, is opened.
 #[test]
