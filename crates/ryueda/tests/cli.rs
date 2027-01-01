@@ -31419,22 +31419,47 @@ fn a_write_is_refused_an_error_past_the_cap() {
     }
 }
 
-/// So is one the router's own check judges: a via moved to the board's edge,
-/// where 1,030 holes off the board are errors of the same code.
+/// So is a route, which the router's own check judges: one narrower than
+/// the board allows, where 1,030 tracks already are.
 #[test]
-fn a_via_isnt_moved_into_an_error_past_the_cap() {
+fn a_route_is_refused_an_error_past_the_cap() {
     let p = Pair::breakout();
-    past_the_cap(&p);
     p.ok(&[
-        "board", "via", "add", "main", "--net", "sda", "--at", "20,15", "--id", "v0001",
+        "board", "create", "Main", "--design", "board", "--rect", "40,30", "--id", "main",
     ]);
-    p.fails(
-        &["board", "via", "move", "main", "v0001", "--to", "0.1,15"],
-        "route_blocked",
-        1,
+    let ops: Vec<Value> = (0..1_030_i64)
+        .map(|i| {
+            let (x, y) = (-5_000_000 - (i % 50) * 1_000_000, (i / 50) * 1_000_000);
+            json!({
+                "net": "sda", "layer": "top", "width": "0.05",
+                "path": [[x, y], [x - 500_000, y]], "id": format!("t{i:04}"),
+            })
+        })
+        .collect();
+    p.write("board/tracks.json", &json!(ops).to_string());
+    p.ok(&[
+        "board",
+        "track",
+        "add",
+        "main",
+        "--ops",
+        "@tracks.json",
+        "--allow-errors",
+        "--brief",
+    ]);
+    let route = |width: &'static str| {
+        [
+            "board", "route", "main", "--net", "sda", "--from", "10,10", "--to", "20,10",
+            "--layer", "top", "--id", "z0000", "--width", width,
+        ]
+    };
+    let e = p.fails(&route("0.05"), "route_blocked", 1);
+    assert!(
+        e["message"].to_string().contains("100000 nm minimum"),
+        "{e}"
     );
-    // Inside the board it moves.
-    p.ok(&["board", "via", "move", "main", "v0001", "--to", "22,15"]);
+    // As wide as the board asks, it is written.
+    p.ok(&route("0.2"));
 }
 
 /// ryueda 25.B (#2053): board text goes on a copper layer the board has,
