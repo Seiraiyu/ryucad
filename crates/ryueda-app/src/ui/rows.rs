@@ -22,6 +22,9 @@ pub struct Heights {
     guess: [Option<f32>; 2],
     /// The widget with the keyboard's focus, and the row it is in.
     focus: Option<(egui::Id, usize)>,
+    /// Whether a row laid out so far held something the keyboard can
+    /// reach. A list of plain texts has nothing for Tab to come in by.
+    keys: bool,
 }
 
 impl Heights {
@@ -36,8 +39,8 @@ impl Heights {
     ///
     /// Tab goes through every row, in view or not: the rows next to the one
     /// with the focus are laid out wherever they are, and so are the first
-    /// and the last, which the focus comes in by. What it reaches is
-    /// scrolled into view.
+    /// and the last, which the focus comes in by, once a row held something
+    /// that takes it. What it reaches is scrolled into view.
     pub fn show_headed(
         &mut self,
         ui: &mut egui::Ui,
@@ -57,7 +60,8 @@ impl Heights {
             let sort = headed(i);
             let at = ui.cursor().top() + room;
             let known = self.rows[i].filter(|(s, _)| *s == sort).map(|(_, h)| h);
-            let keys = i == 0 || i + 1 == n || held.is_some_and(|k| k.abs_diff(i) <= 1);
+            let keys =
+                self.keys && (i == 0 || i + 1 == n) || held.is_some_and(|k| k.abs_diff(i) <= 1);
             if let Some(h) = known.or(self.guess[usize::from(sort)])
                 && (at + h < top || at > bottom)
                 && !keys
@@ -75,7 +79,9 @@ impl Heights {
             // name loses the focus.
             let id = ui.unique_id().with(("row", i));
             ui.scope_builder(egui::UiBuilder::new().scope_id(id), |ui| row(ui, i));
-            drawn.push((i, first..widgets(ui)));
+            let put = first..widgets(ui);
+            self.keys = self.keys || reachable(ui, put.clone());
+            drawn.push((i, put));
             let h = ui.cursor().top() - from;
             self.rows[i] = Some((sort, h));
             self.guess[usize::from(sort)].get_or_insert(h);
@@ -121,6 +127,18 @@ fn widgets(ui: &egui::Ui) -> usize {
     ui.ctx().viewport(|v| {
         let mut all = v.this_pass.widgets.layers();
         all.find(|(l, _)| **l == layer).map_or(0, |(_, w)| w.len())
+    })
+}
+
+/// Whether the keyboard can reach one of these widgets of `ui`'s layer.
+fn reachable(ui: &egui::Ui, put: std::ops::Range<usize>) -> bool {
+    let layer = ui.layer_id();
+    ui.ctx().viewport(|v| {
+        let mut all = v.this_pass.widgets.layers();
+        let of = all
+            .find(|(l, _)| **l == layer)
+            .and_then(|(_, w)| w.get(put));
+        of.is_some_and(|w| w.iter().any(|w| w.enabled && w.sense.is_focusable()))
     })
 }
 
@@ -170,18 +188,14 @@ mod tests {
         let mut kept = Heights::default();
         let (drawn, height) = frame(&ctx, &mut kept, 10_000, &|_| false, 0.0);
         assert_eq!(drawn[0], 0);
-        assert!(drawn.len() < 21, "the first frame too: {}", drawn.len());
+        assert!(drawn.len() < 20, "the first frame too: {}", drawn.len());
         assert_eq!(height, 200_000.0);
         let (drawn, _) = frame(&ctx, &mut kept, 10_000, &|_| false, 100_000.0);
         assert!(
             drawn.contains(&5_000) && drawn.contains(&5_009),
             "{drawn:?}"
         );
-        assert!(
-            drawn.contains(&0) && drawn.contains(&9_999),
-            "the keyboard comes in by the ends: {drawn:?}"
-        );
-        assert!(drawn.len() < 21, "{}", drawn.len());
+        assert!(drawn.len() < 20, "{}", drawn.len());
         let (drawn, height) = frame(&ctx, &mut kept, 10_000, &|_| false, 199_800.0);
         assert_eq!(drawn.last(), Some(&9_999), "the end is reached");
         assert_eq!(height, 200_000.0);
@@ -210,7 +224,7 @@ mod tests {
             let mut kept = Heights::default();
             frame(&ctx, &mut kept, 5_000, &tall, 0.0);
             let first = frame(&ctx, &mut kept, 5_000, &tall, to).0;
-            assert!(first.len() > 2 && first[1] > 900, "{to}: {first:?}");
+            assert!(!first.is_empty() && first[0] > 900, "{to}: {first:?}");
             for _ in 0..4 {
                 assert_eq!(frame(&ctx, &mut kept, 5_000, &tall, to).0, first, "{to}");
             }
@@ -280,6 +294,45 @@ mod tests {
             assert_eq!(press(true), (format!("row {k}"), true));
         }
         assert_eq!(press(true).0, "before");
+    }
+
+    /// A list the keyboard can come into has its ends laid out wherever it
+    /// is scrolled to; one of plain texts only the rows in view.
+    #[test]
+    fn only_a_list_the_keyboard_can_reach_lays_out_its_ends() {
+        for button in [true, false] {
+            let ctx = egui::Context::default();
+            let mut kept = Heights::default();
+            let mut drawn = Vec::new();
+            for _ in 0..3 {
+                drawn.clear();
+                let input = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(300.0, 200.0),
+                    )),
+                    ..Default::default()
+                };
+                let mut out = ctx.run_ui(input, |ui| {
+                    egui::ScrollArea::vertical()
+                        .vertical_scroll_offset(5_000.0)
+                        .show(ui, |ui| {
+                            kept.show(ui, 1_000, |ui, i| {
+                                drawn.push(i);
+                                let text = format!("row {i}");
+                                if button {
+                                    let _ = ui.button(text);
+                                } else {
+                                    ui.label(text);
+                                }
+                            });
+                        });
+                });
+                out.textures_delta.clear();
+            }
+            let ends = (drawn.contains(&0), drawn.contains(&999));
+            assert_eq!(ends, (button, button), "{drawn:?}");
+        }
     }
 
     /// The wheel takes the list away from the row with the focus, and the
