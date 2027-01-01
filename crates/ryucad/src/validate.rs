@@ -1347,7 +1347,7 @@ fn renames(
             // The deleted feature listed again, where the other side lists it.
             let mut restored = working.clone();
             restored.insert(q.clone(), other[q].clone());
-            settle_unmerged(&mut restored, q, other.get(q), &other);
+            settle_unmerged(&mut restored, q, other.get(q), other);
             let mut changes = vec![back(p, added), back(q, &other[q])];
             if let Some(i) = restored
                 .get(&index)
