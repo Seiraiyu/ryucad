@@ -1,0 +1,39 @@
+name: scratch-wf-skills-golden
+on:
+  push:
+    branches: [scratch-wf-skills-golden]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - run: cargo clippy -p ryueda --all-targets -- -D warnings
+  golden:
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [ubuntu-latest, windows-latest]
+    defaults:
+      run: {shell: bash}
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: |
+          T="cargo test -p ryueda --test determinism the_skills_hash"
+          S=crates/ryueda/skills; G=crates/ryueda/tests/golden/skills.txt
+          $T
+          bad() { if $T > out.txt 2>&1; then echo "$1: passed, and should not"; exit 1; fi; grep "added, removed or changed" out.txt; grep -q "$2" out.txt; }
+          echo "one line" >> $S/ryueda-start/SKILL.md; bad changed ryueda-start/SKILL.md; git checkout -- $S
+          echo "# new" > $S/ryueda-start/references/zz.md; bad added references/zz.md; rm $S/ryueda-start/references/zz.md
+          rm $S/ryueda-board/references/routing.md; bad removed references/routing.md; git checkout -- $S
+          UPDATE_GOLDEN=1 $T; git diff --exit-code
+          $T
