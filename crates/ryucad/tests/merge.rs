@@ -1463,6 +1463,43 @@ fn conflicts(r: &Repo) -> Vec<(String, String)> {
         .collect()
 }
 
+/// An imported file one side changed and the other moved with the project,
+/// or deleted, is shown by its hashes: it may be many megabytes.
+#[test]
+fn an_import_changed_and_moved_or_deleted_is_shown_by_its_hashes() {
+    for moved in [true, false] {
+        let r = Repo::new("cad");
+        r.ryucad(&["import", "--solid", &box_step(&r, 30), "--part", "b"]);
+        r.commit("a box");
+        r.git(&["checkout", "-q", "-b", "theirs"]);
+        if moved {
+            r.git(&["mv", "cad", "mech"]);
+        } else {
+            r.git(&["rm", "-q", &format!("cad/{BOX_STEP}")]);
+        }
+        r.commit("theirs");
+        r.git(&["checkout", "-q", "main"]);
+        r.ryucad(&["import", "--solid", &box_step(&r, 40), "--update", BOX_STEP]);
+        r.commit("40 mm");
+        merge_following_nothing(&r, "theirs");
+        let (now, id) = if moved {
+            (at(&r, "mech"), format!("../cad/{BOX_STEP}#"))
+        } else {
+            (at(&r, "cad"), format!("{BOX_STEP}#"))
+        };
+        let v = now.ryucad(&["merge", "status"]);
+        let list = v["conflicts"].as_array().unwrap();
+        let c = list.iter().find(|c| c["id"] == id).expect("the import");
+        assert_eq!(c["kind"], "modify_delete", "{c}");
+        for side in ["base", "ours"] {
+            let hash = c[side]["blake3"].as_str().unwrap();
+            assert_eq!(hash.len(), 64, "{side}: {c}");
+        }
+        assert_ne!(c["base"], c["ours"]);
+        assert!(c.get("theirs").is_none(), "{c}");
+    }
+}
+
 #[test]
 fn two_reimports_conflict_on_bytes_and_hashes_and_settle_either_way() {
     for side in ["--ours", "--theirs"] {

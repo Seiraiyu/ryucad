@@ -49,16 +49,18 @@ pub fn merging_projects(here: &Path) -> Result<Vec<std::path::PathBuf>> {
 /// none (a project gets one with its first PDM data): then it is the
 /// folder without one whose files the side that moved it has here, by how
 /// many are the same bytes, then by how many have the same path. Of
-/// folders that can't be told apart, all: any may be this project's.
+/// folders that can't be told apart, all: any may be this project's. Also
+/// whether they were known by the ID: a match by files may be a project
+/// made from the same start as this one.
 ///
 /// It can go once ryu-git finds a project's folder at a commit itself.
 pub(crate) fn moved_from(
     repo: &Repo,
     state: &MergeState,
     project: Option<&str>,
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, bool)> {
     let Some(base) = &state.base else {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     };
     // The project a commit has in a folder: none, or its ID if it has one.
     let at = |commit: &str, folder: &str| -> Result<Option<Option<String>>> {
@@ -70,7 +72,7 @@ pub(crate) fn moved_from(
     };
     let mine = |id: &Option<String>| id.is_none() || id.as_deref() == project;
     if at(base, repo.prefix())?.is_some_and(|id| mine(&id)) {
-        return Ok(Vec::new());
+        return Ok((Vec::new(), false));
     }
     let files = |commit: &str, folder: &str| -> Result<Files> {
         let all = repo.files_at(commit, folder)?;
@@ -104,14 +106,11 @@ pub(crate) fn moved_from(
         }
     }
     if !known.is_empty() {
-        return Ok(known);
+        return Ok((known, true));
     }
     let most = alike.iter().map(|x| x.0).max();
-    Ok(alike
-        .into_iter()
-        .filter(|x| Some(x.0) == most)
-        .map(|x| x.1)
-        .collect())
+    alike.retain(|x| Some(x.0) == most);
+    Ok((alike.into_iter().map(|x| x.1).collect(), false))
 }
 
 /// The repository holding the project at `root`, or `not_a_git_repo`.
