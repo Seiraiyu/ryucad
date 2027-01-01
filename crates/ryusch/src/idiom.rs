@@ -70,6 +70,32 @@ fn is_active(block: &Block, p: usize) -> bool {
     }
 }
 
+/// Whether a decoupling capacitor on a pin's net can serve it: an active
+/// part's pin that could take or give the supply.
+fn takes_decoupling(block: &Block, p: usize, k: usize) -> bool {
+    use PinKind::{Bidirectional, Passive, PowerIn, PowerOut};
+    is_active(block, p)
+        && matches!(
+            block.parts[p].pins[k].kind,
+            PowerIn | PowerOut | Passive | Bidirectional
+        )
+}
+
+/// Every pin a decoupling capacitor could serve, `(part, pin)`, on
+/// whichever supply: [`find`] gives each capacitor one of its supply's by
+/// name, and a board, which knows where they stand, may choose another.
+pub fn decoupled_pins(block: &Block) -> Vec<(usize, usize)> {
+    (0..block.parts.len())
+        .flat_map(|p| (0..block.parts[p].pins.len()).map(move |k| (p, k)))
+        .filter(|(p, k)| {
+            let pin = &block.parts[*p].pins[*k];
+            !pin.nc
+                && kind_of(block, pin.net) == Some(NetKind::Supply)
+                && takes_decoupling(block, *p, *k)
+        })
+        .collect()
+}
+
 /// The nets of a two-pin part's pins.
 fn ends(block: &Block, p: usize) -> [Option<usize>; 2] {
     let pins = &block.parts[p].pins;
@@ -570,16 +596,7 @@ pub fn find(block: &Block, choices: &BTreeMap<usize, IdiomChoice>) -> Vec<Idiom>
             .map(|v| {
                 v.iter()
                     .copied()
-                    .filter(|(p, k)| {
-                        is_active(block, *p)
-                            && matches!(
-                                block.parts[*p].pins[*k].kind,
-                                PinKind::PowerIn
-                                    | PinKind::PowerOut
-                                    | PinKind::Passive
-                                    | PinKind::Bidirectional
-                            )
-                    })
+                    .filter(|(p, k)| takes_decoupling(block, *p, *k))
                     .collect()
             })
             .unwrap_or_default();

@@ -95,7 +95,8 @@ fn repaired() -> Project {
         let made = faulted();
         let dir = made.dir();
         let all = dogfood_board::repairs();
-        let turn = |c: &Vec<String>| c[1] == "place";
+        // A designator turned, by DRC's own fix; not a part moved.
+        let turn = |c: &Vec<String>| c[1] == "place" && c[4] == "--ref-at";
         let from = all.iter().position(turn).unwrap();
         let to = all.iter().rposition(turn).unwrap() + 1;
         let batch = |script: &[Vec<String>]| {
