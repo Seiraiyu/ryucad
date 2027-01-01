@@ -1031,16 +1031,27 @@ impl View {
         }
         if self.picker.is_none() || self.picked_at != wanted {
             let _p = crate::core::clock::enter("picker");
-            self.picker = Some(
-                Picker::of(&ws.model, self.sketches)
-                    .with_trees(&self.trees)
-                    .with_datums(&ws.model, self.datums)
-                    .with_compare(ws.painted())
-                    .with_sections(&ws.view.sections.planes),
-            );
+            use crate::core::pick::zz_step;
+            let zz = std::time::Instant::now();
+            let p = Picker::of(&ws.model, self.sketches);
+            zz_step("of", zz);
+            let zz = std::time::Instant::now();
+            let p = p.with_trees(&self.trees);
+            zz_step("with_trees", zz);
+            let zz = std::time::Instant::now();
+            let p = p
+                .with_datums(&ws.model, self.datums)
+                .with_compare(ws.painted())
+                .with_sections(&ws.view.sections.planes);
+            zz_step("rest", zz);
+            let zz = std::time::Instant::now();
+            self.picker = Some(p);
+            zz_step("drop old", zz);
+            let zz = std::time::Instant::now();
             self.picked_at = wanted;
             // The old picker is gone: trees of meshes nothing holds go.
             self.trees.prune();
+            zz_step("prune", zz);
         }
         let picker = self.picker.as_mut().expect("just made");
         picker.set_glass(&glass);

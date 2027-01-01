@@ -117,7 +117,23 @@ fn no_frame_builds_a_picking_tree() {
     loop {
         assert!(t.elapsed() < WAIT, "not loaded");
         let before = pick::trees_built();
+        pick::ZZ.with_borrow_mut(Vec::clear);
+        let zz = Instant::now();
         h.step();
+        let zz = ms(zz.elapsed());
+        pick::ZZ.with_borrow(|z| {
+            let f = clock::last();
+            if z.len() > 1 || f.total.as_millis() > 100 {
+                let phases: Vec<String> = (clock::PHASES.iter())
+                    .map(|(n, _)| (*n, ms(f.own(n))))
+                    .filter(|(_, t)| *t > 5.0)
+                    .map(|(n, t)| format!("{n} {t:.0}"))
+                    .collect();
+                let m = &h.state().opened().ws.model;
+                println!("FRAME {:.0} of {zz:.0} ms at {} bodies, generation {}: {phases:?}; {z:.1?}",
+                    ms(f.total), m.meshes.len(), m.generation);
+            }
+        });
         loading.push((
             ms(clock::last().own("picker")),
             pick::trees_built() - before,

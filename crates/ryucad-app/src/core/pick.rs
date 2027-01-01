@@ -1089,6 +1089,14 @@ pub struct Drawn<'a> {
     pub hi: [f64; 3],
 }
 
+thread_local! {
+    /// Scratch (#2474): steps of the pickers made, in order.
+    pub static ZZ: std::cell::RefCell<Vec<(&'static str, f64)>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+pub fn zz_step(name: &'static str, since: std::time::Instant) {
+    ZZ.with_borrow_mut(|z| z.push((name, since.elapsed().as_secs_f64() * 1e3)));
+}
+
 impl Picker {
     /// The model's meshes and sketches.
     pub fn new(model: &Model) -> Picker {
@@ -1112,6 +1120,7 @@ impl Picker {
         drawn: impl Iterator<Item = (&'a BodyKey, &'a Arc<WireBody>, Pose)>,
         sketches: bool,
     ) -> Picker {
+        let zz = std::time::Instant::now();
         // Each mesh's own box once, however many occurrences share it.
         let mut boxes: HashMap<*const WireBody, ([f64; 3], [f64; 3])> = HashMap::new();
         let bodies: Vec<Body> = drawn
@@ -1133,6 +1142,7 @@ impl Picker {
             })
             .collect();
         drop(boxes);
+        zz_step("bodies", zz);
         let sketches: Vec<(BodyKey, Arc<Drawing>)> = if sketches {
             model
                 .drawn_sketches()
@@ -1141,11 +1151,13 @@ impl Picker {
         } else {
             Vec::new()
         };
+        let zz = std::time::Instant::now();
         let by_key = bodies
             .iter()
             .enumerate()
             .map(|(i, b)| (b.key.clone(), i))
             .collect();
+        zz_step("by_key", zz);
         let mut index = HashMap::new();
         for (i, (key, d)) in sketches.iter().enumerate() {
             let named = |e: &str| format!("{}/{}/{e}", key.0, key.1);
@@ -1162,14 +1174,17 @@ impl Picker {
                 index.insert(named(&p.entity), Slot::Dot(i, j));
             }
         }
+        let zz = std::time::Instant::now();
         let boxes: Vec<([f64; 3], [f64; 3])> = bodies.iter().map(|b| (b.lo, b.hi)).collect();
+        let zz_tree = Tree::new(&boxes);
+        zz_step("tree", zz);
         Picker {
             generation: model.generation,
             poses: model.poses,
             id: NEXT_ID.fetch_add(1, Ordering::Relaxed),
             trees: MeshTrees::default(),
             reindexed: model.reindexed.len(),
-            tree: Tree::new(&boxes),
+            tree: zz_tree,
             bodies,
             sketches,
             by_key,
