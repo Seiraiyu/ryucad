@@ -11,6 +11,8 @@
 //!   piece by piece.
 //! - [`diagnose`]: degrees of freedom, null spaces and the minimal sets of
 //!   equations that are redundant or in conflict.
+//! - [`hubs`]: an under-determined piece's null space, block by block,
+//!   where a few variables hold it together.
 //!
 //! A system is anything that implements [`Equations`]: it numbers its
 //! variables and equations, and says what each equation reads, its
@@ -21,6 +23,7 @@
 pub mod blocks;
 pub mod diagnose;
 pub mod dual;
+pub mod hubs;
 pub mod linalg;
 pub mod solve;
 
@@ -79,6 +82,14 @@ pub trait Equations {
     /// The longest step variable `var` takes.
     fn max_step(&self, _var: usize) -> f64 {
         MAX_STEP
+    }
+
+    /// The variables (ascending) that `piece`, an under-determined piece,
+    /// may be diagnosed by ([`hubs`]): without them it falls apart into
+    /// small blocks. Empty, as it is for a system that doesn't say, for a
+    /// piece to be read whole.
+    fn hubs(&self, _piece: &Component) -> Vec<usize> {
+        Vec::new()
     }
 
     /// Variable `var` after a step left it at `value`: a radius stops at
