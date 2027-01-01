@@ -26,7 +26,7 @@ jobs:
       - if: always()
         run: cargo test --no-fail-fast -p ryucad-app --test looks
         env:
-          UPDATE_SNAPSHOTS: 1
+          RYUCAD_PICTURES_AGAIN: 1
           RYUCAD_PICTURES_KEEP: /tmp/kept
       - if: always()
         run: git status --short && mkdir -p /tmp/kept/snapshots && cp crates/ryucad-app/tests/snapshots/*.png /tmp/kept/snapshots/

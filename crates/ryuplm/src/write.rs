@@ -156,6 +156,9 @@ const PARALLEL_FROM: usize = 64;
 /// with syncs deferred and all waited for before returning (#270), so a
 /// 100,000-item import waits on the journal once.
 fn write_all(root: &std::path::Path, writes: &Writes, bytes: &Bytes) -> Result<()> {
+    let paths = writes.0.iter().map(|(p, _)| p);
+    let paths = paths.chain(bytes.iter().map(|(p, _)| p));
+    crate::source::plan_writes(paths.map(|p| path_of(root, p)));
     let (files, deletes): (Vec<_>, Vec<_>) = writes.0.iter().partition(|(_, t)| t.is_some());
     if files.len() < PARALLEL_FROM {
         for (p, t) in &files {
@@ -190,7 +193,8 @@ fn write_all(root: &std::path::Path, writes: &Writes, bytes: &Bytes) -> Result<(
                 .collect();
             handles
                 .into_iter()
-                .map(|h| h.join().expect("a writer thread doesn't panic"))
+                // A writer's panic goes on as the request's, with its words.
+                .map(|h| h.join().unwrap_or_else(|p| std::panic::resume_unwind(p)))
                 .collect()
         });
         drop(batch);

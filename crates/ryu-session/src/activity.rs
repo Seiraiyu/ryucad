@@ -157,9 +157,11 @@ impl ReadsOnly {
         };
         let changed: Vec<String> = take_found(&root)
             .into_iter()
-            .filter(|(path, was)| std::fs::read(path).ok().as_deref() != was.as_deref())
-            .map(|(path, _)| ryu_doc::source::relative(&root, &path))
-            .filter(|rel| P::tracks(rel))
+            .map(|(path, was)| (ryu_doc::source::relative(&root, &path), path, was))
+            // Asked before the file is read: another may be of any size.
+            .filter(|(rel, ..)| P::tracks(rel))
+            .filter(|(_, path, was)| std::fs::read(path).ok().as_deref() != was.as_deref())
+            .map(|(rel, ..)| rel)
             .collect();
         assert!(
             changed.is_empty(),
@@ -518,6 +520,7 @@ fn revert(project: &dyn Project, files: &[FileChange]) -> Result<Vec<FileChange>
     // The files of each step are written side by side: each waits on its
     // disk, and undoing an import writes thousands.
     let root = project.root();
+    ryu_doc::source::plan_writes(files.iter().map(|f| root.join(&f.path)));
     let index: Vec<bool> = files.iter().map(|f| project.is_index(&f.path)).collect();
     for lists in [false, true] {
         use rayon::prelude::*;
