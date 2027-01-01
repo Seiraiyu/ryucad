@@ -60,6 +60,9 @@ fn back(b:&Body)->(usize,f64){let(mut n,mut worst)=(0,0f64);for e in b.edges(){l
  let(mut pos,mut neg)=(0.,0.);for w in ks.windows(2){let m=24;for i in 0..m{let t=w[0]+(w[1]-w[0])*(i as f64+0.5)/m as f64;let a=c.eval(t);let nn=|s:&Surface|{let(u,v)=s.project(a.point).param;s.normal(u,v).map(Vector3::from)};
   let(Some(x),Some(y))=(nn(f[0]),nn(f[1]))else{continue};let s=a.d1.length();let al=x.cross(y).dot(a.d1)/s;if al.abs()<1e-6{continue}let l=s*(w[1]-w[0])/m as f64;if al>0.{pos+=l}else{neg+=l}}}
  let m=f64::min(pos,neg);if m>0.{n+=1;worst=worst.max(m)}}(n,worst)}
+// Walks from p to the roomiest place reachable by steps shorter than the least distance: no surface is crossed (fix-2284-2285's check).
+fn walk(fs:&[Box<dyn Fn(Point3)->f64>],p:Point3)->(Point3,f64){let room=|p:Point3|fs.iter().map(|f|f(p).abs()).fold(f64::INFINITY,f64::min);let mut w=G(Lcg::new(99));let(mut p,mut m)=(p,room(p));
+ for _ in 0..600{let mut best=(p,m);for _ in 0..40{let v=w.v(1.);let l=v.length();if l<1e-3{continue}let q=p+v*(0.9*m*w.u(0.2,1.)/l);let r=room(q);if r>best.1{best=(q,r)}}if best.1<=m*(1.+1e-6){break}(p,m)=best;if m>1e-4{break}}(p,m)}
 #[test] fn rev2715(){let e=|k:&str,d:u64|std::env::var(k).map_or(d,|x|x.parse().unwrap());let(from,to,step,fam)=(e("FROM",0),e("TO",60),e("STEP",1),e("FAM",99));
  let mut s=from;while s<to{let seed=s;s+=step;let f=(seed%6) as usize;if fam!=99&&fam as usize!=f{continue}
   let mut g=G(Lcg::new(seed*9973+2715));let Some((a,ts))=layout(f,&mut g)else{println!("R {seed} - none");continue};
@@ -81,7 +84,8 @@ fn back(b:&Body)->(usize,f64){let(mut n,mut worst)=(0,0f64);for e in b.edges(){l
    match boolean(OpKey(100),op,&ab,&tools){Err(e)=>{if std::env::var("SAY").is_ok(){println!("E {seed} {n} {e:?}")}println!("R {seed} {n} ref {}",format!("{e:?}").chars().filter(|c|!c.is_whitespace()).take(60).collect::<String>())},
    Ok((x,_))=>{let ms=t0.elapsed().as_millis();let empty=x.faces().next().is_none();let(mut bad,mut asked,mut eg)=(0,0,String::new());
     for(p,d)in&at{let any=d[1..].iter().any(|d|*d<0.);let want=match op{Subtract=>d[0]<0.&&!any,Intersect=>d[0]<0.&&any,_=>d[0]<0.||any};
-     let got=if empty{false}else{match point_in_body(&x,*p){Ok(Inclusion::Inside)=>true,Ok(Inclusion::Outside)=>false,_=>continue}};asked+=1;if got!=want{bad+=1;if eg.is_empty(){eg=format!("{p:?} {d:?}").replace(' ',"")}}}
+     let got=if empty{false}else{match point_in_body(&x,*p){Ok(Inclusion::Inside)=>true,Ok(Inclusion::Outside)=>false,_=>continue}};asked+=1;if got!=want{bad+=1;if std::env::var("WALK").is_ok(){let(q,m)=walk(&fs,*p);let ask=|c:Point3,r:f64|{let mut w=G(Lcg::new(5));let(mut ok,mut no,mut un)=(0,0,0);for _ in 0..60{let v=w.v(1.);let v=v*(r*w.n()/v.length().max(1e-3));match point_in_body(&x,c+v){Ok(Inclusion::Inside)=>if want{ok+=1}else{no+=1},Ok(Inclusion::Outside)=>if want{no+=1}else{ok+=1},_=>un+=1}}(ok,no,un)};
+ let m0=d.iter().map(|d|d.abs()).fold(f64::INFINITY,f64::min);println!("W {seed} {n} room {m0:.1e} here {:?} walked {:.1e} room {m:.1e} there {:?}",ask(*p,0.9*m0),(q-*p).length(),ask(q,0.9*m));}if eg.is_empty(){eg=format!("{p:?} {d:?}").replace(' ',"")}}}
     vs[i]=vol(&x);let(b,far)=back(&x);let c=if empty{0}else{check::check(&x).len()+check::check_intersections(&x).len()};
     if c>0{println!("F {seed} {n} {:?} || {:?}",check::check(&x),check::check_intersections(&x));}
     println!("R {seed} {n} ok f{} h{:016x} bad{bad}/{asked} back{b}:{far:.1e} check{c} v{:e} {ms}ms {eg}",x.faces().count(),format!("{x:?}").bytes().fold(0xcbf29ce484222325u64,|h,x|(h^x as u64).wrapping_mul(0x100000001b3)),vs[i]);}}}
