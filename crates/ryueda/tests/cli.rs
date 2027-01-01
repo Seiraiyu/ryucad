@@ -31555,6 +31555,30 @@ fn nothing_is_made_from_a_board_with_an_unreadable_file() {
             }
         }
     }
+    // Files that are JSON and no such file, as a hand's slip or a merge
+    // left to settle leaves them: each with its own code.
+    let path = &paths[0];
+    let was = fs::read_to_string(p.direct.join("board").join(path)).unwrap();
+    for (text, code, exit) in [
+        ("{}\n", "invalid_document", 1),
+        ("{\"conflicts\": {}}\n", "merge_conflict", 1),
+        (
+            "{\"format\": 999, \"kind\": \"ryueda.placement\"}\n",
+            "format_too_new",
+            3,
+        ),
+    ] {
+        p.write(&format!("board/{path}"), text);
+        let e = p.fails(
+            &["board", "export", id, "--out", "x", "--allow-errors"],
+            code,
+            exit,
+        );
+        let all = e["details"]["unreadable"].as_array().unwrap();
+        assert_eq!(all.len(), 1, "{e}");
+        assert_eq!(all[0]["code"], code, "{e}");
+    }
+    p.write(&format!("board/{path}"), &was);
     p.ok(&["board", "export", id, "--out", "fab"]);
 }
 
