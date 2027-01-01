@@ -13,7 +13,7 @@ use crate::live::SelectMode;
 use crate::live::Style;
 use crate::mesh;
 use crate::part::{feature, feature_id, part_id, part_kind};
-use crate::proto::Answer;
+use crate::proto::{Answer, Raw};
 use crate::scene::{flat_meshed, meshes_of, model_points, occurrence_meshes};
 use crate::session::Session;
 use crate::solid::Solids;
@@ -1035,14 +1035,15 @@ fn inspect_raw(
     Ok(v)
 }
 
-/// `appearance.get`.
+/// `appearance.get`: its text ([`crate::appearance::get`]) as the answer,
+/// but read back for a revision's, whose commit and warnings are added.
 pub(crate) fn appearance_get(
     session: &mut Session,
     live: Option<&mut Live>,
     part: Option<String>,
     participant: Option<String>,
     rev: Option<String>,
-) -> Result<Value> {
+) -> Result<Answer> {
     // A participant's appearance is of what its window shows.
     let part = part.or_else(|| {
         let l = live.as_deref()?;
@@ -1056,7 +1057,14 @@ pub(crate) fn appearance_get(
         )
     });
     let (commit, s) = session.at(rev.as_deref())?;
-    noted(crate::appearance::get(s, part.as_deref()), commit)
+    match crate::appearance::get(s, part.as_deref()) {
+        Ok(text) if rev.is_none() => Ok(Answer::raw(Raw::Result(text))),
+        Ok(text) => {
+            let a = Answer::raw(Raw::Result(text)).into_json()?;
+            noted(Ok(a.result), commit).map(Answer::json)
+        }
+        Err(e) => noted(Err(e), commit).map(Answer::json),
+    }
 }
 
 /// `appearance.set`.

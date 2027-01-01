@@ -281,7 +281,8 @@ pub fn brief(
             .map(|r| r.waivers.clone())
             .unwrap_or_default();
         // ryueda 22.C: what each import's source carried, marked.
-        let mut drc = check.findings.clone();
+        let mut drc = crate::board::cmd::lost(p, &p.boards[bid]);
+        drc.extend(check.findings.iter().cloned());
         crate::import::carried::mark(p, bid, &mut drc);
         out["board"] = json!({
             "board": format!("board/{bid}"),
