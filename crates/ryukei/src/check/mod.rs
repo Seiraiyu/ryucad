@@ -20,7 +20,7 @@ mod folded;
 mod geometry;
 mod intersect;
 mod marked;
-mod no_area;
+pub mod no_area;
 mod topology;
 
 pub(crate) use edge_self::{Unsettled, meets_itself};
