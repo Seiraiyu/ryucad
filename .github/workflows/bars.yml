@@ -94,7 +94,7 @@ jobs:
         if: always()
         run: |
           sudo apt-get install -y -q linux-tools-common "linux-tools-$(uname -r)" | tail -1 || true
-          perf=$(find /usr/lib -path "*linux*tools*" -name perf | sort | head -1)
+          perf=; for p in $(find /usr/lib /usr/bin -name "perf*" \( -type f -o -type l \) 2>/dev/null) ; do ! "$p" version >/dev/null 2>&1 || { perf=$p; break; }; done; echo "perf: $perf"; find /usr/lib /usr/bin -name "perf*" | head; [ -n "$perf" ]
           t=$(realpath target/new/target/release/deps/$(basename "$(ls -t target/new/target/release/deps/zz_pick-* | grep -v '\.d$' | head -1)"))
           cd target/new/crates/ryucad-app
           sudo sysctl -q kernel.perf_event_paranoid=-1 kernel.kptr_restrict=0
