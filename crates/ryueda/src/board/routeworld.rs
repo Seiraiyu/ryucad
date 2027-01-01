@@ -861,18 +861,31 @@ impl Clearances<RouteKey> for RouteWorld<'_> {
         copper.max(drill.value - ring)
     }
 
-    /// A hole by the route's own net's rule alone: the hole's may be wider,
-    /// and a path found by this is held to it all the same.
+    /// A hole by the rule of the route's net alone, whatever is placed and on
+    /// whichever layer: the track's own or the hole's may be wider, and a
+    /// path found by this is held to them all the same.
     fn lesser(&self, net: u32, placing: Placing, other: &Item<RouteKey>, layer: usize) -> Nm {
         use super::preset::HoleKind;
+        let full = self.need_placing(net, placing, other, layer);
         let kind = match self.kind_of(&other.key) {
             Kind::ViaHole => HoleKind::Via,
             Kind::PadHole => HoleKind::Pth,
             Kind::Npth => HoleKind::Npth,
-            _ => return self.need_placing(net, placing, other, layer),
+            // A via by its copper, its drill left to the full need.
+            Kind::Copper if matches!(placing, Placing::Via { .. }) => {
+                return if self.check.rules.by_subject() {
+                    self.copper_need(net, placing, other, layer)
+                } else {
+                    self.need(net, other, layer)
+                };
+            }
+            _ => return full,
         };
-        let what = query_kind(placing);
-        (self.hole_rule(net, what, kind, None, layer)).value
+        let rules = &self.check.rules;
+        let inner = layer > 0 && layer + 1 < self.copper_layers;
+        let floor = super::drc::hole_need(rules, kind, inner, &[]).value;
+        let of_net = rules.hole_clearance(self.name(net)).map_or(0, |r| r.value);
+        floor.max(of_net).min(full)
     }
 
     fn has_lesser(&self) -> bool {
@@ -940,6 +953,16 @@ impl RouteWorld<'_> {
     /// The farthest any clearance reaches: what [`Clearances::reach`]
     /// caches.
     fn reach_now(&self) -> Nm {
+        // Any hole's own rule asks it of what comes near (ryueda 29).
+        self.lane_reach()
+            .max(self.check.rules.widest_hole_clearance())
+    }
+
+    /// [`RouteWorld::reach_now`] but for hole rules no whole net has (a
+    /// kind's, a layer's, a room's): what a search spaces its lanes by.
+    /// Such a rule asks nothing of most of a route, and lanes as far apart
+    /// as it asks miss the short ways (#2865).
+    pub(crate) fn lane_reach(&self) -> Nm {
         let p = &self.check.preset;
         [
             self.check.rules.widest_clearance(),
@@ -952,16 +975,14 @@ impl RouteWorld<'_> {
             p.npth_hole_clearance_nm,
             p.inner_via_hole_clearance_nm.unwrap_or(0),
             p.inner_pth_hole_clearance_nm.unwrap_or(0),
-            // Any hole's own rule asks it of what comes near (ryueda 29).
-            self.check.rules.widest_hole_clearance(),
             self.check.rules.edge_clearance(None).value,
         ]
         .into_iter()
-        .chain(
-            self.names
-                .iter()
-                .map(|n| self.check.rules.edge_clearance(Some(n)).value),
-        )
+        .chain(self.names.iter().map(|n| {
+            let rules = &self.check.rules;
+            (rules.hole_clearance(Some(n)).map_or(0, |r| r.value))
+                .max(rules.edge_clearance(Some(n)).value)
+        }))
         .max()
         .unwrap_or(0)
     }

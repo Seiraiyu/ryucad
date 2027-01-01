@@ -212,6 +212,28 @@ pub trait Clearances<K> {
     }
 }
 
+/// A caller's clearances at the least it would try a path by
+/// ([`Clearances::lesser`]): what is found by them is held to the full ones.
+pub struct Lesser<'a, C>(pub &'a C);
+
+impl<K, C: Clearances<K>> Clearances<K> for Lesser<'_, C> {
+    fn need(&self, net: u32, other: &Item<K>, layer: usize) -> Nm {
+        self.0.need(net, other, layer)
+    }
+    fn need_placing(&self, net: u32, placing: Placing, other: &Item<K>, layer: usize) -> Nm {
+        self.0.lesser(net, placing, other, layer)
+    }
+    fn reach(&self) -> Nm {
+        self.0.reach()
+    }
+    fn via_floor(&self, net: u32, other: &Item<K>, layer: usize) -> Option<Nm> {
+        self.0.via_floor(net, other, layer)
+    }
+    fn soft(&self, other: &Item<K>) -> bool {
+        self.0.soft(other)
+    }
+}
+
 /// The items near a body: the caller's index, usually through an overlay.
 pub trait Obstacles<K> {
     /// Items on `layer` within `d` of `body`, sorted by key.

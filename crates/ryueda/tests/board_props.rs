@@ -2911,6 +2911,114 @@ fn a_via_move_held_by_what_it_pushes_is_refused() {
     }
 }
 
+/// A search goes as short a way under a hole rule scoped by more than a net
+/// as it does without one, where that way keeps the rule (#2865): the lanes
+/// are as close, and a place the rule asks nothing of isn't dear. The last
+/// board's short way breaks its rule, and the next is taken.
+#[test]
+fn a_scoped_hole_rule_makes_no_route_longer_than_it_must() {
+    use serde_json::{Value, json};
+    let track = |net: &str, points: Value| {
+        json!({"format": 1, "kind": "ryueda.track", "layer": "bottom", "net": net,
+            "width_nm": 200_000, "points": points})
+    };
+    let via = |net: &str, at: Value, d: i64, drill: i64| {
+        json!({"format": 1, "kind": "ryueda.via", "at": at, "diameter_nm": d,
+            "drill_nm": drill, "net": net})
+    };
+    let rule = |scope: Value, nm: i64| json!({"scope": scope, "set": {"hole_clearance_nm": nm}});
+    let cases = [
+        (
+            376,
+            "t16_2",
+            "c1/n1",
+            vec![rule(json!({"not": {"kind": "pad"}}), 700_000)],
+            vec![track(
+                "c1/n15",
+                json!([[14_310_000, 11_800_000], [15_810_000, 11_800_000]]),
+            )],
+            815_866,
+        ),
+        (
+            256,
+            "t0_3",
+            "c0/n1",
+            vec![
+                rule(json!({"kind": "hole"}), 700_000),
+                rule(json!({"net": "c0/n1"}), 600_000),
+            ],
+            vec![
+                track(
+                    "c0/n12",
+                    json!([[5_960_000, 4_200_000], [7_460_000, 4_200_000]]),
+                ),
+                track(
+                    "c0/n5",
+                    json!([[5_960_000, 1_800_000], [7_460_000, 1_800_000]]),
+                ),
+            ],
+            934_406,
+        ),
+        (
+            300,
+            "t0_2",
+            "c0/n1",
+            vec![rule(json!({"not": {"kind": "hole"}}), 850_000)],
+            vec![
+                via("c0/n2", json!([6_240_000, 1_700_000]), 600_000, 300_000),
+                via("c0/n6", json!([5_940_000, 4_600_000]), 450_000, 200_000),
+            ],
+            1_194_922,
+        ),
+        (
+            184,
+            "t8_0",
+            "c0/n9",
+            vec![rule(json!({"not": {"kind": "pad"}}), 650_000)],
+            vec![
+                json!({"format": 1, "kind": "ryueda.track", "layer": "top", "net": "c0/n4",
+                "width_nm": 200_000, "points": [[6_810_000, 4_900_000], [6_810_000, 6_400_000]]}),
+            ],
+            3_134_214,
+        ),
+    ];
+    for (seed, cut, net, rules, more, length) in cases {
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &board_gen::seeded_multilayer(seed));
+        let b = d.path().join("boards/main");
+        std::fs::remove_file(b.join(format!("tracks/{cut}.json"))).unwrap();
+        let put = |file: String, v: &Value| {
+            std::fs::create_dir_all(b.join(&file).parent().unwrap()).unwrap();
+            std::fs::write(b.join(file), ryueda::canonical::to_string(v)).unwrap();
+        };
+        for (k, v) in more.iter().enumerate() {
+            let kind = v["kind"].as_str().unwrap().trim_start_matches("ryueda.");
+            put(format!("{kind}s/zz{k}.json"), v);
+        }
+        let mut scoped = serde_json::Map::new();
+        for (k, mut r) in rules.into_iter().enumerate() {
+            r["priority"] = json!(k);
+            scoped.insert(format!("h{k}"), r);
+        }
+        put(
+            "rules.json".into(),
+            &json!({"format": 3, "kind": "ryueda.board-rules", "scoped": scoped}),
+        );
+        let mut s = ryueda::session::Session::open(d.path()).unwrap();
+        let ask =
+            json!({"net": net, "connection": format!("ratsnest:{net}:0"), "mode": "walkaround"});
+        let made = ryueda::board::routecmd::route(&mut s, "main", &ask, None).unwrap();
+        let long = made["length_nm"].as_object().unwrap().values();
+        let long: i64 = long.filter_map(Value::as_i64).sum();
+        assert_eq!(long, length, "{seed}: {}", made["searched"]);
+        let id = ryueda::id::Id::parse("main", "board").unwrap();
+        let near = (s.board_check(&id).unwrap().findings.iter())
+            .filter(|f| f.code == Code::DrcHoleClearance)
+            .count();
+        assert_eq!(near, 0, "{seed}");
+    }
+}
+
 /// What a written fanout's copper touches of its own net, beyond its
 /// pad, its own via and stub, its target layer's pours and the pour
 /// pieces on the pad's own islands: the owner's line (no autorouter) is that a

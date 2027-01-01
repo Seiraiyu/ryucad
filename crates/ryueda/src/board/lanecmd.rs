@@ -419,6 +419,7 @@ fn lanes_by_id(
             sides: Vec::new(),
             rule_layers: rule_layers(rules, net, n).map(|(m, _, s)| (m, s)),
             search_layers: search_layers_of(ask, rules, net, n, mode != Mode::Strict)?,
+            by_net: false,
         };
         let exit = Ctx {
             from: *path.last().expect("a lane's points"),

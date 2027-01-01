@@ -829,6 +829,7 @@ fn route_by_id(
         sides: Vec::new(),
         rule_layers: limit.as_ref().map(|(m, _, s)| (m.clone(), s.clone())),
         search_layers: wide,
+        by_net: false,
     };
     // A width no layer allows the net (ryueda 16.K): DRC would refuse every
     // route of it, so say which rule and what passes, and don't search.
@@ -941,16 +942,21 @@ pub(crate) fn searched(
     let layers = searched_layers(session, ctx)?;
     // What each pitch's shove search learnt, for its walkaround repair.
     let mut prior = None;
+    let mut needless = Needless::default();
     for (pitch, pass) in search_passes(session, ctx)? {
+        if needless.has(pitch, &pass) {
+            continue;
+        }
         let walked = pass.mode != ctx.mode;
         let (guides, searched, learnt) = guides_of(
             session,
             &pass,
             1 + SEARCH_ALTERNATIVES,
             pitch,
-            prior.as_ref(),
+            (prior.as_ref().filter(|(b, _)| *b == pass.by_net)).map(|(_, p)| p),
         )?;
-        prior = Some(learnt);
+        prior = Some((pass.by_net, learnt));
+        needless.learn(pitch, &pass, guides.len());
         expanded += searched.expanded;
         windows += searched.windows;
         last = pitch;
@@ -1218,6 +1224,9 @@ pub(crate) struct Ctx {
     pub(crate) search_layers: Option<Vec<usize>>,
     /// The sides taken where both are as short ([`Ask::sides`]).
     pub(crate) sides: Vec<bool>,
+    /// A search that looks for its guides by holes' rules as the net alone
+    /// has them (`Clearances::lesser`), which [`search_passes`] tries first.
+    pub(crate) by_net: bool,
 }
 
 /// `--search-layers` (ryueda 24.A): each name a copper layer of the
@@ -1514,6 +1523,7 @@ fn candidates(
     };
     let mut repairs = 0usize;
     let mut prior = None;
+    let mut needless = Needless::default();
     let layers = if search {
         searched_layers(session, ctx)?
     } else {
@@ -1528,8 +1538,14 @@ fn candidates(
             let Some((pitch, pass)) = next.next() else {
                 break;
             };
-            let (guides, searched, learnt) = guides_of(session, &pass, k, pitch, prior.as_ref())?;
-            prior = Some(learnt);
+            if needless.has(pitch, &pass) {
+                continue;
+            }
+            let known = prior.as_ref().filter(|(b, _)| *b == pass.by_net);
+            let (guides, searched, learnt) =
+                guides_of(session, &pass, k, pitch, known.map(|(_, p)| p))?;
+            prior = Some((pass.by_net, learnt));
+            needless.learn(pitch, &pass, guides.len());
             expanded += searched.expanded;
             windows += searched.windows;
             repairs += usize::from(pass.mode != ctx.mode);
@@ -1571,6 +1587,7 @@ fn candidates(
                 continue;
             }
         };
+        let ours = pass.judged(ours);
         let (errors, lint_points) = as_if_in(session, &ctx.id, w, |p, after| {
             let errors = added_errors(&old, &after.findings, &ours);
             points.on(p, &p.boards[&ctx.id], after).map(|n| (errors, n))
@@ -1668,6 +1685,20 @@ fn list_empty(answer: &Value) -> bool {
 }
 
 impl Ctx {
+    /// What a route of this pass is judged to have written. By the net's
+    /// rules alone, its vias' holes too: such a pass may put one too near
+    /// copper, which the certificate doesn't say by the via (#2885), and the
+    /// next pass puts it right.
+    fn judged(&self, mut ours: BTreeSet<String>) -> BTreeSet<String> {
+        if self.by_net {
+            let holes: Vec<String> = (ours.iter().filter(|r| r.contains(":via/")))
+                .map(|r| format!("{r}#hole"))
+                .collect();
+            ours.extend(holes);
+        }
+        ours
+    }
+
     /// A stub's (ryueda 17.B's via finder): from `from` on `layer` to a
     /// via at `at` reaching `to_layer`, the net's widths and via, 45°
     /// corners, walkaround.
@@ -1704,6 +1735,7 @@ impl Ctx {
             sides: Vec::new(),
             rule_layers: rule_layers(&check.rules, net, n).map(|(m, _, s)| (m, s)),
             search_layers: None,
+            by_net: false,
         }
     }
 }
@@ -1750,14 +1782,14 @@ pub(crate) fn steps_json(steps: &[Step], n: usize) -> Vec<Value> {
 }
 
 /// The lane pitches a search tries (design 1358), coarsest first: the
-/// net's width plus the world's reach, rounded up to the routing grid,
-/// then halved (rounded up to the grid) down to the grid itself. A fine
-/// pitch finds the way out of a fine-pitch part's pads, which the first
-/// lanes all fall between (found on the RP2040's QFN, ryueda 17.B).
+/// net's width plus the world's reach ([`RouteWorld::lane_reach`]), rounded up
+/// to the routing grid, then halved (rounded up to the grid) down to the grid
+/// itself. A fine pitch finds the way out of a fine-pitch part's pads,
+/// which the first lanes all fall between (found on the RP2040's QFN,
+/// ryueda 17.B).
 pub(crate) fn pitches_of(session: &mut Session, ctx: &Ctx) -> Result<Vec<i64>> {
     let check = session.board_check(&ctx.id)?;
-    let world = RouteWorld::new(&check);
-    let reach = ryu_route::world::Clearances::reach(&world);
+    let reach = RouteWorld::new(&check).lane_reach();
     let up = |v: i64| (v + ROUTING_GRID_NM - 1) / ROUTING_GRID_NM * ROUTING_GRID_NM;
     let mut p = up(ctx.widths[ctx.layer] + reach).max(ROUTING_GRID_NM);
     let mut out = vec![p];
@@ -1774,21 +1806,55 @@ pub(crate) fn pitches_of(session: &mut Session, ctx: &Ctx) -> Result<Vec<i64>> {
 /// in walkaround mode. A shove whose chain reaches a pad refuses a guide
 /// through another net's clearance (round 3's gpio16, by C18); the clear
 /// guide needs no push. Each try of that second search is a repair.
+///
+/// Where the board has hole rules, all of them run twice (ryueda 29): first
+/// by what the net alone keeps from a hole, whose guides go as they would
+/// without the rules that name a track or the hole, then by every rule. A
+/// guide's route is held to every rule either way, and the second asks only
+/// where nothing of the first passed. A cell blocked in the first is blocked
+/// in the second, so a first that found no guide needs no second
+/// ([`Needless`]).
 pub(crate) fn search_passes(session: &mut Session, ctx: &Ctx) -> Result<Vec<(i64, Ctx)>> {
     let mut out = Vec::new();
-    for pitch in pitches_of(session, ctx)? {
-        out.push((pitch, ctx.clone()));
-        if ctx.mode == Mode::Shove {
-            out.push((
-                pitch,
-                Ctx {
-                    mode: Mode::Walkaround,
-                    ..ctx.clone()
-                },
-            ));
+    let rules = session.board_check(&ctx.id)?.rules.has_hole_rules();
+    let pitches = pitches_of(session, ctx)?;
+    for by_net in [true, false] {
+        if by_net && !rules {
+            continue;
+        }
+        for &pitch in &pitches {
+            let pass = Ctx {
+                by_net,
+                ..ctx.clone()
+            };
+            let walked = (ctx.mode == Mode::Shove).then(|| Ctx {
+                mode: Mode::Walkaround,
+                ..pass.clone()
+            });
+            out.push((pitch, pass));
+            out.extend(walked.map(|w| (pitch, w)));
         }
     }
     Ok(out)
+}
+
+/// The passes of [`search_passes`] that found no guide by the net's rules
+/// alone, and so find none by all of them.
+#[derive(Default)]
+struct Needless(Vec<(i64, bool)>);
+
+impl Needless {
+    /// Whether `pass` at `pitch` is known to find nothing.
+    fn has(&self, pitch: i64, pass: &Ctx) -> bool {
+        !pass.by_net && self.0.contains(&(pitch, pass.mode == Mode::Shove))
+    }
+
+    /// What `pass` at `pitch` found.
+    fn learn(&mut self, pitch: i64, pass: &Ctx, guides: usize) {
+        if pass.by_net && guides == 0 {
+            self.0.push((pitch, pass.mode == Mode::Shove));
+        }
+    }
 }
 
 /// The layers a search may lay `ctx` on (ryueda 17.D's round): every
@@ -1890,7 +1956,12 @@ pub(crate) fn guides_of(
         corners: ctx.corners,
         posture: ctx.posture,
     };
-    Ok(ryu_route::search::guides_after(&s, &seen, &world, prior))
+    Ok(if ctx.by_net {
+        let least = ryu_route::world::Lesser(&world);
+        ryu_route::search::guides_after(&s, &seen, &least, prior)
+    } else {
+        ryu_route::search::guides_after(&s, &seen, &world, prior)
+    })
 }
 
 /// How a reference guard names itself after its track's reference:
@@ -1938,6 +2009,7 @@ pub(crate) fn attempt(
     before: &Before,
 ) -> Result<Value> {
     let (w, ours, made, what) = build(session, ctx, steps)?;
+    let ours = ctx.judged(ours);
     certify_refusing_voids(session, &ctx.id, &what, w, &ours, before)?;
     Ok(made)
 }
