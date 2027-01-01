@@ -1661,47 +1661,37 @@ mod tests {
         assert_eq!(RULED_TRIED.with(|n| n.get()), 0);
     }
 
-    /// Plan 22.D: small cylinders grazing a cone, or a cylinder, from
-    /// outside, whose traces certify but whose fits don't (three of the
-    /// seven a seeded search over 3,000 grazes found; none failed its
-    /// trace). Once the fit fails the ruled form answers: one loop, on
-    /// both surfaces within its tolerance (`meet` checks it).
+    /// Plan 22.D: small cylinders touching a cylinder from outside, nearly
+    /// square to it, whose traces certify but whose fits don't (three of
+    /// the 214 of 4,256 a seeded search found once the samples of a tight
+    /// turn were fitted the right way round, #2583; the cones found before
+    /// that all fit now). Once the fit fails the ruled form answers: one
+    /// loop, on both surfaces within its tolerance (`meet` checks it).
     #[test]
     fn a_graze_whose_fit_fails_meets_in_closed_form() {
-        for (half, r, h, gap, dir) in [
+        for (r, h, dir) in [
             (
-                0.03997378512510262,
-                0.2083099176328494,
-                0.11155690126174012,
-                0.0,
-                (-0.06688168831964553, 1.0, -0.09095731954698788),
+                0.20607628464180988,
+                0.24176104787423502,
+                (-6.691369852224318e-5, 1.0, -0.2862984844338213),
             ),
             (
-                0.1494292570451618,
-                0.1205958919920377,
-                0.2918175410011643,
-                -1.4598346116141462e-7,
-                (-0.07226776152543693, 1.0, -0.026671110624478467),
+                0.12182130185477136,
+                -0.4565690179694376,
+                (-8.560550645733343e-5, 1.0, 0.026155842282177044),
             ),
             (
-                0.0,
-                0.029670074142890857,
-                0.18184593127466941,
-                -5.496106689363508e-7,
-                (-0.09825026828096414, 1.0, -0.2542895544595207),
+                0.23536843826140247,
+                0.05691327901257204,
+                (-3.941945238568485e-5, 1.0, -0.06044331701016167),
             ),
         ] {
-            let other = if half == 0.0 {
-                cylinder((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 1.0)
-            } else {
-                cone((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 1.0, half)
-            };
-            let wall = 1.0 + h * math::tan(half);
-            let pin = cylinder((wall + (r + gap), 0.0, h), dir, r);
+            let other = cylinder((0.0, 0.0, 0.0), (0.0, 0.0, 1.0), 1.0);
+            let pin = cylinder((1.0 + r, 0.0, h), dir, r);
             RULED_TRIED.with(|n| n.set(0));
             let (branches, points) = meet(&pin, &other);
-            assert!(RULED_TRIED.with(|n| n.get()) > 0, "{half} {r}");
-            assert_eq!((branches.len(), points.len()), (1, 0), "{half} {r}");
+            assert!(RULED_TRIED.with(|n| n.get()) > 0, "{r}");
+            assert_eq!((branches.len(), points.len()), (1, 0), "{r}");
             assert!(!branches[0].tangent);
             // In a re-trim rung's first build the fit's failure stands,
             // and the form is never tried.
@@ -1709,7 +1699,7 @@ mod tests {
             // unmetered: a unit test.
             let m = crate::work::Meter::free();
             let met = m.first_build(|| super::super::ss::meet(&pin, &other, &region(), false, &m));
-            assert!(matches!(met, Err(Failure::Uncertain)), "{half} {r}");
+            assert!(matches!(met, Err(Failure::Uncertain)), "{r}");
             assert_eq!(RULED_TRIED.with(|n| n.get()), 0, "never in a first build");
         }
     }
