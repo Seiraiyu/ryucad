@@ -444,8 +444,8 @@ fn check_pinned(files: Vec<(usize, String)>) {
             println!("  more than pinned.txt's {at_least}: raise its count");
         }
         if file == SWITCHWIRE {
-            faults.extend(mfg_cancels(&mut s));
             faults.extend(mfg_lines(&mut s, &built));
+            faults.extend(mfg_cancels(dir.path()));
         }
         // Every part that builds, through STEP and back.
         let out = tempfile::tempdir().unwrap();
@@ -526,12 +526,17 @@ const SLOWEST: &str = "toolhead-revo-voron-front";
 const SOON: f64 = 10.0;
 
 /// A cancel in the middle of the slowest part's check, early in it and late,
-/// stops it at once and keeps nothing: the next one starts over.
-fn mfg_cancels(s: &mut Session) -> Vec<String> {
+/// stops it at once and keeps nothing: the next one starts over. In a session
+/// of its own on `project`, so [`mfg_lines`] times this part's first check
+/// with the others'.
+fn mfg_cancels(project: &Path) -> Vec<String> {
     use ryu_session::job::Job;
     use std::sync::Arc;
     use std::sync::atomic::{AtomicBool, Ordering};
     let mut faults = Vec::new();
+    let s = &mut Session::open(project).unwrap();
+    // The body is there before the clock starts.
+    call(s, "rebuild", json!({"part": SLOWEST})).unwrap();
     for after in [1, 5, 15, 45] {
         let cancel = Arc::new(AtomicBool::new(false));
         s.set_job(Job::new("mfg", "corpus", "mfg.check", cancel.clone()));
@@ -634,8 +639,8 @@ fn the_switchwires_parts_are_judged_as_recorded() {
     let mut s = Session::open(dir.path()).unwrap();
     call(&mut s, "import", json!({"solid": true, "path": path})).unwrap();
     let built = built_parts(&mut s);
-    let mut faults = mfg_cancels(&mut s);
-    faults.extend(mfg_lines(&mut s, &built));
+    let mut faults = mfg_lines(&mut s, &built);
+    faults.extend(mfg_cancels(dir.path()));
     assert!(faults.is_empty(), "{}", faults.join("\n"));
 }
 
