@@ -224,7 +224,8 @@ fn build(key: OpKey, body: &Body, chosen: &BTreeSet<FaceId>) -> Result<(Body, Jo
         journal.push(Event::Deleted(body.vertices[v].name));
     }
     if cfg!(debug_assertions) {
-        let faults = crate::check::check(&sheet);
+        // `unsound`: a flat face `body` came with may be one of them (#2425).
+        let faults = crate::check::unsound(&sheet);
         assert!(
             faults.is_empty(),
             "a sheet made from faces is invalid: {faults:?}"

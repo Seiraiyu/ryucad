@@ -11,14 +11,16 @@
 //! whether a new straight edge crosses its face's outline. It applies the
 //! step and keeps it only if every planar face with straight edges still
 //! winds counterclockwise with at least [`MIN_AREA`]; otherwise it rolls
-//! the step back. After every step it keeps, [`ryukei::check::check`] must
-//! find nothing.
+//! the step back. After every step it keeps, [`faults`] must find nothing:
+//! what [`ryukei::check::check`] does, but for loops that enclose no area,
+//! which the generator doesn't look for.
 //!
 //! [`wild_step`] calls an operator on arbitrary IDs and geometry. It must
 //! never panic; an error must leave the body unchanged, and success must
 //! leave its topology valid.
 
 use ryukei::Error;
+use ryukei::check::{Fault, unsound};
 use ryukei::euler::{self, Corner};
 use ryukei::geom::{Circle, Curve, Frame, Line, Point3, Rigid, Surface, Vector3};
 use ryukei::name::{Journal, OpKey};
@@ -265,6 +267,15 @@ pub struct Step {
     pub op: &'static str,
     pub journal: Journal,
     pub undo: Option<Undo>,
+}
+
+/// What [`unsound`] finds: [`ryukei::check::check`] but for `NoArea`, since the generator
+/// judges a face with straight edges whole, by [`MIN_AREA`], and never a
+/// slit alone or a face beside a circle, so it may close a loop along its
+/// own line. It can't be taught to without moving the determinism golden,
+/// which holds its choices.
+pub fn faults(b: &Body) -> Vec<Fault> {
+    unsound(b)
 }
 
 /// Picks one operator and applies it where it keeps the body valid.
