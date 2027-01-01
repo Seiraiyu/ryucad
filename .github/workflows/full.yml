@@ -731,7 +731,9 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           save-if: false
-      - run: cargo test -p ryueda --release --no-fail-fast --lib --test cli --test writes --test deps --test merge --test pdm
+      # The one skipped builds ryucad (13 minutes) to mesh models, which
+      # writes no project file; its project's writes are another test's too.
+      - run: cargo test -p ryueda --release --no-fail-fast --lib --test cli --test writes --test deps --test merge --test pdm -- --skip the_buck_in_3d_with_its_models_meshed_by_ryucad
         env:
           RYUEDA_CHECK_TWICE: 1
 
