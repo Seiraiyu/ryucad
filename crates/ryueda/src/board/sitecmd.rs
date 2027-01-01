@@ -114,6 +114,7 @@ pub fn find_site(session: &mut Session, board: &str, ask: &Value) -> Result<Valu
 /// `via_in_pad`), but the one pad a caller allows; its drill
 /// `drc::hole_spacing` from every drill whatever their net, and from
 /// vias a request will write before it.
+#[derive(Clone)]
 pub(crate) struct ViaSiteRule {
     /// Each pad's reference and copper, on a layer of the span.
     pads: Vec<(String, Body)>,

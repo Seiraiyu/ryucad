@@ -16,7 +16,7 @@ ryueda board lint main --explain pcb_detour
 | About | Codes |
 |---|---|
 | Placement | `pcb_decap_far`, `pcb_idiom_apart`, `pcb_rotation_mixed`, `pcb_pin1_inconsistent`, `pcb_off_grid`, `pcb_out_of_line`, `pcb_connector_inward`, `pcb_crowded`, `pcb_access_blocked` |
-| Routing | `pcb_detour`, `pcb_bends`, `pcb_jog`, `pcb_right_angle`, `pcb_offaxis_entry`, `pcb_under_part`, `pcb_vias_per_net`, `pcb_split_crossing`, `pcb_unreferenced`, `pcb_width_for_current` |
+| Routing | `pcb_detour`, `pcb_bends`, `pcb_jog`, `pcb_right_angle`, `pcb_offaxis_entry`, `pcb_via_near_pad`, `pcb_under_part`, `pcb_vias_per_net`, `pcb_split_crossing`, `pcb_unreferenced`, `pcb_width_for_current` |
 | Planes | `pcb_plane_fragmented`, `pcb_swiss_cheese`, `pcb_copper_imbalance`, `pcb_stitching_sparse` |
 | Silk | `pcb_designator_far`, `pcb_designator_style`, `pcb_polarity_mark_missing`, `pcb_board_text_missing` |
 

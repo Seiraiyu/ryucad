@@ -1573,7 +1573,7 @@ pub(crate) fn part(
 }
 
 /// A shape moved by `d`: exact, as a placement adds its offset last.
-fn moved_shape(s: &Shape, d: Point) -> Shape {
+pub(crate) fn moved_shape(s: &Shape, d: Point) -> Shape {
     s.placed(&Place::at(d), Polarity::Positive)
 }
 
@@ -1620,8 +1620,18 @@ impl DesignatorInfo {
     }
 }
 
-/// [`part`] and its designator as drawn, if it shows one on silk (ryueda
-/// 26.B, #1813: the legaliser judges a candidate's own designator).
+/// [`part`] as drawn, its designator with it.
+pub(crate) struct PartDrawn {
+    pub pads: Vec<PadInfo>,
+    pub courtyard: Option<CourtyardInfo>,
+    /// Its designator, if it shows one on silk (ryueda 26.B, #1813: the
+    /// legaliser judges a candidate's own designator).
+    pub designator: Option<DesignatorInfo>,
+    /// The rest of its silk on the designator's layer (#2753).
+    pub silk: Vec<Shape>,
+}
+
+/// [`part`] and its designator as drawn, with the silk it is held to.
 pub(crate) fn part_drawn(
     board: &str,
     o: &Occ,
@@ -1630,13 +1640,20 @@ pub(crate) fn part_drawn(
     preset: &preset::Preset,
     n: usize,
     fields: &super::file::PartFields,
-) -> (Vec<PadInfo>, Option<CourtyardInfo>, Option<DesignatorInfo>) {
+) -> PartDrawn {
     let one = one(board, o, f, place, preset, n, fields, None);
-    (
-        one.pads,
-        one.courtyards.into_iter().next(),
-        one.designators.into_iter().next(),
-    )
+    let designator = one.designators.into_iter().next();
+    let silk = designator.iter().flat_map(|d| {
+        (one.layers.iter())
+            .filter(|(layer, _, s)| *layer == d.layer && **s != d.shape)
+            .map(|(.., s)| Shape::clone(s))
+    });
+    PartDrawn {
+        silk: silk.collect(),
+        pads: one.pads,
+        courtyard: one.courtyards.into_iter().next(),
+        designator,
+    }
 }
 
 /// A footprint alone (ryueda 7.F), as a two-layer board draws it placed
@@ -5152,14 +5169,20 @@ pub(crate) mod tests {
                 mirror,
                 scale: None,
             };
-            let (pads0, court0, des0) =
-                part_drawn("b", o, f, place(Point::ORIGIN), preset::DEFAULT, 2, &fields);
-            let (pads, court, des) = part_drawn("b", o, f, place(d), preset::DEFAULT, 2, &fields);
-            assert!(!pads.is_empty() && des.is_some(), "rot {rot}");
-            let moved: Vec<PadInfo> = pads0.iter().map(|x| x.moved(d)).collect();
-            assert_eq!(moved, pads, "pads, rot {rot} mirror {mirror}");
-            assert_eq!(court0.map(|c| c.moved(d)), court, "courtyard, rot {rot}");
-            assert_eq!(des0.map(|x| x.moved(d)), des, "designator, rot {rot}");
+            let was = part_drawn("b", o, f, place(Point::ORIGIN), preset::DEFAULT, 2, &fields);
+            let now = part_drawn("b", o, f, place(d), preset::DEFAULT, 2, &fields);
+            assert!(
+                !now.pads.is_empty() && now.designator.is_some(),
+                "rot {rot}"
+            );
+            let moved: Vec<PadInfo> = was.pads.iter().map(|x| x.moved(d)).collect();
+            assert_eq!(moved, now.pads, "pads, rot {rot} mirror {mirror}");
+            let court = was.courtyard.map(|c| c.moved(d));
+            assert_eq!(court, now.courtyard, "courtyard, rot {rot}");
+            let designator = was.designator.map(|x| x.moved(d));
+            assert_eq!(designator, now.designator, "designator, rot {rot}");
+            let silk: Vec<Shape> = was.silk.iter().map(|x| moved_shape(x, d)).collect();
+            assert_eq!(silk, now.silk, "silk, rot {rot}");
         }
     }
 

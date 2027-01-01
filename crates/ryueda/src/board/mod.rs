@@ -88,6 +88,7 @@ pub mod topology;
 pub mod tunecmd;
 pub mod under;
 pub mod unroute;
+pub mod zclear;
 pub mod zcmd;
 
 pub use file::{
