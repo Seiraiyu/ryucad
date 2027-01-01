@@ -10782,6 +10782,35 @@ fn ctrl_c_on_a_batch_run_in_process() {
     }
 }
 
+/// #2768: Ctrl+C before the daemon has registered the batch still cancels
+/// it: the CLI asks again until the daemon has it.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_before_the_daemon_has_the_batch_cancels_it() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    let ops = json!([{"method": "part.create", "params": {"part": "a"}}]);
+    p.write("ops.json", &ops.to_string());
+    let before = files(&p.daemon);
+    let hold = p.run.with_file_name("hold");
+    // The daemon the batch starts is the one held.
+    p.run_in(&p.daemon, "", &["daemon", "stop"]);
+    let mut cmd = p.piped(&p.daemon, &["batch", "ops.json"]);
+    cmd.env("RYU_SESSION_TEST_CANCEL_WAIT", "20000");
+    // Held at its first boundary too, until a cancel has come.
+    let mut h = Held::at("start+check", cmd, hold);
+    h.interrupt();
+    // Time for the first cancel to find nothing. On a machine too slow for
+    // that, the first finds the batch, and the answer is the same.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(h.child.try_wait().unwrap().is_none(), "it gave up");
+    let (code, v) = h.ends();
+    assert_eq!((code, &v["error"]["code"]), (4, &json!("cancelled")), "{v}");
+    // The batch's own answer, not the CLI's once it has waited for one.
+    assert_eq!(v["error"]["details"]["answered"], Value::Null, "{v}");
+    assert_eq!(files(&p.daemon), before);
+}
+
 /// Every file under `root`, by its path.
 #[cfg(unix)]
 fn files(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
@@ -10862,6 +10891,54 @@ fn credential_helpers_are_told_not_to_prompt() {
     assert!(env.contains("GIT_TERMINAL_PROMPT=0"), "{env}");
     let message = v["error"]["message"].as_str().unwrap();
     assert!(message.contains(&format!("git ls-remote {url}")), "{v}");
+}
+
+/// #2689: a header the user's Git configuration holds goes to the server
+/// a dependency is fetched from, and a refusal doesn't repeat it.
+#[test]
+fn a_fetch_sends_the_users_git_header_and_never_tells_it() {
+    use std::io::{BufRead, Write};
+    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (send, heads) = std::sync::mpsc::channel();
+    std::thread::spawn(move || {
+        for mut stream in listener.incoming().flatten() {
+            let lines = std::io::BufReader::new(stream.try_clone().unwrap()).lines();
+            let head = lines.map_while(|l| l.ok().filter(|l| !l.is_empty()));
+            let _ = send.send(head.collect::<Vec<_>>().join("\n"));
+            let _ = stream.write_all(
+                b"HTTP/1.1 503 Unavailable\r\nContent-Length: 0\r\nConnection: close\r\n\r\n",
+            );
+        }
+    });
+    let t = tempfile::tempdir().unwrap();
+    let config = t.path().join("gitconfig");
+    let header = "extraHeader = \"X-Token: s3cret\"";
+    fs::write(&config, format!("[http \"{base}/\"]\n\t{header}\n")).unwrap();
+    let root = t.path().join("p");
+    fs::create_dir(&root).unwrap();
+    let run = |args: &[&str]| {
+        Command::cargo_bin("ryucad")
+            .unwrap()
+            .env("GIT_CEILING_DIRECTORIES", std::env::temp_dir())
+            .current_dir(&root)
+            .args(args)
+            .env("RYUCAD_NO_DAEMON", "1")
+            .env("RYUCAD_CONFIG_DIR", t.path().join("config"))
+            .env("RYUCAD_CACHE_DIR", t.path().join("cache"))
+            .env("RYUCAD_DEPS_DIR", t.path().join("deps"))
+            .env("GIT_CONFIG_GLOBAL", &config)
+            .output()
+            .unwrap()
+    };
+    assert!(run(&["init", "--unit", "mm"]).status.success());
+    let out = run(&["deps", "add", &format!("{base}/lib.git")]);
+    let said = String::from_utf8_lossy(&out.stdout) + std::str::from_utf8(&out.stderr).unwrap();
+    assert_eq!(out.status.code(), Some(4), "{said}");
+    assert!(said.contains("the server answered HTTP 503"), "{said}");
+    assert!(!said.contains("s3cret"), "{said}");
+    let head = heads.try_recv().unwrap().to_lowercase();
+    assert!(head.contains("x-token: s3cret"), "{head}");
 }
 
 /// #2186: a failed fetch says what the server answered, and a token in its

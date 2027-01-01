@@ -186,6 +186,16 @@ pub fn reading(field_mdeg: i64, part_mdeg: i64, bottom: bool) -> i64 {
     t.rem_euclid(360_000)
 }
 
+/// The turn a part's text is drawn with, in its footprint's frame: its own,
+/// and half a turn more where its layer keeps it upright (#2415).
+fn drawn_turn(layer: &str, own_mdeg: i64, mirrored: bool, place: &Place) -> i64 {
+    let bottom = place.mirror;
+    let read = reading(own_mdeg, i64::from(place.rot.get()), bottom);
+    // A text drawn backwards is read from the other side.
+    let read = if mirrored { -read } else { read };
+    own_mdeg + text::upright(layer, read)
+}
+
 /// A room as drawn (ryueda 16.E).
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RoomInfo {
@@ -1366,7 +1376,7 @@ fn one(
                 match text::centred(
                     &text::substitute(t, &refdes, &value),
                     *at,
-                    *rotation_mdeg,
+                    drawn_turn(&g.layer, *rotation_mdeg, mirrored.unwrap_or(false), &place),
                     *size_nm,
                     *thickness_nm,
                     mirrored.unwrap_or(false),
@@ -1425,7 +1435,12 @@ fn one(
         if let Ok(s) = text::centred(
             string,
             fl.at,
-            fl.rotation_mdeg,
+            drawn_turn(
+                &fl.layer,
+                fl.rotation_mdeg,
+                fl.mirrored.unwrap_or(false),
+                &place,
+            ),
             fl.size_nm,
             fl.thickness_nm,
             fl.mirrored.unwrap_or(false),
@@ -5062,6 +5077,50 @@ pub(crate) mod tests {
         assert_eq!(bottom_m, top, "the flip and the flag cancel");
         assert_eq!(top_m, bottom, "the flag alone reads as the flip");
         assert_eq!(drawn("top", r#","mirrored":false"#).1, top);
+    }
+
+    /// #2415: a part's text on its fab layer reads the same with the part
+    /// turned over, on either side; its designator on silk turns with it.
+    #[test]
+    fn a_parts_fab_text_is_drawn_upright() {
+        let (_d, p0, id) = placed();
+        let design = crate::netlist::one_design(&p0, None).unwrap();
+        let (_, occs) = occ::occurrences(&p0, &design).unwrap();
+        let fab = |o: &&Occ| {
+            let v = (o.footprint?.fields.value.as_ref())?;
+            (v.layer == "fab.top" && o.value.is_some()).then_some(())
+        };
+        let o = occs.iter().find(|o| fab(o).is_some()).unwrap();
+        let path = format!(
+            "boards/b/placements/{}.json",
+            super::super::file::placement_name(&o.reference)
+        );
+        let built = |side: &str, rot: i64, hidden: bool| {
+            let text = format!(
+                r#"{{"at":[5000000,10000000],"fields":{{"reference":{{"at":[0,0]}},"value":{{"at":[0,0],"hidden":{hidden}}}}},"format":1,"kind":"ryueda.placement","rotation_mdeg":{rot},"side":"{side}"}}"#
+            );
+            let (_d, p, _) = placed_with(&[(path.clone(), text)]);
+            build(&p, &p.boards[&id]).unwrap()
+        };
+        let value = |side: &str, rot: i64| -> Vec<_> {
+            let of = |hidden| built(side, rot, hidden).layers[&format!("fab.{side}")].clone();
+            let without = of(true);
+            let mut only = of(false);
+            only.retain(|x| !without.contains(x));
+            assert_eq!(only.len(), 1, "the value alone");
+            only
+        };
+        let silk = |side: &str, rot: i64| {
+            let s = built(side, rot, true);
+            let d = s.designators.iter().find(|d| d.occurrence == o.reference);
+            d.unwrap().shape.clone()
+        };
+        for side in ["top", "bottom"] {
+            assert_eq!(value(side, 0), value(side, 180_000), "{side}");
+            assert_eq!(value(side, 90_000), value(side, 270_000), "{side}");
+            assert_ne!(value(side, 0), value(side, 90_000), "{side}");
+            assert_ne!(silk(side, 0), silk(side, 180_000), "{side}");
+        }
     }
 
     /// ryueda 26.B: the legaliser draws a part once at the origin and

@@ -748,3 +748,81 @@ fn a_board_rule_is_listed_found_and_switched_off() {
         .unwrap();
     assert_eq!(project["rules"][0]["state"], "off");
 }
+
+/// #2737: a weight typed in the Lint rules tile is in the project's
+/// `lint.json` once Enter is pressed, and not before; a digit typed and
+/// deleted again isn't.
+#[test]
+fn a_weight_typed_in_the_tile_is_saved() {
+    let _one = one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    let root = buck_board("rules-weight");
+    let mut h = opened(&root);
+    agent(
+        &root,
+        "lint.rule.add",
+        json!({"layer": "project", "rule": {
+            "id": "passives", "what": "Passives lie along the board",
+            "select": {"kind": "part"}, "require": {"rotation": [0]}}}),
+    );
+    let full = "project:passives";
+    frames_to(&mut h, "the rule", |a| {
+        a.opened().is_some_and(|w| w.lint_rules.get(full).is_some())
+    });
+    let finding = ryueda_app::core::board::Finding {
+        id: "l1".into(),
+        code: "lint_rule".into(),
+        severity: "warning".into(),
+        message: String::new(),
+        refs: Vec::new(),
+        at: None,
+        waived: false,
+        rule: Some(json!(full)),
+    };
+    let w = h.state_mut().opened_mut().unwrap();
+    w.show_rule_of(&finding);
+    for _ in 0..4 {
+        h.step();
+    }
+    let saved = || {
+        let list = agent(&root, "lint.rule.list", json!({}));
+        let layers = list["layers"].as_array().unwrap();
+        let project = layers.iter().find(|l| l["layer"] == "project").unwrap();
+        project["rules"][0]["weight"].as_i64().unwrap()
+    };
+    let before = saved();
+    assert_ne!(before, 12);
+    h.get_by_label(&format!("Weight of {full}")).click();
+    h.step();
+    h.step();
+    for c in ["1", "2"] {
+        h.event(egui::Event::Text(c.into()));
+        h.step();
+        h.step();
+    }
+    assert_eq!(saved(), before, "nothing is saved while it is typed");
+    h.key_press(egui::Key::Enter);
+    frames_to(&mut h, "the weight", |a| {
+        let r = a.opened().and_then(|w| w.lint_rules.get(full));
+        r.is_some_and(|r| r.weight == 12)
+    });
+    assert_eq!(saved(), 12);
+    let file = std::fs::read_to_string(root.join("lint.json")).unwrap();
+    let file: Value = serde_json::from_str(&file).unwrap();
+    assert_eq!(file["weights"][full], json!(12), "{file}");
+    h.get_by_label(&format!("Weight of {full}")).click();
+    h.run_steps(2);
+    h.event(egui::Event::Text("5".into()));
+    h.run_steps(2);
+    h.key_press(egui::Key::Backspace);
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    let end = Instant::now() + Duration::from_secs(2);
+    while Instant::now() < end {
+        h.step();
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    assert_eq!(saved(), 12, "the deleted digit was saved");
+}
