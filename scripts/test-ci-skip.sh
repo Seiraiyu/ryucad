@@ -62,7 +62,7 @@ git checkout -q -b main2 "$base"; echo x >>crates/a/lib.rs; git commit -qam "mai
 # hide removes the listed paths, from any folder, and nothing else.
 git reset -q --hard "$base"
 (cd crates/a && bash "$here/ci-skip.sh" hide)
-left=$(git ls-files -d | sort | tr '\n' ' ')
+left=$(git ls-files -d | LC_ALL=C sort | tr '\n' ' ')
 [ "$left" = ".github/ISSUE_TEMPLATE/bug.yml CLAUDE.md README.md assets/app.gif " ] || { echo "hid: $left" >&2; exit 1; }
 
 # Each listed path is there: one renamed or deleted leaves the list too, and

@@ -21,8 +21,8 @@ gated on a feature that only another crate's dependencies turn on
 the part without a word. ci.yml runs it.
 
 `halves` asks the same of ci.yml's two builds, each in two halves, of the
-crates a half only links too, and that every crate is in exactly one
-half, the same one on both systems.
+crates a half only links too, and that on each system every crate is in
+exactly one half. The two systems may split differently.
 """
 
 import json
@@ -171,7 +171,8 @@ HALF = re.compile(r"- \{ half: (\w+), tests: \"([^\"]*)\" \}")
 
 
 def halves_of(workflow, crates):
-    """Each half's selection in ci.yml, and what is wrong with the split."""
+    """Each build's halves and their selections in ci.yml, and what is
+    wrong with either split."""
     found, wrong = {}, []
     for job in ("build-linux-x64", "build-windows"):
         got = {}
@@ -191,9 +192,7 @@ def halves_of(workflow, crates):
                     "and with --exclude in the other, or in neither"
                 )
         found[job] = got
-    if found["build-linux-x64"] != found["build-windows"]:
-        wrong.append("build-linux-x64 and build-windows are split differently; give both the same two `- { half:` lines")
-    return found["build-linux-x64"], wrong
+    return found, wrong
 
 
 def halves(path):
@@ -202,18 +201,20 @@ def halves(path):
     if wrong:
         return wrong
     whole = resolved(["--workspace"], crates)
-    wrong = []
-    for half, selection in split.items():
-        part = resolved(selection.split(), crates)
-        wrong += missing(path, half, whole, part)
+    wrong, parts = [], {}
+    for job, got in split.items():
+        for half, selection in got.items():
+            if selection not in parts:
+                parts[selection] = resolved(selection.split(), crates)
+            wrong += missing(path, job, half, whole, parts[selection])
     return wrong
 
 
-def missing(path, half, whole, part):
-    """What to change for each feature `half` loses, a line each."""
+def missing(path, job, half, whole, part):
+    """What to change for each feature `half` of `job` loses, a line each."""
     return [
-        f"{path}: the {half} half builds {crate} without its feature {feature}, which another crate turns on in the "
-        f"whole workspace. In both lines that begin `- {{ half: {half},` (the Linux and the Windows build's), "
+        f"{path}: {job}'s {half} half builds {crate} without its feature {feature}, which another crate turns on in the "
+        f"whole workspace. In {job}'s line that begins `- {{ half: {half},`, "
         f"add inside the quotes: --features {crate}/{feature}"
         for crate in sorted(part)
         for feature in sorted(whole.get(crate, set()) - part[crate])
@@ -250,18 +251,21 @@ def self_test():
         for job in ("build-linux-x64", "build-windows")
     )
     a, b = '- { half: k, tests: "-p y" }', '- { half: r, tests: "--workspace --exclude y" }'
-    assert halves_of(two(a, b), {"x", "y"}) == ({"k": "-p y", "r": "--workspace --exclude y"}, [])
+    split = {"k": "-p y", "r": "--workspace --exclude y"}
+    assert halves_of(two(a, b), {"x", "y"}) == ({"build-linux-x64": split, "build-windows": split}, [])
     both = halves_of(two(a, b.replace(" --exclude y", "")), {"x", "y"})[1]
     assert [w.split(";")[0] for w in both] == ["build-linux-x64: y is in k and r", "build-windows: y is in k and r"], both
     none = halves_of(two(a, b.replace("--workspace --exclude y", "-p z")), {"x", "y", "z"})[1]
     assert [w.split(";")[0] for w in none] == ["build-linux-x64: x is in no half", "build-windows: x is in no half"], none
     assert halves_of(two(a, "- { half: r }"), {"x", "y"})[1][0] == "build-linux-x64: can't read the half - { half: r }"
-    # One system's halves changed and not the other's.
-    assert halves_of(two(a, b).replace("-p y", "-p x", 1).replace("--exclude y", "--exclude x", 1), {"x", "y"})[1] == [
-        "build-linux-x64 and build-windows are split differently; give both the same two `- { half:` lines"
-    ]
-    (line,) = missing("ci.yml", "k", {"x": {"f", "g"}, "z": {"h"}}, {"x": {"g"}})
-    assert "`- { half: k,`" in line and line.endswith("--features x/f"), line
+    # Each system's halves are its own, and each is checked.
+    other = two(a, b).replace("-p y", "-p x", 1).replace("--exclude y", "--exclude x", 1)
+    linux = {"k": "-p x", "r": "--workspace --exclude x"}
+    assert halves_of(other, {"x", "y"}) == ({"build-linux-x64": linux, "build-windows": split}, [])
+    lone = halves_of(two(a, b).replace("-p y", "-p x", 1), {"x", "y"})[1]
+    assert [w.split(";")[0] for w in lone] == ["build-linux-x64: x is in k and r", "build-linux-x64: y is in no half"], lone
+    (line,) = missing("ci.yml", "build-windows", "k", {"x": {"f", "g"}, "z": {"h"}}, {"x": {"g"}})
+    assert "build-windows's line that begins `- { half: k,`" in line and line.endswith("--features x/f"), line
 
 
 def main(argv):
