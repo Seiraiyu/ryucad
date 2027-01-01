@@ -201,7 +201,7 @@ fn closest(
     a: &[Piece],
     b: &[Piece],
     wall: Option<&Key>,
-) -> Option<(Value, i64)> {
+) -> Option<(Value, i64, ryu_copper::measure::Distance)> {
     let mut best: Option<(ryu_copper::measure::Distance, i64, Verdict, bool)> = None;
     for (x, xk) in a {
         for (y, yk) in b {
@@ -242,7 +242,7 @@ fn closest(
         "touch_uncertain": t == Verdict::Uncertain && !same,
         "same_island": same,
     });
-    Some((v, least))
+    Some((v, least, d))
 }
 
 /// The nets a target's copper claims.
@@ -303,12 +303,19 @@ pub fn measure(
         }
     };
     let mut layers = Vec::new();
-    let with = |v: Option<(Value, i64)>, l: Option<usize>| -> Option<Value> {
-        let (mut v, least) = v?;
+    let with = |v: Option<(Value, i64, ryu_copper::measure::Distance)>,
+                l: Option<usize>|
+     -> Option<Value> {
+        let (mut v, least, d) = v?;
         let need = need_at(l);
         v["layer"] = json!(l.map(|l| c.built.layer_name(l)));
         v["clearance"] = json!(need);
-        v["under"] = json!(least < need.value && v["same_island"] != true);
+        let under = least < need.value && v["same_island"] != true;
+        v["under"] = json!(under);
+        // #2791: as DRC's finding says it.
+        if under {
+            super::drc::finer(&mut v, &d, need.value);
+        }
         Some(v)
     };
     match (&ta, &tb) {
