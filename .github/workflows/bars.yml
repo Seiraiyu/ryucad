@@ -1,6 +1,6 @@
 name: Bars
 
-# Scratch, never merged: #2783 (F) against its base (B), the nine tenths of the repeated-tools set the first run left out. One machine at a time, about an hour a part.
+# Scratch, never merged: v0.13.9's line (B), with #2511 (L), and with #2511 and #2416 (N). B against L must be the same bytes; L against N is #2416 alone.
 on:
   workflow_dispatch:
     inputs:
@@ -14,44 +14,63 @@ env:
 
 jobs:
   build:
-    name: build both
+    name: build three
     runs-on: ubuntu-latest
-    timeout-minutes: 60
+    timeout-minutes: 90
     steps:
       - uses: actions/checkout@v4
         with: { path: s }
       - uses: actions/checkout@v4
-        with: { path: B, ref: a186942519d6451f374c1c0788486141a69577d2 }
+        with: { path: B, ref: c2f1799ac5cdd3c186535bb50be97613b964b277 }
       - uses: actions/checkout@v4
-        with: { path: F, ref: a35ad65e8a7f241de153a66d514f5c21e5d7693e }
+        with: { path: L, ref: 9975e7eb5649af3446f00ebcb182ce07e03355b7 }
+      - uses: actions/checkout@v4
+        with: { path: N, ref: bac2e57e0d91ae4247f7d32aa9587a1906c21e86 }
       - run: |
           mkdir -p bins
-          for k in B F; do
-            cp -r s/sets/turns s/sets/zz_mt.rs $k/crates/ryukei/tests/
-            (cd $k; rustup toolchain install; cargo test -p ryukei --release --test zz_mt --no-run)
-            cp $(ls -t $k/target/release/deps/zz_mt-* | grep -v '\.d$' | head -1) bins/${k}_mt
+          for k in B L N; do
+            cp -r s/sets/turns s/sets/j2 s/sets/zz_mt.rs s/sets/zz_two.rs s/sets/zz_j2aim.rs s/sets/zz_j2l2.rs $k/crates/ryukei/tests/
+            for t in mt two j2aim j2l2; do
+              (cd $k; rustup toolchain install; cargo test -p ryukei --release --test zz_$t --no-run)
+              cp $(ls -t $k/target/release/deps/zz_$t-* | grep -v '\.d$' | head -1) bins/${k}_$t
+            done; rm -rf $k/target
           done
-          sha256sum bins/*
+          sha256sum bins/*; test $(sha256sum bins/* | cut -c1-64 | sort -u | wc -l) -eq 12
       - uses: actions/upload-artifact@v4
-        with: { name: bins, path: bins, retention-days: 3 }
+        with: { name: bins, path: bins, retention-days: 7 }
   sets:
-    name: ninths ${{ matrix.rest }}
+    name: ${{ matrix.n }}
     needs: build
     runs-on: ubuntu-latest
-    timeout-minutes: 120
+    timeout-minutes: 300
     strategy:
       fail-fast: false
       max-parallel: ${{ fromJSON(inputs.parallel) }}
-      matrix: { rest: [1, 2, 3, 4, 5, 6, 7, 8, 9] }
+      matrix:
+        include:
+          - n: two
+            cmd: seq 0 47 | xargs -P4 -I{} sh -c 'for k in B L N; do FROM={} TO=2400 STEP=48 bins/${k}_two --nocapture > out/two-$k-{} 2>&1 || echo "nonzero two $k {}"; done'
+          - n: mt
+            cmd: export PARTS=360 N=90000; seq 0 10 359 | xargs -P4 -I{} sh -c 'for k in B L N; do PART={} bins/${k}_mt --nocapture > out/mt-$k-{} 2>&1 || echo "nonzero mt $k {}"; done'
+          - n: aim
+            cmd: |
+              python3 -c 'print("\n".join(f"A{i} {o}" for i in range(15000) for o in "SIU"))' > aim.all
+              export J2ALL=1 J2LIST=$PWD/aim.all PARTS=24 OF=24 N=15000; seq 0 23 | xargs -P4 -I{} sh -c 'for k in B L N; do SHARD={} PART={} bins/${k}_j2aim --nocapture > out/aim-$k-{} 2>&1 || echo "nonzero aim $k {}"; done'
+          - n: box
+            cmd: |
+              export J2ALL=1 J2LIST=/dev/null PARTS=12 N=6000 LO=50 HI=10000 DNM=1200 SECS=100000
+              for b in 0 1 2 3; do for p in $(seq 0 11); do echo $b $p; done; done | xargs -P4 -L1 sh -c 'for k in B L N; do BODY=$1 PART=$2 bins/${k}_j2l2 --nocapture > out/box-$k-$1-$2 2>&1 || echo "nonzero box $k $1 $2"; done' x
     steps:
       - uses: actions/download-artifact@v4
         with: { name: bins, path: bins }
-      - name: layouts that leave ${{ matrix.rest }} when divided by ten
-        timeout-minutes: 105
+      - name: three kernels
+        timeout-minutes: 285
+        env: { RAYON_NUM_THREADS: 1 }
         run: |
-          chmod +x bins/*; mkdir -p out; export RAYON_NUM_THREADS=1 PARTS=360 N=90000
-          seq ${{ matrix.rest }} 10 359 | xargs -P4 -I{} sh -c 'for k in B F; do PART={} bins/${k}_mt --nocapture > out/mt-$k-{} 2>&1 || echo "nonzero mt $k {}"; done'
-          cat out/mt-B-* | grep -c "^MT"; cat out/mt-F-* | grep -c "^MT"
+          chmod +x bins/*; mkdir -p out
+          ${{ matrix.cmd }}
+      - if: always()
+        run: for k in B L N; do cat out/*-$k-* | grep -acE "^(W1|W2|WP|MT|H) " || true; cat out/*-$k-* | grep -aE "^(W1|W2|WP|MT|H) " | sed 's/ ms [0-9.]*//g' | sort | sha256sum; done; grep -al panicked out/* || true
       - if: always()
         uses: actions/upload-artifact@v4
-        with: { name: "out-${{ matrix.rest }}", path: out, retention-days: 7 }
+        with: { name: "out-${{ matrix.n }}", path: out, retention-days: 14 }
