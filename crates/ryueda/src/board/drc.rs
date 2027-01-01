@@ -4876,7 +4876,7 @@ pub fn silk_overlap(s: &BoardShapes, board: &str, rules: &Rules, scope: Scope) -
                                     // (#2753).
                                     format!(
                                         "don't touch but are {} apart, nearer than the {} \
-                                         that silk_to_silk asks, set by {}",
+                                         that silk_to_silk asks (set by {})",
                                         crate::textconv::mm(d),
                                         crate::textconv::mm(need.value),
                                         match need.source.as_str() {
@@ -11082,7 +11082,7 @@ mod tests {
         assert!(
             near[0].message.starts_with(
                 "T1's designator and the rest of its part's silk don't touch but are \
-                 0.049999 mm apart, nearer than the 0.05 mm that silk_to_silk asks, set by the board's rules"
+                 0.049999 mm apart, nearer than the 0.05 mm that silk_to_silk asks (set by the board's rules)"
             ),
             "{}",
             near[0].message
