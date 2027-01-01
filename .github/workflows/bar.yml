@@ -12,19 +12,4 @@ jobs:
       - uses: actions/checkout@v4
         with: {fetch-depth: 0}
       - run: rustup toolchain install
-      - run: |
-          b() { cargo test -p ryueda --release --test bar --no-run 2>&1 | tee /tmp/b.log | tail -3; cp "$(grep -oE 'target/release/deps/bar-[0-9a-f]+' /tmp/b.log)" /tmp/bar-$1; mkdir -p /tmp/bin-$1; cp target/release/ryueda /tmp/bin-$1/; }
-          b new
-          git checkout -q 458fe93798fe2d7f332eed2fa923ea7117362d8e -- crates; find crates -name '*.rs' -exec touch {} +
-          b old
-          git checkout -q HEAD -- crates; sha256sum /tmp/bar-* /tmp/bin-*/ryueda
-      - run: |
-          cd crates/ryueda
-          for r in 1 2 3 4; do for v in old new; do
-            cp /tmp/bin-$v/ryueda ../../target/release/ryueda
-            CARGO_MANIFEST_DIR=$PWD /tmp/bar-$v --nocapture --test-threads=1 a_scale_board_is_checked the_flashing_scale_boards > /tmp/o 2>&1 || true
-            grep -E 'live.check|scale board: a top|an off-board|rules|test result|panicked' /tmp/o | cut -c1-900 | sed "s/^/TM $v $r /"
-          done; done
-      - if: always()
-        run: |
-          cargo test -p ryueda --release --lib -- seeded_ a_track_cut 2>&1 | grep -E 'test |panicked|differ' | tail -40
+      - run: cargo test -p ryueda --release --test board_props --test determinism 2>&1 | tee /tmp/o | grep -aE 'test result|FAILED|panicked' -A4; ! grep -q FAILED /tmp/o
