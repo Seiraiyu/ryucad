@@ -31056,6 +31056,13 @@ fn nothing_is_made_from_a_board_with_an_unreadable_file() {
             assert_eq!(f[0]["details"]["path"], json!(path), "{e}");
             let said = f[0]["message"].as_str().unwrap();
             assert!(said.starts_with(path.as_str()), "{said}");
+            // A review's brief has it among DRC's errors.
+            let v = p.ok(&["review", "brief", "--board", id]);
+            let of = v["board"]["drc"].as_array().unwrap();
+            let f: Vec<&Value> = of.iter().filter(|f| f["code"] == "invalid_json").collect();
+            assert_eq!(f.len(), 1, "{path} {v}");
+            assert_eq!(f[0]["details"]["path"], json!(path), "{v}");
+            assert_eq!(f[0]["severity"], "error", "{v}");
         }
         // A write says the export would be refused.
         let d = p.ok(&["board", "edit", id, "--name", "Other", "--dry-run"])["drc"].clone();
