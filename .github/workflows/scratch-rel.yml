@@ -1,12 +1,12 @@
 name: Scratch ryueda 29 outline mark
 on:
   push:
-    branches: [scratch/ryueda-29-2331t]
+    branches: [scratch/ryueda-29-2331u]
 permissions:
   contents: read
 jobs:
   t:
-    name: "2331 fixes"
+    name: "2331 undo"
     runs-on: ubuntu-latest
     timeout-minutes: 120
     steps:
@@ -19,22 +19,11 @@ jobs:
         run: |
           set +e
           say() { "$@" > /tmp/o 2>&1; c=$?; grep -E '^error|FAILED|failed|panicked|test result|^warning: unused' -A8 /tmp/o | cut -c1-600; echo "T-$c $*"; }
-          say cargo fmt --all --check
-          say cargo clippy -p ryu-session -p ryueda -p ryucad -p ryudfm -p ryuplm --all-targets -- -D warnings
-          say cargo test -p ryu-session
-          say cargo test -p ryueda --lib
-          say cargo test -p ryueda --test cli -- outline undo undone redo import kicad merge
-          say cargo test -p ryueda --no-fail-fast --test git --test merge --test merge_props --test kicad --test old_releases --test import_altium --test deps --test connectors
-          say cargo test -p ryueda --test determinism
-          say cargo test -p ryueda --test skills
-          gh release download ryueda-v0.4.3 -p '*x86_64-unknown-linux-musl.tar*' -D old; tar xf old/*.tar* -C old; O=$(find $PWD/old -type f -name ryueda | head -1); $O --version
-          bash scripts/scratch-und.sh $PWD/target/debug/ryueda $O /tmp/und-new 2>&1 | cut -c1-300
-          echo T-OLD-SOURCE
-          cp crates/ryueda/src/merge.rs /tmp/m.rs
-          git checkout -q 643695892b92d1fa2b80821757b6e7ef38245a7c -- crates/ryueda/src crates/ryu-session/src
-          say cargo test -p ryueda --test cli -- an_undo_brings_back an_update_doesnt_take an_update_that_brings
-          bash scripts/scratch-und.sh $PWD/target/debug/ryueda $O /tmp/und-old 2>&1 | cut -c1-300
-          python3 -I -c "s=open('/tmp/m.rs').read(); a='''        | crate::board::BOARD_KIND
-                  | crate::board::file::DRAWING_KIND => '''.replace('\n                  ','\n        '); assert a in s; open('crates/ryueda/src/merge.rs','w').write(s.replace(a,'        => '))"
-          say cargo test -p ryueda --lib -- a_merge_that_drops
+          say cargo clippy -p ryu-session -p ryueda --lib -- -D warnings
+          cargo test -p ryueda --test cli --no-run || exit 1
+          cargo test -p ryueda --test cli -- --nocapture rv_random 2>&1 | grep -E 'RV |test result|^  '
+          say cargo test -p ryueda --test cli -- outline undo undone redo history
+          say cargo test -p ryueda --lib -- activity merge undo update
+          git checkout -q a1a63130945cc46755a0a971a1bcc50f5886724d -- crates/ryueda/src
+          say cargo test -p ryueda --test cli -- an_undo_of_the_last_outline
           echo T-DONE
