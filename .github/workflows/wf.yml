@@ -1,0 +1,50 @@
+name: scratch rounded
+on:
+  push:
+    branches: [scratch-wf-rounded]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  RYUEDA_REQUIRE_GPU: 1
+  CARGO_TERM_COLOR: never
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - run: cargo clippy -p ryueda-app --all-targets -- -D warnings
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+          - --lib --bins --test board --test cli --test comments --test compare --test conflicts
+          - --test deps --test documents --test drag --test frames --test layers --test library --test select --test view3d
+          - --test rules --test window
+          - --test snapshot
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - run: cargo build -p ryueda --bin ryueda
+      - run: cargo test --no-fail-fast -p ryueda-app ${{ matrix.part }}
+  as-it-was:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - name: the two tests with the old rounding (must fail)
+        run: |
+          sed -i 's/{x:.6}/{x:.4}/' crates/ryueda-app/src/core/stackup.rs
+          sed -i 's/v.as_i64().map(crate::core::rules::mm)/v.as_i64().map(|n| mm(n as f64 \/ 1e6))/' crates/ryueda-app/src/core/documents.rs
+          git diff --stat
+          cargo test -p ryueda-app --lib rounds_no 2>&1 | tee log || true
+          grep -q "an_edit_elsewhere_rounds_no_layer ... FAILED" log
+          grep -q "an_edit_to_a_dimensions_text_rounds_no_tolerance ... FAILED" log
