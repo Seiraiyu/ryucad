@@ -24,6 +24,9 @@ use ryupdm::structure;
 /// How many of each part of this project a part places.
 pub(crate) type Uses = BTreeMap<Id, u64>;
 
+/// What every part places, by part.
+pub(crate) type ByPart = BTreeMap<Id, Arc<Uses>>;
+
 /// The counts as last made, each checked against the revision it was made
 /// from. A pattern that follows another part's places moves with that part,
 /// so an assembly holding one is counted again whenever any file changes.
@@ -42,7 +45,7 @@ struct One {
 
 /// What every part places, by part. A part missing from it places nothing;
 /// an assembly is always there.
-pub(crate) fn all(session: &mut Session) -> BTreeMap<Id, Arc<Uses>> {
+pub(crate) fn all(session: &mut Session) -> ByPart {
     let mut kept = session.caches_mut().take_uses();
     refresh(session, &mut kept);
     let out = kept
@@ -142,18 +145,11 @@ mod tests {
     use super::*;
     use crate::assembly::tests::{id, insert_in, place_in, released};
     use crate::places::tests::{must, tray};
-    use crate::testing::call;
     use serde_json::{Value, json};
 
-    /// What `part.list` says each part uses.
+    /// What `part.uses` says each part uses.
     fn listed(s: &mut Session) -> BTreeMap<String, Value> {
-        must(s, "part.list", json!({}))["parts"]
-            .as_array()
-            .unwrap()
-            .iter()
-            .filter(|p| !p["uses"].is_null())
-            .map(|p| (p["part"].as_str().unwrap().to_owned(), p["uses"].clone()))
-            .collect()
+        serde_json::from_value(must(s, "part.uses", json!({}))["uses"].take()).unwrap()
     }
 
     /// Every assembly's count of `part`, and each part inserting it, as
@@ -311,6 +307,33 @@ mod tests {
         std::fs::write(&f, "{").unwrap();
         s.reload().unwrap();
         assert_eq!(listed(&mut s)["pack"], json!({"tray": 1, "screw": 2}));
-        assert!(call(&mut s, "part.list", json!({})).is_ok());
+    }
+
+    #[test]
+    fn a_change_of_what_is_placed_is_told_and_no_other() {
+        use crate::notify::Topic;
+        use crate::testing::{call_live, drain};
+        let (_dir, mut s) = tray();
+        let mut live = crate::live::Live::new();
+        let sub = live.hub.subscribe("w", &[Topic::Model]);
+        let mut told = |method: &str, params: Value| {
+            call_live(&mut s, &mut live, None, method, params).unwrap();
+            crate::server::flush(&mut live, &mut s);
+            live.hub.send(Topic::Model, "marker", &json!({}));
+            let got = drain(&sub);
+            assert!(got.iter().any(|(m, _)| m == "model.changed"), "{got:?}");
+            got.iter().any(|(_, p)| p["uses_changed"] == true)
+        };
+        let longer = |mm: u32| json!({"part": "screw", "id": "shank", "params": {"height": mm}});
+        // The first time says it, whatever moved: nobody knows yet.
+        told("feature.edit", longer(9));
+        assert!(!told("feature.edit", longer(10)), "a part's own shape");
+        let pin = json!({"part": "pack", "type": "instance", "id": "pin-1", "of": "screw"});
+        assert!(told("feature.add", pin));
+        assert!(!told("feature.edit", longer(11)));
+        assert!(told(
+            "feature.delete",
+            json!({"part": "pack", "id": "pin-1"})
+        ));
     }
 }

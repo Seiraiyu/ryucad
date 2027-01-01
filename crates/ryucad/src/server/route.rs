@@ -3,7 +3,7 @@
 
 use super::cache::{cache_stats, cache_warm};
 use super::feature::{feature_add, feature_delete, feature_edit, feature_list, feature_move};
-use super::part::{check_format, part_create, part_delete, part_list, project_info};
+use super::part::{check_format, part_create, part_delete, part_list, part_uses, project_info};
 use super::{annotation, assembly, cache, feature, git, pdm, session, view};
 use super::{noted, versioned};
 use crate::error::{Code, Error, Result};
@@ -56,6 +56,7 @@ pub(crate) fn dispatch(
             },
         ),
         Request::PartList {} => Ok(part_list(session)),
+        Request::PartUses {} => Ok(part_uses(session)),
         Request::FeatureAdd {
             part,
             ty,
