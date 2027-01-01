@@ -628,6 +628,57 @@ fn a_gap_only_the_imports_rounding_made_short_is_no_error() {
     // The source's own is the only one said, and it is the source's.
     let own = vec![(202_997, 203_000)];
     assert_eq!(short(), own);
+    // And ours are said wherever DRC's verdict is, never left out without
+    // a word: `board drc` in full and brief, `check`, `board status`, an
+    // export.
+    let whole = |args: &[&str]| -> serde_json::Value {
+        let v = ryueda(&root, args);
+        let d = &v["error"]["details"]["report"];
+        if d.is_null() {
+            v["result"].clone()
+        } else {
+            d.clone()
+        }
+    };
+    let full = whole(&["board", "drc", &board])["import_rounding"].clone();
+    assert_eq!(full["count"], 2, "{full}");
+    assert!(full["truncated"].is_null(), "{full}");
+    let words = full["message"].as_str().unwrap();
+    assert!(words.starts_with("2 gaps are under the rule here only because the import rounded"));
+    let mut said: Vec<(i64, i64)> = (full["gaps"].as_array().unwrap().iter())
+        .map(|g| {
+            assert_eq!(g["refs"].as_array().unwrap().len(), 2, "{g}");
+            (
+                g["distance_nm"].as_i64().unwrap(),
+                g["rule_nm"].as_i64().unwrap(),
+            )
+        })
+        .collect();
+    said.sort_unstable();
+    assert_eq!(said, gaps.iter().map(|g| (*g, 203_000)).collect::<Vec<_>>());
+    assert_eq!(
+        whole(&["board", "drc", &board, "--brief"])["import_rounding"],
+        full
+    );
+    let of =
+        |code: &str| whole(&["board", "drc", &board, "--code", code])["import_rounding"].clone();
+    assert_eq!(of("drc_clearance"), full);
+    assert_eq!(of("drc_hole_clearance"), serde_json::Value::Null);
+    let check = whole(&["check"]);
+    let on = check["boards"]
+        .as_array()
+        .unwrap_or_else(|| panic!("{check}"));
+    assert_eq!(on[0]["import_rounding"], full, "{check}");
+    let counted = |v: &serde_json::Value| {
+        assert_eq!(v["count"], 2, "{v}");
+        assert_eq!(v["message"], full["message"]);
+        assert!(v["gaps"].is_null(), "{v}");
+    };
+    counted(&whole(&["board", "status", &board])["import_rounding"]);
+    let out = tempfile::tempdir().unwrap();
+    let to = out.path().join("fab");
+    let export = whole(&["board", "export", &board, "--out", to.to_str().unwrap()]);
+    counted(&export["drc"]["import_rounding"]);
 
     // Our two are back once an item, the part or the rule isn't as it came
     // in, and gone again when it is.
@@ -637,6 +688,9 @@ fn a_gap_only_the_imports_rounding_made_short_is_no_error() {
         edit(&mut v);
         std::fs::write(path, serde_json::to_vec_pretty(&v).unwrap()).unwrap();
         assert_eq!(short().len(), want, "{}", path.display());
+        // Said no more once it is an error again.
+        let left = whole(&["board", "drc", &board])["import_rounding"]["count"].as_u64();
+        assert_eq!(left.unwrap_or(0) as usize, 3 - want);
         std::fs::write(path, was).unwrap();
         assert_eq!(short(), own);
     };

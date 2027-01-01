@@ -869,6 +869,9 @@ pub(crate) fn assemble(
         "errors": c.errors(),
         "warnings": c.warnings(),
     });
+    if let Some(r) = c.import_rounding(&[], 0) {
+        v["import_rounding"] = r;
+    }
     match (&ask.since, removed) {
         (Some(t), Some(gone)) => {
             v["since"] = json!(t);

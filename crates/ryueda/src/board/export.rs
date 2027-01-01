@@ -302,6 +302,9 @@ pub fn package(
     if check.waived() > 0 {
         drc["waived"] = json!(check.waived());
     }
+    if let Some(r) = check.import_rounding(&[], 0) {
+        drc["import_rounding"] = r;
+    }
     if errors > 0 && !allow_errors {
         return Err(Error::new(
             Code::DrcFailed,

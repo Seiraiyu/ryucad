@@ -752,6 +752,10 @@ pub fn drc_of(
     if waived > 0 {
         v["waived"] = json!(waived);
     }
+    // #2501: what an import's rounding alone made short, said.
+    if let Some(r) = c.import_rounding(&wanted, super::drc::CAP) {
+        v["import_rounding"] = r;
+    }
     // ryueda 16.A: codes the board's severities turned off, when any.
     if !c.off.is_empty() {
         v["off"] = json!(c.off);
@@ -1198,6 +1202,9 @@ pub fn status(session: &mut Session, board: &str) -> Result<Value> {
         "warnings": c.warnings(),
         "incomplete": c.incomplete,
     });
+    if let Some(r) = c.import_rounding(&[], 0) {
+        v["import_rounding"] = r;
+    }
     if c.waived() > 0 {
         v["waived"] = json!(c.waived());
     }
