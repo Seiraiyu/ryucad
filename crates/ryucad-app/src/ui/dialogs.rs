@@ -855,7 +855,7 @@ pub fn measure(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect) {
 /// passed through stays as it is (#2809).
 fn opacity(ui: &mut egui::Ui, opacity: &mut f32) -> egui::Response {
     let name = ui.label("Opacity");
-    let id = ui.id().with("opacity typed");
+    let id = ui.scope_id().with("opacity typed");
     let shown = ryu_app::number::Shown::new(ui.data(|d| d.get_temp(id)).unwrap_or(false));
     let r = ui.add(
         egui::Slider::new(opacity, 0.05..=1.0)
