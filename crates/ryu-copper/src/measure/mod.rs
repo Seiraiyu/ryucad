@@ -227,6 +227,17 @@ impl Body {
         found.into_iter().map(|k| k as usize).collect()
     }
 
+    /// Whether the body's outline may pass through `q`: a piece of a
+    /// region's outlines within a rounding of it, or a thick solid's box.
+    /// A box well inside a region meets none.
+    pub(crate) fn rim_meets(&self, q: &Rect) -> bool {
+        let q = grown(q, self.bound);
+        self.near(&q).into_iter().any(|k| match &self.solids[k] {
+            Solid::Region(s) => s.near(&q).any(|c| pair::lower_to_box(c, &q) <= 0.0),
+            Solid::Thick { .. } => true,
+        })
+    }
+
     /// A point.
     pub fn point(p: Point) -> Body {
         Body::stroke(p, p, 0)

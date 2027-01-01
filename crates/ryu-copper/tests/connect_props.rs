@@ -790,10 +790,37 @@ fn clearance_of_keys_is_the_whole_query_filtered() {
     }
 }
 
+/// The items and holes with a piece on an island of another ID or other
+/// claims in one list than in the other, or in one list only.
+fn moved_between(
+    was: &[ryu_copper::connect::Island<u32>],
+    now: &[ryu_copper::connect::Island<u32>],
+) -> std::collections::BTreeSet<u32> {
+    let by_node = |islands: &[ryu_copper::connect::Island<u32>]| {
+        let mut by = std::collections::BTreeMap::new();
+        for i in islands {
+            for (k, p) in &i.pieces {
+                by.insert((*k, Some(*p)), (i.id, i.claims.clone()));
+            }
+            for h in &i.holes {
+                by.insert((*h, None), (i.id, i.claims.clone()));
+            }
+        }
+        by
+    };
+    let (was, now) = (by_node(was), by_node(now));
+    was.keys()
+        .chain(now.keys())
+        .filter(|n| was.get(n) != now.get(n))
+        .map(|n| n.0)
+        .collect()
+}
+
 /// The island view (ryueda 21.C, #1127) carried by changed keys is the
 /// copper's islands built afresh: seeded layouts with negatives and
 /// holes, edited at random, the view applied after each edit and compared
-/// with `Copper::islands`. The islands it redoes must be fewer than all,
+/// with `Copper::islands`, and the items it says moved (#2930) with those
+/// whose pieces' islands differ. The islands it redoes must be fewer than all,
 /// or the view keeps nothing.
 #[test]
 #[cfg_attr(
@@ -801,7 +828,7 @@ fn clearance_of_keys_is_the_whole_query_filtered() {
     ignore = "release only: booleans of seeded shapes take minutes in a debug build"
 )]
 fn the_carried_view_is_the_islands() {
-    use ryu_copper::connect::IslandView;
+    use ryu_copper::connect::{IslandView, Moves};
     let mut redone_total = 0usize;
     let mut all_total = 0usize;
     for case in 0..CASES {
@@ -826,6 +853,7 @@ fn the_carried_view_is_the_islands() {
         let mut view = IslandView::new(&c);
         let items: Vec<u32> = full.items.keys().copied().collect();
         let holes: Vec<u32> = full.holes.keys().copied().collect();
+        let mut was = c.islands();
         for step in 0..24 {
             c.mark_changes();
             for _ in 0..1 + g.range(0, 2) {
@@ -849,8 +877,14 @@ fn the_carried_view_is_the_islands() {
             }
             c.take_marks();
             let changed = c.take_changed();
-            let redone = view.apply(&c, &changed);
+            let Moves { redone, moved } = view.apply(&c, &changed);
             let fresh = c.islands();
+            assert_eq!(
+                moved,
+                moved_between(&was, &fresh),
+                "case {case}, step {step}"
+            );
+            was.clone_from(&fresh);
             redone_total += redone.len();
             all_total += fresh.len();
             let got: Vec<_> = view.iter().map(|i| (**i).clone()).collect();
@@ -882,6 +916,7 @@ fn the_carried_view_is_the_islands() {
     ignore = "release only: booleans of seeded shapes take minutes in a debug build"
 )]
 fn the_carried_compare_is_the_compare() {
+    use ryu_copper::connect::Moves;
     use ryu_copper::layout::{NetPoint, PointSide};
     use ryu_copper::netlist::{Compare, compare_placed, placements};
     let nets = ["A", "B", "C", "D"];
@@ -930,6 +965,7 @@ fn the_carried_compare_is_the_compare() {
         );
         let items: Vec<u32> = full.items.keys().copied().collect();
         let holes: Vec<u32> = full.holes.keys().copied().collect();
+        let mut was = c.islands();
         for step in 0..24 {
             c.mark_changes();
             for _ in 0..1 + g.range(0, 2) {
@@ -953,7 +989,15 @@ fn the_carried_compare_is_the_compare() {
             }
             c.take_marks();
             let changed = c.take_changed();
-            let redone = view.apply(&c, &changed);
+            let Moves { redone, moved } = view.apply(&c, &changed);
+            // With nets claimed, so islands whose claims alone differ too.
+            let fresh = c.islands();
+            assert_eq!(
+                moved,
+                moved_between(&was, &fresh),
+                "case {case}, step {step}"
+            );
+            was = fresh;
             // Points renamed, moved, dropped and added back, as a design
             // edit or a moved part changes them.
             let i = g.range(0, points.len() as i64 - 1) as usize;
