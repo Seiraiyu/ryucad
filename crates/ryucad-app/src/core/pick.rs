@@ -4150,6 +4150,235 @@ mod tests {
         Projector::new(&camera, 1.0, [s / 2.0; 3], s)
     }
 
+    /// Scratch review probe: whatever happens to a model while it loads,
+    /// in any order, the window's picker and the tree's rows are fresh ones'.
+    #[test]
+    fn rv_any_order_is_as_fresh() {
+        use crate::core::pdm::States;
+        use crate::core::tree::{Source, rows};
+        use ryucad::mesh::Quality;
+        use serde_json::json;
+        let (states, pdm) = (States::default(), std::collections::BTreeMap::new());
+        let (draws, marks) = (Default::default(), Default::default());
+        const N: usize = 140;
+        const H: usize = 40;
+        let mut seen = [0u64; 12];
+        let (mut kept, mut hits, mut said, mut replaced) = (0, 0, 0, 0);
+        for seed in 0..60u64 {
+            let mut r = seeded(seed * 7919 + 1);
+            let mut nat = |n: usize| (r() * n as f64) as usize;
+            let row = |off: usize, n: usize| {
+                let occurrences: Vec<_> = (0..n)
+                    .map(|i| {
+                        let at = [(i + off) % 6, i / 6 % 6, i / 36].map(|k| k as f64 * 0.01);
+                        json!({"path": format!("c{i}"), "part": "cube",
+                            "solids": [{"solid": "s", "hash": format!("h{}", i * 7 % H)}],
+                            "pose": {"origin_m": at, "z": [0, 0, 1], "x": [1, 0, 0]}})
+                    })
+                    .collect();
+                json!({"part": "row", "revision": format!("r{off}-{n}"), "kind": "assembly",
+                    "features": [], "solids": [], "occurrences": occurrences})
+            };
+            let solids: Vec<String> = (0..6).map(|i| format!("s{i}")).collect();
+            let block = |rev: usize| {
+                let features: Vec<_> = (solids.iter())
+                    .map(|s| json!({"id": s, "type": "box", "ok": true, "solids": [s]}))
+                    .collect();
+                let bodies: Vec<_> = (0..6)
+                    .map(|i| json!({"solid": solids[i], "hash": format!("h{}", (i * 5 + rev) % H)}))
+                    .collect();
+                json!({"part": "block", "revision": format!("b{rev}"), "features": features,
+                    "solids": bodies})
+            };
+            let mut model = Model::default();
+            let w = model.apply_part(&row(0, N));
+            model.ask(w);
+            let w = model.apply_part(&block(0));
+            model.ask(w);
+            let datums = seed % 2 == 0;
+            let trees = MeshTrees::default();
+            let make = |m: &Model| Picker::new(m).with_trees(&trees).with_datums(m, datums);
+            let mut picker = make(&model);
+            let tree_of = |m: &Model| {
+                let shown: Vec<String> = m.shown().into_iter().map(str::to_owned).collect();
+                let src = Source {
+                    model: m,
+                    compare: None,
+                    states: &states,
+                    doctor: None,
+                    merge: None,
+                    pdm: &pdm,
+                    shown: &shown,
+                    drawings: &draws,
+                    assumed: &marks,
+                };
+                rows(&src)
+            };
+            let mut tree = (model.tree_rev(), tree_of(&model));
+            let mut exploded = 0;
+            for _ in 0..50 {
+                for _ in 0..=nat(4) {
+                    let op = match nat(100) {
+                        0..=69 => 0,
+                        70..=77 => 1,
+                        78..=83 => 2,
+                        84..=87 => 3,
+                        88..=90 => 4,
+                        91..=93 => 5,
+                        94..=95 => 6,
+                        96..=97 => 7,
+                        _ => 8,
+                    };
+                    seen[op] += 1;
+                    match op {
+                        // A mesh, first or again, whole or not, or none.
+                        0 => {
+                            let h = format!("h{}", nat(H));
+                            let Some(key) = (model.parts.iter())
+                                .flat_map(|(p, _)| model.showing_for_probe(&h, p))
+                                .next()
+                            else {
+                                continue;
+                            };
+                            let mut m = cube_mesh();
+                            m.angle = Quality::Coarse.angle();
+                            m.faults = vec![([0; 16], "BadDomain".into()); nat(6).saturating_sub(3)];
+                            let mesh = if nat(8) == 0 {
+                                Err(json!({"code": "mesh.failed", "message": "none"}))
+                            } else {
+                                Ok(m)
+                            };
+                            replaced += u64::from(model.meshes.contains_key(&key));
+                            let (part, feature) = key;
+                            assert!(model.take_mesh(&part, WireBody { feature, hash: h, mesh }));
+                        }
+                        // One hidden or shown.
+                        1 => {
+                            let leaf = match nat(4) {
+                                0 => format!("block/s{}", nat(6)),
+                                _ => format!("row/c{}", nat(N)),
+                            };
+                            if !model.hidden.remove(&leaf) {
+                                model.hidden.insert(leaf);
+                            }
+                            model.generation += 1;
+                        }
+                        // The display quality's mesh of a body, bigger.
+                        2 => {
+                            let mut m = cube_mesh();
+                            m.angle = model.base.angle();
+                            let k = 1.0 + nat(5) as f32 * 0.1;
+                            m.positions.iter_mut().for_each(|p| *p = p.map(|x| x * k));
+                            let base = model.base;
+                            let body = WireBody {
+                                feature: String::new(),
+                                hash: format!("h{}", nat(H)),
+                                mesh: Ok(m),
+                            };
+                            model.take_level(body, base);
+                        }
+                        // Exploded, more or less: only poses move.
+                        3 => {
+                            exploded += 1;
+                            let lift = ryucad::explode::offsets(
+                                &[ryucad::explode::Step {
+                                    occurrences: (0..20).map(|_| format!("c{}", nat(N))).collect(),
+                                    translate_m: [0.0, 0.0, 0.01 * f64::from(exploded)],
+                                    rotate: None,
+                                    centre_m: [0.0; 3],
+                                }],
+                                1.0,
+                            );
+                            model.explode(Some(("row".into(), lift)));
+                        }
+                        // The assembly rebuilt, with fewer or moved.
+                        4 => {
+                            let w = model.apply_part(&row(nat(3), N - nat(40)));
+                            model.ask(w);
+                        }
+                        // The part rebuilt: other bodies.
+                        5 => {
+                            let w = model.apply_part(&block(nat(9)));
+                            model.ask(w);
+                        }
+                        // The part gone and back.
+                        6 => {
+                            model.remove_part("block");
+                            if nat(2) == 0 {
+                                let w = model.apply_part(&block(nat(9)));
+                                model.ask(w);
+                            }
+                        }
+                        // Looking at one alone.
+                        7 => {
+                            model.focus = match nat(3) {
+                                0 => Some("block".into()),
+                                1 => Some("row".into()),
+                                _ => None,
+                            };
+                            model.generation += 1;
+                        }
+                        // Every mesh dropped: another quality.
+                        _ => {
+                            let w = model.clear_meshes();
+                            model.ask(w);
+                        }
+                    }
+                }
+                // As `View::picker` does.
+                let mut took = false;
+                if picker.generation != model.generation {
+                    took = picker.take_arrived(&model, datums);
+                }
+                if !picker.stale(&model) {
+                    // The debug check of a re-posed picker reads boxes before
+                    // the refresh, as on main, so the refresh goes first here.
+                    picker.refresh(&model);
+                    if picker.poses != model.poses {
+                        picker.repose(&model, datums);
+                    }
+                } else {
+                    picker = make(&model);
+                }
+                kept += u64::from(took);
+                picker.check_fresh(&model, "the probe's picker");
+                let fresh = make(&model);
+                assert_eq!(picker.bounds(), fresh.bounds());
+                for (a, b) in picker.bodies.iter().zip(&fresh.bodies) {
+                    assert!(Arc::ptr_eq(&a.mesh, &b.mesh) && Arc::ptr_eq(&a.first, &b.first));
+                }
+                let held: usize = (picker.tree.nodes.iter())
+                    .map(|n| match &n.kind {
+                        NodeKind::Leaf(ids) => ids.len(),
+                        NodeKind::Split(..) => 0,
+                    })
+                    .sum();
+                assert_eq!(held, picker.len());
+                let size = [300.0, 300.0];
+                for view in [StandardView::Iso, StandardView::Top] {
+                    let pr = blocks_seen(6, view, view::DEFAULT_PROJECTION);
+                    for _ in 0..8 {
+                        let px = [nat(300) as f64, nat(300) as f64];
+                        let (a, b) = (picker.pick(&pr, size, px), fresh.pick(&pr, size, px));
+                        assert_eq!(a, b);
+                        hits += u64::from(a.is_some());
+                        let under = picker.bodies_under(&pr, size, px);
+                        assert_eq!(under, fresh.bodies_under(&pr, size, px));
+                        assert_eq!(picker.under(&pr, size, px), fresh.under(&pr, size, px));
+                    }
+                }
+                let now = tree_of(&model);
+                said += now.iter().filter(|r| r.text.contains(" missing") || r.text.contains("hole") || r.text.contains("mesh")).count();
+                if tree.0 == model.tree_rev() {
+                    assert!(tree.1 == now, "seed {seed}: kept rows are stale");
+                }
+                tree = (model.tree_rev(), now);
+            }
+        }
+        println!("ops {seen:?} took {kept} hits {hits} rows with faults {said} replaced {replaced}");
+        assert!(kept > 200 && hits > 1000 && said > 100 && replaced > 100);
+    }
+
     #[test]
     fn bodies_that_come_in_batches_pick_as_all_at_once() {
         // #2474: 300 bodies of 100 different meshes, which come in any

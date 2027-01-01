@@ -1657,6 +1657,13 @@ impl Model {
         true
     }
 
+    /// Scratch: a key of `part` showing `hash`.
+    #[cfg(test)]
+    pub fn showing_for_probe(&self, hash: &str, part: &str) -> Option<BodyKey> {
+        let keys = self.showing.get(hash)?;
+        keys.iter().find(|k| k.0 == part).cloned()
+    }
+
     /// The bodies whose meshes came since `generation`, when nothing else
     /// moved it: what a picker made then takes
     /// ([`crate::core::pick::Picker::take_arrived`]). `None` when

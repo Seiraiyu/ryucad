@@ -1,0 +1,38 @@
+name: scratch review probe
+on:
+  push:
+    branches: [scratch/review-2823]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+  CARGO_TERM_COLOR: never
+jobs:
+  probe:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo test -p ryucad-app --lib -- rv_ bodies_that_come --nocapture --test-threads=1
+      - name: the renumbering left out must fail
+        run: |
+          sed -i 's/^        self.tree.renumber(&to);/        let _ = \&to;/' crates/ryucad-app/src/core/pick.rs
+          git diff --stat
+          if cargo test -p ryucad-app --lib -- rv_ --nocapture > out 2>&1; then echo "NOT CAUGHT"; exit 1; fi
+          grep -n "panicked\|error" -A3 out | head; grep -q panicked out; git checkout -q .
+      - name: every mesh counted as quiet must fail
+        run: |
+          sed -i 's/self.quiet += u64::from(quiet);/let _ = quiet; self.quiet += 1;/' crates/ryucad-app/src/core/model.rs
+          git diff --stat
+          if cargo test -p ryucad-app --lib -- rv_ --nocapture > out 2>&1; then echo "NOT CAUGHT"; exit 1; fi
+          grep -n "panicked\|error" -A3 out | head; grep -q panicked out
+  suite:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - run: cargo test -p ryucad-app
