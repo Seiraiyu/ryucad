@@ -1,0 +1,20 @@
+name: rv
+on: { push: { branches: ['scratch/review-2841'] } }
+permissions: { contents: read }
+jobs:
+  probe:
+    strategy: { fail-fast: false, matrix: { os: [ubuntu-latest, ubuntu-24.04-arm, macos-latest, windows-latest] } }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    defaults: { run: { shell: bash } }
+    steps:
+      - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
+      - run: cargo test -p ryusketch --release --test rv_chol -- --nocapture --test-threads=1
+      - if: always()
+        run: |
+          cargo test -p ryumate --release --test rv_mates -- --nocapture | tr -d '\r' | grep RVL > head.l
+          git checkout -q 6ef944ebc5ded842efaae44b4df078973c1e7f50 -- crates
+          git checkout -q HEAD -- crates/ryumate/tests/rv_mates.rs
+          CARGO_TARGET_DIR=t-main cargo test -p ryumate --release --test rv_mates -- --nocapture | tr -d '\r' | grep RVL > main.l
+          wc -l head.l main.l; git hash-object head.l main.l; diff head.l main.l | head -40; grep -c true head.l; awk '$3>100' head.l | head -5
