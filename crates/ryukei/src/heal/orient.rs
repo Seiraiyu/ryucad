@@ -222,12 +222,16 @@ fn winding(p: &Polygon, q: Point2) -> Option<i64> {
     Some(w)
 }
 
-/// Whether `q`, moved by any whole number of periods, lies inside `p`.
-fn encloses(p: &Polygon, q: Point2, periods: (Option<f64>, Option<f64>)) -> Option<bool> {
-    let shifts = |x: Option<f64>| match x {
+/// The moves by whole periods a point is tried at against a polygon.
+fn shifts(period: Option<f64>) -> Vec<f64> {
+    match period {
         Some(per) => vec![-2.0 * per, -per, 0.0, per, 2.0 * per],
         None => vec![0.0],
-    };
+    }
+}
+
+/// Whether `q`, moved by any whole number of periods, lies inside `p`.
+fn encloses(p: &Polygon, q: Point2, periods: (Option<f64>, Option<f64>)) -> Option<bool> {
     for du in shifts(periods.0) {
         for dv in shifts(periods.1) {
             if winding(p, Point2::new(q.x + du, q.y + dv))? != 0 {
@@ -343,12 +347,110 @@ fn band_runs_against(surface: &Surface, polygons: &[Polygon], sense: Sense) -> b
     lower == -want
 }
 
+/// How far a loop can bulge off the sides of the [`Polygon`] it was read
+/// as. A rim read at 16 points is a polygon that cuts up to 2% of its
+/// radius off: a hole there lies in the face and outside the polygon
+/// (issue #2829).
+///
+/// A smooth curve through evenly stepped samples leaves each side by an
+/// eighth of the second difference at its ends, doubled here for what
+/// lies between. It is measured with the polygon's box scaled to a
+/// square, since the two parameters may be in different units.
+struct Bulge {
+    lo: Point2,
+    size: Vector2,
+    /// The polygon's points in its scaled box, and the bulge at each.
+    points: Vec<Point2>,
+    at: Vec<f64>,
+    most: f64,
+}
+
+impl Bulge {
+    fn of(p: &Polygon) -> Self {
+        let n = p.points.len();
+        let first = p.points[0];
+        let (lo, hi) = p.points.iter().fold((first, first), |(lo, hi), x| {
+            (
+                Point2::new(lo.x.min(x.x), lo.y.min(x.y)),
+                Point2::new(hi.x.max(x.x), hi.y.max(x.y)),
+            )
+        });
+        let size = hi - lo;
+        let points: Vec<Point2> = p
+            .points
+            .iter()
+            .map(|x| Point2::new((x.x - lo.x) / size.x, (x.y - lo.y) / size.y))
+            .collect();
+        let at: Vec<f64> = (0..n)
+            .map(|i| {
+                let (a, b, c) = (points[(i + n - 1) % n], points[i], points[(i + 1) % n]);
+                ((c - b) - (b - a)).length() / 4.0
+            })
+            .collect();
+        let most = at.iter().copied().fold(0.0, f64::max);
+        Self {
+            lo,
+            size,
+            points,
+            at,
+            most,
+        }
+    }
+
+    /// Whether `q`, moved by any whole number of periods, lies further
+    /// from each side than the loop can bulge off it there, so that the
+    /// polygon tells which side of the loop `q` is on.
+    fn clears(&self, q: Point2, periods: (Option<f64>, Option<f64>)) -> bool {
+        // A polygon of no width or height has no inside to tell.
+        if !(self.size.x > 0.0 && self.size.y > 0.0) {
+            return false;
+        }
+        shifts(periods.0).into_iter().all(|du| {
+            shifts(periods.1).into_iter().all(|dv| {
+                self.clears_one(Point2::new(
+                    (q.x + du - self.lo.x) / self.size.x,
+                    (q.y + dv - self.lo.y) / self.size.y,
+                ))
+            })
+        })
+    }
+
+    fn clears_one(&self, q: Point2) -> bool {
+        let beyond = |x: f64| x < -self.most || x > 1.0 + self.most;
+        if beyond(q.x) || beyond(q.y) {
+            return true;
+        }
+        let n = self.points.len();
+        (0..n).all(|i| {
+            let j = (i + 1) % n;
+            let (a, d) = (self.points[i] - q, self.points[j] - self.points[i]);
+            let along = d.length_squared();
+            let t = if along > 0.0 {
+                (-a.dot(d) / along).clamp(0.0, 1.0)
+            } else {
+                0.0
+            };
+            (a + d * t).length() > self.at[i].max(self.at[j])
+        })
+    }
+}
+
 /// The loops (by index) running against the region the face's sense and
-/// their nesting say they bound; `None` where a nesting or an area can't
-/// be signed.
-fn wrong_loops(polygons: &[Polygon], surface: &Surface, sense: Sense) -> Option<BTreeSet<usize>> {
+/// their nesting say they bound, and those whose polygon some other loop
+/// lies too near to be told inside or outside of ([`Bulge`]);
+/// `None` where a nesting or an area can't be signed.
+fn wrong_loops(
+    polygons: &[Polygon],
+    surface: &Surface,
+    sense: Sense,
+) -> Option<[BTreeSet<usize>; 2]> {
     let periods = surface.periods();
     let mut wrong: BTreeSet<usize> = BTreeSet::new();
+    let mut coarse: BTreeSet<usize> = BTreeSet::new();
+    let bulges: Vec<Bulge> = match polygons {
+        [_] => vec![],
+        _ => polygons.iter().map(Bulge::of).collect(),
+    };
     for (i, p) in polygons.iter().enumerate() {
         let mut depth = 0;
         for (j, q) in polygons.iter().enumerate() {
@@ -356,11 +458,15 @@ fn wrong_loops(polygons: &[Polygon], surface: &Surface, sense: Sense) -> Option<
                 continue;
             }
             // At a point inside one of its edges, off the others.
-            let inside = p
+            let (at, inside) = p
                 .inner
                 .iter()
-                .find_map(|&x| encloses(q, p.points[x], periods))?;
+                .map(|&x| p.points[x])
+                .find_map(|x| encloses(q, x, periods).map(|inside| (x, inside)))?;
             depth += usize::from(inside);
+            if !bulges[j].clears(at, periods) {
+                coarse.insert(j);
+            }
         }
         let ccw = area_sign(p)?;
         let want = (depth % 2 == 0) == (sense == Sense::Forward);
@@ -368,7 +474,7 @@ fn wrong_loops(polygons: &[Polygon], surface: &Surface, sense: Sense) -> Option<
             wrong.insert(i);
         }
     }
-    Some(wrong)
+    Some([wrong, coarse])
 }
 
 /// Reverses a loop: its uses in the other order, each the other way.
@@ -429,31 +535,55 @@ pub(super) fn loops(s: &mut Shape, names: &Names) -> Result<Vec<Name>, Error> {
         }
         let uncertain = || -> Error { HealError::Uncertain { at: names.faces[k] }.into() };
         // Loops whose samples cross may only lie closer together than the
-        // samples' sagitta (a ring 39 µm wide round 2.8 mm circles): they
-        // are judged again on samples four times as dense, up to 1,024 a
-        // use, before they are taken to cross. Faces whose loops don't
-        // cross at 16 samples are judged as they always were.
+        // samples' sagitta (a ring 39 µm wide round 2.8 mm circles), and a
+        // loop within it of another may be taken for outside it (a hole
+        // near a disc's rim, issue #2829): they are judged again on
+        // samples four times as dense, up to 1,024 a use, before they are
+        // taken to cross or a loop is turned; past that only the loops
+        // others lie too near, up to 16,384, where a circle's sagitta is
+        // 2e-8 of its radius. One still too close to tell is turned for no
+        // guess: the face is uncertain, or stays as the file has it where
+        // the first samples already read it so.
         let mut samples = SAMPLES;
         let mut polygons = polygons;
+        let mut agreed = false;
         let wrong = loop {
-            let wrong = wrong_loops(&polygons, &surface, face.sense).ok_or_else(uncertain)?;
-            if wrong.is_empty() {
-                break wrong;
-            }
-            if !crossing(&polygons, surface.periods()) {
-                break wrong;
-            }
-            if samples >= FINEST_SAMPLES {
-                return Err(HealError::SelfCrossingLoop {
-                    face: names.faces[k],
+            let Some([wrong, coarse]) = wrong_loops(&polygons, &surface, face.sense) else {
+                if agreed {
+                    break BTreeSet::new();
                 }
-                .into());
+                return Err(uncertain());
+            };
+            agreed |= samples == SAMPLES && wrong.is_empty();
+            let (fine, finest) = (samples >= FINEST_SAMPLES, samples >= MAX_SAMPLES);
+            if coarse.is_empty() || finest {
+                if wrong.is_empty() {
+                    break wrong;
+                }
+                let crossed = crossing(&polygons, surface.periods());
+                if coarse.is_empty() && !crossed {
+                    break wrong;
+                }
+                if coarse.is_empty() && fine || finest {
+                    if agreed {
+                        break BTreeSet::new();
+                    }
+                    return Err(if crossed {
+                        HealError::SelfCrossingLoop {
+                            face: names.faces[k],
+                        }
+                        .into()
+                    } else {
+                        uncertain()
+                    });
+                }
             }
             samples *= 4;
-            polygons = lists
-                .iter()
-                .map(|u| polygon(s, &surface, u, samples))
-                .collect();
+            for (j, u) in lists.iter().enumerate() {
+                if !fine || coarse.contains(&j) {
+                    polygons[j] = polygon(s, &surface, u, samples);
+                }
+            }
         };
         if wrong.is_empty() {
             continue;
