@@ -118,7 +118,10 @@ impl Near {
     }
 }
 
-/// A hole's kind and net, as DRC judges its clearance (ryueda 23.D).
+/// A hole's kind and net, as DRC judges its clearance (ryueda 23.D). A
+/// plated board hole has its ring's net, and DRC's floor for an unplated
+/// one (`drc::hole_clearance`'s `kind_of`), so that is its kind here too:
+/// no answer gives a clearance DRC doesn't judge by (#2890).
 pub(crate) fn hole_kind_net(
     s: &BoardShapes,
     h: &super::shapes::HoleInfo,
@@ -141,7 +144,12 @@ pub(crate) fn hole_kind_net(
                 .find(|x| &x.occurrence == occ && &x.pad == pad)
                 .and_then(|x| x.net.clone()),
         ),
-        HoleOf::Hole(_) => (HoleKind::Npth, None),
+        HoleOf::Hole(id) => (
+            HoleKind::Npth,
+            (s.pads.iter())
+                .find(|p| p.hole.as_ref() == Some(id))
+                .and_then(|p| p.net.clone()),
+        ),
     }
 }
 
@@ -417,10 +425,16 @@ fn plane_near(
                 _ => h.owner.clone(),
             };
             let mut extra = serde_json::Map::new();
+            extra.insert("plated".into(), json!(h.plated));
             if let Some(r) = rules {
                 extra.insert("clearance".into(), hole_clearance_json(s, r, h));
             }
-            cands.push(("hole", reference, None, None, h.shape.body(), extra));
+            // A pad's or a via's net is on its copper, listed beside it.
+            let net = match h.of {
+                super::shapes::HoleOf::Hole(_) => hole_kind_net(s, h).1,
+                _ => None,
+            };
+            cands.push(("hole", reference, None, net, h.shape.body(), extra));
         }
     }
     if f.kind("courtyard") {
@@ -888,7 +902,7 @@ mod tests {
         assert!(within(&c, &s, None, &at, 2 * MM, &des).unwrap().is_empty());
         let des = within(&c, &s, None, &at, 4 * MM, &des).unwrap();
         assert_eq!(des[0].reference, "b:U1#designator");
-        // A net filter keeps no hole or courtyard: they have no net.
+        // A net filter keeps no bare hole or courtyard: they have no net.
         let a = Filter {
             nets: ["a".to_owned()].into(),
             ..Filter::default()
@@ -899,6 +913,61 @@ mod tests {
                 .iter()
                 .all(|n| n.net.as_deref() == Some("a"))
         );
+    }
+
+    /// A plated board hole says it is, with its net, and the clearance DRC
+    /// judges it by, a hole rule of its net included (#2890).
+    #[test]
+    fn a_plated_board_hole_says_its_net_and_what_drc_asks() {
+        for (ruled, want) in [(false, 200 * UM), (true, 500 * UM)] {
+            let file = ruled.then(|| {
+                serde_json::from_value(json!({"format": 3, "kind": "ryueda.board-rules",
+                    "scoped": {"h": {"priority": 0, "scope": {"net": "a"},
+                        "set": {"hole_clearance_nm": 500_000}}}}))
+                .unwrap()
+            });
+            let rules = crate::board::rules::Rules::from_parts(
+                std::sync::Arc::new(crate::board::preset::JLC_2L),
+                file,
+                Default::default(),
+            );
+            // A track's edge `want` less 1 um from the hole's wall.
+            let mut s = board(30 * MM, 20 * MM);
+            let y = 10 * MM + 400 * UM + want - UM + 100 * UM;
+            s.plated_hole("h1", (10 * MM, 10 * MM), 800 * UM, 820 * UM, Some("a"))
+                .hole("h2", (20 * MM, 10 * MM), 800 * UM)
+                .track(
+                    "t1",
+                    "b",
+                    CopperLayer::Top,
+                    200 * UM,
+                    &[(8 * MM, y), (12 * MM, y)],
+                );
+            let (c, s) = checked(s);
+            let near = |x: i64, f: &Filter| {
+                let at = From::Point(Point::new(x, 10 * MM));
+                let got = within(&c, &s, Some(&rules), &at, MM, f).unwrap();
+                let hole = got.iter().find(|n| n.kind == "hole").unwrap();
+                hole.to_json()
+            };
+            let hole = near(10 * MM, &Filter::default());
+            assert_eq!(hole["plated"], true, "{hole}");
+            assert_eq!(hole["net"], "a", "{hole}");
+            let drc =
+                crate::board::drc::hole_clearance(&c, &s, &rules, crate::board::drc::Scope::All);
+            assert_eq!(drc.len(), 1, "{drc:?}");
+            assert_eq!(hole["clearance"]["value_nm"], drc[0].details["rule_nm"]);
+            assert_eq!(hole["clearance"]["value_nm"], want);
+            // One net's things include its hole.
+            let a = Filter {
+                nets: ["a".to_owned()].into(),
+                ..Filter::default()
+            };
+            assert_eq!(near(10 * MM, &a), hole);
+            let bare = near(20 * MM, &Filter::default());
+            assert_eq!(bare["plated"], false, "{bare}");
+            assert_eq!(bare.get("net"), None, "{bare}");
+        }
     }
 
     #[test]
