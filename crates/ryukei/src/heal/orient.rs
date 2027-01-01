@@ -36,6 +36,7 @@ use crate::geom::{Curve, Point2, Point3, Surface, Vector2, Vector3};
 use crate::name::Name;
 use crate::predicates::{Sign, orient2d};
 use crate::topo::Sense;
+use crate::work::{Halt, Meter};
 use crate::{Error, HealError};
 use std::collections::{BTreeMap, BTreeSet, VecDeque};
 
@@ -121,8 +122,17 @@ fn stops(curve: &Curve, [t0, t1]: [f64; 2], samples: usize, by_span: bool) -> Ve
 }
 
 /// Each use is read at `samples` points, a spline's at more where
-/// `by_span` (see [`stops`]).
-fn polygon(s: &Shape, surface: &Surface, uses: &[Use], samples: usize, by_span: bool) -> Polygon {
+/// `by_span` (see [`stops`]). The cancel is looked at before each
+/// projection, which on a large spline may take milliseconds (#2674):
+/// polled, not charged, so no budget moves.
+fn polygon(
+    s: &Shape,
+    surface: &Surface,
+    uses: &[Use],
+    samples: usize,
+    by_span: bool,
+    m: &Meter,
+) -> Result<Polygon, Halt> {
     let (pu, pv) = surface.periods();
     let mut points: Vec<Point2> = Vec::new();
     let (mut starts, mut inner) = (Vec::new(), Vec::new());
@@ -153,6 +163,8 @@ fn polygon(s: &Shape, surface: &Surface, uses: &[Use], samples: usize, by_span: 
             ahead.reverse();
         }
         while let Some(f) = ahead.pop() {
+            m.poll()?;
+            m.projected();
             let t = at(f);
             let (x, y) = surface.project(curve.point(t)).param;
             let p = match points.last() {
@@ -188,13 +200,13 @@ fn polygon(s: &Shape, surface: &Surface, uses: &[Use], samples: usize, by_span: 
         pu.map_or(0, |p| ((x - first.x) / p).round() as i64),
         pv.map_or(0, |p| ((y - first.y) / p).round() as i64),
     ];
-    Polygon {
+    Ok(Polygon {
         points,
         along,
         starts,
         inner,
         winds,
-    }
+    })
 }
 
 /// The parameter velocity on `surface` at `uv` of `curve` at `t`: the
@@ -592,8 +604,11 @@ fn reverse(uses: &mut [Use]) {
 }
 
 /// Makes the loops of every face whose loops fix its region run the way
-/// they must. Returns the faces changed.
-pub(super) fn loops(s: &mut Shape, names: &Names) -> Result<Vec<Name>, Error> {
+/// they must. Returns the faces changed. Stops with [`Error::Cancelled`]
+/// once `m` is halted.
+pub(super) fn loops(s: &mut Shape, names: &Names, m: &Meter) -> Result<Vec<Name>, Error> {
+    // `run` says which stop it was.
+    let stopped = |_: Halt| Error::Cancelled;
     let mut changed = Vec::new();
     for k in 0..s.faces.len() {
         let surface = s.surfaces[s.faces[k].surface].clone();
@@ -614,8 +629,9 @@ pub(super) fn loops(s: &mut Shape, names: &Names) -> Result<Vec<Name>, Error> {
         }
         let polygons: Vec<Polygon> = lists
             .iter()
-            .map(|u| polygon(s, &surface, u, SAMPLES, lists.len() > 1))
-            .collect();
+            .map(|u| polygon(s, &surface, u, SAMPLES, lists.len() > 1, m))
+            .collect::<Result<_, _>>()
+            .map_err(stopped)?;
         if polygons.iter().any(|p| p.winds != [0, 0]) {
             // A band between two loops round the one period of a surface
             // that doesn't close up: they fix its region too, and a file
@@ -673,7 +689,7 @@ pub(super) fn loops(s: &mut Shape, names: &Names) -> Result<Vec<Name>, Error> {
                 if !by_span {
                     by_span = true;
                     for (p, u) in polygons.iter_mut().zip(&lists) {
-                        *p = polygon(s, &surface, u, SAMPLES, by_span);
+                        *p = polygon(s, &surface, u, SAMPLES, by_span, m).map_err(stopped)?;
                     }
                     continue;
                 }
@@ -698,7 +714,8 @@ pub(super) fn loops(s: &mut Shape, names: &Names) -> Result<Vec<Name>, Error> {
             }
             for j in finer {
                 samples[j] *= 4;
-                polygons[j] = polygon(s, &surface, lists[j], samples[j], by_span);
+                polygons[j] =
+                    polygon(s, &surface, lists[j], samples[j], by_span, m).map_err(stopped)?;
             }
         };
         if wrong.is_empty() {

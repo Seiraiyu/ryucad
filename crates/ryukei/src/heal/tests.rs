@@ -7,6 +7,36 @@ use crate::topo::{FaceId, Sense, ShellId};
 use crate::{HealError, check};
 use std::collections::BTreeMap;
 
+/// [`orient::loops`] with nothing to stop it.
+fn loops(s: &mut Shape, names: &names::Names) -> Result<Vec<Name>, Error> {
+    orient::loops(s, names, &Meter::new(&Work::unlimited()))
+}
+
+/// #2674: a cancel while loops are read waits for the sample in hand and
+/// no more. On a part of large spline faces the step takes half a minute,
+/// and nothing in it looked at the cancel. Counted, never timed: the flag
+/// is set as the `at`th sample is projected, and that is the last one.
+#[test]
+fn reading_loops_stops_at_the_sample_in_hand() {
+    let s = plain(&disc_with_hole(0.1, 5e-4, 1.2e-3, 0.0));
+    let names = names::names(OpKey(7), &s);
+    let free = Work::unlimited();
+    let m = Meter::new(&free);
+    assert_eq!(orient::loops(&mut s.clone(), &names, &m), Ok(vec![]));
+    let all = free.projections();
+    assert!(all > 100, "{all} samples");
+    assert_eq!(m.spent(), 0, "counted, not charged");
+    for at in 1..all {
+        let flag = std::sync::atomic::AtomicBool::new(false);
+        let w = Work::unlimited()
+            .with_cancel(&flag)
+            .cancelling_at_projection(at);
+        let got = orient::loops(&mut s.clone(), &names, &Meter::new(&w));
+        assert_eq!(got, Err(Error::Cancelled), "cancelled at {at} of {all}");
+        assert_eq!(w.projections(), at, "samples read, cancelled at {at}");
+    }
+}
+
 /// A body's faces, loops and edges as a shape, as a file without seams
 /// would give them: no pcurves, every tolerance 0, the outer shell of
 /// each solid the one with the largest box.
@@ -1326,7 +1356,7 @@ fn a_hole_near_a_round_rim_keeps_its_loop() {
             let names = names::names(OpKey(7), &s);
             let mut t = s.clone();
             let what = format!("{inset} in, {turn} of a step round");
-            assert_eq!(orient::loops(&mut t, &names), Ok(vec![]), "{what}");
+            assert_eq!(loops(&mut t, &names), Ok(vec![]), "{what}");
             for k in 0..s.faces.len() {
                 let Surface::Plane(_) = s.surfaces[s.faces[k].surface] else {
                     continue;
@@ -1334,7 +1364,7 @@ fn a_hole_near_a_round_rim_keeps_its_loop() {
                 for l in 0..2 {
                     let mut t = s.clone();
                     reverse_loop(&mut t, k, l);
-                    let changed = orient::loops(&mut t, &names);
+                    let changed = loops(&mut t, &names);
                     assert_eq!(changed, Ok(vec![names.faces[k]]), "{what}, loop {l}");
                     assert_eq!(format!("{t:?}"), format!("{s:?}"), "{what}, loop {l}");
                 }
@@ -1368,7 +1398,7 @@ fn a_loop_too_near_another_to_place_is_uncertain() {
         } else {
             Err(HealError::Uncertain { at: end }.into())
         };
-        assert_eq!(orient::loops(&mut s.clone(), &names), expected, "{angle}");
+        assert_eq!(loops(&mut s.clone(), &names), expected, "{angle}");
     }
 }
 
@@ -2416,10 +2446,10 @@ fn a_band_between_helices_of_many_turns_keeps_its_loop() {
         sheets: vec![0],
     };
     let names = names::names(OpKey(7), &s);
-    assert_eq!(orient::loops(&mut s, &names).unwrap(), []);
+    assert_eq!(loops(&mut s, &names).unwrap(), []);
     // Run the other way round, it is reversed.
     reverse_loop(&mut s, 0, 0);
-    assert_eq!(orient::loops(&mut s, &names).unwrap(), [names.faces[0]]);
+    assert_eq!(loops(&mut s, &names).unwrap(), [names.faces[0]]);
 }
 
 /// Faces meeting at under a tenth of a radian along an edge leave it
