@@ -297,8 +297,8 @@ fn plan(
     } else {
         vec![drop("theirs", &t), drop("ours", &o)]
     };
-    let now: BTreeSet<&str> = check
-        .findings
+    let all = check.uncapped();
+    let now: BTreeSet<&str> = all
         .iter()
         .filter(|f| f.is_error())
         .map(|f| f.id.as_str())

@@ -1516,14 +1516,9 @@ fn settle(
             let q = project_over(at.root, &ours_only)?;
             for b in touched {
                 let id = Id::parse(b, "board")?;
-                if let Some(bf) = p.boards.get(&id) {
-                    let found = crate::board::drc::check(&p, bf)?.findings;
-                    let before = match q.boards.get(&id) {
-                        Some(qf) => crate::board::drc::check(&q, qf)?.findings,
-                        None => Vec::new(),
-                    };
-                    crate::board::clash::refuse_new(b, &found, &before)?;
-                }
+                let found = crate::board::clash::findings_of(&p, &id)?;
+                let before = crate::board::clash::findings_of(&q, &id)?;
+                crate::board::clash::refuse_new(b, &found, &before)?;
             }
         }
     }
@@ -1540,11 +1535,9 @@ fn settle(
             .collect();
         for b in touched {
             let id = Id::parse(b, "board")?;
-            if let Some(bf) = p.boards.get(&id) {
-                let found = crate::board::drc::check(&p, bf)?.findings;
-                let before = at.board_errors.get(&id).cloned().unwrap_or_default();
-                crate::board::clash::refuse_added(b, &found, &before)?;
-            }
+            let found = crate::board::clash::findings_of(&p, &id)?;
+            let before = at.board_errors.get(&id).cloned().unwrap_or_default();
+            crate::board::clash::refuse_added(b, &found, &before)?;
         }
     }
     if areas.is_empty() && stale.is_empty() && whole.is_empty() {

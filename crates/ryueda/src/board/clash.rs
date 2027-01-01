@@ -4,7 +4,7 @@
 //! the base, and planned as `merge status` items with repairs that take a
 //! side's objects back to the base.
 
-use super::drc::Finding;
+use super::drc::{Finding, Found};
 use crate::error::Code;
 use crate::id::Id;
 use crate::project::Project;
@@ -12,6 +12,7 @@ use crate::source::join;
 use crate::validate::Sides;
 use ryu_session::fresh::Files;
 use serde_json::Value;
+use std::borrow::Borrow;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// Each name a board's references may give a part (its designator, else
@@ -275,13 +276,20 @@ pub fn anything(checks: &Checks) -> bool {
     })
 }
 
-/// A side's findings for board `id`: none when the side has no such
-/// board, `None` when its check fails there.
-pub fn side_findings(p: &Project, id: &Id) -> Option<Vec<Finding>> {
+/// Board `id`'s findings in `p`, those past DRC's limit too: none when
+/// `p` has no such board.
+pub(crate) fn findings_of(p: &Project, id: &Id) -> crate::error::Result<Found> {
     match p.boards.get(id) {
-        None => Some(Vec::new()),
-        Some(b) => super::drc::check(p, b).ok().map(|c| c.findings),
+        None => Ok(Vec::new().into()),
+        Some(b) => super::drc::check(p, b).map(|c| c.uncapped()),
     }
+}
+
+/// The IDs of a side's findings for board `id`, `None` when its check
+/// fails there.
+fn side_ids(p: &Project, id: &Id) -> Option<BTreeSet<String>> {
+    let found = findings_of(p, id).ok()?;
+    Some(found.iter().map(|f| f.id.clone()).collect())
 }
 
 /// What the merged boards add to `merge status`.
@@ -316,7 +324,7 @@ pub(crate) fn judge(
             Ok(c) => c,
             Err(e) => {
                 // Listed only when each side's own board checked.
-                let side_ok = |q: &Project| side_findings(q, id).is_some();
+                let side_ok = |q: &Project| findings_of(q, id).is_ok();
                 if side_ok(three.ours) && side_ok(three.theirs) {
                     let mut x = crate::validate::item(
                         format!("board:{id}#unchecked"),
@@ -339,13 +347,11 @@ pub(crate) fn judge(
         if !check.findings.iter().any(|f| f.waived.is_none()) {
             continue;
         }
-        let (o, t) = rayon::join(
-            || side_findings(three.ours, id),
-            || side_findings(three.theirs, id),
-        );
-        let on = |side: &Option<Vec<Finding>>, f: &Finding| {
-            side.as_ref()
-                .is_some_and(|s| s.iter().any(|g| g.id == f.id))
+        let (o, t) = rayon::join(|| side_ids(three.ours, id), || side_ids(three.theirs, id));
+        let shared = |f: &Finding| {
+            [&o, &t]
+                .iter()
+                .any(|s| s.as_ref().is_some_and(|s| s.contains(&f.id)))
         };
         let mut named: Vec<&Project> = vec![p, three.ours, three.theirs];
         named.extend(three.base);
@@ -354,25 +360,32 @@ pub(crate) fn judge(
         for (net, parts) in net_parts(&named, id) {
             nets.entry(net).or_default().extend(parts);
         }
-        for f in check.findings.iter().filter(|f| f.waived.is_none()) {
-            let shared = on(&o, f) || on(&t, f);
-            match (f.is_error(), shared) {
+        // Judged by every finding: one the sides' own lists leave out past
+        // DRC's limit isn't new, and a new one the merge's list leaves out
+        // is. What both have is listed as DRC lists it, and at most as many
+        // new ones of a code: the rest are found once those are settled.
+        let all = check.uncapped();
+        let now: BTreeSet<String> = (all.iter())
+            .filter(|f| f.is_error())
+            .map(|f| f.id.clone())
+            .collect();
+        let mut new: Vec<std::sync::Arc<Finding>> = (all.iter())
+            .filter(|f| f.waived.is_none() && !shared(f))
+            .cloned()
+            .collect();
+        super::drc::cap(&mut new);
+        let listed = (check.findings.iter()).filter(|f| f.waived.is_none() && shared(f));
+        for (f, both) in (listed.map(|f| (f, true))).chain(new.iter().map(|f| (&**f, false))) {
+            match (f.is_error(), both) {
                 (true, true) => out.already.push(serde_json::json!(f)),
                 (true, false) => {
                     let blamed = blame(&objects(id, f, &names, &nets), f.code, sides);
                     match item(id, f, &blamed, sides) {
                         (true, mut x) => {
-                            let side = |g: &Finding| on(&o, g) || on(&t, g);
                             for r in x["repairs"].as_array_mut().into_iter().flatten() {
                                 r["leaves"] =
-                                    serde_json::json!(leaves(root, full, id, r, sides, &side));
+                                    serde_json::json!(leaves(root, full, id, r, sides, &shared));
                             }
-                            let now: BTreeSet<String> = check
-                                .findings
-                                .iter()
-                                .filter(|f| f.is_error())
-                                .map(|f| f.id.clone())
-                                .collect();
                             withhold(&mut x, &now);
                             out.clashes.push(x)
                         }
@@ -542,11 +555,7 @@ pub fn leaves(
             }
         }
     }
-    let checked =
-        crate::validate::project_over(root, &files).and_then(|p| match p.boards.get(board) {
-            Some(b) => super::drc::check(&p, b).map(|c| c.findings),
-            None => Ok(Vec::new()),
-        });
+    let checked = crate::validate::project_over(root, &files).and_then(|p| findings_of(&p, board));
     match checked {
         Ok(found) => found
             .iter()
@@ -579,13 +588,14 @@ pub fn withhold(x: &mut Value, now: &BTreeSet<String>) {
 
 /// `drc_failed` when `found` holds an unwaived error not in `before`
 /// (the merged board's errors): a repair may not add one.
-pub fn refuse_added(
+pub fn refuse_added<F: Borrow<Finding>>(
     board: &str,
-    found: &[Finding],
+    found: &[F],
     before: &BTreeSet<String>,
 ) -> crate::error::Result<()> {
     let added: Vec<&Finding> = found
         .iter()
+        .map(Borrow::borrow)
         .filter(|f| f.is_error() && !before.contains(&f.id))
         .collect();
     refuse(board, added)
@@ -595,14 +605,22 @@ pub fn refuse_added(
 /// `before` explains: one of its code sharing a reference with it (an
 /// open that grew by a part keeps its references, not its ID). What
 /// `keep_both` may not add (ryueda 22.A).
-pub fn refuse_new(board: &str, found: &[Finding], before: &[Finding]) -> crate::error::Result<()> {
+pub fn refuse_new<F: Borrow<Finding>>(
+    board: &str,
+    found: &[F],
+    before: &[F],
+) -> crate::error::Result<()> {
+    let had: BTreeSet<&str> = before.iter().map(|g| g.borrow().id.as_str()).collect();
     let added: Vec<&Finding> = found
         .iter()
+        .map(Borrow::borrow)
+        .filter(|f| !had.contains(f.id.as_str()))
         .filter(|f| {
             f.is_error()
-                && !before.iter().any(|g| {
-                    g.code == f.code && (g.id == f.id || g.refs.iter().any(|r| f.refs.contains(r)))
-                })
+                && !before
+                    .iter()
+                    .map(Borrow::borrow)
+                    .any(|g| g.code == f.code && g.refs.iter().any(|r| f.refs.contains(r)))
         })
         .collect();
     refuse(board, added)

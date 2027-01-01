@@ -1059,12 +1059,6 @@ pub fn describe(
             .collect();
         p["open"] = json!(open);
     }
-    let mut by_code: std::collections::BTreeMap<String, usize> = Default::default();
-    for f in &c.findings {
-        *by_code
-            .entry(json!(f.code).as_str().unwrap_or_default().to_owned())
-            .or_default() += 1;
-    }
     Ok(json!({
         "board": format!("board/{id}"),
         "revision": session.project().boards[&id].revision,
@@ -1072,7 +1066,7 @@ pub fn describe(
         "nets": super::describe::nets(&c.conn, &c.shapes, nets),
         "summary": {
             "open": links.len(),
-            "findings": by_code,
+            "findings": c.by_code(),
             "density": super::describe::density(&c.conn, &c.shapes),
         },
     }))

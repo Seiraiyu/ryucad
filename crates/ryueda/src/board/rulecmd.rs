@@ -2003,8 +2003,9 @@ pub fn waive(
         // A channel's finding (ryueda 12.D) or a rail's (12.E) when DRC
         // has none of that ID: both run on demand, so they run here.
         let other;
-        let found = match c.findings.iter().find(|x| x.id == finding) {
-            Some(f) => f,
+        let all = c.uncapped();
+        let found = match all.iter().find(|x| x.id == finding) {
+            Some(f) => &**f,
             None => {
                 let mut more = crate::si::cmd::findings(session, &id)?;
                 if !more.iter().any(|x| x.id == finding) {

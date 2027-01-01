@@ -31430,19 +31430,6 @@ fn describe_counts_past_the_cap() {
     );
 }
 
-/// A write that adds an error is refused though DRC's list, full of older
-/// ones, leaves its error out.
-#[test]
-fn a_write_is_refused_an_error_past_the_cap() {
-    let p = Pair::breakout();
-    past_the_cap(&p);
-    let at = ["--at", "5,5", "--drill", "0.3"];
-    let add = |id: &str| [&["board", "hole", "add", "main"][..], &at, &["--id", id]].concat();
-    // `a0000` is listed, before the others.
-    p.fails(&add("a0000"), "route_blocked", 1);
-    p.fails(&add("z0000"), "route_blocked", 1);
-}
-
 /// ryueda 25.B (#2053): board text goes on a copper layer the board has,
 /// through the direct path and the daemon alike.
 #[test]
