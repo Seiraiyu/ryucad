@@ -633,7 +633,10 @@ pub(super) fn placed(
             }
             if beside.contains(&Some(Beside::Near)) {
                 let clear = round && !br.tangent && cross_clearly([sa, sb], br.curve.point(mid));
-                skipped |= clear;
+                if clear {
+                    skipped = true;
+                    m.leave_out();
+                }
                 if !(clear && m.may_look_again()) {
                     continue;
                 }
@@ -1163,7 +1166,9 @@ fn beside_edge(
 /// edges or of the faces themselves, where it can't be closed: a lid's
 /// corners 38 nm out of a cylinder have its middle on it. So there it is a
 /// cut first, and where that is refused, the second look takes it for a
-/// touch.
+/// touch, unless the first look left another curve out that the second keeps
+/// ([`Meter::leave_out`]): that one may be all that was missing, and with
+/// both changed at once seven cuts of 408 were refused.
 ///
 /// Near otherwise.
 fn runs_on(
@@ -1199,7 +1204,7 @@ fn runs_on(
         .min(out.abs());
     if by <= clear {
         Beside::Near
-    } else if by > 4.0 * clear || !m.may_look_again() {
+    } else if by > 4.0 * clear || !m.may_look_again() || m.left_out() {
         Beside::Cut
     } else {
         Beside::Touch

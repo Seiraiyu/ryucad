@@ -266,7 +266,7 @@ fn boolean_neutral_in(
     m: &Meter,
 ) -> Result<(Body, Journal), Error> {
     let look = || boolean_look_in(key, op, target, tools, pair, glue, m);
-    let (first, more) = m.noting(look);
+    let ((first, more), left_out) = m.leaving_out(|| m.noting(look));
     let refused = matches!(
         first,
         Err(Error::InvalidBoolean(
@@ -278,7 +278,7 @@ fn boolean_neutral_in(
     if !(refused && more) || m.in_first_build() || m.poll().is_err() {
         return first;
     }
-    match m.second_look(look) {
+    match m.second_look(|| m.having_left_out(left_out, look)) {
         Ok((body, journal)) if usable(&body, m) => Ok((body, journal)),
         _ => first,
     }

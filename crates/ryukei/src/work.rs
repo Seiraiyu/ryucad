@@ -321,6 +321,9 @@ pub(crate) struct Meter<'a> {
     second_look: Cell<bool>,
     /// Whether a second look could answer more than what ran did.
     could_answer: Cell<bool>,
+    /// Whether the boolean's first look left out a curve that may be a cut
+    /// ([`Meter::leave_out`]).
+    left_out: Cell<bool>,
 }
 
 impl<'a> Meter<'a> {
@@ -341,6 +344,7 @@ impl<'a> Meter<'a> {
             first_build: Cell::new(false),
             second_look: Cell::new(false),
             could_answer: Cell::new(false),
+            left_out: Cell::new(false),
         }
     }
 
@@ -476,6 +480,35 @@ impl<'a> Meter<'a> {
         self.second_look.get()
     }
 
+    /// Notes that a first look leaves a curve out as a touch that its
+    /// second look will keep as a cut (#2522). A second look notes nothing:
+    /// what it is told ([`Meter::having_left_out`]) holds all through it.
+    pub(crate) fn leave_out(&self) {
+        if !self.second_look.get() {
+            self.left_out.set(true);
+        }
+    }
+
+    /// Runs `f`, a first look, and says whether it left such a curve out.
+    pub(crate) fn leaving_out<R>(&self, f: impl FnOnce() -> R) -> (R, bool) {
+        let outer = self.left_out.replace(false);
+        let r = f();
+        (r, self.left_out.replace(outer))
+    }
+
+    /// Runs `f`, a second look, told what its first look left out.
+    pub(crate) fn having_left_out<R>(&self, left_out: bool, f: impl FnOnce() -> R) -> R {
+        let outer = self.left_out.replace(left_out);
+        let r = f();
+        self.left_out.set(outer);
+        r
+    }
+
+    /// Whether the first look left such a curve out, asked in a second.
+    pub(crate) fn left_out(&self) -> bool {
+        self.left_out.get()
+    }
+
     /// Runs `f`, and says whether a second look could answer more.
     pub(crate) fn noting<R>(&self, f: impl FnOnce() -> R) -> (R, bool) {
         let outer = self.could_answer.replace(false);
@@ -535,6 +568,7 @@ impl<'a> Meter<'a> {
         let cap = self.cap.get();
         let first_build = self.first_build.get();
         let second_look = self.second_look.get();
+        let left_out = self.left_out.get();
         // Whether the caller records names (plan 25.C): each task is then
         // recorded where it runs, and what it saw merged here in order.
         let recorded = crate::name::record::active();
@@ -547,13 +581,18 @@ impl<'a> Meter<'a> {
             m.scope.set(scope);
             m.first_build.set(first_build);
             m.second_look.set(second_look);
+            m.left_out.set(left_out);
             let r = if recorded {
                 let (r, seen) = crate::name::record::recording(|| f(&m, t));
                 (r, Some(seen))
             } else {
                 (f(&m, t), None)
             };
-            ((r, m.could_answer.get()), m.spent.get(), m.halted.get())
+            (
+                (r, [m.could_answer.get(), m.left_out.get()]),
+                m.spent.get(),
+                m.halted.get(),
+            )
         };
         let done: Vec<Task<(R, Option<crate::name::record::Derivations>)>> = if cap == u64::MAX {
             items.par_iter().map(|t| one(t, u64::MAX)).collect()
@@ -561,9 +600,12 @@ impl<'a> Meter<'a> {
             in_order(items, cap.saturating_sub(self.spent.get()), scope, &one)
         };
         let mut out = Vec::with_capacity(done.len());
-        for (((r, seen), noted), s, h) in done {
+        for (((r, seen), [noted, left_out]), s, h) in done {
             if noted {
                 self.could_answer.set(true);
+            }
+            if left_out {
+                self.left_out.set(true);
             }
             if let Some(seen) = seen {
                 crate::name::record::merge(seen);
@@ -581,9 +623,10 @@ impl<'a> Meter<'a> {
     }
 }
 
-/// A parallel task's result and whether it noted a second look, its count
+/// A parallel task's result, whether it noted a second look and whether it
+/// left a curve out, its count
 /// and halt.
-type Task<R> = ((R, bool), u64, bool);
+type Task<R> = ((R, [bool; 2]), u64, bool);
 
 /// A capped parallel map's tasks as running them one after another in
 /// item order would give them (design 669): task `i`'s room is `room`
