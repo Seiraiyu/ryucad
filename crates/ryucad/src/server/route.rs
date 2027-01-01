@@ -1174,7 +1174,7 @@ pub(crate) fn dispatch(
             part,
             motion,
             expected_revision,
-        } => assembly::motion_delete(session, live, part, motion, expected_revision),
+        } => crate::motion::delete(session, &part, &motion, expected_revision.as_deref()),
         Request::ExplodeSave {
             part,
             explode,
@@ -1277,7 +1277,7 @@ pub(crate) fn dispatch(
             part,
             explode,
             expected_revision,
-        } => assembly::explode_delete(session, live, part, explode, expected_revision),
+        } => crate::explode::delete(session, &part, &explode, expected_revision.as_deref()),
         Request::ExplodeShow {
             part,
             explode,

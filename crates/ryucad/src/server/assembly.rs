@@ -86,31 +86,24 @@ pub(crate) fn assembly_solve(
     solve_at(session, &part, moves, component, rev.as_deref(), mates)
 }
 
-/// `explode.delete`.
-pub(crate) fn explode_delete(
-    session: &mut Session,
-    live: Option<&mut Live>,
-    part: String,
-    explode: String,
-    expected_revision: Option<String>,
-) -> Result<Value> {
-    let v = crate::explode::delete(session, &part, &explode, expected_revision.as_deref())?;
-    // No window goes on showing it.
-    if let Some(l) = live {
-        let showing: Vec<String> = l
-            .participants()
-            .filter(|p| {
-                p.view.explode.as_ref().is_some_and(|e| {
-                    e.part.as_str() == v["part"] && e.explode.as_str() == v["explode"]
-                })
-            })
-            .map(|p| p.id.clone())
-            .collect();
-        for id in showing {
-            l.set_explode(&id, None)?;
-        }
+/// Takes an explode or a motion from every window showing it once its file
+/// is gone: `was` are the files before the request. A batch deletes in a
+/// copy of the project first, and may yet be refused (#2763).
+pub(super) fn hide_deleted(live: &mut Live, session: &Session, was: &crate::activity::Files) {
+    let now = session.files();
+    let gone = |path: std::path::PathBuf| {
+        let rel = crate::doc::source::relative(session.root(), &path);
+        was.contains_key(&rel) && !now.contains_key(&rel)
+    };
+    let ids: Vec<String> = live.participants().map(|p| p.id.clone()).collect();
+    for id in ids {
+        let Ok(p) = live.get_mut(&id) else { continue };
+        let v = &mut p.view;
+        v.explode
+            .take_if(|e| gone(crate::explode::path(session, &e.part, &e.explode)));
+        v.motion
+            .take_if(|m| gone(crate::motion::path(session, &m.part, &m.motion)));
     }
-    Ok(v)
 }
 
 /// `explode.show`.
@@ -140,32 +133,6 @@ pub(crate) fn explode_show(
     let shown = crate::explode::show(session, now.as_ref(), focus.as_ref(), &ask)?;
     live.set_explode(&id, shown.clone())?;
     Ok(crate::explode::shown_json(session, &id, shown.as_ref()))
-}
-
-/// `motion.delete`: the motion goes, and from every window showing it.
-pub(crate) fn motion_delete(
-    session: &mut Session,
-    live: Option<&mut Live>,
-    part: String,
-    motion: String,
-    expected_revision: Option<String>,
-) -> Result<Value> {
-    let v = crate::motion::delete(session, &part, &motion, expected_revision.as_deref())?;
-    if let Some(l) = live {
-        let showing: Vec<String> = l
-            .participants()
-            .filter(|p| {
-                p.view.motion.as_ref().is_some_and(|m| {
-                    m.part.as_str() == v["part"] && m.motion.as_str() == v["motion"]
-                })
-            })
-            .map(|p| p.id.clone())
-            .collect();
-        for id in showing {
-            l.set_motion(&id, None)?;
-        }
-    }
-    Ok(v)
 }
 
 /// `motion.show`.

@@ -28,10 +28,11 @@
 use crate::assembly::{Assembly, Connector, Direction, Id, Kind, Motion, On};
 use crate::pose::Pose;
 use crate::rot::{Rot, V, add, dot, konst, scaled, sub, times};
+use ryusketch::core::diagnose::WHOLE_LIMIT;
 use ryusketch::core::dual::D;
 use ryusketch::core::{Component, Equations, MAX_STEP};
 use ryusketch::{ANGLE_TOL, SOLVE_TOL};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 /// The longest step a rotation variable takes: a quarter turn.
 pub(crate) const MAX_TURN: f64 = core::f64::consts::FRAC_PI_2;
@@ -81,7 +82,15 @@ pub(crate) struct System<'a> {
     pub components: Vec<Component>,
     /// Equations with no variables: always true or always false.
     pub constant_eqs: Vec<usize>,
+    /// Under-determined pieces of more than this many variables are
+    /// diagnosed by their hubs.
+    pub hubs_past: usize,
 }
+
+/// The most bodies a piece is read by.
+const HUBS: usize = 16;
+/// A block of this many bodies is small: no more hubs are looked for.
+const SMALL: usize = 16;
 
 /// The smallest power of two at least `m` (1 for 0).
 fn power_of_two_above(m: f64) -> f64 {
@@ -241,6 +250,7 @@ impl<'a> System<'a> {
             eqs,
             components: Vec::new(),
             constant_eqs: Vec::new(),
+            hubs_past: WHOLE_LIMIT,
         };
         sys.split();
         sys
@@ -489,6 +499,56 @@ impl<'a> System<'a> {
         (0..6 * eq.bodies.len()).filter(move |k| !turns || k % 6 >= 3)
     }
 
+    /// The bodies without which those of `piece` fall apart into groups of
+    /// at most [`SMALL`], joined by its equations: the body with the most
+    /// others on it in the largest group left, until there are none
+    /// larger. None when [`HUBS`] of them still leave more than a quarter
+    /// of the piece in one group, which reading it by them would save
+    /// little.
+    fn hub_bodies(&self, piece: &Component) -> Vec<Id> {
+        let mut near: BTreeMap<Id, BTreeSet<Id>> = BTreeMap::new();
+        for &v in &piece.vars {
+            near.entry(self.owner[v].0).or_default();
+        }
+        for &e in &piece.eqs {
+            let read: Vec<Id> = self.eqs[e].bodies.clone();
+            let read: Vec<Id> = read.into_iter().filter(|b| near.contains_key(b)).collect();
+            for a in &read {
+                let others = read.iter().filter(|b| *b != a).copied();
+                near.get_mut(a).expect("one of its bodies").extend(others);
+            }
+        }
+        let mut hubs: Vec<Id> = Vec::new();
+        loop {
+            // The largest group left, the first of equals.
+            let mut seen: BTreeSet<Id> = hubs.iter().copied().collect();
+            let mut largest: Vec<Id> = Vec::new();
+            for &b in near.keys() {
+                if !seen.insert(b) {
+                    continue;
+                }
+                let mut group = vec![b];
+                let mut next = 0;
+                while let Some(&g) = group.get(next) {
+                    next += 1;
+                    group.extend(near[&g].iter().copied().filter(|&n| seen.insert(n)));
+                }
+                if group.len() > largest.len() {
+                    largest = group;
+                }
+            }
+            if largest.len() <= SMALL {
+                return hubs;
+            }
+            if hubs.len() == HUBS {
+                let small = largest.len() * 4 <= near.len();
+                return if small { hubs } else { Vec::new() };
+            }
+            let most = |b: &Id| (near[b].len(), std::cmp::Reverse(*b));
+            hubs.push(largest.into_iter().max_by_key(most).expect("a body"));
+        }
+    }
+
     pub fn misfit_at(&self, i: usize, x: &[f64]) -> f64 {
         let (v, _, ok) = self.value(i, x);
         if !ok {
@@ -546,6 +606,19 @@ impl Equations for System<'_> {
         } else {
             MAX_TURN
         }
+    }
+
+    fn hubs(&self, piece: &Component) -> Vec<usize> {
+        if piece.vars.len() <= self.hubs_past {
+            return Vec::new();
+        }
+        let mut vars: Vec<usize> = self
+            .hub_bodies(piece)
+            .iter()
+            .flat_map(|b| self.var_of[b]..self.var_of[b] + 6)
+            .collect();
+        vars.sort_unstable();
+        vars
     }
 }
 
