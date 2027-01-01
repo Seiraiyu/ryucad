@@ -39,7 +39,16 @@ fn scratch_2729() {
         let mut h = std::hash::DefaultHasher::new();
         files(&dir.path().join("parts"), &mut h);
         let disk = h.finish();
-        let solved = must(&mut s, "assembly.solve", json!({"part": "frame"}));
+        let (again, solved) = once(|| must(&mut s, "assembly.solve", json!({"part": "frame"})));
+        let out = std::path::PathBuf::from(std::env::var("OUT").unwrap()).join(n.to_string());
+        std::fs::create_dir_all(&out).unwrap();
+        std::fs::write(out.join("edit.json"), serde_json::to_string_pretty(&e).unwrap()).unwrap();
+        std::fs::write(out.join("solve.json"), serde_json::to_string_pretty(&solved).unwrap()).unwrap();
+        for e in std::fs::read_dir(&f).unwrap() {
+            let p = e.unwrap().path();
+            std::fs::copy(&p, out.join(format!("f-{}", p.file_name().unwrap().to_str().unwrap()))).unwrap();
+        }
+        println!("E2E solved again in {again:.2} s");
         let mut h = std::hash::DefaultHasher::new();
         files(&dir.path().join("parts"), &mut h);
         solved.to_string().hash(&mut h);
