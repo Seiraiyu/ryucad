@@ -1,7 +1,8 @@
 //! `imports/<name>.json` (kind `ryueda.import`, format 1, 2 when its
 //! options hold a resolved scope (ryueda 22.B), 3 when it holds its
 //! boards' findings (ryueda 22.C), 4 when it holds the footprints of the
-//! parts they name (ryueda 27.C)): what an import
+//! parts they name (ryueda 27.C), 5 when it holds gaps only its rounding
+//! put under their rule (#2501)): what an import
 //! read (each source file by its path from the project and its BLAKE3)
 //! and wrote (each file by its path and the BLAKE3 of what it wrote), so
 //! an update (ryueda 11.B) can tell the project's edits from the
@@ -19,10 +20,11 @@ pub use super::model::SourceKind;
 
 pub const IMPORTS: &str = "imports";
 pub const KIND: &str = "ryueda.import";
-/// The newest format read; a record is written at 4 when it holds the
+/// The newest format read; a record is written at 5 when it holds gaps
+/// only its rounding made short (#2501), 4 when it holds the
 /// footprints its findings' parts had (ryueda 27.C), 3 when it holds its
 /// boards' findings (ryueda 22.C), 2 when only a resolved scope, else 1.
-pub const FORMAT: u64 = 4;
+pub const FORMAT: u64 = 5;
 
 /// A DRC finding the source's board carried as the import wrote it
 /// (ryueda 22.C, #1552): by ID (code, board and references hashed, so it
@@ -120,6 +122,11 @@ pub struct Record {
     /// says so only of one that is new or fares otherwise.
     #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
     pub texts: BTreeMap<String, TextFate>,
+    /// Its boards' gaps that only the import's rounding put under their
+    /// rule, sorted by ID (#2501): DRC leaves each out while its items and
+    /// its rule are as they came in.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub rounded: Vec<super::rounded::Rounded>,
 }
 
 /// Whether a copper text drawn otherwise than the source's came in.
@@ -216,6 +223,7 @@ mod tests {
             findings: None,
             footprints: None,
             texts: Default::default(),
+            rounded: Vec::new(),
             source: SourceKind::Kicad,
             files: [("../src/demo.kicad_pro".to_owned(), "ab".repeat(32))].into(),
             options: Options {
