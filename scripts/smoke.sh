@@ -2,7 +2,8 @@
 # Drives a built ryucad binary through a short agent session: its skills
 # printed and installed, every
 # primitive, a rebuild, a PCBA from ryueda imported, inspection, the live
-# session (participants, camera, status, watch), settings, a mesh, a
+# session (participants, camera, status, watch), settings, a mesh, a STEP
+# file's mesh and the refusal of one that isn't STEP, a
 # render, undo, doctor and history, and the daemon started and stopped. Given the desktop app too, it checks that
 # the app loads the project and draws a frame offscreen (`--smoke`); with no
 # graphics adapter that is skipped, unless RYUCAD_REQUIRE_GPU=1. With
@@ -16,6 +17,8 @@ exe=$(cd "$(dirname "$1")" && pwd)/$(basename "$1")
 here=$(cd "$(dirname "$0")" && pwd)
 # The PCBA to import (below), made absolute before the session's cd.
 pcba=$(cd "${RYUCAD_SMOKE_PCBA:-$here/../crates/ryucad/tests/data/pcba/enclosure}" && pwd)
+# The STEP file `mesh --step` reads, likewise.
+step=$(cd "$here/../crates/ryustep/tests/data/occt" && pwd)/box_ap214.stp
 app=""
 [ $# -ge 2 ] && app=$(cd "$(dirname "$2")" && pwd)/$(basename "$2")
 work=$(mktemp -d)
@@ -106,6 +109,23 @@ run config get display.quality
 case "$out" in *'"value":"coarse"'*) ;; *) echo "FAIL the preference didn't stick" && exit 1 ;; esac
 run mesh smoke --out "$work/mesh.bin"
 [ -s "$work/mesh.bin" ] || { echo "FAIL no mesh written" && exit 1; }
+# A STEP file meshed with no project of its own (#2229), and one that
+# isn't STEP refused.
+run mesh --step "$step" --out "$work/step.bin"
+[ -s "$work/step.bin" ] || { echo "FAIL no mesh of the STEP file written" && exit 1; }
+case "$out" in *'"bodies":1,'*) ;; *) echo "FAIL the STEP file's mesh isn't one body: $out" && exit 1 ;; esac
+echo "not a STEP file" >"$work/not.step"
+if out=$("$exe" mesh --step "$work/not.step" --out "$work/not.bin"); then
+    echo "FAIL ryucad mesh --step of a file that isn't STEP: $out"
+    exit 1
+fi
+case "$out" in
+    *'"code":"step_unreadable"'*) echo "ok   ryucad mesh --step (refused: not a STEP file)" ;;
+    *)
+        echo "FAIL ryucad mesh --step of a file that isn't STEP: $out"
+        exit 1
+        ;;
+esac
 run render --size 320x240 --out "$work/render.png"
 [ "$(head -c 4 "$work/render.png" | tail -c 3)" = "PNG" ] || { echo "FAIL not a PNG" && exit 1; }
 run activity

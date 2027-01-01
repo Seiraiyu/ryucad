@@ -25,6 +25,39 @@ pub fn write_program(path: &std::path::Path, text: &str) {
     assert!(done.success(), "{} isn't written: {done}", path.display());
 }
 
+type Saves = Vec<(std::path::PathBuf, Vec<u8>)>;
+
+/// The files after whose writing this process panics, once each, and what
+/// somebody else saves just before.
+static STOPS: std::sync::Mutex<Vec<(std::path::PathBuf, Saves)>> =
+    std::sync::Mutex::new(Vec::new());
+
+/// Has the next write of `path` panic once it is written: a request that
+/// stops partway through a write of several files.
+pub fn panic_after_writing(path: &std::path::Path) {
+    panic_after_writing_and(path, Vec::new());
+}
+
+/// [`panic_after_writing`], with somebody else saving each of `saves`
+/// between the write and the panic.
+pub fn panic_after_writing_and(path: &std::path::Path, saves: Saves) {
+    let mut stops = STOPS.lock().unwrap_or_else(|p| p.into_inner());
+    stops.push((path.to_path_buf(), saves));
+}
+
+pub(crate) fn stop_after(path: &std::path::Path) {
+    let mut stops = STOPS.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(i) = stops.iter().position(|(p, _)| p == path) {
+        let (_, saves) = stops.remove(i);
+        drop(stops);
+        for (p, bytes) in saves {
+            std::fs::create_dir_all(p.parent().expect("a file's folder")).unwrap();
+            std::fs::write(p, bytes).unwrap();
+        }
+        panic!("stopped after writing {}", path.display());
+    }
+}
+
 #[cfg(all(test, unix))]
 mod tests {
     use super::write_program;

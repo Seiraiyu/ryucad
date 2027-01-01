@@ -379,7 +379,7 @@ KiCad hangs a text from its place by `(justify …)`; ryueda places a text by it
 - **No file format changed.** The footprint's own field is where an unplaced one goes, centred as `REF**` or `VALUE`. A placement whose designator belongs elsewhere says so in `fields.reference`, so parts share a footprint however they are called and turned.
 - **What this costs.**
   - Rename a part after the import (C9 to C100) and its designator stays centred where it was: the edge KiCad would hold still moves by half the change in length. Altium imports do the same.
-  - A user text on the Fab layer isn't turned upright as KiCad turns it, since each turn would make another footprint (#2415). One on silkscreen or copper is, and does make another.
+  - A user text on the Fab layer keeps the angle in the file, since each turn would make another footprint; it is drawn upright all the same (#2415, `ryueda-board.md`). One on silkscreen or copper is turned, and does make another.
   - `${REFERENCE}` in a footprint's own text is centred as long as `REF**` is, so on a justified one a longer or shorter designator is off by half the difference.
 - **A back-side designator at exactly 90° or 270°** came in upside down before this, justified or not: KiCad keeps a flipped part's texts at the part's angle plus 180°, and the reader only negated it.
 - **Telling and repairing a board imported before.** Its designators sit half their length from their corners: compare the silkscreen with KiCad's. `ryueda import update <name>` moves them. A placement changed here since stays as it is, whether its designator or its part was moved, with `import_conflict`; `--take source <path>` takes the source's whole placement.
