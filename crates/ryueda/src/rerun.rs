@@ -4,7 +4,7 @@
 
 use crate::error::Result;
 use crate::project::MANIFEST;
-use crate::server::Answer;
+use crate::proto::Answer;
 use crate::session::Session;
 use ryu_doc::source;
 use ryu_session::activity::{self, Files};
@@ -190,6 +190,7 @@ mod tests {
     use ryu_doc::testing::save_before_writing;
     use ryu_session::activity::{EntryKind, FileChange};
     use ryu_session::live::Live;
+    use ryu_session::notify::Topics;
     use serde_json::{Value, json};
     use std::collections::{BTreeMap, BTreeSet};
     use std::path::Path;
