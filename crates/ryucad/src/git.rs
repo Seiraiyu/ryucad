@@ -38,6 +38,81 @@ pub fn merging_projects(here: &Path) -> Result<Vec<std::path::PathBuf>> {
     ryu_git::merging_projects::<crate::Cad>(here)
 }
 
+/// The folders (`""`, or ending in `/`) the project at `repo`'s prefix
+/// was in at the merge's base and that a side of the merge moved it from.
+/// Git without rename detection (`merge.renames=false`) leaves a file one
+/// side moved and the other changed there, unmerged (#2886). None where
+/// the base has the project where it is now; a copy both sides still have
+/// is another project's folder.
+///
+/// The folder is known by the project's ID, `project`. Many projects have
+/// none (a project gets one with its first PDM data): then it is the
+/// folder without one whose files the side that moved it has here, by how
+/// many are the same bytes, then by how many have the same path. Of
+/// folders that can't be told apart, all: any may be this project's. Also
+/// whether they were known by the ID: a match by files may be a project
+/// made from the same start as this one.
+///
+/// It can go once ryu-git finds a project's folder at a commit itself.
+pub(crate) fn moved_from(
+    repo: &Repo,
+    state: &MergeState,
+    project: Option<&str>,
+) -> Result<(Vec<String>, bool)> {
+    let Some(base) = &state.base else {
+        return Ok((Vec::new(), false));
+    };
+    // The project a commit has in a folder: none, or its ID if it has one.
+    let at = |commit: &str, folder: &str| -> Result<Option<Option<String>>> {
+        let path = format!("{folder}{}", crate::doc::project::MANIFEST);
+        Ok(repo.file_at(commit, &path)?.map(|bytes| {
+            let v: Value = serde_json::from_slice(&bytes).unwrap_or_default();
+            v["project"].as_str().map(str::to_owned)
+        }))
+    };
+    let mine = |id: &Option<String>| id.is_none() || id.as_deref() == project;
+    if at(base, repo.prefix())?.is_some_and(|id| mine(&id)) {
+        return Ok((Vec::new(), false));
+    }
+    let files = |commit: &str, folder: &str| -> Result<Files> {
+        let all = repo.files_at(commit, folder)?;
+        Ok(all
+            .into_iter()
+            .filter(|(p, _)| p.contains('/') && crate::doc::project::project_file(p))
+            .map(|(p, b)| (p, b.into()))
+            .collect())
+    };
+    let (mut known, mut alike) = (Vec::new(), Vec::new());
+    for folder in repo.projects_at(base)? {
+        let Some(id) = at(base, &folder)?.filter(mine) else {
+            continue;
+        };
+        let mut best = (0, 0);
+        for side in [&state.ours, &state.theirs] {
+            if at(side, &folder)?.is_some() || at(side, repo.prefix())?.is_none() {
+                continue;
+            }
+            if id.is_some() {
+                known.push(folder.clone());
+                break;
+            }
+            let (then, now) = (files(base, &folder)?, files(side, repo.prefix())?);
+            let same = then.iter().filter(|(p, b)| now.get(*p) == Some(*b));
+            let paths = then.keys().filter(|p| now.contains_key(*p));
+            best = best.max((same.count(), paths.count()));
+        }
+        if best > (0, 0) {
+            alike.push((best, folder));
+        }
+    }
+    if !known.is_empty() {
+        return Ok((known, true));
+    }
+    let most = alike.iter().map(|x| x.0).max();
+    alike.retain(|x| Some(x.0) == most);
+    Ok((alike.into_iter().map(|x| x.1).collect(), false))
+}
+
 /// The repository holding the project at `root`, or `not_a_git_repo`.
 pub fn repo(root: &Path) -> Result<Repo> {
     ryu_git::repo::repo(root)

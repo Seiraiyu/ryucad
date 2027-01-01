@@ -289,7 +289,7 @@ fn boolean_neutral_in(
 /// tolerances off a cone's tip can leave the cone's loop no region of the
 /// parameter plane, which only the mesh tells (#2337).
 fn usable(body: &Body, m: &Meter) -> bool {
-    if !crate::check::check(body).is_empty() {
+    if !crate::check::unsound(body).is_empty() {
         return false;
     }
     let bbox = body
@@ -337,7 +337,7 @@ fn boolean_look_in(
             if m.poll().is_err() {
                 return Err(Error::Cancelled);
             }
-            let faults = crate::check::check(b);
+            let faults = crate::check::unsound(b);
             assert!(
                 faults.is_empty(),
                 "a boolean's input is invalid: {faults:?}"
@@ -435,7 +435,7 @@ fn checked(body: &Body) -> Result<(), Error> {
         return Err(BooleanError::ToleranceTooLarge { at, needed }.into());
     }
     if cfg!(debug_assertions) {
-        let faults = crate::check::check(body);
+        let faults = crate::check::unsound(body);
         assert!(
             faults.is_empty(),
             "a boolean's result is invalid: {faults:?}"

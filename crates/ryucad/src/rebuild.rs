@@ -2113,7 +2113,7 @@ pub(crate) fn finish(
                 .with("reason", "mixed"),
         );
     }
-    let faults = ryukei::check::check(&body);
+    let faults = ryukei::check::unsound(&body);
     if !faults.is_empty() {
         return Err(Error::new(
             Code::Internal,

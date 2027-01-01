@@ -146,7 +146,7 @@ Design 1145's phase 8, plan 11.F (plan document 1346).
   - **`import_part_moved`** names the hard rule broken and its message.
   - **One import.** `import check` and `import show` default to the project's one import.
   - **Board text.**
-    - A text of several lines stacks them, 5/3 of a height apart, as GB-CART256K-A's own silkscreen Gerber measures.
+    - A text of several lines stacks them, 1.61 of a height apart (#2402; the owner's choice for every board text), as kicad-cli 9 draws them. It was 5/3, from GB-CART256K-A's own silkscreen Gerber, which KiCad 5.1.6 wrote. An imported text justified to its top or bottom keeps the centre it was imported at.
     - KiCad's overbar markup `~{…}` is a bar over its characters.
     - KiCad board text keeps its `(justify …)`; a mirrored text's `left` and `right` run the other way, as KiCad draws them (the review of #1598). Footprints' texts keep theirs since #2398 ("KiCad's text anchors", below).
   - **KiCad fields stay readable.** A footprint field that would read in (90°, 270°] is turned half round, as KiCad draws them.

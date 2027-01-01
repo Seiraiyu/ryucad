@@ -152,10 +152,11 @@ jobs:
       # gated on one drop out of the gate unseen (ryucad 58.A). It asks
       # cargo and builds nothing: seconds, here for cargo's cached sources.
       - if: matrix.os == 'ubuntu-latest'
-        name: the full gate's parts keep every feature
+        name: the full gate's parts and the two builds' halves keep every feature
         run: |
           python3 -I scripts/gate-test-list.py self-test
           python3 -I scripts/gate-test-list.py features
+          python3 -I scripts/gate-test-list.py halves
       # What a release asks before it skips the full tests (ryucad 58.C).
       - if: matrix.os == 'ubuntu-latest'
         name: a commit counts as passed only when its full tests did
@@ -182,11 +183,22 @@ jobs:
     # workspace in the ci profile, with the binaries the tests start
     # (ryucad, ryueda, ryuplm), packed by `cargo nextest archive` for the
     # test jobs below, which build nothing. Before, each of five jobs
-    # built the same thing (report 1499). Only this job saves Linux
-    # x64's cache, and only on main.
-    name: build (ubuntu-latest)
+    # built the same thing (report 1499).
+    # In two halves, side by side: the crates that reach ryukei, and the
+    # rest (ryueda, ryuplm, ryudfm and what they use), which share little.
+    # The rest leaves out what the kernel half names, so a new crate is in
+    # one of them always. gate-test-list.py checks that no crate is in
+    # both, and that each is built with the features it has in the whole
+    # workspace (the kernel half names two). Windows has the same halves.
+    name: build (ubuntu-latest, ${{ matrix.half }})
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.full != 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { half: kernel, tests: "-p ryucad -p ryucad-app -p ryufield -p ryuformats -p ryukei -p ryukei-bench -p ryukei-testkit -p ryumate -p ryumfg -p ryusketch -p ryustep -p step-hunt --features ryupdm/schema --features ryueda-parts/testing" }
+          - { half: rest, tests: "--workspace --exclude ryucad --exclude ryucad-app --exclude ryufield --exclude ryuformats --exclude ryukei --exclude ryukei-bench --exclude ryukei-testkit --exclude ryumate --exclude ryumfg --exclude ryusketch --exclude ryustep --exclude step-hunt" }
     runs-on: ubuntu-latest
     timeout-minutes: 60
     steps:
@@ -213,33 +225,47 @@ jobs:
           # shared-key): each lock gets its own cache, an exact hit never
           # saves, and a new lock builds cold once (report 1499).
           shared-key: test-${{ hashFiles('**/Cargo.lock') }}-${{ runner.os == 'Windows' && 'rust-lld' || '' }}
-          save-if: ${{ github.ref == 'refs/heads/main' }}
+          # Both halves read the whole workspace's, which the doctests save.
+          save-if: false
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest@0.9.154
       # The ci profile (Cargo.toml): optimized a little, no debug info.
-      - run: cargo nextest archive --cargo-profile ci --workspace --archive-file nextest-linux-x64.tar.zst
+      - run: cargo nextest archive --cargo-profile ci ${{ matrix.tests }} --archive-file nextest-linux-x64.tar.zst
       - name: the archive's size
         run: ls -l nextest-linux-x64.tar.zst && df -h /
       - uses: actions/upload-artifact@v4
         with:
-          name: nextest-linux-x64
+          name: nextest-linux-x64-${{ matrix.half }}
           path: nextest-linux-x64.tar.zst
           # Only this run's test jobs read it.
           retention-days: 1
           # Already zstd.
           compression-level: 0
+      # ryueda's tests start ryucad, which the other half builds.
+      - if: matrix.half == 'kernel'
+        uses: actions/upload-artifact@v4
+        with:
+          name: ryucad-linux-x64
+          path: target/ci/ryucad
+          retention-days: 1
+          if-no-files-found: error
 
   test-linux-x64:
     # Every test that isn't ignored but the window tests (their own jobs
-    # below) and the burst (full.yml's), dealt round-robin over six
-    # slices of the archive. A slice downloads and runs; it never builds.
-    name: ubuntu-latest (${{ matrix.slice }}/6)
+    # below) and the burst (full.yml's), dealt round-robin over three
+    # slices of each half's archive. A slice downloads and runs; it never
+    # builds.
+    name: ubuntu-latest (${{ matrix.half }} ${{ matrix.slice }}/3)
     needs: build-linux-x64
+    # One half that fails to build fails its own test jobs, at their
+    # download; the other half's still run.
+    if: ${{ !cancelled() && needs.build-linux-x64.result != 'skipped' }}
     strategy:
       fail-fast: false
       matrix:
-        slice: [1, 2, 3, 4, 5, 6]
+        half: [kernel, rest]
+        slice: [1, 2, 3]
     runs-on: ubuntu-latest
     timeout-minutes: 25
     steps:
@@ -257,7 +283,19 @@ jobs:
         # has taken 12, and most take 1 to 5.
         timeout-minutes: 15
         with:
-          name: nextest-linux-x64
+          name: nextest-linux-x64-${{ matrix.half }}
+      - if: matrix.half == 'rest'
+        name: the other half's ryucad
+        # Without it the tests that start it fail by name and the rest report.
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        timeout-minutes: 5
+        with:
+          name: ryucad-linux-x64
+          path: target/ci
+      # An artifact doesn't keep the mode.
+      - if: matrix.half == 'rest'
+        run: if [ -e target/ci/ryucad ]; then chmod +x target/ci/ryucad; fi
       # Extracted into this checkout's target/, at the path it was built
       # at, so paths the tests baked in at build time hold. Run with
       # TMPDIR inside a fresh repository, which no test may install
@@ -270,17 +308,17 @@ jobs:
           sh scripts/no-enclosing-install.sh
           cargo nextest run --profile ci
           --archive-file nextest-linux-x64.tar.zst
-          --extract-to "${{ github.workspace }}" --workspace-remap "${{ github.workspace }}"
+          --extract-to "${{ github.workspace }}" --extract-overwrite --workspace-remap "${{ github.workspace }}"
           -E 'not binary(window) and not binary(burst) and not (package(ryueda) and binary(bar) and (test(=an_edited_sheet_is_drawn_again_within_its_bar) or test(=a_redraw_while_comparing_is_within_its_bar)))'
-          --partition slice:${{ matrix.slice }}/6
+          --partition slice:${{ matrix.slice }}/3
         env:
           # Linux has lavapipe, so the apps' drawing tests must run here.
           RYUCAD_REQUIRE_GPU: 1
           RYUPLM_REQUIRE_GPU: 1
           # skills_run's Python blocks and tests/python.rs must run here.
           RYUCAD_REQUIRE_PYTHON: 1
-          # The archive holds the ryucad, ryueda and ryuplm the workspace
-          # built, beside the tests; no app test builds its own.
+          # The ryucad, ryueda and ryuplm the two builds made are beside the
+          # tests; no app test builds its own.
           RYUCAD_TEST_PREBUILT: 1
           RYUEDA_TEST_PREBUILT: 1
           RYUPLM_TEST_PREBUILT: 1
@@ -296,7 +334,7 @@ jobs:
         name: the tests this job ran
         uses: actions/upload-artifact@v4
         with:
-          name: junit-ubuntu-latest-s${{ matrix.slice }}
+          name: junit-ubuntu-latest-${{ matrix.half }}${{ matrix.slice }}
           path: target/nextest/ci/junit.xml
           retention-days: 7
           if-no-files-found: error
@@ -304,7 +342,7 @@ jobs:
         name: the viewport as drawn, if it no longer matches its snapshot
         uses: actions/upload-artifact@v4
         with:
-          name: viewport-linux-s${{ matrix.slice }}
+          name: viewport-linux-${{ matrix.half }}${{ matrix.slice }}
           path: |
             crates/ryucad-app/tests/snapshots/*.new.png
             crates/ryueda-app/tests/snapshots/*.new.png
@@ -313,20 +351,24 @@ jobs:
 
   window-linux-x64:
     # The apps' window tests, one at a time (the `window` test group,
-    # .config/nextest.toml), each app in a job of its own, from the same
+    # .config/nextest.toml), each app in a job of its own, from its half's
     # archive: the ryucad, ryueda and ryuplm they start are the
     # workspace's, as in the slices.
     name: ubuntu-latest (${{ matrix.name }})
     needs: build-linux-x64
+    if: ${{ !cancelled() && needs.build-linux-x64.result != 'skipped' }}
     strategy:
       fail-fast: false
       matrix:
         include:
           - name: window tests
+            half: kernel
             filter: package(ryucad-app) & binary(window)
           - name: ryueda window tests
+            half: rest
             filter: package(ryueda-app) & binary(window)
           - name: ryuplm window tests
+            half: rest
             filter: package(ryuplm-app) & binary(window)
     runs-on: ubuntu-latest
     timeout-minutes: 25
@@ -343,11 +385,23 @@ jobs:
         # As the slices.
         timeout-minutes: 15
         with:
-          name: nextest-linux-x64
+          name: nextest-linux-x64-${{ matrix.half }}
+      - if: matrix.half == 'rest'
+        name: the other half's ryucad
+        # Without it the tests that start it fail by name and the rest report.
+        continue-on-error: true
+        uses: actions/download-artifact@v4
+        timeout-minutes: 5
+        with:
+          name: ryucad-linux-x64
+          path: target/ci
+      # An artifact doesn't keep the mode.
+      - if: matrix.half == 'rest'
+        run: if [ -e target/ci/ryucad ]; then chmod +x target/ci/ryucad; fi
       - run: >-
           cargo nextest run --profile ci
           --archive-file nextest-linux-x64.tar.zst
-          --extract-to "${{ github.workspace }}" --workspace-remap "${{ github.workspace }}"
+          --extract-to "${{ github.workspace }}" --extract-overwrite --workspace-remap "${{ github.workspace }}"
           -E '${{ matrix.filter }}'
         env:
           RYUCAD_REQUIRE_GPU: 1
@@ -383,13 +437,19 @@ jobs:
           if-no-files-found: ignore
 
   build-windows:
-    # Windows' one build (ryucad 51.A): its unit tests and golden hashes,
-    # archived for three test slices. Before, each slice built the same
-    # code, and the slowest of three builds (26-43 min) set the run's
+    # Windows' one build (ryucad 51.A), in Linux's two halves: its unit
+    # tests and golden hashes, archived for the test slices. Before, each
+    # slice built the same code, and the slowest of three builds (26-43 min) set the run's
     # time. Linked with rust-lld (env, above).
-    name: build (windows-latest)
+    name: build (windows-latest, ${{ matrix.half }})
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.full != 'false' }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { half: kernel, tests: "-p ryucad -p ryucad-app -p ryufield -p ryuformats -p ryukei -p ryukei-bench -p ryukei-testkit -p ryumate -p ryumfg -p ryusketch -p ryustep -p step-hunt --features ryupdm/schema --features ryueda-parts/testing" }
+          - { half: rest, tests: "--workspace --exclude ryucad --exclude ryucad-app --exclude ryufield --exclude ryuformats --exclude ryukei --exclude ryukei-bench --exclude ryukei-testkit --exclude ryumate --exclude ryumfg --exclude ryusketch --exclude ryustep --exclude step-hunt" }
     runs-on: windows-latest
     # The compile alone took 25 to 42 min on 14 PRs in one day (a cache holds
     # no crate of the workspace), and past 60 once.
@@ -401,32 +461,37 @@ jobs:
       - uses: Swatinem/rust-cache@v2
         with:
           add-rust-environment-hash-key: false
-          # Each lock its own cache, as the other jobs.
-          shared-key: test-${{ hashFiles('**/Cargo.lock') }}-${{ runner.os == 'Windows' && 'rust-lld' || '' }}
+          # Each lock its own cache, as the other jobs, and each half: the
+          # rest builds windows-sys with fewer features than the kernel half,
+          # and with it some fifty crates over it.
+          shared-key: test-${{ matrix.half }}-${{ hashFiles('**/Cargo.lock') }}-${{ runner.os == 'Windows' && 'rust-lld' || '' }}
           save-if: ${{ github.ref == 'refs/heads/main' }}
       - uses: taiki-e/install-action@v2
         with:
           tool: nextest@0.9.154
-      - run: cargo nextest archive --cargo-profile ci --workspace --lib --bins --test determinism --archive-file nextest-windows.tar.zst
+      - run: cargo nextest archive --cargo-profile ci ${{ matrix.tests }} --lib --bins --test determinism --archive-file nextest-windows.tar.zst
       - name: the archive's size
         shell: bash
         run: ls -l nextest-windows.tar.zst
       - uses: actions/upload-artifact@v4
         with:
-          name: nextest-windows
+          name: nextest-windows-${{ matrix.half }}
           path: nextest-windows.tar.zst
           retention-days: 1
           compression-level: 0
 
   test-windows:
-    # The unit tests and golden hashes on Windows, in three slices of the
-    # archive.
-    name: windows-latest (${{ matrix.slice }}/3)
+    # The unit tests and golden hashes on Windows, in two slices of each
+    # half's archive.
+    name: windows-latest (${{ matrix.half }} ${{ matrix.slice }}/2)
     needs: build-windows
+    # As Linux's: a half that isn't built doesn't stop the other's tests.
+    if: ${{ !cancelled() && needs.build-windows.result != 'skipped' }}
     strategy:
       fail-fast: false
       matrix:
-        slice: [1, 2, 3]
+        half: [kernel, rest]
+        slice: [1, 2]
     runs-on: windows-latest
     timeout-minutes: 25
     steps:
@@ -440,13 +505,13 @@ jobs:
         # Seconds, and a minute at the slowest.
         timeout-minutes: 5
         with:
-          name: nextest-windows
+          name: nextest-windows-${{ matrix.half }}
       - run: >-
           cargo nextest run --profile ci
           --archive-file nextest-windows.tar.zst
           --extract-to "${{ github.workspace }}" --workspace-remap "${{ github.workspace }}"
           -E 'not (package(ryueda) and binary(bar) and (test(=an_edited_sheet_is_drawn_again_within_its_bar) or test(=a_redraw_while_comparing_is_within_its_bar)))'
-          --partition slice:${{ matrix.slice }}/3
+          --partition slice:${{ matrix.slice }}/2
       - if: success() || failure()
         name: no test ran cargo
         shell: bash
@@ -460,7 +525,7 @@ jobs:
         name: the tests this job ran
         uses: actions/upload-artifact@v4
         with:
-          name: junit-windows-latest-s${{ matrix.slice }}
+          name: junit-windows-latest-${{ matrix.half }}${{ matrix.slice }}
           path: target/nextest/ci/junit.xml
           retention-days: 7
           if-no-files-found: error
@@ -526,7 +591,9 @@ jobs:
           # Windows' linker isn't in the key, and dependencies built with
           # another would be rebuilt every run and never saved again.
           shared-key: test-${{ hashFiles('**/Cargo.lock') }}-${{ runner.os == 'Windows' && 'rust-lld' || '' }}
-          save-if: false
+          # It builds every outside crate the two Linux builds do, so it
+          # saves the one cache the three share, and only on main.
+          save-if: ${{ github.ref == 'refs/heads/main' }}
       - run: cargo test --profile ci --workspace --doc
 
   ryupdm-core:
