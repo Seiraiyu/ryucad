@@ -851,6 +851,19 @@ pub fn measure(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect) {
     }
 }
 
+/// The opacity's slider and number. Its number is shown rounded, and only
+/// passed through stays as it is (#2809).
+fn opacity(ui: &mut egui::Ui, opacity: &mut f32) -> egui::Response {
+    let name = ui.label("Opacity");
+    let shown = ryu_app::number::Shown::default();
+    ui.add(
+        egui::Slider::new(opacity, 0.05..=1.0)
+            .custom_formatter(|n, decimals| shown.write(n, decimals))
+            .custom_parser(|text| shown.read(text)),
+    )
+    .labelled_by(name.id)
+}
+
 /// Tools > Appearance: the colour and opacity of what is selected (a
 /// face, its solid or its part; an occurrence's solid or the occurrences
 /// above it), each shown on the model as it is dragged and written once
@@ -924,10 +937,7 @@ pub fn appearance(ctx: &egui::Context, ws: &mut Workspace, view: egui::Rect) {
                     write = Some("colour");
                 }
             });
-            let name = ui.label("Opacity");
-            let r = ui
-                .add(egui::Slider::new(&mut e.opacity, 0.05..=1.0))
-                .labelled_by(name.id);
+            let r = opacity(ui, &mut e.opacity);
             if r.changed() {
                 preview = Some(Preview {
                     colour: None,
@@ -1150,6 +1160,34 @@ mod tests {
             let want: &[i64] = if how == "Esc" { &[] } else { &[512] };
             assert_eq!(h.state().1, want, "{how}");
         }
+    }
+
+    /// The opacity's number passed through with Tab stays as it is, and one
+    /// typed is taken.
+    #[test]
+    fn an_opacity_only_passed_through_is_left_whole() {
+        let mut h = Harness::builder().build_ui_state(
+            |ui, (o, changes): &mut (f32, usize)| {
+                *changes += usize::from(opacity(ui, o).changed());
+                let _ = ui.button("elsewhere");
+            },
+            (1.0 / 3.0, 0),
+        );
+        h.run_steps(2);
+        for _ in 0..4 {
+            h.key_press(egui::Key::Tab);
+            h.run_steps(3);
+        }
+        assert_eq!(*h.state(), (1.0 / 3.0, 0));
+        (h.get_all_by_role(egui::accesskit::Role::SpinButton).last())
+            .unwrap()
+            .click();
+        h.run_steps(3);
+        h.event(egui::Event::Text("0.5".to_owned()));
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(3);
+        assert_eq!(h.state().0, 0.5);
     }
 
     /// A field left empty leaves the setting as it was.
