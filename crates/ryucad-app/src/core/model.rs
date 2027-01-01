@@ -2350,7 +2350,8 @@ impl Model {
     /// The bodies `refs` cover, as [`Model::occurrence_bodies`] of each,
     /// every body once with the index of the last reference covering it.
     /// One pass over the solids of each assembly named, however many
-    /// references name it (#2428).
+    /// references name it (#2428); with few, a solid whose key starts as
+    /// none of them is passed over before its key is split (#2530).
     pub fn bodies_among(&self, refs: &[&str]) -> Vec<(BodyKey, usize)> {
         let mut named: BTreeMap<&str, HashMap<&str, usize>> = BTreeMap::new();
         for (i, r) in refs.iter().enumerate() {
@@ -2363,7 +2364,14 @@ impl Model {
             let Some(p) = self.parts.get(asm).filter(|p| p.assembly) else {
                 continue;
             };
+            let few: Vec<&str> = match paths.len() {
+                0..=8 => paths.keys().copied().collect(),
+                _ => Vec::new(),
+            };
             for s in &p.solids {
+                if !few.is_empty() && !few.iter().any(|path| s.id.starts_with(path)) {
+                    continue;
+                }
                 let Some((o, _)) = p.split_key(&s.id) else {
                     continue;
                 };
@@ -2451,6 +2459,16 @@ mod tests {
                     assert_eq!(got, want, "{a} {b} {c}");
                 }
             }
+        }
+        // Past the few whose starts are compared, the same.
+        let many: Vec<String> = (0..20).map(|k| format!("top/gone{k}")).collect();
+        let keys = |refs: &[&str]| -> BTreeSet<BodyKey> {
+            m.bodies_among(refs).into_iter().map(|(k, _)| k).collect()
+        };
+        for r in refs {
+            let mut all: Vec<&str> = many.iter().map(String::as_str).collect();
+            all.push(r);
+            assert_eq!(keys(&all), keys(&[r]), "{r}");
         }
         assert_eq!(m.bodies_among(&["top/s1"]).len(), 6);
         assert!(m.bodies_among(&[]).is_empty());

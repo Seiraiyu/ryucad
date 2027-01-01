@@ -604,10 +604,14 @@ pub(crate) fn followed(
     f: &Feature,
     result: &crate::rebuild::PartResult,
 ) -> Vec<serde_json::Value> {
+    followed_in(asm, id, f, &Rebuilt(result))
+}
+
+fn followed_in(asm: &Id, id: &Id, f: &Feature, scope: &dyn Scope) -> Vec<serde_json::Value> {
     f.connectors()
         .into_iter()
         .filter_map(|(role, c)| {
-            let found = crate::connector::resolve(id, role, c, &Rebuilt(result)).ok()?;
+            let found = crate::connector::resolve(id, role, c, scope).ok()?;
             let t = found.followed?;
             let text = c.text();
             let prefix = text.rsplit_once('/').map_or("", |(p, _)| p);
@@ -960,6 +964,85 @@ pub fn check(
         .with("param", "b"));
     }
     Ok(())
+}
+
+/// [`check`], and what the connectors follow ([`followed`]). In a batch
+/// adding to one assembly ([`crate::growing`]) a mate is checked in the
+/// instances as placed, with no solve of the mates before it: a connector's
+/// frame is its instance's own, wherever the mates put it, and a solve
+/// never fails an instance (#1931). What
+/// that can't find sound is checked as alone, so a refusal is the same.
+pub(crate) fn checked(
+    session: &mut crate::session::Session,
+    part: &Id,
+    order: &[Id],
+    id: &Id,
+    f: &Feature,
+) -> Result<Vec<Value>> {
+    if let Some(found) = in_place(session, part, order, id, f) {
+        #[cfg(test)]
+        crate::growing::testing::CHECKED.set(crate::growing::testing::CHECKED.get() + 1);
+        return Ok(found);
+    }
+    check(session, part, order, id, f)?;
+    let out = followed(part, id, f, session.rebuilt(part)?);
+    if f.mate().is_some() && session.growing(part).is_some_and(|g| g.scope.is_none()) {
+        let r = session.rebuilt(part)?.clone();
+        let p = session.project().part(part)?;
+        let scope = crate::growing::InPlace::of(&r, |id| p.features.get(id)?.as_ref().ok());
+        if let Some(g) = session.growing(part) {
+            g.scope = scope;
+        }
+    }
+    Ok(out)
+}
+
+/// What mate `f`'s connectors follow, if it passes [`check`] in the
+/// instances a batch keeps as placed: `None` for whatever needs the
+/// assembly rebuilt to say.
+fn in_place(
+    session: &mut crate::session::Session,
+    part: &Id,
+    order: &[Id],
+    id: &Id,
+    f: &Feature,
+) -> Option<Vec<Value>> {
+    let m = f.mate()?;
+    if m.a.copy.is_some() || m.b.copy.is_some() {
+        return None;
+    }
+    session.growing(part)?.scope.as_ref()?;
+    crate::graph::check_order(session.project().part(part).ok()?, order, id, f).ok()?;
+    mate_values(id, m).ok()?;
+    limit_values(id, m).ok()?;
+    if out_of_limits(id, m).is_some() {
+        return None;
+    }
+    // Its instances placed, those the batch added since the last mate too.
+    for root in [&m.a.root, &m.b.root] {
+        if session.growing(part)?.scope.as_ref()?.has(root) {
+            continue;
+        }
+        let p = session.project().part(part).ok()?;
+        let i = p.features.get(root)?.as_ref().ok()?.instance()?.clone();
+        let at = (i.part.clone(), i.rev.clone());
+        let known = session.growing(part)?.scope.as_ref()?.model(&at).cloned();
+        let model = match known {
+            Some(m) => m,
+            None => session.model(&at.0, &at.1).ok()?,
+        };
+        let children = [(at.clone(), Ok(Arc::clone(&model)))].into();
+        let placed = crate::assembly::place(root, &i, &children).ok()?;
+        let s = session.growing(part)?.scope.as_mut()?;
+        s.keep_model(at, model);
+        s.put(root, placed);
+    }
+    let s = session.growing(part)?.scope.as_ref()?;
+    for (role, c) in f.connectors() {
+        let found = resolve(id, role, c, s).ok()?;
+        frame_ok(id, role, &found.frame).ok()?;
+    }
+    (m.a.root != m.b.root).then(|| followed_in(part, id, f, s))
 }
 
 /// Settles assembly `part`'s mates and instance patterns over the
