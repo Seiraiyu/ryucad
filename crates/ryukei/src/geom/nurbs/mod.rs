@@ -4,6 +4,8 @@
 mod basis;
 mod bezier;
 mod bound;
+#[cfg(test)]
+pub(crate) use bound::watch;
 mod convert;
 mod curve;
 mod curve2;

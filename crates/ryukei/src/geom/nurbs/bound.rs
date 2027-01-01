@@ -599,12 +599,49 @@ impl Net {
     }
 }
 
+/// The patches bounded on this thread, and a flag to set at one of them:
+/// how a test counts what is still bounded after a cancel (#2673).
+#[cfg(test)]
+pub(crate) mod watch {
+    use std::cell::{Cell, RefCell};
+    use std::sync::Arc;
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    thread_local! {
+        static COUNT: Cell<usize> = const { Cell::new(0) };
+        static CANCEL: RefCell<Option<(usize, Arc<AtomicBool>)>> = const { RefCell::new(None) };
+    }
+
+    pub(super) fn bounded() {
+        let n = COUNT.get() + 1;
+        COUNT.set(n);
+        CANCEL.with_borrow(|c| {
+            if let Some((at, flag)) = c
+                && *at == n
+            {
+                flag.store(true, Ordering::Relaxed);
+            }
+        });
+    }
+
+    /// The patches `f` bounds on this thread, `flag` set as the `at`th is.
+    pub(crate) fn count(at: usize, flag: &Arc<AtomicBool>, f: impl FnOnce()) -> usize {
+        COUNT.set(0);
+        CANCEL.set(Some((at, flag.clone())));
+        f();
+        CANCEL.set(None);
+        COUNT.get()
+    }
+}
+
 /// Enclosures of one Bézier patch's point and its first and second
 /// derivatives over a local box `[s, t]`: `[S, Su, Sv, Suu, Suv, Svv]`,
 /// the point relative to the returned centre. As for curves, the
 /// derivative nets are taken over the whole patch before the cut. `None`
 /// where the patch's parameter ranges can't be inverted.
 fn patch_jets(patch: &BezierPatch, s: [f64; 2], t: [f64; 2]) -> Option<(Vector3, [V3; 6])> {
+    #[cfg(test)]
+    watch::bounded();
     let [p, q] = patch.degrees;
     let net = Net {
         pts: patch.pts.iter().map(|h| hom(h.p, h.w)).collect(),
@@ -770,7 +807,18 @@ impl NurbsSurface {
     }
 
     /// [`Self::derivative_bound`] and [`Self::first_bound`] at once.
-    pub fn derivative_bounds(&self, [ru, rv]: [[f64; 2]; 2]) -> (SurfaceBound, [f64; 2]) {
+    pub fn derivative_bounds(&self, range: [[f64; 2]; 2]) -> (SurfaceBound, [f64; 2]) {
+        self.derivative_bounds_until(range, || false)
+            .expect("never stopped")
+    }
+
+    /// [`Self::derivative_bounds`], unless `stop` says so before one of
+    /// the patches the box meets: a wide box may meet thousands.
+    pub(crate) fn derivative_bounds_until(
+        &self,
+        [ru, rv]: [[f64; 2]; 2],
+        stop: impl Fn() -> bool,
+    ) -> Option<(SurfaceBound, [f64; 2])> {
         let (pu, pv) = self.periods();
         let [du, dv] = self.domain();
         let (cu, cv) = (clip(du, pu, ru), clip(dv, pv, rv));
@@ -796,6 +844,9 @@ impl NurbsSurface {
                     let Some(t) = local(patch.range[1], b) else {
                         continue;
                     };
+                    if stop() {
+                        return None;
+                    }
                     let (x, d) = patch_piece(patch, s, t);
                     first = [first[0].max(d[0]), first[1].max(d[1])];
                     out = SurfaceBound {
@@ -808,7 +859,7 @@ impl NurbsSurface {
                 }
             }
         }
-        (out, first)
+        Some((out, first))
     }
 
     /// Enclosures of the point and its first and second derivatives at
@@ -816,7 +867,17 @@ impl NurbsSurface {
     /// to the domain (periodic directions wrap): the hull of each Bézier
     /// patch's enclosures over the part of the box it holds. Unbounded
     /// where a patch's ranges can't be inverted.
-    pub(crate) fn jet_box(&self, [ru, rv]: [[f64; 2]; 2]) -> [V3; 6] {
+    pub(crate) fn jet_box(&self, range: [[f64; 2]; 2]) -> [V3; 6] {
+        self.jet_box_until(range, || false).expect("never stopped")
+    }
+
+    /// [`Self::jet_box`], unless `stop` says so before one of the patches
+    /// the box meets.
+    pub(crate) fn jet_box_until(
+        &self,
+        [ru, rv]: [[f64; 2]; 2],
+        stop: impl Fn() -> bool,
+    ) -> Option<[V3; 6]> {
         let (pu, pv) = self.periods();
         let [du, dv] = self.domain();
         let (cu, cv) = (clip(du, pu, ru), clip(dv, pv, rv));
@@ -836,6 +897,9 @@ impl NurbsSurface {
                     let Some(t) = local(patch.range[1], b) else {
                         continue;
                     };
+                    if stop() {
+                        return None;
+                    }
                     let j = match patch_jets(patch, s, t) {
                         Some((at, mut j)) => {
                             j[0] = add3(j[0], [pt(at.x), pt(at.y), pt(at.z)]);
@@ -850,11 +914,11 @@ impl NurbsSurface {
                 }
             }
         }
-        out.unwrap_or_else(|| {
+        Some(out.unwrap_or_else(|| {
             let u = ru[0].clamp(du[0], du[1]);
             let v = rv[0].clamp(dv[0], dv[1]);
             self.jet_box([[u, u], [v, v]])
-        })
+        }))
     }
 }
 
