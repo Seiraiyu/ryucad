@@ -60,6 +60,8 @@ pub struct Stretch {
     /// once taken for a touch there ([`Beside::Cut`], #2592): a cut that was
     /// lost before, and is looked at again.
     pub(crate) unsampled: bool,
+    /// It was once taken for a touch along an edge ([`Beside::Cut`], #2592).
+    pub(crate) regained: bool,
 }
 
 /// A point where the faces touch.
@@ -657,6 +659,7 @@ pub(super) fn placed(
                 pcurves,
                 places,
                 unsampled: br.unsampled || regained,
+                regained,
             });
         }
     }
@@ -929,6 +932,7 @@ fn along_rims(
             places,
             ends: [0.0; 2],
             unsampled: false,
+            regained: false,
         });
     }
     Ok(Some(FaceMeet::Meet {
@@ -1102,21 +1106,25 @@ fn beside_edge(
 }
 
 /// Whether the edge `e` of a face stands clear of the surface `other`, by
-/// more than the resolution, and the edge's next face is still on the same
-/// side `reach` in from it: `other` then cuts that face farther in than a
+/// more than four times its tolerance, and the edge's next face is still as
+/// clear of it on the same side `reach` in from the edge: `other` then cuts that face farther in than a
 /// touch reaches, and its cut beside the edge on the first face closes the
 /// same sliver (#2592). A box's edge 0.9 micrometres out of a cylinder, one
 /// wall cut 0.9 micrometres from it and the other 5.8, lost the nearer cut,
 /// and with a loop left open nothing divided the box. Asked at the middle of
-/// the edge, by distances against explicit tolerances.
+/// the edge, by distances against explicit tolerances. Nearer than that the
+/// rest of the sliver's section is within tolerance of edges or of the faces
+/// themselves, and can't be closed: a lid's corners 38 nm out of a cylinder
+/// have its middle on it, so it stays a touch.
 fn runs_on((body, face): (&Body, FaceId), e: EdgeId, other: &Surface, reach: f64) -> bool {
+    let clear = 4.0 * LINEAR_RESOLUTION.max(body.edges[e].tolerance.get());
     // Which side of `other`, and how far.
     let side = |p: Point3| {
         let at = other.project(p);
         let (u, v) = at.param;
         let n = other.normal(u, v)?.get();
         let d = (p - at.point).dot(n);
-        (d.abs() > LINEAR_RESOLUTION.max(body.edges[e].tolerance.get())).then_some(d > 0.0)
+        (d.abs() > clear).then_some(d > 0.0)
     };
     let [t0, t1] = body.edges[e].interval;
     let mid = body.curves[body.edges[e].curve].point(0.5 * (t0 + t1));
@@ -3144,6 +3152,7 @@ mod swap_tests {
                 places: [Place::Inside, Place::Outside],
                 ends: [0.0, 2e-9],
                 unsampled: false,
+                regained: false,
             }],
             contacts: vec![Contact {
                 point: Point3::ORIGIN,

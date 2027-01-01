@@ -1966,6 +1966,7 @@ mod tests {
                 places: [Place::Inside; 2],
                 ends: [0.0; 2],
                 unsampled: false,
+                regained: false,
             }
         };
         let inside = stretch(0.2, 0.8);

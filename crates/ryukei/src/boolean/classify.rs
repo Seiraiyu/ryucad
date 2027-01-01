@@ -505,7 +505,7 @@ fn beside_loose_ends(
         // The piece is on the left of its loops, on the right on a
         // reversed face.
         let face = ops[p.face.op].faces[p.face.face].sense;
-        arcs.filter(|(g, _)| table.suspect.contains(g))
+        arcs.filter(|(g, _)| table.regained.contains(g))
             .filter_map(move |&(g, s)| {
                 let by = super::divide::made_by(table, g, p.face.op)?;
                 let side: &[f64] = if s == face { &[1.0] } else { &[-1.0] };

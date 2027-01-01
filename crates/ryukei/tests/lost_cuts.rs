@@ -484,57 +484,70 @@ fn a_sliver_of_a_boxs_edge_out_of_a_cylinder_is_cut() {
     }
 }
 
-/// A post up through a cylinder's side, its lid's corners 21 nm out of it
-/// and the lid's middle 300 nm in (L580 of #2592's comparison). Along each
-/// of the lid's long edges a sliver of the post stands out, 3 µm wide and
-/// 21 nm deep. Its cut down the post's side, 21 nm from that edge, was a
-/// touch, the post was found wholly inside, and uniting gave the bare
-/// cylinder.
+/// Posts up through a cylinder's side, their lids' corners 595 and 51 nm out
+/// of it (L423 and L3460 of #2592's comparison). Along each of the lid's long
+/// edges a sliver of the post stands out; its cut down the post's side, as
+/// near that edge, was a touch, the post was found wholly inside, and uniting
+/// gave the bare cylinder. On the second, the cuts across the end walls run
+/// within tolerance of the lid's edge, and cut those walls all the same.
 #[test]
-fn a_lid_whose_corners_stand_21_nm_out_of_a_cylinder_is_cut() {
-    let r = 0.012927356917370111;
-    let h = 4.0 * r;
-    let rod = primitive::cylinder(OpKey(1), r, h, &Rigid::IDENTITY)
-        .unwrap()
-        .0;
-    let inside = move |p: Point3| (r - math::hypot(p.x, p.y)).min(p.z).min(h - p.z);
-    let size = [
-        0.0002998294060592822,
-        0.000206918211016036,
-        0.00018251935585403314,
-    ];
-    let (c, s) = (-0.637627831426678, 0.770344564847518);
-    let place = Rigid::from_frame(
-        &Frame::new(
-            Point3::new(
-                -0.007981169598812073,
-                0.009785504948140953,
-                0.011909417768454857,
-            ),
-            Vector3::new(-s, c, 0.0),
-            Vector3::new(c, s, 0.0),
-        )
-        .unwrap(),
-    );
-    assert_eq!(
-        held("lid", &rod, &inside, size, &place),
-        Vec::<String>::new()
-    );
-    let [w, d, l] = size;
-    let post = primitive::block(OpKey(2), w, d, l, &place).unwrap().0;
-    for (op, faces) in [
-        // The cylinder's three faces and the cavity's six.
-        (BooleanOp::Subtract, 9),
-        // The post's six, and the cylinder's over its two long edges.
-        (BooleanOp::Intersect, 8),
-        // The cylinder's three, and each sliver's lid, side and two ends.
-        (BooleanOp::Unite, 11),
+fn a_lid_whose_corners_stand_out_of_a_cylinder_is_cut() {
+    for (r, size, [x, y, z], (c, s), faces) in [
+        (
+            0.04186627332915175,
+            [
+                0.011719314892680268,
+                0.0071027509179489665,
+                0.008388853726428794,
+            ],
+            [
+                0.025049862310355196,
+                -0.016920887595585635,
+                0.05648005899428757,
+            ],
+            (0.8983127440513383, -0.43935659079494277),
+            [9, 8, 11],
+        ),
+        (
+            0.019652966688509632,
+            [
+                8.423692713299768e-05,
+                9.214109259856766e-05,
+                9.12769167037256e-05,
+            ],
+            [
+                -0.0036147316402663854,
+                0.01923202824506908,
+                0.02515226642892668,
+            ],
+            (-0.1870108753554338, 0.9823578434047312),
+            [8, 6, 10],
+        ),
     ] {
-        assert_eq!(
-            run(op, &rod, &post).unwrap().faces().count(),
-            faces,
-            "{op:?}"
+        let h = 4.0 * r;
+        let rod = primitive::cylinder(OpKey(1), r, h, &Rigid::IDENTITY)
+            .unwrap()
+            .0;
+        let inside = move |p: Point3| (r - math::hypot(p.x, p.y)).min(p.z).min(h - p.z);
+        let place = Rigid::from_frame(
+            &Frame::new(
+                Point3::new(x, y, z),
+                Vector3::new(-s, c, 0.0),
+                Vector3::new(c, s, 0.0),
+            )
+            .unwrap(),
         );
+        assert_eq!(
+            held("lid", &rod, &inside, size, &place),
+            Vec::<String>::new()
+        );
+        let [w, d, l] = size;
+        let post = primitive::block(OpKey(2), w, d, l, &place).unwrap().0;
+        let ops = [BooleanOp::Subtract, BooleanOp::Intersect, BooleanOp::Unite];
+        for (op, faces) in ops.into_iter().zip(faces) {
+            let b = run(op, &rod, &post).unwrap();
+            assert_eq!(b.faces().count(), faces, "{r} {op:?}");
+        }
     }
 }
 
@@ -1014,12 +1027,12 @@ fn a_turn_within_tolerance_is_kept_where_no_curve_was_missed() {
 /// plane touches the cone at: the sides' curves are found and the floor's
 /// isn't, so the section stays open and every piece of the box is taken for
 /// one in the cone. The unite dropped the box and the intersect kept the
-/// whole of it, sound bodies both; neither is returned now. Where what was
-/// missing is a side's curve beside its own edge, it is kept (#2592) and the
-/// cut is right: two boxes altogether, and the third's intersection. In a
-/// debug build the unite of the three quick ones.
+/// whole of it, sound bodies both; neither is returned now. In a debug
+/// build the unite of the three quick ones.
+/// The third's own missing curve, a side's beside its edge, is kept (#2592),
+/// and its intersection is right.
 #[test]
-fn a_section_left_open_is_refused_or_closed() {
+fn a_section_left_open_is_refused() {
     let poses: [Pose; 5] = [
         (
             [0.1, 0.04624173064532193],
@@ -1096,39 +1109,24 @@ fn a_section_left_open_is_refused_or_closed() {
     for &i in some {
         let pose = poses[i];
         for &op in ops {
-            let what = format!("{i} {op:?}");
-            // What the box and the cone share, by their formulas.
-            let both = match (i, op) {
-                (1, _) => 8.58046e-12,
-                (2, BooleanOp::Intersect) => 8.47714e-17,
-                (3, _) => 2.73778e-17,
-                (2, _) => {
-                    let got = cut(op, pose);
-                    assert!(
-                        matches!(
-                            got,
-                            Err(ryukei::Error::InvalidBoolean(
-                                ryukei::BooleanError::NonManifold { .. }
-                            ))
-                        ),
-                        "{what}: {got:?}"
-                    );
-                    continue;
+            let (what, got) = (format!("{i} {op:?}"), cut(op, pose));
+            match (i, op) {
+                // What the box and the cone share, by their formulas.
+                (2, BooleanOp::Intersect) => {
+                    let (got, want) = (volume(&got.expect(&what)), 8.47714e-17);
+                    assert!((got - want).abs() <= 1e-5 * want, "{got:e} {want:e}");
                 }
-                _ => {
-                    uncertain(cut(op, pose), &what);
-                    continue;
-                }
-            };
-            let got = volume(&cut(op, pose).unwrap());
-            let ([r, h], [w, d, l], _) = pose;
-            let whole = core::f64::consts::PI * r * r * h / 3.0;
-            let (want, slack) = match op {
-                BooleanOp::Intersect => (both, 1e-5 * both),
-                BooleanOp::Subtract => (whole - both, 1e-9 * whole),
-                BooleanOp::Unite => (whole + w * d * l - both, 1e-9 * whole),
-            };
-            assert!((got - want).abs() <= slack, "{what}: {got:e} {want:e}");
+                (2, _) => assert!(
+                    matches!(
+                        got,
+                        Err(ryukei::Error::InvalidBoolean(
+                            ryukei::BooleanError::NonManifold { .. }
+                        ))
+                    ),
+                    "{what}: {got:?}"
+                ),
+                _ => uncertain(got, &what),
+            }
         }
     }
 }

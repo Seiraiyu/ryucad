@@ -173,6 +173,7 @@ mod tests {
             tolerance: 1e-12,
             tangent: false,
             unsampled: false,
+            regained: false,
         }
     }
 
