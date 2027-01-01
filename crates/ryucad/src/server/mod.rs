@@ -120,7 +120,7 @@ pub fn answer_live(
     if live.is_some() && req.mutates() {
         ryu_session::fresh::next_check_writes();
     }
-    let external = session.refresh_changes()?;
+    let external = ryu_session::fresh::before_request(|| session.refresh_changes())?;
     let mut changed = !external.is_empty();
     let epoch = session.epoch();
     let before = live.as_deref().map(Live::snapshot);
@@ -1362,7 +1362,7 @@ pub fn flush(live: &mut Live, session: &mut Session) {
 pub fn settle(slot: &mut Option<Session>, live: &mut Live, root: &Path) {
     let _ = guarded(slot, root, true, |s| {
         let before = live.snapshot();
-        let external = s.refresh_changes()?;
+        let external = ryu_session::fresh::before_request(|| s.refresh_changes())?;
         if !external.is_empty() {
             activity::record_external(live, external);
             live.prune(|r| r.resolve(s).is_ok());
