@@ -847,8 +847,9 @@ fn dry_design_writes_answer_the_erc_delta() {
     assert!(w["checks"].get("erc").is_none(), "{w}");
 }
 
-/// Every write ryueda has (`Request::mutates`), each run once with
-/// --dry-run against one fixture (ryueda 15.A): a write whose fixture is
+/// Every write ryueda has (`Request::mutates`), each run with --dry-run
+/// against one fixture (ryueda 15.A), twice (#2747; the tests it names
+/// run so in full.yml's `ryueda-writes-twice`): a write whose fixture is
 /// another test's names that test, which dry-runs the write's own words
 /// (`lib pin … --dry-run`) in one statement.
 enum Dry {
@@ -1953,7 +1954,14 @@ fn every_write_dry_runs() {
         let mut a: Vec<String> = args.iter().map(|x| fill(x)).collect();
         a.push("--dry-run".into());
         let a: Vec<&str> = a.iter().map(String::as_str).collect();
-        let (c, v) = run(&a);
+        // Run twice, its first try taken back: a write that meets
+        // somebody's save is run again, so it must do the same (#2747).
+        let twice = p
+            .command_in(&top, "board", &a)
+            .env("RYUEDA_CHECK_TWICE", "1")
+            .output()
+            .unwrap();
+        let (c, v) = parse(twice, &top);
         let why = if c != 0 {
             Some(format!("refused: {}", v["error"]))
         } else if v["result"]["dry_run"] != json!(true) {

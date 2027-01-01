@@ -1055,7 +1055,7 @@ fn read_once(path: &Path) -> std::io::Result<Arc<[u8]>> {
 struct Expect {
     root: PathBuf,
     files: Arc<BTreeMap<String, Arc<[u8]>>>,
-    tracks: fn(&str) -> bool,
+    tracks: Box<dyn Fn(&str) -> bool + Send>,
     /// What it wrote or removed itself.
     made: Made,
     /// The first file somebody else changed since it was read.
@@ -1079,7 +1079,7 @@ static EXPECTS: AtomicBool = AtomicBool::new(false);
 pub fn expect_under(
     root: &Path,
     files: Arc<BTreeMap<String, Arc<[u8]>>>,
-    tracks: fn(&str) -> bool,
+    tracks: impl Fn(&str) -> bool + Send + 'static,
 ) {
     keep_found_under(root);
     let mut e = EXPECTED.lock().unwrap_or_else(|p| p.into_inner());
@@ -1087,7 +1087,7 @@ pub fn expect_under(
     e.push(Expect {
         root: root.to_path_buf(),
         files,
-        tracks,
+        tracks: Box::new(tracks),
         made: Made::new(),
         changed: None,
     });

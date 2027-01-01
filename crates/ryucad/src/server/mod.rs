@@ -146,7 +146,7 @@ pub fn answer_live(
     let logs_itself = matches!(req, Request::Undo { .. } | Request::Redo { .. });
     let writes = mutates && refused.is_none();
     let reads = activity::ReadsOnly::begin(session.root(), mutates || switches);
-    let mut first = rerun::Check::new(&method, writes && !logs_itself);
+    let mut first = rerun::check(&method, writes && !logs_itself);
     let mut tries = 1;
     let (result, files_before, found) = loop {
         if !writes {
@@ -162,7 +162,7 @@ pub fn answer_live(
         rerun::expect(session);
         let ask = (req.clone(), session.prefetched_mut().clone());
         let result = answer_once(session, live.as_deref_mut(), me, req);
-        let Some(met) = rerun::changed(session, &mut first, &files_before, &result) else {
+        let Some(met) = rerun::changed(session, &mut first, &method, &files_before, &result) else {
             let found = activity::take_found(session.root());
             break (result, Some(files_before), found);
         };
