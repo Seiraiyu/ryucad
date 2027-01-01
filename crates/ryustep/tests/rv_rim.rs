@@ -214,6 +214,46 @@ fn judge(c: &Case, bytes: &[u8], plain: bool) -> String {
     }
 }
 
+/// A flipped file's body against the plain file's, as STEP writes them.
+fn alike(a: &[u8], b: &[u8]) -> String {
+    let get = |x: &[u8]| -> Option<Vec<u8>> {
+        let m = read(x, &ReadOptions { key: OpKey(5), heal: Default::default() }).ok()?;
+        Some(to_step(&m.bodies[0].result.as_ref().ok()?.0, LengthUnit::Meter))
+    };
+    match (get(a), get(b)) {
+        (Some(x), Some(y)) if x == y => "same".into(),
+        (Some(x), Some(y)) => {
+            let (x, y) = (String::from_utf8(x).unwrap(), String::from_utf8(y).unwrap());
+            let d = x.lines().zip(y.lines()).find(|l| l.0 != l.1);
+            format!("DIFFER {d:?}")
+        }
+        (Some(_), None) => "flipped_refused".into(),
+        _ => "refused".into(),
+    }
+}
+
+#[test]
+fn same() {
+    let fam = std::env::var("RV_FAM").unwrap();
+    let (lo, n): (u64, u64) = (std::env::var("RV_LO").unwrap().parse().unwrap(), std::env::var("RV_N").unwrap().parse().unwrap());
+    let next = std::sync::atomic::AtomicU64::new(lo);
+    std::thread::scope(|s| {
+        for _ in 0..4 {
+            s.spawn(|| loop {
+                let k = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if k >= lo + n { break; }
+                let Some(c) = make(&fam, k) else { continue };
+                let unit = if k % 2 == 0 { LengthUnit::Meter } else { LengthUnit::Millimeter };
+                let bytes = to_step(&c.body, unit);
+                for j in 0..3 {
+                    let mut g = Lcg::new(0x770 + 1000 * j + k);
+                    println!("SAM {k} {} {}", alike(&bytes, &flipped(&mut g, &bytes)), c.note);
+                }
+            });
+        }
+    });
+}
+
 #[test]
 fn rims() {
     let fam = std::env::var("RV_FAM").unwrap_or("disc".into());
@@ -262,4 +302,29 @@ fn times() {
             println!("RVL {holes} holes, gap {gap}, {what}: {took:?} {ok:?}");
         }
     }
+}
+
+/// Whether a file as written has any loop or face turned, and nothing else.
+#[test]
+fn turned() {
+    let fam = std::env::var("RV_FAM").unwrap();
+    let n: u64 = std::env::var("RV_N").unwrap().parse().unwrap();
+    let lo: u64 = std::env::var("RV_LO").unwrap().parse().unwrap();
+    let next = std::sync::atomic::AtomicU64::new(lo);
+    std::thread::scope(|s| {
+        for _ in 0..2 {
+            s.spawn(|| loop {
+                let k = next.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                if k >= lo + n { break; }
+                let Some(c) = make(&fam, k) else { continue };
+                let m = read(&to_step(&c.body, LengthUnit::Meter), &ReadOptions { key: OpKey(5), heal: Default::default() }).unwrap();
+                let w = match &m.bodies[0].result {
+                    Ok((_, _, r)) if r.reversed.is_empty() && r.turned.is_empty() => "kept".to_string(),
+                    Ok((_, _, r)) => format!("TURNED {} {}", r.reversed.len(), r.turned.len()),
+                    Err(e) => format!("refused {e}"),
+                };
+                println!("TRN {k} {w} | {}", c.note);
+            });
+        }
+    });
 }
