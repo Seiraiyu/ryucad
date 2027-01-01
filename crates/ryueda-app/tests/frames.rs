@@ -1227,3 +1227,49 @@ fn a_thousand_comments_scroll_within_6_ms() {
     h.hover_at(at);
     list_scrolls(&mut window, "1,000 comments scrolled");
 }
+
+/// Scratch (#2610): a library of thousands scrolled, timed as the lists
+/// are, with no limit of its own.
+#[test]
+#[ignore = "scratch"]
+fn a_large_library_scrolls() {
+    let _one = common::one_at_a_time();
+    if !gpu() {
+        return;
+    }
+    for n in [1_000, 5_000] {
+        let mut window = at_rest(&format!("frames-library-{n}"));
+        let h = &mut window.0;
+        h.state_mut().opened_mut().unwrap().open_library();
+        h.run_steps(5);
+        let end = Instant::now() + Duration::from_secs(60);
+        while !h.state().opened().is_some_and(|w| w.idle()) {
+            assert!(Instant::now() < end, "never idle");
+            h.step();
+        }
+        let comps: Vec<_> = (0..n)
+            .map(|k| {
+                json!({"id": format!("c{k}"), "reference": format!("lib/self/libcomp/c{k}"),
+                       "value": format!("part {k}"), "mpn": format!("MPN{k}"),
+                       "category": ["capacitor", "connector", "resistor"][k * 3 / n]})
+            })
+            .collect();
+        let w = h.state_mut().opened_mut().unwrap();
+        w.library.listed(&json!({"libraries": [
+            {"alias": "self", "revision": "scratch", "libcomps": n, "symbols": 0, "footprints": 0}]}));
+        w.library.rows_of(
+            "self",
+            ryueda_app::core::library::Kind::Libcomp,
+            &json!({"libcomps": comps}),
+        );
+        h.run_steps(5);
+        let at = h.get_by_label("part 2  MPN2").rect().center();
+        h.hover_at(at);
+        list_scrolls(&mut window, &format!("{n} components scrolled"));
+        let w = window.0.state().opened().unwrap();
+        assert_eq!(
+            w.library.libs[0].revision, "scratch",
+            "the library was read again"
+        );
+    }
+}
