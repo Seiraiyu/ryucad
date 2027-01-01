@@ -1,0 +1,31 @@
+name: scratch check
+on:
+  push:
+    branches: ['cox/scratch-r60l-*']
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+jobs:
+  again:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [main, branch]
+        k: [1, 2]
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.side == 'main' && '2f592a53a25f9956d69767c1c88e6eeab559ab91' || 'fbefb9184518ad9a63f95b20b78203686d745396' }}
+      - run: rustup toolchain install
+      - run: cargo build -p ryucad
+      - run: cargo test -p ryucad-app --test workspace --no-run
+      - run: |
+          f=0; c=0; n=0
+          # The whole file, as it failed: its tests side by side.
+          for i in $(seq 40); do n=$((n+1)); cargo test -p ryucad-app --test workspace > o 2>&1 || { f=$((f+1)); grep -q "colours_are_read_again_only_for_what_is_shown ... FAILED" o && c=$((c+1)); grep -E "FAILED|panicked" -A1 o; }; done
+          echo "RESULT ${{ matrix.side }}: $n runs of the file, $f failed, $c by the colours test"
