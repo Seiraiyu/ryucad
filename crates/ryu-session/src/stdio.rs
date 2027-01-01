@@ -245,17 +245,13 @@ pub struct Stop {
     ended: Arc<AtomicU64>,
 }
 
-/// How long a Ctrl+C waits before it asks the daemon again to cancel a
-/// request that hadn't reached it.
-const ASK_AGAIN: Duration = Duration::from_millis(50);
-
 /// The request being answered, as a Ctrl+C cancels it.
 pub enum Running {
     /// A long request through the daemon: the `request.cancel` of its
     /// token as the session's agent, sent on a connection of its own, as
-    /// the CLI's. It says whether the daemon had the request: one still
-    /// on its way there isn't cancelled (#2591).
-    Daemon(Box<dyn FnMut() -> bool + Send>),
+    /// the CLI's, and sent again while the request is on its way there
+    /// (#2591).
+    Daemon(cancel::Cancel),
     /// A long request in this process: its job's flag.
     Local(Arc<AtomicBool>),
     /// Any other request: it finishes.
@@ -314,9 +310,7 @@ impl Stop {
             Running::Daemon(mut cancel) => {
                 let (ended, before) = (Arc::clone(&self.ended), self.ended.load(Ordering::SeqCst));
                 std::thread::spawn(move || {
-                    while !cancel() && ended.load(Ordering::SeqCst) == before {
-                        std::thread::sleep(ASK_AGAIN);
-                    }
+                    cancel::ask_until(&mut cancel, || ended.load(Ordering::SeqCst) != before);
                 });
             }
             Running::Local(flag) => flag.store(true, Ordering::SeqCst),
@@ -641,11 +635,7 @@ fn answer_daemon<S: Script, W: Write + Send + 'static>(
     stop.begin(match line.token::<S>() {
         Some(token) => {
             let (root, name) = (opts.root.clone(), me.map(str::to_owned));
-            Running::Daemon(Box::new(move || {
-                // Nothing to cancel if it finished meanwhile; the answer says.
-                crate::client::cancel::<S>(&root, name.as_deref(), &token)
-                    .is_ok_and(|v| v["cancelled"] == true)
-            }))
+            Running::Daemon(cancel::in_daemon::<S>(root, name, token))
         }
         None => Running::Plain,
     });
@@ -913,7 +903,10 @@ mod tests {
         s.begin(Running::Daemon(Box::new(move || {
             n += 1;
             asks.send(n).unwrap();
-            n == 3
+            match n {
+                3 => cancel::Found::Running,
+                _ => cancel::Found::Nothing,
+            }
         })));
         assert_eq!(s.fire(), Fired::AfterAnswer);
         // The channel closes as the asking ends.
@@ -928,7 +921,7 @@ mod tests {
         let (asks, asked) = mpsc::channel();
         s.begin(Running::Daemon(Box::new(move || {
             asks.send(()).unwrap();
-            false
+            cancel::Found::Nothing
         })));
         assert_eq!(s.fire(), Fired::AfterAnswer);
         for _ in 0..2 {
@@ -948,7 +941,7 @@ mod tests {
     #[test]
     fn a_request_answered_here_after_ctrl_c_starts_cancelled() {
         let s = Stop::default();
-        s.begin(Running::Daemon(Box::new(|| true)));
+        s.begin(Running::Daemon(Box::new(|| cancel::Found::Running)));
         assert_eq!(s.fire(), Fired::AfterAnswer);
         s.end();
         let flag = cancel::local_flag();

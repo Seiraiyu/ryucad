@@ -10782,6 +10782,35 @@ fn ctrl_c_on_a_batch_run_in_process() {
     }
 }
 
+/// #2768: Ctrl+C before the daemon has registered the batch still cancels
+/// it: the CLI asks again until the daemon has it.
+#[cfg(unix)]
+#[test]
+fn ctrl_c_before_the_daemon_has_the_batch_cancels_it() {
+    let p = Pair::new();
+    p.ok(&["init"]);
+    let ops = json!([{"method": "part.create", "params": {"part": "a"}}]);
+    p.write("ops.json", &ops.to_string());
+    let before = files(&p.daemon);
+    let hold = p.run.with_file_name("hold");
+    // The daemon the batch starts is the one held.
+    p.run_in(&p.daemon, "", &["daemon", "stop"]);
+    let mut cmd = p.piped(&p.daemon, &["batch", "ops.json"]);
+    cmd.env("RYU_SESSION_TEST_CANCEL_WAIT", "20000");
+    // Held at its first boundary too, until a cancel has come.
+    let mut h = Held::at("start+check", cmd, hold);
+    h.interrupt();
+    // Time for the first cancel to find nothing. On a machine too slow for
+    // that, the first finds the batch, and the answer is the same.
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    assert!(h.child.try_wait().unwrap().is_none(), "it gave up");
+    let (code, v) = h.ends();
+    assert_eq!((code, &v["error"]["code"]), (4, &json!("cancelled")), "{v}");
+    // The batch's own answer, not the CLI's once it has waited for one.
+    assert_eq!(v["error"]["details"]["answered"], Value::Null, "{v}");
+    assert_eq!(files(&p.daemon), before);
+}
+
 /// Every file under `root`, by its path.
 #[cfg(unix)]
 fn files(root: &Path) -> std::collections::BTreeMap<PathBuf, Vec<u8>> {
