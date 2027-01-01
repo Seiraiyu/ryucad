@@ -31,6 +31,9 @@ import re
 import sys
 
 NEAR = 250_000
+# The scene draws a round as a polygon whose corners may stand outside the true
+# circle by a fraction of a micrometre, so a via at exactly `NEAR` isn't said.
+FACET = 1_000
 
 
 # --- shapes: a polygon is a list of rings of [x, y] in nanometres ---------
@@ -192,7 +195,7 @@ class Board:
             for via in self.of["via"]:
                 if via["net"] == pad["net"] and layer in via["layers"] and min(
                         apart(a, b, NEAR) for a in via["layers"][layer]
-                        for b in pad["layers"][layer]) < NEAR:
+                        for b in pad["layers"][layer]) < NEAR - FACET:
                     self.say("via-pad", via["name"], pad["name"])
 
     def designators(self):

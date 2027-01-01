@@ -608,6 +608,9 @@ class Outside(unittest.TestCase):
         self.assertEqual(self.said(via(600_000)), ["via-pad v R1/1"])
         self.assertEqual(self.said(via(400_000)), ["via-pad v R1/1"])
         self.assertEqual(self.said(via(760_000)), [])
+        # At the limit, as the scene draws a round: a corner 122 nm outside.
+        self.assertEqual(self.said(via(749_878)), [])
+        self.assertEqual(self.said(via(748_000)), ["via-pad v R1/1"])
         self.assertEqual(self.said(via(600_000, "c")), [])
 
     def test_a_tracks_ends(self):
