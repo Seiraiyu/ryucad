@@ -540,7 +540,7 @@ impl Workspace {
     /// Shows `part` in this window, or (with `None`) the whole project,
     /// through `view.focus`: the window follows when the session says so,
     /// as it does when an agent sets it. What the person opens goes by
-    /// [`Workspace::open`], which remembers the way.
+    /// [`Workspace::open_part`], which remembers the way.
     pub fn set_focus(&mut self, part: Option<String>) {
         let req = Request::ViewFocus {
             project: part.is_none(),

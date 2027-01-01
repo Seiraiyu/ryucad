@@ -188,7 +188,7 @@ mod tests {
     #[test]
     fn uses_counts_as_where_used_does() {
         let (dir, mut s) = tray();
-        // The pack follows the tray's grid (5 copies), and a crate holds two
+        // The pack follows the tray's grid (4 copies and the seed), and a crate holds two
         // packs, a row of screws with one skipped, and the tray again.
         must(
             &mut s,
@@ -224,7 +224,7 @@ mod tests {
         insert_in(dir.path(), "case", "in", "tray", json!("working"));
         s.reload().unwrap();
         let l = listed(&mut s);
-        assert_eq!(l["pack"], json!({"tray": 1, "screw": 8}));
+        assert_eq!(l["pack"], json!({"tray": 1, "screw": 7}));
         assert_eq!(l["crate"], json!({"pack": 2, "tray": 1, "screw": 3}));
         assert_eq!(l["case"], json!({"tray": 1}));
         assert_eq!(l["empty"], json!({}), "an assembly always says");
@@ -305,7 +305,7 @@ mod tests {
         let f = crate::doc::project::feature_path(dir.path(), &id("pack"), &id("bolt-0"));
         std::fs::write(&f, "{").unwrap();
         s.reload().unwrap();
-        assert_eq!(listed(&mut s)["pack"], json!({"tray": 1, "screw": 7}));
+        assert_eq!(listed(&mut s)["pack"], json!({"tray": 1, "screw": 6}));
         // What the pattern follows gone: its copies are left out alone.
         let f = crate::doc::project::feature_path(dir.path(), &id("tray"), &id("grid"));
         std::fs::write(&f, "{").unwrap();
