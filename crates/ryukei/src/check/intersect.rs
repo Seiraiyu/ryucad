@@ -55,7 +55,8 @@ use crate::topo::{Body, EdgeId, FaceId, VertexId};
 use crate::work::{Meter, Work};
 
 /// Edges that meet themselves, in edge order, then faces that cross,
-/// overlap or can't be checked, by pair in face order.
+/// overlap or can't be checked, by pair in face order, then faces that
+/// enclose no area.
 /// For a body that passes [`super::check`]. With none of these, also
 /// `NotOutward` for a solid with a curved face wound inside out, which
 /// `check` can't decide (#692).
@@ -81,6 +82,12 @@ fn check_intersections_in(body: &Body, m: &Meter) -> Vec<Fault> {
     } else {
         check_faces_in(body, m)
     });
+    // Alone they come from `check_faces_in`; beside other faults they
+    // would go unsaid (#2425).
+    let flat = |f: &Fault| matches!(f, Fault::NoArea { .. });
+    if !faults.is_empty() && !faults.iter().any(flat) {
+        faults.extend(super::no_area::faces(body));
+    }
     faults
 }
 

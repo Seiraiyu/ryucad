@@ -20,6 +20,7 @@ mod folded;
 mod geometry;
 mod intersect;
 mod marked;
+mod no_area;
 mod topology;
 
 pub(crate) use edge_self::{Unsettled, meets_itself};
@@ -115,6 +116,12 @@ pub enum Fault {
     /// A planar face with straight edges whose loops wind clockwise about
     /// its normal.
     FaceInsideOut { face: FaceId },
+    /// A planar face, or a loop of one, that encloses no area: bounded by
+    /// lines and arcs of circles and ellipses, and certainly no wider than
+    /// `tol::LINEAR_RESOLUTION` on average (#2425). Not reported for an
+    /// outline of 2 µm or less, nor while it isn't certain. From
+    /// [`check`] and [`check_intersections`].
+    NoArea { face: FaceId },
     /// A solid whose faces are all planar with straight edges does not
     /// have exactly one shell enclosing positive volume (its outside) with
     /// every other shell enclosing negative volume (a cavity): a shell is
@@ -166,9 +173,13 @@ pub fn check_topology(body: &Body) -> Vec<Fault> {
 }
 
 /// Whether `f` says a solid is inside out: a face wound against its
-/// normal, or a region whose shells don't enclose it outward.
+/// normal, or a region whose shells don't enclose it outward. A face of no
+/// area counts: it winds either way, by rounding alone.
 pub(crate) fn inside_out(f: &Fault) -> bool {
-    matches!(f, Fault::NotOutward { .. } | Fault::FaceInsideOut { .. })
+    matches!(
+        f,
+        Fault::NotOutward { .. } | Fault::FaceInsideOut { .. } | Fault::NoArea { .. }
+    )
 }
 
 /// The two faces of an edge, for a refusal that names faces: one twice

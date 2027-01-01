@@ -1,4 +1,4 @@
-use super::Fault;
+use super::{Fault, no_area};
 use crate::geom::{Box3, Curve, Point3, Surface};
 use crate::predicates::{Sign, volume_sign, winding_sign};
 use crate::tol::{ANGULAR_RESOLUTION, in_size_box};
@@ -270,10 +270,15 @@ fn polygon(b: &Body, f: FaceId) -> Option<Vec<[Point3; 3]>> {
 /// Faces wind the way their normals say, and each solid has one shell
 /// enclosing positive volume (its outside) and any others negative
 /// volume (its cavities). Decided exactly; only for planar faces with
-/// straight edges.
+/// straight edges. A planar face that certainly encloses no area is
+/// reported as that alone: which way it winds is only rounding.
 pub(super) fn orientation(b: &Body, out: &mut Vec<Fault>) {
     let mut polygons = vec![None; b.faces.slot_count()];
     for f in b.faces() {
+        let flat = no_area::no_area(b, f);
+        if flat {
+            out.push(Fault::NoArea { face: f });
+        }
         let Some(triangles) = polygon(b, f) else {
             continue;
         };
@@ -286,7 +291,7 @@ pub(super) fn orientation(b: &Body, out: &mut Vec<Fault>) {
         } else {
             -n.get()
         };
-        if winding_sign(&triangles, n) == Sign::Negative {
+        if !flat && winding_sign(&triangles, n) == Sign::Negative {
             out.push(Fault::FaceInsideOut { face: f });
         }
         polygons[f.index()] = Some(triangles);
@@ -321,9 +326,11 @@ pub(super) fn orientation(b: &Body, out: &mut Vec<Fault>) {
 /// not planar with straight edges) whose winding number just outside a
 /// face isn't 0: inside out. Sound only for a body whose faces don't
 /// cross or overlap (an offset's envelope winds -1 round most of its
-/// faces), so [`super::check_intersections`] asks it, last (#692).
+/// faces), so [`super::check_intersections`] asks it, last (#692). Before
+/// them, each face that encloses no area ([`no_area`]), as [`orientation`]
+/// reports it.
 pub(crate) fn curved_orientation(b: &Body) -> Vec<Fault> {
-    let mut out = Vec::new();
+    let mut out = no_area::faces(b);
     for (r, region) in b.regions.live() {
         if region.kind != RegionKind::Solid {
             continue;
