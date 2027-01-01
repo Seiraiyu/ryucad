@@ -219,6 +219,7 @@ jobs:
           root=$(pwd)
           : > "$LOGS/repros.txt"
           pass=0 total=0
+          cp .e2e-tools/scripts/e2e/"$PRODUCT"/2*.sh scripts/e2e/"$PRODUCT"/
           for s in scripts/e2e/"$PRODUCT"/*.sh; do
             [ -f "$s" ] || continue
             total=$((total + 1))
