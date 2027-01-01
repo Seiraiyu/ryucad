@@ -2192,7 +2192,7 @@ impl Model {
             let parts = self.listed.iter().map(|(id, l)| {
                 // One that came since places nothing yet.
                 let uses = (self.placing.as_ref())
-                    .map(|p| p.get(id).into_iter().flatten().map(|(p, _)| p.as_str()));
+                    .map(|p| p.get(id).into_iter().flatten().map(|(p, n)| (p.as_str(), *n)));
                 (id.as_str(), l.assembly, uses)
             });
             self.uses = crate::core::route::Uses::new(parts);

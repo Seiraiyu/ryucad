@@ -15,6 +15,8 @@ pub struct Uses {
     tops: Vec<String>,
     /// The tops above each part, as far as it matters.
     over: BTreeMap<String, Over>,
+    /// How many of each part the top assemblies hold in all.
+    totals: BTreeMap<String, u64>,
     /// Every assembly's uses were given.
     known: bool,
 }
@@ -48,22 +50,26 @@ pub enum Above {
 }
 
 impl Uses {
-    /// From each part's ID, whether it is an assembly, and what it uses.
+    /// From each part's ID, whether it is an assembly, and what it uses
+    /// with how many of each.
     /// Without an assembly's uses (they haven't come, or the daemon is an
     /// older one) nothing is known.
     pub fn new<'a, U>(parts: impl IntoIterator<Item = (&'a str, bool, Option<U>)>) -> Uses
     where
-        U: IntoIterator<Item = &'a str>,
+        U: IntoIterator<Item = (&'a str, u64)>,
     {
         let mut u = Uses {
             known: true,
             ..Uses::default()
         };
+        let mut counts: BTreeMap<&str, BTreeMap<&str, u64>> = BTreeMap::new();
         for (id, assembly, uses) in parts {
             u.parts.insert(id.to_owned(), assembly);
             u.known &= uses.is_some() || !assembly;
-            for used in uses.into_iter().flatten().filter(|p| *p != id) {
+            for (used, n) in uses.into_iter().flatten().filter(|(p, _)| *p != id) {
                 u.users.entry(used.to_owned()).or_default().push(id.into());
+                let held = counts.entry(id).or_default().entry(used).or_default();
+                *held = held.saturating_add(n);
             }
         }
         u.known &= !u.parts.is_empty();
@@ -76,7 +82,40 @@ impl Uses {
             .map(|(id, _)| id.clone())
             .collect();
         u.over = u.over();
+        u.totals = u.count(&counts);
         u
+    }
+
+    /// How many of each part the tops hold, every way down to it added up:
+    /// each part once, after all that uses it, so this is linear in the
+    /// uses however many ways there are. What is in a loop or under one is
+    /// never reached, and has none.
+    fn count(&self, uses: &BTreeMap<&str, BTreeMap<&str, u64>>) -> BTreeMap<String, u64> {
+        let mut waits: BTreeMap<&str, usize> = (self.users.iter())
+            .map(|(part, by)| (part.as_str(), by.len()))
+            .collect();
+        // What nothing uses: a top counts once, a loose part not at all.
+        let mut ready: Vec<(&str, u64)> = (self.parts.iter())
+            .filter(|(id, _)| !self.users.contains_key(*id))
+            .map(|(id, assembly)| (id.as_str(), u64::from(*assembly)))
+            .collect();
+        let mut held: BTreeMap<&str, u64> = BTreeMap::new();
+        let mut totals = BTreeMap::new();
+        while let Some((part, n)) = ready.pop() {
+            for (used, each) in uses.get(part).into_iter().flatten() {
+                let sum = held.entry(used).or_default();
+                *sum = sum.saturating_add(n.saturating_mul(*each));
+                let left = waits.get_mut(used).expect("what is used has users");
+                *left -= 1;
+                if *left == 0 {
+                    ready.push((used, *sum));
+                }
+            }
+            if n > 0 && self.users.contains_key(part) {
+                totals.insert(part.to_owned(), n);
+            }
+        }
+        totals
     }
 
     /// The tops over every part. Each part's answer changes at most twice
@@ -110,6 +149,19 @@ impl Uses {
     /// The project's top assemblies: those nothing uses.
     pub fn tops(&self) -> &[String] {
         &self.tops
+    }
+
+    /// How many of `part` the top assemblies hold in all: none for a top,
+    /// for what no top holds, for what is in a loop or under one, and
+    /// while an assembly's uses aren't known.
+    pub fn total(&self, part: &str) -> Option<u64> {
+        self.known.then(|| self.totals.get(part).copied())?
+    }
+
+    /// Whether anything uses `part`; `None` while that isn't known.
+    pub fn used(&self, part: &str) -> Option<bool> {
+        let listed = self.known && self.parts.contains_key(part);
+        listed.then(|| self.users.contains_key(part))
     }
 
     /// What is above `open`. `came` is the way the person came to it, the
@@ -174,10 +226,11 @@ impl Uses {
 mod tests {
     use super::*;
 
-    /// `name:` is an assembly, `name` a part; then what it uses.
+    /// `name:` is an assembly, `name` a part; then what it uses, one of
+    /// each.
     fn uses(parts: &[(&'static str, &[&'static str])]) -> Uses {
         Uses::new(parts.iter().map(|(id, used)| {
-            let used = Some(used.iter().copied());
+            let used = Some(used.iter().map(|p| (*p, 1)));
             (id.trim_end_matches(':'), id.ends_with(':'), used)
         }))
     }
@@ -317,10 +370,86 @@ mod tests {
 
     #[test]
     fn an_older_daemon_says_nothing_of_it() {
-        let none = None::<[&str; 0]>;
+        let none = None::<[(&str, u64); 0]>;
         let old = Uses::new([("lamp", true, none), ("pin", false, none)]);
         assert_eq!(old.above("pin", None), Above::Unknown);
+        assert_eq!((old.used("pin"), old.total("pin")), (None, None));
         assert_eq!(Uses::default().above("pin", None), Above::Unknown);
         assert_eq!(lamp().above("gone", None), Above::Unknown);
+    }
+
+    /// As `uses`, with how many of each.
+    fn counted(parts: &[(&'static str, &[(&'static str, u64)])]) -> Uses {
+        Uses::new(parts.iter().map(|(id, used)| {
+            let used = Some(used.iter().copied());
+            (id.trim_end_matches(':'), id.ends_with(':'), used)
+        }))
+    }
+
+    #[test]
+    fn counts_multiply_through_nested_assemblies() {
+        let u = counted(&[
+            ("lamp:", &[("head", 2), ("screw", 1)]),
+            ("head:", &[("socket", 3), ("screw", 4)]),
+            ("socket:", &[("screw", 5)]),
+            ("screw", &[]),
+            ("jig", &[("pin", 7)]),
+            ("pin", &[]),
+        ]);
+        assert_eq!(u.total("head"), Some(2));
+        assert_eq!(u.total("socket"), Some(6));
+        assert_eq!(u.total("screw"), Some(1 + 2 * 4 + 6 * 5));
+        assert_eq!(u.total("lamp"), None, "a top");
+        assert_eq!(u.total("jig"), None, "nothing uses it");
+        assert_eq!(u.total("pin"), None, "used, but under no top");
+        assert_eq!(u.total("gone"), None);
+        let used = ["lamp", "screw", "jig", "pin", "gone"].map(|p| u.used(p));
+        let yes = Some(true);
+        assert_eq!(used, [Some(false), yes, Some(false), yes, None]);
+    }
+
+    #[test]
+    fn two_tops_add_up() {
+        let u = counted(&[
+            ("bench:", &[("pin", 4)]),
+            ("lamp:", &[("pin", 5)]),
+            ("loose", &[("pin", 9)]),
+            ("pin", &[]),
+        ]);
+        assert_eq!(u.total("pin"), Some(9), "what is under no top adds none");
+    }
+
+    #[test]
+    fn a_loop_has_no_total_and_ends() {
+        let u = counted(&[
+            ("lamp:", &[("a", 1), ("pin", 2), ("nut", 3)]),
+            ("a:", &[("b", 1)]),
+            ("b:", &[("a", 1), ("pin", 1)]),
+            ("pin", &[]),
+            ("nut", &[]),
+        ]);
+        assert_eq!([u.total("a"), u.total("b"), u.total("pin")], [None; 3]);
+        assert_eq!(u.total("nut"), Some(3), "beside the loop");
+    }
+
+    #[test]
+    fn a_total_too_large_stops_at_the_most() {
+        let u = counted(&[
+            ("lamp:", &[("box", u64::MAX / 2)]),
+            ("box:", &[("pin", 3)]),
+            ("pin", &[]),
+        ]);
+        assert_eq!(u.total("pin"), Some(u64::MAX));
+    }
+
+    /// Forty levels, each placing the next twice: 2^40 ways down.
+    #[test]
+    fn many_ways_down_take_one_pass() {
+        let ids: Vec<String> = (0..=40).map(|i| format!("l{i}")).collect();
+        let u = Uses::new(ids.iter().enumerate().map(|(i, id)| {
+            let next = ids.get(i + 1).map(|n| (n.as_str(), 2));
+            (id.as_str(), i < 40, Some(next))
+        }));
+        assert_eq!(u.total("l40"), Some(1 << 40));
     }
 }
