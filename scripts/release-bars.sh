@@ -93,6 +93,22 @@ rows() {
     }' scripts/release-bars.txt
 }
 
+# Waits until the machine has finished what it was doing, a build above all:
+# v0.13.8's scale_bar was timed from a load of 39. It gives up after five
+# minutes, as the load may be someone else's, and fails, `load` what it was.
+settle() {
+  [ -r /proc/loadavg ] || return 0
+  local calm=$(($(nproc) / 4))
+  [ "$calm" -ge 2 ] || calm=2
+  for _ in $(seq 60); do
+    read -r load _ < /proc/loadavg
+    [ "${load%.*}" -ge "$calm" ] || return 0
+    sleep 5
+  done
+  echo "the load is still $load after five minutes"
+  return 1
+}
+
 # The tests the other rows of this row's target name, `hand` ones too.
 elsewhere() {
   awk -F'|' -v c="$1" -v t="$2" -v mine="$3" '
@@ -105,7 +121,7 @@ case $cmd in
   list) echo "$list" ;;
   run)
     : "${where:?bars or devcontainer}"
-    passed="" failed=""
+    passed="" failed="" busy=""
     summary=${GITHUB_STEP_SUMMARY:-/dev/null}
     # A test whose files are missing fails, not skips.
     export RYUCAD_REQUIRE_CORPUS=1 RYUSTEP_REQUIRE_KICAD=1 RYUSTEP_REQUIRE_VORON=1
@@ -119,9 +135,9 @@ case $cmd in
         { printf "%s%s %s%s", (NR > 1 ? ", " : "; not run, by hand: "), $3, $4, ($8 == "" ? "" : " (" $8 ")") }')
     fi
     while IFS='|' read -r _ _ crate target switch features corpus args _ <&3; do
-      echo "== $crate $target ($switch=1): $(uptime 2>/dev/null || date)"
       line=(cargo test -p "$crate" --release --test "$target")
       [ -z "$features" ] || line+=(--features "$features")
+      build=("${line[@]}" --no-run)
       # The arguments are words: names of tests, `--ignored`.
       # shellcheck disable=SC2206
       line+=(-- --nocapture --test-threads=1 $args)
@@ -141,11 +157,20 @@ case $cmd in
           *) echo "no corpus $c" >&2; exit 2 ;;
         esac
       done
+      # Everything is built before the clock starts, the program these tests
+      # build for themselves too.
+      "${build[@]}" || ok=false
+      case $crate in
+        ryucad-app | ryueda) cargo build --release -p ryucad --bin ryucad || ok=false ;;
+      esac
+      settle || busy+="${busy:+, }$crate $target ($load)"
+      echo "== $crate $target ($switch=1): $(uptime 2>/dev/null || date)"
       env "$switch=1" "${line[@]}" 2>&1 | tee "$out" || ok=false
       missed=$(judge "$out" "$args" "$(elsewhere "$crate" "$target" "$args")") || ok=false
       rm -f "$out"
       if $ok; then passed+="  $crate $target"$'\n'; else failed+="  $crate $target"$'\n'"$missed"$'\n'; fi
     done 3<<<"$list"
+    [ -z "$busy" ] || left="; timed under load: $busy$left"
     printf '== passed:\n%s' "$passed"
     if [ -n "$failed" ]; then
       printf '== FAILED:\n%s' "$failed"
