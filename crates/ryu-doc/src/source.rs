@@ -1073,8 +1073,9 @@ static EXPECTS: AtomicBool = AtomicBool::new(false);
 /// every later write of the project's files; [`changed_under`] then names
 /// it, and [`put_back`] takes back what was written before it.
 ///
-/// Between the look and the rename there is still a moment, microseconds
-/// long: no system replaces a file only if it holds given bytes.
+/// Between the look and the rename there is still a moment, some tens of
+/// microseconds (a tenth of a millisecond at times), in which a save is
+/// lost: no system replaces a file only if it holds given bytes.
 pub fn expect_under(
     root: &Path,
     files: Arc<BTreeMap<String, Arc<[u8]>>>,
