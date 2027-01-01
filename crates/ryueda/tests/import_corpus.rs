@@ -153,6 +153,30 @@ fn drc_codes(dir: &Path, board: &str) -> BTreeMap<String, usize> {
 }
 
 fn drc_counts(dir: &Path, board: &str) -> (i64, i64) {
+    let (_, v) = ryueda(dir, &["check"]);
+    let mut by: BTreeMap<String, usize> = BTreeMap::new();
+    let mut of: Vec<String> = Vec::new();
+    fn walk(v: &Value, by: &mut BTreeMap<String, usize>, of: &mut Vec<String>) {
+        match v {
+            Value::Object(m) => {
+                if let (Some(c), Some(_)) = (v["code"].as_str(), v["message"].as_str()) {
+                    *by.entry(c.to_owned()).or_default() += 1;
+                    if ["board_layer_not_found", "unknown_file"].contains(&c) {
+                        of.push(v.to_string());
+                    }
+                }
+                m.values().for_each(|x| walk(x, by, of));
+            }
+            Value::Array(a) => a.iter().for_each(|x| walk(x, by, of)),
+            _ => {}
+        }
+    }
+    walk(&v, &mut by, &mut of);
+    let of_import: Vec<_> = (fs::read_dir(dir.join("imports")).into_iter().flatten())
+        .filter_map(|e| Some(e.ok()?.file_name()))
+        .collect();
+    println!("FAULTSCAN {of_import:?} {board} codes {by:?}");
+    println!("FAULTSCAN {of_import:?} {board} FOUND {} {:?}", of.len(), of.iter().take(5).collect::<Vec<_>>());
     let (_, v) = ryueda(dir, &["board", "drc", board]);
     let r = if v["ok"] == json!(true) {
         v["result"].clone()
