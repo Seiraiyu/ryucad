@@ -1,0 +1,14 @@
+name: review probe
+on: {push: {branches: [scratch/review-2728-final]}}
+permissions: {contents: read}
+jobs:
+  altium:
+    runs-on: ubuntu-latest
+    timeout-minutes: 150
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - shell: bash
+        run: |
+          set +e; sh scripts/fetch-import-corpus.sh --no-kicad > /tmp/fetch.log 2>&1; tail -2 /tmp/fetch.log
+          RYUEDA_REQUIRE_ALTIUM=1 cargo test -p ryueda --release --test import_corpus -- --ignored pinned_altium_projects --nocapture 2>&1 | tail -40
