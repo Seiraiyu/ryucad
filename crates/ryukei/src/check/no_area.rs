@@ -25,6 +25,10 @@
 //!   and are a crossing;
 //! - an edge both of whose sides are in the loop: it bounds nothing.
 //!
+//! It is a fault to tell of, not one to refuse a body for
+//! ([`super::unsound`]): a solid of Voron's V0.2 has a slit a micrometre
+//! long between two edges on one line, and imports.
+//!
 //! The edges' own tolerances play no part, so a loosely imported body
 //! isn't condemned for them.
 
@@ -582,6 +586,83 @@ mod tests {
         }
         assert!(no_area(&b, top));
         assert!(check(&b).contains(&Fault::NoArea { face: top }));
+    }
+
+    /// An operation passes over a face of no area it was given, and is
+    /// refused for one it made.
+    #[test]
+    fn an_operation_answers_only_for_what_it_made() {
+        let (sound, top) = plate();
+        let mut slit = sound.clone();
+        for l in slit.face_loops(top).collect::<Vec<_>>() {
+            for fin in slit.loop_fins(l).collect::<Vec<_>>() {
+                let v = slit.start_of(fin);
+                let p = &mut slit.vertices[v].point;
+                if p.x > 0.001 && p.x < 0.02 {
+                    p.y = 0.01;
+                }
+            }
+        }
+        let made = Fault::NoArea { face: top };
+        let named = |f: &Vec<Fault>| f.contains(&made);
+        assert!(named(&check(&slit)));
+        assert!(!named(&crate::check::unsound(&slit)));
+        assert!(!named(&crate::check::unsound_made(&slit, &slit)));
+        assert!(named(&crate::check::unsound_made(&slit, &sound)));
+    }
+
+    /// A 1 µm slit between two edges on one line, as a body of Voron's
+    /// V0.2 has: beside one edge of a block, cut off its face.
+    fn slit_block() -> (Body, FaceId) {
+        let key = OpKey(0x2425);
+        let (mut b, _) = crate::primitive::block(key, 0.02, 0.01, 0.005, &Rigid::IDENTITY).unwrap();
+        let e = b.edges().next().unwrap();
+        let [t0, _] = b.edges[e].interval;
+        let c = b.edges[e].curve;
+        let t = [t0 + 2e-3, t0 + 2.001e-3];
+        let mut rest = e;
+        for (k, t) in t.into_iter().enumerate() {
+            let p = b.curves[c].point(t);
+            let (s, _) = crate::euler::semv(&mut b, OpKey(k as u128), rest, t, p).unwrap();
+            rest = s.edge;
+        }
+        let short = b
+            .edges()
+            .find(|&e| b.edges[e].interval == t)
+            .expect("the short edge");
+        let fin = b.edges[short].fin;
+        let next = b.fins[fin].next;
+        let sense = b.fins[fin].sense;
+        let (from, to) = match sense {
+            Sense::Forward => (Corner::Before(next), Corner::Before(fin)),
+            Sense::Reversed => (Corner::Before(fin), Corner::Before(next)),
+        };
+        // From the short edge's start to its end, along its line.
+        let (m, _) = mef(&mut b, OpKey(3), to, from, c, t)
+            .or_else(|_| mef(&mut b, OpKey(3), from, to, c, t))
+            .unwrap();
+        crate::pcurve::fill(&mut b).unwrap();
+        let flat = m.faces.into_iter().find(|&f| no_area(&b, f)).unwrap();
+        (b, flat)
+    }
+
+    /// Such a body is worked on: debug builds assert what goes in and comes
+    /// out.
+    #[test]
+    fn a_body_given_with_a_slit_is_still_cut() {
+        let (b, face) = slit_block();
+        assert_eq!(check(&b), [Fault::NoArea { face }]);
+        let at = Rigid::translation(Vector3::new(0.015, 0.005, -0.001));
+        let (rod, _) = crate::primitive::cylinder(OpKey(7), 0.001, 0.01, &at).unwrap();
+        let tool = crate::boolean::Tool {
+            key: crate::boolean::ToolKey(1),
+            body: &rod,
+            place: Rigid::IDENTITY,
+        };
+        let (cut, _) =
+            crate::boolean::boolean(OpKey(8), crate::boolean::BooleanOp::Subtract, &b, &[tool])
+                .unwrap();
+        assert!(matches!(check(&cut)[..], [Fault::NoArea { .. }]));
     }
 
     /// A ring whose hole fills it, each loop a good one by itself; and one

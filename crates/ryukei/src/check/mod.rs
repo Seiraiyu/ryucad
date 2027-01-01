@@ -120,7 +120,8 @@ pub enum Fault {
     /// lines and arcs of circles and ellipses, and certainly no wider than
     /// rounding (1e-12 m on average, #2425). A step of a few nanometres is
     /// a face. Not reported while it isn't certain. From [`check`] and
-    /// [`check_intersections`].
+    /// [`check_intersections`]. Bodies with one are worked on all the same
+    /// ([`unsound`]).
     NoArea { face: FaceId },
     /// A solid whose faces are all planar with straight edges does not
     /// have exactly one shell enclosing positive volume (its outside) with
@@ -156,6 +157,31 @@ pub fn check(body: &Body) -> Vec<Fault> {
         geometry::orientation(body, &mut out);
     }
     out
+}
+
+/// [`check`] but for the faces of no area ([`Fault::NoArea`]): what makes
+/// a body unfit to build or to work on. CAD files hold bodies with such a
+/// face, a slit a micrometre long between two edges say, that import, cut
+/// and mesh as well as others (#2425), so operations pass them over.
+pub fn unsound(body: &Body) -> Vec<Fault> {
+    let mut out = check(body);
+    out.retain(|f| !matches!(f, Fault::NoArea { .. }));
+    out
+}
+
+/// What an operation that keeps its faces' names made wrong in `out`, from
+/// `given`: [`unsound`]'s faults, and each face of no area that wasn't one
+/// in `given`, by name.
+pub(crate) fn unsound_made(out: &Body, given: &Body) -> Vec<Fault> {
+    let mut faults = check(out);
+    faults.retain(|f| {
+        let Fault::NoArea { face } = *f else {
+            return true;
+        };
+        let was = given.names.get(&out.faces[face].name);
+        !matches!(was, Some(&crate::topo::EntityId::Face(g)) if no_area::no_area(given, g))
+    });
+    faults
 }
 
 /// The structural checks. Shell-level checks (connectivity, the

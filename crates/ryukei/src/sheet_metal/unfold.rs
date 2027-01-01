@@ -739,9 +739,7 @@ pub(super) fn fault_at(b: &Body, fault: &Fault) -> Option<Name> {
         Fault::PcurveOffEdge { fin, .. } | Fault::MissingPcurve { fin } => {
             b.fins.get(*fin).and_then(|f| edge(f.edge))
         }
-        Fault::FaceInsideOut { face: f }
-        | Fault::NoArea { face: f }
-        | Fault::Loopless { face: f } => face(*f),
+        Fault::FaceInsideOut { face: f } | Fault::Loopless { face: f } => face(*f),
         _ => None,
     }
 }
@@ -864,7 +862,7 @@ fn run(b: &Body, model: &SheetModel, spec: &UnfoldSpec) -> Result<Unfolded, Shee
         },
     })?;
     let fallback = model.flanges[p.fixed].name;
-    if let Some(fault) = check::check(&flat).first() {
+    if let Some(fault) = check::unsound(&flat).first() {
         return Err(SheetMetalError::Uncertain {
             at: fault_at(&flat, fault).unwrap_or(fallback),
         });

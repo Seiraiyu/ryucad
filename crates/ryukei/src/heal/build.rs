@@ -199,7 +199,7 @@ pub(super) fn finish(
         }
     }
     report.approximated.sort_by_key(|x| x.0);
-    let faults = check::check(&body);
+    let faults = check::unsound(&body);
     if let Some(f) = faults.first() {
         return Err(fault(&body, f));
     }
@@ -420,7 +420,7 @@ fn lay_out<'p>(
 }
 
 /// The refusal for the first fault the built body has.
-pub(super) fn fault(b: &Body, f: &Fault) -> Error {
+fn fault(b: &Body, f: &Fault) -> Error {
     let face = |f: crate::topo::FaceId| b.faces[f].name;
     let gap = |entity: Name, gap: f64| HealError::GapTooLarge { entity, gap }.into();
     match *f {
@@ -439,9 +439,7 @@ pub(super) fn fault(b: &Body, f: &Fault) -> Error {
             }
             .into()
         }
-        Fault::Loopless { face: f } | Fault::NoArea { face: f } => {
-            HealError::BadDomain { face: face(f) }.into()
-        }
+        Fault::Loopless { face: f } => HealError::BadDomain { face: face(f) }.into(),
         Fault::FaceInsideOut { face: f } => HealError::Misoriented { at: face(f) }.into(),
         Fault::NotOutward { region } => {
             let at = b

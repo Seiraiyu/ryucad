@@ -2516,13 +2516,3 @@ fn a_heals_recipes_are_never_neutral() {
         }
     }
 }
-
-/// #2425: a face that encloses no area is refused by its name.
-#[test]
-fn a_face_without_area_is_refused_by_name() {
-    let (b, _) = primitive::block(OpKey(1), 1.0, 2.0, 3.0, &tilted()).unwrap();
-    let face = b.faces().nth(2).unwrap();
-    let refused = build::fault(&b, &crate::check::Fault::NoArea { face });
-    let name = b.faces[face].name;
-    assert_eq!(refused, HealError::BadDomain { face: name }.into());
-}

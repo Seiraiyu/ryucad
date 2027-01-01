@@ -82,16 +82,12 @@ fn check_intersections_in(body: &Body, m: &Meter) -> Vec<Fault> {
     } else {
         check_faces_in(body, m)
     });
-    // Alone they come from `check_faces_in`; beside other faults they
-    // would go unsaid (#2425).
-    let flat = |f: &Fault| matches!(f, Fault::NoArea { .. });
-    if !faults.is_empty() && !faults.iter().any(flat) {
-        faults.extend(super::no_area::faces(body));
-    }
+    faults.extend(super::no_area::faces(body));
     faults
 }
 
-/// [`check_intersections_in`] but for the edges that meet themselves: for
+/// [`check_intersections_in`] but for the edges that meet themselves and
+/// the faces of no area: for
 /// the offsets, which ask whether they made one ([`super::newly_folded`]),
 /// and the self-union, which doesn't mend one.
 pub(crate) fn check_faces_in(body: &Body, m: &Meter) -> Vec<Fault> {
@@ -104,7 +100,7 @@ pub(crate) fn check_faces_in(body: &Body, m: &Meter) -> Vec<Fault> {
     faults
 }
 
-/// [`check_intersections_in`]'s first fault, for an operation that
+/// [`check_intersections_in`]'s first fault, but for the faces of no area, for an operation that
 /// refuses on the first (a loft, a sweep along a path): the same fault,
 /// found without checking the pairs after it. The pairs go in chunks of
 /// 4, 8, 16, … in pair order, each chunk in parallel, stopping after the

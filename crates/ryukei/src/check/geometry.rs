@@ -326,11 +326,9 @@ pub(super) fn orientation(b: &Body, out: &mut Vec<Fault>) {
 /// not planar with straight edges) whose winding number just outside a
 /// face isn't 0: inside out. Sound only for a body whose faces don't
 /// cross or overlap (an offset's envelope winds -1 round most of its
-/// faces), so [`super::check_intersections`] asks it, last (#692). Before
-/// them, each face that encloses no area ([`no_area`]), as [`orientation`]
-/// reports it.
+/// faces), so [`super::check_intersections`] asks it, last (#692).
 pub(crate) fn curved_orientation(b: &Body) -> Vec<Fault> {
-    let mut out = no_area::faces(b);
+    let mut out = Vec::new();
     for (r, region) in b.regions.live() {
         if region.kind != RegionKind::Solid {
             continue;

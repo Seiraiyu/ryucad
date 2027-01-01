@@ -1246,16 +1246,3 @@ fn a_countersink_stays_in_its_slab() {
     assert_eq!(m.flanges.len(), 1);
     assert!(m.bends.is_empty());
 }
-
-/// #2425: an unfold's refusal names a face that encloses no area.
-#[test]
-fn a_face_without_area_is_named() {
-    let place = crate::geom::Rigid::IDENTITY;
-    let (b, _) = crate::primitive::block(crate::name::OpKey(1), 1.0, 2.0, 3.0, &place).unwrap();
-    let face = b.faces().nth(2).unwrap();
-    let fault = crate::check::Fault::NoArea { face };
-    assert_eq!(
-        super::unfold::fault_at(&b, &fault),
-        Some(b.faces[face].name)
-    );
-}
