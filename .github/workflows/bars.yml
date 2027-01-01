@@ -49,9 +49,9 @@ permissions:
 
 jobs:
   bars:
-    # ryudfm's board comes from the job below. Its failure there, or a race
-    # OCCT wins, is that job's: these run all the same.
-    needs: devcontainer
+    # ryudfm's board comes from this job, which every other product skips, so
+    # theirs start at once; if it fails there, these run all the same.
+    needs: ryudfm_board
     if: ${{ !cancelled() }}
     runs-on: ${{ inputs.product && 'ryucad-bars' || inputs.runner }}
     timeout-minutes: ${{ inputs.product && 350 || 120 }}
@@ -137,13 +137,15 @@ jobs:
         run: bash scripts/own-processes.sh end "$GITHUB_WORKSPACE"
 
   # What needs the devcontainer, on a hosted runner as full.yml's jobs with
-  # it are: ryucad's races against OCCT, and the board KiCad exports for
-  # ryudfm's bars, which run above on the quiet runner.
-  devcontainer:
-    if: ${{ inputs.product == 'ryucad' || inputs.product == 'ryudfm' }}
+  # it are: the board KiCad exports for ryudfm's bars, which run above on the
+  # quiet runner, and ryucad's races against OCCT, which nothing waits for.
+  # One set of steps, each for its product.
+  ryudfm_board:
+    name: ryudfm's board
+    if: ${{ inputs.product == 'ryudfm' }}
     runs-on: ubuntu-latest
     timeout-minutes: 180
-    steps:
+    steps: &devcontainer_steps
       - uses: actions/checkout@v4
       - if: runner.os == 'Linux'
         # The app's dependencies (wgpu, egui) fill the runner's small disk.
@@ -198,3 +200,9 @@ jobs:
             export CARGO_BUILD_JOBS=2 CARGO_INCREMENTAL=0
             bash scripts/release-bars.sh run ryucad devcontainer
           push: never
+
+  devcontainer:
+    if: ${{ inputs.product == 'ryucad' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    steps: *devcontainer_steps
