@@ -921,7 +921,7 @@ mod tests {
     fn a_plated_board_hole_says_its_net_and_what_drc_asks() {
         for (ruled, want) in [(false, 200 * UM), (true, 500 * UM)] {
             let file = ruled.then(|| {
-                serde_json::from_value(json!({"format": 3, "kind": "ryueda.board-rules",
+                serde_json::from_value(json!({
                     "scoped": {"h": {"priority": 0, "scope": {"net": "a"},
                         "set": {"hole_clearance_nm": 500_000}}}}))
                 .unwrap()
