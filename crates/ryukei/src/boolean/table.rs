@@ -218,6 +218,9 @@ struct Triple {
     index: usize,
     point: Point3,
     face: FaceRef,
+    /// How far along the stretch the crossing may be from the point where
+    /// the three faces meet ([`slide`]).
+    slide: f64,
 }
 
 /// A point to cluster into a global vertex, by priority: an operand's
@@ -582,7 +585,8 @@ pub(crate) fn build_capped(
         Scope::Operands => a.op == b.op,
         Scope::Pairs(_) => a == b,
     };
-    let cluster = clusters(&cands, &points, &joins, apart);
+    let same = same_triples(&cands, &pairs, &triples);
+    let cluster = clusters(&cands, &points, &joins, (&same, &triples), apart);
     let mut gv_of = vec![0; cands.len()];
     let mut roots: BTreeMap<usize, GvId> = BTreeMap::new();
     for (i, &r) in cluster.iter().enumerate() {
@@ -1368,6 +1372,7 @@ fn triple_points(
                             index: k,
                             point,
                             face: f,
+                            slide: slide(&s.curve, surface, point, Point2::new(u, v), tol),
                         });
                     }
                 }
@@ -1378,6 +1383,25 @@ fn triple_points(
         .into_iter()
         .collect::<Result<_, _>>()?;
     Ok(found.into_iter().flatten().collect())
+}
+
+/// How far along `curve` its crossing of `surface` at `p` (`uv` on it) may
+/// lie from where the faces meet, when the curve is known to within `tol`:
+/// `tol` over the sine of the angle the curve crosses the surface at, the
+/// more the shallower. At most ten `tol`, since past that the angle says
+/// little of the crossing.
+fn slide(curve: &Curve, surface: &Surface, p: Point3, uv: Point2, tol: f64) -> f64 {
+    let most = 10.0 * tol;
+    let d = curve.eval(curve.project(p).param).d1;
+    let Some(n) = surface.normal(uv.x, uv.y) else {
+        return tol;
+    };
+    let (rise, run) = (d.dot(n.get()).abs(), d.length());
+    if rise * most > tol * run {
+        tol * run / rise
+    } else {
+        most
+    }
 }
 
 /// A stretch's hits on a third face's surface, where the search over its
@@ -1634,14 +1658,51 @@ fn candidates(
     (cands, points, reach)
 }
 
+/// Pairs of candidates that are one point of three faces, nearest first.
+///
+/// Where three faces of three operands meet, each two of them have a
+/// stretch and the third crosses it, so the point is found three times,
+/// each to within its own [`slide`]. Where two of the faces are nearly
+/// tangent the three lie further apart than their stretches' tolerances
+/// (60 nm, a torus and a ball 0.08 rad apart cutting a ball), and as three
+/// vertices they leave the faces' arcs unjoined: pieces that should part
+/// there run on into each other, and one was lost. Two crossings on one
+/// stretch are two points, however near.
+fn same_triples(cands: &[Cand], pairs: &[Pair], triples: &[Triple]) -> Vec<(usize, usize)> {
+    let mut of: BTreeMap<[FaceRef; 3], Vec<(usize, &Triple)>> = BTreeMap::new();
+    for (i, c) in cands.iter().enumerate() {
+        if let Cand::Triple(t) = *c {
+            let t = &triples[t];
+            let mut faces = [pairs[t.pair].a, pairs[t.pair].b, t.face];
+            faces.sort_unstable();
+            of.entry(faces).or_default().push((i, t));
+        }
+    }
+    let mut near: Vec<(f64, usize, usize)> = Vec::new();
+    for found in of.values() {
+        for (k, (i, a)) in found.iter().enumerate() {
+            for (j, b) in &found[k + 1..] {
+                let d = a.point.distance(b.point);
+                if a.pair != b.pair && d <= a.slide + b.slide + SLACK {
+                    near.push((d, *i, *j));
+                }
+            }
+        }
+    }
+    near.sort_by(|x, y| x.0.total_cmp(&y.0).then((x.1, x.2).cmp(&(y.1, y.2))));
+    near.into_iter().map(|(_, i, j)| (i, j)).collect()
+}
+
 /// Each candidate's cluster, as the index of its cluster's first member.
 /// Two candidates are one when closer than the sum of their reaches (each
-/// at least its radius); two operand vertices `apart` says are distinct
-/// never are.
+/// at least its radius), and then the pairs `same` lists, unless that
+/// joins two crossings of one stretch; two operand vertices `apart` says
+/// are distinct never are.
 fn clusters(
     cands: &[Cand],
     points: &[(Point3, f64)],
     reach: &[f64],
+    (same, triples): (&[(usize, usize)], &[Triple]),
     apart: impl Fn(VertexRef, VertexRef) -> bool,
 ) -> Vec<usize> {
     let n = cands.len();
@@ -1679,6 +1740,33 @@ fn clusters(
         parent[hi] = lo;
         let moved = std::mem::take(&mut ops[hi]);
         ops[lo].extend(moved);
+    }
+    if !same.is_empty() {
+        // The stretches each cluster's crossings are on.
+        let mut on: BTreeMap<usize, BTreeSet<(usize, usize)>> = BTreeMap::new();
+        for (i, c) in cands.iter().enumerate() {
+            if let Cand::Triple(t) = *c {
+                let t = &triples[t];
+                on.entry(find(&mut parent, i))
+                    .or_default()
+                    .insert((t.pair, t.index));
+            }
+        }
+        for &(i, j) in same {
+            let (a, b) = (find(&mut parent, i), find(&mut parent, j));
+            if a == b
+                || !on[&a].is_disjoint(&on[&b])
+                || ops[a].iter().any(|&x| ops[b].iter().any(|&y| apart(x, y)))
+            {
+                continue;
+            }
+            let (lo, hi) = (a.min(b), a.max(b));
+            parent[hi] = lo;
+            let moved = std::mem::take(&mut ops[hi]);
+            ops[lo].extend(moved);
+            let moved = on.remove(&hi).expect("a cluster of crossings");
+            on.entry(lo).or_default().extend(moved);
+        }
     }
     (0..n).map(|i| find(&mut parent, i)).collect()
 }
@@ -2804,6 +2892,50 @@ mod tests {
 mod coincident_points_tests {
     use super::*;
     use crate::geom::Line;
+
+    /// Crossings of three faces 60 nm apart are one point when each is on
+    /// another two faces' stretch, and stay two on one stretch, where the
+    /// third takes the nearer.
+    #[test]
+    fn crossings_of_three_faces_are_one_unless_on_one_stretch() {
+        let ball =
+            crate::primitive::sphere(crate::name::OpKey(1), 0.01, &crate::geom::Rigid::IDENTITY)
+                .unwrap()
+                .0;
+        let face = ball.faces().next().unwrap();
+        let f = |op| FaceRef { op, face };
+        let pairs: Vec<Pair> = [(0, 1), (0, 2), (1, 2)]
+            .map(|(a, b)| Pair {
+                a: f(a),
+                b: f(b),
+                meet: FaceMeet::apart(),
+            })
+            .into();
+        let triple = |pair: usize, x: f64| Triple {
+            pair,
+            index: 0,
+            point: Point3::new(x, 0.0, 0.0),
+            face: f(2 - pair),
+            slide: 5e-8,
+        };
+        let of = |triples: &[Triple]| {
+            let cands: Vec<Cand> = (0..triples.len()).map(Cand::Triple).collect();
+            let points: Vec<(Point3, f64)> = triples.iter().map(|t| (t.point, 1e-8)).collect();
+            let reach = vec![1e-8; triples.len()];
+            let same = same_triples(&cands, &pairs, triples);
+            clusters(&cands, &points, &reach, (&same, triples), |_, _| true)
+        };
+        assert_eq!(
+            of(&[triple(0, 0.0), triple(1, 6e-8), triple(2, 3e-8)]),
+            [0, 0, 0]
+        );
+        assert_eq!(of(&[triple(0, 0.0), triple(0, 6e-8)]), [0, 1]);
+        assert_eq!(
+            of(&[triple(0, 0.0), triple(0, 8e-8), triple(1, 5e-8)]),
+            [0, 1, 1]
+        );
+        assert_eq!(of(&[triple(0, 0.0), triple(1, 1.1e-7)]), [0, 1]);
+    }
 
     fn gv(p: Point3, tolerance: f64) -> Gv {
         Gv {
