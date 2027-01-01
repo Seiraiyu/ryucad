@@ -735,6 +735,23 @@ jobs:
         env:
           RYUEDA_CHECK_TWICE: 1
 
+  ryuplm-writes-twice:
+    # The same for ryuplm's.
+    name: ryuplm's writes can be run again
+    needs: cpu-levels
+    if: ${{ !cancelled() }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: false
+      - run: cargo test -p ryuplm --release --no-fail-fast --lib --test cli --test ecos --test imports --test release
+        env:
+          RYUPLM_CHECK_TWICE: 1
+
   devcontainer:
     name: devcontainer (${{ matrix.part }}/${{ matrix.of }})
     runs-on: ${{ matrix.os }}

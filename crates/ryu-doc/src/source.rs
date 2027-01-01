@@ -1094,6 +1094,17 @@ pub fn expect_under(
     EXPECTS.store(true, Ordering::Relaxed);
 }
 
+/// Adds `files` (by relative path) to what the request under `root` read,
+/// if it is judged by that ([`expect_under`]): a session too large to hold
+/// its whole map across a request says what it read of each file as it is
+/// about to write it.
+pub fn expect_also(root: &Path, files: impl IntoIterator<Item = (String, Arc<[u8]>)>) {
+    let mut e = EXPECTED.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(e) = e.iter_mut().find(|e| e.root == root) {
+        Arc::make_mut(&mut e.files).extend(files);
+    }
+}
+
 /// The file somebody else changed since the request under `root` read it,
 /// if a write met one.
 pub fn changed_under(root: &Path) -> Option<PathBuf> {
@@ -1118,10 +1129,11 @@ fn expected<T>(path: &Path, f: impl FnOnce(&mut Expect) -> T) -> Option<T> {
 /// Takes back what a request judged by what it read ([`expect_under`])
 /// wrote and removed under `root`, and stops judging it. A file somebody
 /// has saved since is theirs and stays. The first failure is the error,
-/// the other files still put back.
-pub fn put_back(root: &Path) -> Result<()> {
+/// the other files still put back; else the paths put back.
+pub fn put_back(root: &Path) -> Result<Vec<PathBuf>> {
     let made = take_expected(root).map(|e| e.made).unwrap_or_default();
     let mut first = Ok(());
+    let mut back = Vec::new();
     for (path, was) in take_found(root) {
         let ours = match made.get(&path) {
             None => continue,
@@ -1147,6 +1159,7 @@ pub fn put_back(root: &Path) -> Result<()> {
         if first.is_ok() {
             first = done;
         }
+        back.push(path);
     }
     // Followed no more: nothing of the request is left written.
     if TRACKS.load(Ordering::Relaxed) {
@@ -1156,7 +1169,7 @@ pub fn put_back(root: &Path) -> Result<()> {
             t.planned.clear();
         }
     }
-    first
+    first.map(|()| back)
 }
 
 /// Whether `path` holds exactly `bytes`, read a piece at a time.
