@@ -174,10 +174,12 @@ fn hover() {
         .collect();
     let of = |s: &str| s.split('/').take(2).collect::<Vec<_>>().join("/");
     let sub = of(&all[all.len() / 2].0);
+    let mut answers = String::new();
     for (name, v, one) in [
         ("whole Iso", StandardView::Iso, false),
         ("whole Front", StandardView::Front, false),
         ("sub Iso", StandardView::Iso, true),
+        ("sub Top", StandardView::Top, true),
         ("sub Front", StandardView::Front, true),
         ("sub Right", StandardView::Right, true),
     ] {
@@ -223,6 +225,7 @@ fn hover() {
             moving.push(ms(f.elapsed()));
             moving_in.take(moving[moving.len() - 1]);
             hits += usize::from(h.state().opened().view.hover.is_some());
+            answers.push_str(&format!("{name} {i} {:?}\n", h.state().opened().view.hover));
         }
         end(perf);
         println!(
@@ -234,6 +237,7 @@ fn hover() {
         still_in.say(&format!("PHASES {name} still"));
         moving_in.say(&format!("PHASES {name} moving"));
     }
+    std::fs::write(std::env::var_os("ZZ_ANSWERS").unwrap(), answers).unwrap();
     println!(
         "ERRORS {:?}",
         h.state()

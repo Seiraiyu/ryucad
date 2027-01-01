@@ -50,31 +50,34 @@ permissions:
 jobs:
   hover:
     runs-on: ubuntu-latest
-    timeout-minutes: 90
+    timeout-minutes: 120
     defaults: { run: { shell: bash } }
     env:
       RYUCAD_TEST_PREBUILT: "1"
       RYUCAD_REQUIRE_GPU: 1
-      CARGO_PROFILE_RELEASE_DEBUG: line-tables-only
-      RUSTFLAGS: -C force-frame-pointers=yes
       ZZ_DIR: ${{ github.workspace }}/target/zz
     steps:
       - uses: actions/checkout@v4
+        with: { fetch-depth: 0 }
       - run: rustup toolchain install
       - run: sh scripts/apt-install.sh mesa-vulkan-drivers libxkbcommon-x11-0
       - run: |
-          cargo test -p ryucad-app --release --test zz_pick --test zz_hover --no-run; cargo build -p ryucad --release --bin ryucad
+          git worktree add -f --detach target/new c7de0816ef652531a42ae2d6483b8c71bfc35e9a; git worktree add -f --detach target/old bb078377e2b975a33b6dd74498b18fdc944e4a9c
+          for k in old new; do (cp crates/ryucad-app/tests/zz_{pick,hover}.rs target/$k/crates/ryucad-app/tests/; cd target/$k; export CARGO_TARGET_DIR=$PWD/target
+            git log --oneline -1; cargo test -p ryucad-app --release --test zz_pick --test zz_hover --no-run; cargo build -p ryucad --release --bin ryucad); done
+          sha256sum target/{old,new}/target/release/ryucad target/{old,new}/target/release/deps/zz_hover-????????????????
       - name: Runs
         run: |
-          b() { ls -t target/release/deps/$1-* | grep -v '\.d$' | head -1; }
           lscpu | grep 'Model name'; nproc; mkdir -p $ZZ_DIR
-          cd crates/ryucad-app; P=$(realpath ../../$(cd ../..; b zz_pick)); H=$(realpath ../../$(cd ../..; b zz_hover))
-          ZZ_ONLY=none ZZ_HITS=/dev/null ZZ_PARTS=10000 $P --ignored --nocapture | tail -4 | cut -c1-200
-          export ZZ_PERF=$(for p in /usr/bin/perf /usr/lib/linux-tools*/*/perf; do $p --version >/dev/null 2>&1 && echo $p && break; done || true); echo "perf: $ZZ_PERF"
-          timeout 2400 $H --ignored --nocapture > /tmp/out.txt 2>&1 && ok=ok || ok=FAILED
-          grep -vE '^FRAME' /tmp/out.txt | cut -c1-900; echo "HOVER RUN $ok"
-          for v in whole-Front-still sub-Front-still sub-Front-moving sub-Right-still sub-Right-moving; do f=/tmp/zzperf.$v; [ -e $f ] || continue
-            echo "== PERF $v, by thread"; sudo $ZZ_PERF report -i $f --no-children --sort comm --stdio -g none 2>/dev/null | grep -v '^#' | grep . | head -8 || true
-            echo "== PERF $v, the test's thread"; sudo $ZZ_PERF report -i $f --no-children --comm hover --sort symbol --percent-limit 1 --stdio -g none 2>/dev/null | grep -v '^#' | grep . | cut -c1-160 | head -30 || true
-            echo "== PERF $v, with what it calls"; sudo $ZZ_PERF report -i $f --children --comm hover --sort symbol --percent-limit 4 --stdio -g none 2>/dev/null | grep -v '^#' | grep . | cut -c1-160 | head -45 || true
-          done; [ $ok = ok ]
+          b() { realpath $(ls -t $PWD/target/$1/target/release/deps/$2-* | grep -v '\.d$' | head -1); }
+          for k in old new; do export H_$k=$(b $k zz_hover) P_$k=$(b $k zz_pick); done
+          # The project is made, and the cache filled, by the first.
+          (cd target/old/crates/ryucad-app; ZZ_ONLY=none ZZ_HITS=/dev/null ZZ_PARTS=10000 $P_old --ignored --nocapture | tail -3 | cut -c1-200)
+          n=0
+          for k in old new new old; do
+            n=$((n + 1)); h=H_$k; echo "== $k round $n $(date -u +%T)"
+            (cd target/$k/crates/ryucad-app; ZZ_ANSWERS=/tmp/answers.$k.$n timeout 1500 ${!h} --ignored --nocapture) > /tmp/out.$n 2>&1 && ok=ok || ok=FAILED
+            grep -E '^(HOVER|PHASES|ERRORS|LOAD first|thread|assertion)' /tmp/out.$n | cut -c1-330; echo "$k $n $ok"; [ $ok = ok ]
+          done
+          wc -l /tmp/answers.*; grep -vc None /tmp/answers.old.1
+          for a in new.2 new.3 old.4; do cmp /tmp/answers.old.1 /tmp/answers.$a && echo "ANSWERS old.1 $a THE SAME" || { echo "ANSWERS old.1 $a DIFFER"; diff /tmp/answers.old.1 /tmp/answers.$a | head -8 | cut -c1-300 || true; }; done
