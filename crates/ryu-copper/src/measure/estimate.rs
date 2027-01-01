@@ -185,6 +185,7 @@ pub fn estimate(a: &Body, b: &Body) -> Option<Distance> {
     Some(Distance {
         nm: round_nm(d),
         exact: false,
+        side: std::cmp::Ordering::Equal,
         bound: 0,
         a: round(p),
         b: round(q),

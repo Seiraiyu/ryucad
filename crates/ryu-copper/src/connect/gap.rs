@@ -201,7 +201,9 @@ impl<K: Ord + Hash + Clone + Send + Sync> Copper<K> {
             };
             return Some((*whole, *under, v));
         }
-        d.nm = d.nm.max(whole.nm - whole.bound);
+        if whole.nm - whole.bound > d.nm {
+            (d.nm, d.side) = (whole.nm - whole.bound, whole.side);
+        }
         Some((d, least, verdict))
     }
 }
