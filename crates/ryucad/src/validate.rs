@@ -147,6 +147,15 @@ fn shown(bytes: Option<&[u8]>) -> Option<Value> {
     Some(json_of(b).unwrap_or_else(|| Value::String(String::from_utf8_lossy(b).into_owned())))
 }
 
+/// A side's version of an unmerged file, as a conflict shows it: [`shown`],
+/// but an imported file, which may be many megabytes, by its hash.
+fn side_shown(path: &str, bytes: Option<&[u8]>) -> Option<Value> {
+    if crate::doc::import::is_import_path(path) {
+        return bytes.map(|b| json!({"blake3": blake3::hash(b).to_hex().to_string()}));
+    }
+    shown(bytes)
+}
+
 /// The conflicts in the working files' records.
 fn records(working: &crate::activity::Files) -> Vec<Value> {
     let mut out = Vec::new();
@@ -223,10 +232,6 @@ fn unmerged(
                 // An imported file is binary to Git: it merges neither by
                 // value nor as lines. Settled, it is either side's bytes.
                 _ if crate::doc::import::is_import_path(path) => {
-                    let hash = |b: &Option<Vec<u8>>| {
-                        b.as_ref()
-                            .map(|b| json!(blake3::hash(b).to_hex().to_string()))
-                    };
                     // Theirs taken is settled; ours looks as Git left it,
                     // so it stays a conflict until it is staged.
                     if file.is_some() && file == u.theirs && u.theirs != u.ours {
@@ -244,8 +249,8 @@ fn unmerged(
                         ),
                     );
                     for (k, side) in [("base", &u.base), ("ours", &u.ours), ("theirs", &u.theirs)] {
-                        if let Some(h) = hash(side) {
-                            x[k] = json!({"blake3": h});
+                        if let Some(h) = side_shown(path, side.as_deref()) {
+                            x[k] = h;
                         }
                     }
                     x["choices"] = json!(["ours", "theirs"]);
@@ -265,7 +270,7 @@ fn unmerged(
             }
         };
         for (k, side) in [("base", &u.base), ("ours", &u.ours), ("theirs", &u.theirs)] {
-            if let Some(s) = shown(side.as_deref()) {
+            if let Some(s) = side_shown(path, side.as_deref()) {
                 x[k] = s;
             }
         }
@@ -288,12 +293,12 @@ fn path_from(from: &str, to: &str) -> String {
 }
 
 /// The folders a side of the merge moved the project in `working` from
-/// ([`crate::git::moved_from`]).
+/// ([`crate::git::moved_from`]), and whether its ID says so.
 fn moved_from(
     repo: &Repo,
     state: &MergeState,
     working: &crate::activity::Files,
-) -> Result<Vec<String>> {
+) -> Result<(Vec<String>, bool)> {
     let manifest = working
         .get(crate::doc::project::MANIFEST)
         .and_then(|b| json_of(b));
@@ -341,8 +346,9 @@ fn where_it_was(
 /// project, so these have no choices: the change is made again in the
 /// project, and the file `git rm`ed. Listed until Git has it settled,
 /// whether or not the file is still there.
-fn left_behind(repo: &Repo, folders: &[String]) -> Result<Vec<Value>> {
+fn left_behind(repo: &Repo, folders: &[String], known: bool) -> Result<Vec<Value>> {
     let mut out = Vec::new();
+    let was = if known { "was" } else { "may have been" };
     for folder in folders {
         for (rel, u) in repo.unmerged_in(folder)? {
             if !crate::doc::project::project_file(&rel) {
@@ -365,14 +371,14 @@ fn left_behind(repo: &Repo, folders: &[String]) -> Result<Vec<Value>> {
                 concerns(&rel, ""),
                 "both",
                 format!(
-                    "{path} is in the folder this project was in before the merge, {what}, so the merge didn't bring that change here: make it in {rel}, then `git rm` {path}"
+                    "{path} is in the folder this project {was} in before the merge, {what}, so the merge didn't bring that change here: make it in {rel}, then `git rm` {path}"
                 ),
             );
             if let Some((by, _)) = by {
                 x["deleted_by"] = json!(by);
             }
             for (k, side) in [("base", &u.base), ("ours", &u.ours), ("theirs", &u.theirs)] {
-                if let Some(s) = shown(side.as_deref()) {
+                if let Some(s) = side_shown(&rel, side.as_deref()) {
                     x[k] = s;
                 }
             }
@@ -1526,12 +1532,12 @@ fn compute(session: &mut Session) -> Result<Value> {
     let sides = Sides { ours, theirs, base };
     session.learn_from_revisions();
     stage.step(|| "merged".into())?;
-    let folders = moved_from(&repo, &state, &working)?;
+    let (folders, known) = moved_from(&repo, &state, &working)?;
     let moved = where_it_was(&repo, &state, &folders)?;
     let moved = Some(&moved[..]);
     let mut found = findings(session, None, &working, &paths, staged, &sides, moved)?;
     drop(stage);
-    found.conflicts.extend(left_behind(&repo, &folders)?);
+    found.conflicts.extend(left_behind(&repo, &folders, known)?);
     found
         .conflicts
         .sort_by(|a, b| a["id"].as_str().cmp(&b["id"].as_str()));
