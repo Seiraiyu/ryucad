@@ -956,7 +956,7 @@ pub(crate) fn searched(
             (prior.as_ref().filter(|(b, _)| *b == pass.by_net)).map(|(_, p)| p),
         )?;
         prior = Some((pass.by_net, learnt));
-        needless.learn(pitch, &pass, guides.len());
+        needless.learn(pitch, &pass, &guides, &searched);
         expanded += searched.expanded;
         windows += searched.windows;
         last = pitch;
@@ -1545,7 +1545,7 @@ fn candidates(
             let (guides, searched, learnt) =
                 guides_of(session, &pass, k, pitch, known.map(|(_, p)| p))?;
             prior = Some((pass.by_net, learnt));
-            needless.learn(pitch, &pass, guides.len());
+            needless.learn(pitch, &pass, &guides, &searched);
             expanded += searched.expanded;
             windows += searched.windows;
             repairs += usize::from(pass.mode != ctx.mode);
@@ -1812,8 +1812,8 @@ pub(crate) fn pitches_of(session: &mut Session, ctx: &Ctx) -> Result<Vec<i64>> {
 /// without the rules that name a track or the hole, then by every rule. A
 /// guide's route is held to every rule either way, and the second asks only
 /// where nothing of the first passed. A cell blocked in the first is blocked
-/// in the second, so a first that found no guide needs no second
-/// ([`Needless`]).
+/// in the second, so a first that looked everywhere and found no
+/// guide needs no second ([`Needless`]).
 pub(crate) fn search_passes(session: &mut Session, ctx: &Ctx) -> Result<Vec<(i64, Ctx)>> {
     let mut out = Vec::new();
     let rules = session.board_check(&ctx.id)?.rules.has_hole_rules();
@@ -1849,9 +1849,17 @@ impl Needless {
         !pass.by_net && self.0.contains(&(pitch, pass.mode == Mode::Shove))
     }
 
-    /// What `pass` at `pitch` found.
-    fn learn(&mut self, pitch: i64, pass: &Ctx, guides: usize) {
-        if pass.by_net && guides == 0 {
+    /// What `pass` at `pitch` found. One that ran out of cells before it had
+    /// looked everywhere says nothing of the next, which has fewer to look at.
+    fn learn(
+        &mut self,
+        pitch: i64,
+        pass: &Ctx,
+        guides: &[ryu_route::search::Guide],
+        searched: &ryu_route::search::Searched,
+    ) {
+        let whole = searched.expanded <= ryu_route::search::SEARCH_EXPANSIONS;
+        if pass.by_net && guides.is_empty() && whole {
             self.0.push((pitch, pass.mode == Mode::Shove));
         }
     }
@@ -3276,5 +3284,55 @@ mod shortfall_tests {
             (s["short_nm"].clone(), s["had_nm"].clone()),
             (json!(10), json!(280))
         );
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A pass by the net's rules alone that found no guide spares the same
+    /// one by every rule, but not where it ran out of cells: with fewer open,
+    /// that one may still get there (review of #2865).
+    #[test]
+    fn a_search_that_ran_out_spares_no_later_one() {
+        use ryu_route::search::{SEARCH_EXPANSIONS, Searched};
+        let pass = |by_net, mode| Ctx {
+            id: Id::parse("b", "board").unwrap(),
+            net: "a".into(),
+            from: Point::new(0, 0),
+            to: Point::new(1_000_000, 0),
+            ends: vec![0],
+            layer: 0,
+            n: 2,
+            widths: vec![150_000; 2],
+            via: super::super::rules::ViaRule {
+                diameter_nm: 600_000,
+                drill_nm: 300_000,
+            },
+            corners: Corners::Deg45,
+            posture: Posture::Straight,
+            radius: 450_000,
+            mode,
+            prefix: None,
+            blind: false,
+            rule_layers: None,
+            search_layers: None,
+            sides: Vec::new(),
+            by_net,
+        };
+        let (net, every) = (pass(true, Mode::Shove), pass(false, Mode::Shove));
+        let of = |expanded| Searched {
+            expanded,
+            ..Searched::default()
+        };
+        let mut n = Needless::default();
+        n.learn(50_000, &net, &[], &of(SEARCH_EXPANSIONS + 1));
+        assert!(!n.has(50_000, &every));
+        n.learn(50_000, &net, &[], &of(SEARCH_EXPANSIONS));
+        assert!(n.has(50_000, &every));
+        // That pitch and mode alone, and never a first pass.
+        assert!(!n.has(100_000, &every) && !n.has(50_000, &net));
+        assert!(!n.has(50_000, &pass(false, Mode::Walkaround)));
     }
 }
