@@ -13,6 +13,7 @@ use crate::id::Id;
 use crate::netlist::Netlist;
 use crate::project::{Project, SELF};
 use crate::session::Session;
+use ryu_board::geom::Point;
 use ryu_copper::pi::Tap;
 use ryu_doc::units::Dim;
 use serde_json::{Value, json};
@@ -357,17 +358,159 @@ fn find_served(p: &Project, nl: &Netlist) -> Vec<Served> {
     out
 }
 
-/// The schematic's decoupling idioms ([`served`]'s decoupling pairs):
-/// each capacitor's occurrence, and the occurrence and pin number it
-/// serves, in the same instance of its block.
-fn decouplers(p: &Project, nl: &std::sync::Arc<Netlist>) -> Vec<(usize, usize, String)> {
+/// [`served`] as the board stands (#2787): the schematic shares a rail's
+/// decoupling capacitors out by name, so here they serve its pins again by
+/// where they are. Among the capacitors between the same two nets, two
+/// change pins where that leaves the worse of the two nearer
+/// ([`by_place`]); each pin the schematic gave one keeps one. Every other
+/// idiom, and a capacitor or pin with no pad placed, is as it was.
+pub(crate) fn placed(
+    served: &std::sync::Arc<Vec<Served>>,
+    s: &BoardShapes,
+) -> std::sync::Arc<Vec<Served>> {
+    use std::collections::{BTreeMap, HashMap};
+    let decoupling = |x: &&Served| x.kind == ryusch::layout::IdiomKind::Decoupling;
+    if served.iter().filter(decoupling).count() < 2 {
+        return served.clone();
+    }
+    let mut pads: HashMap<&str, Vec<&PadInfo>> = HashMap::new();
+    for x in served.iter().filter(decoupling) {
+        pads.entry(x.part.as_str()).or_default();
+        pads.entry(x.served.as_str()).or_default();
+    }
+    for p in s.pads.iter().filter(|p| p.hole.is_none()) {
+        if let Some(of) = pads.get_mut(p.occurrence.as_str()) {
+            of.push(p);
+        }
+    }
+    /// A rail's capacitors: each one's place in the list, its supply pad
+    /// and the pin it serves, and those pins by part and number.
+    #[derive(Default)]
+    struct Group<'a> {
+        caps: Vec<(usize, Point)>,
+        of: Vec<usize>,
+        pins: Vec<(&'a Served, Point)>,
+        at: BTreeMap<(&'a str, &'a str), usize>,
+    }
+    let mut groups: BTreeMap<(&str, &str), Group> = BTreeMap::new();
+    for (i, x) in served.iter().enumerate().filter(|(_, x)| decoupling(x)) {
+        let Some((number, names)) = &x.pin else {
+            continue;
+        };
+        let pin = (names.iter())
+            .flat_map(|n| pads[x.served.as_str()].iter().filter(move |p| &p.pad == n))
+            .find(|p| p.net.is_some());
+        let Some((pin, supply)) = pin.and_then(|p| Some((p, p.net.as_deref()?))) else {
+            continue;
+        };
+        let own = &pads[x.part.as_str()];
+        let on = own.iter().find(|p| p.net.as_deref() == Some(supply));
+        let other = (own.iter())
+            .filter_map(|p| p.net.as_deref())
+            .find(|n| *n != supply);
+        let (Some(on), Some(other)) = (on, other) else {
+            continue;
+        };
+        let g = groups.entry((supply, other)).or_default();
+        let k = *(g.at.entry((&x.served, number))).or_insert_with(|| {
+            g.pins.push((x, pin.at));
+            g.pins.len() - 1
+        });
+        g.caps.push((i, on.at));
+        g.of.push(k);
+    }
+    let mut out: Option<Vec<Served>> = None;
+    for mut g in groups.into_values() {
+        let caps: Vec<Point> = g.caps.iter().map(|c| c.1).collect();
+        let pins: Vec<Point> = g.pins.iter().map(|p| p.1).collect();
+        let was = g.of.clone();
+        by_place(&caps, &pins, &mut g.of);
+        for (k, (i, _)) in g.caps.iter().enumerate() {
+            if g.of[k] != was[k] {
+                let x = &mut out.get_or_insert_with(|| served.to_vec())[*i];
+                let to = g.pins[g.of[k]].0;
+                (x.served, x.pin) = (to.served.clone(), to.pin.clone());
+            }
+        }
+    }
+    match out {
+        None => served.clone(),
+        Some(mut v) => {
+            v.sort();
+            std::sync::Arc::new(v)
+        }
+    }
+}
+
+/// Which pin each capacitor serves (`of`, by index into `pins`), changed
+/// until no change helps: two trade pins where the further of them ends
+/// nearer (or as near, and the other nearer), and one that isn't its pin's
+/// only capacitor goes to a nearer pin. Each change lowers the distances
+/// taken furthest first, so it ends; taken in the capacitors' order, it is
+/// the same everywhere.
+fn by_place(caps: &[Point], pins: &[Point], of: &mut [usize]) {
+    // Squared; past 3 m apart is all one distance.
+    let d2 = |c: usize, p: usize| {
+        let ax = |a: i64, b: i64| a.abs_diff(b).min(3_000_000_000).pow(2);
+        ax(caps[c].x, pins[p].x) + ax(caps[c].y, pins[p].y)
+    };
+    let mut on: Vec<Vec<usize>> = vec![Vec::new(); pins.len()];
+    for (c, p) in of.iter().enumerate() {
+        on[*p].push(c);
+    }
+    loop {
+        let mut changed = false;
+        for c in 0..caps.len() {
+            // Only a nearer pin can be worth a change that helps this one;
+            // a change that helps the other is found from the other.
+            let mut now = d2(c, of[c]);
+            for to in 0..pins.len() {
+                let there = d2(c, to);
+                if there >= now {
+                    continue;
+                }
+                let from = of[c];
+                let spare = on[from].len() > 1;
+                let trade = (on[to].iter().copied()).find(|o| {
+                    let (theirs, after) = (d2(*o, to), d2(*o, from));
+                    (there.max(after), there.min(after)) < (now.max(theirs), now.min(theirs))
+                });
+                if !spare && trade.is_none() {
+                    continue;
+                }
+                on[from].retain(|x| *x != c);
+                if let (false, Some(o)) = (spare, trade) {
+                    on[to].retain(|x| *x != o);
+                    on[from].push(o);
+                    of[o] = from;
+                }
+                on[to].push(c);
+                of[c] = to;
+                now = there;
+                changed = true;
+            }
+        }
+        if !changed {
+            return;
+        }
+    }
+}
+
+/// The schematic's decoupling idioms ([`served`]'s decoupling pairs, as
+/// [`placed`] on the board): each capacitor's occurrence, and the
+/// occurrence and pin number it serves.
+fn decouplers(
+    p: &Project,
+    s: &BoardShapes,
+    nl: &std::sync::Arc<Netlist>,
+) -> Vec<(usize, usize, String)> {
     let at: std::collections::BTreeMap<String, usize> = nl
         .occurrences
         .iter()
         .enumerate()
         .map(|(i, o)| (super::occ::local(&nl.design, &o.reference), i))
         .collect();
-    let mut out: Vec<(usize, usize, String)> = served(p, nl)
+    let mut out: Vec<(usize, usize, String)> = placed(&served(p, nl), s)
         .iter()
         .filter(|s| s.kind == ryusch::layout::IdiomKind::Decoupling)
         .filter_map(|s| {
@@ -407,7 +550,7 @@ fn decoupling(
             })
     };
     let name_of = |index: usize| nl.nets.get(index).map_or(String::new(), |x| x.name.clone());
-    for (ci, si, number) in decouplers(p, nl) {
+    for (ci, si, number) in decouplers(p, s, nl) {
         let (cap, served) = (&nl.occurrences[ci], &nl.occurrences[si]);
         let (Some(refdes), Some(sref)) = (&cap.refdes, &served.refdes) else {
             continue;
@@ -715,4 +858,116 @@ fn rail_files(run: &pi::RailRun) -> Result<Vec<Value>> {
         out.push(json!({"name": format!("pi-{name}.L{layer}.svg"), "text": svg}));
     }
     Ok(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use ryusch::layout::IdiomKind;
+    use std::sync::Arc;
+
+    const MM: i64 = 1_000_000;
+
+    fn serves(kind: IdiomKind, part: &str, served: &str, pin: &str) -> Served {
+        Served {
+            kind,
+            part: part.into(),
+            served: served.into(),
+            pin: Some((pin.into(), vec![pin.into()])),
+        }
+    }
+
+    fn who(v: &[Served]) -> Vec<String> {
+        (v.iter())
+            .map(|s| format!("{} {}/{}", s.part, s.served, s.pin.as_ref().unwrap().0))
+            .collect()
+    }
+
+    /// #2787: a buffer, a regulator and a capacitor beside each on one
+    /// rail, which the schematic pairs by name, each with the far part.
+    /// Where they stand pairs them rightly; capacitors of other nets, other
+    /// idioms and parts not placed keep what the schematic said.
+    #[test]
+    fn capacitors_serve_the_pins_they_stand_by() {
+        let d = IdiomKind::Decoupling;
+        let mut s = crate::board::testing::board(40 * MM, 20 * MM);
+        let size = (400_000, 400_000);
+        let mut two = |occ: &str, x: i64, pins: [&str; 2], nets: [&str; 2]| {
+            for (k, (pin, net)) in pins.into_iter().zip(nets).enumerate() {
+                let at = (x * MM, (5 + k as i64) * MM);
+                s.smd(occ, pin, at, size, Some(net));
+            }
+        };
+        two("u2", 30, ["14", "7"], ["v5", "gnd"]);
+        two("u3", 5, ["1", "2"], ["v5", "gnd"]);
+        two("c1", 6, ["1", "2"], ["v5", "gnd"]);
+        two("c5", 29, ["2", "1"], ["v5", "gnd"]);
+        // Nearer u2 than any, and between v5 and another net.
+        two("c6", 31, ["1", "2"], ["v5", "agnd"]);
+        two("r1", 31, ["1", "2"], ["v5", "gnd"]);
+        let list = Arc::new(vec![
+            serves(d, "c1", "u2", "14"),
+            serves(d, "c5", "u3", "1"),
+            serves(d, "c6", "u3", "1"),
+            serves(d, "c9", "u2", "14"),
+            serves(IdiomKind::PullUp, "r1", "u3", "1"),
+        ]);
+        let now = placed(&list, &s);
+        assert_eq!(
+            who(&now),
+            ["c1 u3/1", "c5 u2/14", "c6 u3/1", "c9 u2/14", "r1 u3/1"]
+        );
+        // Settled, it is left alone.
+        assert!(Arc::ptr_eq(&placed(&now, &s), &now));
+        // Moved past each other, they change back.
+        for p in s.pads.iter_mut().filter(|p| p.occurrence.starts_with('c')) {
+            p.at.x = 35 * MM - p.at.x;
+        }
+        assert_eq!(placed(&now, &s), list);
+    }
+
+    /// Whatever was given and wherever things are: every pin that had a
+    /// capacitor has one, and no two capacitors would do better traded.
+    #[test]
+    fn no_trade_is_left_that_helps() {
+        let mut state = 11u64;
+        let mut next = |n: i64| {
+            state = (state.wrapping_mul(6_364_136_223_846_793_005)).wrapping_add(1);
+            ((state >> 33) as i64).rem_euclid(n)
+        };
+        let mut moved = 0;
+        for case in 0..200 {
+            let pins = 1 + next(12) as usize;
+            let caps = pins + next(6) as usize;
+            // A coarse grid, so many distances are equal.
+            let mut at = |n: usize| -> Vec<Point> {
+                (0..n)
+                    .map(|_| Point::new(next(20) * MM, next(20) * MM))
+                    .collect()
+            };
+            let (c, p) = (at(caps), at(pins));
+            let was: Vec<usize> = (0..caps).map(|i| i % pins).collect();
+            let mut of = was.clone();
+            by_place(&c, &p, &mut of);
+            moved += usize::from(of != was);
+            let d = |i: usize, k: usize| {
+                (c[i].x - p[k].x).pow(2) as u64 + (c[i].y - p[k].y).pow(2) as u64
+            };
+            let on = |k: usize| of.iter().filter(|x| **x == k).count();
+            assert!((0..pins).all(|k| on(k) > 0), "{case}");
+            let worst = |of: &[usize]| (0..caps).map(|i| d(i, of[i])).max();
+            assert!(worst(&of) <= worst(&was), "{case}");
+            for i in 0..caps {
+                for j in 0..i {
+                    let now = d(i, of[i]).max(d(j, of[j]));
+                    let traded = d(i, of[j]).max(d(j, of[i]));
+                    assert!(now <= traded, "{case}: {i} and {j}");
+                }
+                if on(of[i]) > 1 {
+                    assert!((0..pins).all(|k| d(i, k) >= d(i, of[i])), "{case}: {i}");
+                }
+            }
+        }
+        assert!(moved > 100, "{moved}");
+    }
 }

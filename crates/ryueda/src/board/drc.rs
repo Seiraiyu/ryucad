@@ -8523,7 +8523,7 @@ fn check_by(
         lint,
         // An edit given no last reading is judged against an empty one.
         read: super::lint::read::Compared::with(dirty_set.map(|_| read.unwrap_or_default())),
-        served: super::picmd::served(p, &netlist),
+        served: super::picmd::placed(&super::picmd::served(p, &netlist), &shapes),
         rails: super::picmd::resolved(p, &shapes, &netlist, &file.design, &rules),
         grounds: super::lint::planes::grounds(p, &file.design, &netlist),
         marks: super::document::marks::of_design(p, &netlist, &occs),
