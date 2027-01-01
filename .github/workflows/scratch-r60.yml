@@ -1,0 +1,41 @@
+name: scratch check
+on:
+  push:
+    branches: ['cox/scratch-r60p-*']
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+jobs:
+  checks:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - run: cargo clippy -p ryusketch -p ryumate --all-targets -- -D warnings
+      - run: cargo test -p ryusketch -p ryumate
+      - run: cargo test -p ryusketch -p ryumate --release
+      - run: cargo test -p ryucad --release --test determinism
+  timed:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    strategy:
+      fail-fast: false
+      matrix:
+        side: [main, panels]
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ matrix.side == 'main' && '6ef944ebc5ded842efaae44b4df078973c1e7f50' || '9d79b459967b1bad552656862cfb16fe3ceb289f' }}
+          path: it
+      - run: cd it && rustup toolchain install
+      - run: cp crates/ryumate/benches/solve.rs it/crates/ryumate/benches/solve.rs && cat scratch-e2e.rs >> it/crates/ryucad/tests/fastener_bar.rs
+      - run: lscpu | grep -E 'Model name|^CPU\(s\)'
+      - run: cd it && cargo bench -p ryumate -- a_bolt_moves
+      - run: cd it && cargo bench -p ryumate -- chain
+      - run: cd it && cargo test -p ryucad --release --test fastener_bar scratch_2729 -- --nocapture
