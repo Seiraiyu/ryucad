@@ -1,0 +1,47 @@
+name: scratch-wf-brief-truncated
+on:
+  push:
+    branches: [scratch-wf-brief-truncated]
+permissions:
+  contents: read
+env:
+  CARGO_INCREMENTAL: 0
+  RYUEDA_REQUIRE_GPU: 1
+  CARGO_TERM_COLOR: never
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo fmt --all --check
+      - run: cargo clippy -p ryu-doc -p ryueda -p ryueda-app --all-targets -- -D warnings
+  tests:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    strategy:
+      fail-fast: false
+      matrix:
+        part:
+          - -p ryu-doc -p ryueda --lib --bins
+          - -p ryueda --test cli
+          - -p ryueda --test determinism --test skills --test pdm --test writes --test live --test merge --test review --test git --test design_review --test schematic_corpus --test document_corpus
+          - -p ryueda-app --lib --bins --test documents --test window
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: sh scripts/apt-install.sh mesa-vulkan-drivers
+      - run: cargo build -p ryueda --bin ryueda
+      - run: cargo test --no-fail-fast ${{ matrix.part }}
+      - if: contains(matrix.part, 'ryu-doc')
+        run: cargo test --no-fail-fast -p ryu-doc
+  before:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - run: rustup toolchain install
+      - run: git checkout 9bb86299c -- crates/ryueda/src && cargo build -p ryueda --bin ryueda && cargo test -p ryueda --test cli --no-run
+      - run: "! cargo test -p ryueda --test cli every_answer_the_cap_cuts_says_so"
