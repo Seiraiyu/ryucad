@@ -964,7 +964,6 @@ mod tests {
                 corners: &[],
                 periods: [None, None],
                 tree: None,
-                tested: &Cell::new(0),
                 pinch: &Within(1e-7),
             };
             rays.first_crossing(Point2::new(-0.5, 0.5), Point2::new(0.5, 0.5))
