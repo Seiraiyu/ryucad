@@ -1,0 +1,16 @@
+name: review probe
+on: {push: {branches: [scratch/review-2782-probe]}}
+permissions: {contents: read}
+jobs:
+  app:
+    runs-on: ubuntu-latest
+    timeout-minutes: 90
+    steps:
+      - uses: actions/checkout@v4
+        with: {fetch-depth: 0}
+      - shell: bash
+        run: |
+          set -e; cp rv/app.py /tmp/app.py
+          git checkout -q -f 1db0cf2a66c251b191cf60a9a17c6d58b671e5a3; cargo build -p ryucad; cp target/debug/ryucad /tmp/main
+          git fetch -q origin b7175fd4915c0f6d46abaec57ac53e8d9e7cc5b4; git checkout -q -f b7175fd4915c0f6d46abaec57ac53e8d9e7cc5b4; cargo build -p ryucad; cp target/debug/ryucad /tmp/pr
+          sha256sum /tmp/main /tmp/pr; python3 -u /tmp/app.py /tmp/main /tmp/pr crates/ryucad/tests/corpus
