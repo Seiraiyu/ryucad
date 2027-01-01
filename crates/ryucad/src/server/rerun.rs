@@ -8,13 +8,12 @@ use crate::activity::{self, FileChange, Files};
 use crate::doc::annotation::ANNOTATIONS;
 use crate::doc::measure::MEASURES;
 use crate::doc::project::{MANIFEST, RELEASES};
-use crate::error::{Code, Error, Result};
+use crate::error::Result;
 use crate::session::Session;
 use ryu_doc::source;
-use std::path::{Path, PathBuf};
-
-/// How many times a request is tried before it gives up.
-pub(super) const TRIES: u32 = 3;
+use ryu_session::rerun::{self, Did, Twice};
+pub(super) use ryu_session::rerun::{TRIES, conflict};
+use std::path::PathBuf;
 
 /// Runs every write twice, the first time taken back,
 /// and panics unless both do the same: what makes running one again safe
@@ -50,33 +49,9 @@ pub(super) fn expect(session: &Session) {
     source::expect_under(session.root(), session.files(), crate::session::tracks);
 }
 
-/// What the first of two tries did, where every write is run twice.
-pub(super) struct Check {
-    method: String,
-    twice: bool,
-    first: Option<Did>,
-}
-
-/// What a try answered, and the files it changed.
-struct Did {
-    code: Option<Code>,
-    files: Vec<FileChange>,
-}
-
-impl Did {
-    fn shown(&self) -> (Option<Code>, Vec<(String, String)>) {
-        (self.code, self.files.iter().map(shown).collect())
-    }
-}
-
-impl Check {
-    pub(super) fn new(method: &str, writes: bool) -> Check {
-        Check {
-            method: method.to_owned(),
-            twice: writes && twice(),
-            first: None,
-        }
-    }
+/// Runs `method` twice where that is asked for.
+pub(super) fn check(method: &str, writes: bool) -> Twice {
+    Twice::new(method, writes && twice())
 }
 
 fn twice() -> bool {
@@ -84,46 +59,36 @@ fn twice() -> bool {
     if tests::TWICE.get() {
         return true;
     }
-    std::env::var_os(CHECK_TWICE).is_some_and(|v| v == "1")
+    rerun::asked(CHECK_TWICE)
 }
 
 /// Whether the try is to be taken back: `Some` with the file it met
 /// changed, or with none for the first of two.
 pub(super) fn changed(
     session: &mut Session,
-    check: &mut Check,
+    check: &mut Twice,
+    method: &str,
     before: &Files,
     result: &Result<Answer>,
 ) -> Option<Option<PathBuf>> {
-    if let Some(path) = source::changed_under(session.root()) {
-        // The next try starts from other files.
-        check.first = None;
-        return Some(Some(path));
-    }
-    if !check.twice {
+    if check.on() && method == TAGS_ONLY {
+        let files = activity::diff(before, &session.files());
+        assert!(files.is_empty(), "{TAGS_ONLY} writes project files");
         return None;
     }
-    let did = Did {
+    let met = check.met(session.root(), || Did {
         code: result.as_ref().err().map(|e| e.code),
-        files: activity::diff(before, &session.files()),
-    };
-    if check.method == TAGS_ONLY {
-        assert!(did.files.is_empty(), "{TAGS_ONLY} writes project files");
-        return None;
+        files: activity::diff(before, &session.files())
+            .iter()
+            .map(shown)
+            .collect(),
+    });
+    #[cfg(test)]
+    if met == Some(None) {
+        let files = activity::diff(before, &session.files());
+        tests::ABANDONED.with_borrow_mut(|a| a.extend(files));
     }
-    let Some(first) = &check.first else {
-        #[cfg(test)]
-        tests::ABANDONED.with_borrow_mut(|a| a.extend(did.files.iter().cloned()));
-        check.first = Some(did);
-        return Some(None);
-    };
-    assert_eq!(
-        first.shown(),
-        did.shown(),
-        "{} run again doesn't do what it did (#2747)",
-        check.method
-    );
-    None
+    met
 }
 
 /// Takes back what the try wrote, reads the files again, and gives what
@@ -144,24 +109,12 @@ pub(super) fn take_back(
         .collect())
 }
 
-/// The answer once every try met a change.
-pub(super) fn conflict(root: &Path, path: &Path) -> Error {
-    let file = source::relative(root, path);
-    Error::new(
-        Code::Conflict,
-        format!(
-            "Changed since you read it: {file}. Each of {TRIES} tries found it, or another file, saved meanwhile, so what was saved is kept and nothing of this request is. Ask again once nobody is saving the project's files"
-        ),
-    )
-    .with("path", file)
-    .with("tries", TRIES)
-}
-
 #[cfg(test)]
 pub(super) mod tests {
     use super::*;
     use crate::activity::EntryKind;
     use crate::annotation::propose::tests::{on_disk, proposable_requests, twin};
+    use crate::error::Code;
     use crate::live::Live;
     use crate::notify::Topic;
     use crate::testing::{call, call_live};
