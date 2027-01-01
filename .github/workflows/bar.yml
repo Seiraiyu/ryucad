@@ -1,0 +1,17 @@
+name: Scratch 2930 on 0.4
+on:
+  push:
+    branches: [scratch/ryueda-29-2930-0.4]
+permissions:
+  contents: read
+jobs:
+  props:
+    runs-on: ubuntu-latest
+    timeout-minutes: 120
+    steps:
+      - uses: actions/checkout@v4
+      - run: rustup toolchain install
+      - run: cargo test -p ryu-copper --release --test connect_props
+      - run: cargo test -p ryueda --release --lib -- board::live
+        env: {RYUEDA_SEEDS: "300"}
+      - run: cargo test -p ryueda --release --test board_props --test determinism
