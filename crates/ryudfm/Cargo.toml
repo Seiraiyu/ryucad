@@ -35,6 +35,8 @@ testing = ["ryu-board/testing"]
 [dev-dependencies]
 assert_cmd = "2"
 divan = "0.1"
+ryu-doc = { path = "../ryu-doc", features = ["testing"] }
+ryu-session = { path = "../ryu-session", features = ["testing"] }
 ryudfm = { path = ".", features = ["testing"] }
 sha2 = "0.11"
 tempfile = "3"
