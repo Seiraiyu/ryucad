@@ -546,6 +546,7 @@ pub fn run(session: &mut Session, board: &str, only: Option<&str>, files: bool) 
     let p = session.project();
     let b = crate::board::cmd::find(p, board)?;
     let bid = b.id.clone();
+    crate::board::cmd::refuse_unreadable(p, b)?;
     let ids: Vec<Id> = match only {
         Some(c) => vec![find(p, board, c)?.1],
         None => b.channels.keys().cloned().collect(),
