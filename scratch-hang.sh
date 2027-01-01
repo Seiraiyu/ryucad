@@ -1,20 +1,8 @@
 #!/bin/bash
-# one <side> <name>: first_frame over the kept project; stacks if it hangs.
-side=$1; parts=$2; D=/tmp/w; mkdir -p $D/keep-$side /tmp/o
-export RYUCAD_TEST_PREBUILT=1 RYUCAD_SCALE_PARTS=$parts RYUCAD_SCALE_KEEP=$D/keep-$side RYUCAD_TEST_TIMING=1
-one() {
-  echo "=== $side $parts $1 $(date -u +%T); daemons before: $(pgrep -fc 'release/ryucad' )"; pgrep -fa 'release/ryucad'
-  $D/$side/release/deps/first_frame --ignored --nocapture --test-threads=1 > /tmp/o/$1 2>&1 &
-  p=$!; for i in $(seq $2); do sleep 1; kill -0 $p 2>/dev/null || break; done
-  if kill -0 $p 2>/dev/null; then
-    echo "HANG $side $parts $1"; cat /tmp/o/$1 | cut -c1-300; pgrep -fa 'release/ryucad'; sudo ss -xp | grep ryucad | head -40
-    for q in $p $(pgrep -f 'release/ryucad'); do echo "--- stacks of $q $(tr '\0' ' ' </proc/$q/cmdline)"; sudo gdb -p $q -batch -ex "thread apply all bt 25" 2>/dev/null | grep -E "^Thread|^#" | cut -c1-200 | head -400; done
-    find $D/keep-$side /home/runner/work -name '*.log' -newer /tmp/o/$1 2>/dev/null | head; kill $p
-  else echo "ok $side $parts $1 after $i s"; grep -E "in [0-9.]+ s|kept" /tmp/o/$1 | cut -c1-200; fi
-}
-one cold 400
-one straight-after 150
-one straight-after-2 150
-sleep 130
-one alone 150
-one straight-after-3 150
+# Both sides in turn on one machine, one daemon at a time: each test opens twice.
+D=/tmp/w; export RYUCAD_TEST_PREBUILT=1 RYUCAD_SCALE_PARTS=10000 RAYON_NUM_THREADS=4
+grep -m1 "model name" /proc/cpuinfo
+quiet() { pkill -f 'release/ryucad' ; for i in $(seq 30); do pgrep -f 'release/ryucad' >/dev/null || return; sleep 1; done; echo "a daemon stayed"; }
+run() { quiet; RYUCAD_SCALE_KEEP=$D/keep-$1 timeout 900 $D/$1/release/deps/first_frame the_first --ignored --nocapture 2>/dev/null | grep "report in" | sed "s/^/$1 $2: /"; }
+for s in main branch; do run $s cold; done
+for k in 1 2 3 4 5 6; do if [ $((k%2)) = 1 ]; then run main $k; run branch $k; else run branch $k; run main $k; fi; done

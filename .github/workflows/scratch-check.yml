@@ -9,22 +9,19 @@ concurrency:
   group: scratch-r60c
   cancel-in-progress: true
 jobs:
-  hang:
+  turns:
     strategy:
       fail-fast: false
       matrix:
-        side: [branch, main]
-        parts: [1000, 10000]
+        machine: [1, 2]
     runs-on: ubuntu-22.04
-    timeout-minutes: 45
+    timeout-minutes: 60
     steps:
       - uses: actions/checkout@v4
-      - run: sudo apt-get update -q && sudo apt-get install -y -q gdb
       - uses: actions/download-artifact@v4
         with:
-          name: ${{ matrix.side }}
           run-id: 53067472575
           github-token: ${{ github.token }}
           path: /tmp/dl
-      - run: mkdir -p /tmp/w/${{ matrix.side }} target/tmp && tar xzf /tmp/dl/${{ matrix.side }}.tgz -C /tmp/w/${{ matrix.side }}
-      - run: bash scratch-hang.sh ${{ matrix.side }} ${{ matrix.parts }}
+      - run: mkdir -p target/tmp /tmp/w/main /tmp/w/branch && for s in main branch; do tar xzf /tmp/dl/$s/$s.tgz -C /tmp/w/$s; done
+      - run: bash scratch-hang.sh
