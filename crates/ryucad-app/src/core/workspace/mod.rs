@@ -428,6 +428,11 @@ impl Workspace {
     /// starts loading it.
     pub fn open(root: &Path, daemon: &Daemon, name: &str, wake: Wake) -> Result<Workspace> {
         let link = Link::open(root, daemon, name, wake.clone())?;
+        Ok(Workspace::with_link(root, daemon, name, wake, link))
+    }
+
+    /// [`Workspace::open`] on a link already made.
+    fn with_link(root: &Path, daemon: &Daemon, name: &str, wake: Wake, link: Link) -> Workspace {
         let mut people = People::default();
         people.reset(&link.session["participants"]);
         let mut ws = Workspace {
@@ -477,7 +482,7 @@ impl Workspace {
         };
         ws.opening.found = ws.myself().and_then(|m| m.focus.clone());
         ws.load();
-        Ok(ws)
+        ws
     }
 
     /// Asks for everything again: on opening, and after `resync`.
@@ -1262,16 +1267,6 @@ impl Workspace {
         if s.part_list {
             self.send(Request::PartList {}, Route::Model(model::Asked::Parts));
         }
-        // Who uses what, for the strip: first once something is drawn, so
-        // the window's first picture waits for nothing, then whenever it
-        // moved.
-        let first = !self.opening.asked_uses
-            && !self.model.listed.is_empty()
-            && (self.model.drawn().next().is_some() || self.idle());
-        if first || (s.uses && self.opening.asked_uses) {
-            self.opening.asked_uses = true;
-            self.send(Request::PartUses {}, Route::Model(model::Asked::Uses));
-        }
         if s.pdm_config {
             self.send(Request::PdmConfig {}, Route::Pdm(pdm::Asked::PdmConfig));
         }
@@ -1319,6 +1314,17 @@ impl Workspace {
         }
         if s.drawn {
             self.read_drawn();
+        }
+        // Who uses what, for the strip, after everything else: first once
+        // something is drawn or nothing is waited for, a report just asked
+        // for included, so the window's first picture doesn't wait for it;
+        // then whenever it moved.
+        let first = !self.opening.asked_uses
+            && !self.model.listed.is_empty()
+            && (self.model.drawn().next().is_some() || self.idle());
+        if first || (s.uses && self.opening.asked_uses) {
+            self.opening.asked_uses = true;
+            self.send(Request::PartUses {}, Route::Model(model::Asked::Uses));
         }
     }
 
