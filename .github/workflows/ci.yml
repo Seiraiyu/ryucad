@@ -189,7 +189,7 @@ jobs:
     # The rest leaves out what the kernel half names, so a new crate is in
     # one of them always. gate-test-list.py checks that no crate is in
     # both, and that each is built with the features it has in the whole
-    # workspace (the kernel half names two). Windows has the same halves.
+    # workspace (the kernel half names two). Windows splits its own way.
     name: build (ubuntu-latest, ${{ matrix.half }})
     needs: changes
     if: ${{ !cancelled() && needs.changes.outputs.full != 'false' }}
@@ -437,8 +437,11 @@ jobs:
           if-no-files-found: ignore
 
   build-windows:
-    # Windows' one build (ryucad 51.A), in Linux's two halves: its unit
-    # tests and golden hashes, archived for the test slices. Before, each
+    # Windows' one build (ryucad 51.A), in two halves: its unit tests and
+    # golden hashes, archived for the test slices. ryudfm and ryuplm are in
+    # the kernel half here, unlike Linux's: beside ryueda they made the rest
+    # 31 to 34 min and left the kernel half at 9 to 16, and no test starts
+    # before both are built; moved, they took 19.5 and 21. Before, each
     # slice built the same code, and the slowest of three builds (26-43 min) set the run's
     # time. Linked with rust-lld (env, above).
     name: build (windows-latest, ${{ matrix.half }})
@@ -448,8 +451,8 @@ jobs:
       fail-fast: false
       matrix:
         include:
-          - { half: kernel, tests: "-p ryucad -p ryucad-app -p ryufield -p ryuformats -p ryukei -p ryukei-bench -p ryukei-testkit -p ryumate -p ryumfg -p ryusketch -p ryustep -p step-hunt --features ryupdm/schema --features ryueda-parts/testing" }
-          - { half: rest, tests: "--workspace --exclude ryucad --exclude ryucad-app --exclude ryufield --exclude ryuformats --exclude ryukei --exclude ryukei-bench --exclude ryukei-testkit --exclude ryumate --exclude ryumfg --exclude ryusketch --exclude ryustep --exclude step-hunt" }
+          - { half: kernel, tests: "-p ryucad -p ryucad-app -p ryufield -p ryuformats -p ryukei -p ryukei-bench -p ryukei-testkit -p ryumate -p ryumfg -p ryusketch -p ryustep -p step-hunt -p ryudfm -p ryuplm -p ryuplm-app --features ryupdm/schema --features ryueda-parts/testing" }
+          - { half: rest, tests: "--workspace --exclude ryucad --exclude ryucad-app --exclude ryufield --exclude ryuformats --exclude ryukei --exclude ryukei-bench --exclude ryukei-testkit --exclude ryumate --exclude ryumfg --exclude ryusketch --exclude ryustep --exclude step-hunt --exclude ryudfm --exclude ryuplm --exclude ryuplm-app" }
     runs-on: windows-latest
     # The compile alone took 25 to 42 min on 14 PRs in one day (a cache holds
     # no crate of the workspace), and past 60 once.
