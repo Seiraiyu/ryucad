@@ -12,6 +12,7 @@ use crate::units::Unit;
 use crate::{Plm, activity};
 use ryu_session::activity::EntryKind;
 use ryu_session::live::{self, Live, SelectMode};
+use ryu_session::stopped::{self, Stopped};
 use serde_json::{Value, json};
 use std::path::Path;
 
@@ -91,16 +92,18 @@ pub fn handle_safely(
 ) -> Result<Answer> {
     // A daemon's session lives on: file events narrow its checks.
     let watch = live.is_some();
-    guarded(slot, root, watch, |s| answer(s, live, me, req))
+    let mut live = live;
+    let asked = req.mutates().then(|| (req.method(), req.params()));
+    guarded(slot, root, watch, |s| {
+        answer(s, live.as_deref_mut(), me, req)
+    })
+    .unwrap_or_else(|s| Err(s.answer(live, me, asked)))
 }
 
-fn guarded<T>(
-    slot: &mut Option<Session>,
-    root: &Path,
-    watch: bool,
-    f: impl FnOnce(&mut Session) -> Result<T>,
-) -> Result<T> {
-    let session = match slot {
+/// The session in `slot`, opened when there is none; a daemon's (`watch`)
+/// with its watch.
+fn opened<'a>(slot: &'a mut Option<Session>, root: &Path, watch: bool) -> Result<&'a mut Session> {
+    Ok(match slot {
         Some(s) => s,
         None => {
             let mut s = Session::open(root)?;
@@ -115,19 +118,23 @@ fn guarded<T>(
             s.opened_now();
             s
         }
+    })
+}
+
+/// What `f` gives, or how it panicked: `slot` is then empty, so the next
+/// request starts again from the files.
+fn guarded<T>(
+    slot: &mut Option<Session>,
+    root: &Path,
+    watch: bool,
+    f: impl FnOnce(&mut Session) -> Result<T>,
+) -> std::result::Result<Result<T>, Box<Stopped>> {
+    let session = match opened(slot, root, watch) {
+        Ok(s) => s,
+        Err(e) => return Ok(Err(e)),
     };
-    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| f(session))) {
-        Ok(r) => r,
-        Err(panic) => {
-            *slot = None;
-            let msg = panic
-                .downcast_ref::<&str>()
-                .map(|s| s.to_string())
-                .or_else(|| panic.downcast_ref::<String>().cloned())
-                .unwrap_or_else(|| "unknown panic".to_owned());
-            Err(Error::new(Code::Internal, format!("internal error: {msg}")).with("panic", msg))
-        }
-    }
+    let at = session.root().to_path_buf();
+    stopped::caught(&at, || f(session)).inspect_err(|_| *slot = None)
 }
 
 /// Answers one request against `session`, after bringing it up to date
@@ -1373,6 +1380,45 @@ pub(crate) mod tests {
             live.seen.revisions.is_none(),
             "nobody watches: nothing kept"
         );
+    }
+
+    /// #2662: a write that panics between two files says which it wrote,
+    /// one after another and on threads alike.
+    #[test]
+    fn a_write_stopped_partway_names_its_files() {
+        for n in [3, 70] {
+            let (_d, root) = catalogue();
+            for i in 0..n {
+                create(&root, &format!("A-{i}"));
+            }
+            let mut slot = Some(Session::open(&root).unwrap());
+            let files = slot.as_ref().unwrap().files();
+            let items = files.iter().filter(|(p, _)| p.starts_with("items/"));
+            let mut writes = crate::write::Writes(Vec::new());
+            for (p, b) in items {
+                let mut v: Value = serde_json::from_slice(b).unwrap();
+                v["name"] = json!("Renamed");
+                let text = crate::canonical::to_string(&v);
+                writes.0.push((p.clone(), Some(text)));
+            }
+            assert_eq!(writes.0.len(), n);
+            let first = writes.0[0].0.clone();
+            let at = first.split('/').fold(root.clone(), |p, s| p.join(s));
+            ryu_doc::testing::panic_after_writing(&at);
+            let stopped = guarded(&mut slot, &root, false, |s| {
+                crate::write::commit(s, "a test", writes)
+            });
+            let e = stopped.expect_err("it stops partway");
+            let e = e.answer(None::<&mut Live<Plm>>, None, None);
+            let names = |k: &str| e.details[k].as_array().unwrap().clone();
+            let (written, unwritten) = (names("written"), names("unwritten"));
+            assert!(written.contains(&json!(first)), "{written:?}");
+            assert!(!unwritten.is_empty() && !unwritten.contains(&json!(first)));
+            assert_eq!(written.len() + unwritten.len(), n);
+            assert!(e.message.contains("stopped after writing"), "{}", e.message);
+            assert!(e.message.contains("`git restore <file>`"), "{}", e.message);
+            assert!(slot.is_none());
+        }
     }
 
     #[test]

@@ -6,10 +6,11 @@
 //! nothing here needs a thread. A 401 is gix's authentication error, so
 //! gix asks Git's credential helpers and tries again.
 
+use super::headers::{Extra, Header, redirected};
 use gix::bstr::BString;
 use gix::protocol::transport::client::AuthenticationRequired;
 use gix::protocol::transport::client::blocking_io::http::{
-    GetResponse, Http, Options, PostBodyDataKind, PostResponse,
+    GetResponse, Http, PostBodyDataKind, PostResponse,
 };
 use std::io::{self, BufReader, Read, Write};
 use std::sync::{Arc, Mutex};
@@ -18,8 +19,9 @@ use std::time::Duration;
 /// An HTTP client for gix's transport.
 pub struct Ureq {
     agent: ureq::Agent,
-    /// `http.extraHeader` lines from Git's configuration.
-    extra: Vec<String>,
+    /// What Git's configuration has sent with each request to the
+    /// repository's own server (`http.extraHeader`, #2689).
+    extra: Option<Arc<Extra>>,
     /// The base URL a redirect moved the repository to.
     base: Arc<Mutex<Option<String>>>,
 }
@@ -50,9 +52,15 @@ impl Ureq {
             .into();
         Ureq {
             agent,
-            extra: Vec::new(),
+            extra: None,
             base: Arc::new(Mutex::new(None)),
         }
+    }
+
+    /// This client, sending `extra` too.
+    pub fn with_headers(mut self, extra: Option<Extra>) -> Ureq {
+        self.extra = extra.map(Arc::new);
+        self
     }
 }
 
@@ -63,7 +71,9 @@ struct Call {
     /// What follows the base URL in `url`, so a redirected base can be
     /// read off the final URL.
     tail: String,
-    headers: Vec<String>,
+    headers: Vec<Header>,
+    /// Sent too, to their own server alone.
+    extra: Option<Arc<Extra>>,
     /// The body to post; `None` for a `GET`.
     post: Option<Vec<u8>>,
     base: Arc<Mutex<Option<String>>>,
@@ -88,29 +98,8 @@ impl Call {
             Some(b) => format!("{b}{}", self.tail),
             None => self.url.clone(),
         };
-        let pairs = self
-            .headers
-            .iter()
-            .filter_map(|h| h.split_once(':'))
-            .map(|(k, v)| (k.trim().to_owned(), v.trim().to_owned()));
-        let sent = match self.post.take() {
-            Some(body) => {
-                let mut req = self.agent.post(&url);
-                for (k, v) in pairs {
-                    req = req.header(k, v);
-                }
-                req.send(&body[..])
-            }
-            None => {
-                let mut req = self.agent.get(&url);
-                for (k, v) in pairs {
-                    req = req.header(k, v);
-                }
-                req.call()
-            }
-        };
-        self.done = Some(match sent {
-            Err(e) => Done::Err(Some(io::Error::other(told(&e)))),
+        self.done = Some(match self.sent(&url) {
+            Err(e) => Done::Err(Some(e)),
             Ok(res) => {
                 use ureq::ResponseExt;
                 let status = res.status().as_u16();
@@ -151,6 +140,67 @@ impl Call {
                 }
             }
         });
+    }
+}
+
+type Answer = ureq::http::Response<ureq::Body>;
+
+/// How many redirects are followed, as ureq follows.
+const REDIRECTS: usize = 10;
+
+impl Call {
+    /// What `url` answers. ureq takes only an `Authorization` header off a
+    /// request it redirects, so where Git's configuration adds headers the
+    /// redirects are followed here: they are sent again on the
+    /// repository's own server, and never to another one.
+    fn sent(&mut self, url: &str) -> io::Result<Answer> {
+        let post = self.post.take();
+        let signs = |(k, _): &&Header| k.eq_ignore_ascii_case("authorization");
+        let mut at = url.to_owned();
+        for hop in 0..=REDIRECTS {
+            // gix's own login goes no further than where it was sent.
+            let ours = self.headers.iter().filter(|h| hop == 0 || !signs(h));
+            let Some(extra) = self.extra.as_ref().filter(|e| e.go_to(&at)) else {
+                return self.ask(&at, ours, post.as_deref(), true);
+            };
+            // The configuration's login is sent in place of gix's.
+            let theirs = extra.headers.iter().any(|h| signs(&h));
+            let ours = ours.filter(|h| !theirs || !signs(h));
+            let headers = ours.chain(&extra.headers);
+            let res = self.ask(&at, headers, post.as_deref(), false)?;
+            if post.is_some() || !matches!(res.status().as_u16(), 301 | 302 | 303 | 307 | 308) {
+                return Ok(res);
+            }
+            let to = res.headers().get("location").and_then(|v| v.to_str().ok());
+            at = to.and_then(|to| redirected(&at, to)).ok_or_else(|| {
+                io::Error::other("the server redirected to an address that can't be read")
+            })?;
+        }
+        Err(io::Error::other("the server redirected too many times"))
+    }
+
+    /// One request, ureq following its redirects if `follow`.
+    fn ask<'a>(
+        &self,
+        url: &str,
+        headers: impl Iterator<Item = &'a Header>,
+        post: Option<&[u8]>,
+        follow: bool,
+    ) -> io::Result<Answer> {
+        let redirects = if follow { REDIRECTS as u32 } else { 0 };
+        let sent = match post {
+            Some(body) => {
+                let req = self.agent.post(url).config();
+                let req = req.max_redirects(redirects).build();
+                headers.fold(req, |r, (k, v)| r.header(k, v)).send(body)
+            }
+            None => {
+                let req = self.agent.get(url).config();
+                let req = req.max_redirects(redirects).build();
+                headers.fold(req, |r, (k, v)| r.header(k, v)).call()
+            }
+        };
+        sent.map_err(|e| io::Error::other(told(&e)))
     }
 }
 
@@ -230,13 +280,19 @@ impl Ureq {
         headers: impl IntoIterator<Item = impl AsRef<str>>,
         post: Option<Vec<u8>>,
     ) -> Arc<Mutex<Call>> {
-        let mut lines: Vec<String> = headers.into_iter().map(|h| h.as_ref().to_owned()).collect();
-        lines.extend(self.extra.iter().cloned());
+        let pair = |h: &str| {
+            let (k, v) = h.split_once(':')?;
+            Some((k.trim().to_owned(), v.trim().to_owned()))
+        };
         Arc::new(Mutex::new(Call {
             agent: self.agent.clone(),
             url: url.to_owned(),
             tail: url.strip_prefix(base_url).unwrap_or_default().to_owned(),
-            headers: lines,
+            headers: headers
+                .into_iter()
+                .filter_map(|h| pair(h.as_ref()))
+                .collect(),
+            extra: self.extra.clone(),
             post,
             base: Arc::clone(&self.base),
             done: None,
@@ -277,10 +333,9 @@ impl Http for Ureq {
         })
     }
 
-    fn configure(&mut self, config: &dyn std::any::Any) -> gix::Result<()> {
-        if let Some(o) = config.downcast_ref::<Options>() {
-            self.extra = o.extra_headers.clone();
-        }
+    /// gix reads Git's `http` settings only for its own clients, so it has
+    /// none to give: [`super::headers::of`] reads those honoured here.
+    fn configure(&mut self, _config: &dyn std::any::Any) -> gix::Result<()> {
         Ok(())
     }
 
@@ -301,6 +356,15 @@ pub(crate) mod tests {
     /// loopback port, through `git http-backend`, until the test ends;
     /// returns the base URL. A path under `/private/` answers 401.
     pub(crate) fn serve(root: &Path) -> String {
+        serve_seen(root).0
+    }
+
+    /// [`serve`], with the requests' heads, each line's name in lower
+    /// case. A path under `/moved/` is redirected to the one after it, and
+    /// so is one under `/up/`, by climbing: its dots are never settled.
+    pub(crate) fn serve_seen(root: &Path) -> (String, Arc<Mutex<Vec<String>>>) {
+        let seen = Arc::new(Mutex::new(Vec::new()));
+        let heads = Arc::clone(&seen);
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
         let port = listener.local_addr().unwrap().port();
         let root: PathBuf = root.to_owned();
@@ -308,6 +372,7 @@ pub(crate) mod tests {
             for stream in listener.incoming() {
                 let Ok(mut stream) = stream else { continue };
                 let root = root.clone();
+                let heads = Arc::clone(&heads);
                 std::thread::spawn(move || {
                     let mut reader = BufReader::new(stream.try_clone().unwrap());
                     let mut line = String::new();
@@ -334,6 +399,22 @@ pub(crate) mod tests {
                     }
                     let mut body = vec![0; length];
                     reader.read_exact(&mut body).unwrap();
+                    let mut head = format!("{method} {target}\n");
+                    for (k, v) in &headers {
+                        head.push_str(&format!("{k}: {v}\n"));
+                    }
+                    heads.lock().unwrap().push(head);
+                    let climbed = target.strip_prefix("/up/").map(|to| {
+                        let path = to.split('?').next().unwrap_or_default();
+                        format!("{}{to}", "../".repeat(path.matches('/').count() + 1))
+                    });
+                    let moved = target.strip_prefix("/moved").map(str::to_owned);
+                    if let Some(to) = moved.or(climbed) {
+                        let head = "HTTP/1.1 302 Found\r\nContent-Length: 0\r\nConnection: close";
+                        let msg = format!("{head}\r\nLocation: {to}\r\n\r\n");
+                        stream.write_all(msg.as_bytes()).unwrap();
+                        return;
+                    }
                     if target.starts_with("/private/") {
                         stream
                             .write_all(b"HTTP/1.1 401 Unauthorized\r\nWWW-Authenticate: Basic realm=\"x\"\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
@@ -390,7 +471,7 @@ pub(crate) mod tests {
                 });
             }
         });
-        format!("http://127.0.0.1:{port}")
+        (format!("http://127.0.0.1:{port}"), seen)
     }
 
     /// What ureq quotes of a URL, a proxy or a header stays out by itself,
