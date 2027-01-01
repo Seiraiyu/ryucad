@@ -613,7 +613,7 @@ pub(super) fn placed(
                 Place::OnEdge(_) | Place::OnVertex(_) => None,
                 _ => {
                     let other = [sb, sa][k];
-                    beside_edge(faces[k], other, &br.curve, [s0, s1], tolerance)
+                    beside_edge(faces[k], other, &br.curve, [s0, s1], tolerance, m)
                 }
             });
             if beside.contains(&Some(Beside::Touch)) {
@@ -1081,6 +1081,7 @@ fn beside_edge(
     curve: &Curve,
     range: [f64; 2],
     tolerance: f64,
+    m: &Meter,
 ) -> Option<Beside> {
     let (p0, p1) = (curve.point(range[0]), curve.point(range[1]));
     let mut found = None;
@@ -1096,7 +1097,7 @@ fn beside_edge(
             && within_reach((curve, range), (ec, edge.interval), reach, &|| false)
             && within_reach((ec, edge.interval), (curve, range), reach, &|| false)
         {
-            if !runs_on((body, face), e, other, reach) {
+            if !runs_on((body, face), e, other, reach, m) {
                 return Some(Beside::Touch);
             }
             found = Some(Beside::Cut);
@@ -1105,37 +1106,53 @@ fn beside_edge(
     found
 }
 
-/// Whether the edge `e` of a face stands clear of the surface `other`, by
-/// more than four times its tolerance, and the edge's next face is still as
-/// clear of it on the same side `reach` in from the edge: `other` then cuts that face farther in than a
-/// touch reaches, and its cut beside the edge on the first face closes the
-/// same sliver (#2592). A box's edge 0.9 micrometres out of a cylinder, one
-/// wall cut 0.9 micrometres from it and the other 5.8, lost the nearer cut,
-/// and with a loop left open nothing divided the box. Asked at the middle of
-/// the edge, by distances against explicit tolerances. Nearer than that the
-/// rest of the sliver's section is within tolerance of edges or of the faces
-/// themselves, and can't be closed: a lid's corners 38 nm out of a cylinder
-/// have its middle on it, so it stays a touch.
-fn runs_on((body, face): (&Body, FaceId), e: EdgeId, other: &Surface, reach: f64) -> bool {
-    let clear = 4.0 * LINEAR_RESOLUTION.max(body.edges[e].tolerance.get());
-    // Which side of `other`, and how far.
-    let side = |p: Point3| {
+/// Whether the edge `e` of a face stands clear of the surface `other`, and
+/// the edge's next face is still as clear of it on the same side `reach` in
+/// from the edge: `other` then cuts that face farther in than a touch
+/// reaches, and its cut beside the edge on the first face closes the same
+/// sliver (#2592). A box's edge 0.9 micrometres out of a cylinder, one wall
+/// cut 0.9 micrometres from it and the other 5.8, lost the nearer cut, and
+/// with a loop left open nothing divided the box. Asked at the middle of the
+/// edge, by distances against explicit tolerances.
+///
+/// Clear is more than the edge's tolerance. Within four times that, the rest
+/// of the sliver's section may be within tolerance of edges or of the faces
+/// themselves, where it can't be closed: a lid's corners 38 nm out of a
+/// cylinder have its middle on it. So there it is a cut first, and where
+/// that is refused, the second look takes it for a touch.
+fn runs_on(
+    (body, face): (&Body, FaceId),
+    e: EdgeId,
+    other: &Surface,
+    reach: f64,
+    m: &Meter,
+) -> bool {
+    let clear = LINEAR_RESOLUTION.max(body.edges[e].tolerance.get());
+    // How far off `other`, signed by the side.
+    let off = |p: Point3| {
         let at = other.project(p);
         let (u, v) = at.param;
-        let n = other.normal(u, v)?.get();
-        let d = (p - at.point).dot(n);
-        (d.abs() > clear).then_some(d > 0.0)
+        Some((p - at.point).dot(other.normal(u, v)?.get()))
     };
     let [t0, t1] = body.edges[e].interval;
     let mid = body.curves[body.edges[e].curve].point(0.5 * (t0 + t1));
-    let Some(out) = side(mid) else {
+    let Some(out) = off(mid) else {
         return false;
     };
-    body.edge_fins(e)
+    let by = body
+        .edge_fins(e)
         .filter(|&f| body.loops[body.fins[f].loop_].face != face)
-        .any(|f| {
-            into_face(body, f).is_some_and(|d| side(mid + d * reach).is_some_and(|s| s == out))
+        .filter_map(|f| off(mid + into_face(body, f)? * reach))
+        .map(|d| {
+            if (d > 0.0) == (out > 0.0) {
+                d.abs()
+            } else {
+                0.0
+            }
         })
+        .fold(0.0, f64::max)
+        .min(out.abs());
+    by > clear && (by > 4.0 * clear || !m.may_look_again())
 }
 
 /// The unit way into a fin's face from the middle of its edge: a loop runs
