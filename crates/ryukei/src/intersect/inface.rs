@@ -252,7 +252,7 @@ impl Loops {
         // crossing near another, and the first rays settle nothing: then
         // the order the crossings come in is the best there is, as it is
         // for a disc 40 nm across.
-        for pinch in [&pinch as &dyn Pinch, &Apart] {
+        for pinch in [&pinch as &dyn Pinch, &Apart].into_iter().skip(usize::from(!PINCH.load(core::sync::atomic::Ordering::Relaxed))) {
             let ray = Rays {
                 chains: &self.chains,
                 joints: &self.joints,
@@ -731,6 +731,76 @@ impl Pinch for EdgePinch<'_> {
     }
 }
 
+#[doc(hidden)]
+pub static PINCH: core::sync::atomic::AtomicBool = core::sync::atomic::AtomicBool::new(false);
+#[doc(hidden)]
+pub static FLIPS: core::sync::atomic::AtomicUsize = core::sync::atomic::AtomicUsize::new(0);
+
+/// `target` moved by whole periods next to `p`.
+fn moved(target: Point2, p: Point2, periods: [Option<f64>; 2]) -> Point2 {
+    let shift = |x: f64, near: f64, per: Option<f64>| match per {
+        Some(q) => x + ((near - x) / q).round() * q,
+        None => x,
+    };
+    Point2::new(shift(target.x, p.x, periods[0]), shift(target.y, p.y, periods[1]))
+}
+
+/// Scratch (#2416): the pairs of a face's edges whose pcurves cross over
+/// each other within what the edges promise, each with the length in
+/// metres over which they lie the wrong way round.
+#[doc(hidden)]
+pub fn crossed(body: &Body, face: FaceId) -> Vec<(EdgeId, EdgeId, f64)> {
+    let f = &body.faces[face];
+    let surface = &body.surfaces[f.surface];
+    let (pu, pv) = surface.periods();
+    let fins: Vec<_> = body.face_loops(face).flat_map(|l| body.loop_fins(l)).collect();
+    let near = |x: f64, to: f64, per: Option<f64>| per.map_or(x, |q| x + ((to - x) / q).round() * q);
+    let mut out = Vec::new();
+    for (i, &a) in fins.iter().enumerate() {
+        for &b in fins.iter().skip(i + 1) {
+            let (ea, eb) = (body.fins[a].edge, body.fins[b].edge);
+            if ea == eb { continue; }
+            let (ga, gb) = (&body.edges[ea], &body.edges[eb]);
+            let bound = 2.0 * ga.tolerance.get() + gb.tolerance.get();
+            if !edge_reach(body, ea).grow(bound).intersects(&edge_reach(body, eb)) { continue; }
+            let (Some(pa), Some(pb)) = (body.fins[a].pcurve, body.fins[b].pcurve) else { continue };
+            let on = |pc: &crate::topo::Pcurve, t: f64| body.curves2[pc.curve].point(pc.param(t));
+            let [b0, b1] = gb.interval;
+            let back = if body.fins[b].sense == Sense::Forward { 1.0 } else { -1.0 };
+            let [a0, a1] = ga.interval;
+            // 129 places, closer together towards the ends.
+            let at = |k: usize| { let x = k as f64 / 128.0; a0 + (a1 - a0) * (0.5 - 0.5 * crate::math::cos(core::f64::consts::PI * x)) };
+            let (mut left, mut right, mut last) = (0.0f64, 0.0f64, None::<Point3>);
+            for k in 1..128 {
+                let q = on(&pa, at(k));
+                let p = surface.point(q.x, q.y);
+                let step = last.map_or(0.0, |l: Point3| l.distance(p));
+                last = Some(p);
+                if !edge_reach(body, eb).grow(bound).intersects(&Box3::from_point(p)) { continue; }
+                let c = &body.curves[gb.curve];
+                let foot = |t: f64| c.point(t).distance(p);
+                // The nearest of 33 places, then halved down on.
+                let (mut best, mut h) = (b0, (b1 - b0) / 32.0);
+                for m in 0..=32 { let t = b0 + h * f64::from(m); if foot(t) < foot(best) { best = t; } }
+                for _ in 0..60 { for t in [best - h, best + h] { let t = t.clamp(b0, b1); if foot(t) < foot(best) { best = t; } } h *= 0.6; }
+                if foot(best) > bound || best - b0 < 1e-6 * (b1 - b0) || b1 - best < 1e-6 * (b1 - b0) { continue; }
+                let d = 1e-4 * (b1 - b0);
+                let (lo, hi, mid) = (on(&pb, (best - d).max(b0)), on(&pb, (best + d).min(b1)), on(&pb, best));
+                let (q, _) = (Point2::new(near(q.x, mid.x, pu), near(q.y, mid.y, pv)), ());
+                let (_, du, dv) = surface.eval_first(mid.x, mid.y);
+                let to3 = |w: Vector2| du * w.x + dv * w.y;
+                let (along, off) = (to3((hi - lo) * back), to3(q - mid));
+                let Some(along) = along.normalize() else { continue };
+                // Left of `b`, by the surface's natural normal.
+                let side = du.cross(dv).normalize().map_or(0.0, |n| n.get().cross(along.get()).dot(off));
+                if side > 2e-10 { left += step; } else if side < -2e-10 { right += step; }
+            }
+            if left > 0.0 && right > 0.0 { out.push((ea, eb, left.min(right))); }
+        }
+    }
+    out
+}
+
 struct Rays<'a> {
     chains: &'a [Chain2],
     /// Where consecutive pcurves of a loop within `TOUCH_TOLERANCE` end
@@ -942,6 +1012,7 @@ impl Rays<'_> {
                 break;
             };
             kept.remove(l);
+            FLIPS.fetch_add(1, core::sync::atomic::Ordering::Relaxed);
         }
         let k = *kept.first()?;
         let (first, left, _) = hits[k];

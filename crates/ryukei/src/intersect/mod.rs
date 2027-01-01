@@ -68,7 +68,7 @@ pub(crate) use fit::{
 };
 pub(crate) use implicit::curve_distance;
 pub(crate) use inface::FaceIndex;
-pub use inface::{Place, point_in_face};
+pub use inface::{FLIPS, PINCH, crossed, Place, point_in_face};
 pub(crate) use inface::{edge_distance, point_in_face_near};
 pub use pipe::Cell;
 pub use pipe_cs::curve_pipe;
