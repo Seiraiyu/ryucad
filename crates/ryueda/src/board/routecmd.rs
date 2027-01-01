@@ -2972,14 +2972,7 @@ pub fn via_move(
         unit,
     )?);
     let mode = mode(ask)?;
-    let mut world = RouteWorld::new(&check).shoving(true);
-    if let Some(v) = check.shapes.vias.iter().find(|v| v.id == vid) {
-        // Its drill keeps other nets' hole clearance where it goes (#2676).
-        world = world.placing_vias(&super::rules::ViaRule {
-            drill_nm: v.drill_nm,
-            diameter_nm: v.diameter_nm,
-        });
-    }
+    let world = RouteWorld::new(&check).shoving(true);
     let key = RouteKey::Copper(Key::ViaDrill(vid.to_string()));
     let was = world.movable(&key).ok_or_else(|| {
         invalid(

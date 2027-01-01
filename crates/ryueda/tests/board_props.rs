@@ -2704,6 +2704,118 @@ fn routes_add_no_drc_error() {
     assert!(routed > 0, "{routed} routed, {refused} refused");
 }
 
+/// Under hole clearance rules of single nets, routes, shoves and via moves
+/// add no DRC error (#2658, #2676): on seeded boards that start clean, half
+/// the nets with a rule of their own and another net's via in or beside the
+/// way. Each is done and adds no error but `net_open`, or is refused.
+#[test]
+fn hole_rules_of_nets_are_kept_by_routes_and_moves() {
+    use serde_json::{Value, json};
+    let id = ryueda::id::Id::parse("main", "board").unwrap();
+    let errors = |s: &mut ryueda::session::Session| -> std::collections::BTreeSet<String> {
+        let c = s.board_check(&id).unwrap();
+        (c.findings.iter())
+            .filter(|f| f.is_error())
+            .filter(|f| !matches!(f.code, Code::NetOpen | Code::CopperDangling))
+            .map(|f| f.message.clone())
+            .collect()
+    };
+    let read = |p: &std::path::Path| -> Value {
+        serde_json::from_slice(&std::fs::read(p).unwrap()).unwrap()
+    };
+    let (mut done, mut refused, mut shoved) = (0, 0, 0);
+    for seed in 0..120u64 {
+        let spec = board_gen::seeded_multilayer(seed);
+        if spec.layers > 4 {
+            continue;
+        }
+        let mode = ["walkaround", "shove", "shove", "move"][seed as usize % 4];
+        let mut state = seed ^ 0x686f_6c65;
+        let mut rd = |n: u64| (board_gen::next(&mut state) % n) as i64;
+        let d = tempfile::tempdir().unwrap();
+        board_gen::write(d.path(), &spec);
+        let b = d.path().join("boards/main");
+        let names = |folder: &str| {
+            let mut v: Vec<_> = (std::fs::read_dir(b.join(folder)).into_iter().flatten())
+                .flatten()
+                .map(|e| e.path())
+                .collect();
+            v.sort();
+            v
+        };
+        let tracks = names("tracks");
+        let net_of = |p: &std::path::PathBuf| read(p)["net"].as_str().unwrap().to_owned();
+        let nets: std::collections::BTreeSet<String> = tracks.iter().map(net_of).collect();
+        let mut scoped = serde_json::Map::new();
+        for (i, n) in nets.iter().enumerate() {
+            if rd(2) == 0 {
+                let wide = 250_000 + rd(8) * 50_000;
+                let rule =
+                    json!({"priority": i, "scope": {"net": n}, "set": {"hole_clearance_nm": wide}});
+                scoped.insert(format!("h{i}"), rule);
+            }
+        }
+        let rules = json!({"format": 3, "kind": "ryueda.board-rules", "scoped": scoped});
+        std::fs::write(b.join("rules.json"), ryueda::canonical::to_string(&rules)).unwrap();
+        // What is routed or moved, and where another net's via goes.
+        let vias = names("vias");
+        let of = if mode == "move" { &vias } else { &tracks };
+        if of.is_empty() {
+            continue;
+        }
+        let it = &of[rd(of.len() as u64) as usize];
+        let v = read(it);
+        let n = |x: &Value| x.as_i64().unwrap();
+        let others: Vec<&String> = nets.iter().filter(|x| v["net"] != ***x).collect();
+        let mut ask = json!({});
+        let at = if mode == "move" {
+            let by = [500_000, -500_000][rd(2) as usize];
+            ask = json!({"via": it.file_stem().unwrap().to_str(), "to": [v["at"][0], n(&v["at"][1]) + by]});
+            [
+                n(&v["at"][0]) + (rd(13) - 6) * 100_000,
+                n(&v["at"][1]) + by.signum() * (rd(9) + 9) * 100_000,
+            ]
+        } else {
+            std::fs::remove_file(it).unwrap();
+            let (p, q) = (&v["points"][0], &v["points"][1]);
+            let mut at = [(n(&p[0]) + n(&q[0])) / 2, (n(&p[1]) + n(&q[1])) / 2];
+            at[usize::from(p[1] == q[1])] += (rd(25) - 12) * 100_000;
+            at
+        };
+        let via = json!({"format": 1, "kind": "ryueda.via", "at": at, "diameter_nm": 600_000,
+            "drill_nm": 300_000, "net": others[rd(others.len() as u64) as usize]});
+        std::fs::create_dir_all(b.join("vias")).unwrap();
+        std::fs::write(b.join("vias/zz.json"), ryueda::canonical::to_string(&via)).unwrap();
+        let mut s = ryueda::session::Session::open(d.path()).unwrap();
+        if !errors(&mut s).is_empty() {
+            continue;
+        }
+        let got = if mode == "move" {
+            ryueda::board::routecmd::via_move(&mut s, "main", &ask, None)
+        } else {
+            let opens = s.board_check(&id).unwrap().conn.report.opens.clone();
+            let net = &opens[0].net;
+            ask = json!({"net": net, "connection": format!("ratsnest:{net}:0"), "mode": mode});
+            ryueda::board::routecmd::route(&mut s, "main", &ask, None)
+        };
+        match got {
+            Ok(v) => {
+                done += 1;
+                shoved += usize::from(v.get("shoved").is_some());
+                let after = errors(&mut s);
+                assert!(after.is_empty(), "seed {seed} {mode} {ask}: {after:?}");
+            }
+            Err(e) => {
+                refused += 1;
+                let known = matches!(e.code, Code::RouteBlocked | Code::RouteNoRoom);
+                assert!(known, "seed {seed} {mode} {ask}: {e:?}");
+            }
+        }
+    }
+    println!("{done} done, {shoved} of them by a shove, {refused} refused");
+    assert!(done >= 20 && shoved >= 5, "{done} done, {shoved} shoved");
+}
+
 /// What a written fanout's copper touches of its own net, beyond its
 /// pad, its own via and stub, its target layer's pours and the pour
 /// pieces on the pad's own islands: the owner's line (no autorouter) is that a

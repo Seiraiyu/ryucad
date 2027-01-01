@@ -55,8 +55,9 @@ pub struct RouteWorld<'a> {
     /// [`Clearances::reach`], worked out once: it reads every net's rules
     /// (ryueda 24.A: a search asked it once a cell).
     reach: std::cell::OnceCell<Nm>,
-    /// The copper outside the drill of the vias being placed (#2676): what
-    /// their drills' clearance is measured from; `None` when no via is.
+    /// The copper outside the drill of the new vias being placed (#2676):
+    /// what their drills' clearance is measured from; `None` when none is.
+    /// A via a shove moves brings its own.
     ring: Option<Nm>,
     /// The widest mask opening's change of any pad (ryueda 16.B).
     widest_mask: Nm,
@@ -507,11 +508,12 @@ impl<'a> RouteWorld<'a> {
         value: Nm,
     ) -> super::rules::Resolved {
         use super::preset::HoleKind;
+        use crate::query::Kind as QKind;
         let rules = &self.check.rules;
         let mine = self.name(net);
         let hole = |k: HoleKind| {
-            let of = |p| self.hole_rule(net, p, k, key, layer);
-            let (t, v) = (of(Placing::Track), of(Placing::Via));
+            let of = |what| self.hole_rule(net, what, k, key, layer);
+            let (t, v) = (of(QKind::Track), of(QKind::Via));
             // The one that gave `value`, a track's where both did.
             if t.value == value || v.value != value {
                 t
@@ -540,13 +542,15 @@ impl<'a> RouteWorld<'a> {
         r
     }
 
-    /// What a track or via of `net` keeps from the hole `key` on `layer`:
-    /// its kind's floor, or the wider rule of the two (ryueda 29), as DRC
-    /// judges the gap, the net's own rule and the hole's alike.
+    /// What a hole and copper keep from each other on `layer`, one being
+    /// placed on `net` as a `what`, the other `key`: the floor of the
+    /// hole's kind, or the wider rule of the two (ryueda 29), as DRC judges
+    /// the gap. `what` is a track or a via beside the hole `key`, and a hole
+    /// where it is a new drill beside the copper `key`.
     fn hole_rule(
         &self,
         net: u32,
-        placing: Placing,
+        what: crate::query::Kind,
         kind: super::preset::HoleKind,
         key: &RouteKey,
         layer: usize,
@@ -557,10 +561,7 @@ impl<'a> RouteWorld<'a> {
             return super::drc::hole_need(rules, kind, inner, &[]);
         }
         let mut me = rules.subject_net(self.name(net));
-        me.kind = Some(match placing {
-            Placing::Track => crate::query::Kind::Track,
-            Placing::Via => crate::query::Kind::Via,
-        });
+        me.kind = Some(what);
         me.layer = (self.check.conn.built.layer_name(layer)).strip_prefix("copper.");
         let mut of = vec![me];
         if let RouteKey::Copper(k) = key {
@@ -582,10 +583,7 @@ impl<'a> RouteWorld<'a> {
         };
         let rules = &self.check.rules;
         let mut me = rules.subject_net(self.name(net));
-        me.kind = Some(match placing {
-            Placing::Track => crate::query::Kind::Track,
-            Placing::Via => crate::query::Kind::Via,
-        });
+        me.kind = Some(query_kind(placing));
         me.layer = (self.check.conn.built.layer_name(layer)).strip_prefix("copper.");
         let them = crate::board::drc::subject_of(&self.check.conn, rules, k, layer);
         rules.pair_need(&me, &them).value
@@ -775,6 +773,14 @@ pub(crate) fn track_need(check: &BoardCheck, a: &str, b: &str, layer: usize) -> 
     rules.pair_need(&me, &them).value
 }
 
+/// What a rule's query calls copper being placed.
+fn query_kind(placing: Placing) -> crate::query::Kind {
+    match placing {
+        Placing::Track => crate::query::Kind::Track,
+        Placing::Via { .. } => crate::query::Kind::Via,
+    }
+}
+
 impl Clearances<RouteKey> for RouteWorld<'_> {
     /// A part's courtyard under `warn`, which `two_pass` crosses when the
     /// first pass is refused (ryueda 16.E): a cost to the search.
@@ -787,8 +793,8 @@ impl Clearances<RouteKey> for RouteWorld<'_> {
         let rules = &self.check.rules;
         let mine = self.name(net);
         let hole = |k: HoleKind| {
-            let of = |p| self.hole_rule(net, p, k, &other.key, layer).value;
-            of(Placing::Track).max(of(Placing::Via))
+            let of = |p| (self.hole_rule(net, query_kind(p), k, &other.key, layer)).value;
+            of(Placing::Track).max(of(Placing::NEW_VIA))
         };
         match self.kind_of(&other.key) {
             // By subject (ryueda 16.A): the larger of a track's and a
@@ -796,7 +802,7 @@ impl Clearances<RouteKey> for RouteWorld<'_> {
             // both; `need_placing` says which.
             Kind::Copper if rules.by_subject() => self
                 .copper_need(net, Placing::Track, other, layer)
-                .max(self.copper_need(net, Placing::Via, other, layer)),
+                .max(self.copper_need(net, Placing::NEW_VIA, other, layer)),
             Kind::Copper => {
                 let theirs: Vec<&str> = other.net.and_then(|n| self.name(n)).into_iter().collect();
                 let ours: Vec<&str> = mine.into_iter().collect();
@@ -833,7 +839,7 @@ impl Clearances<RouteKey> for RouteWorld<'_> {
             _ => None,
         };
         if let Some(h) = hole {
-            return self.hole_rule(net, placing, h, &other.key, layer).value;
+            return (self.hole_rule(net, query_kind(placing), h, &other.key, layer)).value;
         }
         if self.kind_of(&other.key) != Kind::Copper {
             return self.need(net, other, layer);
@@ -843,15 +849,16 @@ impl Clearances<RouteKey> for RouteWorld<'_> {
         } else {
             self.need(net, other, layer)
         };
-        match (placing, self.ring) {
-            // The new via's drill to this copper, as DRC judges it, seen
-            // from the via's own copper (#2676).
-            (Placing::Via, Some(ring)) => {
-                let k = super::preset::HoleKind::Via;
-                copper.max(self.hole_rule(net, placing, k, &other.key, layer).value - ring)
-            }
-            _ => copper,
-        }
+        let ring = match placing {
+            Placing::Track => None,
+            Placing::Via { ring } => ring.or(self.ring),
+        };
+        let Some(ring) = ring else { return copper };
+        // The via's drill to this copper, as DRC judges it, seen from the
+        // via's own copper (#2676). To DRC a drill is a hole, not a via.
+        let hole = crate::query::Kind::Hole;
+        let drill = self.hole_rule(net, hole, HoleKind::Via, &other.key, layer);
+        copper.max(drill.value - ring)
     }
 
     fn via_floor(&self, net: u32, other: &Item<RouteKey>, layer: usize) -> Option<Nm> {
@@ -1049,7 +1056,7 @@ mod tests {
             let logo = (w.near(0, &probe(15 * MM, 10 * MM), 0).into_iter())
                 .find(|i| matches!(&i.key, RouteKey::Copper(Key::Graphic { .. })))
                 .unwrap();
-            for placing in [Placing::Track, Placing::Via] {
+            for placing in [Placing::Track, Placing::NEW_VIA] {
                 assert_eq!(
                     w.need_placing(sig, placing, &logo, 0),
                     1_500 * UM,
@@ -1366,7 +1373,7 @@ mod tests {
             .find(|i| i.key == drill)
             .unwrap();
         assert_eq!(w.need(net, &item, 0), 1_000_000);
-        for placing in [Placing::Track, Placing::Via] {
+        for placing in [Placing::Track, Placing::NEW_VIA] {
             assert_eq!(w.need_placing(net, placing, &item, 0), 1_000_000);
         }
         // Said to be the rule's, and seen from as far as it asks.
@@ -1461,6 +1468,197 @@ mod tests {
         }
     }
 
+    /// A board file of one scoped rule, `scope`'s hole clearance, 1 mm.
+    fn a_millimetre_from_holes(scope: &str) -> (String, String) {
+        let rules = format!(
+            r#"{{"format":3,"kind":"ryueda.board-rules","scoped":{{"wide":{{"priority":1,"scope":{scope},"set":{{"hole_clearance_nm":1000000}}}}}}}}"#
+        );
+        ("boards/b/rules.json".into(), rules)
+    }
+
+    fn via_file(id: &str, net: &str, y: i64, diameter: i64) -> (String, String) {
+        let v = format!(
+            r#"{{"at":[30000000,{y}],"diameter_nm":{diameter},"drill_nm":300000,"format":1,"kind":"ryueda.via","net":"{net}"}}"#
+        );
+        (format!("boards/b/vias/{id}.json"), v)
+    }
+
+    /// A track across x = 30 mm on top, 0.2 mm wide.
+    fn track_file(net: &str, y: i64, locked: bool) -> (String, String) {
+        let t = format!(
+            r#"{{"format":1,"kind":"ryueda.track","layer":"top","locked":{locked},"net":"{net}","points":[[28000000,{y}],[32000000,{y}]],"width_nm":200000}}"#
+        );
+        ("boards/b/tracks/t1.json".into(), t)
+    }
+
+    /// Whether DRC finds a hole clearance error on a board of `files`.
+    fn hole_error(files: &[(String, String)]) -> bool {
+        let (_d, p, id) = placed_with(files);
+        let check = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        (check.findings.iter()).any(|f| f.code == crate::error::Code::DrcHoleClearance)
+    }
+
+    /// #2676: to DRC a new via's drill is a hole, and its copper a via. A
+    /// rule for vias says nothing of the drill beside a track; one for
+    /// holes does.
+    #[test]
+    fn a_new_vias_drill_is_asked_about_as_a_hole() {
+        let (_d, p0, _) = placed();
+        let theirs = a_net(&p0);
+        let y = 30_000_000;
+        for (scope, errs) in [
+            (r#"{"kind":"via"}"#, false),
+            (r#"{"kind":"hole"}"#, true),
+            (r#"{"kind":"track"}"#, true),
+            (r#"{"everything":true}"#, true),
+        ] {
+            let rules = a_millimetre_from_holes(scope);
+            let track = track_file(&theirs, y, false);
+            // The drill's wall 0.75 mm from the track, its copper 0.5 mm.
+            let via = via_file("v1", "rail:gnd", y + 1_000_000, 800_000);
+            assert_eq!(
+                hole_error(&[track.clone(), via, rules.clone()]),
+                errs,
+                "{scope}"
+            );
+            let (_d, p, id) = placed_with(&[track, rules]);
+            let check = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+            let w = RouteWorld::new(&check).placing_vias(&crate::board::rules::ViaRule {
+                diameter_nm: 800_000,
+                drill_nm: 300_000,
+            });
+            let at = Point::new(30_000_000, y + 1_000_000);
+            let net = w.net_or_new("rail:gnd");
+            let by = ryu_route::via::via_blocker(at, 800_000, &[0], net, &w, &w);
+            assert_eq!(by.is_some(), errs, "{scope}: {by:?}");
+        }
+    }
+
+    /// A via moved keeps its drill from another net's track by that net's
+    /// rule, as `via move` asks it, whether it may push or not.
+    #[test]
+    fn a_moved_vias_drill_keeps_the_coppers_own_rule() {
+        let (_d, p0, _) = placed();
+        let theirs = a_net(&p0);
+        let y = 30_000_000;
+        let rules = a_millimetre_from_holes(&format!(r#"{{"net":"{theirs}"}}"#));
+        let track = track_file(&theirs, y, true);
+        let (_d, p, id) = placed_with(&[
+            track.clone(),
+            via_file("v1", "rail:gnd", y + 3_000_000, 600_000),
+            rules.clone(),
+        ]);
+        let check = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        let w = RouteWorld::new(&check).shoving(true);
+        let was = w
+            .movable(&RouteKey::Copper(Key::ViaDrill("v1".into())))
+            .unwrap();
+        // The drill's wall is 1 mm from the track's edge at 1.25 mm.
+        for (dy, fits) in [(900_000, false), (1_249_000, false), (1_250_000, true)] {
+            let moved = via_file("v1", "rail:gnd", y + dy, 600_000);
+            let bad = hole_error(&[track.clone(), moved, rules.clone()]);
+            assert_eq!(bad, !fits, "DRC at {dy}");
+            let place = || {
+                let mut now = was.clone();
+                if let Movable::Via { at, .. } = &mut now {
+                    at.y = y + dy;
+                }
+                let mut trial = ryu_route::trial::Trial::new(&w);
+                let group = ryu_route::shove::move_with(&mut trial, &was, now);
+                let placed: Vec<_> = (group.iter())
+                    .flat_map(ryu_route::shove::pushers_of)
+                    .collect();
+                (trial, placed)
+            };
+            let (trial, placed) = place();
+            let clear = ryu_route::shove::clear(&placed, &trial, &w);
+            assert_eq!(clear.is_ok(), fits, "clear at {dy}: {clear:?}");
+            let (mut trial, placed) = place();
+            let caps = ryu_route::shove::Caps::DEFAULT;
+            let shoved = ryu_route::shove::shove(placed, &mut trial, &w, caps);
+            assert_eq!(shoved.is_ok(), fits, "shove at {dy}: {shoved:?}");
+        }
+    }
+
+    /// A rule for vias alone never stops a track beside a hole in a shove,
+    /// as DRC never fails it.
+    #[test]
+    fn a_shoved_track_isnt_held_to_a_rule_for_vias() {
+        let (_d, p0, _) = placed();
+        let theirs = a_net(&p0);
+        let y = 30_000_000;
+        for (scope, errs) in [
+            (r#"{"kind":"via"}"#, false),
+            (r#"{"kind":"track"}"#, true),
+            (r#"{"everything":true}"#, true),
+        ] {
+            let rules = a_millimetre_from_holes(scope);
+            let via = via_file("v0", &theirs, y, 600_000);
+            let track = track_file("rail:gnd", y + 800_000, false);
+            assert_eq!(
+                hole_error(&[via.clone(), track, rules.clone()]),
+                errs,
+                "{scope}"
+            );
+            let (_d, p, id) = placed_with(&[via, rules]);
+            let check = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+            let w = RouteWorld::new(&check).shoving(true);
+            let m = Movable::Track {
+                key: RouteKey::Copper(Key::Track("t1".into())),
+                net: w.net_or_new("rail:gnd"),
+                layer: 0,
+                pts: vec![
+                    Point::new(28_000_000, y + 800_000),
+                    Point::new(32_000_000, y + 800_000),
+                ],
+                width: 200_000,
+                radius: 0,
+            };
+            let trial = ryu_route::trial::Trial::new(&w);
+            let r = ryu_route::shove::clear(&ryu_route::shove::pushers_of(&m), &trial, &w);
+            assert_eq!(r.is_err(), errs, "{scope}: {r:?}");
+        }
+    }
+
+    /// A via pushed for its drill's rule goes as far as its drill needs,
+    /// not its copper: 1 mm from the drill's wall. Seen through an overlay,
+    /// as `route` sees it, its old copper is gone.
+    #[test]
+    fn a_pushed_via_goes_as_far_as_its_drill_needs() {
+        let (_d, p0, _) = placed();
+        let theirs = a_net(&p0);
+        let y = 30_000_000;
+        let (_d, p, id) = placed_with(&[
+            via_file("v1", &theirs, y + 300_000, 600_000),
+            a_millimetre_from_holes(&format!(r#"{{"net":"{theirs}"}}"#)),
+        ]);
+        let check = crate::board::drc::check(&p, &p.boards[&id]).unwrap();
+        let base = RouteWorld::new(&check).shoving(true);
+        let w = ryu_route::world::Overlay {
+            base: &base,
+            added: &[],
+        };
+        let m = Movable::Track {
+            key: RouteKey::Copper(Key::Track("t1".into())),
+            net: base.net_or_new("rail:gnd"),
+            layer: 0,
+            pts: vec![Point::new(28_000_000, y), Point::new(32_000_000, y)],
+            width: 200_000,
+            radius: 0,
+        };
+        let mut trial = ryu_route::trial::Trial::new(&w);
+        let caps = ryu_route::shove::Caps::DEFAULT;
+        ryu_route::shove::shove(ryu_route::shove::pushers_of(&m), &mut trial, &base, caps).unwrap();
+        let moved = trial.moved();
+        let [(_, Movable::Via { at, .. })] = &moved[..] else {
+            panic!("{moved:?}")
+        };
+        // 0.1 mm of track, 1 mm, 0.15 mm of drill, and a few nm.
+        assert!((1_250_000..=1_250_008).contains(&(at.y - y)), "{at:?}");
+        let there: Vec<_> = trial.near(0, &probe(30_000_000, y + 300_000), 0);
+        assert!(there.is_empty(), "its old copper: {there:?}");
+    }
+
     #[test]
     fn unlocked_tracks_move_only_when_shoving_and_locked_ones_never() {
         let (_d, p0, _) = placed();
@@ -1515,7 +1713,7 @@ mod tests {
             .find(|i| matches!(i.key, RouteKey::Keepout(_)))
             .expect("the keepout is an obstacle");
         assert_eq!(k.blocks, Blocks::Vias);
-        assert!(k.blocks.stops(Placing::Via) && !k.blocks.stops(Placing::Track));
+        assert!(k.blocks.stops(Placing::NEW_VIA) && !k.blocks.stops(Placing::Track));
     }
 
     #[test]

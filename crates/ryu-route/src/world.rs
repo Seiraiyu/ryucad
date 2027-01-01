@@ -119,7 +119,17 @@ impl<K> Movable<K> {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Placing {
     Track,
-    Via,
+    /// A via: the copper outside its drill on the layer, where it is known
+    /// (one already on the board, that a shove moves). `None` for a new one,
+    /// whose ring the caller's [`Clearances`] knows.
+    Via {
+        ring: Option<Nm>,
+    },
+}
+
+impl Placing {
+    /// The via the caller places.
+    pub const NEW_VIA: Placing = Placing::Via { ring: None };
 }
 
 /// What an item keeps out (#1231): copper of every kind, or only tracks
@@ -138,7 +148,7 @@ impl Blocks {
         match self {
             Blocks::All => true,
             Blocks::Tracks => what == Placing::Track,
-            Blocks::Vias => what == Placing::Via,
+            Blocks::Vias => matches!(what, Placing::Via { .. }),
         }
     }
 }
@@ -271,6 +281,12 @@ impl<K: Clone + Ord, O: Obstacles<K>> Obstacles<K> for Overlay<'_, K, O> {
 
     fn attached(&self, net: u32, at: Point, span: (usize, usize)) -> Vec<Movable<K>> {
         self.base.attached(net, at, span)
+    }
+
+    // The base's own keys: by the default a pushed via would leave its old
+    // copper behind, and be one item, its copper under its drill's key.
+    fn items_of(&self, m: &Movable<K>) -> Vec<Item<K>> {
+        self.base.items_of(m)
     }
 }
 

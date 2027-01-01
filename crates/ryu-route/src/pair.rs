@@ -441,8 +441,11 @@ pub fn route_pair<K: Clone + Ord>(
                         .into_iter()
                         .filter(|i| i.blocks.stops(Placing::Track))
                         .find(|i| {
-                            measure::closer(&body, &i.body, both.need(ask.nets[0], i, s.layer))
-                                != Verdict::No
+                            measure::closer(
+                                &body,
+                                &i.body,
+                                both.need_placing(ask.nets[0], Placing::Track, i, s.layer),
+                            ) != Verdict::No
                         })
                     {
                         // The pair walks as one track of its whole width,
@@ -717,7 +720,7 @@ pub fn route_pair<K: Clone + Ord>(
                         segs: vec![(at, at)],
                         half: (ask.via_diameter + 1) / 2,
                         body: Body::stroke(at, at, ask.via_diameter),
-                        what: Placing::Via,
+                        what: Placing::NEW_VIA,
                     });
                 }
             }

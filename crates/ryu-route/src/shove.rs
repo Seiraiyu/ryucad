@@ -15,7 +15,7 @@ use crate::hull;
 use crate::leg::{Corners, Posture, leg, nearest_on};
 use crate::trial::Trial;
 use crate::walk::{MAX_SPLICES, Refusal, detour};
-use crate::world::{Clearances, Movable, Obstacles, Placing};
+use crate::world::{Clearances, Item, Movable, Obstacles, Placing};
 
 /// What pushes: copper on one layer as segments of a half width (a via's
 /// disc is one segment of no length), and its exact body.
@@ -256,7 +256,13 @@ pub fn pushers_of<K>(m: &Movable<K>) -> Vec<Pusher> {
             body: m.body(*layer).expect("a track is on its layer"),
             what: Placing::Track,
         }],
-        Movable::Via { net, at, span, .. } => (span.0..=span.1)
+        Movable::Via {
+            net,
+            at,
+            drill,
+            span,
+            ..
+        } => (span.0..=span.1)
             .filter_map(|l| {
                 // Its copper there, none where it was left out, and its
                 // size there (ryueda 22.B).
@@ -268,7 +274,10 @@ pub fn pushers_of<K>(m: &Movable<K>) -> Vec<Pusher> {
                     segs: vec![(*at, *at)],
                     half: (d + 1) / 2,
                     body,
-                    what: Placing::Via,
+                    // Rounded down, so its drill never comes too near.
+                    what: Placing::Via {
+                        ring: Some((d - drill) / 2),
+                    },
                 })
             })
             .collect(),
@@ -312,7 +321,19 @@ pub fn move_with<K: Clone + Ord, O: Obstacles<K>>(
 }
 
 /// A queued push: its step, the object, the pusher, the need between them.
-type Job<K> = (usize, K, usize, Nm);
+/// Last, the disc of a via that is too near, its drill's or its copper's
+/// ([`disc_of`]): what the need is measured to. 0 for a track.
+type Job<K> = (usize, K, usize, Nm, Nm);
+
+/// The diameter of a via's item: its copper or its drill, both discs.
+fn disc_of<K>(m: &Movable<K>, it: &Item<K>) -> Nm {
+    match m {
+        Movable::Track { .. } => 0,
+        Movable::Via { diameter, .. } => {
+            (it.body.bounds()).map_or(*diameter, |b| b.max.x - b.min.x)
+        }
+    }
+}
 
 fn with_chain<K>(r: Refusal<K>, chain: Vec<K>) -> Refusal<K> {
     match r {
@@ -337,7 +358,7 @@ fn queue_hits<K: Clone + Ord, O: Obstacles<K>>(
         if it.net == Some(p.net) || !it.blocks.stops(p.what) {
             continue;
         }
-        let need = clearances.need(p.net, &it, p.layer);
+        let need = clearances.need_placing(p.net, p.what, &it, p.layer);
         if measure::closer(&p.body, &it.body, need) == Verdict::No {
             continue;
         }
@@ -357,7 +378,7 @@ fn queue_hits<K: Clone + Ord, O: Obstacles<K>>(
         let Some(m) = trial.movable(&it.key) else {
             return Err(blocked());
         };
-        queue.insert((step, m.key().clone(), i, need));
+        queue.insert((step, m.key().clone(), i, need, disc_of(&m, &it)));
     }
     Ok(())
 }
@@ -380,7 +401,7 @@ pub fn shove<K: Clone + Ord, O: Obstacles<K>>(
         queue_hits(i, 0, &pushers, &chains, trial, clearances, &mut queue)?;
     }
     let mut steps = 0;
-    while let Some((step, key, i, need)) = queue.pop_first() {
+    while let Some((step, key, i, need, disc)) = queue.pop_first() {
         steps += 1;
         let base = chains[i].clone();
         let chain = |k: &K| {
@@ -416,9 +437,8 @@ pub fn shove<K: Clone + Ord, O: Obstacles<K>>(
                 }
                 n
             }
-            Movable::Via { at, diameter, .. } => {
-                let c =
-                    via(&key, *at, *diameter, &p, need).map_err(|e| with_chain(e, chain(&key)))?;
+            Movable::Via { at, .. } => {
+                let c = via(&key, *at, disc, &p, need).map_err(|e| with_chain(e, chain(&key)))?;
                 if c == *at {
                     continue;
                 }
@@ -460,9 +480,9 @@ pub fn shove<K: Clone + Ord, O: Obstacles<K>>(
                         .into_iter()
                         .filter(|it| it.layer == pl.layer)
                     {
-                        let need = clearances.need(pl.net, &it, pl.layer);
+                        let need = clearances.need_placing(pl.net, pl.what, &it, pl.layer);
                         if measure::closer(&pl.body, &it.body, need) != Verdict::No {
-                            queue.insert((step + 1, k.clone(), pi, need));
+                            queue.insert((step + 1, k.clone(), pi, need, disc_of(&now, &it)));
                         }
                     }
                 }
@@ -485,8 +505,11 @@ pub fn clear<K: Clone + Ord, O: Obstacles<K>>(
             .into_iter()
             .filter(|it| it.net != Some(p.net) && it.blocks.stops(p.what))
             .find(|it| {
-                measure::closer(&p.body, &it.body, clearances.need(p.net, it, p.layer))
-                    != Verdict::No
+                measure::closer(
+                    &p.body,
+                    &it.body,
+                    clearances.need_placing(p.net, p.what, it, p.layer),
+                ) != Verdict::No
             })
         {
             return Err(Refusal::blocked(it.key));
