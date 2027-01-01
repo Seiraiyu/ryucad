@@ -8,7 +8,7 @@ use crate::error::Code;
 use crate::import::model::{Board, Design, Key, NetRef, Note, ScopedRule, To};
 use crate::query::Query;
 use ryu_ipc2581::parse::Doc;
-use ryu_ipc2581::parse::step::{Function, Impedance};
+use ryu_ipc2581::parse::step::Impedance;
 use std::collections::{BTreeMap, BTreeSet};
 
 /// How far off its target a line may be where no rule says (`RuleSet`'s
@@ -62,24 +62,6 @@ fn dropped(source: &str, item: &str, reason: &str, message: &str, nets: &[String
     n
 }
 
-/// The plane layers drawn as negative artwork that came in with no copper
-/// (#2477): their features are what is cleared, which isn't read yet. A
-/// file may say so of a plane it draws as areas (testcase5), whose pours
-/// are its copper.
-fn empty_planes(doc: &Doc, layers: &Layers, b: &Board) -> Vec<String> {
-    doc.layers
-        .iter()
-        .filter(|l| !l.positive && l.function == Function::Copper { plane: true })
-        .filter(|l| {
-            layers
-                .copper
-                .get(&l.name)
-                .is_some_and(|at| b.pours.values().all(|(_, p)| p.layer != *at))
-        })
-        .map(|l| l.name.clone())
-        .collect()
-}
-
 /// Turns `drc_reference_void` off where a controlled board's planes came
 /// in with no copper: every track beside one would be a finding, and none
 /// of them true. Said first, like a check a KiCad project ignores.
@@ -94,7 +76,7 @@ fn without_planes(planes: &[String], b: &mut Board, source: &str, notes: &mut Ve
             source,
             "negative planes",
             &format!(
-                "{} plane layer(s) are drawn as negative artwork, which isn't read (#2477): {} came in with no copper. {code} is turned off on this board, since every controlled track beside them would be one: pour the planes, then set its severity to error",
+                "{} plane layer(s) are drawn as negative artwork whose net it doesn't say, or that isn't read (#2477): {} came in with no copper. {code} is turned off on this board, since every controlled track beside them would be one: pour the planes, then set its severity to error",
                 planes.len(),
                 planes.join(", ")
             ),
@@ -192,7 +174,7 @@ pub fn apply(
         }
     }
     if set > 0 {
-        without_planes(&empty_planes(doc, layers, b), b, source, notes);
+        without_planes(&super::planes::empty(doc, layers, b), b, source, notes);
     }
     let rules = by_tolerance.len();
     for (k, (ppm, nets)) in by_tolerance.into_iter().enumerate() {

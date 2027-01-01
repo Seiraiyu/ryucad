@@ -162,17 +162,20 @@ impl Inner {
     }
 }
 
-/// Where a request waits, for tests of what interrupts it: `check:<path>`
-/// at its first boundary, `write:<path>` as it begins writing. It makes the
-/// file and goes on once that is gone, or, at a boundary, once cancelled.
+/// Where a request waits, for tests of what interrupts it: `start:<path>`
+/// before the daemon has registered it, `check:<path>` at its first
+/// boundary, `write:<path>` as it begins writing; `start+check:<path>` at
+/// both. It makes the file and goes on once that is gone, or, at a
+/// boundary, once cancelled.
 pub const TEST_PAUSE_VAR: &str = "RYU_SESSION_TEST_PAUSE";
 
-fn pause(at: &str, over: impl Fn() -> bool) {
+pub(crate) fn pause(at: &str, over: impl Fn() -> bool) {
     let Ok(v) = std::env::var(TEST_PAUSE_VAR) else {
         return;
     };
-    let Some(path) = v.strip_prefix(at).and_then(|v| v.strip_prefix(':')) else {
-        return;
+    let path = match v.split_once(':') {
+        Some((points, path)) if points.split('+').any(|p| p == at) => path,
+        _ => return,
     };
     let path = std::path::Path::new(path);
     std::fs::write(path, "").expect("the test's file");
@@ -317,6 +320,15 @@ impl Job {
             && !i.writing.swap(true, Ordering::SeqCst)
         {
             pause("write", || false);
+        }
+    }
+
+    /// What the request wrote is taken back and it is about to run again
+    /// (#2747): it is writing no more, so a cancel counts again, one that
+    /// came while it wrote too, until it next writes.
+    pub fn starts_again(&self) {
+        if let Some(i) = self.inner.as_deref() {
+            i.writing.store(false, Ordering::SeqCst);
         }
     }
 
@@ -608,6 +620,24 @@ mod tests {
         flag.store(true, Ordering::SeqCst);
         assert!(job.check().is_ok());
         assert!(job.ignored());
+    }
+
+    /// A request that starts over after a save it met (#2747) has written
+    /// nothing: a cancel counts again, the one that came while it wrote too.
+    #[test]
+    fn a_cancel_counts_again_once_the_request_starts_over() {
+        let flag = Arc::new(AtomicBool::new(false));
+        let writing = Arc::new(AtomicBool::new(false));
+        let job = Job::new("t", "p", "import", Arc::clone(&flag)).with_writing(writing.clone());
+        job.writing();
+        job.starts_again();
+        assert!(job.check().is_ok() && !writing.load(Ordering::SeqCst));
+        job.writing();
+        flag.store(true, Ordering::SeqCst);
+        assert!(job.check().is_ok());
+        job.starts_again();
+        assert_eq!(job.check().unwrap_err().code, Code::Cancelled);
+        assert!(!job.ignored());
     }
 
     #[test]

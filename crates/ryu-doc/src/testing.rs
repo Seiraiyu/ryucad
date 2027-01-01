@@ -45,6 +45,57 @@ pub fn panic_after_writing_and(path: &std::path::Path, saves: Saves) {
     stops.push((path.to_path_buf(), saves));
 }
 
+static SAVES: std::sync::Mutex<Saves> = std::sync::Mutex::new(Vec::new());
+
+/// Has somebody else save `bytes` at `path` just before the next write or
+/// removal of it by a request whose files are kept
+/// ([`crate::source::keep_found_under`]), once: a hand edit that lands
+/// after the request read the file. Called again for the same path, the
+/// write after that meets the next.
+pub fn save_before_writing(path: &std::path::Path, bytes: impl Into<Vec<u8>>) {
+    let mut saves = SAVES.lock().unwrap_or_else(|p| p.into_inner());
+    saves.push((path.to_path_buf(), bytes.into()));
+}
+
+/// What [`save_anew_before_writing`] deletes before a write, and what it
+/// has deleted since.
+static ANEW: std::sync::Mutex<(Saves, Saves)> = std::sync::Mutex::new((Vec::new(), Vec::new()));
+
+/// [`save_before_writing`], as a tool does that saves a file by deleting
+/// it and writing it again: gone just before the write, and there once
+/// somebody has waited for it ([`write_anew`]).
+pub fn save_anew_before_writing(path: &std::path::Path, bytes: impl Into<Vec<u8>>) {
+    let mut anew = ANEW.lock().unwrap_or_else(|p| p.into_inner());
+    anew.0.push((path.to_path_buf(), bytes.into()));
+}
+
+/// Writes again each of `gone` that [`save_anew_before_writing`] deleted.
+pub fn write_anew(gone: &[std::path::PathBuf]) {
+    let mut anew = ANEW.lock().unwrap_or_else(|p| p.into_inner());
+    anew.1.retain(|(p, bytes)| {
+        let here = gone.contains(p);
+        if here {
+            std::fs::write(p, bytes).unwrap();
+        }
+        !here
+    });
+}
+
+pub(crate) fn save_before(path: &std::path::Path) {
+    let mut anew = ANEW.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(i) = anew.0.iter().position(|(p, _)| p == path) {
+        let save = anew.0.remove(i);
+        std::fs::remove_file(path).unwrap();
+        anew.1.push(save);
+    }
+    drop(anew);
+    let mut saves = SAVES.lock().unwrap_or_else(|p| p.into_inner());
+    if let Some(i) = saves.iter().position(|(p, _)| p == path) {
+        let (p, bytes) = saves.remove(i);
+        std::fs::write(p, bytes).unwrap();
+    }
+}
+
 pub(crate) fn stop_after(path: &std::path::Path) {
     let mut stops = STOPS.lock().unwrap_or_else(|p| p.into_inner());
     if let Some(i) = stops.iter().position(|(p, _)| p == path) {

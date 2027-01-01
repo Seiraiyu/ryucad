@@ -23,11 +23,12 @@ jobs:
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
-      # Half the account's 60 runners (ryucad 58.B): with every target at
-      # once, pull requests' CI and a release's gate waited for a runner,
-      # up to 65 minutes. Every target still runs in full; the run ends
-      # later.
-      max-parallel: 30
+      # A sixth of the account's 60 runners. With every target at once, and
+      # then with 30 (ryucad 58.B), pull requests' CI and a release's gate
+      # waited for a runner: on 2027-01-01 fuzzing held up to 26 of them
+      # while CI jobs waited 20 to 30 minutes each. Every target still runs
+      # in full; the run takes about seven hours.
+      max-parallel: 10
       matrix:
         # Every target the nightly runs; a dispatch may name fewer.
         target: ${{ fromJSON(inputs.targets || '["predicates", "interval", "field", "euler", "nurbs", "mesh", "feature", "merge", "sweep", "intersect", "general", "boolean", "blend", "offset", "tweak", "edit", "heal", "tolerant", "self_union", "expr", "sketch", "font", "unite", "step", "measure", "eda", "rule", "eda_merge", "eda_pdm", "board", "footprint", "kicad", "kicad_project", "import_write", "cfb", "altium", "odb", "shapes", "export", "schematic", "parts", "sheet", "sheet_metal", "projection", "drawing", "style", "hole_spec", "mfg_profile", "copper", "plm", "pcba", "envelope", "board_document", "sim", "touchstone"]') }}
@@ -160,7 +161,7 @@ jobs:
         # from its first runs, past 2,048 at five minutes with a 35 MB live
         # heap (ryucad 55.A), went to 6,144 when 55.B's parallel union passed
         # 4,096 and then 6,144; its harness unites on one thread since, and
-        # peaked at 3,892 MB (about 1.4 MB a run, a 40 MB live heap, #1943). The peaks are
+        # peaked at 3,892 MB with whole stacks kept (#1943, below). The peaks are
         # in docs/claude/kernel-work.md (Fuzzing memory). -malloc_limit_mb
         # keeps one allocation over 2 GB loud whatever the RSS limit. The
         # feature, sweep, offset, tweak, edit, projection, self_union and
@@ -169,7 +170,16 @@ jobs:
         # job's cancel, plan 30.D, #769), so they take a 600 s timeout; the
         # rest keep libFuzzer's 1,200 s.
         env:
-          ASAN_OPTIONS: quarantine_size_mb=64:allocator_release_to_os_interval_ms=1000
+          # unite alone keeps one frame of each allocation's and free's
+          # stack. ASan's stack depot keeps every distinct stack for good,
+          # and unite makes millions: 3,117 of 3,346 MB after 10 minutes,
+          # against 268 MB in all with one frame, and 3.4 times the cases
+          # (run 53070076445, #1943). The stack of a crash itself stays
+          # whole; where its memory was allocated and freed is one frame.
+          # For the whole of those, replay the crash's file without this
+          # option, from fuzz/:
+          #   cargo +nightly fuzz run unite <the artifact's file>
+          ASAN_OPTIONS: quarantine_size_mb=64:allocator_release_to_os_interval_ms=1000${{ matrix.target == 'unite' && ':malloc_context_size=1' || '' }}
           RUSTC_WRAPPER: ${{ github.workspace }}/fuzz/rustc-units.sh
           RSS_LIMIT_MB: ${{ fromJSON('{"feature":6144,"sweep":4096,"boolean":4096,"offset":4096,"tolerant":6144,"self_union":4096,"sheet":4096,"drawing":4096,"unite":6144}')[matrix.target] || 2048 }}
           TIMEOUT_S: ${{ fromJSON('{"feature":600,"sweep":600,"offset":600,"tweak":600,"edit":600,"projection":600,"self_union":600,"tolerant":600}')[matrix.target] || 1200 }}

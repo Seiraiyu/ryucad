@@ -24,7 +24,8 @@ use std::time::{Duration, Instant, SystemTime};
 mod race;
 mod watched;
 pub use watched::{
-    EVENTS_IN_ORDER, Fresh, Tracked, disagreements, next_check_writes, no_watch_var, walk_at,
+    EVENTS_IN_ORDER, Fresh, Tracked, before_request, disagreements, next_check_writes,
+    no_watch_var, walk_at,
 };
 
 /// A modification time this close to when it was read may be followed by
@@ -78,7 +79,14 @@ pub struct Stamps {
     stamped_at: SystemTime,
     /// How many files the last scan read (#1050).
     reads: usize,
+    /// How much longer scans may wait for files that are gone to be back
+    /// (#2779): [`BACK`] as a session opens and as it is checked before a
+    /// request, otherwise nothing.
+    left: Duration,
 }
+
+/// What lists the tracked files at or under a path relative to the root.
+type ListAt<'a> = &'a (dyn Fn(&str) -> Result<Vec<(PathBuf, fs::Metadata)>> + Sync);
 
 impl Default for Stamps {
     fn default() -> Self {
@@ -87,6 +95,7 @@ impl Default for Stamps {
             files: Arc::default(),
             stamped_at: SystemTime::now(),
             reads: 0,
+            left: Duration::ZERO,
         }
     }
 }
@@ -113,6 +122,7 @@ impl Stamps {
             files: Arc::new(files),
             stamped_at: SystemTime::now(),
             reads: 0,
+            left: Duration::ZERO,
         }
     }
 
@@ -133,8 +143,10 @@ impl Stamps {
     /// [`read_dir`] gives them) against its stamp, reading only those whose
     /// size or time moved or whose time is too recent to trust. Returns
     /// what changed, relative to `root`, sorted: `created`, `modified` or
-    /// `deleted`. One that fails (a file removed since it was listed)
-    /// changes no stamp, so the next finds what it found (#2366).
+    /// `deleted`. A file gone since it was listed (#2779) is as one never
+    /// listed (an editor's temporary one, renamed over the file it saves).
+    /// A scan that fails changes no stamp, so the next finds what it found
+    /// (#2366).
     pub fn scan(
         &mut self,
         root: &Path,
@@ -152,6 +164,25 @@ impl Stamps {
         root: &Path,
         files: Vec<(PathBuf, fs::Metadata)>,
         under: &[PathBuf],
+    ) -> Result<Vec<(String, &'static str)>> {
+        self.scan_waiting(root, files, under, &|rel| {
+            let path = rel.split('/').fold(root.to_path_buf(), |p, s| p.join(s));
+            let file = fs::metadata(&path).ok().filter(fs::Metadata::is_file);
+            Ok(file.map(|m| (path, m)).into_iter().collect())
+        })
+    }
+
+    /// [`Stamps::scan_under`], waiting for files the stamps hold that are
+    /// gone, for as long as is left ([`come_back`]): some tools save a
+    /// file by deleting it and writing it again. The first scan holds
+    /// none, so it waits for those it was given and couldn't read.
+    /// `listed_at` says which are tracked again.
+    fn scan_waiting(
+        &mut self,
+        root: &Path,
+        files: Vec<(PathBuf, fs::Metadata)>,
+        under: &[PathBuf],
+        listed_at: ListAt,
     ) -> Result<Vec<(String, &'static str)>> {
         use rayon::prelude::*;
         let mut changes = Vec::new();
@@ -196,13 +227,45 @@ impl Stamps {
         let read: Vec<_> = untrusted
             .into_par_iter()
             .map(|(path, modified, len)| {
-                let bytes = fs::read(&path).map_err(|e| Error::io(&path, &e));
-                bytes.map(|bytes| (path, modified, len, bytes))
+                let bytes = match fs::read(&path) {
+                    Ok(bytes) => Some(bytes),
+                    Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                    Err(e) => return Err(Error::io(&path, &e)),
+                };
+                Ok((path, modified, len, bytes))
             })
             .collect();
         // Every one read, or no stamp changes.
         let read = read.into_iter().collect::<Result<Vec<_>>>()?;
-        if self.stamps.is_empty() && self.files.is_empty() {
+        let first = self.stamps.is_empty() && self.files.is_empty();
+        let mut there = Vec::with_capacity(read.len());
+        let mut gone = Vec::new();
+        for (path, modified, len, bytes) in read {
+            match bytes {
+                Some(bytes) => there.push((path, modified, len, bytes)),
+                None => {
+                    listed.remove(&path);
+                    if first {
+                        gone.push(path);
+                    }
+                }
+            }
+        }
+        for u in under {
+            gone.extend(
+                self.stamps
+                    .range(u.clone()..)
+                    .map(|(p, _)| p)
+                    .take_while(|p| p.starts_with(u))
+                    .filter(|p| !listed.contains(*p))
+                    .cloned(),
+            );
+        }
+        gone.sort();
+        gone.dedup();
+        let gone = come_back(root, gone, &mut there, listed_at, &mut self.left)?;
+        let read = there;
+        if first {
             // The first scan: every file is new, and the maps are built
             // whole rather than a file at a time.
             let mut created = Vec::with_capacity(read.len());
@@ -255,17 +318,6 @@ impl Stamps {
                     len,
                     bytes,
                 },
-            );
-        }
-        let mut gone = Vec::new();
-        for u in under {
-            gone.extend(
-                self.stamps
-                    .range(u.clone()..)
-                    .map(|(p, _)| p)
-                    .take_while(|p| p.starts_with(u))
-                    .filter(|p| !listed.contains(*p))
-                    .cloned(),
             );
         }
         for path in gone {
@@ -987,6 +1039,88 @@ impl WatchStats {
 /// after its last full check, as a safety net.
 pub const RESCAN: Duration = Duration::from_secs(60);
 
+/// How long a check before a request waits in all for files that are gone
+/// to be back, before it takes them for deleted (#2779).
+const BACK: Duration = Duration::from_millis(100);
+/// How long it waits between two looks for them.
+const BACK_WAIT: Duration = Duration::from_millis(10);
+
+/// A file read: its path, its time and length from before that, its bytes.
+type Read = (PathBuf, Option<SystemTime>, u64, Vec<u8>);
+
+/// Looks for the files in `gone` every [`BACK_WAIT`] until all are back or
+/// nothing is `left`, adding each that is back to `there`, and gives those
+/// that stayed away. However many there are, they share the wait.
+fn come_back(
+    root: &Path,
+    mut gone: Vec<PathBuf>,
+    there: &mut Vec<Read>,
+    listed_at: ListAt,
+    left: &mut Duration,
+) -> Result<Vec<PathBuf>> {
+    use rayon::prelude::*;
+    // There, but no longer one of the project's: not waited for.
+    let mut dropped = Vec::new();
+    if gone.is_empty() || left.is_zero() {
+        return Ok(gone);
+    }
+    loop {
+        let started = Instant::now();
+        let looks: Vec<(PathBuf, Option<Read>, bool)> = gone
+            .into_par_iter()
+            .map(|path| {
+                let exists = || fs::symlink_metadata(&path).is_ok();
+                if !exists() {
+                    return Ok((path, None, false));
+                }
+                let back = listed_at(&relative(root, &path))?
+                    .into_iter()
+                    .find(|(p, _)| *p == path);
+                // Its stamp is from before it is read: written again after
+                // that, it is read again.
+                let read = match back {
+                    Some((_, m)) => match fs::read(&path) {
+                        Ok(bytes) => Some((path.clone(), m.modified().ok(), m.len(), bytes)),
+                        Err(e) if e.kind() == std::io::ErrorKind::NotFound => None,
+                        Err(e) => return Err(Error::io(&path, &e)),
+                    },
+                    None => None,
+                };
+                let other = read.is_none() && exists();
+                Ok((path, read, other))
+            })
+            .collect::<Result<_>>()?;
+        gone = Vec::new();
+        for (path, read, other) in looks {
+            match read {
+                Some(read) => there.push(read),
+                None if other => dropped.push(path),
+                None => gone.push(path),
+            }
+        }
+        if gone.is_empty() || left.is_zero() {
+            break;
+        }
+        #[cfg(feature = "testing")]
+        ryu_doc::testing::write_anew(&gone);
+        let waited = wait_for_it(started, (*left).min(BACK_WAIT));
+        *left = left.saturating_sub(waited);
+    }
+    gone.extend(dropped);
+    Ok(gone)
+}
+
+/// Waits for `wait`, and gives how long it has been since `started`.
+fn wait_for_it(started: Instant, wait: Duration) -> Duration {
+    // A test counts its waits, and time stands still in it otherwise.
+    #[cfg(test)]
+    if tests::WAITS.with_borrow_mut(|w| w.as_mut().map(|f| f()).is_some()) {
+        return wait;
+    }
+    std::thread::sleep(wait);
+    started.elapsed()
+}
+
 /// Each entry in `dir` with its metadata, following symlinks, in name
 /// order; empty when `dir` doesn't exist. An entry gone by the time it is
 /// looked at is left out. The file system's own order isn't stable: a file
@@ -1134,6 +1268,101 @@ mod tests {
         let c = s.scan(dir.path(), read_dir(dir.path()).unwrap()).unwrap();
         assert_eq!(c, vec![("a.json".to_owned(), "modified")]);
         assert_eq!(s.last_reads(), 1);
+    }
+
+    /// #2779: an editor's temporary file, renamed over the file it saves
+    /// after the folder was listed, failed the request with `io`.
+    #[test]
+    fn a_file_gone_since_it_was_listed_is_as_one_never_listed() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (a, b, tmp) = (root.join("a"), root.join("b"), root.join("a.x"));
+        fs::write(&a, "1").unwrap();
+        fs::write(&b, "1").unwrap();
+        let save = |text: &str| {
+            fs::write(&tmp, text).unwrap();
+            // Read whatever its stamp.
+            set_modified(&b, SystemTime::now() + Duration::from_secs(3600));
+            let listed = read_dir(root).unwrap();
+            assert_eq!(listed.len(), 3);
+            fs::rename(&tmp, &a).unwrap();
+            listed
+        };
+        let mut s = Stamps::default();
+        let first = s.scan(root, save("22")).unwrap();
+        let (new, old) = ("created", "modified");
+        assert_eq!(first, [("a".to_owned(), new), ("b".to_owned(), new)]);
+        assert_eq!(s.scan(root, save("333")).unwrap(), [("a".to_owned(), old)]);
+        assert_eq!(s.bytes(&a), Some(&b"333"[..]));
+    }
+
+    std::thread_local! {
+        /// Run in place of each wait for a file to be back.
+        pub(super) static WAITS: std::cell::RefCell<Option<Box<dyn FnMut()>>> =
+            const { std::cell::RefCell::new(None) };
+    }
+
+    /// `f`, with `back` written over `path` at the third wait for a file,
+    /// if there is one; and how many waits there were.
+    pub(super) fn waited<T>(
+        path: &Path,
+        back: Option<&'static str>,
+        f: impl FnOnce() -> T,
+    ) -> (T, u32) {
+        let n = std::rc::Rc::new(std::cell::Cell::new(0));
+        let (seen, path) = (std::rc::Rc::clone(&n), path.to_path_buf());
+        WAITS.set(Some(Box::new(move || {
+            seen.set(seen.get() + 1);
+            if let (3, Some(text)) = (seen.get(), back) {
+                fs::write(&path, text).unwrap();
+            }
+        })));
+        let out = f();
+        WAITS.set(None);
+        (out, n.get())
+    }
+
+    /// #2779: a tool that saves a file by deleting it and writing it again
+    /// never makes the project look as if it had no such file; one that
+    /// stays away is deleted, and one that was never the project's is not
+    /// waited for.
+    #[test]
+    fn a_file_deleted_and_written_again_is_waited_for() {
+        let dir = tempfile::tempdir().unwrap();
+        let root = dir.path();
+        let (a, x) = (root.join("a"), root.join("x"));
+        fs::write(&a, "1").unwrap();
+        let listed = read_dir(root).unwrap();
+        fs::remove_file(&a).unwrap();
+        let mut s = Stamps {
+            left: BACK,
+            ..Stamps::default()
+        };
+        let (got, n) = waited(&a, Some("22"), || s.scan(root, listed).unwrap());
+        assert_eq!((got, n), (vec![("a".to_owned(), "created")], 3));
+        for (back, text, how, waits) in [
+            (Some("333"), Some(&b"333"[..]), "modified", 3),
+            (None, None, "deleted", 10),
+        ] {
+            fs::write(&a, "4444").unwrap();
+            fs::write(&x, "x").unwrap();
+            let listed = read_dir(root).unwrap();
+            fs::remove_file(&a).unwrap();
+            fs::remove_file(&x).unwrap();
+            s.left = BACK;
+            let (got, n) = waited(&a, back, || s.scan(root, listed).unwrap());
+            assert_eq!((got, n), (vec![("a".to_owned(), how)], waits));
+            assert_eq!(s.bytes(&a), text);
+        }
+        // Nor is an editor's temporary file, which is gone for good.
+        fs::write(&a, "1").unwrap();
+        s.scan(root, read_dir(root).unwrap()).unwrap();
+        fs::write(&x, "x").unwrap();
+        let listed = read_dir(root).unwrap();
+        fs::remove_file(&x).unwrap();
+        s.left = BACK;
+        let (got, n) = waited(&a, None, || s.scan(root, listed).unwrap());
+        assert_eq!((got.len(), n), (0, 0));
     }
 
     /// #1050: a time in whole seconds may be a coarse file system's, so

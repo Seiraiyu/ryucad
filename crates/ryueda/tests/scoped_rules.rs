@@ -211,7 +211,7 @@ rows! {
         By::One
     ),
     smd_to_plane_max_nm: Row::Judged(Code::SmdToPlane, json!(10_000), &[Pad], By::One),
-    neck: Row::Not(DRAWN),
+    neck: Row::Not("asks nothing of a track unless its least width does; see `SEEDED_BY`"),
     component_spacing: Row::Judged(Code::DrcComponentSpacing, json!({"side_nm": 3 * MM, "end_nm": 3 * MM, "side_end_nm": 3 * MM}),
         &[Part],
         By::Two
@@ -235,6 +235,7 @@ rows! {
     parallel: Row::Judged(Code::RouteParallel, json!([{"gap_nm": 3 * MM, "length_max_nm": 1000}]), &[Net], By::Two),
     via_stub_max_nm: Row::Judged(Code::ViaStub, json!(1), &[Via], By::One),
     creepage_nm: Row::Judged(Code::DrcCreepage, json!(2 * MM), &[Copper], By::Two),
+    layer_clearance_nm: Row::Judged(Code::DrcLayerClearance, json!(2 * MM), &[Copper], By::Two),
     routing_priority: Row::Not(DRAWN),
     // Its findings are those of the board's `testpoint` ([`beside`]).
     testpoint_pads: Row::Judged(Code::TestpointStyle, json!({"any": [{"kind": "smd_pad"}, {"kind": "via"}]}), &[Pad, Via], By::One),
@@ -639,6 +640,8 @@ fn the_scope_warnings_rows_are_what_each_setting_judges() {
             }
             Row::Judged(..) => Some(Honours::Never),
             Row::Not(DRAWN) => Some(Honours::Unshown),
+            // Each track is asked, with the rooms and pours it is in.
+            Row::Not(_) if name == "neck" => Some(Honours::Yes),
             // The openings; and `polarised_same`, tested in rules.rs: parts,
             // in rooms and in no pour.
             Row::Not(_) => Some(match key {
@@ -1095,6 +1098,31 @@ fn seeds() -> Vec<(&'static str, Value, Code)> {
 
 /// Judged kinds a test of their own seeds, with the file it is in.
 const SEEDED_BY: &[(&str, &str, &str)] = &[
+    (
+        "length.vias_match",
+        "src/board/length.rs",
+        "a_groups_nets_have_the_same_vias",
+    ),
+    (
+        "neck",
+        "src/board/drc.rs",
+        "a_neck_is_judged_by_its_width_and_its_length",
+    ),
+    (
+        "layer.track_width",
+        "src/board/drc.rs",
+        "a_layers_width_and_a_pairs_width_are_judged",
+    ),
+    (
+        "pair.width",
+        "src/board/drc.rs",
+        "a_layers_width_and_a_pairs_width_are_judged",
+    ),
+    (
+        "layer.pair.width",
+        "src/board/drc.rs",
+        "a_layers_width_and_a_pairs_width_are_judged",
+    ),
     (
         "paste.none",
         "src/board/drc.rs",
